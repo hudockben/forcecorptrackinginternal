@@ -34,6 +34,12 @@
       --div-none:   #818cf8;
     }
 
+    /* A box the keyboard moves to, or that a picker brings into view, stops
+       below the sticky header, not under it. Under it, a picker's list goes
+       out of sight with its box (see _cbPositionFixed), so the person saw
+       neither the box with the cursor nor its list. */
+    html { scroll-padding-top: 4rem; }
+
     body {
       background: var(--bg);
       color: var(--text);
@@ -248,8 +254,6 @@
       width: 100%; max-width: 560px; max-height: 92vh; overflow-y: auto;
       padding: 1.25rem;
     }
-    /* Focused as it opens, so the keyboard starts inside it (overlayShown). */
-    .sheet:focus { outline: none; }
     .sheet h2 { font-size: 0.95rem; margin-bottom: 0.25rem; }
     .sheet .sub { font-size: 0.76rem; color: var(--muted); margin-bottom: 1rem; }
     .field { margin-bottom: 0.8rem; }
@@ -499,12 +503,12 @@
 
 <!-- ══════════════ RECEIPT SCAN SHEET ══════════════ -->
 <div class="backdrop" id="scan-backdrop">
-  <div class="sheet" id="scan-sheet" tabindex="-1"></div>
+  <div class="sheet" id="scan-sheet"></div>
 </div>
 
 <!-- ══════════════ ATTACHMENTS SHEET ══════════════ -->
 <div class="backdrop" id="docs-backdrop">
-  <div class="sheet" id="docs-sheet" tabindex="-1"></div>
+  <div class="sheet" id="docs-sheet"></div>
 </div>
 
 <!-- Hidden capture inputs. `capture="environment"` was on the receipt input to
@@ -2754,6 +2758,14 @@ function cbOnInput(input) {
 function cbOnKey(event, input) {
   if (event.isComposing) return;
   const k = event.key;
+  // A list out of sight with its box (see _cbPositionFixed) is not picked
+  // from blind: an arrow or Enter first brings the box back into view, and
+  // the list with it, as typing already does. That Enter only shows it.
+  const menu = input.nextElementSibling;
+  if (menu && !menu.hidden && menu.style.visibility === 'hidden' && (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Enter')) {
+    input.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (k === 'Enter') { event.preventDefault(); return; }
+  }
   if (k === 'ArrowDown' || k === 'ArrowUp') {
     event.preventDefault();
     let state = _cbState.get(input);
@@ -3533,6 +3545,9 @@ function dropOrderRows(poId) {
     document.getElementById('po-cards').insertAdjacentHTML('beforeend', orderCardHTML(next));
   }
   renderCounts(all, Math.max(1, Math.ceil(all.length / PER_PAGE)));
+  // Rows taken out above the box being typed in move it up, and no scroll
+  // says so: the open list is pinned to it again here.
+  _cbRepositionFixedMenus();
 }
 
 /**
@@ -4230,12 +4245,17 @@ function unlockBodyScroll() {
    Enter then followed, leaving a receipt read and never saved; and Shift+Tab
    onto the order behind the split dialog, whose Notes took the typing. While
    one is open the page behind it is inert: nothing there takes the focus, or
-   a press. The focus goes into it, and back to what opened it once it closes. */
+   a press, so the first Tab lands in it. The focus goes back to what opened
+   it once it closes. */
 const _overlaysOpen = [];
 function overlayShown(el) {
   if (!_overlaysOpen.some(o => o.el === el)) _overlaysOpen.push({ el, from: document.activeElement });
   _inertBehindOverlay();
-  if (!el.contains(document.activeElement)) (el.querySelector('.sheet') || el).focus({ preventScroll: true });
+  // What had the focus behind it lets go of it now, not at the browser's next
+  // repaint. The sheet itself takes none: focusable, it drew a phone's taps on
+  // the strip beside it onto itself, and that strip no longer closed it.
+  const a = document.activeElement;
+  if (a && a !== document.body && !el.contains(a)) a.blur();
 }
 function overlayHidden(el) {
   const i = _overlaysOpen.findIndex(o => o.el === el);

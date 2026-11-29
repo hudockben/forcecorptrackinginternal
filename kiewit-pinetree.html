@@ -26,6 +26,12 @@
       --calc:      #1a1d2e;
     }
 
+    /* A box the keyboard moves to, or that a picker brings into view, stops
+       below the sticky header and tab bar, not under them. Under them, a
+       picker's list goes out of sight with its box (see _cbPositionFixed),
+       so the person saw neither the box with the cursor nor its list. */
+    html { scroll-padding-top: 7.5rem; }
+
     body {
       background: var(--bg);
       color: var(--text);
@@ -4703,6 +4709,14 @@ function cbOnKey(event, input) {
   const state = _cbState.get(input);
   if (!state) return;
   const list = state.filtered;
+  // A list out of sight with its box (see _cbPositionFixed) is not picked
+  // from blind: an arrow or Enter first brings the box back into view, and
+  // the list with it, as typing already does. That Enter only shows it.
+  const menu = input.nextElementSibling;
+  if (menu && menu.style.visibility === 'hidden' && /^(ArrowDown|ArrowUp|Enter)$/.test(event.key)) {
+    input.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (event.key === 'Enter') { event.preventDefault(); return; }
+  }
   if (event.key === 'ArrowDown') {
     event.preventDefault();
     if (list.length) { state.highlight = (state.highlight + 1) % list.length; cbRenderMenu(input); cbScrollHi(input); }

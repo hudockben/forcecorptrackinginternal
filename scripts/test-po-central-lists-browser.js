@@ -36,7 +36,11 @@
  *  - the page is no wider than the window at 900, 1024 and 1280 wide (the
  *    table's hidden "Delete" label was placed against the page, past the
  *    table's scroll box), and on a tablet the window is the screen, so the
- *    toast of a failed save is seen.
+ *    toast of a failed save is seen;
+ *  - with its box out of sight, an arrow or Enter first brings the box back
+ *    into view, and its list with it: nothing is picked from a list nobody
+ *    can see; and Shift+Tab into a box under the sticky header brings it out
+ *    from under the header, its list shown.
  * The checks marked (control) pass with the old page too: a list opened in
  * view is on top and a pick from it saves; a list comes back beside its box
  * when the box does; a box still showing a few pixels keeps its list; each
@@ -846,6 +850,106 @@ async function tabletToast(browser) {
   }
 }
 
+// ── 9. The keyboard, with a list out of sight ──────────────────────────
+async function keyboardOutOfSight(browser) {
+  console.log('\n[desktop 1000x800: the keys with a list out of sight]');
+  {
+    const { ctx, page, st } = await openPage(browser, { viewport: { width: 1000, height: 800 } });
+    try {
+      await pressElement(page, HEAD(SPLIT) + ' > td:first-child');   // ▶: the order's deliveries
+      const RECV = `#po-body .cb[data-list="employees"][data-po="${SPLIT}"][data-line="d1"] .cb-input`;
+      await page.waitForSelector(RECV);
+      await settle(page);
+      const at = await centreOf(page, HEAD(SPLIT) + ' > td:nth-child(2)');
+      const employee = async () => ((await stored(SPLIT)).lines.find(l => l.id === 'd1') || {}).employee;
+      await wheelTable(page, at, 'end');
+      await pressBox(page, RECV);
+      await wheelTable(page, at, 'start');
+      const away = await look(page, RECV);
+      const was = await employee();
+      const n0 = st.posts.length;
+      await page.keyboard.press('ArrowDown');
+      await settle(page);
+      const down = await look(page, RECV);
+      // Before the box was brought back, the highlight moved through a list
+      // nobody could see, and Enter saved it.
+      ok('with the box out of the table\'s view and its list out of sight, ArrowDown first brings the box back into view, its list shown beside it',
+        !away.inSight && hidden(away) && down.inSight && down.focused && shown(down) && down.onTop > 0 && besideBox(down),
+        { away: brief(away), down: brief(down) });
+      await wheelTable(page, at, 'start');
+      const away2 = await look(page, RECV);
+      await page.keyboard.press('Enter');
+      await settle(page);
+      const enter = await look(page, RECV);
+      const sent = await savesSince(st, n0, SPLIT);
+      const now = await employee();
+      ok('  and Enter with the list out of sight takes nothing: it brings the box and its list back into view, and nothing is saved',
+        !away2.inSight && hidden(away2) && sent === 0 && now === was && enter.inSight && enter.focused && shown(enter),
+        { away2: brief(away2), enter: brief(enter), sent, was, now });
+      const hi = await page.evaluate(sel => {
+        const h = document.querySelector(sel).nextElementSibling.querySelector('.cb-opt.hi');
+        return h ? h.textContent : null;
+      }, RECV);
+      await page.keyboard.press('Enter');
+      const taken = await until(async () => (await employee()) === hi, 4000);
+      ok('(control) Enter again, with the list in view, takes the entry it shows highlighted', !!hi && taken, { hi, now: await employee() });
+      ok('(control) the page ran without script errors', st.errors.length === 0, st.errors);
+    } finally {
+      await ctx.close();
+    }
+  }
+  console.log('\n[desktop 1280x600: Shift+Tab into a box under the sticky header]');
+  {
+    const H = 600;
+    const { ctx, page, st } = await openPage(browser, { viewport: { width: 1280, height: H } });
+    try {
+      const at = { x: 10, y: H - 40 };   // main's left margin: the page, never a list
+      // The last order's deliveries open, for a page long enough to wheel the
+      // second order's row up under the header with the third's still below
+      // it. That order is at the foot of the page: wheeled to it first.
+      await page.mouse.move(at.x, at.y);
+      await page.mouse.wheel(0, 4000);
+      await settle(page);
+      await pressElement(page, HEAD(ROW(ORDERS.length - 1)) + ' > td:first-child');
+      await page.waitForSelector('#po-body .lines-wrap');
+      await settle(page);
+      const V = `#po-body .cb[data-list="vendors"][data-po="${ROW(1)}"] .cb-input`;
+      const DESC = HEAD(ROW(2)) + ' input[placeholder="Material / description"]';
+      const hb = (await look(page, V)).headerBottom;
+      const h = (await rectOf(page, V)).height;
+      await wheelBoxTo(page, V, at, Math.round((hb - h) / 2), 2);   // wholly under the header
+      const under = await look(page, V);
+      // Shift+Tab starts from the next order's Description, in view below the header.
+      const d = await rectOf(page, DESC);
+      const start = d.top >= hb + 2 && d.bottom <= H ? { x: (d.left + d.right) / 2, y: (d.top + d.bottom) / 2 } : null;
+      if (start) { await pressPoint(page, start.x, start.y); await sleep(200); }
+      let presses = 0;
+      const trail = [];
+      const onV = () => page.evaluate(sel => document.activeElement === document.querySelector(sel), V);
+      while (start && presses < 30 && !(await onV())) {
+        await page.keyboard.press('Shift+Tab');
+        presses++;
+        await sleep(60);
+        trail.push(await page.evaluate(() => {
+          const a = document.activeElement, r = a.closest && a.closest('tr');
+          return (a.getAttribute('aria-label') || a.placeholder || a.title || a.tagName).slice(0, 18) + '@' + (r ? (r.textContent.match(/PO-\d+/) || [''])[0] : '-');
+        }));
+      }
+      await settle(page);
+      const reached = await look(page, V);
+      // Before, the focus went under the header and stayed there: the page
+      // did not scroll, and with the box out of sight so was its list.
+      ok('Shift+Tab into a box under the sticky header brings it out from under the header, its list shown beside it',
+        under.headerAtCentre && !!start && reached.focused && !reached.headerAtCentre && reached.box.top >= reached.headerBottom - 0.5
+          && shown(reached) && reached.onTop > 0 && besideBox(reached),
+        { presses, trail: trail.join(' < '), under: brief(under), reached: brief(reached) });
+      ok('(control) the page ran without script errors', st.errors.length === 0, st.errors);
+    } finally {
+      await ctx.close();
+    }
+  }
+}
+
 (async () => {
   const t0 = Date.now();
   let browser = null;
@@ -854,7 +958,7 @@ async function tabletToast(browser) {
     await seed();
     // Each part opens its own page on the same seeded orders; one that throws
     // is counted and the rest still run.
-    for (const part of [tableSideways, pageScroll, phoneCard, leftEdge, zoomedTablet, pageWidth, tabletToast]) {
+    for (const part of [tableSideways, pageScroll, phoneCard, leftEdge, zoomedTablet, pageWidth, tabletToast, keyboardOutOfSight]) {
       try { await part(browser); }
       catch (e) { failed++; console.log('  ✗ ' + part.name + ' threw: ' + (e && e.stack || e)); }
     }
