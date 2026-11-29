@@ -20435,23 +20435,29 @@ function openPOSplitDelivery(poId, lineId) {
   });
   // Back to what opened it, as a dialog does.
   const close = () => {
+    document.removeEventListener('keydown', keepTab, true);
     dlg.remove();
     if (from && from !== document.body && from.isConnected) from.focus({ preventScroll: true });
   };
   dlg.querySelector('#po-split-cancel').addEventListener('click', close);
-  dlg.addEventListener('mousedown', e => { if (e.target === dlg) close(); });
-  // Tab and Shift+Tab go round the dialog's own controls. Past its last one
+  // Its default would move the focus to the page, after close() has handed
+  // it back to the ⇄.
+  dlg.addEventListener('mousedown', e => { if (e.target === dlg) { e.preventDefault(); close(); } });
+  // Tab and Shift+Tab go round the dialog's own controls, wherever the focus
+  // is: a click on its text leaves it on the page's body. Past its last one
   // the focus walked into the page under it: onto a header button, which
   // Enter then pressed, or onto an order's box, which took the typing.
-  dlg.addEventListener('keydown', e => {
+  function keepTab(e) {
     if (e.key !== 'Tab') return;
+    if (!dlg.isConnected) { document.removeEventListener('keydown', keepTab, true); return; }
     const f = [...dlg.querySelectorAll('input, button, select, textarea')].filter(el => !el.disabled);
     if (!f.length) return;
     const at = f.indexOf(document.activeElement);
     if (e.shiftKey ? at > 0 : (at >= 0 && at < f.length - 1)) return;
     e.preventDefault();
     (e.shiftKey ? f[f.length - 1] : f[0]).focus();
-  });
+  }
+  document.addEventListener('keydown', keepTab, true);
   dlg.querySelector('#po-split-ok').addEventListener('click', () => {
     const all = read();
     const parts = all.filter(p => p.qty > 0);

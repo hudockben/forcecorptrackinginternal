@@ -2165,8 +2165,8 @@ console.log('\n[cost / sub code, vendor and received by are typeahead pickers]')
     && /addEventListener\('click', function \(e\) \{\s*\n\s*if \(!_pressOnScanBackdrop\) return;/.test(PAGE));
   // A press beside the sheet with one of its lists open closes the list, as
   // Escape does — not the sheet, and the scan with it.
-  assert('  and not one that closes one of its lists',
-    /_pressOnScanBackdrop = e\.target === this && !this\.querySelector\('\.cb-menu:not\(\[hidden\]\)'\);/.test(PAGE));
+  assert('  and not one that closes one of its lists, if that list is on screen',
+    /_pressOnScanBackdrop = e\.target === this && !Array\.from\(this\.querySelectorAll\('\.cb-menu:not\(\[hidden\]\)'\)\)\s*\n\s*\.some\(m => m\.style\.visibility !== 'hidden'\);/.test(PAGE));
 
   // Behavioural: the page's own picker, run in a real DOM with the inline
   // handlers live, against one paving job.

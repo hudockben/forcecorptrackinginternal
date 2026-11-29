@@ -744,16 +744,24 @@ function isTyping() {
 }
 
 let _toastTimer = null;
-function toast(msg, kind) {
+/** `aboutSheet`: the message is about the open sheet's own fields — its save
+ *  refused for one of them — and gives way once one of its lists is opened. */
+function toast(msg, kind, aboutSheet) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.className = 'toast show' + (kind === 'err' ? ' err' : '');
+  el.dataset.aboutSheet = aboutSheet ? '1' : '';
   clearTimeout(_toastTimer);
   _toastTimer = setTimeout(() => { el.className = 'toast'; }, kind === 'err' ? 6000 : 3000);
 }
-function hideToast() {
+/** Take down a toast about the open sheet's fields. Any other stays its
+ *  time: with a sheet over the page, a failed save of another order says so
+ *  nowhere else — the save indicator is under the sheet. */
+function hideSheetToast() {
+  const el = document.getElementById('toast');
+  if (el.dataset.aboutSheet !== '1') return;
   clearTimeout(_toastTimer);
-  document.getElementById('toast').className = 'toast';
+  el.className = 'toast';
 }
 
 let _saveHideTimer = null;
@@ -2439,7 +2447,9 @@ function openSplitDelivery(poId, lineId) {
   });
   const close = () => { dlg.remove(); overlayHidden(dlg); };
   dlg.querySelector('#split-cancel').addEventListener('click', close);
-  dlg.addEventListener('mousedown', e => { if (e.target === dlg) close(); });
+  // Its default would move the focus to the page, after close() has handed
+  // it back to the ⇄.
+  dlg.addEventListener('mousedown', e => { if (e.target === dlg) { e.preventDefault(); close(); } });
   dlg.querySelector('#split-ok').addEventListener('click', () => {
     const all = read();
     const parts = all.filter(p => p.qty > 0);
@@ -2450,9 +2460,11 @@ function openSplitDelivery(poId, lineId) {
     applySplitDelivery(po.id, l.id, parts);
   });
   paint();
+  // Shown before the first box takes the focus, so what it remembers to hand
+  // the focus back to is the ⇄ that opened it, not that box.
+  overlayShown(dlg);
   const first = inputs.find(i => !i.value) || inputs[0];
   if (first) first.focus();
-  overlayShown(dlg);
 }
 
 /** Share a delivery out as `parts` ([{ key, qty }]) — see openSplitDelivery. */
@@ -2712,9 +2724,9 @@ function cbOnFocus(input) {
   // pick-list left holding text that names no code.
   input._cbFrom = { text: input.value, value: input.dataset.cbValue || '' };
   // A sheet's list is drawn under any toast: the sheet's backdrop holds it
-  // below one. What a toast says over a sheet is about the sheet — "pick the
-  // code from the list" — and is done with once the list is open.
-  if (input.closest('.backdrop')) hideToast();
+  // below one. A toast about the sheet's own fields — "pick the code from the
+  // list" — is done with once the list is open.
+  if (input.closest('.backdrop')) hideSheetToast();
   cbOpen(input);
   cbRenderMenu(input);
   input.select();
@@ -3318,39 +3330,42 @@ function renderTable(rows) {
         : 'No orders match the current filters.') + '</td></tr>';
     return;
   }
-  body.innerHTML = rows.map(po => {
-    const tot  = poTotals(po);
-    const open = expanded.has(po.id);
-    const n    = (po.lines || []).length;
-    const badge = n
-      ? '<span style="background:rgba(96,165,250,0.18);color:#93c5fd;border-radius:10px;padding:0.1rem 0.45rem;font-size:0.66rem;font-weight:700;margin-left:0.35rem">' + n + '</span>'
-      : '';
-    const meta = stampsHTML(po);
+  body.innerHTML = rows.map(orderRowsHTML).join('');
+}
 
-    const head = '<tr class="po-head" data-po-row="' + esc(po.id) + '">' +
-      '<td style="text-align:center;cursor:pointer" onclick="toggleLines(\'' + jsAttr(po.id) + '\')">' +
-        '<span style="display:inline-block;transition:transform 0.15s;transform:rotate(' + (open ? 90 : 0) + 'deg)">&#9654;</span></td>' +
-      '<td style="white-space:nowrap"><span style="font-family:monospace;font-size:0.78rem;color:var(--muted)">' + esc(po.po_number) + '</span>' + badge + '</td>' +
-      '<td><input type="date" class="boxed" value="' + esc(po.date_created || '') + '" ' + (capsFor(po._division).canEdit ? '' : 'disabled ') +
-        'onchange="setField(\'' + jsAttr(po.id) + '\',\'date_created\', this.value)"></td>' +
-      '<td>' + divisionSelectHTML(po) + '</td>' +
-      '<td>' + projectSelectHTML(po) + splitChipHTML(po) + '</td>' +
-      '<td>' + subCodePickerHTML(po) + '</td>' +
-      '<td><input type="text" class="boxed" placeholder="Material / description" value="' + esc(po.title || '') + '" ' +
-        (capsFor(po._division).canEdit ? '' : 'disabled ') + 'oninput="setField(\'' + jsAttr(po.id) + '\',\'title\', this.value)"></td>' +
-      '<td>' + vendorPickerHTML(po) + '</td>' +
-      '<td class="r" style="color:var(--muted)" id="po-qty-' + idAttr(po.id) + '">' + (tot.qty !== 0 ? qfmt(tot.qty) : '—') + '</td>' +
-      '<td class="r" style="color:var(--ok);white-space:nowrap" id="po-amt-' + idAttr(po.id) + '">' + (tot.amt !== 0 ? '$' + fmt(tot.amt) : '—') + '</td>' +
-      '<td class="r" style="color:var(--yellow);font-weight:600;white-space:nowrap" id="po-tot-' + idAttr(po.id) + '">' + (tot.total !== 0 ? '$' + fmt(tot.total) : '—') + '</td>' +
-      '<td>' + statusSelectHTML(po) + meta + '</td>' +
-      '<td style="text-align:center">' + docBtnHTML(po) + '</td>' +
-      '<td style="text-align:center">' +
-        (capsFor(po._division).canDelete ? '<button class="del-btn" onclick="deletePO(\'' + jsAttr(po.id) + '\')" title="Delete order">&#10005;</button>' : '') +
-      '</td></tr>';
+/** One order's rows in the table: its own, and its deliveries' when it is open. */
+function orderRowsHTML(po) {
+  const tot  = poTotals(po);
+  const open = expanded.has(po.id);
+  const n    = (po.lines || []).length;
+  const badge = n
+    ? '<span style="background:rgba(96,165,250,0.18);color:#93c5fd;border-radius:10px;padding:0.1rem 0.45rem;font-size:0.66rem;font-weight:700;margin-left:0.35rem">' + n + '</span>'
+    : '';
+  const meta = stampsHTML(po);
 
-    const lines = open ? '<tr data-po-row="' + esc(po.id) + '">' + linesPanelHTML(po, COLS) + '</tr>' : '';
-    return head + lines;
-  }).join('');
+  const head = '<tr class="po-head" data-po-row="' + esc(po.id) + '">' +
+    '<td style="text-align:center;cursor:pointer" onclick="toggleLines(\'' + jsAttr(po.id) + '\')">' +
+      '<span style="display:inline-block;transition:transform 0.15s;transform:rotate(' + (open ? 90 : 0) + 'deg)">&#9654;</span></td>' +
+    '<td style="white-space:nowrap"><span style="font-family:monospace;font-size:0.78rem;color:var(--muted)">' + esc(po.po_number) + '</span>' + badge + '</td>' +
+    '<td><input type="date" class="boxed" value="' + esc(po.date_created || '') + '" ' + (capsFor(po._division).canEdit ? '' : 'disabled ') +
+      'onchange="setField(\'' + jsAttr(po.id) + '\',\'date_created\', this.value)"></td>' +
+    '<td>' + divisionSelectHTML(po) + '</td>' +
+    '<td>' + projectSelectHTML(po) + splitChipHTML(po) + '</td>' +
+    '<td>' + subCodePickerHTML(po) + '</td>' +
+    '<td><input type="text" class="boxed" placeholder="Material / description" value="' + esc(po.title || '') + '" ' +
+      (capsFor(po._division).canEdit ? '' : 'disabled ') + 'oninput="setField(\'' + jsAttr(po.id) + '\',\'title\', this.value)"></td>' +
+    '<td>' + vendorPickerHTML(po) + '</td>' +
+    '<td class="r" style="color:var(--muted)" id="po-qty-' + idAttr(po.id) + '">' + (tot.qty !== 0 ? qfmt(tot.qty) : '—') + '</td>' +
+    '<td class="r" style="color:var(--ok);white-space:nowrap" id="po-amt-' + idAttr(po.id) + '">' + (tot.amt !== 0 ? '$' + fmt(tot.amt) : '—') + '</td>' +
+    '<td class="r" style="color:var(--yellow);font-weight:600;white-space:nowrap" id="po-tot-' + idAttr(po.id) + '">' + (tot.total !== 0 ? '$' + fmt(tot.total) : '—') + '</td>' +
+    '<td>' + statusSelectHTML(po) + meta + '</td>' +
+    '<td style="text-align:center">' + docBtnHTML(po) + '</td>' +
+    '<td style="text-align:center">' +
+      (capsFor(po._division).canDelete ? '<button class="del-btn" onclick="deletePO(\'' + jsAttr(po.id) + '\')" title="Delete order">&#10005;</button>' : '') +
+    '</td></tr>';
+
+  const lines = open ? '<tr data-po-row="' + esc(po.id) + '">' + linesPanelHTML(po, COLS) + '</tr>' : '';
+  return head + lines;
 }
 
 function renderCards(rows) {
@@ -3362,28 +3377,31 @@ function renderCards(rows) {
         : 'No orders match the current filters.') + '</div>';
     return;
   }
-  wrap.innerHTML = rows.map(po => {
-    const tot  = poTotals(po);
-    const n = docCounts[po.id] || 0;
-    const open = expanded.has(po.id);
+  wrap.innerHTML = rows.map(orderCardHTML).join('');
+}
 
-    return '<div class="po-card" data-po-row="' + esc(po.id) + '">' +
-      '<div class="row1">' +
-        '<span class="num">' + esc(po.po_number) + '</span>' +
-        '<span class="status-pill status-' + esc(po.status || 'pending') + '">' + esc(po.status || 'pending') + '</span>' +
-      '</div>' +
-      '<div class="title">' + esc(po.title || 'Untitled order') + '</div>' +
-      '<div class="meta">' + esc(po.supplier || 'No vendor') + ' · ' + esc(po.date_created || '') + '</div>' +
-      '<div class="meta" id="card-job-' + idAttr(po.id) + '">' + cardJobLineHTML(po) + '</div>' +
-      '<div class="amt" id="card-tot-' + idAttr(po.id) + '" style="margin-top:0.4rem">$' + fmt(tot.total) + '</div>' +
-      '<div class="card-actions">' +
-        '<button class="btn" onclick="toggleLines(\'' + jsAttr(po.id) + '\')">' + (open ? 'Hide' : 'Edit') + ' details</button>' +
-        '<button class="icon-btn' + (n ? ' has' : '') + '" data-docs-po="' + esc(po.id) + '" data-docs-card="1" onclick="openDocs(\'' + jsAttr(po.id) + '\')" style="padding:0.38rem 0.6rem">&#128206; ' + (n || 'Attach') + '</button>' +
-        (capsFor(po._division).canDelete ? '<button class="btn" onclick="deletePO(\'' + jsAttr(po.id) + '\')" style="color:var(--red)">Delete</button>' : '') +
-      '</div>' +
-      (open ? '<div style="margin-top:0.75rem;border-top:1px solid var(--border);padding-top:0.6rem">' + cardEditorHTML(po) + '</div>' : '') +
-    '</div>';
-  }).join('');
+/** One order's card on a phone. */
+function orderCardHTML(po) {
+  const tot  = poTotals(po);
+  const n = docCounts[po.id] || 0;
+  const open = expanded.has(po.id);
+
+  return '<div class="po-card" data-po-row="' + esc(po.id) + '">' +
+    '<div class="row1">' +
+      '<span class="num">' + esc(po.po_number) + '</span>' +
+      '<span class="status-pill status-' + esc(po.status || 'pending') + '">' + esc(po.status || 'pending') + '</span>' +
+    '</div>' +
+    '<div class="title">' + esc(po.title || 'Untitled order') + '</div>' +
+    '<div class="meta">' + esc(po.supplier || 'No vendor') + ' · ' + esc(po.date_created || '') + '</div>' +
+    '<div class="meta" id="card-job-' + idAttr(po.id) + '">' + cardJobLineHTML(po) + '</div>' +
+    '<div class="amt" id="card-tot-' + idAttr(po.id) + '" style="margin-top:0.4rem">$' + fmt(tot.total) + '</div>' +
+    '<div class="card-actions">' +
+      '<button class="btn" onclick="toggleLines(\'' + jsAttr(po.id) + '\')">' + (open ? 'Hide' : 'Edit') + ' details</button>' +
+      '<button class="icon-btn' + (n ? ' has' : '') + '" data-docs-po="' + esc(po.id) + '" data-docs-card="1" onclick="openDocs(\'' + jsAttr(po.id) + '\')" style="padding:0.38rem 0.6rem">&#128206; ' + (n || 'Attach') + '</button>' +
+      (capsFor(po._division).canDelete ? '<button class="btn" onclick="deletePO(\'' + jsAttr(po.id) + '\')" style="color:var(--red)">Delete</button>' : '') +
+    '</div>' +
+    (open ? '<div style="margin-top:0.75rem;border-top:1px solid var(--border);padding-top:0.6rem">' + cardEditorHTML(po) + '</div>' : '') +
+  '</div>';
 }
 
 /** A card's division, job and code. Its own line, so a new code can redraw
@@ -3506,6 +3524,14 @@ function dropOrderRows(poId) {
   if (!isTyping() || !el.closest('#po-body, #po-cards') || rows.some(r => r.contains(el))) { render(); return; }
   rows.forEach(r => r.remove());
   const all = _poNewestFirst(visiblePOs());
+  // The order that moves up onto this page from the next one, drawn at the
+  // end of it, where a re-render would draw it — left out, it was on neither
+  // page until something re-rendered the list.
+  const next = rows.length ? all[(page + 1) * PER_PAGE - 1] : null;
+  if (next && !document.querySelector('[data-po-row="' + CSS.escape(String(next.id)) + '"]')) {
+    document.getElementById('po-body').insertAdjacentHTML('beforeend', orderRowsHTML(next));
+    document.getElementById('po-cards').insertAdjacentHTML('beforeend', orderCardHTML(next));
+  }
   renderCounts(all, Math.max(1, Math.ceil(all.length / PER_PAGE)));
 }
 
@@ -4488,7 +4514,7 @@ async function commitScan() {
   if (!scanCode) {
     _committing = false;
     if (btn) { btn.disabled = false; btn.textContent = 'Create order'; }
-    toast('Pick the cost / sub code from the list, or clear it.', 'err');
+    toast('Pick the cost / sub code from the list, or clear it.', 'err', true);
     return;
   }
 
@@ -4536,7 +4562,7 @@ async function commitScan() {
     // write a $0 delivery that reads as a real material entry on the job.
     _committing = false;
     if (btn) { btn.disabled = false; btn.textContent = 'Create order'; }
-    toast('Enter a Total, or both Qty and Unit Cost — otherwise the order books at $0.', 'err');
+    toast('Enter a Total, or both Qty and Unit Cost — otherwise the order books at $0.', 'err', true);
     return;
   }
 
@@ -5000,7 +5026,10 @@ document.getElementById('scan-backdrop').addEventListener('mousedown', function 
   // Escape does, and no more: it threw the scan away too, photo, read and all
   // the figures checked. A second press closes the sheet. This runs before
   // the page's own mousedown, which closes the list, so it is still open here.
-  _pressOnScanBackdrop = e.target === this && !this.querySelector('.cb-menu:not([hidden])');
+  // A list out of sight with its box (the sheet scrolled past it) does not
+  // count: with nothing on screen to close, the press is a press beside it.
+  _pressOnScanBackdrop = e.target === this && !Array.from(this.querySelectorAll('.cb-menu:not([hidden])'))
+    .some(m => m.style.visibility !== 'hidden');
 });
 document.getElementById('scan-backdrop').addEventListener('click', function (e) {
   if (!_pressOnScanBackdrop) return;
