@@ -2367,7 +2367,7 @@ function lineJobCellHTML(po, l) {
     '<select aria-label="Job" title="The job this delivery is charged to" onchange="setLineJob(\'' + jsAttr(po.id) + '\',\'' + jsAttr(l.id) + '\', this.value)">' +
       opts.map(([v, t]) => '<option value="' + esc(v) + '"' + (v === job.split ? ' selected' : '') + '>' + esc(t) + '</option>').join('') +
     '</select>' +
-    '<button class="btn" style="font-size:0.72rem;padding:0.1rem 0.4rem" onclick="openSplitDelivery(\'' + jsAttr(po.id) + '\',\'' + jsAttr(l.id) + '\')"' +
+    '<button class="btn" style="font-size:0.72rem;padding:0.1rem 0.4rem" data-split-po="' + esc(po.id) + '" data-split-line="' + esc(l.id) + '" onclick="openSplitDelivery(\'' + jsAttr(po.id) + '\',\'' + jsAttr(l.id) + '\')"' +
       ' title="Split this delivery across the order\'s jobs — a delivery per job, each with its own quantity">&#8644;</button>' +
   '</div></td>';
 }
@@ -2449,11 +2449,18 @@ function openSplitDelivery(poId, lineId) {
     inputs.forEach((i, n) => { i.value = String(n === inputs.length - 1 ? Math.round((qty - each * (inputs.length - 1)) * 1e4) / 1e4 : each); });
     paint();
   });
-  const close = () => { dlg.remove(); overlayHidden(dlg); };
+  const close = () => { document.removeEventListener('keydown', onEscape, true); dlg.remove(); overlayHidden(dlg); };
   dlg.querySelector('#split-cancel').addEventListener('click', close);
   // Its default would move the focus to the page, after close() has handed
   // it back to the ⇄.
   dlg.addEventListener('mousedown', e => { if (e.target === dlg) { e.preventDefault(); close(); } });
+  // Escape is the way out of a dialog that keeps the keyboard inside it,
+  // wherever the focus is: a click on its text leaves it on the page's body.
+  const onEscape = e => {
+    if (!dlg.isConnected) { document.removeEventListener('keydown', onEscape, true); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+  };
+  document.addEventListener('keydown', onEscape, true);
   dlg.querySelector('#split-ok').addEventListener('click', () => {
     const all = read();
     const parts = all.filter(p => p.qty > 0);
@@ -2462,6 +2469,11 @@ function openSplitDelivery(poId, lineId) {
     if (all.some(p => p.qty < 0) || !parts.length || Math.abs(parts.reduce((a, p) => a + p.qty, 0) - qty) >= 1e-6) { paint(); return; }
     close();
     applySplitDelivery(po.id, l.id, parts);
+    // The ⇄ close() handed the focus to was redrawn by the split: the
+    // delivery's new one takes it, so the keyboard keeps its place.
+    const again = Array.from(document.querySelectorAll('[data-split-line]'))
+      .find(b => b.dataset.splitPo === String(po.id) && b.dataset.splitLine === String(l.id) && b.offsetParent !== null);
+    if (again && (!document.activeElement || document.activeElement === document.body)) again.focus({ preventScroll: true });
   });
   paint();
   // Shown before the first box takes the focus, so what it remembers to hand
@@ -2761,6 +2773,8 @@ function cbOnKey(event, input) {
   // A list out of sight with its box (see _cbPositionFixed) is not picked
   // from blind: an arrow or Enter first brings the box back into view, and
   // the list with it, as typing already does. That Enter only shows it.
+  // Tab still takes the highlighted entry: typing and the arrows bring the
+  // box into view, so it is one the person saw.
   const menu = input.nextElementSibling;
   if (menu && !menu.hidden && menu.style.visibility === 'hidden' && (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Enter')) {
     input.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -2934,8 +2948,12 @@ function _cbPositionFixed(input, menu) {
       if (/auto|scroll|hidden|clip/.test(cs.overflowX + ' ' + cs.overflowY)) {
         const c = el.getBoundingClientRect();
         if (c.width || c.height) {
-          t = Math.max(t, c.top); b = Math.min(b, c.bottom);
-          l = Math.max(l, c.left); rr = Math.min(rr, c.right);
+          // What it shows is inside its border and scrollbars: a box under
+          // the sheet's border kept its list on screen.
+          const ct = el.clientHeight ? c.top + el.clientTop : c.top, cb = el.clientHeight ? ct + el.clientHeight : c.bottom;
+          const cl = el.clientWidth ? c.left + el.clientLeft : c.left, cr = el.clientWidth ? cl + el.clientWidth : c.right;
+          t = Math.max(t, ct); b = Math.min(b, cb);
+          l = Math.max(l, cl); rr = Math.min(rr, cr);
         }
       }
       if (cs.position === 'fixed') { inSheet = true; break; }

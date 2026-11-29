@@ -42,12 +42,15 @@
  *  - 900x700, the orders table wheeled to its end: a split job's Sub Code list,
  *    opened from the part of its box still showing, starts 8px inside the left
  *    edge of the screen, the first character of every entry on screen. Before,
- *    it started where the box did, off the screen, the codes cut off.
+ *    it started where the box did, off the screen, the codes cut off. The same
+ *    at 1280x700 zoomed in 2x with a pinch, where the screen's left edge is
+ *    visualViewport.offsetLeft, not 0.
  *  - 1280x700: an order's Supplier list, the page wheeled until its box is
- *    under the sticky header and tab bar, is out of sight, and a click where
- *    its first entry was drawn reaches the Trucking tab under it and changes
- *    no supplier. Before, the list hung below the hidden box over the tab
- *    bar's tabs and the rows, and the click picked a supplier for it.
+ *    under the sticky tab bar alone, and then under the header with the tab
+ *    bar's top edge below it, is out of sight, and a click where its first
+ *    entry was drawn reaches the Trucking tab under it and changes no
+ *    supplier. Before, the list hung below the hidden box over the tab bar's
+ *    tabs and the rows, and the click picked a supplier for it.
  * The checks marked (control) pass with the old pages too: each set-up step
  * reached the state the next check needs, a box with a few pixels showing
  * below the bars keeps its list, the new code is stored, the delivery the
@@ -841,6 +844,62 @@ async function splitDialogFocus(cfg, page) {
     { ...back, focus: await focusNow(page) });
   const line = (((await storedOrder(cfg, SPLIT)) || {}).lines || []).find(l => l.id === 'd1') || null;
   ok('  (control) and the delivery is as it was', !!line && String(line.qty) === '0.25' && !line.split, line && { qty: line.qty, split: line.split });
+
+  // Escape: the way out of a dialog that keeps the keyboard inside it, even
+  // after a click on its text, which leaves the focus on the page's body.
+  await reopenSplitDialog(page, OPENER);
+  const title = await page.evaluate(() => {
+    const t = [...document.querySelectorAll('#po-split-dlg div')].find(d => d.textContent.trim() === 'Split this delivery across jobs');
+    if (!t) return null;
+    const r = t.getBoundingClientRect();
+    return { x: r.left + 20, y: (r.top + r.bottom) / 2 };
+  });
+  if (title) await pressPoint(page, title.x, title.y);
+  await sleep(120);
+  const beforeEsc = await focusNow(page);
+  await page.keyboard.press('Escape');
+  await sleep(200);
+  const esc = await page.evaluate(sel => ({ gone: !document.getElementById('po-split-dlg'),
+    onOpener: !!document.querySelector(sel) && document.activeElement === document.querySelector(sel) }), OPENER);
+  // Before: Escape did nothing; the dialog stayed, the focus on the body.
+  ok('  Escape closes it, even after a click on its text, and puts the focus back on the ⇄', !!title && esc.gone && esc.onOpener,
+    { beforeEsc, ...esc, focus: await focusNow(page) });
+  // One Escape left open (before the fix) is cancelled, for the checks after this.
+  if (await page.$('#po-split-dlg')) { await pressElement(page, '#po-split-cancel'); await sleep(150); }
+}
+
+/** The split dialog opened again with a real click on the ⇄; one left open is cancelled first. */
+async function reopenSplitDialog(page, opener) {
+  if (await page.$('#po-split-dlg')) { await pressElement(page, '#po-split-cancel'); await sleep(150); }
+  await wheelTable(page, await overTable(page), 'start');
+  await wheelBoxTo(page, opener, MARGIN, 350, 3);
+  const o = await pressElement(page, opener);
+  await page.waitForSelector('#po-split-dlg', { timeout: 3000 }).catch(() => {});
+  await sleep(150);
+  return o;
+}
+
+// After Split delivery the tab is redrawn, the ⇄ with it: the delivery's new
+// one takes the focus. Run after the checks that need the order as seeded.
+async function splitDeliveryFocus(cfg, page) {
+  console.log(`\n[${cfg.file}: Split delivery gives the focus back to the delivery's ⇄]`);
+  await page.setViewportSize({ width: 1280, height: 700 });
+  await settle(page);
+  const OPENER = `button[onclick="openPOSplitDelivery('${SPLIT}','d1')"]`;
+  const o = await reopenSplitDialog(page, OPENER);
+  await pressElement(page, '#po-split-even');
+  await sleep(120);
+  await pressElement(page, '#po-split-ok');
+  await sleep(400);
+  const after = await page.evaluate(sel => ({ gone: !document.getElementById('po-split-dlg'),
+    onOpener: !!document.querySelector(sel) && document.activeElement === document.querySelector(sel) }), OPENER);
+  const stored = await until(async () => {
+    const lines = (((await storedOrder(cfg, SPLIT)) || {}).lines || []);
+    return lines.length > 4 ? lines : null;
+  }, 8000);
+  // Before: the redraw took the ⇄ away and left the focus on the page's body.
+  ok('  after Split delivery the focus is on that delivery\'s ⇄ again, and the split is stored',
+    !!o && after.gone && after.onOpener && !!stored, { ...after, focus: await focusNow(page), deliveriesStored: stored ? stored.length : 0 });
 }
 
 // 3. 900x700: a split job's Sub Code list from a box partly off the left.
@@ -881,6 +940,54 @@ async function leftEdge(cfg, page) {
   await sleep(150);
   await wheelTable(page, { x: 250, y: (r.top + r.bottom) / 2 }, 'start');
 }
+/** Where the first character of each entry in the box's list lies, and whether it is on screen. */
+const firstChars = (page, sel) => page.evaluate(sel => {
+  const menu = document.querySelector(sel).nextElementSibling;
+  const vv = window.visualViewport;
+  return [...menu.querySelectorAll('.cb-opt')].map(o => {
+    const t = document.createTreeWalker(o, NodeFilter.SHOW_TEXT).nextNode();
+    const rg = document.createRange();
+    rg.setStart(t, 0); rg.setEnd(t, 1);
+    const b = rg.getBoundingClientRect();
+    return { text: o.textContent.slice(0, 28), left: Math.round(b.left * 10) / 10,
+      onScreen: b.left >= vv.offsetLeft - 0.5 && b.right <= vv.offsetLeft + vv.width + 0.5 };
+  });
+}, sel);
+
+// 3b. Zoomed in: the screen's left edge is visualViewport.offsetLeft, not 0.
+async function leftEdgeZoomed(cfg, page) {
+  console.log(`\n[${cfg.file}: 1280x700 zoomed in 2x, a split job's Sub Code list opened from a box partly off the left of the screen]`);
+  const BOX = '#po-split-sub-sp-hss .cb-input';
+  await wheelBoxTo(page, BOX, MARGIN, 330, 3);
+  const r = await rectOf(page, BOX);
+  // A pinch, as on a trackpad, anchored near the box's right end: the zoomed
+  // screen then starts inside the box, the box's left end off it.
+  const cdp = await page.context().newCDPSession(page);
+  const ax = Math.round(Math.min(r.left + r.width * 0.92, page.viewportSize().width - 20)), ay = Math.round((r.top + r.bottom) / 2);
+  await cdp.send('Input.synthesizePinchGesture', { x: ax, y: ay, scaleFactor: 2, gestureSourceType: 'mouse' });
+  await sleep(300);
+  await settle(page);
+  const zoom = await page.evaluate(() => ({ scale: visualViewport.scale, left: visualViewport.offsetLeft, top: visualViewport.offsetTop }));
+  const was = await look(page, BOX);
+  const partly = Math.abs(zoom.scale - 2) < 0.05 && zoom.left > 0 && was.inSight && was.box.left < was.screen.left
+    && was.seen.right - was.seen.left >= 40;
+  // The mouse is placed on the zoomed screen in CSS px from its top-left corner
+  // (pressPoint), which is how a press at a measured point lands on it.
+  const p = await pressBox(page, BOX);
+  await settle(page);
+  const s = await look(page, BOX);
+  const firsts = await firstChars(page, BOX);
+  ok('  (control) zoomed in 2x near the box\'s right end, the Soccer job\'s Sub Code box is partly off the left of the screen, and a click on what shows opens its list',
+    partly && p.onTop && shown(s) && s.focused, { zoom, was: brief(was), p, s: brief(s) });
+  // Before: the list started where its box did, left of the zoomed screen,
+  // every entry's first characters off it. Measured from 0 rather than from
+  // the screen's own left edge, it would start there too.
+  ok('  zoomed in, the list starts at least 8px inside the left edge of the screen, the first character of every entry on it',
+    shown(s) && s.menu.left >= s.screen.left + 8 - 0.5 && firsts.length >= 2 && firsts.every(f => f.onScreen),
+    { menu: s.menu, screen: s.screen, box: s.box, firsts });
+  await page.keyboard.press('Escape');
+  await sleep(150);
+}
 
 // 4. 1280x700: a box wheeled under the sticky header and tab bar.
 async function stickyBars(cfg, page) {
@@ -913,6 +1020,14 @@ async function stickyBars(cfg, page) {
   ok('  (control) a box with a few pixels showing below the tab bar keeps its list, beside it and on top',
     p.onTop && shown(open) && showing > 1 && showing < 10 && shown(sliver) && sliver.onTop > 0 && besideBox(sliver),
     { bars, showing, open: brief(open), sliver: brief(sliver) });
+
+  // The box under the tab bar alone, below the header: the band the review
+  // first found it in on tracker (a box at 85-112 under a tab bar at 55-120).
+  await wheelBoxTo(page, SUP, MARGIN, bars.header + 3, 1.5);
+  const tabOnly = await look(page, SUP);
+  const underTab = tabOnly.box.top >= bars.header && tabOnly.box.bottom <= bars.stuck - 1 && tabOnly.across.every(a => a === 'tab bar');
+  ok('  wheeled under the tab bar alone (the tab bar is what is on top across the box, below the header), the list is out of sight, none of it on top',
+    underTab && hidden(tabOnly), { bars, tabOnly: brief(tabOnly) });
 
   // The box wholly under the bars: under the header, the tab bar's top edge
   // just below it.
@@ -954,6 +1069,9 @@ async function freshLoad(cfg, browser) {
     await splitDialogFocus(cfg, page);
     await leftEdge(cfg, page);
     await stickyBars(cfg, page);
+    await splitDeliveryFocus(cfg, page);
+    // Last: the page stays zoomed in after it.
+    await leftEdgeZoomed(cfg, page);
     ok(`  (control) ${cfg.file} ran with no errors on the fresh load`, errors.length === 0, errors);
   } finally {
     await ctx.close();

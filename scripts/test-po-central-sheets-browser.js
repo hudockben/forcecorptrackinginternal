@@ -851,6 +851,54 @@ async function splitDialogFocus(browser) {
     await sleep(200);
     const onOpener = await page.evaluate(sel => !document.getElementById('split-dlg') && document.activeElement === document.querySelector(sel), SPLIT_BTN);
     ok('Cancel puts the focus back on the ⇄ that opened the dialog', onOpener, await focusAt(page, '#split-dlg'));
+
+    // Escape: the way out of a dialog that keeps the keyboard inside it.
+    // After a click on its text, which leaves the focus on the page's body.
+    const reopen = async () => {
+      // One left open (Escape did not close it before) is cancelled first.
+      if (await page.$('#split-dlg')) {
+        const c = await rectOf(page, '#split-cancel');
+        await press(page, false, c.x, c.y);
+        await sleep(200);
+      }
+      const b = await wheelPageTo(page.locator(SPLIT_BTN).first());
+      await press(page, false, b.x, b.y);
+      await page.waitForSelector('#split-dlg');
+      await sleep(200);
+    };
+    await reopen();
+    const title = await page.evaluate(() => {
+      const t = [...document.querySelectorAll('#split-dlg div')].find(d => d.textContent.trim() === 'Split this delivery across jobs');
+      const r = t.getBoundingClientRect();
+      return { x: r.left + 20, y: (r.top + r.bottom) / 2 };
+    });
+    await press(page, false, title.x, title.y);
+    await sleep(120);
+    const before = await focusAt(page, '#split-dlg');
+    await page.keyboard.press('Escape');
+    await sleep(200);
+    const esc = await page.evaluate(sel => ({ open: !!document.getElementById('split-dlg'), onOpener: document.activeElement === document.querySelector(sel) }), SPLIT_BTN);
+    ok('Escape closes the split dialog, even after a click on its text, and puts the focus back on the ⇄', !esc.open && esc.onOpener, { before, ...esc });
+
+    // Split delivery redraws the order: the delivery's new ⇄ takes the focus.
+    await reopen();
+    const even = await rectOf(page, '#split-even');
+    await press(page, false, even.x, even.y);
+    await sleep(120);
+    const okBtn = await rectOf(page, '#split-ok');
+    await press(page, false, okBtn.x, okBtn.y);
+    await sleep(300);
+    const after = await page.evaluate(sel => ({
+      open: !!document.getElementById('split-dlg'),
+      onTheDelivery: document.activeElement === document.querySelector(sel),
+      focus: document.activeElement ? document.activeElement.tagName + (document.activeElement.title ? ' "' + document.activeElement.title.slice(0, 30) + '"' : '') : null,
+    }), SPLIT_BTN);
+    const split = await until(async () => {
+      const po = (await storedOrders()).find(p => p.po_number === 'PO-0385');
+      return po && (po.lines || []).length > 1 ? po : null;
+    }, 6000);
+    ok('after Split delivery the focus is on that delivery\'s ⇄ again, not the page\'s body, and the split is stored',
+      !after.open && after.onTheDelivery && Boolean(split), { ...after, deliveriesStored: split ? split.lines.length : 0 });
   } finally {
     await ctx.close();
   }
