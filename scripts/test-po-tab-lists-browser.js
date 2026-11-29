@@ -868,6 +868,34 @@ async function splitDialogFocus(cfg, page) {
   if (await page.$('#po-split-dlg')) { await pressElement(page, '#po-split-cancel'); await sleep(150); }
 }
 
+// The keys with the list out of sight under the bars: ArrowDown first brings
+// the box out below them (the page's scroll-padding), and its list with it.
+async function keysUnderTheBars(cfg, page) {
+  console.log(`\n[${cfg.file}: 1280x700, ArrowDown on a Supplier list out of sight under the bars]`);
+  await page.setViewportSize({ width: 1280, height: 700 });
+  await settle(page);
+  const ID = P + 'po404';
+  const SUP = `[data-po-id="${ID}"][data-po-field="supplier"]`;
+  await wheelBoxTo(page, SUP, MARGIN, 330, 3);
+  const was = (await storedOrder(cfg, ID)).supplier;
+  const p = await pressBox(page, SUP);
+  await wheelBoxTo(page, SUP, MARGIN, 30, 1.5);   // wholly under the bars
+  const under = await look(page, SUP);
+  await page.keyboard.press('ArrowDown');
+  await settle(page);
+  const down = await look(page, SUP);
+  const bar = a => a === 'header' || a === 'tab bar' || a === 'off screen';
+  // Before: the box stayed under the bars and the highlight moved through a
+  // list nobody could see.
+  ok('  ArrowDown on its list out of sight under the bars first brings the box out below them, its list shown beside it',
+    p.onTop && hidden(under) && under.across.every(bar) && down.focused && !down.across.some(bar) && shown(down) && down.onTop > 0 && besideBox(down),
+    { under: brief(under), down: brief(down) });
+  await page.keyboard.press('Escape');
+  await sleep(300);
+  const now = (await storedOrder(cfg, ID)).supplier;
+  ok('  (control) and Escape then backs out of it, the supplier as it was', now === was, { was, now });
+}
+
 /** The split dialog opened again with a real click on the ⇄; one left open is cancelled first. */
 async function reopenSplitDialog(page, opener) {
   if (await page.$('#po-split-dlg')) { await pressElement(page, '#po-split-cancel'); await sleep(150); }
@@ -1069,6 +1097,7 @@ async function freshLoad(cfg, browser) {
     await splitDialogFocus(cfg, page);
     await leftEdge(cfg, page);
     await stickyBars(cfg, page);
+    await keysUnderTheBars(cfg, page);
     await splitDeliveryFocus(cfg, page);
     // Last: the page stays zoomed in after it.
     await leftEdgeZoomed(cfg, page);
