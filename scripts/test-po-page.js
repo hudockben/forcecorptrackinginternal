@@ -61,8 +61,9 @@ const EDIT_BOOKKEEPING = [
   'var migratePO = typeof migratePO === "function" ? migratePO : function () {};',
   ...['noteEdit', 'pendingEdits', 'clearSentEdits', 'editedFieldsFor', 'adoptStoredFields', 'isTyping',
       'lineEditKey', 'lineEditSplit', 'editedLinesFor', 'editedLineFieldsFor', 'adoptStoredLines',
-      // adoptStoredFields takes the order's other jobs back one by one.
-      'poSplitsOf']
+      // adoptStoredFields takes the order's other jobs back one by one, each
+      // with its keys in one order.
+      'poSplitsOf', 'splitInOrder']
     .map(n => requireFn(PAGE, n, 'purchase-orders.html')),
 ].join('\n');
 
@@ -1334,8 +1335,12 @@ console.log('\n[totals on the surface the user is looking at]');
     /\['tbl', 'card'\]\.forEach\(sfc =>/.test(PAGE));
   assert('the RUNNING TOTAL row updates too, instead of contradicting the header',
     /set\('run-tot-' \+ po\.id/.test(PAGE) && /id="run-qty-' \+ idAttr\(po\.id\)/.test(PAGE));
-  assert('and the doc-count load waits rather than stealing focus',
-    /el\.addEventListener\('blur', \(\) => render\(\), \{ once: true \}\)/.test(PAGE));
+  // Held back to the box's blur, the re-render ran inside that blur and
+  // rebuilt the table under the click or Tab that caused it, which then went
+  // nowhere. The counts are painted where they stand instead.
+  assert('and the doc-count load paints the paperclips in place, never re-rendering',
+    /loadDocCounts\(\)\.then\(paintOrderClips\);/.test(PAGE)
+    && !/addEventListener\('blur', \(\) => render\(\)/.test(PAGE));
 }
 
 console.log('\n[ids inside handler attributes]');
@@ -1758,7 +1763,7 @@ console.log('\n[a keystroke while a delete is in flight]');
     async function api(method, path) { calls.push(method + ' ' + path); return {}; }
   `, ctx);
   vm.runInContext(EDIT_BOOKKEEPING, ctx);
-  ['savePO', '_savePONow', '_savePOWrite', 'deletePO', 'setField']
+  ['savePO', '_savePONow', '_savePOWrite', 'deletePO', 'dropOrderRows', 'setField']
     .forEach(n => {
       const src = requireFn(PAGE, n, 'purchase-orders.html');
       // requireFn brace-matches from `function <name>`; async declarations lose
@@ -1823,7 +1828,7 @@ console.log('\n[a keystroke while a delete is in flight]');
     async function api(method, path) { calls.push(method + ' ' + path); return {}; }
   `, ctx2);
   vm.runInContext(EDIT_BOOKKEEPING, ctx2);
-  ['savePO', '_savePONow', '_savePOWrite', 'deletePO']
+  ['savePO', '_savePONow', '_savePOWrite', 'deletePO', 'dropOrderRows']
     .forEach(n => vm.runInContext(
       (/^(deletePO|_savePOWrite)$/.test(n) ? 'async ' : '') +
       requireFn(PAGE, n, 'purchase-orders.html'), ctx2));
@@ -1898,7 +1903,7 @@ console.log('\n[a keystroke while a delete is in flight]');
     }
   `, ctx3);
   vm.runInContext(EDIT_BOOKKEEPING, ctx3);
-  ['savePO', '_savePONow', '_savePOWrite', 'deletePO', 'setField']
+  ['savePO', '_savePONow', '_savePOWrite', 'deletePO', 'dropOrderRows', 'setField']
     .forEach(n => vm.runInContext(
       (/^(deletePO|_savePOWrite)$/.test(n) ? 'async ' : '') +
       requireFn(PAGE, n, 'purchase-orders.html'), ctx3));
@@ -2156,8 +2161,12 @@ console.log('\n[cost / sub code, vendor and received by are typeahead pickers]')
   // A press that began inside the sheet and was let go over the backdrop is
   // sent to the backdrop as a click, and read as a tap beside the sheet.
   assert('only a press that began on the backdrop closes the scan sheet',
-    /_pressOnScanBackdrop = e\.target === this;/.test(PAGE)
+    /_pressOnScanBackdrop = e\.target === this\b/.test(PAGE)
     && /addEventListener\('click', function \(e\) \{\s*\n\s*if \(!_pressOnScanBackdrop\) return;/.test(PAGE));
+  // A press beside the sheet with one of its lists open closes the list, as
+  // Escape does — not the sheet, and the scan with it.
+  assert('  and not one that closes one of its lists',
+    /_pressOnScanBackdrop = e\.target === this && !this\.querySelector\('\.cb-menu:not\(\[hidden\]\)'\);/.test(PAGE));
 
   // Behavioural: the page's own picker, run in a real DOM with the inline
   // handlers live, against one paving job.

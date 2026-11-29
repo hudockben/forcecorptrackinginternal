@@ -5425,19 +5425,24 @@ function _cbPositionFixed(input, menu) {
   // leaves out the page's scrollbar, and reads 0 where nothing is laid out,
   // hence the fallback.
   const vv = window.visualViewport;
-  const vTop = vv ? vv.offsetTop : 0;
+  let vTop = vv ? vv.offsetTop : 0;
   const vLeft = vv ? vv.offsetLeft : 0;
   const vBottom = vv ? vTop + vv.height : window.innerHeight;
   const vRight = vv ? vLeft + vv.width : (document.documentElement.clientWidth || window.innerWidth);
   // A box out of sight (its table scrolled sideways past it, or the page)
-  // takes its list with it. Pinned to the window, the list stayed on screen
-  // over other rows with no box beside it, and a pick from it went to the
-  // hidden box. Hidden, not closed: closing commits what is typed in the box.
-  // It shows again when the box scrolls back. A box or a scroll box with no
-  // size has no layout to go by, and is left out.
+  // takes its list with it. So does one gone under the page's header or tab
+  // bar, which stay on top as the page scrolls. Pinned to the window, the
+  // list stayed on screen over other rows, or over the bars' own tabs and
+  // buttons, with no box beside it, and a pick from it went to the hidden box.
+  // Hidden, not closed: closing commits what is typed in the box. It shows
+  // again when the box scrolls back. The bars do not count for a box in a
+  // modal, which sits above them; for the rest, no list opens up over them
+  // either. A box or a scroll box with no size has no layout to go by, and is
+  // left out.
   if (r.width || r.height) {
     let top = Math.max(r.top, vTop), bottom = Math.min(r.bottom, vBottom);
     let left = Math.max(r.left, vLeft), right = Math.min(r.right, vRight);
+    let inModal = false;
     for (let el = input.parentElement; el && el !== document.body; el = el.parentElement) {
       const cs = getComputedStyle(el);
       if (/auto|scroll|hidden|clip/.test(cs.overflowX + ' ' + cs.overflowY)) {
@@ -5447,7 +5452,14 @@ function _cbPositionFixed(input, menu) {
           left = Math.max(left, c.left); right = Math.min(right, c.right);
         }
       }
-      if (cs.position === 'fixed') break;
+      if (cs.position === 'fixed') { inModal = true; break; }
+    }
+    if (!inModal) {
+      document.querySelectorAll('header, .tab-bar, .crm-sub-bar').forEach(bar => {
+        const b = bar.getBoundingClientRect();
+        if (b.height && !bar.contains(input)) vTop = Math.max(vTop, b.bottom);
+      });
+      top = Math.max(top, vTop);
     }
     if (bottom <= top || right <= left) { menu.style.visibility = 'hidden'; return; }
   }
@@ -5457,9 +5469,10 @@ function _cbPositionFixed(input, menu) {
   // The menu is as wide as its longest option (up to the cap on .cb-menu), so
   // it can be far wider than its box. Opened near the right edge it would run
   // off the screen and hide the end of the very label it widened to show, so
-  // it slides back in.
-  const over = r.left + menu.offsetWidth - (vRight - 8);
-  if (over > 0) menu.style.left = Math.max(vLeft + 8, r.left - over) + 'px';
+  // it slides back in. Nor does it start off the left edge: from a box partly
+  // scrolled off it, every option started off the screen, and the code at the
+  // start of each with it.
+  menu.style.left = Math.max(vLeft + 8, Math.min(r.left, vRight - 8 - menu.offsetWidth)) + 'px';
   // A box with others under it in the same cell (Procurement's Vendor over
   // its Quote #, Contact over its Email — marked data-cb-anchor) opens its
   // menu below the whole cell: dropped from the box itself, the menu lay
@@ -8700,6 +8713,19 @@ function _migratePOs(list = purchaseOrders) {
       l.tax_pct = String(pct);
       _recalcLineTax(l);   // keep the stored dollars and the shown dollars identical
     });
+    // Its jobs' keys in one order. The server answers a save with them in one
+    // order and a read in another, and the same jobs compared as text read as
+    // changed: the tab was redrawn a moment after a job's code was taken with
+    // Tab, and the cursor went with it.
+    if (Array.isArray(po.splits)) {
+      po.splits = po.splits.map(s => {
+        if (!s || typeof s !== 'object') return s;
+        const out = {};
+        ['id', 'project_id', 'cost_code', 'sub_code'].forEach(k => { if (k in s) out[k] = s[k]; });
+        Object.keys(s).forEach(k => { if (!(k in out)) out[k] = s[k]; });
+        return out;
+      });
+    }
   });
 }
 
@@ -20351,6 +20377,7 @@ function openPOSplitDelivery(poId, lineId) {
   if (!(qty > 0)) { alert('Enter the delivery\'s quantity first, then split it across the jobs.'); return; }
   const uc = _poNum0(line.unit_cost);
   const own = _poLineJob(po, line).split;
+  const from = document.activeElement;
   const old = document.getElementById('po-split-dlg');
   if (old) old.remove();
   const dlg = document.createElement('div');
@@ -20406,9 +20433,25 @@ function openPOSplitDelivery(poId, lineId) {
     inputs.forEach((i, n) => { i.value = String(n === inputs.length - 1 ? Math.round((qty - each * (inputs.length - 1)) * 1e4) / 1e4 : each); });
     paint();
   });
-  const close = () => dlg.remove();
+  // Back to what opened it, as a dialog does.
+  const close = () => {
+    dlg.remove();
+    if (from && from !== document.body && from.isConnected) from.focus({ preventScroll: true });
+  };
   dlg.querySelector('#po-split-cancel').addEventListener('click', close);
   dlg.addEventListener('mousedown', e => { if (e.target === dlg) close(); });
+  // Tab and Shift+Tab go round the dialog's own controls. Past its last one
+  // the focus walked into the page under it: onto a header button, which
+  // Enter then pressed, or onto an order's box, which took the typing.
+  dlg.addEventListener('keydown', e => {
+    if (e.key !== 'Tab') return;
+    const f = [...dlg.querySelectorAll('input, button, select, textarea')].filter(el => !el.disabled);
+    if (!f.length) return;
+    const at = f.indexOf(document.activeElement);
+    if (e.shiftKey ? at > 0 : (at >= 0 && at < f.length - 1)) return;
+    e.preventDefault();
+    (e.shiftKey ? f[f.length - 1] : f[0]).focus();
+  });
   dlg.querySelector('#po-split-ok').addEventListener('click', () => {
     const all = read();
     const parts = all.filter(p => p.qty > 0);
