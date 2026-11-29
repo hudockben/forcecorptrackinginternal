@@ -938,6 +938,8 @@ function pageSandbox({ answer, canEdit = true, settle, orders, body = '' } = {})
     async function api(method, path) { gets.push(method + ' ' + path); return __answer(path); }
     async function settleOrderSave(po) { settled.push({ po: po.id, after: gets.length }); return __settle(po); }
     function lockBodyScroll() { locks++; }
+    // The page behind a sheet made inert, and the focus moved in: not what is under test here.
+    function overlayShown() {}
     function toast(msg, kind) { toasts.push(msg); }
     function capsFor() { return { canEdit: ${canEdit ? 'true' : 'false'} }; }
     function divLabel(d) { return d === 'paving' ? 'Paving' : d; }
