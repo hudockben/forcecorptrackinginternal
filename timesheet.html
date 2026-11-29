@@ -514,6 +514,42 @@
       border-top: 1px dashed var(--border);
       line-height: 1.4;
     }
+    /* How payroll split an approved day — see payrollSplitHtml. Quieter than
+       the hours above it: the card's own total is still what he is paid. */
+    .entry-split {
+      font-size: 0.75rem;
+      color: var(--muted);
+      background: var(--surface2);
+      border-radius: 6px;
+      padding: 0.45rem 0.6rem;
+      line-height: 1.4;
+    }
+    .entry-split-title {
+      font-size: 0.62rem;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 0.2rem;
+    }
+    .entry-split ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.15rem;
+    }
+    .entry-split li { display: flex; gap: 0.5rem; }
+    .split-hours {
+      flex: 0 0 auto;
+      min-width: 3.4rem;
+      color: var(--text);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .split-what { min-width: 0; overflow-wrap: anywhere; }
+    .split-win  { white-space: nowrap; }
 
     /* ── Toast / inline message ── */
     .msg {
@@ -2869,8 +2905,11 @@
       let entries = [];
       let failures = [];
 
+      // include=payroll_split asks the server how payroll split each approved
+      // day (see payrollSplitHtml). Drafts are never approved, so their slice
+      // has nothing to ask about.
       if (scopeUnbounded) {
-        const r = await fetchEntriesSlice('/api/timesheet-entries', 'all-entries');
+        const r = await fetchEntriesSlice('/api/timesheet-entries?include=payroll_split', 'all-entries');
         if (r.error) failures.push(r.error); else entries = r.entries;
         scope.textContent = 'All entries';
         if (btn) { btn.textContent = 'Show recent only'; btn.style.display = ''; }
@@ -2881,7 +2920,7 @@
         // would otherwise become invisible to the field worker.
         const [draftsR, recentR] = await Promise.all([
           fetchEntriesSlice('/api/timesheet-entries?status=draft', 'drafts'),
-          fetchEntriesSlice(`/api/timesheet-entries?status=submitted_approved&from=${fromS}&to=${toS}`, 'recent'),
+          fetchEntriesSlice(`/api/timesheet-entries?status=submitted_approved&from=${fromS}&to=${toS}&include=payroll_split`, 'recent'),
         ]);
         const byId = new Map();
         if (draftsR.error) failures.push(`drafts: ${draftsR.error}`);
@@ -2959,6 +2998,7 @@
         // the same date read as an accidental double submission.
         const split = splitLabel(e)
           ? `<span class="badge badge-split">${escapeHtml(splitLabel(e))}</span>` : '';
+        const paySplit = payrollSplitHtml(e);
         return `
           <div class="entry ${isDraft ? 'draft' : ''}" ${isDraft ? `onclick="editEntry('${e.id}')"` : ''}>
             <div class="entry-head">
@@ -2972,6 +3012,7 @@
               <div class="entry-meta">${meta}${ran.length ? `<br/>Ran: ${escapeHtml(ran.join(', '))}` : ''}</div>
               ${hours ? `<div class="entry-hours">${hours}</div>` : ''}
             </div>
+            ${paySplit}
             ${audit ? `<div class="entry-audit">${audit}</div>` : ''}
           </div>
         `;
@@ -2987,6 +3028,46 @@
       const idx = Number(e.split_index), cnt = Number(e.split_count);
       if (!Number.isFinite(idx) || !Number.isFinite(cnt) || cnt < 2) return '';
       return `Split ${idx}/${cnt}`;
+    }
+
+    // How payroll split an approved day, when it did — the payroll_split the
+    // list hands back (attachPayrollSplit in api/timesheet-entries.js). The
+    // card above is the day as he filed it; this is where its hours were
+    // posted: which customer or job, which grid, the clock window, the hours.
+    // Nothing priced is ever on it, and a day posted exactly as filed has none.
+    //
+    // The dust grids' names mirror HAUL_DESTS in payroll.html, so the driver
+    // and the approver call the same grid the same thing.
+    const SPLIT_GRID_LABEL = {
+      dust: 'Dust Control Tracking',
+      ob:   'Other Billing',
+      ees:  'Other Billing - Non Billable',
+    };
+    // Where one piece went, as far as it differs from the card: on the card's
+    // own division only the dust grid is news; anywhere else, the division too.
+    function splitPieceWhere(e, p) {
+      const grid = p.division === 'dust' ? (SPLIT_GRID_LABEL[p.grid] || SPLIT_GRID_LABEL.dust) : '';
+      if (p.division === e.division) return grid;
+      const div = prettyDivision(p.division);
+      if (!grid) return div;
+      return grid.startsWith('Dust Control') ? grid : `${div} · ${grid}`;
+    }
+    function payrollSplitHtml(e) {
+      const pieces = (e && e.status === 'approved' && Array.isArray(e.payroll_split)) ? e.payroll_split : [];
+      if (!pieces.length) return '';
+      const lines = pieces.map(p => {
+        const what = [String(p.label || '').trim(), splitPieceWhere(e, p)].filter(Boolean)
+          .map(escapeHtml).join(' · ');
+        const win = p.start && p.end
+          ? ` <span class="split-win">(${escapeHtml(p.start)}–${escapeHtml(p.end)})</span>` : '';
+        const hrs = (p.hours != null && Number.isFinite(Number(p.hours))) ? `${Number(p.hours).toFixed(2)} h` : '';
+        // The space between the spans is for copy and screen readers; the flex
+        // gap does the spacing on screen.
+        return `<li><span class="split-hours">${hrs}</span> <span class="split-what">${what}${win}</span></li>`;
+      }).join('');
+      // One piece is a day moved whole — to another customer or another job.
+      const title = pieces.length > 1 ? 'Split by payroll' : 'Moved by payroll';
+      return `<div class="entry-split"><div class="entry-split-title">${title}</div><ul>${lines}</ul></div>`;
     }
 
     function entryAuditLine(e) {
