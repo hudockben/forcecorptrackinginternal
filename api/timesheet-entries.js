@@ -14,6 +14,11 @@
  *            ?user_id=N      (admin only — one named user)
  *            ?scope=all      (admin only — every user in the company)
  *            ?division=X     (admin only — filter by which division was worked)
+ *            ?include=payroll_split  — on the caller's OWN rows only: how
+ *                           payroll split each approved day, as
+ *                           payroll_split: [{ division, grid?, label, start?,
+ *                           end?, hours }] (see attachPayrollSplit). Labels,
+ *                           clocks and hours — never a rate or a cost code.
  *
  *   POST   /api/timesheet-entries                       — create draft
  *     Body matches entry shape; status forced to 'draft'.
@@ -4333,6 +4338,233 @@ async function dustSplitForEntry(sql, companyCode, entry) {
   return { rows, row: rows[0] || null };
 }
 
+// ── The split, as the man who filed the day reads it back ─────────────────
+// timesheet.html shows a day the way it was filed: one card, the job he
+// picked, his clock, his hours. Payroll can then split that day at approval —
+// across hauls and customers, across the dust office's three grids, or partly
+// onto another division's job — and none of that reached the card. A driver
+// whose afternoon was billed to another customer's Other Billing had no way to
+// see it, and his card read as if nothing had moved.
+//
+// So the card is told, off the rows the approval actually posted: the same rows
+// Edit Row reopens on (dustSplitForEntry, obSplitForEntry, eesSplitForEntry,
+// truckingSplitForEntry), so the card and payroll's modal cannot describe one
+// day two ways. A turf / paving / Kiewit day reads its accepted split instead —
+// proposed_split once coded_source says the approver wrote it, which approve
+// and resplit both do. Its hours and destinations are what the posted
+// daily_tracking rows carry, and they stay that way: the tracker may re-code
+// those rows but refuses to move their hours (see daily-rows.js).
+//
+// Deliberately thin: who or what the hours went to, which grid, the clock
+// window, the hours. No rate, no haul fee, no price, no gallons and no cost
+// code — ?action=split is payroll-only because those rows carry the customer's
+// money, and the list strips cost codes from anyone who cannot code. This goes
+// to the employee, so it is built from labels, clocks and hours alone.
+
+// The entry a timesheet-injected row came from: "tsd-901-row", "tso-901-2",
+// "tse-901-row" and "tst-901-3" all came from 901.
+function injectedRowEntryId(rowId) {
+  const m = /^ts[deot]-(\d+)-/.exec(String(rowId || ''));
+  return m ? m[1] : null;
+}
+
+/**
+ * The rows of one blob grid injected from any of `entryIds`, filtered in the
+ * database. The blob is the whole company's grid and one employee's page needs
+ * a handful of its rows, so this never pulls the array across to sift it here.
+ * `tag` is the four-character id prefix the grid's injector stamps.
+ */
+async function injectedBlobRowsFor(sql, companyCode, blobKey, tag, entryIds) {
+  if (!entryIds.length) return [];
+  const rows = await sql`
+    SELECT elem AS row
+      FROM app_data,
+           jsonb_array_elements(CASE WHEN jsonb_typeof(value) = 'array'
+                                     THEN value ELSE '[]'::jsonb END) AS elem
+     WHERE key = ${`${companyCode}:${blobKey}`}
+       AND jsonb_typeof(elem) = 'object'
+       AND left(elem->>'id', 4) = ${tag}
+       AND split_part(elem->>'id', '-', 2) = ANY(${entryIds})
+  `;
+  return rows.map(r => r && r.row).filter(r => r && typeof r === 'object');
+}
+
+function rowsByInjectedEntry(rows) {
+  const by = new Map();
+  for (const r of rows || []) {
+    const id = injectedRowEntryId(r && r.id);
+    if (id == null) continue;
+    if (!by.has(id)) by.set(id, []);
+    by.get(id).push(r);
+  }
+  return by;
+}
+
+const _splitHhmm = v => String(v == null ? '' : v).slice(0, 5);
+const _splitHours = v =>
+  (v == null || String(v).trim() === '' || !Number.isFinite(Number(v))) ? null : _r2(Number(v));
+const _sameName = (a, b) =>
+  String(a == null ? '' : a).trim().toLowerCase() === String(b == null ? '' : b).trim().toLowerCase();
+
+/**
+ * A dust customer haul's pieces, one per haul in the day's order, from the
+ * three grids a haul can post to. Hours are the haul's own clock window, which
+ * is what each of those grids bills (see legHours) — so on a split day they add
+ * up to the clock, not to the lunch-deducted figure on the card.
+ */
+function dustHaulPieces(dustRows, obRows, eesRows) {
+  const legs = [];
+  const add = (grid, leg, label, start, end) => {
+    // An id carrying the prefix but naming no leg is no haul of this day — the
+    // rule Edit Row's readers apply, and for the same reason.
+    if (leg == null) return;
+    legs.push({ leg, grid, label, start, end });
+  };
+  for (const r of dustRows || []) add('dust', dustRowIndexFromId(r.id), r.company, _splitHhmm(r.start_time), _splitHhmm(r.end_time));
+  for (const r of obRows || [])   add('ob', obRowIndexFromId(r.id), r.customer, _splitHhmm(r.start_time), _splitHhmm(r.end_time));
+  for (const r of eesRows || [])  add('ees', eesOtherRowIndexFromId(r.id), r.customer, _splitHhmm(r.actual_start), _splitHhmm(r.actual_end));
+  legs.sort((a, b) => (a.leg - b.leg) || (LEG_DESTS.indexOf(a.grid) - LEG_DESTS.indexOf(b.grid)));
+  return legs.map(l => ({
+    division: 'dust',
+    grid:     l.grid,
+    label:    String(l.label == null ? '' : l.label),
+    start:    l.start,
+    end:      l.end,
+    hours:    _splitHours(legHours(l.start, l.end)),
+  }));
+}
+
+/**
+ * A trucking day's pieces, one per Truck Tracking row in leg order. Hours are
+ * the row's own total_hours: on a split day the lunch comes off the hauls and
+ * the travel rides on the first (see insertTruckingRows), so these are the
+ * figures that add up to his day.
+ */
+function truckHaulPieces(rows) {
+  return (rows || [])
+    .map(r => ({ r, leg: truckRowLegIndex(r.id) }))
+    .sort((a, b) => a.leg - b.leg)
+    .map(({ r }) => ({
+      division: 'trucking',
+      label:    String(r.customer == null ? '' : r.customer),
+      start:    _splitHhmm(r.actual_start),
+      end:      _splitHhmm(r.actual_end),
+      hours:    _splitHours(r.total_hours),
+    }));
+}
+
+/**
+ * A turf / paving / Kiewit day's pieces, from the split the approver accepted:
+ * his labour hours per job, cost codes folded away. Rows on the same job sum to
+ * one piece; a row sent to a blob tab — a haul, a pad, a quarry row — is its own
+ * piece, exactly as it posted. Null when no accepted split is on the entry.
+ */
+function jobSplitPieces(entry) {
+  if (!entry || entry.coded_source !== 'approve' || !Array.isArray(entry.proposed_split)) return null;
+  const pieces = [];
+  const byJob  = new Map();
+  for (const row of entry.proposed_split) {
+    if (!row || typeof row !== 'object') continue;
+    // Labour only. A row carrying equipment hours alone is the machine's time,
+    // not his, and the labour column is the one validateSplit makes add up to
+    // the day he is paid for.
+    const hours = _r2(Number(row.labor_hours) || 0);
+    if (!(hours > 0)) continue;
+    const dest = splitDestOf(entry, row);
+    if (dest.home || AUTO_INJECT_DIVISIONS.includes(dest.division)) {
+      const key = `${dest.division}::${dest.job_id}`;
+      let p = byJob.get(key);
+      if (!p) {
+        p = { division: dest.division, label: String(dest.job_label == null ? '' : dest.job_label), hours: 0 };
+        byJob.set(key, p);
+        pieces.push(p);
+      }
+      p.hours = _r2(p.hours + hours);
+    } else {
+      const x = (dest.extras && typeof dest.extras === 'object') ? dest.extras : {};
+      pieces.push({
+        division: dest.division,
+        ...(dest.division === 'dust' ? { grid: legDest(x) } : null),
+        label:    String(dest.job_label == null ? '' : dest.job_label),
+        start:    _splitHhmm(x.start_time),
+        end:      _splitHhmm(x.end_time),
+        hours,
+      });
+    }
+  }
+  return pieces;
+}
+
+/**
+ * Put `payroll_split` on each of `entries` that payroll split: an array of
+ * { division, grid?, label, start?, end?, hours } pieces in the day's order.
+ * Left off a day that posted exactly as it was filed — one piece, on the job or
+ * customer he picked — because that card already tells the truth.
+ *
+ * Every read is batched across the list: one query per grid, however many days
+ * are on the page.
+ */
+async function attachPayrollSplit(sql, companyCode, entries) {
+  const approved = (entries || []).filter(e => e && e.status === 'approved' && e.entry_type === 'daily');
+  if (!approved.length) return entries;
+  const dustIds  = approved.filter(e => needsDustTrackingRow(e)).map(e => String(e.id));
+  const truckIds = approved.filter(e => e.division === 'trucking').map(e => String(e.id));
+
+  const [dustRows, obRows, eesRows, truckRows] = await Promise.all([
+    dustIds.length ? sql`
+      SELECT id, company, start_time, end_time FROM dust_control_entries
+       WHERE company_code = ${companyCode}
+         AND left(id, 4) = 'tsd-'
+         AND split_part(id, '-', 2) = ANY(${dustIds})
+    ` : [],
+    injectedBlobRowsFor(sql, companyCode, OB_BLOB_KEY, 'tso-', dustIds),
+    injectedBlobRowsFor(sql, companyCode, DUST_EES_OTHER_BLOB, 'tse-', dustIds),
+    injectedBlobRowsFor(sql, companyCode, TRUCK_DIVISION_BLOB, 'tst-', truckIds),
+  ]);
+  const dustBy  = rowsByInjectedEntry(dustRows);
+  const obBy    = rowsByInjectedEntry(obRows);
+  const eesBy   = rowsByInjectedEntry(eesRows);
+  const truckBy = rowsByInjectedEntry(truckRows);
+
+  const found = [];
+  for (const e of approved) {
+    const id = String(e.id);
+    let pieces = null;
+    if (needsDustTrackingRow(e))                         pieces = dustHaulPieces(dustBy.get(id), obBy.get(id), eesBy.get(id));
+    else if (e.division === 'trucking')                  pieces = truckHaulPieces(truckBy.get(id));
+    else if (AUTO_INJECT_DIVISIONS.includes(e.division)) pieces = jobSplitPieces(e);
+    if (pieces && pieces.length) found.push({ e, pieces });
+  }
+
+  // A dust row names its customer as dust_companies spells it when the row is
+  // posted (dustOptionsForEntry), not as the timesheet did when he filed. So a
+  // customer renamed in between would make an untouched day read as one payroll
+  // moved. Asked only about the one-haul days whose names disagree — almost
+  // never — so the ordinary page costs no extra query.
+  const renamed = found.filter(({ e, pieces }) =>
+    needsDustTrackingRow(e) && pieces.length === 1 && !_sameName(pieces[0].label, e.job_label));
+  const nowCalled = new Map();
+  if (renamed.length) {
+    const ids = [...new Set(renamed.map(({ e }) => String(e.job_id)))];
+    const rows = await sql`
+      SELECT id, name FROM dust_companies
+       WHERE company_code = ${companyCode} AND id = ANY(${ids})
+    `;
+    for (const r of rows) nowCalled.set(String(r.id), r.name);
+  }
+
+  for (const { e, pieces } of found) {
+    // One piece, on his own division, under the customer or job he filed — by
+    // its name then or its name now — is the day as filed. The card says so.
+    const asFiled = pieces.length === 1 && pieces[0].division === e.division
+      && (_sameName(pieces[0].label, e.job_label)
+          || (nowCalled.has(String(e.job_id)) && _sameName(pieces[0].label, nowCalled.get(String(e.job_id)))));
+    if (asFiled) continue;
+    e.payroll_split = pieces;
+  }
+  return entries;
+}
+
 /**
  * The dust customers a split leg can be pointed at, each with the men, pads and
  * default rates that customer's own rows are filled from.
@@ -5250,6 +5482,20 @@ module.exports = async (req, res) => {
           await attachWaitingOnCoder(sql, companyCode, entries);
         } catch (err) {
           console.error('[timesheet-entries] waiting_on_coder failed (non-fatal):', err.message);
+        }
+      }
+      // How payroll split each of his approved days — see attachPayrollSplit.
+      // Asked for by timesheet.html, and read only when every row on the page
+      // is the caller's own: it is his day he is reading back, and payroll's
+      // and the coders' screens have Edit Row and the grids for everyone else's.
+      // Before the strip below, because a turf / paving day's pieces are read
+      // off the accepted split that strip removes. Best effort, like the
+      // annotation above: the list is worth showing without it.
+      if (q.include === 'payroll_split' && userF != null && Number(userF) === Number(safeInt(userId))) {
+        try {
+          await attachPayrollSplit(sql, companyCode, entries);
+        } catch (err) {
+          console.error('[timesheet-entries] payroll_split failed (non-fatal):', err.message);
         }
       }
       // Nobody who cannot code is handed a cost code. timesheet.html renders
@@ -7717,6 +7963,12 @@ module.exports._test = {
   removeDustTrackingRows,
   dustHasInjectedRow,
   dustSplitForEntry,
+  // The split on the employee's card — scripts/test-timesheet-payroll-split.js.
+  attachPayrollSplit,
+  injectedBlobRowsFor,
+  dustHaulPieces,
+  truckHaulPieces,
+  jobSplitPieces,
   // Dust "Other Billing" injection — scripts/test-dust-ob-injection.js.
   legDest,
   legHours,
