@@ -26,6 +26,12 @@
       --calc:      #1a1d2e;
     }
 
+    /* A box the keyboard moves to, or that a picker brings into view, stops
+       below the sticky header and tab bar, not under them. Under them, a
+       picker's list goes out of sight with its box (see _cbPositionFixed),
+       so the person saw neither the box with the cursor nor its list. */
+    html { scroll-padding-top: 7.5rem; }
+
     body {
       background: var(--bg);
       color: var(--text);
@@ -4703,6 +4709,16 @@ function cbOnKey(event, input) {
   const state = _cbState.get(input);
   if (!state) return;
   const list = state.filtered;
+  // A list out of sight with its box (see _cbPositionFixed) is not picked
+  // from blind: an arrow or Enter first brings the box back into view, and
+  // the list with it, as typing already does. That Enter only shows it.
+  // Tab still takes the highlighted entry: typing and the arrows bring the
+  // box into view, so it is one the person saw.
+  const menu = input.nextElementSibling;
+  if (menu && menu.style.visibility === 'hidden' && /^(ArrowDown|ArrowUp|Enter)$/.test(event.key)) {
+    input.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (event.key === 'Enter') { event.preventDefault(); return; }
+  }
   if (event.key === 'ArrowDown') {
     event.preventDefault();
     if (list.length) { state.highlight = (state.highlight + 1) % list.length; cbRenderMenu(input); cbScrollHi(input); }
@@ -4792,8 +4808,12 @@ function _cbPositionFixed(input, menu) {
       if (/auto|scroll|hidden|clip/.test(cs.overflowX + ' ' + cs.overflowY)) {
         const c = el.getBoundingClientRect();
         if (c.width || c.height) {
-          top = Math.max(top, c.top); bottom = Math.min(bottom, c.bottom);
-          left = Math.max(left, c.left); right = Math.min(right, c.right);
+          // What it shows is inside its border and scrollbars: a box under a
+          // scroll box's border or scrollbar kept its list on screen.
+          const ct = el.clientHeight ? c.top + el.clientTop : c.top, cb = el.clientHeight ? ct + el.clientHeight : c.bottom;
+          const cl = el.clientWidth ? c.left + el.clientLeft : c.left, cr = el.clientWidth ? cl + el.clientWidth : c.right;
+          top = Math.max(top, ct); bottom = Math.min(bottom, cb);
+          left = Math.max(left, cl); right = Math.min(right, cr);
         }
       }
       if (cs.position === 'fixed') { inModal = true; break; }
@@ -14418,7 +14438,7 @@ function _poLineJobCellHTML(po, line) {
       title="The job this delivery is charged to"
       style="background:var(--surface);border:1px solid var(--border);border-radius:3px;color:var(--text);font-size:0.8rem;outline:none;width:100%;padding:0.1rem 0.2rem">${
       opts.map(([v, l]) => `<option value="${esc(v)}" ${v === job.split ? 'selected' : ''}>${escT(l)}</option>`).join('')}</select>`;
-  const splitBtn = `<button onclick="openPOSplitDelivery('${escJs(po.id)}','${escJs(line.id)}')"
+  const splitBtn = `<button data-split-po="${esc(po.id)}" data-split-line="${esc(line.id)}" onclick="openPOSplitDelivery('${escJs(po.id)}','${escJs(line.id)}')"
       title="Split this delivery across the PO's jobs — a delivery per job, each with its own quantity"
       style="background:none;border:1px solid var(--border);border-radius:4px;color:#93c5fd;cursor:pointer;font-size:0.72rem;padding:0.05rem 0.35rem;flex:0 0 auto">&#8644;</button>`;
   return `<td style="${cell}"><div style="display:flex;align-items:center;gap:0.3rem"><div style="flex:1 1 auto;min-width:0">${sel}</div>${splitBtn}</div></td>`;
@@ -14525,10 +14545,13 @@ function openPOSplitDelivery(poId, lineId) {
   // Tab and Shift+Tab go round the dialog's own controls, wherever the focus
   // is: a click on its text leaves it on the page's body. Past its last one
   // the focus walked into the page under it: onto a header button, which
-  // Enter then pressed, or onto an order's box, which took the typing.
+  // Enter then pressed, or onto an order's box, which took the typing. And
+  // Escape, the way out of a dialog that keeps the keyboard inside it, closes
+  // it.
   function keepTab(e) {
-    if (e.key !== 'Tab') return;
     if (!dlg.isConnected) { document.removeEventListener('keydown', keepTab, true); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (e.key !== 'Tab') return;
     const f = [...dlg.querySelectorAll('input, button, select, textarea')].filter(el => !el.disabled);
     if (!f.length) return;
     const at = f.indexOf(document.activeElement);
@@ -14545,6 +14568,11 @@ function openPOSplitDelivery(poId, lineId) {
     if (all.some(p => p.qty < 0) || Math.abs(parts.reduce((a, p) => a + p.qty, 0) - qty) >= 1e-6) { paint(); return; }
     close();
     _poApplySplitDelivery(po.id, line.id, parts);
+    // The ⇄ close() handed the focus to was redrawn by the split: the
+    // delivery's new one takes it, so the keyboard keeps its place.
+    const again = [...document.querySelectorAll('[data-split-line]')]
+      .find(b => b.dataset.splitPo === String(po.id) && b.dataset.splitLine === String(line.id) && b.offsetParent !== null);
+    if (again && (!document.activeElement || document.activeElement === document.body)) again.focus({ preventScroll: true });
   });
   paint();
   const first = inputs.find(i => !i.value) || inputs[0];
