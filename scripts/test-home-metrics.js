@@ -601,8 +601,10 @@ for (const file of FILES) {
     assert('every tile carries the figure its breakdown lists',
       home.includes('data-sb="${st.key}|*|${x.f}"')
       && (home.match(/\{ f: '(jobs|contract|bid|actual|variance|profit|gp)',/g) || []).length === 17);
+    // The row's own cell shows its label: a year, a month when the sections
+    // are narrowed to a year or less, or "No date" (_homePeriodLabel).
     assert('  and so does every cell of every year row, the year included',
-      home.includes('<td data-sb="${st.key}|${y}|year">${y || \'No date\'}</td>')
+      home.includes('<td data-sb="${st.key}|${y}|year">${esc(_homePeriodLabel(y))}</td>')
       && home.includes('<td data-sb="${st.key}|${y}|${k}">${CELL[k](c)}</td>'));
     assert('  the plain-text row tooltip it replaced is gone', !home.includes('stageRowTip'));
     assert('  the breakdown is rebuilt on every draw, and a pinned one follows its figure',
