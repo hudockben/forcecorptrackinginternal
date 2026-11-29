@@ -6035,6 +6035,48 @@ function _homePeriodView(stageTotals, period) {
   return view;
 }
 
+/** Cost booked by entry date: every job's daily entries, each counted in the
+ *  period its own date falls in, whatever the job's status or dates — the
+ *  money spent in the period. Rows go as the stages' do: years for every
+ *  year, months for a year or less; an entry whose date cannot be read is in
+ *  a '' row of every year's view and in no period (undatedOut). Each row and
+ *  the totals split the cost by the stage the job is in now ('other' for one
+ *  in none, bidding or on hold), and keep a record per job for the breakdown.
+ *  `rowCost` costs an entry as Cost Tracking does (dailyRowCost). `years` is
+ *  every year an entry is dated in, for the year picker. */
+function _homeCostView(projects, period, rowCost) {
+  const bucket = () => ({ jobs: 0, entries: 0, done: 0, ip: 0, aw: 0, other: 0, total: 0, list: [] });
+  const rows = {}, totals = bucket(), years = new Set(), undatedOut = { cost: 0, entries: 0 };
+  (projects || []).forEach(p => {
+    const stage = _homeStageOf(p) || 'other';
+    const name  = p['project-name'] || 'Untitled Project';
+    const mine  = {};
+    (p.dailyRows || []).forEach(r => {
+      const d = _dailySortDate(r.date, '');
+      if (d) years.add(d.slice(0, 4));
+      const key = d ? _homePeriodRow({ year: d.slice(0, 4), date: d }, period) : (period && period.year ? null : '');
+      const v = rowCost(r) || 0;
+      if (key === null) { if (!d) { undatedOut.cost += v; undatedOut.entries++; } return; }
+      const x = mine[key] || (mine[key] = { cost: 0, entries: 0 });
+      x.cost += v;
+      x.entries++;
+    });
+    const keys = Object.keys(mine);
+    if (!keys.length) return;
+    const whole = { id: p.id, name, stage, cost: 0, entries: 0 };
+    keys.forEach(key => {
+      const x = mine[key];
+      const row = rows[key] || (rows[key] = bucket());
+      row.jobs++; row.entries += x.entries; row[stage] += x.cost; row.total += x.cost;
+      row.list.push({ id: p.id, name, stage, cost: x.cost, entries: x.entries });
+      whole.cost += x.cost; whole.entries += x.entries;
+    });
+    totals.jobs++; totals.entries += whole.entries; totals[stage] += whole.cost; totals.total += whole.cost;
+    totals.list.push(whole);
+  });
+  return { rows, totals, undatedOut, years: [...years] };
+}
+
 /** The period pickers' change: a year ('' for every year) and a part of it;
  *  the part left out keeps the one chosen, so Q1 can be compared year on year. */
 function setHomePeriod(year, part) {
@@ -6513,6 +6555,8 @@ function renderHomeTab() {
   const homeView   = _homePeriodView(stageTotals, period);
   const thisMonth  = _localDateStr().slice(0, 7);
   const periodName = _homePeriodName(period);
+  // The money spent in the period: every daily entry by its own date.
+  const costView   = _homeCostView(projectsList, period, dailyRowCost);
   const pctOf    = (a, b) => (b ? a / b * 100 : 0);
   const burnClr  = pct => 'color:var(--' + (pct >= 100 ? 'red' : pct >= 85 ? 'yellow' : 'green') + ')';
   const marginOf = c => (c.profitBase ? c.profit / c.profitBase * 100 : null);
@@ -6645,6 +6689,7 @@ function renderHomeTab() {
   const periodYears = (() => {
     const ys = new Set([thisYear]);
     Object.keys(stageYears).forEach(s => Object.keys(stageYears[s]).forEach(y => { if (y) ys.add(y); }));
+    costView.years.forEach(y => ys.add(y));
     if (period.year) ys.add(period.year);
     return [...ys].sort((a, b) => b.localeCompare(a));
   })();
@@ -6659,9 +6704,95 @@ function renderHomeTab() {
         <option value="${v}"${v === period.part ? ' selected' : ''}>${l}</option>`).join('')}
       </select>` : ''}
     </span>`;
+  // ── Cost booked: the money spent in the period ──
+  // The stages count a job whole, in the period of the one date its stage
+  // reads. This card counts money where it was spent: every daily entry in
+  // the period its own date falls in, on any job, split by the stage the job
+  // is in now. Its figures carry data-sb="cost|row|field" like the stages'.
+  const CB_STAGE = { done: 'Completed', ip: 'In Progress', aw: 'Awarded', other: 'Other' };
+  const cbOther  = costView.totals.list.some(j => j.stage === 'other');
+  const CB_COLS  = [['jobs', 'Jobs'], ['done', 'Completed'], ['ip', 'In Progress'], ['aw', 'Awarded']]
+    .concat(cbOther ? [['other', 'Other']] : []).concat([['total', 'Total']]);
+  const cbCell   = (k, c) => (k === 'jobs' ? c.jobs : money0(c[k]));
+  const entries  = n => `${n} ${n === 1 ? 'entry' : 'entries'}`;
+  const CB_TIP   = 'Each daily entry counts in the period its own date falls in, on any job and whatever its status or dates: the money spent in it. '
+                 + 'Costed as on Cost Tracking — the entry\'s imported total where it has one, else its labor, equipment and material — and split by the stage each job is in now.';
+  const costCardHTML = () => {
+    const t    = costView.totals;
+    const keys = Object.keys(costView.rows).sort(_homePeriodOrder);
+    const ys   = keys.filter(k => /^\d{4}$/.test(k)).sort();
+    const span = byMonth ? periodName : !ys.length ? 'no dates set' : ys.length === 1 ? ys[0] : `${ys[0]} – ${ys[ys.length - 1]}`;
+    const share = v => (t.total ? `${fmtPct(v / t.total * 100)} of the cost` : '');
+    const tiles = [
+      { f: 'total', label: 'Cost Booked', value: money0(t.total), style: 'color:var(--stage)', sub: span },
+      { f: 'done',  label: 'On Completed Jobs',   value: money0(t.done), style: '', sub: share(t.done) },
+      { f: 'ip',    label: 'On Jobs In Progress', value: money0(t.ip),   style: '', sub: share(t.ip) },
+      { f: 'aw',    label: 'On Awarded Jobs',     value: money0(t.aw),   style: '', sub: share(t.aw) },
+    ].concat(cbOther ? [{ f: 'other', label: 'On Other Jobs', value: money0(t.other), style: '', sub: 'bidding, on hold' }] : [])
+     .concat([{ f: 'jobs', label: 'Jobs With Entries', value: t.jobs, style: '', sub: entries(t.entries) }]);
+    const rows = keys.map(y => {
+      const c   = costView.rows[y];
+      const cls = (y === '' || /\?$/.test(y)) ? 'stage-yr-none' : (y === thisYear || y === thisMonth) ? 'stage-yr-now' : '';
+      return `<tr${cls ? ` class="${cls}"` : ''}>
+            <td data-sb="cost|${y}|year">${esc(_homePeriodLabel(y))}</td>${CB_COLS.map(([k]) => `<td data-sb="cost|${y}|${k}">${cbCell(k, c)}</td>`).join('')}
+          </tr>`;
+    }).join('');
+    const out   = costView.undatedOut;
+    const notes = out.entries ? `${entries(out.entries)} (${money0(out.cost)}) ${out.entries === 1 ? 'carries' : 'carry'} no date that can be read, so ${out.entries === 1 ? 'it is' : 'they are'} in no period.` : '';
+    return `
+    <section class="stage-card" style="--stage:#a78bfa">
+      <div class="stage-card-head">
+        <span class="stage-dot"></span>
+        <span class="stage-name">Cost Booked</span>
+        <span class="stage-basis" title="${esc(CB_TIP)}">${byMonth ? 'by month of entry' : 'by year of entry'}</span>
+      </div>
+      ${t.jobs === 0 ? `<div class="stage-empty">${byMonth ? `No daily entries dated in ${periodName}.` : 'No daily entries yet.'}</div>` : `
+      <div class="home-metric-strip stage-strip">${tiles.map(tileHTML({ key: 'cost' })).join('')}
+      </div>
+      <div class="stage-table-wrap">
+        <table class="stage-table">
+          <thead><tr>
+            <th title="${esc(CB_TIP)}">${byMonth ? 'Month' : 'Year'}</th>${CB_COLS.map(([, h]) => `<th>${h}</th>`).join('')}
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`}
+      ${notes ? `<div class="stage-note">${notes}</div>` : ''}
+    </section>`;
+  };
+  // A cost figure's breakdown: the jobs whose entries make it, each with its
+  // entries and the cost they book, high to low, and the total that is the
+  // figure. A row's own cell, like its Jobs, lists every job on the row.
+  const costTipHTML = (yr, field, full) => {
+    const all = yr === '*';
+    const c   = all ? costView.totals : costView.rows[yr];
+    const f   = field === 'year' ? 'jobs' : field;
+    if (!c || !(f === 'jobs' || f === 'total' || CB_STAGE[f])) return '';
+    const only  = CB_STAGE[f] ? f : null;
+    const list  = c.list.filter(j => !only || j.stage === only).slice()
+      .sort((a, b) => b.cost - a.cost || a.name.localeCompare(b.name));
+    const shown = full ? list : list.slice(0, STAGE_TIP_MAX);
+    const where = all ? periodName : _homePeriodLabel(yr);
+    const which = all && !byMonth ? 'every daily entry' : yr === '' ? 'each daily entry whose date cannot be read' : `each daily entry dated in ${where}`;
+    const how   = f === 'jobs'
+      ? `The jobs with ${which.replace(/^(every|each) /, 'a ')}, whatever their status or dates. The stage is the one each job is in now.`
+      : `${which.charAt(0).toUpperCase() + which.slice(1)}${only ? ` on a job now ${CB_STAGE[only] === 'Other' ? 'in no stage (bidding, on hold)' : CB_STAGE[only].toLowerCase()}` : ''}, costed as on Cost Tracking — its imported total where it has one, else its labor, equipment and material — added up by job.`;
+    const name  = f === 'jobs' ? 'Jobs With Entries' : f === 'total' ? 'Cost Booked' : 'On ' + CB_STAGE[f] + (f === 'other' ? ' Jobs' : '');
+    const sum   = k => list.reduce((s, j) => s + j[k], 0);
+    return `
+      <div class="stage-tip-head"><span>Cost booked · ${esc(where)}</span>${full ? '<button type="button" class="stage-tip-close" aria-label="Close">&#10005;</button>' : ''}</div>
+      <div class="stage-tip-fig"><span>${name}</span><strong>${cbCell(f, c)}</strong></div>
+      <div class="stage-tip-how">${how}</div>
+      <table class="stage-tip-table">
+        <thead><tr><th>Job</th><th>Stage now</th><th>Entries</th><th class="hl">Cost Booked</th></tr></thead>
+        <tbody>${shown.map(j => `<tr><td>${_cbEsc(j.name)}</td><td>${CB_STAGE[j.stage]}</td><td>${j.entries}</td><td class="hl">${money0(j.cost)}</td></tr>`).join('')}</tbody>
+        ${list.length > 1 ? `<tfoot><tr><td>Total · ${plural(list.length, 'job')}</td><td></td><td>${sum('entries')}</td><td class="hl">${money0(sum('cost'))}</td></tr></tfoot>` : ''}
+      </table>
+      ${list.length > shown.length ? `<div class="stage-tip-more">…and ${list.length - shown.length} more. Click the figure to see them all.</div>` : ''}`;
+  };
   const stageHTML = projectsList.length === 0 ? '' : `
     <p class="home-section-title">Jobs by Stage &amp; Year${atRiskHTML}${periodHTML}<span class="stage-hint">Hover or tap any figure to see how it adds up</span>${perm.canEdit ? '<button type="button" class="stage-years-btn" onclick="openHomeYears()">Set years&hellip;</button>' : ''}</p>
-    <div class="stage-stack">${STAGES.map(stageCardHTML).join('')}
+    <div class="stage-stack">${STAGES.map(stageCardHTML).join('')}${costCardHTML()}
     </div>`;
 
   // ── How each figure was compiled: the hover breakdown ──
@@ -6741,6 +6872,7 @@ function renderHomeTab() {
   };
   _homeStageTipBuild = (key, full) => {
     const [sk, yr, field] = String(key).split('|');
+    if (sk === 'cost') return costTipHTML(yr, field, full);
     const f   = field === 'year' ? 'jobs' : field;   // a year lists its jobs, as its Jobs count does
     const st  = STAGES.find(s => s.key === sk);
     const v   = homeView[sk];
