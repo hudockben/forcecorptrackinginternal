@@ -318,6 +318,12 @@ async function behaviouralChecks(file) {
       fctToken: 't',
       dailyViewProjId: 'p1',
       projectsList: [proj],
+      // The page's history marks, which a Reload that reads the job's rows
+      // whole lands it in (tracker.html and paving.html; the Home tab).
+      _drHistoryWaiting: new WeakSet(),
+      _drHistoryLanded: new WeakSet(),
+      _drBackfillFailed: false,
+      _drRecentFailed: false,
       _aggCacheRowCount: 0,
       _projSubAggCacheRowCount: 0,
       _drSavePending: scenario.pending || {},
