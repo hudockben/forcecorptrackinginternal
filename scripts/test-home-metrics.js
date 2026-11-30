@@ -68,13 +68,12 @@
  * with no month in a "month not set" row; a quarter or a month leaves them
  * out and counts them for the note, by why (_homeNoMonthWhy): filed by hand,
  * no date of their own kind in the year that gives a month, or a month that
- * cannot be read. The period's figures are
- * the year aggregation's own job records added up again, so over every year
- * they must be the year figures exactly, and a year's months, its quarters
- * and its months must add up to that year. A job with no date at all is only
- * in the every-year view. A change of period adds the stages up again from
- * the jobs as they are then, so rows that land after the tab is drawn reach
- * the stage cards.
+ * cannot be read. The period's figures are the year aggregation's own job
+ * records added up again, so over every year they must be the year figures
+ * exactly, and a year's months, its quarters and its months must add up to
+ * that year. A job with no date at all is only in the every-year view. A
+ * change of period adds the stages up again from the jobs as they are then,
+ * so rows that land after the tab is drawn reach the stage cards.
  *
  * Cost Booked, the card under the stages, follows the same pickers and counts
  * money where it was spent: every daily entry, on any job, in the period its
@@ -2023,7 +2022,7 @@ for (const file of STAGE_FILES) {
       return rowsText(fbView(partOf('2026', p))[k].rows) === (wantText(want) || '(none)');
     })),
     () => ['Q1', 'Q2', 'Q3', '05'].map(p => `${p}: ${STAGE_KEYS.map(k => rowsText(fbView(partOf('2026', p))[k].rows)).join(' / ')}`).join(' | '));
-  check('  and leaves the rest out, counted by why: handSetOut filed by hand, otherOut the rest, unreadOut of those the one whose month cannot be read',
+  check('  and leaves the rest out, counted by why: handSetOut filed by hand, otherOut the rest — the completed jobs counted by their Start Date and the awarded one by its Projected Completion among them — unreadOut of those the one whose month cannot be read',
     () => STAGE_KEYS.every(k => PARTS.every(p => {
       const v = fbView(partOf('2026', p))[k], w = FALLBACK_OUT[k];
       return v.handSetOut === w.hand && v.otherOut === w.none + w.unread && v.unreadOut === w.unread;
@@ -2459,7 +2458,7 @@ for (const file of STAGE_FILES) {
   check('  an entry whose date cannot be read is passed over: beside one dated after it, the day; on its own, ""',
     () => afterOf(finished(PC23, ['', 'TBD', '2026-03-15'])) === '2023-09-30' && afterOf(finished(PC23, ['', 'TBD'])) === '',
     () => JSON.stringify([afterOf(finished(PC23, ['', 'TBD', '2026-03-15'])), afterOf(finished(PC23, ['', 'TBD']))]));
-  check('  Substantially Complete and Closed are done, as on the Completed card',
+  check('  Substantially Complete and Closed are done here too, as on the Completed card: the day',
     () => ['Substantially Complete', 'Closed'].every(st => afterOf(finished(PC23, ['2026-03-15'], st)) === '2023-09-30'),
     () => JSON.stringify(['Substantially Complete', 'Closed'].map(st => afterOf(finished(PC23, ['2026-03-15'], st)))));
   check('  and while the job\'s rows older than 90 days are on their way it gives "" whatever its dates, and the day once they are in hand',

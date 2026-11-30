@@ -128,8 +128,8 @@
  * still showing the old one), and an unsent deadline note was wiped; and a
  * Jobs breakdown's Counted by ran past its panel on a phone.
  *
- * Checks marked (control) pass on the code before the pickers too, or, among
- * those added with the last version's, on 3ecdeba: they show the book reads
+ * Checks marked (control) pass on the code before the pickers too (those
+ * added with d41c239's checks, on 3ecdeba too): they show the book reads
  * there as the rest of the checks expect, and that the older rows are held
  * back as the checks on them need. In this Chromium a list closed by Escape or
  * by a click elsewhere takes the option highlighted in it, so an open list's
@@ -698,22 +698,21 @@ const yearList = page => page.evaluate(sel => {
 }, SEL);
 const focusText = f => `focus on ${f.on}${f.on === 'year' || f.on === 'part' ? (f.kept ? ' (the picker as drawn before)' : ' (drawn anew)') : ''}`;
 const frames = page => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-// A click on the heading's words "Jobs by Stage & Year", which nothing
-// answers: the focus goes to the page, and Tab starts from there. `scroll`
-// first brings the heading to the middle of the screen. False when the
-// heading is not drawn.
-async function clickWords(page, scroll = true) {
-  const at = await page.evaluate(scroll => {
+// A click on the heading's words "Jobs by Stage & Year", brought to the
+// middle of the screen, which nothing answers: the focus goes to the page,
+// and Tab starts from there. False when the heading is not drawn.
+async function clickWords(page) {
+  const at = await page.evaluate(() => {
     const box  = document.querySelector('#home-content .stage-period');
     const head = box && box.closest('.home-section-title');
     const words = head && [...head.childNodes].find(n => n.nodeType === 3 && /Jobs by Stage/.test(n.nodeValue));
     if (!words) return null;
-    if (scroll) head.scrollIntoView({ block: 'center' });
+    head.scrollIntoView({ block: 'center' });
     const r = document.createRange();
     r.selectNodeContents(words);
     const b = r.getBoundingClientRect();
     return { x: b.left + 6, y: b.top + b.height / 2 };
-  }, scroll);
+  });
   if (!at) return false;
   await frames(page);
   await page.mouse.click(at.x, at.y);
@@ -995,7 +994,7 @@ async function run(browser, cfg) {
   ok('  a job counts whole in its month: New Year Field\'s December entry is in January\'s actual cost',
     jan && money(jan.cells.actual) === 230000, jan && jan.cells.actual);
   ok('  each card\'s note says who is in its "month not set" row and why: filed by hand, or no date of the stage\'s own kind '
-    + 'in 2026 ("1 with no finish date in 2026")',
+    + 'that says when it happened ("2 with no finish date in 2026", "2 with no start date in 2026")',
     STAGES.every(st => noteOf(v26, st).includes(ROW_NOTE_2026[st])), STAGES.map(st => `${st}: ${noteOf(v26, st)}`).join(' | '));
   ok('  Completed and In Progress say each job counts whole, and point to Cost Booked for the money spent in 2026; '
     + 'Awarded, with nothing spent, does not; nor does any card every year',
@@ -1141,7 +1140,8 @@ async function run(browser, cfg) {
   const q1Bad = viewProblems(vQ1, V_Q1_2026, 'Q1 2026');
   ok('Q1 keeps only the jobs whose own date falls in January to March, the Jobs tiles saying "finished in Q1 2026", "started in Q1 2026"',
     gotQ1 && !q1Bad.length, q1Bad.slice(0, 6).join(' | '));
-  ok('  the jobs with no month leave, with a note saying why: the hand-filed one, and the one with only a Start Date though it is February\'s',
+  ok('  the jobs with no month leave, with a note saying why: the hand-filed one, and the two with only a Start Date, one of '
+    + 'them February\'s',
     STAGES.every(st => vQ1[st] && !vQ1[st].rows.some(r => /\?$/.test(r.key)) && noteOf(vQ1, st).includes(OUT_NOTE_2026[st]('Q1 2026')))
     && vQ1.done && !vQ1.done.rows.some(r => r.key === '2026-02'),
     STAGES.map(st => `${st}: ${noteOf(vQ1, st)}`).join(' | '));
@@ -1720,7 +1720,8 @@ async function openList(browser, cfg) {
 // Then a click on the page, and a second later the whole tab is drawn.
 async function draftNote(browser, cfg) {
   console.log(`\n${cfg.file}: a deadline note being written while a redraw waits`);
-  const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+  // A US locale, so the date box takes month, day, year in that order.
+  const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 }, locale: 'en-US' });
   const o = await openPage(ctx, cfg, { holdBackfill: true });
   const { page } = o;
   const NOTE = 'Pay app for Moon Township, due Friday';
