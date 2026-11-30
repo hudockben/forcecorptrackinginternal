@@ -199,6 +199,9 @@ function evalBidItemBlock(ctx, file, projectKeyVar, indexKey) {
   // bid waits for them); that helper sits just above this block.
   const helper = src.match(/\nfunction _bidSaveOut\([\s\S]+?\n\}\n/);
   if (helper) vm.runInContext('var _bidSavesOut = {};' + helper[0], ctx);
+  // Paving and Kiewit count the job saves out to the server instead.
+  const outHelper = src.match(/\nfunction _projSaveOut\([\s\S]+?\n\}\n/);
+  if (outHelper) vm.runInContext('var _projSavesOut = 0;' + outHelper[0], ctx);
   vm.runInContext(block, ctx);
 }
 

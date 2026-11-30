@@ -535,6 +535,24 @@ function deepNear(a, b, at = '') {
     const ji = rowsOf(PE.buildSectionData(byType('job_info'), def, ctx), 0)[0];
     assert('job card: days worked counts distinct work days (an hours-only day counts, a delivery-only day does not)',
       ji.days_worked === 8 && near(ji.pct_complete, page.bidProjectPct('p1').pct));
+    assert('job card: Invoiced is the one Invoiced to Date figure of a job with no dated invoices', near(ji.invoiced, 80321.09), ji.invoiced);
+    // A job billed in dated pieces (p.invoices, the project card's list): what
+    // was billed is the lines added up, whatever an old figure still says.
+    const billed = (lines, invoiced) => {
+      const d2 = fixture();
+      Object.assign(d2.projects[0], { invoices: lines, invoiced });
+      env.ctx.projectsList = d2.projects;
+      const c2 = PE.makeContext(def, cfgFor(env, d2), { pickedIds: ['p1', 'p2'], today: TODAY, now: NOW });
+      const out = rowsOf(PE.buildSectionData(byType('job_info'), def, c2), 0)[0].invoiced;
+      env.ctx.projectsList = d.projects;
+      return out;
+    };
+    const twoYears = [{ id: 'a', date: '2025-12-15', amount: '30000.10' }, { id: 'b', date: '2026-03-31', amount: '20000.25', note: 'final' },
+                      { id: 'c', date: '', amount: '' }];
+    assert('job card: Invoiced is a job\'s dated invoices added up, an empty line adding nothing', near(billed(twoYears, '50000.35'), 50000.35),
+      billed(twoYears, '50000.35'));
+    assert('  the lines are read even where the old figure fell behind them', near(billed(twoYears, '12.00'), 50000.35));
+    assert('  and a job whose invoices were all deleted reports none, not the old figure', billed([], '80321.09') === null);
 
     // The same report with NO helpers: the engine's own math must agree.
     if (file === 'paving.html') {

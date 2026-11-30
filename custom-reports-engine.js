@@ -1690,7 +1690,14 @@
     c.days_worked = js.daysEnd.size;
     c.contract = js.contract || null;
     c.retention = txt(p.retention) ? num(p.retention) : null;
-    c.invoiced = txt(p.invoiced) ? num(p.invoiced) : null;
+    // What was billed: the job's invoices added up where it has them
+    // (p.invoices, dated on the project card), else the one Invoiced to Date
+    // figure a job keyed in before them carries. The page keeps that figure
+    // equal to the lines' total; the lines are read where there are any, so
+    // a record whose figure fell behind them still reports what was billed.
+    const lines = Array.isArray(p.invoices) ? p.invoices.filter(l => l && txt(l.amount)) : null;
+    c.invoiced = lines ? (lines.length ? Math.round(lines.reduce((s, l) => s + num(l.amount), 0) * 100) / 100 : null)
+               : (txt(p.invoiced) ? num(p.invoiced) : null);
     return [{ c, m: { unit: '' }, job: p }];
   }
 
