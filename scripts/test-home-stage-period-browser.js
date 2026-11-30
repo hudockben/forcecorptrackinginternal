@@ -153,10 +153,15 @@
  *     work "(with none yet, its first daily entry)" is not in that year; its
  *     year tooltips read the year from the same;
  *   - a third book, the first with two jobs in progress whose material has
- *     come and whose crew has not, opened with every read of the daily rows
- *     older than 90 days answering 500: a line first in the stack, over the
- *     stage cards, says they could not be loaded, that the costs and margins
- *     there leave them out, and names the completed job filed with Set years;
+ *     come and whose crew has not, and a completed job filed with Set years
+ *     under the year before its one daily entry, 20 days back, opened with
+ *     every read of the daily rows older than 90 days answering 500: a line
+ *     first in the stack, over the stage cards, says they could not be
+ *     loaded, that the costs and margins there leave them out, and names that
+ *     job, whose entries in hand are all dated after its year, as counting its
+ *     entries on Cost Booked on their own dates "for now" — not Hand-Filed
+ *     Field, filed under 2026, which has none in hand; the page at its very
+ *     top, the line comes into view where it stands, the page not scrolled;
  *     a real choice of 2026 on the year picker, then of Q1 on the part picker
  *     — the list clicked open, ArrowDown, Enter — draws the cards anew under
  *     the same line, word for word; once the server answers again, the page's
@@ -170,7 +175,19 @@
  *     saying so;
  *   - the choice survives a reload and a poll's redraw, and is kept per page:
  *     Turf's does not move Paving's, nor Paving's Turf's;
- *   - back on All years, the section is exactly as it was.
+ *   - back on All years, the section is exactly as it was;
+ *   - the first book, its read of the last 90 days answering 500 at boot and
+ *     its reads with no 'since' held, unanswered, for 10 s: within 2 s of that
+ *     answer the line says the daily entries could not be loaded — not once
+ *     the older rows' read has failed too;
+ *   - the first book again, scrolled with the mouse wheel until In Progress's
+ *     head is near the top of the screen, on a 390 × 844 phone and on a
+ *     desktop screen: as the line comes (the older rows' read failing) and as
+ *     it goes (the page's try again landing), the head stays within 2 px of
+ *     where it was, the page scrolling by the line's height and the gap under
+ *     it; on the phone, a breakdown pinned open with a tap before the line
+ *     comes stays open through the draw that scrolls, on its figure, the two
+ *     where they were on the screen, and the reader's own wheel then closes it.
  *
  * The first version of the pickers got several of these wrong, and those
  * checks fail on it: it took a month from whatever date gave the year (a job
@@ -229,16 +246,25 @@
  * that any entry added later to a completed job filed by hand counts in its
  * year, where only one dated after that year does, one dated in or before it
  * putting them all back on their own dates.
+ * The version after that (dd9f339) still got these wrong, and those checks
+ * fail on it: the line over the cards named every completed job filed with
+ * Set years, one with no entry in hand too, as counting its entries on their
+ * own dates "until they are"; it came only once the read of the older rows
+ * had failed, so with the read of the last 90 days failed and the older rows'
+ * slow to answer, nothing said so for as long as that read took; and scrolled
+ * past the top of the stage cards, the line coming and going moved every card
+ * by its height on the screen, a breakdown pinned open with its figure.
  *
  * Checks marked (control) pass on the code before the pickers too (those
  * added with d41c239's checks, on 3ecdeba too; those added with 508e0a5's, on
  * d41c239; those added with 89570c3's, on ef37c81; those added with
- * dd9f339's, on 89570c3): they show the book reads
- * there as the rest of the checks expect, and that the older rows are held
- * back as the checks on them need. In this Chromium a list closed by Escape or
- * by a click elsewhere takes the option highlighted in it, so an open list's
- * figures are read with the list still open, by hovering them; one closed so
- * with its highlight on the option it shows chooses nothing.
+ * dd9f339's, on 89570c3; those added with 653513b's, on dd9f339): they show
+ * the book reads there as the rest of the checks expect, and that the older
+ * rows are held back as the checks on them need. In this Chromium a list
+ * closed by Escape or by a click elsewhere takes the option highlighted in
+ * it, so an open list's figures are read with the list still open, by
+ * hovering them; one closed so with its highlight on the option it shows
+ * chooses nothing.
  *
  * Harness (see test-home-stage-breakdown-browser.js): served over HTTP, every
  * API stubbed, and fct_division must match the page or it bounces to
@@ -255,7 +281,12 @@
  * back to the tab fires it, through the page's own visibilitychange handler.
  * On the third book's page every read with no 'since' answers 500 until the
  * server is let answer again; the next one, a try again on the page's own
- * schedule, is held until the part picker is marked.
+ * schedule, is held until the part picker is marked. The pages for the line
+ * at once and for the cards kept in place steer each read of the daily rows
+ * as their checks need (openPage's `steer`); they run in browser contexts of
+ * their own side by side, and print once all are done. A phone lays the page
+ * out wider than its screen, and so taller: there, what is on the screen is
+ * read against the visual viewport. A mouse wheel scrolls the page there too.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -449,28 +480,39 @@ const B2_RECENT = 30;
 // In Progress's 2026 by month: each job in its crew's month.
 const B2_IP_2026 = [['Aug 2026', '1'], ['Jul 2026', '1'], ['Jun 2026', '1'], ['May 2026', '1']];
 
-// ── A third book: the first, and two jobs with nothing but a delivery ───────
+// ── A third book: the first, two jobs with nothing but a delivery, and a ───
+// ── completed job filed by hand whose entries are all recent ───────────────
 // Jobs in progress whose material has come and whose crew has not: no daily
 // entry of work yet, so each goes by its first daily entry, the delivery. It
 // is opened with the daily rows older than 90 days failing to load.
+// Brookside Field's one daily entry, 20 days back (in the last 90 days, which
+// load), and the year before it, which the job is filed under with Set years.
+const G3_DAY  = dayAgo(20);
+const G3_YEAR = String(Number(G3_DAY.slice(0, 4)) - 1);
 const G_PROJECTS = [
   // Only a Projected Completion, Dec 11: the sod came Oct 14, the crew not yet.
   job('g1', 'Hilltop Commons', 'In Progress', 230000, 180000, { end: '2026-12-11' }),
   // No dates: the turf came Nov 3, keyed in under "Sod", its material cost alone.
   job('g2', 'Brush Creek Park', 'In Progress', 160000, 120000),
+  // Complete, no dates, filed by hand under the year before its one entry:
+  // every entry in hand is dated after the year it is filed under.
+  job('g3', 'Brookside Field', 'Complete', 210000, 170000, { homeYear: G3_YEAR }),
 ];
 const G_ROWS = [
   { _projectId: 'g1', date: '2026-10-14', field_type: 'Material', cost_code: '100', sub_code: 'Turf',
     units_purchased: '1', unit_cost: '26000', material_cost: '26000', labor_hours: '', equip_hours: '', total_cost: '' },
   { _projectId: 'g2', date: '2026-11-03', field_type: 'Sod', cost_code: '100', sub_code: 'Turf', material_cost: '9000' },
+  crew('g3', G3_DAY, 45000),
 ].map((r, i) => ({ id: 'g' + i, ...r }));
 const BOOK3 = { projects: PROJECTS.concat(G_PROJECTS), rows: ROWS.concat(G_ROWS) };
 // The line over the stage cards while the daily rows older than 90 days cannot
-// be loaded: every job waits for them, and the one completed job filed with
-// Set years, Hand-Filed Field, is named.
+// be loaded: every job waits for them, and one completed job filed with Set
+// years is named, Brookside Field, whose entries in hand are all dated after
+// the year it is filed under: but for the entries to come, it would count
+// them there. Not Hand-Filed Field, filed under 2026, which has none in hand.
 const LOAD_LINE = 'Daily entries more than 90 days old could not be loaded from the server yet, so the costs and margins '
-  + 'here leave them out, and Hand-Filed Field, filed under 2026 with Set years, counts its entries on Cost Booked on their '
-  + 'own dates until they are; the page keeps trying.';
+  + `here leave them out, and Brookside Field, filed under ${G3_YEAR} with Set years, counts its entries on Cost Booked on `
+  + 'their own dates for now; the page keeps trying.';
 
 const JOB  = Object.fromEntries(PROJECTS.concat(ADDED, LATER, B2_PROJECTS, G_PROJECTS).map(p => [p.id, p]));
 const NAME = id => JOB[id]['project-name'];
@@ -642,6 +684,11 @@ const DONE_ALL  = V_ALL.done.reduce((n, r) => n + r[2].length, 0);
 // answers 500 (`full.failed` counts them) while `full.failing` is set, and
 // the page is handed back at once; the first one asked for once it is
 // cleared opens `full.asked` and is held until `full.release` is opened.
+// `steer` ({ recent, full }): a read of the daily rows with a 'since' (recent)
+// or with none (full), not a job's own, is answered as the function for its
+// kind says, called with how many of that kind have been asked for, this one
+// too: once what it returns settles, 'fail' answers 500, anything else the
+// rows. The page is handed back at once.
 async function openPage(ctx, cfg, opts = {}) {
   const page = await ctx.newPage();
   const errors = [];
@@ -652,6 +699,8 @@ async function openPage(ctx, cfg, opts = {}) {
   const rowsHeld = own.rows;
   const backfill = opts.holdBackfill ? { asked: deferred(), release: deferred() } : null;
   const full = opts.failFull ? { failing: true, failed: 0, asked: deferred(), release: deferred() } : null;
+  const steer = opts.steer || null;
+  const steered = { recent: 0, full: 0 };
   const got = { since: '', recent: 0 }; // the 'since' the page read its recent rows from, and how many such reads
   let fullReads = 0;                  // reads with no 'since' after the last one with it
   page.on('pageerror', e => errors.push(e.message));
@@ -693,6 +742,13 @@ async function openPage(ctx, cfg, opts = {}) {
     if (p === '/api/daily-rows') {
       if (m !== 'GET') return json({ ok: true });
       const since = u.searchParams.get('since') || '';
+      if (steer && !u.searchParams.get('projectId')) {
+        const kind = since ? 'recent' : 'full';
+        const how = await (steer[kind] ? steer[kind](++steered[kind]) : 'ok');
+        if (how === 'fail') {
+          return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"unavailable"}' }).catch(() => {});
+        }
+      }
       if (since) { got.since = since; got.recent++; fullReads = 0; }
       else if (full && full.failing) {
         full.failed++;
@@ -721,7 +777,7 @@ async function openPage(ctx, cfg, opts = {}) {
     return json({});
   });
   await page.goto((await BASE) + '/' + cfg.file);
-  if (!backfill && !full) await ready(page, true, own.projects.length, rowsHeld.length);
+  if (!backfill && !full && !steer) await ready(page, true, own.projects.length, rowsHeld.length);
   return { page, errors, served, book, idx, backfill, full, got, nJobs: own.projects.length, nRows: rowsHeld.length };
 }
 
@@ -2523,27 +2579,34 @@ async function secondBook(browser, cfg) {
 // The third book, its daily rows older than 90 days failing to load: every
 // read with no 'since' answers 500 — the recovery pass's, the backfill's, and
 // each try again — while the last 90 days' read works. A line over the stage
-// cards says so. A period is chosen on each picker as a person does — its
-// list clicked open, ArrowDown, Enter — and the cards are drawn anew under
-// the line. Then the server answers again, and the page's next try lands
-// while the part picker has the focus. Every row in, the two jobs in progress
-// with nothing but a delivery are read off In Progress, by month and every
-// year, with the words its tooltips and breakdowns say of them.
+// cards says so, coming into view at the top of the page, which nothing has
+// scrolled, and naming the job filed with Set years whose entries in hand
+// are all dated after its year. A period is chosen on each picker as a
+// person does — its list clicked open, ArrowDown, Enter — and the cards are
+// drawn anew under the line. Then the server answers again, and the page's
+// next try lands while the part picker has the focus. Every row in, the two
+// jobs in progress with nothing but a delivery are read off In Progress, by
+// month and every year, with the words its tooltips and breakdowns say of
+// them.
 
 // The line over the stage cards: its words, its left border, whether it is
 // the stack's first child and the only one, and whether the stack is the very
 // element marked before (a period's own redraw writes the cards into it; a
 // draw of the whole tab draws a new one). With it, Cost Booked's note, which
-// said the same before there was a line.
+// said the same before there was a line; whether the line is wholly on the
+// screen, and how far the page is scrolled.
 const loadLine = page => page.evaluate(() => {
   const tx = e => (e ? e.textContent.replace(/\s+/g, ' ').trim() : null);
   const stack = document.querySelector('#home-content .stage-stack');
   const els = stack ? [...stack.querySelectorAll('.stage-load-note')] : [];
   const cb = [...document.querySelectorAll('#home-content .stage-card')].find(c => tx(c.querySelector('.stage-name')) === 'Cost Booked');
   const cs = els[0] ? getComputedStyle(els[0]) : null;
+  const r = els[0] ? els[0].getBoundingClientRect() : null;
   return { text: tx(els[0]), first: Boolean(els[0] && stack.firstElementChild === els[0]), count: els.length,
            border: cs ? `${cs.borderLeftWidth} ${cs.borderLeftStyle} ${cs.borderLeftColor}` : null,
-           kept: Boolean(stack && stack.__kept), cbNote: cb ? tx(cb.querySelector('.stage-note')) : null };
+           kept: Boolean(stack && stack.__kept), cbNote: cb ? tx(cb.querySelector('.stage-note')) : null,
+           onScreen: Boolean(r && r.height && r.top >= 0 && r.bottom <= innerHeight),
+           at: r ? `${Math.round(r.top)}-${Math.round(r.bottom)} of ${innerHeight}` : null, scrollY: Math.round(scrollY) };
 });
 // The yellow left border that sets the line apart (the pages' --yellow).
 const LINE_BORDER = '3px solid rgb(234, 179, 8)';
@@ -2579,6 +2642,7 @@ async function failingRows(browser, cfg) {
     // The tab drawn from the last 90 days, then the older rows' read failed.
     await page.waitForFunction(n => typeof projectsList !== 'undefined' && projectsList.length === n
       && Boolean(document.querySelector('#home-content .stage-card')), o.nJobs, { timeout: 20000 });
+    const pre = await loadLine(page);
     const failedIn = await page.waitForFunction(() => typeof _drBackfillFailed !== 'undefined' && _drBackfillFailed === true,
       null, { timeout: 15000, polling: 20 }).then(() => true, () => false);
     await frames(page);
@@ -2593,11 +2657,17 @@ async function failingRows(browser, cfg) {
       `backfill failed: ${failedIn}, ${o.full.failed} read(s) answered 500; from ${o.got.since}: ${held} of ${o.nRows} rows in, `
       + `${recent.length} dated from then; Cost Booked ${cost0}`);
     ok('a line first in the stack, over the stage cards, set apart by a yellow left border, says the older entries could not be '
-      + 'loaded, that the costs and margins there leave them out, and names the completed job filed with Set years: "Daily '
-      + 'entries more than 90 days old could not be loaded … and Hand-Filed Field, filed under 2026 with Set years, counts its '
-      + 'entries on Cost Booked on their own dates until they are; the page keeps trying."',
+      + 'loaded, that the costs and margins there leave them out, and names the completed job filed with Set years whose entries '
+      + 'in hand are all dated after that year — not Hand-Filed Field, which has none in hand: "Daily entries more than 90 days '
+      + `old could not be loaded … and Brookside Field, filed under ${G3_YEAR} with Set years, counts its entries on Cost Booked `
+      + 'on their own dates for now; the page keeps trying."',
       failedIn && l0.first && l0.count === 1 && l0.text === LOAD_LINE && l0.border === LINE_BORDER,
       `${lineText(l0)}${l0.count ? `; left border ${l0.border}` : ''}`);
+    ok('  (control) the page at its very top, the line comes into view where it stands: wholly on the screen, the page not '
+      + 'scrolled',
+      failedIn && l0.count === 1 && l0.onScreen && l0.scrollY === 0,
+      `before the read failed: ${pre.count ? 'a line already' : 'no line'}, scrolled ${pre.scrollY}; after: `
+      + `${l0.count ? `the line at ${l0.at}` : 'no line'}, scrolled ${l0.scrollY}`);
 
     // ── A real choice on each picker, the reads still failing ──
     await markStack(page);
@@ -2685,6 +2755,262 @@ async function failingRows(browser, cfg) {
   } finally {
     o.full.failing = false;
     o.full.release.open();
+    await ctx.close();
+  }
+}
+
+// ── The cards kept where they stand as the line comes and goes ────────────
+// The first book. Of its reads of the daily rows with no 'since', the
+// recovery pass's is answered at once; the older rows' is held until the
+// page is scrolled where the check wants it, then answered 500, so the line
+// over the cards comes with the draw that follows; the page's try again two
+// seconds on is held in turn, then answered with the rows, and the line goes.
+// The page is scrolled with the mouse wheel until In Progress's head is near
+// the top of the screen, past the top of the stage cards. On a phone a
+// breakdown is pinned open with a tap first, and the reader's own wheel then
+// scrolls on. A phone lays this page out wider than its screen (518 px on a
+// 390 px one), and so taller: what is on screen is read against the visual
+// viewport, and a scroll is the page's whole offset, the layout viewport's
+// and the visual viewport's in it.
+
+// A scenario's checks and headings, kept to be printed once it is done, so
+// that scenarios run side by side print in order.
+const reporter = () => {
+  const lines = [];
+  return { lines, head: s => lines.push(['head', s]), ok: (l, c, d) => lines.push(['ok', l, c, d]) };
+};
+const flush = r => r.lines.forEach(([k, ...a]) => (k === 'head' ? console.log(a[0]) : ok(...a)));
+
+// Where things stand on the screen, each from its top: In Progress's head,
+// the line over the cards (its height with the gap under it, `room`), and the
+// breakdown open with its figure; and the page's whole scroll.
+const screenOf = page => page.evaluate(() => {
+  const tx = e => (e ? e.textContent.replace(/\s+/g, ' ').trim() : null);
+  const vv = window.visualViewport;
+  const off = vv ? vv.offsetTop : 0;
+  const at = el => Math.round((el.getBoundingClientRect().top - off) * 10) / 10;
+  const ip = [...document.querySelectorAll('#home-content .stage-card')].find(c => tx(c.querySelector('.stage-name')) === 'In Progress');
+  const head = ip && ip.querySelector('.stage-card-head');
+  const line = document.querySelector('#home-content .stage-load-note');
+  const first = document.querySelector('#home-content .stage-stack > .stage-card');
+  const t = _stageTip;
+  return { ip: head ? at(head) : null, line: tx(line), lineAt: line ? at(line) : null,
+           room: line && first ? Math.round(first.getBoundingClientRect().top - line.getBoundingClientRect().top) : null,
+           tip: t ? { pinned: t.pinned, key: t.key, top: at(t.el), fig: document.contains(t.anchor) ? at(t.anchor) : null,
+                      onFigure: t.anchor === document.querySelector(`#home-content [data-sb="${t.key}"]`) } : null,
+           scroll: Math.round(vv ? vv.pageTop : scrollY),
+           left: Math.round(vv ? innerHeight - vv.height - vv.offsetTop : 0) };
+});
+const screenText = s => `In Progress's head at ${s.ip}, ${s.line ? `the line at ${s.lineAt} (${s.room} px with the gap under it)` : 'no line'}, `
+  + `${s.tip ? `breakdown ${s.tip.pinned ? 'pinned' : 'previewed'} on ${s.tip.key} at ${s.tip.top}, its figure at ${s.tip.fig}` : 'no breakdown'}`
+  + `; scrolled ${s.scroll}`;
+// The page's scroll at rest: the same three times running, 80 ms apart (a
+// wheel's scroll may still be under way when the wheel event is sent).
+async function scrollRest(page) {
+  const at = () => page.evaluate(() => `${scrollY} ${window.visualViewport ? visualViewport.offsetTop : 0}`);
+  let last = await at(), same = 0;
+  for (let i = 0; i < 60 && same < 2; i++) {
+    await sleep(80);
+    const now = await at();
+    same = now === last ? same + 1 : 0;
+    last = now;
+  }
+}
+// Scrolls down with the mouse wheel, over the middle of the screen, until In
+// Progress's head is about `y` px from the top of the screen; where it ends,
+// the mouse then moved to the screen's left edge, off every figure.
+async function wheelIpTo(page, y) {
+  const vp = await page.evaluate(() => ({ w: window.visualViewport ? visualViewport.width : innerWidth,
+                                         h: window.visualViewport ? visualViewport.height : innerHeight }));
+  await page.mouse.move(Math.round(vp.w / 2), Math.round(vp.h / 2));
+  for (let i = 0; i < 6; i++) {
+    const s = await screenOf(page);
+    if (s.ip === null || Math.abs(s.ip - y) <= 8) break;
+    await page.mouse.wheel(0, Math.round(s.ip - y));
+    // There, or as near as the page lets it come.
+    await page.waitForFunction(want => {
+      const c = [...document.querySelectorAll('#home-content .stage-card')]
+        .find(x => ((x.querySelector('.stage-name') || {}).textContent || '').trim() === 'In Progress');
+      const h = c && c.querySelector('.stage-card-head');
+      return Boolean(h) && Math.abs(h.getBoundingClientRect().top - (window.visualViewport ? visualViewport.offsetTop : 0) - want) <= 8;
+    }, y, { timeout: 3000, polling: 50 }).catch(() => {});
+    await scrollRest(page);
+  }
+  await page.mouse.move(2, Math.round(vp.h / 2));
+  await page.waitForFunction(() => !_stageTip, null, { timeout: 2000 }).catch(() => {});
+  return screenOf(page);
+}
+// The draw after a read of the older rows answered: the line there or not
+// (`line`), every row in (`rows`), no redraw waiting, the page's own scroll
+// done and at rest. Whether that came about within `ms`.
+async function drawnAfter(page, line, rows, ms = 10000) {
+  const done = await page.waitForFunction(([want, n]) => Boolean(document.querySelector('#home-content .stage-load-note')) === want
+    && (n === null || getAllDailyRows().length === n) && _jobFiguresTimer === null, [line, rows], { timeout: ms, polling: 20 })
+    .then(() => true, () => false);
+  await frames(page);
+  await scrollRest(page);
+  return done;
+}
+// Reads of the older rows, steered: the recovery pass's answered at once, the
+// backfill's held until `come` is opened and then failed, the try again after
+// it held until `go` is opened and then answered. `asked`, `tryAsked`: opened
+// as those two are asked for.
+const lineGates = () => {
+  const g = { asked: deferred(), come: deferred(), tryAsked: deferred(), go: deferred() };
+  g.steer = { full: n => (n === 2 ? (g.asked.open(), g.come.p.then(() => 'fail'))
+                         : n === 3 ? (g.tryAsked.open(), g.go.p.then(() => 'ok')) : 'ok') };
+  g.free = () => { g.come.open(); g.go.open(); };
+  return g;
+};
+// The tab drawn, the boot settled and the older rows asked for (held).
+async function heldSteered(page, o, g) {
+  await page.waitForFunction(n => typeof projectsList !== 'undefined' && projectsList.length === n
+    && Boolean(document.querySelector('#home-content .stage-card')), o.nJobs, { timeout: 20000 });
+  await page.evaluate(() => _bootReady).catch(() => {});
+  return Promise.race([g.asked.p.then(() => true), sleep(8000).then(() => false)]);
+}
+const near = (a, b, px = 2) => a !== null && b !== null && a !== undefined && b !== undefined && Math.abs(a - b) <= px;
+
+async function keepPhone(browser, cfg, say) {
+  say.head(`\n${cfg.file}: the cards kept where they stand on a 390 × 844 phone as the line comes and goes`);
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 });
+  const g = lineGates();
+  const o = await openPage(ctx, cfg, { steer: g.steer });
+  const { page } = o;
+  const FIG = 'ip|*|jobs';
+  try {
+    const asked = await heldSteered(page, o, g);
+    const s0 = await wheelIpTo(page, 100);
+    // A real tap on In Progress's Jobs total, where it stands on the screen.
+    const box = await page.evaluate(k => {
+      const el = document.querySelector(`#home-content [data-sb="${k}"]`);
+      if (!el) return null;
+      const r = el.getBoundingClientRect(), vv = window.visualViewport;
+      return { x: r.left + r.width / 2 - (vv ? vv.offsetLeft : 0), y: r.top + r.height / 2 - (vv ? vv.offsetTop : 0) };
+    }, FIG);
+    if (box) await page.touchscreen.tap(box.x, box.y);
+    await page.waitForFunction(k => Boolean(_stageTip && _stageTip.pinned && _stageTip.key === k), FIG, { timeout: 3000 }).catch(() => {});
+    await scrollRest(page);
+    const s1 = await screenOf(page);
+    // The older rows' read fails: the line comes.
+    g.come.open();
+    const came = await drawnAfter(page, true, null);
+    const s2 = await screenOf(page);
+    const scrolled = s2.scroll - s1.scroll;
+    say.ok(`on a 390 × 844 phone, scrolled with the mouse wheel until In Progress's head is near the top of the screen, the line `
+      + 'coming over the cards as the older rows\' read fails leaves the head where it was, within 2 px: the page scrolls down by '
+      + 'the line\'s height and the gap under it',
+      asked && s0.ip !== null && s0.ip >= 0 && s0.ip < 200 && came && near(s2.ip, s1.ip) && near(scrolled, s2.room),
+      `older rows asked for: ${asked}; before: ${screenText(s1)}; the line came: ${came}; after: ${screenText(s2)}; `
+      + `scrolled by ${scrolled}`);
+    say.ok('  a breakdown pinned open on In Progress\'s Jobs total with a real tap before the line came stays open through the '
+      + 'draw that scrolls, pinned on its figure, the figure and the breakdown within 2 px of where they were on the screen',
+      Boolean(box) && s1.tip && s1.tip.pinned && s1.tip.key === FIG && came && s2.tip && s2.tip.pinned && s2.tip.key === FIG
+      && s2.tip.onFigure && near(s2.tip.fig, s1.tip.fig) && near(s2.tip.top, s1.tip.top) && near(scrolled, s2.room),
+      `tapped at ${box ? `${Math.round(box.x)},${Math.round(box.y)}` : 'nothing: no figure'}; before: ${screenText(s1)}; after: `
+      + `${screenText(s2)}${s2.tip ? (s2.tip.onFigure ? '' : ', not on the figure drawn now') : ''}; scrolled by ${scrolled}`);
+    // The reader's own wheel, away from the breakdown: far enough to scroll
+    // the page itself, past what is left of the visual viewport's room.
+    const away = await page.evaluate(() => {
+      const t = _stageTip && _stageTip.el.getBoundingClientRect(), vv = window.visualViewport, off = vv ? vv.offsetTop : 0;
+      const h = vv ? vv.height : innerHeight;
+      if (!t) return { x: 20, y: Math.round(h * 0.8) };
+      const top = t.top - off, bottom = t.bottom - off;
+      return { x: 20, y: Math.round(top > h - bottom ? top / 2 : bottom + (h - bottom) / 2) };
+    });
+    await page.mouse.move(away.x, away.y);
+    await page.mouse.wheel(0, 60 + Math.max(0, s2.left));
+    const closed = await page.waitForFunction(() => !_stageTip && !document.querySelector('.stage-tip'), null, { timeout: 3000 })
+      .then(() => true, () => false);
+    await scrollRest(page);
+    const s3 = await screenOf(page);
+    say.ok('  (control) the reader\'s own wheel scroll afterwards still closes it',
+      s2.tip && s2.tip.pinned && s3.scroll > s2.scroll && closed,
+      `wheeled at ${away.x},${away.y}: scrolled ${s2.scroll} → ${s3.scroll}; breakdown ${closed ? 'closed' : 'still open'}`);
+    // The try again lands: the line goes.
+    const tried = await Promise.race([g.tryAsked.p.then(() => true), sleep(10000).then(() => false)]);
+    g.go.open();
+    const went = await drawnAfter(page, false, o.nRows);
+    const s4 = await screenOf(page);
+    say.ok('  and when the line goes, the page\'s try again landing with every row, the head stays where it was, within 2 px: '
+      + 'the page scrolls back up by the line\'s height and the gap under it',
+      came && tried && went && s3.ip !== null && s3.ip >= 0 && near(s4.ip, s3.ip) && near(s3.scroll - s4.scroll, s3.room),
+      `the try asked for: ${tried}, landed: ${went}; before: ${screenText(s3)}; after: ${screenText(s4)}; scrolled by `
+      + `${s4.scroll - s3.scroll}`);
+    say.ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
+  } finally {
+    g.free();
+    await ctx.close();
+  }
+}
+
+async function keepDesk(browser, cfg, say) {
+  say.head(`\n${cfg.file}: the cards kept where they stand on a desktop screen as the line comes and goes`);
+  const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+  const g = lineGates();
+  const o = await openPage(ctx, cfg, { steer: g.steer });
+  const { page } = o;
+  try {
+    const asked = await heldSteered(page, o, g);
+    const s1 = await wheelIpTo(page, 120);
+    g.come.open();
+    const came = await drawnAfter(page, true, null);
+    const s2 = await screenOf(page);
+    const tried = await Promise.race([g.tryAsked.p.then(() => true), sleep(10000).then(() => false)]);
+    g.go.open();
+    const went = await drawnAfter(page, false, o.nRows);
+    const s3 = await screenOf(page);
+    say.ok('on a 1500 × 1000 screen, scrolled with the mouse wheel until In Progress\'s head is near the top, it stays where it '
+      + 'was, within 2 px, both when the line comes over the cards (the older rows\' read failing) and when it goes (the try '
+      + 'again landing): the page scrolls by the line\'s height and the gap under it, down and back up',
+      asked && s1.ip !== null && s1.ip >= 0 && s1.ip < 200 && came && near(s2.ip, s1.ip) && near(s2.scroll - s1.scroll, s2.room)
+      && tried && went && near(s3.ip, s2.ip) && near(s2.scroll - s3.scroll, s2.room),
+      `older rows asked for: ${asked}; before: ${screenText(s1)}; the line came: ${came}: ${screenText(s2)}; the try asked `
+      + `for: ${tried}, landed: ${went}: ${screenText(s3)}`);
+    say.ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
+  } finally {
+    g.free();
+    await ctx.close();
+  }
+}
+
+// ── The line at once when the last 90 days cannot be read ─────────────────
+// The first book, opened with the read of the last 90 days answering 500 and
+// every read with no 'since' — the recovery pass's, the older rows' — held,
+// not answered, for 10 s: no entry of any job is in hand, and the line says
+// so with the first draw after that read, not once the older rows' read has
+// failed too.
+const LINE_NONE = 'Daily entries could not be loaded from the server yet, so the costs and margins here leave them out; '
+  + 'the page keeps trying.';
+async function lineAtOnce(browser, cfg, say) {
+  say.head(`\n${cfg.file}: the read of the last 90 days fails, the older rows' held`);
+  const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+  let answered = 0, fullAnswered = 0;
+  const free = deferred();
+  const steer = {
+    recent: () => { answered = answered || Date.now(); return 'fail'; },
+    full: () => Promise.race([free.p, sleep(10000)]).then(() => { fullAnswered++; return 'ok'; }),
+  };
+  const o = await openPage(ctx, cfg, { steer });
+  const { page } = o;
+  try {
+    const t0 = Date.now();
+    while (!answered && Date.now() - t0 < 20000) await sleep(20);
+    // The line as drawn, for up to 4 s after that read's answer.
+    const seen = !answered ? null : await page.waitForFunction(() => {
+      const e = document.querySelector('#home-content .stage-load-note');
+      return e ? e.textContent.replace(/\s+/g, ' ').trim() : false;
+    }, null, { timeout: Math.max(1, 4000 - (Date.now() - answered)), polling: 20 }).then(h => h.jsonValue(), () => null);
+    const took = Date.now() - answered;
+    const held = fullAnswered === 0;
+    say.ok('the read of the last 90 days answering 500 at boot, and the older rows\' read held, unanswered, for 10 s: within 2 s '
+      + `of that answer the line over the cards says so — "${LINE_NONE}"`,
+      Boolean(answered) && seen === LINE_NONE && took <= 2000 && held,
+      `the 90-day read ${answered ? 'answered 500' : 'not asked for'}; ${seen ? `${took} ms after: "${seen}"` : 'no line 4 s after'}; `
+      + `reads with no 'since' answered meanwhile: ${fullAnswered}`);
+    say.ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
+  } finally {
+    free.open();
     await ctx.close();
   }
 }
@@ -2803,6 +3129,18 @@ async function perPage(browser) {
       await phone(browser, cfg);
     }
     await perPage(browser);
+    // The line's own draws, each page in a browser context of its own, side
+    // by side — most of their time is the page's own waits between reads —
+    // and printed once all are done: first the line at once, which is timed,
+    // then the cards kept where they stand.
+    for (const set of [[lineAtOnce], [keepPhone, keepDesk]]) {
+      const runs = PAGES.flatMap(cfg => set.map(f => {
+        const r = reporter();
+        return { r, done: f(browser, cfg, r).catch(e => r.ok(`${f.name} on ${cfg.file} runs to its end`, false, e.stack || e.message)) };
+      }));
+      await Promise.all(runs.map(x => x.done));
+      runs.forEach(x => flush(x.r));
+    }
   } finally {
     await browser.close();
     server.close();

@@ -1718,6 +1718,216 @@ console.log('\n[a cost row this page has not loaded — run]');
     vm.runInContext('written.length', ctx) === 0, JSON.stringify(vm.runInContext('written', ctx)));
 }
 
+console.log('\n[a failed read of the job\'s rows is not its history — run, on each page]');
+{
+  // The read above can fail. drGetAll then answers { rows: [], hasMore: false,
+  // failed: true } (or the call throws), which is not a read that found no
+  // rows. Both syncs used to take it for one. They marked the job loaded
+  // (_drFullLoaded), so it was never read again, and _syncPOLineToRow built a
+  // stand-in under the stored row's id from defaultDailyRow's blanks and the
+  // order's codes. The backfill's merge then kept the stand-in, because it
+  // adds only rows not in hand, and the next edit to the row in Daily Tracking
+  // PUT it whole over the stored job class, installed quantity and re-coded
+  // codes. scripts/test-po-failed-read-browser.js walks the same path in a
+  // browser. These are the syncs as each division page has them; the three
+  // pages keep them identical.
+  const SYNC_MATH = ['_normalizeNumeric', '_poNum', '_poNum0', '_lineAmt', '_lineTaxPct', '_lineTax',
+                     '_lineUnitCostWithTax', '_poLineFromDaily'].concat(PO_SPLIT_FNS);
+  // The stored row a supervisor re-coded, with a job class and installed
+  // quantity of their own; the order's codes are 100 / A.
+  const STORED = { id: 'row-1', _projectId: 'p1', date: '2026-01-01', field_type: 'Material', employee: '',
+    cost_code: '999', sub_code: 'SUPERVISOR', job_class: 'Operator', quantity: '250', material: 'Stone',
+    supplier: 'Acme', po_num: 'PO-0007', units_purchased: '1', unit_cost: '1', material_cost: '1' };
+  const FAILED = () => ({ rows: [], hasMore: false, failed: true });   // drGetAll's answer to a failed read
+  const THROWS = () => { throw new Error('network down'); };
+  const ROWS   = () => ({ rows: [Object.assign({}, STORED)], hasMore: false });
+  const EMPTY  = () => ({ rows: [], hasMore: false });                 // a read that found none
+  const BARE   = () => [];                                             // the same, in the old shape
+
+  // A job with nothing in hand, an order naming row-1 on it, and the page's
+  // own syncs. `answer` is what drGetAll gives each time it is asked; it can
+  // be changed between calls (setAnswer).
+  const syncsOn = (f, src, answer) => {
+    const warned = [];
+    const ctx = vm.createContext({ JSON, Promise, String, Error,
+      console: { log() {}, error() {}, warn: (...a) => warned.push(a.join(' ')) } });
+    ctx.__answer = answer;
+    const daily = src.match(/const PO_DAILY_SOURCE = [^\n]*/);
+    if (!daily) throw new Error('PO_DAILY_SOURCE not found in ' + f);
+    vm.runInContext(daily[0] + `
+      const proj = { id: 'p1', dailyRows: [] };          // not loaded
+      let reads = 0;
+      const written = [];
+      const ORDER = { id: 'a', project_id: 'p1', cost_code: '100', sub_code: 'A', title: 'Stone, 57',
+        supplier: 'Acme', po_number: 'PO-0007',
+        lines: [{ id: 'L1', po_row_id: 'row-1', date: '2026-02-02', employee: 'Sam', qty: '10', unit_cost: '5',
+                  tax_pct: '', tax: '' }] };
+      function getProj(id) { return id === 'p1' ? proj : undefined; }
+      function defaultDailyRow() {
+        return { id:'', _projectId:'', date:'', field_type:'', employee:'', cost_code:'',
+                 sub_code:'', job_class:'', rate:'', labor_hours:'', equipment:'',
+                 equip_unit_cost:'', equip_hours:'', material:'', supplier:'', po_num:'',
+                 units_purchased:'', unit_cost:'', material_cost:'', quantity:'' };
+      }
+      async function drGetAll(opts) { reads++; return __answer(opts); }
+      function drPutNow(id, row) { written.push(JSON.parse(JSON.stringify(row))); }
+      function renderDailyTable() {}
+    `, ctx);
+    SYNC_MATH.forEach(n => vm.runInContext(requireFn(src, n, f), ctx));
+    ['_syncPOHeaderToLines', '_syncPOLineToRow'].forEach(n => vm.runInContext('async ' + requireFn(src, n, f), ctx));
+    const call = async code => {
+      let threw = null;
+      try { await vm.runInContext(code, ctx); } catch (err) { threw = err.message; }
+      return Object.assign(JSON.parse(vm.runInContext(
+        'JSON.stringify({ full: proj._drFullLoaded === true, rows: proj.dailyRows, reads, written: written.length })', ctx)),
+        { threw, warned: warned.slice() });
+    };
+    return {
+      line:   () => call('_syncPOLineToRow(ORDER, ORDER.lines[0], "qty")'),
+      header: () => call('_syncPOHeaderToLines(ORDER)'),
+      setAnswer: a => { ctx.__answer = a; },
+    };
+  };
+  const J = v => JSON.stringify(v);
+  // The stored row, in hand, with the delivery's figures on it and the rest as stored.
+  const storedWithFigures = r => Boolean(r) && r.id === 'row-1' && r.units_purchased === '10' && r.unit_cost === '5'
+    && r.material_cost === '50' && r.quantity === '250' && r.job_class === 'Operator'
+    && r.cost_code === '999' && r.sub_code === 'SUPERVISOR';
+
+  for (const f of ['tracker.html', 'paving.html', 'kiewit-pinetree.html']) {
+    const src = read(f);
+
+    // ── _syncPOLineToRow ──
+    {
+      const t = syncsOn(f, src, FAILED);
+      let s = await t.line();
+      assert(`${f}: (control) a delivery's sync with its row not in hand asks for the job's rows`, s.reads === 1, J(s));
+      assert(`${f}: a read answered failed does not mark the job loaded (_drFullLoaded stays off)`, !s.full, J(s));
+      assert(`${f}:   and builds no stand-in under the delivery's id`, s.rows.length === 0, J(s.rows));
+      assert(`${f}:   (control) and writes no row`, s.written === 0 && s.threw === null, J(s));
+      s = await t.line();
+      assert(`${f}:   the next sync of the delivery reads the job's rows again, and still builds nothing`,
+        s.reads === 2 && s.rows.length === 0 && !s.full, J(s));
+      t.setAnswer(ROWS);
+      s = await t.line();
+      assert(`${f}:   once a read works, the stored row comes in with the delivery's figures — its codes, job class and quantity as stored`,
+        s.reads === 3 && s.rows.length === 1 && storedWithFigures(s.rows[0]) && s.full, J(s));
+    }
+    {
+      const t = syncsOn(f, src, THROWS);
+      const s = await t.line();
+      assert(`${f}: (control) a read that throws leaves the job unmarked, and the sync resolves with a warning`,
+        s.reads === 1 && !s.full && s.threw === null
+        && s.warned.some(w => w.includes('could not load the job rows for a PO sync')), J(s));
+      assert(`${f}:   and, the read having thrown, builds no stand-in under the delivery's id`, s.rows.length === 0, J(s.rows));
+    }
+    {
+      const t = syncsOn(f, src, ROWS);
+      let s = await t.line();
+      assert(`${f}: (control) a read that answers brings the stored row in, with the delivery's figures and the rest as stored`,
+        s.rows.length === 1 && storedWithFigures(s.rows[0]) && s.written === 0, J(s.rows));
+      assert(`${f}:   (control) and marks the job loaded`, s.full, J(s));
+      s = await t.line();
+      assert(`${f}:   (control) so the next sync reads nothing more`, s.reads === 1, J(s));
+    }
+    for (const [what, answer] of [['answers no rows', EMPTY], ['answers [] (the old shape)', BARE]]) {
+      const t = syncsOn(f, src, answer);
+      const s = await t.line();
+      const r = s.rows[0];
+      assert(`${f}: (control) a read that ${what} without failing marks the job loaded`, s.full, J(s));
+      assert(`${f}:   (control) and builds the row the order names, under its id, with the order's codes and the delivery's figures`,
+        s.rows.length === 1 && r.id === 'row-1' && r._projectId === 'p1' && r.cost_code === '100' && r.sub_code === 'A'
+        && r.field_type === 'Material' && r.material === 'Stone, 57' && r.units_purchased === '10'
+        && r.material_cost === '50' && s.written === 0, J(s.rows));
+    }
+
+    // ── _syncPOHeaderToLines ──
+    {
+      const t = syncsOn(f, src, FAILED);
+      let s = await t.header();
+      assert(`${f}: (control) a retitled order's header sync asks for the job's rows`, s.reads === 1, J(s));
+      assert(`${f}: a header read answered failed does not mark the job loaded (_drFullLoaded stays off)`, !s.full, J(s));
+      assert(`${f}:   (control) and the header sync builds no row`, s.rows.length === 0 && s.written === 0, J(s));
+      s = await t.header();
+      assert(`${f}:   the next header sync reads the job's rows again`, s.reads === 2 && !s.full, J(s));
+      t.setAnswer(ROWS);
+      s = await t.header();
+      const r = s.rows[0];
+      assert(`${f}:   once a read works, the row comes in retitled, its codes as stored (the codes did not change)`,
+        s.reads === 3 && s.rows.length === 1 && r.material === 'Stone, 57' && r.cost_code === '999'
+        && r.sub_code === 'SUPERVISOR' && r.job_class === 'Operator' && r.quantity === '250' && s.full, J(s));
+    }
+    {
+      const t = syncsOn(f, src, THROWS);
+      const s = await t.header();
+      assert(`${f}: (control) a header read that throws leaves the job unmarked and builds nothing`,
+        s.reads === 1 && !s.full && s.rows.length === 0 && s.threw === null
+        && s.warned.some(w => w.includes('could not load the job rows for a PO header sync')), J(s));
+    }
+    {
+      const t = syncsOn(f, src, ROWS);
+      const s = await t.header();
+      const r = s.rows[0];
+      assert(`${f}: (control) a header read that answers brings the row in retitled, codes kept, and marks the job loaded`,
+        s.rows.length === 1 && r.material === 'Stone, 57' && r.cost_code === '999' && r.sub_code === 'SUPERVISOR'
+        && s.full && s.written === 0, J(s));
+    }
+    {
+      const t = syncsOn(f, src, EMPTY);
+      const s = await t.header();
+      assert(`${f}: (control) a header read that answers no rows marks the job loaded and builds nothing`,
+        s.full && s.rows.length === 0, J(s));
+    }
+
+    // ── drGetAll: a failed read says so ──
+    // Kiewit's copy had no `failed` mark (Turf and Paving have had it since
+    // the Home tab's loader needed it), so on kiewit the syncs above could not
+    // tell a failed read from an empty one.
+    {
+      const ctl = f === 'kiewit-pinetree.html' ? '' : '(control) ';
+      const calls = [];
+      let reply = null;
+      const gctx = vm.createContext({ JSON, Promise, URLSearchParams, Error,
+        console: { log() {}, error() {}, warn() {} },
+        fetch: async (url, opts) => { calls.push({ url, opts }); return reply(); } });
+      vm.runInContext(`
+        const API_BASE = '/api', DIVISION = 'div-x', fctToken = 'tok';
+        let loggedOut = 0;
+        function logout() { loggedOut++; }
+      ` + 'async ' + requireFn(src, 'drGetAll', f), gctx);
+      const get = async (opts, r) => {
+        reply = r;
+        const out = await vm.runInContext('drGetAll', gctx)(opts);
+        return JSON.parse(JSON.stringify(out));
+      };
+      const failedMark = v => Boolean(v) && !Array.isArray(v) && Array.isArray(v.rows) && v.rows.length === 0
+        && v.hasMore === false && v.failed === true;
+      const down = () => ({ ok: false, status: 503, json: async () => ({ error: 'unavailable' }) });
+      const gone = () => { throw new TypeError('Failed to fetch'); };
+      const out  = () => ({ ok: false, status: 401, json: async () => ({}) });
+      const fine = () => ({ ok: true, status: 200, json: async () => ({ rows: [{ id: 'r9' }], hasMore: false }) });
+
+      let v = await get({ projectId: 'p1' }, down);
+      assert(`${f}: ${ctl}drGetAll answers a 503 for a job with the failed mark`, failedMark(v), J(v));
+      assert(`${f}:   (control) asking for that job, in the page's division`,
+        /\/api\/daily-rows\?/.test(calls[0].url) && /(^|[?&])projectId=p1(&|$)/.test(calls[0].url.split('?')[1])
+        && /(^|[?&])division=div-x(&|$)/.test(calls[0].url.split('?')[1]), calls[0].url);
+      v = await get({ projectId: 'p1' }, gone);
+      assert(`${f}: ${ctl}drGetAll answers a request that throws with the failed mark`, failedMark(v), J(v));
+      v = await get({ projectId: 'p1' }, out);
+      assert(`${f}: ${ctl}drGetAll answers a 401 with the failed mark`, failedMark(v), J(v));
+      assert(`${f}:   (control) and signs the page out`, vm.runInContext('loggedOut', gctx) === 1);
+      v = await get({ projectId: 'p1' }, fine);
+      assert(`${f}: (control) drGetAll gives a read that worked as answered, with no failed mark`,
+        v && Array.isArray(v.rows) && v.rows.length === 1 && v.rows[0].id === 'r9' && v.hasMore === false && !('failed' in v), J(v));
+      v = await get(undefined, down);
+      const v2 = await get(undefined, gone);
+      assert(`${f}: (control) asked with no options (the orphan check), a failed read is still []`,
+        Array.isArray(v) && !v.length && Array.isArray(v2) && !v2.length, J([v, v2]));
+    }
+  }
+}
+
 console.log('\n[a keystroke while a delete is in flight]');
 {
   // deletePO yields twice — waiting out a save already in flight, then the

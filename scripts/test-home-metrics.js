@@ -128,10 +128,16 @@
  * which Set years can file there, and the rest — and tells the office the
  * remedy that fits the jobs named, told apart by id, naming the job where it
  * is the one of its kind among several: the one Set years can file, the one
- * whose entries need their dates. For one who may edit jobs its "Set years"
- * opens the panel on the year those jobs finished in, "Move ticked jobs to"
- * on it too (openHomeYears' bulk), or on From dates where they finished in
- * several.
+ * whose entries need their dates — but not a job whose name another job the
+ * note names shares, which would tell neither apart ("a job …", "the
+ * other"). For one who may edit jobs its "Set years" opens the panel on the
+ * year those jobs finished in, "Move ticked jobs to" on it too
+ * (openHomeYears' bulk), or, where they finished in several, on no year:
+ * "Choose a year…", Move waiting until one (or From dates) is picked
+ * (_homeYearsBulkPick, which sets Move where it stands), and _homeYearsBulk
+ * moving nothing on it. Set years leaves a job already set so as it was —
+ * not saved, not marked moved — and its status says so beside the jobs
+ * moved (hy.same, cleared with the filters).
  *
  * New data — the older rows landing, a poll's reload, a boot read tried
  * again, boot's last draw — reaches the tab through _homeRedrawData, which
@@ -148,21 +154,37 @@
  * checks are skipped, and say so, where jsdom is not installed). The year
  * options held back while the list is open are written once it closes
  * (_homeYearOptsLater, a 250 ms watch, run on a stand-in clock), keeping the
- * year the list shows where it is still an option.
+ * year the list shows where it is still an option. Scrolled past the top of
+ * the stage cards, a draw keeps them where they stand on screen: the first
+ * card's top is read before the write, and where it was above the viewport
+ * the window is scrolled by its change after it (_homeScrollKeep), before a
+ * pinned breakdown is found again; the scroll listener lets that one scroll
+ * pass, and a reader's still closes the breakdown.
  *
  * A backfill that fails is tried again (_loadAndMigrateDailyRows): 2 s after
  * the first try, then 5 s, 15 s, 30 s, 1, 2 and 5 minutes, and every 5
  * minutes after, while it is the newest read of the rows, the session goes on
  * and some job it marked still waits — never on the report robot's page, nor
  * for this browser's copy once the server's jobs have loaded. Meanwhile
- * _drBackfillFailed holds, and a line over the cards (loadNoteHTML, the first
- * thing in the stack, in the tab's draw and in a change of period's) says the
- * entries could not be loaded yet, for the jobs still waiting — named where
- * they are three or fewer and not the whole list — so the costs and margins
- * leave them out, and that a completed job filed with Set years counts its
- * entries on their own dates until they are; "Daily entries" where that
- * read's own 90-day read failed too (_drRecentFailed), "more than 90 days
- * old" otherwise. Cost Booked's note no longer says it. The try that works
+ * _drBackfillFailed holds. A read whose own 90-day read failed sets
+ * _drRecentFailed as it starts, where a job it marks waiting has had no read
+ * of its last 90 days that worked (_drRecentIn: every job in projectsList
+ * once such a read has): a recovery pass over the same jobs whose 90-day
+ * read fails says nothing of their recent entries, which they keep. While
+ * either flag holds (loadLeft), a line over the cards (loadNoteHTML, the
+ * first thing in the stack, in the tab's draw and in a change of period's)
+ * says the entries could not be loaded yet — at once where the 90-day read
+ * failed, not after the backfill's first try failed too — for the jobs still
+ * waiting: by name, sorted, a name two jobs share once with how many, where
+ * they are three names or fewer and not the whole list, else by the count of
+ * jobs; so the costs and margins leave them out, and a completed job filed
+ * with Set years whose entries in hand are all dated after its year counts
+ * them on Cost Booked on their own dates "for now" (none for a job with no
+ * dated entry in hand, or one in or before its year); "Daily entries" where
+ * _drRecentFailed holds, "more than 90 days old" otherwise. Cost Booked's
+ * note starts by pointing to that line, and its every-year empty state reads
+ * "No daily entries loaded yet."; the Activity Log's, where the 90-day read
+ * failed, says they could not be read. The try that works
  * merges what it read, however many rows that is, lands the jobs, clears
  * both flags and redraws; a try again that finds every job it waited for
  * landed meanwhile clears them without a read, and so does a job's own
@@ -837,12 +859,19 @@ for (const file of FILES) {
     // The tab is written from homeHTML with _homeWriting set (below): around
     // the period pickers in use where it keeps them (_homeWriteAround, the
     // year options then brought up to date where they stand), else whole;
-    // then the unsent deadline note is put back, then the pinned breakdown
-    // found again on the new markup. (Run in jsdom further down.)
-    const WRITE = /\n  const host = document\.getElementById\('home-content'\);\n[\s\S]*?\n  _homeWriting = true;\n  try \{\n    kept = keep && _homeWriteAround\(host, homeHTML, pickers\);\n    if \(kept\) syncYearOptions\(\);\n    else host\.innerHTML = homeHTML;\n  \} finally \{ _homeWriting = false; \}\n  DL_DRAFT\.forEach\([^\n]*\);\n  _stageTipAfterRender\(\);\n  loadDeadlines\(\);/;
-    assert('  the breakdown is rebuilt on every draw, and a pinned one follows its figure once the tab is written, around the pickers (_homeWriteAround) or whole (host.innerHTML)',
+    // then, scrolled past the top of the stage cards, the window is scrolled
+    // by the change in the first card's top, read before the write, so the
+    // cards stay where they stood on screen (_homeScrollKeep); then the
+    // unsent deadline note is put back, then the pinned breakdown found again
+    // on the new markup — after the scroll, so it opens where its figure now
+    // stands. (Run in jsdom further down.) WRITE_ANY holds the write alone,
+    // whatever comes between it and the deadline note.
+    const WRITE = /\n  const host = document\.getElementById\('home-content'\);\n[\s\S]*?\n  const firstCard = \(\) => document\.querySelector\('#home-content \.stage-stack > \.stage-card'\);\n  const cardWas = firstCard\(\);\n  const cardTop = cardWas \? cardWas\.getBoundingClientRect\(\)\.top : 0;\n  _homeWriting = true;\n  try \{\n    kept = keep && _homeWriteAround\(host, homeHTML, pickers\);\n    if \(kept\) syncYearOptions\(\);\n    else host\.innerHTML = homeHTML;\n  \} finally \{ _homeWriting = false; \}\n  const cardNow = cardWas && cardTop < 0 \? firstCard\(\) : null;\n  if \(cardNow\) \{\n    const by = Math\.round\(cardNow\.getBoundingClientRect\(\)\.top - cardTop\);\n    if \(by\) _homeScrollKeep\(by\);\n  \}\n  DL_DRAFT\.forEach\([^\n]*\);\n  _stageTipAfterRender\(\);\n  loadDeadlines\(\);/;
+    const WRITE_ANY = /\n  const host = document\.getElementById\('home-content'\);\n[\s\S]*?\n  _homeWriting = true;\n  try \{\n    kept = keep && _homeWriteAround\(host, homeHTML, pickers\);\n    if \(kept\) syncYearOptions\(\);\n    else host\.innerHTML = homeHTML;\n  \} finally \{ _homeWriting = false; \}\n(?:[\s\S]*?\n)?  DL_DRAFT\.forEach\([^\n]*\);\n  _stageTipAfterRender\(\);\n  loadDeadlines\(\);/;
+    assert('  the breakdown is rebuilt on every draw, and a pinned one follows its figure once the tab is written, around the pickers (_homeWriteAround) or whole (host.innerHTML), and once the stage cards are kept where they stood on screen — the first card\'s top read before the write, the window scrolled by its change after it (_homeScrollKeep) where it was above the viewport — so the breakdown opens where its figure now stands',
       home.includes('_homeStageTipBuild = (key, full) =>') && WRITE.test(home),
-      'renderHomeTab does not write homeHTML around the pickers or whole, put back the deadline note, then call _stageTipAfterRender() and loadDeadlines()');
+      WRITE_ANY.test(home) ? 'renderHomeTab writes the tab, but keeps no stage card where it stood (no _homeScrollKeep between the write and _stageTipAfterRender())'
+        : 'renderHomeTab does not write homeHTML around the pickers or whole, put back the deadline note, then call _stageTipAfterRender() and loadDeadlines()');
     // Writing the tab takes the period pickers away, and a list open on one
     // commits the option it has highlighted as it goes: a change nobody
     // chose. So does writing the year picker's options anew. Each write is
@@ -858,9 +887,9 @@ for (const file of FILES) {
     const syncDef = home.indexOf('const syncYearOptions = () => {') < 0 ? ''
       : home.slice(home.indexOf('const syncYearOptions = () => {'), home.indexOf('\n  };', home.indexOf('const syncYearOptions = () => {')));
     const optsLater = optionalFunction(src, '_homeYearOptsLater');
-    assert('  the tab is written with _homeWriting set, whole or around the pickers, so a period list closed by the write commits nothing, and so are the year picker\'s options, written in syncYearOptions alone — in a change of period\'s draw as in the tab\'s, and by the watch on a list held open (_homeYearOptsLater), through the newest draw\'s syncYearOptions — keeping the year the list shows where it is still an option',
+    assert('  (control) the tab is written with _homeWriting set, whole or around the pickers, so a period list closed by the write commits nothing, and so are the year picker\'s options, written in syncYearOptions alone — in a change of period\'s draw as in the tab\'s, and by the watch on a list held open (_homeYearOptsLater), through the newest draw\'s syncYearOptions — keeping the year the list shows where it is still an option',
       (home.match(/\.innerHTML\s*=\s*homeHTML/g) || []).length === 1 && (home.match(/\bhost\.innerHTML\s*=\s*homeHTML;/g) || []).length === 1
-      && /const homeHTML = `\n  <div class="home-wrap">/.test(home) && WRITE.test(home)
+      && /const homeHTML = `\n  <div class="home-wrap">/.test(home) && WRITE_ANY.test(home)
       && /\n\s*const shown = ys\.value;\s*\n\s*ys\.innerHTML = periodYearOptions\(\);\s*\n\s*ys\.value = \[\.\.\.ys\.options\]\.some\(o => o\.value === shown\) \? shown : period\.year;/.test(syncDef)
       && (home.match(/\bys\.innerHTML\s*=/g) || []).length === 1
       && /_homeWriting = true;\s*\n\s*try \{ syncYearOptions\(\); \}\s*\n\s*finally \{ _homeWriting = false; \}/.test(yearsWrite)
@@ -1177,8 +1206,11 @@ async function drGetAllRun(file, answer, opts) {
 // (_AUTO_REPORT) is autoReport. With world.recentFails set — { status }, or
 // an Error the request fails with — the 90-day read fails, answered by the
 // page's own drGetAll over a fetch that fails so: what that read gives the
-// loader is the page's to say.
+// loader is the page's to say. The jobs a read of their last 90 days has
+// served are the page's own _drRecentIn, where it keeps one (recentIn()
+// answers 'not kept' on a page that does not).
 const RETRY_DECLS = ['_DR_BACKFILL_RETRY_MS', '_drBackfillGen', '_drBackfillFailed', '_drRecentFailed'];
+const RECENT_DECLS = ['_drRecentIn'];
 function rowLoader(file, { autoReport = false } = {}) {
   const src = pageText(file);
   const world = { since90: '2026-09-01', recent: [], hasMore: false, every: [], loadedDuring: false,
@@ -1186,7 +1218,7 @@ function rowLoader(file, { autoReport = false } = {}) {
   const api = new Function('world', 'autoReport', `
     let projectsList = [], _projectsLoaded = false, _drBackfillDone = Promise.resolve();
     const _drHistoryWaiting = new WeakSet(), _drHistoryLanded = new WeakSet(), _drHistoryJobs = new WeakSet();
-    ${RETRY_DECLS.map(n => optionalDecl(src, n)).join('\n    ')}
+    ${[...RETRY_DECLS, ...RECENT_DECLS].map(n => optionalDecl(src, n)).join('\n    ')}
     const _AUTO_REPORT = autoReport;
     const _fctSessionOver = () => world.sessionOver;
     ${extractFunction(src, '_drHistoryIn')}
@@ -1251,6 +1283,7 @@ function rowLoader(file, { autoReport = false } = {}) {
       done: () => _drBackfillDone,
       failed: () => (typeof _drBackfillFailed === 'undefined' ? 'not kept' : _drBackfillFailed),
       recentFailed: () => (typeof _drRecentFailed === 'undefined' ? 'not kept' : _drRecentFailed),
+      recentIn: p => (typeof _drRecentIn === 'undefined' ? 'not kept' : _drRecentIn.has(p)),
       // As a job's own Reload in Daily Tracking does, its every row read.
       land: p => { _drHistoryWaiting.delete(p); _drHistoryLanded.add(p); },
       inHand: p => _drHistoryIn(p),
@@ -1548,6 +1581,72 @@ function rowLoaderChecks(file) {
         return is(o, o.set === true && o.started === false
           && o.after === 'A: in hand, rows a1 a2; B: in hand, rows b0 b1; C: in hand, rows c0 c1; N: in hand, rows n1'
           && o.failed === false && o.recent === false);
+      },
+      detail: said },
+    // The jobs a read of their last 90 days has served (_drRecentIn). A read
+    // again of the same jobs (a recovery pass) whose own 90-day read fails
+    // leaves them their rows, so it says nothing of their recent entries:
+    // read as it was, the line over the cards said "Daily entries" could not
+    // be loaded, and the Activity Log that none could be read, for jobs
+    // holding every entry of their last 90 days.
+    { label: 'the row loader keeps the jobs a read of their last 90 days has served (_drRecentIn): every job in projectsList once that read worked, one with no entry in it too, and none from a read that failed',
+      run: async () => {
+        const L = rowLoader(file);
+        const A = { id: 'A', dailyRows: [] }, B = { id: 'B', dailyRows: [] }, C = { id: 'C', dailyRows: [] };
+        L.jobs([A, B, C]);
+        L.world.recent = RECENT2;   // nothing of C's in the 90 days
+        await L.load();
+        const F = rowLoader(file);
+        const D = { id: 'A', dailyRows: [] };
+        F.jobs([D]);
+        F.world.recentFails = { status: 503 };
+        await F.load();
+        const o = { worked: [A, B, C].map(p => L.recentIn(p)), failedRead: F.recentIn(D) };
+        return is(o, same(o.worked, [true, true, true]) && o.failedRead === false);
+      },
+      detail: said },
+    { label: '  so a recovery pass — the loader run again over the same job objects, no { replaced } — whose own 90-day read fails, after an earlier read\'s worked, leaves _drRecentFailed unset, the earlier read\'s backfill still to come or failed (_drBackfillFailed holding, as it should): the jobs keep the rows of their last 90 days, waiting for the rest',
+      run: async () => {
+        const pass = async firstTryFails => {
+          const L = rowLoader(file);
+          const A = { id: 'A', dailyRows: [] }, B = { id: 'B', dailyRows: [] };
+          L.jobs([A, B]);
+          L.world.recent = RECENT2;
+          if (firstTryFails) L.world.answers = [OFF()];
+          await L.load();
+          if (firstTryFails) await L.fire();   // the first try fails: _drBackfillFailed, a try again set
+          const before = { failed: L.failed(), recent: L.recentFailed() };
+          L.world.recentFails = { status: 503 };
+          await L.load();                        // the recovery pass, its 90-day read failing
+          return { before, recent: L.recentFailed(), failed: L.failed(), state: jobState(L, [A, B]) };
+        };
+        const o = { pending: await pass(false), failed: await pass(true) };
+        return is(o, same(o.pending.before, { failed: false, recent: false }) && o.pending.recent === false
+          && same(o.failed.before, { failed: true, recent: false }) && o.failed.recent === false && o.failed.failed === true
+          && [o.pending, o.failed].every(c => c.state === 'A: waiting, rows a1; B: waiting, rows b1'));
+      },
+      detail: said },
+    { label: '  (control) while a first read, and a reload\'s new job objects, whose 90-day read fails set it, as before — no read of those jobs\' last 90 days has worked — and so does a recovery pass that brings a job new to the list (a restored project) beside jobs read before',
+      run: async () => {
+        const o = {};
+        let L = rowLoader(file);
+        L.jobs([{ id: 'A', dailyRows: [] }]);
+        L.world.recentFails = { status: 503 };
+        await L.load();
+        o.first = L.recentFailed();
+        o.reload = (await reloadOutage(file, { fails: { status: 503 } })).flag;
+        L = rowLoader(file);
+        const A = { id: 'A', dailyRows: [] }, B = { id: 'B', dailyRows: [] }, R = { id: 'R', dailyRows: [] };
+        L.jobs([A, B]);
+        L.world.recent = RECENT2;
+        L.world.answers = [OFF()];
+        await L.load();
+        await L.fire();
+        L.jobs([A, B, R]);
+        L.world.recentFails = { status: 503 };
+        await L.load();
+        o.restored = L.recentFailed();
+        return is(o, o.first === true && o.reload === true && o.restored === true);
       },
       detail: said },
   ];
@@ -3390,7 +3489,11 @@ for (const file of STAGE_FILES) {
   // null for no part picker), the picker at `focus` in use (null for none),
   // the period drawn being `period` and the markup written (homeHTML) the
   // same tab drawn anew for it. What it did, in order: the writes, each with
-  // _homeWriting set unless said, the focus given, and what the tab shows.
+  // _homeWriting set unless said, the window scrolled to keep the cards
+  // where they stood (_homeScrollKeep, a stand-in), the focus given, and what
+  // the tab shows. `before` is the tab as drawn, where not the pickers' own;
+  // `tops`, each element's top on screen by its data-at (0 for the rest),
+  // which jsdom does not lay out.
   const pickersHTML = (y, part) => `<span class="stage-period"><select aria-label="Period: year">${['', '2027', '2026', '2025']
     .map(v => `<option value="${v}"${v === y ? ' selected' : ''}>${v || 'All years'}</option>`).join('')}</select>${part === null ? ''
     : `<select aria-label="Period: part of the year">${['', 'Q1', 'Q2', '03', '04'].map(v => `<option value="${v}"${v === part ? ' selected' : ''}>${v || 'Whole year'}</option>`).join('')}</select>`}</span>`;
@@ -3401,15 +3504,21 @@ for (const file of STAGE_FILES) {
     <div class="stage-stack">${tag} cards</div>
   </div><!-- /.home-wrap -->
   `;
-  const writeTab = ({ shows, period, focus = 0, html }) => {
+  const writeTab = ({ shows, period, focus = 0, html, before, tops = null }) => {
     const home = extractFunction(SRC, 'renderHomeTab');
     const at = home.indexOf('_homePickerFocused(document.activeElement)');
     const i = home.lastIndexOf('\n', at) + 1, close = '\n  `;\n';
     const h0 = at < 0 ? -1 : home.indexOf('  const homeHTML = `', i), h1 = h0 < 0 ? -1 : home.indexOf(close, h0);
     if (h1 < 0) throw new Error('renderHomeTab finds no picker in use, or writes no homeHTML');
     const tail = home.slice(i, h0) + '  const homeHTML = HOME_HTML;\n' + home.slice(h1 + close.length, home.lastIndexOf('}'));
-    const dom = new JSDOM(`<!doctype html><body><div id="home-content">${tabHTML(pickersHTML(shows.year, shows.part), 'old')}</div></body>`);
+    const dom = new JSDOM(`<!doctype html><body><div id="home-content">${before === undefined ? tabHTML(pickersHTML(shows.year, shows.part), 'old') : before}</div></body>`);
     const { window } = dom, document = window.document;
+    if (tops) {
+      window.Element.prototype.getBoundingClientRect = function () {
+        const top = Number(tops[this.getAttribute('data-at')]) || 0;
+        return { top, bottom: top + 100, left: 0, right: 0, x: 0, y: top, width: 0, height: 100 };
+      };
+    }
     const pickers = () => [...document.querySelectorAll('#home-content .stage-period select')];
     const was = pickers(), log = [];
     if (focus !== null) was[focus].focus();
@@ -3426,6 +3535,7 @@ for (const file of STAGE_FILES) {
         return ok;
       };
       const syncYearOptions = () => log.push('year options brought up to date' + (_homeWriting ? '' : ', nothing held'));
+      const _homeScrollKeep = by => log.push('window scrolled by ' + by + (_homeWriting ? ', still writing' : ''));
       const _stageTipAfterRender = () => log.push('pinned breakdown found again');
       const loadDeadlines = () => log.push('deadlines');
       const host0 = document.getElementById('home-content');
@@ -3481,6 +3591,120 @@ for (const file of STAGE_FILES) {
       && /_homeWriting = true;\n\s*try \{\n\s*kept = keep && _homeWriteAround\(host, homeHTML, pickers\);\n\s*if \(kept\) syncYearOptions\(\);\n\s*else host\.innerHTML = homeHTML;\n\s*\} finally \{ _homeWriting = false; \}/.test(homeTail())
       && /\n  if \(!kept && pickerAt >= 0\) \{\n[^}]*\.focus\(\{ preventScroll: true \}\);\n  \}\n\}$/.test(homeTail()),
     () => homeTail().slice(0, 700) || 'renderHomeTab has no host write');
+
+  // Scrolled past the top of the stage cards, a draw keeps them where they
+  // stood on screen. Drawn anew, the tab gave the browser nothing to hold the
+  // scroll to, so the line over the cards coming or going moved every figure
+  // by its height under a finger about to tap one. The tops are stand-ins:
+  // the first card's before the write ('old') and after it ('new'); the
+  // line's ('line') and the second card's ('second') are not the one to read.
+  const cardTab = (tag, line) => tabHTML(pickersHTML('2026', 'Q2'), tag).replace(`<div class="stage-stack">${tag} cards</div>`,
+    `<div class="stage-stack">${line ? '<div class="stage-load-note" data-at="line">line</div>' : ''}`
+    + `<section class="stage-card" data-at="${tag}">${tag} cards</section><section class="stage-card" data-at="second">second card</section></div>`);
+  const NO_STACK = '\n  <div class="home-wrap" data-drawn="new"><div class="job-ticker">new ticker</div></div>\n  ';
+  // [old, new] tops; the line comes (or goes, with comes false); the pickers
+  // in use and kept, or none; no card before, or none after.
+  const keepRun = ([old, now], { comes = true, kept = false, noneBefore = false, noneAfter = false } = {}) => writeTab({
+    shows: { year: '2026', part: 'Q2' }, period: { year: '2026', part: 'Q2' }, focus: kept ? 0 : null,
+    before: noneBefore ? tabHTML(pickersHTML('2026', 'Q2'), 'old') : cardTab('old', !comes),
+    html: noneAfter ? NO_STACK : cardTab('new', comes), tops: { old, new: now, line: -999, second: -5 } }).log;
+  const WHOLE_THEN = s => `written whole, ${s ? `${s}, ` : ''}pinned breakdown found again, deadlines`;
+  const KEEPS = [
+    ['the line comes, scrolled past the cards: 40 down', [-300, -260], {}, WHOLE_THEN('window scrolled by 40')],
+    ['  the line goes: 40 up', [-300, -340], { comes: false }, WHOLE_THEN('window scrolled by -40')],
+    ['  written around a picker in use', [-300, -260], { kept: true },
+     'written around the pickers, year options brought up to date, window scrolled by 40, pinned breakdown found again, deadlines'],
+    ['  the change rounded to whole pixels', [-300.6, -260.2], {}, WHOLE_THEN('window scrolled by 40')],
+  ];
+  const keepMisses = cases => cases.filter(([, tops, o, want]) => keepRun(tops, o) !== want)
+    .map(([what, tops, o]) => `${what.trim()}: ${keepRun(tops, o)}`);
+  domCheck('renderHomeTab, scrolled past the top of the stage cards (the first card\'s top, read before the write, above the viewport), scrolls the window by that card\'s change across the write (_homeScrollKeep), whole or around the pickers, rounded, once the write is over and before the pinned breakdown is found again — the line over the cards coming or going leaves the cards where they stood; the first card read, not the line before it or the card after',
+    () => keepMisses(KEEPS).length === 0, () => keepMisses(KEEPS).join(' | '));
+  // (Not a top between 0 and the bottom of the page's sticky header and tab
+  // bar: the card is hidden under them there, and whether it should be kept
+  // is reported, not held here.)
+  const NO_KEEP = [
+    ['the first card\'s top well on screen', [400, 440], {}],
+    ['  a change that rounds to nothing', [-300, -300.4], {}],
+    ['  no card before the write (no jobs then)', [-300, -260], { noneBefore: true }],
+    ['  no card after it (no jobs now)', [-300, -260], { noneAfter: true }],
+  ];
+  const noKeepMisses = () => NO_KEEP.filter(([, tops, o]) => keepRun(tops, o) !== WHOLE_THEN(''))
+    .map(([what, tops, o]) => `${what.trim()}: ${keepRun(tops, o)}`);
+  domCheck('  (control) and scrolls nothing where the first card\'s top was well on screen, where the change rounds to nothing, or with no card before or after the write',
+    () => noKeepMisses().length === 0, () => noKeepMisses().join(' | '));
+  // The same by its source, on each page: what _homeScrollKeep does, where
+  // renderHomeTab reads the card and scrolls, and the scroll listener
+  // letting the page's own scroll pass, once.
+  const scrollKeepSrc = optionalFunction(SRC, '_homeScrollKeep');
+  const OWN_SCROLL = /document\.addEventListener\('scroll', e => \{\n(?:\s*\/\/[^\n]*\n)*\s*if \(_homeScrolledTo !== null && \(e\.target === document \|\| e\.target === document\.documentElement\)\) \{\n\s*const own = window\.scrollY === _homeScrolledTo;\n\s*_homeScrolledTo = null;\n\s*if \(own\) return;\n\s*\}\n\s*if \(_stageTip && !\(_stageTip\.pinned && _stageTip\.el\.contains\(e\.target\)\)\) _stageTipClose\(\);\n\s*\}, true\);/;
+  const KEEP_SRC = [
+    ['_homeScrollKeep scrolls the window by the change, and marks where that scroll lands (_homeScrolledTo) only where it moved',
+     () => /\nlet _homeScrolledTo = null;\nfunction _homeScrollKeep\(by\) \{/.test(SRC)
+       && scrollKeepSrc === 'function _homeScrollKeep(by) {\n  const y = window.scrollY;\n  window.scrollBy(0, by);\n  _homeScrolledTo = window.scrollY !== y ? window.scrollY : null;\n}'],
+    ['renderHomeTab reads the first card\'s top before the write, and scrolls by its change only where it was above the viewport',
+     () => /\n  const firstCard = \(\) => document\.querySelector\('#home-content \.stage-stack > \.stage-card'\);\n  const cardWas = firstCard\(\);\n  const cardTop = cardWas \? cardWas\.getBoundingClientRect\(\)\.top : 0;\n  _homeWriting = true;\n/.test(homeTail())
+       && /\n  \} finally \{ _homeWriting = false; \}\n  const cardNow = cardWas && cardTop < 0 \? firstCard\(\) : null;\n  if \(cardNow\) \{\n    const by = Math\.round\(cardNow\.getBoundingClientRect\(\)\.top - cardTop\);\n    if \(by\) _homeScrollKeep\(by\);\n  \}\n/.test(homeTail())
+       && (homeTail().match(/_homeScrollKeep\(/g) || []).length === 1 && (SRC.match(/\b_homeScrollKeep\(/g) || []).length === 2],
+    ['the scroll listener lets a scroll of the page that lands where _homeScrollKeep marked pass, once, the mark cleared either way, before it would close a breakdown',
+     () => OWN_SCROLL.test(SRC) && (SRC.match(/_homeScrolledTo = /g) || []).length === 3],
+  ];
+  check('  by its source: _homeScrollKeep scrolls the window by the change and marks where that scroll lands (_homeScrolledTo), only where it moved; renderHomeTab reads the first card\'s top before the write and scrolls by its change only where it was above the viewport; the scroll listener lets a page scroll that lands on the mark pass, once',
+    () => KEEP_SRC.every(([, ok]) => ok()),
+    () => `not so: ${KEEP_SRC.filter(([, ok]) => !ok()).map(([what]) => what).join('; ')}`);
+  // The scroll listener, the page's own, in jsdom, with _homeScrollKeep, over
+  // a stand-in window whose scrollY a step sets as a reader's scroll would,
+  // and a pinned breakdown open. Each step: 'keep' (the page keeps the cards,
+  // 40 px up), a number (the reader scrolls there), or where a scroll event
+  // is fired: 'page' (the document), 'root' (its element), 'panel' (inside
+  // the breakdown), 'table' (a table on the tab). What became of the panel.
+  const listenerCode = () => {
+    const i = SRC.indexOf('(function () {\n  const figureAt = '), j = i < 0 ? -1 : SRC.indexOf('\n})();', i);
+    if (j < 0) throw new Error('the page has no listeners for the breakdowns');
+    return SRC.slice(i, j + 6);
+  };
+  const scrollRun = (steps, startY = 500) => {
+    const dom = new JSDOM('<!doctype html><body><div id="home-content"><div class="stage-table-wrap">table</div></div>'
+      + '<div class="stage-tip pinned"><div class="stage-tip-body">rows</div></div></body>');
+    const { window } = dom, document = window.document;
+    const tip = document.querySelector('.stage-tip'), log = [];
+    const win = { scrollY: startY, scrollBy(x, y) { this.scrollY = Math.max(0, this.scrollY + y); }, addEventListener: () => {} };
+    const keep = new Function('document', 'window', 'tip', 'log', `
+      let _stageTip = { el: tip, key: 'cost|*|total', pinned: true, anchor: null };
+      const _stageTipOpen = () => log.push('opened');
+      const _stageTipClose = () => { log.push('closed'); _stageTip = null; };
+      ${optionalDecl(SRC, '_homeScrolledTo')}
+      ${scrollKeepSrc}
+      ${listenerCode()}
+      return by => {
+        if (typeof _homeScrollKeep !== 'function') throw new Error('the page has no _homeScrollKeep');
+        _homeScrollKeep(by);
+      };`)(document, win, tip, log);
+    const at = { page: document, root: document.documentElement, panel: tip.firstChild, table: document.querySelector('.stage-table-wrap') };
+    for (const s of steps) {
+      if (s === 'keep') { keep(-40); log.push(`kept at ${win.scrollY}`); }
+      else if (typeof s === 'number') win.scrollY = s;
+      else { log.push(`${s} scrolled`); at[s].dispatchEvent(new window.Event('scroll')); }
+    }
+    return log.join(', ');
+  };
+  const OWN_SCROLLS = [
+    ['the page\'s own scroll passes, and the reader\'s next one closes the breakdown', ['keep', 'page', 600, 'page'], 'kept at 460, page scrolled, page scrolled, closed'],
+    ['  fired at the document\'s element alike', ['keep', 'root', 600, 'root'], 'kept at 460, root scrolled, root scrolled, closed'],
+    ['  a reader\'s scroll come with it, the two in one event, closes it', ['keep', 520, 'page'], 'kept at 460, page scrolled, closed'],
+    ['  the breakdown\'s own scroll between the two leaves the mark for the page\'s', ['keep', 'panel', 'page', 600, 'page'], 'kept at 460, panel scrolled, page scrolled, page scrolled, closed'],
+    ['  a keep that could not move the page (at the top) marks nothing: the reader\'s scroll closes it', ['keep', 120, 'page'], 'kept at 0, page scrolled, closed', 0],
+  ];
+  const ownMisses = cases => cases.filter(([, steps, want, y]) => scrollRun(steps, y) !== want).map(([what, steps, , y]) => `${what.trim()}: ${scrollRun(steps, y)}`);
+  domCheck('the scroll listener, the page\'s own, lets the scroll _homeScrollKeep makes pass, and only that one: a pinned breakdown stays on its figure through it, a reader\'s next scroll — or one come in the same event — still closes it',
+    () => ownMisses(OWN_SCROLLS).length === 0, () => ownMisses(OWN_SCROLLS).join(' | '));
+  const READER_SCROLLS = [
+    ['a reader\'s scroll of the page closes a pinned breakdown', [600, 'page'], 'page scrolled, closed'],
+    ['  as does a scroll of a table on the tab', ['table'], 'table scrolled, closed'],
+    ['  and the breakdown\'s own scroll does not', ['panel'], 'panel scrolled'],
+  ];
+  domCheck('  (control) and a reader\'s scroll of the page, or of a table on the tab, closes a pinned breakdown, while its own scroll does not',
+    () => ownMisses(READER_SCROLLS).length === 0, () => ownMisses(READER_SCROLLS).join(' | '));
 
   // syncYearOptions: the year picker's options, written anew where it stands
   // when the years differ — but not while its list is open, where the
@@ -4302,31 +4526,36 @@ for (const file of STAGE_FILES) {
     () => namingAfterMisses().length === 0,
     () => namingAfterMisses().slice(0, 8).join(' | '));
 
-  // costNotes and costTipHTML, renderHomeTab's own, over Cost Booked's view
-  // of some of these jobs: what the card says of them under its table, and
-  // what a figure's breakdown says it is made of and leaves out. Lifted from
-  // Cost Booked's names (CB_STAGE) to the end of its breakdown, with what
-  // they read: whether the user may edit jobs (perm.canEdit, for the note's
-  // Set years); and whether the backfill failed (_drBackfillFailed) while a
-  // job of projectsList (`list`) waits for its older rows, which a page from
-  // before round 7 read here, and the check that it no longer does hands over.
+  // costNotes, costCardHTML and costTipHTML, renderHomeTab's own, over Cost
+  // Booked's view of some of these jobs: what the card says of them under
+  // its table, and what a figure's breakdown says it is made of and leaves
+  // out. Lifted from Cost Booked's names (CB_STAGE) to the end of its
+  // breakdown — loadLeft among them, on a page that has it — with what they
+  // read: whether the user may edit jobs (perm.canEdit, for the note's Set
+  // years); and whether the backfill failed (_drBackfillFailed) or the read
+  // of the last 90 days did (_drRecentFailed, `recent`) while a job of
+  // projectsList (`list`) waits for its older rows. The card is drawn only
+  // where the view has no entry (its empty state): its tiles are another
+  // lift's.
   const M0 = aggregateStages(file, []).money0;
-  const cbLift = (jobs, period, { canEdit = false, failed = false, list = [] } = {}) => {
+  const cbLift = (jobs, period, { canEdit = false, failed = false, recent = false, list = [] } = {}) => {
     const home = extractFunction(SRC, 'renderHomeTab');
     const i = home.indexOf('  const CB_STAGE = '), j = i < 0 ? -1 : home.indexOf('  const stageHTML = ', i);
     if (j < 0) throw new Error('renderHomeTab has no Cost Booked card');
     const line = re => (re.exec(home) || [''])[0];
-    return new Function('money0', '_homeBasisText', '_homePeriodLabel', 'costView', 'byMonth', 'periodName', 'period', 'perm',
-      '_drBackfillFailed', 'projectsList', '_drHistoryIn', `
+    return new Function('money0', '_homeBasisText', '_homePeriodLabel', '_homePeriodOrder', 'costView', 'byMonth', 'periodName', 'period', 'perm',
+      '_drBackfillFailed', '_drRecentFailed', 'projectsList', '_drHistoryIn', `
       ${extractConst(SRC, '_cbEsc')}
       ${extractConst(SRC, 'STAGE_TIP_MAX')}
       ${extractFunction(SRC, 'esc')}
       ${line(/  const andList = [^\n]*\n/)}
       ${line(/  const plural   = [^\n]*\n/)}
+      const fmtPct = v => v.toFixed(1) + '%', thisYear = '2026', thisMonth = '2026-11';
+      const tileHTML = () => () => { throw new Error('the tiles are not lifted here'); };
       ${home.slice(i, j)}
-      return { notes: costNotes, tip: (yr, field) => costTipHTML(yr, field, true), away: cbAway };`)(
-      M0, P._homeBasisText, P._homePeriodLabel, P._homeCostView(jobs, period, r => r.amt), Boolean(period.year), P._homePeriodName(period), period,
-      { canEdit }, failed, list, P._drHistoryIn);
+      return { notes: costNotes, tip: (yr, field) => costTipHTML(yr, field, true), away: cbAway, card: costCardHTML };`)(
+      M0, P._homeBasisText, P._homePeriodLabel, P._homePeriodOrder, P._homeCostView(jobs, period, r => r.amt), Boolean(period.year),
+      P._homePeriodName(period), period, { canEdit }, failed, recent, list, P._drHistoryIn);
   };
   const notesFor = (jobs, period, opts) => cbLift(jobs, period, opts).notes();
   // A cost figure's breakdown: the sentence on how it is made, its "Left out" among it.
@@ -4348,9 +4577,10 @@ for (const file of STAGE_FILES) {
   const FILE_NAMED = (name, y, rest = 'the others', setYears = 'Set years') => `If that is history keyed in late, ${setYears} can file ${name} under ${y}, the year it finished, `
     + `and its entries then count there, with no month; on ${rest}, the entries need the dates the work was done; ${IF_A_LATE}`;
   // The note's Set years for one who may edit jobs: the panel on Completed and
-  // the year, "Move ticked jobs to" on that year too, or From dates ('') for
-  // every year (*).
-  const SET_YEARS_AT = y => `<button type="button" class="stage-note-link" onclick="openHomeYears('done','${y}','${y === '*' ? '' : y}')">Set years</button>`;
+  // the year, "Move ticked jobs to" on that year too, or, for every year (*),
+  // on no year ('?'): on From dates there, Move moved nothing and said
+  // "moved — saved".
+  const SET_YEARS_AT = y => `<button type="button" class="stage-note-link" onclick="openHomeYears('done','${y}','${y === '*' ? '?' : y}')">Set years</button>`;
   const AFTER_YEAR = 'every entry on that completed job is dated after the year it finished.';
   const KEYED_IN = (n, cost) => `Includes ${n} ($${cost}) on Keyed In Late dated in a later year than its Projected Completion 09/30/2023: ${AFTER_YEAR}`;
   const PC_NOTES = [
@@ -4425,7 +4655,7 @@ for (const file of STAGE_FILES) {
     ['none it can file: no Set years at all', ['n2'], partOf('2026', '05'),
      `Includes 2 entries ($500) on Month-End Slip dated in a later month than its Projected Completion 04/30/2026: every entry on that completed job is dated after it. ${ITS_DATES}`],
   ];
-  check('  for one who may edit jobs (perm.canEdit), its Set years is a button (stage-note-link) opening the panel on Completed and the year the jobs it can file finished in, its "Move ticked jobs to" on that year too (openHomeYears\' third argument) — 2023 for Keyed In Late, beside a job of the other kind too — or on every year (*) and From dates (\'\') where they finished in more than one; none where no job can be filed; the words the same',
+  check('  for one who may edit jobs (perm.canEdit), its Set years is a button (stage-note-link) opening the panel on Completed and the year the jobs it can file finished in, its "Move ticked jobs to" on that year too (openHomeYears\' third argument) — 2023 for Keyed In Late, beside a job of the other kind too — or on every year (*) and on no year (\'?\', not From dates) where they finished in more than one; none where no job can be filed; the words the same',
     () => noteMisses(EDIT_NOTES, { canEdit: true }).length === 0,
     () => noteMisses(EDIT_NOTES, { canEdit: true }).slice(0, 3).join(' | '));
   check('  (control) and without the right to edit jobs the note carries no button',
@@ -4468,26 +4698,72 @@ for (const file of STAGE_FILES) {
   check('  (control) and the remedy is as it was for one job — to file, or to date — for several all to file, several none, and a job worked in the month it finished',
     () => noteMisses(PC_NOTES.filter(([what]) => !what.includes('the one to file'))).length === 0,
     () => noteMisses(PC_NOTES.filter(([what]) => !what.includes('the one to file'))).slice(0, 3).join(' | '));
+  // But a name another job the note names shares tells neither apart: "Set
+  // years can file Hempfield North under 2023 …; on Hempfield North, the
+  // entries need the dates …" named the two jobs alike. Such a job is not
+  // named: "a job …, where every entry on it is dated after that year", and
+  // "the other" for the one beside them.
+  const SHARED_JOBS = inHand([
+    costJob('h1', 'Hempfield North', 'Complete', [entry('2026-03-10', 900)], { 'end-date': '2023-09-30' }),   // Set years can file it
+    costJob('h2', 'Hempfield North', 'Complete', [entry('2026-05-02', 400)], { 'end-date': '2026-04-30' }),   // a later month
+    costJob('h3', 'Pond South', 'Complete', [entry('2026-06-12', 300)], { 'end-date': '2026-05-31' }),        // a later month
+    costJob('h4', 'Oval North', 'Complete', [entry('2026-02-02', 700)], { 'end-date': '2024-08-31' }),        // Set years can file it
+    costJob('h5', 'Oval North', 'Complete', [entry('2026-07-20', 200)], { 'end-date': '2026-06-30' }),        // a later month
+    costJob('h6', 'Hempfield North', 'In Progress', [entry('2026-04-04', 50)], { 'start-date': '2026-03-01' }),   // named nowhere
+  ]);
+  const sharedOf = ids => ids.map(id => SHARED_JOBS.find(j => j.id === id));
+  const HN_FILE = 'Includes 1 entry ($900) on Hempfield North dated in a later year than its Projected Completion 09/30/2023: every entry on that completed job is dated after the year it finished.';
+  const HN_SLIP = 'Includes 1 entry ($400) on Hempfield North dated in a later month than its Projected Completion 04/30/2026: every entry on that completed job is dated after it.';
+  const PS_SLIP = 'Includes 1 entry ($300) on Pond South dated in a later month than its Projected Completion 05/31/2026: every entry on that completed job is dated after it.';
+  const SHARED_REMEDY = [
+    ['the one Set years can file and the one beside it share a name: "a job …", "the other", neither named', ['h1', 'h2'], whole('2026'),
+     `${HN_FILE} ${HN_SLIP} ${FILE_SOME('Set years', 'the other')}`],
+    ['two it can file, and the one beside them shares a name with one of them: "the other"', ['h4', 'h1', 'h5'], whole('2026'),
+     'Includes 2 entries ($1,600) on 2 completed jobs dated in a later year than their Projected Completion, every entry on each dated after the year it finished: '
+     + 'Hempfield North (Projected Completion 09/30/2023) and Oval North (Projected Completion 08/31/2024). '
+     + 'Includes 1 entry ($200) on Oval North dated in a later month than its Projected Completion 06/30/2026: every entry on that completed job is dated after it. '
+     + FILE_SOME('Set years', 'the other')],
+    ['the one it can file shares its name with one of the two beside it: "a job …", "the others"', ['h1', 'h2', 'h3'], whole('2026'),
+     `${HN_FILE} Includes 2 entries ($700) on 2 completed jobs dated in a later month than their Projected Completion, every entry on each dated after it: `
+     + `Hempfield North (Projected Completion 04/30/2026) and Pond South (Projected Completion 05/31/2026). ${FILE_SOME()}`],
+  ];
+  const sharedMissesOf = cases => cases.filter(([, ids, p, want]) => notesFor(sharedOf(ids), p) !== want)
+    .map(([what, ids, p]) => `${what.trim()}: ${JSON.stringify(notesFor(sharedOf(ids), p))}`);
+  check('  but the remedy names no job whose name another job the note names shares (alone), which would tell neither apart: one Set years can file whose name the job beside it shares is "a job under the year it finished, where every entry on it is dated after that year", and a job beside those it can file that shares a name with one of them is "the other"',
+    () => sharedMissesOf(SHARED_REMEDY).length === 0, () => sharedMissesOf(SHARED_REMEDY).join(' | '));
+  check('  (control) a name shared only with a job the note does not name (one in progress) is no bar: the one job of each kind is named, as before',
+    () => notesFor(sharedOf(['h1', 'h3', 'h6']), whole('2026')) === `${HN_FILE} ${PS_SLIP} ${FILE_NAMED('Hempfield North', '2023', 'Pond South')}`,
+    () => JSON.stringify(notesFor(sharedOf(['h1', 'h3', 'h6']), whole('2026'))));
   // The panel the note's Set years opens: openHomeYears, the page's own, in
-  // jsdom, with Set years' panel (_homeYearsRender) and what they read, over
-  // jobs that finished in 2022, 2023, 2025 and 2026, so the years asked for
-  // are among its options whatever the machine's clock says. `call` calls it
-  // as a button's onclick does; what the panel shows: the stage and year it
-  // lists, and the year "Move ticked jobs to" starts on ('' is From dates).
+  // jsdom, with Set years' panel (_homeYearsRender), its handlers and what
+  // they read, over copies of `jobs` — by default jobs that finished in 2022,
+  // 2023, 2025 and 2026, so the years asked for are among its options
+  // whatever the machine's clock says. A handler runs as the panel's markup
+  // calls it (fire: the element's on… attribute, `this` the element); a save
+  // (saveProject) and a draw of the tab behind (renderHomeTab) are logged.
+  // What the panel shows (state): the stage and year it lists, the option
+  // "Move ticked jobs to" shows (and whether it can be picked), whether Move
+  // can be clicked, the status, and each job listed — ticked, marked moved.
   const YEARS_JOBS = [
     { id: 'yo1', 'project-name': 'Keyed In Late', status: 'Complete', 'end-date': '2023-09-30', dailyRows: [{ date: '2026-03-10' }] },
     { id: 'yo2', 'project-name': 'Done 2022', status: 'Complete', 'end-date': '2022-06-30', dailyRows: [] },
     { id: 'yo3', 'project-name': 'Done 2025', status: 'Complete', 'end-date': '2025-06-30', dailyRows: [] },
     { id: 'yo4', 'project-name': 'Done 2026', status: 'Complete', 'end-date': '2026-06-30', dailyRows: [] },
   ];
-  const yearsOpened = call => {
+  const YEARS_HANDLERS = ['_homeYearsSet', '_homeYearsRowSet', '_homeYearsBulkPick', '_homeYearsBulk', '_homeYearsFilter',
+                          '_homeYearsCheck', '_homeYearsCheckAll'];
+  const setYearsPanel = (jobs = YEARS_JOBS) => {
     const dom = new JSDOM('<!doctype html><body></body>');
     const document = dom.window.document;
-    const open = new Function('document', 'projectsList', `
+    const log = [], list = jobs.map(j => ({ ...j }));
+    const fns = new Function('document', 'projectsList', 'log', `
       let _homeYears = null;
-      const perm = { canEdit: true }, _stageTipClose = () => {};
+      const perm = { canEdit: true }, _stageTipClose = () => {}, activeTab = 'home';
+      const saveProject = id => log.push('saved ' + id);
+      const renderHomeTab = () => log.push('tab drawn');
       ${extractConst(SRC, '_cbEsc')}
       ${extractConst(SRC, 'HOME_STAGE_LABEL')}
+      ${extractConst(SRC, '_homeProj')}
       ${extractFunction(SRC, 'projIsDone')}
       ${extractFunction(SRC, '_dailySortDate')}
       ${optionalFunction(SRC, '_homeDeliveryRow')}
@@ -4498,12 +4774,47 @@ for (const file of STAGE_FILES) {
       ${extractFunction(SRC, '_homeYearsRows')}
       ${extractFunction(SRC, '_homeYearsRender')}
       ${extractFunction(SRC, 'openHomeYears')}
-      return openHomeYears;`)(document, YEARS_JOBS);
-    call(open);
-    const sel = document.getElementById('home-years-bulk-year');
-    const filters = [...document.querySelectorAll('.home-years-filters select')];
-    return { open: !!document.querySelector('#home-years-overlay.open'), stage: filters[0] ? filters[0].value : 'none',
-             year: filters[1] ? filters[1].value : 'none', moveTo: sel ? (sel.value || 'From dates') : 'no panel' };
+      ${YEARS_HANDLERS.map(n => optionalFunction(SRC, n)).join('\n')}
+      return { openHomeYears, hy: () => _homeYears,
+               ${YEARS_HANDLERS.map(n => `${n}: typeof ${n} === 'function' ? ${n} : null`).join(', ')} };`)(document, list, log);
+    // A handler sees the page's functions and its global _homeYears, the panel's state.
+    const fire = (el, attr) => {
+      const code = el && el.getAttribute(attr);
+      if (!code) throw new Error(`no ${attr} to run`);
+      const names = Object.keys(fns).filter(n => n !== 'hy' && typeof fns[n] === 'function');
+      new Function(...names, '_homeYears', `return function () { ${code} };`)(...names.map(n => fns[n]), fns.hy()).call(el);
+    };
+    const bulk = () => document.getElementById('home-years-bulk-year');
+    const move = () => document.querySelector('.home-years-bulk button');
+    const rowBox = id => document.querySelector(`.home-years-table input[type="checkbox"][data-id="${id}"]`);
+    const state = () => {
+      const sel = bulk(), filters = [...document.querySelectorAll('.home-years-filters select')];
+      const shown = sel ? sel.options[sel.selectedIndex] : null;
+      return {
+        open: !!document.querySelector('#home-years-overlay.open'), stage: filters[0] ? filters[0].value : 'none',
+        year: filters[1] ? filters[1].value : 'none',
+        moveTo: !sel ? 'no panel' : !shown ? 'nothing' : `${shown.textContent}${shown.disabled ? ' (cannot be picked)' : ''}`,
+        move: move() ? (move().disabled ? 'Move disabled' : 'Move enabled') : 'no Move',
+        status: (document.getElementById('home-years-status') || {}).textContent || '',
+        rows: [...document.querySelectorAll('.home-years-table tbody tr')].map(tr => {
+          const box = tr.querySelector('input[type="checkbox"]');
+          return box ? `${box.dataset.id}${box.checked ? ' ticked' : ''}${tr.classList.contains('moved') ? ' moved' : ''}` : 'none';
+        }).join(', '),
+      };
+    };
+    return { document, fns, fire, bulk, move, rowBox, state, log, list,
+             open: (...a) => { fns.openHomeYears(...a); return state(); },
+             tickAll: () => { const box = document.querySelector('.home-years-bulk input[type="checkbox"]'); box.checked = true; fire(box, 'onchange'); },
+             tick: id => { const box = rowBox(id); box.checked = true; fire(box, 'onchange'); },
+             pick: value => { const sel = bulk(); sel.value = value; fire(sel, 'onchange'); },
+             said: () => log.join(', ') };
+  };
+  // As the earlier checks read the panel: "Move ticked jobs to"'s value, '' as From dates.
+  const yearsOpened = call => {
+    const p = setYearsPanel();
+    call(p.fns.openHomeYears);
+    const s = p.state(), sel = p.bulk();
+    return { open: s.open, stage: s.stage, year: s.year, moveTo: sel ? (sel.value || 'From dates') : 'no panel' };
   };
   domCheck('Set years\' panel opened with a bulk year (openHomeYears\' third argument), run in jsdom, starts "Move ticked jobs to" on it: \'2023\' on 2023, \'\' on From dates — listing Completed and the year asked for',
     () => same(yearsOpened(o => o('done', '2023', '2023')), { open: true, stage: 'done', year: '2023', moveTo: '2023' })
@@ -4515,33 +4826,199 @@ for (const file of STAGE_FILES) {
       && extractFunction(SRC, 'renderHomeTab').includes("onclick=\"openHomeYears(\\'\\', _homePeriod.year || undefined)\">Set years&hellip;</button>"),
     () => JSON.stringify([yearsOpened(o => o('done', '2026')), yearsOpened(o => o('done', '2023', undefined))]));
   // The note's Set years, clicked: its onclick, as costNotes writes it, run
-  // on the panel above.
+  // on the panel above, every job of the default list ticked (Select all).
   const setYearsClicked = (ids, period) => {
     const note = notesFor(jobsBy(ids), period, { canEdit: true });
     const m = /<button type="button" class="stage-note-link" onclick="([^"]*)">Set years<\/button>/.exec(note);
     if (!m) throw new Error(`the note has no Set years button: ${note}`);
-    return yearsOpened(open => new Function('openHomeYears', m[1])(open));
+    const p = setYearsPanel();
+    new Function('openHomeYears', m[1])(p.fns.openHomeYears);
+    p.tickAll();
+    const s = p.state();
+    return { open: s.open, stage: s.stage, year: s.year, moveTo: s.moveTo, move: s.move };
   };
-  domCheck('  so the note\'s Set years, clicked, opens the panel on Completed and the year its job finished in, "Move ticked jobs to" on that year — Keyed In Late\'s 2023, where the year before it filed the job a year early — and, for jobs that finished in several years, on every year and From dates',
-    () => same(setYearsClicked(['n3'], whole('2026')), { open: true, stage: 'done', year: '2023', moveTo: '2023' })
-      && same(setYearsClicked(['t3', 't4'], whole('2026')), { open: true, stage: 'done', year: '*', moveTo: 'From dates' }),
+  domCheck('  so the note\'s Set years, clicked, opens the panel on Completed and the year its job finished in, "Move ticked jobs to" on that year — Keyed In Late\'s 2023, where the year before it filed the job a year early — and, for jobs that finished in several years, on every year and on no year: "Choose a year…", which cannot be picked, Move disabled with jobs ticked until a year is',
+    () => same(setYearsClicked(['n3'], whole('2026')), { open: true, stage: 'done', year: '2023', moveTo: '2023', move: 'Move enabled' })
+      && same(setYearsClicked(['t3', 't4'], whole('2026')), { open: true, stage: 'done', year: '*', moveTo: 'Choose a year… (cannot be picked)', move: 'Move disabled' }),
     () => JSON.stringify([setYearsClicked(['n3'], whole('2026')), setYearsClicked(['t3', 't4'], whole('2026'))]));
-  // While the older rows cannot be read: the backfill failed
-  // (_drBackfillFailed) and some job in projectsList waits for them. Cost
-  // Booked's note said so, for every job, though the stages' costs and
-  // margins left the entries out as well, and a job read whole by its own
-  // Reload counted all of them: a line over the cards says it now
-  // (loadNoteHTML, below), for the jobs still waiting.
+  // Set years' panel opened on no year ('?'), as the note's for several years
+  // opens it: on From dates, Move took the jobs ticked back to their dates —
+  // moving nothing where none was filed — and said "moved — saved".
+  const QUESTION = () => {
+    const p = setYearsPanel();
+    const opened = p.open('done', '*', '?');
+    const rowOpts = [...p.document.querySelectorAll('.home-years-table select')].map(s => [...s.options].some(o => o.value === '?'));
+    p.tickAll();
+    return { opened, ticked: p.state(), rowSelectsWithIt: rowOpts.filter(Boolean).length, p };
+  };
+  domCheck('Set years\' panel opened on no year (openHomeYears(\'done\', \'*\', \'?\')) shows "Choose a year…" in "Move ticked jobs to", selected and not to be picked again, and Move disabled — with every job ticked too; the year a job is set to in its own row is offered no such option',
+    () => {
+      const q = QUESTION();
+      return q.opened.moveTo === 'Choose a year… (cannot be picked)' && q.opened.move === 'Move disabled'
+        && q.ticked.moveTo === 'Choose a year… (cannot be picked)' && q.ticked.move === 'Move disabled'
+        && q.ticked.rows === 'yo2 ticked, yo3 ticked, yo4 ticked, yo1 ticked' && q.rowSelectsWithIt === 0;
+    },
+    () => { const q = QUESTION(); return JSON.stringify({ opened: q.opened, ticked: q.ticked, rowSelectsWithIt: q.rowSelectsWithIt }); });
+  const PICKED = () => {
+    const q = QUESTION(), p = q.p;
+    const was = { sel: p.bulk(), move: p.move(), table: p.document.querySelector('.home-years-table') };
+    p.pick('2023');
+    const after = { ...p.state(), bulkYear: p.fns.hy().bulkYear, sameNodes: p.bulk() === was.sel && p.move() === was.move
+      && p.document.querySelector('.home-years-table') === was.table };
+    p.tick('yo1');   // a box ticked: the panel drawn anew
+    const p2 = setYearsPanel();
+    p2.open('done', '*', '?');
+    p2.pick('2023');
+    return { before: q.ticked.move, after, redrawn: p.state(), none: p2.state(),
+             fromDates: (() => { const p3 = QUESTION().p; p3.pick(''); return p3.state(); })() };
+  };
+  domCheck('  Move, disabled there with jobs ticked, is enabled by a year picked (_homeYearsBulkPick, the list\'s onchange) where it stands — the list, Move and the table the same nodes, not drawn anew, which would take the focus from the list — the year kept (bulkYear) for the panel\'s next draw; From dates picked enables it too; with no job ticked Move stays disabled',
+    () => {
+      const r = PICKED();
+      return r.before === 'Move disabled' && r.after.move === 'Move enabled' && r.after.moveTo === '2023' && r.after.bulkYear === '2023' && r.after.sameNodes === true
+        && r.redrawn.moveTo === '2023' && r.redrawn.move === 'Move enabled'
+        && r.none.move === 'Move disabled' && r.none.moveTo === '2023'
+        && r.fromDates.move === 'Move enabled' && r.fromDates.moveTo === 'From dates';
+    },
+    () => JSON.stringify(PICKED()));
+  const QUESTION_MOVE = () => {
+    const q = QUESTION(), p = q.p;
+    p.fire(p.move(), 'onclick');   // as a click would, were it not disabled
+    return { said: p.said(), ...p.state(), checked: p.fns.hy().checked.size };
+  };
+  domCheck('  and Move on no year (_homeYearsBulk, its onclick) moves nothing: no job saved or marked moved, the jobs still ticked, nothing said',
+    () => { const r = QUESTION_MOVE(); return r.said === '' && r.status === '' && r.checked === 4 && r.rows === 'yo2 ticked, yo3 ticked, yo4 ticked, yo1 ticked'; },
+    () => JSON.stringify(QUESTION_MOVE()));
+  // Set years over jobs some of which are set so already: Y1 and Y4 filed
+  // under 2023, Y2 and Y3 under none, all completed. A job set so was saved
+  // and marked moved, as if filed, where nothing changed.
+  const SET_JOBS = [
+    { id: 'y1', 'project-name': 'Filed A', status: 'Complete', 'end-date': '2023-06-30', 'home-year': '2023', dailyRows: [] },
+    { id: 'y2', 'project-name': 'Open B', status: 'Complete', 'end-date': '2024-06-30', dailyRows: [] },
+    { id: 'y3', 'project-name': 'Open C', status: 'Complete', 'end-date': '2025-06-30', 'home-year': '', dailyRows: [] },
+    { id: 'y4', 'project-name': 'Filed D', status: 'Complete', 'end-date': '2022-06-30', 'home-year': '2023', dailyRows: [] },
+  ];
+  const setMoved = () => {
+    const p = setYearsPanel(SET_JOBS);
+    p.open('done', '*', '2023');
+    p.tick('y1'); p.tick('y2');
+    p.fire(p.move(), 'onclick');
+    const hy = p.fns.hy();
+    return { said: p.said(), ...p.state(), years: p.list.map(j => `${j.id} ${j['home-year'] || '-'}`).join(', '),
+             moved: [...hy.moved].join(', '), same: hy.same };
+  };
+  domCheck('Set years leaves a job already set so as it was (_homeYearsSet): moved with another to 2023, Filed A, under 2023 already, is not saved (no saveProject) or marked moved (hy.moved), but counted (hy.same); the other is moved and saved; the status says each — "1 job moved — saved; 1 job was set so already — not moved"',
+    () => {
+      const r = setMoved();
+      return r.said === 'saved y2, tab drawn' && r.status === '1 job moved — saved; 1 job was set so already — not moved'
+        && r.rows === 'y1, y4, y2 moved, y3' && r.years === 'y1 2023, y2 2023, y3 -, y4 2023' && r.moved === 'y2' && r.same === 1;
+    },
+    () => JSON.stringify(setMoved()));
+  // [the jobs set, the year, what is saved, the status]
+  const SET_SAID = [
+    [['y2', 'y3'], '2023', 'saved y2, saved y3', '2 jobs moved — saved'],
+    [['y2'], '2024', 'saved y2', '1 job moved — saved'],
+    [['y1'], '2023', '', '1 job was set so already — not moved'],
+    [['y1', 'y4'], '2023', '', '2 jobs were set so already — not moved'],
+    [['y1', 'y2', 'y3', 'y4'], '2023', 'saved y2, saved y3', '2 jobs moved — saved; 2 jobs were set so already — not moved'],
+    [['y2', 'y3'], '', '', '2 jobs were set so already — not moved'],
+    [['y1', 'y2'], '', 'saved y1', '1 job moved — saved; 1 job was set so already — not moved'],
+  ];
+  const setSaid = ([ids, year]) => {
+    const p = setYearsPanel(SET_JOBS);
+    p.open('done', '*', '2023');
+    p.fns._homeYearsSet(ids, year);
+    return { saved: p.log.filter(x => x.startsWith('saved')).join(', '), status: p.state().status };
+  };
+  const setSaidMisses = () => SET_SAID.filter(c => !same(setSaid(c), { saved: c[2], status: c[3] }))
+    .map(c => `${c[0].join('+')} to ${c[1] || 'From dates'}: ${JSON.stringify(setSaid(c))}`);
+  domCheck('  its status in each case: "N job(s) moved — saved", "K job was / jobs were set so already — not moved", or both joined by "; " — From dates on a job filed under none is set so already too',
+    () => setSaidMisses().length === 0, () => setSaidMisses().join(' | '));
+  const setThenFilter = () => {
+    const p = setYearsPanel(SET_JOBS);
+    p.open('done', '*', '2023');
+    p.fns._homeYearsSet(['y1'], '2023');
+    const before = p.state().status;
+    p.fns._homeYearsSet(['y2'], '2023');
+    const next = p.state().status;
+    p.fire(p.document.querySelector('.home-years-filters select'), 'onchange');   // the stage filter, as it stands
+    return { before, next, filtered: p.state().status, same: p.fns.hy().same };
+  };
+  domCheck('  and says it of the last move alone: the next move that finds none set so says nothing of them; a change of filter starts the status afresh (hy.same back to 0)',
+    () => same(setThenFilter(), { before: '1 job was set so already — not moved', next: '1 job moved — saved', filtered: '', same: 0 }),
+    () => JSON.stringify(setThenFilter()));
+  const rowSet = () => {
+    const p = setYearsPanel(SET_JOBS);
+    p.open('done', '*', '2023');
+    const sel = p.document.querySelector('.home-years-table select[data-id="y2"]');
+    sel.value = '2025';
+    p.fire(sel, 'onchange');
+    return { said: p.said(), status: p.state().status, year: p.list[1]['home-year'], rows: p.state().rows };
+  };
+  domCheck('  (control) a job\'s own Set year, changed to another year, is saved and marked moved as before',
+    () => same(rowSet(), { said: 'saved y2, tab drawn', status: '1 job moved — saved', year: '2025', rows: 'y1, y4, y2 moved, y3' }),
+    () => JSON.stringify(rowSet()));
+  // While entries cannot be read: the backfill failed (_drBackfillFailed), or
+  // the read of the last 90 days did (_drRecentFailed), and some job in
+  // projectsList waits for its rows (loadLeft). A line over the cards says so
+  // (loadNoteHTML, below), for the jobs still waiting; Cost Booked, read a
+  // screen or more below it, said nothing, its figures short and its every
+  // year "No daily entries yet." — so its note starts by pointing to the line.
   const STILL_WAITING = waitFor([{ id: 'w1', dailyRows: [] }]), ALL_IN = inHand([{ id: 'w2', dailyRows: [] }]);
-  const notLoaded = (failed, list) => notesFor(jobsBy(['n3']), whole('2026'), { failed, list });
-  check('Cost Booked\'s note no longer says the older entries could not be loaded: with the backfill failed and a job still waiting for them, the note is the same as without — the line over the cards says it, over every card',
-    () => notLoaded(true, ALL_IN.concat(STILL_WAITING)) === notLoaded(false, []) && notLoaded(false, []) !== ''
-      && !/could not be loaded/.test(notLoaded(true, ALL_IN.concat(STILL_WAITING))),
-    () => JSON.stringify(notLoaded(true, ALL_IN.concat(STILL_WAITING))));
-  check('  (control) and says nothing of it with every job\'s rows in hand, or with no backfill failed',
-    () => !/more than 90 days old/.test(notLoaded(false, [])) && notLoaded(true, ALL_IN) === notLoaded(false, [])
+  const POINTER = 'Daily entries that could not be loaded yet are left out: the line over the cards says which.';
+  const notLoaded = (failed, list, recent = false) => notesFor(jobsBy(['n3']), whole('2026'), { failed, list, recent });
+  check(`Cost Booked's note starts by pointing to the line over the cards while a job's entries could not be loaded — the backfill failed and a job of projectsList still waits for its rows (loadLeft) — "${POINTER}", the rest of the note as without; alone where there is nothing else to say`,
+    () => notLoaded(true, ALL_IN.concat(STILL_WAITING)) === `${POINTER} ${notLoaded(false, [])}` && notLoaded(false, []) !== ''
+      && notesFor([], whole('2026'), { failed: true, list: STILL_WAITING }) === POINTER,
+    () => JSON.stringify([notLoaded(true, ALL_IN.concat(STILL_WAITING)), notesFor([], whole('2026'), { failed: true, list: STILL_WAITING })]));
+  check('  (control) and says nothing of it with every job\'s rows in hand — whichever read failed — or with no read failed',
+    () => !/more than 90 days old|could not be loaded/.test(notLoaded(false, [])) && notLoaded(true, ALL_IN) === notLoaded(false, [])
+      && notLoaded(true, ALL_IN, true) === notLoaded(false, []) && notLoaded(false, ALL_IN, true) === notLoaded(false, [])
       && notLoaded(false, STILL_WAITING) === notLoaded(false, []) && notLoaded(true, []) === notLoaded(false, []),
-    () => JSON.stringify([notLoaded(true, ALL_IN), notLoaded(false, STILL_WAITING)]));
+    () => JSON.stringify([notLoaded(true, ALL_IN), notLoaded(false, ALL_IN, true), notLoaded(false, STILL_WAITING)]));
+  // Cost Booked with no entry: its card's empty state and the note under it.
+  const emptyCard = (period, opts) => {
+    const html = cbLift([], period, opts).card();
+    return `${(/<div class="stage-empty">([^<]*)<\/div>/.exec(html) || [, 'no empty state'])[1]}`
+      + `${/<div class="stage-note">/.test(html) ? ` | ${(/<div class="stage-note">([\s\S]*?)<\/div>/.exec(html) || [])[1]}` : ''}`;
+  };
+  const EMPTY_LOADING = [
+    ['every year, the backfill failed', ALL, { failed: true, list: STILL_WAITING }, `No daily entries loaded yet. | ${POINTER}`],
+    ['  the 90-day read failed', ALL, { recent: true, list: ALL_IN.concat(STILL_WAITING) }, `No daily entries loaded yet. | ${POINTER}`],
+    ['2026, either: its own words, and the note points to the line', whole('2026'), { failed: true, recent: true, list: STILL_WAITING },
+     `No daily entries dated in 2026. | ${POINTER}`],
+  ];
+  const emptyMisses = cases => cases.filter(([, p, o, want]) => emptyCard(p, o) !== want).map(([what, p, o]) => `${what.trim()}: ${emptyCard(p, o)}`);
+  check('  and with no entry in hand, every year, Cost Booked reads "No daily entries loaded yet." while that is so — the backfill failed, or the read of the last 90 days did, a job still waiting — not "No daily entries yet."; a period keeps its own words, the note under them pointing to the line',
+    () => emptyMisses(EMPTY_LOADING).length === 0, () => emptyMisses(EMPTY_LOADING).join(' | '));
+  const EMPTY_NONE = [
+    ['every year, no read failed', ALL, { list: STILL_WAITING }, 'No daily entries yet.'],
+    ['  every job in hand', ALL, { failed: true, recent: true, list: ALL_IN }, 'No daily entries yet.'],
+    ['2026, no read failed', whole('2026'), {}, 'No daily entries dated in 2026.'],
+  ];
+  check('  (control) otherwise it reads "No daily entries yet." every year, and a period\'s own words, as before',
+    () => emptyMisses(EMPTY_NONE).length === 0, () => emptyMisses(EMPTY_NONE).join(' | '));
+  // The Activity Log's empty state, renderHomeTab's own expression, run over
+  // the entries it would list (recent), _drRecentFailed and loadLeft().
+  const activityLog = (recent, recentFailed, left) => {
+    const home = extractFunction(SRC, 'renderHomeTab');
+    const i = home.indexOf('    ${recent.length === 0\n'), j = i < 0 ? -1 : home.indexOf('\n    }\n', i);
+    if (j < 0) throw new Error('renderHomeTab has no Activity Log');
+    return new Function('recent', 'activityRows', '_drRecentFailed', 'loadLeft', `return \`${home.slice(i + 4, j + 6)}\`;`)(
+      recent, '<entries>', recentFailed, () => left);
+  };
+  const LOG_EMPTY = '<div class="home-empty">No daily entries yet. Open a project in Project Dashboard to add daily records.</div>';
+  const LOG_UNREAD = '<div class="home-empty">No daily entries loaded yet: they could not be read from the server, and the page keeps trying.</div>';
+  check('  the Activity Log, with no entry to list, says "No daily entries loaded yet: they could not be read from the server, and the page keeps trying." where the read of the last 90 days failed (_drRecentFailed) and a job still waits (loadLeft), not "No daily entries yet. Open a project …"',
+    () => activityLog([], true, STILL_WAITING) === LOG_UNREAD,
+    () => JSON.stringify(activityLog([], true, STILL_WAITING)));
+  // (Not where only the backfill failed: with no entry in the last 90 days —
+  // the off-season — it still says "No daily entries yet. Open a project …"
+  // while Cost Booked says none could be loaded yet; reported, not held here.)
+  check('  (control) and as before with no job waiting, or with no read failed: "No daily entries yet. …"; its entries where it has some',
+    () => activityLog([], true, []) === LOG_EMPTY && activityLog([], false, []) === LOG_EMPTY
+      && activityLog([{ date: '2026-11-20' }], true, STILL_WAITING) === '<div class="activity-feed"><entries></div>',
+    () => JSON.stringify([activityLog([], true, []), activityLog([], false, []), activityLog([{ date: '2026-11-20' }], true, STILL_WAITING)]));
   // The entries a period leaves out because their job is filed under another
   // year with Set years, the jobs named: a warranty visit logged on a job
   // filed so counts there too, and the count alone did not say on which job.
@@ -4624,16 +5101,19 @@ for (const file of STAGE_FILES) {
     ['a unit and an "after" for each kind', "        const unit  = !byMonth || k.js.every(j => j.later) ? 'year' : 'month';\n        const after = k.kind === 0 ? 'the year it finished' : 'it';"],
     ['the jobs told apart by id', '      const ids   = new Set(jobs.map(j => String(j.id)));'],
     ['  those Set years can file, by id', '      const filed = new Set(file.map(j => String(j.id)));'],
-    ['Set years a button for one who may edit jobs, on the year those finished in, "Move ticked jobs to" on it too, or every year and From dates',
-     "      const setYears = !perm.canEdit ? 'Set years'\n        : `<button type=\"button\" class=\"stage-note-link\" onclick=\"openHomeYears('done','${years.size === 1 ? [...years][0] : '*'}','${years.size === 1 ? [...years][0] : ''}')\">Set years</button>`;"],
+    ['Set years a button for one who may edit jobs, on the year those finished in, "Move ticked jobs to" on it too, or every year and no year (\'?\')',
+     "      const setYears = !perm.canEdit ? 'Set years'\n        : `<button type=\"button\" class=\"stage-note-link\" onclick=\"openHomeYears('done','${years.size === 1 ? [...years][0] : '*'}','${years.size === 1 ? [...years][0] : '?'}')\">Set years</button>`;"],
     ['the jobs beside those Set years can file, by id', '      const rest  = jobs.filter(j => !filed.has(String(j.id)));'],
+    ['a job alone in its name among those the note names (alone)', '      const alone = j => !jobs.some(x => x.name === j.name && String(x.id) !== String(j.id));'],
     ['the remedy where none can be filed', "        ? `If that is history keyed in late, ${one ? 'its' : 'their'} entries need the dates the work was done`"],
-    ['  the one Set years can file named, where it is one of several', "            : filed.size === 1 ? `${_cbEsc(file[0].name)} under ${file[0].date.slice(0, 4)}, the year it finished,`"],
-    ['  and the one beside them named, else "the others"',
-     "              !rest.length ? '' : new Set(rest.map(j => String(j.id))).size === 1 ? `; on ${_cbEsc(rest[0].name)}, the entries need the dates the work was done`\n              : '; on the others, the entries need the dates the work was done'}`;"],
+    ['  the one Set years can file named, where it is one of several and alone in its name', "            : filed.size === 1 && alone(file[0]) ? `${_cbEsc(file[0].name)} under ${file[0].date.slice(0, 4)}, the year it finished,`"],
+    ['  and the one beside them named where alone in its name, else "the other"; "the others" for several',
+     "              !rest.length ? '' : new Set(rest.map(j => String(j.id))).size > 1 ? '; on the others, the entries need the dates the work was done'\n"
+     + "              : alone(rest[0]) ? `; on ${_cbEsc(rest[0].name)}, the entries need the dates the work was done`\n"
+     + "              : '; on the other, the entries need the dates the work was done'}`;"],
     ['the sentence', "      notes.push(`${pcNote.join(' ')} ${keyed}; if ${job} ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.`);"],
   ];
-  check('  by its source: afterIn in two kinds; a unit for each; the jobs by id; the remedies, the one job of a kind named; Set years a button (stage-note-link) only with perm.canEdit, which costNotes reads nowhere else, with the bulk year; the button\'s own style',
+  check('  by its source: afterIn in two kinds; a unit for each; the jobs by id; the remedies, the one job of a kind named where no other job the note names shares its name (alone); Set years a button (stage-note-link) only with perm.canEdit, which costNotes reads nowhere else, with the bulk year, or no year (\'?\') for several; the button\'s own style',
     () => NOTE_SHAPE.every(([, code]) => costNotesSrc().includes(code)) && (costNotesSrc().match(/perm\.canEdit/g) || []).length === 1
       && SRC.includes('    .stage-note-link { background: none; border: 0; padding: 0; font: inherit; color: var(--stage, var(--text));\n      text-decoration: underline; cursor: pointer; }'),
     () => `missing: ${NOTE_SHAPE.filter(([, code]) => !costNotesSrc().includes(code)).map(([what]) => what.trim()).join('; ') || 'none'}; `
@@ -4645,70 +5125,127 @@ for (const file of STAGE_FILES) {
   // finished job at $0 and a 100% margin, and only Cost Booked's note said
   // why — and that note spoke for every job, though one read whole by its own
   // Reload counts all its entries. Run over a projectsList of jobs given as
-  // [name, status, home-year, waiting], each handed over (inHand) or left
-  // waiting (waitFor), with _drBackfillFailed (`failed`), _drRecentFailed
-  // (`recent`), and what it reads besides: _drHistoryIn, _homeStageOf,
-  // renderHomeTab's andList and _cbEsc.
+  // [name, status, home-year, waiting, dates of the entries in hand], each
+  // handed over (inHand) or left waiting (waitFor), with _drBackfillFailed
+  // (`failed`), _drRecentFailed (`recent`), and what it reads besides:
+  // renderHomeTab's loadLeft (on a page that has it), andList and _cbEsc,
+  // _drHistoryIn, _homeStageOf and _homeAllAfter.
   console.log('\n[the line over the cards while the daily entries cannot be loaded]');
   const loadLine = (list, { failed = true, recent = false } = {}) => {
     const home = extractFunction(SRC, 'renderHomeTab');
     const i = home.indexOf('  const loadNoteHTML = () => {'), j = i < 0 ? -1 : home.indexOf('\n  };', i);
     if (j < 0) throw new Error('renderHomeTab has no loadNoteHTML: no line over the cards');
-    return new Function('_drBackfillFailed', '_drRecentFailed', 'projectsList', '_drHistoryIn', '_homeStageOf', `
+    return new Function('_drBackfillFailed', '_drRecentFailed', 'projectsList', '_drHistoryIn', '_homeStageOf', '_homeAllAfter', `
       ${extractConst(SRC, '_cbEsc')}
       ${(/  const andList = [^\n]*\n/.exec(home) || [''])[0]}
+      ${(/  const loadLeft = [^\n]*\n/.exec(home) || [''])[0]}
       ${home.slice(i, j + 5)}
-      return loadNoteHTML();`)(failed, recent, list, P._drHistoryIn, P._homeStageOf);
+      return loadNoteHTML();`)(failed, recent, list, P._drHistoryIn, P._homeStageOf, P._homeAllAfter);
   };
-  const lineOf = (spec, opts) => loadLine(spec.map(([name, status, year, waits], k) => {
-    const p = { id: `ln${k}`, 'project-name': name, status, dailyRows: [], ...(year === undefined ? {} : { 'home-year': year }) };
+  const lineOf = (spec, opts) => loadLine(spec.map(([name, status, year, waits, dates = []], k) => {
+    const p = { id: `ln${k}`, 'project-name': name, status, dailyRows: dates.map(date => ({ date })),
+                ...(year === undefined ? {} : { 'home-year': year }) };
     return waits ? waitFor(p) : inHand(p);
   }), opts);
   const LINE = (whose, late = '', recent = false) => `<div class="stage-load-note">${recent ? 'Daily entries' : 'Daily entries more than 90 days old'} `
     + `could not be loaded from the server yet${whose}, so the costs and margins here leave them out${late}; the page keeps trying.</div>`;
-  // Jobs waiting (w) or in hand (h).
-  const w = (name, status, year) => [name, status, year, true], h = (name, status, year) => [name, status, year, false];
+  // Jobs waiting (w) or in hand (h), with the dates of the entries in hand.
+  const w = (name, status, year, dates) => [name, status, year, true, dates], h = (name, status, year, dates) => [name, status, year, false, dates];
   const RA = ['Rostraver Athletic', 'Complete'], CS = ['California Sod', 'In Progress'], AF = ['Awarded Field', 'Awarded'];
-  const BD = ['Bidding Job', 'Bidding'], KO = ['Kensington Oval', 'Complete', '2023'];
-  const KO_LATE = ', and Kensington Oval, filed under 2023 with Set years, counts its entries on Cost Booked on their own dates until they are';
+  // Kensington Oval: completed, filed under 2023, its one entry in hand dated in 2026.
+  const BD = ['Bidding Job', 'Bidding'], KO = ['Kensington Oval', 'Complete', '2023', ['2026-03-10']];
+  const KO_LATE = ', and Kensington Oval, filed under 2023 with Set years, counts its entries on Cost Booked on their own dates for now';
   const lineMisses = cases => cases.filter(([, spec, want, opts]) => lineOf(spec, opts) !== want)
     .map(([what, spec, , opts]) => `${what}: ${JSON.stringify(lineOf(spec, opts))}`);
   const NO_LINE = [
-    ['no backfill failed', [w(...RA), w(...CS)], '', { failed: false }],
-    ['  nor with the 90-day read failed too', [w(...RA), w(...CS)], '', { failed: false, recent: true }],
-    ['every job in hand', [h(...RA), h(...CS), h(...KO)], ''],
+    ['no read failed', [w(...RA), w(...CS)], '', { failed: false }],
+    ['every job in hand, the backfill failed', [h(...RA), h(...CS), h(...KO)], ''],
+    ['  the 90-day read failed too', [h(...RA), h(...CS)], '', { recent: true }],
     ['no jobs', [], ''],
   ];
-  check('the line over the cards (loadNoteHTML) is there only while the backfill has failed and some job of projectsList still waits for its rows: none without the flag, none with every job in hand, none with no jobs',
+  check('(control) the line over the cards (loadNoteHTML) is there only while a read of the rows has failed and some job of projectsList still waits for its rows: none with no read failed, none with every job in hand, none with no jobs',
     () => lineMisses(NO_LINE).length === 0, () => lineMisses(NO_LINE).join(' | '));
+  // At once where the read of the last 90 days failed (_drRecentFailed), not
+  // after the backfill's first try has failed too: against a server timing
+  // out, that took as long again, the tab reading "No daily entries yet." and
+  // $0 costs meanwhile.
+  const RECENT_ONLY = [
+    ['one of two waiting', [w(...RA), h(...CS)], LINE(' for Rostraver Athletic', '', true), { failed: false, recent: true }],
+    ['every job waiting', [w(...RA), w(...CS)], LINE('', '', true), { failed: false, recent: true }],
+  ];
+  const pointsAt = () => notesFor(jobsBy(['n3']), whole('2026'), { recent: true, list: ALL_IN.concat(STILL_WAITING) });
+  check('  and it is there at once where the read\'s own 90-day read failed (_drRecentFailed), the backfill not (yet) failed — "Daily entries" could not be loaded, for the jobs still waiting — and Cost Booked\'s note points to it at once too',
+    () => lineMisses(RECENT_ONLY).length === 0 && pointsAt().startsWith(`${POINTER} `),
+    () => `${lineMisses(RECENT_ONLY).join(' | ') || 'the line as it should be'}; Cost Booked: ${JSON.stringify(pointsAt())}`);
+  const RECENT_SAID = [
+    ['one of two waiting', [w(...RA), h(...CS)], LINE(' for Rostraver Athletic', '', true), { recent: true }],
+    ['every job waiting', [w(...RA), w(...CS)], LINE('', '', true), { recent: true }],
+  ];
+  check('  (control) and where the backfill has failed too it still says "Daily entries", the jobs waiting having none in hand, not those "more than 90 days old"',
+    () => lineMisses(RECENT_SAID).length === 0, () => lineMisses(RECENT_SAID).join(' | '));
   const WHOSE = [
     ['every job waiting: no job named', [w(...RA), w(...CS), w(...AF)], LINE('')],
     ['one of three', [h(...RA), w(...CS), h(...AF)], LINE(' for California Sod')],
-    ['two of four', [w(...RA), w(...CS), h(...AF), h(...BD)], LINE(' for Rostraver Athletic and California Sod')],
-    ['three of four', [w(...RA), w(...CS), w(...AF), h(...BD)], LINE(' for Rostraver Athletic, California Sod and Awarded Field')],
-    ['four of five', [w(...RA), w(...CS), w(...AF), w(...BD), h('Pond', 'Complete')], LINE(' for 4 jobs')],
+    ['two of four, by name', [w(...RA), w(...CS), h(...AF), h(...BD)], LINE(' for California Sod and Rostraver Athletic')],
+    ['three of four, by name', [w(...RA), w(...CS), w(...AF), h(...BD)], LINE(' for Awarded Field, California Sod and Rostraver Athletic')],
     ['a job with no name', [w('', 'On Hold'), h(...RA)], LINE(' for Untitled Project')],
     ['a name with markup, escaped', [w('A <North> & "South" Field', 'Closed'), h(...RA)], LINE(' for A &lt;North&gt; &amp; &quot;South&quot; Field')],
   ];
-  check('  it names the jobs still waiting: none where every job waits, one, two or three by name — escaped, "Untitled Project" for a job with none — and four or more by count',
+  check('  it names the jobs still waiting, sorted by name whatever their order in projectsList: none where every job waits, one, two or three by name — escaped, "Untitled Project" for a job with none',
     () => lineMisses(WHOSE).length === 0, () => lineMisses(WHOSE).slice(0, 3).join(' | '));
+  // A name two jobs share, said once with how many, as on Cost Booked (cbAway):
+  // said twice, it took a place another job's name was due, and told the two
+  // apart no better.
+  const OV = ['Oval', 'Complete'], SM = ['Smith', 'In Progress'], PO = ['Pond', 'Awarded'];
+  const SHARED_LINE = [
+    ['Oval, Oval and Smith waiting', [w(...OV), w(...OV), w(...SM), h(...RA)], LINE(' for Oval (2 jobs) and Smith')],
+    ['  in another order', [w(...SM), h(...RA), w(...OV), w(...OV)], LINE(' for Oval (2 jobs) and Smith')],
+    ['five jobs over three names: named, past three jobs', [w(...SM), w(...OV), w(...PO), w(...OV), w(...OV), h(...RA)], LINE(' for Oval (3 jobs), Pond and Smith')],
+    ['two with no name', [w('', 'On Hold'), w('', 'Bidding'), h(...RA)], LINE(' for Untitled Project (2 jobs)')],
+    ['a shared name with markup, escaped', [w('A & B', 'Closed'), w('A & B', 'Closed'), h(...RA)], LINE(' for A &amp; B (2 jobs)')],
+  ];
+  check('  a name two waiting jobs share is said once, with how many — "Oval (2 jobs) and Smith" — and up to three names are named however many jobs they are',
+    () => lineMisses(SHARED_LINE).length === 0, () => lineMisses(SHARED_LINE).join(' | '));
+  const COUNTED = [
+    ['four of five', [w(...RA), w(...CS), w(...AF), w(...BD), h('Pond', 'Complete')], LINE(' for 4 jobs')],
+    ['five jobs over four names: the jobs counted', [w(...OV), w(...OV), w(...SM), w(...PO), w(...RA), h(...CS)], LINE(' for 5 jobs')],
+  ];
+  check('  (control) and four names or more by the count of jobs: "for 4 jobs" of five, "for 5 jobs" over four names',
+    () => lineMisses(COUNTED).length === 0, () => lineMisses(COUNTED).join(' | '));
+  // A completed job filed with Set years whose entries in hand are all dated
+  // after its year: but for those still to come it would count them there.
+  // Said "until they are", the line promised it for a job with no entry in
+  // hand, or one with an entry in or before the year, which rules the year
+  // out whatever comes; and the entries to come can rule it out too.
   const LATE_SAID = [
     ['every job waiting, a completed one filed under 2023 among them: that job named, with its year', [w(...RA), w(...KO), w(...CS)], LINE('', KO_LATE)],
     ['  it alone waiting', [h(...RA), w(...KO), h(...CS)], LINE(' for Kensington Oval', KO_LATE)],
-    ['two filed and waiting, one substantially complete: by count', [w(...KO), w('Pond', 'Substantially Complete', '2024'), h(...RA)],
-     LINE(' for Kensington Oval and Pond', ', and 2 jobs filed with Set years count their entries on Cost Booked on their own dates until they are')],
-    ['a job filed under a year that is not completed: nothing of it', [w('Live Filed', 'In Progress', '2024'), h(...RA)], LINE(' for Live Filed')],
-    ['a filed job in hand: nothing of it', [h(...KO), w(...CS)], LINE(' for California Sod')],
-    ['a year that is not four digits: nothing of it', [w('Short Year', 'Complete', '23'), h(...RA)], LINE(' for Short Year')],
+    ['  an entry whose date cannot be read beside its 2026 one, passed over', [h(...RA), w('Kensington Oval', 'Complete', '2023', ['TBD', '2026-03-10'])],
+     LINE(' for Kensington Oval', KO_LATE)],
+    ['  its entry the day after its year', [h(...RA), w('Kensington Oval', 'Complete', '2023', ['2024-01-01'])], LINE(' for Kensington Oval', KO_LATE)],
+    ['two filed and waiting, one substantially complete: by count', [w(...KO), w('Pond', 'Substantially Complete', '2024', ['2025-05-01']), h(...RA)],
+     LINE(' for Kensington Oval and Pond', ', and 2 jobs filed with Set years count their entries on Cost Booked on their own dates for now')],
   ];
-  check('  and a completed job among them that is filed under a year with Set years counts its entries on Cost Booked on their own dates until they are: named with its year where it is one, counted where they are several; nothing for a filed job not completed, one in hand, or a year not of four digits',
+  check('  and a completed job among them filed under a year with Set years, whose entries in hand are all dated after that year, counts its entries on Cost Booked on their own dates "for now": named with its year where it is one, counted where they are several',
     () => lineMisses(LATE_SAID).length === 0, () => lineMisses(LATE_SAID).slice(0, 3).join(' | '));
-  const RECENT_SAID = [
-    ['one of two waiting', [w(...RA), h(...CS)], LINE(' for Rostraver Athletic', '', true), { recent: true }],
-    ['every job waiting, the filed one among them', [w(...RA), w(...KO)], LINE('', KO_LATE, true), { recent: true }],
+  const LATE_NOT = [
+    ['no entry in hand', [h(...RA), w('Kensington Oval', 'Complete', '2023', [])], LINE(' for Kensington Oval')],
+    ['  only one whose date cannot be read', [h(...RA), w('Kensington Oval', 'Complete', '2023', ['TBD'])], LINE(' for Kensington Oval')],
+    ['an entry in its year beside one after it', [h(...RA), w('Kensington Oval', 'Complete', '2023', ['2023-06-01', '2026-03-10'])], LINE(' for Kensington Oval')],
+    ['  on its December 31', [h(...RA), w('Kensington Oval', 'Complete', '2023', ['2026-03-10', '2023-12-31'])], LINE(' for Kensington Oval')],
+    ['  before its year', [h(...RA), w('Kensington Oval', 'Complete', '2023', ['2021-04-01'])], LINE(' for Kensington Oval')],
+    ['two filed, one of them with an entry in its year: the other named alone', [w(...KO), w('Pond', 'Complete', '2024', ['2024-05-01', '2025-05-01']), h(...RA)],
+     LINE(' for Kensington Oval and Pond', KO_LATE)],
   ];
-  check('  where the read\'s own 90-day read failed too (_drRecentFailed), it says "Daily entries", the jobs waiting having none in hand, not those "more than 90 days old"',
-    () => lineMisses(RECENT_SAID).length === 0, () => lineMisses(RECENT_SAID).join(' | '));
+  check('  but not a filed job with no dated entry in hand, nor one with an entry in or before its year — December 31 included — which rules the year out whatever comes',
+    () => lineMisses(LATE_NOT).length === 0, () => lineMisses(LATE_NOT).slice(0, 3).join(' | '));
+  const LATE_NONE = [
+    ['a job filed under a year that is not completed: nothing of it', [w('Live Filed', 'In Progress', '2024', ['2026-01-05']), h(...RA)], LINE(' for Live Filed')],
+    ['a filed job in hand: nothing of it', [h(...KO), w(...CS)], LINE(' for California Sod')],
+    ['a year that is not four digits: nothing of it', [w('Short Year', 'Complete', '23', ['2026-01-05']), h(...RA)], LINE(' for Short Year')],
+  ];
+  check('  (control) and nothing for a filed job not completed, one in hand, or a year not of four digits',
+    () => lineMisses(LATE_NONE).length === 0, () => lineMisses(LATE_NONE).join(' | '));
   // Where it is drawn, by its source.
   const homeOfLine = () => extractFunction(SRC, 'renderHomeTab');
   const LOAD_NOTE_CSS = '    .stage-load-note { padding: 0.55rem 1.25rem; font-size: 0.72rem; color: var(--text); background: var(--surface);\n'
@@ -4717,11 +5254,29 @@ for (const file of STAGE_FILES) {
     ['first in the stack in the tab\'s draw', () => homeOfLine().includes('    <div class="stage-stack">${loadNoteHTML()}${STAGES.map(stageCardHTML).join(\'\')}${costCardHTML()}\n')],
     ['first in a change of period\'s (_homePeriodRedraw)', () => /\n    stack\.innerHTML = loadNoteHTML\(\) \+ STAGES\.map\(stageCardHTML\)\.join\(''\) \+ costCardHTML\(\);\n/.test(homeOfLine())],
     ['its style', () => SRC.includes(LOAD_NOTE_CSS)],
-    ['costNotes without it', () => costNotesSrc() !== '' && !/_drBackfillFailed|could not be loaded/.test(costNotesSrc())],
   ];
-  check('  by its source: the line is the first thing in the stack, in the tab\'s draw (<div class="stage-stack">${loadNoteHTML()}…) as in a change of period\'s (_homePeriodRedraw); it has its own style (.stage-load-note, a yellow left border); and costNotes no longer reads _drBackfillFailed, nor says the entries could not be loaded',
+  check('  (control) by its source: the line is the first thing in the stack, in the tab\'s draw (<div class="stage-stack">${loadNoteHTML()}…) as in a change of period\'s (_homePeriodRedraw); it has its own style (.stage-load-note, a yellow left border)',
     () => LINE_PLACES.every(([, ok]) => ok()),
     () => `not so: ${LINE_PLACES.filter(([, ok]) => !ok()).map(([what]) => what).join('; ')}`);
+  // One rule for which jobs could not be loaded, read by the line, Cost
+  // Booked's note and empty state, and the Activity Log: loadLeft. The flags
+  // are read nowhere else in renderHomeTab but for the line's "Daily
+  // entries" and the Activity Log's own words.
+  const codeOf = text => text.split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
+  const LEFT_SRC = [
+    ['loadLeft: the jobs not in hand while the backfill or the 90-day read has failed',
+     () => homeOfLine().includes('  const loadLeft = () => ((_drBackfillFailed || _drRecentFailed) ? projectsList.filter(p => !_drHistoryIn(p)) : []);\n')],
+    ['the line reads it', () => /\n  const loadNoteHTML = \(\) => \{\n    const left = loadLeft\(\);\n    if \(!left\.length\) return '';\n/.test(homeOfLine())],
+    ['Cost Booked\'s note points to the line first, by it, and reads neither flag',
+     () => /\n  const costNotes = \(\) => \{\n    const cv = costView, notes = \[\];\n(?:    \/\/[^\n]*\n)*    if \(loadLeft\(\)\.length\) notes\.push\('Daily entries that could not be loaded yet are left out: the line over the cards says which\.'\);\n/.test(homeOfLine())
+       && costNotesSrc() !== '' && !/_drBackfillFailed|_drRecentFailed/.test(codeOf(costNotesSrc()))],
+    ['the flags read nowhere else', () => (codeOf(homeOfLine()).match(/_drBackfillFailed/g) || []).length === 1
+       && (codeOf(homeOfLine()).match(/_drRecentFailed/g) || []).length === 3
+       && (codeOf(homeOfLine()).match(/\bloadLeft\(\)/g) || []).length === 4],
+  ];
+  check('  by its source: which jobs could not be loaded is one rule, loadLeft — the jobs not in hand while the backfill or the 90-day read has failed — read by the line, Cost Booked\'s note (its pointer first; neither flag read there) and empty state, and the Activity Log; the flags read nowhere else in renderHomeTab but for the line\'s "Daily entries" and the Activity Log\'s words',
+    () => LEFT_SRC.every(([, ok]) => ok()),
+    () => `not so: ${LEFT_SRC.filter(([, ok]) => !ok()).map(([what]) => what).join('; ')}`);
 
   // "Includes N entries dated after today": the page gives its own today.
   console.log('\n[Cost Booked: the entries dated after today]');
@@ -4915,11 +5470,13 @@ check('  (control) and both carry round 6\'s blocks word for word: _homeJobYear\
     const differ = ROUND6_BLOCKS.filter((x, i) => a[i] !== null && b[i] !== null && a[i] !== b[i]).map(([what]) => what);
     return `missing: ${missing.join('; ') || 'none'}; differ: ${differ.join('; ') || 'none'}`;
   });
-// Round 7's words, on both pages: In Progress's tooltips on a job with
-// nothing but deliveries, Set years' intro on an entry added later, the line
-// over the cards, a name shared on the entries left out, the remedy naming
-// the one job of a kind, the note's Set years with its bulk year, and
-// drGetAll's failed.
+// Round 7's words, on both pages, as far as round 8 kept them: In Progress's
+// tooltips on a job with nothing but deliveries, Set years' intro on an entry
+// added later, the line over the cards, a name shared on the entries left
+// out, the one job named beside those Set years can file, and drGetAll's
+// failed. Round 8 said "for now" where the line said "until they are", named
+// the one job Set years can file only where its name is its own, and gave the
+// note's Set years no year for several: those are in round 8's lists below.
 const ROUND7_WORDS = [
   ['In Progress\'s month tooltip: a job with nothing but deliveries goes by its first entry', 'a material delivery logged ahead of the crew is passed over, unless the job has nothing else yet.'],
   ['  and one dated by its Projected Completion alone', 'whose first daily entry of work (with none yet, its first daily entry) is not in that year'],
@@ -4927,21 +5484,20 @@ const ROUND7_WORDS = [
   ['Set years\' intro: an entry added later counts in the year if dated after it, and one in or before it puts them all back',
    'counts them on Cost Booked in that year, with no month, and so any entry added to it later that is dated after\n      that year, a warranty visit too; one dated in or before that year puts them all back on their own dates.'],
   ['the line over the cards', "${_drRecentFailed ? 'Daily entries' : 'Daily entries more than 90 days old'} could not be loaded from the server yet${whose}, `\n      + `so the costs and margins here leave them out${late}; the page keeps trying.</div>`"],
-  ['  on one filed job', ', and ${nm(filed[0])}, filed under ${filed[0][\'home-year\']} with Set years, counts its entries on Cost Booked on their own dates until they are'],
-  ['  on several', ', and ${filed.length} jobs filed with Set years count their entries on Cost Booked on their own dates until they are'],
   ['the jobs named on the entries a period leaves out: a name shared once, with how many', "_cbEsc(n) + (k > 1 ? ` (${k} jobs)` : '')"],
   ['  three, and "N more" jobs', 'andList(ns.length > 3 ? [...ns.slice(0, 3), `${[...by.values()].slice(3).reduce((s, k) => s + k, 0)} more`] : ns)'],
-  ['the remedy: the one job Set years can file, named', ': filed.size === 1 ? `${_cbEsc(file[0].name)} under ${file[0].date.slice(0, 4)}, the year it finished,`'],
-  ['  the one beside them, named', '`; on ${_cbEsc(rest[0].name)}, the entries need the dates the work was done`'],
-  ['the note\'s Set years, "Move ticked jobs to" on its year', `onclick="openHomeYears('done','\${years.size === 1 ? [...years][0] : '*'}','\${years.size === 1 ? [...years][0] : ''}')">Set years</button>`],
+  ['the remedy: the one job beside those Set years can file, named', '`; on ${_cbEsc(rest[0].name)}, the entries need the dates the work was done`'],
   ['drGetAll: a read that fails, for a paginated caller', 'return opts ? { rows: [], hasMore: false, failed: true } : [];'],
 ];
-check('  and both carry round 7\'s words: In Progress\'s tooltips on a job with nothing but deliveries, Set years\' intro on an entry added later, the line over the cards, a shared name on the entries left out, the remedy naming the one job of a kind, the note\'s Set years with its bulk year, drGetAll\'s failed',
+check('  (control) and both carry what round 8 kept of round 7\'s words: In Progress\'s tooltips on a job with nothing but deliveries, Set years\' intro on an entry added later, the line over the cards, a shared name on the entries left out, the one job named beside those Set years can file, drGetAll\'s failed',
   () => STAGE_FILES.every(f => ROUND7_WORDS.every(([, w]) => pageSrc(f).includes(w))),
   () => STAGE_FILES.map(f => `${f}: ${ROUND7_WORDS.filter(([, w]) => !pageSrc(f).includes(w)).map(([what]) => what.trim()).join('; ') || 'all'}`).join(' | '));
 // Round 7's blocks (fix7.py), word for word on both pages, each with the
-// comment that gives its reason: several also lie in the spans compared
-// above, and are named here so that one a span stops holding is still held.
+// comment that gives its reason, as far as round 8 kept their bounds: several
+// also lie in the spans compared above, and are named here so that one a
+// span stops holding is still held. Round 8 set _drRecentFailed otherwise as
+// a read starts, gave Cost Booked's note its pointer to the line, and the
+// remedy "the other": those are among round 8's blocks below.
 const loaderOf = src => extractFunction(src, '_loadAndMigrateDailyRows');
 const homeOf = src => extractFunction(src, 'renderHomeTab');
 const ROUND7_BLOCKS = [
@@ -4957,8 +5513,8 @@ const ROUND7_BLOCKS = [
     '  // A read that failed is not one that found no rows:', '  const recentFailed = Boolean(dbRows && dbRows.failed);\n')],
   ['  no job carried in hand from it', src => between(loaderOf(src), 'the carry',
     '  // reload\'s backfill had answered. Not when this read failed:', '!recentFailed && _drHistoryIn(was) && !dbRows.hasMore && (was.dailyRows || []).every(inWindow)) {\n')],
-  ['  _drRecentFailed set as the read starts; the full read merged whatever its length; both flags cleared by the try that works', src => between(loaderOf(src), 'the backfill',
-    '  const gen = ++_drBackfillGen;\n  _drRecentFailed = recentFailed;', 'if (gen === _drBackfillGen) { _drBackfillFailed = false; _drRecentFailed = false; }\n')],
+  ['  the full read merged whatever its length; both flags cleared by the try that works', src => between(loaderOf(src), 'the backfill',
+    '  const backfill = async () => {', 'if (gen === _drBackfillGen) { _drBackfillFailed = false; _drRecentFailed = false; }\n')],
   ['  a try again with no job left waiting clearing both', src => between(loaderOf(src), 'the try again',
     '  const retry = i => setTimeout(async () => {', '{ _drBackfillFailed = false; _drRecentFailed = false; return; }\n')],
   ['a job\'s own Reload landing the last job waiting, clearing both', src => between(extractFunction(src, 'reloadDailyRows'), 'its landing',
@@ -4968,9 +5524,6 @@ const ROUND7_BLOCKS = [
   ['  first in the stack, in the tab\'s draw', src => between(homeOf(src), 'it', '    <div class="stage-stack">${loadNoteHTML()}', '${costCardHTML()}\n')],
   ['  and in a change of period\'s', src => between(homeOf(src), 'it', '    stack.innerHTML = loadNoteHTML()', ' + costCardHTML();\n')],
   ['  its style', src => between(src, 'it', '    .stage-load-note {', 'border-radius: 6px; }\n')],
-  ['Cost Booked\'s note: no failure in it', src => between(homeOf(src), 'its start', '  const costNotes = () => {\n    const cv = costView, notes = [];\n    const isAre', 'const isAre')],
-  ['  Set years with its bulk year, and the remedy naming the one job of a kind', src => between(homeOf(src), 'them',
-    "      const setYears = !perm.canEdit ? 'Set years'", "              : '; on the others, the entries need the dates the work was done'}`;\n")],
   ['cbAway: a shared name once, with how many', src => between(homeOf(src), 'it', '  // A name two jobs share is listed once, with how many:', ' more`] : ns);\n')],
   ['In Progress\'s month and year tooltips', src => between(homeOf(src), 'them',
     'passed over, unless the job has nothing else yet.', "(with none yet, its first daily entry) — unless a year is set for it with Set years.',\n")],
@@ -4979,12 +5532,88 @@ const ROUND7_BLOCKS = [
   ['Set years\' intro', src => between(extractFunction(src, '_homeYearsRender'), 'it',
     'counts them on Cost Booked in that year, with no month, and so any entry added to it later that is dated after', 'puts them all back on their own dates.\n')],
 ];
-check('  and both carry round 7\'s blocks word for word: drGetAll\'s failed, the flags\' declarations, the row loader\'s failed 90-day read, its carry, its merge and its tries again, a job\'s own Reload clearing the flags, the line over the cards with its place and style, Cost Booked\'s note without the failure, its Set years and remedy, cbAway, In Progress\'s tooltips, openHomeYears\' bulk year, Set years\' intro',
+check('  (control) and both carry round 7\'s blocks word for word, as far as round 8 kept them: drGetAll\'s failed, the flags\' declarations, the row loader\'s failed 90-day read, its carry, its merge and its tries again, a job\'s own Reload clearing the flags, the line over the cards with its place and style, cbAway, In Progress\'s tooltips, openHomeYears\' bulk year, Set years\' intro',
   () => { const [a, b] = STAGE_FILES.map(f => ROUND7_BLOCKS.map(([, get]) => blockOf(f, get))); return a.every((x, i) => x !== null && x === b[i]); },
   () => {
     const [a, b] = STAGE_FILES.map(f => ROUND7_BLOCKS.map(([, get]) => blockOf(f, get)));
     const missing = ROUND7_BLOCKS.filter((x, i) => a[i] === null || b[i] === null).map(([what]) => what.trim());
     const differ = ROUND7_BLOCKS.filter((x, i) => a[i] !== null && b[i] !== null && a[i] !== b[i]).map(([what]) => what.trim());
+    return `missing: ${missing.join('; ') || 'none'}; differ: ${differ.join('; ') || 'none'}`;
+  });
+// Round 8's words (fix8.py), on both pages: the line's names grouped and
+// sorted and its "for now" for a filed job whose entries in hand are all
+// after its year; Cost Booked's pointer to the line and its empty state; the
+// Activity Log's; the remedy naming a job only where its name is its own;
+// Set years with no year for several, Move waiting for one, and a job set so
+// already; the PO syncs taking no failed read for a job's history.
+const ROUND8_WORDS = [
+  ['the line: the names sorted', "left.map(p => p['project-name'] || 'Untitled Project').sort((a, b) => a.localeCompare(b))"],
+  ['  a name two jobs share once, with how many; up to three names, else the jobs counted',
+   "by.size <= 3 ? ` for ${andList([...by].map(([n, k]) => _cbEsc(n) + (k > 1 ? ` (${k} jobs)` : '')))}` : ` for ${left.length} jobs`"],
+  ['  a filed job whose entries in hand are all dated after its year', "&& _homeAllAfter(p, p['home-year'] + '-12-31'));"],
+  ['  on one filed job, "for now"', ', and ${nm(filed[0])}, filed under ${filed[0][\'home-year\']} with Set years, counts its entries on Cost Booked on their own dates for now'],
+  ['  on several', ', and ${filed.length} jobs filed with Set years count their entries on Cost Booked on their own dates for now'],
+  ['loadLeft: the jobs not in hand while either read failed', 'const loadLeft = () => ((_drBackfillFailed || _drRecentFailed) ? projectsList.filter(p => !_drHistoryIn(p)) : []);'],
+  ['Cost Booked\'s note pointing to the line', "if (loadLeft().length) notes.push('Daily entries that could not be loaded yet are left out: the line over the cards says which.');"],
+  ['  its every-year empty state', "(loadLeft().length ? 'No daily entries loaded yet.' : 'No daily entries yet.')"],
+  ['the Activity Log\'s', '(_drRecentFailed && loadLeft().length ? `<div class="home-empty">No daily entries loaded yet: they could not be read from the server, and the page keeps trying.</div>`'],
+  ['the remedy: a job alone in its name', 'const alone = j => !jobs.some(x => x.name === j.name && String(x.id) !== String(j.id));'],
+  ['  the one Set years can file, named where alone', ': filed.size === 1 && alone(file[0]) ? `${_cbEsc(file[0].name)} under ${file[0].date.slice(0, 4)}, the year it finished,`'],
+  ['  the one beside them sharing a name: "the other"', ": '; on the other, the entries need the dates the work was done'}`;"],
+  ['the note\'s Set years for several years: no year', `onclick="openHomeYears('done','\${years.size === 1 ? [...years][0] : '*'}','\${years.size === 1 ? [...years][0] : '?'}')">Set years</button>`],
+  ['Set years\' "Choose a year…"', `(sel === '?' ? '<option value="?" selected disabled>Choose a year…</option>' : '')`],
+  ['  Move waiting for a year', `<button type="button" id="home-years-move" class="btn btn-green"\${n && bulk !== '?' ? '' : ' disabled'} onclick="_homeYearsBulk()">Move</button>`],
+  ['  a job set so already', "hy.same ? `${hy.same} job${hy.same === 1 ? ' was' : 's were'} set so already — not moved` : ''].filter(Boolean).join('; ');"],
+  ['the PO syncs: a failed read not taken for the job\'s history', 'if (!(answer && answer.failed)) proj._drFullLoaded = true;'],
+  ['  and no stand-in built for a row not read', '      if (!r && !read) return;'],
+];
+check('  and both carry round 8\'s words: the line\'s names sorted and grouped and its "for now"; Cost Booked\'s pointer to the line and its empty state; the Activity Log\'s; the remedy naming a job only where its name is its own; Set years\' "Choose a year…", Move waiting for it, a job set so already; the PO syncs taking no failed read for a job\'s history',
+  () => STAGE_FILES.every(f => ROUND8_WORDS.every(([, w]) => pageSrc(f).includes(w))),
+  () => STAGE_FILES.map(f => `${f}: ${ROUND8_WORDS.filter(([, w]) => !pageSrc(f).includes(w)).map(([what]) => what.trim()).join('; ') || 'all'}`).join(' | '));
+// Round 8's blocks (fix8.py), word for word on both pages, each with the
+// comment that gives its reason.
+const ROUND8_BLOCKS = [
+  ['_drRecentIn, the jobs a read of their last 90 days has served', src => between(src, 'it', '// The jobs a read of the last 90 days has served.', 'const _drRecentIn = new WeakSet();\n')],
+  ['  the flags\' comment on _drRecentFailed', src => between(src, 'it', '// line over the Home cards says so). _drRecentFailed:', 'and $0 costs.\n')],
+  ['  the row loader adding to it the jobs a 90-day read that worked served', src => between(loaderOf(src), 'it',
+    '  _distributeRows(recentRows);\n  if (!recentFailed)', 'projectsList.forEach(p => _drRecentIn.add(p));\n')],
+  ['  _drRecentFailed set only where a job waiting has no such read behind it', src => between(loaderOf(src), 'it',
+    '  const gen = ++_drBackfillGen;\n', '_drRecentFailed = recentFailed && waiting.some(p => !_drRecentIn.has(p));\n')],
+  ['loadLeft and Cost Booked\'s pointer to the line', src => between(homeOf(src), 'them',
+    '  // The jobs whose entries could not all be loaded, while the page knows it:', 'the line over the cards says which.\');\n')],
+  ['  Cost Booked\'s every-year empty state', src => between(homeOf(src), 'it',
+    '${t.jobs === 0 ? `<div class="stage-empty">${!byMonth ? (loadLeft().length', "'No daily entries yet.')")],
+  ['the line: loadLeft, the names grouped and sorted, the filed job whose entries in hand are all after its year', src => between(homeOf(src), 'it',
+    '    const left = loadLeft();', 'own dates for now`;\n')],
+  ['the Activity Log\'s empty state', src => between(homeOf(src), 'it', '    ${recent.length === 0\n', '\n    }\n')],
+  ['the cards kept where they stand: the first card read before the write, the window scrolled after it', src => between(homeOf(src), 'it',
+    '  // Scrolled past the top of the stage cards, they stay where they stand on', '    if (by) _homeScrollKeep(by);\n  }\n')],
+  ['  _homeScrollKeep and its comment', src => between(src, 'it', '/* Scrolls the page by `by` px to keep what is on screen where it stood', 'window.scrollY : null;\n}\n')],
+  ['  the scroll listener letting the page\'s own scroll pass', src => between(src, 'it',
+    "    // The page's own scroll keeping the figures in place (_homeScrollKeep).", '      if (own) return;\n    }\n')],
+  ['the note\'s Set years with no year for several, and the remedy naming a job only where its name is its own', src => between(homeOf(src), 'them',
+    "      const setYears = !perm.canEdit ? 'Set years'", "              : '; on the other, the entries need the dates the work was done'}`;\n")],
+  ['openHomeYears\' comment on no year', src => between(src, 'it', '// `bulk`: the year "Move ticked jobs to" starts on.', 'said "moved — saved".\n')],
+  ['Set years\' "Choose a year…"', src => between(extractFunction(src, '_homeYearsRender'), 'it', "  const yearOpts = sel => (sel === '?'", ".join('');\n")],
+  ['  its list and Move', src => between(extractFunction(src, '_homeYearsRender'), 'them',
+    '      <select id="home-years-bulk-year" onchange="_homeYearsBulkPick(this)">', '>Move</button>\n')],
+  ['  its status', src => between(extractFunction(src, '_homeYearsRender'), 'it', '  if (status) status.textContent = [', ".filter(Boolean).join('; ');\n")],
+  ['_homeYearsSet, leaving a job set so as it was', src => extractFunction(src, '_homeYearsSet')],
+  ['_homeYearsBulkPick and its comment', src => between(src, 'its comment', '// The year to move to, picked:', 'function _homeYearsBulkPick(sel) {')
+    + extractFunction(src, '_homeYearsBulkPick')],
+  ['_homeYearsBulk, moving nothing on no year', src => extractFunction(src, '_homeYearsBulk')],
+  ['_homeYearsFilter, starting the status afresh', src => extractFunction(src, '_homeYearsFilter')],
+  ['_syncPOHeaderToLines: a failed read not taken for the job\'s history', src => between(extractFunction(src, '_syncPOHeaderToLines'), 'it',
+    "        // Not on a read that failed (drGetAll's `failed`)", 'proj._drFullLoaded = true;\n')],
+  ['_syncPOLineToRow: no stand-in for a row a failed read could not bring', src => between(extractFunction(src, '_syncPOLineToRow'), 'it',
+    "      // A read that failed is not the job's whole history:", '      if (!r && !read) return;\n')],
+];
+check('  and both carry round 8\'s blocks word for word: _drRecentIn and the loader\'s use of it, loadLeft and Cost Booked\'s pointer and empty state, the line\'s names and "for now", the Activity Log\'s empty state, the cards kept where they stand (_homeScrollKeep, the scroll listener), the note\'s Set years and remedy, Set years\' "Choose a year…", Move, status, _homeYearsSet, _homeYearsBulkPick, _homeYearsBulk and _homeYearsFilter, the PO syncs',
+  () => { const [a, b] = STAGE_FILES.map(f => ROUND8_BLOCKS.map(([, get]) => blockOf(f, get))); return a.every((x, i) => x !== null && x === b[i]); },
+  () => {
+    const [a, b] = STAGE_FILES.map(f => ROUND8_BLOCKS.map(([, get]) => blockOf(f, get)));
+    const missing = ROUND8_BLOCKS.filter((x, i) => a[i] === null || b[i] === null).map(([what]) => what.trim());
+    const differ = ROUND8_BLOCKS.filter((x, i) => a[i] !== null && b[i] !== null && a[i] !== b[i]).map(([what]) => what.trim());
     return `missing: ${missing.join('; ') || 'none'}; differ: ${differ.join('; ') || 'none'}`;
   });
 check('  and so is the whole block, the stored choice it starts from included, but for the key it is kept under', () => {
