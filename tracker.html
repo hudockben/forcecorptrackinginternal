@@ -710,9 +710,10 @@
     .inv-table td:nth-child(3) { width: 9rem; min-width: 8rem; }
     .inv-table td:nth-child(4) { min-width: 10rem; }
     .inv-table td.inv-del { width: 1.8rem; text-align: center; }
-    /* No date: it counts in no year, quarter or month until it has one. Not
+    /* No date: it counts in no year, quarter or month until it has one.
+       Dashed, as Kiewit's focus colour is a gold next to this yellow; and not
        while its box has the cursor, which the focus colour shows. */
-    .inv-block .inv-table tr.inv-undated td:first-child input:not(:focus) { border-color: var(--yellow); }
+    .inv-block .inv-table tr.inv-undated td:first-child input:not(:focus) { border-color: var(--yellow); border-style: dashed; }
     .inv-empty { font-size: 0.78rem; color: var(--muted); padding: 0.2rem 0 0.4rem; }
     .inv-years-table { margin-top: 0.75rem; border-collapse: collapse; font-size: 0.78rem; font-variant-numeric: tabular-nums; }
     .inv-years-table th { font-size: 0.6rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
