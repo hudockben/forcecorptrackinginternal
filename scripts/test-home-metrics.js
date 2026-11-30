@@ -65,9 +65,10 @@
  * entries are read among those whose month can be read; one whose month
  * cannot be read is taken only for a year no other entry reaches, so the
  * year a job counts under never moves for it. A whole year shows the jobs
- * with no month in a "month not set" row; a quarter or a month leaves them out and counts them
- * for the note, by why (_homeNoMonthWhy): filed by hand, no date of their own
- * kind in the year, or a month that cannot be read. The period's figures are
+ * with no month in a "month not set" row; a quarter or a month leaves them
+ * out and counts them for the note, by why (_homeNoMonthWhy): filed by hand,
+ * no date of their own kind in the year that gives a month, or a month that
+ * cannot be read. The period's figures are
  * the year aggregation's own job records added up again, so over every year
  * they must be the year figures exactly, and a year's months, its quarters
  * and its months must add up to that year. A job with no date at all is only
@@ -2005,8 +2006,13 @@ for (const file of STAGE_FILES) {
   console.log('\n[jobs counted by the other kind of date, with one of their own kind]');
   const FT = aggregateStages(file, FALLBACK).stageTotals;
   const fbView = period => view(period, FT);
+  const FALLBACK_WHAT = {
+    done: 'files each completed job counted by its Start Date under "month not set", whatever its last entry says, beside the one filed by hand',
+    ip:   'files each job in progress counted by its Projected Completion under the month of its first entry in 2026 that has one, the rest under "month not set"',
+    aw:   'files the awarded job counted by its Projected Completion under "month not set", whatever its entries say',
+  };
   for (const k of STAGE_KEYS) {
-    check(`${k}: a whole 2026 files a job in progress counted by its Projected Completion under the month of its first entry in 2026 that has one, and the rest under "month not set": ${wantText(FALLBACK_2026[k])}`,
+    check(`${k}: a whole 2026 ${FALLBACK_WHAT[k]}: ${wantText(FALLBACK_2026[k])}`,
       () => rowsText(fbView(whole('2026'))[k].rows) === wantText(FALLBACK_2026[k]),
       () => `got ${rowsText(fbView(whole('2026'))[k].rows)}`);
   }
@@ -2477,7 +2483,7 @@ for (const file of STAGE_FILES) {
   const tallyOf = ([c, e, jobs]) => (jobs === undefined ? { cost: c, entries: e } : { cost: c, entries: e, jobs });
   // awayBy's rows are compared by key, in any order.
   const told = (v, w, keys) => keys.every(k => (k === 'awayBy' ? sameMap(v[k], w[k]) : same(v[k], Array.isArray(w[k]) ? tallyOf(w[k]) : w[k])));
-  const toldDiff = (keys, only) => LATE_TOLD.filter(([p, w]) => !told(late(p), w, keys)).slice(0, only || 3)
+  const toldDiff = keys => LATE_TOLD.filter(([p, w]) => !told(late(p), w, keys)).slice(0, 3)
     .map(([p, w]) => `${nameOf(p)}: ${keys.map(k => `${k} ${JSON.stringify(late(p)[k])} not ${JSON.stringify(Array.isArray(w[k]) ? tallyOf(w[k]) : w[k])}`).join('; ')}`).join(' | ') || 'none differ';
   console.log('\n[Cost Booked: before a job\'s rows older than 90 days are in hand, every entry on its own date]');
   const nothingMoved = v => same(v.lateAway, NO_AWAY) && same(v.awayBy, {}) && same(v.lateOut, { ...NONE, jobs: 0 })
