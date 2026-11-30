@@ -137,7 +137,10 @@
  * (_homeYearsBulkPick, which sets Move where it stands), and _homeYearsBulk
  * moving nothing on it. Set years leaves a job already set so as it was —
  * not saved, not marked moved — and its status says so beside the jobs
- * moved (hy.same, cleared with the filters).
+ * moved, over the same span: hy.same is a Set, as hy.moved is, from the
+ * panel's opening until a change of filter clears both; a job moved is never
+ * in it, so a job moved and moved again to the same year reads "1 job moved
+ * — saved".
  *
  * New data — the older rows landing, a poll's reload, a boot read tried
  * again, boot's last draw — reaches the tab through _homeRedrawData, which
@@ -155,11 +158,18 @@
  * options held back while the list is open are written once it closes
  * (_homeYearOptsLater, a 250 ms watch, run on a stand-in clock), keeping the
  * year the list shows where it is still an option. Scrolled past the top of
- * the stage cards, a draw keeps them where they stand on screen: the first
- * card's top is read before the write, and where it was above the viewport
- * the window is scrolled by its change after it (_homeScrollKeep), before a
- * pinned breakdown is found again; the scroll listener lets that one scroll
- * pass, and a reader's still closes the breakdown.
+ * the stage cards — past the top of what the reader can see: the bottom of
+ * the sticky header and tab bar, or, on a phone showing part of a wider
+ * page, the screen's own top (visualViewport.offsetTop) — a draw keeps the
+ * card the reader is on where it stands: the first card whose bottom is
+ * below that line, by its top, or, every card being above it, the last
+ * card's bottom, read before the write; the window is scrolled by its
+ * change after it (_homeScrollKeep), before a pinned breakdown is found
+ * again; the scroll listener lets that one scroll pass, and a reader's still
+ * closes the breakdown. The deadlines are carried across the write as last
+ * shown (#deadline-posts), "Loading…" only on the tab's first draw: put in
+ * their place, it shortened the page under a reader at its foot, and the
+ * browser's clamp of the scroll undid the keep.
  *
  * A backfill that fails is tried again (_loadAndMigrateDailyRows): 2 s after
  * the first try, then 5 s, 15 s, 30 s, 1, 2 and 5 minutes, and every 5
@@ -180,11 +190,17 @@
  * jobs; so the costs and margins leave them out, and a completed job filed
  * with Set years whose entries in hand are all dated after its year counts
  * them on Cost Booked on their own dates "for now" (none for a job with no
- * dated entry in hand, or one in or before its year); "Daily entries" where
- * _drRecentFailed holds, "more than 90 days old" otherwise. Cost Booked's
- * note starts by pointing to that line, and its every-year empty state reads
- * "No daily entries loaded yet."; the Activity Log's, where the 90-day read
- * failed, says they could not be read. The try that works
+ * dated entry in hand, or one in or before its year) — named where it is
+ * the one, but "a job filed under 2023" where another job still waiting
+ * shares its name; "Daily entries" where _drRecentFailed holds, "more than
+ * 90 days old" otherwise. Cost Booked's note starts by pointing to that
+ * line, and its every-year empty state reads "No daily entries loaded
+ * yet."; the Activity Log's, with no entry to list, says they could not be
+ * read — "they" where the 90-day read failed, "those more than 90 days old"
+ * otherwise, not "No daily entries yet." in a quiet season. A job list read
+ * from storage carries no mark of its rows read whole (_drFullLoaded, the PO
+ * syncs'): _projBlob leaves it out of the job record saved, and every load
+ * point and recovery push takes it off. The try that works
  * merges what it read, however many rows that is, lands the jobs, clears
  * both flags and redraws; a try again that finds every job it waited for
  * landed meanwhile clears them without a read, and so does a job's own
@@ -758,6 +774,44 @@ const STAGE_TILES = {
          'GP Earned to Date'],
   aw:   ['Awarded Jobs', 'Awarded Backlog', 'Bid Budget', 'Projected Profit'],
 };
+// renderHomeTab's keep of the card the reader is on, as round 9 wrote it.
+// Before the write: the top of what the reader can see (seen) — the bottom
+// of the sticky header and tab bar, or the screen's own top on a phone
+// showing part of a wider page (visualViewport.offsetTop), never above 0 —
+// and, where the first card's top is above it, the card held: the first
+// whose bottom is below it, by its top, or, every card above it, the last
+// by its bottom. After the write: the window scrolled by that edge's change.
+// (It read the first card's top, and kept it only where that was above 0:
+// under the bars, or above a phone's screen, a card was not kept, and one
+// above it growing as older rows landed moved the card being read.)
+const KEEP_BEFORE = [
+  "  const cardsAt = () => [...document.querySelectorAll('#home-content .stage-stack > .stage-card')];",
+  '  const seen = Math.max(0, window.visualViewport ? window.visualViewport.offsetTop : 0,',
+  "    ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));",
+  '  const cardsWas = cardsAt();',
+  "  let held = -1, edge = 'top', heldAt = 0;",
+  '  if (cardsWas.length && cardsWas[0].getBoundingClientRect().top < seen) {',
+  '    held = cardsWas.findIndex(c => c.getBoundingClientRect().bottom > seen);',
+  "    if (held < 0) { held = cardsWas.length - 1; edge = 'bottom'; }",
+  '    heldAt = cardsWas[held].getBoundingClientRect()[edge];',
+  '  }',
+].join('\n');
+const KEEP_WRITE = [
+  '  _homeWriting = true;',
+  '  try {',
+  '    kept = keep && _homeWriteAround(host, homeHTML, pickers);',
+  '    if (kept) syncYearOptions();',
+  '    else host.innerHTML = homeHTML;',
+  '  } finally { _homeWriting = false; }',
+].join('\n');
+const KEEP_AFTER = [
+  '  const cardNow = held >= 0 ? cardsAt()[held] : null;',
+  '  if (cardNow) {',
+  '    const by = Math.round(cardNow.getBoundingClientRect()[edge] - heldAt);',
+  '    if (by) _homeScrollKeep(by);',
+  '  }',
+].join('\n');
+const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 for (const file of FILES) {
   const src  = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
@@ -860,17 +914,20 @@ for (const file of FILES) {
     // the period pickers in use where it keeps them (_homeWriteAround, the
     // year options then brought up to date where they stand), else whole;
     // then, scrolled past the top of the stage cards, the window is scrolled
-    // by the change in the first card's top, read before the write, so the
-    // cards stay where they stood on screen (_homeScrollKeep); then the
-    // unsent deadline note is put back, then the pinned breakdown found again
-    // on the new markup — after the scroll, so it opens where its figure now
-    // stands. (Run in jsdom further down.) WRITE_ANY holds the write alone,
-    // whatever comes between it and the deadline note.
-    const WRITE = /\n  const host = document\.getElementById\('home-content'\);\n[\s\S]*?\n  const firstCard = \(\) => document\.querySelector\('#home-content \.stage-stack > \.stage-card'\);\n  const cardWas = firstCard\(\);\n  const cardTop = cardWas \? cardWas\.getBoundingClientRect\(\)\.top : 0;\n  _homeWriting = true;\n  try \{\n    kept = keep && _homeWriteAround\(host, homeHTML, pickers\);\n    if \(kept\) syncYearOptions\(\);\n    else host\.innerHTML = homeHTML;\n  \} finally \{ _homeWriting = false; \}\n  const cardNow = cardWas && cardTop < 0 \? firstCard\(\) : null;\n  if \(cardNow\) \{\n    const by = Math\.round\(cardNow\.getBoundingClientRect\(\)\.top - cardTop\);\n    if \(by\) _homeScrollKeep\(by\);\n  \}\n  DL_DRAFT\.forEach\([^\n]*\);\n  _stageTipAfterRender\(\);\n  loadDeadlines\(\);/;
+    // by the change in the card the reader is on, read before the write
+    // (KEEP_BEFORE, above), so it stays where it stood on screen
+    // (_homeScrollKeep); then the unsent deadline note is put back, then the
+    // pinned breakdown found again on the new markup — after the scroll, so
+    // it opens where its figure now stands. (Run in jsdom further down.)
+    // WRITE_ANY holds the write alone, whatever comes between it and the
+    // deadline note.
+    const WRITE = new RegExp("\\n  const host = document\\.getElementById\\('home-content'\\);\\n[\\s\\S]*?\\n"
+      + reEsc(`${KEEP_BEFORE}\n${KEEP_WRITE}\n${KEEP_AFTER}\n`) + '  DL_DRAFT\\.forEach\\([^\\n]*\\);\\n  _stageTipAfterRender\\(\\);\\n  loadDeadlines\\(\\);');
     const WRITE_ANY = /\n  const host = document\.getElementById\('home-content'\);\n[\s\S]*?\n  _homeWriting = true;\n  try \{\n    kept = keep && _homeWriteAround\(host, homeHTML, pickers\);\n    if \(kept\) syncYearOptions\(\);\n    else host\.innerHTML = homeHTML;\n  \} finally \{ _homeWriting = false; \}\n(?:[\s\S]*?\n)?  DL_DRAFT\.forEach\([^\n]*\);\n  _stageTipAfterRender\(\);\n  loadDeadlines\(\);/;
-    assert('  the breakdown is rebuilt on every draw, and a pinned one follows its figure once the tab is written, around the pickers (_homeWriteAround) or whole (host.innerHTML), and once the stage cards are kept where they stood on screen — the first card\'s top read before the write, the window scrolled by its change after it (_homeScrollKeep) where it was above the viewport — so the breakdown opens where its figure now stands',
+    assert('  the breakdown is rebuilt on every draw, and a pinned one follows its figure once the tab is written, around the pickers (_homeWriteAround) or whole (host.innerHTML), and once the card the reader is on is kept where it stood on screen — read before the write against the top of what the reader can see (the bottom of the sticky header and tab bar, or the screen\'s own top: visualViewport.offsetTop), the first card whose bottom is below that by its top, or the last card\'s bottom with every card above it, the window scrolled by its change after the write (_homeScrollKeep) — so the breakdown opens where its figure now stands',
       home.includes('_homeStageTipBuild = (key, full) =>') && WRITE.test(home),
-      WRITE_ANY.test(home) ? 'renderHomeTab writes the tab, but keeps no stage card where it stood (no _homeScrollKeep between the write and _stageTipAfterRender())'
+      WRITE_ANY.test(home) ? 'renderHomeTab writes the tab, but does not keep the card the reader is on so between the write and _stageTipAfterRender()'
+        + (home.includes('const cardTop = cardWas ? cardWas.getBoundingClientRect().top : 0;') ? ': it reads the first card\'s top, kept only where above 0' : '')
         : 'renderHomeTab does not write homeHTML around the pickers or whole, put back the deadline note, then call _stageTipAfterRender() and loadDeadlines()');
     // Writing the tab takes the period pickers away, and a list open on one
     // commits the option it has highlighted as it goes: a change nobody
@@ -905,6 +962,18 @@ for (const file of FILES) {
       && /\n  DL_DRAFT\.forEach\(\(id, i\) => \{ const el = document\.getElementById\(id\); if \(el && dlDraft\[i\]\) el\.value = dlDraft\[i\]; \}\);\n  _stageTipAfterRender\(\);/.test(home)
       && ['dl-input', 'dl-date', 'dl-proj'].every(id => home.includes(`id="${id}"`)),
       'renderHomeTab does not carry #dl-input, #dl-date and #dl-proj across its write');
+    // The deadlines, as last drawn, are carried across the write too, until
+    // loadDeadlines answers: "Loading…" put in their place on every draw
+    // shortened the page under a reader at its foot, and the browser's clamp
+    // of the scroll undid the card kept in place. "Loading…" only where there
+    // were none, on the tab's first draw. (Run in jsdom further down.)
+    const DL_POSTS = "\n  const dlPosts  = (document.getElementById('deadline-posts') || {}).innerHTML\n"
+      + "    || '<div class=\"home-empty\" style=\"font-size:0.78rem\">Loading…</div>';\n  const homeHTML = `";
+    assert('  the deadlines as last drawn (#deadline-posts) are read before the write and drawn in their place until loadDeadlines answers, "Loading…" only where there were none — not put in their place on every draw',
+      home.includes(DL_POSTS) && home.includes('\n        <div id="deadline-posts">${dlPosts}</div>\n')
+      && (home.match(/id="deadline-posts"/g) || []).length === 1 && !home.includes('<div id="deadline-posts"><div class="home-empty"'),
+      home.includes('<div id="deadline-posts"><div class="home-empty"') ? 'renderHomeTab draws "Loading…" in #deadline-posts on every draw'
+        : `renderHomeTab ${home.includes(DL_POSTS) ? 'reads them' : 'does not read them before homeHTML'}, and ${home.includes('<div id="deadline-posts">${dlPosts}</div>') ? 'draws them' : 'does not draw them'} in #deadline-posts`);
     const tipCode = home.slice(home.indexOf('// ── How each figure was compiled'), home.indexOf('// ── Status bar widths'));
     assert('  job names reach it escaped', tipCode.includes('_cbEsc(j.name)') && !/\$\{j\.name\}/.test(tipCode));
 
@@ -2883,12 +2952,16 @@ for (const file of STAGE_FILES) {
       && cellOf(dueDelivered()) === 'Projected Completion 11/15/2026<div class="stage-tip-sub">month from its first daily entry of work 04/06/2026</div>',
     () => JSON.stringify([cellOf(deliveredFirst()), cellOf(dueDelivered())]));
   // Set years' panel, the page's own (_homeYearsRender), in jsdom: its
-  // Counted by column for jobs in progress, every year.
+  // Counted by column for jobs in progress, every year. Its state is made as
+  // openHomeYears makes it, on In Progress and every year (round 9 gave it
+  // hy.same, a Set, which the panel's status reads).
   const yearsPanel = jobs => {
     const dom = new JSDOM('<!doctype html><body><div id="home-years-body"></div><span id="home-years-status"></span></body>');
     const document = dom.window.document;
+    const made = (/\n  _homeYears = (\{[\s\S]*?\});\n/.exec(extractFunction(SRC0, 'openHomeYears')) || [])[1];
+    if (!made) throw new Error('openHomeYears makes no _homeYears');
     new Function('document', 'projectsList', `
-      let _homeYears = { stage: 'ip', year: '*', checked: new Set(), moved: new Set(), bulkYear: null };
+      let _homeYears = (() => { const stage = 'ip', year = '*', bulk = undefined, now = '2026'; return ${made}; })();
       ${extractConst(SRC0, '_cbEsc')}
       ${extractConst(SRC0, 'HOME_STAGE_LABEL')}
       ${extractFunction(SRC0, 'projIsDone')}
@@ -2910,7 +2983,7 @@ for (const file of STAGE_FILES) {
     { id: 'yd3', 'project-name': 'Due, Delivered First', status: 'In Progress', 'end-date': '2026-11-15', dailyRows: DUE_DELIVERED.dailyRows },
   ];
   (JSDOM ? check : l => console.log(`  - skipped, jsdom is not installed: ${l.trim()}`))(
-    '  and Set years\' panel (_homeYearsRender), run in jsdom: its Counted by reads "first daily entry of work 01/06/2026" for the job delivered to first, "first daily entry 01/06/2026" for one with no delivery, and the Projected Completion for the one counted by it',
+    '  (control) and Set years\' panel (_homeYearsRender), run in jsdom on the state openHomeYears makes: its Counted by reads "first daily entry of work 01/06/2026" for the job delivered to first, "first daily entry 01/06/2026" for one with no delivery, and the Projected Completion for the one counted by it',
     () => yearsPanel(PANEL_JOBS) === 'Delivered First: first daily entry of work 01/06/2026 | Due, Delivered First: Projected Completion 11/15/2026 | No Delivery: first daily entry 01/06/2026',
     () => yearsPanel(PANEL_JOBS));
 
@@ -3492,8 +3565,14 @@ for (const file of STAGE_FILES) {
   // _homeWriting set unless said, the window scrolled to keep the cards
   // where they stood (_homeScrollKeep, a stand-in), the focus given, and what
   // the tab shows. `before` is the tab as drawn, where not the pickers' own;
-  // `tops`, each element's top on screen by its data-at (0 for the rest),
-  // which jsdom does not lay out.
+  // `tops`, each element's top on screen by its data-at (0 for the rest) —
+  // its bottom 100 below, or [top, bottom] — which jsdom does not lay out;
+  // `chrome`, the page's own bars drawn before the tab (its sticky header
+  // and tab bar), and `vv` the screen's own top within the page
+  // (visualViewport.offsetTop; no visualViewport where left out, as in
+  // jsdom). With `dl`, the deadlines' place in the new markup
+  // (<!--deadline-posts-->) is renderHomeTab's own line, run where it reads
+  // dlPosts, and what it holds after the write is said (dl in the result).
   const pickersHTML = (y, part) => `<span class="stage-period"><select aria-label="Period: year">${['', '2027', '2026', '2025']
     .map(v => `<option value="${v}"${v === y ? ' selected' : ''}>${v || 'All years'}</option>`).join('')}</select>${part === null ? ''
     : `<select aria-label="Period: part of the year">${['', 'Q1', 'Q2', '03', '04'].map(v => `<option value="${v}"${v === part ? ' selected' : ''}>${v || 'Whole year'}</option>`).join('')}</select>`}</span>`;
@@ -3504,21 +3583,30 @@ for (const file of STAGE_FILES) {
     <div class="stage-stack">${tag} cards</div>
   </div><!-- /.home-wrap -->
   `;
-  const writeTab = ({ shows, period, focus = 0, html, before, tops = null }) => {
+  const writeTab = ({ shows, period, focus = 0, html, before, tops = null, chrome = '', vv, dl }) => {
     const home = extractFunction(SRC, 'renderHomeTab');
     const at = home.indexOf('_homePickerFocused(document.activeElement)');
     const i = home.lastIndexOf('\n', at) + 1, close = '\n  `;\n';
     const h0 = at < 0 ? -1 : home.indexOf('  const homeHTML = `', i), h1 = h0 < 0 ? -1 : home.indexOf(close, h0);
     if (h1 < 0) throw new Error('renderHomeTab finds no picker in use, or writes no homeHTML');
-    const tail = home.slice(i, h0) + '  const homeHTML = HOME_HTML;\n' + home.slice(h1 + close.length, home.lastIndexOf('}'));
-    const dom = new JSDOM(`<!doctype html><body><div id="home-content">${before === undefined ? tabHTML(pickersHTML(shows.year, shows.part), 'old') : before}</div></body>`);
+    let homeLine = '  const homeHTML = HOME_HTML;\n';
+    if (dl !== undefined) {
+      // The page's own line for the deadlines, a template run in its scope.
+      const m = /\n([ \t]*<div id="deadline-posts">[^\n`]*<\/div>)\n/.exec(home.slice(h0, h1));
+      if (!m) throw new Error('renderHomeTab\'s homeHTML has no #deadline-posts');
+      homeLine = `  const homeHTML = HOME_HTML.replace('<!--deadline-posts-->', () => \`${m[1]}\`);\n`;
+    }
+    const tail = home.slice(i, h0) + homeLine + home.slice(h1 + close.length, home.lastIndexOf('}'));
+    const dom = new JSDOM(`<!doctype html><body>${chrome}<div id="home-content">${before === undefined ? tabHTML(pickersHTML(shows.year, shows.part), 'old') : before}</div></body>`);
     const { window } = dom, document = window.document;
     if (tops) {
       window.Element.prototype.getBoundingClientRect = function () {
-        const top = Number(tops[this.getAttribute('data-at')]) || 0;
-        return { top, bottom: top + 100, left: 0, right: 0, x: 0, y: top, width: 0, height: 100 };
+        const r = tops[this.getAttribute('data-at')];
+        const [top, bottom] = Array.isArray(r) ? r : [Number(r) || 0, (Number(r) || 0) + 100];
+        return { top, bottom, left: 0, right: 0, x: 0, y: top, width: 0, height: bottom - top };
       };
     }
+    if (vv !== undefined) Object.defineProperty(window, 'visualViewport', { configurable: true, value: { offsetTop: vv, pageTop: vv } });
     const pickers = () => [...document.querySelectorAll('#home-content .stage-period select')];
     const was = pickers(), log = [];
     if (focus !== null) was[focus].focus();
@@ -3544,10 +3632,12 @@ for (const file of STAGE_FILES) {
         set(v) { log.push('written whole' + (_homeWriting ? '' : ', nothing held')); own.set.call(this, v); } });
       ${tail}`)(document, window, period, html === undefined ? tabHTML(pickersHTML(period.year, period.year ? period.part : null), 'new') : html, log);
     const now = pickers();
+    const posts = document.getElementById('deadline-posts');
     return { log: log.join(', '), kept: was.length > 0 && now.length === was.length && now.every((el, k) => el === was[k]),
              focus: focusOf(document.activeElement), drawn: `${document.querySelector('.home-wrap') ? document.querySelector('.home-wrap').dataset.drawn : 'none'}: `
                + `${document.querySelector('.stage-stack') ? document.querySelector('.stage-stack').textContent : 'no cards'}, `
-               + `${document.querySelector('.job-ticker') ? document.querySelector('.job-ticker').textContent : 'no ticker'}` };
+               + `${document.querySelector('.job-ticker') ? document.querySelector('.job-ticker').textContent : 'no ticker'}`,
+             ...(dl === undefined ? {} : { dl: posts ? posts.innerHTML : 'no #deadline-posts' }) };
   };
   const KEPT = { log: 'written around the pickers, year options brought up to date, pinned breakdown found again, deadlines', kept: true,
                  focus: 'the picker in use', drawn: 'new: new cards, new ticker' };
@@ -3592,12 +3682,15 @@ for (const file of STAGE_FILES) {
       && /\n  if \(!kept && pickerAt >= 0\) \{\n[^}]*\.focus\(\{ preventScroll: true \}\);\n  \}\n\}$/.test(homeTail()),
     () => homeTail().slice(0, 700) || 'renderHomeTab has no host write');
 
-  // Scrolled past the top of the stage cards, a draw keeps them where they
-  // stood on screen. Drawn anew, the tab gave the browser nothing to hold the
-  // scroll to, so the line over the cards coming or going moved every figure
-  // by its height under a finger about to tap one. The tops are stand-ins:
-  // the first card's before the write ('old') and after it ('new'); the
-  // line's ('line') and the second card's ('second') are not the one to read.
+  // Scrolled past the top of the stage cards, a draw keeps the card the
+  // reader is on where it stood on screen. Drawn anew, the tab gave the
+  // browser nothing to hold the scroll to, so the line over the cards coming
+  // or going moved every figure by its height under a finger about to tap
+  // one. The tops are stand-ins: the first card's before the write ('old')
+  // and after it ('new'); the line's ('line') and the second card's
+  // ('second') are not the one to read. With no bars over the tab and no
+  // visualViewport, what the reader can see starts at the viewport's top,
+  // and the first card, its bottom on screen, is the one held.
   const cardTab = (tag, line) => tabHTML(pickersHTML('2026', 'Q2'), tag).replace(`<div class="stage-stack">${tag} cards</div>`,
     `<div class="stage-stack">${line ? '<div class="stage-load-note" data-at="line">line</div>' : ''}`
     + `<section class="stage-card" data-at="${tag}">${tag} cards</section><section class="stage-card" data-at="second">second card</section></div>`);
@@ -3610,29 +3703,113 @@ for (const file of STAGE_FILES) {
     html: noneAfter ? NO_STACK : cardTab('new', comes), tops: { old, new: now, line: -999, second: -5 } }).log;
   const WHOLE_THEN = s => `written whole, ${s ? `${s}, ` : ''}pinned breakdown found again, deadlines`;
   const KEEPS = [
-    ['the line comes, scrolled past the cards: 40 down', [-300, -260], {}, WHOLE_THEN('window scrolled by 40')],
-    ['  the line goes: 40 up', [-300, -340], { comes: false }, WHOLE_THEN('window scrolled by -40')],
-    ['  written around a picker in use', [-300, -260], { kept: true },
+    ['the line comes, scrolled past the top of the cards: 40 down', [-60, -20], {}, WHOLE_THEN('window scrolled by 40')],
+    ['  the line goes: 40 up', [-60, -100], { comes: false }, WHOLE_THEN('window scrolled by -40')],
+    ['  written around a picker in use', [-60, -20], { kept: true },
      'written around the pickers, year options brought up to date, window scrolled by 40, pinned breakdown found again, deadlines'],
-    ['  the change rounded to whole pixels', [-300.6, -260.2], {}, WHOLE_THEN('window scrolled by 40')],
+    ['  the change rounded to whole pixels', [-60.6, -20.2], {}, WHOLE_THEN('window scrolled by 40')],
   ];
   const keepMisses = cases => cases.filter(([, tops, o, want]) => keepRun(tops, o) !== want)
     .map(([what, tops, o]) => `${what.trim()}: ${keepRun(tops, o)}`);
-  domCheck('renderHomeTab, scrolled past the top of the stage cards (the first card\'s top, read before the write, above the viewport), scrolls the window by that card\'s change across the write (_homeScrollKeep), whole or around the pickers, rounded, once the write is over and before the pinned breakdown is found again — the line over the cards coming or going leaves the cards where they stood; the first card read, not the line before it or the card after',
+  domCheck('(control) renderHomeTab, scrolled past the top of the stage cards (the first card\'s top, read before the write, above the viewport, its bottom on screen), scrolls the window by that card\'s change across the write (_homeScrollKeep), whole or around the pickers, rounded, once the write is over and before the pinned breakdown is found again — the line over the cards coming or going leaves the cards where they stood; that card read, not the line before it or the card after',
     () => keepMisses(KEEPS).length === 0, () => keepMisses(KEEPS).join(' | '));
-  // (Not a top between 0 and the bottom of the page's sticky header and tab
-  // bar: the card is hidden under them there, and whether it should be kept
-  // is reported, not held here.)
   const NO_KEEP = [
     ['the first card\'s top well on screen', [400, 440], {}],
-    ['  a change that rounds to nothing', [-300, -300.4], {}],
-    ['  no card before the write (no jobs then)', [-300, -260], { noneBefore: true }],
-    ['  no card after it (no jobs now)', [-300, -260], { noneAfter: true }],
+    ['  a change that rounds to nothing', [-60, -60.4], {}],
+    ['  no card before the write (no jobs then)', [-60, -20], { noneBefore: true }],
+    ['  no card after it (no jobs now)', [-60, -20], { noneAfter: true }],
   ];
   const noKeepMisses = () => NO_KEEP.filter(([, tops, o]) => keepRun(tops, o) !== WHOLE_THEN(''))
     .map(([what, tops, o]) => `${what.trim()}: ${keepRun(tops, o)}`);
   domCheck('  (control) and scrolls nothing where the first card\'s top was well on screen, where the change rounds to nothing, or with no card before or after the write',
     () => noKeepMisses().length === 0, () => noKeepMisses().join(' | '));
+  // What the reader can see starts under the page's sticky header and tab
+  // bar, and, on a phone showing part of a page laid out wider than its
+  // screen, at the screen's own top within it (visualViewport.offsetTop):
+  // whichever is lowest (seen). A card whose top is above that, though at or
+  // below the top of the viewport (0), is out of sight all the same: it was
+  // not kept, and the line coming moved the figures under the reader's
+  // finger. The card held is the first whose bottom is below it, by its top
+  // — one above it growing as older rows land moves it — or, every card above
+  // it, the last card's bottom, which holds what follows. Each case: the
+  // header's and tab bar's [top, bottom] (none where left out), the screen's
+  // top (vv), and the cards' [top, bottom] before the write and after it,
+  // the line over them coming with it.
+  const cardsTab = (tag, n, line) => tabHTML(pickersHTML('2026', 'Q2'), tag).replace(`<div class="stage-stack">${tag} cards</div>`,
+    `<div class="stage-stack">${line ? '<div class="stage-load-note" data-at="line">line</div>' : ''}`
+    + Array.from({ length: n }, (_, k) => `<section class="stage-card" data-at="${tag}${k}">${tag} card ${k}</section>`).join('') + '</div>');
+  const seenRun = ({ header, tabBar, vv, was, now }) => {
+    const tops = { line: -999 };
+    was.forEach((r, k) => { tops[`old${k}`] = r; });
+    now.forEach((r, k) => { tops[`new${k}`] = r; });
+    if (header) tops.header = header;
+    if (tabBar) tops['tab-bar'] = tabBar;
+    const chrome = `${header ? '<header data-at="header">header</header>' : ''}${tabBar ? '<nav class="tab-bar" data-at="tab-bar">tabs</nav>' : ''}`;
+    return writeTab({ shows: { year: '2026', part: 'Q2' }, period: { year: '2026', part: 'Q2' }, focus: null,
+      before: cardsTab('old', was.length, false), html: cardsTab('new', now.length, true), tops, chrome, vv }).log;
+  };
+  const seenMisses = cases => cases.filter(([, o, by]) => seenRun(o) !== WHOLE_THEN(by === null ? '' : `window scrolled by ${by}`))
+    .map(([what, o]) => `${what.trim()}: ${seenRun(o)}`);
+  // The bars about as the pages draw them: the header to 47 (the tab bar is
+  // sticky at 47), the tab bar to 100.
+  const H47 = [0, 47], T100 = [47, 100];
+  const SEEN = [
+    ['under the sticky header, its bottom below the tab bar\'s', { header: [0, 120], tabBar: [0, 60], was: [[100, 500]], now: [[140, 540]] }, 40],
+    ['  under the tab bar, its bottom below the header\'s', { header: [0, 47], tabBar: [47, 112], was: [[100, 500]], now: [[140, 540]] }, 40],
+    ['  above a phone\'s screen showing part of a wider page: its top below the bars (visualViewport.offsetTop 147, the bars to 85)',
+     { header: [0, 47], tabBar: [47, 85], vv: 147, was: [[120, 600]], now: [[160, 640]] }, 40],
+  ];
+  domCheck('renderHomeTab keeps the first stage card where it stood when its top is above the top of what the reader can see though at or below the viewport\'s — under the sticky header or the tab bar, whichever reaches lower, or above a phone\'s screen (visualViewport.offsetTop) where that is lower still — scrolling the window by its change across the write',
+    () => seenMisses(SEEN).length === 0, () => seenMisses(SEEN).join(' | '));
+  const HELD = [
+    ['the first card above it entire, the second across it: the second held by its top, the first growing above it (by 60) made up for',
+     { header: H47, tabBar: T100, was: [[-500, -100], [-100, 300], [300, 700]], now: [[-500, -40], [-40, 400], [400, 800]] }, 60],
+    ['  a card whose bottom is at it is above it: the next held',
+     { header: H47, tabBar: T100, was: [[-300, 100], [100, 500]], now: [[-300, 130], [130, 530]] }, 30],
+    ['every card above it: the last card\'s bottom held — what follows the cards stays where it stood as they grow',
+     { header: H47, tabBar: T100, was: [[-900, -500], [-500, -100]], now: [[-900, -450], [-450, 0]] }, 100],
+  ];
+  domCheck('  the card held is the first whose bottom is below the top of what the reader can see, by its top — a card above it growing as older rows land does not move it — or, every card above it, the last card\'s bottom',
+    () => seenMisses(HELD).length === 0, () => seenMisses(HELD).join(' | '));
+  const NOT_HELD = [
+    ['the first card\'s top at the tab bar\'s bottom', { header: H47, tabBar: T100, was: [[100, 500]], now: [[140, 540]] }, null],
+    ['  below it', { header: H47, tabBar: T100, was: [[150, 550]], now: [[190, 590]] }, null],
+    ['  below a phone\'s screen top', { header: H47, tabBar: [47, 85], vv: 147, was: [[200, 600]], now: [[240, 640]] }, null],
+  ];
+  domCheck('  (control) and scrolls nothing where the first card\'s top is at or below the top of what the reader can see: the bars\' bottom, a phone\'s screen top',
+    () => seenMisses(NOT_HELD).length === 0, () => seenMisses(NOT_HELD).join(' | '));
+  // The deadlines, as last drawn, are carried across the write until
+  // loadDeadlines (a stand-in, 'deadlines') answers: renderHomeTab's own
+  // dlPosts, read before the write, drawn by its own line for
+  // #deadline-posts. "Loading…" in their place on every draw shortened the
+  // page under a reader at its foot, where the browser's clamp of the scroll
+  // undid the card kept in place; it is drawn only where there were none —
+  // no #deadline-posts yet (the tab's first draw), or one with nothing in it.
+  const LOADING = '<div class="home-empty" style="font-size:0.78rem">Loading…</div>';
+  const DL_SHOWN = '<div class="dl-post" id="dlpost-7"><div class="dl-post-msg">Pour the footings</div></div>';
+  const DL_FAILED = '<div class="home-empty" style="font-size:0.78rem">Could not load deadlines.</div>';
+  const dlTab = (tag, place) => tabHTML(pickersHTML('2026', 'Q2'), tag).replace('  </div><!-- /.home-wrap -->',
+    `    <div class="home-widgets-row">${place}</div>\n  </div><!-- /.home-wrap -->`);
+  const dlRun = (posts, { kept = false } = {}) => {
+    const r = writeTab({ shows: { year: '2026', part: 'Q2' }, period: { year: '2026', part: 'Q2' }, focus: kept ? 0 : null,
+      before: dlTab('old', posts === null ? '' : `<div id="deadline-posts">${posts}</div>`), html: dlTab('new', '<!--deadline-posts-->'), dl: true });
+    return { log: r.log, dl: r.dl };
+  };
+  const DL_KEPT = [
+    ['a deadline shown, the tab written whole', DL_SHOWN, {}, WHOLE_THEN('')],
+    ['  written around a picker in use', DL_SHOWN, { kept: true }, 'written around the pickers, year options brought up to date, pinned breakdown found again, deadlines'],
+    ['  the last answer\'s "Could not load deadlines."', DL_FAILED, {}, WHOLE_THEN('')],
+  ];
+  const dlMisses = (cases, want) => cases.filter(([, posts, o, log]) => !same(dlRun(posts, o), { log, dl: want(posts) }))
+    .map(([what, posts, o]) => `${what.trim()}: ${JSON.stringify(dlRun(posts, o))}`);
+  domCheck('renderHomeTab, run in jsdom, draws the deadlines in #deadline-posts as they were shown before the write, whole or around the pickers, until loadDeadlines answers — not "Loading…", which shortened the page under a reader at its foot',
+    () => dlMisses(DL_KEPT, posts => posts).length === 0, () => dlMisses(DL_KEPT, posts => posts).join(' | '));
+  const DL_NONE = [
+    ['no #deadline-posts yet: the tab\'s first draw', null, {}, WHOLE_THEN('')],
+    ['  one with nothing in it', '', {}, WHOLE_THEN('')],
+  ];
+  domCheck('  (control) and "Loading…" where there were none to show: the tab\'s first draw, or a #deadline-posts with nothing in it',
+    () => dlMisses(DL_NONE, () => LOADING).length === 0, () => dlMisses(DL_NONE, () => LOADING).join(' | '));
   // The same by its source, on each page: what _homeScrollKeep does, where
   // renderHomeTab reads the card and scrolls, and the scroll listener
   // letting the page's own scroll pass, once.
@@ -3642,14 +3819,13 @@ for (const file of STAGE_FILES) {
     ['_homeScrollKeep scrolls the window by the change, and marks where that scroll lands (_homeScrolledTo) only where it moved',
      () => /\nlet _homeScrolledTo = null;\nfunction _homeScrollKeep\(by\) \{/.test(SRC)
        && scrollKeepSrc === 'function _homeScrollKeep(by) {\n  const y = window.scrollY;\n  window.scrollBy(0, by);\n  _homeScrolledTo = window.scrollY !== y ? window.scrollY : null;\n}'],
-    ['renderHomeTab reads the first card\'s top before the write, and scrolls by its change only where it was above the viewport',
-     () => /\n  const firstCard = \(\) => document\.querySelector\('#home-content \.stage-stack > \.stage-card'\);\n  const cardWas = firstCard\(\);\n  const cardTop = cardWas \? cardWas\.getBoundingClientRect\(\)\.top : 0;\n  _homeWriting = true;\n/.test(homeTail())
-       && /\n  \} finally \{ _homeWriting = false; \}\n  const cardNow = cardWas && cardTop < 0 \? firstCard\(\) : null;\n  if \(cardNow\) \{\n    const by = Math\.round\(cardNow\.getBoundingClientRect\(\)\.top - cardTop\);\n    if \(by\) _homeScrollKeep\(by\);\n  \}\n/.test(homeTail())
+    ['renderHomeTab reads, before the write, the top of what the reader can see (seen: 0, the bottom of the header and tab bar, visualViewport.offsetTop) and, where the first card\'s top is above it, the card held — the first whose bottom is below it, by its top, else the last, by its bottom — and scrolls by that edge\'s change after the write',
+     () => homeTail().includes(`\n${KEEP_BEFORE}\n${KEEP_WRITE}\n${KEEP_AFTER}\n`)
        && (homeTail().match(/_homeScrollKeep\(/g) || []).length === 1 && (SRC.match(/\b_homeScrollKeep\(/g) || []).length === 2],
     ['the scroll listener lets a scroll of the page that lands where _homeScrollKeep marked pass, once, the mark cleared either way, before it would close a breakdown',
      () => OWN_SCROLL.test(SRC) && (SRC.match(/_homeScrolledTo = /g) || []).length === 3],
   ];
-  check('  by its source: _homeScrollKeep scrolls the window by the change and marks where that scroll lands (_homeScrolledTo), only where it moved; renderHomeTab reads the first card\'s top before the write and scrolls by its change only where it was above the viewport; the scroll listener lets a page scroll that lands on the mark pass, once',
+  check('  by its source: _homeScrollKeep scrolls the window by the change and marks where that scroll lands (_homeScrolledTo), only where it moved; renderHomeTab reads, before the write, the top of what the reader can see — 0, the bottom of the header and tab bar, visualViewport.offsetTop — and the card held there, and scrolls by its change after it; the scroll listener lets a page scroll that lands on the mark pass, once',
     () => KEEP_SRC.every(([, ok]) => ok()),
     () => `not so: ${KEEP_SRC.filter(([, ok]) => !ok()).map(([what]) => what).join('; ')}`);
   // The scroll listener, the page's own, in jsdom, with _homeScrollKeep, over
@@ -3997,22 +4173,60 @@ for (const file of STAGE_FILES) {
     if (j < 0) throw new Error('no boot draw from this browser\'s copy');
     return SRC.slice(i, j + end.length);
   };
-  check('  boot marks this browser\'s copy of the jobs waiting before it draws them: none of their rows is in hand, old or new',
-    () => /\n\s*projectsList = cached;\n\s*projectsList\.forEach\(p => \{ if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\]; \}\);\n(?:\s*\/\/[^\n]*\n)*\s*projectsList\.forEach\(p => _drHistoryWaiting\.add\(p\)\);\n\s*if \(!perm\.visibleTabs \|\| perm\.visibleTabs\.has\('home'\)\) renderHomeTab\(\);/.test(bootBlock()),
-    () => bootBlock().slice(0, 600));
-  // The boot's draw from that copy, run: whether its jobs are in hand as the tab is drawn.
-  const bootDraw = () => {
+  // Read from storage, the copy carries no mark of a job's rows read whole
+  // (_drFullLoaded, the PO syncs'): saved with the job record by an older
+  // page, the mark came back before anything was read, and the PO syncs
+  // skipped their read of the job's rows, building a stand-in under a row
+  // older than 90 days.
+  const BOOT_MARKS = /\n\s*projectsList = cached;\n\s*projectsList\.forEach\(p => \{ if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\]; delete p\._drFullLoaded; \}\);\n(?:\s*\/\/[^\n]*\n)*\s*projectsList\.forEach\(p => _drHistoryWaiting\.add\(p\)\);\n\s*if \(!perm\.visibleTabs \|\| perm\.visibleTabs\.has\('home'\)\) renderHomeTab\(\);/;
+  const BOOT_WAITS = /\n\s*projectsList = cached;\n\s*projectsList\.forEach\(p => \{ if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\];[^\n]*\}\);\n(?:\s*\/\/[^\n]*\n)*\s*projectsList\.forEach\(p => _drHistoryWaiting\.add\(p\)\);\n\s*if \(!perm\.visibleTabs \|\| perm\.visibleTabs\.has\('home'\)\) renderHomeTab\(\);/;
+  check('  boot marks this browser\'s copy of the jobs waiting before it draws them, and takes the mark of a job\'s rows read whole off them (delete p._drFullLoaded): none of their rows is in hand, old or new',
+    () => BOOT_MARKS.test(bootBlock()),
+    () => (BOOT_WAITS.test(bootBlock()) ? 'boot marks the copy waiting, but leaves _drFullLoaded on its jobs' : bootBlock().slice(0, 600)));
+  // The boot's draw from that copy, run: whether its jobs are in hand as the
+  // tab is drawn, and how many carry the mark of their rows read whole.
+  const bootDraw = (cached = [{ id: 'A' }, { id: 'B', dailyRows: [{ date: '2026-11-02' }] }]) => {
     const log = [];
     new Function('localStorage', 'PROJECTS_KEY', 'perm', 'log', `
       let projectsList = [];
       const _drHistoryWaiting = new WeakSet(), _drHistoryLanded = new WeakSet(), _drHistoryJobs = new WeakSet();
       ${extractFunction(SRC, '_drHistoryIn')}
-      const renderHomeTab = () => log.push('drawn, ' + projectsList.filter(p => _drHistoryIn(p)).length + ' of ' + projectsList.length + ' in hand');
-      ${bootBlock()}`)({ getItem: () => JSON.stringify([{ id: 'A' }, { id: 'B', dailyRows: [{ date: '2026-11-02' }] }]) }, 'jobs', { visibleTabs: null }, log);
+      const renderHomeTab = () => log.push('drawn, ' + projectsList.filter(p => _drHistoryIn(p)).length + ' of ' + projectsList.length + ' in hand'
+        + (projectsList.some(p => p._drFullLoaded) ? ', ' + projectsList.filter(p => p._drFullLoaded).length + ' marked read whole' : ''));
+      ${bootBlock()}`)({ getItem: () => JSON.stringify(cached) }, 'jobs', { visibleTabs: null }, log);
     return log.join(', ');
   };
   check('  (control) drawn from that copy, none of its jobs is in hand: a job filed under a year with Set years keeps its entries on their dates until the rows are read',
     () => bootDraw() === 'drawn, 0 of 2 in hand', bootDraw);
+  const MARKED_COPY = [{ id: 'A', _drFullLoaded: true }, { id: 'B', dailyRows: [{ date: '2026-11-02' }], _drFullLoaded: true }, { id: 'C' }];
+  check('  drawn from a copy an older page saved with the mark of their rows read whole (_drFullLoaded), boot draws none of its jobs so marked',
+    () => bootDraw(MARKED_COPY) === 'drawn, 0 of 3 in hand', () => bootDraw(MARKED_COPY));
+  // The mark is this page's own state, never the job record's: the record
+  // saved (_projBlob, to the server and this browser alike) leaves it out,
+  // as it does the rows, and every place a job list is read from storage
+  // takes it off — loadProjects' server read (results), the legacy list
+  // (saved), the rescued blobs (rescued) and boot's copy (cached) — as does
+  // each job loadProjects' recovery passes push: the legacy list's, the
+  // orphan rows' and the missing blobs'.
+  const projBlobRun = () => {
+    const job = { id: 'j1', 'project-name': 'Oval', 'home-year': '2023', dailyRows: [{ id: 'r1' }], _drFullLoaded: true };
+    const blob = new Function(`${extractFunction(SRC, '_projBlob')}\n    return _projBlob;`)()(job);
+    return `${Object.keys(blob).sort().join(', ')}; the job ${job._drFullLoaded === true && job.dailyRows.length === 1 ? 'as it was' : 'changed'}`;
+  };
+  check('_projBlob, the job record saved to the server and to this browser, leaves out the rows and the mark of the job\'s rows read whole (_drFullLoaded), the rest kept and the job in hand as it was',
+    () => projBlobRun() === 'home-year, id, project-name; the job as it was', projBlobRun);
+  const LIST_READS = ['results', 'saved', 'rescued', 'cached'];
+  const listReadOf = v => new RegExp(`\\n(\\s*)projectsList = ${v};\\n(?:\\1[^\\n]*\\n)?\\1projectsList\\.forEach\\(p => \\{ if \\(!Array\\.isArray\\(p\\.dailyRows\\)\\) p\\.dailyRows = \\[\\]; delete p\\._drFullLoaded; \\}\\);\\n`);
+  const PUSHED = /\n([ \t]*)if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\];\n\1delete p\._drFullLoaded;[^\n]*\n\1projectsList\.push\(p\);\n/g;
+  const loadPoints = () => {
+    const lp = extractFunction(SRC, 'loadProjects');
+    return { reads: LIST_READS.filter(v => !listReadOf(v).test(v === 'cached' ? bootBlock() : lp)),
+             pushes: (lp.match(/projectsList\.push\(p\);/g) || []).length, cleared: (lp.match(PUSHED) || []).length,
+             bare: (SRC.match(/projectsList\.forEach\(p => \{ if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\]; \}\);/g) || []).length };
+  };
+  check('  and every place a job list is read from storage takes the mark off each job (delete p._drFullLoaded) — loadProjects\' server read, the legacy list and the rescued blobs, and boot\'s copy — as does each job loadProjects\' recovery passes push: the legacy list\'s, the orphan rows\', the missing blobs\'',
+    () => { const r = loadPoints(); return r.reads.length === 0 && r.pushes === 3 && r.cleared === 3 && r.bare === 0; },
+    () => { const r = loadPoints(); return `the mark left on: ${r.reads.join(', ') || 'none of the reads'}; ${r.cleared} of ${r.pushes} recovery pushes take it off; ${r.bare} list reads leave it`; });
   const reloadLines = () => extractFunction(SRC, 'loadProjects').split('\n').filter(l => /_replaced/.test(l)).map(l => l.trim());
   check('  a reload (loadProjects) keeps the jobs it replaces, by id, before it takes the new ones, and hands them to the row loader ({ replaced: _replaced })',
     () => {
@@ -4905,13 +5119,16 @@ for (const file of STAGE_FILES) {
     p.fire(p.move(), 'onclick');
     const hy = p.fns.hy();
     return { said: p.said(), ...p.state(), years: p.list.map(j => `${j.id} ${j['home-year'] || '-'}`).join(', '),
-             moved: [...hy.moved].join(', '), same: hy.same };
+             moved: [...hy.moved].join(', '), same: sameOf(hy) };
   };
-  domCheck('Set years leaves a job already set so as it was (_homeYearsSet): moved with another to 2023, Filed A, under 2023 already, is not saved (no saveProject) or marked moved (hy.moved), but counted (hy.same); the other is moved and saved; the status says each — "1 job moved — saved; 1 job was set so already — not moved"',
+  // hy.same, the jobs counted set so already: a Set of their ids, as
+  // hy.moved is (round 8 kept a count, reset at each move).
+  const sameOf = hy => (hy.same instanceof Set ? `{${[...hy.same].join(', ')}}` : `not a Set: ${JSON.stringify(hy.same)}`);
+  domCheck('Set years leaves a job already set so as it was (_homeYearsSet): moved with another to 2023, Filed A, under 2023 already, is not saved (no saveProject) or marked moved (hy.moved), but counted — in hy.same, a Set of the jobs set so already, as hy.moved is of those moved; the other is moved and saved; the status says each — "1 job moved — saved; 1 job was set so already — not moved"',
     () => {
       const r = setMoved();
       return r.said === 'saved y2, tab drawn' && r.status === '1 job moved — saved; 1 job was set so already — not moved'
-        && r.rows === 'y1, y4, y2 moved, y3' && r.years === 'y1 2023, y2 2023, y3 -, y4 2023' && r.moved === 'y2' && r.same === 1;
+        && r.rows === 'y1, y4, y2 moved, y3' && r.years === 'y1 2023, y2 2023, y3 -, y4 2023' && r.moved === 'y2' && r.same === '{y1}';
     },
     () => JSON.stringify(setMoved()));
   // [the jobs set, the year, what is saved, the status]
@@ -4934,19 +5151,54 @@ for (const file of STAGE_FILES) {
     .map(c => `${c[0].join('+')} to ${c[1] || 'From dates'}: ${JSON.stringify(setSaid(c))}`);
   domCheck('  its status in each case: "N job(s) moved — saved", "K job was / jobs were set so already — not moved", or both joined by "; " — From dates on a job filed under none is set so already too',
     () => setSaidMisses().length === 0, () => setSaidMisses().join(' | '));
+  // Counted over the same span as the jobs moved — from the panel's opening
+  // to a change of filter — as the status counts those: counted per move, a
+  // job moved and moved again to the same year read "1 job moved — saved; 1
+  // job was set so already — not moved", the one job both.
+  const spanOf = p => ({ same: sameOf(p.fns.hy()), moved: [...p.fns.hy().moved].join(', ') });
   const setThenFilter = () => {
     const p = setYearsPanel(SET_JOBS);
     p.open('done', '*', '2023');
     p.fns._homeYearsSet(['y1'], '2023');
     const before = p.state().status;
     p.fns._homeYearsSet(['y2'], '2023');
-    const next = p.state().status;
+    const next = p.state().status, was = spanOf(p);
     p.fire(p.document.querySelector('.home-years-filters select'), 'onchange');   // the stage filter, as it stands
-    return { before, next, filtered: p.state().status, same: p.fns.hy().same };
+    return { before, next, was, filtered: p.state().status, ...spanOf(p) };
   };
-  domCheck('  and says it of the last move alone: the next move that finds none set so says nothing of them; a change of filter starts the status afresh (hy.same back to 0)',
-    () => same(setThenFilter(), { before: '1 job was set so already — not moved', next: '1 job moved — saved', filtered: '', same: 0 }),
+  domCheck('  and says it over the same span as the jobs moved, from the panel\'s opening: the next move, finding none set so, still counts the one before beside the job it moved; a change of filter starts the status afresh, hy.same and hy.moved both cleared',
+    () => same(setThenFilter(), { before: '1 job was set so already — not moved', next: '1 job moved — saved; 1 job was set so already — not moved',
+      was: { same: '{y1}', moved: 'y2' }, filtered: '', same: '{}', moved: '' }),
     () => JSON.stringify(setThenFilter()));
+  // A run of moves on the panel, each [the jobs, the year], through
+  // _homeYearsSet as its handlers call it; what was saved, the status, the span.
+  const setRun = moves => {
+    const p = setYearsPanel(SET_JOBS);
+    p.open('done', '*', '2023');
+    moves.forEach(([ids, year]) => p.fns._homeYearsSet(ids, year));
+    return { saved: p.log.filter(x => x.startsWith('saved')).join(', '), status: p.state().status, ...spanOf(p) };
+  };
+  // The one job moved, then moved again to that year: through Move, as the
+  // office would, ticking it again.
+  const movedAgain = () => {
+    const p = setYearsPanel(SET_JOBS);
+    p.open('done', '*', '2023');
+    p.tick('y2'); p.fire(p.move(), 'onclick');
+    p.tick('y2'); p.fire(p.move(), 'onclick');
+    return { saved: p.log.filter(x => x.startsWith('saved')).join(', '), status: p.state().status, ...spanOf(p) };
+  };
+  domCheck('  a job moved, then moved again to the same year (Move, ticked again), reads "1 job moved — saved": a job moved is never counted set so already',
+    () => same(movedAgain(), { saved: 'saved y2', status: '1 job moved — saved', same: '{}', moved: 'y2' })
+      && same(setRun([[['y2'], '2023'], [['y2', 'y3'], '2023']]), { saved: 'saved y2, saved y3', status: '2 jobs moved — saved', same: '{}', moved: 'y2, y3' }),
+    () => JSON.stringify([movedAgain(), setRun([[['y2'], '2023'], [['y2', 'y3'], '2023']])]));
+  const ONCE = [[['y1'], '2023'], [['y1'], '2023'], [['y2'], '2023']];
+  domCheck('  a job set so before the panel opened, set so again and again, is counted once — and still after the next move, of another job: "1 job moved — saved; 1 job was set so already — not moved"',
+    () => same(setRun(ONCE), { saved: 'saved y2', status: '1 job moved — saved; 1 job was set so already — not moved', same: '{y1}', moved: 'y2' }),
+    () => JSON.stringify(setRun(ONCE)));
+  const SAME_THEN_MOVED = [[['y1', 'y4'], '2023'], [['y1'], '2024']];
+  domCheck('  a job counted set so already, then moved to another year, is counted moved alone, the other set so still: "1 job moved — saved; 1 job was set so already — not moved"',
+    () => same(setRun(SAME_THEN_MOVED), { saved: 'saved y1', status: '1 job moved — saved; 1 job was set so already — not moved', same: '{y4}', moved: 'y1' }),
+    () => JSON.stringify(setRun(SAME_THEN_MOVED)));
   const rowSet = () => {
     const p = setYearsPanel(SET_JOBS);
     p.open('done', '*', '2023');
@@ -5012,9 +5264,14 @@ for (const file of STAGE_FILES) {
   check('  the Activity Log, with no entry to list, says "No daily entries loaded yet: they could not be read from the server, and the page keeps trying." where the read of the last 90 days failed (_drRecentFailed) and a job still waits (loadLeft), not "No daily entries yet. Open a project …"',
     () => activityLog([], true, STILL_WAITING) === LOG_UNREAD,
     () => JSON.stringify(activityLog([], true, STILL_WAITING)));
-  // (Not where only the backfill failed: with no entry in the last 90 days —
-  // the off-season — it still says "No daily entries yet. Open a project …"
-  // while Cost Booked says none could be loaded yet; reported, not held here.)
+  // Where only the backfill failed — the read of the last 90 days worked and
+  // found none, as in a quiet season — it said "No daily entries yet. Open a
+  // project …", while the line over the cards and Cost Booked said the older
+  // ones could not be loaded yet.
+  const LOG_OLDER = '<div class="home-empty">No daily entries loaded yet: those more than 90 days old could not be read from the server, and the page keeps trying.</div>';
+  check('  and where only the older entries could not be read — the backfill failed, the 90-day read worked and found none, a job still waiting (loadLeft) — says "No daily entries loaded yet: those more than 90 days old could not be read from the server, and the page keeps trying.", not "No daily entries yet. Open a project …"',
+    () => activityLog([], false, STILL_WAITING) === LOG_OLDER,
+    () => JSON.stringify(activityLog([], false, STILL_WAITING)));
   check('  (control) and as before with no job waiting, or with no read failed: "No daily entries yet. …"; its entries where it has some',
     () => activityLog([], true, []) === LOG_EMPTY && activityLog([], false, []) === LOG_EMPTY
       && activityLog([{ date: '2026-11-20' }], true, STILL_WAITING) === '<div class="activity-feed"><entries></div>',
@@ -5246,6 +5503,28 @@ for (const file of STAGE_FILES) {
   ];
   check('  (control) and nothing for a filed job not completed, one in hand, or a year not of four digits',
     () => lineMisses(LATE_NONE).length === 0, () => lineMisses(LATE_NONE).join(' | '));
+  // The one filed job, named where another job still waiting shares its
+  // name, told neither apart: the line names them "Kensington Oval (2
+  // jobs)", and "Kensington Oval, filed under 2023" could be either. It is
+  // "a job filed under 2023" there.
+  const KO_SHARED = ', and a job filed under 2023 with Set years counts its entries on Cost Booked on their own dates for now';
+  const LATE_SHARED = [
+    ['another job waiting is named Kensington Oval, in progress', [w(...KO), w('Kensington Oval', 'In Progress'), h(...RA)],
+     LINE(' for Kensington Oval (2 jobs)', KO_SHARED)],
+    ['  every job waiting, the other completed and filed under none', [w(...KO), w('Kensington Oval', 'Complete', undefined, ['2025-06-01'])],
+     LINE('', KO_SHARED)],
+    ['  the other filed under 2024 with an entry in that year, so not one to count apart', [w(...KO), w('Kensington Oval', 'Complete', '2024', ['2024-05-01']), h(...RA)],
+     LINE(' for Kensington Oval (2 jobs)', KO_SHARED)],
+  ];
+  check('  where another job still waiting shares the one filed job\'s name, the line says "a job filed under 2023 with Set years counts its entries … for now", not "Kensington Oval, filed under 2023, …", which told neither apart',
+    () => lineMisses(LATE_SHARED).length === 0, () => lineMisses(LATE_SHARED).join(' | '));
+  const LATE_OWN = [
+    ['its name its own among the jobs waiting', [w(...KO), w(...CS), h(...RA)], LINE(' for California Sod and Kensington Oval', KO_LATE)],
+    ['  shared only with a job in hand, which the line does not name', [w(...KO), h('Kensington Oval', 'In Progress'), w(...CS)],
+     LINE(' for California Sod and Kensington Oval', KO_LATE)],
+  ];
+  check('  (control) and names it, with its year, where its name is its own among the jobs waiting — shared only with a job in hand, it is still named',
+    () => lineMisses(LATE_OWN).length === 0, () => lineMisses(LATE_OWN).join(' | '));
   // Where it is drawn, by its source.
   const homeOfLine = () => extractFunction(SRC, 'renderHomeTab');
   const LOAD_NOTE_CSS = '    .stage-load-note { padding: 0.55rem 1.25rem; font-size: 0.72rem; color: var(--text); background: var(--surface);\n'
@@ -5540,12 +5819,14 @@ check('  (control) and both carry round 7\'s blocks word for word, as far as rou
     const differ = ROUND7_BLOCKS.filter((x, i) => a[i] !== null && b[i] !== null && a[i] !== b[i]).map(([what]) => what.trim());
     return `missing: ${missing.join('; ') || 'none'}; differ: ${differ.join('; ') || 'none'}`;
   });
-// Round 8's words (fix8.py), on both pages: the line's names grouped and
-// sorted and its "for now" for a filed job whose entries in hand are all
-// after its year; Cost Booked's pointer to the line and its empty state; the
-// Activity Log's; the remedy naming a job only where its name is its own;
-// Set years with no year for several, Move waiting for one, and a job set so
-// already; the PO syncs taking no failed read for a job's history.
+// Round 8's words (fix8.py), on both pages, as far as round 9 kept them: the
+// line's names grouped and sorted and its "for now" for a filed job whose
+// entries in hand are all after its year; Cost Booked's pointer to the line
+// and its empty state; the remedy naming a job only where its name is its
+// own; Set years with no year for several and Move waiting for one; the PO
+// line sync building no stand-in for a row not read. Round 9 gave the
+// Activity Log "those more than 90 days old", Set years' status hy.same.size
+// and the PO syncs hasMore: those are in round 9's lists below.
 const ROUND8_WORDS = [
   ['the line: the names sorted', "left.map(p => p['project-name'] || 'Untitled Project').sort((a, b) => a.localeCompare(b))"],
   ['  a name two jobs share once, with how many; up to three names, else the jobs counted',
@@ -5556,22 +5837,21 @@ const ROUND8_WORDS = [
   ['loadLeft: the jobs not in hand while either read failed', 'const loadLeft = () => ((_drBackfillFailed || _drRecentFailed) ? projectsList.filter(p => !_drHistoryIn(p)) : []);'],
   ['Cost Booked\'s note pointing to the line', "if (loadLeft().length) notes.push('Daily entries that could not be loaded yet are left out: the line over the cards says which.');"],
   ['  its every-year empty state', "(loadLeft().length ? 'No daily entries loaded yet.' : 'No daily entries yet.')"],
-  ['the Activity Log\'s', '(_drRecentFailed && loadLeft().length ? `<div class="home-empty">No daily entries loaded yet: they could not be read from the server, and the page keeps trying.</div>`'],
   ['the remedy: a job alone in its name', 'const alone = j => !jobs.some(x => x.name === j.name && String(x.id) !== String(j.id));'],
   ['  the one Set years can file, named where alone', ': filed.size === 1 && alone(file[0]) ? `${_cbEsc(file[0].name)} under ${file[0].date.slice(0, 4)}, the year it finished,`'],
   ['  the one beside them sharing a name: "the other"', ": '; on the other, the entries need the dates the work was done'}`;"],
   ['the note\'s Set years for several years: no year', `onclick="openHomeYears('done','\${years.size === 1 ? [...years][0] : '*'}','\${years.size === 1 ? [...years][0] : '?'}')">Set years</button>`],
   ['Set years\' "Choose a year…"', `(sel === '?' ? '<option value="?" selected disabled>Choose a year…</option>' : '')`],
   ['  Move waiting for a year', `<button type="button" id="home-years-move" class="btn btn-green"\${n && bulk !== '?' ? '' : ' disabled'} onclick="_homeYearsBulk()">Move</button>`],
-  ['  a job set so already', "hy.same ? `${hy.same} job${hy.same === 1 ? ' was' : 's were'} set so already — not moved` : ''].filter(Boolean).join('; ');"],
-  ['the PO syncs: a failed read not taken for the job\'s history', 'if (!(answer && answer.failed)) proj._drFullLoaded = true;'],
-  ['  and no stand-in built for a row not read', '      if (!r && !read) return;'],
+  ['the PO line sync: no stand-in built for a row not read', '      if (!r && !read) return;'],
 ];
-check('  and both carry round 8\'s words: the line\'s names sorted and grouped and its "for now"; Cost Booked\'s pointer to the line and its empty state; the Activity Log\'s; the remedy naming a job only where its name is its own; Set years\' "Choose a year…", Move waiting for it, a job set so already; the PO syncs taking no failed read for a job\'s history',
+check('  (control) and both carry what round 9 kept of round 8\'s words: the line\'s names sorted and grouped and its "for now"; Cost Booked\'s pointer to the line and its empty state; the remedy naming a job only where its name is its own; Set years\' "Choose a year…" and Move waiting for it; the PO line sync building no stand-in for a row not read',
   () => STAGE_FILES.every(f => ROUND8_WORDS.every(([, w]) => pageSrc(f).includes(w))),
   () => STAGE_FILES.map(f => `${f}: ${ROUND8_WORDS.filter(([, w]) => !pageSrc(f).includes(w)).map(([what]) => what.trim()).join('; ') || 'all'}`).join(' | '));
 // Round 8's blocks (fix8.py), word for word on both pages, each with the
-// comment that gives its reason.
+// comment that gives its reason, as far as round 9 kept their bounds. Round
+// 9 rewrote the cards kept where they stand (renderHomeTab's keep): that is
+// among round 9's blocks below.
 const ROUND8_BLOCKS = [
   ['_drRecentIn, the jobs a read of their last 90 days has served', src => between(src, 'it', '// The jobs a read of the last 90 days has served.', 'const _drRecentIn = new WeakSet();\n')],
   ['  the flags\' comment on _drRecentFailed', src => between(src, 'it', '// line over the Home cards says so). _drRecentFailed:', 'and $0 costs.\n')],
@@ -5586,9 +5866,7 @@ const ROUND8_BLOCKS = [
   ['the line: loadLeft, the names grouped and sorted, the filed job whose entries in hand are all after its year', src => between(homeOf(src), 'it',
     '    const left = loadLeft();', 'own dates for now`;\n')],
   ['the Activity Log\'s empty state', src => between(homeOf(src), 'it', '    ${recent.length === 0\n', '\n    }\n')],
-  ['the cards kept where they stand: the first card read before the write, the window scrolled after it', src => between(homeOf(src), 'it',
-    '  // Scrolled past the top of the stage cards, they stay where they stand on', '    if (by) _homeScrollKeep(by);\n  }\n')],
-  ['  _homeScrollKeep and its comment', src => between(src, 'it', '/* Scrolls the page by `by` px to keep what is on screen where it stood', 'window.scrollY : null;\n}\n')],
+  ['_homeScrollKeep and its comment', src => between(src, 'it', '/* Scrolls the page by `by` px to keep what is on screen where it stood', 'window.scrollY : null;\n}\n')],
   ['  the scroll listener letting the page\'s own scroll pass', src => between(src, 'it',
     "    // The page's own scroll keeping the figures in place (_homeScrollKeep).", '      if (own) return;\n    }\n')],
   ['the note\'s Set years with no year for several, and the remedy naming a job only where its name is its own', src => between(homeOf(src), 'them',
@@ -5608,12 +5886,74 @@ const ROUND8_BLOCKS = [
   ['_syncPOLineToRow: no stand-in for a row a failed read could not bring', src => between(extractFunction(src, '_syncPOLineToRow'), 'it',
     "      // A read that failed is not the job's whole history:", '      if (!r && !read) return;\n')],
 ];
-check('  and both carry round 8\'s blocks word for word: _drRecentIn and the loader\'s use of it, loadLeft and Cost Booked\'s pointer and empty state, the line\'s names and "for now", the Activity Log\'s empty state, the cards kept where they stand (_homeScrollKeep, the scroll listener), the note\'s Set years and remedy, Set years\' "Choose a year…", Move, status, _homeYearsSet, _homeYearsBulkPick, _homeYearsBulk and _homeYearsFilter, the PO syncs',
+check('  (control) and both carry round 8\'s blocks word for word, as far as round 9 kept them: _drRecentIn and the loader\'s use of it, loadLeft and Cost Booked\'s pointer and empty state, the line\'s names and "for now", the Activity Log\'s empty state, _homeScrollKeep and the scroll listener, the note\'s Set years and remedy, Set years\' "Choose a year…", Move, status, _homeYearsSet, _homeYearsBulkPick, _homeYearsBulk and _homeYearsFilter, the PO syncs',
   () => { const [a, b] = STAGE_FILES.map(f => ROUND8_BLOCKS.map(([, get]) => blockOf(f, get))); return a.every((x, i) => x !== null && x === b[i]); },
   () => {
     const [a, b] = STAGE_FILES.map(f => ROUND8_BLOCKS.map(([, get]) => blockOf(f, get)));
     const missing = ROUND8_BLOCKS.filter((x, i) => a[i] === null || b[i] === null).map(([what]) => what.trim());
     const differ = ROUND8_BLOCKS.filter((x, i) => a[i] !== null && b[i] !== null && a[i] !== b[i]).map(([what]) => what.trim());
+    return `missing: ${missing.join('; ') || 'none'}; differ: ${differ.join('; ') || 'none'}`;
+  });
+// Round 9's words (fix9.py), on both pages: the card the reader is on kept
+// against what the reader can see; the deadlines carried across the write;
+// Set years' hy.same over the span of the jobs moved; the Activity Log's
+// "those more than 90 days old"; the line's "a job filed under" for a name a
+// job waiting shares; the mark of a job's rows read whole (_drFullLoaded)
+// left out of the job record saved and taken off a list read from storage;
+// and the PO syncs taking no read that stopped at a page for a job's history.
+const ROUND9_WORDS = [
+  ['the keep: the top of what the reader can see', "  const seen = Math.max(0, window.visualViewport ? window.visualViewport.offsetTop : 0,\n    ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));"],
+  ['  the card held: the first whose bottom is below it, else the last by its bottom', "    held = cardsWas.findIndex(c => c.getBoundingClientRect().bottom > seen);\n    if (held < 0) { held = cardsWas.length - 1; edge = 'bottom'; }"],
+  ['  the window scrolled by that edge\'s change', '    const by = Math.round(cardNow.getBoundingClientRect()[edge] - heldAt);'],
+  ['the deadlines as last drawn', "  const dlPosts  = (document.getElementById('deadline-posts') || {}).innerHTML\n    || '<div class=\"home-empty\" style=\"font-size:0.78rem\">Loading…</div>';"],
+  ['  drawn in their place', '        <div id="deadline-posts">${dlPosts}</div>'],
+  ['Set years: hy.same a Set from the panel\'s opening', 'checked: new Set(), moved: new Set(), same: new Set(), bulkYear: bulk === undefined ? null : bulk };'],
+  ['  a job set so counted once, and never one moved', "if (String(p['home-year'] || '') === y) { if (!hy.moved.has(k)) hy.same.add(k); return; }"],
+  ['  a job moved taken out of it', '    hy.moved.add(k);\n    hy.same.delete(k);'],
+  ['  its status', "hy.same.size ? `${hy.same.size} job${hy.same.size === 1 ? ' was' : 's were'} set so already — not moved` : ''].filter(Boolean).join('; ');"],
+  ['  cleared with the filters', '  hy.checked.clear();\n  hy.same.clear();'],
+  ['the Activity Log\'s: "they", or "those more than 90 days old"', "(loadLeft().length ? `<div class=\"home-empty\">No daily entries loaded yet: ${_drRecentFailed ? 'they' : 'those more than 90 days old'} could not be read from the server, and the page keeps trying.</div>`"],
+  ['the line: a name a job waiting shares', "const shared = p => left.some(q => q !== p && (q['project-name'] || 'Untitled Project') === (p['project-name'] || 'Untitled Project'));"],
+  ['  "a job filed under"', ": filed.length === 1 && shared(filed[0]) ? `, and a job filed under ${filed[0]['home-year']} with Set years counts its entries on Cost Booked on their own dates for now`"],
+  ['_projBlob leaving out the mark of a job\'s rows read whole', 'const { dailyRows: _dr, _drFullLoaded: _full, ...blob } = p;'],
+  ['  a list read from storage taking it off', 'projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });'],
+  ['  as does each job a recovery pass pushes', 'delete p._drFullLoaded;   // read from storage: none of its rows is read here yet'],
+  ['the PO syncs: a read that failed or stopped at a page not taken for the job\'s history', 'if (!(answer && (answer.failed || answer.hasMore))) proj._drFullLoaded = true;'],
+  ['  the line sync\'s', 'read = !(answer && (answer.failed || answer.hasMore));'],
+];
+check('  and both carry round 9\'s words: the card the reader is on kept against the top of what the reader can see; the deadlines carried across the write; Set years\' hy.same over the span of the jobs moved; the Activity Log\'s "those more than 90 days old"; the line\'s "a job filed under"; _drFullLoaded left out of the job record and taken off a list read from storage; the PO syncs taking no read that stopped at a page for a job\'s history',
+  () => STAGE_FILES.every(f => ROUND9_WORDS.every(([, w]) => pageSrc(f).includes(w))),
+  () => STAGE_FILES.map(f => `${f}: ${ROUND9_WORDS.filter(([, w]) => !pageSrc(f).includes(w)).map(([what]) => what.trim()).join('; ') || 'all'}`).join(' | '));
+// Round 9's blocks (fix9.py's Home parts, and the job record saved), word for
+// word on both pages, each with the comment that gives its reason.
+const ROUND9_BLOCKS = [
+  ['the card the reader is on kept where it stands: seen, the card held, the window scrolled by its change', src => between(homeOf(src), 'it',
+    '  // Scrolled past the top of the stage cards, the card the reader is on stays', '    if (by) _homeScrollKeep(by);\n  }\n')],
+  ['the deadlines as last drawn, read before the write', src => between(homeOf(src), 'them',
+    '  // The deadlines as last drawn, kept until loadDeadlines answers:', "Loading…</div>';\n")],
+  ['  drawn in their place', src => between(homeOf(src), 'it', '        <div id="deadline-posts">', '</div>\n')],
+  ['Set years\' state: hy.same a Set from the panel\'s opening', src => between(extractFunction(src, 'openHomeYears'), 'it',
+    '  _homeYears = {', 'bulkYear: bulk === undefined ? null : bulk };')],
+  ['  _homeYearsSet counting it over the span of the jobs moved, never one of them', src => between(extractFunction(src, '_homeYearsSet'), 'it',
+    '  // A job already set so is left as it was:', '    hy.same.delete(k);\n  });\n')],
+  ['  its status', src => between(extractFunction(src, '_homeYearsRender'), 'it', '  if (status) status.textContent = [', ".filter(Boolean).join('; ');\n")],
+  ['  _homeYearsFilter clearing it', src => extractFunction(src, '_homeYearsFilter')],
+  ['the Activity Log\'s empty state', src => between(homeOf(src), 'it', '    ${recent.length === 0\n', '\n    }\n')],
+  ['the line: the one filed job named only where no job waiting shares its name', src => between(homeOf(src), 'it',
+    '    const shared = p => left.some(', 'own dates for now`;\n')],
+  ['_projBlob and its comment', src => extractFunction(src, '_projBlob')],
+  ['loadProjects\' list reads and recovery pushes taking the mark off', src => {
+    const ls = extractFunction(src, 'loadProjects').split('\n').filter(l => /_drFullLoaded/.test(l));
+    if (ls.length !== 6) throw new Error(`loadProjects' lines on _drFullLoaded not found (${ls.length})`);
+    return ls.join('\n');
+  }],
+];
+check('  and both carry round 9\'s blocks word for word: the card the reader is on kept where it stands, the deadlines as last drawn and their place, Set years\' hy.same (openHomeYears, _homeYearsSet, the status, _homeYearsFilter), the Activity Log\'s empty state, the line\'s one filed job, _projBlob, loadProjects\' list reads and recovery pushes',
+  () => { const [a, b] = STAGE_FILES.map(f => ROUND9_BLOCKS.map(([, get]) => blockOf(f, get))); return a.every((x, i) => x !== null && x === b[i]); },
+  () => {
+    const [a, b] = STAGE_FILES.map(f => ROUND9_BLOCKS.map(([, get]) => blockOf(f, get)));
+    const missing = ROUND9_BLOCKS.filter((x, i) => a[i] === null || b[i] === null).map(([what]) => what.trim());
+    const differ = ROUND9_BLOCKS.filter((x, i) => a[i] !== null && b[i] !== null && a[i] !== b[i]).map(([what]) => what.trim());
     return `missing: ${missing.join('; ') || 'none'}; differ: ${differ.join('; ') || 'none'}`;
   });
 check('  and so is the whole block, the stored choice it starts from included, but for the key it is kept under', () => {

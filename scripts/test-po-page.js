@@ -1728,9 +1728,10 @@ console.log('\n[a failed read of the job\'s rows is not its history — run, on 
   // order's codes. The backfill's merge then kept the stand-in, because it
   // adds only rows not in hand, and the next edit to the row in Daily Tracking
   // PUT it whole over the stored job class, installed quantity and re-coded
-  // codes. scripts/test-po-failed-read-browser.js walks the same path in a
-  // browser. These are the syncs as each division page has them; the three
-  // pages keep them identical.
+  // codes. A read that stopped at a page (hasMore: more rows than one answer
+  // holds) is not the whole history either. scripts/test-po-failed-read-browser.js
+  // walks the same paths in a browser. These are the syncs as each division
+  // page has them; the three pages keep them identical.
   const SYNC_MATH = ['_normalizeNumeric', '_poNum', '_poNum0', '_lineAmt', '_lineTaxPct', '_lineTax',
                      '_lineUnitCostWithTax', '_poLineFromDaily'].concat(PO_SPLIT_FNS);
   // The stored row a supervisor re-coded, with a job class and installed
@@ -1743,6 +1744,13 @@ console.log('\n[a failed read of the job\'s rows is not its history — run, on 
   const ROWS   = () => ({ rows: [Object.assign({}, STORED)], hasMore: false });
   const EMPTY  = () => ({ rows: [], hasMore: false });                 // a read that found none
   const BARE   = () => [];                                             // the same, in the old shape
+  // A read that stopped at a page: a job with more rows than one answer holds
+  // (api/daily-rows.js: 10,000) comes back with the first of them and hasMore.
+  // A few crew days stand for that page here; the delivery's row is on the
+  // server past it.
+  const CREW = [1, 2, 3].map(i => ({ id: 'crew-' + i, _projectId: 'p1', date: '2025-12-0' + i, field_type: 'Labor',
+    employee: 'Crew', cost_code: '200', sub_code: 'Sod', job_class: 'Laborer', quantity: '1' }));
+  const PAGE_STOPS = () => ({ rows: CREW.map(r => Object.assign({}, r)), hasMore: true });
 
   // A job with nothing in hand, an order naming row-1 on it, and the page's
   // own syncs. `answer` is what drGetAll gives each time it is asked; it can
@@ -1879,6 +1887,44 @@ console.log('\n[a failed read of the job\'s rows is not its history — run, on 
         s.full && s.rows.length === 0, J(s));
     }
 
+    // ── A read that stopped at a page (hasMore) ──
+    // Not the job's whole history either. Taken for it, the job was marked
+    // loaded and never read again, and the delivery's sync built a stand-in
+    // under its row's id, which the backfill's merge then kept over the stored
+    // row. scripts/test-po-failed-read-browser.js walks it with a full page.
+    {
+      const t = syncsOn(f, src, PAGE_STOPS);
+      const crewIn = rows => rows.filter(r => /^crew-/.test(r.id)).length;
+      const standIn = rows => rows.filter(r => r.id === 'row-1');
+      let s = await t.line();
+      assert(`${f}: (control) a delivery's sync reads the job's rows, and keeps the page that came back`,
+        s.reads === 1 && crewIn(s.rows) === CREW.length && s.threw === null, J(s));
+      assert(`${f}: a read that stopped at a page (hasMore) does not mark the job loaded (_drFullLoaded stays off)`,
+        !s.full, J({ full: s.full, reads: s.reads }));
+      assert(`${f}:   and builds no stand-in under the delivery's id: its row is on the server, past that page`,
+        !standIn(s.rows).length && s.written === 0, J(standIn(s.rows)));
+      s = await t.line();
+      assert(`${f}:   the next sync of the delivery builds none either, and leaves the job unmarked`,
+        !standIn(s.rows).length && !s.full && s.threw === null, J({ full: s.full, standIn: standIn(s.rows) }));
+    }
+    {
+      // The page read holds the delivery's row: it takes the delivery's figures.
+      const t = syncsOn(f, src, () => ({ rows: CREW.map(r => Object.assign({}, r)).concat([Object.assign({}, STORED)]), hasMore: true }));
+      const s = await t.line();
+      const r = s.rows.find(x => x.id === 'row-1');
+      assert(`${f}: (control) a page that holds the delivery's row: the row takes the delivery's figures, the rest as stored`,
+        storedWithFigures(r) && s.written === 0, J(r));
+      assert(`${f}:   and the job is still not marked loaded: the rest of its rows are not in hand`, !s.full, J({ full: s.full }));
+    }
+    {
+      const t = syncsOn(f, src, PAGE_STOPS);
+      const s = await t.header();
+      assert(`${f}: a header read that stopped at a page (hasMore) does not mark the job loaded (_drFullLoaded stays off)`,
+        s.reads === 1 && !s.full, J({ full: s.full, reads: s.reads }));
+      assert(`${f}:   (control) and the header sync builds no row`,
+        !s.rows.some(x => x.id === 'row-1') && s.written === 0 && s.threw === null, J(s.rows.map(x => x.id)));
+    }
+
     // ── drGetAll: a failed read says so ──
     // Kiewit's copy had no `failed` mark (Turf and Paving have had it since
     // the Home tab's loader needed it), so on kiewit the syncs above could not
@@ -1925,6 +1971,206 @@ console.log('\n[a failed read of the job\'s rows is not its history — run, on 
       assert(`${f}: (control) asked with no options (the orphan check), a failed read is still []`,
         Array.isArray(v) && !v.length && Array.isArray(v2) && !v2.length, J([v, v2]));
     }
+  }
+}
+
+console.log('\n[the job record saved leaves this page\'s "every row read" mark out — on each page]');
+{
+  // _drFullLoaded says this page has read every one of the job's rows. Saved
+  // with the record (_projBlob is what goes to the server and to this
+  // browser's copy), it came back on the next load before anything had been
+  // read there, and the PO syncs took the job's rows as all in hand: a
+  // stand-in was built under a delivery's row older than 90 days, and its
+  // blanks went over the stored row with the next edit.
+  // scripts/test-po-failed-read-browser.js loads a record saved so, in a browser.
+  for (const f of ['tracker.html', 'paving.html', 'kiewit-pinetree.html']) {
+    const src = read(f);
+    const ctx = vm.createContext({});
+    vm.runInContext(requireFn(src, '_projBlob', f), ctx);
+    const inHand = { id: 'p1', 'project-name': 'Hempfield North', status: 'Complete', 'job-number': '2025-014',
+      bidItems: [{ id: 'b1', cost_code: '200', sub_code: 'Sod' }], dailyRows: [{ id: 'r1' }], _drFullLoaded: true };
+    const blob = JSON.parse(JSON.stringify(vm.runInContext('_projBlob', ctx)(inHand)));
+    assert(`${f}: _projBlob leaves the "every row read" mark (_drFullLoaded) out of the record it saves`,
+      !('_drFullLoaded' in blob), JSON.stringify(blob));
+    assert(`${f}:   (control) and the rows, which are stored apart`, !('dailyRows' in blob), JSON.stringify(blob));
+    assert(`${f}:   (control) keeping the rest of the record as it is`,
+      blob.id === 'p1' && blob['project-name'] === 'Hempfield North' && blob.status === 'Complete'
+      && blob['job-number'] === '2025-014' && blob.bidItems.length === 1 && blob.bidItems[0].sub_code === 'Sod',
+      JSON.stringify(blob));
+    assert(`${f}:   (control) and leaving the job in hand as it was, its mark and rows with it`,
+      inHand._drFullLoaded === true && inHand.dailyRows.length === 1, JSON.stringify(inHand));
+  }
+}
+
+console.log('\n[a job read from storage starts with none of its rows read — the seven places, on each page]');
+{
+  // The same mark, saved by pages before this one, is still on stored records,
+  // so every place a job is read from storage takes it off: the four that read
+  // a job list (loadProjects' read of the index and its blobs, the legacy list
+  // a first load migrates, the blobs rescued when the index is lost, boot's
+  // copy in this browser) and the three recovery passes that add a job to the
+  // list (the legacy list's, the orphan rows', the missing blobs'). Each one's
+  // own statements, lifted from the page and run on a job stored with the mark.
+  const run = (params, body, args) => vm.runInContext(`(function (${params}) {\n${body}\n})`, vm.createContext({}))(...args);
+  // The statements of the innermost block that pushes a recovered job.
+  const pushBlock = (body, marker) => {
+    const at = body.indexOf(marker);
+    const push = at < 0 ? -1 : body.indexOf('projectsList.push(p);', at);
+    if (push < 0) return null;
+    return body.slice(body.lastIndexOf('{\n', push) + 2, push + 'projectsList.push(p);'.length);
+  };
+  for (const f of ['tracker.html', 'paving.html', 'kiewit-pinetree.html']) {
+    const src = read(f);
+    const lp = requireFn(src, 'loadProjects', f);
+    const boot = sliceSource(src, 'const _bootReady = (async () => {', '// ── Load all data sources in parallel',
+      f + ' boot\'s cached copy', 'projectsList = cached;');
+    for (const [what, where, assign] of [
+      ['loadProjects\' read of the index and its blobs', lp, 'projectsList = results;'],
+      ['the legacy list a first load migrates', lp, 'projectsList = saved;'],
+      ['the blobs rescued when the index is lost or written empty', lp, 'projectsList = rescued;'],
+      ['boot\'s copy of the job list in this browser', boot, 'projectsList = cached;'],
+    ]) {
+      const at = where.indexOf(assign);
+      const next = at < 0 ? -1 : where.indexOf('projectsList.forEach(', at);
+      const stmt = next < 0 || next - at > 120 ? null : where.slice(next, where.indexOf('\n', next));
+      let out = null, err = null;
+      if (stmt) {
+        try {
+          const jobs = [{ id: 'p1', _drFullLoaded: true }, { id: 'p2', _drFullLoaded: true, dailyRows: [] }];
+          run('projectsList', stmt, [jobs]);
+          out = jobs.map(j => ({ id: j.id, mark: '_drFullLoaded' in j, rows: Array.isArray(j.dailyRows) }));
+        } catch (e) { err = e.message; }
+      }
+      assert(`${f}: ${what}: every job it reads starts unmarked (_drFullLoaded deleted)`,
+        Boolean(stmt) && /p\.dailyRows = \[\]/.test(stmt) && Boolean(out) && out.every(j => !j.mark && j.rows),
+        err || (out ? JSON.stringify(out) : `no statement after ${assign}`));
+    }
+    for (const [what, marker] of [
+      ['the legacy list, missing from the index', 'legacy.filter(p => p && p.id && !_recoveredIds.has(p.id)).forEach(p => {'],
+      ['the orphan rows (a job only daily rows still name)', 'orphanIds.forEach(id => {'],
+      ['the missing blobs (stored, but not in the index)', 'missingIds.forEach(id => {'],
+    ]) {
+      const stmts = pushBlock(lp, marker);
+      let out = null, err = null;
+      if (stmts) {
+        try {
+          const list = [], p = { id: 'p9', 'project-name': 'Recovered', _drFullLoaded: true };
+          run('p, projectsList', stmts, [p, list]);
+          out = { pushed: list.length, mark: '_drFullLoaded' in p };
+        } catch (e) { err = e.message; }
+      }
+      assert(`${f}: a job recovered from ${what} is added unmarked`,
+        Boolean(out) && out.pushed === 1 && !out.mark, err || (out ? JSON.stringify(out) + ' ' + stmts : `no push after ${marker}`));
+    }
+  }
+}
+
+console.log('\n[a save that lands: the rows in hand follow the orders it carried — run, on each page]');
+{
+  // A row read while an order's save was owed — by the backfill, the job's own
+  // read or its Reload in Daily Tracking — carries the figures that save
+  // replaced. Stored as sent, the order is not in the server's answer (its
+  // `orders` are those that came out different), and nothing brought its
+  // figures to that row: the next edit of the row in Daily Tracking PUT the old
+  // ones back over it and, through the server's row-to-order sync, over the
+  // order. Now every order the save carried edits for (its fields or its
+  // deliveries' keys) that the answer does not return has its rows in hand
+  // follow it (_poRowsFollowOrder); one the answer returns is taken on by
+  // _poAdoptOrDefer, whose adoption has its rows follow it.
+  // scripts/test-po-failed-read-browser.js walks both reads in a browser. Here
+  // the page's savePurchaseOrders runs against a fetch answered by hand, with
+  // _poAdoptOrDefer and _poRowsFollowOrder stubbed to say what they are given.
+  const settle = () => new Promise(r => setTimeout(r, 20));
+  for (const f of ['tracker.html', 'paving.html', 'kiewit-pinetree.html']) {
+    const src = read(f);
+    const ctx = vm.createContext({ console, JSON, Promise, Object, Map, Set, setTimeout });
+    vm.runInContext(`
+      const window = { addEventListener() {} };
+      const document = { activeElement: null };
+      const API_BASE = '/api', fctToken = 't', activeTab = 'po';
+      const order = (id, n, lineId, rowId, qty) => ({ id, po_number: 'PO-000' + n, title: 'Stone', supplier: 'Acme',
+        project_id: 'p1', lines: [{ id: lineId, qty, unit_cost: '25', tax_pct: '', po_row_id: rowId }] });
+      let purchaseOrders = [order('a', 1, 'L1', 'r1', '40'), order('b', 2, 'L2', 'r2', '4'),
+                            order('c', 3, 'L3', 'r3', '7'), order('d', 4, 'L4', 'r4', '1')];
+      let _poBaseUpdatedAt = 'V0';
+      const bodies = [], answers = [];
+      let errors = 0;
+      // Each request waits for the test to answer it.
+      function fetch(url, init) {
+        bodies.push(JSON.parse(init.body));
+        return new Promise((ok, bad) => answers.push({ ok, bad }));
+      }
+      function reply(i, j, status) { answers[i].ok({ ok: !status, status: status || 200, json: async () => j }); }
+      function _showSaveError() { errors++; }
+      function _poRefreshDailyLines() {}
+      function renderPOTab() {}
+      function renderProjectPOs() {}
+      function _migratePOs() {}
+      function getProj() { return null; }
+      function drPutNow() {}
+      function _poLineFromDaily(l) { return Boolean(l && l.source === 'daily'); }
+    `, ctx);
+    vm.runInContext(sliceSource(src, 'const _poEditedFields = Object.create(null);', '// Whether a read of the purchase orders has worked.',
+      f + ' PO edit state', '_poLegacyRowWrites'), ctx);
+    vm.runInContext(requireFn(src, 'savePurchaseOrders', f), ctx);
+    // After the page's own, so these are the ones the save calls.
+    vm.runInContext(`
+      const calls = [];
+      function _poAdoptOrDefer(orders, links, at) { calls.push({ adopt: (orders || []).map(o => o && o.id), at }); }
+      function _poRowsFollowOrder(po) { calls.push({ follow: po ? po.id : null, own: purchaseOrders.includes(po) }); }
+    `, ctx);
+    const t = e => vm.runInContext(e, ctx);
+    const J = e => JSON.stringify(t(e));
+    const callsSince = n => JSON.parse(JSON.stringify(t('calls').slice(n)));
+    const followed = cs => cs.filter(c => 'follow' in c).map(c => c.follow);
+
+    // a: a delivery's quantity; b: the order's title; c: its title and a
+    // delivery, merged by the server with somebody else's supplier, so the
+    // answer returns it; d: nothing.
+    t(`purchaseOrders[0].lines[0].qty = '42'; _poNoteLineEdit('a', 'L1', 'qty');
+       purchaseOrders[1].title = 'Stone, 57'; _poNoteEdit('b', 'title');
+       purchaseOrders[2].title = 'Sand'; _poNoteEdit('c', 'title');
+       purchaseOrders[2].lines[0].qty = '8'; _poNoteLineEdit('c', 'L3', 'qty');
+       savePurchaseOrders();`);
+    assert(`${f}: (control) the save says what it changed on a, b and c, and nothing on d`,
+      J('bodies[0].editedFields') === '{"b":["title"],"c":["title"]}'
+      && J('Object.keys(bodies[0].editedLineFields).sort()') === '["a","c"]' && t('calls.length') === 0, J('bodies[0]'));
+    t(`reply(0, { ok: true, updatedAt: 'V1', orders: [Object.assign(JSON.parse(JSON.stringify(purchaseOrders[2])), { supplier: 'Pit 9' })] })`);
+    await settle();
+    let cs = callsSince(0);
+    assert(`${f}: a save that lands with a current server's answer: the rows in hand follow each order it carried that the answer does not return — a's delivery, b's title — this page's own copy of each, once the answer is taken on`,
+      cs.length === 3 && 'adopt' in cs[0] && JSON.stringify(followed(cs).sort()) === '["a","b"]'
+      && cs.slice(1).every(c => 'follow' in c && c.own), JSON.stringify(cs));
+    assert(`${f}:   (control) the answer's own orders go to _poAdoptOrDefer, with the version: c, whose rows follow it there`,
+      'adopt' in (cs[0] || {}) && JSON.stringify(cs[0].adopt) === '["c"]' && cs[0].at === 'V1' && !followed(cs).includes('c'),
+      JSON.stringify(cs));
+    assert(`${f}:   (control) and none for the order the save did not carry (d)`, !followed(cs).includes('d'), JSON.stringify(cs));
+
+    // c again, a field and a delivery, stored as sent this time.
+    let n = t('calls.length');
+    t(`purchaseOrders[2].title = 'Sand, washed'; _poNoteEdit('c', 'title');
+       purchaseOrders[2].lines[0].qty = '9'; _poNoteLineEdit('c', 'L3', 'qty');
+       savePurchaseOrders();
+       reply(1, { ok: true, updatedAt: 'V2', orders: [] })`);
+    await settle();
+    cs = callsSince(n);
+    assert(`${f}: an order carried with a field and a delivery's figures, stored as sent: its rows follow it, once`,
+      JSON.stringify(followed(cs)) === '["c"]' && cs.every(c => !('follow' in c) || c.own), JSON.stringify(cs));
+
+    // A server from before this (no orders in its answer) and a save that
+    // does not land: neither says what was stored, and nothing follows.
+    n = t('calls.length');
+    t(`purchaseOrders[0].lines[0].qty = '43'; _poNoteLineEdit('a', 'L1', 'qty'); savePurchaseOrders();
+       reply(2, { ok: true, updatedAt: 'V3' })`);
+    await settle();
+    assert(`${f}: (control) a server from before this answers with no orders: nothing follows (its row writes are this page's)`,
+      callsSince(n).length === 0 && t('_poSaveFailed') === false, JSON.stringify(callsSince(n)));
+    n = t('calls.length');
+    t(`purchaseOrders[0].lines[0].qty = '44'; _poNoteLineEdit('a', 'L1', 'qty'); savePurchaseOrders();
+       reply(3, { error: 'unavailable' }, 503)`);
+    await settle();
+    assert(`${f}: (control) a save the server does not store: nothing follows, and the save is owed`,
+      callsSince(n).length === 0 && t('_poSaveFailed') === true, JSON.stringify(callsSince(n)));
   }
 }
 
