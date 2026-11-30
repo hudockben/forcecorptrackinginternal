@@ -3789,7 +3789,8 @@ window.addEventListener('beforeunload', (e) => {
 
 /** Fetch daily rows for this company.
  *  @param {Object} opts — optional { since: 'YYYY-MM-DD', projectId, limit, offset }
- *  @returns {{ rows: Array, hasMore: boolean }}
+ *  @returns {{ rows: Array, hasMore: boolean, failed?: true }} — `failed` where
+ *  the read failed, so a caller can tell it from one that found no rows
  */
 async function drGetAll(opts) {
   try {
@@ -3805,14 +3806,14 @@ async function drGetAll(opts) {
     const r = await fetch(`${API_BASE}/daily-rows?${qs}`, {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
-    if (r.status === 401) { logout(); return []; }
-    if (!r.ok) { console.warn('[daily-rows] GET failed:', r.status); return []; }
+    if (r.status === 401) { logout(); return opts ? { rows: [], hasMore: false, failed: true } : []; }
+    if (!r.ok) { console.warn('[daily-rows] GET failed:', r.status); return opts ? { rows: [], hasMore: false, failed: true } : []; }
     const data = await r.json();
     if (opts) return data; // return { rows, hasMore } for paginated callers
     return Array.isArray(data.rows) ? data.rows : [];
   } catch (err) {
     console.warn('[daily-rows] GET error:', err.message);
-    return opts ? { rows: [], hasMore: false } : [];
+    return opts ? { rows: [], hasMore: false, failed: true } : [];
   }
 }
 
@@ -12952,7 +12953,9 @@ async function _syncPOHeaderToLines(po, syncCodes) {
         fetched.forEach(row => {
           if (!proj.dailyRows.some(x => String(x.id) === String(row.id))) proj.dailyRows.push(row);
         });
-        proj._drFullLoaded = true;
+        // Not on a read that failed (drGetAll's `failed`): the job's rows were
+        // not read, and marked complete it was never read again.
+        if (!(answer && answer.failed)) proj._drFullLoaded = true;
       } catch (err) {
         console.warn('[po] could not load the job rows for a PO header sync:', err.message);
       }
@@ -13017,17 +13020,28 @@ async function _syncPOLineToRow(po, line, key) {
     // So read it. Once per project, and only when the background pass has not
     // already brought everything in.
     if (!proj._drFullLoaded) {
+      // A read that failed is not the job's whole history: the row may well be
+      // on the server. Taken as one, the job was marked complete and a stand-in
+      // built under the row's id with defaultDailyRow's blanks; the backfill's
+      // merge then kept the stand-in over the stored row, and the next edit to
+      // it in Daily Tracking wrote the blanks over the row's job class,
+      // installed quantity and re-coded codes.
+      let read = false;
       try {
         const answer = await drGetAll({ projectId: job.project_id });
         const fetched = Array.isArray(answer) ? answer : (answer && answer.rows) || [];
         fetched.forEach(row => {
           if (!proj.dailyRows.some(x => String(x.id) === String(row.id))) proj.dailyRows.push(row);
         });
-        proj._drFullLoaded = true;
+        read = !(answer && answer.failed);
+        if (read) proj._drFullLoaded = true;
       } catch (err) {
         console.warn('[po] could not load the job rows for a PO sync:', err.message);
       }
       r = proj.dailyRows.find(x => String(x.id) === String(line.po_row_id));
+      // Not read and not in hand: the order's own save writes the row on the
+      // server, and it comes in with the next read of the job's rows.
+      if (!r && !read) return;
     }
   }
 
