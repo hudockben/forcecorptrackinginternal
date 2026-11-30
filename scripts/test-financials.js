@@ -93,6 +93,16 @@ function contractHelperCode(src) {
   return CONTRACT_HELPERS.map(n => extractFunction(src, n)).join('\n');
 }
 
+// What a job billed reads from its invoice lines (p.invoices), or the one
+// Invoiced to Date figure of a job keyed in before them: the page's own
+// helpers, from the head of their block down to the project card's list.
+function invoiceHelperCode(src) {
+  const a = src.indexOf('/* ── Invoices: what a job billed, and when');
+  const b = src.indexOf('function _invTotalText(');
+  if (a < 0 || b < a) throw new Error('invoice helpers not found');
+  return src.slice(a, b);
+}
+
 // opts.canEdit  — the viewer's perm.canEdit (default true)
 // opts.cache    — what localStorage already holds for the settings key
 // opts.server   — what the server hands back for it: { ok, value }, or a
@@ -105,7 +115,7 @@ function loadFinancials(file, projects, opts = {}) {
   const start = src.indexOf('/* ── Financials ───');
   const end   = src.indexOf('function renderSubCodePerf');
   if (start < 0 || end < 0) throw new Error(`Financials block not found in ${file}`);
-  const code = contractHelperCode(src) + '\n\n'
+  const code = contractHelperCode(src) + '\n\n' + invoiceHelperCode(src) + '\n\n'
              + CHAIN.concat(OWN_CHAIN.filter(n => src.includes(`function ${n}(`)))
                  .map(n => extractFunction(src, n)).join('\n\n') + '\n\n' + src.slice(start, end);
 
@@ -744,7 +754,7 @@ for (const file of FILES) {
     qh.includes('Juniata Softball') && qh.includes('Woodland Hills')
     && !qh.includes('Moon Township') && !qh.includes('Material Only') && !qh.includes('Penn Trafford'));
   assert('  counts them against the whole book', qh.includes('2 of 5 jobs'));
-  assert('  and names the range in the heading', qh.includes('worked Q1 2026 (Jan 1 – Mar 31, 2026)'), qh.slice(0, 400));
+  assert('  and names the range in the heading', qh.includes('worked or invoiced Q1 2026 (Jan 1 – Mar 31, 2026)'), qh.slice(0, 400));
   assert('an Actual in Range column follows Actual',
     qh.indexOf('>Actual</th>') < qh.indexOf('>Actual in Range</th>')
     && qh.indexOf('>Actual in Range</th>') < qh.indexOf('>Projected Cost</th>'));
@@ -757,7 +767,8 @@ for (const file of FILES) {
   assert('  and totals across the rows shown', qfoot.includes('$3,200.00') && qfoot.includes('$5,700.00'), qfoot);
   const ths = (qh.match(/<th[ >]/g) || []).length;
   const tds = (spq.match(/<td[ >]/g) || []).length;
-  assert(`  every header has a cell under it (${ths} headers, ${tds} cells)`, ths === tds && ths === 16);
+  // Invoiced in Range and Net in Range come with the range, beside Actual in Range.
+  assert(`  every header has a cell under it (${ths} headers, ${tds} cells)`, ths === tds && ths === 18);
   assert('  and the note says the other columns are still whole-job', /Every other column is still the whole job/.test(qh));
 
   console.log('  — presets —');
@@ -804,7 +815,7 @@ for (const file of FILES) {
   assert('typing a date turns the menu to Custom',
     typed.range().preset === 'custom' && typed.preset.value === 'custom');
   assert('  an open end is allowed', typed.html().includes('Moon Township') && !typed.html().includes('Juniata Softball'));
-  assert('  and the heading reads "from"', typed.html().includes('worked from Jul 1, 2026'));
+  assert('  and the heading reads "from"', typed.html().includes('worked or invoiced from Jul 1, 2026'));
   const back = load({ from: '2026-09-30', to: '2026-07-01', preset: 'custom' });
   assert('From after To is read the other way round, not as no match',
     back.html().includes('Moon Township'), back.html().slice(0, 300));
@@ -861,7 +872,7 @@ for (const file of FILES) {
   const pq = load({ from: '2026-01-01', to: '2026-03-31', preset: 'q2026-1' });
   pq.printFinancials();
   const pd = pq.captured.print;
-  assert('a ranged printout names the range', pd.includes('Worked Q1 2026 (Jan 1 – Mar 31, 2026)'), (pd.match(/<p class="meta">[^]*?<\/p>/) || [''])[0]);
+  assert('a ranged printout names the range', pd.includes('Worked or invoiced Q1 2026 (Jan 1 – Mar 31, 2026)'), (pd.match(/<p class="meta">[^]*?<\/p>/) || [''])[0]);
   assert('  carries the Actual in Range column', pd.includes('>Actual in Range</th>'));
   assert('  and the worked line under each name', pd.includes('Mar 4 – Jun 18, 2026 · 3 days worked'));
   const pdThs = (pd.match(/<th[ >]/g) || []).length;
@@ -1057,16 +1068,155 @@ for (const file of FILES) {
     (pdRow.match(/<td[ >]/g) || []).length === pdThs && (pdFoot.match(/<td[ >]/g) || []).length === pdThs);
 }
 
-// Where the figures are keyed in: the invoiced amount on the project card,
-// next to the contract it is billed against.
-console.log('\n[the project card takes the invoiced amount]');
+// ── Invoices by date ────────────────────────────────────────────────────────
+// A job billed over two years — worked November to February, invoiced in
+// December and again in March — has to show each year what was billed in it,
+// not the whole bill in the year it finished. Over a date range, Invoiced in
+// Range is what was billed on the invoices dated inside it and Net in Range
+// that less Actual in Range; a job billed in the range but not worked in it
+// (the retention, the January final) is in the range's figures too. A job
+// keyed in before invoices were dated keeps its one figure as its total, and
+// that figure, with no date, is in no range.
+console.log('\n══════════ invoices by date ══════════');
+
+const billedJob = o => ({ ...dated(o), ...(o.invoices ? { invoices: o.invoices } : {}), invoiced: o.invoiced });
+const INVOICED = [
+  billedJob({ id: 'wh', name: 'Woodland Hills', job: '25008', contract: 5000, bid: 4000,
+    days: [['2025-11-12', 500], ['2026-02-03', 700]], invoiced: '5000',
+    invoices: [{ id: 'i1', date: '2025-12-15', amount: '3000', number: '1001' },
+               { id: 'i2', date: '2026-03-31', amount: '2000', number: '1002' }] }),
+  // Worked in 2025 only; its retention billed in January 2026.
+  billedJob({ id: 'rt', name: 'Retention Only', job: '25010', contract: 1000, bid: 800,
+    days: [['2025-06-10', 600]], invoiced: '1000',
+    invoices: [{ id: 'r1', date: '2025-07-01', amount: '900' }, { id: 'r2', date: '2026-01-20', amount: '100', note: 'retention' }] }),
+  // Keyed in before invoices were dated: the one figure, no lines.
+  billedJob({ id: 'lg', name: 'Legacy Figure', job: '25011', contract: 2000, bid: 1500,
+    days: [['2026-05-05', 1200]], invoiced: '1800' }),
+  // Its lines all deleted, with an old figure still on the record: the lines
+  // are what was billed, and there are none.
+  billedJob({ id: 'cl', name: 'Lines Cleared', job: '25012', contract: 900, bid: 700,
+    days: [['2026-06-01', 300]], invoiced: '450', invoices: [] }),
+  // Billed in 2023 and worked in no year the menu would otherwise offer.
+  billedJob({ id: 'ol', name: 'Old Invoice', job: '23001', contract: 400, bid: 300,
+    days: [['', 50]], invoiced: '400', invoices: [{ id: 'o1', date: '2023-04-12', amount: '400' }] }),
+];
+
+// The cells under a table's headers, as text, by header: the row's figures
+// read by column, not by where a dollar amount happens to appear.
+const tableCols = (html, name) => {
+  const head = (html.match(/<thead>[^]*?<\/thead>/) || [''])[0];
+  const hs = head.split(/<th\b[^>]*>/).slice(1).map(c => c.replace(/<\/th>[^]*$/, '').replace(/<[^>]+>/g, '').trim());
+  let row;
+  if (name === 'Totals') row = (html.match(/<tfoot>[^]*?<\/tfoot>/) || [''])[0];
+  else {
+    const i = html.indexOf(name);
+    row = i < 0 ? '' : html.slice(html.lastIndexOf('<tr', i), html.indexOf('</tr>', i));
+  }
+  const cs = row.split(/<td\b[^>]*>/).slice(1).map(c => c.replace(/<\/td>[^]*$/, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim());
+  const out = {};
+  hs.forEach((h, k) => { out[h] = cs[k]; });
+  out._n = [hs.length, cs.length];
+  return out;
+};
+
+for (const file of FILES) {
+  console.log(`\n[${file}]`);
+  const load = preset => { const m = loadFinancials(file, INVOICED); m.renderFinancials(); if (preset) m.setPreset(preset); return m; };
+
+  console.log('  — whole jobs —');
+  const all = load().html();
+  assert('Invoiced is the invoices added up', tableCols(all, 'Woodland Hills').Invoiced === '$5,000.00', JSON.stringify(tableCols(all, 'Woodland Hills')));
+  assert('  and Net Profit is taken off that total', tableCols(all, 'Woodland Hills')['Net Profit'].startsWith('$3,800.00'));
+  assert('  a job keyed in before invoices were dated keeps its one figure', tableCols(all, 'Legacy Figure').Invoiced === '$1,800.00');
+  assert('  a job whose lines were all deleted has billed nothing, whatever the old figure says',
+    tableCols(all, 'Lines Cleared').Invoiced === '—' && tableCols(all, 'Lines Cleared')['Net Profit'] === '—', JSON.stringify(tableCols(all, 'Lines Cleared')));
+  assert('  no range, no ranged columns', !/in Range<\/th>/.test(all));
+
+  console.log('  — 2025 —');
+  const y25 = load('y2025').html();
+  const wh25 = tableCols(y25, 'Woodland Hills');
+  assert('Woodland Hills in 2025: the December invoice against the November spend',
+    wh25['Actual in Range'] === '$500.00' && wh25['Invoiced in Range'] === '$3,000.00' && wh25['Net in Range'].startsWith('$2,500.00'), JSON.stringify(wh25));
+  assert('  the margin is on what was billed in the range', wh25['Net in Range'].includes('(83.3%)'), wh25['Net in Range']);
+  assert('  the whole-job columns stay whole', wh25.Invoiced === '$5,000.00' && wh25.Actual === '$1,200.00');
+  assert('  the job worked only in 2026 is not in 2025', !y25.includes('Legacy Figure'));
+  assert('  and every header has a cell under it', wh25._n[0] === wh25._n[1] && wh25._n[0] === 18, JSON.stringify(wh25._n));
+  assert('the columns sit beside what they narrow: Invoiced, Invoiced in Range, Net Profit, Net in Range',
+    y25.indexOf('>Actual</th>') < y25.indexOf('>Actual in Range</th>')
+    && y25.indexOf('>Invoiced</th>') < y25.indexOf('>Invoiced in Range</th>')
+    && y25.indexOf('>Invoiced in Range</th>') < y25.indexOf('>Net Profit</th>')
+    && y25.indexOf('>Net Profit</th>') < y25.indexOf('>Net in Range</th>')
+    && y25.indexOf('>Net in Range</th>') < y25.indexOf('>Man Hours</th>'));
+
+  console.log('  — 2026 —');
+  const m26 = load('y2026');
+  const y26 = m26.html();
+  const wh26 = tableCols(y26, 'Woodland Hills'), rt26 = tableCols(y26, 'Retention Only'), lg26 = tableCols(y26, 'Legacy Figure');
+  assert('Woodland Hills in 2026: the March invoice against the February spend',
+    wh26['Actual in Range'] === '$700.00' && wh26['Invoiced in Range'] === '$2,000.00' && wh26['Net in Range'].startsWith('$1,300.00'), JSON.stringify(wh26));
+  assert('a job billed in 2026 but not worked in it is in 2026 — its retention',
+    rt26['Actual in Range'] === '—' && rt26['Invoiced in Range'] === '$100.00' && rt26['Net in Range'].startsWith('$100.00'), JSON.stringify(rt26));
+  assert('a figure with no date is in no year: billed nothing in 2026, its spend there a shortfall',
+    lg26['Invoiced in Range'] === '—' && lg26['Net in Range'].startsWith('-$1,200.00'), JSON.stringify(lg26));
+  const tot26 = tableCols(y26, 'Totals');
+  assert('the totals are the range\'s: billed $2,100 against $2,200 spent',
+    tot26['Invoiced in Range'] === '$2,100.00' && tot26['Actual in Range'] === '$2,200.00' && tot26['Net in Range'].startsWith('-$100.00'), JSON.stringify(tot26));
+  assert('  and the note names the figure with no date',
+    /1 job carries \$1,800\.00 invoiced with no date, which is in no range/.test(y26), (y26.match(/The date range keeps[^]*?<\/p>/) || [''])[0]);
+  assert('  and says the range keeps a job invoiced in it', /keeps the jobs with a daily entry or an invoice dated inside it/.test(y26));
+  assert('a cell with undated money beside it says how much', /title="\$1,800\.00 more invoiced with no date, which is in no range"/.test(y26));
+
+  console.log('  — the menu —');
+  const menu = load().rangeOptions(new Date(2026, 10, 30));
+  assert('the range menu offers a year only invoiced in', menu.includes('label="2023"'), menu.slice(0, 200));
+  const y23 = load('y2023').html();
+  assert('  and that year holds the job billed in it', tableCols(y23, 'Old Invoice')['Invoiced in Range'] === '$400.00', JSON.stringify(tableCols(y23, 'Old Invoice')));
+
+  console.log('  — export —');
+  m26.exportFinancialsCSV();
+  const xl = m26.captured.csv.replace(/^﻿/, '').split('\r\n');
+  const xh = xl[0].split(',');
+  const xr = name => { const l = xl.find(x => x.startsWith(name + ',') || x.startsWith('"' + name)); return l ? l.split(',') : []; };
+  assert('the export carries the ranged columns where the table does',
+    xh.indexOf('Invoiced in Range') === xh.indexOf('Invoiced') + 1 && xh.indexOf('Net in Range') === xh.indexOf('Net Profit') + 1
+    && xh.indexOf('Actual in Range') === xh.indexOf('Actual') + 1, xl[0]);
+  const xw = xr('Woodland Hills'), xrt = xr('Retention Only'), xlg = xr('Legacy Figure');
+  assert('  with what was billed and netted in the range',
+    xw[xh.indexOf('Invoiced in Range')] === '2000.00' && xw[xh.indexOf('Net in Range')] === '1300.00', xw.join(','));
+  assert('  a job not worked in the range exports a blank Actual in Range',
+    xrt[xh.indexOf('Actual in Range')] === '' && xrt[xh.indexOf('Invoiced in Range')] === '100.00', xrt.join(','));
+  assert('  nothing billed in the range is blank, its net still the shortfall',
+    xlg[xh.indexOf('Invoiced in Range')] === '' && xlg[xh.indexOf('Net in Range')] === '-1200.00', xlg.join(','));
+  const xt = xl[xl.length - 1].split(',');
+  assert('  and the totals row carries them', xt[0] === 'Totals' && xt[xh.indexOf('Invoiced in Range')] === '2100.00'
+    && xt[xh.indexOf('Net in Range')] === '-100.00' && xt.length === xh.length, xt.join(','));
+  assert('  every row is as wide as the header', xl.slice(1).every(l => l.split(',').length === xh.length), xl.join('\n'));
+
+  console.log('  — print —');
+  m26.printFinancials();
+  const pd = m26.captured.print;
+  const pdThs = (pd.match(/<th[ >]/g) || []).length;
+  const pdRow = pd.slice(pd.indexOf('<tbody>'), pd.indexOf('</tr>', pd.indexOf('<tbody>')));
+  const pdFoot = pd.slice(pd.indexOf('<tfoot>'), pd.indexOf('</tfoot>'));
+  assert('the printout carries both ranged invoice columns', pd.includes('>Invoiced in Range</th>') && pd.includes('>Net in Range</th>'));
+  assert(`  every header has a cell under it (${pdThs} headers)`,
+    (pdRow.match(/<td[ >]/g) || []).length === pdThs && (pdFoot.match(/<td[ >]/g) || []).length === pdThs);
+  assert('  and its note names the figure with no date', /1 job carries \$1,800\.00 invoiced with no date, which is in no range/.test(pd));
+}
+
+// Where the figures are keyed in: the job's invoices on the project card,
+// next to the contract they are billed against. Invoiced to Date is their
+// total, kept by the list, and typed into no longer.
+console.log('\n[the project card takes the invoices]');
 for (const file of FILES) {
   const src = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
   const sec = src.slice(src.indexOf('Contract &amp; Financials</div>'), src.indexOf('Scope &amp; Notes</div>'));
-  assert(`${file}: Contract & Financials has an Invoiced to Date box`,
+  assert(`${file}: Contract & Financials shows Invoiced to Date as the invoices' total`,
     sec.includes('<label>Invoiced to Date</label>')
-    && sec.includes(`value="\${esc(p['invoiced']||'')}"`)
-    && sec.includes(`oninput="updateProjectField('\${p.id}','invoiced',this.value)"`), sec.slice(0, 300));
+    && sec.includes(`id="inv-total-\${p.id}" value="\${_invTotalText(p)}" disabled`), sec.slice(0, 300));
+  assert(`  ${file}: and nothing types into the old figure`, !sec.includes(`updateProjectField('\${p.id}','invoiced'`));
+  assert(`  ${file}: with the Invoices list under the grid`,
+    sec.includes(`<div class="inv-block" id="inv-block-\${p.id}">\${_invBlockHTML(p)}</div>`));
   assert(`  ${file}: and a new project starts with it blank`,
     (src.match(/'sqft': '', 'invoiced': '',/g) || []).length === 2);
 }

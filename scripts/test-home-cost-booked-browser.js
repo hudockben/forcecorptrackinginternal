@@ -2519,8 +2519,8 @@ async function runMain(browser, cfg, acc) {
   let exp  = expectedCard(MAIN, P['all years'], o);
   let card = await readCard(page);
   const allYears = card;
-  ok('a fourth card, Cost Booked, follows Completed, In Progress and Awarded, counting by year of entry',
-    card && same(card.order, ['Completed', 'In Progress', 'Awarded', 'Cost Booked']) && card.basis === exp.basis
+  ok('a fourth card, Cost Booked, follows Completed, In Progress and Awarded, counting by year of entry, with Invoiced vs Cost after it',
+    card && same(card.order, ['Completed', 'In Progress', 'Awarded', 'Cost Booked', 'Invoiced vs Cost']) && card.basis === exp.basis
     && card.heads[0] === 'Year', card ? JSON.stringify([card.order, card.basis, card.heads[0]]) : 'no Cost Booked card');
   const yearTitle = await page.evaluate(sel => { const y = document.querySelector(sel); return y ? y.title : null; }, SEL.year);
   ok('  the year picker\'s tooltip says it narrows Cost Booked too, to the entries dated in the period, except those of a '
@@ -4493,7 +4493,7 @@ async function runOutage(browser, cfg) {
      + 'jobs filed with Set years among them, their entries in hand all dated after their years, counting them on their own '
      + 'dates "for now" — "' + want + '" — first in the stack, the Completed card beneath it with its figures (3 jobs, '
      + '$200,000 contract), Cost Booked\'s note pointing to it and saying no more',
-    pg.out && shown && !lineDiff(line, want) && same(line.after, ['Completed', 'In Progress', 'Awarded', 'Cost Booked'])
+    pg.out && shown && !lineDiff(line, want) && same(line.after, ['Completed', 'In Progress', 'Awarded', 'Cost Booked', 'Invoiced vs Cost'])
     && done.jobs === '3' && done.contract === '$200,000' && !rowsDiff(card0, exp0) && !noteDiff(card0, exp0),
     lineDiff(line, want) || rowsDiff(card0, exp0) || noteDiff(card0, exp0) || JSON.stringify([line.after, done]));
   // Each job read whole by its own Daily Tracking's Reload, in turn: the line
@@ -4587,7 +4587,7 @@ async function runDown(browser, cfg) {
      + 'every entry, not only those more than 90 days old — "' + LINE + '" — first in the stack, the Completed card '
      + 'beneath it still showing its figures (2 jobs, $170,000 contract, $0 actual cost), and Cost Booked "No daily '
      + 'entries loaded yet.", its note pointing to the line and saying no more of it',
-    pg.out && shown && !lineDiff(line, LINE) && same(line.after, ['Completed', 'In Progress', 'Awarded', 'Cost Booked'])
+    pg.out && shown && !lineDiff(line, LINE) && same(line.after, ['Completed', 'In Progress', 'Awarded', 'Cost Booked', 'Invoiced vs Cost'])
     && done.jobs === '2' && done.contract === '$170,000' && done.actual === '$0'
     && Boolean(card) && card.empty === 'No daily entries loaded yet.' && card.note === POINTER,
     lineDiff(line, LINE) || JSON.stringify([line.after, done, card && card.empty, card && card.note]));

@@ -78,6 +78,8 @@ function makeHarness(src, indexKey, opts) {
     projectIds: (o.projectIds || []).slice(),
     lastProjIndexTs: o.lastProjIndexTs || 0,
     editing: false,
+    // A save of the page's own not landed yet (_projSavesPending).
+    saving: false,
     // Whether loadProjects()'s recovery pass rewrites the index this run.
     rewritesIndex: o.rewritesIndex || (() => false),
     // Ids loadProjects() ends up with, given the index it fetched. Default
@@ -90,6 +92,7 @@ function makeHarness(src, indexKey, opts) {
     console,
     apiGet: async () => world.server,
     _isEditing: () => world.editing,
+    _projSavesPending: () => world.saving,
     activeTab: 'cost',
     renderHomeTab: () => {},
     renderProjectInfoComputed: () => {},
@@ -210,6 +213,26 @@ const TICKS = 12;
       h.world.editing = false;
       await h.poll();
       assert('the deferred change lands once editing stops', h.world.loads === 1,
+        `${h.world.loads} loadProjects() calls`);
+    }
+
+    // ── 6b. A save of the page's own not landed defers the reload too —
+    //        read back, the job lost the edit on screen and the next save
+    //        wrote the stale copy over it — and it is not swallowed, nor
+    //        repeated once the save has landed. ──
+    {
+      const h = makeHarness(src, indexKey, {
+        server: { ids: ['a', 'b'], _ts: 500 },
+        projectIds: ['a', 'b'],
+        lastProjIndexTs: 500,
+      });
+      h.world.server = { ids: ['a', 'b', 'f'], _ts: 800 };
+      h.world.saving = true;
+      for (let i = 0; i < 3; i++) await h.poll();
+      assert('no reload while a save of the page\'s own has not landed', h.world.loads === 0);
+      h.world.saving = false;
+      for (let i = 0; i < TICKS; i++) await h.poll();
+      assert('the deferred change lands once, after the save has', h.world.loads === 1,
         `${h.world.loads} loadProjects() calls`);
     }
 

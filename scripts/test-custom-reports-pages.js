@@ -1131,6 +1131,8 @@ function planDom(page, src, role) {
     requireFn(src, 'updateBidItem', page.file), requireFn(src, 'patchBidItem', page.file), requireFn(src, '_doBidItemPut', page.file),
     // tracker.html keeps the bid saves that are out (for Procurement's read).
     'var _bidSavesOut = {};', fnSource(src, '_bidSaveOut') || '',
+    // Paving and Kiewit count the job saves out to the server (the jobs poll waits for them).
+    'var _projSavesOut = 0;', fnSource(src, '_projSaveOut') || '',
     sliceThrough(src, '/* The "Plan / Day" box on a bid row', "document.addEventListener('change', _bidPlanRateOnChange);", 'the Plan / Day helpers'),
   ].join('\n'));
   const flush = () => { const due = w.__timers.splice(0); due.forEach(fn => fn()); };

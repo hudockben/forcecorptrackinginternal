@@ -685,6 +685,55 @@
     .info-field textarea { resize: vertical; min-height: 90px; }
     .info-saved-badge { font-size: 0.7rem; color: var(--green); margin-left: 0.6rem; opacity: 0; transition: opacity 0.3s; }
     .info-saved-badge.show { opacity: 1; }
+    /* The Invoices list on the project card, under Contract & Financials. */
+    .inv-block { margin-top: 1.1rem; }
+    .inv-head { display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 0.5rem; }
+    .inv-title { font-size: 0.68rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: #888; }
+    .inv-hint { font-size: 0.7rem; color: var(--muted); flex: 1 1 18rem; }
+    .inv-add { font-size: 0.72rem; padding: 0.25rem 0.7rem; margin-left: auto; }
+    .inv-table-wrap { overflow-x: auto; }
+    .inv-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    .inv-table th { text-align: left; font-size: 0.6rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+      color: var(--muted); padding: 0 0.35rem 0.3rem; border: 0; background: none; }
+    .inv-table td { padding: 0.2rem 0.35rem; border: 0; vertical-align: middle; }
+    .inv-table th.num, .inv-table td.num input { text-align: right; }
+    .inv-table input { width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+      color: var(--text); font-family: inherit; font-size: 0.82rem; padding: 0.35rem 0.5rem; }
+    .inv-table input:focus { outline: none; border-color: var(--green); }
+    .inv-table input:disabled { color: var(--muted); }
+    .inv-table td:nth-child(1) { width: 9.5rem; min-width: 9.5rem; }
+    .inv-table td:nth-child(2) { width: 8rem; min-width: 7rem; }
+    .inv-table td:nth-child(3) { width: 9rem; min-width: 8rem; }
+    .inv-table td:nth-child(4) { min-width: 10rem; }
+    .inv-table td.inv-del { width: 1.8rem; text-align: center; }
+    /* No date: it counts in no year, quarter or month until it has one. */
+    .inv-table tr.inv-undated td:first-child input { border-color: var(--yellow); }
+    .inv-empty { font-size: 0.78rem; color: var(--muted); padding: 0.2rem 0 0.4rem; }
+    .inv-years-table { margin-top: 0.75rem; border-collapse: collapse; font-size: 0.78rem; font-variant-numeric: tabular-nums; }
+    .inv-years-table th { font-size: 0.6rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
+      text-align: right; padding: 0 0.75rem 0.3rem; border: 0; border-bottom: 1px solid var(--border); background: none; }
+    .inv-years-table td { text-align: right; padding: 0.3rem 0.75rem; border: 0; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    .inv-years-table th:first-child, .inv-years-table td:first-child { text-align: left; padding-left: 0; }
+    .inv-years-table tr.inv-years-none td:first-child { color: var(--muted); font-style: italic; }
+    .inv-years-table tfoot td { font-weight: 700; border-bottom: 0; }
+    .inv-years-note { font-size: 0.68rem; color: var(--muted); margin-top: 0.4rem; line-height: 1.45; max-width: 75ch; }
+    .inv-years-wrap { overflow-x: auto; }
+    /* A phone: each invoice on two lines — its date and amount, then its
+       number and note — with its delete beside them, and no headings, which
+       the boxes' own hints stand in for; the years scroll within the card. */
+    @media (max-width: 600px) {
+      .inv-table thead { display: none; }
+      .inv-table, .inv-table tbody { display: block; }
+      .inv-table tr { display: grid; grid-template-columns: 1fr 1fr auto; gap: 0.3rem 0.4rem; padding: 0.4rem 0;
+        border-bottom: 1px solid var(--border); }
+      .inv-table td { display: block; width: auto !important; min-width: 0 !important; padding: 0; }
+      .inv-table td:nth-child(1) { grid-column: 1; grid-row: 1; }
+      .inv-table td:nth-child(3) { grid-column: 2; grid-row: 1; }
+      .inv-table td:nth-child(2) { grid-column: 1; grid-row: 2; }
+      .inv-table td:nth-child(4) { grid-column: 2; grid-row: 2; }
+      .inv-table td.inv-del { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
+      .inv-years-table th, .inv-years-table td { padding-left: 0.45rem; padding-right: 0.45rem; }
+    }
 
     /* ── Project Cards ── */
     .proj-wrap { padding: 1.25rem; max-width: 1200px; margin: 0 auto; }
@@ -6145,9 +6194,9 @@ function _homePeriodName(period) {
  *  hand and otherOut dated otherwise: unreadOut of those by a date whose
  *  month cannot be read, the rest with no date of the stage's kind in it. */
 function _homePeriodView(stageTotals, period) {
-  const SUMS = ['contract', 'bid', 'actual', 'profit', 'profitBase', 'gp', 'gpJobs'];
+  const SUMS = ['contract', 'bid', 'actual', 'profit', 'profitBase', 'gp', 'gpJobs', 'invoiced'];
   const bucket = () => ({ jobs: 0, contract: 0, bid: 0, actual: 0, profit: 0, profitBase: 0,
-                          gp: 0, gpJobs: 0, subst: 0, noContract: 0, list: [] });
+                          gp: 0, gpJobs: 0, subst: 0, noContract: 0, invoiced: 0, list: [] });
   const view = {};
   Object.keys(stageTotals).forEach(stage => {
     const v = { rows: {}, totals: bucket(), handSetOut: 0, otherOut: 0, unreadOut: 0 };
@@ -6367,6 +6416,68 @@ function _homeCostView(projects, period, rowCost, today) {
   afterOut.jobs.sort((a, b) => b.cost - a.cost || a.name.localeCompare(b.name));
   [lateAway, ...Object.values(awayBy)].forEach(t => { t.years.sort(); t.dated.sort(); t.names.sort((a, b) => a.localeCompare(b)); });
   return { rows, totals, undatedOut, unreadOut, lateOut, lateAway, awayBy, afterIn, afterOut, ahead, years: [...years] };
+}
+
+/** What was invoiced in the period: every job's invoices (_invLines), each
+ *  counted in the period its own date falls in, as Cost Booked counts daily
+ *  entries, whatever the job's stage or dates. Rows go as Cost Booked's do:
+ *  years for every year, months for a year or less. An invoice with no date —
+ *  the Invoiced to Date figure of a job keyed in before invoices were dated,
+ *  or a line whose date is still to be set — is in the every-year view's ''
+ *  row (No date) and in no year's: there it is noDateOut, { amount,
+ *  invoices, jobs: [{ id, name, amount }] }, most first. A line with no
+ *  amount carries nothing and is passed over. Each row and the totals keep
+ *  { jobs, invoices, amount, list }, a record per job — { id, name, stage,
+ *  status, amount, invoices } — for the breakdown. `years` is every year an
+ *  invoice is dated in, for the year picker. */
+function _homeInvoiceView(projects, period) {
+  const bucket = () => ({ jobs: 0, invoices: 0, amount: 0, list: [] });
+  const rows = {}, totals = bucket(), years = new Set();
+  const noDateOut = { amount: 0, invoices: 0, jobs: [] };
+  const y = (period && period.year) || '';
+  (projects || []).forEach(p => {
+    const name   = p['project-name'] || 'Untitled Project';
+    const stage  = _homeStageOf(p) || 'other';
+    const status = p['status'] || '';
+    const mine = {}, away = { amount: 0, invoices: 0 };
+    let amount = 0, n = 0;
+    _invLines(p).forEach(l => {
+      const v = _invAmount(l.amount);
+      if (Math.abs(v) < 0.005) return;
+      const d = _invDate(l);
+      if (d) years.add(d.slice(0, 4));
+      const key = d ? _homePeriodRow({ year: d.slice(0, 4), date: d }, period) : (y ? null : '');
+      if (key === null) {
+        if (!d) { away.amount += v; away.invoices++; }
+        return;
+      }
+      const x = mine[key] || (mine[key] = { amount: 0, invoices: 0 });
+      x.amount += v;
+      x.invoices++;
+      amount += v;
+      n++;
+    });
+    if (away.invoices) {
+      noDateOut.amount += away.amount;
+      noDateOut.invoices += away.invoices;
+      noDateOut.jobs.push({ id: p.id, name, amount: _invCents(away.amount) });
+    }
+    const keys = Object.keys(mine);
+    if (!keys.length) return;
+    const rec = x => ({ id: p.id, name, stage, status, amount: _invCents(x.amount), invoices: x.invoices });
+    keys.forEach(key => {
+      const x = mine[key];
+      const row = rows[key] || (rows[key] = bucket());
+      row.jobs++; row.invoices += x.invoices; row.amount += x.amount;
+      row.list.push(rec(x));
+    });
+    totals.jobs++; totals.invoices += n; totals.amount += amount;
+    totals.list.push(rec({ amount, invoices: n }));
+  });
+  [totals, ...Object.values(rows)].forEach(b => { b.amount = _invCents(b.amount); });
+  noDateOut.amount = _invCents(noDateOut.amount);
+  noDateOut.jobs.sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name));
+  return { rows, totals, noDateOut, years: [...years] };
 }
 
 /** The part-of-the-year picker, shown once a year is chosen. */
@@ -6864,7 +6975,7 @@ function renderHomeTab() {
   // breakdown lists, so a figure can always show what it added up.
   const homeStageOf = _homeStageOf;
   const stageBucket = () => ({ jobs: 0, contract: 0, bid: 0, actual: 0, profit: 0, profitBase: 0,
-                               gp: 0, gpJobs: 0, subst: 0, noContract: 0, list: [] });
+                               gp: 0, gpJobs: 0, subst: 0, noContract: 0, invoiced: 0, list: [] });
   // Added up from the jobs as they are when it runs: for the tab, and again
   // for each change of period (_homePeriodRedraw), which draws the cards
   // alone — rows that land after the tab is drawn, the history older than 90
@@ -6900,8 +7011,10 @@ function renderHomeTab() {
       // once per job and only where a figure reads it.
       let _proj;
       const projCost = () => (_proj === undefined ? (_proj = projectedCostForProject(p)) : _proj);
+      // What it has billed to date: its invoices added up, whatever their
+      // dates (_invTotal) — whole, as every figure here counts the job.
       const job = { contract: projContract, bid: projBid, actual: projActual,
-                    profit: 0, profitBase: 0, gp: 0, gpJobs: 0 };
+                    profit: 0, profitBase: 0, gp: 0, gpJobs: 0, invoiced: _invTotal(p) };
       // Only a job carrying a contract can contribute a profit figure; without
       // one there is no revenue to subtract the cost from. A finished job's
       // projected cost is its final cost, so there this is the GP it closed at.
@@ -6917,7 +7030,7 @@ function renderHomeTab() {
       const subst  = (p['status'] || '') === 'Substantially Complete';
       const basis  = _homeJobYear(p, stage);
       const detail = { ...job, id: p.id, name: p['project-name'] || 'Untitled Project', subst, basis, stage,
-                       bidLines: projBidLines, cost, earned, actualByYear };
+                       bidLines: projBidLines, cost, earned, actualByYear, invByYear: _invByYear(p) };
       const byYr   = stageYears[stage][basis.year] || (stageYears[stage][basis.year] = stageBucket());
       for (const c of [byYr, stageTotals[stage]]) {
         c.jobs++;
@@ -7027,7 +7140,7 @@ function renderHomeTab() {
   // a year chosen the rows go month by month.
   // A change of period draws the cards again through setView, without the
   // rest of the tab (setHomePeriod).
-  let period, byMonth, homeView, periodName, costView;
+  let period, byMonth, homeView, periodName, costView, invView;
   const setView = p => {
     period     = p;
     byMonth    = Boolean(p.year);
@@ -7035,6 +7148,8 @@ function renderHomeTab() {
     periodName = _homePeriodName(p);
     // The money spent in the period: every daily entry by its own date.
     costView   = _homeCostView(projectsList, p, dailyRowCost, _localDateStr());
+    // What was invoiced in the period: every invoice by its own date.
+    invView    = _homeInvoiceView(projectsList, p);
   };
   setView(_homePeriod);
   const thisMonth  = _localDateStr().slice(0, 7);
@@ -7055,12 +7170,14 @@ function renderHomeTab() {
     profit:   c => c.profitBase ? signed(c.profit) : '—',
     margin:   c => c.profitBase ? `<span style="${posNeg(c.profit)}">${fmtPct(marginOf(c))}</span>` : '—',
     gp:       c => c.gpJobs ? signed(c.gp) : '—',
+    invoiced: c => money0(c.invoiced),
   };
   const TIP = {
     contract: 'Contract value — the revised amount where there is one.',
     bid:      'Bid budget, change orders included.',
     variance: 'Bid budget less actual cost. Positive is under budget.',
     margin:   'Profit as a share of contract value, over the jobs that carry a contract.',
+    invoiced: 'Billed to date: each job\'s invoices added up, whatever date they carry. Invoiced vs Cost, below, has what was billed in each period.',
   };
   const yearsSpan = st => {
     if (byMonth) return `${({ done: 'finished', ip: 'started', aw: 'set to start' })[st]} in ${periodName}`;
@@ -7068,6 +7185,15 @@ function renderHomeTab() {
     return !ys.length ? 'no dates set' : ys.length === 1 ? ys[0] : `${ys[0]} – ${ys[ys.length - 1]}`;
   };
   const marginSub = (t, what) => t.profitBase ? `${fmtPct(marginOf(t))} ${what}` : 'no contract values';
+  // What is left to bill: each contract less what its job has invoiced, over
+  // the jobs that carry a contract — a job billed with none takes nothing
+  // off another's.
+  const leftToBill = c => c.list.reduce((s, j) => s + (j.profitBase ? j.contract - j.invoiced : 0), 0);
+  const billSub = t => {
+    if (!t.profitBase) return 'no contract values';
+    const left = leftToBill(t);
+    return left >= 0.5 ? `${money0(left)} left to bill` : left <= -0.5 ? `${money0(-left)} over contract` : 'contracts fully billed';
+  };
   // f names the figure a tile shows, which is what its breakdown lists.
   const STAGES = [
     { key: 'done', label: 'Completed', color: statusTextColor('Complete'),
@@ -7077,11 +7203,12 @@ function renderHomeTab() {
       noneIn: n => `No job finished in ${n}.`,
       yearTip: 'The year the job finished: its Projected Completion, else its Start Date, else its last daily entry — unless a year is set for it with Set years.',
       none: 'No completed jobs yet.',
-      cols: [['jobs', 'Jobs'], ['contract', 'Contract'], ['bid', 'Bid Budget'], ['actual', 'Actual Cost'],
+      cols: [['jobs', 'Jobs'], ['contract', 'Contract'], ['invoiced', 'Invoiced'], ['bid', 'Bid Budget'], ['actual', 'Actual Cost'],
              ['pct', '% of Budget'], ['variance', 'Variance'], ['profit', 'GP'], ['margin', 'Margin']],
       tiles: t => [
         { f: 'jobs',     label: 'Completed Jobs', value: t.jobs, style: `color:${statusTextColor('Complete')}`, sub: yearsSpan('done') },
         { f: 'contract', label: 'Contract Value', value: money0(t.contract), style: 'color:var(--blue)', sub: 'completed work' },
+        { f: 'invoiced', label: 'Invoiced',       value: money0(t.invoiced), style: 'color:#38bdf8', sub: billSub(t) },
         { f: 'bid',      label: 'Bid Budget',     value: money0(t.bid), style: 'color:var(--green)', sub: 'with change orders' },
         { f: 'actual',   label: 'Actual Cost',    value: money0(t.actual), style: burnClr(pctOf(t.actual, t.bid)),
           sub: `${fmtPct(pctOf(t.actual, t.bid))} of bid budget` },
@@ -7096,12 +7223,13 @@ function renderHomeTab() {
       noneIn: n => `No job in progress started in ${n}.`,
       yearTip: 'The year the job started: its Start Date, else its Projected Completion, else its first daily entry of work (with none yet, its first daily entry) — unless a year is set for it with Set years.',
       none: 'Nothing in progress.',
-      cols: [['jobs', 'Jobs'], ['contract', 'Contract'], ['bid', 'Bid Budget'], ['actual', 'Actual Spend'],
+      cols: [['jobs', 'Jobs'], ['contract', 'Contract'], ['invoiced', 'Invoiced'], ['bid', 'Bid Budget'], ['actual', 'Actual Spend'],
              ['pct', '% Spent'], ['variance', 'Variance'], ['profit', 'Proj. Profit'], ['margin', 'Margin'],
              ['gp', 'GP Earned']],
       tiles: t => [
         { f: 'jobs',     label: 'Jobs In Progress', value: t.jobs, style: `color:${statusTextColor('In Progress')}`, sub: yearsSpan('ip') },
         { f: 'contract', label: 'Contract Value',   value: money0(t.contract), style: 'color:var(--blue)', sub: 'in progress jobs' },
+        { f: 'invoiced', label: 'Invoiced',         value: money0(t.invoiced), style: 'color:#38bdf8', sub: billSub(t) },
         { f: 'bid',      label: 'Bid Budget',       value: money0(t.bid), style: 'color:var(--green)', sub: 'with change orders' },
         { f: 'actual',   label: 'Actual Spend',     value: money0(t.actual), style: burnClr(pctOf(t.actual, t.bid)),
           sub: `${fmtPct(pctOf(t.actual, t.bid))} of bid budget` },
@@ -7197,6 +7325,7 @@ function renderHomeTab() {
     const ys = new Set([thisYear]);
     Object.keys(stageYears).forEach(s => Object.keys(stageYears[s]).forEach(y => { if (y) ys.add(y); }));
     costView.years.forEach(y => ys.add(y));
+    invView.years.forEach(y => ys.add(y));
     if (period.year) ys.add(period.year);
     return [...ys].sort((a, b) => b.localeCompare(a));
   };
@@ -7438,6 +7567,143 @@ function renderHomeTab() {
       </table>
       ${list.length > shown.length ? `<div class="stage-tip-more">…and ${list.length - shown.length} more. Click the figure to see them all.</div>` : ''}`;
   };
+  // ── Invoiced against cost: what was billed in the period, and spent ──
+  // Cost Booked counts money where it was spent. This counts the bills where
+  // they were sent — every invoice in the period its own date falls in, on
+  // any job — and sets them against the cost booked in the same period, row
+  // for row, so a job billed over two years shows in each what it billed and
+  // spent there. Its figures carry data-sb="inv|row|field" like the stages'.
+  const IV_LABEL = { amount: 'Invoiced', cost: 'Cost Booked', diff: 'Invoiced Less Cost', margin: 'Margin', jobs: 'Jobs Invoiced' };
+  const IV_TIP   = 'Each invoice counts in the period its own date falls in, on any job and whatever its stage or dates: the money billed in it. '
+                 + 'Invoices are keyed on each job\'s project card, under Contract & Financials. One with no date — the Invoiced to Date of a job keyed in before invoices were dated — counts in no year until it is dated. '
+                 + 'Cost Booked is the card above, row for row, and Invoiced Less Cost is what was billed in the period less what was spent in it.';
+  // A row's figures, '*' for the period's: invoiced, the cost booked in it,
+  // and the one less the other.
+  const ivFig = k => {
+    const i = k === '*' ? invView.totals : invView.rows[k];
+    const c = k === '*' ? costView.totals : costView.rows[k];
+    const amount = i ? i.amount : 0, cost = c ? c.total : 0;
+    return { amount, cost, diff: amount - cost, jobs: i ? i.jobs : 0, invoices: i ? i.invoices : 0 };
+  };
+  // Invoices with no date and entries whose date cannot be read are each in
+  // the No date row, and nothing says the one was for the other: that row sets
+  // neither against the other. Nor does a "month not set" row, which holds
+  // entries alone: an invoice always has its month.
+  const IV_SETS = { diff: true, margin: true };
+  const ivMargin = r => (r.amount >= 0.5 ? `<span style="${posNeg(r.diff)}">${fmtPct(r.diff / r.amount * 100)}</span>` : '—');
+  const ivCell = (k, r) => (k === 'amount' ? money0(r.amount) : k === 'cost' ? money0(r.cost)
+                          : k === 'diff' ? signed(r.diff) : k === 'margin' ? ivMargin(r) : r.jobs);
+  // "Woodland Hills, Moon Township and 3 more": the jobs an amount is on.
+  const ivNames = js => {
+    const xs = js.slice(0, 3).map(j => _cbEsc(j.name));
+    if (js.length > 3) xs.push(`${js.length - 3} more`);
+    return andList(xs);
+  };
+  const invoiceNotes = () => {
+    const notes = [], no = invView.noDateOut, row = invView.rows[''];
+    if (byMonth && no.invoices) {
+      notes.push(`${money0(no.amount)} invoiced on ${plural(no.jobs.length, 'job')} has no date, so it is in no period: ${ivNames(no.jobs)}. `
+        + `Each is dated on its job's project card, under Contract &amp; Financials.`);
+    } else if (!byMonth && row) {
+      const js = row.list.slice().sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name));
+      notes.push(`The "No date" row holds ${money0(row.amount)} invoiced with no date, on ${plural(js.length, 'job')} (${ivNames(js)}): `
+        + `it counts in no year until it is dated on the job's project card. A job keyed in before invoices were dated carries its Invoiced to Date that way.`);
+    }
+    if (loadLeft().length) notes.push('Daily entries that could not be loaded yet are left out of Cost Booked: the line over the cards says which.');
+    return notes.join(' ');
+  };
+  const invoiceCardHTML = () => {
+    const keys = [...new Set([...Object.keys(invView.rows), ...Object.keys(costView.rows)])].sort(_homePeriodOrder);
+    const t    = ivFig('*');
+    const any  = invView.totals.invoices > 0 || invView.noDateOut.invoices > 0;
+    const IV_COLS = [['amount', 'Invoiced'], ['cost', 'Cost Booked'], ['diff', 'Invoiced Less Cost'], ['margin', 'Margin']];
+    const tiles = [
+      { f: 'amount', label: IV_LABEL.amount, value: money0(t.amount), style: 'color:var(--stage)',
+        sub: t.invoices ? `${plural(t.invoices, 'invoice')} on ${plural(t.jobs, 'job')}` : `none dated in ${periodName}` },
+      { f: 'cost',   label: IV_LABEL.cost,   value: money0(t.cost), style: '', sub: 'as the card above' },
+      { f: 'diff',   label: IV_LABEL.diff,   value: money0(t.diff), style: posNeg(t.diff),
+        sub: (t.amount >= 0.5 ? `${fmtPct(t.diff / t.amount * 100)} of what was invoiced` : 'nothing invoiced')
+          + (!byMonth && invView.rows[''] ? `, ${money0(invView.rows[''].amount)} with no date in it` : '') },
+    ];
+    const rows = keys.map(y => {
+      const r   = ivFig(y);
+      const cls = (y === '' || /\?$/.test(y)) ? 'stage-yr-none' : (y === thisYear || y === thisMonth) ? 'stage-yr-now' : '';
+      return `<tr${cls ? ` class="${cls}"` : ''}>
+            <td data-sb="inv|${y}|year">${esc(_homePeriodLabel(y))}</td>${IV_COLS.map(([k]) => ((y === '' || /\?$/.test(y)) && IV_SETS[k]
+              ? '<td>—</td>' : `<td data-sb="inv|${y}|${k}">${ivCell(k, r)}</td>`)).join('')}
+          </tr>`;
+    }).join('');
+    const notes = any ? invoiceNotes() : '';
+    return `
+    <section class="stage-card" style="--stage:#38bdf8">
+      <div class="stage-card-head">
+        <span class="stage-dot"></span>
+        <span class="stage-name">Invoiced vs Cost</span>
+        <span class="stage-basis" title="${esc(IV_TIP)}">${byMonth ? 'by month of invoice' : 'by year of invoice'}</span>
+      </div>
+      ${!any ? `<div class="stage-empty">No invoices yet. Add them on each job's project card, under Contract &amp; Financials: each counts in the period it is dated, against the cost booked there.</div>`
+        : !keys.length ? `<div class="stage-empty">No invoice or daily entry dated in ${periodName}.</div>` : `
+      <div class="home-metric-strip stage-strip">${tiles.map(tileHTML({ key: 'inv' })).join('')}
+      </div>
+      <div class="stage-table-wrap">
+        <table class="stage-table">
+          <thead><tr>
+            <th title="${esc(IV_TIP)}">${byMonth ? 'Month' : 'Year'}</th>${IV_COLS.map(([, h]) => `<th>${h}</th>`).join('')}
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`}
+      ${notes ? `<div class="stage-note">${notes}</div>` : ''}
+    </section>`;
+  };
+  // A figure's breakdown: the jobs it is made of, each with what was invoiced
+  // and the cost booked in the row, high to low. Cost Booked's own figure
+  // lists its jobs as the card above does.
+  const ivJobs = yr => {
+    const i = yr === '*' ? invView.totals : invView.rows[yr];
+    const c = yr === '*' ? costView.totals : costView.rows[yr];
+    const by = new Map();
+    const at = j => by.get(String(j.id)) || by.set(String(j.id), { id: j.id, name: j.name, stage: j.stage, status: j.status,
+                                                                   amount: 0, invoices: 0, cost: 0 }).get(String(j.id));
+    (i ? i.list : []).forEach(j => { const r = at(j); r.amount += j.amount; r.invoices += j.invoices; });
+    (c ? c.list : []).forEach(j => { at(j).cost += j.cost; });
+    return [...by.values()];
+  };
+  const invTipHTML = (yr, field, full) => {
+    if (field === 'cost') return costTipHTML(yr, 'total', full);
+    const f    = field === 'year' ? 'amount' : field;
+    if (!IV_LABEL[f]) return '';
+    const all  = yr === '*';
+    const r    = ivFig(yr);
+    const billedOnly = f === 'amount' || f === 'jobs';
+    const list = ivJobs(yr).filter(j => !billedOnly || Math.abs(j.amount) >= 0.005)
+      .sort((a, b) => (billedOnly ? b.amount - a.amount : (b.amount - b.cost) - (a.amount - a.cost)) || a.name.localeCompare(b.name));
+    const shown = full ? list : list.slice(0, STAGE_TIP_MAX);
+    const where = all ? periodName : _homePeriodLabel(yr);
+    const which = yr === '' ? 'with no date' : all && !byMonth ? 'in every year' : `dated in ${where}`;
+    const how = billedOnly
+      ? `Each invoice ${which}, on any job, added up by job.${yr === '' ? ' It counts in no year until it is dated on the job\'s project card.' : ''}`
+      : `What each job invoiced ${which}, less the cost booked ${yr === '' ? 'on its daily entries whose date cannot be read' : `in ${all && !byMonth ? 'every year' : where}`}, as Cost Booked counts it. `
+        + (f === 'margin' ? 'The margin is the total less the cost, over the total invoiced.' : 'Added up by job.');
+    const cols = billedOnly ? [['amount', 'Invoiced'], ['invoices', 'Invoices']]
+                            : [['amount', 'Invoiced'], ['cost', 'Cost Booked'], ['diff', 'Difference']];
+    const cell = (k, j) => (k === 'amount' ? money0(j.amount) : k === 'cost' ? money0(j.cost)
+                          : k === 'diff' ? signed(j.amount - j.cost) : j.invoices);
+    const sum  = k => list.reduce((s, j) => s + (k === 'diff' ? j.amount - j.cost : j[k]), 0);
+    const foot = k => (k === 'amount' ? money0(sum('amount')) : k === 'cost' ? money0(sum('cost'))
+                     : k === 'diff' ? signed(sum('diff')) : sum('invoices'));
+    const nameCell = j => _cbEsc(j.name) + `<div class="stage-tip-sub">now ${esc(j.status || 'with no status')}</div>`;
+    return `
+      <div class="stage-tip-head"><span>Invoiced vs cost · ${esc(where)}</span>${full ? '<button type="button" class="stage-tip-close" aria-label="Close">&#10005;</button>' : ''}</div>
+      <div class="stage-tip-fig"><span>${IV_LABEL[f]}</span><strong>${ivCell(f, r)}</strong></div>
+      <div class="stage-tip-how">${how}</div>
+      ${list.length ? `<table class="stage-tip-table">
+        <thead><tr><th>Job</th>${cols.map(([k, h]) => `<th${k === (billedOnly ? 'amount' : 'diff') ? ' class="hl"' : ''}>${h}</th>`).join('')}</tr></thead>
+        <tbody>${shown.map(j => `<tr><td>${nameCell(j)}</td>${cols.map(([k]) => `<td${k === (billedOnly ? 'amount' : 'diff') ? ' class="hl"' : ''}>${cell(k, j)}</td>`).join('')}</tr>`).join('')}</tbody>
+        ${list.length > 1 ? `<tfoot><tr><td>Total · ${plural(list.length, 'job')}</td>${cols.map(([k]) => `<td${k === (billedOnly ? 'amount' : 'diff') ? ' class="hl"' : ''}>${foot(k)}</td>`).join('')}</tr></tfoot>` : ''}
+      </table>` : `<div class="stage-tip-note">No invoice ${which}.</div>`}
+      ${list.length > shown.length ? `<div class="stage-tip-more">…and ${list.length - shown.length} more. Click the figure to see them all.</div>` : ''}`;
+  };
   // While a failed read of the daily rows is tried again (_drBackfillFailed):
   // one line over every card, for the jobs still waiting. Their entries are
   // missing from the stages' costs and margins as from Cost Booked — Completed
@@ -7471,7 +7737,7 @@ function renderHomeTab() {
   };
   const stageHTML = projectsList.length === 0 ? '' : `
     <p class="home-section-title">Jobs by Stage &amp; Year${atRiskHTML}${periodHTML}<span class="stage-hint">Hover or tap any figure to see how it adds up</span>${perm.canEdit ? '<button type="button" class="stage-years-btn" onclick="openHomeYears(\'\', _homePeriod.year || undefined)">Set years&hellip;</button>' : ''}</p>
-    <div class="stage-stack">${loadNoteHTML()}${STAGES.map(stageCardHTML).join('')}${costCardHTML()}
+    <div class="stage-stack">${loadNoteHTML()}${STAGES.map(stageCardHTML).join('')}${costCardHTML()}${invoiceCardHTML()}
     </div>`;
 
   // ── How each figure was compiled: the hover breakdown ──
@@ -7514,6 +7780,9 @@ function renderHomeTab() {
     spent:    { h: () => 'Cost to Date', cell: j => j.earned ? $0(j.actual) : '—',
                 tot: c => $0(sumOf(c.list, j => j.earned && j.actual)) },
     gp:       { h: () => 'GP Earned', cell: j => CELL.gp(j), tot: c => CELL.gp(c) },
+    invoiced: { h: () => 'Invoiced', cell: j => $0(j.invoiced), tot: c => $0(c.invoiced) },
+    left:     { h: () => 'Left to Bill', cell: j => j.profitBase ? signed(j.contract - j.invoiced) : '—',
+                tot:  c => c.profitBase ? signed(leftToBill(c)) : '—' },
   };
   // Which columns explain which figure, and how the jobs are ordered: by the
   // figure, high to low, with any job the figure leaves out at the bottom.
@@ -7529,6 +7798,7 @@ function renderHomeTab() {
     profit:   { cols: () => PROFIT_COLS, key: j => j.profitBase ? j.profit : -Infinity },
     margin:   { cols: () => PROFIT_COLS, key: j => j.profitBase ? j.profit / j.profitBase : -Infinity },
     gp:       { cols: () => ['contract', 'gpPct', 'earned', 'spent', 'gp'], key: j => j.gpJobs ? j.gp : -Infinity },
+    invoiced: { cols: () => ['contract', 'invoiced', 'left'], key: j => j.invoiced },
   };
   const HOW = {
     jobs:     (st, all) => all ? `${byMonth ? st.monthTip : st.yearTip} Each job counts in its one ${byMonth ? 'month' : 'year'}, whole.${byMonth ? ` Only the jobs whose ${st.own} falls in ${periodName} are here${period.part ? '' : `, with the rest of ${period.year}'s, those with no month, in the "month not set" row`}.` : ''}`
@@ -7544,6 +7814,7 @@ function renderHomeTab() {
                        aw:   'Contract value less projected cost — with nothing spent yet, its bid budget — for each job with a contract, added up.' })[st.key],
     margin:   () => 'Total profit ÷ total contract value, over the jobs with a contract — worked on the totals, so a bigger job weighs more.',
     gp:       () => 'Each job earns its contract in proportion to cost to date over projected cost (its % complete). GP earned is that earned share of the contract less cost to date, added up.',
+    invoiced: () => "Each job's invoices added up, whatever date they carry: what it has billed to date. Left to Bill is its contract value less that, on a job with a contract. Invoiced vs Cost, below, has what was billed in each period.",
   };
   const nameCell = (j, f) => {
     const subs = [];
@@ -7553,6 +7824,11 @@ function renderHomeTab() {
     if (['actual', 'pct', 'variance'].includes(f)) {
       const ys = Object.keys(j.actualByYear).filter(y => nz(j.actualByYear[y])).sort(byYearAsc);
       if (ys.length > 1) subs.push('entries: ' + ys.map(y => `${y || 'no date'} ${$0(j.actualByYear[y])}`).join(' · '));
+    }
+    // A job billed over years, or with an invoice still to be dated: when.
+    if (f === 'invoiced') {
+      const ys = Object.keys(j.invByYear || {}).filter(y => nz(j.invByYear[y])).sort(byYearAsc);
+      if (ys.length > 1 || ys[0] === '') subs.push('invoices: ' + ys.map(y => `${y || 'no date'} ${$0(j.invByYear[y])}`).join(' · '));
     }
     return _cbEsc(j.name) + subs.map(s => `<div class="stage-tip-sub">${s}</div>`).join('');
   };
@@ -7580,7 +7856,7 @@ function renderHomeTab() {
     // reach the stages as they reach Cost Booked, which reads them afresh.
     addUpStages();
     setView(p);
-    stack.innerHTML = loadNoteHTML() + STAGES.map(stageCardHTML).join('') + costCardHTML();
+    stack.innerHTML = loadNoteHTML() + STAGES.map(stageCardHTML).join('') + costCardHTML() + invoiceCardHTML();
     _homeWriting = true;
     try { syncYearOptions(); }
     finally { _homeWriting = false; }
@@ -7589,6 +7865,7 @@ function renderHomeTab() {
   _homeStageTipBuild = (key, full) => {
     const [sk, yr, field] = String(key).split('|');
     if (sk === 'cost') return costTipHTML(yr, field, full);
+    if (sk === 'inv')  return invTipHTML(yr, field, full);
     const f   = field === 'year' ? 'jobs' : field;   // a year lists its jobs, as its Jobs count does
     const st  = STAGES.find(s => s.key === sk);
     const v   = homeView[sk];
@@ -9263,6 +9540,13 @@ function _bidSaveOut(projId, pr) {
   });
   out.add(t);
   return pr;
+}
+// Whether a job save of this page's has not landed: one waiting out its
+// debounce, a whole job's or a bid line's, or one out to the server
+// (_bidSavesOut holds both kinds). The jobs poll waits for them.
+function _projSavesPending() {
+  return Object.keys(_saveProjTimers).length > 0 || Object.keys(_biSavePending).length > 0
+    || Object.keys(_bidSavesOut).length > 0;
 }
 function _putProjectThenRenamedLines(id, p, opts) {
   const lines = _bidRenamedLines[id] ? [..._bidRenamedLines[id]] : [];
@@ -18776,6 +19060,234 @@ function renderBidTable(projId, opts = {}) {
   if (bidViewProjId === projId) { _updateBidFilterButtons(); _renderBidOffBidBadge(projId); }
 }
 
+/* ── Invoices: what a job billed, and when ──────────────────────────────────
+   A job is billed in pieces — progress invoices, the final, the retention —
+   and a job that runs over the new year bills in both. Each invoice is a line
+   on the job, p.invoices: [{ id, date: 'YYYY-MM-DD' or '', amount, number,
+   note }], so what was billed counts in the year, quarter or month its
+   invoice is dated in — against the cost booked there on Home, where Home
+   has Cost Booked, and in Financials over a date range — and not all in the
+   year the job finished.
+   A job keyed in before there were lines carries one figure, p['invoiced']
+   (Invoiced to Date). Until its invoices are changed it reads as one line
+   with no date: its total stands, and it counts in no year, quarter or month
+   until the office dates it. No date is guessed for it, as Cost Booked
+   guesses none for an entry it cannot date. The first change to the job's
+   invoices writes that line out as a real one (_invOwn), with the same id.
+   p['invoiced'] is kept equal to the lines' total on every change (_invSync),
+   so whatever reads the old figure — Net Profit and Bonus Amount in
+   Financials, the custom reports — still reads what was billed. */
+const INV_LEGACY_ID = 'invoiced-to-date';
+
+/** An amount as the boxes keep it, '12500.5', as a number: parseFloat, as
+ *  every reader of Invoiced to Date takes it; 0 for none. */
+function _invAmount(v) {
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** To the cent, so a total of many lines is what they add up to on paper. */
+function _invCents(v) { return Math.round(v * 100) / 100 + 0; }
+
+/** A line's date, YYYY-MM-DD, or '' for none, or for one that is not a date. */
+function _invDate(line) {
+  const d = String((line && line.date) || '').trim().slice(0, 10);
+  return /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d) ? d : '';
+}
+
+/** The job's invoices, each a copy: its lines, or for a job with none yet,
+ *  its Invoiced to Date figure as one line with no date (`legacy`). */
+function _invLines(p) {
+  if (!p) return [];
+  if (Array.isArray(p.invoices)) return p.invoices.filter(l => l && typeof l === 'object').map(l => ({ ...l }));
+  const v = String(p['invoiced'] == null ? '' : p['invoiced']).trim();
+  return _invAmount(v) ? [{ id: INV_LEGACY_ID, date: '', amount: v, number: '', note: '', legacy: true }] : [];
+}
+
+/** What the job has billed: its invoices added up, to the cent. */
+function _invTotal(p) {
+  return _invCents(_invLines(p).reduce((s, l) => s + _invAmount(l.amount), 0));
+}
+
+/** What the job billed by the year its invoices are dated in, { 'YYYY':
+ *  amount }, with '' for the invoices that have no date. */
+function _invByYear(p) {
+  const out = {};
+  _invLines(p).forEach(l => {
+    const y = _invDate(l).slice(0, 4);
+    out[y] = (out[y] || 0) + _invAmount(l.amount);
+  });
+  Object.keys(out).forEach(y => { out[y] = _invCents(out[y]); });
+  return out;
+}
+
+/** The job's own list of invoices, to change. A job with none yet takes its
+ *  Invoiced to Date figure in as the first line, with no date. */
+function _invOwn(p) {
+  if (!Array.isArray(p.invoices)) p.invoices = _invLines(p).map(({ legacy, ...l }) => l);
+  return p.invoices;
+}
+
+/** After a change to the lines: Invoiced to Date follows their total. */
+function _invSync(p) {
+  const t = _invTotal(p);
+  p['invoiced'] = t ? String(t) : '';
+}
+
+/* The Invoices list on the project card, under Contract & Financials: one row
+   an invoice, with the year-by-year figures under it. A box being typed in is
+   never drawn again under the cursor: a change redraws the total and the
+   years alone (_invRefresh), and only adding or deleting a line draws the
+   list anew. */
+function _invMoney(v) { return (v < 0 ? '-$' : '$') + fmt(Math.abs(v)); }
+
+function _invTotalText(p) {
+  const t = _invTotal(p);
+  return t ? _invMoney(t) : '';
+}
+
+function _invBlockHTML(p) {
+  const lines = _invLines(p);
+  const can   = perm.canEdit;
+  const pid   = escJs(p.id);
+  const row = l => {
+    const d   = _invDate(l);
+    const lid = escJs(l.id);
+    const box = (field, ev) => can ? ` ${ev}="invSet('${pid}','${lid}','${field}',this.value,this)"` : ' disabled';
+    return `<tr data-inv="${_cbEsc(l.id)}"${d ? '' : ' class="inv-undated"'}>
+            <td><input type="date" value="${d}" aria-label="Invoice date"
+              title="The date it was billed. With none, it counts in no year, quarter or month"${box('date', 'onchange')}></td>
+            <td><input type="text" value="${_cbEsc(l.number || '')}" placeholder="Invoice #" maxlength="40" aria-label="Invoice number"${box('number', 'oninput')}></td>
+            <td class="num"><input type="number" step="any" value="${_cbEsc(l.amount == null ? '' : l.amount)}" placeholder="0.00" aria-label="Amount"
+              title="A credit is keyed as a negative amount"${box('amount', 'oninput')}></td>
+            <td><input type="text" value="${_cbEsc(l.note || '')}" placeholder="${l.legacy ? 'Carried over from Invoiced to Date' : 'Note'}" maxlength="200" aria-label="Note"${box('note', 'oninput')}></td>
+            <td class="inv-del">${can ? `<button type="button" class="del-btn" title="Delete this invoice" aria-label="Delete this invoice" onclick="invDel('${pid}','${lid}')">&#10005;</button>` : ''}</td>
+          </tr>`;
+  };
+  return `
+        <div class="inv-head">
+          <span class="inv-title">Invoices</span>
+          <span class="inv-hint">Each counts in the year, quarter or month it is dated, set against the cost dated there.</span>
+          ${can ? `<button type="button" class="btn btn-ghost inv-add" onclick="invAdd('${pid}')">+ Add Invoice</button>` : ''}
+        </div>
+        ${lines.length ? `<div class="inv-table-wrap">
+          <table class="inv-table">
+            <thead><tr><th>Date</th><th>Invoice #</th><th class="num">Amount</th><th>Note</th><th></th></tr></thead>
+            <tbody>${lines.map(row).join('')}</tbody>
+          </table>
+        </div>` : `<div class="inv-empty">No invoices yet.${can ? ' Add one for each bill sent, dated the day it went out.' : ''}</div>`}
+        <div class="inv-years" id="inv-years-${_cbEsc(p.id)}">${_invYearsHTML(p)}</div>`;
+}
+
+/* The job's invoices against its cost, year by year: what was billed on the
+   invoices dated in each year, and the cost of the daily entries dated in it,
+   as the job's Actual Cost adds them up. Drawn once the job has an invoice. */
+function _invYearsHTML(p) {
+  if (!_invLines(p).length) return '';
+  const inv  = _invByYear(p);
+  const cost = {};
+  let costAll = 0;
+  (p.dailyRows || []).forEach(r => {
+    const v = dailyRowCost(r) || 0;
+    const y = _dailySortDate(r.date, '').slice(0, 4);
+    cost[y] = (cost[y] || 0) + v;
+    costAll += v;
+  });
+  const nz    = v => Math.abs(v || 0) >= 0.005;
+  const diff  = v => `<span style="color:var(--${v >= 0 ? 'green' : 'red'})">${_invMoney(v)}</span>`;
+  const years = [...new Set([...Object.keys(inv), ...Object.keys(cost)])]
+    .filter(y => y && (nz(inv[y]) || nz(cost[y])))
+    .sort((a, b) => b.localeCompare(a));
+  const rows = years.map(y => {
+    const i = inv[y] || 0, c = cost[y] || 0;
+    return `<tr><td>${y}</td><td>${_invMoney(i)}</td><td>${_invMoney(c)}</td><td>${diff(i - c)}</td></tr>`;
+  });
+  const noDateInv = inv[''] || 0, noDateCost = cost[''] || 0;
+  if (nz(noDateInv) || nz(noDateCost)) {
+    rows.push(`<tr class="inv-years-none"><td>No date</td><td>${nz(noDateInv) ? _invMoney(noDateInv) : '—'}</td><td>${nz(noDateCost) ? _invMoney(noDateCost) : '—'}</td><td>—</td></tr>`);
+  }
+  const total = _invTotal(p);
+  const notes = ['Invoiced by the date on each invoice; cost by the date of each daily entry.'];
+  if (nz(noDateInv)) notes.push(`${_invMoney(noDateInv)} invoiced has no date, so it counts in no year: set the date it was billed.`);
+  if (nz(noDateCost)) notes.push(`${_invMoney(noDateCost)} of cost is on daily entries whose date cannot be read.`);
+  if (typeof _drHistoryIn === 'function' && !_drHistoryIn(p)) {
+    notes.push('Daily entries more than 90 days old are still loading, so the cost here leaves them out until they land.');
+  }
+  const late = typeof _homeLateYear === 'function' ? _homeLateYear(p) : '';
+  if (late) notes.push(`On Home, Cost Booked counts this job's entries in ${late}, the year it is filed under with Set years.`);
+  return `
+          <div class="inv-years-wrap"><table class="inv-years-table">
+            <thead><tr><th>Year</th><th>Invoiced</th><th>Cost</th><th>Invoiced &minus; Cost</th></tr></thead>
+            <tbody>${rows.join('')}</tbody>
+            <tfoot><tr><td>Total</td><td>${_invMoney(total)}</td><td>${_invMoney(costAll)}</td><td>${diff(total - costAll)}</td></tr></tfoot>
+          </table></div>
+          <div class="inv-years-note">${notes.join(' ')}</div>`;
+}
+
+/** Draws the job's Invoices list anew, and its Invoiced to Date. */
+function _invRender(p) {
+  const host = document.getElementById('inv-block-' + p.id);
+  if (host) host.innerHTML = _invBlockHTML(p);
+  _invRefresh(p);
+}
+
+/** Brings Invoiced to Date and the years under the list up to date, without
+ *  drawing the boxes again. `el`, the box changed, marks its row dated or not. */
+function _invRefresh(p, el, line) {
+  const tot = document.getElementById('inv-total-' + p.id);
+  if (tot) tot.value = _invTotalText(p);
+  const yrs = document.getElementById('inv-years-' + p.id);
+  if (yrs) yrs.innerHTML = _invYearsHTML(p);
+  const tr = el && el.closest ? el.closest('tr') : null;
+  if (tr && line) tr.classList.toggle('inv-undated', !_invDate(line));
+}
+
+/** A box of an invoice changed: its date, number, amount or note. */
+function invSet(projId, lineId, field, value, el) {
+  const p = getProj(projId); if (!p || !perm.canEdit) return;
+  if (!['date', 'number', 'amount', 'note'].includes(field)) return;
+  const line = _invOwn(p).find(l => String(l.id) === String(lineId));
+  // Gone from the job in hand — the job was read again from the server since
+  // the list was drawn, without it: the list is drawn as the job now stands.
+  if (!line) { _invRender(p); return; }
+  // A number half typed ('1500.', '-') reads as '' while it is: not taken
+  // for the amount, which the next key gives in full.
+  if (field === 'amount' && el && el.validity && el.validity.badInput) return;
+  line[field] = field === 'date' ? (_invDate({ date: value }) || '') : String(value == null ? '' : value);
+  _invSync(p);
+  saveProject(projId);
+  _invRefresh(p, el, line);
+}
+
+/** A new invoice at the foot of the list, its date box ready to type in. */
+function invAdd(projId) {
+  const p = getProj(projId); if (!p || !perm.canEdit) return;
+  const line = { id: uid(), date: '', amount: '', number: '', note: '' };
+  _invOwn(p).push(line);
+  _invSync(p);
+  saveProject(projId);
+  _invRender(p);
+  const host = document.getElementById('inv-block-' + p.id);
+  const box  = host && host.querySelector(`tr[data-inv="${CSS.escape(line.id)}"] input[type="date"]`);
+  if (box) box.focus();
+}
+
+/** Takes an invoice off the job, once asked where it carries an amount. */
+function invDel(projId, lineId) {
+  const p = getProj(projId); if (!p || !perm.canEdit) return;
+  const at = _invLines(p).find(l => String(l.id) === String(lineId));
+  if (!at) { _invRender(p); return; }
+  const amt = _invAmount(at.amount), d = _invDate(at);
+  if (amt && !confirm(`Delete the invoice${at.number ? ' ' + at.number : ''} for ${_invMoney(amt)}`
+      + `${d ? ` dated ${d.slice(5, 7)}/${d.slice(8, 10)}/${d.slice(0, 4)}` : ''}?`)) return;
+  const list = _invOwn(p);
+  const i = list.findIndex(l => String(l.id) === String(lineId));
+  if (i >= 0) list.splice(i, 1);
+  _invSync(p);
+  saveProject(projId);
+  _invRender(p);
+}
+
 function projectCardHTML(p) {
   const name   = p['project-name'] || 'Untitled Project';
   const meta   = [p['job-number'], p['client']].filter(Boolean).join(' · ');
@@ -18960,13 +19472,14 @@ function projectCardHTML(p) {
           <input type="number" value="${esc(p['retention']||'')}" placeholder="10" step="any" min="0" max="100"
             oninput="updateProjectField('${p.id}','retention',this.value)"></div>
         <div class="info-field"><label>Invoiced to Date</label>
-          <input type="number" value="${esc(p['invoiced']||'')}" placeholder="0.00" step="any" min="0"
-            title="Billed to date — Analytics ▸ Financials figures Net Profit and Bonus from this"
-            oninput="updateProjectField('${p.id}','invoiced',this.value)"></div>
+          <input type="text" id="inv-total-${p.id}" value="${_invTotalText(p)}" disabled
+            style="color:var(--blue);cursor:default" placeholder="Sum of the invoices below"
+            title="The invoices below, added up — Analytics ▸ Financials figures Net Profit and Bonus from this"></div>
         <div class="info-field"><label>Total Bid Cost</label>
           <input type="text" value="${totalBid?'$'+fmt(totalBid):''}" disabled
             style="color:#86efac;cursor:default" placeholder="Sum of bid items below"></div>
       </div>
+      <div class="inv-block" id="inv-block-${p.id}">${_invBlockHTML(p)}</div>
     </div>
 
     <div class="info-section">
@@ -19055,12 +19568,16 @@ function renderProjectsTab() {
         style="background:#1a1a1a;border:1px solid #333;color:${projPage===totalPages-1?'#555':'#ccc'};padding:0.25rem 0.65rem;border-radius:4px;cursor:${projPage===totalPages-1?'not-allowed':'pointer'};font-size:0.78rem">Next ▶</button>
     </div>` : '';
 
+  // The cards open now stay open: drawn anew for a colleague's save (the
+  // poll), a card being read, or an invoice list being filled in, closed.
+  const openIds = new Set([...cardsEl.querySelectorAll('.proj-card.expanded')].map(c => c.id));
   cardsEl.innerHTML = filtered.length
     ? paginationHTML + pageItems.map(p => projectCardHTML(p)).join('') + paginationHTML
     : `<div class="proj-no-results">${terms.length
         ? 'No projects match your search terms.'
         : 'No projects yet. Click <strong>+ Add Project</strong> to get started.'}</div>`;
 
+  openIds.forEach(id => { const c = document.getElementById(id); if (c) c.classList.add('expanded'); });
   // Populate bid tables, daily tables, and PO sections after DOM is built
   pageItems.forEach(p => { renderBidTable(p.id); renderDailyTable(p.id); renderProjectPOs(p.id); });
 }
@@ -30887,8 +31404,13 @@ function _financialsRows() {
     const projected = projectedCostForProject(p);
     const gpE       = gpEarnedToDate(contract, actual, projected);
     // Nothing invoiced means nothing to take a profit or a bonus from yet, so
-    // both stay blank rather than posting the whole cost as a loss.
-    const invoiced  = parseFloat(p['invoiced']) || 0;
+    // both stay blank rather than posting the whole cost as a loss. What was
+    // billed is the job's invoices added up — for a job keyed in before they
+    // were dated, its one Invoiced to Date figure (_invLines).
+    const invoiced  = _invTotal(p);
+    // Each invoice by its date, for a date range (Invoiced in Range); those
+    // with no date are in no range.
+    const inv       = _invLines(p).map(l => ({ date: _invDate(l), amount: _invAmount(l.amount) }));
     const netProfit = invoiced ? _finCents(invoiced - actual) : null;
     const bonus     = invoiced ? _finBonusFor(netProfit, invoiced) : null;
     return {
@@ -30918,6 +31440,7 @@ function _financialsRows() {
       pctDone:  gpE ? gpE.pct : null,
       sqft: parseFloat(p['sqft']) || 0,
       invoiced, netProfit, manHours, bonus,
+      inv, noDateInv: _finCents(inv.reduce((s, l) => s + (l.date ? 0 : l.amount), 0)),
       // null until payroll's figures are in, so a column still loading is not
       // read as a job with no overtime.
       otHours: finOt ? ((finOt.get(String(p.id)) || {}).otHours || 0) : null,
@@ -30957,10 +31480,15 @@ function _financialsFiltered(rows) {
     if (q     && !(r.name.toLowerCase().includes(q) || String(r.job).toLowerCase().includes(q))) return;
     if (!ranged) { out.push(r); return; }
     // Worked inside the range, not merely spanning it: a job worked in March
-    // and again in June was not worked in April.
+    // and again in June was not worked in April. Or invoiced inside it: a job
+    // worked in December and billed in January is in January's figures too.
     const inside = r.dates.filter(d => (!lo || d >= lo) && (!hi || d <= hi));
-    if (!inside.length) return;
-    out.push({ ...r, rangeActual: inside.reduce((s, d) => s + r.byDate.get(d).cost, 0) });
+    const billed = (r.inv || []).filter(l => l.date && (!lo || l.date >= lo) && (!hi || l.date <= hi));
+    if (!inside.length && !billed.length) return;
+    const rangeActual   = inside.reduce((s, d) => s + r.byDate.get(d).cost, 0);
+    const rangeInvoiced = _finCents(billed.reduce((s, l) => s + l.amount, 0));
+    // What was billed in the range against what was spent in it.
+    out.push({ ...r, rangeActual, rangeInvoiced, rangeNet: _finCents(rangeInvoiced - rangeActual) });
   });
   return out;
 }
@@ -31001,13 +31529,16 @@ function _finPresetRange(key, today = new Date()) {
 }
 
 // The menu itself. Years come from the dates actually on file — no costing,
-// just the date strings — so a year nobody worked is never offered.
+// just the date strings — so a year nobody worked or invoiced in is never
+// offered.
 function _finRangeOptions(today = new Date()) {
   const y = today.getFullYear(), curQ = Math.floor(today.getMonth() / 3) + 1;
   const years = new Set([y]);
-  (projectsList || []).forEach(p => (p.dailyRows || []).forEach(r => {
-    if (/^\d{4}-/.test(r.date || '')) years.add(+r.date.slice(0, 4));
-  }));
+  (projectsList || []).forEach(p => {
+    (p.dailyRows || []).forEach(r => { if (/^\d{4}-/.test(r.date || '')) years.add(+r.date.slice(0, 4)); });
+    // A year a job was only billed in — the final invoice in January.
+    _invLines(p).forEach(l => { const d = _invDate(l); if (d) years.add(+d.slice(0, 4)); });
+  });
   const sel = finFilters.preset || '';
   const opt = (v, label) => `<option value="${v}"${v === sel ? ' selected' : ''}>${label}</option>`;
   return opt('', 'All dates')
@@ -31096,6 +31627,11 @@ function _financialsTotals(rows) {
     bid:       sum('bid'),
     actual:    sum('actual'),
     rangeActual: sum('rangeActual'),
+    rangeInvoiced: sum('rangeInvoiced'),
+    rangeNet:    sum('rangeNet'),
+    // Billed with no date, so in no range: the amount and the jobs it is on.
+    noDateInv:   sum('noDateInv'),
+    noDateJobs:  rows.filter(r => Math.abs(r.noDateInv || 0) >= 0.005).length,
     projected: sum('projected'),
     profit:      withContract.length ? withContract.reduce((s, r) => s + r.profit,    0) : null,
     profitBase:  withContract.reduce((s, r) => s + r.contract, 0),
@@ -31217,13 +31753,13 @@ function renderFinancials(opts = {}) {
       <input id="fin-q" type="search" placeholder="Job name or number" value="${esc(finFilters.q)}"
         style="${inp};min-width:200px" oninput="finSetFilter('q', this.value)">
       <span style="display:inline-flex;gap:0.35rem;align-items:center"
-        title="Show the jobs that were worked in this period — a daily entry dated inside it">
+        title="Show the jobs that were worked or invoiced in this period — a daily entry or an invoice dated inside it">
         <select id="fin-preset" style="${inp}${_finHasRange() ? ';border-color:var(--green)' : ''}"
           onchange="finSetPreset(this.value)">${_finRangeOptions()}</select>
-        <input id="fin-from" type="date" value="${esc(finFilters.from)}" title="Worked from"
+        <input id="fin-from" type="date" value="${esc(finFilters.from)}" title="From"
           style="${inp}" onchange="finSetDate('from', this.value)">
         <span style="color:var(--muted);font-size:0.75rem">–</span>
-        <input id="fin-to" type="date" value="${esc(finFilters.to)}" title="Worked through"
+        <input id="fin-to" type="date" value="${esc(finFilters.to)}" title="Through"
           style="${inp}" onchange="finSetDate('to', this.value)">
       </span>
       <button class="btn btn-ghost" style="font-size:0.74rem;padding:0.22rem 0.6rem" onclick="finClearFilters()">Clear</button>
@@ -31297,7 +31833,7 @@ function _renderFinancialsTable() {
   // The heading holds the way out, so it renders even when nothing is left to
   // list — otherwise an empty result hides the control that recovers from it.
   const head = `<p class="home-section-title" style="margin-top:0">Financials <span style="font-weight:400">(${count})</span>`
-    + (ranged ? ` <span style="font-weight:400;color:var(--muted)">· worked ${esc(_finRangeLabel())}</span>` : '') + '</p>';
+    + (ranged ? ` <span style="font-weight:400;color:var(--muted)">· worked or invoiced ${esc(_finRangeLabel())}</span>` : '') + '</p>';
 
   if (!rows.length) { el.innerHTML = head + '<div class="home-empty">No jobs match these filters.</div>'; return; }
 
@@ -31324,7 +31860,9 @@ function _renderFinancialsTable() {
       <td class="pt-num" style="${profCol(r.profit)}">${r.profit === null ? '—' : signed(r.profit) + pctSpan(r.profit, r.contract)}</td>
       <td class="pt-num" style="${profCol(r.gpEarned)}"${r.gpEarned === null ? '' : ` title="${(r.pctDone * 100).toFixed(1)}% complete · $${fmt(r.earned)} of the contract earned"`}>${r.gpEarned === null ? '—' : signed(r.gpEarned) + pctSpan(r.gpEarned, r.earned)}</td>
       <td class="pt-num" style="${split}color:var(--blue)">${money(r.invoiced)}</td>
+      ${ranged ? `<td class="pt-num" style="color:var(--blue)"${r.noDateInv ? ` title="${_invMoney(r.noDateInv)} more invoiced with no date, which is in no range"` : ''}>${money(r.rangeInvoiced)}</td>` : ''}
       <td class="pt-num" style="${profCol(r.netProfit)}">${r.netProfit === null ? '—' : signed(r.netProfit) + pctSpan(r.netProfit, r.invoiced)}</td>
+      ${ranged ? `<td class="pt-num" style="${profCol(r.rangeNet)}">${signed(r.rangeNet) + pctSpan(r.rangeNet, r.rangeInvoiced)}</td>` : ''}
       <td class="pt-num">${hours(r.manHours)}</td>
       <td class="pt-num"${otTitle(r.ot)}>${otCell(r.otHours)}</td>
       <td class="pt-num" style="${profCol(r.bonus)}">${r.bonus === null ? '—' : signed(r.bonus) + perHour(r.bonusPerHour)}</td>
@@ -31347,8 +31885,10 @@ function _renderFinancialsTable() {
           <th title="Estimated final cost — never less than what has already been spent">Projected Cost</th>
           <th title="Contract minus projected final cost">Projected Profit</th>
           <th title="Contract earned so far (cost to date ÷ projected cost) less cost to date. Contract minus final cost once the job is complete.">GP Earned to Date</th>
-          <th style="${split}" title="Billed to date — entered on the project card under Contract &amp; Financials">Invoiced</th>
+          <th style="${split}" title="Billed to date — the invoices on the project card under Contract &amp; Financials">Invoiced</th>
+          ${ranged ? `<th title="Billed on the invoices dated inside ${esc(_finRangeLabel())}">Invoiced in Range</th>` : ''}
           <th title="Invoiced less actual cost; the margin is on the invoiced amount">Net Profit</th>
+          ${ranged ? `<th title="Invoiced in Range less Actual in Range — what was billed in the range against what was spent in it; the margin is on Invoiced in Range">Net in Range</th>` : ''}
           <th title="Labor hours booked to the job, travel left out">Man Hours</th>
           <th title="From payroll: hours past 40 in an employee's Monday–Sunday week, credited to the job they were worked on — added up over every week">OT Hours</th>
           <th title="${b.share}% of the net profit left after ${b.overhead}% overhead and the ${b.target}% profit target come off the invoiced amount">Bonus Amount</th>
@@ -31367,7 +31907,9 @@ function _renderFinancialsTable() {
           <td class="pt-num" style="${t.profit === null ? 'color:var(--muted)' : profCol(t.profit)}">${t.profit === null ? '—' : signed(t.profit) + pctSpan(t.profit, t.profitBase)}</td>
           <td class="pt-num" style="${t.gpEarned === null ? 'color:var(--muted)' : profCol(t.gpEarned)}">${t.gpEarned === null ? '—' : signed(t.gpEarned) + pctSpan(t.gpEarned, t.gpBase)}</td>
           <td class="pt-num" style="${split}color:var(--blue)">${money(t.invoiced)}</td>
+          ${ranged ? `<td class="pt-num" style="color:var(--blue)">${money(t.rangeInvoiced)}</td>` : ''}
           <td class="pt-num" style="${profCol(t.netProfit)}">${t.netProfit === null ? '—' : signed(t.netProfit) + pctSpan(t.netProfit, t.invoiced)}</td>
+          ${ranged ? `<td class="pt-num" style="${profCol(t.rangeNet)}">${signed(t.rangeNet) + pctSpan(t.rangeNet, t.rangeInvoiced)}</td>` : ''}
           <td class="pt-num">${hours(t.manHours)}</td>
           <td class="pt-num">${otCell(t.otHours)}</td>
           <td class="pt-num" style="${profCol(t.bonus)}">${t.bonus === null ? '—' : signed(t.bonus) + perHour(t.bonusPerHour)}</td>
@@ -31387,18 +31929,22 @@ function _renderFinancialsTable() {
       over week.${_finOtState === 'failed' ? ' <strong>They could not be loaded just now; reopen this tab to try again.</strong>'
              : _finOtState === 'denied' ? ' <strong>Your role in this division does not include payroll’s overtime figures.</strong>' : ''}
       ${t.noInvoice ? `${t.noInvoice} job${t.noInvoice === 1 ? ' has' : 's have'} nothing invoiced yet, so ${t.noInvoice === 1 ? 'it is' : 'they are'} left out of the Net Profit and Bonus totals.` : ''}
-      ${ranged ? `The date range keeps the jobs with a daily entry dated inside it. Every other column is still the whole job;
-        <strong>Actual in Range</strong> is the cost of just the entries dated inside the range.` : ''}
+      ${ranged ? `The date range keeps the jobs with a daily entry or an invoice dated inside it. Every other column is still the whole job;
+        <strong>Actual in Range</strong> is the cost of just the entries dated inside the range, <strong>Invoiced in Range</strong> what was
+        billed on the invoices dated inside it, and <strong>Net in Range</strong> the one less the other.${t.noDateJobs
+          ? ` ${t.noDateJobs} job${t.noDateJobs === 1 ? ' carries' : 's carry'} ${_invMoney(t.noDateInv)} invoiced with no date, which is in no range — date ${t.noDateJobs === 1 ? 'it' : 'them'} on the project card.` : ''}` : ''}
       ${_finFiltered() ? 'Totals cover the filtered rows only — as do the Excel export and the printout.' : ''}
     </p>`;
 }
 
 // Column order is shared by the table, the export and the print view. A date
-// range adds Actual in Range straight after Actual in all three.
+// range adds Actual in Range straight after Actual, Invoiced in Range after
+// Invoiced and Net in Range after Net Profit, in all three.
 const FIN_COLUMNS = ['Job Name', 'Job #', 'Status', FIN_AREA_LABEL, 'Contract Value', 'Bid Budget', 'Actual', 'Projected Cost', 'Projected Profit', 'GP Earned to Date',
                      'Invoiced', 'Net Profit', 'Man Hours', 'OT Hours', 'Bonus Amount'];
+const FIN_RANGE_COLUMNS = { 'Actual': 'Actual in Range', 'Invoiced': 'Invoiced in Range', 'Net Profit': 'Net in Range' };
 const _finColumns = ranged => ranged
-  ? FIN_COLUMNS.flatMap(c => c === 'Actual' ? [c, 'Actual in Range'] : [c])
+  ? FIN_COLUMNS.flatMap(c => FIN_RANGE_COLUMNS[c] ? [c, FIN_RANGE_COLUMNS[c]] : [c])
   : FIN_COLUMNS;
 // The export has no line under the name to put the worked dates on, so they
 // go out as columns of their own — as real dates Excel can sort and filter.
@@ -31427,13 +31973,15 @@ function exportFinancialsCSV() {
     q(r.name), q(r.job), q(r.status), plain(r.sqft),
     m(r.contract), m(r.bid), m(r.actual), ...(ranged ? [m(r.rangeActual)] : []),
     m(r.projected), n(r.profit), n(r.gpEarned),
-    m(r.invoiced), n(r.netProfit), plain(r.manHours), plain(r.otHours), n(r.bonus),
+    m(r.invoiced), ...(ranged ? [m(r.rangeInvoiced)] : []), n(r.netProfit), ...(ranged ? [n(r.rangeNet)] : []),
+    plain(r.manHours), plain(r.otHours), n(r.bonus),
     r.firstDate, r.lastDate, r.firstDate ? r.daysWorked : '',
   ].join(',')));
   const t = _financialsTotals(rows);
   lines.push(['Totals', '', '', plain(t.sqft), m(t.contract), m(t.bid), m(t.actual), ...(ranged ? [m(t.rangeActual)] : []),
     m(t.projected), n(t.profit), n(t.gpEarned),
-    m(t.invoiced), n(t.netProfit), plain(t.manHours), plain(t.otHours), n(t.bonus), '', '', ''].join(','));
+    m(t.invoiced), ...(ranged ? [m(t.rangeInvoiced)] : []), n(t.netProfit), ...(ranged ? [n(t.rangeNet)] : []),
+    plain(t.manHours), plain(t.otHours), n(t.bonus), '', '', ''].join(','));
 
   const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
@@ -31477,14 +32025,16 @@ function printFinancials() {
       <td class="n ${r.profit    === null ? '' : r.profit    >= 0 ? 'pos' : 'neg'}">${signed(r.profit)}${pct(r.profit, r.contract)}</td>
       <td class="n ${r.gpEarned  === null ? '' : r.gpEarned  >= 0 ? 'pos' : 'neg'}">${signed(r.gpEarned)}${pct(r.gpEarned, r.earned)}</td>
       <td class="n split">${money(r.invoiced)}</td>
+      ${ranged ? `<td class="n">${money(r.rangeInvoiced)}</td>` : ''}
       <td class="n ${tone(r.netProfit)}">${signed(r.netProfit)}${pct(r.netProfit, r.invoiced)}</td>
+      ${ranged ? `<td class="n ${tone(r.rangeNet)}">${signed(r.rangeNet)}${pct(r.rangeNet, r.rangeInvoiced)}</td>` : ''}
       <td class="n">${hours(r.manHours)}</td>
       <td class="n">${r.otHours === null ? (_finOtPending() ? '…' : '—') : hours(r.otHours)}</td>
       <td class="n ${tone(r.bonus)}">${signed(r.bonus)}${perHr(r.bonusPerHour)}</td>
     </tr>`).join('');
 
   const filterNote = [
-    ranged ? 'Worked ' + esc2(_finRangeLabel()) : '',
+    ranged ? 'Worked or invoiced ' + esc2(_finRangeLabel()) : '',
     finFilters.names ? finFilters.names.size + ' selected job' + (finFilters.names.size === 1 ? '' : 's') : '',
     finFilters.statuses ? 'Status: ' + esc2([...finFilters.statuses].map(s => s || '(blank)').join(', ')) : '',
     (finFilters.q || '').trim() ? 'Search: "' + esc2(finFilters.q.trim()) + '"' : '',
@@ -31522,7 +32072,7 @@ function printFinancials() {
       <th class="n">Contract Value</th><th class="n">Bid Budget</th><th class="n">Actual</th>
       ${ranged ? '<th class="n">Actual in Range</th>' : ''}
       <th class="n">Projected Cost</th><th class="n">Projected Profit</th><th class="n">GP Earned to Date</th>
-      <th class="n split">Invoiced</th><th class="n">Net Profit</th><th class="n">Man Hours</th><th class="n">OT Hours</th><th class="n">Bonus Amount</th>
+      <th class="n split">Invoiced</th>${ranged ? '<th class="n">Invoiced in Range</th>' : ''}<th class="n">Net Profit</th>${ranged ? '<th class="n">Net in Range</th>' : ''}<th class="n">Man Hours</th><th class="n">OT Hours</th><th class="n">Bonus Amount</th>
     </tr></thead>
     <tbody>${body}</tbody>
     <tfoot><tr>
@@ -31536,13 +32086,15 @@ function printFinancials() {
       <td class="n">${signed(t.profit)}${pct(t.profit, t.profitBase)}</td>
       <td class="n">${signed(t.gpEarned)}${pct(t.gpEarned, t.gpBase)}</td>
       <td class="n split">${money(t.invoiced)}</td>
+      ${ranged ? `<td class="n">${money(t.rangeInvoiced)}</td>` : ''}
       <td class="n">${signed(t.netProfit)}${pct(t.netProfit, t.invoiced)}</td>
+      ${ranged ? `<td class="n">${signed(t.rangeNet)}${pct(t.rangeNet, t.rangeInvoiced)}</td>` : ''}
       <td class="n">${hours(t.manHours)}</td>
       <td class="n">${t.otHours === null ? (_finOtPending() ? '…' : '—') : hours(t.otHours)}</td>
       <td class="n">${signed(t.bonus)}${perHr(t.bonusPerHour)}</td>
     </tr></tfoot>
   </table>
-  <p class="note">Projected Profit is contract value minus projected final cost. GP Earned to Date is the contract earned so far (cost to date over projected cost) less cost to date — blank until a job has spend, contract minus final cost once it is complete.${t.noContract ? ` ${t.noContract} job${t.noContract === 1 ? ' has' : 's have'} no contract amount and ${t.noContract === 1 ? 'is' : 'are'} excluded from both profit totals.` : ''} Net Profit is invoiced less actual cost. Bonus Amount is ${b.share}% of the net profit left after ${b.overhead}% overhead and the ${b.target}% profit target come off the invoiced amount; a job below that line shows a negative bonus, which nets against the total. Man Hours leave out travel. OT Hours are payroll's: each employee's hours past 40 in a Monday–Sunday week, credited to the job they were worked on and added up over every week${_finOtState === 'ready' ? '' : ' (not available for this printout)'}.${t.noInvoice ? ` ${t.noInvoice} job${t.noInvoice === 1 ? ' has' : 's have'} nothing invoiced yet and ${t.noInvoice === 1 ? 'is' : 'are'} left out of the Net Profit and Bonus totals.` : ''}${ranged ? ' The date range keeps the jobs with a daily entry dated inside it; every other column is the whole job, and Actual in Range is the cost of just the entries dated inside the range.' : ''}${filterNote ? ' Totals cover the filtered rows only.' : ''}</p>
+  <p class="note">Projected Profit is contract value minus projected final cost. GP Earned to Date is the contract earned so far (cost to date over projected cost) less cost to date — blank until a job has spend, contract minus final cost once it is complete.${t.noContract ? ` ${t.noContract} job${t.noContract === 1 ? ' has' : 's have'} no contract amount and ${t.noContract === 1 ? 'is' : 'are'} excluded from both profit totals.` : ''} Net Profit is invoiced less actual cost. Bonus Amount is ${b.share}% of the net profit left after ${b.overhead}% overhead and the ${b.target}% profit target come off the invoiced amount; a job below that line shows a negative bonus, which nets against the total. Man Hours leave out travel. OT Hours are payroll's: each employee's hours past 40 in a Monday–Sunday week, credited to the job they were worked on and added up over every week${_finOtState === 'ready' ? '' : ' (not available for this printout)'}.${t.noInvoice ? ` ${t.noInvoice} job${t.noInvoice === 1 ? ' has' : 's have'} nothing invoiced yet and ${t.noInvoice === 1 ? 'is' : 'are'} left out of the Net Profit and Bonus totals.` : ''}${ranged ? ` The date range keeps the jobs with a daily entry or an invoice dated inside it; every other column is the whole job. Actual in Range is the cost of just the entries dated inside the range, Invoiced in Range what was billed on the invoices dated inside it, and Net in Range the one less the other.${t.noDateJobs ? ` ${t.noDateJobs} job${t.noDateJobs === 1 ? ' carries' : 's carry'} ${_invMoney(t.noDateInv)} invoiced with no date, which is in no range.` : ''}` : ''}${filterNote ? ' Totals cover the filtered rows only.' : ''}</p>
   <script>window.onload = () => { window.print(); }<\/script>
   </body></html>`);
   win.document.close();
@@ -36422,6 +36974,12 @@ const _bootReady = (async () => {
     // only a real change on the server triggers a reload.
     if (sig === _lastIndexSig) return;
     if (_isEditing()) return;
+    // A job save of this page's not landed yet holds edits a read now would
+    // not have: the jobs read back were drawn without them, and the next
+    // edit to one saved it whole over them — an invoice deleted, its save
+    // still waiting out its debounce, was back on the card, and saved back.
+    // The read waits for a tick after they have landed.
+    if (_projSavesPending()) return;
     _lastIndexSig = sig;
     const polledTs = _raw?._ts || 0;
     await loadProjects();

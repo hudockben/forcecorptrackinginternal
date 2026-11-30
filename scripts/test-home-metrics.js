@@ -260,10 +260,14 @@ const declaredFunction = (src, name) => `${src.includes(`async function ${name}(
 // production code either way.
 const CONTRACT_HELPERS = ['contractCOs', 'contractCOTotal', 'originalContract', 'revisedContract', 'projectContract'];
 function contractHelperCode(src) {
+  // What a job billed (_invTotal, _invByYear), read by the stages' Invoiced:
+  // the page's invoice helpers, where it has them.
+  const a = src.indexOf('/* ── Invoices: what a job billed, and when'), b = src.indexOf('function _invTotalText(');
+  const inv = a >= 0 && b > a ? src.slice(a, b) + '\n' : '';
   if (!src.includes('function projectContract(')) {
-    return `function projectContract(p) { return parseFloat(p['revised-amount']) || parseFloat(p['contract-amount']) || parseFloat(p['contract-value']) || 0; }`;
+    return inv + `function projectContract(p) { return parseFloat(p['revised-amount']) || parseFloat(p['contract-amount']) || parseFloat(p['contract-value']) || 0; }`;
   }
-  return CONTRACT_HELPERS.map(n => extractFunction(src, n)).join('\n');
+  return inv + CONTRACT_HELPERS.map(n => extractFunction(src, n)).join('\n');
 }
 
 // The strip's aggregation lives inside renderHomeTab, between the totals
@@ -507,7 +511,7 @@ function stageMoney(file) {
   const pageFmt = new Function(`${extractFunction(src, 'fmt')}\n     return fmt;`)();
   return new Function('money0', 'fmt', `
     const fmtPct = n => fmt(n, 1) + '%', pctOf = (a, b) => (b ? a / b * 100 : 0), burnClr = () => '';
-    const posNeg = () => '', signed = v => money0(v), marginOf = () => 0, marginSub = () => '';
+    const posNeg = () => '', signed = v => money0(v), marginOf = () => 0, marginSub = () => '', billSub = () => '';
     const statusTextColor = () => '', yearsSpan = () => '', plural = (n, w) => n + ' ' + w;
     ${span('const CELL = {', '\n  };')}
     ${span('const STAGES = [', '\n  ];')}
@@ -733,15 +737,15 @@ for (const file of STAGE_FILES) {
   // card that reads "-$4,000" and "$0" for the same money.
   let SM = null, smWhy = '';
   try { SM = stageMoney(file); } catch (e) { smWhy = e.message; }
-  const MONEY_F = ['contract', 'bid', 'actual'];
-  const moneyAt = v => ({ jobs: 1, contract: v, bid: v, actual: v, profit: 0, profitBase: 0, gp: 0, gpJobs: 0 });
+  const MONEY_F = ['contract', 'invoiced', 'bid', 'actual'];
+  const moneyAt = v => ({ jobs: 1, contract: v, bid: v, actual: v, profit: 0, profitBase: 0, gp: 0, gpJobs: 0, invoiced: v, list: [] });
   const moneyTiles = v => (SM ? SM.STAGES.flatMap(st => st.tiles(moneyAt(v)).filter(x => MONEY_F.includes(x.f)).map(x => [`${st.key} ${x.label}`, x.value])) : []);
-  assert('the stage tables\' Contract, Bid Budget and Actual cells draw through money0: a credit of $4,000 is -$4,000, not $-4,000, and -$0.30 is $0, not $-0',
+  assert('the stage tables\' Contract, Invoiced, Bid Budget and Actual cells draw through money0: a credit of $4,000 is -$4,000, not $-4,000, and -$0.30 is $0, not $-0',
     !!SM && MONEY_F.every(k => SM.CELL[k]({ [k]: -4000 }) === '-$4,000' && SM.CELL[k]({ [k]: -0.3 }) === '$0'
       && SM.CELL[k]({ [k]: 1028.5 }) === '$1,029'),
     SM ? JSON.stringify(MONEY_F.map(k => [k, SM.CELL[k]({ [k]: -4000 }), SM.CELL[k]({ [k]: -0.3 })])) : smWhy);
-  assert('  so does every stage tile of contract, bid budget or cost: Completed\'s three, In Progress\'s three, Awarded\'s backlog and bid budget',
-    moneyTiles(-4000).length === 8 && moneyTiles(-4000).every(([, v]) => v === '-$4,000')
+  assert('  so does every stage tile of contract, invoiced, bid budget or cost: Completed\'s four, In Progress\'s four, Awarded\'s backlog and bid budget',
+    moneyTiles(-4000).length === 10 && moneyTiles(-4000).every(([, v]) => v === '-$4,000')
       && moneyTiles(-0.3).every(([, v]) => v === '$0') && moneyTiles(1028.5).every(([, v]) => v === '$1,029'),
     SM ? JSON.stringify(moneyTiles(-4000).concat(moneyTiles(-0.3))) : smWhy);
   assert('  and the breakdown\'s whole dollars ($0), its jobs\' cells and totals',
@@ -769,8 +773,8 @@ const WIRING = [
 ];
 // What each Turf / Paving stage shows on its totals strip.
 const STAGE_TILES = {
-  done: ['Completed Jobs', 'Contract Value', 'Bid Budget', 'Actual Cost', 'Variance', 'Gross Profit'],
-  ip:   ['Jobs In Progress', 'Contract Value', 'Bid Budget', 'Actual Spend', 'Variance', 'Projected Profit',
+  done: ['Completed Jobs', 'Contract Value', 'Invoiced', 'Bid Budget', 'Actual Cost', 'Variance', 'Gross Profit'],
+  ip:   ['Jobs In Progress', 'Contract Value', 'Invoiced', 'Bid Budget', 'Actual Spend', 'Variance', 'Projected Profit',
          'GP Earned to Date'],
   aw:   ['Awarded Jobs', 'Awarded Backlog', 'Bid Budget', 'Projected Profit'],
 };
@@ -885,8 +889,8 @@ for (const file of FILES) {
     const stageDefs = home.slice(home.indexOf('const STAGES = ['), home.indexOf('const tileHTML'));
     assert('every tile carries the figure its breakdown lists',
       home.includes('data-sb="${st.key}|*|${x.f}"')
-      && (stageDefs.match(/\{ f: '(jobs|contract|bid|actual|variance|profit|gp)',/g) || []).length === 17,
-      `${(stageDefs.match(/\{ f: '(jobs|contract|bid|actual|variance|profit|gp)',/g) || []).length} stage tiles`);
+      && (stageDefs.match(/\{ f: '(jobs|contract|invoiced|bid|actual|variance|profit|gp)',/g) || []).length === 19,
+      `${(stageDefs.match(/\{ f: '(jobs|contract|invoiced|bid|actual|variance|profit|gp)',/g) || []).length} stage tiles`);
     // Cost Booked draws its tiles on the same component as stage 'cost', so
     // each opens the cost breakdown (data-sb="cost|*|f").
     const costCard = home.includes('const costCardHTML') && home.includes('const costTipHTML')
@@ -4058,7 +4062,7 @@ for (const file of STAGE_FILES) {
       hook(() => _homeWriting);
       const addUpStages = () => log.push('stages added up');
       const setView = p => log.push('view for ' + p.year + '/' + p.part);
-      const STAGES = ['done'], stageCardHTML = () => '<card>', costCardHTML = () => '<cost>';
+      const STAGES = ['done'], stageCardHTML = () => '<card>', costCardHTML = () => '<cost>', invoiceCardHTML = () => '<inv>';
       const loadNoteHTML = () => note;
       const syncYearOptions = () => log.push('year options brought up to date' + (_homeWriting ? ', held' : ''));
       ${home.slice(i, j + 5)}
@@ -4073,9 +4077,9 @@ for (const file of STAGE_FILES) {
   // While a failed read of the daily rows is tried again, a line over every
   // card says so (loadNoteHTML, checked below): a change of period draws the
   // stack anew, and the line with it, first.
-  check('  and it writes the line over the cards (loadNoteHTML) first in the stack, before the stage cards and Cost Booked, as the tab\'s own draw does',
+  check('  and it writes the line over the cards (loadNoteHTML) first in the stack, before the stage cards, Cost Booked and Invoiced vs Cost, as the tab\'s own draw does',
     () => same(periodRedrawRun('<line>'), { ok: true, log: 'stages added up, view for 2026/Q2, cards drawn, year options brought up to date, held, let go',
-      html: '<line><card><cost>' }),
+      html: '<line><card><cost><inv>' }),
     () => JSON.stringify(periodRedrawRun('<line>')));
   // _stageTipAfterRender: a pinned breakdown opened again on its figure.
   const tipAfter = ({ pinned = true, found = true, top = 140 }) => {
@@ -5534,8 +5538,8 @@ for (const file of STAGE_FILES) {
   const LOAD_NOTE_CSS = '    .stage-load-note { padding: 0.55rem 1.25rem; font-size: 0.72rem; color: var(--text); background: var(--surface);\n'
     + '      border: 1px solid var(--border); border-left: 3px solid var(--yellow); border-radius: 6px; }';
   const LINE_PLACES = [
-    ['first in the stack in the tab\'s draw', () => homeOfLine().includes('    <div class="stage-stack">${loadNoteHTML()}${STAGES.map(stageCardHTML).join(\'\')}${costCardHTML()}\n')],
-    ['first in a change of period\'s (_homePeriodRedraw)', () => /\n    stack\.innerHTML = loadNoteHTML\(\) \+ STAGES\.map\(stageCardHTML\)\.join\(''\) \+ costCardHTML\(\);\n/.test(homeOfLine())],
+    ['first in the stack in the tab\'s draw', () => homeOfLine().includes('    <div class="stage-stack">${loadNoteHTML()}${STAGES.map(stageCardHTML).join(\'\')}${costCardHTML()}${invoiceCardHTML()}\n')],
+    ['first in a change of period\'s (_homePeriodRedraw)', () => /\n    stack\.innerHTML = loadNoteHTML\(\) \+ STAGES\.map\(stageCardHTML\)\.join\(''\) \+ costCardHTML\(\) \+ invoiceCardHTML\(\);\n/.test(homeOfLine())],
     ['its style', () => SRC.includes(LOAD_NOTE_CSS)],
   ];
   check('  (control) by its source: the line is the first thing in the stack, in the tab\'s draw (<div class="stage-stack">${loadNoteHTML()}…) as in a change of period\'s (_homePeriodRedraw); it has its own style (.stage-load-note, a yellow left border)',
@@ -5555,7 +5559,8 @@ for (const file of STAGE_FILES) {
        && costNotesSrc() !== '' && !/_drBackfillFailed|_drRecentFailed/.test(codeOf(costNotesSrc()))],
     ['the flags read nowhere else', () => (codeOf(homeOfLine()).match(/_drBackfillFailed/g) || []).length === 1
        && (codeOf(homeOfLine()).match(/_drRecentFailed/g) || []).length === 3
-       && (codeOf(homeOfLine()).match(/\bloadLeft\(\)/g) || []).length === 4],
+       // the fifth: Invoiced vs Cost's note, pointing to the line as Cost Booked's does
+       && (codeOf(homeOfLine()).match(/\bloadLeft\(\)/g) || []).length === 5],
   ];
   check('  by its source: which jobs could not be loaded is one rule, loadLeft — the jobs not in hand while the backfill or the 90-day read has failed — read by the line, Cost Booked\'s note (its pointer first; neither flag read there) and empty state, and the Activity Log; the flags read nowhere else in renderHomeTab but for the line\'s "Daily entries" and the Activity Log\'s words',
     () => LEFT_SRC.every(([, ok]) => ok()),
@@ -5804,8 +5809,8 @@ const ROUND7_BLOCKS = [
     '      // Every row the job has, read whole:', '_drRecentFailed = false; }\n      }\n')],
   ['the line over the cards (loadNoteHTML) and its comment', src => between(homeOf(src), 'it',
     '  // While a failed read of the daily rows is tried again (_drBackfillFailed):', '; the page keeps trying.</div>`;\n  };\n')],
-  ['  first in the stack, in the tab\'s draw', src => between(homeOf(src), 'it', '    <div class="stage-stack">${loadNoteHTML()}', '${costCardHTML()}\n')],
-  ['  and in a change of period\'s', src => between(homeOf(src), 'it', '    stack.innerHTML = loadNoteHTML()', ' + costCardHTML();\n')],
+  ['  first in the stack, in the tab\'s draw', src => between(homeOf(src), 'it', '    <div class="stage-stack">${loadNoteHTML()}', '${costCardHTML()}${invoiceCardHTML()}\n')],
+  ['  and in a change of period\'s', src => between(homeOf(src), 'it', '    stack.innerHTML = loadNoteHTML()', ' + costCardHTML() + invoiceCardHTML();\n')],
   ['  its style', src => between(src, 'it', '    .stage-load-note {', 'border-radius: 6px; }\n')],
   ['cbAway: a shared name once, with how many', src => between(homeOf(src), 'it', '  // A name two jobs share is listed once, with how many:', ' more`] : ns);\n')],
   ['In Progress\'s month and year tooltips', src => between(homeOf(src), 'them',

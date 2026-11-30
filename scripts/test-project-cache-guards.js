@@ -379,6 +379,9 @@ const indexWrites = (b, page) => b.writes(new RegExp(`^/api/data/${page.pre}proj
       console,
       apiGet: async () => world.server,
       _isEditing: () => false,
+      // No save of the page's own is waiting (scripts/test-invoices.js
+      // checks the poll's wait for one).
+      _projSavesPending: () => false,
       activeTab: 'cost',
       renderHomeTab() {}, renderProjectInfoComputed() {}, _procRerender() {},
       get projectsList() { return world.ids.map(id => ({ id })); },
