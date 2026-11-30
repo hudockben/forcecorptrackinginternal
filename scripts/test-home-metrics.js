@@ -355,6 +355,7 @@ function aggregateStages(file, projects) {
     `${contractHelperCode(src)}
      ${extractFunction(src, 'gpEarnedToDate')}
      ${extractFunction(src, '_dailySortDate')}
+     ${extractFunction(src, '_homeDeliveryRow')}
      ${extractFunction(src, '_homeJobYear')}
      ${extractFunction(src, '_homeStageOf')}
      ${home.slice(from, to)}
@@ -373,7 +374,8 @@ function aggregateStages(file, projects) {
 function jobYear(file) {
   const src = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
   return new Function(`${extractFunction(src, '_dailySortDate')}
-    ${extractFunction(src, '_homeJobYear')}
+    ${extractFunction(src, '_homeDeliveryRow')}
+     ${extractFunction(src, '_homeJobYear')}
     return _homeJobYear;`)();
 }
 
@@ -934,7 +936,7 @@ const PERIOD_FNS = ['_homePeriodMonths', '_homeMonthDate', '_homeMonthOf', '_hom
 // entry's date, the stage a job is in now, the date its year comes from, how
 // the breakdown names that date, whether a job's every dated entry falls
 // after a day, and whether its older rows are in hand.
-const COST_DEPS = ['projIsDone', '_dailySortDate', '_homeStageOf', '_homeJobYear', '_homeBasisText', '_homeAllAfter',
+const COST_DEPS = ['projIsDone', '_dailySortDate', '_homeStageOf', '_homeDeliveryRow', '_homeJobYear', '_homeBasisText', '_homeAllAfter',
                    '_drHistoryIn'];
 
 // A top-level const as the page writes it: from its name to the ';' that ends
