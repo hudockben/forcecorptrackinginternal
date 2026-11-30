@@ -1364,6 +1364,8 @@
     .stage-note  { padding: 0.45rem 1.25rem 0.55rem; font-size: 0.62rem; color: var(--muted); border-top: 1px solid var(--border); }
     .stage-note-link { background: none; border: 0; padding: 0; font: inherit; color: var(--stage, var(--text));
       text-decoration: underline; cursor: pointer; }
+    .stage-load-note { padding: 0.55rem 1.25rem; font-size: 0.72rem; color: var(--text); background: var(--surface);
+      border: 1px solid var(--border); border-left: 3px solid var(--yellow); border-radius: 6px; }
     /* How a figure was compiled — hover for a preview, click or tap to pin it. */
     .stage-hint { margin-left: 0.75rem; font-size: 0.68rem; letter-spacing: 0; text-transform: none; color: var(--muted); }
     #home-content [data-sb] { cursor: help; }
@@ -3956,7 +3958,8 @@ window.addEventListener('beforeunload', (e) => {
 
 /** Fetch daily rows for this company.
  *  @param {Object} opts — optional { since: 'YYYY-MM-DD', projectId, limit, offset }
- *  @returns {{ rows: Array, hasMore: boolean }}
+ *  @returns {{ rows: Array, hasMore: boolean, failed?: true }} — `failed` where
+ *  the read failed, so a caller can tell it from one that found no rows
  */
 async function drGetAll(opts) {
   try {
@@ -3972,14 +3975,14 @@ async function drGetAll(opts) {
     const r = await fetch(`${API_BASE}/daily-rows?${qs}`, {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
-    if (r.status === 401) { logout(); return []; }
-    if (!r.ok) { console.warn('[daily-rows] GET failed:', r.status); return []; }
+    if (r.status === 401) { logout(); return opts ? { rows: [], hasMore: false, failed: true } : []; }
+    if (!r.ok) { console.warn('[daily-rows] GET failed:', r.status); return opts ? { rows: [], hasMore: false, failed: true } : []; }
     const data = await r.json();
     if (opts) return data; // return { rows, hasMore } for paginated callers
     return Array.isArray(data.rows) ? data.rows : [];
   } catch (err) {
     console.warn('[daily-rows] GET error:', err.message);
-    return opts ? { rows: [], hasMore: false } : [];
+    return opts ? { rows: [], hasMore: false, failed: true } : [];
   }
 }
 
@@ -6052,12 +6055,15 @@ function _homeYearsRows() {
     .sort((a, b) => String(a.p['project-name'] || '').localeCompare(String(b.p['project-name'] || '')));
 }
 
-function openHomeYears(stage, year) {
+// `bulk`: the year "Move ticked jobs to" starts on. Cost Booked's note passes
+// the year it says its jobs can be filed under ('' where they finished in
+// several): the year before the one listed, there, filed a job a year early.
+function openHomeYears(stage, year, bulk) {
   if (!perm.canEdit) return;
   _stageTipClose();
   const now = String(new Date().getFullYear());
   _homeYears = { stage: stage || '', year: year === undefined ? now : year,
-                 checked: new Set(), moved: new Set(), bulkYear: null };
+                 checked: new Set(), moved: new Set(), bulkYear: bulk === undefined ? null : bulk };
   let ov = document.getElementById('home-years-overlay');
   if (!ov) {
     ov = document.createElement('div');
@@ -6114,7 +6120,8 @@ function _homeYearsRender() {
       or set one at a time. Its Start Date, Projected Completion and daily entries are not changed, and it keeps
       the month of its own date — a completed job's Projected Completion, another's Start Date — where that falls in the year.
       A completed job filed under a year that every one of its daily entries is dated after — history keyed in late —
-      counts them on Cost Booked in that year, with no month, and so any entry added to it later, a warranty visit too.
+      counts them on Cost Booked in that year, with no month, and so any entry added to it later that is dated after
+      that year, a warranty visit too; one dated in or before that year puts them all back on their own dates.
       <strong>From dates</strong> goes back to reading the job's dates.</p>
     <div class="home-years-filters">
       <label>Stage <select onchange="_homeYearsFilter('stage', this.value)">${stageOpts}</select></label>
@@ -6449,10 +6456,10 @@ function renderHomeTab() {
       ] },
     { key: 'ip', label: 'In Progress', color: statusTextColor('In Progress'),
       basis: 'by year started', basisMonth: 'by month started', own: 'start date',
-      monthTip: 'The month the job started: its Start Date, else its first daily entry of work — a material delivery logged ahead of the crew is passed over. A job filed under a year by hand takes the month of its Start Date in that year, or has none; so has a job dated by its Projected Completion alone whose first daily entry of work is not in that year, and one with a month that cannot be read: it is in its year\'s "month not set" row, and in no quarter or month.',
+      monthTip: 'The month the job started: its Start Date, else its first daily entry of work — a material delivery logged ahead of the crew is passed over, unless the job has nothing else yet. A job filed under a year by hand takes the month of its Start Date in that year, or has none; so has a job dated by its Projected Completion alone whose first daily entry of work (with none yet, its first daily entry) is not in that year, and one with a month that cannot be read: it is in its year\'s "month not set" row, and in no quarter or month.',
       whole: n => `Each job counts whole: its full bid budget and its spend to date, whatever month its entries are dated in. Cost Booked, below, has the money spent in ${n}.`,
       noneIn: n => `No job in progress started in ${n}.`,
-      yearTip: 'The year the job started: its Start Date, else its Projected Completion, else its first daily entry of work — unless a year is set for it with Set years.',
+      yearTip: 'The year the job started: its Start Date, else its Projected Completion, else its first daily entry of work (with none yet, its first daily entry) — unless a year is set for it with Set years.',
       none: 'Nothing in progress.',
       cols: [['jobs', 'Jobs'], ['contract', 'Contract'], ['bid', 'Bid Budget'], ['actual', 'Actual Spend'],
              ['pct', '% Spent'], ['variance', 'Variance'], ['profit', 'Proj. Profit'], ['margin', 'Margin'],
@@ -6582,10 +6589,14 @@ function renderHomeTab() {
   // Entries dated in `where` that count in the year their job is filed under,
   // the job named: a warranty visit logged on a job filed so counts there
   // too, and the count alone did not say on which job.
+  // A name two jobs share is listed once, with how many: listed twice, it took
+  // the place another job's name was due, and told the two apart no better.
   const cbAway   = (o, where) => {
-    const ns  = (o.names || []).map(_cbEsc);
+    const by  = new Map();
+    (o.names || []).forEach(n => by.set(n, (by.get(n) || 0) + 1));
+    const ns  = [...by].map(([n, k]) => _cbEsc(n) + (k > 1 ? ` (${k} jobs)` : ''));
     const who = !ns.length ? (o.jobs === 1 ? (o.entries === 1 ? 'its job' : 'their job') : `their ${o.jobs} jobs`)
-              : andList(ns.length > 3 ? [...ns.slice(0, 3), `${ns.length - 3} more`] : ns);
+              : andList(ns.length > 3 ? [...ns.slice(0, 3), `${[...by.values()].slice(3).reduce((s, k) => s + k, 0)} more`] : ns);
     return `${cbSome(o)} dated in ${where} ${o.entries === 1 ? 'counts' : 'count'} in ${andList(o.years)}, `
       + `the ${o.years.length === 1 ? 'year' : 'years'} ${who} ${o.jobs === 1 ? 'is' : 'are'} filed under with Set years`;
   };
@@ -6595,11 +6606,6 @@ function renderHomeTab() {
   // What a cost figure leaves out, or holds besides the entries dated in it.
   const costNotes = () => {
     const cv = costView, notes = [];
-    // A backfill that failed, tried again meanwhile (_drBackfillFailed).
-    if (_drBackfillFailed && projectsList.some(p => !_drHistoryIn(p))) {
-      notes.push('Daily entries more than 90 days old could not be loaded from the server yet, so none of them is counted, '
-        + 'and a job filed with Set years counts its entries on their own dates until they are; the page keeps trying.');
-    }
     const isAre = (o, a, b) => (o.entries === 1 ? a : b);
     const aJob = k => (k === 1 ? 'a job' : plural(k, 'job'));
     const late = cv.lateAway;
@@ -6676,11 +6682,18 @@ function renderHomeTab() {
       // the period's year, where such a job is not listed.
       const years = new Set(file.map(j => j.date.slice(0, 4)));
       const setYears = !perm.canEdit ? 'Set years'
-        : `<button type="button" class="stage-note-link" onclick="openHomeYears('done','${years.size === 1 ? [...years][0] : '*'}')">Set years</button>`;
+        : `<button type="button" class="stage-note-link" onclick="openHomeYears('done','${years.size === 1 ? [...years][0] : '*'}','${years.size === 1 ? [...years][0] : ''}')">Set years</button>`;
+      // One job of a kind is named: "a job …, where every entry on it is dated
+      // after that year" left the office to work out which, and "the others"
+      // was said of one.
+      const rest  = jobs.filter(j => !filed.has(String(j.id)));
       const keyed = !filed.size
         ? `If that is history keyed in late, ${one ? 'its' : 'their'} entries need the dates the work was done`
         : `If that is history keyed in late, ${setYears} can file ${one ? `the job under ${file[0].date.slice(0, 4)}, the year it finished,`
-            : filed.size < ids.size ? 'a job under the year it finished, where every entry on it is dated after that year,' : 'a job under the year it finished,'} and its entries then count there, with no month${filed.size < ids.size ? '; on the others, the entries need the dates the work was done' : ''}`;
+            : filed.size === 1 ? `${_cbEsc(file[0].name)} under ${file[0].date.slice(0, 4)}, the year it finished,`
+            : rest.length ? 'a job under the year it finished, where every entry on it is dated after that year,' : 'a job under the year it finished,'} and its entries then count there, with no month${
+              !rest.length ? '' : new Set(rest.map(j => String(j.id))).size === 1 ? `; on ${_cbEsc(rest[0].name)}, the entries need the dates the work was done`
+              : '; on the others, the entries need the dates the work was done'}`;
       notes.push(`${pcNote.join(' ')} ${keyed}; if ${job} ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.`);
     }
     const out = cv.undatedOut;
@@ -6780,9 +6793,27 @@ function renderHomeTab() {
       </table>
       ${list.length > shown.length ? `<div class="stage-tip-more">…and ${list.length - shown.length} more. Click the figure to see them all.</div>` : ''}`;
   };
+  // While a failed read of the daily rows is tried again (_drBackfillFailed):
+  // one line over every card, for the jobs still waiting. Their entries are
+  // missing from the stages' costs and margins as from Cost Booked — Completed
+  // read a finished job at $0 and a 100% margin, and only Cost Booked's note
+  // said why — and that note spoke for every job, though one read whole by
+  // its own Reload counts all its entries, and its year by Set years.
+  const loadNoteHTML = () => {
+    const left = _drBackfillFailed ? projectsList.filter(p => !_drHistoryIn(p)) : [];
+    if (!left.length) return '';
+    const nm    = p => _cbEsc(p['project-name'] || 'Untitled Project');
+    const whose = left.length === projectsList.length ? '' : left.length <= 3 ? ` for ${andList(left.map(nm))}` : ` for ${left.length} jobs`;
+    const filed = left.filter(p => _homeStageOf(p) === 'done' && /^\d{4}$/.test(String(p['home-year'] || '')));
+    const late  = !filed.length ? ''
+      : filed.length === 1 ? `, and ${nm(filed[0])}, filed under ${filed[0]['home-year']} with Set years, counts its entries on Cost Booked on their own dates until they are`
+      : `, and ${filed.length} jobs filed with Set years count their entries on Cost Booked on their own dates until they are`;
+    return `<div class="stage-load-note">${_drRecentFailed ? 'Daily entries' : 'Daily entries more than 90 days old'} could not be loaded from the server yet${whose}, `
+      + `so the costs and margins here leave them out${late}; the page keeps trying.</div>`;
+  };
   const stageHTML = projectsList.length === 0 ? '' : `
     <p class="home-section-title">Jobs by Stage &amp; Year${atRiskHTML}${periodHTML}<span class="stage-hint">Hover or tap any figure to see how it adds up</span>${perm.canEdit ? '<button type="button" class="stage-years-btn" onclick="openHomeYears(\'\', _homePeriod.year || undefined)">Set years&hellip;</button>' : ''}</p>
-    <div class="stage-stack">${STAGES.map(stageCardHTML).join('')}${costCardHTML()}
+    <div class="stage-stack">${loadNoteHTML()}${STAGES.map(stageCardHTML).join('')}${costCardHTML()}
     </div>`;
 
   // ── How each figure was compiled: the hover breakdown ──
@@ -6891,7 +6922,7 @@ function renderHomeTab() {
     // reach the stages as they reach Cost Booked, which reads them afresh.
     addUpStages();
     setView(p);
-    stack.innerHTML = STAGES.map(stageCardHTML).join('') + costCardHTML();
+    stack.innerHTML = loadNoteHTML() + STAGES.map(stageCardHTML).join('') + costCardHTML();
     _homeWriting = true;
     try { syncYearOptions(); }
     finally { _homeWriting = false; }
@@ -7949,10 +7980,13 @@ function _drHistoryIn(p) { return !_drHistoryWaiting.has(p); }
 // over. Read once, a passing failure kept every row older than 90 days out of
 // the figures, and Set years and the Projected Completion note off, until a
 // colleague's save brought a reload. _drBackfillFailed: the newest read's
-// backfill failed and has not yet worked (the Cost Booked note says so).
+// backfill failed and has not yet worked, and some job of it still waits (a
+// line over the Home cards says so). _drRecentFailed: that read's own read of
+// the last 90 days failed too, so the jobs waiting have no entry in hand at all.
 const _DR_BACKFILL_RETRY_MS = [2000, 5000, 15000, 30000, 60000, 120000, 300000];
 let _drBackfillGen = 0;
 let _drBackfillFailed = false;
+let _drRecentFailed = false;
 // Settles the first time loadProjects has the jobs and their daily rows in
 // hand: the job records and the last 90 days of rows. Its recovery passes come
 // after that, and read the old single job list, every daily row the company
@@ -8392,6 +8426,11 @@ async function _loadAndMigrateDailyRows(opts) {
   const dbRows = await drGetAll({ since: since90 });
   if (cached && _projectsLoaded) return;
   const recentRows = Array.isArray(dbRows.rows) ? dbRows.rows : (Array.isArray(dbRows) ? dbRows : []);
+  // A read that failed is not one that found no rows: taken as one, a reload
+  // during an outage carried its jobs in hand with none, and with every job
+  // carried no try again was made, so the tab read "No daily entries yet."
+  // until the next reload.
+  const recentFailed = Boolean(dbRows && dbRows.failed);
 
   function _distributeRows(rows, options) {
     if (!rows.length) return;
@@ -8423,12 +8462,13 @@ async function _loadAndMigrateDailyRows(opts) {
   // the job it replaces had them in hand, is dated within these 90 days, so
   // that this read is its whole history. Kept waiting, a job filed with Set
   // years put its history back on the month it was keyed in until the
-  // reload's backfill had answered.
+  // reload's backfill had answered. Not when this read failed: it is no
+  // job's history then, and every job waits for the backfill to bring it.
   const inWindow = r => { const d = _dailySortDate(r.date, ''); return Boolean(d) && d >= since90; };
   const waiting = projectsList.filter(p => {
     if (_drHistoryLanded.has(p)) return false;
     const was = replaced && replaced.get(p.id);
-    if (was && was !== p && _drHistoryIn(was) && !dbRows.hasMore && (was.dailyRows || []).every(inWindow)) {
+    if (was && was !== p && !recentFailed && _drHistoryIn(was) && !dbRows.hasMore && (was.dailyRows || []).every(inWindow)) {
       _drHistoryLanded.add(p);
       return false;
     }
@@ -8440,20 +8480,23 @@ async function _loadAndMigrateDailyRows(opts) {
   // Backfill older rows in the background (non-blocking). Kept as a promise
   // so a scheduled report can wait for the whole history — see _drBackfillDone.
   const gen = ++_drBackfillGen;
+  _drRecentFailed = recentFailed;
   const backfill = async () => {
     if (cached && _projectsLoaded) return;
     // Every page of it, or nothing: a read that failed, or stopped at a
     // page, is not the history, and the jobs keep waiting for it.
     const olderRows = await drGetEvery();
     if (cached && _projectsLoaded) return;
-    if (olderRows.length > recentRows.length) {
-      _distributeRows(olderRows, { merge: true });
-      projectsList.forEach(p => p._drFullLoaded = true);
-    }
+    // Merged whatever its length (the merge adds only rows not in hand): a
+    // try again minutes on, after rows were removed meanwhile, could read
+    // fewer than the 90-day read had, older ones among them, and those were
+    // left out while every job was marked as having its history.
+    _distributeRows(olderRows, { merge: true });
+    projectsList.forEach(p => p._drFullLoaded = true);
     // Every job's history is in hand now, older rows or none: the Home tab
     // may count a job's entries in the year it is filed under (_homeLateYear).
     waiting.forEach(p => { _drHistoryWaiting.delete(p); _drHistoryLanded.add(p); });
-    if (gen === _drBackfillGen) _drBackfillFailed = false;
+    if (gen === _drBackfillGen) { _drBackfillFailed = false; _drRecentFailed = false; }
     // The job figures on screen take the older rows in. This used to call
     // a renderCurrentTab() the page never had, so nothing was redrawn: the
     // Home tab kept the last 90 days, and a job finished before then read
@@ -8463,7 +8506,10 @@ async function _loadAndMigrateDailyRows(opts) {
   // A try again, while this is the newest read of the rows and some of its
   // jobs still wait: sooner at first, then every few minutes.
   const retry = i => setTimeout(async () => {
-    if (gen !== _drBackfillGen || _fctSessionOver() || !waiting.some(p => _drHistoryWaiting.has(p))) return;
+    if (gen !== _drBackfillGen || _fctSessionOver()) return;
+    // Every job it waited for was read whole meanwhile, by its own Reload:
+    // nothing is missing, and a later read's wait is not a failure.
+    if (!waiting.some(p => _drHistoryWaiting.has(p))) { _drBackfillFailed = false; _drRecentFailed = false; return; }
     try {
       await backfill();
     } catch (err) {
@@ -26615,7 +26661,12 @@ async function reloadDailyRows(projId) {
       const rows = Array.isArray(body && body.rows) ? body.rows : null;
       // Every row the job has, read whole: its history is in hand, and the
       // Home tab need not wait on the division's backfill for it (_drHistoryIn).
-      if (rows && !body.hasMore && _drHistoryWaiting.has(p)) { _drHistoryWaiting.delete(p); _drHistoryLanded.add(p); }
+      if (rows && !body.hasMore && _drHistoryWaiting.has(p)) {
+        _drHistoryWaiting.delete(p); _drHistoryLanded.add(p);
+        // The last job a failed backfill left waiting: nothing is missing now,
+        // and the next read's wait must not read as that failure.
+        if (!projectsList.some(q => _drHistoryWaiting.has(q))) { _drBackfillFailed = false; _drRecentFailed = false; }
+      }
       // An empty array IS an answer once this project has rows in memory: every
       // row was removed server-side, which normally means payroll un-approved
       // the timesheet entries that injected them. The old `rows.length > 0` gate
