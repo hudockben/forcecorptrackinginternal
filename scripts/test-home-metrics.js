@@ -57,8 +57,11 @@
  * year is when the work began (_homeJobYear's own). For In Progress that is
  * its first entry of work: a material delivery logged ahead of the crew
  * (_homeDeliveryRow: material, and no labor or equipment hours) is passed
- * over, unless the job has nothing else. A daily entry stands for nothing
- * else: a completed job counted by its Start Date has no month, since its
+ * over, unless the job has nothing else, and where one was, the date read is
+ * named for what it is, the job's "first daily entry of work" — on the
+ * breakdown's Counted by, its "month from its …" line and Set years' panel —
+ * which HOME_OWN_DATES counts as In Progress's own. A daily entry stands for
+ * nothing else: a completed job counted by its Start Date has no month, since its
  * last entry may be a warranty visit, a punch list or the day history was
  * keyed in, and neither has an awarded job counted by its Projected
  * Completion, whose entries are logged ahead of a start still to come. A job
@@ -113,9 +116,16 @@
  * browser's copy drawn at boot waits, and a job made on the page never does.
  * A period counts the late entries it leaves out, those counted in its year
  * (lateOut) and those dated in it that count in another (lateAway, and row by
- * row awayBy, each with the years the jobs are filed under and the years the
- * entries are dated in), and the entries it holds dated after today, each for
- * its note.
+ * row awayBy, each with the years the jobs are filed under, the years the
+ * entries are dated in and the jobs' names, one a job, which the note and the
+ * breakdown's "Left out" name), and the entries it holds dated after today,
+ * each for its note. The jobs afterIn and afterOut name carry their id, most
+ * cost first; the note names afterIn's in two kinds, each its own sentence,
+ * the kind with more cost first — those whose every entry falls after the
+ * year they finished, which Set years can file there, and the rest — and
+ * tells the office the remedy that fits the jobs named, told apart by id;
+ * for one who may edit jobs its "Set years" opens the panel on the year
+ * those jobs finished in.
  *
  * New data — the older rows landing, a poll's reload, a boot read tried
  * again, boot's last draw — reaches the tab through _homeRedrawData, which
@@ -129,7 +139,21 @@
  * while the tab is written is nobody's choice (_homeWriting), and an unsent
  * deadline note is carried across the write. These run the pages' own code
  * over stand-ins for what it calls, in jsdom where it needs a document (those
- * checks are skipped, and say so, where jsdom is not installed).
+ * checks are skipped, and say so, where jsdom is not installed). The year
+ * options held back while the list is open are written once it closes
+ * (_homeYearOptsLater, a 250 ms watch, run on a stand-in clock), keeping the
+ * year the list shows where it is still an option.
+ *
+ * A backfill that fails is tried again (_loadAndMigrateDailyRows): 2 s after
+ * the first try, then 5 s, 15 s, 30 s, 1, 2 and 5 minutes, and every 5
+ * minutes after, while it is the newest read of the rows, the session goes on
+ * and some job it marked still waits — never on the report robot's page, nor
+ * for this browser's copy once the server's jobs have loaded. Meanwhile
+ * _drBackfillFailed holds and Cost Booked's note says the older entries could
+ * not be loaded yet; the try that works lands the jobs, clears it and
+ * redraws. _drBackfillDone still settles with the first try, which the report
+ * robot waits on. A job's own Reload in Daily Tracking that reads all its
+ * rows (no hasMore) lands that job. The loader runs over a stand-in clock.
  *
  * Each of these checks fails on a page without the helper it runs rather
  * than stopping the run, and each helper is lifted on its own, so a page that
@@ -807,17 +831,26 @@ for (const file of FILES) {
     // made with _homeWriting set, which setHomePeriod ignores calls under
     // (checked on the function itself, below): the tab's, whole or around
     // the pickers, and the year options' (syncYearOptions, alone in writing
-    // them), in a change of period's draw (_homePeriodRedraw) as in the tab's.
+    // them), in a change of period's draw (_homePeriodRedraw) as in the tab's,
+    // and once a list that was open closes (_homeYearOptsLater, which calls
+    // the newest draw's syncYearOptions). That write keeps the year the list
+    // shows where it is still an option: one chosen as the list closed is
+    // still on its way to setHomePeriod, by the change event.
     const yearsWrite = home.slice(home.indexOf('_homePeriodRedraw = p => {'), home.indexOf('_homeStageTipBuild = (key, full) =>'));
     const syncDef = home.indexOf('const syncYearOptions = () => {') < 0 ? ''
       : home.slice(home.indexOf('const syncYearOptions = () => {'), home.indexOf('\n  };', home.indexOf('const syncYearOptions = () => {')));
-    assert('  the tab is written with _homeWriting set, whole or around the pickers, so a period list closed by the write commits nothing, and so are the year picker\'s options, written in syncYearOptions alone, in a change of period\'s draw as in the tab\'s',
+    const optsLater = optionalFunction(src, '_homeYearOptsLater');
+    assert('  the tab is written with _homeWriting set, whole or around the pickers, so a period list closed by the write commits nothing, and so are the year picker\'s options, written in syncYearOptions alone — in a change of period\'s draw as in the tab\'s, and by the watch on a list held open (_homeYearOptsLater), through the newest draw\'s syncYearOptions — keeping the year the list shows where it is still an option',
       (home.match(/\.innerHTML\s*=\s*homeHTML/g) || []).length === 1 && (home.match(/\bhost\.innerHTML\s*=\s*homeHTML;/g) || []).length === 1
       && /const homeHTML = `\n  <div class="home-wrap">/.test(home) && WRITE.test(home)
-      && /\bys\.innerHTML = periodYearOptions\(\);\s*\n\s*ys\.value = period\.year;/.test(syncDef)
+      && /\n\s*const shown = ys\.value;\s*\n\s*ys\.innerHTML = periodYearOptions\(\);\s*\n\s*ys\.value = \[\.\.\.ys\.options\]\.some\(o => o\.value === shown\) \? shown : period\.year;/.test(syncDef)
       && (home.match(/\bys\.innerHTML\s*=/g) || []).length === 1
-      && /_homeWriting = true;\s*\n\s*try \{ syncYearOptions\(\); \}\s*\n\s*finally \{ _homeWriting = false; \}/.test(yearsWrite),
-      `${(home.match(/\.innerHTML\s*=\s*homeHTML/g) || []).length} writes of homeHTML; syncYearOptions ${syncDef ? 'is' : 'is not'} defined; the change of period's draw ${/try \{ syncYearOptions\(\); \}/.test(yearsWrite) ? 'brings the year options up to date through it' : 'does not bring the year options up to date through syncYearOptions'}`);
+      && /_homeWriting = true;\s*\n\s*try \{ syncYearOptions\(\); \}\s*\n\s*finally \{ _homeWriting = false; \}/.test(yearsWrite)
+      && /\n\s*_homeYearOptsSync = syncYearOptions;\n/.test(home)
+      && /_homeWriting = true;\s*\n\s*try \{ _homeYearOptsSync\(\); \}\s*\n\s*finally \{ _homeWriting = false; \}/.test(optsLater)
+      && !/\.innerHTML\s*=/.test(optsLater),
+      `${(home.match(/\.innerHTML\s*=\s*homeHTML/g) || []).length} writes of homeHTML; syncYearOptions ${syncDef ? 'is' : 'is not'} defined${/const shown = ys\.value;/.test(syncDef) ? '' : ', and does not keep the year shown'}; the change of period's draw ${/try \{ syncYearOptions\(\); \}/.test(yearsWrite) ? 'brings the year options up to date through it' : 'does not bring the year options up to date through syncYearOptions'}; `
+        + (optsLater ? `_homeYearOptsLater ${/try \{ _homeYearOptsSync\(\); \}/.test(optsLater) ? 'writes through _homeYearOptsSync' : 'does not write through _homeYearOptsSync with _homeWriting set'}` : 'the page has no _homeYearOptsLater'));
     // A redraw for new data used to wipe a deadline note being written: its
     // words, its date and the job picked for it.
     assert('  an unsent deadline note — its words, its date and its job — is read before the write and put back after it',
@@ -993,6 +1026,16 @@ function extractConst(src, name) {
   if (end < 0) throw new Error(`${name} is not closed`);
   return src.slice(start, start + end + 1);
 }
+// A top-level const or let as the page writes it, from the start of its line
+// to the ';' that ends it; '' where the page has none. A page from before the
+// backfill's tries again, or the year options held for a list to close,
+// declares none of theirs, and its code reads none of them.
+function optionalDecl(src, name) {
+  const m = new RegExp(`\\n(?:const|let) ${name.replace(/\$/g, '\\$')}\\s*=`).exec(src);
+  if (!m) return '';
+  const start = m.index + 1, end = src.slice(start).search(/;[ \t]*\r?\n/);
+  return end < 0 ? '' : src.slice(start, start + end + 1);
+}
 
 // Each helper is lifted on its own. One the page lacks throws its reason when
 // a check reaches for it, so only the checks that need it fail: on the page
@@ -1038,12 +1081,12 @@ const unlifted = why => new Proxy({}, { get() { throw new Error(`not lifted: ${w
 
 // Checks whose code awaits something — the row loader awaits its reads, and
 // drGetEvery its pages — run once every other check has, page by page:
-// [file, [{ label, run, detail }]].
+// [file, [{ label, run, detail }], what they are about].
 const LATER = [];
-const laterChecks = (file, checks) => LATER.push([file, checks]);
+const laterChecks = (file, checks, about = 'the daily rows: every page of the history, and the jobs waiting for it') => LATER.push([file, checks, about]);
 async function runLater() {
-  for (const [file, checks] of LATER) {
-    console.log(`\n══════════ ${file} — the daily rows: every page of the history, and the jobs waiting for it ══════════`);
+  for (const [file, checks, about] of LATER) {
+    console.log(`\n══════════ ${file} — ${about} ══════════`);
     for (const { label, run, detail } of checks) {
       let ok = false, why, got;
       try { got = await run(); ok = Boolean(got && got.ok); } catch (e) { why = `threw: ${e.message}`; }
@@ -1081,18 +1124,28 @@ async function readDailyRows(file, fn, pages, ...args) {
 // (projectsList, set with jobs()), the server's 90-day read (drGetAll({ since
 // }), answering world.recent and world.hasMore), its read of every row
 // (drGetEvery, page after page; on a page from before it, drGetAll(), which
-// answers a read that failed with no rows, as drGetAll does), its two-second
-// timer, run by hand (backfill()), and the redraw. The 90 days start on
+// answers a read that failed with no rows, as drGetAll does), its timers, run
+// by hand (backfill() runs those set so far; fire() the next, start() starts
+// it without waiting for it), and the redraw. Each read of every row answers
+// the next of world.answers — rows, an Error it fails with, or a promise of
+// either, for a read held open — then world.every. The 90 days start on
 // world.since90: the stand-in for _localDateStr gives it, whatever the
 // machine's clock says. Whether a job is in hand is the page's own
-// _drHistoryIn.
-function rowLoader(file) {
+// _drHistoryIn. The backfill's tries again read the page's own
+// _DR_BACKFILL_RETRY_MS, _drBackfillGen and _drBackfillFailed where it has
+// them; whether the session is over (_fctSessionOver) is world.sessionOver,
+// and whether this is the report robot's page (_AUTO_REPORT) is autoReport.
+const RETRY_DECLS = ['_DR_BACKFILL_RETRY_MS', '_drBackfillGen', '_drBackfillFailed'];
+function rowLoader(file, { autoReport = false } = {}) {
   const src = pageText(file);
   const world = { since90: '2026-09-01', recent: [], hasMore: false, every: [], loadedDuring: false,
-                  log: [], timers: [], reader: '' };
-  const api = new Function('world', `
+                  log: [], timers: [], reader: '', answers: [], reads: 0, sessionOver: false };
+  const api = new Function('world', 'autoReport', `
     let projectsList = [], _projectsLoaded = false, _drBackfillDone = Promise.resolve();
     const _drHistoryWaiting = new WeakSet(), _drHistoryLanded = new WeakSet(), _drHistoryJobs = new WeakSet();
+    ${RETRY_DECLS.map(n => optionalDecl(src, n)).join('\n    ')}
+    const _AUTO_REPORT = autoReport;
+    const _fctSessionOver = () => world.sessionOver;
     ${extractFunction(src, '_drHistoryIn')}
     ${extractFunction(src, '_dailySortDate')}
     const API_BASE = '/api', fctToken = 'token-1';
@@ -1102,27 +1155,33 @@ function rowLoader(file) {
     const drPostBulk = async () => { world.log.push('moved embedded rows'); };
     const fetch = async () => { world.log.push('saved a job'); return { ok: true, status: 200, json: async () => ({}) }; };
     const _projBlob = p => p;
+    const answer = async () => (world.answers.length ? world.answers.shift() : world.every);
     const drGetAll = async opts => {
       if (opts && opts.since) {
         world.log.push('read 90 days from ' + opts.since);
         return { rows: world.recent.slice(), hasMore: world.hasMore };
       }
       world.reader = 'drGetAll';
+      world.reads++;
       world.log.push('read every row');
       if (world.loadedDuring) _projectsLoaded = true;
-      return world.every instanceof Error ? [] : world.every.slice();
+      const a = await answer();
+      return a instanceof Error ? [] : a.slice();
     };
     const drGetEvery = async () => {
       world.reader = 'drGetEvery';
+      world.reads++;
       world.log.push('read every row');
       if (world.loadedDuring) _projectsLoaded = true;
-      if (world.every instanceof Error) throw world.every;
-      return world.every.slice();
+      const a = await answer();
+      if (a instanceof Error) throw a;
+      return a.slice();
     };
     const _redrawJobFigures = () => world.log.push('redrew, ' + projectsList.filter(p => _drHistoryIn(p)).length
       + ' of ' + projectsList.length + ' in hand');
     const setTimeout = (fn, ms) => { world.timers.push([fn, ms]); return world.timers.length; };
     ${declaredFunction(src, '_loadAndMigrateDailyRows')}
+    const start = () => { const t = world.timers.shift(); return t ? { ms: t[1], ran: t[0]() } : null; };
     return {
       jobs: js => { projectsList = js; },
       load: opts => _loadAndMigrateDailyRows(opts),
@@ -1132,9 +1191,16 @@ function rowLoader(file) {
         await _drBackfillDone;
         return due.map(([, ms]) => ms);
       },
+      start,
+      fire: async () => { const s = start(); if (!s) return null; await s.ran; return s.ms; },
+      pending: () => world.timers.map(([, ms]) => ms),
+      done: () => _drBackfillDone,
+      failed: () => (typeof _drBackfillFailed === 'undefined' ? 'not kept' : _drBackfillFailed),
+      // As a job's own Reload in Daily Tracking does, its every row read.
+      land: p => { _drHistoryWaiting.delete(p); _drHistoryLanded.add(p); },
       inHand: p => _drHistoryIn(p),
       landed: p => _drHistoryLanded.has(p),
-    };`)(world);
+    };`)(world, autoReport);
   return { world, ...api };
 }
 // A daily row as the server sends it, on job `job`.
@@ -1266,11 +1332,11 @@ function rowLoaderChecks(file) {
           && r.log === 'read 90 days from 2026-09-01, read every row, redrew, 2 of 2 in hand');
       },
       detail: got => (got ? JSON.stringify({ after: got.o.after, log: got.o.log, reader: got.o.reader }) : 'no result') },
-    { label: '  a read that fails takes nothing in, marks nothing and redraws nothing: the jobs keep waiting, their entries on their dates — not taken, as drGetAll() answered it, for no older rows',
+    { label: '  a read that fails takes nothing in and marks nothing: the jobs keep waiting, their entries on their dates — not taken, as drGetAll() answered it, for no older rows — and it redraws once, for the note that says so (_drBackfillFailed)',
       run: async () => {
         const r = await firstFailed();
         return is(r, r.reader === 'drGetEvery' && r.after === r.before && r.before === 'A: waiting, rows a1; B: waiting, rows b1'
-          && r.log === 'read 90 days from 2026-09-01, read every row, warned');
+          && r.log === 'read 90 days from 2026-09-01, read every row, warned, redrew, 0 of 2 in hand');
       },
       detail: got => (got ? JSON.stringify({ before: got.o.before, after: got.o.after, log: got.o.log, reader: got.o.reader }) : 'no result') },
     { label: '  a job made on the page while the rows load (addProject, an import) is in hand at once, never marked, and the backfill leaves it so',
@@ -1296,7 +1362,7 @@ function rowLoaderChecks(file) {
           && r.log === 'read 90 days from 2026-09-01, read every row');
       },
       detail: got => (got ? JSON.stringify({ before: got.o.before, after: got.o.after, log: got.o.log }) : 'no result') },
-    { label: '  (control) a second read of the same jobs once their history has landed — a recovery pass — does not make them wait again, from its 90-day read on, even if its own backfill fails',
+    { label: '  (control) a second read of the same jobs once their history has landed — a recovery pass — does not make them wait again, from its 90-day read on, even if its own backfill fails, which then says nothing and tries nothing again: none of its jobs waits',
       run: async () => {
         const r = await firstRead(file);
         const L = r.L;
@@ -1305,7 +1371,8 @@ function rowLoaderChecks(file) {
         const mid = jobState(L, [r.A, r.B], false);
         await L.backfill();
         const end = jobState(L, [r.A, r.B], false);
-        return is({ mid, end }, mid === 'A: in hand, rows a0 a1; B: in hand, rows b1' && end === mid);
+        return is({ mid, end, failed: L.failed(), pending: L.pending() }, mid === 'A: in hand, rows a0 a1; B: in hand, rows b1' && end === mid
+          && L.failed() !== true && L.pending().length === 0);
       },
       detail: said },
     // A reload's read: { replaced }, the jobs it replaces, by id.
@@ -1333,6 +1400,249 @@ function rowLoaderChecks(file) {
       run: async () => {
         const r = await reloadRead(file, { hasMore: true });
         return is(r, /^A: waiting, rows a1 a2; B: waiting, rows b1; C: waiting, rows c1; N: waiting, rows n1$/.test(r.atOnceOld));
+      },
+      detail: said },
+  ];
+}
+
+// The backfill tried again. The first read of A's and B's rows, as in
+// firstRead, its reads of every row answering `answers` in turn: rows, an
+// Error a read fails with (OFF), or a promise of either, held open. `setup`
+// sets the world before the read, `after` acts once it is made; `opts` goes
+// to the loader ({ cached: true }).
+const OFF = () => new Error('offline');
+const flush = () => new Promise(resolve => setImmediate(resolve));
+async function retried(file, { answers, autoReport = false, opts, setup, after } = {}) {
+  const L = rowLoader(file, { autoReport });
+  const A = { id: 'A', dailyRows: [] }, B = { id: 'B', dailyRows: [] };
+  L.jobs([A, B]);
+  L.world.recent = RECENT2;
+  L.world.every = EVERY2;
+  L.world.answers = answers.slice();
+  if (setup) setup(L);
+  await L.load(opts);
+  if (after) after(L, [A, B]);
+  const count = re => L.world.log.filter(x => re.test(x)).length;
+  return { L, jobs: [A, B], state: () => jobState(L, [A, B]), redraws: () => count(/^redrew/), warned: () => count(/^warned$/),
+           text: () => ({ failed: L.failed(), pending: L.pending(), reads: L.world.reads, state: jobState(L, [A, B]), log: L.world.log.join(', ') }) };
+}
+function retryChecks(file) {
+  const said = got => (got ? JSON.stringify(got.o) : 'no result');
+  const is = (o, ok) => ({ ok, o });
+  const WAITING = 'A: waiting, rows a1; B: waiting, rows b1', LANDED = 'A: in hand, landed, rows a0 a1; B: in hand, landed, rows b1';
+  return [
+    { label: 'a backfill whose first try fails (2 s after the 90-day read) sets _drBackfillFailed, redraws once — for Cost Booked\'s note — and tries again 2 s on; _drBackfillDone settles with that first try, the retry still to come, and the jobs keep waiting',
+      run: async () => {
+        const r = await retried(file, { answers: [OFF()] });
+        let settled = false;
+        r.L.done().then(() => { settled = true; });
+        await flush();
+        const o = { setFirst: r.L.pending(), settledBefore: settled };
+        o.fired = await r.L.fire();
+        await flush();
+        Object.assign(o, { settled, redraws: r.redraws() }, r.text());
+        return is(o, same(o.setFirst, [2000]) && o.settledBefore === false && o.fired === 2000 && o.settled === true
+          && o.failed === true && same(o.pending, [2000]) && o.redraws === 1 && o.state === WAITING
+          && o.log === 'read 90 days from 2026-09-01, read every row, warned, redrew, 0 of 2 in hand');
+      },
+      detail: said },
+    { label: '  its tries again come 2 s, 5 s, 15 s, 30 s, 1, 2 and 5 minutes apart, then every 5 minutes, while they fail: each reads every row anew and warns, none redraws again, the jobs keep waiting and _drBackfillFailed holds',
+      run: async () => {
+        const r = await retried(file, { answers: Array.from({ length: 9 }, OFF) });
+        const fired = [];
+        for (let i = 0; i < 9; i++) fired.push(await r.L.fire());
+        const o = { fired, warned: r.warned(), redraws: r.redraws(), ...r.text() };
+        delete o.log;
+        return is(o, same(fired, [2000, 2000, 5000, 15000, 30000, 60000, 120000, 300000, 300000]) && same(o.pending, [300000])
+          && o.reads === 9 && o.warned === 9 && o.redraws === 1 && o.failed === true && o.state === WAITING);
+      },
+      detail: said },
+    { label: '  the try that works takes the older rows in, lands every job it marked (out of _drHistoryWaiting, into _drHistoryLanded), clears _drBackfillFailed and redraws, with both in hand; nothing more is tried',
+      run: async () => {
+        const r = await retried(file, { answers: [OFF(), OFF(), EVERY2] });
+        await r.L.fire(); await r.L.fire();
+        const flagBefore = r.L.failed();
+        await r.L.fire();
+        const o = { flagBefore, redraws: r.redraws(), ...r.text() };
+        return is(o, o.flagBefore === true && o.failed === false && o.pending.length === 0 && o.state === LANDED && o.redraws === 2
+          && /, redrew, 2 of 2 in hand$/.test(o.log));
+      },
+      detail: said },
+    { label: '  a newer read of the rows (here a recovery pass of the same jobs) takes over: the first call\'s try again, when it comes, reads nothing and sets no other, while the newer call\'s own failure sets the flag and its own tries carry on, 2 s then 5 s, until one works and clears it',
+      run: async () => {
+        const r = await retried(file, { answers: [OFF()] });
+        await r.L.fire();
+        r.L.world.answers = [OFF(), OFF(), EVERY2];
+        await r.L.load();
+        const o = { bothSet: r.L.pending() };
+        const reads = r.L.world.reads;
+        o.oldFired = await r.L.fire();
+        o.oldRead = r.L.world.reads - reads;
+        o.afterOld = r.L.pending();
+        await r.L.fire();
+        o.afterNewFails = { failed: r.L.failed(), pending: r.L.pending() };
+        await r.L.fire();
+        o.afterNewFailsAgain = r.L.pending();
+        await r.L.fire();
+        Object.assign(o, r.text());
+        delete o.log;
+        return is(o, same(o.bothSet, [2000, 2000]) && o.oldFired === 2000 && o.oldRead === 0 && same(o.afterOld, [2000])
+          && o.afterNewFails.failed === true && same(o.afterNewFails.pending, [2000]) && same(o.afterNewFailsAgain, [5000])
+          && o.failed === false && o.pending.length === 0 && o.state === LANDED);
+      },
+      detail: said },
+    { label: '  an older call\'s try that works once a newer call has begun lands its own jobs but leaves _drBackfillFailed to the newest, whose own try that works clears it',
+      run: async () => {
+        let release;
+        const held = new Promise(resolve => { release = resolve; });
+        const r = await retried(file, { answers: [OFF(), held, EVERY2] });
+        await r.L.fire();
+        const s = r.L.start();
+        if (!s) return is({ why: 'its first try failing set no try again', ...r.text() }, false);
+        await flush();
+        await r.L.load();
+        release(EVERY2);
+        await s.ran;
+        const o = { oldWorked: { failed: r.L.failed(), state: r.state() } };
+        await r.L.fire();
+        Object.assign(o, r.text());
+        delete o.log;
+        return is(o, o.oldWorked.failed === true && o.oldWorked.state === LANDED && o.failed === false && o.pending.length === 0 && o.state === LANDED);
+      },
+      detail: said },
+    { label: '  (control) a first try that fails once a newer read has begun sets no flag, redraws nothing and tries nothing again: the newer one\'s own try decides',
+      run: async () => {
+        const r = await retried(file, { answers: [OFF(), EVERY2] });
+        await r.L.load();
+        await r.L.fire();
+        const o = { mid: { failed: r.L.failed(), pending: r.L.pending(), redraws: r.redraws() } };
+        await r.L.fire();
+        Object.assign(o, r.text());
+        delete o.log;
+        return is(o, o.mid.failed !== true && same(o.mid.pending, [2000]) && o.mid.redraws === 0 && o.failed !== true
+          && o.pending.length === 0 && o.state === LANDED);
+      },
+      detail: said },
+    { label: '  (control) and a first try that fails sets no flag, redraws nothing and tries nothing again once the session is over (_fctSessionOver), on the report robot\'s page (_AUTO_REPORT), for this browser\'s copy once the server\'s jobs loaded during its read, or with none of its jobs still waiting, each landed meanwhile by its own Reload',
+      run: async () => {
+        const cases = {
+          over: await retried(file, { answers: [OFF()], setup: L => { L.world.sessionOver = true; } }),
+          robot: await retried(file, { answers: [OFF()], autoReport: true }),
+          cached: await retried(file, { answers: [OFF()], opts: { cached: true }, setup: L => { L.world.loadedDuring = true; } }),
+          reloaded: await retried(file, { answers: [OFF()], after: (L, jobs) => jobs.forEach(p => L.land(p)) }),
+        };
+        const o = {};
+        for (const [k, r] of Object.entries(cases)) {
+          await r.L.fire();
+          o[k] = { redraws: r.redraws(), ...r.text() };
+          delete o[k].log;
+        }
+        return is(o, Object.values(o).every(c => c.failed !== true && c.pending.length === 0 && c.redraws === 0 && c.reads === 1));
+      },
+      detail: said },
+    { label: '  a try again set before the session ended, or before its jobs were landed by their own Reload, reads nothing when it comes and sets no other',
+      run: async () => {
+        const o = {};
+        for (const [k, act] of [['ended', (L) => { L.world.sessionOver = true; }], ['reloaded', (L, jobs) => jobs.forEach(p => L.land(p))]]) {
+          const r = await retried(file, { answers: [OFF(), EVERY2] });
+          await r.L.fire();
+          const set = r.L.pending(), reads = r.L.world.reads;
+          act(r.L, r.jobs);
+          await r.L.fire();
+          o[k] = { set, read: r.L.world.reads - reads, pending: r.L.pending(), state: r.state() };
+        }
+        return is(o, same(o.ended.set, [2000]) && o.ended.read === 0 && o.ended.pending.length === 0
+          && same(o.reloaded.set, [2000]) && o.reloaded.read === 0 && o.reloaded.pending.length === 0);
+      },
+      detail: said },
+    { label: '  (control) _drBackfillDone settles once the first try is over, worked or failed: the report robot waits on that try alone',
+      run: async () => {
+        const o = {};
+        for (const [k, answers] of [['worked', [EVERY2]], ['failed', [OFF()]]]) {
+          const r = await retried(file, { answers });
+          let settled = false;
+          r.L.done().then(() => { settled = true; });
+          await flush();
+          const before = settled;
+          await r.L.fire();
+          await flush();
+          o[k] = { before, after: settled };
+        }
+        return is(o, o.worked.before === false && o.worked.after === true && o.failed.before === false && o.failed.after === true);
+      },
+      detail: said },
+  ];
+}
+
+// reloadDailyRows, the page's own — a job's Reload in Daily Tracking — over
+// a stand-in fetch answering `answer` ({ status, body }, status 200 unless
+// said, or an Error the request fails with), for job J1 marked waiting for
+// its older rows unless `waiting` is false. What became of the mark, the
+// rows the job holds, and what it did.
+async function reloadRun(file, answer, { waiting = true } = {}) {
+  const src = pageText(file), log = [];
+  const api = new Function('answer', 'log', 'division', `
+    const _drHistoryWaiting = new WeakSet(), _drHistoryLanded = new WeakSet();
+    const API_BASE = '/api', DIVISION = division, fctToken = 'token-1';
+    let dailyViewProjId = 'J1', _aggCacheRowCount = 0, _projSubAggCacheRowCount = 0;
+    const p = { id: 'J1', dailyRows: [{ id: 'r9', date: '2026-11-02' }] };
+    const getProj = id => (id === 'J1' ? p : null);
+    const document = { getElementById: () => null };
+    const fetch = async url => {
+      log.push('read ' + url);
+      if (answer instanceof Error) throw answer;
+      const status = answer.status || 200;
+      return { status, ok: status >= 200 && status < 300, json: async () => answer.body };
+    };
+    const logout = () => log.push('logged out');
+    const renderDailyTable = () => log.push('table drawn');
+    const apiGet = async () => { log.push('read the old blob'); return null; };
+    const drPostBulk = () => log.push('posted');
+    const _drRowHasPendingWrite = () => false, _drIsInjectedRow = () => false;
+    const console = { warn: () => log.push('warned'), log: () => {} };
+    ${optionalFunction(src, '_mergeReloadedRows')}
+    ${declaredFunction(src, 'reloadDailyRows')}
+    return { p, mark: () => _drHistoryWaiting.add(p), reload: () => reloadDailyRows('J1'),
+             state: () => (_drHistoryWaiting.has(p) ? 'waiting' : 'in hand') + (_drHistoryLanded.has(p) ? ', landed' : '') };`)(answer, log, pageDivision(src));
+  if (waiting) api.mark();
+  await api.reload();
+  return { state: api.state(), rows: (api.p.dailyRows || []).map(r => r.id).join(' '), log: log.join(', ') };
+}
+function reloadChecks(file) {
+  const div = pageDivision(pageText(file));
+  const said = got => (got ? JSON.stringify(got.o) : 'no result');
+  const is = (o, ok) => ({ ok, o });
+  const ROWS = [{ id: 'r0', date: '2025-03-01' }, { id: 'r9', date: '2026-11-02' }];
+  return [
+    { label: `a job's own Reload in Daily Tracking (reloadDailyRows, /api/daily-rows?division=${div}&projectId=…) that reads all its rows — an array, and no hasMore, false or left out, an empty one too — has its history in hand: out of _drHistoryWaiting, into _drHistoryLanded, its rows taken`,
+      run: async () => {
+        const o = {
+          whole:  await reloadRun(file, { body: { rows: ROWS, hasMore: false } }),
+          noFlag: await reloadRun(file, { body: { rows: ROWS } }),
+          empty:  await reloadRun(file, { body: { rows: [], hasMore: false } }),
+        };
+        return is(o, o.whole.state === 'in hand, landed' && o.whole.rows === 'r0 r9' && o.whole.log === `read /api/daily-rows?division=${div}&projectId=J1, table drawn`
+          && o.noFlag.state === 'in hand, landed' && o.noFlag.rows === 'r0 r9' && o.empty.state === 'in hand, landed' && o.empty.rows === '');
+      },
+      detail: said },
+    { label: '  (control) and one that does not keeps the job waiting: more rows than came (hasMore), rows that are not an array, an answer that is not OK, a 401 (signed out), a request that fails',
+      run: async () => {
+        const o = {
+          more:    await reloadRun(file, { body: { rows: ROWS, hasMore: true } }),
+          notRows: await reloadRun(file, { body: { rows: null, hasMore: false } }),
+          noBody:  await reloadRun(file, { body: null }),
+          string:  await reloadRun(file, { body: { rows: 'r0', hasMore: false } }),
+          down:    await reloadRun(file, { status: 503, body: { rows: ROWS } }),
+          signedOut: await reloadRun(file, { status: 401, body: { rows: ROWS } }),
+          failed:  await reloadRun(file, new Error('network down')),
+        };
+        return is(o, Object.values(o).every(c => c.state === 'waiting') && o.signedOut.log.endsWith('logged out') && o.failed.log.endsWith('warned, table drawn'));
+      },
+      detail: said },
+    { label: '  (control) a job that was not waiting is left so, not marked landed',
+      run: async () => {
+        const o = await reloadRun(file, { body: { rows: ROWS, hasMore: false } }, { waiting: false });
+        return is(o, o.state === 'in hand' && o.rows === 'r0 r9');
       },
       detail: said },
   ];
@@ -1429,6 +1739,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const canon = v => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object'
   ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canon(v[k])])) : v);
 const sameDeep = (a, b) => same(canon(a), canon(b));
+// The same records without their ids, for the checks of what else they hold.
+const noIds = v => (v === undefined ? v : JSON.parse(JSON.stringify(v, (k, x) => (k === 'id' ? undefined : x))));
 // The same job records, each once: the order is the breakdown's to choose.
 const sameJobs = (a, b) => a.length === b.length && new Set(a).size === a.length && a.every(j => b.includes(j));
 // The view sums the same records in the same order as the year aggregation,
@@ -1454,8 +1766,11 @@ const byHand = year => ({ year, from: 'year set by hand', date: '' });
 const NO_DATE = { year: '', from: '', date: '' };
 // The dates that say when each stage happened, which alone give a month, and
 // the dates that do not. Written out here rather than lifted, so the page's
-// HOME_OWN_DATES is held to them.
-const OWN   = { done: ['Projected Completion', 'last daily entry'], ip: ['Start Date', 'first daily entry'],
+// HOME_OWN_DATES is held to them. In Progress's first entry of work, read
+// past a material delivery logged ahead of the crew, is named for what it is:
+// its "first daily entry of work", a start like its first daily entry.
+const OWN   = { done: ['Projected Completion', 'last daily entry'],
+                ip: ['Start Date', 'first daily entry', 'first daily entry of work'],
                 aw: ['Start Date', 'first daily entry'] };
 const OTHER = { done: ['Start Date', 'first daily entry'], ip: ['Projected Completion', 'last daily entry'],
                 aw: ['Projected Completion', 'last daily entry'] };
@@ -1641,33 +1956,35 @@ const PC_WHERE = [
 ];
 // What each period leaves out or names, for its notes. lateAway (and awayBy,
 // by the row each entry's own date puts it in): [cost, entries, jobs, the
-// years they are filed under, the years the entries are dated in], entries
-// dated in the period that count in another year. lateOut: [cost, entries,
-// jobs], those of jobs filed under its year, which a quarter or a month has
-// no month for. afterIn: the entries it counts on jobs whose every entry
-// comes after their Projected Completion, in another row than the one the
-// job finished in — a later year, every year; another month, by month —
-// with those jobs (AIN: the job, its Projected Completion, the cost and
-// entries named, whether some are dated in a later year, whether every entry
-// on it falls after the year it finished), those with a later year first,
-// then most cost; afterOut, the dated entries of such a job that finished in
-// the period, left out of it (AOUT: …, whether the job has entries besides,
-// …), most cost first. undatedOut and unreadOut: [cost, entries], which keep
-// their own tallies.
-const AWAY = (cost, entries, jobs, years, dated) => ({ cost, entries, jobs, years, dated });
+// years they are filed under, the years the entries are dated in, the jobs'
+// names, one a job, in order], entries dated in the period that count in
+// another year. lateOut: [cost, entries, jobs], those of jobs filed under
+// its year, which a quarter or a month has no month for. afterIn: the
+// entries it counts on jobs whose every entry comes after their Projected
+// Completion, in another row than the one the job finished in — a later
+// year, every year; another month, by month — with those jobs (AIN: the
+// job's id and name, its Projected Completion, the cost and entries named,
+// whether some are dated in a later year, whether every entry on it falls
+// after the year it finished), most cost first, then by name; afterOut, the
+// dated entries of such a job that finished in the period, left out of it
+// (AOUT: …, whether the job has entries besides, …), most cost first.
+// undatedOut and unreadOut: [cost, entries], which keep their own tallies.
+const AWAY = (cost, entries, jobs, years, dated, names) => ({ cost, entries, jobs, years, dated, names });
 const AFTER = (cost, entries, jobs) => ({ cost, entries, jobs });
-const AIN  = (name, date, cost, entries, later, fileable) => ({ name, date, cost, entries, later, fileable });
-const AOUT = (name, date, cost, entries, rest, fileable) => ({ name, date, cost, entries, rest, fileable });
-const NO_AWAY = AWAY(0, 0, 0, [], []), NO_AFTER = AFTER(0, 0, []);
+const AIN  = (id, name, date, cost, entries, later, fileable) => ({ id, name, date, cost, entries, later, fileable });
+const AOUT = (id, name, date, cost, entries, rest, fileable) => ({ id, name, date, cost, entries, rest, fileable });
+const NO_AWAY = AWAY(0, 0, 0, [], [], []), NO_AFTER = AFTER(0, 0, []);
 // After PC 2023 (finished 09/30/2023, its entries in 2026: Set years can file
 // it) and Closed After PC (02/20/2026, its one entry in July).
-const PC23_IN  = (cost, entries) => AIN('After PC 2023', '2023-09-30', cost, entries, true, true);
-const CLOSED_IN = AIN('Closed After PC', '2026-02-20', 500, 1, false, false);
-const PC23_OUT = AOUT('After PC 2023', '2023-09-30', 1000, 2, false, true);
-const CLOSED_OUT  = AFTER(500, 1, [AOUT('Closed After PC', '2026-02-20', 500, 1, false, false)]);
+const PC23_IN  = (cost, entries) => AIN('l5', 'After PC 2023', '2023-09-30', cost, entries, true, true);
+const CLOSED_IN = AIN('l4', 'Closed After PC', '2026-02-20', 500, 1, false, false);
+const PC23_OUT = AOUT('l5', 'After PC 2023', '2023-09-30', 1000, 2, false, true);
+const CLOSED_OUT  = AFTER(500, 1, [AOUT('l4', 'Closed After PC', '2026-02-20', 500, 1, false, false)]);
+// The two jobs filed under a year with Set years, listed Filed 2024 first.
+const F23 = 'Filed 2023', F24 = 'Filed 2024';
 const LATE_TOLD = [
-  [ALL, { lateAway: AWAY(2800, 4, 2, ['2023', '2024'], ['2025', '2026']),
-          awayBy: { '2025': AWAY(500, 1, 1, ['2024'], ['2025']), '2026': AWAY(2300, 3, 2, ['2023', '2024'], ['2026']) },
+  [ALL, { lateAway: AWAY(2800, 4, 2, ['2023', '2024'], ['2025', '2026'], [F23, F24]),
+          awayBy: { '2025': AWAY(500, 1, 1, ['2024'], ['2025'], [F24]), '2026': AWAY(2300, 3, 2, ['2023', '2024'], ['2026'], [F23, F24]) },
           lateOut: [0, 0, 0], afterOut: NO_AFTER, undatedOut: [0, 0], unreadOut: [0, 0],
           afterIn: AFTER(1000, 2, [PC23_IN(1000, 2)]) }],
   [whole('2023'), { lateAway: NO_AWAY, awayBy: {}, lateOut: [0, 0, 0], afterIn: NO_AFTER,
@@ -1682,23 +1999,23 @@ const LATE_TOLD = [
                     undatedOut: [5, 1], unreadOut: [0, 0] }],
   [partOf('2024', 'Q1'), { lateAway: NO_AWAY, awayBy: {}, lateOut: [820, 3, 1], afterIn: NO_AFTER, afterOut: NO_AFTER,
                            undatedOut: [5, 1], unreadOut: [0, 0] }],
-  [whole('2025'), { lateAway: AWAY(500, 1, 1, ['2024'], ['2025']), awayBy: { '2025-02': AWAY(500, 1, 1, ['2024'], ['2025']) },
+  [whole('2025'), { lateAway: AWAY(500, 1, 1, ['2024'], ['2025'], [F24]), awayBy: { '2025-02': AWAY(500, 1, 1, ['2024'], ['2025'], [F24]) },
                     lateOut: [0, 0, 0], afterIn: NO_AFTER, afterOut: NO_AFTER, undatedOut: [5, 1], unreadOut: [0, 0] }],
-  [partOf('2025', 'Q1'), { lateAway: AWAY(500, 1, 1, ['2024'], ['2025']), awayBy: { '2025-02': AWAY(500, 1, 1, ['2024'], ['2025']) },
+  [partOf('2025', 'Q1'), { lateAway: AWAY(500, 1, 1, ['2024'], ['2025'], [F24]), awayBy: { '2025-02': AWAY(500, 1, 1, ['2024'], ['2025'], [F24]) },
                            lateOut: [0, 0, 0], afterIn: NO_AFTER, afterOut: NO_AFTER, undatedOut: [5, 1], unreadOut: [0, 0] }],
-  [whole('2026'), { lateAway: AWAY(2300, 3, 2, ['2023', '2024'], ['2026']),
-                    awayBy: { '2026-01': AWAY(300, 1, 1, ['2024'], ['2026']), '2026-03': AWAY(2000, 2, 1, ['2023'], ['2026']) },
+  [whole('2026'), { lateAway: AWAY(2300, 3, 2, ['2023', '2024'], ['2026'], [F23, F24]),
+                    awayBy: { '2026-01': AWAY(300, 1, 1, ['2024'], ['2026'], [F24]), '2026-03': AWAY(2000, 2, 1, ['2023'], ['2026'], [F23]) },
                     lateOut: [0, 0, 0], afterOut: NO_AFTER, undatedOut: [5, 1], unreadOut: [0, 0],
                     afterIn: AFTER(1500, 3, [PC23_IN(1000, 2), CLOSED_IN]) }],
-  [partOf('2026', 'Q1'), { lateAway: AWAY(2300, 3, 2, ['2023', '2024'], ['2026']),
-                           awayBy: { '2026-01': AWAY(300, 1, 1, ['2024'], ['2026']), '2026-03': AWAY(2000, 2, 1, ['2023'], ['2026']) },
+  [partOf('2026', 'Q1'), { lateAway: AWAY(2300, 3, 2, ['2023', '2024'], ['2026'], [F23, F24]),
+                           awayBy: { '2026-01': AWAY(300, 1, 1, ['2024'], ['2026'], [F24]), '2026-03': AWAY(2000, 2, 1, ['2023'], ['2026'], [F23]) },
                            lateOut: [0, 0, 0], afterIn: AFTER(900, 1, [PC23_IN(900, 1)]), afterOut: CLOSED_OUT,
                            undatedOut: [5, 1], unreadOut: [7, 1] }],
-  [partOf('2026', '01'), { lateAway: AWAY(300, 1, 1, ['2024'], ['2026']), awayBy: { '2026-01': AWAY(300, 1, 1, ['2024'], ['2026']) },
+  [partOf('2026', '01'), { lateAway: AWAY(300, 1, 1, ['2024'], ['2026'], [F24]), awayBy: { '2026-01': AWAY(300, 1, 1, ['2024'], ['2026'], [F24]) },
                            lateOut: [0, 0, 0], afterIn: NO_AFTER, afterOut: NO_AFTER, undatedOut: [5, 1], unreadOut: [7, 1] }],
   [partOf('2026', '02'), { lateAway: NO_AWAY, awayBy: {}, lateOut: [0, 0, 0], afterIn: NO_AFTER, afterOut: CLOSED_OUT,
                            undatedOut: [5, 1], unreadOut: [7, 1] }],
-  [partOf('2026', '03'), { lateAway: AWAY(2000, 2, 1, ['2023'], ['2026']), awayBy: { '2026-03': AWAY(2000, 2, 1, ['2023'], ['2026']) },
+  [partOf('2026', '03'), { lateAway: AWAY(2000, 2, 1, ['2023'], ['2026'], [F23]), awayBy: { '2026-03': AWAY(2000, 2, 1, ['2023'], ['2026'], [F23]) },
                            lateOut: [0, 0, 0], afterIn: AFTER(900, 1, [PC23_IN(900, 1)]), afterOut: NO_AFTER,
                            undatedOut: [5, 1], unreadOut: [7, 1] }],
   [partOf('2026', 'Q2'), { lateAway: NO_AWAY, awayBy: {}, lateOut: [0, 0, 0], afterOut: NO_AFTER, undatedOut: [5, 1], unreadOut: [7, 1],
@@ -1738,6 +2055,8 @@ const LATE_STAGED = [
 
 for (const file of STAGE_FILES) {
   console.log(`\n══════════ ${file} — jobs by stage & year, narrowed to a period ══════════`);
+  // The page, for the checks that lift more of it than the helpers.
+  const SRC0 = pageText(file);
   let P;
   try { P = periodHelpers(file); } catch (e) { P = unlifted(e.message); }
   const months  = part => P._homePeriodMonths(part);
@@ -1781,7 +2100,7 @@ for (const file of STAGE_FILES) {
   console.log('\n[the month a job\'s stage happened in]');
   const D = '2026-08-20';
   const monthsText = (froms, k) => froms.map(from => `${k} ${from}: ${JSON.stringify(monthOf(by(from, D), k))}`);
-  check('a stage\'s own kind of date gives its month: Completed a Projected Completion or its last daily entry, In Progress and Awarded a Start Date or their first daily entry',
+  check('a stage\'s own kind of date gives its month: Completed a Projected Completion or its last daily entry, In Progress and Awarded a Start Date or their first daily entry, In Progress its first daily entry of work too',
     () => STAGE_KEYS.every(k => OWN[k].every(from => monthOf(by(from, D), k) === '08')),
     () => STAGE_KEYS.flatMap(k => monthsText(OWN[k], k)).join(', '));
   check('  any other gives none: Completed by a Start Date or a first daily entry, In Progress and Awarded by a Projected Completion or a last daily entry',
@@ -1802,7 +2121,7 @@ for (const file of STAGE_FILES) {
     () => [...OWN.done, ...OWN.ip].every(from => monthOf(by(from, D)) === '08') && monthOf({ date: '2026-03-05' }) === '03'
       && monthOf(byHand('2026')) === '' && monthOf({ date: '' }) === '',
     () => JSON.stringify([monthOf(due(D)), monthOf(on(D)), monthOf({ date: '2026-03-05' }), monthOf(byHand('2026'))]));
-  check('the page names the same own dates for each stage (HOME_OWN_DATES)', () => same(P.HOME_OWN_DATES, OWN),
+  check('the page names the same own dates for each stage (HOME_OWN_DATES), In Progress\'s first daily entry of work among them', () => same(P.HOME_OWN_DATES, OWN),
     () => JSON.stringify(P.HOME_OWN_DATES));
   // _homeJobYear names the date it read; a name the month rule does not share
   // would take the month from every job read by it.
@@ -1915,22 +2234,84 @@ for (const file of STAGE_FILES) {
   const deliv = (date, o = {}) => ({ date, field_type: 'Material', material_cost: 500, ...o });
   // No dates on the job: the material came in December 2025, the crew from January 6.
   const DELIVERED_EARLY = [deliv('2025-12-18'), work('2026-01-06'), work('2026-02-10')];
-  check('In Progress, a job with no dates on it: a material delivery before the first entry of work is passed over, for its year, its date and its month — 2026, January 6, not December 2025',
+  check('In Progress, a job with no dates on it: a material delivery before the first entry of work is passed over, for its year, its date and its month — 2026, January 6, not December 2025 — and the date read is named for what it is, its first daily entry of work',
     () => {
       const b = basisOf({ dailyRows: DELIVERED_EARLY }, 'ip');
-      return b.year === '2026' && b.from === 'first daily entry' && b.date === '2026-01-06' && same(b.own, { from: 'first daily entry', date: '2026-01-06' })
+      return b.year === '2026' && b.from === 'first daily entry of work' && b.date === '2026-01-06'
+        && same(b.own, { from: 'first daily entry of work', date: '2026-01-06' })
         && monthOf(b, 'ip') === '01' && rowOf(b, whole('2026'), 'ip') === '2026-01' && rowOf(b, whole('2025'), 'ip') === null;
     },
     () => JSON.stringify(basisOf({ dailyRows: DELIVERED_EARLY }, 'ip')));
   // Counted by its Projected Completion, in November: delivered in March, worked from April.
   const DUE_DELIVERED = { 'end-date': '2026-11-15', dailyRows: [deliv('2026-03-02'), work('2026-04-06'), deliv('2026-04-01')] };
-  check('  counted by its Projected Completion, its month is that of its first entry of work: delivered in March, worked from April 6, it started in April, in Q2 and not in March',
+  check('  counted by its Projected Completion, its month is that of its first entry of work, own names it so: delivered in March, worked from April 6, it started in April, in Q2 and not in March',
     () => {
       const b = basisOf(DUE_DELIVERED, 'ip');
-      return b.from === 'Projected Completion' && same(b.own, { from: 'first daily entry', date: '2026-04-06' }) && monthOf(b, 'ip') === '04'
+      return b.from === 'Projected Completion' && same(b.own, { from: 'first daily entry of work', date: '2026-04-06' }) && monthOf(b, 'ip') === '04'
         && rowOf(b, partOf('2026', 'Q2'), 'ip') === '2026-04' && rowOf(b, partOf('2026', '03'), 'ip') === null;
     },
     () => JSON.stringify(basisOf(DUE_DELIVERED, 'ip')));
+  // The name of the first entry read, for In Progress: "first daily entry of
+  // work" only where a delivery came before the first entry of work; else the
+  // job's first daily entry is the date read, and is called so. [what, the
+  // job, the name of the date read (from or own), its date]
+  const WORK_NAMED = [
+    ['no dates on the job, delivered December 18, worked from January 6', { dailyRows: DELIVERED_EARLY }, 'from', '2026-01-06'],
+    ['  the delivery first in the list or last, the same', { dailyRows: [work('2026-02-10'), work('2026-01-06'), deliv('2025-12-18')] }, 'from', '2026-01-06'],
+    ['  a delivery whose month cannot be read, a day-first 25/3/2025, before the work in 2026', { dailyRows: [deliv('25/3/2025'), work('2026-04-01')] }, 'from', '2026-04-01'],
+    ['counted by its Projected Completion: own, delivered in March, worked from April 6', DUE_DELIVERED, 'own', '2026-04-06'],
+    ['  its first entry of work in another year than its Projected Completion', { 'end-date': '2026-11-15', dailyRows: [deliv('2026-03-02'), work('2027-01-10')] }, 'own', '2027-01-10'],
+  ];
+  const FIRST_NAMED = [
+    ['no delivery at all', { dailyRows: [work('2026-01-06'), work('2026-02-10')] }, 'from', '2026-01-06'],
+    ['a delivery after the first entry of work', { dailyRows: [work('2026-01-06'), deliv('2026-01-20')] }, 'from', '2026-01-06'],
+    ['a delivery on the same day as the first entry of work', { dailyRows: [deliv('2026-01-06'), work('2026-01-06'), work('2026-02-10')] }, 'from', '2026-01-06'],
+    ['nothing but deliveries', { dailyRows: [deliv('2026-03-01', { field_type: 'Seeding' }), deliv('2026-02-01')] }, 'from', '2026-02-01'],
+    ['a delivery whose month cannot be read, 2026-00-10, before the work: no entry is read before it', { dailyRows: [deliv('2026-00-10'), work('2026-04-06')] }, 'from', '2026-04-06'],
+    ['counted by its Projected Completion, no delivery', { 'end-date': '2026-11-15', dailyRows: [work('2026-06-02'), deliv('2026-09-01')] }, 'own', '2026-06-02'],
+  ];
+  const namedAs = (cases, name) => cases.filter(([, p, where, date]) => {
+    const b = basisOf(p, 'ip'), d = where === 'own' ? b.own : b;
+    return !d || d.from !== name || d.date !== date || (where === 'from' && !same(b.own, { from: name, date }));
+  }).map(([what, p]) => `${what.trim()}: ${JSON.stringify(basisOf(p, 'ip'))}`).join(' | ');
+  check('  where a delivery came before the first entry of work, the date read is the job\'s "first daily entry of work", on the basis and on own alike, its date the entry\'s: a job with no dates, whatever order its rows are in, one whose delivery\'s month cannot be read; and own for a job counted by its Projected Completion, in its year or not',
+    () => namedAs(WORK_NAMED, 'first daily entry of work') === '',
+    () => namedAs(WORK_NAMED, 'first daily entry of work'));
+  check('  (control) and its "first daily entry" where none did: no delivery, a delivery after the first entry of work or on its day, nothing but deliveries, a delivery whose month cannot be read; own for a job counted by its Projected Completion alike',
+    () => namedAs(FIRST_NAMED, 'first daily entry') === '',
+    () => namedAs(FIRST_NAMED, 'first daily entry'));
+  // Completed and Awarded read every entry, a delivery among them.
+  const STAGES_AS_BEFORE = [
+    ['done', { dailyRows: DELIVERED_EARLY }, { year: '2026', from: 'last daily entry', date: '2026-02-10', own: { from: 'last daily entry', date: '2026-02-10' } }],
+    ['done', { 'start-date': '2026-03-10', dailyRows: [deliv('2026-02-01'), work('2026-05-04')] },
+     { year: '2026', from: 'Start Date', date: '2026-03-10', own: { from: 'last daily entry', date: '2026-05-04' } }],
+    ['aw', { dailyRows: DELIVERED_EARLY }, { year: '2025', from: 'first daily entry', date: '2025-12-18', own: { from: 'first daily entry', date: '2025-12-18' } }],
+    ['aw', { 'end-date': '2026-08-20', dailyRows: [deliv('2026-06-01'), work('2026-07-01')] },
+     { year: '2026', from: 'Projected Completion', date: '2026-08-20', own: { from: 'first daily entry', date: '2026-06-01' } }],
+  ];
+  check('  (control) Completed and Awarded never read "first daily entry of work": a completed job\'s last entry, an awarded job\'s first, a delivery among them, on the basis and on own',
+    () => STAGES_AS_BEFORE.every(([k, p, want]) => same(basisOf(p, k), want)),
+    () => STAGES_AS_BEFORE.map(([k, p]) => `${k} ${JSON.stringify(basisOf(p, k))}`).join(' | '));
+  // The year and the month such a job counts in are what they were before
+  // the date read was named so: [what, the job, its year, _homeMonthDate,
+  // _homeMonthOf, _homeNoMonthWhy, its rows in the whole year, in Q2, in April].
+  const AS_BEFORE = [
+    ['no dates, delivered in 2025, worked from January 6', { dailyRows: DELIVERED_EARLY }, '2026', '2026-01-06', '01', '', '2026-01', null, null],
+    ['due in November, delivered in March, worked from April 6', DUE_DELIVERED, '2026', '2026-04-06', '04', '', '2026-04', '2026-04', '2026-04'],
+    ['due in November, delivered in 2025, worked from June 2', { 'end-date': '2026-11-15', dailyRows: [deliv('2025-12-01'), work('2026-06-02')] },
+     '2026', '2026-06-02', '06', '', '2026-06', '2026-06', null],
+    ['due in November, its first entry of work in 2027', { 'end-date': '2026-11-15', dailyRows: [deliv('2026-03-02'), work('2027-01-10')] },
+     '2026', '', '', 'none', '2026-?', null, null],
+    ['delivered 25/3/2025, worked April 1, 2026', { dailyRows: [deliv('25/3/2025'), work('2026-04-01')] }, '2026', '2026-04-01', '04', '', '2026-04', '2026-04', '2026-04'],
+    ['filed under 2026 by hand, delivered in March, worked from April 6', { 'home-year': '2026', dailyRows: [deliv('2026-03-02'), work('2026-04-06')] },
+     '2026', '', '', 'hand', '2026-?', null, null],
+  ];
+  const asBeforeOf = b => [b.year, P._homeMonthDate(b, 'ip'), monthOf(b, 'ip'), P._homeNoMonthWhy(b, 'ip'),
+    rowOf(b, whole('2026'), 'ip'), rowOf(b, partOf('2026', 'Q2'), 'ip'), rowOf(b, partOf('2026', '04'), 'ip')];
+  const asBeforeMisses = () => AS_BEFORE.filter(([, p, ...want]) => !same(asBeforeOf(basisOf(p, 'ip')), want))
+    .map(([what, p]) => `${what}: ${JSON.stringify(asBeforeOf(basisOf(p, 'ip')))}`).join(' | ');
+  check('  (control) and such a job counts where it did: _homeMonthDate, _homeMonthOf, _homeNoMonthWhy and _homePeriodRow give it the year, the date its month comes from, the month, the reason it has none and the row it had — its first entry of work in the year, or in another, or filed by hand',
+    () => asBeforeMisses() === '', asBeforeMisses);
   check('  (control) a job with nothing but deliveries goes by its first entry, delivery or not, and a Start Date still comes before any entry',
     () => {
       const only = basisOf({ dailyRows: [deliv('2026-03-01', { field_type: 'Seeding' }), deliv('2026-02-01')] }, 'ip');
@@ -2054,13 +2435,13 @@ for (const file of STAGE_FILES) {
     () => monthDate(entriesAlone('done'), 'done') === '2026-05-04' && monthOf(entriesAlone('done'), 'done') === '05'
       && ['ip', 'aw'].every(k => monthDate(entriesAlone(k), k) === '2026-02-10' && monthOf(entriesAlone(k), k) === '02'),
     () => STAGE_KEYS.map(k => monthsOf([entriesAlone(k)], k)).join(' | '));
-  check('_homeMonthDate reads the date the year came from when it is of the stage\'s own kind, whatever own holds, and with no stage any date; nothing for a year set by hand, no date, or an own date of the other kind',
+  check('_homeMonthDate reads the date the year came from when it is of the stage\'s own kind — In Progress\'s first daily entry of work among them — whatever own holds, and with no stage any date; nothing for a year set by hand, no date, or an own date of the other kind',
     () => STAGE_KEYS.every(k => OWN[k].every(from => monthDate({ ...by(from, D), own: { from: OWN[k][0], date: '2026-01-05' } }, k) === D)
         && monthDate(byHand('2026'), k) === '' && monthDate(NO_DATE, k) === '' && monthDate(undefined, k) === ''
         && OTHER[k].every(from => monthDate({ ...by(from, D), own: { from, date: '2026-01-05' } }, k) === ''))
       && [...OWN.done, ...OWN.ip].every(from => monthDate(by(from, D)) === D) && monthDate({ date: '2026-25-03' }) === '2026-25-03',
-    () => JSON.stringify([monthDate({ ...due(D), own: { from: 'Projected Completion', date: '2026-01-05' } }, 'done'),
-      monthDate({ ...on(D), own: { from: 'Start Date', date: '2026-01-05' } }, 'done'), monthDate(byHand('2026'), 'ip'), monthDate(on(D))]));
+    () => STAGE_KEYS.flatMap(k => OWN[k].map(from => `${k} ${from}: ${JSON.stringify(monthDate({ ...by(from, D), own: { from: OWN[k][0], date: '2026-01-05' } }, k))}`)
+      .concat(OTHER[k].map(from => `${k} ${from}: ${JSON.stringify(monthDate({ ...by(from, D), own: { from, date: '2026-01-05' } }, k))}`))).join(', '));
   check('through the period: a whole 2026 files the completed job counted by its Start Date, its last entry in May, under "month not set", and no quarter or month holds it, May\'s included; the awarded job counted by its Projected Completion likewise, June\'s included; the job in progress counted by its Projected Completion goes under June, in Q2, not Q4 or November, when it is due',
     () => rowOf(startLastMay(), whole('2026'), 'done') === '2026-?' && PARTS.every(p => rowOf(startLastMay(), partOf('2026', p), 'done') === null)
       && rowOf(dueFirstJune('aw'), whole('2026'), 'aw') === '2026-?' && PARTS.every(p => rowOf(dueFirstJune('aw'), partOf('2026', p), 'aw') === null)
@@ -2095,10 +2476,11 @@ for (const file of STAGE_FILES) {
     () => STAGE_KEYS.every(k => BAD_MONTHS.every(d => whyNone(by(OWN[k][0], d), k) === 'unread'))
       && whyNone(dueFirst25('ip'), 'ip') === 'unread' && whyNone({ year: '2026', date: '2026-25-03' }) === 'unread',
     () => JSON.stringify([whyNone(on('2026-25-03'), 'ip'), whyNone(dueFirst25('ip'), 'ip'), whyNone({ year: '2026', date: '2026-25-03' })]));
-  check('  (control) and "" for a job with a month: by its own kind of date, or a job in progress by its first entry in the year of its Projected Completion',
+  check('  and "" for a job with a month: by its own kind of date — In Progress\'s first daily entry of work among them — or a job in progress by its first entry in the year of its Projected Completion',
     () => STAGE_KEYS.every(k => OWN[k].every(from => whyNone(by(from, D), k) === ''))
       && whyNone(dueFirstJune('ip'), 'ip') === '' && whyNone({ year: '2026', date: '2026-03-05' }) === '',
-    () => JSON.stringify([whyNone(due(D), 'done'), whyNone(dueFirstJune('ip'), 'ip'), whyNone({ year: '2026', date: '2026-03-05' })]));
+    () => STAGE_KEYS.flatMap(k => OWN[k].map(from => `${k} ${from}: ${JSON.stringify(whyNone(by(from, D), k))}`))
+      .concat([`ip by its first entry in the year: ${JSON.stringify(whyNone(dueFirstJune('ip'), 'ip'))}`]).join(', '));
 
   // The breakdown's Counted by names the date a job's year came from and,
   // under it, "month from its …" where the month came from another date:
@@ -2117,6 +2499,61 @@ for (const file of STAGE_FILES) {
       && countedBy(startLastMay(), 'done') === '' && countedBy(dueFirstJune('aw'), 'aw') === '' && countedBy(dueFirst25('ip'), 'ip') === '',
     () => JSON.stringify([countedBy(dueFirstJune('ip'), 'ip'), countedBy(startLastMay(), 'done'), countedBy(dueFirstJune('aw'), 'aw'),
       countedBy(dueFirst25('ip'), 'ip')]));
+  // Read past a delivery, the date is named for what it is wherever it is
+  // shown: _homeBasisText, the breakdown's Counted by cell (TIP_COL.basis,
+  // the page's own) with its "month from its …" line, and Set years' panel.
+  // It called a later entry the job's first daily entry, which its log does
+  // not show it to be.
+  const deliveredFirst = () => basisOf({ dailyRows: DELIVERED_EARLY }, 'ip');
+  const dueDelivered = () => basisOf(DUE_DELIVERED, 'ip');
+  check('_homeBasisText names it "first daily entry of work 01/06/2026" for a job in progress delivered to before its work began, on the basis and on own, and own "first daily entry of work 04/06/2026" for one counted by its Projected Completion; "first daily entry" where no delivery came first',
+    () => P._homeBasisText(deliveredFirst()) === 'first daily entry of work 01/06/2026' && P._homeBasisText(deliveredFirst().own) === 'first daily entry of work 01/06/2026'
+      && P._homeBasisText(dueDelivered()) === 'Projected Completion 11/15/2026' && P._homeBasisText(dueDelivered().own) === 'first daily entry of work 04/06/2026'
+      && P._homeBasisText(basisOf({ dailyRows: [work('2026-01-06'), deliv('2026-01-20')] }, 'ip')) === 'first daily entry 01/06/2026',
+    () => JSON.stringify([P._homeBasisText(deliveredFirst()), P._homeBasisText(dueDelivered().own)]));
+  let countedByCell;
+  try {
+    const home = extractFunction(SRC0, 'renderHomeTab');
+    const m = /\n\s*basis:\s*(\{ h: \(\) => 'Counted by', cell: j => [^\n]*\}),\n/.exec(home);
+    if (!m) throw new Error('renderHomeTab\'s breakdown has no Counted by column (TIP_COL.basis)');
+    countedByCell = new Function('monthFrom', '_homeBasisText', `return (${m[1]}).cell;`)(monthFromLine, P._homeBasisText);
+  } catch (e) { countedByCell = () => { throw e; }; }
+  const cellOf = b => countedByCell({ basis: b, stage: 'ip' });
+  check('  and the breakdown\'s Counted by cell, by month: "first daily entry of work 01/06/2026" alone for the job read by it, and "Projected Completion 11/15/2026" with "month from its first daily entry of work 04/06/2026" under it for the one counted by its Projected Completion',
+    () => cellOf(deliveredFirst()) === 'first daily entry of work 01/06/2026'
+      && cellOf(dueDelivered()) === 'Projected Completion 11/15/2026<div class="stage-tip-sub">month from its first daily entry of work 04/06/2026</div>',
+    () => JSON.stringify([cellOf(deliveredFirst()), cellOf(dueDelivered())]));
+  // Set years' panel, the page's own (_homeYearsRender), in jsdom: its
+  // Counted by column for jobs in progress, every year.
+  const yearsPanel = jobs => {
+    const dom = new JSDOM('<!doctype html><body><div id="home-years-body"></div><span id="home-years-status"></span></body>');
+    const document = dom.window.document;
+    new Function('document', 'projectsList', `
+      let _homeYears = { stage: 'ip', year: '*', checked: new Set(), moved: new Set(), bulkYear: null };
+      ${extractConst(SRC0, '_cbEsc')}
+      ${extractConst(SRC0, 'HOME_STAGE_LABEL')}
+      ${extractFunction(SRC0, 'projIsDone')}
+      ${extractFunction(SRC0, '_dailySortDate')}
+      ${optionalFunction(SRC0, '_homeDeliveryRow')}
+      ${extractFunction(SRC0, '_homeJobYear')}
+      ${extractFunction(SRC0, '_homeStageOf')}
+      ${extractFunction(SRC0, '_homeBasisText')}
+      ${extractFunction(SRC0, '_homeYearOptions')}
+      ${extractFunction(SRC0, '_homeYearsRows')}
+      ${extractFunction(SRC0, '_homeYearsRender')}
+      _homeYearsRender();`)(document, jobs);
+    return [...document.querySelectorAll('.home-years-table tbody tr')]
+      .map(tr => `${tr.querySelectorAll('td')[1].textContent}: ${(tr.querySelector('td.basis') || {}).textContent}`).join(' | ');
+  };
+  const PANEL_JOBS = [
+    { id: 'yd1', 'project-name': 'Delivered First', status: 'In Progress', dailyRows: DELIVERED_EARLY },
+    { id: 'yd2', 'project-name': 'No Delivery', status: 'In Progress', dailyRows: [work('2026-01-06'), work('2026-02-10')] },
+    { id: 'yd3', 'project-name': 'Due, Delivered First', status: 'In Progress', 'end-date': '2026-11-15', dailyRows: DUE_DELIVERED.dailyRows },
+  ];
+  (JSDOM ? check : l => console.log(`  - skipped, jsdom is not installed: ${l.trim()}`))(
+    '  and Set years\' panel (_homeYearsRender), run in jsdom: its Counted by reads "first daily entry of work 01/06/2026" for the job delivered to first, "first daily entry 01/06/2026" for one with no delivery, and the Projected Completion for the one counted by it',
+    () => yearsPanel(PANEL_JOBS) === 'Delivered First: first daily entry of work 01/06/2026 | Due, Delivered First: Projected Completion 11/15/2026 | No Delivery: first daily entry 01/06/2026',
+    () => yearsPanel(PANEL_JOBS));
 
   // Set years files a job under a year and leaves its dates be. Where the
   // stage's own date on the job — a completed job's Projected Completion,
@@ -2230,7 +2667,7 @@ for (const file of STAGE_FILES) {
     () => rowOf(byHand('2026'), partOf('2026', '04')) === null && rowOf(on('2025-04-10'), partOf('2026', '04')) === null
       && rowOf(NO_DATE, partOf('2026', '04')) === null);
   const rowsOf = (froms, k, period) => froms.map(from => `${k} ${from}: ${JSON.stringify(rowOf(by(from, D), period, k))}`);
-  check('(control) a whole year files a job under the month of its stage\'s own kind of date: Completed a Projected Completion or its last daily entry, In Progress and Awarded a Start Date or their first daily entry',
+  check('a whole year files a job under the month of its stage\'s own kind of date: Completed a Projected Completion or its last daily entry, In Progress and Awarded a Start Date or their first daily entry, In Progress its first daily entry of work too',
     () => STAGE_KEYS.every(k => OWN[k].every(from => rowOf(by(from, D), whole('2026'), k) === '2026-08')),
     () => STAGE_KEYS.flatMap(k => rowsOf(OWN[k], k, whole('2026'))).join(', '));
   check('  dated by another kind, a job has no month, so "month not set": a completed job by its Start Date, one in progress or awarded by its Projected Completion',
@@ -2787,7 +3224,8 @@ for (const file of STAGE_FILES) {
 
   // syncYearOptions: the year picker's options, written anew where it stands
   // when the years differ — but not while its list is open, where the
-  // highlight would move onto another year and Enter take that one.
+  // highlight would move onto another year and Enter take that one: it is
+  // held for the list to close (_homeYearOptsLater, a stand-in here).
   const syncRun = ({ options, open = false, openThrows = false, noSelect = false }) => {
     const home = extractFunction(SRC, 'renderHomeTab');
     const i = home.indexOf('  const syncYearOptions = () => {'), j = i < 0 ? -1 : home.indexOf('\n  };', i);
@@ -2796,18 +3234,151 @@ for (const file of STAGE_FILES) {
     const ys = { options: options.map(value => ({ value })), value: 'as it was',
       matches: sel => { if (sel !== ':open') throw new Error(`asked whether it matches ${sel}`); if (openThrows) throw new SyntaxError('no :open'); return open; },
       set innerHTML(v) { log.push(`options written: ${v}`); }, get innerHTML() { return ''; } };
-    new Function('document', 'periodYears', 'periodYearOptions', 'period', `${home.slice(i, j + 5)}\n    syncYearOptions();`)(
+    new Function('document', 'periodYears', 'periodYearOptions', 'period', '_homeYearOptsLater', `${home.slice(i, j + 5)}\n    syncYearOptions();`)(
       { querySelector: sel => (sel === '#home-content .stage-period select' && !noSelect ? ys : null) },
-      () => years, () => years.map(y => `<${y}>`).join(''), { year: '2026', part: '' });
-    return log.concat(log.length ? [`value ${ys.value}`] : []).join(', ');
+      () => years, () => years.map(y => `<${y}>`).join(''), { year: '2026', part: '' }, () => log.push('held until the list closes'));
+    return log.concat(/written/.test(log.join()) ? [`value ${ys.value}`] : []).join(', ');
   };
-  check('syncYearOptions writes the year picker\'s options anew where it stands, with the year drawn chosen, when its years are not the years there are — but not while its list is open, nor where they are the same; a browser with no :open reads as closed',
+  check('syncYearOptions writes the year picker\'s options anew where it stands, with the year drawn chosen, when its years are not the years there are — but not while its list is open, where it holds them for the list to close (_homeYearOptsLater), nor where they are the same; a browser with no :open reads as closed',
     () => syncRun({ options: ['', '2026', '2025'] }) === 'options written: <2027><2026><2025>, value 2026'
-      && syncRun({ options: ['', '2026', '2025'], open: true }) === '' && syncRun({ options: ['', '2027', '2026', '2025'] }) === ''
+      && syncRun({ options: ['', '2026', '2025'], open: true }) === 'held until the list closes' && syncRun({ options: ['', '2027', '2026', '2025'] }) === ''
+      && syncRun({ options: ['', '2027', '2026', '2025'], open: true }) === ''
       && syncRun({ options: ['', '2026', '2025'], openThrows: true }) === 'options written: <2027><2026><2025>, value 2026'
       && syncRun({ options: [], noSelect: true }) === '',
     () => JSON.stringify([syncRun({ options: ['', '2026', '2025'] }), syncRun({ options: ['', '2026', '2025'], open: true }),
       syncRun({ options: ['', '2026', '2025'], openThrows: true })]));
+  // The options held back, written once the list closes: _homeYearOptsLater,
+  // the page's own, with renderHomeTab's syncYearOptions and
+  // periodYearOptions, in jsdom, over a year picker whose list is open while
+  // `list.open` says (its matches(':open') answers it, and throws with
+  // list.noOpen, as a browser with no :open does), a stand-in clock for the
+  // watch (setInterval, run a tick at a time) and each write of its options
+  // logged, with whether _homeWriting was set. render(period, years) is a
+  // draw of the tab: its own syncYearOptions, set as the newest
+  // (_homeYearOptsSync) where the page keeps one.
+  const yearList = (options, shown) => {
+    const home = extractFunction(SRC, 'renderHomeTab');
+    const span = (from, end) => {
+      const i = home.indexOf(from), j = i < 0 ? -1 : home.indexOf(end, i);
+      if (j < 0) throw new Error(`renderHomeTab has no ${from.trim()}`);
+      return home.slice(i, j + end.length);
+    };
+    const sync = span('  const syncYearOptions = () => {', '\n  };'), opts = span('  const periodYearOptions = () => `', '`;\n');
+    const newest = /\n\s*_homeYearOptsSync = syncYearOptions;\n/.test(home) ? '_homeYearOptsSync = syncYearOptions;' : '';
+    const dom = new JSDOM(`<!doctype html><body><div id="home-content"><p class="home-section-title"><span class="stage-period"><select aria-label="Period: year">${options
+      .map(v => `<option value="${v}"${v === shown ? ' selected' : ''}>${v || 'All years'}</option>`).join('')}</select></span></p></div></body>`);
+    const { window } = dom, document = window.document;
+    const ys = document.querySelector('#home-content .stage-period select');
+    const list = { open: false, noOpen: false }, log = [];
+    const matches = window.Element.prototype.matches;
+    ys.matches = function (sel) {
+      if (sel !== ':open') return matches.call(this, sel);
+      if (list.noOpen) throw new window.DOMException(`'${sel}' is not a valid selector`, 'SyntaxError');
+      return list.open;
+    };
+    let writing = () => false;
+    const html = Object.getOwnPropertyDescriptor(window.Element.prototype, 'innerHTML');
+    Object.defineProperty(ys, 'innerHTML', { configurable: true, get() { return html.get.call(this); },
+      set(v) { log.push(`written${writing() ? ' with _homeWriting set' : ''}`); html.set.call(this, v); } });
+    const watches = new Map();
+    let ids = 0;
+    const setInterval = (fn, ms) => { watches.set(++ids, fn); log.push(`a watch every ${ms} ms`); return ids; };
+    const clearInterval = id => { if (watches.delete(id)) log.push('the watch stopped'); };
+    const lifted = new Function('document', 'setInterval', 'clearInterval', 'hook', `
+      let _homeWriting = false;
+      ${optionalDecl(SRC, '_homeYearOptsSync')}
+      ${optionalDecl(SRC, '_homeYearOptsTimer')}
+      ${optionalFunction(SRC, '_homeYearOptsLater')}
+      hook(() => _homeWriting);
+      return {
+        render: (period, years) => {
+          const periodYears = () => years.slice();
+          ${opts}
+          ${sync}
+          ${newest}
+          return syncYearOptions;
+        },
+        writing: () => _homeWriting,
+      };`)(document, setInterval, clearInterval, w => { writing = w; });
+    const shows = () => `${[...ys.options].map(o => o.value || 'all').join(' ')}; showing ${ys.value || 'all'}`;
+    return { ...lifted, ys, list, log, shows, said: () => log.join(', '), watching: () => watches.size,
+             tick: () => [...watches.values()].forEach(fn => fn()) };
+  };
+  const Y26 = { year: '2026', part: '' }, YEARS3 = ['2027', '2026', '2025'];
+  const listText = r => `${r.said() || 'nothing'} | ${r.shows()} | watching ${r.watching()}`;
+  domCheck('(control) with the year picker\'s options already the years there are, syncYearOptions writes nothing and starts no watch, its list open or not',
+    () => {
+      const r = yearList(['', '2027', '2026', '2025'], '2026'), sync = r.render(Y26, YEARS3);
+      sync(); r.list.open = true; sync();
+      return r.said() === '' && r.watching() === 0 && r.shows() === 'all 2027 2026 2025; showing 2026';
+    },
+    () => { const r = yearList(['', '2027', '2026', '2025'], '2026'), sync = r.render(Y26, YEARS3); sync(); r.list.open = true; sync(); return listText(r); });
+  const openList = () => {
+    const r = yearList(['', '2026', '2025'], '2026');
+    r.list.open = true;
+    const sync = r.render(Y26, YEARS3);
+    sync(); sync(); r.render(Y26, YEARS3)();   // called again, and from a second draw
+    return r;
+  };
+  domCheck('while its list is open, syncYearOptions writes nothing and starts a watch (_homeYearOptsLater), every 250 ms — one, however often it is called and from however many draws',
+    () => { const r = openList(); return r.said() === 'a watch every 250 ms' && r.watching() === 1 && r.shows() === 'all 2026 2025; showing 2026'; },
+    () => listText(openList()));
+  // [what, done to the list between the ticks, the year it shows as it
+  // closes, the options and the year shown after]
+  const closings = () => {
+    const out = {};
+    // Still open at the first tick, closed with Esc by the second.
+    let r = openList();
+    r.tick();
+    const stillOpen = r.said();
+    r.list.open = false;
+    r.tick();
+    out.esc = { stillOpen, said: r.said(), shows: r.shows(), after: r.writing(), watching: r.watching() };
+    // Closed on a choice of 2025, on its way to setHomePeriod.
+    r = openList(); r.ys.value = '2025'; r.list.open = false; r.tick();
+    out.chosen = { said: r.said(), shows: r.shows() };
+    // The year it shows is no longer an option: the period's year.
+    r = yearList(['', '2026', '2024'], '2026'); r.list.open = true; r.render(Y26, YEARS3)();
+    r.ys.value = '2024'; r.list.open = false; r.tick();
+    out.gone = { said: r.said(), shows: r.shows() };
+    // A draw while it was open brought another year (2028): the newest
+    // draw's options are the ones written.
+    r = openList(); r.render({ year: '2026', part: '' }, ['2028', ...YEARS3]); r.list.open = false; r.tick();
+    out.newest = { said: r.said(), shows: r.shows() };
+    // Stopped, the next list held open starts a watch again.
+    r.list.open = true; r.render(Y26, ['2029', '2028', ...YEARS3])();
+    out.again = { said: r.said(), watching: r.watching() };
+    return out;
+  };
+  domCheck('  once the list closes, the next tick writes the options the newest draw has, with _homeWriting set, keeping the year the list shows where that is still an option (one chosen as it closed, on its way to setHomePeriod), else the period\'s; the watch stops, and the next list held open starts another',
+    () => {
+      const c = closings();
+      return c.esc.stillOpen === 'a watch every 250 ms' && c.esc.said === 'a watch every 250 ms, the watch stopped, written with _homeWriting set'
+        && c.esc.shows === 'all 2027 2026 2025; showing 2026' && c.esc.after === false && c.esc.watching === 0
+        && c.chosen.said === 'a watch every 250 ms, the watch stopped, written with _homeWriting set' && c.chosen.shows === 'all 2027 2026 2025; showing 2025'
+        && c.gone.said === 'a watch every 250 ms, the watch stopped, written with _homeWriting set' && c.gone.shows === 'all 2027 2026 2025; showing 2026'
+        && c.newest.said === 'a watch every 250 ms, the watch stopped, written with _homeWriting set' && c.newest.shows === 'all 2028 2027 2026 2025; showing 2026'
+        && c.again.said === 'a watch every 250 ms, the watch stopped, written with _homeWriting set, a watch every 250 ms' && c.again.watching === 1;
+    },
+    () => JSON.stringify(closings()));
+  const listGone = () => {
+    const r = openList();
+    r.ys.closest('.stage-period').remove();   // the tab drawn anew without a year picker
+    r.tick();
+    return r;
+  };
+  domCheck('  with the year picker gone from the tab, the watch stops at its next tick and writes nothing',
+    () => { const r = listGone(); return r.said() === 'a watch every 250 ms, the watch stopped' && r.watching() === 0; },
+    () => listText(listGone()));
+  const noOpen = () => {
+    const r = yearList(['', '2026', '2025'], '2026');
+    r.list.noOpen = true;
+    r.render(Y26, YEARS3)();
+    return r;
+  };
+  domCheck('  (control) in a browser with no :open (matches throws), syncYearOptions writes the options at once and starts no watch',
+    () => { const r = noOpen(); return r.said() === 'written' && r.watching() === 0 && r.shows() === 'all 2027 2026 2025; showing 2026'; },
+    () => listText(noOpen()));
   // _homePeriodRedraw, setHomePeriod's draw of the stage stack alone.
   const periodRedrawRun = () => {
     const home = extractFunction(SRC, 'renderHomeTab');
@@ -2910,11 +3481,18 @@ for (const file of STAGE_FILES) {
     () => P._drHistoryIn({ id: 'new', dailyRows: [] }) === true && P._drHistoryIn({ id: 'imported', dailyRows: [{ date: '2023-05-01' }] }) === true,
     () => JSON.stringify(P._drHistoryIn({ id: 'new', dailyRows: [] })));
   const count = (re, text = SRC) => (text.match(re) || []).length;
-  check('  the page marks jobs waiting in two places alone — the row loader, for the jobs it reads, and the boot, for this browser\'s copy — and takes them out, into _drHistoryLanded, in the backfill alone',
+  // A job's own Reload in Daily Tracking (reloadDailyRows) reads every row it
+  // has; where the server says there are no more (no hasMore), that read is
+  // its history, and the job need not wait on the division's backfill for it.
+  const LANDS_ON_RELOAD = /\n(\s*)const rows = Array\.isArray\(body && body\.rows\) \? body\.rows : null;\n(?:\1\/\/[^\n]*\n)*\1if \(rows && !body\.hasMore && _drHistoryWaiting\.has\(p\)\) \{ _drHistoryWaiting\.delete\(p\); _drHistoryLanded\.add\(p\); \}\n/;
+  const reloadSrc = () => extractFunction(SRC, 'reloadDailyRows');
+  check('  the page marks jobs waiting in two places alone — the row loader, for the jobs it reads, and the boot, for this browser\'s copy — and takes them out, into _drHistoryLanded, in two alone: the backfill, and a job\'s own Reload in Daily Tracking that read all its rows (reloadDailyRows: an array of rows, no hasMore), right where it reads them',
     () => count(/_drHistoryWaiting\.add\(/g) === 2 && count(/_drHistoryWaiting\.add\(/g, extractFunction(SRC, '_loadAndMigrateDailyRows')) === 1
-      && count(/_drHistoryWaiting\.delete\(/g) === 1 && /waiting\.forEach\(p => \{ _drHistoryWaiting\.delete\(p\); _drHistoryLanded\.add\(p\); \}\);/.test(extractFunction(SRC, '_loadAndMigrateDailyRows'))
-      && count(/_drHistoryLanded\.add\(/g) === 2,
-    () => `${count(/_drHistoryWaiting\.add\(/g)} marks, ${count(/_drHistoryWaiting\.delete\(/g)} unmarks, ${count(/_drHistoryLanded\.add\(/g)} landings`);
+      && count(/_drHistoryWaiting\.delete\(/g) === 2 && /waiting\.forEach\(p => \{ _drHistoryWaiting\.delete\(p\); _drHistoryLanded\.add\(p\); \}\);/.test(extractFunction(SRC, '_loadAndMigrateDailyRows'))
+      && count(/_drHistoryWaiting\.delete\(/g, reloadSrc()) === 1 && LANDS_ON_RELOAD.test(reloadSrc())
+      && count(/_drHistoryLanded\.add\(/g) === 3 && count(/_drHistoryLanded\.add\(/g, reloadSrc()) === 1,
+    () => `${count(/_drHistoryWaiting\.add\(/g)} marks, ${count(/_drHistoryWaiting\.delete\(/g)} unmarks, ${count(/_drHistoryLanded\.add\(/g)} landings; `
+      + `reloadDailyRows ${LANDS_ON_RELOAD.test(reloadSrc()) ? 'lands the job where it reads its rows' : 'does not land the job where it reads its rows'}`);
   const bootBlock = () => {
     const i = SRC.indexOf('  // ── Instant render from localStorage cache'), end = '\n  } catch {}', j = i < 0 ? -1 : SRC.indexOf(end, i);
     if (j < 0) throw new Error('no boot draw from this browser\'s copy');
@@ -2948,6 +3526,8 @@ for (const file of STAGE_FILES) {
     () => JSON.stringify(reloadLines()));
   // The row loader and drGetEvery await, so their checks run once the rest have.
   laterChecks(file, rowLoaderChecks(file));
+  laterChecks(file, retryChecks(file), 'a backfill that fails, tried again');
+  laterChecks(file, reloadChecks(file), 'a job\'s own Reload in Daily Tracking: its history in hand');
 
   // Whether a job's daily rows older than 90 days are in hand (_drHistoryIn):
   // a job waits (_drHistoryWaiting) from the read of its last 90 days until a
@@ -3075,7 +3655,7 @@ for (const file of STAGE_FILES) {
   // Each tally as the view hands it over, empty: what is left out or held
   // besides, with the jobs and years the notes name.
   const NO_LATE_OUT = { ...NONE, jobs: 0 };
-  check('  and nothing left out, late, named or ahead of today: every tally empty, in the shape its note reads — lateOut with its jobs, lateAway with its jobs, years and dated, awayBy with no row, afterIn and afterOut with no job',
+  check('  and nothing left out, late, named or ahead of today: every tally empty, in the shape its note reads — lateOut with its jobs, lateAway with its jobs, years, dated and names, awayBy with no row, afterIn and afterOut with no job',
     () => [ALL, whole('2026'), partOf('2026', 'Q1')].every(p => [[], undefined].every(ps => {
       const v = P._homeCostView(ps, p, r => r.amt, '2026-06-15');
       return [v.undatedOut, v.unreadOut, v.ahead].every(t => same(t, NONE)) && same(v.lateOut, NO_LATE_OUT)
@@ -3234,7 +3814,9 @@ for (const file of STAGE_FILES) {
   const toldDiff = keys => LATE_TOLD.filter(([p, w]) => !told(late(p), w, keys)).slice(0, 3)
     .map(([p, w]) => `${nameOf(p)}: ${keys.map(k => `${k} ${JSON.stringify(late(p)[k])} not ${JSON.stringify(Array.isArray(w[k]) ? tallyOf(w[k]) : w[k])}`).join('; ')}`).join(' | ') || 'none differ';
   console.log('\n[Cost Booked: before a job\'s rows older than 90 days are in hand, every entry on its own date]');
-  const nothingMoved = v => same(v.lateAway, NO_AWAY) && same(v.awayBy, {}) && same(v.lateOut, { ...NONE, jobs: 0 })
+  // Nothing moved: the empty tallies, whatever names an older page's lateAway
+  // does not carry (the names have checks of their own).
+  const nothingMoved = v => same({ ...v.lateAway, names: v.lateAway.names || [] }, NO_AWAY) && same(v.awayBy, {}) && same(v.lateOut, { ...NONE, jobs: 0 })
     && same(v.afterIn, NO_AFTER) && same(v.afterOut, NO_AFTER) && allRecs(v).every(j => j.late === '' && j.after === '');
   check('while the older rows are on their way, Set years moves no entry and no job is named: every year and 2026 book each entry where it is dated, nothing moved away or counted elsewhere, nothing named, and the entries with no date left out of 2026',
     () => sameRows(late(ALL, undefined, LATE_WAITING).rows, LATE_WAITING_ALL) && sameRows(late(whole('2026'), undefined, LATE_WAITING).rows, LATE_WAITING_2026)
@@ -3256,7 +3838,7 @@ for (const file of STAGE_FILES) {
   check('  and a period of another year holds its entry with no date nowhere, not among its own entries with none: undatedOut counts only the other jobs\', $5 on After PC Feb',
     () => LATE_TOLD.every(([p, w]) => told(late(p), w, ['undatedOut'])),
     () => toldDiff(['undatedOut']));
-  check('the periods its entries are dated in hold none of them, and count them in lateAway, and awayBy row by row, with the jobs they are on, the years those jobs are filed under and the years the entries are dated in, each in order: every year, 2026, Q1 2026, January and March 2026, 2025, Q1 2025',
+  check('the periods its entries are dated in hold none of them, and count them in lateAway, and awayBy row by row, with the jobs they are on, the years those jobs are filed under, the years the entries are dated in and the jobs\' names, one a job however many of its entries — each in order: every year, 2026, Q1 2026, January and March 2026, 2025, Q1 2025',
     () => LATE_TOLD.every(([p, w]) => told(late(p), w, ['lateAway', 'awayBy']))
       && ['l1', 'l2'].every(id => sameMap(costWhere(late(whole('2026')), id), {}) && sameMap(costWhere(late(whole('2025')), id), {})),
     () => toldDiff(['lateAway', 'awayBy']));
@@ -3289,10 +3871,10 @@ for (const file of STAGE_FILES) {
     () => PC_WHERE.every(([p, want]) => Object.entries(want).every(([id, rows]) => sameMap(costWhere(late(p), id), rows)))
       && sameRows(late(whole('2026')).rows, LATE_2026),
     () => PC_WHERE.map(([p, want]) => `${nameOf(p)}: ${Object.keys(want).map(id => `${id} ${JSON.stringify(costWhere(late(p), id))}`).join(', ')}`).join(' | '));
-  check('  and each period names in afterIn the jobs whose entries it counts in another row than the one Completed has the job finish in — a later year, every year; another month, by month — with the Projected Completion, the cost and entries named, whether some are dated in a later year than it (later: those first, then most cost) and whether every entry falls after the year it finished (fileable): every year names After PC 2023 alone, 2026 it and Closed After PC; After PC Feb, its 25/3 entry not placed after its February 10, never',
+  check('  and each period names in afterIn the jobs whose entries it counts in another row than the one Completed has the job finish in — a later year, every year; another month, by month — with the Projected Completion, the cost and entries named, whether some are dated in a later year than it (later) and whether every entry falls after the year it finished (fileable), each by its id, most cost first: every year names After PC 2023 alone, 2026 it and Closed After PC; After PC Feb, its 25/3 entry not placed after its February 10, never',
     () => LATE_TOLD.every(([p, w]) => told(late(p), w, ['afterIn'])),
     () => toldDiff(['afterIn']));
-  check('  the period a job finished in by its Projected Completion counts in afterOut its dated entries that fall outside it, with the entries, whether the job has others (rest) and whether it is fileable — 2023, Q3 and September 2023 After PC 2023\'s two, $1,000, all it has; Q1 and February 2026 Closed After PC\'s one, $500 — while entries with no date or no month keep their own tallies',
+  check('  the period a job finished in by its Projected Completion counts in afterOut its dated entries that fall outside it, with the entries, whether the job has others (rest) and whether it is fileable, each job by its id — 2023, Q3 and September 2023 After PC 2023\'s two, $1,000, all it has; Q1 and February 2026 Closed After PC\'s one, $500 — while entries with no date or no month keep their own tallies',
     () => LATE_TOLD.every(([p, w]) => told(late(p), w, ['afterOut', 'undatedOut', 'unreadOut'])),
     () => toldDiff(['afterOut', 'undatedOut', 'unreadOut']));
   check('(control) a completed job with an entry on the day it finished, one filed under a year with an entry on its December 31, and a job in progress whose entries run past its Projected Completion keep every entry on its date',
@@ -3337,24 +3919,24 @@ for (const file of STAGE_FILES) {
     costJob('n6', 'Late And Same-Year', 'Substantially Complete', [entry('2025-12-20', 80), entry('2026-01-10', 20)], { 'end-date': '2025-11-15' }),
   ]);
   const named = period => P._homeCostView(NAMING, period, r => r.amt);
-  const N2_IN = c => AIN('Month-End Slip', '2026-04-30', c, 2, false, false);
-  const N3_IN = (c, n) => AIN('Keyed In Late', '2023-09-30', c, n, true, true);
-  const N4_IN = AIN('Costlier Same-Year', '2026-02-10', 5000, 1, false, false);
-  const N5_IN = AIN('Worked Into May', '2026-04-24', 70, 1, false, false);
-  const N6_IN = (c, later) => AIN('Late And Same-Year', '2025-11-15', c, 1, later, false);
+  const N2_IN = c => AIN('n2', 'Month-End Slip', '2026-04-30', c, 2, false, false);
+  const N3_IN = (c, n) => AIN('n3', 'Keyed In Late', '2023-09-30', c, n, true, true);
+  const N4_IN = AIN('n4', 'Costlier Same-Year', '2026-02-10', 5000, 1, false, false);
+  const N5_IN = AIN('n5', 'Worked Into May', '2026-04-24', 70, 1, false, false);
+  const N6_IN = (c, later) => AIN('n6', 'Late And Same-Year', '2025-11-15', c, 1, later, false);
   const NAMING_TOLD = [
     [ALL, { afterIn: AFTER(1020, 3, [N3_IN(1000, 2), N6_IN(20, true)]), afterOut: NO_AFTER }],
-    [whole('2026'), { afterIn: AFTER(6590, 7, [N3_IN(1000, 2), N6_IN(20, true), N4_IN, N2_IN(500), N5_IN]), afterOut: NO_AFTER }],
-    [partOf('2026', 'Q1'), { afterIn: AFTER(5920, 3, [N3_IN(900, 1), N6_IN(20, true), N4_IN]), afterOut: NO_AFTER }],
-    [partOf('2026', 'Q2'), { afterIn: AFTER(670, 4, [N3_IN(100, 1), N2_IN(500), N5_IN]), afterOut: NO_AFTER }],
-    [partOf('2026', '02'), { afterIn: NO_AFTER, afterOut: AFTER(5000, 1, [AOUT('Costlier Same-Year', '2026-02-10', 5000, 1, false, false)]) }],
-    [partOf('2026', '03'), { afterIn: AFTER(5900, 2, [N3_IN(900, 1), N4_IN]), afterOut: NO_AFTER }],
+    [whole('2026'), { afterIn: AFTER(6590, 7, [N4_IN, N3_IN(1000, 2), N2_IN(500), N5_IN, N6_IN(20, true)]), afterOut: NO_AFTER }],
+    [partOf('2026', 'Q1'), { afterIn: AFTER(5920, 3, [N4_IN, N3_IN(900, 1), N6_IN(20, true)]), afterOut: NO_AFTER }],
+    [partOf('2026', 'Q2'), { afterIn: AFTER(670, 4, [N2_IN(500), N3_IN(100, 1), N5_IN]), afterOut: NO_AFTER }],
+    [partOf('2026', '02'), { afterIn: NO_AFTER, afterOut: AFTER(5000, 1, [AOUT('n4', 'Costlier Same-Year', '2026-02-10', 5000, 1, false, false)]) }],
+    [partOf('2026', '03'), { afterIn: AFTER(5900, 2, [N4_IN, N3_IN(900, 1)]), afterOut: NO_AFTER }],
     [partOf('2026', '04'), { afterIn: AFTER(100, 1, [N3_IN(100, 1)]),
-      afterOut: AFTER(570, 3, [AOUT('Month-End Slip', '2026-04-30', 500, 2, false, false), AOUT('Worked Into May', '2026-04-24', 70, 1, true, false)]) }],
+      afterOut: AFTER(570, 3, [AOUT('n2', 'Month-End Slip', '2026-04-30', 500, 2, false, false), AOUT('n5', 'Worked Into May', '2026-04-24', 70, 1, true, false)]) }],
     [partOf('2026', '05'), { afterIn: AFTER(570, 3, [N2_IN(500), N5_IN]), afterOut: NO_AFTER }],
     [partOf('2026', 'Q3'), { afterIn: NO_AFTER, afterOut: NO_AFTER }],
-    [whole('2025'), { afterIn: AFTER(80, 1, [N6_IN(80, false)]), afterOut: AFTER(20, 1, [AOUT('Late And Same-Year', '2025-11-15', 20, 1, true, false)]) }],
-    [whole('2023'), { afterIn: NO_AFTER, afterOut: AFTER(1000, 2, [AOUT('Keyed In Late', '2023-09-30', 1000, 2, false, true)]) }],
+    [whole('2025'), { afterIn: AFTER(80, 1, [N6_IN(80, false)]), afterOut: AFTER(20, 1, [AOUT('n6', 'Late And Same-Year', '2025-11-15', 20, 1, true, false)]) }],
+    [whole('2023'), { afterIn: NO_AFTER, afterOut: AFTER(1000, 2, [AOUT('n3', 'Keyed In Late', '2023-09-30', 1000, 2, false, true)]) }],
   ];
   const namedIn = (period, name) => named(period).afterIn.jobs.some(j => j.name === name);
   const namedOut = (period, name) => named(period).afterOut.jobs.some(j => j.name === name);
@@ -3369,21 +3951,36 @@ for (const file of STAGE_FILES) {
       && !namedIn(ALL, 'Month-End Slip') && !namedOut(ALL, 'Month-End Slip') && !namedIn(partOf('2026', '04'), 'Month-End Slip')
       && allRecs(named(ALL)).filter(j => j.id === 'n2').every(j => j.after === ''),
     () => namingDiff(['afterIn', 'afterOut']));
-  check('  a job finished in 2023 whose entries are keyed in in 2026 is named wherever they count — every year, 2026, Q1, Q2, March, April — later, fileable, and listed ahead of a costlier job named for a later month of the year it finished: 2026 and Q1 name it before Costlier Same-Year\'s $5,000, March too',
+  // afterIn lists its jobs most cost first, whatever their kind: the note
+  // names them in two kinds, each in its own sentence (costNotes, below), so
+  // the order no longer has to put the jobs Set years can file first.
+  check('  a job finished in 2023 whose entries are keyed in in 2026 is named wherever they count — every year, 2026, Q1, Q2, March, April — later and fileable, and listed by its cost like any other: after Costlier Same-Year\'s $5,000, a job named for a later month of the year it finished, in 2026, Q1 and March, though it is the one Set years can file',
     () => [ALL, whole('2026'), partOf('2026', 'Q1'), partOf('2026', 'Q2'), partOf('2026', '03'), partOf('2026', '04')]
       .every(p => { const j = named(p).afterIn.jobs.find(x => x.name === 'Keyed In Late'); return j && j.later === true && j.fileable === true; })
       && [whole('2026'), partOf('2026', 'Q1'), partOf('2026', '03')].every(p => {
         const ns = named(p).afterIn.jobs.map(j => j.name);
-        return ns.indexOf('Keyed In Late') >= 0 && ns.indexOf('Keyed In Late') < ns.indexOf('Costlier Same-Year');
+        return ns.indexOf('Costlier Same-Year') >= 0 && ns.indexOf('Costlier Same-Year') < ns.indexOf('Keyed In Late');
       }),
     () => [whole('2026'), partOf('2026', '03')].map(p => `${nameOf(p)}: ${named(p).afterIn.jobs.map(j => `${j.name} ${j.cost}${j.later ? ' later' : ''}`).join(', ')}`).join(' | '));
+  // Two jobs of the same cost go by name; two of the same name are two jobs,
+  // told apart by id.
+  const TIES = inHand([
+    costJob('t1', 'Same Cost B', 'Complete', [entry('2026-03-10', 400)], { 'end-date': '2023-09-30' }),
+    costJob('t2', 'Same Cost A', 'Closed', [entry('2026-05-10', 400)], { 'end-date': '2026-02-10' }),
+    costJob('t3', 'Twin Name', 'Complete', [entry('2026-04-10', 250)], { 'end-date': '2024-06-30' }),
+    costJob('t4', 'Twin Name', 'Complete', [entry('2026-06-10', 150)], { 'end-date': '2025-06-30' }),
+  ]);
+  const tied = () => P._homeCostView(TIES, whole('2026'), r => r.amt).afterIn.jobs.map(j => `${j.id} ${j.name} ${j.cost}`);
+  check('  each job afterIn names carries its id, most cost first, then by name: Same Cost A before Same Cost B at $400 each, whatever their kind, then the two jobs named Twin Name, each with its own id',
+    () => same(tied(), ['t2 Same Cost A 400', 't1 Same Cost B 400', 't3 Twin Name 250', 't4 Twin Name 150']),
+    () => JSON.stringify(tied()));
   check('  where the period does not hold the job\'s finish (finRow null), every entry it counts is named: 2026 names all of Keyed In Late\'s and Late And Same-Year\'s January entry, May all of Month-End Slip\'s, March Costlier Same-Year\'s',
-    () => sameDeep(named(whole('2026')).afterIn.jobs.find(j => j.name === 'Keyed In Late'), N3_IN(1000, 2))
-      && sameDeep(named(whole('2026')).afterIn.jobs.find(j => j.name === 'Late And Same-Year'), N6_IN(20, true))
-      && sameDeep(named(partOf('2026', '05')).afterIn.jobs.find(j => j.name === 'Month-End Slip'), N2_IN(500))
-      && sameDeep(named(partOf('2026', '03')).afterIn.jobs.find(j => j.name === 'Costlier Same-Year'), N4_IN),
+    () => sameDeep(noIds(named(whole('2026')).afterIn.jobs.find(j => j.name === 'Keyed In Late')), noIds(N3_IN(1000, 2)))
+      && sameDeep(noIds(named(whole('2026')).afterIn.jobs.find(j => j.name === 'Late And Same-Year')), noIds(N6_IN(20, true)))
+      && sameDeep(noIds(named(partOf('2026', '05')).afterIn.jobs.find(j => j.name === 'Month-End Slip')), noIds(N2_IN(500)))
+      && sameDeep(noIds(named(partOf('2026', '03')).afterIn.jobs.find(j => j.name === 'Costlier Same-Year')), noIds(N4_IN)),
     () => namingDiff(['afterIn']));
-  check('  afterIn and afterOut in full, in every kind of period: each job named with its Projected Completion, the cost and entries named, later (a later year than it finished) and fileable (every entry after that year) for afterIn, rest (entries besides) and fileable for afterOut, in order',
+  check('  afterIn and afterOut in full, in every kind of period: each job named by its id and name, with its Projected Completion, the cost and entries named, later (a later year than it finished) and fileable (every entry after that year) for afterIn, rest (entries besides) and fileable for afterOut, each most cost first',
     () => NAMING_TOLD.every(([p, w]) => sameDeep(named(p).afterIn, w.afterIn) && sameDeep(named(p).afterOut, w.afterOut)),
     () => namingDiff(['afterIn', 'afterOut']));
   check('  fileable only where every entry on the job falls after the year it finished: Keyed In Late, not Late And Same-Year with its December 20 entry, nor any job whose entries are in the year it finished',
@@ -3404,11 +4001,11 @@ for (const file of STAGE_FILES) {
   check('  only dated entries are named: on such a job, the entries with no date that can be read are in the "No date" row every year, their record there unnamed, and left out of a year (undatedOut), named nowhere',
     () => {
       const all = undatedToo(ALL), y26 = undatedToo(whole('2026')), y24 = undatedToo(whole('2024'));
-      const IN = AIN('Undated Too', '2024-06-30', 60, 1, true, true);
-      return sameDeep(all.afterIn, AFTER(60, 1, [IN])) && all.rows['']?.list[0].after === '' && all.rows['']?.list[0].entries === 2
+      const IN = AIN('u7', 'Undated Too', '2024-06-30', 60, 1, true, true);
+      return sameDeep(noIds(all.afterIn), noIds(AFTER(60, 1, [IN]))) && all.rows['']?.list[0].after === '' && all.rows['']?.list[0].entries === 2
         && all.rows['2026']?.list[0].after === '2024-06-30' && all.totals.list[0].after === '2024-06-30'
-        && sameDeep(y26.afterIn, AFTER(60, 1, [IN])) && same(y26.undatedOut, { cost: 45, entries: 2 })
-        && sameDeep(y24.afterOut, AFTER(60, 1, [AOUT('Undated Too', '2024-06-30', 60, 1, true, true)])) && same(y24.undatedOut, { cost: 45, entries: 2 });
+        && sameDeep(noIds(y26.afterIn), noIds(AFTER(60, 1, [IN]))) && same(y26.undatedOut, { cost: 45, entries: 2 })
+        && sameDeep(noIds(y24.afterOut), noIds(AFTER(60, 1, [AOUT('u7', 'Undated Too', '2024-06-30', 60, 1, true, true)]))) && same(y24.undatedOut, { cost: 45, entries: 2 });
     },
     () => JSON.stringify([undatedToo(ALL).afterIn, undatedToo(whole('2026')).afterIn, undatedToo(whole('2024')).afterOut]));
   // A record's after: the breakdown's "every entry dated after its Projected
@@ -3430,62 +4027,197 @@ for (const file of STAGE_FILES) {
     () => namingAfterMisses().length === 0,
     () => namingAfterMisses().slice(0, 8).join(' | '));
 
-  // costNotes, renderHomeTab's own, over Cost Booked's view of some of these
-  // jobs: what the card says of them under its table.
+  // costNotes and costTipHTML, renderHomeTab's own, over Cost Booked's view
+  // of some of these jobs: what the card says of them under its table, and
+  // what a figure's breakdown says it is made of and leaves out. Lifted from
+  // Cost Booked's names (CB_STAGE) to the end of its breakdown, with what
+  // they read: whether the user may edit jobs (perm.canEdit, for the note's
+  // Set years), and whether the backfill failed (_drBackfillFailed) while a
+  // job of projectsList (`list`) waits for its older rows.
   const M0 = aggregateStages(file, []).money0;
-  const notesFor = (jobs, period) => {
+  const cbLift = (jobs, period, { canEdit = false, failed = false, list = [] } = {}) => {
     const home = extractFunction(SRC, 'renderHomeTab');
-    const i = home.indexOf('  const entries  = n =>'), end = "    return notes.join(' ');\n  };", j = i < 0 ? -1 : home.indexOf(end, i);
-    if (j < 0) throw new Error('renderHomeTab has no costNotes');
+    const i = home.indexOf('  const CB_STAGE = '), j = i < 0 ? -1 : home.indexOf('  const stageHTML = ', i);
+    if (j < 0) throw new Error('renderHomeTab has no Cost Booked card');
     const line = re => (re.exec(home) || [''])[0];
-    return new Function('money0', '_homeBasisText', 'costView', 'byMonth', 'periodName', 'period', `
+    return new Function('money0', '_homeBasisText', '_homePeriodLabel', 'costView', 'byMonth', 'periodName', 'period', 'perm',
+      '_drBackfillFailed', 'projectsList', '_drHistoryIn', `
       ${extractConst(SRC, '_cbEsc')}
+      ${extractConst(SRC, 'STAGE_TIP_MAX')}
+      ${extractFunction(SRC, 'esc')}
       ${line(/  const andList = [^\n]*\n/)}
       ${line(/  const plural   = [^\n]*\n/)}
-      ${home.slice(i, j + end.length)}
-      return costNotes();`)(M0, P._homeBasisText, P._homeCostView(jobs, period, r => r.amt), Boolean(period.year), P._homePeriodName(period), period);
+      ${home.slice(i, j)}
+      return { notes: costNotes, tip: (yr, field) => costTipHTML(yr, field, true), away: cbAway };`)(
+      M0, P._homeBasisText, P._homePeriodLabel, P._homeCostView(jobs, period, r => r.amt), Boolean(period.year), P._homePeriodName(period), period,
+      { canEdit }, failed, list, P._drHistoryIn);
   };
-  const jobsBy = ids => ids.map(id => NAMING.concat(LATE).find(j => j.id === id));
+  const notesFor = (jobs, period, opts) => cbLift(jobs, period, opts).notes();
+  // A cost figure's breakdown: the sentence on how it is made, its "Left out" among it.
+  const howOf = (jobs, period, yr, field = 'total') => (/<div class="stage-tip-how">([\s\S]*?)<\/div>/.exec(cbLift(jobs, period).tip(yr, field)) || [, 'no breakdown'])[1];
+  const jobsBy = ids => ids.map(id => NAMING.concat(LATE, TIES).find(j => j.id === id));
   const ALL_NAMING = NAMING.map(j => j.id);
-  const IF_LATE = 'If the job ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.';
+  // The note's last words: a remedy for each case it can be.
+  const IF_LATE = 'if the job ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.';
   const IF_A_LATE = 'if a job ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.';
+  const ITS_DATES = `If that is history keyed in late, its entries need the dates the work was done; ${IF_LATE}`;
+  const THEIR_DATES = `If that is history keyed in late, their entries need the dates the work was done; ${IF_A_LATE}`;
+  const FILE_ONE = (y, setYears = 'Set years') => `If that is history keyed in late, ${setYears} can file the job under ${y}, the year it finished, and its entries then count there, with no month; ${IF_LATE}`;
+  const FILE_ALL = (setYears = 'Set years') => `If that is history keyed in late, ${setYears} can file a job under the year it finished, and its entries then count there, with no month; ${IF_A_LATE}`;
+  const FILE_SOME = (setYears = 'Set years') => `If that is history keyed in late, ${setYears} can file a job under the year it finished, where every entry on it is dated after that year, `
+    + `and its entries then count there, with no month; on the others, the entries need the dates the work was done; ${IF_A_LATE}`;
+  const SET_YEARS_AT = y => `<button type="button" class="stage-note-link" onclick="openHomeYears('done','${y}')">Set years</button>`;
+  const AFTER_YEAR = 'every entry on that completed job is dated after the year it finished.';
+  const KEYED_IN = (n, cost) => `Includes ${n} ($${cost}) on Keyed In Late dated in a later year than its Projected Completion 09/30/2023: ${AFTER_YEAR}`;
   const PC_NOTES = [
-    ['a job keyed in late, in 2026', ['n3'], whole('2026'),
-     'Includes 2 entries ($1,000) on Keyed In Late dated in a later year than its Projected Completion 09/30/2023: every entry on that completed job is dated after it. '
-     + 'If that is history keyed in late, Set years can file the job under 2023, the year it finished, and its entries then count there, with no month; '
-     + 'if the job ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.'],
+    ['a job keyed in late, in 2026', ['n3'], whole('2026'), `${KEYED_IN('2 entries', '1,000')} ${FILE_ONE('2023')}`],
     ['a job worked the month after it finished, in that month', ['n2'], partOf('2026', '05'),
-     `Includes 2 entries ($500) on Month-End Slip dated in a later month than its Projected Completion 04/30/2026: every entry on that completed job is dated after it. ${IF_LATE}`],
+     `Includes 2 entries ($500) on Month-End Slip dated in a later month than its Projected Completion 04/30/2026: every entry on that completed job is dated after it. ${ITS_DATES}`],
     ['  and in the month it finished, all its entries after it', ['n2'], partOf('2026', '04'),
-     `Month-End Slip finished in April 2026 by its Projected Completion 04/30/2026, but its 2 entries ($500) are dated after April 2026 and count where they are dated. ${IF_LATE}`],
+     `Month-End Slip finished in April 2026 by its Projected Completion 04/30/2026, but its 2 entries ($500) are dated after April 2026 and count where they are dated. ${ITS_DATES}`],
     ['a job with one entry in the month it finished and one after', ['n5'], partOf('2026', '04'),
-     `Worked Into May finished in April 2026 by its Projected Completion 04/24/2026, but 1 of its entries ($70) is dated after April 2026 and counts where it is dated. ${IF_LATE}`],
+     `Worked Into May finished in April 2026 by its Projected Completion 04/24/2026, but 1 of its entries ($70) is dated after April 2026 and counts where it is dated. ${ITS_DATES}`],
     ['every job, in April 2026', ALL_NAMING, partOf('2026', '04'),
-     'Includes 1 entry ($100) on Keyed In Late dated in a later year than its Projected Completion 09/30/2023: every entry on that completed job is dated after it. '
+     `${KEYED_IN('1 entry', '100')} `
      + '2 jobs finished in April 2026 by their Projected Completion, but 3 of their entries ($570) are dated after April 2026 and count where they are dated: '
-     + 'Month-End Slip (Projected Completion 04/30/2026) and Worked Into May (Projected Completion 04/24/2026). '
-     + `If that is history keyed in late, Set years can file a job under the year it finished, where every entry on it is dated after that year, and its entries then count there, with no month; ${IF_A_LATE}`],
-    ['every job, in 2026', ALL_NAMING, whole('2026'),
-     'Includes 7 entries ($6,590) on 5 completed jobs dated in a later month than their Projected Completion, every entry on each dated after it: '
-     + 'Keyed In Late (Projected Completion 09/30/2023), Late And Same-Year (Projected Completion 11/15/2025), Costlier Same-Year (Projected Completion 02/10/2026) and 2 more. '
-     + `If that is history keyed in late, Set years can file a job under the year it finished, where every entry on it is dated after that year, and its entries then count there, with no month; ${IF_A_LATE}`],
+     + `Month-End Slip (Projected Completion 04/30/2026) and Worked Into May (Projected Completion 04/24/2026). ${FILE_SOME()}`],
+    ['every job, in 2026: the kind with more cost first, each in its own unit', ALL_NAMING, whole('2026'),
+     'Includes 5 entries ($5,590) on 4 completed jobs dated in a later month than their Projected Completion, every entry on each dated after it: '
+     + 'Costlier Same-Year (Projected Completion 02/10/2026), Month-End Slip (Projected Completion 04/30/2026), Worked Into May (Projected Completion 04/24/2026) and 1 more. '
+     + `${KEYED_IN('2 entries', '1,000')} ${FILE_SOME()}`],
     ['every job, every year', ALL_NAMING, ALL,
-     'Includes 3 entries ($1,020) on 2 completed jobs dated in a later year than their Projected Completion, every entry on each dated after it: '
-     + 'Keyed In Late (Projected Completion 09/30/2023) and Late And Same-Year (Projected Completion 11/15/2025). '
-     + `If that is history keyed in late, Set years can file a job under the year it finished, where every entry on it is dated after that year, and its entries then count there, with no month; ${IF_A_LATE}`],
+     `${KEYED_IN('2 entries', '1,000')} `
+     + 'Includes 1 entry ($20) on Late And Same-Year dated in a later year than its Projected Completion 11/15/2025: every entry on that completed job is dated after it. '
+     + FILE_SOME()],
     ['two jobs keyed in late, every year', ['n3', 'l5'], ALL,
-     'Includes 4 entries ($2,000) on 2 completed jobs dated in a later year than their Projected Completion, every entry on each dated after it: '
-     + 'After PC 2023 (Projected Completion 09/30/2023) and Keyed In Late (Projected Completion 09/30/2023). '
-     + `If that is history keyed in late, Set years can file a job under the year it finished, and its entries then count there, with no month; ${IF_A_LATE}`],
+     'Includes 4 entries ($2,000) on 2 completed jobs dated in a later year than their Projected Completion, every entry on each dated after the year it finished: '
+     + `After PC 2023 (Projected Completion 09/30/2023) and Keyed In Late (Projected Completion 09/30/2023). ${FILE_ALL()}`],
+    ['two jobs, neither one Set years can file, in 2026', ['n2', 'n4'], whole('2026'),
+     'Includes 3 entries ($5,500) on 2 completed jobs dated in a later month than their Projected Completion, every entry on each dated after it: '
+     + `Costlier Same-Year (Projected Completion 02/10/2026) and Month-End Slip (Projected Completion 04/30/2026). ${THEIR_DATES}`],
+    ['two jobs that share a name, each Set years can file, in 2026', ['t3', 't4'], whole('2026'),
+     'Includes 2 entries ($400) on 2 completed jobs dated in a later year than their Projected Completion, every entry on each dated after the year it finished: '
+     + `Twin Name (Projected Completion 06/30/2024) and Twin Name (Projected Completion 06/30/2025). ${FILE_ALL()}`],
     ['a job finished April 24 and worked April 27, in April', ['n1'], partOf('2026', '04'), ''],
     ['  every year', ['n1'], ALL, ''],
     ['  in 2026', ['n1'], whole('2026'), ''],
   ];
-  const noteMisses = () => PC_NOTES.filter(([, ids, p, want]) => notesFor(jobsBy(ids), p) !== want)
-    .map(([what, ids, p]) => `${what.trim()}: ${JSON.stringify(notesFor(jobsBy(ids), p))}`);
-  check('Cost Booked\'s note names such a job where the two cards part, and says what the office can do: a later year or month than its Projected Completion, Set years only for a job whose every entry is after the year it finished (that year named for the one job), a late finish, or warranty and punch-list visits that already count where they belong; "N of its entries" for a job with others; nothing for a job worked in the month it finished',
-    () => noteMisses().length === 0,
-    () => noteMisses().slice(0, 3).join(' | '));
+  const noteMisses = (cases, opts) => cases.filter(([, ids, p, want]) => notesFor(jobsBy(ids), p, opts) !== want)
+    .map(([what, ids, p]) => `${what.trim()}: ${JSON.stringify(notesFor(jobsBy(ids), p, opts))}`);
+  check('Cost Booked\'s note names such a job where the two cards part, and says what the office can do: a later year or month than its Projected Completion, in two kinds — those whose every entry is dated after the year they finished, and the rest — each its own sentence and unit, the kind with more cost first; Set years for a job of the first kind (that year named for the one job), the dates the work was done for the rest, a late finish, or warranty and punch-list visits that already count where they belong; "N of its entries" for a job with others; jobs told apart by id, two of one name two jobs; nothing for a job worked in the month it finished',
+    () => noteMisses(PC_NOTES).length === 0,
+    () => noteMisses(PC_NOTES).slice(0, 3).join(' | '));
+  // The two kinds' order when their cost is the same: the kind Set years can
+  // file first, whichever job comes first by name.
+  const TIED_KINDS = inHand([
+    costJob('k0a', 'Tie Z Keyed', 'Complete', [entry('2026-02-02', 500)], { 'end-date': '2023-09-30' }),
+    costJob('k0b', 'Tie A Same-Year', 'Complete', [entry('2025-12-20', 80), entry('2026-01-10', 500)], { 'end-date': '2025-11-15' }),
+  ]);
+  const tiedNote = () => notesFor(TIED_KINDS, ALL);
+  check('  two kinds of the same cost: the jobs Set years can file first, though the other\'s job comes first by name in afterIn',
+    () => P._homeCostView(TIED_KINDS, ALL, r => r.amt).afterIn.jobs.map(j => j.name).join() === 'Tie A Same-Year,Tie Z Keyed'
+      && tiedNote() === 'Includes 1 entry ($500) on Tie Z Keyed dated in a later year than its Projected Completion 09/30/2023: every entry on that completed job is dated after the year it finished. '
+        + 'Includes 1 entry ($500) on Tie A Same-Year dated in a later year than its Projected Completion 11/15/2025: every entry on that completed job is dated after it. ' + FILE_SOME(),
+    () => JSON.stringify(tiedNote()));
+  // A job in both afterIn and afterOut: worked in May and in the next year,
+  // it finished April 24.
+  const BOTH_WAYS = inHand([costJob('b1', 'Both Ways', 'Complete', [entry('2026-05-03', 300), entry('2027-01-10', 200)], { 'end-date': '2026-04-24' })]);
+  check('  one job named both ways in a period — some entries counted in a later month, others dated after the period it finished in — is one job: "its" entries, "the job"',
+    () => notesFor(BOTH_WAYS, whole('2026')) === 'Includes 1 entry ($300) on Both Ways dated in a later month than its Projected Completion 04/24/2026: every entry on that completed job is dated after it. '
+      + `Both Ways finished in 2026 by its Projected Completion 04/24/2026, but 1 of its entries ($200) is dated after 2026 and counts where it is dated. ${ITS_DATES}`,
+    () => JSON.stringify(notesFor(BOTH_WAYS, whole('2026'))));
+  // For one who may edit jobs, the note's Set years opens the panel on the
+  // year the jobs it can file count in on Completed: their Projected
+  // Completion's, or every year where they have more than one.
+  const EDIT_NOTES = [
+    ['the one job keyed in late, in 2026: 2023', ['n3'], whole('2026'), `${KEYED_IN('2 entries', '1,000')} ${FILE_ONE('2023', SET_YEARS_AT('2023'))}`],
+    ['it beside a job of the other kind, in 2026: 2023 still', ['n3', 'n2'], whole('2026'),
+     `${KEYED_IN('2 entries', '1,000')} Includes 2 entries ($500) on Month-End Slip dated in a later month than its Projected Completion 04/30/2026: every entry on that completed job is dated after it. `
+     + FILE_SOME(SET_YEARS_AT('2023'))],
+    ['two it can file, finished 2024 and 2025: every year (*)', ['t3', 't4'], whole('2026'),
+     'Includes 2 entries ($400) on 2 completed jobs dated in a later year than their Projected Completion, every entry on each dated after the year it finished: '
+     + `Twin Name (Projected Completion 06/30/2024) and Twin Name (Projected Completion 06/30/2025). ${FILE_ALL(SET_YEARS_AT('*'))}`],
+    ['none it can file: no Set years at all', ['n2'], partOf('2026', '05'),
+     `Includes 2 entries ($500) on Month-End Slip dated in a later month than its Projected Completion 04/30/2026: every entry on that completed job is dated after it. ${ITS_DATES}`],
+  ];
+  check('  for one who may edit jobs (perm.canEdit), its Set years is a button (stage-note-link) opening the panel on Completed and the year the jobs it can file finished in — 2023 for Keyed In Late, beside a job of the other kind too — or every year (*) where they finished in more than one; none where no job can be filed; the words the same',
+    () => noteMisses(EDIT_NOTES, { canEdit: true }).length === 0,
+    () => noteMisses(EDIT_NOTES, { canEdit: true }).slice(0, 3).join(' | '));
+  check('  (control) and without the right to edit jobs the note carries no button',
+    () => PC_NOTES.concat(EDIT_NOTES).every(([, ids, p]) => !/<button/.test(notesFor(jobsBy(ids), p))),
+    () => PC_NOTES.concat(EDIT_NOTES).filter(([, ids, p]) => /<button/.test(notesFor(jobsBy(ids), p))).map(([what]) => what.trim()).join(', '));
+  // While the older rows cannot be read: the backfill failed
+  // (_drBackfillFailed) and some job in projectsList waits for them.
+  const NOT_LOADED = 'Daily entries more than 90 days old could not be loaded from the server yet, so none of them is counted, '
+    + 'and a job filed with Set years counts its entries on their own dates until they are; the page keeps trying.';
+  const STILL_WAITING = waitFor([{ id: 'w1', dailyRows: [] }]), ALL_IN = inHand([{ id: 'w2', dailyRows: [] }]);
+  const notLoaded = (failed, list) => notesFor(jobsBy(['n3']), whole('2026'), { failed, list });
+  check('while the backfill has failed and some job still waits for its older rows, Cost Booked\'s note says first that they could not be loaded yet, none of them counted, a job filed with Set years on its entries\' own dates until they are, and that the page keeps trying',
+    () => notLoaded(true, ALL_IN.concat(STILL_WAITING)) === `${NOT_LOADED} ${notLoaded(false, [])}` && notLoaded(false, []) !== '',
+    () => JSON.stringify(notLoaded(true, ALL_IN.concat(STILL_WAITING))));
+  check('  (control) and says nothing of it with every job\'s rows in hand, or with no backfill failed',
+    () => !/more than 90 days old/.test(notLoaded(false, [])) && notLoaded(true, ALL_IN) === notLoaded(false, [])
+      && notLoaded(false, STILL_WAITING) === notLoaded(false, []) && notLoaded(true, []) === notLoaded(false, []),
+    () => JSON.stringify([notLoaded(true, ALL_IN), notLoaded(false, STILL_WAITING)]));
+  // The entries a period leaves out because their job is filed under another
+  // year with Set years, the jobs named: a warranty visit logged on a job
+  // filed so counts there too, and the count alone did not say on which job.
+  const FILED_MANY = inHand(['A <North> Field', 'B & C Field', 'Pond', 'Soccer', 'Tennis']
+    .map((name, i) => costJob(`fm${i}`, name, 'Complete', [entry(`2026-0${i + 1}-15`, 100)], { 'home-year': '2024' })).reverse());
+  const AWAY_NOTES = [
+    ['every year', ['l1', 'l2'], ALL, '4 entries ($2,800) dated in 2025 and 2026 count in 2023 and 2024, the years Filed 2023 and Filed 2024 are filed under with Set years.'],
+    ['2026', ['l1', 'l2'], whole('2026'), '3 entries ($2,300) dated in 2026 count in 2023 and 2024, the years Filed 2023 and Filed 2024 are filed under with Set years, with no month.'],
+    ['January 2026, one entry', ['l1', 'l2'], partOf('2026', '01'), '1 entry ($300) dated in January 2026 counts in 2024, the year Filed 2024 is filed under with Set years, with no month.'],
+    ['March 2026, two entries on one job', ['l1', 'l2'], partOf('2026', '03'), '2 entries ($2,000) dated in March 2026 count in 2023, the year Filed 2023 is filed under with Set years, with no month.'],
+  ];
+  const awayMisses = () => AWAY_NOTES.filter(([, ids, p, want]) => notesFor(jobsBy(ids), p) !== want)
+    .map(([what, ids, p]) => `${what}: ${JSON.stringify(notesFor(jobsBy(ids), p))}`)
+    .concat(notesFor(FILED_MANY, whole('2026')) === '5 entries ($500) dated in 2026 count in 2024, the year A &lt;North&gt; Field, B &amp; C Field, Pond and 2 more are filed under with Set years, with no month.'
+      ? [] : [`five jobs: ${JSON.stringify(notesFor(FILED_MANY, whole('2026')))}`]);
+  check('the note on entries a period leaves out for a job filed under another year names the jobs, one a job, in order and escaped — "the year Filed 2024 is", "the years Filed 2023 and Filed 2024 are", three and "2 more" of five — every year, by year and by month',
+    () => awayMisses().length === 0, () => awayMisses().slice(0, 3).join(' | '));
+  const NAMELESS = [
+    [{ cost: 300, entries: 1, jobs: 1, years: ['2024'], dated: ['2026'] }, 'January 2026', '1 entry ($300) dated in January 2026 counts in 2024, the year its job is filed under with Set years'],
+    [{ cost: 2000, entries: 2, jobs: 1, years: ['2023'], dated: ['2026'] }, 'March 2026', '2 entries ($2,000) dated in March 2026 count in 2023, the year their job is filed under with Set years'],
+    [{ cost: 2300, entries: 3, jobs: 2, years: ['2023', '2024'], dated: ['2026'] }, '2026', '3 entries ($2,300) dated in 2026 count in 2023 and 2024, the years their 2 jobs are filed under with Set years'],
+  ];
+  const awayOf = (o, where) => cbLift([], whole('2026')).away(o, where);
+  check('  (control) and with no names to give, a tally that carries none, it says "its job", "their job", "their 2 jobs", as before',
+    () => NAMELESS.every(([o, where, want]) => awayOf(o, where) === want),
+    () => JSON.stringify(NAMELESS.map(([o, where]) => awayOf(o, where))));
+  const LEFT_OUT = [
+    ['every year, its 2026 row', ['l1', 'l2', 'l4'], ALL, '2026', 'Left out: 3 entries ($2,300) dated in 2026 count in 2023 and 2024, the years Filed 2023 and Filed 2024 are filed under with Set years.'],
+    ['2026, its whole', ['l1', 'l2', 'l4'], whole('2026'), '*', 'Left out: 3 entries ($2,300) dated in 2026 count in 2023 and 2024, the years Filed 2023 and Filed 2024 are filed under with Set years.'],
+    ['2026, its March row', ['l1', 'l2', 'l5'], whole('2026'), '2026-03', 'Left out: 2 entries ($2,000) dated in Mar 2026 count in 2023, the year Filed 2023 is filed under with Set years.'],
+  ];
+  const leftOutMisses = () => LEFT_OUT.filter(([, ids, p, yr, want]) => !howOf(jobsBy(ids), p, yr).endsWith(` ${want}`))
+    .map(([what, ids, p, yr]) => `${what}: ${JSON.stringify(howOf(jobsBy(ids), p, yr))}`);
+  check('  and so does a cost figure\'s breakdown, in its "Left out:" — a year\'s row every year, a year\'s whole, a month\'s row',
+    () => leftOutMisses().length === 0, () => leftOutMisses().join(' | '));
+  // The note's shape, by its source: the backfill's note first; afterIn in
+  // two kinds; jobs by id; Set years a button for an editor alone.
+  const costNotesSrc = () => {
+    const h = extractFunction(SRC, 'renderHomeTab'), i = h.indexOf('  const costNotes = () => {'), j = i < 0 ? -1 : h.indexOf("    return notes.join(' ');\n  };", i);
+    return j < 0 ? '' : h.slice(i, j);
+  };
+  const NOTE_SHAPE = [
+    ['the note on older entries not loaded, while the backfill has failed and a job waits, before any other',
+     "    const cv = costView, notes = [];\n    // A backfill that failed, tried again meanwhile (_drBackfillFailed).\n    if (_drBackfillFailed && projectsList.some(p => !_drHistoryIn(p))) {\n      notes.push('Daily entries more than 90 days old could not be loaded from the server yet, so none of them is counted, '\n        + 'and a job filed with Set years counts its entries on their own dates until they are; the page keeps trying.');\n    }\n    const isAre"],
+    ['afterIn in two kinds, the kind with more cost first', '    [aft.jobs.filter(j => j.fileable), aft.jobs.filter(j => !j.fileable)]\n      .map((js, kind) => ({ js, kind, ...sumUp(js) })).filter(k => k.js.length)\n      .sort((a, b) => b.cost - a.cost || a.kind - b.kind)'],
+    ['a unit and an "after" for each kind', "        const unit  = !byMonth || k.js.every(j => j.later) ? 'year' : 'month';\n        const after = k.kind === 0 ? 'the year it finished' : 'it';"],
+    ['the jobs told apart by id', '      const ids   = new Set(jobs.map(j => String(j.id)));'],
+    ['  those Set years can file, by id', '      const filed = new Set(file.map(j => String(j.id)));'],
+    ['Set years a button for one who may edit jobs, on the year those finished in, or every year',
+     "      const setYears = !perm.canEdit ? 'Set years'\n        : `<button type=\"button\" class=\"stage-note-link\" onclick=\"openHomeYears('done','${years.size === 1 ? [...years][0] : '*'}')\">Set years</button>`;"],
+    ['the remedy where none can be filed', "        ? `If that is history keyed in late, ${one ? 'its' : 'their'} entries need the dates the work was done`"],
+    ['  and for the others beside them', "${filed.size < ids.size ? '; on the others, the entries need the dates the work was done' : ''}`;"],
+    ['the sentence', "      notes.push(`${pcNote.join(' ')} ${keyed}; if ${job} ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.`);"],
+  ];
+  check('  by its source: the note on older entries not loaded first, its condition; afterIn in two kinds; a unit for each; the jobs by id; the remedies; Set years a button (stage-note-link) only with perm.canEdit, which costNotes reads nowhere else; the button\'s own style',
+    () => NOTE_SHAPE.every(([, code]) => costNotesSrc().includes(code)) && (costNotesSrc().match(/perm\.canEdit/g) || []).length === 1
+      && SRC.includes('    .stage-note-link { background: none; border: 0; padding: 0; font: inherit; color: var(--stage, var(--text));\n      text-decoration: underline; cursor: pointer; }'),
+    () => `missing: ${NOTE_SHAPE.filter(([, code]) => !costNotesSrc().includes(code)).map(([what]) => what.trim()).join('; ') || 'none'}; `
+      + `${(costNotesSrc().match(/perm\.canEdit/g) || []).length} reads of perm.canEdit; ${SRC.includes('.stage-note-link {') ? 'styled' : 'no .stage-note-link style'}`);
 
   // "Includes N entries dated after today": the page gives its own today.
   console.log('\n[Cost Booked: the entries dated after today]');
@@ -3620,20 +4352,64 @@ check('  and so are renderHomeTab\'s stages, cards, notes — Cost Booked\'s Pro
 // note on the jobs whose every entry is after their Projected Completion.
 const NEW_WORDS = [
   ['Completed\'s month tooltip', 'A job filed under a year by hand takes the month of its Projected Completion in that year, or has none; so has a job dated by its Start Date alone'],
-  ['In Progress\'s month tooltip', 'its Start Date, else its first daily entry of work — a material delivery logged ahead of the crew is passed over. A job filed under a year by hand takes the month of its Start Date in that year, or has none; so has a job dated by its Projected Completion alone with no entry in that year'],
+  ['In Progress\'s month tooltip', 'its Start Date, else its first daily entry of work — a material delivery logged ahead of the crew is passed over. A job filed under a year by hand takes the month of its Start Date in that year, or has none; so has a job dated by its Projected Completion alone '],
   ['Awarded\'s month tooltip', 'A job filed under a year by hand takes the month of its Start Date in that year, or has none; so has a job dated by its Projected Completion alone — an entry logged ahead of the start'],
   ['In Progress\'s year tooltip', "yearTip: 'The year the job started: its Start Date, else its Projected Completion, else its first daily entry of work — unless a year is set for it with Set years.',"],
   ['the jobs breakdown\'s', 'with the rest of ${period.year}\'s, those with no month, in the "month not set" row'],
   ['the year picker\'s title', 'title="Narrow the stages to the jobs whose date falls in this period, and Cost Booked to the entries dated in it, except a completed job filed under an earlier year with Set years whose every entry is dated after that year: its entries count in that year"'],
-  ['Set years\' intro', 'and it keeps\n      the month of its own date — a completed job\'s Projected Completion, another\'s Start Date — where that falls in the year.\n      A completed job filed under a year that every one of its daily entries is dated after — history keyed in late —\n      counts them on Cost Booked in that year, with no month.'],
-  ['the note on one job', 'dated in a later ${unit} than its ${pc(aft.jobs[0].date)}: every entry on that completed job is dated after it.'],
-  ['the note on several', 'completed jobs dated in a later ${unit} than their Projected Completion, every entry on each dated after it: ${named(aft.jobs)}.'],
-  ['the note\'s remedies', ' and its entries then count there, with no month; '],
-  ['  and its last', 'if the entries are warranty or punch-list visits, they already count where they belong.'],
+  ['Set years\' intro', 'and it keeps\n      the month of its own date — a completed job\'s Projected Completion, another\'s Start Date — where that falls in the year.\n      A completed job filed under a year that every one of its daily entries is dated after — history keyed in late —\n      counts them on Cost Booked in that year, with no month'],
+  ['Cost Booked\'s note\'s last words', 'if the entries are warranty or punch-list visits, they already count where they belong.'],
 ];
-check('  and both carry the words the rules are told in: the stages\' month and year tooltips, the breakdown\'s, the year picker\'s title, Set years\' intro and Cost Booked\'s note on a job whose every entry is after its Projected Completion',
+check('  (control) and both carry the words the rules are told in: the stages\' month and year tooltips, the breakdown\'s, the year picker\'s title, Set years\' intro and the last words of Cost Booked\'s note on a job whose every entry is after its Projected Completion',
   () => STAGE_FILES.every(f => NEW_WORDS.every(([, w]) => pageSrc(f).includes(w))),
   () => STAGE_FILES.map(f => `${f}: ${NEW_WORDS.filter(([, w]) => !pageSrc(f).includes(w)).map(([what]) => what.trim()).join(', ') || 'all'}`).join('; '));
+// Round 6's words, on both pages.
+const ROUND6_WORDS = [
+  ['In Progress\'s month tooltip: a job dated by its Projected Completion alone, its first daily entry of work in another year', 'so has a job dated by its Projected Completion alone whose first daily entry of work is not in that year, and one with a month that cannot be read'],
+  ['Set years\' intro: an entry added later to a job filed so', 'counts them on Cost Booked in that year, with no month, and so any entry added to it later, a warranty visit too.'],
+  ['Cost Booked\'s note while the older entries cannot be loaded', "'Daily entries more than 90 days old could not be loaded from the server yet, so none of them is counted, '\n        + 'and a job filed with Set years counts its entries on their own dates until they are; the page keeps trying.'"],
+  ['the jobs named on the entries a period leaves out, three and "N more"', 'andList(ns.length > 3 ? [...ns.slice(0, 3), `${ns.length - 3} more`] : ns)'],
+  ['  "the year … is filed under"', "the ${o.years.length === 1 ? 'year' : 'years'} ${who} ${o.jobs === 1 ? 'is' : 'are'} filed under with Set years"],
+  ['the Projected Completion note on one job of a kind', 'dated in a later ${unit} than its ${pc(k.js[0].date)}: every entry on that completed job is dated after ${after}.'],
+  ['  on several', 'completed jobs dated in a later ${unit} than their Projected Completion, every entry on each dated after ${after}: ${named(k.js)}.'],
+  ['  "after the year it finished" for the kind Set years can file', "const after = k.kind === 0 ? 'the year it finished' : 'it';"],
+  ['the remedy where none can be filed', "If that is history keyed in late, ${one ? 'its' : 'their'} entries need the dates the work was done"],
+  ['  and beside those that can', " and its entries then count there, with no month${filed.size < ids.size ? '; on the others, the entries need the dates the work was done' : ''}"],
+  ['the note\'s Set years, for one who may edit jobs', `class="stage-note-link" onclick="openHomeYears('done','\${years.size === 1 ? [...years][0] : '*'}')">Set years</button>`],
+];
+check('  and both carry round 6\'s: In Progress\'s month tooltip on a first entry of work in another year, Set years\' intro on an entry added later, Cost Booked\'s note while the older entries cannot be loaded, the jobs named on the entries left out, the Projected Completion note in two kinds with its remedies and the editor\'s Set years',
+  () => STAGE_FILES.every(f => ROUND6_WORDS.every(([, w]) => pageSrc(f).includes(w))),
+  () => STAGE_FILES.map(f => `${f}: ${ROUND6_WORDS.filter(([, w]) => !pageSrc(f).includes(w)).map(([what]) => what.trim()).join('; ') || 'all'}`).join(' | '));
+// Round 6's blocks that the lists above do not hold, word for word on both
+// pages: the rest of its code is in the helpers and spans compared above
+// (_homeJobYear, HOME_OWN_DATES, _homeCostView, _homeYearsRender, the cards,
+// their notes and breakdowns with syncYearOptions, and the row loader from
+// its 90-day read on).
+const between = (src, what, from, to) => {
+  const i = src.indexOf(from), j = i < 0 ? -1 : src.indexOf(to, i);
+  if (j < 0) throw new Error(`${what} not found`);
+  return src.slice(i, j + to.length);
+};
+const blockOf = (f, get) => { try { return get(pageSrc(f)); } catch (e) { return null; } };
+const ROUND6_BLOCKS = [
+  ['_homeJobYear\'s comment, on In Progress\'s first daily entry of work', src => between(src, 'its comment', '/* The year a job counts under in the Home tab', 'function _homeJobYear(p, stage) {')],
+  ['the backfill\'s tries again: their delays, and whose they are (_DR_BACKFILL_RETRY_MS, _drBackfillGen, _drBackfillFailed)',
+   src => between(src, 'their declarations', 'function _drHistoryIn(p) {', 'let _drBackfillFailed = false;\n')],
+  ['a job\'s own Reload: its history in hand', src => between(extractFunction(src, 'reloadDailyRows'), 'its landing',
+    '      // Every row the job has, read whole: its history is in hand, and the', '_drHistoryLanded.add(p); }\n')],
+  ['_homeCostView\'s comment: ids, names, the order', src => between(src, 'its comment', '/** Cost booked by entry date:', 'function _homeCostView(projects, period, rowCost, today) {')],
+  ['the year options held for a list to close: _homeYearOptsLater and what it keeps', src => between(src, 'its declarations',
+    '// The year picker\'s options, held back while its list is open, are written', 'function _homeYearOptsLater() {') + extractFunction(src, '_homeYearOptsLater')],
+  ['the note\'s Set years: its style', src => between(src, 'its style', '    .stage-note-link {', 'cursor: pointer; }\n')],
+];
+check('  and both carry round 6\'s blocks word for word: _homeJobYear\'s comment, the backfill\'s tries again, a job\'s own Reload landing it, _homeCostView\'s comment, the year options held for a list to close (_homeYearOptsLater), the note\'s Set years\' style',
+  () => { const [a, b] = STAGE_FILES.map(f => ROUND6_BLOCKS.map(([, get]) => blockOf(f, get))); return a.every((x, i) => x !== null && x === b[i]); },
+  () => {
+    const [a, b] = STAGE_FILES.map(f => ROUND6_BLOCKS.map(([, get]) => blockOf(f, get)));
+    const missing = ROUND6_BLOCKS.filter((x, i) => a[i] === null || b[i] === null).map(([what]) => what);
+    const differ = ROUND6_BLOCKS.filter((x, i) => a[i] !== null && b[i] !== null && a[i] !== b[i]).map(([what]) => what);
+    return `missing: ${missing.join('; ') || 'none'}; differ: ${differ.join('; ') || 'none'}`;
+  });
 check('  and so is the whole block, the stored choice it starts from included, but for the key it is kept under', () => {
   const [a, b] = STAGE_FILES.map(f => periodBlock(pageSrc(f)));
   return PERIOD_KEY.test(a) && PERIOD_KEY.test(b) && a.includes('let _homePeriod = ')

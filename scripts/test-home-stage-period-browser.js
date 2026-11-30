@@ -35,7 +35,8 @@
  *     entry dated after that year, counts its entries in that year; the Set
  *     years panel says that a job filed by hand keeps the month of its own
  *     date, and that such a completed job counts its entries on Cost Booked in
- *     that year, with no month;
+ *     that year, with no month, and so any entry added to it later, a warranty
+ *     visit too;
  *   - a year: rows by month, newest first ("Mar 2026"), a Month column, each
  *     card counting "by month finished / started / set to start", the Jobs
  *     tiles saying what they count ("finished in 2026", "started in 2026",
@@ -102,6 +103,17 @@
  *     the year highlighted before the rows landed, the list then brought up
  *     to date; nor is one highlighted in the part list chosen by a draw of the
  *     whole tab;
+ *   - a year list clicked open on 2026 while the older rows are still to
+ *     come, and closed with no choice once they have landed, bringing 2023 (an
+ *     entry dated in a year that had none): its options do not change while it
+ *     is open; closed with Escape, nothing is chosen (the same picker keeps
+ *     the focus, the period kept and stored still 2026) and within a second
+ *     the list holds 2023, so that, clicked open again, ArrowDown and Enter
+ *     choose it — its cards empty, Cost Booked that year's one entry; closed
+ *     instead by a click on empty page, which takes the focus from it, the
+ *     same; and with the list open again, the year below 2026 highlighted with
+ *     ArrowDown as a poll brings 2028, Enter chooses and draws the year
+ *     highlighted, the list then up to date, 2028 in it;
  *   - a poll that finds a job added to the job index reloads while the part
  *     picker has the focus: the job is on the cards, on a breakdown pinned
  *     open and in the Projects table at once, the same picker keeps the focus,
@@ -125,7 +137,15 @@
  *     only a Projected Completion, whose first row is a material delivery
  *     logged months ahead of the crew (Field Type "Material", or material cost
  *     alone under another Field Type), is the crew's month's, "month from its
- *     first daily entry" the crew's day;
+ *     first daily entry of work" the crew's day: an entry read past a delivery
+ *     is named for what it is, and so a job in progress with no dates whose
+ *     first row is a delivery is counted by "first daily entry of work" its
+ *     crew's day, in the pinned In Progress Jobs breakdown and in the Set
+ *     years panel alike, while one with no delivery is still counted by its
+ *     "first daily entry";
+ *   - In Progress's month tooltips (on its basis and Month column) and its
+ *     breakdowns' how-text say a job dated by its Projected Completion alone
+ *     has no month where its first daily entry of work is not in that year;
  *   - the choice survives a reload and a poll's redraw, and is kept per page:
  *     Turf's does not move Paving's, nor Paving's Turf's;
  *   - back on All years, the section is exactly as it was.
@@ -167,14 +187,26 @@
  * own date fell in it; a material delivery logged ahead of the crew set the
  * month a job in progress started; and its tooltips and Set years panel said
  * otherwise.
+ * The version after that (ef37c81) still got these wrong, and those checks
+ * fail on it: a year list closed with no choice — Escape, a click away — kept
+ * the options it was opened with, so a year the older rows brought while it
+ * was open could not be chosen until something else drew the tab; a job in
+ * progress counted by an entry read past a delivery was said to be counted by
+ * its "first daily entry", which its log does not show it to be, in the
+ * breakdowns and the Set years panel; In Progress's month tooltip, and the
+ * how-text of its breakdowns, still said a job dated by its Projected
+ * Completion alone has no month "with no entry in that year"; and the Set
+ * years panel did not say that an entry added later to a job filed so counts
+ * in that year too.
  *
  * Checks marked (control) pass on the code before the pickers too (those
  * added with d41c239's checks, on 3ecdeba too; those added with 508e0a5's, on
- * d41c239): they show the book reads there as the rest of the checks expect,
- * and that the older rows are held back as the checks on them need. In this
- * Chromium a list closed by Escape or by a click elsewhere takes the option
- * highlighted in it, so an open list's figures are read with the list still
- * open, by hovering them.
+ * d41c239; those added with 89570c3's, on ef37c81): they show the book reads
+ * there as the rest of the checks expect, and that the older rows are held
+ * back as the checks on them need. In this Chromium a list closed by Escape or
+ * by a click elsewhere takes the option highlighted in it, so an open list's
+ * figures are read with the list still open, by hovering them; one closed so
+ * with its highlight on the option it shows chooses nothing.
  *
  * Harness (see test-home-stage-breakdown-browser.js): served over HTTP, every
  * API stubbed, and fct_division must match the page or it bounces to
@@ -342,6 +374,11 @@ const B2_PROJECTS = [
   job('e1', 'Penn Borough', 'In Progress', 120000, 90000, { end: '2026-12-18' }),
   // Only a Projected Completion, Nov 20: sod keyed in Feb 10, the crew May 4.
   job('e2', 'Sewickley Heights', 'In Progress', 150000, 110000, { end: '2026-11-20' }),
+  // No dates: the turf came Apr 8, the crew Jul 21. It started with the crew,
+  // on its first daily entry of work — not its first daily entry.
+  job('e3', 'Ligonier Valley', 'In Progress', 140000, 100000),
+  // No dates and no delivery: it started on its first daily entry, Aug 3.
+  job('e4', 'Derry Township', 'In Progress', 130000, 95000),
   ...Array.from({ length: 30 }, (_, i) => job('w' + (i + 1), `Bid Walk ${String(i + 1).padStart(2, '0')}`, 'Bidding', 0, 20000)),
 ];
 // The day n days back, as the page's own clock dates it (YYYY-MM-DD, local).
@@ -363,6 +400,10 @@ const B2_ROWS = [
   // One keyed in by hand under another Field Type: its material cost alone.
   { _projectId: 'e2', date: '2026-02-10', field_type: 'Sod', cost_code: '100', sub_code: 'Turf', material_cost: '12000' },
   crew('e2', '2026-05-04', 18000),
+  { _projectId: 'e3', date: '2026-04-08', field_type: 'Material', cost_code: '100', sub_code: 'Turf',
+    units_purchased: '1', unit_cost: '21000', material_cost: '21000', labor_hours: '', equip_hours: '', total_cost: '' },
+  crew('e3', '2026-07-21', 16000),
+  crew('e4', '2026-08-03', 14000), crew('e4', '2026-08-24', 9000),
   // The bids' entries, 3 to 32 days back: in the 90 days the page reads first.
   ...Array.from({ length: 30 }, (_, i) => crew('w' + (i + 1), dayAgo(3 + i), 1000 + i * 50)),
 ].map((r, i) => ({ id: 'q' + i, ...r }));
@@ -370,6 +411,8 @@ const BOOK2 = { projects: B2_PROJECTS, rows: B2_ROWS };
 // Jobs With Entries once every row is in, and while only the last 90 days are.
 const B2_WITH = new Set(B2_ROWS.map(r => r._projectId)).size;
 const B2_RECENT = 30;
+// In Progress's 2026 by month: each job in its crew's month.
+const B2_IP_2026 = [['Aug 2026', '1'], ['Jul 2026', '1'], ['Jun 2026', '1'], ['May 2026', '1']];
 
 const JOB  = Object.fromEntries(PROJECTS.concat(ADDED, LATER, B2_PROJECTS).map(p => [p.id, p]));
 const NAME = id => JOB[id]['project-name'];
@@ -459,7 +502,7 @@ const YEAR_TIP = {
 // in the year; a job in progress begins with its first entry of work.
 const MONTH_TIP = {
   done: 'The month the job finished: its Projected Completion, or for a job with no dates, its last daily entry. A job filed under a year by hand takes the month of its Projected Completion in that year, or has none; so has a job dated by its Start Date alone — its last entry may be a warranty visit, a punch list or the day history was keyed in — and one with a month that cannot be read: it is in its year\'s "month not set" row, and in no quarter or month.',
-  ip:   'The month the job started: its Start Date, else its first daily entry of work — a material delivery logged ahead of the crew is passed over. A job filed under a year by hand takes the month of its Start Date in that year, or has none; so has a job dated by its Projected Completion alone with no entry in that year, and one with a month that cannot be read: it is in its year\'s "month not set" row, and in no quarter or month.',
+  ip:   'The month the job started: its Start Date, else its first daily entry of work — a material delivery logged ahead of the crew is passed over. A job filed under a year by hand takes the month of its Start Date in that year, or has none; so has a job dated by its Projected Completion alone whose first daily entry of work is not in that year, and one with a month that cannot be read: it is in its year\'s "month not set" row, and in no quarter or month.',
   aw:   'The month the job is set to start: its Start Date, or for a job with no dates, a daily entry logged ahead of the start. A job filed under a year by hand takes the month of its Start Date in that year, or has none; so has a job dated by its Projected Completion alone — an entry logged ahead of the start says nothing of when it starts — and one with a month that cannot be read: it is in its year\'s "month not set" row, and in no quarter or month.',
 };
 // The year picker's tooltip: Cost Booked counts the entries of a completed job
@@ -467,12 +510,13 @@ const MONTH_TIP = {
 const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this period, and Cost Booked to the entries dated in it, '
                  + 'except a completed job filed under an earlier year with Set years whose every entry is dated after that year: '
                  + 'its entries count in that year';
-// The Set years panel's first words: what filing a job by hand changes.
+// The Set years panel's first words: what filing a job by hand changes, and
+// that an entry added later to a completed job filed so counts there too.
 const SET_YEARS_INTRO = 'Choose the year a job counts in on the Home tab — tick several and move them together, or set one at a '
   + 'time. Its Start Date, Projected Completion and daily entries are not changed, and it keeps the month of its own date — a '
   + 'completed job\'s Projected Completion, another\'s Start Date — where that falls in the year. A completed job filed under a '
   + 'year that every one of its daily entries is dated after — history keyed in late — counts them on Cost Booked in that '
-  + 'year, with no month. From dates goes back to reading the job\'s dates.';
+  + 'year, with no month, and so any entry added to it later, a warranty visit too. From dates goes back to reading the job\'s dates.';
 // The notes on a year's jobs with no month, which say why: filed by hand, no
 // date of the stage's own kind that says when it happened, or a month that
 // cannot be read. A whole year's are in its "month not set" row; a quarter or
@@ -762,22 +806,25 @@ const clickFig = async (page, key) => (await centre(page, key)) && (await fig(pa
 const closeTip = async page => { await page.keyboard.press('Escape'); await page.mouse.move(5, 5); };
 
 // Clicks a Set years button and reads the panel it opens: its Stage and
-// Counting in filters, the jobs it lists and its first words; then Esc closes
-// it. Null when there is no such button.
+// Counting in filters, the jobs it lists, what each is counted by (its
+// Counted by column, by name) and its first words; then Esc closes it. Null
+// when there is no such button.
 async function setYearsVia(page, button) {
   if (!(await button.count())) return null;
   await button.first().click({ timeout: 5000 });
   const got = await page.evaluate(() => {
     const f = document.querySelector('#home-years-overlay.open #home-years-body .home-years-filters');
     const intro = document.querySelector('#home-years-overlay.open .home-years-intro');
+    const trs = [...document.querySelectorAll('#home-years-body tbody tr')].filter(tr => tr.children[1]);
     return f && { filters: [...f.querySelectorAll('select')].map(s => s.value),
-                  names: [...document.querySelectorAll('#home-years-body tbody tr')]
-                    .map(tr => (tr.children[1] ? tr.children[1].textContent.trim() : '')).filter(Boolean).sort(),
+                  names: trs.map(tr => tr.children[1].textContent.trim()).filter(Boolean).sort(),
+                  counted: Object.fromEntries(trs.map(tr => [tr.children[1].textContent.trim(),
+                    (tr.querySelector('td.basis') || { textContent: '' }).textContent.replace(/\s+/g, ' ').trim()])),
                   intro: intro ? intro.textContent.replace(/\s+/g, ' ').trim() : null };
   });
   await page.keyboard.press('Escape');
   const closed = !(await page.locator('#home-years-overlay.open').count());
-  return got ? { ...got, closed } : { filters: null, names: [], closed };
+  return got ? { ...got, closed } : { filters: null, names: [], counted: {}, closed };
 }
 
 // Where the keyboard focus is: on the year or part picker (or the heading's
@@ -1064,7 +1111,8 @@ async function run(browser, cfg) {
     headAll && same(headAll.filters, ['', thisYear]) && same(headAll.names, yearJobs(thisYear)) && headAll.closed,
     headAll && `${JSON.stringify(headAll.filters)}: ${headAll.names.length} listed`);
   ok('  the Set years panel says a job filed by hand keeps the month of its own date where that falls in the year, and that '
-    + 'a completed job filed under a year every one of its entries is dated after counts them on Cost Booked there, with no month',
+    + 'a completed job filed under a year every one of its entries is dated after counts them on Cost Booked there, with no '
+    + 'month, "and so any entry added to it later, a warranty visit too"',
     headAll && headAll.intro === SET_YEARS_INTRO, headAll && JSON.stringify(headAll.intro));
 
   // ── A year ──
@@ -1099,7 +1147,8 @@ async function run(browser, cfg) {
       tipBad.push(`${st} 2026: "${v26[st] && v26[st].basisTip}" / "${v26[st] && v26[st].headTip}"`);
     }
   }
-  ok('  the tooltips on each card\'s basis and Month column explain the month, and which jobs have none; every year, the year',
+  ok('  the tooltips on each card\'s basis and Month column explain the month, and which jobs have none — In Progress\'s, a job '
+    + 'dated by its Projected Completion alone "whose first daily entry of work is not in that year"; every year, the year',
     !tipBad.length, tipBad.join(' | '));
   const lastOf = st => (v26[st] && v26[st].rows.length ? v26[st].rows[v26[st].rows.length - 1] : null);
   ok('  the jobs with a year but no month sit last, in a "2026, month not set" row',
@@ -1261,6 +1310,19 @@ async function run(browser, cfg) {
   ok(`  which opens Set years on Completed, 2026, listing those ${DONE_2026} jobs`,
     totSet && same(totSet.filters, ['done', '2026']) && totSet.names.length === DONE_2026 && totSet.closed,
     totSet && `${JSON.stringify(totSet.filters)}, ${totSet.names.length} listed`);
+  // In Progress's breakdowns explain its month as its card's tooltip does.
+  await clickFig(page, 'ip|*|jobs');
+  const ipTot = await readTip(page);
+  await closeTip(page);
+  const ipOct = tips['ip|2026-10'];
+  const IP_TOT_HOW = `${MONTH_TIP.ip} Each job counts in its one month, whole. Only the jobs whose start date falls in 2026 are `
+    + 'here, with the rest of 2026\'s, those with no month, in the "month not set" row.';
+  const IP_ROW_HOW = `${MONTH_TIP.ip} Every figure on this row is these jobs added up, each counted whole, whatever dates their daily entries carry.`;
+  ok('In Progress\'s Jobs total, pinned, and its October row\'s breakdown explain the month as its card\'s tooltip does: a job '
+    + 'dated by its Projected Completion alone has none where its first daily entry of work is not in that year',
+    ipTot && ipTot.pinned && ipTot.head === 'In Progress · 2026' && ipTot.rows.length === yearJobs('2026', ['ip']).length
+    && ipTot.how === IP_TOT_HOW && ipOct && ipOct.pinned && ipOct.head === 'In Progress · Oct 2026' && ipOct.how === IP_ROW_HOW,
+    `${ipTot ? `${ipTot.head}: ${ipTot.how}` : 'no Jobs breakdown'} | ${ipOct ? `${ipOct.head}: ${ipOct.how}` : 'no October breakdown'}`);
 
   // ── A quarter ──
   const gotQ1 = await pick(page, 'part', 'Q1');
@@ -1952,6 +2014,165 @@ async function openList(browser, cfg) {
   }
 }
 
+// ── A year list closed with no choice, after the rows bring a year ─────────
+// A person clicks the year picker open on 2026 while the older daily rows are
+// still to come; they land with the list open, bringing 2023, a year that had
+// no job counting in it and no entry dated in it. Then the list is closed with
+// nothing chosen — by Escape, or on a second page by a click on empty page —
+// its highlight left on 2026, where the list opened it (a list closed so takes
+// the option highlighted, here the one it shows), and opened again to choose
+// 2023 with the keyboard. On the first page the list is then opened once more,
+// ArrowDown lights the year below 2026, a poll brings an award set to start in
+// 2028, and Enter chooses the year lit.
+
+// Counts the year picker's change events from now on.
+const countYearChanges = page => page.evaluate(sel => {
+  window.__yearChanges = 0;
+  if (window.__yearCounter) return;
+  window.__yearCounter = true;
+  document.addEventListener('change', e => {
+    if (e.target && e.target.matches && e.target.matches(sel)) window.__yearChanges++;
+  }, true);
+}, SEL.year);
+const yearChanges = page => page.evaluate(() => window.__yearChanges);
+// A spot on the page beside the year picker that nothing answers: the page's
+// left margin, level with the picker. Null when something there would.
+const emptySpot = page => page.evaluate(sel => {
+  const s = document.querySelector(sel);
+  if (!s) return null;
+  const r = s.getBoundingClientRect(), y = Math.round(r.top + r.height / 2);
+  const el = document.elementFromPoint(4, y);
+  if (!el || el.closest('button, select, input, textarea, a, label, [onclick], [data-sb], [tabindex]')) return null;
+  return { x: 4, y, on: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') };
+}, SEL.year);
+// Whether the year picker lists `year` within `ms`, and how long that took.
+async function listsYear(page, year, ms) {
+  const t0 = Date.now();
+  const came = await page.waitForFunction(([sel, y]) => {
+    const s = document.querySelector(sel);
+    return Boolean(s) && [...s.options].some(x => x.value === y);
+  }, [SEL.year, year], { timeout: ms, polling: 20 }).then(() => true, () => false);
+  return { came, took: Date.now() - t0 };
+}
+async function closedList(browser, cfg) {
+  console.log(`\n${cfg.file}: a year list closed with no choice after the older rows bring a year`);
+  for (const how of ['Escape', 'click']) {
+    const by = how === 'Escape' ? 'Escape' : 'a click on empty page';
+    const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+    const o = await openPage(ctx, cfg, { holdBackfill: true });
+    const { page } = o;
+    try {
+      const asked = await heldDraw(page, o);
+      const thisYear = await page.evaluate(() => String(new Date().getFullYear()));
+      // Every year once the older rows are in: 2023 with them.
+      const wantYears = [''].concat([...new Set(['2027', '2026', '2025', '2024', '2023', thisYear])].sort().reverse());
+      const chose = await pick(page, 'year', '2026');
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await frames(page);
+      await markPickers(page);
+      await countYearChanges(page);
+      const spot = await emptySpot(page);
+      const heldList = await yearList(page);
+      await page.locator(SEL.year).click({ timeout: 5000 });
+      const opened = await pickerState(page, cfg);
+      o.backfill.release.open();
+      const landed = await waitRows(page, ROWS.length);
+      const v1 = await waitView(page, v => !viewProblems(v, V_2026, '2026').length, 3000);
+      const v1Bad = viewProblems(v1, V_2026, '2026');
+      // Longer than the page takes to look again whether the list is open.
+      await sleep(700);
+      const s1 = await pickerState(page, cfg);
+      const years1 = await yearList(page);
+      ok(`(control) a year list clicked open on 2026 while the older rows are still to come stays open as they land, the cards `
+        + 'taking them, and its options do not change while it is open: 2023, a year only those rows bring, is not added',
+        asked && chose && opened.open && opened.same && landed && !v1Bad.length && s1.open && s1.same && s1.focused
+        && same(years1, heldList) && !heldList.includes('2023'),
+        `chose 2026: ${chose}; clicked: ${pickerText(opened)}; rows landed: ${landed}, ${v1Bad.slice(0, 2).join(' | ') || 'cards as the '
+        + 'book has them'}; 0.7 s on: ${pickerText(s1)}; years as it opened: ${heldList.join(',')}, now: ${years1.join(',')}`);
+      if (how === 'Escape') await page.keyboard.press('Escape');
+      else if (spot) await page.mouse.click(spot.x, spot.y);
+      const got = await listsYear(page, '2023', 1000);
+      await frames(page);
+      const s2 = await pickerState(page, cfg);
+      const years2 = await yearList(page);
+      const v2Bad = viewProblems(await readView(page), V_2026, '2026');
+      const changes2 = await yearChanges(page);
+      ok(`(control) closed with ${by}, the list chooses nothing: ${how === 'Escape' ? 'the same picker keeps the focus, ' : ''}`
+        + 'showing 2026, no change event, the period kept and stored still 2026, the cards 2026\'s',
+        s1.open && (how === 'Escape' || Boolean(spot)) && s2.same && !s2.open && (how !== 'Escape' || s2.focused)
+        && s2.value === '2026' && changes2 === 0 && s2.period === '2026/' && s2.stored === stored('2026') && !v2Bad.length,
+        `${how === 'click' ? `clicked on ${spot ? `${spot.on} at ${spot.x},${spot.y}` : 'nothing: no empty spot'}; ` : ''}`
+        + `${pickerText(s2)}; ${changes2} change event(s); ${v2Bad.slice(0, 2).join(' | ') || 'cards as 2026 has them'}`);
+      ok(`  within 1 s of the list closing with ${by}, its options hold 2023, the year the older rows brought while it was open, `
+        + 'among every year, the picker still showing 2026',
+        s1.open && got.came && got.took <= 1000 && same(years2, wantYears) && s2.value === '2026' && s2.period === '2026/',
+        `2023 listed: ${got.came ? `${got.took} ms after` : 'not within 1 s'}; years ${years2.join(',')}; ${pickerText(s2)}`);
+      // Opened again and 2023 chosen with the keyboard: down from 2026, then Enter.
+      await page.locator(SEL.year).click({ timeout: 5000 });
+      const s3 = await pickerState(page, cfg);
+      const years3 = await yearList(page);
+      const downs = wantYears.indexOf('2023') - wantYears.indexOf('2026');
+      for (let i = 0; i < downs; i++) await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(sel => { const s = document.querySelector(sel); return Boolean(s && s.value !== '2026'); },
+        SEL.year, { timeout: 2000 }).catch(() => {});
+      await frames(page);
+      const s4 = await pickerState(page, cfg);
+      const v4Bad = viewProblems(await readView(page), V_2023, '2023');
+      const cost4 = money(await shownOf(page, 'cost|*|total'));
+      ok(`  so, closed with ${by} and clicked open again, the list offers 2023: ArrowDown ${downs} times and Enter choose it, the `
+        + `period kept and stored 2023, its cards empty and Cost Booked ${money0(costIn('2023'))}, that year's one entry`,
+        s1.open && s3.open && years3.includes('2023') && !s4.open && s4.value === '2023' && s4.period === '2023/'
+        && s4.stored === stored('2023') && !v4Bad.length && cost4 === costIn('2023'),
+        `opened again: ${pickerText(s3)}, listing ${years3.join(',')}; after ${downs} ArrowDown(s) and Enter: ${pickerText(s4)}; `
+        + `${v4Bad.slice(0, 2).join(' | ') || 'cards as 2023 has them'}; Cost Booked ${cost4}`);
+      if (how === 'Escape') {
+        // Back on 2026, the list opened again, the year below it lit, and a
+        // poll brings an award set to start in 2028, a year no job counted in.
+        const back = await pick(page, 'year', '2026');
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await frames(page);
+        await markPickers(page);
+        const listed = await yearList(page);
+        const lit = listed[listed.indexOf('2026') + 1] || '';
+        const yearsNow = [''].concat([...new Set(['2028', ...wantYears.filter(Boolean)])].sort().reverse());
+        await page.locator(SEL.year).click({ timeout: 5000 });
+        await page.keyboard.press('ArrowDown');
+        const sLit = await pickerState(page, cfg);
+        const reloaded = await pollReloads(o, [LATER]);
+        await sleep(700);
+        const sOpen = await pickerState(page, cfg);
+        const yearsOpen = await yearList(page);
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(sel => { const s = document.querySelector(sel); return Boolean(s && s.value !== '2026'); },
+          SEL.year, { timeout: 2000 }).catch(() => {});
+        await frames(page);
+        const sIn = await pickerState(page, cfg);
+        const yearsIn = await yearList(page);
+        // The page's own look at the closed list comes and goes.
+        await sleep(700);
+        const sOut = await pickerState(page, cfg);
+        const yearsOut = await yearList(page);
+        const vOutBad = viewProblems(await readView(page), V_2025, '2025');
+        ok(`  (control) with the list open again, ArrowDown lighting ${lit || 'the year below 2026'} and a poll bringing 2028 `
+          + `as it stays open, Enter chooses and draws the year lit, ${lit}: the period kept and stored, its cards, and the list `
+          + 'up to date, 2028 in it, as it still is a moment on',
+          back && lit === '2025' && sLit.open && sLit.period === '2026/' && reloaded && sOpen.open && sOpen.same
+          && !yearsOpen.includes('2028') && !sIn.open && sIn.value === lit && sIn.period === `${lit}/`
+          && sIn.stored === stored(lit) && same(yearsIn, yearsNow) && sOut.value === lit && sOut.period === `${lit}/`
+          && same(yearsOut, yearsNow) && !vOutBad.length,
+          `ArrowDown: ${pickerText(sLit)}; reloaded: ${reloaded}, 0.7 s on: ${pickerText(sOpen)}, listing ${yearsOpen.join(',')}; `
+          + `Enter: ${pickerText(sIn)}, listing ${yearsIn.join(',')}; 0.7 s on: ${pickerText(sOut)}, listing ${yearsOut.join(',')}; `
+          + `${vOutBad.slice(0, 2).join(' | ') || `cards as ${lit} has them`}`);
+      }
+      ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
+    } finally {
+      o.backfill.release.open();
+      await ctx.close();
+    }
+  }
+}
+
 // ── A deadline note being written while a redraw waits ─────────────────────
 // The older rows land while the note's box has the caret, so their redraw
 // waits on it. Then the person goes to the year picker — a click opens its
@@ -2170,15 +2391,42 @@ async function secondBook(browser, cfg) {
     const ip26 = rowsOf(v26, 'ip');
     ok(`${e1}, in progress with only a Projected Completion (12/18/2026), its first row a material delivery (Field Type `
       + '"Material", material cost, no hours) on 03/05/2026, months before its crew: In Progress puts it in the crew\'s month, '
-      + 'June 2026, "month from its first daily entry 06/15/2026"',
-      got26 && same(ip26, [['Jun 2026', '1'], ['May 2026', '1']]) && same(tipNames(tF), [e1])
-      && same(countedOf(tF, e1), ['Projected Completion 12/18/2026', 'month from its first daily entry 06/15/2026']),
+      + 'June 2026, "month from its first daily entry of work 06/15/2026" — the entry read past the delivery named for what it is',
+      got26 && same(ip26, B2_IP_2026) && same(tipNames(tF), [e1])
+      && same(countedOf(tF, e1), ['Projected Completion 12/18/2026', 'month from its first daily entry of work 06/15/2026']),
       `In Progress 2026: ${JSON.stringify(ip26)}; June: ${(tipNames(tF) || []).join(', ')}, counted by ${JSON.stringify(countedOf(tF, e1))}`);
     ok(`  and ${e2}, whose delivery was keyed in under another Field Type ("Sod", material cost alone) on 02/10/2026: May `
-      + '2026, its crew\'s, "month from its first daily entry 05/04/2026"',
-      got26 && same(ip26, [['Jun 2026', '1'], ['May 2026', '1']]) && same(tipNames(tG), [e2])
-      && same(countedOf(tG, e2), ['Projected Completion 11/20/2026', 'month from its first daily entry 05/04/2026']),
+      + '2026, its crew\'s, "month from its first daily entry of work 05/04/2026"',
+      got26 && same(ip26, B2_IP_2026) && same(tipNames(tG), [e2])
+      && same(countedOf(tG, e2), ['Projected Completion 11/20/2026', 'month from its first daily entry of work 05/04/2026']),
       `In Progress 2026: ${JSON.stringify(ip26)}; May: ${(tipNames(tG) || []).join(', ')}, counted by ${JSON.stringify(countedOf(tG, e2))}`);
+
+    // ── A date read past a delivery, named for what it is ──
+    // The pinned In Progress Jobs total, Month and Counted by for each job.
+    const e3 = NAME('e3'), e4 = NAME('e4');
+    const tH = await tipOf(page, 'ip|*|jobs');
+    const monthIn = (t, name) => { const r = t && t.rows.find(x => x.name === name); return r ? r.cells.Month : null; };
+    const jobsH = t => (t ? t.rows.map(r => `${r.name} (${r.cells.Month}): ${countedOf(t, r.name).join(' / ')}`).join('; ') : 'no breakdown');
+    ok(`the pinned In Progress Jobs breakdown for 2026 names the date read past a delivery for what it is: ${e3}, with no dates, `
+      + 'its first row a delivery (04/08/2026) and its crew there on 07/21/2026, is July\'s, counted by "first daily entry of work '
+      + `07/21/2026"; ${e1}, counted by "Projected Completion 12/18/2026", with "month from its first daily entry of work `
+      + '06/15/2026" under it',
+      got26 && tH && tH.pinned && tH.head === 'In Progress · 2026' && same(tipNames(tH), [e1, e2, e3, e4].sort())
+      && monthIn(tH, e3) === 'Jul 2026' && same(countedOf(tH, e3), ['first daily entry of work 07/21/2026'])
+      && monthIn(tH, e1) === 'Jun 2026'
+      && same(countedOf(tH, e1), ['Projected Completion 12/18/2026', 'month from its first daily entry of work 06/15/2026']),
+      tH ? `${tH.head}: ${jobsH(tH)}` : 'no breakdown');
+    ok(`  (control) and ${e4}, with no dates and no delivery, its crew there first on 08/03/2026, is still counted by its "first `
+      + 'daily entry 08/03/2026", in August',
+      tH && monthIn(tH, e4) === 'Aug 2026' && same(countedOf(tH, e4), ['first daily entry 08/03/2026']), jobsH(tH));
+    const syH = await setYearsVia(page, page.locator('#home-content .home-section-title .stage-years-btn'));
+    const countedH = syH ? Object.entries(syH.counted).map(([n, b]) => `${n}: ${b}`).join('; ') : 'no panel';
+    ok(`the Set years panel, opened on 2026 by the heading's "Set years…", names it so too: ${e3} counted by "first daily `
+      + 'entry of work 07/21/2026"',
+      syH && same(syH.filters, ['', '2026']) && syH.counted[e3] === 'first daily entry of work 07/21/2026' && syH.closed,
+      syH ? `${JSON.stringify(syH.filters)}: ${countedH}` : 'no Set years button');
+    ok(`  (control) ${e1} by "Projected Completion 12/18/2026", ${e4} by "first daily entry 08/03/2026"`,
+      syH && syH.counted[e1] === 'Projected Completion 12/18/2026' && syH.counted[e4] === 'first daily entry 08/03/2026', countedH);
     ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
   } finally {
     o.backfill.release.open();
@@ -2292,6 +2540,7 @@ async function perPage(browser) {
       await olderRows(browser, cfg);
       await typeAhead(browser, cfg);
       await openList(browser, cfg);
+      await closedList(browser, cfg);
       await pollReload(browser, cfg);
       await draftNote(browser, cfg);
       await secondBook(browser, cfg);
