@@ -4753,6 +4753,10 @@ function apiPut(key, value, opts = {}) {
     body: JSON.stringify({ value })
   };
   if (opts.keepalive) init.keepalive = true;
+  // The newest save sent for each key, numbered: one that failed goes again
+  // only while it still is (below). Kept on the function, which alone needs it.
+  const sentFor = apiPut._sent || (apiPut._sent = {});
+  const n = sentFor[key] = (sentFor[key] || 0) + 1;
   // Returned so a caller can wait for the save to land. It never rejects.
   return fetch(`${API_BASE}/data/${key}`, init).catch(err => {
     // A keepalive request the browser refused unsent goes again as an
@@ -4760,8 +4764,11 @@ function apiPut(key, value, opts = {}) {
     // pass 64 KB — a big job's whole save, flushed as the tab is hidden — and
     // the page is still there to send it then. Refused, the save never went,
     // and the jobs poll on coming back to the tab put the server's copy of the
-    // job back over the edit.
-    if (!init.keepalive || !(err instanceof TypeError)) throw err;
+    // job back over the edit. Only while it is still the newest save of its
+    // key: a network error, which looks the same, can come long after, once
+    // a newer save has been sent — sent again then, this older value landed
+    // over the newer one.
+    if (!init.keepalive || !(err instanceof TypeError) || sentFor[key] !== n) throw err;
     delete init.keepalive;
     return fetch(`${API_BASE}/data/${key}`, init);
   }).then(async r => {

@@ -46,7 +46,9 @@
  *     deleted by a colleague, came back from this page's copy. Nor is the old
  *     list migrated over jobs another read has brought in;
  *   - a job too big for a keepalive request, flushed as the tab is hidden, is
- *     refused unsent by the browser and goes again as an ordinary request.
+ *     refused unsent by the browser and goes again as an ordinary request —
+ *     only while it is the newest save of the job: one lost on the network
+ *     after a newer save has landed is not sent again over it.
  *
  * Every scenario ends with the next edit to the job saved, and checks what
  * the server then holds: the invoice deleted stays deleted.
@@ -132,8 +134,10 @@ function makeServer(init) {
       const key = decodeURIComponent(u.pathname.slice('/api/data/'.length));
       const { value } = JSON.parse(init.body);
       sent.push({ key, keepalive: !!init.keepalive });
-      return new Promise(r => held.push({ key, keepalive: !!init.keepalive, bytes: init.body.length,
-        land: () => { store[key] = clone(value); r(res({})); } }));
+      return new Promise((r, j) => held.push({ key, keepalive: !!init.keepalive, bytes: init.body.length,
+        land: () => { store[key] = clone(value); r(res({})); },
+        // Lost on the network, after it went: fetch rejects with a TypeError.
+        fail: () => j(new TypeError('Failed to fetch')) }));
     }
     if (method === 'PUT' && u.pathname === '/api/bid-items') {
       const { bidItem } = JSON.parse(init.body);
@@ -171,6 +175,10 @@ function makeServer(init) {
     out: () => held.map(h => h.key),
     // Land the saves whose key matches; their promises settle a turn later.
     land(re = /./) { held.filter(h => re.test(h.key)).forEach(h => { held.splice(held.indexOf(h), 1); h.land(); }); },
+    // The newest save of a key still out, landed.
+    landNewest(key) { const h = held.filter(x => x.key === key).pop(); if (h) { held.splice(held.indexOf(h), 1); h.land(); } return Boolean(h); },
+    // The first save of a key still out, lost on the network instead.
+    failFirst(key) { const h = held.find(x => x.key === key && x.fail); if (h) { held.splice(held.indexOf(h), 1); h.fail(); } return Boolean(h); },
     // Reads held from now on, of every kind or of those named: each is
     // answered with what the server holds as it arrives, and the answer goes
     // when the test lets it.
@@ -697,6 +705,26 @@ async function nextEdit(t) {
       check('  landed: the poll on coming back keeps the deletion, and the server has it',
         () => same(t.page.invoices('wh'), ['i2']) && same(t.onServer(), ['i2']),
         () => `in hand: ${JSON.stringify(t.page.invoices('wh'))}, server: ${JSON.stringify(t.onServer())}`);
+    }
+    {
+      // A keepalive save lost on the network goes again only while it is
+      // still the newest save of its key: a network error can come long
+      // after, and by then a newer save may have landed — sent again then,
+      // the older one landed over it.
+      const t = await start(file, prefix, indexKey);
+      t.page.invDel('wh', 'i1');
+      t.page.flush();                           // the tab hidden: the job sent as keepalive, and out
+      await turns();
+      t.page.invSet('wh', 'i2', 'note', 'retention');   // back on the tab, the job edited again:
+      t.page.runTimers(); await turns();        // its newer save sent,
+      t.server.landNewest(prefix + 'wh'); await turns();   // and landed
+      const lost = t.server.failFirst(prefix + 'wh');      // then the keepalive one is lost on the network
+      await turns();
+      t.server.land(); await turns();           // whatever went again, landed
+      const i2 = (t.server.store[prefix + 'wh'].invoices || []).find(l => l.id === 'i2') || {};
+      check('[a keepalive save lost on the network after a newer save of the job has landed] it is not sent again over the newer',
+        () => lost && i2.note === 'retention' && same(t.onServer(), ['i2']),
+        () => `lost: ${lost}, server: ${JSON.stringify(t.server.store[prefix + 'wh'].invoices)}`);
     }
   }
 
