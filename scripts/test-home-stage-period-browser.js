@@ -1577,6 +1577,254 @@ async function pollReload(browser, cfg) {
   }
 }
 
+// ── A year typed as the older rows land ────────────────────────────────────
+// Chromium finds an option from the letters typed within a second of each
+// other. "20" is typed on the year picker, the older rows land, then "23":
+// 2023, a year only those rows bring, is chosen if the picker typed into is
+// still the one on screen. When the rows take most of that second to land on
+// a slow machine, the page is opened again, up to three times.
+async function typeAhead(browser, cfg) {
+  console.log(`\n${cfg.file}: a year typed into the year picker as the older rows land`);
+  let r = null;
+  for (let attempt = 1; attempt <= 3 && !(r && r.inTime); attempt++) {
+    const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+    const o = await openPage(ctx, cfg, { holdBackfill: true });
+    const { page } = o;
+    try {
+      const asked = await heldDraw(page, o);
+      const held = await yearList(page);
+      const tabs = await tabTo(page, 'year');
+      await markPickers(page);
+      await page.keyboard.type('20');
+      const t0 = Date.now();
+      const mid = await focusState(page);
+      o.backfill.release.open();
+      const landed = await page.waitForFunction(([n, sel]) => getAllDailyRows().length === n
+        && [...((document.querySelector(sel) || {}).options || [])].some(x => x.value === '2023'),
+        [ROWS.length, SEL.year], { timeout: 5000, polling: 20 }).then(() => true, () => false);
+      const gap = Date.now() - t0;
+      const inTime = landed && gap < 700;
+      if (inTime) await page.keyboard.type('23');
+      const end = await focusState(page);
+      const v = await readView(page);
+      const cost = money(await shownOf(page, 'cost|*|total'));
+      r = { attempt, asked, held, tabs, mid, landed, gap, inTime, end, v, cost, errors: o.errors.slice() };
+    } finally {
+      o.backfill.release.open();
+      await ctx.close();
+    }
+  }
+  const vBad = viewProblems(r.v, V_2023, '2023');
+  ok('typing "20" on the year picker, the older rows landing, then "23" within the type-ahead second chooses 2023 — a year '
+    + `only those rows bring — on the same picker, its cards empty and Cost Booked ${money0(costIn('2023'))}`,
+    r.asked && !r.held.includes('2023') && r.tabs > 0 && r.mid.on === 'year' && r.inTime
+    && r.end.on === 'year' && r.end.kept && r.end.year === '2023' && !vBad.length && r.cost === costIn('2023'),
+    `attempt ${r.attempt}; years while held: ${r.held.join(',')}; after "20": ${r.mid.year}, ${focusText(r.mid)}; rows landed `
+    + `${r.landed ? `${r.gap} ms after` : 'not'}; after "23": ${r.end.year}, ${focusText(r.end)}; `
+    + `${vBad.slice(0, 2).join(' | ') || 'cards as 2023 has them'}; Cost Booked ${r.cost}`);
+  ok('  with no page errors (control)', !r.errors.length, r.errors.join(' | '));
+}
+
+// ── An open period list while the rows land and a poll reloads ─────────────
+// A person clicks the year picker open on 2026 and steps down its list with
+// ArrowDown — an option highlighted, nothing chosen — as the older rows land,
+// then as a poll brings a job a colleague added. Then the part list is opened
+// with Q2 highlighted when the whole tab is drawn again. In this Chromium a
+// list closed by Escape or by a click elsewhere takes its highlighted option,
+// so the figures are read with the list open, by hovering them; the viewport
+// is tall enough to show Cost Booked without a scroll, which would close it.
+async function openList(browser, cfg) {
+  console.log(`\n${cfg.file}: an open period list while the rows land and a poll reloads`);
+  const ctx = await browser.newContext({ viewport: { width: 1500, height: 2600 } });
+  const o = await openPage(ctx, cfg, { holdBackfill: true });
+  const { page } = o;
+  try {
+    const asked = await heldDraw(page, o);
+    const chose = await pick(page, 'year', '2026');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await frames(page);
+    await markPickers(page);
+    await page.locator(SEL.year).click({ timeout: 5000 });
+    const opened = await pickerState(page, cfg);
+    await page.keyboard.press('ArrowDown');
+    const lit = await pickerState(page, cfg);
+    o.backfill.release.open();
+    const landed = await waitRows(page, ROWS.length);
+    const v1 = await waitView(page, v => !viewProblems(v, V_2026, '2026').length, 3000);
+    const v1Bad = viewProblems(v1, V_2026, '2026');
+    const s1 = await pickerState(page, cfg);
+    const cost1 = money(await shownOf(page, 'cost|*|total'));
+    const agree1 = await agreeProblems(page, '2026');
+    const s1b = await pickerState(page, cfg);
+    ok('a year list opened by a click stays open while the older rows land: the same list, still open and focused, and the '
+      + `cards and Cost Booked (${money0(costIn('2026'))}) are 2026's as the whole book has them`,
+      asked && chose && opened.open && opened.same && landed && s1.same && s1.focused && s1.open && !v1Bad.length
+      && cost1 === costIn('2026'),
+      `chose 2026: ${chose}; clicked: ${pickerText(opened)}; rows landed: ${landed}: ${pickerText(s1)}; `
+      + `${v1Bad.slice(0, 2).join(' | ') || 'cards as the book has them'}; Cost Booked ${cost1}`);
+    ok('  an option highlighted in it with ArrowDown is not chosen by the redraw: the period kept and the one stored are 2026, '
+      + 'the one the picker and the cards show, and the figures hovered open 2026\'s breakdowns, adding up to them',
+      lit.open && lit.period === '2026/' && s1.open && s1.value === '2026' && s1.period === '2026/' && s1.stored === stored('2026')
+      && v1.pickers.year === '2026' && !v1Bad.length && !agree1.length && s1b.open,
+      `ArrowDown: ${pickerText(lit)}; rows landed: ${pickerText(s1)}; ${agree1.join(' | ') || 'breakdowns agree'}; `
+      + `after hovering: list ${s1b.open ? 'open' : 'closed'}`);
+    // A poll finds a job a colleague added, and reloads the jobs.
+    o.book.projects.push(ADDED);
+    o.idx.ids.push(ADDED.id);
+    o.idx.ts = Date.now();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const reloaded = await page.waitForFunction(([id, n]) => projectsList.some(p => p.id === id) && getAllDailyRows().length === n,
+      [ADDED.id, ROWS.length], { timeout: 10000 }).then(() => true, () => false);
+    const v2 = await waitView(page, v => !viewProblems(v, V_2026_ADDED, '2026').length, 3000);
+    const v2Bad = viewProblems(v2, V_2026_ADDED, '2026');
+    const s2 = await pickerState(page, cfg);
+    const agree2 = await agreeProblems(page, '2026');
+    ok('  and through a poll\'s reload: the same list, still open, the period still 2026, the job the poll brought on '
+      + 'Completed\'s February, and the figures hovered open 2026\'s breakdowns',
+      s1.open && reloaded && s2.same && s2.focused && s2.open && s2.period === '2026/' && s2.stored === stored('2026')
+      && !v2Bad.length && !agree2.length,
+      `reloaded: ${reloaded}: ${pickerText(s2)}; ${v2Bad.slice(0, 2).join(' | ') || 'cards as expected'}; `
+      + `${agree2.join(' | ') || 'breakdowns agree'}`);
+    // The part list open, Q2 highlighted, as the whole tab is drawn.
+    const whole = await pick(page, 'year', '2026') && await pick(page, 'part', '');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await frames(page);
+    await markPickers(page);
+    await page.locator(SEL.part).click({ timeout: 5000 });
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    const pLit = await pickerState(page, cfg, 'part');
+    await page.evaluate(() => renderHomeTab());
+    await frames(page);
+    const s3 = await pickerState(page, cfg, 'part');
+    const v3 = await readView(page);
+    const v3Bad = viewProblems(v3, V_2026_ADDED, '2026');
+    const agree3 = await agreeProblems(page, '2026');
+    ok('  nor does a draw of the whole tab choose the part highlighted in an open part list (Q2): the period kept and stored '
+      + 'stay 2026, the whole year, which the pickers and cards show, and the figures hovered open 2026\'s breakdowns',
+      whole && pLit.open && pLit.value === '' && s3.period === '2026/' && s3.stored === stored('2026') && s3.value === ''
+      && v3.pickers.year === '2026' && !v3Bad.length && !agree3.length,
+      `before the draw: ${pickerText(pLit)}; after: ${pickerText(s3)}, year picker ${v3.pickers.year}; `
+      + `${v3Bad.slice(0, 2).join(' | ') || 'cards as 2026 has them'}; ${agree3.join(' | ') || 'breakdowns agree'}`);
+    ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
+  } finally {
+    o.backfill.release.open();
+    await ctx.close();
+  }
+}
+
+// ── A deadline note being written while a redraw waits ─────────────────────
+// The older rows land while the note's box has the caret, so their redraw
+// waits on it. Then the person goes to the year picker — a click opens its
+// list, Esc closes it, ArrowDown chooses a year — and the waiting redraw runs.
+// Then a click on the page, and a second later the whole tab is drawn.
+async function draftNote(browser, cfg) {
+  console.log(`\n${cfg.file}: a deadline note being written while a redraw waits`);
+  const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+  const o = await openPage(ctx, cfg, { holdBackfill: true });
+  const { page } = o;
+  const NOTE = 'Pay app for Moon Township, due Friday';
+  const want = { note: NOTE, date: '2026-12-31', proj: 'Moon Township' };
+  try {
+    await heldDraw(page, o);
+    await page.waitForSelector('#dl-proj option[value="Moon Township"]', { state: 'attached', timeout: 10000 }).catch(() => {});
+    // Written as a person would: the note, Tab to the date and type it
+    // (month, day, year), the job chosen from its list, then back to the note.
+    await page.locator('#dl-input').click({ timeout: 5000 });
+    await page.keyboard.type(NOTE);
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('12312026');
+    await page.locator('#dl-proj').selectOption({ label: 'Moon Township' }, { timeout: 5000 }).catch(() => {});
+    await page.locator('#dl-input').click({ timeout: 5000 });
+    await page.keyboard.press('End');
+    const typed = await draftOf(page);
+    o.backfill.release.open();
+    const landed = await waitRows(page, ROWS.length);
+    const waiting = await page.evaluate(() => _jobFiguresTimer !== null);
+    await page.locator(SEL.year).click({ timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('ArrowDown');
+    const f = await focusState(page);
+    // The waiting redraw tries again each second; it runs now.
+    const ran = await page.waitForFunction(() => _jobFiguresTimer === null, null, { timeout: 6000 }).then(() => true, () => false);
+    await frames(page);
+    const d1 = await draftOf(page);
+    ok('a deadline note being written — its words, date and job — survives the older rows\' redraw, held by its caret and '
+      + 'run once the focus is on the year picker',
+      same(typed, want) && landed && waiting && f.on === 'year' && ran && same(d1, want),
+      `written: ${JSON.stringify(typed)}; rows landed: ${landed}, redraw waiting: ${waiting}; then ${focusText(f)}, year ${f.year}; `
+      + `redraw ran: ${ran}; after: ${JSON.stringify(d1)}`);
+    // A click on the page: the whole tab is drawn a second after the focus
+    // leaves the pickers.
+    await page.evaluate(() => { const i = document.getElementById('dl-input'); if (i) i.__before = true; });
+    const clicked = await clickWords(page);
+    const drawn = await page.waitForFunction(() => { const i = document.getElementById('dl-input'); return Boolean(i && !i.__before); },
+      null, { timeout: 6000 }).then(() => true, () => false);
+    const d2 = await draftOf(page);
+    ok('  and the draw of the whole tab a second after a click on the page carries it across',
+      same(d1, want) && clicked && drawn && same(d2, want),
+      `clicked the page: ${clicked}; the tab drawn whole: ${drawn}; after: ${JSON.stringify(d2)}`);
+    ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
+  } finally {
+    o.backfill.release.open();
+    await ctx.close();
+  }
+}
+
+// ── Phones ─────────────────────────────────────────────────────────────────
+// A tapped Jobs breakdown of a stage's 2026 totals, with its Month and
+// Counted by columns, on 360, 390 and 414 px phones: every cell inside the
+// panel's own box — a table wider than the panel scrolls inside it, out of
+// sight — and the panel on the screen. The page itself lays out wider than a
+// 360 px phone (its header, tab bar and ticker), so the page's width says
+// nothing of what the panel shows.
+const panelFit = page => page.evaluate(() => {
+  const t = document.querySelector('.stage-tip');
+  if (!t) return null;
+  const r = t.getBoundingClientRect(), vv = window.visualViewport;
+  const left = r.left + t.clientLeft, right = left + t.clientWidth;
+  const cut = [...t.querySelectorAll('thead th, tbody td, tfoot td')].filter(c => {
+    const b = c.getBoundingClientRect();
+    return b.left < left - 0.5 || b.right > right + 0.5;
+  }).map(c => `"${c.textContent.replace(/\s+/g, ' ').trim().slice(0, 32)}" ${Math.round(c.getBoundingClientRect().left)}-`
+    + `${Math.round(c.getBoundingClientRect().right)}`);
+  const sl = vv ? vv.offsetLeft : 0, sw = vv ? vv.width : innerWidth;
+  return { pinned: t.classList.contains('pinned'), heads: [...t.querySelectorAll('thead th')].map(th => th.textContent.trim()),
+           box: [Math.round(left), Math.round(right)], screen: [Math.round(sl), Math.round(sl + sw)],
+           onScreen: r.left >= sl - 0.5 && r.right <= sl + sw + 0.5, cut };
+});
+async function phone(browser, cfg) {
+  console.log(`\n${cfg.file}: Jobs breakdowns on a phone`);
+  const errors = [];
+  for (const width of [360, 390, 414]) {
+    const ctx = await browser.newContext({ viewport: { width, height: 800 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 });
+    const o = await openPage(ctx, cfg);
+    try {
+      const chose = await pick(o.page, 'year', '2026');
+      const got = {};
+      for (const key of ['done|*|jobs', 'ip|*|jobs']) {
+        got[key] = null;
+        if (await centre(o.page, key)) {
+          await fig(o.page, key).tap({ timeout: 5000 });
+          got[key] = await panelFit(o.page);
+        }
+        await closeTip(o.page);
+      }
+      const good = m => m && m.pinned && m.heads.includes('Month') && m.heads.includes('Counted by') && m.onScreen && !m.cut.length;
+      ok(`${width} px phone: a tap on Completed's and In Progress's 2026 Jobs totals opens breakdowns, with Month and Counted by `
+        + 'columns, whose every cell is inside the panel, the panel on the screen',
+        chose && Object.values(got).every(good),
+        Object.entries(got).map(([k, m]) => `${k}: ${!m ? 'no breakdown' : `${m.heads.join('/')}, panel ${m.box.join('-')} on screen `
+          + `${m.screen.join('-')}${m.onScreen ? '' : ' (off it)'}${m.cut.length ? `, outside it: ${m.cut.slice(0, 3).join(', ')}` : ''}`}`)
+          .join(' | '));
+      errors.push(...o.errors);
+    } finally {
+      await ctx.close();
+    }
+  }
+  ok('  with no page errors (control)', !errors.length, errors.join(' | '));
+}
+
 // ── Each page keeps its own choice ─────────────────────────────────────────
 // Both pages are served from one origin, so they share one localStorage.
 async function perPage(browser) {
@@ -1627,7 +1875,11 @@ async function perPage(browser) {
     for (const cfg of PAGES) {
       await run(browser, cfg);
       await olderRows(browser, cfg);
+      await typeAhead(browser, cfg);
+      await openList(browser, cfg);
       await pollReload(browser, cfg);
+      await draftNote(browser, cfg);
+      await phone(browser, cfg);
     }
     await perPage(browser);
   } finally {

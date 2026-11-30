@@ -989,6 +989,78 @@ function check(label, cond, detail) {
 // Stands in for helpers that could not be lifted: any use throws the reason.
 const unlifted = why => new Proxy({}, { get() { throw new Error(`not lifted: ${why}`); } });
 
+// Checks whose code awaits something — the backfill awaits its read — run
+// once every other check has, page by page: [file, [{ label, run, detail }]].
+const LATER = [];
+const laterChecks = (file, checks) => LATER.push([file, checks]);
+async function runLater() {
+  for (const [file, checks] of LATER) {
+    console.log(`\n══════════ ${file} — the backfill of daily rows older than 90 days ══════════`);
+    for (const { label, run, detail } of checks) {
+      let ok = false, why, got;
+      try { got = await run(); ok = Boolean(got && got.ok); } catch (e) { why = `threw: ${e.message}`; }
+      if (!ok && why === undefined) why = detail(got);
+      assert(label, ok, why);
+    }
+  }
+}
+
+// The backfill in loadProjects' row loader (_loadAndMigrateDailyRows): about
+// two seconds after the jobs and their last 90 days of rows are in, it reads
+// every daily row, takes in the older ones and redraws the job figures. Its
+// own code, run over stand-ins: `older` is what the read answers, or an
+// Error it throws; `cached`, a load of this browser's copy of the jobs;
+// `loadedDuring`, the server's jobs loading while the read is out.
+async function runBackfill(file, { older, cached = false, loadedDuring = false }) {
+  const src  = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
+  const from = '  _drBackfillDone = new Promise(resolve => setTimeout(async () => {';
+  const i = src.indexOf(from), j = i < 0 ? -1 : src.indexOf('\n  }, 2000));', i);
+  if (j < 0) throw new Error('no backfill in the page');
+  const jobs = [{ id: 'a' }, { id: 'b' }], marked = new WeakSet(), calls = [];
+  const env = {
+    cached, recentRows: [{ id: 'r1' }], projectsList: jobs, _drHistoryJobs: marked,
+    drGetAll: async () => { if (loadedDuring) env.loadNow(); if (older instanceof Error) throw older; return older; },
+    _distributeRows: (rows, o) => calls.push(`took in ${rows.length} rows${o && o.merge ? ', merged' : ''}`),
+    // How many jobs are marked when the figures are drawn: the draw must see them.
+    _redrawJobFigures: () => calls.push(`redrew with ${jobs.filter(p => marked.has(p)).length} jobs in hand`),
+    console: { warn: () => calls.push('warned') },
+    resolve: () => calls.push('settled'),
+  };
+  await new Function('env', `
+    const { cached, recentRows, projectsList, _drHistoryJobs, drGetAll, _distributeRows, _redrawJobFigures, console, resolve } = env;
+    let _projectsLoaded = false;
+    env.loadNow = () => { _projectsLoaded = true; };
+    return (async () => {${src.slice(i + from.length, j)}
+    })();`)(env);
+  return { inHand: jobs.filter(p => marked.has(p)).length, full: jobs.filter(p => p._drFullLoaded).length, calls: calls.join(', ') };
+}
+function backfillChecks(file) {
+  const is = (o, want) => ({ ok: same(o, want), o });
+  const said = got => (got ? JSON.stringify(got.o) : 'no result');
+  return [
+    { label: 'the backfill, its read answered with no rows older than 90 days, marks every job\'s history in hand (_drHistoryJobs), then redraws the figures: a job filed under a year with Set years may count there now',
+      run: async () => is(await runBackfill(file, { older: [{ id: 'r1' }] }), { inHand: 2, full: 0, calls: 'redrew with 2 jobs in hand, settled' }),
+      detail: said },
+    { label: '  with older rows, it takes them in, then marks every job and redraws, once',
+      run: async () => is(await runBackfill(file, { older: [{ id: 'r1' }, { id: 'r0' }, { id: 'r-1' }] }),
+        { inHand: 2, full: 2, calls: 'took in 3 rows, merged, redrew with 2 jobs in hand, settled' }),
+      detail: said },
+    { label: '  (control) a read that fails takes nothing in and marks no job: their entries keep their dates',
+      run: async () => is(await runBackfill(file, { older: new Error('offline') }), { inHand: 0, full: 0, calls: 'warned, settled' }),
+      detail: said },
+    { label: '  a backfill of this browser\'s copy of the jobs marks and redraws them alike',
+      run: async () => is(await runBackfill(file, { older: [], cached: true }), { inHand: 2, full: 0, calls: 'redrew with 2 jobs in hand, settled' }),
+      detail: said },
+    { label: '  (control) but takes in, marks and redraws nothing once the server\'s jobs have loaded during its read: their own backfill will',
+      run: async () => {
+        const none = await runBackfill(file, { older: [], cached: true, loadedDuring: true });
+        const more = await runBackfill(file, { older: [{ id: 'r1' }, { id: 'r0' }], cached: true, loadedDuring: true });
+        return { ok: same(none, { inHand: 0, full: 0, calls: 'settled' }) && same(more, none), o: [none, more] };
+      },
+      detail: said },
+  ];
+}
+
 // The stage fixtures, plus jobs spread over the months of 2026 (two in one
 // month, the first and last days of quarters, spend spread over a quarter);
 // jobs filed under a year by hand with Set years, whose own dates point at
@@ -1346,6 +1418,17 @@ const FLOAT = [
   dated({ id: 'fl1', name: 'Float Live', status: 'In Progress', contract: 5000, bid: 4000, actual: 0, projected: 4000,
           start: '2025-06-01', days: ['2025-06-01', '2026-01-10', '2025-07-01'], costs: [1000.29, 28.11, 0.10] }),
 ];
+// A job filed under 2024 with Set years, its history keyed in in 2026 and
+// 2025 with an entry whose date cannot be read, and one counted by its
+// Projected Completion whose every entry is dated after it, both in cents
+// that add up to another sum in another order. In hand, the one counts in
+// 2024, the other on its dates, and each whole is still its Actual Cost.
+const LATE_STAGED = [
+  filedIn('2024', { id: 'ls1', name: 'Staged Filed 2024', status: 'Complete', contract: 9000, bid: 8000, actual: 0,
+                    projected: 7000, days: ['2026-03-15', '', '2025-06-01'], costs: [1000.29, 28.11, 0.10] }),
+  dated({ id: 'ls2', name: 'Staged After PC', status: 'Complete', contract: 7000, bid: 6000, actual: 0, projected: 5000,
+          end: '2025-06-30', days: ['2026-01-10', '2025-07-01', '2026-02-01'], costs: [0.10, 1000.29, 28.11] }),
+];
 
 for (const file of STAGE_FILES) {
   console.log(`\n══════════ ${file} — jobs by stage & year, narrowed to a period ══════════`);
@@ -1542,7 +1625,7 @@ for (const file of STAGE_FILES) {
   const dueFirst25    = k => basisOf({ 'end-date': '2026-11-15', dailyRows: rowsOn('25/3/2026') }, k);
   const startOnly     = () => basisOf({ 'start-date': MAR }, 'done');
   const dueOnly       = k => basisOf({ 'end-date': D }, k);
-  const entriesOnly   = k => basisOf({ dailyRows: rowsOn('2026-02-10', '2026-05-04') }, k);
+  const entriesAlone  = k => basisOf({ dailyRows: rowsOn('2026-02-10', '2026-05-04') }, k);
   const monthsOf = (bs, k) => bs.map(b => `${b.from} ${b.date} / own ${JSON.stringify(b.own)}: ${JSON.stringify(monthDate(b, k))} ${JSON.stringify(monthOf(b, k))}`).join(', ');
   check('a completed job counted by its Start Date has no month, even with its last daily entry in that year: started in March, last entry in May — a warranty visit, a punch list or history keyed in, for all the page knows — it is in no month; nor with that entry in 2027',
     () => startLastMay().from === 'Start Date' && same(startLastMay().own, { from: 'last daily entry', date: '2026-05-04' })
@@ -1573,9 +1656,9 @@ for (const file of STAGE_FILES) {
       monthDate({ ...due(D), own: { from: 'first daily entry', date: '2026-06-02' } }, 'aw'),
       monthDate({ ...on(D), own: { from: 'last daily entry', date: '2026-10-02' } }, 'done')]));
   check('  (control) a job with no dates at all reads its month from its entries in every stage, as before: Completed its last, In Progress and Awarded their first',
-    () => monthDate(entriesOnly('done'), 'done') === '2026-05-04' && monthOf(entriesOnly('done'), 'done') === '05'
-      && ['ip', 'aw'].every(k => monthDate(entriesOnly(k), k) === '2026-02-10' && monthOf(entriesOnly(k), k) === '02'),
-    () => STAGE_KEYS.map(k => monthsOf([entriesOnly(k)], k)).join(' | '));
+    () => monthDate(entriesAlone('done'), 'done') === '2026-05-04' && monthOf(entriesAlone('done'), 'done') === '05'
+      && ['ip', 'aw'].every(k => monthDate(entriesAlone(k), k) === '2026-02-10' && monthOf(entriesAlone(k), k) === '02'),
+    () => STAGE_KEYS.map(k => monthsOf([entriesAlone(k)], k)).join(' | '));
   check('_homeMonthDate reads the date the year came from when it is of the stage\'s own kind, whatever own holds, and with no stage any date; nothing for a year set by hand, no date, or an own date of the other kind',
     () => STAGE_KEYS.every(k => OWN[k].every(from => monthDate({ ...by(from, D), own: { from: OWN[k][0], date: '2026-01-05' } }, k) === D)
         && monthDate(byHand('2026'), k) === '' && monthDate(NO_DATE, k) === '' && monthDate(undefined, k) === ''
@@ -2020,6 +2103,107 @@ for (const file of STAGE_FILES) {
         && v.ip.rows['2026-04']?.actual === 6000 && v.ip.totals.jobs === 1 && v.done.rows['2026-06']?.jobs === 1;
     });
 
+  // New data — the older rows landing, a poll's reload, a boot read tried
+  // again, boot's last draw — used to draw the whole tab anew, which took a
+  // period picker in use away: a list open on it closed, committing the
+  // option it had highlighted, and the letters typed to find a year started
+  // over. Each now goes through _homeRedrawData, which around a picker in use
+  // draws the figures alone, where they stand, keeps a pinned breakdown on its
+  // figure, and leaves the rest of the tab for a second after the focus
+  // leaves the pickers. These run the page's own functions over stand-ins.
+  console.log('\n[new data drawn around a period picker in use]');
+  const SRC = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
+  const PICKER = { tagName: 'SELECT', picker: true }, PICKER2 = { tagName: 'SELECT', picker: true };
+  const BOX = { tagName: 'INPUT' };
+  const isPicker = el => Boolean(el && el.picker);
+  // _homeRedrawData, with a picker focused or not, and a figures-only redraw
+  // that draws (true), finds no cards to draw into (false) or was never set (null).
+  const redrawData = (focused, figures) => {
+    const calls = [];
+    const run = new Function('document', '_homePickerFocused', '_homePeriodRedraw', '_homePeriod', '_stageTipAfterRender', 'renderHomeTab',
+      `let _homeRestDue = false;\n${extractFunction(SRC, '_homeRedrawData')}\n    return () => { _homeRedrawData(); return _homeRestDue; };`)(
+      { activeElement: focused ? PICKER : null }, isPicker,
+      figures === null ? null : p => { calls.push(p === PERIOD_NOW ? 'figures' : 'figures for another period'); return figures; },
+      PERIOD_NOW, () => calls.push('pinned breakdown found again'), () => calls.push('whole tab'));
+    const restDue = run();
+    return { calls: calls.join(', '), restDue };
+  };
+  const PERIOD_NOW = { year: '2026', part: 'Q2' };
+  const redrawText = () => JSON.stringify([[true, true], [true, false], [true, null], [false, true]].map(([f, g]) => redrawData(f, g)));
+  check('_homeRedrawData, with a period picker in use, draws the figures alone for the period chosen, finds a pinned breakdown again on them, and leaves the rest of the tab due',
+    () => same(redrawData(true, true), { calls: 'figures, pinned breakdown found again', restDue: true }), redrawText);
+  check('  and draws the whole tab with no picker in use, or with no cards drawn yet to draw the figures into',
+    () => same(redrawData(false, true), { calls: 'whole tab', restDue: false })
+      && same(redrawData(true, false), { calls: 'figures, whole tab', restDue: false })
+      && same(redrawData(true, null), { calls: 'whole tab', restDue: false }),
+    redrawText);
+  // The listener that draws the rest of the tab once the focus leaves the pickers.
+  const focusOut = restDue => {
+    const at = "document.addEventListener('focusout', e => {", i = SRC.indexOf(at), j = i < 0 ? -1 : SRC.indexOf('\n});', i);
+    if (j < 0) throw new Error('no focusout listener for the period pickers');
+    const timers = [], handlers = {};
+    new Function('document', '_homePickerFocused', 'clearTimeout', 'setTimeout', '_redrawJobFigures', 'restDue',
+      `let _homeRestDue = restDue, _jobFiguresTimer = null;\n${SRC.slice(i, j + 4)}`)(
+      { addEventListener: (type, fn) => { handlers[type] = fn; } }, isPicker, () => timers.push('cleared'),
+      (fn, ms) => { timers.push(`${fn.name || 'a function'} in ${ms} ms`); return timers.length; }, function _redrawJobFigures() {}, restDue);
+    return (target, relatedTarget) => { handlers.focusout({ target, relatedTarget }); return timers.join(', '); };
+  };
+  const focusText = () => { try { return JSON.stringify([focusOut(true)(PICKER, null), focusOut(true)(PICKER, PICKER2), focusOut(false)(PICKER, null)]); } catch (e) { return `threw: ${e.message}`; } };
+  check('  the focus leaving the pickers, for the page or another box, has the rest of the tab drawn a second later (_redrawJobFigures in 1000 ms); moving between the pickers, or with nothing due, draws nothing',
+    () => focusOut(true)(PICKER, null) === 'cleared, _redrawJobFigures in 1000 ms' && focusOut(true)(PICKER, BOX) === 'cleared, _redrawJobFigures in 1000 ms'
+      && focusOut(true)(PICKER, PICKER2) === '' && focusOut(false)(PICKER, null) === '' && focusOut(true)(BOX, null) === '',
+    focusText);
+  // _redrawJobFigures, the backfill's and boot's redraw, on the Home tab.
+  const jobFigures = focused => {
+    const calls = [];
+    new Function('clearTimeout', 'setTimeout', '_AUTO_REPORT', 'document', '_homePickerFocused', 'activeTab', '_homeRedrawData', 'renderHomeTab',
+      'renderProjectInfoComputed', `let _jobFiguresTimer = null;\n${extractFunction(SRC, '_redrawJobFigures')}\n    _redrawJobFigures();`)(
+      () => {}, (fn, ms) => calls.push(`again in ${ms} ms`), false, { activeElement: focused }, isPicker, 'home',
+      () => calls.push('_homeRedrawData'), () => calls.push('renderHomeTab'), () => calls.push('dashboard'));
+    return calls.join(', ');
+  };
+  check('_redrawJobFigures draws the Home tab through _homeRedrawData, a picker in use or not, and waits while another box has the caret',
+    () => jobFigures(null) === '_homeRedrawData' && jobFigures(PICKER) === '_homeRedrawData' && jobFigures(BOX) === 'again in 1000 ms',
+    () => JSON.stringify([jobFigures(null), jobFigures(PICKER), jobFigures(BOX)]));
+  // The other redraws for new data, each on this page's own form: Turf's
+  // boot read tried again also reads the schedules' completion, and Paving's
+  // boot draws its tabs in a setTimeout.
+  const bootTail = (() => {
+    const i = SRC.indexOf('const _bootReady = (async () => {'), j = i < 0 ? -1 : SRC.indexOf('\n})();', i);
+    const k = j < 0 ? -1 : SRC.indexOf('_poServerCatchUp();', i);
+    return k < 0 || k > j ? '' : SRC.slice(k, j);
+  })();
+  const homeDraws = code => (code.match(/if \(activeTab === 'home'\) (\w+)\(\);/g) || []).join(' ');
+  check('  and so do a boot read tried again (_retryLoadProjects), a poll\'s reload (_pollProjects) and boot\'s last draw, none of them drawing the tab anew around a picker in use',
+    () => {
+      const retry = extractFunction(SRC, '_retryLoadProjects'), poll = extractFunction(SRC, '_pollProjects');
+      return homeDraws(retry) === "if (activeTab === 'home') _homeRedrawData();" && !/renderHomeTab\(/.test(retry)
+        && homeDraws(poll) === "if (activeTab === 'home') _homeRedrawData();" && !/renderHomeTab\(/.test(poll)
+        && /perm\.visibleTabs\.has\('home'\)\) _homeRedrawData\(\);/.test(bootTail) && !/renderHomeTab\(/.test(bootTail);
+    },
+    () => `retry: ${homeDraws(extractFunction(SRC, '_retryLoadProjects')) || 'none'}; poll: ${homeDraws(extractFunction(SRC, '_pollProjects')) || 'none'}; `
+      + `boot's last draw: ${(/perm\.visibleTabs\.has\('home'\)\) (\w+)\(\);/.exec(bootTail) || [, 'none'])[1]}`);
+  // setHomePeriod, called while the tab is being written (_homeWriting) and not.
+  const periodSet = (writing, year, part) => {
+    const seen = { stored: 0, closed: 0, drawn: 0 };
+    const after = new Function('localStorage', 'HOME_PERIOD_KEY', '_homePeriodPart', '_stageTipClose', 'document', 'renderHomeTab', 'writing',
+      `let _homeWriting = writing, _homePeriodRedraw = null, _homePeriod = { year: '2026', part: 'Q1' };
+       ${extractFunction(SRC, 'setHomePeriod')}
+       setHomePeriod(${JSON.stringify(year)}, ${JSON.stringify(part)});
+       return _homePeriod;`)(
+      { setItem: () => seen.stored++ }, 'fct_home_period_check', P._homePeriodPart, () => seen.closed++,
+      { querySelector: () => null }, () => seen.drawn++, writing);
+    return { ...after, ...seen };
+  };
+  check('setHomePeriod ignores a call made while the tab is being written (_homeWriting): the option a closing list commits is nobody\'s choice, so the period, what is kept on this device and the cards stay as they were',
+    () => same(periodSet(true, '2025', '03'), { year: '2026', part: 'Q1', stored: 0, closed: 0, drawn: 0 }),
+    () => JSON.stringify(periodSet(true, '2025', '03')));
+  check('  (control) while nothing is being written, a change of period is taken, kept and drawn',
+    () => same(periodSet(false, '2025', '03'), { year: '2025', part: '03', stored: 1, closed: 1, drawn: 1 }),
+    () => JSON.stringify(periodSet(false, '2025', '03')));
+  // The backfill awaits its read, so its checks run once the rest have.
+  laterChecks(file, backfillChecks(file));
+
   // The jobs whose daily rows older than 90 days are in hand (_drHistoryIn):
   // the page adds each job once the backfill's read has answered, and only
   // then may Set years move a job's entries, or Cost Booked name a job by its
@@ -2291,7 +2475,8 @@ for (const file of STAGE_FILES) {
     + `undatedOut ${JSON.stringify(v.undatedOut)}, unreadOut ${JSON.stringify(v.unreadOut)}`;
   const costWhere = (v, id) => Object.fromEntries(Object.entries(v.rows).flatMap(([k, c]) => c.list.filter(j => j.id === id).map(j => [k, j.cost])));
   const tallyOf = ([c, e, jobs]) => (jobs === undefined ? { cost: c, entries: e } : { cost: c, entries: e, jobs });
-  const told = (v, w, keys) => keys.every(k => same(v[k], Array.isArray(w[k]) ? tallyOf(w[k]) : w[k]));
+  // awayBy's rows are compared by key, in any order.
+  const told = (v, w, keys) => keys.every(k => (k === 'awayBy' ? sameMap(v[k], w[k]) : same(v[k], Array.isArray(w[k]) ? tallyOf(w[k]) : w[k])));
   const toldDiff = (keys, only) => LATE_TOLD.filter(([p, w]) => !told(late(p), w, keys)).slice(0, only || 3)
     .map(([p, w]) => `${nameOf(p)}: ${keys.map(k => `${k} ${JSON.stringify(late(p)[k])} not ${JSON.stringify(Array.isArray(w[k]) ? tallyOf(w[k]) : w[k])}`).join('; ')}`).join(' | ') || 'none differ';
   console.log('\n[Cost Booked: before a job\'s rows older than 90 days are in hand, every entry on its own date]');
@@ -2319,7 +2504,7 @@ for (const file of STAGE_FILES) {
     () => toldDiff(['undatedOut']));
   check('the periods its entries are dated in hold none of them, and count them in lateAway, and awayBy row by row, with the jobs they are on, the years those jobs are filed under and the years the entries are dated in, each in order: every year, 2026, Q1 2026, January and March 2026, 2025, Q1 2025',
     () => LATE_TOLD.every(([p, w]) => told(late(p), w, ['lateAway', 'awayBy']))
-      && ['l1', 'l2'].every(id => same(costWhere(late(whole('2026')), id), {}) && same(costWhere(late(whole('2025')), id), {})),
+      && ['l1', 'l2'].every(id => sameMap(costWhere(late(whole('2026')), id), {}) && sameMap(costWhere(late(whole('2025')), id), {})),
     () => toldDiff(['lateAway', 'awayBy']));
   check('each record says why its entries count where they do: late, the year Set years counts it in; after, the Projected Completion its every entry comes after; the status it is in now; and no record carries finished',
     () => [ALL, whole('2023'), whole('2024'), whole('2026'), partOf('2026', 'Q1'), partOf('2026', 'Q2')].every(p => allRecs(late(p)).every(j => {
@@ -2347,8 +2532,8 @@ for (const file of STAGE_FILES) {
   check('(control) a completed job with an entry on the day it finished, one filed under a year with an entry on its December 31, and a job in progress whose entries run past its Projected Completion keep every entry on its date',
     () => {
       const v = late(whole('2026'));
-      return same(costWhere(v, 'l6'), { '2026-02': 50, '2026-05': 25 }) && same(costWhere(v, 'l7'), { '2026-02': 40 })
-        && same(costWhere(v, 'l8'), { '2026-03': 400 }) && same(costWhere(late(whole('2025')), 'l7'), { '2025-12': 60 });
+      return sameMap(costWhere(v, 'l6'), { '2026-02': 50, '2026-05': 25 }) && sameMap(costWhere(v, 'l7'), { '2026-02': 40 })
+        && sameMap(costWhere(v, 'l8'), { '2026-03': 400 }) && sameMap(costWhere(late(whole('2025')), 'l7'), { '2025-12': 60 });
     },
     () => ['l6', 'l7', 'l8'].map(id => `${id} ${JSON.stringify(costWhere(late(whole('2026')), id))}`).join(', '));
   check('  (control) and in every period the totals are the rows added up, each job once, and each quarter and month of 2026 holds the whole year\'s rows for its months, figure for figure',
@@ -2365,9 +2550,13 @@ for (const file of STAGE_FILES) {
   console.log('\n[Cost Booked: the entries dated after today]');
   const AHEAD_JOBS = COSTED_DAY_FIRST.concat(LATE);
   const ahead = (period, today = '2026-03-31', jobs = AHEAD_JOBS) => P._homeCostView(jobs, period, r => r.amt, today).ahead;
-  const AHEAD = [[ALL, [4385, 7]], [whole('2026'), [4325, 6]], [partOf('2026', 'Q2'), [1125, 4]], [partOf('2026', '10'), [700, 1]],
+  // COSTED's $4,360 in six entries after March 31 2026, and LATE's $725 in
+  // five: the jobs counted by their Projected Completion count theirs on
+  // their dates, ahead of today like any other; the jobs filed under a year
+  // with Set years count none.
+  const AHEAD = [[ALL, [5085, 11]], [whole('2026'), [5025, 10]], [partOf('2026', 'Q2'), [1325, 7]], [partOf('2026', '10'), [700, 1]],
                  [whole('2027'), [60, 1]], [whole('2025'), [0, 0]]];
-  check('with today, ahead is the entries a period counts that are dated after it: every year, a year, a quarter, a month',
+  check('with today, ahead is the entries a period counts that are dated after it: every year, a year, a quarter, a month, those of jobs whose every entry comes after their Projected Completion among them',
     () => AHEAD.every(([p, want]) => same(ahead(p), tallyOf(want))),
     () => AHEAD.map(([p]) => `${nameOf(p)}: ${JSON.stringify(ahead(p))}`).join(', '));
   check('  not one dated today: Cost Awarded\'s of March 31 is in Q1 2026 and not ahead of that day, as it is of the day before',
@@ -2377,9 +2566,10 @@ for (const file of STAGE_FILES) {
   check('  nor one whose month cannot be read: 25/3/2026, counted in 2026 under "month not set", is ahead of no day, its "2026-25" after "2026-12-31" included',
     () => same(ahead(whole('2026'), '2026-12-31'), NONE) && same(ahead(ALL, '2026-12-31'), { cost: 60, entries: 1 }),
     () => JSON.stringify([ahead(whole('2026'), '2026-12-31'), ahead(ALL, '2026-12-31')]));
-  check('  nor one keyed in late: of the late jobs\' entries dated in 2026, none is ahead of New Year\'s Day, every year or in 2026',
-    () => same(ahead(ALL, '2026-01-01', LATE), { cost: 475, entries: 3 }) && same(ahead(whole('2026'), '2026-01-01', LATE), { cost: 475, entries: 3 }),
-    () => JSON.stringify([ahead(ALL, '2026-01-01', LATE), ahead(whole('2026'), '2026-01-01', LATE)]));
+  check('  nor one on a job filed under an earlier year with Set years: Filed 2023\'s and Filed 2024\'s $2,300 dated in 2026 is ahead of New Year\'s Day nowhere, every year or in 2026, nor in the year they count in, while the rest of LATE\'s 2026 entries are, on their dates',
+    () => same(ahead(ALL, '2026-01-01', LATE), { cost: 2115, entries: 9 }) && same(ahead(whole('2026'), '2026-01-01', LATE), { cost: 2115, entries: 9 })
+      && same(ahead(whole('2023'), '2020-01-01', LATE), NONE) && same(ahead(whole('2024'), '2020-01-01', LATE), NONE),
+    () => JSON.stringify([ahead(ALL, '2026-01-01', LATE), ahead(whole('2026'), '2026-01-01', LATE), ahead(whole('2023'), '2020-01-01', LATE)]));
   check('  and with no today given, nothing is ahead',
     () => same(P._homeCostView(AHEAD_JOBS, ALL, r => r.amt).ahead, NONE) && same(P._homeCostView(AHEAD_JOBS, whole('2026'), r => r.amt).ahead, NONE),
     () => JSON.stringify(P._homeCostView(AHEAD_JOBS, ALL, r => r.amt).ahead));
@@ -2389,13 +2579,13 @@ for (const file of STAGE_FILES) {
   // the cents do not add alike in every order, and the two cards rounded it to
   // different dollars.
   console.log('\n[Cost Booked: a job\'s whole is its Actual Cost]');
-  const STAGED_COST = PERIODED.concat(FLOAT);
+  const STAGED_COST = inHand(PERIODED.concat(FLOAT, LATE_STAGED));
   const SC = aggregateStages(file, STAGED_COST);
   const scView = period => P._homeCostView(STAGED_COST, period, r => r.cost || 0);
   const scRecords = STAGE_KEYS.flatMap(k => SC.stageTotals[k].list);
   const wholeOf = id => scView(ALL).totals.list.find(j => j.id === id);
   check('(control) the totals are the rows added up, to the cent, where costs carry cents',
-    () => [ALL, whole('2025'), whole('2026'), partOf('2026', 'Q1')].every(p => {
+    () => [ALL, whole('2024'), whole('2025'), whole('2026'), partOf('2026', 'Q1')].every(p => {
       const v = scView(p), rows = Object.values(v.rows), recs = rows.flatMap(c => c.list);
       return ['entries', ...COST_SUMS].every(f => near(rows.reduce((s, c) => s + c[f], 0), v.totals[f]))
         && v.totals.jobs === new Set(recs.map(j => j.id)).size
@@ -2409,17 +2599,46 @@ for (const file of STAGE_FILES) {
   check('  so the two cards round it alike: Float Live is $1,028 on Cost Booked, as its Actual Cost is',
     () => !!SC.money0 && SC.money0(wholeOf('fl1').cost) === '$1,028' && SC.money0(scRecords.find(r => r.id === 'fl1').actual) === '$1,028',
     () => `${wholeOf('fl1').cost} reads ${SC.money0 && SC.money0(wholeOf('fl1').cost)}`);
+  check('  (control) and a job filed under 2024 with Set years is whole in 2024 as on the Completed card, its entry with no date among them: Staged Filed 2024\'s whole there is its Actual Cost',
+    () => {
+      const r = scRecords.find(x => x.id === 'ls1'), there = scView(whole('2024')).totals.list.find(j => j.id === 'ls1');
+      return !!r && !!there && there.cost === r.actual && there.entries === 3 && SC.stageYears.done['2024']?.list.some(j => j.id === 'ls1')
+        && sameMap(costWhere(scView(whole('2024')), 'ls1'), { '2024-?': r.actual });
+    },
+    () => JSON.stringify([scView(whole('2024')).totals.list.find(j => j.id === 'ls1'), scRecords.find(x => x.id === 'ls1')?.actual]));
 }
 
 // Turf and Paving carry this code by copy: a fix made on one page alone would
 // have the two draw different figures for the same jobs.
 console.log('\n══════════ the period code, Turf and Paving alike ══════════');
 const pageSrc = f => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8');
+// The helpers, the gate on a job's older rows among them, and the redraws for
+// new data; _retryLoadProjects is left out, as Turf's also reads the
+// schedules' completion (each page's form is checked above).
+const PERIOD_EXTRA_FNS = ['_homePartPickerHTML', 'setHomePeriod', '_homePickerFocused', '_homeRedrawData', '_redrawJobFigures',
+                          '_stageTipAfterRender'];
 const periodCode = src => ({
   ...Object.fromEntries(PERIOD_CONSTS.map(n => [n, extractConst(src, n)])),
-  ...Object.fromEntries([...COST_DEPS, ...PERIOD_FNS, '_homePartPickerHTML', 'setHomePeriod', '_homePickerFocused']
-    .map(n => [n, extractFunction(src, n)])),
+  ...Object.fromEntries([...COST_DEPS, ...PERIOD_FNS, ...PERIOD_EXTRA_FNS].map(n => [n, extractFunction(src, n)])),
 });
+// And the code around them, by the text it starts and ends with: in
+// renderHomeTab the stages added up (where Paving reads projectContract(p)),
+// the cards, their notes and breakdowns with Cost Booked's, and the tab's
+// write; the backfill; the listener that draws the rest of the tab.
+const PAGE_SPANS = [
+  ['the stages added up', 'renderHomeTab', '  const homeStageOf = _homeStageOf;', '  const allDaily'],
+  ['the cards, their notes and breakdowns', 'renderHomeTab', '  // ── Jobs by stage & year: markup ──', '  // ── Status bar widths ──'],
+  ['the tab\'s write', 'renderHomeTab', '  // The tab is drawn anew around a period picker in use', null],
+  ['the backfill', null, '  _drBackfillDone = new Promise(resolve => setTimeout(async () => {', '\n  }, 2000));'],
+  ['the focusout listener', null, "document.addEventListener('focusout', e => {", '\n});'],
+];
+const CONTRACT_LINE = /const projContract = [^\n]*\n/;
+const pageSpan = (src, [what, fn, from, to]) => {
+  const code = fn ? extractFunction(src, fn) : src;
+  const i = code.indexOf(from), j = i < 0 ? -1 : to === null ? code.length : code.indexOf(to, i);
+  if (j < 0) throw new Error(`${what} not found`);
+  return code.slice(i, j).replace(CONTRACT_LINE, '');
+};
 // From the period's heading comment to the next section's.
 const periodBlock = src => {
   const from = src.indexOf('/* ── Jobs by stage & year: the period');
@@ -2428,12 +2647,19 @@ const periodBlock = src => {
   return src.slice(from, to);
 };
 const PERIOD_KEY = /const HOME_PERIOD_KEY = '([^']*)';/;
-check('every period helper is word for word the same on both pages, the month rule, Cost Booked and what they read included', () => {
+check('every period helper is word for word the same on both pages: the month rule, Cost Booked and what they read, the gate on a job\'s older rows (_drHistoryJobs, _drHistoryIn), _homeAllAfter, _homeAfterFinish, and the redraws for new data', () => {
   const [a, b] = STAGE_FILES.map(f => periodCode(pageSrc(f)));
   return Object.keys(a).every(n => a[n] === b[n]);
 }, () => {
   const [a, b] = STAGE_FILES.map(f => periodCode(pageSrc(f)));
   return `differ: ${Object.keys(a).filter(n => a[n] !== b[n]).join(', ')}`;
+});
+check('  and so are renderHomeTab\'s stages, cards, notes, breakdowns and write, the backfill and the focusout listener, but for the line where Paving reads projectContract(p)', () => {
+  const [a, b] = STAGE_FILES.map(f => PAGE_SPANS.map(sp => pageSpan(pageSrc(f), sp)));
+  return a.every((x, i) => x === b[i]);
+}, () => {
+  const [a, b] = STAGE_FILES.map(f => PAGE_SPANS.map(sp => pageSpan(pageSrc(f), sp)));
+  return `differ: ${PAGE_SPANS.filter((sp, i) => a[i] !== b[i]).map(([what]) => what).join(', ')}`;
 });
 check('  and so is the whole block, the stored choice it starts from included, but for the key it is kept under', () => {
   const [a, b] = STAGE_FILES.map(f => periodBlock(pageSrc(f)));
@@ -2445,5 +2671,7 @@ check('  which is each page\'s own: fct_home_period_turf on Turf, fct_home_perio
     && PERIOD_KEY.exec(periodBlock(pageSrc('paving.html')))[1] === 'fct_home_period_paving');
 if (TZ_WAS === undefined) delete process.env.TZ; else process.env.TZ = TZ_WAS;
 
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+runLater().catch(e => assert('the checks that wait on the page\'s code ran to the end', false, e.message)).then(() => {
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+});
