@@ -6646,7 +6646,7 @@ function openHomeYears(stage, year, bulk) {
   _stageTipClose();
   const now = String(new Date().getFullYear());
   _homeYears = { stage: stage || '', year: year === undefined ? now : year,
-                 checked: new Set(), moved: new Set(), bulkYear: bulk === undefined ? null : bulk };
+                 checked: new Set(), moved: new Set(), same: new Set(), bulkYear: bulk === undefined ? null : bulk };
   let ov = document.getElementById('home-years-overlay');
   if (!ov) {
     ov = document.createElement('div');
@@ -6737,7 +6737,7 @@ function _homeYearsRender() {
   const status = document.getElementById('home-years-status');
   if (status) status.textContent = [
     hy.moved.size ? `${hy.moved.size} job${hy.moved.size === 1 ? '' : 's'} moved — saved` : '',
-    hy.same ? `${hy.same} job${hy.same === 1 ? ' was' : 's were'} set so already — not moved` : ''].filter(Boolean).join('; ');
+    hy.same.size ? `${hy.same.size} job${hy.same.size === 1 ? ' was' : 's were'} set so already — not moved` : ''].filter(Boolean).join('; ');
 }
 
 /* Files jobs under a year (four digits), or back to their dates (''). */
@@ -6746,14 +6746,17 @@ function _homeYearsSet(ids, year) {
   if (!hy || !perm.canEdit) return;
   const y = /^\d{4}$/.test(year) ? year : '';
   // A job already set so is left as it was: marked moved and saved, it read
-  // as filed where nothing had changed.
-  hy.same = 0;
+  // as filed where nothing had changed. Counted over the same span as the
+  // jobs moved, and never one of them: counted per move, a job moved and
+  // moved again to the same year read as "1 job moved; 1 … not moved".
   ids.forEach(id => {
     const p = _homeProj(id); if (!p) return;
-    if (String(p['home-year'] || '') === y) { hy.same++; return; }
+    const k = String(p.id);
+    if (String(p['home-year'] || '') === y) { if (!hy.moved.has(k)) hy.same.add(k); return; }
     p['home-year'] = y;
     saveProject(p.id);
-    hy.moved.add(String(p.id));
+    hy.moved.add(k);
+    hy.same.delete(k);
   });
   if (activeTab === 'home') renderHomeTab();
   _homeYearsRender();
@@ -6786,7 +6789,7 @@ function _homeYearsFilter(key, value) {
   hy[key] = value;
   hy.moved.clear();     // a new filter starts a fresh list
   hy.checked.clear();
-  hy.same = 0;
+  hy.same.clear();
   _homeYearsRender();
 }
 
@@ -7428,7 +7431,9 @@ function renderHomeTab() {
     // the entries to come can rule it out too.
     const filed = left.filter(p => _homeStageOf(p) === 'done' && /^\d{4}$/.test(String(p['home-year'] || ''))
       && _homeAllAfter(p, p['home-year'] + '-12-31'));
+    const shared = p => left.some(q => q !== p && (q['project-name'] || 'Untitled Project') === (p['project-name'] || 'Untitled Project'));
     const late  = !filed.length ? ''
+      : filed.length === 1 && shared(filed[0]) ? `, and a job filed under ${filed[0]['home-year']} with Set years counts its entries on Cost Booked on their own dates for now`
       : filed.length === 1 ? `, and ${nm(filed[0])}, filed under ${filed[0]['home-year']} with Set years, counts its entries on Cost Booked on their own dates for now`
       : `, and ${filed.length} jobs filed with Set years count their entries on Cost Booked on their own dates for now`;
     return `<div class="stage-load-note">${_drRecentFailed ? 'Daily entries' : 'Daily entries more than 90 days old'} could not be loaded from the server yet${whose}, `
@@ -7897,6 +7902,11 @@ function renderHomeTab() {
   // An unsent deadline note, with its date and job, is carried across.
   const DL_DRAFT = ['dl-input', 'dl-date', 'dl-proj'];
   const dlDraft  = DL_DRAFT.map(id => { const el = document.getElementById(id); return el ? el.value : ''; });
+  // The deadlines as last drawn, kept until loadDeadlines answers: "Loading…"
+  // in their place shortened the page under a reader at its foot, and the
+  // browser's clamp of the scroll undid the cards being kept in place.
+  const dlPosts  = (document.getElementById('deadline-posts') || {}).innerHTML
+    || '<div class="home-empty" style="font-size:0.78rem">Loading…</div>';
   const homeHTML = `
   <div class="home-wrap">
 
@@ -7960,7 +7970,7 @@ function renderHomeTab() {
 
     <p class="home-section-title">Activity Log</p>
     ${recent.length === 0
-      ? (_drRecentFailed && loadLeft().length ? `<div class="home-empty">No daily entries loaded yet: they could not be read from the server, and the page keeps trying.</div>`
+      ? (loadLeft().length ? `<div class="home-empty">No daily entries loaded yet: ${_drRecentFailed ? 'they' : 'those more than 90 days old'} could not be read from the server, and the page keeps trying.</div>`
         : `<div class="home-empty">No daily entries yet. Open a project in Project Dashboard to add daily records.</div>`)
       : `<div class="activity-feed">${activityRows}</div>`
     }
@@ -7979,7 +7989,7 @@ function renderHomeTab() {
           </div>
           <button class="btn btn-green dl-post-btn" onclick="deadlinePost()">Post</button>
         </div>
-        <div id="deadline-posts"><div class="home-empty" style="font-size:0.78rem">Loading…</div></div>
+        <div id="deadline-posts">${dlPosts}</div>
       </div>
       <div class="widget-card">
         <p class="home-section-title">Top Cost Codes — This Week</p>
@@ -7995,22 +8005,33 @@ function renderHomeTab() {
   const keep = Boolean(ys0) && ys0.value === period.year && Boolean(ps0) === Boolean(period.year)
     && (!ps0 || ps0.value === period.part);
   let kept = false;
-  // Scrolled past the top of the stage cards, they stay where they stand on
-  // screen: drawn anew, the tab gave the browser nothing to hold the scroll
-  // to, so the line over the cards coming or going moved every figure by its
-  // height under a finger about to tap one.
-  const firstCard = () => document.querySelector('#home-content .stage-stack > .stage-card');
-  const cardWas = firstCard();
-  const cardTop = cardWas ? cardWas.getBoundingClientRect().top : 0;
+  // Scrolled past the top of the stage cards, the card the reader is on stays
+  // where it stands on screen: drawn anew, the tab gave the browser nothing to
+  // hold the scroll to, so the line over the cards coming or going — or a card
+  // above growing as older rows land — moved every figure by that much under a
+  // finger about to tap one. Past the top of what the reader can see: under
+  // the sticky header and tab bar, and on a phone showing part of a wider page,
+  // above the screen's own top (visualViewport). Below the cards, the last
+  // one's foot holds what follows.
+  const cardsAt = () => [...document.querySelectorAll('#home-content .stage-stack > .stage-card')];
+  const seen = Math.max(0, window.visualViewport ? window.visualViewport.offsetTop : 0,
+    ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));
+  const cardsWas = cardsAt();
+  let held = -1, edge = 'top', heldAt = 0;
+  if (cardsWas.length && cardsWas[0].getBoundingClientRect().top < seen) {
+    held = cardsWas.findIndex(c => c.getBoundingClientRect().bottom > seen);
+    if (held < 0) { held = cardsWas.length - 1; edge = 'bottom'; }
+    heldAt = cardsWas[held].getBoundingClientRect()[edge];
+  }
   _homeWriting = true;
   try {
     kept = keep && _homeWriteAround(host, homeHTML, pickers);
     if (kept) syncYearOptions();
     else host.innerHTML = homeHTML;
   } finally { _homeWriting = false; }
-  const cardNow = cardWas && cardTop < 0 ? firstCard() : null;
+  const cardNow = held >= 0 ? cardsAt()[held] : null;
   if (cardNow) {
-    const by = Math.round(cardNow.getBoundingClientRect().top - cardTop);
+    const by = Math.round(cardNow.getBoundingClientRect()[edge] - heldAt);
     if (by) _homeScrollKeep(by);
   }
   DL_DRAFT.forEach((id, i) => { const el = document.getElementById(id); if (el && dlDraft[i]) el.value = dlDraft[i]; });
@@ -8818,7 +8839,7 @@ async function loadProjects() {
     const _replaced = new Map(projectsList.map(p => [p.id, p]));
     projectsList = results;
     _projectsLoaded = true;
-    projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; });
+    projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
     // Re-save recovered blobs only when the batch fetch clearly succeeded (at
     // least one blob came back). If none came back, the request itself likely
     // failed transiently — keep the local copies on screen but don't risk
@@ -8875,6 +8896,7 @@ async function loadProjects() {
       if (Array.isArray(legacy) && legacy.length) {
         legacy.filter(p => p && p.id && !_recoveredIds.has(p.id)).forEach(p => {
           if (!Array.isArray(p.dailyRows)) p.dailyRows = [];
+          delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
           projectsList.push(p);
           _recoveredIds.add(p.id);
         });
@@ -8889,6 +8911,7 @@ async function loadProjects() {
           const p = batch['fct_project_' + id];
           if (p && typeof p === 'object' && p.id) {
             if (!Array.isArray(p.dailyRows)) p.dailyRows = [];
+            delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
             projectsList.push(p);
             _recoveredIds.add(p.id);
           }
@@ -8918,6 +8941,7 @@ async function loadProjects() {
             const p = batch['fct_project_' + id];
             if (p && typeof p === 'object' && p.id) {
               if (!Array.isArray(p.dailyRows)) p.dailyRows = [];
+              delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
               projectsList.push(p);
               _recoveredIds.add(p.id);
             }
@@ -8960,7 +8984,7 @@ async function loadProjects() {
   if (Array.isArray(saved) && saved.length) {
     projectsList = saved;
     _projectsLoaded = true;
-    projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; });
+    projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
     // Migrate to per-project blob storage; _loadAndMigrateDailyRows handles the rows
     projectsList.forEach(p => {
       const blob = _projBlob(p);
@@ -8998,7 +9022,7 @@ async function loadProjects() {
             'project blob(s) still on the server; restoring and rewriting the index');
           projectsList = rescued;
           _projectsLoaded = true;
-          projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; });
+          projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
           await _loadAndMigrateDailyRows();
           saveProjectIndex();
           try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
@@ -9019,7 +9043,11 @@ async function loadProjects() {
  * this is what gets saved to the server blob and localStorage.
  */
 function _projBlob(p) {
-  const { dailyRows: _dr, ...blob } = p;
+  // Nor _drFullLoaded: saved with the record, it came back on the next load,
+  // before that page had read anything, and the PO syncs took the job's rows as
+  // all in hand — so built a stand-in under a row older than 90 days, whose
+  // blanks the next edit wrote over the stored row.
+  const { dailyRows: _dr, _drFullLoaded: _full, ...blob } = p;
   return blob;
 }
 
@@ -9976,6 +10004,17 @@ function savePurchaseOrders(held) {
           // The server's merge, taken on wherever this tab has nothing newer —
           // after which this tab holds the stored list, and its version.
           _poAdoptOrDefer(j.orders, sent.links, j.updatedAt || null);
+          // An order stored as sent is not in the answer, and nothing else
+          // brought its figures to rows read while this save was owed — by the
+          // backfill, a job's own read or its Reload — which carry the figures
+          // it replaced: the next edit to one in Daily Tracking wrote them back
+          // over the row and, through the row's own sync, over the order. The
+          // server has just written this save's figures to those rows
+          // (writeTabRows), so the copies in hand follow the orders it carried.
+          const back = new Set(j.orders.filter(o => o && o.id != null).map(o => String(o.id)));
+          new Set(Object.keys(sent.lines).concat(Object.keys(sent.fields))).forEach(id => {
+            if (!back.has(id)) _poRowsFollowOrder(purchaseOrders.find(p => p && String(p.id) === id));
+          });
         } else {
           // A server from before this: it wrote no cost rows, so they go from
           // here, and the version is handled as it always was. Not after a
@@ -19997,9 +20036,10 @@ async function _syncPOHeaderToLines(po, syncCodes) {
         fetched.forEach(row => {
           if (!proj.dailyRows.some(x => String(x.id) === String(row.id))) proj.dailyRows.push(row);
         });
-        // Not on a read that failed (drGetAll's `failed`): the job's rows were
-        // not read, and marked complete it was never read again.
-        if (!(answer && answer.failed)) proj._drFullLoaded = true;
+        // Not on a read that failed (drGetAll's `failed`), or that stopped at a
+        // page (hasMore: a job with more rows than one answer holds): the job's
+        // rows were not all read, and marked complete it was never read again.
+        if (!(answer && (answer.failed || answer.hasMore))) proj._drFullLoaded = true;
       } catch (err) {
         console.warn('[po] could not load the job rows for a PO header sync:', err.message);
       }
@@ -20077,7 +20117,9 @@ async function _syncPOLineToRow(po, line, key) {
         fetched.forEach(row => {
           if (!proj.dailyRows.some(x => String(x.id) === String(row.id))) proj.dailyRows.push(row);
         });
-        read = !(answer && answer.failed);
+        // Whole only where it neither failed nor stopped at a page (hasMore):
+        // a row past the first page is on the server all the same.
+        read = !(answer && (answer.failed || answer.hasMore));
         if (read) proj._drFullLoaded = true;
       } catch (err) {
         console.warn('[po] could not load the job rows for a PO sync:', err.message);
@@ -36055,7 +36097,7 @@ const _bootReady = (async () => {
     const cached = JSON.parse(localStorage.getItem(PROJECTS_KEY));
     if (Array.isArray(cached) && cached.length) {
       projectsList = cached;
-      projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; });
+      projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
       // None of their rows is in hand yet, old or new (_drHistoryIn).
       projectsList.forEach(p => _drHistoryWaiting.add(p));
       if (!perm.visibleTabs || perm.visibleTabs.has('home')) renderHomeTab();
