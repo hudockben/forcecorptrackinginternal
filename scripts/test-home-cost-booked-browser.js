@@ -38,10 +38,12 @@
  * Neither applies before the job's daily rows older than 90 days are in hand,
  * which takes every page of the backfill's read. A backfill that fails is
  * tried again by itself — 2 s later, then 5 s, and longer — until a try
- * works, the note saying meanwhile that the older entries could not be loaded
- * yet. scripts/test-home-metrics.js checks the sums (_homeCostView) in Node;
- * this checks what reaches the screen. Turf (tracker.html) and Paving
- * (paving.html) run the same code, so both are checked, on seventeen books.
+ * works, one line over the stage cards saying meanwhile whose entries could
+ * not be loaded yet, and that the costs and margins leave them out; Cost
+ * Booked's note says nothing of it. scripts/test-home-metrics.js checks the
+ * sums (_homeCostView) in Node; this checks what reaches the screen. Turf
+ * (tracker.html) and Paving (paving.html) run the same code, so both are
+ * checked, on twenty-four books.
  *
  * The main book has jobs in every stage, one bidding and one on hold, with
  * daily entries over months of 2025 and 2026: some carrying an imported total,
@@ -117,12 +119,13 @@
  * says its 3 entries are dated after the period. Each one's breakdown says
  * under its name why its entries count where they do. For one who may edit
  * jobs the note's Set years is a button: a click on it opens the Set years
- * panel on Completed and 2023, the year Archive Oval finished in, listing it
- * (the heading's Set years… opens on the period's year, this year under All
- * years, where it is not listed). Without edit rights it is plain text, and
- * the note reads the same. (No role that
- * sees the Home tab lacks edit rights today: the page's own perm.canEdit is
- * turned off for it, as test-home-stage-breakdown-browser.js does.)
+ * panel on Completed and 2023, the year Archive Oval finished in, listing it,
+ * with "Move ticked jobs to" on 2023 too (the heading's Set years… opens on
+ * the period's year, this year under All years, where it is not listed).
+ * Without edit rights it is plain text, and the note reads the same. (No
+ * role that sees the Home tab lacks edit rights today: the page's own
+ * perm.canEdit is turned off for it, as test-home-stage-breakdown-browser.js
+ * does.)
  * Controls: Ridge Fields, finished with an entry before its Projected
  * Completion and one after, and Valley Turf, in progress with every entry
  * after its start, keep every entry on its date; under All years every entry
@@ -138,9 +141,9 @@
  * 2025, within the year it finished: not named under All years, where its
  * entries are in the row Completed counts it in, but in 2025 and Q4 2025, by
  * month, "dated in a later month", in one note with Seneca Ridge Fields
- * whose advice fits the two ("Set years can file a job under the year it
- * finished, where every entry on it is dated after that year, …; on the
- * others, the entries need the dates the work was done; …"), and Q2 2025,
+ * whose advice fits the two, naming each ("Set years can file Seneca Ridge
+ * Fields under 2025, the year it finished, …; on Burrell Rec Fields, the
+ * entries need the dates the work was done; …"), and Q2 2025,
  * where Burrell Rec Fields finished, says the same of its entries, sending
  * history keyed in late to the dates the work was done ("If that is history
  * keyed in late, its entries need the dates the work was done; if the job
@@ -171,11 +174,15 @@
  * entry is after its Projected Completion. Once the rows land the page draws
  * again by itself, the entries move and the notes show. With that read's
  * first page answering 500 the history does not come: the entries stay on
- * their dates and the note says the older entries could not be loaded yet
- * ("Daily entries more than 90 days old could not be loaded from the server
- * yet, …; the page keeps trying."). About two seconds later the page reads
- * the rows again by itself, with no reload, and once that read answers the
- * history lands and the note goes.
+ * their dates and a line over the cards, first in the stack, says the older
+ * entries could not be loaded yet ("Daily entries more than 90 days old could
+ * not be loaded from the server yet, so the costs and margins here leave them
+ * out, and Old Mill Courts, filed under 2022 with Set years, counts its
+ * entries on Cost Booked on their own dates until they are; the page keeps
+ * trying."), drawn again with the cards on the pickers, Cost Booked's note
+ * saying nothing of it. About two seconds later the page reads the rows again
+ * by itself, with no reload, and once that read answers the history lands
+ * and the line goes.
  *
  * The paged book is the gate book with the older rows' read answered page by
  * page, five rows a page in job order, as the server pages ten thousand: the
@@ -185,10 +192,10 @@
  * page answering 500, or its connection dropped, the history does not come
  * yet: Old Mill Courts' entries stay on their dates, no note names a job —
  * Ridge Fields, its 2022 entry missing, would read as finished before every
- * entry — and the note says the older entries could not be loaded; about two
- * seconds later the page reads every page again by itself, and the history
- * lands. With both pages answering, the second page's rows are in the
- * figures and Old Mill Courts' entries move to 2022.
+ * entry — and the line over the cards says the older entries could not be
+ * loaded; about two seconds later the page reads every page again by
+ * itself, and the history lands. With both pages answering, the second
+ * page's rows are in the figures and Old Mill Courts' entries move to 2022.
  *
  * The poll book is dated from the page's own today: Keyed In Field, filed
  * under 2023, every entry keyed in within the last 90 days; Hilltop Courts,
@@ -232,15 +239,19 @@
  * The retry book: Rostraver Athletic, finished 06/20/2025, its entries older
  * than 90 days; Kensington Oval, filed under 2023 with Set years, its history
  * keyed in on 11/02/2026; California Sod, in progress. The older rows' read
- * answers 500 once: within a few seconds the note begins "Daily entries more
- * than 90 days old could not be loaded from the server yet, …" and Kensington
- * Oval's entries are on their dates; about 2 s later the page tries again by
- * itself, with no reload and no click, and the history lands — Rostraver
- * Athletic's money in 2025, Kensington Oval's in 2023, the note naming it,
- * the failure note gone. A read that keeps failing keeps the note and is
- * tried again 2 s after it failed, then 5 s after that. With a try pending, a
- * poll's reload reads the rows anew and its own backfill lands the history,
- * and the old tries stop: nothing is read after the reload's own reads.
+ * answers 500 once: within a few seconds the line over the cards reads "Daily
+ * entries more than 90 days old could not be loaded from the server yet, so
+ * the costs and margins here leave them out, and Kensington Oval, filed under
+ * 2023 with Set years, counts its entries on Cost Booked on their own dates
+ * until they are; the page keeps trying.", Cost Booked's note carrying none
+ * of it, and Kensington Oval's entries are on their dates; about 2 s later
+ * the page tries again by itself, with no reload and no click, and the
+ * history lands — Rostraver Athletic's money in 2025, Kensington Oval's in
+ * 2023, the note naming it, the line gone. A read that keeps failing keeps
+ * the line and is tried again 2 s after it failed, then 5 s after that. With
+ * a try pending, a poll's reload reads the rows anew and its own backfill
+ * lands the history, and the old tries stop: nothing is read after the
+ * reload's own reads.
  *
  * The season book: four completed jobs finished 2022–2025 whose only entries
  * are small 2026 warranty visits, two 2026 jobs that slipped, their Projected
@@ -256,11 +267,13 @@
  * with entries in December and February, which Set years cannot file, and
  * one finished 09/30/2023 with a $100 entry keyed in in 2026, which it can:
  * 2026's note names that one in a sentence of its own, where it was the
- * "1 more". The untitled book: two jobs with no name, both "Untitled
- * Project", finished 06/30/2024 and 09/30/2023, each with its history keyed
- * in in 2026: the note tells them as two jobs ("a job under the year it
- * finished", never "the job under 2024"), and its Set years opens on every
- * year, the two having finished in different ones.
+ * "1 more", and its advice names it too ("Set years can file Jeannette
+ * Infield under 2023, …; on the others, …"). The untitled book: two jobs
+ * with no name, both "Untitled Project", finished 06/30/2024 and 09/30/2023,
+ * each with its history keyed in in 2026: the note tells them as two jobs ("a
+ * job under the year it finished", never "the job under 2024"), and its Set
+ * years opens on every year, the two having finished in different ones, with
+ * "Move ticked jobs to" on From dates.
  *
  * The four book: four completed jobs filed under 2021 to 2024 with Set years,
  * their entries dated in 2026, one with markup in its name, which shows as
@@ -272,6 +285,67 @@
  * progress. A colleague logs a warranty visit on Montour Field dated two days
  * ago, which a poll's reload brings: it counts in 2023 with the job's other
  * entries, and the note of the month it is dated in names the job.
+ *
+ * The names book: five completed jobs filed with Set years, two of them both
+ * called Hempfield North, their entries dated in Q3 2026. A name two jobs
+ * share is listed once, with how many, in the notes and a breakdown's "Left
+ * out:" alike: "the years Brentwood Park, Hempfield North (2 jobs) and Mars
+ * Area are filed under" for September 2026's four, and "Brentwood Park,
+ * Hempfield North (2 jobs), Mars Area and 1 more" — the jobs left counted —
+ * for all five. It was listed twice, taking the place of Mars Area's name.
+ * The remedy book: Sewickley Heights <b>Oval</b>, finished in 2024, its
+ * entries keyed in in May 2026 — Set years can file it — beside Moon Area
+ * <b>Field</b>, finished 05/15/2026 and worked in June and July, and Ross
+ * Park Infield, finished 08/14/2026 and worked in October. In Q2 2026 the
+ * advice names each job, as text ("Set years can file Sewickley Heights
+ * <b>Oval</b> under 2024, the year it finished, …; on Moon Area <b>Field</b>,
+ * the entries need the dates the work was done; …"), Moon Area Field told as
+ * one job though named for its June entry and its July one; in 2026, with two
+ * jobs Set years cannot file, "on the others". The link book: Hempfield
+ * North, finished 05/19/2023, its entries dated in 2026. The note's Set years
+ * opens the panel with "Move ticked jobs to" on 2023, the year the note says
+ * (it was on 2022, the year before the one listed, and a job ticked and moved
+ * went a year early); ticking the job and pressing Move files it under 2023,
+ * where its entries then count, and the note's advice goes. The heading's Set
+ * years… still starts "Move ticked jobs to" on the year before the one it
+ * lists.
+ *
+ * The outage book: the older rows' read keeps failing while the last 90 days'
+ * answers. Rostraver Athletic, finished in 2025, its entries older than 90
+ * days; Kensington Oval and Kiski Valley Fields, filed under 2023 and 2021
+ * with Set years, their history keyed in on 11/02/2026; California Sod, in
+ * progress; Belle Vernon <b>Field</b>, in progress, with an entry from 2025.
+ * One line over the cards, first in the stack, the Completed card beneath it
+ * with its figures, speaks for every job — "Daily entries more than 90 days
+ * old could not be loaded from the server yet, so the costs and margins here
+ * leave them out, and 2 jobs filed with Set years count their entries on Cost
+ * Booked on their own dates until they are; the page keeps trying." — and as
+ * each job is read whole by its own Daily Tracking's Reload, clicked as a
+ * person would, it names those still waiting: "for 4 jobs", then three by
+ * name and two, a name with markup in it shown as text, and the one filed
+ * job left ("Kiski Valley Fields, filed under 2021 with Set years, counts its
+ * entries …"), Kensington Oval, read whole, counting its money in 2023. Once
+ * every job is read whole the line goes and the page no longer counts the
+ * read as failed, so a later poll's reload, its own older rows' read held,
+ * shows no line while its jobs wait. The down book: every read of the daily
+ * rows failing from the boot, the 90-day read too: the line says "Daily
+ * entries could not be loaded from the server yet, so the costs and margins
+ * here leave them out; the page keeps trying.", the Completed card beneath it
+ * with its jobs and contracts; once the service answers, the try again brings
+ * every entry, with no click. The reload book, dated from the page's own
+ * today, in two forms — every entry within the last 90 days, and one older:
+ * after a healthy boot every read of the daily rows fails, and a colleague's
+ * save brings a poll's reload; the jobs lose their rows, Cost Booked says "No
+ * daily entries yet." and the line "Daily entries could not be loaded …";
+ * once the service answers, the try again brings every entry back with no
+ * click. With every entry within 90 days the reload used to take the failed
+ * read for the jobs' whole history and never try again. The shrink book:
+ * Rostraver Athletic's one entry is from 2025, California Sod's four are
+ * keyed in on 11/02/2026; the older rows' read fails, and before its try
+ * again two of California Sod's entries are removed on the server, so the try
+ * reads fewer rows than the 90-day read had: Rostraver Athletic's entry lands
+ * in 2025 all the same. It used to be dropped, its job marked as having its
+ * history.
  *
  * The returns book puts returns on the stage cards: an In Progress job whose
  * two -$2,000 returns read -$4,000 on Actual Spend — tile, row cell and
@@ -296,24 +370,31 @@
  * the retry, season, hidden, untitled, four and visit books' on the code
  * before a failed backfill was tried again, the notes named the jobs filed
  * with Set years and the two kinds of job apart, and the note's Set years
- * was a button (ef37c81). They show the book reads there as the rest of the
- * checks expect.
+ * was a button (ef37c81), and the names, remedy, link, outage, down, reload
+ * and shrink books', and the hidden book's "on the others", on the code
+ * before the line over the cards, a failed read of the last 90 days told
+ * from one that found nothing, the older rows merged whatever their count,
+ * the note's Set years starting "Move ticked jobs to" on its year, the advice
+ * naming the one job meant and a shared name listed once (d469740). They
+ * show the book reads there as the rest of the checks expect.
  *
  * Harness (see test-home-stage-breakdown-browser.js): served over HTTP, every
  * API stubbed, and fct_division must match the page or it bounces to
  * divisions.html. Mathis's greeting is marked seen, so no bubble sits over the
  * page. A page is read once its older rows' read has answered (the second
  * read of every row; loadProjects' orphan check makes the first), save on the
- * gate, paged and retry books, which hold, fail or page it. A read the page
- * makes again after a failed one is held where a check needs the page as it
- * stood before it, and let through after; every read is timed as the stub
- * sees it. A job the page saves is served back as saved, and the index with
- * the stamp it was saved with, as the server would; a row a colleague saves
- * is served from then on. Headless Chromium keeps every page visible, so for
- * a poll the test sends the visibilitychange a browser sends when the tab is
- * shown again, which the page polls on. The page's own today is read for the
- * entries dated after it, and the poll and visit books are dated from it;
- * nothing else here depends on the machine's date (the gate, paged and retry
+ * gate, paged, retry, outage, down and shrink books, which hold, fail or page
+ * it. A read the page makes again after a failed one is held where a check
+ * needs the page as it stood before it, and let through after; every read is
+ * timed as the stub sees it. A job's own read — its Daily Tracking's Reload —
+ * answers with every row of the job. A job the page saves is served back as
+ * saved, and the index with the stamp it was saved with, as the server would;
+ * a row a colleague saves is served from then on, and one removed is not.
+ * Headless Chromium keeps every page visible, so for a poll the test sends
+ * the visibilitychange a browser sends when the tab is shown again, which the
+ * page polls on. The page's own today is read for the entries dated after it,
+ * and the poll, visit and reload books are dated from it; nothing else here
+ * depends on the machine's date (the gate, paged, retry, outage and shrink
  * books' 90-day read answers with the rows keyed in on 11/02/2026, whatever
  * the day). Turf and Paving are checked side by side, each in browser
  * contexts of its own, and each page's lines are printed together, Turf's
@@ -731,6 +812,124 @@ const visitBook = (day, visit) => book('visit', [
   ['qv', day(40), day(40).slice(0, 7), imported(30000), 30000],
   ['qv', day(2),  day(2).slice(0, 7),  imported(22000), 22000],
   ...(visit ? [['mf', day(2), day(2).slice(0, 7), imported(1850), 1850]] : []),
+]);
+
+// The names book: five completed jobs filed with Set years, two of them both
+// called Hempfield North, their entries dated in Q3 2026 — four in September,
+// one in August — and a job in progress.
+const HN = 'Hempfield North';
+const NAMES = book('names', [
+  job('h1', HN,               'Complete',     50000,  38000, { year: '2022' }),
+  job('h2', HN,               'Complete',     60000,  45000, { year: '2024' }),
+  job('bp', 'Brentwood Park', 'Complete',     40000,  30000, { year: '2021' }),
+  job('ma', 'Mars Area',      'Complete',     70000,  52000, { year: '2023' }),
+  job('sv', 'Seneca Valley',  'Complete',     30000,  22000, { year: '2020' }),
+  job('cs', 'California Sod', 'In Progress', 120000,  90000, { start: '2026-08-03', end: '2027-04-30' }),
+], [
+  ['h1', '2026-09-03', '2026-09', imported(9000),   9000],
+  ['h2', '2026-09-04', '2026-09', imported(8000),   8000],
+  ['bp', '2026-09-08', '2026-09', imported(7000),   7000],
+  ['ma', '2026-09-10', '2026-09', imported(10000), 10000],
+  ['sv', '2026-08-12', '2026-08', imported(3000),   3000],
+  ['cs', '2026-09-15', '2026-09', imported(5000),   5000],
+]);
+
+// The remedy book: one job Set years can file beside jobs it cannot. Two of
+// the names have markup in them, which must come out as text.
+const SHO = 'Sewickley Heights <b>Oval</b>', MAF = 'Moon Area <b>Field</b>', RPI = 'Ross Park Infield';
+const REMEDY = book('remedy', [
+  job('sh', SHO,               'Complete',     70000,  52000, { start: '2024-07-08', end: '2024-09-30' }),
+  job('mo', MAF,               'Complete',     40000,  30000, { start: '2026-04-06', end: '2026-05-15' }),
+  job('rp', RPI,               'Complete',     30000,  22000, { start: '2026-07-06', end: '2026-08-14' }),
+  job('nh', 'North Hills Rec', 'In Progress', 150000, 110000, { start: '2026-03-02', end: '2027-05-28' }),
+], [
+  // Finished in 2024, keyed in in May 2026: Set years can file it.
+  ['sh', '2026-05-12', '2026-05', imported(6000),   6000],
+  ['sh', '2026-05-13', '2026-05', imported(3000),   3000],
+  // Finished 05/15/2026: June, a later month of Q2, and July, after it.
+  ['mo', '2026-06-10', '2026-06', imported(5000),   5000],
+  ['mo', '2026-07-08', '2026-07', imported(2500),   2500],
+  // Finished 08/14/2026, worked in October.
+  ['rp', '2026-10-05', '2026-10', imported(4000),   4000],
+  ['nh', '2026-05-20', '2026-05', imported(20000), 20000],
+]);
+
+// The link book: a job finished 05/19/2023 whose entries are dated in 2026,
+// which the note's Set years files under 2023, and a job in progress.
+const LINK = book('link', [
+  job('hn', HN,               'Complete',     80000, 60000, { start: '2023-04-03', end: '2023-05-19' }),
+  job('cs', 'California Sod', 'In Progress', 120000, 90000, { start: '2026-09-14', end: '2027-04-30' }),
+], [
+  ['hn', '2026-06-10', '2026-06', imported(12000), 12000],
+  ['hn', '2026-07-01', '2026-07', imported(8000),   8000],
+  ['cs', '2026-10-03', '2026-10', imported(5000),   5000],
+]);
+const LINK_SET = { hn: '2023' };
+
+// The outage book: the older rows' read keeps failing while the last 90
+// days' answers with the rows keyed in on 11/02/2026 (`gateRecent`). A job
+// finished in 2025, its entries older than 90 days; two filed with Set years,
+// their history keyed in late; a job in progress, keyed in; and one in
+// progress with an entry from 2025, its name with markup in it.
+const BELLE = 'Belle Vernon <b>Field</b>';
+const OUTAGE = book('outage', [
+  job('ra', 'Rostraver Athletic',  'Complete',     90000,  70000, { start: '2025-04-07', end: '2025-06-20' }),
+  job('ko', 'Kensington Oval',     'Complete',     60000,  45000, { start: '2023-03-06', end: '2023-05-19', year: '2023' }),
+  job('kv', 'Kiski Valley Fields', 'Complete',     50000,  38000, { year: '2021' }),
+  job('cs', 'California Sod',      'In Progress', 120000,  90000, { start: '2026-09-14', end: '2027-04-30' }),
+  job('bv', BELLE,                 'In Progress', 200000, 150000, { start: '2025-08-04', end: '2027-05-28' }),
+], [
+  ['ra', '2025-04-08', '2025-04', imported(30000), 30000],
+  ['ra', '2025-06-18', '2025-06', imported(22000), 22000],
+  ['ko', KEYED_IN,     '2026-11', imported(14000), 14000],
+  ['ko', KEYED_IN,     '2026-11', imported(11000), 11000],
+  ['kv', KEYED_IN,     '2026-11', imported(4000),   4000],
+  ['cs', KEYED_IN,     '2026-11', imported(18000), 18000],
+  ['bv', '2025-09-10', '2025-09', imported(26000), 26000],
+  ['bv', KEYED_IN,     '2026-11', imported(9000),   9000],
+]);
+
+// The down book: every read of the daily rows failing from the boot, the
+// 90-day read too, until the service answers again.
+const DOWN = book('down', [
+  job('ra', 'Rostraver Athletic', 'Complete',     90000,  70000, { start: '2025-04-07', end: '2025-06-20' }),
+  job('hn', HN,                   'Complete',     80000,  60000, { start: '2026-04-06', end: '2026-06-12' }),
+  job('cs', 'California Sod',     'In Progress', 120000,  90000, { start: '2026-09-14', end: '2027-04-30' }),
+], [
+  ['ra', '2025-04-08', '2025-04', imported(30000), 30000],
+  ['ra', '2025-06-18', '2025-06', imported(22000), 22000],
+  ['hn', '2026-04-20', '2026-04', imported(15000), 15000],
+  ['hn', '2026-06-01', '2026-06', imported(12000), 12000],
+  ['cs', KEYED_IN,     '2026-11', imported(18000), 18000],
+]);
+
+// The reload book, dated from the page's own today (`day(n)`, as the poll
+// book): a completed job and one in progress, every entry within the last
+// 90 days; with `older`, a completed job whose one entry is 150 days old.
+const reloadBook = (day, older) => book('reload', [
+  job('hn', HN,               'Complete',     80000, 60000, { start: day(70), end: day(30) }),
+  job('cs', 'California Sod', 'In Progress', 120000, 90000, { start: day(60), end: '2027-12-17' }),
+  ...(older ? [job('ra', 'Rostraver Athletic', 'Complete', 90000, 70000, { start: day(170), end: day(140) })] : []),
+], [
+  ['hn', day(45), day(45).slice(0, 7), imported(15000), 15000],
+  ['hn', day(35), day(35).slice(0, 7), imported(12000), 12000],
+  ['cs', day(20), day(20).slice(0, 7), imported(18000), 18000],
+  ['cs', day(5),  day(5).slice(0, 7),  imported(9000),   9000],
+  ...(older ? [['ra', day(150), day(150).slice(0, 7), imported(22000), 22000]] : []),
+]);
+
+// The shrink book: a job finished in 2025 whose one entry is older than 90
+// days, and one in progress with four entries keyed in on 11/02/2026, two of
+// which are removed on the server before the older rows' read is tried again.
+const SHRINK = book('shrink', [
+  job('ra', 'Rostraver Athletic', 'Complete',     90000, 70000, { start: '2025-04-07', end: '2025-06-20' }),
+  job('cs', 'California Sod',     'In Progress', 120000, 90000, { start: '2026-09-14', end: '2027-04-30' }),
+], [
+  ['ra', '2025-06-18', '2025-06', imported(22000), 22000],
+  ['cs', KEYED_IN,     '2026-11', imported(5000),   5000],
+  ['cs', KEYED_IN,     '2026-11', imported(6000),   6000],
+  ['cs', KEYED_IN,     '2026-11', imported(7000),   7000],
+  ['cs', KEYED_IN,     '2026-11', imported(4000),   4000],
 ]);
 
 // ── What Cost Booked should show ────────────────────────────────────────────
@@ -1222,6 +1421,63 @@ handWorked(FOUR, FR.q326, {}, { left: { away: [3, 12000, 3, '2021 2022 2023', '2
 handWorked(FOUR, FR.oct, {}, { left: { away: [1, 6000, 1, '2024', '2026', 'Deer Lakes Diamond'] },
   rows: [['2026-10', 1, 0, 7000, 0, 0, 7000]] });
 
+// The names book: every year, Q3 2026 and September 2026. Each filed job's
+// entry counts in the year it is filed under.
+const NM = { all: { year: '', part: '' }, q326: { year: '2026', part: 'Q3' }, sep: { year: '2026', part: '09' } };
+const NAMES_FIVE = 'Brentwood Park + Hempfield North + Hempfield North + Mars Area + Seneca Valley';
+handWorked(NAMES, NM.all, {}, { left: { away: [5, 37000, 5, '2020 2021 2022 2023 2024', '2026', NAMES_FIVE] }, rows: [
+  ['2026', 1,     0, 5000, 0, 0,  5000],
+  ['2024', 1,  8000,    0, 0, 0,  8000],
+  ['2023', 1, 10000,    0, 0, 0, 10000],
+  ['2022', 1,  9000,    0, 0, 0,  9000],
+  ['2021', 1,  7000,    0, 0, 0,  7000],
+  ['2020', 1,  3000,    0, 0, 0,  3000]] });
+handWorked(NAMES, NM.q326, {}, { left: { away: [5, 37000, 5, '2020 2021 2022 2023 2024', '2026', NAMES_FIVE] },
+  rows: [['2026-09', 1, 0, 5000, 0, 0, 5000]] });
+handWorked(NAMES, NM.sep, {}, { left: { away: [4, 34000, 4, '2021 2022 2023 2024', '2026',
+  'Brentwood Park + Hempfield North + Hempfield North + Mars Area'] }, rows: [['2026-09', 1, 0, 5000, 0, 0, 5000]] });
+
+// The remedy book: Q2 2026, where Moon Area Field is named for its June entry
+// and for its July one, and the whole of 2026.
+const RM = { q226: { year: '2026', part: 'Q2' }, y26: { year: '2026', part: '' } };
+handWorked(REMEDY, RM.q226, {}, { left: { pcIn: [3, 14000, `${SHO} + ${MAF}`], pcOut: [1, 2500, MAF] }, rows: [
+  ['2026-06', 1, 5000,     0, 0, 0,  5000],
+  ['2026-05', 2, 9000, 20000, 0, 0, 29000]] });
+handWorked(REMEDY, RM.y26, {}, { left: { pcIn: [5, 20500, `${SHO} + ${MAF} + ${RPI}`] }, rows: [
+  ['2026-10', 1, 4000,     0, 0, 0,  4000],
+  ['2026-07', 1, 2500,     0, 0, 0,  2500],
+  ['2026-06', 1, 5000,     0, 0, 0,  5000],
+  ['2026-05', 2, 9000, 20000, 0, 0, 29000]] });
+
+// The link book under All years, before Set years files Hempfield North under
+// 2023 and after.
+handWorked(LINK, RP.all, {}, { left: { pcIn: [2, 20000, HN] }, rows: [['2026', 2, 20000, 5000, 0, 0, 25000]] });
+handWorked(LINK, RP.all, { hand: LINK_SET }, { left: { away: [2, 20000, 1, '2023', '2026', HN] }, rows: [
+  ['2026', 1,     0, 5000, 0, 0,  5000],
+  ['2023', 1, 20000,    0, 0, 0, 20000]] });
+
+// The outage book under All years: with Kiski Valley Fields and Belle Vernon
+// Field still waiting — the others read whole, Belle Vernon Field's 2025 entry
+// not in hand — and with every row in.
+const OUTAGE_TWO = { ...OUTAGE, entries: OUTAGE.entries.filter(e => e[0] !== 'bv' || e[1] === KEYED_IN) };
+handWorked(OUTAGE_TWO, RP.all, { waiting: new Set(['kv', 'bv']) }, { left: { away: [2, 25000, 1, '2023', '2026', 'Kensington Oval'] }, rows: [
+  ['2026', 3,  4000, 27000, 0, 0, 31000],
+  ['2025', 1, 52000,     0, 0, 0, 52000],
+  ['2023', 1, 25000,     0, 0, 0, 25000]] });
+handWorked(OUTAGE, RP.all, {}, { left: { away: [3, 29000, 2, '2021 2023', '2026', 'Kensington Oval + Kiski Valley Fields'] }, rows: [
+  ['2026', 2,     0, 27000, 0, 0, 27000],
+  ['2025', 2, 52000, 26000, 0, 0, 78000],
+  ['2023', 1, 25000,     0, 0, 0, 25000],
+  ['2021', 1,  4000,     0, 0, 0,  4000]] });
+// The down book, every row in.
+handWorked(DOWN, RP.all, {}, { rows: [
+  ['2026', 2, 27000, 18000, 0, 0, 45000],
+  ['2025', 1, 52000,     0, 0, 0, 52000]] });
+// The shrink book, every row in: Rostraver Athletic's entry in 2025.
+handWorked(SHRINK, RP.all, {}, { rows: [
+  ['2026', 1,     0, 22000, 0, 0, 22000],
+  ['2025', 1, 22000,     0, 0, 0, 22000]] });
+
 const ALL = costBooked(MAIN, P['all years']);
 // Every entry of the main book's jobs in each stage, whatever its date.
 const stageSpend = st => MAIN.entries.filter(e => (STAGE_OF[MAIN.projects.find(p => p.id === e[0]).status] || 'other') === st)
@@ -1260,41 +1516,73 @@ const CB_TIP = 'Each daily entry counts in the period its own date falls in, on 
   + 'job is in now.';
 
 // Entries dated in `where` that count in the year their job is filed under
-// with Set years, the jobs named — three at most, then "K more" — in words
-// that agree with the entries, the jobs and the years: the card's note and a
-// breakdown's "Left out:" alike.
+// with Set years, the jobs named — a name two jobs share once, with how many
+// ("Hempfield North (2 jobs)"); three names at most, then "K more", K the
+// jobs left — in words that agree with the entries, the jobs and the years:
+// the card's note and a breakdown's "Left out:" alike.
+const awayWho = names => {
+  const by = new Map();
+  names.forEach(n => by.set(n, (by.get(n) || 0) + 1));
+  const ns = [...by].map(([n, k]) => n + (k > 1 ? ` (${k} jobs)` : ''));
+  return andList(ns.length > 3 ? [...ns.slice(0, 3), `${[...by.values()].slice(3).reduce((s, k) => s + k, 0)} more`] : ns);
+};
 const awayWords = (o, where) => `${some(o)} dated in ${where} ${o.entries === 1 ? 'counts' : 'count'} in ${andList(o.years)}, `
-  + `the ${o.years.length === 1 ? 'year' : 'years'} ${andList(o.names.length > 3 ? [...o.names.slice(0, 3), `${o.names.length - 3} more`] : o.names)} `
-  + `${o.jobs === 1 ? 'is' : 'are'} filed under with Set years`;
+  + `the ${o.years.length === 1 ? 'year' : 'years'} ${awayWho(o.names)} ${o.jobs === 1 ? 'is' : 'are'} filed under with Set years`;
 const aJob = k => (k === 1 ? 'a job' : plural(k, 'job'));
 const pcOf = d => `Projected Completion ${usDate(d)}`;
 // Jobs named with their Projected Completions, three at most.
 const pcNamed = js => andList([...js.slice(0, 3).map(j => `${j.name} (${pcOf(j.date)})`),
                                ...(js.length > 3 ? [`${js.length - 3} more`] : [])]);
 // What the card says after naming such jobs, for history keyed in late: Set
-// years where it can move one — `file` names the job and its year for one,
-// 'all' for several, 'some' where only some can be moved, the others sent to
-// the dates the work was done — or, where it can move none, the dates the
-// work was done ('its' or 'their' entries); then the other two readings.
+// years where it can move one — `file` the year, where the one job named can
+// be moved; { name, year } for the one job of several it can move; 'all'
+// where it can move every job named; 'some' where it can move several and
+// not the rest — and `rest`, those it cannot move, by name where there is
+// one, else "the others", sent to the dates the work was done; or, where it
+// can move none, the dates the work was done ('its' or 'their' entries);
+// then the other two readings.
 const WARRANTY = 'if the entries are warranty or punch-list visits, they already count where they belong.';
-const pcTail = (job, file) => ' If that is history keyed in late, ' + (file === 'its' || file === 'their'
+const pcTail = (job, file, rest = '') => ' If that is history keyed in late, ' + (file === 'its' || file === 'their'
   ? `${file} entries need the dates the work was done`
   : `Set years can file ${file === 'all' ? 'a job under the year it finished,'
     : file === 'some' ? 'a job under the year it finished, where every entry on it is dated after that year,'
+    : typeof file === 'object' ? `${file.name} under ${file.year}, the year it finished,`
     : `the job under ${file}, the year it finished,`} and its entries then count there, with no month${
-      file === 'some' ? '; on the others, the entries need the dates the work was done' : ''}`)
+      rest ? `; on ${rest}, the entries need the dates the work was done` : ''}`)
   + `; if ${job} ran late, its Projected Completion needs moving; ${WARRANTY}`;
-// What the note begins with while a backfill that failed has not yet worked.
-const FAIL_NOTE = 'Daily entries more than 90 days old could not be loaded from the server yet, so none of them is '
-  + 'counted, and a job filed with Set years counts its entries on their own dates until they are; the page keeps trying.';
+
+// The line over the stage cards while a failed read of the daily rows is
+// tried again, for the jobs still waiting for theirs (`waiting`, ids), or
+// null where none is: the entries older than 90 days, or every entry where
+// the read of the last 90 days failed too (`recent`); whose — nothing said
+// where every job waits, three jobs at most by name, else how many — and the
+// completed jobs among them filed with Set years, whose entries count on
+// their own dates meanwhile. Names in the order the jobs are listed.
+function loadLine(bk, waiting, recent) {
+  const left = bk.projects.filter(p => waiting.includes(p.id));
+  if (!left.length) return null;
+  const nm = p => p['project-name'] || 'Untitled Project';
+  const whose = left.length === bk.projects.length ? '' : left.length <= 3 ? ` for ${andList(left.map(nm))}` : ` for ${left.length} jobs`;
+  const filed = left.filter(p => STAGE_OF[p.status] === 'done' && setYearOf(p));
+  const late  = !filed.length ? ''
+    : filed.length === 1 ? `, and ${nm(filed[0])}, filed under ${setYearOf(filed[0])} with Set years, counts its entries on Cost Booked on their own dates until they are`
+    : `, and ${filed.length} jobs filed with Set years count their entries on Cost Booked on their own dates until they are`;
+  return `${recent ? 'Daily entries' : 'Daily entries more than 90 days old'} could not be loaded from the server yet${whose}, `
+    + `so the costs and margins here leave them out${late}; the page keeps trying.`;
+}
+
+// The line while the gate, paged and retry books' older rows' read fails at
+// boot: every job waits, the one filed with Set years named.
+const GATE_LINE  = loadLine(GATE, GATE.projects.map(p => p.id), false);
+const RETRY_LINE = loadLine(RETRY, RETRY.projects.map(p => p.id), false);
 
 // The card's notes: what the period leaves out, or holds besides the entries
-// dated in it, sentence by sentence. `failed`: the older rows' read failed
-// and no try since has worked.
-function notesOf(v, period, o = {}) {
+// dated in it, sentence by sentence. A read of the daily rows that failed is
+// not among them: the line over the cards says so (loadLine).
+function notesOf(v, period) {
   const name = periodName(period), y = period.year;
   const isAre = (o, a, b) => (o.entries === 1 ? a : b);
-  const notes = o.failed ? [FAIL_NOTE] : [], away = v.away;
+  const notes = [], away = v.away;
   if (away.entries) notes.push(`${awayWords(away, y ? name : andList(away.dated))}${y ? ', with no month' : ''}.`);
   const row = y && !period.part ? v.rows[y + '-?'] : null;
   if (row) {
@@ -1336,13 +1624,18 @@ function notesOf(v, period, o = {}) {
       : `${gone.jobs.length} jobs finished in ${name} by their Projected Completion, but ${which} ${tail}: ${pcNamed(gone.jobs)}.`);
   }
   if (pc.length) {
-    // Told apart by job, not by name: two jobs can share one.
+    // Told apart by job, not by name: two jobs can share one, and one job
+    // can be named for entries in the period and after it. The one job Set
+    // years can file is named, and so is the one it cannot.
     const jobs = [...aft.jobs, ...gone.jobs];
-    const ids = new Set(jobs.map(j => j.id)), files = new Set(jobs.filter(j => j.fileable).map(j => j.id));
+    const file = jobs.filter(j => j.fileable), rest = jobs.filter(j => !j.fileable);
+    const ids = new Set(jobs.map(j => j.id)), files = new Set(file.map(j => j.id)), rests = new Set(rest.map(j => j.id));
     const one = ids.size === 1;
     notes.push(pc.join(' ') + pcTail(one ? 'the job' : 'a job',
-      !files.size ? (one ? 'its' : 'their') : one ? jobs.find(j => j.fileable).date.slice(0, 4)
-      : files.size < ids.size ? 'some' : 'all'));
+      !files.size ? (one ? 'its' : 'their') : one ? file[0].date.slice(0, 4)
+      : files.size === 1 ? { name: file[0].name, year: file[0].date.slice(0, 4) }
+      : rests.size ? 'some' : 'all',
+      !files.size || !rests.size ? '' : rests.size === 1 ? rest[0].name : 'the others'));
   }
   const out = v.undated;
   if (out.entries) notes.push(`${some(out)} ${isAre(out, 'carries', 'carry')} no date that can be read, so ${isAre(out, 'it is', 'they are')} in no period.`);
@@ -1350,14 +1643,16 @@ function notesOf(v, period, o = {}) {
   return notes;
 }
 // The Set years the note offers, for one who may edit jobs: a button opening
-// the panel on Completed and the year the jobs it can file finished in, or
-// on every year ('*') where they finished in more than one; null where the
-// note offers none.
+// the panel on Completed and the year the jobs it can file finished in, "Move
+// ticked jobs to" on that year too, or on every year ('*') where they
+// finished in more than one, "Move ticked jobs to" on From dates (''); null
+// where the note offers none.
 function setYearsCall(v) {
   const file = [...v.afterIn.jobs, ...v.afterOut.jobs].filter(j => j.fileable);
   if (!file.length) return null;
   const years = new Set(file.map(j => j.date.slice(0, 4)));
-  return `openHomeYears('done','${years.size === 1 ? [...years][0] : '*'}')`;
+  const y = years.size === 1 ? [...years][0] : '';
+  return `openHomeYears('done','${y || '*'}','${y}')`;
 }
 
 // The card as it should be drawn for the period: its columns, its rows (each
@@ -1392,7 +1687,7 @@ function expectedCard(bk, period, o) {
     rows: keys.map(k => [{ key: `cost|${k}|year`, text: labelOf(k) },
                          ...cols.map(f => ({ key: `cost|${k}|${f}`, text: cell(v.rows[k], f) }))]),
     tiles,
-    notes: notesOf(v, period, o),
+    notes: notesOf(v, period),
     setYears: setYearsCall(v),
     empty: t.jobs ? null : !byMonth ? 'No daily entries yet.'
          : v.away.entries ? `No cost counts in ${name}.` : `No daily entries dated in ${name}.`,
@@ -1455,14 +1750,18 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // with its rows; a number, with that status; 'drop', its connection dropped.
 // Either way the page is handed back once the older rows' read is out
 // (`fill.asked`), as the page drew itself. `serve(read)` may hold any other
-// read of every row ({ hold: a promise }), then answer it with a status
-// ({ status }) or drop its connection ({ drop: true }): `read` is { round, n,
-// offset, at }, the n-th read of every row since the round-th read of the last
-// 90 days, `at` the time the stub had it (Date.now()). `index` ({ ts }) is the
-// index's stamp, which a test moves for a poll to find. `recent` picks the
-// rows the 90-day read answers with (by default, those dated on or after the
-// day it asks from). `reads.log` holds every read of the rows, in order;
-// `rows`, the rows served, to which a test adds a row a colleague saves.
+// read of the rows ({ hold: a promise }), then answer it with a status
+// ({ status }) or drop its connection ({ drop: true }): `read` is { kind,
+// round, n, offset, at, job }, `kind` 'recent' for a read of the last 90
+// days, 'full' for a read of every row and 'job' for a job's own read (its
+// Daily Tracking's Reload: `job` its id), `n` the n-th read of every row since
+// the round-th read of the last 90 days (0 for that read, null for a job's),
+// `at` the time the stub had it (Date.now()); `sent`, once answered, how many
+// rows it sent. `index` ({ ts }) is the index's stamp, which a test moves for
+// a poll to find. `recent` picks the rows the 90-day read answers with (by
+// default, those dated on or after the day it asks from). `reads.log` holds
+// every read of the rows, in order; `rows`, the rows served, to which a test
+// adds a row a colleague saves and from which it takes one removed.
 async function openPage(browser, cfg, o = {}) {
   const bk   = o.book || MAIN;
   const ctx  = await browser.newContext(o.ctx || { viewport: { width: 1500, height: 1000 } });
@@ -1492,14 +1791,22 @@ async function openPage(browser, cfg, o = {}) {
     if (p === '/api/daily-rows') {
       if (m !== 'GET') return json({ ok: true });
       const since  = u.searchParams.get('since') || '';
+      const pid    = u.searchParams.get('projectId') || '';
       const offset = Number(u.searchParams.get('offset')) || 0;
-      if (since) { fullReads = 0; reads.recent++; }
-      else if (!offset) fullReads++;
-      const read = { round: reads.recent, n: since ? 0 : fullReads, offset, at: Date.now() };
+      const kind   = pid ? 'job' : since ? 'recent' : 'full';
+      if (kind === 'recent') { fullReads = 0; reads.recent++; }
+      else if (kind === 'full' && !offset) fullReads++;
+      const read = { kind, round: reads.recent, n: kind === 'recent' ? 0 : kind === 'full' ? fullReads : null, offset, at: Date.now() };
+      if (pid) read.job = pid;
       reads.log.push(read);
-      if (since) {
-        const recent = o.recent || (r => r.date >= since);
-        return json({ rows: rows.filter(recent).map(r => ({ ...r })), hasMore: false });
+      const send = (list, more) => { read.sent = list.length; return json({ rows: list.map(r => ({ ...r })), hasMore: more }); };
+      if (kind !== 'full') {
+        const how = (o.serve && o.serve(read)) || {};
+        if (how.hold) await how.hold;
+        if (how.drop) return route.abort('connectionreset').catch(() => {});
+        if (how.status) return json({ error: 'down' }, how.status);
+        if (kind === 'job') return send(rows.filter(r => r._projectId === pid), false);
+        return send(rows.filter(o.recent || (r => r.date >= since)), false);
       }
       // The boot's older rows' read: the second read of every row.
       if (read.round === 1 && read.n === 2) {
@@ -1519,7 +1826,7 @@ async function openPage(browser, cfg, o = {}) {
       if (how.drop) return route.abort('connectionreset').catch(() => {});
       if (how.status) return json({ error: 'down' }, how.status);
       const size = o.paged ? o.paged.size : Infinity;
-      return json({ rows: rows.slice(offset, offset + size).map(r => ({ ...r })), hasMore: offset + size < rows.length });
+      return send(rows.slice(offset, offset + size), offset + size < rows.length);
     }
     if (p === '/api/purchase-orders') return json(m === 'GET' ? { purchaseOrders: [], updatedAt: null } : { ok: true });
     if (p === '/api/deadlines') return json(m === 'GET' ? { deadlines: [] } : { ok: true });
@@ -1598,13 +1905,49 @@ async function landed(page, ms = 15000) {
   await frames(page);
   return done;
 }
-// Whether Cost Booked's note comes to begin with `s` within `ms`.
-const noteStarts = (page, s, ms) => page.waitForFunction(x => {
-  const c = [...document.querySelectorAll('#home-content .stage-stack > .stage-card')]
-    .find(e => (e.querySelector('.stage-name') || {}).textContent === 'Cost Booked');
-  const n = c && c.querySelector('.stage-note');
-  return Boolean(n) && n.textContent.replace(/\s+/g, ' ').trim().startsWith(x);
+// The line over the stage cards, as drawn: its words (null where there is
+// none), how many such lines the tab has, whether it is the first thing in
+// the stage stack, any markup a name was let in as, what follows it in the
+// stack (each card's name, in order), and what the rest of the tab — Cost
+// Booked's note among it — says of entries that could not be loaded.
+const readLine = page => page.evaluate(() => {
+  const tx = e => (e ? e.textContent.replace(/\s+/g, ' ').trim() : null);
+  const home  = document.getElementById('home-content');
+  const stack = document.querySelector('#home-content .stage-stack');
+  const ls = [...document.querySelectorAll('#home-content .stage-load-note')];
+  const l = ls[0] || null;
+  const rest = home ? home.cloneNode(true) : null;
+  if (rest) rest.querySelectorAll('.stage-load-note').forEach(x => x.remove());
+  // The words around "could not be loaded", from "Daily entries" where they
+  // begin so, to the end of their clause.
+  const t = rest ? rest.textContent.replace(/\s+/g, ' ') : '', at = t.indexOf('could not be loaded');
+  const from = at < 0 ? -1 : t.lastIndexOf('Daily entries', at) >= Math.max(0, at - 200) ? t.lastIndexOf('Daily entries', at) : Math.max(0, at - 80);
+  const said = at < 0 ? null : t.slice(from, at + Math.max(0, t.slice(at).search(/[.;]|$/)));
+  return { text: tx(l), n: ls.length, first: Boolean(l && stack && stack.firstElementChild === l),
+           markup: l ? l.querySelectorAll('*').length : 0,
+           after: stack ? [...stack.children].filter(c => c !== l)
+             .map(c => (c.classList.contains('stage-card') ? tx(c.querySelector('.stage-name')) : c.className)) : [],
+           elsewhere: said ? said.trim() : null };
+});
+// Whether the line over the cards comes to read `s` within `ms`.
+const lineComes = (page, s, ms) => page.waitForFunction(x => {
+  const l = document.querySelector('#home-content .stage-load-note');
+  return Boolean(l) && l.textContent.replace(/\s+/g, ' ').trim() === x;
 }, s, { timeout: ms, polling: 100 }).then(() => true, () => false);
+// The line as a check reads it: one line, first in the stack, reading `want`
+// (none at all where null), and nothing of entries that could not be loaded
+// anywhere else on the tab — not in Cost Booked's note. '' when so, else what
+// differs.
+const lineDiff = (line, want) => {
+  if (!line) return 'no tab';
+  const besides = line.elsewhere ? `; elsewhere on the tab: "${line.elsewhere}"` : '';
+  if (want === null) return line.n || line.elsewhere ? `${line.n ? `a line: "${line.text}"` : 'no line'}${besides}` : '';
+  if (line.n !== 1) return `${line.n} lines over the cards${besides}`;
+  if (line.text !== want) return `"${line.text}", not "${want}"${besides}`;
+  if (!line.first) return 'not first in the stack' + besides;
+  if (line.markup) return 'a name let in as markup' + besides;
+  return besides.slice(2);
+};
 // A colleague saves a job and the tab is shown again: the index's stamp moves
 // and the page, sent the visibilitychange a browser sends then, polls.
 async function pollAfterSave(pg) {
@@ -1613,6 +1956,35 @@ async function pollAfterSave(pg) {
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
     document.dispatchEvent(new Event('visibilitychange'));
   });
+}
+// Reads a job's daily rows whole as the office does, every step a click: the
+// Project Dashboard, the job's Daily Tracking, its Reload — once the job's own
+// read has answered and the button is back — then Back and the Home tab.
+// '' when it went through, else where it stopped.
+async function readWhole(pg, id) {
+  const { page } = pg;
+  const mine = () => pg.reads.log.filter(x => x.kind === 'job' && x.job === id && x.sent !== undefined).length;
+  try {
+    await closeTip(page);
+    await page.locator('.tab-btn[data-tab="info"]').click({ timeout: 5000 });
+    const open = page.locator(`#pcard-${id} button`, { hasText: 'Daily Tracking' });
+    await open.waitFor({ state: 'visible', timeout: 10000 });
+    await open.click({ timeout: 5000 });
+    await page.waitForSelector('#daily-fullscreen', { state: 'visible', timeout: 8000 });
+    // Opened on a job with no rows in hand, the page reads them by itself,
+    // the Reload held off till that read is done; a click on it holds the
+    // button off till its own read has been answered and taken in.
+    const before = mine();
+    await page.locator('#daily-fs-reload').click({ timeout: 10000 });
+    if (!(await until(() => mine() > before, 10000))) return 'its read was not answered';
+    await page.waitForFunction(() => { const b = document.getElementById('daily-fs-reload'); return b && !b.disabled; },
+      null, { timeout: 10000, polling: 100 });
+    await page.locator('#daily-fullscreen button', { hasText: 'Back' }).first().click({ timeout: 5000 });
+    await page.locator('.tab-btn[data-tab="home"]').click({ timeout: 5000 });
+    await page.waitForSelector('#home-content .stage-card', { timeout: 10000 });
+    await frames(page);
+    return '';
+  } catch (e) { return String(e && e.message || e).split('\n')[0]; }
 }
 // The browser's today and the days before it, YYYY-MM-DD, as the page works
 // them out (_localDateStr of now less n days): { n: date }.
@@ -1762,25 +2134,32 @@ async function setYearByHand(page, name, year) {
   return (await page.locator('#home-years-overlay.open').count()) ? 'Set years stayed open' : '';
 }
 // The Set years panel as it stands: open or not, its Stage and Counting in
-// filters (value and words shown), and the jobs it lists.
+// filters and the year "Move ticked jobs to" is on (value and words shown),
+// the jobs it lists, and each job's row, cell by cell, a select read as the
+// words it shows.
 const yearsPanel = page => page.evaluate(() => {
   const ov = document.getElementById('home-years-overlay');
+  const picked = sel => (sel ? { value: sel.value, shown: sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.trim() : '' } : null);
   const filter = t => {
     const l = [...document.querySelectorAll('#home-years-body .home-years-filters label')]
       .find(x => x.textContent.trim().startsWith(t));
-    const sel = l && l.querySelector('select');
-    return sel ? { value: sel.value, shown: sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.trim() : '' } : null;
+    return picked(l && l.querySelector('select'));
   };
+  const trs = [...document.querySelectorAll('#home-years-body tbody tr')];
   return { open: Boolean(ov && ov.classList.contains('open')), stage: filter('Stage'), year: filter('Counting in'),
-           listed: [...document.querySelectorAll('#home-years-body tbody tr')]
-             .map(tr => (tr.children[1] ? tr.children[1].textContent.trim() : '')).filter(Boolean) };
+           bulk: picked(document.getElementById('home-years-bulk-year')),
+           listed: trs.map(tr => (tr.children[1] ? tr.children[1].textContent.trim() : '')).filter(Boolean),
+           rows: trs.map(tr => [...tr.children].map(td => {
+             const sel = td.querySelector('select');
+             return sel ? picked(sel).shown : td.textContent.replace(/\s+/g, ' ').trim();
+           })) };
 });
-// Clicks the Set years in Cost Booked's note, as a person would, and reads
-// the panel it opens, then closes it with Done; null when the note has no
-// such button.
-async function clickNoteSetYears(page) {
+// Clicks a Set years button — by default the one in Cost Booked's note — as a
+// person would, and reads the panel it opens, then closes it with Done; null
+// when there is no such button.
+async function clickNoteSetYears(page, sel = '#home-content .stage-note .stage-note-link') {
   await closeTip(page);
-  const btn = page.locator('#home-content .stage-note .stage-note-link');
+  const btn = page.locator(sel);
   if ((await btn.count()) !== 1) return null;
   try { await btn.click({ timeout: 5000 }); } catch { return null; }
   await page.waitForSelector('#home-years-overlay.open', { timeout: 5000 }).catch(() => {});
@@ -2133,6 +2512,9 @@ async function runMain(browser, cfg, acc) {
 const TAIL_THE  = y => ` If that is history keyed in late, Set years can file the job under ${y}, the year it finished, and its entries then count there, with no month; if the job ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.`;
 const TAIL_ALL  = ' If that is history keyed in late, Set years can file a job under the year it finished, and its entries then count there, with no month; if a job ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.';
 const TAIL_SOME = ' If that is history keyed in late, Set years can file a job under the year it finished, where every entry on it is dated after that year, and its entries then count there, with no month; on the others, the entries need the dates the work was done; if a job ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.';
+// The one job of several Set years can file, by name, and the rest: the one
+// other job by name, or "the others".
+const TAIL_ONE  = (name, y, rest) => ` If that is history keyed in late, Set years can file ${name} under ${y}, the year it finished, and its entries then count there, with no month; on ${rest}, the entries need the dates the work was done; if a job ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.`;
 const TAIL_NONE = ' If that is history keyed in late, its entries need the dates the work was done; if the job ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.';
 const TAIL_NONE_A = ' If that is history keyed in late, their entries need the dates the work was done; if a job ran late, its Projected Completion needs moving; if the entries are warranty or punch-list visits, they already count where they belong.';
 const AO_NOTE  = 'Includes 3 entries ($32,250) on Archive Oval dated in a later year than its Projected Completion 05/19/2023: every entry on that completed job is dated after the year it finished.' + TAIL_THE('2023');
@@ -2167,9 +2549,10 @@ async function runLate(browser, cfg, acc) {
   const link = card && card.links.length === 1 ? card.links[0] : null;
   const plain = await readOnlyCard(page);
   ok('for one who may edit jobs the note\'s "Set years" is a button (button.stage-note-link) that opens the Set years '
-     + 'panel on Completed and 2023, the year Archive Oval finished in; without edit rights it is plain text, and the '
-     + 'note reads the same', Boolean(link) && link.tag === 'button' && link.type === 'button' && link.text === 'Set years'
-    && link.onclick === "openHomeYears('done','2023')" && link.onclick === exp.setYears && card.markup === 0
+     + 'panel on Completed and 2023, the year Archive Oval finished in, "Move ticked jobs to" on 2023 too '
+     + '(openHomeYears(\'done\',\'2023\',\'2023\')); without edit rights it is plain text, and the note reads the same',
+    Boolean(link) && link.tag === 'button' && link.type === 'button' && link.text === 'Set years'
+    && link.onclick === "openHomeYears('done','2023','2023')" && link.onclick === exp.setYears && card.markup === 0
     && Boolean(plain) && !plain.links.length && plain.markup === 0 && plain.note === card.note,
     JSON.stringify([card && card.links, plain && plain.links, plain && plain.note]));
   const opened = await clickNoteSetYears(page);
@@ -2178,6 +2561,9 @@ async function runLate(browser, cfg, acc) {
     Boolean(opened) && opened.open && same(opened.stage, { value: 'done', shown: 'Completed' })
     && same(opened.year, { value: '2023', shown: '2023' }) && same(opened.listed, ['Archive Oval'])
     && !(await page.locator('#home-years-overlay.open').count()), JSON.stringify(opened));
+  ok('  and "Move ticked jobs to" starts on 2023, the year the note says Archive Oval can be filed under — not 2022, the '
+     + 'year before the one listed', Boolean(opened) && same(opened.bulk, { value: '2023', shown: '2023' }),
+    JSON.stringify(opened && opened.bulk));
 
   // ── Set years files Old Mill Courts under 2022 ──
   const filed = await setYearByHand(page, 'Old Mill Courts', HAND_SET.l2);
@@ -2376,11 +2762,13 @@ async function runSlipped(browser, cfg, acc) {
   picked = await choose(page, SP.y25);
   exp  = expectedCard(SLIPPED, SP.y25, o);
   card = await readCard(page);
-  const Y25_NOTE = BR_IN('2 entries', '$13,000') + ' ' + SR_GONE('2025') + TAIL_SOME;
+  // One job Set years can file and one it cannot: each named.
+  const SR_BR_TAIL = TAIL_ONE('Seneca Ridge Fields', '2025', 'Burrell Rec Fields');
+  const Y25_NOTE = BR_IN('2 entries', '$13,000') + ' ' + SR_GONE('2025') + SR_BR_TAIL;
   ok('the whole of 2025, the year it finished in: none of its entries, which are dated in 2026 — only Burrell Rec '
      + 'Fields\', in September and October, "dated in a later month" than its June Projected Completion — and Set '
-     + 'years offered only for a job whose every entry is after the year it finished, the dates the work was done for '
-     + 'the other: "' + Y25_NOTE + '"',
+     + 'years offered for the one job it can file, by name, and the dates the work was done for the other, by name: "'
+     + Y25_NOTE + '"',
     picked && same(labels(card), ['Oct 2025', 'Sep 2025']) && !rowsDiff(card, exp) && card.note === Y25_NOTE && !noteDiff(card, exp),
     rowsDiff(card, exp) || noteDiff(card, exp) || (card && card.note));
 
@@ -2388,8 +2776,9 @@ async function runSlipped(browser, cfg, acc) {
   picked = await choose(page, SP.q425);
   exp  = expectedCard(SLIPPED, SP.q425, o);
   card = await readCard(page);
-  const Q4_NOTE = BR_IN('1 entry', '$7,400') + ' ' + SR_GONE('Q4 2025') + TAIL_SOME;
-  ok('Q4 2025, the quarter it finished in, alike, the dates the work was done for the job Set years cannot file: "' + Q4_NOTE + '"',
+  const Q4_NOTE = BR_IN('1 entry', '$7,400') + ' ' + SR_GONE('Q4 2025') + SR_BR_TAIL;
+  ok('Q4 2025, the quarter it finished in, alike, Set years named for Seneca Ridge Fields and the dates the work was '
+     + 'done for Burrell Rec Fields, the job Set years cannot file: "' + Q4_NOTE + '"',
     picked && same(labels(card), ['Oct 2025']) && !rowsDiff(card, exp) && card.note === Q4_NOTE && !noteDiff(card, exp),
     rowsDiff(card, exp) || noteDiff(card, exp) || (card && card.note));
   r = await checkTips(page, card, exp);
@@ -2551,44 +2940,47 @@ async function runGate(browser, cfg) {
   await held.ctx.close();
 
   // The older rows' read answering 500 on its first page: the history does
-  // not come, and the note says why, until the page, trying again by itself,
-  // has read it. The read used to take a failed page for one with no rows,
-  // and the history for in hand; then, never to read it again. The page's try
-  // again is held at the stub until the page as it stood has been read.
+  // not come, and the line over the cards says why, until the page, trying
+  // again by itself, has read it. The read used to take a failed page for one
+  // with no rows, and the history for in hand; then, never to read it again.
+  // The page's try again is held at the stub until the page as it stood has
+  // been read.
   const retry = heldRetry();
   const failed = await openPage(browser, cfg, { book: GATE, backfill: 500, recent: gateRecent, serve: retry.serve });
   await failed.fill.answered.p;
   await failed.page.evaluate(() => _drBackfillDone);
   await frames(failed.page);
-  exp = expectedCard(GATE_RECENT, LP.all, { today, held: true, failed: true });
-  const after500 = await readCard(failed.page);
+  exp = expectedCard(GATE_RECENT, LP.all, { today, held: true });
+  const after500 = await readCard(failed.page), line500 = await readLine(failed.page);
   const nov = await choose(failed.page, LP.nov);
-  const novCard = await readCard(failed.page);
-  const novExp = expectedCard(GATE_RECENT, LP.nov, { today, held: true, failed: true });
+  const novCard = await readCard(failed.page), novLine = await readLine(failed.page);
+  const novExp = expectedCard(GATE_RECENT, LP.nov, { today, held: true });
   const back = await choose(failed.page, LP.all);
-  const again = await readCard(failed.page);
+  const again = await readCard(failed.page), backLine = await readLine(failed.page);
   ok('with the older rows\' read answering 500 on its first page, the history does not come yet: Old Mill Courts\' '
-     + 'entries stay on their dates, in 2026, no job is named, and the note says why — "' + FAIL_NOTE + '" — right '
-     + 'after, and once November 2026 and All years are chosen on the pickers',
-    failed.out && !rowsDiff(after500, exp) && !noteDiff(after500, exp)
-    && nov && !rowsDiff(novCard, novExp) && !noteDiff(novCard, novExp)
-    && back && !rowsDiff(again, exp) && !noteDiff(again, exp),
-    (rowsDiff(after500, exp) || noteDiff(after500, exp))
-    + (nov ? ` | Nov 2026: ${rowsDiff(novCard, novExp) || noteDiff(novCard, novExp)}` : ' | Nov 2026 not chosen'));
+     + 'entries stay on their dates, in 2026, no job is named, and one line over the cards, first in the stack, says '
+     + 'why — "' + GATE_LINE + '" — Cost Booked\'s note saying nothing of it, right after, and once November 2026 and '
+     + 'All years are chosen on the pickers',
+    failed.out && !rowsDiff(after500, exp) && !noteDiff(after500, exp) && !lineDiff(line500, GATE_LINE)
+    && nov && !rowsDiff(novCard, novExp) && !noteDiff(novCard, novExp) && !lineDiff(novLine, GATE_LINE)
+    && back && !rowsDiff(again, exp) && !noteDiff(again, exp) && !lineDiff(backLine, GATE_LINE),
+    (rowsDiff(after500, exp) || noteDiff(after500, exp) || lineDiff(line500, GATE_LINE))
+    + (nov ? ` | Nov 2026: ${rowsDiff(novCard, novExp) || noteDiff(novCard, novExp) || lineDiff(novLine, GATE_LINE)}` : ' | Nov 2026 not chosen')
+    + ` | All years again: ${lineDiff(backLine, GATE_LINE)}`);
   // The page's try again, let through: it answers with every row.
   const asked = await Promise.race([retry.asked.p.then(() => true), sleep(12000).then(() => false)]);
   retry.release.open();
   const inHand = asked && await landed(failed.page);
   const gap = asked ? readOf(failed.reads, 1, 3).at - readOf(failed.reads, 1, 2).at : null;
   const lexp = expectedCard(GATE, LP.all, { today });
-  const after = await readCard(failed.page);
+  const after = await readCard(failed.page), afterLine = await readLine(failed.page);
   ok('  and about 2 s after it failed the page reads the rows again by itself — no reload, no click — and, that read '
-     + 'answering, the history lands: Old Mill Courts\' entries count in 2022, Archive Oval is named and the note about '
-     + 'the older entries is gone, as worked out by hand',
+     + 'answering, the history lands: Old Mill Courts\' entries count in 2022, Archive Oval is named and the line over '
+     + 'the cards is gone, as worked out by hand',
     asked && inHand && gap >= 1900 && gap <= 6000 && failed.reads.recent === 1 && !rowsDiff(after, lexp)
-    && Boolean(after) && after.note === `${OM_AWAY_NOTE('2026')}. ${AO_NOTE}` && !noteDiff(after, lexp),
+    && Boolean(after) && after.note === `${OM_AWAY_NOTE('2026')}. ${AO_NOTE}` && !noteDiff(after, lexp) && !lineDiff(afterLine, null),
     `tried again: ${asked}${asked ? `, ${gap} ms after it failed` : ''}; 90-day reads: ${failed.reads.recent}; `
-    + (rowsDiff(after, lexp) || noteDiff(after, lexp)));
+    + (rowsDiff(after, lexp) || noteDiff(after, lexp) || lineDiff(afterLine, null)));
   errs.push(...failed.errors);
   await failed.ctx.close();
   ok('(control) no page errors', !errs.length, errs.join(' | '));
@@ -2613,27 +3005,29 @@ async function runPaged(browser, cfg) {
     await pg.page.evaluate(() => _drBackfillDone);
     await frames(pg.page);
     const today = await todayOf(pg.page);
-    const exp = expectedCard(GATE_RECENT, LP.all, { today, held: true, failed: true });
-    const novExp = expectedCard(GATE_RECENT, LP.nov, { today, held: true, failed: true });
-    const first = await readCard(pg.page);
+    const exp = expectedCard(GATE_RECENT, LP.all, { today, held: true });
+    const novExp = expectedCard(GATE_RECENT, LP.nov, { today, held: true });
+    const first = await readCard(pg.page), firstLine = await readLine(pg.page);
     // Drawn again on the pickers meanwhile.
     const nov = await choose(pg.page, LP.nov);
-    const novCard = await readCard(pg.page);
+    const novCard = await readCard(pg.page), novLine = await readLine(pg.page);
     const back = await choose(pg.page, LP.all);
-    const later = await readCard(pg.page);
+    const later = await readCard(pg.page), laterLine = await readLine(pg.page);
     if (then === 500) {
       ok('the older rows\' read is read page by page: its first page saying there are more, the page asks for the '
          + 'second, at offset 5', pg.out && asked2 && pg.reads.log.some(x => x.round === 1 && x.offset === 5),
         JSON.stringify(pg.reads.log));
     }
     ok(`with ${what}, the history does not come yet: Old Mill Courts' entries stay on their dates, in 2026, no job is `
-       + 'named — not Ridge Fields either, its 2022 entry on the page that failed — and the note says the older entries '
-       + 'could not be loaded yet, as the page drew itself and once November 2026 and All years are chosen',
-      pg.out && !rowsDiff(first, exp) && !noteDiff(first, exp) && nov && !rowsDiff(novCard, novExp) && !noteDiff(novCard, novExp)
-      && back && !rowsDiff(later, exp) && !noteDiff(later, exp),
-      (rowsDiff(first, exp) || noteDiff(first, exp))
-      + (nov ? ` | Nov 2026: ${rowsDiff(novCard, novExp) || noteDiff(novCard, novExp)}` : ' | Nov 2026 not chosen')
-      + ` | later: ${rowsDiff(later, exp) || noteDiff(later, exp)}`);
+       + 'named — not Ridge Fields either, its 2022 entry on the page that failed — and the line over the cards, first '
+       + 'in the stack, says the older entries could not be loaded yet, Cost Booked\'s note saying nothing of it, as the '
+       + 'page drew itself and once November 2026 and All years are chosen',
+      pg.out && !rowsDiff(first, exp) && !noteDiff(first, exp) && !lineDiff(firstLine, GATE_LINE)
+      && nov && !rowsDiff(novCard, novExp) && !noteDiff(novCard, novExp) && !lineDiff(novLine, GATE_LINE)
+      && back && !rowsDiff(later, exp) && !noteDiff(later, exp) && !lineDiff(laterLine, GATE_LINE),
+      (rowsDiff(first, exp) || noteDiff(first, exp) || lineDiff(firstLine, GATE_LINE))
+      + (nov ? ` | Nov 2026: ${rowsDiff(novCard, novExp) || noteDiff(novCard, novExp) || lineDiff(novLine, GATE_LINE)}` : ' | Nov 2026 not chosen')
+      + ` | later: ${rowsDiff(later, exp) || noteDiff(later, exp) || lineDiff(laterLine, GATE_LINE)}`);
     // The page's try again, let through: every page answers.
     const asked = await Promise.race([retry.asked.p.then(() => true), sleep(12000).then(() => false)]);
     retry.release.open();
@@ -2641,14 +3035,15 @@ async function runPaged(browser, cfg) {
     const failedAt = readOf(pg.reads, 1, 2, 5);
     const gap = asked && failedAt ? readOf(pg.reads, 1, 3).at - failedAt.at : null;
     const lexp = expectedCard(GATE, LP.all, { today });
-    const card = await readCard(pg.page);
+    const card = await readCard(pg.page), line = await readLine(pg.page);
     ok(`  and once a try works the history lands: about 2 s after ${then === 500 ? 'that page failed' : 'the connection dropped'} `
        + 'the page reads every page again by itself, with no reload, and Old Mill Courts\' entries move to 2022 beside '
-       + 'Ridge Fields\' 2022 entry, Archive Oval named — not Ridge Fields — and the note about the older entries gone',
+       + 'Ridge Fields\' 2022 entry, Archive Oval named — not Ridge Fields — and the line over the cards gone',
       asked && inHand && gap >= 1900 && gap <= 6000 && pg.reads.recent === 1 && Boolean(readOf(pg.reads, 1, 3, 5))
-      && !rowsDiff(card, lexp) && Boolean(card) && card.note === `${OM_AWAY_NOTE('2026')}. ${AO_NOTE}` && !noteDiff(card, lexp),
+      && !rowsDiff(card, lexp) && Boolean(card) && card.note === `${OM_AWAY_NOTE('2026')}. ${AO_NOTE}` && !noteDiff(card, lexp)
+      && !lineDiff(line, null),
       `tried again: ${asked}${asked ? `, ${gap} ms after it failed` : ''}; 90-day reads: ${pg.reads.recent}; `
-      + (rowsDiff(card, lexp) || noteDiff(card, lexp)));
+      + (rowsDiff(card, lexp) || noteDiff(card, lexp) || lineDiff(line, null)));
     errs.push(...pg.errors);
     await pg.ctx.close();
   }
@@ -2794,31 +3189,32 @@ async function runRetry(browser, cfg) {
       const retry = heldRetry();
       const pg = await openPage(browser, cfg, { book: RETRY, recent: gateRecent, backfill: 500, serve: retry.serve });
       await pg.fill.answered.p;
-      const shown = await noteStarts(pg.page, FAIL_NOTE, 10000);
+      const shown = await lineComes(pg.page, RETRY_LINE, 10000);
       const today = await todayOf(pg.page);
-      let exp  = expectedCard(RETRY_RECENT, RP.all, { today, held: true, failed: true });
-      let card = await readCard(pg.page);
-      ok('a backfill that fails once — the older rows\' read answering 500 —: within a few seconds Cost Booked\'s note '
-         + 'begins "' + FAIL_NOTE + '", and Kensington Oval, filed under 2023 with Set years, has its 3 entries ($32,500) '
-         + 'on their dates, in 2026, as worked out by hand',
-        pg.out && shown && Boolean(card) && card.note === FAIL_NOTE && !noteDiff(card, exp) && !rowsDiff(card, exp)
-        && cellOf(card, '2026', 'done') === '$32,500' && cellOf(card, '2023', 'done') === null,
-        rowsDiff(card, exp) || noteDiff(card, exp));
+      let exp  = expectedCard(RETRY_RECENT, RP.all, { today, held: true });
+      let card = await readCard(pg.page), line = await readLine(pg.page);
+      ok('a backfill that fails once — the older rows\' read answering 500 —: within a few seconds the line over the '
+         + 'cards, first in the stack, reads "' + RETRY_LINE + '", Cost Booked\'s note carrying none of it, and '
+         + 'Kensington Oval, filed under 2023 with Set years, has its 3 entries ($32,500) on their dates, in 2026, as '
+         + 'worked out by hand',
+        pg.out && shown && !lineDiff(line, RETRY_LINE) && Boolean(card) && card.note === null && !noteDiff(card, exp)
+        && !rowsDiff(card, exp) && cellOf(card, '2026', 'done') === '$32,500' && cellOf(card, '2023', 'done') === null,
+        lineDiff(line, RETRY_LINE) || rowsDiff(card, exp) || noteDiff(card, exp));
       // The page's try again, let through: it answers with every row.
       const asked = await Promise.race([retry.asked.p.then(() => true), sleep(12000).then(() => false)]);
       retry.release.open();
       const inHand = asked && await landed(pg.page);
       const gap = asked ? readOf(pg.reads, 1, 3).at - readOf(pg.reads, 1, 2).at : null;
       exp  = expectedCard(RETRY, RP.all, { today });
-      card = await readCard(pg.page);
+      card = await readCard(pg.page); line = await readLine(pg.page);
       ok('  about 2 s later the page reads the rows again by itself — no reload, no click — and the history lands: '
          + 'Rostraver Athletic, finished in 2025, has its $52,000 in 2025, Kensington Oval\'s $32,500 has moved to 2023, '
-         + 'the year it is filed under, and the note says so, the one about the older entries gone: "' + RETRY_AWAY + '"',
+         + 'the year it is filed under, and the note says so, the line over the cards gone: "' + RETRY_AWAY + '"',
         asked && inHand && gap >= 1900 && gap <= 6000 && pg.reads.recent === 1 && !rowsDiff(card, exp)
         && cellOf(card, '2025', 'done') === '$52,000' && cellOf(card, '2023', 'done') === '$32,500'
-        && Boolean(card) && card.note === RETRY_AWAY && !noteDiff(card, exp),
+        && Boolean(card) && card.note === RETRY_AWAY && !noteDiff(card, exp) && !lineDiff(line, null),
         `tried again: ${asked}${asked ? `, ${gap} ms after it failed` : ''}; 90-day reads: ${pg.reads.recent}; `
-        + (rowsDiff(card, exp) || noteDiff(card, exp)));
+        + (rowsDiff(card, exp) || noteDiff(card, exp) || lineDiff(line, null)));
       errs.push(...pg.errors);
       await pg.ctx.close();
     },
@@ -2829,18 +3225,18 @@ async function runRetry(browser, cfg) {
       const thrice = twice && await until(() => Boolean(readOf(pg.reads, 1, 4)), 15000);
       await frames(pg.page);
       const today = await todayOf(pg.page);
-      const exp  = expectedCard(RETRY_RECENT, RP.all, { today, held: true, failed: true });
-      const card = await readCard(pg.page);
+      const exp  = expectedCard(RETRY_RECENT, RP.all, { today, held: true });
+      const card = await readCard(pg.page), line = await readLine(pg.page);
       const at = n => readOf(pg.reads, 1, n).at;
       const g1 = twice ? at(3) - at(2) : null, g2 = thrice ? at(4) - at(3) : null;
       const full = pg.reads.log.filter(x => x.round === 1 && x.n > 0).length;
-      ok('a backfill that keeps failing keeps the note, and the entries on their dates, and is tried again by itself: '
-         + 'about 2 s after it failed, then 5 s after that — 4 full reads by then, the orphan check\'s and three of the '
-         + 'backfill\'s, each answered 500, and no reload',
+      ok('a backfill that keeps failing keeps the line over the cards, and the entries on their dates, and is tried '
+         + 'again by itself: about 2 s after it failed, then 5 s after that — 4 full reads by then, the orphan check\'s '
+         + 'and three of the backfill\'s, each answered 500, and no reload',
         thrice && g1 >= 1900 && g1 <= 4500 && g2 >= 4900 && g2 <= 9000 && full === 4 && pg.reads.recent === 1
-        && Boolean(card) && card.note === FAIL_NOTE && !noteDiff(card, exp) && !rowsDiff(card, exp),
+        && !lineDiff(line, RETRY_LINE) && Boolean(card) && card.note === null && !noteDiff(card, exp) && !rowsDiff(card, exp),
         `tries ${g1 === null ? 'none' : g1 + ' ms'} and ${g2 === null ? 'none' : g2 + ' ms'} after the one before; `
-        + `${full} full reads; ` + (rowsDiff(card, exp) || noteDiff(card, exp)));
+        + `${full} full reads; ` + (lineDiff(line, RETRY_LINE) || rowsDiff(card, exp) || noteDiff(card, exp)));
       errs.push(...pg.errors);
       await pg.ctx.close();
     },
@@ -2860,16 +3256,16 @@ async function runRetry(browser, cfg) {
       await sleep(Math.max(0, t3 + 7500 - Date.now()));
       const today = await todayOf(pg.page);
       const exp  = expectedCard(RETRY, RP.all, { today });
-      const card = await readCard(pg.page);
+      const card = await readCard(pg.page), line = await readLine(pg.page);
       const own  = readOf(pg.reads, 2, 2);
       const more = own ? pg.reads.log.slice(pg.reads.log.indexOf(own) + 1) : [];
       ok('with a try again pending — the page tried again 2 s after the failure, failed again, and was to try 5 s later — '
-         + 'a poll\'s reload reads the rows anew and its own backfill lands the history, the note about the older entries '
-         + 'gone; and the old tries stop: nothing is read after the reload\'s own reads, past the time the next was due',
+         + 'a poll\'s reload reads the rows anew and its own backfill lands the history, the line over the cards gone; '
+         + 'and the old tries stop: nothing is read after the reload\'s own reads, past the time the next was due',
         twice && reloaded && inHand && pg.reads.recent === 2 && !more.length && !rowsDiff(card, exp)
-        && Boolean(card) && card.note === RETRY_AWAY && !noteDiff(card, exp),
+        && Boolean(card) && card.note === RETRY_AWAY && !noteDiff(card, exp) && !lineDiff(line, null),
         `tried again: ${twice}; reloaded: ${reloaded}; read after the reload's own: ${JSON.stringify(more)}; `
-        + (rowsDiff(card, exp) || noteDiff(card, exp)));
+        + (rowsDiff(card, exp) || noteDiff(card, exp) || lineDiff(line, null)));
       errs.push(...pg.errors);
       await pg.ctx.close();
     });
@@ -2915,7 +3311,7 @@ const HIDDEN_NOTE = 'Includes 3 entries ($7,500) on 3 completed jobs dated in a 
   + 'every entry on each dated after it: Ligonier Valley Fields (Projected Completion 11/15/2025), Scottdale Courts '
   + '(Projected Completion 11/15/2025) and Southmoreland Sod (Projected Completion 11/15/2025). Includes 1 entry ($100) '
   + 'on Jeannette Infield dated in a later year than its Projected Completion 09/30/2023: every entry on that completed '
-  + 'job is dated after the year it finished.' + TAIL_SOME;
+  + 'job is dated after the year it finished.' + TAIL_ONE('Jeannette Infield', '2023', 'the others');
 async function runHidden(browser, cfg) {
   say(`\n${cfg.file} · the one job Set years can file, beside costlier ones it cannot`);
   const { ctx, page, errors } = await openPage(browser, cfg, { book: HIDDEN });
@@ -2925,9 +3321,13 @@ async function runHidden(browser, cfg) {
   const card = await readCard(page);
   ok('2026: Jeannette Infield — finished 09/30/2023, its one entry ($100) keyed in on 03/01/2026, the one job Set years '
      + 'can file — is named in a sentence of its own, not left to "and 1 more" behind three jobs finished 11/15/2025 '
-     + 'whose entries, in December and February, Set years cannot move: "' + HIDDEN_NOTE + '"',
+     + 'whose entries, in December and February, Set years cannot move, and named in the advice too ("Set years can '
+     + 'file Jeannette Infield under 2023"): "' + HIDDEN_NOTE + '"',
     picked && !rowsDiff(card, exp) && Boolean(card) && card.note === HIDDEN_NOTE && !noteDiff(card, exp),
     rowsDiff(card, exp) || noteDiff(card, exp));
+  const OTHERS = '; on the others, the entries need the dates the work was done; ';
+  ok('(control)   with three jobs Set years cannot file, the advice sends them together to the dates the work was '
+     + 'done: "' + OTHERS.slice(2, -2) + '"', picked && Boolean(card) && (card.note || '').includes(OTHERS), card && card.note);
   ok('(control) no page errors', !errors.length, errors.join(' | '));
   await ctx.close();
 }
@@ -2948,10 +3348,13 @@ async function runUntitled(browser, cfg) {
   const link = card && card.links.length === 1 ? card.links[0] : null;
   const opened = await clickNoteSetYears(page);
   ok('  its Set years — the two having finished in different years — opens the panel on Completed and every year ("All '
-     + 'years"), listing both', Boolean(link) && link.onclick === "openHomeYears('done','*')" && link.onclick === exp.setYears
+     + 'years"), listing both (openHomeYears(\'done\',\'*\',\'\'))', Boolean(link) && link.onclick === "openHomeYears('done','*','')"
+    && link.onclick === exp.setYears
     && Boolean(opened) && opened.open && same(opened.stage, { value: 'done', shown: 'Completed' })
     && same(opened.year, { value: '*', shown: 'All years' }) && same(opened.listed, ['Untitled Project', 'Untitled Project']),
     JSON.stringify([link, opened]));
+  ok('  and "Move ticked jobs to" starts on From dates — no one year fits the two — not on the year before this one',
+    Boolean(opened) && same(opened.bulk, { value: '', shown: 'From dates' }), JSON.stringify(opened && opened.bulk));
   ok('(control) no page errors', !errors.length, errors.join(' | '));
   await ctx.close();
 }
@@ -3113,11 +3516,11 @@ async function runNaming(browser, cfg, acc) {
   const Y26_NOTE = 'Includes 2 entries ($10,000) on Month End Slip dated in a later month than its Projected Completion '
     + '04/30/2026: every entry on that completed job is dated after it. Includes 2 entries ($5,000) on Kingston Oval '
     + 'dated in a later year than its Projected Completion 05/19/2023: every entry on that completed job is dated after '
-    + 'the year it finished.' + TAIL_SOME;
+    + 'the year it finished.' + TAIL_ONE(KO, '2023', MX);
   ok('2026, by month: each job in a sentence of its own, neither hidden behind the other — Month End Slip first, its '
      + 'May entries costing more, in a later month than its 04/30/2026 Projected Completion, then Kingston Oval, every '
-     + 'entry dated after the year it finished; no rain-out; Set years offered for a job whose every entry is after the '
-     + 'year it finished, the dates the work was done for the other: "' + Y26_NOTE + '"',
+     + 'entry dated after the year it finished; no rain-out; Set years offered for Kingston Oval, by name, the one job '
+     + 'it can file, and the dates the work was done for Month End Slip, by name: "' + Y26_NOTE + '"',
     picked && !rowsDiff(card, exp) && card.note === Y26_NOTE && !noteDiff(card, exp),
     rowsDiff(card, exp) || noteDiff(card, exp) || (card && card.note));
   const opened26 = await clickNoteSetYears(page);
@@ -3480,6 +3883,355 @@ async function runTouch(browser, cfg) {
   ok('(control)   and no page errors on the phones', !phoneErrors.length, phoneErrors.join(' | '));
 }
 
+// ── The names book: a name two filed jobs share, listed once ───────────────
+const NAMES_FOUR_WHO = 'Brentwood Park, Hempfield North (2 jobs) and Mars Area';
+const NAMES_FIVE_WHO = 'Brentwood Park, Hempfield North (2 jobs), Mars Area and 1 more';
+async function runNames(browser, cfg) {
+  say(`\n${cfg.file} · two filed jobs sharing a name`);
+  const { ctx, page, errors } = await openPage(browser, cfg, { book: NAMES });
+  const o = { today: await todayOf(page) };
+  let exp  = expectedCard(NAMES, NM.all, o);
+  let card = await readCard(page);
+  const ALL = `5 entries ($37,000) dated in 2026 count in 2020, 2021, 2022, 2023 and 2024, the years ${NAMES_FIVE_WHO} are filed under with Set years.`;
+  ok('five completed jobs filed with Set years, two of them both called Hempfield North: under All years the note lists '
+     + 'the shared name once, with how many, and "1 more" counts the one job left: "' + ALL + '"',
+    !rowsDiff(card, exp) && Boolean(card) && card.note === ALL && !noteDiff(card, exp), rowsDiff(card, exp) || noteDiff(card, exp));
+  let picked = await choose(page, NM.q326);
+  exp  = expectedCard(NAMES, NM.q326, o);
+  card = await readCard(page);
+  const Q3 = `5 entries ($37,000) dated in Q3 2026 count in 2020, 2021, 2022, 2023 and 2024, the years ${NAMES_FIVE_WHO} are filed under with Set years, with no month.`;
+  ok('Q3 2026, the five dated in it, alike: "' + Q3 + '"',
+    picked && !rowsDiff(card, exp) && Boolean(card) && card.note === Q3 && !noteDiff(card, exp), rowsDiff(card, exp) || noteDiff(card, exp));
+  const tile = await tipOf(page, 'cost|*|total'), sep = await tipOf(page, 'cost|2026-09|total');
+  const LEFT_Q3  = ` Left out: 5 entries ($37,000) dated in Q3 2026 count in 2020, 2021, 2022, 2023 and 2024, the years ${NAMES_FIVE_WHO} are filed under with Set years.`;
+  const LEFT_SEP = ` Left out: 4 entries ($34,000) dated in Sep 2026 count in 2021, 2022, 2023 and 2024, the years ${NAMES_FOUR_WHO} are filed under with Set years.`;
+  ok('  and the breakdowns\' "Left out:" alike: Q3 2026\'s Cost Booked, "… ' + NAMES_FIVE_WHO + ' are filed under …", and '
+     + 'September\'s row, its four, "… ' + NAMES_FOUR_WHO + ' are filed under …"',
+    Boolean(tile) && tile.how.endsWith(LEFT_Q3) && tile.how === expectedTip(exp, 'cost|*|total').how
+    && Boolean(sep) && sep.how.endsWith(LEFT_SEP) && sep.how === expectedTip(exp, 'cost|2026-09|total').how,
+    JSON.stringify([tile && tile.how, sep && sep.how]));
+  picked = await choose(page, NM.sep);
+  exp  = expectedCard(NAMES, NM.sep, o);
+  card = await readCard(page);
+  const SEP = `4 entries ($34,000) dated in September 2026 count in 2021, 2022, 2023 and 2024, the years ${NAMES_FOUR_WHO} are filed under with Set years, with no month.`;
+  ok('September 2026, the four dated in it: Mars Area named, where the shared name, listed twice, took its place: "' + SEP + '"',
+    picked && !rowsDiff(card, exp) && Boolean(card) && card.note === SEP && !noteDiff(card, exp), rowsDiff(card, exp) || noteDiff(card, exp));
+  ok('(control) no page errors', !errors.length, errors.join(' | '));
+  await ctx.close();
+}
+
+// ── The remedy book: the advice names the one job meant ────────────────────
+async function runRemedy(browser, cfg) {
+  say(`\n${cfg.file} · the advice names the job meant`);
+  const { ctx, page, errors } = await openPage(browser, cfg, { book: REMEDY });
+  const o = { today: await todayOf(page) };
+  let picked = await choose(page, RM.q226);
+  let exp  = expectedCard(REMEDY, RM.q226, o);
+  let card = await readCard(page);
+  const Q2 = `Includes 2 entries ($9,000) on ${SHO} dated in a later year than its Projected Completion 09/30/2024: every `
+    + `entry on that completed job is dated after the year it finished. Includes 1 entry ($5,000) on ${MAF} dated in a `
+    + `later month than its Projected Completion 05/15/2026: every entry on that completed job is dated after it. ${MAF} `
+    + 'finished in Q2 2026 by its Projected Completion 05/15/2026, but 1 of its entries ($2,500) is dated after Q2 2026 and '
+    + 'counts where it is dated.' + TAIL_ONE(SHO, '2024', MAF);
+  ok(`Q2 2026: one job Set years can file — ${SHO}, finished in 2024, keyed in in May — and one it cannot, ${MAF}, named `
+     + 'for its June entry and for its July one: the advice names each, as text, and tells the second as one job ("on '
+     + `${MAF}", not "on the others"): "${Q2}"`,
+    picked && !rowsDiff(card, exp) && Boolean(card) && card.note === Q2 && card.markup === 0 && !noteDiff(card, exp),
+    rowsDiff(card, exp) || noteDiff(card, exp) || `markup in the note: ${card && card.markup}`);
+  picked = await choose(page, RM.y26);
+  exp  = expectedCard(REMEDY, RM.y26, o);
+  card = await readCard(page);
+  const Y26 = `Includes 3 entries ($11,500) on 2 completed jobs dated in a later month than their Projected Completion, every `
+    + `entry on each dated after it: ${MAF} (Projected Completion 05/15/2026) and ${RPI} (Projected Completion 08/14/2026). `
+    + `Includes 2 entries ($9,000) on ${SHO} dated in a later year than its Projected Completion 09/30/2024: every entry on `
+    + 'that completed job is dated after the year it finished.' + TAIL_ONE(SHO, '2024', 'the others');
+  ok(`2026: the one job Set years can file named, ${SHO}, beside two it cannot, sent together to the dates the work was `
+     + `done: "${Y26}"`,
+    picked && !rowsDiff(card, exp) && Boolean(card) && card.note === Y26 && card.markup === 0 && !noteDiff(card, exp),
+    rowsDiff(card, exp) || noteDiff(card, exp) || `markup in the note: ${card && card.markup}`);
+  const OTHERS = '; on the others, the entries need the dates the work was done; ';
+  ok('(control)   with two jobs Set years cannot file, the advice keeps "' + OTHERS.slice(2, -2) + '"',
+    picked && Boolean(card) && (card.note || '').includes(OTHERS), card && card.note);
+  ok('(control) no page errors', !errors.length, errors.join(' | '));
+  await ctx.close();
+}
+
+// ── The link book: the note's Set years, a job ticked and moved ────────────
+async function runLink(browser, cfg) {
+  say(`\n${cfg.file} · the note's Set years, a job ticked and moved`);
+  const pg = await openPage(browser, cfg, { book: LINK });
+  const { page } = pg;
+  const o = { today: await todayOf(page) };
+  // The heading's Set years… on a period's year.
+  let picked = await choose(page, { year: '2023', part: '' });
+  const heading = picked ? await clickNoteSetYears(page, '#home-content .stage-years-btn') : null;
+  ok('(control) the heading\'s Set years…, 2023 chosen on the pickers, opens on 2023 and still starts "Move ticked jobs '
+     + 'to" on the year before the one it lists, 2022',
+    Boolean(heading) && heading.open && same(heading.year, { value: '2023', shown: '2023' })
+    && same(heading.bulk, { value: '2022', shown: '2022' }), JSON.stringify(heading));
+  picked = await choose(page, { year: '', part: '' });
+  let exp  = expectedCard(LINK, RP.all, o);
+  let card = await readCard(page);
+  const NOTE = 'Includes 2 entries ($20,000) on Hempfield North dated in a later year than its Projected Completion '
+    + '05/19/2023: every entry on that completed job is dated after the year it finished.' + TAIL_THE('2023');
+  ok('(control) Hempfield North, finished 05/19/2023, its entries dated in 2026: under All years the note names it and '
+     + 'offers Set years for 2023, a button: "' + NOTE + '"',
+    picked && !rowsDiff(card, exp) && Boolean(card) && card.note === NOTE && !noteDiff(card, exp) && card.links.length === 1,
+    rowsDiff(card, exp) || noteDiff(card, exp) || JSON.stringify(card && card.links));
+  // A real click on the note's Set years; the job ticked and Move pressed, as
+  // the panel opened.
+  let opened = null, moved = null, why = '';
+  try {
+    await closeTip(page);
+    await page.locator('#home-content .stage-note .stage-note-link').click({ timeout: 5000 });
+    await page.waitForSelector('#home-years-overlay.open', { timeout: 5000 });
+    opened = await yearsPanel(page);
+    await page.locator('#home-years-body tbody tr', { hasText: HN }).locator('input[type="checkbox"]').click({ timeout: 5000 });
+    await page.locator('#home-years-body .home-years-bulk button', { hasText: 'Move' }).click({ timeout: 5000 });
+    moved = await yearsPanel(page);
+    await page.click('#home-years-overlay .home-years-foot .btn', { timeout: 5000 });
+  } catch (e) { why = String(e && e.message || e).split('\n')[0]; }
+  ok('a click on the note\'s Set years opens the panel on Completed and 2023, listing Hempfield North, with "Move ticked '
+     + 'jobs to" on 2023, the year the note says — not 2022, the year before the one listed',
+    Boolean(opened) && opened.open && same(opened.stage, { value: 'done', shown: 'Completed' })
+    && same(opened.year, { value: '2023', shown: '2023' }) && same(opened.listed, [HN])
+    && same(opened.bulk, { value: '2023', shown: '2023' }), why || JSON.stringify(opened));
+  // Saved as the page saves a job, a moment after.
+  const key = cfg.project + 'hn';
+  await until(() => Boolean(pg.saved[key]), 5000);
+  exp  = expectedCard(LINK, RP.all, { ...o, hand: LINK_SET });
+  card = await readCard(page);
+  const row = moved && moved.rows.find(r => r[1] === HN);
+  const AWAY = `2 entries ($20,000) dated in 2026 count in 2023, the year ${HN} is filed under with Set years.`;
+  ok('ticking Hempfield North and pressing Move files it under 2023 — the panel says it moved, counted by "year set by '
+     + 'hand", and the job is saved so — and its 2 entries ($20,000) count in 2023 on Cost Booked, the note naming the year '
+     + 'it is filed under and its advice gone: "' + AWAY + '"',
+    !why && Boolean(row) && /^2023/.test(row[3]) && /moved/.test(row[3]) && row[4] === 'year set by hand'
+    && Boolean(pg.saved[key]) && pg.saved[key]['home-year'] === '2023' && !rowsDiff(card, exp)
+    && cellOf(card, '2023', 'done') === '$20,000' && Boolean(card) && card.note === AWAY && !noteDiff(card, exp) && !card.links.length,
+    why || `${JSON.stringify(row)}; saved under ${pg.saved[key] && pg.saved[key]['home-year']}; `
+      + (rowsDiff(card, exp) || noteDiff(card, exp)));
+  ok('(control) no page errors', !pg.errors.length, pg.errors.join(' | '));
+  await pg.ctx.close();
+}
+
+// ── The outage book: the older rows' read failing, the jobs read whole ─────
+// The boot's older rows' read answers 500, and so does every try of it after
+// (the boot round's 3rd read of every row and on); the 90-day read and each
+// job's own read answer. A poll's reload's own older rows' read is held
+// until `reload.release` is opened.
+async function runOutage(browser, cfg) {
+  say(`\n${cfg.file} · the older rows' read failing, the jobs read whole one by one`);
+  const reload = { asked: deferred(), release: deferred() };
+  const pg = await openPage(browser, cfg, { book: OUTAGE, recent: gateRecent, backfill: 500, serve: read => (
+    read.kind !== 'full' ? null
+    : read.round === 1 && read.n >= 3 ? { status: 500 }
+    : read.round === 2 && read.n === 2 && !read.offset ? (reload.asked.open(), { hold: reload.release.p }) : null) });
+  const { page } = pg;
+  await pg.fill.answered.p;
+  const today = await todayOf(page);
+  let waiting = OUTAGE.projects.map(p => p.id);
+  let want = loadLine(OUTAGE, waiting, false);
+  const shown = await lineComes(page, want, 10000);
+  let line = await readLine(page);
+  const exp0 = expectedCard({ ...OUTAGE, entries: OUTAGE.entries.filter(e => e[1] === KEYED_IN) }, RP.all, { today, held: true });
+  const card0 = await readCard(page);
+  const done = { jobs: await shownOf(page, 'done|*|jobs'), contract: await shownOf(page, 'done|*|contract') };
+  ok('the older rows\' read failing, every job waits, and one line over the cards says so for every job, the 2 completed '
+     + 'jobs filed with Set years among them — "' + want + '" — first in the stack, the Completed card beneath it with its '
+     + 'figures (3 jobs, $200,000 contract), Cost Booked\'s note saying nothing of it',
+    pg.out && shown && !lineDiff(line, want) && same(line.after, ['Completed', 'In Progress', 'Awarded', 'Cost Booked'])
+    && done.jobs === '3' && done.contract === '$200,000' && !rowsDiff(card0, exp0) && !noteDiff(card0, exp0),
+    lineDiff(line, want) || rowsDiff(card0, exp0) || noteDiff(card0, exp0) || JSON.stringify([line.after, done]));
+  // Each job read whole by its own Daily Tracking's Reload, in turn: the line
+  // the Home tab draws when it is shown again.
+  const readOut = async id => {
+    const why = await readWhole(pg, id);
+    waiting = waiting.filter(x => x !== id);
+    want = loadLine(OUTAGE, waiting, false);
+    return { why, line: await readLine(page) };
+  };
+  let r = await readOut('ra');
+  ok('Rostraver Athletic read whole by its own Daily Tracking\'s Reload, every step a click: the line speaks for the 4 '
+     + 'jobs still waiting, by how many — "' + want + '"', !r.why && !lineDiff(r.line, want), r.why || lineDiff(r.line, want));
+  r = await readOut('cs');
+  ok('California Sod read whole too: the 3 still waiting are named, a name with markup in it shown as text — "' + want + '"',
+    !r.why && !lineDiff(r.line, want), r.why || lineDiff(r.line, want));
+  r = await readOut('ko');
+  const card2 = await readCard(page);
+  const exp2 = expectedCard(OUTAGE_TWO, RP.all, { today, waiting: new Set(waiting) });
+  ok('Kensington Oval read whole too: the 2 still waiting named, and Kiski Valley Fields, the one job filed with Set '
+     + 'years among them, with its year — "' + want + '"', !r.why && !lineDiff(r.line, want), r.why || lineDiff(r.line, want));
+  // Cost Booked's own note, whatever else the page says of the failure.
+  const away2 = exp2.notes.join(' ');
+  ok('(control)   Kensington Oval, read whole, counts its entries in 2023, the year it is filed under, and Kiski Valley '
+     + 'Fields, still waiting, its entry on its date, as worked out by hand, the note saying so: "' + away2 + '"',
+    !rowsDiff(card2, exp2) && cellOf(card2, '2023', 'done') === '$25,000' && Boolean(card2) && (card2.note || '').endsWith(away2),
+    rowsDiff(card2, exp2) || (card2 && card2.note));
+  r = await readOut('bv');
+  ok(`${BELLE} read whole too: Kiski Valley Fields alone — "${want}"`, !r.why && !lineDiff(r.line, want),
+    r.why || lineDiff(r.line, want));
+  r = await readOut('kv');
+  const flags = await page.evaluate(() => ({ failed: _drBackfillFailed,
+    recent: typeof _drRecentFailed === 'undefined' ? null : _drRecentFailed }));
+  ok('Kiski Valley Fields read whole, the last job waiting: no line, and the page no longer counts the older rows\' read '
+     + 'as failed (_drBackfillFailed false), nothing being missing',
+    !r.why && !lineDiff(r.line, null) && flags.failed === false && flags.recent !== true,
+    r.why || `${lineDiff(r.line, null)} ${JSON.stringify(flags)}`);
+  // A colleague saves a job: the poll's reload, the server answering again,
+  // its own older rows' read held.
+  await pollAfterSave(pg);
+  const asked = await Promise.race([reload.asked.p.then(() => true), sleep(20000).then(() => false)]);
+  await page.waitForFunction(() => !_jobFiguresTimer, null, { timeout: 10000, polling: 100 }).catch(() => {});
+  await frames(page);
+  const waits = await page.evaluate(() => projectsList.filter(p => !_drHistoryIn(p)).map(p => p.id));
+  line = await readLine(page);
+  ok('a later poll\'s reload, the server answering again, its own older rows\' read held: while its jobs wait — '
+     + `Rostraver Athletic and ${BELLE} among them, their 2025 entries to come — no line over the cards, and no word `
+     + 'anywhere on the tab of entries that could not be loaded',
+    asked && pg.reads.recent === 2 && waits.includes('ra') && waits.includes('bv') && !lineDiff(line, null),
+    `asked: ${asked}; waiting: ${JSON.stringify(waits)}; ${lineDiff(line, null)}`);
+  reload.release.open();
+  const inHand = asked && await landed(page);
+  const exp = expectedCard(OUTAGE, RP.all, { today });
+  const card = await readCard(page);
+  line = await readLine(page);
+  ok('(control)   once that read answers, every job\'s history is in hand: Cost Booked counts every entry as worked out '
+     + 'by hand — Kensington Oval\'s in 2023, Kiski Valley Fields\' in 2021 — with no line over the cards',
+    inHand && !rowsDiff(card, exp) && !noteDiff(card, exp) && !lineDiff(line, null),
+    rowsDiff(card, exp) || noteDiff(card, exp) || lineDiff(line, null));
+  ok('(control) no page errors', !pg.errors.length, pg.errors.join(' | '));
+  await pg.ctx.close();
+}
+
+// ── The down book: every read of the daily rows failing from the boot ──────
+// Every read of the rows answers 500 until the service is back; the page's
+// first try again of the older rows' read — the boot round's 3rd read of
+// every row — is held until then.
+async function runDown(browser, cfg) {
+  say(`\n${cfg.file} · every read of the daily rows failing from the boot`);
+  const retry = heldRetry();
+  let down = true;
+  const pg = await openPage(browser, cfg, { book: DOWN, backfill: 500,
+    serve: read => retry.serve(read) || (down ? { status: 500 } : null) });
+  const { page } = pg;
+  await pg.fill.answered.p;
+  const LINE = loadLine(DOWN, DOWN.projects.map(p => p.id), true);
+  const shown = await lineComes(page, LINE, 10000);
+  const line = await readLine(page);
+  const card = await readCard(page);
+  const done = { jobs: await shownOf(page, 'done|*|jobs'), contract: await shownOf(page, 'done|*|contract'),
+                 actual: await shownOf(page, 'done|*|actual') };
+  ok('every read of the daily rows failing from the boot, the last 90 days\' too: one line over the cards says so of '
+     + 'every entry, not only those more than 90 days old — "' + LINE + '" — first in the stack, the Completed card '
+     + 'beneath it still showing its figures (2 jobs, $170,000 contract, $0 actual cost), and Cost Booked "No daily '
+     + 'entries yet." with no word of it in its note',
+    pg.out && shown && !lineDiff(line, LINE) && same(line.after, ['Completed', 'In Progress', 'Awarded', 'Cost Booked'])
+    && done.jobs === '2' && done.contract === '$170,000' && done.actual === '$0'
+    && Boolean(card) && card.empty === 'No daily entries yet.' && card.note === null,
+    lineDiff(line, LINE) || JSON.stringify([line.after, done, card && card.empty, card && card.note]));
+  // The service answers again; the page's own try again, let through.
+  down = false;
+  const asked = await Promise.race([retry.asked.p.then(() => true), sleep(12000).then(() => false)]);
+  retry.release.open();
+  const inHand = asked && await landed(page);
+  const all = inHand && await page.evaluate(n => getAllDailyRows().length === n, DOWN.rows.length);
+  const today = await todayOf(page);
+  const exp = expectedCard(DOWN, RP.all, { today });
+  const after = await readCard(page), lineAfter = await readLine(page);
+  const actual = await shownOf(page, 'done|*|actual');
+  ok('(control) once the service answers, the page\'s own try again brings every entry — no reload, no click: Cost '
+     + 'Booked as worked out by hand, the Completed card\'s Actual Cost $79,000, and the line gone',
+    asked && all && !rowsDiff(after, exp) && !noteDiff(after, exp) && actual === '$79,000' && !lineDiff(lineAfter, null),
+    `tried again: ${asked}; every row in: ${all}; Actual Cost ${actual}; `
+    + (rowsDiff(after, exp) || noteDiff(after, exp) || lineDiff(lineAfter, null)));
+  ok('(control) no page errors', !pg.errors.length, pg.errors.join(' | '));
+  await pg.ctx.close();
+}
+
+// ── The reload book: a poll's reload while every read of the rows fails ────
+// A healthy boot; then every read of the rows answers 500 while `down`, and
+// a colleague's save brings a poll's reload. The reload's first try again of
+// its older rows' read — the reload round's 3rd read of every row — is held
+// until the service is back. `older`: one job's one entry is 150 days old.
+async function runReload(browser, cfg, older) {
+  say(`\n${cfg.file} · a poll's reload while every read of the daily rows fails, `
+      + (older ? 'one entry older than 90 days' : 'every entry within 90 days'));
+  const D = await browserDays(browser, [5, 20, 35, 45, 60, 70, 140, 150, 170]);
+  const BK = reloadBook(n => D[n], older);
+  const held = { asked: deferred(), release: deferred() };
+  let down = false;
+  const pg = await openPage(browser, cfg, { book: BK, serve: read => {
+    if (read.kind === 'full' && read.round === 2 && read.n === 3 && !read.offset) { held.asked.open(); return { hold: held.release.p }; }
+    return down ? { status: 500 } : null;
+  } });
+  const { page } = pg;
+  const today = await todayOf(page);
+  const exp = expectedCard(BK, RP.all, { today });
+  let card = await readCard(page);
+  ok('(control) a healthy boot: every entry in hand, Cost Booked as worked out by hand',
+    !rowsDiff(card, exp) && !noteDiff(card, exp), rowsDiff(card, exp) || noteDiff(card, exp));
+  down = true;
+  await pollAfterSave(pg);
+  const LINE = loadLine(BK, BK.projects.map(p => p.id), true);
+  const shown = await lineComes(page, LINE, 15000);
+  const line = await readLine(page);
+  card = await readCard(page);
+  const rowsIn = await page.evaluate(() => getAllDailyRows().length);
+  ok('every read of the daily rows failing, a colleague\'s save brings a poll\'s reload: the jobs lose their rows — Cost '
+     + 'Booked "No daily entries yet." — and one line over the cards says every entry could not be loaded, not only the '
+     + 'older ones: "' + LINE + '"',
+    pg.reads.recent === 2 && shown && !lineDiff(line, LINE) && rowsIn === 0 && Boolean(card) && card.empty === 'No daily entries yet.',
+    `90-day reads: ${pg.reads.recent}; ${rowsIn} rows in hand; ` + (lineDiff(line, LINE) || (card && card.empty)));
+  // The service answers again; the page's own try again, let through.
+  down = false;
+  held.release.open();
+  const back = await page.waitForFunction(n => typeof projectsList !== 'undefined' && getAllDailyRows().length === n
+    && projectsList.every(p => _drHistoryIn(p)) && !_jobFiguresTimer, BK.rows.length, { timeout: 15000, polling: 100 })
+    .then(() => true, () => false);
+  await frames(page);
+  card = await readCard(page);
+  const lineBack = await readLine(page);
+  const tried = Boolean(readOf(pg.reads, 2, 3));
+  ok(`${older ? '(control) ' : ''}once the service answers, the page's own try again brings every entry back — no `
+     + 'reload, no click — Cost Booked as worked out by hand, and the line gone'
+     + (older ? '' : ': the reload used to take the failed read for every job\'s whole history and never try again, '
+       + '"No daily entries yet." staying'),
+    back && tried && !rowsDiff(card, exp) && !noteDiff(card, exp) && !lineDiff(lineBack, null),
+    `tried again: ${tried}; every entry back: ${back}; `
+    + (card && card.empty ? `Cost Booked: "${card.empty}"` : rowsDiff(card, exp) || noteDiff(card, exp) || lineDiff(lineBack, null)));
+  ok('(control) no page errors', !pg.errors.length, pg.errors.join(' | '));
+  await pg.ctx.close();
+}
+
+// ── The shrink book: rows removed on the server before the try again ───────
+async function runShrink(browser, cfg) {
+  say(`\n${cfg.file} · rows removed on the server before the older rows' read is tried again`);
+  const retry = heldRetry();
+  const pg = await openPage(browser, cfg, { book: SHRINK, recent: gateRecent, backfill: 500, serve: retry.serve });
+  const { page } = pg;
+  await pg.fill.answered.p;
+  const asked = await Promise.race([retry.asked.p.then(() => true), sleep(12000).then(() => false)]);
+  // Two of California Sod's entries removed on the server meanwhile — a
+  // payroll un-approve — so the try reads fewer rows than the 90-day read had.
+  pg.rows.filter(r => r._projectId === 'cs').slice(0, 2).forEach(r => pg.rows.splice(pg.rows.indexOf(r), 1));
+  retry.release.open();
+  const inHand = asked && await landed(page);
+  const recent = pg.reads.log.find(x => x.kind === 'recent'), tried = readOf(pg.reads, 1, 3);
+  const card = await readCard(page), line = await readLine(page);
+  const tip = await tipOf(page, 'cost|2025|done');
+  ok('rows removed on the server before the try again — two of California Sod\'s four, so the try reads 3 rows where the '
+     + '90-day read had 4 — and Rostraver Athletic\'s 2025 entry ($22,000) lands all the same: Cost Booked counts it in '
+     + '2025, on Completed, and the line over the cards is gone',
+    asked && inHand && Boolean(recent) && recent.sent === 4 && Boolean(tried) && tried.sent === 3
+    && cellOf(card, '2025', 'done') === '$22,000'
+    && same(jobRow(tip, 'Rostraver Athletic'), { cost: '$22,000', entries: '1', subs: ['now Complete'] }) && !lineDiff(line, null),
+    `tried again: ${asked}; the 90-day read sent ${recent && recent.sent}, the try ${tried && tried.sent}; `
+    + `2025 on Completed: ${cellOf(card, '2025', 'done')}; ${lineDiff(line, null)}`);
+  ok('(control) no page errors', !pg.errors.length, pg.errors.join(' | '));
+  await pg.ctx.close();
+}
+
 // Every book, on one page.
 async function runPage(browser, cfg) {
   const acc = { n: 0, named: [], worded: [] };
@@ -3500,8 +4252,12 @@ async function runPage(browser, cfg) {
   await runPaged(browser, cfg);
   await runRetry(browser, cfg);
   await runPoll(browser, cfg);
-  await sideBySide(() => runSeason(browser, cfg), () => runHidden(browser, cfg), () => runUntitled(browser, cfg));
-  await sideBySide(() => runFour(browser, cfg), () => runVisit(browser, cfg));
+  await sideBySide(() => runSeason(browser, cfg), () => runHidden(browser, cfg), () => runUntitled(browser, cfg),
+    () => runNames(browser, cfg));
+  await sideBySide(() => runFour(browser, cfg), () => runVisit(browser, cfg), () => runRemedy(browser, cfg),
+    () => runLink(browser, cfg));
+  await sideBySide(() => runOutage(browser, cfg), () => runDown(browser, cfg), () => runShrink(browser, cfg));
+  await sideBySide(() => runReload(browser, cfg, false), () => runReload(browser, cfg, true));
   await runReturns(browser, cfg);
   await runOdd(browser, cfg);
   await runTouch(browser, cfg);
