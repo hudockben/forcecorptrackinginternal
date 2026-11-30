@@ -20032,8 +20032,8 @@ async function _syncPOHeaderToLines(po, syncCodes) {
     // can fail or be truncated brings it in, and giving up here meant a retitled
     // order, a corrected supplier or a re-coded PO reached the order and never
     // the job. Read once, and only if that pass has not already run.
-    if (!proj._drFullLoaded && !_poPagedRead.has(proj) && lines.some(l =>
-          !proj.dailyRows.some(r => String(r.id) === String(l.po_row_id)))) {
+    if (!proj._drFullLoaded && lines.some(l =>
+          !proj.dailyRows.some(r => String(r.id) === String(l.po_row_id))) && !_poPagedRead.has(proj)) {
       try {
         const answer = await drGetAll({ projectId: projId });
         const fetched = Array.isArray(answer) ? answer : (answer && answer.rows) || [];
