@@ -858,8 +858,8 @@ for (const file of FILES) {
   assert('  the totals row carries the range total', xt[0] === 'Totals' && xt[xh.indexOf('Actual in Range')] === '3200.00', xt.join(','));
   assert('  every line has as many cells as the header',
     xl.every(l => l.split(',').length === xh.length), xl.map(l => l.split(',').length).join(' '));
-  assert('  and the filename says which range',
-    /^financials-.*-worked-2026-01-01-to-2026-03-31-\d{4}-\d{2}-\d{2}\.csv$/.test(xq.captured.download), xq.captured.download);
+  assert('  and the filename says which range, and that it keeps the jobs worked or invoiced in it',
+    /^financials-.*-worked-or-invoiced-2026-01-01-to-2026-03-31-\d{4}-\d{2}-\d{2}\.csv$/.test(xq.captured.download), xq.captured.download);
   const xp = load();
   xp.exportFinancialsCSV();
   const xpl = xp.captured.csv.replace(/^﻿/, '').split('\r\n');
@@ -1171,6 +1171,34 @@ for (const file of FILES) {
   assert('the range menu offers a year only invoiced in', menu.includes('label="2023"'), menu.slice(0, 200));
   const y23 = load('y2023').html();
   assert('  and that year holds the job billed in it', tableCols(y23, 'Old Invoice')['Invoiced in Range'] === '$400.00', JSON.stringify(tableCols(y23, 'Old Invoice')));
+
+  console.log('  — a line with no amount —');
+  // Dated before its figure is in, or kept at $0 as a void: it bills nothing,
+  // as on Home and under the card's list. It put a job worked and billed in
+  // 2025 into Q1 2026, and that job's whole-job Contract, Actual, Net Profit
+  // and Bonus into Q1's totals; and it offered a year nothing was billed in.
+  const BLANKS = [...INVOICED,
+    billedJob({ id: 'bl', name: 'Blank Line Job', job: '25020', contract: 250000, bid: 200000,
+      days: [['2025-06-10', 240000]], invoiced: '240000',
+      invoices: [{ id: 'b1', date: '2025-07-01', amount: '240000' }, { id: 'b2', date: '2026-02-10', amount: '' }] }),
+    billedJob({ id: 'vd', name: 'Voided Invoice Job', job: '25021', contract: 90000, bid: 80000,
+      days: [['2025-05-10', 60000]], invoiced: '90000',
+      invoices: [{ id: 'v1', date: '2025-06-01', amount: '90000' }, { id: 'v2', date: '2026-03-02', amount: '0', number: '1003', note: 'void' }] }),
+    billedJob({ id: 'zo', name: 'Void Only', job: '22001', contract: 100, bid: 50,
+      days: [['', 10]], invoiced: '', invoices: [{ id: 'z1', date: '2022-02-10', amount: '0', note: 'void' }] }),
+  ];
+  const loadB = preset => { const m = loadFinancials(file, BLANKS); m.renderFinancials(); if (preset) m.setPreset(preset); return m; };
+  for (const [preset, what] of [['q2026-1', 'Q1 2026'], ['y2026', '2026']]) {
+    const h = loadB(preset).html();
+    assert(`${what}: a job whose only line in it has no amount — blank, or a $0 void — is not in it`,
+      !h.includes('Blank Line Job') && !h.includes('Voided Invoice Job') && h.includes('Woodland Hills'), h.slice(0, 300));
+    const t = tableCols(h, 'Totals'), t0 = tableCols(load(preset).html(), 'Totals');
+    delete t._n; delete t0._n;
+    assert('  nor are its whole-job figures in the range\'s totals', JSON.stringify(t) === JSON.stringify(t0), JSON.stringify([t, t0]));
+  }
+  const bmenu = loadB().rangeOptions(new Date(2026, 10, 30));
+  assert('a year only a line with no amount is dated in is not offered', !bmenu.includes('label="2022"') && bmenu.includes('label="2023"'),
+    bmenu.slice(0, 300));
 
   console.log('  — export —');
   m26.exportFinancialsCSV();

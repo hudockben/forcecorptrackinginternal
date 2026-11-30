@@ -80,6 +80,9 @@ function makeHarness(src, indexKey, opts) {
     editing: false,
     // A save of the page's own not landed yet (_projSavesPending).
     saving: false,
+    // Reads loadProjects() drops — it failed, or a change of the page's own
+    // was made while it was out — taking nothing in (it returns false).
+    dropReads: 0,
     // Whether loadProjects()'s recovery pass rewrites the index this run.
     rewritesIndex: o.rewritesIndex || (() => false),
     // Ids loadProjects() ends up with, given the index it fetched. Default
@@ -101,6 +104,7 @@ function makeHarness(src, indexKey, opts) {
     set _lastProjIndexTs(v) { world.lastProjIndexTs = v; },
     loadProjects: async () => {
       world.loads++;
+      if (world.dropReads > 0) { world.dropReads--; return false; }
       const index = Array.isArray(world.server) ? world.server : (world.server.ids || []);
       // Mirrors loadProjects(): adopt the stamp that came with the index...
       world.lastProjIndexTs = (world.server && world.server._ts) || 0;
@@ -110,6 +114,7 @@ function makeHarness(src, indexKey, opts) {
         world.lastProjIndexTs = ++world.now;
         world.server = { ids: world.projectIds.slice(), _ts: world.lastProjIndexTs };
       }
+      return true;
     },
   };
   vm.createContext(sandbox);
@@ -234,6 +239,26 @@ const TICKS = 12;
       for (let i = 0; i < TICKS; i++) await h.poll();
       assert('the deferred change lands once, after the save has', h.world.loads === 1,
         `${h.world.loads} loadProjects() calls`);
+    }
+
+    // ── 6c. A read loadProjects() dropped — failed, or overtaken by a change
+    //        of the page's own while it was out — took nothing in: the next
+    //        tick reads again, rather than taking the index as read, and then
+    //        it settles. ──
+    {
+      const h = makeHarness(src, indexKey, {
+        server: { ids: ['a', 'b'], _ts: 500 },
+        projectIds: ['a', 'b'],
+        lastProjIndexTs: 500,
+      });
+      h.world.server = { ids: ['a', 'b', 'g'], _ts: 900 };
+      h.world.dropReads = 1;
+      await h.poll();
+      assert('a dropped read takes nothing in', h.world.loads === 1 && h.world.projectIds.join() === 'a,b',
+        `${h.world.loads} loadProjects() calls, ids ${h.world.projectIds.join()}`);
+      for (let i = 0; i < TICKS; i++) await h.poll();
+      assert('the next tick reads again, and then settles', h.world.loads === 2 && h.world.projectIds.join() === 'a,b,g',
+        `${h.world.loads} loadProjects() calls, ids ${h.world.projectIds.join()}`);
     }
 
     // ── 7. Structural guards the incident also needed. ──

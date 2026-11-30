@@ -139,6 +139,14 @@ for (const file of FILES) {
     () => I._invDate({ date: '2025-12-15' }) === '2025-12-15' && I._invDate({ date: '2025-12-15T05:00:00Z' }) === '2025-12-15'
       && I._invDate({ date: '2025-13-01' }) === '' && I._invDate({ date: '12/15/2025' }) === '' && I._invDate({ date: '' }) === ''
       && I._invDate({}) === '' && I._invDate(null) === '');
+  // 12/15/25 typed into a date box is year 0025 there: no date, so it is
+  // flagged to be dated, not counted in a year 0025 and left out of 2025.
+  check('a year before 1900 is no date — a two-digit year typed in a date box',
+    () => I._invDate({ date: '0025-12-15' }) === '' && I._invDate({ date: '0202-12-15' }) === '' && I._invDate({ date: '1899-12-31' }) === ''
+      && I._invDate({ date: '1900-01-01' }) === '1900-01-01' && I._invDate({ date: '2999-12-31' }) === '2999-12-31' && I._invDate({ date: '3025-01-01' }) === '');
+  check('  and a line dated so counts in no year, under No date',
+    () => same(I._invByYear({ invoices: [{ amount: '3000', date: '0025-12-15' }, { amount: '500', date: '2025-12-02' }] }), { '': 3000, '2025': 500 }),
+    () => JSON.stringify(I._invByYear({ invoices: [{ amount: '3000', date: '0025-12-15' }, { amount: '500', date: '2025-12-02' }] })));
   check('an amount reads as every reader of Invoiced to Date reads it (parseFloat), 0 for none',
     () => I._invAmount('12500.5') === 12500.5 && I._invAmount('') === 0 && I._invAmount('abc') === 0 && I._invAmount(7) === 7);
   const own = { id: 'o', invoiced: '1800' };
@@ -223,6 +231,11 @@ for (const file of FILES) {
       () => p.invoices[0].amount === '1500' && p.invoiced === '1500');
     I.invSet('lg', 'invoiced-to-date', 'date', 'not a date', r.box());
     check('a date that is not one is none', () => p.invoices[0].date === '' && r.tr.classList.has('inv-undated'));
+    I.invSet('lg', 'invoiced-to-date', 'date', '2025-10-31', r.box());
+    I.invSet('lg', 'invoiced-to-date', 'date', '0025-10-31', r.box());
+    check('  nor is one with a two-digit year (0025): the line is left undated, and marked', () => p.invoices[0].date === '' && r.tr.classList.has('inv-undated'));
+    check('  the date box offers years 1900 to 2999 only',
+      () => /<input type="date" value="" aria-label="Invoice date" min="1900-01-01" max="2999-12-31"/.test(I._invBlockHTML(p)), () => I._invBlockHTML(p).slice(0, 400));
     I.invSet('lg', 'invoiced-to-date', 'id', 'x');
     I.invSet('lg', 'invoiced-to-date', 'legacy', true);
     check('only the date, number, amount and note are set from a box', () => p.invoices[0].id === 'invoiced-to-date' && !('legacy' in p.invoices[0]));
@@ -351,7 +364,7 @@ function pollHarness(file, state) {
     let _projSavesOut = 0;
     const apiGet = async () => ({ ids: ['a'], _ts: state.ts });
     const _isEditing = () => false;
-    const loadProjects = async () => { log.push('read the jobs'); _lastProjIndexTs = state.ts; };
+    const loadProjects = async () => { log.push('read the jobs'); _lastProjIndexTs = state.ts; return true; };
     const _homeRedrawData = () => {}, renderHomeTab = () => {}, _procRerender = () => {};
     const renderProjectInfoComputed = () => log.push('drawn');
     ${extractFunction(src, '_indexSig')}

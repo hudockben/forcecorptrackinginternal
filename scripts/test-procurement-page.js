@@ -177,7 +177,7 @@ console.log('\n[tracker.html — wiring]');
     const timers = [];
     const mk = new Function('getProj', 'apiPut', 'patchBidItem', 'renderBidTable', 'saveProjectIndex', '_projBlob', 'localStorage',
       'projectsList', 'PROJECTS_KEY', '_saveProjTimers', 'setTimeout', 'clearTimeout', '_bidRenamedLines', '_projectsLoaded', '_unloadedSaveRefused', '_bidSavesOut',
-      `${fns}; return { updateBidGroupCode, saveProject, _putProjectThenRenamedLines };`);
+      `let _projSaveSeq = 0; ${fns}; return { updateBidGroupCode, saveProject, _putProjectThenRenamedLines };`);
     const page = mk(() => proj, (key, v, opts) => { did.push(['put', key, !!(opts && opts.keepalive)]); return { then: f => f(landed) }; },
       (pid, id) => did.push(['line', pid, id]), () => {}, () => {}, x => x, { setItem() {} }, [proj], 'k', {},
       fn => { timers.push(fn); return timers.length; }, () => {}, {}, true, () => did.push(['refused']), {});
@@ -253,7 +253,7 @@ console.log('\n[tracker.html — wiring]');
   // An order raised here settles like a save: a read out across its POST is let go.
   assert('an order raised from Procurement bumps the save epoch when its POST settles',
     /finally \{[\s\S]*_poNumbersOut\.delete\(number\);[\s\S]*_poSaveEpoch\+\+;\s*\}\s*\}$/.test(requireFn(SRC, 'fctCreatePurchaseOrder')));
-  assert('  and so does a job reload', /await loadProjects\(\);[\s\S]*if \(activeTab === 'procurement'\) _procRerender\(\);/.test(requireFn(SRC, '_pollProjects')));
+  assert('  and so does a job reload', /await loadProjects\(\)[\s\S]*if \(activeTab === 'procurement'\) _procRerender\(\);/.test(requireFn(SRC, '_pollProjects')));
   assert('_procRerender redraws without fetching',
     /FCTProcurement\.rerender\(\)/.test(requireFn(SRC, '_procRerender')));
 
@@ -545,7 +545,7 @@ async function runRenameFlushChecks() {
   const mk = new Function('getProj', 'apiPut', '_doBidItemPut', 'renderBidTable', 'saveProjectIndex', '_projBlob', 'localStorage',
     'projectsList', 'PROJECTS_KEY', '_saveProjTimers', '_biSaveTimers', '_biSavePending', 'setTimeout', 'clearTimeout', '_bidRenamedLines',
     '_projectsLoaded', '_unloadedSaveRefused', '_bidSavesOut',
-    `${fns}; return { updateBidGroupCode, saveProject, _procFlushProjectSaves, _bidSaveOut, get waiting() { return _bidRenamedLines; } };`);
+    `let _projSaveSeq = 0; ${fns}; return { updateBidGroupCode, saveProject, _procFlushProjectSaves, _bidSaveOut, get waiting() { return _bidRenamedLines; } };`);
   // Each save lands a tick after it is sent, and says when it has.
   const later = (what, ok) => new Promise(res => setTimeout(() => { did.push(['landed', what]); res(ok); }, 5));
   const page = mk(() => proj,

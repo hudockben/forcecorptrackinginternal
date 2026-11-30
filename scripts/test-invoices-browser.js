@@ -160,7 +160,20 @@ const block = (page, id) => page.evaluate(id => {
     rows: [...b.querySelectorAll('.inv-table tbody tr')].map(tr => ({
       id: tr.dataset.inv, undated: tr.classList.contains('inv-undated'),
       boxes: [...tr.querySelectorAll('input')].map(i => i.value), disabled: [...tr.querySelectorAll('input')].every(i => i.disabled),
-      note: tr.querySelectorAll('input')[3] ? tr.querySelectorAll('input')[3].placeholder : '', del: Boolean(tr.querySelector('.del-btn')) })),
+      note: tr.querySelectorAll('input')[3] ? tr.querySelectorAll('input')[3].placeholder : '', del: Boolean(tr.querySelector('.del-btn')),
+      // The date box as drawn: with no edge, an edge, or the no-date yellow one.
+      mark: (() => {
+        const i = tr.querySelector('input[type="date"]');
+        if (!i) return null;
+        const cs = getComputedStyle(i);
+        if (cs.borderTopStyle === 'none' || !parseFloat(cs.borderTopWidth)) return 'no edge';
+        const probe = document.createElement('span');
+        probe.style.color = 'var(--yellow)';
+        document.body.appendChild(probe);
+        const yellow = getComputedStyle(probe).color;
+        probe.remove();
+        return cs.borderTopColor === yellow ? 'yellow edge' : 'edge';
+      })() })),
     years: [...b.querySelectorAll('.inv-years-table tr')].map(tr => [...tr.children].map(c => tx(c)).join(' ')),
     add: Boolean(b.querySelector('.inv-add')), empty: tx(b.querySelector('.inv-empty')), note: tx(b.querySelector('.inv-years-note')),
   };
@@ -251,6 +264,11 @@ async function runPage(browser, cfg) {
     ok('a job keyed in before invoices were dated shows its figure as one row with no date, marked, saying where it came from',
       b.total === '$1,800.00' && b.rows.length === 1 && b.rows[0].undated && b.rows[0].boxes[2] === '1800' && b.rows[0].boxes[0] === ''
       && b.rows[0].note === 'Carried over from Invoiced to Date', JSON.stringify(b.rows));
+    // Drawn so: the page's own rule for a box in a table cell drew these
+    // boxes with no edge, and so the yellow on none.
+    ok('  its date box drawn with the no-date yellow edge, the boxes of a dated row with an edge of their own',
+      b.rows[0].mark === 'yellow edge' && (await block(page, 'wh')).rows.every(r => r.mark === 'edge'),
+      JSON.stringify([b.rows[0].mark, (await block(page, 'wh')).rows.map(r => r.mark)]));
     ok('  and the years under the list say it counts in no year until dated',
       b.years.includes('No date $1,800.00 — —') && b.note.includes('$1,800.00 invoiced has no date, so it counts in no year'), JSON.stringify([b.years, b.note]));
     await page.fill(box('lg', 1, 1), '2025-06-30');
@@ -271,7 +289,7 @@ async function runPage(browser, cfg) {
         return { order: cards.map(x => tx(x.querySelector('.stage-name'))), basis: c ? tx(c.querySelector('.stage-basis')) : null,
           tiles: c ? [...c.querySelectorAll('.home-metric-item')].map(t => [tx(t.querySelector('.home-metric-label')), tx(t.querySelector('.home-metric-value')), tx(t.querySelector('.home-metric-sub'))]) : [],
           rows: c ? [...c.querySelectorAll('.stage-table tbody tr')].map(tr => [...tr.children].map(td => tx(td))) : [],
-          note: c ? tx(c.querySelector('.stage-note')) : null };
+          note: c ? tx(c.querySelector('.stage-note')) : null, empty: c ? tx(c.querySelector('.stage-empty')) : null };
       });
       let h = await card();
       ok('Home: Invoiced vs Cost follows Cost Booked, by year of invoice',
@@ -299,6 +317,17 @@ async function runPage(browser, cfg) {
       ok('  its Invoiced figure, clicked, lists the jobs billed in the period',
         same(tip, ['Woodland Hills now In Progress | $2,000 | 1']), JSON.stringify(tip));
       await page.keyboard.press('Escape');
+      // A period with cost and no invoice of its own, every invoice dated —
+      // February's spend, billed in March — is the card's own comparison:
+      // work done and not yet billed. It read "No invoices yet".
+      const PART = '#home-content .stage-period select[aria-label="Period: part of the year"]';
+      await page.selectOption(PART, '02');
+      await page.waitForFunction(() => /Feb 2026/.test(document.querySelector('#home-content').textContent));
+      h = await card();
+      ok('February 2026 — cost booked, no invoice dated in it: Invoiced $0 against the cost, not "No invoices yet"',
+        same(h.rows, [['Feb 2026', '$0', '$700', '-$700', '—']]) && h.tiles[0][1] === '$0' && /^none dated in /.test(h.tiles[0][2])
+        && h.tiles[1][1] === '$700' && h.tiles[2][1] === '-$700' && !h.empty, JSON.stringify([h.rows, h.tiles, h.empty]));
+      await page.selectOption(PART, '');
       await page.selectOption('#home-content .stage-period select', '');
       await page.waitForFunction(() => /by year of invoice/.test(document.querySelector('#home-content').textContent));
       const stage = await page.evaluate(() => {
@@ -313,6 +342,40 @@ async function runPage(browser, cfg) {
       });
       ok('Completed and In Progress carry what their jobs have invoiced, and what is left to bill on their contracts',
         same(stage, { 'Completed': ['$1,800', '$200 left to bill'], 'In Progress': ['$5,000', '$165,000 left to bill'] }), JSON.stringify(stage));
+
+      // Two more completed jobs: one billed past its contract (a change order
+      // billed and never keyed into the revised amount), one with its
+      // retention still to bill. Added up as one figure, the one cancelled
+      // the other and the tile read "$200 left to bill".
+      await page.evaluate(() => {
+        const job = (id, name, contract, billed) => ({ id, 'project-name': name, status: 'Complete', 'contract-amount': contract,
+          dailyRows: [], bidItems: [], invoices: [{ id: id + '1', date: '2025-08-01', amount: billed, number: '', note: '' }] });
+        projectsList.push(job('ob', 'Over Billed', '50000', '60000'), job('rd', 'Retention Due', '40000', '30000'));
+        renderHomeTab();
+      });
+      const doneTile = await page.evaluate(() => {
+        const tx = e => (e ? e.textContent.replace(/\s+/g, ' ').trim() : '');
+        const c = [...document.querySelectorAll('#home-content .stage-stack > .stage-card')].find(x => tx(x.querySelector('.stage-name')) === 'Completed');
+        const t = c && [...c.querySelectorAll('.home-metric-item')].find(x => tx(x.querySelector('.home-metric-label')) === 'Invoiced');
+        return t ? [tx(t.querySelector('.home-metric-value')), tx(t.querySelector('.home-metric-sub')), t.dataset.sb] : null;
+      });
+      ok('a job billed past its contract takes nothing off another\'s: what is left to bill and what was billed over, each its own',
+        doneTile && same(doneTile.slice(0, 2), ['$91,800', '$10,200 left to bill · $10,000 over contract']), JSON.stringify(doneTile));
+      if (doneTile) {
+        const at = `#home-content [data-sb="${doneTile[2]}"]`;
+        await page.evaluate(sel => document.querySelector(sel).scrollIntoView({ block: 'center' }), at);
+        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 50)))));
+        await page.click(at);
+        const left = await page.evaluate(() => {
+          const t = document.querySelector('.stage-tip.pinned');
+          const last = tr => { const c = [...tr.children]; return c[c.length - 1].innerText.replace(/\s+/g, ' ').trim(); };
+          return t ? { rows: [...t.querySelectorAll('tbody tr')].map(last), total: [...t.querySelectorAll('tfoot tr')].map(last) } : null;
+        });
+        ok('  its breakdown\'s Left to Bill, job by job, and a total that adds up the same way',
+          left && same(left.rows, ['$10,000 over', '$10,000', '$200']) && same(left.total, ['$10,200 · $10,000 over']), JSON.stringify(left));
+        await page.keyboard.press('Escape');
+      }
+      await page.evaluate(() => { projectsList = projectsList.filter(p => p.id !== 'ob' && p.id !== 'rd'); renderHomeTab(); });
     }
 
     // ── Financials over a year ──

@@ -697,17 +697,22 @@
       color: var(--muted); padding: 0 0.35rem 0.3rem; border: 0; background: none; }
     .inv-table td { padding: 0.2rem 0.35rem; border: 0; vertical-align: middle; }
     .inv-table th.num, .inv-table td.num input { text-align: right; }
-    .inv-table input { width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+    /* Under .inv-block: the page's own rule for a box in a table cell
+       (td input[type=…]: no border, no background) is the more specific of
+       .inv-table input, and drew these boxes with no edges — and the no-date
+       mark below, a border colour, on no border. */
+    .inv-block .inv-table input { width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
       color: var(--text); font-family: inherit; font-size: 0.82rem; padding: 0.35rem 0.5rem; }
-    .inv-table input:focus { outline: none; border-color: var(--green); }
-    .inv-table input:disabled { color: var(--muted); }
+    .inv-block .inv-table input:focus { outline: none; border-color: var(--green); }
+    .inv-block .inv-table input:disabled { color: var(--muted); }
     .inv-table td:nth-child(1) { width: 9.5rem; min-width: 9.5rem; }
     .inv-table td:nth-child(2) { width: 8rem; min-width: 7rem; }
     .inv-table td:nth-child(3) { width: 9rem; min-width: 8rem; }
     .inv-table td:nth-child(4) { min-width: 10rem; }
     .inv-table td.inv-del { width: 1.8rem; text-align: center; }
-    /* No date: it counts in no year, quarter or month until it has one. */
-    .inv-table tr.inv-undated td:first-child input { border-color: var(--yellow); }
+    /* No date: it counts in no year, quarter or month until it has one. Not
+       while its box has the cursor, which the focus colour shows. */
+    .inv-block .inv-table tr.inv-undated td:first-child input:not(:focus) { border-color: var(--yellow); }
     .inv-empty { font-size: 0.78rem; color: var(--muted); padding: 0.2rem 0 0.4rem; }
     .inv-years-table { margin-top: 0.75rem; border-collapse: collapse; font-size: 0.78rem; font-variant-numeric: tabular-nums; }
     .inv-years-table th { font-size: 0.6rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
@@ -7185,15 +7190,26 @@ function renderHomeTab() {
     return !ys.length ? 'no dates set' : ys.length === 1 ? ys[0] : `${ys[0]} – ${ys[ys.length - 1]}`;
   };
   const marginSub = (t, what) => t.profitBase ? `${fmtPct(marginOf(t))} ${what}` : 'no contract values';
-  // What is left to bill: each contract less what its job has invoiced, over
-  // the jobs that carry a contract — a job billed with none takes nothing
-  // off another's.
-  const leftToBill = c => c.list.reduce((s, j) => s + (j.profitBase ? j.contract - j.invoiced : 0), 0);
+  // What is left to bill: each contract less what its job has invoiced, job
+  // by job, over the jobs that carry a contract. A job billed past its
+  // contract (a change order billed and never keyed into the revised amount)
+  // takes nothing off another's balance — added up as one figure, it hid the
+  // retention still to bill on the next job — and is counted apart; nor does
+  // a job billed with no contract.
+  const leftToBill = c => c.list.reduce((s, j) => s + (j.profitBase ? Math.max(0, j.contract - j.invoiced) : 0), 0);
+  const overBilled = c => c.list.reduce((s, j) => s + (j.profitBase ? Math.max(0, j.invoiced - j.contract) : 0), 0);
   const billSub = t => {
     if (!t.profitBase) return 'no contract values';
-    const left = leftToBill(t);
-    return left >= 0.5 ? `${money0(left)} left to bill` : left <= -0.5 ? `${money0(-left)} over contract` : 'contracts fully billed';
+    const left = leftToBill(t), over = overBilled(t);
+    const said = [];
+    if (left >= 0.5) said.push(`${money0(left)} left to bill`);
+    if (over >= 0.5) said.push(`${money0(over)} over contract`);
+    return said.length ? said.join(' · ') : 'contracts fully billed';
   };
+  // A Left to Bill cell: what is left, what was billed over the contract (in
+  // red), or both on a total over jobs of each kind.
+  const leftText = (left, over) => [left >= 0.5 || over < 0.5 ? money0(left) : '',
+    over >= 0.5 ? `<span style="color:var(--red)">${money0(over)} over</span>` : ''].filter(Boolean).join(' · ');
   // f names the figure a tile shows, which is what its breakdown lists.
   const STAGES = [
     { key: 'done', label: 'Completed', color: statusTextColor('Complete'),
@@ -7615,7 +7631,10 @@ function renderHomeTab() {
   const invoiceCardHTML = () => {
     const keys = [...new Set([...Object.keys(invView.rows), ...Object.keys(costView.rows)])].sort(_homePeriodOrder);
     const t    = ivFig('*');
-    const any  = invView.totals.invoices > 0 || invView.noDateOut.invoices > 0;
+    // Any invoice at all, in this period or another (years): a period with
+    // cost and no invoice of its own is the comparison the card is for —
+    // work done and not yet billed — not "No invoices yet".
+    const any  = invView.years.length > 0 || invView.totals.invoices > 0 || invView.noDateOut.invoices > 0;
     const IV_COLS = [['amount', 'Invoiced'], ['cost', 'Cost Booked'], ['diff', 'Invoiced Less Cost'], ['margin', 'Margin']];
     const tiles = [
       { f: 'amount', label: IV_LABEL.amount, value: money0(t.amount), style: 'color:var(--stage)',
@@ -7781,8 +7800,9 @@ function renderHomeTab() {
                 tot: c => $0(sumOf(c.list, j => j.earned && j.actual)) },
     gp:       { h: () => 'GP Earned', cell: j => CELL.gp(j), tot: c => CELL.gp(c) },
     invoiced: { h: () => 'Invoiced', cell: j => $0(j.invoiced), tot: c => $0(c.invoiced) },
-    left:     { h: () => 'Left to Bill', cell: j => j.profitBase ? signed(j.contract - j.invoiced) : '—',
-                tot:  c => c.profitBase ? signed(leftToBill(c)) : '—' },
+    left:     { h: () => 'Left to Bill',
+                cell: j => j.profitBase ? leftText(Math.max(0, j.contract - j.invoiced), Math.max(0, j.invoiced - j.contract)) : '—',
+                tot:  c => c.profitBase ? leftText(leftToBill(c), overBilled(c)) : '—' },
   };
   // Which columns explain which figure, and how the jobs are ordered: by the
   // figure, high to low, with any job the figure leaves out at the bottom.
@@ -7814,7 +7834,7 @@ function renderHomeTab() {
                        aw:   'Contract value less projected cost — with nothing spent yet, its bid budget — for each job with a contract, added up.' })[st.key],
     margin:   () => 'Total profit ÷ total contract value, over the jobs with a contract — worked on the totals, so a bigger job weighs more.',
     gp:       () => 'Each job earns its contract in proportion to cost to date over projected cost (its % complete). GP earned is that earned share of the contract less cost to date, added up.',
-    invoiced: () => "Each job's invoices added up, whatever date they carry: what it has billed to date. Left to Bill is its contract value less that, on a job with a contract. Invoiced vs Cost, below, has what was billed in each period.",
+    invoiced: () => "Each job's invoices added up, whatever date they carry: what it has billed to date. Left to Bill is its contract value less that, on a job with a contract; a job billed past its contract shows by how much, and takes nothing off another's. Invoiced vs Cost, below, has what was billed in each period.",
   };
   const nameCell = (j, f) => {
     const subs = [];
@@ -9083,6 +9103,16 @@ async function _loadProjectsForReport() {
  * it needs failed, which leaves the list in hand as it was.
  */
 async function loadProjects() {
+  // Over jobs already in hand, what is read stands in for them only if this
+  // page changed none of them while the read was out, and has no change of
+  // its own still to land: the read was answered without it, so the job was
+  // drawn without it, and its next save sent the job as read over it — an
+  // invoice deleted while the jobs poll was reading was back on the card, and
+  // saved back. Such a read is dropped and the list in hand kept (false); the
+  // poll reads again on its next tick. A first read has no jobs in hand, and
+  // nothing is saved before it (saveProject).
+  const _seqAtRead = _projectsLoaded ? _projSaveSeq : null;
+  const _overtaken = () => _seqAtRead !== null && (_projSaveSeq !== _seqAtRead || _projSavesPending());
   // ── New architecture: per-project keys + a lightweight index ──
   // A failed read is not an empty index. Taken for one, it sent the page down
   // the migration branch below, which saved this browser's copy of every job
@@ -9099,6 +9129,7 @@ async function loadProjects() {
     const batchGot = await apiBatchGetChecked(projKeys);
     // Failed, the jobs below would be this browser's copies, taken as the server's.
     if (!batchGot.ok) return _projectsReadFailed();
+    if (_overtaken()) return false;
     const batchResult = batchGot.values;
     _lastProjIndexTs = _indexRaw?._ts || 0;
     // Build the list in index order. A project whose blob is missing on the
@@ -9267,6 +9298,7 @@ async function loadProjects() {
   }
 
   if (Array.isArray(saved) && saved.length) {
+    if (_overtaken()) return false;
     projectsList = saved;
     _projectsLoaded = true;
     projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
@@ -9303,6 +9335,7 @@ async function loadProjects() {
           .map(id => batch['fct_project_' + id])
           .filter(p => p && typeof p === 'object' && p.id);
         if (rescued.length) {
+          if (_overtaken()) return false;
           console.warn('[recovery] project index was empty —', rescued.length,
             'project blob(s) still on the server; restoring and rewriting the index');
           projectsList = rescued;
@@ -9317,6 +9350,7 @@ async function loadProjects() {
     }
   } catch (e) { console.warn('[recovery] empty-index blob scan failed:', e.message); }
 
+  if (_overtaken()) return false;
   projectsList = [];
   _projectsLoaded = true;
   await _loadAndMigrateDailyRows();
@@ -9497,12 +9531,18 @@ async function _loadAndMigrateDailyRows(opts) {
   }, 2000));
 }
 
+// Each change this page makes to its jobs — a whole job's save, a bid line's,
+// the job list's — numbered as it is made. A read of the jobs that was out
+// while one was made was answered without it (loadProjects).
+let _projSaveSeq = 0;
+
 // Save a single project blob (metadata only — dailyRows live in daily_tracking table)
 const _saveProjTimers = {};
 function saveProject(id) {
   const p = getProj(id); if (!p) return;
   // Not from this browser's copy of the job: it would go over the server's.
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  _projSaveSeq++;
   try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
   // Debounce server writes — coalesces rapid field edits into one PUT per project
   clearTimeout(_saveProjTimers[id]);
@@ -9619,6 +9659,7 @@ function patchBidItem(projId, biId) {
   // a line it does not hold, so an edit to a line a colleague had deleted
   // since put the line back on the bid.
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  _projSaveSeq++;
   _biSavePending[biId] = projId;
   clearTimeout(_biSaveTimers[biId]);
   _biSaveTimers[biId] = setTimeout(() => {
@@ -9675,6 +9716,7 @@ function _doBidItemPut(projId, biId, keepalive) {
 // holds nothing the PM typed.
 function saveProjectIndex() {
   if (!_projectsLoaded) { console.warn('[projects] index not saved: the job list has not loaded from the server'); return; }
+  _projSaveSeq++;
   _lastProjIndexTs = Date.now();
   apiPut('fct_projects_index', { ids: projectsList.map(p => p.id), _ts: _lastProjIndexTs });
 }
@@ -19089,10 +19131,13 @@ function _invAmount(v) {
 /** To the cent, so a total of many lines is what they add up to on paper. */
 function _invCents(v) { return Math.round(v * 100) / 100 + 0; }
 
-/** A line's date, YYYY-MM-DD, or '' for none, or for one that is not a date. */
+/** A line's date, YYYY-MM-DD, or '' for none, or for one that is not a date.
+ *  A year before 1900 is no date: 12/15/25 typed into a date box is year 0025
+ *  there, and it put the invoice in a year 0025 — out of 2025, and not under
+ *  No date either, where it is flagged to be dated. */
 function _invDate(line) {
   const d = String((line && line.date) || '').trim().slice(0, 10);
-  return /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d) ? d : '';
+  return /^(19|2\d)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d) ? d : '';
 }
 
 /** The job's invoices, each a copy: its lines, or for a job with none yet,
@@ -19155,7 +19200,7 @@ function _invBlockHTML(p) {
     const lid = escJs(l.id);
     const box = (field, ev) => can ? ` ${ev}="invSet('${pid}','${lid}','${field}',this.value,this)"` : ' disabled';
     return `<tr data-inv="${_cbEsc(l.id)}"${d ? '' : ' class="inv-undated"'}>
-            <td><input type="date" value="${d}" aria-label="Invoice date"
+            <td><input type="date" value="${d}" aria-label="Invoice date" min="1900-01-01" max="2999-12-31"
               title="The date it was billed. With none, it counts in no year, quarter or month"${box('date', 'onchange')}></td>
             <td><input type="text" value="${_cbEsc(l.number || '')}" placeholder="Invoice #" maxlength="40" aria-label="Invoice number"${box('number', 'oninput')}></td>
             <td class="num"><input type="number" step="any" value="${_cbEsc(l.amount == null ? '' : l.amount)}" placeholder="0.00" aria-label="Amount"
@@ -31409,8 +31454,12 @@ function _financialsRows() {
     // were dated, its one Invoiced to Date figure (_invLines).
     const invoiced  = _invTotal(p);
     // Each invoice by its date, for a date range (Invoiced in Range); those
-    // with no date are in no range.
-    const inv       = _invLines(p).map(l => ({ date: _invDate(l), amount: _invAmount(l.amount) }));
+    // with no date are in no range. A line with no amount — dated before its
+    // figure is in, or kept at $0 as a void — carries nothing, as on Home: it
+    // put a job into a range it was neither worked nor billed in, and the
+    // job's whole-job figures into that range's totals.
+    const inv       = _invLines(p).map(l => ({ date: _invDate(l), amount: _invAmount(l.amount) }))
+                        .filter(l => Math.abs(l.amount) >= 0.005);
     const netProfit = invoiced ? _finCents(invoiced - actual) : null;
     const bonus     = invoiced ? _finBonusFor(netProfit, invoiced) : null;
     return {
@@ -31537,7 +31586,11 @@ function _finRangeOptions(today = new Date()) {
   (projectsList || []).forEach(p => {
     (p.dailyRows || []).forEach(r => { if (/^\d{4}-/.test(r.date || '')) years.add(+r.date.slice(0, 4)); });
     // A year a job was only billed in — the final invoice in January.
-    _invLines(p).forEach(l => { const d = _invDate(l); if (d) years.add(+d.slice(0, 4)); });
+    // One with no amount bills nothing there.
+    _invLines(p).forEach(l => {
+      const d = _invDate(l);
+      if (d && Math.abs(_invAmount(l.amount)) >= 0.005) years.add(+d.slice(0, 4));
+    });
   });
   const sel = finFilters.preset || '';
   const opt = (v, label) => `<option value="${v}"${v === sel ? ' selected' : ''}>${label}</option>`;
@@ -31989,7 +32042,8 @@ function exportFinancialsCSV() {
   // A ranged export says which range in its name, so two quarters saved side
   // by side are not told apart by opening them.
   const [lo, hi] = _finBounds();
-  const span = ranged ? '-worked-' + (lo || 'start') + '-to-' + (hi || 'now') : '';
+  // What the range keeps, as the heading says: worked or invoiced in it.
+  const span = ranged ? '-worked-or-invoiced-' + (lo || 'start') + '-to-' + (hi || 'now') : '';
   a.download = 'financials-' + _finDivisionLabel().toLowerCase().replace(/[^a-z0-9]+/g, '-') + span + '-' + _finIso(new Date()) + '.csv';
   a.click();
   URL.revokeObjectURL(a.href);
@@ -36980,9 +37034,12 @@ const _bootReady = (async () => {
     // still waiting out its debounce, was back on the card, and saved back.
     // The read waits for a tick after they have landed.
     if (_projSavesPending()) return;
+    const prevSig = _lastIndexSig;
     _lastIndexSig = sig;
     const polledTs = _raw?._ts || 0;
-    await loadProjects();
+    // Not read — it failed, or this page changed a job while it was out
+    // (loadProjects): the list in hand stands, and the next tick reads again.
+    if (!(await loadProjects())) { _lastIndexSig = prevSig; return; }
     // loadProjects() sets _lastProjIndexTs from the index it fetched, so a
     // value that no longer matches the one we polled means its recovery pass
     // rewrote the index. Adopt what it wrote — otherwise this tab reads its
