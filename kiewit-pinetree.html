@@ -7482,17 +7482,6 @@ function savePurchaseOrders(held) {
           // The server's merge, taken on wherever this tab has nothing newer —
           // after which this tab holds the stored list, and its version.
           _poAdoptOrDefer(j.orders, sent.links, j.updatedAt || null);
-          // An order stored as sent is not in the answer, and nothing else
-          // brought its figures to rows read while this save was owed — by the
-          // backfill, a job's own read or its Reload — which carry the figures
-          // it replaced: the next edit to one in Daily Tracking wrote them back
-          // over the row and, through the row's own sync, over the order. The
-          // server has just written this save's figures to those rows
-          // (writeTabRows), so the copies in hand follow the orders it carried.
-          const back = new Set(j.orders.filter(o => o && o.id != null).map(o => String(o.id)));
-          new Set(Object.keys(sent.lines).concat(Object.keys(sent.fields))).forEach(id => {
-            if (!back.has(id)) _poRowsFollowOrder(purchaseOrders.find(p => p && String(p.id) === id));
-          });
         } else {
           // A server from before this: it wrote no cost rows, so they go from
           // here, and the version is handled as it always was. Not after a
@@ -12951,6 +12940,13 @@ function deletePO(id) {
 // status — used to stamp the PO's codes onto the daily row as well, silently
 // undoing any re-categorization a supervisor had made there. Each delivery's
 // row is on its own job: the order's, or the split it is for.
+// The jobs whose own read stopped at a page (hasMore): its rows are in hand
+// and the rest are not, and reading it again brings the same page. Read again
+// at every keystroke on an order line, a job of more than one page sent its
+// first 10,000 rows each time until the backfill landed and marked it whole.
+// Kept apart from the job record, which is saved whole (_projBlob).
+const _poPagedRead = new WeakSet();
+
 async function _syncPOHeaderToLines(po, syncCodes) {
   for (const projId of _poProjectIds(po)) {
     const proj = getProj(projId);
@@ -12963,7 +12959,7 @@ async function _syncPOHeaderToLines(po, syncCodes) {
     // can fail or be truncated brings it in, and giving up here meant a retitled
     // order, a corrected supplier or a re-coded PO reached the order and never
     // the job. Read once, and only if that pass has not already run.
-    if (!proj._drFullLoaded && lines.some(l =>
+    if (!proj._drFullLoaded && !_poPagedRead.has(proj) && lines.some(l =>
           !proj.dailyRows.some(r => String(r.id) === String(l.po_row_id)))) {
       try {
         const answer = await drGetAll({ projectId: projId });
@@ -12975,6 +12971,7 @@ async function _syncPOHeaderToLines(po, syncCodes) {
         // page (hasMore: a job with more rows than one answer holds): the job's
         // rows were not all read, and marked complete it was never read again.
         if (!(answer && (answer.failed || answer.hasMore))) proj._drFullLoaded = true;
+        else if (answer && answer.hasMore && !answer.failed) _poPagedRead.add(proj);
       } catch (err) {
         console.warn('[po] could not load the job rows for a PO header sync:', err.message);
       }
@@ -13046,7 +13043,7 @@ async function _syncPOLineToRow(po, line, key) {
       // it in Daily Tracking wrote the blanks over the row's job class,
       // installed quantity and re-coded codes.
       let read = false;
-      try {
+      if (!_poPagedRead.has(proj)) try {
         const answer = await drGetAll({ projectId: job.project_id });
         const fetched = Array.isArray(answer) ? answer : (answer && answer.rows) || [];
         fetched.forEach(row => {
@@ -13056,6 +13053,7 @@ async function _syncPOLineToRow(po, line, key) {
         // a row past the first page is on the server all the same.
         read = !(answer && (answer.failed || answer.hasMore));
         if (read) proj._drFullLoaded = true;
+        else if (answer && answer.hasMore && !answer.failed) _poPagedRead.add(proj);
       } catch (err) {
         console.warn('[po] could not load the job rows for a PO sync:', err.message);
       }

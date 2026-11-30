@@ -1693,6 +1693,7 @@ console.log('\n[a cost row this page has not loaded — run]');
     function _lineUnitCostWithTax(l) { return parseFloat(l.unit_cost) || 0; }
   `, ctx);
   PO_SPLIT_FNS.forEach(n => vm.runInContext(requireFn(read('tracker.html'), n, 'tracker.html'), ctx));
+  vm.runInContext('var _poPagedRead = new WeakSet();', ctx);
   vm.runInContext('async ' + requireFn(read('tracker.html'), '_syncPOLineToRow', 'tracker.html'), ctx);
   await vm.runInContext(`_syncPOLineToRow(
     { project_id:'p1', cost_code:'100', sub_code:'A', title:'Stone', supplier:'Acme', po_number:'PO-0007' },
@@ -1763,6 +1764,7 @@ console.log('\n[a failed read of the job\'s rows is not its history — run, on 
     const daily = src.match(/const PO_DAILY_SOURCE = [^\n]*/);
     if (!daily) throw new Error('PO_DAILY_SOURCE not found in ' + f);
     vm.runInContext(daily[0] + `
+      var _poPagedRead = new WeakSet();                  // the page's, beside the syncs
       const proj = { id: 'p1', dailyRows: [] };          // not loaded
       let reads = 0;
       const written = [];
@@ -1906,6 +1908,12 @@ console.log('\n[a failed read of the job\'s rows is not its history — run, on 
       s = await t.line();
       assert(`${f}:   the next sync of the delivery builds none either, and leaves the job unmarked`,
         !standIn(s.rows).length && !s.full && s.threw === null, J({ full: s.full, standIn: standIn(s.rows) }));
+      // Read again at every keystroke, a job of more than one page sent its
+      // first 10,000 rows each time until the backfill marked it whole
+      // (_poPagedRead: one read per job object).
+      s = await t.line();
+      assert(`${f}:   and neither it nor the next reads the job again: the same page would come back (one read in all)`,
+        s.reads === 1 && !standIn(s.rows).length, J({ reads: s.reads }));
     }
     {
       // The page read holds the delivery's row: it takes the delivery's figures.
@@ -1918,9 +1926,11 @@ console.log('\n[a failed read of the job\'s rows is not its history — run, on 
     }
     {
       const t = syncsOn(f, src, PAGE_STOPS);
-      const s = await t.header();
+      let s = await t.header();
       assert(`${f}: a header read that stopped at a page (hasMore) does not mark the job loaded (_drFullLoaded stays off)`,
         s.reads === 1 && !s.full, J({ full: s.full, reads: s.reads }));
+      s = await t.header();
+      assert(`${f}:   and the next header sync does not read the job again (one read in all)`, s.reads === 1, J({ reads: s.reads }));
       assert(`${f}:   (control) and the header sync builds no row`,
         !s.rows.some(x => x.id === 'row-1') && s.written === 0 && s.threw === null, J(s.rows.map(x => x.id)));
     }
@@ -2067,18 +2077,18 @@ console.log('\n[a job read from storage starts with none of its rows read — th
 
 console.log('\n[a save that lands: the rows in hand follow the orders it carried — run, on each page]');
 {
-  // A row read while an order's save was owed — by the backfill, the job's own
-  // read or its Reload in Daily Tracking — carries the figures that save
-  // replaced. Stored as sent, the order is not in the server's answer (its
-  // `orders` are those that came out different), and nothing brought its
-  // figures to that row: the next edit of the row in Daily Tracking PUT the old
-  // ones back over it and, through the server's row-to-order sync, over the
-  // order. Now every order the save carried edits for (its fields or its
-  // deliveries' keys) that the answer does not return has its rows in hand
-  // follow it (_poRowsFollowOrder); one the answer returns is taken on by
-  // _poAdoptOrDefer, whose adoption has its rows follow it.
-  // scripts/test-po-failed-read-browser.js walks both reads in a browser. Here
-  // the page's savePurchaseOrders runs against a fetch answered by hand, with
+  // A save that lands leaves the rows in hand to the paths that already
+  // handle them: an order the answer returns goes to _poAdoptOrDefer, whose
+  // adoption waits while a box has the focus; one stored as sent is followed
+  // by nothing. For a while (f62c2bc) every order a save carried had its rows
+  // in hand follow it at once (_poRowsFollowOrder): that redrew Daily Tracking
+  // under the cursor, so a delivery being typed was saved at the order's old
+  // cost and a crew row's "8.5" became 8; it rewrote rows the save had not
+  // touched ('40.0000' from the server read as unlike '40'); and it put back a
+  // row whose own write was still out. It was taken out. (A row read while a
+  // save was owed keeps the figures that save replaced until the next read:
+  // a known limit, older than this, by the job's Reload.)
+  // The page's savePurchaseOrders runs against a fetch answered by hand, with
   // _poAdoptOrDefer and _poRowsFollowOrder stubbed to say what they are given.
   const settle = () => new Promise(r => setTimeout(r, 20));
   for (const f of ['tracker.html', 'paving.html', 'kiewit-pinetree.html']) {
@@ -2138,9 +2148,8 @@ console.log('\n[a save that lands: the rows in hand follow the orders it carried
     t(`reply(0, { ok: true, updatedAt: 'V1', orders: [Object.assign(JSON.parse(JSON.stringify(purchaseOrders[2])), { supplier: 'Pit 9' })] })`);
     await settle();
     let cs = callsSince(0);
-    assert(`${f}: a save that lands with a current server's answer: the rows in hand follow each order it carried that the answer does not return — a's delivery, b's title — this page's own copy of each, once the answer is taken on`,
-      cs.length === 3 && 'adopt' in cs[0] && JSON.stringify(followed(cs).sort()) === '["a","b"]'
-      && cs.slice(1).every(c => 'follow' in c && c.own), JSON.stringify(cs));
+    assert(`${f}: a save that lands with a current server's answer follows no order's rows itself: not a's delivery, not b's title — only the answer's own orders are taken on`,
+      cs.length === 1 && 'adopt' in cs[0] && followed(cs).length === 0, JSON.stringify(cs));
     assert(`${f}:   (control) the answer's own orders go to _poAdoptOrDefer, with the version: c, whose rows follow it there`,
       'adopt' in (cs[0] || {}) && JSON.stringify(cs[0].adopt) === '["c"]' && cs[0].at === 'V1' && !followed(cs).includes('c'),
       JSON.stringify(cs));
@@ -2154,8 +2163,8 @@ console.log('\n[a save that lands: the rows in hand follow the orders it carried
        reply(1, { ok: true, updatedAt: 'V2', orders: [] })`);
     await settle();
     cs = callsSince(n);
-    assert(`${f}: an order carried with a field and a delivery's figures, stored as sent: its rows follow it, once`,
-      JSON.stringify(followed(cs)) === '["c"]' && cs.every(c => !('follow' in c) || c.own), JSON.stringify(cs));
+    assert(`${f}: an order carried with a field and a delivery's figures, stored as sent: nothing follows its rows from the save`,
+      followed(cs).length === 0, JSON.stringify(cs));
 
     // A server from before this (no orders in its answer) and a save that
     // does not land: neither says what was stored, and nothing follows.
@@ -3383,6 +3392,7 @@ console.log('\n[a delivery\'s figures are kept key by key, and the tabs write no
     `, ctx);
     liftTab(src, f, ctx, ['fmt', 'qfmt', '_poStampWhen', '_ensurePOLineRow', '_handlePOEvent', 'deletePOLine', 'deletePO',
                           '_poAdoptServerOrders', '_poMergeLine', '_poRowsFollowOrder']);
+    vm.runInContext('var _poPagedRead = new WeakSet();', ctx);
     ['_syncPOHeaderToLines', '_syncPOLineToRow'].forEach(n => vm.runInContext('async ' + requireFn(src, n, f), ctx));
     const t = e => vm.runInContext(e, ctx);
     const fire = (sel, value) => {

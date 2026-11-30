@@ -784,17 +784,15 @@ const STAGE_TILES = {
 // (It read the first card's top, and kept it only where that was above 0:
 // under the bars, or above a phone's screen, a card was not kept, and one
 // above it growing as older rows landed moved the card being read.)
+// Round 10: the card is read at the very top of renderHomeTab, before the
+// phone's project cards above the tab are drawn anew, whose change of height
+// moved the stage cards too (_homeKeepRead), and put back after the write
+// (_homeKeepApply). It was read just before the write (round 9).
 const KEEP_BEFORE = [
-  "  const cardsAt = () => [...document.querySelectorAll('#home-content .stage-stack > .stage-card')];",
-  '  const seen = Math.max(0, window.visualViewport ? window.visualViewport.offsetTop : 0,',
-  "    ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));",
-  '  const cardsWas = cardsAt();',
-  "  let held = -1, edge = 'top', heldAt = 0;",
-  '  if (cardsWas.length && cardsWas[0].getBoundingClientRect().top < seen) {',
-  '    held = cardsWas.findIndex(c => c.getBoundingClientRect().bottom > seen);',
-  "    if (held < 0) { held = cardsWas.length - 1; edge = 'bottom'; }",
-  '    heldAt = cardsWas[held].getBoundingClientRect()[edge];',
-  '  }',
+  "  // Read before the phone's project cards above the tab are drawn anew: their",
+  '  // change of height moves the stage cards too (_homeKeepRead).',
+  '  const keepAt = _homeKeepRead();',
+  '  if (window.innerWidth <= 768) renderMobileProjCards();',
 ].join('\n');
 const KEEP_WRITE = [
   '  _homeWriting = true;',
@@ -804,13 +802,7 @@ const KEEP_WRITE = [
   '    else host.innerHTML = homeHTML;',
   '  } finally { _homeWriting = false; }',
 ].join('\n');
-const KEEP_AFTER = [
-  '  const cardNow = held >= 0 ? cardsAt()[held] : null;',
-  '  if (cardNow) {',
-  '    const by = Math.round(cardNow.getBoundingClientRect()[edge] - heldAt);',
-  '    if (by) _homeScrollKeep(by);',
-  '  }',
-].join('\n');
+const KEEP_AFTER = '  _homeKeepApply(keepAt);';
 const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 for (const file of FILES) {
@@ -922,7 +914,7 @@ for (const file of FILES) {
     // WRITE_ANY holds the write alone, whatever comes between it and the
     // deadline note.
     const WRITE = new RegExp("\\n  const host = document\\.getElementById\\('home-content'\\);\\n[\\s\\S]*?\\n"
-      + reEsc(`${KEEP_BEFORE}\n${KEEP_WRITE}\n${KEEP_AFTER}\n`) + '  DL_DRAFT\\.forEach\\([^\\n]*\\);\\n  _stageTipAfterRender\\(\\);\\n  loadDeadlines\\(\\);');
+      + reEsc(`${KEEP_WRITE}\n${KEEP_AFTER}\n`) + '  DL_DRAFT\\.forEach\\([^\\n]*\\);\\n  _stageTipAfterRender\\(\\);\\n  loadDeadlines\\(\\);');
     const WRITE_ANY = /\n  const host = document\.getElementById\('home-content'\);\n[\s\S]*?\n  _homeWriting = true;\n  try \{\n    kept = keep && _homeWriteAround\(host, homeHTML, pickers\);\n    if \(kept\) syncYearOptions\(\);\n    else host\.innerHTML = homeHTML;\n  \} finally \{ _homeWriting = false; \}\n(?:[\s\S]*?\n)?  DL_DRAFT\.forEach\([^\n]*\);\n  _stageTipAfterRender\(\);\n  loadDeadlines\(\);/;
     assert('  the breakdown is rebuilt on every draw, and a pinned one follows its figure once the tab is written, around the pickers (_homeWriteAround) or whole (host.innerHTML), and once the card the reader is on is kept where it stood on screen — read before the write against the top of what the reader can see (the bottom of the sticky header and tab bar, or the screen\'s own top: visualViewport.offsetTop), the first card whose bottom is below that by its top, or the last card\'s bottom with every card above it, the window scrolled by its change after the write (_homeScrollKeep) — so the breakdown opens where its figure now stands',
       home.includes('_homeStageTipBuild = (key, full) =>') && WRITE.test(home),
@@ -3626,6 +3618,10 @@ for (const file of STAGE_FILES) {
       const _homeScrollKeep = by => log.push('window scrolled by ' + by + (_homeWriting ? ', still writing' : ''));
       const _stageTipAfterRender = () => log.push('pinned breakdown found again');
       const loadDeadlines = () => log.push('deadlines');
+      // Round 10 reads the card at renderHomeTab's top, outside the part run here.
+      ${optionalFunction(SRC, '_homeKeepRead')}
+      ${optionalFunction(SRC, '_homeKeepApply')}
+      const keepAt = typeof _homeKeepRead === 'function' ? _homeKeepRead() : null;
       const host0 = document.getElementById('home-content');
       const own = Object.getOwnPropertyDescriptor(window.Element.prototype, 'innerHTML');
       Object.defineProperty(host0, 'innerHTML', { configurable: true, get() { return own.get.call(this); },
@@ -3815,13 +3811,21 @@ for (const file of STAGE_FILES) {
   // letting the page's own scroll pass, once.
   const scrollKeepSrc = optionalFunction(SRC, '_homeScrollKeep');
   const OWN_SCROLL = /document\.addEventListener\('scroll', e => \{\n(?:\s*\/\/[^\n]*\n)*\s*if \(_homeScrolledTo !== null && \(e\.target === document \|\| e\.target === document\.documentElement\)\) \{\n\s*const own = window\.scrollY === _homeScrolledTo;\n\s*_homeScrolledTo = null;\n\s*if \(own\) return;\n\s*\}\n\s*if \(_stageTip && !\(_stageTip\.pinned && _stageTip\.el\.contains\(e\.target\)\)\) _stageTipClose\(\);\n\s*\}, true\);/;
+  const KEEP_HELPERS = [
+    "  const seen = Math.max(0, window.visualViewport ? window.visualViewport.offsetTop : 0,\n    ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));",
+    '  if (cards[0].getBoundingClientRect().top >= seen) return null;',
+    "  let held = cards.findIndex(c => c.getBoundingClientRect().bottom > seen), edge = 'top';\n  if (held < 0) { held = cards.length - 1; edge = 'bottom'; }",
+    '  const by = Math.round(now.getBoundingClientRect()[k.edge] - k.at);\n  if (by) _homeScrollKeep(by);',
+  ];
   const KEEP_SRC = [
     ['_homeScrollKeep scrolls the window by the change, and marks where that scroll lands (_homeScrolledTo) only where it moved',
      () => /\nlet _homeScrolledTo = null;\nfunction _homeScrollKeep\(by\) \{/.test(SRC)
        && scrollKeepSrc === 'function _homeScrollKeep(by) {\n  const y = window.scrollY;\n  window.scrollBy(0, by);\n  _homeScrolledTo = window.scrollY !== y ? window.scrollY : null;\n}'],
     ['renderHomeTab reads, before the write, the top of what the reader can see (seen: 0, the bottom of the header and tab bar, visualViewport.offsetTop) and, where the first card\'s top is above it, the card held — the first whose bottom is below it, by its top, else the last, by its bottom — and scrolls by that edge\'s change after the write',
-     () => homeTail().includes(`\n${KEEP_BEFORE}\n${KEEP_WRITE}\n${KEEP_AFTER}\n`)
-       && (homeTail().match(/_homeScrollKeep\(/g) || []).length === 1 && (SRC.match(/\b_homeScrollKeep\(/g) || []).length === 2],
+     () => homeTail().includes(`\n${KEEP_WRITE}\n${KEEP_AFTER}\n`)
+       && extractFunction(SRC, 'renderHomeTab').startsWith(`function renderHomeTab() {\n${KEEP_BEFORE}\n`)
+       && KEEP_HELPERS.every(w => (optionalFunction(SRC, '_homeKeepRead') + optionalFunction(SRC, '_homeKeepApply')).includes(w))
+       && (SRC.match(/\b_homeScrollKeep\(/g) || []).length === 2 && (SRC.match(/\b_homeKeepApply\(/g) || []).length === 2],
     ['the scroll listener lets a scroll of the page that lands where _homeScrollKeep marked pass, once, the mark cleared either way, before it would close a breakdown',
      () => OWN_SCROLL.test(SRC) && (SRC.match(/_homeScrolledTo = /g) || []).length === 3],
   ];
@@ -5903,8 +5907,8 @@ check('  (control) and both carry round 8\'s blocks word for word, as far as rou
 // and the PO syncs taking no read that stopped at a page for a job's history.
 const ROUND9_WORDS = [
   ['the keep: the top of what the reader can see', "  const seen = Math.max(0, window.visualViewport ? window.visualViewport.offsetTop : 0,\n    ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));"],
-  ['  the card held: the first whose bottom is below it, else the last by its bottom', "    held = cardsWas.findIndex(c => c.getBoundingClientRect().bottom > seen);\n    if (held < 0) { held = cardsWas.length - 1; edge = 'bottom'; }"],
-  ['  the window scrolled by that edge\'s change', '    const by = Math.round(cardNow.getBoundingClientRect()[edge] - heldAt);'],
+  ['  the card held: the first whose bottom is below it, else the last by its bottom', "  let held = cards.findIndex(c => c.getBoundingClientRect().bottom > seen), edge = 'top';\n  if (held < 0) { held = cards.length - 1; edge = 'bottom'; }"],
+  ['  the window scrolled by that edge\'s change', '  const by = Math.round(now.getBoundingClientRect()[k.edge] - k.at);'],
   ['the deadlines as last drawn', "  const dlPosts  = (document.getElementById('deadline-posts') || {}).innerHTML\n    || '<div class=\"home-empty\" style=\"font-size:0.78rem\">Loading…</div>';"],
   ['  drawn in their place', '        <div id="deadline-posts">${dlPosts}</div>'],
   ['Set years: hy.same a Set from the panel\'s opening', 'checked: new Set(), moved: new Set(), same: new Set(), bulkYear: bulk === undefined ? null : bulk };'],
@@ -5927,8 +5931,8 @@ check('  and both carry round 9\'s words: the card the reader is on kept against
 // Round 9's blocks (fix9.py's Home parts, and the job record saved), word for
 // word on both pages, each with the comment that gives its reason.
 const ROUND9_BLOCKS = [
-  ['the card the reader is on kept where it stands: seen, the card held, the window scrolled by its change', src => between(homeOf(src), 'it',
-    '  // Scrolled past the top of the stage cards, the card the reader is on stays', '    if (by) _homeScrollKeep(by);\n  }\n')],
+  ['the card the reader is on kept where it stands: seen, the card held, the window scrolled by its change', src => between(src, 'it',
+    '/* Scrolled past the top of the stage cards, the card the reader is on stays', '  if (by) _homeScrollKeep(by);\n}\n')],
   ['the deadlines as last drawn, read before the write', src => between(homeOf(src), 'them',
     '  // The deadlines as last drawn, kept until loadDeadlines answers:', "Loading…</div>';\n")],
   ['  drawn in their place', src => between(homeOf(src), 'it', '        <div id="deadline-posts">', '</div>\n')],

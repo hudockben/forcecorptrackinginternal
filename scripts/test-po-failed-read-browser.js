@@ -3,8 +3,7 @@
 /**
  * A failed read of a job's daily rows is not the job's history: the purchase
  * order syncs, in a real browser, on Turf (tracker.html) and Paving
- * (paving.html), which run the same PO code. And a job's rows read while an
- * order's save was owed follow that order once the save lands.
+ * (paving.html), which run the same PO code.
  *
  * Run: node scripts/test-po-failed-read-browser.js
  *      (skips cleanly when playwright is not installed: npm i --no-save playwright;
@@ -30,11 +29,12 @@
  * and a read that stopped at a page (hasMore: a job with more rows than one
  * answer holds) was taken as the whole history too.
  *
- * And a row read while an order's save was owed (by the backfill, or the job's
- * Reload in Daily Tracking) held the figures that save replaced: the save
- * landed "stored as sent", nothing brought its figures to the row in hand, and
- * the next edit of the row in Daily Tracking PUT the old figures back over the
- * row and, through the server's row-to-order sync, over the order.
+ * Not checked here: a row read while an order's save was owed (by the backfill,
+ * or the job's Reload) keeps the figures that save replaced until the next
+ * read of the job's rows. For a while (f62c2bc) the rows in hand followed every
+ * order a landed save carried, at once; that redrew Daily Tracking under the
+ * cursor and put back rows whose own write was out, so it was taken out, and
+ * this stays a known limit (older than this, by the job's Reload).
  *
  * The book. Hempfield North was completed in 2025. It has a delivery on
  * PO-0007 dated 2025-06-10. The order's code is 200 / Sod, but a supervisor
@@ -629,98 +629,6 @@ async function jobReadWorks(browser, cfg) {
   } finally { await o.ctx.close(); }
 }
 
-// After the order's save landed: the row in hand, Daily Tracking, the
-// foreman's edit of the row, and what the server keeps (scenarios 4 and 5).
-async function afterSaveLanded(o) {
-  const { page, S } = o;
-  const after = await inHand(page);
-  console.log('    once the save landed, the row in hand:', J(after.rows));
-  ok('the row in hand follows the order the save carried: 42 purchased, $1,050 (not the 40 / $1,000 it replaced)',
-    after.rows.length === 1 && at42(after.rows[0]), J(after.rows));
-  ok('(control) keeping its job class, codes and installed quantity as stored: Foreman, 200 / Topsoil, 40',
-    after.rows.length === 1 && after.rows[0].cls === 'Foreman' && after.rows[0].cc === '200'
-    && after.rows[0].sub === 'Topsoil' && after.rows[0].qty === '40', J(after.rows));
-
-  await openDaily(o);
-  const dt = await dailyShows(o);
-  console.log('    Daily Tracking shows:', J(dt));
-  ok('Daily Tracking shows the order\'s figures on the row: 42 purchased, $1,050',
-    dt.units === '42' && /1,050/.test(dt.cost || ''), J(dt));
-
-  const fk = await keyQuantity(o, '45');
-  ok('(control) the row is in the job\'s Daily Tracking, its installed quantity 40', fk.i >= 0 && fk.shown === '40', J(fk));
-  ok('the foreman\'s edit PUTs the row with the order\'s 42 / $1,050: quantity 45, job class Foreman, 200 / Topsoil',
-    fk.puts.length > 0 && fk.puts.every(r => putKeeps(r, '45') && Number(r.material_cost) === 1050), J(fk.puts.map(pickPut)));
-  const line = storedLine(S);
-  ok('the order keeps the PM\'s 42: the server\'s row-to-order sync finds nothing to change',
-    line && String(line.qty) === '42', J(line));
-  const s = stored(S);
-  ok('and the stored row keeps 42 purchased at $1,050, with the foreman\'s 45, Foreman and 200 / Topsoil',
-    s && s.units === 42 && s.cost === 1050 && s.qty === 45 && s.cls === 'Foreman' && s.cc === '200' && s.sub === 'Topsoil', J(s));
-  ok('(control) no page errors', !o.errors.length, o.errors.join(' | '));
-}
-
-// ── 4. The reads and the order's save fail; the reads come back first ───────
-async function saveOwedBackfill(browser, cfg) {
-  console.log(`\n[${cfg.file}] the job's reads and the order's save answer 503; the reads come back first, then the save`);
-  const o = await openPage(browser, cfg, ['full', 'job', 'poPut']);
-  const { page, S } = o;
-  try {
-    await bootFailed(page);
-    await openOrder(page);
-    const ed = await poEdit(o, qtyBox(page), '42');
-    ok('(control) the Qty edit asked for the job\'s rows, that read failed, and the order\'s save did not land (owed)',
-      ed.asked && ed.failedBack && ed.owed, J(ed));
-    await clickAway(page);
-
-    const landed = await serviceBack(o, ['full', 'job']);
-    const before = await inHand(page);
-    console.log('    once the backfill landed (the save still owed):', J(before.rows));
-    ok('(control) the reads come back first: the backfill brings the row as stored, 40 purchased at $1,000, the save still owed',
-      landed && before.rows.length === 1 && at40(before.rows[0]) && await page.evaluate(() => _poSaveFailed), J(before.rows));
-
-    const saved = await saveLands(o);
-    ok('(control) the order\'s save lands, and the server writes its 42 / $1,050 to the stored row',
-      saved && at42(stored(S)) && stored(S).cls === 'Foreman', J(stored(S)));
-    await afterSaveLanded(o);
-  } finally { await o.ctx.close(); }
-}
-
-// ── 5. The job's Reload while the order's save is owed ──────────────────────
-async function saveOwedReload(browser, cfg) {
-  console.log(`\n[${cfg.file}] the order's save answers 503; the job's Reload in Daily Tracking while it is owed`);
-  const o = await openPage(browser, cfg, ['poPut']);
-  const { page, S } = o;
-  try {
-    const came = await until(async () => (await inHand(page)).rows.length === 1
-      && await page.evaluate(() => !_drBackfillFailed && projectsList.every(p => _drHistoryIn(p))), 60000, 250);
-    const pre = await inHand(page);
-    ok('(control) the backfill brings the 2025 delivery in: 40 purchased at $1,000', came && at40(pre.rows[0]), J(pre.rows));
-
-    await openOrder(page);
-    const ed = await poEdit(o, qtyBox(page), '42', { expectRead: false });
-    const mid = await inHand(page);
-    ok('(control) the Qty edit shows 42 / $1,050 on the row in hand at once, and the order\'s save is owed',
-      ed.owed && mid.rows.length === 1 && at42(mid.rows[0]), J({ ed, rows: mid.rows }));
-    await clickAway(page);
-
-    await openDaily(o);
-    const reads = S.reads.job;
-    await page.locator('#daily-fs-reload').click();
-    const reloaded = await until(async () => S.reads.job > reads && at40((await inHand(page)).rows[0])
-      && await page.evaluate(() => !document.getElementById('daily-fs-reload').disabled), 20000);
-    const back = await dailyShows(o);
-    console.log('    after the Reload (the save still owed):', J((await inHand(page)).rows), J(back));
-    ok('(control) the job\'s Reload, the save still owed, brings the row back as stored: 40 at $1,000, in Daily Tracking too',
-      reloaded && back.units === '40' && await page.evaluate(() => _poSaveFailed), J(back));
-
-    const saved = await saveLands(o);
-    ok('(control) the order\'s save lands, and the server writes its 42 / $1,050 to the stored row',
-      saved && at42(stored(S)), J(stored(S)));
-    await afterSaveLanded(o);
-  } finally { await o.ctx.close(); }
-}
-
 // ── 6. A job record stored with the mark, as older pages saved it ───────────
 async function storedMark(browser, cfg) {
   console.log(`\n[${cfg.file}] Hempfield North's record is stored with _drFullLoaded; the backfill and the job's read answer 503`);
@@ -798,7 +706,7 @@ async function pageReadStops(browser, cfg) {
   const browser = await chromium.launch(fs.existsSync(CHROME) ? { executablePath: CHROME } : {});
   try {
     for (const cfg of PAGES) {
-      for (const run of [lineSyncOutage, headerSyncOutage, jobReadWorks, saveOwedBackfill, saveOwedReload, storedMark, pageReadStops]) {
+      for (const run of [lineSyncOutage, headerSyncOutage, jobReadWorks, storedMark, pageReadStops]) {
         try { await run(browser, cfg); }
         catch (e) { ok(`${cfg.file}: ${run.name} ran to the end`, false, e && e.message); }
       }
