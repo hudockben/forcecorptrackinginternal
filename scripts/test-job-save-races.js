@@ -29,7 +29,24 @@
  *   - a read of the jobs that was out while this page changed a job — an
  *     invoice deleted, a bid line edited — is dropped, the jobs in hand kept,
  *     and read again on the next tick. Answered before the change's save had
- *     landed, it put the job back as it had been.
+ *     landed, it put the job back as it had been. Each kind of change is
+ *     checked with its save landed before the answer, where only the change's
+ *     own mark on the page tells the read was overtaken: a whole job's save
+ *     (sent by the debounce, or by the flush as the tab is hidden), a bid
+ *     line's, the job list's (a job deleted, a job added);
+ *   - so is a read begun before the jobs were in: boot's and the poll's run on
+ *     coming back to the tab can both be out, or a failed boot's retry and the
+ *     poll's, and the first to land brings the jobs in to be edited before the
+ *     other lands. The retry, dropped so, still does what follows a load;
+ *   - a dropped read leaves the job list as last acted on, so the next tick
+ *     reads again though this page's own save has since stamped the list;
+ *   - the job list found there and empty is a job list: the jobs are the
+ *     blobs still stored (a deleted one is null there), not the old single
+ *     list or this browser's copy saved over them — the division's last job,
+ *     deleted by a colleague, came back from this page's copy. Nor is the old
+ *     list migrated over jobs another read has brought in;
+ *   - a job too big for a keepalive request, flushed as the tab is hidden, is
+ *     refused unsent by the browser and goes again as an ordinary request.
  *
  * Every scenario ends with the next edit to the job saved, and checks what
  * the server then holds: the invoice deleted stays deleted.
@@ -39,9 +56,9 @@ const fs   = require('fs');
 const path = require('path');
 
 const PAGES = [
-  ['tracker.html',         'fct_project_',        'fct_projects_index'],
-  ['paving.html',          'fct_paving_project_', 'fct_paving_projects_index'],
-  ['kiewit-pinetree.html', 'fct_kiewit_project_', 'fct_kiewit_projects_index'],
+  ['tracker.html',         'fct_project_',        'fct_projects_index',        'fct_projects'],
+  ['paving.html',          'fct_paving_project_', 'fct_paving_projects_index', 'fct_paving_projects'],
+  ['kiewit-pinetree.html', 'fct_kiewit_project_', 'fct_kiewit_projects_index', 'fct_kiewit_projects'],
 ];
 const read = f => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8');
 
@@ -83,24 +100,39 @@ function extractConst(src, name) {
 
 // The server: a read is answered from what it holds when the read arrives —
 // at once, or, once holdReads() is called, when the test releases it. A save
-// lands only when the test lands it.
+// lands only when the test lands it. Reads are of four kinds: the job list
+// ('index'), another single key — the old single list — ('key'), the list of
+// stored job blobs ('keys': null ones, deleted jobs, left out, as the server
+// does), and the jobs ('jobs').
+const ALL_READS = ['index', 'key', 'keys', 'jobs'];
+// Chromium refuses a keepalive request unsent — fetch rejects with a
+// TypeError — once the keepalive bodies in flight would pass 64 KB.
+const KEEPALIVE_BYTES = 65536;
 function makeServer(init) {
   const store = clone(init);
-  const held = [];      // saves sent, not landed: { key, keepalive, land }
+  const held = [];      // saves sent, not landed: { key, keepalive, bytes, land }
   const sent = [];      // every save sent: { key, keepalive }
-  let holding = false;
-  const waiting = [];   // reads answered, held: { what: 'index' | 'jobs', go }
+  const refused = [];   // keepalive saves the browser refused unsent: { key, bytes }
+  let holding = null;   // the kinds of read held, or none
+  const waiting = [];   // reads answered, held: { what, go }
   let batchReads = 0;
   const res = body => ({ ok: true, status: 200, json: async () => clone(body) });
-  const answer = (what, body) => holding ? new Promise(r => waiting.push({ what, go: () => r(res(body)) })) : res(body);
+  const answer = (what, body) => holding && holding.includes(what)
+    ? new Promise(r => waiting.push({ what, go: () => r(res(body)) })) : res(body);
+  const keepaliveOut = () => held.filter(h => h.keepalive).reduce((s, h) => s + h.bytes, 0);
   async function fetch(url, init = {}) {
     const method = (init.method || 'GET').toUpperCase();
     const u = new URL(url, 'http://x');
+    if (init.keepalive && init.body && keepaliveOut() + init.body.length > KEEPALIVE_BYTES) {
+      refused.push({ key: decodeURIComponent(u.pathname.slice('/api/data/'.length)), bytes: init.body.length });
+      throw new TypeError('Failed to fetch');
+    }
+    if (method === 'DELETE') return res({});
     if (method === 'PUT' && u.pathname.startsWith('/api/data/')) {
       const key = decodeURIComponent(u.pathname.slice('/api/data/'.length));
       const { value } = JSON.parse(init.body);
       sent.push({ key, keepalive: !!init.keepalive });
-      return new Promise(r => held.push({ key, keepalive: !!init.keepalive,
+      return new Promise(r => held.push({ key, keepalive: !!init.keepalive, bytes: init.body.length,
         land: () => { store[key] = clone(value); r(res({})); } }));
     }
     if (method === 'PUT' && u.pathname === '/api/bid-items') {
@@ -108,7 +140,7 @@ function makeServer(init) {
       const jobKey = u.searchParams.get('projectKey');
       const key = 'bid line ' + bidItem.id;
       sent.push({ key, keepalive: !!init.keepalive });
-      return new Promise(r => held.push({ key, keepalive: !!init.keepalive, land: () => {
+      return new Promise(r => held.push({ key, keepalive: !!init.keepalive, bytes: init.body.length, land: () => {
         const job = store[jobKey];
         const i = job.bidItems.findIndex(b => b.id === bidItem.id);
         if (i >= 0) job.bidItems[i] = clone(bidItem);
@@ -121,25 +153,39 @@ function makeServer(init) {
       u.searchParams.get('keys').split(',').forEach(k => { if (k in store) values[k] = clone(store[k]); });
       return answer('jobs', { values });
     }
+    if (method === 'GET' && u.pathname === '/api/data/_keys') {
+      const prefix = u.searchParams.get('prefix') || '';
+      return answer('keys', { ids: Object.keys(store).filter(k => k.startsWith(prefix) && store[k] != null).map(k => k.slice(prefix.length)) });
+    }
     if (method === 'GET' && u.pathname.startsWith('/api/data/')) {
       const key = decodeURIComponent(u.pathname.slice('/api/data/'.length));
-      return answer('index', { value: key in store ? clone(store[key]) : null });
+      return answer(/projects_index$/.test(key) ? 'index' : 'key', { value: key in store ? clone(store[key]) : null });
     }
     if (method === 'GET') return res({ rows: [], ids: [] });
     throw new Error('unexpected ' + method + ' ' + url);
   }
   return {
-    store, sent, fetch,
+    store, sent, refused, fetch,
     batchReads: () => batchReads,
     // The saves still out, by key.
     out: () => held.map(h => h.key),
     // Land the saves whose key matches; their promises settle a turn later.
     land(re = /./) { held.filter(h => re.test(h.key)).forEach(h => { held.splice(held.indexOf(h), 1); h.land(); }); },
-    // Reads held from now on: each is answered with what the server holds as
-    // it arrives, and the answer goes when the test lets it.
-    holdReads() { holding = true; },
+    // Reads held from now on, of every kind or of those named: each is
+    // answered with what the server holds as it arrives, and the answer goes
+    // when the test lets it.
+    holdReads(kinds = ALL_READS) { holding = kinds; },
     releaseWaiting() { waiting.splice(0).forEach(w => w.go()); },
-    stopHolding() { holding = false; waiting.splice(0).forEach(w => w.go()); },
+    // One held answer let go: the first held of its kind, or the last.
+    release(what, last = false) {
+      const of = waiting.filter(w => w.what === what);
+      const w = last ? of[of.length - 1] : of[0];
+      if (w) { waiting.splice(waiting.indexOf(w), 1); w.go(); }
+      return Boolean(w);
+    },
+    // Every held answer of a kind let go but the first `keep`.
+    releaseAllBut(what, keep) { waiting.filter(w => w.what === what).slice(keep).forEach(w => { waiting.splice(waiting.indexOf(w), 1); w.go(); }); },
+    stopHolding() { holding = null; waiting.splice(0).forEach(w => w.go()); },
     waitingFor: () => waiting.map(w => w.what),
   };
 }
@@ -148,12 +194,13 @@ function makeServer(init) {
 // (runTimers: the 600 ms debounces have passed).
 const FNS = ['apiGetChecked', 'apiGet', 'apiBatchGetChecked', 'apiBatchGet', 'apiPut', '_projBlob', 'getProj',
   'saveProject', 'saveProjectIndex', '_projSavesPending', '_flushPendingProjectSaves', 'patchBidItem', '_doBidItemPut',
-  'loadProjects', '_indexSig', '_pollProjects', 'closeBidView',
+  'loadProjects', '_retryLoadProjects', '_indexSig', '_pollProjects', 'closeBidView', 'addProject', 'deleteProject',
   '_invAmount', '_invCents', '_invDate', '_invLines', '_invTotal', '_invOwn', '_invSync', '_invMoney', 'invDel', 'invSet', 'fmt'];
 function makePage(file, server) {
   const src = read(file);
   const own = file === 'tracker.html' ? ['_bidSaveOut', '_putProjectThenRenamedLines'] : ['_projSaveOut'];
-  const code = [...FNS, ...own].map(n => extractFunction(src, n)).join('\n') + '\n' + extractConst(src, 'INV_LEGACY_ID');
+  const code = [...FNS, ...own].map(n => extractFunction(src, n)).join('\n') + '\n' + extractConst(src, 'INV_LEGACY_ID')
+    + '\n' + extractConst(src, '_PROJ_RETRY_MS');
   return new Function('fetch', `
     const API_BASE = '/api', fctToken = 't', PROJECTS_KEY = 'pk';
     let projectsList = [], _projectsLoaded = false, _lastProjIndexTs = 0, _lastIndexSig = null, _projSaveSeq = 0;
@@ -164,23 +211,53 @@ function makePage(file, server) {
     const timers = new Map(); let tid = 0;
     const setTimeout = fn => { timers.set(++tid, fn); return tid; }, clearTimeout = id => { timers.delete(id); };
     const _isEditing = () => false;
-    const _homeRedrawData = () => {}, renderHomeTab = () => {}, _procRerender = () => {}, renderProjectInfoComputed = () => {};
+    // What follows a load, counted: the schedules' completion read, the
+    // Project Dashboard drawn again.
+    const spies = { bidCs: 0, info: 0 };
+    const _loadAllBidCsCompletion = async () => { spies.bidCs++; };
+    const _homeRedrawData = () => {}, renderHomeTab = () => {}, _procRerender = () => {}, renderProjectInfoComputed = () => { spies.info++; };
     const _loadAndMigrateDailyRows = async () => {}, _jobRowsInResolve = () => {}, _AUTO_REPORT = false;
     const drGetAll = async () => [], _countFilledQty = () => 0;
     const _projectsReadFailed = async () => false;
+    let _projRetries = 0, _projRetryTimer = null;
+    const _fctSessionOver = () => false, _homePickerFocused = () => false;
     const logout = () => {}, _showSaveError = () => {}, _unloadedSaveRefused = () => {};
     const perm = { canEdit: true }, confirm = () => true, _invRender = () => {}, _invRefresh = () => {}, _bidMatPopClose = () => {};
-    const style = {};
-    const document = { getElementById: () => ({ style }), activeElement: null };
+    // A job added; a job deleted through its dialog, the name typed in it.
+    const uid = () => 'nj';
+    let projSearch = '', projPage = 0;
+    const renderProjectsTab = () => {}, drDeleteByProject = () => {}, DOCS_DIVISION = 'x', PROC_DIVISION = 'x';
+    const el = () => {
+      const on = {}, kids = {};
+      return { style: {}, classList: { add() {}, remove() {}, contains: () => false }, value: '', disabled: false,
+        addEventListener(t, f) { (on[t] = on[t] || []).push(f); }, fire(t) { (on[t] || []).forEach(f => f({ target: null })); },
+        querySelector(s) { return kids[s] || (kids[s] = el()); }, remove() {}, focus() {}, scrollIntoView() {} };
+    };
+    let dialog = null;
+    const document = { getElementById: () => el(), querySelector: () => null, activeElement: null,
+      createElement: () => (dialog = el()), body: { appendChild() {} } };
     const console = { log() {}, warn() {}, error() {} };
     ${code}
     return {
       boot: () => loadProjects(),
       poll: () => _pollProjects(),
+      // Boot's read failed (_projectsReadFailed): the retry armed.
+      retry: () => _retryLoadProjects(),
       pending: () => _projSavesPending(),
+      loaded: () => _projectsLoaded,
+      list: () => projectsList.map(p => p.id),
       job: id => getProj(id),
-      invoices: id => (getProj(id).invoices || []).map(l => l.id),
-      invDel, invSet, patchBidItem, closeBidView,
+      invoices: id => ((getProj(id) || {}).invoices || []).map(l => l.id),
+      spies: () => ({ ...spies }),
+      save: id => saveProject(id),
+      invDel, invSet, patchBidItem, closeBidView, addProject,
+      deleteJob: (id, name) => {
+        deleteProject(id);
+        const typed = dialog.querySelector('#dp-input');
+        typed.value = name;
+        typed.fire('input');
+        dialog.querySelector('#dp-confirm').fire('click');
+      },
       flush: opts => _flushPendingProjectSaves(opts),
       runTimers: () => { const due = [...timers.values()]; timers.clear(); due.forEach(f => f()); },
     };`)(server.fetch);
@@ -198,14 +275,35 @@ const job = () => ({
   bidItems: [{ id: 'b1', cost_code: 'Base', qty: '10', unit_cost: '5' }],
 });
 const other = () => ({ id: 'lg', 'project-name': 'Lincoln Green', invoiced: '' });
+// Woodland Hills with 300 bid lines: saved whole, over the browser's 64 KB
+// keepalive allowance (the pages' own note puts 200 lines at about 80 KB).
+const bigJob = () => ({ ...job(), bidItems: Array.from({ length: 300 }, (_, i) => ({ id: 'b' + (i + 1), cost_code: 'Base',
+  sub_code: 'Sod ' + (i + 1), description: 'Sod, big roll, installed and rolled, north fields, station ' + (i + 1), unit: 'SY',
+  qty: '10', unit_cost: '5', start_date: '2026-04-01', target_date: '2026-05-15', change_orders: [] })) });
+// The old single list, from before each job had a blob of its own: a 2024
+// copy of Woodland Hills.
+const oldList = () => [{ ...job(), 'project-name': 'Woodland Hills (2024 copy)', invoiced: '900',
+  invoices: [{ id: 'i0', date: '2024-10-01', amount: '900', number: '0901', note: '' }] }];
 
-async function start(file, prefix, indexKey) {
-  const server = makeServer({ [indexKey]: { ids: ['wh', 'lg'], _ts: 1000 }, [prefix + 'wh']: job(), [prefix + 'lg']: other() });
+// A page over a server holding `store` (Woodland Hills and Lincoln Green, by
+// default), not yet booted.
+function fresh(file, prefix, indexKey, store) {
+  const server = makeServer(store || { [indexKey]: { ids: ['wh', 'lg'], _ts: 1000 }, [prefix + 'wh']: job(), [prefix + 'lg']: other() });
   const page = makePage(file, server);
-  await page.boot();
-  await page.poll();   // the first tick: the index as boot read it
-  return { server, page, onServer: () => (server.store[prefix + 'wh'].invoices || []).map(l => l.id),
-           invoicedOnServer: () => server.store[prefix + 'wh'].invoiced };
+  return { server, page, onServer: () => ((server.store[prefix + 'wh'] || {}).invoices || []).map(l => l.id),
+           invoicedOnServer: () => (server.store[prefix + 'wh'] || {}).invoiced };
+}
+async function start(file, prefix, indexKey, opts = {}) {
+  const t = fresh(file, prefix, indexKey, opts.job && { [indexKey]: { ids: ['wh', 'lg'], _ts: 1000 }, [prefix + 'wh']: opts.job(), [prefix + 'lg']: other() });
+  await t.page.boot();
+  await t.page.poll();   // the first tick: the index as boot read it
+  return t;
+}
+// Turns of the event loop until `n` answers of a kind are held.
+async function heldUntil(server, what, n = 1) {
+  const count = () => server.waitingFor().filter(w => w === what).length;
+  for (let i = 0; i < 40 && count() < n; i++) await turn();
+  return count() >= n;
 }
 // A poll started with the server's reads held, let through to where its read
 // of the jobs is out: the jobs as the server holds them now are its answer.
@@ -229,7 +327,7 @@ async function nextEdit(t) {
 }
 
 (async () => {
-  for (const [file, prefix, indexKey] of PAGES) {
+  for (const [file, prefix, indexKey, legacyKey] of PAGES) {
     console.log(`\n══════════ ${file} ══════════`);
 
     // ── The tab hidden within the debounce: the flush's save is waited for.
@@ -344,6 +442,261 @@ async function nextEdit(t) {
       await t.page.poll();
       check('a read nothing overtook is taken as before',
         () => t.server.batchReads() === reads + 1 && t.page.job('lg')['project-name'] === 'Lincoln Green (renamed)');
+    }
+
+    // ── Each kind of change, its save landed before the read was answered:
+    //    nothing of the page's is still out then, and only the change's own
+    //    mark on the page (_projSaveSeq) tells the read was overtaken.
+    {
+      const t = await start(file, prefix, indexKey);
+      t.server.store[indexKey] = { ids: ['wh', 'lg'], _ts: 2000 };
+      const { polling } = await pollUntilJobsRead(t);
+      t.page.job('wh').bidItems[0].qty = '12';  // a bid line edited while the jobs are read
+      t.page.patchBidItem('wh', 'b1');
+      t.page.runTimers(); await turns();        // its 600 ms past: sent,
+      t.server.land(); await turns();           // and landed before the answer
+      check('[a bid line edited while the jobs are read, its save landed before the answer] nothing of the page\'s is still out',
+        () => t.page.pending() === false);
+      t.server.stopHolding();
+      await polling;
+      check('  the read is dropped: the edit kept in hand', () => t.page.job('wh').bidItems[0].qty === '12',
+        () => `qty in hand: ${t.page.job('wh').bidItems[0].qty}`);
+      await nextEdit(t);
+      check('  and the next whole-job save keeps it on the server', () => t.server.store[prefix + 'wh'].bidItems[0].qty === '12',
+        () => `server qty: ${t.server.store[prefix + 'wh'].bidItems[0].qty}`);
+    }
+    {
+      const t = await start(file, prefix, indexKey);
+      t.server.store[indexKey] = { ids: ['wh', 'lg'], _ts: 2000 };
+      const { polling } = await pollUntilJobsRead(t);
+      t.page.invDel('wh', 'i1');
+      t.page.flush();                           // the tab hidden within the debounce: sent at once, the job list beside it
+      await turns();
+      t.server.land(); await turns();
+      check('[an invoice deleted while the jobs are read, sent by the flush as the tab is hidden, landed before the answer] nothing still out',
+        () => t.page.pending() === false);
+      t.server.stopHolding();
+      await polling;
+      check('  the read is dropped: the invoice stays deleted in hand', () => same(t.page.invoices('wh'), ['i2']),
+        () => `invoices in hand: ${JSON.stringify(t.page.invoices('wh'))}`);
+      await nextEdit(t);
+      check('  and on the server after the next edit', () => same(t.onServer(), ['i2']) && t.invoicedOnServer() === '3000',
+        () => `server: ${JSON.stringify(t.onServer())}, invoiced ${t.invoicedOnServer()}`);
+    }
+    {
+      const t = await start(file, prefix, indexKey);
+      t.server.store[indexKey] = { ids: ['wh', 'lg'], _ts: 2000 };
+      const { polling } = await pollUntilJobsRead(t);
+      t.page.deleteJob('lg', 'Lincoln Green');  // its dialog, the name typed, Delete
+      await turns();
+      t.server.land(); await turns();
+      t.server.stopHolding();
+      await polling;
+      check('[a job deleted while the jobs are read, its saves landed before the answer] the read is dropped: the job stays deleted in hand',
+        () => same(t.page.list(), ['wh']), () => `jobs in hand: ${JSON.stringify(t.page.list())}`);
+      await nextEdit(t);
+      check('  and the next save leaves it off the job list on the server, its blob deleted',
+        () => same(t.server.store[indexKey].ids, ['wh']) && t.server.store[prefix + 'lg'] === null,
+        () => `job list: ${JSON.stringify(t.server.store[indexKey])}, blob: ${JSON.stringify(t.server.store[prefix + 'lg'])}`);
+    }
+    {
+      const t = await start(file, prefix, indexKey);
+      t.server.store[indexKey] = { ids: ['wh', 'lg'], _ts: 2000 };
+      const { polling } = await pollUntilJobsRead(t);
+      t.page.addProject();                      // its blob and the job list saved at once
+      await turns();
+      t.server.land(); await turns();
+      t.server.stopHolding();
+      await polling;
+      check('[a job added while the jobs are read, its saves landed before the answer] the read is dropped: the new job stays in hand',
+        () => same(t.page.list(), ['wh', 'lg', 'nj']), () => `jobs in hand: ${JSON.stringify(t.page.list())}`);
+      await nextEdit(t);
+      check('  and the next save keeps it on the job list on the server', () => same(t.server.store[indexKey].ids, ['wh', 'lg', 'nj']),
+        () => JSON.stringify(t.server.store[indexKey]));
+    }
+
+    // ── A read dropped, its save landed — the job list's with it — and
+    //    nothing edited before the next tick. The job list on the server now
+    //    carries this page's own stamp; a colleague's change is still to read.
+    {
+      const t = await start(file, prefix, indexKey);
+      t.server.store[indexKey] = { ids: ['wh', 'lg'], _ts: 2000 };
+      t.server.store[prefix + 'lg']['project-name'] = 'Lincoln Green (renamed)';
+      const { polling } = await pollUntilJobsRead(t);
+      t.page.invDel('wh', 'i1');
+      t.page.runTimers(); await turns(); t.server.land(); await turns();
+      t.server.stopHolding();
+      await polling;
+      check('[a read dropped, nothing edited before the next tick] it took nothing in',
+        () => same(t.page.invoices('wh'), ['i2']) && t.page.job('lg')['project-name'] === 'Lincoln Green');
+      const reads = t.server.batchReads();
+      await t.page.poll();
+      check('  the next tick reads the jobs again — though the job list now carries this page\'s own stamp — and takes the colleague\'s change in',
+        () => t.server.batchReads() === reads + 1 && t.page.job('lg')['project-name'] === 'Lincoln Green (renamed)' && same(t.page.invoices('wh'), ['i2']),
+        () => `reads: ${t.server.batchReads() - reads}, other job: ${t.page.job('lg')['project-name']}`);
+      t.page.save('lg'); t.page.runTimers(); await turns(); t.server.land(); await turns();
+      check('  so this page\'s next save of that job keeps the colleague\'s change on the server',
+        () => t.server.store[prefix + 'lg']['project-name'] === 'Lincoln Green (renamed)', () => t.server.store[prefix + 'lg']['project-name']);
+    }
+
+    // ── Two reads begun before the jobs were in: boot's, and the poll's run on
+    //    coming back to the tab. The first to land brings the jobs in, an
+    //    invoice is deleted, and the other — answered before — lands after.
+    for (const [which, pollFirst] of [['the poll\'s lands first, boot\'s after', true], ['boot\'s lands first, the poll\'s after', false]]) {
+      const t = fresh(file, prefix, indexKey);
+      t.server.holdReads(['jobs']);
+      const booting = t.page.boot();
+      await heldUntil(t.server, 'jobs', 1);
+      const polling = t.page.poll();            // back on the tab while boot's read is out
+      const both = await heldUntil(t.server, 'jobs', 2);
+      check(`[two first reads, ${which}] boot's read of the jobs and the poll's are both out`, () => both, () => JSON.stringify(t.server.waitingFor()));
+      t.server.release('jobs', pollFirst);       // boot's was held first
+      await (pollFirst ? polling : booting);
+      check('  the first to land brings the jobs in', () => t.page.loaded() && same(t.page.invoices('wh'), ['i1', 'i2']),
+        () => `loaded: ${t.page.loaded()}, invoices: ${JSON.stringify(t.page.invoices('wh'))}`);
+      t.page.invDel('wh', 'i1');
+      t.server.release('jobs');
+      await (pollFirst ? booting : polling);
+      check('  the other, answered before the delete, is dropped: the invoice stays deleted in hand', () => same(t.page.invoices('wh'), ['i2']),
+        () => `invoices in hand: ${JSON.stringify(t.page.invoices('wh'))}`);
+      t.server.stopHolding();
+      await nextEdit(t);
+      check('  and on the server after the next edit', () => same(t.onServer(), ['i2']) && t.invoicedOnServer() === '3000',
+        () => `server: ${JSON.stringify(t.onServer())}, invoiced ${t.invoicedOnServer()}`);
+    }
+    {
+      // Boot's read failed: the retry's read and the poll's are both out.
+      const t = fresh(file, prefix, indexKey);
+      t.server.holdReads(['jobs']);
+      t.page.retry();
+      t.page.runTimers();                       // the retry's time comes
+      await heldUntil(t.server, 'jobs', 1);
+      const polling = t.page.poll();
+      await heldUntil(t.server, 'jobs', 2);
+      t.server.release('jobs', true);            // the poll's lands first
+      await polling;
+      t.page.invDel('wh', 'i1');
+      const before = t.page.spies();
+      t.server.release('jobs');                  // the retry's, answered before the delete
+      await turns(12);
+      check('[a failed boot\'s retry and the poll\'s read both out, the poll\'s landed first] the retry\'s, landed after a delete, is dropped',
+        () => same(t.page.invoices('wh'), ['i2']), () => `invoices in hand: ${JSON.stringify(t.page.invoices('wh'))}`);
+      const after = t.page.spies();
+      const readsSchedules = extractFunction(read(file), '_retryLoadProjects').includes('_loadAllBidCsCompletion');
+      check(`  and still does what follows a load, for the jobs the poll brought in: the Project Dashboard drawn${readsSchedules ? ', the schedules\' completion read' : ''}`,
+        () => after.info === before.info + 1 && after.bidCs === before.bidCs + (readsSchedules ? 1 : 0), () => JSON.stringify([before, after]));
+      t.server.stopHolding();
+      await nextEdit(t);
+      check('  the invoice still deleted on the server after the next edit', () => same(t.onServer(), ['i2']),
+        () => `server: ${JSON.stringify(t.onServer())}`);
+    }
+
+    // ── The job list there and empty.
+    {
+      const t = await start(file, prefix, indexKey);
+      t.server.store[legacyKey] = oldList();
+      t.server.store[indexKey] = { ids: [], _ts: 5000 };   // written empty by some fault
+      const sentBefore = t.server.sent.length;
+      await t.page.poll();
+      await turns();
+      const putJobs = t.server.sent.slice(sentBefore).filter(s => s.key.startsWith(prefix)).map(s => s.key);
+      check('[the job list found empty, every job\'s blob still stored, the old single list too] the jobs in hand are the blobs stored',
+        () => same(t.page.list().slice().sort(), ['lg', 'wh']) && same(t.page.invoices('wh'), ['i1', 'i2'])
+          && t.page.job('wh')['project-name'] === 'Woodland Hills',
+        () => `jobs: ${JSON.stringify(t.page.list())}, invoices: ${JSON.stringify(t.page.invoices('wh'))}`);
+      check('  none is saved over: not the old list\'s copy, nor this browser\'s', () => putJobs.length === 0, () => JSON.stringify(putJobs));
+      t.server.land(); await turns();
+      check('  and the job list is written again with them', () => same(t.server.store[indexKey].ids.slice().sort(), ['lg', 'wh'])
+        && same(t.onServer(), ['i1', 'i2']), () => `job list: ${JSON.stringify(t.server.store[indexKey])}, server: ${JSON.stringify(t.onServer())}`);
+    }
+    {
+      const t = fresh(file, prefix, indexKey, { [indexKey]: { ids: ['wh'], _ts: 1000 }, [prefix + 'wh']: job() });
+      await t.page.boot();
+      await t.page.poll();
+      t.server.store[indexKey] = { ids: [], _ts: 3000 };   // a colleague deletes the division's last job
+      t.server.store[prefix + 'wh'] = null;
+      const sentBefore = t.server.sent.length;
+      await t.page.poll();
+      await turns();
+      check('[the division\'s last job deleted by a colleague] the page holds no job', () => same(t.page.list(), []),
+        () => `jobs in hand: ${JSON.stringify(t.page.list())}`);
+      check('  and saves nothing back: the job stays deleted on the server',
+        () => t.server.sent.length === sentBefore && t.server.store[prefix + 'wh'] === null && same(t.server.store[indexKey].ids, []),
+        () => `sent: ${JSON.stringify(t.server.sent.slice(sentBefore))}`);
+    }
+    {
+      const t = await start(file, prefix, indexKey);
+      t.server.store[indexKey] = { ids: [], _ts: 5000 };
+      const { polling } = await pollUntilJobsRead(t);       // the blobs still stored, read
+      t.page.invDel('wh', 'i1');
+      t.page.runTimers(); await turns(); t.server.land(); await turns();
+      t.server.stopHolding();
+      await polling;
+      check('[the job list found empty: the blobs stored read while an invoice is deleted, saved before the answer] the read is dropped',
+        () => same(t.page.invoices('wh'), ['i2']), () => `invoices in hand: ${JSON.stringify(t.page.invoices('wh'))}`);
+      await nextEdit(t);
+      check('  and the invoice is still deleted on the server after the next edit', () => same(t.onServer(), ['i2']),
+        () => `server: ${JSON.stringify(t.onServer())}`);
+    }
+    {
+      const t = await start(file, prefix, indexKey);
+      t.server.store[indexKey] = { ids: [], _ts: 5000 };   // a colleague deletes every job
+      t.server.store[prefix + 'wh'] = null;
+      t.server.store[prefix + 'lg'] = null;
+      t.server.holdReads(['keys']);
+      const polling = t.page.poll();
+      const listing = await heldUntil(t.server, 'keys', 1);
+      t.page.invDel('wh', 'i1');                // an edit of this page's while the stored blobs are listed
+      t.server.release('keys');
+      await polling;
+      check('[the job list found empty, no job stored: read while a job is edited] the read is dropped, the jobs in hand kept for the next tick',
+        () => listing && same(t.page.list(), ['wh', 'lg']) && same(t.page.invoices('wh'), ['i2']),
+        () => `listing: ${listing}, jobs in hand: ${JSON.stringify(t.page.list())}`);
+      t.server.stopHolding();
+    }
+    {
+      // No job list yet as boot reads: the jobs are in the old single list.
+      const t = fresh(file, prefix, indexKey, { [legacyKey]: oldList() });
+      t.server.holdReads(['key']);
+      const booting = t.page.boot();
+      const reading = await heldUntil(t.server, 'key', 1);
+      // Meanwhile another page has moved them to a blob each and listed them,
+      // and they have been worked on since.
+      Object.assign(t.server.store, { [indexKey]: { ids: ['wh', 'lg'], _ts: 1500 }, [prefix + 'wh']: job(), [prefix + 'lg']: other() });
+      const polling = t.page.poll();            // back on the tab: the jobs read from the job list
+      let polled = false;
+      polling.then(() => { polled = true; });
+      for (let i = 0; i < 40 && !polled; i++) { await turn(); t.server.releaseAllBut('key', 1); }
+      check('[boot\'s read of the old single list out, the poll\'s of the jobs landed first] the jobs come in from the job list',
+        () => reading && polled && same(t.page.list(), ['wh', 'lg']) && same(t.page.invoices('wh'), ['i1', 'i2']),
+        () => `polled: ${polled}, jobs: ${JSON.stringify(t.page.list())}`);
+      const sentBefore = t.server.sent.length;
+      t.server.release('key');                   // boot's read of the old list lands
+      await booting;
+      const saves = t.server.sent.slice(sentBefore).map(s => s.key);
+      check('  then boot\'s, landed, is not migrated over them: the jobs in hand stay, nothing saved',
+        () => t.page.job('wh')['project-name'] === 'Woodland Hills' && same(t.page.invoices('wh'), ['i1', 'i2']) && saves.length === 0,
+        () => `in hand: ${t.page.job('wh')['project-name']} ${JSON.stringify(t.page.invoices('wh'))}, saves: ${JSON.stringify(saves)}`);
+      t.server.stopHolding();
+    }
+
+    // ── A job too big for a keepalive request, flushed as the tab is hidden.
+    {
+      const t = await start(file, prefix, indexKey, { job: bigJob });
+      check('[a job with 300 bid lines] its whole save is over 64 KB',
+        () => JSON.stringify({ value: t.page.job('wh') }).length > KEEPALIVE_BYTES);
+      t.page.invDel('wh', 'i1');
+      t.page.flush();                           // the tab hidden within the debounce
+      await turns();
+      check('  flushed as the tab is hidden, the browser refuses it as a keepalive request, and it goes again as an ordinary one',
+        () => t.server.refused.some(r => r.key === prefix + 'wh') && t.server.sent.some(s => s.key === prefix + 'wh' && !s.keepalive),
+        () => `refused: ${JSON.stringify(t.server.refused)}, sent: ${JSON.stringify(t.server.sent.map(s => s.key + (s.keepalive ? ' (keepalive)' : '')))}`);
+      check('  counted until it lands', () => t.page.pending() === true);
+      t.server.land(); await turns();
+      await t.page.poll();                      // back on the tab
+      check('  landed: the poll on coming back keeps the deletion, and the server has it',
+        () => same(t.page.invoices('wh'), ['i2']) && same(t.onServer(), ['i2']),
+        () => `in hand: ${JSON.stringify(t.page.invoices('wh'))}, server: ${JSON.stringify(t.onServer())}`);
     }
   }
 

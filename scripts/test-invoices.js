@@ -234,8 +234,13 @@ for (const file of FILES) {
     I.invSet('lg', 'invoiced-to-date', 'date', '2025-10-31', r.box());
     I.invSet('lg', 'invoiced-to-date', 'date', '0025-10-31', r.box());
     check('  nor is one with a two-digit year (0025): the line is left undated, and marked', () => p.invoices[0].date === '' && r.tr.classList.has('inv-undated'));
-    check('  the date box offers years 1900 to 2999 only',
-      () => /<input type="date" value="" aria-label="Invoice date" min="1900-01-01" max="2999-12-31"/.test(I._invBlockHTML(p)), () => I._invBlockHTML(p).slice(0, 400));
+    // No min: with one, an arrow key in the box's empty year starts at it (1900),
+    // a date that counts, not at this year (scripts/test-invoices-browser.js
+    // presses it). A max of 9999 keeps the year to four digits.
+    check('  the date box has no min — an arrow key in its empty year starts at this year — and a four-digit year',
+      () => { const h = I._invBlockHTML(p); const box = (h.match(/<input type="date"[^>]*>/) || [''])[0];
+              return /aria-label="Invoice date"/.test(box) && / max="9999-12-31"/.test(box) && !/ min=/.test(box); },
+      () => (I._invBlockHTML(p).match(/<input type="date"[^>]*>/) || [''])[0]);
     I.invSet('lg', 'invoiced-to-date', 'id', 'x');
     I.invSet('lg', 'invoiced-to-date', 'legacy', true);
     check('only the date, number, amount and note are set from a box', () => p.invoices[0].id === 'invoiced-to-date' && !('legacy' in p.invoices[0]));

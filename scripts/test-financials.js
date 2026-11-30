@@ -1200,6 +1200,34 @@ for (const file of FILES) {
   assert('a year only a line with no amount is dated in is not offered', !bmenu.includes('label="2022"') && bmenu.includes('label="2023"'),
     bmenu.slice(0, 300));
 
+  console.log('  — a credit —');
+  // A credit memo dated after the job's final bill, keyed as a negative
+  // amount: it counts in its range as any invoice does. It read "$-500.00",
+  // and its Net in Range carried a margin of 100% — the totals' 900% — on a
+  // base that is itself a loss.
+  const CREDITS = [
+    billedJob({ id: 'cr', name: 'Credit Memo Job', job: '25030', contract: 20000, bid: 16000,
+      days: [['2025-06-10', 15000]], invoiced: '19500',
+      invoices: [{ id: 'c1', date: '2025-06-01', amount: '20000' }, { id: 'c2', date: '2026-02-10', amount: '-500', note: 'credit' }] }),
+    billedJob({ id: 'wq', name: 'Worked Q1 Job', job: '25031', contract: 9000, bid: 7000,
+      days: [['2026-02-03', 4000]], invoiced: '1000', invoices: [{ id: 'q1', date: '2025-11-01', amount: '1000' }] }),
+  ];
+  const mc = loadFinancials(file, CREDITS);
+  mc.renderFinancials();
+  mc.setPreset('q2026-1');
+  const hc = mc.html(), cr = tableCols(hc, 'Credit Memo Job'), ct = tableCols(hc, 'Totals');
+  assert('Q1 2026, a credit the only line dated in it: Invoiced in Range -$500.00, the sign first; Net in Range -$500.00, no margin on that negative base',
+    cr['Invoiced in Range'] === '-$500.00' && cr['Net in Range'] === '-$500.00', JSON.stringify(cr));
+  assert('  the totals alike: -$500.00 billed in the range, -$4,500.00 net, no margin',
+    ct['Invoiced in Range'] === '-$500.00' && ct['Net in Range'] === '-$4,500.00', JSON.stringify(ct));
+  assert('  a positive base keeps its margin: the whole job\'s Net Profit, $4,500.00 on $19,500.00 invoiced (23.1%)',
+    cr['Net Profit'] === '$4,500.00 (23.1%)' && cr['Invoiced'] === '$19,500.00', JSON.stringify(cr));
+  mc.printFinancials();
+  const pc = mc.captured.print;
+  assert('  the printout alike: no "$-", no margin on the credit or the totals',
+    pc.includes('-$500.00') && !pc.includes('$-') && !pc.includes('-$500.00 (100.0%)') && !pc.includes('-$4,500.00 (900.0%)'),
+    (pc.match(/.{40}\$-.{40}|.{40}\(100\.0%\).{10}|.{40}\(900\.0%\).{10}/g) || []).join(' | '));
+
   console.log('  — export —');
   m26.exportFinancialsCSV();
   const xl = m26.captured.csv.replace(/^﻿/, '').split('\r\n');

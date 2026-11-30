@@ -5248,7 +5248,8 @@ function apiPatch(key, fields) {
 function apiPut(key, value, opts = {}) {
   // Fire-and-forget — UI is already updated in memory and in localStorage.
   // Pass { keepalive: true } when flushing on page unload so the browser
-  // keeps the request alive after navigation.
+  // keeps the request alive after navigation; one it refuses as too big for
+  // that goes again as an ordinary request.
   const init = {
     method: 'PUT',
     headers: {
@@ -5261,7 +5262,17 @@ function apiPut(key, value, opts = {}) {
   // Returned so a caller that has to know when a save has landed can wait on
   // it (saveCrmCompanies does): true once it has, false when it failed. It
   // never rejects — failures are shown here.
-  return fetch(`${API_BASE}/data/${key}`, init).then(async r => {
+  return fetch(`${API_BASE}/data/${key}`, init).catch(err => {
+    // A keepalive request the browser refused unsent goes again as an
+    // ordinary one. It refuses one once the keepalive requests in flight would
+    // pass 64 KB — a big job's whole save, flushed as the tab is hidden — and
+    // the page is still there to send it then. Refused, the save never went,
+    // and the jobs poll on coming back to the tab put the server's copy of the
+    // job back over the edit.
+    if (!init.keepalive || !(err instanceof TypeError)) throw err;
+    delete init.keepalive;
+    return fetch(`${API_BASE}/data/${key}`, init);
+  }).then(async r => {
     if (r.ok) return true;
     console.warn(`[DB] PUT ${key} failed: HTTP ${r.status}`);
     // 409 = backend bulk-wipe protection refused the request. Surface
@@ -7662,7 +7673,11 @@ function renderHomeTab() {
         <span class="stage-basis" title="${esc(IV_TIP)}">${byMonth ? 'by month of invoice' : 'by year of invoice'}</span>
       </div>
       ${!any ? `<div class="stage-empty">No invoices yet. Add them on each job's project card, under Contract &amp; Financials: each counts in the period it is dated, against the cost booked there.</div>`
-        : !keys.length ? `<div class="stage-empty">No invoice or daily entry dated in ${periodName}.</div>` : `
+        // Entries dated in the period may all count in another year (Set
+        // years): Cost Booked above says no cost counts in it, and names them.
+        : !keys.length ? `<div class="stage-empty">${byMonth && costView.lateAway.entries
+            ? `No invoice dated in ${periodName}, and no cost counts in it.`
+            : `No invoice or daily entry dated in ${periodName}.`}</div>` : `
       <div class="home-metric-strip stage-strip">${tiles.map(tileHTML({ key: 'inv' })).join('')}
       </div>
       <div class="stage-table-wrap">
@@ -9045,7 +9060,10 @@ function _retryLoadProjects() {
     // Typing in a box: the redraw would take it away. Tried again shortly.
     const el = document.activeElement;
     if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') && !_homePickerFocused(el)) { _retryLoadProjects(); return; }
-    if (!(await loadProjects())) return;
+    // Not read — it failed, or a change overtook it (loadProjects) — unless
+    // another read brought the jobs in meanwhile (the poll's, on coming back
+    // to the tab): what follows a load is still to do for them.
+    if (!(await loadProjects()) && !_projectsLoaded) return;
     // As boot does once the jobs are in: their schedules' completion, which
     // the home page's projected cost reads.
     await _loadAllBidCsCompletion();
@@ -9110,10 +9128,14 @@ async function loadProjects() {
   // drawn without it, and its next save sent the job as read over it — an
   // invoice deleted while the jobs poll was reading was back on the card, and
   // saved back. Such a read is dropped and the list in hand kept (false); the
-  // poll reads again on its next tick. A first read has no jobs in hand, and
-  // nothing is saved before it (saveProject).
-  const _seqAtRead = _projectsLoaded ? _projSaveSeq : null;
-  const _overtaken = () => _seqAtRead !== null && (_projSaveSeq !== _seqAtRead || _projSavesPending());
+  // poll reads again on its next tick. A read begun before the jobs were in is
+  // no different: two can be out at once — boot's and the poll's run on coming
+  // back to the tab, or a failed boot's retry and the poll's — and the first to
+  // land brings the jobs in, to be edited before the other lands. Nothing moves
+  // the count, and no save is out, before the jobs are in (saveProject), so a
+  // lone first read is never dropped.
+  const _seqAtRead = _projSaveSeq;
+  const _overtaken = () => _projSaveSeq !== _seqAtRead || _projSavesPending();
   // ── New architecture: per-project keys + a lightweight index ──
   // A failed read is not an empty index. Taken for one, it sent the page down
   // the migration branch below, which saved this browser's copy of every job
@@ -9278,19 +9300,26 @@ async function loadProjects() {
   }
 
   // ── Migration: first load after upgrade from single-blob storage ──
-  // Only once the server has answered that it holds neither an index nor the
-  // old single list. The copy below is then this user's own (PROJECTS_KEY
-  // names the company and user), so saving it as the company's jobs puts back
-  // only what this user had.
-  const _legacyGot = await apiGetChecked('fct_projects');
-  if (!_legacyGot.ok) return _projectsReadFailed();
-  if (index) _lastProjIndexTs = _indexRaw?._ts || 0;
-  let saved = _legacyGot.value;
+  // Only when the server holds no index at all: the old single list then, or
+  // with none, this user's own copy (PROJECTS_KEY names the company and user),
+  // is saved as the company's jobs — only what this user had. An index that is
+  // there and empty is an index: every job deleted, or the list written empty
+  // by some fault. Its jobs are the blobs still stored, read below; deleted
+  // ones are null there. Taken for no index, a poll after a division's last job
+  // was deleted saved that job back from this browser's copy, and the old
+  // list's jobs over the live ones, listing only those.
+  let saved = null;
   let localSaved = null;
-  try {
-    const raw = JSON.parse(localStorage.getItem(PROJECTS_KEY));
-    if (Array.isArray(raw) && raw.length) localSaved = raw;
-  } catch {}
+  if (index) _lastProjIndexTs = _indexRaw?._ts || 0;
+  else {
+    const _legacyGot = await apiGetChecked('fct_projects');
+    if (!_legacyGot.ok) return _projectsReadFailed();
+    saved = _legacyGot.value;
+    try {
+      const raw = JSON.parse(localStorage.getItem(PROJECTS_KEY));
+      if (Array.isArray(raw) && raw.length) localSaved = raw;
+    } catch {}
+  }
 
   if (!saved || (Array.isArray(saved) && saved.length === 0)) {
     if (localSaved) { saved = localSaved; }
@@ -9299,7 +9328,9 @@ async function loadProjects() {
   }
 
   if (Array.isArray(saved) && saved.length) {
-    if (_overtaken()) return false;
+    // Nor over jobs another read has brought in from an index while this one
+    // was out: those are the company's.
+    if (_projectsLoaded || _overtaken()) return false;
     projectsList = saved;
     _projectsLoaded = true;
     projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
@@ -19200,8 +19231,13 @@ function _invBlockHTML(p) {
     const d   = _invDate(l);
     const lid = escJs(l.id);
     const box = (field, ev) => can ? ` ${ev}="invSet('${pid}','${lid}','${field}',this.value,this)"` : ' disabled';
+    // The date box has no min: given one (or a max within reach), an arrow key
+    // in its empty year starts there — 1900, 2999 — not at this year, a date
+    // that counts. _invDate already takes a year before 1900 as no date. Its
+    // max keeps the year to four digits; ArrowDown's 9999 is no date there,
+    // so the line is flagged to be dated.
     return `<tr data-inv="${_cbEsc(l.id)}"${d ? '' : ' class="inv-undated"'}>
-            <td><input type="date" value="${d}" aria-label="Invoice date" min="1900-01-01" max="2999-12-31"
+            <td><input type="date" value="${d}" aria-label="Invoice date" max="9999-12-31"
               title="The date it was billed. With none, it counts in no year, quarter or month"${box('date', 'onchange')}></td>
             <td><input type="text" value="${_cbEsc(l.number || '')}" placeholder="Invoice #" maxlength="40" aria-label="Invoice number"${box('number', 'oninput')}></td>
             <td class="num"><input type="number" step="any" value="${_cbEsc(l.amount == null ? '' : l.amount)}" placeholder="0.00" aria-label="Amount"
@@ -31861,10 +31897,13 @@ function _renderFinancialsTable() {
   const rows = _financialsFiltered(all);
 
   const dash    = '<span style="color:var(--muted)">—</span>';
-  const money   = v => v ? '$' + fmt(v) : dash;
+  // The sign first, as signed() and Home have it: a credit is -$500.00.
+  const money   = v => v ? (v < 0 ? '-$' : '$') + fmt(Math.abs(v)) : dash;
   const signed  = v => v >= 0 ? '$' + fmt(v) : '-$' + fmt(Math.abs(v));
   const profCol = v => v == null ? 'color:var(--muted)' : v >= 0 ? 'color:var(--green)' : 'color:var(--red)';
-  const pctSpan = (v, base) => base ? ` <span style="font-size:0.7em;opacity:0.8">(${(v / base * 100).toFixed(1)}%)</span>` : '';
+  // A margin only on a positive base: on a credit's negative one, a loss read
+  // as a margin of 100% or more.
+  const pctSpan = (v, base) => base >= 0.005 ? ` <span style="font-size:0.7em;opacity:0.8">(${(v / base * 100).toFixed(1)}%)</span>` : '';
   const area    = v => v ? fmt(v, 0) : dash;
   const hours   = v => v ? _finHours(v) : dash;
   const perHour = v => v === null ? '' : ` <span style="font-size:0.7em;opacity:0.8">(${signed(v)}/hr)</span>`;
@@ -32057,9 +32096,9 @@ function printFinancials() {
 
   const esc2 = s => String(s === null || s === undefined ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const money  = v => v ? '$' + fmt(v) : '—';
+  const money  = v => v ? (v < 0 ? '-$' : '$') + fmt(Math.abs(v)) : '—';
   const signed = v => v === null ? '—' : (v >= 0 ? '$' + fmt(v) : '-$' + fmt(Math.abs(v)));
-  const pct    = (v, base) => (v !== null && base) ? ` (${(v / base * 100).toFixed(1)}%)` : '';
+  const pct    = (v, base) => (v !== null && base >= 0.005) ? ` (${(v / base * 100).toFixed(1)}%)` : '';
   const area   = v => v ? fmt(v, 0) : '—';
   const hours  = v => v ? _finHours(v) : '—';
   const perHr  = v => v === null ? '' : ` (${signed(v)}/hr)`;

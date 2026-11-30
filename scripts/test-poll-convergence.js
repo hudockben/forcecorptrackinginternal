@@ -104,6 +104,9 @@ function makeHarness(src, indexKey, opts) {
     set _lastProjIndexTs(v) { world.lastProjIndexTs = v; },
     loadProjects: async () => {
       world.loads++;
+      // What happens on the server while the read is out (a save of the
+      // page's own landing), once.
+      if (world.onRead) { const f = world.onRead; world.onRead = null; f(world); }
       if (world.dropReads > 0) { world.dropReads--; return false; }
       const index = Array.isArray(world.server) ? world.server : (world.server.ids || []);
       // Mirrors loadProjects(): adopt the stamp that came with the index...
@@ -259,6 +262,27 @@ const TICKS = 12;
       for (let i = 0; i < TICKS; i++) await h.poll();
       assert('the next tick reads again, and then settles', h.world.loads === 2 && h.world.projectIds.join() === 'a,b,g',
         `${h.world.loads} loadProjects() calls, ids ${h.world.projectIds.join()}`);
+    }
+
+    // ── 6d. The same, the change that overtook the read this page's own: its
+    //        save — the index's with it — landed while the read was out. The
+    //        index then carries this page's stamp and the ids it read; a
+    //        colleague's change to a job (ids unchanged) is still to read.
+    //        Taken as read, the index matched the server's from then on, and
+    //        the colleague's change never came in. ──
+    {
+      const h = makeHarness(src, indexKey, {
+        server: { ids: ['a', 'b'], _ts: 500 },
+        projectIds: ['a', 'b'],
+        lastProjIndexTs: 500,
+      });
+      h.world.server = { ids: ['a', 'b'], _ts: 900 };     // a colleague's edit to job a
+      h.world.dropReads = 1;
+      h.world.onRead = w => { w.lastProjIndexTs = 950; w.server = { ids: ['a', 'b'], _ts: 950 }; };
+      await h.poll();
+      for (let i = 0; i < TICKS; i++) await h.poll();
+      assert('a read dropped while the page\'s own save landed: the next tick reads again, though the index carries the page\'s stamp, and then settles',
+        h.world.loads === 2, `${h.world.loads} loadProjects() calls`);
     }
 
     // ── 7. Structural guards the incident also needed. ──
