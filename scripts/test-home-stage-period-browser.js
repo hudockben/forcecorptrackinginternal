@@ -11,37 +11,73 @@
  * to one year, then to a quarter or a month of it, with two pickers on the
  * section heading. A job is in the period when the date its own stage reads
  * falls in it, and it counts whole there, as it does in its year; with a year
- * chosen the rows go month by month. A job filed under a year by hand with
- * Set years has no month: a whole year shows it in a "month not set" row, a
- * quarter or a month leaves it out and says so. A job with no date at all is
- * only in the every-year view. Turf (tracker.html) and Paving (paving.html)
- * run the same code, so both are checked, on a book of jobs finishing and
- * starting in several months of 2024 to 2027, either side of a New Year:
+ * chosen the rows go month by month. A month comes only from the stage's own
+ * kind of date: a finish (Projected Completion, last daily entry) for
+ * Completed, a start (Start Date, first daily entry) for In Progress and
+ * Awarded. A job with a year but no month — filed under it by hand with Set
+ * years, dated only by the other kind of date, or by a daily entry whose month
+ * is not 01-12 — is in its year's "month not set" row, in no quarter or month,
+ * and a note says how many and why. A job with no date at all is only in the
+ * every-year view. Turf (tracker.html) and Paving (paving.html) run the same
+ * code, so both are checked, on a book of jobs finishing and starting in
+ * several months of 2024 to 2027, either side of a New Year:
  *
  *   - the pickers sit on the heading, on "All years"; the second appears only
  *     once a year is chosen;
  *   - a year: rows by month, newest first ("Mar 2026"), a Month column, each
  *     card counting "by month finished / started / set to start", the Jobs
- *     tile naming the period; the month rows add up to the year's totals, and
- *     those are the year's row under All years;
- *   - a quarter, a month: only the jobs whose stage date falls in it, the
- *     hand-filed job left out with a note, an empty stage saying so; changing
+ *     tiles saying what they count ("finished in 2026", "started in 2026",
+ *     "set to start in 2026") and the tooltips speaking of months; the month
+ *     rows add up to the year's totals, and those are the year's row under All
+ *     years;
+ *   - the own-date rule: a completed job with only a Start Date, a job in
+ *     progress or an award with only a Projected Completion, and a job whose
+ *     only date is a daily entry written day-first (14/05/2025, read as month
+ *     14) each sit in their year's "month not set" row with the hand-filed
+ *     job, and in no quarter or month; the notes say how many and why;
+ *   - a quarter, a month: only the jobs whose stage date falls in it, the jobs
+ *     with no month left out with a note, an empty stage saying so; changing
  *     the year keeps the quarter or month, so it can be compared year on year;
+ *     Completed and In Progress say each job counts whole and point to Cost
+ *     Booked for the money spent in the period;
  *   - each stage reads its own date (a job started in November and finished
  *     in March is March's in Completed), and a job counts whole in its month;
  *   - a month figure's breakdown, on hover or tap, lists exactly that month's
  *     jobs and adds up, headed with the month; Set years is offered on a year
- *     row and on the totals of every year or of one whole year, not on a month;
+ *     row, on a "month not set" row (for its year's jobs), and on the totals
+ *     of every year or of one whole year, not on a month; the heading's Set
+ *     years opens on the chosen year;
+ *   - the keyboard: Tab reaches the year picker, ArrowDown steps through the
+ *     years and typing one ("2025") finds it, Tab goes on to the part picker
+ *     and typing "July" finds July, the picker keeping the focus throughout —
+ *     a change sets the pickers where they stand instead of drawing them anew;
+ *   - a change of period draws only the stage cards: a deadline note being
+ *     written, the deadlines listed and the job ticker stay as they are, and
+ *     the deadlines are not fetched again;
  *   - the choice survives a reload and a poll's redraw, and is kept per page:
  *     Turf's does not move Paving's, nor Paving's Turf's;
  *   - back on All years, the section is exactly as it was.
+ *
+ * The first version of the pickers got several of these wrong, and those
+ * checks fail on it: it took a month from whatever date gave the year (a job
+ * in progress due to finish in August sat in August, a day-first entry's job
+ * dropped out of its year); it drew the whole tab again on each change, which
+ * replaced the picker in use (an arrow key moved one step and lost the focus,
+ * "2025" typed gave 2027) and wiped a deadline note being written; the
+ * heading's Set years opened on this year whatever was chosen, a "month not
+ * set" row offered none, and the tiles, notes and tooltips spoke of years.
  *
  * Checks marked (control) pass on the code before the pickers too: they show
  * the book reads there as the rest of the checks expect.
  *
  * Harness (see test-home-stage-breakdown-browser.js): served over HTTP, every
  * API stubbed, and fct_division must match the page or it bounces to
- * divisions.html.
+ * divisions.html. The deadlines are asked for on every draw of the tab and
+ * every 30 seconds by a poll, so a request for them is counted on the page's
+ * own fetch while a change event is being handled: a period picker's change
+ * runs inside it, the poll never does. The keyboard checks press keys on a
+ * closed <select> as Chromium on Linux and Windows takes them, an arrow key
+ * or a typed letter choosing at once; on a Mac an arrow key opens the list.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -85,8 +121,9 @@ const job = (id, name, status, contract, bid, o = {}) => ({
   'start-date': o.start || '', 'end-date': o.end || '', 'home-year': o.homeYear || '', bidItems: line(bid),
 });
 const PROJECTS = [
-  // Completed: the day it finished — Projected Completion, else Start Date,
-  // else its last daily entry.
+  // Completed: the year it finished — Projected Completion, else Start Date,
+  // else its last daily entry. Its month only from a finish: Projected
+  // Completion or last daily entry.
   job('c1',  'Peters Twp Field',   'Complete', 1100000, 850000, { start: '2025-11-10', end: '2026-03-20' }),
   job('c2',  'Hempfield Baseball', 'Complete',  640000, 500000, { end: '2026-03-05' }),
   job('c3',  'No Contract Job',    'Complete',       0, 100000, { end: '2026-03-25' }),
@@ -100,15 +137,25 @@ const PROJECTS = [
   job('c10', 'Dateless Field',     'Complete',  150000, 120000),                          // no dates, no entries
   job('c11', 'Spring 2025 Field',  'Complete',  480000, 380000, { end: '2025-02-14' }),
   job('c12', 'Archive Field',      'Complete',  200000, 160000, { end: '2024-10-01' }),
-  // In Progress: the day it started — Start Date, else Projected Completion,
-  // else its first daily entry.
+  // Only a Start Date: 2026 is its year, but a start says nothing of the
+  // month it finished — not February.
+  job('c13', 'Start-Only Field',   'Complete',  330000, 260000, { start: '2026-02-16' }),
+  // Its one date is a daily entry imported day-first, 14/05/2025, which reads
+  // as month 14: 2025 is its year, no month is.
+  job('c14', 'Day-First Import',   'Complete',  280000, 230000),
+  // In Progress: the year it started — Start Date, else Projected Completion,
+  // else its first daily entry. Its month only from a start: Start Date or
+  // first daily entry.
   job('ip1', 'Franklin Regional',  'In Progress', 2150000, 1500000, { start: '2026-02-09', end: '2026-12-15' }),
   job('ip2', 'Latrobe Multi',      'In Progress',  900000,  700000, { start: '2025-12-29', end: '2026-06-30' }),
   job('ip3', 'Greensburg Track',   'In Progress',  600000,  450000),                      // first entry Jan 5 2026
   job('ip4', 'Undated Rebuild',    'In Progress',  300000,  250000),
-  // Awarded: the day it is set to start — Start Date, else Projected Completion.
+  // Only a Projected Completion: 2026, but not the month it is due to finish.
+  job('ip5', 'Due-Date Rebuild',   'In Progress',  380000,  300000, { end: '2026-08-28' }),
+  // Awarded: the year it is set to start — Start Date, else Projected
+  // Completion. Its month only from a start.
   job('aw1', 'Moon Township',      'Awarded', 1200000, 900000, { start: '2026-04-20' }),
-  job('aw2', 'Plum Borough',       'Awarded',  450000, 350000, { end: '2026-10-01' }),
+  job('aw2', 'Plum Borough',       'Awarded',  450000, 350000, { end: '2026-10-01' }),    // only a Projected Completion
   job('aw3', 'Mt Lebanon',         'Awarded',  596600, 450000, { start: '2027-03-15', end: '2027-07-01' }),
   job('aw4', 'Undated Award',      'Awarded',  250000, 200000),
   // In no stage: their March dates must not reach March.
@@ -127,12 +174,20 @@ const ROWS = [
   ['c9', '2024-06-01', 280000],
   ['c11', '2025-02-10', 360000],
   ['c12', '2024-09-20', 150000],
+  ['c14', '14/05/2025', 210000],   // 14 May 2025, day first
   ['ip1', '2026-02-10', 200000], ['ip1', '2026-06-02', 150000],
   ['ip2', '2025-12-30', 100000], ['ip2', '2026-01-15', 50000],
   ['ip3', '2026-01-05', 40000],  ['ip3', '2026-04-10', 60000],
   ['hold1', '2026-03-03', 20000],
 ].map(([pid, date, cost], i) => ({ id: 'r' + i, _projectId: pid, date, cost_code: '100', sub_code: 'Turf',
   total_cost: String(cost), labor_hours: '8', rate: '30', quantity: '1' }));
+// Upcoming Deadlines, as the server lists them.
+const DEADLINES = [
+  { id: 41, message: 'Pay application for Franklin Regional', deadline_date: '2026-12-10',
+    project_name: 'Franklin Regional', author_user: 'hudockben', created_at: '2026-11-20T15:00:00Z' },
+  { id: 42, message: 'Order turf for Moon Township', deadline_date: '2027-03-01',
+    project_name: 'Moon Township', author_user: 'hudockben', created_at: '2026-11-21T15:00:00Z' },
+];
 
 const JOB  = Object.fromEntries(PROJECTS.map(p => [p.id, p]));
 const NAME = id => JOB[id]['project-name'];
@@ -144,8 +199,9 @@ const sumOf = (ids, f) => ids.reduce((s, id) => s + f(id), 0);
 const BASIS = {
   c1: 'Projected Completion 03/20/2026', c2: 'Projected Completion 03/05/2026', c3: 'Projected Completion 03/25/2026',
   c4: 'Projected Completion 01/02/2026', c6: 'Projected Completion 05/14/2026', c7: 'Projected Completion 07/15/2026',
-  c8: 'last daily entry 08/03/2026',     c9: 'year set by hand',
-  ip1: 'Start Date 02/09/2026', ip3: 'first daily entry 01/05/2026',
+  c8: 'last daily entry 08/03/2026',     c9: 'year set by hand',                c13: 'Start Date 02/16/2026',
+  c14: 'last daily entry 14/05/2025',
+  ip1: 'Start Date 02/09/2026', ip3: 'first daily entry 01/05/2026', ip5: 'Projected Completion 08/28/2026',
   aw1: 'Start Date 04/20/2026', aw2: 'Projected Completion 10/01/2026',
 };
 
@@ -153,17 +209,17 @@ const BASIS = {
 // Per stage, its rows top to bottom as [row key, label, the jobs in it];
 // [] is a stage with nothing in the period.
 const V_ALL = {
-  done: [['2026', '2026', ['c1', 'c2', 'c3', 'c4', 'c6', 'c7', 'c8', 'c9']], ['2025', '2025', ['c5', 'c11']],
+  done: [['2026', '2026', ['c1', 'c2', 'c3', 'c4', 'c6', 'c7', 'c8', 'c9', 'c13']], ['2025', '2025', ['c5', 'c11', 'c14']],
          ['2024', '2024', ['c12']], ['', 'No date', ['c10']]],
-  ip:   [['2026', '2026', ['ip1', 'ip3']], ['2025', '2025', ['ip2']], ['', 'No date', ['ip4']]],
+  ip:   [['2026', '2026', ['ip1', 'ip3', 'ip5']], ['2025', '2025', ['ip2']], ['', 'No date', ['ip4']]],
   aw:   [['2027', '2027', ['aw3']], ['2026', '2026', ['aw1', 'aw2']], ['', 'No date', ['aw4']]],
 };
 const V_2026 = {
   done: [['2026-08', 'Aug 2026', ['c8']], ['2026-07', 'Jul 2026', ['c7']], ['2026-05', 'May 2026', ['c6']],
          ['2026-03', 'Mar 2026', ['c1', 'c2', 'c3']], ['2026-01', 'Jan 2026', ['c4']],
-         ['2026-?', '2026, month not set', ['c9']]],
-  ip:   [['2026-02', 'Feb 2026', ['ip1']], ['2026-01', 'Jan 2026', ['ip3']]],
-  aw:   [['2026-10', 'Oct 2026', ['aw2']], ['2026-04', 'Apr 2026', ['aw1']]],
+         ['2026-?', '2026, month not set', ['c9', 'c13']]],
+  ip:   [['2026-02', 'Feb 2026', ['ip1']], ['2026-01', 'Jan 2026', ['ip3']], ['2026-?', '2026, month not set', ['ip5']]],
+  aw:   [['2026-04', 'Apr 2026', ['aw1']], ['2026-?', '2026, month not set', ['aw2']]],
 };
 const V_Q1_2026 = {
   done: [['2026-03', 'Mar 2026', ['c1', 'c2', 'c3']], ['2026-01', 'Jan 2026', ['c4']]],
@@ -172,20 +228,44 @@ const V_Q1_2026 = {
 };
 const V_MAR_2026 = { done: [['2026-03', 'Mar 2026', ['c1', 'c2', 'c3']]], ip: [], aw: [] };
 const V_Q2_2026  = { done: [['2026-05', 'May 2026', ['c6']]], ip: [], aw: [['2026-04', 'Apr 2026', ['aw1']]] };
+const V_Q3_2026  = { done: [['2026-08', 'Aug 2026', ['c8']], ['2026-07', 'Jul 2026', ['c7']]], ip: [], aw: [] };
+const V_AUG_2026 = { done: [['2026-08', 'Aug 2026', ['c8']]], ip: [], aw: [] };
 const V_Q2_2025  = { done: [], ip: [], aw: [] };
 const V_DEC_2025 = { done: [['2025-12', 'Dec 2025', ['c5']]], ip: [['2025-12', 'Dec 2025', ['ip2']]], aw: [] };
 const V_DEC_2026 = { done: [], ip: [], aw: [] };
 const V_JAN_2026 = { done: [['2026-01', 'Jan 2026', ['c4']]], ip: [['2026-01', 'Jan 2026', ['ip3']]], aw: [] };
-const V_2025 = { done: [['2025-12', 'Dec 2025', ['c5']], ['2025-02', 'Feb 2025', ['c11']]],
+const V_2025 = { done: [['2025-12', 'Dec 2025', ['c5']], ['2025-02', 'Feb 2025', ['c11']],
+                        ['2025-?', '2025, month not set', ['c14']]],
                  ip: [['2025-12', 'Dec 2025', ['ip2']]], aw: [] };
+const V_JUL_2025 = { done: [], ip: [], aw: [] };
 const V_2024 = { done: [['2024-10', 'Oct 2024', ['c12']]], ip: [], aw: [] };
 
 const STAGES     = ['done', 'ip', 'aw'];
 const STAGE_NAME = { done: 'Completed', ip: 'In Progress', aw: 'Awarded' };
 const BY_YEAR    = { done: 'by year finished', ip: 'by year started', aw: 'by scheduled start' };
 const BY_MONTH   = { done: 'by month finished', ip: 'by month started', aw: 'by month set to start' };
+// What a narrowed Jobs tile says it counts: "finished in Q1 2026".
+const COUNTS_IN  = { done: n => `finished in ${n}`, ip: n => `started in ${n}`, aw: n => `set to start in ${n}` };
 const NONE_IN    = { done: n => `No job finished in ${n}.`, ip: n => `No job in progress started in ${n}.`,
                      aw: n => `No awarded job is set to start in ${n}.` };
+// The tooltips on a card's basis and on its first column: the year a job
+// counts in, every year; the month, once a year is chosen.
+const YEAR_TIP = {
+  done: 'The year the job finished: its Projected Completion, else its Start Date, else its last daily entry — unless a year is set for it with Set years.',
+  ip:   'The year the job started: its Start Date, else its Projected Completion, else its first daily entry — unless a year is set for it with Set years.',
+  aw:   'The year the job is set to start: its Start Date, else its Projected Completion, else a daily entry logged ahead of the start — unless a year is set for it with Set years.',
+};
+const MONTH_TIP = {
+  done: 'The month the job finished: its Projected Completion, else its last daily entry. A job with neither — a year set by hand, or only a Start Date — has no month here: it is in its year\'s "month not set" row, and in no quarter or month.',
+  ip:   'The month the job started: its Start Date, else its first daily entry. A job with neither — a year set by hand, or only a Projected Completion — has no month here: it is in its year\'s "month not set" row, and in no quarter or month.',
+  aw:   'The month the job is set to start: its Start Date, else a daily entry logged ahead of the start. A job with neither — a year set by hand, or only a Projected Completion — has no month here: it is in its year\'s "month not set" row, and in no quarter or month.',
+};
+// Narrowed, the cards with spend say they count each job whole, and where
+// the money spent in the period is.
+const WHOLE = {
+  done: n => `Each job counts whole: its full bid budget and cost, whatever month its entries are dated in. Cost Booked, below, has the money spent in ${n}.`,
+  ip:   n => `Each job counts whole: its full bid budget and its spend to date, whatever month its entries are dated in. Cost Booked, below, has the money spent in ${n}.`,
+};
 // The figures a row and the totals carry, by stage (Awarded has no spend).
 const SUMMED     = { done: ['jobs', 'contract', 'bid', 'actual', 'profit'],
                      ip:   ['jobs', 'contract', 'bid', 'actual', 'profit'],
@@ -198,11 +278,16 @@ const money = s => {
 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const labelsOf = (v, st) => (v[st] ? v[st].rows.map(r => r.label) : null);
+const noteOf = (v, st) => (v[st] && v[st].note) || '';
+// Every job of a stage (or of every stage) counting in a year, by name.
+const yearJobs = (year, stages = STAGES) =>
+  stages.flatMap(st => (V_ALL[st].find(r => r[0] === year) || [null, null, []])[2]).map(NAME).sort();
 
 // ── The page ────────────────────────────────────────────────────────────────
 async function openPage(ctx, cfg) {
   const page = await ctx.newPage();
   const errors = [];
+  const served = { deadlines: 0 };   // GET /api/deadlines that reached the stub
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.dismiss().catch(() => {}));
   await page.addInitScript(({ t, division }) => {
@@ -210,6 +295,27 @@ async function openPage(ctx, cfg) {
     localStorage.setItem('fct_user', JSON.stringify({ id: 7, username: 'hudockben', role: 'admin',
       companyCode: 'FCT', isPlatformAdmin: true, allowedDivisions: ['turf', 'paving', 'kiewit'] }));
     localStorage.setItem('fct_division', division);
+    // Mathis's greeting, seen: no bubble over the page.
+    ['turf', 'paving', 'kiewit', 'personal'].forEach(d => sessionStorage.setItem('fct_mathis_nudge_' + d, '1'));
+    // The deadlines the page asks for: every GET, and those asked for while a
+    // change event is being handled (from the capture listener, before the
+    // picker's own handler, to the bubbling one after it). A depth, not a
+    // flag: a box that loses its caret to a redraw fires a change of its own
+    // inside the picker's. Whatever a handler stops is cleared after the task.
+    const dl = window.__dlGets = { all: 0, inChange: 0 };
+    let changing = 0;
+    addEventListener('change', () => { changing++; setTimeout(() => { changing = 0; }); }, true);
+    addEventListener('change', () => { changing = Math.max(0, changing - 1); });
+    const fetch0 = window.fetch;
+    window.fetch = function (input, init) {
+      const url = String(typeof input === 'string' ? input : (input && input.url) || '');
+      const method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET');
+      if (/\/api\/deadlines(\?|$)/.test(url) && method.toUpperCase() === 'GET') {
+        dl.all++;
+        if (changing) dl.inChange++;
+      }
+      return fetch0.apply(this, arguments);
+    };
   }, { t: TOKEN, division: cfg.division });
   await page.route('**/api/**', route => {
     const req = route.request();
@@ -221,6 +327,11 @@ async function openPage(ctx, cfg) {
       if (m !== 'GET') return json({ ok: true });
       const since = u.searchParams.get('since') || '';
       return json({ rows: ROWS.filter(r => r.date >= since).map(r => ({ ...r })), hasMore: false });
+    }
+    if (p === '/api/deadlines') {
+      if (m !== 'GET') return json({ ok: true });
+      served.deadlines++;
+      return json({ deadlines: DEADLINES });
     }
     if (p === '/api/data/_batch') {
       const keys = (u.searchParams.get('keys') || '').split(',');
@@ -236,7 +347,7 @@ async function openPage(ctx, cfg) {
   });
   await page.goto((await BASE) + '/' + cfg.file);
   await ready(page, true);
-  return { page, errors };
+  return { page, errors, served };
 }
 
 // Every job and every daily row in. `redraw`: draw once more, wherever the
@@ -263,8 +374,9 @@ async function pick(page, which, value) {
   return (await page.locator(SEL[which]).inputValue({ timeout: 2000 }).catch(() => null)) === value;
 }
 
-// Each stage card as drawn: its basis, first column, empty line, note, tiles
-// and rows (each row's key from its figures' data-sb, its cells by figure).
+// Each stage card as drawn: its basis and the basis's tooltip, its first
+// column and that column's tooltip, empty line, note, tiles and rows (each
+// row's key from its figures' data-sb, its cells by figure).
 const readView = page => page.evaluate(sel => {
   const tx = e => (e ? e.textContent.replace(/\s+/g, ' ').trim() : null);
   const KEY = { Completed: 'done', 'In Progress': 'ip', Awarded: 'aw' };
@@ -287,7 +399,8 @@ const readView = page => page.evaluate(sel => {
       }
       return { key, label: cells.year, cls: tr.className, cells };
     });
-    out[k] = { basis: tx(card.querySelector('.stage-basis')), head: tx(card.querySelector('.stage-table thead th')),
+    const basis = card.querySelector('.stage-basis'), th = card.querySelector('.stage-table thead th');
+    out[k] = { basis: tx(basis), basisTip: basis ? basis.title : null, head: tx(th), headTip: th ? th.title : null,
                empty: tx(card.querySelector('.stage-empty')), note: tx(card.querySelector('.stage-note')), tiles, rows };
   }
   const y = document.querySelector(sel.year), p = document.querySelector(sel.part);
@@ -295,11 +408,29 @@ const readView = page => page.evaluate(sel => {
   return out;
 }, SEL);
 
-// The section as markup: its heading (pickers and all) and its three cards.
+// The section as it stands: its heading (pickers and all) and its cards. A
+// picker set in place keeps the markup it was drawn with, so each <select> is
+// written out with the option it shows now; and the white space between tags,
+// which cards drawn in place do not repeat, is left out.
 const sectionHTML = page => page.evaluate(() => {
+  const asShown = el => {
+    if (!el) return '';
+    const copy = el.cloneNode(true);
+    const live = el.querySelectorAll('select');
+    copy.querySelectorAll('select').forEach((s, i) => [...s.options].forEach((o, j) => {
+      if (j === live[i].selectedIndex) o.setAttribute('selected', ''); else o.removeAttribute('selected');
+    }));
+    const walk = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+    const blank = [];
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (/^\s*$/.test(n.nodeValue)) blank.push(n); else n.nodeValue = n.nodeValue.replace(/\s+/g, ' ');
+    }
+    blank.forEach(n => n.remove());
+    return copy.outerHTML;
+  };
   const stack = document.querySelector('#home-content .stage-stack');
   const head  = stack && stack.previousElementSibling;
-  return { head: head ? head.outerHTML : '', stack: stack ? stack.outerHTML : '' };
+  return { head: asShown(head), stack: asShown(stack) };
 });
 
 // The breakdown on screen: its head, figure, how-to line, Set years button,
@@ -347,11 +478,69 @@ const hoverFig = async (page, key) => (await centre(page, key)) && (await fig(pa
 const clickFig = async (page, key) => (await centre(page, key)) && (await fig(page, key).click({ timeout: 5000 }), true);
 const closeTip = async page => { await page.keyboard.press('Escape'); await page.mouse.move(5, 5); };
 
+// Clicks a Set years button and reads the panel it opens: its Stage and
+// Counting in filters and the jobs it lists; then Esc closes it. Null when
+// there is no such button.
+async function setYearsVia(page, button) {
+  if (!(await button.count())) return null;
+  await button.first().click({ timeout: 5000 });
+  const got = await page.evaluate(() => {
+    const f = document.querySelector('#home-years-overlay.open #home-years-body .home-years-filters');
+    return f && { filters: [...f.querySelectorAll('select')].map(s => s.value),
+                  names: [...document.querySelectorAll('#home-years-body tbody tr')]
+                    .map(tr => (tr.children[1] ? tr.children[1].textContent.trim() : '')).filter(Boolean).sort() };
+  });
+  await page.keyboard.press('Escape');
+  const closed = !(await page.locator('#home-years-overlay.open').count());
+  return got ? { ...got, closed } : { filters: null, names: [], closed };
+}
+
+// Where the keyboard focus is: on the year or part picker, and whether that
+// is the very element marked before (markPickers) — a picker drawn anew is
+// not — and what the pickers read.
+const focusState = page => page.evaluate(sel => {
+  const a = document.activeElement;
+  const y = document.querySelector(sel.year), p = document.querySelector(sel.part);
+  const on = !a ? null : a === y ? 'year' : a === p ? 'part'
+           : a.id ? '#' + a.id : a.tagName.toLowerCase() + (a.getAttribute('aria-label') ? `[${a.getAttribute('aria-label')}]` : '');
+  return { on, kept: Boolean(a && (a === y || a === p) && a.__picker === on), year: y ? y.value : null, part: p ? p.value : null };
+}, SEL);
+const markPickers = page => page.evaluate(sel => {
+  const y = document.querySelector(sel.year), p = document.querySelector(sel.part);
+  if (y) y.__picker = 'year';
+  if (p) p.__picker = 'part';
+}, SEL);
+// Brings the keyboard to a period picker as a person would: a click on the
+// heading's words "Jobs by Stage & Year", which sets where Tab starts from,
+// then Tab until the picker has the focus. The presses it took, or 0.
+async function tabTo(page, which) {
+  const at = await page.evaluate(() => {
+    const box  = document.querySelector('#home-content .stage-period');
+    const head = box && box.closest('.home-section-title');
+    const words = head && [...head.childNodes].find(n => n.nodeType === 3 && /Jobs by Stage/.test(n.nodeValue));
+    if (!words) return null;
+    head.scrollIntoView({ block: 'center' });
+    const r = document.createRange();
+    r.selectNodeContents(words);
+    const b = r.getBoundingClientRect();
+    return { x: b.left + 6, y: b.top + b.height / 2 };
+  });
+  if (!at) return 0;
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await page.mouse.click(at.x, at.y);
+  for (let i = 1; i <= 8; i++) {
+    await page.keyboard.press('Tab');
+    if ((await focusState(page)).on === which) return i;
+  }
+  return 0;
+}
+
 // What is wrong with a period's view, or [] when it shows what it should:
 // each card's rows (labels, in order), each row's job count and its
-// contract, bid budget and actual cost against its jobs', and for a stage
-// with nothing in the period the line saying so. `name` is the period's
-// name ("Q1 2026"); null for every year, where rows are years.
+// contract, bid budget and actual cost against its jobs', what the Jobs tile
+// says it counts, and for a stage with nothing in the period the line saying
+// so. `name` is the period's name ("Q1 2026"); null for every year, where rows
+// are years.
 function viewProblems(v, want, name) {
   const bad = [];
   const monthly = name !== null;
@@ -370,7 +559,9 @@ function viewProblems(v, want, name) {
     if (card.head !== (monthly ? 'Month' : 'Year')) bad.push(`${st}: first column "${card.head}"`);
     const ids = rows.flatMap(r => r[2]);
     if (money((card.tiles.jobs || {}).value) !== ids.length) bad.push(`${st}: Jobs tile ${(card.tiles.jobs || {}).value}`);
-    if (monthly && (card.tiles.jobs || {}).sub !== name) bad.push(`${st}: Jobs tile says "${(card.tiles.jobs || {}).sub}"`);
+    if (monthly && (card.tiles.jobs || {}).sub !== COUNTS_IN[st](name)) {
+      bad.push(`${st}: Jobs tile says "${(card.tiles.jobs || {}).sub}", want "${COUNTS_IN[st](name)}"`);
+    }
     rows.forEach(([key, label, jobIds], i) => {
       const r = card.rows[i];
       if (r.key !== key) bad.push(`${st} ${label}: row key "${r.key}"`);
@@ -413,11 +604,37 @@ async function figureProblems(page, keys) {
 const keysIn = page => page.$$eval('#home-content [data-sb]', els => els.map(e => e.dataset.sb));
 const rowOfKey = k => k.split('|')[1];
 
+// The month rows of a year against that year's totals and its row under
+// every year: each figure the rows carry, added up.
+function yearSumProblems(vYear, vAll, year) {
+  const sumBad = [], rowBad = [];
+  const mine = new RegExp(`^${year}-(\\d\\d|\\?)$`);
+  for (const st of STAGES) {
+    const c = vYear[st], y = vAll[st] && vAll[st].rows.find(r => r.key === year);
+    if (!c || !c.rows.length) {
+      if (y) { sumBad.push(`${st}: no rows, where ${year} has ${y.cells.jobs} jobs`); rowBad.push(`${st}: no rows`); }
+      continue;
+    }
+    if (!c.rows.every(r => mine.test(r.key))) {
+      sumBad.push(`${st}: rows are not ${year}'s months`);
+      rowBad.push(`${st}: rows are not ${year}'s months`);
+      continue;
+    }
+    for (const f of SUMMED[st]) {
+      const tile = money((c.tiles[f] || {}).value);
+      const rows = c.rows.reduce((s, r) => s + (money(r.cells[f]) || 0), 0);
+      if (tile === null || Math.abs(rows - tile) > c.rows.length) sumBad.push(`${st} ${f}: rows ${rows}, total ${tile}`);
+      if (!y || tile !== money(y.cells[f])) rowBad.push(`${st} ${f}: ${tile} ≠ ${y && y.cells[f]}`);
+    }
+  }
+  return { sumBad, rowBad };
+}
+
 // ── One page, start to finish ──────────────────────────────────────────────
 async function run(browser, cfg) {
   console.log(`\n${cfg.file}`);
   const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
-  const { page, errors } = await openPage(ctx, cfg);
+  const { page, errors, served } = await openPage(ctx, cfg);
   const thisYear = await page.evaluate(() => String(new Date().getFullYear()));
 
   // ── Every year: where the pickers start ──
@@ -450,9 +667,14 @@ async function run(browser, cfg) {
   const allTip = await readTip(page);
   await closeTip(page);
   ok('(control) under All years, Set years is offered on a year row and on the totals',
-    yrTip && yrTip.head === 'Completed · 2026' && /Set years for these 8 jobs/.test(yrTip.act)
-    && allTip && allTip.head === 'Completed · all years' && /Set years for these 12 jobs/.test(allTip.act),
+    yrTip && yrTip.head === 'Completed · 2026' && /Set years for these 9 jobs/.test(yrTip.act)
+    && allTip && allTip.head === 'Completed · all years' && /Set years for these 14 jobs/.test(allTip.act),
     `${yrTip && yrTip.head}: "${yrTip && yrTip.act}" / ${allTip && allTip.head}: "${allTip && allTip.act}"`);
+  const headBtn = page.locator('#home-content .home-section-title .stage-years-btn');
+  const headAll = await setYearsVia(page, headBtn);
+  ok('(control) under All years, the heading\'s Set years… opens on this year, every stage',
+    headAll && same(headAll.filters, ['', thisYear]) && same(headAll.names, yearJobs(thisYear)) && headAll.closed,
+    headAll && `${JSON.stringify(headAll.filters)}: ${headAll.names.length} listed`);
 
   // ── A year ──
   const partBefore = await page.locator(SEL.part).count();
@@ -476,31 +698,28 @@ async function run(browser, cfg) {
     STAGES.map(st => v26[st] && v26[st].head).join(', '));
   ok('  each card counts "by month finished", "by month started", "by month set to start"',
     STAGES.every(st => v26[st] && v26[st].basis === BY_MONTH[st]), STAGES.map(st => v26[st] && v26[st].basis).join(', '));
-  ok('  each Jobs tile names the period: 2026',
-    STAGES.every(st => v26[st] && v26[st].tiles.jobs && v26[st].tiles.jobs.sub === '2026'),
+  ok('  each Jobs tile says what it counts: "finished in 2026", "started in 2026", "set to start in 2026"',
+    STAGES.every(st => v26[st] && v26[st].tiles.jobs && v26[st].tiles.jobs.sub === COUNTS_IN[st]('2026')),
     STAGES.map(st => v26[st] && v26[st].tiles.jobs && v26[st].tiles.jobs.sub).join(', '));
-  const lastDone = v26.done && v26.done.rows[v26.done.rows.length - 1];
-  ok('  the job filed under 2026 by hand sits last, in a "2026, month not set" row',
-    lastDone && lastDone.key === '2026-?' && lastDone.label === '2026, month not set' && /stage-yr-none/.test(lastDone.cls),
-    JSON.stringify(lastDone));
+  const tipBad = [];
+  for (const st of STAGES) {
+    if (all0[st].basisTip !== YEAR_TIP[st] || all0[st].headTip !== YEAR_TIP[st]) tipBad.push(`${st} every year: "${all0[st].basisTip}"`);
+    if (!v26[st] || v26[st].basisTip !== MONTH_TIP[st] || v26[st].headTip !== MONTH_TIP[st]) {
+      tipBad.push(`${st} 2026: "${v26[st] && v26[st].basisTip}" / "${v26[st] && v26[st].headTip}"`);
+    }
+  }
+  ok('  the tooltips on each card\'s basis and Month column explain the month, and which jobs have none; every year, the year',
+    !tipBad.length, tipBad.join(' | '));
+  const lastOf = st => (v26[st] && v26[st].rows.length ? v26[st].rows[v26[st].rows.length - 1] : null);
+  ok('  the jobs with a year but no month sit last, in a "2026, month not set" row',
+    STAGES.every(st => {
+      const last = lastOf(st);
+      return last && last.key === '2026-?' && last.label === '2026, month not set' && /stage-yr-none/.test(last.cls);
+    }), STAGES.map(st => `${st}: ${lastOf(st) ? `${lastOf(st).label} (${lastOf(st).key}, "${lastOf(st).cls}")` : 'no rows'}`).join(' | '));
   const v26Bad = viewProblems(v26, V_2026, '2026');
   ok('  each month row holds exactly its jobs, with their contract, bid budget and actual cost',
     !v26Bad.length, v26Bad.slice(0, 6).join(' | '));
-  const sumBad = [], rowBad = [];
-  for (const st of STAGES) {
-    const c = v26[st], y = all0[st].rows.find(r => r.key === '2026');
-    if (!c || !c.rows.length || !c.rows.every(r => /^2026-(\d\d|\?)$/.test(r.key))) {
-      sumBad.push(`${st}: rows are not 2026's months`);
-      rowBad.push(`${st}: rows are not 2026's months`);
-      continue;
-    }
-    for (const f of SUMMED[st]) {
-      const tile = money((c.tiles[f] || {}).value);
-      const rows = c.rows.reduce((s, r) => s + (money(r.cells[f]) || 0), 0);
-      if (tile === null || Math.abs(rows - tile) > c.rows.length) sumBad.push(`${st} ${f}: rows ${rows}, total ${tile}`);
-      if (!y || tile !== money(y.cells[f])) rowBad.push(`${st} ${f}: ${tile} ≠ ${y && y.cells[f]}`);
-    }
-  }
+  const { sumBad, rowBad } = yearSumProblems(v26, all0, '2026');
   ok('  the month rows add up to the year\'s totals: jobs, contract, bid budget, actual cost, profit',
     !sumBad.length, sumBad.join(' | '));
   ok('  and those totals are 2026\'s row under All years', !rowBad.length, rowBad.join(' | '));
@@ -511,6 +730,18 @@ async function run(browser, cfg) {
   const jan = v26.done && v26.done.rows.find(r => r.key === '2026-01');
   ok('  a job counts whole in its month: New Year Field\'s December entry is in January\'s actual cost',
     jan && money(jan.cells.actual) === 230000, jan && jan.cells.actual);
+  const n26 = {
+    done: 'The "2026, month not set" row holds 2 jobs with no month: 1 with a year set by hand and 1 with no finish date of its own.',
+    ip:   'The "2026, month not set" row holds 1 job with no month: 1 with no start date of its own.',
+    aw:   'The "2026, month not set" row holds 1 job with no month: 1 with no start date of its own.',
+  };
+  ok('  each card\'s note says who is in its "month not set" row and why: filed by hand, or no date of the stage\'s own kind',
+    STAGES.every(st => noteOf(v26, st).includes(n26[st])), STAGES.map(st => `${st}: ${noteOf(v26, st)}`).join(' | '));
+  ok('  Completed and In Progress say each job counts whole, and point to Cost Booked for the money spent in 2026; '
+    + 'Awarded, with nothing spent, does not; nor does any card every year',
+    noteOf(v26, 'done').endsWith(WHOLE.done('2026')) && noteOf(v26, 'ip').endsWith(WHOLE.ip('2026'))
+    && !/counts whole/.test(noteOf(v26, 'aw')) && STAGES.every(st => !/counts whole/.test(noteOf(all0, st))),
+    STAGES.map(st => `${st}: ${noteOf(v26, st)}`).join(' | '));
 
   // ── The breakdowns of a year's months ──
   const tips = {};
@@ -535,20 +766,45 @@ async function run(browser, cfg) {
   }
   ok('each month row\'s breakdown lists exactly its jobs, each with the date its stage reads',
     !listBad.length, listBad.slice(0, 6).join(' | '));
-  ok('  headed with its month: "Completed · Mar 2026"', !listBad.length && !headBad.length, headBad.join(' | '));
+  ok('  headed with its month: "Completed · Mar 2026", "Completed · 2026, month not set"',
+    !listBad.length && !headBad.length, headBad.join(' | '));
   const row  = (k, name) => (tips[k] && tips[k].rows.find(r => r.name === name)) || { cells: {} };
   ok('each stage reads its own date: started Nov 2025, finished Mar 2026 is March\'s in Completed; '
     + 'started May, finished July is July\'s; started Feb, due in Dec is February\'s in In Progress',
     row('done|2026-03', 'Peters Twp Field').cells['Counted by'] === BASIS.c1
     && same(tipNames(tips['done|2026-05']), ['Seneca Valley']) && same(tipNames(tips['done|2026-07']), ['Norwin Soccer'])
     && row('ip|2026-02', 'Franklin Regional').cells['Counted by'] === BASIS.ip1
-    && Boolean(v26.ip) && !v26.ip.rows.some(r => r.key === '2026-12')
-    && row('aw|2026-10', 'Plum Borough').cells['Counted by'] === BASIS.aw2,
+    && Boolean(v26.ip) && !v26.ip.rows.some(r => r.key === '2026-12'),
     JSON.stringify([row('done|2026-03', 'Peters Twp Field').cells, tipNames(tips['done|2026-05']), tipNames(tips['done|2026-07'])]));
+  const rowKeys = st => (v26[st] ? v26[st].rows.map(r => r.key) : []);
+  ok('a job dated only by the other kind of date has no month: the completed job with only a Start Date (Feb 16) and the job '
+    + 'in progress with only a Projected Completion (Aug 28) are in 2026\'s "month not set" rows, not February\'s or August\'s',
+    row('done|2026-?', 'Start-Only Field').cells['Counted by'] === BASIS.c13
+    && row('ip|2026-?', 'Due-Date Rebuild').cells['Counted by'] === BASIS.ip5
+    && !rowKeys('done').includes('2026-02') && !rowKeys('ip').includes('2026-08'),
+    `Completed: ${rowKeys('done').join(', ')}; In Progress: ${rowKeys('ip').join(', ')}`);
+  ok('  nor is the award with only a Projected Completion (Oct 1) October\'s: Awarded\'s "month not set" row',
+    row('aw|2026-?', 'Plum Borough').cells['Counted by'] === BASIS.aw2 && !rowKeys('aw').includes('2026-10'),
+    `Awarded: ${rowKeys('aw').join(', ')}`);
   const marTip = tips['done|2026-03'];
   ok('a month row\'s breakdown offers no Set years (it files whole years)',
     marTip && marTip.pinned && marTip.head === 'Completed · Mar 2026' && marTip.rows.length === 3 && marTip.act === '',
     marTip && `${marTip.head}: "${marTip.act}"`);
+  ok('  and explains the month, as the card\'s tooltip does',
+    marTip && marTip.how === `${MONTH_TIP.done} Every figure on this row is these jobs added up, each counted whole, whatever dates their daily entries carry.`,
+    marTip && marTip.how);
+  const mnsAct = { done: "Set years for 2026's completed jobs", ip: "Set years for 2026's jobs in progress",
+                   aw: "Set years for 2026's awarded jobs" };
+  ok('a "month not set" row\'s breakdown offers Set years for its year\'s jobs: "Set years for 2026\'s completed jobs", '
+    + '"…jobs in progress", "…awarded jobs"',
+    STAGES.every(st => tips[`${st}|2026-?`] && tips[`${st}|2026-?`].act === mnsAct[st]),
+    STAGES.map(st => `${st}: "${tips[`${st}|2026-?`] ? tips[`${st}|2026-?`].act : 'no breakdown'}"`).join(' | '));
+  let mnsSet = null;
+  if (await clickFig(page, 'done|2026-?|year')) mnsSet = await setYearsVia(page, page.locator('.stage-tip.pinned .stage-tip-act button'));
+  await closeTip(page);
+  ok('  which opens Set years on Completed, 2026, listing all 9 of 2026\'s completed jobs',
+    mnsSet && same(mnsSet.filters, ['done', '2026']) && same(mnsSet.names, yearJobs('2026', ['done'])) && mnsSet.closed,
+    mnsSet ? `${JSON.stringify(mnsSet.filters)}, ${mnsSet.names.length} listed` : 'no Set years button');
 
   await hoverFig(page, 'done|2026-03|actual');
   const prev = await readTip(page);
@@ -573,36 +829,34 @@ async function run(browser, cfg) {
   await clickFig(page, 'done|*|jobs');
   const tot26 = await readTip(page);
   const order = V_2026.done.flatMap(([, label, ids]) => ids.map(NAME).sort().map(n => [n, label]));
-  ok('the year\'s Jobs total is headed "Completed · 2026" and lists its jobs month by month',
+  ok('the year\'s Jobs total is headed "Completed · 2026" and lists its jobs month by month, those with no month last',
     tot26 && tot26.head === 'Completed · 2026' && tot26.heads[1] === 'Month'
     && same(tot26.rows.map(r => [r.name, r.cells.Month]), order)
-    && /Only the jobs whose date falls in 2026 are here\./.test(tot26.how),
-    tot26 && `${tot26.head}: ${tot26.rows.map(r => `${r.name} (${r.cells.Month})`).join(', ')}`);
-  ok('  a whole year: it offers Set years for them', tot26 && /Set years for these 8 jobs/.test(tot26.act), tot26 && tot26.act);
-  let filt = null, listed = -1, closed = false;
-  const setBtn = page.locator('.stage-tip.pinned .stage-tip-act button');
-  if (await setBtn.count()) {
-    await setBtn.click();
-    filt = await page.$eval('#home-years-body .home-years-filters',
-      f => [...f.querySelectorAll('select')].map(s => s.value)).catch(() => null);
-    listed = await page.locator('#home-years-body tbody tr').count();
-    await page.keyboard.press('Escape');
-    closed = !(await page.locator('#home-years-overlay.open').count());
-  }
+    && tot26.how === `${MONTH_TIP.done} Each job counts in its one month, whole. Only the jobs whose finish date falls in 2026 `
+      + 'are here, with those that have none in the "month not set" row.',
+    tot26 && `${tot26.head}: ${tot26.rows.map(r => `${r.name} (${r.cells.Month})`).join(', ')} / ${tot26.how}`);
+  ok('  a whole year: it offers Set years for them', tot26 && /Set years for these 9 jobs/.test(tot26.act), tot26 && tot26.act);
+  const totSet = await setYearsVia(page, page.locator('.stage-tip.pinned .stage-tip-act button'));
   await closeTip(page);
-  ok('  which opens Set years on Completed, 2026, listing those 8 jobs',
-    same(filt, ['done', '2026']) && listed === 8 && closed, `${JSON.stringify(filt)}, ${listed} listed`);
+  ok('  which opens Set years on Completed, 2026, listing those 9 jobs',
+    totSet && same(totSet.filters, ['done', '2026']) && totSet.names.length === 9 && totSet.closed,
+    totSet && `${JSON.stringify(totSet.filters)}, ${totSet.names.length} listed`);
 
   // ── A quarter ──
   const gotQ1 = await pick(page, 'part', 'Q1');
   const vQ1 = await readView(page);
   const q1Bad = viewProblems(vQ1, V_Q1_2026, 'Q1 2026');
-  ok('Q1 keeps only the jobs whose date falls in January to March, each tile naming Q1 2026',
+  ok('Q1 keeps only the jobs whose own date falls in January to March, the Jobs tiles saying "finished in Q1 2026", "started in Q1 2026"',
     gotQ1 && !q1Bad.length, q1Bad.slice(0, 6).join(' | '));
-  ok('  the job filed under 2026 by hand leaves, with a note saying why',
-    vQ1.done && !vQ1.done.rows.some(r => /\?$/.test(r.key))
-    && /1 job filed under 2026 with Set years has no month, so it is not in Q1 2026\./.test(vQ1.done.note || ''),
-    vQ1.done && vQ1.done.note);
+  const nQ1 = {
+    done: '2 jobs in 2026 have no month (1 with a year set by hand and 1 with no finish date of its own), so they are not in Q1 2026.',
+    ip:   '1 job in 2026 has no month (1 with no start date of its own), so it is not in Q1 2026.',
+    aw:   '1 job in 2026 has no month (1 with no start date of its own), so it is not in Q1 2026.',
+  };
+  ok('  the jobs with no month leave, with a note saying why: the hand-filed one, and the one with only a Start Date though it is February\'s',
+    STAGES.every(st => vQ1[st] && !vQ1[st].rows.some(r => /\?$/.test(r.key)) && noteOf(vQ1, st).includes(nQ1[st]))
+    && vQ1.done && !vQ1.done.rows.some(r => r.key === '2026-02'),
+    STAGES.map(st => `${st}: ${noteOf(vQ1, st)}`).join(' | '));
   ok('  a stage with no job in the quarter says so: "No awarded job is set to start in Q1 2026."',
     vQ1.aw && vQ1.aw.empty === 'No awarded job is set to start in Q1 2026.' && !vQ1.aw.rows.length
     && !Object.keys(vQ1.aw.tiles).length, vQ1.aw && vQ1.aw.empty);
@@ -610,13 +864,16 @@ async function run(browser, cfg) {
     vQ1.done && /1 job with no contract value is counted/.test(vQ1.done.note || '')
     && !/substantially complete/.test(vQ1.done.note || '') && /substantially complete/.test(v26.done ? v26.done.note || '' : ''),
     vQ1.done && vQ1.done.note);
+  ok('  and Completed and In Progress point to Cost Booked for the money spent in Q1 2026',
+    noteOf(vQ1, 'done').endsWith(WHOLE.done('Q1 2026')) && noteOf(vQ1, 'ip').endsWith(WHOLE.ip('Q1 2026')),
+    `${noteOf(vQ1, 'done')} | ${noteOf(vQ1, 'ip')}`);
   await clickFig(page, 'done|*|jobs');
   const totQ1 = await readTip(page);
   await closeTip(page);
   ok('  the Jobs total is headed "Completed · Q1 2026", lists its 4 jobs, and offers no Set years',
     totQ1 && totQ1.head === 'Completed · Q1 2026' && totQ1.rows.length === 4 && totQ1.act === ''
-    && /Only the jobs whose date falls in Q1 2026 are here\./.test(totQ1.how),
-    totQ1 && `${totQ1.head}: ${totQ1.rows.length} jobs, "${totQ1.act}"`);
+    && totQ1.how === `${MONTH_TIP.done} Each job counts in its one month, whole. Only the jobs whose finish date falls in Q1 2026 are here.`,
+    totQ1 && `${totQ1.head}: ${totQ1.rows.length} jobs, "${totQ1.act}" / ${totQ1.how}`);
 
   // ── A month ──
   const gotMar = await pick(page, 'part', '03');
@@ -627,11 +884,11 @@ async function run(browser, cfg) {
   const mt = vMar.done ? vMar.done.tiles : {};
   ok('  its Completed totals are those three jobs\': $1,740,000 contract, $1,450,000 bid, $1,405,000 actual',
     money((mt.contract || {}).value) === 1740000 && money((mt.bid || {}).value) === 1450000
-    && money((mt.actual || {}).value) === 1405000 && (mt.jobs || {}).sub === 'March 2026',
+    && money((mt.actual || {}).value) === 1405000 && (mt.jobs || {}).sub === 'finished in March 2026',
     JSON.stringify(mt));
-  ok('  and the hand-filed job is said not to be in March 2026',
-    vMar.done && /filed under 2026 with Set years has no month, so it is not in March 2026\./.test(vMar.done.note || ''),
-    vMar.done && vMar.done.note);
+  ok('  and the jobs with no month are said not to be in March 2026',
+    noteOf(vMar, 'done').includes('2 jobs in 2026 have no month (1 with a year set by hand and 1 with no finish date of its own), '
+      + 'so they are not in March 2026.'), noteOf(vMar, 'done'));
   const keysMar = (await keysIn(page)).filter(k => /^2026-/.test(rowOfKey(k)) || rowOfKey(k) === '*');
   const marFigBad = await figureProblems(page, keysMar);
   ok(`  every figure of March opens a breakdown that shows it and adds up (${keysMar.length})`,
@@ -655,9 +912,28 @@ async function run(browser, cfg) {
   const q2bBad = viewProblems(vQ2b, V_Q2_2025, 'Q2 2025');
   ok('changing the year keeps the quarter, to compare it year on year: Q2 2025, where no stage has a job',
     got25 && vQ2b.pickers.part === 'Q2' && !q2bBad.length, `${JSON.stringify(vQ2b.pickers)} ${q2bBad.join(' | ')}`);
+  ok('  the job whose one date is a day-first daily entry (14/05/2025, month "14") is not May\'s, and the note says it has no month',
+    /^1 job in 2025 has no month \(1 with [^)]+\), so it is not in Q2 2025\.$/.test(noteOf(vQ2b, 'done')),
+    `${(vQ2b.done || {}).empty} / ${noteOf(vQ2b, 'done') || '(no note)'}`);
+
+  // ── The third quarter: a job in progress due to finish in August ──
+  const gotQ3 = await pick(page, 'year', '2026') && await pick(page, 'part', 'Q3');
+  const vQ3 = await readView(page);
+  const q3Bad = viewProblems(vQ3, V_Q3_2026, 'Q3 2026');
+  ok('Q3 2026 leaves out the job in progress with only a Projected Completion (Aug 28): no job started then, the note says why',
+    gotQ3 && !q3Bad.length
+    && noteOf(vQ3, 'ip') === '1 job in 2026 has no month (1 with no start date of its own), so it is not in Q3 2026.',
+    `${q3Bad.slice(0, 4).join(' | ')} / ${noteOf(vQ3, 'ip')}`);
+  const gotAug = await pick(page, 'part', '08');
+  const vAug = await readView(page);
+  const augBad = viewProblems(vAug, V_AUG_2026, 'August 2026');
+  ok('  nor is it in August 2026, which keeps the job finished then',
+    gotAug && !augBad.length
+    && noteOf(vAug, 'ip') === '1 job in 2026 has no month (1 with no start date of its own), so it is not in August 2026.',
+    `${augBad.slice(0, 4).join(' | ')} / ${noteOf(vAug, 'ip')}`);
 
   // ── Either side of a New Year ──
-  const gotDec = await pick(page, 'part', '12');
+  const gotDec = await pick(page, 'year', '2025') && await pick(page, 'part', '12');
   const vDec25 = await readView(page);
   const dec25Bad = viewProblems(vDec25, V_DEC_2025, 'December 2025');
   ok('December 2025 holds the job finished Dec 30 and the one started Dec 29',
@@ -667,9 +943,10 @@ async function run(browser, cfg) {
   const dec26Bad = viewProblems(vDec26, V_DEC_2026, 'December 2026');
   ok('December 2026 holds none: the job in progress due to finish then counts by its February start',
     got26b && vDec26.pickers.part === '12' && !dec26Bad.length, dec26Bad.join(' | '));
-  ok('  an empty card still carries its note: the hand-filed job is not in December 2026',
+  ok('  an empty card still carries its note: the jobs with no month are not in December 2026',
     vDec26.done && vDec26.done.empty === 'No job finished in December 2026.'
-    && /filed under 2026 with Set years has no month, so it is not in December 2026\./.test(vDec26.done.note || ''),
+    && noteOf(vDec26, 'done') === '2 jobs in 2026 have no month (1 with a year set by hand and 1 with no finish date of its own), '
+      + 'so they are not in December 2026.',
     vDec26.done && `${vDec26.done.empty} / ${vDec26.done.note}`);
   const gotJan = await pick(page, 'part', '01');
   const vJan = await readView(page);
@@ -681,8 +958,22 @@ async function run(browser, cfg) {
   const got25w = await pick(page, 'year', '2025') && await pick(page, 'part', '');
   const v25 = await readView(page);
   const y25Bad = viewProblems(v25, V_2025, '2025');
-  ok('2025: Completed has December and February; the job started in Nov 2025 and finished in 2026 is not there',
+  ok('2025: Completed has December, February and a "month not set" row; the job started in Nov 2025 and finished in 2026 is not there',
     got25w && !y25Bad.length, y25Bad.join(' | '));
+  const s25 = yearSumProblems(v25, all0, '2025');
+  ok('  the job whose one date is a day-first entry (14/05/2025) stays in 2025, in its "month not set" row, with a note; '
+    + 'the month rows add up to 2025 under All years',
+    got25w && same(labelsOf(v25, 'done'), V_2025.done.map(r => r[1]))
+    && /The "2025, month not set" row holds 1 job with no month: 1 with [^.]+\./.test(noteOf(v25, 'done'))
+    && !s25.sumBad.length && !s25.rowBad.length,
+    `${(labelsOf(v25, 'done') || []).join(', ')} / ${noteOf(v25, 'done')} / ${s25.sumBad.concat(s25.rowBad).join(' | ')}`);
+  // The heading's Set years, with a year chosen that is not this one.
+  const otherYear = thisYear === '2025' ? '2024' : '2025';
+  const gotOther = await pick(page, 'year', otherYear);
+  const headSet = await setYearsVia(page, headBtn);
+  ok(`with ${otherYear} chosen, the heading's Set years… opens on ${otherYear}, every stage, listing its ${yearJobs(otherYear).length} jobs`,
+    gotOther && headSet && same(headSet.filters, ['', otherYear]) && same(headSet.names, yearJobs(otherYear)) && headSet.closed,
+    headSet && `${JSON.stringify(headSet.filters)}: ${headSet.names.join(', ')}`);
   const got24 = await pick(page, 'year', '2024');
   const v24 = await readView(page);
   const y24Bad = viewProblems(v24, V_2024, '2024');
@@ -695,9 +986,10 @@ async function run(browser, cfg) {
   await page.evaluate(() => renderHomeTab());
   const after = await sectionHTML(page);
   const vPoll = await readView(page);
-  ok('a poll\'s redraw keeps the period: still Q1 2026, the section unchanged',
+  ok('a poll\'s redraw keeps the period: still Q1 2026, the section as the pickers left it',
     gotKeep && vPoll.pickers.year === '2026' && vPoll.pickers.part === 'Q1' && after.stack === before.stack
-    && after.head === before.head && !viewProblems(vPoll, V_Q1_2026, 'Q1 2026').length, JSON.stringify(vPoll.pickers));
+    && after.head === before.head && !viewProblems(vPoll, V_Q1_2026, 'Q1 2026').length,
+    `${JSON.stringify(vPoll.pickers)}, cards same: ${after.stack === before.stack}, heading same: ${after.head === before.head}`);
   await page.reload();
   await ready(page, false);
   const vLoad = await readView(page);
@@ -705,6 +997,81 @@ async function run(browser, cfg) {
   ok('a reload opens on the same period, Q1 2026, from the page\'s own first draw',
     gotKeep && vLoad.pickers.year === '2026' && vLoad.pickers.part === 'Q1' && !loadBad.length,
     `${JSON.stringify(vLoad.pickers)} ${loadBad.slice(0, 4).join(' | ')}`);
+
+  // ── Around the cards: a draft, the deadlines, the ticker ──
+  // A deadline note half written, its job picked, then the period changed.
+  await page.waitForSelector('#deadline-posts .dl-post', { timeout: 10000 }).catch(() => {});
+  const DRAFT = 'Sod for Moon Township, call Monday';
+  await page.locator('#dl-input').click();
+  await page.keyboard.type(DRAFT);
+  await page.locator('#dl-proj').selectOption({ label: 'Moon Township' }).catch(() => {});
+  const marked = await page.evaluate(() => {
+    const els = { input: '#dl-input', posts: '#deadline-posts', ticker: '#home-content .job-ticker' };
+    for (const [k, s] of Object.entries(els)) { const e = document.querySelector(s); if (e) e.__kept = k; }
+    return { listed: document.querySelectorAll('#deadline-posts .dl-post').length,
+             ticker: Boolean(document.querySelector('#home-content .job-ticker')), gets: { ...window.__dlGets } };
+  });
+  const gotDl = await pick(page, 'year', '2025') && await pick(page, 'part', 'Q4');
+  const vDl = await readView(page);
+  const around = await page.evaluate(() => {
+    const i = document.getElementById('dl-input'), pr = document.getElementById('dl-proj');
+    const posts = document.getElementById('deadline-posts'), t = document.querySelector('#home-content .job-ticker');
+    return { input: Boolean(i && i.__kept === 'input'), value: i ? i.value : null, proj: pr ? pr.value : null,
+             posts: Boolean(posts && posts.__kept === 'posts'), listed: document.querySelectorAll('#deadline-posts .dl-post').length,
+             ticker: Boolean(t && t.__kept === 'ticker'), gets: { ...window.__dlGets } };
+  });
+  const changedDl = gotDl && vDl.pickers.year === '2025' && vDl.pickers.part === 'Q4' && vDl.done && vDl.done.basis === BY_MONTH.done;
+  ok('a change of period leaves a deadline note being written as it was: the same box, still reading it, its job still picked',
+    changedDl && around.input && around.value === DRAFT && around.proj === 'Moon Township',
+    `changed: ${changedDl}, same box: ${around.input}, reads "${around.value}", job "${around.proj}"`);
+  ok('  and the deadlines listed and the Active Jobs ticker as they were: the same elements, not drawn again',
+    changedDl && marked.listed === DEADLINES.length && marked.ticker && around.posts && around.listed === DEADLINES.length && around.ticker,
+    `listed before: ${marked.listed}, after: ${around.listed}, same list: ${around.posts}; ticker before: ${marked.ticker}, same ticker: ${around.ticker}`);
+  ok('  nor are the deadlines asked for again: no GET /api/deadlines while the change is handled',
+    changedDl && marked.gets.all >= 1 && around.gets.inChange === marked.gets.inChange,
+    `${around.gets.inChange - marked.gets.inChange} asked for by the change; the page asked ${around.gets.all} times in all, `
+    + `the server answered ${served.deadlines}`);
+
+  // ── The keyboard ──
+  // A person starts on every year, Tabs to the year picker and steps down it:
+  // 2027, then 2026 (the second year listed, whatever year it is now).
+  const twoDown = pk ? pk.years[2] : '2026';
+  const gotAllK = await pick(page, 'year', '');
+  await markPickers(page);
+  const tabs1 = await tabTo(page, 'year');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  const k1 = await focusState(page);
+  const vK1 = await readView(page);
+  const k1Bad = twoDown === '2026' ? viewProblems(vK1, V_2026, '2026')
+              : STAGES.filter(st => !vK1[st] || vK1[st].basis !== BY_MONTH[st]).map(st => `${st}: not by month`);
+  ok(`the keyboard: Tab reaches the year picker, and ArrowDown twice steps two years, to ${twoDown}, the focus staying on the picker`,
+    gotAllK && tabs1 > 0 && k1.year === twoDown && k1.on === 'year' && k1.kept && !k1Bad.length,
+    `${tabs1} Tab(s); year ${k1.year}, focus on ${k1.on}${k1.kept ? '' : ' (not the same picker)'}; ${k1Bad.slice(0, 2).join(' | ')}`);
+  // Type-ahead: the letters typed within a second find the option they spell.
+  await pick(page, 'year', '');
+  await markPickers(page);
+  const tabs2 = await tabTo(page, 'year');
+  await page.keyboard.type('2025');
+  const k2 = await focusState(page);
+  const vK2 = await readView(page);
+  const k2Bad = viewProblems(vK2, V_2025, '2025');
+  ok(`  typing a year picks it: "2025" chooses 2025 (not ${pk ? pk.years[1] : '2027'}, from its first "2"), the focus staying on the picker`,
+    tabs2 > 0 && k2.year === '2025' && k2.on === 'year' && k2.kept && !k2Bad.length,
+    `${tabs2} Tab(s); year ${k2.year}, focus on ${k2.on}${k2.kept ? '' : ' (not the same picker)'}; ${k2Bad.slice(0, 2).join(' | ')}`);
+  await page.keyboard.press('Tab');
+  const k3 = await focusState(page);
+  ok('  Tab goes on to the part picker', k3.on === 'part', `focus on ${k3.on}`);
+  let tabs4 = 0;
+  if (k3.on !== 'part') tabs4 = await tabTo(page, 'part');
+  await markPickers(page);
+  await page.keyboard.type('July');
+  const k4 = await focusState(page);
+  const vK4 = await readView(page);
+  const k4Bad = viewProblems(vK4, V_JUL_2025, 'July 2025');
+  ok('  typing a month name picks it: "July" chooses July 2025 (not January, from its "J"), the focus staying on the picker',
+    (k3.on === 'part' || tabs4 > 0) && k4.part === '07' && k4.on === 'part' && k4.kept && !k4Bad.length,
+    `part ${k4.part}, focus on ${k4.on}${k4.kept ? '' : ' (not the same picker)'}; ${k4Bad.slice(0, 2).join(' | ')}`);
 
   // ── Back to every year ──
   const gotAll = await pick(page, 'year', '');
@@ -760,17 +1127,19 @@ async function perPage(browser) {
 
   turf = await openPage(ctx, turfCfg);
   const tv = await readView(turf.page);
+  const tvBad = viewProblems(tv, V_Q1_2026, 'Q1 2026');
   ok('  nor Paving\'s Turf\'s: with Paving on December 2025, Turf opens on Q1 2026 still',
-    setPaving && tv.pickers.year === '2026' && tv.pickers.part === 'Q1' && !viewProblems(tv, V_Q1_2026, 'Q1 2026').length,
-    `Paving set: ${setPaving}, Turf: ${JSON.stringify(tv.pickers)}; ${await kept(turf.page)}`);
+    setPaving && tv.pickers.year === '2026' && tv.pickers.part === 'Q1' && !tvBad.length,
+    `Paving set: ${setPaving}, Turf: ${JSON.stringify(tv.pickers)}; ${await kept(turf.page)} ${tvBad.slice(0, 2).join(' | ')}`);
   errors.push(...turf.errors);
   await turf.page.close();
 
   paving = await openPage(ctx, pavingCfg);
   const pv2 = await readView(paving.page);
+  const pv2Bad = viewProblems(pv2, V_DEC_2025, 'December 2025');
   ok('  and Paving opens on its own December 2025',
-    setPaving && pv2.pickers.year === '2025' && pv2.pickers.part === '12'
-    && !viewProblems(pv2, V_DEC_2025, 'December 2025').length, JSON.stringify(pv2.pickers));
+    setPaving && pv2.pickers.year === '2025' && pv2.pickers.part === '12' && !pv2Bad.length,
+    `${JSON.stringify(pv2.pickers)} ${pv2Bad.slice(0, 2).join(' | ')}`);
   errors.push(...paving.errors);
   ok('  with no page errors (control)', !errors.length, errors.join(' | '));
   await ctx.close();
