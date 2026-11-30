@@ -39,38 +39,53 @@
  * year. The rules above carry over stage by stage: spend and variance are
  * shown for live and finished work but never for awarded work, and the old
  * book figures are the In Progress and Awarded sections added together. The
- * second block checks those sections, and the year each job counts under.
+ * second block checks those sections, and the year each job counts under,
+ * and the money0 their whole dollars are drawn with: rounded before its sign
+ * is read, so -$0.30 of returns is $0, not -$0.
  *
  * Those sections can be narrowed to one year, then to a quarter or a month of
  * it, from two pickers on their heading. The block at the end checks the
  * helpers that do it, lifted from both pages, which must carry them word for
- * word. A job is in a period when the date its stage reads (the day it
- * finished, started or is set to start) falls in it, and it counts whole, as
- * it does in its year. Its month comes from its stage's own kind of date
- * alone: a finish (Projected Completion, last daily entry) for Completed, a
- * start (Start Date, first daily entry) for In Progress and Awarded. A job
- * counted under its year by anything else has a year but no month: one filed
- * under a year by hand with Set years, a completed job with only a Start
- * Date, a job in progress or awarded with only a Projected Completion, a date
- * whose month is not 01-12 (a day-first entry read month-first). Read by the
- * other date's month, a job in progress went under the month it is due to
- * finish, and a month 25 dropped the job from its year. A whole year shows
- * such jobs in a "month not set" row; a quarter or a month leaves them out
- * and counts them, those filed by hand apart from the rest, for the note that
- * says so. The period's figures are the year aggregation's own job records
- * added up again, so over every year they must be the year figures exactly,
- * and a year's months, its quarters and its months must add up to that year.
- * A job with no date at all is only in the every-year view.
+ * word. A job is in a period when its stage happened in it, and it counts
+ * whole, as it does in its year: the year _homeJobYear reads, and the month of
+ * the stage's own kind of date — a finish (Projected Completion, last daily
+ * entry) for Completed, a start (Start Date, first daily entry) for In
+ * Progress and Awarded. Read by the other kind's month, a job in progress
+ * went under the month it is due to finish. So a job counted under its year
+ * by the other kind takes its month from its own kind when it has one in that
+ * year (_homeJobYear's own): a completed job counted by its Start Date from
+ * its last daily entry, a job in progress or awarded counted by its Projected
+ * Completion from its first. Without one it has a year but no month, as has a
+ * job filed under a year by hand with Set years, and one whose date has a
+ * month that is not 01-12 (a day-first entry read month-first, where a month
+ * 25 once dropped the job from its year). A whole year shows such jobs in a
+ * "month not set" row; a quarter or a month leaves them out and counts them
+ * for the note, by why (_homeNoMonthWhy): filed by hand, no date of their own
+ * kind in the year, or a month that cannot be read. The period's figures are
+ * the year aggregation's own job records added up again, so over every year
+ * they must be the year figures exactly, and a year's months, its quarters
+ * and its months must add up to that year. A job with no date at all is only
+ * in the every-year view. A change of period adds the stages up again from
+ * the jobs as they are then, so rows that land after the tab is drawn reach
+ * the stage cards.
  *
  * Cost Booked, the card under the stages, follows the same pickers and counts
  * money where it was spent: every daily entry, on any job, in the period its
- * own date falls in, split by the stage the job is in now (Other for bidding
- * or on hold). Its checks run its helper over entries costed by a stub, so
- * every figure must come through the entry's cost. An entry whose date cannot
- * be read is in a "No date" row of the every-year view and in no period, and
- * a period counts it for its note. So does a quarter or a month an entry of
- * the chosen year with no month (25/3/2026 read as month 25), which a whole
- * year shows under "month not set".
+ * own date falls in, split by the stage the job is in now (Other for bidding,
+ * on hold or no status). Its checks run its helper over entries costed by a
+ * stub, so every figure must come through the entry's cost, and a job's whole
+ * is added entry by entry, as its Actual Cost on the stage cards is, so the
+ * two round to the same dollar. An entry whose date cannot be read is in a
+ * "No date" row of the every-year view and in no period, and a period counts
+ * it for its note. A quarter or a month counts apart the chosen year's entries
+ * with no month (25/3/2026 read as month 25), which a whole year shows under
+ * "month not set". History keyed in late is the exception to entry dates: a
+ * completed job whose every dated entry falls after it finished — after its
+ * Projected Completion, or after the year it is filed under by hand — counts
+ * its entries in the year it finished, with no month, as the Completed card
+ * counts the job. A period counts the late entries it leaves out, those
+ * counted in its year and those dated in it that count in another, and the
+ * entries it holds dated after today, each for its note.
  *
  * Each of these checks fails on a page without the helper it runs rather
  * than stopping the run, and each helper is lifted on its own, so a page that
@@ -299,6 +314,10 @@ for (const file of STRIP_FILES) {
 
 // ── Turf and Paving: jobs by stage and year ─────────────────────────────────
 // The same lift-and-run, over the stage aggregation that replaced the strip's.
+// It hands back, besides the totals, the money0 the block draws whole dollars
+// with (over the page's own fmt, so it reads "$1,029" as the cards do), and
+// restage: the block's addUpStages, which a change of period runs again over
+// the jobs as they are then, or null on a page that adds them up once.
 function aggregateStages(file, projects) {
   const src  = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
   const home = extractFunction(src, 'renderHomeTab');
@@ -306,6 +325,7 @@ function aggregateStages(file, projects) {
   const to   = home.indexOf('  const allDaily');
   if (from < 0 || to < 0) throw new Error(`stage aggregation block not found in ${file}`);
   const projCalls = {};
+  const pageFmt = new Function(`${extractFunction(src, 'fmt')}\n     return fmt;`)();
   const out = new Function('projectsList', 'dailyRowCost', 'projIsDone', 'projectedCostForProject', 'fmt',
     `${contractHelperCode(src)}
      ${extractFunction(src, 'gpEarnedToDate')}
@@ -313,13 +333,14 @@ function aggregateStages(file, projects) {
      ${extractFunction(src, '_homeJobYear')}
      ${extractFunction(src, '_homeStageOf')}
      ${home.slice(from, to)}
-     return { stageTotals, stageYears };`
+     const restage = typeof addUpStages === 'function' ? () => { addUpStages(); return { stageTotals, stageYears }; } : null;
+     return { stageTotals, stageYears, money0: typeof money0 === 'function' ? money0 : null, restage };`
   )(
     projects,
     r => r.cost || 0,
     p => ['complete', 'closed'].includes((p && p['status'] || '').toLowerCase()),
     p => { projCalls[p.id] = (projCalls[p.id] || 0) + 1; return p._projected; },
-    (n, d = 2) => Number(n).toFixed(d),
+    pageFmt,
   );
   return { ...out, projCalls };
 }
@@ -530,6 +551,19 @@ for (const file of STAGE_FILES) {
   assert('no projects gives empty stages, not NaN',
     ['ip', 'done', 'aw'].every(k => empty.stageTotals[k].jobs === 0 && empty.stageTotals[k].contract === 0
       && Object.keys(empty.stageYears[k]).length === 0));
+
+  // The cards, Cost Booked's among them, draw money in whole dollars through
+  // the block's money0. Read before rounding, the sign of returns that come
+  // to less than a dollar was kept on a $0: "-$0".
+  console.log('\n[whole dollars: money0]');
+  const money0 = empty.money0;
+  const dollars = vs => (money0 ? JSON.stringify(vs.map(v => money0(v))) : 'the block has no money0');
+  assert('money0 rounds before it reads the sign: -$0.30 of returns, or -$0.49, is $0, not -$0',
+    !!money0 && money0(-0.30) === '$0' && money0(-0.49) === '$0' && money0(0) === '$0', dollars([-0.30, -0.49, 0]));
+  assert('  (control) a loss that rounds to a dollar keeps its sign: -1.5 is -$2',
+    !!money0 && money0(-1.5) === '-$2' && money0(-1028.5) === '-$1,029', dollars([-1.5, -1028.5]));
+  assert('  (control) and a cost rounds half up, with its thousands: 1028.5 is $1,029',
+    !!money0 && money0(1028.5) === '$1,029' && money0(1028.49) === '$1,028', dollars([1028.5, 1028.49]));
 }
 
 // The labels the figures sit under, and the one they replaced.
@@ -781,8 +815,10 @@ for (const file of FILES) {
 // adds up again the job records the year aggregation kept, so these run the
 // real helpers over that same aggregation (aggregateStages, above) and hold
 // the two to each other. A job's month comes from its stage's own kind of
-// date alone (_homeMonthOf, over HOME_OWN_DATES). Cost Booked, the card under
-// the stages, is _homeCostView: every daily entry, by its own date.
+// date (_homeMonthDate, over HOME_OWN_DATES and the basis's own), and why it
+// has none is _homeNoMonthWhy's. Cost Booked, the card under the stages, is
+// _homeCostView: every daily entry by its own date, save history keyed in
+// late (_homeLateYear), which counts in the year the job finished.
 //
 // They run on the offices' clock, US Eastern. West of UTC a date read through
 // Date as UTC midnight is the evening before, which would put the first day
@@ -791,10 +827,13 @@ for (const file of FILES) {
 const TZ_WAS = process.env.TZ;
 process.env.TZ = 'America/New_York';
 const PERIOD_CONSTS = ['HOME_MONTH_NAMES', '_homePeriodPart', 'HOME_OWN_DATES'];
-const PERIOD_FNS = ['_homePeriodMonths', '_homeMonthOf', '_homePeriodRow', '_homePeriodOrder', '_homePeriodLabel',
-                    '_homePeriodName', '_homePeriodView', '_homeCostView'];
-// What _homeCostView reads besides: an entry's date, and the stage a job is in now.
-const COST_DEPS = ['projIsDone', '_dailySortDate', '_homeStageOf'];
+const PERIOD_FNS = ['_homePeriodMonths', '_homeMonthDate', '_homeMonthOf', '_homeNoMonthWhy', '_homePeriodRow',
+                    '_homePeriodOrder', '_homePeriodLabel', '_homePeriodName', '_homePeriodView', '_homeLateYear',
+                    '_homeCostView'];
+// What _homeCostView and _homeLateYear read besides: an entry's date, the
+// stage a job is in now, the date its year comes from, and how the breakdown
+// names that date.
+const COST_DEPS = ['projIsDone', '_dailySortDate', '_homeStageOf', '_homeJobYear', '_homeBasisText'];
 
 // A top-level const as the page writes it: from its name to the ';' that ends
 // its last line.
@@ -809,7 +848,9 @@ function extractConst(src, name) {
 // Each helper is lifted on its own. One the page lacks throws its reason when
 // a check reaches for it, so only the checks that need it fail: on the page
 // from before the own-date rule, which has no _homeMonthOf, the checks of
-// what the period already did still run on its own helpers.
+// what the period already did still run on its own helpers, and on the one
+// from before the fallback to a job's own kind of date and the late-keyed
+// history, which has no _homeMonthDate or _homeLateYear, so do the rest.
 function periodHelpers(file) {
   const src = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
   const code = [], missing = {};
@@ -850,8 +891,8 @@ const unlifted = why => new Proxy({}, { get() { throw new Error(`not lifted: ${w
 // month, the first and last days of quarters, spend spread over a quarter);
 // jobs filed under a year by hand with Set years, whose own dates point at
 // another month or year; and jobs whose year comes from a date of another
-// kind than their stage's own, or from a month that is not 01-12, which have
-// a year and no month.
+// kind than their stage's own, with no date of their own kind, or from a
+// month that is not 01-12, which have a year and no month.
 const filedIn = (year, o) => ({ ...dated(o), 'home-year': year });
 const PERIODED = STAGED.concat([
   // Completed, by Projected Completion.
@@ -916,8 +957,10 @@ const ROWS_2026 = {
           '2026-?': ['Awarded Filed 2026', 'Awarded Due Only'] },
 };
 // Of 2026's jobs with no month, how many each stage has filed by hand and how
-// many dated otherwise: what a quarter or a month leaves out.
-const NO_MONTH_2026 = { done: { hand: 1, other: 1 }, ip: { hand: 1, other: 2 }, aw: { hand: 1, other: 1 } };
+// many dated otherwise: what a quarter or a month leaves out. Of those dated
+// otherwise, `unread` have a month that cannot be read (Live Day-First's 25).
+const NO_MONTH_2026 = { done: { hand: 1, other: 1, unread: 0 }, ip: { hand: 1, other: 2, unread: 1 },
+                        aw: { hand: 1, other: 1, unread: 0 } };
 
 const MM = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0'));
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
@@ -961,9 +1004,15 @@ const OWN   = { done: ['Projected Completion', 'last daily entry'], ip: ['Start 
                 aw: ['Start Date', 'first daily entry'] };
 const OTHER = { done: ['Start Date', 'first daily entry'], ip: ['Projected Completion', 'last daily entry'],
                 aw: ['Projected Completion', 'last daily entry'] };
-// The month a job record has in its stage, by that rule.
-const ownMonth = (b, k) => (b && b.date && OWN[k].includes(b.from) && /^(0[1-9]|1[0-2])$/.test(b.date.slice(5, 7))
-  ? b.date.slice(5, 7) : '');
+// The month a job record has in its stage, by that rule: from the date its
+// year came from when that is of the stage's own kind, else from its own kind
+// of date (_homeJobYear's own) when that falls in the same year.
+const ownMonth = (b, k) => {
+  if (!b || !b.date) return '';
+  const d = OWN[k].includes(b.from) ? b.date
+    : b.own && OWN[k].includes(b.own.from) && String(b.own.date).slice(0, 4) === b.year ? String(b.own.date) : '';
+  return /^(0[1-9]|1[0-2])$/.test(d.slice(5, 7)) ? d.slice(5, 7) : '';
+};
 // Months a date can carry that are none: 00, 13, and 25 from 25/3/2026 read month-first.
 const BAD_MONTHS = ['2026-00-10', '2026-13-01', '2026-25-03'];
 
@@ -1015,6 +1064,82 @@ const UNDATED = { cost: 333, entries: 2 };
 // And an entry imported day-first, 25/3/2026: year 2026, month 25.
 const COSTED_DAY_FIRST = COSTED.concat([costJob('k10', 'Cost Day-First', 'In Progress',
   [entry('25/3/2026', 444), entry('2026-03-02', 50)])]);
+
+// Jobs counted under 2026 by the other kind of date than their stage's own,
+// with dates of their own kind besides, for the stages: one of their own kind
+// in 2026 gives the month.
+const FALLBACK = [
+  // Completed, counted by its Start Date (March); its last entry is in May, so it finished in May.
+  dated({ id: 'fb1', name: 'Done By Start, Last In May', status: 'Complete', contract: 10000, bid: 9000, actual: 8000,
+          projected: 8000, start: '2026-03-10', days: ['2026-02-01', '2026-05-04'] }),
+  // Its last entry is in 2027: no finish in 2026 to take a month from.
+  dated({ id: 'fb2', name: 'Done By Start, Last In 2027', status: 'Complete', contract: 20000, bid: 18000, actual: 15000,
+          projected: 15000, start: '2026-03-10', days: ['2026-02-01', '2027-01-15'] }),
+  // In progress, counted by its Projected Completion (November); its first entry is in June.
+  dated({ id: 'fb3', name: 'Live By Due, First In June', status: 'In Progress', contract: 30000, bid: 27000, actual: 5000,
+          projected: 26000, end: '2026-11-15', days: ['2026-06-02', '2026-09-01'] }),
+  // Its first entry imported day-first, 25/3/2026: month 25, which cannot be read.
+  dated({ id: 'fb4', name: 'Live By Due, First 25/3', status: 'In Progress', contract: 40000, bid: 36000, actual: 6000,
+          projected: 35000, end: '2026-11-15', days: ['25/3/2026'] }),
+  // Awarded, counted by its Projected Completion (August); spend logged ahead of the start, in July.
+  dated({ id: 'fb5', name: 'Awarded By Due, Early In July', status: 'Awarded', contract: 50000, bid: 45000, actual: 1000,
+          projected: 45000, end: '2026-08-20', days: ['2026-07-01'] }),
+  // Filed under 2026 by hand: no month, whatever its dates say.
+  filedIn('2026', { id: 'fb6', name: 'Done Filed 2026, Last In May', status: 'Complete', contract: 60000, bid: 54000,
+                    actual: 50000, projected: 50000, start: '2026-03-10', days: ['2026-05-04'] }),
+];
+const FALLBACK_2026 = {
+  done: { '2026-05': ['Done By Start, Last In May'], '2026-?': ['Done By Start, Last In 2027', 'Done Filed 2026, Last In May'] },
+  ip:   { '2026-06': ['Live By Due, First In June'], '2026-?': ['Live By Due, First 25/3'] },
+  aw:   { '2026-07': ['Awarded By Due, Early In July'] },
+};
+// What a quarter or a month leaves out of them, by why: filed by hand, no date
+// of their own kind in 2026, a month that cannot be read.
+const FALLBACK_OUT = { done: { hand: 1, none: 1, unread: 0 }, ip: { hand: 0, none: 0, unread: 1 },
+                       aw: { hand: 0, none: 0, unread: 0 } };
+
+// History keyed in late, for Cost Booked: completed jobs whose every dated
+// entry falls after they finished, beside jobs whose entries keep their dates.
+const LATE = [
+  // Finished in 2023 by its Projected Completion; its history keyed in in March 2026.
+  costJob('l1', 'Late Done 2023', 'Complete', [entry('2026-03-15', 1200), entry('2026-03-16', 800)], { 'end-date': '2023-09-30' }),
+  // Filed under 2024 by hand, whatever its Projected Completion says; keyed in through 2025 and 2026.
+  costJob('l2', 'Late Filed 2024', 'Complete', [entry('2025-02-10', 500), entry('2026-01-05', 300)],
+          { 'home-year': '2024', 'end-date': '2026-05-01' }),
+  // Substantially complete is done: finished June 2023, keyed in in April 2026.
+  costJob('l6', 'Late Nearly Done', 'Substantially Complete', [entry('2026-04-01', 90)], { 'end-date': '2023-06-30' }),
+  // Finished in February 2026, its costs keyed in in May and June.
+  costJob('l3', 'Late Same Year', 'Complete', [entry('2026-05-01', 70), entry('2026-06-01', 30)], { 'end-date': '2026-02-10' }),
+  // An entry on the day it finished: every entry keeps its date.
+  costJob('l4', 'Kept On Dates', 'Complete', [entry('2026-02-10', 50), entry('2026-05-01', 25)], { 'end-date': '2026-02-10' }),
+  // In progress past its Projected Completion: work goes on, so its entries keep their dates.
+  costJob('l5', 'Live Past Due', 'In Progress', [entry('2026-03-20', 400)], { 'end-date': '2023-09-30' }),
+];
+const LATE_ALL  = { '2023': [2, 3, 2090, 0, 0, 0], '2024': [1, 2, 800, 0, 0, 0], '2026': [3, 5, 175, 400, 0, 0] };
+const LATE_2026 = { '2026-?': [1, 2, 100, 0, 0, 0], '2026-02': [1, 1, 50, 0, 0, 0], '2026-03': [1, 1, 0, 400, 0, 0],
+                    '2026-05': [1, 1, 25, 0, 0, 0] };
+// Each job's record: [the year it is late in, how it finished, its status now].
+const LATE_RECORDS = { l1: ['2023', 'Projected Completion 09/30/2023', 'Complete'], l2: ['2024', 'filed under 2024 by hand', 'Complete'],
+                       l6: ['2023', 'Projected Completion 06/30/2023', 'Substantially Complete'],
+                       l3: ['2026', 'Projected Completion 02/10/2026', 'Complete'], l4: ['', '', 'Complete'], l5: ['', '', 'In Progress'] };
+// Left out of a period: lateAway [cost, entries, jobs], the late entries
+// dated in it that count in another year; lateOut [cost, entries], those
+// counted in its year that it has no month for.
+const LATE_OUT = [
+  [ALL, [2890, 5, 3], [0, 0]], [whole('2023'), [0, 0, 0], [0, 0]], [whole('2024'), [0, 0, 0], [0, 0]],
+  [whole('2025'), [500, 1, 1], [0, 0]], [whole('2026'), [2390, 4, 3], [0, 0]],
+  [partOf('2026', 'Q1'), [2300, 3, 2], [100, 2]], [partOf('2026', 'Q2'), [190, 3, 2], [0, 0]],
+  [partOf('2026', 'Q3'), [0, 0, 0], [100, 2]], [partOf('2026', '03'), [2000, 2, 1], [100, 2]],
+  [partOf('2026', '05'), [70, 1, 1], [30, 1]], [partOf('2027', 'Q1'), [0, 0, 0], [0, 0]],
+];
+
+// Costs that come to another sum in another order: $1,000.29 + $28.11 + $0.10
+// is 1028.4999999999998 added entry by entry, as the job's Actual Cost adds
+// them, and 1028.5 with the two 2025 entries added first, as the year rows do.
+const FLOAT = [
+  dated({ id: 'fl1', name: 'Float Live', status: 'In Progress', contract: 5000, bid: 4000, actual: 0, projected: 4000,
+          start: '2025-06-01', days: ['2025-06-01', '2026-01-10', '2025-07-01'], costs: [1000.29, 28.11, 0.10] }),
+];
 
 for (const file of STAGE_FILES) {
   console.log(`\n══════════ ${file} — jobs by stage & year, narrowed to a period ══════════`);
@@ -1091,6 +1216,8 @@ for (const file of STAGE_FILES) {
     ip:   [[{ 'start-date': D }, 'Start Date'], [{ dailyRows: [{ date: D }, { date: '2026-11-01' }] }, 'first daily entry']],
     aw:   [[{ 'start-date': D }, 'Start Date'], [{ dailyRows: [{ date: D }, { date: '2026-11-01' }] }, 'first daily entry']],
   };
+  // The jobs read by another date carry no date of their own kind, which
+  // would give them a month (the fallback, below).
   const OTHER_JOBS = { done: { 'start-date': D }, ip: { 'end-date': D }, aw: { 'end-date': D } };
   check('  by the names _homeJobYear gives them: a job it reads by each has its month, one it reads by another date has none',
     () => STAGE_KEYS.every(k => {
@@ -1103,6 +1230,121 @@ for (const file of STAGE_FILES) {
     }),
     () => STAGE_KEYS.flatMap(k => OWN_JOBS[k].map(([p]) => p).concat([OTHER_JOBS[k]])
       .map(p => { const b = basisOf(p, k); return `${k} ${b.from}: ${JSON.stringify(monthOf(b, k))}`; })).join(', '));
+
+  // _homeJobYear's own: the stage's own kind of date, kept beside the date
+  // its year came from, for the month when that was of the other kind.
+  console.log('\n[the stage\'s own kind of date, beside the one its year came from]');
+  const MAR = '2026-03-10';
+  const rowsOn = (...ds) => ds.map(date => ({ date }));
+  const ENTRIES = rowsOn('2026-02-01', '2026-05-04');   // the first in February, the last in May
+  const ownIs = (p, k, from, date) => same(basisOf(p, k).own, { from, date });
+  const basesText = (ps, k) => ps.map(p => JSON.stringify(basisOf(p, k))).join(', ');
+  const DONE_MIX = [{ 'end-date': D, 'start-date': MAR, dailyRows: ENTRIES }, { 'start-date': MAR, dailyRows: ENTRIES },
+                    { dailyRows: ENTRIES }];
+  check('a completed job\'s own date is its finish, its Projected Completion, else its last daily entry, whatever date its year came from (its Start Date included)',
+    () => ownIs(DONE_MIX[0], 'done', 'Projected Completion', D)
+      && ownIs(DONE_MIX[1], 'done', 'last daily entry', '2026-05-04') && basisOf(DONE_MIX[1], 'done').from === 'Start Date'
+      && ownIs(DONE_MIX[2], 'done', 'last daily entry', '2026-05-04'),
+    () => basesText(DONE_MIX, 'done'));
+  const START_MIX = [{ 'start-date': MAR, 'end-date': D, dailyRows: ENTRIES }, { 'end-date': D, dailyRows: ENTRIES },
+                     { dailyRows: ENTRIES }];
+  check('  a job in progress or awarded, its start: its Start Date, else its first daily entry, whatever date its year came from (its Projected Completion included)',
+    () => ['ip', 'aw'].every(k => ownIs(START_MIX[0], k, 'Start Date', MAR)
+      && ownIs(START_MIX[1], k, 'first daily entry', '2026-02-01') && basisOf(START_MIX[1], k).from === 'Projected Completion'
+      && ownIs(START_MIX[2], k, 'first daily entry', '2026-02-01')),
+    () => ['ip', 'aw'].map(k => `${k}: ${basesText(START_MIX, k)}`).join(' | '));
+  check('  with no date of its own kind, own is null: a completed job with only a Start Date, one in progress or awarded with only a Projected Completion, a job with no date that can be read',
+    () => basisOf({ 'start-date': MAR }, 'done').own === null && ['ip', 'aw'].every(k => basisOf({ 'end-date': D }, k).own === null)
+      && STAGE_KEYS.every(k => basisOf({}, k).own === null && basisOf({ dailyRows: rowsOn('', 'TBD') }, k).own === null),
+    () => [basesText([{ 'start-date': MAR }], 'done'), basesText([{ 'end-date': D }], 'ip'), basesText([{}], 'aw')].join(', '));
+  check('  and a year set by hand is own: null, whatever dates the job carries',
+    () => STAGE_KEYS.every(k => {
+      const b = basisOf({ 'home-year': '2024', 'start-date': MAR, 'end-date': D, dailyRows: ENTRIES }, k);
+      return b.from === 'year set by hand' && b.own === null;
+    }),
+    () => STAGE_KEYS.map(k => basesText([{ 'home-year': '2024', 'start-date': MAR, 'end-date': D, dailyRows: ENTRIES }], k)).join(', '));
+  check('  its own date read as the year\'s is: an imported M/D/YYYY entry as YYYY-MM-DD, a day-first one as month 25, a Projected Completion with a time to its day, one that cannot be read passed over for the next',
+    () => ownIs({ dailyRows: rowsOn('10/3/2026', '2026-11-01') }, 'ip', 'first daily entry', '2026-10-03')
+      && ownIs({ 'end-date': '2026-11-15', dailyRows: rowsOn('25/3/2026') }, 'ip', 'first daily entry', '2026-25-03')
+      && ownIs({ 'end-date': '2026-08-20T04:00:00.000Z' }, 'done', 'Projected Completion', '2026-08-20')
+      && ownIs({ 'end-date': 'TBD', 'start-date': MAR, dailyRows: ENTRIES }, 'done', 'last daily entry', '2026-05-04'),
+    () => [basesText([{ dailyRows: rowsOn('10/3/2026', '2026-11-01') }, { 'end-date': '2026-11-15', dailyRows: rowsOn('25/3/2026') }], 'ip'),
+      basesText([{ 'end-date': '2026-08-20T04:00:00.000Z' }, { 'end-date': 'TBD', 'start-date': MAR, dailyRows: ENTRIES }], 'done')].join(', '));
+  const recNamed = name => STAGE_KEYS.flatMap(k => T[k].list).find(j => j.name === name);
+  const RECORD_OWN = [['Done A', { from: 'Projected Completion', date: '2025-08-30' }], ['Nearly Done', { from: 'last daily entry', date: '2026-10-15' }],
+                      ['Live B', { from: 'Start Date', date: '2025-09-15' }], ['Live Day-First', { from: 'first daily entry', date: '2026-25-03' }],
+                      ['Done Start Only', null], ['Live Due Only', null], ['Awarded Due Only', null], ['Done Filed 2026', null]];
+  check('  and the year aggregation keeps it on each job\'s record, where the breakdown reads it',
+    () => RECORD_OWN.every(([name, own]) => same(recNamed(name).basis.own, own)),
+    () => RECORD_OWN.map(([name]) => `${name}: ${JSON.stringify(recNamed(name).basis.own)}`).join(', '));
+
+  // _homeMonthDate: the date the month is read from, its own kind's when the
+  // year came from the other. A completed job counted by its Start Date did
+  // not finish in the month it started, but it did in the month of its last
+  // daily entry, when that is in the same year.
+  console.log('\n[the month, from the stage\'s own kind of date where the year came from the other]');
+  const monthDate = (basis, stage) => P._homeMonthDate(basis, stage);
+  const whyNone   = (basis, stage) => P._homeNoMonthWhy(basis, stage);
+  const startLastMay  = () => basisOf({ 'start-date': MAR, dailyRows: ENTRIES }, 'done');
+  const startLast2027 = () => basisOf({ 'start-date': MAR, dailyRows: rowsOn('2026-02-01', '2027-01-15') }, 'done');
+  const startLast25   = () => basisOf({ 'start-date': MAR, dailyRows: rowsOn('25/3/2026') }, 'done');
+  const dueFirstJune  = k => basisOf({ 'end-date': '2026-11-15', dailyRows: rowsOn('2026-06-02', '2026-09-01') }, k);
+  const dueFirst2025  = k => basisOf({ 'end-date': '2026-11-15', dailyRows: rowsOn('2025-12-01', '2026-06-02') }, k);
+  const dueFirst25    = k => basisOf({ 'end-date': '2026-11-15', dailyRows: rowsOn('25/3/2026') }, k);
+  const startOnly     = () => basisOf({ 'start-date': MAR }, 'done');
+  const dueOnly       = k => basisOf({ 'end-date': D }, k);
+  const monthsOf = (bs, k) => bs.map(b => `${b.from} ${b.date} / own ${JSON.stringify(b.own)}: ${JSON.stringify(monthOf(b, k))}`).join(', ');
+  check('a completed job counted by its Start Date takes its month from its last daily entry in that year: started in March, last entry in May, it finished in May; with that entry in 2027 it has none',
+    () => startLastMay().from === 'Start Date' && monthDate(startLastMay(), 'done') === '2026-05-04' && monthOf(startLastMay(), 'done') === '05'
+      && startLast2027().year === '2026' && monthDate(startLast2027(), 'done') === '' && monthOf(startLast2027(), 'done') === '',
+    () => monthsOf([startLastMay(), startLast2027()], 'done'));
+  check('  a job in progress or awarded counted by its Projected Completion, from its first daily entry in that year: due in November, first entry in June, it started in June; with that entry in 2025 it has none',
+    () => ['ip', 'aw'].every(k => dueFirstJune(k).from === 'Projected Completion' && monthDate(dueFirstJune(k), k) === '2026-06-02'
+      && monthOf(dueFirstJune(k), k) === '06'
+      && dueFirst2025(k).year === '2026' && monthDate(dueFirst2025(k), k) === '' && monthOf(dueFirst2025(k), k) === ''),
+    () => ['ip', 'aw'].map(k => monthsOf([dueFirstJune(k), dueFirst2025(k)], k)).join(' | '));
+  check('  an own date whose month cannot be read, a day-first 25/3/2026, is the date read but gives no month',
+    () => ['ip', 'aw'].every(k => monthDate(dueFirst25(k), k) === '2026-25-03' && monthOf(dueFirst25(k), k) === '')
+      && monthDate(startLast25(), 'done') === '2026-25-03' && monthOf(startLast25(), 'done') === '',
+    () => `${monthsOf([dueFirst25('ip')], 'ip')}, ${monthsOf([startLast25()], 'done')}`);
+  check('_homeMonthDate reads the date the year came from when it is of the stage\'s own kind, whatever own holds, and with no stage any date; nothing for a year set by hand, no date, or an own date of the other kind',
+    () => STAGE_KEYS.every(k => OWN[k].every(from => monthDate({ ...by(from, D), own: { from: OWN[k][0], date: '2026-01-05' } }, k) === D)
+        && monthDate(byHand('2026'), k) === '' && monthDate(NO_DATE, k) === '' && monthDate(undefined, k) === ''
+        && OTHER[k].every(from => monthDate({ ...by(from, D), own: { from, date: '2026-01-05' } }, k) === ''))
+      && [...OWN.done, ...OWN.ip].every(from => monthDate(by(from, D)) === D) && monthDate({ date: '2026-25-03' }) === '2026-25-03',
+    () => JSON.stringify([monthDate({ ...due(D), own: { from: 'Projected Completion', date: '2026-01-05' } }, 'done'),
+      monthDate({ ...on(D), own: { from: 'Start Date', date: '2026-01-05' } }, 'done'), monthDate(byHand('2026'), 'ip'), monthDate(on(D))]));
+  check('through the period: a whole 2026 files the completed job counted by its Start Date under May, and Q2 and May hold it, not Q1 or March, when it started; the job in progress or awarded counted by its Projected Completion under June, in Q2, not Q4 or November, when it is due',
+    () => rowOf(startLastMay(), whole('2026'), 'done') === '2026-05' && rowOf(startLastMay(), partOf('2026', 'Q2'), 'done') === '2026-05'
+      && rowOf(startLastMay(), partOf('2026', '05'), 'done') === '2026-05'
+      && rowOf(startLastMay(), partOf('2026', 'Q1'), 'done') === null && rowOf(startLastMay(), partOf('2026', '03'), 'done') === null
+      && ['ip', 'aw'].every(k => rowOf(dueFirstJune(k), whole('2026'), k) === '2026-06' && rowOf(dueFirstJune(k), partOf('2026', 'Q2'), k) === '2026-06'
+        && rowOf(dueFirstJune(k), partOf('2026', 'Q4'), k) === null && rowOf(dueFirstJune(k), partOf('2026', '11'), k) === null)
+      && rowOf(startLast2027(), whole('2026'), 'done') === '2026-?' && PARTS.every(p => rowOf(startLast2027(), partOf('2026', p), 'done') === null),
+    () => JSON.stringify([rowOf(startLastMay(), whole('2026'), 'done'), rowOf(startLastMay(), partOf('2026', 'Q2'), 'done'),
+      rowOf(dueFirstJune('ip'), whole('2026'), 'ip'), rowOf(dueFirstJune('aw'), partOf('2026', 'Q2'), 'aw')]));
+
+  // _homeNoMonthWhy: why a job counted under a year has no month, which the
+  // stage notes name.
+  check('_homeNoMonthWhy: "hand" for a year set by hand, whatever dates the job carries',
+    () => STAGE_KEYS.every(k => whyNone(byHand('2026'), k) === 'hand'
+      && whyNone(basisOf({ 'home-year': '2026', 'start-date': MAR, 'end-date': D, dailyRows: ENTRIES }, k), k) === 'hand'),
+    () => JSON.stringify(STAGE_KEYS.map(k => whyNone(byHand('2026'), k))));
+  check('  "none" for no date of the stage\'s own kind in the year: a completed job with only a Start Date or its last entry in 2027, one in progress or awarded with only a Projected Completion or its first entry in 2025',
+    () => whyNone(startOnly(), 'done') === 'none' && whyNone(startLast2027(), 'done') === 'none'
+      && ['ip', 'aw'].every(k => whyNone(dueOnly(k), k) === 'none' && whyNone(dueFirst2025(k), k) === 'none')
+      && STAGE_KEYS.every(k => OTHER[k].every(from => whyNone(by(from, D), k) === 'none')),
+    () => JSON.stringify([whyNone(startOnly(), 'done'), whyNone(startLast2027(), 'done'), whyNone(dueOnly('ip'), 'ip'), whyNone(dueFirst2025('aw'), 'aw')]));
+  check('  "unread" for a date of its own kind whose month cannot be read, the one its year came from or the one its month is taken from',
+    () => STAGE_KEYS.every(k => BAD_MONTHS.every(d => whyNone(by(OWN[k][0], d), k) === 'unread'))
+      && ['ip', 'aw'].every(k => whyNone(dueFirst25(k), k) === 'unread') && whyNone(startLast25(), 'done') === 'unread'
+      && whyNone({ year: '2026', date: '2026-25-03' }) === 'unread',
+    () => JSON.stringify([whyNone(on('2026-25-03'), 'ip'), whyNone(dueFirst25('ip'), 'ip'), whyNone(startLast25(), 'done')]));
+  check('  and "" for a job with a month, of its own kind of date or taken from it',
+    () => STAGE_KEYS.every(k => OWN[k].every(from => whyNone(by(from, D), k) === ''))
+      && whyNone(startLastMay(), 'done') === '' && ['ip', 'aw'].every(k => whyNone(dueFirstJune(k), k) === '')
+      && whyNone({ year: '2026', date: '2026-03-05' }) === '',
+    () => JSON.stringify([whyNone(due(D), 'done'), whyNone(startLastMay(), 'done'), whyNone(dueFirstJune('ip'), 'ip')]));
 
   console.log('\n[the row a job goes in]');
   check('every year: a dated job goes in its year',
@@ -1349,6 +1591,12 @@ for (const file of STAGE_FILES) {
         && v.totals.list.every(j => ownMonth(j.basis, k));
     })),
     () => PARTS.map(p => `${p}: ${STAGE_KEYS.map(k => `${view(partOf('2026', p))[k].handSetOut}+${view(partOf('2026', p))[k].otherOut}`).join('/')}`).join(', '));
+  // The note names the three reasons apart: of those dated otherwise,
+  // unreadOut have a date of their own kind whose month cannot be read.
+  check('  of those dated otherwise, unreadOut counts the ones whose month cannot be read, Live Day-First\'s 25, in every part of 2026; none in the whole year, every year or another year',
+    () => PARTS.every(p => STAGE_KEYS.every(k => view(partOf('2026', p))[k].unreadOut === NO_MONTH_2026[k].unread))
+      && STAGE_KEYS.every(k => [ALL, whole('2026'), partOf('2025', 'Q1'), partOf('2027', 'Q2')].every(p => view(p)[k].unreadOut === 0)),
+    () => [partOf('2026', 'Q1'), whole('2026'), ALL].map(p => `${nameOf(p)}: ${STAGE_KEYS.map(k => view(p)[k].unreadOut).join('/')}`).join(', '));
   check('  counting only those filed under the year chosen: Q1 2025 leaves out the one Completed job filed there',
     () => {
       const v = view(partOf('2025', 'Q1'));
@@ -1380,6 +1628,40 @@ for (const file of STAGE_FILES) {
         .every(p => STAGE_KEYS.every(k => !view(p)[k].totals.list.some(j => !j.basis.year)))
       && view(partOf('2026', 'Q1')).aw.handSetOut === 1);
 
+  // FALLBACK: jobs counted under 2026 by the other kind of date, with dates
+  // of their own kind besides, through the year aggregation and the view.
+  console.log('\n[jobs counted by the other kind of date, with one of their own kind]');
+  const FT = aggregateStages(file, FALLBACK).stageTotals;
+  const fbView = period => view(period, FT);
+  for (const k of STAGE_KEYS) {
+    check(`${k}: a whole 2026 files each under the month of its own kind of date in 2026, the rest under "month not set": ${wantText(FALLBACK_2026[k])}`,
+      () => rowsText(fbView(whole('2026'))[k].rows) === wantText(FALLBACK_2026[k]),
+      () => `got ${rowsText(fbView(whole('2026'))[k].rows)}`);
+  }
+  check('  a quarter or a month holds each where its month is: the completed job counted by its March start in Q2 and May, not Q1 or March; the job in progress due in November in Q2 and June; the awarded one in Q3 and July',
+    () => STAGE_KEYS.every(k => PARTS.every(p => {
+      const want = Object.fromEntries(Object.entries(FALLBACK_2026[k])
+        .filter(([m]) => m !== '2026-?' && P._homePeriodMonths(p).includes(m.slice(5))));
+      return rowsText(fbView(partOf('2026', p))[k].rows) === (wantText(want) || '(none)');
+    })),
+    () => ['Q1', 'Q2', 'Q3', '05'].map(p => `${p}: ${STAGE_KEYS.map(k => rowsText(fbView(partOf('2026', p))[k].rows)).join(' / ')}`).join(' | '));
+  check('  and leaves the rest out, counted by why: handSetOut filed by hand, otherOut the rest, unreadOut of those the one whose month cannot be read',
+    () => STAGE_KEYS.every(k => PARTS.every(p => {
+      const v = fbView(partOf('2026', p))[k], w = FALLBACK_OUT[k];
+      return v.handSetOut === w.hand && v.otherOut === w.none + w.unread && v.unreadOut === w.unread;
+    })),
+    () => ['Q1', '05'].map(p => `${p}: ${STAGE_KEYS.map(k => {
+      const v = fbView(partOf('2026', p))[k];
+      return `${k} ${v.handSetOut}/${v.otherOut}/${v.unreadOut}`;
+    }).join(', ')}`).join(' | '));
+  check('  (control) the four quarters, with "month not set", make up the year, every job of 2026 in one of them',
+    () => STAGE_KEYS.every(k => {
+      const yr = fbView(whole('2026'))[k];
+      const qs = Object.keys(QUARTERS).map(q => fbView(partOf('2026', q))[k].totals);
+      return addsUpTo(qs.concat(yr.rows['2026-?'] ? [yr.rows['2026-?']] : []), yr.totals)
+        && yr.totals.jobs === FT[k].list.filter(j => j.basis.year === '2026').length && yr.totals.jobs > 0;
+    }));
+
   console.log('\n[a job counts whole, where its date puts it]');
   check('all of Live B\'s spend is in Sep 2025, its start, the entries dated 2026 too', () => {
     const v = view(partOf('2025', '09')).ip;
@@ -1408,22 +1690,46 @@ for (const file of STAGE_FILES) {
     });
   });
   // The period is worked out in setView, once for the tab and again for each
-  // change of period, which draws the cards alone (_homePeriodRedraw).
+  // change of period, which draws the cards alone (_homePeriodRedraw). Cost
+  // Booked's is given the page's today, for the entries dated after it.
   const WIRES = [/\n\s*homeView\s*=\s*_homePeriodView\(stageTotals, p\);/,
-                 /\n\s*costView\s*=\s*_homeCostView\(projectsList, p, dailyRowCost\);/, /\n\s*setView\(_homePeriod\);/,
+                 /\n\s*costView\s*=\s*_homeCostView\(projectsList, p, dailyRowCost, _localDateStr\(\)\);/,
+                 /\n\s*setView\(_homePeriod\);/,
                  /const v\s*=\s*homeView\[st\.key\];/, /const v\s*=\s*homeView\[sk\];/,
                  /const c\s*=\s*all \? costView\.totals : costView\.rows\[yr\];/];
   const homeSrc = () => extractFunction(fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8'), 'renderHomeTab');
-  check('the stage cards, Cost Booked and their breakdowns draw from the period views, worked out for the chosen period over the year aggregation',
+  check('the stage cards, Cost Booked and their breakdowns draw from the period views, worked out for the chosen period over the year aggregation, Cost Booked\'s with today',
     () => WIRES.every(w => w.test(homeSrc())),
     () => `renderHomeTab has no ${WIRES.filter(w => !w.test(homeSrc())).map(String).join(', ')}`);
   const redraw = () => {
     const h = homeSrc(), i = h.indexOf('_homePeriodRedraw = p => {');
     return i < 0 ? '' : h.slice(i, h.indexOf('\n  };', i));
   };
-  check('  and a change of period works them out again for the new one before it draws the cards',
-    () => /\n\s*setView\(p\);[\s\S]*\bSTAGES\.map\(stageCardHTML\)[\s\S]*\bcostCardHTML\(\)/.test(redraw()),
+  // Drawn from the aggregation of the last full draw, the stage cards missed
+  // the rows that landed since (the history older than 90 days, while a
+  // picker had the focus), beside a Cost Booked that read them afresh.
+  check('  and a change of period adds the stages up again from the jobs as they are (addUpStages), then works them out for the new one, before it draws the cards',
+    () => /\n\s*addUpStages\(\);\s*\n\s*setView\(p\);[\s\S]*\bSTAGES\.map\(stageCardHTML\)[\s\S]*\bcostCardHTML\(\)/.test(redraw()),
     () => redraw() || 'renderHomeTab sets no _homePeriodRedraw');
+  check('  adding them up again reads the jobs as they are then: the older rows that landed reach the stage cards, a job finished since moves to Completed, and nothing is counted twice',
+    () => {
+      const jobs = [dated({ id: 'u1', name: 'Rows Landing', status: 'In Progress', contract: 100000, bid: 80000, actual: 1000,
+                            projected: 90000, start: '2026-04-01', days: ['2026-04-02'] }),
+                    dated({ id: 'u2', name: 'Finishing', status: 'In Progress', contract: 50000, bid: 40000, actual: 2000,
+                            projected: 41000, start: '2026-02-01', end: '2026-06-30', days: ['2026-02-03'] })];
+      const drawn = aggregateStages(file, jobs);
+      if (!drawn.restage) throw new Error('renderHomeTab adds the stages up once: it has no addUpStages to run again');
+      const first = drawn.stageTotals;
+      const firstIp = [first.ip.jobs, first.ip.actual].join();
+      jobs[0].dailyRows.push({ date: '2025-12-15', cost: 5000 });   // the backfill: an older row
+      jobs[1].status = 'Complete';                                    // a poll: the job finished
+      const { stageTotals: again, stageYears: againYears } = drawn.restage();
+      const v = P._homePeriodView(again, whole('2026'));
+      return firstIp === '2,3000' && [first.ip.jobs, first.ip.actual].join() === firstIp
+        && again.ip.jobs === 1 && again.ip.actual === 6000 && againYears.ip['2026']?.actual === 6000
+        && again.done.jobs === 1 && again.done.list[0].id === 'u2' && again.done.actual === 2000
+        && v.ip.rows['2026-04']?.actual === 6000 && v.ip.totals.jobs === 1 && v.done.rows['2026-06']?.jobs === 1;
+    });
 
   // _homeCostView, over COSTED. Its rows and totals each carry the jobs and
   // entries, the cost on each stage and the whole, and a record per job.
@@ -1524,6 +1830,21 @@ for (const file of STAGE_FILES) {
       return same(v.rows, {}) && same(v.years, []) && sameCost(v.totals, [0, 0, 0, 0, 0, 0])
         && same(v.undatedOut, { cost: 0, entries: 0 });
     })));
+  const NONE = { cost: 0, entries: 0 };
+  check('  and nothing left out, late or ahead of today: every tally zero',
+    () => [ALL, whole('2026'), partOf('2026', 'Q1')].every(p => [[], undefined].every(ps => {
+      const v = P._homeCostView(ps, p, r => r.amt, '2026-06-15');
+      return [v.undatedOut, v.unreadOut, v.lateOut, v.ahead].every(t => same(t, NONE)) && same(v.lateAway, { ...NONE, jobs: 0 });
+    })),
+    () => { const v = P._homeCostView([], whole('2026'), r => r.amt, '2026-06-15'); return JSON.stringify([v.unreadOut, v.lateOut, v.lateAway, v.ahead]); });
+  // The breakdown names the stage each job is in now under its name.
+  const allRecs = v => Object.values(v.rows).flatMap(c => c.list).concat(v.totals.list);
+  check('each record carries the status its job is in now, for the breakdown ("now In Progress"), and none of these jobs is history keyed in late',
+    () => [ALL, whole('2026'), partOf('2026', 'Q1')].every(p => allRecs(cost(p)).every(j => {
+      const job = COSTED.find(x => x.id === j.id);
+      return j.status === job.status && j.late === '' && j.finished === '';
+    })),
+    () => JSON.stringify(cost(ALL).totals.list.map(j => [j.id, j.status, j.late, j.finished])));
   // An entry whose month is no month, which the year views dropped.
   const dayFirst = p => cost(p, COSTED_DAY_FIRST);
   check('(control) an entry whose month is not 01-12, imported day-first as 25/3/2026 and read month-first, still counts in 2026 under every year',
@@ -1535,17 +1856,177 @@ for (const file of STAGE_FILES) {
         && v.totals.entries === dayFirst(ALL).rows['2026'].entries && same(v.undatedOut, UNDATED);
     },
     () => `${costRows(dayFirst(whole('2026')).rows)}; out ${JSON.stringify(dayFirst(whole('2026')).undatedOut)}`);
-  check('  a quarter or a month of 2026 leaves it out, and counts it with the entries it cannot place',
+  check('  where its record, on that row and in the job\'s whole, says how much of it has a month that cannot be read (unread); no other record has any, and none is left out for it',
+    () => {
+      const v = dayFirst(whole('2026'));
+      const onRow = v.rows['2026-?']?.list.find(j => j.id === 'k10'), inAll = v.totals.list.find(j => j.id === 'k10');
+      const unread = allRecs(v).filter(j => j.unread.cost || j.unread.entries);
+      return !!onRow && onRow.cost === 444 && same(onRow.unread, { cost: 444, entries: 1 })
+        && !!inAll && inAll.cost === 494 && inAll.entries === 2 && same(inAll.unread, { cost: 444, entries: 1 })
+        && unread.length === 2 && unread.includes(onRow) && unread.includes(inAll)
+        && same(v.unreadOut, NONE) && same(v.undatedOut, UNDATED);
+    },
+    () => { const v = dayFirst(whole('2026')); return JSON.stringify([allRecs(v).map(j => [j.id, j.unread]), v.unreadOut]); });
+  // The note says why an entry is in no part of the year: no date that can be
+  // read, or a date with no month.
+  check('  a quarter or a month of 2026 leaves it out, and counts it apart from the entries with no date that can be read: in unreadOut, not undatedOut',
     () => PARTS.every(p => {
       const v = dayFirst(partOf('2026', p));
-      return same(v.undatedOut, { cost: UNDATED.cost + 444, entries: UNDATED.entries + 1 }) && !('2026-?' in v.rows)
-        && v.totals.list.every(j => j.id !== 'k10' || j.cost === 50);
+      return same(v.unreadOut, { cost: 444, entries: 1 }) && same(v.undatedOut, UNDATED) && !('2026-?' in v.rows)
+        && v.totals.list.every(j => j.id !== 'k10' || (j.cost === 50 && same(j.unread, NONE)));
     }) && same(jobsOf(dayFirst(partOf('2026', 'Q1')).totals).k10, ['Cost Day-First', 'ip', 1, 50]),
-    () => PARTS.map(p => `${p}: ${JSON.stringify(dayFirst(partOf('2026', p)).undatedOut)}`).join(', '));
+    () => PARTS.map(p => `${p}: ${JSON.stringify([dayFirst(partOf('2026', p)).unreadOut, dayFirst(partOf('2026', p)).undatedOut])}`).join(', '));
   check('  (control) while another year leaves it alone',
     () => same(dayFirst(whole('2025')).undatedOut, UNDATED) && same(dayFirst(partOf('2027', 'Q1')).undatedOut, UNDATED)
       && !dayFirst(whole('2025')).totals.list.some(j => j.id === 'k10'),
     () => JSON.stringify([dayFirst(whole('2025')).undatedOut, dayFirst(partOf('2027', 'Q1')).undatedOut]));
+  check('  every year and another year: nothing is unread, on any record or left out',
+    () => [ALL, whole('2025'), partOf('2027', 'Q1')].every(p => {
+      const v = dayFirst(p);
+      return same(v.unreadOut, NONE) && allRecs(v).every(j => same(j.unread, NONE));
+    }),
+    () => JSON.stringify([ALL, whole('2025')].map(p => [dayFirst(p).unreadOut, allRecs(dayFirst(p)).filter(j => !same(j.unread, NONE)).map(j => j.id)])));
+
+  // _homeLateYear: which completed jobs' history was keyed in after they
+  // finished. Counted by its entries' dates, such a job put its whole cost in
+  // the month it was keyed in, beside a Completed card that counts it in the
+  // year it finished.
+  console.log('\n[history keyed in late: a completed job whose every entry is dated after it finished]');
+  const lateOf = p => P._homeLateYear(p);
+  const finished = (dates, ds, status = 'Complete') => ({ status, ...dates, dailyRows: ds.map(date => ({ date })) });
+  const PC23 = { 'end-date': '2023-09-30' };
+  check('a completed job whose every dated entry is after its Projected Completion, the day after included, was keyed in late: the year it finished',
+    () => lateOf(finished(PC23, ['2026-03-15', '2026-03-16'])) === '2023' && lateOf(finished(PC23, ['2026-03-15', '2023-10-01'])) === '2023'
+      && lateOf(finished({ 'end-date': '2026-02-10' }, ['2026-05-01'])) === '2026',
+    () => JSON.stringify([lateOf(finished(PC23, ['2026-03-15'])), lateOf(finished(PC23, ['2023-10-01']))]));
+  check('  one entry on or before its Projected Completion, and every entry keeps its date: ""',
+    () => lateOf(finished(PC23, ['2026-03-15', '2023-09-30'])) === '' && lateOf(finished(PC23, ['2026-03-15', '9/29/2023'])) === ''
+      && lateOf(finished(PC23, ['2021-04-01', '2026-03-15'])) === '',
+    () => JSON.stringify([lateOf(finished(PC23, ['2026-03-15', '2023-09-30'])), lateOf(finished(PC23, ['2026-03-15', '9/29/2023']))]));
+  check('filed under a year by hand, with every entry after that year: the year it is filed under, whatever its Projected Completion says',
+    () => lateOf(finished({ 'home-year': '2024' }, ['2025-01-01', '2026-01-05'])) === '2024'
+      && lateOf(finished({ 'home-year': '2024', 'end-date': '2026-05-01' }, ['2025-02-10', '2026-01-05'])) === '2024',
+    () => JSON.stringify([lateOf(finished({ 'home-year': '2024' }, ['2025-01-01'])), lateOf(finished({ 'home-year': '2024', 'end-date': '2026-05-01' }, ['2025-02-10']))]));
+  check('  an entry in that year, its last day included, and they keep their dates: ""',
+    () => lateOf(finished({ 'home-year': '2024' }, ['2024-12-31', '2026-01-05'])) === ''
+      && lateOf(finished({ 'home-year': '2024', 'end-date': '2023-01-01' }, ['2024-06-01', '2026-01-05'])) === '',
+    () => JSON.stringify([lateOf(finished({ 'home-year': '2024' }, ['2024-12-31', '2026-01-05']))]));
+  check('only a completed job, dated by when it finished: in progress, awarded, bidding, on hold or no status, a completed job with only a Start Date or only its entries, one with no entries — all ""',
+    () => ['In Progress', 'Awarded', 'Bidding', 'On Hold', ''].every(s => lateOf(finished(PC23, ['2026-03-15'], s)) === '')
+      && lateOf(finished({ 'start-date': '2023-01-10' }, ['2026-03-15'])) === '' && lateOf(finished({}, ['2023-05-01', '2026-03-15'])) === ''
+      && lateOf(finished(PC23, [])) === '' && lateOf({ status: 'Complete', 'end-date': '2023-09-30' }) === ''
+      && lateOf(null) === '' && lateOf(undefined) === '',
+    () => JSON.stringify([lateOf(finished(PC23, ['2026-03-15'], 'In Progress')), lateOf(finished({ 'start-date': '2023-01-10' }, ['2026-03-15'])),
+      lateOf(finished(PC23, []))]));
+  check('an entry whose date cannot be read is passed over: it neither makes a job late nor keeps one on its dates',
+    () => lateOf(finished(PC23, ['', 'TBD', '2026-03-15'])) === '2023' && lateOf(finished(PC23, ['', 'TBD'])) === '',
+    () => JSON.stringify([lateOf(finished(PC23, ['', 'TBD', '2026-03-15'])), lateOf(finished(PC23, ['', 'TBD']))]));
+  check('Substantially Complete and Closed are done, as on the Completed card',
+    () => lateOf(finished(PC23, ['2026-03-15'], 'Substantially Complete')) === '2023' && lateOf(finished(PC23, ['2026-03-15'], 'Closed')) === '2023',
+    () => JSON.stringify([lateOf(finished(PC23, ['2026-03-15'], 'Substantially Complete')), lateOf(finished(PC23, ['2026-03-15'], 'Closed'))]));
+
+  // _homeCostView over LATE: where a late job's entries count, and what a
+  // period that leaves them out counts for its notes.
+  console.log('\n[Cost Booked: history keyed in late counts in the year the job finished, with no month]');
+  const late = (period, today) => P._homeCostView(LATE, period, r => r.amt, today);
+  const tallyOf = ([c, e, jobs]) => (jobs === undefined ? { cost: c, entries: e } : { cost: c, entries: e, jobs });
+  const lateText = v => `${costRows(v.rows)}; lateAway ${JSON.stringify(v.lateAway)}, lateOut ${JSON.stringify(v.lateOut)}`;
+  check('every year: a completed job whose every entry is dated after it finished counts them in the year it finished, not the years they are dated in: 2023 by its Projected Completion, complete or substantially complete, 2024 filed by hand whatever its Projected Completion says',
+    () => sameRows(late(ALL).rows, LATE_ALL), () => costRows(late(ALL).rows));
+  check('  each record says so, wherever it is: the year it counts in, how the job finished, and the status it is in now',
+    () => [ALL, whole('2023'), whole('2024'), whole('2026')].every(p => allRecs(late(p)).every(j => {
+      const [y, how, status] = LATE_RECORDS[j.id];
+      return j.late === y && j.finished === how && j.status === status;
+    })) && late(ALL).totals.list.length === LATE.length,
+    () => JSON.stringify(late(ALL).totals.list.map(j => [j.id, j.late, j.finished, j.status])));
+  check('the whole year it finished: its "month not set" row, each record marked late, none of it "unread" and nothing left out',
+    () => [[whole('2023'), { '2023-?': [2, 3, 2090, 0, 0, 0] }], [whole('2024'), { '2024-?': [1, 2, 800, 0, 0, 0] }]].every(([p, want]) => {
+      const v = late(p);
+      return sameRows(v.rows, want) && allRecs(v).every(j => j.late === p.year && same(j.unread, NONE))
+        && same(v.unreadOut, NONE) && same(v.lateOut, NONE) && same(v.lateAway, { ...NONE, jobs: 0 });
+    }),
+    () => `${lateText(late(whole('2023')))} | ${lateText(late(whole('2024')))}`);
+  check('  a quarter or a month of it holds none of it, and counts it in lateOut for its note: the quarter and the month it finished in as much as any other',
+    () => PARTS.every(p => {
+      const v23 = late(partOf('2023', p)), v24 = late(partOf('2024', p));
+      return same(v23.rows, {}) && same(v23.lateOut, { cost: 2090, entries: 3 }) && same(v23.lateAway, { ...NONE, jobs: 0 })
+        && same(v24.rows, {}) && same(v24.lateOut, { cost: 800, entries: 2 }) && same(v24.lateAway, { ...NONE, jobs: 0 });
+    }),
+    () => ['Q3', '09', 'Q1'].map(p => lateText(late(partOf('2023', p)))).join(' | '));
+  check('the year its entries are dated in holds none of them, and counts them in lateAway with the jobs they are on: 2026 and 2025, and every year for each entry outside its own year\'s row',
+    () => LATE_OUT.filter(([p]) => !p.part).every(([p, away]) => same(late(p).lateAway, tallyOf(away)))
+      && ['l1', 'l2', 'l6'].every(id => !allRecs(late(whole('2026'))).some(j => j.id === id)) && same(late(whole('2025')).rows, {}),
+    () => LATE_OUT.filter(([p]) => !p.part).map(([p]) => `${nameOf(p)}: ${JSON.stringify(late(p).lateAway)}`).join(', '));
+  check('  so does a quarter or a month they are dated in, and lateOut counts those of its year it has no month for: Q1 2026 March\'s and January\'s, Q2 April\'s, May\'s and June\'s, March 2026 March\'s alone',
+    () => LATE_OUT.every(([p, away, out]) => same(late(p).lateAway, tallyOf(away)) && same(late(p).lateOut, tallyOf(out))),
+    () => LATE_OUT.map(([p]) => `${nameOf(p)}: ${JSON.stringify([late(p).lateAway, late(p).lateOut])}`).join(', '));
+  check('a late job that finished earlier in the year its entries are dated in is in that year\'s "month not set" row, not lateAway',
+    () => {
+      const v = late(whole('2026'));
+      return sameRows(v.rows, LATE_2026) && same(v.rows['2026-?'].list.map(j => j.id), ['l3']) && v.rows['2026-?'].list[0].late === '2026'
+        && same(v.lateAway, { cost: 2390, entries: 4, jobs: 3 });
+    },
+    () => lateText(late(whole('2026'))));
+  check('(control) a completed job with an entry on the day it finished keeps every entry on its date, as does a job in progress whose entries run past its Projected Completion',
+    () => {
+      const v = late(whole('2026'));
+      const where = id => Object.keys(v.rows).filter(k => v.rows[k].list.some(j => j.id === id)).sort();
+      return same(where('l4'), ['2026-02', '2026-05']) && same(where('l5'), ['2026-03'])
+        && v.rows['2026-02'].list.find(j => j.id === 'l4').cost === 50 && v.rows['2026-03'].list.find(j => j.id === 'l5').cost === 400;
+    },
+    () => costRows(late(whole('2026')).rows));
+  check('  (control) and in every period the totals are the rows added up, each job once',
+    () => LATE_OUT.every(([p]) => rowsAddUp(late(p))),
+    () => LATE_OUT.filter(([p]) => !rowsAddUp(late(p))).map(([p]) => `${nameOf(p)}: ${costText(late(p).totals)}`).join(' | '));
+
+  // "Includes N entries dated after today": the page gives its own today.
+  console.log('\n[Cost Booked: the entries dated after today]');
+  const AHEAD_JOBS = COSTED_DAY_FIRST.concat(LATE);
+  const ahead = (period, today = '2026-03-31', jobs = AHEAD_JOBS) => P._homeCostView(jobs, period, r => r.amt, today).ahead;
+  const AHEAD = [[ALL, [4385, 7]], [whole('2026'), [4325, 6]], [partOf('2026', 'Q2'), [1125, 4]], [partOf('2026', '10'), [700, 1]],
+                 [whole('2027'), [60, 1]], [whole('2025'), [0, 0]]];
+  check('with today, ahead is the entries a period counts that are dated after it: every year, a year, a quarter, a month',
+    () => AHEAD.every(([p, want]) => same(ahead(p), tallyOf(want))),
+    () => AHEAD.map(([p]) => `${nameOf(p)}: ${JSON.stringify(ahead(p))}`).join(', '));
+  check('  not one dated today: Cost Awarded\'s of March 31 is in Q1 2026 and not ahead of that day, as it is of the day before',
+    () => same(ahead(partOf('2026', 'Q1')), NONE) && cost(partOf('2026', 'Q1')).rows['2026-03'].aw === 250
+      && same(ahead(partOf('2026', 'Q1'), '2026-03-30'), { cost: 250, entries: 1 }),
+    () => JSON.stringify([ahead(partOf('2026', 'Q1')), ahead(partOf('2026', 'Q1'), '2026-03-30')]));
+  check('  nor one whose month cannot be read: 25/3/2026, counted in 2026 under "month not set", is ahead of no day, its "2026-25" after "2026-12-31" included',
+    () => same(ahead(whole('2026'), '2026-12-31'), NONE) && same(ahead(ALL, '2026-12-31'), { cost: 60, entries: 1 }),
+    () => JSON.stringify([ahead(whole('2026'), '2026-12-31'), ahead(ALL, '2026-12-31')]));
+  check('  nor one keyed in late: of the late jobs\' entries dated in 2026, none is ahead of New Year\'s Day, every year or in 2026',
+    () => same(ahead(ALL, '2026-01-01', LATE), { cost: 475, entries: 3 }) && same(ahead(whole('2026'), '2026-01-01', LATE), { cost: 475, entries: 3 }),
+    () => JSON.stringify([ahead(ALL, '2026-01-01', LATE), ahead(whole('2026'), '2026-01-01', LATE)]));
+  check('  and with no today given, nothing is ahead',
+    () => same(P._homeCostView(AHEAD_JOBS, ALL, r => r.amt).ahead, NONE) && same(P._homeCostView(AHEAD_JOBS, whole('2026'), r => r.amt).ahead, NONE),
+    () => JSON.stringify(P._homeCostView(AHEAD_JOBS, ALL, r => r.amt).ahead));
+
+  // A job's whole on Cost Booked, every year, is the cost its Actual Cost on
+  // the stage cards adds up. Added row by row it came to another sum where
+  // the cents do not add alike in every order, and the two cards rounded it to
+  // different dollars.
+  console.log('\n[Cost Booked: a job\'s whole is its Actual Cost]');
+  const STAGED_COST = PERIODED.concat(FLOAT);
+  const SC = aggregateStages(file, STAGED_COST);
+  const scView = period => P._homeCostView(STAGED_COST, period, r => r.cost || 0);
+  const scRecords = STAGE_KEYS.flatMap(k => SC.stageTotals[k].list);
+  const wholeOf = id => scView(ALL).totals.list.find(j => j.id === id);
+  check('(control) the totals are the rows added up, to the cent, where costs carry cents',
+    () => [ALL, whole('2025'), whole('2026'), partOf('2026', 'Q1')].every(p => {
+      const v = scView(p), rows = Object.values(v.rows), recs = rows.flatMap(c => c.list);
+      return ['entries', ...COST_SUMS].every(f => near(rows.reduce((s, c) => s + c[f], 0), v.totals[f]))
+        && v.totals.jobs === new Set(recs.map(j => j.id)).size
+        && v.totals.list.every(j => near(recs.filter(x => x.id === j.id).reduce((s, x) => s + x.cost, 0), j.cost));
+    }),
+    () => costText(scView(ALL).totals));
+  check('every job\'s whole, every year, is exactly its Actual Cost on the stage cards, added entry by entry as that is: Float Live\'s $1,000.29 + $28.11 + $0.10 too',
+    () => scRecords.length > 0 && scRecords.some(r => r.id === 'fl1') && scRecords.every(r => wholeOf(r.id) && wholeOf(r.id).cost === r.actual),
+    () => scRecords.filter(r => !wholeOf(r.id) || wholeOf(r.id).cost !== r.actual)
+      .map(r => `${r.name}: ${wholeOf(r.id) ? wholeOf(r.id).cost : 'no record'} vs ${r.actual}`).join(', '));
+  check('  so the two cards round it alike: Float Live is $1,028 on Cost Booked, as its Actual Cost is',
+    () => !!SC.money0 && SC.money0(wholeOf('fl1').cost) === '$1,028' && SC.money0(scRecords.find(r => r.id === 'fl1').actual) === '$1,028',
+    () => `${wholeOf('fl1').cost} reads ${SC.money0 && SC.money0(wholeOf('fl1').cost)}`);
 }
 
 // Turf and Paving carry this code by copy: a fix made on one page alone would
@@ -1554,7 +2035,8 @@ console.log('\n══════════ the period code, Turf and Paving a
 const pageSrc = f => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8');
 const periodCode = src => ({
   ...Object.fromEntries(PERIOD_CONSTS.map(n => [n, extractConst(src, n)])),
-  ...Object.fromEntries([...PERIOD_FNS, '_homePartPickerHTML', 'setHomePeriod'].map(n => [n, extractFunction(src, n)])),
+  ...Object.fromEntries([...COST_DEPS, ...PERIOD_FNS, '_homePartPickerHTML', 'setHomePeriod', '_homePickerFocused']
+    .map(n => [n, extractFunction(src, n)])),
 });
 // From the period's heading comment to the next section's.
 const periodBlock = src => {
@@ -1564,7 +2046,7 @@ const periodBlock = src => {
   return src.slice(from, to);
 };
 const PERIOD_KEY = /const HOME_PERIOD_KEY = '([^']*)';/;
-check('every period helper is word for word the same on both pages, the month rule and Cost Booked included', () => {
+check('every period helper is word for word the same on both pages, the month rule, Cost Booked and what they read included', () => {
   const [a, b] = STAGE_FILES.map(f => periodCode(pageSrc(f)));
   return Object.keys(a).every(n => a[n] === b[n]);
 }, () => {
