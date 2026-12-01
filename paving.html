@@ -8763,6 +8763,7 @@ async function loadProjects() {
       await _loadAndMigrateDailyRows();
       projectsList.slice(_preRecoveryCount).forEach(p => apiPut('fct_paving_project_' + p.id, _projBlob(p)));
       saveProjectIndex();
+      loadProjects._wrote = _lastProjIndexTs;
     }
 
     try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
@@ -8811,6 +8812,7 @@ async function loadProjects() {
       apiPut('fct_paving_project_' + p.id, blob);
     });
     saveProjectIndex();
+    loadProjects._wrote = _lastProjIndexTs;
     await _loadAndMigrateDailyRows();
     try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
     return true;
@@ -8853,6 +8855,7 @@ async function loadProjects() {
           projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
           await _loadAndMigrateDailyRows();
           saveProjectIndex();
+          loadProjects._wrote = _lastProjIndexTs;
           try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
           return true;
         }
@@ -29666,22 +29669,27 @@ const _bootReady = (async () => {
     const prevSig = _lastIndexSig;
     _lastIndexSig = sig;
     const polledTs = _raw?._ts || 0;
+    const wroteBefore = loadProjects._wrote;
     // Not read — it failed, or this page changed a job while it was out
     // (loadProjects): the list in hand stands, and the next tick reads again.
     if (!(await loadProjects())) { _lastIndexSig = prevSig; return; }
-    // loadProjects() sets _lastProjIndexTs from the index it fetched, so a
-    // value that no longer matches the one we polled means its recovery pass
-    // rewrote the index. Adopt what it wrote — otherwise this tab reads its
-    // own write back as a remote change next tick, and with two tabs open
-    // that self-trigger bounced between them and neither ever settled.
+    // loadProjects() rewrote the index (its recovery pass, the migration, the
+    // blob rescue): adopt what it wrote — otherwise this tab reads its own
+    // write back as a remote change next tick, and with two tabs open that
+    // self-trigger bounced between them and neither ever settled. Only that
+    // write, which loadProjects records (_wrote). A save of this page's own
+    // made while the reload was finishing moves _lastProjIndexTs too; adopted
+    // as the rewrite, a colleague's change that landed before it was never
+    // read — every later tick matched — and this page's next save of the job
+    // put it back. Not adopted, it costs one reload, which reads it.
     //
     // When it did not rewrite, the signature recorded above still describes
     // the server's index. Deliberately not re-deriving from projectsList
     // here: a project whose blob is missing is dropped from the list but
     // stays in the index, and adopting the shorter list would leave the two
     // permanently unequal — the very mismatch this guard exists to end.
-    if (_lastProjIndexTs !== polledTs) {
-      _lastIndexSig = _indexSig(projectsList.map(p => p.id), _lastProjIndexTs);
+    if (loadProjects._wrote !== wroteBefore) {
+      _lastIndexSig = _indexSig(projectsList.map(p => p.id), loadProjects._wrote);
     }
     if (activeTab === 'home') _homeRedrawData();
     if (activeTab === 'info') renderProjectInfoComputed();

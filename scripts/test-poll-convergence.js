@@ -120,6 +120,8 @@ function makeHarness(src, indexKey, opts) {
       if (world.rewritesIndex(world)) {
         world.lastProjIndexTs = ++world.now;
         world.server = { ids: world.projectIds.slice(), _ts: world.lastProjIndexTs };
+        // As loadProjects records its own write, for the poll to adopt.
+        sandbox.loadProjects._wrote = world.lastProjIndexTs;
       }
       return true;
     },
@@ -291,6 +293,14 @@ const TICKS = 12;
 
     // ── 7. Structural guards the incident also needed. ──
     {
+      // The poll adopts only the job-list stamp loadProjects wrote itself
+      // (the stub above records it as the page does): each of its own writes
+      // of the list records what it wrote.
+      const lp = extractFunction(src, 'loadProjects', 'async function ');
+      assert('loadProjects records each write of its own to the job list, for the poll to adopt',
+        (lp.match(/saveProjectIndex\(\);\n\s+loadProjects\._wrote = _lastProjIndexTs;/g) || []).length === 3
+          && (lp.match(/saveProjectIndex\(\);/g) || []).length === 3
+          && /if \(loadProjects\._wrote !== wroteBefore\) \{/.test(extractFunction(src, '_pollProjects', 'async function ')));
       assert('_pollAll refuses to overlap itself',
         /if \(_pollCycleBusy \|\| _fctPollsSuspended\(\)\) return;/.test(src));
       assert('polling stands down on a hidden tab',

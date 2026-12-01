@@ -43,6 +43,9 @@
  *     list back — a colleague's change gone — and the poll read no more;
  *   - a dropped read leaves the job list as last acted on, so the next tick
  *     reads again though this page's own save has since stamped the list;
+ *     and the poll takes as its reload's own only the stamp the reload wrote
+ *     itself — not one of a save of this page's that landed while the reload
+ *     was finishing, after a colleague's change, which then went unread;
  *   - the job list found there and empty is a job list: the jobs are the
  *     blobs still stored (a deleted one is null there), not the old single
  *     list or this browser's copy saved over them — the division's last job,
@@ -52,10 +55,11 @@
  *     read has already brought in;
  *   - the schedules' completion is read for the jobs the poll brings in with
  *     none read (boot's read having failed, a job a colleague added);
- *   - what goes as keepalive is decided before it is sent: the flush shares
- *     the 64 KB the browser carries among its saves, and one that would not
- *     fit goes as an ordinary request — a job too big alone, or past what the
- *     bid lines flushed with it left. Nothing is sent again after it fails:
+ *   - what goes as keepalive is decided before it is sent, against all the
+ *     page has out as keepalive in UTF-8 bytes, as the browser counts it: one
+ *     that would not fit goes as an ordinary request — a job too big alone,
+ *     past what the bid lines or daily rows flushed with it left, or beside a
+ *     job save of an earlier hide still out. Nothing is sent again after it fails:
  *     to the page the browser's refusal and a connection lost once the
  *     server had stored the save look the same, and sent again, an older
  *     copy landed over a newer save — a bid line's, a colleague's.
@@ -937,6 +941,34 @@ async function nextEdit(t) {
         () => same(t.onServer(), ['i2']) && t.server.store[prefix + 'wh'].bidItems.slice(0, 40).every(b => b.qty === '11')
           && same(t.page.invoices('wh'), ['i2']),
         () => `server: ${JSON.stringify(t.onServer())}`);
+    }
+
+    {
+      // A reload that has taken the jobs, its last step — the listing of the
+      // stored blobs — slow. Meanwhile a colleague renames Lincoln Green, and
+      // this page's own save of a note, the job list's stamp with it, lands
+      // after theirs. Taken for the reload's own rewrite of the list, that
+      // stamp matched the server's at every later tick: the rename was never
+      // read, and this page's next save of the job put the old name back.
+      const t = await start(file, prefix, indexKey);
+      t.server.store[indexKey] = { ids: ['wh', 'lg'], _ts: 2000 };   // a change elsewhere: the next tick reloads
+      t.server.holdReads(['keys']);
+      const polling = t.page.poll();
+      const listing = await heldUntil(t.server, 'keys', 1);           // its listing of the stored blobs, out
+      t.server.store[prefix + 'lg']['project-name'] = 'Lincoln Green (renamed)';
+      t.server.store[indexKey] = { ids: ['wh', 'lg'], _ts: 3000 };
+      t.page.invSet('wh', 'i2', 'note', 'retention');                 // this page's own save, landing after it
+      t.page.runTimers(); await turns(); t.server.land(); await turns();
+      t.server.stopHolding();
+      await polling;
+      const reads = t.server.batchReads();
+      await t.page.poll();
+      check('[this page\'s own save landed while a reload was finishing, after a colleague\'s] not taken for the reload\'s own rewrite: the next tick reads the jobs again, the rename with them',
+        () => listing && t.server.batchReads() === reads + 1 && t.page.job('lg')['project-name'] === 'Lincoln Green (renamed)',
+        () => `listing: ${listing}, reads: ${t.server.batchReads() - reads}, in hand: ${t.page.job('lg')['project-name']}`);
+      t.page.save('lg'); t.page.runTimers(); await turns(); t.server.land(); await turns();
+      check('  so this page\'s next save of that job keeps it on the server',
+        () => t.server.store[prefix + 'lg']['project-name'] === 'Lincoln Green (renamed)', () => t.server.store[prefix + 'lg']['project-name']);
     }
 
     // ── Two first reads again, nothing edited on this page: a colleague's
