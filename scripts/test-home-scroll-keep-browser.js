@@ -7,7 +7,8 @@
  * Run: node scripts/test-home-scroll-keep-browser.js
  *      (skips cleanly when playwright is not installed: npm i --no-save playwright)
  *      KEEP_ONLY=turf,phone runs only that page (turf, paving) or scenario
- *      (band, control, phone, grow, grow-phone, foot, foot-phone);
+ *      (band, control, phone, grow, grow-phone, foot, foot-phone, foot-pin,
+ *      foot-pin-phone);
  *      KEEP_DEBUG=1 prints what each passing check measured too.
  *
  * Jobs by Stage & Year is a stack of cards: Completed, In Progress, Awarded,
@@ -72,7 +73,23 @@
  *     within 1 px on the screen, and the breakdown open on its figure, within
  *     2 px of where it was; (control) the reader's own scroll then closes it
  *     — with the mouse wheel, since a touch off the breakdown closes it by
- *     itself.
+ *     itself;
+ *   - on a 1400 × 1150 screen, the smaller book, scrolled with the mouse
+ *     wheel to the very foot of the page, a breakdown a real click pinned
+ *     open on Invoiced vs Cost's November Invoiced figure, on the screen: the
+ *     try again landing draws the page shorter by more than the window was
+ *     from its foot, above the figure — what changes below it about evens
+ *     out — so the browser's pull of the window up to the new foot (863 →
+ *     787 on Turf) keeps the figure where it stood by itself (control), and
+ *     the page's keep scrolls by nothing. The
+ *     breakdown stays open on its figure, within 2 px of where it was;
+ *     (control) the reader's own scroll then, with the mouse wheel, closes
+ *     it. On the phone the same, at the very foot with the screen at the
+ *     bottom of the window — what comes under the cards hidden by the test,
+ *     so that the screen there shows the rows: the window pulled up 1435 →
+ *     1308, the screen still at its bottom, the card's head goes 11 px down
+ *     the screen, which the keep cannot scroll the window after; the
+ *     breakdown stays open on its figure, moved with it.
  *
  * Up to fa8e8c1 the page got the first four of these wrong, and those checks
  * fail on it: it kept the cards in place only where the first card's top was
@@ -91,8 +108,16 @@
  * page the screen's move down the window passed for the row's own: it
  * scrolled by 12 px down, which the window at its new foot could not go, the
  * November row went up the screen by 87 px, and the browser's own scroll
- * closed the breakdown. Those two checks of the last scenario fail on it;
- * its controls pass.
+ * closed the breakdown. Those two checks of the foot-phone scenario fail on
+ * it; its controls pass.
+ *
+ * Up to b7302ba the page marked as its own (_homeScrolledTo) only the keep's
+ * scroll, where that moved the window: the browser's pull of the window to
+ * the foot of a page drawn shorter, made as the tab is written, went
+ * unmarked where the keep then scrolled by nothing (the desktop) or asked
+ * the window down past its new foot (the phone), and its one scroll event
+ * closed the breakdown. The check that it stays open fails on it, on the
+ * desktop and on the phone; the controls pass.
  *
  * Harness (see test-home-stage-period-browser.js): served over HTTP, every API
  * stubbed, and fct_division must match the page or it bounces to
@@ -424,6 +449,10 @@ const reporter = () => {
 };
 const flush = r => r.lines.forEach(([k, ...a]) => (k === 'head' ? console.log(a[0]) : ok(...a)));
 const DESK  = { viewport: { width: 1400, height: 950 } };
+// Tall enough that, the smaller book scrolled to the very foot of the page,
+// Invoiced vs Cost's rows are on the screen with everything the try again
+// takes away above them.
+const DESK_TALL = { viewport: { width: 1400, height: 1150 } };
 const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 };
 
 // ── A desktop screen: Completed's head under the bars ───────────────────────
@@ -689,7 +718,10 @@ const footOf = page => page.evaluate(([rk, fk]) => {
   return {
     y: r1(scrollY), max: document.documentElement.scrollHeight - innerHeight, vo: r1(off),
     room: r1(vv ? innerHeight - vv.height : 0), vh: r1(vv ? vv.height : innerHeight),
+    // The foot of the sticky header and tab bar, in the window.
+    bars: r1(Math.max(...[...document.querySelectorAll('header, .tab-bar')].map(b => box(b).bottom))),
     rowAt: row ? r1(box(row).top - off) : null,
+    figAt: fig ? r1(box(fig).top - off) : null,
     // The figure's middle on the screen, to tap.
     fig: fig ? { x: r1(box(fig).left + box(fig).width / 2 - (vv ? vv.offsetLeft : 0)), y: r1(box(fig).top + box(fig).height / 2 - off) } : null,
     held: k ? (k.part ? k.part.key : `card ${k.held} by its ${k.edge}`) : null,
@@ -789,6 +821,149 @@ async function footPhone(browser, cfg, say) {
   }
 }
 
+// ── The very foot of the page, the page drawn shorter under a breakdown ────
+// The smaller book, shown as Q4 2026. On a desktop screen 1150 px tall, at
+// the very foot of the page, Invoiced vs Cost's November row is on the
+// screen. The try again takes away the line over the cards and the cards'
+// notes on the entries that could not load; below the row, Invoiced vs
+// Cost's own note goes and the Activity Log gains the older entry, about as
+// tall (29 px each). So the page is drawn shorter above the row by about all
+// it is drawn shorter, more than the window was from its foot: the browser
+// pulls the window up to the new foot as the write is laid out, that alone
+// keeps the row where it stood on the screen, and the page's keep scrolls by
+// nothing.
+// `phone`: a 390 × 844 phone at the very foot, the screen at the bottom of
+// the window, so that it cannot move down the window as the window is pulled
+// up. What comes under the cards (Upcoming Deadlines, Top Cost Codes) is
+// hidden here, so that the screen there shows Invoiced vs Cost's rows. Here
+// Invoiced vs Cost's note (41 px) is taller than the Activity Log's new row
+// (29 px), so the page lost less above the card's head than the window is
+// pulled up: the head goes down the screen by the difference (11 px), and
+// the keep's scroll after it, down, is more than the window at its new foot
+// can go.
+const HIDE_WIDGETS = '#home-content .home-widgets-row { display: none !important; }';
+async function footPinned(browser, cfg, say, phone) {
+  say.head(`\n${cfg.file}: ${phone ? 'a 390 × 844 phone, the screen at the bottom of the window,' : '1400 × 1150,'} at the very foot of `
+    + 'the page, Q4 2026, a breakdown pinned open as the page is drawn shorter');
+  const ctx = await browser.newContext(phone ? PHONE : DESK_TALL);
+  const g = gates(true);
+  const { page, errors } = await openPage(ctx, cfg, g, SMALL);
+  try {
+    const asked = await booted(page, g, SMALL);
+    if (phone) await page.addStyleTag({ content: HIDE_WIDGETS });
+    const cdp = phone ? await ctx.newCDPSession(page) : null;
+    // The older rows' read fails: the line comes over the cards.
+    g.come.open();
+    const came = await drawnAfter(page, true, false, { book: SMALL });
+    // To the very foot of the page: with the mouse wheel over the middle of
+    // the screen, or on the phone with touch drags up the screen's left
+    // edge, the screen going as far down the window as it can, then the
+    // window to its foot.
+    if (phone) {
+      for (let i = 0; i < 30; i++) {
+        const s = await footOf(page);
+        if (s.y >= s.max - 0.5 && s.vo >= s.room - 0.5) break;
+        await drag(page, cdp, 20, 700, 150);
+      }
+    } else {
+      await page.mouse.move(700, 575);
+      for (let i = 0; i < 6; i++) {
+        const s = await footOf(page);
+        if (s.y >= s.max) break;
+        await page.mouse.wheel(0, Math.round(s.max - s.y + 200));
+        await scrollRest(page);
+      }
+    }
+    const s0 = await footOf(page);
+    // A real click, or tap, on the row's Invoiced figure, where it stands;
+    // the mouse then moved to the screen's left edge, off every figure.
+    const pin = async s => {
+      if (!s.fig) return;
+      if (phone) await page.touchscreen.tap(s.fig.x, s.fig.y);
+      else await page.mouse.click(s.fig.x, s.fig.y);
+      await page.waitForFunction(k => Boolean(_stageTip && _stageTip.pinned && _stageTip.key === k), NOV_FIG, { timeout: 4000 }).catch(() => {});
+      if (!phone) await page.mouse.move(2, Math.round(s.vh / 2));
+      await scrollRest(page);
+    };
+    await pin(s0);
+    const s1 = await footOf(page);
+    // In place: the window at its foot, on the phone the screen at the
+    // bottom of the window, the figure on the screen and below the bars, the
+    // line over the cards.
+    const atFoot = s => s.y >= s.max - 0.5 && (!phone || s.vo >= s.room - 0.5);
+    const there = atFoot(s1) && s1.figAt !== null && s1.figAt >= Math.max(0, s1.bars - s1.vo) && s1.figAt <= s1.vh - 40 && s1.line;
+    // Each scroll event at the document from here on: where the window
+    // stood, and the page's mark of its own scroll (_homeScrolledTo) as the
+    // event came — read on the window, which the event reaches first.
+    await page.evaluate(() => {
+      window.__scrolls = [];
+      window.addEventListener('scroll', e => {
+        if (e.target === document) window.__scrolls.push(`${Math.round(scrollY * 10) / 10} (marked ${_homeScrolledTo})`);
+      }, true);
+    });
+    // The try again lands with every row: the line goes, and the cards'
+    // notes on the entries that could not load.
+    const { tried, went } = await tryLanded(page, g, SMALL);
+    const s2 = await footOf(page);
+    const scrolls = await page.evaluate(() => window.__scrolls.splice(0));
+    // Drawn shorter by more than the window was from its foot: the browser
+    // pulls the window up to the new foot, on the phone the screen at the
+    // bottom of it still.
+    const pulled = s2.max < s1.y && s2.y < s1.y && atFoot(s2);
+    const where = `the window at ${s1.y} of ${s1.max}${phone ? `, the screen ${s1.vo} px down it of ${s1.room}` : ''}, the bars' foot at `
+      + `${s1.bars}; ${NOV_FIG} at ${s1.figAt} on the screen; held: ${s1.held}`;
+    say.ok(`(control) scrolled ${phone ? 'with touch drags' : 'with the mouse wheel'} to the very foot of the page${phone ? ', the screen at the bottom of the window' : ''}, `
+      + `a breakdown pinned open by a real ${phone ? 'tap' : 'click'} on Invoiced vs Cost's November Invoiced figure, on the screen; `
+      + 'the try again landing draws the page shorter by more than the window was from its foot, so the browser pulls the window '
+      + `up to the new foot${phone ? ', the screen at the bottom of the window still' : ''}`,
+      asked && came && there && pinnedOn(s1.tip, NOV_FIG) && tried && went && pulled,
+      `older rows asked for: ${asked}; the line came: ${came}; in place: ${there} (${where}); ${phone ? 'tapped' : 'clicked'} at `
+      + `${s0.fig ? `${s0.fig.x},${s0.fig.y}` : 'nothing: no figure'}: ${tipText(s1.tip)}; the try asked for: ${tried}, landed: ${went}; `
+      + `the window ${s1.y} → ${s2.y}, its foot ${s1.max} → ${s2.max}${phone ? `, the screen ${s1.vo} → ${s2.vo} px down it` : ''}; `
+      + `${NOV_FIG} ${moved(s1.figAt, s2.figAt)}`);
+    if (phone) {
+      say.ok('  the breakdown stays open through the draw, on its figure, moved with it — within 2 px of where it stood from the '
+        + 'figure — though the keep could not scroll the window down after the card: the browser\'s pull of the window, made as '
+        + 'the page draws, is the page\'s own scroll, not the reader\'s',
+        there && went && pulled && pinnedOn(s1.tip, NOV_FIG) && pinnedOn(s2.tip, NOV_FIG)
+        && near(s2.tip.at - s2.figAt, s1.tip.at - s1.figAt),
+        `${tipText(s1.tip)}; the try landed: ${tipText(s2.tip)}; ${NOV_FIG} ${moved(s1.figAt, s2.figAt)}; `
+        + `scroll events at the document: ${scrolls.join(', ') || 'none'}`);
+    } else {
+      say.ok('  (control) the figure stays within 2 px on the screen: the browser\'s pull of the window keeps it, and the page\'s '
+        + 'keep scrolls by nothing more',
+        there && went && pulled && near(s2.figAt, s1.figAt),
+        `${NOV_FIG} ${moved(s1.figAt, s2.figAt)}; the window ${s1.y} → ${s2.y}`);
+      say.ok('  the breakdown stays open through the draw, on its figure, within 2 px of where it was on the screen: the browser\'s '
+        + 'pull of the window to the new foot, made as the page draws, is the page\'s own scroll, not the reader\'s',
+        there && went && pulled && pinnedOn(s1.tip, NOV_FIG) && pinnedOn(s2.tip, NOV_FIG) && near(s2.tip.at, s1.tip.at),
+        `${tipText(s1.tip)}; the try landed: ${tipText(s2.tip)}; scroll events at the document: ${scrolls.join(', ') || 'none'}`);
+    }
+    // The reader's own scroll, with the mouse wheel — on the phone no touch,
+    // which closes a pinned breakdown by itself — at the screen's left edge,
+    // below the breakdown (pinned again first if it closed): up, past the
+    // top of the window on the phone, so that the window scrolls.
+    if (!pinnedOn(s2.tip, NOV_FIG)) await pin(s2);
+    const s3 = await footOf(page);
+    const awayY = Math.round(s3.tip && s3.tip.bottomAt < s3.vh - 60 ? (s3.tip.bottomAt + s3.vh) / 2 : s3.vh / 2);
+    await page.mouse.move(4, awayY);
+    await page.mouse.wheel(0, -Math.round(s3.vo + 300));
+    const closed = await page.waitForFunction(() => !_stageTip && !document.querySelector('.stage-tip'), null, { timeout: 3000 })
+      .then(() => true, () => false);
+    await scrollRest(page);
+    const s4 = await footOf(page);
+    const after = await page.evaluate(() => window.__scrolls.splice(0));
+    say.ok('  (control) the reader\'s own scroll afterwards, with the mouse wheel, closes it',
+      pinnedOn(s3.tip, NOV_FIG) && s4.y < s3.y && closed,
+      `${tipText(s3.tip)}; the wheel up at 4,${awayY}: the window ${s3.y} → ${s4.y}${phone ? `, the screen ${s3.vo} → ${s4.vo} px down it` : ''}; `
+      + `breakdown ${closed ? 'closed' : 'still open'}; scroll events at the document: ${after.join(', ') || 'none'}`);
+    say.ok('  with no page errors (control)', !errors.length, errors.join(' | '));
+  } finally {
+    g.free();
+    await ctx.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch(fs.existsSync(CHROME) ? { executablePath: CHROME } : {});
   try {
@@ -806,6 +981,8 @@ async function footPhone(browser, cfg, say) {
       add('grow-phone', say => cardAbove(browser, cfg, say, true));
       add('foot',    say => pageFoot(browser, cfg, say));
       add('foot-phone', say => footPhone(browser, cfg, say));
+      add('foot-pin', say => footPinned(browser, cfg, say, false));
+      add('foot-pin-phone', say => footPinned(browser, cfg, say, true));
     }
     // Three side by side: each waits on the page's own two-second timers.
     const says = jobs.map(() => reporter());

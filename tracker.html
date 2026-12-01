@@ -6633,14 +6633,33 @@ function _homePickerFocused(el) {
 }
 
 /* Scrolls the page by `by` px to keep what is on screen where it stood
-   across a draw of the Home tab. A breakdown pinned open stays: the scroll
-   it closes on is a reader's, carrying the figure away, and this one keeps
-   the figure where it was. */
-let _homeScrolledTo = null;
+   across a draw of the Home tab (_homeKeepApply). */
 function _homeScrollKeep(by) {
-  const y = window.scrollY;
   window.scrollBy(0, by);
-  _homeScrolledTo = window.scrollY !== y ? window.scrollY : null;
+}
+
+/* A breakdown pinned open stays through a draw of the Home tab: the scroll
+   it closes on is a reader's, carrying the figure away, and the draw's own
+   leaves the figure where it was. A draw moves the window by its keep
+   (_homeScrollKeep), and, where it makes the page shorter under a reader
+   near its foot, by the browser pulling the window up to the new foot as
+   the write is laid out. Where all the page lost is above the part held,
+   that pull alone keeps the part where it stood and the keep scrolls by
+   nothing: only the keep's own scroll was marked, so the browser's closed
+   the breakdown (76 px as the line over the cards went, at the foot of a
+   desktop screen). renderHomeTab reads the window's scroll before the draw
+   (`y`), and once the keep has run this marks where the window stands
+   (_homeScrolledTo) wherever the draw moved it — the keep, the browser, or
+   both — and the scroll listener lets the one scroll event that lands there
+   pass. Reading scrollY lays the write out, so the browser's pull is made
+   by then. A draw that did not move the window marks nothing, and leaves an
+   earlier draw's mark for its scroll event still to come: every move of the
+   window fires one, at the next frame, and the first scroll event of the
+   page after a mark clears it, passed or not, so no mark is left over for
+   a reader's scroll. */
+let _homeScrolledTo = null;
+function _homeScrollMark(y) {
+  if (window.scrollY !== y) _homeScrolledTo = window.scrollY;
 }
 
 /* Scrolled past the top of the stage cards, the card the reader is on stays
@@ -6835,7 +6854,7 @@ function _stageTipAfterRender() {
   // A scroll carries the figure out from under its breakdown — unless it is
   // the pinned panel itself being scrolled.
   document.addEventListener('scroll', e => {
-    // The page's own scroll keeping the figures in place (_homeScrollKeep).
+    // The page's own scroll, as a draw moved the window (_homeScrollMark).
     if (_homeScrolledTo !== null && (e.target === document || e.target === document.documentElement)) {
       const own = window.scrollY === _homeScrolledTo;
       _homeScrolledTo = null;
@@ -7073,8 +7092,9 @@ function _homeYearsCheckAll(on) {
 
 function renderHomeTab() {
   // Read before the phone's project cards above the tab are drawn anew: their
-  // change of height moves the stage cards too (_homeKeepRead).
-  const keepAt = _homeKeepRead();
+  // change of height moves the stage cards too (_homeKeepRead), and the window
+  // where it makes the page shorter under a reader at its foot (_homeScrollMark).
+  const keepAt = _homeKeepRead(), scrollWas = window.scrollY;
   if (window.innerWidth <= 768) renderMobileProjCards();
   updateMobEntryBadge();
   const today = new Date();
@@ -8551,6 +8571,7 @@ function renderHomeTab() {
     else host.innerHTML = homeHTML;
   } finally { _homeWriting = false; }
   _homeKeepApply(keepAt);
+  _homeScrollMark(scrollWas);
   DL_DRAFT.forEach((id, i) => { const el = document.getElementById(id); if (el && dlDraft[i]) el.value = dlDraft[i]; });
   _stageTipAfterRender();
   loadDeadlines();
