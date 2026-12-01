@@ -101,6 +101,8 @@ function newPage(state) {
     divTruckLists: state.lists,
     icBillingArr: [],
     _divEntriesLoaded: true,
+    // A merge holds the poll off the rows while the boards load.
+    _divHeld: 0,
     saves: 0,
     // The sweep normalises CSV-shaped values on its way past; none of these
     // cases turn on that, so they pass through untouched.
@@ -156,7 +158,7 @@ function renderPanel(state, drive) {
     divEntries: state.entries || [],
     divTruckLists: state.lists,
     divLists: { employees: [], equipment: [] },
-    icBillingArr: [], icSentMap: new Map(),
+    icBillingArr: [], icSentMap: new Map(), _divHeld: 0,
     driverLoginMap: {}, driverLoginUsers: [], _driverLoginsLoaded: true,
     loadDriverLogins: () => Promise.resolve(),
     renderTrackingTab() {}, renderScheduler() {}, schedIsActive: () => false,
@@ -293,6 +295,8 @@ const freshLists = () => ({
 
     await p.mergeIntoName('units', '7687', '2767');
     assert('a merged unit is renamed on its rows', p.divEntries[0].unit === '2767');
+    assert('and the poll, held off the rows while the boards loaded, is let go', p._divHeld === 0,
+      String(p._divHeld));
     p.undoListChange();
     assert('and undoing that merge restores the number too',
       (p.divTruckLists.units.find(u => u.name === '7687') || {}).number === '21',

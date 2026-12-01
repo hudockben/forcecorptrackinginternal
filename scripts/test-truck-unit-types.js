@@ -86,6 +86,8 @@ function newPage(state) {
     divTruckLists: state.lists,
     icBillingArr: [], icSentMap: new Map(),
     _divEntriesLoaded: true,
+    // A rename holds the poll off the rows while the boards load.
+    _divHeld: 0,
     saves: 0,
     _csvDate: v => v, _csvTime: v => v, _csvNum: v => v,
     tdDivPut() { sandbox.saves++; },
@@ -255,6 +257,8 @@ function renderPanel(state, drive) {
     await p.renameUnit('2757', '2757A');
     assert('the unit is renamed', p.divTruckLists.units[0].name === '2757A',
       JSON.stringify(p.divTruckLists.units));
+    assert('and the poll, held off the rows while the boards loaded, is let go', p._divHeld === 0,
+      String(p._divHeld));
     assert('and keeps its number and type', p.divTruckLists.units[0].number === '4'
       && p.divTruckLists.units[0].type === 'triaxle', JSON.stringify(p.divTruckLists.units));
     assert('the rows that named it are renamed with it', p.divEntries[0].unit === '2757A',
@@ -328,6 +332,7 @@ function renderPanel(state, drive) {
 
     await p.renameUnit('2757', '   ');
     assert('an emptied box changes nothing', p.divTruckLists.units[0].name === '2757');
+    assert('  and holds nothing', p._divHeld === 0, String(p._divHeld));
     const saves = p.saves;
     await p.renameUnit('2757', '2757');
     assert('and the same name again is not a rename', p.saves === saves && p._listsUndo === null,

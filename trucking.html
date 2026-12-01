@@ -1357,6 +1357,9 @@
                           removed: { drivers: [], customers: [], units: [], materials: [] } };
     let _saveTimer       = null;
     let _isSaved         = false;
+    // Every edit schedSave saves, numbered: a save's answer says "saved" only
+    // while no edit has come since it went (_markDivSaved).
+    let _divEditSeq      = 0;
     let icSentMap = new Map(); // source_id → full IC entry (trucking)
     let icBillingArr = [];        // full IC billing list for syncing updates back
     let _icBillingDirty = false;  // pending IC billing changes not yet saved
@@ -1419,7 +1422,7 @@
 
     /** Show the save-error banner. customMsg lets backend conflict
      *  detail (the bulk-wipe protection's response body) flow through. */
-    function _showSaveError(isAuth, customMsg) {
+    function _showSaveError(isAuth, customMsg, notKept) {
       const banner = document.getElementById('save-error-banner');
       if (!banner) return;
       const msgEl = document.getElementById('save-error-msg');
@@ -1428,7 +1431,7 @@
         if (msgEl) msgEl.textContent = '⚠ Your session has expired — changes could not be saved. Your edits are kept locally.';
         if (link)  link.hidden = false;
       } else if (customMsg) {
-        if (msgEl) msgEl.textContent = '⚠ ' + customMsg + ' Your edits are kept locally.';
+        if (msgEl) msgEl.textContent = '⚠ ' + customMsg + (notKept ? '' : ' Your edits are kept locally.');
         if (link)  link.hidden = true;
       } else {
         if (msgEl) msgEl.textContent = '⚠ Changes could not be saved to the server. Your edits are kept locally.';
@@ -1460,46 +1463,185 @@
     }
 
     // Truck division dedicated endpoint — entries + lists in one call
+    // The last division read's status (0: no answer) — tdDivPut says why it
+    // will not save from it.
+    let _divReadStatus = 0;
     async function tdDivGet() {
       try {
         const r = await fetch(`${API_BASE}/truck-division`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
+        _divReadStatus = r.status;
         if (!r.ok) return null;
         return await r.json();
-      } catch { return null; }
+      } catch { _divReadStatus = 0; return null; }
     }
 
+    /* The keepalive requests this page has out, in UTF-8 bytes. The browser
+       carries 64 KB of them at once and refuses one past that, unsent: fetch
+       rejects with a TypeError, as it does for a connection lost after the
+       server had stored the request, so a refusal cannot be told apart once
+       sent. The hide flush of a division past 64 KB — a few hundred rows —
+       was refused that way every time, and the poll on coming back read the
+       server's copy over the edit. So each save that would go as keepalive
+       (tdDivPut's hide flush, the scheduler's) asks here first: a body that
+       fits beside what is out is counted until its answer has come in whole,
+       as the browser counts it (the release returned, given to
+       _keepaliveSent); one that does not goes the ordinary way, which a
+       hidden page still sends, and a closing one may still get out before
+       the page goes. The bound is the browser's own 64 KB: no other script
+       on this page sends keepalive, so nothing else needs room under it —
+       held 4 KB under, a division in that last 4 KB went as an ordinary
+       request on close, which the page may cancel, where keepalive had
+       saved it. Kept on the function, which alone needs it. */
+    function _keepaliveTake(body) {
+      let bytes = 0;
+      for (let i = 0; i < body.length; i++) {
+        const c = body.charCodeAt(i);
+        if (c < 0x80) bytes += 1;
+        else if (c < 0x800) bytes += 2;
+        else if (c >= 0xd800 && c <= 0xdbff && i + 1 < body.length) { bytes += 4; i++; }
+        else bytes += 3;
+      }
+      const out = _keepaliveTake.out || 0;
+      if (out + bytes > 65536) return null;
+      _keepaliveTake.out = out + bytes;
+      let held = true;
+      return () => { if (held) { held = false; _keepaliveTake.out -= bytes; } };
+    }
+
+    // A keepalive request's bytes back once its answer has come in whole:
+    // the browser counts the request until then, not until fetch settles.
+    // Given back as it settled, with nothing reading the answer, a second
+    // flush could be refused unsent for a moment after the first was answered.
+    function _keepaliveSent(sent, release) {
+      sent.then(r => r.clone().arrayBuffer()).then(release, release);
+    }
+
+    // Whether a save that did not go through may go through on another try:
+    // no answer came (0 — the network, or the page going), or the server had
+    // trouble of its own. A refusal (4xx) is the answer the same save gets
+    // however often it goes.
+    function _putLost(status) {
+      return status === 0 || status >= 500 || status === 408 || status === 429;
+    }
+
+    // Division saves sent and not yet answered, and every one ever sent,
+    // numbered: the poll reads nothing over a save still on its way, nor
+    // takes up a read that was out while one went (pollTruckDivision).
+    let _divSavesOut = 0;
+    let _divSaveSeq  = 0;
+    // Edits to the division waiting on something before their save goes —
+    // a merge or a unit rename loads the dispatch boards first — held from
+    // the poll like a save on its way (_divSavePending). Read over in that
+    // wait, the rows lost the new name, and the save that followed sent the
+    // server's copy back without it.
+    let _divHeld = 0;
+
+    // Division edits the server does not have that no debounce is waiting
+    // to carry, which a hide or close sends all the same
+    // (_flushPendingDivSave):
+    //  - a time still being typed (_divTyped). _liveHours puts it in the row
+    //    and updateField saves it on change. Chromium fires change with every
+    //    keyboard edit of a time box, so this matters only to a browser that
+    //    holds change until the box is left: closing or reloading the tab
+    //    with the cursor still in it never fires it. Every division save
+    //    carries it — it sends every row. A time typed back to what it was is
+    //    dropped: the book holds nothing new for a hide to send.
+    //  - a save that failed for want of an answer or on the server's error
+    //    (_putLost), until a later one is answered — the edits the banner
+    //    says are kept locally. Every hide sent the division once, and so
+    //    sent such a save again; sent only when waiting, it was left for the
+    //    poll to read over.
+    // The poll that takes up the server's copy ends both: the tab holds
+    // nothing of its own to send any more.
+    const _divTyped     = new Map();   // entry id|field → the value before the first keystroke
+    let _divLostSeq     = 0;   // the latest division save that failed so, by _divSaveSeq
+    let _divAnsweredSeq = 0;   // the latest the server answered
+    // Not a merge or rename still waiting on the boards' load (_divHeld): sent
+    // by a close in that wait, the rows and list took the new name while the
+    // boards, never loaded, kept the old — half a rename, which the office
+    // could no longer redo from the list. Lost whole, it is seen and redone.
+    function _divUnsent() { return _divTyped.size > 0 || _divLostSeq > _divAnsweredSeq; }
+
+    // Said by tdDivPut while the division has not been read; taken down by
+    // the poll that reads it (pollTruckDivision).
+    const _DIV_NOT_LOADED = 'The truck rows have not loaded, so a change made now cannot be saved. The page tries again every minute; reload it to start over.';
+
+    // Resolves true once the server has taken the save — and says "Saved"
+    // then, when no edit has come since it went (_markDivSaved), whichever
+    // of the division's saves carried it: the debounce, the hide's, a list's.
     function tdDivPut(opts = {}) {
+      // Nothing to save until the division has been read (_divEntriesLoaded).
+      // The save is a full sync: sent from a page whose read failed — with no
+      // rows, or only those the Intercompany recovery rebuilt — it deleted
+      // every other row on the server; marked lost, it went again on the next
+      // hide, once the server was back.
+      if (!_divEntriesLoaded) {
+        if (_divReadStatus === 401) _showSaveError(true);
+        else _showSaveError(false, _DIV_NOT_LOADED, true);
+        return Promise.resolve(false);
+      }
       const init = {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
         body: JSON.stringify({ entries: divEntries, lists: divTruckLists })
       };
-      // Page-unload flushes need keepalive:true so the browser doesn't
-      // cancel the request when the tab navigates away.
-      if (opts.keepalive) init.keepalive = true;
-      fetch(`${API_BASE}/truck-division`, init)
-        .then(r => _handleSaveResponse(r, 'tdDivPut')).catch(() => _showSaveError(false));
+      // Page-unload flushes ask for keepalive so the browser doesn't cancel
+      // the request when the tab navigates away — only while it fits beside
+      // what is out (_keepaliveTake).
+      const release = opts.keepalive ? _keepaliveTake(init.body) : null;
+      if (release) init.keepalive = true;
+      _divSavesOut++;
+      const seq = ++_divSaveSeq;
+      const edit = _divEditSeq;
+      _divTyped.clear();   // every time typed so far goes with it
+      const sent = fetch(`${API_BASE}/truck-division`, init);
+      if (release) _keepaliveSent(sent, release);
+      const done = sent
+        .then(async r => {
+          if (_putLost(r.status)) _divLostSeq = Math.max(_divLostSeq, seq);
+          else _divAnsweredSeq = Math.max(_divAnsweredSeq, seq);
+          await _handleSaveResponse(r, 'tdDivPut');
+          _markDivSaved(r.ok, edit);
+          return r.ok;
+        })
+        .catch(() => {
+          _divLostSeq = Math.max(_divLostSeq, seq);
+          _showSaveError(false);
+          return false;
+        })
+        .finally(() => { _divSavesOut--; });
       // Auto-mirror qualifying rows into Intercompany Billing: create entries for
       // newly-billable rows, keep already-sent ones in sync, and void any that
       // dropped to $0. Skipped on the page-unload path (keepalive) — the reconcile
       // needs a GET the browser won't reliably run mid-unload; the next load's
       // backfill reconciles instead.
       if (!opts.keepalive) autoSyncIntercompanyTrucking();
+      return done;
+    }
+
+    // "Saved" once the server has the save of edit `seq` — not before it
+    // answers, and not when a later edit is still to go.
+    function _markDivSaved(ok, seq) {
+      if (!ok || seq !== _divEditSeq) return;
+      _isSaved = true;
+      const el = document.getElementById('save-status');
+      if (el) el.style.display = '';
     }
 
     // Flush any pending debounced save immediately. Hooked to beforeunload
     // and visibilitychange so edits within the 600ms schedSave debounce
-    // window aren't dropped on navigation.
+    // window aren't dropped on navigation. Only a save still waiting, or
+    // unsent without one (_divUnsent): _saveTimer was never cleared once its
+    // save went, so every hide after the first edit sent this tab's whole
+    // division again — rows a colleague had added since this tab last polled
+    // deleted, their edits undone.
     function _flushPendingDivSave() {
-      if (!_saveTimer) return;
+      if (!_saveTimer && !_divUnsent()) return;
       clearTimeout(_saveTimer);
       _saveTimer = null;
       tdDivPut({ keepalive: true });
-      _isSaved = true;
-      const el = document.getElementById('save-status');
-      if (el) el.style.display = '';
     }
     window.addEventListener('beforeunload', _flushPendingDivSave);
     document.addEventListener('visibilitychange', () => {
@@ -2370,8 +2512,14 @@
         }
         if (Array.isArray(lists.equipment)) divLists.equipment = lists.equipment;
       }
-      _recoverEntriesFromIcBilling();
-      _migrateExistingEntries();
+      // Only on a division that was read: each saves the division, and a
+      // page whose read failed holds none of it. Recovered from Intercompany
+      // into an empty page, only the billed rows went back, as the whole
+      // division (tdDivPut).
+      if (_divEntriesLoaded) {
+        _recoverEntriesFromIcBilling();
+        _migrateExistingEntries();
+      }
       // Backfill: mirror any qualifying rows into Intercompany Billing on load —
       // creates entries for rows entered before auto-send existed and keeps
       // already-sent ones in sync, without waiting for the next edit.
@@ -3746,61 +3894,63 @@
       const { ids, locked } = _mergeTargets(key, src);
       const idSet = new Set(ids);
       divEntries.forEach(e => { if (idSet.has(e.id)) e[field] = dst; });
-
-      // The picker loses the spelling, and the sweep is told so — a payroll row
-      // still naming it would otherwise put it straight back.
-      _setRemovedName(key, src, true);
-      if (key === 'units') {
-        _keepRemovedUnit(src);
-        divTruckLists.units = (divTruckLists.units || []).filter(u => u && u.name !== src);
-      } else {
-        divTruckLists[key] = (divTruckLists[key] || []).filter(v => v !== src);
-      }
-
-      // A rate follows its company, but never over one already set: the
-      // surviving name's rate is the one the office chose to keep.
-      let rateMoved = false;
-      if (key === 'customers') {
-        const srcRate = customerRate(src);
-        if (srcRate && !customerRate(dst)) rateMoved = setCustomerRate(dst, srcRate);
-      }
-
-      // A sign-in points at a driver by name, so a merged name leaves the phone
-      // matching nothing and the driver seeing an empty board.
-      const logins = [];
-      if (key === 'drivers') {
-        Object.keys(driverLoginMap || {}).forEach(u => {
-          if (_remKey(driverLoginMap[u]) === _remKey(src)) { driverLoginMap[u] = dst; logins.push(u); }
-        });
-        if (logins.length) saveDriverLogins();
-      }
-
-      // The boards name the same people and companies — both of them, so the
-      // rename is applied to each rather than to whichever sub-tab happens to
-      // be open. Loaded first on purpose: renaming an empty board and marking
-      // it dirty is how a merge could cost someone their week's assignments.
-      const sched = [];
-      if (MERGE_FIELD[key] && (field === 'driver' || field === 'customer' || field === 'unit')) {
-        for (const cfg of SCHED_BOARDS) {
-          try { await schedEnsureLoaded(cfg.id); } catch { /* board stays as it is */ }
-          const st = schedS(cfg.id);
-          if (!st.loaded) continue;
-          let hit = 0;
-          Object.keys(st.assignments || {}).forEach(d => {
-            (st.assignments[d] || []).forEach(a => {
-              if (a && _remKey(a[field]) === _remKey(src)) {
-                a[field] = dst; hit++; sched.push({ board: cfg.id, d, id: a.id });
-              }
-            });
-          });
-          if (hit) schedMarkDirty(cfg.id);
+      _divHeld++;   // until saveTruckLists, past the boards' loads below
+      try {
+        // The picker loses the spelling, and the sweep is told so — a payroll row
+        // still naming it would otherwise put it straight back.
+        _setRemovedName(key, src, true);
+        if (key === 'units') {
+          _keepRemovedUnit(src);
+          divTruckLists.units = (divTruckLists.units || []).filter(u => u && u.name !== src);
+        } else {
+          divTruckLists[key] = (divTruckLists[key] || []).filter(v => v !== src);
         }
-      }
 
-      _listsUndo = { kind: 'merge', key, field, from: src, to: dst,
-                     ids, locked, rateMoved, logins, sched };
-      _listsMerge = null;
-      saveTruckLists();
+        // A rate follows its company, but never over one already set: the
+        // surviving name's rate is the one the office chose to keep.
+        let rateMoved = false;
+        if (key === 'customers') {
+          const srcRate = customerRate(src);
+          if (srcRate && !customerRate(dst)) rateMoved = setCustomerRate(dst, srcRate);
+        }
+
+        // A sign-in points at a driver by name, so a merged name leaves the phone
+        // matching nothing and the driver seeing an empty board.
+        const logins = [];
+        if (key === 'drivers') {
+          Object.keys(driverLoginMap || {}).forEach(u => {
+            if (_remKey(driverLoginMap[u]) === _remKey(src)) { driverLoginMap[u] = dst; logins.push(u); }
+          });
+          if (logins.length) saveDriverLogins();
+        }
+
+        // The boards name the same people and companies — both of them, so the
+        // rename is applied to each rather than to whichever sub-tab happens to
+        // be open. Loaded first on purpose: renaming an empty board and marking
+        // it dirty is how a merge could cost someone their week's assignments.
+        const sched = [];
+        if (MERGE_FIELD[key] && (field === 'driver' || field === 'customer' || field === 'unit')) {
+          for (const cfg of SCHED_BOARDS) {
+            try { await schedEnsureLoaded(cfg.id); } catch { /* board stays as it is */ }
+            const st = schedS(cfg.id);
+            if (!st.loaded) continue;
+            let hit = 0;
+            Object.keys(st.assignments || {}).forEach(d => {
+              (st.assignments[d] || []).forEach(a => {
+                if (a && _remKey(a[field]) === _remKey(src)) {
+                  a[field] = dst; hit++; sched.push({ board: cfg.id, d, id: a.id });
+                }
+              });
+            });
+            if (hit) schedMarkDirty(cfg.id);
+          }
+        }
+
+        _listsUndo = { kind: 'merge', key, field, from: src, to: dst,
+                       ids, locked, rateMoved, logins, sched };
+        _listsMerge = null;
+        saveTruckLists();
+      } finally { _divHeld--; }
       renderListsPanel();
       renderTrackingTab();
       if (schedIsActive()) renderScheduler();
@@ -3992,33 +4142,36 @@
       const { ids, locked } = _mergeTargets('units', from);
       const idSet = new Set(ids);
       divEntries.forEach(e => { if (idSet.has(e.id)) e.unit = to; });
-
-      // Both boards name the truck. Loaded first on purpose: renaming an empty
-      // board and marking it dirty is how this could cost a week of work.
-      const sched = [];
-      for (const cfg of SCHED_BOARDS) {
-        try { await schedEnsureLoaded(cfg.id); } catch { /* board stays as it is */ }
-        const st = schedS(cfg.id);
-        if (!st.loaded) continue;
-        let hit = 0;
-        Object.keys(st.assignments || {}).forEach(d => {
-          (st.assignments[d] || []).forEach(a => {
-            if (a && _remKey(a.unit) === from) { a.unit = to; hit++; sched.push({ board: cfg.id, d, id: a.id }); }
+      _divHeld++;   // until saveTruckLists, past the boards' loads below
+      try {
+        // Both boards name the truck. Loaded first on purpose: renaming an empty
+        // board and marking it dirty is how this could cost a week of work.
+        const sched = [];
+        for (const cfg of SCHED_BOARDS) {
+          try { await schedEnsureLoaded(cfg.id); } catch { /* board stays as it is */ }
+          const st = schedS(cfg.id);
+          if (!st.loaded) continue;
+          let hit = 0;
+          Object.keys(st.assignments || {}).forEach(d => {
+            (st.assignments[d] || []).forEach(a => {
+              if (a && _remKey(a.unit) === from) { a.unit = to; hit++; sched.push({ board: cfg.id, d, id: a.id }); }
+            });
           });
-        });
-        if (hit) schedMarkDirty(cfg.id);
-      }
+          if (hit) schedMarkDirty(cfg.id);
+        }
 
-      rec.name = to;
-      divTruckLists.units.sort((a, b) => String(a.name).localeCompare(String(b.name)));
-      // Only when something the rename could not reach still names it: the
-      // sweep would otherwise read that payroll row and hand the old name back
-      // as a unit of its own on the next load. The number goes with the record
-      // of it, the same as a removal, so Put back hands back a whole unit.
-      if (locked) { _keepRemovedUnit(from); _setRemovedName('units', from, true); }
-      _listsNote = '';
-      _listsUndo = { kind: 'rename', key: 'units', field: 'unit', from, to, ids, locked, sched, removed: !!locked };
-      saveTruckLists();
+        // Only when something the rename could not reach still names it: the
+        // sweep would otherwise read that payroll row and hand the old name back
+        // as a unit of its own on the next load. The number goes with the record
+        // of it, the same as a removal, so Put back hands back a whole unit —
+        // kept before the rename, while the old name still finds them.
+        if (locked) { _keepRemovedUnit(from); _setRemovedName('units', from, true); }
+        rec.name = to;
+        divTruckLists.units.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+        _listsNote = '';
+        _listsUndo = { kind: 'rename', key: 'units', field: 'unit', from, to, ids, locked, sched, removed: !!locked };
+        saveTruckLists();
+      } finally { _divHeld--; }
       renderListsPanel();
       renderTrackingTab();
       if (schedIsActive()) renderScheduler();
@@ -4050,14 +4203,14 @@
 
     function schedSave() {
       _isSaved = false;
+      ++_divEditSeq;
       const el = document.getElementById('save-status');
       if (el) el.style.display = 'none';
       clearTimeout(_saveTimer);
       _saveTimer = setTimeout(() => {
+        // Gone once it fires: the hide flush sends only a save still waiting.
+        _saveTimer = null;
         tdDivPut();
-        _isSaved = true;
-        const el2 = document.getElementById('save-status');
-        if (el2) el2.style.display = '';
       }, 600);
     }
 
@@ -4161,7 +4314,10 @@
     function _liveHours(id, field, value) {
       const e = divEntries.find(e => e.id === id);
       if (!e) return;
+      if (!_divTyped.has(id + '|' + field)) _divTyped.set(id + '|' + field, e[field]);
       e[field] = value;
+      // A hide or close sends it all the same — unless typed back to what it was.
+      if (String(_divTyped.get(id + '|' + field) || '') === String(value || '')) _divTyped.delete(id + '|' + field);
       const calc = calcHours(e.actual_start, e.actual_end);
       if (calc !== null) {
         e.total_hours = calc;
@@ -5060,8 +5216,15 @@
         anchor:    null,   // the focused date; week view shows the week around it
         baseline:  '{}',   // server state as of last successful read/write
         dirty:     false,
+        // Every edit, numbered (schedMarkDirty): a save leaves the board clean
+        // only when no edit came while it was out (schedSaved).
+        editSeq:   0,
         saveTimer: null,
-        flushing:  false,
+        // Saves of the board out — the debounced flush or a hide's or close's
+        // keepalive. Never two at once: answered out of order, or one while
+        // the other's merge read was out, they moved the merge base under
+        // each other and left the board marked saved when it was not.
+        out:       0,
         loaded:    false,
         loading:   false,
         loadError: null,
@@ -5323,12 +5486,20 @@
       return _schedUnflat(res);
     }
 
-    async function schedEnsureLoaded(board) {
+    function schedEnsureLoaded(board) {
       const b  = board || schedBoard;
       const st = schedS(b);
-      if (st.loaded || st.loading) return;
+      if (st.loaded) return Promise.resolve();
+      // A load already on its way is waited for. Answered at once, a merge or
+      // a unit rename made while the Scheduler was opening skipped the board,
+      // which kept the old name — and the driver's phone, matching by name,
+      // showed none of those hauls.
+      if (st.loading) return st.loadPromise;
       st.loading = true;
       st.loadError = null;
+      return (st.loadPromise = _schedLoad(b, st));
+    }
+    async function _schedLoad(b, st) {
       try {
         const r = await fetch(`${API_BASE}/data/${schedBoardCfg(b).key}`, {
           headers: { 'Authorization': `Bearer ${token}` }
@@ -5400,9 +5571,35 @@
       const b  = board || schedBoard;
       const st = schedS(b);
       st.dirty = true;
+      st.editSeq++;
       schedSetStatus('pending', b);
       clearTimeout(st.saveTimer);
       st.saveTimer = setTimeout(() => schedFlush(b), 600);
+    }
+
+    /** What a save of the board carries, as its baselines will hold it. */
+    function schedSnapshot(st, b) {
+      return {
+        assignments: JSON.stringify(st.assignments),
+        hidden:      schedHiddenStr(b),
+        deleted:     JSON.stringify(st.deleted),
+      };
+    }
+
+    /** A save of the board answered: what it carried is what the server holds
+     *  now, the base the next merge compares the server's board with. Clean
+     *  only when no edit came while it was out. Marked clean regardless, the
+     *  edit's own flush found nothing dirty and never sent it; and with the
+     *  board as it stood at the answer for the base, the next merge read the
+     *  edit as already on the server, and dropped it when the server lacked
+     *  it. */
+    function schedSaved(st, b, seq, sent) {
+      st.baseline        = sent.assignments;
+      st.hiddenBaseline  = sent.hidden;
+      st.deletedBaseline = sent.deleted;
+      if (st.editSeq !== seq) return;   // that edit's flush is still to go
+      st.dirty = false;
+      schedSetStatus('saved', b);
     }
 
     async function schedFlush(board) {
@@ -5412,21 +5609,34 @@
       clearTimeout(st.saveTimer);
       st.saveTimer = null;
       if (!st.dirty) return;
-      // A flush already in flight owns the merge; queue behind it rather than
+      // A save already out owns the board; queue behind it rather than
       // racing a second read-modify-write against the same key.
-      if (st.flushing) { st.saveTimer = setTimeout(() => schedFlush(b), 300); return; }
-      st.flushing = true;
-      schedSetStatus('saving', b);
+      if (st.out > 0) { st.saveTimer = setTimeout(() => schedFlush(b), 300); return; }
+      // The bases the read below is merged against, as they stand when it
+      // goes. A save answered while the read is out — a close's keepalive, on
+      // a page that lives on — moves st.baseline to what it sent, which the
+      // read may not have: merged against that, the tab's own edit read as a
+      // colleague's removal and was dropped, a deleted haul came back, a
+      // hidden driver showed again.
+      const base = st.baseline, hiddenBase = st.hiddenBaseline;
+      st.out++;
       try {
+        // Inside the try whose finally gives the count back: a throw before it
+        // left the board counted out for good, and nothing saved it again.
+        schedSetStatus('saving', b);
         const r0 = await fetch(`${API_BASE}/data/${KEY}`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
-        if (r0.ok) {
+        // A read that failed is a save that failed: put as it stands, unmerged,
+        // the board went over whatever colleagues had changed. (A board never
+        // saved reads 200 with no value, not an error.)
+        if (!r0.ok) throw new Error('HTTP ' + r0.status);
+        {
           const { value } = await r0.json();
           const a = value && typeof value === 'object' ? value.assignments : null;
           const theirs = (a && typeof a === 'object' && !Array.isArray(a)) ? a : {};
-          if (JSON.stringify(theirs) !== st.baseline) {
-            st.assignments = schedMerge(st.baseline, st.assignments, theirs);
+          if (JSON.stringify(theirs) !== base) {
+            st.assignments = schedMerge(base, st.assignments, theirs);
             schedRerender(b);
           }
           // The hidden set is one small list rather than keyed rows, so there is
@@ -5443,14 +5653,24 @@
             }
           }
           const h = value && typeof value === 'object' ? value.hidden : null;
-          if (Array.isArray(h) && schedHiddenStr(b) === st.hiddenBaseline) {
+          if (Array.isArray(h) && schedHiddenStr(b) === hiddenBase) {
             const next = new Set(h.filter(x => typeof x === 'string'));
-            if (JSON.stringify([...next].sort()) !== st.hiddenBaseline) {
+            if (JSON.stringify([...next].sort()) !== hiddenBase) {
               st.hidden = next;
               schedRerender(b);
             }
           }
+          // The board now holds that read with this tab's edits on top: it is
+          // the base for the next merge. Left at the base from before it, a
+          // retry after the PUT below failed read a colleague's haul this
+          // merge took in, and they had since removed, as this tab's own add,
+          // and put it back.
+          st.baseline = JSON.stringify(theirs);
+          if (Array.isArray(h)) st.hiddenBaseline = JSON.stringify([...new Set(h.filter(x => typeof x === 'string'))].sort());
         }
+        // What this save carries, and the edit it carries up to: one made
+        // while it is out is not in it (schedSaved).
+        const seq = st.editSeq, sent = schedSnapshot(st, b);
         const r = await fetch(`${API_BASE}/data/${KEY}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
@@ -5458,40 +5678,76 @@
         });
         await _handleSaveResponse(r, 'schedFlush');
         if (!r.ok) throw new Error('HTTP ' + r.status);
-        st.baseline = JSON.stringify(st.assignments);
-        st.hiddenBaseline = schedHiddenStr(b);
-        st.deletedBaseline = JSON.stringify(st.deleted);
-        st.dirty = false;
-        schedSetStatus('saved', b);
+        schedSaved(st, b, seq, sent);
       } catch {
         // Left dirty on purpose so the next edit — or the retry below — picks
         // it back up instead of the change being silently dropped.
         schedSetStatus('error', b);
         st.saveTimer = setTimeout(() => schedFlush(b), 5000);
       } finally {
-        st.flushing = false;
+        st.out--;
       }
     }
 
     // Edits inside the 600ms debounce would otherwise be lost on navigation.
     // keepalive lets the PUT outlive the page; the merge is skipped because it
     // needs a GET the browser will not reliably run mid-unload.
-    function schedFlushKeepalive() {
+    //
+    // Its answer is read like schedFlush's. Sent and forgotten, the board
+    // stayed dirty with no timer, and every later hide or close sent the
+    // tab's whole board again, unmerged — over every haul a colleague had
+    // added or moved since this tab last read it. Out, it is counted
+    // (st.out), so the debounced flush waits for its answer.
+    function schedFlushKeepalive(e) {
+      const closing = !!e && e.type === 'beforeunload';
       // Both boards, not just the one on screen: an edit on the trucking board
       // is still unsaved after switching to labor, and the page can be left
       // from either.
       SCHED_BOARDS.forEach(cfg => {
-        const st = schedS(cfg.id);
+        const b  = cfg.id;
+        const st = schedS(b);
         if (!st.dirty) return;
+        // Not beside another save of the board (st.out): that save carries
+        // every edit up to its PUT, and one since has its own debounce, which
+        // a hidden page still runs. Two at once moved the merge base under
+        // each other. A page closing — or a phone discarding a hidden one —
+        // before that save is done loses what it carried, as it would any
+        // save on its way.
+        if (st.out > 0) return;
         clearTimeout(st.saveTimer);
         st.saveTimer = null;
+        // As keepalive only while it fits beside what is out (_keepaliveTake):
+        // past that the browser refused it unsent, and the board sat unsaved
+        // with nothing left to retry it. One that does not fit is saved the
+        // ordinary way, merge and all, which a hidden page still runs. A page
+        // closing may not live to see that through — but sent as it is, past
+        // the read, the board went back over every haul a colleague had added
+        // or removed since this tab last read it.
+        const body = JSON.stringify({ value: schedBlobValue(st) });
+        const release = _keepaliveTake(body);
+        if (!release) { schedFlush(b); return; }
+        const seq = st.editSeq, sent = schedSnapshot(st, b);
+        let req;
         try {
-          fetch(`${API_BASE}/data/${cfg.key}`, {
+          req = fetch(`${API_BASE}/data/${cfg.key}`, {
             method: 'PUT', keepalive: true,
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-            body: JSON.stringify({ value: schedBlobValue(st) })
-          }).catch(() => {});
-        } catch { /* best-effort */ }
+            body
+          });
+        } catch { release(); return; /* best-effort */ }
+        _keepaliveSent(req, release);
+        st.out++;
+        schedSetStatus('saving', b);
+        req.then(async r => {
+          await _handleSaveResponse(r, 'schedFlushKeepalive');
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          schedSaved(st, b, seq, sent);
+        }).catch(() => {
+          // As schedFlush's: dirty still, and tried again — merged this time.
+          schedSetStatus('error', b);
+          clearTimeout(st.saveTimer);
+          st.saveTimer = setTimeout(() => schedFlush(b), 5000);
+        }).finally(() => { st.out--; });
       });
     }
     window.addEventListener('beforeunload', schedFlushKeepalive);
@@ -9316,7 +9572,14 @@
       if (el) {
         el.textContent = `${newEntries.length} row${newEntries.length === 1 ? '' : 's'} imported`;
         el.style.display = '';
-        setTimeout(() => { if (el.textContent.includes('imported')) el.textContent = 'SAVED'; }, 3000);
+        // Then "SAVED" only once the server has the rows (_markDivSaved shows
+        // it when the save is answered): put up regardless, it stood beside
+        // the banner saying they could not be saved.
+        setTimeout(() => {
+          if (!el.textContent.includes('imported')) return;
+          el.textContent = 'SAVED';
+          if (!_isSaved) el.style.display = 'none';
+        }, 3000);
       }
     }
 
@@ -9351,10 +9614,31 @@
         return btn ? btn.dataset.tab : 'dashboard';
       }
 
+      // A save waiting on its debounce or still on its way: what the server
+      // would answer does not have it yet.
+      // The banner tdDivPut put up while the division was unread, taken down
+      // once it is read — not one about a save that failed.
+      function _divNotLoadedBannerDown() {
+        const msgEl = document.getElementById('save-error-msg');
+        const banner = document.getElementById('save-error-banner');
+        if (banner && msgEl && msgEl.textContent.includes(_DIV_NOT_LOADED)) banner.style.display = 'none';
+      }
+
+      function _divSavePending() {
+        return _saveTimer != null || _divSavesOut > 0 || _divHeld > 0;
+      }
+
       async function pollTruckDivision() {
         try {
+          // Nothing read over a save not yet in: taken up, the edit it
+          // carries was gone from the page — the hide flush's on coming back
+          // to the tab — and the next save sent the server's copy back.
+          if (_divSavePending()) return;
+          const seq = _divSaveSeq;
           const divData = await tdDivGet();
           if (!divData) return;
+          // Nor one that was out while a save went, answered since or not.
+          if (_divSavePending() || _divSaveSeq !== seq) return;
           const inEntries = Array.isArray(divData.entries) ? divData.entries : [];
           const tl        = divData.lists || {};
           const inDrivers   = Array.isArray(tl.drivers)   ? tl.drivers   : divTruckLists.drivers;
@@ -9362,10 +9646,14 @@
           const inUnits     = Array.isArray(tl.units)      ? tl.units     : divTruckLists.units;
           const inLocations = Array.isArray(tl.locations)  ? tl.locations : divTruckLists.locations;
           const inMaterials = Array.isArray(tl.materials)  ? tl.materials : divTruckLists.materials;
+
           // Guard: if the server returned significantly fewer entries than we currently
           // hold, the server blob is stale or corrupted — skip this poll cycle so we
           // don't overwrite good in-memory data and trigger a save with the smaller set.
-          if (divEntries.length > 5 && inEntries.length < divEntries.length * 0.9) {
+          // Not before the division has been read once: what the tab holds
+          // then is no copy of the server's, and rows added to the empty page
+          // kept the poll from ever loading it.
+          if (_divEntriesLoaded && divEntries.length > 5 && inEntries.length < divEntries.length * 0.9) {
             console.warn('[poll] server returned fewer entries (' + inEntries.length + ' vs ' + divEntries.length + ') — skipping update');
             return;
           }
@@ -9375,15 +9663,31 @@
                                  JSON.stringify(inUnits)     !== JSON.stringify(divTruckLists.units)     ||
                                  JSON.stringify(inLocations) !== JSON.stringify(divTruckLists.locations) ||
                                  JSON.stringify(inMaterials) !== JSON.stringify(divTruckLists.materials);
-          if (!entriesChanged && !listsChanged) return;
+          if (!entriesChanged && !listsChanged) {
+            // Read, and nothing to take up: the rows the tab holds are the
+            // server's (an empty division matches the empty page), so the
+            // reconciler may trust them. Loaded all the same, or every save
+            // stayed refused (tdDivPut).
+            if (Array.isArray(divData.entries) && !_divEntriesLoaded) {
+              _divNotLoadedBannerDown();
+              _divEntriesLoaded = true;
+            }
+            return;
+          }
           // Skip the cycle entirely while the user is typing — otherwise
           // we replace the in-memory entries/lists with the server
           // snapshot and the next save echoes that snapshot back,
           // wiping the user's pending edits.
           if (_isEditing()) return;
+          // The tab takes up the server's copy, every list the division
+          // carries ("Not a driver" too): nothing of its own left for a hide
+          // to send (_divUnsent).
+          _divTyped.clear();
+          _divLostSeq = 0;
           // Set alongside the assignment, never before it: the cycle can bail
           // out above while the user is typing, and a flag set without the rows
           // behind it would tell the IC reconciler every payroll row is gone.
+          _divNotLoadedBannerDown();
           _divEntriesLoaded = true;
           divEntries = inEntries;
           if (Array.isArray(tl.drivers))   divTruckLists.drivers   = tl.drivers;
@@ -9393,6 +9697,7 @@
           if (Array.isArray(tl.materials)) divTruckLists.materials = tl.materials;
           if (tl.removed && typeof tl.removed === 'object') divTruckLists.removed = _normRemoved(tl.removed);
           if (tl.rates   && typeof tl.rates   === 'object') divTruckLists.rates   = _normRates(tl.rates);
+          if (Array.isArray(tl.notDrivers)) divTruckLists.notDrivers = _normNotDrivers(tl.notDrivers);
           if (Array.isArray(tl.icKeep)) divTruckLists.icKeep = tl.icKeep;
           const tab = _activeTabId();
           if (tab === 'dashboard')      renderDashboard();

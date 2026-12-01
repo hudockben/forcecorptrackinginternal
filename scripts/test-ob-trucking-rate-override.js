@@ -303,7 +303,7 @@ function newPage(rows) {
     assert('and sends it with the haul',
       /trucking_rate_shown: leg\.trucking_rate_shown/.test(PAYROLL));
     assert('the page sends an override only in the save after it is edited',
-      /apiPut\(OB_KEY, _obSavePayload\(sending\), opts\)/.test(DUST));
+      /apiPut(?:Status)?\(OB_KEY, _obSavePayload\(sending\), opts\)/.test(DUST));
     assert('and settles both overrides before storing', /applyObOverrides\(row\);/.test(TS));
   }
 
