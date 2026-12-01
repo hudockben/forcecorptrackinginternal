@@ -223,7 +223,9 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
   // The pages' own functions, lifted and run.
   const LIFTED = ['_normalizeNumeric', '_poNum', '_poNum0', '_detachLinkedRows', 'makePOSelect',
                   '_syncPOHeaderToLines', 'deletePOLine', '_migratePOs', '_lineAmt', '_lineTaxPct', '_lineTax', '_recalcLineTax',
-                  '_poTotals'].concat(PO_SPLIT_FNS);
+                  '_poTotals',
+                  // The last try as the page goes asks what keepalive room is left.
+                  '_keepaliveTake'].concat(PO_SPLIT_FNS);
   function sandbox(src, page) {
     const state = { saves: 0, rowPuts: [], fetches: [], renders: 0, errors: [], projectRenders: [] };
     let n = 0;
