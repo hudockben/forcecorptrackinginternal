@@ -5258,7 +5258,9 @@ function apiPatch(key, fields) {
    purchase orders' last saves): a body that fits beside what is out is
    counted until its fetch settles (the release returned); one that does not
    goes as an ordinary request, or, as the page closes, not at all. The bound
-   is 60 KB, under the browser's 64. Kept on the function, which alone needs it. */
+   is 60 KB, under the browser's 64: the rest is room for the few small
+   keepalive saves another script on the page may send as it goes (on Turf,
+   Procurement's row edits). Kept on the function, which alone needs it. */
 function _keepaliveTake(body) {
   let bytes = 0;
   for (let i = 0; i < body.length; i++) {
