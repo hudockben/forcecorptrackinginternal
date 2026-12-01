@@ -692,7 +692,7 @@ async function run(browser, cfg) {
     const dTot = await lineIn('done|*|invoiced', 'Billed Over Years');
     ok('  Completed\'s Invoiced breakdown over every year: each job\'s invoices added up, and in the rows each invoice where it is dated',
       !!dTot && dTot.how.startsWith("Each job's invoices added up: what it has billed to date. In the rows, each invoice counts in the year it "
-        + "is dated, one with no date with its job. Left to Bill is a job's contract value less all it has billed to date, on a job with a contract."),
+        + "is dated, one with no date with its job. Left to Bill is a job's contract value less all it has billed to date, on a job with a contract; a job billed past its contract shows by how much, and takes nothing off another's."),
       JSON.stringify(dTot && dTot.how));
     const awJobs = await lineIn('aw|*|jobs', 'Mt Lebanon'), awYr = await lineIn('aw|2027|year', 'Mt Lebanon');
     ok('  Awarded\'s Jobs breakdown says a job counts in its one year, its invoices where each is dated — the totals\' and a year\'s',
@@ -702,7 +702,7 @@ async function run(browser, cfg) {
         + 'each is dated, whatever job they are on.'), JSON.stringify([awJobs && awJobs.how, awYr && awYr.how]));
     const awInvAll = await lineIn('aw|*|invoiced', 'Mt Lebanon');
     ok('  Awarded\'s Invoiced breakdown names what was billed ahead of the work as Invoiced, not Left to Bill',
-      !!awInvAll && awInvAll.how.endsWith("Left to Bill is a job's contract value less all it has billed to date, on a job with a contract. "
+      !!awInvAll && awInvAll.how.endsWith("Left to Bill is a job's contract value less all it has billed to date, on a job with a contract; a job billed past its contract shows by how much, and takes nothing off another's. "
         + 'On an awarded job, Invoiced is what was billed before the work started — a school paying ahead.')
       && !awInvAll.how.includes('On an awarded job it is'), JSON.stringify(awInvAll && awInvAll.how));
     const awP26 = await lineIn('aw|2026|profit', 'Mt Lebanon');
