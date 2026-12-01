@@ -32,14 +32,39 @@
  *   - the rows and the config flushed together share the 64 KB: a config
  *     that does not fit beside the rows goes the ordinary way, and arrives;
  *     the allowance is given back once a flush is answered.
+ *   - a book in the last 4 KB under 64 KB still goes as keepalive, and two
+ *     flushes back to back are not refused: the allowance comes back once
+ *     the answer has been read, when the browser lets the request go;
+ *   - a number typed and not committed (the cursor still in the box) goes
+ *     with the close — rows, Other Billing, Product Cost;
+ *   - a save that failed for want of an answer goes again on the next hide or
+ *     close — rows, the UB rate, a list edit, Other Billing, Product Cost — and
+ *     the poll then keeps it; one the server refused does not, and once the
+ *     poll has read the server's copy back, nothing of it goes;
+ *   - the last Other Billing and Product Cost rows deleted inside the
+ *     debounce: the empty books go;
+ *   - the save dot after a hide's save: not left on "saving", and an error
+ *     left up;
+ *   - Other Billing's poll drops a read a save overtook, and waits for every
+ *     save of the book still out, not only the last.
  * Truck:
- *   - the same for a division past 64 KB;
+ *   - the same for a division past 64 KB, and in the last 4 KB under it;
  *   - once an edit's save has gone, a later hide sends nothing, so a row a
  *     colleague added since stands;
  *   - the poll waits for a save still out, and drops a read a save overtook;
- *   - "Saved" only once the server has the save;
+ *   - "Saved" only once the server has the save — whichever save carries it;
+ *     a CSV import whose save failed does not end on "SAVED";
+ *   - a time typed and not committed goes with the close; a save that got no
+ *     answer goes again on the next hide, and the poll keeps it;
+ *   - a merge waiting on a dispatch board's load is not read over by the poll;
  *   - a scheduler board too big to go as keepalive — alone, or beside the
- *     division's flush — is saved the ordinary way, merged, and arrives.
+ *     division's flush — is saved the ordinary way, merged, and arrives; on a
+ *     close, without the merge's read, which the page would not outlive;
+ *   - a board flushed on a hide reads saved once answered, so a later hide
+ *     sends nothing over a colleague's haul; an edit made while the board's
+ *     save is out reaches the server too.
+ *
+ * HIDE_FLUSH_FAIL_FAST=1 stops at the first failure.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -61,7 +86,11 @@ const BASE = new Promise(r => server.listen(0, '127.0.0.1', () => r('http://127.
 let passed = 0, failed = 0;
 const ok = (l, c, d) => {
   if (c) { passed++; console.log('  ✓ ' + l); }
-  else   { failed++; console.log('  ✗ ' + l + (d !== undefined && d !== '' ? '  — ' + d : '')); }
+  else   {
+    failed++; console.log('  ✗ ' + l + (d !== undefined && d !== '' ? '  — ' + d : ''));
+    // HIDE_FLUSH_FAIL_FAST=1 stops at the first failure (mutation runs).
+    if (process.env.HIDE_FLUSH_FAIL_FAST) { console.log(`\n${passed} passed, ${failed} failed`); process.exit(1); }
+  }
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const clone = v => JSON.parse(JSON.stringify(v));
@@ -113,6 +142,8 @@ async function hookApi(page, ctl, handle) {
     ctl.log.push({ key, bytes: utf8(body) });
     if (ctl.hold.has(key)) await new Promise(go => ctl.held.push({ key, go }));
     if (m !== 'GET' && ctl.fail && ctl.fail[key]) return json({ error: 'down' }, ctl.fail[key]);
+    // No answer at all: the connection dropped.
+    if (m !== 'GET' && ctl.abort && ctl.abort[key]) return route.abort('failed').catch(() => {});
     const out = answer || handle(m, p, body ? JSON.parse(body) : {});
     return json(out.body, out.status || 200);
   });
@@ -395,6 +426,254 @@ async function dust(browser) {
     ok('no page errors', !ctl.errors.length, ctl.errors.slice(0, 2).join(' | '));
     await ctx.close();
   }
+
+  // ── A book in the last 4 KB under 64 KB still goes as keepalive ──────────
+  {
+    console.log('\n[Dust: a book between 60 and 64 KB, a row edited and the tab hidden inside the debounce]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 162 });
+    const bytes = await page.evaluate(() => new Blob([JSON.stringify({ dustRows: rows, deletedIds: [] })]).size);
+    ok('the book is between 60 and 64 KB (' + bytes.toLocaleString() + ' bytes)', bytes > 61440 && bytes <= 65536);
+    await page.evaluate(() => {
+      set(rows.findIndex(r => r.id === 'r0100'), 'gallons_ub', '4321');
+      window.__vis = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await sleep(1200);
+    const last = (await fetches(page, 'dust-rows')).slice(-1);
+    ok('the flush went as keepalive — what a closing page still sends — and was answered',
+      last.length === 1 && last[0].keepalive && last[0].outcome === 'answered 200', JSON.stringify(last));
+    ok('  the edit reached the server', store.rows.find(r => r.id === 'r0100').gallons_ub === '4321');
+    await ctx.close();
+  }
+
+  // ── A number typed and not yet committed, the tab closed ─────────────────
+  {
+    console.log('\n[Dust: a number typed into a row, the tab closed with the cursor still in the box]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    const idx = await page.evaluate(() => rows.findIndex(r => r.id === 'r0059'));
+    await page.click('.tab-btn[data-tab="tracking"]');
+    await page.click(`input[oninput="_liveSet(${idx},'gallons_ub',this.value)"]`);
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('1577');
+    await sleep(1300);
+    ok('typed with the keyboard: in the row, still in the box, no save waiting', await page.evaluate(i =>
+      rows[i].gallons_ub === '1577' && document.activeElement.tagName === 'INPUT' && saveTimer == null, idx));
+    const n = ctl.log.length;
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+    await sleep(800);
+    ok('the close sends the rows, carrying it', store.rows.find(r => r.id === 'r0059').gallons_ub === '1577',
+      store.rows.find(r => r.id === 'r0059').gallons_ub);
+    ok('  once, as keepalive', writes(ctl, /dust-rows/, n).length === 1
+      && (await fetches(page, 'dust-rows')).slice(-1).every(f => f.keepalive), JSON.stringify(writes(ctl, DUST_BOOKS, n)));
+    // Other Billing and Product Cost type the same way (oninput → their live setters).
+    const m = ctl.log.length;
+    await page.evaluate(() => { _obLiveSet(0, 'gallons_bags', '433'); _pcLiveSet(0, 'units', '44'); });
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+    await sleep(800);
+    ok('so are an Other Billing and a Product Cost number', store.ob[0].gallons_bags === '433' && store.pc[0].units === '44',
+      JSON.stringify([store.ob[0].gallons_bags, store.pc[0].units]));
+    ok('  and the rows, sent already, are not sent again', writes(ctl, /dust-rows/, m).length === 0,
+      JSON.stringify(writes(ctl, DUST_BOOKS, m)));
+    await ctx.close();
+  }
+
+  // ── A save that failed goes again on the next hide ───────────────────────
+  {
+    console.log('\n[Dust: a row save that failed, then the tab hidden once the server is back]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    ctl.fail = { 'PUT /api/dust-rows': 503 };
+    await page.evaluate(() => set(rows.findIndex(r => r.id === 'r0010'), 'gallons_ub', '7777'));
+    await sleep(1500);
+    ok('its save failed', store.rows.find(r => r.id === 'r0010').gallons_ub === '1200');
+    ctl.fail = null;
+    await hide(page);
+    await sleep(700);
+    ok('the hide sends it again, and the server has it', store.rows.find(r => r.id === 'r0010').gallons_ub === '7777',
+      store.rows.find(r => r.id === 'r0010').gallons_ub);
+    await show(page);
+    await sleep(1200);
+    ok('  the poll on coming back keeps it', await page.evaluate(() => rows.find(r => r.id === 'r0010').gallons_ub) === '7777');
+    let n = ctl.log.length;
+    await hide(page);
+    await sleep(600);
+    ok('  and the hide after that, with it saved, sends nothing', writes(ctl, DUST_BOOKS, n).length === 0,
+      JSON.stringify(writes(ctl, DUST_BOOKS, n)));
+    await show(page);
+    await sleep(800);
+    // A refusal is the answer the same save gets again: not sent again.
+    ctl.fail = { 'PUT /api/dust-rows': 409 };
+    await page.evaluate(() => set(rows.findIndex(r => r.id === 'r0011'), 'gallons_ub', '6666'));
+    await sleep(1500);
+    ctl.fail = null;
+    n = ctl.log.length;
+    await hide(page);
+    await sleep(600);
+    ok('a save the server refused is not sent again by a hide', writes(ctl, /dust-rows/, n).length === 0,
+      JSON.stringify(writes(ctl, DUST_BOOKS, n)));
+    await ctx.close();
+  }
+  {
+    console.log('\n[Dust: a row save that failed, then the poll reads the server\'s copy before any hide]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    ctl.fail = { 'PUT /api/dust-rows': 503 };
+    await page.evaluate(() => set(rows.findIndex(r => r.id === 'r0012'), 'gallons_ub', '5555'));
+    await sleep(1500);
+    ctl.fail = null;
+    store.rows.find(r => r.id === 'r0013').inv_number = 'COLLEAGUE';
+    await show(page);   // the minute's poll
+    await sleep(1200);
+    const n = ctl.log.length;
+    await hide(page);
+    await sleep(600);
+    ok('once the poll has taken up the server\'s copy, a hide sends nothing of it back',
+      writes(ctl, /dust-rows/, n).length === 0 && store.rows.find(r => r.id === 'r0013').inv_number === 'COLLEAGUE',
+      JSON.stringify(writes(ctl, DUST_BOOKS, n)));
+    await ctx.close();
+  }
+  {
+    console.log('\n[Dust: Other Billing and Product Cost saves that failed]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    ctl.abort = { 'PUT /api/data/dust_other_billing_rows': true, 'PUT /api/data/dust_product_cost_rows': true };
+    await page.evaluate(() => { obSet(0, 'gallons_bags', '410'); pcSet(0, 'units', '41'); });
+    await sleep(1500);
+    ok('both saves failed', store.ob[0].gallons_bags === '400' && store.pc[0].units === '40');
+    ctl.abort = null;
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+    await sleep(800);
+    ok('the close sends both again, and the server has them', store.ob[0].gallons_bags === '410' && store.pc[0].units === '41',
+      JSON.stringify([store.ob[0].gallons_bags, store.pc[0].units]));
+    await ctx.close();
+  }
+  {
+    console.log('\n[Dust: a UB rate whose save failed, then the tab hidden]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    ctl.fail = { 'PUT /api/dust-config': 503 };
+    await page.evaluate(() => onUbRateChange('0.44'));
+    await sleep(4500);   // the debounce, and the config queue's three tries
+    ok('its save failed', store.ub === 0.35 && await page.evaluate(() => _configPutInFlight === 0), String(store.ub));
+    ctl.fail = null;
+    await hide(page);
+    await sleep(700);
+    ok('the hide sends the config again, carrying it', store.ub === 0.44, String(store.ub));
+    await show(page);
+    await sleep(800);
+    // A list edit (Manage Lists saves at once, through the same queue).
+    ctl.fail = { 'PUT /api/dust-config': 503 };
+    await page.evaluate(() => { dustLists.employees.push('Nora Quinn'); saveLists(); });
+    await sleep(3600);   // the queue's three tries
+    ok('a list edit whose save failed', !store.lists.employees.includes('Nora Quinn')
+      && await page.evaluate(() => _configPutInFlight === 0));
+    ctl.fail = null;
+    await hide(page);
+    await sleep(700);
+    ok('  is sent again by the next hide', store.lists.employees.includes('Nora Quinn'), JSON.stringify(store.lists.employees));
+    await ctx.close();
+  }
+
+  // ── A flush the moment the one before it is answered ─────────────────────
+  {
+    console.log('\n[Dust: two Product Cost flushes, the second sent the moment the first is answered]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    const res = await page.evaluate(async () => {
+      pcRows = Array.from({ length: 200 }, (_, i) => ({ ...pcRows[0], id: 'pc-' + i, supplier: 'Supplier ' + i }));
+      const size = new Blob([JSON.stringify({ value: pcRows })]).size;
+      const a = await pcSave({ keepalive: true });
+      pcRows[0].units = '42';
+      const b = await pcSave({ keepalive: true });
+      return { size, a, b, sent: window.__fetches.filter(f => f.method === 'PUT').slice(-2) };
+    });
+    ok(`two do not fit at once (${res.size.toLocaleString()} bytes each)`, res.size * 2 > 65536 && res.size < 65536);
+    ok('the second is not refused: the browser still counts the first until its answer is read',
+      res.a === true && res.b === true, JSON.stringify(res.sent));
+    ok('  the server has it', store.pc[0].units === '42');
+    await ctx.close();
+  }
+
+  // ── The last row deleted, the tab hidden inside the debounce ─────────────
+  {
+    console.log('\n[Dust: the last Other Billing and Product Cost rows deleted, the tab hidden inside the debounce]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    await page.evaluate(() => {
+      obDeleteRow(0);
+      pcDeleteRow(0);
+      window.__vis = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await sleep(800);
+    ok('both deletes reach the server', store.ob.length === 0 && store.pc.length === 0,
+      JSON.stringify([store.ob.length, store.pc.length]));
+    await show(page);
+    await sleep(1200);
+    ok('  and the poll on coming back does not bring the row back', await page.evaluate(() => obRows.length === 0));
+    await ctx.close();
+  }
+
+  // ── The save dot after a hide ────────────────────────────────────────────
+  {
+    console.log('\n[Dust: the save dot after a hide\'s save]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    await page.evaluate(() => {
+      obSet(0, 'gallons_bags', '411');
+      window.__vis = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await sleep(700);
+    ok('an Other Billing flush, answered, does not leave the dot on "saving"', store.ob[0].gallons_bags === '411'
+      && await page.evaluate(() => !/saving/.test(saveDot.className)), await page.evaluate(() => saveDot.className));
+    await show(page);
+    await sleep(800);
+    ctl.fail = { 'PUT /api/dust-rows': 503 };
+    await page.evaluate(() => {
+      set(rows.findIndex(r => r.id === 'r0014'), 'gallons_ub', '3333');
+      window.__vis = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await sleep(4000);
+    ok('a hide\'s save that failed leaves the error up for the office to see on coming back',
+      await page.evaluate(() => /error/.test(saveDot.className)), await page.evaluate(() => saveDot.className));
+    await ctx.close();
+  }
+
+  // ── Other Billing's poll and its saves ───────────────────────────────────
+  {
+    console.log('\n[Dust: an Other Billing poll\'s read still out while an edit is saved]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    ctl.hold.add('GET /api/data/dust_other_billing_rows');
+    await show(page);
+    await sleep(300);
+    ok('the read is out', ctl.held.some(h => h.key === 'GET /api/data/dust_other_billing_rows'));
+    ctl.hold.clear();
+    await page.evaluate(() => obSet(0, 'gallons_bags', '420'));
+    await sleep(1400);
+    ok('the edit was saved', store.ob[0].gallons_bags === '420');
+    await letGo(ctl, 'GET /api/data/dust_other_billing_rows');
+    await sleep(300);
+    ok('the read, from before the save, is not taken up', await page.evaluate(() => obRows[0].gallons_bags) === '420');
+    await ctx.close();
+  }
+  {
+    console.log('\n[Dust: two Other Billing saves out, the first answered, then back on the tab]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    ctl.hold.add('PUT /api/data/dust_other_billing_rows');
+    await page.evaluate(() => obSet(0, 'gallons_bags', '430'));
+    await sleep(1400);   // the debounce fired: its save is out
+    await page.evaluate(() => {
+      obSet(0, 'trucking_hrs', '3');
+      window.__vis = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await sleep(300);
+    ok('both saves are out', ctl.held.filter(h => h.key === 'PUT /api/data/dust_other_billing_rows').length === 2);
+    ctl.hold.clear();
+    await letGo(ctl, 'PUT /api/data/dust_other_billing_rows');   // the first: the server has 430, not 3 hours
+    await show(page);
+    await sleep(800);
+    ok('the poll does not read over the edit the second still carries',
+      await page.evaluate(() => obRows[0].trucking_hrs) === '3', await page.evaluate(() => obRows[0].trucking_hrs));
+    await letGo(ctl, 'PUT /api/data/dust_other_billing_rows');
+    ok('  which then reaches the server', store.ob[0].trucking_hrs === '3' && store.ob[0].gallons_bags === '430');
+    await ctx.close();
+  }
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -424,7 +703,8 @@ async function openTruck(browser, { entries = 50 } = {}) {
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.accept().catch(() => {}));
   const store = { entries: truckEntries(entries),
-                  lists: { drivers: ['Pat Reilly'], customers: ['Ox Hill'], units: ['12'], locations: [], materials: [] },
+                  lists: { drivers: ['Pat Reilly'], customers: ['Ox Hill'], units: [{ name: '12', number: '12', type: 'triaxle' }],
+                           locations: [], materials: [] },
                   blobs: { fct_trucking_schedule: schedBoardValue(4), fct_trucking_labor_schedule: schedBoardValue(0) } };
   const ctl = { store, log: [], hold: new Set(), held: [], fail: null, errors };
   await page.addInitScript(init, { division: 'trucking' });
@@ -636,6 +916,208 @@ async function truck(browser) {
     ok('  the division as keepalive, the board the ordinary way; neither refused',
       sent.length === 2 && sent[0].keepalive && /truck-division/.test(sent[0].url) && !sent[1].keepalive
       && sent.every(f => f.outcome === 'answered 200'), JSON.stringify(sent));
+    ok('no page errors', !ctl.errors.length, ctl.errors.slice(0, 2).join(' | '));
+    await ctx.close();
+  }
+
+  // ── A division in the last 4 KB under 64 KB still goes as keepalive ──────
+  {
+    console.log('\n[Truck: a division between 60 and 64 KB, an entry edited and the tab hidden inside the debounce]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 230 });
+    const bytes = await page.evaluate(() => new Blob([JSON.stringify({ entries: divEntries, lists: divTruckLists })]).size);
+    ok('the division is between 60 and 64 KB (' + bytes.toLocaleString() + ' bytes)', bytes > 61440 && bytes <= 65536);
+    await page.evaluate(() => {
+      divEntries.find(e => e.id === 'e0100').haul_fee = '4321';
+      schedSave();
+      window.__vis = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await sleep(1000);
+    const last = (await fetches(page, 'truck-division')).slice(-1);
+    ok('the flush went as keepalive and was answered', last.length === 1 && last[0].keepalive
+      && last[0].outcome === 'answered 200', JSON.stringify(last));
+    ok('  the edit reached the server', store.entries.find(e => e.id === 'e0100').haul_fee === '4321');
+    await ctx.close();
+  }
+
+  // ── A flush the moment the one before it is answered ─────────────────────
+  {
+    console.log('\n[Truck: two flushes, the second sent the moment the first is answered]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 130 });
+    const res = await page.evaluate(async () => {
+      const size = new Blob([JSON.stringify({ entries: divEntries, lists: divTruckLists })]).size;
+      divEntries.find(e => e.id === 'e0003').notes = 'first';
+      const a = await tdDivPut({ keepalive: true });
+      divEntries.find(e => e.id === 'e0003').notes = 'second';
+      const b = await tdDivPut({ keepalive: true });
+      return { size, a, b, sent: window.__fetches.filter(f => f.method === 'PUT').slice(-2) };
+    });
+    ok(`two do not fit at once (${res.size.toLocaleString()} bytes each)`, res.size * 2 > 65536 && res.size < 65536);
+    await sleep(300);
+    ok('the second is not refused: the browser still counts the first until its answer is read',
+      res.a === true && res.b === true, JSON.stringify(res.sent));
+    ok('  the server has it', store.entries.find(e => e.id === 'e0003').notes === 'second');
+    await ctx.close();
+  }
+
+  // ── A time typed and not yet committed, the tab closed ───────────────────
+  {
+    console.log('\n[Truck: a start time typed, the tab closed with the cursor still in the box]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    await page.evaluate(() => _liveHours('e0004', 'actual_start', '05:15'));   // the box's oninput
+    await sleep(900);
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+    await sleep(800);
+    ok('the close sends the division, carrying it', store.entries.find(e => e.id === 'e0004').actual_start === '05:15',
+      store.entries.find(e => e.id === 'e0004').actual_start);
+    await ctx.close();
+  }
+
+  // ── A save that failed goes again on the next hide ───────────────────────
+  {
+    console.log('\n[Truck: a division save that got no answer, then the tab hidden once the network is back]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    ctl.abort = { 'PUT /api/truck-division': true };
+    await page.evaluate(editEntry('e0006', 'haul_fee', '666'));
+    await sleep(1200);
+    ok('its save failed, and the banner says the edits are kept', store.entries.find(e => e.id === 'e0006').haul_fee === '850'
+      && await page.evaluate(() => document.getElementById('save-error-banner').style.display !== 'none'));
+    ctl.abort = null;
+    await hide(page);
+    await sleep(700);
+    ok('the hide sends it again, and the server has it', store.entries.find(e => e.id === 'e0006').haul_fee === '666');
+    await show(page);
+    await sleep(1200);
+    ok('  the poll on coming back keeps it', await entryOf(page, 'e0006', 'haul_fee') === '666');
+    ok('  and says "Saved"', await page.evaluate(() => _isSaved) === true);
+    const n = ctl.log.length;
+    await hide(page);
+    await sleep(600);
+    ok('  the hide after that sends nothing', writes(ctl, TRUCK_BOOKS, n).length === 0, JSON.stringify(writes(ctl, TRUCK_BOOKS, n)));
+    await ctx.close();
+  }
+
+  // ── "Saved" whichever save carries the edit ──────────────────────────────
+  {
+    console.log('\n[Truck: an edit whose save failed, then carried by a list\'s save]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    ctl.fail = { 'PUT /api/truck-division': 500 };
+    await page.evaluate(editEntry('e0012', 'notes', 'x'));
+    await sleep(1100);
+    ok('not "Saved" after the failure', await page.evaluate(() => _isSaved) === false);
+    ctl.fail = null;
+    await page.evaluate(() => saveTruckLists());
+    await sleep(500);
+    ok('"Saved" once a list\'s save has carried it to the server', store.entries.find(e => e.id === 'e0012').notes === 'x'
+      && await page.evaluate(() => _isSaved) === true);
+    // A CSV import whose save fails is not "SAVED" either.
+    await page.evaluate(() => document.querySelector('.tab-btn[data-tab="truck-tracking"]').click());
+    await sleep(500);
+    ctl.fail = { 'PUT /api/truck-division': 500 };
+    await page.evaluate(() => importCSV('Task Number,Actual Date,Driver,Haul Fee\nTR-7777,2026-05-01,Pat Reilly,400\n'));
+    await sleep(3600);
+    const status = await page.evaluate(() => {
+      const el = document.getElementById('save-status');
+      return el ? { text: el.textContent, shown: el.style.display !== 'none' } : null;
+    });
+    ok('a CSV import whose save failed does not end on "SAVED"', !!status && !(status.shown && /SAVED/.test(status.text)),
+      JSON.stringify(status));
+    await ctx.close();
+  }
+
+  // ── Merge and rename hold the poll while the boards load ─────────────────
+  {
+    console.log('\n[Truck: a driver merged while a dispatch board is still loading, and the poll runs]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    ctl.hold.add('GET /api/data/fct_trucking_schedule');
+    await page.evaluate(() => { mergeIntoName('drivers', 'Pat Reilly', 'Patrick Reilly'); });
+    await sleep(300);
+    ok('the merge is waiting on the board', ctl.held.some(h => h.key === 'GET /api/data/fct_trucking_schedule'));
+    await show(page);   // the poll
+    await sleep(800);
+    ok('the poll did not read over the renamed rows', await entryOf(page, 'e0001', 'driver') === 'Patrick Reilly',
+      await entryOf(page, 'e0001', 'driver'));
+    ctl.hold.clear();
+    while (await letGo(ctl, 'GET /api/data/fct_trucking_schedule'));
+    await sleep(800);
+    ok('  and the merge\'s save carries them to the server', store.entries.every(e => e.driver === 'Patrick Reilly'),
+      JSON.stringify([...new Set(store.entries.map(e => e.driver))]));
+    await ctx.close();
+  }
+
+  // ── The scheduler's boards: answered, done ───────────────────────────────
+  {
+    console.log('\n[Truck: a dispatch board flushed on a hide, then a colleague adds a haul, then the tab is hidden again]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    await page.evaluate(() => schedEnsureLoaded('trucking'));
+    await page.waitForFunction(() => schedS('trucking').loaded, null, { timeout: 10000 });
+    await page.evaluate(() => {
+      const st = schedS('trucking');
+      st.assignments['2026-04-01'].push({ id: 'mine-1', driver: 'Pat Reilly', customer: 'Ox Hill', unit: '12', start: '07:00', notes: 'mine' });
+      schedMarkDirty('trucking');
+      window.__vis = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await sleep(800);
+    const flushed = (await fetches(page, 'fct_trucking_schedule')).slice(-1);
+    ok('the board went as keepalive and the server has it', flushed.length === 1 && flushed[0].keepalive
+      && store.blobs.fct_trucking_schedule.assignments['2026-04-01'].some(a => a.id === 'mine-1'), JSON.stringify(flushed));
+    ok('  answered, the board reads saved', await page.evaluate(() => !schedS('trucking').dirty && schedS('trucking').status === 'saved'),
+      await page.evaluate(() => JSON.stringify({ dirty: schedS('trucking').dirty, status: schedS('trucking').status })));
+    await show(page);
+    await sleep(500);
+    store.blobs.fct_trucking_schedule.assignments['2026-04-02'].push({ id: 'col-1', driver: 'Pat Reilly',
+      customer: 'Ox Hill', unit: '12', start: '08:00', notes: 'a colleague\'s haul' });
+    const n = ctl.log.length;
+    await hide(page);
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+    await sleep(800);
+    ok('the next hide and close send nothing', writes(ctl, TRUCK_BOOKS, n).length === 0, JSON.stringify(writes(ctl, TRUCK_BOOKS, n)));
+    ok('  the colleague\'s haul stands', store.blobs.fct_trucking_schedule.assignments['2026-04-02'].some(a => a.id === 'col-1'));
+    await ctx.close();
+  }
+  {
+    console.log('\n[Truck: a board edit made while the board\'s save is out]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    await page.evaluate(() => schedEnsureLoaded('trucking'));
+    await page.waitForFunction(() => schedS('trucking').loaded, null, { timeout: 10000 });
+    ctl.hold.add('PUT /api/data/fct_trucking_schedule');
+    const add = id => page.evaluate(id => {
+      schedS('trucking').assignments['2026-04-01'].push({ id, driver: 'Pat Reilly', customer: 'Ox Hill', unit: '12', start: '07:00', notes: id });
+      schedMarkDirty('trucking');
+    }, id);
+    await add('first');
+    await sleep(1000);   // its debounce fired: merged and sent, and held
+    ok('the first edit\'s save is out', ctl.held.some(h => h.key === 'PUT /api/data/fct_trucking_schedule'));
+    await add('second');
+    await sleep(900);    // its debounce fired too, and waits on the save out
+    ctl.hold.clear();
+    await letGo(ctl, 'PUT /api/data/fct_trucking_schedule');
+    await sleep(2000);
+    const ids = store.blobs.fct_trucking_schedule.assignments['2026-04-01'].map(a => a.id);
+    ok('the edit made while it was out reaches the server too', ids.includes('first') && ids.includes('second'), JSON.stringify(ids));
+    ok('  and the board then reads saved', await page.evaluate(() => !schedS('trucking').dirty));
+    await ctx.close();
+  }
+  {
+    console.log('\n[Truck: the tab closed with a division edit and a board edit waiting, past 64 KB between them]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 170 });
+    await page.evaluate(() => schedEnsureLoaded('trucking'));
+    await page.waitForFunction(() => schedS('trucking').loaded, null, { timeout: 10000 });
+    // The merge's read would outlast a closing page: held, it never answers.
+    ctl.hold.add('GET /api/data/fct_trucking_schedule');
+    await page.evaluate(v => {
+      schedS('trucking').assignments = v.assignments;
+      schedMarkDirty('trucking');
+      divEntries.find(e => e.id === 'e0011').haul_fee = '1111';
+      schedSave();
+      window.dispatchEvent(new Event('beforeunload'));
+    }, schedBoardValue(190, 'c'));
+    await sleep(1200);
+    ok('the division went', store.entries.find(e => e.id === 'e0011').haul_fee === '1111');
+    ok('  and the board, without waiting on a read the page would not live to see answered',
+      Object.values(store.blobs.fct_trucking_schedule.assignments).flat().length === 190,
+      String(Object.values(store.blobs.fct_trucking_schedule.assignments).flat().length));
     ok('no page errors', !ctl.errors.length, ctl.errors.slice(0, 2).join(' | '));
     await ctx.close();
   }

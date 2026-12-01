@@ -2505,11 +2505,15 @@
        over the edit. So each save that would go as keepalive (the hide
        flushes: saveDustRows, the config's, apiPut for Other Billing and
        Product Cost) asks here first: a body that fits beside what is out is
-       counted until its fetch settles (the release returned); one that does
-       not goes as an ordinary request, which a hidden page still sends — a
-       page closing could not have sent it either way. The bound is 60 KB,
-       under the browser's 64, which counts a request until its answer has
-       come in whole. Kept on the function, which alone needs it. */
+       counted until its answer has come in whole, as the browser counts it
+       (the release returned, given to _keepaliveSent); one that does not
+       goes as an ordinary request, which a hidden page still sends, and a
+       closing one may still get out before the page goes. The bound is the
+       browser's own 64 KB: no other script on this page sends keepalive, so
+       nothing else needs room under it — held 4 KB under, a book in that
+       last 4 KB went as an ordinary request on close, which the page may
+       cancel, where keepalive had saved it. Kept on the function, which
+       alone needs it. */
     function _keepaliveTake(body) {
       let bytes = 0;
       for (let i = 0; i < body.length; i++) {
@@ -2520,13 +2524,30 @@
         else bytes += 3;
       }
       const out = _keepaliveTake.out || 0;
-      if (out + bytes > 61440) return null;
+      if (out + bytes > 65536) return null;
       _keepaliveTake.out = out + bytes;
       let held = true;
       return () => { if (held) { held = false; _keepaliveTake.out -= bytes; } };
     }
 
-    async function apiPut(key, value, opts = {}) {
+    // A keepalive request's bytes back once its answer has come in whole:
+    // the browser counts the request until then, not until fetch settles.
+    // Given back as it settled, with nothing reading the answer, a second
+    // flush could be refused unsent for a moment after the first was answered.
+    function _keepaliveSent(sent, release) {
+      sent.then(r => r.clone().arrayBuffer()).then(release, release);
+    }
+
+    // Whether a save that did not go through may go through on another try:
+    // no answer came (0 — the network, or the page going), or the server had
+    // trouble of its own. A refusal (4xx) is the answer the same save gets
+    // however often it goes.
+    function _putLost(status) {
+      return status === 0 || status >= 500 || status === 408 || status === 429;
+    }
+
+    // A save's HTTP status, or 0 when no answer came.
+    async function apiPutStatus(key, value, opts = {}) {
       const init = {
         method: 'PUT',
         headers: AUTH_HDR(),
@@ -2539,10 +2560,15 @@
       if (release) init.keepalive = true;
       try {
         const sent = fetch(`/api/data/${key}`, init);
-        if (release) sent.then(release, release);
+        if (release) _keepaliveSent(sent, release);
         const r = await sent;
-        return r.ok;
-      } catch { return false; }
+        return r.status;
+      } catch { return 0; }
+    }
+
+    async function apiPut(key, value, opts = {}) {
+      const status = await apiPutStatus(key, value, opts);
+      return status >= 200 && status < 300;
     }
 
     /** Load dust rows from normalized REST endpoint (falls back to blob internally). */
@@ -2971,6 +2997,24 @@
     let _rowSavesOut = 0;
     let _rowSaveSeq  = 0;
 
+    // Row edits the server does not have that no debounce is waiting to
+    // carry, which a hide or close sends all the same (_flushDustOnUnload):
+    //  - a number still being typed. _liveSet puts each keystroke in the row
+    //    and only leaving the box schedules the save, which closing or
+    //    reloading the tab with the cursor still in the box never does:
+    //    Chromium fires no change then, or fires it after the page's last
+    //    chance to send. Every row save carries it — it sends every row.
+    //  - a save that failed for want of an answer or on the server's error
+    //    (_putLost), until a later one is answered. Every hide sent the rows
+    //    once, and so sent such a save again; sent only when waiting, it was
+    //    left for the poll to read over.
+    // The poll that takes up the server's copy ends both: the tab holds
+    // nothing of its own to send any more.
+    let _rowsTyped       = false;
+    let _rowsLostSeq     = 0;   // the latest row save that failed so, by _rowSaveSeq
+    let _rowsAnsweredSeq = 0;   // the latest the server answered
+    function _rowsUnsent() { return _rowsTyped || _rowsLostSeq > _rowsAnsweredSeq; }
+
     /**
      * Save dust rows. Sends both the upserts AND an explicit list of deleted
      * row ids, so the backend never has to guess which rows the user removed.
@@ -2996,11 +3040,21 @@
       // Out until answered, whoever sent it — the hide flush included: the
       // poll reads nothing over a save still on its way (_hasPendingSave).
       _rowSavesOut++;
-      _rowSaveSeq++;
+      const seq = ++_rowSaveSeq;
+      // Every number typed so far goes with it (_rowsTyped).
+      _rowsTyped = false;
       try {
-        const sent = fetch('/api/dust-rows', init);
-        if (release) sent.then(release, release);
-        const r = await sent;
+        let r;
+        try {
+          const sent = fetch('/api/dust-rows', init);
+          if (release) _keepaliveSent(sent, release);
+          r = await sent;
+        } catch {
+          _rowsLostSeq = Math.max(_rowsLostSeq, seq);
+          return false;
+        }
+        if (_putLost(r.status)) _rowsLostSeq = Math.max(_rowsLostSeq, seq);
+        else _rowsAnsweredSeq = Math.max(_rowsAnsweredSeq, seq);
         if (r.ok) {
           // Only clear ids we actually sent — newly deleted rows during the
           // round-trip stay queued for the next save.
@@ -3046,6 +3100,19 @@
     // added employee) with a server read that raced the write.
     let _configPutInFlight = 0;
     let _configChangedAt   = 0;
+    // Config saves, numbered as they are asked for: the latest that failed
+    // for want of an answer or on the server's error (_putLost), and the
+    // latest the server answered. The lists in a save that failed so are
+    // still this tab's to send, and a hide or close sends them
+    // (_configUnsent), as every hide once did — until a later save is
+    // answered, or the poll reads the server's lists back.
+    let _configAskSeq      = 0;
+    let _configLostSeq     = 0;
+    let _configAnsweredSeq = 0;
+    function _configSettled(seq, status) {
+      if (_putLost(status)) _configLostSeq = Math.max(_configLostSeq, seq);
+      else _configAnsweredSeq = Math.max(_configAnsweredSeq, seq);
+    }
     // Serializes config writes. Each list edit (e.g. adding an employee) fires
     // an immediate save; without this, several quick edits launched concurrent
     // PUTs that could COMPLETE out of order. The server prunes any dropdown
@@ -3168,6 +3235,7 @@
       if (!dustConfigLoaded) return Promise.resolve(null);
       _configChangedAt = Date.now();
       _configPutInFlight++;
+      const seq = ++_configAskSeq;
 
       // Page-unload flushes must fire synchronously (the tab is closing) and
       // can't await retries — send once, outside the serialization queue.
@@ -3186,9 +3254,11 @@
         const release = _keepaliveTake(init.body);
         if (release) {
           const sent = fetch('/api/dust-config', init);
-          sent.then(release, release);
+          _keepaliveSent(sent, release);
           return sent
-            .then(r => _dustConfigAnswer(r, sentUb, sentPm, removed)).catch(() => null)
+            .then(r => { _configSettled(seq, r.status); return _dustConfigAnswer(r, sentUb, sentPm, removed); },
+                  () => { _configSettled(seq, 0); return null; })
+            .catch(() => null)
             .finally(() => { _configPutInFlight = Math.max(0, _configPutInFlight - 1); });
         }
       }
@@ -3215,10 +3285,14 @@
               const sentUb = ubRate, sentPm = _pmKey(profitMargin);
               _ubSending = (ubRateBase == null || Math.abs(sentUb - ubRateBase) > 1e-9) ? sentUb : null;
               const r = await fetch('/api/dust-config', _dustConfigBody(false, listsSnap, ubRateBase, removedSnap));
-              if (r.ok || (r.status >= 400 && r.status < 500)) return await _dustConfigAnswer(r, sentUb, sentPm, removedSnap);
+              if (r.ok || (r.status >= 400 && r.status < 500)) {
+                _configSettled(seq, r.status);
+                return await _dustConfigAnswer(r, sentUb, sentPm, removedSnap);
+              }
             } catch { /* network error — fall through to retry */ }
             await new Promise(res => setTimeout(res, 400 * (attempt + 1)));
           }
+          _configSettled(seq, 0);
           return null;
         } finally {
           _ubSending = null;
@@ -4351,8 +4425,10 @@
 
     // Live display update for number inputs — no save triggered.
     // oninput uses this so partial values mid-typing never race with the poll.
+    // A hide or close sends it all the same (_rowsTyped).
     function _liveSet(idx, field, value) {
       rows[idx][field] = value;
+      _rowsTyped = true;
       if (CALC_TRIGGERS.has(field)) {
         refreshCalcCells(idx);
         refreshAllTotals();
@@ -6147,22 +6223,47 @@
     // tab's copy of every row and of the lists back over the server — a
     // colleague's edit made since this tab last polled undone, a customer
     // they had just added pruned — whenever anyone switched away from Dust.
-    // The rows wait on their debounce; the config on that same debounce (a
-    // row edit or the UB rate saves it too), on the profit margin's, or in
-    // its queue (a list edit, queued or out, which a closing page cancels).
+    // The rows wait on their debounce, or unsent without one (_rowsUnsent: a
+    // number still being typed, a save that failed); the config on that same
+    // debounce (a row edit or the UB rate saves it too), on the profit
+    // margin's, in its queue (a list edit, queued or out, which a closing
+    // page cancels), or unsent (_configUnsent).
     function _flushDustOnUnload() {
       if (_leavingPage) return;
       const rowsWaiting = saveTimer != null;
-      if (rowsWaiting) {
+      if (rowsWaiting || _rowsUnsent()) {
         clearTimeout(saveTimer);
         saveTimer = null;
         // Ends as the debounce would have — the dot says how it went.
-        saveDustRows(rows, { keepalive: true }).then(ok => {
-          setSaveState(ok ? 'saved' : 'error');
-          setTimeout(() => setSaveState(''), 3000);
-        });
+        saveDustRows(rows, { keepalive: true }).then(_flushDot);
       }
-      if (rowsWaiting || pmSaveTimer != null || _configPutInFlight > 0) dustConfigPut({ keepalive: true });
+      if (rowsWaiting || pmSaveTimer != null || _configPutInFlight > 0 || _configUnsent()) dustConfigPut({ keepalive: true });
+    }
+
+    // A config edit of this tab's the server has not taken: lists in a save
+    // that failed for want of an answer (_configLostSeq), or a UB rate or
+    // profit margin moved off what the server last gave this tab
+    // (ubRateBase, _pmBase) — a save of it that failed, which the poll leaves
+    // in place. Not while the server refuses this tab's config: the same
+    // save gets the same refusal however often it goes.
+    function _configUnsent() {
+      if (_dustConfigRefusal) return false;
+      return _configLostSeq > _configAnsweredSeq
+        || (ubRateBase != null && Math.abs(ubRate - ubRateBase) > 1e-9)
+        || (_pmBase != null && _pmKey(profitMargin) !== _pmBase);
+    }
+
+    // The save dot once a hide's save is answered. "Saved" only when nothing
+    // else is waiting to go — an edit made since is still to save — and
+    // cleared after a moment, as the debounced saves clear it. An error is
+    // left up until the next save paints over it: the office was not looking
+    // when it happened, and cleared after three seconds it was gone before
+    // they came back to the tab.
+    function _flushDot(ok) {
+      if (!ok) { setSaveState('error'); return; }
+      if (saveTimer != null || obSaveTimer != null || pcSaveTimer != null || pmSaveTimer != null) return;
+      setSaveState('saved');
+      setTimeout(() => { if (saveDot.className === 'save-dot saved') setSaveState(''); }, 3000);
     }
     window.addEventListener('beforeunload', _flushDustOnUnload);
     document.addEventListener('visibilitychange', () => {
@@ -7416,7 +7517,23 @@
     let obLoaded     = false;
     let obFilters    = {};
     let obSaveTimer  = null;
-    let obSaving     = false;
+    // Saves of the book sent and not yet answered, and every one ever sent,
+    // numbered — the hide flush's among them, which can be out beside a
+    // debounced one: the poll reads nothing over either (obHasPendingSave),
+    // nor takes up a read that was out while one went (pollObRows). A flag
+    // set false by whichever answer came first let the poll read over the
+    // other.
+    let _obSavesOut  = 0;
+    let _obSaveSeq   = 0;
+    // What the hide or close sends without a debounce waiting, as the row
+    // book does (_rowsUnsent): a number still being typed (_obLiveSet and
+    // the override boxes' live setters), and a save that failed for want of
+    // an answer, until a later one is answered or the poll takes up the
+    // server's copy.
+    let _obTyped       = false;
+    let _obLostSeq     = 0;
+    let _obAnsweredSeq = 0;
+    function _obUnsent() { return _obTyped || _obLostSeq > _obAnsweredSeq; }
     let obYear       = String(new Date().getFullYear());
     const obExpanded = new Set();
     const obIcSent   = new Map(); // row.id → sent_at
@@ -7511,17 +7628,22 @@
       // Rows that never loaded are not an empty book: saving now would write
       // whatever this tab added as the whole of it.
       if (!obLoaded) return false;
-      obSaving = true;
+      _obSavesOut++;
+      const seq = ++_obSaveSeq;
+      _obTyped = false;   // every number typed so far goes with it
       const sending = new Map(obOverrideDirty);
       try {
-        const ok = await apiPut(OB_KEY, _obSavePayload(sending), opts);
+        const status = await apiPutStatus(OB_KEY, _obSavePayload(sending), opts);
+        if (_putLost(status)) _obLostSeq = Math.max(_obLostSeq, seq);
+        else _obAnsweredSeq = Math.max(_obAnsweredSeq, seq);
+        const ok = status >= 200 && status < 300;
         if (ok) {
           for (const [k, gen] of sending) if (obOverrideDirty.get(k) === gen) obOverrideDirty.delete(k);
         }
         return ok;
       }
       catch { return false; }
-      finally { obSaving = false; }
+      finally { _obSavesOut--; }
     }
 
     function obScheduleSave() {
@@ -7543,7 +7665,7 @@
     // server snapshot that predates them — silently resurrecting a just-deleted
     // row or discarding edits the debounce hasn't flushed.
     function obHasPendingSave() {
-      return obSaveTimer != null || obSaving || obDeletedIds.size > 0;
+      return obSaveTimer != null || _obSavesOut > 0 || obDeletedIds.size > 0;
     }
 
     /* Rows this tab did not create: payroll posts one when a supervisor approves
@@ -7755,6 +7877,7 @@
       if (!row || !obIsInjectedRow(row)) return;
       if (_obPriceVal(value) === null) return;
       row[OB_PRICE_OVERRIDE] = value;
+      _obTyped = true;   // a hide or close sends it all the same
       _obApplyPriceOverride(row);
       _obMarkOverrideDirty(row, OB_PRICE_OVERRIDE);
       const note = document.getElementById(`ob-price-ovr-${idx}`);
@@ -7870,6 +7993,7 @@
       if (!row || !obIsInjectedRow(row)) return;
       if (_obPriceVal(value) === null) return;
       row[OB_TRK_RATE_OVERRIDE] = value;
+      _obTyped = true;
       _obApplyTrkRateOverride(row);
       _obMarkOverrideDirty(row, OB_TRK_RATE_OVERRIDE);
       const note = document.getElementById(`ob-trate-ovr-${idx}`);
@@ -7968,6 +8092,7 @@
       if (!obRows[idx]) return;
       if (obIsInjectedRow(obRows[idx]) && !OB_TAB_FIELDS.includes(field)) return;
       obRows[idx][field] = value;
+      _obTyped = true;
       if (field === OB_PRICE_OVERRIDE) _obApplyPriceOverride(obRows[idx]);
       if (field === OB_TRK_RATE_OVERRIDE) _obApplyTrkRateOverride(obRows[idx]);
       if (field === OB_PRICE_OVERRIDE || field === OB_TRK_RATE_OVERRIDE) _obMarkOverrideDirty(obRows[idx], field);
@@ -8525,15 +8650,19 @@
 
     // Flush pending OB save on unload — keepalive lets the request survive
     // the navigation; without it the browser may cancel it mid-flight.
-    // Only a save still on its debounce: sent on every hide, this tab's copy
-    // of the book went back over the server's whole — a row a colleague had
-    // added since this tab last polled deleted — whenever anyone switched
-    // away from Dust (see _flushDustOnUnload).
+    // Only a save still on its debounce, or unsent without one (_obUnsent):
+    // sent on every hide, this tab's copy of the book went back over the
+    // server's whole — a row a colleague had added since this tab last
+    // polled deleted — whenever anyone switched away from Dust (see
+    // _flushDustOnUnload). An empty book goes too, as the debounce would
+    // have sent it: what is waiting is the last row's delete. (Skipped while
+    // every hide sent the book, so that a tab holding none could not empty
+    // one a colleague had started.)
     function _flushObOnUnload() {
-      if (_leavingPage || obSaveTimer == null) return;
+      if (_leavingPage || (obSaveTimer == null && !_obUnsent())) return;
       clearTimeout(obSaveTimer);
       obSaveTimer = null;
-      if (obLoaded && obRows.length > 0) obSave({ keepalive: true });
+      if (obLoaded) obSave({ keepalive: true }).then(_flushDot);
     }
     window.addEventListener('beforeunload', _flushObOnUnload);
     document.addEventListener('visibilitychange', () => {
@@ -9072,9 +9201,27 @@
       return _pcLoading || (_pcLoading = pcLoad().finally(() => { _pcLoading = null; }));
     }
 
+    // What the hide or close sends without a debounce waiting, as the row
+    // book does (_rowsUnsent): a number still being typed (_pcLiveSet), and
+    // a save that failed for want of an answer, until a later one is
+    // answered. Nothing polls this book: the tab keeps its copy until its
+    // next save, and only that or a hide sends it.
+    let _pcTyped       = false;
+    let _pcSaveSeq     = 0;
+    let _pcLostSeq     = 0;
+    let _pcAnsweredSeq = 0;
+    function _pcUnsent() { return _pcTyped || _pcLostSeq > _pcAnsweredSeq; }
+
     async function pcSave(opts = {}) {
       if (!pcLoaded) return false;   // see pcLoad
-      try { return await apiPut(PC_KEY, pcRows, opts); }
+      const seq = ++_pcSaveSeq;
+      _pcTyped = false;   // every number typed so far goes with it
+      try {
+        const status = await apiPutStatus(PC_KEY, pcRows, opts);
+        if (_putLost(status)) _pcLostSeq = Math.max(_pcLostSeq, seq);
+        else _pcAnsweredSeq = Math.max(_pcAnsweredSeq, seq);
+        return status >= 200 && status < 300;
+      }
       catch { return false; }
     }
 
@@ -9183,6 +9330,7 @@
     function _pcLiveSet(idx, field, value) {
       if (!pcRows[idx]) return;
       pcRows[idx][field] = value;
+      _pcTyped = true;   // a hide or close sends it all the same
       if (PC_CALC_FIELDS.includes(field)) {
         pcRefreshCalcCells(idx);
         pcRefreshTotals();
@@ -9322,12 +9470,13 @@
 
     // Flush pending PC save on unload — keepalive lets the request survive
     // the navigation; without it the browser may cancel it mid-flight.
-    // Only a save still on its debounce, for _flushObOnUnload's reason.
+    // Only a save still on its debounce or unsent without one (_pcUnsent),
+    // empty book included, for _flushObOnUnload's reasons.
     function _flushPcOnUnload() {
-      if (_leavingPage || pcSaveTimer == null) return;
+      if (_leavingPage || (pcSaveTimer == null && !_pcUnsent())) return;
       clearTimeout(pcSaveTimer);
       pcSaveTimer = null;
-      if (pcLoaded && pcRows.length > 0) pcSave({ keepalive: true });
+      if (pcLoaded) pcSave({ keepalive: true }).then(_flushDot);
     }
     window.addEventListener('beforeunload', _flushPcOnUnload);
     document.addEventListener('visibilitychange', () => {
@@ -9670,7 +9819,10 @@
           // the poll puts that entry back — or one the server has anyway.
           // Kept, it let a later blank save from this tab delete the first
           // entry another tab adds to that list, which this tab never saw.
+          // So with lists in a save that failed (_configUnsent): from here
+          // they are the server's, and a hide has none of its own to send.
           _listsRemoved.clear();
+          _configLostSeq = 0;
           if (listsSame && !ubMoved && !pmMoved) return;
           if (pmMoved) {
             Object.assign(profitMargin, serverPM);
@@ -9712,6 +9864,10 @@
           // save sent while the read was out — answered since, too — may not
           // be in what it read, and taken up the next save sends it back.
           if (_isEditing() || _hasPendingSave() || _rowSaveSeq !== seq) return;
+          // The tab holds the server's copy from here: nothing of its own
+          // left for a hide to send (_rowsUnsent).
+          _rowsTyped = false;
+          _rowsLostSeq = 0;
           if (JSON.stringify(incoming) === JSON.stringify(rows)) return;
           rows = incoming;
           dustLoaded = true;
@@ -9799,11 +9955,18 @@
           // debounce would run "not editing" and the poll could restore the row
           // it just removed — which the debounced save then wrote back.
           if (_isEditing() || obHasPendingSave()) return;
+          const seq = _obSaveSeq;
           const incoming = await apiGet(OB_KEY);
           if (!Array.isArray(incoming)) return;
           // Re-check after the round-trip: the user may have edited or deleted
-          // while it was in flight, which would make `incoming` stale.
-          if (_isEditing() || obHasPendingSave()) return;
+          // while it was in flight, which would make `incoming` stale — or a
+          // save went while it was out, answered since or not, which it may
+          // have been answered without (as pollDustRows).
+          if (_isEditing() || obHasPendingSave() || _obSaveSeq !== seq) return;
+          // The tab holds the server's copy from here: nothing of its own
+          // left for a hide to send (_obUnsent).
+          _obTyped = false;
+          _obLostSeq = 0;
           if (JSON.stringify(incoming) === JSON.stringify(obRows)) return;
           obRows = incoming;
           obLoaded = true;
