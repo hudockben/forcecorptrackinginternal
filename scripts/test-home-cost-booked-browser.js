@@ -181,7 +181,7 @@
  * entries could not be loaded yet ("Daily entries more than 90 days old could
  * not be loaded from the server yet, so the costs and margins here leave them
  * out, and Old Mill Courts, filed under 2022 with Set years, counts its
- * entries on Cost Booked on their own dates for now; the page keeps
+ * entries on their own dates for now; the page keeps
  * trying."), drawn again with the cards on the pickers, Cost Booked's note
  * pointing to it and saying no more. About two seconds later the page reads
  * the rows again by itself, with no reload, and once that read answers the
@@ -245,7 +245,7 @@
  * answers 500 once: within a few seconds the line over the cards reads "Daily
  * entries more than 90 days old could not be loaded from the server yet, so
  * the costs and margins here leave them out, and Kensington Oval, filed under
- * 2023 with Set years, counts its entries on Cost Booked on their own dates
+ * 2023 with Set years, counts its entries on their own dates
  * for now; the page keeps trying.", Cost Booked's note pointing to it and
  * saying no more, and Kensington Oval's entries are on their dates; about 2 s later
  * the page tries again by itself, with no reload and no click, and the
@@ -381,7 +381,7 @@
  * keyed in on 11/02/2026; Hempfield Park, filed under 2026, the year it
  * finished, an entry in hand dated 11/02/2026; two jobs in progress both
  * called Baldwin Oval; and California Sod. The line names Kensington Oval as
- * counting its entries on Cost Booked on their own dates "for now" — the
+ * counting its entries on their own dates "for now" — the
  * entries still to come could rule its year out too: not "until they are" —
  * and not Hempfield Park, whose entry in 2026 rules its year out whatever
  * comes. Read whole one by one, the jobs left are named in order of name, a
@@ -394,7 +394,7 @@
  * completed and filed under 2023 with Set years, its entries in hand all
  * keyed in on 11/02/2026, the other in progress. The line tells the filed one
  * by its year, not by the name both carry: "…, and a job filed under 2023 with
- * Set years counts its entries on Cost Booked on their own dates for now; …"
+ * Set years counts its entries on their own dates for now; …"
  * — and so once California Sod is read whole, "for Kensington Oval (2 jobs)";
  * once the other Kensington Oval is read whole too, the name is the filed
  * job's alone and the line says it. The twin book: two completed jobs both
@@ -1695,7 +1695,7 @@ const TILE = { total: 'Cost Booked', done: 'On Completed Jobs', ip: 'On Jobs In 
                other: 'On Other Jobs', jobs: 'Jobs With Entries' };
 const CB_NOW = { done: 'completed', ip: 'in progress', aw: 'awarded', other: 'bidding, on hold or with no status' };
 // The year picker's tooltip, and Cost Booked's: how the card counts.
-const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this period, and Cost Booked to the entries dated '
+const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this period, with the cost and invoices dated in it, and Cost Booked to the entries dated '
   + 'in it, except a completed job filed under an earlier year with Set years whose every entry is dated after that '
   + 'year: its entries count in that year';
 const CB_TIP = 'Each daily entry counts in the period its own date falls in, on any job and whatever its status or dates: '
@@ -1765,9 +1765,9 @@ function loadLine(bk, waiting, recent, inHand = () => false) {
   const filed = left.filter(p => STAGE_OF[p.status] === 'done' && setYearOf(p)
     && allAfter(bk.entries.filter(e => e[0] === p.id && inHand(e)), setYearOf(p) + '-12-31'));
   const late  = !filed.length ? ''
-    : filed.length === 1 && by.get(nm(filed[0])) > 1 ? `, and a job filed under ${setYearOf(filed[0])} with Set years counts its entries on Cost Booked on their own dates for now`
-    : filed.length === 1 ? `, and ${nm(filed[0])}, filed under ${setYearOf(filed[0])} with Set years, counts its entries on Cost Booked on their own dates for now`
-    : `, and ${filed.length} jobs filed with Set years count their entries on Cost Booked on their own dates for now`;
+    : filed.length === 1 && by.get(nm(filed[0])) > 1 ? `, and a job filed under ${setYearOf(filed[0])} with Set years counts its entries on their own dates for now`
+    : filed.length === 1 ? `, and ${nm(filed[0])}, filed under ${setYearOf(filed[0])} with Set years, counts its entries on their own dates for now`
+    : `, and ${filed.length} jobs filed with Set years count their entries on their own dates for now`;
   return `${recent ? 'Daily entries' : 'Daily entries more than 90 days old'} could not be loaded from the server yet${whose}, `
     + `so the costs and margins here leave them out${late}; the page keeps trying.`;
 }
@@ -2576,10 +2576,14 @@ async function runMain(browser, cfg, acc) {
   ok(`  and On Awarded Jobs is every entry of the awarded jobs (${money(stageSpend('aw'))}), which their own card shows no spend for`,
     tileOf(card, 'aw').value === money(stageSpend('aw')) && !(await shownOf(page, 'aw|*|actual')), tileOf(card, 'aw').value);
 
-  // A job in progress since 2025: whole in In Progress, split in Cost Booked.
-  const ip25 = await shownOf(page, 'ip|2025|actual');
-  ok('(control) In Progress counts Franklin Regional, in progress since September 2025, whole in 2025: Actual Spend '
-     + '$223,200, every entry of both years', ip25 === '$223,200', ip25);
+  // A job in progress since 2025: counted in 2025, each year's spend in that
+  // year, on its card as on Cost Booked (whole in 2025 till 2026-12-01). In
+  // 2026 its $134,200 joins Latrobe Multi's $55,700, the undated entry
+  // counting with its job.
+  const ip25 = await shownOf(page, 'ip|2025|actual'), ip26row = await shownOf(page, 'ip|2026|actual');
+  ok('(control) In Progress counts Franklin Regional, in progress since September 2025, in 2025 with the spend dated '
+     + 'there, $89,000; its $134,200 dated 2026 counts in 2026, beside Latrobe Multi\'s $55,700 ($189,900)',
+    ip25 === '$89,000' && ip26row === '$189,900', `${ip25}, ${ip26row}`);
   const ipTip = await tipOf(page, 'ip|2025|actual');
   ok('(control)   its breakdown splits that spend by the years its entries are dated in: 2025 $89,000 · 2026 $134,200',
     ipTip && ipTip.text.includes('entries: 2025 $89,000 · 2026 $134,200'), ipTip ? ipTip.text.slice(0, 240) : 'none');
@@ -2627,9 +2631,10 @@ async function runMain(browser, cfg, acc) {
     /^Each daily entry dated in Mar 2026 on a job now bidding, on hold or with no status, costed as the job's Actual Cost is /.test(howMar)
     && !/Cost Tracking/.test(howMar), howMar);
   const ip26 = await shownOf(page, 'ip|*|actual');
-  ok('  In Progress counts only Latrobe Multi, started in March 2026, whole ($55,700, its undated entry too); Cost '
-     + 'Booked\'s On Jobs In Progress is 2026\'s entries of both, Franklin Regional\'s 3 for $134,200 among them ($183,600)',
-    picked && ip26 === '$55,700' && tileOf(card, 'ip').value === '$183,600'
+  ok('  In Progress holds Latrobe Multi, started in March 2026, with its $55,700 (its undated entry too), and Franklin '
+     + 'Regional\'s 3 entries dated 2026, $134,200 ($189,900); Cost Booked\'s On Jobs In Progress is 2026\'s dated entries of '
+     + 'both ($183,600): the undated $6,300 counts with its job on the card and in no period on Cost Booked',
+    picked && ip26 === '$189,900' && tileOf(card, 'ip').value === '$183,600'
     && same(jobRow(r.tips.get('cost|*|ip'), 'Franklin Regional'), { cost: '$134,200', entries: '3', subs: ['now In Progress'] }),
     `${ip26}, ${tileOf(card, 'ip').value}`);
 
@@ -2703,12 +2708,13 @@ async function runMain(browser, cfg, acc) {
     same(notSet.rows, [['Day-First Import', '$21,600', '1']])
     && same(notSet.subs, [['now Complete', '1 entry whose month cannot be read']]), JSON.stringify([notSet.rows, notSet.subs]));
   const ipSep = await shownOf(page, 'ip|2025-09|actual'), ipAll25 = await shownOf(page, 'ip|*|actual');
-  ok('  In Progress counts Franklin Regional whole in September 2025, the month it started ($223,200); Cost Booked\'s '
-     + 'On Jobs In Progress is its 2025 entries alone — September $25,000, December $64,000 ($89,000)',
-    picked && ipSep === '$223,200' && ipAll25 === '$223,200' && tileOf(card, 'ip').value === '$89,000'
+  const ipDec = await shownOf(page, 'ip|2025-12|actual');
+  ok('  In Progress counts Franklin Regional in September 2025, the month it started, with its September $25,000, and '
+     + 'its December $64,000 in December ($89,000 in all), as Cost Booked\'s On Jobs In Progress has its 2025 entries',
+    picked && ipSep === '$25,000' && ipDec === '$64,000' && ipAll25 === '$89,000' && tileOf(card, 'ip').value === '$89,000'
     && same(fr('cost|2025-09|ip'), { cost: '$25,000', entries: '1', subs: ['now In Progress'] })
     && same(fr('cost|2025-12|ip'), { cost: '$64,000', entries: '1', subs: ['now In Progress'] }),
-    `${ipSep}, ${ipAll25}, ${tileOf(card, 'ip').value}`);
+    `${ipSep}, ${ipDec}, ${ipAll25}, ${tileOf(card, 'ip').value}`);
 
   // ── 2027: awarded work set to start, nothing spent in it ──
   picked = await choose(page, P['2027']);
@@ -2815,8 +2821,10 @@ async function runLate(browser, cfg, acc) {
   // ── Set years files Old Mill Courts under 2022 ──
   const filed = await setYearByHand(page, 'Old Mill Courts', HAND_SET.l2);
   const done22 = await shownOf(page, 'done|2022|jobs'), done26 = await shownOf(page, 'done|2026|jobs');
+  // A 2026 row may stand on Completed with no job in it: the cost dated
+  // there of a job counted in another year.
   ok('(control) Set years… files Old Mill Courts under 2022 through its dialog: Completed counts it in 2022 with '
-     + 'Ridge Fields, and no completed job in 2026', !filed && done22 === '2' && done26 === null,
+     + 'Ridge Fields, and no completed job in 2026', !filed && done22 === '2' && (done26 === null || done26 === '0'),
     filed || `2022: ${done22}, 2026: ${done26}`);
 
   // ── All years, after ──
@@ -2980,8 +2988,12 @@ async function runSlipped(browser, cfg, acc) {
     same(br, { cost: '$13,000', entries: '2', subs: ['now Complete'] }) && same(brT && brT.subs, ['now Complete']),
     JSON.stringify([br, brT]));
   const done25 = await shownOf(page, 'done|2025|jobs');
-  ok('(control) Completed counts it, and Burrell Rec Fields, in 2025, the year of their Projected Completions',
-    done25 === '2' && (await shownOf(page, 'done|2026|jobs')) === null, done25);
+  // Its entries, every one dated after its Projected Completion, keep their
+  // dates: its $64,000 counts in Completed's 2026, a row of cost alone.
+  const done26sr = await shownOf(page, 'done|2026|jobs'), cost26sr = await shownOf(page, 'done|2026|actual');
+  ok('(control) Completed counts it, and Burrell Rec Fields, in 2025, the year of their Projected Completions; its $64,000, '
+     + 'dated 2026, counts in 2026, a row with no job in it',
+    done25 === '2' && done26sr === '0' && cost26sr === '$64,000', `${done25}; 2026: ${done26sr} jobs, ${cost26sr}`);
 
   // ── 2026 ──
   let picked = await choose(page, SP.y26);
@@ -4772,7 +4784,7 @@ async function runWaits(browser, cfg, every) {
     const line = await readLine(page);
     const inHand = await page.evaluate(() => getAllDailyRows().length);
     ok('every read of the daily rows failing, the 90-day read too: no entry is in hand, and the line names no job as '
-       + 'counting its entries on Cost Booked on their own dates — not Kensington Oval nor Hempfield Park, filed with Set '
+       + 'counting its entries on their own dates — not Kensington Oval nor Hempfield Park, filed with Set '
        + 'years, none of their entries in hand: "' + want + '"',
       pg.out && shown && inHand === 0 && !lineDiff(line, want), `${inHand} rows in hand; ${lineDiff(line, want)}`);
   } else {
@@ -4780,7 +4792,7 @@ async function runWaits(browser, cfg, every) {
     const shown = await lineComes(page, want, 10000);
     const line = await readLine(page);
     ok('the older rows\' read failing, every job waits: the line names Kensington Oval — filed under 2023 with Set years, '
-       + 'its entries in hand all keyed in on 11/02/2026, after that year — as counting its entries on Cost Booked on '
+       + 'its entries in hand all keyed in on 11/02/2026, after that year — as counting its entries on '
        + 'their own dates "for now", not "until they are": the entries still to come could rule 2023 out too — "' + want + '"',
       pg.out && shown && !lineDiff(line, want), lineDiff(line, want));
     ok('  and it alone of the 2 jobs filed with Set years: not Hempfield Park, filed under 2026, its entry in hand dated '
@@ -4823,7 +4835,7 @@ async function runNamesake(browser, cfg) {
   const want = loadLine(NAMESAKE, waiting, false, keyedIn);
   const shown = await lineComes(page, want, 10000);
   const line = await readLine(page);
-  const BY_YEAR = ', and a job filed under 2023 with Set years counts its entries on Cost Booked on their own dates for now; ';
+  const BY_YEAR = ', and a job filed under 2023 with Set years counts its entries on their own dates for now; ';
   ok('the older rows\' read failing, every job waits, two of them called Kensington Oval — one completed and filed under '
      + '2023 with Set years, its entries in hand all keyed in on 11/02/2026, the other in progress: the line tells the '
      + 'filed one by its year, not by the name both carry — "' + want + '", not "…, and Kensington Oval, filed under 2023 '

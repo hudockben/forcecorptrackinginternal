@@ -12,9 +12,12 @@
  * section heading. A job is in the period when its stage happened in it: the
  * year its stage reads, and the month of the stage's own kind of date — a
  * finish (Projected Completion, last daily entry) for Completed, a start
- * (Start Date, first daily entry) for In Progress and Awarded. It counts whole
- * there, as it does in its year; with a year chosen the rows go month by
- * month. A daily entry gives a month only to a job with no date of either
+ * (Start Date, first daily entry) for In Progress and Awarded. It counts
+ * there as it does in its year — its count, contract, invoiced and bid
+ * budget — while on Completed and In Progress each daily entry's cost counts
+ * in the year, or month, it is dated (since 2026-12-01: a job that ran over
+ * the new year has each year's cost in that year); with a year chosen the
+ * rows go month by month. A daily entry gives a month only to a job with no date of either
  * kind, and to a job in progress counted by its Projected Completion, from its
  * first entry that year: a completed job's last entry may be a warranty visit,
  * a punch list or the day history was keyed in, and an awarded job's entries
@@ -34,8 +37,9 @@
  *     that a completed job filed under an earlier year with Set years, every
  *     entry dated after that year, counts its entries in that year; the Set
  *     years panel says that a job filed by hand keeps the month of its own
- *     date, and that such a completed job counts its entries on Cost Booked in
- *     that year, with no month, and so any entry added to it later that is
+ *     date, and that such a completed job counts its entries in that year,
+ *     with the job on Completed and with no month on Cost Booked, and so any
+ *     entry added to it later that is
  *     dated after that year, a warranty visit too, while one dated in or
  *     before that year puts them all back on their own dates;
  *   - a year: rows by month, newest first ("Mar 2026"), a Month column, each
@@ -61,10 +65,13 @@
  *   - a quarter, a month: only the jobs whose stage date falls in it, the jobs
  *     with no month left out with a note, an empty stage saying so; changing
  *     the year keeps the quarter or month, so it can be compared year on year;
- *     Completed and In Progress say each job counts whole and point to Cost
- *     Booked for the money spent in the period;
+ *     Completed and In Progress say that cost counts in the month it is
+ *     dated, how many jobs' cost is split and how much falls outside the
+ *     period or comes from jobs counted outside it, and point to Cost Booked
+ *     for the money spent in the period;
  *   - each stage reads its own date (a job started in November and finished
- *     in March is March's in Completed), and a job counts whole in its month;
+ *     in March is March's in Completed), and a job's cost counts in the
+ *     month each entry is dated, a row of cost alone where no job counts;
  *   - a month figure's breakdown, on hover or tap, lists exactly that month's
  *     jobs and adds up, headed with the month; Set years is offered on a year
  *     row, on a "month not set" row (for its year's jobs), and on the totals
@@ -110,7 +117,7 @@
  *     is open; closed with Escape, nothing is chosen (the same picker keeps
  *     the focus, the period kept and stored still 2026) and within a second
  *     the list holds 2023, so that, clicked open again, ArrowDown and Enter
- *     choose it — its cards empty, Cost Booked that year's one entry; closed
+ *     choose it — its cards holding no job, only that year's one entry on Completed and Cost Booked; closed
  *     instead by a click on empty page, which takes the focus from it, the
  *     same; and with the list open again, the year below 2026 highlighted with
  *     ArrowDown as a poll brings 2028, Enter chooses and draws the year
@@ -159,7 +166,7 @@
  *     first in the stack, over the stage cards, says they could not be
  *     loaded, that the costs and margins there leave them out, and names that
  *     job, whose entries in hand are all dated after its year, as counting its
- *     entries on Cost Booked on their own dates "for now" — not Hand-Filed
+ *     entries on their own dates "for now" — not Hand-Filed
  *     Field, filed under 2026, which has none in hand; the page at its very
  *     top, the line comes into view where it stands, the page not scrolled;
  *     a real choice of 2026 on the year picker, then of Q1 on the part picker
@@ -477,8 +484,11 @@ const BOOK2 = { projects: B2_PROJECTS, rows: B2_ROWS };
 // Jobs With Entries once every row is in, and while only the last 90 days are.
 const B2_WITH = new Set(B2_ROWS.map(r => r._projectId)).size;
 const B2_RECENT = 30;
-// In Progress's 2026 by month: each job in its crew's month.
-const B2_IP_2026 = [['Aug 2026', '1'], ['Jul 2026', '1'], ['Jun 2026', '1'], ['May 2026', '1']];
+// In Progress's 2026 by month: each job in its crew's month, and the
+// deliveries logged ahead of the crews — Sewickley Heights' Feb 10, Penn
+// Borough's Mar 5, Ligonier Valley's Apr 8 — in theirs, rows of spend alone.
+const B2_IP_2026 = [['Aug 2026', '1'], ['Jul 2026', '1'], ['Jun 2026', '1'], ['May 2026', '1'],
+                    ['Apr 2026', '0'], ['Mar 2026', '0'], ['Feb 2026', '0']];
 
 // ── A third book: the first, two jobs with nothing but a delivery, and a ───
 // ── completed job filed by hand whose entries are all recent ───────────────
@@ -511,7 +521,7 @@ const BOOK3 = { projects: PROJECTS.concat(G_PROJECTS), rows: ROWS.concat(G_ROWS)
 // the year it is filed under: but for the entries to come, it would count
 // them there. Not Hand-Filed Field, filed under 2026, which has none in hand.
 const LOAD_LINE = 'Daily entries more than 90 days old could not be loaded from the server yet, so the costs and margins '
-  + `here leave them out, and Brookside Field, filed under ${G3_YEAR} with Set years, counts its entries on Cost Booked on `
+  + `here leave them out, and Brookside Field, filed under ${G3_YEAR} with Set years, counts its entries on `
   + 'their own dates for now; the page keeps trying.';
 
 const JOB  = Object.fromEntries(PROJECTS.concat(ADDED, LATER, B2_PROJECTS, G_PROJECTS).map(p => [p.id, p]));
@@ -520,6 +530,93 @@ const contractOf = id => Number(JOB[id]['contract-value'] || 0);
 const bidOf      = id => JOB[id].bidItems[0].unit_cost;
 const actualOf   = id => ROWS.filter(r => r._projectId === id).reduce((s, r) => s + Number(r.total_cost), 0);
 const sumOf = (ids, f) => ids.reduce((s, id) => s + f(id), 0);
+// Where a stage's cost counts (_homePeriodView): each daily entry of a job in
+// the stage, in the row its own date puts it in, whatever row the job counts
+// in — its year, or within the chosen year its month: "month not set" where
+// the month cannot be read, as the day-first 14/05/2025's cannot, and out of
+// a quarter or a month. This book has no entry without a date and no
+// completed job filed by hand under a year all its entries follow, which
+// would count with the job; Awarded carries no cost.
+const FULL_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+                     'November', 'December'];
+const MM12 = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0'));
+const monthsOf = part => (/^Q[1-4]$/.test(part) ? MM12.slice((Number(part[1]) - 1) * 3, Number(part[1]) * 3)
+  : /^\d\d$/.test(part) ? [part] : MM12);
+const periodOf = name => {
+  if (name === null) return { year: '', part: '' };
+  let m = /^(\d{4})$/.exec(name);
+  if (m) return { year: m[1], part: '' };
+  m = /^(Q[1-4]) (\d{4})$/.exec(name);
+  if (m) return { year: m[2], part: m[1] };
+  m = /^(\w+) (\d{4})$/.exec(name);
+  return { year: m[2], part: String(FULL_MONTHS.indexOf(m[1]) + 1).padStart(2, '0') };
+};
+const entryKey = (date, period) => {
+  let x = /^(\d{4})-(\d{2})-\d{2}$/.exec(date), y, mm;
+  if (x) { y = x[1]; mm = x[2]; } else if ((x = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(date))) { y = x[3]; mm = x[1].padStart(2, '0'); }
+  else return null;
+  if (!period.year) return y;
+  if (y !== period.year) return null;
+  if (!MM12.includes(mm)) return period.part ? null : `${y}-?`;
+  return monthsOf(period.part).includes(mm) ? `${y}-${mm}` : null;
+};
+const keyLabel = k => (k === '' ? 'No date' : /^\d{4}$/.test(k) ? k : /\?$/.test(k) ? `${k.slice(0, 4)}, month not set`
+  : `${FULL_MONTHS[Number(k.slice(5)) - 1].slice(0, 3)} ${k.slice(0, 4)}`);
+// Newest first, a row with no date or no month last.
+const keyOrder = (a, b) => { const l = k => k === '' || /\?$/.test(k); return (l(a) - l(b)) || (a < b ? 1 : a > b ? -1 : 0); };
+// The stage each job of the book is in, from the every-year view.
+const stageOfJob = id => ['done', 'ip', 'aw'].find(st => V_ALL[st].some(r => r[2].includes(id)));
+// { row: cost } for a stage under the period, over the book's rows.
+const costRows = (st, period, rows = ROWS) => {
+  const out = {};
+  if (st === 'aw') return out;
+  for (const r of rows) {
+    if (stageOfJob(r._projectId) !== st) continue;
+    const k = entryKey(r.date, period);
+    if (k !== null) out[k] = (out[k] || 0) + Number(r.total_cost);
+  }
+  return out;
+};
+// The card's note on where its cost counts, as it should read for the jobs
+// a view holds (`want`, its rows of jobs): said where a job's cost counts
+// apart from it, or a job counted outside the period brings cost into it.
+const VERB = { done: 'finished', ip: 'started' }, SPEND = { done: 'cost', ip: 'spend' };
+const HEAD = { done: 'Actual Cost', ip: 'Actual Spend' };
+const costNote = (st, want, name, rows = ROWS) => {
+  if (st === 'aw') return '';
+  const period = periodOf(name), byMonth = Boolean(period.year), unit = byMonth ? 'month' : 'year';
+  const rowOfJob = Object.fromEntries(want[st].flatMap(([k, , ids]) => ids.map(id => [id, k])));
+  let split = 0, out = 0, awayJobs = 0, awayCost = 0, awayNone = 0;
+  // In a quarter or a month, the jobs of its year with no month: its whole
+  // year's "month not set" row.
+  const yearRows = period.part && YEAR_VIEW[period.year] ? YEAR_VIEW[period.year][st] : [];
+  const noMonth  = new Set(yearRows.filter(([k]) => /\?$/.test(k)).flatMap(([, , ids]) => ids));
+  const ids = [...new Set(rows.map(r => r._projectId))].filter(id => stageOfJob(id) === st);
+  for (const id of ids) {
+    const keys = rows.filter(r => r._projectId === id).map(r => [entryKey(r.date, period), Number(r.total_cost)]);
+    if (id in rowOfJob) {
+      const gone = keys.filter(([k]) => k === null).reduce((s, [, c]) => s + c, 0);
+      if (keys.some(([k]) => k !== null && k !== rowOfJob[id]) || gone) { split++; out += gone; }
+    } else if (keys.some(([k]) => k !== null)) {
+      awayJobs++; awayCost += keys.filter(([k]) => k !== null).reduce((s, [, c]) => s + c, 0);
+      if (noMonth.has(id)) awayNone++;
+    }
+  }
+  if (!split && !awayJobs) return '';
+  const have = n => (n === 1 ? 'has' : 'have'), jobs = n => `${n} job${n === 1 ? '' : 's'}`;
+  const parts = [`${SPEND[st][0].toUpperCase()}${SPEND[st].slice(1)} counts in the ${unit} each daily entry is dated, and invoices in the ${unit} each is dated; a job's contract and bid budget stay in the ${unit} it ${VERB[st]}.`];
+  if (split && !byMonth) parts.push(`${jobs(split)} ${have(split)} ${SPEND[st]} dated outside the year ${split === 1 ? 'it' : 'they'} ${VERB[st]} in: hover ${HEAD[st]} to see where it counts.`);
+  if (split && byMonth) parts.push(`${jobs(split)} ${VERB[st]} in ${name} ${have(split)} ${SPEND[st]} dated in other months${out ? `, ${money0(out)} of it outside ${name}.` : '.'}`);
+  if (awayJobs) {
+    const outside = awayJobs - awayNone;
+    const whose = !awayNone ? `${jobs(awayJobs)} ${VERB[st]} outside it`
+                : !outside ? `${jobs(awayNone)} in ${period.year} with no month`
+                : `${jobs(awayJobs)}: ${outside} ${VERB[st]} outside it, ${awayNone} in ${period.year} with no month`;
+    parts.push(`${money0(awayCost)} here is ${SPEND[st]} dated in ${name} on ${whose}.`);
+  }
+  if (byMonth) parts.push(`Cost Booked, below, has all the money spent in ${name}.`);
+  return parts.join(' ');
+};
 // Cost Booked's total: every entry, or a year's by the entries' own dates (no
 // job in this book is filed by hand under a year its entries all follow).
 const costIn = y => ROWS.filter(r => !y || r.date.slice(0, 4) === y).reduce((s, r) => s + Number(r.total_cost), 0);
@@ -579,6 +676,8 @@ const V_JUL_2025 = { done: [], ip: [], aw: [] };
 const V_2024 = { done: [['2024-10', 'Oct 2024', ['c12']]], ip: [], aw: [] };
 // 2023: no job counts in it, one older entry is dated in it.
 const V_2023 = { done: [], ip: [], aw: [] };
+// Each year's whole view, for the jobs of the year with no month.
+const YEAR_VIEW = { 2026: V_2026, 2025: V_2025, 2024: V_2024, 2023: V_2023 };
 // Q1 2026 once a poll has brought the job added to the index.
 const V_Q1_ADDED = { ...V_Q1_2026,
   done: [['2026-03', 'Mar 2026', ['c1', 'c2', 'c3']], ['2026-02', 'Feb 2026', ['c20']], ['2026-01', 'Jan 2026', ['c4']]] };
@@ -609,12 +708,14 @@ const MONTH_TIP = {
 };
 // In Progress's breakdowns with 2026 chosen say of the month what its card's
 // tooltip does: its Jobs total, and a month row's.
-const IP_TOT_HOW = `${MONTH_TIP.ip} Each job counts in its one month, whole. Only the jobs whose start date falls in 2026 are `
+const IP_TOT_HOW = `${MONTH_TIP.ip} Each job counts in its one month: its contract and bid budget with it, while its spend counts in the month each daily entry is dated, and its invoices in the month each is dated. Only the jobs whose start date falls in 2026 are `
   + 'here, with the rest of 2026\'s, those with no month, in the "month not set" row.';
-const IP_ROW_HOW = `${MONTH_TIP.ip} Every figure on this row is these jobs added up, each counted whole, whatever dates their daily entries carry.`;
+const IP_ROW_HOW = `${MONTH_TIP.ip} The contract and bid budget on this row are these jobs'; spend counts in the month each daily entry is dated, and invoices in the month each is dated, whatever job they are on.`;
+const DONE_ROW_HOW = `${MONTH_TIP.done} The contract and bid budget on this row are these jobs'; cost counts in the month each daily entry is dated, and invoices in the month each is dated, whatever job they are on.`;
+const doneTotHow = n => `${MONTH_TIP.done} Each job counts in its one month: its contract and bid budget with it, while its cost counts in the month each daily entry is dated, and its invoices in the month each is dated. Only the jobs whose finish date falls in ${n} `;
 // The year picker's tooltip: Cost Booked counts the entries of a completed job
 // filed under an earlier year with Set years, every one dated after it, there.
-const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this period, and Cost Booked to the entries dated in it, '
+const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this period, with the cost and invoices dated in it, and Cost Booked to the entries dated in it, '
                  + 'except a completed job filed under an earlier year with Set years whose every entry is dated after that year: '
                  + 'its entries count in that year';
 // The Set years panel's first words: what filing a job by hand changes, and
@@ -624,8 +725,8 @@ const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this perio
 const SET_YEARS_INTRO = 'Choose the year a job counts in on the Home tab — tick several and move them together, or set one at a '
   + 'time. Its Start Date, Projected Completion and daily entries are not changed, and it keeps the month of its own date — a '
   + 'completed job\'s Projected Completion, another\'s Start Date — where that falls in the year. A completed job filed under a '
-  + 'year that every one of its daily entries is dated after — history keyed in late — counts them on Cost Booked in that '
-  + 'year, with no month, and so any entry added to it later that is dated after that year, a warranty visit too; one dated '
+  + 'year that every one of its daily entries is dated after — history keyed in late — counts them in that year, with the '
+  + 'job on Completed and with no month on Cost Booked, and so any entry added to it later that is dated after that year, a warranty visit too; one dated '
   + 'in or before that year puts them all back on their own dates. From dates goes back to reading the job\'s dates.';
 // The notes on a year's jobs with no month, which say why: filed by hand, no
 // date of the stage's own kind that says when it happened, or a month that
@@ -645,12 +746,6 @@ const ROW_NOTE_2025 = 'The "2025, month not set" row holds 2 jobs with no month:
                     + 'and 1 whose finish date has a month that cannot be read.';
 const OUT_NOTE_2025 = n => '2 jobs in 2025 have no month (1 with no finish date in 2025 and 1 whose finish date has a month '
                          + `that cannot be read), so they are not in ${n}.`;
-// Narrowed, the cards with spend say they count each job whole, and where
-// the money spent in the period is.
-const WHOLE = {
-  done: n => `Each job counts whole: its full bid budget and cost, whatever month its entries are dated in. Cost Booked, below, has the money spent in ${n}.`,
-  ip:   n => `Each job counts whole: its full bid budget and its spend to date, whatever month its entries are dated in. Cost Booked, below, has the money spent in ${n}.`,
-};
 // The figures a row and the totals carry, by stage (Awarded has no spend).
 const SUMMED     = { done: ['jobs', 'contract', 'bid', 'actual', 'profit'],
                      ip:   ['jobs', 'contract', 'bid', 'actual', 'profit'],
@@ -1107,11 +1202,21 @@ const draftOf = page => page.evaluate(() => {
 // says it counts, and for a stage with nothing in the period the line saying
 // so. `name` is the period's name ("Q1 2026"); null for every year, where rows
 // are years.
+// A view's rows as they should stand: its rows of jobs, as written, and a
+// row of cost alone wherever its jobs' entries are dated in the period and
+// no job of the stage counts. [[key, label, ids]], newest first.
+function wantRows(st, want, name) {
+  const cost = costRows(st, periodOf(name));
+  return [...new Set([...want[st].map(r => r[0]), ...Object.keys(cost)])].sort(keyOrder)
+    .map(k => want[st].find(r => r[0] === k) || [k, keyLabel(k), []]);
+}
+// The labels of the rows a stage's jobs count in, not those of cost alone.
+const jobLabelsOf = (v, st) => (v[st] ? v[st].rows.filter(r => money(r.cells.jobs) > 0).map(r => r.label) : null);
 function viewProblems(v, want, name) {
   const bad = [];
   const monthly = name !== null;
   for (const st of STAGES) {
-    const card = v[st], rows = want[st];
+    const card = v[st], cost = costRows(st, periodOf(name)), rows = wantRows(st, want, name);
     if (!card) { bad.push(`${st}: no card`); continue; }
     if (card.basis !== (monthly ? BY_MONTH : BY_YEAR)[st]) bad.push(`${st}: counted "${card.basis}"`);
     if (!rows.length) {
@@ -1132,7 +1237,7 @@ function viewProblems(v, want, name) {
       const r = card.rows[i];
       if (r.key !== key) bad.push(`${st} ${label}: row key "${r.key}"`);
       const exp = { jobs: jobIds.length, contract: sumOf(jobIds, contractOf), bid: sumOf(jobIds, bidOf) };
-      if (st !== 'aw') exp.actual = sumOf(jobIds, actualOf);
+      if (st !== 'aw') exp.actual = cost[key] || 0;
       for (const f in exp) if (money(r.cells[f]) !== exp[f]) bad.push(`${st} ${label} ${f}: ${r.cells[f]}, want ${exp[f]}`);
     });
   }
@@ -1245,8 +1350,8 @@ async function run(browser, cfg) {
     headAll && same(headAll.filters, ['', thisYear]) && same(headAll.names, yearJobs(thisYear)) && headAll.closed,
     headAll && `${JSON.stringify(headAll.filters)}: ${headAll.names.length} listed`);
   ok('  the Set years panel says a job filed by hand keeps the month of its own date where that falls in the year, and that '
-    + 'a completed job filed under a year every one of its entries is dated after counts them on Cost Booked there, with no '
-    + 'month, "and so any entry added to it later that is dated after that year, a warranty visit too; one dated in or before '
+    + 'a completed job filed under a year every one of its entries is dated after counts them there, with the job on Completed and with no '
+    + 'month on Cost Booked, "and so any entry added to it later that is dated after that year, a warranty visit too; one dated in or before '
     + 'that year puts them all back on their own dates"',
     headAll && headAll.intro === SET_YEARS_INTRO, headAll && JSON.stringify(headAll.intro));
 
@@ -1264,8 +1369,10 @@ async function run(browser, cfg) {
     && same(part.opts.map(o => o[0]), PART_VALUES) && part.opts[0][1] === 'Whole year'
     && part.opts[1][1].startsWith('Q1') && part.opts[5][1] === 'January' && part.opts[16][1] === 'December',
     `before: ${partBefore}, chose 2026: ${got2026}, ${JSON.stringify(part && part.opts.slice(0, 6))}`);
-  ok('choosing 2026 turns each card\'s rows into months, newest first, labelled like "Mar 2026"',
-    got2026 && STAGES.every(st => same(labelsOf(v26, st), V_2026[st].map(r => r[1]))),
+  ok('choosing 2026 turns each card\'s rows into months, newest first, labelled like "Mar 2026" — the months its jobs count '
+    + 'in, and those their entries are dated in',
+    got2026 && STAGES.every(st => same(labelsOf(v26, st), wantRows(st, V_2026, '2026').map(r => r[1])))
+    && STAGES.every(st => same(jobLabelsOf(v26, st), V_2026[st].map(r => r[1]))),
     STAGES.map(st => `${st}: ${(labelsOf(v26, st) || []).join(', ')}`).join(' | '));
   ok('  the first column is headed Month, where it read Year',
     STAGES.every(st => all0[st].head === 'Year' && v26[st] && v26[st].head === 'Month'),
@@ -1305,16 +1412,38 @@ async function run(browser, cfg) {
       && !v26[st].rows.some(r => r.key === '' || r.label === 'No date')),
     STAGES.map(st => `${st}: ${(labelsOf(v26, st) || []).join(', ')}`).join(' | '));
   const jan = v26.done && v26.done.rows.find(r => r.key === '2026-01');
-  ok('  a job counts whole in its month: New Year Field\'s December entry is in January\'s actual cost',
-    jan && money(jan.cells.actual) === 230000, jan && jan.cells.actual);
+  ok('  a job\'s cost counts in the month it is dated: January\'s actual cost is New Year Field\'s Jan 2 entry ($110,000) and '
+    + 'the Jan 12 one ($60,000) of Carryover Field, finished in 2025 — not New Year Field\'s December 2025 entry, which counted in '
+    + 'January till 2026-12-01',
+    jan && money(jan.cells.actual) === 170000 && money(jan.cells.jobs) === 1, jan && `${jan.cells.jobs} jobs, ${jan.cells.actual}`);
   ok('  each card\'s note says who is in its "month not set" row and why: filed by hand, or no date of the stage\'s own kind '
     + 'that says when it happened ("2 with no finish date in 2026", "2 with no start date in 2026")',
     STAGES.every(st => noteOf(v26, st).includes(ROW_NOTE_2026[st])), STAGES.map(st => `${st}: ${noteOf(v26, st)}`).join(' | '));
-  ok('  Completed and In Progress say each job counts whole, and point to Cost Booked for the money spent in 2026; '
-    + 'Awarded, with nothing spent, does not; nor does any card every year',
-    noteOf(v26, 'done').endsWith(WHOLE.done('2026')) && noteOf(v26, 'ip').endsWith(WHOLE.ip('2026'))
-    && !/counts whole/.test(noteOf(v26, 'aw')) && STAGES.every(st => !/counts whole/.test(noteOf(all0, st))),
-    STAGES.map(st => `${st}: ${noteOf(v26, st)}`).join(' | '));
+  // Worked out by hand: of 2026's completed jobs, Peters Twp, Hempfield
+  // Baseball, New Year, Seneca Valley, Norwin Soccer, Entry-Dated, Hand-Filed
+  // and Start-Dated have cost in another month — $400,000 + $120,000 +
+  // $280,000 of it before 2026 — and Carryover Field, finished in 2025,
+  // brings its $60,000 dated Jan 12; Franklin Regional and Greensburg Track
+  // started in 2026 with spend in later months, and Latrobe Multi, started
+  // in 2025, brings $50,000 dated Jan 15.
+  const NOTE_26 = {
+    done: 'Cost counts in the month each daily entry is dated, and invoices in the month each is dated; a job\'s contract and bid budget stay in the month it '
+      + 'finished. 8 jobs finished in 2026 have cost dated in other months, $800,000 of it outside 2026. $60,000 here is cost '
+      + 'dated in 2026 on 1 job finished outside it. Cost Booked, below, has all the money spent in 2026.',
+    ip: 'Spend counts in the month each daily entry is dated, and invoices in the month each is dated; a job\'s contract and bid budget stay in the month it '
+      + 'started. 2 jobs started in 2026 have spend dated in other months. $50,000 here is spend dated in 2026 on 1 job started '
+      + 'outside it. Cost Booked, below, has all the money spent in 2026.',
+  };
+  ok('  Completed and In Progress say each entry\'s cost counts in the month it is dated, how many jobs\' cost is split, how much '
+    + 'falls outside 2026 or comes from jobs counted outside it, and point to Cost Booked for the money spent in 2026; Awarded, '
+    + 'with no cost on it, does not; every year, each says how many jobs have cost dated outside the year they count in',
+    noteOf(v26, 'done').endsWith(NOTE_26.done) && noteOf(v26, 'ip').endsWith(NOTE_26.ip)
+    && costNote('done', V_2026, '2026') === NOTE_26.done && costNote('ip', V_2026, '2026') === NOTE_26.ip
+    && !/counts in the/.test(noteOf(v26, 'aw')) && !/counts whole/.test(noteOf(v26, 'done') + noteOf(all0, 'done'))
+    && noteOf(all0, 'done').endsWith('5 jobs have cost dated outside the year they finished in: hover Actual Cost to see where it counts.')
+    && noteOf(all0, 'ip').endsWith('1 job has spend dated outside the year it started in: hover Actual Spend to see where it counts.')
+    && ['done', 'ip'].every(st => noteOf(all0, st).endsWith(costNote(st, V_ALL, null))) && !/counts in the/.test(noteOf(all0, 'aw')),
+    STAGES.map(st => `${st}: ${noteOf(v26, st)} // every year: ${noteOf(all0, st)}`).join(' | '));
 
   // ── The breakdowns of a year's months ──
   const tips = {};
@@ -1352,7 +1481,9 @@ async function run(browser, cfg) {
     && row('ip|2026-02', 'Franklin Regional').cells['Counted by'] === BASIS.ip1
     && Boolean(v26.ip) && !v26.ip.rows.some(r => r.key === '2026-12'),
     JSON.stringify([row('done|2026-03', 'Peters Twp Field').cells, tipNames(tips['done|2026-05']), tipNames(tips['done|2026-07'])]));
-  const rowKeys = st => (v26[st] ? v26[st].rows.map(r => r.key) : []);
+  // The months a job of the stage counts in — not a row of cost alone, a
+  // month its jobs' entries are dated in that holds none of them.
+  const rowKeys = st => (v26[st] ? v26[st].rows.filter(r => money(r.cells.jobs) > 0).map(r => r.key) : []);
   ok('a job with no date of its stage\'s own kind has no month: the completed job with only a Start Date (Feb 16) and the job '
     + 'in progress with only a Projected Completion (Aug 28) are in 2026\'s "month not set" rows, not February\'s or August\'s',
     row('done|2026-?', 'Start-Only Field').cells['Counted by'] === BASIS.c13
@@ -1396,7 +1527,7 @@ async function run(browser, cfg) {
     marTip && marTip.pinned && marTip.head === 'Completed · Mar 2026' && marTip.rows.length === 3 && marTip.act === '',
     marTip && `${marTip.head}: "${marTip.act}"`);
   ok('  and explains the month, as the card\'s tooltip does',
-    marTip && marTip.how === `${MONTH_TIP.done} Every figure on this row is these jobs added up, each counted whole, whatever dates their daily entries carry.`,
+    marTip && marTip.how === DONE_ROW_HOW,
     marTip && marTip.how);
   const mnsAct = { done: "Set years for 2026's completed jobs", ip: "Set years for 2026's jobs in progress",
                    aw: "Set years for 2026's awarded jobs" };
@@ -1417,13 +1548,16 @@ async function run(browser, cfg) {
   await closeTip(page);
   const prevSum = prev ? prev.hl.map(money).filter(x => x !== null).reduce((s, x) => s + x, 0) : null;
   const peters  = prev && prev.rows.find(r => r.name === 'Peters Twp Field');
-  ok('hovering a month\'s figure previews its jobs, adding up to it: March\'s actual cost, $1,405,000',
+  // March: Peters Twp's Mar 18 $420,000, Hempfield Baseball's Mar 4
+  // $230,000, No Contract Job's Mar 24 $95,000.
+  ok('hovering a month\'s figure previews its jobs, adding up to it: March\'s actual cost, $745,000, the entries dated in March',
     prev && !prev.pinned && prev.head === 'Completed · Mar 2026'
     && same(tipNames(prev), ['Hempfield Baseball', 'No Contract Job', 'Peters Twp Field'])
-    && money(prevShown) === 1405000 && prevSum === 1405000,
+    && money(prevShown) === 745000 && prevSum === 745000,
     prev && `${prev.head}: ${tipNames(prev).join(', ')} = ${prevSum} / ${prevShown}`);
-  ok('  a job whose entries span years shows the split, and still counts whole in March',
-    peters && peters.subs.includes('entries: 2025 $400,000 · 2026 $420,000') && peters.cells['Actual Cost'] === '$820,000',
+  ok('  a job whose entries span years shows the split, its March entry alone counting in March: "entries: Mar 2026 $420,000 · '
+    + 'outside 2026 $400,000"',
+    peters && peters.subs.includes('entries: Mar 2026 $420,000 · outside 2026 $400,000') && peters.cells['Actual Cost'] === '$420,000',
     peters && JSON.stringify(peters));
 
   const keys26 = (await keysIn(page)).filter(k => /^2026-/.test(rowOfKey(k)) || rowOfKey(k) === '*');
@@ -1437,7 +1571,7 @@ async function run(browser, cfg) {
   ok('the year\'s Jobs total is headed "Completed · 2026" and lists its jobs month by month, those with no month last',
     tot26 && tot26.head === 'Completed · 2026' && tot26.heads[1] === 'Month'
     && same(tot26.rows.map(r => [r.name, r.cells.Month]), order)
-    && tot26.how === `${MONTH_TIP.done} Each job counts in its one month, whole. Only the jobs whose finish date falls in 2026 `
+    && tot26.how === `${doneTotHow('2026')}`
       + 'are here, with the rest of 2026\'s, those with no month, in the "month not set" row.',
     tot26 && `${tot26.head}: ${tot26.rows.map(r => `${r.name} (${r.cells.Month})`).join(', ')} / ${tot26.how}`);
   ok('  a whole year: it offers Set years for them',
@@ -1468,7 +1602,7 @@ async function run(browser, cfg) {
   ok('  the jobs with no month leave, with a note saying why: the hand-filed one, and the two with only a Start Date, one of '
     + 'them February\'s',
     STAGES.every(st => vQ1[st] && !vQ1[st].rows.some(r => /\?$/.test(r.key)) && noteOf(vQ1, st).includes(OUT_NOTE_2026[st]('Q1 2026')))
-    && vQ1.done && !vQ1.done.rows.some(r => r.key === '2026-02'),
+    && vQ1.done && !(jobLabelsOf(vQ1, 'done') || []).includes('Feb 2026'),
     STAGES.map(st => `${st}: ${noteOf(vQ1, st)}`).join(' | '));
   ok('  a stage with no job in the quarter says so: "No awarded job is set to start in Q1 2026."',
     vQ1.aw && vQ1.aw.empty === 'No awarded job is set to start in Q1 2026.' && !vQ1.aw.rows.length
@@ -1477,15 +1611,17 @@ async function run(browser, cfg) {
     vQ1.done && /1 job with no contract value is counted/.test(vQ1.done.note || '')
     && !/substantially complete/.test(vQ1.done.note || '') && /substantially complete/.test(v26.done ? v26.done.note || '' : ''),
     vQ1.done && vQ1.done.note);
-  ok('  and Completed and In Progress point to Cost Booked for the money spent in Q1 2026',
-    noteOf(vQ1, 'done').endsWith(WHOLE.done('Q1 2026')) && noteOf(vQ1, 'ip').endsWith(WHOLE.ip('Q1 2026')),
+  ok('  and Completed and In Progress say where Q1 2026\'s cost counts — out of the quarter too — and point to Cost Booked for the '
+    + 'money spent in it',
+    noteOf(vQ1, 'done').endsWith(costNote('done', V_Q1_2026, 'Q1 2026')) && noteOf(vQ1, 'ip').endsWith(costNote('ip', V_Q1_2026, 'Q1 2026'))
+    && /\$520,000 of it outside Q1 2026/.test(noteOf(vQ1, 'done')) && /\$210,000 of it outside Q1 2026/.test(noteOf(vQ1, 'ip')),
     `${noteOf(vQ1, 'done')} | ${noteOf(vQ1, 'ip')}`);
   await clickFig(page, 'done|*|jobs');
   const totQ1 = await readTip(page);
   await closeTip(page);
   ok('  the Jobs total is headed "Completed · Q1 2026", lists its 4 jobs, and offers no Set years',
     totQ1 && totQ1.head === 'Completed · Q1 2026' && totQ1.rows.length === 4 && totQ1.act === ''
-    && totQ1.how === `${MONTH_TIP.done} Each job counts in its one month, whole. Only the jobs whose finish date falls in Q1 2026 are here.`,
+    && totQ1.how === `${doneTotHow('Q1 2026')}are here.`,
     totQ1 && `${totQ1.head}: ${totQ1.rows.length} jobs, "${totQ1.act}" / ${totQ1.how}`);
 
   // ── A month ──
@@ -1495,9 +1631,10 @@ async function run(browser, cfg) {
   ok('March keeps only the jobs finished in March (not the bidding or on-hold jobs dated then); '
     + 'In Progress and Awarded say they have none', gotMar && !marBad.length, marBad.slice(0, 6).join(' | '));
   const mt = vMar.done ? vMar.done.tiles : {};
-  ok('  its Completed totals are those three jobs\': $1,740,000 contract, $1,450,000 bid, $1,405,000 actual',
+  ok('  its Completed totals are those three jobs\' contract and bid budget, $1,740,000 and $1,450,000, and the cost dated in '
+    + 'March, $745,000',
     money((mt.contract || {}).value) === 1740000 && money((mt.bid || {}).value) === 1450000
-    && money((mt.actual || {}).value) === 1405000 && (mt.jobs || {}).sub === 'finished in March 2026',
+    && money((mt.actual || {}).value) === 745000 && (mt.jobs || {}).sub === 'finished in March 2026',
     JSON.stringify(mt));
   ok('  and the jobs with no month are said not to be in March 2026',
     noteOf(vMar, 'done').includes(OUT_NOTE_2026.done('March 2026')), noteOf(vMar, 'done'));
@@ -1548,9 +1685,25 @@ async function run(browser, cfg) {
   const octBad = viewProblems(vOct, V_OCT_2026, 'October 2026');
   ok('October 2026 holds the job in progress due in December and first worked Oct 5, and no completed job: the one counted by '
     + 'its June start and last worked Oct 19 has no month, and Completed\'s note says the jobs with none are not in October',
-    gotOct && !octBad.length && noteOf(vOct, 'done') === OUT_NOTE_2026.done('October 2026')
+    // Start-Dated Field's Oct 19 entry, $80,000, counts in October: the job
+    // is in 2026 with no month.
+    gotOct && !octBad.length
+    && noteOf(vOct, 'done') === [OUT_NOTE_2026.done('October 2026'), costNote('done', V_OCT_2026, 'October 2026')].filter(Boolean).join(' ')
+    && /\$80,000 here is cost dated in October 2026 on 1 job in 2026 with no month\./.test(noteOf(vOct, 'done'))
     && noteOf(vOct, 'ip').includes(OUT_NOTE_2026.ip('October 2026')),
     `${octBad.slice(0, 4).join(' | ')} / ${noteOf(vOct, 'done')} / ${noteOf(vOct, 'ip')}`);
+  // Its breakdown names that job by its own row, "2026, month not set", and
+  // says it is not counted in October — not that it finished in another month.
+  await clickFig(page, 'done|2026-10|actual');
+  const octTip = await page.evaluate(() => {
+    const t = document.querySelector('.stage-tip.pinned');
+    const tx = e => (e ? e.textContent.replace(/\s+/g, ' ').trim() : '');
+    return t ? { note: tx(t.querySelector('.stage-tip-note')), subs: [...t.querySelectorAll('tbody .stage-tip-sub')].map(tx) } : null;
+  });
+  await closeTip(page);
+  ok('  its breakdown names that job "finished in 2026, month not set", and says it is not counted in Oct 2026, not that it finished in another month',
+    !!octTip && octTip.subs.includes('finished in 2026, month not set — only its cost dated here counts here')
+    && octTip.note.includes('1 job not counted in Oct 2026 adds only its cost dated here.'), JSON.stringify(octTip));
 
   // ── Either side of a New Year ──
   const gotDec = await pick(page, 'year', '2025') && await pick(page, 'part', '12');
@@ -1582,7 +1735,8 @@ async function run(browser, cfg) {
   const s25 = yearSumProblems(v25, all0, '2025');
   ok('  the job whose one date is a day-first entry (14/05/2025) stays in 2025, in its "month not set" row, with a note; '
     + 'the month rows add up to 2025 under All years',
-    got25w && same(labelsOf(v25, 'done'), V_2025.done.map(r => r[1])) && noteOf(v25, 'done').includes(ROW_NOTE_2025)
+    got25w && same(labelsOf(v25, 'done'), wantRows('done', V_2025, '2025').map(r => r[1]))
+    && same(jobLabelsOf(v25, 'done'), V_2025.done.map(r => r[1])) && noteOf(v25, 'done').includes(ROW_NOTE_2025)
     && !s25.sumBad.length && !s25.rowBad.length,
     `${(labelsOf(v25, 'done') || []).join(', ')} / ${noteOf(v25, 'done')} / ${s25.sumBad.concat(s25.rowBad).join(' | ')}`);
   // The fallback reads the job's own kind of date in the year it counts in.
@@ -1593,7 +1747,7 @@ async function run(browser, cfg) {
   ok('a completed job counted by its Start Date (Sep 15, 2025) and last worked in January 2026 has no finish in 2025 to take a '
     + 'month from: it is in 2025\'s "month not set" row, not September\'s, and the note says "1 with no finish date in 2025"',
     got25w && mns25 && same(tipNames(mns25), [NAME('c14'), NAME('c16')].sort()) && c16.cells['Counted by'] === BASIS.c16
-    && same(c16.subsBy['Counted by'], []) && !(labelsOf(v25, 'done') || []).includes('Sep 2025')
+    && same(c16.subsBy['Counted by'], []) && !(jobLabelsOf(v25, 'done') || []).includes('Sep 2025')
     && noteOf(v25, 'done').includes('1 with no finish date in 2025'),
     `${mns25 ? `${mns25.head}: ${tipNames(mns25).join(', ')}` : 'no breakdown'}; counted by "${c16.cells['Counted by']}"; `
     + `${(labelsOf(v25, 'done') || []).join(', ')} / ${noteOf(v25, 'done')}`);
@@ -2010,7 +2164,7 @@ async function typeAhead(browser, cfg) {
   }
   const vBad = viewProblems(r.v, V_2023, '2023');
   ok('typing "20" on the year picker, the older rows landing, then "23" within the type-ahead second chooses 2023 — a year '
-    + `only those rows bring — on the same picker, its cards empty and Cost Booked ${money0(costIn('2023'))}`,
+    + `only those rows bring — on the same picker, its cards holding no job — Completed only that entry's cost — and Cost Booked ${money0(costIn('2023'))}`,
     r.asked && !r.held.includes('2023') && r.tabs > 0 && r.mid.on === 'year' && r.inTime
     && r.end.on === 'year' && r.end.kept && r.end.year === '2023' && !vBad.length && r.cost === costIn('2023'),
     `attempt ${r.attempt}; years while held: ${r.held.join(',')}; after "20": ${r.mid.year}, ${focusText(r.mid)}; rows landed `
@@ -2256,7 +2410,7 @@ async function closedList(browser, cfg) {
       const v4Bad = viewProblems(await readView(page), V_2023, '2023');
       const cost4 = money(await shownOf(page, 'cost|*|total'));
       ok(`  so, closed with ${by} and clicked open again, the list offers 2023: ArrowDown ${downs} times and Enter choose it, the `
-        + `period kept and stored 2023, its cards empty and Cost Booked ${money0(costIn('2023'))}, that year's one entry`,
+        + `period kept and stored 2023, its cards holding no job — Completed only that entry's cost — and Cost Booked ${money0(costIn('2023'))}, that year's one entry`,
         s1.open && s3.open && years3.includes('2023') && !s4.open && s4.value === '2023' && s4.period === '2023/'
         && s4.stored === stored('2023') && !v4Bad.length && cost4 === costIn('2023'),
         `opened again: ${pickerText(s3)}, listing ${years3.join(',')}; after ${downs} ArrowDown(s) and Enter: ${pickerText(s4)}; `
@@ -2514,7 +2668,9 @@ async function secondBook(browser, cfg) {
     const tE = await tipOf(page, 'done|2024-?|year');
     ok(`  ${d3}, complete with no dates and filed by hand under 2024, the year of its one daily entry (08/12/2024), has no `
       + 'month: an entry gives none to a year set by hand — "2024, month not set" (control)',
-      got24 && same(rowsOf(v24, 'done'), [['2024, month not set', '1']]) && same(countedOf(tE, d3), ['year set by hand']),
+      // Its one entry, dated in 2024 and so no history keyed in late, counts
+      // in August, the month it is dated: a row of cost alone.
+      got24 && same(rowsOf(v24, 'done'), [['Aug 2024', '0'], ['2024, month not set', '1']]) && same(countedOf(tE, d3), ['year set by hand']),
       `2024: ${JSON.stringify(rowsOf(v24, 'done'))}; counted by ${JSON.stringify(countedOf(tE, d3))}`);
 
     // ── A job in progress begins with its first entry of work ──
@@ -2659,7 +2815,7 @@ async function failingRows(browser, cfg) {
     ok('a line first in the stack, over the stage cards, set apart by a yellow left border, says the older entries could not be '
       + 'loaded, that the costs and margins there leave them out, and names the completed job filed with Set years whose entries '
       + 'in hand are all dated after that year — not Hand-Filed Field, which has none in hand: "Daily entries more than 90 days '
-      + `old could not be loaded … and Brookside Field, filed under ${G3_YEAR} with Set years, counts its entries on Cost Booked `
+      + `old could not be loaded … and Brookside Field, filed under ${G3_YEAR} with Set years, counts its entries `
       + 'on their own dates for now; the page keeps trying."',
       failedIn && l0.first && l0.count === 1 && l0.text === LOAD_LINE && l0.border === LINE_BORDER,
       `${lineText(l0)}${l0.count ? `; left border ${l0.border}` : ''}`);
@@ -2749,7 +2905,7 @@ async function failingRows(browser, cfg) {
     ok('  and In Progress\'s basis and Year column tooltips, and its Jobs breakdown, read the year so: "…else its first daily '
       + 'entry of work (with none yet, its first daily entry)…"',
       vAll.ip && vAll.ip.basisTip === YEAR_TIP.ip && vAll.ip.headTip === YEAR_TIP.ip && totAll
-      && totAll.how === `${YEAR_TIP.ip} Each job counts in its one year, whole.`,
+      && totAll.how === `${YEAR_TIP.ip} Each job counts in its one year: its contract and bid budget with it, while its spend counts in the year each daily entry is dated, and its invoices in the year each is dated.`,
       `basis: "${vAll.ip && vAll.ip.basisTip}" / Year: "${vAll.ip && vAll.ip.headTip}" / how: "${totAll && totAll.how}"`);
     ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
   } finally {
@@ -2796,6 +2952,9 @@ const screenOf = page => page.evaluate(() => {
   const t = _stageTip;
   return { ip: head ? at(head) : null, line: tx(line), lineAt: line ? at(line) : null,
            room: line && first ? Math.round(first.getBoundingClientRect().top - line.getBoundingClientRect().top) : null,
+           // The cards above In Progress, from the first card's top to its head:
+           // they grow as older rows land, a year of cost alone among them.
+           above: head && first ? Math.round(head.getBoundingClientRect().top - first.getBoundingClientRect().top) : null,
            tip: t ? { pinned: t.pinned, key: t.key, top: at(t.el), fig: document.contains(t.anchor) ? at(t.anchor) : null,
                       onFigure: t.anchor === document.querySelector(`#home-content [data-sb="${t.key}"]`) } : null,
            scroll: Math.round(vv ? vv.pageTop : scrollY),
@@ -2933,8 +3092,10 @@ async function keepPhone(browser, cfg, say) {
     const went = await drawnAfter(page, false, o.nRows);
     const s4 = await screenOf(page);
     say.ok('  and when the line goes, the page\'s try again landing with every row, the head stays where it was, within 2 px: '
-      + 'the page scrolls back up by the line\'s height and the gap under it',
-      came && tried && went && s3.ip !== null && s3.ip >= 0 && near(s4.ip, s3.ip) && near(s3.scroll - s4.scroll, s3.room),
+      + 'the page scrolls back up by the line\'s height and the gap under it, less what the cards above it grew by as the rows '
+      + 'landed (a year of cost alone on Completed)',
+      came && tried && went && s3.ip !== null && s3.ip >= 0 && near(s4.ip, s3.ip)
+      && near(s3.scroll - s4.scroll, s3.room - (s4.above - s3.above)),
       `the try asked for: ${tried}, landed: ${went}; before: ${screenText(s3)}; after: ${screenText(s4)}; scrolled by `
       + `${s4.scroll - s3.scroll}`);
     say.ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
@@ -2962,9 +3123,10 @@ async function keepDesk(browser, cfg, say) {
     const s3 = await screenOf(page);
     say.ok('on a 1500 × 1000 screen, scrolled with the mouse wheel until In Progress\'s head is near the top, it stays where it '
       + 'was, within 2 px, both when the line comes over the cards (the older rows\' read failing) and when it goes (the try '
-      + 'again landing): the page scrolls by the line\'s height and the gap under it, down and back up',
+      + 'again landing): the page scrolls by the line\'s height and the gap under it, down and back up — back up less what the '
+      + 'cards above it grew by as the rows landed',
       asked && s1.ip !== null && s1.ip >= 0 && s1.ip < 200 && came && near(s2.ip, s1.ip) && near(s2.scroll - s1.scroll, s2.room)
-      && tried && went && near(s3.ip, s2.ip) && near(s2.scroll - s3.scroll, s2.room),
+      && tried && went && near(s3.ip, s2.ip) && near(s2.scroll - s3.scroll, s2.room - (s3.above - s2.above)),
       `older rows asked for: ${asked}; before: ${screenText(s1)}; the line came: ${came}: ${screenText(s2)}; the try asked `
       + `for: ${tried}, landed: ${went}: ${screenText(s3)}`);
     say.ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));

@@ -7,13 +7,13 @@
  * Run: node scripts/test-home-scroll-keep-browser.js
  *      (skips cleanly when playwright is not installed: npm i --no-save playwright)
  *      KEEP_ONLY=turf,phone runs only that page (turf, paving) or scenario
- *      (band, control, phone, grow, grow-phone, foot); KEEP_DEBUG=1 prints
- *      what each passing check measured too.
+ *      (band, control, phone, grow, grow-phone, foot, foot-phone);
+ *      KEEP_DEBUG=1 prints what each passing check measured too.
  *
- * Jobs by Stage & Year is a stack of cards: Completed, In Progress, Awarded
- * and Cost Booked. While the daily entries older than 90 days cannot be read
- * from the server, one line goes first in the stack, over the cards, and it
- * goes once a try again reads them. Each time the tab is drawn anew, and the
+ * Jobs by Stage & Year is a stack of cards: Completed, In Progress, Awarded,
+ * Cost Booked and Invoiced vs Cost. While the daily entries older than 90
+ * days cannot be read from the server, one line goes first in the stack,
+ * over the cards, and it goes once a try again reads them. Each time the tab is drawn anew, and the
  * browser has nothing to hold the scroll to: a figure a PM was reading, or
  * about to tap, moved by the line's height, and a card being read moved as a
  * card above it grew with the older entries landing. The page now holds,
@@ -59,19 +59,40 @@
  *     card above the screen: the Activity Log stays within 2 px as the line
  *     comes and as it goes, and the Upcoming Deadlines, once shown, never
  *     show "Loading…" again — each draw keeps them as last drawn until they
- *     are read again.
+ *     are read again;
+ *   - on a 390 × 844 phone, a smaller book shown as Q4 2026, the page's foot
+ *     close under the cards: scrolled with touch drags to the very foot of
+ *     the page, then back down the screen until Invoiced vs Cost's November
+ *     row is at its top — the window still at its foot, the screen part way
+ *     up it — with a breakdown a real tap pinned open on the row's Invoiced
+ *     figure. The try again landing takes the line, and the cards' notes on
+ *     the entries that could not load, away: the page is drawn shorter by
+ *     more than the window was from its foot, so the browser pulls the window
+ *     up to the new foot and moves the screen down within it. The row stays
+ *     within 1 px on the screen, and the breakdown open on its figure, within
+ *     2 px of where it was; (control) the reader's own scroll then closes it
+ *     — with the mouse wheel, since a touch off the breakdown closes it by
+ *     itself.
  *
- * The version before (fa8e8c1) got these wrong, and those checks fail on it:
- * it kept the cards in place only where the first card's top was above the
- * top of the window (the layout viewport), and only by that card's top. So
- * with Completed's head under the bars on a desktop screen, or above a phone's
- * screen while its top was not above the window's, the line moved every
- * figure by its height, a pinned breakdown with its figure; a card above the
- * one being read, growing, moved that one by as much; and each draw put
- * "Loading…" in the Upcoming Deadlines until they were read again, which
+ * Up to fa8e8c1 the page got the first four of these wrong, and those checks
+ * fail on it: it kept the cards in place only where the first card's top was
+ * above the top of the window (the layout viewport), and only by that card's
+ * top. So with Completed's head under the bars on a desktop screen, or above
+ * a phone's screen while its top was not above the window's, the line moved
+ * every figure by its height, a pinned breakdown with its figure; a card
+ * above the one being read, growing, moved that one by as much; and each draw
+ * put "Loading…" in the Upcoming Deadlines until they were read again, which
  * shortened the page: at its foot the browser's clamp of the scroll undid the
  * keeping, and the Activity Log moved by the line's height as it came, and
  * by more as it went. Checks marked (control) pass on it too.
+ *
+ * Up to 38ce949 the page read where the part held stands in the window (the
+ * layout viewport), not on the screen, so on the phone near the foot of the
+ * page the screen's move down the window passed for the row's own: it
+ * scrolled by 12 px down, which the window at its new foot could not go, the
+ * November row went up the screen by 87 px, and the browser's own scroll
+ * closed the breakdown. Those two checks of the last scenario fail on it;
+ * its controls pass.
  *
  * Harness (see test-home-stage-period-browser.js): served over HTTP, every API
  * stubbed, and fct_division must match the page or it bounces to
@@ -163,6 +184,24 @@ const DEADLINES = [
   ['Punch list walk, Franklin Regional', '2026-12-11', 'Franklin Regional'],
 ].map(([message, d, project], i) => ({ id: 61 + i, message, deadline_date: d, project_name: project,
   author_user: 'hudockben', created_at: '2026-11-2' + i + 'T15:00:00Z' }));
+// The book, shown as the page first shows it: every year.
+const BOOK = { projects: PROJECTS, rows: ROWS, deadlines: DEADLINES, period: null };
+// A smaller one, for the page's foot to come close under the cards: Old Entry
+// Field, whose only entry is from 2021, and Riverside Sod, in progress, with
+// its four entries in the last 90 days and two invoices, dated October and
+// November 2026; no deadlines. Shown as Q4 2026, where the 2021 entry makes
+// no row: what is under the cards is short enough that, the window scrolled
+// to its foot, the screen can show the rows of Invoiced vs Cost, the last
+// card, a month each.
+const SMALL = {
+  projects: PROJECTS.filter(p => p.id === 'c6' || p.id === 'ip1').map(p => (p.id !== 'ip1' ? p : { ...p, invoices: [
+    { id: 'iv1', date: '2026-10-15', amount: '80000', number: '1041', note: '' },
+    { id: 'iv2', date: '2026-11-16', amount: '60000', number: '1042', note: '' },
+  ] })),
+  rows: ROWS.filter(r => r._projectId === 'c6' || r._projectId === 'ip1'),
+  deadlines: [],
+  period: { year: '2026', part: 'Q4' },
+};
 
 // ── The page ────────────────────────────────────────────────────────────────
 // Reads of the daily rows with no 'since', steered: the recovery pass's (the
@@ -179,17 +218,19 @@ const gates = fail => {
   return g;
 };
 
-async function openPage(ctx, cfg, g) {
+async function openPage(ctx, cfg, g, book = BOOK) {
   const page = await ctx.newPage();
   const errors = [];
   let full = 0;   // reads of the daily rows with no 'since' and no job
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.dismiss().catch(() => {}));
-  await page.addInitScript(({ t, division }) => {
+  await page.addInitScript(({ t, division, period }) => {
     localStorage.setItem('fct_token', t);
     localStorage.setItem('fct_user', JSON.stringify({ id: 7, username: 'hudockben', role: 'admin',
       companyCode: 'FCT', isPlatformAdmin: true, allowedDivisions: ['turf', 'paving', 'kiewit'] }));
     localStorage.setItem('fct_division', division);
+    // The period the stage cards show, where the book has one (HOME_PERIOD_KEY).
+    if (period) localStorage.setItem('fct_home_period_' + division, JSON.stringify(period));
     // Mathis's greeting, seen: no bubble over the page.
     ['turf', 'paving', 'kiewit', 'personal'].forEach(d => sessionStorage.setItem('fct_mathis_nudge_' + d, '1'));
     // The Upcoming Deadlines: how many times the page asked for them, how many
@@ -211,7 +252,7 @@ async function openPage(ctx, cfg, g) {
       if (/Loading/.test(el.textContent)) { if (dl.shown) dl.loadingAfter++; }
       else if (el.querySelector('.dl-post')) dl.shown = true;
     }).observe(document, { childList: true, subtree: true });
-  }, { t: TOKEN, division: cfg.division });
+  }, { t: TOKEN, division: cfg.division, period: book.period });
   await page.route('**/api/**', async route => {
     const req = route.request();
     const u   = new URL(req.url());
@@ -223,7 +264,7 @@ async function openPage(ctx, cfg, g) {
       if (m !== 'GET') return json({ ok: true });
       const since = u.searchParams.get('since') || '';
       const pid = u.searchParams.get('projectId') || '';
-      let rows = ROWS;
+      let rows = book.rows;
       if (pid) rows = rows.filter(r => r._projectId === pid);
       else if (since) rows = rows.filter(r => r.date >= since);
       else if ((await g.full(++full)) === 'fail') {
@@ -231,15 +272,15 @@ async function openPage(ctx, cfg, g) {
       }
       return json({ rows: rows.map(r => ({ ...r })), hasMore: false });
     }
-    if (p === '/api/deadlines') return json(m === 'GET' ? { deadlines: DEADLINES } : { ok: true });
+    if (p === '/api/deadlines') return json(m === 'GET' ? { deadlines: book.deadlines } : { ok: true });
     if (p === '/api/data/_batch') {
       const keys = (u.searchParams.get('keys') || '').split(',');
       const values = {};
-      for (const pr of PROJECTS) if (keys.includes(cfg.project + pr.id)) values[cfg.project + pr.id] = JSON.parse(JSON.stringify(pr));
+      for (const pr of book.projects) if (keys.includes(cfg.project + pr.id)) values[cfg.project + pr.id] = JSON.parse(JSON.stringify(pr));
       if (keys.includes(cfg.lists)) values[cfg.lists] = { equipment: [], employees: [], suppliers: [] };
       return json({ values });
     }
-    if (p === '/api/data/' + cfg.index) return json({ value: { ids: PROJECTS.map(pr => pr.id), _ts: 7000 } });
+    if (p === '/api/data/' + cfg.index) return json({ value: { ids: book.projects.map(pr => pr.id), _ts: 7000 } });
     if (m === 'PUT' && p.startsWith('/api/data/')) return json({ ok: true });
     if (p.startsWith('/api/data/')) return json({ value: null });
     return json({});
@@ -264,15 +305,17 @@ async function scrollRest(page) {
   }
 }
 // Every read of the deadlines the page asked for answered and written in
-// place, and the deadlines shown. Whether that came about within `ms`.
+// place, and the deadlines shown — or, for a book with none, that there are
+// none. Whether that came about within `ms`.
 const deadlinesIn = (page, ms = 10000) => page.waitForFunction(() => window.__dl.written >= window.__dl.asked
-  && Boolean(document.querySelector('#deadline-posts .dl-post')), null, { timeout: ms, polling: 50 })
+  && (Boolean(document.querySelector('#deadline-posts .dl-post'))
+    || /No deadlines yet/.test((document.getElementById('deadline-posts') || {}).textContent || '')), null, { timeout: ms, polling: 50 })
   .then(() => true, () => false);
 // The tab drawn, the boot settled, the deadlines shown and the older rows
 // asked for (held). False when they were not asked for.
-async function booted(page, g) {
+async function booted(page, g, book = BOOK) {
   await page.waitForFunction(n => typeof projectsList !== 'undefined' && projectsList.length === n
-    && Boolean(document.querySelector('#home-content .stage-card')), PROJECTS.length, { timeout: 30000 });
+    && Boolean(document.querySelector('#home-content .stage-card')), book.projects.length, { timeout: 30000 });
   await page.evaluate(() => _bootReady).catch(() => {});
   const asked = await Promise.race([g.asked.p.then(() => true), sleep(20000).then(() => false)]);
   await deadlinesIn(page);
@@ -281,12 +324,12 @@ async function booted(page, g) {
   return asked;
 }
 // The draw after a read of the older rows answered: the line there or not
-// (`line`), every row in when `all`, no redraw waiting, the deadlines it read
-// written, the page's own scroll done and at rest. Whether that came about
-// within `ms`.
-async function drawnAfter(page, line, all, ms = 15000) {
+// (`line`), every row of the book in when `all`, no redraw waiting, the
+// deadlines it read written, the page's own scroll done and at rest. Whether
+// that came about within `ms`.
+async function drawnAfter(page, line, all, { ms = 15000, book = BOOK } = {}) {
   const done = await page.waitForFunction(([want, n]) => Boolean(document.querySelector('#home-content .stage-load-note')) === want
-    && (n === null || getAllDailyRows().length === n) && _jobFiguresTimer === null, [line, all ? ROWS.length : null],
+    && (n === null || getAllDailyRows().length === n) && _jobFiguresTimer === null, [line, all ? book.rows.length : null],
   { timeout: ms, polling: 20 }).then(() => true, () => false);
   const read = await deadlinesIn(page);
   await frames(page);
@@ -295,10 +338,10 @@ async function drawnAfter(page, line, all, ms = 15000) {
 }
 // The page's try again, asked for within 12 s (it is due two seconds after
 // the failure), then let answer.
-async function tryLanded(page, g) {
+async function tryLanded(page, g, book = BOOK) {
   const tried = await Promise.race([g.tryAsked.p.then(() => true), sleep(12000).then(() => false)]);
   g.go.open();
-  return { tried, went: await drawnAfter(page, false, true) };
+  return { tried, went: await drawnAfter(page, false, true, { book }) };
 }
 
 // Where things stand. Positions named `…At` are on the screen, from its top
@@ -624,6 +667,128 @@ async function pageFoot(browser, cfg, say) {
   }
 }
 
+// ── A phone near the foot of the page, the page drawn shorter ───────────────
+// Invoiced vs Cost's November row, by its first figure (the month's own), and
+// the row's Invoiced figure, which the reader pins open.
+const NOV = 'inv|2026-11|year', NOV_FIG = 'inv|2026-11|amount';
+// Where things stand on the phone: `y`, the window's scroll, and `max`, how
+// far it goes; `vo`, how far down the window the screen is, and `room`, how
+// far it can be (the window's height less the screen's). Positions named
+// `…At` are on the screen, from its top. `held`, the part of a card the page
+// reads as the one to keep where it stands across a draw (_homeKeepRead), by
+// its key.
+const footOf = page => page.evaluate(([rk, fk]) => {
+  const vv = window.visualViewport, off = vv ? vv.offsetTop : 0;
+  const r1 = v => Math.round(v * 10) / 10;
+  const box = el => el.getBoundingClientRect();
+  const lab = document.querySelector(`#home-content [data-sb="${rk}"]`);
+  const row = lab && lab.closest('tr');
+  const fig = document.querySelector(`#home-content [data-sb="${fk}"]`);
+  const k = typeof _homeKeepRead === 'function' ? _homeKeepRead() : null;
+  const t = _stageTip;
+  return {
+    y: r1(scrollY), max: document.documentElement.scrollHeight - innerHeight, vo: r1(off),
+    room: r1(vv ? innerHeight - vv.height : 0), vh: r1(vv ? vv.height : innerHeight),
+    rowAt: row ? r1(box(row).top - off) : null,
+    // The figure's middle on the screen, to tap.
+    fig: fig ? { x: r1(box(fig).left + box(fig).width / 2 - (vv ? vv.offsetLeft : 0)), y: r1(box(fig).top + box(fig).height / 2 - off) } : null,
+    held: k ? (k.part ? k.part.key : `card ${k.held} by its ${k.edge}`) : null,
+    line: Boolean(document.querySelector('#home-content .stage-load-note')),
+    tip: t ? { pinned: t.pinned, key: t.key, at: r1(box(t.el).top - off), bottomAt: r1(box(t.el).bottom - off),
+               onFigure: Boolean(fig) && t.anchor === fig } : null,
+  };
+}, [NOV, NOV_FIG]);
+
+async function footPhone(browser, cfg, say) {
+  say.head(`\n${cfg.file}: a 390 × 844 phone near the foot of the page, Q4 2026, as the page is drawn shorter under the reader`);
+  const ctx = await browser.newContext(PHONE);
+  const g = gates(true);
+  const { page, errors } = await openPage(ctx, cfg, g, SMALL);
+  try {
+    const asked = await booted(page, g, SMALL);
+    const cdp = await ctx.newCDPSession(page);
+    // The older rows' read fails: the line comes over the cards.
+    g.come.open();
+    const came = await drawnAfter(page, true, false, { book: SMALL });
+    // Touch drags up the screen, on its left edge, to the very foot of the
+    // page: the screen goes as far down the window as it can, then the window
+    // to its foot.
+    for (let i = 0; i < 30; i++) {
+      const s = await footOf(page);
+      if (s.y >= s.max - 0.5 && s.vo >= s.room - 0.5) break;
+      await drag(page, cdp, 20, 700, 150);
+    }
+    const s0 = await footOf(page);
+    // Then back down the screen until the November row's top is 6 to 26 px
+    // under the screen's: the screen goes up the window, which stays at its
+    // foot.
+    for (let i = 0; i < 20; i++) {
+      const s = await footOf(page);
+      if (s.rowAt === null || Math.abs(s.rowAt - 16) <= 10) break;
+      if (s.rowAt < 16) await drag(page, cdp, 20, 300, 300 + Math.min(450, Math.round(16 - s.rowAt + 15)));
+      else await drag(page, cdp, 20, 650, 650 - Math.min(450, Math.round(s.rowAt - 16 + 15)));
+    }
+    const s1 = await footOf(page);
+    // A real tap on the row's Invoiced figure, where it stands on the screen.
+    if (s1.fig) await page.touchscreen.tap(s1.fig.x, s1.fig.y);
+    await page.waitForFunction(k => Boolean(_stageTip && _stageTip.pinned && _stageTip.key === k), NOV_FIG, { timeout: 4000 }).catch(() => {});
+    await scrollRest(page);
+    const s2 = await footOf(page);
+    // In place: the window at its foot, the screen up it with room to go
+    // down, and at its top the November row, the part the page holds.
+    const inPlace = s => s.y >= s.max - 0.5 && s.room - s.vo >= 20 && s.rowAt !== null && s.rowAt >= 0 && s.rowAt <= 40
+      && s.held === 'row ' + NOV;
+    const there = inPlace(s1) && inPlace(s2) && s2.line;
+    // The try again lands with every row: the line goes, and the cards'
+    // notes on the entries that could not load.
+    const { tried, went } = await tryLanded(page, g, SMALL);
+    const s3 = await footOf(page);
+    const shorter = s3.max < s2.y;
+    say.ok('(control) scrolled with touch drags to the very foot of the page, then back down the screen until Invoiced vs Cost\'s '
+      + 'November row is at its top: the window at its foot, the screen part way up it, the row the part of the card the page '
+      + 'holds; the try again landing draws the page shorter by more than the window was from its foot',
+      asked && came && there && tried && went && shorter,
+      `older rows asked for: ${asked}; the line came: ${came}; at the foot: the window at ${s0.y} of ${s0.max}, the screen `
+      + `${s0.vo} px down it of ${s0.room}; in place: ${there} (the window at ${s2.y} of ${s2.max}, the screen ${s2.vo} px down it, `
+      + `the row at ${s2.rowAt} on it, held: ${s2.held}); the try asked for: ${tried}, landed: ${went}; the window's foot `
+      + `${s2.max} → ${s3.max}`);
+    say.ok('  the November row stays within 1 px on the screen as the try again lands, the browser pulling the window up to the '
+      + 'new foot and moving the screen down within it',
+      there && went && shorter && near(s3.rowAt, s2.rowAt, 1),
+      `the row ${moved(s2.rowAt, s3.rowAt)}; the window ${s2.y} → ${s3.y} (its foot ${s2.max} → ${s3.max}), the screen `
+      + `${s2.vo} → ${s3.vo} px down it`);
+    say.ok('  a breakdown pinned open on the row\'s Invoiced figure by a real tap stays open through the draw, on its figure, '
+      + 'within 2 px of where it was on the screen: neither the browser\'s scroll to the new foot nor the page\'s own closes it',
+      there && went && shorter && pinnedOn(s2.tip, NOV_FIG) && pinnedOn(s3.tip, NOV_FIG) && near(s3.tip.at, s2.tip.at),
+      `tapped at ${s1.fig ? `${s1.fig.x},${s1.fig.y}` : 'nothing: no figure'}: ${tipText(s2.tip)}; the try landed: ${tipText(s3.tip)}`);
+    // The reader's own scroll, with the mouse wheel — no touch, which closes
+    // a pinned breakdown by itself — away from the breakdown (pinned again
+    // first if it closed): up, past the top of the window, so that the
+    // window scrolls.
+    if (!pinnedOn(s3.tip, NOV_FIG) && s3.fig) {
+      await page.touchscreen.tap(s3.fig.x, s3.fig.y);
+      await page.waitForFunction(k => Boolean(_stageTip && _stageTip.pinned && _stageTip.key === k), NOV_FIG, { timeout: 4000 }).catch(() => {});
+      await scrollRest(page);
+    }
+    const s4 = await footOf(page);
+    const awayY = Math.round(s4.tip && s4.tip.bottomAt < s4.vh - 60 ? (s4.tip.bottomAt + s4.vh) / 2 : s4.vh / 2);
+    await page.mouse.move(20, awayY);
+    await page.mouse.wheel(0, -Math.round(s4.vo + 80));
+    const closed = await page.waitForFunction(() => !_stageTip && !document.querySelector('.stage-tip'), null, { timeout: 3000 })
+      .then(() => true, () => false);
+    await scrollRest(page);
+    const s5 = await footOf(page);
+    say.ok('  (control) the reader\'s own scroll afterwards closes it',
+      pinnedOn(s4.tip, NOV_FIG) && s5.y < s4.y && closed,
+      `${tipText(s4.tip)}; the wheel up at 20,${awayY}: the window ${s4.y} → ${s5.y}, the screen ${s4.vo} → ${s5.vo} px down it; `
+      + `breakdown ${closed ? 'closed' : 'still open'}`);
+    say.ok('  with no page errors (control)', !errors.length, errors.join(' | '));
+  } finally {
+    g.free();
+    await ctx.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch(fs.existsSync(CHROME) ? { executablePath: CHROME } : {});
   try {
@@ -640,6 +805,7 @@ async function pageFoot(browser, cfg, say) {
       add('grow',    say => cardAbove(browser, cfg, say, false));
       add('grow-phone', say => cardAbove(browser, cfg, say, true));
       add('foot',    say => pageFoot(browser, cfg, say));
+      add('foot-phone', say => footPhone(browser, cfg, say));
     }
     // Three side by side: each waits on the page's own two-second timers.
     const says = jobs.map(() => reporter());
