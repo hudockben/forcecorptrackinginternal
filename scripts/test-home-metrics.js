@@ -165,7 +165,10 @@
  * below that line, by its top, or, every card being above it, the last
  * card's bottom, read before the write; the window is scrolled by its
  * change after it (_homeScrollKeep), before a pinned breakdown is found
- * again; the scroll listener lets that one scroll pass, and a reader's still
+ * again. Where it stands is read on the screen — less visualViewport.offsetTop,
+ * read again after the write — since the browser's clamp of the scroll to a
+ * page written shorter under a reader near its foot moves a phone's screen
+ * down the window, a move the keep took for the card's own; the scroll listener lets that one scroll pass, and a reader's still
  * closes the breakdown. The deadlines are carried across the write as last
  * shown (#deadline-posts), "Loading…" only on the tab's first draw: put in
  * their place, it shortened the page under a reader at its foot, and the
@@ -797,7 +800,11 @@ const STAGE_TILES = {
 // Round 10: the card is read at the very top of renderHomeTab, before the
 // phone's project cards above the tab are drawn anew, whose change of height
 // moved the stage cards too (_homeKeepRead), and put back after the write
-// (_homeKeepApply). It was read just before the write (round 9).
+// (_homeKeepApply). It was read just before the write (round 9). Since
+// 2026-12-01 both read where it stands on the screen, less how far down the
+// window the screen is (visualViewport.offsetTop): read in the window, the
+// screen moved down it by the browser's clamp of the scroll passed for the
+// card's own move, and was cancelled against what the page lost above it.
 const KEEP_BEFORE = [
   "  // Read before the phone's project cards above the tab are drawn anew: their",
   '  // change of height moves the stage cards too (_homeKeepRead).',
@@ -3808,7 +3815,8 @@ for (const file of STAGE_FILES) {
   // `chrome`, the page's own bars drawn before the tab (its sticky header
   // and tab bar), and `vv` the screen's own top within the page
   // (visualViewport.offsetTop; no visualViewport where left out, as in
-  // jsdom). With `dl`, the deadlines' place in the new markup
+  // jsdom), or [before the write, after it] where the browser's clamp of the
+  // scroll moves the screen down the window as the page is written shorter. With `dl`, the deadlines' place in the new markup
   // (<!--deadline-posts-->) is renderHomeTab's own line, run where it reads
   // dlPosts, and what it holds after the write is said (dl in the result).
   const pickersHTML = (y, part) => `<span class="stage-period"><select aria-label="Period: year">${['', '2027', '2026', '2025']
@@ -3844,7 +3852,12 @@ for (const file of STAGE_FILES) {
         return { top, bottom, left: 0, right: 0, x: 0, y: top, width: 0, height: bottom - top };
       };
     }
-    if (vv !== undefined) Object.defineProperty(window, 'visualViewport', { configurable: true, value: { offsetTop: vv, pageTop: vv } });
+    if (vv !== undefined) {
+      // Once the tab is written (the log says so), the screen's top after it.
+      const [v0, v1] = Array.isArray(vv) ? vv : [vv, vv];
+      const vTop = () => (log.some(l => l.startsWith('written')) ? v1 : v0);
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: { get offsetTop() { return vTop(); }, get pageTop() { return vTop(); } } });
+    }
     const pickers = () => [...document.querySelectorAll('#home-content .stage-period select')];
     const was = pickers(), log = [];
     if (focus !== null) was[focus].focus();
@@ -4057,6 +4070,45 @@ for (const file of STAGE_FILES) {
   ];
   domCheck('  (control) and scrolls nothing where the first card\'s top is at or below the top of what the reader can see: the bars\' bottom, a phone\'s screen top',
     () => seenMisses(NOT_HELD).length === 0, () => seenMisses(NOT_HELD).join(' | '));
+  // On a phone showing part of a page laid out wider than its screen, a draw
+  // that makes the page shorter under a reader near its foot has the browser
+  // pull the window up to the new foot and move the screen down the window
+  // as far as it can (vv: [before the write, after it]). Read in the window,
+  // that move of the screen passed for the card's own, and was cancelled
+  // against what the page lost above the part held: the keep scrolled by
+  // nothing, or the wrong way, and the part went up the screen by as much.
+  // As measured on a 390 × 844 phone: the line over the cards gone (157 px),
+  // the window pulled up as much, the screen moved down it 88 → 223 — the
+  // first card's 2026 row, at 120 in the window before the write and after
+  // it, was 32 down the screen, and is 103 above it. Seen at 100, the bars'
+  // bottom.
+  const clampRun = ({ vv, was, now }) => {
+    const tops = { line: -999, header: H47, 'tab-bar': T100, ...was, ...now };
+    return writeTab({ shows: { year: '2026', part: 'Q2' }, period: { year: '2026', part: 'Q2' }, focus: null,
+      before: partsTab('old', true, false), html: partsTab('new', false, false), tops, vv,
+      chrome: '<header data-at="header">header</header><nav class="tab-bar" data-at="tab-bar">tabs</nav>' }).log;
+  };
+  const CLAMP_PARTS = { old0: [-300, 400], old0h: [-300, -260], old0r26: [120, 150], old0r25: [150, 180], old0n: [180, 400], old1: [414, 800], old1h: [414, 454] };
+  const clampNow = Object.fromEntries(Object.entries(CLAMP_PARTS).map(([k, r]) => [k.replace('old', 'new'), r]));
+  const CLAMPED = [
+    ['the measured case: the first card\'s 2026 row held by its top, the screen moved down the window 88 → 223 as the window was pulled up by what the page lost above the row: scrolled up by the screen\'s move',
+     () => clampRun({ vv: [88, 223], was: CLAMP_PARTS, now: clampNow }), WHOLE_THEN('window scrolled by -135')],
+    ['  every card above what can be seen, the last card\'s foot held: the cards above it 116 shorter, the window pulled up 87 — to the new foot — and the screen moved down it 143 → 230',
+     () => seenRun({ header: H47, tabBar: T100, vv: [143, 230], was: [[-900, -500], [-486, 127.6]], now: [[-860, -460], [-446, 98.4]] }),
+     WHOLE_THEN('window scrolled by -116')],
+  ];
+  const clampMisses = cases => cases.filter(([, run, want]) => run() !== want).map(([what, run]) => `${what.trim()}: ${run()}`);
+  domCheck('  where things stand is read on the screen, less how far down the window it is (visualViewport.offsetTop), before the write and again after it: on a phone, a draw that makes the page shorter under a reader near its foot moves the screen down the window — the browser\'s clamp of the scroll — and the part held stays where it stood on the screen; read in the window, the keep scrolled by nothing, or the wrong way',
+    () => clampMisses(CLAMPED).length === 0, () => clampMisses(CLAMPED).join(' | '));
+  const CLAMP_STILL = [
+    ['the same write, the screen where it was in the window (88): nothing to scroll',
+     () => clampRun({ vv: [88, 88], was: CLAMP_PARTS, now: clampNow }), WHOLE_THEN('')],
+    ['  the last card\'s foot, the screen where it was (143): the window\'s change alone',
+     () => seenRun({ header: H47, tabBar: T100, vv: [143, 143], was: [[-900, -500], [-486, 127.6]], now: [[-860, -460], [-446, 98.4]] }),
+     WHOLE_THEN('window scrolled by -29')],
+  ];
+  domCheck('  (control) and, the screen where it was in the window, the change in the window alone, as before',
+    () => clampMisses(CLAMP_STILL).length === 0, () => clampMisses(CLAMP_STILL).join(' | '));
   // The deadlines, as last drawn, are carried across the write until
   // loadDeadlines (a stand-in, 'deadlines') answers: renderHomeTab's own
   // dlPosts, read before the write, drawn by its own line for
@@ -4095,21 +4147,24 @@ for (const file of STAGE_FILES) {
   const scrollKeepSrc = optionalFunction(SRC, '_homeScrollKeep');
   const OWN_SCROLL = /document\.addEventListener\('scroll', e => \{\n(?:\s*\/\/[^\n]*\n)*\s*if \(_homeScrolledTo !== null && \(e\.target === document \|\| e\.target === document\.documentElement\)\) \{\n\s*const own = window\.scrollY === _homeScrolledTo;\n\s*_homeScrolledTo = null;\n\s*if \(own\) return;\n\s*\}\n\s*if \(_stageTip && !\(_stageTip\.pinned && _stageTip\.el\.contains\(e\.target\)\)\) _stageTipClose\(\);\n\s*\}, true\);/;
   const KEEP_HELPERS = [
-    "  const seen = Math.max(0, window.visualViewport ? window.visualViewport.offsetTop : 0,\n    ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));",
+    "  const vo = window.visualViewport ? window.visualViewport.offsetTop : 0;\n  const seen = Math.max(0, vo, ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));",
     '  if (cards[0].getBoundingClientRect().top >= seen) return null;',
     "  let held = cards.findIndex(c => c.getBoundingClientRect().bottom > seen), edge = 'top';\n  if (held < 0) { held = cards.length - 1; edge = 'bottom'; }",
+    // Where it stands, on the screen: less how far down the window it is.
+    '  const k = { held, edge, at: cards[held].getBoundingClientRect()[edge] - vo, part: null };',
     // Within the card, the first part the reader can see, held by its top or,
     // running under what can be seen, its foot; with none, the card's foot.
     "    const part = parts.find(el => el.getBoundingClientRect().bottom > seen);",
-    "      const r = part.getBoundingClientRect(), pe = r.top < seen ? 'bottom' : 'top';",
-    "    } else if (parts.length && cards[held].getBoundingClientRect().top < seen) {\n      k.edge = 'bottom';",
-    '  const by = part ? Math.round(part.getBoundingClientRect()[k.part.edge] - k.part.at)\n                  : Math.round(now.getBoundingClientRect()[k.edge] - k.at);\n  if (by) _homeScrollKeep(by);',
+    "      const r = part.getBoundingClientRect(), pe = r.top < seen ? 'bottom' : 'top';\n      k.part = { key: _homeKeepKey(part), edge: pe, at: r[pe] - vo };",
+    "    } else if (parts.length && cards[held].getBoundingClientRect().top < seen) {\n      k.edge = 'bottom';\n      k.at = cards[held].getBoundingClientRect().bottom - vo;",
+    // After the write, on the screen again: it may stand further down the window.
+    '  const vo = window.visualViewport ? window.visualViewport.offsetTop : 0;\n  const by = part ? Math.round(part.getBoundingClientRect()[k.part.edge] - vo - k.part.at)\n                  : Math.round(now.getBoundingClientRect()[k.edge] - vo - k.at);\n  if (by) _homeScrollKeep(by);',
   ];
   const KEEP_SRC = [
     ['_homeScrollKeep scrolls the window by the change, and marks where that scroll lands (_homeScrolledTo) only where it moved',
      () => /\nlet _homeScrolledTo = null;\nfunction _homeScrollKeep\(by\) \{/.test(SRC)
        && scrollKeepSrc === 'function _homeScrollKeep(by) {\n  const y = window.scrollY;\n  window.scrollBy(0, by);\n  _homeScrolledTo = window.scrollY !== y ? window.scrollY : null;\n}'],
-    ['renderHomeTab reads, before the write, the top of what the reader can see (seen: 0, the bottom of the header and tab bar, visualViewport.offsetTop) and, where the first card\'s top is above it, the card held — the first whose bottom is below it, by its top, else the last, by its bottom — and scrolls by that edge\'s change after the write',
+    ['renderHomeTab reads, before the write, the top of what the reader can see (seen: 0, the bottom of the header and tab bar, visualViewport.offsetTop) and, where the first card\'s top is above it, the card held — the first whose bottom is below it, by its top, else the last, by its bottom — where it stands on the screen (less visualViewport.offsetTop), and scrolls by that edge\'s change on the screen after the write, visualViewport.offsetTop read again',
      () => homeTail().includes(`\n${KEEP_WRITE}\n${KEEP_AFTER}\n`)
        && extractFunction(SRC, 'renderHomeTab').startsWith(`function renderHomeTab() {\n${KEEP_BEFORE}\n`)
        && KEEP_HELPERS.every(w => (optionalFunction(SRC, '_homeKeepRead') + optionalFunction(SRC, '_homeKeepApply')).includes(w))
@@ -4118,7 +4173,7 @@ for (const file of STAGE_FILES) {
     ['the scroll listener lets a scroll of the page that lands where _homeScrollKeep marked pass, once, the mark cleared either way, before it would close a breakdown',
      () => OWN_SCROLL.test(SRC) && (SRC.match(/_homeScrolledTo = /g) || []).length === 3],
   ];
-  check('  by its source: _homeScrollKeep scrolls the window by the change and marks where that scroll lands (_homeScrolledTo), only where it moved; renderHomeTab reads, before the write, the top of what the reader can see — 0, the bottom of the header and tab bar, visualViewport.offsetTop — and the card held there, and scrolls by its change after it; the scroll listener lets a page scroll that lands on the mark pass, once',
+  check('  by its source: _homeScrollKeep scrolls the window by the change and marks where that scroll lands (_homeScrolledTo), only where it moved; renderHomeTab reads, before the write, the top of what the reader can see — 0, the bottom of the header and tab bar, visualViewport.offsetTop — and the card held there, where it stands on the screen, and scrolls by its change on the screen after it; the scroll listener lets a page scroll that lands on the mark pass, once',
     () => KEEP_SRC.every(([, ok]) => ok()),
     () => `not so: ${KEEP_SRC.filter(([, ok]) => !ok()).map(([what]) => what).join('; ')}`);
   // The scroll listener, the page's own, in jsdom, with _homeScrollKeep, over
@@ -6196,11 +6251,13 @@ check('  (control) and both carry round 8\'s blocks word for word, as far as rou
 // left out of the job record saved and taken off a list read from storage;
 // and the PO syncs taking no read that stopped at a page for a job's history.
 const ROUND9_WORDS = [
-  ['the keep: the top of what the reader can see', "  const seen = Math.max(0, window.visualViewport ? window.visualViewport.offsetTop : 0,\n    ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));"],
+  // Since 2026-12-01 (later) where it stands is read on the screen, less how
+  // far down the window the screen is (vo), before the write and after it.
+  ['the keep: the top of what the reader can see', "  const vo = window.visualViewport ? window.visualViewport.offsetTop : 0;\n  const seen = Math.max(0, vo, ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));"],
   ['  the card held: the first whose bottom is below it, else the last by its bottom', "  let held = cards.findIndex(c => c.getBoundingClientRect().bottom > seen), edge = 'top';\n  if (held < 0) { held = cards.length - 1; edge = 'bottom'; }"],
   // Since 2026-12-01 within the card the first part the reader can see is
   // held (_homeKeepParts), the card's edge where the card drawn anew has none.
-  ['  the window scrolled by that edge\'s change', '                  : Math.round(now.getBoundingClientRect()[k.edge] - k.at);'],
+  ['  the window scrolled by that edge\'s change', '                  : Math.round(now.getBoundingClientRect()[k.edge] - vo - k.at);'],
   ['the deadlines as last drawn', "  const dlPosts  = (document.getElementById('deadline-posts') || {}).innerHTML\n    || '<div class=\"home-empty\" style=\"font-size:0.78rem\">Loading…</div>';"],
   ['  drawn in their place', '        <div id="deadline-posts">${dlPosts}</div>'],
   ['Set years: hy.same a Set from the panel\'s opening', 'checked: new Set(), moved: new Set(), same: new Set(), bulkYear: bulk === undefined ? null : bulk };'],

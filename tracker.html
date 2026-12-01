@@ -6660,25 +6660,35 @@ function _homeScrollKeep(by) {
    what the reader sees — a year of cost alone, as older rows land
    (_homePeriodView) — moved it otherwise: the card's top held, all below
    went down by the row. Where the card drawn anew has no such part, the
-   card's top holds, as before. */
+   card's top holds, as before.
+   Where it stands is read on the screen: from the window's top, less how far
+   down the window the screen is (vo, visualViewport.offsetTop). On a phone
+   showing part of a wider page, a draw that makes the page shorter under a
+   reader near its foot has the browser pull the window up to the new foot
+   and move the screen down within it. Read in the window, that move of the
+   screen passed for the card's own and was cancelled against what the page
+   lost above the part held: the keep scrolled by nothing, or the wrong way,
+   the part went up the screen by as much as the screen moved (135 px as the
+   line over the cards went), and the browser's scroll, unmarked
+   (_homeScrolledTo), closed a pinned breakdown. */
 function _homeKeepRead() {
   const cards = [...document.querySelectorAll('#home-content .stage-stack > .stage-card')];
   if (!cards.length) return null;
-  const seen = Math.max(0, window.visualViewport ? window.visualViewport.offsetTop : 0,
-    ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));
+  const vo = window.visualViewport ? window.visualViewport.offsetTop : 0;
+  const seen = Math.max(0, vo, ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));
   if (cards[0].getBoundingClientRect().top >= seen) return null;
   let held = cards.findIndex(c => c.getBoundingClientRect().bottom > seen), edge = 'top';
   if (held < 0) { held = cards.length - 1; edge = 'bottom'; }
-  const k = { held, edge, at: cards[held].getBoundingClientRect()[edge], part: null };
+  const k = { held, edge, at: cards[held].getBoundingClientRect()[edge] - vo, part: null };
   if (edge === 'top') {
     const parts = _homeKeepParts(cards[held]);
     const part = parts.find(el => el.getBoundingClientRect().bottom > seen);
     if (part) {
       const r = part.getBoundingClientRect(), pe = r.top < seen ? 'bottom' : 'top';
-      k.part = { key: _homeKeepKey(part), edge: pe, at: r[pe] };
+      k.part = { key: _homeKeepKey(part), edge: pe, at: r[pe] - vo };
     } else if (parts.length && cards[held].getBoundingClientRect().top < seen) {
       k.edge = 'bottom';
-      k.at = cards[held].getBoundingClientRect().bottom;
+      k.at = cards[held].getBoundingClientRect().bottom - vo;
     }
   }
   return k;
@@ -6696,8 +6706,11 @@ function _homeKeepApply(k) {
   const now = k ? document.querySelectorAll('#home-content .stage-stack > .stage-card')[k.held] : null;
   if (!now) return;
   const part = k.part ? _homeKeepParts(now).find(el => _homeKeepKey(el) === k.part.key) : null;
-  const by = part ? Math.round(part.getBoundingClientRect()[k.part.edge] - k.part.at)
-                  : Math.round(now.getBoundingClientRect()[k.edge] - k.at);
+  // On the screen, as _homeKeepRead read it: the write laid out (reading
+  // offsetTop lays it out), the screen may stand further down the window.
+  const vo = window.visualViewport ? window.visualViewport.offsetTop : 0;
+  const by = part ? Math.round(part.getBoundingClientRect()[k.part.edge] - vo - k.part.at)
+                  : Math.round(now.getBoundingClientRect()[k.edge] - vo - k.at);
   if (by) _homeScrollKeep(by);
 }
 
