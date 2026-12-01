@@ -569,6 +569,39 @@ async function dust(browser) {
     ok('  is sent again by the next hide', store.lists.employees.includes('Nora Quinn'), JSON.stringify(store.lists.employees));
     await ctx.close();
   }
+  {
+    console.log('\n[Dust: a UB rate and a profit margin whose saves failed, then the poll, then the tab hidden]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    ctl.fail = { 'PUT /api/dust-config': 503 };
+    await page.evaluate(() => onUbRateChange('0.46'));
+    await sleep(4500);
+    ok('its save failed', store.ub === 0.35 && await page.evaluate(() => _configPutInFlight === 0), String(store.ub));
+    ctl.fail = null;
+    // The poll's quiet spell after a config save, run out.
+    await page.evaluate(() => { _configChangedAt = 0; });
+    await show(page);
+    await sleep(1200);
+    ok('the poll read the config back, keeping the rate this tab has not saved',
+      await page.evaluate(() => _configLostSeq === 0 && Math.abs(ubRate - 0.46) < 1e-9));
+    await hide(page);
+    await sleep(700);
+    ok('  which the next hide sends', store.ub === 0.46, String(store.ub));
+    await show(page);
+    await sleep(800);
+    ctl.fail = { 'PUT /api/dust-config': 503 };
+    await page.evaluate(() => { document.getElementById('pm-base-gal').value = '333'; pmOnInput(); });
+    await sleep(4500);
+    ok('a profit margin whose save failed', store.pm.base_gal !== 333, JSON.stringify(store.pm));
+    ctl.fail = null;
+    await page.evaluate(() => { _configChangedAt = 0; });
+    await show(page);
+    await sleep(1200);
+    ok('  kept by the poll', await page.evaluate(() => _configLostSeq === 0 && profitMargin.base_gal === 333));
+    await hide(page);
+    await sleep(700);
+    ok('  and sent by the next hide', store.pm.base_gal === 333, JSON.stringify(store.pm));
+    await ctx.close();
+  }
 
   // ── A flush the moment the one before it is answered ─────────────────────
   {
