@@ -118,6 +118,12 @@ async function readProjectBlobs(sql, companyCode, indexKey, projKeyPrefix, legac
     SELECT value FROM app_data WHERE key = ${`${companyCode}:${indexKey}`}
   `;
   const idx = idxRow[0]?.value;
+  // An index that is there and empty is an index: the division has no job,
+  // every one deleted. The old single list below is read only when there is
+  // no index at all, as the pages read it (loadProjects). Read for an empty
+  // one, a deleted job's old copy went into this report, Mathis's digests and
+  // the nightly snapshot, while the page showed no job.
+  const hasIndex = Array.isArray(idx) || Boolean(idx && Array.isArray(idx.ids));
   const allIds = Array.isArray(idx)
     ? idx
     : (idx && Array.isArray(idx.ids) ? idx.ids : []);
@@ -155,7 +161,7 @@ async function readProjectBlobs(sql, companyCode, indexKey, projKeyPrefix, legac
       : found;
   }
 
-  if (legacyArrayKey) {
+  if (legacyArrayKey && !hasIndex) {
     const r = await sql`
       SELECT value FROM app_data WHERE key = ${`${companyCode}:${legacyArrayKey}`}
     `;

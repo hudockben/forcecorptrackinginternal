@@ -363,6 +363,20 @@ async function runPage(browser, cfg) {
       ok('January 2026 — its only entries filed under 2023 with Set years, no invoice dated in it: no cost counts there, as Cost Booked says, not "no daily entry dated"',
         costEmpty === 'No cost counts in January 2026.' && h.empty === 'No invoice dated in January 2026, and no cost counts in it.',
         JSON.stringify([costEmpty, h.empty]));
+      // A credit memo the only invoice dated in January: what was invoiced
+      // there is negative. Its Invoiced Less Cost said "nothing invoiced" beside
+      // the Invoiced tile counting the invoice.
+      await page.evaluate(() => {
+        projectsList.push({ id: 'cm', 'project-name': 'Credit Memo Job', status: 'Complete', bidItems: [], dailyRows: [],
+          invoices: [{ id: 'cm1', date: '2026-01-20', amount: '-500', number: 'CM-1', note: 'credit' }] });
+        renderHomeTab();
+      });
+      await page.waitForFunction(() => /January 2026/.test(document.querySelector('#home-content').textContent));
+      h = await card();
+      ok('  a credit the only invoice dated in it: Invoiced -$500 on 1 invoice, and Invoiced Less Cost says more was credited than invoiced, not "nothing invoiced"',
+        same(h.tiles[0], ['Invoiced', '-$500', '1 invoice on 1 job']) && same(h.tiles[2], ['Invoiced Less Cost', '-$500', 'more credited than invoiced']),
+        JSON.stringify(h.tiles));
+      await page.evaluate(() => { projectsList = projectsList.filter(p => p.id !== 'cm'); renderHomeTab(); });
       await page.evaluate(() => { projectsList = projectsList.filter(p => p.id !== 'hk'); renderHomeTab(); });
       await page.selectOption(PART, '');
       await page.selectOption('#home-content .stage-period select', '');

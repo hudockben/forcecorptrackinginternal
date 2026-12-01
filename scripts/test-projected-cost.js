@@ -331,9 +331,13 @@ console.log('\n[the completion cache is actually populated]');
 for (const file of ['tracker.html', 'kiewit-pinetree.html']) {
   const src = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
   assert(`${file} warms every project's completion in one batch`,
-    /async function _loadAllBidCsCompletion\(\)/.test(src) && /apiBatchGet\(ids\.map\(_csKey\)\)/.test(src));
+    /async function _loadAllBidCsCompletion\(\)/.test(src) && /apiBatchGetChecked\(ids\.map\(_csKey\)\)/.test(src));
   assert(`  ${file} calls it during init`, /await _loadAllBidCsCompletion\(\);/.test(src));
   assert(`  ${file} refreshes it when a bid view opens`, /_loadBidCsCompletion\(projId\);/.test(src));
+  // Boot's read of the jobs failing, the poll's brings them in: it reads the
+  // completion of jobs with none, as boot and the retry do after theirs.
+  assert(`  ${file} reads it when the jobs poll brings in a job with none read`,
+    /if \(projectsList\.some\(p => p && p\.id && !_bidCsComplete\[p\.id\]\)\) await _loadAllBidCsCompletion\(\);/.test(src));
 }
 {
   const src = fs.readFileSync(path.resolve(__dirname, '..', 'paving.html'), 'utf8');

@@ -201,9 +201,10 @@ console.log('\n[tracker.html — wiring]');
     timers.splice(0).forEach(f => f());
     assert('  …and only once', JSON.stringify(did) === JSON.stringify([['put', 'fct_project_j1', false]]), JSON.stringify(did));
     const flush = requireFn(SRC, '_flushPendingProjectSaves');
-    assert('  and the flush on leaving sends the whole-job save through the same path — keepalive as the page goes, ordinary requests on leaving the bid view',
-      /_putProjectThenRenamedLines\(id, p, \{ keepalive \}\)/.test(flush) && !/patchBidItem/.test(flush)
+    assert('  and the flush on leaving sends the whole-job save through the same path — keepalive as the page goes while it fits the allowance the flush shares out, ordinary requests on leaving the bid view',
+      /_putProjectThenRenamedLines\(id, p, \{ keepalive: fits \}\)/.test(flush) && !/patchBidItem/.test(flush)
         && /const keepalive = !\(opts && opts\.keepalive === false\);/.test(flush)
+        && /let room = keepalive \? 60000 : 0;/.test(flush)
         && /_flushPendingProjectSaves\(\{ keepalive: false \}\);/.test(requireFn(SRC, 'closeBidView')));
     assert('  the renamed lines never go ahead of the whole-job save as the page closes (their keepalive saves would crowd it out)',
       !/_bidRenamedLines/.test(flush.replace(/_putProjectThenRenamedLines/g, '')) && !/_doBidItemPut\(id, bi/.test(flush));

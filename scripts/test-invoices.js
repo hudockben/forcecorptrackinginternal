@@ -372,6 +372,9 @@ function pollHarness(file, state) {
     const loadProjects = async () => { log.push('read the jobs'); _lastProjIndexTs = state.ts; return true; };
     const _homeRedrawData = () => {}, renderHomeTab = () => {}, _procRerender = () => {};
     const renderProjectInfoComputed = () => log.push('drawn');
+    // The schedules' completion (Turf, Kiewit): read once for the jobs read.
+    const _bidCsComplete = {};
+    const _loadAllBidCsCompletion = async () => { projectsList.forEach(p => { _bidCsComplete[p.id] = new Set(); }); };
     ${extractFunction(src, '_indexSig')}
     ${extractFunction(src, '_projSavesPending')}
     ${extractFunction(src, '_pollProjects')}

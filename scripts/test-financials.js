@@ -1228,6 +1228,26 @@ for (const file of FILES) {
     pc.includes('-$500.00') && !pc.includes('$-') && !pc.includes('-$500.00 (100.0%)') && !pc.includes('-$4,500.00 (900.0%)'),
     (pc.match(/.{40}\$-.{40}|.{40}\(100\.0%\).{10}|.{40}\(900\.0%\).{10}/g) || []).join(' | '));
 
+  console.log('  — a cost that nets to nothing —');
+  // Entries that cancel (a return keyed as a negative) leave a float such as
+  // -5.7e-14. It read "-$0.00" ("$-0.00" before), where an exact 0 reads —,
+  // and "-0.00" in the export, where an exact 0 is blank.
+  const NETTED = [dated({ id: 'nz', name: 'Netted Job', job: '25040', contract: 5000, bid: 4000,
+    days: [['2026-02-03', 100.1], ['2026-02-04', 200.2], ['2026-02-05', -300.3]] })];
+  const mz = loadFinancials(file, NETTED);
+  mz.renderFinancials();
+  const hz = mz.html(), zr = tableCols(hz, 'Netted Job'), zt = tableCols(hz, 'Totals');
+  assert('a job whose entries net to a float\'s leftover: its Actual reads —, as an exact 0 does, in its row and the totals',
+    zr['Actual'] === '—' && zt['Actual'] === '—' && !hz.includes('-$0.00') && !hz.includes('$-0.00'), JSON.stringify([zr['Actual'], zt['Actual']]));
+  mz.printFinancials();
+  assert('  the printout alike', !mz.captured.print.includes('-$0.00') && !mz.captured.print.includes('$-0.00'),
+    (mz.captured.print.match(/.{30}-\$?0\.00.{10}|.{30}\$-0\.00.{10}/g) || []).join(' | '));
+  mz.exportFinancialsCSV();
+  const zl = mz.captured.csv.replace(/^﻿/, '').split('\r\n'), zh = zl[0].split(',');
+  const zrow = (zl.find(x => x.startsWith('Netted Job,') || x.startsWith('"Netted Job')) || '').split(',');
+  assert('  and the export leaves it blank, not -0.00', zrow[zh.indexOf('Actual')] === '' && !zl.join('\n').includes('-0.00'),
+    zrow.join(','));
+
   console.log('  — export —');
   m26.exportFinancialsCSV();
   const xl = m26.captured.csv.replace(/^﻿/, '').split('\r\n');

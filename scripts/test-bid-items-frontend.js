@@ -61,8 +61,9 @@ function structuralChecks(file, projectKeyPrefix, indexKey) {
   const flushFn = src.match(/function _flushPendingProjectSaves[\s\S]+?\n\}\n/);
   assert('flush drains _biSavePending',                !!flushFn && /Object\.keys\(_biSavePending\)/.test(flushFn[0]));
   // (tracker.html: keepalive as the page goes, ordinary requests on leaving the bid view.)
-  assert('flush calls _doBidItemPut with keepalive',   !!flushFn && (/_doBidItemPut\(projId, biId, true\)/.test(flushFn[0])
-    || (/_doBidItemPut\(projId, biId, keepalive\)/.test(flushFn[0]) && /const keepalive = !\(opts && opts\.keepalive === false\);/.test(flushFn[0]))));
+  // Keepalive while the line fits the allowance the flush shares among its saves.
+  assert('flush calls _doBidItemPut with keepalive',   !!flushFn && /_doBidItemPut\(projId, biId, fits\)/.test(flushFn[0])
+    && /const keepalive = !\(opts && opts\.keepalive === false\);/.test(flushFn[0]) && /let room = keepalive \? 60000 : 0;/.test(flushFn[0]));
   assert('flush still hooks beforeunload',             /beforeunload['"], _flushPendingProjectSaves/.test(src));
   assert('flush still hooks visibilitychange',         /visibilitychange['"][\s\S]+_flushPendingProjectSaves/.test(src));
   // closeBidView should still flush before tearing down the view
@@ -72,7 +73,8 @@ function structuralChecks(file, projectKeyPrefix, indexKey) {
   assert('_doBidItemPut sends body {bidItem, ts}',     !!putFn && /JSON\.stringify\(\{ bidItem: item, ts \}\)/.test(putFn[0]));
   assert('_doBidItemPut updates _lastProjIndexTs',     !!putFn && /_lastProjIndexTs\s*=\s*ts/.test(putFn[0]));
   assert(`_doBidItemPut uses ${projectKeyPrefix}`,     !!putFn && new RegExp(projectKeyPrefix).test(putFn[0]));
-  assert('_doBidItemPut sets keepalive when asked',    !!putFn && /if \(keepalive\) init\.keepalive = true/.test(putFn[0]));
+  assert('_doBidItemPut sets keepalive when asked',    !!putFn
+    && /if \(typeof keepalive === 'function' \? keepalive\(init\.body\.length\) : keepalive\) init\.keepalive = true/.test(putFn[0]));
   assert('_doBidItemPut hits /api/bid-items',          !!putFn && /\$\{API_BASE\}\/bid-items/.test(putFn[0]));
   assert('  URL encodes id / projectId / projectKey',  !!putFn && /encodeURIComponent\(biId\)[\s\S]+encodeURIComponent\(projId\)[\s\S]+encodeURIComponent\(projectKey\)/.test(putFn[0]));
   // Fallback on 404 → saveProject (so a brand-new project still saves)

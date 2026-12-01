@@ -99,6 +99,10 @@ function makeHarness(src, indexKey, opts) {
     activeTab: 'cost',
     renderHomeTab: () => {},
     renderProjectInfoComputed: () => {},
+    // The schedules' completion (Turf, Kiewit), read for jobs with none: no
+    // read of the job list here.
+    _bidCsComplete: {},
+    _loadAllBidCsCompletion: async () => { world.projectIds.forEach(id => { sandbox._bidCsComplete[id] = new Set(); }); },
     get projectsList() { return world.projectIds.map(id => ({ id })); },
     get _lastProjIndexTs() { return world.lastProjIndexTs; },
     set _lastProjIndexTs(v) { world.lastProjIndexTs = v; },

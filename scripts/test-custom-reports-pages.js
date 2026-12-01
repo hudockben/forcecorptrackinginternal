@@ -819,6 +819,7 @@ async function checkConSchedule(page, src) {
   ctx.window = ctx;
   ctx.__batches = [];
   ctx.__answer = null;
+  ctx.__fail = false;
   vm.runInContext([
     liftLine(src, 'const _bidCsComplete', page.file),
     liftLine(src, 'const _bidCsRows', page.file),
@@ -834,6 +835,10 @@ async function checkConSchedule(page, src) {
     'function renderBidTable() { __renders++; }',
     'async function apiBatchGet(keys) { __batches.push(keys); return typeof __answer === "function" ? __answer(keys) : (__answer || {}); }',
     'async function apiGet(key) { return __single; }',
+    // The reads the loaders make: told when they failed (__fail).
+    'async function apiBatchGetChecked(keys) { __batches.push(keys); if (__fail) return { ok: false, values: {} }; '
+      + 'return { ok: true, values: typeof __answer === "function" ? __answer(keys) : (__answer || {}) }; }',
+    'async function apiGetChecked(key) { return __fail ? { ok: false, value: null } : { ok: true, value: __single }; }',
   ].join('\n'), ctx, { filename: page.file });
   const run = c => vm.runInContext(c, ctx);
   const key = id => run(`_csKey(${JSON.stringify(id)})`);
@@ -866,11 +871,27 @@ async function checkConSchedule(page, src) {
     run('bidItemComplete({ cost_code: "100", sub_code: "Turf Install" }, "p1")') === true
       && run('bidItemComplete({ cost_code: "100", sub_code: "Base Prep" }, "p1")') === false);
 
-  // A failed batch read: nothing kept, nothing complete — as before.
+  // A read that finds no schedule: nothing kept, nothing complete — as before.
   ctx.__answer = {};
   await run('_loadAllBidCsCompletion()');
-  assert('a failed read keeps no rows and marks nothing complete',
+  assert('a read that finds no schedule keeps no rows and marks nothing complete',
     ['p1', 'p2', 'p3', 'p4'].every(id => run('_bidCsRows')[id] === null && run('_bidCsComplete')[id].size === 0));
+  // A read that fails says nothing of the schedules: what was read stays, and
+  // a job with none read is left with none, to be read again. Set empty, it
+  // stood as "no task done" until a reload: boot's last pass and the poll read
+  // only jobs with none.
+  ctx.__answer = values;
+  await run('_loadAllBidCsCompletion()');
+  ctx.__fail = true;
+  run('projectsList.push({ id: "p5" });');
+  await run('_loadAllBidCsCompletion()');
+  assert('a read that fails sets nothing: the schedules read stay, a job with none read is left with none',
+    run('bidItemComplete({ cost_code: "100", sub_code: "Turf Install" }, "p1")') === true && run('_bidCsComplete').p5 === undefined
+      && run('_bidCsRows').p1 === values[key('p1')].rows);
+  await run('_loadBidCsCompletion("p5")');
+  assert('…nor does a bid view\'s own read that fails', run('_bidCsComplete').p5 === undefined);
+  ctx.__fail = false;
+  run('projectsList.pop();');
 
   // The bid view's own read refreshes both.
   ctx.__single = { rows: [task('100', 'Turf Install', 'Complete', '2026-10-12', '2026-11-13')] };
