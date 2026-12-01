@@ -844,7 +844,7 @@ async function dust(browser) {
       rows[i].gallons_ub = 0;   // as an import's '0' leaves it: the box shows nothing
       _liveSet(i, 'gallons_ub', '5');
       _liveSet(i, 'gallons_ub', '');
-      return _rowsUnsent();
+      return typeof _rowsUnsent === 'function' ? _rowsUnsent() : null;
     });
     ok('nothing to send: the box shows what it showed', unsent === false);
     await ctx.close();
