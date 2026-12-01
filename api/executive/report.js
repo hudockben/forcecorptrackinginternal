@@ -122,7 +122,7 @@ async function readProjectBlobs(sql, companyCode, indexKey, projKeyPrefix, legac
   // every one deleted. The old single list below is read only when there is
   // no index at all, as the pages read it (loadProjects). Read for an empty
   // one, a deleted job's old copy went into this report, Mathis's digests and
-  // the nightly snapshot, while the page showed no job.
+  // the job history filed each night, while the page showed no job.
   const hasIndex = Array.isArray(idx) || Boolean(idx && Array.isArray(idx.ids));
   const allIds = Array.isArray(idx)
     ? idx
