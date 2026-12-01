@@ -6111,8 +6111,11 @@ function _homeJobYear(p, stage) {
    The sections can be narrowed to one year, a quarter of it or a month. A job
    is in the period when its stage happened in it — the year _homeJobYear
    reads, and the month of the stage's own kind of date (_homeMonthDate: the
-   day it finished, started or is set to start) — and it counts whole, as it
-   does in its year. Narrowed to a year or less, the rows go month by month.
+   day it finished, started or is set to start) — and it counts there as it
+   does in its year: its count, contract and bid budget, while its cost
+   counts where each daily entry is dated, and what it invoiced where each
+   invoice is dated (_homePeriodView). Narrowed to a year or less, the rows
+   go month by month.
    A job with no month — filed under a year by hand with Set years and with
    no date of its stage's own on the job in that year, dated by the other kind
    of date alone, or with a month that cannot be read — shows under its year
@@ -6234,34 +6237,190 @@ function _homePeriodName(period) {
 
 /** The stage sections' figures for the period: each stage's rows and its
  *  totals, added up again from the job records the year aggregation kept
- *  (stageTotals[stage].list), so a narrowed figure is the same sums over
- *  fewer jobs. Of the jobs in the chosen year with no month in their stage
+ *  (stageTotals[stage].list). A job counts in the one row its stage's date
+ *  puts it in (_homePeriodRow): its count, contract and bid budget. What it
+ *  invoiced does not go with it, on any stage: each invoice (j.invLines,
+ *  [date, amount]) counts in the row its own date puts it in, as Invoiced vs
+ *  Cost places it, so a job billed over the new year has each year's
+ *  invoices in that year; one with no date (the Invoiced to Date figure of a
+ *  job keyed in before invoices were dated) has nothing to place it by and
+ *  counts with its job, as `invNoDate`.
+ *  On Completed and In Progress its cost does not go with it either: each daily
+ *  entry (j.entries, [date, cost] in the order its Actual Cost adds them)
+ *  counts in the row its own date puts it in, where Cost Booked places it —
+ *  one whose month cannot be read in its year's "month not set" row and in
+ *  no quarter or month — so a job that ran over the new year has each
+ *  year's cost in that year. An entry with no date that can be read (the
+ *  server dates every saved one) has nothing to place it by and counts with
+ *  its job. A completed job filed under an earlier year with Set years, its
+ *  every entry dated after that year (j.late, _homeLateYear), is history
+ *  keyed in late: its entries count with it.
+ *  What is worked from cost follows the cost. On a row, profit is the
+ *  contract of each job counted there — less, on a live or substantially
+ *  complete job, its cost still to come — less the cost counted there of the
+ *  jobs with a contract; GP earned to date is the share of its contract each
+ *  job counted there has earned, less the cost counted there of the jobs
+ *  earning one. Awarded carries no cost: a job counts there whole, but for
+ *  its invoices.
+ *  Each row and the totals keep a line per job, whose figures add up to
+ *  theirs: the job where it counts (jobs 1) and, `away` (jobs 0), its cost
+ *  or its invoices counted in another row — `costLine` and `invLine` say
+ *  which a line carries, and only one carrying cost carries a profit or a
+ *  GP earned. A line carries `here`, its row ('*' for the
+ *  totals', one a job); `at`, the job's own row, or null where the period
+ *  leaves the job out; `pieces`, [row, cost] for each row of the view its
+ *  cost counts in, oldest first; `out`, its cost the period leaves out;
+ *  `invPieces`, [row, amount] for the rows its dated invoices count in,
+ *  `invOut`, what it invoiced that the period leaves out — those with no
+ *  date too, where it leaves out the job — and `invTotal`, all it has
+ *  billed to date, for what is left to bill.
+ *  `withContract` and `gpLines` count the lines that carry a profit and a
+ *  GP earned. On the view: `split`, the jobs counted in it whose cost counts
+ *  apart from them — in another row, or outside the period — and `outCost`,
+ *  theirs left out; `awayJobs`, the jobs it leaves out whose cost dated in
+ *  it counts there, and `awayCost`, that cost — `awayNoMonth` of those jobs
+ *  in its year, with no month there, `awayNoDate` those with no date at
+ *  all; `lateIn`, the jobs of history
+ *  keyed in late counted in it, their entries dated outside where they
+ *  count, and `lateInCost`, those entries' cost; `lateAway`, those it leaves
+ *  out with entries dated in it, and `lateAwayCost`, theirs. Of invoices,
+ *  the same as of cost: `invSplit` and `invOutCost`, `invAwayJobs`,
+ *  `invAwayCost`, `invAwayNoMonth` and `invAwayNoDate`; and `invSplitNoDate`,
+ *  of the jobs every year counts with no date, those with invoices dated in
+ *  a year — a dated invoice gives no job a year, as a dated entry does.
+ *  Of the jobs in the chosen year with no month in their stage
  *  (_homeNoMonthWhy), a quarter or a month leaves out handSetOut filed by
  *  hand and otherOut dated otherwise: unreadOut of those by a date whose
  *  month cannot be read, the rest with no date of the stage's kind in it. */
 function _homePeriodView(stageTotals, period) {
-  const SUMS = ['contract', 'bid', 'actual', 'profit', 'profitBase', 'gp', 'gpJobs', 'invoiced'];
-  const bucket = () => ({ jobs: 0, contract: 0, bid: 0, actual: 0, profit: 0, profitBase: 0,
-                          gp: 0, gpJobs: 0, subst: 0, noContract: 0, invoiced: 0, list: [] });
+  const SUMS = ['jobs', 'contract', 'bid', 'actual', 'profit', 'profitBase', 'withContract', 'gp', 'gpJobs', 'gpLines', 'invoiced'];
+  const bucket = () => ({ jobs: 0, contract: 0, bid: 0, actual: 0, profit: 0, profitBase: 0, withContract: 0,
+                          gp: 0, gpJobs: 0, gpLines: 0, subst: 0, noContract: 0, invoiced: 0, list: [] });
+  const add = (c, line) => {
+    SUMS.forEach(k => { c[k] += line[k] || 0; });
+    if (line.jobs && !line.contract) c.noContract++;
+    if (line.jobs && line.subst) c.subst++;
+    c.list.push(line);
+  };
+  // Oldest first, a row with no month or no date after the rest.
+  const loose = k => k === '' || /\?$/.test(k);
+  const oldest = (a, b) => (loose(a) - loose(b)) || (a < b ? -1 : a > b ? 1 : 0);
+  const y = (period && period.year) || '';
   const view = {};
   Object.keys(stageTotals).forEach(stage => {
-    const v = { rows: {}, totals: bucket(), handSetOut: 0, otherOut: 0, unreadOut: 0 };
+    const v = { rows: {}, totals: bucket(), handSetOut: 0, otherOut: 0, unreadOut: 0,
+                split: 0, outCost: 0, awayJobs: 0, awayCost: 0, awayNoMonth: 0, awayNoDate: 0,
+                lateIn: 0, lateInCost: 0, lateAway: 0, lateAwayCost: 0,
+                invSplit: 0, invOutCost: 0, invAwayJobs: 0, invAwayCost: 0, invAwayNoMonth: 0, invAwayNoDate: 0, invSplitNoDate: 0 };
+    const dated = stage === 'done' || stage === 'ip';
     stageTotals[stage].list.forEach(j => {
-      const key = _homePeriodRow(j.basis, period, stage);
-      if (key === null) {
-        const why = period && period.year && j.basis && j.basis.year === period.year ? _homeNoMonthWhy(j.basis, stage) : '';
-        if (why === 'hand') v.handSetOut++;
-        else if (why) { v.otherOut++; if (why === 'unread') v.unreadOut++; }
-        return;
+      const at = _homePeriodRow(j.basis, period, stage);
+      // Why the period leaves out a job of its year: it has no month there.
+      const why = at === null && y && j.basis && j.basis.year === y ? _homeNoMonthWhy(j.basis, stage) : '';
+      // A job with no date at all: no period holds it.
+      const noDate = !(j.basis && j.basis.year);
+      if (why === 'hand') v.handSetOut++;
+      else if (why) { v.otherOut++; if (why === 'unread') v.unreadOut++; }
+      // Its cost by the row it counts in, entry by entry; `out`, what the
+      // period leaves out.
+      const cost = {};
+      let out = 0;
+      if (dated && !j.late && Array.isArray(j.entries)) {
+        j.entries.forEach(([d, c]) => {
+          if (!c) return;   // $0 adds nothing, and makes no row of its own
+          const key = d ? _homePeriodRow({ year: d.slice(0, 4), date: d }, period) : at;
+          if (key === null) out += c;
+          else cost[key] = (cost[key] || 0) + c;
+        });
+      } else if (at !== null) cost[at] = j.actual || 0;
+      else out = j.actual || 0;
+      // What it invoiced by the row each invoice counts in, on every stage: a
+      // dated one by its own date, as Invoiced vs Cost counts it; one with no
+      // date with its job, wherever the job counts. `invOut`, what the period
+      // leaves out: those dated outside it, and with the job, its undated ones.
+      const inv = {};
+      let invOut = 0, invNoDate = 0;
+      if (Array.isArray(j.invLines)) {
+        j.invLines.forEach(([d, a]) => {
+          if (!a) return;
+          if (!d) { invNoDate += a; return; }
+          const key = _homePeriodRow({ year: d.slice(0, 4), date: d }, period);
+          if (key === null) invOut += a;
+          else inv[key] = (inv[key] || 0) + a;
+        });
+      } else invNoDate = j.invoiced || 0;
+      if (at !== null && invNoDate) inv[at] = (inv[at] || 0) + invNoDate;
+      else if (at === null) invOut += invNoDate;
+      // History keyed in late counts with its job, whatever its entries'
+      // dates. What of it counts away from them is said in the card's note:
+      // dated elsewhere, the job counted here; dated here, the job elsewhere.
+      if (dated && j.late && Array.isArray(j.entries)) {
+        let moved = 0;
+        j.entries.forEach(([d, c]) => {
+          if (!c || !d) return;
+          const key = _homePeriodRow({ year: d.slice(0, 4), date: d }, period);
+          if (at !== null ? key !== at : key !== null) moved += c;
+        });
+        if (Math.abs(moved) >= 0.5) {
+          if (at !== null) { v.lateIn++; v.lateInCost += moved; } else { v.lateAway++; v.lateAwayCost += moved; }
+        }
       }
-      const row = v.rows[key] || (v.rows[key] = bucket());
-      for (const c of [row, v.totals]) {
-        c.jobs++;
-        SUMS.forEach(k => { c[k] += j[k] || 0; });
-        if (!j.contract) c.noContract++;
-        if (j.subst) c.subst++;
-        c.list.push(j);
+      // A row's cost that nets to nothing — a return against its charge —
+      // makes no row of its own, and splits nothing from the job; nor do
+      // invoices that net to nothing, a credit against a bill.
+      const keep     = m => Object.keys(m).filter(k => k === at || Math.abs(m[k]) >= 0.005).sort(oldest);
+      const costKeys = keep(cost), invKeys = keep(inv);
+      if (Math.abs(out) < 0.005) out = 0;
+      if (Math.abs(invOut) < 0.005) invOut = 0;
+      const pieces = costKeys.map(k => [k, cost[k]]);
+      // Its dated invoices by row: those with no date are `invNoDate`.
+      const invPieces = invKeys.map(k => [k, inv[k] - (k === at ? invNoDate : 0)]).filter(([, a]) => Math.abs(a) >= 0.005);
+      const keys = [...new Set([...costKeys, ...invKeys])].sort(oldest);
+      const its  = { pieces, out, invPieces, invNoDate: at !== null ? invNoDate : 0, invOut, invTotal: j.invoiced || 0 };
+      // Projected cost not yet spent: on a live or substantially complete job
+      // with a contract, it counts with the job, as the contract does.
+      const toCome = j.cost == null ? 0 : j.cost - (j.actual || 0);
+      const withContract = j.profitBase ? 1 : 0, gpLines = j.gpJobs ? 1 : 0;
+      const lines = [];
+      if (at !== null) {
+        const c = cost[at] || 0;
+        lines.push({ ...j, ...its, jobs: 1, here: at, at, away: false, costLine: true, invLine: true, actual: c,
+                     invoiced: inv[at] || 0,
+                     profit: j.profitBase ? j.contract - toCome - c : 0,
+                     cost: j.cost == null ? null : toCome + c, withContract,
+                     gp: j.gpJobs ? j.earned.earned - c : 0, gpLines });
       }
+      keys.forEach(k => {
+        if (k === at) return;
+        // Its cost, its invoices, or both, dated in another row: only a line
+        // that carries cost carries a profit and a GP earned.
+        const costLine = costKeys.includes(k), invLine = invKeys.includes(k);
+        const c = costLine ? cost[k] : 0;
+        lines.push({ ...j, ...its, jobs: 0, here: k, at, away: true, costLine, invLine, actual: c,
+                     contract: 0, bid: 0, bidLines: 0, invoiced: invLine ? inv[k] : 0, profitBase: 0, subst: false, earned: null,
+                     profit: costLine && j.profitBase ? 0 - c : 0, cost: j.cost == null || !costLine ? null : c,
+                     withContract: costLine ? withContract : 0,
+                     gp: costLine && j.gpJobs ? 0 - c : 0, gpJobs: 0, gpLines: costLine ? gpLines : 0 });
+      });
+      if (!lines.length) return;
+      lines.forEach(l => add(v.rows[l.here] || (v.rows[l.here] = bucket()), l));
+      // The totals' one line for the job: all of it, where the period leaves
+      // none of it out, to the cent the job's own figures carry.
+      const sum  = k => lines.reduce((s, l) => s + (l[k] || 0), 0);
+      const whole = at !== null && !out, wholeInv = at !== null && !invOut;
+      const any  = k => (lines.some(l => l[k]) ? 1 : 0);
+      add(v.totals, { ...lines[0], here: '*',
+                      costLine: Boolean(any('costLine')), invLine: Boolean(any('invLine')),
+                      withContract: any('withContract'), gpLines: any('gpLines'),
+                      actual: whole ? (j.actual || 0) : sum('actual'),
+                      profit: whole ? (j.profit || 0) : sum('profit'),
+                      cost:   j.cost == null ? null : whole ? j.cost : sum('cost'),
+                      gp:     whole ? (j.gp || 0) : sum('gp'),
+                      invoiced: wholeInv ? (j.invoiced || 0) : sum('invoiced') });
+      if (at !== null && (costKeys.length > 1 || (costKeys.length === 1 && costKeys[0] !== at) || out)) { v.split++; v.outCost += out; }
+      if (at === null && costKeys.length) { v.awayJobs++; v.awayCost += sum('actual'); if (why) v.awayNoMonth++; else if (noDate) v.awayNoDate++; }
+      if (at !== null && (invKeys.some(k => k !== at) || invOut)) { v.invSplit++; v.invOutCost += invOut; if (at === '') v.invSplitNoDate++; }
+      if (at === null && invKeys.length) { v.invAwayJobs++; v.invAwayCost += sum('invoiced'); if (why) v.invAwayNoMonth++; else if (noDate) v.invAwayNoDate++; }
     });
     view[stage] = v;
   });
@@ -6595,14 +6754,33 @@ function _homePickerFocused(el) {
 }
 
 /* Scrolls the page by `by` px to keep what is on screen where it stood
-   across a draw of the Home tab. A breakdown pinned open stays: the scroll
-   it closes on is a reader's, carrying the figure away, and this one keeps
-   the figure where it was. */
-let _homeScrolledTo = null;
+   across a draw of the Home tab (_homeKeepApply). */
 function _homeScrollKeep(by) {
-  const y = window.scrollY;
   window.scrollBy(0, by);
-  _homeScrolledTo = window.scrollY !== y ? window.scrollY : null;
+}
+
+/* A breakdown pinned open stays through a draw of the Home tab: the scroll
+   it closes on is a reader's, carrying the figure away, and the draw's own
+   leaves the figure where it was. A draw moves the window by its keep
+   (_homeScrollKeep), and, where it makes the page shorter under a reader
+   near its foot, by the browser pulling the window up to the new foot as
+   the write is laid out. Where all the page lost is above the part held,
+   that pull alone keeps the part where it stood and the keep scrolls by
+   nothing: only the keep's own scroll was marked, so the browser's closed
+   the breakdown (76 px as the line over the cards went, at the foot of a
+   desktop screen). renderHomeTab reads the window's scroll before the draw
+   (`y`), and once the keep has run this marks where the window stands
+   (_homeScrolledTo) wherever the draw moved it — the keep, the browser, or
+   both — and the scroll listener lets the one scroll event that lands there
+   pass. Reading scrollY lays the write out, so the browser's pull is made
+   by then. A draw that did not move the window marks nothing, and leaves an
+   earlier draw's mark for its scroll event still to come: every move of the
+   window fires one, at the next frame, and the first scroll event of the
+   page after a mark clears it, passed or not, so no mark is left over for
+   a reader's scroll. */
+let _homeScrolledTo = null;
+function _homeScrollMark(y) {
+  if (window.scrollY !== y) _homeScrolledTo = window.scrollY;
 }
 
 /* Scrolled past the top of the stage cards, the card the reader is on stays
@@ -6614,21 +6792,65 @@ function _homeScrollKeep(by) {
    sticky header and tab bar, and on a phone showing part of a wider page,
    above the screen's own top (visualViewport). Below the cards, the last
    one's foot holds what follows. _homeKeepRead reads it before the draw (null
-   where the cards' top is in view); _homeKeepApply scrolls by its change. */
+   where the cards' top is in view); _homeKeepApply scrolls by its change.
+   Within the card, the first part of it the reader can see is held — its
+   head, its tiles, a row of its table, its note (_homeKeepParts) — by its
+   top, or by its foot where it runs under the top of what can be seen; with
+   only the card's own foot in sight, that foot. A row the card gained above
+   what the reader sees — a year of cost alone, as older rows land
+   (_homePeriodView) — moved it otherwise: the card's top held, all below
+   went down by the row. Where the card drawn anew has no such part, the
+   card's top holds, as before.
+   Where it stands is read on the screen: from the window's top, less how far
+   down the window the screen is (vo, visualViewport.offsetTop). On a phone
+   showing part of a wider page, a draw that makes the page shorter under a
+   reader near its foot has the browser pull the window up to the new foot
+   and move the screen down within it. Read in the window, that move of the
+   screen passed for the card's own and was cancelled against what the page
+   lost above the part held: the keep scrolled by nothing, or the wrong way,
+   the part went up the screen by as much as the screen moved (135 px as the
+   line over the cards went), and the browser's scroll, unmarked
+   (_homeScrolledTo), closed a pinned breakdown. */
 function _homeKeepRead() {
   const cards = [...document.querySelectorAll('#home-content .stage-stack > .stage-card')];
   if (!cards.length) return null;
-  const seen = Math.max(0, window.visualViewport ? window.visualViewport.offsetTop : 0,
-    ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));
+  const vo = window.visualViewport ? window.visualViewport.offsetTop : 0;
+  const seen = Math.max(0, vo, ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));
   if (cards[0].getBoundingClientRect().top >= seen) return null;
   let held = cards.findIndex(c => c.getBoundingClientRect().bottom > seen), edge = 'top';
   if (held < 0) { held = cards.length - 1; edge = 'bottom'; }
-  return { held, edge, at: cards[held].getBoundingClientRect()[edge] };
+  const k = { held, edge, at: cards[held].getBoundingClientRect()[edge] - vo, part: null };
+  if (edge === 'top') {
+    const parts = _homeKeepParts(cards[held]);
+    const part = parts.find(el => el.getBoundingClientRect().bottom > seen);
+    if (part) {
+      const r = part.getBoundingClientRect(), pe = r.top < seen ? 'bottom' : 'top';
+      k.part = { key: _homeKeepKey(part), edge: pe, at: r[pe] - vo };
+    } else if (parts.length && cards[held].getBoundingClientRect().top < seen) {
+      k.edge = 'bottom';
+      k.at = cards[held].getBoundingClientRect().bottom - vo;
+    }
+  }
+  return k;
+}
+// The parts of a card the keep can hold, in the order they stand, and what
+// names one across a draw: its kind, a row by the key of its first figure.
+function _homeKeepParts(card) {
+  return [...card.querySelectorAll('.stage-card-head, .stage-strip, .stage-empty, .stage-table tbody tr, .stage-note')];
+}
+function _homeKeepKey(el) {
+  if (el.tagName === 'TR') { const f = el.querySelector('[data-sb]'); return 'row ' + (f ? f.dataset.sb : ''); }
+  return ['stage-card-head', 'stage-strip', 'stage-empty', 'stage-note'].find(c => el.classList.contains(c)) || '';
 }
 function _homeKeepApply(k) {
   const now = k ? document.querySelectorAll('#home-content .stage-stack > .stage-card')[k.held] : null;
   if (!now) return;
-  const by = Math.round(now.getBoundingClientRect()[k.edge] - k.at);
+  const part = k.part ? _homeKeepParts(now).find(el => _homeKeepKey(el) === k.part.key) : null;
+  // On the screen, as _homeKeepRead read it: the write laid out (reading
+  // offsetTop lays it out), the screen may stand further down the window.
+  const vo = window.visualViewport ? window.visualViewport.offsetTop : 0;
+  const by = part ? Math.round(part.getBoundingClientRect()[k.part.edge] - vo - k.part.at)
+                  : Math.round(now.getBoundingClientRect()[k.edge] - vo - k.at);
   if (by) _homeScrollKeep(by);
 }
 
@@ -6753,7 +6975,7 @@ function _stageTipAfterRender() {
   // A scroll carries the figure out from under its breakdown — unless it is
   // the pinned panel itself being scrolled.
   document.addEventListener('scroll', e => {
-    // The page's own scroll keeping the figures in place (_homeScrollKeep).
+    // The page's own scroll, as a draw moved the window (_homeScrollMark).
     if (_homeScrolledTo !== null && (e.target === document || e.target === document.documentElement)) {
       const own = window.scrollY === _homeScrolledTo;
       _homeScrolledTo = null;
@@ -6888,7 +7110,7 @@ function _homeYearsRender() {
       or set one at a time. Its Start Date, Projected Completion and daily entries are not changed, and it keeps
       the month of its own date — a completed job's Projected Completion, another's Start Date — where that falls in the year.
       A completed job filed under a year that every one of its daily entries is dated after — history keyed in late —
-      counts them on Cost Booked in that year, with no month, and so any entry added to it later that is dated after
+      counts them in that year, with the job on Completed and with no month on Cost Booked, and so any entry added to it later that is dated after
       that year, a warranty visit too; one dated in or before that year puts them all back on their own dates.
       <strong>From dates</strong> goes back to reading the job's dates.</p>
     <div class="home-years-filters">
@@ -6991,8 +7213,9 @@ function _homeYearsCheckAll(on) {
 
 function renderHomeTab() {
   // Read before the phone's project cards above the tab are drawn anew: their
-  // change of height moves the stage cards too (_homeKeepRead).
-  const keepAt = _homeKeepRead();
+  // change of height moves the stage cards too (_homeKeepRead), and the window
+  // where it makes the page shorter under a reader at its foot (_homeScrollMark).
+  const keepAt = _homeKeepRead(), scrollWas = window.scrollY;
   if (window.innerWidth <= 768) renderMobileProjCards();
   updateMobEntryBadge();
   const today = new Date();
@@ -7016,7 +7239,12 @@ function renderHomeTab() {
   //                 early against an awarded job is not swept into live burn.
   // Bidding and On Hold are in none of the three. This replaced one strip that
   // totalled in progress plus awarded; those totals are the two sections added.
-  // A job counts in its one year whole — every daily entry, whatever its date.
+  // A job counts in its one year — its count, contract and bid budget — and
+  // here it adds up whole: stageYears and stageTotals keep every daily entry
+  // and invoice with it. The cards draw from _homePeriodView, which counts
+  // each entry's cost, and each invoice, in the year (or month) it is dated,
+  // so a job that ran over the new year has each year's cost and billing in
+  // that year.
   // Each bucket also keeps a record per job it summed, which the hover
   // breakdown lists, so a figure can always show what it added up.
   const homeStageOf = _homeStageOf;
@@ -7043,14 +7271,17 @@ function renderHomeTab() {
       const projBid    = (p.bidItems||[]).reduce((s,b) => s + _effBidQty(b) * (parseFloat(b.unit_cost)||0), 0);
       // The bid lines as bid; the rest of the bid budget is what change orders added.
       const projBidLines = (p.bidItems||[]).reduce((s,b) => s + (parseFloat(b.quantity)||0) * (parseFloat(b.unit_cost)||0), 0);
-      // Cost to date, and how it splits across the years its entries are dated in.
+      // Cost to date, how it splits across the years its entries are dated in,
+      // and each entry's date and cost, by which a period counts it where it
+      // is dated (_homePeriodView).
       let projActual = 0;
-      const actualByYear = {};
+      const actualByYear = {}, entries = [];
       (p.dailyRows||[]).forEach(r => {
         const v = dailyRowCost(r);
-        const y = _dailySortDate(r.date, '').slice(0, 4);
+        const d = _dailySortDate(r.date, '');
         projActual += v;
-        actualByYear[y] = (actualByYear[y] || 0) + v;
+        actualByYear[d.slice(0, 4)] = (actualByYear[d.slice(0, 4)] || 0) + v;
+        entries.push([d, v]);
       });
       const projContract = parseFloat(p['revised-amount']) || parseFloat(p['contract-amount']) || parseFloat(p['contract-value']) || 0;
       // Projecting a cost is the expensive part of this loop, so it runs at most
@@ -7058,7 +7289,8 @@ function renderHomeTab() {
       let _proj;
       const projCost = () => (_proj === undefined ? (_proj = projectedCostForProject(p)) : _proj);
       // What it has billed to date: its invoices added up, whatever their
-      // dates (_invTotal) — whole, as every figure here counts the job.
+      // dates (_invTotal) — whole, as every figure here counts the job; the
+      // cards count each invoice by its date, from invLines.
       const job = { contract: projContract, bid: projBid, actual: projActual,
                     profit: 0, profitBase: 0, gp: 0, gpJobs: 0, invoiced: _invTotal(p) };
       // Only a job carrying a contract can contribute a profit figure; without
@@ -7075,8 +7307,12 @@ function renderHomeTab() {
       }
       const subst  = (p['status'] || '') === 'Substantially Complete';
       const basis  = _homeJobYear(p, stage);
+      // `late`: history keyed in late, filed under its year with Set years —
+      // its entries count with it there, as on Cost Booked (_homeLateYear).
       const detail = { ...job, id: p.id, name: p['project-name'] || 'Untitled Project', subst, basis, stage,
-                       bidLines: projBidLines, cost, earned, actualByYear, invByYear: _invByYear(p) };
+                       bidLines: projBidLines, cost, earned, actualByYear,
+                       invLines: _invLines(p).map(l => [_invDate(l), _invAmount(l.amount)]),
+                       entries, late: _homeLateYear(p) };
       const byYr   = stageYears[stage][basis.year] || (stageYears[stage][basis.year] = stageBucket());
       for (const c of [byYr, stageTotals[stage]]) {
         c.jobs++;
@@ -7213,34 +7449,57 @@ function renderHomeTab() {
     actual:   c => money0(c.actual),
     pct:      c => c.bid ? `<span style="${burnClr(pctOf(c.actual, c.bid))}">${fmtPct(pctOf(c.actual, c.bid))}</span>` : '—',
     variance: c => c.bid ? signed(c.bid - c.actual) : '—',
-    profit:   c => c.profitBase ? signed(c.profit) : '—',
+    // A profit or a GP earned stands where a line of a job that carries one
+    // is counted — on a row with no contract, the cost dated there of a job
+    // counted in another (withContract, gpLines). A margin needs a contract.
+    profit:   c => (c.profitBase || c.withContract) ? signed(c.profit) : '—',
     margin:   c => c.profitBase ? `<span style="${posNeg(c.profit)}">${fmtPct(marginOf(c))}</span>` : '—',
-    gp:       c => c.gpJobs ? signed(c.gp) : '—',
+    gp:       c => (c.gpJobs || c.gpLines) ? signed(c.gp) : '—',
     invoiced: c => money0(c.invoiced),
   };
   const TIP = {
     contract: 'Contract value — the revised amount where there is one.',
     bid:      'Bid budget, change orders included.',
-    variance: 'Bid budget less actual cost. Positive is under budget.',
+    actual:   'Cost from daily entries, each counted in the year — by month, the month — it is dated, whatever year its job is counted in. '
+            + 'History keyed in late — a completed job filed under a year with Set years, every entry dated after that year — counts them with the job.',
+    variance: 'Bid budget of the jobs counted here less the cost counted here. Positive is under budget.',
+    profit:   'Contract less cost: a job\'s contract counts where the job does, each daily entry\'s cost where it is dated — '
+            + 'a substantially complete job\'s cost still to land with the job.',
+    liveProfit: 'Contract less projected final cost: a job\'s contract and its cost still to come count where the job does, '
+            + 'its spend to date where each daily entry is dated.',
+    wholeProfit: 'Contract less projected cost — with nothing spent yet, its bid budget — each job counted whole.',
     margin:   'Profit as a share of contract value, over the jobs that carry a contract.',
-    invoiced: 'Billed to date: each job\'s invoices added up, whatever date they carry. Invoiced vs Cost, below, has what was billed in each period.',
+    invoiced: 'Billed: each invoice counted in the year — by month, the month — it is dated, whatever year its job is counted in; '
+            + 'one with no date counts with its job.',
   };
   const yearsSpan = st => {
     if (byMonth) return `${({ done: 'finished', ip: 'started', aw: 'set to start' })[st]} in ${periodName}`;
     const ys = Object.keys(stageYears[st]).filter(Boolean).sort();
     return !ys.length ? 'no dates set' : ys.length === 1 ? ys[0] : `${ys[0]} – ${ys[ys.length - 1]}`;
   };
-  const marginSub = (t, what) => t.profitBase ? `${fmtPct(marginOf(t))} ${what}` : 'no contract values';
-  // What is left to bill: each contract less what its job has invoiced, job
-  // by job, over the jobs that carry a contract. A job billed past its
-  // contract (a change order billed and never keyed into the revised amount)
-  // takes nothing off another's balance — added up as one figure, it hid the
-  // retention still to bill on the next job — and is counted apart; nor does
-  // a job billed with no contract.
-  const leftToBill = c => c.list.reduce((s, j) => s + (j.profitBase ? Math.max(0, j.contract - j.invoiced) : 0), 0);
-  const overBilled = c => c.list.reduce((s, j) => s + (j.profitBase ? Math.max(0, j.invoiced - j.contract) : 0), 0);
+  // A period can hold cost alone, dated in it on jobs counted in another
+  // (_homePeriodView): no budget or contract here to set it against.
+  const marginSub = (t, what) => t.profitBase ? `${fmtPct(marginOf(t))} ${what}`
+    : t.withContract ? 'cost of jobs counted elsewhere' : 'no contract values';
+  const burnSub = t => (t.bid ? `${fmtPct(pctOf(t.actual, t.bid))} of bid budget` : 'no bid budget here');
+  // A tile reads as its breakdown's head does (CELL): a dash where the figure
+  // has nothing to stand on — a variance with no bid budget, a profit or a
+  // GP earned that no line of a job with a contract carries.
+  const varTile    = t => (t.bid ? money0(t.bid - t.actual) : '—');
+  const varSub     = t => (t.bid ? `${t.bid - t.actual >= 0 ? 'under' : 'over'} budget` : 'no bid budget here');
+  const profitTile = t => ((t.profitBase || t.withContract) ? money0(t.profit) : '—');
+  const gpTile     = t => ((t.gpJobs || t.gpLines) ? money0(t.gp) : '—');
+  // What is left to bill: each contract less all its job has invoiced to
+  // date (invTotal), whatever the dates, job by job, over the jobs counted
+  // here that carry a contract. A job billed past its contract (a change
+  // order billed and never keyed into the revised amount) takes nothing off
+  // another's balance — added up as one figure, it hid the retention still
+  // to bill on the next job — and is counted apart; nor does a job billed
+  // with no contract.
+  const leftToBill = c => c.list.reduce((s, j) => s + (j.jobs && j.profitBase ? Math.max(0, j.contract - (j.invTotal || 0)) : 0), 0);
+  const overBilled = c => c.list.reduce((s, j) => s + (j.jobs && j.profitBase ? Math.max(0, (j.invTotal || 0) - j.contract) : 0), 0);
   const billSub = t => {
-    if (!t.profitBase) return 'no contract values';
+    if (!t.profitBase) return !t.jobs && Math.abs(t.invoiced) >= 0.5 ? 'invoices of jobs counted elsewhere' : 'no contract values';
     const left = leftToBill(t), over = overBilled(t);
     const said = [];
     if (left >= 0.5) said.push(`${money0(left)} left to bill`);
@@ -7251,12 +7510,22 @@ function renderHomeTab() {
   // red), or both on a total over jobs of each kind.
   const leftText = (left, over) => [left >= 0.5 || over < 0.5 ? money0(left) : '',
     over >= 0.5 ? `<span style="color:var(--red)">${money0(over)} over</span>` : ''].filter(Boolean).join(' · ');
+  // An awarded job billed before its work starts — a school paying ahead:
+  // those with invoices counted here. With none here, a job counted here may
+  // still have been billed: its invoices count where they are dated.
+  const billedAheadSub = t => {
+    const n = t.list.filter(j => Math.abs(j.invoiced) >= 0.5).length;
+    if (n) return `${plural(n, 'job')} billed ahead of the work`;
+    const elsewhere = t.list.filter(j => j.jobs && Math.abs(j.invTotal || 0) >= 0.5).length;
+    return elsewhere ? `${plural(elsewhere, 'job')} billed outside ${periodName}` : 'nothing billed yet';
+  };
   // f names the figure a tile shows, which is what its breakdown lists.
   const STAGES = [
     { key: 'done', label: 'Completed', color: statusTextColor('Complete'),
       basis: 'by year finished', basisMonth: 'by month finished', own: 'finish date',
       monthTip: 'The month the job finished: its Projected Completion, or for a job with no dates, its last daily entry. A job filed under a year by hand takes the month of its Projected Completion in that year, or has none; so has a job dated by its Start Date alone — its last entry may be a warranty visit, a punch list or the day history was keyed in — and one with a month that cannot be read: it is in its year\'s "month not set" row, and in no quarter or month.',
-      whole: n => `Each job counts whole: its full bid budget and cost, whatever month its entries are dated in. Cost Booked, below, has the money spent in ${n}.`,
+      // A job's cost counts apart from it, where each entry is dated (costNote).
+      verb: 'finished', spend: 'cost', when: 'finished',
       noneIn: n => `No job finished in ${n}.`,
       yearTip: 'The year the job finished: its Projected Completion, else its Start Date, else its last daily entry — unless a year is set for it with Set years.',
       none: 'No completed jobs yet.',
@@ -7268,15 +7537,14 @@ function renderHomeTab() {
         { f: 'invoiced', label: 'Invoiced',       value: money0(t.invoiced), style: 'color:#38bdf8', sub: billSub(t) },
         { f: 'bid',      label: 'Bid Budget',     value: money0(t.bid), style: 'color:var(--green)', sub: 'with change orders' },
         { f: 'actual',   label: 'Actual Cost',    value: money0(t.actual), style: burnClr(pctOf(t.actual, t.bid)),
-          sub: `${fmtPct(pctOf(t.actual, t.bid))} of bid budget` },
-        { f: 'variance', label: 'Variance',       value: money0(t.bid - t.actual), style: posNeg(t.bid - t.actual),
-          sub: `${t.bid - t.actual >= 0 ? 'under' : 'over'} budget` },
-        { f: 'profit',   label: 'Gross Profit',   value: money0(t.profit), style: posNeg(t.profit), sub: marginSub(t, 'margin') },
+          sub: burnSub(t) },
+        { f: 'variance', label: 'Variance',       value: varTile(t), style: posNeg(t.bid - t.actual), sub: varSub(t) },
+        { f: 'profit',   label: 'Gross Profit',   value: profitTile(t), style: posNeg(t.profit), sub: marginSub(t, 'margin') },
       ] },
     { key: 'ip', label: 'In Progress', color: statusTextColor('In Progress'),
       basis: 'by year started', basisMonth: 'by month started', own: 'start date',
       monthTip: 'The month the job started: its Start Date, else its first daily entry of work — a material delivery logged ahead of the crew is passed over, unless the job has nothing else yet. A job filed under a year by hand takes the month of its Start Date in that year, or has none; so has a job dated by its Projected Completion alone whose first daily entry of work (with none yet, its first daily entry) is not in that year, and one with a month that cannot be read: it is in its year\'s "month not set" row, and in no quarter or month.',
-      whole: n => `Each job counts whole: its full bid budget and its spend to date, whatever month its entries are dated in. Cost Booked, below, has the money spent in ${n}.`,
+      verb: 'started', spend: 'spend', when: 'started',
       noneIn: n => `No job in progress started in ${n}.`,
       yearTip: 'The year the job started: its Start Date, else its Projected Completion, else its first daily entry of work (with none yet, its first daily entry) — unless a year is set for it with Set years.',
       none: 'Nothing in progress.',
@@ -7289,26 +7557,29 @@ function renderHomeTab() {
         { f: 'invoiced', label: 'Invoiced',         value: money0(t.invoiced), style: 'color:#38bdf8', sub: billSub(t) },
         { f: 'bid',      label: 'Bid Budget',       value: money0(t.bid), style: 'color:var(--green)', sub: 'with change orders' },
         { f: 'actual',   label: 'Actual Spend',     value: money0(t.actual), style: burnClr(pctOf(t.actual, t.bid)),
-          sub: `${fmtPct(pctOf(t.actual, t.bid))} of bid budget` },
-        { f: 'variance', label: 'Variance',         value: money0(t.bid - t.actual), style: posNeg(t.bid - t.actual),
-          sub: `${t.bid - t.actual >= 0 ? 'under' : 'over'} budget` },
-        { f: 'profit',   label: 'Projected Profit', value: money0(t.profit), style: posNeg(t.profit), sub: marginSub(t, 'margin') },
-        { f: 'gp',       label: 'GP Earned to Date', value: money0(t.gp), style: posNeg(t.gp), sub: `${plural(t.gpJobs, 'job')} with spend` },
+          sub: burnSub(t) },
+        { f: 'variance', label: 'Variance',         value: varTile(t), style: posNeg(t.bid - t.actual), sub: varSub(t) },
+        { f: 'profit',   label: 'Projected Profit', value: profitTile(t), style: posNeg(t.profit), sub: marginSub(t, 'margin') },
+        { f: 'gp',       label: 'GP Earned to Date', value: gpTile(t), style: posNeg(t.gp),
+          sub: t.gpJobs || !t.gpLines ? `${plural(t.gpJobs, 'job')} with spend` : 'spend of jobs counted elsewhere' },
       ] },
     { key: 'aw', label: 'Awarded', color: statusTextColor('Awarded'),
       basis: 'by scheduled start', basisMonth: 'by month set to start', own: 'start date',
       monthTip: 'The month the job is set to start: its Start Date, or for a job with no dates, a daily entry logged ahead of the start. A job filed under a year by hand takes the month of its Start Date in that year, or has none; so has a job dated by its Projected Completion alone — an entry logged ahead of the start says nothing of when it starts — and one with a month that cannot be read: it is in its year\'s "month not set" row, and in no quarter or month.',
-      whole: null,
+      verb: null,   // no cost on it: a job counts here whole, but for its invoices
+      when: 'set to start',
       noneIn: n => `No awarded job is set to start in ${n}.`,
       yearTip: 'The year the job is set to start: its Start Date, else its Projected Completion, else a daily entry logged ahead of the start — unless a year is set for it with Set years.',
       none: 'Nothing awarded and waiting.',
-      cols: [['jobs', 'Jobs'], ['contract', 'Contract'], ['bid', 'Bid Budget'], ['profit', 'Proj. Profit'], ['margin', 'Margin']],
+      // Invoiced: a school can pay for a job before the work starts.
+      cols: [['jobs', 'Jobs'], ['contract', 'Contract'], ['invoiced', 'Invoiced'], ['bid', 'Bid Budget'], ['profit', 'Proj. Profit'], ['margin', 'Margin']],
       tiles: t => [
         { f: 'jobs',     label: 'Awarded Jobs',     value: t.jobs, style: `color:${statusTextColor('Awarded')}`, sub: yearsSpan('aw') },
         { f: 'contract', label: 'Awarded Backlog',  value: money0(t.contract), style: `color:${statusTextColor('Awarded')}`,
           sub: 'won, not started' },
+        { f: 'invoiced', label: 'Invoiced',         value: money0(t.invoiced), style: 'color:#38bdf8', sub: billedAheadSub(t) },
         { f: 'bid',      label: 'Bid Budget',       value: money0(t.bid), style: 'color:var(--green)', sub: 'with change orders' },
-        { f: 'profit',   label: 'Projected Profit', value: money0(t.profit), style: posNeg(t.profit), sub: marginSub(t, 'bid margin') },
+        { f: 'profit',   label: 'Projected Profit', value: profitTile(t), style: posNeg(t.profit), sub: marginSub(t, 'bid margin') },
       ] },
   ];
   const tileHTML = st => x => `
@@ -7326,7 +7597,9 @@ function renderHomeTab() {
     if (!byMonth) return '';
     const row = v.rows[period.year + '-?'];
     const why = { hand: 0, none: 0, unread: 0 };
-    if (row) row.list.forEach(j => { const w = _homeNoMonthWhy(j.basis, st.key); if (w) why[w]++; });
+    // The jobs the row holds: not a job counted in another row whose cost
+    // alone counts here (an away line, _homePeriodView).
+    if (row) row.list.forEach(j => { const w = j.jobs ? _homeNoMonthWhy(j.basis, st.key) : ''; if (w) why[w]++; });
     else Object.assign(why, { hand: v.handSetOut, unread: v.unreadOut, none: v.otherOut - v.unreadOut });
     const n = why.hand + why.none + why.unread;
     if (!n) return '';
@@ -7335,6 +7608,62 @@ function renderHomeTab() {
                            why.unread ? `${why.unread} whose ${st.own} has a month that cannot be read` : ''].filter(Boolean));
     return row ? `The "${period.year}, month not set" row holds ${plural(n, 'job')} with no month: ${parts}.`
                : `${plural(n, 'job')} in ${period.year} ${n === 1 ? 'has' : 'have'} no month (${parts}), so ${n === 1 ? 'it is' : 'they are'} not in ${periodName}.`;
+  };
+  // A job's cost counts apart from it: each daily entry in the year — by
+  // month, the month — it is dated; and what it invoiced, each invoice in
+  // the one it is dated (_homePeriodView). Said where that splits a job's
+  // cost or invoices from it, or brings in those of a job counted outside the
+  // period; the hover on the figure shows each job's split.
+  const costNote = (st, v) => {
+    const cost = Boolean(st.verb && (v.split || v.awayJobs || v.lateIn || v.lateAway));
+    const inv  = Boolean(v.invSplit || v.invAwayJobs);
+    if (!cost && !inv) return '';
+    const unit  = byMonth ? 'month' : 'year';
+    const head  = (st.cols.find(([k]) => k === 'actual') || [])[1] || 'cost';
+    const have  = n => (n === 1 ? 'has' : 'have');
+    // A job of the year with no month did not happen outside the period: it
+    // has no month to place it by (noMonthNote says why); nor did one with no
+    // date at all — an awarded job with no Start Date, billed ahead.
+    const whose = (n, none, undated) => {
+      const kinds = [[n - none - undated, `${st.when} outside it`], [none, `in ${period.year} with no month`], [undated, 'with no date']]
+        .filter(([k]) => k);
+      return kinds.length === 1 ? `${plural(n, 'job')} ${kinds[0][1]}`
+        : `${plural(n, 'job')}: ${kinds.map(([k, w]) => `${k} ${w}`).join(', ')}`;
+    };
+    const parts = [st.verb
+      ? `${st.spend[0].toUpperCase()}${st.spend.slice(1)} counts in the ${unit} each daily entry is dated, and invoices in the ${unit} each is dated; a job's contract and bid budget stay in the ${unit} it ${st.when}.`
+      : `Invoices count in the ${unit} each is dated; a job's contract and bid budget stay in the ${unit} it is ${st.when}.`];
+    if (v.split && !byMonth) parts.push(`${plural(v.split, 'job')} ${have(v.split)} ${st.spend} dated outside the year ${v.split === 1 ? 'it' : 'they'} ${st.verb} in: hover ${head} to see where it counts.`);
+    if (v.split && byMonth) {
+      parts.push(`${plural(v.split, 'job')} ${st.verb} in ${periodName} ${have(v.split)} ${st.spend} dated in other months`
+        + (v.outCost >= 0.5 || v.outCost <= -0.5 ? `, ${money0(v.outCost)} of it outside ${periodName}.` : '.'));
+    }
+    if (st.verb && v.awayJobs) parts.push(`${money0(v.awayCost)} here is ${st.spend} dated in ${periodName} on ${whose(v.awayJobs, v.awayNoMonth, v.awayNoDate)}.`);
+    if (v.lateIn) {
+      parts.push(`${money0(v.lateInCost)} here is history keyed in late: ${plural(v.lateIn, 'job')} filed with Set years under a year `
+        + `every entry is dated after ${v.lateIn === 1 ? 'counts its cost with it' : 'count their cost with them'}.`);
+    }
+    if (v.lateAway) {
+      parts.push(`${money0(v.lateAwayCost)} dated in ${periodName} is history keyed in late, on ${plural(v.lateAway, 'job')} filed with Set years `
+        + `under an earlier year: it counts there, with ${v.lateAway === 1 ? 'the job' : 'the jobs'}.`);
+    }
+    // A job with no date has no year for its invoices to be dated outside
+    // of: those that are dated count in their years, apart from it.
+    if (v.invSplit && !byMonth) {
+      const n = v.invSplit - v.invSplitNoDate, undated = v.invSplitNoDate;
+      const they = n === 1 ? (st.verb ? 'it' : 'it is') : (st.verb ? 'they' : 'they are');
+      parts.push([n ? `${plural(n, 'job')} ${have(n)} invoices dated outside the year ${they} ${st.when} in` : '',
+                  undated ? `${n ? undated : plural(undated, 'job')} with no date ${have(undated)} dated invoices` : '']
+        .filter(Boolean).join(', and ') + ': hover Invoiced to see where they count.');
+    }
+    if (v.invSplit && byMonth) {
+      parts.push(`${plural(v.invSplit, 'job')} ${st.when} in ${periodName} ${have(v.invSplit)} invoices dated in other months`
+        + (v.invOutCost >= 0.5 || v.invOutCost <= -0.5 ? `, ${money0(v.invOutCost)} of them outside ${periodName}.` : '.'));
+    }
+    if (v.invAwayJobs) parts.push(`${money0(v.invAwayCost)} invoiced here is dated in ${periodName} on ${whose(v.invAwayJobs, v.invAwayNoMonth, v.invAwayNoDate)}.`);
+    if (byMonth && cost) parts.push(`Cost Booked, below, has all the money spent in ${periodName}.`);
+    if (byMonth && inv) parts.push(`Invoiced vs Cost, below, has all that was billed in ${periodName}.`);
+    return parts.join(' ');
   };
   const stageCardHTML = st => {
     const v      = homeView[st.key];
@@ -7353,7 +7682,7 @@ function renderHomeTab() {
       t.subst      ? `Includes ${plural(t.subst, 'substantially complete job')}.` : '',
       t.noContract ? `${plural(t.noContract, 'job')} with no contract value ${t.noContract === 1 ? 'is' : 'are'} counted but left out of contract and profit.` : '',
       noMonthNote(st, v),
-      byMonth && t.jobs && st.whole ? st.whole(periodName) : '',
+      costNote(st, v),
     ].filter(Boolean).join(' ');
     return `
     <section class="stage-card" style="--stage:${st.color}">
@@ -7362,13 +7691,13 @@ function renderHomeTab() {
         <span class="stage-name">${st.label}</span>
         <span class="stage-basis" title="${esc(byMonth ? st.monthTip : st.yearTip)}">${byMonth ? st.basisMonth : st.basis}</span>
       </div>
-      ${t.jobs === 0 ? `<div class="stage-empty">${byMonth && stageTotals[st.key].jobs ? st.noneIn(periodName) : st.none}</div>` : `
+      ${!t.list.length ? `<div class="stage-empty">${byMonth && stageTotals[st.key].jobs ? st.noneIn(periodName) : st.none}</div>` : `
       <div class="home-metric-strip stage-strip">${st.tiles(t).map(tileHTML(st)).join('')}
       </div>
       <div class="stage-table-wrap">
         <table class="stage-table">
           <thead><tr>
-            <th title="${esc(byMonth ? st.monthTip : st.yearTip)}">${byMonth ? 'Month' : 'Year'}</th>${st.cols.map(([k, h]) => `<th${TIP[k] ? ` title="${esc(TIP[k])}"` : ''}>${h}</th>`).join('')}
+            <th title="${esc(byMonth ? st.monthTip : st.yearTip)}">${byMonth ? 'Month' : 'Year'}</th>${st.cols.map(([k, h]) => { const tip = k !== 'profit' ? TIP[k] : !st.verb ? TIP.wholeProfit : st.key === 'ip' ? TIP.liveProfit : TIP.profit; return `<th${tip ? ` title="${esc(tip)}"` : ''}>${h}</th>`; }).join('')}
           </tr></thead>
           <tbody>${rows}</tbody>
         </table>
@@ -7391,7 +7720,7 @@ function renderHomeTab() {
         <option value="${y}"${y === period.year ? ' selected' : ''}>${y}</option>`).join('')}
       `;
   const periodHTML = `<span class="stage-period">
-      <select aria-label="Period: year" title="Narrow the stages to the jobs whose date falls in this period, and Cost Booked to the entries dated in it, except a completed job filed under an earlier year with Set years whose every entry is dated after that year: its entries count in that year" onchange="setHomePeriod(this.value)">${periodYearOptions()}</select>${period.year ? `
+      <select aria-label="Period: year" title="Narrow the stages to the jobs whose date falls in this period, with the cost and invoices dated in it, and Cost Booked to the entries dated in it, except a completed job filed under an earlier year with Set years whose every entry is dated after that year: its entries count in that year" onchange="setHomePeriod(this.value)">${periodYearOptions()}</select>${period.year ? `
       ${_homePartPickerHTML(period.part)}` : ''}
     </span>`;
   // ── Cost booked: the money spent in the period ──
@@ -7796,9 +8125,9 @@ function renderHomeTab() {
       && _homeAllAfter(p, p['home-year'] + '-12-31'));
     const shared = p => left.some(q => q !== p && (q['project-name'] || 'Untitled Project') === (p['project-name'] || 'Untitled Project'));
     const late  = !filed.length ? ''
-      : filed.length === 1 && shared(filed[0]) ? `, and a job filed under ${filed[0]['home-year']} with Set years counts its entries on Cost Booked on their own dates for now`
-      : filed.length === 1 ? `, and ${nm(filed[0])}, filed under ${filed[0]['home-year']} with Set years, counts its entries on Cost Booked on their own dates for now`
-      : `, and ${filed.length} jobs filed with Set years count their entries on Cost Booked on their own dates for now`;
+      : filed.length === 1 && shared(filed[0]) ? `, and a job filed under ${filed[0]['home-year']} with Set years counts its entries on their own dates for now`
+      : filed.length === 1 ? `, and ${nm(filed[0])}, filed under ${filed[0]['home-year']} with Set years, counts its entries on their own dates for now`
+      : `, and ${filed.length} jobs filed with Set years count their entries on their own dates for now`;
     return `<div class="stage-load-note">${_drRecentFailed ? 'Daily entries' : 'Daily entries more than 90 days old'} could not be loaded from the server yet${whose}, `
       + `so the costs and margins here leave them out${late}; the page keeps trying.</div>`;
   };
@@ -7814,7 +8143,6 @@ function renderHomeTab() {
   const $0     = money0;
   const nz     = v => Math.abs(v) >= 0.5;     // shows as something other than $0
   const sumOf  = (list, f) => list.reduce((s, j) => s + (f(j) || 0), 0);
-  const byYearAsc  = (a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b));
   const byYearDesc = (a, b) => (a === '' ? 1 : b === '' ? -1 : b.localeCompare(a));
   const headOf = (st, k, fallback) => (st.cols.find(([c]) => c === k) || [])[1] || fallback;
   // By month, the date a job's month came from when its year came from the
@@ -7832,71 +8160,142 @@ function renderHomeTab() {
     bidCOs:   { h: () => 'Change Orders',
                 cell: j => nz(j.bid - j.bidLines) ? signed(j.bid - j.bidLines) : '—',
                 tot:  c => { const v = c.bid - sumOf(c.list, j => j.bidLines); return nz(v) ? signed(v) : '—'; } },
-    bid:      { h: st => headOf(st, 'bid', 'Bid Budget'), cell: j => $0(j.bid), tot: c => $0(c.bid) },
+    bid:      { h: st => headOf(st, 'bid', 'Bid Budget'), cell: j => (j.away ? '—' : $0(j.bid)), tot: c => $0(c.bid) },
     actual:   { h: st => headOf(st, 'actual', 'Actual'), cell: j => $0(j.actual), tot: c => $0(c.actual) },
     pct:      { h: st => headOf(st, 'pct', '% Spent'), cell: j => CELL.pct(j), tot: c => CELL.pct(c) },
-    variance: { h: () => 'Variance', cell: j => signed(j.bid - j.actual), tot: c => CELL.variance(c) },
-    cost:     { h: st => st.key === 'done' ? 'Final Cost' : 'Proj. Cost',
-                cell: j => j.cost === null ? '—' : $0(j.cost),
-                tot:  c => c.profitBase ? $0(c.profitBase - c.profit) : '—' },
+    // With no bid budget in the figure there is no variance to split: "—" on
+    // every line, as on its head and total; with one, each line's share.
+    variance: { h: () => 'Variance', cell: (j, c) => (c && !c.bid ? '—' : signed(j.bid - j.actual)), tot: c => CELL.variance(c) },
+    // The cost a profit is worked from: on a row, the cost counted there —
+    // a live job's cost still to come with it — over every year, all of it.
+    cost:     { h: st => st.key === 'done' ? 'Cost' : 'Proj. Cost',
+                cell: j => j.cost == null ? '—' : $0(j.cost),
+                tot:  c => (c.profitBase || c.withContract) ? $0(c.profitBase - c.profit) : '—' },
     profit:   { h: st => headOf(st, 'profit', 'Profit'), cell: j => CELL.profit(j), tot: c => CELL.profit(c) },
     margin:   { h: () => 'Margin', cell: j => CELL.margin(j), tot: c => CELL.margin(c) },
     gpPct:    { h: () => '% Complete', cell: j => j.earned ? fmtPct(j.earned.pct * 100) : '—', tot: () => '' },
     earned:   { h: () => 'Earned', cell: j => j.earned ? $0(j.earned.earned) : '—',
                 tot: c => $0(sumOf(c.list, j => j.earned && j.earned.earned)) },
-    spent:    { h: () => 'Cost to Date', cell: j => j.earned ? $0(j.actual) : '—',
-                tot: c => $0(sumOf(c.list, j => j.earned && j.actual)) },
+    spent:    { h: () => 'Cost to Date', cell: j => (j.earned || j.gpLines) ? $0(j.actual) : '—',
+                tot: c => $0(sumOf(c.list, j => (j.earned || j.gpLines) && j.actual)) },
     gp:       { h: () => 'GP Earned', cell: j => CELL.gp(j), tot: c => CELL.gp(c) },
     invoiced: { h: () => 'Invoiced', cell: j => $0(j.invoiced), tot: c => $0(c.invoiced) },
     left:     { h: () => 'Left to Bill',
-                cell: j => j.profitBase ? leftText(Math.max(0, j.contract - j.invoiced), Math.max(0, j.invoiced - j.contract)) : '—',
+                cell: j => j.profitBase ? leftText(Math.max(0, j.contract - (j.invTotal || 0)), Math.max(0, (j.invTotal || 0) - j.contract)) : '—',
                 tot:  c => c.profitBase ? leftText(leftToBill(c), overBilled(c)) : '—' },
   };
   // Which columns explain which figure, and how the jobs are ordered: by the
   // figure, high to low, with any job the figure leaves out at the bottom.
   const COST_COLS = ['bid', 'actual', 'pct', 'variance'];
   const PROFIT_COLS = ['contract', 'cost', 'profit', 'margin'];
+  // `own`: a figure of the jobs counted in the row alone, which a job whose
+  // cost alone counts there (an away line, _homePeriodView) adds nothing to.
   const TIP_FIG = {
-    jobs:     { cols: all => all ? ['year', 'basis'] : ['basis'], hl: 'basis' },
-    contract: { cols: () => ['contract'], key: j => j.profitBase ? j.contract : -Infinity },
-    bid:      { cols: () => ['bidLines', 'bidCOs', 'bid'], key: j => j.bid },
+    jobs:     { own: true, cols: all => all ? ['year', 'basis'] : ['basis'], hl: 'basis' },
+    contract: { own: true, cols: () => ['contract'], key: j => j.profitBase ? j.contract : -Infinity },
+    bid:      { own: true, cols: () => ['bidLines', 'bidCOs', 'bid'], key: j => j.bid },
     actual:   { cols: () => COST_COLS, key: j => j.actual },
     pct:      { cols: () => COST_COLS, key: j => j.bid ? j.actual / j.bid : -Infinity },
     variance: { cols: () => COST_COLS, key: j => j.bid - j.actual },
-    profit:   { cols: () => PROFIT_COLS, key: j => j.profitBase ? j.profit : -Infinity },
+    profit:   { cols: () => PROFIT_COLS, key: j => (j.profitBase || j.withContract) ? j.profit : -Infinity },
     margin:   { cols: () => PROFIT_COLS, key: j => j.profitBase ? j.profit / j.profitBase : -Infinity },
-    gp:       { cols: () => ['contract', 'gpPct', 'earned', 'spent', 'gp'], key: j => j.gpJobs ? j.gp : -Infinity },
-    invoiced: { cols: () => ['contract', 'invoiced', 'left'], key: j => j.invoiced },
+    gp:       { cols: () => ['contract', 'gpPct', 'earned', 'spent', 'gp'], key: j => (j.gpJobs || j.gpLines) ? j.gp : -Infinity },
+    // Invoiced lists too each job counted elsewhere whose invoices dated
+    // here count here (invLine), as a figure of cost lists those whose cost
+    // does (costLine).
+    invoiced: { inv: true, cols: () => ['contract', 'invoiced', 'left'], key: j => j.invoiced },
   };
+  // How a figure is worked, for its breakdown; `all` for the totals. Over
+  // every year the totals are each job whole; a row, and the totals of a
+  // year or less, count each daily entry's cost, and each invoice, where it
+  // is dated (_homePeriodView), and the rest of a job where the job is counted.
+  const unitOf = () => (byMonth ? 'month' : 'year');
+  const costOf = st => (st.key === 'done' ? 'cost' : 'spend to date');
+  const wholeJobs = all => all && !byMonth;
+  const ranOver = st => (byMonth ? `a job worked over several months has each month's ${st.spend} in that month`
+                                 : `a job that ran over two years has each year's ${st.spend} in that year`);
   const HOW = {
-    jobs:     (st, all) => all ? `${byMonth ? st.monthTip : st.yearTip} Each job counts in its one ${byMonth ? 'month' : 'year'}, whole.${byMonth ? ` Only the jobs whose ${st.own} falls in ${periodName} are here${period.part ? '' : `, with the rest of ${period.year}'s, those with no month, in the "month not set" row`}.` : ''}`
-                               : `${byMonth ? st.monthTip : st.yearTip} Every figure on this row is these jobs added up, each counted whole, whatever dates their daily entries carry.`,
+    jobs:     (st, all) => all ? `${byMonth ? st.monthTip : st.yearTip} Each job counts in its one ${unitOf()}${st.verb ? `: its contract and bid budget with it, while its ${st.spend} counts in the ${unitOf()} each daily entry is dated, and its invoices in the ${unitOf()} each is dated` : `: its contract, bid budget and projected profit with it, while its invoices count in the ${unitOf()} each is dated`}.${byMonth ? ` Only the jobs whose ${st.own} falls in ${periodName} are here${period.part ? '' : `, with the rest of ${period.year}'s, those with no month, in the "month not set" row`}.` : ''}`
+                               : `${byMonth ? st.monthTip : st.yearTip} ${st.verb ? `The contract and bid budget on this row are these jobs'; ${st.spend} counts in the ${unitOf()} each daily entry is dated, and invoices in the ${unitOf()} each is dated, whatever job they are on.` : `The contract, bid budget and projected profit on this row are these jobs'; invoices count in the ${unitOf()} each is dated, whatever job they are on.`}`,
     contract: () => "Each job's contract value — the revised amount where there is one — added up.",
     bid:      () => "Each job's bid lines (quantity × unit cost) plus what its change orders added, added up.",
-    actual:   (st, all) => `Each job's ${st.key === 'done' ? 'cost' : 'cost to date'} from its daily entries, added up.`
-                         + (all ? '' : " A job's entries all count where the job does, whatever date they carry — where they span years, the split is shown under its name."),
-    pct:      () => 'Total actual ÷ total bid budget — worked on the totals, so a bigger job weighs more.',
-    variance: () => 'Each job\'s bid budget less its actual cost, added up. Positive is under budget.',
-    profit:   st => ({ done: 'Contract value less final cost, for each job with a contract, added up. A substantially complete job uses its projected cost while its last costs land.',
-                       ip:   'Contract value less projected final cost, for each job with a contract, added up.',
-                       aw:   'Contract value less projected cost — with nothing spent yet, its bid budget — for each job with a contract, added up.' })[st.key],
-    margin:   () => 'Total profit ÷ total contract value, over the jobs with a contract — worked on the totals, so a bigger job weighs more.',
-    gp:       () => 'Each job earns its contract in proportion to cost to date over projected cost (its % complete). GP earned is that earned share of the contract less cost to date, added up.',
-    invoiced: () => "Each job's invoices added up, whatever date they carry: what it has billed to date. Left to Bill is its contract value less that, on a job with a contract; a job billed past its contract shows by how much, and takes nothing off another's. Invoiced vs Cost, below, has what was billed in each period.",
+    actual:   (st, all) => (wholeJobs(all)
+      ? `Each job's ${costOf(st)} from its daily entries, added up. In the rows, each entry counts in the year it is dated, whatever year its job ${st.verb} in.`
+      : `Each daily entry's ${st.spend} counts in the ${unitOf()} it is dated, whatever ${unitOf()} its job ${st.verb} in — so ${ranOver(st)}, while its contract and bid budget stay in the ${unitOf()} it ${st.verb}. Where a job's ${st.spend} is split, the split is under its name.`),
+    pct:      (st, all) => (wholeJobs(all) ? 'Total actual ÷ total bid budget — worked on the totals, so a bigger job weighs more.'
+      : `The ${costOf(st)} counted here ÷ the bid budget of the jobs counted here — worked on the totals, so a bigger job weighs more. A job's ${st.spend} dated in another ${unitOf()} counts there, with none of its budget.`),
+    variance: (st, all) => (wholeJobs(all) ? 'Each job\'s bid budget less its actual cost, added up. Positive is under budget.'
+      : `The bid budget of the jobs counted here less the ${costOf(st)} counted here. Positive is under budget. A job's ${st.spend} dated in another ${unitOf()} counts there, with none of its budget.`),
+    profit:   (st, all) => {
+      if (st.key === 'aw') return 'Contract value less projected cost — with nothing spent yet, its bid budget — for each job with a contract, added up.';
+      if (wholeJobs(all)) {
+        return ({ done: 'Contract value less final cost, for each job with a contract, added up. A substantially complete job uses its projected cost while its last costs land.',
+                  ip:   'Contract value less projected final cost, for each job with a contract, added up.' })[st.key]
+          + ' In the rows, each daily entry\'s cost counts in the year it is dated.';
+      }
+      return ({ done: `Contract value less cost, over the jobs with a contract: a job's contract counts in the ${unitOf()} it finished, each daily entry's cost in the ${unitOf()} it is dated — so a ${unitOf()} can carry cost of a job that finished in another. A substantially complete job's cost still to land counts with the job.`,
+                ip:   `Contract value less projected final cost, over the jobs with a contract: a job's contract and its cost still to come count in the ${unitOf()} it started, its spend to date in the ${unitOf()} each daily entry is dated.` })[st.key];
+    },
+    margin:   (st, all) => (wholeJobs(all) || !st.verb ? 'Total profit ÷ total contract value, over the jobs with a contract — worked on the totals, so a bigger job weighs more.'
+      : 'The profit counted here ÷ the contract value counted here, over the jobs with a contract — worked on the totals, so a bigger job weighs more.'),
+    gp:       (st, all) => 'Each job earns its contract in proportion to cost to date over projected cost (its % complete). GP earned is that earned share of the contract less cost to date, added up.'
+      + (wholeJobs(all) ? ' In the rows, each daily entry\'s cost counts in the year it is dated.'
+                        : ` The earned share counts in the ${unitOf()} the job started, its cost to date in the ${unitOf()} each daily entry is dated.`),
+    invoiced: (st, all) => (wholeJobs(all)
+      ? "Each job's invoices added up: what it has billed to date. In the rows, each invoice counts in the year it is dated, one with no date with its job."
+      : `Each invoice counts in the ${unitOf()} it is dated, whatever ${unitOf()} its job ${st.verb ? st.when : `is ${st.when}`} in — one with no date with its job — so a job billed over several ${unitOf()}s has each one's invoices in it. Where a job's invoices are split, the split is under its name. Invoiced vs Cost, below, has what was billed in each period.`)
+      + " Left to Bill is a job's contract value less all it has billed to date, on a job with a contract; a job billed past its contract shows by how much, and takes nothing off another's."
+      + (st.key === 'aw' ? ' On an awarded job, Invoiced is what was billed before the work started — a school paying ahead.' : ''),
   };
+  const COST_FIGS = ['actual', 'pct', 'variance', 'profit', 'margin', 'gp'];
+  // A job's row over its own year — "Jan 2026", "2026, month not set", or ''
+  // with no date — where the period leaves it out; else the row it counts in.
+  const ownRow = j => (j.at !== null ? j.at : _homePeriodRow(j.basis, { year: (j.basis && j.basis.year) || '', part: '' }, j.stage));
   const nameCell = (j, f) => {
     const subs = [];
     if (j.subst) subs.push('substantially complete');
-    if (!j.profitBase && ['contract', 'profit', 'margin', 'gp'].includes(f)) subs.push('no contract value — adds nothing here');
+    if (!j.profitBase && !j.withContract && ['contract', 'profit', 'margin', 'gp'].includes(f)) subs.push('no contract value — adds nothing here');
     if (j.profitBase && !j.gpJobs && f === 'gp') subs.push('no spend yet — nothing earned');
-    if (['actual', 'pct', 'variance'].includes(f)) {
-      const ys = Object.keys(j.actualByYear).filter(y => nz(j.actualByYear[y])).sort(byYearAsc);
-      if (ys.length > 1) subs.push('entries: ' + ys.map(y => `${y || 'no date'} ${$0(j.actualByYear[y])}`).join(' · '));
+    // A job's cost counts where each daily entry is dated, and what it
+    // invoiced where each invoice is (_homePeriodView). Where it is not all
+    // on this line: a job counted elsewhere is named for where it is, and
+    // every line says how its cost or its invoices split, this row's part in
+    // bold, with what the period leaves out — the totals' line too, where all
+    // of it is left out.
+    const st   = STAGES.find(x => x.key === j.stage);
+    const what = f === 'invoiced' ? 'invoices' : COST_FIGS.includes(f) && st && st.verb ? st.spend : '';
+    // A job the period leaves out is named for its row over its own year —
+    // "Jan 2026", "2026, month not set" — not for the year alone.
+    if (what && j.away) {
+      const at = ownRow(j);
+      subs.push(`${st.when} ${at === '' ? 'with no date' : `in ${_homePeriodLabel(at)}`} — only its ${what} dated here ${what === 'invoices' ? 'count' : 'counts'} here`);
     }
-    // A job billed over years, or with an invoice still to be dated: when.
-    if (f === 'invoiced') {
-      const ys = Object.keys(j.invByYear || {}).filter(y => nz(j.invByYear[y])).sort(byYearAsc);
-      if (ys.length > 1 || ys[0] === '') subs.push('invoices: ' + ys.map(y => `${y || 'no date'} ${$0(j.invByYear[y])}`).join(' · '));
+    if (COST_FIGS.includes(f) && j.pieces) {
+      if (j.late) subs.push(`filed under ${j.late} with Set years, every entry dated after it: counted with the job`);
+      const ps  = j.pieces.filter(([, c]) => nz(c));
+      const out = nz(j.out || 0);
+      const split = j.here === '*' ? ps.length + (out ? 1 : 0) > 1 || out : (ps.some(([k]) => k !== j.here) || out);
+      if (split) {
+        const part = ([k, c]) => `${k === '' ? 'no date' : _homePeriodLabel(k)} ${$0(c)}`;
+        subs.push('entries: ' + ps.map(x => (x[0] === j.here ? `<strong>${part(x)}</strong>` : part(x)))
+          .concat(out ? [`outside ${periodName} ${$0(j.out)}`] : []).join(' · '));
+      }
+    }
+    // A job billed over several periods, or with an invoice that has no
+    // date — counted with the job: how its invoices split, this row's part
+    // in bold, with what the period leaves out.
+    if (f === 'invoiced' && j.invPieces) {
+      const ps    = j.invPieces.filter(([, a]) => nz(a));
+      const none  = nz(j.invNoDate || 0), out = nz(j.invOut || 0);
+      const split = j.here === '*' ? ps.length + (none ? 1 : 0) + (out ? 1 : 0) > 1 || out
+        : (ps.some(([k]) => k !== j.here) || out || (none && ps.length > 0));
+      if (split || none) {
+        const part  = ([k, a]) => `${_homePeriodLabel(k)} ${$0(a)}`;
+        const undat = `no date ${$0(j.invNoDate)}`;
+        subs.push('invoices: ' + ps.map(x => (x[0] === j.here ? `<strong>${part(x)}</strong>` : part(x)))
+          .concat(none ? [j.jobs && j.here !== '*' ? `<strong>${undat}</strong>` : undat] : [])
+          .concat(out ? [`outside ${periodName} ${$0(j.invOut)}`] : []).join(' · '));
+      }
     }
     return _cbEsc(j.name) + subs.map(s => `<div class="stage-tip-sub">${s}</div>`).join('');
   };
@@ -7944,7 +8343,9 @@ function renderHomeTab() {
     const cols = fig.cols(all);
     const hl   = fig.hl || f;
     const rowOf = j => _homePeriodRow(j.basis, period, sk) || '';
-    const list = c.list.slice().sort(f === 'jobs'
+    // A figure of the jobs counted here lists them alone; one of cost lists
+    // too each job counted elsewhere whose cost dated here counts here.
+    const list = c.list.filter(j => (fig.own ? j.jobs : fig.inv ? j.jobs || j.invLine : j.jobs || j.costLine)).sort(f === 'jobs'
       ? (a, b) => _homePeriodOrder(rowOf(a), rowOf(b)) || a.name.localeCompare(b.name)
       : (a, b) => fig.key(b) - fig.key(a) || a.name.localeCompare(b.name));
     const shown = full ? list : list.slice(0, STAGE_TIP_MAX);
@@ -7969,15 +8370,28 @@ function renderHomeTab() {
       const n = c.jobs - c.noContract - c.gpJobs;
       notes.push(`${plural(n, 'job')} with no spend yet ${n === 1 ? 'has' : 'have'} earned nothing.`);
     }
+    const away = list.filter(j => !j.jobs).length;
+    // History keyed in late counts with its job, not where its entries are
+    // dated: said under any figure whose text gives the rule.
+    const lateHere = st.verb && !['contract', 'bid', 'invoiced'].includes(f) && list.some(j => j.late);
+    const awayWhat = fig.inv ? 'invoices' : st.spend;
+    if (away && (st.verb || fig.inv)) {
+      // One with no month, or no date, of its own was in no other month: it is
+      // said not to be counted here, its line saying where it is.
+      const loose = list.some(j => !j.jobs && /^$|\?$/.test(ownRow(j)));
+      const adds  = `${away === 1 ? 'adds' : 'add'} only ${away === 1 ? 'its' : 'their'} ${awayWhat} dated here.`;
+      notes.push(loose ? `${plural(away, 'job')} not counted in ${all ? periodName : _homePeriodLabel(yr)} ${adds}`
+        : `${plural(away, 'job')} ${st.when} ${all ? 'outside' : 'in another'} ${all ? periodName : (byMonth ? 'month' : 'year')} ${adds}`);
+    }
     return `
       <div class="stage-tip-head"><span>${st.label} · ${all ? periodName : _homePeriodLabel(yr)}</span>${full ? '<button type="button" class="stage-tip-close" aria-label="Close">&#10005;</button>' : ''}</div>
       <div class="stage-tip-fig"><span>${name}</span><strong>${CELL[f](c)}</strong></div>
-      <div class="stage-tip-how">${HOW[f](st, all)}</div>
-      ${f === 'jobs' && full && perm.canEdit && setFor !== null ? `<div class="stage-tip-act"><button type="button" class="btn btn-green" onclick="openHomeYears('${sk}','${setFor}')">Set years for ${setWhat}</button></div>` : ''}
+      <div class="stage-tip-how">${HOW[f](st, all)}${lateHere ? ' A completed job filed under a year with Set years, every entry dated after that year — history keyed in late — counts them with the job.' : ''}</div>
+      ${f === 'jobs' && full && perm.canEdit && setFor !== null && c.jobs > 0 ? `<div class="stage-tip-act"><button type="button" class="btn btn-green" onclick="openHomeYears('${sk}','${setFor}')">Set years for ${setWhat}</button></div>` : ''}
       <table class="stage-tip-table">
         <thead><tr><th>Job</th>${cols.map(k => `<th${k === hl ? ' class="hl"' : ''}>${TIP_COL[k].h(st)}</th>`).join('')}</tr></thead>
-        <tbody>${shown.map(j => `<tr><td>${nameCell(j, f)}</td>${cols.map(k => td(k, TIP_COL[k].cell(j))).join('')}</tr>`).join('')}</tbody>
-        ${c.jobs > 1 ? `<tfoot><tr><td>Total · ${plural(c.jobs, 'job')}</td>${cols.map(k => td(k, TIP_COL[k].tot(c))).join('')}</tr></tfoot>` : ''}
+        <tbody>${shown.map(j => `<tr><td>${nameCell(j, f)}</td>${cols.map(k => td(k, TIP_COL[k].cell(j, c))).join('')}</tr>`).join('')}</tbody>
+        ${list.length > 1 ? `<tfoot><tr><td>Total · ${plural(c.jobs, 'job')}${away ? ` and ${awayWhat} of ${plural(away, 'other')}` : ''}</td>${cols.map(k => td(k, TIP_COL[k].tot(c))).join('')}</tr></tfoot>` : ''}
       </table>
       ${notes.length ? `<div class="stage-tip-note">${notes.join(' ')}</div>` : ''}
       ${list.length > shown.length ? `<div class="stage-tip-more">…and ${list.length - shown.length} more. Click the figure to see them all.</div>` : ''}`;
@@ -8387,6 +8801,7 @@ function renderHomeTab() {
     else host.innerHTML = homeHTML;
   } finally { _homeWriting = false; }
   _homeKeepApply(keepAt);
+  _homeScrollMark(scrollWas);
   DL_DRAFT.forEach((id, i) => { const el = document.getElementById(id); if (el && dlDraft[i]) el.value = dlDraft[i]; });
   _stageTipAfterRender();
   loadDeadlines();
