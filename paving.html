@@ -6085,7 +6085,15 @@ function _homeScrollKeep(by) {
    sticky header and tab bar, and on a phone showing part of a wider page,
    above the screen's own top (visualViewport). Below the cards, the last
    one's foot holds what follows. _homeKeepRead reads it before the draw (null
-   where the cards' top is in view); _homeKeepApply scrolls by its change. */
+   where the cards' top is in view); _homeKeepApply scrolls by its change.
+   Within the card, the first part of it the reader can see is held — its
+   head, its tiles, a row of its table, its note (_homeKeepParts) — by its
+   top, or by its foot where it runs under the top of what can be seen; with
+   only the card's own foot in sight, that foot. A row the card gained above
+   what the reader sees — a year of cost alone, as older rows land
+   (_homePeriodView) — moved it otherwise: the card's top held, all below
+   went down by the row. Where the card drawn anew has no such part, the
+   card's top holds, as before. */
 function _homeKeepRead() {
   const cards = [...document.querySelectorAll('#home-content .stage-stack > .stage-card')];
   if (!cards.length) return null;
@@ -6094,12 +6102,35 @@ function _homeKeepRead() {
   if (cards[0].getBoundingClientRect().top >= seen) return null;
   let held = cards.findIndex(c => c.getBoundingClientRect().bottom > seen), edge = 'top';
   if (held < 0) { held = cards.length - 1; edge = 'bottom'; }
-  return { held, edge, at: cards[held].getBoundingClientRect()[edge] };
+  const k = { held, edge, at: cards[held].getBoundingClientRect()[edge], part: null };
+  if (edge === 'top') {
+    const parts = _homeKeepParts(cards[held]);
+    const part = parts.find(el => el.getBoundingClientRect().bottom > seen);
+    if (part) {
+      const r = part.getBoundingClientRect(), pe = r.top < seen ? 'bottom' : 'top';
+      k.part = { key: _homeKeepKey(part), edge: pe, at: r[pe] };
+    } else if (parts.length && cards[held].getBoundingClientRect().top < seen) {
+      k.edge = 'bottom';
+      k.at = cards[held].getBoundingClientRect().bottom;
+    }
+  }
+  return k;
+}
+// The parts of a card the keep can hold, in the order they stand, and what
+// names one across a draw: its kind, a row by the key of its first figure.
+function _homeKeepParts(card) {
+  return [...card.querySelectorAll('.stage-card-head, .stage-strip, .stage-empty, .stage-table tbody tr, .stage-note')];
+}
+function _homeKeepKey(el) {
+  if (el.tagName === 'TR') { const f = el.querySelector('[data-sb]'); return 'row ' + (f ? f.dataset.sb : ''); }
+  return ['stage-card-head', 'stage-strip', 'stage-empty', 'stage-note'].find(c => el.classList.contains(c)) || '';
 }
 function _homeKeepApply(k) {
   const now = k ? document.querySelectorAll('#home-content .stage-stack > .stage-card')[k.held] : null;
   if (!now) return;
-  const by = Math.round(now.getBoundingClientRect()[k.edge] - k.at);
+  const part = k.part ? _homeKeepParts(now).find(el => _homeKeepKey(el) === k.part.key) : null;
+  const by = part ? Math.round(part.getBoundingClientRect()[k.part.edge] - k.part.at)
+                  : Math.round(now.getBoundingClientRect()[k.edge] - k.at);
   if (by) _homeScrollKeep(by);
 }
 

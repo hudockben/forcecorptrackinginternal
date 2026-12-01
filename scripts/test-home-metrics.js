@@ -3822,6 +3822,8 @@ for (const file of STAGE_FILES) {
       const loadDeadlines = () => log.push('deadlines');
       // Round 10 reads the card at renderHomeTab's top, outside the part run here.
       ${optionalFunction(SRC, '_homeKeepRead')}
+      ${optionalFunction(SRC, '_homeKeepParts')}
+      ${optionalFunction(SRC, '_homeKeepKey')}
       ${optionalFunction(SRC, '_homeKeepApply')}
       const keepAt = typeof _homeKeepRead === 'function' ? _homeKeepRead() : null;
       const host0 = document.getElementById('home-content');
@@ -3969,6 +3971,41 @@ for (const file of STAGE_FILES) {
   ];
   domCheck('  the card held is the first whose bottom is below the top of what the reader can see, by its top — a card above it growing as older rows land does not move it — or, every card above it, the last card\'s bottom',
     () => seenMisses(HELD).length === 0, () => seenMisses(HELD).join(' | '));
+  // Within the card held, the first part of it the reader can see is held:
+  // its head, its tiles, a row (by its first figure's key), its note. Each
+  // card here has a head, two rows and a note, [top, bottom] by data-at;
+  // `gain` puts a row of cost alone (2023) before the note in the new markup.
+  const partsTab = (tag, line, gain) => tabHTML(pickersHTML('2026', 'Q2'), tag).replace(`<div class="stage-stack">${tag} cards</div>`,
+    `<div class="stage-stack">${line ? '<div class="stage-load-note" data-at="line">line</div>' : ''}`
+    + [0, 1].map(k => `<section class="stage-card" data-at="${tag}${k}"><div class="stage-card-head" data-at="${tag}${k}h">head</div>`
+      + `<table class="stage-table"><tbody><tr data-at="${tag}${k}r26"><td data-sb="done|2026|year">2026</td></tr>`
+      + `<tr data-at="${tag}${k}r25"><td data-sb="done|2025|year">2025</td></tr>`
+      + (gain ? `<tr data-at="${tag}${k}r23"><td data-sb="done|2023|year">2023</td></tr>` : '')
+      + `</tbody></table><div class="stage-note" data-at="${tag}${k}n">note</div></section>`).join('') + '</div>');
+  const partsRun = ({ was, now, gain }) => {
+    const tops = { line: -999, header: H47, 'tab-bar': T100, ...was, ...now };
+    return writeTab({ shows: { year: '2026', part: 'Q2' }, period: { year: '2026', part: 'Q2' }, focus: null,
+      before: partsTab('old', false, false), html: partsTab('new', true, gain), tops,
+      chrome: '<header data-at="header">header</header><nav class="tab-bar" data-at="tab-bar">tabs</nav>' }).log;
+  };
+  // Seen at 100. The first card [-300, 140]: its 2025 row [40, 70] above,
+  // its note [80, 130] across what can be seen; the second card from 150.
+  const PART_CASES = [
+    ['the note across the top of what can be seen held by its foot: a 2023 row gained above it (by 30), and the line over the cards (by 50), made up for, the second card\'s head where it stood',
+     { gain: true,
+       was: { old0: [-300, 140], old0h: [-300, -260], old0r26: [-20, 10], old0r25: [40, 70], old0n: [80, 130], old1: [150, 600], old1h: [150, 190] },
+       now: { new0: [-250, 220], new0h: [-250, -210], new0r26: [30, 60], new0r25: [90, 120], new0r23: [120, 150], new0n: [160, 210], new1: [230, 680], new1h: [230, 270] } },
+     80],
+    ['  (control) a row in sight held by its top: the 2025 row [110, 140] under what can be seen, a row gained below it moving nothing above it',
+     { gain: true,
+       was: { old0: [-300, 240], old0h: [-300, -260], old0r26: [60, 90], old0r25: [110, 140], old0n: [150, 230], old1: [250, 700] },
+       now: { new0: [-250, 320], new0h: [-250, -210], new0r26: [110, 140], new0r25: [160, 190], new0r23: [190, 220], new0n: [230, 310], new1: [330, 780] } },
+     50],
+  ];
+  const partMisses = () => PART_CASES.filter(([, o, by]) => partsRun(o) !== WHOLE_THEN(`window scrolled by ${by}`))
+    .map(([what, o]) => `${what.trim()}: ${partsRun(o)}`);
+  domCheck('  within the card held, the first part the reader can see stays where it stood — a row of cost alone gained above it as older rows land (_homePeriodView) moved the card below it, the card\'s top held',
+    () => partMisses().length === 0, () => partMisses().join(' | '));
   const NOT_HELD = [
     ['the first card\'s top at the tab bar\'s bottom', { header: H47, tabBar: T100, was: [[100, 500]], now: [[140, 540]] }, null],
     ['  below it', { header: H47, tabBar: T100, was: [[150, 550]], now: [[190, 590]] }, null],
@@ -4017,7 +4054,12 @@ for (const file of STAGE_FILES) {
     "  const seen = Math.max(0, window.visualViewport ? window.visualViewport.offsetTop : 0,\n    ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));",
     '  if (cards[0].getBoundingClientRect().top >= seen) return null;',
     "  let held = cards.findIndex(c => c.getBoundingClientRect().bottom > seen), edge = 'top';\n  if (held < 0) { held = cards.length - 1; edge = 'bottom'; }",
-    '  const by = Math.round(now.getBoundingClientRect()[k.edge] - k.at);\n  if (by) _homeScrollKeep(by);',
+    // Within the card, the first part the reader can see, held by its top or,
+    // running under what can be seen, its foot; with none, the card's foot.
+    "    const part = parts.find(el => el.getBoundingClientRect().bottom > seen);",
+    "      const r = part.getBoundingClientRect(), pe = r.top < seen ? 'bottom' : 'top';",
+    "    } else if (parts.length && cards[held].getBoundingClientRect().top < seen) {\n      k.edge = 'bottom';",
+    '  const by = part ? Math.round(part.getBoundingClientRect()[k.part.edge] - k.part.at)\n                  : Math.round(now.getBoundingClientRect()[k.edge] - k.at);\n  if (by) _homeScrollKeep(by);',
   ];
   const KEEP_SRC = [
     ['_homeScrollKeep scrolls the window by the change, and marks where that scroll lands (_homeScrolledTo) only where it moved',
@@ -4027,6 +4069,7 @@ for (const file of STAGE_FILES) {
      () => homeTail().includes(`\n${KEEP_WRITE}\n${KEEP_AFTER}\n`)
        && extractFunction(SRC, 'renderHomeTab').startsWith(`function renderHomeTab() {\n${KEEP_BEFORE}\n`)
        && KEEP_HELPERS.every(w => (optionalFunction(SRC, '_homeKeepRead') + optionalFunction(SRC, '_homeKeepApply')).includes(w))
+       && optionalFunction(SRC, '_homeKeepParts').includes(".stage-card-head, .stage-strip, .stage-empty, .stage-table tbody tr, .stage-note")
        && (SRC.match(/\b_homeScrollKeep\(/g) || []).length === 2 && (SRC.match(/\b_homeKeepApply\(/g) || []).length === 2],
     ['the scroll listener lets a scroll of the page that lands where _homeScrollKeep marked pass, once, the mark cleared either way, before it would close a breakdown',
      () => OWN_SCROLL.test(SRC) && (SRC.match(/_homeScrolledTo = /g) || []).length === 3],
@@ -5902,7 +5945,7 @@ const NEW_WORDS = [
   ['Awarded\'s month tooltip', 'A job filed under a year by hand takes the month of its Start Date in that year, or has none; so has a job dated by its Projected Completion alone — an entry logged ahead of the start'],
   ['In Progress\'s year tooltip', "yearTip: 'The year the job started: its Start Date, else its Projected Completion, else its first daily entry of work"],
   ['the jobs breakdown\'s', 'with the rest of ${period.year}\'s, those with no month, in the "month not set" row'],
-  ['the year picker\'s title', 'title="Narrow the stages to the jobs whose date falls in this period, and Cost Booked to the entries dated in it, except a completed job filed under an earlier year with Set years whose every entry is dated after that year: its entries count in that year"'],
+  ['the year picker\'s title', 'title="Narrow the stages to the jobs whose date falls in this period, with the cost dated in it, and Cost Booked to the entries dated in it, except a completed job filed under an earlier year with Set years whose every entry is dated after that year: its entries count in that year"'],
   ['Set years\' intro', 'and it keeps\n      the month of its own date — a completed job\'s Projected Completion, another\'s Start Date — where that falls in the year.\n      A completed job filed under a year that every one of its daily entries is dated after — history keyed in late —\n      counts them on Cost Booked in that year, with no month'],
   ['Cost Booked\'s note\'s last words', 'if the entries are warranty or punch-list visits, they already count where they belong.'],
 ];
@@ -6111,7 +6154,9 @@ check('  (control) and both carry round 8\'s blocks word for word, as far as rou
 const ROUND9_WORDS = [
   ['the keep: the top of what the reader can see', "  const seen = Math.max(0, window.visualViewport ? window.visualViewport.offsetTop : 0,\n    ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));"],
   ['  the card held: the first whose bottom is below it, else the last by its bottom', "  let held = cards.findIndex(c => c.getBoundingClientRect().bottom > seen), edge = 'top';\n  if (held < 0) { held = cards.length - 1; edge = 'bottom'; }"],
-  ['  the window scrolled by that edge\'s change', '  const by = Math.round(now.getBoundingClientRect()[k.edge] - k.at);'],
+  // Since 2026-12-01 within the card the first part the reader can see is
+  // held (_homeKeepParts), the card's edge where the card drawn anew has none.
+  ['  the window scrolled by that edge\'s change', '                  : Math.round(now.getBoundingClientRect()[k.edge] - k.at);'],
   ['the deadlines as last drawn', "  const dlPosts  = (document.getElementById('deadline-posts') || {}).innerHTML\n    || '<div class=\"home-empty\" style=\"font-size:0.78rem\">Loading…</div>';"],
   ['  drawn in their place', '        <div id="deadline-posts">${dlPosts}</div>'],
   ['Set years: hy.same a Set from the panel\'s opening', 'checked: new Set(), moved: new Set(), same: new Set(), bulkYear: bulk === undefined ? null : bulk };'],

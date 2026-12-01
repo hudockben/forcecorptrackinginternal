@@ -2576,10 +2576,14 @@ async function runMain(browser, cfg, acc) {
   ok(`  and On Awarded Jobs is every entry of the awarded jobs (${money(stageSpend('aw'))}), which their own card shows no spend for`,
     tileOf(card, 'aw').value === money(stageSpend('aw')) && !(await shownOf(page, 'aw|*|actual')), tileOf(card, 'aw').value);
 
-  // A job in progress since 2025: whole in In Progress, split in Cost Booked.
-  const ip25 = await shownOf(page, 'ip|2025|actual');
-  ok('(control) In Progress counts Franklin Regional, in progress since September 2025, whole in 2025: Actual Spend '
-     + '$223,200, every entry of both years', ip25 === '$223,200', ip25);
+  // A job in progress since 2025: counted in 2025, each year's spend in that
+  // year, on its card as on Cost Booked (whole in 2025 till 2026-12-01). In
+  // 2026 its $134,200 joins Latrobe Multi's $55,700, the undated entry
+  // counting with its job.
+  const ip25 = await shownOf(page, 'ip|2025|actual'), ip26row = await shownOf(page, 'ip|2026|actual');
+  ok('(control) In Progress counts Franklin Regional, in progress since September 2025, in 2025 with the spend dated '
+     + 'there, $89,000; its $134,200 dated 2026 counts in 2026, beside Latrobe Multi\'s $55,700 ($189,900)',
+    ip25 === '$89,000' && ip26row === '$189,900', `${ip25}, ${ip26row}`);
   const ipTip = await tipOf(page, 'ip|2025|actual');
   ok('(control)   its breakdown splits that spend by the years its entries are dated in: 2025 $89,000 · 2026 $134,200',
     ipTip && ipTip.text.includes('entries: 2025 $89,000 · 2026 $134,200'), ipTip ? ipTip.text.slice(0, 240) : 'none');
@@ -2627,9 +2631,10 @@ async function runMain(browser, cfg, acc) {
     /^Each daily entry dated in Mar 2026 on a job now bidding, on hold or with no status, costed as the job's Actual Cost is /.test(howMar)
     && !/Cost Tracking/.test(howMar), howMar);
   const ip26 = await shownOf(page, 'ip|*|actual');
-  ok('  In Progress counts only Latrobe Multi, started in March 2026, whole ($55,700, its undated entry too); Cost '
-     + 'Booked\'s On Jobs In Progress is 2026\'s entries of both, Franklin Regional\'s 3 for $134,200 among them ($183,600)',
-    picked && ip26 === '$55,700' && tileOf(card, 'ip').value === '$183,600'
+  ok('  In Progress holds Latrobe Multi, started in March 2026, with its $55,700 (its undated entry too), and Franklin '
+     + 'Regional\'s 3 entries dated 2026, $134,200 ($189,900); Cost Booked\'s On Jobs In Progress is 2026\'s dated entries of '
+     + 'both ($183,600): the undated $6,300 counts with its job on the card and in no period on Cost Booked',
+    picked && ip26 === '$189,900' && tileOf(card, 'ip').value === '$183,600'
     && same(jobRow(r.tips.get('cost|*|ip'), 'Franklin Regional'), { cost: '$134,200', entries: '3', subs: ['now In Progress'] }),
     `${ip26}, ${tileOf(card, 'ip').value}`);
 
@@ -2703,12 +2708,13 @@ async function runMain(browser, cfg, acc) {
     same(notSet.rows, [['Day-First Import', '$21,600', '1']])
     && same(notSet.subs, [['now Complete', '1 entry whose month cannot be read']]), JSON.stringify([notSet.rows, notSet.subs]));
   const ipSep = await shownOf(page, 'ip|2025-09|actual'), ipAll25 = await shownOf(page, 'ip|*|actual');
-  ok('  In Progress counts Franklin Regional whole in September 2025, the month it started ($223,200); Cost Booked\'s '
-     + 'On Jobs In Progress is its 2025 entries alone — September $25,000, December $64,000 ($89,000)',
-    picked && ipSep === '$223,200' && ipAll25 === '$223,200' && tileOf(card, 'ip').value === '$89,000'
+  const ipDec = await shownOf(page, 'ip|2025-12|actual');
+  ok('  In Progress counts Franklin Regional in September 2025, the month it started, with its September $25,000, and '
+     + 'its December $64,000 in December ($89,000 in all), as Cost Booked\'s On Jobs In Progress has its 2025 entries',
+    picked && ipSep === '$25,000' && ipDec === '$64,000' && ipAll25 === '$89,000' && tileOf(card, 'ip').value === '$89,000'
     && same(fr('cost|2025-09|ip'), { cost: '$25,000', entries: '1', subs: ['now In Progress'] })
     && same(fr('cost|2025-12|ip'), { cost: '$64,000', entries: '1', subs: ['now In Progress'] }),
-    `${ipSep}, ${ipAll25}, ${tileOf(card, 'ip').value}`);
+    `${ipSep}, ${ipDec}, ${ipAll25}, ${tileOf(card, 'ip').value}`);
 
   // ── 2027: awarded work set to start, nothing spent in it ──
   picked = await choose(page, P['2027']);
@@ -2815,8 +2821,10 @@ async function runLate(browser, cfg, acc) {
   // ── Set years files Old Mill Courts under 2022 ──
   const filed = await setYearByHand(page, 'Old Mill Courts', HAND_SET.l2);
   const done22 = await shownOf(page, 'done|2022|jobs'), done26 = await shownOf(page, 'done|2026|jobs');
+  // A 2026 row may stand on Completed with no job in it: the cost dated
+  // there of a job counted in another year.
   ok('(control) Set years… files Old Mill Courts under 2022 through its dialog: Completed counts it in 2022 with '
-     + 'Ridge Fields, and no completed job in 2026', !filed && done22 === '2' && done26 === null,
+     + 'Ridge Fields, and no completed job in 2026', !filed && done22 === '2' && (done26 === null || done26 === '0'),
     filed || `2022: ${done22}, 2026: ${done26}`);
 
   // ── All years, after ──
@@ -2980,8 +2988,12 @@ async function runSlipped(browser, cfg, acc) {
     same(br, { cost: '$13,000', entries: '2', subs: ['now Complete'] }) && same(brT && brT.subs, ['now Complete']),
     JSON.stringify([br, brT]));
   const done25 = await shownOf(page, 'done|2025|jobs');
-  ok('(control) Completed counts it, and Burrell Rec Fields, in 2025, the year of their Projected Completions',
-    done25 === '2' && (await shownOf(page, 'done|2026|jobs')) === null, done25);
+  // Its entries, every one dated after its Projected Completion, keep their
+  // dates: its $64,000 counts in Completed's 2026, a row of cost alone.
+  const done26sr = await shownOf(page, 'done|2026|jobs'), cost26sr = await shownOf(page, 'done|2026|actual');
+  ok('(control) Completed counts it, and Burrell Rec Fields, in 2025, the year of their Projected Completions; its $64,000, '
+     + 'dated 2026, counts in 2026, a row with no job in it',
+    done25 === '2' && done26sr === '0' && cost26sr === '$64,000', `${done25}; 2026: ${done26sr} jobs, ${cost26sr}`);
 
   // ── 2026 ──
   let picked = await choose(page, SP.y26);

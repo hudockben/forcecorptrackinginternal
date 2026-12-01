@@ -483,8 +483,11 @@ const BOOK2 = { projects: B2_PROJECTS, rows: B2_ROWS };
 // Jobs With Entries once every row is in, and while only the last 90 days are.
 const B2_WITH = new Set(B2_ROWS.map(r => r._projectId)).size;
 const B2_RECENT = 30;
-// In Progress's 2026 by month: each job in its crew's month.
-const B2_IP_2026 = [['Aug 2026', '1'], ['Jul 2026', '1'], ['Jun 2026', '1'], ['May 2026', '1']];
+// In Progress's 2026 by month: each job in its crew's month, and the
+// deliveries logged ahead of the crews — Sewickley Heights' Feb 10, Penn
+// Borough's Mar 5, Ligonier Valley's Apr 8 — in theirs, rows of spend alone.
+const B2_IP_2026 = [['Aug 2026', '1'], ['Jul 2026', '1'], ['Jun 2026', '1'], ['May 2026', '1'],
+                    ['Apr 2026', '0'], ['Mar 2026', '0'], ['Feb 2026', '0']];
 
 // ── A third book: the first, two jobs with nothing but a delivery, and a ───
 // ── completed job filed by hand whose entries are all recent ───────────────
@@ -1185,15 +1188,21 @@ const draftOf = page => page.evaluate(() => {
 // says it counts, and for a stage with nothing in the period the line saying
 // so. `name` is the period's name ("Q1 2026"); null for every year, where rows
 // are years.
+// A view's rows as they should stand: its rows of jobs, as written, and a
+// row of cost alone wherever its jobs' entries are dated in the period and
+// no job of the stage counts. [[key, label, ids]], newest first.
+function wantRows(st, want, name) {
+  const cost = costRows(st, periodOf(name));
+  return [...new Set([...want[st].map(r => r[0]), ...Object.keys(cost)])].sort(keyOrder)
+    .map(k => want[st].find(r => r[0] === k) || [k, keyLabel(k), []]);
+}
+// The labels of the rows a stage's jobs count in, not those of cost alone.
+const jobLabelsOf = (v, st) => (v[st] ? v[st].rows.filter(r => money(r.cells.jobs) > 0).map(r => r.label) : null);
 function viewProblems(v, want, name) {
   const bad = [];
   const monthly = name !== null;
   for (const st of STAGES) {
-    const card = v[st], cost = costRows(st, periodOf(name));
-    // Its rows of jobs, as written, and a row of cost alone wherever its
-    // jobs' entries are dated in the period and no job of it counts.
-    const rows = [...new Set([...want[st].map(r => r[0]), ...Object.keys(cost)])].sort(keyOrder)
-      .map(k => want[st].find(r => r[0] === k) || [k, keyLabel(k), []]);
+    const card = v[st], cost = costRows(st, periodOf(name)), rows = wantRows(st, want, name);
     if (!card) { bad.push(`${st}: no card`); continue; }
     if (card.basis !== (monthly ? BY_MONTH : BY_YEAR)[st]) bad.push(`${st}: counted "${card.basis}"`);
     if (!rows.length) {
@@ -1346,8 +1355,10 @@ async function run(browser, cfg) {
     && same(part.opts.map(o => o[0]), PART_VALUES) && part.opts[0][1] === 'Whole year'
     && part.opts[1][1].startsWith('Q1') && part.opts[5][1] === 'January' && part.opts[16][1] === 'December',
     `before: ${partBefore}, chose 2026: ${got2026}, ${JSON.stringify(part && part.opts.slice(0, 6))}`);
-  ok('choosing 2026 turns each card\'s rows into months, newest first, labelled like "Mar 2026"',
-    got2026 && STAGES.every(st => same(labelsOf(v26, st), V_2026[st].map(r => r[1]))),
+  ok('choosing 2026 turns each card\'s rows into months, newest first, labelled like "Mar 2026" — the months its jobs count '
+    + 'in, and those their entries are dated in',
+    got2026 && STAGES.every(st => same(labelsOf(v26, st), wantRows(st, V_2026, '2026').map(r => r[1])))
+    && STAGES.every(st => same(jobLabelsOf(v26, st), V_2026[st].map(r => r[1]))),
     STAGES.map(st => `${st}: ${(labelsOf(v26, st) || []).join(', ')}`).join(' | '));
   ok('  the first column is headed Month, where it read Year',
     STAGES.every(st => all0[st].head === 'Year' && v26[st] && v26[st].head === 'Month'),
@@ -1577,7 +1588,7 @@ async function run(browser, cfg) {
   ok('  the jobs with no month leave, with a note saying why: the hand-filed one, and the two with only a Start Date, one of '
     + 'them February\'s',
     STAGES.every(st => vQ1[st] && !vQ1[st].rows.some(r => /\?$/.test(r.key)) && noteOf(vQ1, st).includes(OUT_NOTE_2026[st]('Q1 2026')))
-    && vQ1.done && !vQ1.done.rows.some(r => r.key === '2026-02'),
+    && vQ1.done && !(jobLabelsOf(vQ1, 'done') || []).includes('Feb 2026'),
     STAGES.map(st => `${st}: ${noteOf(vQ1, st)}`).join(' | '));
   ok('  a stage with no job in the quarter says so: "No awarded job is set to start in Q1 2026."',
     vQ1.aw && vQ1.aw.empty === 'No awarded job is set to start in Q1 2026.' && !vQ1.aw.rows.length
@@ -1660,7 +1671,11 @@ async function run(browser, cfg) {
   const octBad = viewProblems(vOct, V_OCT_2026, 'October 2026');
   ok('October 2026 holds the job in progress due in December and first worked Oct 5, and no completed job: the one counted by '
     + 'its June start and last worked Oct 19 has no month, and Completed\'s note says the jobs with none are not in October',
-    gotOct && !octBad.length && noteOf(vOct, 'done') === OUT_NOTE_2026.done('October 2026')
+    // Start-Dated Field's Oct 19 entry, $80,000, counts in October: the job
+    // is in 2026 with no month.
+    gotOct && !octBad.length
+    && noteOf(vOct, 'done') === [OUT_NOTE_2026.done('October 2026'), costNote('done', V_OCT_2026, 'October 2026')].filter(Boolean).join(' ')
+    && /\$80,000 here is cost dated in October 2026 on 1 job finished outside it\./.test(noteOf(vOct, 'done'))
     && noteOf(vOct, 'ip').includes(OUT_NOTE_2026.ip('October 2026')),
     `${octBad.slice(0, 4).join(' | ')} / ${noteOf(vOct, 'done')} / ${noteOf(vOct, 'ip')}`);
 
@@ -1694,7 +1709,8 @@ async function run(browser, cfg) {
   const s25 = yearSumProblems(v25, all0, '2025');
   ok('  the job whose one date is a day-first entry (14/05/2025) stays in 2025, in its "month not set" row, with a note; '
     + 'the month rows add up to 2025 under All years',
-    got25w && same(labelsOf(v25, 'done'), V_2025.done.map(r => r[1])) && noteOf(v25, 'done').includes(ROW_NOTE_2025)
+    got25w && same(labelsOf(v25, 'done'), wantRows('done', V_2025, '2025').map(r => r[1]))
+    && same(jobLabelsOf(v25, 'done'), V_2025.done.map(r => r[1])) && noteOf(v25, 'done').includes(ROW_NOTE_2025)
     && !s25.sumBad.length && !s25.rowBad.length,
     `${(labelsOf(v25, 'done') || []).join(', ')} / ${noteOf(v25, 'done')} / ${s25.sumBad.concat(s25.rowBad).join(' | ')}`);
   // The fallback reads the job's own kind of date in the year it counts in.
@@ -1705,7 +1721,7 @@ async function run(browser, cfg) {
   ok('a completed job counted by its Start Date (Sep 15, 2025) and last worked in January 2026 has no finish in 2025 to take a '
     + 'month from: it is in 2025\'s "month not set" row, not September\'s, and the note says "1 with no finish date in 2025"',
     got25w && mns25 && same(tipNames(mns25), [NAME('c14'), NAME('c16')].sort()) && c16.cells['Counted by'] === BASIS.c16
-    && same(c16.subsBy['Counted by'], []) && !(labelsOf(v25, 'done') || []).includes('Sep 2025')
+    && same(c16.subsBy['Counted by'], []) && !(jobLabelsOf(v25, 'done') || []).includes('Sep 2025')
     && noteOf(v25, 'done').includes('1 with no finish date in 2025'),
     `${mns25 ? `${mns25.head}: ${tipNames(mns25).join(', ')}` : 'no breakdown'}; counted by "${c16.cells['Counted by']}"; `
     + `${(labelsOf(v25, 'done') || []).join(', ')} / ${noteOf(v25, 'done')}`);
@@ -2626,7 +2642,9 @@ async function secondBook(browser, cfg) {
     const tE = await tipOf(page, 'done|2024-?|year');
     ok(`  ${d3}, complete with no dates and filed by hand under 2024, the year of its one daily entry (08/12/2024), has no `
       + 'month: an entry gives none to a year set by hand — "2024, month not set" (control)',
-      got24 && same(rowsOf(v24, 'done'), [['2024, month not set', '1']]) && same(countedOf(tE, d3), ['year set by hand']),
+      // Its one entry, dated in 2024 and so no history keyed in late, counts
+      // in August, the month it is dated: a row of cost alone.
+      got24 && same(rowsOf(v24, 'done'), [['Aug 2024', '0'], ['2024, month not set', '1']]) && same(countedOf(tE, d3), ['year set by hand']),
       `2024: ${JSON.stringify(rowsOf(v24, 'done'))}; counted by ${JSON.stringify(countedOf(tE, d3))}`);
 
     // ── A job in progress begins with its first entry of work ──
@@ -2908,6 +2926,9 @@ const screenOf = page => page.evaluate(() => {
   const t = _stageTip;
   return { ip: head ? at(head) : null, line: tx(line), lineAt: line ? at(line) : null,
            room: line && first ? Math.round(first.getBoundingClientRect().top - line.getBoundingClientRect().top) : null,
+           // The cards above In Progress, from the first card's top to its head:
+           // they grow as older rows land, a year of cost alone among them.
+           above: head && first ? Math.round(head.getBoundingClientRect().top - first.getBoundingClientRect().top) : null,
            tip: t ? { pinned: t.pinned, key: t.key, top: at(t.el), fig: document.contains(t.anchor) ? at(t.anchor) : null,
                       onFigure: t.anchor === document.querySelector(`#home-content [data-sb="${t.key}"]`) } : null,
            scroll: Math.round(vv ? vv.pageTop : scrollY),
@@ -3045,8 +3066,10 @@ async function keepPhone(browser, cfg, say) {
     const went = await drawnAfter(page, false, o.nRows);
     const s4 = await screenOf(page);
     say.ok('  and when the line goes, the page\'s try again landing with every row, the head stays where it was, within 2 px: '
-      + 'the page scrolls back up by the line\'s height and the gap under it',
-      came && tried && went && s3.ip !== null && s3.ip >= 0 && near(s4.ip, s3.ip) && near(s3.scroll - s4.scroll, s3.room),
+      + 'the page scrolls back up by the line\'s height and the gap under it, less what the cards above it grew by as the rows '
+      + 'landed (a year of cost alone on Completed)',
+      came && tried && went && s3.ip !== null && s3.ip >= 0 && near(s4.ip, s3.ip)
+      && near(s3.scroll - s4.scroll, s3.room - (s4.above - s3.above)),
       `the try asked for: ${tried}, landed: ${went}; before: ${screenText(s3)}; after: ${screenText(s4)}; scrolled by `
       + `${s4.scroll - s3.scroll}`);
     say.ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
@@ -3074,9 +3097,10 @@ async function keepDesk(browser, cfg, say) {
     const s3 = await screenOf(page);
     say.ok('on a 1500 × 1000 screen, scrolled with the mouse wheel until In Progress\'s head is near the top, it stays where it '
       + 'was, within 2 px, both when the line comes over the cards (the older rows\' read failing) and when it goes (the try '
-      + 'again landing): the page scrolls by the line\'s height and the gap under it, down and back up',
+      + 'again landing): the page scrolls by the line\'s height and the gap under it, down and back up — back up less what the '
+      + 'cards above it grew by as the rows landed',
       asked && s1.ip !== null && s1.ip >= 0 && s1.ip < 200 && came && near(s2.ip, s1.ip) && near(s2.scroll - s1.scroll, s2.room)
-      && tried && went && near(s3.ip, s2.ip) && near(s2.scroll - s3.scroll, s2.room),
+      && tried && went && near(s3.ip, s2.ip) && near(s2.scroll - s3.scroll, s2.room - (s3.above - s2.above)),
       `older rows asked for: ${asked}; before: ${screenText(s1)}; the line came: ${came}: ${screenText(s2)}; the try asked `
       + `for: ${tried}, landed: ${went}: ${screenText(s3)}`);
     say.ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
