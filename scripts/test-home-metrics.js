@@ -189,7 +189,7 @@
  * they are three names or fewer and not the whole list, else by the count of
  * jobs; so the costs and margins leave them out, and a completed job filed
  * with Set years whose entries in hand are all dated after its year counts
- * them on Cost Booked on their own dates "for now" (none for a job with no
+ * them on their own dates "for now" (none for a job with no
  * dated entry in hand, or one in or before its year) — named where it is
  * the one, but "a job filed under 2023" where another job still waiting
  * shares its name; "Daily entries" where _drRecentFailed holds, "more than
@@ -4018,13 +4018,16 @@ for (const file of STAGE_FILES) {
   // Within the card held, the first part of it the reader can see is held:
   // its head, its tiles, a row (by its first figure's key), its note. Each
   // card here has a head, two rows and a note, [top, bottom] by data-at;
-  // `gain` puts a row of cost alone (2023) before the note in the new markup.
+  // `gain` puts a row of cost alone (2023) before the note in the new markup,
+  // or, 'top', one (2027) above the rows.
   const partsTab = (tag, line, gain) => tabHTML(pickersHTML('2026', 'Q2'), tag).replace(`<div class="stage-stack">${tag} cards</div>`,
     `<div class="stage-stack">${line ? '<div class="stage-load-note" data-at="line">line</div>' : ''}`
     + [0, 1].map(k => `<section class="stage-card" data-at="${tag}${k}"><div class="stage-card-head" data-at="${tag}${k}h">head</div>`
-      + `<table class="stage-table"><tbody><tr data-at="${tag}${k}r26"><td data-sb="done|2026|year">2026</td></tr>`
+      + `<table class="stage-table"><tbody>`
+      + (gain === 'top' ? `<tr data-at="${tag}${k}r27"><td data-sb="done|2027|year">2027</td></tr>` : '')
+      + `<tr data-at="${tag}${k}r26"><td data-sb="done|2026|year">2026</td></tr>`
       + `<tr data-at="${tag}${k}r25"><td data-sb="done|2025|year">2025</td></tr>`
-      + (gain ? `<tr data-at="${tag}${k}r23"><td data-sb="done|2023|year">2023</td></tr>` : '')
+      + (gain === true ? `<tr data-at="${tag}${k}r23"><td data-sb="done|2023|year">2023</td></tr>` : '')
       + `</tbody></table><div class="stage-note" data-at="${tag}${k}n">note</div></section>`).join('') + '</div>');
   const partsRun = ({ was, now, gain }) => {
     const tops = { line: -999, header: H47, 'tab-bar': T100, ...was, ...now };
@@ -4045,6 +4048,28 @@ for (const file of STAGE_FILES) {
        was: { old0: [-300, 240], old0h: [-300, -260], old0r26: [60, 90], old0r25: [110, 140], old0n: [150, 230], old1: [250, 700] },
        now: { new0: [-250, 320], new0h: [-250, -210], new0r26: [110, 140], new0r25: [160, 190], new0r23: [190, 220], new0n: [230, 310], new1: [330, 780] } },
      50],
+    // The row held is found by its key, its first figure's data-sb: a row
+    // gained above it takes its place in the table, so by its place the 2026
+    // row, 50 down, would be held, and the 2025 row the reader sees moved.
+    ['a row gained above the row held (2027, by 50, with the line\'s 50): the 2025 row held by its key, by 100 — not the 2026 row now in its place, by 50',
+     { gain: 'top',
+       was: { old0: [-300, 240], old0h: [-300, -260], old0r26: [60, 90], old0r25: [110, 140], old0n: [150, 230], old1: [250, 700] },
+       now: { new0: [-250, 340], new0h: [-250, -210], new0r27: [110, 140], new0r26: [160, 190], new0r25: [210, 240], new0n: [250, 330], new1: [350, 800] } },
+     100],
+    // A part across the top of what can be seen is held by its foot: grown by
+    // 20 as well as moved 80, it is moved by its foot's 100, not its top's 80.
+    ['  the note across the top of what can be seen, grown by 20 as it moved 80, held by its foot (by 100), not its top (by 80)',
+     { gain: true,
+       was: { old0: [-300, 140], old0h: [-300, -260], old0r26: [-20, 10], old0r25: [40, 70], old0n: [80, 130], old1: [150, 600], old1h: [150, 190] },
+       now: { new0: [-250, 240], new0h: [-250, -210], new0r26: [30, 60], new0r25: [90, 120], new0r23: [120, 150], new0n: [160, 230], new1: [250, 700], new1h: [250, 290] } },
+     100],
+    // Every part of the card held above what can be seen, its foot below it:
+    // the card's foot is held.
+    ['  every part of the card held above what can be seen, its foot alone in sight: the card held by its foot (140 to 230, by 90)',
+     { gain: true,
+       was: { old0: [-300, 140], old0h: [-300, -260], old0r26: [-20, 10], old0r25: [40, 70], old0n: [70, 95], old1: [150, 600], old1h: [150, 190] },
+       now: { new0: [-250, 230], new0h: [-250, -210], new0r26: [30, 60], new0r25: [90, 120], new0r23: [120, 150], new0n: [150, 175], new1: [240, 690], new1h: [240, 280] } },
+     90],
   ];
   const partMisses = () => PART_CASES.filter(([, o, by]) => partsRun(o) !== WHOLE_THEN(`window scrolled by ${by}`))
     .map(([what, o]) => `${what.trim()}: ${partsRun(o)}`);
@@ -5704,7 +5729,7 @@ for (const file of STAGE_FILES) {
   const RA = ['Rostraver Athletic', 'Complete'], CS = ['California Sod', 'In Progress'], AF = ['Awarded Field', 'Awarded'];
   // Kensington Oval: completed, filed under 2023, its one entry in hand dated in 2026.
   const BD = ['Bidding Job', 'Bidding'], KO = ['Kensington Oval', 'Complete', '2023', ['2026-03-10']];
-  const KO_LATE = ', and Kensington Oval, filed under 2023 with Set years, counts its entries on Cost Booked on their own dates for now';
+  const KO_LATE = ', and Kensington Oval, filed under 2023 with Set years, counts its entries on their own dates for now';
   const lineMisses = cases => cases.filter(([, spec, want, opts]) => lineOf(spec, opts) !== want)
     .map(([what, spec, , opts]) => `${what}: ${JSON.stringify(lineOf(spec, opts))}`);
   const NO_LINE = [
@@ -5774,9 +5799,9 @@ for (const file of STAGE_FILES) {
      LINE(' for Kensington Oval', KO_LATE)],
     ['  its entry the day after its year', [h(...RA), w('Kensington Oval', 'Complete', '2023', ['2024-01-01'])], LINE(' for Kensington Oval', KO_LATE)],
     ['two filed and waiting, one substantially complete: by count', [w(...KO), w('Pond', 'Substantially Complete', '2024', ['2025-05-01']), h(...RA)],
-     LINE(' for Kensington Oval and Pond', ', and 2 jobs filed with Set years count their entries on Cost Booked on their own dates for now')],
+     LINE(' for Kensington Oval and Pond', ', and 2 jobs filed with Set years count their entries on their own dates for now')],
   ];
-  check('  and a completed job among them filed under a year with Set years, whose entries in hand are all dated after that year, counts its entries on Cost Booked on their own dates "for now": named with its year where it is one, counted where they are several',
+  check('  and a completed job among them filed under a year with Set years, whose entries in hand are all dated after that year, counts its entries on their own dates "for now": named with its year where it is one, counted where they are several',
     () => lineMisses(LATE_SAID).length === 0, () => lineMisses(LATE_SAID).slice(0, 3).join(' | '));
   const LATE_NOT = [
     ['no entry in hand', [h(...RA), w('Kensington Oval', 'Complete', '2023', [])], LINE(' for Kensington Oval')],
@@ -5800,7 +5825,7 @@ for (const file of STAGE_FILES) {
   // name, told neither apart: the line names them "Kensington Oval (2
   // jobs)", and "Kensington Oval, filed under 2023" could be either. It is
   // "a job filed under 2023" there.
-  const KO_SHARED = ', and a job filed under 2023 with Set years counts its entries on Cost Booked on their own dates for now';
+  const KO_SHARED = ', and a job filed under 2023 with Set years counts its entries on their own dates for now';
   const LATE_SHARED = [
     ['another job waiting is named Kensington Oval, in progress', [w(...KO), w('Kensington Oval', 'In Progress'), h(...RA)],
      LINE(' for Kensington Oval (2 jobs)', KO_SHARED)],
@@ -5990,7 +6015,7 @@ const NEW_WORDS = [
   ['In Progress\'s year tooltip', "yearTip: 'The year the job started: its Start Date, else its Projected Completion, else its first daily entry of work"],
   ['the jobs breakdown\'s', 'with the rest of ${period.year}\'s, those with no month, in the "month not set" row'],
   ['the year picker\'s title', 'title="Narrow the stages to the jobs whose date falls in this period, with the cost dated in it, and Cost Booked to the entries dated in it, except a completed job filed under an earlier year with Set years whose every entry is dated after that year: its entries count in that year"'],
-  ['Set years\' intro', 'and it keeps\n      the month of its own date — a completed job\'s Projected Completion, another\'s Start Date — where that falls in the year.\n      A completed job filed under a year that every one of its daily entries is dated after — history keyed in late —\n      counts them on Cost Booked in that year, with no month'],
+  ['Set years\' intro', 'and it keeps\n      the month of its own date — a completed job\'s Projected Completion, another\'s Start Date — where that falls in the year.\n      A completed job filed under a year that every one of its daily entries is dated after — history keyed in late —\n      counts them in that year, with the job on Completed and with no month on Cost Booked'],
   ['Cost Booked\'s note\'s last words', 'if the entries are warranty or punch-list visits, they already count where they belong.'],
 ];
 check('  (control) and both carry the words the rules are told in: the stages\' month and year tooltips, the breakdown\'s, the year picker\'s title, Set years\' intro and the last words of Cost Booked\'s note on a job whose every entry is after its Projected Completion',
@@ -6003,7 +6028,7 @@ check('  (control) and both carry the words the rules are told in: the stages\' 
 const ROUND6_WORDS = [
   ['In Progress\'s month tooltip: a job dated by its Projected Completion alone, its first daily entry of work in another year', 'so has a job dated by its Projected Completion alone whose first daily entry of work'],
   ['  "is not in that year"', ' is not in that year, and one with a month that cannot be read'],
-  ['Set years\' intro: an entry added later to a job filed so', 'counts them on Cost Booked in that year, with no month, and so any entry added to it later'],
+  ['Set years\' intro: an entry added later to a job filed so', 'counts them in that year, with the job on Completed and with no month on Cost Booked, and so any entry added to it later'],
   ['"the year … is filed under"', "the ${o.years.length === 1 ? 'year' : 'years'} ${who} ${o.jobs === 1 ? 'is' : 'are'} filed under with Set years"],
   ['the Projected Completion note on one job of a kind', 'dated in a later ${unit} than its ${pc(k.js[0].date)}: every entry on that completed job is dated after ${after}.'],
   ['  on several', 'completed jobs dated in a later ${unit} than their Projected Completion, every entry on each dated after ${after}: ${named(k.js)}.'],
@@ -6055,7 +6080,7 @@ const ROUND7_WORDS = [
   ['  and one dated by its Projected Completion alone', 'whose first daily entry of work (with none yet, its first daily entry) is not in that year'],
   ['In Progress\'s year tooltip', "yearTip: 'The year the job started: its Start Date, else its Projected Completion, else its first daily entry of work (with none yet, its first daily entry) — unless a year is set for it with Set years.',"],
   ['Set years\' intro: an entry added later counts in the year if dated after it, and one in or before it puts them all back',
-   'counts them on Cost Booked in that year, with no month, and so any entry added to it later that is dated after\n      that year, a warranty visit too; one dated in or before that year puts them all back on their own dates.'],
+   'counts them in that year, with the job on Completed and with no month on Cost Booked, and so any entry added to it later that is dated after\n      that year, a warranty visit too; one dated in or before that year puts them all back on their own dates.'],
   ['the line over the cards', "${_drRecentFailed ? 'Daily entries' : 'Daily entries more than 90 days old'} could not be loaded from the server yet${whose}, `\n      + `so the costs and margins here leave them out${late}; the page keeps trying.</div>`"],
   ['the jobs named on the entries a period leaves out: a name shared once, with how many', "_cbEsc(n) + (k > 1 ? ` (${k} jobs)` : '')"],
   ['  three, and "N more" jobs', 'andList(ns.length > 3 ? [...ns.slice(0, 3), `${[...by.values()].slice(3).reduce((s, k) => s + k, 0)} more`] : ns)'],
@@ -6103,7 +6128,7 @@ const ROUND7_BLOCKS = [
   ['openHomeYears and its bulk year, its comment with it', src => between(src, 'it', '// `bulk`: the year "Move ticked jobs to" starts on.',
     'bulkYear: bulk === undefined ? null : bulk };') + extractFunction(src, 'openHomeYears')],
   ['Set years\' intro', src => between(extractFunction(src, '_homeYearsRender'), 'it',
-    'counts them on Cost Booked in that year, with no month, and so any entry added to it later that is dated after', 'puts them all back on their own dates.\n')],
+    'counts them in that year, with the job on Completed and with no month on Cost Booked, and so any entry added to it later that is dated after', 'puts them all back on their own dates.\n')],
 ];
 check('  (control) and both carry round 7\'s blocks word for word, as far as round 8 kept them: drGetAll\'s failed, the flags\' declarations, the row loader\'s failed 90-day read, its carry, its merge and its tries again, a job\'s own Reload clearing the flags, the line over the cards with its place and style, cbAway, In Progress\'s tooltips, openHomeYears\' bulk year, Set years\' intro',
   () => { const [a, b] = STAGE_FILES.map(f => ROUND7_BLOCKS.map(([, get]) => blockOf(f, get))); return a.every((x, i) => x !== null && x === b[i]); },
@@ -6126,8 +6151,8 @@ const ROUND8_WORDS = [
   ['  a name two jobs share once, with how many; up to three names, else the jobs counted',
    "by.size <= 3 ? ` for ${andList([...by].map(([n, k]) => _cbEsc(n) + (k > 1 ? ` (${k} jobs)` : '')))}` : ` for ${left.length} jobs`"],
   ['  a filed job whose entries in hand are all dated after its year', "&& _homeAllAfter(p, p['home-year'] + '-12-31'));"],
-  ['  on one filed job, "for now"', ', and ${nm(filed[0])}, filed under ${filed[0][\'home-year\']} with Set years, counts its entries on Cost Booked on their own dates for now'],
-  ['  on several', ', and ${filed.length} jobs filed with Set years count their entries on Cost Booked on their own dates for now'],
+  ['  on one filed job, "for now"', ', and ${nm(filed[0])}, filed under ${filed[0][\'home-year\']} with Set years, counts its entries on their own dates for now'],
+  ['  on several', ', and ${filed.length} jobs filed with Set years count their entries on their own dates for now'],
   ['loadLeft: the jobs not in hand while either read failed', 'const loadLeft = () => ((_drBackfillFailed || _drRecentFailed) ? projectsList.filter(p => !_drHistoryIn(p)) : []);'],
   ['Cost Booked\'s note pointing to the line', "if (loadLeft().length) notes.push('Daily entries that could not be loaded yet are left out: the line over the cards says which.');"],
   ['  its every-year empty state', "(loadLeft().length ? 'No daily entries loaded yet.' : 'No daily entries yet.')"],
@@ -6210,7 +6235,7 @@ const ROUND9_WORDS = [
   ['  cleared with the filters', '  hy.checked.clear();\n  hy.same.clear();'],
   ['the Activity Log\'s: "they", or "those more than 90 days old"', "(loadLeft().length ? `<div class=\"home-empty\">No daily entries loaded yet: ${_drRecentFailed ? 'they' : 'those more than 90 days old'} could not be read from the server, and the page keeps trying.</div>`"],
   ['the line: a name a job waiting shares', "const shared = p => left.some(q => q !== p && (q['project-name'] || 'Untitled Project') === (p['project-name'] || 'Untitled Project'));"],
-  ['  "a job filed under"', ": filed.length === 1 && shared(filed[0]) ? `, and a job filed under ${filed[0]['home-year']} with Set years counts its entries on Cost Booked on their own dates for now`"],
+  ['  "a job filed under"', ": filed.length === 1 && shared(filed[0]) ? `, and a job filed under ${filed[0]['home-year']} with Set years counts its entries on their own dates for now`"],
   ['_projBlob leaving out the mark of a job\'s rows read whole', 'const { dailyRows: _dr, _drFullLoaded: _full, ...blob } = p;'],
   ['  a list read from storage taking it off', 'projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });'],
   ['  as does each job a recovery pass pushes', 'delete p._drFullLoaded;   // read from storage: none of its rows is read here yet'],
