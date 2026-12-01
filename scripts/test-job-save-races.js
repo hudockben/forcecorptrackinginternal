@@ -118,8 +118,10 @@ function extractConst(src, name) {
 // does), and the jobs ('jobs').
 const ALL_READS = ['index', 'key', 'keys', 'jobs'];
 // Chromium refuses a keepalive request unsent — fetch rejects with a
-// TypeError — once the keepalive bodies in flight would pass 64 KB.
+// TypeError — once the keepalive bodies in flight, in UTF-8 bytes, would pass
+// 64 KB.
 const KEEPALIVE_BYTES = 65536;
+const utf8 = s => Buffer.byteLength(s, 'utf8');
 function makeServer(init) {
   const store = clone(init);
   const held = [];      // saves sent, not landed: { key, keepalive, bytes, land }
@@ -137,8 +139,8 @@ function makeServer(init) {
   async function fetch(url, init = {}) {
     const method = (init.method || 'GET').toUpperCase();
     const u = new URL(url, 'http://x');
-    if (init.keepalive && init.body && keepaliveOut() + init.body.length > KEEPALIVE_BYTES) {
-      refused.push({ key: decodeURIComponent(u.pathname.slice('/api/data/'.length)), bytes: init.body.length });
+    if (init.keepalive && init.body && keepaliveOut() + utf8(init.body) > KEEPALIVE_BYTES) {
+      refused.push({ key: decodeURIComponent(u.pathname.slice('/api/data/'.length)), bytes: utf8(init.body) });
       throw new TypeError('Failed to fetch');
     }
     if (method === 'DELETE') return res({});
@@ -146,7 +148,7 @@ function makeServer(init) {
       const key = decodeURIComponent(u.pathname.slice('/api/data/'.length));
       const { value } = JSON.parse(init.body);
       sent.push({ key, keepalive: !!init.keepalive });
-      return new Promise((r, j) => held.push({ key, keepalive: !!init.keepalive, bytes: init.body.length, value,
+      return new Promise((r, j) => held.push({ key, keepalive: !!init.keepalive, bytes: utf8(init.body), value,
         land: () => { store[key] = clone(value); r(res({})); },
         // Lost on the network, after it went: fetch rejects with a TypeError.
         fail: () => j(new TypeError('Failed to fetch')) }));
@@ -156,12 +158,17 @@ function makeServer(init) {
       const jobKey = u.searchParams.get('projectKey');
       const key = 'bid line ' + bidItem.id;
       sent.push({ key, keepalive: !!init.keepalive });
-      return new Promise(r => held.push({ key, keepalive: !!init.keepalive, bytes: init.body.length, land: () => {
+      return new Promise(r => held.push({ key, keepalive: !!init.keepalive, bytes: utf8(init.body), land: () => {
         const job = store[jobKey];
         const i = job.bidItems.findIndex(b => b.id === bidItem.id);
         if (i >= 0) job.bidItems[i] = clone(bidItem);
         r(res({}));
       } }));
+    }
+    if (method === 'PUT' && u.pathname === '/api/daily-rows') {
+      const key = 'daily row ' + u.searchParams.get('id');
+      sent.push({ key, keepalive: !!init.keepalive });
+      return new Promise(r => held.push({ key, keepalive: !!init.keepalive, bytes: utf8(init.body), land: () => r(res({})) }));
     }
     if (method === 'GET' && u.pathname === '/api/data/_batch') {
       batchReads++;
@@ -220,11 +227,16 @@ function makeServer(init) {
 const FNS = ['apiGetChecked', 'apiGet', 'apiBatchGetChecked', 'apiBatchGet', 'apiPut', '_projBlob', 'getProj',
   'saveProject', 'saveProjectIndex', '_projSavesPending', '_flushPendingProjectSaves', 'patchBidItem', '_doBidItemPut',
   'loadProjects', '_retryLoadProjects', '_indexSig', '_pollProjects', 'closeBidView', 'addProject', 'deleteProject',
+  '_keepaliveTake', '_drFlushPending',
   '_invAmount', '_invCents', '_invDate', '_invLines', '_invTotal', '_invOwn', '_invSync', '_invMoney', 'invDel', 'invSet', 'fmt'];
 function makePage(file, server) {
   const src = read(file);
   const own = file === 'tracker.html' ? ['_bidSaveOut', '_putProjectThenRenamedLines'] : ['_projSaveOut'];
-  const code = [...FNS, ...own].map(n => extractFunction(src, n)).join('\n') + '\n' + extractConst(src, 'INV_LEGACY_ID')
+  // A page from before what goes as keepalive was counted has no
+  // _keepaliveTake: run without it, its keepalive scenarios fail rather than
+  // the whole run.
+  const absent = n => n === '_keepaliveTake' && !/function _keepaliveTake\(/.test(src);
+  const code = [...FNS, ...own].map(n => (absent(n) ? '' : extractFunction(src, n))).join('\n') + '\n' + extractConst(src, 'INV_LEGACY_ID')
     + '\n' + extractConst(src, '_PROJ_RETRY_MS');
   return new Function('fetch', `
     const API_BASE = '/api', fctToken = 't', PROJECTS_KEY = 'pk';
@@ -232,6 +244,8 @@ function makePage(file, server) {
     let activeTab = 'info', bidFilters = {}, bidViewProjId = null;
     const localStorage = { m: {}, getItem(k) { return k in this.m ? this.m[k] : null; }, setItem(k, v) { this.m[k] = String(v); } };
     const _saveProjTimers = {}, _biSaveTimers = {}, _biSavePending = {}, _bidSavesOut = {}, _bidRenamedLines = {};
+    // Daily rows waiting out their debounce, flushed as the tab is hidden (_drFlushPending).
+    const _drSavePending = {}, _drSaveTimers = {}, _walRemove = () => {}, DIVISION = 'x';
     let _projSavesOut = 0;
     const timers = new Map(); let tid = 0;
     const setTimeout = fn => { timers.set(++tid, fn); return tid; }, clearTimeout = id => { timers.delete(id); };
@@ -289,6 +303,10 @@ function makePage(file, server) {
         dialog.querySelector('#dp-confirm').fire('click');
       },
       flush: opts => _flushPendingProjectSaves(opts),
+      // Daily rows edited, waiting out their debounce; flushed as the tab is hidden.
+      rowsEdited: rows => rows.forEach(r => { _drSavePending[r.id] = r; }),
+      flushRows: () => _drFlushPending(),
+      keepaliveOut: () => (typeof _keepaliveTake === 'function' ? _keepaliveTake.out || 0 : 0),
       runTimers: () => { const due = [...timers.values()]; timers.clear(); due.forEach(f => f()); },
     };`)(server.fetch);
 }
@@ -758,6 +776,70 @@ async function nextEdit(t) {
       check('[the job list gone between the poll\'s read of it and its reload\'s, the old single list stored] nothing is migrated over the jobs in hand',
         () => seen && reloading && t.page.job('wh')['project-name'] === 'Woodland Hills' && same(t.page.invoices('wh'), ['i1', 'i2']) && !saves.length,
         () => `in hand: ${t.page.job('wh')['project-name']}, saves: ${JSON.stringify(saves)}`);
+    }
+
+    // ── What goes as keepalive is counted against everything the page has
+    //    out as keepalive, in UTF-8 bytes, as the browser counts it.
+    {
+      // Hidden twice: the first flush's job save still out (a slow answer)
+      // when the second flush sends the job again. Each fits alone; together
+      // they do not, and the browser refused the second, unsent — lost.
+      const lines = n => Array.from({ length: n }, (_, i) => ({ id: 'b' + (i + 1), cost_code: 'Base', sub_code: 'Sod ' + (i + 1),
+        description: 'Sod, big roll, installed and rolled, north fields, station ' + (i + 1), unit: 'SY', qty: '10', unit_cost: '5',
+        start_date: '2026-04-01', target_date: '2026-05-15', change_orders: [] }));
+      const t = await start(file, prefix, indexKey, { job: () => ({ ...job(), bidItems: lines(170) }) });
+      const bytes = Buffer.byteLength(JSON.stringify({ value: t.page.job('wh') }));
+      t.page.invDel('wh', 'i1');
+      t.page.flush();                           // hidden: the job sent as keepalive, its answer slow
+      await turns();
+      t.page.invSet('wh', 'i2', 'note', 'retention');   // back, and an edit, and hidden again
+      t.page.flush();
+      await turns();
+      const jobSaves = t.server.sent.filter(x => x.key === prefix + 'wh');
+      check(`[hidden twice, the first flush's ${bytes}-byte job save still out] the second goes as an ordinary request, not refused`,
+        () => !t.server.refused.length && jobSaves.length === 2 && jobSaves[0].keepalive && !jobSaves[1].keepalive,
+        () => `refused: ${JSON.stringify(t.server.refused)}, job saves: ${JSON.stringify(jobSaves)}`);
+      t.server.land(); await turns();
+      check('  both land: the note is on the server', () => ((t.server.store[prefix + 'wh'].invoices || []).find(l => l.id === 'i2') || {}).note === 'retention',
+        () => JSON.stringify(t.server.store[prefix + 'wh'].invoices));
+      check('  and once answered, nothing is counted out', () => t.page.keepaliveOut() === 0, () => String(t.page.keepaliveOut()));
+    }
+    {
+      // A job whose text is mostly not ASCII (each '—' three bytes): its
+      // length in characters fits, its bytes do not.
+      const t = await start(file, prefix, indexKey, { job: () => ({ ...job(), notes: '—'.repeat(23000) }) });
+      const body = JSON.stringify({ value: t.page.job('wh') });
+      check(`[a job of ${body.length} characters, ${Buffer.byteLength(body)} bytes] (more bytes than the browser carries)`,
+        () => body.length < 60000 && Buffer.byteLength(body) > KEEPALIVE_BYTES);
+      t.page.invDel('wh', 'i1');
+      t.page.flush();
+      await turns();
+      check('  flushed as the tab is hidden, it goes as an ordinary request, not refused',
+        () => !t.server.refused.length && t.server.sent.some(x => x.key === prefix + 'wh' && !x.keepalive),
+        () => `refused: ${JSON.stringify(t.server.refused)}`);
+      t.server.land(); await turns();
+      check('  and lands', () => same(t.onServer(), ['i2']));
+    }
+    {
+      // Daily rows flushed just before the jobs on the same hide take their
+      // share: what they leave is what the job's save can use.
+      const lines = n => Array.from({ length: n }, (_, i) => ({ id: 'b' + (i + 1), cost_code: 'Base', sub_code: 'Sod ' + (i + 1),
+        description: 'Sod, big roll, installed and rolled, north fields, station ' + (i + 1), unit: 'SY', qty: '10', unit_cost: '5',
+        start_date: '2026-04-01', target_date: '2026-05-15', change_orders: [] }));
+      const t = await start(file, prefix, indexKey, { job: () => ({ ...job(), bidItems: lines(170) }) });
+      const rows = Array.from({ length: 12 }, (_, i) => ({ id: 'r' + i, _projectId: 'wh', date: '2026-03-0' + (1 + (i % 9)), notes: 'x'.repeat(2000) }));
+      t.page.rowsEdited(rows);
+      t.page.invDel('wh', 'i1');
+      t.page.flushRows();                       // the tab hidden: the daily rows' flush, then the jobs'
+      t.page.flush();
+      await turns();
+      const rowSaves = t.server.sent.filter(x => /^daily row/.test(x.key));
+      check('[daily rows flushed with the job on the same hide] they go as keepalive, the job — past what they left — as an ordinary request; nothing refused',
+        () => !t.server.refused.length && rowSaves.length === 12 && rowSaves.every(x => x.keepalive)
+          && t.server.sent.some(x => x.key === prefix + 'wh' && !x.keepalive),
+        () => `refused: ${JSON.stringify(t.server.refused)}, sent: ${JSON.stringify(t.server.sent.map(x => x.key + (x.keepalive ? ' (keepalive)' : '')).slice(-4))}`);
+      t.server.land(); await turns();
+      check('  and the job lands', () => same(t.onServer(), ['i2']));
     }
 
     // ── A job too big for a keepalive request, flushed as the tab is hidden.

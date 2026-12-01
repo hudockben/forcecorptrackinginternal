@@ -4098,12 +4098,16 @@ function _drFlushPending() {
     delete _drSaveTimers[rowId];
     _walRemove('put_' + rowId);
     try {
-      fetch(`${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(rowId)}`, {
+      // As keepalive while it fits beside what is out (_keepaliveTake).
+      const body = JSON.stringify({ row, projectId: row._projectId || null });
+      const release = _keepaliveTake(body);
+      const sent = fetch(`${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(rowId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-        body: JSON.stringify({ row, projectId: row._projectId || null }),
-        keepalive: true,
+        body,
+        keepalive: Boolean(release),
       });
+      if (release) sent.then(release, release);
     } catch (_) {}
   });
   // Clear after flushing
@@ -4543,6 +4547,32 @@ function apiPatch(key, fields) {
   });
 }
 
+/* The keepalive requests this page has out, in UTF-8 bytes. The browser
+   carries 64 KB of them at once and refuses one past that, unsent: fetch
+   rejects with a TypeError, as it does for a connection lost after the server
+   had stored the request, so a refusal cannot be told apart once sent — and
+   sent again, an older save landed over newer ones. So each that would send
+   one asks here first (apiPut, _doBidItemPut, the daily rows' and the
+   purchase orders' last saves): a body that fits beside what is out is
+   counted until its fetch settles (the release returned); one that does not
+   goes as an ordinary request, or, as the page closes, not at all. The bound
+   is 60 KB, under the browser's 64. Kept on the function, which alone needs it. */
+function _keepaliveTake(body) {
+  let bytes = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < body.length) { bytes += 4; i++; }
+    else bytes += 3;
+  }
+  const out = _keepaliveTake.out || 0;
+  if (out + bytes > 61440) return null;
+  _keepaliveTake.out = out + bytes;
+  let held = true;
+  return () => { if (held) { held = false; _keepaliveTake.out -= bytes; } };
+}
+
 function apiPut(key, value, opts = {}) {
   // Fire-and-forget — UI is already updated in memory and in localStorage.
   // Pass { keepalive: true } when flushing on page unload so the browser
@@ -4556,19 +4586,16 @@ function apiPut(key, value, opts = {}) {
     },
     body: JSON.stringify({ value })
   };
-  // keepalive: true, or a function told the body's size that says whether it
-  // still fits (_flushPendingProjectSaves shares one allowance among the saves
-  // it sends). The browser refuses a keepalive request unsent once those in
-  // flight would pass 64 KB, so one that would not fit goes as an ordinary
-  // request: it goes while the page stays open (the tab hidden), and as the
-  // page closes it was refused either way. Decided before sending: once sent,
-  // that refusal and a connection lost after the server had stored the save
-  // look the same to the page, and a save sent again then put its older copy
-  // over newer writes — a bid line's, another tab's, a colleague's.
-  const ka = opts.keepalive;
-  if (typeof ka === 'function' ? ka(init.body.length) : ka && init.body.length < 60000) init.keepalive = true;
+  // As keepalive only while it fits beside what is out (_keepaliveTake); one
+  // that would not goes as an ordinary request — it goes while the page stays
+  // open (the tab hidden), and as the page closes it was refused either way.
+  // Nothing is sent again after it fails.
+  const release = opts.keepalive ? _keepaliveTake(init.body) : null;
+  if (release) init.keepalive = true;
   // Returned so a caller can wait for the save to land. It never rejects.
-  return fetch(`${API_BASE}/data/${key}`, init).then(async r => {
+  const sent = fetch(`${API_BASE}/data/${key}`, init);
+  if (release) sent.then(release, release);
+  return sent.then(async r => {
     if (r.ok) return;
     console.warn(`[DB] PUT ${key} failed: HTTP ${r.status}`);
     // 409 = backend bulk-wipe protection refused the request. The server
@@ -7031,13 +7058,9 @@ function _projSavesPending() {
 // size fits. Called with an event (beforeunload), or nothing: keepalive.
 function _flushPendingProjectSaves(opts) {
   const keepalive = !(opts && opts.keepalive === false);
-  // What the browser carries as keepalive at once is 64 KB in all, and it
-  // refuses one past that unsent. The saves here share it — bid lines first,
-  // then each job's whole save, then the job list — and one that would not
-  // fit goes as an ordinary request (apiPut). 60,000 bytes is the bound, as
-  // the purchase orders' last try keeps it.
-  let room = keepalive ? 60000 : 0;
-  const fits = bytes => (bytes <= room ? ((room -= bytes), true) : false);
+  // As keepalive, each while it fits beside what the page has out
+  // (_keepaliveTake): bid lines first, then each job's whole save, then the
+  // job list. One that would not fit goes as an ordinary request.
   // Flush per-bid-item PUTs first. Each payload is ~500 bytes so dozens
   // of in-flight requests can comfortably share the 64KB keepalive
   // budget, unlike a single full-blob PUT which can exceed it alone on
@@ -7048,7 +7071,7 @@ function _flushPendingProjectSaves(opts) {
     clearTimeout(_biSaveTimers[biId]);
     delete _biSaveTimers[biId];
     delete _biSavePending[biId];
-    _doBidItemPut(projId, biId, fits);
+    _doBidItemPut(projId, biId, keepalive);
   });
   // Flush any pending full-project saves (covers add/remove bid items,
   // project metadata changes, change orders, group renames).
@@ -7061,12 +7084,12 @@ function _flushPendingProjectSaves(opts) {
     // Counted as out, like the debounced save it stands in for: the jobs poll
     // run on coming back to the tab read the job back before this had landed,
     // and the next edit saved that copy over it.
-    if (p) _projSaveOut(apiPut('fct_kiewit_project_' + id, _projBlob(p), { keepalive: fits }));
+    if (p) _projSaveOut(apiPut('fct_kiewit_project_' + id, _projBlob(p), { keepalive }));
   });
   // Not from this browser's copy of the job list (see saveProjectIndex).
   if (!_projectsLoaded) return;
   _lastProjIndexTs = Date.now();
-  apiPut('fct_kiewit_projects_index', { ids: projectsList.map(p => p.id), _ts: _lastProjIndexTs }, { keepalive: fits });
+  apiPut('fct_kiewit_projects_index', { ids: projectsList.map(p => p.id), _ts: _lastProjIndexTs }, { keepalive });
 }
 window.addEventListener('beforeunload', _flushPendingProjectSaves);
 document.addEventListener('visibilitychange', () => {
@@ -7111,14 +7134,16 @@ function _doBidItemPut(projId, biId, keepalive) {
     },
     body: JSON.stringify({ bidItem: item, ts }),
   };
-  // keepalive: true, or a function told the body's size that says whether it
-  // still fits the flush's allowance (_flushPendingProjectSaves).
-  if (typeof keepalive === 'function' ? keepalive(init.body.length) : keepalive) init.keepalive = true;
+  // As keepalive only while it fits beside what is out (_keepaliveTake).
+  const release = keepalive ? _keepaliveTake(init.body) : null;
+  if (release) init.keepalive = true;
   const url = `${API_BASE}/bid-items`
     + `?id=${encodeURIComponent(biId)}`
     + `&projectId=${encodeURIComponent(projId)}`
     + `&projectKey=${encodeURIComponent(projectKey)}`;
-  _projSaveOut(fetch(url, init).then(async r => {
+  const sent = fetch(url, init);
+  if (release) sent.then(release, release);
+  _projSaveOut(sent.then(async r => {
     if (r.ok) return;
     console.warn(`[bid-items] PUT ${biId} failed: HTTP ${r.status}`);
     if (r.status === 401) { _showSaveError(true); return; }
@@ -7381,12 +7406,15 @@ window.addEventListener('beforeunload', e => {
   if (_poHeldSave || (_poSaveFailed && !_poSaving)) {
     try {
       const sent = _poHeldSave || _poBuildSave();
-      if (sent.body.length < 60000) {
+      // Only as keepalive, the page closing: while it fits beside what is
+      // out (_keepaliveTake).
+      const release = _keepaliveTake(sent.body);
+      if (release) {
         fetch(`${API_BASE}/purchase-orders?division=kiewit`, {
           method: 'PUT', keepalive: true,
           headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
           body: sent.body,
-        });
+        }).then(release, release);
       }
     } catch (_) {}
   }
