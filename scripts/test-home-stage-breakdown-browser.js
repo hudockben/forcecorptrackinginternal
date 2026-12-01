@@ -371,8 +371,75 @@ async function run(browser, cfg) {
   await close();
   await page.evaluate(() => { perm.canEdit = true; renderHomeTab(); });
 
+  // Awarded counts each job whole: its Proj. Profit header says so, not that
+  // cost counts where it is dated, as Completed's and In Progress's do.
+  const heads = await page.$$eval('#home-content .stage-card', cards => Object.fromEntries(cards.map(c => {
+    const th = [...c.querySelectorAll('thead th')].find(t => /Profit|^GP$/.test(t.textContent.trim()));
+    return [c.querySelector('.stage-name').textContent.trim(), th ? th.title : null];
+  })));
+  ok("Awarded's Proj. Profit header says each job counts whole; Completed's GP header that cost counts where it is dated",
+    /each job counted whole/.test(heads.Awarded || '') && !/dated/.test(heads.Awarded || '') && /dated/.test(heads.Completed || ''),
+    JSON.stringify(heads));
+
   ok('no page errors', !errors.length, errors.join(' | '));
   await ctx.close();
+
+  // ── Rows of cost alone ──
+  // A completed job finished in June 2026 with an entry dated 2023: Completed
+  // has a 2023 row of its cost alone, no job in it. And May 2026, where In
+  // Progress and Completed count no job but the carryover and Seneca Valley
+  // have entries dated: every tile reads as its breakdown's head does — a
+  // variance with no bid budget a dash, as its rows are.
+  PROJECTS.push(job('cx1', 'Old Charge Field', 'Complete', 200000, 150000, { end: '2026-06-30' }));
+  ROWS.push({ id: 'rx1', _projectId: 'cx1', date: '2023-04-11', cost_code: '100', sub_code: 'Turf', total_cost: '25000',
+    labor_hours: '8', rate: '30', quantity: '1' });
+  try {
+    const alone = await openPage(browser, cfg);
+    const ap = alone.page;
+    const centreIn = async key => { await centre(ap, key); };
+    await centreIn('done|2023|year');
+    await ap.locator('#home-content [data-sb="done|2023|year"]').click();
+    const t23 = await ap.evaluate(() => {
+      const t = document.querySelector('.stage-tip.pinned');
+      return t && { act: (t.querySelector('.stage-tip-act') || {}).innerText || '', rows: t.querySelectorAll('tbody tr').length,
+                    cost: (document.querySelector('#home-content [data-sb="done|2023|actual"]') || {}).innerText };
+    });
+    await ap.keyboard.press('Escape'); await ap.mouse.move(5, 5);
+    ok('a year holding only the cost of a job counted in another (Completed\'s 2023, $25,000) lists no job, and offers no Set years for its 0 jobs',
+      !!t23 && t23.rows === 0 && t23.act === '' && t23.cost === '$25,000', JSON.stringify(t23));
+    await ap.evaluate(() => setHomePeriod('2026', '05'));
+    await ap.waitForFunction(() => /May 2026/.test((document.querySelector('#home-content .stage-stack') || {}).innerText || ''), null, { timeout: 5000 });
+    const mayKeys = (await ap.$$eval('#home-content [data-sb]', els => els.map(e => e.dataset.sb))).filter(k => /^(done|ip)\|/.test(k));
+    const mayBad = [];
+    for (const key of mayKeys) {
+      await centre(ap, key);
+      await ap.locator(`#home-content [data-sb="${key}"]`).click();
+      const r = await ap.evaluate(k => {
+        const a = document.querySelector(`#home-content [data-sb="${k}"]`), t = document.querySelector('.stage-tip.pinned');
+        if (!t) return null;
+        return { shown: (a.querySelector('.home-metric-value') || a).innerText.trim(),
+                 head: t.querySelector('.stage-tip-fig strong').innerText.trim(),
+                 hl: [...t.querySelectorAll('tbody td.hl')].map(td => td.innerText.trim()) };
+      }, key);
+      await ap.keyboard.press('Escape'); await ap.mouse.move(5, 5);
+      const f = key.split('|')[2];
+      if (!r) { mayBad.push(`${key}: did not open`); continue; }
+      if (f !== 'year' && f !== 'jobs' && r.head !== r.shown) mayBad.push(`${key}: breakdown says ${r.head}, figure says ${r.shown}`);
+      if (['actual', 'variance', 'profit', 'gp'].includes(f) && money(r.shown) !== null) {
+        const sum = r.hl.map(money).filter(v => v !== null).reduce((a, v) => a + v, 0);
+        if (Math.abs(sum - money(r.shown)) > r.hl.length) mayBad.push(`${key}: rows sum to ${sum}, figure ${r.shown}`);
+      }
+    }
+    const ipVar = await ap.evaluate(() => (document.querySelector('#home-content [data-sb="ip|*|variance"] .home-metric-value') || {}).innerText);
+    ok('May 2026, In Progress and Completed holding only cost dated there on jobs counted in other months: every figure reads as '
+      + 'its breakdown does — Variance "—", with no bid budget — and each breakdown adds up',
+      mayKeys.length > 10 && !mayBad.length && ipVar === '—', `${mayKeys.length} figures; ${mayBad.slice(0, 4).join(' | ')}; Variance ${ipVar}`);
+    ok('  with no page errors (control)', !alone.errors.length, alone.errors.join(' | '));
+    await alone.ctx.close();
+  } finally {
+    PROJECTS.pop();
+    ROWS.pop();
+  }
 
   // ── A touch screen ──
   const touch = await openPage(browser, cfg, { viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });

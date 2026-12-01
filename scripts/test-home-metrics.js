@@ -515,7 +515,8 @@ function stageMoney(file) {
   const pageFmt = new Function(`${extractFunction(src, 'fmt')}\n     return fmt;`)();
   return new Function('money0', 'fmt', `
     const fmtPct = n => fmt(n, 1) + '%', pctOf = (a, b) => (b ? a / b * 100 : 0), burnClr = () => '';
-    const posNeg = () => '', signed = v => money0(v), marginOf = () => 0, marginSub = () => '', billSub = () => '', billedAheadSub = () => '', burnSub = () => '';
+    const posNeg = () => '', signed = v => money0(v), marginOf = () => 0, marginSub = () => '', billSub = () => '', billedAheadSub = () => '', burnSub = () => '',
+          varTile = () => '', varSub = () => '', profitTile = () => '', gpTile = () => '';
     const statusTextColor = () => '', yearsSpan = () => '', plural = (n, w) => n + ' ' + w;
     ${span('const CELL = {', '\n  };')}
     ${span('const STAGES = [', '\n  ];')}
@@ -2555,11 +2556,17 @@ for (const file of STAGE_FILES) {
         if (j.profitBase) r.profit += j.contract - toCome;
         if (j.gpJobs) r.gp += j.earned.earned;
       }
+      // The job's cost by row first: a row its entries net to nothing in —
+      // a return against its charge — is no row of its, save its own.
+      const mine = {};
       for (const e of p.dailyRows || []) {
         const c = e.cost || 0, d = P._dailySortDate(e.date, '');
         if (!c) continue;
         const key = k === 'aw' || late || !d ? jobRow : anyRow({ year: d.slice(0, 4), date: d }, period);
-        if (key === null) continue;
+        if (key !== null) mine[key] = (mine[key] || 0) + c;
+      }
+      for (const [key, c] of Object.entries(mine)) {
+        if (key !== jobRow && Math.abs(c) < 0.005) continue;
         const r = at(key);
         r.actual += c;
         if (j.profitBase) r.profit -= c;
@@ -3584,6 +3591,43 @@ for (const file of STAGE_FILES) {
   check('  and every figure of theirs is the rule worked out apart from the page: profit and GP earned too, the substantially complete job\'s cost still to come with it',
     () => BOTH_PERIODS.every(p => ['done', 'ip', 'aw'].every(k => sameStageCost(view(p, BT)[k].rows, stageCostRows(k, p, BOTH, BT)))),
     () => BOTH_PERIODS.map(p => `${nameOf(p)}: ${['done', 'ip'].map(k => stageCostDiff(view(p, BT)[k].rows, stageCostRows(k, p, BOTH, BT))).join(' / ')}`).join(' || '));
+  // A charge and its return in one month, on a job counted in another, net
+  // to nothing: they made a row of $0 with no job in it, and counted the
+  // job's cost as split.
+  const NETS = [dated({ id: 'nz1', name: 'Returned In July', status: 'In Progress', contract: 40000, bid: 30000, actual: 0,
+    projected: 30000, start: '2026-05-04', days: ['2026-05-05', '2026-07-01', '2026-07-02'], costs: [9000, 800, -800] })];
+  const NT = aggregateStages(file, NETS).stageTotals;
+  check('a charge and its return in one month on a job counted in another net to nothing: no row of $0 for July, and the job is no split one',
+    () => [ALL, whole('2026'), partOf('2026', 'Q3'), partOf('2026', '07')].every(p => {
+      const v = view(p, NT).ip;
+      return !Object.keys(v.rows).some(k => k === '2026-07') && v.split === 0
+        && sameStageCost(v.rows, stageCostRows('ip', p, NETS, NT));
+    }) && near(view(whole('2026'), NT).ip.rows['2026-05'].actual, 9000),
+    () => [ALL, whole('2026'), partOf('2026', 'Q3')].map(p => `${nameOf(p)}: ${stageCostText(view(p, NT).ip.rows)}, split ${view(p, NT).ip.split}`).join(' | '));
+  // The "month not set" row's note counts the jobs the row holds — not a job
+  // counted in another year whose entry, its month unreadable, counts there.
+  const NM_SRC = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
+  const nmHome = extractFunction(NM_SRC, 'renderHomeTab');
+  const nmFrom = nmHome.indexOf('  const noMonthNote = (st, v) => {');
+  const noMonthNote = nmFrom < 0 ? null : new Function('period', 'byMonth', 'periodName', '_homeNoMonthWhy', `
+    const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+    const andList = xs => (xs.length > 1 ? xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1] : xs[0] || '');
+    ${nmHome.slice(nmFrom, nmHome.indexOf('\n  };', nmFrom) + 5)}
+    return noMonthNote;`);
+  const NO_MONTH_AWAY = [
+    dated({ id: 'nm1', name: 'Started 2025, No Finish', status: 'Complete', contract: 50000, bid: 40000, actual: 0,
+            projected: 45000, start: '2025-04-01', days: ['2025-05-05', '25/03/2026'], costs: [40000, 5000] }),
+    dated({ id: 'nm2', name: 'Finished Mar 2026', status: 'Complete', contract: 60000, bid: 50000, actual: 0,
+            projected: 30000, end: '2026-03-10', days: ['2026-03-01'], costs: [30000] }),
+  ];
+  const NMT = aggregateStages(file, NO_MONTH_AWAY).stageTotals;
+  check('the "month not set" row\'s note counts the jobs it holds, not a job counted in 2025 whose 2026 entry, its month unreadable, counts there',
+    () => {
+      const p = whole('2026'), v = view(p, NMT).done;
+      const note = noMonthNote(p, true, '2026', P._homeNoMonthWhy)({ key: 'done', own: 'finish date' }, v);
+      return v.rows['2026-?'] && v.rows['2026-?'].jobs === 0 && near(v.rows['2026-?'].actual, 5000) && note === '';
+    },
+    () => { const v = view(whole('2026'), NMT).done; return `${stageCostText(v.rows)}; note "${noMonthNote(whole('2026'), true, '2026', P._homeNoMonthWhy)({ key: 'done', own: 'finish date' }, v)}"`; });
   check('  (control) over every year each stage\'s totals are its jobs whole, to the cent, whatever rows their cost is spread over',
     () => ['done', 'ip', 'aw'].every(k => BUCKET_FIELDS.every(f => view(ALL, BT)[k].totals[f] === BT[k][f])),
     () => ['done', 'ip'].map(k => BUCKET_FIELDS.map(f => `${k}.${f} ${view(ALL, BT)[k].totals[f]} vs ${BT[k][f]}`).join(', ')).join(' | '));

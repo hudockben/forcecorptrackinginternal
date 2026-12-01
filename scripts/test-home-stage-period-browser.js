@@ -599,7 +599,7 @@ const costNote = (st, want, name, rows = ROWS) => {
   if (!split && !awayJobs) return '';
   const have = n => (n === 1 ? 'has' : 'have'), jobs = n => `${n} job${n === 1 ? '' : 's'}`;
   const parts = [`${SPEND[st][0].toUpperCase()}${SPEND[st].slice(1)} counts in the ${unit} each daily entry is dated; a job's contract, invoiced and bid budget stay in the ${unit} it ${VERB[st]}.`];
-  if (split && !byMonth) parts.push(`${jobs(split)} ${have(split)} ${SPEND[st]} in more than one year: hover ${HEAD[st]} to see the split.`);
+  if (split && !byMonth) parts.push(`${jobs(split)} ${have(split)} ${SPEND[st]} dated outside the year ${split === 1 ? 'it' : 'they'} ${VERB[st]} in: hover ${HEAD[st]} to see where it counts.`);
   if (split && byMonth) parts.push(`${jobs(split)} ${VERB[st]} in ${name} ${have(split)} ${SPEND[st]} dated in other months${out ? `, ${money0(out)} of it outside ${name}.` : '.'}`);
   if (awayJobs) parts.push(`${money0(awayCost)} here is ${SPEND[st]} dated in ${name} on ${jobs(awayJobs)} ${VERB[st]} outside it.`);
   if (byMonth) parts.push(`Cost Booked, below, has all the money spent in ${name}.`);
@@ -1422,12 +1422,12 @@ async function run(browser, cfg) {
   };
   ok('  Completed and In Progress say each entry\'s cost counts in the month it is dated, how many jobs\' cost is split, how much '
     + 'falls outside 2026 or comes from jobs counted outside it, and point to Cost Booked for the money spent in 2026; Awarded, '
-    + 'with no cost on it, does not; every year, each says how many jobs have cost in more than one year',
+    + 'with no cost on it, does not; every year, each says how many jobs have cost dated outside the year they count in',
     noteOf(v26, 'done').endsWith(NOTE_26.done) && noteOf(v26, 'ip').endsWith(NOTE_26.ip)
     && costNote('done', V_2026, '2026') === NOTE_26.done && costNote('ip', V_2026, '2026') === NOTE_26.ip
     && !/counts in the/.test(noteOf(v26, 'aw')) && !/counts whole/.test(noteOf(v26, 'done') + noteOf(all0, 'done'))
-    && noteOf(all0, 'done').endsWith('5 jobs have cost in more than one year: hover Actual Cost to see the split.')
-    && noteOf(all0, 'ip').endsWith('1 job has spend in more than one year: hover Actual Spend to see the split.')
+    && noteOf(all0, 'done').endsWith('5 jobs have cost dated outside the year they finished in: hover Actual Cost to see where it counts.')
+    && noteOf(all0, 'ip').endsWith('1 job has spend dated outside the year it started in: hover Actual Spend to see where it counts.')
     && ['done', 'ip'].every(st => noteOf(all0, st).endsWith(costNote(st, V_ALL, null))) && !/counts in the/.test(noteOf(all0, 'aw')),
     STAGES.map(st => `${st}: ${noteOf(v26, st)} // every year: ${noteOf(all0, st)}`).join(' | '));
 

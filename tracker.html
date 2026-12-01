@@ -6262,7 +6262,10 @@ function _homePeriodView(stageTotals, period) {
         });
       } else if (at !== null) cost[at] = j.actual || 0;
       else out = j.actual || 0;
-      const keys   = Object.keys(cost).sort(oldest);
+      // A row's cost that nets to nothing — a return against its charge —
+      // makes no row of its own, and splits nothing from the job.
+      const keys   = Object.keys(cost).filter(k => k === at || Math.abs(cost[k]) >= 0.005).sort(oldest);
+      if (Math.abs(out) < 0.005) out = 0;
       const pieces = keys.map(k => [k, cost[k]]);
       // Projected cost not yet spent: on a live or substantially complete job
       // with a contract, it counts with the job, as the contract does.
@@ -7303,6 +7306,7 @@ function renderHomeTab() {
     actual:   'Cost from daily entries, each counted in the year — by month, the month — it is dated, whatever year its job is counted in.',
     variance: 'Bid budget of the jobs counted here less the cost counted here. Positive is under budget.',
     profit:   'Contract less cost: a job\'s contract counts where the job does, each daily entry\'s cost where it is dated.',
+    wholeProfit: 'Contract less projected cost — with nothing spent yet, its bid budget — each job counted whole.',
     margin:   'Profit as a share of contract value, over the jobs that carry a contract.',
     invoiced: 'Billed to date: each job\'s invoices added up, whatever date they carry. Invoiced vs Cost, below, has what was billed in each period.',
   };
@@ -7316,6 +7320,13 @@ function renderHomeTab() {
   const marginSub = (t, what) => t.profitBase ? `${fmtPct(marginOf(t))} ${what}`
     : t.withContract ? 'cost of jobs counted elsewhere' : 'no contract values';
   const burnSub = t => (t.bid ? `${fmtPct(pctOf(t.actual, t.bid))} of bid budget` : 'no bid budget here');
+  // A tile reads as its breakdown's head does (CELL): a dash where the figure
+  // has nothing to stand on — a variance with no bid budget, a profit or a
+  // GP earned that no line of a job with a contract carries.
+  const varTile    = t => (t.bid ? money0(t.bid - t.actual) : '—');
+  const varSub     = t => (t.bid ? `${t.bid - t.actual >= 0 ? 'under' : 'over'} budget` : 'no bid budget here');
+  const profitTile = t => ((t.profitBase || t.withContract) ? money0(t.profit) : '—');
+  const gpTile     = t => ((t.gpJobs || t.gpLines) ? money0(t.gp) : '—');
   // What is left to bill: each contract less what its job has invoiced, over
   // the jobs that carry a contract — a job billed with none takes nothing
   // off another's.
@@ -7349,9 +7360,8 @@ function renderHomeTab() {
         { f: 'bid',      label: 'Bid Budget',     value: money0(t.bid), style: 'color:var(--green)', sub: 'with change orders' },
         { f: 'actual',   label: 'Actual Cost',    value: money0(t.actual), style: burnClr(pctOf(t.actual, t.bid)),
           sub: burnSub(t) },
-        { f: 'variance', label: 'Variance',       value: money0(t.bid - t.actual), style: posNeg(t.bid - t.actual),
-          sub: `${t.bid - t.actual >= 0 ? 'under' : 'over'} budget` },
-        { f: 'profit',   label: 'Gross Profit',   value: money0(t.profit), style: posNeg(t.profit), sub: marginSub(t, 'margin') },
+        { f: 'variance', label: 'Variance',       value: varTile(t), style: posNeg(t.bid - t.actual), sub: varSub(t) },
+        { f: 'profit',   label: 'Gross Profit',   value: profitTile(t), style: posNeg(t.profit), sub: marginSub(t, 'margin') },
       ] },
     { key: 'ip', label: 'In Progress', color: statusTextColor('In Progress'),
       basis: 'by year started', basisMonth: 'by month started', own: 'start date',
@@ -7370,10 +7380,9 @@ function renderHomeTab() {
         { f: 'bid',      label: 'Bid Budget',       value: money0(t.bid), style: 'color:var(--green)', sub: 'with change orders' },
         { f: 'actual',   label: 'Actual Spend',     value: money0(t.actual), style: burnClr(pctOf(t.actual, t.bid)),
           sub: burnSub(t) },
-        { f: 'variance', label: 'Variance',         value: money0(t.bid - t.actual), style: posNeg(t.bid - t.actual),
-          sub: `${t.bid - t.actual >= 0 ? 'under' : 'over'} budget` },
-        { f: 'profit',   label: 'Projected Profit', value: money0(t.profit), style: posNeg(t.profit), sub: marginSub(t, 'margin') },
-        { f: 'gp',       label: 'GP Earned to Date', value: money0(t.gp), style: posNeg(t.gp),
+        { f: 'variance', label: 'Variance',         value: varTile(t), style: posNeg(t.bid - t.actual), sub: varSub(t) },
+        { f: 'profit',   label: 'Projected Profit', value: profitTile(t), style: posNeg(t.profit), sub: marginSub(t, 'margin') },
+        { f: 'gp',       label: 'GP Earned to Date', value: gpTile(t), style: posNeg(t.gp),
           sub: t.gpJobs || !t.gpLines ? `${plural(t.gpJobs, 'job')} with spend` : 'spend of jobs counted elsewhere' },
       ] },
     { key: 'aw', label: 'Awarded', color: statusTextColor('Awarded'),
@@ -7391,7 +7400,7 @@ function renderHomeTab() {
           sub: 'won, not started' },
         { f: 'invoiced', label: 'Invoiced',         value: money0(t.invoiced), style: 'color:#38bdf8', sub: billedAheadSub(t) },
         { f: 'bid',      label: 'Bid Budget',       value: money0(t.bid), style: 'color:var(--green)', sub: 'with change orders' },
-        { f: 'profit',   label: 'Projected Profit', value: money0(t.profit), style: posNeg(t.profit), sub: marginSub(t, 'bid margin') },
+        { f: 'profit',   label: 'Projected Profit', value: profitTile(t), style: posNeg(t.profit), sub: marginSub(t, 'bid margin') },
       ] },
   ];
   const tileHTML = st => x => `
@@ -7409,7 +7418,9 @@ function renderHomeTab() {
     if (!byMonth) return '';
     const row = v.rows[period.year + '-?'];
     const why = { hand: 0, none: 0, unread: 0 };
-    if (row) row.list.forEach(j => { const w = _homeNoMonthWhy(j.basis, st.key); if (w) why[w]++; });
+    // The jobs the row holds: not a job counted in another row whose cost
+    // alone counts here (an away line, _homePeriodView).
+    if (row) row.list.forEach(j => { const w = j.jobs ? _homeNoMonthWhy(j.basis, st.key) : ''; if (w) why[w]++; });
     else Object.assign(why, { hand: v.handSetOut, unread: v.unreadOut, none: v.otherOut - v.unreadOut });
     const n = why.hand + why.none + why.unread;
     if (!n) return '';
@@ -7429,7 +7440,7 @@ function renderHomeTab() {
     const head  = (st.cols.find(([k]) => k === 'actual') || [])[1] || 'cost';
     const have  = n => (n === 1 ? 'has' : 'have');
     const parts = [`${st.spend[0].toUpperCase()}${st.spend.slice(1)} counts in the ${unit} each daily entry is dated; a job's contract, invoiced and bid budget stay in the ${unit} it ${st.verb}.`];
-    if (v.split && !byMonth) parts.push(`${plural(v.split, 'job')} ${have(v.split)} ${st.spend} in more than one year: hover ${head} to see the split.`);
+    if (v.split && !byMonth) parts.push(`${plural(v.split, 'job')} ${have(v.split)} ${st.spend} dated outside the year ${v.split === 1 ? 'it' : 'they'} ${st.verb} in: hover ${head} to see where it counts.`);
     if (v.split && byMonth) {
       parts.push(`${plural(v.split, 'job')} ${st.verb} in ${periodName} ${have(v.split)} ${st.spend} dated in other months`
         + (v.outCost >= 0.5 || v.outCost <= -0.5 ? `, ${money0(v.outCost)} of it outside ${periodName}.` : '.'));
@@ -7470,7 +7481,7 @@ function renderHomeTab() {
       <div class="stage-table-wrap">
         <table class="stage-table">
           <thead><tr>
-            <th title="${esc(byMonth ? st.monthTip : st.yearTip)}">${byMonth ? 'Month' : 'Year'}</th>${st.cols.map(([k, h]) => `<th${TIP[k] ? ` title="${esc(TIP[k])}"` : ''}>${h}</th>`).join('')}
+            <th title="${esc(byMonth ? st.monthTip : st.yearTip)}">${byMonth ? 'Month' : 'Year'}</th>${st.cols.map(([k, h]) => { const tip = k === 'profit' && !st.verb ? TIP.wholeProfit : TIP[k]; return `<th${tip ? ` title="${esc(tip)}"` : ''}>${h}</th>`; }).join('')}
           </tr></thead>
           <tbody>${rows}</tbody>
         </table>
@@ -8113,7 +8124,7 @@ function renderHomeTab() {
       <div class="stage-tip-head"><span>${st.label} · ${all ? periodName : _homePeriodLabel(yr)}</span>${full ? '<button type="button" class="stage-tip-close" aria-label="Close">&#10005;</button>' : ''}</div>
       <div class="stage-tip-fig"><span>${name}</span><strong>${CELL[f](c)}</strong></div>
       <div class="stage-tip-how">${HOW[f](st, all)}</div>
-      ${f === 'jobs' && full && perm.canEdit && setFor !== null ? `<div class="stage-tip-act"><button type="button" class="btn btn-green" onclick="openHomeYears('${sk}','${setFor}')">Set years for ${setWhat}</button></div>` : ''}
+      ${f === 'jobs' && full && perm.canEdit && setFor !== null && c.jobs > 0 ? `<div class="stage-tip-act"><button type="button" class="btn btn-green" onclick="openHomeYears('${sk}','${setFor}')">Set years for ${setWhat}</button></div>` : ''}
       <table class="stage-tip-table">
         <thead><tr><th>Job</th>${cols.map(k => `<th${k === hl ? ' class="hl"' : ''}>${TIP_COL[k].h(st)}</th>`).join('')}</tr></thead>
         <tbody>${shown.map(j => `<tr><td>${nameCell(j, f)}</td>${cols.map(k => td(k, TIP_COL[k].cell(j))).join('')}</tr>`).join('')}</tbody>
