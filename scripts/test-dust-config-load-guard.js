@@ -20,8 +20,10 @@
  *   - the page says the config did not load, and locks its editors;
  *   - a later poll or retry applies ALL of the config, and the next UB edit
  *     goes out with ub_rate_base set to the rate it loaded;
- *   - once loaded, the hide flush carries the real lists and ub_rate_base,
- *     and still saves a UB edit caught in its debounce;
+ *   - once loaded, a hide with nothing waiting to go sends nothing (it once
+ *     sent this tab's copy of every row and list back over a colleague's
+ *     newer ones); with a save waiting, the hide flush carries the real lists
+ *     and ub_rate_base, and still saves a UB edit caught in its debounce;
  *   - a brand-new company, whose config loads empty, still gets its lists
  *     built from its rows;
  *   - a 409 from the server is not retried and its reason is on screen, while
@@ -326,6 +328,8 @@ async function main() {
     win.__alerts.length = 0;
 
     console.log('\n[(a) a hide and an unload send no config]');
+    // A row edit still on its debounce, so the hide has a save to flush.
+    ev("set(rows.findIndex(r => r.id === 'r-veh'), 'inv_number', 'INV-A')");
     setVisibility('hidden');
     win.dispatchEvent(new win.Event('beforeunload'));
     await sleep(50);
@@ -468,7 +472,19 @@ async function main() {
       ev("rows.find(r => r.id === 'r-blank').v1_rate") === 125
       && puts(ctl, /\/api\/dust-rows/).some(p => !p.keepalive));
 
+    console.log('\n[(e) a hide with nothing waiting to go sends nothing]');
+    const n0 = ctl.log.length;
+    setVisibility('hidden');
+    win.dispatchEvent(new win.Event('beforeunload'));
+    await sleep(50);
+    assert('no PUT at all — it once sent this tab\'s copy of every row and list, over a colleague\'s newer ones',
+      ctl.log.slice(n0).every(q => q.method !== 'PUT'),
+      JSON.stringify(ctl.log.slice(n0).map(q => `${q.method} ${q.url}`)));
+    setVisibility('visible');
+    await sleep(100);
+
     console.log('\n[(e) the hide flush carries the real config]');
+    ev("set(rows.findIndex(r => r.id === 'r-veh'), 'inv_number', 'INV-E')");   // on its debounce
     setVisibility('hidden');
     await sleep(50);
     const flush = cfgPuts(ctl).filter(p => p.keepalive);
@@ -782,7 +798,8 @@ async function main() {
       ic.length > 0 && ic.every(w => ((w.body.value || []).find(e => e.source_id === 'r-ub') || {}).total === 420),
       JSON.stringify(ic.map(w => ((w.body.value || []).find(e => e.source_id === 'r-ub') || null))));
 
-    console.log('\n[…or cleared, and the tab hidden to look the new rate up]');
+    console.log('\n[…or cleared, and the tab hidden to look the new rate up — a row edit on its debounce]');
+    ev("set(rows.findIndex(r => r.id === 'r-veh'), 'inv_number', 'INV-9')");
     input('');
     n = cfgPuts(ctl).length;
     setVisibility('hidden');
@@ -826,9 +843,8 @@ async function main() {
     let n = cfgPuts(ctl).length;
     setVisibility('hidden');
     await sleep(50);
-    const f = cfgPuts(ctl).slice(n).find(q => q.keepalive);
-    assert('the hide flush carries 0.35 against base 0.35', f && f.body.settings.ub_rate === UB_RATE
-      && f.body.settings.ub_rate_base === UB_RATE, f && JSON.stringify(f.body.settings));
+    assert('the hide sends no config: nothing was waiting to go, the half-typed box least of all',
+      cfgPuts(ctl).length === n, JSON.stringify(cfgPuts(ctl).slice(n).map(q => q.body.settings)));
     assert('  the server still holds 0.35', ctl.storedUb === UB_RATE, String(ctl.storedUb));
     setVisibility('visible');
     await sleep(100);
@@ -891,11 +907,8 @@ async function main() {
     assert('the rate is still 0.35', ev('ubRate') === UB_RATE, String(ev('ubRate')));
     setVisibility('hidden');
     await sleep(1200);   // past a save's debounce
-    const f = cfgPuts(ctl).slice(n).find(q => q.keepalive);
-    assert('the hide flush carries 0.35 against base 0.35', f && f.body.settings.ub_rate === UB_RATE
-      && f.body.settings.ub_rate_base === UB_RATE, f && JSON.stringify(f.body.settings));
-    assert('  no other save went out; the server still holds 0.35',
-      cfgPuts(ctl).slice(n).every(q => q.keepalive) && ctl.storedUb === UB_RATE,
+    assert('no config save went out — the hide had nothing waiting; the server still holds 0.35',
+      cfgPuts(ctl).length === n && ctl.storedUb === UB_RATE,
       JSON.stringify(cfgPuts(ctl).slice(n).map(q => q.body.settings.ub_rate)));
     assert('  Intercompany is not repriced (r-ub stays 420)',
       puts(ctl, new RegExp(IC_KEY)).slice(icN).every(w => ubOf(w) === 420),

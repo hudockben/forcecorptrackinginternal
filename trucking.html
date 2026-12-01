@@ -1357,6 +1357,9 @@
                           removed: { drivers: [], customers: [], units: [], materials: [] } };
     let _saveTimer       = null;
     let _isSaved         = false;
+    // Every edit schedSave saves, numbered: a save's answer says "saved" only
+    // while no edit has come since it went (_markDivSaved).
+    let _divEditSeq      = 0;
     let icSentMap = new Map(); // source_id → full IC entry (trucking)
     let icBillingArr = [];        // full IC billing list for syncing updates back
     let _icBillingDirty = false;  // pending IC billing changes not yet saved
@@ -1470,36 +1473,91 @@
       } catch { return null; }
     }
 
+    /* The keepalive requests this page has out, in UTF-8 bytes. The browser
+       carries 64 KB of them at once and refuses one past that, unsent: fetch
+       rejects with a TypeError, as it does for a connection lost after the
+       server had stored the request, so a refusal cannot be told apart once
+       sent. The hide flush of a division past 64 KB — a few hundred rows —
+       was refused that way every time, and the poll on coming back read the
+       server's copy over the edit. So each save that would go as keepalive
+       (tdDivPut's hide flush, the scheduler's) asks here first: a body that
+       fits beside what is out is counted until its fetch settles (the release
+       returned); one that does not goes the ordinary way, which a hidden page
+       still sends — a page closing could not have sent it either way. The
+       bound is 60 KB, under the browser's 64, which counts a request until its
+       answer has come in whole. Kept on the function, which alone needs it. */
+    function _keepaliveTake(body) {
+      let bytes = 0;
+      for (let i = 0; i < body.length; i++) {
+        const c = body.charCodeAt(i);
+        if (c < 0x80) bytes += 1;
+        else if (c < 0x800) bytes += 2;
+        else if (c >= 0xd800 && c <= 0xdbff && i + 1 < body.length) { bytes += 4; i++; }
+        else bytes += 3;
+      }
+      const out = _keepaliveTake.out || 0;
+      if (out + bytes > 61440) return null;
+      _keepaliveTake.out = out + bytes;
+      let held = true;
+      return () => { if (held) { held = false; _keepaliveTake.out -= bytes; } };
+    }
+
+    // Division saves sent and not yet answered, and every one ever sent,
+    // numbered: the poll reads nothing over a save still on its way, nor
+    // takes up a read that was out while one went (pollTruckDivision).
+    let _divSavesOut = 0;
+    let _divSaveSeq  = 0;
+
+    // Resolves true once the server has taken the save.
     function tdDivPut(opts = {}) {
       const init = {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
         body: JSON.stringify({ entries: divEntries, lists: divTruckLists })
       };
-      // Page-unload flushes need keepalive:true so the browser doesn't
-      // cancel the request when the tab navigates away.
-      if (opts.keepalive) init.keepalive = true;
-      fetch(`${API_BASE}/truck-division`, init)
-        .then(r => _handleSaveResponse(r, 'tdDivPut')).catch(() => _showSaveError(false));
+      // Page-unload flushes ask for keepalive so the browser doesn't cancel
+      // the request when the tab navigates away — only while it fits beside
+      // what is out (_keepaliveTake).
+      const release = opts.keepalive ? _keepaliveTake(init.body) : null;
+      if (release) init.keepalive = true;
+      _divSavesOut++;
+      _divSaveSeq++;
+      const sent = fetch(`${API_BASE}/truck-division`, init);
+      if (release) sent.then(release, release);
+      const done = sent
+        .then(async r => { await _handleSaveResponse(r, 'tdDivPut'); return r.ok; })
+        .catch(() => { _showSaveError(false); return false; })
+        .finally(() => { _divSavesOut--; });
       // Auto-mirror qualifying rows into Intercompany Billing: create entries for
       // newly-billable rows, keep already-sent ones in sync, and void any that
       // dropped to $0. Skipped on the page-unload path (keepalive) — the reconcile
       // needs a GET the browser won't reliably run mid-unload; the next load's
       // backfill reconciles instead.
       if (!opts.keepalive) autoSyncIntercompanyTrucking();
+      return done;
+    }
+
+    // "Saved" once the server has the save of edit `seq` — not before it
+    // answers, and not when a later edit is still to go.
+    function _markDivSaved(ok, seq) {
+      if (!ok || seq !== _divEditSeq) return;
+      _isSaved = true;
+      const el = document.getElementById('save-status');
+      if (el) el.style.display = '';
     }
 
     // Flush any pending debounced save immediately. Hooked to beforeunload
     // and visibilitychange so edits within the 600ms schedSave debounce
-    // window aren't dropped on navigation.
+    // window aren't dropped on navigation. Only a save still waiting:
+    // _saveTimer was never cleared once its save went, so every hide after
+    // the first edit sent this tab's whole division again — rows a colleague
+    // had added since this tab last polled deleted, their edits undone.
     function _flushPendingDivSave() {
       if (!_saveTimer) return;
       clearTimeout(_saveTimer);
       _saveTimer = null;
-      tdDivPut({ keepalive: true });
-      _isSaved = true;
-      const el = document.getElementById('save-status');
-      if (el) el.style.display = '';
+      const seq = _divEditSeq;
+      tdDivPut({ keepalive: true }).then(ok => _markDivSaved(ok, seq));
     }
     window.addEventListener('beforeunload', _flushPendingDivSave);
     document.addEventListener('visibilitychange', () => {
@@ -4050,14 +4108,14 @@
 
     function schedSave() {
       _isSaved = false;
+      const seq = ++_divEditSeq;
       const el = document.getElementById('save-status');
       if (el) el.style.display = 'none';
       clearTimeout(_saveTimer);
       _saveTimer = setTimeout(() => {
-        tdDivPut();
-        _isSaved = true;
-        const el2 = document.getElementById('save-status');
-        if (el2) el2.style.display = '';
+        // Gone once it fires: the hide flush sends only a save still waiting.
+        _saveTimer = null;
+        tdDivPut().then(ok => _markDivSaved(ok, seq));
       }, 600);
     }
 
@@ -5485,13 +5543,22 @@
         if (!st.dirty) return;
         clearTimeout(st.saveTimer);
         st.saveTimer = null;
+        // As keepalive only while it fits beside what is out (_keepaliveTake):
+        // past that the browser refused it unsent, and the board sat unsaved
+        // with nothing left to retry it. One that does not fit is saved the
+        // ordinary way, merge and all, which a hidden page still runs — a
+        // page closing could not have sent it either way.
+        const body = JSON.stringify({ value: schedBlobValue(st) });
+        const release = _keepaliveTake(body);
+        if (!release) { schedFlush(cfg.id); return; }
         try {
-          fetch(`${API_BASE}/data/${cfg.key}`, {
+          const sent = fetch(`${API_BASE}/data/${cfg.key}`, {
             method: 'PUT', keepalive: true,
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-            body: JSON.stringify({ value: schedBlobValue(st) })
-          }).catch(() => {});
-        } catch { /* best-effort */ }
+            body
+          });
+          sent.then(release, release);
+        } catch { release(); /* best-effort */ }
       });
     }
     window.addEventListener('beforeunload', schedFlushKeepalive);
@@ -9351,10 +9418,23 @@
         return btn ? btn.dataset.tab : 'dashboard';
       }
 
+      // A save waiting on its debounce or still on its way: what the server
+      // would answer does not have it yet.
+      function _divSavePending() {
+        return _saveTimer != null || _divSavesOut > 0;
+      }
+
       async function pollTruckDivision() {
         try {
+          // Nothing read over a save not yet in: taken up, the edit it
+          // carries was gone from the page — the hide flush's on coming back
+          // to the tab — and the next save sent the server's copy back.
+          if (_divSavePending()) return;
+          const seq = _divSaveSeq;
           const divData = await tdDivGet();
           if (!divData) return;
+          // Nor one that was out while a save went, answered since or not.
+          if (_divSavePending() || _divSaveSeq !== seq) return;
           const inEntries = Array.isArray(divData.entries) ? divData.entries : [];
           const tl        = divData.lists || {};
           const inDrivers   = Array.isArray(tl.drivers)   ? tl.drivers   : divTruckLists.drivers;

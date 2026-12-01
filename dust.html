@@ -2496,17 +2496,51 @@
       } catch { return null; }
     }
 
+    /* The keepalive requests this page has out, in UTF-8 bytes. The browser
+       carries 64 KB of them at once and refuses one past that, unsent: fetch
+       rejects with a TypeError, as it does for a connection lost after the
+       server had stored the request, so a refusal cannot be told apart once
+       sent. A hide flush of a tracking book over 64 KB was refused that way,
+       every time, and the poll on coming back then read the server's copy
+       over the edit. So each save that would go as keepalive (the hide
+       flushes: saveDustRows, the config's, apiPut for Other Billing and
+       Product Cost) asks here first: a body that fits beside what is out is
+       counted until its fetch settles (the release returned); one that does
+       not goes as an ordinary request, which a hidden page still sends — a
+       page closing could not have sent it either way. The bound is 60 KB,
+       under the browser's 64, which counts a request until its answer has
+       come in whole. Kept on the function, which alone needs it. */
+    function _keepaliveTake(body) {
+      let bytes = 0;
+      for (let i = 0; i < body.length; i++) {
+        const c = body.charCodeAt(i);
+        if (c < 0x80) bytes += 1;
+        else if (c < 0x800) bytes += 2;
+        else if (c >= 0xd800 && c <= 0xdbff && i + 1 < body.length) { bytes += 4; i++; }
+        else bytes += 3;
+      }
+      const out = _keepaliveTake.out || 0;
+      if (out + bytes > 61440) return null;
+      _keepaliveTake.out = out + bytes;
+      let held = true;
+      return () => { if (held) { held = false; _keepaliveTake.out -= bytes; } };
+    }
+
     async function apiPut(key, value, opts = {}) {
       const init = {
         method: 'PUT',
         headers: AUTH_HDR(),
         body: JSON.stringify({ value }),
       };
-      // Page-unload flushes need keepalive:true so the browser doesn't
-      // cancel the request when the tab navigates away.
-      if (opts.keepalive) init.keepalive = true;
+      // Page-unload flushes ask for keepalive so the browser doesn't cancel
+      // the request when the tab navigates away — only while it fits beside
+      // what is out (_keepaliveTake).
+      const release = opts.keepalive ? _keepaliveTake(init.body) : null;
+      if (release) init.keepalive = true;
       try {
-        const r = await fetch(`/api/data/${key}`, init);
+        const sent = fetch(`/api/data/${key}`, init);
+        if (release) sent.then(release, release);
+        const r = await sent;
         return r.ok;
       } catch { return false; }
     }
@@ -2931,6 +2965,12 @@
       }
     }
 
+    // Row saves sent and not yet answered, and every row save ever sent,
+    // numbered: a read of the rows that was out while one went out may have
+    // been answered without it (pollDustRows).
+    let _rowSavesOut = 0;
+    let _rowSaveSeq  = 0;
+
     /**
      * Save dust rows. Sends both the upserts AND an explicit list of deleted
      * row ids, so the backend never has to guess which rows the user removed.
@@ -2947,11 +2987,20 @@
         headers: AUTH_HDR(),
         body: JSON.stringify({ dustRows, deletedIds: sentDeleted }),
       };
-      // Page-unload flushes need keepalive:true so the browser doesn't
-      // cancel the request when the tab navigates away.
-      if (opts.keepalive) init.keepalive = true;
+      // Page-unload flushes ask for keepalive so the browser doesn't cancel
+      // the request when the tab navigates away — only while it fits beside
+      // what is out (_keepaliveTake). Past that the browser refused it unsent,
+      // and a book of a few hundred rows is past it on its own.
+      const release = opts.keepalive ? _keepaliveTake(init.body) : null;
+      if (release) init.keepalive = true;
+      // Out until answered, whoever sent it — the hide flush included: the
+      // poll reads nothing over a save still on its way (_hasPendingSave).
+      _rowSavesOut++;
+      _rowSaveSeq++;
       try {
-        const r = await fetch('/api/dust-rows', init);
+        const sent = fetch('/api/dust-rows', init);
+        if (release) sent.then(release, release);
+        const r = await sent;
         if (r.ok) {
           // Only clear ids we actually sent — newly deleted rows during the
           // round-trip stay queued for the next save.
@@ -2976,6 +3025,7 @@
         }
         return r.ok;
       } catch { return false; }
+      finally { _rowSavesOut--; }
     }
 
     /** Load dust config (settings + lists) from normalized endpoint. */
@@ -3126,12 +3176,21 @@
       // rate before it: a rate typed back to that old value would then read
       // as "unchanged" and the save still out would win. Against that save's
       // rate instead, it reads as the change it is.
+      // As keepalive only while it fits beside what is out (_keepaliveTake):
+      // one that does not would be refused unsent. It goes in the queue below
+      // instead, as any other save — a hidden page sends it, in its turn.
       if (opts.keepalive) {
         const sentUb = ubRate, sentPm = _pmKey(profitMargin), removed = [..._listsRemoved];
         const base = (_ubSending != null && Math.abs(ubRate - _ubSending) > 1e-9) ? _ubSending : ubRateBase;
-        return fetch('/api/dust-config', _dustConfigBody(true, dustLists, base, removed))
-          .then(r => _dustConfigAnswer(r, sentUb, sentPm, removed)).catch(() => null)
-          .finally(() => { _configPutInFlight = Math.max(0, _configPutInFlight - 1); });
+        const init = _dustConfigBody(true, dustLists, base, removed);
+        const release = _keepaliveTake(init.body);
+        if (release) {
+          const sent = fetch('/api/dust-config', init);
+          sent.then(release, release);
+          return sent
+            .then(r => _dustConfigAnswer(r, sentUb, sentPm, removed)).catch(() => null)
+            .finally(() => { _configPutInFlight = Math.max(0, _configPutInFlight - 1); });
+        }
       }
 
       // The lists as they are NOW, when the save is asked for. Taken at send
@@ -6083,12 +6142,27 @@
     // This fires on every hide, not only on close, and from the first moment —
     // long before init() has the config. dustConfigPut stands down until then
     // (see there); a page being redirected away flushes nothing at all.
+    //
+    // Only what is still waiting to go. Sent on every hide, it wrote this
+    // tab's copy of every row and of the lists back over the server — a
+    // colleague's edit made since this tab last polled undone, a customer
+    // they had just added pruned — whenever anyone switched away from Dust.
+    // The rows wait on their debounce; the config on that same debounce (a
+    // row edit or the UB rate saves it too), on the profit margin's, or in
+    // its queue (a list edit, queued or out, which a closing page cancels).
     function _flushDustOnUnload() {
       if (_leavingPage) return;
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      saveDustRows(rows, { keepalive: true });
-      dustConfigPut({ keepalive: true });
+      const rowsWaiting = saveTimer != null;
+      if (rowsWaiting) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+        // Ends as the debounce would have — the dot says how it went.
+        saveDustRows(rows, { keepalive: true }).then(ok => {
+          setSaveState(ok ? 'saved' : 'error');
+          setTimeout(() => setSaveState(''), 3000);
+        });
+      }
+      if (rowsWaiting || pmSaveTimer != null || _configPutInFlight > 0) dustConfigPut({ keepalive: true });
     }
     window.addEventListener('beforeunload', _flushDustOnUnload);
     document.addEventListener('visibilitychange', () => {
@@ -8451,8 +8525,12 @@
 
     // Flush pending OB save on unload — keepalive lets the request survive
     // the navigation; without it the browser may cancel it mid-flight.
+    // Only a save still on its debounce: sent on every hide, this tab's copy
+    // of the book went back over the server's whole — a row a colleague had
+    // added since this tab last polled deleted — whenever anyone switched
+    // away from Dust (see _flushDustOnUnload).
     function _flushObOnUnload() {
-      if (_leavingPage) return;
+      if (_leavingPage || obSaveTimer == null) return;
       clearTimeout(obSaveTimer);
       obSaveTimer = null;
       if (obLoaded && obRows.length > 0) obSave({ keepalive: true });
@@ -9004,6 +9082,8 @@
       setSaveState('saving');
       clearTimeout(pcSaveTimer);
       pcSaveTimer = setTimeout(async () => {
+        // Gone once it fires: the hide flush sends only a save still waiting.
+        pcSaveTimer = null;
         const ok = await pcSave();
         setSaveState(ok ? 'saved' : 'error');
         setTimeout(() => setSaveState(''), 3000);
@@ -9242,8 +9322,9 @@
 
     // Flush pending PC save on unload — keepalive lets the request survive
     // the navigation; without it the browser may cancel it mid-flight.
+    // Only a save still on its debounce, for _flushObOnUnload's reason.
     function _flushPcOnUnload() {
-      if (_leavingPage) return;
+      if (_leavingPage || pcSaveTimer == null) return;
       clearTimeout(pcSaveTimer);
       pcSaveTimer = null;
       if (pcLoaded && pcRows.length > 0) pcSave({ keepalive: true });
@@ -9499,8 +9580,11 @@
 
       function _hasPendingSave() {
         // saveTimer = debounce window open; isSaving = request in flight;
+        // _rowSavesOut = any row save not yet answered (the hide flush's
+        // too, which isSaving never covered: the poll on coming back read
+        // the server's copy over the edit it was still carrying);
         // deletedRowIds = local deletions waiting to be acked by the server.
-        return saveTimer != null || isSaving || deletedRowIds.size > 0;
+        return saveTimer != null || isSaving || _rowSavesOut > 0 || deletedRowIds.size > 0;
       }
 
       function _listsModalOpen() {
@@ -9621,8 +9705,13 @@
           // state — otherwise pending edits in the debounce window get
           // silently overwritten by the server snapshot.
           if (_isEditing() || _hasPendingSave()) return;
+          const seq = _rowSaveSeq;
           const incoming = await loadDustRows();
           if (!Array.isArray(incoming)) return;
+          // Again after the round-trip, as pollObRows does: an edit, or a
+          // save sent while the read was out — answered since, too — may not
+          // be in what it read, and taken up the next save sends it back.
+          if (_isEditing() || _hasPendingSave() || _rowSaveSeq !== seq) return;
           if (JSON.stringify(incoming) === JSON.stringify(rows)) return;
           rows = incoming;
           dustLoaded = true;
