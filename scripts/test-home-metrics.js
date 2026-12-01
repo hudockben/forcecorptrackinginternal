@@ -168,8 +168,13 @@
  * again. Where it stands is read on the screen — less visualViewport.offsetTop,
  * read again after the write — since the browser's clamp of the scroll to a
  * page written shorter under a reader near its foot moves a phone's screen
- * down the window, a move the keep took for the card's own; the scroll listener lets that one scroll pass, and a reader's still
- * closes the breakdown. The deadlines are carried across the write as last
+ * down the window, a move the keep took for the card's own. However the draw
+ * moved the window — the keep, or the browser pulling it up to the foot of a
+ * page written shorter, which may keep the card in place by itself — where
+ * it landed is marked once the keep has run (_homeScrollMark, against the
+ * scroll read before the draw); the scroll listener lets that one scroll
+ * pass, and a reader's still closes the breakdown. A draw that did not move
+ * the window marks nothing. The deadlines are carried across the write as last
  * shown (#deadline-posts), "Loading…" only on the tab's first draw: put in
  * their place, it shortened the page under a reader at its foot, and the
  * browser's clamp of the scroll undid the keep.
@@ -805,10 +810,19 @@ const STAGE_TILES = {
 // window the screen is (visualViewport.offsetTop): read in the window, the
 // screen moved down it by the browser's clamp of the scroll passed for the
 // card's own move, and was cancelled against what the page lost above it.
+// Since b7302ba's follow-up (2026-12-01) the window's scroll is read there
+// too (scrollWas), and after the keep wherever the draw moved the window is
+// marked as the page's own scroll (_homeScrollMark): the keep's scroll, and
+// the browser pulling the window up to the foot of a page drawn shorter, as
+// the write is laid out. Only the keep's own scroll was marked, so where the
+// pull alone kept the card in place (the keep scrolling by nothing), or the
+// keep could not follow it down past the new foot, the browser's scroll
+// event closed a pinned breakdown.
 const KEEP_BEFORE = [
   "  // Read before the phone's project cards above the tab are drawn anew: their",
-  '  // change of height moves the stage cards too (_homeKeepRead).',
-  '  const keepAt = _homeKeepRead();',
+  '  // change of height moves the stage cards too (_homeKeepRead), and the window',
+  '  // where it makes the page shorter under a reader at its foot (_homeScrollMark).',
+  '  const keepAt = _homeKeepRead(), scrollWas = window.scrollY;',
   '  if (window.innerWidth <= 768) renderMobileProjCards();',
 ].join('\n');
 const KEEP_WRITE = [
@@ -819,7 +833,7 @@ const KEEP_WRITE = [
   '    else host.innerHTML = homeHTML;',
   '  } finally { _homeWriting = false; }',
 ].join('\n');
-const KEEP_AFTER = '  _homeKeepApply(keepAt);';
+const KEEP_AFTER = '  _homeKeepApply(keepAt);\n  _homeScrollMark(scrollWas);';
 const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 for (const file of FILES) {
@@ -925,15 +939,17 @@ for (const file of FILES) {
     // then, scrolled past the top of the stage cards, the window is scrolled
     // by the change in the card the reader is on, read before the write
     // (KEEP_BEFORE, above), so it stays where it stood on screen
-    // (_homeScrollKeep); then the unsent deadline note is put back, then the
-    // pinned breakdown found again on the new markup — after the scroll, so
-    // it opens where its figure now stands. (Run in jsdom further down.)
+    // (_homeScrollKeep), and wherever the draw moved the window is marked as
+    // the page's own scroll (_homeScrollMark); then the unsent deadline note
+    // is put back, then the pinned breakdown found again on the new markup —
+    // after the scroll, so it opens where its figure now stands. (Run in
+    // jsdom further down.)
     // WRITE_ANY holds the write alone, whatever comes between it and the
     // deadline note.
     const WRITE = new RegExp("\\n  const host = document\\.getElementById\\('home-content'\\);\\n[\\s\\S]*?\\n"
       + reEsc(`${KEEP_WRITE}\n${KEEP_AFTER}\n`) + '  DL_DRAFT\\.forEach\\([^\\n]*\\);\\n  _stageTipAfterRender\\(\\);\\n  loadDeadlines\\(\\);');
     const WRITE_ANY = /\n  const host = document\.getElementById\('home-content'\);\n[\s\S]*?\n  _homeWriting = true;\n  try \{\n    kept = keep && _homeWriteAround\(host, homeHTML, pickers\);\n    if \(kept\) syncYearOptions\(\);\n    else host\.innerHTML = homeHTML;\n  \} finally \{ _homeWriting = false; \}\n(?:[\s\S]*?\n)?  DL_DRAFT\.forEach\([^\n]*\);\n  _stageTipAfterRender\(\);\n  loadDeadlines\(\);/;
-    assert('  the breakdown is rebuilt on every draw, and a pinned one follows its figure once the tab is written, around the pickers (_homeWriteAround) or whole (host.innerHTML), and once the card the reader is on is kept where it stood on screen — read before the write against the top of what the reader can see (the bottom of the sticky header and tab bar, or the screen\'s own top: visualViewport.offsetTop), the first card whose bottom is below that by its top, or the last card\'s bottom with every card above it, the window scrolled by its change after the write (_homeScrollKeep) — so the breakdown opens where its figure now stands',
+    assert('  the breakdown is rebuilt on every draw, and a pinned one follows its figure once the tab is written, around the pickers (_homeWriteAround) or whole (host.innerHTML), and once the card the reader is on is kept where it stood on screen — read before the write against the top of what the reader can see (the bottom of the sticky header and tab bar, or the screen\'s own top: visualViewport.offsetTop), the first card whose bottom is below that by its top, or the last card\'s bottom with every card above it, the window scrolled by its change after the write (_homeScrollKeep) and the draw\'s move of the window marked (_homeScrollMark) — so the breakdown opens where its figure now stands',
       home.includes('_homeStageTipBuild = (key, full) =>') && WRITE.test(home),
       WRITE_ANY.test(home) ? 'renderHomeTab writes the tab, but does not keep the card the reader is on so between the write and _stageTipAfterRender()'
         + (home.includes('const cardTop = cardWas ? cardWas.getBoundingClientRect().top : 0;') ? ': it reads the first card\'s top, kept only where above 0' : '')
@@ -3934,6 +3950,11 @@ for (const file of STAGE_FILES) {
   // scroll moves the screen down the window as the page is written shorter. With `dl`, the deadlines' place in the new markup
   // (<!--deadline-posts-->) is renderHomeTab's own line, run where it reads
   // dlPosts, and what it holds after the write is said (dl in the result).
+  // `scroll`, the window's scroll (scrollY; 0 where left out, as in jsdom),
+  // or [before the write, after it] where the browser pulls the window up to
+  // the foot of a page written shorter; the keep's stand-in scroll does not
+  // move it. The window's move marked as the page's own (_homeScrollMark,
+  // the page's own) is said where it marks.
   const pickersHTML = (y, part) => `<span class="stage-period"><select aria-label="Period: year">${['', '2027', '2026', '2025']
     .map(v => `<option value="${v}"${v === y ? ' selected' : ''}>${v || 'All years'}</option>`).join('')}</select>${part === null ? ''
     : `<select aria-label="Period: part of the year">${['', 'Q1', 'Q2', '03', '04'].map(v => `<option value="${v}"${v === part ? ' selected' : ''}>${v || 'Whole year'}</option>`).join('')}</select>`}</span>`;
@@ -3944,7 +3965,7 @@ for (const file of STAGE_FILES) {
     <div class="stage-stack">${tag} cards</div>
   </div><!-- /.home-wrap -->
   `;
-  const writeTab = ({ shows, period, focus = 0, html, before, tops = null, chrome = '', vv, dl }) => {
+  const writeTab = ({ shows, period, focus = 0, html, before, tops = null, chrome = '', vv, dl, scroll }) => {
     const home = extractFunction(SRC, 'renderHomeTab');
     const at = home.indexOf('_homePickerFocused(document.activeElement)');
     const i = home.lastIndexOf('\n', at) + 1, close = '\n  `;\n';
@@ -3973,6 +3994,12 @@ for (const file of STAGE_FILES) {
       const vTop = () => (log.some(l => l.startsWith('written')) ? v1 : v0);
       Object.defineProperty(window, 'visualViewport', { configurable: true, value: { get offsetTop() { return vTop(); }, get pageTop() { return vTop(); } } });
     }
+    if (scroll !== undefined) {
+      // Once the tab is written (the log says so), where the browser's pull
+      // left the window.
+      const [y0, y1] = Array.isArray(scroll) ? scroll : [scroll, scroll];
+      Object.defineProperty(window, 'scrollY', { configurable: true, get: () => (log.some(l => l.startsWith('written')) ? y1 : y0) });
+    }
     const pickers = () => [...document.querySelectorAll('#home-content .stage-period select')];
     const was = pickers(), log = [];
     if (focus !== null) was[focus].focus();
@@ -3992,12 +4019,20 @@ for (const file of STAGE_FILES) {
       const _homeScrollKeep = by => log.push('window scrolled by ' + by + (_homeWriting ? ', still writing' : ''));
       const _stageTipAfterRender = () => log.push('pinned breakdown found again');
       const loadDeadlines = () => log.push('deadlines');
-      // Round 10 reads the card at renderHomeTab's top, outside the part run here.
+      ${optionalDecl(SRC, '_homeScrolledTo')}
+      ${optionalFunction(SRC, '_homeScrollMark').replace('function _homeScrollMark(', 'function _homeScrollMarkOwn(')}
+      const _homeScrollMark = y => {
+        const was = _homeScrolledTo;
+        _homeScrollMarkOwn(y);
+        if (_homeScrolledTo !== was) log.push('the window\\'s move marked at ' + _homeScrolledTo + (_homeWriting ? ', still writing' : ''));
+      };
+      // Round 10 reads the card at renderHomeTab's top, outside the part run
+      // here, and since b7302ba's follow-up the window's scroll with it.
       ${optionalFunction(SRC, '_homeKeepRead')}
       ${optionalFunction(SRC, '_homeKeepParts')}
       ${optionalFunction(SRC, '_homeKeepKey')}
       ${optionalFunction(SRC, '_homeKeepApply')}
-      const keepAt = typeof _homeKeepRead === 'function' ? _homeKeepRead() : null;
+      const keepAt = typeof _homeKeepRead === 'function' ? _homeKeepRead() : null, scrollWas = window.scrollY;
       const host0 = document.getElementById('home-content');
       const own = Object.getOwnPropertyDescriptor(window.Element.prototype, 'innerHTML');
       Object.defineProperty(host0, 'innerHTML', { configurable: true, get() { return own.get.call(this); },
@@ -4249,6 +4284,60 @@ for (const file of STAGE_FILES) {
   ];
   domCheck('  (control) and, the screen where it was in the window, the change in the window alone, as before',
     () => clampMisses(CLAMP_STILL).length === 0, () => clampMisses(CLAMP_STILL).join(' | '));
+  // However the draw moved the window — the keep's scroll, or the browser
+  // pulling it up to the foot of a page written shorter as the write is laid
+  // out (scroll: [before the write, after it]) — where it landed is marked
+  // as the page's own scroll once the keep has run (_homeScrollMark, against
+  // the scroll read before the draw), so that the scroll listener lets its
+  // one scroll event pass. Only the keep's own scroll was marked: where the
+  // pull alone kept the part held where it stood, the keep scrolled by
+  // nothing and nothing was marked, and where the keep asked the window down
+  // past its new foot, its scroll moved nothing and the mark was cleared;
+  // either way the browser's scroll event closed a pinned breakdown. As
+  // measured on a 1400 × 1150 screen at the very foot of the page: the page
+  // drawn 76 px shorter above the part held — the line over the cards and
+  // the notes on the entries that could not load gone, what changed below
+  // it about evening out — and the window pulled up as much, 863 → 787: the
+  // part where it stood on the screen. On a 390 × 844 phone at the very foot, the
+  // screen at the bottom of the window (278 down it, before and after): the
+  // window pulled up 1435 → 1308, the page 116 shorter above the head of the
+  // card held, which went down the screen 2.9 → 13.8, the keep asking the
+  // window 11 down, which at its new foot it cannot go. Seen at 100, the
+  // bars' bottom, on the screen; on the phone, at its top.
+  const pullRun = ({ vv, was, now, scroll }) => {
+    const tops = { line: -999, header: H47, 'tab-bar': T100, ...was, ...now };
+    return writeTab({ shows: { year: '2026', part: 'Q2' }, period: { year: '2026', part: 'Q2' }, focus: null,
+      before: partsTab('old', true, false), html: partsTab('new', false, false), tops, vv, scroll,
+      chrome: '<header data-at="header">header</header><nav class="tab-bar" data-at="tab-bar">tabs</nav>' }).log;
+  };
+  // The phone's: the first card above the screen, the second's head held,
+  // in the window; vv adds the screen's 278 to each.
+  const PHONE_PARTS = { old0: [-600, 260], old0h: [-600, -560], old1: [280.9, 602.4], old1h: [280.9, 312.1],
+    old1r26: [504.4, 533.2], old1r25: [533.2, 561.5], old1n: [561.5, 602.4] };
+  const phoneNow = Object.fromEntries(Object.entries(PHONE_PARTS).map(([k, [t, b]]) => [k.replace('old', 'new'), k.startsWith('old0') ? [t, b] : [t + 10.9, b + 10.9]]));
+  const MARKED = [
+    ['the measured case on a desktop screen: the window pulled up 863 → 787, the first card\'s 2026 row where it stood on the screen, the keep scrolling by nothing: the pull marked',
+     () => pullRun({ was: CLAMP_PARTS, now: clampNow, scroll: [863, 787] }), WHOLE_THEN('the window\'s move marked at 787')],
+    ['  on a phone, the screen at the bottom of the window: the window pulled up 1435 → 1308, the card\'s head gone 10.9 down the screen, the keep asking 11 down, which at its new foot the window cannot go: the pull marked, after the keep',
+     () => pullRun({ vv: [278, 278], was: PHONE_PARTS, now: phoneNow, scroll: [1435, 1308] }),
+     WHOLE_THEN('window scrolled by 11, the window\'s move marked at 1308')],
+    ['  no card held, the cards\' top in view (_homeKeepRead finds none), the page drawn shorter at its foot: the window pulled up 120 → 60 by the line\'s height, marked all the same',
+     () => writeTab({ shows: { year: '2026', part: 'Q2' }, period: { year: '2026', part: 'Q2' }, focus: null,
+       before: cardTab('old', true), html: cardTab('new', false), tops: { old: 400, new: 400, line: [340, 400], second: 800 }, scroll: [120, 60] }).log,
+     WHOLE_THEN('the window\'s move marked at 60')],
+  ];
+  domCheck('  wherever the draw moved the window — the browser pulling it up to the foot of a page written shorter, with the keep scrolling by nothing, or by what the window at its new foot cannot go, or with no card held — where it landed is marked as the page\'s own scroll (_homeScrollMark), once the keep has run and before the pinned breakdown is found again',
+    () => clampMisses(MARKED).length === 0, () => clampMisses(MARKED).join(' | '));
+  const UNMARKED = [
+    ['the window where it was (500), the part held where it stood: nothing marked',
+     () => pullRun({ was: CLAMP_PARTS, now: clampNow, scroll: [500, 500] }), WHOLE_THEN('')],
+    ['  no card held, the window where it was (120), the cards gone up the screen by the line\'s height: nothing marked',
+     () => writeTab({ shows: { year: '2026', part: 'Q2' }, period: { year: '2026', part: 'Q2' }, focus: null,
+       before: cardTab('old', true), html: cardTab('new', false), tops: { old: 400, new: 340, line: [340, 400], second: 800 }, scroll: [120, 120] }).log,
+     WHOLE_THEN('')],
+  ];
+  domCheck('  (control) and a draw that did not move the window marks nothing',
+    () => clampMisses(UNMARKED).length === 0, () => clampMisses(UNMARKED).join(' | '));
   // The deadlines, as last drawn, are carried across the write until
   // loadDeadlines (a stand-in, 'deadlines') answers: renderHomeTab's own
   // dlPosts, read before the write, drawn by its own line for
@@ -4281,10 +4370,12 @@ for (const file of STAGE_FILES) {
   ];
   domCheck('  (control) and "Loading…" where there were none to show: the tab\'s first draw, or a #deadline-posts with nothing in it',
     () => dlMisses(DL_NONE, () => LOADING).length === 0, () => dlMisses(DL_NONE, () => LOADING).join(' | '));
-  // The same by its source, on each page: what _homeScrollKeep does, where
-  // renderHomeTab reads the card and scrolls, and the scroll listener
-  // letting the page's own scroll pass, once.
+  // The same by its source, on each page: what _homeScrollKeep and
+  // _homeScrollMark do, where renderHomeTab reads the card and the window's
+  // scroll and puts them back, and the scroll listener letting the page's
+  // own scroll pass, once.
   const scrollKeepSrc = optionalFunction(SRC, '_homeScrollKeep');
+  const scrollMarkSrc = optionalFunction(SRC, '_homeScrollMark');
   const OWN_SCROLL = /document\.addEventListener\('scroll', e => \{\n(?:\s*\/\/[^\n]*\n)*\s*if \(_homeScrolledTo !== null && \(e\.target === document \|\| e\.target === document\.documentElement\)\) \{\n\s*const own = window\.scrollY === _homeScrolledTo;\n\s*_homeScrolledTo = null;\n\s*if \(own\) return;\n\s*\}\n\s*if \(_stageTip && !\(_stageTip\.pinned && _stageTip\.el\.contains\(e\.target\)\)\) _stageTipClose\(\);\n\s*\}, true\);/;
   const KEEP_HELPERS = [
     "  const vo = window.visualViewport ? window.visualViewport.offsetTop : 0;\n  const seen = Math.max(0, vo, ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));",
@@ -4301,27 +4392,39 @@ for (const file of STAGE_FILES) {
     '  const vo = window.visualViewport ? window.visualViewport.offsetTop : 0;\n  const by = part ? Math.round(part.getBoundingClientRect()[k.part.edge] - vo - k.part.at)\n                  : Math.round(now.getBoundingClientRect()[k.edge] - vo - k.at);\n  if (by) _homeScrollKeep(by);',
   ];
   const KEEP_SRC = [
-    ['_homeScrollKeep scrolls the window by the change, and marks where that scroll lands (_homeScrolledTo) only where it moved',
-     () => /\nlet _homeScrolledTo = null;\nfunction _homeScrollKeep\(by\) \{/.test(SRC)
-       && scrollKeepSrc === 'function _homeScrollKeep(by) {\n  const y = window.scrollY;\n  window.scrollBy(0, by);\n  _homeScrolledTo = window.scrollY !== y ? window.scrollY : null;\n}'],
-    ['renderHomeTab reads, before the write, the top of what the reader can see (seen: 0, the bottom of the header and tab bar, visualViewport.offsetTop) and, where the first card\'s top is above it, the card held — the first whose bottom is below it, by its top, else the last, by its bottom — where it stands on the screen (less visualViewport.offsetTop), and scrolls by that edge\'s change on the screen after the write, visualViewport.offsetTop read again',
+    ['_homeScrollKeep scrolls the window by the change, and does no more',
+     () => scrollKeepSrc === 'function _homeScrollKeep(by) {\n  window.scrollBy(0, by);\n}'],
+    ['_homeScrollMark marks where the window stands (_homeScrolledTo) where that is not where it stood before the draw, and otherwise leaves the mark as it is',
+     () => /\nlet _homeScrolledTo = null;\nfunction _homeScrollMark\(y\) \{/.test(SRC)
+       && scrollMarkSrc === 'function _homeScrollMark(y) {\n  if (window.scrollY !== y) _homeScrolledTo = window.scrollY;\n}'],
+    ['renderHomeTab reads, before the write and before the phone\'s project cards are drawn anew, the window\'s scroll (scrollWas), the top of what the reader can see (seen: 0, the bottom of the header and tab bar, visualViewport.offsetTop) and, where the first card\'s top is above it, the card held — the first whose bottom is below it, by its top, else the last, by its bottom — where it stands on the screen (less visualViewport.offsetTop); after the write it scrolls by that edge\'s change on the screen, visualViewport.offsetTop read again, then marks the window\'s move since scrollWas (_homeScrollMark)',
      () => homeTail().includes(`\n${KEEP_WRITE}\n${KEEP_AFTER}\n`)
        && extractFunction(SRC, 'renderHomeTab').startsWith(`function renderHomeTab() {\n${KEEP_BEFORE}\n`)
        && KEEP_HELPERS.every(w => (optionalFunction(SRC, '_homeKeepRead') + optionalFunction(SRC, '_homeKeepApply')).includes(w))
        && optionalFunction(SRC, '_homeKeepParts').includes(".stage-card-head, .stage-strip, .stage-empty, .stage-table tbody tr, .stage-note")
-       && (SRC.match(/\b_homeScrollKeep\(/g) || []).length === 2 && (SRC.match(/\b_homeKeepApply\(/g) || []).length === 2],
-    ['the scroll listener lets a scroll of the page that lands where _homeScrollKeep marked pass, once, the mark cleared either way, before it would close a breakdown',
+       && (SRC.match(/\b_homeScrollKeep\(/g) || []).length === 2 && (SRC.match(/\b_homeKeepApply\(/g) || []).length === 2
+       && (SRC.match(/\b_homeScrollMark\(/g) || []).length === 2],
+    ['the scroll listener lets a scroll of the page that lands where _homeScrollMark marked pass, once, the mark cleared either way, before it would close a breakdown',
      () => OWN_SCROLL.test(SRC) && (SRC.match(/_homeScrolledTo = /g) || []).length === 3],
   ];
-  check('  by its source: _homeScrollKeep scrolls the window by the change and marks where that scroll lands (_homeScrolledTo), only where it moved; renderHomeTab reads, before the write, the top of what the reader can see — 0, the bottom of the header and tab bar, visualViewport.offsetTop — and the card held there, where it stands on the screen, and scrolls by its change on the screen after it; the scroll listener lets a page scroll that lands on the mark pass, once',
+  check('  by its source: _homeScrollKeep scrolls the window by the change; _homeScrollMark marks where the window stands (_homeScrolledTo) where the draw moved it; renderHomeTab reads, before the write, the window\'s scroll, the top of what the reader can see — 0, the bottom of the header and tab bar, visualViewport.offsetTop — and the card held there, where it stands on the screen, and after it scrolls by its change on the screen and marks the window\'s move; the scroll listener lets a page scroll that lands on the mark pass, once',
     () => KEEP_SRC.every(([, ok]) => ok()),
     () => `not so: ${KEEP_SRC.filter(([, ok]) => !ok()).map(([what]) => what).join('; ')}`);
-  // The scroll listener, the page's own, in jsdom, with _homeScrollKeep, over
-  // a stand-in window whose scrollY a step sets as a reader's scroll would,
-  // and a pinned breakdown open. Each step: 'keep' (the page keeps the cards,
-  // 40 px up), a number (the reader scrolls there), or where a scroll event
-  // is fired: 'page' (the document), 'root' (its element), 'panel' (inside
-  // the breakdown), 'table' (a table on the tab). What became of the panel.
+  // The scroll listener, the page's own, in jsdom, with _homeScrollKeep and
+  // _homeScrollMark, over a stand-in window whose scrollY a step sets as a
+  // reader's scroll would, and a pinned breakdown open. Each step: a draw,
+  // marked as renderHomeTab marks it, against the scroll before it (DRAWS:
+  // 'keep', the page keeps the cards 40 px up; 'pull', the browser pulls the
+  // window up 76 px to the foot of the page drawn shorter, the keep scrolling
+  // by nothing; 'pull, keep', pulled, then kept 40 px up; 'pull, keep down',
+  // pulled, the keep then asking 12 px down, which the window at its new foot
+  // cannot go; 'still', a draw that moves nothing), a number (the reader
+  // scrolls there), or where a scroll event is fired: 'page' (the document),
+  // 'root' (its element), 'panel' (inside the breakdown), 'table' (a table on
+  // the tab). What became of the panel. On a page with no _homeScrollMark the
+  // draw is the keep alone (_homeScrollKeep marked its own scroll).
+  const DRAWS = { keep: [0, -40, 'kept at'], pull: [76, 0, 'pulled up to'], 'pull, keep': [76, -40, 'pulled up and kept at'],
+                  'pull, keep down': [76, 12, 'pulled up, held at'], still: [0, 0, 'drawn in place at'] };
   const listenerCode = () => {
     const i = SRC.indexOf('(function () {\n  const figureAt = '), j = i < 0 ? -1 : SRC.indexOf('\n})();', i);
     if (j < 0) throw new Error('the page has no listeners for the breakdowns');
@@ -4332,21 +4435,26 @@ for (const file of STAGE_FILES) {
       + '<div class="stage-tip pinned"><div class="stage-tip-body">rows</div></div></body>');
     const { window } = dom, document = window.document;
     const tip = document.querySelector('.stage-tip'), log = [];
-    const win = { scrollY: startY, scrollBy(x, y) { this.scrollY = Math.max(0, this.scrollY + y); }, addEventListener: () => {} };
-    const keep = new Function('document', 'window', 'tip', 'log', `
+    // `foot`, how far the window goes: the page's foot once a pull drew it shorter.
+    const win = { scrollY: startY, foot: Infinity, scrollBy(x, y) { this.scrollY = Math.max(0, Math.min(this.foot, this.scrollY + y)); }, addEventListener: () => {} };
+    const draw = new Function('document', 'window', 'tip', 'log', `
       let _stageTip = { el: tip, key: 'cost|*|total', pinned: true, anchor: null };
       const _stageTipOpen = () => log.push('opened');
       const _stageTipClose = () => { log.push('closed'); _stageTip = null; };
       ${optionalDecl(SRC, '_homeScrolledTo')}
       ${scrollKeepSrc}
+      ${scrollMarkSrc}
       ${listenerCode()}
-      return by => {
+      return (pull, by) => {
         if (typeof _homeScrollKeep !== 'function') throw new Error('the page has no _homeScrollKeep');
-        _homeScrollKeep(by);
+        const y = window.scrollY;
+        if (pull) { window.scrollY = Math.max(0, y - pull); window.foot = window.scrollY; }
+        if (by) _homeScrollKeep(by);
+        if (typeof _homeScrollMark === 'function') _homeScrollMark(y);
       };`)(document, win, tip, log);
     const at = { page: document, root: document.documentElement, panel: tip.firstChild, table: document.querySelector('.stage-table-wrap') };
     for (const s of steps) {
-      if (s === 'keep') { keep(-40); log.push(`kept at ${win.scrollY}`); }
+      if (DRAWS[s]) { const [pull, by, said] = DRAWS[s]; draw(pull, by); log.push(`${said} ${win.scrollY}`); }
       else if (typeof s === 'number') win.scrollY = s;
       else { log.push(`${s} scrolled`); at[s].dispatchEvent(new window.Event('scroll')); }
     }
@@ -4357,11 +4465,38 @@ for (const file of STAGE_FILES) {
     ['  fired at the document\'s element alike', ['keep', 'root', 600, 'root'], 'kept at 460, root scrolled, root scrolled, closed'],
     ['  a reader\'s scroll come with it, the two in one event, closes it', ['keep', 520, 'page'], 'kept at 460, page scrolled, closed'],
     ['  the breakdown\'s own scroll between the two leaves the mark for the page\'s', ['keep', 'panel', 'page', 600, 'page'], 'kept at 460, panel scrolled, page scrolled, page scrolled, closed'],
-    ['  a keep that could not move the page (at the top) marks nothing: the reader\'s scroll closes it', ['keep', 120, 'page'], 'kept at 0, page scrolled, closed', 0],
+    ['  pulled up and kept, the two moves in one scroll event, which passes', ['pull, keep', 'page', 300, 'page'], 'pulled up and kept at 384, page scrolled, page scrolled, closed'],
   ];
   const ownMisses = cases => cases.filter(([, steps, want, y]) => scrollRun(steps, y) !== want).map(([what, steps, , y]) => `${what.trim()}: ${scrollRun(steps, y)}`);
-  domCheck('the scroll listener, the page\'s own, lets the scroll _homeScrollKeep makes pass, and only that one: a pinned breakdown stays on its figure through it, a reader\'s next scroll — or one come in the same event — still closes it',
+  domCheck('(control) the scroll listener, the page\'s own, lets the scroll the keep makes pass, and only that one: a pinned breakdown stays on its figure through it, a reader\'s next scroll — or one come in the same event — still closes it',
     () => ownMisses(OWN_SCROLLS).length === 0, () => ownMisses(OWN_SCROLLS).join(' | '));
+  // The browser pulling the window up to the foot of a page drawn shorter,
+  // as the write is laid out, is the draw's own scroll as much as the keep's:
+  // where the pull alone kept the part held where it stood, the keep scrolled
+  // by nothing and nothing was marked; where the keep asked the window down
+  // past its new foot, its scroll moved nothing and the mark was cleared.
+  // Either way the pull's scroll event closed the breakdown.
+  const PULLS = [
+    ['the browser\'s pull of the window up to the foot of a page drawn shorter, the keep scrolling by nothing: its scroll passes, and the reader\'s next closes the breakdown', ['pull', 'page', 300, 'page'], 'pulled up to 424, page scrolled, page scrolled, closed'],
+    ['  pulled up, the keep asking the window down past its new foot, which it cannot go: the pull\'s scroll passes', ['pull, keep down', 'page', 300, 'page'], 'pulled up, held at 424, page scrolled, page scrolled, closed'],
+    ['  a reader\'s scroll come with the pull, the two in one event, closes it', ['pull', 380, 'page'], 'pulled up to 424, page scrolled, closed'],
+    ['  a draw that did not move the window leaves the mark of one before it, whose scroll event is still to come', ['pull', 'still', 'page', 300, 'page'], 'pulled up to 424, drawn in place at 424, page scrolled, page scrolled, closed'],
+  ];
+  domCheck('  and so does the browser\'s pull of the window up to the foot of a page drawn shorter, made as the page draws, the keep scrolling by nothing or unable to follow: its one scroll event passes, a reader\'s next scroll — or one come in the same event — still closes the breakdown',
+    () => ownMisses(PULLS).length === 0, () => ownMisses(PULLS).join(' | '));
+  // A draw that did not move the window marks nothing, so no mark is left
+  // over for a reader's scroll to pass for the page's: the first scroll event
+  // of the page after a mark clears it, and every move of the window fires
+  // one, but a mark made where nothing moved would wait for the reader's,
+  // and let it pass wherever it left the window where it stood (a sideways
+  // scroll, or one there and back within a frame).
+  const UNMOVED = [
+    ['a keep that could not move the window (at the top), nothing pulled, marks nothing: the reader\'s scroll closes the breakdown', ['keep', 120, 'page'], 'kept at 0, page scrolled, closed', 0],
+    ['  a draw that moved nothing marks nothing: the next scroll event of the page, the window where it stood — a reader\'s sideways scroll — closes it', ['still', 'page'], 'drawn in place at 500, page scrolled, closed'],
+    ['  nor once the draw\'s own scroll has taken its mark: a later draw that moves nothing leaves none, and the reader\'s scroll, the window where it stood, closes it', ['pull, keep', 'page', 'still', 'page'], 'pulled up and kept at 384, page scrolled, drawn in place at 384, page scrolled, closed'],
+  ];
+  domCheck('  (control) a draw that did not move the window marks nothing, so no mark is left over for a reader\'s scroll: the next scroll event of the page closes the breakdown, the window where the draw left it or not',
+    () => ownMisses(UNMOVED).length === 0, () => ownMisses(UNMOVED).join(' | '));
   const READER_SCROLLS = [
     ['a reader\'s scroll of the page closes a pinned breakdown', [600, 'page'], 'page scrolled, closed'],
     ['  as does a scroll of a table on the tab', ['table'], 'table scrolled, closed'],
@@ -6340,7 +6475,10 @@ check('  (control) and both carry what round 9 kept of round 8\'s words: the lin
 // Round 8's blocks (fix8.py), word for word on both pages, each with the
 // comment that gives its reason, as far as round 9 kept their bounds. Round
 // 9 rewrote the cards kept where they stand (renderHomeTab's keep): that is
-// among round 9's blocks below.
+// among round 9's blocks below. Since b7302ba's follow-up (2026-12-01)
+// _homeScrollKeep only scrolls, and the mark of the page's own scroll is
+// _homeScrollMark's (its blocks follow round 9's); _homeScrollKeep is taken
+// to the end of its body, and the scroll listener from its first line.
 const ROUND8_BLOCKS = [
   ['_drRecentIn, the jobs a read of their last 90 days has served', src => between(src, 'it', '// The jobs a read of the last 90 days has served.', 'const _drRecentIn = new WeakSet();\n')],
   ['  the flags\' comment on _drRecentFailed', src => between(src, 'it', '// line over the Home cards says so). _drRecentFailed:', 'and $0 costs.\n')],
@@ -6355,9 +6493,9 @@ const ROUND8_BLOCKS = [
   ['the line: loadLeft, the names grouped and sorted, the filed job whose entries in hand are all after its year', src => between(homeOf(src), 'it',
     '    const left = loadLeft();', 'own dates for now`;\n')],
   ['the Activity Log\'s empty state', src => between(homeOf(src), 'it', '    ${recent.length === 0\n', '\n    }\n')],
-  ['_homeScrollKeep and its comment', src => between(src, 'it', '/* Scrolls the page by `by` px to keep what is on screen where it stood', 'window.scrollY : null;\n}\n')],
+  ['_homeScrollKeep and its comment', src => between(src, 'it', '/* Scrolls the page by `by` px to keep what is on screen where it stood', '\n}\n')],
   ['  the scroll listener letting the page\'s own scroll pass', src => between(src, 'it',
-    "    // The page's own scroll keeping the figures in place (_homeScrollKeep).", '      if (own) return;\n    }\n')],
+    "  document.addEventListener('scroll', e => {\n", '      if (own) return;\n    }\n')],
   ['the note\'s Set years with no year for several, and the remedy naming a job only where its name is its own', src => between(homeOf(src), 'them',
     "      const setYears = !perm.canEdit ? 'Set years'", "              : '; on the other, the entries need the dates the work was done'}`;\n")],
   ['openHomeYears\' comment on no year', src => between(src, 'it', '// `bulk`: the year "Move ticked jobs to" starts on.', 'said "moved — saved".\n')],
@@ -6447,6 +6585,28 @@ check('  and both carry round 9\'s blocks word for word: the card the reader is 
     const [a, b] = STAGE_FILES.map(f => ROUND9_BLOCKS.map(([, get]) => blockOf(f, get)));
     const missing = ROUND9_BLOCKS.filter((x, i) => a[i] === null || b[i] === null).map(([what]) => what.trim());
     const differ = ROUND9_BLOCKS.filter((x, i) => a[i] !== null && b[i] !== null && a[i] !== b[i]).map(([what]) => what.trim());
+    return `missing: ${missing.join('; ') || 'none'}; differ: ${differ.join('; ') || 'none'}`;
+  });
+// b7302ba's follow-up (2026-12-01), word for word on both pages: wherever a
+// draw moved the window — the keep, or the browser pulling it up to the foot
+// of a page drawn shorter — marked as the page's own scroll once the keep
+// has run (_homeScrollMark, with the comment that gives its reason),
+// against the window's scroll renderHomeTab reads before the draw.
+const SCROLL_MARK_BLOCKS = [
+  ['_homeScrollMark and its comment', src => between(src, 'it', '/* A breakdown pinned open stays through a draw of the Home tab: the scroll',
+    '  if (window.scrollY !== y) _homeScrolledTo = window.scrollY;\n}\n')],
+  ['  renderHomeTab\'s read of the window\'s scroll before the draw, with its comment', src => between(homeOf(src), 'it',
+    "  // Read before the phone's project cards above the tab are drawn anew: their", '  const keepAt = _homeKeepRead(), scrollWas = window.scrollY;\n')],
+  ['  and its mark once the keep has run', src => between(homeOf(src), 'it', '  _homeKeepApply(keepAt);\n', '  _homeScrollMark(scrollWas);\n')],
+  ['  the scroll listener\'s comment naming it', src => between(src, 'it', "  document.addEventListener('scroll', e => {\n",
+    "    // The page's own scroll, as a draw moved the window (_homeScrollMark).\n")],
+];
+check('  and both carry the mark of the page\'s own scroll word for word: _homeScrollMark and its comment, renderHomeTab\'s read of the window\'s scroll before the draw and its mark once the keep has run, the scroll listener\'s comment',
+  () => { const [a, b] = STAGE_FILES.map(f => SCROLL_MARK_BLOCKS.map(([, get]) => blockOf(f, get))); return a.every((x, i) => x !== null && x === b[i]); },
+  () => {
+    const [a, b] = STAGE_FILES.map(f => SCROLL_MARK_BLOCKS.map(([, get]) => blockOf(f, get)));
+    const missing = SCROLL_MARK_BLOCKS.filter((x, i) => a[i] === null || b[i] === null).map(([what]) => what.trim());
+    const differ = SCROLL_MARK_BLOCKS.filter((x, i) => a[i] !== null && b[i] !== null && a[i] !== b[i]).map(([what]) => what.trim());
     return `missing: ${missing.join('; ') || 'none'}; differ: ${differ.join('; ') || 'none'}`;
   });
 check('  and so is the whole block, the stored choice it starts from included, but for the key it is kept under', () => {
