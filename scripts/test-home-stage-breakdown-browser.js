@@ -322,8 +322,14 @@ async function run(browser, cfg) {
   ok('  pinned, it lists all seventeen', (await page.locator('.stage-tip.pinned tbody tr').count()) === 17);
 
   // ── Closing a pinned breakdown ──
+  // The pointer stays where the ✕ was, over a figure once the panel goes, and
+  // on its next frame the browser fires mouseover there: that figure's hover
+  // preview opens, before this check when the machine is loaded. So "closes
+  // it" means no pinned breakdown, as in the checks below. The pointer then
+  // leaves, and the preview with it.
   await page.click('.stage-tip-close');
-  ok('✕ closes it', !(await tip().count()));
+  ok('✕ closes it', !(await pinned().count()));
+  await away();
   await click('ip|*|contract');
   await page.mouse.click(5, 300);
   ok('a click elsewhere closes it', !(await pinned().count()));
