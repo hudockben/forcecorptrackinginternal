@@ -1248,6 +1248,46 @@ for (const file of FILES) {
   assert('  and the export leaves it blank, not -0.00', zrow[zh.indexOf('Actual')] === '' && !zl.join('\n').includes('-0.00'),
     zrow.join(','));
 
+  console.log('  — each figure as on the job\'s own page —');
+  // The cent decides only "nothing" and the sign. Rounded to the cent first, a
+  // negative half-cent lost one: -$25.125 read -$25.12, where the job's own
+  // page and the export before said -$25.13.
+  const HALF = [
+    job({ id: 'hc', name: 'Half Cent Job', job: '1050', status: 'Complete', contract: 1000, bid: 900, actual: 1025.125 }),
+    // Billed at cost: its entries add up to 705.8000000000001.
+    job({ id: 'ac', name: 'At Cost Job', job: '1051', status: 'Complete', contract: 705.8, bid: 700, actual: 137.1 + 568.7 }),
+  ];
+  const mh = loadFinancials(file, HALF);
+  mh.renderFinancials();
+  const hh = mh.html(), hcr = tableCols(hh, 'Half Cent Job'), acr = tableCols(hh, 'At Cost Job');
+  const acRow = hh.slice(hh.lastIndexOf('<tr', hh.indexOf('At Cost Job')), hh.indexOf('</tr>', hh.indexOf('At Cost Job')));
+  assert('a negative half-cent reads as on the job\'s own page: Projected Profit -$25.13',
+    /^-\$25\.13 /.test(hcr['Projected Profit']), JSON.stringify(hcr['Projected Profit']));
+  assert('  a job billed at cost: Projected Profit and GP Earned $0.00 (0.0%), in green — not -0.0%, not red',
+    acr['Projected Profit'] === '$0.00 (0.0%)' && acr['GP Earned to Date'] === '$0.00 (0.0%)' && !acRow.includes('var(--red)'),
+    JSON.stringify([acr['Projected Profit'], acr['GP Earned to Date']]));
+  mh.printFinancials();
+  const hp = mh.captured.print;
+  assert('  the printout alike: -$25.13, and $0.00 (0.0%) in the at-cost row, none of it red',
+    hp.includes('-$25.13') && !hp.includes('-0.0%') && !/class="n neg">\$0\.00/.test(hp), (hp.match(/.{30}(-0\.0%|neg">\$0\.00).{10}/g) || []).join(' | '));
+  mh.exportFinancialsCSV();
+  const hl = mh.captured.csv.replace(/^﻿/, '').split('\r\n'), hhd = hl[0].split(',');
+  const hrow = name => (hl.find(x => x.startsWith(name + ',') || x.startsWith('"' + name)) || '').split(',');
+  assert('  and the export: -25.13, and 0.00 for the at-cost job\'s profits',
+    hrow('Half Cent Job')[hhd.indexOf('Projected Profit')] === '-25.13' && hrow('At Cost Job')[hhd.indexOf('Projected Profit')] === '0.00'
+      && hrow('At Cost Job')[hhd.indexOf('GP Earned to Date')] === '0.00',
+    JSON.stringify([hrow('Half Cent Job')[hhd.indexOf('Projected Profit')], hrow('At Cost Job')[hhd.indexOf('Projected Profit')]]));
+  // Nets that cancel in the totals: billed 100.10 over, 200.20 over and 300.30 under.
+  const NETS = ['1100.10', '1200.20', '699.70'].map((b, i) => billedJob({ id: 'n' + i, name: 'Net Job ' + i, job: '106' + i,
+    contract: 2000, bid: 1500, days: [['2026-02-0' + (i + 1), 1000]], invoiced: b,
+    invoices: [{ id: 'nl' + i, date: '2026-03-0' + (i + 1), amount: b }] }));
+  const mn = loadFinancials(file, NETS);
+  mn.renderFinancials();
+  const nt = tableCols(mn.html(), 'Totals');
+  mn.printFinancials();
+  assert('  nets that cancel in the totals: Net Profit $0.00 (0.0%), in the table and the printout',
+    nt['Net Profit'] === '$0.00 (0.0%)' && !mn.captured.print.includes('-0.0%'), JSON.stringify(nt['Net Profit']));
+
   console.log('  — export —');
   m26.exportFinancialsCSV();
   const xl = m26.captured.csv.replace(/^﻿/, '').split('\r\n');

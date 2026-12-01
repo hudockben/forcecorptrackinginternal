@@ -8828,50 +8828,52 @@ async function loadProjects() {
   // This cannot resurrect a deleted project: deleting one stores null under
   // its key rather than removing the row, and _keys skips nulls. A company
   // that genuinely has no projects gets an empty list and falls through.
-  // Whether the server has said which job blobs it holds: then an empty list
-  // is the division's, and this browser's copy is written so (below).
-  let _blobsListed = false;
   try {
     const res = await fetch(`${API_BASE}/data/_keys?prefix=fct_paving_project_`, {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
-    if (res.ok) {
-      const { ids } = await res.json();
-      if (ids && ids.length) {
-        // Failed, it says nothing of these jobs: not that there are none.
-        const batchGot = await apiBatchGetChecked(ids.map(id => 'fct_paving_project_' + id));
-        if (!batchGot.ok) return _projectsReadFailed();
-        const batch = batchGot.values;
-        const rescued = ids
-          .map(id => batch['fct_paving_project_' + id])
-          .filter(p => p && typeof p === 'object' && p.id);
-        if (rescued.length) {
-          if (_overtaken()) return false;
-          loadProjects._taken = _readNo;
-          console.warn('[recovery] project index was empty —', rescued.length,
-            'project blob(s) still on the server; restoring and rewriting the index');
-          projectsList = rescued;
-          _projectsLoaded = true;
-          projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
-          await _loadAndMigrateDailyRows();
-          saveProjectIndex();
-          loadProjects._wrote = _lastProjIndexTs;
-          try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
-          return true;
-        }
+    // Not answered, it says nothing of the jobs — not that there are none:
+    // taken for none, every job in hand was dropped, and the poll, having
+    // recorded the empty list, read no more.
+    if (!res.ok) return _projectsReadFailed();
+    const { ids } = await res.json();
+    if (ids && ids.length) {
+      // Failed, it says nothing of these jobs: not that there are none.
+      const batchGot = await apiBatchGetChecked(ids.map(id => 'fct_paving_project_' + id));
+      if (!batchGot.ok) return _projectsReadFailed();
+      const batch = batchGot.values;
+      const rescued = ids
+        .map(id => batch['fct_paving_project_' + id])
+        .filter(p => p && typeof p === 'object' && p.id);
+      if (rescued.length) {
+        if (_overtaken()) return false;
+        loadProjects._taken = _readNo;
+        console.warn('[recovery] project index was empty —', rescued.length,
+          'project blob(s) still on the server; restoring and rewriting the index');
+        projectsList = rescued;
+        _projectsLoaded = true;
+        projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
+        await _loadAndMigrateDailyRows();
+        saveProjectIndex();
+        loadProjects._wrote = _lastProjIndexTs;
+        try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+        return true;
       }
-      _blobsListed = true;
     }
-  } catch (e) { console.warn('[recovery] empty-index blob scan failed:', e.message); }
+  } catch (e) {
+    console.warn('[recovery] empty-index blob scan failed:', e.message);
+    return _projectsReadFailed();
+  }
 
   if (_overtaken()) return false;
   loadProjects._taken = _readNo;
   projectsList = [];
   _projectsLoaded = true;
-  // The server has said the division has no job: this browser's copy says so
-  // too. Kept, it drew the deleted last job at every open, and with the server
-  // out of reach showed it as current, taking daily entries for it.
-  if (_blobsListed) { try { localStorage.setItem(PROJECTS_KEY, '[]'); } catch {} }
+  // The server has said the division has no job (a listing that failed has
+  // returned above): this browser's copy says so too. Kept, it drew the
+  // deleted last job at every open, and with the server out of reach showed
+  // it as current, taking daily entries for it.
+  try { localStorage.setItem(PROJECTS_KEY, '[]'); } catch {}
   await _loadAndMigrateDailyRows();
   return true;
 }
@@ -25944,16 +25946,18 @@ function _renderFinancialsTable() {
   const rows = _financialsFiltered(all);
 
   const dash    = '<span style="color:var(--muted)">—</span>';
-  // To the cent before the sign is chosen: entries that cancel leave a float
-  // such as -5.7e-14, which read "-$0.00" where an exact 0 reads —.
-  const cents   = v => Math.round((+v || 0) * 100) / 100 + 0;
+  // Nothing, to the cent: entries that cancel leave a float such as -5.7e-14,
+  // which read "-$0.00" (and "-0.0%", in red) where an exact 0 reads — or
+  // $0.00. Only that and the sign: a figure prints as fmt has it, as on the
+  // job's own page — rounded to the cent first, a negative half-cent lost one.
+  const nil     = v => Math.abs(+v || 0) < 0.005;
   // The sign first, as Home has it: a credit is -$500.00.
-  const money   = v => { const c = cents(v); return c ? (c < 0 ? '-$' : '$') + fmt(Math.abs(c)) : dash; };
-  const signed  = v => { const c = cents(v); return c >= 0 ? '$' + fmt(c) : '-$' + fmt(Math.abs(c)); };
-  const profCol = v => v == null ? 'color:var(--muted)' : cents(v) >= 0 ? 'color:var(--green)' : 'color:var(--red)';
+  const money   = v => nil(v) ? dash : (v < 0 ? '-$' : '$') + fmt(Math.abs(v));
+  const signed  = v => nil(v) ? '$' + fmt(0) : v > 0 ? '$' + fmt(v) : '-$' + fmt(Math.abs(v));
+  const profCol = v => v == null ? 'color:var(--muted)' : nil(v) || v > 0 ? 'color:var(--green)' : 'color:var(--red)';
   // A margin only on a positive base: on a credit's negative one, a loss read
-  // as a margin of 100% or more.
-  const pctSpan = (v, base) => base >= 0.005 ? ` <span style="font-size:0.7em;opacity:0.8">(${(v / base * 100).toFixed(1)}%)</span>` : '';
+  // as a margin of 100% or more. Over nothing, 0.0%.
+  const pctSpan = (v, base) => base >= 0.005 ? ` <span style="font-size:0.7em;opacity:0.8">(${nil(v) ? '0.0' : (v / base * 100).toFixed(1)}%)</span>` : '';
   const area    = v => v ? fmt(v, 0) : dash;
   const hours   = v => v ? _finHours(v) : dash;
   const perHour = v => v === null ? '' : ` <span style="font-size:0.7em;opacity:0.8">(${signed(v)}/hr)</span>`;
@@ -26107,10 +26111,11 @@ function exportFinancialsCSV() {
     const s = v === null || v === undefined ? '' : String(v);
     return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
-  // To the cent first, as the table: a float left by entries that cancel is
-  // 0, not -0.00.
-  const n = v => (v === null || v === undefined) ? '' : (Math.round(Number(v) * 100) / 100 + 0).toFixed(2);
-  const m = v => { const c = Math.round((Number(v) || 0) * 100) / 100 + 0; return c ? c.toFixed(2) : ''; };   // blank where the table shows —
+  // Nothing, to the cent, as the table: a float left by entries that cancel
+  // is 0.00 (or blank), not -0.00. Every other figure as toFixed has it.
+  const nil = v => Math.abs(Number(v) || 0) < 0.005;
+  const n = v => (v === null || v === undefined) ? '' : nil(v) ? '0.00' : Number(v).toFixed(2);
+  const m = v => (!v || nil(v)) ? '' : Number(v).toFixed(2);   // blank where the table shows —
   const plain = v => v ? String(Math.round(v * 100) / 100) : '';   // area and hours, likewise
   const ranged = _finHasRange();
   const lines = [_finColumns(ranged).concat(FIN_WORKED_COLUMNS).map(q).join(',')];
@@ -26148,15 +26153,15 @@ function printFinancials() {
 
   const esc2 = s => String(s === null || s === undefined ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  // To the cent before the sign, as the table.
-  const cents  = v => Math.round((+v || 0) * 100) / 100 + 0;
-  const money  = v => { const c = cents(v); return c ? (c < 0 ? '-$' : '$') + fmt(Math.abs(c)) : '—'; };
-  const signed = v => { if (v === null) return '—'; const c = cents(v); return c >= 0 ? '$' + fmt(c) : '-$' + fmt(Math.abs(c)); };
-  const pct    = (v, base) => (v !== null && base >= 0.005) ? ` (${(v / base * 100).toFixed(1)}%)` : '';
+  // Nothing, to the cent, and the sign, as the table; a figure as fmt has it.
+  const nil    = v => Math.abs(+v || 0) < 0.005;
+  const money  = v => nil(v) ? '—' : (v < 0 ? '-$' : '$') + fmt(Math.abs(v));
+  const signed = v => v === null ? '—' : nil(v) ? '$' + fmt(0) : v > 0 ? '$' + fmt(v) : '-$' + fmt(Math.abs(v));
+  const pct    = (v, base) => (v !== null && base >= 0.005) ? ` (${nil(v) ? '0.0' : (v / base * 100).toFixed(1)}%)` : '';
   const area   = v => v ? fmt(v, 0) : '—';
   const hours  = v => v ? _finHours(v) : '—';
   const perHr  = v => v === null ? '' : ` (${signed(v)}/hr)`;
-  const tone   = v => v === null ? '' : cents(v) >= 0 ? 'pos' : 'neg';
+  const tone   = v => v === null ? '' : nil(v) || v > 0 ? 'pos' : 'neg';
   const ranged = _finHasRange();
   const b      = finBonus;
 
@@ -26170,8 +26175,8 @@ function printFinancials() {
       <td class="n">${money(r.actual)}</td>
       ${ranged ? `<td class="n">${money(r.rangeActual)}</td>` : ''}
       <td class="n">${money(r.projected)}</td>
-      <td class="n ${r.profit    === null ? '' : r.profit    >= 0 ? 'pos' : 'neg'}">${signed(r.profit)}${pct(r.profit, r.contract)}</td>
-      <td class="n ${r.gpEarned  === null ? '' : r.gpEarned  >= 0 ? 'pos' : 'neg'}">${signed(r.gpEarned)}${pct(r.gpEarned, r.earned)}</td>
+      <td class="n ${tone(r.profit)}">${signed(r.profit)}${pct(r.profit, r.contract)}</td>
+      <td class="n ${tone(r.gpEarned)}">${signed(r.gpEarned)}${pct(r.gpEarned, r.earned)}</td>
       <td class="n split">${money(r.invoiced)}</td>
       ${ranged ? `<td class="n">${money(r.rangeInvoiced)}</td>` : ''}
       <td class="n ${tone(r.netProfit)}">${signed(r.netProfit)}${pct(r.netProfit, r.invoiced)}</td>

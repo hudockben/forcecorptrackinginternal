@@ -50,9 +50,9 @@
  *     blobs still stored (a deleted one is null there), not the old single
  *     list or this browser's copy saved over them — the division's last job,
  *     deleted by a colleague, came back from this page's copy — and this
- *     browser's copy is written empty too. A read of the stored blobs that
- *     fails says nothing of them. Nor is the old list migrated over jobs a
- *     read has already brought in;
+ *     browser's copy is written empty too. A listing or read of the stored
+ *     blobs that fails says nothing of them: the jobs in hand stay. Nor is
+ *     the old list migrated over jobs a read has already brought in;
  *   - the schedules' completion is read for the jobs the poll brings in with
  *     none read (boot's read having failed, a job a colleague added);
  *   - what goes as keepalive is decided before it is sent, against all the
@@ -261,7 +261,10 @@ function makePage(file, server) {
     const _bidCsComplete = {};
     const _loadAllBidCsCompletion = async () => { spies.bidCs++; projectsList.forEach(p => { if (p && p.id) _bidCsComplete[p.id] = new Set(); }); };
     const _homeRedrawData = () => {}, renderHomeTab = () => {}, _procRerender = () => {}, renderProjectInfoComputed = () => { spies.info++; };
-    const _loadAndMigrateDailyRows = async () => {}, _jobRowsInResolve = () => {}, _AUTO_REPORT = false;
+    // The jobs' daily rows read after a load: held when the test says.
+    const rowsHold = { on: false, waiting: [] };
+    const _loadAndMigrateDailyRows = () => rowsHold.on ? new Promise(r => rowsHold.waiting.push(r)) : Promise.resolve();
+    const _jobRowsInResolve = () => {}, _AUTO_REPORT = false;
     const drGetAll = async () => [], _countFilledQty = () => 0;
     const _projectsReadFailed = async () => false;
     let _projRetries = 0, _projRetryTimer = null;
@@ -311,6 +314,8 @@ function makePage(file, server) {
       rowsEdited: rows => rows.forEach(r => { _drSavePending[r.id] = r; }),
       flushRows: () => _drFlushPending(),
       keepaliveOut: () => (typeof _keepaliveTake === 'function' ? _keepaliveTake.out || 0 : 0),
+      holdRows: on => { rowsHold.on = on; if (!on) rowsHold.waiting.splice(0).forEach(r => r()); },
+      rowsHeld: () => rowsHold.waiting.length,
       runTimers: () => { const due = [...timers.values()]; timers.clear(); due.forEach(f => f()); },
     };`)(server.fetch);
 }
@@ -1012,6 +1017,74 @@ async function nextEdit(t) {
       check('[two first reads, the job list empty as boot read it, a job added since and read in by the poll] boot\'s, landed after, is dropped: the job stays',
         () => listing && polled && same(t.page.list(), ['j1']), () => `listing: ${listing}, polled: ${polled}, jobs: ${JSON.stringify(t.page.list())}`);
       t.server.stopHolding();
+    }
+
+    {
+      // Boot's read of the jobs out when a colleague deletes both; the poll,
+      // on coming back to the tab, reads the job list empty and takes that.
+      // Boot's older answer lands after: dropped. Taken, both deleted jobs
+      // were back, and this page's next save listed them again.
+      const t = fresh(file, prefix, indexKey);
+      t.server.holdReads(['jobs']);
+      const booting = t.page.boot();
+      await heldUntil(t.server, 'jobs', 1);
+      Object.assign(t.server.store, { [indexKey]: { ids: [], _ts: 2000 }, [prefix + 'wh']: null, [prefix + 'lg']: null });
+      await t.page.poll();                      // the list empty, no blob stored: no job, taken
+      t.server.release('jobs');                 // boot's, from before the deletes
+      await booting;
+      check('[two first reads, the newer one the empty list] boot\'s older answer is dropped: no job in hand, none in this browser\'s copy',
+        () => same(t.page.list(), []) && same(t.page.cache(), []),
+        () => `jobs: ${JSON.stringify(t.page.list())}, copy: ${JSON.stringify((t.page.cache() || []).map(p => p.id))}`);
+      t.server.stopHolding();
+    }
+    {
+      // Boot's read of the jobs out; the job list then written empty by a
+      // fault, and Lincoln Green renamed by a colleague. The poll rescues the
+      // jobs from their stored blobs and takes them; boot's older answer
+      // lands while the rescue still reads their daily rows. Dropped: taken,
+      // it put the old name back, in hand and in this browser's copy.
+      const t = fresh(file, prefix, indexKey);
+      t.server.holdReads(['jobs']);
+      const booting = t.page.boot();
+      await heldUntil(t.server, 'jobs', 1);
+      t.server.store[indexKey] = { ids: [], _ts: 2000 };
+      t.server.store[prefix + 'lg']['project-name'] = 'Lincoln Green (renamed)';
+      t.page.holdRows(true);
+      const polling = t.page.poll();
+      await heldUntil(t.server, 'jobs', 2);     // the rescue's read of the blobs
+      t.server.release('jobs', true);
+      for (let i = 0; i < 40 && !t.page.rowsHeld(); i++) await turn();
+      const rescuing = t.page.rowsHeld() > 0;   // taken, the rescue reading the daily rows
+      t.server.release('jobs');                 // boot's, from before, lands
+      await turns(6);
+      t.page.holdRows(false);
+      await Promise.all([booting, polling]);
+      check('[the poll rescuing the jobs from their blobs, boot\'s older read landing as it reads their rows] dropped: the rescued jobs stay, in hand and in this browser\'s copy',
+        () => rescuing && t.page.job('lg')['project-name'] === 'Lincoln Green (renamed)'
+          && ((t.page.cache() || []).find(p => p.id === 'lg') || {})['project-name'] === 'Lincoln Green (renamed)',
+        () => `rescuing: ${rescuing}, in hand: ${t.page.job('lg')['project-name']}`);
+      t.server.stopHolding();
+    }
+    {
+      // The job list found empty (written so by a fault, the blobs still
+      // stored) while the listing of the stored blobs fails: a failed read,
+      // which says nothing of the jobs. Taken for "no job", every job in hand
+      // was dropped, and the poll, having recorded the empty list, read no more.
+      const t = await start(file, prefix, indexKey);
+      t.server.store[indexKey] = { ids: [], _ts: 5000 };
+      t.server.failReads(['keys']);
+      await t.page.poll();
+      await turns();
+      check('[the job list found empty, the listing of the stored blobs failing] the jobs in hand stay, and this browser\'s copy',
+        () => same(t.page.list(), ['wh', 'lg']) && same((t.page.cache() || []).map(p => p.id), ['wh', 'lg']),
+        () => `jobs: ${JSON.stringify(t.page.list())}, copy: ${JSON.stringify((t.page.cache() || []).map(p => p.id))}`);
+      t.server.failReads([]);
+      const reads = t.server.batchReads();
+      await t.page.poll();
+      await turns();
+      check('  and once the listing works, the next tick rescues them from their blobs',
+        () => t.server.batchReads() === reads + 1 && same(t.page.list().slice().sort(), ['lg', 'wh']),
+        () => `reads: ${t.server.batchReads() - reads}, jobs: ${JSON.stringify(t.page.list())}`);
     }
 
     // ── The schedules' completion, read for the jobs the poll brings in.
