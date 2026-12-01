@@ -472,6 +472,10 @@ function aggregateStages(file, projects) {
      ${optionalFunction(src, '_homeDeliveryRow')}
      ${extractFunction(src, '_homeJobYear')}
      ${extractFunction(src, '_homeStageOf')}
+     ${optionalDecl(src, '_drHistoryWaiting')}
+     ${optionalFunction(src, '_drHistoryIn')}
+     ${optionalFunction(src, '_homeAllAfter')}
+     ${optionalFunction(src, '_homeLateYear')}
      ${home.slice(from, to)}
      const restage = typeof addUpStages === 'function' ? () => { addUpStages(); return { stageTotals, stageYears }; } : null;
      return { stageTotals, stageYears, money0: typeof money0 === 'function' ? money0 : null, restage };`
@@ -511,7 +515,7 @@ function stageMoney(file) {
   const pageFmt = new Function(`${extractFunction(src, 'fmt')}\n     return fmt;`)();
   return new Function('money0', 'fmt', `
     const fmtPct = n => fmt(n, 1) + '%', pctOf = (a, b) => (b ? a / b * 100 : 0), burnClr = () => '';
-    const posNeg = () => '', signed = v => money0(v), marginOf = () => 0, marginSub = () => '', billSub = () => '';
+    const posNeg = () => '', signed = v => money0(v), marginOf = () => 0, marginSub = () => '', billSub = () => '', billedAheadSub = () => '', burnSub = () => '';
     const statusTextColor = () => '', yearsSpan = () => '', plural = (n, w) => n + ' ' + w;
     ${span('const CELL = {', '\n  };')}
     ${span('const STAGES = [', '\n  ];')}
@@ -744,8 +748,8 @@ for (const file of STAGE_FILES) {
     !!SM && MONEY_F.every(k => SM.CELL[k]({ [k]: -4000 }) === '-$4,000' && SM.CELL[k]({ [k]: -0.3 }) === '$0'
       && SM.CELL[k]({ [k]: 1028.5 }) === '$1,029'),
     SM ? JSON.stringify(MONEY_F.map(k => [k, SM.CELL[k]({ [k]: -4000 }), SM.CELL[k]({ [k]: -0.3 })])) : smWhy);
-  assert('  so does every stage tile of contract, invoiced, bid budget or cost: Completed\'s four, In Progress\'s four, Awarded\'s backlog and bid budget',
-    moneyTiles(-4000).length === 10 && moneyTiles(-4000).every(([, v]) => v === '-$4,000')
+  assert('  so does every stage tile of contract, invoiced, bid budget or cost: Completed\'s four, In Progress\'s four, Awarded\'s backlog, invoiced and bid budget',
+    moneyTiles(-4000).length === 11 && moneyTiles(-4000).every(([, v]) => v === '-$4,000')
       && moneyTiles(-0.3).every(([, v]) => v === '$0') && moneyTiles(1028.5).every(([, v]) => v === '$1,029'),
     SM ? JSON.stringify(moneyTiles(-4000).concat(moneyTiles(-0.3))) : smWhy);
   assert('  and the breakdown\'s whole dollars ($0), its jobs\' cells and totals',
@@ -776,7 +780,8 @@ const STAGE_TILES = {
   done: ['Completed Jobs', 'Contract Value', 'Invoiced', 'Bid Budget', 'Actual Cost', 'Variance', 'Gross Profit'],
   ip:   ['Jobs In Progress', 'Contract Value', 'Invoiced', 'Bid Budget', 'Actual Spend', 'Variance', 'Projected Profit',
          'GP Earned to Date'],
-  aw:   ['Awarded Jobs', 'Awarded Backlog', 'Bid Budget', 'Projected Profit'],
+  // Invoiced on Awarded too: a school can pay for a job before its work starts.
+  aw:   ['Awarded Jobs', 'Awarded Backlog', 'Invoiced', 'Bid Budget', 'Projected Profit'],
 };
 // renderHomeTab's keep of the card the reader is on, as round 9 wrote it.
 // Before the write: the top of what the reader can see (seen) — the bottom
@@ -889,7 +894,7 @@ for (const file of FILES) {
     const stageDefs = home.slice(home.indexOf('const STAGES = ['), home.indexOf('const tileHTML'));
     assert('every tile carries the figure its breakdown lists',
       home.includes('data-sb="${st.key}|*|${x.f}"')
-      && (stageDefs.match(/\{ f: '(jobs|contract|invoiced|bid|actual|variance|profit|gp)',/g) || []).length === 19,
+      && (stageDefs.match(/\{ f: '(jobs|contract|invoiced|bid|actual|variance|profit|gp)',/g) || []).length === 20,
       `${(stageDefs.match(/\{ f: '(jobs|contract|invoiced|bid|actual|variance|profit|gp)',/g) || []).length} stage tiles`);
     // Cost Booked draws its tiles on the same component as stage 'cost', so
     // each opens the cost breakdown (data-sb="cost|*|f").
@@ -2153,7 +2158,13 @@ const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'Ju
 const QUARTERS = { Q1: ['01', '02', '03'], Q2: ['04', '05', '06'], Q3: ['07', '08', '09'], Q4: ['10', '11', '12'] };
 const PARTS = [...Object.keys(QUARTERS), ...MM];
 const STAGE_KEYS = ['done', 'ip', 'aw'];
-const BUCKET_FIELDS = ['jobs', 'contract', 'bid', 'actual', 'profit', 'profitBase', 'gp', 'gpJobs', 'subst', 'noContract'];
+// A bucket's figures of the jobs counted in it, and those of cost. A job
+// counts in one row — its count, contract and bid budget — while its cost
+// counts where each daily entry is dated (_homePeriodView): those are held
+// to stageCostRows, worked out apart from the page in each file's checks.
+const JOB_FIELDS = ['jobs', 'contract', 'bid', 'profitBase', 'gpJobs', 'subst', 'noContract'];
+const COST_FIELDS = ['actual', 'profit', 'gp'];
+const BUCKET_FIELDS = [...JOB_FIELDS, ...COST_FIELDS];
 const COUNTS = new Set(['jobs', 'gpJobs', 'subst', 'noContract']);
 const ALL = { year: '', part: '' };
 const whole = year => ({ year, part: '' });
@@ -2165,21 +2176,36 @@ const canon = v => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object'
 const sameDeep = (a, b) => same(canon(a), canon(b));
 // The same records without their ids, for the checks of what else they hold.
 const noIds = v => (v === undefined ? v : JSON.parse(JSON.stringify(v, (k, x) => (k === 'id' ? undefined : x))));
-// The same job records, each once: the order is the breakdown's to choose.
-const sameJobs = (a, b) => a.length === b.length && new Set(a).size === a.length && a.every(j => b.includes(j));
+// The jobs counted in a bucket: a view's lines for them (jobs 1) — not the
+// lines of jobs counted elsewhere whose cost dated here counts here (away,
+// jobs 0) — or the year aggregation's records, which count each job whole.
+const ownOf = list => list.filter(j => j.jobs !== 0);
+const awayIds = list => list.filter(j => j.jobs === 0).map(j => j.id).sort();
+// The same jobs, each once, by id: the order is the breakdown's to choose.
+const sameJobs = (a, b) => {
+  const x = ownOf(a).map(j => j.id), y = ownOf(b).map(j => j.id);
+  return x.length === y.length && new Set(x).size === x.length && x.every(id => y.includes(id));
+};
 // The view sums the same records in the same order as the year aggregation,
-// so where it stands for a year bucket its figures must match exactly.
-const sameBucket = (a, b) => !!a && !!b && BUCKET_FIELDS.every(f => a[f] === b[f]) && sameJobs(a.list, b.list);
+// so where it stands for a year bucket its jobs' figures must match exactly.
+const sameBucket = (a, b) => !!a && !!b && JOB_FIELDS.every(f => a[f] === b[f]) && sameJobs(a.list, b.list);
 const bucketDiff = (a, b) => (!a || !b ? `no ${a ? 'year' : 'period'} bucket`
-  : BUCKET_FIELDS.filter(f => a[f] !== b[f]).map(f => `${f} ${a[f]} vs ${b[f]}`)
+  : JOB_FIELDS.filter(f => a[f] !== b[f]).map(f => `${f} ${a[f]} vs ${b[f]}`)
       .concat(sameJobs(a.list, b.list) ? [] : ['not the same jobs']).join(', ') || 'same');
-// Rows added together sum in another order than the bucket did: money to the cent.
-const addsUpTo = (cs, b) => BUCKET_FIELDS.every(f => {
+// Two views' rows for the same months: the same jobs, the same cost, from
+// the same jobs counted elsewhere.
+const sameRow = (a, b) => sameBucket(a, b) && COST_FIELDS.every(f => near(a[f], b[f])) && same(awayIds(a.list), awayIds(b.list));
+// Rows added together sum in another order than the bucket did: money to the
+// cent. Against the year aggregation, the jobs' figures alone (JOB_FIELDS).
+const addsUpTo = (cs, b, fields = BUCKET_FIELDS) => fields.every(f => {
   const sum = cs.reduce((s, c) => s + c[f], 0);
   return COUNTS.has(f) ? sum === b[f] : near(sum, b[f]);
 }) && sameJobs(cs.flatMap(c => c.list), b.list);
-const rowsText = rows => Object.keys(rows).sort()
-  .map(k => `${k} ${rows[k].list.map(j => j.name).sort().join(' + ')}`).join('; ') || '(none)';
+// Where the jobs are: each row's jobs counted in it, rows of cost alone left out.
+const rowsText = rows => Object.keys(rows).sort().filter(k => ownOf(rows[k].list).length)
+  .map(k => `${k} ${ownOf(rows[k].list).map(j => j.name).sort().join(' + ')}`).join('; ') || '(none)';
+// Where the cost is: each row's cost, to the dollar.
+const stageCostText = rows => Object.keys(rows).sort().map(k => `${k || '""'} ${Math.round(rows[k].actual)}`).join('; ') || '(none)';
 const wantText = want => Object.keys(want).sort().map(k => `${k} ${want[k].slice().sort().join(' + ')}`).join('; ');
 // _homeJobYear's basis, as the aggregation records it on each job: the year,
 // the date that gave it, and which date that was.
@@ -2504,6 +2530,49 @@ for (const file of STAGE_FILES) {
     if (totals === T && JSON.stringify({ T, Y }) !== AGG) throw new Error('an earlier view changed the year aggregation');
     return P._homePeriodView(totals, period);
   };
+  // The rule the cards count cost by, worked out apart from the page, from
+  // the jobs' own daily rows: each entry in the row its own date puts it in,
+  // as Cost Booked places one (anyRow) — save one with no date, every entry
+  // of a completed job filed with Set years under a year all its dated
+  // entries come after (history keyed in late), and every entry of an
+  // awarded job, which count where the job does. An entry of $0 adds nothing
+  // and makes no row. A job's own side counts where the job does: its
+  // contract less any cost still to come, and the share of its contract it
+  // has earned. { row: { actual, profit, gp } }, a row wherever a job or
+  // some cost counts.
+  const stageCostRows = (k, period, projects = PERIODED, totals = T) => {
+    const rows = {};
+    const at = key => rows[key] || (rows[key] = { actual: 0, profit: 0, gp: 0 });
+    for (const j of totals[k].list) {
+      const p = projects.find(x => x.id === j.id);
+      const jobRow = rowOf(j.basis, period, k);
+      const dates = (p.dailyRows || []).map(r => P._dailySortDate(r.date, '')).filter(Boolean);
+      const hand = /^\d{4}$/.test(String(p['home-year'] || ''));
+      const late = k === 'done' && hand && dates.length > 0 && dates.every(d => d.slice(0, 4) > p['home-year']);
+      const toCome = j.cost == null ? 0 : j.cost - j.actual;
+      if (jobRow !== null) {
+        const r = at(jobRow);
+        if (j.profitBase) r.profit += j.contract - toCome;
+        if (j.gpJobs) r.gp += j.earned.earned;
+      }
+      for (const e of p.dailyRows || []) {
+        const c = e.cost || 0, d = P._dailySortDate(e.date, '');
+        if (!c) continue;
+        const key = k === 'aw' || late || !d ? jobRow : anyRow({ year: d.slice(0, 4), date: d }, period);
+        if (key === null) continue;
+        const r = at(key);
+        r.actual += c;
+        if (j.profitBase) r.profit -= c;
+        if (j.gpJobs) r.gp -= c;
+      }
+    }
+    return rows;
+  };
+  const sameStageCost = (rows, want) => same(Object.keys(rows).sort(), Object.keys(want).sort())
+    && Object.keys(want).every(key => COST_FIELDS.every(f => near(rows[key][f], want[key][f])));
+  const stageCostDiff = (rows, want) => `got ${Object.keys(rows).sort().map(k => `${k || '""'} ${COST_FIELDS.map(f => Math.round(rows[k][f])).join('/')}`).join('; ')}`
+    + ` | want ${Object.keys(want).sort().map(k => `${k || '""'} ${COST_FIELDS.map(f => Math.round(want[k][f])).join('/')}`).join('; ')}`;
+  const stageCostTotal = want => Object.fromEntries(COST_FIELDS.map(f => [f, Object.values(want).reduce((s, r) => s + r[f], 0)]));
 
   console.log('\n[the months a part of the year covers]');
   check('the whole year is its twelve months, January first', () => same(months(''), MM),
@@ -3208,19 +3277,23 @@ for (const file of STAGE_FILES) {
       && STAGE_KEYS.every(k => view(ALL)[k].handSetOut === 0 && view(ALL)[k].otherOut === 0),
     () => STAGE_KEYS.map(k => `${k}: ${view(ALL)[k].handSetOut} filed by hand, ${view(ALL)[k].otherOut} dated otherwise`).join('; '));
   for (const k of STAGE_KEYS) {
-    check(`  ${k}: a row for each of its years (${Object.keys(Y[k]).map(y => y || '""').join(', ')}), each that year's figures exactly, over the same jobs`,
+    check(`  ${k}: a row for each of its years (${Object.keys(Y[k]).map(y => y || '""').join(', ')}), each that year's jobs exactly — count, contract, bid budget — and a row of cost alone for any other year its jobs' entries are dated in`,
       () => {
         const v = view(ALL)[k];
-        return same(Object.keys(v.rows).sort(), Object.keys(Y[k]).sort()) && Object.keys(Y[k]).every(y => sameBucket(v.rows[y], Y[k][y]));
+        return same(Object.keys(v.rows).sort(), Object.keys(stageCostRows(k, ALL)).sort()) && Object.keys(Y[k]).every(y => sameBucket(v.rows[y], Y[k][y]))
+          && Object.keys(v.rows).filter(y => !(y in Y[k])).every(y => v.rows[y].jobs === 0 && !ownOf(v.rows[y].list).length);
       },
       () => `rows ${JSON.stringify(Object.keys(view(ALL)[k].rows))}; `
         + Object.keys(Y[k]).map(y => `${y || '""'}: ${bucketDiff(view(ALL)[k].rows[y], Y[k][y])}`).join(' | '));
-    check(`  ${k}: and the stage's totals exactly`, () => sameBucket(view(ALL)[k].totals, T[k]),
-      () => bucketDiff(view(ALL)[k].totals, T[k]));
+    check(`  ${k}: each year's cost — actual, profit, GP earned — is its jobs' entries dated in it, with each job's contract side where the job counts`,
+      () => sameStageCost(view(ALL)[k].rows, stageCostRows(k, ALL)), () => stageCostDiff(view(ALL)[k].rows, stageCostRows(k, ALL)));
+    check(`  ${k}: and the stage's totals exactly, every figure: over every year each job is whole`,
+      () => sameBucket(view(ALL)[k].totals, T[k]) && COST_FIELDS.every(f => view(ALL)[k].totals[f] === T[k][f]),
+      () => `${bucketDiff(view(ALL)[k].totals, T[k])}; ${COST_FIELDS.map(f => `${f} ${view(ALL)[k].totals[f]} vs ${T[k][f]}`).join(', ')}`);
   }
-  check('  each period bucket carries every figure a year bucket does, and no other',
+  check('  each period bucket carries every figure a year bucket does, and the counts of lines bearing a profit and a GP earned (withContract, gpLines)',
     () => STAGE_KEYS.every(k => [view(ALL)[k].totals, ...Object.values(view(ALL)[k].rows)]
-      .every(c => same(Object.keys(c).sort(), Object.keys(T[k]).sort()))),
+      .every(c => same(Object.keys(c).sort(), [...Object.keys(T[k]), 'withContract', 'gpLines'].sort()))),
     () => `${Object.keys(view(ALL).done.totals).sort()} vs ${Object.keys(T.done).sort()}`);
   check('  listed as the table lists them: Awarded 2027, 2026, then No date',
     () => Object.keys(view(ALL).aw.rows).sort(order).map(k => label(k)).join(', ') === '2027, 2026, No date',
@@ -3229,24 +3302,32 @@ for (const file of STAGE_FILES) {
   console.log('\n[a whole year: its months add up to it]');
   for (const k of STAGE_KEYS) {
     const years = Object.keys(Y[k]).filter(Boolean);   // a job with no date has no year to choose
-    check(`${k}: each of its years chosen whole (${years.join(', ')}) totals that year exactly`,
-      () => years.every(y => sameBucket(view(whole(y))[k].totals, Y[k][y])),
-      () => years.map(y => `${y}: ${bucketDiff(view(whole(y))[k].totals, Y[k][y])}`).join(' | '));
+    check(`${k}: each of its years chosen whole (${years.join(', ')}) holds that year's jobs exactly, and the cost dated in it`,
+      () => years.every(y => sameBucket(view(whole(y))[k].totals, Y[k][y])
+        && COST_FIELDS.every(f => near(view(whole(y))[k].totals[f], stageCostTotal(stageCostRows(k, whole(y)))[f]))),
+      () => years.map(y => `${y}: ${bucketDiff(view(whole(y))[k].totals, Y[k][y])}; ${COST_FIELDS.map(f => `${f} ${view(whole(y))[k].totals[f]} vs ${stageCostTotal(stageCostRows(k, whole(y)))[f]}`).join(', ')}`).join(' | '));
     check('  and its month rows add up to it, each of its jobs in one row',
-      () => years.every(y => addsUpTo(Object.values(view(whole(y))[k].rows), Y[k][y])),
+      () => years.every(y => addsUpTo(Object.values(view(whole(y))[k].rows), Y[k][y], JOB_FIELDS)
+        && addsUpTo(Object.values(view(whole(y))[k].rows), view(whole(y))[k].totals)),
       () => years.map(y => `${y}: ${rowsText(view(whole(y))[k].rows)}`).join(' | '));
+    check('  each month\'s cost is its jobs\' entries dated in it',
+      () => years.every(y => sameStageCost(view(whole(y))[k].rows, stageCostRows(k, whole(y)))),
+      () => years.map(y => `${y}: ${stageCostDiff(view(whole(y))[k].rows, stageCostRows(k, whole(y)))}`).join(' | '));
     check('  each row a month of the year holding the jobs its stage\'s own date puts there, or "month not set" holding those with none',
       () => years.every(y => Object.entries(view(whole(y))[k].rows).every(([key, c]) => (key === `${y}-?`
-        ? c.list.every(j => j.basis.year === y && !ownMonth(j.basis, k))
-        : new RegExp(`^${y}-(0[1-9]|1[0-2])$`).test(key) && c.list.every(j => `${j.basis.year}-${ownMonth(j.basis, k)}` === key)))),
+        ? ownOf(c.list).every(j => j.basis.year === y && !ownMonth(j.basis, k))
+        : new RegExp(`^${y}-(0[1-9]|1[0-2])$`).test(key) && ownOf(c.list).every(j => `${j.basis.year}-${ownMonth(j.basis, k)}` === key)))),
       () => years.map(y => `${y}: ${rowsText(view(whole(y))[k].rows)}`).join(' | '));
     check(`  ${k} in 2026, month by month: ${wantText(ROWS_2026[k])}`,
       () => rowsText(view(whole('2026'))[k].rows) === wantText(ROWS_2026[k]),
       () => `got ${rowsText(view(whole('2026'))[k].rows)}`);
   }
-  check('listed as the table lists them: Completed in 2026 runs Dec 2026 back to Jan 2026, then "month not set"',
+  // Mar 2026 holds no job: Done A's entries, stamped March 2026 when it was
+  // keyed in, while the job counts in 2025 by its Projected Completion.
+  check('listed as the table lists them: Completed in 2026 runs Dec 2026 back to Jan 2026, then "month not set" — Mar 2026 among them, the cost of a job finished in 2025',
     () => Object.keys(view(whole('2026')).done.rows).sort(order).map(k => label(k)).join(', ')
-      === 'Dec 2026, Oct 2026, Jul 2026, Jun 2026, Feb 2026, Jan 2026, 2026, month not set',
+      === 'Dec 2026, Oct 2026, Jul 2026, Jun 2026, Mar 2026, Feb 2026, Jan 2026, 2026, month not set'
+      && view(whole('2026')).done.rows['2026-03'].jobs === 0 && awayIds(view(whole('2026')).done.rows['2026-03'].list).join() === 'd',
     () => Object.keys(view(whole('2026')).done.rows).sort(order).map(k => label(k)).join(', '));
   const febRow = () => view(whole('2026')).done.rows['2026-02'];
   check('a month row adds up its own jobs: Feb 2026, two jobs, one with no contract', () => {
@@ -3269,13 +3350,13 @@ for (const file of STAGE_FILES) {
       () => Object.entries(QUARTERS).every(([q, ms]) => {
         const v = view(partOf('2026', q))[k], rows = year().rows;
         const want = Object.keys(rows).filter(r => ms.includes(r.slice(5))).sort();
-        return same(Object.keys(v.rows).sort(), want) && want.every(r => sameBucket(v.rows[r], rows[r]))
+        return same(Object.keys(v.rows).sort(), want) && want.every(r => sameRow(v.rows[r], rows[r]))
           && addsUpTo(Object.values(v.rows), v.totals);
       }),
       () => Object.keys(QUARTERS).map(q => `${q}: ${rowsText(view(partOf('2026', q))[k].rows)}`).join(' | '));
     check('  each month of 2026 is the year\'s row for it, or nothing', () => MM.every(m => {
       const v = view(partOf('2026', m))[k], r = year().rows[`2026-${m}`];
-      return r ? same(Object.keys(v.rows), [`2026-${m}`]) && sameBucket(v.rows[`2026-${m}`], r) && sameBucket(v.totals, r)
+      return r ? same(Object.keys(v.rows), [`2026-${m}`]) && sameRow(v.rows[`2026-${m}`], r) && sameRow(v.totals, r)
                : same(v.rows, {}) && v.totals.jobs === 0 && v.totals.list.length === 0;
     }), () => MM.map(m => `${m}: ${rowsText(view(partOf('2026', m))[k].rows)}`).join(' | '));
     check('  and the four quarters, with the jobs that have no month, make up the year', () => {
@@ -3287,8 +3368,8 @@ for (const file of STAGE_FILES) {
 
   console.log('\n[jobs with a year but no month: filed by hand, or dated otherwise for their stage]');
   const rowsHolding = (k, name, period = whole('2026')) => Object.entries(view(period)[k].rows)
-    .filter(([, c]) => c.list.some(j => j.name === name)).map(([key]) => key);
-  const inNoPart = (k, name) => PARTS.every(p => !view(partOf('2026', p))[k].totals.list.some(j => j.name === name));
+    .filter(([, c]) => ownOf(c.list).some(j => j.name === name)).map(([key]) => key);
+  const inNoPart = (k, name) => PARTS.every(p => !ownOf(view(partOf('2026', p))[k].totals.list).some(j => j.name === name));
   check('a whole year leaves none out: each stage\'s "month not set" row holds them all, filed by hand or dated otherwise',
     () => STAGE_KEYS.every(k => {
       const v = view(whole('2026'))[k];
@@ -3338,7 +3419,7 @@ for (const file of STAGE_FILES) {
   check('a job with no date is in the every-year view alone, under "No date", and never counted as left out',
     () => view(ALL).aw.rows['']?.list.map(j => j.name).join() === 'Awarded Unpriced'
       && ['2025', '2026', '2027'].flatMap(y => [whole(y), ...PARTS.map(p => partOf(y, p))])
-        .every(p => STAGE_KEYS.every(k => !view(p)[k].totals.list.some(j => !j.basis.year)))
+        .every(p => STAGE_KEYS.every(k => !ownOf(view(p)[k].totals.list).some(j => !j.basis.year)))
       && view(partOf('2026', 'Q1')).aw.handSetOut === 1);
 
   // FALLBACK: jobs counted under 2026 by the other kind of date, with dates
@@ -3380,18 +3461,132 @@ for (const file of STAGE_FILES) {
         && yr.totals.jobs === FT[k].list.filter(j => j.basis.year === '2026').length && yr.totals.jobs > 0;
     }));
 
-  console.log('\n[a job counts whole, where its date puts it]');
-  check('all of Live B\'s spend is in Sep 2025, its start, the entries dated 2026 too', () => {
-    const v = view(partOf('2025', '09')).ip;
-    return v.totals.jobs === 1 && v.totals.list[0].name === 'Live B' && near(v.totals.actual, 100000)
-      && near(v.rows['2025-09'].actual, 100000) && !view(whole('2026')).ip.totals.list.some(j => j.name === 'Live B');
-  });
-  check('  and all of Live Spread\'s, entries through Jul, Aug and Sep, is in Jul 2026, the month it started', () => {
-    const q3 = view(partOf('2026', 'Q3')).ip;
-    return same(Object.keys(q3.rows), ['2026-07']) && near(q3.rows['2026-07'].actual, 60000)
-      && near(view(partOf('2026', '07')).ip.totals.actual, 60000)
-      && view(partOf('2026', '08')).ip.totals.jobs === 0 && view(partOf('2026', '09')).ip.totals.jobs === 0;
-  }, () => rowsText(view(partOf('2026', 'Q3')).ip.rows));
+  // A job counts where its date puts it; its cost, where each entry is
+  // dated. The stage cards counted a job's spend whole where the job was —
+  // a 2026-finished job's 2025 costs in 2026 — till 2026-12-01.
+  console.log('\n[a job counts where its date puts it, its cost where each entry is dated]');
+  check('Live B counts in Sep 2025, its start, with none of its spend: the $60,000 dated Oct 2025 counts in October, the $40,000 dated May 2026 in May 2026', () => {
+    const sep = view(partOf('2025', '09')).ip, oct = view(partOf('2025', '10')).ip, may = view(partOf('2026', '05')).ip;
+    const lb = c => c.list.find(j => j.name === 'Live B');
+    return sep.totals.jobs === 1 && lb(sep.totals).jobs === 1 && near(sep.totals.actual, 0)
+      && oct.totals.jobs === 0 && lb(oct.totals) && lb(oct.totals).jobs === 0 && near(lb(oct.totals).actual, 60000)
+      && near(oct.rows['2025-10'].actual, 60000) && near(lb(may.rows['2026-05']).actual, 40000)
+      && !ownOf(view(whole('2026')).ip.totals.list).some(j => j.name === 'Live B');
+  }, () => stageCostText(view(whole('2025')).ip.rows) + ' | ' + stageCostText(view(whole('2026')).ip.rows));
+  // Live B: contract 300,000, projected 240,000, 100,000 spent, so 140,000
+  // still to come and 125,000 earned (300,000 × 100/240).
+  check('  over every year, 2025 holds the job, its $60,000 dated 2025, and its profit less that — $300,000 less the $140,000 still to come less $60,000 — while 2026 carries the $40,000 dated there, as cost against profit and GP earned',
+    () => {
+      const v = view(ALL).ip, a = v.rows['2025'].list.find(j => j.id === 'b'), b = v.rows['2026'].list.find(j => j.id === 'b');
+      return !!a && !!b && a.jobs === 1 && b.jobs === 0 && near(a.actual, 60000) && near(b.actual, 40000)
+        && near(a.profit, 300000 - 140000 - 60000) && near(b.profit, -40000)
+        && near(a.gp, 125000 - 60000) && near(b.gp, -40000)
+        && near(a.profit + b.profit, 60000) && near(a.gp + b.gp, 25000);
+    }, () => JSON.stringify([view(ALL).ip.rows['2025'], view(ALL).ip.rows['2026']].map(c => c && c.list.filter(j => j.id === 'b').map(j => [j.jobs, j.actual, j.profit, j.gp]))));
+  check('  and Live Spread, entries through Jul, Aug and Sep, counts in Jul 2026, the month it started, with its July $10,000; August\'s $20,000 and September\'s $30,000 count in those months',
+    () => {
+      const q3 = view(partOf('2026', 'Q3')).ip;
+      return same(Object.keys(q3.rows).sort(), ['2026-07', '2026-08', '2026-09']) && near(q3.rows['2026-07'].actual, 10000)
+        && near(q3.rows['2026-08'].actual, 20000) && near(q3.rows['2026-09'].actual, 30000) && near(q3.totals.actual, 60000)
+        && q3.rows['2026-07'].jobs === 1 && q3.rows['2026-08'].jobs === 0 && q3.rows['2026-09'].jobs === 0
+        && near(view(partOf('2026', '07')).ip.totals.actual, 10000)
+        && view(partOf('2026', '08')).ip.totals.jobs === 0 && near(view(partOf('2026', '08')).ip.totals.actual, 20000)
+        && view(partOf('2026', '09')).ip.totals.jobs === 0 && near(view(partOf('2026', '09')).ip.totals.actual, 30000);
+    }, () => stageCostText(view(partOf('2026', 'Q3')).ip.rows));
+
+  // The job that brought the rule (2026-12-01): Woodland Hills ran over the
+  // new year — a $4,348,274.35 entry dated 12/01/2025, the rest of its work
+  // in 2026 — and finished in 2026 by its Projected Completion. Completed's
+  // 2026 row carried all $4,514,163 of it; the 2025 entry counts in 2025.
+  const WOODLAND = [dated({ id: 'wh', name: 'Woodland Hills', status: 'Complete', contract: 200000, bid: 164971,
+    actual: 0, projected: 4514163.35, end: '2026-06-09', days: ['2025-12-01', '2026-03-13', '2026-09-09'],
+    costs: [4348274.35, 589.5, 165299.5] })];
+  const WT = aggregateStages(file, WOODLAND).stageTotals;
+  const wh = (period, key) => view(period, WT).done.rows[key];
+  check('Woodland Hills, finished 06/09/2026: its $4,348,274 dated 12/01/2025 counts in Completed\'s 2025, and 2026 holds the job with the $165,889 dated there',
+    () => {
+      const y25 = wh(ALL, '2025'), y26 = wh(ALL, '2026');
+      return !!y25 && !!y26 && y25.jobs === 0 && near(y25.actual, 4348274.35) && y26.jobs === 1 && near(y26.actual, 165889)
+        && near(y26.bid, 164971) && near(y26.contract, 200000) && near(y25.bid, 0) && near(y25.contract, 0);
+    }, () => stageCostText(view(ALL, WT).done.rows));
+  check('  its GP follows: 2026 is its contract less the cost dated 2026, 2025 the cost dated 2025 alone — and over every year it is whole, $200,000 less $4,514,163',
+    () => near(wh(ALL, '2026').profit, 200000 - 165889) && near(wh(ALL, '2025').profit, -4348274.35)
+      && view(ALL, WT).done.totals.actual === WT.done.actual && view(ALL, WT).done.totals.profit === WT.done.profit
+      && near(WT.done.profit, 200000 - 4514163.35),
+    () => JSON.stringify([wh(ALL, '2025'), wh(ALL, '2026')].map(c => c && [c.actual, c.profit])));
+  check('  2026 by month: the job in June, its Projected Completion, with none of its cost; March\'s and September\'s entries in those months; 2025\'s outside the year, said on the view',
+    () => {
+      const v = view(whole('2026'), WT).done;
+      return v.rows['2026-06']?.jobs === 1 && near(v.rows['2026-06'].actual, 0) && near(v.rows['2026-06'].profit, 200000)
+        && v.rows['2026-03']?.jobs === 0 && near(v.rows['2026-03'].actual, 589.5)
+        && v.rows['2026-09']?.jobs === 0 && near(v.rows['2026-09'].actual, 165299.5)
+        && near(v.totals.actual, 165889) && v.split === 1 && near(v.outCost, 4348274.35) && v.awayJobs === 0;
+    }, () => stageCostText(view(whole('2026'), WT).done.rows));
+  check('  and 2025 holds none of its jobs, only the cost dated there of a job finished outside it',
+    () => {
+      const v = view(whole('2025'), WT).done;
+      return v.totals.jobs === 0 && v.rows['2025-12']?.jobs === 0 && near(v.totals.actual, 4348274.35)
+        && v.awayJobs === 1 && near(v.awayCost, 4348274.35) && v.split === 0;
+    }, () => stageCostText(view(whole('2025'), WT).done.rows));
+  check('  each line says how the job\'s cost splits, for its breakdown: 2025, then 2026',
+    () => same(view(ALL, WT).done.rows['2026'].list[0].pieces.map(([k, c]) => [k, Math.round(c)]), [['2025', 4348274], ['2026', 165889]])
+      && view(ALL, WT).done.rows['2025'].list[0].away === true && view(ALL, WT).done.rows['2025'].list[0].at === '2026',
+    () => JSON.stringify(view(ALL, WT).done.rows['2026'].list[0].pieces));
+
+  // History keyed in late: a job filed with Set years under a year all its
+  // entries come after counts them with it, as Cost Booked does (the user's
+  // rule of 2026-11-30); one with an entry in that year keeps their dates.
+  const LATE_CARD = [
+    filedIn('2023', { id: 'lc1', name: 'Keyed In Late', status: 'Complete', contract: 50000, bid: 40000, actual: 0,
+                      projected: 30000, end: '2023-07-01', days: ['2026-02-10', '2026-02-11'], costs: [20000, 10000] }),
+    filedIn('2023', { id: 'lc2', name: 'Filed, Worked In It', status: 'Complete', contract: 50000, bid: 40000, actual: 0,
+                      projected: 30000, end: '2023-07-01', days: ['2023-06-10', '2026-02-11'], costs: [20000, 10000] }),
+  ];
+  const LT = aggregateStages(file, LATE_CARD).stageTotals;
+  check('a completed job filed under 2023 with Set years, every entry dated 2026, counts its cost in 2023 with it — not in 2026',
+    () => {
+      const v = view(ALL, LT).done, k = v.rows['2023'].list.find(j => j.id === 'lc1');
+      return !!k && k.jobs === 1 && near(k.actual, 30000) && near(k.profit, 20000)
+        && !(v.rows['2026'] || { list: [] }).list.some(j => j.id === 'lc1');
+    }, () => stageCostText(view(ALL, LT).done.rows));
+  check('  (control) one filed so with an entry dated in 2023 is no history keyed in late: its 2026 entry counts in 2026',
+    () => {
+      const v = view(ALL, LT).done, a = v.rows['2023'].list.find(j => j.id === 'lc2'), b = (v.rows['2026'] || { list: [] }).list.find(j => j.id === 'lc2');
+      return !!a && !!b && near(a.actual, 20000) && near(b.actual, 10000) && b.jobs === 0;
+    }, () => stageCostText(view(ALL, LT).done.rows));
+  check('  and the cards hold it to the rule worked out apart from the page, every year and by month',
+    () => [ALL, whole('2023'), whole('2026')].every(p => sameStageCost(view(p, LT).done.rows, stageCostRows('done', p, LATE_CARD, LT))),
+    () => [ALL, whole('2023'), whole('2026')].map(p => stageCostDiff(view(p, LT).done.rows, stageCostRows('done', p, LATE_CARD, LT))).join(' || '));
+
+  // Where every entry is dated, the cards' cost in each row is Cost Booked's
+  // for that stage: the same entries, placed alike.
+  const BOTH = WOODLAND.concat([
+    dated({ id: 'cb1', name: 'Rolled Live', status: 'In Progress', contract: 300000, bid: 250000, actual: 0, projected: 240000,
+            start: '2025-11-03', days: ['2025-11-04', '2025-12-15', '2026-04-20', '2026-25-03'], costs: [30000, 25000, 40000, 5000] }),
+    dated({ id: 'cb2', name: 'Three Years', status: 'Complete', contract: 90000, bid: 80000, actual: 0, projected: 70000,
+            end: '2025-05-30', days: ['2024-10-01', '2025-04-02', '2026-01-05'], costs: [20000, 45000, 5000] }),
+    dated({ id: 'cb3', name: 'Nearly There', status: 'Substantially Complete', contract: 60000, bid: 50000, actual: 0, projected: 52000,
+            end: '2026-08-15', days: ['2026-07-01', '2026-09-02'], costs: [30000, 15000] }),
+    dated({ id: 'cb4', name: 'Unpriced Rollover', status: 'In Progress', contract: 0, bid: 20000, actual: 0, projected: 20000,
+            start: '2026-02-01', days: ['2025-12-20', '2026-02-02'], costs: [3000, 4000] }),
+  ]);
+  const BT = aggregateStages(file, BOTH).stageTotals;
+  const BOTH_PERIODS = [ALL, whole('2024'), whole('2025'), whole('2026'), partOf('2026', 'Q1'), partOf('2026', 'Q3'), partOf('2025', '12'), partOf('2026', '09')];
+  const cardVsBooked = p => {
+    const card = view(p, BT), booked = P._homeCostView(BOTH, p, r => r.cost || 0);
+    const keys = new Set([...Object.keys(booked.rows), ...['done', 'ip'].flatMap(k => Object.keys(card[k].rows))]);
+    return [...keys].every(key => ['done', 'ip'].every(k => near((card[k].rows[key] || { actual: 0 }).actual, (booked.rows[key] || { [k]: 0 })[k])))
+      && ['done', 'ip'].every(k => near(card[k].totals.actual, booked.totals[k]));
+  };
+  check('where every entry is dated, Completed\'s and In Progress\'s cost in each row is Cost Booked\'s for that stage: every year, a whole year, a quarter, a month',
+    () => BOTH_PERIODS.every(cardVsBooked),
+    () => BOTH_PERIODS.filter(p => !cardVsBooked(p)).map(p => `${nameOf(p)}: cards ${['done', 'ip'].map(k => stageCostText(view(p, BT)[k].rows)).join(' / ')}; Cost Booked ${JSON.stringify(Object.fromEntries(Object.entries(P._homeCostView(BOTH, p, r => r.cost || 0).rows).map(([k, c]) => [k, [Math.round(c.done), Math.round(c.ip)]])))}`).join(' || '));
+  check('  and every figure of theirs is the rule worked out apart from the page: profit and GP earned too, the substantially complete job\'s cost still to come with it',
+    () => BOTH_PERIODS.every(p => ['done', 'ip', 'aw'].every(k => sameStageCost(view(p, BT)[k].rows, stageCostRows(k, p, BOTH, BT)))),
+    () => BOTH_PERIODS.map(p => `${nameOf(p)}: ${['done', 'ip'].map(k => stageCostDiff(view(p, BT)[k].rows, stageCostRows(k, p, BOTH, BT))).join(' / ')}`).join(' || '));
+  check('  (control) over every year each stage\'s totals are its jobs whole, to the cent, whatever rows their cost is spread over',
+    () => ['done', 'ip', 'aw'].every(k => BUCKET_FIELDS.every(f => view(ALL, BT)[k].totals[f] === BT[k][f])),
+    () => ['done', 'ip'].map(k => BUCKET_FIELDS.map(f => `${k}.${f} ${view(ALL, BT)[k].totals[f]} vs ${BT[k][f]}`).join(', ')).join(' | '));
 
   console.log('\n[drawing a period]');
   check('leaves the year aggregation as it was', () => {
@@ -3443,10 +3638,13 @@ for (const file of STAGE_FILES) {
       jobs[1].status = 'Complete';                                    // a poll: the job finished
       const { stageTotals: again, stageYears: againYears } = drawn.restage();
       const v = P._homePeriodView(again, whole('2026'));
+      // The older row is dated 2025: it counts there, not in April 2026.
+      const every = P._homePeriodView(again, ALL);
       return firstIp === '2,3000' && [first.ip.jobs, first.ip.actual].join() === firstIp
         && again.ip.jobs === 1 && again.ip.actual === 6000 && againYears.ip['2026']?.actual === 6000
         && again.done.jobs === 1 && again.done.list[0].id === 'u2' && again.done.actual === 2000
-        && v.ip.rows['2026-04']?.actual === 6000 && v.ip.totals.jobs === 1 && v.done.rows['2026-06']?.jobs === 1;
+        && v.ip.rows['2026-04']?.actual === 1000 && v.ip.totals.jobs === 1 && v.done.rows['2026-06']?.jobs === 1
+        && every.ip.rows['2025']?.actual === 5000 && every.ip.rows['2026']?.actual === 1000 && every.ip.totals.actual === 6000;
     });
 
   // New data — the older rows landing, a poll's reload, a boot read tried

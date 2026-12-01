@@ -214,17 +214,37 @@ async function run(browser, cfg) {
   const y25 = await tip().innerText();
   ok('hovering a year lists its jobs, each with the date that put it there',
     y25.includes('first daily entry 10/02/2025') && !(await pinned().count()), y25.slice(0, 200));
-  ok('  and says every figure on the row counts each job whole', /counted whole/.test(y25));
+  ok('  and says the row\'s contract, invoiced and bid budget are its jobs\', its spend counting in the year each entry is dated',
+    y25.includes("The contract, invoiced and bid budget on this row are these jobs'; spend counts in the year each daily entry is dated")
+    && !/counted whole/.test(y25), y25.slice(0, 400));
   await away();
   ok('  the preview goes when the pointer leaves', !(await tip().count()));
 
   await hover('ip|2025|actual');
   const spend = await tip().innerText();
-  ok('a carryover job shows how its spend splits across years',
-    spend.includes('entries: 2025 $300,000 · 2026 $100,000'), spend.slice(0, 300));
+  ok('a carryover job shows how its spend splits across years, and only its 2025 spend counts in 2025',
+    spend.includes('entries: 2025 $300,000 · 2026 $100,000') && /\$300,000/.test(spend) && !spend.includes('$400,000'),
+    spend.slice(0, 300));
   ok('  shown as text, never parsed as markup',
     spend.includes(TRICKY) && (await page.locator('.stage-tip b').count()) === 0);
   await away();
+
+  // Its $100,000 dated 2026 counts in 2026, where it started none: a row of
+  // spend alone, whose breakdown names the job and the year it counts in.
+  await hover('ip|2026|actual');
+  const spend26 = await tip().innerText();
+  ok('  its $100,000 dated 2026 counts in In Progress\'s 2026, listed under its name as started in 2025, only that spend here',
+    spend26.includes(TRICKY) && spend26.includes('started in 2025 — only its spend dated here counts here')
+    && spend26.includes('entries: 2025 $300,000 · 2026 $100,000'), spend26.slice(0, 500));
+  await away();
+  // A school can pay before the work starts: Awarded carries an Invoiced figure.
+  const awCols = await page.$$eval('#home-content .stage-card', cards => {
+    const c = cards.find(x => /Awarded/.test(x.querySelector('.stage-name').textContent));
+    return c ? [...c.querySelectorAll('thead th')].map(th => th.textContent.trim()) : null;
+  });
+  ok('Awarded has an Invoiced column, after Contract, and an Invoiced tile',
+    !!awCols && awCols.indexOf('Invoiced') === awCols.indexOf('Contract') + 1
+    && (await page.locator('#home-content [data-sb="aw|*|invoiced"]').count()) === 1, JSON.stringify(awCols));
 
   await hover('aw||year');
   ok('a job with no dates says so', (await tip().innerText()).includes('no dates set'));

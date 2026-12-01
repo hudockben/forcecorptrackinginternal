@@ -1695,7 +1695,7 @@ const TILE = { total: 'Cost Booked', done: 'On Completed Jobs', ip: 'On Jobs In 
                other: 'On Other Jobs', jobs: 'Jobs With Entries' };
 const CB_NOW = { done: 'completed', ip: 'in progress', aw: 'awarded', other: 'bidding, on hold or with no status' };
 // The year picker's tooltip, and Cost Booked's: how the card counts.
-const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this period, and Cost Booked to the entries dated '
+const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this period, with the cost dated in it, and Cost Booked to the entries dated '
   + 'in it, except a completed job filed under an earlier year with Set years whose every entry is dated after that '
   + 'year: its entries count in that year';
 const CB_TIP = 'Each daily entry counts in the period its own date falls in, on any job and whatever its status or dates: '
