@@ -579,7 +579,8 @@ const obIn = state => state.store.fct_intercompany_billing_entries.filter(e => e
       let obSaveTimer = null;
       // Saves out, counted, and numbered (a read a save overtook is dropped);
       // what a hide sends without a debounce (_obUnsent), which the poll ends.
-      let _obSavesOut = 0, _obSaveSeq = 0, _obTyped = false, _obLostSeq = 0;
+      let _obSavesOut = 0, _obSaveSeq = 0, _obLostSeq = 0;
+      const _obTyped = new Map();
       const obDeletedIds = new Set();
       const OB_KEY = 'dust_other_billing_rows';
       const document = { getElementById: () => null };

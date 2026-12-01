@@ -36,15 +36,19 @@
  *     flushes back to back are not refused: the allowance comes back once
  *     the answer has been read, when the browser lets the request go;
  *   - a number typed and not committed (the cursor still in the box) goes
- *     with the close — rows, Other Billing, Product Cost;
+ *     with the close — rows, Other Billing, Product Cost; one typed and typed
+ *     back to what it was is nothing to send, after a colleague's save;
  *   - a save that failed for want of an answer goes again on the next hide or
  *     close — rows, the UB rate, a list edit, Other Billing, Product Cost — and
  *     the poll then keeps it; one the server refused does not, and once the
- *     poll has read the server's copy back, nothing of it goes;
+ *     poll has read the server's copy back, nothing of it goes; a 408 or 429
+ *     is no refusal (the config queue tries it again), and a refusal does not
+ *     stop a later save that got no answer; a failed import is the import's;
  *   - the last Other Billing and Product Cost rows deleted inside the
  *     debounce: the empty books go;
  *   - the save dot after a hide's save: not left on "saving", and an error
- *     left up;
+ *     left up — not painted over by another book's save in the same hide, nor
+ *     blanked by an earlier save's fade;
  *   - Other Billing's poll drops a read a save overtook, and waits for every
  *     save of the book still out, not only the last.
  * Truck:
@@ -54,15 +58,25 @@
  *   - the poll waits for a save still out, and drops a read a save overtook;
  *   - "Saved" only once the server has the save — whichever save carries it;
  *     a CSV import whose save failed does not end on "SAVED";
- *   - a time typed and not committed goes with the close; a save that got no
- *     answer goes again on the next hide, and the poll keeps it;
- *   - a merge waiting on a dispatch board's load is not read over by the poll;
+ *   - a time typed and not committed goes with the close (with the keyboard,
+ *     and in a browser that holds change until the box is left); one typed
+ *     back sends nothing; a save that got no answer goes again on the next
+ *     hide, and the poll keeps it;
+ *   - nothing is saved before the division has been read: a failed first read
+ *     and Intercompany's rows are not sent as the division;
+ *   - the poll takes up "Not a driver", so a colleague's is not written over;
+ *   - a merge or unit rename waiting on a dispatch board's load is not read
+ *     over by the poll, and goes with a close in that wait; one made while a
+ *     board is already loading waits for it and renames its hauls too;
  *   - a scheduler board too big to go as keepalive — alone, or beside the
- *     division's flush — is saved the ordinary way, merged, and arrives; on a
- *     close, without the merge's read, which the page would not outlive;
+ *     division's flush, on a hide or a close — is saved the ordinary way,
+ *     merged, never written over a colleague's hauls as it is;
  *   - a board flushed on a hide reads saved once answered, so a later hide
  *     sends nothing over a colleague's haul; an edit made while the board's
- *     save is out reaches the server too.
+ *     save is out reaches the server too; a close's save answered while the
+ *     merge's read is out does not make that read drop the edit; a hide while
+ *     the read is out sends the board; a hide's save that fails is retried,
+ *     merged.
  *
  * HIDE_FLUSH_FAIL_FAST=1 stops at the first failure.
  */
@@ -138,6 +152,12 @@ async function hookApi(page, ctl, handle) {
     const key = `${m} ${p}`;
     const body = req.postData() || '';
     const json = (b, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
+    // A read that fails: `ctl.failGet[key]` times, with that status.
+    if (m === 'GET' && ctl.failGet && ctl.failGet[key] && ctl.failGet[key].times > 0) {
+      ctl.failGet[key].times--;
+      ctl.log.push({ key, bytes: 0 });
+      return json({ error: 'down' }, ctl.failGet[key].status);
+    }
     const answer = m === 'GET' ? handle(m, p, null) : null;   // a read sees the server as it arrives
     ctl.log.push({ key, bytes: utf8(body) });
     if (ctl.hold.has(key)) await new Promise(go => ctl.held.push({ key, go }));
@@ -500,6 +520,16 @@ async function dust(browser) {
       JSON.stringify(writes(ctl, DUST_BOOKS, n)));
     await show(page);
     await sleep(800);
+    // A rate limit is no refusal: another try may get past it.
+    ctl.fail = { 'PUT /api/dust-rows': 429 };
+    await page.evaluate(() => set(rows.findIndex(r => r.id === 'r0016'), 'gallons_ub', '4444'));
+    await sleep(1500);
+    ctl.fail = null;
+    await hide(page);
+    await sleep(600);
+    ok('a save met by a rate limit (429) goes again on the next hide', store.rows.find(r => r.id === 'r0016').gallons_ub === '4444');
+    await show(page);
+    await sleep(800);
     // A refusal is the answer the same save gets again: not sent again.
     ctl.fail = { 'PUT /api/dust-rows': 409 };
     await page.evaluate(() => set(rows.findIndex(r => r.id === 'r0011'), 'gallons_ub', '6666'));
@@ -582,7 +612,7 @@ async function dust(browser) {
     await show(page);
     await sleep(1200);
     ok('the poll read the config back, keeping the rate this tab has not saved',
-      await page.evaluate(() => _configLostSeq === 0 && Math.abs(ubRate - 0.46) < 1e-9));
+      await page.evaluate(() => typeof _configLostSeq !== 'undefined' && _configLostSeq === 0 && Math.abs(ubRate - 0.46) < 1e-9));
     await hide(page);
     await sleep(700);
     ok('  which the next hide sends', store.ub === 0.46, String(store.ub));
@@ -596,7 +626,7 @@ async function dust(browser) {
     await page.evaluate(() => { _configChangedAt = 0; });
     await show(page);
     await sleep(1200);
-    ok('  kept by the poll', await page.evaluate(() => _configLostSeq === 0 && profitMargin.base_gal === 333));
+    ok('  kept by the poll', await page.evaluate(() => typeof _configLostSeq !== 'undefined' && _configLostSeq === 0 && profitMargin.base_gal === 333));
     await hide(page);
     await sleep(700);
     ok('  and sent by the next hide', store.pm.base_gal === 333, JSON.stringify(store.pm));
@@ -616,9 +646,17 @@ async function dust(browser) {
       return { size, a, b, sent: window.__fetches.filter(f => f.method === 'PUT').slice(-2) };
     });
     ok(`two do not fit at once (${res.size.toLocaleString()} bytes each)`, res.size * 2 > 65536 && res.size < 65536);
-    ok('the second is not refused: the browser still counts the first until its answer is read',
-      res.a === true && res.b === true, JSON.stringify(res.sent));
+    ok('the second is not refused: the first is still counted until its answer is read, so the second goes the ordinary way',
+      res.a === true && res.b === true && res.sent[0].keepalive && !res.sent[1].keepalive, JSON.stringify(res.sent));
     ok('  the server has it', store.pc[0].units === '42');
+    await page.waitForFunction(() => typeof _keepaliveTake !== 'function' || (_keepaliveTake.out || 0) === 0, null, { timeout: 5000 });
+    const third = await page.evaluate(async () => {
+      pcRows[0].units = '43';
+      const ok3 = await pcSave({ keepalive: true });
+      return { ok3, sent: window.__fetches.filter(f => f.method === 'PUT').slice(-1)[0] };
+    });
+    ok('once it has been read, the next goes as keepalive again, and is answered',
+      third.ok3 && third.sent.keepalive && store.pc[0].units === '43', JSON.stringify(third));
     await ctx.close();
   }
 
@@ -707,6 +745,172 @@ async function dust(browser) {
     ok('  which then reaches the server', store.ob[0].trucking_hrs === '3' && store.ob[0].gallons_bags === '430');
     await ctx.close();
   }
+  // ── A number typed and typed back is nothing to send ─────────────────────
+  {
+    console.log('\n[Dust: a number typed and typed back, then a colleague saves, then the tab is hidden or closed]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    const idx = await page.evaluate(() => rows.findIndex(r => r.id === 'r0059'));
+    await page.click('.tab-btn[data-tab="tracking"]');
+    await page.click(`input[oninput="_liveSet(${idx},'gallons_ub',this.value)"]`);
+    await page.keyboard.press('End');
+    await page.keyboard.type('5');
+    await page.keyboard.press('Backspace');   // back to what it was: no change event comes
+    // The same in Other Billing and Product Cost, as their boxes' oninput calls them.
+    await page.evaluate(() => {
+      _obLiveSet(0, 'gallons_bags', '4005'); _obLiveSet(0, 'gallons_bags', '400');
+      _pcLiveSet(0, 'units', '45');          _pcLiveSet(0, 'units', '40');
+    });
+    await sleep(1300);
+    // Saved by colleagues since this tab last read.
+    store.rows.find(r => r.id === 'r0030').inv_number = 'COLLEAGUE';
+    store.ob.push({ ...clone(OB_ROW), id: 'ob-colleague' });
+    store.pc.push({ ...clone(PC_ROW), id: 'pc-colleague' });
+    const n = ctl.log.length;
+    await hide(page);
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+    await sleep(800);
+    ok('nothing is sent: the books hold nothing new', writes(ctl, DUST_BOOKS, n).length === 0,
+      JSON.stringify(writes(ctl, DUST_BOOKS, n)));
+    ok('  the colleagues\' row edit and their new rows stand', store.rows.find(r => r.id === 'r0030').inv_number === 'COLLEAGUE'
+      && store.ob.some(r => r.id === 'ob-colleague') && store.pc.some(r => r.id === 'pc-colleague'));
+    await ctx.close();
+  }
+
+  // ── A failed import is the import's to say ───────────────────────────────
+  {
+    console.log('\n[Dust: an import whose save failed, then the tab hidden]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    ctl.fail = { 'PUT /api/dust-rows': 503 };
+    await page.evaluate(() => {
+      openImportModal();
+      document.getElementById('importUpdateMode').checked = true;
+      importBuffer = [{ ...rows.find(r => r.id === 'r0010'), id: undefined, gallons_ub: '5000' }];
+      return confirmImport();
+    });
+    await sleep(500);
+    ok('the import says its save failed', await page.evaluate(() =>
+      /failed/i.test((document.getElementById('importStatus') || {}).textContent || '')));
+    ctl.fail = null;
+    await page.evaluate(() => closeImportModal());
+    store.rows.find(r => r.id === 'r0031').inv_number = 'COLLEAGUE';
+    const n = ctl.log.length;
+    await hide(page);
+    await sleep(600);
+    ok('the hide sends no rows: the tab\'s own book holds nothing unsent', writes(ctl, /dust-rows/, n).length === 0
+      && store.rows.find(r => r.id === 'r0031').inv_number === 'COLLEAGUE', JSON.stringify(writes(ctl, DUST_BOOKS, n)));
+    await ctx.close();
+  }
+
+  // ── A rate limit is no refusal ───────────────────────────────────────────
+  {
+    console.log('\n[Dust: a UB rate whose save met a rate limit (429), then the tab hidden]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    ctl.fail = { 'PUT /api/dust-config': 429 };
+    await page.evaluate(() => onUbRateChange('0.47'));
+    await sleep(4500);   // the debounce, and the queue's three tries
+    ok('its save failed, and nothing says the server refused it', store.ub === 0.35
+      && await page.evaluate(() => !_dustConfigRefusal), await page.evaluate(() => _dustConfigRefusal));
+    ctl.fail = null;
+    await hide(page);
+    await sleep(700);
+    ok('the hide sends it again', store.ub === 0.47, String(store.ub));
+    await show(page);
+    await sleep(800);
+    // Lifted while the queue is still trying: its next try saves it, no hide needed.
+    ctl.fail = { 'PUT /api/dust-config': 429 };
+    await page.evaluate(() => onUbRateChange('0.49'));
+    await sleep(1100);   // the debounce and the first try, refused
+    ctl.fail = null;
+    await sleep(2500);
+    ok('the queue tries a 429 again, and its next try saves it', store.ub === 0.49, String(store.ub));
+    // A hide's own config save answered 429: no refusal either, and the next hide sends it.
+    ctl.fail = { 'PUT /api/dust-config': 429 };
+    await page.evaluate(() => {
+      onUbRateChange('0.51');
+      window.__vis = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await sleep(600);
+    ok('a hide\'s config save met by a 429 is no refusal', store.ub === 0.49
+      && await page.evaluate(() => !_dustConfigRefusal), await page.evaluate(() => _dustConfigRefusal));
+    ctl.fail = null;
+    await show(page);
+    await sleep(300);
+    await hide(page);
+    await sleep(600);
+    ok('  and the next hide sends it', store.ub === 0.51, String(store.ub));
+    await show(page);
+    await sleep(500);
+    // A refusal, then a save that gets no answer: that one still goes again.
+    ctl.fail = { 'PUT /api/dust-config': 409 };
+    await page.evaluate(() => onUbRateChange('0'));
+    await sleep(1500);
+    ok('a refused save', await page.evaluate(() => !!_dustConfigRefusal) && store.ub === 0.51, String(store.ub));
+    ctl.fail = { 'PUT /api/dust-config': 503 };
+    await page.evaluate(() => { dustLists.employees.push('Ike Mendez'); saveLists(); });
+    await sleep(3600);
+    ctl.fail = null;
+    await hide(page);
+    await sleep(700);
+    ok('  then a list edit whose save got no answer: the hide sends it, refusal or not',
+      store.lists.employees.includes('Ike Mendez'), JSON.stringify(store.lists.employees));
+    await ctx.close();
+  }
+
+  // ── The dot, when one book's save fails and another's goes through ───────
+  {
+    console.log('\n[Dust: a hide whose row save fails while its Other Billing save goes through]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    ctl.fail = { 'PUT /api/dust-rows': 503 };
+    ctl.hold.add('PUT /api/data/dust_other_billing_rows');
+    await page.evaluate(() => {
+      set(rows.findIndex(r => r.id === 'r0015'), 'gallons_ub', '2222');
+      obSet(0, 'gallons_bags', '412');
+      window.__vis = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await sleep(600);    // the rows' save has failed; Other Billing's is held
+    ctl.hold.clear();
+    await letGo(ctl, 'PUT /api/data/dust_other_billing_rows');
+    await sleep(300);
+    ok('the dot stays on the error: the rows still are not saved', store.ob[0].gallons_bags === '412'
+      && await page.evaluate(() => /error/.test(saveDot.className)), await page.evaluate(() => saveDot.className));
+    // A refusal (not a save to send again) in one hide, beside a success.
+    await show(page);
+    await sleep(500);
+    ctl.fail = { 'PUT /api/dust-rows': 409 };
+    ctl.hold.add('PUT /api/data/dust_other_billing_rows');
+    await page.evaluate(() => {
+      set(rows.findIndex(r => r.id === 'r0019'), 'gallons_ub', '1919');
+      obSet(0, 'gallons_bags', '413');
+      window.__vis = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await sleep(600);
+    ctl.hold.clear();
+    await letGo(ctl, 'PUT /api/data/dust_other_billing_rows');
+    await sleep(300);
+    ok('a refusal in the same hide is not painted over either', store.ob[0].gallons_bags === '413'
+      && await page.evaluate(() => /error/.test(saveDot.className)), await page.evaluate(() => saveDot.className));
+    await ctx.close();
+  }
+  {
+    console.log('\n[Dust: a save just answered, then within its moment a hide whose save fails]');
+    const { ctx, page, ctl, store } = await openDust(browser, { rows: 60 });
+    await page.evaluate(() => set(rows.findIndex(r => r.id === 'r0017'), 'gallons_ub', '1717'));
+    await sleep(1300);   // saved by its debounce: "saved", fading
+    ok('the debounced save is "saved"', await page.evaluate(() => /saved/.test(saveDot.className)));
+    ctl.fail = { 'PUT /api/dust-rows': 503 };
+    await page.evaluate(() => {
+      set(rows.findIndex(r => r.id === 'r0018'), 'gallons_ub', '1818');
+      window.__vis = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await sleep(3500);   // past the first save's fade
+    ok('its fade does not blank the hide\'s error', await page.evaluate(() => /error/.test(saveDot.className)),
+      await page.evaluate(() => saveDot.className));
+    await ctx.close();
+  }
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -729,7 +933,7 @@ const schedBoardValue = (n, tag = '') => {
   return { version: 1, assignments, hidden: [], deleted: {} };
 };
 
-async function openTruck(browser, { entries = 50 } = {}) {
+async function openTruck(browser, { entries = 50, blobs = {}, failGet = null, waitLoaded = true } = {}) {
   const ctx  = await browser.newContext({ viewport: { width: 1400, height: 900 } });
   const page = await ctx.newPage();
   const errors = [];
@@ -738,8 +942,8 @@ async function openTruck(browser, { entries = 50 } = {}) {
   const store = { entries: truckEntries(entries),
                   lists: { drivers: ['Pat Reilly'], customers: ['Ox Hill'], units: [{ name: '12', number: '12', type: 'triaxle' }],
                            locations: [], materials: [] },
-                  blobs: { fct_trucking_schedule: schedBoardValue(4), fct_trucking_labor_schedule: schedBoardValue(0) } };
-  const ctl = { store, log: [], hold: new Set(), held: [], fail: null, errors };
+                  blobs: { fct_trucking_schedule: schedBoardValue(4), fct_trucking_labor_schedule: schedBoardValue(0), ...blobs } };
+  const ctl = { store, log: [], hold: new Set(), held: [], fail: null, failGet, errors };
   await page.addInitScript(init, { division: 'trucking' });
   await hookApi(page, ctl, (m, p, body) => {
     if (p === '/api/truck-division') {
@@ -758,7 +962,7 @@ async function openTruck(browser, { entries = 50 } = {}) {
     return { body: {} };
   });
   await page.goto((await BASE) + '/trucking.html');
-  await page.waitForFunction(n => typeof divEntries !== 'undefined' && divEntries.length === n && _divEntriesLoaded,
+  if (waitLoaded) await page.waitForFunction(n => typeof divEntries !== 'undefined' && divEntries.length === n && _divEntriesLoaded,
     entries, { timeout: 30000 });
   await sleep(1500);
   return { ctx, page, ctl, store };
@@ -873,7 +1077,7 @@ async function truck(browser) {
     ctl.fail = { 'PUT /api/truck-division': 500 };
     await page.evaluate(editEntry('e0009', 'notes', 'b'));
     await sleep(1000);
-    ok('a save the server refused is not "Saved"', await page.evaluate(() => _isSaved) === false);
+    ok('a save that failed is not "Saved"', await page.evaluate(() => _isSaved) === false);
     ok('  and the banner says it was not saved', await page.evaluate(() => {
       const b = document.getElementById('save-error-banner'); return !!b && b.style.display !== 'none'; }));
     ctl.fail = null;
@@ -987,15 +1191,17 @@ async function truck(browser) {
     });
     ok(`two do not fit at once (${res.size.toLocaleString()} bytes each)`, res.size * 2 > 65536 && res.size < 65536);
     await sleep(300);
-    ok('the second is not refused: the browser still counts the first until its answer is read',
-      res.a === true && res.b === true, JSON.stringify(res.sent));
+    ok('the second is not refused: the first is still counted until its answer is read, so the second goes the ordinary way',
+      res.a === true && res.b === true && res.sent[0].keepalive && !res.sent[1].keepalive, JSON.stringify(res.sent));
     ok('  the server has it', store.entries.find(e => e.id === 'e0003').notes === 'second');
     await ctx.close();
   }
 
   // ── A time typed and not yet committed, the tab closed ───────────────────
   {
-    console.log('\n[Truck: a start time typed, the tab closed with the cursor still in the box]');
+    // Chromium fires change with every keyboard edit of a time box (see the
+    // keyboard case below); this is a browser that holds it until the box is left.
+    console.log('\n[Truck: a start time typed in a browser that commits on leaving the box, the tab closed in it]');
     const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
     await page.evaluate(() => _liveHours('e0004', 'actual_start', '05:15'));   // the box's oninput
     await sleep(900);
@@ -1137,21 +1343,290 @@ async function truck(browser) {
     const { ctx, page, ctl, store } = await openTruck(browser, { entries: 170 });
     await page.evaluate(() => schedEnsureLoaded('trucking'));
     await page.waitForFunction(() => schedS('trucking').loaded, null, { timeout: 10000 });
-    // The merge's read would outlast a closing page: held, it never answers.
+    // A colleague's haul, added since this tab read the board.
+    store.blobs.fct_trucking_schedule.assignments['2026-04-03'].push({ id: 'col-9', driver: 'Pat Reilly',
+      customer: 'Ox Hill', unit: '12', start: '10:00', notes: 'a colleague\'s haul' });
+    // The merge's read, which a page that lingers (in-app navigation) sees answered.
     ctl.hold.add('GET /api/data/fct_trucking_schedule');
+    const n = ctl.log.length;
     await page.evaluate(v => {
-      schedS('trucking').assignments = v.assignments;
+      const st = schedS('trucking');
+      Object.assign(st.assignments, v.assignments);
       schedMarkDirty('trucking');
       divEntries.find(e => e.id === 'e0011').haul_fee = '1111';
       schedSave();
       window.dispatchEvent(new Event('beforeunload'));
     }, schedBoardValue(190, 'c'));
-    await sleep(1200);
+    await sleep(800);
     ok('the division went', store.entries.find(e => e.id === 'e0011').haul_fee === '1111');
-    ok('  and the board, without waiting on a read the page would not live to see answered',
-      Object.values(store.blobs.fct_trucking_schedule.assignments).flat().length === 190,
-      String(Object.values(store.blobs.fct_trucking_schedule.assignments).flat().length));
+    ok('  the board, not fitting beside it, is not written as it is: it waits on the merge\'s read',
+      writes(ctl, /fct_trucking_schedule/, n).length === 0, JSON.stringify(writes(ctl, TRUCK_BOOKS, n)));
+    ctl.hold.clear();
+    await letGo(ctl, 'GET /api/data/fct_trucking_schedule');
+    await sleep(1000);
+    const all = Object.values(store.blobs.fct_trucking_schedule.assignments).flat().map(a => a.id);
+    ok('  answered, the board goes merged: this tab\'s hauls and the colleague\'s',
+      all.includes('col-9') && all.includes('ac0') && all.includes('ac189'), String(all.length));
     ok('no page errors', !ctl.errors.length, ctl.errors.slice(0, 2).join(' | '));
+    await ctx.close();
+  }
+  // ── A close's answer, while the board's merge read is out ────────────────
+  {
+    console.log('\n[Truck: a board edit, its merge read out, the tab closed — and the page lives on]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    await page.evaluate(() => schedEnsureLoaded('trucking'));
+    await page.waitForFunction(() => schedS('trucking').loaded, null, { timeout: 10000 });
+    ctl.hold.add('GET /api/data/fct_trucking_schedule');
+    await page.evaluate(() => {
+      schedS('trucking').assignments['2026-04-01'].push({ id: 'mine-2', driver: 'Pat Reilly', customer: 'Ox Hill',
+        unit: '12', start: '07:00', notes: 'mine' });
+      schedMarkDirty('trucking');
+    });
+    await sleep(900);   // the debounce fired: the merge's read is out
+    ok('the merge\'s read is out', ctl.held.some(h => h.key === 'GET /api/data/fct_trucking_schedule'));
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));   // a navigation that lingers
+    await sleep(500);
+    ok('the close sends the board as keepalive, and the server has it',
+      store.blobs.fct_trucking_schedule.assignments['2026-04-01'].some(a => a.id === 'mine-2'));
+    ctl.hold.clear();
+    await letGo(ctl, 'GET /api/data/fct_trucking_schedule');   // answered as the server was before the close's save
+    await sleep(1200);
+    ok('the read, from before that save, does not take the haul off: server', store.blobs.fct_trucking_schedule
+      .assignments['2026-04-01'].some(a => a.id === 'mine-2'));
+    ok('  and page', await page.evaluate(() => schedS('trucking').assignments['2026-04-01'].some(a => a.id === 'mine-2')));
+    await ctx.close();
+  }
+
+  // ── A hide while the board's merge read is out ───────────────────────────
+  {
+    console.log('\n[Truck: a board edit, its merge read out, then the tab hidden]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    await page.evaluate(() => schedEnsureLoaded('trucking'));
+    await page.waitForFunction(() => schedS('trucking').loaded, null, { timeout: 10000 });
+    ctl.hold.add('GET /api/data/fct_trucking_schedule');
+    await page.evaluate(() => {
+      schedS('trucking').assignments['2026-04-01'].push({ id: 'mine-3', driver: 'Pat Reilly', customer: 'Ox Hill',
+        unit: '12', start: '07:00', notes: 'mine' });
+      schedMarkDirty('trucking');
+    });
+    await sleep(900);
+    const n = ctl.log.length;
+    await hide(page);
+    await sleep(500);
+    ok('the hide sends the board as keepalive — a phone may drop the page before the read is answered',
+      writes(ctl, /fct_trucking_schedule/, n).length === 1
+      && store.blobs.fct_trucking_schedule.assignments['2026-04-01'].some(a => a.id === 'mine-3'),
+      JSON.stringify(writes(ctl, TRUCK_BOOKS, n)));
+    ctl.hold.clear();
+    await letGo(ctl, 'GET /api/data/fct_trucking_schedule');
+    await sleep(1200);
+    ok('  the merge then goes too, and keeps it', store.blobs.fct_trucking_schedule.assignments['2026-04-01']
+      .some(a => a.id === 'mine-3') && await page.evaluate(() => !schedS('trucking').dirty));
+    await ctx.close();
+  }
+
+  // ── A merge made while a board is loading ────────────────────────────────
+  {
+    console.log('\n[Truck: a driver merged while the dispatch board is already loading]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    ctl.hold.add('GET /api/data/fct_trucking_schedule');
+    await page.evaluate(() => { schedEnsureLoaded('trucking'); });   // the Scheduler opening
+    await sleep(300);
+    await page.evaluate(() => { mergeIntoName('drivers', 'Pat Reilly', 'Patrick Reilly'); });
+    await sleep(300);
+    ctl.hold.clear();
+    while (await letGo(ctl, 'GET /api/data/fct_trucking_schedule'));
+    await sleep(1500);
+    ok('the board\'s hauls take the new name too', await page.evaluate(() =>
+      Object.values(schedS('trucking').assignments).flat().every(a => a.driver === 'Patrick Reilly')),
+      await page.evaluate(() => JSON.stringify([...new Set(Object.values(schedS('trucking').assignments).flat().map(a => a.driver))])));
+    await ctx.close();
+  }
+  {
+    console.log('\n[Truck: a driver merged while a dispatch board loads, and the tab closed in that wait]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    ctl.hold.add('GET /api/data/fct_trucking_schedule');
+    await page.evaluate(() => { mergeIntoName('drivers', 'Pat Reilly', 'Patrick Reilly'); });
+    await sleep(300);
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+    await sleep(800);
+    ok('the close sends the renamed rows', store.entries.every(e => e.driver === 'Patrick Reilly'),
+      JSON.stringify([...new Set(store.entries.map(e => e.driver))]));
+    await ctx.close();
+  }
+
+  // ── Nothing saved before the division has been read ──────────────────────
+  {
+    console.log('\n[Truck: the division\'s first read fails, Intercompany answers, then the server comes back]');
+    const ic = ['e0000', 'e0001', 'e0002'].map((id, i) => ({ id: 'ic-' + i, source: 'trucking', source_id: id,
+      task_number: 'TR-100' + i, actual_date: '2026-01-0' + (i + 1), driver: 'Pat Reilly', unit: '12',
+      customer: 'Ox Hill', haul_fee: '850', total_hours: '8.5', sent_at: '2026-01-05T00:00:00.000Z' }));
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50, waitLoaded: false,
+      blobs: { fct_intercompany_billing_entries: ic },
+      failGet: { 'GET /api/truck-division': { times: 1, status: 504 } } });
+    await sleep(500);
+    ok('the read failed: nothing loaded', await page.evaluate(() => !_divEntriesLoaded));
+    ok('  and the page does not show Intercompany\'s rows as if they were the division',
+      await page.evaluate(() => divEntries.length === 0), await page.evaluate(() => divEntries.length));
+    ok('  and nothing was saved over the server', writes(ctl, /truck-division/).length === 0 && store.entries.length === 50,
+      JSON.stringify(writes(ctl, /truck-division/)));
+    await hide(page);
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+    await sleep(600);
+    ok('a hide and a close send nothing either', writes(ctl, /truck-division/).length === 0 && store.entries.length === 50);
+    await page.evaluate(() => {
+      divEntries.push({ id: 'early-1', task_number: 'TR-9100', actual_date: '2026-06-01', driver: 'Pat Reilly',
+        unit: '12', actual_start: '', actual_end: '', total_hours: '', haul_fee: '500', customer: 'Ox Hill',
+        description: '', division: '', notes: '' });
+      schedSave();
+    });
+    await sleep(1000);
+    ok('a row added before then is not sent as the whole division', writes(ctl, /truck-division/).length === 0
+      && store.entries.length === 50, JSON.stringify(writes(ctl, /truck-division/)));
+    ok('  and the page says why it is not saved', await page.evaluate(() =>
+      /have not loaded/.test((document.getElementById('save-error-msg') || {}).textContent || '')));
+    await show(page);   // the poll
+    await sleep(1500);
+    ok('the poll then loads the division, whole', await page.evaluate(() => _divEntriesLoaded && divEntries.length === 50));
+    await ctx.close();
+  }
+
+  // ── The lists the poll did not read ──────────────────────────────────────
+  {
+    console.log('\n[Truck: a colleague marks a sign-in "Not a driver", then this tab saves an edit]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    store.lists.notDrivers = ['office.front'];
+    await show(page);   // the poll
+    await sleep(1200);
+    ok('the poll takes it up', await page.evaluate(() => (divTruckLists.notDrivers || []).includes('office.front')));
+    await page.evaluate(editEntry('e0013', 'notes', 'mine'));
+    await sleep(1100);
+    ok('  and this tab\'s next save keeps it', (store.lists.notDrivers || []).includes('office.front')
+      && store.entries.find(e => e.id === 'e0013').notes === 'mine', JSON.stringify(store.lists.notDrivers));
+    await ctx.close();
+  }
+
+  // ── A time typed with the keyboard ───────────────────────────────────────
+  {
+    console.log('\n[Truck: a start time typed with the keyboard, the tab closed with the cursor still in the box]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    await page.click('.tab-btn[data-tab="truck-tracking"]');
+    await sleep(400);
+    await page.click(`input[oninput="_liveHours('e0004','actual_start',this.value)"]`);
+    await page.keyboard.type('05');
+    await page.keyboard.type('15');
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+    await sleep(800);
+    ok('the close sends it', store.entries.find(e => e.id === 'e0004').actual_start === '05:15',
+      store.entries.find(e => e.id === 'e0004').actual_start);
+    await page.evaluate(() => { _liveHours('e0005', 'actual_start', '05:30'); _liveHours('e0005', 'actual_start', '06:00'); });
+    const n = ctl.log.length;
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+    await sleep(600);
+    ok('a time typed back to what it was sends nothing', writes(ctl, /truck-division/, n).length === 0,
+      JSON.stringify(writes(ctl, TRUCK_BOOKS, n)));
+    await ctx.close();
+  }
+  // ── A unit renamed while the boards load ─────────────────────────────────
+  {
+    console.log('\n[Truck: a unit renamed while a dispatch board is still loading, and the poll runs]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    ctl.hold.add('GET /api/data/fct_trucking_schedule');
+    await page.evaluate(() => { renameUnit('12', '12A'); });
+    await sleep(300);
+    await show(page);   // the poll
+    await sleep(800);
+    ok('the poll did not read over the renamed rows', await entryOf(page, 'e0001', 'unit') === '12A');
+    ok('  and the list already names the unit as the rows do', await page.evaluate(() =>
+      divTruckLists.units.some(u => u.name === '12A') && !divTruckLists.units.some(u => u.name === '12')));
+    ctl.hold.clear();
+    while (await letGo(ctl, 'GET /api/data/fct_trucking_schedule'));
+    await sleep(800);
+    ok('  then the rename\'s save carries both to the server', store.entries.every(e => e.unit === '12A')
+      && store.lists.units.some(u => u.name === '12A'));
+    await ctx.close();
+  }
+
+  // ── The boards: a hide with the save out, a hide's save that fails ───────
+  {
+    console.log('\n[Truck: a hide while the board\'s save, carrying every edit, is out]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    await page.evaluate(() => schedEnsureLoaded('trucking'));
+    await page.waitForFunction(() => schedS('trucking').loaded, null, { timeout: 10000 });
+    ctl.hold.add('PUT /api/data/fct_trucking_schedule');
+    await page.evaluate(() => {
+      schedS('trucking').assignments['2026-04-01'].push({ id: 'mine-4', driver: 'Pat Reilly', customer: 'Ox Hill',
+        unit: '12', start: '07:00', notes: 'mine' });
+      schedMarkDirty('trucking');
+    });
+    await sleep(1000);   // merged and sent; its answer held
+    const n = ctl.log.length;
+    await hide(page);
+    await sleep(300);
+    ok('the hide sends nothing more: the save out carries it', writes(ctl, /fct_trucking_schedule/, n).length === 0,
+      JSON.stringify(writes(ctl, TRUCK_BOOKS, n)));
+    ctl.hold.clear();
+    await letGo(ctl, 'PUT /api/data/fct_trucking_schedule');
+    ok('  answered, the board reads saved', await page.evaluate(() => !schedS('trucking').dirty)
+      && store.blobs.fct_trucking_schedule.assignments['2026-04-01'].some(a => a.id === 'mine-4'));
+    await ctx.close();
+  }
+  {
+    console.log('\n[Truck: a board flushed on a hide whose save fails, then a colleague adds a haul]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    await page.evaluate(() => schedEnsureLoaded('trucking'));
+    await page.waitForFunction(() => schedS('trucking').loaded, null, { timeout: 10000 });
+    ctl.fail = { 'PUT /api/data/fct_trucking_schedule': 503 };
+    await page.evaluate(() => {
+      schedS('trucking').assignments['2026-04-01'].push({ id: 'mine-5', driver: 'Pat Reilly', customer: 'Ox Hill',
+        unit: '12', start: '07:00', notes: 'mine' });
+      schedMarkDirty('trucking');
+      window.__vis = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await sleep(500);
+    ok('the hide\'s save failed: still to save, and it says so', await page.evaluate(() =>
+      schedS('trucking').dirty && schedS('trucking').status === 'error'));
+    ctl.fail = null;
+    store.blobs.fct_trucking_schedule.assignments['2026-04-02'].push({ id: 'col-5', driver: 'Pat Reilly',
+      customer: 'Ox Hill', unit: '12', start: '08:00', notes: 'a colleague\'s haul' });
+    await sleep(6000);   // the retry, merged
+    const ids = Object.values(store.blobs.fct_trucking_schedule.assignments).flat().map(a => a.id);
+    ok('the retry saves it, merged: the colleague\'s haul stands beside it', ids.includes('mine-5') && ids.includes('col-5'),
+      JSON.stringify(ids));
+    ok('  and the board reads saved', await page.evaluate(() => !schedS('trucking').dirty && schedS('trucking').status === 'saved'));
+    await ctx.close();
+  }
+
+  // ── A CSV import that saves ──────────────────────────────────────────────
+  {
+    console.log('\n[Truck: a CSV import whose save goes through]');
+    const { ctx, page, ctl, store } = await openTruck(browser, { entries: 50 });
+    await page.click('.tab-btn[data-tab="truck-tracking"]');
+    await sleep(400);
+    ctl.hold.add('PUT /api/truck-division');
+    await page.evaluate(() => importCSV('Task Number,Actual Date,Driver,Haul Fee\nTR-7778,2026-05-02,Pat Reilly,410\n'));
+    await sleep(900);
+    const first = await page.evaluate(() => {
+      const el = document.getElementById('save-status');
+      return el ? { text: el.textContent, shown: el.style.display !== 'none' } : null;
+    });
+    ok('it says the rows are imported', !!first && first.shown && /1 row imported/.test(first.text), JSON.stringify(first));
+    await sleep(2600);
+    const held = await page.evaluate(() => {
+      const el = document.getElementById('save-status');
+      return el ? { text: el.textContent, shown: el.style.display !== 'none' } : null;
+    });
+    ok('  not "SAVED" while its save is still out', !!held && !(held.shown && /SAVED/.test(held.text)), JSON.stringify(held));
+    ctl.hold.clear();
+    while (await letGo(ctl, 'PUT /api/truck-division'));
+    await sleep(300);
+    const done = await page.evaluate(() => {
+      const el = document.getElementById('save-status');
+      return el ? { text: el.textContent, shown: el.style.display !== 'none' } : null;
+    });
+    ok('  and "SAVED" once it is answered', !!done && done.shown && /SAVED/.test(done.text)
+      && store.entries.some(e => e.task_number === 'TR-7778'), JSON.stringify(done));
     await ctx.close();
   }
 }

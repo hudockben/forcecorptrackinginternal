@@ -2483,6 +2483,13 @@
     function setSaveState(state) {
       saveDot.className = 'save-dot ' + state;
     }
+    // "Saved" fades after a moment. Nothing else does: cleared unconditionally,
+    // a save's fade blanked an error that came after it — a hide's save that
+    // failed, gone before the office came back to the tab — or a newer edit's
+    // "saving".
+    function _fadeSaved() {
+      setTimeout(() => { if (saveDot.className === 'save-dot saved') setSaveState(''); }, 3000);
+    }
 
     async function apiGet(key) {
       try {
@@ -2503,8 +2510,8 @@
        sent. A hide flush of a tracking book over 64 KB was refused that way,
        every time, and the poll on coming back then read the server's copy
        over the edit. So each save that would go as keepalive (the hide
-       flushes: saveDustRows, the config's, apiPut for Other Billing and
-       Product Cost) asks here first: a body that fits beside what is out is
+       flushes: saveDustRows, the config's, apiPutStatus for Other Billing
+       and Product Cost) asks here first: a body that fits beside what is out is
        counted until its answer has come in whole, as the browser counts it
        (the release returned, given to _keepaliveSent); one that does not
        goes as an ordinary request, which a hidden page still sends, and a
@@ -2564,11 +2571,6 @@
         const r = await sent;
         return r.status;
       } catch { return 0; }
-    }
-
-    async function apiPut(key, value, opts = {}) {
-      const status = await apiPutStatus(key, value, opts);
-      return status >= 200 && status < 300;
     }
 
     /** Load dust rows from normalized REST endpoint (falls back to blob internally). */
@@ -2999,21 +3001,33 @@
 
     // Row edits the server does not have that no debounce is waiting to
     // carry, which a hide or close sends all the same (_flushDustOnUnload):
-    //  - a number still being typed. _liveSet puts each keystroke in the row
-    //    and only leaving the box schedules the save, which closing or
-    //    reloading the tab with the cursor still in the box never does:
-    //    Chromium fires no change then, or fires it after the page's last
-    //    chance to send. Every row save carries it — it sends every row.
-    //  - a save that failed for want of an answer or on the server's error
-    //    (_putLost), until a later one is answered. Every hide sent the rows
-    //    once, and so sent such a save again; sent only when waiting, it was
-    //    left for the poll to read over.
+    //  - a number still being typed (_rowsTyped). _liveSet puts each
+    //    keystroke in the row and only leaving the box schedules the save,
+    //    which closing or reloading the tab with the cursor still in the box
+    //    never does: Chromium fires no change then, or fires it after the
+    //    page's last chance to send. Every save of the rows carries it.
+    //  - a save of the rows that failed for want of an answer or on the
+    //    server's error (_putLost), until a later one is answered. Every hide
+    //    sent the rows once, and so sent such a save again; sent only when
+    //    waiting, it was left for the poll to read over.
     // The poll that takes up the server's copy ends both: the tab holds
     // nothing of its own to send any more.
-    let _rowsTyped       = false;
-    let _rowsLostSeq     = 0;   // the latest row save that failed so, by _rowSaveSeq
+    const _rowsTyped     = new Map();
+    let _rowsLostSeq     = 0;   // the latest save of the rows that failed so, by _rowSaveSeq
     let _rowsAnsweredSeq = 0;   // the latest the server answered
-    function _rowsUnsent() { return _rowsTyped || _rowsLostSeq > _rowsAnsweredSeq; }
+    function _rowsUnsent() { return _rowsTyped.size > 0 || _rowsLostSeq > _rowsAnsweredSeq; }
+
+    // The boxes typed into since the book's last save, each with the value it
+    // held before the first keystroke. One typed back to that value is
+    // dropped: no change event comes for it (Chromium fires none when the
+    // text is what it was), and the book holds nothing new for a hide to
+    // send — held as typed, the next hide sent the tab's whole book over
+    // whatever colleagues had saved since it last read it.
+    function _noteTyped(typed, key, before, now) {
+      if (!typed.has(key)) typed.set(key, before);
+      const was = typed.get(key);
+      if (String(was == null ? '' : was) === String(now == null ? '' : now)) typed.delete(key);
+    }
 
     /**
      * Save dust rows. Sends both the upserts AND an explicit list of deleted
@@ -3041,8 +3055,13 @@
       // poll reads nothing over a save still on its way (_hasPendingSave).
       _rowSavesOut++;
       const seq = ++_rowSaveSeq;
-      // Every number typed so far goes with it (_rowsTyped).
-      _rowsTyped = false;
+      // What is unsent is the tab's own book, `rows`, which a hide re-sends
+      // (_rowsUnsent). A save of another array — an import's rows merged
+      // with it — neither carries that nor fails it: the import says itself
+      // when its save fails, and marked lost, the hide then sent the book
+      // from before the import, over the import if it had landed unanswered.
+      const own = dustRows === rows;
+      if (own) _rowsTyped.clear();   // every number typed so far goes with it
       try {
         let r;
         try {
@@ -3050,11 +3069,13 @@
           if (release) _keepaliveSent(sent, release);
           r = await sent;
         } catch {
-          _rowsLostSeq = Math.max(_rowsLostSeq, seq);
+          if (own) _rowsLostSeq = Math.max(_rowsLostSeq, seq);
           return false;
         }
-        if (_putLost(r.status)) _rowsLostSeq = Math.max(_rowsLostSeq, seq);
-        else _rowsAnsweredSeq = Math.max(_rowsAnsweredSeq, seq);
+        if (own) {
+          if (_putLost(r.status)) _rowsLostSeq = Math.max(_rowsLostSeq, seq);
+          else _rowsAnsweredSeq = Math.max(_rowsAnsweredSeq, seq);
+        }
         if (r.ok) {
           // Only clear ids we actually sent — newly deleted rows during the
           // round-trip stay queued for the next save.
@@ -3214,7 +3235,11 @@
         if (_dustConfigRefusal) { _dustConfigRefusal = ''; renderDustConfigState(); }
         return body;
       }
-      if (r.status >= 400 && r.status < 500) {
+      // Not 408 or 429: a timeout or a rate limit is no refusal of this save,
+      // which a later try (the queue's, or a hide's) may get past. Read as one,
+      // it put the "refused" banner up and kept every hide from sending the
+      // config again (_configUnsent).
+      if (r.status >= 400 && r.status < 500 && !_putLost(r.status)) {
         const body = await r.json().catch(() => null);
         _dustConfigRefusal = (body && (body.detail || body.error))
           || `The server refused to save the dust settings (HTTP ${r.status}). Reload the page before changing anything else.`;
@@ -3285,7 +3310,9 @@
               const sentUb = ubRate, sentPm = _pmKey(profitMargin);
               _ubSending = (ubRateBase == null || Math.abs(sentUb - ubRateBase) > 1e-9) ? sentUb : null;
               const r = await fetch('/api/dust-config', _dustConfigBody(false, listsSnap, ubRateBase, removedSnap));
-              if (r.ok || (r.status >= 400 && r.status < 500)) {
+              // A 4xx is the server's answer to this save — but not 408 or
+              // 429, a timeout or a rate limit, which another try may get past.
+              if (r.ok || (r.status >= 400 && r.status < 500 && !_putLost(r.status))) {
                 _configSettled(seq, r.status);
                 return await _dustConfigAnswer(r, sentUb, sentPm, removedSnap);
               }
@@ -3860,7 +3887,7 @@
       setSaveState('saving');
       dustConfigPut().then(ok => {
         setSaveState(ok ? 'saved' : 'error');
-        setTimeout(() => setSaveState(''), 3000);
+        _fadeSaved();
       });
     }
 
@@ -3879,7 +3906,7 @@
           // Mirror qualifying rows into Intercompany Billing automatically.
           if (ok) autoSyncIntercompanyDust();
           setSaveState(ok ? 'saved' : 'error');
-          setTimeout(() => setSaveState(''), 3000);
+          _fadeSaved();
         } finally {
           isSaving = false;
         }
@@ -4427,8 +4454,8 @@
     // oninput uses this so partial values mid-typing never race with the poll.
     // A hide or close sends it all the same (_rowsTyped).
     function _liveSet(idx, field, value) {
+      _noteTyped(_rowsTyped, rows[idx].id + '|' + field, rows[idx][field], value);
       rows[idx][field] = value;
-      _rowsTyped = true;
       if (CALC_TRIGGERS.has(field)) {
         refreshCalcCells(idx);
         refreshAllTotals();
@@ -6229,13 +6256,14 @@
     // margin's, in its queue (a list edit, queued or out, which a closing
     // page cancels), or unsent (_configUnsent).
     function _flushDustOnUnload() {
+      const gen = ++_hideGen;
       if (_leavingPage) return;
       const rowsWaiting = saveTimer != null;
       if (rowsWaiting || _rowsUnsent()) {
         clearTimeout(saveTimer);
         saveTimer = null;
         // Ends as the debounce would have — the dot says how it went.
-        saveDustRows(rows, { keepalive: true }).then(_flushDot);
+        saveDustRows(rows, { keepalive: true }).then(ok => _flushDot(ok, gen));
       }
       if (rowsWaiting || pmSaveTimer != null || _configPutInFlight > 0 || _configUnsent()) dustConfigPut({ keepalive: true });
     }
@@ -6244,12 +6272,14 @@
     // that failed for want of an answer (_configLostSeq), or a UB rate or
     // profit margin moved off what the server last gave this tab
     // (ubRateBase, _pmBase) — a save of it that failed, which the poll leaves
-    // in place. Not while the server refuses this tab's config: the same
-    // save gets the same refusal however often it goes.
+    // in place. The latter not while the server refuses this tab's config:
+    // the same save gets the same refusal however often it goes.
     function _configUnsent() {
+      // A save that got no answer goes again, refused before or not: the
+      // refusal was the answer to an earlier save, which the numbers order.
+      if (_configLostSeq > _configAnsweredSeq) return true;
       if (_dustConfigRefusal) return false;
-      return _configLostSeq > _configAnsweredSeq
-        || (ubRateBase != null && Math.abs(ubRate - ubRateBase) > 1e-9)
+      return (ubRateBase != null && Math.abs(ubRate - ubRateBase) > 1e-9)
         || (_pmBase != null && _pmKey(profitMargin) !== _pmBase);
     }
 
@@ -6259,11 +6289,20 @@
     // left up until the next save paints over it: the office was not looking
     // when it happened, and cleared after three seconds it was gone before
     // they came back to the tab.
-    function _flushDot(ok) {
-      if (!ok) { setSaveState('error'); return; }
+    // One hide sends several books, each answered on its own: `gen` numbers
+    // the hide (_flushDustOnUnload, the first of its listeners, counts them).
+    let _hideGen = 0, _hideFailedGen = -1;
+    function _flushDot(ok, gen) {
+      if (!ok) { _hideFailedGen = gen; setSaveState('error'); return; }
+      // Nor "saved" after another book's save in the same hide failed, or
+      // while any book holds a save that failed for want of an answer: the
+      // last answered painted the dot whatever the others got.
+      const lost = _rowsLostSeq > _rowsAnsweredSeq || _obLostSeq > _obAnsweredSeq
+        || _pcLostSeq > _pcAnsweredSeq || _configLostSeq > _configAnsweredSeq;
+      if (lost || _hideFailedGen === gen) { setSaveState('error'); return; }
       if (saveTimer != null || obSaveTimer != null || pcSaveTimer != null || pmSaveTimer != null) return;
       setSaveState('saved');
-      setTimeout(() => { if (saveDot.className === 'save-dot saved') setSaveState(''); }, 3000);
+      _fadeSaved();
     }
     window.addEventListener('beforeunload', _flushDustOnUnload);
     document.addEventListener('visibilitychange', () => {
@@ -7143,7 +7182,7 @@
         const ok = await dustConfigPut();
         if (ok) _pmLsSave(true);   // server now holds the current inputs
         setSaveState(ok ? 'saved' : 'error');
-        setTimeout(() => setSaveState(''), 3000);
+        _fadeSaved();
       }, 900);
     }
 
@@ -7530,10 +7569,10 @@
     // the override boxes' live setters), and a save that failed for want of
     // an answer, until a later one is answered or the poll takes up the
     // server's copy.
-    let _obTyped       = false;
+    const _obTyped     = new Map();   // see _noteTyped
     let _obLostSeq     = 0;
     let _obAnsweredSeq = 0;
-    function _obUnsent() { return _obTyped || _obLostSeq > _obAnsweredSeq; }
+    function _obUnsent() { return _obTyped.size > 0 || _obLostSeq > _obAnsweredSeq; }
     let obYear       = String(new Date().getFullYear());
     const obExpanded = new Set();
     const obIcSent   = new Map(); // row.id → sent_at
@@ -7630,7 +7669,7 @@
       if (!obLoaded) return false;
       _obSavesOut++;
       const seq = ++_obSaveSeq;
-      _obTyped = false;   // every number typed so far goes with it
+      _obTyped.clear();   // every number typed so far goes with it
       const sending = new Map(obOverrideDirty);
       try {
         const status = await apiPutStatus(OB_KEY, _obSavePayload(sending), opts);
@@ -7655,7 +7694,7 @@
         // Mirror qualifying rows into Intercompany Billing automatically.
         if (ok) autoSyncObIntercompany();
         setSaveState(ok ? 'saved' : 'error');
-        setTimeout(() => setSaveState(''), 3000);
+        _fadeSaved();
       }, 900);
     }
 
@@ -7876,8 +7915,8 @@
       const row = obRows[idx];
       if (!row || !obIsInjectedRow(row)) return;
       if (_obPriceVal(value) === null) return;
+      _noteTyped(_obTyped, row.id + '|' + OB_PRICE_OVERRIDE, row[OB_PRICE_OVERRIDE], value);   // a hide or close sends it
       row[OB_PRICE_OVERRIDE] = value;
-      _obTyped = true;   // a hide or close sends it all the same
       _obApplyPriceOverride(row);
       _obMarkOverrideDirty(row, OB_PRICE_OVERRIDE);
       const note = document.getElementById(`ob-price-ovr-${idx}`);
@@ -7992,8 +8031,8 @@
       const row = obRows[idx];
       if (!row || !obIsInjectedRow(row)) return;
       if (_obPriceVal(value) === null) return;
+      _noteTyped(_obTyped, row.id + '|' + OB_TRK_RATE_OVERRIDE, row[OB_TRK_RATE_OVERRIDE], value);
       row[OB_TRK_RATE_OVERRIDE] = value;
-      _obTyped = true;
       _obApplyTrkRateOverride(row);
       _obMarkOverrideDirty(row, OB_TRK_RATE_OVERRIDE);
       const note = document.getElementById(`ob-trate-ovr-${idx}`);
@@ -8091,8 +8130,8 @@
     function _obLiveSet(idx, field, value) {
       if (!obRows[idx]) return;
       if (obIsInjectedRow(obRows[idx]) && !OB_TAB_FIELDS.includes(field)) return;
+      _noteTyped(_obTyped, obRows[idx].id + '|' + field, obRows[idx][field], value);
       obRows[idx][field] = value;
-      _obTyped = true;
       if (field === OB_PRICE_OVERRIDE) _obApplyPriceOverride(obRows[idx]);
       if (field === OB_TRK_RATE_OVERRIDE) _obApplyTrkRateOverride(obRows[idx]);
       if (field === OB_PRICE_OVERRIDE || field === OB_TRK_RATE_OVERRIDE) _obMarkOverrideDirty(obRows[idx], field);
@@ -8662,7 +8701,8 @@
       if (_leavingPage || (obSaveTimer == null && !_obUnsent())) return;
       clearTimeout(obSaveTimer);
       obSaveTimer = null;
-      if (obLoaded) obSave({ keepalive: true }).then(_flushDot);
+      const gen = _hideGen;   // this hide's, counted by _flushDustOnUnload
+      if (obLoaded) obSave({ keepalive: true }).then(ok => _flushDot(ok, gen));
     }
     window.addEventListener('beforeunload', _flushObOnUnload);
     document.addEventListener('visibilitychange', () => {
@@ -8810,7 +8850,7 @@
         const ok = await eeSave();
         if (ok) { eeRenderTable(); autoSyncEesIntercompany(); }
         setSaveState(ok ? 'saved' : 'error');
-        setTimeout(() => setSaveState(''), 3000);
+        _fadeSaved();
       }, 900);
     }
 
@@ -9206,16 +9246,16 @@
     // a save that failed for want of an answer, until a later one is
     // answered. Nothing polls this book: the tab keeps its copy until its
     // next save, and only that or a hide sends it.
-    let _pcTyped       = false;
+    const _pcTyped     = new Map();   // see _noteTyped
     let _pcSaveSeq     = 0;
     let _pcLostSeq     = 0;
     let _pcAnsweredSeq = 0;
-    function _pcUnsent() { return _pcTyped || _pcLostSeq > _pcAnsweredSeq; }
+    function _pcUnsent() { return _pcTyped.size > 0 || _pcLostSeq > _pcAnsweredSeq; }
 
     async function pcSave(opts = {}) {
       if (!pcLoaded) return false;   // see pcLoad
       const seq = ++_pcSaveSeq;
-      _pcTyped = false;   // every number typed so far goes with it
+      _pcTyped.clear();   // every number typed so far goes with it
       try {
         const status = await apiPutStatus(PC_KEY, pcRows, opts);
         if (_putLost(status)) _pcLostSeq = Math.max(_pcLostSeq, seq);
@@ -9233,7 +9273,7 @@
         pcSaveTimer = null;
         const ok = await pcSave();
         setSaveState(ok ? 'saved' : 'error');
-        setTimeout(() => setSaveState(''), 3000);
+        _fadeSaved();
       }, 900);
     }
 
@@ -9329,8 +9369,8 @@
     // cells without a full re-render so the input keeps focus.
     function _pcLiveSet(idx, field, value) {
       if (!pcRows[idx]) return;
+      _noteTyped(_pcTyped, pcRows[idx].id + '|' + field, pcRows[idx][field], value);   // a hide or close sends it
       pcRows[idx][field] = value;
-      _pcTyped = true;   // a hide or close sends it all the same
       if (PC_CALC_FIELDS.includes(field)) {
         pcRefreshCalcCells(idx);
         pcRefreshTotals();
@@ -9476,7 +9516,8 @@
       if (_leavingPage || (pcSaveTimer == null && !_pcUnsent())) return;
       clearTimeout(pcSaveTimer);
       pcSaveTimer = null;
-      if (pcLoaded) pcSave({ keepalive: true }).then(_flushDot);
+      const gen = _hideGen;   // this hide's, counted by _flushDustOnUnload
+      if (pcLoaded) pcSave({ keepalive: true }).then(ok => _flushDot(ok, gen));
     }
     window.addEventListener('beforeunload', _flushPcOnUnload);
     document.addEventListener('visibilitychange', () => {
@@ -9866,7 +9907,7 @@
           if (_isEditing() || _hasPendingSave() || _rowSaveSeq !== seq) return;
           // The tab holds the server's copy from here: nothing of its own
           // left for a hide to send (_rowsUnsent).
-          _rowsTyped = false;
+          _rowsTyped.clear();
           _rowsLostSeq = 0;
           if (JSON.stringify(incoming) === JSON.stringify(rows)) return;
           rows = incoming;
@@ -9965,7 +10006,7 @@
           if (_isEditing() || obHasPendingSave() || _obSaveSeq !== seq) return;
           // The tab holds the server's copy from here: nothing of its own
           // left for a hide to send (_obUnsent).
-          _obTyped = false;
+          _obTyped.clear();
           _obLostSeq = 0;
           if (JSON.stringify(incoming) === JSON.stringify(obRows)) return;
           obRows = incoming;
