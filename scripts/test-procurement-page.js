@@ -177,7 +177,7 @@ console.log('\n[tracker.html — wiring]');
     const timers = [];
     const mk = new Function('getProj', 'apiPut', 'patchBidItem', 'renderBidTable', 'saveProjectIndex', '_projBlob', 'localStorage',
       'projectsList', 'PROJECTS_KEY', '_saveProjTimers', 'setTimeout', 'clearTimeout', '_bidRenamedLines', '_projectsLoaded', '_unloadedSaveRefused', '_bidSavesOut',
-      `${fns}; return { updateBidGroupCode, saveProject, _putProjectThenRenamedLines };`);
+      `let _projSaveSeq = 0; ${fns}; return { updateBidGroupCode, saveProject, _putProjectThenRenamedLines };`);
     const page = mk(() => proj, (key, v, opts) => { did.push(['put', key, !!(opts && opts.keepalive)]); return { then: f => f(landed) }; },
       (pid, id) => did.push(['line', pid, id]), () => {}, () => {}, x => x, { setItem() {} }, [proj], 'k', {},
       fn => { timers.push(fn); return timers.length; }, () => {}, {}, true, () => did.push(['refused']), {});
@@ -201,9 +201,10 @@ console.log('\n[tracker.html — wiring]');
     timers.splice(0).forEach(f => f());
     assert('  …and only once', JSON.stringify(did) === JSON.stringify([['put', 'fct_project_j1', false]]), JSON.stringify(did));
     const flush = requireFn(SRC, '_flushPendingProjectSaves');
-    assert('  and the flush on leaving sends the whole-job save through the same path — keepalive as the page goes, ordinary requests on leaving the bid view',
+    assert('  and the flush on leaving sends the whole-job save through the same path — keepalive as the page goes, while it fits beside what is out (apiPut), ordinary requests on leaving the bid view',
       /_putProjectThenRenamedLines\(id, p, \{ keepalive \}\)/.test(flush) && !/patchBidItem/.test(flush)
         && /const keepalive = !\(opts && opts\.keepalive === false\);/.test(flush)
+        && /const release = opts\.keepalive \? _keepaliveTake\(init\.body\) : null;/.test(requireFn(SRC, 'apiPut'))
         && /_flushPendingProjectSaves\(\{ keepalive: false \}\);/.test(requireFn(SRC, 'closeBidView')));
     assert('  the renamed lines never go ahead of the whole-job save as the page closes (their keepalive saves would crowd it out)',
       !/_bidRenamedLines/.test(flush.replace(/_putProjectThenRenamedLines/g, '')) && !/_doBidItemPut\(id, bi/.test(flush));
@@ -253,7 +254,7 @@ console.log('\n[tracker.html — wiring]');
   // An order raised here settles like a save: a read out across its POST is let go.
   assert('an order raised from Procurement bumps the save epoch when its POST settles',
     /finally \{[\s\S]*_poNumbersOut\.delete\(number\);[\s\S]*_poSaveEpoch\+\+;\s*\}\s*\}$/.test(requireFn(SRC, 'fctCreatePurchaseOrder')));
-  assert('  and so does a job reload', /await loadProjects\(\);[\s\S]*if \(activeTab === 'procurement'\) _procRerender\(\);/.test(requireFn(SRC, '_pollProjects')));
+  assert('  and so does a job reload', /await loadProjects\(\)[\s\S]*if \(activeTab === 'procurement'\) _procRerender\(\);/.test(requireFn(SRC, '_pollProjects')));
   assert('_procRerender redraws without fetching',
     /FCTProcurement\.rerender\(\)/.test(requireFn(SRC, '_procRerender')));
 
@@ -545,7 +546,7 @@ async function runRenameFlushChecks() {
   const mk = new Function('getProj', 'apiPut', '_doBidItemPut', 'renderBidTable', 'saveProjectIndex', '_projBlob', 'localStorage',
     'projectsList', 'PROJECTS_KEY', '_saveProjTimers', '_biSaveTimers', '_biSavePending', 'setTimeout', 'clearTimeout', '_bidRenamedLines',
     '_projectsLoaded', '_unloadedSaveRefused', '_bidSavesOut',
-    `${fns}; return { updateBidGroupCode, saveProject, _procFlushProjectSaves, _bidSaveOut, get waiting() { return _bidRenamedLines; } };`);
+    `let _projSaveSeq = 0; ${fns}; return { updateBidGroupCode, saveProject, _procFlushProjectSaves, _bidSaveOut, get waiting() { return _bidRenamedLines; } };`);
   // Each save lands a tick after it is sent, and says when it has.
   const later = (what, ok) => new Promise(res => setTimeout(() => { did.push(['landed', what]); res(ok); }, 5));
   const page = mk(() => proj,

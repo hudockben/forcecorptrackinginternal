@@ -490,17 +490,23 @@
       color: var(--muted); padding: 0 0.35rem 0.3rem; border: 0; background: none; }
     .inv-table td { padding: 0.2rem 0.35rem; border: 0; vertical-align: middle; }
     .inv-table th.num, .inv-table td.num input { text-align: right; }
-    .inv-table input { width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+    /* Under .inv-block: the page's own rule for a box in a table cell
+       (td input[type=…]: no border, no background) is the more specific of
+       .inv-table input, and drew these boxes with no edges — and the no-date
+       mark below, a border colour, on no border. */
+    .inv-block .inv-table input { width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
       color: var(--text); font-family: inherit; font-size: 0.82rem; padding: 0.35rem 0.5rem; }
-    .inv-table input:focus { outline: none; border-color: var(--green); }
-    .inv-table input:disabled { color: var(--muted); }
+    .inv-block .inv-table input:focus { outline: none; border-color: var(--green); }
+    .inv-block .inv-table input:disabled { color: var(--muted); }
     .inv-table td:nth-child(1) { width: 9.5rem; min-width: 9.5rem; }
     .inv-table td:nth-child(2) { width: 8rem; min-width: 7rem; }
     .inv-table td:nth-child(3) { width: 9rem; min-width: 8rem; }
     .inv-table td:nth-child(4) { min-width: 10rem; }
     .inv-table td.inv-del { width: 1.8rem; text-align: center; }
-    /* No date: it counts in no year, quarter or month until it has one. */
-    .inv-table tr.inv-undated td:first-child input { border-color: var(--yellow); }
+    /* No date: it counts in no year, quarter or month until it has one.
+       Dashed, as Kiewit's focus colour is a gold next to this yellow; and not
+       while its box has the cursor, which the focus colour shows. */
+    .inv-block .inv-table tr.inv-undated td:first-child input:not(:focus) { border-color: var(--yellow); border-style: dashed; }
     .inv-empty { font-size: 0.78rem; color: var(--muted); padding: 0.2rem 0 0.4rem; }
     .inv-years-table { margin-top: 0.75rem; border-collapse: collapse; font-size: 0.78rem; font-variant-numeric: tabular-nums; }
     .inv-years-table th { font-size: 0.6rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
@@ -4092,12 +4098,16 @@ function _drFlushPending() {
     delete _drSaveTimers[rowId];
     _walRemove('put_' + rowId);
     try {
-      fetch(`${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(rowId)}`, {
+      // As keepalive while it fits beside what is out (_keepaliveTake).
+      const body = JSON.stringify({ row, projectId: row._projectId || null });
+      const release = _keepaliveTake(body);
+      const sent = fetch(`${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(rowId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-        body: JSON.stringify({ row, projectId: row._projectId || null }),
-        keepalive: true,
+        body,
+        keepalive: Boolean(release),
       });
+      if (release) sent.then(release, release);
     } catch (_) {}
   });
   // Clear after flushing
@@ -4537,10 +4547,39 @@ function apiPatch(key, fields) {
   });
 }
 
+/* The keepalive requests this page has out, in UTF-8 bytes. The browser
+   carries 64 KB of them at once and refuses one past that, unsent: fetch
+   rejects with a TypeError, as it does for a connection lost after the server
+   had stored the request, so a refusal cannot be told apart once sent — and
+   sent again, an older save landed over newer ones. So each that would send
+   one asks here first (apiPut, _doBidItemPut, the daily rows' and the
+   purchase orders' last saves): a body that fits beside what is out is
+   counted until its fetch settles (the release returned); one that does not
+   goes as an ordinary request, or, as the page closes, not at all. The bound
+   is 60 KB, under the browser's 64: the rest is room for the few small
+   keepalive saves another script on the page may send as it goes (on Turf,
+   Procurement's row edits). Kept on the function, which alone needs it. */
+function _keepaliveTake(body) {
+  let bytes = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < body.length) { bytes += 4; i++; }
+    else bytes += 3;
+  }
+  const out = _keepaliveTake.out || 0;
+  if (out + bytes > 61440) return null;
+  _keepaliveTake.out = out + bytes;
+  let held = true;
+  return () => { if (held) { held = false; _keepaliveTake.out -= bytes; } };
+}
+
 function apiPut(key, value, opts = {}) {
   // Fire-and-forget — UI is already updated in memory and in localStorage.
   // Pass { keepalive: true } when flushing on page unload so the browser
-  // keeps the request alive after navigation.
+  // keeps the request alive after navigation — one that would not fit what
+  // the browser carries so goes as an ordinary request (below).
   const init = {
     method: 'PUT',
     headers: {
@@ -4549,9 +4588,16 @@ function apiPut(key, value, opts = {}) {
     },
     body: JSON.stringify({ value })
   };
-  if (opts.keepalive) init.keepalive = true;
+  // As keepalive only while it fits beside what is out (_keepaliveTake); one
+  // that would not goes as an ordinary request — it goes while the page stays
+  // open (the tab hidden), and as the page closes it was refused either way.
+  // Nothing is sent again after it fails.
+  const release = opts.keepalive ? _keepaliveTake(init.body) : null;
+  if (release) init.keepalive = true;
   // Returned so a caller can wait for the save to land. It never rejects.
-  return fetch(`${API_BASE}/data/${key}`, init).then(async r => {
+  const sent = fetch(`${API_BASE}/data/${key}`, init);
+  if (release) sent.then(release, release);
+  return sent.then(async r => {
     if (r.ok) return;
     console.warn(`[DB] PUT ${key} failed: HTTP ${r.status}`);
     // 409 = backend bulk-wipe protection refused the request. The server
@@ -6522,7 +6568,10 @@ function _retryLoadProjects() {
     // Typing in a box: the redraw would take it away. Tried again shortly.
     const el = document.activeElement;
     if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) { _retryLoadProjects(); return; }
-    if (!(await loadProjects())) return;
+    // Not read — it failed, or a change overtook it (loadProjects) — unless
+    // another read brought the jobs in meanwhile (the poll's, on coming back
+    // to the tab): what follows a load is still to do for them.
+    if (!(await loadProjects()) && !_projectsLoaded) return;
     // As boot does once the jobs are in: their schedules' completion, which
     // the home page's projected cost reads.
     await _loadAllBidCsCompletion();
@@ -6569,6 +6618,26 @@ async function _loadProjectsForReport() {
  * it needs failed, which leaves the list in hand as it was.
  */
 async function loadProjects() {
+  // Over jobs already in hand, what is read stands in for them only if this
+  // page changed none of them while the read was out, and has no change of
+  // its own still to land: the read was answered without it, so the job was
+  // drawn without it, and its next save sent the job as read over it — an
+  // invoice deleted while the jobs poll was reading was back on the card, and
+  // saved back. Such a read is dropped and the list in hand kept (false); the
+  // poll reads again on its next tick. A read begun before the jobs were in is
+  // no different: two can be out at once — boot's and the poll's run on coming
+  // back to the tab, or a failed boot's retry and the poll's — and the first to
+  // land brings the jobs in, to be edited before the other lands. Nothing moves
+  // the count, and no save is out, before the jobs are in (saveProject), so a
+  // lone first read is never dropped.
+  // And each read is numbered: one that lands after a later one was taken is
+  // older than the list in hand, and is dropped too. Taken, it put the older
+  // list back — a colleague's change gone from the page, and saved over by its
+  // next save — while the poll, having recorded the newer list, read nothing
+  // more. Kept on the function, which alone needs them.
+  const _readNo = loadProjects._reads = (loadProjects._reads || 0) + 1;
+  const _seqAtRead = _projSaveSeq;
+  const _overtaken = () => _projSaveSeq !== _seqAtRead || _projSavesPending() || _readNo < (loadProjects._taken || 0);
   // ── New architecture: per-project keys + a lightweight index ──
   // A failed read is not an empty index. Taken for one, it sent the page down
   // the migration branch below, which saved this browser's copy of every job
@@ -6585,6 +6654,8 @@ async function loadProjects() {
     const batchGot = await apiBatchGetChecked(projKeys);
     // Failed, the jobs below would be this browser's copies, taken as the server's.
     if (!batchGot.ok) return _projectsReadFailed();
+    if (_overtaken()) return false;
+    loadProjects._taken = _readNo;
     const batchResult = batchGot.values;
     _lastProjIndexTs = _indexRaw?._ts || 0;
     // Build the list in index order. A project whose blob is missing on the
@@ -6724,6 +6795,7 @@ async function loadProjects() {
       await _loadAndMigrateDailyRows();
       projectsList.slice(_preRecoveryCount).forEach(p => apiPut('fct_kiewit_project_' + p.id, _projBlob(p)));
       saveProjectIndex();
+      loadProjects._wrote = _lastProjIndexTs;
     }
 
     try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
@@ -6731,19 +6803,26 @@ async function loadProjects() {
   }
 
   // ── Migration: first load after upgrade from single-blob storage ──
-  // Only once the server has answered that it holds neither an index nor the
-  // old single list. The copy below is then this user's own (PROJECTS_KEY
-  // names the company and user), so saving it as the company's jobs puts back
-  // only what this user had.
-  const _legacyGot = await apiGetChecked('fct_kiewit_projects');
-  if (!_legacyGot.ok) return _projectsReadFailed();
-  if (index) _lastProjIndexTs = _indexRaw?._ts || 0;
-  let saved = _legacyGot.value;
+  // Only when the server holds no index at all: the old single list then, or
+  // with none, this user's own copy (PROJECTS_KEY names the company and user),
+  // is saved as the company's jobs — only what this user had. An index that is
+  // there and empty is an index: every job deleted, or the list written empty
+  // by some fault. Its jobs are the blobs still stored, read below; deleted
+  // ones are null there. Taken for no index, a poll after a division's last job
+  // was deleted saved that job back from this browser's copy, and the old
+  // list's jobs over the live ones, listing only those.
+  let saved = null;
   let localSaved = null;
-  try {
-    const raw = JSON.parse(localStorage.getItem(PROJECTS_KEY));
-    if (Array.isArray(raw) && raw.length) localSaved = raw;
-  } catch {}
+  if (index) _lastProjIndexTs = _indexRaw?._ts || 0;
+  else {
+    const _legacyGot = await apiGetChecked('fct_kiewit_projects');
+    if (!_legacyGot.ok) return _projectsReadFailed();
+    saved = _legacyGot.value;
+    try {
+      const raw = JSON.parse(localStorage.getItem(PROJECTS_KEY));
+      if (Array.isArray(raw) && raw.length) localSaved = raw;
+    } catch {}
+  }
 
   if (!saved || (Array.isArray(saved) && saved.length === 0)) {
     if (localSaved) { saved = localSaved; }
@@ -6752,6 +6831,10 @@ async function loadProjects() {
   }
 
   if (Array.isArray(saved) && saved.length) {
+    // Nor over jobs another read has brought in from an index while this one
+    // was out: those are the company's.
+    if (_projectsLoaded || _overtaken()) return false;
+    loadProjects._taken = _readNo;
     projectsList = saved;
     _projectsLoaded = true;
     projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
@@ -6761,6 +6844,7 @@ async function loadProjects() {
       apiPut('fct_kiewit_project_' + p.id, blob);
     });
     saveProjectIndex();
+    loadProjects._wrote = _lastProjIndexTs;
     await _loadAndMigrateDailyRows();
     try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
     return true;
@@ -6780,30 +6864,48 @@ async function loadProjects() {
     const res = await fetch(`${API_BASE}/data/_keys?prefix=fct_kiewit_project_`, {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
-    if (res.ok) {
-      const { ids } = await res.json();
-      if (ids && ids.length) {
-        const batch = await apiBatchGet(ids.map(id => 'fct_kiewit_project_' + id));
-        const rescued = ids
-          .map(id => batch['fct_kiewit_project_' + id])
-          .filter(p => p && typeof p === 'object' && p.id);
-        if (rescued.length) {
-          console.warn('[recovery] project index was empty —', rescued.length,
-            'project blob(s) still on the server; restoring and rewriting the index');
-          projectsList = rescued;
-          _projectsLoaded = true;
-          projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
-          await _loadAndMigrateDailyRows();
-          saveProjectIndex();
-          try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
-          return true;
-        }
+    // Not answered, it says nothing of the jobs — not that there are none:
+    // taken for none, every job in hand was dropped, and the poll, having
+    // recorded the empty list, read no more.
+    if (!res.ok) return _projectsReadFailed();
+    const { ids } = await res.json();
+    if (ids && ids.length) {
+      // Failed, it says nothing of these jobs: not that there are none.
+      const batchGot = await apiBatchGetChecked(ids.map(id => 'fct_kiewit_project_' + id));
+      if (!batchGot.ok) return _projectsReadFailed();
+      const batch = batchGot.values;
+      const rescued = ids
+        .map(id => batch['fct_kiewit_project_' + id])
+        .filter(p => p && typeof p === 'object' && p.id);
+      if (rescued.length) {
+        if (_overtaken()) return false;
+        loadProjects._taken = _readNo;
+        console.warn('[recovery] project index was empty —', rescued.length,
+          'project blob(s) still on the server; restoring and rewriting the index');
+        projectsList = rescued;
+        _projectsLoaded = true;
+        projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
+        await _loadAndMigrateDailyRows();
+        saveProjectIndex();
+        loadProjects._wrote = _lastProjIndexTs;
+        try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+        return true;
       }
     }
-  } catch (e) { console.warn('[recovery] empty-index blob scan failed:', e.message); }
+  } catch (e) {
+    console.warn('[recovery] empty-index blob scan failed:', e.message);
+    return _projectsReadFailed();
+  }
 
+  if (_overtaken()) return false;
+  loadProjects._taken = _readNo;
   projectsList = [];
   _projectsLoaded = true;
+  // The server has said the division has no job (a listing that failed has
+  // returned above): this browser's copy says so too. Kept, it drew the
+  // deleted last job at every open, and with the server out of reach showed
+  // it as current, taking daily entries for it.
+  try { localStorage.setItem(PROJECTS_KEY, '[]'); } catch {}
   await _loadAndMigrateDailyRows();
   return true;
 }
@@ -6919,12 +7021,18 @@ async function _loadAndMigrateDailyRows(opts) {
   }, 2000));
 }
 
+// Each change this page makes to its jobs — a whole job's save, a bid line's,
+// the job list's — numbered as it is made. A read of the jobs that was out
+// while one was made was answered without it (loadProjects).
+let _projSaveSeq = 0;
+
 // Save a single project blob (metadata only — dailyRows live in daily_tracking table)
 const _saveProjTimers = {};
 function saveProject(id) {
   const p = getProj(id); if (!p) return;
   // Not from this browser's copy of the job: it would go over the server's.
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  _projSaveSeq++;
   try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
   // Debounce server writes — coalesces rapid field edits into one PUT per project
   clearTimeout(_saveProjTimers[id]);
@@ -6952,7 +7060,14 @@ function _projSavesPending() {
 // Flush any pending debounced project saves immediately (used on page unload /
 // tab hide so date edits aren't lost inside the 600ms window). Uses
 // keepalive:true so the requests survive the navigation.
-function _flushPendingProjectSaves() {
+// `{ keepalive: false }` when the page is not going away (leaving the bid
+// view): the saves are ordinary requests then, which a whole-job save of any
+// size fits. Called with an event (beforeunload), or nothing: keepalive.
+function _flushPendingProjectSaves(opts) {
+  const keepalive = !(opts && opts.keepalive === false);
+  // As keepalive, each while it fits beside what the page has out
+  // (_keepaliveTake): bid lines first, then each job's whole save, then the
+  // job list. One that would not fit goes as an ordinary request.
   // Flush per-bid-item PUTs first. Each payload is ~500 bytes so dozens
   // of in-flight requests can comfortably share the 64KB keepalive
   // budget, unlike a single full-blob PUT which can exceed it alone on
@@ -6963,7 +7078,7 @@ function _flushPendingProjectSaves() {
     clearTimeout(_biSaveTimers[biId]);
     delete _biSaveTimers[biId];
     delete _biSavePending[biId];
-    _doBidItemPut(projId, biId, true);
+    _doBidItemPut(projId, biId, keepalive);
   });
   // Flush any pending full-project saves (covers add/remove bid items,
   // project metadata changes, change orders, group renames).
@@ -6973,12 +7088,15 @@ function _flushPendingProjectSaves() {
     clearTimeout(_saveProjTimers[id]);
     delete _saveProjTimers[id];
     const p = getProj(id);
-    if (p) apiPut('fct_kiewit_project_' + id, _projBlob(p), { keepalive: true });
+    // Counted as out, like the debounced save it stands in for: the jobs poll
+    // run on coming back to the tab read the job back before this had landed,
+    // and the next edit saved that copy over it.
+    if (p) _projSaveOut(apiPut('fct_kiewit_project_' + id, _projBlob(p), { keepalive }));
   });
   // Not from this browser's copy of the job list (see saveProjectIndex).
   if (!_projectsLoaded) return;
   _lastProjIndexTs = Date.now();
-  apiPut('fct_kiewit_projects_index', { ids: projectsList.map(p => p.id), _ts: _lastProjIndexTs }, { keepalive: true });
+  apiPut('fct_kiewit_projects_index', { ids: projectsList.map(p => p.id), _ts: _lastProjIndexTs }, { keepalive });
 }
 window.addEventListener('beforeunload', _flushPendingProjectSaves);
 document.addEventListener('visibilitychange', () => {
@@ -6997,6 +7115,7 @@ function patchBidItem(projId, biId) {
   // a line it does not hold, so an edit to a line a colleague had deleted
   // since put the line back on the bid.
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  _projSaveSeq++;
   _biSavePending[biId] = projId;
   clearTimeout(_biSaveTimers[biId]);
   _biSaveTimers[biId] = setTimeout(() => {
@@ -7022,12 +7141,16 @@ function _doBidItemPut(projId, biId, keepalive) {
     },
     body: JSON.stringify({ bidItem: item, ts }),
   };
-  if (keepalive) init.keepalive = true;
+  // As keepalive only while it fits beside what is out (_keepaliveTake).
+  const release = keepalive ? _keepaliveTake(init.body) : null;
+  if (release) init.keepalive = true;
   const url = `${API_BASE}/bid-items`
     + `?id=${encodeURIComponent(biId)}`
     + `&projectId=${encodeURIComponent(projId)}`
     + `&projectKey=${encodeURIComponent(projectKey)}`;
-  _projSaveOut(fetch(url, init).then(async r => {
+  const sent = fetch(url, init);
+  if (release) sent.then(release, release);
+  _projSaveOut(sent.then(async r => {
     if (r.ok) return;
     console.warn(`[bid-items] PUT ${biId} failed: HTTP ${r.status}`);
     if (r.status === 401) { _showSaveError(true); return; }
@@ -7053,6 +7176,7 @@ function _doBidItemPut(projId, biId, keepalive) {
 // holds nothing the PM typed.
 function saveProjectIndex() {
   if (!_projectsLoaded) { console.warn('[projects] index not saved: the job list has not loaded from the server'); return; }
+  _projSaveSeq++;
   _lastProjIndexTs = Date.now();
   apiPut('fct_kiewit_projects_index', { ids: projectsList.map(p => p.id), _ts: _lastProjIndexTs });
 }
@@ -7289,12 +7413,15 @@ window.addEventListener('beforeunload', e => {
   if (_poHeldSave || (_poSaveFailed && !_poSaving)) {
     try {
       const sent = _poHeldSave || _poBuildSave();
-      if (sent.body.length < 60000) {
+      // Only as keepalive, the page closing: while it fits beside what is
+      // out (_keepaliveTake).
+      const release = _keepaliveTake(sent.body);
+      if (release) {
         fetch(`${API_BASE}/purchase-orders?division=kiewit`, {
           method: 'PUT', keepalive: true,
           headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
           body: sent.body,
-        });
+        }).then(release, release);
       }
     } catch (_) {}
   }
@@ -9317,7 +9444,11 @@ function _csCompletionSet(data) {
 }
 async function _loadBidCsCompletion(projId) {
   if (!projId) return;
-  const data = await apiGet(_csKey(projId));
+  // A read that failed says nothing of the schedule: nothing is set from it
+  // (see _loadAllBidCsCompletion).
+  const got = await apiGetChecked(_csKey(projId));
+  if (!got.ok) return;
+  const data = got.value;
   _bidCsComplete[projId] = _csCompletionSet(data);
   _bidCsRows[projId] = _csRowsOf(data);
   if (bidViewProjId === projId) renderBidTable(projId);   // re-render now that CS completion is known
@@ -9331,7 +9462,13 @@ async function _loadBidCsCompletion(projId) {
 async function _loadAllBidCsCompletion() {
   const ids = (projectsList || []).map(p => p && p.id).filter(Boolean);
   if (!ids.length) return;
-  const values = await apiBatchGet(ids.map(_csKey));
+  // A read that failed says nothing of the schedules: none is set from it.
+  // Set empty — no task done — they stood until a reload, as every job then
+  // had a set, and only jobs with none are read again (boot's last pass, the
+  // poll).
+  const got = await apiBatchGetChecked(ids.map(_csKey));
+  if (!got.ok) return;
+  const values = got.values;
   ids.forEach(id => { _bidCsComplete[id] = _csCompletionSet(values[_csKey(id)]); });
   // The same read, kept: Custom Reporting plans a bid item with no typed dates
   // off its Construction Schedule tasks (_crEngineCfg → getConSchedule).
@@ -11901,10 +12038,13 @@ function _invAmount(v) {
 /** To the cent, so a total of many lines is what they add up to on paper. */
 function _invCents(v) { return Math.round(v * 100) / 100 + 0; }
 
-/** A line's date, YYYY-MM-DD, or '' for none, or for one that is not a date. */
+/** A line's date, YYYY-MM-DD, or '' for none, or for one that is not a date.
+ *  A year before 1900 is no date: 12/15/25 typed into a date box is year 0025
+ *  there, and it put the invoice in a year 0025 — out of 2025, and not under
+ *  No date either, where it is flagged to be dated. */
 function _invDate(line) {
   const d = String((line && line.date) || '').trim().slice(0, 10);
-  return /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d) ? d : '';
+  return /^(19|2\d)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d) ? d : '';
 }
 
 /** The job's invoices, each a copy: its lines, or for a job with none yet,
@@ -11966,8 +12106,13 @@ function _invBlockHTML(p) {
     const d   = _invDate(l);
     const lid = escJs(l.id);
     const box = (field, ev) => can ? ` ${ev}="invSet('${pid}','${lid}','${field}',this.value,this)"` : ' disabled';
+    // The date box has no min: given one (or a max within reach), an arrow key
+    // in its empty year starts there — 1900, 2999 — not at this year, a date
+    // that counts. _invDate already takes a year before 1900 as no date. Its
+    // max keeps the year to four digits; ArrowDown's 9999 is no date there,
+    // so the line is flagged to be dated.
     return `<tr data-inv="${_cbEsc(l.id)}"${d ? '' : ' class="inv-undated"'}>
-            <td><input type="date" value="${d}" aria-label="Invoice date"
+            <td><input type="date" value="${d}" aria-label="Invoice date" max="9999-12-31"
               title="The date it was billed. With none, it counts in no year, quarter or month"${box('date', 'onchange')}></td>
             <td><input type="text" value="${_cbEsc(l.number || '')}" placeholder="Invoice #" maxlength="40" aria-label="Invoice number"${box('number', 'oninput')}></td>
             <td class="num"><input type="number" step="any" value="${_cbEsc(l.amount == null ? '' : l.amount)}" placeholder="0.00" aria-label="Amount"
@@ -22908,8 +23053,12 @@ function _financialsRows() {
     // were dated, its one Invoiced to Date figure (_invLines).
     const invoiced  = _invTotal(p);
     // Each invoice by its date, for a date range (Invoiced in Range); those
-    // with no date are in no range.
-    const inv       = _invLines(p).map(l => ({ date: _invDate(l), amount: _invAmount(l.amount) }));
+    // with no date are in no range. A line with no amount — dated before its
+    // figure is in, or kept at $0 as a void — carries nothing, as on Home: it
+    // put a job into a range it was neither worked nor billed in, and the
+    // job's whole-job figures into that range's totals.
+    const inv       = _invLines(p).map(l => ({ date: _invDate(l), amount: _invAmount(l.amount) }))
+                        .filter(l => Math.abs(l.amount) >= 0.005);
     const netProfit = invoiced ? _finCents(invoiced - actual) : null;
     const bonus     = invoiced ? _finBonusFor(netProfit, invoiced) : null;
     return {
@@ -23036,7 +23185,11 @@ function _finRangeOptions(today = new Date()) {
   (projectsList || []).forEach(p => {
     (p.dailyRows || []).forEach(r => { if (/^\d{4}-/.test(r.date || '')) years.add(+r.date.slice(0, 4)); });
     // A year a job was only billed in — the final invoice in January.
-    _invLines(p).forEach(l => { const d = _invDate(l); if (d) years.add(+d.slice(0, 4)); });
+    // One with no amount bills nothing there.
+    _invLines(p).forEach(l => {
+      const d = _invDate(l);
+      if (d && Math.abs(_invAmount(l.amount)) >= 0.005) years.add(+d.slice(0, 4));
+    });
   });
   const sel = finFilters.preset || '';
   const opt = (v, label) => `<option value="${v}"${v === sel ? ' selected' : ''}>${label}</option>`;
@@ -23306,10 +23459,18 @@ function _renderFinancialsTable() {
   const rows = _financialsFiltered(all);
 
   const dash    = '<span style="color:var(--muted)">—</span>';
-  const money   = v => v ? '$' + fmt(v) : dash;
-  const signed  = v => v >= 0 ? '$' + fmt(v) : '-$' + fmt(Math.abs(v));
-  const profCol = v => v == null ? 'color:var(--muted)' : v >= 0 ? 'color:var(--green)' : 'color:var(--red)';
-  const pctSpan = (v, base) => base ? ` <span style="font-size:0.7em;opacity:0.8">(${(v / base * 100).toFixed(1)}%)</span>` : '';
+  // Nothing, to the cent: entries that cancel leave a float such as -5.7e-14,
+  // which read "-$0.00" (and "-0.0%", in red) where an exact 0 reads — or
+  // $0.00. Only that and the sign: a figure prints as fmt has it, as on the
+  // job's own page — rounded to the cent first, a negative half-cent lost one.
+  const nil     = v => Math.abs(+v || 0) < 0.005;
+  // The sign first, as Home has it: a credit is -$500.00.
+  const money   = v => nil(v) ? dash : (v < 0 ? '-$' : '$') + fmt(Math.abs(v));
+  const signed  = v => nil(v) ? '$' + fmt(0) : v > 0 ? '$' + fmt(v) : '-$' + fmt(Math.abs(v));
+  const profCol = v => v == null ? 'color:var(--muted)' : nil(v) || v > 0 ? 'color:var(--green)' : 'color:var(--red)';
+  // A margin only on a positive base: on a credit's negative one, a loss read
+  // as a margin of 100% or more. Over nothing, 0.0%.
+  const pctSpan = (v, base) => base >= 0.005 ? ` <span style="font-size:0.7em;opacity:0.8">(${nil(v) ? '0.0' : (v / base * 100).toFixed(1)}%)</span>` : '';
   const area    = v => v ? fmt(v, 0) : dash;
   const hours   = v => v ? _finHours(v) : dash;
   const perHour = v => v === null ? '' : ` <span style="font-size:0.7em;opacity:0.8">(${signed(v)}/hr)</span>`;
@@ -23463,8 +23624,11 @@ function exportFinancialsCSV() {
     const s = v === null || v === undefined ? '' : String(v);
     return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
-  const n = v => (v === null || v === undefined) ? '' : Number(v).toFixed(2);
-  const m = v => v ? Number(v).toFixed(2) : '';   // blank where the table shows —
+  // Nothing, to the cent, as the table: a float left by entries that cancel
+  // is 0.00 (or blank), not -0.00. Every other figure as toFixed has it.
+  const nil = v => Math.abs(Number(v) || 0) < 0.005;
+  const n = v => (v === null || v === undefined) ? '' : nil(v) ? '0.00' : Number(v).toFixed(2);
+  const m = v => (!v || nil(v)) ? '' : Number(v).toFixed(2);   // blank where the table shows —
   const plain = v => v ? String(Math.round(v * 100) / 100) : '';   // area and hours, likewise
   const ranged = _finHasRange();
   const lines = [_finColumns(ranged).concat(FIN_WORKED_COLUMNS).map(q).join(',')];
@@ -23488,7 +23652,8 @@ function exportFinancialsCSV() {
   // A ranged export says which range in its name, so two quarters saved side
   // by side are not told apart by opening them.
   const [lo, hi] = _finBounds();
-  const span = ranged ? '-worked-' + (lo || 'start') + '-to-' + (hi || 'now') : '';
+  // What the range keeps, as the heading says: worked or invoiced in it.
+  const span = ranged ? '-worked-or-invoiced-' + (lo || 'start') + '-to-' + (hi || 'now') : '';
   a.download = 'financials-' + _finDivisionLabel().toLowerCase().replace(/[^a-z0-9]+/g, '-') + span + '-' + _finIso(new Date()) + '.csv';
   a.click();
   URL.revokeObjectURL(a.href);
@@ -23501,13 +23666,15 @@ function printFinancials() {
 
   const esc2 = s => String(s === null || s === undefined ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const money  = v => v ? '$' + fmt(v) : '—';
-  const signed = v => v === null ? '—' : (v >= 0 ? '$' + fmt(v) : '-$' + fmt(Math.abs(v)));
-  const pct    = (v, base) => (v !== null && base) ? ` (${(v / base * 100).toFixed(1)}%)` : '';
+  // Nothing, to the cent, and the sign, as the table; a figure as fmt has it.
+  const nil    = v => Math.abs(+v || 0) < 0.005;
+  const money  = v => nil(v) ? '—' : (v < 0 ? '-$' : '$') + fmt(Math.abs(v));
+  const signed = v => v === null ? '—' : nil(v) ? '$' + fmt(0) : v > 0 ? '$' + fmt(v) : '-$' + fmt(Math.abs(v));
+  const pct    = (v, base) => (v !== null && base >= 0.005) ? ` (${nil(v) ? '0.0' : (v / base * 100).toFixed(1)}%)` : '';
   const area   = v => v ? fmt(v, 0) : '—';
   const hours  = v => v ? _finHours(v) : '—';
   const perHr  = v => v === null ? '' : ` (${signed(v)}/hr)`;
-  const tone   = v => v === null ? '' : v >= 0 ? 'pos' : 'neg';
+  const tone   = v => v === null ? '' : nil(v) || v > 0 ? 'pos' : 'neg';
   const ranged = _finHasRange();
   const b      = finBonus;
 
@@ -23521,8 +23688,8 @@ function printFinancials() {
       <td class="n">${money(r.actual)}</td>
       ${ranged ? `<td class="n">${money(r.rangeActual)}</td>` : ''}
       <td class="n">${money(r.projected)}</td>
-      <td class="n ${r.profit    === null ? '' : r.profit    >= 0 ? 'pos' : 'neg'}">${signed(r.profit)}${pct(r.profit, r.contract)}</td>
-      <td class="n ${r.gpEarned  === null ? '' : r.gpEarned  >= 0 ? 'pos' : 'neg'}">${signed(r.gpEarned)}${pct(r.gpEarned, r.earned)}</td>
+      <td class="n ${tone(r.profit)}">${signed(r.profit)}${pct(r.profit, r.contract)}</td>
+      <td class="n ${tone(r.gpEarned)}">${signed(r.gpEarned)}${pct(r.gpEarned, r.earned)}</td>
       <td class="n split">${money(r.invoiced)}</td>
       ${ranged ? `<td class="n">${money(r.rangeInvoiced)}</td>` : ''}
       <td class="n ${tone(r.netProfit)}">${signed(r.netProfit)}${pct(r.netProfit, r.invoiced)}</td>
@@ -24943,8 +25110,10 @@ function closeBidView() {
   _bidMatPopClose();   // its tag is leaving the screen with the table
   // Flush any in-flight debounced bid-item edits (start/target dates, qty,
   // unit cost) before the view closes — otherwise navigating back within
-  // the 600ms debounce window drops the save.
-  _flushPendingProjectSaves();
+  // the 600ms debounce window drops the save. The page stays open, so as
+  // ordinary requests: a big job's whole-job save does not fit the
+  // browser's keepalive allowance, and was refused.
+  _flushPendingProjectSaves({ keepalive: false });
   document.getElementById('bid-fullscreen').style.display = 'none';
   document.getElementById('bid-filter-dd').style.display = 'none';
   bidFilters = {};
@@ -27036,22 +27205,35 @@ const _bootReady = (async () => {
     // still waiting out its debounce, was back on the card, and saved back.
     // The read waits for a tick after they have landed.
     if (_projSavesPending()) return;
+    const prevSig = _lastIndexSig;
     _lastIndexSig = sig;
     const polledTs = _raw?._ts || 0;
-    await loadProjects();
-    // loadProjects() sets _lastProjIndexTs from the index it fetched, so a
-    // value that no longer matches the one we polled means its recovery pass
-    // rewrote the index. Adopt what it wrote — otherwise this tab reads its
-    // own write back as a remote change next tick, and with two tabs open
-    // that self-trigger bounced between them and neither ever settled.
+    const wroteBefore = loadProjects._wrote;
+    // Not read — it failed, or this page changed a job while it was out
+    // (loadProjects): the list in hand stands, and the next tick reads again.
+    if (!(await loadProjects())) { _lastIndexSig = prevSig; return; }
+    // The schedules' completion of any job with none read: every job when this
+    // read is the one that brought them in (boot's having failed), a job a
+    // colleague added, one whose read failed. Projected cost reads it: left
+    // unread, a line whose schedule says done was projected as still running.
+    if (projectsList.some(p => p && p.id && !_bidCsComplete[p.id])) await _loadAllBidCsCompletion();
+    // loadProjects() rewrote the index (its recovery pass, the migration, the
+    // blob rescue): adopt what it wrote — otherwise this tab reads its own
+    // write back as a remote change next tick, and with two tabs open that
+    // self-trigger bounced between them and neither ever settled. Only that
+    // write, which loadProjects records (_wrote). A save of this page's own
+    // made while the reload was finishing moves _lastProjIndexTs too; adopted
+    // as the rewrite, a colleague's change that landed before it was never
+    // read — every later tick matched — and this page's next save of the job
+    // put it back. Not adopted, it costs one reload, which reads it.
     //
     // When it did not rewrite, the signature recorded above still describes
     // the server's index. Deliberately not re-deriving from projectsList
     // here: a project whose blob is missing is dropped from the list but
     // stays in the index, and adopting the shorter list would leave the two
     // permanently unequal — the very mismatch this guard exists to end.
-    if (_lastProjIndexTs !== polledTs) {
-      _lastIndexSig = _indexSig(projectsList.map(p => p.id), _lastProjIndexTs);
+    if (loadProjects._wrote !== wroteBefore) {
+      _lastIndexSig = _indexSig(projectsList.map(p => p.id), loadProjects._wrote);
     }
     if (activeTab === 'home') renderHomeTab();
     if (activeTab === 'info') renderProjectInfoComputed();

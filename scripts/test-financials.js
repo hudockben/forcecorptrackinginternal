@@ -858,8 +858,8 @@ for (const file of FILES) {
   assert('  the totals row carries the range total', xt[0] === 'Totals' && xt[xh.indexOf('Actual in Range')] === '3200.00', xt.join(','));
   assert('  every line has as many cells as the header',
     xl.every(l => l.split(',').length === xh.length), xl.map(l => l.split(',').length).join(' '));
-  assert('  and the filename says which range',
-    /^financials-.*-worked-2026-01-01-to-2026-03-31-\d{4}-\d{2}-\d{2}\.csv$/.test(xq.captured.download), xq.captured.download);
+  assert('  and the filename says which range, and that it keeps the jobs worked or invoiced in it',
+    /^financials-.*-worked-or-invoiced-2026-01-01-to-2026-03-31-\d{4}-\d{2}-\d{2}\.csv$/.test(xq.captured.download), xq.captured.download);
   const xp = load();
   xp.exportFinancialsCSV();
   const xpl = xp.captured.csv.replace(/^﻿/, '').split('\r\n');
@@ -1171,6 +1171,122 @@ for (const file of FILES) {
   assert('the range menu offers a year only invoiced in', menu.includes('label="2023"'), menu.slice(0, 200));
   const y23 = load('y2023').html();
   assert('  and that year holds the job billed in it', tableCols(y23, 'Old Invoice')['Invoiced in Range'] === '$400.00', JSON.stringify(tableCols(y23, 'Old Invoice')));
+
+  console.log('  — a line with no amount —');
+  // Dated before its figure is in, or kept at $0 as a void: it bills nothing,
+  // as on Home and under the card's list. It put a job worked and billed in
+  // 2025 into Q1 2026, and that job's whole-job Contract, Actual, Net Profit
+  // and Bonus into Q1's totals; and it offered a year nothing was billed in.
+  const BLANKS = [...INVOICED,
+    billedJob({ id: 'bl', name: 'Blank Line Job', job: '25020', contract: 250000, bid: 200000,
+      days: [['2025-06-10', 240000]], invoiced: '240000',
+      invoices: [{ id: 'b1', date: '2025-07-01', amount: '240000' }, { id: 'b2', date: '2026-02-10', amount: '' }] }),
+    billedJob({ id: 'vd', name: 'Voided Invoice Job', job: '25021', contract: 90000, bid: 80000,
+      days: [['2025-05-10', 60000]], invoiced: '90000',
+      invoices: [{ id: 'v1', date: '2025-06-01', amount: '90000' }, { id: 'v2', date: '2026-03-02', amount: '0', number: '1003', note: 'void' }] }),
+    billedJob({ id: 'zo', name: 'Void Only', job: '22001', contract: 100, bid: 50,
+      days: [['', 10]], invoiced: '', invoices: [{ id: 'z1', date: '2022-02-10', amount: '0', note: 'void' }] }),
+  ];
+  const loadB = preset => { const m = loadFinancials(file, BLANKS); m.renderFinancials(); if (preset) m.setPreset(preset); return m; };
+  for (const [preset, what] of [['q2026-1', 'Q1 2026'], ['y2026', '2026']]) {
+    const h = loadB(preset).html();
+    assert(`${what}: a job whose only line in it has no amount — blank, or a $0 void — is not in it`,
+      !h.includes('Blank Line Job') && !h.includes('Voided Invoice Job') && h.includes('Woodland Hills'), h.slice(0, 300));
+    const t = tableCols(h, 'Totals'), t0 = tableCols(load(preset).html(), 'Totals');
+    delete t._n; delete t0._n;
+    assert('  nor are its whole-job figures in the range\'s totals', JSON.stringify(t) === JSON.stringify(t0), JSON.stringify([t, t0]));
+  }
+  const bmenu = loadB().rangeOptions(new Date(2026, 10, 30));
+  assert('a year only a line with no amount is dated in is not offered', !bmenu.includes('label="2022"') && bmenu.includes('label="2023"'),
+    bmenu.slice(0, 300));
+
+  console.log('  — a credit —');
+  // A credit memo dated after the job's final bill, keyed as a negative
+  // amount: it counts in its range as any invoice does. It read "$-500.00",
+  // and its Net in Range carried a margin of 100% — the totals' 900% — on a
+  // base that is itself a loss.
+  const CREDITS = [
+    billedJob({ id: 'cr', name: 'Credit Memo Job', job: '25030', contract: 20000, bid: 16000,
+      days: [['2025-06-10', 15000]], invoiced: '19500',
+      invoices: [{ id: 'c1', date: '2025-06-01', amount: '20000' }, { id: 'c2', date: '2026-02-10', amount: '-500', note: 'credit' }] }),
+    billedJob({ id: 'wq', name: 'Worked Q1 Job', job: '25031', contract: 9000, bid: 7000,
+      days: [['2026-02-03', 4000]], invoiced: '1000', invoices: [{ id: 'q1', date: '2025-11-01', amount: '1000' }] }),
+  ];
+  const mc = loadFinancials(file, CREDITS);
+  mc.renderFinancials();
+  mc.setPreset('q2026-1');
+  const hc = mc.html(), cr = tableCols(hc, 'Credit Memo Job'), ct = tableCols(hc, 'Totals');
+  assert('Q1 2026, a credit the only line dated in it: Invoiced in Range -$500.00, the sign first; Net in Range -$500.00, no margin on that negative base',
+    cr['Invoiced in Range'] === '-$500.00' && cr['Net in Range'] === '-$500.00', JSON.stringify(cr));
+  assert('  the totals alike: -$500.00 billed in the range, -$4,500.00 net, no margin',
+    ct['Invoiced in Range'] === '-$500.00' && ct['Net in Range'] === '-$4,500.00', JSON.stringify(ct));
+  assert('  a positive base keeps its margin: the whole job\'s Net Profit, $4,500.00 on $19,500.00 invoiced (23.1%)',
+    cr['Net Profit'] === '$4,500.00 (23.1%)' && cr['Invoiced'] === '$19,500.00', JSON.stringify(cr));
+  mc.printFinancials();
+  const pc = mc.captured.print;
+  assert('  the printout alike: no "$-", no margin on the credit or the totals',
+    pc.includes('-$500.00') && !pc.includes('$-') && !pc.includes('-$500.00 (100.0%)') && !pc.includes('-$4,500.00 (900.0%)'),
+    (pc.match(/.{40}\$-.{40}|.{40}\(100\.0%\).{10}|.{40}\(900\.0%\).{10}/g) || []).join(' | '));
+
+  console.log('  — a cost that nets to nothing —');
+  // Entries that cancel (a return keyed as a negative) leave a float such as
+  // -5.7e-14. It read "-$0.00" ("$-0.00" before), where an exact 0 reads —,
+  // and "-0.00" in the export, where an exact 0 is blank.
+  const NETTED = [dated({ id: 'nz', name: 'Netted Job', job: '25040', contract: 5000, bid: 4000,
+    days: [['2026-02-03', 100.1], ['2026-02-04', 200.2], ['2026-02-05', -300.3]] })];
+  const mz = loadFinancials(file, NETTED);
+  mz.renderFinancials();
+  const hz = mz.html(), zr = tableCols(hz, 'Netted Job'), zt = tableCols(hz, 'Totals');
+  assert('a job whose entries net to a float\'s leftover: its Actual reads —, as an exact 0 does, in its row and the totals',
+    zr['Actual'] === '—' && zt['Actual'] === '—' && !hz.includes('-$0.00') && !hz.includes('$-0.00'), JSON.stringify([zr['Actual'], zt['Actual']]));
+  mz.printFinancials();
+  assert('  the printout alike', !mz.captured.print.includes('-$0.00') && !mz.captured.print.includes('$-0.00'),
+    (mz.captured.print.match(/.{30}-\$?0\.00.{10}|.{30}\$-0\.00.{10}/g) || []).join(' | '));
+  mz.exportFinancialsCSV();
+  const zl = mz.captured.csv.replace(/^﻿/, '').split('\r\n'), zh = zl[0].split(',');
+  const zrow = (zl.find(x => x.startsWith('Netted Job,') || x.startsWith('"Netted Job')) || '').split(',');
+  assert('  and the export leaves it blank, not -0.00', zrow[zh.indexOf('Actual')] === '' && !zl.join('\n').includes('-0.00'),
+    zrow.join(','));
+
+  console.log('  — each figure as on the job\'s own page —');
+  // The cent decides only "nothing" and the sign. Rounded to the cent first, a
+  // negative half-cent lost one: -$25.125 read -$25.12, where the job's own
+  // page and the export before said -$25.13.
+  const HALF = [
+    job({ id: 'hc', name: 'Half Cent Job', job: '1050', status: 'Complete', contract: 1000, bid: 900, actual: 1025.125 }),
+    // Billed at cost: its entries add up to 705.8000000000001.
+    job({ id: 'ac', name: 'At Cost Job', job: '1051', status: 'Complete', contract: 705.8, bid: 700, actual: 137.1 + 568.7 }),
+  ];
+  const mh = loadFinancials(file, HALF);
+  mh.renderFinancials();
+  const hh = mh.html(), hcr = tableCols(hh, 'Half Cent Job'), acr = tableCols(hh, 'At Cost Job');
+  const acRow = hh.slice(hh.lastIndexOf('<tr', hh.indexOf('At Cost Job')), hh.indexOf('</tr>', hh.indexOf('At Cost Job')));
+  assert('a negative half-cent reads as on the job\'s own page: Projected Profit -$25.13',
+    /^-\$25\.13 /.test(hcr['Projected Profit']), JSON.stringify(hcr['Projected Profit']));
+  assert('  a job billed at cost: Projected Profit and GP Earned $0.00 (0.0%), in green — not -0.0%, not red',
+    acr['Projected Profit'] === '$0.00 (0.0%)' && acr['GP Earned to Date'] === '$0.00 (0.0%)' && !acRow.includes('var(--red)'),
+    JSON.stringify([acr['Projected Profit'], acr['GP Earned to Date']]));
+  mh.printFinancials();
+  const hp = mh.captured.print;
+  assert('  the printout alike: -$25.13, and $0.00 (0.0%) in the at-cost row, none of it red',
+    hp.includes('-$25.13') && !hp.includes('-0.0%') && !/class="n neg">\$0\.00/.test(hp), (hp.match(/.{30}(-0\.0%|neg">\$0\.00).{10}/g) || []).join(' | '));
+  mh.exportFinancialsCSV();
+  const hl = mh.captured.csv.replace(/^﻿/, '').split('\r\n'), hhd = hl[0].split(',');
+  const hrow = name => (hl.find(x => x.startsWith(name + ',') || x.startsWith('"' + name)) || '').split(',');
+  assert('  and the export: -25.13, and 0.00 for the at-cost job\'s profits',
+    hrow('Half Cent Job')[hhd.indexOf('Projected Profit')] === '-25.13' && hrow('At Cost Job')[hhd.indexOf('Projected Profit')] === '0.00'
+      && hrow('At Cost Job')[hhd.indexOf('GP Earned to Date')] === '0.00',
+    JSON.stringify([hrow('Half Cent Job')[hhd.indexOf('Projected Profit')], hrow('At Cost Job')[hhd.indexOf('Projected Profit')]]));
+  // Nets that cancel in the totals: billed 100.10 over, 200.20 over and 300.30 under.
+  const NETS = ['1100.10', '1200.20', '699.70'].map((b, i) => billedJob({ id: 'n' + i, name: 'Net Job ' + i, job: '106' + i,
+    contract: 2000, bid: 1500, days: [['2026-02-0' + (i + 1), 1000]], invoiced: b,
+    invoices: [{ id: 'nl' + i, date: '2026-03-0' + (i + 1), amount: b }] }));
+  const mn = loadFinancials(file, NETS);
+  mn.renderFinancials();
+  const nt = tableCols(mn.html(), 'Totals');
+  mn.printFinancials();
+  assert('  nets that cancel in the totals: Net Profit $0.00 (0.0%), in the table and the printout',
+    nt['Net Profit'] === '$0.00 (0.0%)' && !mn.captured.print.includes('-0.0%'), JSON.stringify(nt['Net Profit']));
 
   console.log('  — export —');
   m26.exportFinancialsCSV();

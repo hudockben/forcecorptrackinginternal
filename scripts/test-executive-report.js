@@ -923,6 +923,41 @@ const res = {
   if (perProjectQueries) fail(`${perProjectQueries} per-project trucking queries still run`);
   else pass('the per-project trucking queries are no longer issued');
 
+  // A job list that is there and empty is a job list: the division has no
+  // job, every one deleted. The old single list, from before each job had a
+  // blob of its own, is read only when there is no list at all, as the pages
+  // read it (loadProjects). Read for an empty one, a deleted job's old copy
+  // was in the executive report, Mathis's digests and the nightly snapshot,
+  // while the page showed no job.
+  {
+    const OLD = [{ id: 'old1', 'project-name': 'Hempfield (2024 single-list copy)', status: 'In Progress' }];
+    const store = new Map();
+    const stub = (strings, ...values) => {
+      const q = strings.join('?').toLowerCase().replace(/\s+/g, ' ').trim();
+      if (q.startsWith('select value from app_data where key =')) {
+        return Promise.resolve(store.has(values[0]) ? [{ value: store.get(values[0]) }] : []);
+      }
+      if (q.startsWith('select key, value from app_data where key = any')) {
+        return Promise.resolve(values[0].filter(k => store.has(k)).map(k => ({ key: k, value: store.get(k) })));
+      }
+      return Promise.resolve([]);
+    };
+    for (const [div, read] of [['turf', handler.readTurfProjects], ['paving', handler.readPavingProjects], ['kiewit', handler.readKiewitProjects]]) {
+      const K = handler.PROJECT_KEYS[div];
+      store.clear();
+      store.set(`${COMPANY}:${K.legacy}`, OLD);
+      store.set(`${COMPANY}:${K.index}`, { ids: [], _ts: 5000 });
+      const empty = await read(stub, COMPANY), emptyFive = await read(stub, COMPANY, { limit: 5 });
+      if (empty.length || emptyFive.length) {
+        fail(`${div}: an empty job list read the old single list: ${JSON.stringify(empty.concat(emptyFive).map(p => p['project-name']))}`);
+      } else pass(`${div}: an empty job list is no job — the old single list is not read for it`);
+      store.delete(`${COMPANY}:${K.index}`);
+      const none = await read(stub, COMPANY);
+      if (none.length !== 1 || none[0].id !== 'old1') fail(`${div}: with no job list at all, the old single list was not read: ${JSON.stringify(none)}`);
+      else pass(`${div}: with no job list at all, the old single list still is (a company from before per-job storage)`);
+    }
+  }
+
   if (failed) {
     console.error('\n❌ ' + failed + ' assertion(s) failed');
     process.exit(1);

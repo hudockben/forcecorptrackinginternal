@@ -61,8 +61,9 @@ function structuralChecks(file, projectKeyPrefix, indexKey) {
   const flushFn = src.match(/function _flushPendingProjectSaves[\s\S]+?\n\}\n/);
   assert('flush drains _biSavePending',                !!flushFn && /Object\.keys\(_biSavePending\)/.test(flushFn[0]));
   // (tracker.html: keepalive as the page goes, ordinary requests on leaving the bid view.)
-  assert('flush calls _doBidItemPut with keepalive',   !!flushFn && (/_doBidItemPut\(projId, biId, true\)/.test(flushFn[0])
-    || (/_doBidItemPut\(projId, biId, keepalive\)/.test(flushFn[0]) && /const keepalive = !\(opts && opts\.keepalive === false\);/.test(flushFn[0]))));
+  // Keepalive as the page goes (while it fits beside what is out: _doBidItemPut).
+  assert('flush calls _doBidItemPut with keepalive',   !!flushFn && /_doBidItemPut\(projId, biId, keepalive\)/.test(flushFn[0])
+    && /const keepalive = !\(opts && opts\.keepalive === false\);/.test(flushFn[0]));
   assert('flush still hooks beforeunload',             /beforeunload['"], _flushPendingProjectSaves/.test(src));
   assert('flush still hooks visibilitychange',         /visibilitychange['"][\s\S]+_flushPendingProjectSaves/.test(src));
   // closeBidView should still flush before tearing down the view
@@ -72,7 +73,8 @@ function structuralChecks(file, projectKeyPrefix, indexKey) {
   assert('_doBidItemPut sends body {bidItem, ts}',     !!putFn && /JSON\.stringify\(\{ bidItem: item, ts \}\)/.test(putFn[0]));
   assert('_doBidItemPut updates _lastProjIndexTs',     !!putFn && /_lastProjIndexTs\s*=\s*ts/.test(putFn[0]));
   assert(`_doBidItemPut uses ${projectKeyPrefix}`,     !!putFn && new RegExp(projectKeyPrefix).test(putFn[0]));
-  assert('_doBidItemPut sets keepalive when asked',    !!putFn && /if \(keepalive\) init\.keepalive = true/.test(putFn[0]));
+  assert('_doBidItemPut sets keepalive when asked, while it fits beside what is out',    !!putFn
+    && /const release = keepalive \? _keepaliveTake\(init\.body\) : null;\s*if \(release\) init\.keepalive = true;/.test(putFn[0]));
   assert('_doBidItemPut hits /api/bid-items',          !!putFn && /\$\{API_BASE\}\/bid-items/.test(putFn[0]));
   assert('  URL encodes id / projectId / projectKey',  !!putFn && /encodeURIComponent\(biId\)[\s\S]+encodeURIComponent\(projId\)[\s\S]+encodeURIComponent\(projectKey\)/.test(putFn[0]));
   // Fallback on 404 → saveProject (so a brand-new project still saves)
@@ -142,6 +144,7 @@ function makeSandbox(prefix) {
     projectsList:        [projects.p1],
     _lastProjIndexTs:    0,
     _saveProjTimers:     {},
+    _projSaveSeq:        0,      // each change to the jobs, numbered (loadProjects)
     _projectsLoaded:     true,   // the job list has been read from the server
     _biSaveTimers:       {},
     _biSavePending:      {},
@@ -202,6 +205,9 @@ function evalBidItemBlock(ctx, file, projectKeyVar, indexKey) {
   // Paving and Kiewit count the job saves out to the server instead.
   const outHelper = src.match(/\nfunction _projSaveOut\([\s\S]+?\n\}\n/);
   if (outHelper) vm.runInContext('var _projSavesOut = 0;' + outHelper[0], ctx);
+  // What goes as keepalive asks what the page has out (_keepaliveTake, by apiPut).
+  const take = src.match(/\nfunction _keepaliveTake\([\s\S]+?\n\}\n/);
+  if (take) vm.runInContext(take[0], ctx);
   vm.runInContext(block, ctx);
 }
 
