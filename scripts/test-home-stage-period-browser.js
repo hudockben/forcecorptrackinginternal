@@ -37,8 +37,9 @@
  *     that a completed job filed under an earlier year with Set years, every
  *     entry dated after that year, counts its entries in that year; the Set
  *     years panel says that a job filed by hand keeps the month of its own
- *     date, and that such a completed job counts its entries on Cost Booked in
- *     that year, with no month, and so any entry added to it later that is
+ *     date, and that such a completed job counts its entries in that year,
+ *     with the job on Completed and with no month on Cost Booked, and so any
+ *     entry added to it later that is
  *     dated after that year, a warranty visit too, while one dated in or
  *     before that year puts them all back on their own dates;
  *   - a year: rows by month, newest first ("Mar 2026"), a Month column, each
@@ -165,7 +166,7 @@
  *     first in the stack, over the stage cards, says they could not be
  *     loaded, that the costs and margins there leave them out, and names that
  *     job, whose entries in hand are all dated after its year, as counting its
- *     entries on Cost Booked on their own dates "for now" — not Hand-Filed
+ *     entries on their own dates "for now" — not Hand-Filed
  *     Field, filed under 2026, which has none in hand; the page at its very
  *     top, the line comes into view where it stands, the page not scrolled;
  *     a real choice of 2026 on the year picker, then of Q1 on the part picker
@@ -520,7 +521,7 @@ const BOOK3 = { projects: PROJECTS.concat(G_PROJECTS), rows: ROWS.concat(G_ROWS)
 // the year it is filed under: but for the entries to come, it would count
 // them there. Not Hand-Filed Field, filed under 2026, which has none in hand.
 const LOAD_LINE = 'Daily entries more than 90 days old could not be loaded from the server yet, so the costs and margins '
-  + `here leave them out, and Brookside Field, filed under ${G3_YEAR} with Set years, counts its entries on Cost Booked on `
+  + `here leave them out, and Brookside Field, filed under ${G3_YEAR} with Set years, counts its entries on `
   + 'their own dates for now; the page keeps trying.';
 
 const JOB  = Object.fromEntries(PROJECTS.concat(ADDED, LATER, B2_PROJECTS, G_PROJECTS).map(p => [p.id, p]));
@@ -585,7 +586,11 @@ const costNote = (st, want, name, rows = ROWS) => {
   if (st === 'aw') return '';
   const period = periodOf(name), byMonth = Boolean(period.year), unit = byMonth ? 'month' : 'year';
   const rowOfJob = Object.fromEntries(want[st].flatMap(([k, , ids]) => ids.map(id => [id, k])));
-  let split = 0, out = 0, awayJobs = 0, awayCost = 0;
+  let split = 0, out = 0, awayJobs = 0, awayCost = 0, awayNone = 0;
+  // In a quarter or a month, the jobs of its year with no month: its whole
+  // year's "month not set" row.
+  const yearRows = period.part && YEAR_VIEW[period.year] ? YEAR_VIEW[period.year][st] : [];
+  const noMonth  = new Set(yearRows.filter(([k]) => /\?$/.test(k)).flatMap(([, , ids]) => ids));
   const ids = [...new Set(rows.map(r => r._projectId))].filter(id => stageOfJob(id) === st);
   for (const id of ids) {
     const keys = rows.filter(r => r._projectId === id).map(r => [entryKey(r.date, period), Number(r.total_cost)]);
@@ -594,14 +599,21 @@ const costNote = (st, want, name, rows = ROWS) => {
       if (keys.some(([k]) => k !== null && k !== rowOfJob[id]) || gone) { split++; out += gone; }
     } else if (keys.some(([k]) => k !== null)) {
       awayJobs++; awayCost += keys.filter(([k]) => k !== null).reduce((s, [, c]) => s + c, 0);
+      if (noMonth.has(id)) awayNone++;
     }
   }
   if (!split && !awayJobs) return '';
   const have = n => (n === 1 ? 'has' : 'have'), jobs = n => `${n} job${n === 1 ? '' : 's'}`;
-  const parts = [`${SPEND[st][0].toUpperCase()}${SPEND[st].slice(1)} counts in the ${unit} each daily entry is dated; a job's contract, invoiced and bid budget stay in the ${unit} it ${VERB[st]}.`];
+  const parts = [`${SPEND[st][0].toUpperCase()}${SPEND[st].slice(1)} counts in the ${unit} each daily entry is dated, and invoices in the ${unit} each is dated; a job's contract and bid budget stay in the ${unit} it ${VERB[st]}.`];
   if (split && !byMonth) parts.push(`${jobs(split)} ${have(split)} ${SPEND[st]} dated outside the year ${split === 1 ? 'it' : 'they'} ${VERB[st]} in: hover ${HEAD[st]} to see where it counts.`);
   if (split && byMonth) parts.push(`${jobs(split)} ${VERB[st]} in ${name} ${have(split)} ${SPEND[st]} dated in other months${out ? `, ${money0(out)} of it outside ${name}.` : '.'}`);
-  if (awayJobs) parts.push(`${money0(awayCost)} here is ${SPEND[st]} dated in ${name} on ${jobs(awayJobs)} ${VERB[st]} outside it.`);
+  if (awayJobs) {
+    const outside = awayJobs - awayNone;
+    const whose = !awayNone ? `${jobs(awayJobs)} ${VERB[st]} outside it`
+                : !outside ? `${jobs(awayNone)} in ${period.year} with no month`
+                : `${jobs(awayJobs)}: ${outside} ${VERB[st]} outside it, ${awayNone} in ${period.year} with no month`;
+    parts.push(`${money0(awayCost)} here is ${SPEND[st]} dated in ${name} on ${whose}.`);
+  }
   if (byMonth) parts.push(`Cost Booked, below, has all the money spent in ${name}.`);
   return parts.join(' ');
 };
@@ -664,6 +676,8 @@ const V_JUL_2025 = { done: [], ip: [], aw: [] };
 const V_2024 = { done: [['2024-10', 'Oct 2024', ['c12']]], ip: [], aw: [] };
 // 2023: no job counts in it, one older entry is dated in it.
 const V_2023 = { done: [], ip: [], aw: [] };
+// Each year's whole view, for the jobs of the year with no month.
+const YEAR_VIEW = { 2026: V_2026, 2025: V_2025, 2024: V_2024, 2023: V_2023 };
 // Q1 2026 once a poll has brought the job added to the index.
 const V_Q1_ADDED = { ...V_Q1_2026,
   done: [['2026-03', 'Mar 2026', ['c1', 'c2', 'c3']], ['2026-02', 'Feb 2026', ['c20']], ['2026-01', 'Jan 2026', ['c4']]] };
@@ -694,14 +708,14 @@ const MONTH_TIP = {
 };
 // In Progress's breakdowns with 2026 chosen say of the month what its card's
 // tooltip does: its Jobs total, and a month row's.
-const IP_TOT_HOW = `${MONTH_TIP.ip} Each job counts in its one month: its contract, invoiced and bid budget with it, while its spend counts in the month each daily entry is dated. Only the jobs whose start date falls in 2026 are `
+const IP_TOT_HOW = `${MONTH_TIP.ip} Each job counts in its one month: its contract and bid budget with it, while its spend counts in the month each daily entry is dated, and its invoices in the month each is dated. Only the jobs whose start date falls in 2026 are `
   + 'here, with the rest of 2026\'s, those with no month, in the "month not set" row.';
-const IP_ROW_HOW = `${MONTH_TIP.ip} The contract, invoiced and bid budget on this row are these jobs'; spend counts in the month each daily entry is dated, whatever job it is on.`;
-const DONE_ROW_HOW = `${MONTH_TIP.done} The contract, invoiced and bid budget on this row are these jobs'; cost counts in the month each daily entry is dated, whatever job it is on.`;
-const doneTotHow = n => `${MONTH_TIP.done} Each job counts in its one month: its contract, invoiced and bid budget with it, while its cost counts in the month each daily entry is dated. Only the jobs whose finish date falls in ${n} `;
+const IP_ROW_HOW = `${MONTH_TIP.ip} The contract and bid budget on this row are these jobs'; spend counts in the month each daily entry is dated, and invoices in the month each is dated, whatever job they are on.`;
+const DONE_ROW_HOW = `${MONTH_TIP.done} The contract and bid budget on this row are these jobs'; cost counts in the month each daily entry is dated, and invoices in the month each is dated, whatever job they are on.`;
+const doneTotHow = n => `${MONTH_TIP.done} Each job counts in its one month: its contract and bid budget with it, while its cost counts in the month each daily entry is dated, and its invoices in the month each is dated. Only the jobs whose finish date falls in ${n} `;
 // The year picker's tooltip: Cost Booked counts the entries of a completed job
 // filed under an earlier year with Set years, every one dated after it, there.
-const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this period, with the cost dated in it, and Cost Booked to the entries dated in it, '
+const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this period, with the cost and invoices dated in it, and Cost Booked to the entries dated in it, '
                  + 'except a completed job filed under an earlier year with Set years whose every entry is dated after that year: '
                  + 'its entries count in that year';
 // The Set years panel's first words: what filing a job by hand changes, and
@@ -711,8 +725,8 @@ const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this perio
 const SET_YEARS_INTRO = 'Choose the year a job counts in on the Home tab — tick several and move them together, or set one at a '
   + 'time. Its Start Date, Projected Completion and daily entries are not changed, and it keeps the month of its own date — a '
   + 'completed job\'s Projected Completion, another\'s Start Date — where that falls in the year. A completed job filed under a '
-  + 'year that every one of its daily entries is dated after — history keyed in late — counts them on Cost Booked in that '
-  + 'year, with no month, and so any entry added to it later that is dated after that year, a warranty visit too; one dated '
+  + 'year that every one of its daily entries is dated after — history keyed in late — counts them in that year, with the '
+  + 'job on Completed and with no month on Cost Booked, and so any entry added to it later that is dated after that year, a warranty visit too; one dated '
   + 'in or before that year puts them all back on their own dates. From dates goes back to reading the job\'s dates.';
 // The notes on a year's jobs with no month, which say why: filed by hand, no
 // date of the stage's own kind that says when it happened, or a month that
@@ -1336,8 +1350,8 @@ async function run(browser, cfg) {
     headAll && same(headAll.filters, ['', thisYear]) && same(headAll.names, yearJobs(thisYear)) && headAll.closed,
     headAll && `${JSON.stringify(headAll.filters)}: ${headAll.names.length} listed`);
   ok('  the Set years panel says a job filed by hand keeps the month of its own date where that falls in the year, and that '
-    + 'a completed job filed under a year every one of its entries is dated after counts them on Cost Booked there, with no '
-    + 'month, "and so any entry added to it later that is dated after that year, a warranty visit too; one dated in or before '
+    + 'a completed job filed under a year every one of its entries is dated after counts them there, with the job on Completed and with no '
+    + 'month on Cost Booked, "and so any entry added to it later that is dated after that year, a warranty visit too; one dated in or before '
     + 'that year puts them all back on their own dates"',
     headAll && headAll.intro === SET_YEARS_INTRO, headAll && JSON.stringify(headAll.intro));
 
@@ -1413,10 +1427,10 @@ async function run(browser, cfg) {
   // started in 2026 with spend in later months, and Latrobe Multi, started
   // in 2025, brings $50,000 dated Jan 15.
   const NOTE_26 = {
-    done: 'Cost counts in the month each daily entry is dated; a job\'s contract, invoiced and bid budget stay in the month it '
+    done: 'Cost counts in the month each daily entry is dated, and invoices in the month each is dated; a job\'s contract and bid budget stay in the month it '
       + 'finished. 8 jobs finished in 2026 have cost dated in other months, $800,000 of it outside 2026. $60,000 here is cost '
       + 'dated in 2026 on 1 job finished outside it. Cost Booked, below, has all the money spent in 2026.',
-    ip: 'Spend counts in the month each daily entry is dated; a job\'s contract, invoiced and bid budget stay in the month it '
+    ip: 'Spend counts in the month each daily entry is dated, and invoices in the month each is dated; a job\'s contract and bid budget stay in the month it '
       + 'started. 2 jobs started in 2026 have spend dated in other months. $50,000 here is spend dated in 2026 on 1 job started '
       + 'outside it. Cost Booked, below, has all the money spent in 2026.',
   };
@@ -1675,9 +1689,21 @@ async function run(browser, cfg) {
     // is in 2026 with no month.
     gotOct && !octBad.length
     && noteOf(vOct, 'done') === [OUT_NOTE_2026.done('October 2026'), costNote('done', V_OCT_2026, 'October 2026')].filter(Boolean).join(' ')
-    && /\$80,000 here is cost dated in October 2026 on 1 job finished outside it\./.test(noteOf(vOct, 'done'))
+    && /\$80,000 here is cost dated in October 2026 on 1 job in 2026 with no month\./.test(noteOf(vOct, 'done'))
     && noteOf(vOct, 'ip').includes(OUT_NOTE_2026.ip('October 2026')),
     `${octBad.slice(0, 4).join(' | ')} / ${noteOf(vOct, 'done')} / ${noteOf(vOct, 'ip')}`);
+  // Its breakdown names that job by its own row, "2026, month not set", and
+  // says it is not counted in October — not that it finished in another month.
+  await clickFig(page, 'done|2026-10|actual');
+  const octTip = await page.evaluate(() => {
+    const t = document.querySelector('.stage-tip.pinned');
+    const tx = e => (e ? e.textContent.replace(/\s+/g, ' ').trim() : '');
+    return t ? { note: tx(t.querySelector('.stage-tip-note')), subs: [...t.querySelectorAll('tbody .stage-tip-sub')].map(tx) } : null;
+  });
+  await closeTip(page);
+  ok('  its breakdown names that job "finished in 2026, month not set", and says it is not counted in Oct 2026, not that it finished in another month',
+    !!octTip && octTip.subs.includes('finished in 2026, month not set — only its cost dated here counts here')
+    && octTip.note.includes('1 job not counted in Oct 2026 adds only its cost dated here.'), JSON.stringify(octTip));
 
   // ── Either side of a New Year ──
   const gotDec = await pick(page, 'year', '2025') && await pick(page, 'part', '12');
@@ -2789,7 +2815,7 @@ async function failingRows(browser, cfg) {
     ok('a line first in the stack, over the stage cards, set apart by a yellow left border, says the older entries could not be '
       + 'loaded, that the costs and margins there leave them out, and names the completed job filed with Set years whose entries '
       + 'in hand are all dated after that year — not Hand-Filed Field, which has none in hand: "Daily entries more than 90 days '
-      + `old could not be loaded … and Brookside Field, filed under ${G3_YEAR} with Set years, counts its entries on Cost Booked `
+      + `old could not be loaded … and Brookside Field, filed under ${G3_YEAR} with Set years, counts its entries `
       + 'on their own dates for now; the page keeps trying."',
       failedIn && l0.first && l0.count === 1 && l0.text === LOAD_LINE && l0.border === LINE_BORDER,
       `${lineText(l0)}${l0.count ? `; left border ${l0.border}` : ''}`);
@@ -2879,7 +2905,7 @@ async function failingRows(browser, cfg) {
     ok('  and In Progress\'s basis and Year column tooltips, and its Jobs breakdown, read the year so: "…else its first daily '
       + 'entry of work (with none yet, its first daily entry)…"',
       vAll.ip && vAll.ip.basisTip === YEAR_TIP.ip && vAll.ip.headTip === YEAR_TIP.ip && totAll
-      && totAll.how === `${YEAR_TIP.ip} Each job counts in its one year: its contract, invoiced and bid budget with it, while its spend counts in the year each daily entry is dated.`,
+      && totAll.how === `${YEAR_TIP.ip} Each job counts in its one year: its contract and bid budget with it, while its spend counts in the year each daily entry is dated, and its invoices in the year each is dated.`,
       `basis: "${vAll.ip && vAll.ip.basisTip}" / Year: "${vAll.ip && vAll.ip.headTip}" / how: "${totAll && totAll.how}"`);
     ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
   } finally {
