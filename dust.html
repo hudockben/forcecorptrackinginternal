@@ -3026,7 +3026,8 @@
     function _noteTyped(typed, key, before, now) {
       if (!typed.has(key)) typed.set(key, before);
       const was = typed.get(key);
-      if (String(was == null ? '' : was) === String(now == null ? '' : now)) typed.delete(key);
+      // As the box shows them: a 0 renders as an empty box.
+      if (String(was || '') === String(now || '')) typed.delete(key);
     }
 
     /**
@@ -3075,6 +3076,12 @@
         if (own) {
           if (_putLost(r.status)) _rowsLostSeq = Math.max(_rowsLostSeq, seq);
           else _rowsAnsweredSeq = Math.max(_rowsAnsweredSeq, seq);
+        } else if (r.ok) {
+          // An import's rows, taken: they hold every row of the book, which
+          // they become (rows = merged) — an earlier save that got no answer
+          // and every number typed are carried by them.
+          _rowsAnsweredSeq = Math.max(_rowsAnsweredSeq, seq);
+          _rowsTyped.clear();
         }
         if (r.ok) {
           // Only clear ids we actually sent — newly deleted rows during the
@@ -3092,6 +3099,14 @@
               const goneSet = new Set(gone.map(String));
               for (let i = rows.length - 1; i >= 0; i--) {
                 if (goneSet.has(String(rows[i].id))) rows.splice(i, 1);
+              }
+              // And from an import's rows, which the page takes up next
+              // (rows = merged): left there, the row came back, and
+              // Intercompany billed the haul payroll had just un-approved.
+              if (dustRows !== rows) {
+                for (let i = dustRows.length - 1; i >= 0; i--) {
+                  if (goneSet.has(String(dustRows[i].id))) dustRows.splice(i, 1);
+                }
               }
               gone.forEach(id => icSentMapDust.delete(id));
               renderTable();
@@ -6265,7 +6280,11 @@
         // Ends as the debounce would have — the dot says how it went.
         saveDustRows(rows, { keepalive: true }).then(ok => _flushDot(ok, gen));
       }
-      if (rowsWaiting || pmSaveTimer != null || _configPutInFlight > 0 || _configUnsent()) dustConfigPut({ keepalive: true });
+      // Its answer paints the dot too: left out, an error from an earlier
+      // config save that this one put right stayed up.
+      if (rowsWaiting || pmSaveTimer != null || _configPutInFlight > 0 || _configUnsent()) {
+        dustConfigPut({ keepalive: true }).then(body => _flushDot(body != null, gen));
+      }
     }
 
     // A config edit of this tab's the server has not taken: lists in a save
@@ -7915,9 +7934,12 @@
       const row = obRows[idx];
       if (!row || !obIsInjectedRow(row)) return;
       if (_obPriceVal(value) === null) return;
-      _noteTyped(_obTyped, row.id + '|' + OB_PRICE_OVERRIDE, row[OB_PRICE_OVERRIDE], value);   // a hide or close sends it
+      const before = row[OB_PRICE_OVERRIDE];
       row[OB_PRICE_OVERRIDE] = value;
       _obApplyPriceOverride(row);
+      // A hide or close sends it — compared as stored once applied: typed
+      // back to payroll's own price, the override is empty again.
+      _noteTyped(_obTyped, row.id + '|' + OB_PRICE_OVERRIDE, before, row[OB_PRICE_OVERRIDE]);
       _obMarkOverrideDirty(row, OB_PRICE_OVERRIDE);
       const note = document.getElementById(`ob-price-ovr-${idx}`);
       if (note) note.innerHTML = _obPriceNote(row, idx);
@@ -8031,9 +8053,10 @@
       const row = obRows[idx];
       if (!row || !obIsInjectedRow(row)) return;
       if (_obPriceVal(value) === null) return;
-      _noteTyped(_obTyped, row.id + '|' + OB_TRK_RATE_OVERRIDE, row[OB_TRK_RATE_OVERRIDE], value);
+      const before = row[OB_TRK_RATE_OVERRIDE];
       row[OB_TRK_RATE_OVERRIDE] = value;
       _obApplyTrkRateOverride(row);
+      _noteTyped(_obTyped, row.id + '|' + OB_TRK_RATE_OVERRIDE, before, row[OB_TRK_RATE_OVERRIDE]);
       _obMarkOverrideDirty(row, OB_TRK_RATE_OVERRIDE);
       const note = document.getElementById(`ob-trate-ovr-${idx}`);
       if (note) note.innerHTML = _obTrkRateNote(row, idx);
@@ -8130,10 +8153,11 @@
     function _obLiveSet(idx, field, value) {
       if (!obRows[idx]) return;
       if (obIsInjectedRow(obRows[idx]) && !OB_TAB_FIELDS.includes(field)) return;
-      _noteTyped(_obTyped, obRows[idx].id + '|' + field, obRows[idx][field], value);
+      const before = obRows[idx][field];
       obRows[idx][field] = value;
       if (field === OB_PRICE_OVERRIDE) _obApplyPriceOverride(obRows[idx]);
       if (field === OB_TRK_RATE_OVERRIDE) _obApplyTrkRateOverride(obRows[idx]);
+      _noteTyped(_obTyped, obRows[idx].id + '|' + field, before, obRows[idx][field]);
       if (field === OB_PRICE_OVERRIDE || field === OB_TRK_RATE_OVERRIDE) _obMarkOverrideDirty(obRows[idx], field);
       if (OB_CALC_FIELDS.includes(field)) {
         obRefreshCalcCells(idx);

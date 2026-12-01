@@ -529,8 +529,12 @@ const icEntry = (sourceId, over = {}) => ({
     assert('pollTruckDivision is still findable', !!pollBlock);
     assert('the poll sets it next to the assignment',
       !!pollBlock && /_divEntriesLoaded = true;\s*\n\s*divEntries = inEntries;/.test(pollBlock[1]));
-    assert('and never earlier in the cycle',
-      !!pollBlock && pollBlock[1].indexOf('_divEntriesLoaded') > pollBlock[1].indexOf('if (_isEditing()) return;'));
+    // Or where the read is found to equal what the tab holds (an empty
+    // division read after a failed first load): the rows are the server's
+    // there too. Never before the read is compared with them.
+    const setsAt = !!pollBlock ? [...pollBlock[1].matchAll(/_divEntriesLoaded = true;/g)].map(m => m.index) : [];
+    const sameAt = !!pollBlock ? pollBlock[1].indexOf('if (!entriesChanged && !listsChanged)') : -1;
+    assert('and never earlier in the cycle', setsAt.length > 0 && sameAt > 0 && setsAt.every(i => i > sameAt));
 
     assert('the tab still refuses to delete a payroll row',
       /function deleteRow\(id\)[\s\S]{0,400}?startsWith\('tst-'\)\) return;/.test(PAGE));
