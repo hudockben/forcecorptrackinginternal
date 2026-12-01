@@ -3632,6 +3632,72 @@ for (const file of STAGE_FILES) {
     () => ['done', 'ip', 'aw'].every(k => BUCKET_FIELDS.every(f => view(ALL, BT)[k].totals[f] === BT[k][f])),
     () => ['done', 'ip'].map(k => BUCKET_FIELDS.map(f => `${k}.${f} ${view(ALL, BT)[k].totals[f]} vs ${BT[k][f]}`).join(', ')).join(' | '));
 
+  // Invoices by their dates (the user's call, 2026-12-01): each invoice counts
+  // in the year, or month, it is dated, on every stage, as Invoiced vs Cost
+  // counts it; one with no date — Invoiced to Date keyed in before invoices
+  // were dated — with its job. A line of invoices alone carries no profit.
+  const billedJob = (o, inv) => ({ ...dated(o),
+    invoices: inv.map(([date, amount], i) => ({ id: `${o.id}-${i}`, date, amount: String(amount), number: '', note: '' })) });
+  const INV_BOOK = [
+    billedJob({ id: 'iv1', name: 'Billed Over Years', status: 'Complete', contract: 200000, bid: 150000, actual: 0, projected: 50000,
+                end: '2026-06-30', days: ['2026-03-01'], costs: [50000] },
+              [['2025-12-10', 40000], ['2026-04-15', 100000], ['', 20000]]),
+    billedJob({ id: 'iv2', name: 'Paid Ahead', status: 'Awarded', contract: 600000, bid: 450000, actual: 0, projected: 450000,
+                start: '2027-03-15' }, [['2026-10-01', 60000]]),
+    billedJob({ id: 'iv3', name: 'Billed And Credited', status: 'In Progress', contract: 100000, bid: 80000, actual: 0, projected: 80000,
+                start: '2026-02-01', days: ['2026-02-05'], costs: [30000] },
+              [['2026-05-01', 25000], ['2026-07-01', 10000], ['2026-07-02', -10000]]),
+    { ...dated({ id: 'iv4', name: 'Legacy Billed', status: 'Complete', contract: 90000, bid: 70000, actual: 0, projected: 60000,
+                 end: '2024-05-01', days: ['2024-04-01'], costs: [60000] }), invoiced: '85000' },
+  ];
+  const IVT = aggregateStages(file, INV_BOOK).stageTotals;
+  const iv = (p, st) => view(p, IVT)[st];
+  const lineIn = (c, id) => (c ? c.list.find(j => j.id === id) : null);
+  const invText = rows => JSON.stringify(Object.fromEntries(Object.entries(rows).map(([k, c]) => [k, [c.jobs, Math.round(c.actual), Math.round(c.invoiced)]])));
+  check('an invoice counts in the year it is dated: Billed Over Years, finished in 2026, has its 12/10/2025 invoice in Completed\'s 2025 — a line of invoices alone, with no profit — its 2026 one and the one with no date in 2026, and all of it in the totals',
+    () => {
+      const v = iv(ALL, 'done'), a = lineIn(v.rows['2025'], 'iv1'), b = lineIn(v.rows['2026'], 'iv1'), t = lineIn(v.totals, 'iv1');
+      return !!a && !!b && !!t && a.jobs === 0 && near(a.invoiced, 40000) && a.invLine === true && a.costLine === false
+        && a.withContract === 0 && a.gpLines === 0 && a.profit === 0 && a.cost === null && a.actual === 0
+        && b.jobs === 1 && near(b.invoiced, 120000) && near(b.invTotal, 160000) && near(b.invNoDate, 20000)
+        && same(b.invPieces, [['2025', 40000], ['2026', 100000]])
+        && near(t.invoiced, 160000) && near(v.totals.invoiced, 160000 + 85000) && v.invSplit === 1 && v.invAwayJobs === 0;
+    }, () => invText(iv(ALL, 'done').rows));
+  check('  a job keyed in before invoices were dated keeps its Invoiced to Date with it, in 2024, its year: no split',
+    () => { const v = iv(ALL, 'done'), l = lineIn(v.rows['2024'], 'iv4');
+      return !!l && near(l.invoiced, 85000) && near(l.invNoDate, 85000) && same(l.invPieces, []) && near(v.rows['2024'].invoiced, 85000); },
+    () => JSON.stringify(lineIn(iv(ALL, 'done').rows['2024'], 'iv4')));
+  check('  2026 by month: its April invoice in Apr 2026, a row of invoices alone; its undated one with it in June; its December 2025 one left out, said on the view',
+    () => {
+      const v = iv(whole('2026'), 'done'), mar = lineIn(v.rows['2026-03'], 'iv1');
+      return near(v.rows['2026-04'].invoiced, 100000) && v.rows['2026-04'].jobs === 0 && v.rows['2026-04'].actual === 0
+        && near(v.rows['2026-06'].invoiced, 20000) && v.rows['2026-06'].jobs === 1
+        && near(v.rows['2026-03'].actual, 50000) && v.rows['2026-03'].invoiced === 0 && !!mar && mar.costLine === true && mar.invLine === false
+        && near(v.totals.invoiced, 120000) && v.invSplit === 1 && near(v.invOutCost, 40000) && v.invAwayJobs === 0;
+    }, () => invText(iv(whole('2026'), 'done').rows));
+  check('  and 2025 holds none of its jobs, only the invoice dated there of a job finished outside it — not its undated one',
+    () => { const v = iv(whole('2025'), 'done');
+      return v.totals.jobs === 0 && near(v.totals.invoiced, 40000) && near(v.rows['2025-12'].invoiced, 40000)
+        && v.invAwayJobs === 1 && near(v.invAwayCost, 40000) && v.awayJobs === 0; },
+    () => invText(iv(whole('2025'), 'done').rows));
+  check('Awarded: a job set to start in 2027, billed ahead in October 2026, has that invoice in 2026 — a row of no job — and none in 2027; whole in the totals',
+    () => {
+      const all = iv(ALL, 'aw'), y26 = iv(whole('2026'), 'aw'), y27 = iv(whole('2027'), 'aw');
+      return near(all.rows['2026'].invoiced, 60000) && all.rows['2026'].jobs === 0 && all.rows['2027'].invoiced === 0 && all.rows['2027'].jobs === 1
+        && near(all.totals.invoiced, 60000) && all.invSplit === 1
+        && near(y26.rows['2026-10'].invoiced, 60000) && y26.invAwayJobs === 1 && near(y26.invAwayCost, 60000)
+        && y27.totals.invoiced === 0 && y27.invSplit === 1 && near(y27.invOutCost, 60000)
+        && near(lineIn(y27.rows['2027-03'], 'iv2').invTotal, 60000);
+    }, () => [invText(iv(ALL, 'aw').rows), invText(iv(whole('2026'), 'aw').rows), invText(iv(whole('2027'), 'aw').rows)].join(' | '));
+  check('  an invoice and its credit in one month net to nothing: no July row for them, and nothing of the job\'s invoices left out',
+    () => { const v = iv(whole('2026'), 'ip');
+      return !v.rows['2026-07'] && near(v.rows['2026-05'].invoiced, 25000) && v.rows['2026-05'].jobs === 0 && near(v.totals.invoiced, 25000)
+        && v.invOutCost === 0; },
+    () => invText(iv(whole('2026'), 'ip').rows));
+  check('  (control) the year aggregation keeps each job\'s invoiced whole',
+    () => near(IVT.done.invoiced, 160000 + 85000) && near(IVT.aw.invoiced, 60000) && near(IVT.ip.invoiced, 25000),
+    () => JSON.stringify([IVT.done.invoiced, IVT.aw.invoiced, IVT.ip.invoiced]));
+
   console.log('\n[drawing a period]');
   check('leaves the year aggregation as it was', () => {
     const before = JSON.stringify({ T, Y });
@@ -6014,7 +6080,7 @@ const NEW_WORDS = [
   ['Awarded\'s month tooltip', 'A job filed under a year by hand takes the month of its Start Date in that year, or has none; so has a job dated by its Projected Completion alone — an entry logged ahead of the start'],
   ['In Progress\'s year tooltip', "yearTip: 'The year the job started: its Start Date, else its Projected Completion, else its first daily entry of work"],
   ['the jobs breakdown\'s', 'with the rest of ${period.year}\'s, those with no month, in the "month not set" row'],
-  ['the year picker\'s title', 'title="Narrow the stages to the jobs whose date falls in this period, with the cost dated in it, and Cost Booked to the entries dated in it, except a completed job filed under an earlier year with Set years whose every entry is dated after that year: its entries count in that year"'],
+  ['the year picker\'s title', 'title="Narrow the stages to the jobs whose date falls in this period, with the cost and invoices dated in it, and Cost Booked to the entries dated in it, except a completed job filed under an earlier year with Set years whose every entry is dated after that year: its entries count in that year"'],
   ['Set years\' intro', 'and it keeps\n      the month of its own date — a completed job\'s Projected Completion, another\'s Start Date — where that falls in the year.\n      A completed job filed under a year that every one of its daily entries is dated after — history keyed in late —\n      counts them in that year, with the job on Completed and with no month on Cost Booked'],
   ['Cost Booked\'s note\'s last words', 'if the entries are warranty or punch-list visits, they already count where they belong.'],
 ];

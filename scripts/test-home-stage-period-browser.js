@@ -604,7 +604,7 @@ const costNote = (st, want, name, rows = ROWS) => {
   }
   if (!split && !awayJobs) return '';
   const have = n => (n === 1 ? 'has' : 'have'), jobs = n => `${n} job${n === 1 ? '' : 's'}`;
-  const parts = [`${SPEND[st][0].toUpperCase()}${SPEND[st].slice(1)} counts in the ${unit} each daily entry is dated; a job's contract, invoiced and bid budget stay in the ${unit} it ${VERB[st]}.`];
+  const parts = [`${SPEND[st][0].toUpperCase()}${SPEND[st].slice(1)} counts in the ${unit} each daily entry is dated, and invoices in the ${unit} each is dated; a job's contract and bid budget stay in the ${unit} it ${VERB[st]}.`];
   if (split && !byMonth) parts.push(`${jobs(split)} ${have(split)} ${SPEND[st]} dated outside the year ${split === 1 ? 'it' : 'they'} ${VERB[st]} in: hover ${HEAD[st]} to see where it counts.`);
   if (split && byMonth) parts.push(`${jobs(split)} ${VERB[st]} in ${name} ${have(split)} ${SPEND[st]} dated in other months${out ? `, ${money0(out)} of it outside ${name}.` : '.'}`);
   if (awayJobs) {
@@ -708,14 +708,14 @@ const MONTH_TIP = {
 };
 // In Progress's breakdowns with 2026 chosen say of the month what its card's
 // tooltip does: its Jobs total, and a month row's.
-const IP_TOT_HOW = `${MONTH_TIP.ip} Each job counts in its one month: its contract, invoiced and bid budget with it, while its spend counts in the month each daily entry is dated. Only the jobs whose start date falls in 2026 are `
+const IP_TOT_HOW = `${MONTH_TIP.ip} Each job counts in its one month: its contract and bid budget with it, while its spend counts in the month each daily entry is dated, and its invoices in the month each is dated. Only the jobs whose start date falls in 2026 are `
   + 'here, with the rest of 2026\'s, those with no month, in the "month not set" row.';
-const IP_ROW_HOW = `${MONTH_TIP.ip} The contract, invoiced and bid budget on this row are these jobs'; spend counts in the month each daily entry is dated, whatever job it is on.`;
-const DONE_ROW_HOW = `${MONTH_TIP.done} The contract, invoiced and bid budget on this row are these jobs'; cost counts in the month each daily entry is dated, whatever job it is on.`;
-const doneTotHow = n => `${MONTH_TIP.done} Each job counts in its one month: its contract, invoiced and bid budget with it, while its cost counts in the month each daily entry is dated. Only the jobs whose finish date falls in ${n} `;
+const IP_ROW_HOW = `${MONTH_TIP.ip} The contract and bid budget on this row are these jobs'; spend counts in the month each daily entry is dated, and invoices in the month each is dated, whatever job they are on.`;
+const DONE_ROW_HOW = `${MONTH_TIP.done} The contract and bid budget on this row are these jobs'; cost counts in the month each daily entry is dated, and invoices in the month each is dated, whatever job they are on.`;
+const doneTotHow = n => `${MONTH_TIP.done} Each job counts in its one month: its contract and bid budget with it, while its cost counts in the month each daily entry is dated, and its invoices in the month each is dated. Only the jobs whose finish date falls in ${n} `;
 // The year picker's tooltip: Cost Booked counts the entries of a completed job
 // filed under an earlier year with Set years, every one dated after it, there.
-const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this period, with the cost dated in it, and Cost Booked to the entries dated in it, '
+const YEAR_TITLE = 'Narrow the stages to the jobs whose date falls in this period, with the cost and invoices dated in it, and Cost Booked to the entries dated in it, '
                  + 'except a completed job filed under an earlier year with Set years whose every entry is dated after that year: '
                  + 'its entries count in that year';
 // The Set years panel's first words: what filing a job by hand changes, and
@@ -1427,10 +1427,10 @@ async function run(browser, cfg) {
   // started in 2026 with spend in later months, and Latrobe Multi, started
   // in 2025, brings $50,000 dated Jan 15.
   const NOTE_26 = {
-    done: 'Cost counts in the month each daily entry is dated; a job\'s contract, invoiced and bid budget stay in the month it '
+    done: 'Cost counts in the month each daily entry is dated, and invoices in the month each is dated; a job\'s contract and bid budget stay in the month it '
       + 'finished. 8 jobs finished in 2026 have cost dated in other months, $800,000 of it outside 2026. $60,000 here is cost '
       + 'dated in 2026 on 1 job finished outside it. Cost Booked, below, has all the money spent in 2026.',
-    ip: 'Spend counts in the month each daily entry is dated; a job\'s contract, invoiced and bid budget stay in the month it '
+    ip: 'Spend counts in the month each daily entry is dated, and invoices in the month each is dated; a job\'s contract and bid budget stay in the month it '
       + 'started. 2 jobs started in 2026 have spend dated in other months. $50,000 here is spend dated in 2026 on 1 job started '
       + 'outside it. Cost Booked, below, has all the money spent in 2026.',
   };
@@ -2905,7 +2905,7 @@ async function failingRows(browser, cfg) {
     ok('  and In Progress\'s basis and Year column tooltips, and its Jobs breakdown, read the year so: "…else its first daily '
       + 'entry of work (with none yet, its first daily entry)…"',
       vAll.ip && vAll.ip.basisTip === YEAR_TIP.ip && vAll.ip.headTip === YEAR_TIP.ip && totAll
-      && totAll.how === `${YEAR_TIP.ip} Each job counts in its one year: its contract, invoiced and bid budget with it, while its spend counts in the year each daily entry is dated.`,
+      && totAll.how === `${YEAR_TIP.ip} Each job counts in its one year: its contract and bid budget with it, while its spend counts in the year each daily entry is dated, and its invoices in the year each is dated.`,
       `basis: "${vAll.ip && vAll.ip.basisTip}" / Year: "${vAll.ip && vAll.ip.headTip}" / how: "${totAll && totAll.how}"`);
     ok('  with no page errors (control)', !o.errors.length, o.errors.join(' | '));
   } finally {
