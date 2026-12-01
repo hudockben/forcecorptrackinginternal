@@ -627,7 +627,7 @@ async function run(browser, cfg) {
     // A figure's breakdown, pinned: a job's line — the lines under its name,
     // its cells — and the breakdown's text, note and total.
     const lineIn = async (key, name) => {
-      await bp.waitForSelector(`#home-content [data-sb="${key}"]`, { timeout: 5000 });
+      try { await bp.waitForSelector(`#home-content [data-sb="${key}"]`, { timeout: 3000 }); } catch (e) { return null; }
       await centre(bp, key);
       await bp.locator(`#home-content [data-sb="${key}"]`).click();
       const r = await bp.evaluate(name => {
@@ -635,13 +635,16 @@ async function run(browser, cfg) {
         if (!t) return null;
         const tx = e => (e ? e.textContent.replace(/\s+/g, ' ').trim() : '');
         const tr = [...t.querySelectorAll('tbody tr')].find(x => x.children[0].textContent.includes(name));
+        const nameOf = x => { const c = x.children[0].cloneNode(true); c.querySelectorAll('.stage-tip-sub').forEach(e => e.remove()); return tx(c); };
         return { heads: [...t.querySelectorAll('thead th')].map(tx).slice(1), subs: tr ? [...tr.querySelectorAll('.stage-tip-sub')].map(tx) : null,
                  cells: tr ? [...tr.children].slice(1).map(tx) : null, how: tx(t.querySelector('.stage-tip-how')),
-                 note: tx(t.querySelector('.stage-tip-note')), foot: tx(t.querySelector('tfoot')) };
+                 note: tx(t.querySelector('.stage-tip-note')), foot: tx(t.querySelector('tfoot')),
+                 names: [...t.querySelectorAll('tbody tr')].map(nameOf) };
       }, name);
       await bp.keyboard.press('Escape'); await bp.mouse.move(5, 5);
       return r;
     };
+    const tileOf = k => bp.evaluate(k => { const a = document.querySelector(`#home-content [data-sb="${k}"]`); return a ? a.innerText.replace(/\s+/g, ' ').trim() : ''; }, k);
     const noteOf = sk => bp.evaluate(sk => {
       const a = document.querySelector(`#home-content [data-sb^="${sk}|"]`);
       const n = a && a.closest('.stage-card').querySelector('.stage-note');
@@ -678,6 +681,33 @@ async function run(browser, cfg) {
     ok('Awarded under every year: Mt Lebanon, set to start in 2027, has its $60,000 in 2026, the year it was billed, and the note says why',
       awNoteAll === 'Invoices count in the year each is dated; a job\'s contract and bid budget stay in the year it is set to start. '
         + '1 job has invoices dated outside the year it is set to start in: hover Invoiced to see where they count.', awNoteAll);
+    const invTh = await bp.evaluate(() => {
+      const a = document.querySelector('#home-content [data-sb^="done|"]');
+      const th = a && [...a.closest('.stage-card').querySelectorAll('thead th')].find(x => x.textContent.trim() === 'Invoiced');
+      return th ? th.title : null;
+    });
+    ok('  the Invoiced column\'s header says each invoice counts where it is dated, one with no date with its job',
+      invTh === 'Billed: each invoice counted in the year — by month, the month — it is dated, whatever year its job is counted in; '
+        + 'one with no date counts with its job.', String(invTh));
+    const dTot = await lineIn('done|*|invoiced', 'Billed Over Years');
+    ok('  Completed\'s Invoiced breakdown over every year: each job\'s invoices added up, and in the rows each invoice where it is dated',
+      !!dTot && dTot.how.startsWith("Each job's invoices added up: what it has billed to date. In the rows, each invoice counts in the year it "
+        + "is dated, one with no date with its job. Left to Bill is a job's contract value less all it has billed to date, on a job with a contract."),
+      JSON.stringify(dTot && dTot.how));
+    const awJobs = await lineIn('aw|*|jobs', 'Mt Lebanon'), awYr = await lineIn('aw|2027|year', 'Mt Lebanon');
+    ok('  Awarded\'s Jobs breakdown says a job counts in its one year, its invoices where each is dated — the totals\' and a year\'s',
+      !!awJobs && awJobs.how.includes('Each job counts in its one year: its contract, bid budget and projected profit with it, while its invoices '
+        + 'count in the year each is dated.')
+      && !!awYr && awYr.how.includes("The contract, bid budget and projected profit on this row are these jobs'; invoices count in the year "
+        + 'each is dated, whatever job they are on.'), JSON.stringify([awJobs && awJobs.how, awYr && awYr.how]));
+    const awInvAll = await lineIn('aw|*|invoiced', 'Mt Lebanon');
+    ok('  Awarded\'s Invoiced breakdown names what was billed ahead of the work as Invoiced, not Left to Bill',
+      !!awInvAll && awInvAll.how.endsWith("Left to Bill is a job's contract value less all it has billed to date, on a job with a contract. "
+        + 'On an awarded job, Invoiced is what was billed before the work started — a school paying ahead.')
+      && !awInvAll.how.includes('On an awarded job it is'), JSON.stringify(awInvAll && awInvAll.how));
+    const awP26 = await lineIn('aw|2026|profit', 'Mt Lebanon');
+    ok('  a row of invoices alone lists no job under Projected Profit: Mt Lebanon\'s invoice carries no profit',
+      (await shown('aw|2026|profit')) !== null && (!awP26 || !awP26.names.length), JSON.stringify(awP26));
     const aw26 = await lineIn('aw|2026|invoiced', 'Mt Lebanon');
     ok('  its 2026 breakdown names it "set to start in 2027 — only its invoices dated here count here", and says it adds only those',
       !!aw26 && same(aw26.subs, ['set to start in 2027 — only its invoices dated here count here'])
@@ -714,6 +744,14 @@ async function run(browser, cfg) {
     ok('  and its October breakdown names Mt Lebanon by the month it is set to start, "set to start in Mar 2027"',
       !!oct && same(oct.subs, ['set to start in Mar 2027 — only its invoices dated here count here'])
       && oct.note.includes('1 job set to start in another month adds only its invoices dated here.'), JSON.stringify(oct));
+    const dTile26 = await tileOf('done|*|invoiced'), dInv26 = await lineIn('done|*|invoiced', 'Billed Over Years');
+    ok('  Completed\'s Invoiced tile and breakdown: Left to Bill is $740,000 — Seneca Valley\'s $700,000 and Billed Over Years\' $200,000 '
+      + 'less all $160,000 it billed — not less the $120,000 counted in 2026',
+      dTile26.includes('$740,000 left to bill') && !!dInv26 && dInv26.foot.endsWith('$740,000') && cell(dInv26, 'Left to Bill') === '$40,000',
+      JSON.stringify([dTile26, dInv26 && dInv26.foot]));
+    ok('  and it lists the two jobs counted in 2026, not Imported Field, whose cost alone is dated in 2026',
+      !!dInv26 && same(dInv26.names.slice().sort(), ['Billed Over Years', 'Seneca Valley']) && !/adds only/.test(dInv26.note)
+      && !/ and invoices of /.test(dInv26.foot), JSON.stringify(dInv26 && [dInv26.names, dInv26.note, dInv26.foot]));
     const awTile = await bp.evaluate(() => { const a = document.querySelector('#home-content [data-sb="aw|*|invoiced"]'); return a ? a.innerText : ''; });
     ok('  Awarded\'s Invoiced tile: $60,000, "1 job billed ahead of the work", though no awarded job is set to start in 2026',
       awTile.includes('$60,000') && awTile.includes('1 job billed ahead of the work'), awTile);
@@ -724,15 +762,119 @@ async function run(browser, cfg) {
     ok('2027: Mt Lebanon counts in Mar 2027 with nothing invoiced in it, its $60,000 outside 2027, and the note says so',
       aw27t === '$0' && awNote27.includes('1 job set to start in 2027 has invoices dated in other months, $60,000 of them outside 2027.'),
       `${aw27t} / ${awNote27}`);
+    const awTile27 = await tileOf('aw|*|invoiced');
+    ok('  its Invoiced tile says the job was billed outside 2027, not "nothing billed yet"',
+      awTile27.includes('1 job billed outside 2027') && !awTile27.includes('nothing billed yet'), awTile27);
+    const awTot27 = await lineIn('aw|*|invoiced', 'Mt Lebanon');
+    ok('  and the totals\' line says where its invoice is: "invoices: outside 2027 $60,000"',
+      !!awTot27 && same(awTot27.subs, ['invoices: outside 2027 $60,000']) && cell(awTot27, 'Invoiced') === '$0'
+      && cell(awTot27, 'Left to Bill') === '$536,600', JSON.stringify(awTot27));
     const mar = await lineIn('aw|2027-03|invoiced', 'Mt Lebanon');
     ok('  its March line: invoiced $0 here, "invoices: outside 2027 $60,000", Left to Bill $536,600',
       !!mar && cell(mar, 'Invoiced') === '$0' && cell(mar, 'Left to Bill') === '$536,600' && same(mar.subs, ['invoices: outside 2027 $60,000']),
       JSON.stringify(mar));
+
+    // 2025: Billed Over Years is left out, its December invoice in.
+    await bp.evaluate(() => setHomePeriod('2025', ''));
+    const dec = await lineIn('done|2025-12|invoiced', 'Billed Over Years');
+    ok('2025: Billed Over Years\' line says what 2025 leaves out — its 2026 invoice and, with the job, the one with no date: $120,000',
+      !!dec && same(dec.subs, ['finished in Jun 2026 — only its invoices dated here count here',
+                               'invoices: Dec 2025 $40,000 · outside 2025 $120,000']) && cell(dec, 'Invoiced') === '$40,000',
+      JSON.stringify(dec));
+    const act25 = await lineIn('done|*|actual', 'Imported Field');
+    ok('  Actual Cost lists the jobs finished in 2025, not Billed Over Years, which has only an invoice here, and says nothing of it',
+      !!act25 && same(act25.names.slice().sort(), ['Imported Field', 'Peters Twp Field']) && !/adds only/.test(act25.note)
+      && !/ and cost of /.test(act25.foot), JSON.stringify(act25 && [act25.names, act25.note, act25.foot]));
+    ok('  and Imported Field\'s totals\' line, $0 here, says where its cost is: "entries: outside 2025 $230,000"',
+      !!act25 && same(act25.subs, ['entries: outside 2025 $230,000'])
+      && act25.cells[act25.heads.findIndex(h => /^Actual/.test(h))] === '$0', JSON.stringify(act25));
+    await bp.evaluate(() => setHomePeriod('2025', 'Q4'));
+    const dTileQ4 = await tileOf('done|*|invoiced');
+    ok('Q4 2025: no job finished in it, so Completed\'s Invoiced tile says its $40,000 is invoices of jobs counted elsewhere',
+      dTileQ4.includes('$40,000') && dTileQ4.includes('invoices of jobs counted elsewhere'), dTileQ4);
     ok('  with no page errors', !ib.errors.length, ib.errors.join(' | '));
     await ib.ctx.close();
   } finally {
     PROJECTS.pop();
     ROWS.pop();
+  }
+
+  // ── Invoices of a job with no date, or no month, or from before invoices were dated ──
+  // A dated invoice gives no job a year, as a dated entry does. Hillside
+  // Academy, awarded with no Start Date, was billed $50,000 on 11/01/2026;
+  // Undated Field, complete with no dates, $10,000 on 02/01/2026. Hand Filed
+  // Field, filed under 2026 with Set years, its Projected Completion in 2025,
+  // has no month in 2026; it was billed $30,000 on 05/10/2026. Legacy Billed
+  // has only the Invoiced to Date keyed in before invoices were dated.
+  const NO_DATE = [
+    billed(job('nd1', 'Hillside Academy', 'Awarded', 400000, 300000), ['2026-11-01', 50000]),
+    billed(job('nd2', 'Undated Field', 'Complete', 80000, 60000), ['2026-02-01', 10000]),
+    { ...billed(job('hf1', 'Hand Filed Field', 'Complete', 150000, 120000, { end: '2025-11-30' }), ['2026-05-10', 30000]), 'home-year': '2026' },
+    { ...job('lg1', 'Legacy Billed', 'Complete', 90000, 70000, { end: '2024-05-01' }), invoiced: '85000' },
+  ];
+  const NO_DATE_ROWS = [{ id: 'rn0', _projectId: 'hf1', date: '2025-11-10', cost_code: '100', sub_code: 'Turf', total_cost: '20000',
+    labor_hours: '8', rate: '30', quantity: '1' }];
+  PROJECTS.push(...NO_DATE);
+  ROWS.push(...NO_DATE_ROWS);
+  try {
+    const nd = await openPage(browser, cfg);
+    const np = nd.page;
+    const noteIn = sk => np.evaluate(sk => {
+      const a = document.querySelector(`#home-content [data-sb^="${sk}|"]`);
+      const n = a && a.closest('.stage-card').querySelector('.stage-note');
+      return n ? n.innerText.replace(/\s+/g, ' ').trim() : '';
+    }, sk);
+    const subsOf = async (key, name) => {
+      try { await np.waitForSelector(`#home-content [data-sb="${key}"]`, { timeout: 3000 }); } catch (e) { return null; }
+      await centre(np, key);
+      await np.locator(`#home-content [data-sb="${key}"]`).click();
+      const r = await np.evaluate(name => {
+        const t = document.querySelector('.stage-tip.pinned');
+        const tr = t && [...t.querySelectorAll('tbody tr')].find(x => x.children[0].textContent.includes(name));
+        return tr ? [...tr.querySelectorAll('.stage-tip-sub')].map(e => e.textContent.replace(/\s+/g, ' ').trim()) : null;
+      }, name);
+      await np.keyboard.press('Escape'); await np.mouse.move(5, 5);
+      return r;
+    };
+
+    // Every year
+    const awAll = await noteIn('aw'), doneAll = await noteIn('done');
+    ok('a job with no date has no year for its invoices to be dated outside of: Awarded\'s note under every year names Hillside Academy '
+      + 'apart from Mt Lebanon',
+      awAll === 'Invoices count in the year each is dated; a job\'s contract and bid budget stay in the year it is set to start. '
+        + '1 job has invoices dated outside the year it is set to start in, and 1 with no date has dated invoices: hover Invoiced to see '
+        + 'where they count.', awAll);
+    ok('  and Completed\'s says "1 job with no date has dated invoices" of Undated Field, not that it finished outside their year',
+      doneAll.includes('1 job with no date has dated invoices: hover Invoiced to see where they count.')
+      && !doneAll.includes('invoices dated outside the year it finished in'), doneAll);
+    const legacy = await subsOf('done|2024|invoiced', 'Legacy Billed');
+    ok('  a job billed before invoices were dated has its Invoiced to Date under its name as an invoice with no date',
+      same(legacy, ['invoices: no date $85,000']), JSON.stringify(legacy));
+
+    // 2026
+    await np.evaluate(() => setHomePeriod('2026', ''));
+    const aw26 = await noteIn('aw'), done26 = await noteIn('done');
+    ok('2026: Awarded\'s note says its $110,000 is on 2 jobs, 1 set to start outside 2026 and 1 with no date — not 2 set to start outside it',
+      aw26 === 'Invoices count in the month each is dated; a job\'s contract and bid budget stay in the month it is set to start. '
+        + '$110,000 invoiced here is dated in 2026 on 2 jobs: 1 set to start outside it, 1 with no date. '
+        + 'Invoiced vs Cost, below, has all that was billed in 2026.', aw26);
+    ok('  and Completed\'s says Undated Field\'s $10,000 is on 1 job with no date',
+      done26.includes('$10,000 invoiced here is dated in 2026 on 1 job with no date.') && !done26.includes('invoiced here is dated in 2026 on 1 job finished outside it'),
+      done26);
+    const hill = await subsOf('aw|*|invoiced', 'Hillside Academy');
+    ok('  its breakdown names Hillside Academy as set to start with no date',
+      same(hill, ['set to start with no date — only its invoices dated here count here']), JSON.stringify(hill));
+
+    // Q2 2026: Hand Filed Field has no month there; its May invoice is in it.
+    await np.evaluate(() => setHomePeriod('2026', 'Q2'));
+    const doneQ2 = await noteIn('done');
+    ok('Q2 2026: Hand Filed Field, in 2026 with no month, has its May invoice here, and the note says it is of a job with no month',
+      doneQ2.includes('$30,000 invoiced here is dated in Q2 2026 on 1 job in 2026 with no month.'), doneQ2);
+    ok('  with no page errors', !nd.errors.length, nd.errors.join(' | '));
+    await nd.ctx.close();
+  } finally {
+    PROJECTS.splice(-NO_DATE.length);
+    ROWS.splice(-NO_DATE_ROWS.length);
   }
 
   // ── A touch screen ──

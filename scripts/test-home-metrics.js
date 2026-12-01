@@ -3704,6 +3704,55 @@ for (const file of STAGE_FILES) {
   check('  (control) the year aggregation keeps each job\'s invoiced whole',
     () => near(IVT.done.invoiced, 160000 + 85000) && near(IVT.aw.invoiced, 60000) && near(IVT.ip.invoiced, 25000),
     () => JSON.stringify([IVT.done.invoiced, IVT.aw.invoiced, IVT.ip.invoiced]));
+  check('  2025 leaves out Billed Over Years, finished in 2026, and with it the invoice that has no date: what its line says 2025 leaves out is that one and its 2026 invoice, $120,000; its totals line is of invoices alone',
+    () => { const v = iv(whole('2025'), 'done'), l = lineIn(v.rows['2025-12'], 'iv1'), t = lineIn(v.totals, 'iv1');
+      return !!l && !!t && near(l.invOut, 120000) && l.invNoDate === 0 && same(l.invPieces, [['2025-12', 40000]]) && near(t.invOut, 120000)
+        && t.costLine === false && t.invLine === true && t.withContract === 0 && near(v.invAwayCost, 40000) && v.invAwayNoDate === 0; },
+    () => JSON.stringify(lineIn(iv(whole('2025'), 'done').rows['2025-12'], 'iv1')));
+  check('  a line of invoices alone on a job in progress carries no GP earned and no profit: Billed And Credited\'s May 2026 invoice',
+    () => { const r = iv(whole('2026'), 'ip').rows['2026-05'], l = lineIn(r, 'iv3');
+      return !!l && l.jobs === 0 && l.costLine === false && l.gpLines === 0 && l.withContract === 0 && l.gp === 0 && l.profit === 0
+        && r.gpLines === 0 && r.withContract === 0 && r.gp === 0; },
+    () => JSON.stringify(lineIn(iv(whole('2026'), 'ip').rows['2026-05'], 'iv3')));
+
+  // A dated invoice gives no job a year, as a dated entry does: a job with no
+  // date of its own counts with no date, and its dated invoices where they
+  // are dated — said apart from the jobs whose invoices are dated outside
+  // their own year. Hand Filed Field, filed under 2026 by hand, has no month
+  // there; Cost Away has only cost dated in 2026.
+  const ND_BOOK = [
+    billedJob({ id: 'nd1', name: 'Hillside Academy', status: 'Awarded', contract: 400000, bid: 300000, actual: 0, projected: 300000 },
+              [['2026-11-01', 50000]]),
+    billedJob({ id: 'nd2', name: 'Undated Field', status: 'Complete', contract: 80000, bid: 60000, actual: 0, projected: 60000 },
+              [['2026-02-01', 10000]]),
+    { ...billedJob({ id: 'hf1', name: 'Hand Filed Field', status: 'Complete', contract: 150000, bid: 120000, actual: 0, projected: 20000,
+                     end: '2025-11-30', days: ['2025-11-10'], costs: [20000] }, [['2026-05-10', 30000]]), 'home-year': '2026' },
+    dated({ id: 'ca1', name: 'Cost Away', status: 'Complete', contract: 90000, bid: 70000, actual: 0, projected: 40000,
+            end: '2025-09-30', days: ['2026-03-15'], costs: [40000] }),
+  ];
+  const NDT = aggregateStages(file, ND_BOOK).stageTotals;
+  const nd = (p, st) => view(p, NDT)[st];
+  const ndText = v => JSON.stringify({ invSplit: v.invSplit, invSplitNoDate: v.invSplitNoDate, invAwayJobs: v.invAwayJobs,
+    invAwayNoDate: v.invAwayNoDate, invAwayNoMonth: v.invAwayNoMonth, awayJobs: v.awayJobs, awayNoDate: v.awayNoDate, rows: JSON.parse(invText(v.rows)) });
+  check('a job with no date and invoices dated in a year: every year counts it with no date, its invoices in their year, and says so apart from a job billed outside its own year',
+    () => { const aw = nd(ALL, 'aw'), dn = nd(ALL, 'done');
+      return aw.invSplit === 1 && aw.invSplitNoDate === 1 && near(aw.rows['2026'].invoiced, 50000) && aw.rows['2026'].jobs === 0 && aw.rows[''].jobs === 1
+        && dn.invSplit === 1 && dn.invSplitNoDate === 1 && near(dn.rows['2026'].invoiced, 10000 + 30000) && dn.rows[''].jobs === 1; },
+    () => [ndText(nd(ALL, 'aw')), ndText(nd(ALL, 'done'))].join(' | '));
+  check('  2026 leaves it out, and counts it apart, with no date — not as finished, or set to start, outside 2026',
+    () => { const aw = nd(whole('2026'), 'aw'), dn = nd(whole('2026'), 'done');
+      return aw.invAwayJobs === 1 && aw.invAwayNoDate === 1 && aw.invAwayNoMonth === 0 && near(aw.invAwayCost, 50000)
+        && dn.invAwayJobs === 1 && dn.invAwayNoDate === 1 && dn.invAwayNoMonth === 0 && near(dn.invAwayCost, 10000)
+        && dn.awayJobs === 1 && dn.awayNoDate === 0 && aw.invSplitNoDate === 0 && dn.invSplitNoDate === 0; },
+    () => [ndText(nd(whole('2026'), 'aw')), ndText(nd(whole('2026'), 'done'))].join(' | '));
+  check('  Q2 2026 leaves out Hand Filed Field, in 2026 with no month, and counts its May invoice as of a job with no month',
+    () => { const q2 = nd(partOf('2026', 'Q2'), 'done');
+      return q2.invAwayJobs === 1 && q2.invAwayNoMonth === 1 && q2.invAwayNoDate === 0 && near(q2.invAwayCost, 30000); },
+    () => ndText(nd(partOf('2026', 'Q2'), 'done')));
+  check('  a job whose cost alone is dated in the period has a totals line of cost alone: Cost Away, finished in 2025, its cost dated in 2026',
+    () => { const t = lineIn(nd(whole('2026'), 'done').totals, 'ca1');
+      return !!t && t.jobs === 0 && t.costLine === true && t.invLine === false && near(t.actual, 40000) && t.invoiced === 0; },
+    () => JSON.stringify(lineIn(nd(whole('2026'), 'done').totals, 'ca1')));
 
   console.log('\n[drawing a period]');
   check('leaves the year aggregation as it was', () => {
