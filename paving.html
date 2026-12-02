@@ -14922,7 +14922,7 @@ function _invBlockHTML(p) {
             <td><input type="text" value="${_cbEsc(l.number || '')}" placeholder="Invoice #" maxlength="40" aria-label="Invoice number"${box('number', 'oninput')}></td>
             <td class="num"><input type="number" step="any" value="${_cbEsc(l.amount == null ? '' : l.amount)}" placeholder="0.00" aria-label="Amount"
               title="A credit is keyed as a negative amount"${box('amount', 'oninput')}></td>
-            <td><input type="text" value="${_cbEsc(l.note || '')}" placeholder="${l.legacy ? 'Carried over from Invoiced to Date' : 'Note'}" maxlength="200" aria-label="Note"${box('note', 'oninput')}>${share && typeof invComboTag === 'function' ? invComboTag(p, l) : ''}</td>
+            <td><input type="text" value="${_cbEsc(l.note || '')}" placeholder="${l.legacy ? 'Carried over from Invoiced to Date' : 'Note'}" maxlength="200" aria-label="Note"${box('note', 'oninput')}>${typeof invComboTag === 'function' ? invComboTag(p, l) : ''}</td>
             <td class="inv-del">${!can ? '' : share ? (combos ? `<button type="button" class="inv-combo-edit" title="Change this invoice on every job it is shared over" aria-label="Edit the combined invoice" onclick="invComboEdit('${pid}','${lid}')">Edit</button>` : '')
               : `<button type="button" class="del-btn" title="Delete this invoice" aria-label="Delete this invoice" onclick="invDel('${pid}','${lid}')">&#10005;</button>${combos ? `<button type="button" class="inv-combo-split" title="Split this invoice across jobs: one bill for several" aria-label="Split this invoice across jobs" onclick="invComboSplit('${pid}','${lid}')">&#8644;</button>` : ''}`}</td>
           </tr>`;

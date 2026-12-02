@@ -88,7 +88,7 @@ const VIEWER = { id: 8, username: 'viewer', role: 'level1', companyCode: 'FCT', 
 // back what was saved; `puts` logs each job save in order.
 function makeStore() {
   return { index: { ids: PROJECTS.map(p => p.id), _ts: 1000 },
-           blobs: Object.fromEntries(PROJECTS.map(p => ['fct_project_' + p.id, clone(p)])), puts: [] };
+           blobs: Object.fromEntries(PROJECTS.map(p => ['fct_project_' + p.id, clone(p)])), puts: [], patches: [] };
 }
 async function openPage(browser, store, user = ADMIN, ctxOpts = {}) {
   const ctx  = await browser.newContext({ viewport: { width: 1500, height: 1000 }, locale: 'en-US', ...ctxOpts });
@@ -128,6 +128,17 @@ async function openPage(browser, store, user = ADMIN, ctxOpts = {}) {
     if (m === 'PUT' && p.startsWith('/api/data/fct_project_')) {
       const k = decodeURIComponent(p.slice('/api/data/'.length));
       try { store.blobs[k] = JSON.parse(req.postData() || '{}').value; store.puts.push(k); } catch { /* kept */ }
+      return json({ ok: true });
+    }
+    // As the server does: the fields merged into the job it holds, a job it
+    // no longer holds left alone.
+    if (m === 'PATCH' && p.startsWith('/api/data/fct_project_')) {
+      const k = decodeURIComponent(p.slice('/api/data/'.length));
+      try {
+        const f = JSON.parse(req.postData() || '{}').fields || {};
+        if (store.blobs[k] && typeof store.blobs[k] === 'object') Object.assign(store.blobs[k], clone(f));
+        store.patches.push(k);
+      } catch { /* kept */ }
       return json({ ok: true });
     }
     if (p.startsWith('/api/data/')) return json({ value: null });
@@ -437,6 +448,116 @@ async function run(browser) {
     await page.mouse.click(box.x, box.y);
     ok('a press on the backdrop closes it too', await page.$(DLG) === null);
 
+    // ── The review's cases ──
+    console.log('\n══════════ more of the dialog ══════════');
+    await quiet(page);
+    await openCard(page, 'bb');
+    await page.dblclick('#inv-block-bb .inv-combo-add');
+    ok('"+ Combined Invoice" double-clicked: the dialog stays open — the second press is not taken for one on the backdrop', await page.$(DLG) !== null);
+    const width = await page.evaluate(() => document.querySelector('#inv-combo-dlg .modal').getBoundingClientRect().width);
+    ok('  its own width, not .modal\'s 620px', width > 700 && width <= 740, String(width));
+    await page.fill('#inv-combo-total', '1000');
+    await page.fill('#inv-combo-date', '0025-12-15');
+    ok('a date with a two-digit year (it reads 0025): Save held, and why', await saveOff(page)
+      && /The date's year reads 0025: type all four digits of the year, or clear the date/.test(await status(page)), await status(page));
+    await page.fill('#inv-combo-date', '');
+    ok('  cleared, the invoice undated: Save open again', !(await saveOff(page)), await status(page));
+    // By hand, by contract, and back: what was keyed by hand comes back.
+    await page.check(`${DLG} input[name="inv-combo-by"][value="hand"]`);
+    await page.fill('#inv-combo-rows tr[data-job="bb"] input[type="number"]', '250');
+    await page.fill('#inv-combo-rows tr[data-job="sb"] input[type="number"]', '250');
+    await page.check(`${DLG} input[name="inv-combo-by"][value="contract"]`);
+    await page.check(`${DLG} input[name="inv-combo-by"][value="hand"]`);
+    ok('by hand, then by contract, then by hand: the shares keyed by hand come back',
+      same((await shownShares(page, ['bb', 'fb', 'sc', 'sb'])).map(Number), [250, 400, 100, 250]), JSON.stringify(await shownShares(page, ['bb', 'fb', 'sc', 'sb'])));
+    for (const id of ['fb', 'sc', 'sb']) await page.uncheck(`#inv-combo-rows tr[data-job="${id}"] input[type="checkbox"]`);
+    ok('one job ticked: no combined invoice, Save held, and the way to key one job\'s invoice said',
+      await saveOff(page) && /A combined invoice covers two jobs or more: tick another\. An invoice for one job is keyed on its card with \+ Add Invoice\./.test(await status(page)),
+      await status(page));
+    await page.fill('#inv-combo-find', 'woodland');
+    await page.focus('#inv-combo-found button[data-add]');
+    await page.keyboard.press('Escape');
+    ok('Escape on a job the search found lets the search go, the dialog stays, the focus back in the search',
+      await page.$(DLG) !== null && await page.inputValue('#inv-combo-find') === ''
+      && await page.evaluate(() => document.activeElement && document.activeElement.id === 'inv-combo-find'));
+    await page.click(`${DLG} [data-act="cancel"]`);
+
+    // A contract changed while the dialog was open: the shares shown are the
+    // shares saved.
+    await openCard(page, 'bb');
+    await page.click('#inv-block-bb .inv-combo-add');
+    await page.waitForSelector(DLG);
+    await page.fill('#inv-combo-total', '100000');
+    const sharesBefore = (await shownShares(page, HF)).map(Number);
+    store.blobs.fct_project_sc['contract-amount'] = '1500000';
+    store.index = { ...store.index, _ts: store.index._ts + 1 };
+    await page.click('#inv-combo-dlg .inv-combo-intro');
+    await until(() => page.evaluate(() => !_projSavesPending()));
+    await pollNow(page);
+    await until(() => page.evaluate(() => getProj('sc')['contract-amount'] === '1500000'));
+    ok('  (the jobs read again meanwhile, Soccer\'s contract now $1,500,000)', await page.evaluate(() => getProj('sc')['contract-amount'] === '1500000'));
+    await page.click(`${DLG} [data-act="save"]`);
+    const sharesAfter = (await shownShares(page, HF)).map(Number);
+    ok('a contract changed while the dialog was open: Save holds once, shows the shares as they now are, and says so',
+      await page.$(DLG) !== null && /A contract changed since these shares were shown/.test(await status(page))
+      && !same(sharesAfter, sharesBefore) && sharesAfter.reduce((s, x) => s + x, 0) === 100000, JSON.stringify([sharesBefore, sharesAfter, await status(page)]));
+    // While it is open, a colleague changes Football: its contract, and an invoice of its own.
+    store.blobs.fct_project_fb['revised-amount'] = '2100000';
+    store.blobs.fct_project_fb.invoices = (store.blobs.fct_project_fb.invoices || []).concat([{ id: 'F-9', date: '2026-06-02', amount: '9000', number: 'F-9', note: '' }]);
+    const putsBefore = store.puts.length, patchesBefore = store.patches.length;
+    await page.click(`${DLG} [data-act="save"]`);
+    await page.waitForSelector(DLG, { state: 'detached' });
+    ok('  Save again: saved as shown, each share on its job',
+      await until(() => HF.every((id, i) => (stored(store, id).invoices || []).some(l => l.combo && l.combo.total === '100000' && Number(l.amount) === sharesAfter[i]))),
+      JSON.stringify(HF.map(id => stored(store, id).invoices)));
+    ok('  and a colleague\'s change to Football, made while this page held an older copy, kept: its contract and its own invoice',
+      stored(store, 'fb')['revised-amount'] === '2100000' && (stored(store, 'fb').invoices || []).some(l => l.id === 'F-9'),
+      JSON.stringify(stored(store, 'fb')));
+    ok('  only the jobs\' invoices written — one PATCH a job — and no job saved whole by it',
+      store.puts.length === putsBefore && same(store.patches.slice(patchesBefore).sort(), HF.map(id => 'fct_project_' + id).sort()),
+      JSON.stringify({ puts: store.puts.slice(putsBefore), patches: store.patches.slice(patchesBefore) }));
+
+    // A lump split onto other fields, its own field not ticked; an older copy
+    // of that field then puts the lump back.
+    console.log('\n══════════ a lump back after a split ══════════');
+    await quiet(page);
+    await openCard(page, 'bb');
+    await page.click('#inv-block-bb .inv-add');
+    const lump2 = await page.evaluate(() => getProj('bb').invoices.slice(-1)[0].id);
+    const lumpRow2 = `#inv-block-bb tr[data-inv="${lump2}"]`;
+    await page.fill(`${lumpRow2} td:nth-child(1) input`, '2026-07-01');
+    await page.fill(`${lumpRow2} td:nth-child(3) input`, '100000');
+    await page.fill(`${lumpRow2} td:nth-child(2) input`, 'HF-5');
+    await until(() => (stored(store, 'bb').invoices || []).some(l => l.id === lump2 && l.amount === '100000'));
+    await quiet(page);
+    await page.click(`${lumpRow2} .inv-combo-split`);
+    await page.waitForSelector(DLG);
+    await page.uncheck('#inv-combo-rows tr[data-job="bb"] input[type="checkbox"]');
+    await page.click(`${DLG} [data-act="save"]`);
+    await page.waitForSelector(DLG, { state: 'detached' });
+    const hf5 = () => Object.values(store.blobs).reduce((s, b) => s + ((b && b.invoices) || []).filter(l => l.number === 'HF-5').reduce((t, l) => t + Number(l.amount), 0), 0);
+    ok('split onto the other fields, Baseball not ticked: the lump leaves Baseball, billed once', await until(() => hf5() === 100000
+      && !(stored(store, 'bb').invoices || []).some(l => l.id === lump2)), String(hf5()));
+    // A colleague's page, holding Baseball from before, saves it whole.
+    store.blobs.fct_project_bb.invoices = (store.blobs.fct_project_bb.invoices || []).concat([{ id: lump2, date: '2026-07-01', amount: '100000', number: 'HF-5', note: '' }]);
+    store.index = { ...store.index, _ts: store.index._ts + 1 };
+    await quiet(page);
+    await pollNow(page);
+    await until(() => page.evaluate(id => (getProj('bb').invoices || []).some(l => l.id === id), lump2));
+    await openCard(page, 'bb');
+    const backTag = await page.evaluate(id => { const tr = document.querySelector(`#inv-block-bb tr[data-inv="${id}"]`); const t = tr && tr.querySelector('.inv-combo-tag'); return t ? t.textContent : ''; }, lump2);
+    ok('an older copy of Baseball puts the lump back: billed twice, and its row says it was split and is back whole',
+      hf5() === 200000 && /Split across 3 jobs, but back here whole/.test(backTag), backTag);
+    dialogs.length = 0;
+    await page.click(`#inv-block-bb tr[data-inv="${lump2}"] .inv-combo-split`);
+    await page.waitForSelector(DLG);
+    ok('  its ⇄ will not split it again: it says why, and opens the combined invoice', /already split across jobs/.test(dialogs[0] || '')
+      && /Combined invoice/.test(await page.textContent('#inv-combo-title')), JSON.stringify(dialogs));
+    await page.click(`${DLG} [data-act="save"]`);
+    await page.waitForSelector(DLG, { state: 'detached' });
+    ok('  and Save takes it off Baseball again: billed once', await until(() => hf5() === 100000 && !(stored(store, 'bb').invoices || []).some(l => l.id === lump2)),
+      String(hf5()));
+
     ok('no page errors', !o.errors.length, o.errors.join(' | '));
   } finally {
     await o.ctx.close();
@@ -469,6 +590,17 @@ async function run(browser) {
     });
     ok('the dialog within the screen\'s width, Save in reach', g.inX && g.save, JSON.stringify(g) + ' ' + JSON.stringify(await ph.page.evaluate(() => window.__phone)));
     ok('  each job\'s contract and share under its name, the table not wider than the dialog', g.hidden && g.under && g.scrolls, JSON.stringify(g));
+    const cdp = await ph.page.context().newCDPSession(ph.page);
+    await cdp.send('Input.synthesizePinchGesture', { x: 195, y: 420, scaleFactor: 1.6, gestureSourceType: 'mouse' });
+    await sleep(300);
+    const z = await ph.page.evaluate(() => {
+      const vv = window.visualViewport;
+      const r = q => document.querySelector(q).getBoundingClientRect();
+      const s = r('#inv-combo-dlg [data-act="save"]'), x = r('#inv-combo-dlg .modal-close');
+      const inV = b => b.left >= vv.offsetLeft - 1 && b.right <= vv.offsetLeft + vv.width + 1 && b.top >= vv.offsetTop - 1 && b.bottom <= vv.offsetTop + vv.height + 1;
+      return { scale: vv.scale, save: inV(s), close: inV(x) };
+    });
+    ok('zoomed in, the dialog fits what the screen shows: its ✕ and Save on the screen', z.scale > 1.2 && z.save && z.close, JSON.stringify(z));
     ok('  no page errors', !ph.errors.length, ph.errors.join(' | '));
   } finally {
     await ph.ctx.close();
