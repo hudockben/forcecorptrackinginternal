@@ -454,6 +454,8 @@ async function run(browser) {
     await openCard(page, 'bb');
     await page.dblclick('#inv-block-bb .inv-combo-add');
     ok('"+ Combined Invoice" double-clicked: the dialog stays open — the second press is not taken for one on the backdrop', await page.$(DLG) !== null);
+    // Closed by it, opened again, so the checks below still run.
+    if (!(await page.$(DLG))) { await page.click('#inv-block-bb .inv-combo-add'); await page.waitForSelector(DLG); }
     const width = await page.evaluate(() => document.querySelector('#inv-combo-dlg .modal').getBoundingClientRect().width);
     ok('  its own width, not .modal\'s 620px', width > 700 && width <= 740, String(width));
     await page.fill('#inv-combo-total', '1000');
@@ -480,7 +482,7 @@ async function run(browser) {
     ok('Escape on a job the search found lets the search go, the dialog stays, the focus back in the search',
       await page.$(DLG) !== null && await page.inputValue('#inv-combo-find') === ''
       && await page.evaluate(() => document.activeElement && document.activeElement.id === 'inv-combo-find'));
-    await page.click(`${DLG} [data-act="cancel"]`);
+    if (await page.$(DLG)) await page.click(`${DLG} [data-act="cancel"]`);
 
     // A contract changed while the dialog was open: the shares shown are the
     // shares saved.
