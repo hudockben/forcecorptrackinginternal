@@ -1,0 +1,503 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * Turf's combined invoice, in a real browser: one bill for several jobs.
+ *
+ * Run: node scripts/test-invoice-combo-browser.js
+ *      (skips when playwright is not installed; PW_CHROMIUM picks the browser,
+ *       default /opt/pw-browsers/chromium)
+ *
+ * The four Hempfield fields are jobs of their own on one Site; the office
+ * bills them on one $650,000 invoice. Checked here, on tracker.html over a
+ * stub server that stores what is saved and reads it back:
+ *
+ *   - "+ Combined Invoice" on a field's card: the Site's fields offered and
+ *     ticked, each one's share by contract shown as the total is typed; Save
+ *     writes each field's share as an invoice of its own, every card's
+ *     Invoiced to Date shows it, and a reload reads the same back;
+ *   - Home: each field's share on the stage card where the field stands, and
+ *     Invoiced vs Cost counting the combined invoice once; Financials: each
+ *     field's Invoiced is its share, its Net Profit set against its own cost;
+ *   - a colleague's older copy of one field saved over its share: the card
+ *     says the shares are out of step, and Edit, then Save, puts it back;
+ *   - Edit from another field: a new total shared out again on every job,
+ *     each share keeping its id; Delete: off every job, asked first;
+ *   - ⇄ on a lump keyed on one field: shared out, billed once, its id kept;
+ *   - by hand: Save held while the shares do not add up, and said why; a
+ *     credit shared below zero; a job with no contract named;
+ *   - the keyboard: Tab kept in the dialog, Escape lets a search go before it
+ *     closes, and the focus goes back to what opened it;
+ *   - a phone: the dialog within the screen's width, its Save in reach;
+ *   - deleting a job that carries a share says so first;
+ *   - a level1 viewer: the share says what it is, and nothing to change it.
+ */
+let chromium;
+try { ({ chromium } = require('playwright')); }
+catch { console.log('playwright not installed — skipping browser checks'); process.exit(0); }
+const path = require('path');
+const http = require('http');
+const fs   = require('fs');
+const ROOT   = path.resolve(__dirname, '..');
+const CHROME = process.env.PW_CHROMIUM || '/opt/pw-browsers/chromium';
+
+const server = http.createServer((req, res) => {
+  const f = path.join(ROOT, decodeURIComponent(req.url.split('?')[0]));
+  if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end('no'); }
+  res.writeHead(200, { 'Content-Type': f.endsWith('.js') ? 'text/javascript' : 'text/html' });
+  res.end(fs.readFileSync(f));
+});
+const BASE = new Promise(r => server.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + server.address().port)));
+
+let passed = 0, failed = 0;
+const ok = (l, c, d) => {
+  if (c) { passed++; console.log('  ✓ ' + l); }
+  else   { failed++; console.log('  ✗ ' + l + (d !== undefined && d !== '' ? '  — ' + d : '')); }
+};
+const same  = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const clone = v => JSON.parse(JSON.stringify(v));
+
+const bid = (id, cost) => [{ id: 'b' + id, cost_code: '100', sub_code: 'Turf', quantity: 1, unit_cost: cost, unit: 'LS', change_orders: [] }];
+// Three fields on Site "Hempfield" (one typed ' hempfield '); Football's Site
+// is typed in its card by the test. Woodland Hills is on another site, and
+// Hempfield Annex, on the Site, has no contract amount yet.
+const PROJECTS = [
+  { id: 'bb', 'project-name': 'Hempfield Baseball', status: 'In Progress', site: 'Hempfield', 'contract-amount': '1000000',
+    'start-date': '2026-04-06', 'end-date': '2026-08-28', invoiced: '', bidItems: bid('bb', 800000) },
+  { id: 'sb', 'project-name': 'Hempfield Softball', status: 'In Progress', site: ' hempfield ', 'contract-amount': '1400000', 'revised-amount': '1500000',
+    'start-date': '2026-04-06', 'end-date': '2026-08-28', invoiced: '', bidItems: bid('sb', 1200000) },
+  { id: 'sc', 'project-name': 'Hempfield Soccer', status: 'Awarded', site: 'Hempfield', 'contract-amount': '500000',
+    'start-date': '2026-09-01', 'end-date': '2026-11-20', invoiced: '', bidItems: bid('sc', 400000) },
+  { id: 'fb', 'project-name': 'Hempfield Football', status: 'Complete', site: '', 'contract-amount': '2000000',
+    'start-date': '2025-06-02', 'end-date': '2026-03-31', invoiced: '', bidItems: bid('fb', 1600000) },
+  { id: 'wh', 'project-name': 'Woodland Hills', status: 'In Progress', site: 'Woodland Hills', 'contract-amount': '170000',
+    'start-date': '2025-11-03', 'end-date': '2026-06-09', invoiced: '2000',
+    invoices: [{ id: 'w1', date: '2026-03-31', amount: '2000', number: '1002', note: '' }], bidItems: bid('wh', 164970.64) },
+  { id: 'ax', 'project-name': 'Hempfield Annex', status: 'Bidding', site: 'HEMPFIELD', invoiced: '', bidItems: [] },
+];
+const ROWS = [['bb', '2026-04-20', 50000], ['sb', '2026-05-04', 80000], ['fb', '2025-09-15', 900000], ['fb', '2026-03-10', 300000], ['wh', '2026-02-03', 700]]
+  .map(([pid, date, cost], i) => ({ id: 'r' + i, _projectId: pid, date, cost_code: '100', sub_code: 'Turf', quantity: '1',
+    total_cost: String(cost), labor_hours: '8', rate: '30' }));
+const SHARES = { bb: '130000', sb: '195000', sc: '65000', fb: '260000' };   // $650,000 by contract (5.0M in all)
+const HF = Object.keys(SHARES);
+
+const ADMIN  = { id: 7, username: 'office', role: 'admin', companyCode: 'FCT', isPlatformAdmin: true, allowedDivisions: ['turf', 'paving', 'kiewit'] };
+const VIEWER = { id: 8, username: 'viewer', role: 'level1', companyCode: 'FCT', allowedDivisions: ['turf'], divisionRoles: { turf: 'level1' } };
+
+// The server: the job list and every job blob as last PUT, so a reload reads
+// back what was saved; `puts` logs each job save in order.
+function makeStore() {
+  return { index: { ids: PROJECTS.map(p => p.id), _ts: 1000 },
+           blobs: Object.fromEntries(PROJECTS.map(p => ['fct_project_' + p.id, clone(p)])), puts: [] };
+}
+async function openPage(browser, store, user = ADMIN, ctxOpts = {}) {
+  const ctx  = await browser.newContext({ viewport: { width: 1500, height: 1000 }, locale: 'en-US', ...ctxOpts });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.addInitScript(u => {
+    localStorage.setItem('fct_token', 'x.y.z');
+    localStorage.setItem('fct_user', JSON.stringify(u));
+    localStorage.setItem('fct_division', 'turf');
+    ['turf', 'paving', 'kiewit', 'personal'].forEach(d => sessionStorage.setItem('fct_mathis_nudge_' + d, '1'));
+    // The minute's polls off: the test runs the jobs poll itself (pollNow).
+    const every = window.setInterval;
+    window.setInterval = (fn, ms, ...rest) => (ms >= 60000 ? 0 : every(fn, ms, ...rest));
+  }, user);
+  await page.route('**/api/**', async route => {
+    const req = route.request(), u = new URL(req.url()), p = u.pathname, m = req.method();
+    const json = (b, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
+    if (p === '/api/daily-rows') {
+      if (m !== 'GET') return json({ ok: true });
+      const since = u.searchParams.get('since') || '', pid = u.searchParams.get('projectId') || '';
+      return json({ rows: ROWS.filter(r => (!pid || r._projectId === pid) && (!since || r.date >= since)).map(r => ({ ...r })), hasMore: false });
+    }
+    if (p === '/api/purchase-orders') return json(m === 'GET' ? { purchaseOrders: [], updatedAt: null } : { ok: true });
+    if (p === '/api/deadlines') return json(m === 'GET' ? { deadlines: [] } : { ok: true });
+    if (p === '/api/job-overtime') return json({ jobs: {} });
+    if (p === '/api/data/_batch') {
+      const keys = (u.searchParams.get('keys') || '').split(','), values = {};
+      keys.forEach(k => { if (store.blobs[k]) values[k] = clone(store.blobs[k]); });
+      if (keys.includes('fct_lists')) values.fct_lists = { equipment: [], employees: [], suppliers: [] };
+      return json({ values });
+    }
+    if (p === '/api/data/fct_projects_index') {
+      if (m === 'PUT') { try { store.index = JSON.parse(req.postData() || '{}').value; } catch { /* kept */ } return json({ ok: true }); }
+      return json({ value: clone(store.index) });
+    }
+    if (m === 'PUT' && p.startsWith('/api/data/fct_project_')) {
+      const k = decodeURIComponent(p.slice('/api/data/'.length));
+      try { store.blobs[k] = JSON.parse(req.postData() || '{}').value; store.puts.push(k); } catch { /* kept */ }
+      return json({ ok: true });
+    }
+    if (p.startsWith('/api/data/')) return json({ value: null });
+    return json({});
+  });
+  await page.goto((await BASE) + '/tracker.html');
+  await page.waitForFunction(({ n, r }) => typeof projectsList !== 'undefined' && projectsList.length === n
+    && typeof getAllDailyRows === 'function' && getAllDailyRows().length === r, { n: PROJECTS.length, r: ROWS.length }, { timeout: 30000 });
+  return { ctx, page, errors };
+}
+// As scripts/test-invoices-browser.js opens a card.
+async function openCard(page, id) {
+  await page.evaluate(id => goToProject(id), id);
+  await page.evaluate(() => new Promise(r => setTimeout(() => requestAnimationFrame(() => r()), 50)));
+  await page.evaluate(id => { const c = document.getElementById('pcard-' + id); if (c && !c.classList.contains('expanded')) toggleCard(id); }, id);
+  await page.waitForFunction(id => { const c = document.getElementById('pcard-' + id); return c && c.classList.contains('expanded'); }, id, { timeout: 10000 });
+  await page.evaluate(id => document.getElementById('inv-block-' + id).scrollIntoView({ block: 'center' }), id);
+}
+async function until(cond, ms = 5000) { const end = Date.now() + ms; while (Date.now() < end) { if (await cond()) return true; await sleep(100); } return false; }
+// Each job's lines as the page holds them.
+const linesIn = (page, ids) => page.evaluate(ids => Object.fromEntries(ids.map(id => [id, (getProj(id).invoices || [])
+  .map(l => ({ id: l.id, date: l.date, amount: l.amount, number: l.number || '', combo: l.combo ? { id: l.combo.id, total: l.combo.total, jobs: l.combo.jobs } : null }))])), ids);
+const stored = (store, id) => store.blobs['fct_project_' + id] || {};
+// The jobs poll run now, as on coming back to the tab (headless Chromium stays visible).
+const pollNow = page => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+// Every save of the page's landed, nothing holding the poll back.
+async function quiet(page) {
+  await page.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
+  return until(() => page.evaluate(() => !_projSavesPending() && !_invComboSaving));
+}
+const DLG = '#inv-combo-dlg';
+// COMBO_SHOTS=<dir>: screenshots of the dialog and the card, to look at.
+const SHOTS = process.env.COMBO_SHOTS || '';
+const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, name + '.png') }) : null);
+const shownShares = (page, ids) => page.evaluate(ids => ids.map(id => {
+  const b = document.querySelector(`#inv-combo-rows tr[data-job="${id}"] input[type="number"]`);
+  return b ? b.value : null;
+}), ids);
+const status = page => page.evaluate(() => (document.getElementById('inv-combo-status') || {}).textContent || '');
+const saveOff = page => page.evaluate(() => document.querySelector('#inv-combo-dlg [data-act="save"]').disabled);
+
+async function homeFigures(page) {
+  await page.evaluate(() => document.querySelector('.tab-btn[data-tab="home"]').click());
+  await page.waitForSelector('#home-content .stage-card');
+  return page.evaluate(() => {
+    const tx = e => (e ? e.textContent.replace(/\s+/g, ' ').trim() : '');
+    const cards = [...document.querySelectorAll('#home-content .stage-stack > .stage-card')];
+    const iv = cards.find(x => tx(x.querySelector('.stage-name')) === 'Invoiced vs Cost');
+    const stage = {};
+    cards.forEach(c => {
+      const t = [...c.querySelectorAll('.home-metric-item')].find(x => tx(x.querySelector('.home-metric-label')) === 'Invoiced'
+        && x.dataset.sb && !x.dataset.sb.startsWith('inv|'));
+      if (t) stage[tx(c.querySelector('.stage-name'))] = [tx(t.querySelector('.home-metric-value')), tx(t.querySelector('.home-metric-sub'))];
+    });
+    return { stage,
+      tiles: iv ? [...iv.querySelectorAll('.home-metric-item')].map(t => [tx(t.querySelector('.home-metric-label')), tx(t.querySelector('.home-metric-value')), tx(t.querySelector('.home-metric-sub'))]) : null,
+      rows: iv ? [...iv.querySelectorAll('.stage-table tbody tr')].map(tr => [...tr.children].map(td => tx(td))) : null };
+  });
+}
+async function financials(page, preset) {
+  await page.evaluate(() => analyticsSwitchTab('financials'));
+  await page.waitForSelector('#fin-preset');
+  await page.selectOption('#fin-preset', preset);
+  return page.evaluate(() => {
+    const t = document.querySelector('#fin-table table');
+    const hs = [...t.querySelectorAll('thead th')].map(th => th.textContent.trim());
+    const out = {};
+    t.querySelectorAll('tbody tr').forEach(tr => {
+      const cs = [...tr.children].map(td => td.textContent.replace(/\s+/g, ' ').trim());
+      const at = h => (hs.indexOf(h) >= 0 ? cs[hs.indexOf(h)] : undefined);
+      out[tr.querySelector('.pt-name').textContent.trim()] = { inv: at('Invoiced'), inRange: at('Invoiced in Range'), net: at('Net Profit') };
+    });
+    return out;
+  });
+}
+
+async function run(browser) {
+  const store = makeStore();
+  const o = await openPage(browser, store);
+  const { page } = o;
+  const dialogs = [];
+  // Every alert and confirm, read and answered: Yes unless told otherwise.
+  let answer = true;
+  page.on('dialog', d => { dialogs.push(d.message()); (answer ? d.accept() : d.dismiss()).catch(() => {}); });
+  try {
+    // ── Jobs on one Site: Football's typed in its card ──
+    console.log('\n══════════ a combined invoice ══════════');
+    await openCard(page, 'fb');
+    await page.fill('#pcard-fb input[placeholder="e.g. Hempfield"]', 'Hempfield');
+    ok('Football put on Site Hempfield from its card, and saved so', await until(() => stored(store, 'fb').site === 'Hempfield'));
+    await quiet(page);
+
+    // ── A combined invoice, from Baseball's card ──
+    await openCard(page, 'bb');
+    await page.click('#inv-block-bb .inv-combo-add');
+    await page.waitForSelector(DLG);
+    const offered = await page.$$eval(`${DLG} #inv-combo-rows tr[data-job]`, trs => trs.map(tr => [tr.dataset.job, tr.querySelector('input[type=checkbox]').checked]));
+    ok('"+ Combined Invoice": Baseball first, then the Site\'s other fields by name — Annex, still being bid, listed but not ticked; Woodland Hills not listed',
+      same(offered, [['bb', true], ['ax', false], ['fb', true], ['sc', true], ['sb', true]]), JSON.stringify(offered));
+    ok('  the date box has the focus', await page.evaluate(() => document.activeElement && document.activeElement.id === 'inv-combo-date'));
+    ok('  Save held until there is a total, and said why', await saveOff(page) && /Enter the invoice total/.test(await status(page)), await status(page));
+    await page.fill('#inv-combo-date', '2026-05-01');
+    await page.fill('#inv-combo-number', 'HF-3');
+    await page.fill('#inv-combo-total', '650000');
+    ok('  as the total is typed, each field\'s share by contract shown, adding up to it',
+      same((await shownShares(page, HF)).map(Number), HF.map(id => Number(SHARES[id]))), JSON.stringify(await shownShares(page, HF)));
+    ok('  and the dialog says what Save will do', !(await saveOff(page)) && /Saves a share on each of the 4 jobs/.test(await status(page)), await status(page));
+    const shareCells = await page.$$eval(`${DLG} #inv-combo-rows tr[data-job] td[data-share]`, tds => tds.map(td => td.textContent));
+    ok('  with each one\'s share of the whole', same(shareCells, ['20.0%', '', '40.0%', '10.0%', '30.0%']), JSON.stringify(shareCells));
+    await shot(page, 'desktop-dialog');
+    await page.click(`${DLG} [data-act="save"]`);
+    await page.waitForSelector(DLG, { state: 'detached' });
+
+    const L = await linesIn(page, [...HF, 'wh']);
+    const cid = L.bb[0] && L.bb[0].combo && L.bb[0].combo.id;
+    ok('Save: each field carries one invoice — its share, the invoice\'s date and number, the same combined invoice',
+      Boolean(cid) && HF.every(id => L[id].length === 1 && L[id][0].amount === SHARES[id] && L[id][0].date === '2026-05-01'
+        && L[id][0].number === 'HF-3' && L[id][0].combo.id === cid && L[id][0].combo.total === '650000'), JSON.stringify(L));
+    ok('  Woodland Hills untouched', same(L.wh.map(l => l.id), ['w1']));
+    ok('  saved: every field\'s blob carries its share and Invoiced to Date',
+      await until(() => HF.every(id => (stored(store, id).invoices || []).some(l => l.combo && l.combo.id === cid && l.amount === SHARES[id])
+        && stored(store, id).invoiced === SHARES[id])), JSON.stringify(HF.map(id => stored(store, id).invoiced)));
+    const totals = await page.evaluate(ids => ids.map(id => (document.getElementById('inv-total-' + id) || {}).value), HF);
+    ok('  every field\'s card shows its share as Invoiced to Date', same(totals, ['$130,000.00', '$195,000.00', '$65,000.00', '$260,000.00']),
+      JSON.stringify(totals));
+    const rowBB = await page.evaluate(() => {
+      const tr = document.querySelector('#inv-block-bb tr.inv-combo');
+      return tr && { locked: [...tr.querySelectorAll('input')].every(i => i.disabled), edit: !!tr.querySelector('.inv-combo-edit'),
+                     del: !!tr.querySelector('.del-btn'), tag: (tr.querySelector('.inv-combo-tag') || {}).textContent };
+    });
+    ok('  Baseball\'s row: locked, Edit in place of ✕, and says what it is a share of',
+      rowBB && rowBB.locked && rowBB.edit && !rowBB.del && /Share of invoice HF-3, \$650,000\.00 over 4 jobs/.test(rowBB.tag), JSON.stringify(rowBB));
+    await page.evaluate(() => document.getElementById('inv-block-bb').scrollIntoView({ block: 'center' }));
+    await shot(page, 'desktop-card');
+    ok('  the focus back on Baseball\'s row, its Edit', await page.evaluate(() => document.activeElement && document.activeElement.classList.contains('inv-combo-edit')
+      && document.activeElement.closest('#inv-block-bb')));
+
+    // ── Read back after a reload ──
+    await quiet(page);
+    await page.reload();
+    await page.waitForFunction(({ n, r }) => typeof projectsList !== 'undefined' && projectsList.length === n
+      && typeof getAllDailyRows === 'function' && getAllDailyRows().length === r, { n: PROJECTS.length, r: ROWS.length }, { timeout: 30000 });
+    ok('a reload reads the same shares back', same(await linesIn(page, HF), Object.fromEntries(HF.map(id => [id, L[id]]))));
+
+    // ── Home ──
+    const h = await homeFigures(page);
+    ok('Home stage cards: each field\'s share where the field stands',
+      same(h.stage, { 'Completed': ['$260,000', '$1,740,000 left to bill'], 'In Progress': ['$327,000', '$2,343,000 left to bill'],
+                      'Awarded': ['$65,000', '1 job billed ahead of the work'] }), JSON.stringify(h.stage));
+    ok('Invoiced vs Cost: $652,000 invoiced, the combined invoice counted once',
+      same(h.tiles[0], ['Invoiced', '$652,000', '2 invoices on 5 jobs'])
+      && same(h.rows, [['2026', '$652,000', '$430,700', '$221,300', '33.9%'], ['2025', '$0', '$900,000', '-$900,000', '—']]),
+      JSON.stringify([h.tiles, h.rows]));
+
+    // ── Financials ──
+    const f = await financials(page, ''), f26 = await financials(page, 'y2026');
+    ok('Financials: each field\'s Invoiced is its share, its Net Profit set against its own cost',
+      f['Hempfield Baseball'].inv === '$130,000.00' && f['Hempfield Softball'].inv === '$195,000.00' && f['Hempfield Soccer'].inv === '$65,000.00'
+      && f['Hempfield Football'].inv === '$260,000.00' && f['Hempfield Baseball'].net === '$80,000.00 (61.5%)' && f['Hempfield Football'].net === '-$940,000.00 (-361.5%)',
+      JSON.stringify(f));
+    ok('  all of 2026: Invoiced in Range is each share', HF.every(id => f26[PROJECTS.find(p => p.id === id)['project-name']].inRange === '$' + Number(SHARES[id]).toLocaleString('en-US') + '.00'),
+      JSON.stringify(f26));
+
+    // ── A colleague's older copy of Softball lands: out of step, Save mends it ──
+    console.log('\n══════════ out of step ══════════');
+    const older = clone(stored(store, 'sb')); older.invoices = []; older.invoiced = '';
+    store.blobs.fct_project_sb = older; store.index = { ...store.index, _ts: store.index._ts + 1 };
+    await quiet(page);
+    await pollNow(page);
+    await until(() => page.evaluate(() => !(getProj('sb').invoices || []).length));
+    await openCard(page, 'bb');
+    const tagBB = await page.textContent('#inv-block-bb .inv-combo-tag');
+    await shot(page, 'desktop-out-of-step');
+    ok('a colleague\'s older copy of Softball saved over its share: Baseball\'s card says the shares are out of step',
+      /Out of step with its other shares/.test(tagBB), tagBB);
+    const tipBB = await page.getAttribute('#inv-block-bb .inv-combo-tag', 'title');
+    ok('  and its title names what is wrong', /Hempfield Softball has no share of it \(its share is \$195,000\.00\)/.test(tipBB || ''), tipBB);
+    await page.click('#inv-block-bb .inv-combo-edit');
+    await page.waitForSelector(DLG);
+    ok('  Edit shows the invoice as its newest copy has it, every field ticked with its share',
+      same((await shownShares(page, HF)).map(Number), HF.map(id => Number(SHARES[id])))
+      && await page.inputValue('#inv-combo-total') === '650000' && await page.inputValue('#inv-combo-number') === 'HF-3');
+    await page.click(`${DLG} [data-act="save"]`);
+    await page.waitForSelector(DLG, { state: 'detached' });
+    ok('  Save puts Softball\'s share back, on the page and on the server',
+      await until(() => (stored(store, 'sb').invoices || []).some(l => l.combo && l.combo.id === cid && l.amount === SHARES.sb) && stored(store, 'sb').invoiced === SHARES.sb),
+      JSON.stringify(stored(store, 'sb').invoices));
+    ok('  and the card is back in step', !/Out of step/.test(await page.textContent('#inv-block-bb')));
+
+    // ── Edit from Softball: a new total, shared out again, ids kept ──
+    console.log('\n══════════ Edit, Delete ══════════');
+    await quiet(page);
+    const idsBefore = await page.evaluate(ids => ids.map(id => getProj(id).invoices.find(l => l.combo).id), HF);
+    await openCard(page, 'sb');
+    await page.click('#inv-block-sb .inv-combo-edit');
+    await page.waitForSelector(DLG);
+    await page.fill('#inv-combo-total', '700000');
+    await page.click(`${DLG} [data-act="save"]`);
+    await page.waitForSelector(DLG, { state: 'detached' });
+    const after = await page.evaluate(ids => ids.map(id => { const l = getProj(id).invoices.find(x => x.combo); return [l.id, l.amount, l.combo.total, l.combo.rev]; }), HF);
+    ok('Edit from Softball, the total made $700,000: every field\'s share again by contract, each keeping its id',
+      same(after.map(x => x[0]), idsBefore) && same(after.map(x => x[1]), ['140000', '210000', '70000', '280000']) && after.every(x => x[2] === '700000'),
+      JSON.stringify(after));
+    ok('  saved on every field', await until(() => HF.every(id => (stored(store, id).invoices || []).some(l => l.combo && l.combo.total === '700000'))));
+
+    // ── Deleting a field that carries a share: said first ──
+    await quiet(page);
+    await page.evaluate(() => deleteProject('sc'));
+    const warnDel = await page.evaluate(() => { const o = document.querySelector('.modal-overlay.open #dp-input'); return o ? o.closest('.modal').textContent.replace(/\s+/g, ' ') : ''; });
+    ok('deleting a field that carries a share says so before it goes', /carries its share of a combined invoice \(\$70,000\.00\)/.test(warnDel), warnDel.slice(0, 300));
+    await page.click('#dp-cancel');
+
+    // ── Delete, from Soccer's row ──
+    await openCard(page, 'sc');
+    await page.click('#inv-block-sc .inv-combo-edit');
+    await page.waitForSelector(DLG);
+    dialogs.length = 0;
+    answer = true;
+    await page.click(`${DLG} [data-act="delete"]`);
+    await page.waitForSelector(DLG, { state: 'detached' });
+    ok('Delete asks first, naming the invoice and how many jobs', /Delete the invoice HF-3 for \$700,000\.00 dated 05\/01\/2026 from all 4 jobs\?/.test(dialogs[0] || ''),
+      JSON.stringify(dialogs));
+    ok('  and it comes off every field, on the page and on the server, marked gone',
+      await until(() => HF.every(id => !(stored(store, id).invoices || []).some(l => l.combo) && (stored(store, id).invoiceCombosGone || {})[cid]))
+      && await page.evaluate(ids => ids.every(id => !(getProj(id).invoices || []).length), HF), JSON.stringify(HF.map(id => stored(store, id).invoices)));
+    ok('  Woodland Hills\' own invoice still there', same((stored(store, 'wh').invoices || []).map(l => l.id), ['w1']));
+
+    // ── ⇄ on a lump keyed on one field ──
+    console.log('\n══════════ ⇄ on a lump ══════════');
+    await quiet(page);
+    await openCard(page, 'bb');
+    await page.click('#inv-block-bb .inv-add');
+    const lumpId = await page.evaluate(() => getProj('bb').invoices.slice(-1)[0].id);
+    const lumpRow = `#inv-block-bb tr[data-inv="${lumpId}"]`;
+    await page.fill(`${lumpRow} td:nth-child(1) input`, '2026-06-01');
+    await page.fill(`${lumpRow} td:nth-child(3) input`, '650000');
+    await page.fill(`${lumpRow} td:nth-child(2) input`, 'HF-4');
+    ok('a lump of $650,000 keyed on Baseball, saved there', await until(() => stored(store, 'bb').invoiced === '650000'));
+    ok('  its ⇄ there at once, though the row was drawn before its amount was keyed', await page.$(`${lumpRow} .inv-combo-split`) !== null);
+    await page.click(`${lumpRow} .inv-combo-split`);
+    await page.waitForSelector(DLG);
+    ok('  ⇄ opens it to split: its total, date and number in the boxes, the total\'s box with the focus',
+      await page.inputValue('#inv-combo-total') === '650000' && await page.inputValue('#inv-combo-date') === '2026-06-01'
+      && await page.inputValue('#inv-combo-number') === 'HF-4' && await page.evaluate(() => document.activeElement.id === 'inv-combo-total')
+      && /Split this invoice across jobs/.test(await page.textContent('#inv-combo-title')));
+    await page.click(`${DLG} [data-act="save"]`);
+    await page.waitForSelector(DLG, { state: 'detached' });
+    const split = await linesIn(page, HF);
+    ok('  shared out: Baseball keeps the invoice, its id, as its share; the other fields their shares',
+      split.bb.length === 1 && split.bb[0].id === lumpId && split.bb[0].amount === SHARES.bb
+      && ['sb', 'sc', 'fb'].every(id => split[id].length === 1 && split[id][0].amount === SHARES[id] && split[id][0].number === 'HF-4'),
+      JSON.stringify(split));
+    ok('  billed once: the fields\' Invoiced to Date add up to the lump', await until(() => HF.reduce((s, id) => s + Number(stored(store, id).invoiced), 0) === 650000),
+      JSON.stringify(HF.map(id => stored(store, id).invoiced)));
+
+    // ── By hand, a credit, a job with no contract ──
+    console.log('\n══════════ by hand, a credit, no contract ══════════');
+    await quiet(page);
+    await openCard(page, 'bb');
+    await page.click('#inv-block-bb .inv-combo-add');
+    await page.waitForSelector(DLG);
+    await page.fill('#inv-combo-total', '1000');
+    await page.check(`${DLG} input[name="inv-combo-by"][value="hand"]`);
+    ok('by hand: the shares start as by contract, and their boxes open', same((await shownShares(page, ['bb', 'fb', 'sc', 'sb'])).map(Number), [200, 400, 100, 300])
+      && await page.evaluate(() => [...document.querySelectorAll('#inv-combo-rows tr[data-job="bb"] input[type="number"]')].every(i => !i.disabled)));
+    await page.fill(`#inv-combo-rows tr[data-job="bb"] input[type="number"]`, '190');
+    ok('  shares short of the total: Save held, and by how much said', await saveOff(page)
+      && /The shares add up to \$990\.00, \$10\.00 less than the invoice\./.test(await status(page)), await status(page));
+    await page.fill(`#inv-combo-rows tr[data-job="sb"] input[type="number"]`, '310');
+    ok('  made up: Save open again', !(await saveOff(page)), await status(page));
+    await page.check('#inv-combo-rows tr[data-job="ax"] input[type="checkbox"]');
+    ok('  a job ticked with nothing keyed: named, Save held', await saveOff(page) && /Hempfield Annex takes nothing of this invoice/.test(await status(page)), await status(page));
+    await page.check(`${DLG} input[name="inv-combo-by"][value="contract"]`);
+    ok('  by contract, a job with no contract amount is named, Save held',
+      await saveOff(page) && /Hempfield Annex has no contract amount, so it takes nothing by contract/.test(await status(page)), await status(page));
+    await page.uncheck('#inv-combo-rows tr[data-job="ax"] input[type="checkbox"]');
+    await page.fill('#inv-combo-total', '-100');
+    ok('a credit is shared below zero, adding up to it', same((await shownShares(page, ['bb', 'fb', 'sc', 'sb'])).map(Number), [-20, -40, -10, -30]) && !(await saveOff(page)),
+      JSON.stringify(await shownShares(page, ['bb', 'fb', 'sc', 'sb'])));
+
+    // ── Another job, found by name or number ──
+    await page.fill('#inv-combo-find', 'woodland');
+    ok('another job found by name', (await page.$$eval('#inv-combo-found button[data-add]', bs => bs.map(b => b.dataset.add))).join() === 'wh');
+    // ── The keyboard ──
+    console.log('\n══════════ the keyboard ══════════');
+    await page.focus('#inv-combo-find');
+    await page.keyboard.press('Escape');
+    ok('Escape in a search under way lets the search go, and the dialog stays',
+      await page.$(DLG) !== null && await page.inputValue('#inv-combo-find') === '' && await page.$$eval('#inv-combo-found button', b => b.length) === 0);
+    let inside = true;
+    for (let k = 0; k < 30; k++) {
+      await page.keyboard.press('Tab');
+      inside = inside && await page.evaluate(() => !!(document.activeElement && document.activeElement.closest('#inv-combo-dlg')));
+    }
+    for (let k = 0; k < 30; k++) {
+      await page.keyboard.press('Shift+Tab');
+      inside = inside && await page.evaluate(() => !!(document.activeElement && document.activeElement.closest('#inv-combo-dlg')));
+    }
+    ok('Tab and Shift+Tab, thirty times each, never leave the dialog', inside);
+    await page.keyboard.press('Escape');
+    ok('Escape closes it, saving nothing, the focus back on "+ Combined Invoice"', await page.$(DLG) === null
+      && await page.evaluate(() => document.activeElement && document.activeElement.classList.contains('inv-combo-add') && !!document.activeElement.closest('#inv-block-bb'))
+      && (await linesIn(page, ['bb'])).bb.length === 1);
+    await page.click('#inv-block-bb .inv-combo-add');
+    await page.waitForSelector(DLG);
+    const box = await page.evaluate(() => { const r = document.querySelector('#inv-combo-dlg .modal').getBoundingClientRect(); return { x: r.left - 5, y: r.top + 5 }; });
+    await page.mouse.click(box.x, box.y);
+    ok('a press on the backdrop closes it too', await page.$(DLG) === null);
+
+    ok('no page errors', !o.errors.length, o.errors.join(' | '));
+  } finally {
+    await o.ctx.close();
+  }
+
+  // ── A phone ──
+  console.log('\n══════════ a phone ══════════');
+  const ph = await openPage(browser, makeStore(), ADMIN, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    await openCard(ph.page, 'bb');
+    await ph.page.evaluate(() => document.querySelector('#inv-block-bb .inv-combo-add').click());
+    await ph.page.waitForSelector(DLG);
+    await ph.page.fill('#inv-combo-total', '650000');
+    await shot(ph.page, 'phone-dialog');
+    const g = await ph.page.evaluate(() => {
+      const m = document.querySelector('#inv-combo-dlg .modal').getBoundingClientRect();
+      const s = document.querySelector('#inv-combo-dlg [data-act="save"]').getBoundingClientRect();
+      const ov = document.getElementById('inv-combo-dlg').getBoundingClientRect();
+      const vv = window.visualViewport;
+      window.__phone = { ov: [ov.left, ov.right, ov.top, ov.bottom], vv: vv && [vv.offsetLeft, vv.offsetTop, vv.width, vv.height, vv.scale],
+                         inner: [innerWidth, innerHeight], doc: [document.documentElement.clientWidth, document.documentElement.scrollWidth] };
+      // What the screen shows: the page lays out wider than the screen on a
+      // phone, and rects are the layout's.
+      const X0 = vv.offsetLeft, Y0 = vv.offsetTop, W = X0 + vv.width, H = Y0 + vv.height;
+      const hidden = ['th:nth-child(3)', 'td:nth-child(4)'].every(q => getComputedStyle(document.querySelector('#inv-combo-dlg .inv-combo-table ' + q)).display === 'none');
+      const under = getComputedStyle(document.querySelector('#inv-combo-rows .inv-combo-phone')).display !== 'none';
+      const wide = document.querySelector('#inv-combo-dlg .inv-combo-table-wrap');
+      return { inX: m.left >= X0 - 1 && m.right <= W + 1, save: s.top >= Y0 && s.bottom <= H && s.left >= X0 && s.right <= W, hidden, under,
+               scrolls: wide.scrollWidth <= wide.clientWidth + 1, W, m: [m.left, m.right], s: [s.top, s.bottom] };
+    });
+    ok('the dialog within the screen\'s width, Save in reach', g.inX && g.save, JSON.stringify(g) + ' ' + JSON.stringify(await ph.page.evaluate(() => window.__phone)));
+    ok('  each job\'s contract and share under its name, the table not wider than the dialog', g.hidden && g.under && g.scrolls, JSON.stringify(g));
+    ok('  no page errors', !ph.errors.length, ph.errors.join(' | '));
+  } finally {
+    await ph.ctx.close();
+  }
+
+  // ── A viewer ──
+  console.log('\n══════════ a level1 viewer ══════════');
+  const vs = makeStore();
+  const share = (id, amt) => ({ id: 's' + id, date: '2026-05-01', amount: amt, number: 'HF-3', note: '',
+    combo: { id: 'c1', rev: 1, total: '325000', by: 'contract', at: '2026-05-01T00:00:00.000Z', jobs: [{ id: 'bb', amount: '130000' }, { id: 'sb', amount: '195000' }] } });
+  vs.blobs.fct_project_bb.invoices = [share('bb', '130000')]; vs.blobs.fct_project_bb.invoiced = '130000';
+  vs.blobs.fct_project_sb.invoices = [share('sb', '195000')]; vs.blobs.fct_project_sb.invoiced = '195000';
+  const v = await openPage(browser, vs, VIEWER);
+  try {
+    await openCard(v.page, 'bb');
+    const html = await v.page.innerHTML('#inv-block-bb');
+    ok('a level1 viewer: no "+ Combined Invoice", no Edit, no ⇄ — the share still says what it is',
+      !/invCombo(New|Edit|Split)\(/.test(html) && /Share of invoice HF-3, \$325,000\.00 over 2 jobs/.test(html), html.slice(0, 400));
+    ok('  with no page errors', !v.errors.length, v.errors.join(' | '));
+  } finally {
+    await v.ctx.close();
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: fs.existsSync(CHROME) ? CHROME : undefined });
+  try { await run(browser); }
+  catch (e) { failed++; console.log('  ✗ the run stopped: ' + (e && e.stack || e)); }
+  finally { await browser.close(); server.close(); }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();

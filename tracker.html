@@ -740,6 +740,71 @@
       .inv-table td.inv-del { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
       .inv-years-table th, .inv-years-table td { padding-left: 0.45rem; padding-right: 0.45rem; }
     }
+    /* Turf: one invoice shared out over several jobs (invComboNew). On the
+       card, a share's row is locked, says what it is a share of under its
+       note, and has Edit where a plain invoice has its ✕ and ⇄; the column
+       widens to hold two buttons. */
+    .inv-table td.inv-del { white-space: nowrap; }
+    .inv-combo-split, .inv-combo-edit { background: none; border: 1px solid var(--border); border-radius: 4px; color: var(--muted);
+      cursor: pointer; font-family: inherit; font-size: 0.72rem; line-height: 1.2; padding: 0.15rem 0.45rem; margin-left: 0.25rem; }
+    .inv-combo-edit { margin-left: 0; }
+    .inv-combo-split:hover, .inv-combo-split:focus, .inv-combo-edit:hover, .inv-combo-edit:focus { color: var(--text); border-color: var(--green); outline: none; }
+    .inv-combo-add { font-size: 0.72rem; padding: 0.25rem 0.7rem; }
+    .inv-combo-tag { font-size: 0.66rem; line-height: 1.35; color: var(--blue); margin-top: 0.2rem; white-space: normal; cursor: help; }
+    .inv-combo-tag.bad { color: var(--yellow); }
+    .inv-combo-modal { width: 46rem; }
+    .inv-combo-modal .modal-body { overflow-x: auto; }
+    .inv-combo-intro, .inv-combo-warn { font-size: 0.78rem; line-height: 1.5; margin: 0 0 0.85rem; max-width: 72ch; }
+    .inv-combo-intro { color: var(--muted); }
+    .inv-combo-warn { color: var(--yellow); }
+    .inv-combo-fields { margin-bottom: 0.85rem; }
+    .inv-combo-by { display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem 1rem; font-size: 0.8rem; color: var(--text); margin-bottom: 0.6rem; }
+    .inv-combo-by label { display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer; }
+    .inv-combo-by-label { font-size: 0.68rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: #888; }
+    .inv-combo-by-hint { flex: 1 1 16rem; color: var(--muted); font-size: 0.72rem; }
+    .inv-combo-table-wrap { overflow-x: auto; }
+    .inv-combo-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+    .inv-combo-table th, .inv-combo-table td { border: 0; border-bottom: 1px solid var(--border); padding: 0.35rem 0.45rem; text-align: left; white-space: nowrap; }
+    .inv-combo-table th { font-size: 0.58rem; font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+    .inv-combo-table th.num, .inv-combo-table td.num { text-align: right; }
+    .inv-combo-table td.inv-combo-job { white-space: normal; min-width: 11rem; }
+    .inv-combo-table tr.off td { color: var(--muted); }
+    .inv-combo-table tfoot td { font-weight: 700; border-bottom: 0; }
+    .inv-combo-meta { color: var(--muted); font-size: 0.72rem; }
+    .inv-combo-phone { display: none; }
+    /* Under the scoping the page-wide td input rule would otherwise beat. */
+    .inv-combo-modal .inv-combo-table input[type="number"] { width: 8.5rem; box-sizing: border-box; background: var(--bg); border: 1px solid var(--border);
+      border-radius: 4px; color: var(--text); font-family: inherit; font-size: 0.82rem; padding: 0.3rem 0.45rem; text-align: right; }
+    .inv-combo-modal .inv-combo-table input[type="number"]:disabled { background: transparent; color: var(--muted); }
+    .inv-combo-modal .inv-combo-table input[type="number"]:focus { outline: none; border-color: var(--green); }
+    .inv-combo-addjob { margin-top: 0.9rem; font-size: 0.72rem; color: var(--muted); }
+    .inv-combo-addjob label { display: block; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: #888; margin-bottom: 0.3rem; }
+    .inv-combo-addjob input { width: 100%; max-width: 24rem; box-sizing: border-box; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+      color: var(--text); font-family: inherit; font-size: 0.82rem; padding: 0.35rem 0.5rem; }
+    .inv-combo-addjob input:focus { outline: none; border-color: var(--green); }
+    .inv-combo-found { max-width: 24rem; }
+    .inv-combo-found button { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--border);
+      color: var(--text); cursor: pointer; font-family: inherit; font-size: 0.8rem; padding: 0.4rem 0.45rem; }
+    .inv-combo-found button:hover, .inv-combo-found button:focus { background: var(--surface2); outline: none; }
+    .inv-combo-none { padding: 0.4rem 0.45rem; }
+    /* Save, Cancel and Delete on the left: the Mathis bubble sits over every
+       modal's bottom-right. */
+    .inv-combo-foot { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 0.6rem 0.75rem;
+      padding: 0.85rem 1.25rem; border-top: 1px solid var(--border); font-size: 0.78rem; }
+    .inv-combo-foot .btn[disabled] { opacity: 0.45; cursor: default; }
+    .inv-combo-status { flex: 1 1 14rem; color: var(--muted); }
+    .inv-combo-status.bad { color: var(--yellow); }
+    /* A phone: the dialog the width of the screen, and each job's contract
+       and share under its name, so the amount box keeps its room. */
+    @media (max-width: 600px) {
+      .inv-combo-modal { width: 100%; max-width: 100%; max-height: 92vh; }
+      .inv-combo-modal .modal-body { padding: 1rem; }
+      .inv-combo-table th:nth-child(3), .inv-combo-table td:nth-child(3),
+      .inv-combo-table th:nth-child(4), .inv-combo-table td:nth-child(4) { display: none; }
+      .inv-combo-phone { display: block; color: var(--muted); font-size: 0.7rem; }
+      .inv-combo-modal .inv-combo-table input[type="number"] { width: 7rem; }
+      .inv-combo-foot { padding: 0.75rem 1rem; }
+    }
 
     /* ── Project Cards ── */
     .proj-wrap { padding: 1.25rem; max-width: 1200px; margin: 0 auto; }
@@ -6633,51 +6698,63 @@ function _homeCostView(projects, period, rowCost, today) {
  *  invoices, jobs: [{ id, name, amount }] }, most first. A line with no
  *  amount carries nothing and is passed over. Each row and the totals keep
  *  { jobs, invoices, amount, list }, a record per job — { id, name, stage,
- *  status, amount, invoices } — for the breakdown. `years` is every year an
- *  invoice is dated in, for the year picker. */
+ *  status, amount, invoices, keys } — for the breakdown. `years` is every year
+ *  an invoice is dated in, for the year picker.
+ *  Each invoice is counted once wherever it counts. A combined invoice — one
+ *  bill shared out over several jobs, each job carrying its share as a line
+ *  of its own (`combo`, Turf) — is one invoice in a row's count and the
+ *  totals', however many jobs share it, and one on each job's record. A
+ *  record's `keys` are what its count counts, for the breakdown's: the
+ *  combined invoice's id, or the job's own line. */
 function _homeInvoiceView(projects, period) {
   const bucket = () => ({ jobs: 0, invoices: 0, amount: 0, list: [] });
   const rows = {}, totals = bucket(), years = new Set();
   const noDateOut = { amount: 0, invoices: 0, jobs: [] };
   const y = (period && period.year) || '';
+  // The invoices each count has counted, by row, over all and with no date:
+  // how many of `keys` it has not counted yet, which it then has.
+  const seen = {}, seenAll = new Set(), seenNoDate = new Set();
+  const fresh = (set, keys) => keys.filter(k => !set.has(k) && set.add(k)).length;
   (projects || []).forEach(p => {
     const name   = p['project-name'] || 'Untitled Project';
     const stage  = _homeStageOf(p) || 'other';
     const status = p['status'] || '';
-    const mine = {}, away = { amount: 0, invoices: 0 };
-    let amount = 0, n = 0;
-    _invLines(p).forEach(l => {
+    const mine = {}, away = { amount: 0, keys: [] };
+    let amount = 0;
+    const all = [];
+    _invLines(p).forEach((l, i) => {
       const v = _invAmount(l.amount);
       if (Math.abs(v) < 0.005) return;
       const d = _invDate(l);
       if (d) years.add(d.slice(0, 4));
+      const k = l.combo && typeof l.combo === 'object' && l.combo.id != null ? 'c:' + l.combo.id : 'l:' + p.id + ':' + i;
       const key = d ? _homePeriodRow({ year: d.slice(0, 4), date: d }, period) : (y ? null : '');
       if (key === null) {
-        if (!d) { away.amount += v; away.invoices++; }
+        if (!d) { away.amount += v; away.keys.push(k); }
         return;
       }
-      const x = mine[key] || (mine[key] = { amount: 0, invoices: 0 });
+      const x = mine[key] || (mine[key] = { amount: 0, keys: [] });
       x.amount += v;
-      x.invoices++;
+      x.keys.push(k);
       amount += v;
-      n++;
+      all.push(k);
     });
-    if (away.invoices) {
+    if (away.keys.length) {
       noDateOut.amount += away.amount;
-      noDateOut.invoices += away.invoices;
+      noDateOut.invoices += fresh(seenNoDate, away.keys);
       noDateOut.jobs.push({ id: p.id, name, amount: _invCents(away.amount) });
     }
     const keys = Object.keys(mine);
     if (!keys.length) return;
-    const rec = x => ({ id: p.id, name, stage, status, amount: _invCents(x.amount), invoices: x.invoices });
+    const rec = x => { const ks = [...new Set(x.keys)]; return { id: p.id, name, stage, status, amount: _invCents(x.amount), invoices: ks.length, keys: ks }; };
     keys.forEach(key => {
       const x = mine[key];
       const row = rows[key] || (rows[key] = bucket());
-      row.jobs++; row.invoices += x.invoices; row.amount += x.amount;
+      row.jobs++; row.invoices += fresh(seen[key] || (seen[key] = new Set()), x.keys); row.amount += x.amount;
       row.list.push(rec(x));
     });
-    totals.jobs++; totals.invoices += n; totals.amount += amount;
-    totals.list.push(rec({ amount, invoices: n }));
+    totals.jobs++; totals.invoices += fresh(seenAll, all); totals.amount += amount;
+    totals.list.push(rec({ amount, keys: all }));
   });
   [totals, ...Object.values(rows)].forEach(b => { b.amount = _invCents(b.amount); });
   noDateOut.amount = _invCents(noDateOut.amount);
@@ -8060,8 +8137,8 @@ function renderHomeTab() {
     const c = yr === '*' ? costView.totals : costView.rows[yr];
     const by = new Map();
     const at = j => by.get(String(j.id)) || by.set(String(j.id), { id: j.id, name: j.name, stage: j.stage, status: j.status,
-                                                                   amount: 0, invoices: 0, cost: 0 }).get(String(j.id));
-    (i ? i.list : []).forEach(j => { const r = at(j); r.amount += j.amount; r.invoices += j.invoices; });
+                                                                   amount: 0, invoices: 0, keys: [], cost: 0 }).get(String(j.id));
+    (i ? i.list : []).forEach(j => { const r = at(j); r.amount += j.amount; r.invoices += j.invoices; r.keys.push(...(j.keys || [])); });
     (c ? c.list : []).forEach(j => { at(j).cost += j.cost; });
     return [...by.values()];
   };
@@ -8077,8 +8154,11 @@ function renderHomeTab() {
     const shown = full ? list : list.slice(0, STAGE_TIP_MAX);
     const where = all ? periodName : _homePeriodLabel(yr);
     const which = yr === '' ? 'with no date' : all && !byMonth ? 'in every year' : `dated in ${where}`;
+    // A combined invoice among them: on each job it is shared over, counted once.
+    const shared = list.some(j => (j.keys || []).some(k => k.startsWith('c:')));
     const how = billedOnly
       ? `Each invoice ${which}, on any job, added up by job.${yr === '' ? ' It counts in no year until it is dated on the job\'s project card.' : ''}`
+        + (shared ? ' A combined invoice, one bill shared out over several jobs, is on each job at its share and counts once in the total.' : '')
       : `What each job invoiced ${which}, less the cost booked ${yr === '' ? 'on its daily entries whose date cannot be read' : `in ${all && !byMonth ? 'every year' : where}`}, as Cost Booked counts it. `
         + (f === 'margin' ? 'The margin is the total less the cost, over the total invoiced.' : 'Added up by job.');
     const cols = billedOnly ? [['amount', 'Invoiced'], ['invoices', 'Invoices']]
@@ -8087,7 +8167,7 @@ function renderHomeTab() {
                           : k === 'diff' ? signed(j.amount - j.cost) : j.invoices);
     const sum  = k => list.reduce((s, j) => s + (k === 'diff' ? j.amount - j.cost : j[k]), 0);
     const foot = k => (k === 'amount' ? money0(sum('amount')) : k === 'cost' ? money0(sum('cost'))
-                     : k === 'diff' ? signed(sum('diff')) : sum('invoices'));
+                     : k === 'diff' ? signed(sum('diff')) : new Set(list.flatMap(j => j.keys || [])).size);
     const nameCell = j => _cbEsc(j.name) + `<div class="stage-tip-sub">now ${esc(j.status || 'with no status')}</div>`;
     return `
       <div class="stage-tip-head"><span>Invoiced vs cost · ${esc(where)}</span>${full ? '<button type="button" class="stage-tip-close" aria-label="Close">&#10005;</button>' : ''}</div>
@@ -16589,6 +16669,15 @@ function deleteProject(id) {
   // but the job stayed listed, and a colleague's next load put it back.
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
   const projName = (p['project-name'] || '').trim() || 'Unnamed Project';
+  // Its shares of combined invoices: the other jobs keep theirs, so each such
+  // invoice no longer adds up until it is shared again among them.
+  const comboShares = (Array.isArray(p.invoices) ? p.invoices : []).filter(l => _invComboOf(l));
+  const comboNote = comboShares.length ? `
+        <p style="margin:0 0 0.75rem;color:var(--yellow);font-size:0.8rem;line-height:1.5">
+          It carries its share of ${comboShares.length === 1 ? 'a combined invoice' : comboShares.length + ' combined invoices'}
+          (${_cbEsc(comboShares.map(l => _invMoney(_invAmount(l.amount))).join(', '))}). The other jobs keep their shares:
+          open ${comboShares.length === 1 ? 'that invoice' : 'each'} from one of them and Save to share it again among the jobs left.
+        </p>` : '';
 
   // Build modal
   const overlay = document.createElement('div');
@@ -16604,7 +16693,7 @@ function deleteProject(id) {
         <p style="margin:0 0 0.75rem;color:var(--text);font-size:0.85rem;line-height:1.5">
           This will permanently delete <strong style="color:#fff">${projName}</strong>
           and all its bid items and daily rows. This action cannot be undone.
-        </p>
+        </p>${comboNote}
         <p style="margin:0 0 0.4rem;color:#aaa;font-size:0.78rem">
           To confirm, type <strong style="color:#fff;letter-spacing:0.02em">${projName}</strong> below:
         </p>
@@ -19720,30 +19809,39 @@ function _invBlockHTML(p) {
   const lines = _invLines(p);
   const can   = perm.canEdit;
   const pid   = escJs(p.id);
+  // Turf shares one invoice out over several jobs (invComboNew, after the
+  // project card): a page without that dialog offers none, and draws a share
+  // of one locked.
+  const combos = typeof invComboNew === 'function';
   const row = l => {
     const d   = _invDate(l);
     const lid = escJs(l.id);
-    const box = (field, ev) => can ? ` ${ev}="invSet('${pid}','${lid}','${field}',this.value,this)"` : ' disabled';
+    // A share of a combined invoice changes in its dialog, with the
+    // invoice's other shares, and never box by box.
+    const share = !!(l.combo && typeof l.combo === 'object');
+    const box = (field, ev) => can && !share ? ` ${ev}="invSet('${pid}','${lid}','${field}',this.value,this)"` : ' disabled';
     // The date box has no min: given one (or a max within reach), an arrow key
     // in its empty year starts there — 1900, 2999 — not at this year, a date
     // that counts. _invDate already takes a year before 1900 as no date. Its
     // max keeps the year to four digits; ArrowDown's 9999 is no date there,
     // so the line is flagged to be dated.
-    return `<tr data-inv="${_cbEsc(l.id)}"${d ? '' : ' class="inv-undated"'}>
+    const cls = [share ? 'inv-combo' : '', d ? '' : 'inv-undated'].filter(Boolean).join(' ');
+    return `<tr data-inv="${_cbEsc(l.id)}"${cls ? ` class="${cls}"` : ''}>
             <td><input type="date" value="${d}" aria-label="Invoice date" max="9999-12-31"
               title="The date it was billed. With none, it counts in no year, quarter or month"${box('date', 'onchange')}></td>
             <td><input type="text" value="${_cbEsc(l.number || '')}" placeholder="Invoice #" maxlength="40" aria-label="Invoice number"${box('number', 'oninput')}></td>
             <td class="num"><input type="number" step="any" value="${_cbEsc(l.amount == null ? '' : l.amount)}" placeholder="0.00" aria-label="Amount"
               title="A credit is keyed as a negative amount"${box('amount', 'oninput')}></td>
-            <td><input type="text" value="${_cbEsc(l.note || '')}" placeholder="${l.legacy ? 'Carried over from Invoiced to Date' : 'Note'}" maxlength="200" aria-label="Note"${box('note', 'oninput')}></td>
-            <td class="inv-del">${can ? `<button type="button" class="del-btn" title="Delete this invoice" aria-label="Delete this invoice" onclick="invDel('${pid}','${lid}')">&#10005;</button>` : ''}</td>
+            <td><input type="text" value="${_cbEsc(l.note || '')}" placeholder="${l.legacy ? 'Carried over from Invoiced to Date' : 'Note'}" maxlength="200" aria-label="Note"${box('note', 'oninput')}>${share && typeof invComboTag === 'function' ? invComboTag(p, l) : ''}</td>
+            <td class="inv-del">${!can ? '' : share ? (combos ? `<button type="button" class="inv-combo-edit" title="Change this invoice on every job it is shared over" aria-label="Edit the combined invoice" onclick="invComboEdit('${pid}','${lid}')">Edit</button>` : '')
+              : `<button type="button" class="del-btn" title="Delete this invoice" aria-label="Delete this invoice" onclick="invDel('${pid}','${lid}')">&#10005;</button>${combos ? `<button type="button" class="inv-combo-split" title="Split this invoice across jobs: one bill for several" aria-label="Split this invoice across jobs" onclick="invComboSplit('${pid}','${lid}')">&#8644;</button>` : ''}`}</td>
           </tr>`;
   };
   return `
         <div class="inv-head">
           <span class="inv-title">Invoices</span>
           <span class="inv-hint">Each counts in the year, quarter or month it is dated, set against the cost dated there.</span>
-          ${can ? `<button type="button" class="btn btn-ghost inv-add" onclick="invAdd('${pid}')">+ Add Invoice</button>` : ''}
+          ${can ? `<button type="button" class="btn btn-ghost inv-add" onclick="invAdd('${pid}')">+ Add Invoice</button>` : ''}${can && combos ? `<button type="button" class="btn btn-ghost inv-combo-add" title="One invoice billed for several jobs, shared out across them" onclick="invComboNew('${pid}')">+ Combined Invoice</button>` : ''}
         </div>
         ${lines.length ? `<div class="inv-table-wrap">
           <table class="inv-table">
@@ -19824,7 +19922,9 @@ function invSet(projId, lineId, field, value, el) {
   const line = _invOwn(p).find(l => String(l.id) === String(lineId));
   // Gone from the job in hand — the job was read again from the server since
   // the list was drawn, without it: the list is drawn as the job now stands.
-  if (!line) { _invRender(p); return; }
+  // So for a share of a combined invoice, which changes in its dialog alone:
+  // its row drawn before the job was read again with it, or before a split.
+  if (!line || line.combo) { _invRender(p); return; }
   // A number half typed ('1500.', '-') reads as '' while it is: not taken
   // for the amount, which the next key gives in full.
   if (field === 'amount' && el && el.validity && el.validity.badInput) return;
@@ -19851,7 +19951,8 @@ function invAdd(projId) {
 function invDel(projId, lineId) {
   const p = getProj(projId); if (!p || !perm.canEdit) return;
   const at = _invLines(p).find(l => String(l.id) === String(lineId));
-  if (!at) { _invRender(p); return; }
+  // A share of a combined invoice is deleted in its dialog, off every job.
+  if (!at || at.combo) { _invRender(p); return; }
   const amt = _invAmount(at.amount), d = _invDate(at);
   if (amt && !confirm(`Delete the invoice${at.number ? ' ' + at.number : ''} for ${_invMoney(amt)}`
       + `${d ? ` dated ${d.slice(5, 7)}/${d.slice(8, 10)}/${d.slice(0, 4)}` : ''}?`)) return;
@@ -20091,6 +20192,741 @@ function projectCardHTML(p) {
     </div>
   </div>
 </div>`;
+}
+
+/* ── Combined invoices: one bill for several jobs ───────────────────────────
+   The office bills several jobs on one invoice: the four Hempfield fields,
+   each a job of its own, go out on one bill. Keyed onto one of them, the
+   whole bill counted as that job's: its Invoiced, Net Profit and Bonus took
+   the other fields' billing, and theirs read nothing billed.
+   A combined invoice is keyed once and shared out. Each job it covers
+   carries its share as an invoice of its own in p.invoices, with the
+   invoice's date, number and note, so whatever reads a job's invoices —
+   Home's cards and Invoiced vs Cost, Financials' Net Profit and Bonus, the
+   custom reports — counts that job's share alone, and the shares add up to
+   the invoice.
+   Each share also carries the invoice whole, `combo`: its own copy of the
+   same { id, rev, total, by, jobs: [{ id, amount }], at }. `id` is the
+   invoice's; `rev` counts its changes and `at` is when it was last changed,
+   which together tell the newest copy; `total` is what it is for; `by` how it
+   was shared — 'contract', each job the part its contract is of the jobs'
+   contracts together, to the cent, or 'hand', as keyed; `jobs` each job it
+   covers with its share. A share is changed here, with all the others, and
+   nowhere else: on the job's card its boxes are locked, and invSet and invDel
+   pass it by (_invBlockHTML).
+   Each job is saved on its own, whole, so a colleague's page holding an
+   older copy of a covered job can put back an older share, and a save that
+   fails leaves one behind: the shares can fall out of step. A share's row
+   then says so (invComboTag), and the dialog's Save writes every share again
+   as the dialog shows it. An invoice deleted, or made one job's invoice
+   again, leaves a mark on each job that carried a share of it
+   (p.invoiceCombosGone[id]: { rev, at }), so a share an older copy puts back
+   is known for what is left of a deleted invoice, not for a share lost. */
+
+/** A job's contract, read as the rest of the page reads it. */
+function _invComboContract(p) {
+  return parseFloat(p && p['revised-amount']) || parseFloat(p && p['contract-amount'])
+    || parseFloat(p && p['contract-value']) || 0;
+}
+
+/** The combined invoice an invoice line is a share of, or null. */
+function _invComboOf(l) {
+  const c = l && l.combo;
+  return c && typeof c === 'object' && c.id != null && String(c.id) !== '' ? c : null;
+}
+
+/** The job in hand with id `id`, the ids compared as text; null for none. */
+function _invComboJob(id) {
+  return (Array.isArray(projectsList) ? projectsList : []).find(p => p && String(p.id) === String(id)) || null;
+}
+
+const _invComboName = p => (p && p['project-name']) || 'Untitled Project';
+
+/** Whether copy `a` of an invoice ({ rev, at }) is newer than `b`. */
+function _invComboAfter(a, b) {
+  const ra = Number(a && a.rev) || 0, rb = Number(b && b.rev) || 0;
+  return ra !== rb ? ra > rb : String((a && a.at) || '') > String((b && b.at) || '');
+}
+
+/** `total` shared out by `weights`, to the cent: each part is its weight's
+ *  share of them all, rounded down to the cent, and the cents the rounding
+ *  leaves go one each to the parts that lost the most to it, so the parts add
+ *  up to the total exactly. A credit, a total below zero, is shared the same
+ *  way, every part below zero. A weight that is not above zero takes nothing.
+ *  null when none is above zero: there is nothing to share by. */
+function _invComboShares(total, weights) {
+  const cents = Math.round((Number(total) || 0) * 100);
+  const w = weights.map(x => (Number(x) > 0 ? Number(x) : 0));
+  const sum = w.reduce((s, x) => s + x, 0);
+  if (!(sum > 0)) return null;
+  const abs = Math.abs(cents), sign = cents < 0 ? -1 : 1;
+  const raw = w.map(x => abs * x / sum);
+  const part = raw.map(r => Math.floor(r));
+  let left = abs - part.reduce((s, x) => s + x, 0);
+  raw.map((r, i) => [r - part[i], i])
+    .sort((a, b) => b[0] - a[0] || a[1] - b[1])
+    .forEach(([, i]) => { if (left > 0 && w[i] > 0) { part[i]++; left--; } });
+  return part.map(c => sign * c / 100 + 0);
+}
+
+/** Every share of combined invoice `cid` on the jobs in hand: [{ p, line }]. */
+function _invComboPieces(cid) {
+  const out = [];
+  (Array.isArray(projectsList) ? projectsList : []).forEach(p => {
+    (Array.isArray(p && p.invoices) ? p.invoices : []).forEach(l => {
+      const c = _invComboOf(l);
+      if (c && String(c.id) === String(cid)) out.push({ p, line: l });
+    });
+  });
+  return out;
+}
+
+/** The newest mark of combined invoice `cid` having gone — deleted, or made
+ *  one job's invoice again — on the jobs in hand: { rev, at }, or null. */
+function _invComboGone(cid) {
+  let best = null;
+  (Array.isArray(projectsList) ? projectsList : []).forEach(p => {
+    const all = p && p.invoiceCombosGone;
+    const g = all && typeof all === 'object' ? all[cid] : null;
+    if (g && typeof g === 'object' && (!best || _invComboAfter(g, best))) best = g;
+  });
+  return best;
+}
+
+/** Marks combined invoice `cid` gone on job `p`, as of copy `mark`. */
+function _invComboMarkGone(p, cid, mark) {
+  const all = p.invoiceCombosGone && typeof p.invoiceCombosGone === 'object' ? p.invoiceCombosGone : {};
+  p.invoiceCombosGone = { ...all, [cid]: { rev: mark.rev, at: mark.at } };
+}
+
+/** Combined invoice `cid` as its shares stand in the jobs in hand, or null
+ *  when no job carries it: `combo`, the newest copy of the invoice whole, and
+ *  `line`, the share that carries it; `pieces`, every share; `gone`, the
+ *  newest mark of it having gone, and `deleted`, that mark being no older than
+ *  the newest share: what shares there are, an older copy of a job put back;
+ *  and `problems`, a sentence for each way the shares are out of step with
+ *  the newest copy — a job it covers with no share, or two, or one of another
+ *  amount or an older copy; a job carrying a share it is no longer given; a
+ *  job no longer in the job list; shares that do not add up to the invoice. */
+function _invComboState(cid) {
+  const pieces = _invComboPieces(cid);
+  if (!pieces.length) return null;
+  const newest = pieces.reduce((a, b) => (_invComboAfter(b.line.combo, a.line.combo) ? b : a));
+  const c = newest.line.combo;
+  const gone = _invComboGone(cid);
+  const deleted = !!gone && !_invComboAfter(c, gone);
+  const jobs = Array.isArray(c.jobs) ? c.jobs : [];
+  const cents = v => Math.round(_invAmount(v) * 100);
+  const money = v => _invMoney(_invAmount(v));
+  const problems = [];
+  if (deleted) problems.push('the invoice was deleted, or made one job\'s invoice again, on another computer, and an older copy of a job has put a share of it back');
+  else {
+    jobs.forEach(j => {
+      const p = _invComboJob(j.id);
+      if (!p) { problems.push(`a job it covers, with a share of ${money(j.amount)}, is no longer in the job list`); return; }
+      const mine = pieces.filter(x => x.p === p);
+      if (!mine.length) { problems.push(`${_invComboName(p)} has no share of it (its share is ${money(j.amount)})`); return; }
+      if (mine.length > 1) { problems.push(`${_invComboName(p)} carries ${mine.length} shares of it`); return; }
+      const l = mine[0].line;
+      if (cents(l.amount) !== cents(j.amount)) problems.push(`${_invComboName(p)}'s share is ${money(l.amount)}, not ${money(j.amount)}`);
+      else if (_invComboAfter(c, l.combo) || _invDate(l) !== _invDate(newest.line)
+        || String(l.number || '') !== String(newest.line.number || '') || String(l.note || '') !== String(newest.line.note || '')) {
+        problems.push(`${_invComboName(p)}'s share is an older copy of it`);
+      }
+    });
+    pieces.forEach(x => {
+      if (!jobs.some(j => String(j.id) === String(x.p.id))) problems.push(`${_invComboName(x.p)} still carries a share of ${money(x.line.amount)} it is no longer given`);
+    });
+    const sum = jobs.reduce((s, j) => s + cents(j.amount), 0);
+    if (sum !== cents(c.total)) problems.push(`its shares add up to ${_invMoney(sum / 100)}, not the invoice's ${money(c.total)}`);
+  }
+  return { combo: c, line: newest.line, pieces, gone, deleted, problems: [...new Set(problems)] };
+}
+
+/** Under a share's note on the job's card: the invoice it is a share of, or
+ *  what is out of step among its shares. Escaped. */
+function invComboTag(p, l) {
+  const c = _invComboOf(l);
+  if (!c) return '';
+  const st = _invComboState(c.id);
+  const whole = st ? st.combo : c;
+  const jobs = Array.isArray(whole.jobs) ? whole.jobs : [];
+  const money = v => _invMoney(_invAmount(v));
+  const num = String((st ? st.line.number : l.number) || '').trim();
+  const each = jobs.map(j => { const x = _invComboJob(j.id); return `${x ? _invComboName(x) : 'a deleted job'} ${money(j.amount)}`; }).join(' · ');
+  const how = whole.by === 'hand' ? 'shared by hand' : 'shared by contract';
+  const what = `Invoice${num ? ' ' + num : ''} for ${money(whole.total)}, ${how} over ${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}: ${each}.`;
+  if (st && st.deleted) {
+    return `<div class="inv-combo-tag bad" title="${_cbEsc(`${what} It was deleted, or made one job's invoice again, on another computer, and an older copy of this job put this share back. Edit, then Delete, takes it off again.`)}">&#9888; Left over from a deleted combined invoice &mdash; Edit to take it off</div>`;
+  }
+  if (st && st.problems.length) {
+    return `<div class="inv-combo-tag bad" title="${_cbEsc(`${what} Out of step: ${st.problems.join('; ')}. Edit, then Save, writes every share again.`)}">&#9888; Out of step with its other shares &mdash; Edit, then Save</div>`;
+  }
+  return `<div class="inv-combo-tag" title="${_cbEsc(what)}">Share of ${num ? 'invoice ' + _cbEsc(num) + ', ' : 'an invoice of '}${_cbEsc(money(whole.total))} over ${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}</div>`;
+}
+
+/** The jobs on `p`'s Site (the job page's Site field: the Hempfield fields,
+ *  say), but `p`, by name. Every status: a field finished is still billed —
+ *  its final, its retention. */
+function _invComboSiteKey(p) { return String((p && p.site) || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+function _invComboSiblings(p) {
+  const key = _invComboSiteKey(p);
+  if (!key) return [];
+  return (Array.isArray(projectsList) ? projectsList : [])
+    .filter(x => x && x !== p && _invComboSiteKey(x) === key)
+    .sort((a, b) => _invComboName(a).localeCompare(_invComboName(b)));
+}
+/** A job still being bid, or on hold, is listed but not ticked. */
+const _invComboTicks = x => !/^(bidding|on hold)$/i.test(String((x && x.status) || '').trim());
+
+/** "+ Combined Invoice" on a job's Invoices: a new invoice, its job and the
+ *  other jobs on its Site ticked. */
+function invComboNew(projId) {
+  if (!perm.canEdit) return;
+  const p = _invComboJob(projId); if (!p) return;
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  const jobs = [p, ..._invComboSiblings(p)].map(x => ({ id: String(x.id), ticked: x === p || _invComboTicks(x), amount: '' }));
+  _invComboOpen({ mode: 'new', projId: String(p.id), lineId: '', cid: '', base: null, goneBase: null,
+                  date: '', number: '', total: '', note: '', by: 'contract', stored: false, jobs, missing: [], deleted: false });
+}
+
+/** ⇄ on a job's invoice: that invoice shared out across jobs — one keyed
+ *  onto one field that was billed for several. */
+function invComboSplit(projId, lineId) {
+  if (!perm.canEdit) return;
+  const p = _invComboJob(projId); if (!p) return;
+  const l = _invLines(p).find(x => String(x.id) === String(lineId));
+  if (!l || _invComboOf(l)) { _invRender(p); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  const jobs = [p, ..._invComboSiblings(p)].map(x => ({ id: String(x.id), ticked: x === p || _invComboTicks(x), amount: '' }));
+  _invComboOpen({ mode: 'split', projId: String(p.id), lineId: String(l.id), cid: '', base: null, goneBase: null,
+                  date: _invDate(l), number: String(l.number || ''), total: _invAmount(l.amount) ? String(_invAmount(l.amount)) : '',
+                  note: String(l.note || ''), by: 'contract', stored: false, jobs, missing: [], deleted: false });
+}
+
+/** Edit on a share: the invoice whole, as its newest copy has it, every job
+ *  it covers ticked with its share, the job's other Site jobs below. */
+function invComboEdit(projId, lineId) {
+  if (!perm.canEdit) return;
+  const p = _invComboJob(projId); if (!p) return;
+  const l = _invLines(p).find(x => String(x.id) === String(lineId));
+  const c = _invComboOf(l);
+  if (!c) { _invRender(p); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  _invComboOpenSaved(String(c.id), p, String(l.id));
+}
+
+/** The dialog over combined invoice `cid` as it now stands, opened from job
+ *  `p`'s share `lineId`. */
+function _invComboOpenSaved(cid, p, lineId) {
+  const st = _invComboState(cid);
+  if (!st) { if (p) _invRender(p); return; }
+  const whole = st.combo;
+  const all = Array.isArray(whole.jobs) ? whole.jobs : [];
+  // A job it covers that has gone from the job list: its share is shared out
+  // again among those left.
+  const missing = all.filter(j => !_invComboJob(j.id));
+  const jobs = all.filter(j => _invComboJob(j.id)).map(j => ({ id: String(j.id), ticked: true, amount: String(_invAmount(j.amount)) }));
+  const more = [p, ..._invComboSiblings(p), ...st.pieces.map(x => x.p)]
+    .filter((x, i, xs) => x && xs.indexOf(x) === i && !jobs.some(j => j.id === String(x.id)));
+  more.forEach(x => jobs.push({ id: String(x.id), ticked: false, amount: '' }));
+  _invComboOpen({ mode: 'edit', projId: String(p.id), lineId: String(lineId), cid,
+                  base: { rev: whole.rev, at: whole.at }, goneBase: st.gone ? { rev: st.gone.rev, at: st.gone.at } : null,
+                  date: _invDate(st.line), number: String(st.line.number || ''), total: String(_invAmount(whole.total)),
+                  note: String(st.line.note || ''), by: whole.by === 'hand' ? 'hand' : 'contract',
+                  stored: !missing.length, jobs, missing, deleted: st.deleted });
+}
+
+/** One row of the dialog's jobs: tick, job, contract, share, amount. */
+function _invComboRowHTML(j) {
+  const p = _invComboJob(j.id);
+  const name = _invComboName(p);
+  const contract = _invComboContract(p);
+  const meta = [String((p && p['job-number']) || '').trim() ? 'Job #' + String(p['job-number']).trim() : '',
+                String((p && p.status) || '').trim()].filter(Boolean).join(' · ');
+  return `<tr data-job="${_cbEsc(j.id)}">
+          <td class="inv-combo-tick"><input type="checkbox"${j.ticked ? ' checked' : ''} aria-label="${_cbEsc('This invoice covers ' + name)}"></td>
+          <td class="inv-combo-job"><span class="inv-combo-name">${_cbEsc(name)}</span>${meta ? ` <span class="inv-combo-meta">${_cbEsc(meta)}</span>` : ''}
+            <span class="inv-combo-phone">${contract ? 'Contract ' + _cbEsc(_invMoney(contract)) : 'No contract amount'}<span data-share-phone></span></span></td>
+          <td class="num">${contract ? _cbEsc(_invMoney(contract)) : '&mdash;'}</td>
+          <td class="num" data-share></td>
+          <td class="num"><input type="number" step="any" value="${_cbEsc(j.amount)}" aria-label="${_cbEsc(name + "'s share")}"></td>
+        </tr>`;
+}
+
+/* The dialog. Built when opened and taken down when closed, as the split
+   delivery's is (openPOSplitDelivery), with its keyboard: Tab and Shift+Tab
+   go round the dialog's own controls, Escape closes it, and so does a press
+   that starts on the backdrop; the focus goes back to what opened it, or to
+   that row's Edit once the card has been drawn again. `st` holds job ids,
+   never the jobs: a read of the jobs from the server while it is open puts
+   new objects in projectsList, and Save reads every job again. */
+function _invComboOpen(st) {
+  const old = document.getElementById('inv-combo-dlg');
+  if (old) old.remove();
+  const from = document.activeElement;
+  const edit = st.mode === 'edit';
+  const ov = document.createElement('div');
+  ov.id = 'inv-combo-dlg';
+  ov.className = 'modal-overlay open';
+  const warn = st.deleted
+    ? `<p class="inv-combo-warn">This invoice was deleted, or made one job's invoice again, on another computer, and an older copy of a job has put a share of it back.
+        Delete takes what is left of it off; Save puts it back on every job ticked.</p>`
+    : st.missing.length
+    ? `<p class="inv-combo-warn">${st.missing.length === 1 ? 'A job it covered is' : st.missing.length + ' jobs it covered are'} no longer in the job list: ${
+        _cbEsc(_invMoney(st.missing.reduce((s, j) => s + _invAmount(j.amount), 0)))} of it is shared out again among the jobs below.</p>` : '';
+  ov.innerHTML = `
+    <div class="modal inv-combo-modal" role="dialog" aria-modal="true" aria-labelledby="inv-combo-title">
+      <div class="modal-header">
+        <h2 id="inv-combo-title">${st.mode === 'split' ? 'Split this invoice across jobs' : 'Combined invoice'}</h2>
+        <button type="button" class="modal-close" data-act="close" aria-label="Close">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <p class="inv-combo-intro">One invoice billed for several jobs. Each job ticked below carries its share as an invoice of its own,
+          with this date and number, so its Invoiced, Net Profit and Bonus count what was billed for it, and the shares add up to the invoice.</p>
+        ${warn}
+        <div class="info-grid inv-combo-fields">
+          <div class="info-field"><label for="inv-combo-date">Date</label>
+            <input type="date" id="inv-combo-date" max="9999-12-31" value="${_cbEsc(st.date)}" title="The date it was billed. With none, it counts in no year, quarter or month"></div>
+          <div class="info-field"><label for="inv-combo-number">Invoice #</label>
+            <input type="text" id="inv-combo-number" maxlength="40" placeholder="Invoice #" value="${_cbEsc(st.number)}"></div>
+          <div class="info-field"><label for="inv-combo-total">Invoice total</label>
+            <input type="number" id="inv-combo-total" step="any" placeholder="0.00" value="${_cbEsc(st.total)}" title="A credit is keyed as a negative amount"></div>
+          <div class="info-field"><label for="inv-combo-note">Note</label>
+            <input type="text" id="inv-combo-note" maxlength="200" placeholder="Note" value="${_cbEsc(st.note)}"></div>
+        </div>
+        <div class="inv-combo-by" role="radiogroup" aria-label="How the invoice is shared">
+          <span class="inv-combo-by-label">Share it</span>
+          <label><input type="radio" name="inv-combo-by" value="contract"${st.by === 'contract' ? ' checked' : ''}> By contract</label>
+          <label><input type="radio" name="inv-combo-by" value="hand"${st.by === 'hand' ? ' checked' : ''}> By hand</label>
+          <span class="inv-combo-by-hint" id="inv-combo-by-hint"></span>
+        </div>
+        <div class="inv-combo-table-wrap">
+          <table class="inv-combo-table">
+            <thead><tr><th></th><th>Job</th><th class="num">Contract</th><th class="num">Share</th><th class="num">Amount</th></tr></thead>
+            <tbody id="inv-combo-rows">${st.jobs.map(_invComboRowHTML).join('')}</tbody>
+            <tfoot><tr><td></td><td>Total</td><td class="num" id="inv-combo-sum-contract"></td><td class="num" id="inv-combo-sum-share"></td><td class="num" id="inv-combo-sum"></td></tr></tfoot>
+          </table>
+        </div>
+        <div class="inv-combo-addjob">
+          <label for="inv-combo-find">Add another job</label>
+          <input type="text" id="inv-combo-find" placeholder="Type a job's name or number" autocomplete="off" maxlength="80">
+          <div class="inv-combo-found" id="inv-combo-found"></div>
+        </div>
+      </div>
+      <div class="inv-combo-foot">
+        <button type="button" class="btn btn-green" data-act="save">Save</button>
+        <button type="button" class="btn btn-ghost" data-act="cancel">Cancel</button>
+        ${edit ? '<button type="button" class="btn btn-danger" data-act="delete">Delete invoice</button>' : ''}
+        <span class="inv-combo-status" id="inv-combo-status" aria-live="polite"></span>
+      </div>
+    </div>`;
+  document.body.appendChild(ov);
+  // Laid over what the screen shows. On a phone the page lays out wider than
+  // the screen (about 490px against 390), and a fixed overlay covers that
+  // whole width: the dialog, centred in it, ran off the screen's right edge,
+  // its amounts with it. It follows the screen while it is open.
+  const vv = window.visualViewport;
+  const fit = () => {
+    if (!vv || !ov.isConnected) return;
+    Object.assign(ov.style, { left: vv.offsetLeft + 'px', top: vv.offsetTop + 'px', right: 'auto', bottom: 'auto',
+                              width: vv.width + 'px', height: vv.height + 'px' });
+  };
+  fit();
+  if (vv) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); }
+  const $ = sel => ov.querySelector(sel);
+  const rowsEl = $('#inv-combo-rows');
+  const rows = () => [...rowsEl.querySelectorAll('tr[data-job]')];
+  const tick = r => r.querySelector('input[type="checkbox"]');
+  const box = r => r.querySelector('input[type="number"]');
+  const bad = el => !!(el && el.validity && el.validity.badInput);
+  const sign = v => (v < 0 ? -1 : v > 0 ? 1 : 0);
+  let ready = false;   // what the Save checks found, set by paint()
+
+  /* Every figure worked out again from the boxes: the shares — by contract
+     worked out here and written into their locked boxes, unless they are
+     still the ones saved (`stored`, until the total, the jobs ticked or the
+     way of sharing changes); by hand, as keyed — the share of each, the
+     totals and what stands in the way of Save. Nothing is drawn again: a box
+     being typed in keeps its place. */
+  const paint = () => {
+    const totalEl = $('#inv-combo-total');
+    const T = bad(totalEl) ? null : Math.round(_invAmount(totalEl.value) * 100);
+    const all = rows(), on = all.filter(r => tick(r).checked);
+    const byHand = st.by === 'hand';
+    const cents = new Map();
+    let shares = null;
+    if (!byHand && !st.stored) {
+      shares = _invComboShares((T || 0) / 100, on.map(r => _invComboContract(_invComboJob(r.dataset.job))));
+      on.forEach((r, i) => cents.set(r, shares ? Math.round(shares[i] * 100) : null));
+    } else {
+      on.forEach(r => cents.set(r, bad(box(r)) ? null : Math.round(_invAmount(box(r).value) * 100)));
+    }
+    all.forEach(r => {
+      const b = box(r), c = cents.has(r) ? cents.get(r) : undefined;
+      b.disabled = !byHand || c === undefined;
+      if (!byHand && !st.stored) b.value = c == null ? '' : String(c / 100);
+      else if (!byHand && c === undefined) b.value = '';
+      const pct = c != null && T ? (c / T * 100).toFixed(1) + '%' : '';
+      r.querySelectorAll('[data-share]').forEach(el => { el.textContent = pct; });
+      r.querySelectorAll('[data-share-phone]').forEach(el => { el.textContent = pct ? ' · ' + pct : ''; });
+      r.classList.toggle('off', c === undefined);
+    });
+    const known = on.every(r => cents.get(r) != null);
+    const sum = on.reduce((s, r) => s + (cents.get(r) || 0), 0);
+    const contracts = on.reduce((s, r) => s + _invComboContract(_invComboJob(r.dataset.job)), 0);
+    $('#inv-combo-sum').textContent = on.length && known ? _invMoney(sum / 100) : '';
+    $('#inv-combo-sum-contract').textContent = on.length && contracts ? _invMoney(contracts) : '';
+    $('#inv-combo-sum-share').textContent = on.length && known && T ? (sum / T * 100).toFixed(1) + '%' : '';
+    $('#inv-combo-by-hint').textContent = byHand
+      ? "Key each job's share; they must add up to the invoice total."
+      : st.stored ? 'As saved. Change the total or the jobs ticked to share it again by contract.'
+      : "Each job takes the part its contract is of the ticked jobs' contracts together.";
+    // What stands in the way of Save, the first thing first.
+    const nameOf = r => _invComboName(_invComboJob(r.dataset.job));
+    let why = '';
+    if (T === null) why = 'The invoice total is not a number.';
+    else if (!T) why = 'Enter the invoice total.';
+    else if (!on.length) why = 'Tick the jobs this invoice covers.';
+    else if (!byHand && !st.stored && !shares) why = 'None of the ticked jobs has a contract amount, so there is nothing to share it by: share it by hand.';
+    else {
+      const blank = on.find(r => cents.get(r) == null);
+      const zero = on.find(r => cents.get(r) === 0);
+      const wrong = on.find(r => cents.get(r) && sign(cents.get(r)) !== sign(T));
+      if (blank) why = `${nameOf(blank)}'s share is not a number.`;
+      else if (zero) why = !byHand && !_invComboContract(_invComboJob(zero.dataset.job))
+        ? `${nameOf(zero)} has no contract amount, so it takes nothing by contract: untick it, or share the invoice by hand.`
+        : `${nameOf(zero)} takes nothing of this invoice: untick it${byHand ? ', or key its share' : ', or share the invoice by hand'}.`;
+      else if (wrong) why = T < 0 ? `${nameOf(wrong)}'s share is above zero, but the invoice is a credit: every share of a credit is below zero.`
+        : `${nameOf(wrong)}'s share is below zero: every share of an invoice is above zero.`;
+      else if (sum !== T) why = `The shares add up to ${_invMoney(sum / 100)}, ${_invMoney(Math.abs(T - sum) / 100)} ${sum < T ? 'less' : 'more'} than the invoice.`;
+    }
+    ready = !why;
+    const status = $('#inv-combo-status');
+    status.textContent = why || (on.length === 1 ? `Saves it as one invoice on ${nameOf(on[0])}.`
+      : `Saves a share on each of the ${on.length} jobs.`);
+    status.classList.toggle('bad', !!why);
+    $('[data-act="save"]').disabled = !ready;
+    return { on, cents, T };
+  };
+
+  // The total, the jobs ticked and the way of sharing: by contract, shared
+  // again. The date, number and note are read at Save.
+  $('#inv-combo-total').addEventListener('input', () => { st.stored = false; paint(); });
+  rowsEl.addEventListener('change', e => {
+    if (e.target && e.target.type === 'checkbox') { st.stored = false; paint(); }
+  });
+  rowsEl.addEventListener('input', e => { if (e.target && e.target.type === 'number') paint(); });
+  ov.querySelectorAll('input[name="inv-combo-by"]').forEach(r => r.addEventListener('change', () => {
+    if (!r.checked) return;
+    // By hand starts from the shares as they stand; by contract shares the
+    // invoice out again.
+    st.by = r.value === 'hand' ? 'hand' : 'contract';
+    st.stored = false;
+    paint();
+  }));
+
+  // Another job: any job in the list, found by name or number.
+  const findEl = $('#inv-combo-find'), foundEl = $('#inv-combo-found');
+  const found = () => {
+    const q = findEl.value.trim().toLowerCase();
+    if (!q) return [];
+    const listed = new Set(rows().map(r => r.dataset.job));
+    return (Array.isArray(projectsList) ? projectsList : [])
+      .filter(x => x && !listed.has(String(x.id))
+        && (_invComboName(x).toLowerCase().includes(q) || String(x['job-number'] || '').toLowerCase().includes(q)))
+      .sort((a, b) => _invComboName(a).localeCompare(_invComboName(b)))
+      .slice(0, 8);
+  };
+  const showFound = () => {
+    const list = found();
+    foundEl.innerHTML = list.map(x => {
+      const no = String(x['job-number'] || '').trim();
+      return `<button type="button" data-add="${_cbEsc(x.id)}">${_cbEsc(_invComboName(x))}${no ? ` <span class="inv-combo-meta">Job #${_cbEsc(no)}</span>` : ''}</button>`;
+    }).join('') || (findEl.value.trim() ? '<div class="inv-combo-none">No other job matches.</div>' : '');
+  };
+  const addJob = id => {
+    const x = _invComboJob(id);
+    if (!x || rows().some(r => r.dataset.job === String(x.id))) return;
+    rowsEl.insertAdjacentHTML('beforeend', _invComboRowHTML({ id: String(x.id), ticked: true, amount: '' }));
+    findEl.value = '';
+    foundEl.innerHTML = '';
+    st.stored = false;
+    paint();
+    const r = rows().find(y => y.dataset.job === String(x.id));
+    if (r) (st.by === 'hand' ? box(r) : tick(r)).focus();
+  };
+  findEl.addEventListener('input', showFound);
+  findEl.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); const first = found()[0]; if (first) addJob(first.id); }
+  });
+  foundEl.addEventListener('click', e => {
+    const b = e.target.closest && e.target.closest('button[data-add]');
+    if (b) addJob(b.dataset.add);
+  });
+
+  // Out, by any way: the listener goes, then the dialog, and the focus goes
+  // back where it was — or, where the card has been drawn again, to the row
+  // it was opened from.
+  const close = () => {
+    document.removeEventListener('keydown', keys, true);
+    if (vv) { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); }
+    ov.remove();
+    if (from && from !== document.body && from.isConnected) from.focus({ preventScroll: true });
+    else _invComboFocus(st.projId, st.lineId);
+  };
+  function keys(e) {
+    if (!ov.isConnected) { document.removeEventListener('keydown', keys, true); return; }
+    if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      // A search under way is let go first.
+      if (e.target === findEl && (findEl.value || foundEl.innerHTML)) { findEl.value = ''; foundEl.innerHTML = ''; return; }
+      close();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    // The dialog's own controls, in the order Tab takes them: a radio of a
+    // group only where it is the checked one, nothing locked or hidden.
+    const f = [...ov.querySelectorAll('input, button, select, textarea')]
+      .filter(el => !el.disabled && el.getClientRects().length && !(el.type === 'radio' && !el.checked));
+    if (!f.length) return;
+    const at = f.indexOf(document.activeElement);
+    if (e.shiftKey ? at > 0 : (at >= 0 && at < f.length - 1)) return;
+    e.preventDefault();
+    (e.shiftKey ? f[f.length - 1] : f[0]).focus();
+  }
+  document.addEventListener('keydown', keys, true);
+  // A press that starts on the backdrop: its default would take the focus to
+  // the page after close() has handed it back.
+  ov.addEventListener('mousedown', e => { if (e.target === ov) { e.preventDefault(); close(); } });
+  ov.querySelectorAll('[data-act="close"], [data-act="cancel"]').forEach(b => b.addEventListener('click', close));
+
+  $('[data-act="save"]').addEventListener('click', () => {
+    const { on, cents } = paint();
+    if (!ready) return;
+    const parts = on.map(r => ({ id: r.dataset.job, amount: cents.get(r) / 100 }));
+    const fields = {
+      date: _invDate({ date: $('#inv-combo-date').value }) || '',
+      number: String($('#inv-combo-number').value || '').slice(0, 40),
+      note: String($('#inv-combo-note').value || '').slice(0, 200),
+      total: on.reduce((s, r) => s + cents.get(r), 0) / 100,
+      by: st.by,
+    };
+    const res = _invComboSave(st, parts, fields);
+    if (res.gone) {
+      // A job ticked has gone from the job list since: off the dialog, and
+      // the invoice shared again among the rest.
+      rows().filter(r => res.gone.includes(r.dataset.job)).forEach(r => r.remove());
+      st.stored = false;
+      paint();
+      return;
+    }
+    if (res.again) { close(); _invComboOpenSaved(st.cid, _invComboJob(res.again.projId), res.again.lineId); return; }
+    if (res.done) { st.lineId = res.lineId; close(); }
+  });
+  const del = $('[data-act="delete"]');
+  if (del) del.addEventListener('click', () => {
+    if (_invComboDelete(st)) { st.lineId = ''; close(); }
+  });
+
+  paint();
+  const first = st.mode === 'split' ? $('#inv-combo-total') : st.mode === 'new' ? $('#inv-combo-date') : $('#inv-combo-number');
+  if (first) first.focus();
+}
+
+/** The focus, once the dialog has closed and the card has been drawn again
+ *  under it: the row's Edit or ⇄, else the card's "+ Combined Invoice". Only
+ *  where the focus has fallen to the page. */
+function _invComboFocus(projId, lineId) {
+  const a = document.activeElement;
+  if (a && a !== document.body) return;
+  const block = document.getElementById('inv-block-' + projId);
+  if (!block) return;
+  const row = lineId ? [...block.querySelectorAll('tr[data-inv]')].find(r => r.dataset.inv === String(lineId)) : null;
+  const to = (row && (row.querySelector('.inv-combo-edit') || row.querySelector('.inv-combo-split'))) || block.querySelector('.inv-combo-add');
+  if (to) to.focus({ preventScroll: true });
+}
+
+/* Combined saves still out, for the question on leaving the page. */
+let _invComboSaving = 0;
+
+/** Saves jobs `ps` together, as one change: each job whole, after any save of
+ *  this page's of it already out has landed — sent beside it, the older one
+ *  could land last and take the share off again — and the job list's stamp
+ *  once, after every job has landed: written beside them, a page reading in
+ *  between took the new stamp with an older job and read no more. Every job
+ *  counts as having a save out until then, so the jobs poll and any read of
+ *  the jobs wait for it (_projSavesPending). Resolves to the jobs whose save
+ *  failed. */
+function _invComboPut(ps) {
+  ps = ps.filter(Boolean);
+  _projSaveSeq++;
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  const before = [];
+  ps.forEach(p => {
+    // A save of the job waiting out its pause goes with this one.
+    clearTimeout(_saveProjTimers[p.id]);
+    delete _saveProjTimers[p.id];
+    if (_bidSavesOut[p.id]) before.push(..._bidSavesOut[p.id]);
+  });
+  let release;
+  const gate = new Promise(r => { release = r; });
+  ps.forEach(p => _bidSaveOut(p.id, gate));
+  _invComboSaving++;
+  const run = Promise.all(before)
+    .then(() => Promise.all(ps.map(p => {
+      // The job as the page now holds it: no read was taken while the
+      // earlier saves were out (loadProjects drops one a save overtook).
+      const now = _invComboJob(p.id) || p;
+      return _putProjectThenRenamedLines(now.id, now, {}).then(ok => (ok ? null : now), () => now);
+    })))
+    .then(failed => {
+      saveProjectIndex();
+      return failed.filter(Boolean);
+    });
+  run.then(() => {}, () => {}).then(() => { _invComboSaving--; release(); });
+  return run;
+}
+
+/** After a combined save: names the jobs it did not reach. */
+function _invComboSaved(run) {
+  run.then(failed => {
+    if (!failed.length) return;
+    const names = failed.map(_invComboName);
+    _showSaveError(false, `The combined invoice did not save on ${names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]}, `
+      + 'so its shares are out of step. Open it from one of its jobs and Save it again.', false);
+  });
+}
+
+window.addEventListener('beforeunload', e => {
+  if (!_invComboSaving) return;
+  // A combined invoice still on its way to some of its jobs: leaving now
+  // would leave it on some and not others.
+  e.preventDefault();
+  e.returnValue = '';
+});
+
+/** Writes combined invoice `st` as the dialog has it: `parts` [{ id, amount }]
+ *  the jobs it covers and their shares, `fields` its date, number, note,
+ *  total and way of sharing. Every job is read again here: the jobs' poll may
+ *  have put new copies in projectsList while the dialog was open. A share is
+ *  written on each job it covers — the share it has, or for the invoice
+ *  being split, the invoice itself, keeping their ids — and taken off every
+ *  other job; covering one job, it is that job's invoice alone again, and
+ *  marked gone. Every job changed is saved together (_invComboPut). { done,
+ *  lineId } — lineId the line on the job it was opened from — or what stood
+ *  in the way: { gone: [ids] } jobs no longer in the list; { again: { projId,
+ *  lineId } } changed elsewhere since it was opened, to be shown again as it
+ *  now stands; { stop } nothing written. */
+function _invComboSave(st, parts, fields) {
+  if (!perm.canEdit) return { stop: true };
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return { stop: true }; }
+  const jobs = parts.map(x => ({ ...x, p: _invComboJob(x.id) }));
+  const gone = jobs.filter(j => !j.p).map(j => String(j.id));
+  if (gone.length) {
+    alert(`${gone.length === 1 ? 'A job ticked has' : gone.length + ' jobs ticked have'} been deleted since this was opened. `
+      + 'The invoice is shared again among the rest: check it, then Save.');
+    return { gone };
+  }
+  const cid = st.cid || uid();
+  let rev = 1;
+  if (st.mode === 'edit') {
+    // Changed, or deleted, on another computer since it was opened: what was
+    // shown is not what it now is.
+    const now = _invComboState(cid);
+    const goneSince = now && now.gone && (!st.goneBase || _invComboAfter(now.gone, st.goneBase)) && !_invComboAfter(now.combo, now.gone);
+    if (!now || goneSince) {
+      alert('This invoice was deleted on another computer since it was opened, so nothing was saved.');
+      return { done: true, lineId: '' };
+    }
+    if (!st.base || _invComboAfter(now.combo, st.base) || _invComboAfter(st.base, now.combo)) {
+      const back = now.pieces.find(x => String(x.p.id) === String(st.projId)) || now.pieces[0];
+      alert('This invoice was changed on another computer since it was opened. It is shown again as it now stands.');
+      return { again: { projId: String(back.p.id), lineId: String(back.line.id) } };
+    }
+    rev = Math.max(Number(now.combo.rev) || 0, Number(now.gone && now.gone.rev) || 0) + 1;
+  }
+  const src = st.mode === 'split' ? _invComboJob(st.projId) : null;
+  if (st.mode === 'split') {
+    const l = src && _invLines(src).find(x => String(x.id) === String(st.lineId));
+    if (!l || _invComboOf(l)) {
+      alert('That invoice was changed or deleted on another computer since this was opened, so nothing was saved. Open it again.');
+      if (src) _invRender(src);
+      return { done: true, lineId: '' };
+    }
+  }
+  const one = jobs.length === 1;
+  const combo = { id: cid, rev, total: String(fields.total), by: fields.by === 'hand' ? 'hand' : 'contract',
+                  jobs: jobs.map(j => ({ id: String(j.p.id), amount: String(j.amount) })), at: new Date().toISOString() };
+  const touched = new Set();
+  const isMine = l => { const c = _invComboOf(l); return !!c && String(c.id) === String(cid); };
+  // Made one job's invoice again: marked gone on every job that carried a
+  // share, so a share an older copy puts back is known for a leftover.
+  if (one) _invComboPieces(cid).forEach(({ p }) => { _invComboMarkGone(p, cid, combo); touched.add(p); });
+  // The invoice being split leaves its job where that job is not ticked: its
+  // money goes to the jobs that are. Its Invoiced to Date figure, for a job
+  // keyed in before invoices had lines, is written out as a line first.
+  if (src && !jobs.some(j => j.p === src)) {
+    const list = _invOwn(src);
+    const i = list.findIndex(l => String(l.id) === String(st.lineId));
+    if (i >= 0) { list.splice(i, 1); touched.add(src); }
+  }
+  // Off every job it no longer covers, and off a job carrying it twice but
+  // for one share.
+  (Array.isArray(projectsList) ? projectsList : []).forEach(p => {
+    if (!p || !Array.isArray(p.invoices)) return;
+    const covered = jobs.some(j => j.p === p);
+    let kept = false;
+    const keep = p.invoices.filter(l => {
+      if (!isMine(l)) return true;
+      if (covered && !kept) { kept = true; return true; }
+      return false;
+    });
+    if (keep.length !== p.invoices.length) { p.invoices = keep; touched.add(p); }
+  });
+  let lineId = '';
+  jobs.forEach(j => {
+    const p = j.p, list = _invOwn(p);
+    let line = list.find(isMine);
+    if (!line && p === src) line = list.find(l => String(l.id) === String(st.lineId));
+    if (!line) { line = { id: uid(), date: '', amount: '', number: '', note: '' }; list.push(line); }
+    line.date = fields.date;
+    line.number = fields.number;
+    line.note = fields.note;
+    line.amount = String(j.amount);
+    if (one) delete line.combo;
+    else line.combo = { ...combo, jobs: combo.jobs.map(x => ({ ...x })) };
+    touched.add(p);
+    if (String(p.id) === String(st.projId)) lineId = String(line.id);
+  });
+  touched.forEach(p => _invSync(p));
+  _invComboSaved(_invComboPut([...touched]));
+  touched.forEach(p => _invRender(p));
+  return { done: true, lineId };
+}
+
+/** Delete in the dialog: the invoice off every job that carries a share of
+ *  it, once asked, and marked gone on each. True when it went. */
+function _invComboDelete(st) {
+  if (!perm.canEdit) return false;
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return false; }
+  const now = _invComboState(st.cid);
+  if (!now) return true;
+  const c = now.combo, d = _invDate(now.line), num = String(now.line.number || '').trim();
+  const n = new Set(now.pieces.map(x => x.p)).size;
+  if (!confirm(`Delete the invoice${num ? ' ' + num : ''} for ${_invMoney(_invAmount(c.total))}`
+      + `${d ? ` dated ${d.slice(5, 7)}/${d.slice(8, 10)}/${d.slice(0, 4)}` : ''} from ${n === 1 ? 'its job' : `all ${n} jobs`}?`)) return false;
+  const mark = { rev: Math.max(Number(c.rev) || 0, Number(now.gone && now.gone.rev) || 0) + 1, at: new Date().toISOString() };
+  const touched = new Set();
+  now.pieces.forEach(({ p, line }) => {
+    p.invoices = p.invoices.filter(l => l !== line);
+    _invComboMarkGone(p, String(st.cid), mark);
+    touched.add(p);
+  });
+  touched.forEach(p => _invSync(p));
+  _invComboSaved(_invComboPut([...touched]));
+  touched.forEach(p => _invRender(p));
+  return true;
 }
 
 function renderProjectsTab() {
@@ -27525,10 +28361,14 @@ async function submitMobileEntry() {
   if (!proj.dailyRows) proj.dailyRows = [];
   proj.dailyRows.push(...newRows);
   // The rows are saved by drPostBulk below; the job record is unchanged
-  // (_projBlob leaves the rows out). Before the jobs have loaded saveProject
-  // is refused, and its banner said the entry was not saved and to make it
-  // again, though drPostBulk saved it: the labour went in twice.
-  if (_projectsLoaded) saveProject(proj.id);
+  // (_projBlob leaves the rows out), so it is not saved. Sent, this page's
+  // copy of the job went over the server's whole, and a phone's copy, held
+  // while a crew fills in the day, can be minutes old: an invoice the office
+  // keyed on the job meanwhile was gone. The job list's stamp still moves, so
+  // other pages read the jobs again. Before the jobs have loaded nothing is
+  // written: saveProject's banner said the entry was not saved and to make it
+  // again, though drPostBulk saved it, and the labour went in twice.
+  if (_projectsLoaded) saveProjectIndex();
 
   // Sync to DB row-by-row table
   try { await drPostBulk(projId, newRows); } catch(e) { console.warn('drPostBulk failed:', e.message); }
