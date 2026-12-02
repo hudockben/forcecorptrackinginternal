@@ -27,7 +27,16 @@
  *     the totals whole, Left to Bill on the whole contract; the breakdown
  *     names the part and how the contract splits, and its rows add up to the
  *     figure; 2025 chosen, the part has no month, in "2025, month not set",
- *     and the card says why.
+ *     and the card says why;
+ *   - the breakdowns of a book with parts in it (review of 2026-12-02): a
+ *     part is no job's cost alone — its notes and its total say so — an In
+ *     Progress part with spend is no job with "nothing earned", Invoiced
+ *     gives each job's contract whole, as Left to Bill is worked, its columns
+ *     adding up, and a quarter with no part lists no part; the GP tile of a
+ *     year holding parts alone says so;
+ *   - the card's notes following its status and dates as they change;
+ *   - no split while the job's older entries load — the years come from them
+ *     — a year skipped offered back, and ✕ asking first where a part is keyed.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -74,10 +83,12 @@ const ROWS = [['wh', '2025-12-01', 600000], ['wh', '2026-03-13', 300000], ['bb',
 const ADMIN  = { id: 7, username: 'office', role: 'admin', companyCode: 'FCT', isPlatformAdmin: true, allowedDivisions: ['turf', 'paving', 'kiewit'] };
 const VIEWER = { id: 8, username: 'viewer', role: 'level1', companyCode: 'FCT', allowedDivisions: ['turf'], divisionRoles: { turf: 'level1' } };
 
-function makeStore(projects = PROJECTS) {
-  return { index: { ids: projects.map(p => p.id), _ts: 1000 },
+function makeStore(projects = PROJECTS, rows = ROWS) {
+  return { index: { ids: projects.map(p => p.id), _ts: 1000 }, rows,
            blobs: Object.fromEntries(projects.map(p => ['fct_project_' + p.id, clone(p)])), puts: [] };
 }
+const dailyRows = list => list.map(([pid, date, cost], i) => ({ id: pid + i, _projectId: pid, date, cost_code: '100', sub_code: 'Turf', quantity: '1',
+  total_cost: String(cost), labor_hours: '8', rate: '30' }));
 async function openPage(browser, store, user = ADMIN, ctxOpts = {}) {
   const ctx  = await browser.newContext({ viewport: { width: 1500, height: 1000 }, locale: 'en-US', ...ctxOpts });
   const page = await ctx.newPage();
@@ -98,7 +109,9 @@ async function openPage(browser, store, user = ADMIN, ctxOpts = {}) {
     if (p === '/api/daily-rows') {
       if (m !== 'GET') return json({ ok: true });
       const since = u.searchParams.get('since') || '', pid = u.searchParams.get('projectId') || '';
-      return json({ rows: ROWS.filter(r => (!pid || r._projectId === pid) && (!since || r.date >= since)).map(r => ({ ...r })), hasMore: false });
+      // The read of every row — the backfill of those more than 90 days old — held where the store says.
+      if (!since && !pid && store.hold) await store.hold;
+      return json({ rows: store.rows.filter(r => (!pid || r._projectId === pid) && (!since || r.date >= since)).map(r => ({ ...r })), hasMore: false });
     }
     if (p === '/api/purchase-orders') return json(m === 'GET' ? { purchaseOrders: [], updatedAt: null } : { ok: true });
     if (p === '/api/deadlines') return json(m === 'GET' ? { deadlines: [] } : { ok: true });
@@ -123,7 +136,7 @@ async function openPage(browser, store, user = ADMIN, ctxOpts = {}) {
   });
   await page.goto((await BASE) + '/tracker.html');
   await page.waitForFunction(({ n, r }) => typeof projectsList !== 'undefined' && projectsList.length === n
-    && typeof getAllDailyRows === 'function' && getAllDailyRows().length === r, { n: store.index.ids.length, r: ROWS.length }, { timeout: 30000 });
+    && typeof getAllDailyRows === 'function' && getAllDailyRows().length === r, { n: store.index.ids.length, r: store.waitRows != null ? store.waitRows : store.rows.length }, { timeout: 30000 });
   return { ctx, page, errors };
 }
 async function openCard(page, id) {
@@ -178,7 +191,8 @@ async function breakdown(page, key) {
     const tip = document.querySelector('.stage-tip.pinned');
     return { fig: tx(tip.querySelector('.stage-tip-fig strong')), how: tx(tip.querySelector('.stage-tip-how')),
              rows: [...tip.querySelectorAll('tbody tr')].map(tr => ({ name: tx(tr.children[0]), html: tr.children[0].innerHTML, cells: [...tr.children].slice(1).map(tx) })),
-             heads: [...tip.querySelectorAll('thead th')].map(tx) };
+             heads: [...tip.querySelectorAll('thead th')].map(tx),
+             foot: [...tip.querySelectorAll('tfoot td')].map(tx), note: tx(tip.querySelector('.stage-tip-note')) };
   });
   await page.keyboard.press('Escape');
   await page.mouse.move(5, 5);
@@ -299,6 +313,175 @@ const dollars = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) * (/^-/.te
       JSON.stringify({ dialogs, kept: stored(store, 'wh')['contract-years'] }));
     ok('no page errors', !o.errors.length, o.errors.join(' | '));
     await o.ctx.close();
+
+    console.log('\n══════════ Home: the breakdowns of a book with parts in it ══════════');
+    // Woodland Hills split as keyed; Peters Twp and Hempfield Softball finished
+    // in 2025 and billed then; Franklin in progress since October 2025, its
+    // 2025 part keyed, 2026 the rest; Maple Track started September 2026,
+    // its 2026 part keyed, 2027 the rest.
+    const BOOK = [
+      { ...clone(PROJECTS[0]), 'contract-years': { rest: '2026', years: [{ year: '2025', amount: '650000', bid: '585000' }] } },
+      { id: 'pt', 'project-name': 'Peters Twp', status: 'Complete', site: 'Peters', 'contract-amount': '500000',
+        'start-date': '2025-06-02', 'end-date': '2025-08-30', invoiced: '500000',
+        invoices: [{ id: 'p1', date: '2025-09-15', amount: '500000', number: '2001', note: '' }],
+        bidItems: [{ id: 'bpt', cost_code: '100', sub_code: 'Turf', quantity: 1, unit_cost: 400000, unit: 'LS', change_orders: [] }] },
+      { id: 'hs', 'project-name': 'Hempfield Softball', status: 'Complete', site: 'Hempfield', 'contract-amount': '200000',
+        'start-date': '2025-08-04', 'end-date': '2025-10-15', invoiced: '100000',
+        invoices: [{ id: 'h1', date: '2025-11-01', amount: '100000', number: '2002', note: '' }],
+        bidItems: [{ id: 'bhs', cost_code: '100', sub_code: 'Turf', quantity: 1, unit_cost: 150000, unit: 'LS', change_orders: [] }] },
+      { id: 'fr', 'project-name': 'Franklin', status: 'In Progress', site: 'Franklin', 'contract-amount': '1000000',
+        'start-date': '2025-10-01', 'end-date': '2026-10-30', invoiced: '',
+        'contract-years': { rest: '2026', years: [{ year: '2025', amount: '300000', bid: '262500' }] },
+        bidItems: [{ id: 'bfr', cost_code: '100', sub_code: 'Turf', quantity: 1, unit_cost: 875000, unit: 'LS', change_orders: [] }] },
+      { id: 'mt', 'project-name': 'Maple Track', status: 'In Progress', site: 'Maple', 'contract-amount': '500000',
+        'start-date': '2026-09-01', 'end-date': '2027-06-30', invoiced: '',
+        'contract-years': { rest: '2027', years: [{ year: '2026', amount: '50000', bid: '40000' }] },
+        bidItems: [{ id: 'bmt', cost_code: '100', sub_code: 'Turf', quantity: 1, unit_cost: 400000, unit: 'LS', change_orders: [] }] },
+    ];
+    const bs = makeStore(BOOK, dailyRows([['wh', '2025-12-01', 600000], ['wh', '2026-03-13', 300000], ['pt', '2025-07-15', 350000],
+      ['hs', '2025-09-20', 120000], ['fr', '2025-11-15', 200000], ['fr', '2026-04-15', 150000], ['mt', '2026-10-15', 100000]]));
+    const b = await openPage(browser, bs);
+    const bp = b.page;
+    await homeStage(bp, 'Completed');
+    // A money column adds up: its job rows (a dash adding nothing) to its total.
+    const adds = (bd, col) => bd.rows.reduce((t, r) => t + (r.cells[col] === '—' ? 0 : Math.round(dollars(r.cells[col]))), 0) === Math.round(dollars(bd.foot[col + 1]));
+    const c25 = await breakdown(bp, 'done|2025|contract');
+    const wh25 = c25.rows.find(r => /^Woodland Hills/.test(r.name));
+    ok('Completed 2025, Contract Value: Woodland Hills listed for its 2025 part, the total saying so — not "cost of 1 other" — and adding up',
+      c25.fig === '$1,350,000' && !!wh25 && wh25.cells[0] === '$650,000' && /its 2025 part counts here/.test(wh25.name)
+      && c25.foot[0] === 'Total · 2 jobs and part of the contract of 1 other' && c25.foot[1] === '$1,350,000' && adds(c25, 0)
+      && /1 job finished in another year adds its part of a contract split by year on its card\./.test(c25.note)
+      && !/adds only its cost dated here/.test(c25.note),
+      JSON.stringify({ fig: c25.fig, foot: c25.foot, note: c25.note, rows: c25.rows.map(r => [r.name, r.cells]) }));
+    const p25 = await breakdown(bp, 'done|2025|profit');
+    ok('  and its GP: the part with the cost dated 2025, said so',
+      p25.foot[0] === 'Total · 2 jobs and part of the contract of 1 other'
+      && /1 job finished in another year adds its part of a contract split by year on its card, with any cost dated here\./.test(p25.note)
+      && !/adds only its cost dated here/.test(p25.note),
+      JSON.stringify({ foot: p25.foot, note: p25.note }));
+    const i25 = await breakdown(bp, 'done|2025|invoiced');
+    ok('Completed 2025, Invoiced: each job\'s contract beside what it billed and has left to bill — every column adding up to its total, no part it does not list',
+      same(i25.heads, ['Job', 'Contract', 'Invoiced', 'Left to Bill']) && i25.rows.length === 2
+      && same(i25.rows.map(r => r.cells), [['$500,000', '$500,000', '$0'], ['$200,000', '$100,000', '$100,000']])
+      && i25.foot[1] === '$700,000' && adds(i25, 0) && adds(i25, 1) && adds(i25, 2),
+      JSON.stringify({ heads: i25.heads, rows: i25.rows.map(r => [r.name, r.cells]), foot: i25.foot }));
+    const i26 = await breakdown(bp, 'done|2026|invoiced');
+    ok('  2026: Woodland Hills\' contract whole, as Left to Bill is worked — $1,000,000, billed $700,000, $300,000 left — the line saying how it splits by year',
+      i26.rows.length === 1 && same(i26.rows[0].cells, ['$1,000,000', '$700,000', '$300,000'])
+      && /contract split by year on its card, billed whole: 2025 \$650,000 · 2026 \$350,000/.test(i26.rows[0].name),
+      JSON.stringify(i26.rows.map(r => [r.name, r.cells])));
+    await homeStage(bp, 'In Progress');
+    const g26 = await breakdown(bp, 'ip|2026|gp');
+    const fr26 = g26.rows.find(r => /^Franklin/.test(r.name));
+    ok('In Progress 2026, GP Earned: Franklin\'s 2026 part — the rest — with its spend dated 2026, and no "nothing earned" beside what it earned',
+      !!fr26 && /its 2026 part, the rest, counts here, with its spend dated here/.test(fr26.name) && !/nothing earned/.test(fr26.name),
+      JSON.stringify(g26.rows.map(r => [r.name, r.cells])));
+    const ic26 = await breakdown(bp, 'ip|2026|contract');
+    ok('  its Contract Value: Maple Track with its 2026 part, Franklin\'s part — "adds its part", not "only its spend"',
+      ic26.fig === '$750,000' && ic26.foot[0] === 'Total · 1 job and part of the contract of 1 other' && adds(ic26, 0)
+      && /1 job started in another year adds its part of a contract split by year on its card\./.test(ic26.note) && !/only its spend/.test(ic26.note),
+      JSON.stringify({ fig: ic26.fig, foot: ic26.foot, note: ic26.note, rows: ic26.rows.map(r => [r.name, r.cells]) }));
+    const YEAR = '#home-content .stage-period select[aria-label="Period: year"]';
+    const PART = '#home-content .stage-period select[aria-label="Period: part of the year"]';
+    await bp.selectOption(YEAR, '2027');
+    await until(() => bp.evaluate(() => /2027, month not set/.test(document.querySelector('#home-content').textContent)));
+    const ip27 = await homeStage(bp, 'In Progress');
+    const r27 = ip27 && ip27.rows['2027, month not set'];
+    ok('2027 chosen: Maple Track\'s rest in "2027, month not set"; the GP tile says it is parts of contracts of jobs counted elsewhere, and the card that 2027 takes the rest',
+      !!r27 && r27.Contract === '$450,000'
+      && ip27.tiles['GP Earned to Date'].sub === 'parts of contracts of jobs counted elsewhere' && ip27.tiles['Actual Spend'].value === '$0'
+      && /\$450,000 of contract here is the 2027 part of 1 job started outside 2027, split by year on its card, 2027 taking the rest of it: a part has no month/.test(ip27.note),
+      JSON.stringify(ip27 && { rows: ip27.rows, gp: ip27.tiles['GP Earned to Date'], spend: ip27.tiles['Actual Spend'], note: ip27.note }));
+    const g27 = await breakdown(bp, 'ip|*|gp');
+    ok('  its GP breakdown: no "nothing earned" beside what the part earned',
+      g27.rows.length === 1 && !/nothing earned/.test(g27.rows[0].name) && /its 2027 part, the rest, counts here/.test(g27.rows[0].name),
+      JSON.stringify(g27.rows.map(r => [r.name, r.cells])));
+    await bp.selectOption(YEAR, '2025');
+    await until(() => bp.evaluate(() => !!document.querySelector('#home-content .stage-period select[aria-label="Period: part of the year"]')));
+    await bp.selectOption(PART, 'Q4');
+    await until(() => bp.evaluate(() => !!document.querySelector('#home-content [data-sb="done|2025-12|actual"]')
+      && !document.querySelector('#home-content [data-sb="done|2025-?|contract"]')));
+    const q4 = await breakdown(bp, 'done|*|contract');
+    ok('Q4 2025 chosen: Completed\'s Contract Value lists no part — none has a month — so not Woodland Hills, whose cost dated December counts here',
+      q4.fig === '$200,000' && !q4.rows.some(r => /Woodland Hills/.test(r.name)) && q4.rows.some(r => /^Hempfield Softball/.test(r.name)),
+      JSON.stringify({ fig: q4.fig, rows: q4.rows.map(r => [r.name, r.cells]) }));
+    ok('  no page errors', !b.errors.length, b.errors.join(' | '));
+    await b.ctx.close();
+
+    console.log('\n══════════ the card: its notes follow its status and dates ══════════');
+    const LIVE = [{ ...clone(PROJECTS[0]), status: 'In Progress', 'contract-years': { rest: '2026', years: [{ year: '2025', amount: '650000', bid: '585000' }] } }];
+    const ls = makeStore(LIVE, dailyRows([['wh', '2025-12-01', 600000], ['wh', '2026-03-13', 300000]]));
+    const l = await openPage(browser, ls);
+    await openCard(l.page, 'wh');
+    const before = await blockText(l.page, 'wh');
+    await l.page.selectOption(`#pcard-wh select[onchange*="'status'"]`, 'Complete');
+    await until(async () => /Completed card counts it in/.test(await blockText(l.page, 'wh')));
+    const done1 = await blockText(l.page, 'wh');
+    await l.page.fill(`#pcard-wh input[onchange*="'end-date'"]`, '2027-01-30');
+    await until(async () => /counts in 2027/.test(await blockText(l.page, 'wh')));
+    const done2 = await blockText(l.page, 'wh');
+    ok('in progress: the job itself counts in 2025, by its Start Date',
+      /the job itself counts in 2025, the year Home's In Progress card counts it in \(Start Date 11\/03\/2025\)/.test(before), before);
+    ok('  marked Complete on its card: the notes name 2026, the year Home\'s Completed card counts it in, by its Projected Completion',
+      /the job itself counts in 2026, the year Home's Completed card counts it in \(Projected Completion 06\/09\/2026\)/.test(done1), done1);
+    ok('  its Projected Completion moved to 01/30/2027: 2027, which has no part — and the card says so',
+      /the job itself counts in 2027, the year Home's Completed card counts it in \(Projected Completion 01\/30\/2027\)/.test(done2)
+      && /Home counts this job in 2027, which has no part here: its row there carries none of the contract\./.test(done2), done2);
+    ok('  no page errors', !l.errors.length, l.errors.join(' | '));
+    await l.ctx.close();
+
+    console.log('\n══════════ the card: no split while the older entries load; a year skipped offered back ══════════');
+    // Started 10/01/2024, finished 11/12/2026: its 2024 and 2025 entries are
+    // more than 90 days old, read after the page's first read of the rows.
+    const LJ = [{ id: 'lj', 'project-name': 'Long Job', status: 'Complete', site: 'Long', 'contract-amount': '1000000',
+      'start-date': '2024-10-01', 'end-date': '2026-11-12', invoiced: '',
+      bidItems: [{ id: 'blj', cost_code: '100', sub_code: 'Turf', quantity: 1, unit_cost: 900000, unit: 'LS', change_orders: [] }] }];
+    const hs2 = makeStore(LJ, dailyRows([['lj', '2024-11-01', 200000], ['lj', '2025-06-01', 400000], ['lj', '2026-11-12', 300000]]));
+    let release = () => {};
+    hs2.hold = new Promise(r => { release = r; });
+    hs2.waitRows = 1;
+    const h = await openPage(browser, hs2);
+    const hp = h.page;
+    const hDialogs = [];
+    hp.on('dialog', d => { hDialogs.push(d.message()); d.accept().catch(() => {}); });
+    await openCard(hp, 'lj');
+    const waiting = await blockText(hp, 'lj');
+    const off = await hp.$eval('#cyr-block-lj button', bt => bt.disabled);
+    await hp.evaluate(() => cyrSplit('lj'));
+    const keptWhile = await hp.evaluate(() => getProj('lj')['contract-years'] || null);
+    ok('its entries more than 90 days old still loading: "Split across years" waits, and says why — the years come from them',
+      off === true && /Daily entries more than 90 days old are still loading: Split across years waits for them/.test(waiting) && keptWhile === null,
+      JSON.stringify({ off, waiting, keptWhile }));
+    release();
+    await until(() => hp.evaluate(() => _drHistoryIn(getProj('lj')) && !!document.querySelector('#cyr-block-lj button')
+      && !document.querySelector('#cyr-block-lj button').disabled), 15000);
+    await hp.click('#cyr-block-lj button:has-text("Split across years")');
+    await hp.waitForSelector('#cyr-block-lj tr[data-cyr="2025"] input');
+    await quiet(hp);
+    const sp = stored(hs2, 'lj')['contract-years'];
+    ok('  once they are in: split across 2024, 2025 and 2026 — the year in the middle, all of it more than 90 days back, with it — each filled in by cost',
+      !!sp && sp.rest === '2026' && same(sp.years.map(y => y.year), ['2024', '2025']) && sp.years.every(y => Number(y.amount) > 0),
+      JSON.stringify(sp));
+    await hp.click('#cyr-block-lj tr[data-cyr="2025"] .cyr-x');
+    await hp.waitForSelector('#cyr-block-lj tr[data-cyr="2025"]', { state: 'detached' });
+    const gapText = await blockText(hp, 'lj');
+    ok('  ✕ on 2025, its part keyed: asked first, the part named — then "+ 2025" offers the year back, the card saying the job ran in it',
+      /^Take 2025 off the split\? Its \$444,444\.4\d goes to 2026, which takes the rest\.$/.test(hDialogs[hDialogs.length - 1] || '')
+      && /The job ran in 2025 too, which has no part here: \+ 2025 adds it\./.test(gapText) && !!(await hp.$('#cyr-block-lj button:has-text("+ 2025")')),
+      JSON.stringify({ dialogs: hDialogs, gapText }));
+    await hp.click('#cyr-block-lj button:has-text("+ 2025")');
+    await hp.waitForSelector('#cyr-block-lj tr[data-cyr="2025"] input');
+    await quiet(hp);
+    const back = stored(hs2, 'lj')['contract-years'];
+    ok('  "+ 2025": the year back between 2024 and 2026, with nothing in it yet',
+      !!back && !!sp && same(back.years.map(y => [y.year, y.amount]), [['2024', sp.years[0].amount], ['2025', '']])
+      && await hp.inputValue('#cyr-block-lj tr[data-cyr="2025"] input') === '',
+      JSON.stringify(back));
+    await hp.fill('#cyr-block-lj tr[data-cyr="2025"] input', '-50000');
+    await until(async () => /2025 has a part below zero\./.test(await blockText(hp, 'lj')));
+    ok('  a part keyed below zero is said to be', /2025 has a part below zero\./.test(await blockText(hp, 'lj')), await blockText(hp, 'lj'));
+    ok('  no page errors', !h.errors.length, h.errors.join(' | '));
+    await h.ctx.close();
 
     console.log('\n══════════ a viewer ══════════');
     const vs = makeStore();

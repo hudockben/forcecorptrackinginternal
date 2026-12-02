@@ -525,7 +525,7 @@ function stageMoney(file) {
   return new Function('money0', 'fmt', `
     const fmtPct = n => fmt(n, 1) + '%', pctOf = (a, b) => (b ? a / b * 100 : 0), burnClr = () => '';
     const posNeg = () => '', signed = v => money0(v), marginOf = () => 0, marginSub = () => '', billSub = () => '', billedAheadSub = () => '', burnSub = () => '',
-          varTile = () => '', varSub = () => '', profitTile = () => '', gpTile = () => '';
+          varTile = () => '', varSub = () => '', profitTile = () => '', gpTile = () => '', gpSub = () => '';
     const statusTextColor = () => '', yearsSpan = () => '', plural = (n, w) => n + ' ' + w;
     ${span('const CELL = {', '\n  };')}
     ${span('const STAGES = [', '\n  ];')}
@@ -3677,6 +3677,80 @@ for (const file of STAGE_FILES) {
       return !!y27 && y27.jobs === 1 && near(y27.contract, 0) && y27.noContract === 0 && near(y25.contract, 250000) && near(y26.contract, 150000)
         && v.totals.noContract === 0 && near(v.totals.contract, 400000);
     }, () => FLT ? stageCostText(view(ALL, FLT).done.rows) + ' ' + JSON.stringify(Object.fromEntries(Object.entries(view(ALL, FLT).done.rows).map(([k, c]) => [k, [c.jobs, c.contract, c.noContract]]))) : 'no aggregation');
+  // "+ Later year" on the card fixes the year that had the rest at what it
+  // has and gives the new year the rest — $0 until a year before it is
+  // lowered. The rest's row stays: it takes the cost still to come and, of
+  // what the job has earned, what is beyond the other years' parts, so the
+  // rows still add up to the job (review of 2026-12-02).
+  const LATER = [dated({ id: 'sp5', name: 'Split, Later Year', status: 'In Progress', contract: 500000, bid: 400000, actual: 0, projected: 400000,
+                         start: '2025-10-01', end: '2026-06-30', days: ['2025-10-15', '2026-02-10'], costs: [100000, 100000] }),
+                 dated({ id: 'sp6', name: 'Split, All Before The Rest', status: 'In Progress', contract: 500000, bid: 400000, actual: 0, projected: 400000,
+                         start: '2025-10-01', end: '2026-06-30', days: ['2025-11-15'], costs: [200000] }),
+                 dated({ id: 'sp7', name: 'Split Done, Later Year', status: 'Complete', contract: 1000000, bid: 900000, actual: 0, projected: 900000,
+                         start: '2025-11-01', end: '2026-04-30', days: ['2025-11-15', '2026-03-10'], costs: [600000, 300000] })];
+  LATER[0]['contract-years'] = { rest: '2027', years: [{ year: '2025', amount: '150000', bid: '120000' }, { year: '2026', amount: '350000', bid: '280000' }] };
+  LATER[1]['contract-years'] = { rest: '2026', years: [{ year: '2025', amount: '500000', bid: '400000' }] };
+  LATER[2]['contract-years'] = { rest: '2027', years: [{ year: '2025', amount: '650000', bid: '585000' }, { year: '2026', amount: '350000', bid: '315000' }] };
+  let LTR = null;
+  try { LTR = aggregateStages(file, LATER).stageTotals; } catch (e) { LTR = null; }
+  const lv = (period, id) => {
+    const T = { ...LTR, ip: { ...LTR.ip, list: LTR.ip.list.filter(j => j.id === id) } };
+    return view(period, T).ip;
+  };
+  const ldv = (period, id) => {
+    const T = { ...LTR, done: { ...LTR.done, list: LTR.done.list.filter(j => j.id === id) } };
+    return view(period, T).done;
+  };
+  const rowsAdd = (v, k) => Object.values(v.rows).reduce((s, c) => s + c[k], 0);
+  check('"+ Later year" — 2025 $150,000, 2026 $350,000, 2027 the rest at $0: 2027 keeps its row, with the cost still to come ($200,000) and what the job has earned beyond the parts before it (-$250,000)',
+    () => {
+      const v = lv(ALL, 'sp5'), y27 = v.rows['2027'];
+      // $500,000, $200,000 spent of $400,000 projected: $250,000 earned, against $500,000 of parts before 2027.
+      return !!y27 && y27.jobs === 0 && near(y27.contract, 0) && near(y27.profit, -200000) && near(y27.gp, -250000) && y27.gpLines === 1
+        && y27.list[0].contractLine === true && y27.list[0].restAt === '2027' && near(y27.list[0].cost, 200000);
+    }, () => LTR ? stageCostText(lv(ALL, 'sp5').rows) : 'no aggregation');
+  check('  its rows add up to the job whole: contract $500,000, profit $100,000, GP earned $50,000 — as do its totals',
+    () => {
+      const v = lv(ALL, 'sp5');
+      return near(rowsAdd(v, 'contract'), 500000) && near(rowsAdd(v, 'profit'), 100000) && near(rowsAdd(v, 'gp'), 50000)
+        && near(v.totals.profit, 100000) && near(v.totals.gp, 50000) && near(v.totals.contract, 500000);
+    }, () => LTR ? `${stageCostText(lv(ALL, 'sp5').rows)} totals ${fig(lv(ALL, 'sp5').totals)}` : 'no aggregation');
+  check('  2027 chosen: its "month not set" row holds the rest — the cost still to come, the earned shortfall — and the view says a job counted outside 2027 takes its rest there',
+    () => {
+      const v = lv(whole('2027'), 'sp5'), r = v.rows['2027-?'];
+      return !!r && near(r.contract, 0) && near(r.profit, -200000) && near(r.gp, -250000)
+        && near(v.totals.profit, -200000) && near(v.totals.gp, -250000)
+        && v.contractAwayJobs === 1 && near(v.contractAway, 0) && v.contractAwayRest === 1;
+    }, () => LTR ? `${stageCostText(lv(whole('2027'), 'sp5').rows)} ${JSON.stringify({ away: lv(whole('2027'), 'sp5').contractAwayJobs, rest: lv(whole('2027'), 'sp5').contractAwayRest })}` : 'no aggregation');
+  check('  2025, the job\'s own year, chosen: its rows are its totals, the rest outside it',
+    () => {
+      const v = lv(whole('2025'), 'sp5');
+      return near(rowsAdd(v, 'profit'), v.totals.profit) && near(rowsAdd(v, 'gp'), v.totals.gp) && near(rowsAdd(v, 'contract'), v.totals.contract)
+        && near(v.totals.contract, 150000) && v.contractAwayRest === 0 && v.totals.list[0].restAt === null;
+    }, () => LTR ? `${stageCostText(lv(whole('2025'), 'sp5').rows)} totals ${fig(lv(whole('2025'), 'sp5').totals)}` : 'no aggregation');
+  check('a $0 rest outside the period — 2025 took all the contract, 2026 the rest: 2025\'s totals are its rows\', not the job whole, the cost still to come being 2026\'s',
+    () => {
+      const v = lv(whole('2025'), 'sp6');
+      // In 2025: the whole $500,000, earned in its year, less the $200,000 spent in November.
+      return near(rowsAdd(v, 'profit'), 300000) && near(v.totals.profit, 300000) && near(rowsAdd(v, 'gp'), 300000) && near(v.totals.gp, 300000);
+    }, () => LTR ? `${stageCostText(lv(whole('2025'), 'sp6').rows)} totals ${fig(lv(whole('2025'), 'sp6').totals)}` : 'no aggregation');
+  check('  over every year it is whole again: 2026 holds its $0 rest with the cost still to come, the rows adding up to the totals',
+    () => {
+      const v = lv(ALL, 'sp6');
+      return near(v.rows['2026'].profit, -200000) && near(v.rows['2026'].gp, -250000)
+        && near(rowsAdd(v, 'profit'), 100000) && near(v.totals.profit, 100000) && near(rowsAdd(v, 'gp'), 50000) && near(v.totals.gp, 50000);
+    }, () => LTR ? `${stageCostText(lv(ALL, 'sp6').rows)} totals ${fig(lv(ALL, 'sp6').totals)}` : 'no aggregation');
+  check('  (control) a finished job\'s $0 rest takes nothing — no cost still to come, nothing earned: no empty 2027 row, and 2027 chosen holds nothing of it',
+    () => {
+      const v = ldv(ALL, 'sp7'), v27 = ldv(whole('2027'), 'sp7');
+      return same(Object.keys(v.rows).sort(), ['2025', '2026']) && near(rowsAdd(v, 'profit'), 100000) && near(v.totals.profit, 100000)
+        && Object.keys(v27.rows).length === 0 && v27.contractAwayJobs === 0;
+    }, () => LTR ? `${stageCostText(ldv(ALL, 'sp7').rows)} | 2027: ${stageCostText(ldv(whole('2027'), 'sp7').rows)}` : 'no aggregation');
+  check('a quarter that holds no part of a split contract lists the job under no figure of the contract: its totals line is no part line',
+    () => {
+      const t = sv(partOf('2025', 'Q4')).done.totals.list.find(j => j.id === 'sp1');
+      return !!t && t.jobs === 0 && t.contractLine === false && near(t.contract, 0) && t.costLine === true;
+    }, () => JSON.stringify(sv(partOf('2025', 'Q4')).done.totals.list.map(j => [j.id, j.jobs, j.contractLine, j.contract])));
   const cy = (o, c = 1000000, b = 900000) => P._homeContractYears({ 'contract-years': o }, c, b);
   check('the split read to the cent: each year its amount, the rest year what is left, the parts adding up to the whole',
     () => {
