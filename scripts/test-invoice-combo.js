@@ -737,20 +737,38 @@ const three = () => [{ id: 'bb', amount: 200000 }, { id: 'sb', amount: 300000 },
   const I = load({ server: S });
   await I._invComboSave({ ...NEW }, [{ id: 'bb', amount: 260000 }, { id: 'sb', amount: 390000 }], F({ date: '2026-05-01', number: '1042', note: 'fields', total: 650000 }));
   const l = I.jobs()[0].invoices[0];
+  const pre = clone(S.blobs.bb);   // Baseball as a colleague's page still holds it
   // Softball deleted on another computer, and read so here.
   S.blobs.sb = null;
   reread(I);
-  const st = { ...editOf(I, 'bb', l.id), missing: [{ id: 'sb', amount: '390000' }] };
-  const before = JSON.stringify(S.blobs);
-  const r = await I._invComboSave(st, [{ id: 'bb', amount: 650000 }], F({ date: '2026-05-01', number: '1042', note: 'fields', total: 650000 }));
-  check('the one job left of a combined invoice: Save will not make it that job\'s own — nothing read, nothing written',
-    () => r.stop === 'one' && JSON.stringify(S.blobs) === before, () => JSON.stringify(r));
-  // What the dialog says to do instead: Delete it, then key the whole invoice on Baseball.
-  const d = await I._invComboDelete(editOf(I, 'bb', l.id));
-  const bb = I.jobs().find(p => p.id === 'bb');
-  bb.invoices.push({ id: 'own', date: '2026-05-01', amount: '650000', number: '1042', note: 'fields' });
-  check('  Delete takes its share off, and the whole invoice keyed on Baseball after is an invoice of its own — no flag on it',
-    () => d.done && billed(S) === 0 && I.invComboTag(bb, bb.invoices.find(x => x.id === 'own')) === '', () => JSON.stringify({ d, bb: bb.invoices }));
+  const keep = (I2, lid) => I2._invComboSave({ ...editOf(I2, 'bb', lid), missing: [{ id: 'sb', amount: '390000' }], covers: ['bb', 'sb'] },
+    [{ id: 'bb', amount: 650000 }], F({ date: '2026-05-01', number: '1042', note: 'fields', total: 650000 }));
+  const r = await keep(I, l.id);
+  const bb = S.blobs.bb;
+  check('the one job left of a combined invoice: Save puts the whole of it on that job, still a combined invoice, its share on the same line',
+    () => r.done && bb.invoices.length === 1 && bb.invoices[0].id === l.id && bb.invoices[0].amount === '650000'
+      && same(bb.invoices[0].combo.jobs.map(j => j.id), ['bb']) && bb.invoiced === '650000' && billed(S) === 650000, () => JSON.stringify({ r, bb }));
+  check('  with no mark of a delete anywhere', () => !bb.invoiceCombosGone, () => JSON.stringify(bb.invoiceCombosGone));
+  reread(I);
+  const tag1 = I.invComboTag(I.jobs()[0], I.jobs()[0].invoices[0]);
+  check('  its row says it is on this job alone, in step', () => /Combined invoice 1042, \$650,000\.00, on this job alone/.test(tag1) && !/bad/.test(tag1), () => tag1);
+  // A colleague's page, holding Baseball from before, saves it whole: its old share is back.
+  S.blobs.bb = clone(pre);
+  reread(I);
+  const back = I.jobs()[0].invoices[0];
+  const tag2 = I.invComboTag(I.jobs()[0], back);
+  check('  an older copy of Baseball saved over it: its old share reads out of step — not a deleted invoice\'s leftover, which only Delete clears',
+    () => /Out of step/.test(tag2) && !/Left over/.test(tag2), () => tag2);
+  const r2 = await keep(I, back.id);
+  check('  and Save puts the whole invoice back on it', () => r2.done && billed(S) === 650000 && S.blobs.bb.invoices.length === 1, () => JSON.stringify({ r2, bb: S.blobs.bb }));
+  // Its write lost: nothing of it lands, and the dialog stays open to try again.
+  S.blobs.bb = clone(pre);
+  reread(I);
+  S.fails.bb = 2;
+  const r3 = await keep(I, I.jobs()[0].invoices[0].id);
+  check('  its one write failing twice: nothing saved, said so, the old share still out of step to save again',
+    () => r3.stop === 'unsent' && billed(S) === 260000 && /Out of step/.test(I.invComboTag(I.jobs()[0], I.jobs()[0].invoices[0])),
+    () => JSON.stringify({ r3, billed: billed(S), first: I.jobs()[0].id, tag: I.invComboTag(I.jobs()[0], I.jobs()[0].invoices[0]) }));
 }
 {
   const S = makeServer(jobs4());

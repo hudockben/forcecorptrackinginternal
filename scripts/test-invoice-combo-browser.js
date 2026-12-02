@@ -339,26 +339,23 @@ async function deletions(browser) {
     await page.click('#inv-block-bb tr[data-inv="s-c8-bb"] .inv-combo-edit');
     await page.waitForSelector(DLG);
     const st8 = await status(page);
-    const warn8 = await page.evaluate(() => (document.querySelector('#inv-combo-dlg .inv-combo-warn') || {}).textContent || '');
-    ok('  Edit: one job left — Save held, and the way to bill it the whole invoice said: Delete it here, then + Add Invoice on its card',
-      await saveOff(page) && /To bill the whole invoice to one job, Delete it here, then key it on that job's card with \+ Add Invoice\./.test(st8)
-      && /With one job left, Delete it here, then key the whole invoice on that job's card with \+ Add Invoice\./.test(warn8.replace(/\s+/g, ' ')), JSON.stringify({ st8, warn8 }));
-    dialogs.length = 0;
-    await page.click(`${DLG} [data-act="delete"]`);
+    ok('  Edit: the one job left takes the whole invoice — Save open, and it says so', !(await saveOff(page))
+      && /Saves the whole \$650,000\.00 on Hempfield Baseball, the one job it covers now\./.test(st8), st8);
+    // A job it never covered, ticked alone instead: two are needed.
+    await page.uncheck('#inv-combo-rows tr[data-job="bb"] input[type="checkbox"]');
+    await page.check('#inv-combo-rows tr[data-job="sb"] input[type="checkbox"]');
+    ok('  ticked alone instead, a job it never covered: Save held — a combined invoice covers two jobs or more',
+      await saveOff(page) && /^A combined invoice covers two jobs or more: tick another\.$/.test(await status(page)), await status(page));
+    await page.uncheck('#inv-combo-rows tr[data-job="sb"] input[type="checkbox"]');
+    await page.check('#inv-combo-rows tr[data-job="bb"] input[type="checkbox"]');
+    await page.click(`${DLG} [data-act="save"]`);
     await page.waitForSelector(DLG, { state: 'detached' });
-    ok('  Delete: its share off Baseball', await until(() => !(stored(store, 'bb').invoices || []).some(l => l.combo && l.combo.id === 'c8')),
-      JSON.stringify(stored(store, 'bb').invoices));
-    await quiet(page);
-    await page.click('#inv-block-bb .inv-add');
-    const own8 = await page.evaluate(() => getProj('bb').invoices.slice(-1)[0].id);
-    const ownRow = `#inv-block-bb tr[data-inv="${own8}"]`;
-    await page.fill(`${ownRow} td:nth-child(1) input`, '2026-05-01');
-    await page.fill(`${ownRow} td:nth-child(2) input`, 'HF-8');
-    await page.fill(`${ownRow} td:nth-child(3) input`, '650000');
-    await quiet(page);
-    ok('  then the whole invoice keyed on Baseball with + Add Invoice: an invoice of its own, with no flag',
-      await until(() => (stored(store, 'bb').invoices || []).some(l => l.id === own8 && l.amount === '650000' && !l.combo)) && await tagOf(page, 'bb', own8) === '',
-      JSON.stringify(stored(store, 'bb').invoices));
+    const on8 = (stored(store, 'bb').invoices || []).filter(l => l.combo && l.combo.id === 'c8');
+    ok('  saved: the whole $650,000 on Baseball, on its share\'s line — still a combined invoice, and no mark of a delete',
+      on8.length === 1 && on8[0].id === 's-c8-bb' && Number(on8[0].amount) === 650000 && same(on8[0].combo.jobs.map(j => j.id), ['bb'])
+      && !(stored(store, 'bb').invoiceCombosGone || {}).c8, JSON.stringify(stored(store, 'bb')));
+    ok('  its row says so, in step', await until(() => tagOf(page, 'bb', 's-c8-bb').then(t => /^Combined invoice HF-8, \$650,000\.00, on this job alone$/.test(t))),
+      await tagOf(page, 'bb', 's-c8-bb'));
 
     // The jobs' read refused, then every write.
     await quiet(page);

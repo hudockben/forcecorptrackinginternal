@@ -16688,7 +16688,7 @@ function deleteProject(id) {
           It carries its share of ${comboShares.length === 1 ? 'a combined invoice' : comboShares.length + ' combined invoices'}
           (${_cbEsc(comboShares.map(l => _invMoney(_invAmount(l.amount))).join(', '))}). The other jobs keep their shares:
           open ${comboShares.length === 1 ? 'that invoice' : 'each'} from one of them and Save to share it again among the jobs left
-          &mdash; or, with one job left, Delete it there and key the whole invoice on that job with + Add Invoice.
+          &mdash; all of it on one, with one job left.
         </p>` : '';
 
   // Build modal
@@ -20244,9 +20244,10 @@ function projectCardHTML(p) {
    on (p.invoiceCombosGone[id]: { rev, at, from }), so a share an older copy
    puts back is known for what is left of a deleted invoice, which the dialog
    then only takes off — and so is the invoice it was split from, back whole
-   on its job. A combined invoice covers two jobs or more: one that has lost
-   every job but one, to deletions, is deleted, and the whole of it keyed on
-   that job as an invoice of its own. */
+   on its job. A combined invoice covers two jobs or more; one that has lost
+   every job it covered but one, to deletions, can be saved on that one
+   alone, all of it, and stays a combined invoice — never made a plain one,
+   which would leave the marks a delete leaves. */
 
 /** A job's contract, read as the rest of the page reads it. */
 function _invComboContract(p) {
@@ -20473,6 +20474,7 @@ function invComboTag(p, l) {
   if (st && st.problems.length) {
     return `<div class="inv-combo-tag bad" title="${_cbEsc(`${what} Out of step: ${st.problems.join('; ')}. Edit, then Save, writes every share again.`)}">&#9888; Out of step with its other shares &mdash; Edit, then Save</div>`;
   }
+  if (jobs.length === 1) return `<div class="inv-combo-tag" title="${_cbEsc(what)}">Combined invoice${num ? ' ' + _cbEsc(num) : ''}, ${_cbEsc(money(whole.total))}, on this job alone</div>`;
   return `<div class="inv-combo-tag" title="${_cbEsc(what)}">Share of ${num ? 'invoice ' + _cbEsc(num) + ', ' : 'an invoice of '}${_cbEsc(money(whole.total))} over ${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}</div>`;
 }
 
@@ -20560,7 +20562,7 @@ function _invComboOpenSaved(cid, p, lineId) {
                   base: { rev: whole.rev, at: whole.at }, goneBase: st.gone ? { rev: st.gone.rev, at: st.gone.at } : null,
                   date: _invDate(st.line), number: String(st.line.number || ''), total: String(_invAmount(whole.total)),
                   note: String(st.line.note || ''), by: whole.by === 'hand' ? 'hand' : 'contract',
-                  stored: !missing.length, jobs, missing, deleted: st.deleted });
+                  stored: !missing.length, jobs, missing, covers: all.map(j => String(j.id)), deleted: st.deleted });
 }
 
 /** One row of the dialog's jobs: tick, job, contract, share, amount. */
@@ -20605,8 +20607,8 @@ function _invComboOpen(st) {
         Delete takes what is left of it off.</p>`
     : st.missing.length
     ? `<p class="inv-combo-warn">${st.missing.length === 1 ? 'A job it covered is' : st.missing.length + ' jobs it covered are'} no longer in the job list: ${
-        _cbEsc(_invMoney(st.missing.reduce((s, j) => s + _invAmount(j.amount), 0)))} of it is shared out again among the jobs ticked below.
-        With one job left, Delete it here, then key the whole invoice on that job's card with + Add Invoice.</p>` : '';
+        _cbEsc(_invMoney(st.missing.reduce((s, j) => s + _invAmount(j.amount), 0)))} of it is shared out again among the jobs ticked below
+        &mdash; all of it on one, with one job left.</p>` : '';
   ov.innerHTML = `
     <div class="modal inv-combo-modal" role="dialog" aria-modal="true" aria-labelledby="inv-combo-title">
       <div class="modal-header">
@@ -20689,9 +20691,19 @@ function _invComboOpen(st) {
     const T = bad(totalEl) ? null : Math.round(_invAmount(totalEl.value) * 100);
     const all = rows(), on = all.filter(r => tick(r).checked);
     const byHand = st.by === 'hand';
+    // One job ticked, one it covers, and every other job it covers gone —
+    // deleted on another computer, or not there to begin with: the whole
+    // invoice on it, still a combined invoice. Not made a plain invoice of
+    // its own, whose marks a delete leaves made a lost write or an older copy
+    // of the job read as a deleted invoice's leftover.
+    const covers = Array.isArray(st.covers) ? st.covers : [];
+    const lost = new Set([...st.missing.map(j => String(j.id)), ...(st.lostIds || [])]);
+    const one = edit && on.length === 1 && covers.includes(on[0].dataset.job)
+      && covers.every(id => id === on[0].dataset.job || lost.has(id));
     const cents = new Map();
     let shares = null;
-    if (!byHand && !st.stored) {
+    if (one) cents.set(on[0], T);
+    else if (!byHand && !st.stored) {
       shares = _invComboShares((T || 0) / 100, on.map(r => _invComboContract(_invComboJob(r.dataset.job))));
       on.forEach((r, i) => cents.set(r, shares ? Math.round(shares[i] * 100) : null));
     } else {
@@ -20699,8 +20711,8 @@ function _invComboOpen(st) {
     }
     all.forEach(r => {
       const b = box(r), c = cents.has(r) ? cents.get(r) : undefined;
-      b.disabled = busy || !byHand || c === undefined;
-      if (!byHand && !st.stored) b.value = c == null ? '' : String(c / 100);
+      b.disabled = busy || one || !byHand || c === undefined;
+      if (one || (!byHand && !st.stored)) b.value = c == null ? '' : String(c / 100);
       else if (!byHand && c === undefined) b.value = '';
       const pct = c != null && T ? (c / T * 100).toFixed(1) + '%' : '';
       r.querySelectorAll('[data-share]').forEach(el => { el.textContent = pct; });
@@ -20729,13 +20741,9 @@ function _invComboOpen(st) {
     }
     else if (T === null) why = 'The invoice total is not a number.';
     else if (!T) why = 'Enter the invoice total.';
-    // An invoice that has lost jobs to deletions on another computer, down to
-    // one: that job's own invoice is a Delete here and an invoice keyed on
-    // its card — not a Save, which kept on one job the marks a delete leaves.
-    else if (on.length < 2) why = edit && (st.missing.length || st.lost)
-      ? 'A combined invoice covers two jobs or more: tick another. To bill the whole invoice to one job, Delete it here, then key it on that job\'s card with + Add Invoice.'
+    else if (on.length < 2 && !one) why = edit ? 'A combined invoice covers two jobs or more: tick another.'
       : 'A combined invoice covers two jobs or more: tick another. An invoice for one job is keyed on its card with + Add Invoice.';
-    else if (!byHand && !st.stored && !shares) why = 'None of the ticked jobs has a contract amount, so there is nothing to share it by: share it by hand.';
+    else if (!one && !byHand && !st.stored && !shares) why = 'None of the ticked jobs has a contract amount, so there is nothing to share it by: share it by hand.';
     else {
       const blank = on.find(r => cents.get(r) == null);
       const zero = on.find(r => cents.get(r) === 0);
@@ -20752,7 +20760,9 @@ function _invComboOpen(st) {
     ready = !why && !st.deleted;
     if (!busy) {
       const status = $('#inv-combo-status');
-      status.textContent = st.deleted ? '' : (why || `Saves a share on each of the ${on.length} jobs.`);
+      status.textContent = st.deleted ? '' : (why || (one
+        ? `Saves the whole ${_invMoney(T / 100)} on ${nameOf(on[0])}, the one job it covers now.`
+        : `Saves a share on each of the ${on.length} jobs.`));
       status.classList.toggle('bad', !!why);
     }
     if (saveBtn) saveBtn.disabled = busy || !ready;
@@ -20916,7 +20926,8 @@ function _invComboOpen(st) {
       }
       if (gone.length) {
         rows().filter(r => gone.includes(r.dataset.job)).forEach(r => r.remove());
-        st.lost = true;
+        const covers = Array.isArray(st.covers) ? st.covers : [];
+        st.lostIds = [...new Set([...(st.lostIds || []), ...gone.map(String).filter(id => covers.includes(id))])];
         st.stored = false;
       }
       paint();
@@ -21357,7 +21368,9 @@ async function _invComboReload(cid, projId) {
  *  share put back as an invoice of its own by an older copy of the job),
  *  else the invoice being split, else a new line — never a second line for
  *  one job. It is taken off every job it no longer covers, and the invoice
- *  it was split from off that job, if that job is no longer covered.
+ *  it was split from off that job, if that job is no longer covered. One
+ *  job will do where it is the one job left of those the invoice covers, the
+ *  rest deleted on another computer: the whole invoice is its share.
  *  Resolves to { done, lineId, failed } — lineId the line on the job it was
  *  opened from — or { stop } and why: 'gone' with `gone`, jobs ticked the
  *  server no longer holds; 'changed' or 'deleted', on another computer since
@@ -21367,7 +21380,7 @@ async function _invComboReload(cid, projId) {
 async function _invComboSave(st, parts, fields) {
   if (!perm.canEdit) return { stop: 'perm' };
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return { stop: 'unloaded' }; }
-  if (!Array.isArray(parts) || parts.length < 2) return { stop: 'one' };
+  if (!Array.isArray(parts) || !parts.length || (parts.length < 2 && st.mode !== 'edit')) return { stop: 'one' };
   const missing = parts.filter(x => !_invComboJob(x.id)).map(x => String(x.id));
   if (missing.length) return { stop: 'gone', gone: missing };
   if (!st.cid && !st.newId) st.newId = uid();
@@ -21395,6 +21408,13 @@ async function _invComboSave(st, parts, fields) {
       // job list, and Save took its share off.
       const shownGone = new Set((st.missing || []).map(j => String(j.id)));
       if (covers.some(id => copies.has(id) && (shownGone.has(id) || !_invComboJob(id)))) return { stop: 'behind' };
+      // One job: one it covers, every other job it covers deleted on another
+      // computer. The whole invoice on it is a share like any other, at its
+      // next revision: no mark of a delete anywhere.
+      if (parts.length < 2) {
+        const keep = String(parts[0].id);
+        if (!covers.includes(keep) || covers.some(id => id !== keep && copies.has(id))) return { stop: 'one' };
+      }
       prior = now.combo;
       rev = Math.max(Number(prior.rev) || 0, Number(now.gone && now.gone.rev) || 0) + 1;
     }
