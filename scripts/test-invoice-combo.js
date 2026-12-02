@@ -32,6 +32,12 @@
  *     changed, went or was split;
  *   - a save that fails on a job tried once more, then named, with the way
  *     back for a Save and for a Delete; the job list's stamp once, after;
+ *   - the lines a save takes off other jobs written only once a share has
+ *     landed, each job read again first, so a colleague's invoice saved
+ *     there meanwhile stays; a write whose answer was lost, its jobs read
+ *     again until a read lands (env.later runs those tries); a deleted job's
+ *     marks carried onto the jobs left in hand at once, an invoice changed
+ *     there meanwhile kept;
  *   - an older copy of a job saved over a split: the invoice back whole
  *     beside the shares, said on both rows, and Save taking it off — never
  *     a second share beside it, never billed twice;
@@ -138,17 +144,24 @@ function load(env = {}) {
     const saveProjectIndex = () => hooks.stamp();
     const _showSaveError = (auth, msg) => hooks.banner(msg);
     const apiBatchGetChecked = keys => hooks.read(keys);
+    // The jobs read again whole, as the jobs poll reads them (env.loadFails:
+    // the read failing); the redraw after; this page's saves out.
+    const loadProjects = async () => { hooks.loads++; if (hooks.loadFails()) return false; projectsList = hooks.fromServer(); return true; };
+    const _redrawJobFigures = () => { hooks.redraws++; };
+    const _projSavesPending = () => Object.keys(_saveProjTimers).length > 0 || Object.values(_bidSavesOut).some(set => set && set.size > 0);
     ${code}
     return { _invComboShares, _invComboSave, _invComboDelete, _invComboState, _invComboPieces, _invComboFromOf, invComboTag,
              invComboSplit, _invComboDeletedFrom: typeof _invComboDeletedFrom === 'function' ? _invComboDeletedFrom : null,
              _invComboCarryMarks: typeof _invComboCarryMarks === 'function' ? _invComboCarryMarks : null,
              _invComboMemoized: typeof _invComboMemoized === 'function' ? _invComboMemoized : null,
              scans: () => hooks.scans,
+             unsure: () => (typeof _invComboUnsure === 'object' ? [..._invComboUnsure].sort() : null),
+             loads: () => hooks.loads, redraws: () => hooks.redraws,
              _invComboSiblings, _invComboContract, _invBlockHTML, _invLines, _invTotal, invSet, invDel,
              seq: () => _projSaveSeq, saving: () => _invComboSaving, jobs: () => projectsList,
              setJobs: list => { projectsList = list; }, setLoaded: v => { _projectsLoaded = v; } };`)(
     env.perm || { canEdit: true }, box,
-    { getElementById: id => els[id] || null, activeElement: null, body: {} },
+    { getElementById: id => els[id] || null, get activeElement() { return env.active || null; }, body: {}, querySelector: () => (env.dialogOpen ? {} : null) },
     () => 'new' + (++n),
     m => { log.asked.push(m); return env.confirm === undefined ? true : env.confirm; },
     m => log.alerts.push(m),
@@ -159,7 +172,9 @@ function load(env = {}) {
     { setItem: () => {} },
     out, timers,
     {
-      scans: 0,
+      scans: 0, loads: 0, redraws: 0,
+      loadFails: () => !!env.loadFails,
+      fromServer: () => Object.values(server.blobs).filter(b => b && typeof b === 'object' && !Array.isArray(b)).map(clone),
       saveProject: id => log.order.push('saveProject:' + id),
       saveOut: (id, pr) => { const set = out[id] || (out[id] = new Set()); set.add(pr); Promise.resolve(pr).then(() => set.delete(pr), () => set.delete(pr)); return pr; },
       put: (id, p) => { log.order.push('put:' + id); server.blobs[id] = clone(p); return Promise.resolve(true); },
@@ -176,7 +191,12 @@ function load(env = {}) {
       },
     },
     // The retry's pause, not waited out here; what lands on the server in it.
-    (fn) => globalThis.setTimeout(() => { if (env.onPause) { const f = env.onPause; env.onPause = null; f(); } fn(); }, 0),
+    // A wait of ten seconds or more — the jobs read again after a lost answer
+    // (_invComboRecheck) — waits in env.later for a check to run it (later()).
+    (fn, ms) => {
+      if (ms >= 10000) { (env.later || (env.later = [])).push(fn); return 0; }
+      return globalThis.setTimeout(() => { if (env.onPause) { const f = env.onPause; env.onPause = null; f(); } fn(); }, 0);
+    },
     (url, init) => {
       const id = decodeURIComponent(String(url).replace(/^.*\/data\/fct_project_/, ''));
       log.order.push('patch:' + id);
@@ -213,10 +233,13 @@ const editOf = (I, projId, lineId) => {
 // The page reading its jobs again from the server: what the poll does — a
 // job deleted there (null) left out.
 const reread = I => I.setJobs(Object.values(I.server.blobs).filter(b => b && typeof b === 'object' && !Array.isArray(b)).map(clone));
+// The waits of ten seconds and more the page has set (env.later), run — one
+// round: each may set the next.
+const later = async I => { const fns = (I.env.later || []).splice(0); for (const f of fns) await f(); return fns.length; };
 
 // The harness, for scripts/test-invoice-combo-sweep.js; the checks below run
 // only when this file is run itself.
-module.exports = { load, makeServer, jobs4, F, NEW, billed, editOf, reread, clone, same };
+module.exports = { load, makeServer, jobs4, F, NEW, billed, editOf, reread, later, clone, same };
 if (require.main === module) (async () => {
 // ── The sharing ─────────────────────────────────────────────────────────────
 console.log('\n══════════ sharing by contract, to the cent ══════════');
@@ -1030,6 +1053,171 @@ console.log('\n══════════ the writes in order, answers lost,
   const shares = I.scans() - s1;
   check('  a page of 20 shares of 10 combined invoices: each worked out once for the draw, not once for each of its rows',
     () => shares === 10, () => `scans: ${shares}`);
+}
+
+console.log('\n══════════ lines taken off on a fresh read, lost answers read again, marks carried in hand ══════════');
+const C9 = () => ({ id: 'C9', date: '2026-05-01', amount: '40000', number: 'C-9', note: '' });
+// A colleague's page keys C-9 on Baseball and saves the job whole.
+const keyC9 = S => () => { S.blobs.bb.invoices.push(C9()); S.blobs.bb.invoiced = String((parseFloat(S.blobs.bb.invoiced) || 0) + 40000); };
+{
+  // ⇄ over Softball and Soccer, Baseball (the lump's job) unticked. Softball's
+  // write fails once; in the pause a colleague keys C-9 on Baseball.
+  const S = makeServer(lumpOn(jobs4()));
+  S.blobs.bb.invoiced = '650000';
+  S.fails = { sb: 1 };
+  const I = load({ server: S, onPause: keyC9(S) });
+  const r = await I._invComboSave({ ...SPLIT }, [{ id: 'sb', amount: 487500 }, { id: 'sc', amount: 162500 }], F({ number: '77', total: 650000 }));
+  const bb = S.blobs.bb;
+  check('a split taking the lump off its job once the shares have landed: the job read again first — an invoice a colleague saved on it meanwhile stands',
+    () => r.done && same(r.failed, []) && same(bb.invoices.map(l => l.number), ['C-9']) && bb.invoiced === '40000' && billed(S) === 690000 && I.log.banners.length === 0,
+    () => JSON.stringify({ r, bb: bb.invoices, invoiced: bb.invoiced, billed: billed(S), order: I.log.order }));
+  const o = I.log.order;
+  check('  read again after the shares landed, just before its own write', () => o.indexOf('read:bb') > o.lastIndexOf('patch:sb') && o.indexOf('read:bb') < o.indexOf('patch:bb'),
+    () => JSON.stringify(o));
+  reread(I);
+  check('  and nothing is flagged', () => I.jobs().every(p => (p.invoices || []).every(l => !/class="inv-combo-tag bad/.test(I.invComboTag(p, l)))),
+    () => JSON.stringify(I.jobs().map(p => (p.invoices || []).map(l => I.invComboTag(p, l)))));
+}
+{
+  // No write failing: the colleague's save lands while the shares are written.
+  const S = makeServer(lumpOn(jobs4()));
+  S.blobs.bb.invoiced = '650000';
+  const I = load({ server: S, afterRead: keyC9(S) });
+  const r = await I._invComboSave({ ...SPLIT }, [{ id: 'sb', amount: 487500 }, { id: 'sc', amount: 162500 }], F({ number: '77', total: 650000 }));
+  check('  the same with no write failing, the colleague\'s save landing while the shares were written: it stands',
+    () => r.done && same(S.blobs.bb.invoices.map(l => l.number), ['C-9']) && billed(S) === 690000,
+    () => JSON.stringify({ r, bb: S.blobs.bb.invoices, billed: billed(S), order: I.log.order }));
+}
+{
+  // An edit taking Soccer off; a colleague keys S-12 on Soccer meanwhile.
+  const S = makeServer(jobs4());
+  const I = load({ server: S });
+  await I._invComboSave({ ...NEW }, three(), F({ number: 'HF-1', total: 650000, by: 'hand' }));
+  const l = I.jobs()[0].invoices[0];
+  I.env.afterRead = () => { S.blobs.sc.invoices.push({ id: 'S12', date: '2026-05-02', amount: '12000', number: 'S-12', note: '' }); S.blobs.sc.invoiced = '162000'; };
+  const r = await I._invComboSave(editOf(I, 'bb', l.id), [{ id: 'bb', amount: 260000 }, { id: 'sb', amount: 390000 }], F({ number: 'HF-1', total: 650000, by: 'hand' }));
+  check('an edit taking a job off: its share comes off the job as the server then has it — an invoice keyed there meanwhile stands',
+    () => r.done && same(S.blobs.sc.invoices.map(x => x.number), ['S-12']) && S.blobs.sc.invoiced === '12000' && billed(S) === 662000,
+    () => JSON.stringify({ r, sc: S.blobs.sc, billed: billed(S) }));
+}
+{
+  // The lump itself corrected by a colleague meanwhile: not taken off over it.
+  const S = makeServer(lumpOn(jobs4()));
+  const I = load({ server: S, afterRead: () => { S.blobs.bb.invoices[0].amount = '700000'; S.blobs.bb.invoiced = '700000'; } });
+  const r = await I._invComboSave({ ...SPLIT }, [{ id: 'sb', amount: 487500 }, { id: 'sc', amount: 162500 }], F({ number: '77', total: 650000 }));
+  check('  the lump corrected by a colleague meanwhile: left as they saved it, and its job named — not wiped',
+    () => r.done && same(r.failed, ['bb']) && S.blobs.bb.invoices.length === 1 && S.blobs.bb.invoices[0].amount === '700000'
+      && /did not save on Hempfield Baseball/.test(I.log.banners[0] || ''), () => JSON.stringify({ r, bb: S.blobs.bb, b: I.log.banners }));
+}
+{
+  // The read before the lump's write failing: not written on a guess.
+  const S = makeServer(lumpOn(jobs4()));
+  const I = load({ server: S, afterRead: () => { S.readFails = true; } });
+  const r = await I._invComboSave({ ...SPLIT }, [{ id: 'sb', amount: 487500 }, { id: 'sc', amount: 162500 }], F({ number: '77', total: 650000 }));
+  check('  that read failing: the lump left on its job, the shares saved, the job named',
+    () => r.done && same(r.failed, ['bb']) && S.blobs.bb.invoices.length === 1 && S.blobs.bb.invoices[0].id === 'L1' && !I.log.order.includes('patch:bb')
+      && S.blobs.sb.invoices.length === 1 && /did not save on Hempfield Baseball/.test(I.log.banners[0] || ''), () => JSON.stringify({ r, order: I.log.order, b: I.log.banners }));
+}
+{
+  // Every answer lost, the read after the pause failing: unknown. The dialog
+  // left so, and the connection out for minutes.
+  const S = makeServer(jobs4());
+  S.lose = { bb: 1, sb: 1, sc: 1 };
+  const I = load({ server: S, onPause: () => { S.readFails = true; } });
+  const r = await I._invComboSave({ ...NEW }, three(), F({ number: 'HF-11', total: 650000, by: 'hand' }));
+  check('answers lost: the jobs written are unsure, and reading them again is set going at once — not only when the dialog is left',
+    () => r.stop === 'unknown' && same(I.unsure(), ['bb', 'sb', 'sc']) && (I.env.later || []).length === 1 && I.log.stamps === 0,
+    () => JSON.stringify({ r, unsure: I.unsure(), later: (I.env.later || []).length }));
+  I.env.loadFails = true;
+  for (let i = 0; i < 9; i++) await later(I);
+  check('  the connection out for minutes: tried each time, never given up, the page still showing no share',
+    () => I.loads() === 9 && (I.env.later || []).length === 1 && same(I.unsure(), ['bb', 'sb', 'sc']) && I.jobs().every(p => !(p.invoices || []).some(l => l.combo)),
+    () => JSON.stringify({ loads: I.loads(), later: (I.env.later || []).length, unsure: I.unsure() }));
+  I.env.loadFails = false;
+  S.readFails = false;
+  await later(I);
+  check('  the connection back: read — every card shows what landed, the job list stamped so other pages read it too, nothing left to try',
+    () => I.jobs().filter(p => (p.invoices || []).some(l => l.combo && l.number === 'HF-11')).length === 3 && I.log.stamps === 1
+      && same(I.unsure(), []) && !(I.env.later || []).length && I.redraws() === 1,
+    () => JSON.stringify({ stamps: I.log.stamps, unsure: I.unsure(), later: (I.env.later || []).length, redraws: I.redraws() }));
+}
+{
+  const S = makeServer(jobs4());
+  S.lose = { bb: 1, sb: 1, sc: 1 };
+  const I = load({ server: S, onPause: () => { S.readFails = true; } });
+  await I._invComboSave({ ...NEW }, three(), F({ number: 'HF-11', total: 650000, by: 'hand' }));
+  S.readFails = false;
+  I.env.active = { tagName: 'INPUT' };
+  await later(I);
+  const typing = I.loads();
+  I.env.active = null;
+  I.env.dialogOpen = true;
+  await later(I);
+  const dialog = I.loads();
+  I.env.dialogOpen = false;
+  I.out.x = new Set([new Promise(() => {})]);
+  await later(I);
+  const saving = I.loads();
+  delete I.out.x;
+  await later(I);
+  check('  not read over a box with the caret, under a dialog, or with a save of this page\'s out — then read',
+    () => typing === 0 && dialog === 0 && saving === 0 && I.loads() === 1 && same(I.unsure(), []), () => JSON.stringify({ typing, dialog, saving, loads: I.loads() }));
+}
+{
+  // Save again in the dialog once the connection is back: the jobs it reads
+  // are sure again, and nothing is left to read.
+  const S = makeServer(jobs4());
+  S.lose = { bb: 1, sb: 1, sc: 1 };
+  const I = load({ server: S, onPause: () => { S.readFails = true; } });
+  const st = { ...NEW };
+  await I._invComboSave(st, three(), F({ number: 'HF-11', total: 650000, by: 'hand' }));
+  S.readFails = false;
+  const again = await I._invComboSave(st, three(), F({ number: 'HF-11', total: 650000, by: 'hand' }));
+  const stamps = I.log.stamps;
+  await later(I);
+  check('  Save again landing: its jobs read so are sure again, the list stamped with it, and the next try reads nothing',
+    () => again.done && same(I.unsure(), []) && stamps === 1 && I.loads() === 0 && !(I.env.later || []).length && billed(S) === 650000,
+    () => JSON.stringify({ again, unsure: I.unsure(), stamps, loads: I.loads() }));
+}
+{
+  // A lost answer on one job of a Save that landed elsewhere: that job is
+  // read again too.
+  const S = makeServer(jobs4());
+  S.lose = { sc: 1 };
+  const I = load({ server: S, onPause: () => { S.readFails = true; } });
+  const r = await I._invComboSave({ ...NEW }, three(), F({ number: 'HF-12', total: 650000, by: 'hand' }));
+  check('  a Save landing but for one job, its answer lost: that job unsure, and read again', () => r.done && same(r.failed, ['sc']) && same(I.unsure(), ['sc']) && (I.env.later || []).length === 1
+      && /answer from Hempfield Soccer was lost/.test(I.log.banners[0] || ''),
+    () => JSON.stringify({ r, unsure: I.unsure(), b: I.log.banners }));
+}
+{
+  // Over Baseball, Softball and Soccer; Soccer deleted; a Delete reaching
+  // Softball but not Baseball, its share left over, the mark on Softball.
+  // Baseball has an invoice of its own, B-1.
+  const S = makeServer(jobs4());
+  const I = load({ server: S });
+  await I._invComboSave({ ...NEW }, three(), F({ number: 'HF-6', total: 650000, by: 'hand' }));
+  S.blobs.bb.invoices.push({ id: 'B1', date: '2026-03-01', amount: '1000', number: 'B-1', note: '' });
+  S.blobs.bb.invoiced = '201000';
+  S.blobs.sc = null;
+  reread(I);
+  const l = I.jobs()[0].invoices[0];
+  S.fails.bb = 2;
+  await I._invComboDelete(editOf(I, 'bb', l.id));
+  reread(I);
+  const bb = () => I.jobs().find(p => p.id === 'bb');
+  // Softball deleted here; the page free meanwhile, and B-1 changed in hand
+  // while the mark is written.
+  I.env.afterRead = () => { bb().invoices.find(x => x.id === 'B1').amount = '2500'; };
+  const pr = I._invComboCarryMarks ? I._invComboCarryMarks(I.jobs().find(p => p.id === 'sb')) : Promise.resolve(null);
+  const inHand = !!(bb().invoiceCombosGone || {})[l.combo.id];
+  const res = await pr;
+  check('a deleted job\'s marks carried: marked in hand at once, so a save of the job while the write is out carries the mark too',
+    () => inHand, () => JSON.stringify(bb().invoiceCombosGone));
+  check('  and an invoice changed on that job while the write was out is kept as changed — not put back as first read',
+    () => !!res && bb().invoices.find(x => x.id === 'B1').amount === '2500' && !!(bb().invoiceCombosGone || {})[l.combo.id]
+      && !!(S.blobs.bb.invoiceCombosGone || {})[l.combo.id] && S.blobs.bb.invoices.find(x => x.id === 'B1').amount === '1000',
+    () => JSON.stringify({ res, inHand: bb().invoices, server: S.blobs.bb.invoices }));
 }
 
 // ── Out of step ─────────────────────────────────────────────────────────────

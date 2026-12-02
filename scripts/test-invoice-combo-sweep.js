@@ -24,7 +24,11 @@
  *   - each path again with its last step's writes failing twice on any set of
  *     the jobs, and again with them landing and their answers lost, the jobs
  *     not read again: nothing written but as a whole, the dialog saying so;
- *     or flagged, and the flags followed.
+ *     or flagged, and the flags followed;
+ *   - each path again with a colleague's invoice saved on a job just after
+ *     the last step has read the jobs — and again in a retry's pause: kept on
+ *     every job the step only takes lines off or leaves alone. A job given a
+ *     share is written from that read, as any save is written from its read.
  *
  * A share whose other jobs are all gone is asked about — kept on its job, or
  * deleted: the page cannot tell an invoice whose jobs were deleted from one
@@ -210,6 +214,9 @@ const PATHS = {
     await del(c, 'sc'); await keepOn(c, 'sb'); await reshare(c, 'sb', ['sb', 'bb']); return T0;
   },
   'split, its job not ticked; moved onto Baseball and Woodland Hills': async c => { await reshare(c, 'sb', ['bb', 'wh']); return T0; },
+  'new over 3; re-shared over Baseball and Softball': async c => { await reshare(c, 'bb', ['bb', 'sb']); return T0; },
+  'new over 2; moved onto Soccer and Woodland Hills': async c => { await reshare(c, 'bb', ['sc', 'wh']); return T0; },
+  'split, its job ticked; re-shared over Softball and Soccer': async c => { await reshare(c, 'sb', ['sb', 'sc']); return T0; },
 };
 const kindOf = label => label.startsWith('new over 2') ? 'new2' : label.startsWith('new') ? 'new' : label.includes('not ticked') ? 'split-out' : 'split-in';
 
@@ -331,6 +338,84 @@ const kindOf = label => label.startsWith('new over 2') ? 'new2' : label.startsWi
     + `(${tally.again} saved again); ${tally.flagged} flagged; ${tally.whole} right as they stand`, n >= 400 && tally.unsent >= 40 && tally.unknown >= 40, JSON.stringify(tally));
   check('  the books as before when "nothing was saved"; right, or flagged and every flag followed ends as meant, otherwise; and once more after "unknown" lands it whole',
     !wrong.length, wrong.slice(0, 12).join(' | ') + (wrong.length > 12 ? ` … and ${wrong.length - 12} more` : ''));
+
+  console.log('\n══════════ every path, a colleague\'s invoice saved on a job as its last step writes ══════════');
+  // Just after the last step has read the jobs, a colleague's page keys an
+  // invoice of a job's own and saves the job whole — and, the second time,
+  // the first write carrying the step fails, so the rest wait out its pause.
+  // A job the step puts a share on is written from that read: the window
+  // every save has between its read and its write. A job it only takes lines
+  // off — the lump split, a share of a job no longer covered — and a job it
+  // leaves alone keep the colleague's invoice.
+  const wiped = [];
+  let xCases = 0, xShared = 0, xOff = 0;
+  for (const [label, run] of Object.entries(PATHS)) {
+    if (meantOf[label] === undefined) continue;
+    for (const job of ['bb', 'sb', 'sc', 'wh']) {
+      for (const pause of [false, true]) {
+        const c = await mk(kindOf(label));
+        const realSave = c.I._invComboSave, realDel = c.I._invComboDelete;
+        let k = 0, isDel = false, keyed = false, was = null;
+        const X = { id: 'X-' + job, date: '2026-06-01', amount: '1234', number: 'X', note: '' };
+        const key = () => {
+          const b = c.S.blobs[job];
+          if (!b || typeof b !== 'object') return;
+          b.invoices = [...(Array.isArray(b.invoices) ? b.invoices : []), clone(X)];
+          b.invoiced = String(billed({ blobs: { b } }));
+          keyed = true;
+        };
+        const arm = () => {
+          was = clone(c.S.blobs[job] || null);
+          if (!pause) { c.I.env.afterRead = key; return; }
+          // The first job written that carries it refused once; the colleague's
+          // save lands in the pause.
+          c.I.env.afterRead = () => {
+            // The harness logs a write before it looks at `fails`: the first
+            // write after this read is the one logged first.
+            const first = c.S.log.length + 1;
+            c.S.fails = new Proxy({}, { get: (_, id) => (c.S.log.length === first && id !== job ? 1 : 0), set: () => true });
+          };
+          c.I.env.onPause = key;
+        };
+        c.I._invComboSave = (...a) => { if (++k === calls[label]) arm(); return realSave(...a); };
+        c.I._invComboDelete = (...a) => { if (++k === calls[label]) { arm(); isDel = true; } return realDel(...a); };
+        let stop = '';
+        try { await run(c); } catch (e) { stop = e.message; }
+        c.I._invComboSave = realSave; c.I._invComboDelete = realDel;
+        c.I.env.afterRead = null; c.I.env.onPause = null; c.S.fails = {};
+        const b = c.S.blobs[job];
+        if (!b || typeof b !== 'object' || stop) continue;   // the job deleted, or the step not made
+        const shared = (b.invoices || []).some(l => l.combo);
+        if (isDel || shared) { xShared++; continue; }
+        if (!keyed) continue;
+        xCases++;
+        // Lines of its own the step took off (not the colleague's).
+        const ids = x => (x && Array.isArray(x.invoices) ? x.invoices : []).map(l => l.id).filter(id => id !== X.id).join(',');
+        if (ids(was) !== ids(b)) xOff++;
+        if (!(b.invoices || []).some(l => l.id === X.id)) wiped.push(`${label} | on ${job}${pause ? ', in a retry\'s pause' : ''}: wiped`);
+      }
+    }
+  }
+  // The split itself, its job not ticked: the lump off Baseball.
+  for (const pause of [false, true]) {
+    const S = makeServer(lumpOn(jobs4()));
+    const I = load({ server: S });
+    const X = { id: 'X-bb', date: '2026-06-01', amount: '1234', number: 'X', note: '' };
+    const key = () => { S.blobs.bb.invoices.push(clone(X)); S.blobs.bb.invoiced = String(T0 + 1234); };
+    if (pause) {
+      I.env.afterRead = () => { const first = S.log.length + 1; S.fails = new Proxy({}, { get: () => (S.log.length === first ? 1 : 0), set: () => true }); };
+      I.env.onPause = key;
+    } else I.env.afterRead = key;
+    const r = await I._invComboSave({ ...SPLIT }, share(I, T0, ['sb', 'sc']), FFt(T0));
+    S.fails = {};
+    xCases++; xOff++;
+    if (!r.done || !(S.blobs.bb.invoices || []).some(l => l.id === X.id) || (S.blobs.bb.invoices || []).some(l => l.id === 'L1')) {
+      wiped.push(`the split, its job not ticked${pause ? ', in a retry\'s pause' : ''}: ${JSON.stringify({ r, bb: S.blobs.bb.invoices })}`);
+    }
+  }
+  check(`a colleague's invoice saved meanwhile on a job the last step only takes lines off, or leaves alone: kept — ${xCases} cases, ${xOff} with lines taken off `
+    + `(${xShared} more on jobs given a share, or deleted from: written from the step's read)`,
+    xCases >= 30 && xOff >= 12 && !wiped.length, `${xCases} cases; ` + wiped.slice(0, 12).join(' | ') + (wiped.length > 12 ? ` … and ${wiped.length - 12} more` : ''));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
