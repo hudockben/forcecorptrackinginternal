@@ -20648,7 +20648,7 @@ function _invComboOpen(st) {
   // A combined save of this page's whose answers were lost, its jobs not
   // read since (_invComboUnsure): it may be there, not shown — keyed again
   // here, it was billed twice.
-  const unsureOn = st.mode === 'new' ? [..._invComboUnsure].map(id => _invComboJob(id)).filter(Boolean)
+  const unsureOn = st.mode === 'new' ? [..._invComboUnsure.keys()].map(id => _invComboJob(id)).filter(Boolean)
     .sort((a, b) => _invComboName(a).localeCompare(_invComboName(b))) : [];
   const unsure = unsureOn.length
     ? `<p class="inv-combo-warn">A change to a combined invoice on this page lost its connection before the server answered, so the cards of
@@ -21186,8 +21186,10 @@ window.addEventListener('beforeunload', e => {
    that is there was keyed a second time. Each comes off once the page has
    read the job again (_invComboRecheck, or a later write's read), and the
    job list is then stamped, so other pages read what landed too: the write
-   sent no stamp. */
-const _invComboUnsure = new Set();
+   sent no stamp. By job, how many times a write's answer was lost from it:
+   a read under way as another was lost had been answered before it, and
+   does not take the job off (_invComboSure). */
+const _invComboUnsure = new Map();
 
 /** A job's invoices written alone, onto the server's own copy of the job (a
  *  PATCH merges them in): of its invoices, its Invoiced to Date and the marks
@@ -21467,13 +21469,14 @@ async function _invComboWrite(ids, plan, opts) {
     };
     // Each of `list` read afresh, and the change made again on it as the
     // server then has it (_invComboRedo), so a colleague's save since stands:
-    // { send, kept } — those to send, and those kept back unsent, the line or
-    // mark the change makes changed by a colleague meanwhile, or the read
-    // failed. One found deleted goes to `gone`. A write whose answer was lost
-    // and that landed all the same is found so: nothing of it is left to send.
+    // { send, kept, unread } — those to send, and those kept back unsent, the
+    // line or mark the change makes changed by a colleague meanwhile, or the
+    // read failed (`unread`). One found deleted goes to `gone`. A write whose
+    // answer was lost and that landed all the same is found so: nothing of it
+    // is left to send.
     const redo = async list => {
       const again = await _invComboRead(list);
-      if (!again) return { send: [], kept: [...list] };
+      if (!again) return { send: [], kept: [...list], unread: true };
       const out = [], kept = [];
       list.forEach(id => {
         lost.delete(id);
@@ -21483,19 +21486,25 @@ async function _invComboWrite(ids, plan, opts) {
         const r = _invComboRedo(was.get(id), diffs.get(id));
         if (r) { now.set(id, r); out.push(id); } else kept.push(id);
       });
-      return { send: out, kept };
+      return { send: out, kept, unread: false };
     };
+    const pause = () => new Promise(r => setTimeout(r, 2500));
     // Sent — `fresh`, made again first on the jobs as the server then has
-    // them — then each that failed once more, a little later (a connection
-    // lost for a moment), made again so: sent again as first read, it took
-    // off an invoice a colleague saved on the job in the pause. Resolves to
-    // the jobs not written.
+    // them, that read tried once more a little later if it fails (a
+    // connection lost for a moment), as a write is — then each that failed
+    // once more, a little later, made again so: sent again as first read, it
+    // took off an invoice a colleague saved on the job in the pause. Resolves
+    // to the jobs not written.
     const write = async (list, fresh) => {
       let kept = [];
-      if (fresh) ({ send: list, kept } = await redo(list));
+      if (fresh) {
+        let r = await redo(list);
+        if (r.unread) { await pause(); r = await redo(list); }
+        ({ send: list, kept } = r);
+      }
       const failed = await send(list);
       if (!failed.length) return kept;
-      await new Promise(r => setTimeout(r, 2500));
+      await pause();
       const again = await redo(failed);
       return [...kept, ...again.kept, ...await send(again.send)];
     };
@@ -21508,8 +21517,14 @@ async function _invComboWrite(ids, plan, opts) {
     _invComboDrop([...gone]);
     take(new Map([...was].filter(([id]) => !gone.has(id)).map(([id, f]) => [id, landed.has(id) ? now.get(id) : f])));
     // Its answer lost, a write may have landed: the job read again once the
-    // connection is back.
-    if (lost.size) { lost.forEach(id => _invComboUnsure.add(id)); _invComboRecheck(); }
+    // connection is back (_invComboUnsure). Not for the marks of a deleted
+    // job carried over (`marksOnly`): they are on the jobs in hand already,
+    // and go out with a job's next save — the job read again, they went if
+    // the write had not landed.
+    if (lost.size && !(opts && opts.marksOnly)) {
+      lost.forEach(id => _invComboUnsure.set(id, (_invComboUnsure.get(id) || 0) + 1));
+      _invComboRecheck();
+    }
     if (!carried) {
       // The dialog says so.
       if (lost.size) return { stop: 'unknown', gone: [...gone] };
@@ -21661,7 +21676,7 @@ function _invComboFree() {
  *  dropped because a job was changed on this page meanwhile is no failure. */
 async function _invComboReload(cid, projId) {
   const seq = _projSaveSeq;
-  const unsure = [..._invComboUnsure];
+  const unsure = new Map(_invComboUnsure);
   let ok = false;
   try { ok = await loadProjects(); } catch (err) { console.warn('[invoices] reading the jobs again:', err && err.message); }
   if (ok) _invComboSure(unsure);
@@ -21676,12 +21691,14 @@ async function _invComboReload(cid, projId) {
   if (back) _invComboOpenSaved(cid, back.p, String(back.line.id));
 }
 
-/** Jobs a lost answer had left unsure (_invComboUnsure), `ids`, read since:
- *  sure again, and the job list stamped once for them, so other pages read
- *  what landed too. */
-function _invComboSure(ids) {
-  const sure = (ids || []).filter(id => _invComboUnsure.delete(String(id)));
-  if (sure.length) saveProjectIndex();
+/** The jobs read again, `was` the unsure jobs (_invComboUnsure) as they
+ *  stood when the read began: each sure again — unless an answer was lost
+ *  from it again meanwhile, after the read had been answered — and the job
+ *  list stamped once for them, so other pages read what landed too. */
+function _invComboSure(was) {
+  let sure = 0;
+  (was || new Map()).forEach((n, id) => { if (_invComboUnsure.get(id) === n) { _invComboUnsure.delete(id); sure++; } });
+  if (sure) saveProjectIndex();
 }
 
 /** The jobs read again once the connection is back, after a combined write
@@ -21692,16 +21709,23 @@ function _invComboSure(ids) {
  *  reads, never over a box in use or a save of this page's out — nor under
  *  a dialog: a Save again in the combined invoice's own reads them. Tried
  *  every ten seconds for a minute, then every minute, until a read lands, or
- *  a later write has read the jobs; one round of tries at a time. */
-let _invComboRechecking = false;
+ *  a later write has read the jobs; one round of tries at a time, which an
+ *  answer lost again starts over — ten seconds to the next try, not a
+ *  minute's pause waited out. */
+let _invComboRechecking = false, _invComboRecheckTries = 0, _invComboRecheckTimer = null;
 function _invComboRecheck() {
-  if (_invComboRechecking) return;
+  _invComboRecheckTries = 0;
+  // A try reading now: its next comes ten seconds after it.
+  if (_invComboRechecking && !_invComboRecheckTimer) return;
+  if (_invComboRecheckTimer) clearTimeout(_invComboRecheckTimer);
   _invComboRechecking = true;
-  let tries = 0;
-  const next = () => setTimeout(async () => {
-    try {
-      if (!_invComboUnsure.size) { _invComboRechecking = false; return; }
-      const unsure = [..._invComboUnsure];
+  _invComboRecheckTimer = setTimeout(_invComboRecheckTry, 10000);
+}
+async function _invComboRecheckTry() {
+  _invComboRecheckTimer = null;
+  try {
+    if (_invComboUnsure.size) {
+      const unsure = new Map(_invComboUnsure);
       const a = document.activeElement;
       let ok = false;
       if (!(a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT'))
@@ -21712,12 +21736,11 @@ function _invComboRecheck() {
         _invComboSure(unsure);
         _redrawJobFigures();
       }
-    } catch (err) { console.warn('[invoices] reading the jobs again:', err && err.message); }
-    if (!_invComboUnsure.size) { _invComboRechecking = false; return; }
-    tries++;
-    next();
-  }, tries < 6 ? 10000 : 60000);
-  next();
+    }
+  } catch (err) { console.warn('[invoices] reading the jobs again:', err && err.message); }
+  if (!_invComboUnsure.size) { _invComboRechecking = false; return; }
+  _invComboRecheckTries++;
+  _invComboRecheckTimer = setTimeout(_invComboRecheckTry, _invComboRecheckTries < 6 ? 10000 : 60000);
 }
 
 /** Saves combined invoice `st` as the dialog has it: `parts` [{ id, amount }]

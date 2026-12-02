@@ -28,7 +28,10 @@
  *   - each path again with a colleague's invoice saved on a job just after
  *     the last step has read the jobs — and again in a retry's pause: kept on
  *     every job the step only takes lines off or leaves alone. A job given a
- *     share is written from that read, as any save is written from its read.
+ *     share is written from that read, as any save is written from its read;
+ *   - each path again with the last step's second read, or each of its
+ *     writes, failing once — a connection lost for a moment: tried again, it
+ *     lands whole, nothing flagged.
  *
  * A share whose other jobs are all gone is asked about — kept on its job, or
  * deleted: the page cannot tell an invoice whose jobs were deleted from one
@@ -413,6 +416,40 @@ const kindOf = label => label.startsWith('new over 2') ? 'new2' : label.startsWi
       wiped.push(`the split, its job not ticked${pause ? ', in a retry\'s pause' : ''}: ${JSON.stringify({ r, bb: S.blobs.bb.invoices })}`);
     }
   }
+  // A connection lost for a moment: the last step's second read failing once
+  // (the read before the lines taken off other jobs, where it has one), or
+  // each of its writes failing once. Tried again a little later, the step
+  // lands whole — billed as meant, nothing flagged, no banner.
+  const blips = [];
+  let bCases = 0;
+  for (const [label, run] of Object.entries(PATHS)) {
+    const meant = meantOf[label];
+    if (meant === undefined) continue;
+    for (const how of ['read', 'write']) {
+      const c = await mk(kindOf(label));
+      const realSave = c.I._invComboSave, realDel = c.I._invComboDelete;
+      let k = 0, banners = 0;
+      const arm = () => {
+        banners = c.I.log.banners.length;
+        if (how === 'read') c.I.env.afterRead = () => { c.S.readFailsNext = 1; };
+        else c.S.fails = { bb: 1, sb: 1, sc: 1, fb: 1, wh: 1 };
+      };
+      c.I._invComboSave = (...a) => { if (++k === calls[label]) arm(); return realSave(...a); };
+      c.I._invComboDelete = (...a) => { if (++k === calls[label]) arm(); return realDel(...a); };
+      let stop = '';
+      try { await run(c); } catch (e) { stop = e.message; }
+      c.I._invComboSave = realSave; c.I._invComboDelete = realDel;
+      c.I.env.afterRead = null; c.S.fails = {}; c.S.readFailsNext = 0;
+      bCases++;
+      reread(c.I);
+      const b = billed(c.S), fl = flags(c.I), said = c.I.log.banners.slice(banners);
+      if (stop || b !== meant || fl.length || said.length) {
+        blips.push(`${label} | its ${how === 'read' ? 'second read' : 'writes'} failing once: ${stop || `billed ${b} (meant ${meant}), flags ${JSON.stringify(fl.map(f => f.kind + '@' + f.job))}, banners ${JSON.stringify(said)}`}`);
+      }
+    }
+  }
+  check(`one read or the writes of the last step failing once heal by themselves: ${bCases} cases, each billed as meant, nothing flagged, no banner`,
+    bCases >= 50 && !blips.length, blips.slice(0, 12).join(' | ') + (blips.length > 12 ? ` … and ${blips.length - 12} more` : ''));
   check(`a colleague's invoice saved meanwhile on a job the last step only takes lines off, or leaves alone: kept — ${xCases} cases, ${xOff} with lines taken off `
     + `(${xShared} more on jobs given a share, or deleted from: written from the step's read)`,
     xCases >= 30 && xOff >= 12 && !wiped.length, `${xCases} cases; ` + wiped.slice(0, 12).join(' | ') + (wiped.length > 12 ? ` … and ${wiped.length - 12} more` : ''));
