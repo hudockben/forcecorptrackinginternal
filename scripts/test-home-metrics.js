@@ -484,6 +484,7 @@ function aggregateStages(file, projects) {
      ${optionalFunction(src, '_drHistoryIn')}
      ${optionalFunction(src, '_homeAllAfter')}
      ${optionalFunction(src, '_homeLateYear')}
+     ${optionalFunction(src, '_homeContractYears')}
      ${home.slice(from, to)}
      const restage = typeof addUpStages === 'function' ? () => { addUpStages(); return { stageTotals, stageYears }; } : null;
      return { stageTotals, stageYears, money0: typeof money0 === 'function' ? money0 : null, restage };`
@@ -1148,7 +1149,7 @@ const PERIOD_CONSTS = ['HOME_MONTH_NAMES', '_homePeriodPart', 'HOME_OWN_DATES', 
 const OLD_GATE = '_drHistoryJobs';
 const PERIOD_FNS = ['_homePeriodMonths', '_homeMonthDate', '_homeMonthOf', '_homeNoMonthWhy', '_homePeriodRow',
                     '_homePeriodOrder', '_homePeriodLabel', '_homePeriodName', '_homePeriodView', '_homeLateYear',
-                    '_homeAfterFinish', '_homeCostView'];
+                    '_homeAfterFinish', '_homeCostView', '_homeContractYears'];
 // What _homeCostView, _homeLateYear and _homeAfterFinish read besides: an
 // entry's date, the stage a job is in now, the date its year comes from (and,
 // for a job in progress, which entries are material deliveries), how the
@@ -3563,6 +3564,141 @@ for (const file of STAGE_FILES) {
       && view(ALL, WT).done.rows['2025'].list[0].away === true && view(ALL, WT).done.rows['2025'].list[0].at === '2026',
     () => JSON.stringify(view(ALL, WT).done.rows['2026'].list[0].pieces));
 
+  // A contract split by year by hand on the job's card (the user's call of
+  // 2026-12-02): each year's part of it, and of the bid budget, counts in that
+  // year, the year that takes the rest with the cost still to come; the job
+  // itself still counts in its one year, and is billed against the whole.
+  const SPLIT_YEARS = [
+    dated({ id: 'sp1', name: 'Split Done', status: 'Complete', contract: 1000000, bid: 900000, actual: 0, projected: 900000,
+            start: '2025-11-01', end: '2026-04-30', days: ['2025-11-15', '2026-03-10'], costs: [600000, 300000] }),
+    dated({ id: 'sp2', name: 'Split Live', status: 'In Progress', contract: 500000, bid: 400000, actual: 0, projected: 400000,
+            start: '2025-10-01', end: '2026-06-30', days: ['2025-10-15', '2026-02-10'], costs: [100000, 100000] }),
+    dated({ id: 'sp3', name: 'Split Awarded', status: 'Awarded', contract: 300000, bid: 250000, actual: 0, projected: 250000,
+            start: '2027-03-01' }),
+  ];
+  SPLIT_YEARS[0]['contract-years'] = { rest: '2026', years: [{ year: '2025', amount: '650000', bid: '585000' }] };
+  SPLIT_YEARS[1]['contract-years'] = { rest: '2026', years: [{ year: '2025', amount: '150000', bid: '120000' }] };
+  SPLIT_YEARS[2]['contract-years'] = { rest: '2028', years: [{ year: '2027', amount: '100000' }] };
+  let SA = null;
+  try { SA = aggregateStages(file, SPLIT_YEARS); } catch (e) { SA = { error: e.message }; }
+  const ST = SA.stageTotals || { done: { list: [] }, ip: { list: [] }, aw: { list: [] } };
+  const sv = period => (SA.error ? (() => { throw new Error(SA.error); })() : view(period, ST));
+  const fig = c => (c ? JSON.stringify({ jobs: c.jobs, contract: c.contract, bid: c.bid, actual: c.actual, profit: c.profit, profitBase: c.profitBase, gp: c.gp }) : 'none');
+  console.log('\n[a contract split by year on the job\'s card]');
+  check('a completed job split 2025 $650,000 / 2026 the rest: Completed\'s 2025 row carries its 2025 part and bid budget against the cost dated 2025, 2026 holds the job with the rest',
+    () => {
+      const y25 = sv(ALL).done.rows['2025'], y26 = sv(ALL).done.rows['2026'];
+      return !!y25 && !!y26 && y25.jobs === 0 && near(y25.contract, 650000) && near(y25.bid, 585000) && near(y25.actual, 600000)
+        && near(y25.profit, 50000) && near(y25.profitBase, 650000) && y25.noContract === 0
+        && y26.jobs === 1 && near(y26.contract, 350000) && near(y26.bid, 315000) && near(y26.actual, 300000) && near(y26.profit, 50000)
+        && y26.noContract === 0;
+    }, () => `2025 ${fig(sv(ALL).done.rows['2025'])} 2026 ${fig(sv(ALL).done.rows['2026'])}`);
+  check('  over every year it is whole: $1,000,000, bid budget $900,000, profit $100,000 — the stage\'s own totals',
+    () => {
+      const t = sv(ALL).done.totals;
+      return t.jobs === 1 && near(t.contract, 1000000) && near(t.bid, 900000) && near(t.actual, 900000) && near(t.profit, 100000)
+        && near(t.contract, ST.done.contract) && near(t.profit, ST.done.profit) && near(t.bid, ST.done.bid);
+    }, () => fig(sv(ALL).done.totals));
+  check('  its bid lines split in step, so each row\'s change orders stay what its budget less its lines is',
+    () => {
+      const a = sv(ALL).done.rows['2025'].list.find(j => j.id === 'sp1'), b = sv(ALL).done.rows['2026'].list.find(j => j.id === 'sp1');
+      return !!a && !!b && near(a.bidLines, 585000) && near(b.bidLines, 315000) && near(a.bidLines + b.bidLines, 900000);
+    }, () => JSON.stringify(sv(ALL).done.rows['2025'].list.map(j => [j.id, j.bidLines])));
+  check('  the 2025 line a part of the contract (contractLine), away from the job counted in 2026, and each line says how the contract splits',
+    () => {
+      const a = sv(ALL).done.rows['2025'].list.find(j => j.id === 'sp1'), b = sv(ALL).done.rows['2026'].list.find(j => j.id === 'sp1');
+      return a.contractLine === true && a.away === true && a.jobs === 0 && a.at === '2026'
+        && same(a.sharePieces.map(([k, v]) => [k, Math.round(v)]), [['2025', 650000], ['2026', 350000]]) && a.shareOut === 0
+        && b.jobs === 1 && near(b.contractWhole, 1000000);
+    }, () => JSON.stringify(sv(ALL).done.rows['2025'].list.map(j => [j.id, j.contractLine, j.away, j.jobs, j.at, j.sharePieces])));
+  check('a job in progress, started 2025, split 2025 $150,000 / 2026 the rest: 2025 holds the job and its part — its earned share that part — 2026 the rest, with the cost still to come and the rest of what it has earned',
+    () => {
+      const y25 = sv(ALL).ip.rows['2025'], y26 = sv(ALL).ip.rows['2026'];
+      // $500,000, $200,000 spent of $400,000 projected: $250,000 earned, $200,000 still to come.
+      return !!y25 && !!y26 && y25.jobs === 1 && near(y25.contract, 150000) && near(y25.bid, 120000) && near(y25.actual, 100000)
+        && near(y25.profit, 50000) && near(y25.gp, 50000) && y25.gpJobs === 1
+        && y26.jobs === 0 && near(y26.contract, 350000) && near(y26.bid, 280000) && near(y26.actual, 100000)
+        && near(y26.profit, 350000 - 200000 - 100000) && near(y26.gp, 0) && y26.gpLines === 1;
+    }, () => `2025 ${fig(sv(ALL).ip.rows['2025'])} 2026 ${fig(sv(ALL).ip.rows['2026'])}`);
+  check('  and over every year the job whole: profit $100,000, GP earned $50,000',
+    () => near(sv(ALL).ip.totals.contract, 500000) && near(sv(ALL).ip.totals.profit, 100000) && near(sv(ALL).ip.totals.gp, 50000)
+      && near(sv(ALL).ip.totals.gp, ST.ip.gp) && near(sv(ALL).ip.totals.profit, ST.ip.profit),
+    () => fig(sv(ALL).ip.totals));
+  check('an awarded job counts whole in the year it is set to start, its split waiting for the work',
+    () => near(sv(ALL).aw.rows['2027'].contract, 300000) && !sv(ALL).aw.rows['2028'] && ST.aw.list[0].split === null,
+    () => JSON.stringify(Object.keys(sv(ALL).aw.rows)));
+  check('the year aggregation keeps each job whole in its year, and its record carries the whole contract and the split',
+    () => {
+      const Ys = SA.stageYears, r = ST.done.list.find(j => j.id === 'sp1');
+      return !!Ys && near(Ys.done['2026'].contract, 1000000) && !Ys.done['2025'] && near(r.contractWhole, 1000000) && r.split.rest === '2026'
+        && same(Object.keys(r.split.parts), ['2025', '2026']) && near(r.split.parts['2026'].contract, 350000) && near(r.split.parts['2026'].bid, 315000);
+    }, () => JSON.stringify(ST.done.list.map(j => [j.id, j.contractWhole, j.split])));
+  check('2025 by month: the 2025 part has no month — in "2025, month not set" — beside the cost dated in November; the view says a job counted outside 2025 has a part here',
+    () => {
+      const v = sv(whole('2025')).done;
+      return near(v.rows['2025-?'].contract, 650000) && v.rows['2025-?'].jobs === 0 && near(v.rows['2025-11'].actual, 600000)
+        && near(v.rows['2025-11'].contract, 0) && v.totals.jobs === 0 && near(v.totals.contract, 650000) && near(v.totals.profit, 50000)
+        && v.contractAwayJobs === 1 && near(v.contractAway, 650000) && v.contractSplit === 0;
+    }, () => `${stageCostText(sv(whole('2025')).done.rows)} | ${JSON.stringify({ away: sv(whole('2025')).done.contractAwayJobs, split: sv(whole('2025')).done.contractSplit })}`);
+  check('  2026 by month: the job in April with the rest; its 2025 part outside the year, said on the view',
+    () => {
+      const v = sv(whole('2026')).done;
+      return v.rows['2026-04'].jobs === 1 && near(v.rows['2026-04'].contract, 350000) && near(v.totals.contract, 350000)
+        && v.contractSplit === 1 && near(v.contractOut, 650000) && v.contractAwayJobs === 0;
+    }, () => stageCostText(sv(whole('2026')).done.rows));
+  check('  a quarter holds no part that has no month: Q4 2025 has November\'s cost, and none of the contract',
+    () => {
+      const v = sv(partOf('2025', 'Q4')).done;
+      return near(v.totals.contract, 0) && near(v.totals.actual, 600000) && v.contractAwayJobs === 0;
+    }, () => fig(sv(partOf('2025', 'Q4')).done.totals));
+  check('  in progress, 2025 by month: the job in October with its 2025 part; the rest, and the cost still to come, outside the year',
+    () => {
+      const v = sv(whole('2025')).ip;
+      return v.rows['2025-10'].jobs === 1 && near(v.rows['2025-10'].contract, 150000) && near(v.rows['2025-10'].profit, 50000)
+        && near(v.totals.contract, 150000) && v.contractSplit === 1 && near(v.contractOut, 350000);
+    }, () => stageCostText(sv(whole('2025')).ip.rows));
+  check('  and 2026 by month: the rest in "2026, month not set" with the cost still to come and the rest of what it earned; February\'s cost in February',
+    () => {
+      const v = sv(whole('2026')).ip;
+      return near(v.rows['2026-?'].contract, 350000) && near(v.rows['2026-?'].profit, 350000 - 200000) && near(v.rows['2026-?'].gp, 100000)
+        && near(v.rows['2026-02'].actual, 100000) && near(v.rows['2026-02'].profit, -100000)
+        && near(v.totals.profit, 50000) && near(v.totals.gp, 0) && v.contractAwayJobs === 1;
+    }, () => stageCostText(sv(whole('2026')).ip.rows));
+  // Filed with Set years under 2027, its split 2025 and 2026: Home counts the
+  // job in 2027, where its contract has no part.
+  const FILED = [filedIn('2027', { id: 'sp4', name: 'Split, Filed Later', status: 'Complete', contract: 400000, bid: 300000, actual: 0,
+                                   projected: 300000, end: '2026-05-01', days: ['2025-12-01', '2026-02-01'], costs: [200000, 100000] })];
+  FILED[0]['contract-years'] = { rest: '2026', years: [{ year: '2025', amount: '250000' }] };
+  let FLT = null;
+  try { FLT = aggregateStages(file, FILED).stageTotals; } catch (e) { FLT = null; }
+  check('a job filed under a year its split gives no part: its row there carries none of the contract, and is no job "with no contract value"; the parts count in their years',
+    () => {
+      const v = view(ALL, FLT).done, y27 = v.rows['2027'], y25 = v.rows['2025'], y26 = v.rows['2026'];
+      return !!y27 && y27.jobs === 1 && near(y27.contract, 0) && y27.noContract === 0 && near(y25.contract, 250000) && near(y26.contract, 150000)
+        && v.totals.noContract === 0 && near(v.totals.contract, 400000);
+    }, () => FLT ? stageCostText(view(ALL, FLT).done.rows) + ' ' + JSON.stringify(Object.fromEntries(Object.entries(view(ALL, FLT).done.rows).map(([k, c]) => [k, [c.jobs, c.contract, c.noContract]]))) : 'no aggregation');
+  const cy = (o, c = 1000000, b = 900000) => P._homeContractYears({ 'contract-years': o }, c, b);
+  check('the split read to the cent: each year its amount, the rest year what is left, the parts adding up to the whole',
+    () => {
+      const s = cy({ rest: '2026', years: [{ year: '2024', amount: '333333.33' }, { year: '2025', amount: '333333.33' }] }, 1000000.01, 0);
+      return s && near(s.parts['2026'].contract, 333333.35) && Math.round((s.parts['2024'].contract + s.parts['2025'].contract + s.parts['2026'].contract) * 100) === 100000001
+        && s.over === false;
+    }, () => JSON.stringify(cy({ rest: '2026', years: [{ year: '2024', amount: '333333.33' }, { year: '2025', amount: '333333.33' }] }, 1000000.01, 0)));
+  check('  a year\'s bid budget as kept, else the same share of the budget; a blank amount is none',
+    () => {
+      const s = cy({ rest: '2026', years: [{ year: '2024', amount: '250000', bid: '100000' }, { year: '2025', amount: '500000' }, { year: '2023', amount: '' }] });
+      return s && near(s.parts['2024'].bid, 100000) && near(s.parts['2025'].bid, 450000) && near(s.parts['2026'].bid, 350000)
+        && near(s.parts['2023'].contract, 0) && near(s.parts['2026'].contract, 250000);
+    }, () => JSON.stringify(cy({ rest: '2026', years: [{ year: '2024', amount: '250000', bid: '100000' }, { year: '2025', amount: '500000' }, { year: '2023', amount: '' }] })));
+  check('  more than the contract before the rest: said (over), the rest below zero, the parts still adding up',
+    () => { const s = cy({ rest: '2026', years: [{ year: '2025', amount: '1200000' }] }); return s && s.over === true && near(s.parts['2026'].contract, -200000); },
+    () => JSON.stringify(cy({ rest: '2026', years: [{ year: '2025', amount: '1200000' }] })));
+  check('  nothing read from a split that cannot be: no rest year, a year twice, a year that is the rest, a year not of four digits, no years, or no contract to split',
+    () => [{ years: [] }, { rest: '26', years: [] }, { rest: '2026', years: [{ year: '2025' }, { year: '2025' }] },
+           { rest: '2026', years: [{ year: '2026', amount: '1' }] }, { rest: '2026', years: [{ year: '25', amount: '1' }] },
+           { rest: '2026' }, [], 'x', null].every(o => cy(o) === null)
+      && cy({ rest: '2026', years: [] }, 0) === null && cy({ rest: '2026', years: [] }) !== null,
+    () => 'one was read');
   // History keyed in late: a job filed with Set years under a year all its
   // entries come after counts them with it, as Cost Booked does (the user's
   // rule of 2026-11-30); one with an entry in that year keeps their dates.

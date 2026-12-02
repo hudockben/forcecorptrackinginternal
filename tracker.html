@@ -724,6 +724,19 @@
     .inv-years-table tfoot td { font-weight: 700; border-bottom: 0; }
     .inv-years-note { font-size: 0.68rem; color: var(--muted); margin-top: 0.4rem; line-height: 1.45; max-width: 75ch; }
     .inv-years-wrap { overflow-x: auto; }
+    /* A job's contract by year (_cyrBlockHTML), between its contract figures
+       and its invoices. */
+    .cyr-block { margin-top: 0.9rem; }
+    .cyr-head { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+    .cyr-one { font-size: 0.8rem; margin-top: 0.3rem; }
+    .cyr-note { font-size: 0.68rem; color: var(--muted); margin-top: 0.4rem; line-height: 1.45; max-width: 75ch; }
+    .cyr-bad { color: var(--red); }
+    .cyr-sub { font-size: 0.68rem; color: var(--muted); }
+    .cyr-table input[type="number"] { width: 9rem; text-align: right; }
+    .cyr-table tr.cyr-other td:first-child { color: var(--muted); font-style: italic; }
+    .cyr-x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 0.8rem; padding: 0 0.2rem; }
+    .cyr-x:hover { color: var(--red); }
+    .cyr-acts { margin-top: 0.4rem; display: flex; flex-wrap: wrap; gap: 0.35rem; }
     /* A phone: each invoice on two lines — its date and amount, then its
        number and note — with its delete beside them, and no headings, which
        the boxes' own hints stand in for; the years scroll within the card. */
@@ -6305,6 +6318,41 @@ function _homePeriodName(period) {
   return /^Q[1-4]$/.test(p) ? p + ' ' + period.year : HOME_MONTH_NAMES[Number(p) - 1] + ' ' + period.year;
 }
 
+/** A job's contract, and its bid budget, split by year by hand on the job's
+ *  card (p['contract-years'], { rest: 'YYYY', years: [{ year: 'YYYY', amount,
+ *  bid }] }): each year listed takes its amount, and its bid budget as fixed
+ *  when the amount was set — else the same share of the budget — and the rest
+ *  year what is left of each, so a change to the contract or the budget lands
+ *  there and a year gone by keeps what it was given. `contract` and `bid` are
+ *  the job's whole figures, as the stages read them. null where there is no
+ *  split, it cannot be read, or there is no contract to split. Else { rest,
+ *  parts: { 'YYYY': { contract, bid } }, over }, to the cent, the parts adding
+ *  up to the whole; `over`: the years before the rest add up to more than the
+ *  contract, which leaves the rest below zero. */
+function _homeContractYears(p, contract, bid) {
+  const s = p && p['contract-years'];
+  const c = Math.round((Number(contract) || 0) * 100);
+  if (!s || typeof s !== 'object' || Array.isArray(s) || !c || !Array.isArray(s.years)) return null;
+  const rest = String(s.rest == null ? '' : s.rest).trim();
+  if (!/^\d{4}$/.test(rest)) return null;
+  const b = Math.round((Number(bid) || 0) * 100);
+  const cents = v => { const n = parseFloat(v); return Number.isFinite(n) ? Math.round(n * 100) : null; };
+  const parts = {};
+  let left = c, leftBid = b;
+  for (const y of s.years) {
+    const year = y && typeof y === 'object' ? String(y.year == null ? '' : y.year).trim() : '';
+    if (!/^\d{4}$/.test(year) || year === rest || parts[year]) return null;
+    const a = cents(y.amount) || 0;
+    const kept = cents(y.bid);
+    const yb = kept !== null ? kept : Math.round(b * a / c);
+    parts[year] = { contract: a / 100, bid: yb / 100 };
+    left -= a;
+    leftBid -= yb;
+  }
+  parts[rest] = { contract: left / 100, bid: leftBid / 100 };
+  return { rest, parts, over: c > 0 ? left < 0 : left > 0 };
+}
+
 /** The stage sections' figures for the period: each stage's rows and its
  *  totals, added up again from the job records the year aggregation kept
  *  (stageTotals[stage].list). A job counts in the one row its stage's date
@@ -6361,14 +6409,30 @@ function _homePeriodName(period) {
  *  Of the jobs in the chosen year with no month in their stage
  *  (_homeNoMonthWhy), a quarter or a month leaves out handSetOut filed by
  *  hand and otherOut dated otherwise: unreadOut of those by a date whose
- *  month cannot be read, the rest with no date of the stage's kind in it. */
+ *  month cannot be read, the rest with no date of the stage's kind in it.
+ *  A contract split by year by hand on its job's card (j.split,
+ *  _homeContractYears) does not go with the job either, on Completed and In
+ *  Progress: each year's part of it, and of the bid budget, counts in that
+ *  year's row — the job's own year's where the job counts; another year's,
+ *  which has no month, in its year's "month not set" row and in no quarter
+ *  or month — on a line of its own (`contractLine`) where the job counts in
+ *  another row. The year that takes the rest takes the cost still to come
+ *  with it, and of what the job has earned to date, what is beyond the other
+ *  years' parts, each of which it earned in its year. A line carries
+ *  `sharePieces`, [row, part] for the rows of the view its contract counts
+ *  in, and `shareOut`, what of it the period leaves out; `contractWhole`,
+ *  the whole contract, is what is left to bill is worked from. On the view:
+ *  `contractSplit`, the jobs counted in it whose contract counts apart from
+ *  them, and `contractOut`, theirs left out; `contractAwayJobs`, the jobs it
+ *  leaves out a part of whose contract counts in it, and `contractAway`,
+ *  those parts. */
 function _homePeriodView(stageTotals, period) {
   const SUMS = ['jobs', 'contract', 'bid', 'actual', 'profit', 'profitBase', 'withContract', 'gp', 'gpJobs', 'gpLines', 'invoiced'];
   const bucket = () => ({ jobs: 0, contract: 0, bid: 0, actual: 0, profit: 0, profitBase: 0, withContract: 0,
                           gp: 0, gpJobs: 0, gpLines: 0, subst: 0, noContract: 0, invoiced: 0, list: [] });
   const add = (c, line) => {
     SUMS.forEach(k => { c[k] += line[k] || 0; });
-    if (line.jobs && !line.contract) c.noContract++;
+    if (line.jobs && !('contractWhole' in line ? line.contractWhole : line.contract)) c.noContract++;
     if (line.jobs && line.subst) c.subst++;
     c.list.push(line);
   };
@@ -6381,7 +6445,8 @@ function _homePeriodView(stageTotals, period) {
     const v = { rows: {}, totals: bucket(), handSetOut: 0, otherOut: 0, unreadOut: 0,
                 split: 0, outCost: 0, awayJobs: 0, awayCost: 0, awayNoMonth: 0, awayNoDate: 0,
                 lateIn: 0, lateInCost: 0, lateAway: 0, lateAwayCost: 0,
-                invSplit: 0, invOutCost: 0, invAwayJobs: 0, invAwayCost: 0, invAwayNoMonth: 0, invAwayNoDate: 0, invSplitNoDate: 0 };
+                invSplit: 0, invOutCost: 0, invAwayJobs: 0, invAwayCost: 0, invAwayNoMonth: 0, invAwayNoDate: 0, invSplitNoDate: 0,
+                contractSplit: 0, contractOut: 0, contractAwayJobs: 0, contractAway: 0 };
     const dated = stage === 'done' || stage === 'ip';
     stageTotals[stage].list.forEach(j => {
       const at = _homePeriodRow(j.basis, period, stage);
@@ -6442,23 +6507,66 @@ function _homePeriodView(stageTotals, period) {
       const costKeys = keep(cost), invKeys = keep(inv);
       if (Math.abs(out) < 0.005) out = 0;
       if (Math.abs(invOut) < 0.005) invOut = 0;
+      // A contract split by year (j.split): each year's part, by the row it
+      // counts in — the job's own year's where the job counts — and what of
+      // it the period leaves out; the row the rest counts in. Each year
+      // before the rest has earned its part in its year; the rest year, what
+      // the job has earned to date beyond them.
+      const parts = dated && j.split ? j.split.parts : null;
+      const share = {};
+      let shareOut = 0, restAt = at;
+      if (parts) {
+        const rowOf  = yr => (j.basis && yr === j.basis.year ? at : _homePeriodRow({ year: yr, date: '' }, period));
+        const before = Object.keys(parts).reduce((s, yr) => s + (yr === j.split.rest ? 0 : parts[yr].contract), 0);
+        restAt = rowOf(j.split.rest);
+        Object.keys(parts).forEach(yr => {
+          const k = rowOf(yr), pt = parts[yr];
+          if (k === null) { shareOut += pt.contract; return; }
+          const s = share[k] || (share[k] = { contract: 0, bid: 0, earned: 0 });
+          s.contract += pt.contract;
+          s.bid += pt.bid;
+          if (j.earned) s.earned += yr === j.split.rest ? j.earned.earned - before : pt.contract;
+        });
+        if (Math.abs(shareOut) < 0.005) shareOut = 0;
+      }
+      const shareKeys = Object.keys(share).filter(k => k === at || Math.abs(share[k].contract) >= 0.005 || Math.abs(share[k].bid) >= 0.005);
       const pieces = costKeys.map(k => [k, cost[k]]);
       // Its dated invoices by row: those with no date are `invNoDate`.
       const invPieces = invKeys.map(k => [k, inv[k] - (k === at ? invNoDate : 0)]).filter(([, a]) => Math.abs(a) >= 0.005);
-      const keys = [...new Set([...costKeys, ...invKeys])].sort(oldest);
-      const its  = { pieces, out, invPieces, invNoDate: at !== null ? invNoDate : 0, invOut, invTotal: j.invoiced || 0 };
+      const keys = [...new Set([...costKeys, ...invKeys, ...shareKeys])].sort(oldest);
+      const sharePieces = parts ? shareKeys.slice().sort(oldest).map(k => [k, share[k].contract]) : null;
+      const its  = { pieces, out, invPieces, invNoDate: at !== null ? invNoDate : 0, invOut, invTotal: j.invoiced || 0,
+                     ...(parts ? { sharePieces, shareOut } : {}) };
       // Projected cost not yet spent: on a live or substantially complete job
-      // with a contract, it counts with the job, as the contract does.
+      // with a contract, it counts with the job, as the contract does — of a
+      // contract split by year, with the rest.
       const toCome = j.cost == null ? 0 : j.cost - (j.actual || 0);
       const withContract = j.profitBase ? 1 : 0, gpLines = j.gpJobs ? 1 : 0;
+      // A split job's figures on row k: its part there, its bid budget (its
+      // bid lines the same share of theirs), the cost still to come where the
+      // rest counts, and its earned share.
+      const partOn = k => {
+        const s = share[k] || { contract: 0, bid: 0, earned: 0 };
+        return { contract: s.contract, bid: s.bid, bidLines: j.bid ? j.bidLines * s.bid / j.bid : 0,
+                 profitBase: j.profitBase ? s.contract : 0, toCome: k === restAt ? toCome : 0,
+                 earned: j.earned ? { ...j.earned, earned: s.earned } : null };
+      };
       const lines = [];
-      if (at !== null) {
+      if (at !== null && !parts) {
         const c = cost[at] || 0;
         lines.push({ ...j, ...its, jobs: 1, here: at, at, away: false, costLine: true, invLine: true, actual: c,
                      invoiced: inv[at] || 0,
                      profit: j.profitBase ? j.contract - toCome - c : 0,
                      cost: j.cost == null ? null : toCome + c, withContract,
                      gp: j.gpJobs ? j.earned.earned - c : 0, gpLines });
+      } else if (at !== null) {
+        const c = cost[at] || 0, pt = partOn(at);
+        lines.push({ ...j, ...its, jobs: 1, here: at, at, away: false, costLine: true, invLine: true, contractLine: true, actual: c,
+                     invoiced: inv[at] || 0, contract: pt.contract, bid: pt.bid, bidLines: pt.bidLines, profitBase: pt.profitBase,
+                     earned: pt.earned,
+                     profit: j.profitBase ? pt.contract - pt.toCome - c : 0,
+                     cost: j.cost == null ? null : pt.toCome + c, withContract,
+                     gp: j.gpJobs ? pt.earned.earned - c : 0, gpLines });
       }
       keys.forEach(k => {
         if (k === at) return;
@@ -6466,20 +6574,36 @@ function _homePeriodView(stageTotals, period) {
         // that carries cost carries a profit and a GP earned.
         const costLine = costKeys.includes(k), invLine = invKeys.includes(k);
         const c = costLine ? cost[k] : 0;
-        lines.push({ ...j, ...its, jobs: 0, here: k, at, away: true, costLine, invLine, actual: c,
-                     contract: 0, bid: 0, bidLines: 0, invoiced: invLine ? inv[k] : 0, profitBase: 0, subst: false, earned: null,
-                     profit: costLine && j.profitBase ? 0 - c : 0, cost: j.cost == null || !costLine ? null : c,
-                     withContract: costLine ? withContract : 0,
-                     gp: costLine && j.gpJobs ? 0 - c : 0, gpJobs: 0, gpLines: costLine ? gpLines : 0 });
+        if (!shareKeys.includes(k)) {
+          lines.push({ ...j, ...its, jobs: 0, here: k, at, away: true, costLine, invLine, actual: c,
+                       contract: 0, bid: 0, bidLines: 0, invoiced: invLine ? inv[k] : 0, profitBase: 0, subst: false, earned: null,
+                       profit: costLine && j.profitBase ? 0 - c : 0, cost: j.cost == null || !costLine ? null : c,
+                       withContract: costLine ? withContract : 0,
+                       gp: costLine && j.gpJobs ? 0 - c : 0, gpJobs: 0, gpLines: costLine ? gpLines : 0 });
+          return;
+        }
+        // A year's part of its split contract, the job counted in another
+        // row: the part and its bid budget, with a profit and a GP earned on it.
+        const pt = partOn(k);
+        lines.push({ ...j, ...its, jobs: 0, here: k, at, away: true, costLine, invLine, contractLine: true, actual: c,
+                     contract: pt.contract, bid: pt.bid, bidLines: pt.bidLines, invoiced: invLine ? inv[k] : 0,
+                     profitBase: pt.profitBase, subst: false, earned: pt.earned,
+                     profit: j.profitBase ? pt.contract - pt.toCome - c : 0,
+                     cost: j.cost == null ? null : pt.toCome + c, withContract,
+                     gp: j.gpJobs ? pt.earned.earned - c : 0, gpJobs: 0, gpLines });
       });
       if (!lines.length) return;
       lines.forEach(l => add(v.rows[l.here] || (v.rows[l.here] = bucket()), l));
       // The totals' one line for the job: all of it, where the period leaves
-      // none of it out, to the cent the job's own figures carry.
+      // none of it out, to the cent the job's own figures carry — of a split
+      // contract, the parts the period holds.
       const sum  = k => lines.reduce((s, l) => s + (l[k] || 0), 0);
-      const whole = at !== null && !out, wholeInv = at !== null && !invOut;
+      const whole = at !== null && !out && !shareOut, wholeInv = at !== null && !invOut;
       const any  = k => (lines.some(l => l[k]) ? 1 : 0);
-      add(v.totals, { ...lines[0], here: '*',
+      const parted = !parts ? {} : { contractLine: true, contract: sum('contract'), bid: sum('bid'), bidLines: sum('bidLines'),
+                                     profitBase: sum('profitBase'),
+                                     earned: j.earned ? { ...j.earned, earned: lines.reduce((s, l) => s + (l.earned ? l.earned.earned : 0), 0) } : null };
+      add(v.totals, { ...lines[0], ...parted, here: '*',
                       costLine: Boolean(any('costLine')), invLine: Boolean(any('invLine')),
                       withContract: any('withContract'), gpLines: any('gpLines'),
                       actual: whole ? (j.actual || 0) : sum('actual'),
@@ -6491,6 +6615,8 @@ function _homePeriodView(stageTotals, period) {
       if (at === null && costKeys.length) { v.awayJobs++; v.awayCost += sum('actual'); if (why) v.awayNoMonth++; else if (noDate) v.awayNoDate++; }
       if (at !== null && (invKeys.some(k => k !== at) || invOut)) { v.invSplit++; v.invOutCost += invOut; if (at === '') v.invSplitNoDate++; }
       if (at === null && invKeys.length) { v.invAwayJobs++; v.invAwayCost += sum('invoiced'); if (why) v.invAwayNoMonth++; else if (noDate) v.invAwayNoDate++; }
+      if (parts && at !== null && (shareKeys.some(k => k !== at) || shareOut)) { v.contractSplit++; v.contractOut += shareOut; }
+      if (parts && at === null && shareKeys.length) { v.contractAwayJobs++; v.contractAway += sum('contract'); }
     });
     view[stage] = v;
   });
@@ -7389,10 +7515,15 @@ function renderHomeTab() {
       }
       const subst  = (p['status'] || '') === 'Substantially Complete';
       const basis  = _homeJobYear(p, stage);
+      // A contract split by year by hand on the job's card: each year's part
+      // of it, and of the bid budget, counts in that year (_homePeriodView) —
+      // where cost counts by date, so not on Awarded, which counts a job
+      // whole. `contractWhole`, all of it, which the job is billed against.
+      const split  = stage === 'aw' ? null : _homeContractYears(p, projContract, projBid);
       // `late`: history keyed in late, filed under its year with Set years —
       // its entries count with it there, as on Cost Booked (_homeLateYear).
       const detail = { ...job, id: p.id, name: p['project-name'] || 'Untitled Project', subst, basis, stage,
-                       bidLines: projBidLines, cost, earned, actualByYear,
+                       bidLines: projBidLines, cost, earned, actualByYear, contractWhole: projContract, split,
                        invLines: _invLines(p).map(l => [_invDate(l), _invAmount(l.amount)]),
                        entries, late: _homeLateYear(p) };
       const byYr   = stageYears[stage][basis.year] || (stageYears[stage][basis.year] = stageBucket());
@@ -7578,9 +7709,15 @@ function renderHomeTab() {
   // another's balance — added up as one figure, it hid the retention still
   // to bill on the next job — and is counted apart; nor does a job billed
   // with no contract.
-  const leftToBill = c => c.list.reduce((s, j) => s + (j.jobs && j.profitBase ? Math.max(0, j.contract - (j.invTotal || 0)) : 0), 0);
-  const overBilled = c => c.list.reduce((s, j) => s + (j.jobs && j.profitBase ? Math.max(0, (j.invTotal || 0) - j.contract) : 0), 0);
+  // Of a contract split by year (_homeContractYears), each year's part counts
+  // where it falls: what is left to bill is worked from the whole of it.
+  const wholeOf = j => ('contractWhole' in j ? j.contractWhole : j.contract);
+  const leftToBill = c => c.list.reduce((s, j) => s + (j.jobs && wholeOf(j) ? Math.max(0, wholeOf(j) - (j.invTotal || 0)) : 0), 0);
+  const overBilled = c => c.list.reduce((s, j) => s + (j.jobs && wholeOf(j) ? Math.max(0, (j.invTotal || 0) - wholeOf(j)) : 0), 0);
   const billSub = t => {
+    // Only parts of contracts split by year, of jobs counted in another
+    // period: what is left to bill is worked with the jobs.
+    if (!t.jobs && t.profitBase) return Math.abs(t.invoiced) >= 0.5 ? 'invoices of jobs counted elsewhere' : 'parts of contracts of jobs counted elsewhere';
     if (!t.profitBase) return !t.jobs && Math.abs(t.invoiced) >= 0.5 ? 'invoices of jobs counted elsewhere' : 'no contract values';
     const left = leftToBill(t), over = overBilled(t);
     const said = [];
@@ -7747,6 +7884,24 @@ function renderHomeTab() {
     if (byMonth && inv) parts.push(`Invoiced vs Cost, below, has all that was billed in ${periodName}.`);
     return parts.join(' ');
   };
+  // A contract split by year by hand on a job's card (_homePeriodView): said
+  // where a part of one counts apart from its job, or the period leaves out.
+  const splitNote = (st, v) => {
+    if (!v.contractSplit && !v.contractAwayJobs) return '';
+    const said = [];
+    if (v.contractSplit) {
+      const n = v.contractSplit, one = n === 1;
+      said.push(`${plural(n, 'job')} counted here ${one ? 'has its' : 'have their'} contract split by year on ${one ? 'its card' : 'their cards'}: `
+        + `each year's part of it, and of the bid budget, counts in that year${byMonth ? '' : ' — hover Contract to see the parts'}`
+        + (v.contractOut >= 0.5 || v.contractOut <= -0.5 ? `, ${money0(v.contractOut)} of it outside ${periodName}.` : '.'));
+    }
+    if (v.contractAwayJobs) {
+      const n = v.contractAwayJobs, one = n === 1;
+      said.push(`${money0(v.contractAway)} of contract here is the ${period.year} part of ${plural(n, 'job')} ${st.when} outside ${periodName}, `
+        + `split by year on ${one ? 'its card' : 'their cards'}: a part has no month, so it is in the "${period.year}, month not set" row, and in no quarter or month.`);
+    }
+    return said.join(' ');
+  };
   const stageCardHTML = st => {
     const v      = homeView[st.key];
     const t      = v.totals;
@@ -7765,6 +7920,7 @@ function renderHomeTab() {
       t.noContract ? `${plural(t.noContract, 'job')} with no contract value ${t.noContract === 1 ? 'is' : 'are'} counted but left out of contract and profit.` : '',
       noMonthNote(st, v),
       costNote(st, v),
+      splitNote(st, v),
     ].filter(Boolean).join(' ');
     return `
     <section class="stage-card" style="--stage:${st.color}">
@@ -7792,6 +7948,8 @@ function renderHomeTab() {
   const periodYears = () => {
     const ys = new Set([thisYear]);
     Object.keys(stageYears).forEach(s => Object.keys(stageYears[s]).forEach(y => { if (y) ys.add(y); }));
+    // The years a contract split by year counts a part in (_homeContractYears).
+    Object.keys(stageTotals).forEach(s => stageTotals[s].list.forEach(j => { if (j.split) Object.keys(j.split.parts).forEach(y => ys.add(y)); }));
     costView.years.forEach(y => ys.add(y));
     invView.years.forEach(y => ys.add(y));
     if (period.year) ys.add(period.year);
@@ -8245,7 +8403,7 @@ function renderHomeTab() {
     bidCOs:   { h: () => 'Change Orders',
                 cell: j => nz(j.bid - j.bidLines) ? signed(j.bid - j.bidLines) : '—',
                 tot:  c => { const v = c.bid - sumOf(c.list, j => j.bidLines); return nz(v) ? signed(v) : '—'; } },
-    bid:      { h: st => headOf(st, 'bid', 'Bid Budget'), cell: j => (j.away ? '—' : $0(j.bid)), tot: c => $0(c.bid) },
+    bid:      { h: st => headOf(st, 'bid', 'Bid Budget'), cell: j => (j.away && !j.contractLine ? '—' : $0(j.bid)), tot: c => $0(c.bid) },
     actual:   { h: st => headOf(st, 'actual', 'Actual'), cell: j => $0(j.actual), tot: c => $0(c.actual) },
     pct:      { h: st => headOf(st, 'pct', '% Spent'), cell: j => CELL.pct(j), tot: c => CELL.pct(c) },
     // With no bid budget in the figure there is no variance to split: "—" on
@@ -8266,7 +8424,7 @@ function renderHomeTab() {
     gp:       { h: () => 'GP Earned', cell: j => CELL.gp(j), tot: c => CELL.gp(c) },
     invoiced: { h: () => 'Invoiced', cell: j => $0(j.invoiced), tot: c => $0(c.invoiced) },
     left:     { h: () => 'Left to Bill',
-                cell: j => j.profitBase ? leftText(Math.max(0, j.contract - (j.invTotal || 0)), Math.max(0, (j.invTotal || 0) - j.contract)) : '—',
+                cell: j => (j.jobs && wholeOf(j)) ? leftText(Math.max(0, wholeOf(j) - (j.invTotal || 0)), Math.max(0, (j.invTotal || 0) - wholeOf(j))) : '—',
                 tot:  c => c.profitBase ? leftText(leftToBill(c), overBilled(c)) : '—' },
   };
   // Which columns explain which figure, and how the jobs are ordered: by the
@@ -8333,6 +8491,9 @@ function renderHomeTab() {
       + (st.key === 'aw' ? ' On an awarded job, Invoiced is what was billed before the work started — a school paying ahead.' : ''),
   };
   const COST_FIGS = ['actual', 'pct', 'variance', 'profit', 'margin', 'gp'];
+  // The figures a part of a contract split by year adds to: its contract and
+  // bid budget, and what is worked from them.
+  const SPLIT_FIGS = ['contract', 'bid', 'pct', 'variance', 'profit', 'margin', 'gp'];
   // A job's row over its own year — "Jan 2026", "2026, month not set", or ''
   // with no date — where the period leaves it out; else the row it counts in.
   const ownRow = j => (j.at !== null ? j.at : _homePeriodRow(j.basis, { year: (j.basis && j.basis.year) || '', part: '' }, j.stage));
@@ -8350,8 +8511,14 @@ function renderHomeTab() {
     const st   = STAGES.find(x => x.key === j.stage);
     const what = f === 'invoiced' ? 'invoices' : COST_FIGS.includes(f) && st && st.verb ? st.spend : '';
     // A job the period leaves out is named for its row over its own year —
-    // "Jan 2026", "2026, month not set" — not for the year alone.
-    if (what && j.away) {
+    // "Jan 2026", "2026, month not set" — not for the year alone. A part of
+    // its contract split by year (contractLine) counts here apart from it.
+    if (j.away && j.contractLine && SPLIT_FIGS.includes(f)) {
+      const at  = ownRow(j);
+      const yrs = [...new Set((j.here === '*' ? (j.sharePieces || []).map(([k]) => k) : [j.here]).map(k => String(k).slice(0, 4)))];
+      subs.push(`${st.when} ${at === '' ? 'with no date' : `in ${_homePeriodLabel(at)}`} — its contract is split by year on its card: its ${andList(yrs)} part counts here`
+        + (what && j.costLine ? `, with its ${what} dated here` : ''));
+    } else if (what && j.away) {
       const at = ownRow(j);
       subs.push(`${st.when} ${at === '' ? 'with no date' : `in ${_homePeriodLabel(at)}`} — only its ${what} dated here ${what === 'invoices' ? 'count' : 'counts'} here`);
     }
@@ -8364,6 +8531,17 @@ function renderHomeTab() {
         const part = ([k, c]) => `${k === '' ? 'no date' : _homePeriodLabel(k)} ${$0(c)}`;
         subs.push('entries: ' + ps.map(x => (x[0] === j.here ? `<strong>${part(x)}</strong>` : part(x)))
           .concat(out ? [`outside ${periodName} ${$0(j.out)}`] : []).join(' · '));
+      }
+    }
+    // A contract split by year: its parts, this row's in bold, with what the
+    // period leaves out.
+    if (SPLIT_FIGS.includes(f) && j.sharePieces) {
+      const ps  = j.sharePieces.filter(([, a]) => nz(a));
+      const out = nz(j.shareOut || 0);
+      if (ps.length > 1 || out) {
+        const part = ([k, a]) => `${_homePeriodLabel(k)} ${$0(a)}`;
+        subs.push('contract by year: ' + ps.map(x => (x[0] === j.here ? `<strong>${part(x)}</strong>` : part(x)))
+          .concat(out ? [`outside ${periodName} ${$0(j.shareOut)}`] : []).join(' · '));
       }
     }
     // A job billed over several periods, or with an invoice that has no
@@ -8430,7 +8608,10 @@ function renderHomeTab() {
     const rowOf = j => _homePeriodRow(j.basis, period, sk) || '';
     // A figure of the jobs counted here lists them alone; one of cost lists
     // too each job counted elsewhere whose cost dated here counts here.
-    const list = c.list.filter(j => (fig.own ? j.jobs : fig.inv ? j.jobs || j.invLine : j.jobs || j.costLine)).sort(f === 'jobs'
+    // A part of a contract split by year counts in its year apart from its
+    // job (contractLine): listed under the figures it adds to, not the jobs.
+    const list = c.list.filter(j => (fig.own ? j.jobs || (f !== 'jobs' && j.contractLine) : fig.inv ? j.jobs || j.invLine
+      : j.jobs || j.costLine || j.contractLine)).sort(f === 'jobs'
       ? (a, b) => _homePeriodOrder(rowOf(a), rowOf(b)) || a.name.localeCompare(b.name)
       : (a, b) => fig.key(b) - fig.key(a) || a.name.localeCompare(b.name));
     const shown = full ? list : list.slice(0, STAGE_TIP_MAX);
@@ -8459,6 +8640,7 @@ function renderHomeTab() {
     // History keyed in late counts with its job, not where its entries are
     // dated: said under any figure whose text gives the rule.
     const lateHere = st.verb && !['contract', 'bid', 'invoiced'].includes(f) && list.some(j => j.late);
+    const splitHere = SPLIT_FIGS.includes(f) && list.some(j => j.sharePieces);
     const awayWhat = fig.inv ? 'invoices' : st.spend;
     if (away && (st.verb || fig.inv)) {
       // One with no month, or no date, of its own was in no other month: it is
@@ -8471,7 +8653,7 @@ function renderHomeTab() {
     return `
       <div class="stage-tip-head"><span>${st.label} · ${all ? periodName : _homePeriodLabel(yr)}</span>${full ? '<button type="button" class="stage-tip-close" aria-label="Close">&#10005;</button>' : ''}</div>
       <div class="stage-tip-fig"><span>${name}</span><strong>${CELL[f](c)}</strong></div>
-      <div class="stage-tip-how">${HOW[f](st, all)}${lateHere ? ' A completed job filed under a year with Set years, every entry dated after that year — history keyed in late — counts them with the job.' : ''}</div>
+      <div class="stage-tip-how">${HOW[f](st, all)}${lateHere ? ' A completed job filed under a year with Set years, every entry dated after that year — history keyed in late — counts them with the job.' : ''}${splitHere ? ` A job whose contract is split by year on its card counts each year's part of it, and of its bid budget, in that year${byMonth ? ' — a part has no month: it is in its year\'s "month not set" row' : ''} — and its cost still to come with the year that takes the rest${f === 'gp' ? ', which has earned what the job has earned to date beyond the other years\' parts' : ''}.` : ''}</div>
       ${f === 'jobs' && full && perm.canEdit && setFor !== null && c.jobs > 0 ? `<div class="stage-tip-act"><button type="button" class="btn btn-green" onclick="openHomeYears('${sk}','${setFor}')">Set years for ${setWhat}</button></div>` : ''}
       <table class="stage-tip-table">
         <thead><tr><th>Job</th>${cols.map(k => `<th${k === hl ? ' class="hl"' : ''}>${TIP_COL[k].h(st)}</th>`).join('')}</tr></thead>
@@ -16937,6 +17119,8 @@ function updateProjectField(id, field, value) {
   const p = getProj(id); if (!p) return;
   p[field] = value;
   saveProject(id);
+  // The contract a split by year divides: its last year takes the change.
+  if (['contract-value', 'contract-amount', 'revised-amount'].includes(field) && typeof _cyrRender === 'function') _cyrRender(p);
   // When a project is marked Complete, auto-complete matching cost rows
   if (field === 'status' && value === 'Complete') {
     const projCodes = new Set((p.bidItems || []).map(b => (b.cost_code || '') + '||' + (b.sub_code || '')));
@@ -20179,6 +20363,7 @@ function projectCardHTML(p) {
           <input type="text" value="${totalBid?'$'+fmt(totalBid):''}" disabled
             style="color:#86efac;cursor:default" placeholder="Sum of bid items below"></div>
       </div>
+      <div class="cyr-block" id="cyr-block-${p.id}">${_cyrBlockHTML(p)}</div>
       <div class="inv-block" id="inv-block-${p.id}">${_invBlockHTML(p)}</div>
     </div>
 
@@ -21999,6 +22184,260 @@ function renderProjectsTab() {
   openIds.forEach(id => { const c = document.getElementById(id); if (c) c.classList.add('expanded'); });
   // Populate bid tables, daily tables, and PO sections after DOM is built
   pageItems.forEach(p => { renderBidTable(p.id); renderDailyTable(p.id); renderProjectPOs(p.id); });
+}
+
+/* ── A job's contract by year ────────────────────────────────────────────────
+   A job that runs over the new year — Woodland Hills, November 2025 into 2026
+   — can have its contract split between the years, by hand: each year before
+   the last given its part, the last year the rest. Home's Completed and In
+   Progress cards count each year's part of the contract, and of the bid
+   budget in step with it, in that year (_homeContractYears, _homePeriodView);
+   the job itself still counts in its one year. "Split by cost" fills the
+   parts in from each year's share of the job's cost, for the office to check:
+   a starting point, never a rule — nothing splits on its own. Kept on the job
+   as p['contract-years'], { rest: 'YYYY', years: [{ year, amount, bid }] }:
+   a year's bid budget is fixed as its amount is set, so a change to the
+   contract or to the budget lands in the last year, and a year gone by keeps
+   what it was given. Turf's alone; Paving's Home reads a split the same way,
+   and has none to read. */
+
+/** The contract and bid budget a split divides, as Home's stages read them:
+ *  the revised amount where there is one; the budget, change orders in. */
+function _cyrWhole(p) {
+  const contract = parseFloat(p['revised-amount']) || parseFloat(p['contract-amount']) || parseFloat(p['contract-value']) || 0;
+  const _effBidQty = b => (parseFloat(b.quantity)||0) + (b.change_orders||[]).reduce((s,co)=>s+(parseFloat(co.qty_delta)||0),0);
+  const bid = (p.bidItems||[]).reduce((s,b) => s + _effBidQty(b) * (parseFloat(b.unit_cost)||0), 0);
+  return { contract, bid };
+}
+
+/** The job's cost by the year each daily entry is dated in ('' for an entry
+ *  whose date cannot be read), and all of it. */
+function _cyrCostByYear(p) {
+  const by = {};
+  let all = 0;
+  (p.dailyRows || []).forEach(r => {
+    const v = dailyRowCost(r) || 0;
+    const y = _dailySortDate(r.date, '').slice(0, 4);
+    by[y] = (by[y] || 0) + v;
+    all += v;
+  });
+  return { by, all };
+}
+
+/** The split kept on the job, as kept, or null. */
+function _cyrOf(p) {
+  const s = p && p['contract-years'];
+  return s && typeof s === 'object' && !Array.isArray(s) && Array.isArray(s.years) && /^\d{4}$/.test(String(s.rest == null ? '' : s.rest).trim()) ? s : null;
+}
+
+/** The years a new split offers, oldest first: those of the job's Start Date
+ *  and Projected Completion, the year Home counts it in, and every year its
+ *  cost is dated in — two at least, the year before where they are one. */
+function _cyrYears(p) {
+  const ys = new Set();
+  const iso = d => (/^(\d{4})-\d{2}-\d{2}/.exec(String(d || '').trim()) || [])[1];
+  [p['start-date'], p['end-date']].forEach(d => { const y = iso(d); if (y) ys.add(y); });
+  const stage = _homeStageOf(p);
+  const basis = stage ? _homeJobYear(p, stage) : null;
+  if (basis && /^\d{4}$/.test(basis.year)) ys.add(basis.year);
+  const { by } = _cyrCostByYear(p);
+  Object.keys(by).forEach(y => { if (/^\d{4}$/.test(y) && Math.abs(by[y]) >= 0.005) ys.add(y); });
+  const list = [...ys].sort();
+  if (!list.length) list.push(String(new Date().getFullYear()));
+  if (list.length === 1) list.unshift(String(Number(list[0]) - 1));
+  return list;
+}
+
+/** The parts of `years` (each before `rest`) by each year's share of the
+ *  job's cost: the share its dated cost is of the job's projected final cost
+ *  — its final cost, once done — the rest year what is left; of the contract
+ *  and of the bid budget alike, to the cent. null with no cost to go by. */
+function _cyrByCost(p, years) {
+  const { contract, bid } = _cyrWhole(p);
+  const { by } = _cyrCostByYear(p);
+  const projected = Math.max(Number(projectedCostForProject(p)) || 0, 0);
+  const earlier = years.map(y => Math.max(by[y] || 0, 0));
+  const spent = earlier.reduce((s, x) => s + x, 0);
+  const weights = [...earlier, Math.max(projected - spent, 0)];
+  const cs = _invComboShares(contract, weights), bs = _invComboShares(bid, weights);
+  if (!cs || !spent) return null;
+  return years.map((y, i) => ({ year: y, amount: String(cs[i]), bid: String(bs ? bs[i] : 0) }));
+}
+
+/** The block under the job's contract figures: how its contract counts by
+ *  year, and — with edit rights — the parts to key. */
+function _cyrBlockHTML(p) {
+  const can   = perm.canEdit;
+  const pid   = escJs(p.id);
+  const { contract, bid } = _cyrWhole(p);
+  const s     = _cyrOf(p);
+  const stage = _homeStageOf(p);
+  const basis = stage ? _homeJobYear(p, stage) : null;
+  const STAGE = { done: 'Completed', ip: 'In Progress', aw: 'Awarded' };
+  const where = basis && basis.year ? `${basis.year}, the year Home's ${STAGE[stage]} card counts it in (${_cbEsc(_homeBasisText(basis))})` : '';
+  const head  = '<div class="cyr-head">Contract by year</div>';
+  const btn   = (label, call, title, off) => (can ? ` <button type="button" class="btn btn-ghost btn-sm cyr-btn"${off ? ' disabled' : ''}${title ? ` title="${_cbEsc(title)}"` : ''} onclick="${call}">${label}</button>` : '');
+  if (!s) {
+    if (!contract) return head + '<div class="cyr-note">Key the contract amount to split it across years.</div>';
+    return head + `<div class="cyr-one">All ${_invMoney(contract)} counts in ${where || 'the year Home counts this job in'}.`
+      + btn('Split across years', `cyrSplit('${pid}')`) + '</div>'
+      + '<div class="cyr-note">A job that ran over the new year can count part of its contract in each year it ran in.</div>';
+  }
+  const split = _homeContractYears(p, contract, bid);
+  if (!split) {
+    return head + `<div class="cyr-note cyr-bad">${contract ? 'The split kept on this job cannot be read' : 'With no contract amount there is nothing to split'}: `
+      + 'Home counts the job\'s contract in its one year.' + btn('All in one year', `cyrClear('${pid}')`) + '</div>';
+  }
+  const loaded = typeof _drHistoryIn !== 'function' || _drHistoryIn(p);
+  const { by: costBy, all: costAll } = _cyrCostByYear(p);
+  const rest  = String(s.rest).trim();
+  const years = Object.keys(split.parts).sort();
+  const pct   = v => (contract ? (v / contract * 100).toFixed(1) + '%' : '—');
+  const diff  = v => `<span style="color:var(--${v >= 0 ? 'green' : 'red'})">${_invMoney(v)}</span>`;
+  const kept  = y => s.years.find(x => String(x.year).trim() === y) || {};
+  const cell  = (y, f, html) => `<td data-cyr-cell="${y}|${f}">${html}</td>`;
+  const rows  = years.map(y => {
+    const pt = split.parts[y], c = costBy[y] || 0, isRest = y === rest;
+    const amount = isRest ? `${_invMoney(pt.contract)} <span class="cyr-sub">the rest</span>`
+      : can ? `<input type="number" step="any" value="${_cbEsc(kept(y).amount == null ? '' : kept(y).amount)}" placeholder="0.00" aria-label="Contract for ${y}"
+                oninput="cyrSet('${pid}','${y}',this.value,this)">`
+      : _invMoney(pt.contract);
+    return `<tr data-cyr="${y}">${cell(y, 'year', y)}${cell(y, 'amount', amount)}${cell(y, 'share', pct(pt.contract))}`
+      + `${cell(y, 'bid', _invMoney(pt.bid))}${cell(y, 'cost', _invMoney(c))}${cell(y, 'gp', diff(pt.contract - c))}`
+      + `<td class="cyr-act">${can && !isRest ? `<button type="button" class="cyr-x" title="Take ${y} off: its part goes to ${rest}" aria-label="Take ${y} off the split" onclick="cyrDropYear('${pid}','${y}')">&#10005;</button>` : ''}</td></tr>`;
+  });
+  const listed = years.reduce((t, y) => t + (costBy[y] || 0), 0);
+  const other  = costAll - listed;
+  if (Math.abs(other) >= 0.005) {
+    rows.push(`<tr class="cyr-other"><td>Other years</td><td>—</td><td>—</td><td>—</td>${cell('other', 'cost', _invMoney(other))}<td>—</td><td></td></tr>`);
+  }
+  const notes = [`Home's Completed and In Progress cards count each year's part of the contract, and of the bid budget, in that year; the job itself counts in ${where || 'its one year'}. `
+    + `${rest} takes the rest, so a change to the contract lands there.`];
+  if (split.over) notes.push(`<span class="cyr-bad">The years before ${rest} add up to more than the contract: ${rest} is left ${_invMoney(split.parts[rest].contract)}.</span>`);
+  if (basis && /^\d{4}$/.test(basis.year) && !years.includes(basis.year)) {
+    notes.push(`Home counts this job in ${basis.year}, which has no part here: its row there carries none of the contract.`);
+  }
+  if (stage === 'aw') notes.push('An awarded job counts whole on Home until its work starts; the split counts once it is in progress.');
+  if (Math.abs(other) >= 0.005) notes.push(`${_invMoney(other)} of cost is dated in other years, or on entries whose date cannot be read: it takes no part of the contract.`);
+  if (!loaded) notes.push('Daily entries more than 90 days old are still loading: Split by cost waits for them.');
+  return head + `
+          <div class="inv-years-wrap"><table class="inv-years-table cyr-table">
+            <thead><tr><th>Year</th><th>Contract</th><th>Share</th><th>Bid Budget</th><th>Cost</th><th>Contract &minus; Cost</th><th></th></tr></thead>
+            <tbody>${rows.join('')}</tbody>
+            <tfoot><tr><td>Total</td>${cell('*', 'amount', _invMoney(contract))}<td>${contract ? '100%' : '—'}</td>${cell('*', 'bid', _invMoney(bid))}${cell('*', 'cost', _invMoney(costAll))}${cell('*', 'gp', diff(contract - costAll))}<td></td></tr></tfoot>
+          </table></div>
+          <div class="cyr-acts">${btn('Split by cost', `cyrByCost('${pid}')`, 'Each year before the last takes the share its dated cost is of the job\'s projected final cost; check it, then save it as it stands', !loaded)}`
+          + `${btn('+ Earlier year', `cyrAddYear('${pid}',false)`)}${btn('+ Later year', `cyrAddYear('${pid}',true)`, 'The new year takes the rest; the year that had it keeps what it has now')}`
+          + `${btn('All in one year', `cyrClear('${pid}')`)}</div>
+          <div class="cyr-note cyr-notes">${notes.join(' ')}</div>`;
+}
+
+/** Draws the job's contract by year anew. */
+function _cyrRender(p) {
+  const host = document.getElementById('cyr-block-' + p.id);
+  if (host) host.innerHTML = _cyrBlockHTML(p);
+}
+
+/** The figures worked from the parts — each year's share, bid budget and
+ *  contract less cost, the rest, the notes — brought up to date without
+ *  drawing the boxes again: a box being typed in keeps its place. */
+function _cyrRefresh(p) {
+  const host = document.getElementById('cyr-block-' + p.id);
+  if (!host) return;
+  const fresh = document.createElement('div');
+  fresh.innerHTML = _cyrBlockHTML(p);
+  const same = [...host.querySelectorAll('tr[data-cyr]')].map(r => r.dataset.cyr).join() === [...fresh.querySelectorAll('tr[data-cyr]')].map(r => r.dataset.cyr).join();
+  if (!same) { _cyrRender(p); return; }
+  host.querySelectorAll('[data-cyr-cell]').forEach(td => {
+    const twin = fresh.querySelector(`[data-cyr-cell="${td.dataset.cyrCell}"]`);
+    if (twin && !td.querySelector('input')) td.innerHTML = twin.innerHTML;
+  });
+  const note = host.querySelector('.cyr-notes'), twinNote = fresh.querySelector('.cyr-notes');
+  if (note && twinNote) note.innerHTML = twinNote.innerHTML;
+}
+
+/** The job's contract split across the years it ran in: each year before the
+ *  last filled in by its share of the job's cost where its older entries
+ *  have loaded, to check; else left to key. */
+function cyrSplit(id) {
+  const p = getProj(id); if (!p || !perm.canEdit) return;
+  if (!_cyrWhole(p).contract) return;
+  const years = _cyrYears(p);
+  const rest = years[years.length - 1], earlier = years.slice(0, -1);
+  const loaded = typeof _drHistoryIn !== 'function' || _drHistoryIn(p);
+  const filled = loaded ? _cyrByCost(p, earlier) : null;
+  p['contract-years'] = { rest, years: filled || earlier.map(y => ({ year: y, amount: '', bid: '' })) };
+  saveProject(id);
+  _cyrRender(p);
+}
+
+/** Each year before the last filled in again by its share of the job's cost. */
+function cyrByCost(id) {
+  const p = getProj(id); if (!p || !perm.canEdit) return;
+  const s = _cyrOf(p); if (!s) return;
+  if (typeof _drHistoryIn === 'function' && !_drHistoryIn(p)) return;
+  const filled = _cyrByCost(p, s.years.map(y => String(y.year).trim()));
+  if (!filled) { alert('This job has no cost dated in the years before the last to split its contract by.'); return; }
+  s.years = filled;
+  saveProject(id);
+  _cyrRender(p);
+}
+
+/** A year's part of the contract keyed: its bid budget set in step with it,
+ *  and fixed. */
+function cyrSet(id, year, value, el) {
+  const p = getProj(id); if (!p || !perm.canEdit) return;
+  const s = _cyrOf(p); if (!s) return;
+  // A number half typed ('1500.', '-') reads as '' while it is: the next key gives it in full.
+  if (el && el.validity && el.validity.badInput) return;
+  const y = s.years.find(x => String(x.year).trim() === String(year)); if (!y) return;
+  const { contract, bid } = _cyrWhole(p);
+  const a = parseFloat(value);
+  y.amount = String(value == null ? '' : value);
+  y.bid = Number.isFinite(a) && contract ? String(Math.round(bid * a / contract * 100) / 100) : '';
+  saveProject(id);
+  _cyrRefresh(p);
+}
+
+/** Another year: before the first, with nothing in it yet; or after the
+ *  last, which takes the rest from then on — the year that had it keeps
+ *  what it had, its part and its bid budget fixed as they stand. */
+function cyrAddYear(id, later) {
+  const p = getProj(id); if (!p || !perm.canEdit) return;
+  const s = _cyrOf(p); if (!s) return;
+  const all = [...s.years.map(y => Number(String(y.year).trim())), Number(String(s.rest).trim())].filter(Number.isFinite);
+  if (later) {
+    const { contract, bid } = _cyrWhole(p);
+    const now = _homeContractYears(p, contract, bid);
+    const was = String(s.rest).trim();
+    const pt = now && now.parts[was] ? now.parts[was] : { contract: 0, bid: 0 };
+    s.years.push({ year: was, amount: String(pt.contract), bid: String(pt.bid) });
+    s.rest = String(Math.max(...all) + 1);
+  } else {
+    s.years.unshift({ year: String(Math.min(...all) - 1), amount: '', bid: '' });
+  }
+  saveProject(id);
+  _cyrRender(p);
+}
+
+/** A year taken off the split: its part goes to the rest. With no year left
+ *  but the rest, there is no split. */
+function cyrDropYear(id, year) {
+  const p = getProj(id); if (!p || !perm.canEdit) return;
+  const s = _cyrOf(p); if (!s) return;
+  s.years = s.years.filter(y => String(y.year).trim() !== String(year));
+  if (!s.years.length) delete p['contract-years'];
+  saveProject(id);
+  _cyrRender(p);
+}
+
+/** The whole contract counted in the job's one year again, once asked. */
+function cyrClear(id) {
+  const p = getProj(id); if (!p || !perm.canEdit || !p['contract-years']) return;
+  if (!confirm('Count all of this job\'s contract in one year again — the year Home counts the job in?')) return;
+  delete p['contract-years'];
+  saveProject(id);
+  _cyrRender(p);
 }
 
 function renderProjectInfoComputed() { renderProjectsTab(); }
