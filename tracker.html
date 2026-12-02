@@ -7850,7 +7850,7 @@ function renderHomeTab() {
         : `${plural(n, 'job')}: ${kinds.map(([k, w]) => `${k} ${w}`).join(', ')}`;
     };
     const parts = [st.verb
-      ? `${st.spend[0].toUpperCase()}${st.spend.slice(1)} counts in the ${unit} each daily entry is dated, and invoices in the ${unit} each is dated; a job's contract and bid budget stay in the ${unit} it ${st.when}.`
+      ? `${st.spend[0].toUpperCase()}${st.spend.slice(1)} counts in the ${unit} each daily entry is dated, and invoices in the ${unit} each is dated; a job's contract and bid budget stay in the ${unit} it ${st.when}${v.contractSplit || v.contractAwayJobs ? ', unless split by year on its card' : ''}.`
       : `Invoices count in the ${unit} each is dated; a job's contract and bid budget stay in the ${unit} it is ${st.when}.`];
     if (v.split && !byMonth) parts.push(`${plural(v.split, 'job')} ${have(v.split)} ${st.spend} dated outside the year ${v.split === 1 ? 'it' : 'they'} ${st.verb} in: hover ${head} to see where it counts.`);
     if (v.split && byMonth) {

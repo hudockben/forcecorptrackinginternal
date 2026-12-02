@@ -239,8 +239,9 @@ const dollars = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) * (/^-/.te
     ok('  the totals whole — $1,000,000, GP $100,000 — and Left to Bill the whole contract less all it billed: $300,000',
       done.tiles['Contract Value'].value === '$1,000,000' && done.tiles['Gross Profit'].value === '$100,000'
       && /^\$300,000 left to bill$/.test(done.tiles.Invoiced.sub), JSON.stringify(done.tiles));
-    ok('  the card says the contract is split by year, and where to see it',
-      /1 job counted here has its contract split by year on its card: each year's part of it, and of the bid budget, counts in that year — hover Contract to see the parts\./.test(done.note),
+    ok('  the card says the contract is split by year, and where to see it — and the rule it gives for contracts says so too',
+      /1 job counted here has its contract split by year on its card: each year's part of it, and of the bid budget, counts in that year — hover Contract to see the parts\./.test(done.note)
+      && /a job's contract and bid budget stay in the year it finished, unless split by year on its card\./.test(done.note),
       done.note);
     const b25 = await breakdown(page, 'done|2025|contract');
     ok('  hovered, 2025\'s Contract names the part: finished in 2026, its 2025 part counts here, how the contract splits, this row\'s in bold',
