@@ -9710,7 +9710,13 @@ async function loadProjects() {
     const results = [];
     index.forEach(id => {
       const blob = batchResult['fct_project_' + id];
-      if (blob && typeof blob === 'object') { results.push(blob); _serverLoaded++; return; }
+      if (blob && typeof blob === 'object' && !Array.isArray(blob)) { results.push(blob); _serverLoaded++; return; }
+      // Deleted: deleteProject leaves null there, which the read hands back —
+      // not a blob that never landed, which the read leaves out. Taken for
+      // one, a job a colleague deleted, listed again by a page that had not
+      // read the deletion (its next stamp of the list), was saved back whole
+      // from this browser's copy, its contract and invoices counted again.
+      if (Object.prototype.hasOwnProperty.call(batchResult, 'fct_project_' + id)) return;
       if (_lsById[id]) { results.push(_lsById[id]); _missingBlobIds.push(id); }
     });
     // The jobs these replace, for their history (_loadAndMigrateDailyRows).
@@ -16681,7 +16687,8 @@ function deleteProject(id) {
         <p style="margin:0 0 0.75rem;color:var(--yellow);font-size:0.8rem;line-height:1.5">
           It carries its share of ${comboShares.length === 1 ? 'a combined invoice' : comboShares.length + ' combined invoices'}
           (${_cbEsc(comboShares.map(l => _invMoney(_invAmount(l.amount))).join(', '))}). The other jobs keep their shares:
-          open ${comboShares.length === 1 ? 'that invoice' : 'each'} from one of them and Save to share it again among the jobs left.
+          open ${comboShares.length === 1 ? 'that invoice' : 'each'} from one of them and Save to share it again among the jobs left
+          &mdash; with one job left, it becomes that job's own invoice.
         </p>` : '';
 
   // Build modal
@@ -20222,19 +20229,23 @@ function projectCardHTML(p) {
    the job's card its boxes are locked, and invSet and invDel pass it by
    (_invBlockHTML).
    Saved, it is read and written job by job on the server's own copies: each
-   job it touches is read afresh, the change made to that copy, and only its
-   invoices sent (a PATCH), so a colleague's change to a job — its contract,
-   its bid, an invoice of its own — made while this page held an older copy
-   is not saved over (_invComboWrite). Each job is still saved on its own,
-   and a save can fail, or a colleague's page holding an older copy of a job
-   can save it whole: the shares can fall out of step — one missing or older,
-   one left on a job no longer covered, the invoice it was split from back
-   whole beside them. A share's row then says so (invComboTag), and the
-   dialog's Save writes every share again, on the lines the invoice records
-   for them, so nothing is billed twice. An invoice deleted leaves a mark on
-   each job that carried a share of it (p.invoiceCombosGone[id]: { rev, at }),
-   so a share an older copy puts back is known for what is left of a deleted
-   invoice, which the dialog then only takes off. */
+   job it touches is read afresh, the change made to that copy, and only what
+   changed of its invoices sent (a PATCH), so a colleague's change to a job —
+   its contract, its bid, an invoice of its own — made while this page held
+   an older copy is not saved over (_invComboWrite). A job found deleted on
+   another computer is taken off this page then, as a delete here takes one
+   off. Each job is still saved on its own, and a save can fail, or a
+   colleague's page holding an older copy of a job can save it whole: the
+   shares can fall out of step — one missing or older, one left on a job no
+   longer covered, the invoice it was split from back whole beside them. A
+   share's row then says so (invComboTag), and the dialog's Save writes every
+   share again, on the lines the invoice records for them, so nothing is
+   billed twice. An invoice deleted leaves a mark on every job it was read
+   on (p.invoiceCombosGone[id]: { rev, at, from }), so a share an older copy
+   puts back is known for what is left of a deleted invoice, which the dialog
+   then only takes off — and so is the invoice it was split from, back whole
+   on its job. One that has lost every job it covered but one, to deletions,
+   becomes that job's own invoice on Save, the combined invoice deleted. */
 
 /** A job's contract, read as the rest of the page reads it. */
 function _invComboContract(p) {
@@ -20309,10 +20320,13 @@ function _invComboGone(cid, jobs = projectsList) {
   return best;
 }
 
-/** Marks combined invoice `cid` deleted on job `p`, as of copy `mark`. */
+/** Marks combined invoice `cid` deleted on job `p`, as of copy `mark`, with
+ *  the invoice it was split from (⇄), if it was: `from`, { job, line }. */
 function _invComboMarkGone(p, cid, mark) {
   const all = p.invoiceCombosGone && typeof p.invoiceCombosGone === 'object' ? p.invoiceCombosGone : {};
-  p.invoiceCombosGone = { ...all, [cid]: { rev: mark.rev, at: mark.at } };
+  const m = { rev: mark.rev, at: mark.at };
+  if (mark.from && mark.from.job != null && mark.from.line != null) m.from = { job: String(mark.from.job), line: String(mark.from.line) };
+  p.invoiceCombosGone = { ...all, [cid]: m };
 }
 
 /** The id of the line copy `c` of an invoice puts job `id`'s share on, or ''. */
@@ -20405,16 +20419,42 @@ function _invComboFromOf(p, l, jobs = projectsList) {
   return '';
 }
 
+/** The deleted combined invoice split from job `p`'s invoice `l` (⇄), which
+ *  an older copy of the job has put back whole: its id, or ''. Every job the
+ *  invoice was deleted from carries the mark, with the invoice it was split
+ *  from, so the job's own mark, gone with that older copy, is not needed. */
+function _invComboDeletedFrom(p, l, jobs = projectsList) {
+  if (!p || !l || _invComboOf(l)) return '';
+  const seen = new Set();
+  for (const q of (Array.isArray(jobs) ? jobs : [])) {
+    const marks = q && q.invoiceCombosGone;
+    if (!marks || typeof marks !== 'object') continue;
+    for (const cid of Object.keys(marks)) {
+      const g = marks[cid];
+      if (seen.has(cid) || !g || typeof g !== 'object' || !g.from) continue;
+      seen.add(cid);
+      if (String(g.from.job) !== String(p.id) || String(g.from.line) !== String(l.id)) continue;
+      const st = _invComboState(cid, jobs);
+      if (!st || st.deleted) return String(cid);
+    }
+  }
+  return '';
+}
+
 /** Under an invoice's note on the job's card. A share: the invoice it is a
  *  share of, or what is out of step among its shares. A plain invoice that a
- *  combined invoice was split from, still here whole beside the shares: so.
- *  Escaped; '' for anything else. */
+ *  combined invoice was split from, still here whole beside the shares, or
+ *  back here whole after that combined invoice was deleted: so. Escaped; ''
+ *  for anything else. */
 function invComboTag(p, l) {
   const c = _invComboOf(l);
   const money = v => _invMoney(_invAmount(v));
   if (!c) {
     const was = _invComboFromOf(p, l);
-    if (!was) return '';
+    if (!was) {
+      if (!_invComboDeletedFrom(p, l)) return '';
+      return `<div class="inv-combo-tag bad" title="${_cbEsc('This invoice was split across jobs, and that combined invoice has been deleted since. An older copy of this job, saved over it, put it back here whole, so it counts as billed again. ✕ takes it off.')}">&#9888; Left over from a deleted combined invoice &mdash; &#10005; takes it off</div>`;
+    }
     const st = _invComboState(was);
     const n = (Array.isArray(st.combo.jobs) ? st.combo.jobs : []).length;
     return `<div class="inv-combo-tag bad" title="${_cbEsc(`This invoice was split across ${n} jobs, and is back here whole beside their shares: an older copy of this job was saved over it. Open the combined invoice from one of its jobs and Save: that takes it off here again.`)}">&#9888; Split across ${n} jobs, but back here whole &mdash; open the combined invoice and Save</div>`;
@@ -20474,6 +20514,11 @@ function invComboSplit(projId, lineId) {
     alert('This invoice was already split across jobs, and is back here whole: an older copy of the job was saved over it. '
       + 'The combined invoice opens: Save it to take this off again.');
     _invComboOpenSaved(was, p, String(l.id));
+    return;
+  }
+  if (_invComboDeletedFrom(p, l)) {
+    alert('This invoice was split across jobs, and that combined invoice has been deleted since: an older copy of the job put it back here whole. '
+      + '✕ takes it off.');
     return;
   }
   const jobs = [p, ..._invComboSiblings(p)].map(x => ({ id: String(x.id), ticked: x === p || _invComboTicks(x), amount: '' }));
@@ -20558,7 +20603,8 @@ function _invComboOpen(st) {
         Delete takes what is left of it off.</p>`
     : st.missing.length
     ? `<p class="inv-combo-warn">${st.missing.length === 1 ? 'A job it covered is' : st.missing.length + ' jobs it covered are'} no longer in the job list: ${
-        _cbEsc(_invMoney(st.missing.reduce((s, j) => s + _invAmount(j.amount), 0)))} of it is shared out again among the jobs below.</p>` : '';
+        _cbEsc(_invMoney(st.missing.reduce((s, j) => s + _invAmount(j.amount), 0)))} of it is shared out again among the jobs ticked below
+        &mdash; or, with one ticked, the whole invoice becomes that job's own.</p>` : '';
   ov.innerHTML = `
     <div class="modal inv-combo-modal" role="dialog" aria-modal="true" aria-labelledby="inv-combo-title">
       <div class="modal-header">
@@ -20641,9 +20687,14 @@ function _invComboOpen(st) {
     const T = bad(totalEl) ? null : Math.round(_invAmount(totalEl.value) * 100);
     const all = rows(), on = all.filter(r => tick(r).checked);
     const byHand = st.by === 'hand';
+    // An invoice that has lost every job it covered but one to deletions on
+    // another computer, that one ticked: it takes the whole invoice, as an
+    // invoice of its own (_invComboSave).
+    const one = edit && on.length === 1 && (st.missing.length > 0 || !!st.lost);
     const cents = new Map();
     let shares = null;
-    if (!byHand && !st.stored) {
+    if (one) cents.set(on[0], T);
+    else if (!byHand && !st.stored) {
       shares = _invComboShares((T || 0) / 100, on.map(r => _invComboContract(_invComboJob(r.dataset.job))));
       on.forEach((r, i) => cents.set(r, shares ? Math.round(shares[i] * 100) : null));
     } else {
@@ -20651,8 +20702,8 @@ function _invComboOpen(st) {
     }
     all.forEach(r => {
       const b = box(r), c = cents.has(r) ? cents.get(r) : undefined;
-      b.disabled = busy || !byHand || c === undefined;
-      if (!byHand && !st.stored) b.value = c == null ? '' : String(c / 100);
+      b.disabled = busy || one || !byHand || c === undefined;
+      if (one || (!byHand && !st.stored)) b.value = c == null ? '' : String(c / 100);
       else if (!byHand && c === undefined) b.value = '';
       const pct = c != null && T ? (c / T * 100).toFixed(1) + '%' : '';
       r.querySelectorAll('[data-share]').forEach(el => { el.textContent = pct; });
@@ -20681,8 +20732,8 @@ function _invComboOpen(st) {
     }
     else if (T === null) why = 'The invoice total is not a number.';
     else if (!T) why = 'Enter the invoice total.';
-    else if (on.length < 2) why = 'A combined invoice covers two jobs or more: tick another. An invoice for one job is keyed on its card with + Add Invoice.';
-    else if (!byHand && !st.stored && !shares) why = 'None of the ticked jobs has a contract amount, so there is nothing to share it by: share it by hand.';
+    else if (on.length < 2 && !one) why = 'A combined invoice covers two jobs or more: tick another. An invoice for one job is keyed on its card with + Add Invoice.';
+    else if (!one && !byHand && !st.stored && !shares) why = 'None of the ticked jobs has a contract amount, so there is nothing to share it by: share it by hand.';
     else {
       const blank = on.find(r => cents.get(r) == null);
       const zero = on.find(r => cents.get(r) === 0);
@@ -20699,7 +20750,9 @@ function _invComboOpen(st) {
     ready = !why && !st.deleted;
     if (!busy) {
       const status = $('#inv-combo-status');
-      status.textContent = st.deleted ? '' : (why || `Saves a share on each of the ${on.length} jobs.`);
+      status.textContent = st.deleted ? '' : (why || (one
+        ? `Saves it on ${nameOf(on[0])} alone, as its own invoice for the whole ${_invMoney(T / 100)}.`
+        : `Saves a share on each of the ${on.length} jobs.`));
       status.classList.toggle('bad', !!why);
     }
     if (saveBtn) saveBtn.disabled = busy || !ready;
@@ -20710,14 +20763,27 @@ function _invComboOpen(st) {
     status.textContent = text;
     status.classList.toggle('bad', !!isBad);
   };
-  // A Save or a Delete out to the server: the dialog's controls held still.
+  // A Save or a Delete out to the server: the dialog's controls held still —
+  // the total's box too, whose figure typed then was dropped when the save
+  // landed. A share's box is paint()'s to lock or free.
   const hold = on => {
     busy = on;
     ov.querySelectorAll('input, button').forEach(el => {
       if (el.dataset.act === 'cancel' || el.dataset.act === 'close') el.disabled = on;
-      else if (el.type !== 'number') el.disabled = on;
+      else if (el.type !== 'number' || !el.closest('tr[data-job]')) el.disabled = on;
     });
     paint();
+  };
+  // After a Save or a Delete that leaves the dialog open: the focus, which
+  // fell to the page when its button was held, back on that button, so
+  // Enter tries again.
+  const refocus = el => {
+    if (!ov.isConnected) return;
+    const a = document.activeElement;
+    if (a && a !== document.body && ov.contains(a)) return;
+    const to = [el, saveBtn, $('[data-act="delete"]'), $('[data-act="cancel"]')]
+      .find(x => x && x.isConnected && ov.contains(x) && !x.disabled);
+    if (to) to.focus();
   };
 
   // The total, the jobs ticked and the way of sharing: by contract, shared
@@ -20835,13 +20901,34 @@ function _invComboOpen(st) {
 
   // What a refusal from the server's copies means for the dialog.
   const answer = (res, saving) => {
-    if (res.stop === 'read') { say('The jobs could not be read from the server, so nothing was saved. Try again.', true); return; }
-    if (res.stop === 'gone') {
-      alert(`${res.gone.length === 1 ? 'A job ticked has' : res.gone.length + ' jobs ticked have'} been deleted on another computer. `
-        + 'It is taken off this invoice, which is shared again among the rest: check it, then Save.');
-      rows().filter(r => res.gone.includes(r.dataset.job)).forEach(r => r.remove());
-      st.stored = false;
+    const done = saving ? 'saved' : 'deleted';
+    if (res.stop === 'read') { say(`The jobs could not be read from the server, so nothing was ${done}. Try again.`, true); return; }
+    if (res.stop === 'unsaved') {
+      const names = res.unsaved.map(id => _invComboName(_invComboJob(id))).join(', ');
+      say(`${names} ${res.unsaved.length === 1 ? 'is' : 'are'} not on the server yet (a save of ${res.unsaved.length === 1 ? 'it' : 'them'} has not landed), so nothing was ${done}. Try again in a moment.`, true);
+      return;
+    }
+    if (res.stop === 'gone' || res.stop === 'unsent') {
+      const gone = Array.isArray(res.gone) ? res.gone : [];
+      if (res.stop === 'gone') {
+        alert(`${gone.length === 1 ? 'A job ticked has' : gone.length + ' jobs ticked have'} been deleted on another computer. `
+          + 'It is taken off this invoice, which is shared again among the rest: check it, then Save.');
+      }
+      if (gone.length) {
+        rows().filter(r => gone.includes(r.dataset.job)).forEach(r => r.remove());
+        st.lost = true;
+        st.stored = false;
+      }
       paint();
+      // Nothing of it reached the server: the dialog stays as keyed, to try again.
+      if (res.stop === 'unsent') say(`Nothing was ${done}: the server could not be reached. Try again.`, true);
+      return;
+    }
+    if (res.stop === 'behind') {
+      alert('A job this invoice covers was added on another computer since this page last read the jobs, so nothing was saved. '
+        + 'The jobs are read again now, and the invoice opens again as it stands.');
+      close();
+      _invComboReload(st.cid, st.projId);
       return;
     }
     if (res.stop === 'changed') {
@@ -20891,17 +20978,19 @@ function _invComboOpen(st) {
       total: on.reduce((s, r) => s + cents.get(r), 0) / 100,
       by: st.by,
     };
+    const was = document.activeElement;
     hold(true);
     say('Saving…', false);
     let res;
     try { res = await _invComboSave(st, parts, fields); }
     catch (err) { console.warn('[invoices] combined save:', err && err.message); res = { stop: 'read' }; }
     hold(false);
-    if (ov.isConnected) answer(res, true);
+    if (ov.isConnected) { answer(res, true); refocus(was); }
   });
   const del = $('[data-act="delete"]');
   if (del) del.addEventListener('click', async () => {
     if (busy) return;
+    const was = document.activeElement;
     hold(true);
     say('Deleting…', false);
     let res;
@@ -20909,8 +20998,9 @@ function _invComboOpen(st) {
     catch (err) { console.warn('[invoices] combined delete:', err && err.message); res = { stop: 'read' }; }
     hold(false);
     if (!ov.isConnected) return;
-    if (res.stop === 'asked') { paint(); return; }
+    if (res.stop === 'asked') { paint(); refocus(was); return; }
     answer(res, false);
+    refocus(was);
   });
 
   paint();
@@ -20942,38 +21032,152 @@ window.addEventListener('beforeunload', e => {
 });
 
 /** A job's invoices written alone, onto the server's own copy of the job (a
- *  PATCH merges them in): its invoices, its Invoiced to Date and the marks
- *  of combined invoices deleted, and nothing else of it. Counts as a save of
- *  the job out (_projSavesPending). Resolves to whether it landed. */
+ *  PATCH merges them in): of its invoices, its Invoiced to Date and the marks
+ *  of combined invoices deleted, those `fields` holds, and nothing else of
+ *  it. Counts as a save of the job out (_projSavesPending). Resolves to 'ok';
+ *  'gone', the server holding no job there to write into — deleted; or
+ *  'failed'. */
 function _invComboPatch(id, fields) {
   const sent = fetch(`${API_BASE}/data/fct_project_${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
     body: JSON.stringify({ fields }),
   }).then(r => {
-    if (!r.ok) {
-      console.warn(`[invoices] PATCH fct_project_${id} failed: HTTP ${r.status}`);
-      if (r.status === 401) _showSaveError(true);
-    }
-    return r.ok;
-  }, err => { console.warn(`[invoices] PATCH fct_project_${id} failed:`, err && err.message); return false; });
+    if (r.ok) return 'ok';
+    if (r.status === 404) return 'gone';
+    console.warn(`[invoices] PATCH fct_project_${id} failed: HTTP ${r.status}`);
+    if (r.status === 401) _showSaveError(true);
+    return 'failed';
+  }, err => { console.warn(`[invoices] PATCH fct_project_${id} failed:`, err && err.message); return 'failed'; });
   return _bidSaveOut(id, sent);
 }
 
-/** The jobs' invoices, as read from the server and changed, taken into the
- *  jobs in hand — their invoices, Invoiced to Date and the marks of combined
- *  invoices deleted, and nothing else of them, which this page may be in the
- *  middle of changing. */
-function _invComboAdopt(copies) {
-  copies.forEach((c, id) => {
+/** What of a job a combined invoice changes, copied: its invoices, its
+ *  Invoiced to Date and the marks of combined invoices deleted, each left out
+ *  where the job has none. */
+function _invComboFields(c) {
+  const f = {};
+  ['invoices', 'invoiced', 'invoiceCombosGone'].forEach(k => {
+    if (c && c[k] !== undefined) f[k] = JSON.parse(JSON.stringify(c[k]));
+  });
+  return f;
+}
+
+/** A value as text, its objects' keys in order: two copies of a line, one
+ *  read from the server and one made here, compared. */
+function _invComboKey(v) {
+  return JSON.stringify(v === undefined ? null : v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.keys(x).sort().reduce((o, key) => { o[key] = x[key]; return o; }, {}) : x));
+}
+
+/** A job's invoices, as lines — its Invoiced to Date figure as one, for a job
+ *  keyed in before invoices had lines — to compare. */
+const _invComboLines = f => _invLines(f).map(({ legacy, ...l }) => l);
+
+/** Jobs' invoices as the server now holds them, taken into the jobs in hand:
+ *  `fields`, a Map of job id to its _invComboFields — their invoices, Invoiced
+ *  to Date and the marks of combined invoices deleted, and nothing else of
+ *  them, which this page may be in the middle of changing. */
+function _invComboAdopt(fields) {
+  fields.forEach((f, id) => {
     const p = _invComboJob(id);
     if (!p) return;
     ['invoices', 'invoiced', 'invoiceCombosGone'].forEach(k => {
-      if (c[k] === undefined) delete p[k];
-      else p[k] = JSON.parse(JSON.stringify(c[k]));
+      if (f[k] === undefined) delete p[k];
+      else p[k] = JSON.parse(JSON.stringify(f[k]));
     });
   });
   try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+}
+
+/** Jobs `ids` read afresh from the server: { copies, deleted, unsaved } —
+ *  `copies`, a Map of id to the server's copy of each job it holds;
+ *  `deleted`, the jobs it holds deleted (deleteProject leaves null there,
+ *  which the read hands back), and any job not in hand it holds nothing for;
+ *  `unsaved`, jobs in hand it holds nothing for at all, their first save not
+ *  landed. null when the read failed. */
+async function _invComboRead(ids) {
+  const got = await apiBatchGetChecked(ids.map(id => 'fct_project_' + id));
+  if (!got || !got.ok) return null;
+  const values = got.values || {};
+  const copies = new Map(), deleted = [], unsaved = [];
+  ids.forEach(id => {
+    const k = 'fct_project_' + id, v = values[k];
+    if (v && typeof v === 'object' && !Array.isArray(v) && v.id != null) copies.set(id, v);
+    else if (Object.prototype.hasOwnProperty.call(values, k) || !_invComboJob(id)) deleted.push(id);
+    else unsaved.push(id);
+  });
+  return { copies, deleted, unsaved };
+}
+
+/** Jobs deleted on another computer, taken off this page as deleteProject
+ *  takes a job off: kept, this page's next stamp of the job list listed them
+ *  again, and its next read of the jobs saved them back from its own copy. */
+function _invComboDrop(ids) {
+  const out = new Set((ids || []).map(String));
+  if (!out.size || !projectsList.some(p => p && out.has(String(p.id)))) return;
+  out.forEach(id => { if (_saveProjTimers[id]) { clearTimeout(_saveProjTimers[id]); delete _saveProjTimers[id]; } });
+  projectsList = projectsList.filter(p => !(p && out.has(String(p.id))));
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  if (typeof renderProjectsTab === 'function') renderProjectsTab();
+}
+
+/** What a change did to a job's invoices, from `was` to `now`
+ *  (_invComboFields), to do again on a copy read later: the lines it took
+ *  off and put on, by id, and the marks it made — with the lines and marks
+ *  as they were. */
+function _invComboDiff(was, now) {
+  const before = new Map(_invComboLines(was).map(l => [String(l.id), l]));
+  const after = _invComboLines(now);
+  const marks = f => (f.invoiceCombosGone && typeof f.invoiceCombosGone === 'object' ? f.invoiceCombosGone : {});
+  const ga = marks(was), gb = marks(now);
+  return {
+    before, marksBefore: ga,
+    drop: [...before.keys()].filter(id => !after.some(l => String(l.id) === id)),
+    put: after.filter(l => _invComboKey(before.get(String(l.id))) !== _invComboKey(l)),
+    marks: Object.keys(gb).filter(k => _invComboKey(ga[k]) !== _invComboKey(gb[k])).map(k => [k, gb[k]]),
+  };
+}
+
+/** Change `d` (_invComboDiff) made again on `f`, a job's invoices read
+ *  afresh: the job's invoices then (_invComboFields), every other invoice of
+ *  it as read — or null where a line or mark it changes has itself changed
+ *  since it was first read, by a colleague's save in between, which it does
+ *  not undo. */
+function _invComboRedo(f, d) {
+  const p = JSON.parse(JSON.stringify(f));
+  const list = _invOwn(p);
+  const at = id => list.find(l => String(l.id) === String(id));
+  const asWas = (x, id) => _invComboKey(x) === _invComboKey(d.before.get(String(id)));
+  for (const id of d.drop) { const x = at(id); if (x && !asWas(x, id)) return null; }
+  for (const l of d.put) { const x = at(l.id); if (x && !asWas(x, l.id) && _invComboKey(x) !== _invComboKey(l)) return null; }
+  const marks = p.invoiceCombosGone && typeof p.invoiceCombosGone === 'object' ? p.invoiceCombosGone : {};
+  for (const [k, m] of d.marks) {
+    if (marks[k] !== undefined && _invComboKey(marks[k]) !== _invComboKey(d.marksBefore[k]) && _invComboKey(marks[k]) !== _invComboKey(m)) return null;
+  }
+  for (let i = list.length - 1; i >= 0; i--) if (d.drop.includes(String(list[i].id))) list.splice(i, 1);
+  d.put.forEach(l => {
+    const c = JSON.parse(JSON.stringify(l));
+    const i = list.findIndex(x => String(x.id) === String(l.id));
+    if (i >= 0) list[i] = c; else list.push(c);
+  });
+  if (d.marks.length) p.invoiceCombosGone = { ...marks, ...Object.fromEntries(d.marks) };
+  _invSync(p);
+  return _invComboFields(p);
+}
+
+/** What of a job's invoices is sent, from `was`, as the server has it, to
+ *  `now`: its invoices and Invoiced to Date where they differ, its marks
+ *  where they do, and nothing where nothing does. */
+function _invComboSend(was, now) {
+  const out = {};
+  if (_invComboKey(_invComboLines(was)) !== _invComboKey(_invComboLines(now))
+    || String(was.invoiced == null ? '' : was.invoiced) !== String(now.invoiced == null ? '' : now.invoiced)) {
+    out.invoices = Array.isArray(now.invoices) ? now.invoices : _invComboLines(now);
+    out.invoiced = now.invoiced == null ? '' : now.invoiced;
+  }
+  if (_invComboKey(was.invoiceCombosGone) !== _invComboKey(now.invoiceCombosGone)) out.invoiceCombosGone = now.invoiceCombosGone || {};
+  return out;
 }
 
 /** One change to combined invoices, made on the server's own copies of the
@@ -20981,18 +21185,27 @@ function _invComboAdopt(copies) {
  *   1. this page's saves of those jobs first — one waiting out its pause sent
  *      now, one out awaited — so the server's copy has them, and none lands
  *      after this change and takes it back;
- *   2. the jobs read afresh from the server;
- *   3. `plan(copies)` — copies a Map of id to the server's copy of each job,
- *      a job the server no longer holds missing — checks them and changes
- *      them in place: { stop } to change nothing, or { touched: [ids], … };
- *   4. what was read taken into the jobs in hand, changed (_invComboAdopt);
- *   5. on each job touched, its invoices written alone (_invComboPatch), so
- *      nothing else of the job, which a colleague may have changed, is
- *      written over; a job that fails is tried once more, then named;
+ *   2. the jobs read afresh from the server (_invComboRead) — nothing done
+ *      where one in hand is not on the server yet; one deleted on another
+ *      computer taken off this page (_invComboDrop);
+ *   3. `plan(copies, seen)` — copies a Map of id to the server's copy of each
+ *      job, a job it no longer holds missing; `seen.read`, every id read, and
+ *      `seen.deleted`, those found deleted — checks them and changes them in
+ *      place: { stop } to change nothing, or { touched: [ids], … };
+ *   4. on each job touched, what changed of its invoices written alone
+ *      (_invComboPatch), so nothing else of the job, which a colleague may
+ *      have changed, is written over. A job that fails is read afresh a
+ *      little later and the change made again on it (_invComboRedo), so a
+ *      colleague's save in the pause stands; then it is named. One deleted
+ *      meanwhile is taken off this page;
+ *   5. into the jobs in hand: each job written, as written, and each not, as
+ *      the server has it (_invComboAdopt). Where no job was written, nothing
+ *      of the change was: { stop: 'unsent', gone };
  *   6. the job list's stamp, once, so other pages read the jobs again.
  *  Every job counts as having a save out throughout, so the jobs poll and any
  *  read of the jobs wait for it. Resolves to plan's answer, with `failed`,
- *  the jobs whose invoices did not save. */
+ *  the jobs whose invoices did not save, and `gone`, those deleted as it
+ *  saved. */
 async function _invComboWrite(ids, plan) {
   ids = [...new Set(ids.filter(id => id != null && id !== '').map(String))];
   let release, stamp = false;
@@ -21015,29 +21228,53 @@ async function _invComboWrite(ids, plan) {
     });
     ids.forEach(id => { const p = _invComboJob(id); if (p) _bidSaveOut(p.id, gate); });
     await Promise.all(before.map(pr => Promise.resolve(pr).catch(() => {})));
-    const got = await apiBatchGetChecked(ids.map(id => 'fct_project_' + id));
-    if (!got || !got.ok) return { stop: 'read' };
-    const copies = new Map();
-    ids.forEach(id => {
-      const v = got.values && got.values['fct_project_' + id];
-      if (v && typeof v === 'object' && !Array.isArray(v) && v.id != null) copies.set(id, v);
-    });
-    const res = plan(copies) || { stop: 'nothing' };
-    _invComboAdopt(copies);
+    const got = await _invComboRead(ids);
+    if (!got) return { stop: 'read' };
+    _invComboDrop(got.deleted);
+    if (got.unsaved.length) return { stop: 'unsaved', unsaved: got.unsaved };
+    const { copies } = got;
+    // Each job as read: what the server has of it, for a job not written.
+    const was = new Map([...copies].map(([id, c]) => [id, _invComboFields(c)]));
+    const res = plan(copies, { read: new Set(ids), deleted: new Set(got.deleted) }) || { stop: 'nothing' };
     _projSaveSeq++;
-    if (res.stop || !Array.isArray(res.touched) || !res.touched.length) return res;
-    const send = list => Promise.all(list.map(id => {
-      const c = copies.get(String(id));
-      if (!c) return Promise.resolve(null);
-      const fields = { invoices: Array.isArray(c.invoices) ? c.invoices : [], invoiced: c.invoiced == null ? '' : c.invoiced };
-      if (c.invoiceCombosGone) fields.invoiceCombosGone = c.invoiceCombosGone;
-      return _invComboPatch(id, fields).then(ok => (ok ? null : String(id)), () => String(id));
-    })).then(xs => xs.filter(Boolean));
-    let failed = await send(res.touched);
-    // Once more, a little later: a connection lost for a moment.
-    if (failed.length) { await new Promise(r => setTimeout(r, 2500)); failed = await send(failed); }
+    if (res.stop || !Array.isArray(res.touched) || !res.touched.length) { _invComboAdopt(was); return res; }
+    const touched = [...new Set(res.touched.map(String))].filter(id => copies.has(id));
+    const now = new Map(touched.map(id => [id, _invComboFields(copies.get(id))]));
+    const diffs = new Map(touched.map(id => [id, _invComboDiff(was.get(id), now.get(id))]));
+    const landed = new Set(), gone = new Set();
+    const send = async list => {
+      const fails = [];
+      await Promise.all(list.map(async id => {
+        const f = _invComboSend(was.get(id), now.get(id));
+        const a = Object.keys(f).length ? await _invComboPatch(id, f) : 'ok';
+        if (a === 'ok') landed.add(id); else if (a === 'gone') gone.add(id); else fails.push(id);
+      }));
+      return fails;
+    };
+    let failed = await send(touched);
+    if (failed.length) {
+      // Once more, a little later — a connection lost for a moment — on the
+      // job as the server then has it: sent again as first read, it took off
+      // an invoice a colleague saved on the job in the pause.
+      await new Promise(r => setTimeout(r, 2500));
+      const again = await _invComboRead(failed);
+      if (again) {
+        const retry = [], kept = [];
+        failed.forEach(id => {
+          const c = again.copies.get(id);
+          if (!c) { if (again.deleted.includes(id)) gone.add(id); else kept.push(id); return; }
+          was.set(id, _invComboFields(c));
+          const redo = _invComboRedo(was.get(id), diffs.get(id));
+          if (redo) { now.set(id, redo); retry.push(id); } else kept.push(id);
+        });
+        failed = [...kept, ...await send(retry)];
+      }
+    }
+    _invComboDrop([...gone]);
+    _invComboAdopt(new Map([...was].filter(([id]) => !gone.has(id)).map(([id, f]) => [id, landed.has(id) ? now.get(id) : f])));
+    if (!landed.size) return { stop: 'unsent', gone: [...gone] };
     stamp = true;
-    return { ...res, failed };
+    return { ...res, failed, gone: [...gone] };
   } finally {
     if (stamp) saveProjectIndex();
     _invComboSaving--;
@@ -21046,15 +21283,25 @@ async function _invComboWrite(ids, plan) {
 }
 
 /** The jobs a combined save or delete did not reach, named, with the way to
- *  put it right — for a Save, to save it again; for a Delete, to delete what
- *  is left. */
-function _invComboFailed(ids, kind) {
-  if (!ids || !ids.length) return;
-  const names = ids.map(id => _invComboName(_invComboJob(id)));
-  const list = names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
-  _showSaveError(false, kind === 'delete'
-    ? `The combined invoice was not taken off ${list}. Reload the page: its share there shows as left over, and Edit, then Delete, takes it off.`
-    : `The combined invoice did not save on ${list}. Reload the page: its shares show as out of step, and Edit, then Save, on any of them puts them right.`, false);
+ *  put it right — for a Save, to save it again; for a Delete, to take off
+ *  what is left — and, for a Save, jobs deleted on another computer as it
+ *  saved, their shares with them. */
+function _invComboFailed(ids, kind, gone) {
+  const names = list => {
+    const n = list.map(id => _invComboName(_invComboJob(id)));
+    return n.length === 1 ? n[0] : n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1];
+  };
+  const say = [];
+  if (ids && ids.length) {
+    say.push(kind === 'delete'
+      ? `The combined invoice was not taken off ${names(ids)}. Reload the page: what is left of it there is marked left over, with the way to take it off.`
+      : `The combined invoice did not save on ${names(ids)}. Reload the page: its shares show as out of step, and Edit, then Save, on any of them puts them right.`);
+  }
+  if (kind !== 'delete' && gone && gone.length) {
+    say.push(`${gone.length === 1 ? 'A job it covers was' : gone.length + ' jobs it covers were'} deleted on another computer as it saved, `
+      + `${gone.length === 1 ? 'its share' : 'their shares'} with ${gone.length === 1 ? 'it' : 'them'}: Edit, then Save, on another of its jobs shares the invoice again.`);
+  }
+  if (say.length) _showSaveError(false, say.join(' '), false);
 }
 
 /** The jobs a change to combined invoice `cid` may touch, as the page sees
@@ -21071,6 +21318,19 @@ function _invComboAround(cid) {
   return ids;
 }
 
+/** The jobs read again from the server, as the jobs poll reads them, then
+ *  combined invoice `cid` opened again as it then stands: for a dialog that
+ *  showed a job this page had not read yet as one deleted. */
+async function _invComboReload(cid, projId) {
+  let ok = false;
+  try { ok = await loadProjects(); } catch (err) { console.warn('[invoices] reading the jobs again:', err && err.message); }
+  if (typeof renderProjectsTab === 'function') renderProjectsTab();
+  if (!ok) { alert('The jobs could not be read again just now. Reload the page, then open the invoice again.'); return; }
+  const now = _invComboState(cid);
+  const back = now && (now.pieces.find(x => String(x.p.id) === String(projId)) || now.pieces[0]);
+  if (back) _invComboOpenSaved(cid, back.p, String(back.line.id));
+}
+
 /** Saves combined invoice `st` as the dialog has it: `parts` [{ id, amount }]
  *  the jobs it covers, two or more, and their shares, `fields` its date,
  *  number, note, total and way of sharing — on the server's copies of the
@@ -21079,39 +21339,54 @@ function _invComboAround(cid) {
  *  share put back as an invoice of its own by an older copy of the job),
  *  else the invoice being split, else a new line — never a second line for
  *  one job. It is taken off every job it no longer covers, and the invoice
- *  it was split from off that job, if that job is no longer covered. Resolves
- *  to { done, lineId, failed } — lineId the line on the job it was opened
- *  from — or { stop } and why: 'gone' with `gone`, jobs ticked the server no
- *  longer holds; 'changed' or 'deleted', on another computer since it was
- *  opened; 'source-…', the invoice being split changed, deleted or split
- *  there; 'read', the jobs could not be read. */
+ *  it was split from off that job, if that job is no longer covered.
+ *  One job, for an invoice being changed that has lost every other job it
+ *  covered to deletions on another computer: that job takes the whole of it,
+ *  as a new invoice of its own, and the combined invoice is taken off every
+ *  job and marked deleted on each, as Delete leaves it.
+ *  Resolves to { done, lineId, failed } — lineId the line on the job it was
+ *  opened from — or { stop } and why: 'gone' with `gone`, jobs ticked the
+ *  server no longer holds; 'changed' or 'deleted', on another computer since
+ *  it was opened; 'behind', covering a job this page has not read yet;
+ *  'source-…', the invoice being split changed, deleted or split there;
+ *  'one', one job ticked where two are needed; as _invComboWrite's. */
 async function _invComboSave(st, parts, fields) {
   if (!perm.canEdit) return { stop: 'perm' };
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return { stop: 'unloaded' }; }
-  if (!Array.isArray(parts) || parts.length < 2) return { stop: 'one' };
+  if (!Array.isArray(parts) || !parts.length || (parts.length < 2 && st.mode !== 'edit')) return { stop: 'one' };
   const missing = parts.filter(x => !_invComboJob(x.id)).map(x => String(x.id));
   if (missing.length) return { stop: 'gone', gone: missing };
   if (!st.cid && !st.newId) st.newId = uid();
   const cid = st.cid || st.newId;
   const ids = [...parts.map(x => x.id), st.projId, ..._invComboAround(st.cid)];
-  const res = await _invComboWrite(ids, copies => {
+  const res = await _invComboWrite(ids, (copies, seen) => {
     const all = [...copies.values()];
     const job = id => copies.get(String(id)) || null;
+    const isMine = l => { const c = _invComboOf(l); return !!c && String(c.id) === String(cid); };
     const gone = parts.filter(x => !job(x.id)).map(x => String(x.id));
     if (gone.length) return { stop: 'gone', gone };
-    let rev = 1, prior = null;
+    let rev = 1, prior = null, lost = [];
     if (st.mode === 'edit') {
       const now = _invComboState(cid, all, job);
       if (!now) return { stop: 'deleted' };
       const goneSince = now.gone && (!st.goneBase || _invComboAfter(now.gone, st.goneBase)) && !_invComboAfter(now.combo, now.gone);
       if (goneSince || now.deleted) return { stop: 'deleted' };
-      // Changed since it was opened, or covering a job this read did not take
-      // in: what was shown is not what it now is.
       if (!_invComboSame(now.combo, st.base)) return { stop: 'changed' };
-      if ((Array.isArray(now.combo.jobs) ? now.combo.jobs : []).some(j => !copies.has(String(j.id)) && _invComboJob(j.id))) return { stop: 'changed' };
+      const covers = (Array.isArray(now.combo.jobs) ? now.combo.jobs : []).map(j => String(j.id));
+      // Covering a job this read did not take in: what was shown is not what
+      // it now is.
+      if (covers.some(id => !seen.read.has(id))) return { stop: 'changed' };
+      // Covering a job the server holds that this page has not read yet,
+      // added on another computer: the dialog showed it as no longer in the
+      // job list, and Save took its share off.
+      const shownGone = new Set((st.missing || []).map(j => String(j.id)));
+      if (covers.some(id => copies.has(id) && (shownGone.has(id) || !_invComboJob(id)))) return { stop: 'behind' };
+      // Deleted on another computer, their shares with them.
+      lost = covers.filter(id => !copies.has(id));
       prior = now.combo;
       rev = Math.max(Number(prior.rev) || 0, Number(now.gone && now.gone.rev) || 0) + 1;
     }
+    if (parts.length < 2 && !lost.length) return { stop: 'one' };
     let from = prior && prior.from ? { job: String(prior.from.job), line: String(prior.from.line) } : null;
     if (st.mode === 'split') {
       const src = job(st.projId);
@@ -21120,23 +21395,47 @@ async function _invComboSave(st, parts, fields) {
       const was = st.src || {};
       if (_invAmount(l.amount) !== _invAmount(was.amount) || _invDate(l) !== (was.date || '')
         || String(l.number || '') !== (was.number || '') || String(l.note || '') !== (was.note || '')) return { stop: 'source-changed' };
-      if (_invComboFromOf(src, l, all)) return { stop: 'source-split' };
+      if (_invComboFromOf(src, l, all) || _invComboDeletedFrom(src, l, all)) return { stop: 'source-split' };
       from = { job: String(src.id), line: String(l.id) };
+    }
+    // The invoice it was split from, back whole on its job, comes off it.
+    const offFrom = keepFrom => {
+      const fj = from ? job(from.job) : null;
+      if (!fj || (keepFrom && keepFrom(fj))) return null;
+      const list = _invOwn(fj);
+      const i = list.findIndex(l => !_invComboOf(l) && String(l.id) === String(from.line));
+      if (i < 0) return null;
+      list.splice(i, 1);
+      return fj;
+    };
+    if (parts.length < 2) {
+      // The one job left: the whole invoice, a new invoice of its own — not
+      // the line its share was on, which an older copy could put back as a
+      // share — and the combined invoice off every job, marked deleted on
+      // each, so a share an older copy puts back is known for a leftover.
+      const keep = job(parts[0].id);
+      const mark = { rev, at: new Date().toISOString(), ...(from ? { from } : {}) };
+      const changed = new Set([keep]);
+      all.forEach(p => {
+        if (Array.isArray(p.invoices) && p.invoices.some(isMine)) { p.invoices = p.invoices.filter(l => !isMine(l)); changed.add(p); }
+        _invComboMarkGone(p, String(cid), mark);
+      });
+      const fj = offFrom(null);
+      if (fj) changed.add(fj);
+      const line = { id: uid(), date: fields.date, amount: String(fields.total), number: fields.number, note: fields.note };
+      _invOwn(keep).push(line);
+      changed.forEach(p => _invSync(p));
+      return { touched: all.map(p => String(p.id)), lineId: String(keep.id) === String(st.projId) ? String(line.id) : '' };
     }
     const touched = new Set();
     const covered = parts.map(x => ({ p: job(x.id), amount: x.amount }));
     const isCovered = p => covered.some(j => j.p === p);
-    const isMine = l => { const c = _invComboOf(l); return !!c && String(c.id) === String(cid); };
     // The invoice it was split from leaves its job where that job is not
     // covered: its money goes to the jobs that are. An Invoiced to Date
     // figure, for a job keyed in before invoices had lines, is written out
     // as a line first.
-    const fromJob = from ? job(from.job) : null;
-    if (fromJob && !isCovered(fromJob)) {
-      const list = _invOwn(fromJob);
-      const i = list.findIndex(l => !_invComboOf(l) && String(l.id) === String(from.line));
-      if (i >= 0) { list.splice(i, 1); touched.add(fromJob); }
-    }
+    const fj = offFrom(isCovered);
+    if (fj) touched.add(fj);
     // Off every job it no longer covers, and off a job carrying it twice but
     // for one share.
     all.forEach(p => {
@@ -21182,15 +21481,18 @@ async function _invComboSave(st, parts, fields) {
   });
   ids.forEach(id => { const p = _invComboJob(id); if (p) _invRender(p); });
   if (res.stop) return res;
-  _invComboFailed(res.failed, 'save');
+  _invComboFailed(res.failed, 'save', res.gone);
   return { done: true, lineId: res.lineId, failed: res.failed || [] };
 }
 
 /** Delete in the dialog: the invoice off every job that carries a share of
  *  it — and the invoice it was split from, if an older copy put that back
- *  whole — once asked, and marked deleted on each; on the server's copies
- *  of the jobs (_invComboWrite). Resolves to { done, failed } or { stop }:
- *  'asked', the question answered No; or as _invComboSave's. */
+ *  whole — once asked; on the server's copies of the jobs (_invComboWrite).
+ *  It is marked deleted on every job read — those carrying a share, those it
+ *  covers that have lost theirs, the one it was split from — with the
+ *  invoice it was split from, so a share, or that invoice, an older copy of
+ *  any of them puts back is known for a leftover. Resolves to { done, failed }
+ *  or { stop }: 'asked', the question answered No; or as _invComboSave's. */
 async function _invComboDelete(st) {
   if (!perm.canEdit) return { stop: 'perm' };
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return { stop: 'unloaded' }; }
@@ -21200,29 +21502,27 @@ async function _invComboDelete(st) {
   const n = new Set(now.pieces.map(x => x.p)).size;
   if (!confirm(`Delete the invoice${num ? ' ' + num : ''} for ${_invMoney(_invAmount(c.total))}`
       + `${d ? ` dated ${d.slice(5, 7)}/${d.slice(8, 10)}/${d.slice(0, 4)}` : ''} from ${n === 1 ? 'its job' : `all ${n} jobs`}?`)) return { stop: 'asked' };
-  const res = await _invComboWrite([st.projId, ..._invComboAround(st.cid)], copies => {
+  const res = await _invComboWrite([st.projId, ..._invComboAround(st.cid)], (copies, seen) => {
     const all = [...copies.values()];
     const job = id => copies.get(String(id)) || null;
     const fresh = _invComboState(st.cid, all, job);
     if (!fresh) return { touched: [] };
     if (!_invComboSame(fresh.combo, st.base)) return { stop: 'changed' };
-    if ((Array.isArray(fresh.combo.jobs) ? fresh.combo.jobs : []).some(j => !copies.has(String(j.id)) && _invComboJob(j.id))) return { stop: 'changed' };
-    const mark = { rev: Math.max(Number(fresh.combo.rev) || 0, Number(fresh.gone && fresh.gone.rev) || 0) + 1, at: new Date().toISOString() };
-    const touched = new Set();
-    fresh.pieces.forEach(({ p, line }) => {
-      p.invoices = p.invoices.filter(l => l !== line);
-      _invComboMarkGone(p, String(st.cid), mark);
-      touched.add(p);
-    });
+    if ((Array.isArray(fresh.combo.jobs) ? fresh.combo.jobs : []).some(j => !seen.read.has(String(j.id)))) return { stop: 'changed' };
     const f = fresh.combo.from;
+    const mark = { rev: Math.max(Number(fresh.combo.rev) || 0, Number(fresh.gone && fresh.gone.rev) || 0) + 1, at: new Date().toISOString(),
+                   ...(f ? { from: { job: String(f.job), line: String(f.line) } } : {}) };
+    const changed = new Set();
+    fresh.pieces.forEach(({ p, line }) => { p.invoices = p.invoices.filter(l => l !== line); changed.add(p); });
     const fj = f ? job(f.job) : null;
     if (fj && _invComboPlain(fj, f.line)) {
       const list = _invOwn(fj);
       const i = list.findIndex(l => !_invComboOf(l) && String(l.id) === String(f.line));
-      if (i >= 0) { list.splice(i, 1); _invComboMarkGone(fj, String(st.cid), mark); touched.add(fj); }
+      if (i >= 0) { list.splice(i, 1); changed.add(fj); }
     }
-    touched.forEach(p => _invSync(p));
-    return { touched: [...touched].map(p => String(p.id)) };
+    all.forEach(p => _invComboMarkGone(p, String(st.cid), mark));
+    changed.forEach(p => _invSync(p));
+    return { touched: all.map(p => String(p.id)) };
   });
   [st.projId, ..._invComboAround(st.cid), ...now.pieces.map(x => x.p.id)].forEach(id => { const p = _invComboJob(id); if (p) _invRender(p); });
   if (res.stop) return res;

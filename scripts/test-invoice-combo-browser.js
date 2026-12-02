@@ -117,7 +117,13 @@ async function openPage(browser, store, user = ADMIN, ctxOpts = {}) {
     if (p === '/api/job-overtime') return json({ jobs: {} });
     if (p === '/api/data/_batch') {
       const keys = (u.searchParams.get('keys') || '').split(','), values = {};
-      keys.forEach(k => { if (store.blobs[k]) values[k] = clone(store.blobs[k]); });
+      // A job read: held while the test holds it, refused while it says so.
+      if (keys.some(k => k.startsWith('fct_project_'))) {
+        if (store.hold) await store.hold;
+        if (store.batchFail) return json({ error: 'down' }, 500);
+      }
+      // A job deleted is null there, as deleteProject leaves it, and read back so.
+      keys.forEach(k => { if (store.blobs[k] !== undefined) values[k] = clone(store.blobs[k]); });
       if (keys.includes('fct_lists')) values.fct_lists = { equipment: [], employees: [], suppliers: [] };
       return json({ values });
     }
@@ -130,13 +136,16 @@ async function openPage(browser, store, user = ADMIN, ctxOpts = {}) {
       try { store.blobs[k] = JSON.parse(req.postData() || '{}').value; store.puts.push(k); } catch { /* kept */ }
       return json({ ok: true });
     }
-    // As the server does: the fields merged into the job it holds, a job it
-    // no longer holds left alone.
+    // As the server does: the fields merged into the job it holds, and into
+    // nothing else — a job deleted (null) answers 404. Every one refused
+    // while the test says so.
     if (m === 'PATCH' && p.startsWith('/api/data/fct_project_')) {
       const k = decodeURIComponent(p.slice('/api/data/'.length));
+      if (store.patchFail) return json({ error: 'down' }, 500);
+      const b = store.blobs[k];
+      if (!b || typeof b !== 'object' || Array.isArray(b)) return json({ error: 'Not found' }, 404);
       try {
-        const f = JSON.parse(req.postData() || '{}').fields || {};
-        if (store.blobs[k] && typeof store.blobs[k] === 'object') Object.assign(store.blobs[k], clone(f));
+        Object.assign(b, clone(JSON.parse(req.postData() || '{}').fields || {}));
         store.patches.push(k);
       } catch { /* kept */ }
       return json({ ok: true });
@@ -213,6 +222,168 @@ async function financials(page, preset) {
     });
     return out;
   });
+}
+
+// A combined invoice as saved: its share on each job in `store`, on line
+// 's-<cid>-<job>'.
+function putCombo(store, cid, number, total, by, parts, rev = 1, at = '2026-05-01T00:00:00.000Z') {
+  const jobs = parts.map(([id, amount]) => ({ id, amount: String(amount), line: `s-${cid}-${id}` }));
+  parts.forEach(([id, amount]) => {
+    const b = store.blobs['fct_project_' + id];
+    const line = { id: `s-${cid}-${id}`, date: '2026-05-01', amount: String(amount), number, note: '',
+                   combo: { id: cid, rev, total: String(total), by, jobs: jobs.map(j => ({ ...j })), at } };
+    b.invoices = (b.invoices || []).filter(l => !(l.combo && l.combo.id === cid)).concat([line]);
+    b.invoiced = String(b.invoices.reduce((t, l) => t + Number(l.amount || 0), 0));
+  });
+}
+// A job deleted on another computer, as deleteProject does it: null left
+// where it was stored, and the job off the job list.
+function deleteOn(store, id) {
+  store.blobs['fct_project_' + id] = null;
+  store.index = { ids: store.index.ids.filter(x => x !== id), _ts: store.index._ts + 1 };
+}
+const tagOf = (page, id, line) => page.evaluate(([id, line]) => {
+  const t = document.querySelector(`#inv-block-${id} tr[data-inv="${line}"] .inv-combo-tag`);
+  return t ? t.textContent.replace(/\s+/g, ' ').trim() : '';
+}, [id, line]);
+const isOn = (page, act) => page.evaluate(a => !!document.activeElement && document.activeElement.dataset.act === a, act);
+
+/* Jobs deleted on another computer, a read or the writes refused, a job this
+   page has not read yet: what the review after the first rework found. */
+async function deletions(browser) {
+  console.log('\n══════════ jobs deleted elsewhere, writes lost ══════════');
+  const store = makeStore();
+  putCombo(store, 'c9', 'HF-9', 330000, 'contract', [['bb', 110000], ['sb', 165000], ['sc', 55000]]);
+  const o = await openPage(browser, store);
+  const { page } = o;
+  const dialogs = [];
+  page.on('dialog', d => { dialogs.push(d.message()); d.accept().catch(() => {}); });
+  try {
+    await pollNow(page);   // the poll records the job list, as a page's first minute does
+    await quiet(page);
+    await openCard(page, 'bb');
+    await page.click('#inv-block-bb tr[data-inv="s-c9-bb"] .inv-combo-edit');
+    await page.waitForSelector(DLG);
+    // A colleague deletes Soccer; this page has not read the jobs since.
+    deleteOn(store, 'sc');
+    let letGo;
+    store.hold = new Promise(r => { letGo = r; });
+    await page.focus(`${DLG} [data-act="save"]`);
+    await page.keyboard.press('Enter');
+    await until(() => status(page).then(t => /Saving/.test(t)));
+    const free = await page.evaluate(() => [...document.querySelectorAll('#inv-combo-dlg input, #inv-combo-dlg button')]
+      .filter(el => !el.disabled).map(el => el.id || el.dataset.act || el.type));
+    ok('while "Saving…" nothing in the dialog takes a key — the total\'s box too, whose figure typed then was dropped', free.length === 0, JSON.stringify(free));
+    store.hold = null;
+    letGo();
+    await until(() => dialogs.length > 0 && page.evaluate(() => !document.querySelector('#inv-combo-rows tr[data-job="sc"]')));
+    const rowsNow = await page.$$eval('#inv-combo-rows tr[data-job]', t => t.map(r => r.dataset.job));
+    ok('Save with a job ticked that was deleted on another computer: said so, its row off, the rest shared again by contract',
+      /deleted on another computer/.test(dialogs[0] || '') && same(rowsNow, ['bb', 'sb', 'ax'])
+      && same((await shownShares(page, ['bb', 'sb'])).map(Number), [132000, 198000]), JSON.stringify({ dialogs, rowsNow }));
+    ok('  the deleted job off this page too, as a delete here takes it', await page.evaluate(() => !getProj('sc')));
+    ok('  and the focus back on Save, so Enter saves again', await isOn(page, 'save'));
+    const patchesBefore = store.patches.length;
+    await page.keyboard.press('Enter');
+    await page.waitForSelector(DLG, { state: 'detached' });
+    ok('  Enter: saved over the jobs left — no "changed on another computer", over and over',
+      dialogs.length === 1 && Number(stored(store, 'bb').invoices[0].amount) === 132000 && Number(stored(store, 'sb').invoices[0].amount) === 198000
+      && same(store.patches.slice(patchesBefore).sort(), ['fct_project_bb', 'fct_project_sb']), JSON.stringify({ dialogs, p: store.patches.slice(patchesBefore) }));
+    ok('  the job list stamped without Soccer, which stays deleted', !store.index.ids.includes('sc') && store.blobs.fct_project_sc === null, JSON.stringify(store.index));
+    await quiet(page);
+    await pollNow(page);
+    await sleep(400);
+    await quiet(page);
+    ok('  and the next read of the jobs does not save it back', store.blobs.fct_project_sc === null && !store.puts.includes('fct_project_sc')
+      && await page.evaluate(() => !getProj('sc')), JSON.stringify(store.puts));
+
+    // Another page, which had not read a colleague's deletion, stamped the job
+    // list with the job still on it.
+    store.blobs.fct_project_wh = null;
+    store.index = { ids: [...store.index.ids], _ts: store.index._ts + 1 };
+    await pollNow(page);
+    await until(() => page.evaluate(() => !getProj('wh')));
+    await sleep(300);
+    await quiet(page);
+    ok('a job deleted on the server but still on the job list: read as deleted — not saved back whole from this page\'s copy',
+      await page.evaluate(() => !getProj('wh')) && store.blobs.fct_project_wh === null && !store.puts.includes('fct_project_wh'), JSON.stringify(store.puts));
+
+    // A combined invoice over two jobs, one of them deleted on another computer.
+    putCombo(store, 'c8', 'HF-8', 650000, 'contract', [['bb', 216666.67], ['fb', 433333.33]]);
+    deleteOn(store, 'fb');
+    await pollNow(page);
+    await until(() => page.evaluate(() => !getProj('fb') && (getProj('bb').invoices || []).some(l => l.combo && l.combo.id === 'c8')));
+    await openCard(page, 'bb');
+    const tag8 = await tagOf(page, 'bb', 's-c8-bb');
+    ok('a combined invoice over two jobs, one deleted elsewhere: the share left says it is out of step', /Out of step/.test(tag8), tag8);
+    await page.click('#inv-block-bb tr[data-inv="s-c8-bb"] .inv-combo-edit');
+    await page.waitForSelector(DLG);
+    const st8 = await status(page);
+    ok('  Edit: the one job left takes the whole invoice, Save open, and it says so', !(await saveOff(page))
+      && /Saves it on Hempfield Baseball alone, as its own invoice for the whole \$650,000\.00\./.test(st8), st8);
+    await page.click(`${DLG} [data-act="save"]`);
+    await page.waitForSelector(DLG, { state: 'detached' });
+    const own = (stored(store, 'bb').invoices || []).filter(l => l.number === 'HF-8');
+    ok('  saved: one invoice of Baseball\'s own for $650,000, no longer combined, and nothing out of step on the card',
+      own.length === 1 && !own[0].combo && Number(own[0].amount) === 650000 && await until(() => tagOf(page, 'bb', own[0].id).then(t => t === '')), JSON.stringify(own));
+
+    // The jobs' read refused, then every write.
+    await quiet(page);
+    await openCard(page, 'sb');
+    await page.click('#inv-block-sb .inv-combo-add');
+    await page.waitForSelector(DLG);
+    await page.fill('#inv-combo-number', 'HF-10');
+    await page.fill('#inv-combo-total', '1000');
+    store.batchFail = true;
+    await page.focus(`${DLG} [data-act="save"]`);
+    await page.keyboard.press('Enter');
+    await until(() => status(page).then(t => /could not be read/.test(t)));
+    ok('the jobs\' read refused: nothing saved, said so, and the focus back on Save', /could not be read from the server, so nothing was saved/.test(await status(page))
+      && await isOn(page, 'save'), await status(page));
+    store.batchFail = false;
+    store.patchFail = true;
+    await page.keyboard.press('Enter');
+    await until(() => status(page).then(t => /Nothing was saved/.test(t)), 9000);
+    ok('every write refused: the dialog stays open as keyed and says nothing was saved — not closed as if it were',
+      await page.$(DLG) !== null && /Nothing was saved: the server could not be reached\. Try again\./.test(await status(page))
+      && await page.inputValue('#inv-combo-number') === 'HF-10' && await isOn(page, 'save'), await status(page));
+    ok('  and the page holds no share of it', await page.evaluate(() => !['sb', 'bb'].some(id => (getProj(id).invoices || []).some(l => l.number === 'HF-10'))));
+    store.patchFail = false;
+    await page.keyboard.press('Enter');
+    await page.waitForSelector(DLG, { state: 'detached' });
+    ok('  Enter once the server is back: saved', ['sb', 'bb'].every(id => (stored(store, id).invoices || []).some(l => l.number === 'HF-10')));
+
+    // A colleague adds Hempfield Tennis and saves an invoice over it too.
+    putCombo(store, 'c7', 'HF-7', 500000, 'contract', [['bb', 200000], ['sb', 300000]]);
+    store.index = { ...store.index, _ts: store.index._ts + 1 };
+    await quiet(page);
+    await pollNow(page);
+    await until(() => page.evaluate(() => (getProj('sb').invoices || []).some(l => l.combo && l.combo.id === 'c7')));
+    store.blobs.fct_project_tn = { id: 'tn', 'project-name': 'Hempfield Tennis', status: 'Awarded', site: 'Hempfield', 'contract-amount': '500000', invoiced: '', bidItems: [] };
+    store.index = { ids: [...store.index.ids, 'tn'], _ts: store.index._ts + 1 };
+    putCombo(store, 'c7', 'HF-7', 600000, 'contract', [['bb', 200000], ['sb', 300000], ['tn', 100000]], 2, '2026-05-02T00:00:00.000Z');
+    await openCard(page, 'sb');
+    await page.click('#inv-block-sb tr[data-inv="s-c7-sb"] .inv-combo-edit');
+    await page.waitForSelector(DLG);
+    dialogs.length = 0;
+    await page.click(`${DLG} [data-act="save"]`);
+    await until(() => dialogs.length >= 1);
+    await page.waitForSelector(DLG);
+    ok('a colleague changed the invoice since it was opened: shown again as it now stands', /changed on another computer/.test(dialogs[0] || ''), JSON.stringify(dialogs));
+    const warn7 = await page.evaluate(() => (document.querySelector('#inv-combo-dlg .inv-combo-warn') || {}).textContent || '');
+    dialogs.length = 0;
+    await page.click(`${DLG} [data-act="save"]`);
+    await until(() => dialogs.length >= 1);
+    await until(() => page.evaluate(() => !!getProj('tn') && !!document.querySelector('#inv-combo-rows tr[data-job="tn"]')), 10000);
+    const rows7 = await page.$$eval('#inv-combo-rows tr[data-job]', t => t.map(r => [r.dataset.job, r.querySelector('input[type=checkbox]').checked]));
+    ok('  Save over Tennis, which this page had not read (taken for deleted): nothing saved, the jobs read again, the invoice shown again with Tennis ticked',
+      /added on another computer/.test(dialogs[0] || '') && rows7.some(([id, on]) => id === 'tn' && on)
+      && (stored(store, 'tn').invoices || []).some(l => l.combo && l.combo.id === 'c7' && Number(l.amount) === 100000), JSON.stringify({ dialogs, rows7, warn7 }));
+    if (await page.$(DLG)) await page.click(`${DLG} [data-act="cancel"]`);
+    ok('no page errors', !o.errors.length, o.errors.join(' | '));
+  } finally {
+    await o.ctx.close();
+  }
 }
 
 async function run(browser) {
@@ -564,6 +735,8 @@ async function run(browser) {
   } finally {
     await o.ctx.close();
   }
+
+  await deletions(browser);
 
   // ── A phone ──
   console.log('\n══════════ a phone ══════════');

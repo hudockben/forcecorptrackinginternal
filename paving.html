@@ -9072,7 +9072,13 @@ async function loadProjects() {
     const results = [];
     index.forEach(id => {
       const blob = batchResult['fct_paving_project_' + id];
-      if (blob && typeof blob === 'object') { results.push(blob); _serverLoaded++; return; }
+      if (blob && typeof blob === 'object' && !Array.isArray(blob)) { results.push(blob); _serverLoaded++; return; }
+      // Deleted: deleteProject leaves null there, which the read hands back —
+      // not a blob that never landed, which the read leaves out. Taken for
+      // one, a job a colleague deleted, listed again by a page that had not
+      // read the deletion (its next stamp of the list), was saved back whole
+      // from this browser's copy, its contract and invoices counted again.
+      if (Object.prototype.hasOwnProperty.call(batchResult, 'fct_paving_project_' + id)) return;
       if (_lsById[id]) { results.push(_lsById[id]); _missingBlobIds.push(id); }
     });
     // The jobs these replace, for their history (_loadAndMigrateDailyRows).

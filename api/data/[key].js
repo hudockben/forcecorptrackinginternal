@@ -365,18 +365,24 @@ module.exports = async (req, res) => {
     }
     // Use JSONB concatenation operator to merge fields into existing value,
     // then return the merged result so we can sync the full updated value.
+    // Only into an object. A deleted job is stored as JSON null (the project
+    // delete PUTs null), and `null || fields` is the array [null, fields]:
+    // merged into, it came back as an array every page then loaded as a job.
+    // Nothing to merge into — no row, or one that holds no object — is a 404,
+    // so the caller knows nothing was written.
     const updated = await sql`
       UPDATE app_data
-      SET value = COALESCE(value, '{}'::jsonb) || ${JSON.stringify(fields)}::jsonb,
+      SET value = value || ${JSON.stringify(fields)}::jsonb,
           updated_at = NOW()
-      WHERE key = ${scopedKey}
+      WHERE key = ${scopedKey} AND jsonb_typeof(value) = 'object'
       RETURNING value
     `;
-    // Mirror merged value into normalized tables — awaited before response.
-    if (updated.length) {
-      try { await syncForKey(sql, payload.companyCode, key, updated[0].value); }
-      catch (err) { console.error('[sync-normalized] PATCH', key, err.message); }
+    if (!updated.length) {
+      return res.status(404).json({ error: 'Not found', detail: `"${key}" holds nothing to merge into.` });
     }
+    // Mirror merged value into normalized tables — awaited before response.
+    try { await syncForKey(sql, payload.companyCode, key, updated[0].value); }
+    catch (err) { console.error('[sync-normalized] PATCH', key, err.message); }
     return res.json({ ok: true });
   }
 
