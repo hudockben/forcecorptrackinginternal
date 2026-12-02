@@ -741,13 +741,16 @@ const three = () => [{ id: 'bb', amount: 200000 }, { id: 'sb', amount: 300000 },
   S.blobs.sb = null;
   reread(I);
   const st = { ...editOf(I, 'bb', l.id), missing: [{ id: 'sb', amount: '390000' }] };
+  const before = JSON.stringify(S.blobs);
   const r = await I._invComboSave(st, [{ id: 'bb', amount: 650000 }], F({ date: '2026-05-01', number: '1042', note: 'fields', total: 650000 }));
-  const bb = S.blobs.bb;
-  check('the one job left of a combined invoice takes the whole of it, as an invoice of its own',
-    () => r.done && bb.invoices.length === 1 && !bb.invoices[0].combo && bb.invoices[0].amount === '650000' && bb.invoices[0].number === '1042'
-      && bb.invoices[0].date === '2026-05-01' && bb.invoices[0].note === 'fields' && bb.invoiced === '650000' && billed(S) === 650000, () => JSON.stringify({ r, bb }));
-  check('  on a new line, not the share\'s — the combined invoice marked deleted, and the dialog back on the new line',
-    () => bb.invoices[0].id !== l.id && bb.invoiceCombosGone && bb.invoiceCombosGone[l.combo.id] && r.lineId === bb.invoices[0].id, () => JSON.stringify(bb));
+  check('the one job left of a combined invoice: Save will not make it that job\'s own — nothing read, nothing written',
+    () => r.stop === 'one' && JSON.stringify(S.blobs) === before, () => JSON.stringify(r));
+  // What the dialog says to do instead: Delete it, then key the whole invoice on Baseball.
+  const d = await I._invComboDelete(editOf(I, 'bb', l.id));
+  const bb = I.jobs().find(p => p.id === 'bb');
+  bb.invoices.push({ id: 'own', date: '2026-05-01', amount: '650000', number: '1042', note: 'fields' });
+  check('  Delete takes its share off, and the whole invoice keyed on Baseball after is an invoice of its own — no flag on it',
+    () => d.done && billed(S) === 0 && I.invComboTag(bb, bb.invoices.find(x => x.id === 'own')) === '', () => JSON.stringify({ d, bb: bb.invoices }));
 }
 {
   const S = makeServer(jobs4());

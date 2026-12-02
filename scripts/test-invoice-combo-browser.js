@@ -261,9 +261,12 @@ async function deletions(browser) {
   try {
     await pollNow(page);   // the poll records the job list, as a page's first minute does
     await quiet(page);
-    await openCard(page, 'bb');
+    // Soccer's and Softball's cards open too: Soccer's goes when it is found deleted.
+    for (const id of ['sc', 'sb', 'bb']) await openCard(page, id);
     await page.click('#inv-block-bb tr[data-inv="s-c9-bb"] .inv-combo-edit');
     await page.waitForSelector(DLG);
+    const blockTop = () => page.evaluate(() => document.getElementById('inv-block-bb').getBoundingClientRect().top);
+    const topBefore = await blockTop();
     // A colleague deletes Soccer; this page has not read the jobs since.
     deleteOn(store, 'sc');
     let letGo;
@@ -282,6 +285,9 @@ async function deletions(browser) {
       /deleted on another computer/.test(dialogs[0] || '') && same(rowsNow, ['bb', 'sb', 'ax'])
       && same((await shownShares(page, ['bb', 'sb'])).map(Number), [132000, 198000]), JSON.stringify({ dialogs, rowsNow }));
     ok('  the deleted job off this page too, as a delete here takes it', await page.evaluate(() => !getProj('sc')));
+    const topAfter = await blockTop();
+    ok('  the Jobs tab drawn again under the dialog keeps Baseball\'s card where it was on the screen',
+      Math.abs(topAfter - topBefore) < 2 && topAfter > 0 && topAfter < 1000, JSON.stringify({ topBefore, topAfter }));
     ok('  and the focus back on Save, so Enter saves again', await isOn(page, 'save'));
     const patchesBefore = store.patches.length;
     await page.keyboard.press('Enter');
@@ -289,6 +295,20 @@ async function deletions(browser) {
     ok('  Enter: saved over the jobs left — no "changed on another computer", over and over',
       dialogs.length === 1 && Number(stored(store, 'bb').invoices[0].amount) === 132000 && Number(stored(store, 'sb').invoices[0].amount) === 198000
       && same(store.patches.slice(patchesBefore).sort(), ['fct_project_bb', 'fct_project_sb']), JSON.stringify({ dialogs, p: store.patches.slice(patchesBefore) }));
+    const focusAt = await page.evaluate(() => { const a = document.activeElement, r = a.getBoundingClientRect(); return { cls: a.className, top: r.top, bottom: r.bottom }; });
+    ok('  closed, the focus on Baseball\'s row Edit, on the screen', /inv-combo-edit/.test(focusAt.cls) && focusAt.top >= 0 && focusAt.bottom <= 1000, JSON.stringify(focusAt));
+    // Out of sight when the dialog closes — the cards drawn again under it —
+    // the row's Edit is brought into view before it takes the focus.
+    const offAt = await page.evaluate(() => {
+      document.activeElement.blur();
+      window.scrollTo(0, 0);
+      const was = document.querySelector('#inv-block-bb tr[data-inv="s-c9-bb"] .inv-combo-edit').getBoundingClientRect().top;
+      _invComboFocus('bb', 's-c9-bb');
+      const a = document.activeElement, r = a.getBoundingClientRect();
+      return { was, cls: a.className, top: r.top, bottom: r.bottom, h: innerHeight };
+    });
+    ok('  and one out of sight is brought into view first', offAt.was > offAt.h && /inv-combo-edit/.test(offAt.cls) && offAt.top >= 0 && offAt.bottom <= offAt.h,
+      JSON.stringify(offAt));
     ok('  the job list stamped without Soccer, which stays deleted', !store.index.ids.includes('sc') && store.blobs.fct_project_sc === null, JSON.stringify(store.index));
     await quiet(page);
     await pollNow(page);
@@ -319,13 +339,26 @@ async function deletions(browser) {
     await page.click('#inv-block-bb tr[data-inv="s-c8-bb"] .inv-combo-edit');
     await page.waitForSelector(DLG);
     const st8 = await status(page);
-    ok('  Edit: the one job left takes the whole invoice, Save open, and it says so', !(await saveOff(page))
-      && /Saves it on Hempfield Baseball alone, as its own invoice for the whole \$650,000\.00\./.test(st8), st8);
-    await page.click(`${DLG} [data-act="save"]`);
+    const warn8 = await page.evaluate(() => (document.querySelector('#inv-combo-dlg .inv-combo-warn') || {}).textContent || '');
+    ok('  Edit: one job left — Save held, and the way to bill it the whole invoice said: Delete it here, then + Add Invoice on its card',
+      await saveOff(page) && /To bill the whole invoice to one job, Delete it here, then key it on that job's card with \+ Add Invoice\./.test(st8)
+      && /With one job left, Delete it here, then key the whole invoice on that job's card with \+ Add Invoice\./.test(warn8.replace(/\s+/g, ' ')), JSON.stringify({ st8, warn8 }));
+    dialogs.length = 0;
+    await page.click(`${DLG} [data-act="delete"]`);
     await page.waitForSelector(DLG, { state: 'detached' });
-    const own = (stored(store, 'bb').invoices || []).filter(l => l.number === 'HF-8');
-    ok('  saved: one invoice of Baseball\'s own for $650,000, no longer combined, and nothing out of step on the card',
-      own.length === 1 && !own[0].combo && Number(own[0].amount) === 650000 && await until(() => tagOf(page, 'bb', own[0].id).then(t => t === '')), JSON.stringify(own));
+    ok('  Delete: its share off Baseball', await until(() => !(stored(store, 'bb').invoices || []).some(l => l.combo && l.combo.id === 'c8')),
+      JSON.stringify(stored(store, 'bb').invoices));
+    await quiet(page);
+    await page.click('#inv-block-bb .inv-add');
+    const own8 = await page.evaluate(() => getProj('bb').invoices.slice(-1)[0].id);
+    const ownRow = `#inv-block-bb tr[data-inv="${own8}"]`;
+    await page.fill(`${ownRow} td:nth-child(1) input`, '2026-05-01');
+    await page.fill(`${ownRow} td:nth-child(2) input`, 'HF-8');
+    await page.fill(`${ownRow} td:nth-child(3) input`, '650000');
+    await quiet(page);
+    ok('  then the whole invoice keyed on Baseball with + Add Invoice: an invoice of its own, with no flag',
+      await until(() => (stored(store, 'bb').invoices || []).some(l => l.id === own8 && l.amount === '650000' && !l.combo)) && await tagOf(page, 'bb', own8) === '',
+      JSON.stringify(stored(store, 'bb').invoices));
 
     // The jobs' read refused, then every write.
     await quiet(page);
