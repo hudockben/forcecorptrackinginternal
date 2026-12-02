@@ -1339,6 +1339,7 @@ function rowLoader(file, { autoReport = false } = {}) {
     const drGetAll = async opts => {
       if (opts && opts.since) {
         world.log.push('read 90 days from ' + opts.since);
+        if (world.onRecent) world.onRecent();
         if (world.recentFails) return pageDrGetAll(opts);
         return { rows: world.recent.slice(), hasMore: world.hasMore };
       }
@@ -1586,6 +1587,23 @@ function rowLoaderChecks(file) {
           during: (L, jobs) => { const M = { id: 'M', dailyRows: [] }; jobs.push(M); return { M, atOnce: L.inHand(M) }; } });
         return is({ ok: [r.extra.atOnce, r.L.inHand(r.extra.M), failed.extra.atOnce, failed.L.inHand(failed.extra.M)] },
           r.extra.atOnce === true && r.L.inHand(r.extra.M) && failed.extra.atOnce === true && failed.L.inHand(failed.extra.M));
+      },
+      detail: said },
+    // A reload's jobs come with none of their rows: read in the while its
+    // 90-day read is out, one taken for in hand had its contract split by
+    // year from its dates alone (review of 2026-12-02).
+    { label: '  the jobs it reads wait from its start, not from its 90-day read\'s answer: as that read goes out, a reload\'s jobs, which hold none of their rows, are not in hand — a job whose history has landed (a recovery pass) still is',
+      run: async () => {
+        const L = rowLoader(file);
+        const A = { id: 'A', dailyRows: [] }, B = { id: 'B', dailyRows: [] }, K = { id: 'K', dailyRows: [] };
+        L.jobs([A, B, K]);
+        L.land(K);
+        L.world.recent = RECENT2;
+        L.world.every = EVERY2;
+        let asRead = null;
+        L.world.onRecent = () => { asRead = jobState(L, [A, B, K]); };
+        await L.load();
+        return is({ asRead }, asRead === 'A: waiting, rows none; B: waiting, rows none; K: in hand, landed, rows none');
       },
       detail: said },
     { label: '  this browser\'s copy of the jobs (a boot read that failed, { cached: true }) waits alike, and its backfill lands it alike',
@@ -4993,9 +5011,16 @@ for (const file of STAGE_FILES) {
   // As round 6 had it: the landing alone, the flags left as they were.
   const LANDS_ONLY = /\n(\s*)if \(rows && !body\.hasMore && _drHistoryWaiting\.has\(p\)\) \{ _drHistoryWaiting\.delete\(p\); _drHistoryLanded\.add\(p\); \}\n/;
   const reloadSrc = () => extractFunction(SRC, 'reloadDailyRows');
-  check('  the page marks jobs waiting in two places alone — the row loader, for the jobs it reads, and the boot, for this browser\'s copy — and takes them out, into _drHistoryLanded, in two alone: the backfill, and a job\'s own Reload in Daily Tracking that read all its rows (reloadDailyRows: an array of rows, no hasMore), right where it reads them, clearing there _drBackfillFailed and _drRecentFailed once no job in projectsList still waits',
+  // The row loader marks the jobs it reads as it starts, before its 90-day
+  // read: a reload's jobs come with none of their rows (the contract split by
+  // year, review of 2026-12-02), and that read's answer takes the mark off a
+  // job it finds whole, as the job it replaces had it.
+  check('  the page marks jobs waiting in two places alone — the row loader, for the jobs it reads, as it starts, and the boot, for this browser\'s copy — and takes them out, into _drHistoryLanded, in three alone: the backfill, the row loader\'s 90-day read for a job a reload brings back whole within those days, and a job\'s own Reload in Daily Tracking that read all its rows (reloadDailyRows: an array of rows, no hasMore), right where it reads them, clearing there _drBackfillFailed and _drRecentFailed once no job in projectsList still waits',
     () => count(/_drHistoryWaiting\.add\(/g) === 2 && count(/_drHistoryWaiting\.add\(/g, extractFunction(SRC, '_loadAndMigrateDailyRows')) === 1
-      && count(/_drHistoryWaiting\.delete\(/g) === 2 && /waiting\.forEach\(p => \{ _drHistoryWaiting\.delete\(p\); _drHistoryLanded\.add\(p\); \}\);/.test(extractFunction(SRC, '_loadAndMigrateDailyRows'))
+      && /const replaced = \(opts && opts\.replaced\) \|\| null;\n(?:\s*\/\/[^\n]*\n)*\s*projectsList\.forEach\(p => \{ if \(!_drHistoryLanded\.has\(p\)\) _drHistoryWaiting\.add\(p\); \}\);/.test(extractFunction(SRC, '_loadAndMigrateDailyRows'))
+      && count(/_drHistoryWaiting\.delete\(/g) === 3 && count(/_drHistoryWaiting\.delete\(/g, extractFunction(SRC, '_loadAndMigrateDailyRows')) === 2
+      && /_drHistoryLanded\.add\(p\);\n\s*_drHistoryWaiting\.delete\(p\);\n\s*return false;/.test(extractFunction(SRC, '_loadAndMigrateDailyRows'))
+      && /waiting\.forEach\(p => \{ _drHistoryWaiting\.delete\(p\); _drHistoryLanded\.add\(p\); \}\);/.test(extractFunction(SRC, '_loadAndMigrateDailyRows'))
       && count(/_drHistoryWaiting\.delete\(/g, reloadSrc()) === 1 && LANDS_ON_RELOAD.test(reloadSrc())
       && count(/_drHistoryLanded\.add\(/g) === 3 && count(/_drHistoryLanded\.add\(/g, reloadSrc()) === 1,
     () => `${count(/_drHistoryWaiting\.add\(/g)} marks, ${count(/_drHistoryWaiting\.delete\(/g)} unmarks, ${count(/_drHistoryLanded\.add\(/g)} landings; `

@@ -102,6 +102,11 @@ async function openPage(browser, store, user = ADMIN, ctxOpts = {}) {
     ['turf', 'paving', 'kiewit', 'personal'].forEach(d => sessionStorage.setItem('fct_mathis_nudge_' + d, '1'));
     const every = window.setInterval;
     window.setInterval = (fn, ms, ...rest) => (ms >= 60000 ? 0 : every(fn, ms, ...rest));
+    // The tab hidden and shown again, as coming back to it runs the jobs poll (pollNow).
+    let vis = 'visible';
+    Object.defineProperty(Document.prototype, 'visibilityState', { configurable: true, get: () => vis });
+    Object.defineProperty(Document.prototype, 'hidden', { configurable: true, get: () => vis !== 'visible' });
+    window.__setVis = v => { vis = v; document.dispatchEvent(new Event('visibilitychange')); };
   }, user);
   await page.route('**/api/**', async route => {
     const req = route.request(), u = new URL(req.url()), p = u.pathname, m = req.method();
@@ -109,8 +114,10 @@ async function openPage(browser, store, user = ADMIN, ctxOpts = {}) {
     if (p === '/api/daily-rows') {
       if (m !== 'GET') return json({ ok: true });
       const since = u.searchParams.get('since') || '', pid = u.searchParams.get('projectId') || '';
-      // The read of every row — the backfill of those more than 90 days old — held where the store says.
+      // The read of every row — the backfill of those more than 90 days old — held where the store says;
+      // the read of the last 90 days, counted, and held where it says.
       if (!since && !pid && store.hold) await store.hold;
+      if (since && !pid) { store.recentReads = (store.recentReads || 0) + 1; if (store.holdRecent) await store.holdRecent; }
       return json({ rows: store.rows.filter(r => (!pid || r._projectId === pid) && (!since || r.date >= since)).map(r => ({ ...r })), hasMore: false });
     }
     if (p === '/api/purchase-orders') return json(m === 'GET' ? { purchaseOrders: [], updatedAt: null } : { ok: true });
@@ -145,6 +152,12 @@ async function openCard(page, id) {
   await page.evaluate(id => { const c = document.getElementById('pcard-' + id); if (c && !c.classList.contains('expanded')) toggleCard(id); }, id);
   await page.waitForFunction(id => { const c = document.getElementById('pcard-' + id); return c && c.classList.contains('expanded'); }, id, { timeout: 10000 });
   await page.evaluate(id => document.getElementById('cyr-block-' + id).scrollIntoView({ block: 'center' }), id);
+}
+// One run of the jobs poll, as coming back to the tab runs it; the server's
+// list stamp moved first (bump), as any save of a job moves it.
+async function pollNow(page, store, bump = true) {
+  if (bump) store.index = { ...store.index, _ts: (store.index._ts || 0) + 1 };
+  await page.evaluate(() => { window.__setVis('hidden'); window.__setVis('visible'); });
 }
 async function until(cond, ms = 5000) { const end = Date.now() + ms; while (Date.now() < end) { if (await cond()) return true; await sleep(100); } return false; }
 const stored = (store, id) => store.blobs['fct_project_' + id] || {};
@@ -480,11 +493,97 @@ const dollars = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) * (/^-/.te
     await hp.fill('#cyr-block-lj tr[data-cyr="2025"] input', '-50000');
     await until(async () => /2025 has a part below zero\./.test(await blockText(hp, 'lj')));
     ok('  a part keyed below zero is said to be', /2025 has a part below zero\./.test(await blockText(hp, 'lj')), await blockText(hp, 'lj'));
+    // A split that skips two years the job ran in, as one kept on the job can.
+    await hp.evaluate(() => { const p = getProj('lj'); p['contract-years'] = { rest: '2026', years: [{ year: '2023', amount: '' }] }; _cyrRender(p); });
+    const two = await blockText(hp, 'lj');
+    ok('  two years skipped: both named, each with its button',
+      /The job ran in 2024 and 2025 too, which have no part here: \+ 2024 and \+ 2025 add them\./.test(two)
+      && !!(await hp.$('#cyr-block-lj button:has-text("+ 2024")')) && !!(await hp.$('#cyr-block-lj button:has-text("+ 2025")')), two);
+    const asked = hDialogs.length;
+    await hp.click('#cyr-block-lj tr[data-cyr="2023"] .cyr-x');
+    await hp.waitForSelector('#cyr-block-lj .cyr-one');
+    ok('  ✕ on the only year besides the rest, nothing keyed in it: asked first all the same — the split ends, the contract back in one year',
+      hDialogs.length === asked + 1 && /^Take 2023 off the split\? It is the only year besides 2026: the split ends/.test(hDialogs[hDialogs.length - 1] || '')
+      && await hp.evaluate(() => !getProj('lj')['contract-years']), JSON.stringify(hDialogs.slice(asked)));
     ok('  no page errors', !h.errors.length, h.errors.join(' | '));
     await h.ctx.close();
 
+    console.log('\n══════════ the card: no split in the while a reload of the jobs reads their rows ══════════');
+    const rs = makeStore(LJ, dailyRows([['lj', '2024-11-01', 200000], ['lj', '2025-06-01', 400000], ['lj', '2026-11-12', 300000]]));
+    const r = await openPage(browser, rs);
+    const rp = r.page;
+    rp.on('dialog', d => d.accept().catch(() => {}));
+    await openCard(rp, 'lj');
+    await until(() => rp.evaluate(() => !!document.querySelector('#cyr-block-lj button') && !document.querySelector('#cyr-block-lj button').disabled));
+    await pollNow(rp, rs, false);   // the poll's first run only takes the list's stamp
+    await sleep(800);
+    let releaseRecent = () => {};
+    rs.holdRecent = new Promise(res => { releaseRecent = res; });
+    await rp.evaluate(() => { window.__oldP = getProj('lj'); });
+    const reads = rs.recentReads || 0;
+    await pollNow(rp, rs);
+    const swapped = await until(() => rp.evaluate(() => getProj('lj') !== window.__oldP), 8000)
+      && await until(() => Promise.resolve((rs.recentReads || 0) > reads), 5000);
+    const drawn = await rp.evaluate(() => { const b = document.querySelector('#cyr-block-lj button'); return b ? { text: b.textContent, off: b.disabled } : null; });
+    if (drawn && !drawn.off) await rp.click('#cyr-block-lj button:has-text("Split across years")');
+    await sleep(400);
+    const madeInWindow = await rp.evaluate(() => getProj('lj')['contract-years'] || null);
+    const windowText = await blockText(rp, 'lj');
+    ok('a reload of the jobs under way, its read of their rows not yet answered: the button drawn before it makes no split, and the card says it waits',
+      swapped && madeInWindow === null && /still loading: Split across years waits for them/.test(windowText),
+      JSON.stringify({ swapped, drawn, madeInWindow, windowText }));
+    rs.holdRecent = null;
+    releaseRecent();
+    const on = await until(() => rp.evaluate(() => getProj('lj').dailyRows.length === 3 && _drHistoryIn(getProj('lj'))
+      && !!document.querySelector('#cyr-block-lj button') && !document.querySelector('#cyr-block-lj button').disabled), 15000);
+    ok('  its rows in: Split across years on again', on, await blockText(rp, 'lj'));
+    ok('  no page errors', !r.errors.length, r.errors.join(' | '));
+    await r.ctx.close();
+
+    console.log('\n══════════ Home: a $0 rest outside the period; a job filed under a year with no part ══════════');
+    // Live Zero: in progress since March 2026, all its contract keyed to 2026,
+    // 2027 the rest at $0 — "+ Later year" — with its cost still to come: 30
+    // of its 100 SY done for $100,000. Filed Late: finished, filed under 2023
+    // with Set years, its contract split 2024 / 2025.
+    const ZERO = [
+      { id: 'lz', 'project-name': 'Live Zero', status: 'In Progress', site: 'Zero', 'contract-amount': '500000',
+        'start-date': '2026-03-02', 'end-date': '2027-05-28', invoiced: '',
+        'contract-years': { rest: '2027', years: [{ year: '2026', amount: '500000', bid: '400000' }] },
+        bidItems: [{ id: 'blz', cost_code: '100', sub_code: 'Turf', quantity: 100, unit_cost: 4000, unit: 'SY', change_orders: [] }] },
+      { id: 'fl', 'project-name': 'Filed Late', status: 'Complete', site: 'Filed', 'contract-amount': '300000',
+        'start-date': '2024-03-01', 'end-date': '2025-06-30', 'home-year': '2023', invoiced: '',
+        'contract-years': { rest: '2025', years: [{ year: '2024', amount: '100000' }] },
+        bidItems: [{ id: 'bfl', cost_code: '100', sub_code: 'Turf', quantity: 1, unit_cost: 250000, unit: 'LS', change_orders: [] }] },
+    ];
+    const zs = makeStore(ZERO, [{ id: 'lz0', _projectId: 'lz', date: '2026-04-10', cost_code: '100', sub_code: 'Turf', quantity: '30',
+      total_cost: '100000', labor_hours: '8', rate: '30' }, ...dailyRows([['fl', '2024-04-01', 80000], ['fl', '2025-05-01', 120000]])]);
+    const z = await openPage(browser, zs);
+    const zp = z.page;
+    await homeStage(zp, 'In Progress');
+    await zp.selectOption(YEAR, '2026');
+    await until(() => zp.evaluate(() => !!document.querySelector('#home-content [data-sb="ip|2026-03|contract"]')));
+    const z26 = await homeStage(zp, 'In Progress');
+    const zb = await breakdown(zp, 'ip|*|profit');
+    const lz = zb.rows.find(r => /^Live Zero/.test(r.name));
+    ok('2026 chosen: Live Zero, its 2027 rest at $0 outside the year with its cost still to come — the card counts it as split, and its line names the rest',
+      /1 job counted here has its contract split by year on its card/.test(z26.note) && !!lz && /contract by year: Mar 2026 \$500,000 · 2027 \$0, the rest/.test(lz.name),
+      JSON.stringify({ note: z26.note, rows: zb.rows.map(x => [x.name, x.cells]) }));
+    await zp.selectOption(YEAR, '2023');
+    await until(() => zp.evaluate(() => !!document.querySelector('#home-content [data-sb^="done|2023"]')));
+    const f23 = await homeStage(zp, 'Completed');
+    ok('2023 chosen: Filed Late, filed under 2023, which holds no part of its contract — the Gross Profit tile says so, not "cost of jobs counted elsewhere"',
+      !!f23 && f23.tiles['Completed Jobs'].value === '1' && f23.tiles['Gross Profit'].sub === 'cost of jobs with no part of their contract here',
+      JSON.stringify(f23 && f23.tiles));
+    ok('  no page errors', !z.errors.length, z.errors.join(' | '));
+    await z.ctx.close();
+
     console.log('\n══════════ a viewer ══════════');
-    const vs = makeStore();
+    // Gap Job: its split skips 2025, a year it ran in.
+    const GAP = { id: 'gj', 'project-name': 'Gap Job', status: 'Complete', site: 'Gap', 'contract-amount': '600000',
+      'start-date': '2024-10-01', 'end-date': '2026-05-29', invoiced: '',
+      'contract-years': { rest: '2026', years: [{ year: '2024', amount: '100000' }] },
+      bidItems: [{ id: 'bgj', cost_code: '100', sub_code: 'Turf', quantity: 1, unit_cost: 500000, unit: 'LS', change_orders: [] }] };
+    const vs = makeStore([...PROJECTS, GAP], [...ROWS, ...dailyRows([['gj', '2024-11-01', 50000], ['gj', '2025-05-01', 100000], ['gj', '2026-04-01', 50000]])]);
     vs.blobs.fct_project_wh['contract-years'] = { rest: '2026', years: [{ year: '2025', amount: '650000', bid: '585000' }] };
     const v = await openPage(browser, vs, VIEWER);
     await openCard(v.page, 'wh');
@@ -492,6 +591,11 @@ const dollars = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) * (/^-/.te
     ok('a viewer sees each year\'s part — no box, no button',
       /2025\$650,000\.0065\.0%/.test(vt.replace(/\s/g, '')) && /\$350,000\.00 the rest/.test(vt)
       && await v.page.$$eval('#cyr-block-wh input, #cyr-block-wh button', els => els.length) === 0, vt);
+    await openCard(v.page, 'gj');
+    const gt = await blockText(v.page, 'gj');
+    ok('  and of a year the split skips, that the job ran in it — no word of a button it does not have',
+      /The job ran in 2025 too, which has no part here\./.test(gt) && !/\+ 2025/.test(gt)
+      && await v.page.$$eval('#cyr-block-gj button', els => els.length) === 0, gt);
     ok('  no page errors', !v.errors.length, v.errors.join(' | '));
     await v.ctx.close();
   } finally {

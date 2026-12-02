@@ -6422,7 +6422,8 @@ function _homeContractYears(p, contract, bid) {
  *  `sharePieces`, [row, part] for the rows of the view its contract counts
  *  in — the rest's whatever its part; `shareOut`, what of it the period
  *  leaves out; `restAt`, the row the rest counts in, null where the period
- *  leaves it out; `contractWhole`, the whole contract, what is left to bill
+ *  leaves it out, and `restCarries`, whether the rest takes something beside
+ *  its part; `contractWhole`, the whole contract, what is left to bill
  *  is worked from. On the view: `contractSplit`, the jobs counted in it
  *  whose contract counts apart from them, and `contractOut`, theirs left
  *  out; `contractAwayJobs`, the jobs it leaves out a part of whose contract
@@ -6547,7 +6548,7 @@ function _homePeriodView(stageTotals, period) {
       const keys = [...new Set([...costKeys, ...invKeys, ...shareKeys])].sort(oldest);
       const sharePieces = parts ? shareKeys.slice().sort(oldest).map(k => [k, share[k].contract]) : null;
       const its  = { pieces, out, invPieces, invNoDate: at !== null ? invNoDate : 0, invOut, invTotal: j.invoiced || 0,
-                     ...(parts ? { sharePieces, shareOut, restAt } : {}) };
+                     ...(parts ? { sharePieces, shareOut, restAt, restCarries } : {}) };
       const withContract = j.profitBase ? 1 : 0, gpLines = j.gpJobs ? 1 : 0;
       // A split job's figures on row k: its part there, its bid budget (its
       // bid lines the same share of theirs), the cost still to come where the
@@ -6624,7 +6625,7 @@ function _homePeriodView(stageTotals, period) {
       if (at === null && costKeys.length) { v.awayJobs++; v.awayCost += sum('actual'); if (why) v.awayNoMonth++; else if (noDate) v.awayNoDate++; }
       if (at !== null && (invKeys.some(k => k !== at) || invOut)) { v.invSplit++; v.invOutCost += invOut; if (at === '') v.invSplitNoDate++; }
       if (at === null && invKeys.length) { v.invAwayJobs++; v.invAwayCost += sum('invoiced'); if (why) v.invAwayNoMonth++; else if (noDate) v.invAwayNoDate++; }
-      if (parts && at !== null && (shareKeys.some(k => k !== at) || shareOut)) { v.contractSplit++; v.contractOut += shareOut; }
+      if (parts && at !== null && (shareKeys.some(k => k !== at) || shareOut || (restAt === null && restCarries))) { v.contractSplit++; v.contractOut += shareOut; }
       if (parts && at === null && shareKeys.length) { v.contractAwayJobs++; v.contractAway += sum('contract'); if (shareKeys.includes(restAt)) v.contractAwayRest++; }
     });
     view[stage] = v;
@@ -7701,8 +7702,11 @@ function renderHomeTab() {
   };
   // A period can hold cost alone, dated in it on jobs counted in another
   // (_homePeriodView): no budget or contract here to set it against.
+  // A job counted here whose contract, split by year, has no part here
+  // has a contract all the same.
   const marginSub = (t, what) => t.profitBase ? `${fmtPct(marginOf(t))} ${what}`
-    : t.withContract ? 'cost of jobs counted elsewhere' : 'no contract values';
+    : t.withContract ? (t.list.some(j => j.jobs && j.split) ? 'cost of jobs with no part of their contract here' : 'cost of jobs counted elsewhere')
+    : 'no contract values';
   // GP earned on lines of jobs counted elsewhere alone: their spend dated
   // here, or a part of a contract split by year (contractLine), which has
   // earned its share in its year.
@@ -8570,10 +8574,15 @@ function renderHomeTab() {
     if (SPLIT_FIGS.includes(f) && j.sharePieces) {
       const ps  = j.sharePieces.filter(([k, a]) => nz(a) || k === j.restAt);
       const out = nz(j.shareOut || 0);
-      if (ps.length > 1 || out) {
+      // A rest of $0 the period leaves out — after "+ Later year" — that
+      // still takes the cost still to come, or what is earned beyond the
+      // other years' parts (restCarries): named, as nothing else says so.
+      const restOut = j.restAt === null && j.restCarries && j.split && !nz(j.split.parts[j.split.rest].contract);
+      if (ps.length > 1 || out || restOut) {
         const part = ([k, a]) => `${_homePeriodLabel(k)} ${$0(a)}`;
         subs.push('contract by year: ' + ps.map(x => (x[0] === j.here ? `<strong>${part(x)}</strong>` : part(x)))
-          .concat(out ? [`outside ${periodName} ${$0(j.shareOut)}`] : []).join(' · '));
+          .concat(out ? [`outside ${periodName} ${$0(j.shareOut)}`] : [])
+          .concat(restOut ? [`${j.split.rest} $0, the rest`] : []).join(' · '));
       }
     }
     // Under Invoiced, a job's contract is the whole of it, as it is billed:
@@ -10216,6 +10225,12 @@ async function _loadAndMigrateDailyRows(opts) {
   const cached = Boolean(opts && opts.cached);
   // `{ replaced }`: for a reload, the jobs its own replace, by id (loadProjects).
   const replaced = (opts && opts.replaced) || null;
+  // A read of the jobs hands back job objects with none of their rows yet:
+  // each waits for its history (_drHistoryIn) from here, not only once the
+  // read of the last 90 days below has answered — save one whose history is
+  // in hand already. Taken for one with its history in that while, a job
+  // with no rows had its contract split by year from its dates alone.
+  projectsList.forEach(p => { if (!_drHistoryLanded.has(p)) _drHistoryWaiting.add(p); });
   // Step 1 — migrate any projects that still carry embedded rows.
   // Injected rows are excluded: payroll created them and payroll deletes them.
   // This function re-runs whenever a project-recovery pass restores a project,
@@ -10278,11 +10293,13 @@ async function _loadAndMigrateDailyRows(opts) {
     });
   }
 
-  // The jobs on hand wait for their older rows from here (_drHistoryIn), save
-  // those that have them: a job a backfill has brought its history, read
-  // again (a recovery pass), and one a reload brings back whose every row, as
-  // the job it replaces had them in hand, is dated within these 90 days, so
-  // that this read is its whole history. Kept waiting, a job filed with Set
+  // The jobs on hand, waiting since this read began, keep waiting for their
+  // older rows (_drHistoryIn), save those that have them: a job a backfill
+  // has brought its history, read again (a recovery pass), never marked; and
+  // one a reload brings back whose every row, as the job it replaces had them
+  // in hand, is dated within these 90 days, so that this read is its whole
+  // history, its mark taken off. A job made on the page meanwhile was never
+  // marked. Kept waiting, a job filed with Set
   // years put its history back on the month it was keyed in until the
   // reload's backfill had answered. Not when this read failed: it is no
   // job's history then, and every job waits for the backfill to bring it.
@@ -10292,11 +10309,11 @@ async function _loadAndMigrateDailyRows(opts) {
     const was = replaced && replaced.get(p.id);
     if (was && was !== p && !recentFailed && _drHistoryIn(was) && !dbRows.hasMore && (was.dailyRows || []).every(inWindow)) {
       _drHistoryLanded.add(p);
+      _drHistoryWaiting.delete(p);
       return false;
     }
     return true;
   });
-  waiting.forEach(p => _drHistoryWaiting.add(p));
   _distributeRows(recentRows);
   if (!recentFailed) projectsList.forEach(p => _drRecentIn.add(p));
 
@@ -22339,7 +22356,7 @@ function _cyrBlockHTML(p) {
     return head + `<div class="cyr-one">All ${_invMoney(contract)} counts in ${where || 'the year Home counts this job in'}.`
       + btn('Split across years', `cyrSplit('${pid}')`, loaded ? '' : 'Waits for the job\'s daily entries more than 90 days old to load', !loaded) + '</div>'
       + '<div class="cyr-note">A job that ran over the new year can count part of its contract in each year it ran in.'
-      + (loaded ? '' : ' Daily entries more than 90 days old are still loading: Split across years waits for them, to know the years the job ran in.')
+      + (loaded || !can ? '' : ' Daily entries more than 90 days old are still loading: Split across years waits for them, to know the years the job ran in.')
       + '</div>';
   }
   const split = _homeContractYears(p, contract, bid);
@@ -22375,15 +22392,19 @@ function _cyrBlockHTML(p) {
   const notes = [`Home's Completed and In Progress cards count each year's part of the contract, and of the bid budget, in that year; the job itself counts in ${where || 'its one year'}. `
     + `${rest} takes the rest, so a change to the contract lands there.`];
   if (split.over) notes.push(`<span class="cyr-bad">The years before ${rest} add up to more than the contract: ${rest} is left ${_invMoney(split.parts[rest].contract)}.</span>`);
+  const andYears = ys => (ys.length > 1 ? `${ys.slice(0, -1).join(', ')} and ${ys[ys.length - 1]}` : ys[0] || '');
   const below = contract > 0 ? years.filter(y => y !== rest && split.parts[y].contract < 0) : [];
-  if (below.length) notes.push(`<span class="cyr-bad">${below.join(' and ')} ${below.length === 1 ? 'has a part' : 'have parts'} below zero.</span>`);
-  if (gaps.length) notes.push(`The job ran in ${gaps.join(' and ')} too, which ${gaps.length === 1 ? 'has' : 'have'} no part here: + ${gaps[0]} adds ${gaps.length === 1 ? 'it' : 'that year'}.`);
+  if (below.length) notes.push(`<span class="cyr-bad">${andYears(below)} ${below.length === 1 ? 'has a part' : 'have parts'} below zero.</span>`);
+  if (gaps.length) {
+    notes.push(`The job ran in ${andYears(gaps)} too, which ${gaps.length === 1 ? 'has' : 'have'} no part here`
+      + `${can ? `: ${andYears(gaps.map(y => '+ ' + y))} ${gaps.length === 1 ? 'adds it' : 'add them'}` : ''}.`);
+  }
   if (basis && /^\d{4}$/.test(basis.year) && !years.includes(basis.year)) {
     notes.push(`Home counts this job in ${basis.year}, which has no part here: its row there carries none of the contract.`);
   }
   if (stage === 'aw') notes.push('An awarded job counts whole on Home until its work starts; the split counts once it is in progress.');
   if (Math.abs(other) >= 0.005) notes.push(`${_invMoney(other)} of cost is dated in other years, or on entries whose date cannot be read: it takes no part of the contract.`);
-  if (!loaded) notes.push('Daily entries more than 90 days old are still loading: Split by cost waits for them.');
+  if (!loaded) notes.push(`Daily entries more than 90 days old are still loading${can ? ': Split by cost waits for them' : ''}.`);
   return head + `
           <div class="inv-years-wrap"><table class="inv-years-table cyr-table">
             <thead><tr><th>Year</th><th>Contract</th><th>Share</th><th>Bid Budget</th><th>Cost</th><th>Contract &minus; Cost</th><th></th></tr></thead>
@@ -22428,7 +22449,8 @@ function _cyrRefresh(p) {
 function cyrSplit(id) {
   const p = getProj(id); if (!p || !perm.canEdit) return;
   if (!_cyrWhole(p).contract) return;
-  if (typeof _drHistoryIn === 'function' && !_drHistoryIn(p)) return;
+  // Drawn while they were in, the card shows why it waits.
+  if (typeof _drHistoryIn === 'function' && !_drHistoryIn(p)) { _cyrRender(p); return; }
   const years = _cyrYears(p);
   const rest = years[years.length - 1], earlier = years.slice(0, -1);
   const filled = _cyrByCost(p, earlier);
@@ -22441,7 +22463,7 @@ function cyrSplit(id) {
 function cyrByCost(id) {
   const p = getProj(id); if (!p || !perm.canEdit) return;
   const s = _cyrOf(p); if (!s) return;
-  if (typeof _drHistoryIn === 'function' && !_drHistoryIn(p)) return;
+  if (typeof _drHistoryIn === 'function' && !_drHistoryIn(p)) { _cyrRender(p); return; }
   const filled = _cyrByCost(p, s.years.map(y => String(y.year).trim()));
   if (!filled) { alert('This job has no cost dated in the years before the last to split its contract by.'); return; }
   s.years = filled;
@@ -22500,14 +22522,17 @@ function cyrAddYearAt(id, year) {
 }
 
 /** A year taken off the split: its part goes to the rest — asked first where
- *  it has one keyed. With no year left but the rest, there is no split. */
+ *  it has one keyed. With no year left but the rest, there is no split, and
+ *  the whole contract goes back to the year Home counts the job in: asked
+ *  first whatever is keyed. */
 function cyrDropYear(id, year) {
   const p = getProj(id); if (!p || !perm.canEdit) return;
   const s = _cyrOf(p); if (!s) return;
   const kept = s.years.find(y => String(y.year).trim() === String(year));
   const a = kept ? parseFloat(kept.amount) : NaN;
-  if (Number.isFinite(a) && Math.abs(a) >= 0.005 && !confirm(s.years.length === 1
-    ? `Take ${year} off the split? It is the only year before ${String(s.rest).trim()}: the split ends, and all of the contract counts in the year Home counts the job in.`
+  const last = s.years.length === 1;
+  if ((last || (Number.isFinite(a) && Math.abs(a) >= 0.005)) && !confirm(last
+    ? `Take ${year} off the split? It is the only year besides ${String(s.rest).trim()}: the split ends, and all of the contract counts in the year Home counts the job in.`
     : `Take ${year} off the split? Its ${_invMoney(a)} goes to ${String(s.rest).trim()}, which takes the rest.`)) return;
   s.years = s.years.filter(y => String(y.year).trim() !== String(year));
   if (!s.years.length) delete p['contract-years'];
