@@ -157,6 +157,7 @@ function load(env = {}) {
       return true;
     };
     const _redrawJobFigures = () => { hooks.redraws++; };
+    let activeTab = 'home';
     const _projSavesPending = () => Object.keys(_saveProjTimers).length > 0 || Object.values(_bidSavesOut).some(set => set && set.size > 0);
     ${code}
     return { _invComboShares, _invComboSave, _invComboDelete, _invComboState, _invComboPieces, _invComboFromOf, invComboTag,
@@ -165,6 +166,7 @@ function load(env = {}) {
              _invComboMemoized: typeof _invComboMemoized === 'function' ? _invComboMemoized : null,
              scans: () => hooks.scans,
              unsure: () => (typeof _invComboUnsure === 'object' ? [..._invComboUnsure.keys()].sort() : null),
+             _invComboReload: typeof _invComboReload === 'function' ? _invComboReload : null,
              loads: () => hooks.loads, redraws: () => hooks.redraws,
              _invComboSiblings, _invComboContract, _invBlockHTML, _invLines, _invTotal, invSet, invDel,
              seq: () => _projSaveSeq, saving: () => _invComboSaving, jobs: () => projectsList,
@@ -1137,11 +1139,13 @@ const keyC9 = S => () => { S.blobs.bb.invoices.push(C9()); S.blobs.bb.invoiced =
 {
   // The read before the lump's write failing once — a connection lost for a
   // moment — as a write that fails once is tried again.
+  // The connection down from just after the step's first read until the
+  // pause: tried again at once, the read fails as well.
   const S = makeServer(lumpOn(jobs4()));
   S.blobs.bb.invoiced = '650000';
-  const I = load({ server: S, afterRead: () => { S.readFailsNext = 1; } });
+  const I = load({ server: S, afterRead: () => { S.readFails = true; }, onPause: () => { S.readFails = false; } });
   const r = await I._invComboSave({ ...SPLIT }, [{ id: 'sb', amount: 487500 }, { id: 'sc', amount: 162500 }], F({ number: '77', total: 650000 }));
-  check('  that read failing once: tried again a little later, and the lump comes off — not left beside the shares, billed twice',
+  check('  that read failing, the connection down for a moment: tried again a little later, and the lump comes off — not left beside the shares, billed twice',
     () => r.done && same(r.failed, []) && !S.blobs.bb.invoices.length && billed(S) === 650000 && I.log.banners.length === 0,
     () => JSON.stringify({ r, bb: S.blobs.bb.invoices, billed: billed(S), order: I.log.order, b: I.log.banners }));
 }
@@ -1151,9 +1155,10 @@ const keyC9 = S => () => { S.blobs.bb.invoices.push(C9()); S.blobs.bb.invoiced =
   const I = load({ server: S });
   await I._invComboSave({ ...NEW }, three(), F({ number: 'HF-1', total: 650000, by: 'hand' }));
   const l = I.jobs()[0].invoices[0];
-  I.env.afterRead = () => { S.readFailsNext = 1; };
+  I.env.afterRead = () => { S.readFails = true; };
+  I.env.onPause = () => { S.readFails = false; };
   const r = await I._invComboSave(editOf(I, 'bb', l.id), [{ id: 'bb', amount: 260000 }, { id: 'sb', amount: 390000 }], F({ number: 'HF-1', total: 650000, by: 'hand' }));
-  check('  an edit taking a job off, the read before its write failing once: its share comes off all the same',
+  check('  an edit taking a job off, the read before its write failing for a moment: its share comes off all the same',
     () => r.done && same(r.failed, []) && !(S.blobs.sc.invoices || []).length && billed(S) === 650000,
     () => JSON.stringify({ r, sc: S.blobs.sc.invoices, billed: billed(S), order: I.log.order }));
 }
@@ -1263,6 +1268,63 @@ const keyC9 = S => () => { S.blobs.bb.invoices.push(C9()); S.blobs.bb.invoiced =
   const soon = (I.env.later || []).map(w => w.ms);
   check('  another answer lost while the tries wait a minute apart: the next try brought forward to ten seconds, one round still',
     () => same(slow, [60000]) && same(soon, [10000]) && same(I.unsure(), ['bb', 'sb', 'sc', 'wh']), () => JSON.stringify({ slow, soon, unsure: I.unsure() }));
+  await later(I);
+  const then = (I.env.later || []).map(w => w.ms);
+  check('  and the round started over: that try failing too, the next is ten seconds after it — not a minute', () => same(then, [10000]),
+    () => JSON.stringify(then));
+}
+{
+  // HF-11's answers lost; while the page reads the jobs again, the office
+  // saves HF-12 over them — answered, the jobs read so — and then HF-13,
+  // whose answers are lost.
+  const S = makeServer(jobs4());
+  S.lose = { bb: 1, sb: 1, sc: 1 };
+  const I = load({ server: S, onPause: () => { S.readFails = true; } });
+  await I._invComboSave({ ...NEW }, three(), F({ number: 'HF-11', total: 650000, by: 'hand' }));
+  S.readFails = false;
+  let letGo;
+  I.env.loadHold = new Promise(r => { letGo = r; });
+  const reading = later(I);
+  await tick();
+  I.env.loadHold = null;
+  const r12 = await I._invComboSave({ ...NEW }, three(), F({ number: 'HF-12', total: 650000, by: 'hand' }));
+  const after12 = I.unsure();
+  S.lose = { bb: 1, sb: 1, sc: 1 };
+  I.env.onPause = () => { S.readFails = true; };
+  const r13 = await I._invComboSave({ ...NEW }, three(), F({ number: 'HF-13', total: 650000, by: 'hand' }));
+  S.readFails = false;
+  letGo();
+  await reading;
+  const after = I.unsure(), waiting = (I.env.later || []).map(w => w.ms);
+  check('  read again, cleared by a Save that read them, then lost again — all during one read of the jobs: still unsure, the next try in ten seconds',
+    () => r12.done && same(after12, []) && r13.stop === 'unknown' && same(after, ['bb', 'sb', 'sc']) && same(waiting, [10000]),
+    () => JSON.stringify({ r12: r12.stop || 'done', after12, r13, after, waiting }));
+  await later(I);
+  check('  read then: every card shows HF-13', () => I.jobs().filter(p => (p.invoices || []).some(l => l.number === 'HF-13')).length === 3 && same(I.unsure(), []),
+    () => JSON.stringify(I.unsure()));
+}
+{
+  // The jobs read again after "added on another computer" (_invComboReload)
+  // while a Save's answers are lost on them.
+  const S = makeServer(jobs4());
+  const I = load({ server: S });
+  S.lose = { bb: 1, sb: 1, sc: 1 };
+  I.env.onPause = () => { S.readFails = true; };
+  await I._invComboSave({ ...NEW }, three(), F({ number: 'HF-14', total: 650000, by: 'hand' }));
+  S.readFails = false;
+  let letGo;
+  I.env.loadHold = new Promise(r => { letGo = r; });
+  const reloading = I._invComboReload ? I._invComboReload(null, 'bb') : Promise.resolve();
+  await tick();
+  I.env.loadHold = null;
+  S.lose = { bb: 1, sb: 1, sc: 1 };
+  I.env.onPause = () => { S.readFails = true; };
+  await I._invComboSave({ ...NEW }, three(), F({ number: 'HF-15', total: 650000, by: 'hand' }));
+  S.readFails = false;
+  letGo();
+  await reloading;
+  check('  the same for the read after "added on another computer": a Save\'s answers lost during it leave its jobs unsure',
+    () => !!I._invComboReload && same(I.unsure(), ['bb', 'sb', 'sc']), () => JSON.stringify(I.unsure()));
 }
 {
   // A lost answer on one job of a Save that landed elsewhere: that job is

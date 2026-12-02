@@ -21186,10 +21186,14 @@ window.addEventListener('beforeunload', e => {
    that is there was keyed a second time. Each comes off once the page has
    read the job again (_invComboRecheck, or a later write's read), and the
    job list is then stamped, so other pages read what landed too: the write
-   sent no stamp. By job, how many times a write's answer was lost from it:
-   a read under way as another was lost had been answered before it, and
-   does not take the job off (_invComboSure). */
+   sent no stamp. By job, the number of the last answer lost from it,
+   numbered across the page and never used twice: a read under way as
+   another was lost had been answered before it, and does not take the job
+   off (_invComboSure) — not even where the job was read since, came off,
+   and was lost again, which a count by job had set back to the number the
+   read held. */
 const _invComboUnsure = new Map();
+let _invComboLossNo = 0;
 
 /** A job's invoices written alone, onto the server's own copy of the job (a
  *  PATCH merges them in): of its invoices, its Invoiced to Date and the marks
@@ -21522,7 +21526,7 @@ async function _invComboWrite(ids, plan, opts) {
     // and go out with a job's next save — the job read again, they went if
     // the write had not landed.
     if (lost.size && !(opts && opts.marksOnly)) {
-      lost.forEach(id => _invComboUnsure.set(id, (_invComboUnsure.get(id) || 0) + 1));
+      lost.forEach(id => _invComboUnsure.set(id, ++_invComboLossNo));
       _invComboRecheck();
     }
     if (!carried) {
