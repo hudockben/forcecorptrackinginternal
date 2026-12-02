@@ -6069,51 +6069,63 @@ function _homeCostView(projects, period, rowCost, today) {
  *  invoices, jobs: [{ id, name, amount }] }, most first. A line with no
  *  amount carries nothing and is passed over. Each row and the totals keep
  *  { jobs, invoices, amount, list }, a record per job — { id, name, stage,
- *  status, amount, invoices } — for the breakdown. `years` is every year an
- *  invoice is dated in, for the year picker. */
+ *  status, amount, invoices, keys } — for the breakdown. `years` is every year
+ *  an invoice is dated in, for the year picker.
+ *  Each invoice is counted once wherever it counts. A combined invoice — one
+ *  bill shared out over several jobs, each job carrying its share as a line
+ *  of its own (`combo`, Turf) — is one invoice in a row's count and the
+ *  totals', however many jobs share it, and one on each job's record. A
+ *  record's `keys` are what its count counts, for the breakdown's: the
+ *  combined invoice's id, or the job's own line. */
 function _homeInvoiceView(projects, period) {
   const bucket = () => ({ jobs: 0, invoices: 0, amount: 0, list: [] });
   const rows = {}, totals = bucket(), years = new Set();
   const noDateOut = { amount: 0, invoices: 0, jobs: [] };
   const y = (period && period.year) || '';
+  // The invoices each count has counted, by row, over all and with no date:
+  // how many of `keys` it has not counted yet, which it then has.
+  const seen = {}, seenAll = new Set(), seenNoDate = new Set();
+  const fresh = (set, keys) => keys.filter(k => !set.has(k) && set.add(k)).length;
   (projects || []).forEach(p => {
     const name   = p['project-name'] || 'Untitled Project';
     const stage  = _homeStageOf(p) || 'other';
     const status = p['status'] || '';
-    const mine = {}, away = { amount: 0, invoices: 0 };
-    let amount = 0, n = 0;
-    _invLines(p).forEach(l => {
+    const mine = {}, away = { amount: 0, keys: [] };
+    let amount = 0;
+    const all = [];
+    _invLines(p).forEach((l, i) => {
       const v = _invAmount(l.amount);
       if (Math.abs(v) < 0.005) return;
       const d = _invDate(l);
       if (d) years.add(d.slice(0, 4));
+      const k = l.combo && typeof l.combo === 'object' && l.combo.id != null ? 'c:' + l.combo.id : 'l:' + p.id + ':' + i;
       const key = d ? _homePeriodRow({ year: d.slice(0, 4), date: d }, period) : (y ? null : '');
       if (key === null) {
-        if (!d) { away.amount += v; away.invoices++; }
+        if (!d) { away.amount += v; away.keys.push(k); }
         return;
       }
-      const x = mine[key] || (mine[key] = { amount: 0, invoices: 0 });
+      const x = mine[key] || (mine[key] = { amount: 0, keys: [] });
       x.amount += v;
-      x.invoices++;
+      x.keys.push(k);
       amount += v;
-      n++;
+      all.push(k);
     });
-    if (away.invoices) {
+    if (away.keys.length) {
       noDateOut.amount += away.amount;
-      noDateOut.invoices += away.invoices;
+      noDateOut.invoices += fresh(seenNoDate, away.keys);
       noDateOut.jobs.push({ id: p.id, name, amount: _invCents(away.amount) });
     }
     const keys = Object.keys(mine);
     if (!keys.length) return;
-    const rec = x => ({ id: p.id, name, stage, status, amount: _invCents(x.amount), invoices: x.invoices });
+    const rec = x => { const ks = [...new Set(x.keys)]; return { id: p.id, name, stage, status, amount: _invCents(x.amount), invoices: ks.length, keys: ks }; };
     keys.forEach(key => {
       const x = mine[key];
       const row = rows[key] || (rows[key] = bucket());
-      row.jobs++; row.invoices += x.invoices; row.amount += x.amount;
+      row.jobs++; row.invoices += fresh(seen[key] || (seen[key] = new Set()), x.keys); row.amount += x.amount;
       row.list.push(rec(x));
     });
-    totals.jobs++; totals.invoices += n; totals.amount += amount;
-    totals.list.push(rec({ amount, invoices: n }));
+    totals.jobs++; totals.invoices += fresh(seenAll, all); totals.amount += amount;
+    totals.list.push(rec({ amount, keys: all }));
   });
   [totals, ...Object.values(rows)].forEach(b => { b.amount = _invCents(b.amount); });
   noDateOut.amount = _invCents(noDateOut.amount);
@@ -7496,8 +7508,8 @@ function renderHomeTab() {
     const c = yr === '*' ? costView.totals : costView.rows[yr];
     const by = new Map();
     const at = j => by.get(String(j.id)) || by.set(String(j.id), { id: j.id, name: j.name, stage: j.stage, status: j.status,
-                                                                   amount: 0, invoices: 0, cost: 0 }).get(String(j.id));
-    (i ? i.list : []).forEach(j => { const r = at(j); r.amount += j.amount; r.invoices += j.invoices; });
+                                                                   amount: 0, invoices: 0, keys: [], cost: 0 }).get(String(j.id));
+    (i ? i.list : []).forEach(j => { const r = at(j); r.amount += j.amount; r.invoices += j.invoices; r.keys.push(...(j.keys || [])); });
     (c ? c.list : []).forEach(j => { at(j).cost += j.cost; });
     return [...by.values()];
   };
@@ -7513,8 +7525,11 @@ function renderHomeTab() {
     const shown = full ? list : list.slice(0, STAGE_TIP_MAX);
     const where = all ? periodName : _homePeriodLabel(yr);
     const which = yr === '' ? 'with no date' : all && !byMonth ? 'in every year' : `dated in ${where}`;
+    // A combined invoice among them: on each job it is shared over, counted once.
+    const shared = list.some(j => (j.keys || []).some(k => k.startsWith('c:')));
     const how = billedOnly
       ? `Each invoice ${which}, on any job, added up by job.${yr === '' ? ' It counts in no year until it is dated on the job\'s project card.' : ''}`
+        + (shared ? ' A combined invoice, one bill shared out over several jobs, is on each job at its share and counts once in the total.' : '')
       : `What each job invoiced ${which}, less the cost booked ${yr === '' ? 'on its daily entries whose date cannot be read' : `in ${all && !byMonth ? 'every year' : where}`}, as Cost Booked counts it. `
         + (f === 'margin' ? 'The margin is the total less the cost, over the total invoiced.' : 'Added up by job.');
     const cols = billedOnly ? [['amount', 'Invoiced'], ['invoices', 'Invoices']]
@@ -7523,7 +7538,7 @@ function renderHomeTab() {
                           : k === 'diff' ? signed(j.amount - j.cost) : j.invoices);
     const sum  = k => list.reduce((s, j) => s + (k === 'diff' ? j.amount - j.cost : j[k]), 0);
     const foot = k => (k === 'amount' ? money0(sum('amount')) : k === 'cost' ? money0(sum('cost'))
-                     : k === 'diff' ? signed(sum('diff')) : sum('invoices'));
+                     : k === 'diff' ? signed(sum('diff')) : new Set(list.flatMap(j => j.keys || [])).size);
     const nameCell = j => _cbEsc(j.name) + `<div class="stage-tip-sub">now ${esc(j.status || 'with no status')}</div>`;
     return `
       <div class="stage-tip-head"><span>Invoiced vs cost · ${esc(where)}</span>${full ? '<button type="button" class="stage-tip-close" aria-label="Close">&#10005;</button>' : ''}</div>
@@ -9057,7 +9072,13 @@ async function loadProjects() {
     const results = [];
     index.forEach(id => {
       const blob = batchResult['fct_paving_project_' + id];
-      if (blob && typeof blob === 'object') { results.push(blob); _serverLoaded++; return; }
+      if (blob && typeof blob === 'object' && !Array.isArray(blob)) { results.push(blob); _serverLoaded++; return; }
+      // Deleted: deleteProject leaves null there, which the read hands back —
+      // not a blob that never landed, which the read leaves out. Taken for
+      // one, a job a colleague deleted, listed again by a page that had not
+      // read the deletion (its next stamp of the list), was saved back whole
+      // from this browser's copy, its contract and invoices counted again.
+      if (Object.prototype.hasOwnProperty.call(batchResult, 'fct_paving_project_' + id)) return;
       if (_lsById[id]) { results.push(_lsById[id]); _missingBlobIds.push(id); }
     });
     // The jobs these replace, for their history (_loadAndMigrateDailyRows).
@@ -14884,30 +14905,39 @@ function _invBlockHTML(p) {
   const lines = _invLines(p);
   const can   = perm.canEdit;
   const pid   = escJs(p.id);
+  // Turf shares one invoice out over several jobs (invComboNew, after the
+  // project card): a page without that dialog offers none, and draws a share
+  // of one locked.
+  const combos = typeof invComboNew === 'function';
   const row = l => {
     const d   = _invDate(l);
     const lid = escJs(l.id);
-    const box = (field, ev) => can ? ` ${ev}="invSet('${pid}','${lid}','${field}',this.value,this)"` : ' disabled';
+    // A share of a combined invoice changes in its dialog, with the
+    // invoice's other shares, and never box by box.
+    const share = !!(l.combo && typeof l.combo === 'object');
+    const box = (field, ev) => can && !share ? ` ${ev}="invSet('${pid}','${lid}','${field}',this.value,this)"` : ' disabled';
     // The date box has no min: given one (or a max within reach), an arrow key
     // in its empty year starts there — 1900, 2999 — not at this year, a date
     // that counts. _invDate already takes a year before 1900 as no date. Its
     // max keeps the year to four digits; ArrowDown's 9999 is no date there,
     // so the line is flagged to be dated.
-    return `<tr data-inv="${_cbEsc(l.id)}"${d ? '' : ' class="inv-undated"'}>
+    const cls = [share ? 'inv-combo' : '', d ? '' : 'inv-undated'].filter(Boolean).join(' ');
+    return `<tr data-inv="${_cbEsc(l.id)}"${cls ? ` class="${cls}"` : ''}>
             <td><input type="date" value="${d}" aria-label="Invoice date" max="9999-12-31"
               title="The date it was billed. With none, it counts in no year, quarter or month"${box('date', 'onchange')}></td>
             <td><input type="text" value="${_cbEsc(l.number || '')}" placeholder="Invoice #" maxlength="40" aria-label="Invoice number"${box('number', 'oninput')}></td>
             <td class="num"><input type="number" step="any" value="${_cbEsc(l.amount == null ? '' : l.amount)}" placeholder="0.00" aria-label="Amount"
               title="A credit is keyed as a negative amount"${box('amount', 'oninput')}></td>
-            <td><input type="text" value="${_cbEsc(l.note || '')}" placeholder="${l.legacy ? 'Carried over from Invoiced to Date' : 'Note'}" maxlength="200" aria-label="Note"${box('note', 'oninput')}></td>
-            <td class="inv-del">${can ? `<button type="button" class="del-btn" title="Delete this invoice" aria-label="Delete this invoice" onclick="invDel('${pid}','${lid}')">&#10005;</button>` : ''}</td>
+            <td><input type="text" value="${_cbEsc(l.note || '')}" placeholder="${l.legacy ? 'Carried over from Invoiced to Date' : 'Note'}" maxlength="200" aria-label="Note"${box('note', 'oninput')}>${typeof invComboTag === 'function' ? invComboTag(p, l) : ''}</td>
+            <td class="inv-del">${!can ? '' : share ? (combos ? `<button type="button" class="inv-combo-edit" title="Change this invoice on every job it is shared over" aria-label="Edit the combined invoice" onclick="invComboEdit('${pid}','${lid}')">Edit</button>` : '')
+              : `<button type="button" class="del-btn" title="Delete this invoice" aria-label="Delete this invoice" onclick="invDel('${pid}','${lid}')">&#10005;</button>${combos ? `<button type="button" class="inv-combo-split" title="Split this invoice across jobs: one bill for several" aria-label="Split this invoice across jobs" onclick="invComboSplit('${pid}','${lid}')">&#8644;</button>` : ''}`}</td>
           </tr>`;
   };
   return `
         <div class="inv-head">
           <span class="inv-title">Invoices</span>
           <span class="inv-hint">Each counts in the year, quarter or month it is dated, set against the cost dated there.</span>
-          ${can ? `<button type="button" class="btn btn-ghost inv-add" onclick="invAdd('${pid}')">+ Add Invoice</button>` : ''}
+          ${can ? `<button type="button" class="btn btn-ghost inv-add" onclick="invAdd('${pid}')">+ Add Invoice</button>` : ''}${can && combos ? `<button type="button" class="btn btn-ghost inv-combo-add" title="One invoice billed for several jobs, shared out across them" onclick="invComboNew('${pid}')">+ Combined Invoice</button>` : ''}
         </div>
         ${lines.length ? `<div class="inv-table-wrap">
           <table class="inv-table">
@@ -14988,7 +15018,9 @@ function invSet(projId, lineId, field, value, el) {
   const line = _invOwn(p).find(l => String(l.id) === String(lineId));
   // Gone from the job in hand — the job was read again from the server since
   // the list was drawn, without it: the list is drawn as the job now stands.
-  if (!line) { _invRender(p); return; }
+  // So for a share of a combined invoice, which changes in its dialog alone:
+  // its row drawn before the job was read again with it, or before a split.
+  if (!line || line.combo) { _invRender(p); return; }
   // A number half typed ('1500.', '-') reads as '' while it is: not taken
   // for the amount, which the next key gives in full.
   if (field === 'amount' && el && el.validity && el.validity.badInput) return;
@@ -15015,7 +15047,8 @@ function invAdd(projId) {
 function invDel(projId, lineId) {
   const p = getProj(projId); if (!p || !perm.canEdit) return;
   const at = _invLines(p).find(l => String(l.id) === String(lineId));
-  if (!at) { _invRender(p); return; }
+  // A share of a combined invoice is deleted in its dialog, off every job.
+  if (!at || at.combo) { _invRender(p); return; }
   const amt = _invAmount(at.amount), d = _invDate(at);
   if (amt && !confirm(`Delete the invoice${at.number ? ' ' + at.number : ''} for ${_invMoney(amt)}`
       + `${d ? ` dated ${d.slice(5, 7)}/${d.slice(8, 10)}/${d.slice(0, 4)}` : ''}?`)) return;
@@ -21555,10 +21588,14 @@ async function submitMobileEntry() {
   if (!proj.dailyRows) proj.dailyRows = [];
   proj.dailyRows.push(...newRows);
   // The rows are saved by drPostBulk below; the job record is unchanged
-  // (_projBlob leaves the rows out). Before the jobs have loaded saveProject
-  // is refused, and its banner said the entry was not saved and to make it
-  // again, though drPostBulk saved it: the labour went in twice.
-  if (_projectsLoaded) saveProject(proj.id);
+  // (_projBlob leaves the rows out), so it is not saved. Sent, this page's
+  // copy of the job went over the server's whole, and a phone's copy, held
+  // while a crew fills in the day, can be minutes old: an invoice the office
+  // keyed on the job meanwhile was gone. The job list's stamp still moves, so
+  // other pages read the jobs again. Before the jobs have loaded nothing is
+  // written: saveProject's banner said the entry was not saved and to make it
+  // again, though drPostBulk saved it, and the labour went in twice.
+  if (_projectsLoaded) saveProjectIndex();
 
   // Sync to DB row-by-row table
   try { await drPostBulk(projId, newRows); } catch(e) { console.warn('drPostBulk failed:', e.message); }
