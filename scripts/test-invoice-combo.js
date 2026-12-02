@@ -101,9 +101,10 @@ const comboBlock = src => {
    deleteProject leaves it, and a read hands that null back. A PUT stores it
    whole; a PATCH merges its fields in, as `value || fields` does, and into
    nothing else: a job deleted, or not there at all, answers 404. `fails`
-   maps a job id to how many of its PATCHes fail. */
+   maps a job id to how many of its PATCHes fail; `lose`, to how many land
+   with their answer lost on the way back — the connection gone. */
 function makeServer(jobs) {
-  return { blobs: Object.fromEntries(jobs.map(p => [p.id, clone(p)])), fails: {}, readFails: false, log: [] };
+  return { blobs: Object.fromEntries(jobs.map(p => [p.id, clone(p)])), fails: {}, lose: {}, readFails: false, log: [] };
 }
 /* The page's invoice code and Turf's combined invoices over a stub of what
    they read besides, the page's jobs its own copies of the server's.
@@ -112,8 +113,10 @@ function makeServer(jobs) {
    saves of the page's waiting out their pause and out, by job. */
 function load(env = {}) {
   const src = read('tracker.html');
+  // Each scan of every job's invoices for one combined invoice, counted.
   const code = [invBlock(src), comboBlock(src), extractFunction(src, 'fmt'), extractFunction(src, '_dailySortDate'),
-                extractFunction(src, 'escJs'), extractConst(src, '_cbEsc')].join('\n\n');
+                extractFunction(src, 'escJs'), extractConst(src, '_cbEsc')].join('\n\n')
+    .replace(/function _invComboPieces\(cid, jobs = projectsList\) \{/, m => m + ' hooks.scans++;');
   const server = env.server || makeServer([]);
   const log = { order: [], banners: [], alerts: [], asked: [], refused: [], stamps: 0 };
   const els = env.els || {};
@@ -138,6 +141,9 @@ function load(env = {}) {
     ${code}
     return { _invComboShares, _invComboSave, _invComboDelete, _invComboState, _invComboPieces, _invComboFromOf, invComboTag,
              invComboSplit, _invComboDeletedFrom: typeof _invComboDeletedFrom === 'function' ? _invComboDeletedFrom : null,
+             _invComboCarryMarks: typeof _invComboCarryMarks === 'function' ? _invComboCarryMarks : null,
+             _invComboMemoized: typeof _invComboMemoized === 'function' ? _invComboMemoized : null,
+             scans: () => hooks.scans,
              _invComboSiblings, _invComboContract, _invBlockHTML, _invLines, _invTotal, invSet, invDel,
              seq: () => _projSaveSeq, saving: () => _invComboSaving, jobs: () => projectsList,
              setJobs: list => { projectsList = list; }, setLoaded: v => { _projectsLoaded = v; } };`)(
@@ -153,6 +159,7 @@ function load(env = {}) {
     { setItem: () => {} },
     out, timers,
     {
+      scans: 0,
       saveProject: id => log.order.push('saveProject:' + id),
       saveOut: (id, pr) => { const set = out[id] || (out[id] = new Set()); set.add(pr); Promise.resolve(pr).then(() => set.delete(pr), () => set.delete(pr)); return pr; },
       put: (id, p) => { log.order.push('put:' + id); server.blobs[id] = clone(p); return Promise.resolve(true); },
@@ -178,6 +185,7 @@ function load(env = {}) {
       const b = server.blobs[id];
       if (!b || typeof b !== 'object' || Array.isArray(b)) return Promise.resolve({ ok: false, status: 404 });
       Object.assign(b, clone(JSON.parse(init.body).fields));
+      if (server.lose[id] > 0) { server.lose[id]--; return Promise.reject(new TypeError('Failed to fetch')); }
       return Promise.resolve({ ok: true, status: 200 });
     });
   return Object.assign(api, { log, els, out, timers, server, env });
@@ -760,8 +768,8 @@ const three = () => [{ id: 'bb', amount: 200000 }, { id: 'sb', amount: 300000 },
   reread(I);
   const back = I.jobs()[0].invoices[0];
   const tag2 = I.invComboTag(I.jobs()[0], back);
-  check('  an older copy of Baseball saved over it: its old share reads out of step — not a deleted invoice\'s leftover, which only Delete clears',
-    () => /Out of step/.test(tag2) && !/Left over/.test(tag2), () => tag2);
+  check('  an older copy of Baseball saved over it: its old share says its other jobs are gone, to keep it or delete it — not a deleted invoice\'s leftover, which only Delete clears',
+    () => />&#9888; Its other jobs are gone &mdash; Edit to keep it here, or delete it</.test(tag2) && !/Left over/.test(tag2), () => tag2);
   const r2 = await keep(I, back.id);
   check('  and Save puts the whole invoice back on it', () => r2.done && billed(S) === 650000 && S.blobs.bb.invoices.length === 1, () => JSON.stringify({ r2, bb: S.blobs.bb }));
   // Its write lost: nothing of it lands, and the dialog stays open to try again.
@@ -769,8 +777,8 @@ const three = () => [{ id: 'bb', amount: 200000 }, { id: 'sb', amount: 300000 },
   reread(I);
   S.fails.bb = 2;
   const r3 = await keep(I, I.jobs()[0].invoices[0].id);
-  check('  its one write failing twice: nothing saved, said so, the old share still out of step to save again',
-    () => r3.stop === 'unsent' && billed(S) === 260000 && /Out of step/.test(I.invComboTag(I.jobs()[0], I.jobs()[0].invoices[0])),
+  check('  its one write failing twice: nothing saved, said so, the old share still flagged, to save again',
+    () => r3.stop === 'unsent' && billed(S) === 260000 && /Its other jobs are gone/.test(I.invComboTag(I.jobs()[0], I.jobs()[0].invoices[0])),
     () => JSON.stringify({ r3, billed: billed(S), first: I.jobs()[0].id, tag: I.invComboTag(I.jobs()[0], I.jobs()[0].invoices[0]) }));
 }
 {
@@ -803,6 +811,225 @@ const three = () => [{ id: 'bb', amount: 200000 }, { id: 'sb', amount: 300000 },
   const r2 = await I._invComboSave(editOf(I, 'bb', l2.id), [{ id: 'bb', amount: 200000 }, { id: 'sb', amount: 300000 }, { id: 'sc', amount: 100000 }, { id: 'nw', amount: 100000 }],
     F({ number: 'HF-1b', total: 700000, by: 'hand' }));
   check('  read again, the page saves it over all four', () => r2.done && S.blobs.nw.invoices[0].number === 'HF-1b' && billed(S) === 700000, () => JSON.stringify(r2));
+}
+
+console.log('\n══════════ the writes in order, answers lost, a deleted job\'s marks, the draw ══════════');
+{
+  // ⇄ over Softball and Soccer, Baseball (the lump's job) unticked: both
+  // writes that carry it fail twice; Baseball's, which only takes the lump
+  // off, would have landed on its own.
+  const S = makeServer(lumpOn(jobs4()));
+  S.fails = { sb: 2, sc: 2 };
+  const I = load({ server: S });
+  const r = await I._invComboSave({ ...SPLIT }, [{ id: 'sb', amount: 487500 }, { id: 'sc', amount: 162500 }], F({ number: '77', total: 650000 }));
+  check('a split whose every write carrying it fails: nothing saved — the lump not taken off its job, the invoice not gone from the books',
+    () => r.stop === 'unsent' && billed(S) === 650000 && S.blobs.bb.invoices.length === 1 && S.blobs.bb.invoices[0].id === 'L1'
+      && !I.log.order.includes('patch:bb'), () => JSON.stringify({ r, billed: billed(S), order: I.log.order }));
+}
+{
+  const S = makeServer(lumpOn(jobs4()));
+  S.fails = { sb: 1, sc: 1 };
+  const I = load({ server: S, onPause: () => { S.readFails = true; } });
+  const r = await I._invComboSave({ ...SPLIT }, [{ id: 'sb', amount: 487500 }, { id: 'sc', amount: 162500 }], F({ number: '77', total: 650000 }));
+  check('  the same with each failing once and the read after the pause failing', () => r.stop === 'unsent' && billed(S) === 650000,
+    () => JSON.stringify({ r, billed: billed(S) }));
+}
+{
+  // An edit moving the invoice off Baseball and Softball onto Soccer and Woodland Hills.
+  const S = makeServer(jobs4());
+  const I = load({ server: S });
+  await I._invComboSave({ ...NEW }, [{ id: 'bb', amount: 260000 }, { id: 'sb', amount: 390000 }], F({ number: '1042', total: 650000, by: 'hand' }));
+  const l = I.jobs()[0].invoices[0];
+  S.fails = { sc: 2, wh: 2 };
+  const r = await I._invComboSave(editOf(I, 'bb', l.id), [{ id: 'sc', amount: 325000 }, { id: 'wh', amount: 325000 }], F({ number: '1042', total: 650000, by: 'hand' }));
+  check('an edit moving it onto other jobs whose writes fail: its shares not taken off the jobs it was on',
+    () => r.stop === 'unsent' && billed(S) === 650000 && S.blobs.bb.invoices.length === 1 && S.blobs.sb.invoices.length === 1,
+    () => JSON.stringify({ r, billed: billed(S) }));
+}
+{
+  const S = makeServer(lumpOn(jobs4()));
+  S.fails = { sb: 2 };
+  const I = load({ server: S, afterRead: () => { S.blobs.sc = null; } });
+  const r = await I._invComboSave({ ...SPLIT }, [{ id: 'sb', amount: 487500 }, { id: 'sc', amount: 162500 }], F({ number: '77', total: 650000 }));
+  check('  one write failing, the other job deleted as it saves: nothing saved, the lump kept, the deleted job named',
+    () => r.stop === 'unsent' && same(r.gone, ['sc']) && billed(S) === 650000 && S.blobs.sc === null, () => JSON.stringify({ r, billed: billed(S) }));
+}
+{
+  const S = makeServer(lumpOn(jobs4()));
+  const I = load({ server: S, afterRead: () => { S.blobs.sb = null; S.blobs.sc = null; } });
+  const r = await I._invComboSave({ ...SPLIT }, [{ id: 'sb', amount: 487500 }, { id: 'sc', amount: 162500 }], F({ number: '77', total: 650000 }));
+  check('  every job it was to go on deleted as it saves: said so, the lump kept',
+    () => r.stop === 'gone' && same([...r.gone].sort(), ['sb', 'sc']) && billed(S) === 650000, () => JSON.stringify({ r, billed: billed(S) }));
+}
+{
+  // Control: one write carrying it lands, so the lump comes off after it.
+  const S = makeServer(lumpOn(jobs4()));
+  S.fails = { sc: 2 };
+  const I = load({ server: S });
+  const r = await I._invComboSave({ ...SPLIT }, [{ id: 'sb', amount: 487500 }, { id: 'sc', amount: 162500 }], F({ number: '77', total: 650000 }));
+  const order = I.log.order.filter(x => x.startsWith('patch'));
+  const sb = I.jobs().find(p => p.id === 'sb');
+  check('  (control) a write carrying it lands: the lump comes off after it, and the share that landed says the other is missing',
+    () => r.done && same(r.failed, ['sc']) && order.indexOf('patch:bb') > order.indexOf('patch:sb') && !S.blobs.bb.invoices.length
+      && /Out of step/.test(I.invComboTag(sb, sb.invoices[0])), () => JSON.stringify({ r, order }));
+}
+{
+  // The connection lost as the writes land: each stored, each answer lost,
+  // and the read after the pause failing too.
+  const S = makeServer(jobs4());
+  S.lose = { bb: 1, sb: 1, sc: 1 };
+  const I = load({ server: S, onPause: () => { S.readFails = true; } });
+  const st = { ...NEW };
+  const r = await I._invComboSave(st, three(), F({ number: '1042', total: 650000, by: 'hand' }));
+  check('every answer lost, the jobs not read again since: not "nothing was saved" — unknown, as it is',
+    () => r.stop === 'unknown' && billed(S) === 650000, () => JSON.stringify({ r, billed: billed(S) }));
+  S.readFails = false;
+  const again = await I._invComboSave(st, three(), F({ number: '1042', total: 650000, by: 'hand' }));
+  check('  Save again once the connection is back: the same invoice, never a second one',
+    () => again.done && billed(S) === 650000 && ['bb', 'sb', 'sc'].every(id => S.blobs[id].invoices.length === 1 && S.blobs[id].invoices[0].combo.id === st.newId),
+    () => JSON.stringify({ again, billed: billed(S) }));
+}
+{
+  const S = makeServer(jobs4());
+  S.lose = { bb: 1, sb: 1, sc: 1 };
+  const I = load({ server: S });
+  const r = await I._invComboSave({ ...NEW }, three(), F({ number: '1042', total: 650000, by: 'hand' }));
+  check('  (control) answers lost, the jobs read again after the pause: found saved, nothing sent twice, no banner',
+    () => r.done && same(r.failed, []) && billed(S) === 650000 && I.log.banners.length === 0 && I.log.order.filter(x => x === 'patch:bb').length === 1,
+    () => JSON.stringify({ r, order: I.log.order, b: I.log.banners }));
+}
+{
+  // ⇄, Baseball unticked: the answers of the writes carrying it lost, the
+  // jobs not read again — the lump is not taken off on a guess.
+  const S = makeServer(lumpOn(jobs4()));
+  S.lose = { sb: 1, sc: 1 };
+  const I = load({ server: S, onPause: () => { S.readFails = true; } });
+  const st = { ...SPLIT };
+  const parts = [{ id: 'sb', amount: 487500 }, { id: 'sc', amount: 162500 }];
+  const r = await I._invComboSave(st, parts, F({ number: '77', total: 650000 }));
+  check('a split whose answers were lost: unknown, and the lump left on its job until a share is known to have landed',
+    () => r.stop === 'unknown' && S.blobs.bb.invoices.length === 1 && !I.log.order.includes('patch:bb'), () => JSON.stringify({ r, order: I.log.order }));
+  S.readFails = false;
+  const again = await I._invComboSave(st, parts, F({ number: '77', total: 650000 }));
+  check('  Save again: its own shares known for its own — not "split on another computer" — the lump taken off, billed once',
+    () => again.done && billed(S) === 650000 && !S.blobs.bb.invoices.length && S.blobs.sb.invoices.length === 1 && S.blobs.sc.invoices.length === 1,
+    () => JSON.stringify({ again, billed: billed(S) }));
+}
+{
+  const S = makeServer(jobs4());
+  const I = load({ server: S });
+  await I._invComboSave({ ...NEW }, three(), F({ number: '1042', total: 650000, by: 'hand' }));
+  const l = I.jobs()[0].invoices[0];
+  const st = editOf(I, 'bb', l.id);
+  S.lose = { bb: 1, sb: 1, sc: 1 };
+  I.env.onPause = () => { S.readFails = true; };
+  const parts = [{ id: 'bb', amount: 300000 }, { id: 'sb', amount: 250000 }, { id: 'sc', amount: 100000 }];
+  const r = await I._invComboSave(st, parts, F({ number: '1042', total: 650000, by: 'hand' }));
+  S.readFails = false;
+  const again = await I._invComboSave(st, parts, F({ number: '1042', total: 650000, by: 'hand' }));
+  check('an edit whose answers were lost: Save again goes through — its own copy is no change from another computer',
+    () => r.stop === 'unknown' && again.done && S.blobs.bb.invoices[0].amount === '300000' && billed(S) === 650000, () => JSON.stringify({ r, again }));
+}
+{
+  const S = makeServer(jobs4());
+  const I = load({ server: S });
+  await I._invComboSave({ ...NEW }, three(), F({ number: '1042', total: 650000, by: 'hand' }));
+  const l = I.jobs()[0].invoices[0];
+  const st = editOf(I, 'bb', l.id);
+  S.lose = { bb: 1, sb: 1, sc: 1 };
+  I.env.onPause = () => { S.readFails = true; };
+  await I._invComboSave(st, [{ id: 'bb', amount: 300000 }, { id: 'sb', amount: 250000 }, { id: 'sc', amount: 100000 }], F({ number: '1042', total: 650000, by: 'hand' }));
+  S.readFails = false;
+  const d = await I._invComboDelete(st);
+  check('  and Delete in the same dialog after it goes through too', () => d.done && billed(S) === 0, () => JSON.stringify({ d, billed: billed(S) }));
+}
+{
+  // Lost answers; then a Save whose every write fails; then Save again.
+  const S = makeServer(jobs4());
+  const I = load({ server: S });
+  await I._invComboSave({ ...NEW }, three(), F({ number: '1042', total: 650000, by: 'hand' }));
+  const l = I.jobs()[0].invoices[0];
+  const st = editOf(I, 'bb', l.id);
+  const parts = [{ id: 'bb', amount: 300000 }, { id: 'sb', amount: 250000 }, { id: 'sc', amount: 100000 }];
+  S.lose = { bb: 1, sb: 1, sc: 1 };
+  I.env.onPause = () => { S.readFails = true; };
+  const r1 = await I._invComboSave(st, parts, F({ number: '1042', total: 650000, by: 'hand' }));
+  S.readFails = false;
+  S.fails = { bb: 2, sb: 2, sc: 2 };
+  const r2 = await I._invComboSave(st, parts, F({ number: '1042', total: 650000, by: 'hand' }));
+  const r3 = await I._invComboSave(st, parts, F({ number: '1042', total: 650000, by: 'hand' }));
+  check('  answers lost, then a Save whose every write fails, then Save again: the copy its first Save left still known for its own',
+    () => r1.stop === 'unknown' && r2.stop === 'unsent' && r3.done && billed(S) === 650000 && S.blobs.bb.invoices[0].amount === '300000',
+    () => JSON.stringify({ r1, r2, r3 }));
+}
+{
+  // Over Baseball, Softball and Soccer; Soccer deleted. A Delete reaches
+  // Softball but not Baseball, whose share is then a leftover, known so by
+  // the mark on Softball. Then Softball is deleted here.
+  const S = makeServer(jobs4());
+  const I = load({ server: S });
+  await I._invComboSave({ ...NEW }, three(), F({ number: 'HF-1', total: 650000, by: 'hand' }));
+  S.blobs.sc = null;
+  reread(I);
+  const l = I.jobs()[0].invoices[0];
+  S.fails.bb = 2;
+  const d = await I._invComboDelete(editOf(I, 'bb', l.id));
+  reread(I);
+  const bb = () => I.jobs().find(p => p.id === 'bb');
+  check('a Delete that did not reach Baseball: its share a leftover, known so by the mark on Softball',
+    () => d.done && same(d.failed, ['bb']) && /Left over/.test(I.invComboTag(bb(), bb().invoices[0])), () => I.invComboTag(bb(), bb().invoices[0]));
+  const carried = I._invComboCarryMarks ? await I._invComboCarryMarks(I.jobs().find(p => p.id === 'sb')) : null;
+  S.blobs.sb = null;   // deleteProject's null
+  reread(I);
+  check('  Softball deleted here: its mark carried onto Baseball first, so the share still reads as a leftover',
+    () => !!carried && !!(S.blobs.bb.invoiceCombosGone || {})[l.combo.id] && /Left over/.test(I.invComboTag(bb(), bb().invoices[0])),
+    () => JSON.stringify({ carried, gone: S.blobs.bb.invoiceCombosGone, tag: I.invComboTag(bb(), bb().invoices[0]) }));
+  const r = await I._invComboSave({ ...editOf(I, 'bb', l.id), missing: [{ id: 'sb', amount: '300000' }, { id: 'sc', amount: '150000' }], covers: ['bb', 'sb', 'sc'] },
+    [{ id: 'bb', amount: 650000 }], F({ number: 'HF-1', total: 650000, by: 'hand' }));
+  check('  and Save will not bill all of it on Baseball', () => r.stop === 'deleted' && billed(S) === 200000, () => JSON.stringify({ r, billed: billed(S) }));
+}
+{
+  // Over Baseball and Softball; Softball deleted, then the invoice — its
+  // mark on Baseball alone — then an older copy of Baseball saved whole.
+  const S = makeServer(jobs4());
+  const I = load({ server: S });
+  await I._invComboSave({ ...NEW }, [{ id: 'bb', amount: 260000 }, { id: 'sb', amount: 390000 }], F({ number: 'HF-1', total: 650000, by: 'hand' }));
+  const pre = clone(S.blobs.bb);
+  S.blobs.sb = null;
+  reread(I);
+  const l = I.jobs()[0].invoices[0];
+  await I._invComboDelete(editOf(I, 'bb', l.id));
+  S.blobs.bb = pre;
+  reread(I);
+  const t = I.invComboTag(I.jobs()[0], I.jobs()[0].invoices[0]);
+  check('a deleted invoice whose one mark an older copy of the job left wiped: its share does not send the user to Save all of it there — it asks, keep it or delete it',
+    () => />&#9888; Its other jobs are gone &mdash; Edit to keep it here, or delete it</.test(t), () => t);
+}
+{
+  // 40 jobs of their own, three invoices each; 30 combined invoices, each
+  // over two jobs of their own.
+  const jobs = [];
+  for (let i = 0; i < 40; i++) {
+    jobs.push({ id: 'p' + i, 'project-name': 'Job ' + i, invoices: [1, 2, 3].map(k => ({ id: `p${i}-${k}`, date: '2026-01-0' + k, amount: '100', number: '', note: '' })) });
+  }
+  for (let c = 0; c < 30; c++) {
+    const a = 'q' + c + 'a', b = 'q' + c + 'b';
+    const combo = { id: 'k' + c, rev: 1, total: '200', by: 'hand', jobs: [{ id: a, amount: '100', line: 'ka' + c }, { id: b, amount: '100', line: 'kb' + c }], at: '2026-01-01' };
+    jobs.push({ id: a, 'project-name': 'A' + c, invoices: [{ id: 'ka' + c, date: '2026-01-01', amount: '100', number: '', note: '', combo: clone(combo) }] });
+    jobs.push({ id: b, 'project-name': 'B' + c, invoices: [{ id: 'kb' + c, date: '2026-01-01', amount: '100', number: '', note: '', combo: clone(combo) }] });
+  }
+  const I = load({ projects: jobs });
+  const s0 = I.scans();
+  jobs.slice(0, 10).forEach(p => I._invBlockHTML(p));
+  const plain = I.scans() - s0;
+  check('the Jobs tab drawing a page of jobs with no share: no combined invoice worked out for any of its 30 rows — each row worked out all 30, and the tab took seconds to draw',
+    () => plain === 0, () => `scans of every job's invoices: ${plain}`);
+  const s1 = I.scans();
+  const draw = () => jobs.slice(40, 60).map(p => I._invBlockHTML(p)).join('');
+  if (I._invComboMemoized) I._invComboMemoized(draw); else draw();
+  const shares = I.scans() - s1;
+  check('  a page of 20 shares of 10 combined invoices: each worked out once for the draw, not once for each of its rows',
+    () => shares === 10, () => `scans: ${shares}`);
 }
 
 // ── Out of step ─────────────────────────────────────────────────────────────

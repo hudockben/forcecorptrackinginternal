@@ -17,7 +17,9 @@
  *
  * The real handler (api/data/[key].js) runs here, its SQL sent to Postgres
  * through a stand-in for the Neon driver; auth and the normalized mirror are
- * stubbed.
+ * stubbed. The test database's app_data is shared with the other SQL suites:
+ * it is made only where it is missing, as the schema makes it, and of it only
+ * this test's own rows (company TESTPATCH) are written and then taken off.
  */
 
 const path   = require('path');
@@ -25,6 +27,17 @@ const Module = require('module');
 const { Client } = require('pg');
 
 const url = process.env.PG_TEST_URL || 'postgres://fct_test_user:test@localhost/fct_test';
+
+// It writes and deletes rows of app_data, the table that holds every job:
+// hard to point at something real by accident.
+const dbName = (url.split('/').pop() || '').split('?')[0];
+if (!/test/i.test(dbName)) {
+  console.error(`Refusing to run: "${dbName}" does not look like a test database.`);
+  console.error('This script writes to app_data. Point PG_TEST_URL at a scratch database.');
+  process.exit(1);
+}
+// This test's rows: the company its requests are made as.
+const CO = 'TESTPATCH';
 
 let passed = 0, failed = 0;
 function assert(label, cond, detail) {
@@ -47,7 +60,7 @@ Module._load = function (req, parent) {
   if (req === '@neondatabase/serverless') return { neon: neonShim };
   if (fromData && req === '../lib/auth') {
     return {
-      requireAuth: () => ({ companyCode: 'ACME', isPlatformAdmin: true, userId: 1, username: 'tester' }),
+      requireAuth: () => ({ companyCode: CO, isPlatformAdmin: true, userId: 1, username: 'tester' }),
       hasDivisionAccess: () => true, hasAnyDivisionAccess: () => true, divisionForKey: () => null,
       isSharedKey: () => true, isCrossDivisionKey: () => false, CROSS_DIVISION_CONTRIBUTORS: [],
     };
@@ -67,21 +80,22 @@ const call = (method, key, body) => new Promise((resolve, reject) => {
   Promise.resolve(handler(req, res)).catch(reject);
 });
 const stored = async key => {
-  const r = await db.query(`SELECT value, jsonb_typeof(value) AS type FROM app_data WHERE key = $1`, ['ACME:' + key]);
+  const r = await db.query(`SELECT value, jsonb_typeof(value) AS type FROM app_data WHERE key = $1`, [CO + ':' + key]);
   return r.rows.length ? r.rows[0] : undefined;
 };
 
 (async () => {
   await db.connect();
   try {
+    // As neon-schema.sql makes it, where it is not there yet; never dropped.
     await db.query(`
-      DROP TABLE IF EXISTS app_data;
-      CREATE TABLE app_data (
-        key TEXT PRIMARY KEY,
-        value JSONB NOT NULL DEFAULT 'null',
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      CREATE TABLE IF NOT EXISTS app_data (
+        key        TEXT PRIMARY KEY,
+        value      JSONB        NOT NULL DEFAULT 'null',
+        updated_at TIMESTAMPTZ  NOT NULL DEFAULT NOW()
       );
     `);
+    await db.query(`DELETE FROM app_data WHERE key LIKE $1`, [CO + ':%']);
 
     console.log('\n[a job as stored: the fields merged in, the rest of it kept]');
     {
@@ -120,7 +134,7 @@ const stored = async key => {
     console.log('\n[a row holding a list: not merged into]');
     {
       const key = 'fct_project_arr';
-      await db.query(`INSERT INTO app_data (key, value) VALUES ($1, $2::jsonb)`, ['ACME:' + key, JSON.stringify([1, 2])]);
+      await db.query(`INSERT INTO app_data (key, value) VALUES ($1, $2::jsonb)`, [CO + ':' + key, JSON.stringify([1, 2])]);
       const r = await call('PATCH', key, { fields: { invoiced: '5' } });
       const s = await stored(key);
       assert('404, the list as it was', r.code === 404 && JSON.stringify(s.value) === '[1,2]', JSON.stringify({ r, s }));
@@ -136,7 +150,7 @@ const stored = async key => {
         JSON.stringify(s));
     }
   } finally {
-    await db.query('DROP TABLE IF EXISTS app_data').catch(() => {});
+    await db.query(`DELETE FROM app_data WHERE key LIKE $1`, [CO + ':%']).catch(() => {});
     await db.end();
   }
   console.log(`\n${passed} passed, ${failed} failed`);

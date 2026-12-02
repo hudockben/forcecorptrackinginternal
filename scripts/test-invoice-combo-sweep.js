@@ -8,19 +8,28 @@
  *
  * Job saves are whole-job PUTs: a colleague's page holding an older copy of a
  * job saves it whole, over a combined invoice's share or the lump it was split
- * from. A combined invoice's writes go job by job, and one can fail. What the
- * page then shows — a share out of step, a leftover of a deleted invoice, a
- * lump back whole — must, followed as it says, bring the books back to what
- * the office meant. This runs, over the page's own code (the harness of
+ * from. A combined invoice's writes go job by job, and one can fail, or land
+ * with its answer lost. What the page then shows — a share out of step, a
+ * leftover of a deleted invoice, a lump back whole, a share whose other jobs
+ * are all gone — must, followed as it says, bring the books back to what the
+ * office meant. This runs, over the page's own code (the harness of
  * scripts/test-invoice-combo.js):
  *
  *   - every path below — a combined invoice made new or split from a lump
  *     (its job ticked or not), then edited, deleted, re-shared after a job it
- *     covers is deleted on another computer, or kept on the one job left —
- *     then, for each job and each earlier state of it, that older copy saved
- *     whole; then the page's flags followed as they say, until none is left;
- *   - each path again with one job's writes failing twice at its last step,
- *     then the flags followed.
+ *     covers is deleted on another computer, kept on the one job left, and
+ *     deleted after that, or before or after the jobs it was on — then, for
+ *     each job and each earlier state of it, that older copy saved whole; then
+ *     the page's flags followed as they say, until none is left;
+ *   - each path again with its last step's writes failing twice on any set of
+ *     the jobs, and again with them landing and their answers lost, the jobs
+ *     not read again: nothing written but as a whole, the dialog saying so;
+ *     or flagged, and the flags followed.
+ *
+ * A share whose other jobs are all gone is asked about — kept on its job, or
+ * deleted: the page cannot tell an invoice whose jobs were deleted from one
+ * deleted whose mark went with them. The office knows which it meant: that is
+ * the answer followed, and such cases are counted.
  *
  * Checked: no flag, followed, ends billed other than meant; no lost write
  * leaves the books wrong with nothing flagged. The one way they can be wrong
@@ -68,7 +77,8 @@ function flags(I) {
     const t = I.invComboTag(p, l);
     if (!/inv-combo-tag bad/.test(t)) return;
     const kind = /Left over[^<]*Edit to take it off/.test(t) ? 'share-leftover' : /Left over[^<]*takes it off/.test(t) ? 'plain-leftover'
-      : /Out of step/.test(t) ? 'share-outofstep' : /back here whole/.test(t) ? 'plain-backwhole' : 'other:' + t.slice(0, 80);
+      : /Out of step/.test(t) ? 'share-outofstep' : /back here whole/.test(t) ? 'plain-backwhole'
+      : /Its other jobs are gone/.test(t) ? 'share-alone' : 'other:' + t.slice(0, 80);
     out.push({ job: p.id, line: l.id, kind });
   }));
   return out;
@@ -77,9 +87,17 @@ function flags(I) {
 // One flag followed as the page says: a leftover share, Edit then Delete; a
 // leftover lump, ✕ (the line off the page's copy, the job saved whole); out of
 // step or back whole, Edit then Save — shared again among the jobs it covers
-// that are left, or all of it on the one job left.
-async function follow(I, S, f) {
+// that are left, or all of it on the one job left; a share whose other jobs
+// are gone, kept or deleted, as the office meant (`meant`).
+const asked = [];
+async function follow(I, S, f, meant) {
   if (f.kind === 'share-leftover') return I._invComboDelete(editOf(I, f.job, f.line));
+  if (f.kind === 'share-alone') {
+    asked.push(f.job);
+    if (meant === 0) return I._invComboDelete(editOf(I, f.job, f.line));
+    const st = openFrom(I, f.job, f.line);
+    return I._invComboSave(st, [{ id: f.job, amount: st.total }], FFt(st.total));
+  }
   if (f.kind === 'plain-leftover') {
     const p = I.jobs().find(x => x.id === f.job);
     const own = Array.isArray(p.invoices) ? p.invoices : I._invLines(p).map(({ legacy, ...l }) => l);
@@ -107,14 +125,14 @@ async function follow(I, S, f) {
 }
 
 // Every flag followed, a read of the jobs between each, until none is left.
-async function settle(I, S) {
+async function settle(I, S, meant) {
   const log = [];
   for (let round = 0; round < 6; round++) {
     reread(I);
     const fl = flags(I);
     if (!fl.length) return log;
     let r;
-    try { r = await follow(I, S, fl[0]); } catch (e) { r = { stop: 'threw ' + e.message }; }
+    try { r = await follow(I, S, fl[0], meant); } catch (e) { r = { stop: 'threw ' + e.message }; }
     log.push(`${fl[0].kind}@${fl[0].job} → ${r && (r.stop || (r.done ? 'done' : JSON.stringify(r)))}`);
   }
   reread(I);
@@ -132,7 +150,18 @@ async function mk(kind) {
   reread(I); snaps.push(snap(S));
   return { S, I, snaps };
 }
-const del = (c, ...ids) => { ids.forEach(id => { c.S.blobs[id] = null; }); reread(c.I); c.snaps.push(snap(c.S)); };
+// Jobs deleted on another computer, as deleteProject deletes one there: the
+// marks it carries of combined invoices deleted carried onto the jobs left
+// that still hold some of them, then null left where it was stored.
+const del = async (c, ...ids) => {
+  for (const id of ids) {
+    const p = c.I.jobs().find(x => x.id === id);
+    if (p && c.I._invComboCarryMarks) await c.I._invComboCarryMarks(p);
+    c.S.blobs[id] = null;
+    reread(c.I);
+  }
+  c.snaps.push(snap(c.S));
+};
 const must = (what, r) => { if (!r || !r.done) throw new Error(what + ': ' + JSON.stringify(r)); };
 const keepOn = async (c, id) => must('keep', await c.I._invComboSave(openFrom(c.I, id, firstShareOn(c.I, id)), [{ id, amount: T0 }], FFt(T0)));
 const reshare = async (c, from, ids, t = T0) => must('reshare', await c.I._invComboSave(openFrom(c.I, from, firstShareOn(c.I, from)), share(c.I, t, ids), FFt(t)));
@@ -142,29 +171,51 @@ const delInv = async (c, from) => must('delete', await c.I._invComboDelete(editO
 const PATHS = {
   'new over 2; edited, a new total': async c => { await reshare(c, 'bb', ['bb', 'sb'], 500000); return 500000; },
   'new over 2; deleted': async c => { await delInv(c, 'bb'); return 0; },
-  'new over 2; Softball deleted elsewhere; kept on Baseball': async c => { del(c, 'sb'); await keepOn(c, 'bb'); return T0; },
+  'new over 2; Softball deleted elsewhere; kept on Baseball': async c => { await del(c, 'sb'); await keepOn(c, 'bb'); return T0; },
   'new over 2; Softball deleted elsewhere; kept on Baseball, then edited again': async c => {
-    del(c, 'sb'); await keepOn(c, 'bb');
+    await del(c, 'sb'); await keepOn(c, 'bb');
     must('edit one', await c.I._invComboSave(openFrom(c.I, 'bb', firstShareOn(c.I, 'bb')), [{ id: 'bb', amount: T0 }], F({ date: '2026-04-15', number: '78', note: 'n', total: T0 })));
     return T0;
   },
+  'new over 2; Softball deleted elsewhere; deleted': async c => { await del(c, 'sb'); await delInv(c, 'bb'); return 0; },
+  'new over 2; deleted; Softball deleted elsewhere': async c => { await delInv(c, 'bb'); await del(c, 'sb'); return 0; },
+  'new over 2; Softball deleted elsewhere; kept on Baseball; deleted': async c => { await del(c, 'sb'); await keepOn(c, 'bb'); await delInv(c, 'bb'); return 0; },
+  'new over 2; Softball deleted elsewhere; kept on Baseball; re-shared over Baseball and Soccer': async c => {
+    await del(c, 'sb'); await keepOn(c, 'bb'); await reshare(c, 'bb', ['bb', 'sc']); return T0;
+  },
   'new over 3; deleted': async c => { await delInv(c, 'bb'); return 0; },
-  'new over 3; Soccer deleted elsewhere; re-shared over the two left': async c => { del(c, 'sc'); await reshare(c, 'bb', ['bb', 'sb']); return T0; },
-  'new over 3; Soccer deleted elsewhere; deleted': async c => { del(c, 'sc'); await delInv(c, 'bb'); return 0; },
-  'new over 3; Soccer and Softball deleted elsewhere; kept on Baseball': async c => { del(c, 'sc', 'sb'); await keepOn(c, 'bb'); return T0; },
+  'new over 3; Soccer deleted elsewhere; re-shared over the two left': async c => { await del(c, 'sc'); await reshare(c, 'bb', ['bb', 'sb']); return T0; },
+  'new over 3; Soccer deleted elsewhere; deleted': async c => { await del(c, 'sc'); await delInv(c, 'bb'); return 0; },
+  'new over 3; Soccer and Softball deleted elsewhere; kept on Baseball': async c => { await del(c, 'sc', 'sb'); await keepOn(c, 'bb'); return T0; },
+  'new over 3; Soccer and Softball deleted elsewhere; deleted': async c => { await del(c, 'sc', 'sb'); await delInv(c, 'bb'); return 0; },
+  'new over 3; deleted; Soccer and Softball deleted elsewhere': async c => { await delInv(c, 'bb'); await del(c, 'sc', 'sb'); return 0; },
+  'new over 3; Soccer and Softball deleted elsewhere; kept on Baseball; deleted': async c => {
+    await del(c, 'sc', 'sb'); await keepOn(c, 'bb'); await delInv(c, 'bb'); return 0;
+  },
   'split, its job ticked; deleted': async c => { await delInv(c, 'bb'); return 0; },
-  'split, its job ticked; Softball deleted elsewhere; re-shared': async c => { del(c, 'sb'); await reshare(c, 'bb', ['bb', 'sc']); return T0; },
-  'split, its job ticked; Soccer and Softball deleted elsewhere; kept on Baseball': async c => { del(c, 'sc', 'sb'); await keepOn(c, 'bb'); return T0; },
-  'split, its job ticked; Baseball and Soccer deleted elsewhere; kept on Softball': async c => { del(c, 'sc', 'bb'); await keepOn(c, 'sb'); return T0; },
+  'split, its job ticked; Softball deleted elsewhere; re-shared': async c => { await del(c, 'sb'); await reshare(c, 'bb', ['bb', 'sc']); return T0; },
+  'split, its job ticked; Soccer and Softball deleted elsewhere; kept on Baseball': async c => { await del(c, 'sc', 'sb'); await keepOn(c, 'bb'); return T0; },
+  'split, its job ticked; Baseball and Soccer deleted elsewhere; kept on Softball': async c => { await del(c, 'sc', 'bb'); await keepOn(c, 'sb'); return T0; },
+  'split, its job ticked; Soccer and Softball deleted elsewhere; deleted': async c => { await del(c, 'sc', 'sb'); await delInv(c, 'bb'); return 0; },
+  'split, its job ticked; Soccer and Softball deleted elsewhere; kept on Baseball; deleted': async c => {
+    await del(c, 'sc', 'sb'); await keepOn(c, 'bb'); await delInv(c, 'bb'); return 0;
+  },
   'split, its job not ticked; deleted': async c => { await delInv(c, 'sb'); return 0; },
-  'split, its job not ticked; Soccer deleted elsewhere; deleted': async c => { del(c, 'sc'); await delInv(c, 'sb'); return 0; },
-  'split, its job not ticked; Soccer deleted elsewhere; kept on Softball': async c => { del(c, 'sc'); await keepOn(c, 'sb'); return T0; },
+  'split, its job not ticked; Soccer deleted elsewhere; deleted': async c => { await del(c, 'sc'); await delInv(c, 'sb'); return 0; },
+  'split, its job not ticked; Soccer deleted elsewhere; kept on Softball': async c => { await del(c, 'sc'); await keepOn(c, 'sb'); return T0; },
+  'split, its job not ticked; Soccer deleted elsewhere; kept on Softball; deleted': async c => {
+    await del(c, 'sc'); await keepOn(c, 'sb'); await delInv(c, 'sb'); return 0;
+  },
+  'split, its job not ticked; Soccer deleted elsewhere; kept on Softball; re-shared over Softball and Baseball': async c => {
+    await del(c, 'sc'); await keepOn(c, 'sb'); await reshare(c, 'sb', ['sb', 'bb']); return T0;
+  },
+  'split, its job not ticked; moved onto Baseball and Woodland Hills': async c => { await reshare(c, 'sb', ['bb', 'wh']); return T0; },
 };
 const kindOf = label => label.startsWith('new over 2') ? 'new2' : label.startsWith('new') ? 'new' : label.includes('not ticked') ? 'split-out' : 'split-in';
 
 (async () => {
   console.log('\n══════════ every path, then an older copy of each job saved whole ══════════');
-  const silent = [], misled = [], base = [];
+  const silent = [], misled = [], base = [], meantOf = {};
   let cases = 0, beforeIt = 0;
   for (const [label, run] of Object.entries(PATHS)) {
     const c0 = await mk(kindOf(label));
@@ -172,6 +223,7 @@ const kindOf = label => label.startsWith('new over 2') ? 'new2' : label.startsWi
     try { meant = await run(c0); } catch (e) { base.push(`${label}: the path stopped: ${e.message}`); continue; }
     reread(c0.I); c0.snaps.push(snap(c0.S));
     if (billed(c0.S) !== meant || flags(c0.I).length) { base.push(`${label}: billed ${billed(c0.S)}, flags ${JSON.stringify(flags(c0.I))}`); continue; }
+    meantOf[label] = meant;
     const N = c0.snaps.length;
     for (const job of ['bb', 'sb', 'sc']) {
       for (let k = 0; k < N - 1; k++) {
@@ -192,55 +244,93 @@ const kindOf = label => label.startsWith('new over 2') ? 'new2' : label.startsWi
           silent.push(`${tag}: billed ${b1} (meant ${meant}), nothing flagged`);
           continue;
         }
-        const log = await settle(c.I, c.S);
+        const log = await settle(c.I, c.S, meant);
         const b2 = billed(c.S);
         if (b2 !== meant) misled.push(`${tag}: billed ${b1}, flags ${JSON.stringify(fl.map(f => f.kind + '@' + f.job))}; followed: ${log.join('; ')} → billed ${b2} (meant ${meant})`);
       }
     }
   }
   check('every path leaves the books as meant, nothing flagged', !base.length, base.join(' | '));
-  check(`older copies saved whole over them: ${cases} cases`, cases >= 90, String(cases));
-  check('  no flag that, followed as it says, ends billed other than meant', !misled.length, misled.join(' | '));
+  check(`older copies saved whole over them: ${cases} cases`, cases >= 170, String(cases));
+  check(`  no flag that, followed as it says, ends billed other than meant (${asked.length} asked whether to keep or delete a share whose other jobs are gone)`,
+    !misled.length, misled.join(' | '));
   check(`  nothing wrong with nothing flagged — but a copy from before the invoice was made (${beforeIt})`, !silent.length, silent.join(' | '));
 
-  console.log('\n══════════ every path, one job\'s writes failing twice at its last step ══════════');
-  const wrong = [];
-  let n = 0, unsent = 0;
+  console.log('\n══════════ every path, its last step\'s writes failing, or their answers lost, on any set of jobs ══════════');
+  // How many saves and deletes each path makes: its last is the one failed.
+  const calls = {};
+  for (const label of Object.keys(PATHS)) {
+    const d = await mk(kindOf(label));
+    let k = 0;
+    const s0 = d.I._invComboSave, x0 = d.I._invComboDelete;
+    d.I._invComboSave = (...a) => { k++; return s0(...a); };
+    d.I._invComboDelete = (...a) => { k++; return x0(...a); };
+    await PATHS[label](d).catch(() => {});
+    calls[label] = k;
+  }
+  const SETS = [['bb'], ['sb'], ['sc'], ['wh'], ['bb', 'sb'], ['bb', 'sc'], ['sb', 'sc'], ['bb', 'wh'], ['bb', 'sb', 'sc']];
+  const wrong = [], tally = { flagged: 0, whole: 0, unsent: 0, unknown: 0, again: 0 };
   for (const [label, run] of Object.entries(PATHS)) {
-    for (const job of ['bb', 'sb', 'sc']) {
-      const c = await mk(kindOf(label));
-      const realSave = c.I._invComboSave, realDel = c.I._invComboDelete;
-      let armed = false;
-      const arm = () => { if (!armed) { armed = true; c.S.fails[job] = 2; } };
-      // From the path's last call on: every earlier step lands.
-      const calls = (await (async () => { const d = await mk(kindOf(label)); let k = 0;
-        const s = d.I._invComboSave, x = d.I._invComboDelete;
-        d.I._invComboSave = (...a) => { k++; return s(...a); }; d.I._invComboDelete = (...a) => { k++; return x(...a); };
-        await run(d).catch(() => {}); return k; })());
-      let k = 0;
-      c.I._invComboSave = (...a) => { if (++k === calls) arm(); return realSave(...a); };
-      c.I._invComboDelete = (...a) => { if (++k === calls) arm(); return realDel(...a); };
-      let meant;
-      try { meant = await run(c); }
-      catch (e) {
-        // Nothing of the last step written: the dialog stays open, as it was.
-        if (/unsent/.test(e.message)) { unsent++; continue; }
-        wrong.push(`${label} | ${job}: the path stopped: ${e.message}`);
-        continue;
+    const meant = meantOf[label];
+    if (meant === undefined) continue;
+    for (const set of SETS) {
+      // 'fail': refused twice. 'lose': stored, the answer lost, the jobs not
+      // read again — then Save (or Delete) again, as the dialog says.
+      // 'lose-left': the same, the dialog then left: the jobs read again.
+      for (const how of ['fail', 'lose', 'lose-left']) {
+        const c = await mk(kindOf(label));
+        const realSave = c.I._invComboSave, realDel = c.I._invComboDelete;
+        let k = 0, before = null, again = null, at = 0;
+        const arm = () => {
+          before = snap(c.S);
+          at = c.S.log.length;
+          set.forEach(id => { if (how === 'fail') c.S.fails[id] = 2; else c.S.lose[id] = 1; });
+          if (how !== 'fail') c.I.env.onPause = () => { c.S.readFails = true; };
+        };
+        c.I._invComboSave = (...a) => { if (++k === calls[label]) { arm(); again = () => realSave(...a); } return realSave(...a); };
+        c.I._invComboDelete = (...a) => { if (++k === calls[label]) { arm(); again = () => realDel(...a); } return realDel(...a); };
+        let stop = '';
+        try { await run(c); } catch (e) { stop = e.message; }
+        c.I._invComboSave = realSave; c.I._invComboDelete = realDel;
+        c.S.fails = {}; c.S.lose = {}; c.S.readFails = false; c.I.env.onPause = null;
+        const tag = `${label} | ${how} on ${set.join('+')}`;
+        const touched = c.S.log.slice(at).some(x => set.includes(x.id));
+        if (/unsent/.test(stop)) {
+          // Nothing of the last step written: the books as before it, the dialog open.
+          tally.unsent++;
+          if (JSON.stringify(c.S.blobs) !== JSON.stringify(before)) wrong.push(`${tag}: "nothing was saved", yet the server changed`);
+          continue;
+        }
+        if (/unknown/.test(stop)) {
+          tally.unknown++;
+          if (how === 'lose') {
+            // Save, or Delete, again in the same dialog, the connection back.
+            let r;
+            try { r = await again(); } catch (e) { r = { stop: 'threw ' + e.message }; }
+            reread(c.I);
+            tally.again++;
+            if (!r || !r.done) { wrong.push(`${tag}: once more after "unknown": ${JSON.stringify(r)}`); continue; }
+            if (billed(c.S) !== meant || flags(c.I).length) wrong.push(`${tag}: once more after "unknown": billed ${billed(c.S)} (meant ${meant}), flags ${JSON.stringify(flags(c.I))}`);
+            continue;
+          }
+        } else if (stop) { wrong.push(`${tag}: the path stopped: ${stop}`); continue; }
+        else if (!touched) continue;   // the last step wrote none of these jobs
+        reread(c.I);
+        const b1 = billed(c.S), fl = flags(c.I);
+        if (b1 === meant && !fl.length) { tally.whole++; continue; }
+        if (!fl.length) { wrong.push(`${tag}: billed ${b1} (meant ${meant}), nothing flagged`); continue; }
+        tally.flagged++;
+        const log = await settle(c.I, c.S, meant);
+        const b2 = billed(c.S);
+        if (b2 !== meant) wrong.push(`${tag}: billed ${b1}, flags ${JSON.stringify(fl.map(f => f.kind + '@' + f.job))}; followed: ${log.join('; ')} → billed ${b2} (meant ${meant})`);
       }
-      if (!c.S.log.some(x => x.id === job)) continue;   // the last step did not write this job
-      n++;
-      reread(c.I);
-      const b1 = billed(c.S), fl = flags(c.I);
-      c.I._invComboSave = realSave; c.I._invComboDelete = realDel;
-      if (b1 !== meant && !fl.length) { wrong.push(`${label} | ${job} failed: billed ${b1} (meant ${meant}), nothing flagged`); continue; }
-      const log = await settle(c.I, c.S);
-      const b2 = billed(c.S);
-      if (b2 !== meant) wrong.push(`${label} | ${job} failed: billed ${b1}, flags ${JSON.stringify(fl.map(f => f.kind + '@' + f.job))}; followed: ${log.join('; ')} → billed ${b2} (meant ${meant})`);
     }
   }
-  check(`a write lost on a job: ${n} cases, and ${unsent} where nothing of the last step was written`, n >= 25, String(n));
-  check('  the books right, or flagged, and every flag followed ends billed as meant', !wrong.length, wrong.join(' | '));
+  const n = tally.flagged + tally.whole + tally.unsent + tally.unknown;
+  check(`writes refused or answers lost on the last step: ${n} cases — ${tally.unsent} with nothing written, as said; ${tally.unknown} said to be unknown `
+    + `(${tally.again} saved again); ${tally.flagged} flagged; ${tally.whole} right as they stand`, n >= 400 && tally.unsent >= 40 && tally.unknown >= 40, JSON.stringify(tally));
+  check('  the books as before when "nothing was saved"; right, or flagged and every flag followed ends as meant, otherwise; and once more after "unknown" lands it whole',
+    !wrong.length, wrong.slice(0, 12).join(' | ') + (wrong.length > 12 ? ` … and ${wrong.length - 12} more` : ''));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
