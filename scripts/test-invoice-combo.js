@@ -206,7 +206,10 @@ const editOf = (I, projId, lineId) => {
 // job deleted there (null) left out.
 const reread = I => I.setJobs(Object.values(I.server.blobs).filter(b => b && typeof b === 'object' && !Array.isArray(b)).map(clone));
 
-(async () => {
+// The harness, for scripts/test-invoice-combo-sweep.js; the checks below run
+// only when this file is run itself.
+module.exports = { load, makeServer, jobs4, F, NEW, billed, editOf, reread, clone, same };
+if (require.main === module) (async () => {
 // ── The sharing ─────────────────────────────────────────────────────────────
 console.log('\n══════════ sharing by contract, to the cent ══════════');
 {
