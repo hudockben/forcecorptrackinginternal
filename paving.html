@@ -9332,36 +9332,21 @@ async function loadProjects() {
     _jobRowsInResolve();
 
     // The report robot stops here. The recovery passes below mend a person's
-    // project list by writing it back, which the robot may not do; two of
-    // them read the whole pre-migration blob and every daily row again.
+    // project list by writing it back, which the robot may not do; they read
+    // the whole pre-migration blob and every daily row again.
     if (_AUTO_REPORT) return true;
 
-    // ── Recovery: for any project still with no rows, check the legacy
-    //    fct_projects blob (never deleted, may still have embedded dailyRows
-    //    from before the per-row DB migration succeeded).  Per-project check
-    //    so projects already populated from the DB are not affected.
-    const emptyProjects = projectsList.filter(p => p.dailyRows.length === 0);
-    if (emptyProjects.length > 0) {
-      try {
-        const legacy = await apiGet('fct_paving_projects');
-        if (Array.isArray(legacy) && legacy.length) {
-          let found = false;
-          legacy.forEach(old => {
-            if (!Array.isArray(old.dailyRows) || !old.dailyRows.length) return;
-            const p = emptyProjects.find(proj => proj.id === old.id);
-            if (!p) return;
-            p.dailyRows = old.dailyRows;
-            found = true;
-          });
-          if (found) await _loadAndMigrateDailyRows();
-        }
-      } catch (e) {
-        console.warn('[recovery] fct_projects fallback failed:', e.message);
-      }
-    }
+    // No job's rows are filled from the old single list (fct_paving_projects,
+    // never deleted) here. A pass did that for every job with no rows in the
+    // read above — only the last 90 days, so every job finished before then —
+    // and posted them again: the rows were all moved to Daily Tracking long
+    // ago, so all it did was put back rows deleted since
+    // (_loadAndMigrateDailyRows still moves the rows of a job the pass below
+    // brings back).
 
     // ── Recovery: find projects missing from the current index.
-    // Pass 1 — legacy fct_paving_projects blob (covers pre-migration projects).
+    // Pass 1 — the old single list (fct_paving_projects), for a job from before
+    //           jobs were stored one record apiece that never got a record of its own.
     // Pass 2 — orphan project IDs in the daily_tracking DB.
     // Pass 3 — normalized projects table (catches projects whose blob exists
     //           but were dropped from the index AND have no daily rows yet).
@@ -9369,8 +9354,18 @@ async function loadProjects() {
     const _recoveredIds     = new Set(projectsList.map(p => p.id));
     try {
       const legacy = await apiGet('fct_paving_projects');
-      if (Array.isArray(legacy) && legacy.length) {
-        legacy.filter(p => p && p.id && !_recoveredIds.has(p.id)).forEach(p => {
+      const olds = (Array.isArray(legacy) ? legacy : []).filter(p => p && p.id && !_recoveredIds.has(p.id));
+      // Only a job with no record of its own. Deleting a job leaves null as its
+      // record, and nothing deletes it from the old list: put back from there,
+      // a deleted job was back on everyone's list within a minute (the delete
+      // moves the index, so every open page reloads the jobs), its old copy
+      // saved over the null and its old rows posted again — it could never be
+      // deleted. And a job with a record that dropped off the index is put back
+      // as that record by the passes below, not as its old copy saved over it.
+      // A read that failed says nothing of their records: none is put back then.
+      const own = olds.length ? await apiBatchGetChecked(olds.map(p => 'fct_paving_project_' + p.id)) : null;
+      if (own && own.ok) {
+        olds.filter(p => !Object.prototype.hasOwnProperty.call(own.values, 'fct_paving_project_' + p.id)).forEach(p => {
           if (!Array.isArray(p.dailyRows)) p.dailyRows = [];
           delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
           projectsList.push(p);
@@ -28237,33 +28232,22 @@ async function reloadDailyRows(projId) {
         // and the next read's wait must not read as that failure.
         if (!projectsList.some(q => _drHistoryWaiting.has(q))) { _drBackfillFailed = false; _drRecentFailed = false; }
       }
-      // An empty array IS an answer once this project has rows in memory: every
-      // row was removed server-side, which normally means payroll un-approved
-      // the timesheet entries that injected them. The old `rows.length > 0` gate
-      // fell through to the legacy-blob branch instead, so Reload left the
-      // deleted rows on screen — and worse, re-POSTed them and put the cost back.
-      if (rows && (rows.length > 0 || (Array.isArray(p.dailyRows) && p.dailyRows.length > 0))) {
-        p.dailyRows = rows;
-        _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;
+      // An empty array IS an answer: the job has no rows. With rows in memory,
+      // every one was removed server-side, which normally means payroll
+      // un-approved the timesheet entries that injected them. And with none,
+      // it is never filled from the old single list (fct_paving_projects): its
+      // rows were moved to Daily Tracking long ago, so that only put back rows
+      // deleted since — on screen, and posted again with their cost.
+      if (rows) {
+        if (rows.length > 0 || (Array.isArray(p.dailyRows) && p.dailyRows.length > 0)) {
+          p.dailyRows = rows;
+          _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;
+        }
         if (dailyViewProjId === projId) renderDailyTable(projId);
         return;
       }
     }
-    // 2. DB empty — check the legacy fct_projects blob for embedded rows
-    try {
-      const legacy = await apiGet('fct_paving_projects');
-      if (Array.isArray(legacy)) {
-        const old = legacy.find(lp => lp && lp.id === projId);
-        if (old && Array.isArray(old.dailyRows) && old.dailyRows.length > 0) {
-          p.dailyRows = old.dailyRows;
-          if (dailyViewProjId === projId) renderDailyTable(projId);
-          // Persist to DB now that the NOT NULL bugs are fixed
-          drPostBulk(projId, old.dailyRows);
-          return;
-        }
-      }
-    } catch (_) {}
-    // 3. Nothing found anywhere — just re-render whatever is in memory
+    // 2. Not read — just re-render whatever is in memory
     if (dailyViewProjId === projId) renderDailyTable(projId);
   } catch (e) {
     console.warn('[reloadDailyRows]', e.message);

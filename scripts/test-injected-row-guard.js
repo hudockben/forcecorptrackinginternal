@@ -262,8 +262,9 @@ function structuralChecks(file) {
   assert('migration skips injected rows',       /\.map\(p => \(\{ p, rows: \(p\.dailyRows \|\| \[\]\)\.filter\(r => !_drIsInjectedRow\(r\)\) \}\)\)/.test(src));
   assert('reload no longer gates on rows.length > 0',
     !/const \{ rows \} = await r\.json\(\);\s*\n\s*if \(Array\.isArray\(rows\) && rows\.length > 0\)/.test(src));
+  // Any answer read ends the reload; an empty one is taken when memory has rows.
   assert('reload accepts an empty snapshot when memory has rows',
-    /if \(rows && \(rows\.length > 0 \|\| \(Array\.isArray\(p\.dailyRows\) && p\.dailyRows\.length > 0\)\)\)/.test(src));
+    /if \(rows\) \{\s*\n\s*if \(rows\.length > 0 \|\| \(Array\.isArray\(p\.dailyRows\) && p\.dailyRows\.length > 0\)\) \{/.test(src));
   assert('reload only treats a real array as an answer',
     /const rows = Array\.isArray\(body && body\.rows\) \? body\.rows : null;/.test(src));
   assert('focus refresh survives a WAL replay failure',
@@ -387,14 +388,17 @@ async function behaviouralChecks(file) {
     assert('failed request leaves the rows alone', proj.dailyRows.length === 2);
   }
 
-  // The legacy-blob recovery still works for its real case: nothing in the DB
-  // AND nothing in memory, from before rows were migrated out of the blob.
+  // Nothing in the DB and nothing in memory: the job has no rows, and the old
+  // single list is not read for any. Its rows were moved to Daily Tracking long
+  // ago, so filling the job from it only put back rows deleted since — on
+  // screen and posted again (scripts/test-deleted-job-stays-deleted.js).
   {
     const { proj, calls } = await run({ memoryRows: [], serverRows: [],
                                         legacyBlob: [{ id: 'p1', dailyRows: [manual] }] });
-    assert('pre-migration project still recovers from the blob',
-      proj.dailyRows.length === 1 && proj.dailyRows[0].id === manual.id);
-    assert('recovered blob rows are persisted to the DB', calls.postBulk.length === 1);
+    assert('a job with no rows on the server shows none', proj.dailyRows.length === 0, JSON.stringify(proj.dailyRows));
+    assert('  the old single list is not read', calls.legacyReads === 0);
+    assert('  nothing is posted', calls.postBulk.length === 0);
+    assert('  the view is drawn', calls.renders === 1);
   }
 
   if (hasMerge) {
