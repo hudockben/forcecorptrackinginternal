@@ -56,7 +56,7 @@ const PAGES = [
 const JOBS = [
   { id: 'm1', name: '<img src=x onerror=window.__ran=(window.__ran||[]).concat(/bare/.source)>',
     client: '<img src=x onerror=window.__ran=(window.__ran||[]).concat(/client/.source)>', pm: '<b>PM</b> & Co' },
-  { id: 'm2', name: 'Smith "North" <Field> & Co', client: 'Acme <Sod> & Seed' },
+  { id: 'm2', name: `Smith's "North" <Field> & Co`, client: `O'Neil <Sod> & Seed` },
   { id: 'm3', name: 'A &amp; B &lt;i&gt; &#60;b&#62;', client: 'R&amp;D' },
   { id: 'm4', name: 'Penn Cambria', client: 'Penn Cambria SD' },
 ];
