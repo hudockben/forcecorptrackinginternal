@@ -286,6 +286,50 @@ async function seed() {
     if (shots) await page.screenshot({ path: path.join(shots, 'datacheck-phone.png') });
     await page.setViewport({ width: 1440, height: 1000 });
 
+    // Turf's archive: a job off the list with its entries kept, so its
+    // production rates still count in Cost Tracking.
+    console.log('\nArchived on Turf');
+    const jobsNote = await page.evaluate(() => [...document.querySelectorAll('#dc-body .mu-note')].map(n => n.innerText.replace(/\s+/g, ' ')).join(' | '));
+    ok('the jobs that came back: archiving offered, to keep their production rates',
+      /To take it off the list but keep its production rates in Cost Tracking, archive it instead\./.test(jobsNote), jobsNote);
+    const archiveJob = id => client.query(
+      `UPDATE app_data SET value = value || '{"archived": true, "archivedAt": "2026-12-03T12:00:00.000Z", "archivedBy": "cbadmin"}'::jsonb WHERE key = $1`,
+      [CO + ':fct_project_' + id]);
+    await archiveJob('u1');
+    await archiveJob('h1');
+    await page.click('#dc-refresh');
+    await page.waitForFunction(() => !document.querySelector('#dc-body .dc-jobs') && document.querySelector('#dc-body .dc-archived-note'),
+      { timeout: 8000 }).catch(() => {});
+    const archived = await page.evaluate(() => ({
+      jobs: document.querySelectorAll('#dc-body .dc-jobs tbody tr').length,
+      heads: [...document.querySelectorAll('#dc-body .dc-job-head')].map(h => h.innerText.replace(/\s+/g, ' ').trim()),
+      note: ((document.querySelector('#dc-body .dc-archived-note') || {}).innerText || '').replace(/\s+/g, ' '),
+    }));
+    ok('Union HS, archived since it came back: kept by choice, no longer listed', archived.jobs === 0, JSON.stringify(archived));
+    ok('Hempfield North, archived: the entry put back on it still listed, marked archived', archived.heads.length === 1
+      && /^Hempfield North 2025-014 · Archived · 1 entry · 6 labor hrs · \$580\.00$/.test(archived.heads[0]), JSON.stringify(archived.heads));
+    ok('  why, and how to delete it: restore the job, delete the entry on its Daily Tracking, archive it again',
+      /these entries still count in its production rates in Cost Tracking/.test(archived.note)
+      && /restore the job from Archived jobs, under the job list on Turf’s Project Dashboard, delete them on its Daily Tracking, then archive it again/.test(archived.note),
+      archived.note);
+    await page.evaluate(() => { window.__dl = null; window._downloadXlsx = (sheets, name) => { window.__dl = { sheets, name }; }; });
+    await page.click('#dc-export');
+    const dlArc = await page.evaluate(() => window.__dl);
+    const entriesSheet = dlArc && dlArc.sheets.find(s => s.name === 'Entries back');
+    ok('  Excel names it archived', Boolean(entriesSheet) && entriesSheet.rows.length === 1 && entriesSheet.rows[0][1] === 'Hempfield North (archived)',
+      JSON.stringify(entriesSheet && entriesSheet.rows));
+    // Both records as they were, for what follows (which waits for the jobs
+    // table to go as its sign that a check has answered).
+    for (const id of ['u1', 'h1']) {
+      await client.query(`UPDATE app_data SET value = value - 'archived' - 'archivedAt' - 'archivedBy' WHERE key = $1`, [CO + ':fct_project_' + id]);
+    }
+    await page.click('#dc-refresh');
+    const asBefore = await page.waitForFunction(() => document.querySelector('#dc-body .dc-jobs') && !document.querySelector('#dc-body .dc-archived-note'),
+      { timeout: 8000 }).then(() => true, () => false);
+    const headsAgain = await page.evaluate(() => [...document.querySelectorAll('#dc-body .dc-job-head')].map(h => h.innerText.replace(/\s+/g, ' ').trim()));
+    ok('  restored, both read as before: Union HS listed again, Hempfield North by its status', asBefore
+      && headsAgain.length === 1 && /^Hempfield North 2025-014 · Complete · 1 entry/.test(headsAgain[0]), JSON.stringify(headsAgain));
+
     console.log('\nDeleted again');
     await client.query("UPDATE app_data SET value = 'null'::jsonb WHERE key = $1", [CO + ':fct_project_u1']);
     await client.query("DELETE FROM daily_tracking WHERE company_code = $1 AND project_id = 'u1'", [CO]);

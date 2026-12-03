@@ -3,6 +3,7 @@
 const { neon }            = require('@neondatabase/serverless');
 const { requireDivision } = require('./lib/auth');
 const poSync              = require('./lib/po-sync');
+const { PROJECT_KEY_PREFIX } = require('./lib/procurement-docs');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -28,6 +29,16 @@ async function syncOrders(sql, companyCode, division, rowIds, deletedIds) {
 }
 
 const namesPO = v => String(v == null ? '' : v).trim() !== '';
+
+// The start of a job record's key, its id to follow, for a division that
+// keeps job records; null for one that keeps none. A bulk delete by code
+// leaves an archived job's rows (tracker.html's archive): the job is off the
+// job list with its daily entries kept, so its production rates still count
+// in Cost Tracking, and deleting a sub code there deletes it from the jobs
+// on the list. Read from the record, so a page from before the archive
+// keeps them too.
+const archivedJobKey = (companyCode, division) =>
+  (PROJECT_KEY_PREFIX[division] ? `${companyCode}:${PROJECT_KEY_PREFIX[division]}` : null);
 
 // Falls back to today when date is missing (schema: date DATE NOT NULL)
 function dateOrToday(v) {
@@ -552,25 +563,33 @@ module.exports = async (req, res) => {
         // if a sub_code is later removed or renamed. Those rows remain
         // visible in cost tracking (locked + badged) and can still be
         // managed via payroll.html.
+        // An archived job's rows are kept too (see archivedJobKey).
         const gone = await sql`
-          DELETE FROM daily_tracking
-          WHERE cost_code = ${costCode} AND sub_code = ${subCode}
-            AND company_code = ${companyCode} AND division = ${division}
-            AND timesheet_entry_id IS NULL
-          RETURNING row_id, po_num
+          DELETE FROM daily_tracking dt
+          WHERE dt.cost_code = ${costCode} AND dt.sub_code = ${subCode}
+            AND dt.company_code = ${companyCode} AND dt.division = ${division}
+            AND dt.timesheet_entry_id IS NULL
+            AND NOT EXISTS (SELECT 1 FROM app_data a
+                            WHERE a.key = ${archivedJobKey(companyCode, division)}::text || dt.project_id
+                              AND a.value->'archived' = 'true'::jsonb)
+          RETURNING dt.row_id, dt.po_num
         `;
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
         return res.json({ ok: true, ...(po ? { po } : {}) });
       } else if (subCode !== undefined) {
         // Same preservation rule for bulk-by-subCode (delete a sub code
-        // across all cost codes). Injected rows survive.
+        // across all cost codes). Injected rows survive, and so do the rows
+        // of an archived job (archivedJobKey).
         const gone = await sql`
-          DELETE FROM daily_tracking
-          WHERE sub_code = ${subCode} AND company_code = ${companyCode}
-            AND division = ${division}
-            AND timesheet_entry_id IS NULL
-          RETURNING row_id, po_num
+          DELETE FROM daily_tracking dt
+          WHERE dt.sub_code = ${subCode} AND dt.company_code = ${companyCode}
+            AND dt.division = ${division}
+            AND dt.timesheet_entry_id IS NULL
+            AND NOT EXISTS (SELECT 1 FROM app_data a
+                            WHERE a.key = ${archivedJobKey(companyCode, division)}::text || dt.project_id
+                              AND a.value->'archived' = 'true'::jsonb)
+          RETURNING dt.row_id, dt.po_num
         `;
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));

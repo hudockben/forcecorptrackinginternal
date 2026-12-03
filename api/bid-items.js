@@ -167,9 +167,28 @@ module.exports = async (req, res) => {
           ),
           updated_at = NOW()
       WHERE key = ${scopedProjectKey}
+        -- Only into a job: not a deleted one (its record is JSON null, which
+        -- the jsonb_set above cannot take), and not an archived one, which
+        -- stays as it was archived (api/data/[key].js) — a page that read the
+        -- job before it was archived changed its bid unseen.
+        AND jsonb_typeof(value) = 'object'
+        AND value->'archived' IS DISTINCT FROM 'true'::jsonb
       RETURNING 1 AS found, (SELECT line FROM was) AS line_before
     `;
     if (!result.length) {
+      const now = await sql`SELECT value FROM app_data WHERE key = ${scopedProjectKey}`;
+      if (now.length && now[0].value === null) {
+        return res.status(409).json({
+          error: 'Deleted',
+          detail: 'This job was deleted, so it was not saved. Reload the page to see the current jobs.',
+        });
+      }
+      if (now.length && now[0].value && now[0].value.archived === true) {
+        return res.status(409).json({
+          error: 'Archived',
+          detail: 'This job was archived, so it was not saved. Reload the page to see the current jobs.',
+        });
+      }
       return res.status(404).json({ error: 'Project blob not found — create the project first' });
     }
 

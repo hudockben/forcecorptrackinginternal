@@ -162,9 +162,12 @@ async function readProjects(sql, companyCode, prefix, indexKey) {
   const keys = ids.map(id => companyCode + ':' + prefix + id);
   const rows = await sql`SELECT key, value FROM app_data WHERE key = ANY(${keys})`;
   const byKey = new Map(rows.map(r => [r.key, r.value]));
+  // Not an archived job (tracker.html's archive): it is off the job list,
+  // even while an index written by a page that had not read the archive
+  // still names it.
   return ids
     .map(id => byKey.get(companyCode + ':' + prefix + id))
-    .filter(v => v && typeof v === 'object');
+    .filter(v => v && typeof v === 'object' && v.archived !== true);
 }
 
 function aggregateDailyRows(rows) {

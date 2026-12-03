@@ -384,6 +384,8 @@ const indexWrites = (b, page) => b.writes(new RegExp(`^/api/data/${page.pre}proj
       _projSavesPending: () => false,
       activeTab: 'cost',
       renderHomeTab() {}, renderProjectInfoComputed() {}, _procRerender() {},
+      // Cost Tracking drawn again with what a reload brought (tracker.html).
+      renderCostTable() {},
       // The schedules' completion (Turf, Kiewit), read for jobs with none.
       _bidCsComplete: {},
       _loadAllBidCsCompletion: async () => { world.ids.forEach(id => { sandbox._bidCsComplete[id] = new Set(); }); },

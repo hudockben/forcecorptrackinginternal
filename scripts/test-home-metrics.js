@@ -1312,6 +1312,9 @@ function rowLoader(file, { autoReport = false } = {}) {
                   log: [], timers: [], reader: '', answers: [], reads: 0, sessionOver: false, recentFails: null };
   const api = new Function('world', 'autoReport', `
     let projectsList = [], _projectsLoaded = false, _drBackfillDone = Promise.resolve();
+    // Turf's archived jobs, none here, and the jobs whose rows the loader holds (_drJobs).
+    let archivedProjects = [];
+    ${optionalFunction(src, '_drJobs')}
     const _drHistoryWaiting = new WeakSet(), _drHistoryLanded = new WeakSet(), _drHistoryJobs = new WeakSet();
     ${[...RETRY_DECLS, ...RECENT_DECLS].map(n => optionalDecl(src, n)).join('\n    ')}
     const _AUTO_REPORT = autoReport;

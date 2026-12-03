@@ -9055,6 +9055,10 @@ const PROJECTS_KEY = 'fct_paving_projects' + _FCT_CACHE_SCOPE;
 const INFO_KEY_LEGACY = 'fct_paving_project_info'; // for migration only
 
 let projectsList = [];
+// The jobs whose daily rows the row loader holds (_loadAndMigrateDailyRows).
+// Paving keeps no archive of jobs, so its job list's alone; Turf's adds its
+// archived jobs', whose rows its Cost Tracking counts.
+function _drJobs() { return projectsList; }
 // Whether the job list in hand is the server's. Until a read of the job index
 // has been answered it is this browser's copy — drawn at boot so the home tab
 // shows at once, or kept after a read that failed — and that copy can be a day
@@ -9214,6 +9218,9 @@ function _redrawJobFigures() {
   }
   if (activeTab === 'home') _homeRedrawData();
   if (activeTab === 'info') renderProjectInfoComputed();
+  // Cost Tracking's production rates, the older rows in (renderCostTable
+  // keeps the sub codes opened to their jobs open).
+  if (activeTab === 'cost') renderCostTable();
 }
 
 /* The Home tab drawn again for jobs or rows that changed under it: the older
@@ -9618,14 +9625,16 @@ async function _loadAndMigrateDailyRows(opts) {
     if (!rows.length) return;
     const merge = options && options.merge;
     const projectsInDb = new Set(rows.map(r => r._projectId));
-    const projMap = Object.fromEntries(projectsList.map(p => [p.id, p]));
+    // Every job whose rows are held (_drJobs).
+    const jobs = _drJobs();
+    const projMap = Object.fromEntries(jobs.map(p => [p.id, p]));
     // Reset on initial load only. On backfill we MUST merge — wiping
     // p.dailyRows would silently discard in-memory rows whose POST/PUT is
     // still in flight, and the next edit to an unrelated field on that
     // row would write the stale DB snapshot back, overwriting the user's
     // pending change.
     if (!merge) {
-      projectsList.forEach(p => { if (projectsInDb.has(p.id) && !p._drFullLoaded) p.dailyRows = []; });
+      jobs.forEach(p => { if (projectsInDb.has(p.id) && !p._drFullLoaded) p.dailyRows = []; });
     }
     rows.forEach(row => {
       const proj = projMap[row._projectId];
@@ -9678,7 +9687,7 @@ async function _loadAndMigrateDailyRows(opts) {
     // fewer than the 90-day read had, older ones among them, and those were
     // left out while every job was marked as having its history.
     _distributeRows(olderRows, { merge: true });
-    projectsList.forEach(p => p._drFullLoaded = true);
+    _drJobs().forEach(p => p._drFullLoaded = true);
     // Every job's history is in hand now, older rows or none: the Home tab
     // may count a job's entries in the year it is filed under (_homeLateYear).
     waiting.forEach(p => { _drHistoryWaiting.delete(p); _drHistoryLanded.add(p); });
@@ -9689,13 +9698,23 @@ async function _loadAndMigrateDailyRows(opts) {
     // $0 actual cost until the tab was left and opened again.
     _redrawJobFigures();
   };
-  // A try again, while this is the newest read of the rows and some of its
-  // jobs still wait: sooner at first, then every few minutes.
+  // What this read is still wanted for: a job waiting for its history, or a
+  // job whose rows the loader holds off the job list (_drJobs: Turf's
+  // archived jobs; Paving holds none) still without its older rows
+  // (_drFullLoaded), which Cost Tracking counts. Those wait on no tab, and a
+  // reload may find no job on the list waiting — each one's rows all in the
+  // last 90 days — while an archived job, finished, is mostly older rows:
+  // with a read of them that failed not tried again, their production was
+  // out of Cost Tracking until the next reload.
+  const wanted = () => waiting.some(p => _drHistoryWaiting.has(p))
+    || _drJobs().some(p => !p._drFullLoaded && !projectsList.includes(p));
+  // A try again, while this is the newest read of the rows and some of it is
+  // still wanted: sooner at first, then every few minutes.
   const retry = i => setTimeout(async () => {
     if (gen !== _drBackfillGen || _fctSessionOver()) return;
     // Every job it waited for was read whole meanwhile, by its own Reload:
     // nothing is missing, and a later read's wait is not a failure.
-    if (!waiting.some(p => _drHistoryWaiting.has(p))) { _drBackfillFailed = false; _drRecentFailed = false; return; }
+    if (!wanted()) { _drBackfillFailed = false; _drRecentFailed = false; return; }
     try {
       await backfill();
     } catch (err) {
@@ -9710,8 +9729,7 @@ async function _loadAndMigrateDailyRows(opts) {
       console.warn('[daily-rows] backfill error:', err.message);
       // Not on the report robot's page: its report is built from what this
       // try brought, and a later one would change the rows under it.
-      if (gen === _drBackfillGen && !_AUTO_REPORT && !_fctSessionOver() && !(cached && _projectsLoaded)
-          && waiting.some(p => _drHistoryWaiting.has(p))) {
+      if (gen === _drBackfillGen && !_AUTO_REPORT && !_fctSessionOver() && !(cached && _projectsLoaded) && wanted()) {
         _drBackfillFailed = true;
         _redrawJobFigures();
         retry(0);
@@ -9858,6 +9876,14 @@ function _doBidItemPut(projId, biId, keepalive) {
     // 404 = blob doesn't exist yet (newly created project hasn't been
     // saved). Fall back to the full saveProject path which creates it.
     if (r.status === 404) { saveProject(projId); return; }
+    // 409 = the job was deleted since this page read it: the server says so,
+    // and the banner says why the line was not saved.
+    if (r.status === 409) {
+      let detail = '';
+      try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch {}
+      _showSaveError(false, detail || undefined);
+      return;
+    }
     _showSaveError(false);
   }).catch(err => {
     // Network failure — keep the localStorage backup and surface the
@@ -20895,6 +20921,9 @@ let _ctExportRows = [];
 
 function renderCostTable() {
   const tbody = document.getElementById('cost-tbody');
+  // The sub codes opened to their jobs stay open through a redraw: the older
+  // rows landing (_redrawJobFigures), a filter.
+  const wasOpen = new Set([...tbody.querySelectorAll('tr.cost-group-hdr[data-collapsed="0"]')].map(tr => tr.dataset.sc));
   tbody.innerHTML = '';
   _ctExportRows = [];
 
@@ -21065,6 +21094,7 @@ function renderCostTable() {
     const scTr = document.createElement('tr');
     scTr.className = 'cost-group-hdr';
     scTr.dataset.group     = groupId;
+    scTr.dataset.sc        = sc;
     scTr.dataset.collapsed = '1';
     if (isDailyOnly) scTr.style.opacity = '0.65';
     scTr.innerHTML = `
@@ -21175,6 +21205,12 @@ function renderCostTable() {
       `;
       tbody.appendChild(projTr);
     });
+    if (hasProjects && wasOpen.has(sc)) {
+      scTr.dataset.collapsed = '0';
+      const tog = scTr.querySelector('.cost-group-toggle');
+      if (tog) tog.style.transform = '';
+      tbody.querySelectorAll(`tr[data-group="${groupId}"]`).forEach(r => { if (r !== scTr) r.classList.remove('ct-hidden'); });
+    }
   });
 
   // ── Populate alert banner ──

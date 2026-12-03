@@ -98,6 +98,8 @@ function makeHarness(src, indexKey, opts) {
     _projSavesPending: () => world.saving,
     activeTab: 'cost',
     renderHomeTab: () => {},
+    // Cost Tracking drawn again with what a reload brought (tracker.html).
+    renderCostTable: () => {},
     renderProjectInfoComputed: () => {},
     // The schedules' completion (Turf, Kiewit), read for jobs with none: no
     // read of the job list here.

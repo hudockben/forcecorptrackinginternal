@@ -99,8 +99,10 @@ const PROJECTS = [
   job('aw1', 'Mt Lebanon', 'Awarded', 596600, 45000, { start: '2027-03-15' }),
   job('c1', 'Peters Twp Field', 'Complete', 1100000, 85000, { end: '2025-08-01' }),
 ];
-// A job missing from the index that the old single job list still holds: the
-// recovery pass brings it back after the Home tab's first draw.
+// A job missing from the index, its own record still stored, which the server
+// lists among the stored jobs (_keys): the recovery pass brings it back after
+// the Home tab's first draw. The old single job list still holds it too, but
+// that list puts back only a job with no record of its own.
 const RECOVERED = job('rec1', 'Recovered Field', 'Awarded', 300000, 20000, { start: '2027-05-01' });
 const ymd = d => d.toISOString().slice(0, 10);
 const ROWS = [
@@ -183,6 +185,11 @@ async function boot(browser, cfg, opts = {}) {
     // Everything else the boot reads waits: the boot cannot finish before it.
     if (!opts.robot) await rest.p;
     if (key === cfg.prefix + 'projects') return json({ value: opts.recovered ? [RECOVERED] : null });
+    if (key === '_keys') {
+      const prefix = u.searchParams.get('prefix') || '';
+      const stored = prefix === cfg.prefix + 'project_' ? [...PROJECTS, ...(opts.recovered ? [RECOVERED] : [])] : [];
+      return json({ prefix, ids: stored.map(pr => pr.id) });
+    }
     if (p.startsWith('/api/data/')) return json({ value: null });
     return json({});
   });

@@ -41,8 +41,9 @@ function assert(label, cond, detail) {
 // ─────────────────────────────────────────────────────────────────────
 // lineBefore: what the blob UPDATE hands back as the line before the write;
 // bidAfter: the bid a later read of the blob finds. poThrows: reading the
-// job's purchase-order list fails.
-function makeMockSql({ projectBlobExists = true, mirrorThrows = false, lineBefore, bidAfter, poThrows = false } = {}) {
+// job's purchase-order list fails. keyHolds: what the job's key holds, read
+// when the UPDATE found no job there (undefined: no row at all).
+function makeMockSql({ projectBlobExists = true, mirrorThrows = false, lineBefore, bidAfter, poThrows = false, keyHolds } = {}) {
   const calls = [];
   let mirrorCallSeen = false;
   function sql(strings, ...vals) {
@@ -58,6 +59,10 @@ function makeMockSql({ projectBlobExists = true, mirrorThrows = false, lineBefor
     if (/UPDATE app_data[\s\S]+RETURNING 1/i.test(str)) {
       if (!projectBlobExists) return Promise.resolve([]);
       return Promise.resolve([lineBefore === undefined ? { '?column?': 1 } : { found: 1, line_before: lineBefore }]);
+    }
+    // What the job's key holds, read after an UPDATE that found no job
+    if (/^SELECT value FROM app_data WHERE key = \$1$/i.test(str.trim())) {
+      return Promise.resolve(keyHolds === undefined ? [] : [{ value: keyHolds }]);
     }
     // The bid as stored, read for a rename (step 6)
     if (/SELECT value->'bidItems' AS bid FROM app_data/i.test(str)) {
@@ -324,7 +329,29 @@ async function run() {
       body:  { bidItem: { id: 'b1' } },
     }), res);
     assert('missing blob → 404',                     res.statusCode === 404);
-    assert('  stops after blob UPDATE attempt',      sql._calls.length === 1);
+    // The one read after it: what the key holds, which tells a deleted or an
+    // archived job from one never saved (the cases below).
+    assert('  stops after blob UPDATE attempt and a read of what the key holds',
+      sql._calls.length === 2 && /^SELECT value FROM app_data WHERE key = \$1$/i.test(sql._calls[1].sql)
+      && sql._calls[1].values[0] === 'forcecorp:fct_project_p1');
+    assert('  does NOT bump index ts',               !sql._calls.some(c => /COALESCE\(value,\s*'\{"ids"/.test(c.sql)));
+    assert('  does NOT touch mirror table',          !sql._mirrorSeen);
+  }
+
+  // A job deleted (its record JSON null) or archived since the page read it:
+  // the UPDATE leaves both as they are, and the answer says which, for the
+  // page's banner (scripts/test-job-archive-sql.js runs it on Postgres).
+  for (const [what, keyHolds, error] of [['deleted', null, 'Deleted'], ['archived', { id: 'p1', archived: true }, 'Archived']]) {
+    console.log(`\n[409 — the job was ${what}]`);
+    const sql = makeMockSql({ projectBlobExists: false, keyHolds });
+    const handler = loadEndpoint({ sql, authPayload: goodAuth });
+    const res = makeRes();
+    await handler(makeReq({
+      query: { id: 'b1', projectId: 'p1', projectKey: 'fct_project_p1' },
+      body:  { bidItem: { id: 'b1' } },
+    }), res);
+    assert(`${what} job → 409 ${error}, saying why`, res.statusCode === 409 && res.body && res.body.error === error
+      && new RegExp(`This job was ${what}, so it was not saved`).test(res.body.detail || ''));
     assert('  does NOT bump index ts',               !sql._calls.some(c => /COALESCE\(value,\s*'\{"ids"/.test(c.sql)));
     assert('  does NOT touch mirror table',          !sql._mirrorSeen);
   }

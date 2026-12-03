@@ -310,6 +310,36 @@ module.exports = async (req, res) => {
       detail: 'This job was deleted, so it was not saved. Reload the page to see the current jobs.',
     });
 
+    // An archived job stays archived, and a restored one stays restored. A
+    // job taken off the list into the archive keeps its record (archived,
+    // archivedAt), its bid and its daily entries, so its production rates
+    // still count in Cost Tracking. A save of it as a page read it before it
+    // was archived — one open since, its copy of the job still listed and its
+    // edits still going — put it back on everyone's list, as deleted jobs used
+    // to come back. So a job's save has to carry the archive it was read
+    // under: archivedAt names each archive, and a restore keeps the name of
+    // the archive it undid. A save carrying another is refused here, in the
+    // same statement as the write, and answered 409:
+    //   archived, a new archive      — written (archiving: a new name);
+    //   archived, as it stands       — written (the record as archived);
+    //   archived, a restored archive — refused (a copy from before the restore);
+    //   not archived, the same name  — written (an edit, or the restore itself);
+    //   not archived, another name   — refused (a copy from before the archive,
+    //                                  or from before its restore).
+    const savesArchived = Boolean(stored && typeof stored === 'object' && stored.archived === true);
+    const savesArchiveName = String((stored && typeof stored === 'object' && stored.archivedAt) || '');
+    const jobRefused = async () => {
+      const now = await sql`SELECT value FROM app_data WHERE key = ${scopedKey}`;
+      const cur = now.length ? now[0].value : null;
+      if (cur === null || cur === undefined) return jobDeleted();
+      return res.status(409).json({
+        error: 'Archived',
+        detail: cur && cur.archived === true
+          ? 'This job was archived, so it was not saved. Reload the page to see the current jobs.'
+          : 'This job was restored from the archive since this page read it, so it was not saved. Reload the page, then make the change again.',
+      });
+    };
+
     // A job's bid saved whole, as the bid page saves a section it renamed:
     // the same write, handing back the bid it replaced, read in the same
     // statement so it is the one this save overwrote. Its codes are what the
@@ -324,9 +354,14 @@ module.exports = async (req, res) => {
         ON CONFLICT (key)
         DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
         WHERE app_data.value <> 'null'::jsonb
+          AND CASE WHEN ${savesArchived}::boolean
+                   THEN NOT (COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
+                             AND app_data.value->'archived' IS DISTINCT FROM 'true'::jsonb)
+                   ELSE COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
+              END
         RETURNING (SELECT bid FROM prev) AS bid_before
       `;
-      if (!was.length) return jobDeleted();
+      if (!was.length) return jobRefused();
       bidBefore = was[0].bid_before;
     } else if (savesJob) {
       const wrote = await sql`
@@ -335,9 +370,14 @@ module.exports = async (req, res) => {
         ON CONFLICT (key)
         DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
         WHERE app_data.value <> 'null'::jsonb
+          AND CASE WHEN ${savesArchived}::boolean
+                   THEN NOT (COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
+                             AND app_data.value->'archived' IS DISTINCT FROM 'true'::jsonb)
+                   ELSE COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
+              END
         RETURNING 1 AS ok
       `;
-      if (!wrote.length) return jobDeleted();
+      if (!wrote.length) return jobRefused();
     } else {
       await sql`
         INSERT INTO app_data (key, value, updated_at)
@@ -398,14 +438,35 @@ module.exports = async (req, res) => {
     // merged into, it came back as an array every page then loaded as a job.
     // Nothing to merge into — no row, or one that holds no object — is a 404,
     // so the caller knows nothing was written.
+    // Nor into an archived job, which stays as it was archived (see the PUT
+    // handler): a page that read the job before it was archived merged its
+    // invoice into it unseen. And the archive itself is changed only by a
+    // whole save, which carries the archive it was read under.
+    const isJob = PROJECT_BLOB_RE.test(key);
+    if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
+      return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
+    }
     const updated = await sql`
       UPDATE app_data
       SET value = value || ${JSON.stringify(fields)}::jsonb,
           updated_at = NOW()
       WHERE key = ${scopedKey} AND jsonb_typeof(value) = 'object'
+        -- IS DISTINCT FROM: a job that was never archived has no 'archived',
+        -- and NULL = true is NULL, which would refuse it too.
+        AND (NOT ${isJob}::boolean OR value->'archived' IS DISTINCT FROM 'true'::jsonb)
       RETURNING value
     `;
     if (!updated.length) {
+      if (isJob) {
+        const now = await sql`SELECT value FROM app_data WHERE key = ${scopedKey}`;
+        const cur = now.length ? now[0].value : null;
+        if (cur && typeof cur === 'object' && cur.archived === true) {
+          return res.status(409).json({
+            error: 'Archived',
+            detail: 'This job was archived, so it was not saved. Reload the page to see the current jobs.',
+          });
+        }
+      }
       return res.status(404).json({ error: 'Not found', detail: `"${key}" holds nothing to merge into.` });
     }
     // Mirror merged value into normalized tables — awaited before response.

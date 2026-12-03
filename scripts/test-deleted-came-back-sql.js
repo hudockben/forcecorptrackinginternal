@@ -282,6 +282,30 @@ const fingerprint = async () => {
     const post = await call('POST', ADMIN);
     assert('only GET', post.code === 405, JSON.stringify(post));
 
+    // Archive Job (tracker.html) takes a job off the job list, its entries
+    // kept so its production rates count in Cost Tracking. Archiving one that
+    // came back whole is choosing to keep it: not listed. Entries that came
+    // back on a kept job still count there, so they are, marked archived.
+    console.log('\n[archived jobs]');
+    {
+      const archive = id => db.query(
+        `UPDATE app_data SET value = value || '{"archived": true, "archivedAt": "2026-12-03T15:00:00.000Z"}'::jsonb WHERE key = $1`,
+        [`${CO}:fct_project_${id}`]);
+      for (const id of ['j1', 'j7', 'j4', 'j6']) await archive(id);
+      const a = await call('GET', ADMIN);
+      const t = ((a.body && a.body.divisions) || []).find(d => d.division === 'turf') || {};
+      const ids = list => (list || []).map(j => j.id);
+      assert('answered', a.code === 200 && a.body.ok, JSON.stringify(a.body).slice(0, 300));
+      assert('a job that came back whole, archived: not listed (Union HS); nor one a backup caught deleted (Somerset)',
+        !ids(t.jobs).includes('j1') && !ids(t.jobs).includes('j7') && ids(t.jobs).join() === 'j2', JSON.stringify(ids(t.jobs)));
+      const hnA = (t.entries || []).find(e => e.id === 'j4') || {};
+      assert('entries that came back on a job since archived: still listed, marked archived (Hempfield North)',
+        hnA.archived === true && hnA.count === 1 && (hnA.rows || []).map(x => x.rowId).join() === 'tcb-h2', JSON.stringify(hnA));
+      assert('  a job not archived is not marked (Conemaugh)', ((t.entries || []).find(e => e.id === 'j8') || {}).archived === false,
+        JSON.stringify(t.entries && t.entries.map(e => [e.id, e.archived])));
+      assert('a can\'t-tell job, archived: not listed (Richland)', !ids(t.unknown).includes('j6') && !(t.unknown || []).length, JSON.stringify(ids(t.unknown)));
+    }
+
     console.log('\n[the cost of an entry, as the page works it out]');
     assert('labor, plus equipment as unit cost × hours, plus material', entryCost({ rate: '30', labor_hours: '8', equip_unit_cost: '90', equip_hours: '2', material_cost: '15.5' }) === 240 + 180 + 15.5);
     assert('an equipment total typed in is taken, not multiplied again', entryCost({ equip_total_override: '250', equip_unit_cost: '90', equip_hours: '5' }) === 250);

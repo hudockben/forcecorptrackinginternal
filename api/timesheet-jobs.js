@@ -68,6 +68,9 @@ async function projectsFromBlobs(sql, companyCode, projectPrefix, indexKey) {
   for (const r of rows) {
     const blob = r.value;
     if (!blob || typeof blob !== 'object') continue;
+    // An archived job is off the job list, so off the picker too, even while
+    // an index written by a page that had not read the archive still names it.
+    if (blob.archived === true) continue;
     const id = blob.id || r.key.split(':' + projectPrefix)[1];
     if (!id || seen.has(id)) continue;
     const name = (blob['project-name'] || blob.name || '').trim();
