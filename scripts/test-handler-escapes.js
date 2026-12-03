@@ -13,16 +13,19 @@
  * backslash changes the value it passes. esc(), escT() and _cbEsc() escape
  * for HTML only, and replacing ' with &#39; is no help either, since &#39;
  * is decoded back to ' before the JavaScript is read. escJs() escapes both
- * layers.
+ * layers, and a line break too, which is a syntax error inside a '…' literal
+ * (a spreadsheet cell can hold one, and an import keeps it).
  *
  * Reads the page sources: every ${…} that lands inside a '…' string of a
  * handler written in a template literal, every handler built with '+', and
  * the &#39; idiom anywhere. The scan is checked against known cases first, so
  * a change to the pages that stops it finding handlers fails here rather than
- * passing quietly.
+ * passing quietly. Each page's own escJs() is then run: whatever it escapes
+ * reads back as itself once the attribute is decoded and the handler parsed.
  */
 const fs   = require('fs');
 const path = require('path');
+const vm   = require('vm');
 const root = p => path.resolve(__dirname, '..', p);
 
 let passed = 0, failed = 0;
@@ -131,12 +134,25 @@ assert('a value after a closed string is not flagged', T("x = `<b onclick=\"go('
 assert('a quote inside a regex in a handler does not throw the scan off',
   T("x = `<b onclick=\"v=${q.replace(/\"/g, '')};go('${esc(n)}')\">`;") === 1);
 
+// What a handler reads back: the attribute decoded (escJs only ever writes
+// these four entities, & last), then the '…' literal parsed as JavaScript.
+const decode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+const ROUND_TRIP = ["Owner's Allowance", 'Fence\\Gate', 'Chain Link\n6 ft', 'a\r\nb', '6" Curb & <Gate>', "x');go('y"];
+
 for (const page of ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'intercompany.html']) {
   console.log(`\n[${page}]`);
-  const { hits, inString } = scan(fs.readFileSync(root(page), 'utf8'));
+  const src = fs.readFileSync(root(page), 'utf8');
+  const { hits, inString } = scan(src);
   assert('the scan walks the page\'s handlers', inString >= (page === 'intercompany.html' ? 10 : 100),
     `found ${inString} values in handler strings`);
   assert('no handler passes a value escaped for HTML only', hits.length === 0, hits.slice(0, 8).join(' | '));
+  const fn = src.match(/function escJs\(s\) \{[\s\S]+?\n\s*\}/);
+  const box = vm.createContext({});
+  if (fn) vm.runInContext(fn[0], box);
+  const back = raw => { try { return vm.runInNewContext(`(x => x)('${decode(box.escJs(raw))}')`); } catch { return undefined; } };
+  const bad = ROUND_TRIP.filter(raw => !fn || back(raw) !== raw);
+  assert('its escJs() round-trips an apostrophe, a backslash, line breaks, quotes and markup',
+    bad.length === 0, bad.map(raw => `${JSON.stringify(raw)} → ${JSON.stringify(fn && back(raw))}`).join(' | '));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

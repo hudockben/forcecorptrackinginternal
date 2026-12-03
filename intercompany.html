@@ -1464,11 +1464,14 @@
     // only covers the HTML attribute layer, but the browser then parses the
     // attribute as JavaScript, so an apostrophe in the value ends the string
     // literal and breaks the handler. Escape the JS layer first, then the
-    // attribute layer.
+    // attribute layer. A line break is a syntax error inside a '…' literal, so
+    // it goes in as \n or \r.
     function escJs(s) {
       return String(s == null ? '' : s)
         .replace(/\\/g, '\\\\')
         .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
         .replace(/&/g, '&amp;')
         .replace(/"/g, '&quot;')
         .replace(/</g, '&lt;')
@@ -2273,7 +2276,7 @@
         const allLabel = 'All Locations';
         opts = `<option value="all">${allLabel}</option>` +
           [...seen.entries()].map(([id, name]) =>
-            `<option value="${escT(id)}">${escT(name)}</option>`
+            `<option value="${esc(id)}">${escT(name)}</option>`
           ).join('');
       } else if (ciDivFilter === 'kiewit') {
         // Kiewit rows have no company field — the project is the closest analog,
@@ -2286,7 +2289,7 @@
         });
         opts = `<option value="all">All Projects</option>` +
           [...seen.entries()].map(([id, name]) =>
-            `<option value="${escT(id)}">${escT(name)}</option>`
+            `<option value="${esc(id)}">${escT(name)}</option>`
           ).join('');
       } else {
         const seenIds = [...new Set(icBillingEntries.map(e => e.company_id).filter(Boolean))];
@@ -2294,7 +2297,7 @@
           seenIds.map(id => {
             const co = icCompanies.find(c => c.id === id);
             const name = co ? co.name : (icBillingEntries.find(e => e.company_id === id)?.company_name || id);
-            return `<option value="${escT(id)}">${escT(name)}</option>`;
+            return `<option value="${esc(id)}">${escT(name)}</option>`;
           }).join('');
       }
       coSel.innerHTML = opts;
@@ -2408,7 +2411,7 @@
               const ubR = dustUbRateFor(e.company_name);
               const icAmt = (parseFloat(e.v1_total)||0) + (parseFloat(e.v2_total)||0) + gal * ubR;
               return `<tr>
-                <td>${e.actual_date || '—'}</td>
+                <td>${escT(e.actual_date || '—')}</td>
                 <td>${escT(e.location || '—')}</td>
                 <td>${escT(e.company_man || '—')}</td>
                 <td>${escT(e.vehicle1 || '—')}</td>
@@ -2424,7 +2427,7 @@
               const hrs = parseFloat(e.total_hours) || 0;
               const icAmt = hrs * icTruckRate;
               return `<tr>
-                <td>${e.actual_date || '—'}</td>
+                <td>${escT(e.actual_date || '—')}</td>
                 <td>${escT(e.task_number || '—')}</td>
                 <td>${escT(e.driver || '—')}</td>
                 <td>${escT(e.unit || '—')}</td>
@@ -2539,7 +2542,7 @@
             const tot   = parseFloat(e.total) || (matT + trkT);
             const truckLine = [e.driver, e.truck_number, e.trailer_number].filter(Boolean).join(' / ');
             return `<tr>
-              <td>${e.actual_date || '—'}</td>
+              <td>${escT(e.actual_date || '—')}</td>
               <td>${escT(e.inv_number || '—')}</td>
               <td>${escT(e.material   || '—')}</td>
               <td>${escT(truckLine    || '—')}</td>
@@ -2765,7 +2768,7 @@
             const rate = parseFloat(e.rate)        || 0;
             const tot  = parseFloat(e.total)       || (hrs * rate);
             return `<tr>
-              <td>${e.actual_date || '—'}</td>
+              <td>${escT(e.actual_date || '—')}</td>
               <td>${escT(e.driver     || '—')}</td>
               <td>${escT(e.unit       || '—')}</td>
               <td>${escT(e.customer   || '—')}</td>
@@ -2978,7 +2981,7 @@
               : `<td>${escT(r.equipment_name || '—')}</td>
               <td>${escT(r.task_name      || '—')}</td>`;
             return `<tr>
-              <td>${r.actual_date || '—'}</td>
+              <td>${escT(r.actual_date || '—')}</td>
               <td>${escT(r.employee_name  || '—')}</td>
               ${midCols}
               <td class="r">${fmtH(hrs)}</td>
@@ -3150,7 +3153,7 @@
             const icAmt = hrs * icKiewitLaborRate;
             const code  = [r.cost_code, r.sub_code].filter(Boolean).join(' / ');
             return `<tr>
-              <td>${r.actual_date || '—'}</td>
+              <td>${escT(r.actual_date || '—')}</td>
               <td>${escT(r.employee_name || '—')}</td>
               <td>${escT(code || '—')}</td>
               <td>${escT(r.equipment_name || '—')}</td>
@@ -3749,7 +3752,7 @@
         ? topCos.map(([name, ic]) =>
             '<div class="icd-co-row">'
             + '<div class="icd-co-meta">'
-            + '<span class="icd-co-name" title="' + escT(name) + '">' + escT(name) + '</span>'
+            + '<span class="icd-co-name" title="' + esc(name) + '">' + escT(name) + '</span>'
             + '<span class="icd-co-val">' + fmt$(ic) + '</span>'
             + '</div>'
             + '<div class="icd-co-track"><div class="icd-co-fill" style="width:' + ((ic / maxCoVal) * 100).toFixed(1) + '%"></div></div>'
@@ -3770,7 +3773,7 @@
           const srcCls = _isDustSrc(r) ? 'dust' : 'trucking';
           return '<tr>'
             + '<td><span class="icd-dot ' + dotCls + '"></span><span style="font-size:0.67rem;color:var(--muted)">' + stLbl + '</span></td>'
-            + '<td>' + (r.actual_date || '—') + '</td>'
+            + '<td>' + escT(r.actual_date || '—') + '</td>'
             + '<td>' + escT(r.company_name || '—') + '</td>'
             + '<td><span class="icd-feed-div ' + srcCls + '">' + src + '</span></td>'
             + '<td class="r" style="color:var(--accent);font-weight:600">' + fmt$(amt) + '</td>'
@@ -3810,9 +3813,9 @@
             const srcCls = _isDustSrc(r) ? 'dust' : 'trucking';
             return '<div class="icd-feed-row">'
               + '<span class="icd-feed-dot"></span>'
-              + '<span class="icd-feed-date">' + (r.actual_date || '—') + '</span>'
+              + '<span class="icd-feed-date">' + escT(r.actual_date || '—') + '</span>'
               + '<span class="icd-feed-div ' + srcCls + '">' + src + '</span>'
-              + '<span class="icd-feed-co" title="' + escT(r.company_name || '') + '">' + escT(r.company_name || '—') + '</span>'
+              + '<span class="icd-feed-co" title="' + esc(r.company_name || '') + '">' + escT(r.company_name || '—') + '</span>'
               + '<span class="icd-feed-ic">' + fmt$(icAmt(r)) + '</span>'
               + '</div>';
           }).join('')

@@ -21,11 +21,27 @@
  * divisions too, so an apostrophe in one of those ids made its button do
  * nothing, and a crafted one ran its own script on click.
  *
+ * The dashboard's top companies and its activity feed put each company's name
+ * in a tooltip escaped for text only, so a " in a name ended the tooltip and
+ * the rest of the name became attributes of the element: a crafted name added
+ * a handler of its own. An entry's date went into the dashboard and into
+ * Company Info as it was stored, so a date holding markup ran its script, and
+ * so did the dates of the quarry and Kiewit rows Company Info pulls in. The
+ * Company Info filter wrote each company's, quarry location's and Kiewit
+ * job's id into its option's value escaped for text only, so a " in an id
+ * cut the value short (picking it then matched nothing) and the rest became
+ * attributes of the option.
+ *
  * Checked over a stub server: the Financials job and division tables show each
  * name, job number, division and status as it is, with nothing made from one
  * and nothing run; a status chip holding an apostrophe or a backslash toggles
- * its jobs; and Edit, the invoice date and delete each reach the record whose
- * id holds an apostrophe. The page raises no error from the time it opens.
+ * its jobs; the dashboard shows each company's name as its tooltip and its
+ * text, and each entry's date as it is, as text, as Company Info does on
+ * every tab; Company Info's filter lists each company, location and job by
+ * its id as stored, and picking one shows its rows; and Edit, the invoice date
+ * and delete (on Company Info's trucking, dust, dust other billing and EES
+ * tabs) each reach the record whose id holds an apostrophe. The page raises no
+ * error from the time it opens.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -84,6 +100,36 @@ const ENTRIES = [
   { id: 'e3', source: 'trucking', company_id: 'co3', company_name: 'Plain Co',
     actual_date: TODAY, total_hours: 4, total: 400, sent_at: TODAY + 'T10:00:00Z' },
 ];
+// Names the dashboard puts in a tooltip: one with quotes, and one crafted to
+// close the tooltip and add a handler. And a date holding markup: it still
+// starts with a date, so it falls in the range.
+const QUOTED   = `Smith "Bros" Hauling`;
+const CRAFTED  = `x" onmouseover="window.__ran=(window.__ran||[]).concat(/coname/.source)" data-x="`;
+const BAD_DATE = TODAY + ran('date');
+// An id crafted to close an attribute and add a handler.
+const CRAFTED_ID = tag => `${tag}" onmouseover="window.__ran=(window.__ran||[]).concat(/${tag}/.source)" x="`;
+ENTRIES.push(
+  { id: 'e4', source: 'trucking', company_id: 'co4', company_name: QUOTED,
+    actual_date: TODAY, total_hours: 5, total: 500, sent_at: TODAY + 'T11:00:00Z' },
+  { id: 'e5', source: 'trucking', company_id: CRAFTED_ID('coid'), company_name: CRAFTED,
+    actual_date: TODAY, total_hours: 6, total: 600, sent_at: TODAY + 'T12:00:00Z' },
+  { id: 'e6', source: 'trucking', company_id: 'co3', company_name: 'Plain Co',
+    actual_date: BAD_DATE, total_hours: 1, total: 100, sent_at: TODAY + 'T13:00:00Z' },
+  // One entry for each of Company Info's dust tabs, its id holding an apostrophe.
+  { id: `d'1`, source: 'dust', company_id: 'co3', company_name: 'Plain Co',
+    actual_date: TODAY, total_hours: 2, v1_total: 150, total: 150, sent_at: TODAY + 'T14:00:00Z' },
+  { id: `ob'1`, source: 'dust-other-billing', company_id: 'co3', company_name: 'Plain Co',
+    actual_date: TODAY, material_total: 80, total: 80, sent_at: TODAY + 'T15:00:00Z' },
+  { id: `ees'1`, source: 'dust-ees-other', company_id: 'co3', company_name: 'Plain Co',
+    actual_date: TODAY, total_hours: 3, rate: 90, total: 270, billing: 'Billable', sent_at: TODAY + 'T16:00:00Z' },
+);
+const COMPANY_NAMES = [...new Set(ENTRIES.map(e => e.company_name))];
+// What Company Info pulls in from the quarry and Kiewit divisions, as they
+// store it: a location and a job whose ids are crafted, on dates holding markup.
+const QUARRY_ROWS = [{ id: 'q1', date: TODAY + ran('qdate'), locationId: CRAFTED_ID('locid'),
+  locationName: 'Pit "A" <North>', employeeId: 'qe1', employeeName: 'Quarry Hand', hours: 8, rate: 50 }];
+const KIEWIT_ROWS = [{ id: 'k1', date: TODAY + ran('kdate'), _projectId: CRAFTED_ID('pid'),
+  labor_hours: 8, rate: 40, employee: 'Kiewit Hand', cost_code: '01', sub_code: '02' }];
 
 const ADMIN = { id: 7, username: 'office', role: 'admin', companyCode: 'FCT', companyName: 'Force Corp',
   isPlatformAdmin: true, allowedDivisions: ['turf', 'paving', 'kiewit', 'intercompany'],
@@ -122,14 +168,16 @@ const ADMIN = { id: 7, username: 'office', role: 'admin', companyCode: 'FCT', co
       }
       if (key === 'fct_intercompany_billing_entries') return json({ value: billing, updated_at: null });
       if (key === 'fct_intercompany_companies') return json({ value: companies, updated_at: null });
+      if (key === 'fct_quarry_daily') return json({ value: QUARRY_ROWS, updated_at: null });
       return json({ value: null, updated_at: null });
     }
+    if (p === '/api/daily-rows' && u.searchParams.get('division') === 'kiewit') return json({ rows: KIEWIT_ROWS, hasMore: false });
     return json({ ok: true, value: null, rows: [], entries: [], employees: [], jobs: [] });
   });
 
   await page.goto((await BASE) + '/intercompany.html');
-  await page.waitForFunction(() => typeof icBillingEntries !== 'undefined' && icBillingEntries.length === 3
-    && document.querySelectorAll('#dashBody .icd-pend-date').length > 0, null, { timeout: 20000 });
+  await page.waitForFunction(n => typeof icBillingEntries !== 'undefined' && icBillingEntries.length === n
+    && document.querySelectorAll('#dashBody .icd-pend-date').length > 0, ENTRIES.length, { timeout: 20000 });
 
   // ── Reports ▸ Financials ────────────────────────────────────────────────────
   console.log('\n[Reports ▸ Financials]');
@@ -210,10 +258,37 @@ const ADMIN = { id: 7, username: 'office', role: 'admin', companyCode: 'FCT', co
     JSON.stringify(coPut && coPut.value.map(c => c.id)));
   await page.evaluate(() => closeManageLists());
 
-  // ── Dashboard ▸ invoice and payment dates ───────────────────────────────────
-  console.log('\n[Dashboard ▸ pending invoices]');
+  // ── Dashboard ▸ company names and dates ─────────────────────────────────────
+  console.log('\n[Dashboard ▸ company names and dates]');
   await page.evaluate(() => switchTab('dashboard'));
   await page.waitForFunction(() => document.querySelectorAll('#dashBody .icd-pend-date').length >= 6, null, { timeout: 10000 });
+  await sleep(500);   // any <img src=x> a date made has failed by now
+  const dash = await page.evaluate(() => {
+    const read = sel => [...document.querySelectorAll('#dashBody ' + sel)].map(el => ({
+      title: el.getAttribute('title'), text: el.textContent, kids: el.children.length,
+      attrs: el.getAttributeNames().sort().join(','),
+    }));
+    return {
+      cos: read('.icd-co-name'), feed: read('.icd-feed-co'), feedDates: read('.icd-feed-date'),
+      pendDates: [...document.querySelectorAll('#dashBody .icd-pending-tbl tbody tr')].map(tr =>
+        ({ text: tr.cells[1].textContent, kids: tr.cells[1].children.length })),
+    };
+  });
+  for (const name of COMPANY_NAMES) {
+    console.log(`  [${name.slice(0, 40)}]`);
+    const asIs = x => x.title === name && x.text === name && x.kids === 0 && x.attrs === 'class,title';
+    ok('the top companies list it with its name as the tooltip and the text, and no other attribute',
+      dash.cos.some(asIs), JSON.stringify(dash.cos.filter(x => x.text.startsWith(name.slice(0, 5)))));
+    ok('  and so does the activity feed', dash.feed.some(asIs),
+      JSON.stringify(dash.feed.filter(x => x.text.startsWith(name.slice(0, 5)))));
+  }
+  ok('the activity feed shows a date holding markup as it is, as text',
+    dash.feedDates.some(x => x.text === BAD_DATE && x.kids === 0), JSON.stringify(dash.feedDates.map(x => x.text)));
+  ok('  and so does the table of entries awaiting an invoice',
+    dash.pendDates.some(x => x.text === BAD_DATE && x.kids === 0), JSON.stringify(dash.pendDates.map(x => x.text)));
+
+  // ── Dashboard ▸ invoice and payment dates ───────────────────────────────────
+  console.log('\n[Dashboard ▸ pending invoices]');
   for (const e of ENTRIES.slice(0, 2)) {
     puts.length = 0;
     const set = await page.evaluate(id => {
@@ -235,25 +310,80 @@ const ADMIN = { id: 7, username: 'office', role: 'admin', companyCode: 'FCT', co
       set.found > 0 && saved && saved.invoice_sent_date === '2026-01-15', JSON.stringify({ set, saved }));
   }
 
-  // ── Company Info ▸ delete an entry ──────────────────────────────────────────
-  console.log('\n[Company Info ▸ delete]');
-  await page.evaluate(() => switchTab('company-info'));
-  await page.waitForFunction(() => document.querySelectorAll('#ciBody .ci-del-btn').length === 3, null, { timeout: 10000 });
-  for (const e of ENTRIES.slice(0, 2)) {
+  // ── Company Info ▸ dates, and delete an entry ───────────────────────────────
+  // Clicks the ✕ whose handler names this id, and returns what was saved.
+  const deleteVia = async id => {
     puts.length = 0;
     const before = await page.evaluate(() => icBillingEntries.length);
-    await page.evaluate(id => {
+    const found = await page.evaluate(id => {
       const b = [...document.querySelectorAll('#ciBody .ci-del-btn')].find(btn => {
         // The handler names the id; match it against the record it stands for.
         try { return new Function('deleteIcEntry', btn.getAttribute('onclick') + '; return false;')(x => { throw x; }); }
         catch (x) { return x === id; }
       });
       if (b) b.click();
-    }, e.id);
+      return !!b;
+    }, id);
     await sleep(300);
     const put = puts.filter(x => x.key === 'fct_intercompany_billing_entries').pop();
-    ok(`delete on entry ${e.id} removes it, and only it`,
-      put && put.value.length === before - 1 && !put.value.some(x => x.id === e.id), JSON.stringify(put && put.value.map(x => x.id)));
+    return { found, before, put };
+  };
+  const removedOnly = (id, { found, before, put }) => [`delete on entry ${id} removes it, and only it`,
+    found && put && put.value.length === before - 1 && !put.value.some(x => x.id === id),
+    JSON.stringify({ found, saved: put && put.value.map(x => x.id) })];
+  const tabCount = src => ENTRIES.filter(e => e.source === src).length;
+  // Company Info's filter: the option for this id, and the rows shown once it
+  // is picked (the filter is put back to all after).
+  const pick = id => page.evaluate(id => {
+    const sel = document.getElementById('ciCoFilter');
+    const opt = [...sel.options].find(o => o.value === id);
+    const r = { attrs: opt ? opt.getAttributeNames().join(',') : null, text: opt ? opt.textContent : null };
+    sel.value = id;
+    sel.dispatchEvent(new Event('change'));
+    r.count = document.getElementById('ciCount').textContent;
+    sel.value = 'all';
+    sel.dispatchEvent(new Event('change'));
+    return r;
+  }, id);
+
+  console.log('\n[Company Info ▸ trucking]');
+  await page.evaluate(() => switchTab('company-info'));
+  await page.waitForFunction(n => document.querySelectorAll('#ciBody .ci-del-btn').length === n,
+    tabCount('trucking'), { timeout: 10000 });
+  const ciDates = await page.evaluate(() => [...document.querySelectorAll('#ciBody tr:has(.ci-del-btn)')]
+    .map(tr => ({ text: tr.cells[0].textContent, kids: tr.cells[0].children.length })));
+  ok('an entry\'s date holding markup shows as it is, as text',
+    ciDates.some(x => x.text === BAD_DATE && x.kids === 0), JSON.stringify(ciDates.map(x => x.text)));
+  const coOpt = await pick(ENTRIES[4].company_id);
+  ok('the company filter lists a company by its id as stored, and picking it shows its entry',
+    coOpt.attrs === 'value' && coOpt.text === CRAFTED && coOpt.count === '1 entry', JSON.stringify(coOpt));
+  for (const e of ENTRIES.slice(0, 2)) ok(...removedOnly(e.id, await deleteVia(e.id)));
+
+  for (const [tab, label] of [['dust', 'dust'], ['dust-other-billing', 'dust other billing'], ['dust-ees-other', 'EES other']]) {
+    console.log(`\n[Company Info ▸ ${label}]`);
+    await page.evaluate(tab => switchCiDiv(tab), tab);
+    const shown = await page.waitForFunction(n => document.querySelectorAll('#ciBody .ci-del-btn').length === n,
+      tabCount(tab), { timeout: 10000 }).then(() => true, () => false);
+    ok(`the tab lists its ${tabCount(tab)} entr${tabCount(tab) === 1 ? 'y' : 'ies'}`, shown);
+    const e = ENTRIES.find(x => x.source === tab && x.id.includes(`'`));
+    ok(...removedOnly(e.id, await deleteVia(e.id)));
+  }
+
+  for (const [tab, what, id, name, date] of [
+    ['quarry', 'location', QUARRY_ROWS[0].locationId, QUARRY_ROWS[0].locationName, QUARRY_ROWS[0].date],
+    ['kiewit', 'job', KIEWIT_ROWS[0]._projectId, 'Unassigned Project', KIEWIT_ROWS[0].date],
+  ]) {
+    console.log(`\n[Company Info ▸ ${tab}]`);
+    await page.evaluate(tab => switchCiDiv(tab), tab);
+    const shown = await page.waitForFunction(() => document.querySelectorAll('#ciBody .ci-mdet-row tbody tr').length > 0,
+      null, { timeout: 10000 }).then(() => true, () => false);
+    const dates = await page.evaluate(() => [...document.querySelectorAll('#ciBody .ci-mdet-row tbody tr')]
+      .map(tr => ({ text: tr.cells[0].textContent, kids: tr.cells[0].children.length })));
+    ok('its row shows its date holding markup as it is, as text',
+      shown && dates.some(x => x.text === date && x.kids === 0), JSON.stringify(dates.map(x => x.text)));
+    const opt = await pick(id);
+    ok(`the filter lists the ${what} by its id as stored, and picking it shows its row`,
+      opt.attrs === 'value' && opt.text === name && opt.count === '1 entry', JSON.stringify(opt));
   }
 
   // ── Nothing ran ─────────────────────────────────────────────────────────────

@@ -249,9 +249,12 @@ assert('escJs escapes a backslash first',  escJs('a\\b') === 'a\\\\b');
 assert('escJs escapes & before "',         escJs('Erosion & Sediment') === 'Erosion &amp; Sediment');
 assert('escJs escapes a double quote',     escJs('6" Curb') === '6&quot; Curb');
 assert('escJs escapes angle brackets',     escJs('a<b>c') === 'a&lt;b&gt;c');
+// A spreadsheet cell can hold a line break, and the import keeps it: raw, it
+// is a syntax error inside the handler's '…' literal.
+assert('escJs escapes a line break',       escJs('a\nb') === 'a\\nb' && escJs('a\r\nb') === 'a\\r\\nb');
 // Round-trip: HTML-decode the attribute, then read it as a JS string literal.
 const htmlDecode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
-for (const raw of ["Owner's Allowance", 'Pitcher\'s Mound', 'Erosion & Sediment', '6" Curb', "a'b\\c"]) {
+for (const raw of ["Owner's Allowance", 'Pitcher\'s Mound', 'Erosion & Sediment', '6" Curb', "a'b\\c", 'Chain Link\n6 ft', 'a\r\nb']) {
   const attr = `addBidSubCode('p1','${escJs(raw)}')`;
   let got = null;
   try { got = vm.runInNewContext(`(function(a,b){return b})${htmlDecode(attr).slice('addBidSubCode'.length)}`); } catch { /* got stays null */ }

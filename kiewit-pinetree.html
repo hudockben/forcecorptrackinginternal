@@ -5080,11 +5080,15 @@ function escT(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;
 // only covers the HTML attribute layer, but the browser then parses the
 // attribute as JavaScript, so an apostrophe in the value ends the string
 // literal and breaks the handler ("Owner's Allowance" as a cost code). Escape
-// the JS layer first, then the attribute layer.
+// the JS layer first, then the attribute layer. A line break (a spreadsheet
+// cell can hold one, and an import keeps it) is a syntax error inside a '…'
+// literal, so it goes in as \n or \r.
 function escJs(s) {
   return String(s == null ? '' : s)
     .replace(/\\/g, '\\\\')
     .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
@@ -9269,11 +9273,11 @@ function selectAllProjectAssignment(projId, field, names, btn) {
   saveProject(projId);
   // update checkboxes in the DOM
   const list = btn.closest('.assign-col-wrap').querySelector('.assign-list');
+  // Each box carries its name in data-name. Matching on the label (cut at a
+  // "(") or on the handler's text (which holds the name JS-escaped) missed a
+  // name such as Pat O'Brien (Jr), whose box then showed the wrong state.
   list.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-    const label = cb.parentElement.textContent.trim().split('(')[0].trim();
-    // match by name stored in onchange attr via names array index
-    const idx = names.findIndex(n => n === label || cb.getAttribute('onchange').includes(`'${n}'`));
-    if (idx !== -1) cb.checked = !allSelected;
+    if (names.includes(cb.dataset.name)) cb.checked = !allSelected;
   });
   const dailyTbody = document.getElementById('daily-tbody-' + projId);
   if (dailyTbody) renderDailyTable(projId);
@@ -12379,7 +12383,7 @@ function projectCardHTML(p) {
           </div>
           <div class="assign-list${_listsLoaded ? '' : ' assign-list-unloaded'}">${(lists.employees||[]).map(emp => `
               <label class="assign-check">
-                <input type="checkbox" ${(p.assigned_employees||[]).includes(emp.name) ? 'checked' : ''}
+                <input type="checkbox" data-name="${esc(emp.name)}" ${(p.assigned_employees||[]).includes(emp.name) ? 'checked' : ''}
                   onchange="toggleProjectAssignment('${p.id}','assigned_employees','${escJs(emp.name)}',this.checked)">
                 ${esc(emp.name)}${emp.job_class ? ` <span style="color:var(--muted);font-size:0.75rem">(${esc(emp.job_class)})</span>` : ''}
               </label>`).join('')}</div>
@@ -12394,7 +12398,7 @@ function projectCardHTML(p) {
           </div>
           <div class="assign-list${_listsLoaded ? '' : ' assign-list-unloaded'}">${(lists.equipment||[]).map(eq => `
               <label class="assign-check">
-                <input type="checkbox" ${(p.assigned_equipment||[]).includes(eq.name) ? 'checked' : ''}
+                <input type="checkbox" data-name="${esc(eq.name)}" ${(p.assigned_equipment||[]).includes(eq.name) ? 'checked' : ''}
                   onchange="toggleProjectAssignment('${p.id}','assigned_equipment','${escJs(eq.name)}',this.checked)">
                 ${esc(eq.name)}${eq.unit_cost ? ` <span style="color:var(--muted);font-size:0.75rem">($${fmt(eq.unit_cost)}/hr)</span>` : ''}
               </label>`).join('')}</div>
