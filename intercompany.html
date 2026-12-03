@@ -1455,8 +1455,25 @@
     const IC_COMPANIES_KEY = 'fct_intercompany_companies';
     let icCompanies = [];
 
-    function esc(s) { return String(s || '').replace(/"/g, '&quot;'); }
+    // Text for HTML, escaped for a text node and a double-quoted attribute alike.
+    // It escaped only the quote before, so markup in a name (a job named
+    // "<img src=x onerror=…>") ran wherever the name was drawn as text.
+    function esc(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
     function escT(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+    // For a value passed as an argument inside an inline onclick= handler. esc()
+    // only covers the HTML attribute layer, but the browser then parses the
+    // attribute as JavaScript, so an apostrophe in the value ends the string
+    // literal and breaks the handler. Escape the JS layer first, then the
+    // attribute layer.
+    function escJs(s) {
+      return String(s == null ? '' : s)
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
     function uid()  { return Date.now().toString(36) + Math.random().toString(36).slice(2); }
 
     async function loadCompanies() {
@@ -1527,7 +1544,7 @@
       const DIV_LABELS = { trucking: 'Trucking', dust: 'Dust Control', quarry: 'Quarry', turf: 'Turf' };
       body.innerHTML = icCompanies.map(co => {
         const divTags = (co.divisions || []).map(d =>
-          `<span class="div-tag ${d}">${DIV_LABELS[d] || d}</span>`
+          `<span class="div-tag ${esc(d)}">${escT(DIV_LABELS[d] || d)}</span>`
         ).join('');
         const notes = co.notes ? `<div class="co-item-notes">${escT(co.notes)}</div>` : '';
         return `
@@ -1538,8 +1555,8 @@
               ${notes}
             </div>
             <div class="co-item-actions">
-              <button class="btn-co-edit" onclick="editCompany('${esc(co.id)}')">Edit</button>
-              <button class="btn-co-del"  onclick="deleteCompany('${esc(co.id)}')">Remove</button>
+              <button class="btn-co-edit" onclick="editCompany('${escJs(co.id)}')">Edit</button>
+              <button class="btn-co-del"  onclick="deleteCompany('${escJs(co.id)}')">Remove</button>
             </div>
           </div>`;
       }).join('');
@@ -2384,7 +2401,7 @@
           const sorted = [...m.entries].sort((a, b) => (a.actual_date || '').localeCompare(b.actual_date || ''));
 
           const entryRows = sorted.map(e => {
-            const eid = escT(e.id || '');
+            const eid = escJs(e.id || '');
             if (isDust) {
               const hrs = parseFloat(e.total_hours) || 0;
               const gal = parseFloat(e.gallons_ub) || 0;
@@ -2512,7 +2529,7 @@
           const sorted = [...m.entries].sort((a, b) => (a.actual_date || '').localeCompare(b.actual_date || ''));
 
           const entryRows = sorted.map(e => {
-            const eid = escT(e.id || '');
+            const eid = escJs(e.id || '');
             const qty   = parseFloat(e.gallons_bags) || 0;
             const price = parseFloat(e.price_per_unit) || 0;
             const hrs   = parseFloat(e.trucking_hrs) || 0;
@@ -2743,7 +2760,7 @@
           const sorted = [...m.entries].sort((a, b) => (a.actual_date || '').localeCompare(b.actual_date || ''));
 
           const entryRows = sorted.map(e => {
-            const eid  = escT(e.id || '');
+            const eid  = escJs(e.id || '');
             const hrs  = parseFloat(e.total_hours) || 0;
             const rate = parseFloat(e.rate)        || 0;
             const tot  = parseFloat(e.total)       || (hrs * rate);
@@ -3745,7 +3762,7 @@
         .map(r => {
           const dotCls = !r.invoice_sent_date ? 's-red' : 's-amber';
           const stLbl  = !r.invoice_sent_date ? 'No Invoice' : 'Awaiting Payment';
-          const rid    = esc(r.id || '');
+          const rid    = escJs(r.id || '');
           const invVal = esc(r.invoice_sent_date || '');
           const payVal = esc(r.payment_received_date || '');
           const amt    = icAmt(r);
@@ -4485,7 +4502,7 @@
           <span class="ic-fin-chips">
             ${statuses.map(v => {
               const on = !_icFilters.statuses || _icFilters.statuses.has(v);
-              return `<button class="ic-chip${on ? ' on' : ''}" onclick="icToggleStatus('${esc(String(v).replace(/'/g, "\\'"))}')"
+              return `<button class="ic-chip${on ? ' on' : ''}" onclick="icToggleStatus('${escJs(v)}')"
                 title="${on ? 'Showing' : 'Hidden'} — click to toggle">${v === '' ? '(blank)' : esc(v)}</button>`;
             }).join('')}
           </span>
