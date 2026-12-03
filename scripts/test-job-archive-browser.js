@@ -16,17 +16,21 @@
  *     count in Cost Tracking, named "(archived)", and in Past Avg UC;
  *   - Archive Job on a card: the job off the list, its record archived on
  *     the server, the index listing it as archived; Cost Tracking unchanged;
- *     the delete dialog's Archive Instead opens the same;
+ *     the delete dialog's Archive Instead opens the same. A change to the
+ *     job whose save had failed is sent again first, and the job is not
+ *     archived while it cannot be saved;
  *   - a colleague's page open since before the archive: its save of the job
  *     is refused and says why; its next poll takes the job off its list;
- *     the index it wrote, naming the job among the jobs: the office's poll
- *     files it under the archive all the same, and Cost Tracking, open
- *     meanwhile, is never drawn from the last 90 days alone;
+ *     the index it wrote, naming the job among the jobs: stored with the
+ *     job under the archive, the office's poll filing it so, and Cost
+ *     Tracking, open meanwhile, never drawn from the last 90 days alone; its
+ *     Archive Job on the job, its change refused: the job filed as archived;
  *   - a read of the older rows that fails, with no job on the list waiting
  *     for its history: tried again, the archived jobs' production back;
  *   - Restore: the job back on the list and on Home, its record restored;
  *   - Delete for Good: the name typed first; the record null, its entries
- *     gone, out of Cost Tracking;
+ *     gone, out of Cost Tracking. A restore on another computer between its
+ *     read of the job and its delete: nothing deleted;
  *   - a job index written by a page from before the archive (no archived
  *     list, or the archived job among the jobs): the job still filed under
  *     the archive;
@@ -178,7 +182,9 @@ async function openPage(browser, who, ctxOpts = {}) {
   const errors = [], log = { deletes: [], puts: [], posts: [] };
   // The reads of every daily row (no date, job or page asked for), counted;
   // those whose number is in failReads answered as an outage.
-  const ctl = { fullReads: 0, failReads: new Set(), failed: 0 };
+  // failPut: job saves (by key) answered as an outage, so many times each;
+  // beforePut(key): run as a job save arrives, before the server has it.
+  const ctl = { fullReads: 0, failReads: new Set(), failed: 0, failPut: {}, beforePut: null };
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.dismiss().catch(() => {}));
   const u = USERS[who];
@@ -198,6 +204,8 @@ async function openPage(browser, who, ctxOpts = {}) {
     if (p.startsWith('/api/data/')) {
       const key = decodeURIComponent(p.slice('/api/data/'.length));
       if (m === 'PUT' && key.startsWith('fct_project_')) log.puts.push(key);
+      if (m === 'PUT' && ctl.failPut[key] > 0) { ctl.failPut[key]--; return json({ error: 'Service unavailable' }, 503); }
+      if (m === 'PUT' && ctl.beforePut) await ctl.beforePut(key);
       return viaHandler(H.data, route, { ...q, key });
     }
     if (p === '/api/bid-items') return viaHandler(H.bid, route, q);
@@ -267,6 +275,7 @@ async function run(browser) {
   const A = await openPage(browser, 'office');
   const B = await openPage(browser, 'peer');   // a colleague's page, open since
   const S = await openPage(browser, 'peer');   // and another of theirs, which saves before it polls
+  let rec0;
   try {
     let l = await lists(A.page);
     ok('off the job list, filed under the archive', l.jobs.join() === 'ua,pc' && l.archived.join() === 'cm', JSON.stringify(l));
@@ -291,6 +300,14 @@ async function run(browser) {
 
     // ── Archive ──
     console.log('\n══════════ Archive Job ══════════');
+    // A change to the job whose save failed: kept on the page, the banner
+    // saying so. An archive made on the record as the server holds it would
+    // leave it out.
+    const bannerOf = pg => pg.evaluate(() => { const b = document.getElementById('save-error-banner'); return b && b.style.display !== 'none' ? b.innerText : ''; });
+    A.ctl.failPut['fct_project_ua'] = 1;
+    await A.page.evaluate(() => { const p = getProj('ua'); p.client = 'Union School District'; saveProject('ua'); _flushPendingProjectSaves({ keepalive: false }); });
+    ok('a change to the job whose save failed: the page says it was kept here', await until(async () => /could not be saved to the server/.test(await bannerOf(A.page))),
+      await bannerOf(A.page));
     await A.page.evaluate(() => { goToProject('ua'); });
     await sleep(150);
     await A.page.evaluate(() => { const c = document.getElementById('pcard-ua'); if (c && !c.classList.contains('expanded')) toggleCard('ua'); });
@@ -299,6 +316,13 @@ async function run(browser) {
     const arcText = await dialogText(A.page);
     ok('the dialog says what comes off and what is kept', /Union HS comes off the job list, Home, Financials, the schedules and the job pickers/.test(arcText)
       && /its 2 daily entries are kept, so its production rates still count in Cost Tracking and Past Avg UC/.test(arcText), arcText);
+    A.ctl.failPut['fct_project_ua'] = 1;   // sent again, and failing again
+    await clickAct(A.page, 'archive');
+    ok('Archive with the change still not saved: not archived, and the dialog says why', await until(async () =>
+      /could not be saved to the server, so it was not archived/.test(await dialogText(A.page))), await dialogText(A.page));
+    rec0 = await getKey('fct_project_ua');
+    ok('  the record not archived, the job still on the list', rec0.archived !== true && (await lists(A.page)).jobs.includes('ua'),
+      JSON.stringify({ rec0, lists: await lists(A.page) }));
     await clickAct(A.page, 'archive');
     ok('archived: off the list, into the archive', await until(async () => {
       const x = await lists(A.page); return x.jobs.join() === 'pc' && x.archived.includes('ua');
@@ -307,6 +331,8 @@ async function run(browser) {
     let rec = await getKey('fct_project_ua');
     ok('  its record archived on the server, by whom and when, its bid kept', rec && rec.archived === true && /^2026|^20\d\d-/.test(rec.archivedAt || '')
       && rec.archivedBy === 'Pat Office' && rec.bidItems.length === 1, JSON.stringify(rec));
+    ok('  the change whose save had failed sent again first: in the archived record, and on the page\'s copy', rec && rec.client === 'Union School District'
+      && await A.page.evaluate(() => getArchivedProj('ua').client === 'Union School District'), JSON.stringify(rec));
     ok('  its entries kept', (await rowsOf('ua')).join() === 'ua-1,ua-2');
     ok('  the job index lists it as archived', await until(async () => {
       const idx = await getKey('fct_projects_index'); return idx && idx.ids.join() === 'pc' && idx.archived.slice().sort().join() === 'cm,ua';
@@ -334,8 +360,10 @@ async function run(browser) {
     rec = await getKey('fct_project_ua');
     ok('  the record still archived, its status as it was', rec.archived === true && rec.status === 'Complete', JSON.stringify(rec));
     // Its save wrote the job index from its own list too, Union HS among the
-    // jobs, as an old page does: the record says archived all the same.
+    // jobs, as an old page does: the server filed it by the record.
     const idxNow = await getKey('fct_projects_index');
+    ok('  the job index it wrote, naming the job among the jobs: stored with the job under the archive',
+      idxNow && !idxNow.ids.includes('ua') && idxNow.archived.includes('ua'), JSON.stringify(idxNow));
     // The office has Cost Tracking open (above). Each draw of it is noted from
     // here, through the poll's reload, until the reload's older rows are in.
     await A.page.evaluate(() => {
@@ -350,7 +378,7 @@ async function run(browser) {
       };
     });
     await pollNow(A.page);
-    ok('  an index naming the job among the jobs again: the office\'s next poll still files it under the archive',
+    ok('  the office\'s next poll files it under the archive',
       await until(async () => {
         const x = await lists(A.page);
         return x.jobs.join() === 'pc' && x.archived.slice().sort().join() === 'cm,ua'
@@ -369,6 +397,19 @@ async function run(browser) {
     });
     ok('  a bid line sent into the archived job is refused (409 Archived)', lineRes.status === 409 && lineRes.body.error === 'Archived', JSON.stringify(lineRes));
     ok('  its bid still as archived', (await getKey('fct_project_ua')).bidItems[0].quantity === '80000');
+    // Its Archive Job on the job, still on its list (its poll has not run):
+    // the change it holds was refused, and is refused again; the job is
+    // archived already.
+    await S.page.evaluate(() => archiveProject('ua'));
+    await dialog(S.page);
+    await clickAct(S.page, 'archive');
+    ok('  its Archive Job on the job, archived meanwhile: filed under the archive, the dialog closed', await until(async () => {
+      const x = await lists(S.page);
+      return !x.jobs.includes('ua') && x.archived.includes('ua') && await S.page.evaluate(() => !document.querySelector('.modal-overlay.open .job-arc-modal'));
+    }), JSON.stringify(await lists(S.page)) + ' ' + await dialogText(S.page));
+    rec = await getKey('fct_project_ua');
+    ok('    the record as the office archived it', rec.archived === true && rec.status === 'Complete' && rec.archivedBy === 'Pat Office'
+      && rec.client === 'Union School District', JSON.stringify(rec));
 
     // ── A read of the older rows that fails ──
     console.log('\n══════════ a read of the older rows that fails ══════════');
@@ -441,6 +482,24 @@ async function run(browser) {
     ok('  Delete for Good waits for the name', await A.page.evaluate(() => document.querySelector('.modal-overlay.open button[data-act="delete"]').disabled));
     await A.page.fill('.modal-overlay.open .job-arc-input', 'Union HS');
     ok('  and is offered once it is typed', await A.page.evaluate(() => !document.querySelector('.modal-overlay.open button[data-act="delete"]').disabled));
+    // Restored on another computer between the delete's read of the job and
+    // its delete.
+    const asArchived = await getKey('fct_project_ua');
+    const deletesBefore = A.log.deletes.length;
+    A.ctl.beforePut = async key => {
+      if (key !== 'fct_project_ua') return;
+      A.ctl.beforePut = null;
+      await putKey('fct_project_ua', { ...asArchived, archived: false, restoredAt: new Date().toISOString(), restoredBy: 'Bo Colleague' });
+    };
+    await clickAct(A.page, 'delete');
+    ok('a restore between its read and its delete: not deleted, and the dialog says so', await until(async () =>
+      /restored on another computer meanwhile/.test(await dialogText(A.page))), await dialogText(A.page));
+    rec = await getKey('fct_project_ua');
+    ok('  the restored record kept', rec && rec.archived === false && rec.restoredBy === 'Bo Colleague', JSON.stringify(rec));
+    ok('  its entries kept, and nothing else deleted', (await rowsOf('ua')).join() === 'ua-1,ua-2' && A.log.deletes.length === deletesBefore,
+      JSON.stringify({ rows: await rowsOf('ua'), deletes: A.log.deletes.slice(deletesBefore) }));
+    // Archived again, as it was: deleted for good this time.
+    await putKey('fct_project_ua', asArchived);
     await clickAct(A.page, 'delete');
     ok('deleted: out of the archive', await until(async () => !(await lists(A.page)).archived.includes('ua')), JSON.stringify(await lists(A.page)));
     ok('  its record null on the server', await until(async () => (await getKey('fct_project_ua')) === null), JSON.stringify(await getKey('fct_project_ua')));

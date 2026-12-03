@@ -15,9 +15,19 @@
  *     statement as the write, so a page that read the job before it was
  *     archived (or restored) cannot undo that with its next save: whole or
  *     with its bid, as the old pages save a job. The archive, the restore,
- *     an edit on the job as it stands, a delete and a new job go as before;
+ *     an edit on the job as it stands, a delete and a new job go as before.
+ *     An archive is made on the job as it stands: the restore it carries
+ *     (restoredAt) the record's last, so a copy kept from before a restore
+ *     cannot archive the job again, under any name;
  *   - PATCH: the archive is not changed by a partial update (400), and
- *     nothing is merged into an archived job (409);
+ *     nothing is merged into an archived job (409), unless the update names
+ *     the archive it was read under (archivedAs: a combined invoice shared
+ *     again among the jobs left); restored or archived again since, refused;
+ *   - Delete for Good: a delete with the updated_at it read is refused once
+ *     the job was saved since (a restore on another computer);
+ *   - PUT /api/data/fct_projects_index: each job it lists filed by its
+ *     record (an archived job under `archived`, a restored one back among
+ *     the jobs), as a page that had not read the change may have listed it;
  *   - PUT /api/bid-items: a bid line is not saved into an archived job (409
  *     Archived) nor into a deleted one (409 Deleted);
  *   - DELETE /api/daily-rows by sub code, and by cost code and sub code, the
@@ -28,7 +38,8 @@
  *   - the readers that list jobs: the executive report and the readers that
  *     share it (Mathis, the nightly job history), the timesheet job picker
  *     and the Scheduler board leave an archived job out, even where an index
- *     written by a page from before the archive still names it.
+ *     written by a page from before the archive still names it; and the
+ *     purchase orders' job list (/api/po-catalog) with them.
  *
  * The real handlers run here, their SQL sent to Postgres through a stand-in
  * for the Neon driver; auth and the normalized mirror are stubbed. Only this
@@ -88,6 +99,7 @@ const rowsHandler  = require(path.resolve(__dirname, '../api/daily-rows.js'));
 const pickHandler  = require(path.resolve(__dirname, '../api/timesheet-jobs.js'));
 const report       = require(path.resolve(__dirname, '../api/executive/report.js'));
 const board        = require(path.resolve(__dirname, '../api/scheduler/board.js'));
+const poCatalog    = require(path.resolve(__dirname, '../api/po-catalog.js'));
 
 const run = (handler, method, query, body) => new Promise((resolve, reject) => {
   const req = { method, query: query || {}, headers: { authorization: 'Bearer t' }, body: body || {} };
@@ -229,6 +241,164 @@ async function cleanUp() {
         JSON.stringify(idx));
     }
 
+    console.log('\n[an archive is made on the job as it stands: the last restore it carries, the record\'s]');
+    {
+      // A page still on the old code that took the job in while it was
+      // archived keeps that copy, archived, through any number of restores;
+      // saved, it archived the job again as it was. An archive is written
+      // only over the record as it stands: the restore it carries
+      // (restoredAt) the record's last one.
+      const k = 'fct_project_rs';
+      const A1 = '2026-12-03T15:00:00.000Z', R1 = '2026-12-03T16:00:00.000Z';
+      const A2 = '2026-12-04T09:00:00.000Z', R2 = '2026-12-04T10:00:00.000Z', A3 = '2026-12-05T09:00:00.000Z';
+      await put(k, { value: JOB('rs', 'Westmont') });
+      const a1 = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A1 }) });
+      assert('a first archive (no restore on either side) saves', a1.code === 200, JSON.stringify(a1));
+      const r1 = await put(k, { value: JOB('rs', 'Westmont', { archived: false, archivedAt: A1, restoredAt: R1 }) });
+      assert('its restore saves', r1.code === 200, JSON.stringify(r1));
+      const fromOld = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A2, notes: 'old page' }) });
+      let s = await stored(k);
+      assert('an archive made on a copy from before the restore (none carried): refused (409 Archived, restored since)',
+        is409(fromOld, 'Archived', /restored/i) && s.value.archived === false && s.value.restoredAt === R1 && !('notes' in s.value),
+        JSON.stringify({ fromOld, s: s.value }));
+      const fromOldNoBid = await put(k, { value: { id: 'rs', 'project-name': 'Westmont', archived: true, archivedAt: A2 } });
+      s = await stored(k);
+      assert('  without its bid too (a save of the job alone)', is409(fromOldNoBid, 'Archived', /restored/i) && s.value.archived === false && s.value.bidItems.length === 1,
+        JSON.stringify({ fromOldNoBid, s: s.value }));
+      const otherRestore = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A2, restoredAt: '2026-12-01T08:00:00.000Z' }) });
+      assert('  nor one carrying another restore', is409(otherRestore, 'Archived') && (await stored(k)).value.archived === false, JSON.stringify(otherRestore));
+      const a2 = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A2, restoredAt: R1 }) });
+      s = await stored(k);
+      assert('an archive made on the job as restored (its restoredAt) saves', a2.code === 200 && s.value.archived === true && s.value.archivedAt === A2,
+        JSON.stringify({ a2, s: s.value }));
+      const firstCopy = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A1, notes: 'old page' }) });
+      s = await stored(k);
+      assert('the copy from the first archive, over the second: refused, the second kept',
+        is409(firstCopy, 'Archived', /archived/i) && s.value.archivedAt === A2 && !('notes' in s.value), JSON.stringify({ firstCopy, s: s.value }));
+      const r2 = await put(k, { value: JOB('rs', 'Westmont', { archived: false, archivedAt: A2, restoredAt: R2 }) });
+      assert('the second restore saves', r2.code === 200, JSON.stringify(r2));
+      const firstAgain = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A1, notes: 'old page' }) });
+      s = await stored(k);
+      assert('the copy from the first archive, after the second restore: refused (restored since)',
+        is409(firstAgain, 'Archived', /restored/i) && s.value.archived === false && s.value.archivedAt === A2 && !('notes' in s.value),
+        JSON.stringify({ firstAgain, s: s.value }));
+      const firstAgainNoBid = await put(k, { value: { id: 'rs', 'project-name': 'Westmont', archived: true, archivedAt: A1 } });
+      assert('  without its bid too', is409(firstAgainNoBid, 'Archived', /restored/i) && (await stored(k)).value.archived === false,
+        JSON.stringify(firstAgainNoBid));
+      const secondCopy = await put(k, { value: JOB('rs', 'Westmont', { archived: true, archivedAt: A2, restoredAt: R1 }) });
+      assert('  so is the copy from the second archive', is409(secondCopy, 'Archived', /restored/i) && (await stored(k)).value.archived === false,
+        JSON.stringify(secondCopy));
+      const a3 = await put(k, { value: { id: 'rs', 'project-name': 'Westmont', archived: true, archivedAt: A3, restoredAt: R2 } });
+      s = await stored(k);
+      assert('a third archive, on the job as it stands, saves (without its bid too)', a3.code === 200 && s.value.archived === true && s.value.archivedAt === A3,
+        JSON.stringify({ a3, s: s.value }));
+      const resent = await put(k, { value: { id: 'rs', 'project-name': 'Westmont', archived: true, archivedAt: A3, restoredAt: R2 } });
+      assert('  and saves again (its answer lost, sent again)', resent.code === 200, JSON.stringify(resent));
+    }
+
+    console.log('\n[a partial update that names the archive (a combined invoice shared again): merged into that archive alone]');
+    {
+      const k = 'fct_project_inv';
+      const A = '2026-12-02T10:00:00.000Z';
+      const named = (fields, archivedAs) => run(dataHandler, 'PATCH', { key: k }, archivedAs === undefined ? { fields } : { fields, archivedAs });
+      await put(k, { value: JOB('inv', 'Hempfield Soccer', { invoiced: '300', archived: true, archivedAt: A }) });
+      const same = await named({ invoiced: '150' }, A);
+      let s = await stored(k);
+      assert('named by the archive it is under: merged', same.code === 200 && s.value.invoiced === '150', JSON.stringify(same));
+      assert('  the job still archived, under the same name, its bid kept', s.value.archived === true && s.value.archivedAt === A && s.value.bidItems.length === 1,
+        JSON.stringify(s.value));
+      const other = await named({ invoiced: '75' }, '2026-11-01T10:00:00.000Z');
+      assert('named by another archive: refused (409 Archived), nothing merged', is409(other, 'Archived', /archived/i) && (await stored(k)).value.invoiced === '150',
+        JSON.stringify(other));
+      const unnamed = await named({ invoiced: '75' });
+      assert('not named: refused, as before', is409(unnamed, 'Archived', /archived/i) && (await stored(k)).value.invoiced === '150', JSON.stringify(unnamed));
+      const restoring = await named({ archived: false }, A);
+      assert('naming it lets no partial update restore it (400)', restoring.code === 400 && (await stored(k)).value.archived === true, JSON.stringify(restoring));
+      await put(k, { value: JOB('inv', 'Hempfield Soccer', { invoiced: '150', archived: false, archivedAt: A, restoredAt: '2026-12-02T11:00:00.000Z' }) });
+      const restored = await named({ invoiced: '75' }, A);
+      s = await stored(k);
+      assert('restored since: refused (409 Archived), and says it was restored', is409(restored, 'Archived', /restored/i) && s.value.invoiced === '150',
+        JSON.stringify(restored));
+      const live = await named({ invoiced: '75' });
+      assert('  not named, into the restored job: merged, as into any job on the list', live.code === 200 && (await stored(k)).value.invoiced === '75',
+        JSON.stringify(live));
+      await put(k, { value: JOB('inv', 'Hempfield Soccer', { invoiced: '75', archived: true, archivedAt: '2026-12-02T12:00:00.000Z', restoredAt: '2026-12-02T11:00:00.000Z' }) });
+      const again = await named({ invoiced: '0' }, A);
+      assert('archived again since: refused (the page holds the earlier archive)', is409(again, 'Archived', /archived/i) && (await stored(k)).value.invoiced === '75',
+        JSON.stringify(again));
+      await put(k, { value: null });
+      const gone = await named({ invoiced: '0' }, '2026-12-02T12:00:00.000Z');
+      assert('deleted: nothing to merge into (404), the record still null', gone.code === 404 && (await stored(k)).value === null, JSON.stringify(gone));
+    }
+
+    console.log('\n[deleted for good: only the job as it was read]');
+    {
+      // The archive's Delete for Good reads the record and deletes it with
+      // the updated_at it read: a restore on another computer in between is
+      // not deleted with it.
+      const k = 'fct_project_dfg';
+      await put(k, { value: JOB('dfg', 'Forest Hills', { archived: true, archivedAt: '2026-12-02T12:00:00.000Z' }) });
+      const read = await get(k);
+      await new Promise(r => setTimeout(r, 20));
+      await put(k, { value: JOB('dfg', 'Forest Hills', { archived: false, archivedAt: '2026-12-02T12:00:00.000Z', restoredAt: '2026-12-02T13:00:00.000Z' }) });
+      const late = await put(k, { value: null, baseUpdatedAt: read.body.updated_at });
+      let s = await stored(k);
+      assert('read before a restore: refused as a conflict (409), the restored job kept', is409(late, 'Conflict') && s.value && s.value.archived === false,
+        JSON.stringify({ late, s: s && s.value }));
+      const fresh = await get(k);
+      const gone = await put(k, { value: null, baseUpdatedAt: fresh.body.updated_at });
+      assert('read again: deleted', gone.code === 200 && (await stored(k)).value === null, JSON.stringify(gone));
+    }
+
+    console.log('\n[Turf\'s job index, saved by a page: each job filed by its record]');
+    {
+      // A page writes the index from its own lists, and one that had not read
+      // an archive or a restore made on another computer filed the job where
+      // it no longer is. The server's readers read the index's jobs alone.
+      await put('fct_project_ixlive', { value: JOB('ixlive', 'Somerset') });
+      await put('fct_project_ixarc', { value: JOB('ixarc', 'Ebensburg', { archived: true, archivedAt: '2026-12-01T09:00:00.000Z' }) });
+      await put('fct_project_ixback', { value: JOB('ixback', 'Johnstown', { archived: false, archivedAt: '2026-12-01T09:00:00.000Z', restoredAt: '2026-12-02T09:00:00.000Z' }) });
+      await put('fct_project_ixgone', { value: JOB('ixgone', 'Portage') });
+      await put('fct_project_ixgone', { value: null });
+      const IX = 'fct_projects_index';
+      const saved = async v => { const r = await put(IX, { value: v }); return { r, v: (await stored(IX)).value }; };
+
+      let { r, v } = await saved({ ids: ['ixlive', 'ixback', 'ixgone', 'ixnone'], archived: ['ixarc'], _ts: 11 });
+      assert('every job where its record says: stored as sent', r.code === 200 && JSON.stringify(v.ids) === '["ixlive","ixback","ixgone","ixnone"]'
+        && JSON.stringify(v.archived) === '["ixarc"]' && v._ts === 11, JSON.stringify({ r, v }));
+
+      ({ r, v } = await saved({ ids: ['ixlive', 'ixgone'], archived: ['ixarc', 'ixback', 'ixnone'], _ts: 12 }));
+      assert('a page that had not read a restore: the job back among the jobs, at the end', r.code === 200
+        && JSON.stringify(v.ids) === '["ixlive","ixgone","ixback"]' && JSON.stringify(v.archived) === '["ixarc","ixnone"]' && v._ts === 12,
+        JSON.stringify({ r, v }));
+      assert('  a deleted job, and one with no record, left where listed', v.ids.includes('ixgone') && v.archived.includes('ixnone'), JSON.stringify(v));
+      const pick = await run(pickHandler, 'GET', { division: 'turf' });
+      const names = ((pick.body && pick.body.jobs) || []).map(j => j.label).join(' | ');
+      assert('  so the timesheet job picker lists it', pick.code === 200 && /Johnstown/.test(names) && !/Ebensburg/.test(names), names);
+      const exec = await report.readTurfProjects(neonShim(), CO);
+      assert('  and the executive report counts it', exec.some(p => p.id === 'ixback') && !exec.some(p => p.id === 'ixarc'), JSON.stringify(exec.map(p => p.id)));
+
+      ({ r, v } = await saved({ ids: ['ixlive', 'ixarc', 'ixback'], archived: [], _ts: 13 }));
+      assert('a page that had not read an archive: the job filed under the archive', r.code === 200
+        && JSON.stringify(v.ids) === '["ixlive","ixback"]' && JSON.stringify(v.archived) === '["ixarc"]', JSON.stringify({ r, v }));
+
+      ({ r, v } = await saved({ ids: ['ixlive', 'ixarc'], _ts: 14 }));
+      assert('a page from before the archive (no archived list): one made for it', r.code === 200
+        && JSON.stringify(v.ids) === '["ixlive"]' && JSON.stringify(v.archived) === '["ixarc"]' && v._ts === 14, JSON.stringify({ r, v }));
+      ({ r, v } = await saved({ ids: ['ixlive', 'ixback'], _ts: 15 }));
+      assert('  with nothing to move: stored as sent, no list added', r.code === 200 && JSON.stringify(v.ids) === '["ixlive","ixback"]' && !('archived' in v),
+        JSON.stringify({ r, v }));
+
+      ({ r, v } = await saved({ ids: ['ixarc', 'ixlive', 'ixback'], archived: ['ixback', 'ixarc'], _ts: 16 }));
+      assert('a job listed in both: filed once, by its record', r.code === 200
+        && JSON.stringify(v.ids) === '["ixlive","ixback"]' && JSON.stringify(v.archived) === '["ixarc"]', JSON.stringify({ r, v }));
+
+      ({ r, v } = await saved(['ixlive', 'ixarc']));
+      assert('the index stored as a plain list (the oldest form): as sent', r.code === 200 && Array.isArray(v) && v.join() === 'ixlive,ixarc', JSON.stringify({ r, v }));
+      const pv = await put('fct_paving_projects_index', { value: { ids: ['ixarc'], _ts: 17 } });
+      assert('Paving\'s index: as sent', pv.code === 200 && JSON.stringify((await stored('fct_paving_projects_index')).value.ids) === '["ixarc"]', JSON.stringify(pv));
+    }
+
     console.log('\n[the key listing and the batch read still hand an archived job back]');
     {
       await put('fct_project_arc2', { value: JOB('arc2', 'Conemaugh', { archived: true, archivedAt: '2026-12-01T12:00:00.000Z' }) });
@@ -277,8 +447,12 @@ async function cleanUp() {
     console.log('\n[the readers that list jobs leave an archived job out]');
     {
       // An index written by a page from before the archive: it names the
-      // archived jobs among the jobs.
-      await put('fct_projects_index', { value: { ids: ['live', 'arc2', 'new'], _ts: 10 } });
+      // archived jobs among the jobs. Written to the table itself: a page's
+      // save of it is filed by the records now (above), but an index saved
+      // before that still lists them so.
+      await db.query(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2, NOW())
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [CO + ':fct_projects_index', JSON.stringify({ ids: ['live', 'arc2', 'new'], _ts: 10 })]);
       await put('fct_project_live', { value: JOB('live', 'Penn Cambria', { status: 'In Progress' }) });
       const exec = await report.readTurfProjects(neonShim(), CO);
       assert('the executive report (and Mathis, and the nightly job history): the live job alone',
@@ -294,6 +468,12 @@ async function cleanUp() {
       const boardNames = built ? (built.jobs || []).filter(j => j.division === 'turf').map(j => j.name) : [];
       assert('the Scheduler board: the live job, not the archived ones', built && boardNames.includes('Penn Cambria') && !boardNames.includes('Conemaugh') && !boardNames.includes('Richland'),
         err ? err.message : JSON.stringify(boardNames));
+      const po = await run(poCatalog, 'GET', {});
+      const turf = ((po.body && po.body.divisions) || []).find(d => d.division === 'turf');
+      const poNames = turf ? turf.projects.map(p => p.name) : [];
+      assert('the purchase orders\' job list: the live job, not the archived ones',
+        po.code === 200 && poNames.includes('Penn Cambria') && !poNames.includes('Conemaugh') && !poNames.includes('Richland'),
+        JSON.stringify(po.body).slice(0, 300));
     }
   } finally {
     await cleanUp().catch(() => {});

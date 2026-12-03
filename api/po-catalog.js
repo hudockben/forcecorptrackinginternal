@@ -201,6 +201,10 @@ module.exports = async (req, res) => {
       for (const id of wantedByDivision[division]) {
         const blob = projectBlobs[`${prefix}project_${id}`];
         if (!blob || typeof blob !== 'object') continue;
+        // Nor an archived job (Turf's Archive Job), off the job list, as the
+        // timesheet job picker, the scheduler board and the executive report
+        // skip it: a page still on the old code lists it among the jobs.
+        if (blob.archived === true) continue;
         // The job page's Site (turf: the Hempfield fields share one), so an
         // order split between jobs can offer the rest of its job's site.
         const site = String(blob.site == null ? '' : blob.site).replace(/\s+/g, ' ').trim();

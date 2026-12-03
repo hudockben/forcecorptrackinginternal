@@ -69,6 +69,44 @@ function isKeyAllowedForUser(key, payload) {
   return hasDivisionAccess(payload, division);
 }
 
+/**
+ * Turf's job index `index` ({ ids, archived, _ts }), each job it lists filed
+ * by its record: under `archived` where the record is archived, under `ids`
+ * otherwise — a job restored since, at the end of the jobs. A page writes the
+ * index from its own lists, and one that had not read an archive or a restore
+ * made on another computer filed the job where it no longer is: the jobs poll
+ * waits while a box is being typed in, and every save writes the index. The
+ * pages file each job by its record wherever the index lists it, but the
+ * server's readers — the timesheet job picker, the scheduler board, the
+ * executive report, the purchase orders' job list — read `ids` alone: a job
+ * restored meanwhile was missing from them, and the night's report left out
+ * its production, until another page's save wrote the index again. Deleted
+ * jobs, and jobs with no record, stay where they are listed. The index as it
+ * came when nothing moves.
+ */
+async function fileJobsByRecord(sql, companyCode, index) {
+  const ids = index.ids.filter(id => id != null && id !== '').map(String);
+  const archived = Array.isArray(index.archived) ? index.archived.filter(id => id != null && id !== '').map(String) : [];
+  const listed = [...new Set([...ids, ...archived])];
+  if (!listed.length) return index;
+  const prefix = `${companyCode}:fct_project_`;
+  // Each listed job's record, where it is one (a deleted job's is JSON null):
+  // archived or not.
+  const rows = await sql`
+    SELECT key, (value->'archived' = 'true'::jsonb) AS archived FROM app_data
+    WHERE key = ANY(${listed.map(id => prefix + id)}) AND jsonb_typeof(value) = 'object'
+  `;
+  const record = new Map(rows.map(r => [r.key.slice(prefix.length), r.archived === true]));
+  const toArchive = id => record.get(id) === true;
+  const toJobs = id => record.get(id) === false;
+  const moved = ids.some(toArchive) || archived.some(toJobs);
+  if (!moved) return index;
+  const seen = new Set(), jobs = [], kept = [];
+  ids.forEach(id => { if (!seen.has(id)) { seen.add(id); (toArchive(id) ? kept : jobs).push(id); } });
+  archived.forEach(id => { if (!seen.has(id)) { seen.add(id); (toJobs(id) ? jobs : kept).push(id); } });
+  return { ...index, ids: jobs, archived: kept };
+}
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, PATCH, OPTIONS');
@@ -296,6 +334,13 @@ module.exports = async (req, res) => {
     try { stored = await guardInjectedBlobWrite(sql, payload.companyCode, key, value); }
     catch (err) { console.error('[injected-blob-guard] PUT', key, err.message); }
 
+    // Turf's job index, each job filed by its record (fileJobsByRecord). A
+    // failed read files nothing: the index is stored as the page sent it.
+    if (key === 'fct_projects_index' && stored && typeof stored === 'object' && !Array.isArray(stored) && Array.isArray(stored.ids)) {
+      try { stored = await fileJobsByRecord(sql, payload.companyCode, stored); }
+      catch (err) { console.error('[projects-index] filing by record failed:', err.message); }
+    }
+
     // A deleted job stays deleted. Deleting one stores null as its record, and
     // a save of the job over that null — from a page still holding the job: one
     // open since before the delete, or one running the old recovery pass that
@@ -320,14 +365,25 @@ module.exports = async (req, res) => {
     // under: archivedAt names each archive, and a restore keeps the name of
     // the archive it undid. A save carrying another is refused here, in the
     // same statement as the write, and answered 409:
-    //   archived, a new archive      — written (archiving: a new name);
+    //   archived, a new archive      — written (archiving: a new name), made
+    //                                  on the record as it stands: the last
+    //                                  restore it carries (restoredAt) the
+    //                                  record's;
     //   archived, as it stands       — written (the record as archived);
-    //   archived, a restored archive — refused (a copy from before the restore);
+    //   archived, any other          — refused (a copy from before a restore:
+    //                                  its own archive's, or an older one's —
+    //                                  a page still on the old code that took
+    //                                  in an archived job keeps its copy
+    //                                  through any number of them, and saved,
+    //                                  that archived the job again as it was);
     //   not archived, the same name  — written (an edit, or the restore itself);
     //   not archived, another name   — refused (a copy from before the archive,
     //                                  or from before its restore).
+    // A restore is never undone by a clock: the names are compared as they
+    // stand, not as times, which each page stamps by its own computer's.
     const savesArchived = Boolean(stored && typeof stored === 'object' && stored.archived === true);
     const savesArchiveName = String((stored && typeof stored === 'object' && stored.archivedAt) || '');
+    const savesRestoreName = String((stored && typeof stored === 'object' && stored.restoredAt) || '');
     const jobRefused = async () => {
       const now = await sql`SELECT value FROM app_data WHERE key = ${scopedKey}`;
       const cur = now.length ? now[0].value : null;
@@ -355,8 +411,10 @@ module.exports = async (req, res) => {
         DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
         WHERE app_data.value <> 'null'::jsonb
           AND CASE WHEN ${savesArchived}::boolean
-                   THEN NOT (COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
-                             AND app_data.value->'archived' IS DISTINCT FROM 'true'::jsonb)
+                   THEN (COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
+                         AND app_data.value->'archived' = 'true'::jsonb)
+                     OR (COALESCE(app_data.value->>'archivedAt', '') <> ${savesArchiveName}
+                         AND COALESCE(app_data.value->>'restoredAt', '') = ${savesRestoreName})
                    ELSE COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
               END
         RETURNING (SELECT bid FROM prev) AS bid_before
@@ -371,8 +429,10 @@ module.exports = async (req, res) => {
         DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
         WHERE app_data.value <> 'null'::jsonb
           AND CASE WHEN ${savesArchived}::boolean
-                   THEN NOT (COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
-                             AND app_data.value->'archived' IS DISTINCT FROM 'true'::jsonb)
+                   THEN (COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
+                         AND app_data.value->'archived' = 'true'::jsonb)
+                     OR (COALESCE(app_data.value->>'archivedAt', '') <> ${savesArchiveName}
+                         AND COALESCE(app_data.value->>'restoredAt', '') = ${savesRestoreName})
                    ELSE COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
               END
         RETURNING 1 AS ok
@@ -440,12 +500,18 @@ module.exports = async (req, res) => {
     // so the caller knows nothing was written.
     // Nor into an archived job, which stays as it was archived (see the PUT
     // handler): a page that read the job before it was archived merged its
-    // invoice into it unseen. And the archive itself is changed only by a
-    // whole save, which carries the archive it was read under.
+    // invoice into it unseen. But a page that holds the job archived names
+    // the archive (`archivedAs`, its archivedAt): merged into that archive
+    // alone — a combined invoice's share taken off the job, shared again
+    // among the jobs left on the list or deleted, as the archive's dialog
+    // says it can be. Restored or archived again since, it is refused. And
+    // the archive itself is changed only by a whole save, which carries the
+    // archive it was read under.
     const isJob = PROJECT_BLOB_RE.test(key);
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
       return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
     }
+    const archivedAs = isJob && typeof req.body.archivedAs === 'string' && req.body.archivedAs ? req.body.archivedAs : null;
     const updated = await sql`
       UPDATE app_data
       SET value = value || ${JSON.stringify(fields)}::jsonb,
@@ -453,7 +519,11 @@ module.exports = async (req, res) => {
       WHERE key = ${scopedKey} AND jsonb_typeof(value) = 'object'
         -- IS DISTINCT FROM: a job that was never archived has no 'archived',
         -- and NULL = true is NULL, which would refuse it too.
-        AND (NOT ${isJob}::boolean OR value->'archived' IS DISTINCT FROM 'true'::jsonb)
+        AND (NOT ${isJob}::boolean
+             OR CASE WHEN ${archivedAs}::text IS NULL
+                     THEN value->'archived' IS DISTINCT FROM 'true'::jsonb
+                     ELSE value->'archived' = 'true'::jsonb AND value->>'archivedAt' = ${archivedAs}::text
+                END)
       RETURNING value
     `;
     if (!updated.length) {
@@ -464,6 +534,12 @@ module.exports = async (req, res) => {
           return res.status(409).json({
             error: 'Archived',
             detail: 'This job was archived, so it was not saved. Reload the page to see the current jobs.',
+          });
+        }
+        if (archivedAs && cur && typeof cur === 'object' && !Array.isArray(cur)) {
+          return res.status(409).json({
+            error: 'Archived',
+            detail: 'This job was restored from the archive since this page read it, so it was not saved. Reload the page, then make the change again.',
           });
         }
       }

@@ -10529,6 +10529,12 @@ function saveProject(id) {
 // whole-job save has landed sends none of them; the sheet's own code sync
 // copies the new codes when the job is next opened there.
 const _bidRenamedLines = {};
+// Jobs whose last save failed — a whole job's, or a bid line's — the banner
+// saying the change was kept on this page; cleared when a whole-job save of
+// the job lands. An archive sends it again first (_jobSaveResent): made on the
+// record as the server holds it, which has not got the change, the archive
+// then took this page's copy of the job to that record, the change with it.
+const _jobSaveFailed = {};
 // This page's saves of a job's bid that are out (the whole-job save and the
 // per-line ones), by job: Procurement's read of the bid waits for them as well
 // as for those still in their debounce (_procFlushProjectSaves). A rename
@@ -10556,6 +10562,7 @@ function _putProjectThenRenamedLines(id, p, opts) {
   const lines = _bidRenamedLines[id] ? [..._bidRenamedLines[id]] : [];
   delete _bidRenamedLines[id];
   return _bidSaveOut(id, apiPut('fct_project_' + id, _projBlob(p), opts).then(ok => {
+    if (typeof _jobSaveFailed === 'object') { if (ok) delete _jobSaveFailed[id]; else _jobSaveFailed[id] = true; }
     if (ok) lines.forEach(bi => patchBidItem(id, bi));
     else if (lines.length) {
       // Not saved: they wait for the next whole-job save that lands.
@@ -10676,12 +10683,14 @@ function _doBidItemPut(projId, biId, keepalive) {
       _showSaveError(false, detail || undefined);
       return;
     }
+    if (typeof _jobSaveFailed === 'object') _jobSaveFailed[projId] = true;
     _showSaveError(false);
   }).catch(err => {
     // Network failure — keep the localStorage backup and surface the
     // banner. Don't fall back to full-blob save here because if we're
     // on the unload path that would just exceed the keepalive cap.
     console.warn(`[bid-items] PUT ${biId} error:`, err.message);
+    if (typeof _jobSaveFailed === 'object') _jobSaveFailed[projId] = true;
     _showSaveError(false);
   }));
 }
@@ -17146,8 +17155,9 @@ function deleteProject(id) {
 
 /** Job `id` deleted for good, wherever this page lists it — the job list or
  *  the archive — with its daily entries, its documents and its Procurement
- *  rows: its record left null, which the server keeps it deleted by. */
-function _deleteJobEverywhere(id, job) {
+ *  rows: its record left null, which the server keeps it deleted by.
+ *  `opts.recordGone`: the record was made null already (_deleteArchivedJob). */
+function _deleteJobEverywhere(id, job, opts) {
   drDeleteByProject(id, ((job || {}).dailyRows || []).map(r => String(r.id)));
   projectsList = projectsList.filter(pr => pr.id !== id);
   archivedProjects = archivedProjects.filter(pr => pr.id !== id);
@@ -17155,7 +17165,7 @@ function _deleteJobEverywhere(id, job) {
   // resurrect this project from a stale local copy (see loadProjects).
   try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
   saveProjectIndex();
-  apiPut('fct_project_' + id, null);
+  if (!(opts && opts.recordGone)) apiPut('fct_project_' + id, null);
   fetch(`${API_BASE}/projects?id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: { 'Authorization': `Bearer ${fctToken}` }
@@ -17251,6 +17261,19 @@ async function _jobSavesSettled(id) {
   return !_jobSavesPendingFor(id);
 }
 
+/** Job `id`'s last save, where it failed (_jobSaveFailed) — the banner said
+ *  the change was kept on this page — sent again whole, before its record is
+ *  read for an archive: the archive is made on the record as the server holds
+ *  it, which has not got the change, and this page's copy then takes that
+ *  record (_jobTakeRecord), the change with it. Resolves to whether nothing
+ *  is left unsaved. */
+async function _jobSaveResent(id) {
+  if (!_jobSaveFailed[id]) return true;
+  const p = getProj(id);
+  if (!p) return true;
+  return !!(await _putProjectThenRenamedLines(id, p, {}));
+}
+
 /** Job `id`'s record as the server holds it, read afresh, changed by
  *  `change` — a new record, or null where it needs none — and saved in its
  *  place only if no one has saved it since that read (baseUpdatedAt): one
@@ -17338,14 +17361,22 @@ async function _archiveJob(id) {
   if (!_projectsLoaded) return 'The jobs have not loaded from the server yet. Try again in a moment.';
   // One still to land would land after the archive, refused, and be lost.
   if (!(await _jobSavesSettled(id))) return 'Changes to this job are still being saved. Try again in a moment.';
+  // A change whose save failed, sent again first. Not saved again — failed,
+  // or refused: the job archived or deleted on another computer meanwhile —
+  // the record says which below: the job is not archived without it.
+  const resent = await _jobSaveResent(id);
+  let unsaved = false;
   const stamp = new Date().toISOString();
   // Counted as a save of the job's while out (_bidSaveOut): the jobs poll
   // waits for it, and a read of the jobs out meanwhile is not taken.
   _projSaveSeq++;
-  const res = await _bidSaveOut(id, _jobRecordChange(id, cur => (_isArchivedJob(cur) ? null
-    : { ...cur, archived: true, archivedAt: stamp, archivedBy: _archiveWho() })));
+  const res = await _bidSaveOut(id, _jobRecordChange(id, cur => {
+    unsaved = !resent && !_isArchivedJob(cur);
+    return _isArchivedJob(cur) || unsaved ? null : { ...cur, archived: true, archivedAt: stamp, archivedBy: _archiveWho() };
+  }));
   _projSaveSeq++;
   if (res.why === 'deleted') return 'This job was deleted on another computer meanwhile. Reload the page to see the current jobs.';
+  if (unsaved && res.why === 'none') return 'A change to this job could not be saved to the server, so it was not archived: the archive would have left the change out. Try again in a moment.';
   if (!res.ok && !(res.why === 'none' && _isArchivedJob(res.value))) return res.why;
   // A reload meanwhile may have put a new copy of the job in either list.
   const p = getProj(id) || getArchivedProj(id);
@@ -17392,28 +17423,67 @@ async function _restoreJob(id) {
   return null;
 }
 
-/** Deletes archived job `id` for good, once the server says it is still
- *  archived — a job restored meanwhile is on everyone's list again, and is
- *  deleted from there. Resolves to null once deleted, or to what stopped it. */
+/** Deletes archived job `id` for good, while the server holds it archived —
+ *  a job restored meanwhile is on everyone's list again, and is deleted from
+ *  there. Its record goes first, made null only as read, archived: written
+ *  with that read's stamp (baseUpdatedAt), so a restore landing between the
+ *  read and the write is refused as a change since, and read again; one
+ *  landing after it is refused as a save of a deleted job (api/data/[key].js).
+ *  Its daily entries and the rest go once the record has. Checked first and
+ *  deleted after, the record and the rows both, a job restored in between was
+ *  deleted with all its entries. Resolves to null once deleted, or to what
+ *  stopped it. */
 async function _deleteArchivedJob(id) {
   const p = getArchivedProj(id);
   if (!p) return 'This job is no longer in the archive. Reload the page to see the current jobs.';
   if (!_projectsLoaded) return 'The jobs have not loaded from the server yet. Try again in a moment.';
-  let got;
-  try {
-    const r = await fetch(`${API_BASE}/data/fct_project_${id}`, { headers: { 'Authorization': `Bearer ${fctToken}` } });
-    if (r.status === 401) { logout(); return 'Your session has expired: sign in again, then try again.'; }
-    if (!r.ok) return `The job could not be read (HTTP ${r.status}). Try again in a moment.`;
-    got = await r.json();
-  } catch (e) {
-    return 'The job could not be read: the connection failed. Try again in a moment.';
+  const url = `${API_BASE}/data/fct_project_${id}`;
+  const auth = { 'Authorization': `Bearer ${fctToken}` };
+  const expired = 'Your session has expired: sign in again, then try again.';
+  const lostWhy = 'The connection failed while the job was being deleted, so it may have been. Reload the page to see.';
+  let lost = false;
+  for (let tries = 0; tries < 4; tries++) {
+    if (lost) await new Promise(r => setTimeout(r, 1500));
+    let got;
+    try {
+      const r = await fetch(url, { headers: auth });
+      if (r.status === 401) { logout(); return expired; }
+      if (!r.ok) return `The job could not be read (HTTP ${r.status}). Try again in a moment.`;
+      got = await r.json();
+    } catch (e) {
+      return lost ? lostWhy : 'The job could not be read: the connection failed. Try again in a moment.';
+    }
+    const cur = got && got.value;
+    if (cur && typeof cur === 'object' && !Array.isArray(cur) && !_isArchivedJob(cur)) {
+      return 'This job was restored on another computer meanwhile, so it is on the job list again. Reload the page, then delete it from there.';
+    }
+    // No record to keep: deleted already — on another computer, or by this
+    // delete, its answer lost — and what is left of it goes; or none at all.
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) {
+      _deleteJobEverywhere(id, getArchivedProj(id) || p, { recordGone: cur === null && !!(got && got.updated_at) });
+      return null;
+    }
+    const body = { value: null };
+    if (got.updated_at) body.baseUpdatedAt = got.updated_at;
+    let r;
+    try {
+      r = await fetch(url, { method: 'PUT', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    } catch (e) {
+      // Sent, its answer lost: it may have landed. The next read says.
+      lost = true;
+      continue;
+    }
+    lost = false;
+    if (r.ok) { _deleteJobEverywhere(id, getArchivedProj(id) || p, { recordGone: true }); return null; }
+    if (r.status === 401) { logout(); return expired; }
+    let j = null;
+    try { j = await r.json(); } catch {}
+    // Saved by someone since this read — a restore, or a change to the
+    // archived job: read again.
+    if (r.status === 409 && j && j.error === 'Conflict') continue;
+    return (j && j.detail) || `The job could not be deleted (HTTP ${r.status}). Try again in a moment.`;
   }
-  const cur = got && got.value;
-  if (cur && typeof cur === 'object' && !_isArchivedJob(cur)) {
-    return 'This job was restored on another computer meanwhile, so it is on the job list again. Reload the page, then delete it from there.';
-  }
-  _deleteJobEverywhere(id, getArchivedProj(id) || p);
-  return null;
+  return lost ? lostWhy : 'Someone else kept saving the job meanwhile, so it was not deleted. Try again in a moment.';
 }
 
 /** A dialog of the archive's: `body` under `title`, the buttons `acts` ([act,
@@ -21095,6 +21165,26 @@ function _invComboJob(id) {
   return (Array.isArray(projectsList) ? projectsList : []).find(p => p && String(p.id) === String(id)) || null;
 }
 
+/** Job `id` as this page holds it archived (archivedProjects); null for none. */
+function _invComboArchivedJob(id) {
+  const list = typeof archivedProjects !== 'undefined' && Array.isArray(archivedProjects) ? archivedProjects : [];
+  return list.find(p => p && String(p.id) === String(id)) || null;
+}
+
+/** The archive this page holds job `id` archived under (its archivedAt) —
+ *  where `copy`, the server's copy read with a change, is given, only if it
+ *  is archived under it too — else ''. Such a job is off the job list, known
+ *  so: a combined invoice covering it is shared again among the jobs left
+ *  (_invComboSave), its share taken off it, or deleted from it as well, as
+ *  the archive's dialog says (_archiveComboNote), the server told which
+ *  archive the change is made in (_invComboPatch). */
+function _invComboArchivedAs(id, copy) {
+  const a = _invComboArchivedJob(id);
+  const as = a && a.archived === true && a.archivedAt ? String(a.archivedAt) : '';
+  if (!as || copy === undefined) return as;
+  return copy && typeof copy === 'object' && copy.archived === true && String(copy.archivedAt || '') === as ? as : '';
+}
+
 const _invComboName = p => (p && p['project-name']) || 'Untitled Project';
 
 /** Whether copy `a` of an invoice ({ rev, at }) is newer than `b`. */
@@ -22020,10 +22110,14 @@ let _invComboLossNo = 0;
  *  'failed', refused; or 'lost', no answer at all — the connection lost,
  *  which it may have been after the server stored it. */
 function _invComboPatch(id, fields) {
+  // A job this page holds archived: the server merges into an archived job
+  // only under the archive named, and refuses it restored, or archived again,
+  // since (api/data/[key].js).
+  const archivedAs = _invComboArchivedAs(id);
   const sent = fetch(`${API_BASE}/data/fct_project_${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-    body: JSON.stringify({ fields }),
+    body: JSON.stringify(archivedAs ? { fields, archivedAs } : { fields }),
   }).then(r => {
     if (r.ok) return 'ok';
     if (r.status === 404) return 'gone';
@@ -22367,7 +22461,8 @@ async function _invComboWrite(ids, plan, opts) {
  *  shares with them. */
 function _invComboFailed(ids, kind, gone, lost) {
   const names = list => {
-    const n = list.map(id => _invComboName(_invComboJob(id)));
+    // An archived job by its name too, not as an untitled one.
+    const n = list.map(id => _invComboName(_invComboJob(id) || _invComboArchivedJob(id)));
     return n.length === 1 ? n[0] : n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1];
   };
   const say = [];
@@ -22619,15 +22714,20 @@ async function _invComboSave(st, parts, fields) {
       if (covers.some(id => !seen.read.has(id))) return { stop: 'changed' };
       // Covering a job the server holds that this page has not read yet,
       // added on another computer: the dialog showed it as no longer in the
-      // job list, and Save took its share off.
+      // job list, and Save took its share off. Not a job this page holds
+      // archived, the server's copy archived under the same archive: off the
+      // job list, known so, its share is shared out among the jobs left — the
+      // archive's dialog says to — and taken off it. Taken for one, that Save
+      // stopped every time, and the page was reloaded for nothing.
       const shownGone = new Set((st.missing || []).map(j => String(j.id)));
-      if (covers.some(id => copies.has(id) && (shownGone.has(id) || !_invComboJob(id)))) return { stop: 'behind' };
+      const archivedNow = id => !!_invComboArchivedAs(id, copies.get(id));
+      if (covers.some(id => copies.has(id) && !archivedNow(id) && (shownGone.has(id) || !_invComboJob(id)))) return { stop: 'behind' };
       // One job: one it covers, every other job it covers deleted on another
-      // computer. The whole invoice on it is a share like any other, at its
-      // next revision: no mark of a delete anywhere.
+      // computer, or archived. The whole invoice on it is a share like any
+      // other, at its next revision: no mark of a delete anywhere.
       if (parts.length < 2) {
         const keep = String(parts[0].id);
-        if (!covers.includes(keep) || covers.some(id => id !== keep && copies.has(id))) return { stop: 'one' };
+        if (!covers.includes(keep) || covers.some(id => id !== keep && copies.has(id) && !archivedNow(id))) return { stop: 'one' };
       }
       prior = now.combo;
       rev = Math.max(Number(prior.rev) || 0, Number(now.gone && now.gone.rev) || 0) + 1;
