@@ -385,7 +385,7 @@ async function runPage(browser, cfg) {
         const tx = e => (e ? e.textContent.replace(/\s+/g, ' ').trim() : '');
         const out = {};
         document.querySelectorAll('#home-content .stage-stack > .stage-card').forEach(c => {
-          const t = [...c.querySelectorAll('.home-metric-item')].find(x => tx(x.querySelector('.home-metric-label')) === 'Invoiced'
+          const t = [...c.querySelectorAll('.home-metric-item')].find(x => tx(x.querySelector('.home-metric-label')) === 'Invoiced Revenue'
             && x.dataset.sb && !x.dataset.sb.startsWith('inv|'));
           if (t) out[tx(c.querySelector('.stage-name'))] = [tx(t.querySelector('.home-metric-value')), tx(t.querySelector('.home-metric-sub'))];
         });
@@ -407,7 +407,7 @@ async function runPage(browser, cfg) {
       const doneTile = await page.evaluate(() => {
         const tx = e => (e ? e.textContent.replace(/\s+/g, ' ').trim() : '');
         const c = [...document.querySelectorAll('#home-content .stage-stack > .stage-card')].find(x => tx(x.querySelector('.stage-name')) === 'Completed');
-        const t = c && [...c.querySelectorAll('.home-metric-item')].find(x => tx(x.querySelector('.home-metric-label')) === 'Invoiced');
+        const t = c && [...c.querySelectorAll('.home-metric-item')].find(x => tx(x.querySelector('.home-metric-label')) === 'Invoiced Revenue');
         return t ? [tx(t.querySelector('.home-metric-value')), tx(t.querySelector('.home-metric-sub')), t.dataset.sb] : null;
       });
       ok('a job billed past its contract takes nothing off another\'s: what is left to bill and what was billed over, each its own',
