@@ -2056,7 +2056,7 @@ console.log('\n[a job read from storage starts with none of its rows read — th
         err || (out ? JSON.stringify(out) : `no statement after ${assign}`));
     }
     for (const [what, marker] of [
-      ['the legacy list, missing from the index', 'legacy.filter(p => p && p.id && !_recoveredIds.has(p.id)).forEach(p => {'],
+      ['the legacy list, missing from the index', 'const olds = (Array.isArray(legacy) ? legacy : []).filter(p => p && p.id && !_recoveredIds.has(p.id));'],
       ['the orphan rows (a job only daily rows still name)', 'orphanIds.forEach(id => {'],
       ['the missing blobs (stored, but not in the index)', 'missingIds.forEach(id => {'],
     ]) {

@@ -125,13 +125,15 @@ module.exports = async (req, res) => {
     // LEFT(...)= rather than LIKE: in SQL LIKE an underscore matches any single
     // character, so 'fct_project_%' also matches 'fct_projects_index' and any
     // other near-miss key. Comparing a fixed-length slice has no wildcards.
-    // value IS NOT NULL skips tombstones: deleting a project stores null under
-    // its key rather than removing the row, so a null here means "deleted",
-    // not "lost". Callers can therefore treat every id returned as a project
-    // that should exist.
+    // Tombstones are skipped: deleting a project stores null under its key
+    // rather than removing the row, so a null here means "deleted", not
+    // "lost". That null is JSON null, which `value IS NOT NULL` alone let
+    // through (it is not SQL NULL), so every deleted job was listed too.
+    // Callers can therefore treat every id returned as a project that should
+    // exist.
     const rows = await sql`
       SELECT key FROM app_data
-      WHERE LEFT(key, ${scoped.length}) = ${scoped} AND value IS NOT NULL
+      WHERE LEFT(key, ${scoped.length}) = ${scoped} AND value IS NOT NULL AND value <> 'null'::jsonb
     `;
     const ids = rows
       .map(r => r.key.slice(scoped.length))
@@ -294,6 +296,20 @@ module.exports = async (req, res) => {
     try { stored = await guardInjectedBlobWrite(sql, payload.companyCode, key, value); }
     catch (err) { console.error('[injected-blob-guard] PUT', key, err.message); }
 
+    // A deleted job stays deleted. Deleting one stores null as its record, and
+    // a save of the job over that null — from a page still holding the job: one
+    // open since before the delete, or one running the old recovery pass that
+    // put a deleted job back from the pre-migration list — brought it back on
+    // everyone's list, its contract and invoices counted again. So a job's
+    // record is never written over a null: the write is skipped in the same
+    // statement (no delete can land between a check and it) and answered 409.
+    // The null itself — the delete — is written as before.
+    const savesJob = PROJECT_BLOB_RE.test(key) && stored !== null && stored !== undefined;
+    const jobDeleted = () => res.status(409).json({
+      error: 'Deleted',
+      detail: 'This job was deleted, so it was not saved. Reload the page to see the current jobs.',
+    });
+
     // A job's bid saved whole, as the bid page saves a section it renamed:
     // the same write, handing back the bid it replaced, read in the same
     // statement so it is the one this save overwrote. Its codes are what the
@@ -307,9 +323,21 @@ module.exports = async (req, res) => {
         VALUES (${scopedKey}, ${JSON.stringify(stored)}, NOW())
         ON CONFLICT (key)
         DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+        WHERE app_data.value <> 'null'::jsonb
         RETURNING (SELECT bid FROM prev) AS bid_before
       `;
-      bidBefore = was.length ? was[0].bid_before : null;
+      if (!was.length) return jobDeleted();
+      bidBefore = was[0].bid_before;
+    } else if (savesJob) {
+      const wrote = await sql`
+        INSERT INTO app_data (key, value, updated_at)
+        VALUES (${scopedKey}, ${JSON.stringify(stored)}, NOW())
+        ON CONFLICT (key)
+        DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+        WHERE app_data.value <> 'null'::jsonb
+        RETURNING 1 AS ok
+      `;
+      if (!wrote.length) return jobDeleted();
     } else {
       await sql`
         INSERT INTO app_data (key, value, updated_at)
