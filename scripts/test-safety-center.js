@@ -1458,13 +1458,19 @@ function pageTests() {
     /DELETE', '\/document-upload-url\?division=safety&storageKey=/.test(page));
 
   // ── Driven in jsdom ────────────────────────────────────────────────────
-  // jsdom does not fetch <script src>, and the printout is written through
-  // dwWrite() from report-branding.js — so the real file is inlined where the
-  // page loads it, and every sheet below goes through the branding it ships with.
+  // jsdom does not fetch <script src>, and the printout opens through
+  // dwReportTab() from report-tab.js and is written through dwWrite() from
+  // report-branding.js — so the real files are inlined where the page loads
+  // them, and every sheet below goes through the code it ships with. jsdom has
+  // no BroadcastChannel, so dwReportTab opens the window the old way here and
+  // the stand-in pop-ups below record what is written into it.
   const brandingTag = '<script src="report-branding.js" defer></script>';
+  const reportTabTag = '<script src="report-tab.js" defer></script>';
   // A function, not a string: a string replacement reads `$&` and friends in
   // the inlined source as patterns.
-  const pageWithBranding = page.replace(brandingTag, () => `<script>${read('report-branding.js')}</script>`);
+  const pageWithBranding = page
+    .replace(brandingTag, () => `<script>${read('report-branding.js')}</script>`)
+    .replace(reportTabTag, () => `<script>${read('report-tab.js')}</script>`);
 
   function boot(user, docs, report, opts = {}) {
     const calls = [];

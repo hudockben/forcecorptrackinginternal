@@ -38,6 +38,12 @@ const BRANDING = (() => {
   if (typeof win.dwWrite !== 'function') throw new Error('report-branding.js no longer defines dwWrite');
   return win;
 })();
+// The print path opens its tab through dwReportTab(), which report-tab.js
+// defines. It is loaded the same way, per page, against that page's stand-in
+// window (see loadFinancials): with no BroadcastChannel there, it opens the
+// window the old way and writes the report through the real dwWrite, which
+// is what captured.print records.
+const REPORT_TAB = fs.readFileSync(path.resolve(__dirname, '..', 'report-tab.js'), 'utf8');
 
 const FILES = ['tracker.html', 'paving.html', 'kiewit-pinetree.html'];
 // Each division's project card names the job's area in its own unit — turf
@@ -147,11 +153,21 @@ function loadFinancials(file, projects, opts = {}) {
     boxes:  [],
   };
 
+  // The page's window: the print view opens on it, through the real
+  // report-tab.js and report-branding.js.
+  const win = {
+    open: () => ({ document: { write: (...chunks) => { captured.print += chunks.join(''); }, close() {} } }),
+    addEventListener: on,
+    dwWrite: BRANDING.dwWrite, dwBrand: BRANDING.dwBrand,
+  };
+  new Function('window', REPORT_TAB)(win);
+  if (typeof win.dwReportTab !== 'function') throw new Error('report-tab.js no longer defines dwReportTab');
+
   const api = new Function(
     'projectsList', 'document', 'window', 'alert', 'Blob', 'URL',
     'dailyRowCost', 'fmt', 'esc',
     'actualForBidItem', 'runningQtyForBidItem', 'bidItemComplete', 'getProj',
-    'dwWrite', 'dwBrand',
+    'dwWrite', 'dwBrand', 'dwReportTab',
     'perm', 'localStorage', 'apiGetChecked', 'apiPut', 'setTimeout', 'clearTimeout',
     'fetch', 'API_BASE', 'fctToken', 'DIVISION',
     `${code}
@@ -197,8 +213,7 @@ function loadFinancials(file, projects, opts = {}) {
       querySelectorAll: sel => (sel === '.finff-val-cb' ? dd.boxes : []),
       createElement: () => ({ href: '', download: '', click() { captured.download = this.download; } }),
     },
-    { open: () => ({ document: { write: (...chunks) => { captured.print += chunks.join(''); }, close() {} } }),
-      addEventListener: on },
+    win,
     m => captured.alerts.push(m),
     function (parts) { captured.csv = parts.join(''); },
     { createObjectURL: () => 'blob:stub', revokeObjectURL: () => {} },
@@ -209,7 +224,7 @@ function loadFinancials(file, projects, opts = {}) {
     (b, id) => (b._rqty || 0),
     (b, id) => !!b._done,
     () => null,
-    BRANDING.dwWrite, BRANDING.dwBrand,
+    BRANDING.dwWrite, BRANDING.dwBrand, win.dwReportTab,
     { canEdit: opts.canEdit !== false },
     { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) },
     async key => {

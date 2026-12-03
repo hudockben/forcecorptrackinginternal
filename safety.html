@@ -1864,39 +1864,35 @@
        pop-up opened after an await is no longer answering a click as far as
        Safari and Chrome are concerned, and they swallow it — the sheet somebody
        came here for would simply never appear. It is filled in once the reads
-       land, the same way the job summary in kiewit-pinetree.html does it. */
+       land, the same way the job summary in kiewit-pinetree.html does it.
+
+       It is a tab of its own (dwReportTab, report-tab.js), not a window this
+       page writes into: one of those froze the app for as long as its print
+       dialog stayed open. The handle answers what the window did — progress,
+       fill, close, and `closed` once they shut it (or the browser blocked it),
+       which is what stops Print all reading on. A browser that blocks it where
+       this page can tell at once gets null back, and nothing is read. */
     function openPrintWindow(what) {
-      const w = window.open('', '_blank');
-      if (!w) {
-        toast('Your browser blocked the print window. Allow pop-ups for this site, then try again.', true);
-        return null;
-      }
-      try {
-        w.document.open();
-        dwWrite(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Preparing…</title></head>
-          <body style="font:14px/1.5 system-ui,sans-serif;color:#475569;padding:28px">
-          <p id="prep">Preparing ${esc(what)}…</p></body></html>`);
-        w.document.close();
-      } catch { /* not writable yet — the real write below still lands */ }
-      return w;
+      const tab = dwReportTab({
+        title: 'Preparing…',
+        waiting: `Preparing ${what}…`,
+        onBlocked: () => toast('Your browser blocked the print window. Allow pop-ups for this site, then try again.', true),
+      });
+      return tab.closed ? null : tab;
     }
 
-    function printProgress(w, text) {
-      try { const el = w.document.getElementById('prep'); if (el) el.textContent = text; }
-      catch { /* closed, or between documents */ }
+    function printProgress(tab, text) {
+      tab.progress(text);
     }
 
-    function fillPrintWindow(w, title, body, css) {
-      if (w.closed) return;   // they closed it while it was being prepared
-      w.document.open();
-      dwWrite(w, printShell(title, body, false, css));
-      w.document.close();
-      try { w.focus(); } catch { /* the browser's call */ }
+    function fillPrintWindow(tab, title, body, css) {
+      if (tab.closed) return;   // they closed it while it was being prepared
+      tab.fill(printShell(title, body, false, css));
     }
 
-    function printFailed(w, err) {
+    function printFailed(tab, err) {
       if (err === PRINT_CANCELLED) return;
-      try { if (!w.closed) w.close(); } catch { /* already gone */ }
+      tab.close();
       toast('Could not build the printout: ' + err.message, true);
     }
 
@@ -3563,6 +3559,7 @@
     loadDocs();
   </script>
   <script src="report-branding.js" defer></script>
+  <script src="report-tab.js" defer></script>
   <script src="mathis.js" defer></script>
 </body>
 </html>

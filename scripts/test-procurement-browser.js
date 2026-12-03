@@ -2325,9 +2325,14 @@ async function printPdf(browser) {
   await page.click('.tab-btn[data-tab="procurement"]');
   await until(() => page.locator('#procurement-root tr.fctproc-row').count().then(n => n === 2));
   await sleep(300);
-  // The print window, caught: what is written into it.
+  // The print window, caught: what is written into it. The report opens
+  // through dwReportTab (report-tab.js), which hands it to a tab of its own by
+  // BroadcastChannel; with none on the page it opens the old window — open('')
+  // and a write, branded through dwWrite — which this stand-in records. The
+  // real tab is the last check below.
   const capture = () => page.evaluate(() => {
     window.__printed = '';
+    window.BroadcastChannel = undefined;
     window.open = () => ({ document: { write: (...c) => { window.__printed += c.join(''); }, close() {} } });
   });
   const printed = () => page.evaluate(() => window.__printed);
@@ -2367,14 +2372,17 @@ async function printPdf(browser) {
   await page.fill('#fctproc-search', '');
   await sleep(300);
 
-  // A blocked pop-up is said, not silently dropped.
+  // A blocked pop-up is said, not silently dropped. (Still the old window
+  // here, as capture() left it: its null says so at once. The tab's own way —
+  // no word from it in time — is checked in test-report-tab.js.)
   await page.evaluate(() => { window.open = () => null; });
   await page.locator('#procurement-root [data-act="pdf"]').click();
   ok('a blocked pop-up is explained', await until(() => page.locator('text=Allow pop-ups for this site').count()));
   ok('no page errors, nothing from the rows ran', errors.length === 0 && !(await page.evaluate(() => window.__xss)), errors.join(' | '));
   await ctx.close();
 
-  // The real thing: a window opens on the click and asks to print.
+  // The real thing: a tab of its own opens on the click (noopener, so it is
+  // caught as a page of the context), gets the report and asks to print.
   const real = await openPage(browser, W, 'level1', { storage });
   await real.ctx.addInitScript(() => { window.print = () => { window.__printCalled = true; }; });
   await real.page.click('.tab-btn[data-tab="procurement"]');
