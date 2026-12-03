@@ -8992,6 +8992,10 @@ function deleteProject(id) {
   // but the job stayed listed, and a colleague's next load put it back.
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
   const projName = (p['project-name'] || '').trim() || 'Unnamed Project';
+  // The name as the dialog shows it, escaped: a name can hold " < > &, and one
+  // use is inside the placeholder attribute. What is typed is checked against
+  // the name itself (projName), as the user sees and types it.
+  const projNameHTML = _cbEsc(projName);
 
   // Build modal
   const overlay = document.createElement('div');
@@ -9005,14 +9009,14 @@ function deleteProject(id) {
       </div>
       <div class="modal-body">
         <p style="margin:0 0 0.75rem;color:var(--text);font-size:0.85rem;line-height:1.5">
-          This will permanently delete <strong style="color:#fff">${projName}</strong>
+          This will permanently delete <strong style="color:#fff">${projNameHTML}</strong>
           and all its bid items and daily rows. This action cannot be undone.
         </p>
         <p style="margin:0 0 0.4rem;color:#aaa;font-size:0.78rem">
-          To confirm, type <strong style="color:#fff;letter-spacing:0.02em">${projName}</strong> below:
+          To confirm, type <strong style="color:#fff;letter-spacing:0.02em">${projNameHTML}</strong> below:
         </p>
         <input id="dp-input" type="text" autocomplete="off" spellcheck="false"
-          placeholder="${projName}"
+          placeholder="${projNameHTML}"
           style="width:100%;box-sizing:border-box;background:#111;border:1px solid #444;color:#fff;
                  padding:0.45rem 0.6rem;border-radius:4px;font-size:0.85rem;outline:none"/>
         <div style="margin-top:1rem;display:flex;justify-content:flex-end;gap:0.5rem">

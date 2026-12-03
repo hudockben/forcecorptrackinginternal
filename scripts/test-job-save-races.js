@@ -241,7 +241,9 @@ function makePage(file, server) {
   // the whole run.
   const absent = n => n === '_keepaliveTake' && !/function _keepaliveTake\(/.test(src);
   const code = [...FNS, ...own].map(n => (absent(n) ? '' : extractFunction(src, n))).join('\n') + '\n' + extractConst(src, 'INV_LEGACY_ID')
-    + '\n' + extractConst(src, '_PROJ_RETRY_MS');
+    + '\n' + extractConst(src, '_PROJ_RETRY_MS')
+    // deleteProject's dialog shows the job's name escaped with it.
+    + '\n' + extractConst(src, '_cbEsc');
   return new Function('fetch', `
     const API_BASE = '/api', fctToken = 't', PROJECTS_KEY = 'pk';
     let projectsList = [], _projectsLoaded = false, _lastProjIndexTs = 0, _lastIndexSig = null, _projSaveSeq = 0;
