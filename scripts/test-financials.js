@@ -204,7 +204,8 @@ function loadFinancials(file, projects, opts = {}) {
     { createObjectURL: () => 'blob:stub', revokeObjectURL: () => {} },
     r => { captured.rowCost++; return r.cost || 0; },
     (n, d = 2) => Number(n).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }),
-    s => String(s || '').replace(/"/g, '&quot;'),
+    // The page's own esc(), so what the financials draw is escaped as the page does.
+    new Function(extractFunction(src, 'esc') + '\nreturn esc;')(),
     (b, id) => (b._actual || 0),
     (b, id) => (b._rqty || 0),
     (b, id) => !!b._done,

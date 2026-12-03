@@ -236,7 +236,6 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
       fctUser: { name: 'Tester' }, _poExpanded: new Set(), poPage: 3, DIVISION: 'turf', API_BASE: '/api', fctToken: 't',
       document: { activeElement: null, getElementById: () => null },
       uid: () => 'u' + (++n), _localDateStr: () => '2026-11-10',
-      esc:   s => String(s || '').replace(/"/g, '&quot;'),
       escT:  s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
       escJs: s => String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"),
       fmt:   v => Number(v).toFixed(2),
@@ -249,6 +248,8 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
       fetch: async (url, opts) => { state.fetches.push({ url, opts }); return state.reply ? state.reply(url, opts) : { ok: false, status: 500 }; },
     });
     ctx.getProj = id => ctx.projectsList.find(p => p.id === id);
+    // The page's own esc(), so what the block draws is escaped as the page does.
+    evalSlice(requireFn(src, 'esc', page), ctx, `esc from ${page}`);
     // Listeners the page registers on window, kept so a test can fire one.
     ctx.__on = {};
     ctx.window = { addEventListener(ev, fn) { (ctx.__on[ev] = ctx.__on[ev] || []).push(fn); } };
