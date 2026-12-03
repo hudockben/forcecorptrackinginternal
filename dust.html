@@ -10179,15 +10179,20 @@
         const el = document.getElementById('online-users');
         if (!el) return;
         const now    = Date.now();
+        // Every signed-in browser writes its own record here, and the server stores
+        // whatever it is sent, so nothing in another user's record is trusted: the
+        // name and initials are escaped, and the colour is used only as a #hex.
+        const h   = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const hex = c => /^#[0-9a-f]{3,8}$/i.test(String(c || '')) ? c : '#555';
         const others = Object.entries(data)
-          .filter(([id, u]) => id !== myId && (now - (u.ts || 0)) < STALE_MS)
-          .sort((a, b) => (a[1].username || '').localeCompare(b[1].username || ''));
+          .filter(([id, u]) => id !== myId && u && typeof u === 'object' && (now - (u.ts || 0)) < STALE_MS)
+          .sort((a, b) => String(a[1].username || '').localeCompare(String(b[1].username || '')));
         if (!others.length) { el.innerHTML = ''; return; }
         el.innerHTML =
           '<span class="online-users-label">Online:</span>' +
           others.map(([, u]) =>
             `<span class="online-avatar-wrap">` +
-              `<span class="user-avatar" style="background:${u.color||'#555'};width:26px;height:26px;font-size:0.62rem;" title="${u.username||''}">${u.initials||'?'}</span>` +
+              `<span class="user-avatar" style="background:${hex(u.color)};width:26px;height:26px;font-size:0.62rem;" title="${h(u.username)}">${h(u.initials || '?')}</span>` +
               `<span class="online-dot"></span>` +
             `</span>`
           ).join('');
