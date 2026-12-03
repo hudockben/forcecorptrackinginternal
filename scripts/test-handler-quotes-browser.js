@@ -16,13 +16,20 @@
  * checkbox and Select All for an employee named O'Brien did nothing, nor did
  * the ⇩ PDF button of a sub code such as 6' Chain Link, nor the production
  * plan's bid item row for it. A backslash passed a different value (Fence\Gate
- * arrived as FenceGate). And the PDF wrote the job name, cost code, sub code
- * and the table's unit into its print window raw, so markup in any of them
- * became part of the report.
+ * arrived as FenceGate), and a line break, which a spreadsheet cell can hold
+ * and an import keeps, made the handler a syntax error. And the PDF wrote the
+ * job name, cost code, sub code and the table's unit into its print window
+ * raw, so markup in any of them became part of the report.
+ *
+ * Select All then updated each box by matching its label, cut at the first
+ * "(", or its handler's text against the names. Neither matched a name such
+ * as Sean O'Neil (Jr) once the handler held it JS-escaped, so that box kept
+ * showing the old state while the name had been assigned.
  *
  * Checked on all three division pages, over a stub server: each employee's and
- * each piece of equipment's checkbox assigns exactly that name and Select All
- * assigns every one; each sub code's PDF button opens its report, whose title
+ * each piece of equipment's checkbox assigns exactly that name; Select All
+ * assigns every one and ticks every box, and Deselect All takes them all off
+ * and clears every box; each sub code's PDF button opens its report, whose title
  * and headings read as the job and codes are typed, with nothing made from one;
  * each production plan row picks its own bid item. The page raises no error.
  */
@@ -49,6 +56,8 @@ const ok = (l, c, d) => {
   else   { failed++; console.log('  ✗ ' + l + (d !== undefined && d !== '' ? '  — ' + d : '')); }
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// A code as it reads in this log: a line break in it shown as \n.
+const show = s => String(s).replace(/\n/g, '\\n');
 
 const PAGES = [
   { file: 'tracker.html',         division: 'turf',   pre: 'fct_' },
@@ -56,8 +65,11 @@ const PAGES = [
   { file: 'kiewit-pinetree.html', division: 'kiewit', pre: 'fct_kiewit_' },
 ];
 
-const EMPLOYEES = [`Pat O'Brien`, 'Back\\slash Bob', 'Ann Lee'];
-const EQUIPMENT = [`6' Mower`, 'Skid Steer'];
+// Pat O'Brien is the foreman, so his label reads "Pat O'Brien (Foreman)".
+const EMPLOYEES = [`Pat O'Brien`, 'Back\\slash Bob', 'Ann Lee', `Sean O'Neil (Jr)`];
+const EQUIPMENT = [`6' Mower`, 'Skid Steer', `6' Trailer (Tandem)`];
+// What each assignment checkbox's label reads.
+const LABELS = [...EMPLOYEES.map((n, i) => i === 0 ? `${n} (Foreman)` : n), ...EQUIPMENT];
 // The job's name has markup but no apostrophe, so its own PDF buttons were not
 // already broken by it: each sub code decides whether its button works.
 const JOB_NAME = 'Smith <b>North</b> &amp; "Sons"';
@@ -67,6 +79,7 @@ const BID = [
   // report itself does with markup, in its headings and in the table's unit.
   { cost_code: '02-200 <i>Site</i>', sub_code: '<img src=x onerror=window.__ran=(window.__ran||[]).concat(/pdf/.source)>', unit: '<u>EA</u>', quantity: 50 },
   { cost_code: '02-300', sub_code: 'Fence\\Gate', unit: 'EA', quantity: 20 },
+  { cost_code: '02-400', sub_code: 'Chain Link\n6 ft', unit: 'LF', quantity: 30 },
 ];
 
 const ADMIN = { id: 7, username: 'office', role: 'admin', companyCode: 'FCT', isPlatformAdmin: true,
@@ -129,33 +142,42 @@ async function run(browser, { file, division, pre }) {
   await page.click('.tab-btn[data-tab=info]');
   await page.waitForFunction(n => document.querySelectorAll('#proj-root .assign-check input[type=checkbox]').length === n,
     EMPLOYEES.length + EQUIPMENT.length, { timeout: 10000 });
-  const tick = (name) => page.evaluate(name => {
+  // A box is found by its label's whole text: a name may hold a "(" itself.
+  const tick = text => page.evaluate(text => {
     const label = [...document.querySelectorAll('#proj-root .assign-check')]
-      .find(l => l.textContent.trim().split(/\s+\(/)[0] === name);
+      .find(l => l.textContent.trim().replace(/\s+/g, ' ') === text);
     if (!label) return 'no checkbox';
     label.querySelector('input').click();
     const p = getProj('m1');
     return { employees: (p.assigned_employees || []).slice(), equipment: (p.assigned_equipment || []).slice() };
-  }, name);
-  for (const [field, names] of [['employees', EMPLOYEES], ['equipment', EQUIPMENT]]) {
-    for (const name of names) {
-      const on = await tick(name);
+  }, text);
+  for (const [field, names, first] of [['employees', EMPLOYEES, 0], ['equipment', EQUIPMENT, EMPLOYEES.length]]) {
+    for (const [i, name] of names.entries()) {
+      const on = await tick(LABELS[first + i]);
       ok(`ticking ${name} assigns exactly that name`, on[field] && on[field].length === 1 && on[field][0] === name, JSON.stringify(on));
-      const off = await tick(name);
+      const off = await tick(LABELS[first + i]);
       ok('  and unticking it takes it off again', off[field] && off[field].length === 0, JSON.stringify(off));
     }
   }
-  puts.length = 0;
-  const all = await page.evaluate(() => {
+  // Both buttons pressed at once; the boxes read straight after, as the user
+  // sees them before anything else redraws the list.
+  const pressAll = () => page.evaluate(() => {
     const btns = [...document.querySelectorAll('#proj-root .assign-col-wrap .assign-col-label button')];
     btns.forEach(b => b.click());
     const p = getProj('m1');
-    return { employees: (p.assigned_employees || []).slice(), equipment: (p.assigned_equipment || []).slice(), buttons: btns.length };
+    return { employees: (p.assigned_employees || []).slice(), equipment: (p.assigned_equipment || []).slice(), buttons: btns.length,
+      boxes: [...document.querySelectorAll('#proj-root .assign-check')]
+        .map(l => ({ label: l.textContent.trim().replace(/\s+/g, ' '), checked: l.querySelector('input').checked })) };
   });
+  const boxesAre = (boxes, checked) => boxes.length === LABELS.length && boxes.every(b => b.checked === checked);
+  const wrong = (boxes, checked) => JSON.stringify(boxes.filter(b => b.checked !== checked).map(b => b.label));
+  puts.length = 0;
+  const all = await pressAll();
   ok('Select All assigns every employee by name',
-    all.employees.length === EMPLOYEES.length && EMPLOYEES.every(n => all.employees.includes(n)), JSON.stringify(all));
+    all.employees.length === EMPLOYEES.length && EMPLOYEES.every(n => all.employees.includes(n)), JSON.stringify(all.employees));
   ok('  and every piece of equipment',
-    all.equipment.length === EQUIPMENT.length && EQUIPMENT.every(n => all.equipment.includes(n)), JSON.stringify(all));
+    all.equipment.length === EQUIPMENT.length && EQUIPMENT.every(n => all.equipment.includes(n)), JSON.stringify(all.equipment));
+  ok('  and ticks every box, a name holding "(" and an apostrophe included', boxesAre(all.boxes, true), wrong(all.boxes, true));
   // The page saves a job 600ms after its last change.
   for (let t = 0; t < 30 && !puts.some(x => x.key === `${pre}project_m1`); t++) await sleep(100);
   const saved = puts.filter(x => x.key === `${pre}project_m1`).pop();
@@ -163,6 +185,10 @@ async function run(browser, { file, division, pre }) {
     saved && EMPLOYEES.every(n => (saved.value.assigned_employees || []).includes(n))
     && EQUIPMENT.every(n => (saved.value.assigned_equipment || []).includes(n)),
     JSON.stringify(saved && { e: saved.value.assigned_employees, q: saved.value.assigned_equipment }));
+  const none = await pressAll();
+  ok('Deselect All takes every name off again',
+    none.employees.length === 0 && none.equipment.length === 0, JSON.stringify({ e: none.employees, q: none.equipment }));
+  ok('  and clears every box', boxesAre(none.boxes, false), wrong(none.boxes, false));
 
   // ── Daily Production Rate ▸ ⇩ PDF ───────────────────────────────────────────
   console.log('  [Daily Production Rate ▸ ⇩ PDF]');
@@ -192,10 +218,12 @@ async function run(browser, { file, division, pre }) {
         head: [...d.querySelectorAll('thead th')].map(th => th.textContent).filter(t => /^Quantity/.test(t)),
       };
     }, i);
-    console.log(`    [${b.cost_code} / ${b.sub_code}]`);
+    console.log(`    [${b.cost_code} / ${show(b.sub_code)}]`);
     ok('its PDF button opens the report', !!doc);
+    // A document's title reads with its white space collapsed.
     ok('  the window\'s title names the job and codes as typed',
-      doc && doc.title === `${JOB_NAME} — ${b.cost_code} / ${b.sub_code} Production Report`, JSON.stringify(doc && doc.title));
+      doc && doc.title === `${JOB_NAME} — ${b.cost_code} / ${b.sub_code} Production Report`.replace(/\s+/g, ' '),
+      JSON.stringify(doc && doc.title));
     ok('  and so do its headings',
       doc && doc.h1 === JOB_NAME && doc.h2 === `${b.cost_code} — ${b.sub_code}`, JSON.stringify(doc && [doc.h1, doc.h2]));
     ok('  the quantity header carries the unit as typed',
@@ -219,7 +247,7 @@ async function run(browser, { file, division, pre }) {
       _ppClose();
       return r;
     }, { i: BID.indexOf(b) });
-    ok(`the row for ${b.sub_code} picks that bid item`, got.biKey === key && got.multiCode === false, JSON.stringify(got));
+    ok(`the row for ${show(b.sub_code)} picks that bid item`, got.biKey === key && got.multiCode === false, JSON.stringify(got));
   }
 
   // ── Nothing ran ─────────────────────────────────────────────────────────────
