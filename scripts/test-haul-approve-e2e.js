@@ -47,28 +47,22 @@ function makeSql(c) {
   };
 }
 
+// The REAL api/lib/auth.js, with only requireAuth replaced: it reads the
+// caller's account from the database, and here the caller is whichever payload
+// a step hands to call(). What that caller may do — hasDivisionAccess,
+// payrollAccess (canApprove gates the approval below), accessFromRow — is the
+// code the server runs. The payloads carry their grants the way a signed-in
+// account does: divisionRoles.payroll 'level3' approves. A hand-written copy of
+// payrollAccess here once read a payrollAdmin flag no real payload carries, and
+// the approval answered 403.
 let AUTH = null;
+const realAuthPath = path.resolve(__dirname, '..', 'api', 'lib', 'auth.js');
 const origLoad = Module._load;
-Module._load = function (request) {
+Module._load = function (request, parent) {
   if (request === '@neondatabase/serverless') return { neon: () => makeSql(client) };
-  if (request === './lib/auth') {
-    return {
-      // Payroll's grant is two answers — see payrollAccess in api/lib/auth.js.
-      // Mirrored here rather than stubbed to a constant: canApprove is what
-      // every money path gates on, and a stub that always said yes would let
-      // the coder tests pass without any of it being enforced.
-      //   payrollAdmin  → holds payroll
-      //   payrollCoder  → holds it as a CODER: may propose, may not approve
-      payrollAccess: (p) => {
-        const canCode = !!(p && p.payrollAdmin);
-        const isCoder = canCode && !!p.payrollCoder;
-        return { canCode, canApprove: canCode && !isCoder, isCoder };
-      },
-      requireAuth: () => AUTH,
-      requireDivision: () => null,
-      hasDivisionAccess: (p, area) => !!(p && (p.isPlatformAdmin ||
-        (p.divisionRoles && p.divisionRoles[area] && p.divisionRoles[area] !== 'no_access'))),
-    };
+  if (request === './lib/auth' && parent && /timesheet-entries\.js$/.test(parent.filename || '')) {
+    const real = origLoad.call(this, realAuthPath, parent);
+    return Object.assign({}, real, { requireAuth: () => AUTH });
   }
   return origLoad.apply(this, arguments);
 };
@@ -103,6 +97,20 @@ const q = (sql, p) => client.query(sql, p).then(r => r.rows);
   await client.query(`INSERT INTO companies (code,name) VALUES ('FCT','Force Corp')
                       ON CONFLICT (code) DO NOTHING`);
   await client.query('TRUNCATE timesheet_entries, daily_tracking, app_data RESTART IDENTITY CASCADE');
+  // The two accounts the payloads below act as. timesheet_entries.user_id
+  // references users, so they have to exist. They are seeded here, the way the
+  // neighbouring suites seed theirs, not left to whichever suite ran before:
+  // on a freshly loaded schema every create below failed on that foreign key.
+  // Cleared by name too, so an account of that name under another id (one
+  // made by another suite) cannot block the insert.
+  await client.query(`DELETE FROM users WHERE id IN (7, 42)
+                      OR (company_code = 'FCT' AND username IN ('hudockben', 'office'))`);
+  await client.query(`INSERT INTO users (id, company_code, username, password_hash, role)
+                      VALUES (7, 'FCT', 'hudockben', 'x', 'level1'), (42, 'FCT', 'office', 'x', 'admin')`);
+  // Fixed ids leave the users sequence behind them; move it past them, or a
+  // suite run after this one on the same database that adds a user by the
+  // sequence collides with 7 or 42 on users_pkey.
+  await client.query(`SELECT setval(pg_get_serial_sequence('users', 'id'), (SELECT MAX(id) FROM users))`);
 
   // Franklin Regional Multi, prevailing wage — exactly the owner's job.
   await client.query(

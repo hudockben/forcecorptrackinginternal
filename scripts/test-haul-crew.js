@@ -36,9 +36,18 @@ if (!/test/i.test(dbName)) {
 }
 
 const client = new Client({ connectionString: URL });
+// The REAL api/lib/auth.js, with only requireAuth replaced: it reads the
+// caller's account from the database, and here the caller is whichever payload
+// a step hands to call(). What that caller may do — hasDivisionAccess,
+// payrollAccess (canApprove gates every approval below), accessFromRow — is
+// the code the server runs. The payloads carry their grants the way a signed-in
+// account does: divisionRoles.payroll 'level3' approves. A hand-written copy of
+// payrollAccess here once read a payrollAdmin flag no real payload carries, and
+// every approval in this suite answered 403.
 let AUTH = null;
+const realAuthPath = path.resolve(__dirname, '..', 'api', 'lib', 'auth.js');
 const origLoad = Module._load;
-Module._load = function (request) {
+Module._load = function (request, parent) {
   if (request === '@neondatabase/serverless') {
     return { neon: () => (strings, ...values) => {
       let text = '';
@@ -46,23 +55,9 @@ Module._load = function (request) {
       return client.query(text, values).then(r => r.rows);
     } };
   }
-  if (request === './lib/auth') {
-    return {
-      // Payroll's grant is two answers — see payrollAccess in api/lib/auth.js.
-      // Mirrored here rather than stubbed to a constant: canApprove is what
-      // every money path gates on, and a stub that always said yes would let
-      // the coder tests pass without any of it being enforced.
-      //   payrollAdmin  → holds payroll
-      //   payrollCoder  → holds it as a CODER: may propose, may not approve
-      payrollAccess: (p) => {
-        const canCode = !!(p && p.payrollAdmin);
-        const isCoder = canCode && !!p.payrollCoder;
-        return { canCode, canApprove: canCode && !isCoder, isCoder };
-      },
-      requireAuth: () => AUTH, requireDivision: () => null,
-      hasDivisionAccess: (p, a) => !!(p && (p.isPlatformAdmin ||
-        (p.divisionRoles && p.divisionRoles[a] && p.divisionRoles[a] !== 'no_access'))),
-    };
+  if (request === './lib/auth' && parent && /timesheet-entries\.js$/.test(parent.filename || '')) {
+    const real = origLoad.call(this, realAuthPath, parent);
+    return Object.assign({}, real, { requireAuth: () => AUTH });
   }
   return origLoad.apply(this, arguments);
 };
