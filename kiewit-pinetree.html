@@ -5066,7 +5066,10 @@ function statusClass(s) {
   return { Active:'status-active', Complete:'status-complete',
            'On Hold':'status-hold', 'At Risk':'status-risk' }[s] || '';
 }
-function esc(s) { return String(s || '').replace(/"/g, '&quot;'); }
+// Text for HTML, escaped for a text node and a double-quoted attribute alike.
+// It escaped only the quote before, so markup in a name (a job named
+// "<img src=x onerror=…>") ran wherever the name was drawn as text.
+function esc(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function escT(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 // For a value passed as an argument inside an inline onclick= handler. esc()
 // only covers the HTML attribute layer, but the browser then parses the
@@ -11923,11 +11926,11 @@ function renderBidTable(projId, opts = {}) {
            ${calcCellsA}${calcCellsB}`
         : `<td class="bid-del"><button class="del-btn" data-tab="bid-item" onclick="removeBidItem('${projId}','${b.id}')">✕</button></td>
            <td>${cbHtml(`bid_subcodes:${projId}:${b.id}`, b.sub_code, 'Sub code',
-             // _cbEsc, not esc: this attribute has to decode back to exactly
-             // what the input's value decodes to. esc() leaves & alone, so a
-             // name containing entity-looking text ("Erosion &amp; Sediment")
-             // would come back different and a bare focus/blur would save the
-             // altered version over the real one.
+             // _cbEsc, as cbHtml escapes the input's value: this attribute has
+             // to decode back to exactly what the value decodes to, or a name
+             // such as "Erosion &amp; Sediment" could come back different and a
+             // bare focus/blur would save the altered version over the real
+             // one.
              `onchange="_bidSubCodeCommit(this,'${projId}','${b.id}')"${b.sub_code ? ` data-cb-value="${_cbEsc(b.sub_code)}"` : ''}`,
              'data-cb-fixed="1"')}${_subTags}</td>
            <td><select style="font-size:0.75rem;padding:0.15rem 0.3rem;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:4px;width:60px"
@@ -14298,9 +14301,7 @@ function renderPOTab() {
                   && !options.some(([v]) => v === current))
       ? [...options, [current, current.includes('||') ? current.split('||').filter(Boolean).join(' / ') : current]]
       : options;
-    // The VALUE is an attribute and the LABEL is a text node, and they need
-    // different escapes: esc() covers only the quote that would end an
-    // attribute, so a label reaching the text layer through it is raw HTML.
+    // The VALUE is an attribute (esc) and the LABEL a text node (escT).
     const optHtml = opts.map(([v,l]) => `<option value="${esc(v)}" ${v===current?'selected':''}>${escT(l)}</option>`).join('');
     return `<select ${attr} style="${style}">${optHtml}</select>`;
   };

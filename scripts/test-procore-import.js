@@ -235,7 +235,7 @@ assert('an empty existing list plans everything as new',
 console.log('\n[regression — apostrophes in an imported cost code]');
 // Procore section names carry apostrophes ("Owner's Allowance"). The bid
 // group header passes the cost code into inline onclick handlers, where it
-// lands inside a JS string literal — esc() only escapes " for the attribute
+// lands inside a JS string literal — esc() escapes only for the attribute
 // layer, so an apostrophe used to end the string and break + Sub Code,
 // rename and delete on the whole group.
 const escJsSrc = src.match(/function escJs\(s\) \{[\s\S]+?\n\}/);

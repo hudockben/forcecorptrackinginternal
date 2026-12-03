@@ -114,13 +114,12 @@ async function run(browser, { file, division, pre }) {
   await page.goto((await BASE) + '/' + file);
   await page.waitForFunction(n => typeof _projectsLoaded !== 'undefined' && _projectsLoaded && projectsList.length === n,
     jobs.length, { timeout: 20000 });
-  // The views drawn at boot name the jobs too; what they make of these names
-  // is not this test's subject. Once their images have loaded or failed, the
-  // checks below count only what happens from the first dialog on.
-  await page.waitForFunction(() => [...document.images].filter(i => /__ran/.test(i.getAttribute('onerror') || ''))
-    .every(i => i.complete), null, { timeout: 10000 }).catch(() => {});
+  // The views drawn as the page opens name the jobs too (the ticker, the jobs
+  // table, the job picker): scripts/test-job-name-markup-browser.js checks
+  // those. Here, nothing has run and nothing has failed before a dialog opens.
   await sleep(300);
-  const bootErrors = errors.length;
+  ok('nothing in a name ran, and no page errors, before any dialog opened',
+    !(await page.evaluate(() => window.__ran)) && errors.length === 0, errors.slice(0, 3).join(' | '));
 
   for (const { id, name, why } of JOBS) {
     console.log(`  [${why}: ${name}]`);
@@ -190,7 +189,7 @@ async function run(browser, { file, division, pre }) {
   ok('the job not deleted is still listed and stored',
     await page.evaluate(id => projectsList.some(p => p.id === id), KEEP.id) && keep && keep['project-name'] === KEEP.name
       && STORE[`${pre}projects_index`].ids.includes(KEEP.id));
-  ok('no page errors from the dialogs or the deletes', errors.length === bootErrors, errors.slice(bootErrors).join(' | '));
+  ok('no page errors from the dialogs or the deletes', errors.length === 0, errors.join(' | '));
   await page.close();
 }
 

@@ -115,10 +115,10 @@
     return k;
   }
 
-  // Every user-typed string that reaches the HTML goes through this. The
-  // pages' own esc() only escapes quotes, which is not enough for a job name
-  // like "<img onerror=…>" printed into a document that is opened, printed
-  // and emailed. An "=" is written &#61; too: the email sanitizer strips
+  // Every user-typed string that reaches the HTML goes through this, so a
+  // job name like "<img onerror=…>" reaches a document that is opened,
+  // printed and emailed as text, and ' is escaped as well as & < > ".
+  // An "=" is written &#61; too: the email sanitizer strips
   // anything shaped like an on…= handler, and running text such as
   // "phase one = done" or "w/one = 6ft" is that shape — written out, it
   // reaches the customer as typed (a browser reads &#61; back as "=" in text,

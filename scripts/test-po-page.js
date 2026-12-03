@@ -640,20 +640,21 @@ console.log('\n[the division tabs and a crafted id]');
       /addPOLine\('\$\{escJs\(po\.id\)\}'\)/.test(src));
     assert(`${f}: id and data- attributes go through esc`,
       /id="po-qty-\$\{esc\(po\.id\)\}"/.test(src) && /data-po-id="\$\{esc\(po\.id\)\}"/.test(src));
-    // esc() covers ONE layer: the quote that would end an attribute. A value
-    // reaching a TEXT node through it is raw HTML — `<img src=x onerror=…>`
-    // comes back unchanged — and central purchasing can write a title or a
-    // supplier straight into this division's blob without holding a role here.
+    // Central purchasing can write a title or a supplier straight into this
+    // division's blob without holding a role here, so a value reaching a TEXT
+    // node must come out as text — `<img src=x onerror=…>` included. escT()
+    // makes it so, and so does esc() now: it once escaped only the quote that
+    // would end an attribute, and such a value came back unchanged.
     {
       const ectx = vm.createContext({});
       ['esc', 'escT'].forEach(n => vm.runInContext(requireFn(src, n, f), ectx));
       const payload = '<img src=x onerror=alert(1)>';
       const e  = vm.runInContext('esc(' + JSON.stringify(payload) + ')', ectx);
       const et = vm.runInContext('escT(' + JSON.stringify(payload) + ')', ectx);
-      assert(`${f}: esc alone does not make a payload safe as text`, e === payload, e);
-      assert(`${f}: escT does`, !/[<>]/.test(et), et);
-      assert(`${f}: and it still escapes the ampersand`,
-        vm.runInContext("escT('a & b')", ectx) === 'a &amp; b');
+      assert(`${f}: escT makes a payload safe as text`, !/[<>]/.test(et), et);
+      assert(`${f}: and so does esc`, !/[<>]/.test(e), e);
+      assert(`${f}: both escape the ampersand`,
+        vm.runInContext("escT('a & b')", ectx) === 'a &amp; b' && vm.runInContext("esc('a & b')", ectx) === 'a &amp; b');
     }
     // Every purchase-order value that lands in a text node goes through escT.
     ['po.po_number', 'po.title', 'po.supplier', 'po.status', 'po.status_changed_by', 'po.created_by']
