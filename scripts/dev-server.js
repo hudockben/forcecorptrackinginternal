@@ -108,6 +108,8 @@ app.all('/api/custom-reports', require('../api/custom-reports'));
 /** Custom Reporting v2 — saved customer contacts, company branding, scheduled sends, AI builder */
 app.all('/api/report-contacts',          require('../api/report-contacts'));
 app.all('/api/company/branding',         require('../api/company/branding'));
+/** Manage System → Data Check: jobs and entries that came back after a delete */
+app.all('/api/company/deleted-came-back', require('../api/company/deleted-came-back'));
 app.all('/api/custom-report-schedules',  require('../api/custom-report-schedules'));
 app.all('/api/ai/report-builder',        require('../api/ai/report-builder'));
 

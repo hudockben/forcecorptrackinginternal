@@ -1047,6 +1047,67 @@
     .br-foot > span:last-child { flex: none; }
     @media (max-width: 640px) { .br-mast { flex-wrap: wrap; } .br-mast-meta { text-align: left; } }
 
+    /* Manage System → Data Check: the jobs and entries that came back after
+       they were deleted (api/company/deleted-came-back.js). The line above the
+       tabs shows only when the check finds some, and its Review opens the
+       panel. No tab of its own: six fill a phone's width already, and a
+       seventh would sit off the edge of it, unseen — the one place a warning
+       must not be. */
+    .dc-alert {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.4rem 0.75rem;
+      padding: 0.5rem 1.75rem;
+      font-size: 0.76rem;
+      line-height: 1.45;
+      color: #fca5a5;
+      background: rgba(239,68,68,0.08);
+      border-bottom: 1px solid rgba(239,68,68,0.25);
+      flex-shrink: 0;
+    }
+    .dc-alert[hidden] { display: none; }
+    .dc-alert-text { flex: 1 1 16rem; }
+    .dc-alert-text strong { color: #fecaca; }
+    /* Review is how you get there; while there, the tabs are how you leave. */
+    .dc-alert .mu-tool-btn.active { display: none; }
+    /* The other panels open on a toolbar that spaces them off the tabs. */
+    #mu-panel-datacheck { padding-top: 0.9rem; }
+    .dc-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+    .dc-section { display: flex; flex-direction: column; gap: 0.55rem; }
+    .dc-job-head { font-size: 0.8rem; font-weight: 600; color: var(--text); margin-top: 0.35rem; }
+    .dc-job-head span { color: var(--muted); font-weight: 400; }
+    /* No sticky toolbar above these, so no sticky header either. */
+    .dc-table th { position: static; }
+    .dc-table td { vertical-align: top; }
+    .dc-table .num { text-align: right; white-space: nowrap; }
+    .dc-sub { display: block; font-size: 0.68rem; color: var(--muted); margin-top: 0.1rem; }
+    .dc-twin { display: block; font-size: 0.7rem; color: #fbbf24; margin-top: 0.1rem; }
+    .dc-unknown summary { cursor: pointer; }
+    .dc-unknown[open] summary { margin-bottom: 0.5rem; }
+    .dc-unknown .mu-note { margin-bottom: 0.5rem; }
+    @media (max-width: 640px) {
+      .dc-alert { padding-left: 1rem; padding-right: 1rem; }
+      /* Each job or entry becomes a card: its lines labelled, the empty ones
+         dropped. */
+      .dc-table, .dc-table tbody, .dc-table tr, .dc-table td { display: block; width: auto; }
+      .dc-table colgroup, .dc-table thead { display: none; }
+      .dc-table tr { padding: 0.55rem 0.7rem; border-bottom: 1px solid var(--border); }
+      .dc-table tbody tr:last-child { border-bottom: none; }
+      .dc-table td { border: none; padding: 0.08rem 0 !important; text-align: left !important; white-space: normal; overflow: visible; }
+      .dc-table td.is-blank { display: none; }
+      .dc-table td[data-label]::before {
+        content: attr(data-label);
+        display: inline-block;
+        min-width: 5.6rem;
+        font-size: 0.58rem;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+      }
+      .dc-table td.dc-first { font-weight: 600; }
+    }
+
     @media (max-width: 980px) {
       .ar-row {
         grid-template-columns: 1fr auto;
@@ -1551,6 +1612,13 @@
         <button class="mu-subtab-btn"        id="muTabBtnReports"     onclick="switchUserSubTab('reports')"><span class="mu-tab-long">Auto </span>Reports<span class="mu-subtab-count" id="muTabCountReports" style="display:none"></span></button>
         <button class="mu-subtab-btn"        id="muTabBtnVacation"    onclick="switchUserSubTab('vacation')">Vacation</button>
         <button class="mu-subtab-btn"        id="muTabBtnBranding"    type="button">Branding</button>
+      </div>
+
+      <!-- Data Check: only when the check finds a job or entry that came back
+           after it was deleted. Review opens #mu-panel-datacheck. -->
+      <div class="dc-alert" id="dcAlert" role="status" hidden>
+        <span class="dc-alert-text" id="dcAlertText"></span>
+        <button type="button" class="mu-tool-btn" id="muTabBtnDataCheck" onclick="switchUserSubTab('datacheck')">Review</button>
       </div>
 
       <div class="mu-body" id="muBody">
@@ -2278,6 +2346,22 @@
         </div>
       </div><!-- /#mu-panel-branding -->
 
+      <!-- ── Data Check sub-panel ──
+           What came back after it was deleted, read from the server
+           (api/company/deleted-came-back.js, which says how it tells), so an
+           admin can delete it again. Read only: the deleting is done where it
+           always is, so it goes through the same checks. -->
+      <div class="mu-panel" id="mu-panel-datacheck">
+        <div class="mu-note" id="dc-intro"></div>
+        <div class="dc-tools">
+          <button type="button" class="mu-tool-btn" id="dc-refresh" onclick="dcLoad()">Check again</button>
+          <button type="button" class="mu-tool-btn" id="dc-export" onclick="dcExport()">Export to Excel</button>
+          <span class="mu-count" id="dc-checked"></span>
+        </div>
+        <div id="dc-status" class="mu-status" role="status"></div>
+        <div id="dc-body" class="dc-section"></div>
+      </div><!-- /#mu-panel-datacheck -->
+
       </div><!-- /.mu-body -->
     </div>
   </div>
@@ -2944,6 +3028,9 @@
       // Only the flags: the Auto Reports tab says how many went wrong before
       // anybody opens it.
       loadAutoReports({ quiet: true, flagsOnly: true });
+      // And the data check: the line above the tabs if anything that was
+      // deleted has come back.
+      dcLoad({ quiet: true });
     }
 
     function closeUserModal() {
@@ -2953,9 +3040,11 @@
     }
 
     // Sub-tab → the suffix its button and panel ids carry.
-    const MU_SUBTABS = { users: 'Users', supervisors: 'Supervisors', scheduler: 'Scheduler', reports: 'Reports', vacation: 'Vacation', branding: 'Branding' };
+    // Data Check's "button" is the Review on the line above the tabs.
+    const MU_SUBTABS = { users: 'Users', supervisors: 'Supervisors', scheduler: 'Scheduler', reports: 'Reports', vacation: 'Vacation', branding: 'Branding', datacheck: 'DataCheck' };
 
     function switchUserSubTab(tab) {
+      const was = muActiveSubTab;
       muActiveSubTab = tab;
       Object.keys(MU_SUBTABS).forEach(k => {
         document.getElementById('muTabBtn' + MU_SUBTABS[k]).classList.toggle('active', k === tab);
@@ -2971,6 +3060,11 @@
       if (tab === 'vacation') loadVacationList();
       // And the branding: another admin may have changed it since.
       if (tab === 'branding') brLoad();
+      // And the data check: something may have been deleted again since.
+      if (tab === 'datacheck') { dcRender(); dcLoad(); }
+      // The line above the tabs stays up while its panel is open; going in or
+      // out of it is all that changes that.
+      if (tab === 'datacheck' || was === 'datacheck') dcUpdateAlert();
       if (tab === 'supervisors' && !supervisorsLoaded) {
         supervisorsLoaded = true;
         const search = document.getElementById('sup-search');
@@ -5368,6 +5462,263 @@
       on('br-panel', 'input', e => { if (e.target && e.target.id !== 'br-logo-file') brRenderPreview(); });
       brRenderPreview();
     })();
+
+    // ── Data Check ──────────────────────────────────────────────────────────
+    // Jobs and Daily Tracking entries that came back after they were deleted,
+    // while the job pages still copied from Turf's old job list (until the fix
+    // in scripts/test-deleted-job-stays-deleted.js). The server finds them
+    // (api/company/deleted-came-back.js); this lists them so an admin can
+    // delete them again where they always would. Run each time Manage System
+    // opens; the line above the tabs shows only when there is something.
+    let dcData    = null;   // the last answer
+    let dcLoadSeq = 0;
+    let dcError   = '';     // why the last check did not run, if it did not
+
+    function dcCounts(data) {
+      const c = { jobs: 0, entries: 0, entryJobs: 0, unknown: 0 };
+      ((data && data.divisions) || []).forEach(d => {
+        c.jobs      += (d.jobs || []).length;
+        c.entryJobs += (d.entries || []).length;
+        c.entries   += (d.entries || []).reduce((n, j) => n + (Number(j.count) || 0), 0);
+        c.unknown   += (d.unknown || []).length;
+      });
+      return c;
+    }
+
+    const dcPlural = (n, one, many) => `${n.toLocaleString('en-US')} ${n === 1 ? one : (many || one + 's')}`;
+
+    // 'YYYY-MM-DD' is a day, not a moment: read it as one, or a day west of
+    // UTC prints as the one before.
+    function dcDay(v) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || ''));
+      if (!m) return v ? String(v) : '';
+      return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+    function dcWhen(v) {
+      const d = v ? new Date(v) : null;
+      if (!d || isNaN(d.getTime())) return '';
+      return d.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+    }
+    function dcDate(v) {
+      const d = v ? new Date(v) : null;
+      if (!d || isNaN(d.getTime())) return '';
+      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+    const dcMoney = n => '$' + (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const dcNum   = n => (Number(n) || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+
+    // Who or what an entry was for, and how much of it.
+    const dcWho = r => [r.employee, r.equipment, r.material && (r.supplier ? `${r.material} (${r.supplier})` : r.material)].filter(Boolean).join(' · ');
+    const dcCode = r => [r.costCode, r.subCode].filter(Boolean).join(' · ');
+    function dcQty(r) {
+      return [
+        r.laborHours     ? `${dcNum(r.laborHours)} h` : '',
+        r.equipHours     ? `${dcNum(r.equipHours)} equip h` : '',
+        r.quantity       ? `qty ${dcNum(r.quantity)}` : '',
+        r.unitsPurchased ? `${dcNum(r.unitsPurchased)} units` : '',
+      ].filter(Boolean).join(' · ');
+    }
+
+    function dcStatus(msg, kind) {
+      const el = document.getElementById('dc-status');
+      if (!el) return;
+      el.textContent = msg || '';
+      el.className = 'mu-status' + (msg ? ' show' : '') + (kind ? ' ' + kind : '');
+    }
+
+    async function dcLoad(opts = {}) {
+      const seq = ++dcLoadSeq;
+      if (!opts.quiet) dcStatus('Checking…');
+      try {
+        const res  = await fetch('/api/company/deleted-came-back', { headers: { Authorization: `Bearer ${token}` } });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.error || `The check could not be run (HTTP ${res.status}).`);
+        if (seq !== dcLoadSeq) return;
+        dcData  = data;
+        dcError = '';
+        dcStatus('');
+      } catch (err) {
+        if (seq !== dcLoadSeq) return;
+        // Said in the panel, never above the tabs: a check that could not run
+        // is no news about the data, and Manage System is opened for other
+        // things. Nor is the last answer kept up as if it were this one's.
+        dcData  = null;
+        dcError = err.message;
+        dcStatus(err.message, 'err');
+      }
+      dcUpdateAlert();
+      dcRender();
+    }
+
+    function dcUpdateAlert() {
+      const box = document.getElementById('dcAlert');
+      const txt = document.getElementById('dcAlertText');
+      if (!box || !txt) return;
+      const c = dcCounts(dcData);
+      const onPanel = muActiveSubTab === 'datacheck';
+      const found = c.jobs + c.entries > 0;
+      // Kept up while its panel is open, so the panel never loses its heading.
+      box.hidden = !(found || onPanel);
+      if (found) {
+        const what = [
+          c.jobs    ? `<strong>${dcPlural(c.jobs, 'job')}</strong>` : '',
+          c.entries ? `<strong>${dcPlural(c.entries, 'Daily Tracking entry', 'Daily Tracking entries')}</strong>` : '',
+        ].filter(Boolean).join(' and ');
+        txt.innerHTML = `Data check: ${what} came back after ${c.jobs + c.entries === 1 ? 'it was' : 'they were'} deleted.`;
+      } else {
+        txt.textContent = dcData ? 'Data check: nothing that was deleted has come back.' : 'Data check';
+      }
+    }
+
+    function dcRender() {
+      const intro   = document.getElementById('dc-intro');
+      const body    = document.getElementById('dc-body');
+      const checked = document.getElementById('dc-checked');
+      if (!intro || !body) return;
+      const divs = (dcData && dcData.divisions) || [];
+      const withList = divs.filter(d => d.oldList);
+      const without  = divs.filter(d => !d.oldList).map(d => d.label);
+      const listNames = withList.map(d => d.label).join(' and ') || 'Turf';
+      const andJoin = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a.join('');
+
+      intro.innerHTML =
+        `Until the fix for jobs that kept coming back, ${escHtml(listNames)}’s job pages copied from an old list of jobs ` +
+        `(last saved in March 2026) every time they loaded, so a job or entry from that list that was deleted could come back. ` +
+        `What you delete now stays deleted; what came back before is listed here so you can delete it again. ` +
+        `<strong>First make sure no one still has a job page open from before the fix</strong> — reload it, or it can ` +
+        `still put deleted entries back.` +
+        (without.length ? ` ${escHtml(andJoin(without))} never kept that list, so nothing came back there.` : '');
+
+      if (checked) checked.textContent = dcData && dcData.checkedAt ? `Checked ${dcWhen(dcData.checkedAt)}` : '';
+      const exportBtn = document.getElementById('dc-export');
+      const c = dcCounts(dcData);
+      if (exportBtn) exportBtn.disabled = !(c.jobs + c.entries + c.unknown);
+
+      if (!dcData) {
+        body.innerHTML = dcError ? '' : '<div class="mu-note">Checking…</div>';
+        return;
+      }
+      if (!withList.length) {
+        intro.textContent = 'None of your divisions kept the old job list the job pages used to copy from, so nothing can have come back from it.';
+        body.innerHTML = '';
+        return;
+      }
+
+      const many = withList.length > 1;
+      const cell = (label, html, cls) => {
+        const blank = html === '' || html == null;
+        return `<td data-label="${escHtml(label)}"${cls || blank ? ` class="${[cls, blank ? 'is-blank' : ''].filter(Boolean).join(' ')}"` : ''}>${blank ? '' : html}</td>`;
+      };
+      let html = '';
+      withList.forEach(d => {
+        if (many) html += `<div class="mu-group-label">${escHtml(d.label)}</div>`;
+        const nothing = !d.jobs.length && !d.entries.length;
+        if (nothing) {
+          html += `<div class="mu-note">${many ? '' : escHtml(d.label) + ': '}nothing that was deleted has come back.</div>`;
+        }
+
+        if (d.jobs.length) {
+          html += `<div class="mu-group-label">Jobs that came back after being deleted · ${d.jobs.length}</div>
+            <div class="mu-note">Each came back as it was in March 2026, with only the entries it had then. If you meant to delete it,
+              delete it again from ${escHtml(d.label)}’s job list — its entries go with it, and now it stays deleted.</div>
+            <div class="mu-table-wrap"><table class="user-table dc-table dc-jobs">
+              <colgroup><col style="width:24%"><col style="width:11%"><col style="width:11%"><col style="width:22%"><col style="width:9%"><col style="width:10%"><col style="width:13%"></colgroup>
+              <thead><tr><th scope="col">Job</th><th scope="col">Job #</th><th scope="col">Status</th><th scope="col">Came back</th>
+                <th scope="col" class="num">Entries</th><th scope="col" class="num">Labor hrs</th><th scope="col" class="num">Cost</th></tr></thead>
+              <tbody>${d.jobs.map(j => {
+                const back = j.backAt
+                  ? escHtml(dcWhen(j.backAt))
+                  : (j.deletedSeenAt ? `After ${escHtml(dcDate(j.deletedSeenAt))}` : '');
+                const seen = j.deletedSeenAt
+                  ? `<span class="dc-sub">The nightly backup of ${escHtml(dcDate(j.deletedSeenAt))} had it deleted.</span>` : '';
+                return `<tr data-job="${escHtml(j.id)}">
+                  ${cell('Job', escHtml(j.name || '(no name)'), 'dc-first')}
+                  ${cell('Job #', escHtml(j.jobNumber))}
+                  ${cell('Status', escHtml(j.status))}
+                  ${cell('Came back', back + seen)}
+                  ${cell('Entries', j.entries ? dcNum(j.entries) : '0', 'num')}
+                  ${cell('Labor hrs', j.laborHours ? dcNum(j.laborHours) : '', 'num')}
+                  ${cell('Cost', j.entries ? dcMoney(j.cost) : '', 'num')}
+                </tr>`;
+              }).join('')}</tbody>
+            </table></div>`;
+        }
+
+        if (d.entries.length) {
+          const n = d.entries.reduce((s, j) => s + (Number(j.count) || 0), 0);
+          html += `<div class="mu-group-label">Entries that came back after being deleted · ${dcPlural(n, 'entry', 'entries')} on ${dcPlural(d.entries.length, 'job')}</div>
+            <div class="mu-note">The jobs were kept; these entries on them were deleted and put back. To delete one again, find it on
+              that job’s Daily Tracking by its work date, who or what, and hours. Where the same work was entered again it says so:
+              that work is counted twice until one of the two is deleted. An entry you never deleted may only have been late
+              moving over from the old list; leave it.</div>`;
+          if (d.truncated) {
+            html += `<div class="mu-note" style="color:#fbbf24">Only the first ${dcNum(2000)} are listed one by one; the counts and totals are for all of them.</div>`;
+          }
+          d.entries.forEach(j => {
+            html += `<div class="dc-job-head" data-job="${escHtml(j.id)}">${escHtml(j.name || '(no name)')}
+                <span>${[j.jobNumber, j.status, dcPlural(Number(j.count) || 0, 'entry', 'entries'),
+                  j.laborHours ? `${dcNum(j.laborHours)} labor hrs` : '', dcMoney(j.cost)].filter(Boolean).map(escHtml).join(' · ')}</span></div>
+              <div class="mu-table-wrap"><table class="user-table dc-table dc-rows">
+                <colgroup><col style="width:12%"><col style="width:24%"><col style="width:15%"><col style="width:13%"><col style="width:10%"><col style="width:26%"></colgroup>
+                <thead><tr><th scope="col">Work date</th><th scope="col">Who / what</th><th scope="col">Code</th><th scope="col">Hours / qty</th>
+                  <th scope="col" class="num">Cost</th><th scope="col">Put back</th></tr></thead>
+                <tbody>${(j.rows || []).map(r => `<tr data-row="${escHtml(r.rowId)}">
+                    ${cell('Work date', escHtml(dcDay(r.date)), 'dc-first')}
+                    ${cell('Who / what', escHtml(dcWho(r)))}
+                    ${cell('Code', escHtml(dcCode(r)))}
+                    ${cell('Hours / qty', escHtml(dcQty(r)))}
+                    ${cell('Cost', dcMoney(r.cost), 'num')}
+                    ${cell('Put back', escHtml(dcWhen(r.putBackAt)) + (r.twin
+                      ? `<span class="dc-twin">The same work was entered again on ${escHtml(dcDate(r.twin.addedAt))} — counted twice.</span>` : ''))}
+                  </tr>`).join('')}</tbody>
+              </table></div>`;
+          });
+        }
+
+        if (d.unknown.length) {
+          html += `<details class="dc-unknown"><summary class="mu-group-label">Can’t tell · ${dcPlural(d.unknown.length, 'job')}</summary>
+              <div class="mu-note">On the old list with no entries at all, so nothing shows whether one was deleted and came back.
+                If you deleted one of these and it is still there, delete it again.</div>
+              <div class="mu-table-wrap"><table class="user-table dc-table dc-unknown-table">
+                <colgroup><col style="width:50%"><col style="width:25%"><col style="width:25%"></colgroup>
+                <thead><tr><th scope="col">Job</th><th scope="col">Job #</th><th scope="col">Status</th></tr></thead>
+                <tbody>${d.unknown.map(j => `<tr data-job="${escHtml(j.id)}">
+                    ${cell('Job', escHtml(j.name || '(no name)'), 'dc-first')}
+                    ${cell('Job #', escHtml(j.jobNumber))}
+                    ${cell('Status', escHtml(j.status))}
+                  </tr>`).join('')}</tbody>
+              </table></div>
+            </details>`;
+        }
+      });
+      body.innerHTML = html;
+    }
+
+    function dcExport() {
+      const divs = ((dcData && dcData.divisions) || []).filter(d => d.oldList);
+      const jobs = [], rows = [], unknown = [];
+      divs.forEach(d => {
+        d.jobs.forEach(j => jobs.push([d.label, j.name, j.jobNumber, j.status, dcWhen(j.backAt),
+          j.deletedSeenAt ? dcDate(j.deletedSeenAt) : '', j.entries, j.laborHours, j.cost]));
+        d.entries.forEach(j => (j.rows || []).forEach(r => rows.push([d.label, j.name, j.jobNumber, r.date,
+          r.employee, r.equipment, r.material, r.supplier, r.costCode, r.subCode,
+          r.laborHours, r.equipHours, r.quantity, r.unitsPurchased, r.cost, dcWhen(r.putBackAt),
+          r.twin ? dcDate(r.twin.addedAt) : ''])));
+        d.unknown.forEach(j => unknown.push([d.label, j.name, j.jobNumber, j.status]));
+      });
+      if (!jobs.length && !rows.length && !unknown.length) { dcStatus('Nothing to export.', 'err'); return; }
+      const co   = (user && (user.companyName || user.companyCode)) || 'company';
+      const slug = String(co).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'company';
+      _downloadXlsx([
+        { name: 'Jobs back', header: ['Division', 'Job', 'Job #', 'Status', 'Came back', 'Backup had it deleted', 'Entries', 'Labor hrs', 'Cost'],
+          rows: jobs, widths: [10, 30, 12, 12, 22, 20, 9, 10, 12], numeric: [6, 7, 8] },
+        { name: 'Entries back', header: ['Division', 'Job', 'Job #', 'Work date', 'Employee', 'Equipment', 'Material', 'Supplier',
+            'Cost code', 'Sub code', 'Labor hrs', 'Equip hrs', 'Quantity', 'Units purchased', 'Cost', 'Put back', 'Entered again on'],
+          rows, widths: [10, 26, 12, 11, 18, 18, 18, 16, 14, 14, 9, 9, 9, 10, 11, 22, 16], numeric: [10, 11, 12, 13, 14] },
+        { name: 'Can’t tell', header: ['Division', 'Job', 'Job #', 'Status'], rows: unknown, widths: [10, 30, 12, 12] },
+      ], `${slug}-data-check-${_todayStamp()}.xlsx`);
+      dcStatus(`Exported ${dcPlural(jobs.length, 'job')}, ${dcPlural(rows.length, 'entry', 'entries')} and ${dcPlural(unknown.length, 'job')} that can’t be told.`, 'ok');
+    }
 
     // ── Team Directory ──────────────────────────────────────────────────────
     // Names, cell numbers, email addresses and reporting lines, read off the
