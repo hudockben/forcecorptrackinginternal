@@ -119,8 +119,10 @@ assert('Actual Unit Cost is still cost ÷ quantity',
 assert('the summed cost is still computed', /const rtotal {3}= a\.total_cost;/.test(render));
 assert('Bid Qty is still summed across jobs',
   /scBidMap\[sc\]\.qty {3}\+= bq;/.test(src));
+// The sub code goes in through escJs(): it lands in a '…' string of the
+// onclick, where esc() let an apostrophe in it break the button.
 assert('the Scale of Economy hand-off still gets the real running quantity',
-  /_soeSendFromCT\(this,'','\$\{esc\(sc\)\}',\$\{rqty\}/.test(render));
+  /_soeSendFromCT\(this,'','\$\{escJs\(sc\)\}',\$\{rqty\}/.test(render));
 
 console.log('\n[the table is 15 columns wide, everywhere]');
 // Removing Running Total shifted every band and the empty-state row; a stale

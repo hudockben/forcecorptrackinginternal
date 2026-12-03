@@ -15392,14 +15392,14 @@ function projectCardHTML(p) {
           <div class="assign-col-label" style="display:flex;align-items:center;justify-content:space-between">
             <span>Assigned Employees <span style="font-weight:400;color:var(--muted)">(only these will appear in daily tracking dropdowns)</span></span>
             <button class="btn" style="font-size:0.7rem;padding:0.15rem 0.55rem;margin-left:0.5rem;flex-shrink:0"
-              onclick="selectAllProjectAssignment('${p.id}','assigned_employees',[${(lists.employees||[]).map(e=>`'${esc(e.name)}'`).join(',')}],this)">
+              onclick="selectAllProjectAssignment('${p.id}','assigned_employees',[${(lists.employees||[]).map(e=>`'${escJs(e.name)}'`).join(',')}],this)">
               ${(lists.employees||[]).length && (lists.employees||[]).every(e=>(p.assigned_employees||[]).includes(e.name)) ? 'Deselect All' : 'Select All'}
             </button>
           </div>
           <div class="assign-list${_listsLoaded ? '' : ' assign-list-unloaded'}">${(lists.employees||[]).map(emp => `
               <label class="assign-check">
                 <input type="checkbox" ${(p.assigned_employees||[]).includes(emp.name) ? 'checked' : ''}
-                  onchange="toggleProjectAssignment('${p.id}','assigned_employees','${esc(emp.name)}',this.checked)">
+                  onchange="toggleProjectAssignment('${p.id}','assigned_employees','${escJs(emp.name)}',this.checked)">
                 ${esc(emp.name)}${emp.job_class ? ` <span style="color:var(--muted);font-size:0.75rem">(${esc(emp.job_class)})</span>` : ''}
               </label>`).join('')}</div>
         </div>
@@ -15407,14 +15407,14 @@ function projectCardHTML(p) {
           <div class="assign-col-label" style="display:flex;align-items:center;justify-content:space-between">
             <span>Assigned Equipment <span style="font-weight:400;color:var(--muted)">(only these will appear in daily tracking dropdowns)</span></span>
             <button class="btn" style="font-size:0.7rem;padding:0.15rem 0.55rem;margin-left:0.5rem;flex-shrink:0"
-              onclick="selectAllProjectAssignment('${p.id}','assigned_equipment',[${(lists.equipment||[]).map(e=>`'${esc(e.name)}'`).join(',')}],this)">
+              onclick="selectAllProjectAssignment('${p.id}','assigned_equipment',[${(lists.equipment||[]).map(e=>`'${escJs(e.name)}'`).join(',')}],this)">
               ${(lists.equipment||[]).length && (lists.equipment||[]).every(e=>(p.assigned_equipment||[]).includes(e.name)) ? 'Deselect All' : 'Select All'}
             </button>
           </div>
           <div class="assign-list${_listsLoaded ? '' : ' assign-list-unloaded'}">${(lists.equipment||[]).map(eq => `
               <label class="assign-check">
                 <input type="checkbox" ${(p.assigned_equipment||[]).includes(eq.name) ? 'checked' : ''}
-                  onchange="toggleProjectAssignment('${p.id}','assigned_equipment','${esc(eq.name)}',this.checked)">
+                  onchange="toggleProjectAssignment('${p.id}','assigned_equipment','${escJs(eq.name)}',this.checked)">
                 ${esc(eq.name)}${eq.unit_cost ? ` <span style="color:var(--muted);font-size:0.75rem">($${fmt(eq.unit_cost)}/hr)</span>` : ''}
               </label>`).join('')}</div>
         </div>
@@ -19318,7 +19318,7 @@ function renderInventoryTab() {
             style="width:100%;background:transparent;border:none;color:var(--text);font-size:0.8rem;outline:none;padding:0.15rem 0" ${extra}>`;
         // copy-cell button: copies text to clipboard on click
         const ccb = (val) =>
-          `<button onclick="_invCopyCell('${esc(String(val))}')" title="Copy value"
+          `<button onclick="_invCopyCell('${escJs(String(val))}')" title="Copy value"
             style="background:none;border:none;cursor:pointer;color:var(--muted);font-size:0.6rem;padding:0 0.2rem;opacity:0;transition:opacity 0.15s;vertical-align:middle"
             class="inv-cc-btn">&#128203;</button>`;
 
@@ -21088,7 +21088,7 @@ function renderCostTable() {
           onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.7'">✏️</button>
         <button data-sc="${esc(sc)}"
           title="Send to Scale of Economy"
-          onclick="event.stopPropagation();_soeSendFromCT(this,'','${esc(sc)}',${rqty},${rtotal},${a.labor_hours},${a.equip_hours},${bq},${buc})"
+          onclick="event.stopPropagation();_soeSendFromCT(this,'','${escJs(sc)}',${rqty},${rtotal},${a.labor_hours},${a.equip_hours},${bq},${buc})"
           style="margin-left:0.25rem;background:none;border:none;color:#a78bfa;cursor:pointer;font-size:0.78rem;padding:0;line-height:1;vertical-align:middle;opacity:0.7;font-weight:700"
           onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.7'">✦</button>
       </td>
@@ -22139,7 +22139,7 @@ function renderEquipTable() {
 
     return `<tr style="cursor:pointer" data-equip="${esc(name)}" onclick="_equipToggle(this.dataset.equip)">
       <td style="padding:0.35rem 0.5rem;text-align:center;width:32px" onclick="event.stopPropagation()">
-        <input type="checkbox" ${compared?'checked':''} title="Compare" onchange="_equipToggleCompare('${esc(name).replace(/'/g,"\\'")}')">
+        <input type="checkbox" ${compared?'checked':''} title="Compare" onchange="_equipToggleCompare('${escJs(name)}')">
       </td>
       <td style="padding:0.45rem 0.75rem;font-weight:600;color:var(--text)">
         <span style="font-size:0.62rem;color:var(--muted);margin-right:0.35rem">${expanded?'▼':'▶'}</span>${esc(name)}${srcBadge}
@@ -22756,7 +22756,7 @@ function renderLaborTable() {
         </div></td></tr>`;
     }
 
-    return `<tr style="cursor:pointer" onclick="_laborToggle('${esc(name).replace(/'/g,"\\'")}')">
+    return `<tr style="cursor:pointer" onclick="_laborToggle('${escJs(name)}')">
       <td style="padding:0.45rem 0.75rem;font-weight:600;color:var(--text)">
         <span style="font-size:0.62rem;color:var(--muted);margin-right:0.35rem">${expanded?'▼':'▶'}</span>${esc(name)}
       </td>
@@ -27485,7 +27485,7 @@ function renderSubCodePerf() {
       </td>`;
     }
 
-    const mainRow = `<tr style="background:${bg};border-bottom:1px solid var(--border)" ${hasToggle ? `onclick="_scpToggle('${esc(d.sc)}')" style="cursor:pointer;background:${bg};border-bottom:1px solid var(--border)"` : ''}>
+    const mainRow = `<tr style="background:${bg};border-bottom:1px solid var(--border)" ${hasToggle ? `onclick="_scpToggle('${escJs(d.sc)}')" style="cursor:pointer;background:${bg};border-bottom:1px solid var(--border)"` : ''}>
       <td style="padding:0.35rem 0.75rem;font-size:0.82rem;font-weight:600">
         ${hasToggle ? `<span style="display:inline-block;margin-right:0.35rem;transition:transform 0.15s;transform:rotate(${expanded ? '0' : '-90'}deg);font-size:0.7rem">▼</span>` : ''}
         ${esc(d.sc) || '—'}
@@ -29495,10 +29495,12 @@ function renderProductionRateView(projId) {
           <th style="${TH_H('mu')}" title="Similar-size job avg (${_hBandStr}, n=${histCount})">Past Avg</th>
         </tr>`;
 
-      // Safe string for use inside onclick attribute
-      const safeCc = esc(cc).replace(/'/g,"&#39;");
-      const safeSc = esc(sc).replace(/'/g,"&#39;");
-      const safePn = esc(p['project-name'] || '').replace(/'/g,"&#39;");
+      // For the PDF button's onclick, where each lands in a '…' string: the
+      // JS layer is escaped as well as the attribute. An apostrophe (a sub
+      // code such as 6' Chain Link) used to end the string and break it.
+      const safeCc = escJs(cc);
+      const safeSc = escJs(sc);
+      const safePn = escJs(p['project-name'] || '');
 
       subHtml += `
         <div style="margin:0.4rem 0.75rem 0.4rem 1.5rem;border:1px solid var(--border);border-radius:4px;overflow:hidden;">
@@ -29603,7 +29605,7 @@ function exportProdSubCodePDF(panelId, projName, cc, sc) {
     const cs     = cell.colspan ? ` colspan="${cell.colspan}"` : '';
     const rs     = cell.rowspan ? ` rowspan="${cell.rowspan}"` : '';
     const style  = `text-align:${align};${color ? 'color:'+color+';font-weight:700;' : ''}`;
-    return `<${tag}${cs}${rs} style="${style}">${cell.text}</${tag}>`;
+    return `<${tag}${cs}${rs} style="${style}">${esc(cell.text)}</${tag}>`;
   }
 
   let tableHtml = '<table><thead>';
@@ -29622,7 +29624,7 @@ function exportProdSubCodePDF(panelId, projName, cc, sc) {
   dwWrite(win, `<!DOCTYPE html>
 <html><head>
   <meta charset="UTF-8"/>
-  <title>${projName} — ${cc} / ${sc} Production Report</title>
+  <title>${esc(projName)} — ${esc(cc)} / ${esc(sc)} Production Report</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: Arial, sans-serif; font-size: 10px; color: #111; background: #fff; padding: 1rem 1.2rem; }
@@ -29640,8 +29642,8 @@ function exportProdSubCodePDF(panelId, projName, cc, sc) {
     }
   </style>
 </head><body>
-  <h1>${projName}</h1>
-  <h2>${cc} &mdash; ${sc}</h2>
+  <h1>${esc(projName)}</h1>
+  <h2>${esc(cc)} &mdash; ${esc(sc)}</h2>
   <p class="meta">Production Rate Report &nbsp;&bull;&nbsp; Generated ${dateStr}</p>
   ${tableHtml}
   <script>window.onload = function(){ window.print(); }<\/script>
@@ -33828,17 +33830,17 @@ function _ppRenderDayPanel(dateStr, fullEmpList, fullEquipList) {
     ).join('');
     return `<div style="display:flex;align-items:center;gap:0.35rem;margin-bottom:0.2rem;${opac}">
       <label style="display:flex;align-items:center;gap:0.3rem;flex:1;min-width:0">
-        <input type="checkbox" ${checked?'checked':''} onchange="_ppToggleEmployee('${dateStr}','${esc(e)}')" ${dis}>
+        <input type="checkbox" ${checked?'checked':''} onchange="_ppToggleEmployee('${dateStr}','${escJs(e)}')" ${dis}>
         <span class="pp-chip" style="font-size:0.75rem">${esc(e)}</span>
       </label>
-      ${checked ? `<select style="font-size:0.7rem;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:4px;padding:0.1rem 0.25rem;max-width:120px;flex-shrink:0" onchange="_ppSetCrewEquip('${dateStr}','${esc(e)}',this.value)" ${dis}>${eqOpts}</select>` : ''}
+      ${checked ? `<select style="font-size:0.7rem;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:4px;padding:0.1rem 0.25rem;max-width:120px;flex-shrink:0" onchange="_ppSetCrewEquip('${dateStr}','${escJs(e)}',this.value)" ${dis}>${eqOpts}</select>` : ''}
     </div>`;
   }).join('');
 
   const eqRows = fullEquipList.map(e => {
     const checked = (plan.equipment||[]).includes(e);
     return `<label class="pp-check-row" style="${plan.noWork?'opacity:0.4;pointer-events:none':''}">
-      <input type="checkbox" ${checked?'checked':''} onchange="_ppToggleEquipment('${dateStr}','${esc(e)}')" ${plan.noWork?'disabled':''}>
+      <input type="checkbox" ${checked?'checked':''} onchange="_ppToggleEquipment('${dateStr}','${escJs(e)}')" ${plan.noWork?'disabled':''}>
       <span class="pp-chip equip" style="font-size:0.75rem">${esc(e)}</span>
     </label>`;
   }).join('');
@@ -33912,7 +33914,7 @@ function _ppRenderMultiCode(proj, agg, MONTHS, NW_ICONS) {
       else if (hasWork) bg = 'rgba(34,197,94,0.2)';
       const isT = ds===todayStr;
       return `<td style="text-align:center;padding:0.1rem;background:${bg};${isT?'outline:1px solid var(--blue)':''}border-radius:2px;cursor:pointer"
-        onclick="_ppSetBi('${key}');_ppSelectDay('${ds}');_pp.multiCode=false;_ppRender()"
+        onclick="_ppSetBi('${escJs(key)}');_ppSelectDay('${ds}');_pp.multiCode=false;_ppRender()"
         title="${esc((bi.cost_code||'')+(bi.sub_code?' · '+bi.sub_code:''))} · ${ds}">
         <span style="font-size:0.65rem">${hasWork?plan.employees.length:plan.noWork?(NW_ICONS[plan.noWorkReason]||'🚫'):'·'}</span>
       </td>`;
@@ -33920,7 +33922,7 @@ function _ppRenderMultiCode(proj, agg, MONTHS, NW_ICONS) {
     const pct = bidQ > 0 ? Math.min(((done+monthOut)/bidQ)*100,100) : 0;
     return `<tr>
       <td style="padding:0.25rem 0.5rem;font-size:0.75rem;font-weight:600;white-space:nowrap;cursor:pointer"
-        onclick="_ppSetBi('${key}');_pp.multiCode=false;_ppRender()">
+        onclick="_ppSetBi('${escJs(key)}');_pp.multiCode=false;_ppRender()">
         ${esc((bi.cost_code||'')+(bi.sub_code?' · '+bi.sub_code:''))}
       </td>
       <td style="padding:0.25rem 0.5rem;min-width:90px">
@@ -34219,16 +34221,16 @@ function _luciusRenderTable() {
       <td><span class="lucius-surface-badge" style="background:${surfColor}22;color:${surfColor}">${e(surfLabel)}</span></td>
       <td>
         <select class="lucius-popup-status" style="min-width:110px"
-          onchange="_luciusSetFieldStatus('${esc(f.id)}', this.value)">${statusOpts}</select>
+          onchange="_luciusSetFieldStatus('${escJs(f.id)}', this.value)">${statusOpts}</select>
       </td>
       <td style="color:var(--muted);font-size:0.68rem">${e(f.addr)}</td>
       <td style="color:var(--muted)">${e(f.operator)}</td>
       <td style="color:var(--muted);white-space:nowrap">${date}</td>
       <td style="white-space:nowrap">
         <button class="lucius-popup-crm-btn" style="font-size:9px;padding:0.12rem 0.3rem"
-          onclick="_luciusSendToCrm('${esc(f.id)}','company')" title="Add to CRM Companies">+Co</button>
+          onclick="_luciusSendToCrm('${escJs(f.id)}','company')" title="Add to CRM Companies">+Co</button>
         <button class="lucius-popup-crm-btn" style="font-size:9px;padding:0.12rem 0.3rem;margin-left:2px"
-          onclick="_luciusSendToCrm('${esc(f.id)}','opportunity')" title="Add as CRM Opportunity">+Opp</button>
+          onclick="_luciusSendToCrm('${escJs(f.id)}','opportunity')" title="Add as CRM Opportunity">+Opp</button>
       </td>
     </tr>`;
   }).join('');
@@ -34492,13 +34494,13 @@ function _luciusPopupHtml(f, isStale) {
   ).join('');
   rows.push(`<div style="margin-top:6px">
     <label style="font-size:10px;color:#888">Status:</label>
-    <select class="lucius-popup-status" onchange="_luciusSetFieldStatus('${esc(f.id)}', this.value)">${statusOpts}</select>
+    <select class="lucius-popup-status" onchange="_luciusSetFieldStatus('${escJs(f.id)}', this.value)">${statusOpts}</select>
   </div>`);
 
   // CRM buttons
   rows.push(`<div style="margin-top:5px;display:flex;gap:4px">
-    <button class="lucius-popup-crm-btn" onclick="_luciusSendToCrm('${esc(f.id)}','company')">→ CRM Company</button>
-    <button class="lucius-popup-crm-btn" onclick="_luciusSendToCrm('${esc(f.id)}','opportunity')">→ CRM Opp</button>
+    <button class="lucius-popup-crm-btn" onclick="_luciusSendToCrm('${escJs(f.id)}','company')">→ CRM Company</button>
+    <button class="lucius-popup-crm-btn" onclick="_luciusSendToCrm('${escJs(f.id)}','opportunity')">→ CRM Opp</button>
   </div>`);
 
   if (isStale) rows.push(
