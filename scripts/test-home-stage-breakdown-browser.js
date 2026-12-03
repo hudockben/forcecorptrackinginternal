@@ -22,7 +22,10 @@
  *   - a pinned breakdown closes on ✕, Esc, a click elsewhere or a second click
  *     on its figure, and follows its figure through a redraw with the new
  *     numbers;
- *   - a tap opens it on a touch screen, where there is no hover.
+ *   - a tap opens it on a touch screen, where there is no hover;
+ *   - a tile's label too long for one line — Bid to Actual Variance, on a
+ *     narrow tile — takes a second line and leaves its figure level with the
+ *     others of its row.
  *
  * Harness traps (see test-haul-browser.js): served over HTTP, not file://, and
  * fct_division must match the page or it bounces to divisions.html.
@@ -160,6 +163,45 @@ async function centre(page, key) {
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
+// The tiles of every Jobs by Stage & Year strip, in the rows they fall into on
+// the screen: the lines each label takes, the room left over its first line
+// inside its tile, and where its figure stands.
+const stripRows = page => page.evaluate(() => [...document.querySelectorAll('#home-content .stage-strip')].flatMap(strip => {
+  const rows = new Map();
+  for (const tile of strip.querySelectorAll('.home-metric-item')) {
+    const label = tile.querySelector('.home-metric-label');
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const lines = [...range.getClientRects()].filter(r => r.width > 0);
+    const box   = tile.getBoundingClientRect();
+    const row   = Math.round(box.top);
+    if (!rows.has(row)) rows.set(row, []);
+    rows.get(row).push({
+      label: label.textContent.trim(),
+      lines: new Set(lines.map(r => Math.round(r.top))).size,
+      above: Math.round(Math.min(...lines.map(r => r.top)) - box.top),
+      value: Math.round(tile.querySelector('.home-metric-value').getBoundingClientRect().top),
+    });
+  }
+  return [...rows.values()];
+}));
+
+// A label too long for its tile takes a second line, and the figure under it
+// stays level with the others of its row. Pushed down by its label, In
+// Progress's Bid to Actual Variance stood a line below its seven neighbours.
+async function labelsStayLevel(page, where) {
+  const rows  = await stripRows(page);
+  const tiles = rows.flat();
+  const long  = tiles.filter(t => t.lines > 1);
+  ok(`${where}: Bid to Actual Variance takes two lines on a tile too narrow for one (control)`,
+    long.some(t => t.label === 'Bid to Actual Variance') && long.every(t => t.lines === 2), JSON.stringify(long));
+  const off = rows.filter(r => new Set(r.map(t => t.value)).size > 1);
+  ok(`  and every figure stays level with the others of its row (${tiles.length} tiles)`,
+    tiles.length >= 20 && !off.length, JSON.stringify(off));
+  ok('  its first line inside its tile, clear of the top edge',
+    long.length > 0 && long.every(t => t.above >= 3), JSON.stringify(long));
+}
+
 async function run(browser, cfg) {
   console.log(`\n${cfg.file}`);
   const { ctx, page, errors, puts } = await openPage(browser, cfg);
@@ -176,6 +218,10 @@ async function run(browser, cfg) {
   const settle = key => centre(page, key);
   const hover  = async key => { await settle(key); await fig(key).hover(); };
   const click  = async key => { await settle(key); await fig(key).click(); };
+
+  // ── A label on two lines ──
+  // In Progress has eight tiles across: Bid to Actual Variance does not fit one line there.
+  await labelsStayLevel(page, 'eight tiles across');
 
   // ── Every figure adds up ──
   const keys = await page.$$eval('#home-content [data-sb]', els => els.map(e => e.dataset.sb));
@@ -709,7 +755,7 @@ async function run(browser, cfg) {
     const awInvAll = await lineIn('aw|*|invoiced', 'Mt Lebanon');
     ok('  Awarded\'s Invoiced breakdown names what was billed ahead of the work as Invoiced, not Left to Bill',
       !!awInvAll && awInvAll.how.endsWith("Left to Bill is a job's contract value less all it has billed to date, on a job with a contract; a job billed past its contract shows by how much, and takes nothing off another's. "
-        + 'On an awarded job, Invoiced is what was billed before the work started — a school paying ahead.')
+        + 'On an awarded job, Invoiced Revenue is what was billed before the work started — a school paying ahead.')
       && !awInvAll.how.includes('On an awarded job it is'), JSON.stringify(awInvAll && awInvAll.how));
     const awP26 = await lineIn('aw|2026|profit', 'Mt Lebanon');
     ok('  a row of invoices alone lists no job under Projected Profit: Mt Lebanon\'s invoice carries no profit',
@@ -889,6 +935,7 @@ async function run(browser, cfg) {
   await touch.page.locator('#home-content [data-sb="ip|*|actual"]').tap();
   ok('a tap opens the breakdown where there is no hover',
     (await touch.page.locator('.stage-tip.pinned').count()) === 1);
+  await labelsStayLevel(touch.page, 'on a touch screen, the tiles over several rows');
   ok('  with no page errors', !touch.errors.length, touch.errors.join(' | '));
   await touch.ctx.close();
 }

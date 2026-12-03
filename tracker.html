@@ -1667,6 +1667,15 @@
       margin: 0;
       background: transparent;
     }
+    /* A label too long for one line on a narrow tile — Bid to Actual Variance,
+       eight tiles across — takes its second line above the first, in the
+       tile's own padding: the label keeps one line's room, so the figure
+       under it stays level with its neighbours'. */
+    .stage-strip .home-metric-label {
+      display: flex;
+      align-items: flex-end;
+      height: 1lh;
+    }
     .stage-table-wrap { overflow-x: auto; border-top: 1px solid var(--border); }
     .stage-table {
       width: 100%;
@@ -7778,7 +7787,7 @@ function renderHomeTab() {
       tiles: t => [
         { f: 'jobs',     label: 'Completed Jobs', value: t.jobs, style: `color:${statusTextColor('Complete')}`, sub: yearsSpan('done') },
         { f: 'contract', label: 'Contract Value', value: money0(t.contract), style: 'color:var(--blue)', sub: 'completed work' },
-        { f: 'invoiced', label: 'Invoiced Revenue',     value: money0(t.invoiced), style: 'color:#38bdf8', sub: billSub(t) },
+        { f: 'invoiced', label: 'Invoiced Revenue', value: money0(t.invoiced), style: 'color:#38bdf8', sub: billSub(t) },
         { f: 'bid',      label: 'Bid Budget',     value: money0(t.bid), style: 'color:var(--green)', sub: 'with change orders' },
         { f: 'actual',   label: 'Actual Cost',    value: money0(t.actual), style: burnClr(pctOf(t.actual, t.bid)),
           sub: burnSub(t) },
@@ -7798,7 +7807,7 @@ function renderHomeTab() {
       tiles: t => [
         { f: 'jobs',     label: 'Jobs In Progress', value: t.jobs, style: `color:${statusTextColor('In Progress')}`, sub: yearsSpan('ip') },
         { f: 'contract', label: 'Contract Value',   value: money0(t.contract), style: 'color:var(--blue)', sub: 'in progress jobs' },
-        { f: 'invoiced', label: 'Invoiced Revenue',       value: money0(t.invoiced), style: 'color:#38bdf8', sub: billSub(t) },
+        { f: 'invoiced', label: 'Invoiced Revenue', value: money0(t.invoiced), style: 'color:#38bdf8', sub: billSub(t) },
         { f: 'bid',      label: 'Bid Budget',       value: money0(t.bid), style: 'color:var(--green)', sub: 'with change orders' },
         { f: 'actual',   label: 'Actual Spend',     value: money0(t.actual), style: burnClr(pctOf(t.actual, t.bid)),
           sub: burnSub(t) },
@@ -7821,7 +7830,7 @@ function renderHomeTab() {
         { f: 'jobs',     label: 'Awarded Jobs',     value: t.jobs, style: `color:${statusTextColor('Awarded')}`, sub: yearsSpan('aw') },
         { f: 'contract', label: 'Awarded Backlog',  value: money0(t.contract), style: `color:${statusTextColor('Awarded')}`,
           sub: 'won, not started' },
-        { f: 'invoiced', label: 'Invoiced Revenue',       value: money0(t.invoiced), style: 'color:#38bdf8', sub: billedAheadSub(t) },
+        { f: 'invoiced', label: 'Invoiced Revenue', value: money0(t.invoiced), style: 'color:#38bdf8', sub: billedAheadSub(t) },
         { f: 'bid',      label: 'Bid Budget',       value: money0(t.bid), style: 'color:var(--green)', sub: 'with change orders' },
         { f: 'profit',   label: 'Projected Profit', value: profitTile(t), style: posNeg(t.profit), sub: marginSub(t, 'bid margin') },
       ] },
@@ -8520,7 +8529,7 @@ function renderHomeTab() {
       ? "Each job's invoices added up: what it has billed to date. In the rows, each invoice counts in the year it is dated, one with no date with its job."
       : `Each invoice counts in the ${unitOf()} it is dated, whatever ${unitOf()} its job ${st.verb ? st.when : `is ${st.when}`} in — one with no date with its job — so a job billed over several ${unitOf()}s has each one's invoices in it. Where a job's invoices are split, the split is under its name. Invoiced vs Cost, below, has what was billed in each period.`)
       + " Left to Bill is a job's contract value less all it has billed to date, on a job with a contract; a job billed past its contract shows by how much, and takes nothing off another's."
-      + (st.key === 'aw' ? ' On an awarded job, Invoiced is what was billed before the work started — a school paying ahead.' : ''),
+      + (st.key === 'aw' ? ' On an awarded job, Invoiced Revenue is what was billed before the work started — a school paying ahead.' : ''),
   };
   const COST_FIGS = ['actual', 'pct', 'variance', 'profit', 'margin', 'gp'];
   // The figures a part of a contract split by year adds to: its contract and
