@@ -149,9 +149,13 @@ async function readProjectBlobs(sql, companyCode, indexKey, projKeyPrefix, legac
     // Preserve index order (pinned-first / most-recent-first depending on
     // how the home page maintains it) so the executive surfaces the same
     // ordering users see in the tracker.
+    // Not an archived job (tracker.html's archive): it is off the job list,
+    // and so out of this report, Mathis's digests and the nightly job
+    // history, even while an index written by a page that had not read the
+    // archive still names it. Its entries stay for Cost Tracking alone.
     const found = ids
       .map(id => byKey.get(`${companyCode}:${projKeyPrefix}${id}`))
-      .filter(v => v && typeof v === 'object');
+      .filter(v => v && typeof v === 'object' && v.archived !== true);
     // Pinned first inside the window, the way the dashboard orders the same
     // list. Only within what was read: a pinned job older than the window is
     // still outside it, which is why callers that need a job BY NAME must

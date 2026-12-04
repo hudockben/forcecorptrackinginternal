@@ -142,6 +142,7 @@ function makeSandbox(prefix) {
     API_BASE:            '/api',
     fctToken:            'TEST_TOKEN',
     projectsList:        [projects.p1],
+    archivedProjects:    [],     // Turf's archived jobs, listed in the job index beside it
     _lastProjIndexTs:    0,
     _saveProjTimers:     {},
     _projSaveSeq:        0,      // each change to the jobs, numbered (loadProjects)

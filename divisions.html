@@ -5620,7 +5620,8 @@
         if (d.jobs.length) {
           html += `<div class="mu-group-label">Jobs that came back after being deleted · ${d.jobs.length}</div>
             <div class="mu-note">Each came back as it was in March 2026, with only the entries it had then. If you meant to delete it,
-              delete it again from ${escHtml(d.label)}’s job list — its entries go with it, and now it stays deleted.</div>
+              delete it again from ${escHtml(d.label)}’s job list — its entries go with it, and now it stays deleted.${d.division === 'turf'
+              ? ' To take it off the list but keep its production rates in Cost Tracking, archive it instead.' : ''}</div>
             <div class="mu-table-wrap"><table class="user-table dc-table dc-jobs">
               <colgroup><col style="width:24%"><col style="width:11%"><col style="width:11%"><col style="width:22%"><col style="width:9%"><col style="width:10%"><col style="width:13%"></colgroup>
               <thead><tr><th scope="col">Job</th><th scope="col">Job #</th><th scope="col">Status</th><th scope="col">Came back</th>
@@ -5655,9 +5656,15 @@
             html += `<div class="mu-note" style="color:#fbbf24">Only the first ${dcNum(2000)} are listed one by one; the counts and totals are for all of them.</div>`;
           }
           d.entries.forEach(j => {
+            // An archived job is off the job list, its entries kept for Cost
+            // Tracking, where these still count: deleting them means bringing
+            // the job back for a moment.
             html += `<div class="dc-job-head" data-job="${escHtml(j.id)}">${escHtml(j.name || '(no name)')}
-                <span>${[j.jobNumber, j.status, dcPlural(Number(j.count) || 0, 'entry', 'entries'),
+                <span>${[j.jobNumber, j.archived ? 'Archived' : j.status, dcPlural(Number(j.count) || 0, 'entry', 'entries'),
                   j.laborHours ? `${dcNum(j.laborHours)} labor hrs` : '', dcMoney(j.cost)].filter(Boolean).map(escHtml).join(' · ')}</span></div>
+              ${j.archived ? `<div class="mu-note dc-archived-note">This job is archived, and these entries still count in its production rates
+                in Cost Tracking. To delete them, restore the job from Archived jobs, under the job list on ${escHtml(d.label)}’s Project
+                Dashboard, delete them on its Daily Tracking, then archive it again.</div>` : ''}
               <div class="mu-table-wrap"><table class="user-table dc-table dc-rows">
                 <colgroup><col style="width:12%"><col style="width:24%"><col style="width:15%"><col style="width:13%"><col style="width:10%"><col style="width:26%"></colgroup>
                 <thead><tr><th scope="col">Work date</th><th scope="col">Who / what</th><th scope="col">Code</th><th scope="col">Hours / qty</th>
@@ -5700,7 +5707,7 @@
       divs.forEach(d => {
         d.jobs.forEach(j => jobs.push([d.label, j.name, j.jobNumber, j.status, dcWhen(j.backAt),
           j.deletedSeenAt ? dcDate(j.deletedSeenAt) : '', j.entries, j.laborHours, j.cost]));
-        d.entries.forEach(j => (j.rows || []).forEach(r => rows.push([d.label, j.name, j.jobNumber, r.date,
+        d.entries.forEach(j => (j.rows || []).forEach(r => rows.push([d.label, j.archived ? `${j.name} (archived)` : j.name, j.jobNumber, r.date,
           r.employee, r.equipment, r.material, r.supplier, r.costCode, r.subCode,
           r.laborHours, r.equipHours, r.quantity, r.unitsPurchased, r.cost, dcWhen(r.putBackAt),
           r.twin ? dcDate(r.twin.addedAt) : ''])));

@@ -106,7 +106,9 @@ const comboBlock = src => {
 /* The server: each job as stored, by id — a job deleted is null there, as
    deleteProject leaves it, and a read hands that null back. A PUT stores it
    whole; a PATCH merges its fields in, as `value || fields` does, and into
-   nothing else: a job deleted, or not there at all, answers 404. `fails`
+   nothing else: a job deleted, or not there at all, answers 404; and into an
+   archived job only under the archive the PATCH names (archivedAs), a job
+   restored or archived again since answering 409, as the real one does. `fails`
    maps a job id to how many of its PATCHes fail; `lose`, to how many land
    with their answer lost on the way back — the connection gone; `readFails`
    fails every read while set, `readFailsNext` the next that many. */
@@ -128,12 +130,14 @@ function load(env = {}) {
   const log = { order: [], banners: [], alerts: [], asked: [], refused: [], stamps: 0 };
   const els = env.els || {};
   let n = 0;
-  const box = { projects: env.projects || Object.values(server.blobs).map(clone), loaded: env.loaded !== false };
+  const box = { projects: env.projects || Object.values(server.blobs).map(clone), loaded: env.loaded !== false,
+                archived: env.archived || [] };
   const out = env.out || {};
   const timers = env.timers || {};
   const api = new Function('perm', 'box', 'document', 'uid', 'confirm', 'alert', 'CSS', 'dailyRowCost', '_unloadedSaveRefused',
                            'window', 'localStorage', '_bidSavesOut', '_saveProjTimers', 'hooks', 'setTimeout', 'fetch', 'clearTimeout', `
     let projectsList = box.projects;
+    let archivedProjects = box.archived;
     let _projectsLoaded = box.loaded;
     let _projSaveSeq = 0;
     const PROJECTS_KEY = 'fct_projects@T', API_BASE = '/api', fctToken = 't';
@@ -170,7 +174,8 @@ function load(env = {}) {
              loads: () => hooks.loads, redraws: () => hooks.redraws,
              _invComboSiblings, _invComboContract, _invBlockHTML, _invLines, _invTotal, invSet, invDel,
              seq: () => _projSaveSeq, saving: () => _invComboSaving, jobs: () => projectsList,
-             setJobs: list => { projectsList = list; }, setLoaded: v => { _projectsLoaded = v; } };`)(
+             setJobs: list => { projectsList = list; }, setLoaded: v => { _projectsLoaded = v; },
+             archived: () => archivedProjects, setArchived: list => { archivedProjects = list; } };`)(
     env.perm || { canEdit: true }, box,
     { getElementById: id => els[id] || null, get activeElement() { return env.active || null; }, body: {}, querySelector: () => (env.dialogOpen ? {} : null) },
     () => 'new' + (++n),
@@ -212,10 +217,14 @@ function load(env = {}) {
     (url, init) => {
       const id = decodeURIComponent(String(url).replace(/^.*\/data\/fct_project_/, ''));
       log.order.push('patch:' + id);
-      server.log.push({ id, fields: JSON.parse(init.body).fields });
+      const body = JSON.parse(init.body);
+      server.log.push({ id, fields: body.fields, ...(body.archivedAs !== undefined ? { archivedAs: body.archivedAs } : {}) });
       if (server.fails[id] > 0) { server.fails[id]--; return Promise.resolve({ ok: false, status: 500 }); }
       const b = server.blobs[id];
       if (!b || typeof b !== 'object' || Array.isArray(b)) return Promise.resolve({ ok: false, status: 404 });
+      if (b.archived === true ? body.archivedAs !== b.archivedAt : !!body.archivedAs) {
+        return Promise.resolve({ ok: false, status: 409, json: () => Promise.resolve({ error: 'Archived' }) });
+      }
       Object.assign(b, clone(JSON.parse(init.body).fields));
       if (server.lose[id] > 0) { server.lose[id]--; return Promise.reject(new TypeError('Failed to fetch')); }
       return Promise.resolve({ ok: true, status: 200 });
@@ -1526,6 +1535,92 @@ for (const file of ['tracker.html', 'paving.html']) {
   const src2 = src.slice(src.indexOf('  const ivJobs = yr => {'), src.indexOf('  const invTipHTML = (yr, field, full) => {'));
   check('  the breakdown gathers each job\'s keys, and its foot counts distinct ones',
     () => /r\.keys\.push\(\.\.\.\(j\.keys \|\| \[\]\)\)/.test(src2) && src.includes(": k === 'diff' ? signed(sum('diff')) : new Set(list.flatMap(j => j.keys || [])).size);"));
+}
+
+// ── A job it covers archived ────────────────────────────────────────────────
+// Archive Job keeps the record, marked archived, off the job list. Its
+// dialog says a combined invoice it carries a share of reads short on the
+// jobs left until it is shared again among them (open it from one of them and
+// Save), or the job is restored. That Save stopped as "a job this invoice
+// covers was added on another computer" every time, and a delete left the
+// archived job's share on it, refused, named "Untitled Project".
+console.log('\n══════════ a job it covers archived ══════════');
+{
+  const AS = '2026-12-03T15:00:00.000Z';
+  // The server archives job `id`; the page holds it archived, off its job
+  // list — or, `stale`, has not read the archive yet.
+  const archive = (I, id, stale) => {
+    Object.assign(I.server.blobs[id], { archived: true, archivedAt: AS, archivedBy: 'Office' });
+    if (stale) return;
+    I.setArchived([...I.archived(), clone(I.server.blobs[id])]);
+    I.setJobs(I.jobs().filter(p => p.id !== id));
+  };
+  const shareOn = (S, id) => (S.blobs[id].invoices || []).filter(l => l.combo).map(l => Number(l.amount));
+  const made = async (parts, total) => {
+    const S = makeServer(jobs4());
+    const I = load({ server: S });
+    await I._invComboSave({ ...NEW }, parts, F({ total, by: 'hand' }));
+    reread(I);
+    return { S, I };
+  };
+  const edit = I => editOf(I, 'bb', (I.jobs().find(p => p.id === 'bb').invoices || []).find(l => l.combo).id);
+  const three = [{ id: 'bb', amount: 100 }, { id: 'sb', amount: 100 }, { id: 'sc', amount: 100 }];
+  {
+    const { S, I } = await made(three, 300);
+    archive(I, 'sc');
+    const res = await I._invComboSave(edit(I), [{ id: 'bb', amount: 150 }, { id: 'sb', amount: 150 }], F({ total: 300, by: 'hand' }));
+    check('shared again among the jobs left, as the archive\'s dialog says: saved — not stopped as a job added on another computer',
+      () => res.done && !res.stop && !I.log.alerts.length, () => JSON.stringify(res));
+    check('  the jobs left carry $150 each on the server, and the archived job\'s share is taken off it',
+      () => same(shareOn(S, 'bb'), [150]) && same(shareOn(S, 'sb'), [150]) && same(shareOn(S, 'sc'), []),
+      () => JSON.stringify([shareOn(S, 'bb'), shareOn(S, 'sb'), shareOn(S, 'sc')]));
+    check('  the change to it named its archive, and it is still archived as it was',
+      () => S.log.some(e => e.id === 'sc' && e.archivedAs === AS) && S.log.filter(e => e.id !== 'sc').every(e => e.archivedAs === undefined)
+        && S.blobs.sc.archived === true && S.blobs.sc.archivedAt === AS, () => JSON.stringify(S.log.map(e => [e.id, e.archivedAs])));
+    check('  no banner, and $300 billed in all', () => !I.log.banners.length && billed(S) === 300, () => I.log.banners.join(' | ') + ' ' + billed(S));
+  }
+  {
+    const { S, I } = await made([{ id: 'bb', amount: 100 }, { id: 'sc', amount: 100 }], 200);
+    archive(I, 'sc');
+    const res = await I._invComboSave(edit(I), [{ id: 'bb', amount: 200 }], F({ total: 200, by: 'hand' }));
+    check('one job left: it takes the whole invoice, its archived partner\'s share taken off',
+      () => res.done && same(shareOn(S, 'bb'), [200]) && same(shareOn(S, 'sc'), []), () => JSON.stringify({ res, bb: shareOn(S, 'bb'), sc: shareOn(S, 'sc') }));
+  }
+  {
+    const { S, I } = await made(three, 300);
+    archive(I, 'sc');
+    const res = await I._invComboDelete(edit(I));
+    check('deleted: off every job, the archived one too, with no banner',
+      () => res.done && !(res.failed || []).length && ['bb', 'sb', 'sc'].every(id => !shareOn(S, id).length) && !I.log.banners.length,
+      () => JSON.stringify({ res, banners: I.log.banners, sc: shareOn(S, 'sc') }));
+    check('  the job is still archived', () => S.blobs.sc.archived === true && S.blobs.sc.archivedAt === AS);
+  }
+  {
+    const { S, I } = await made(three, 300);
+    archive(I, 'sc', true);
+    const res = await I._invComboSave(edit(I), [{ id: 'bb', amount: 90 }, { id: 'sb', amount: 110 }, { id: 'sc', amount: 100 }], F({ total: 300, by: 'hand', note: 'x' }));
+    check('a page that has not read the archive: its change to the archived job refused, named on the banner',
+      () => (res.failed || []).includes('sc') && S.blobs.sc.archived === true && (S.blobs.sc.invoices || []).every(l => !l.combo || l.note !== 'x')
+        && I.log.banners.some(b => /Hempfield Soccer/.test(b)), () => JSON.stringify({ res, banners: I.log.banners }));
+  }
+  for (const [what, since] of [['archived again', b => { b.archivedAt = '2026-12-04T09:00:00.000Z'; }],
+                               ['restored', b => { b.archived = false; b.restoredAt = '2026-12-04T09:00:00.000Z'; }]]) {
+    const { S, I } = await made(three, 300);
+    archive(I, 'sc');
+    since(S.blobs.sc);
+    const res = await I._invComboSave(edit(I), [{ id: 'bb', amount: 150 }, { id: 'sb', amount: 150 }], F({ total: 300, by: 'hand' }));
+    check(`the job ${what} on another computer since this page read it: the page is behind, nothing written`,
+      () => res.stop === 'behind' && same(shareOn(S, 'bb'), [100]) && same(shareOn(S, 'sc'), [100]), () => JSON.stringify(res));
+  }
+  {
+    const { S, I } = await made(three, 300);
+    archive(I, 'sc');
+    S.fails.sc = 5;
+    const res = await I._invComboDelete(edit(I));
+    check('a delete that could not reach the archived job names it on the banner, not as an untitled job',
+      () => (res.failed || []).includes('sc') && I.log.banners.some(b => /not taken off Hempfield Soccer/.test(b)) && !I.log.banners.some(b => /Untitled/.test(b)),
+      () => JSON.stringify({ res, banners: I.log.banners }));
+  }
 }
 
 // ── A phone's daily entry ───────────────────────────────────────────────────

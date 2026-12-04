@@ -136,10 +136,15 @@ async function checkDivision(sql, co, d) {
   };
 
   // Their records now. A deleted job's is JSON null; only a job whose record
-  // is a job again can have come back.
+  // is a job again can have come back. An archived job (tracker.html) is off
+  // the job list by choice, its entries kept so its production rates count in
+  // Cost Tracking. Archiving one that came back whole is choosing to keep it,
+  // so it is not listed as come back. But entries that came back on it are
+  // still counted there, so those are listed, marked archived.
   const ids = [...oldOf.keys()];
   const recs = await sql`
     SELECT key, jsonb_typeof(value) AS type,
+           COALESCE(value->'archived' = 'true'::jsonb, false) AS archived,
            value->>'project-name' AS name, value->>'job-number' AS job_number, value->>'status' AS status
     FROM app_data
     WHERE key = ANY(${ids.map(id => recordPrefix + id)})
@@ -210,11 +215,17 @@ async function checkDivision(sql, co, d) {
       name:      rec.name || old.name || '',
       jobNumber: rec.job_number || old.job_number || '',
       status:    rec.status || '',
+      archived:  Boolean(rec.archived),
     };
     const back = s ? s.back : 0;
     const allBack = Boolean(s) && back > 0 && s.moved === 0
       && !(s.first_new && time(s.first_new) < time(s.first_back));
-    if (allBack || deletedSeen) {
+    if (job.archived) {
+      // Kept by choice: only entries that came back on a job kept since.
+      if (!(allBack || deletedSeen) && back > 0) {
+        entryJobs.push({ ...job, count: back, laborHours: num(s.back_hours), cost: cents(s.back_cost) });
+      }
+    } else if (allBack || deletedSeen) {
       out.jobs.push({
         ...job,
         backAt:        back ? iso(s.first_back) : null,

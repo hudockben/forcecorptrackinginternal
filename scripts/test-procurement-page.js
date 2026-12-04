@@ -149,8 +149,17 @@ console.log('\n[tracker.html — wiring]');
   assert('a send lands the user on the tab',
     /window\.addEventListener\('fct:procurement-sent', \(\) => \{[\s\S]*?if \(bidViewProjId\) closeBidView\(\);[\s\S]*?\.tab-btn\[data-tab="procurement"\][\s\S]*?btn\.click\(\);/.test(SRC));
 
-  const del = SRC.slice(SRC.indexOf("confirm.addEventListener('click', () => {", SRC.indexOf('drDeleteByProject(id)') - 400));
-  const delBody = del.slice(0, del.indexOf('renderProjectsTab();'));
+  // The delete is _deleteJobEverywhere's where the page has it, which the
+  // delete dialog's confirm and the archive's Delete for Good both call; before
+  // the archive, it was written out in the dialog's confirm.
+  const everywhere = /function _deleteJobEverywhere\(/.test(SRC);
+  const del = SRC.slice(SRC.indexOf("confirm.addEventListener('click', () => {",
+    everywhere ? SRC.indexOf('function deleteProject(') : SRC.indexOf('drDeleteByProject(id)') - 400));
+  const confirmBody = del.slice(0, del.indexOf('renderProjectsTab();'));
+  const delBody = everywhere ? requireFn(SRC, '_deleteJobEverywhere') : confirmBody;
+  if (everywhere) {
+    assert('the delete dialog\'s confirm deletes the job everywhere (_deleteJobEverywhere)', /_deleteJobEverywhere\(id, /.test(confirmBody), confirmBody.slice(0, 300));
+  }
   assert('deleting a job soft-deletes its Procurement rows',
     /fetch\(`\$\{API_BASE\}\/procurement\?division=\$\{PROC_DIVISION\}&project_id=\$\{encodeURIComponent\(id\)\}`, \{\s*method: 'DELETE'/.test(delBody));
   assert('  and says so in the console when that fails',

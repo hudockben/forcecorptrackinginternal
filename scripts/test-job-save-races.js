@@ -235,16 +235,22 @@ const FNS = ['apiGetChecked', 'apiGet', 'apiBatchGetChecked', 'apiBatchGet', 'ap
   '_invAmount', '_invCents', '_invDate', '_invLines', '_invTotal', '_invOwn', '_invSync', '_invMoney', 'invDel', 'invSet', 'fmt'];
 function makePage(file, server) {
   const src = read(file);
-  const own = file === 'tracker.html' ? ['_bidSaveOut', '_putProjectThenRenamedLines'] : ['_projSaveOut'];
+  // Turf's archived jobs (archivedProjects): read beside the job list, and
+  // listed beside it in the job index.
+  // A job deleted through its dialog goes by _deleteJobEverywhere, the dialog
+  // laid over the screen (_jobDialogFit).
+  const ARCHIVE_FNS = ['_isArchivedJob', '_archivedIdsOf', '_archivedTaken', '_deleteJobEverywhere', '_jobDialogFit'];
+  const own = file === 'tracker.html' ? ['_bidSaveOut', '_putProjectThenRenamedLines', ...ARCHIVE_FNS] : ['_projSaveOut'];
   // A page from before what goes as keepalive was counted has no
   // _keepaliveTake: run without it, its keepalive scenarios fail rather than
-  // the whole run.
-  const absent = n => n === '_keepaliveTake' && !/function _keepaliveTake\(/.test(src);
+  // the whole run. One from before the archive has none of its helpers.
+  const absent = n => (n === '_keepaliveTake' || ARCHIVE_FNS.includes(n)) && !new RegExp(`function ${n}\\(`).test(src);
   const code = [...FNS, ...own].map(n => (absent(n) ? '' : extractFunction(src, n))).join('\n') + '\n' + extractConst(src, 'INV_LEGACY_ID')
     + '\n' + extractConst(src, '_PROJ_RETRY_MS');
   return new Function('fetch', `
     const API_BASE = '/api', fctToken = 't', PROJECTS_KEY = 'pk';
     let projectsList = [], _projectsLoaded = false, _lastProjIndexTs = 0, _lastIndexSig = null, _projSaveSeq = 0;
+    let archivedProjects = [];
     let activeTab = 'info', bidFilters = {}, bidViewProjId = null;
     const localStorage = { m: {}, getItem(k) { return k in this.m ? this.m[k] : null; }, setItem(k, v) { this.m[k] = String(v); } };
     const _saveProjTimers = {}, _biSaveTimers = {}, _biSavePending = {}, _bidSavesOut = {}, _bidRenamedLines = {};
@@ -285,6 +291,8 @@ function makePage(file, server) {
     const document = { getElementById: () => el(), querySelector: () => null, activeElement: null,
       createElement: () => (dialog = el()), body: { appendChild() {} } };
     const console = { log() {}, warn() {}, error() {} };
+    // No visualViewport: the dialog's overlay is left as laid out (_jobDialogFit).
+    const window = {};
     ${code}
     return {
       boot: () => loadProjects(),

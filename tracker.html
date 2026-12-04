@@ -1180,6 +1180,45 @@
       font-size: 0.85rem; background: var(--surface); border: 1px solid var(--border);
       border-radius: 8px;
     }
+    /* ── Archived jobs (archivedProjects), under the job list ── */
+    .proj-archive { margin-top: 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+    .proj-archive > summary {
+      cursor: pointer; list-style: none; display: flex; align-items: center; gap: 0.5rem;
+      padding: 0.85rem 1.25rem; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.06em;
+      text-transform: uppercase; color: var(--muted);
+    }
+    .proj-archive > summary::-webkit-details-marker { display: none; }
+    .proj-archive > summary::before { content: '▸'; display: inline-block; transition: transform 0.15s; }
+    .proj-archive[open] > summary::before { transform: rotate(90deg); }
+    .proj-archive > summary:hover { color: var(--text); }
+    .pa-count { font-weight: 400; letter-spacing: 0; text-transform: none; }
+    .proj-archive-note { margin: 0; padding: 0 1.25rem 0.8rem; font-size: 0.75rem; line-height: 1.5; color: var(--muted); }
+    .pa-row {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem;
+      padding: 0.75rem 1.25rem; border-top: 1px solid var(--border);
+    }
+    .pa-main { flex: 1 1 16rem; min-width: 0; }
+    .pa-name { font-size: 0.88rem; font-weight: 700; color: var(--text); overflow-wrap: anywhere; }
+    .pa-meta { font-size: 0.72rem; color: var(--muted); margin-top: 0.15rem; overflow-wrap: anywhere; }
+    .pa-acts { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+    .pa-acts .btn { padding: 0.35rem 0.8rem; font-size: 0.72rem; }
+    .pa-empty { padding: 0.75rem 1.25rem; border-top: 1px solid var(--border); font-size: 0.78rem; color: var(--muted); }
+    /* Its dialogs: Archive, Restore, Delete for good, and Delete Project's. */
+    .modal.job-arc-modal { width: 28rem; max-width: calc(100% - 1rem); max-height: calc(100% - 1rem); }
+    .job-arc-lead { margin: 0 0 0.75rem; color: var(--text); font-size: 0.85rem; line-height: 1.5; }
+    .job-arc-lead strong { color: #fff; }
+    .job-arc-text { margin: 0 0 0.75rem; color: var(--muted); font-size: 0.8rem; line-height: 1.5; }
+    .job-arc-text strong { color: #fff; }
+    .job-arc-warn { margin: 0 0 0.75rem; color: var(--yellow); font-size: 0.8rem; line-height: 1.5; }
+    .job-arc-input {
+      width: 100%; box-sizing: border-box; background: #111; border: 1px solid #444; color: #fff;
+      padding: 0.45rem 0.6rem; border-radius: 4px; font-size: 0.85rem; outline: none;
+    }
+    .job-arc-status { min-height: 1.1em; margin-top: 0.6rem; font-size: 0.78rem; line-height: 1.4; color: var(--yellow); }
+    .job-arc-status:empty { margin-top: 0; min-height: 0; }
+    .job-arc-foot { margin-top: 1rem; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
+    .job-arc-foot .btn:disabled { opacity: 0.4; cursor: default; }
+    .job-arc-instead { margin-right: auto; }
 
     /* ── Buttons ── */
     .btn {
@@ -5889,6 +5928,9 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
       p.classList.toggle('active', p.id === 'tab-' + activeTab));
     renderHeaderActions();
     if (activeTab === 'home')     renderHomeTab();
+    // Drawn at boot only, it kept the rows in hand then — the last 90 days,
+    // before the older ones landed — until a filter was changed.
+    if (activeTab === 'cost')     renderCostTable();
     if (activeTab === 'info')     renderProjectInfoComputed();
     if (activeTab === 'supplier') renderSupplierTab();
     if (activeTab === 'po')       renderPOTab();
@@ -9702,6 +9744,35 @@ const PROJECTS_KEY = 'fct_projects' + _FCT_CACHE_SCOPE;
 const INFO_KEY_LEGACY = 'fct_project_info'; // for migration only
 
 let projectsList = [];
+// The archived jobs: taken off the job list, with their bid and daily entries
+// kept, so their production rates still count in Cost Tracking and in the
+// benchmarks that read them (Past Avg UC, Scale of Economy, the Schedule
+// Estimator, the historical figures of the Daily Summary and the production
+// rate view) — and nowhere else: not on Home, Financials, the schedules, the
+// pickers or the job list, which all read projectsList alone. Each keeps its
+// record, marked archived (archivedAt names the archive, archivedBy says
+// who), and the job index lists it under `archived` beside the jobs' `ids`.
+// The record's mark is what counts (_isArchivedJob): an index written by a
+// page that had not read the archive is put right by it. Read only here: a
+// job is changed again once it is restored.
+let archivedProjects = [];
+function _isArchivedJob(p) { return Boolean(p) && typeof p === 'object' && p.archived === true; }
+/** The archived jobs' ids the job index lists, or none. */
+function _archivedIdsOf(raw) {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) && Array.isArray(raw.archived)
+    ? raw.archived.filter(Boolean) : [];
+}
+function getArchivedProj(id) { return archivedProjects.find(p => p.id === id); }
+// An archived job read from storage, taken as loadProjects takes a job: with
+// a list for its rows, none of them read here yet.
+function _archivedTaken(p) {
+  if (!Array.isArray(p.dailyRows)) p.dailyRows = [];
+  delete p._drFullLoaded;
+  return p;
+}
+// The jobs whose daily rows the row loader holds (_loadAndMigrateDailyRows):
+// the job list's, and the archived jobs', whose rows Cost Tracking counts.
+function _drJobs() { return projectsList.concat(archivedProjects); }
 // Whether the job list in hand is the server's. Until a read of the job index
 // has been answered it is this browser's copy — drawn at boot so the home tab
 // shows at once, or kept after a read that failed — and that copy can be a day
@@ -9843,6 +9914,8 @@ function _retryLoadProjects() {
     await _loadAllBidCsCompletion();
     if (activeTab === 'home') _homeRedrawData();
     if (activeTab === 'info') renderProjectInfoComputed();
+    // Cost Tracking is drawn once the older rows have landed (_redrawJobFigures),
+    // as after the jobs poll's reload.
     if (activeTab === 'procurement') _procRerender();
   }, _PROJ_RETRY_MS[Math.min(_projRetries, _PROJ_RETRY_MS.length - 1)]);
 }
@@ -9865,6 +9938,9 @@ function _redrawJobFigures() {
   }
   if (activeTab === 'home') _homeRedrawData();
   if (activeTab === 'info') renderProjectInfoComputed();
+  // Cost Tracking's production rates, the older rows in (renderCostTable
+  // keeps the sub codes opened to their jobs open).
+  if (activeTab === 'cost') renderCostTable();
 }
 
 /* The Home tab drawn again for jobs or rows that changed under it: the older
@@ -9925,10 +10001,13 @@ async function loadProjects() {
   if (!_indexGot.ok) return _projectsReadFailed();
   const _indexRaw = _indexGot.value;
   const index = Array.isArray(_indexRaw) ? _indexRaw : (Array.isArray(_indexRaw?.ids) ? _indexRaw.ids : null);
+  // The archived jobs, listed beside the jobs (archivedProjects).
+  const archivedIndex = _archivedIdsOf(_indexRaw);
 
-  if (Array.isArray(index) && index.length) {
-    // Batch-load all project blobs in one request instead of N individual fetches
-    const projKeys = index.map(id => 'fct_project_' + id);
+  if (Array.isArray(index) && (index.length || archivedIndex.length)) {
+    // Batch-load all project blobs in one request instead of N individual
+    // fetches — the archived jobs' with them, read the same way.
+    const projKeys = [...new Set([...index, ...archivedIndex])].map(id => 'fct_project_' + id);
     const batchGot = await apiBatchGetChecked(projKeys);
     // Failed, the jobs below would be this browser's copies, taken as the server's.
     if (!batchGot.ok) return _projectsReadFailed();
@@ -9950,8 +10029,15 @@ async function loadProjects() {
     let _serverLoaded = 0;
     const _missingBlobIds = [];
     const results = [];
+    // Each job by its record's archive mark, wherever the index lists it: a
+    // page that had not read an archive, or a restore, wrote the index from
+    // its own lists, and the record says which the job is now.
+    const archivedResults = [];
+    const _listed = new Set();
     index.forEach(id => {
+      _listed.add(id);
       const blob = batchResult['fct_project_' + id];
+      if (_isArchivedJob(blob)) { archivedResults.push(blob); _serverLoaded++; return; }
       if (blob && typeof blob === 'object' && !Array.isArray(blob)) { results.push(blob); _serverLoaded++; return; }
       // Deleted: deleteProject leaves null there, which the read hands back —
       // not a blob that never landed, which the read leaves out. Taken for
@@ -9961,11 +10047,21 @@ async function loadProjects() {
       if (Object.prototype.hasOwnProperty.call(batchResult, 'fct_project_' + id)) return;
       if (_lsById[id]) { results.push(_lsById[id]); _missingBlobIds.push(id); }
     });
+    archivedIndex.forEach(id => {
+      if (_listed.has(id)) return;
+      _listed.add(id);
+      const blob = batchResult['fct_project_' + id];
+      if (!blob || typeof blob !== 'object' || Array.isArray(blob)) return;
+      _serverLoaded++;
+      // Restored since the index was written: a job again, at the end of the list.
+      (_isArchivedJob(blob) ? archivedResults : results).push(blob);
+    });
     // The jobs these replace, for their history (_loadAndMigrateDailyRows).
     const _replaced = new Map(projectsList.map(p => [p.id, p]));
     projectsList = results;
     _projectsLoaded = true;
     projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
+    archivedProjects = archivedResults.map(_archivedTaken);
     // Re-save recovered blobs only when the batch fetch clearly succeeded (at
     // least one blob came back). If none came back, the request itself likely
     // failed transiently — keep the local copies on screen but don't risk
@@ -10000,7 +10096,16 @@ async function loadProjects() {
     // Pass 2 — orphan project IDs in the daily_tracking DB (covers post-migration projects
     //           whose individual fct_project_* blobs still exist but were dropped from the index).
     const _preRecoveryCount = projectsList.length;
-    const _recoveredIds     = new Set(projectsList.map(p => p.id));
+    const _preArchivedCount = archivedProjects.length;
+    const _recoveredIds     = new Set([...projectsList, ...archivedProjects].map(p => p.id));
+    // An archived job one of the passes below finds — its record kept, the
+    // index's list of them written without it by a page that had not read the
+    // archive — goes back on that list, not the job list: put on the job list,
+    // a job taken off it came back.
+    const _archivedBack = p => {
+      archivedProjects.push(_archivedTaken(p));
+      _recoveredIds.add(p.id);
+    };
     try {
       const legacy = await apiGet('fct_projects');
       const olds = (Array.isArray(legacy) ? legacy : []).filter(p => p && p.id && !_recoveredIds.has(p.id));
@@ -10029,6 +10134,7 @@ async function loadProjects() {
         const batch = await apiBatchGet(orphanIds.map(id => 'fct_project_' + id));
         orphanIds.forEach(id => {
           const p = batch['fct_project_' + id];
+          if (_isArchivedJob(p) && p.id) { _archivedBack(p); return; }
           if (p && typeof p === 'object' && p.id) {
             if (!Array.isArray(p.dailyRows)) p.dailyRows = [];
             delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
@@ -10059,6 +10165,7 @@ async function loadProjects() {
           const batch = await apiBatchGet(missingIds.map(id => 'fct_project_' + id));
           missingIds.forEach(id => {
             const p = batch['fct_project_' + id];
+            if (_isArchivedJob(p) && p.id) { _archivedBack(p); return; }
             if (p && typeof p === 'object' && p.id) {
               if (!Array.isArray(p.dailyRows)) p.dailyRows = [];
               delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
@@ -10069,8 +10176,9 @@ async function loadProjects() {
         }
       }
     } catch (e) { console.warn('[recovery] blob key scan failed:', e.message); }
-    if (projectsList.length > _preRecoveryCount) {
-      console.log('[recovery] restored', projectsList.length - _preRecoveryCount, 'missing project(s)');
+    if (projectsList.length > _preRecoveryCount || archivedProjects.length > _preArchivedCount) {
+      if (projectsList.length > _preRecoveryCount) console.log('[recovery] restored', projectsList.length - _preRecoveryCount, 'missing project(s)');
+      if (archivedProjects.length > _preArchivedCount) console.log('[recovery] listed', archivedProjects.length - _preArchivedCount, 'archived job(s) the index had left out');
       await _loadAndMigrateDailyRows();
       projectsList.slice(_preRecoveryCount).forEach(p => apiPut('fct_project_' + p.id, _projBlob(p)));
       saveProjectIndex();
@@ -10153,17 +10261,21 @@ async function loadProjects() {
       const batchGot = await apiBatchGetChecked(ids.map(id => 'fct_project_' + id));
       if (!batchGot.ok) return _projectsReadFailed();
       const batch = batchGot.values;
-      const rescued = ids
+      const found = ids
         .map(id => batch['fct_project_' + id])
         .filter(p => p && typeof p === 'object' && p.id);
-      if (rescued.length) {
+      // An archived job's record is kept with its mark: it goes back on the
+      // index's list of archived jobs, not on the job list.
+      const rescued = found.filter(p => !_isArchivedJob(p));
+      if (found.length) {
         if (_overtaken()) return false;
         loadProjects._taken = _readNo;
-        console.warn('[recovery] project index was empty —', rescued.length,
+        console.warn('[recovery] project index was empty —', found.length,
           'project blob(s) still on the server; restoring and rewriting the index');
         projectsList = rescued;
         _projectsLoaded = true;
         projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
+        archivedProjects = found.filter(_isArchivedJob).map(_archivedTaken);
         await _loadAndMigrateDailyRows();
         saveProjectIndex();
         loadProjects._wrote = _lastProjIndexTs;
@@ -10179,6 +10291,7 @@ async function loadProjects() {
   if (_overtaken()) return false;
   loadProjects._taken = _readNo;
   projectsList = [];
+  archivedProjects = [];
   _projectsLoaded = true;
   // The server has said the division has no job (a listing that failed has
   // returned above): this browser's copy says so too. Kept, it drew the
@@ -10267,14 +10380,16 @@ async function _loadAndMigrateDailyRows(opts) {
     if (!rows.length) return;
     const merge = options && options.merge;
     const projectsInDb = new Set(rows.map(r => r._projectId));
-    const projMap = Object.fromEntries(projectsList.map(p => [p.id, p]));
+    // Every job whose rows are held (_drJobs).
+    const jobs = _drJobs();
+    const projMap = Object.fromEntries(jobs.map(p => [p.id, p]));
     // Reset on initial load only. On backfill we MUST merge — wiping
     // p.dailyRows would silently discard in-memory rows whose POST/PUT is
     // still in flight, and the next edit to an unrelated field on that
     // row would write the stale DB snapshot back, overwriting the user's
     // pending change.
     if (!merge) {
-      projectsList.forEach(p => { if (projectsInDb.has(p.id) && !p._drFullLoaded) p.dailyRows = []; });
+      jobs.forEach(p => { if (projectsInDb.has(p.id) && !p._drFullLoaded) p.dailyRows = []; });
     }
     rows.forEach(row => {
       const proj = projMap[row._projectId];
@@ -10327,7 +10442,7 @@ async function _loadAndMigrateDailyRows(opts) {
     // fewer than the 90-day read had, older ones among them, and those were
     // left out while every job was marked as having its history.
     _distributeRows(olderRows, { merge: true });
-    projectsList.forEach(p => p._drFullLoaded = true);
+    _drJobs().forEach(p => p._drFullLoaded = true);
     // Every job's history is in hand now, older rows or none: the Home tab
     // may count a job's entries in the year it is filed under (_homeLateYear).
     waiting.forEach(p => { _drHistoryWaiting.delete(p); _drHistoryLanded.add(p); });
@@ -10338,13 +10453,23 @@ async function _loadAndMigrateDailyRows(opts) {
     // $0 actual cost until the tab was left and opened again.
     _redrawJobFigures();
   };
-  // A try again, while this is the newest read of the rows and some of its
-  // jobs still wait: sooner at first, then every few minutes.
+  // What this read is still wanted for: a job waiting for its history, or a
+  // job whose rows the loader holds off the job list (_drJobs: Turf's
+  // archived jobs; Paving holds none) still without its older rows
+  // (_drFullLoaded), which Cost Tracking counts. Those wait on no tab, and a
+  // reload may find no job on the list waiting — each one's rows all in the
+  // last 90 days — while an archived job, finished, is mostly older rows:
+  // with a read of them that failed not tried again, their production was
+  // out of Cost Tracking until the next reload.
+  const wanted = () => waiting.some(p => _drHistoryWaiting.has(p))
+    || _drJobs().some(p => !p._drFullLoaded && !projectsList.includes(p));
+  // A try again, while this is the newest read of the rows and some of it is
+  // still wanted: sooner at first, then every few minutes.
   const retry = i => setTimeout(async () => {
     if (gen !== _drBackfillGen || _fctSessionOver()) return;
     // Every job it waited for was read whole meanwhile, by its own Reload:
     // nothing is missing, and a later read's wait is not a failure.
-    if (!waiting.some(p => _drHistoryWaiting.has(p))) { _drBackfillFailed = false; _drRecentFailed = false; return; }
+    if (!wanted()) { _drBackfillFailed = false; _drRecentFailed = false; return; }
     try {
       await backfill();
     } catch (err) {
@@ -10359,8 +10484,7 @@ async function _loadAndMigrateDailyRows(opts) {
       console.warn('[daily-rows] backfill error:', err.message);
       // Not on the report robot's page: its report is built from what this
       // try brought, and a later one would change the rows under it.
-      if (gen === _drBackfillGen && !_AUTO_REPORT && !_fctSessionOver() && !(cached && _projectsLoaded)
-          && waiting.some(p => _drHistoryWaiting.has(p))) {
+      if (gen === _drBackfillGen && !_AUTO_REPORT && !_fctSessionOver() && !(cached && _projectsLoaded) && wanted()) {
         _drBackfillFailed = true;
         _redrawJobFigures();
         retry(0);
@@ -10405,6 +10529,12 @@ function saveProject(id) {
 // whole-job save has landed sends none of them; the sheet's own code sync
 // copies the new codes when the job is next opened there.
 const _bidRenamedLines = {};
+// Jobs whose last save failed — a whole job's, or a bid line's — the banner
+// saying the change was kept on this page; cleared when a whole-job save of
+// the job lands. An archive sends it again first (_jobSaveResent): made on the
+// record as the server holds it, which has not got the change, the archive
+// then took this page's copy of the job to that record, the change with it.
+const _jobSaveFailed = {};
 // This page's saves of a job's bid that are out (the whole-job save and the
 // per-line ones), by job: Procurement's read of the bid waits for them as well
 // as for those still in their debounce (_procFlushProjectSaves). A rename
@@ -10432,6 +10562,7 @@ function _putProjectThenRenamedLines(id, p, opts) {
   const lines = _bidRenamedLines[id] ? [..._bidRenamedLines[id]] : [];
   delete _bidRenamedLines[id];
   return _bidSaveOut(id, apiPut('fct_project_' + id, _projBlob(p), opts).then(ok => {
+    if (typeof _jobSaveFailed === 'object') { if (ok) delete _jobSaveFailed[id]; else _jobSaveFailed[id] = true; }
     if (ok) lines.forEach(bi => patchBidItem(id, bi));
     else if (lines.length) {
       // Not saved: they wait for the next whole-job save that lands.
@@ -10483,7 +10614,7 @@ function _flushPendingProjectSaves(opts) {
   // Not from this browser's copy of the job list (see saveProjectIndex).
   if (!_projectsLoaded) return;
   _lastProjIndexTs = Date.now();
-  apiPut('fct_projects_index', { ids: projectsList.map(p => p.id), _ts: _lastProjIndexTs }, { keepalive });
+  apiPut('fct_projects_index', { ids: projectsList.map(p => p.id), archived: archivedProjects.map(p => p.id), _ts: _lastProjIndexTs }, { keepalive });
 }
 window.addEventListener('beforeunload', _flushPendingProjectSaves);
 document.addEventListener('visibilitychange', () => {
@@ -10544,12 +10675,22 @@ function _doBidItemPut(projId, biId, keepalive) {
     // 404 = blob doesn't exist yet (newly created project hasn't been
     // saved). Fall back to the full saveProject path which creates it.
     if (r.status === 404) { saveProject(projId); return; }
+    // 409 = the job was deleted or archived since this page read it: the
+    // server says which, so the banner says why the line was not saved.
+    if (r.status === 409) {
+      let detail = '';
+      try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch {}
+      _showSaveError(false, detail || undefined);
+      return;
+    }
+    if (typeof _jobSaveFailed === 'object') _jobSaveFailed[projId] = true;
     _showSaveError(false);
   }).catch(err => {
     // Network failure — keep the localStorage backup and surface the
     // banner. Don't fall back to full-blob save here because if we're
     // on the unload path that would just exceed the keepalive cap.
     console.warn(`[bid-items] PUT ${biId} error:`, err.message);
+    if (typeof _jobSaveFailed === 'object') _jobSaveFailed[projId] = true;
     _showSaveError(false);
   }));
 }
@@ -10565,7 +10706,10 @@ function saveProjectIndex() {
   if (!_projectsLoaded) { console.warn('[projects] index not saved: the job list has not loaded from the server'); return; }
   _projSaveSeq++;
   _lastProjIndexTs = Date.now();
-  apiPut('fct_projects_index', { ids: projectsList.map(p => p.id), _ts: _lastProjIndexTs });
+  // The archived jobs listed beside the jobs, as read with them (loadProjects):
+  // left off, the next load found them only by the slower pass over every
+  // stored job, after Cost Tracking had been drawn without them.
+  apiPut('fct_projects_index', { ids: projectsList.map(p => p.id), archived: archivedProjects.map(p => p.id), _ts: _lastProjIndexTs });
 }
 
 // Save every project blob — only used for bulk operations that touch all projects
@@ -16942,7 +17086,7 @@ function deleteProject(id) {
   overlay.className = 'modal-overlay open';
   overlay.style.cssText = 'z-index:9999';
   overlay.innerHTML = `
-    <div class="modal" style="max-width:420px;width:100%">
+    <div class="modal job-arc-modal">
       <div class="modal-header" style="background:var(--red)">
         <h2>DELETE PROJECT</h2>
         <button class="modal-close" id="dp-close">&times;</button>
@@ -16951,7 +17095,9 @@ function deleteProject(id) {
         <p style="margin:0 0 0.75rem;color:var(--text);font-size:0.85rem;line-height:1.5">
           This will permanently delete <strong style="color:#fff">${projName}</strong>
           and all its bid items and daily rows. This action cannot be undone.
-        </p>${comboNote}
+        </p>
+        <p class="job-arc-text">Its production rates leave Cost Tracking and Past Avg UC with them.
+          To keep them, archive the job instead: it comes off the job list, and its bid and daily entries are kept.</p>${comboNote}
         <p style="margin:0 0 0.4rem;color:#aaa;font-size:0.78rem">
           To confirm, type <strong style="color:#fff;letter-spacing:0.02em">${projName}</strong> below:
         </p>
@@ -16959,7 +17105,8 @@ function deleteProject(id) {
           placeholder="${projName}"
           style="width:100%;box-sizing:border-box;background:#111;border:1px solid #444;color:#fff;
                  padding:0.45rem 0.6rem;border-radius:4px;font-size:0.85rem;outline:none"/>
-        <div style="margin-top:1rem;display:flex;justify-content:flex-end;gap:0.5rem">
+        <div class="job-arc-foot">
+          <button id="dp-archive" type="button" class="btn btn-ghost job-arc-instead">Archive Instead</button>
           <button id="dp-cancel" class="btn" style="background:#333;color:#ccc;border:none;padding:0.4rem 1rem;border-radius:4px;cursor:pointer">Cancel</button>
           <button id="dp-confirm" class="btn btn-danger" disabled
             style="opacity:0.4;transition:opacity 0.15s">Delete Project</button>
@@ -16968,6 +17115,7 @@ function deleteProject(id) {
     </div>`;
 
   document.body.appendChild(overlay);
+  const unfit = _jobDialogFit(overlay);
 
   const input   = overlay.querySelector('#dp-input');
   const confirm = overlay.querySelector('#dp-confirm');
@@ -16978,50 +17126,524 @@ function deleteProject(id) {
     confirm.style.opacity = match ? '1' : '0.4';
   });
 
-  function close() { overlay.remove(); }
+  function close() { unfit(); overlay.remove(); }
   overlay.querySelector('#dp-close').addEventListener('click', close);
   overlay.querySelector('#dp-cancel').addEventListener('click', close);
   overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+  // Archive Job's dialog in its place: the rates kept, nothing deleted.
+  overlay.querySelector('#dp-archive').addEventListener('click', () => { close(); archiveProject(id); });
 
   confirm.addEventListener('click', () => {
     if (confirm.disabled) return;
     close();
-    drDeleteByProject(id, ((getProj(id) || {}).dailyRows || []).map(r => String(r.id)));
     // The marks it carries of combined invoices deleted go to the jobs left
     // that still carry some of them (_invComboCarryMarks).
     const gone = getProj(id);
     if (gone && gone.invoiceCombosGone && typeof gone.invoiceCombosGone === 'object' && Object.keys(gone.invoiceCombosGone).length) _invComboCarryMarks(gone);
-    projectsList = projectsList.filter(pr => pr.id !== id);
-    // Keep the localStorage cache in sync so the load-time recovery can never
-    // resurrect this project from a stale local copy (see loadProjects).
-    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
-    saveProjectIndex();
-    apiPut('fct_project_' + id, null);
-    fetch(`${API_BASE}/projects?id=${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      headers: { 'Authorization': `Bearer ${fctToken}` }
-    }).catch(() => {});
-    // Take the job's documents with it. project_id has no foreign key, so
-    // nothing cascades: the rows survived with deleted_at NULL, which meant the
-    // purge sweep could never reach them and no picker could select the job
-    // again to find them. This soft-deletes them, so they stay recoverable in
-    // the deleted bin for 30 days like any other delete.
-    fetch(`${API_BASE}/documents?division=${DOCS_DIVISION}&projectId=${encodeURIComponent(id)}&project=1`, {
-      method: 'DELETE',
-      headers: { 'Authorization': `Bearer ${fctToken}` }
-    }).catch(() => {});
-    // And its Procurement rows, for the same reason: they hang off the job by
-    // a plain project_id. Soft-deleted on the server, so recoverable there.
-    fetch(`${API_BASE}/procurement?division=${PROC_DIVISION}&project_id=${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      headers: { 'Authorization': `Bearer ${fctToken}` }
-    }).then(r => {
-      if (!r.ok) console.warn(`[procurement] the deleted job's rows were not removed: HTTP ${r.status}`);
-    }).catch(err => console.warn('[procurement] the deleted job\'s rows were not removed:', err.message));
+    _deleteJobEverywhere(id, gone);
     renderProjectsTab();
   });
 
   setTimeout(() => input.focus(), 50);
+}
+
+/** Job `id` deleted for good, wherever this page lists it — the job list or
+ *  the archive — with its daily entries, its documents and its Procurement
+ *  rows: its record left null, which the server keeps it deleted by.
+ *  `opts.recordGone`: the record was made null already (_deleteArchivedJob). */
+function _deleteJobEverywhere(id, job, opts) {
+  drDeleteByProject(id, ((job || {}).dailyRows || []).map(r => String(r.id)));
+  projectsList = projectsList.filter(pr => pr.id !== id);
+  archivedProjects = archivedProjects.filter(pr => pr.id !== id);
+  // Keep the localStorage cache in sync so the load-time recovery can never
+  // resurrect this project from a stale local copy (see loadProjects).
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  saveProjectIndex();
+  if (!(opts && opts.recordGone)) apiPut('fct_project_' + id, null);
+  fetch(`${API_BASE}/projects?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { 'Authorization': `Bearer ${fctToken}` }
+  }).catch(() => {});
+  // Take the job's documents with it. project_id has no foreign key, so
+  // nothing cascades: the rows survived with deleted_at NULL, which meant the
+  // purge sweep could never reach them and no picker could select the job
+  // again to find them. This soft-deletes them, so they stay recoverable in
+  // the deleted bin for 30 days like any other delete.
+  fetch(`${API_BASE}/documents?division=${DOCS_DIVISION}&projectId=${encodeURIComponent(id)}&project=1`, {
+    method: 'DELETE',
+    headers: { 'Authorization': `Bearer ${fctToken}` }
+  }).catch(() => {});
+  // And its Procurement rows, for the same reason: they hang off the job by
+  // a plain project_id. Soft-deleted on the server, so recoverable there.
+  fetch(`${API_BASE}/procurement?division=${PROC_DIVISION}&project_id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { 'Authorization': `Bearer ${fctToken}` }
+  }).then(r => {
+    if (!r.ok) console.warn(`[procurement] the deleted job's rows were not removed: HTTP ${r.status}`);
+  }).catch(err => console.warn('[procurement] the deleted job\'s rows were not removed:', err.message));
+}
+
+/* ── The archive: a job off the list, its production rates kept ─────────────
+   Deleting a job deletes its daily entries, and its production rates leave
+   Cost Tracking with them. Archive Job takes it off the job list instead —
+   Home, Financials, the schedules, the pickers and the reports read
+   projectsList alone — and keeps its record, its bid and its daily entries,
+   so its rates still count in Cost Tracking and in the benchmarks read from
+   them (archivedProjects). Its documents and Procurement rows are kept with
+   it. It is listed under the job list, in Archived jobs, to restore or to
+   delete for good. Both are made on the job's record as the server holds it,
+   read afresh (_jobRecordChange), never on this page's copy: the archive
+   marks it archived, archivedAt naming the archive, with archivedBy; a
+   restore marks it not archived, keeping archivedAt, with restoredAt and
+   restoredBy. The server refuses a save of the job that carries another
+   archive than the one it holds (api/data/[key].js), so a page that read the
+   job before either cannot undo it. Turf's alone for now. */
+
+/** Who is signed in, for archivedBy and restoredBy. */
+function _archiveWho() { return String((fctUser && (fctUser.name || fctUser.username)) || ''); }
+
+/** A dialog's overlay laid over what the screen shows, as the combined
+ *  invoice dialog's is: on a phone the page lays out wider than the screen
+ *  (about 490px against 390), and a dialog centred in a fixed overlay ran off
+ *  the screen's right edge. Follows the screen while it is open. Returns what
+ *  stops that, for the dialog's close. */
+function _jobDialogFit(ov) {
+  const vv = window.visualViewport;
+  if (!vv) return () => {};
+  const fit = () => {
+    if (!ov.isConnected) return;
+    Object.assign(ov.style, { left: vv.offsetLeft + 'px', top: vv.offsetTop + 'px', right: 'auto', bottom: 'auto',
+                              width: vv.width + 'px', height: vv.height + 'px' });
+  };
+  fit();
+  vv.addEventListener('resize', fit);
+  vv.addEventListener('scroll', fit);
+  return () => { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); };
+}
+
+/** Whether a save of job `id` is waiting out its debounce on this page, or is
+ *  out to the server: a whole job's or a bid line's. */
+function _jobSavesPendingFor(id) {
+  return Object.prototype.hasOwnProperty.call(_saveProjTimers, id)
+    || Object.keys(_biSavePending).some(b => _biSavePending[b] === id)
+    || Boolean(_bidSavesOut[id]);
+}
+
+/** Job `id`'s own saves sent now — each still waiting out its debounce goes
+ *  at once — and landed, before its record is read for an archive. Read with
+ *  one still to go, the record was archived without that edit, and the edit,
+ *  landing after, was refused as a save of an archived job: lost. The lines
+ *  a section rename changed go once the whole-job save has landed
+ *  (_putProjectThenRenamedLines): the next round sends them. Resolves to
+ *  whether none is left. */
+async function _jobSavesSettled(id) {
+  for (let round = 0; round < 6 && _jobSavesPendingFor(id); round++) {
+    Object.keys(_biSavePending).filter(b => _biSavePending[b] === id).forEach(b => {
+      clearTimeout(_biSaveTimers[b]);
+      delete _biSaveTimers[b];
+      delete _biSavePending[b];
+      _doBidItemPut(id, b, false);
+    });
+    if (Object.prototype.hasOwnProperty.call(_saveProjTimers, id)) {
+      clearTimeout(_saveProjTimers[id]);
+      delete _saveProjTimers[id];
+      const p = getProj(id);
+      if (p) { _putProjectThenRenamedLines(id, p, {}); saveProjectIndex(); }
+    }
+    if (_bidSavesOut[id]) await Promise.all([..._bidSavesOut[id]]);
+  }
+  return !_jobSavesPendingFor(id);
+}
+
+/** Job `id`'s last save, where it failed (_jobSaveFailed) — the banner said
+ *  the change was kept on this page — sent again whole, before its record is
+ *  read for an archive: the archive is made on the record as the server holds
+ *  it, which has not got the change, and this page's copy then takes that
+ *  record (_jobTakeRecord), the change with it. Resolves to whether nothing
+ *  is left unsaved. */
+async function _jobSaveResent(id) {
+  if (!_jobSaveFailed[id]) return true;
+  const p = getProj(id);
+  if (!p) return true;
+  return !!(await _putProjectThenRenamedLines(id, p, {}));
+}
+
+/** Job `id`'s record as the server holds it, read afresh, changed by
+ *  `change` — a new record, or null where it needs none — and saved in its
+ *  place only if no one has saved it since that read (baseUpdatedAt): one
+ *  has, and it is read and changed again. A save whose answer was lost is
+ *  found by that read too, the record needing no change then. Resolves to
+ *  { ok: true, value } with the record saved; { ok: false, why: 'none',
+ *  value } with the record as read, which needed none; { ok: false, why:
+ *  'deleted' }; or { ok: false, why } with what stopped it, to show. */
+async function _jobRecordChange(id, change) {
+  const url = `${API_BASE}/data/fct_project_${id}`;
+  const auth = { 'Authorization': `Bearer ${fctToken}` };
+  const expired = 'Your session has expired: sign in again, then try again.';
+  let lost = false;
+  for (let tries = 0; tries < 4; tries++) {
+    if (lost) await new Promise(r => setTimeout(r, 1500));
+    let got;
+    try {
+      const r = await fetch(url, { headers: auth });
+      if (r.status === 401) { logout(); return { ok: false, why: expired }; }
+      if (!r.ok) return { ok: false, why: `The job could not be read (HTTP ${r.status}). Try again in a moment.` };
+      got = await r.json();
+    } catch (e) {
+      return { ok: false, why: lost
+        ? 'The connection failed while the job was being saved, so it may not have been. Reload the page to see.'
+        : 'The job could not be read: the connection failed. Try again in a moment.' };
+    }
+    const cur = got && got.value;
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return { ok: false, why: 'deleted' };
+    const next = change(cur);
+    if (!next) return { ok: false, why: 'none', value: cur };
+    const body = { value: _projBlob(next) };
+    if (got.updated_at) body.baseUpdatedAt = got.updated_at;
+    let r;
+    try {
+      r = await fetch(url, { method: 'PUT', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    } catch (e) {
+      // Sent, its answer lost: it may have landed. The next read says.
+      lost = true;
+      continue;
+    }
+    lost = false;
+    if (r.ok) return { ok: true, value: next };
+    if (r.status === 401) { logout(); return { ok: false, why: expired }; }
+    let j = null;
+    try { j = await r.json(); } catch {}
+    // Saved by someone since this read: read again.
+    if (r.status === 409 && j && j.error === 'Conflict') continue;
+    if (r.status === 409 && j && j.error === 'Deleted') return { ok: false, why: 'deleted' };
+    return { ok: false, why: (j && j.detail) || `The job could not be saved (HTTP ${r.status}). Try again in a moment.` };
+  }
+  return { ok: false, why: lost
+    ? 'The connection failed while the job was being saved, so it may not have been. Reload the page to see.'
+    : 'Someone else kept saving the job meanwhile, so it was not changed. Try again in a moment.' };
+}
+
+/** The job in hand made the record the server now holds: the same object,
+ *  so what is kept on it stays — its daily rows, its history's marks
+ *  (_drHistoryLanded), its open card — each field as stored. */
+function _jobTakeRecord(p, rec) {
+  Object.keys(p).forEach(k => { if (k !== 'dailyRows' && k !== '_drFullLoaded' && !(k in rec)) delete p[k]; });
+  return Object.assign(p, _projBlob(rec));
+}
+
+/** What the archive does to the combined invoices job `p` carries a share of,
+ *  for its dialog: '' when it carries none. */
+function _archiveComboNote(p) {
+  const shares = (Array.isArray(p.invoices) ? p.invoices : []).filter(l => _invComboOf(l));
+  if (!shares.length) return '';
+  const last = shares.filter(l => !_invComboPieces(_invComboOf(l).id).some(x => x.p !== p));
+  const kept = shares.filter(l => !last.includes(l));
+  const amounts = ls => _cbEsc(ls.map(l => _invMoney(_invAmount(l.amount))).join(', '));
+  const one = ls => ls.length === 1;
+  return `<p class="job-arc-warn">${kept.length ? `It carries its share of ${one(kept) ? 'a combined invoice' : kept.length + ' combined invoices'}
+    (${amounts(kept)}). Archived, its share no longer counts on Home or Financials, and the other jobs keep theirs: ${one(kept) ? 'the invoice reads' : 'each reads'}
+    short there until the job is restored, or until ${one(kept) ? 'it is' : 'each is'} shared again among them (open it from one of them and Save).` : ''}${last.length ? `
+    ${kept.length ? 'And it' : 'It'} carries the last of ${one(last) ? 'a combined invoice' : last.length + ' combined invoices'} (${amounts(last)}):
+    archived, ${one(last) ? 'it no longer counts' : 'they no longer count'} anywhere until the job is restored.` : ''}</p>`;
+}
+
+/** Takes job `id` off the job list into the archive: its record marked
+ *  archived on the server, then the lists here and the job index. Resolves
+ *  to null once archived — by this page, or already — or to what stopped it. */
+async function _archiveJob(id) {
+  if (!getProj(id)) return 'This job is no longer on the job list. Reload the page to see the current jobs.';
+  if (!_projectsLoaded) return 'The jobs have not loaded from the server yet. Try again in a moment.';
+  // One still to land would land after the archive, refused, and be lost.
+  if (!(await _jobSavesSettled(id))) return 'Changes to this job are still being saved. Try again in a moment.';
+  // A change whose save failed, sent again first. Not saved again — failed,
+  // or refused: the job archived or deleted on another computer meanwhile —
+  // the record says which below: the job is not archived without it.
+  const resent = await _jobSaveResent(id);
+  let unsaved = false;
+  const stamp = new Date().toISOString();
+  // Counted as a save of the job's while out (_bidSaveOut): the jobs poll
+  // waits for it, and a read of the jobs out meanwhile is not taken.
+  _projSaveSeq++;
+  const res = await _bidSaveOut(id, _jobRecordChange(id, cur => {
+    unsaved = !resent && !_isArchivedJob(cur);
+    return _isArchivedJob(cur) || unsaved ? null : { ...cur, archived: true, archivedAt: stamp, archivedBy: _archiveWho() };
+  }));
+  _projSaveSeq++;
+  if (res.why === 'deleted') return 'This job was deleted on another computer meanwhile. Reload the page to see the current jobs.';
+  if (unsaved && res.why === 'none') return 'A change to this job could not be saved to the server, so it was not archived: the archive would have left the change out. Try again in a moment.';
+  if (!res.ok && !(res.why === 'none' && _isArchivedJob(res.value))) return res.why;
+  // A reload meanwhile may have put a new copy of the job in either list.
+  const p = getProj(id) || getArchivedProj(id);
+  if (!p) return null;
+  // The marks it carries of combined invoices deleted go to the jobs left
+  // that still carry some of them, as a delete's do (_invComboCarryMarks).
+  if (!_isArchivedJob(p) && p.invoiceCombosGone && typeof p.invoiceCombosGone === 'object' && Object.keys(p.invoiceCombosGone).length) _invComboCarryMarks(p);
+  projectsList = projectsList.filter(x => x.id !== id);
+  archivedProjects = archivedProjects.filter(x => x.id !== id);
+  archivedProjects.push(_jobTakeRecord(p, res.value));
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  saveProjectIndex();
+  return null;
+}
+
+/** Puts archived job `id` back on the job list: its record marked not
+ *  archived on the server, then the lists here and the job index. Resolves
+ *  to null once restored — by this page, or already — or to what stopped it. */
+async function _restoreJob(id) {
+  if (!getArchivedProj(id)) return 'This job is no longer in the archive. Reload the page to see the current jobs.';
+  if (!_projectsLoaded) return 'The jobs have not loaded from the server yet. Try again in a moment.';
+  const stamp = new Date().toISOString();
+  _projSaveSeq++;
+  const res = await _bidSaveOut(id, _jobRecordChange(id, cur => (_isArchivedJob(cur)
+    ? { ...cur, archived: false, restoredAt: stamp, restoredBy: _archiveWho() } : null)));
+  _projSaveSeq++;
+  if (res.why === 'deleted') return 'This job was deleted on another computer meanwhile. Reload the page to see the current jobs.';
+  if (!res.ok && !(res.why === 'none' && !_isArchivedJob(res.value))) return res.why;
+  const p = getArchivedProj(id) || getProj(id);
+  if (!p) return null;
+  archivedProjects = archivedProjects.filter(x => x.id !== id);
+  projectsList = projectsList.filter(x => x.id !== id);
+  projectsList.push(_jobTakeRecord(p, res.value));
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  saveProjectIndex();
+  // Its daily entries older than 90 days, where the division's read of them
+  // (the backfill, which sets _drFullLoaded over the archive too) has not
+  // landed yet: read now with the job's own Reload, and the job figures drawn
+  // again once they are in. Not marked waiting (_drHistoryIn): only the row
+  // loader and the boot mark a job, where a landing is sure to follow. And
+  // its schedule's completion, which its projected cost reads.
+  if (!p._drFullLoaded) reloadDailyRows(id).then(() => _redrawJobFigures());
+  if (!_bidCsComplete[id]) _loadBidCsCompletion(id);
+  return null;
+}
+
+/** Deletes archived job `id` for good, while the server holds it archived —
+ *  a job restored meanwhile is on everyone's list again, and is deleted from
+ *  there. Its record goes first, made null only as read, archived: written
+ *  with that read's stamp (baseUpdatedAt), so a restore landing between the
+ *  read and the write is refused as a change since, and read again; one
+ *  landing after it is refused as a save of a deleted job (api/data/[key].js).
+ *  Its daily entries and the rest go once the record has. Checked first and
+ *  deleted after, the record and the rows both, a job restored in between was
+ *  deleted with all its entries. Resolves to null once deleted, or to what
+ *  stopped it. */
+async function _deleteArchivedJob(id) {
+  const p = getArchivedProj(id);
+  if (!p) return 'This job is no longer in the archive. Reload the page to see the current jobs.';
+  if (!_projectsLoaded) return 'The jobs have not loaded from the server yet. Try again in a moment.';
+  const url = `${API_BASE}/data/fct_project_${id}`;
+  const auth = { 'Authorization': `Bearer ${fctToken}` };
+  const expired = 'Your session has expired: sign in again, then try again.';
+  const lostWhy = 'The connection failed while the job was being deleted, so it may have been. Reload the page to see.';
+  let lost = false;
+  for (let tries = 0; tries < 4; tries++) {
+    if (lost) await new Promise(r => setTimeout(r, 1500));
+    let got;
+    try {
+      const r = await fetch(url, { headers: auth });
+      if (r.status === 401) { logout(); return expired; }
+      if (!r.ok) return `The job could not be read (HTTP ${r.status}). Try again in a moment.`;
+      got = await r.json();
+    } catch (e) {
+      return lost ? lostWhy : 'The job could not be read: the connection failed. Try again in a moment.';
+    }
+    const cur = got && got.value;
+    if (cur && typeof cur === 'object' && !Array.isArray(cur) && !_isArchivedJob(cur)) {
+      return 'This job was restored on another computer meanwhile, so it is on the job list again. Reload the page, then delete it from there.';
+    }
+    // No record to keep: deleted already — on another computer, or by this
+    // delete, its answer lost — and what is left of it goes; or none at all.
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) {
+      _deleteJobEverywhere(id, getArchivedProj(id) || p, { recordGone: cur === null && !!(got && got.updated_at) });
+      return null;
+    }
+    const body = { value: null };
+    if (got.updated_at) body.baseUpdatedAt = got.updated_at;
+    let r;
+    try {
+      r = await fetch(url, { method: 'PUT', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    } catch (e) {
+      // Sent, its answer lost: it may have landed. The next read says.
+      lost = true;
+      continue;
+    }
+    lost = false;
+    if (r.ok) { _deleteJobEverywhere(id, getArchivedProj(id) || p, { recordGone: true }); return null; }
+    if (r.status === 401) { logout(); return expired; }
+    let j = null;
+    try { j = await r.json(); } catch {}
+    // Saved by someone since this read — a restore, or a change to the
+    // archived job: read again.
+    if (r.status === 409 && j && j.error === 'Conflict') continue;
+    return (j && j.detail) || `The job could not be deleted (HTTP ${r.status}). Try again in a moment.`;
+  }
+  return lost ? lostWhy : 'Someone else kept saving the job meanwhile, so it was not deleted. Try again in a moment.';
+}
+
+/** A dialog of the archive's: `body` under `title`, the buttons `acts` ([act,
+ *  label, class]) at its foot, a status line above them. `run(act, d)` takes
+ *  a click; d.busy(on), d.say(text) and d.close() serve it. */
+function _jobArcDialog(title, body, acts, run, opts) {
+  const ov = document.createElement('div');
+  ov.className = 'modal-overlay open';
+  ov.style.cssText = 'z-index:9999';
+  ov.innerHTML = `
+    <div class="modal job-arc-modal" role="dialog" aria-label="${_cbEsc(title)}">
+      <div class="modal-header"${opts && opts.danger ? ' style="background:var(--red)"' : ''}>
+        <h2>${_cbEsc(title.toUpperCase())}</h2>
+        <button type="button" class="modal-close" data-act="close" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">${body}
+        <div class="job-arc-status" aria-live="polite"></div>
+        <div class="job-arc-foot">${acts.map(([act, label, cls]) =>
+          `<button type="button" class="btn ${cls}" data-act="${act}">${label}</button>`).join('')}</div>
+      </div>
+    </div>`;
+  document.body.appendChild(ov);
+  const unfit = _jobDialogFit(ov);
+  let busy = false;
+  const d = {
+    el: ov,
+    close() { unfit(); ov.remove(); },
+    busy(on) {
+      busy = on;
+      ov.querySelectorAll('.job-arc-foot button').forEach(b => { b.disabled = on; });
+    },
+    say(text) { const st = ov.querySelector('.job-arc-status'); if (st) st.textContent = text || ''; },
+  };
+  ov.addEventListener('click', e => {
+    if (busy) return;
+    if (e.target === ov) { d.close(); return; }
+    const b = e.target.closest('button[data-act]');
+    if (!b || b.disabled) return;
+    if (b.dataset.act === 'close' || b.dataset.act === 'cancel') { d.close(); return; }
+    run(b.dataset.act, d);
+  });
+  return d;
+}
+
+/** Archive Job: what archiving does, then the archive. */
+function archiveProject(id) {
+  const p = getProj(id);
+  if (!p) return;
+  // Not from this browser's copy of the job list (see deleteProject).
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  const name = (p['project-name'] || '').trim() || 'Unnamed Project';
+  // Its count only once every entry is in hand (_drHistoryIn).
+  const n = _drHistoryIn(p) ? (p.dailyRows || []).length : null;
+  const entries = n === null ? 'its daily entries' : n ? `its ${n.toLocaleString()} daily ${n === 1 ? 'entry' : 'entries'}` : 'any daily entries it gets';
+  _jobArcDialog('Archive job', `
+        <p class="job-arc-lead"><strong>${_cbEsc(name)}</strong> comes off the job list, Home, Financials, the schedules and the job pickers.</p>
+        <p class="job-arc-text">Its bid and ${entries} are kept, so its production rates still count in Cost Tracking and Past Avg UC.
+          Its documents and Procurement rows are kept with it.</p>
+        <p class="job-arc-text">Restore it, or delete it for good, from Archived jobs under the job list.</p>${_archiveComboNote(p)}`,
+    [['cancel', 'Cancel', 'btn-ghost'], ['archive', 'Archive Job', 'btn-green']],
+    async (act, d) => {
+      if (act !== 'archive') return;
+      d.busy(true);
+      d.say('Archiving…');
+      const why = await _archiveJob(id);
+      if (why) { d.busy(false); d.say(why); renderProjectsTab(); return; }
+      d.close();
+      renderProjectsTab();
+    });
+}
+
+/** Restore: an archived job back on the job list. */
+function restoreProject(id) {
+  const p = getArchivedProj(id);
+  if (!p) return;
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  const name = (p['project-name'] || '').trim() || 'Unnamed Project';
+  _jobArcDialog('Restore job', `
+        <p class="job-arc-lead"><strong>${_cbEsc(name)}</strong> goes back on the job list, with its bid and its daily entries.</p>
+        <p class="job-arc-text">It counts on Home, Financials and the schedules again, and can be edited.</p>`,
+    [['cancel', 'Cancel', 'btn-ghost'], ['restore', 'Restore Job', 'btn-green']],
+    async (act, d) => {
+      if (act !== 'restore') return;
+      d.busy(true);
+      d.say('Restoring…');
+      const why = await _restoreJob(id);
+      if (why) { d.busy(false); d.say(why); renderProjectsTab(); return; }
+      d.close();
+      renderProjectsTab();
+    });
+}
+
+/** Delete for good: an archived job and everything kept with it, its name
+ *  typed to confirm, as deleteProject asks. */
+function deleteArchivedProject(id) {
+  const p = getArchivedProj(id);
+  if (!p) return;
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  const name = (p['project-name'] || '').trim() || 'Unnamed Project';
+  const n = p._drFullLoaded ? (p.dailyRows || []).length : null;
+  const entries = n === null ? 'its daily entries' : `its ${n.toLocaleString()} daily ${n === 1 ? 'entry' : 'entries'}`;
+  const d = _jobArcDialog('Delete job for good', `
+        <p class="job-arc-lead">This permanently deletes <strong>${_cbEsc(name)}</strong> with its bid, ${entries},
+          its documents and its Procurement rows. This cannot be undone.</p>
+        <p class="job-arc-text">Its production rates leave Cost Tracking and Past Avg UC. To keep them, leave it archived.</p>
+        <p class="job-arc-text">To confirm, type <strong>${_cbEsc(name)}</strong> below:</p>
+        <input class="job-arc-input" type="text" autocomplete="off" spellcheck="false" placeholder="${_cbEsc(name)}">`,
+    [['cancel', 'Cancel', 'btn-ghost'], ['delete', 'Delete for Good', 'btn-danger']],
+    async (act, dd) => {
+      if (act !== 'delete' || input.value !== name) return;
+      dd.busy(true);
+      dd.say('Deleting…');
+      const why = await _deleteArchivedJob(id);
+      if (why) { dd.busy(false); go.disabled = input.value !== name; dd.say(why); renderProjectsTab(); return; }
+      dd.close();
+      renderProjectsTab();
+    }, { danger: true });
+  const input = d.el.querySelector('.job-arc-input');
+  const go = d.el.querySelector('button[data-act="delete"]');
+  go.disabled = true;
+  input.addEventListener('input', () => { go.disabled = input.value !== name; });
+  setTimeout(() => input.focus(), 50);
+}
+
+/* The Archived jobs list under the job list: each job with what it keeps in
+   Cost Tracking, Restore and Delete for good for those who may delete a job.
+   Open or folded as the reader left it; opened by a search that finds one. */
+let _projArchiveOpen = false;
+function _projArchiveHTML(terms) {
+  if (!archivedProjects.length) return '';
+  const found = _projFound(terms, archivedProjects)
+    .slice().sort((a, b) => String(b.archivedAt || '').localeCompare(String(a.archivedAt || '')));
+  const open = _projArchiveOpen || (terms.length > 0 && found.length > 0);
+  const when = iso => {
+    const t = Date.parse(iso || '');
+    return isNaN(t) ? '' : new Date(t).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+  };
+  const rows = found.map(p => {
+    const pid = escJs(p.id);
+    const rows = p.dailyRows || [];
+    const cost = rows.reduce((s, r) => s + (dailyRowCost(r) || 0), 0);
+    const kept = `${p._drFullLoaded ? '' : 'last 90 days: '}${rows.length.toLocaleString()} ${rows.length === 1 ? 'entry' : 'entries'}`
+      + (perm.canSeeCosts ? `, $${fmt(cost)} cost` : '');
+    const meta = [p['job-number'] ? 'Job #' + p['job-number'] : '', p['status'] || '', p['client'] || ''].filter(Boolean);
+    const by = [when(p.archivedAt) ? 'Archived ' + when(p.archivedAt) : 'Archived', p.archivedBy ? 'by ' + p.archivedBy : ''].filter(Boolean).join(' ');
+    return `<div class="pa-row" data-job="${_cbEsc(p.id)}">
+      <div class="pa-main">
+        <div class="pa-name">${_cbEsc((p['project-name'] || '').trim() || 'Unnamed Project')}</div>
+        ${meta.length ? `<div class="pa-meta">${_cbEsc(meta.join(' · '))}</div>` : ''}
+        <div class="pa-meta">${_cbEsc(by)} · ${_cbEsc(kept)}</div>
+      </div>${perm.canDeleteProject ? `
+      <div class="pa-acts">
+        <button type="button" class="btn btn-ghost" onclick="restoreProject('${pid}')">Restore</button>
+        <button type="button" class="btn btn-danger" onclick="deleteArchivedProject('${pid}')">Delete for Good</button>
+      </div>` : ''}
+    </div>`;
+  }).join('');
+  const count = terms.length ? `${found.length} of ${archivedProjects.length} match` : String(archivedProjects.length);
+  // Kept from the reader's own click alone: a search that opens it does not
+  // leave it open once cleared.
+  return `<details class="proj-archive"${open ? ' open' : ''}>
+      <summary onclick="_projArchiveOpen=!this.parentElement.open">Archived jobs <span class="pa-count">(${count})</span></summary>
+      <p class="proj-archive-note">Off the job list, Home and Financials. Their bids and daily entries are kept, so their production rates
+        still count in Cost Tracking and Past Avg UC.</p>
+      ${rows || '<div class="pa-empty">No archived job matches your search terms.</div>'}
+    </details>`;
 }
 
 function deleteDailyRowsBySubCode(costCode, subCode) {
@@ -17041,8 +17663,22 @@ function deleteDailyRowsBySubCode(costCode, subCode) {
   const bidCount = bidProjects.reduce((s, p) =>
     s + (p.bidItems || []).filter(b => (b.sub_code || '') === subCode).length, 0
   );
+  // The archived jobs' are kept: off the job list, their production rates
+  // still count here (_ctJobs), and the server leaves their rows too
+  // (api/daily-rows.js).
+  const archivedRows = archivedProjects.reduce((s, p) => s + (p.dailyRows || []).filter(r => r.sub_code === subCode).length, 0);
+  const archivedBids = archivedProjects.filter(p => (p.bidItems || []).some(b => (b.sub_code || '') === subCode)).length;
+  const archivedKept = [archivedRows ? `${archivedRows} daily row${archivedRows !== 1 ? 's' : ''}` : '', archivedBids ? 'bid entries' : '']
+    .filter(Boolean).join(' and ');
+  const archivedNote = archivedKept
+    ? `<p class="job-arc-text">The archived jobs' ${archivedKept} under it are kept, so their production rates still count.</p>` : '';
 
-  if (!dailyCount && !bidCount) { alert('No data found for this sub code.'); return; }
+  if (!dailyCount && !bidCount) {
+    alert(archivedRows || archivedBids
+      ? 'Only archived jobs carry this sub code: their entries and bids are kept, so their production rates still count. Restore a job to change its own.'
+      : 'No data found for this sub code.');
+    return;
+  }
 
   const label = subCode || '(no sub code)';
   const overlay = document.createElement('div');
@@ -17068,7 +17704,7 @@ function deleteDailyRowsBySubCode(costCode, subCode) {
           This will permanently delete ${summaryParts.join(' and ')} for:<br>
           <strong style="color:#fff">${esc(label)}</strong><br>
           Applies across all cost codes. This action cannot be undone.
-        </p>
+        </p>${archivedNote}
         <p style="margin:0 0 0.4rem;color:#aaa;font-size:0.78rem">
           To confirm, type <strong style="color:#fff">${esc(label)}</strong> below:
         </p>
@@ -20456,7 +21092,8 @@ function projectCardHTML(p) {
     </div>
 
     <div class="proj-card-footer">
-      ${perm.canDeleteProject ? `<button class="btn btn-danger" onclick="deleteProject('${p.id}')">Delete Project</button>` : ''}
+      ${perm.canDeleteProject ? `<button class="btn btn-ghost" onclick="archiveProject('${p.id}')" title="Take the job off the job list, keeping its production rates in Cost Tracking">Archive Job</button>
+      <button class="btn btn-danger" onclick="deleteProject('${p.id}')">Delete Project</button>` : ''}
     </div>
   </div>
 </div>`;
@@ -20520,6 +21157,26 @@ function _invComboOf(l) {
 /** The job in hand with id `id`, the ids compared as text; null for none. */
 function _invComboJob(id) {
   return (Array.isArray(projectsList) ? projectsList : []).find(p => p && String(p.id) === String(id)) || null;
+}
+
+/** Job `id` as this page holds it archived (archivedProjects); null for none. */
+function _invComboArchivedJob(id) {
+  const list = typeof archivedProjects !== 'undefined' && Array.isArray(archivedProjects) ? archivedProjects : [];
+  return list.find(p => p && String(p.id) === String(id)) || null;
+}
+
+/** The archive this page holds job `id` archived under (its archivedAt) —
+ *  where `copy`, the server's copy read with a change, is given, only if it
+ *  is archived under it too — else ''. Such a job is off the job list, known
+ *  so: a combined invoice covering it is shared again among the jobs left
+ *  (_invComboSave), its share taken off it, or deleted from it as well, as
+ *  the archive's dialog says (_archiveComboNote), the server told which
+ *  archive the change is made in (_invComboPatch). */
+function _invComboArchivedAs(id, copy) {
+  const a = _invComboArchivedJob(id);
+  const as = a && a.archived === true && a.archivedAt ? String(a.archivedAt) : '';
+  if (!as || copy === undefined) return as;
+  return copy && typeof copy === 'object' && copy.archived === true && String(copy.archivedAt || '') === as ? as : '';
 }
 
 const _invComboName = p => (p && p['project-name']) || 'Untitled Project';
@@ -21447,10 +22104,14 @@ let _invComboLossNo = 0;
  *  'failed', refused; or 'lost', no answer at all — the connection lost,
  *  which it may have been after the server stored it. */
 function _invComboPatch(id, fields) {
+  // A job this page holds archived: the server merges into an archived job
+  // only under the archive named, and refuses it restored, or archived again,
+  // since (api/data/[key].js).
+  const archivedAs = _invComboArchivedAs(id);
   const sent = fetch(`${API_BASE}/data/fct_project_${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-    body: JSON.stringify({ fields }),
+    body: JSON.stringify(archivedAs ? { fields, archivedAs } : { fields }),
   }).then(r => {
     if (r.ok) return 'ok';
     if (r.status === 404) return 'gone';
@@ -21794,7 +22455,8 @@ async function _invComboWrite(ids, plan, opts) {
  *  shares with them. */
 function _invComboFailed(ids, kind, gone, lost) {
   const names = list => {
-    const n = list.map(id => _invComboName(_invComboJob(id)));
+    // An archived job by its name too, not as an untitled one.
+    const n = list.map(id => _invComboName(_invComboJob(id) || _invComboArchivedJob(id)));
     return n.length === 1 ? n[0] : n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1];
   };
   const say = [];
@@ -22046,15 +22708,20 @@ async function _invComboSave(st, parts, fields) {
       if (covers.some(id => !seen.read.has(id))) return { stop: 'changed' };
       // Covering a job the server holds that this page has not read yet,
       // added on another computer: the dialog showed it as no longer in the
-      // job list, and Save took its share off.
+      // job list, and Save took its share off. Not a job this page holds
+      // archived, the server's copy archived under the same archive: off the
+      // job list, known so, its share is shared out among the jobs left — the
+      // archive's dialog says to — and taken off it. Taken for one, that Save
+      // stopped every time, and the page was reloaded for nothing.
       const shownGone = new Set((st.missing || []).map(j => String(j.id)));
-      if (covers.some(id => copies.has(id) && (shownGone.has(id) || !_invComboJob(id)))) return { stop: 'behind' };
+      const archivedNow = id => !!_invComboArchivedAs(id, copies.get(id));
+      if (covers.some(id => copies.has(id) && !archivedNow(id) && (shownGone.has(id) || !_invComboJob(id)))) return { stop: 'behind' };
       // One job: one it covers, every other job it covers deleted on another
-      // computer. The whole invoice on it is a share like any other, at its
-      // next revision: no mark of a delete anywhere.
+      // computer, or archived. The whole invoice on it is a share like any
+      // other, at its next revision: no mark of a delete anywhere.
       if (parts.length < 2) {
         const keep = String(parts[0].id);
-        if (!covers.includes(keep) || covers.some(id => id !== keep && copies.has(id))) return { stop: 'one' };
+        if (!covers.includes(keep) || covers.some(id => id !== keep && copies.has(id) && !archivedNow(id))) return { stop: 'one' };
       }
       prior = now.combo;
       rev = Math.max(Number(prior.rev) || 0, Number(now.gone && now.gone.rev) || 0) + 1;
@@ -22214,11 +22881,15 @@ function renderProjectsTab() {
           ${perm.canDeleteProject ? `<button class="btn btn-green" onclick="addProject()">+ Add Project</button>` : ''}
         </div>
         <div class="proj-cards"></div>
+        <div class="proj-archive-wrap"></div>
       </div>`;
     const si = root.querySelector('.proj-search');
     si.value = projSearch;
     cardsEl = root.querySelector('.proj-cards');
   }
+  // The archived jobs, under the list (_projArchiveHTML).
+  const archiveEl = root.querySelector('.proj-archive-wrap');
+  if (archiveEl) archiveEl.innerHTML = _projArchiveHTML(terms);
 
   const paginationHTML = totalPages > 1 ? `
     <div style="display:flex;align-items:center;gap:0.5rem;margin:0.5rem 0;justify-content:flex-end">
@@ -22238,7 +22909,9 @@ function renderProjectsTab() {
     ? paginationHTML + _invComboMemoized(() => pageItems.map(p => projectCardHTML(p)).join('')) + paginationHTML
     : `<div class="proj-no-results">${terms.length
         ? 'No projects match your search terms.'
-        : 'No projects yet. Click <strong>+ Add Project</strong> to get started.'}</div>`;
+        : archivedProjects.length
+          ? 'No projects on the list. The archived jobs are below.'
+          : 'No projects yet. Click <strong>+ Add Project</strong> to get started.'}</div>`;
 
   openIds.forEach(id => { const c = document.getElementById(id); if (c) c.classList.add('expanded'); });
   // Populate bid tables, daily tables, and PO sections after DOM is built
@@ -22541,16 +23214,16 @@ function renderProjectInfoComputed() { renderProjectsTab(); }
 
 /** The Jobs tab's search, as terms. */
 function _projTerms() { return projSearch.toLowerCase().split(/[\s,]+/).map(t => t.trim()).filter(Boolean); }
-/** The jobs the search finds. */
-function _projFound(terms) {
+/** The jobs the search finds, of the job list or of `list` (the archive). */
+function _projFound(terms, list = projectsList) {
   return terms.length
-    ? projectsList.filter(p => {
+    ? list.filter(p => {
         const name   = (p['project-name']||'').toLowerCase();
         const job    = (p['job-number']||'').toLowerCase();
         const client = (p['client']||'').toLowerCase();
         return terms.some(t => name.includes(t) || job.includes(t) || client.includes(t));
       })
-    : projectsList;
+    : list;
 }
 /** Jobs in the order the Jobs tab's pages list them: newest first, the
  *  pinned first. */
@@ -28561,16 +29234,30 @@ function getAllDailyRows() {
   return projectsList.reduce((all, p) => all.concat(p.dailyRows || []), []);
 }
 
+/* Cost Tracking's jobs: the job list's and the archived jobs'
+   (archivedProjects). An archived job is off the job list with its bid and
+   daily entries kept, so its production rates count here, in Past Avg UC
+   and in the benchmarks read from the same figures (buildProjectSubCodeAgg,
+   buildDailyAgg) — never in the job figures, Home's and Financials', which
+   read the job list (getAllDailyRows). Its name carries "(archived)" here,
+   so it is told from a job of the same name on the list; its bid is read,
+   not edited (showBidQuickEdit), and it raises no budget alert. */
+function _ctJobs() { return projectsList.concat(archivedProjects); }
+function _ctJob(id) { return getProj(id) || getArchivedProj(id); }
+function _ctArchivedMark(p) { return _isArchivedJob(p) ? ' (archived)' : ''; }
+
 // ── Aggregate cache: auto-invalidated when row count changes ──
 let _aggCache = null;
 let _aggCacheRowCount = -1;
 
 // Aggregate all daily rows by cost_code + sub_code key (memoized — busts when row count changes)
 function buildDailyAgg() {
-  const totalRows = projectsList.reduce((s, p) => s + (p.dailyRows ? p.dailyRows.length : 0), 0);
+  // The archived jobs' rows with the job list's (_ctJobs).
+  const jobs = _ctJobs();
+  const totalRows = jobs.reduce((s, p) => s + (p.dailyRows ? p.dailyRows.length : 0), 0);
   if (_aggCache && _aggCacheRowCount === totalRows) return _aggCache;
   const agg = {};
-  getAllDailyRows().forEach(row => {
+  jobs.reduce((all, p) => all.concat(p.dailyRows || []), []).forEach(row => {
     const key = (row.cost_code || '') + '||' + (row.sub_code || '');
     if (!agg[key]) agg[key] = {
       running_qty: 0, qty_count: 0, total_cost: 0, imported_total: 0,
@@ -28606,11 +29293,15 @@ let _projSubAggCacheRowCount = -1;
 // Builds a map of cost_code||sub_code → array of per-project aggregates (one entry per project).
 // Each entry includes bid qty, production totals, monthly breakdown, crew, and equipment data.
 function buildProjectSubCodeAgg() {
-  const totalRows = projectsList.reduce((s, p) => s + (p.dailyRows ? p.dailyRows.length : 0), 0);
-  const cacheKey  = totalRows + '|' + scaleManualEntries.length;
+  // The archived jobs with the job list's (_ctJobs), each named so: an
+  // archive or a restore moves no row, so which jobs are archived is in the
+  // key (by id: one archived and another restored keeps their number).
+  const jobs = _ctJobs();
+  const totalRows = jobs.reduce((s, p) => s + (p.dailyRows ? p.dailyRows.length : 0), 0);
+  const cacheKey  = totalRows + '|' + scaleManualEntries.length + '|' + archivedProjects.map(p => p.id).join(',');
   if (_projSubAggCache && _projSubAggCacheRowCount === cacheKey) return _projSubAggCache;
   const agg = {};
-  projectsList.forEach(p => {
+  jobs.forEach(p => {
     const bidItems  = p.bidItems  || [];
     const dailyRows = p.dailyRows || [];
     // Build bid qty + bid unit cost maps for this project (include change orders)
@@ -28664,7 +29355,7 @@ function buildProjectSubCodeAgg() {
       const bidTotal   = (bidQtyMap[key] || 0) * bidUnitCost;
       agg[key].push({
         projId:      p.id,
-        projName:    p['project-name'] || 'Unnamed',
+        projName:    (p['project-name'] || 'Unnamed') + _ctArchivedMark(p),
         bidQty,
         bidUnitCost,
         overBid:     bidTotal > 0 ? data.totalCost > bidTotal : null,
@@ -28784,11 +29475,13 @@ function getFilteredProjectIds() {
   const sqftMax = costSqftMax != null ? costSqftMax : null;
   const noFilter = !projFilter && !statusFilter && sqftMin == null && sqftMax == null;
   if (noFilter) return null;
+  // The archived jobs too (_ctJobs): by name, "(archived)" on it, and under
+  // the status Archived, whatever their own.
   return new Set(
-    projectsList
+    _ctJobs()
       .filter(p => {
-        if (projFilter   && !projFilter.has(p['project-name'] || ''))  return false;
-        if (statusFilter && !statusFilter.has(p['status'] || ''))       return false;
+        if (projFilter   && !projFilter.has((p['project-name'] || '') + _ctArchivedMark(p)))  return false;
+        if (statusFilter && !statusFilter.has(_isArchivedJob(p) ? 'Archived' : (p['status'] || ''))) return false;
         const s = parseFloat(p['sqft']) || 0;
         if (sqftMin != null && s < sqftMin) return false;
         if (sqftMax != null && s > sqftMax) return false;
@@ -28803,9 +29496,9 @@ function buildFilteredDailyAgg() {
   const ftFilter = costFilters['_field_type'];
   const agg = {};
   const projAgg = {};  // key: cost_code||sub_code||project_name
-  projectsList.forEach(p => {
+  _ctJobs().forEach(p => {
     if (projectIds && !projectIds.has(p.id)) return;
-    const projName = (p['project-name'] || '').trim() || '(No Project)';
+    const projName = ((p['project-name'] || '').trim() || '(No Project)') + _ctArchivedMark(p);
     (p.dailyRows || []).forEach(row => {
       if (ftFilter && !ftFilter.has(row.field_type || '')) return;
       const key = (row.cost_code || '') + '||' + (row.sub_code || '');
@@ -28894,7 +29587,12 @@ function showBidQuickEdit(costCode, subCode) {
   const allProjects = [...activeProjects, ...bidOnlyProjects];
 
   if (!allProjects.length) {
-    alert('No projects found for this sub code. Add a bid item via Project Dashboard first.');
+    // An archived job's bid is read in Cost Tracking, not edited (_ctJobs).
+    const archivedOnly = archivedProjects.some(p => (p.bidItems || []).some(b => (b.sub_code || '') === scKey)
+      || (p.dailyRows || []).some(r => (r.sub_code || '') === scKey));
+    alert(archivedOnly
+      ? 'Only archived jobs carry this sub code. Restore one from Archived jobs, under the job list, to edit its bid.'
+      : 'No projects found for this sub code. Add a bid item via Project Dashboard first.');
     return;
   }
 
@@ -29008,14 +29706,18 @@ let _ctExportRows = [];
 
 function renderCostTable() {
   const tbody = document.getElementById('cost-tbody');
+  // The sub codes opened to their jobs stay open through a redraw: the older
+  // rows landing, a colleague's change the jobs poll reads, a filter.
+  const wasOpen = new Set([...tbody.querySelectorAll('tr.cost-group-hdr[data-collapsed="0"]')].map(tr => tr.dataset.sc));
   tbody.innerHTML = '';
   _ctExportRows = [];
 
-  // Filtered projects (by project name + sqft filter bar)
+  // Filtered projects (by project name + sqft filter bar), the archived
+  // jobs' among them (_ctJobs)
   const projectIds = getFilteredProjectIds();
   const filteredProjects = projectIds
-    ? projectsList.filter(p => projectIds.has(p.id))
-    : projectsList;
+    ? _ctJobs().filter(p => projectIds.has(p.id))
+    : _ctJobs();
 
   // ── Build sub-code-keyed bid map (merge across all cost codes) ──
   const scBidMap = {};  // subCode -> { qty, total }
@@ -29176,6 +29878,7 @@ function renderCostTable() {
     const scTr = document.createElement('tr');
     scTr.className = 'cost-group-hdr';
     scTr.dataset.group     = groupId;
+    scTr.dataset.sc        = sc;
     scTr.dataset.collapsed = '1';
     if (isDailyOnly) scTr.style.opacity = '0.65';
     scTr.innerHTML = `
@@ -29228,7 +29931,7 @@ function renderCostTable() {
     // ── Per-project rows (level 2) ──
     projEntries.sort().forEach(pkey => {
       const pa    = scProjAgg[pkey];
-      const pProj = pa.projectId ? getProj(pa.projectId) : null;
+      const pProj = pa.projectId ? _ctJob(pa.projectId) : null;
 
       // Sum all bid items for this project + sub code across ALL cost codes
       const projBidItems = pProj ? (pProj.bidItems||[]).filter(b => (b.sub_code||'') === sc) : [];
@@ -29254,7 +29957,8 @@ function renderCostTable() {
       const p_actual  = pa.imported_total || p_rtotal;
       const p_alertCls = (p_btot > 0 && p_actual > p_btot)        ? ' over'
                        : (p_btot > 0 && p_actual >= p_btot * 0.8) ? ' warn' : '';
-      if (p_alertCls) alertItems.push({ sc, proj: pa.project, pct: Math.round(p_actual / p_btot * 100), level: p_alertCls.trim() });
+      // Not for an archived job: it is off the job list, done with.
+      if (p_alertCls && !_isArchivedJob(pProj)) alertItems.push({ sc, proj: pa.project, pct: Math.round(p_actual / p_btot * 100), level: p_alertCls.trim() });
 
       _ctExportRows.push({
         sub_code: sc, job: pa.project,
@@ -29286,6 +29990,12 @@ function renderCostTable() {
       `;
       tbody.appendChild(projTr);
     });
+    if (hasProjects && wasOpen.has(sc)) {
+      scTr.dataset.collapsed = '0';
+      const tog = scTr.querySelector('.cost-group-toggle');
+      if (tog) tog.style.transform = '';
+      tbody.querySelectorAll(`tr[data-group="${groupId}"]`).forEach(r => { if (r !== scTr) r.classList.remove('ct-hidden'); });
+    }
   });
 
   // ── Populate alert banner ──
@@ -36010,14 +36720,17 @@ function openCostFilter(field, btn) {
   _cffField = field;
   let unique;
   if (field === '_project') {
-    unique = [...new Set(projectsList.map(p => p['project-name'] || ''))].sort();
+    // The archived jobs' names too, "(archived)" on them (_ctJobs).
+    unique = [...new Set(_ctJobs().map(p => (p['project-name'] || '') + _ctArchivedMark(p)))].sort();
   } else if (field === '_proj_status') {
     const order = ['Bidding','Awarded','In Progress','Substantially Complete','Complete','On Hold'];
     const present = new Set(projectsList.map(p => p['status'] || ''));
     unique = order.filter(s => present.has(s));
     if (present.has('')) unique.unshift('');
+    // The archived jobs, together, whatever their own status.
+    if (archivedProjects.length) unique.push('Archived');
   } else if (field === '_field_type') {
-    unique = [...new Set(getAllDailyRows().map(r => r.field_type || ''))].sort();
+    unique = [...new Set(_ctJobs().reduce((all, p) => all.concat(p.dailyRows || []), []).map(r => r.field_type || ''))].sort();
   } else {
     unique = [...new Set(costRows.map(r => String(r[field] ?? '')))].sort();
   }
@@ -39987,6 +40700,11 @@ const _bootReady = (async () => {
     }
     if (activeTab === 'home') _homeRedrawData();
     if (activeTab === 'info') renderProjectInfoComputed();
+    // Not Cost Tracking: the jobs just read hold their last 90 days of rows
+    // alone until the reload's read of the older ones lands, a moment on, and
+    // that landing draws it again (_redrawJobFigures) — a job archived or
+    // restored elsewhere, a bid changed, with every job's whole history. Drawn
+    // here, every finished job's production left its rates until then.
     // A bid edited elsewhere moves Procurement's live codes and its
     // "bid changed" badges; the rows themselves are polled separately.
     if (activeTab === 'procurement') _procRerender();
