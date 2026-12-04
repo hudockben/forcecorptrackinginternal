@@ -213,13 +213,18 @@ async function malformedDates(browser) {
   await page.waitForFunction(() => !!document.querySelector('#analyticsBody .an-trend-tbl'), null, { timeout: 10000 }).catch(() => {});
   const trend = await page.evaluate(() => {
     const t = document.querySelector('#analyticsBody .an-trend-tbl');
+    const num = td => Number(td.textContent.replace(/[^\d.-]/g, ''));
     return t && {
       labels: [...t.querySelectorAll('tbody tr')].map(tr => tr.cells[0].firstChild && tr.cells[0].firstChild.textContent),
+      counts: [...t.querySelectorAll('tbody tr')].map(tr => num(tr.cells[1])),
+      total: num(t.querySelector('tfoot tr').cells[1]),
       made: [...t.querySelectorAll('tbody td *')].filter(e => !e.matches('.an-cur-badge')).map(e => e.outerHTML.slice(0, 60)),
     };
   });
-  ok('each month row is a real month and year', !!trend && trend.labels.length > 0 && trend.labels.every(l => /^[A-Z][a-z]{2} \d{4}$/.test(l)),
-    JSON.stringify(trend && trend.labels));
+  ok('each month row is a real month and year, and the entries with no real date share a No date row, last',
+    !!trend && JSON.stringify(trend.labels) === '["May 2026","No date"]', JSON.stringify(trend && trend.labels));
+  ok('  so the rows add up to the Total', !!trend && JSON.stringify(trend.counts) === '[1,2]' && trend.total === 3,
+    JSON.stringify(trend && { counts: trend.counts, total: trend.total }));
   ok('  and nothing in the table is made from a date', !!trend && trend.made.length === 0, JSON.stringify(trend && trend.made));
 
   console.log('\n[Reports ▸ Job Summary]');

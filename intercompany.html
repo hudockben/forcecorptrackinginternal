@@ -3518,21 +3518,28 @@
       const curMo   = nowDate.getMonth();
       const curYr   = nowDate.getFullYear();
       const moMap   = {};
+      // A row with no real date has no month to go in (its first four
+      // characters were once drawn as the label's year, markup and all, and a
+      // month past 12 read as "undefined"). The Total counts it all the same,
+      // so it goes in a No date row after the months, and the rows add up.
+      let undated = null;
       entries.forEach(e => {
         const yr = (e.actual_date || '').slice(0, 4);
         const mo = parseInt((e.actual_date || '').slice(5, 7), 10) - 1;
-        // A row with no real date has no month to go in. Its first four
-        // characters were drawn as the label's year, markup and all, and a
-        // month past 12 read as "undefined".
-        if (!/^\d{4}$/.test(yr) || isNaN(mo) || mo < 0 || mo > 11) return;
-        const key = yr + '-' + String(mo).padStart(2, '0');
-        if (!moMap[key]) moMap[key] = { yr: +yr, mo, label: MONTHS[mo] + ' ' + yr, hrs: 0, rev: 0, ic: 0, entries: 0 };
-        moMap[key].hrs += parseFloat(e.total_hours) || 0;
-        moMap[key].rev += parseFloat(e.total) || 0;
-        moMap[key].ic  += icAmt(e);
-        moMap[key].entries++;
+        let m;
+        if (!/^\d{4}$/.test(yr) || isNaN(mo) || mo < 0 || mo > 11) {
+          m = undated || (undated = { label: 'No date', hrs: 0, rev: 0, ic: 0, entries: 0 });
+        } else {
+          const key = yr + '-' + String(mo).padStart(2, '0');
+          m = moMap[key] || (moMap[key] = { yr: +yr, mo, label: MONTHS[mo] + ' ' + yr, hrs: 0, rev: 0, ic: 0, entries: 0 });
+        }
+        m.hrs += parseFloat(e.total_hours) || 0;
+        m.rev += parseFloat(e.total) || 0;
+        m.ic  += icAmt(e);
+        m.entries++;
       });
       const moRows = Object.values(moMap).sort((a, b) => a.yr !== b.yr ? a.yr - b.yr : a.mo - b.mo);
+      if (undated) moRows.push(undated);
       let runIc = 0;
       const trendHtml = '<div class="an-tbl-wrap">'
         + '<table class="an-trend-tbl"><thead><tr>'
