@@ -25,7 +25,9 @@
  *     and it reads the archived jobs;
  *   - the same page as a tab that is out of date (its build not sent): a job
  *     edit and a bid line are refused and the page says why — reload, and
- *     make the change again (not that the edit was kept); the stored job is
+ *     make the change again (not that the edit was kept). The bid line is
+ *     answered 404, as to every page that names no build: each saves the
+ *     whole job on a 404, and shows that save's refusal; the stored job is
  *     as it was; its save of the index moves the stamp and leaves the list;
  *     the archived job is no job to it; nothing is saved at load;
  *   - daily entries are left alone: one made, changed or deleted on that tab
@@ -356,10 +358,18 @@ const banner = page => page.evaluate(() => {
     old.log.length = 0;
     await old.page.evaluate(() => { const p = getProj('j2'); p.bidItems[0].quantity = '0'; patchBidItem('j2', 'b-j2'); });
     await until(async () => old.log.some(l => /^bid-items:/.test(l.key) && l.status));
+    // A page that names no build is answered 404: every page from before the
+    // build was named takes that for "this job has no record yet" and saves
+    // the whole job instead — the one save whose refusal they all show.
+    await until(async () => jobPuts(old.log).some(l => l.status), 6000);
     await until(async () => (await banner(old.page)) !== '', 4000);
-    assert('a bid line edited on it is refused (409)', old.log.filter(l => /^bid-items:/.test(l.key)).map(l => l.status).join(' ') === '409', JSON.stringify(old.log.filter(l => /^bid-items:/.test(l.key))));
+    assert('a bid line edited on it is refused: answered 404, and the whole-job save the page makes instead 409',
+      old.log.filter(l => /^bid-items:/.test(l.key)).map(l => l.status).join(' ') === '404'
+      && jobPuts(old.log).map(l => l.key + ' ' + l.status).join(', ') === 'fct_project_j2 409',
+      JSON.stringify(old.log.filter(l => l.m !== 'GET').map(l => [l.m, l.key, l.status])));
     assert('  the stored bid is as it was', same(await getKey('fct_project_j2'), before.j2), JSON.stringify((await getKey('fct_project_j2')).bidItems));
-    assert('  and the page says why, the same way', /out of date/.test(await banner(old.page)) && !/kept locally/i.test(await banner(old.page)), await banner(old.page));
+    assert('  and the page says why, the same way', /out of date/.test(await banner(old.page)) && /Reload the page/.test(await banner(old.page))
+      && !/kept locally/i.test(await banner(old.page)), await banner(old.page));
 
     // Daily entries are left alone: the crews' day goes on being saved from a
     // tab nobody has reloaded.

@@ -33,7 +33,9 @@
  *
  *   - it cannot save a job: its record (whole, or a partial update), or one
  *     of its bid lines. Refused, answered 409 with a line the page shows:
- *     reload, then make the change again;
+ *     reload, then make the change again (a bid line from a page that names
+ *     no build is answered 404 instead, which is what has such a page show
+ *     that line: see refuseOldBidLine);
  *   - nor delete what goes with one: a whole job's daily entries, documents
  *     and Procurement rows, or a sub code's entries across the jobs. Each is
  *     half of a change whose other half — the job's record, its bid lines —
@@ -110,25 +112,53 @@ function oldJobPage(req) {
 // One line of the log, whatever it is handed: no line breaks, and not long.
 const logText = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, max);
 
-/**
- * The answer to a job save from an out-of-date page. The page shows `detail`.
- * Logged first: `what` is what was refused, in a few words ("a save of
- * fct_project_abc"), `who` the signed-in account as its token names it, and
- * `req` gives the build the page named (0: none) and the browser, which tells
- * a person's office PC from their laptop. The answer never waits on the log,
- * nor fails with it.
- */
-function refuseOldPage(res, req, who, what) {
+// What an out-of-date page is told. The page shows `detail`.
+const RELOAD = Object.freeze({
+  error: 'Reload',
+  detail: 'This page is out of date, so the change was not saved. Reload the page, then make the change again.',
+});
+
+// A refusal, in the log: `what` is what was refused, in a few words ("a save
+// of fct_project_abc"), `who` the signed-in account as its token names it,
+// and `req` gives the build the page named (0: none) and the browser, which
+// tells a person's office PC from their laptop. Never throws: the log is not
+// what the page waits for.
+function logRefusal(req, who, what) {
   try {
     const user = who && (who.username || who.userId);
     console.warn(`[old-page] refused ${logText(what, 160) || 'a save'}`
       + ` — user ${logText(user, 80) || 'unknown'}${who && who.companyCode ? ` (${logText(who.companyCode, 40)})` : ''}`
       + `, page build ${pageRev(req)}, browser ${logText(header(req, 'user-agent'), 160) || 'not named'}`);
-  } catch { /* the log is not what the page waits for */ }
-  return res.status(409).json({
-    error: 'Reload',
-    detail: 'This page is out of date, so the change was not saved. Reload the page, then make the change again.',
-  });
+  } catch { /* said above */ }
 }
 
-module.exports = { MIN_PAGE_REV, JOB_PAGES, pageRev, isCurrentPage, oldJobPage, refuseOldPage };
+/**
+ * The answer to a job save from an out-of-date page: 409, with the line the
+ * page shows. Logged first (logRefusal).
+ */
+function refuseOldPage(res, req, who, what) {
+  logRefusal(req, who, what);
+  return res.status(409).json(RELOAD);
+}
+
+/**
+ * The answer to a bid line from an out-of-date page.
+ *
+ * A page that names a build shows a refused bid line's reason itself: 409, as
+ * above. The pages from before they named one mostly do not: a Turf or
+ * Paving page from before 3 December 2026, and every Kiewit page, shows a
+ * 409 here as "Changes could not be saved to the server. Your edits are kept
+ * locally." — nothing about reloading, and the edit is not kept, so the
+ * office would go on keying a bid that is never saved. Every one of those
+ * pages does take a 404 here for "this job has no record yet" and saves the
+ * whole job instead, and that save is refused with the line they do show
+ * (the 409 above). So a page that names no build is answered 404, with the
+ * same body. Nothing is saved either way.
+ */
+function refuseOldBidLine(res, req, who, what) {
+  if (pageRev(req) > 0) return refuseOldPage(res, req, who, what);
+  logRefusal(req, who, what);
+  return res.status(404).json(RELOAD);
+}
+
+module.exports = { MIN_PAGE_REV, JOB_PAGES, pageRev, isCurrentPage, oldJobPage, refuseOldPage, refuseOldBidLine };

@@ -24,8 +24,11 @@
  *     save, a delete and a partial update are refused (409 Reload) and the
  *     record is left as it was; from a page of the current build they go as
  *     before;
- *   - PUT /api/bid-items: a bid line is refused the same way, the bid and the
- *     index's stamp left as they were;
+ *   - PUT /api/bid-items: a bid line is refused, the bid and the index's
+ *     stamp left as they were. A page that names no build is answered 404
+ *     with the same line (the pages from before the build was named save the
+ *     whole job on a 404, and show that save's refusal: reload); one that
+ *     names a build the server no longer takes, 409;
  *   - PUT /api/data/<a job index>: answered ok, the stamp moved, the list of
  *     jobs and of archived jobs left as stored — and no index made where
  *     there was none; from a current page the list is stored;
@@ -101,6 +104,21 @@ const authStub = Object.assign({}, realAuth, {
   hasDivisionAccess: () => true,
   hasAnyDivisionAccess: () => true,
 });
+const PAGE_REV_FILE = require.resolve('../api/lib/page-rev');
+// The rules as they will be once the server asks for the next build: the
+// file itself, its MIN_PAGE_REV one more. A page of today's build is then out
+// of date — and names its build, which no out-of-date page does yet.
+const nextBuildRules = (() => {
+  const src = fs.readFileSync(PAGE_REV_FILE, 'utf8');
+  const min = /^const MIN_PAGE_REV = (\d+);$/m.exec(src);
+  if (!min) throw new Error('api/lib/page-rev.js: no "const MIN_PAGE_REV = <n>;" line');
+  const m = new Module(PAGE_REV_FILE, module);
+  m.filename = PAGE_REV_FILE;
+  m.paths = Module._nodeModulePaths(path.dirname(PAGE_REV_FILE));
+  m._compile(src.replace(min[0], `const MIN_PAGE_REV = ${Number(min[1]) + 1};`), PAGE_REV_FILE);
+  return m.exports;
+})();
+let underNextBuild = false;   // a handler loaded while this is set gets those rules
 const orig = Module._load;
 Module._load = function (request, parent, isMain) {
   if (request === '@neondatabase/serverless') return { neon: neonShim };
@@ -108,6 +126,7 @@ Module._load = function (request, parent, isMain) {
   try { resolved = Module._resolveFilename(request, parent, isMain); } catch { /* not a file */ }
   if (resolved === AUTH) return authStub;
   if (resolved === SYNC) return { syncForKey: async () => {} };
+  if (resolved === PAGE_REV_FILE && underNextBuild) return nextBuildRules;
   return orig.apply(this, arguments);
 };
 process.env.DATABASE_URL = url;
@@ -117,6 +136,12 @@ const rowsHandler = require(path.resolve(__dirname, '../api/daily-rows.js'));
 const jobsHandler = require(path.resolve(__dirname, '../api/projects.js'));
 const docsHandler = require(path.resolve(__dirname, '../api/documents.js'));
 const procHandler = require(path.resolve(__dirname, '../api/procurement.js'));
+// The bid-line handler a second time, under the next build's rules.
+const BID_FILE = path.resolve(__dirname, '../api/bid-items.js');
+delete require.cache[BID_FILE];
+underNextBuild = true;
+const bidHandlerNext = require(BID_FILE);
+underNextBuild = false;
 
 // Who a request says it is from. A page of the current build names it; one
 // left open since before names none (or an older one), and the browser says
@@ -162,7 +187,8 @@ const JOB = (id, name, extra) => Object.assign({ id, 'project-name': name, statu
              { id: 'b2-' + id, cost_code: 'Turf', sub_code: 'Infill', quantity: '500', unit: 'SF', unit_cost: '2', change_orders: [] }] }, extra || {});
 // The copy an open tab holds: the job as it was before the team's entries.
 const STALE = id => ({ id, 'project-name': 'Old copy', status: 'In Progress', 'contract-amount': '', bidItems: [] });
-const isReload = r => r.code === 409 && r.body && r.body.error === 'Reload' && /out of date/.test(r.body.detail || '') && /Reload the page/.test(r.body.detail || '');
+const told = (r, code) => r.code === code && r.body && r.body.error === 'Reload' && /out of date/.test(r.body.detail || '') && /Reload the page/.test(r.body.detail || '');
+const isReload = r => told(r, 409);
 
 async function cleanUp() {
   await db.query(`DELETE FROM app_data WHERE key LIKE $1`, [CO + ':%']);
@@ -203,7 +229,8 @@ async function cleanUp() {
       assert(`${div}: and a partial update (its invoices)`, isReload(part) && await kept(), JSON.stringify(part));
       await fresh();
       const line = await bid(key, 'j1', { id: 'b1-j1', cost_code: 'Turf', sub_code: 'Install', quantity: '0', unit_cost: '0' }, old);
-      assert(`${div}: a bid line from it is refused the same way`, isReload(line), JSON.stringify(line));
+      assert(`${div}: a bid line from it is refused: 404, with the same line (such a page then saves the whole job, and shows that save's refusal)`,
+        told(line, 404), JSON.stringify(line));
       assert(`${div}:   the bid as it was, and no line added`, await kept(), JSON.stringify((await stored(key) || {}).bidItems));
       assert(`${div}:   the index's stamp as it was`, (await stored(indexKey))._ts === 1000, JSON.stringify(await stored(indexKey)));
       for (const [what, rev] of [['an older build', '0'], ['a build that is no number', 'abc'], ['a negative one', '-1'], ['an empty one', '']]) {
@@ -231,6 +258,29 @@ async function cleanUp() {
       assert(`${div}: (control) as does a page of a newer build than the server asks for`, newer.code === 200, JSON.stringify(newer));
       const okDel = await put(prefix + 'j1', null, cur);
       assert(`${div}: (control) and deletes it`, okDel.code === 200 && (await stored(key)) === null, JSON.stringify(okDel));
+    }
+
+    console.log('\n[a bid line from a page that names a build the server no longer takes]');
+    {
+      await cleanUp();
+      const job = JOB('j1', 'Job one');
+      await seed('fct_project_j1', job);
+      await seed('fct_projects_index', { ids: ['j1'], _ts: 1000 });
+      const NEXT = String(pageRev.MIN_PAGE_REV + 1);
+      const bidNext = (item, from) => run(bidHandlerNext, 'PUT',
+        { id: item.id, projectId: 'j1', projectKey: 'fct_project_j1' }, { bidItem: item, ts: 777 }, from);
+      const LINE = { id: 'b1-j1', cost_code: 'Turf', sub_code: 'Install', quantity: '0', unit: 'SF', unit_cost: '0' };
+      assert('(control) the rules of the next build ask for it', nextBuildRules.MIN_PAGE_REV === pageRev.MIN_PAGE_REV + 1
+        && !nextBuildRules.isCurrentPage({ headers: { 'x-fct-page-rev': REV } }) && nextBuildRules.isCurrentPage({ headers: { 'x-fct-page-rev': NEXT } }));
+      const named = await bidNext(LINE, { referer: SITE + '/tracker.html', 'x-fct-page-rev': REV });
+      assert('once the server asks for the next build, a bid line from a page of this one is refused 409: it names its build, and shows the reason itself',
+        isReload(named) && same(await stored('fct_project_j1'), job), JSON.stringify(named));
+      const unnamed = await bidNext(LINE, OLD_TURF);
+      assert('  one from a page that names none is still answered 404', told(unnamed, 404) && same(await stored('fct_project_j1'), job), JSON.stringify(unnamed));
+      assert('  the index\'s stamp as it was through both', (await stored('fct_projects_index'))._ts === 1000, JSON.stringify(await stored('fct_projects_index')));
+      const next = await bidNext(Object.assign({}, LINE, { quantity: '1200', unit_cost: '5' }), { referer: SITE + '/tracker.html', 'x-fct-page-rev': NEXT });
+      assert('(control) and a page of the next build saves the line', next.code === 200
+        && Number((await stored('fct_project_j1')).bidItems.find(b => b.id === 'b1-j1').quantity) === 1200, JSON.stringify(next));
     }
 
     console.log('\n[an out-of-date page\'s save of the job index moves the stamp alone]');
