@@ -3961,6 +3961,22 @@
     function esc(s) {
       return String(s ?? '').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
     }
+    // A value passed as a '…' string inside an inline handler. esc() covers the
+    // attribute, but the browser then reads the attribute as JavaScript, where
+    // an apostrophe ends the string, a backslash escapes the next character
+    // and a line break is a syntax error. Escape the JS layer first, then the
+    // attribute layer.
+    function escJs(s) {
+      return String(s == null ? '' : s)
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
 
     /* ═══════════════════════════════════════════
        CALCULATIONS
@@ -4894,7 +4910,7 @@
         ? sorted.map(name => `
             <div class="list-item">
               <span style="font-size:0.82rem;font-weight:600;color:var(--text);flex:1">${esc(name)}</span>
-              <button class="remove-item" onclick="removeListItem('materials','${esc(name).replace(/'/g,"\\'")}')">✕</button>
+              <button class="remove-item" onclick="removeListItem('materials','${escJs(name)}')">✕</button>
             </div>`).join('')
         : '<div class="empty-hint">No materials added yet.</div>';
     }
@@ -4904,7 +4920,7 @@
       const sorted = (dustLists.employees || []).slice().sort((a, b) => String(a).localeCompare(String(b)));
       document.getElementById('li-employees').innerHTML = sorted.length
         ? sorted.map(name => {
-            const safe = esc(name).replace(/'/g,"\\'");
+            const safe = escJs(name);
             const rate = rates[name];
             return `
             <div class="list-item">
@@ -5165,7 +5181,7 @@
         ? sorted.map(s => `
             <div class="list-item">
               <span style="font-size:0.82rem;font-weight:600;color:var(--text);flex:1">${esc(s)}</span>
-              <button class="remove-item" onclick="removeListItem('states','${esc(s)}')">✕</button>
+              <button class="remove-item" onclick="removeListItem('states','${escJs(s)}')">✕</button>
             </div>`).join('')
         : '<div class="empty-hint">No states added yet.</div>';
     }
@@ -5176,7 +5192,7 @@
         ? sorted.map(name => `
             <div class="list-item">
               <span style="font-size:0.82rem;font-weight:600;color:var(--text);flex:1">${esc(name)}</span>
-              <button class="remove-item" onclick="removeListItem('mu','${esc(name).replace(/'/g,"\\'")}')">✕</button>
+              <button class="remove-item" onclick="removeListItem('mu','${escJs(name)}')">✕</button>
             </div>`).join('')
         : '<div class="empty-hint">No MU options added yet.</div>';
     }
@@ -5813,7 +5829,7 @@
         .map(r => {
           const dotCls = !r.inv_sent ? 's-red' : 's-amber';
           const stLbl  = !r.inv_sent ? 'No Invoice' : 'Awaiting Payment';
-          const rid    = esc(r.id || '');
+          const rid    = escJs(r.id || '');
           const invVal = esc(r.inv_sent || '');
           const payVal = esc(r.inv_received || '');
           return `<tr>
@@ -10148,15 +10164,20 @@
       for (let i = 0; i < myName.length; i++) h = (h * 31 + myName.charCodeAt(i)) & 0xffff;
       const myColor = palette[h % palette.length];
 
+      // The stored record, or null when it could not be read. Each write below
+      // replaces the whole record, everyone's entries in it, so none is made
+      // from a read that failed: writing over one dropped every other user off
+      // the list until their own next heartbeat. A value that is not a record
+      // at all reads as an empty one, and the next write replaces it.
       async function _presenceFetch() {
         try {
           const r = await fetch(`/api/data/${PRESENCE_KEY}`, {
             headers: { 'Authorization': `Bearer ${token}` }
           });
-          if (!r.ok) return {};
-          const j = await r.json();
-          return j.value || {};
-        } catch { return {}; }
+          if (!r.ok) return null;
+          const v = (await r.json()).value;
+          return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+        } catch { return null; }
       }
 
       async function _presencePut(data) {
@@ -10171,6 +10192,7 @@
 
       window._presenceRemoveSelf = async function () {
         const data = await _presenceFetch();
+        if (!data) return;
         delete data[myId];
         await _presencePut(data);
       };
@@ -10200,6 +10222,7 @@
 
       async function heartbeat() {
         const data = await _presenceFetch();
+        if (!data) return;
         data[myId] = { username: myUser, initials: myInit, color: myColor, ts: Date.now() };
         await _presencePut(data);
         renderOnline(data);

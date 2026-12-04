@@ -32,6 +32,13 @@
  * cut the value short (picking it then matched nothing) and the rest became
  * attributes of the option.
  *
+ * Analytics' Monthly Trend labelled each month with the first four characters
+ * of an entry's date, unchecked, so a date that was not one put its markup in
+ * the table, and a month past 12 read as "undefined". The Job Summary drew
+ * each job's first and last dates as the rows and turf's inventory stored
+ * them, and a date that still sorts inside the range can carry anything after
+ * the day: its markup ran.
+ *
  * Checked over a stub server: the Financials job and division tables show each
  * name, job number, division and status as it is, with nothing made from one
  * and nothing run; a status chip holding an apostrophe or a backslash toggles
@@ -41,7 +48,10 @@
  * its id as stored, and picking one shows its rows; and Edit, the invoice date
  * and delete (on Company Info's trucking, dust, dust other billing and EES
  * tabs) each reach the record whose id holds an apostrophe. The page raises no
- * error from the time it opens.
+ * error from the time it opens. On a page of its own, with entries whose dates
+ * are not dates: the Monthly Trend lists only real months, the Job Summary
+ * shows each date as it is stored, as text, and the range bar's year chips
+ * (which already took only real dates) still do.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -134,6 +144,108 @@ const KIEWIT_ROWS = [{ id: 'k1', date: TODAY + ran('kdate'), _projectId: CRAFTED
 const ADMIN = { id: 7, username: 'office', role: 'admin', companyCode: 'FCT', companyName: 'Force Corp',
   isPlatformAdmin: true, allowedDivisions: ['turf', 'paving', 'kiewit', 'intercompany'],
   divisionRoles: { turf: 'admin', paving: 'admin', kiewit: 'admin', intercompany: 'admin' } };
+
+// ── Dates that are not dates, on a page of their own ────────────────────────
+// Billing entries whose date is not one, and the rows and inventory the Job
+// Summary reads, with dates that still sort inside its range but carry markup
+// after the day. Kept apart from the checks above, whose counts they would
+// change.
+const ODD_ENTRIES = [
+  { id: 'w1', source: 'trucking', company_id: 'co3', company_name: 'Plain Co',
+    actual_date: '<i>x-05-01', total_hours: 1, total: 100, sent_at: '2026-05-01T08:00:00Z' },
+  { id: 'w2', source: 'trucking', company_id: 'co3', company_name: 'Plain Co',
+    actual_date: '2026-13-05', total_hours: 1, total: 100, sent_at: '2026-05-01T09:00:00Z' },
+  { id: 'w3', source: 'trucking', company_id: 'co3', company_name: 'Plain Co',
+    actual_date: '2026-05-01', total_hours: 1, total: 100, sent_at: '2026-05-01T10:00:00Z' },
+];
+const ROW_DATE = '2026-05-01' + ran('rowdate');
+const INV_DATE = '2026-06-01' + ran('invdate');
+
+async function malformedDates(browser) {
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('dialog', d => d.accept().catch(() => {}));
+  await page.addInitScript(user => {
+    localStorage.setItem('fct_token', 'x.y.z');
+    localStorage.setItem('fct_user', JSON.stringify(user));
+    localStorage.setItem('fct_division', 'intercompany');
+    const every = window.setInterval;
+    window.setInterval = (fn, ms, ...rest) => (ms >= 60000 ? 0 : every(fn, ms, ...rest));
+  }, ADMIN);
+  await page.route('**/api/**', route => {
+    const req = route.request(), u = new URL(req.url()), p = u.pathname, m = req.method();
+    const json = b => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
+    const div = u.searchParams.get('division');
+    if (p === '/api/projects') return json({ projects: [{ id: 'p1', 'project-name': 'Job One', 'job-number': '101' }] });
+    if (p === '/api/daily-rows') return json({ rows: div ? [] : [{ id: 'r1', _projectId: 'p1', date: ROW_DATE, labor_hours: 8, rate: 50 }], hasMore: false });
+    if (p === '/api/trucking') return json({ truckingEntries: [] });
+    if (p.startsWith('/api/data/')) {
+      const key = decodeURIComponent(p.slice('/api/data/'.length));
+      if (m === 'PUT') return json({ ok: true });
+      if (key === 'fct_intercompany_billing_entries') return json({ value: ODD_ENTRIES, updated_at: null });
+      if (key === 'fct_intercompany_companies') return json({ value: COMPANIES, updated_at: null });
+      if (key === 'fct_inventory') return json({ value: [{ id: 'i1', date: INV_DATE, hours: 2, rate: 30 }], updated_at: null });
+      return json({ value: null, updated_at: null });
+    }
+    return json({ ok: true, value: null, rows: [], entries: [], employees: [], jobs: [] });
+  });
+  await page.goto((await BASE) + '/intercompany.html');
+  await page.waitForFunction(n => typeof icBillingEntries !== 'undefined' && icBillingEntries.length === n,
+    ODD_ENTRIES.length, { timeout: 20000 });
+  await page.evaluate(() => icSetPreset('all'));
+  await sleep(300);
+
+  console.log('\n[the range bar ▸ year chips]');
+  const chips = await page.evaluate(() => {
+    const el = document.getElementById('icRangePresets');
+    return {
+      years: [...el.querySelectorAll('button')].filter(b => /^icSetYear\(/.test(b.getAttribute('onclick') || '')).map(b => b.textContent),
+      made: [...el.querySelectorAll('*')].filter(e => e.tagName !== 'BUTTON').map(e => e.outerHTML.slice(0, 60)),
+    };
+  });
+  ok('a year chip is made only from a real year', JSON.stringify(chips.years) === '["2026"]', JSON.stringify(chips.years));
+  ok('  and nothing in the bar is made from a date', chips.made.length === 0, JSON.stringify(chips.made));
+
+  console.log('\n[Analytics ▸ Monthly Trend]');
+  await page.evaluate(() => switchTab('analytics'));
+  await sleep(300);
+  const trend = await page.evaluate(() => {
+    const t = document.querySelector('#analyticsBody .an-trend-tbl');
+    return t && {
+      labels: [...t.querySelectorAll('tbody tr')].map(tr => tr.cells[0].firstChild && tr.cells[0].firstChild.textContent),
+      made: [...t.querySelectorAll('tbody td *')].filter(e => !e.matches('.an-cur-badge')).map(e => e.outerHTML.slice(0, 60)),
+    };
+  });
+  ok('each month row is a real month and year', !!trend && trend.labels.length > 0 && trend.labels.every(l => /^[A-Z][a-z]{2} \d{4}$/.test(l)),
+    JSON.stringify(trend && trend.labels));
+  ok('  and nothing in the table is made from a date', !!trend && trend.made.length === 0, JSON.stringify(trend && trend.made));
+
+  console.log('\n[Reports ▸ Job Summary]');
+  await page.evaluate(() => { switchTab('reports'); switchRptSubTab('job-summary'); });
+  await page.evaluate(() => {
+    document.getElementById('jsStartDate').value = '2026-01-01';
+    document.getElementById('jsEndDate').value = '2026-12-31';
+    return runJobSummaryReport();
+  });
+  await sleep(600);   // any <img src=x> a date made has failed by now
+  const js = await page.evaluate(() => {
+    const body = document.getElementById('jsSummaryBody');
+    const rows = [...body.querySelectorAll('tbody tr')].filter(tr => tr.cells.length > 2);
+    return {
+      dates: rows.map(tr => tr.cells[1].textContent),
+      imgs: body.querySelectorAll('img').length,
+    };
+  });
+  ok('a job\'s dates show as they are stored, as text', js.dates.includes(ROW_DATE), JSON.stringify(js.dates));
+  ok('  and so do the infill inventory\'s', js.dates.includes(INV_DATE), JSON.stringify(js.dates));
+  ok('  and nothing in the report is made from a date', js.imgs === 0, String(js.imgs));
+
+  const left = await page.evaluate(() => (window.__ran || []).slice());
+  ok('nothing in a date ran', left.length === 0, JSON.stringify(left));
+  ok('no page errors', errors.length === 0, errors.slice(0, 4).join(' | '));
+  await page.close();
+}
 
 (async () => {
   const browser = await chromium.launch({ executablePath: fs.existsSync(CHROME) ? CHROME : undefined });
@@ -398,6 +510,8 @@ const ADMIN = { id: 7, username: 'office', role: 'admin', companyCode: 'FCT', co
   ok('no element and no handler on the page comes from a name', left.made.length === 0 && left.handlers.length === 0,
     JSON.stringify({ made: left.made.slice(0, 4), handlers: left.handlers.slice(0, 4) }));
   ok('no page errors from the time the page opened', errors.length === 0, errors.slice(0, 4).join(' | '));
+
+  await malformedDates(browser);
 
   await browser.close();
   server.close();

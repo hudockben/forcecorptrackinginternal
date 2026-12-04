@@ -4326,9 +4326,11 @@ function switchDivision() {
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) & 0xffff;
   const color = palette[h % palette.length];
   badge.style.cssText = 'display:flex;align-items:center;gap:0.5rem;';
+  // The user's own record, but a company admin sets its name to whatever they
+  // type, so it is escaped like any other stored text.
   badge.innerHTML = `
-    <span class="user-avatar" style="background:${color}" title="${name}">${initials}</span>
-    <span style="font-size:0.7rem;color:#888;letter-spacing:0.05em;">${fctUser.companyName || fctUser.companyCode} &middot; ${fctUser.username}</span>
+    <span class="user-avatar" style="background:${color}" title="${esc(name)}">${esc(initials)}</span>
+    <span style="font-size:0.7rem;color:#888;letter-spacing:0.05em;">${esc(fctUser.companyName || fctUser.companyCode)} &middot; ${esc(fctUser.username)}</span>
   `;
 })();
 
@@ -5017,10 +5019,21 @@ function drDeleteBySubCode(subCode, rowIds) {
     } catch { /* ignore — presence is best-effort */ }
   }
 
+  // The stored record, or null when it could not be read. Each write below
+  // replaces the whole record, everyone's entries in it, so none is made from
+  // a read that failed: writing over one dropped every other user off the list
+  // until their own next heartbeat. A value that is not a record at all reads
+  // as an empty one, and the next write replaces it.
+  async function presenceGet() {
+    const { ok, value } = await apiGetChecked(PRESENCE_KEY);
+    if (!ok) return null;
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  }
+
   // Read → merge self → write back
   async function heartbeat() {
-    let data = {};
-    try { data = (await apiGet(PRESENCE_KEY)) || {}; } catch { data = {}; }
+    const data = await presenceGet();
+    if (!data) return;
     data[myId] = { username: myUser, initials: myInit, color: myColor, ts: Date.now() };
     await presencePut(data);
     renderOnline(data);
@@ -5029,7 +5042,8 @@ function drDeleteBySubCode(subCode, rowIds) {
   // Remove self and write back (used on logout)
   window._presenceRemoveSelf = async function () {
     try {
-      let data = (await apiGet(PRESENCE_KEY)) || {};
+      const data = await presenceGet();
+      if (!data) return;
       delete data[myId];
       await fetch(`${API_BASE}/data/${PRESENCE_KEY}`, {
         method: 'PUT',
@@ -5062,13 +5076,16 @@ function drDeleteBySubCode(subCode, rowIds) {
       ).join('');
   }
 
-  // Kick off immediately then poll. The heartbeat keeps running while the tab
-  // is hidden — a backgrounded window still means the user is signed in, and
-  // stopping it would drop them off everyone else's online list after
+  // Kick off as soon as this script has run, then poll. The first beat waits
+  // for it: API_BASE, which every request is built from, is declared further
+  // down this script, so a read made before then always failed, and the page
+  // wrote a record holding no one else. The heartbeat keeps running while the
+  // tab is hidden — a backgrounded window still means the user is signed in,
+  // and stopping it would drop them off everyone else's online list after
   // STALE_MS. It is one small write a minute; the reads below are what stop.
   // The report robot is nobody online (_AUTO_REPORT): no heartbeat, no list.
   if (_AUTO_REPORT) return;
-  heartbeat();
+  setTimeout(heartbeat, 0);
   setInterval(() => { if (!_fctSessionOver()) heartbeat(); }, HEARTBEAT_MS);
 
   // Also refresh display more frequently so stale users disappear promptly.
@@ -5076,8 +5093,9 @@ function drDeleteBySubCode(subCode, rowIds) {
   setInterval(async () => {
     if (_fctPollsSuspended()) return;
     try {
-      const data = (await apiGet(PRESENCE_KEY)) || {};
-      renderOnline(data);
+      // A read that failed leaves the list as it was drawn.
+      const data = await presenceGet();
+      if (data) renderOnline(data);
     } catch { /* ignore */ }
   }, POLL_MS);
 })();

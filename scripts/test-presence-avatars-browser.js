@@ -102,9 +102,8 @@ async function run(browser, { file, division }) {
     localStorage.setItem('fct_user', JSON.stringify(user));
     localStorage.setItem('fct_division', division);
     ['turf', 'paving', 'kiewit', 'personal'].forEach(d => sessionStorage.setItem('fct_mathis_nudge_' + d, '1'));
-    // The presence timers are kept so the test can run them now: the division
-    // pages' first heartbeat reads the record before the page can reach the
-    // server, so their list is first drawn by the 30-second poll.
+    // The presence timers are kept so the test can run them when it changes
+    // the records, rather than wait 30 seconds for the page to.
     const every = window.setInterval;
     window.__presenceTimers = [];
     window.setInterval = (fn, ms, ...rest) => {

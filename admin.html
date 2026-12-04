@@ -264,6 +264,14 @@
 <script>
 let ADMIN_SECRET = '';
 
+// Every name these lists draw was typed by someone: a company's name here, a
+// username by that company's own admin, who can type anything at all. So each
+// is drawn as text, never as markup.
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
 function showResult(id, msg, isOk) {
   const el = document.getElementById(id);
   el.textContent = msg;
@@ -307,8 +315,8 @@ async function loadCompanies() {
   el.innerHTML = data.companies.map(c => `
     <div class="list-item">
       <div>
-        <div style="font-weight:600">${c.name}</div>
-        <div class="meta">Code: <strong style="color:#aaa">${c.code}</strong></div>
+        <div style="font-weight:600">${esc(c.name)}</div>
+        <div class="meta">Code: <strong style="color:#aaa">${esc(c.code)}</strong></div>
       </div>
     </div>
   `).join('');
@@ -354,12 +362,16 @@ async function loadUsers() {
   el.innerHTML = data.users.map(u => `
     <div class="list-item">
       <div>
-        <div style="font-weight:600">${u.username} <span class="badge badge-${u.role === 'admin' ? 'admin' : 'user'}">${{admin:'Admin',level3:'Level 3',level2:'Level 2',level1:'Level 1'}[u.role] || u.role}</span></div>
-        <div class="meta">${u.company_code}</div>
+        <div style="font-weight:600">${esc(u.username)} <span class="badge badge-${u.role === 'admin' ? 'admin' : 'user'}">${esc({admin:'Admin',level3:'Level 3',level2:'Level 2',level1:'Level 1'}[u.role] || u.role)}</span></div>
+        <div class="meta">${esc(u.company_code)}</div>
       </div>
-      <button class="btn btn-red" onclick="deleteUser(${u.id}, '${u.username}')">Remove</button>
+      <button class="btn btn-red" data-id="${esc(u.id)}" data-username="${esc(u.username)}">Remove</button>
     </div>
   `).join('');
+  // Each button carries its user in data attributes, not in a handler's text,
+  // where a quote in a username ended the string.
+  el.querySelectorAll('button[data-id]').forEach(b =>
+    b.addEventListener('click', () => deleteUser(Number(b.dataset.id), b.dataset.username)));
 }
 
 document.getElementById('u-btn').addEventListener('click', async () => {

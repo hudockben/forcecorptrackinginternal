@@ -12,13 +12,15 @@
  * 6' Chain Link) ends the string and the handler does nothing at all, and a
  * backslash changes the value it passes. esc(), escT() and _cbEsc() escape
  * for HTML only, and replacing ' with &#39; is no help either, since &#39;
- * is decoded back to ' before the JavaScript is read. escJs() escapes both
- * layers, and a line break too, which is a syntax error inside a '…' literal
- * (a spreadsheet cell can hold one, and an import keeps it).
+ * is decoded back to ' before the JavaScript is read. Nor is an HTML escape
+ * followed by .replace(/'/g, "\\'"): a backslash in the value then escapes
+ * the next character, and one at the end swallows the closing quote. escJs()
+ * escapes both layers, and a line break too, which is a syntax error inside a
+ * '…' literal (a spreadsheet cell can hold one, and an import keeps it).
  *
  * Reads the page sources: every ${…} that lands inside a '…' string of a
  * handler written in a template literal, every handler built with '+', and
- * the &#39; idiom anywhere. The scan is checked against known cases first, so
+ * the &#39; and apostrophe-only idioms anywhere. The scan is checked against known cases first, so
  * a change to the pages that stops it finding handlers fails here rather than
  * passing quietly. Each page's own escJs() is then run: whatever it escapes
  * reads back as itself once the attribute is decoded and the handler parsed.
@@ -111,6 +113,10 @@ function scan(src) {
   // The &#39; idiom: decoded back to ' before the handler is parsed.
   const ent = /\.replace\(\/'\/g,\s*(["'])&#39;\1\)/g;
   while ((m = ent.exec(src))) hits.push(`${lineOf(m.index)}: ${src.slice(Math.max(0, m.index - 30), m.index + 28).replace(/\s+/g, ' ')}`);
+  // An HTML escape with only the apostrophe escaped for JS after it: a
+  // backslash or a line break in the value still breaks the handler.
+  const apos = /\b(esc|escT|_cbEsc)\([^()]*\)\s*\.replace\(\/'\/g,\s*("\\\\'"|'\\\\\\'')\)/g;
+  while ((m = apos.exec(src))) hits.push(`${lineOf(m.index)}: ${src.slice(m.index, m.index + 50).replace(/\s+/g, ' ')}`);
   return { hits, inString: ctx.inString };
 }
 
@@ -125,6 +131,12 @@ assert('  and one in a list the handler builds',
   T("x = `<b onclick=\"all('${id}',[${l.map(e => `'${esc(e.name)}'`).join(',')}],this)\">`;") === 1);
 assert('a handler built with \'+\'', T("x = '<b onclick=\"go(\\'' + esc(n) + '\\')\">';") === 1);
 assert('the &#39; idiom', T("const s = esc(n).replace(/'/g,\"&#39;\");") === 1);
+assert('an HTML escape with only the apostrophe escaped after it, in either spelling',
+  T(String.raw`const s = esc(n).replace(/'/g,"\\'");`) === 1
+  && T(String.raw`const a = v => esc(v).replace(/'/g, "\\'");`) === 1
+  && T(String.raw`x = '<b>' + esc(r.name).replace(/'/g,'\\\'') + '</b>';`) === 1);
+assert('  but not escJs() itself, which escapes the backslash first',
+  T(String.raw`function escJs(s) { return String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"); }`) === 0);
 assert('escJs() is not flagged', T("x = `<b onclick=\"go('${escJs(n)}')\">`;") === 0);
 assert('esc() outside a string (a number, an id) is not flagged',
   T("x = `<b onclick=\"go(${esc(n)})\">`;") === 0);
@@ -139,11 +151,15 @@ assert('a quote inside a regex in a handler does not throw the scan off',
 const decode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 const ROUND_TRIP = ["Owner's Allowance", 'Fence\\Gate', 'Chain Link\n6 ft', 'a\r\nb', '6" Curb & <Gate>', "x');go('y"];
 
-for (const page of ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'intercompany.html']) {
+// Each page, with the least number of values in handler strings the scan must
+// find there, so a change that stops it seeing them fails here.
+const PAGES = { 'tracker.html': 100, 'paving.html': 100, 'kiewit-pinetree.html': 100,
+                'intercompany.html': 10, 'dust.html': 30, 'trucking.html': 50 };
+for (const [page, least] of Object.entries(PAGES)) {
   console.log(`\n[${page}]`);
   const src = fs.readFileSync(root(page), 'utf8');
   const { hits, inString } = scan(src);
-  assert('the scan walks the page\'s handlers', inString >= (page === 'intercompany.html' ? 10 : 100),
+  assert('the scan walks the page\'s handlers', inString >= least,
     `found ${inString} values in handler strings`);
   assert('no handler passes a value escaped for HTML only', hits.length === 0, hits.slice(0, 8).join(' | '));
   const fn = src.match(/function escJs\(s\) \{[\s\S]+?\n\s*\}/);

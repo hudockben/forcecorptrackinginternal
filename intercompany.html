@@ -1229,9 +1229,10 @@
     if (!token || !user) { window.location.replace('index.html'); }
 
     // ── Header ─────────────────────────────────────────────────
+    // A company admin sets a username to whatever they type: escaped.
     document.getElementById('userAvatar').textContent = (user?.username || 'U').slice(0, 2).toUpperCase();
     document.getElementById('userInfo').innerHTML =
-      `<strong>${user?.username || ''}</strong>&nbsp;·&nbsp;${user?.companyName || user?.companyCode || ''}`;
+      `<strong>${esc(user?.username)}</strong>&nbsp;·&nbsp;${esc(user?.companyName || user?.companyCode)}`;
 
     // ── Tab switching ───────────────────────────────────────────
     function switchTab(tab) {
@@ -3520,7 +3521,10 @@
       entries.forEach(e => {
         const yr = (e.actual_date || '').slice(0, 4);
         const mo = parseInt((e.actual_date || '').slice(5, 7), 10) - 1;
-        if (!yr || isNaN(mo) || mo < 0) return;
+        // A row with no real date has no month to go in. Its first four
+        // characters were drawn as the label's year, markup and all, and a
+        // month past 12 read as "undefined".
+        if (!/^\d{4}$/.test(yr) || isNaN(mo) || mo < 0 || mo > 11) return;
         const key = yr + '-' + String(mo).padStart(2, '0');
         if (!moMap[key]) moMap[key] = { yr: +yr, mo, label: MONTHS[mo] + ' ' + yr, hrs: 0, rev: 0, ic: 0, entries: 0 };
         moMap[key].hrs += parseFloat(e.total_hours) || 0;
@@ -5063,7 +5067,7 @@
 
         if (!reportRows.length && !infillRow) {
           resultsEl.innerHTML = '<div class="ci-empty"><strong>No Data</strong>'
-            + 'No project entries found between ' + startDate + ' and ' + endDate + '.</div>';
+            + 'No project entries found between ' + escT(startDate) + ' and ' + escT(endDate) + '.</div>';
           if (infoEl) infoEl.textContent = '';
           jsClearExport();
           return;
@@ -5092,7 +5096,7 @@
             : (row.minDate || startDate) + ' – ' + (row.maxDate || endDate);
           return '<tr style="background:rgba(100,200,120,0.06);font-style:italic">'
             + '<td style="font-weight:500;color:var(--accent)"><span class="div-tag turf js-inline">Turf</span>Rubber Infill Production</td>'
-            + '<td style="color:var(--muted);white-space:nowrap">' + dateRange + '</td>'
+            + '<td style="color:var(--muted);white-space:nowrap">' + escT(dateRange) + '</td>'
             + '<td class="r">' + (row.laborCost    > 0 ? fmt$(row.laborCost)    : '—') + '</td>'
             + '<td class="r">' + (row.equipCost    > 0 ? fmt$(row.equipCost)    : '—') + '</td>'
             + '<td class="r">—</td>'
@@ -5111,6 +5115,9 @@
           return '<span class="div-tag turf js-inline">Turf</span>';
         }
 
+        // The dates are the rows' own, as the divisions stored them: one that
+        // still sorts inside the range can hold anything after the day, so
+        // each range is drawn as text.
         function renderProjRow(r) {
           const dateRange = r.minDate === r.maxDate
             ? (r.minDate || startDate)
@@ -5118,7 +5125,7 @@
           return '<tr>'
             + '<td style="font-weight:500">' + divBadge(r.division) + escT(r.name)
               + (r.jobNo ? '<span class="js-jobno">#' + escT(r.jobNo) + '</span>' : '') + '</td>'
-            + '<td style="color:var(--muted);white-space:nowrap">' + dateRange + '</td>'
+            + '<td style="color:var(--muted);white-space:nowrap">' + escT(dateRange) + '</td>'
             + '<td class="r">' + fmt$(r.laborCost) + '</td>'
             + '<td class="r">' + fmt$(r.equipCost) + '</td>'
             + '<td class="r">' + (r.lowboyCost    > 0 ? fmt$(r.lowboyCost)    : '—') + '</td>'
@@ -5402,15 +5409,20 @@
       for (let i = 0; i < myName.length; i++) h = (h * 31 + myName.charCodeAt(i)) & 0xffff;
       const myColor = palette[h % palette.length];
 
+      // The stored record, or null when it could not be read. Each write below
+      // replaces the whole record, everyone's entries in it, so none is made
+      // from a read that failed: writing over one dropped every other user off
+      // the list until their own next heartbeat. A value that is not a record
+      // at all reads as an empty one, and the next write replaces it.
       async function _presenceFetch() {
         try {
           const r = await fetch(`${API_BASE}/data/${PRESENCE_KEY}`, {
             headers: { 'Authorization': `Bearer ${token}` }
           });
-          if (!r.ok) return {};
-          const j = await r.json();
-          return j.value || {};
-        } catch { return {}; }
+          if (!r.ok) return null;
+          const v = (await r.json()).value;
+          return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+        } catch { return null; }
       }
 
       async function _presencePut(data) {
@@ -5425,6 +5437,7 @@
 
       window._presenceRemoveSelf = async function () {
         const data = await _presenceFetch();
+        if (!data) return;
         delete data[myId];
         await _presencePut(data);
       };
@@ -5454,6 +5467,7 @@
 
       async function heartbeat() {
         const data = await _presenceFetch();
+        if (!data) return;
         data[myId] = { username: myUser, initials: myInit, color: myColor, ts: Date.now() };
         await _presencePut(data);
         renderOnline(data);

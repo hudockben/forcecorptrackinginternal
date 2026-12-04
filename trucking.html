@@ -1262,8 +1262,11 @@
 
     if (user) {
       avatarEl.textContent = (user.username || '?').charAt(0).toUpperCase();
-      infoEl.innerHTML =
-        `<strong>${(user.username || '').replace(/</g, '&lt;')}</strong>&nbsp;·&nbsp;${(user.companyName || user.companyCode || '').replace(/</g, '&lt;')}`;
+      // Built as text: a company admin sets a username to whatever they type,
+      // and escaping only < still read an & in it as the start of an entity.
+      const nameEl = document.createElement('strong');
+      nameEl.textContent = user.username || '';
+      infoEl.replaceChildren(nameEl, '\u00a0·\u00a0' + (user.companyName || user.companyCode || ''));
     }
 
     /* ═══════════════════════════════════════════
@@ -2712,6 +2715,23 @@
         .map(u => ({ username: u, guess: _guessDriverForLogin(u) }));
     }
 
+    // A value passed as a '…' string inside an inline handler. HTML escaping
+    // covers the attribute, but the browser then reads the attribute as
+    // JavaScript, where an apostrophe ends the string, a backslash escapes the
+    // next character and a line break is a syntax error. Escape the JS layer
+    // first, then the attribute layer.
+    function escJs(s) {
+      return String(s == null ? '' : s)
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
     function driverLoginsHTML(esc) {
       if (!_driverLoginsLoaded) {
         return `
@@ -2769,7 +2789,7 @@
                         <span style="color:${stale ? 'var(--amber)' : 'var(--text)'}">${esc(d)}</span>
                         ${stale ? `<span title="Not on the drivers list any more" style="color:var(--amber);font-size:0.62rem"> (?)</span>` : ''}
                       </span>
-                      <button class="lists-item-del" onclick="unlinkDriverLogin('${esc(u).replace(/'/g, "\\'")}')"
+                      <button class="lists-item-del" onclick="unlinkDriverLogin('${escJs(u)}')"
                         title="Unlink">&#10005;</button>
                     </div>`;
                 }).join('')
@@ -2872,8 +2892,9 @@
 
       // A name reaches an onclick as a JS string literal inside an HTML
       // attribute, so it needs both escapes — esc() alone leaves an apostrophe
-      // to break the call, and "Kinkead's" then refuses to delete.
-      const argEsc = v => esc(v).replace(/'/g, "\\'");
+      // to break the call, and "Kinkead's" then refuses to delete. Escaping
+      // only the apostrophe still let a backslash or a line break break it.
+      const argEsc = escJs;
 
       /* How many stored rows name each thing. A list this long is mostly
          near-duplicates of the same company typed three ways, and the count is
@@ -9218,7 +9239,7 @@
         const isOpen  = expandedEquipRows.has(r.name);
         const carotStyle = `display:inline-block;transition:transform 0.18s;transform:rotate(${isOpen?'90':'0'}deg);color:var(--muted);font-size:0.85rem;cursor:pointer`;
         const customerList = [...r.customers].join(', ');
-        return `<tr style="border-bottom:1px solid var(--border);${i%2===1?'background:rgba(255,255,255,0.015)':''}" onclick="toggleEquipRow('${esc(r.name).replace(/'/g,'\\\'')}')" style="cursor:pointer">
+        return `<tr style="border-bottom:1px solid var(--border);${i%2===1?'background:rgba(255,255,255,0.015)':''}" onclick="toggleEquipRow('${escJs(r.name)}')" style="cursor:pointer">
           <td style="width:28px;text-align:center;padding:0 0.25rem">
             <span id="equ-c-${esc(r.name)}" style="${carotStyle}">&#8250;</span>
           </td>
@@ -9373,7 +9394,7 @@
         const unitList = [...r.units].join(', ');
         const isOpen   = expandedDriverRows.has(r.name);
         const caretStyle = `display:inline-block;transition:transform 0.18s;transform:rotate(${isOpen?'90':'0'}deg);color:var(--muted);font-size:0.85rem;cursor:pointer`;
-        return `<tr style="border-bottom:1px solid var(--border);${i%2===1?'background:rgba(255,255,255,0.015)':''};cursor:pointer" onclick="toggleDriverRow('${esc(r.name).replace(/'/g,'\\\'') }')">
+        return `<tr style="border-bottom:1px solid var(--border);${i%2===1?'background:rgba(255,255,255,0.015)':''};cursor:pointer" onclick="toggleDriverRow('${escJs(r.name)}')">
           <td style="width:28px;text-align:center;padding:0 0.25rem">
             <span id="drv-c-${esc(r.name)}" style="${caretStyle}">&#8250;</span>
           </td>
@@ -9793,15 +9814,20 @@
       for (let i = 0; i < myName.length; i++) h = (h * 31 + myName.charCodeAt(i)) & 0xffff;
       const myColor = palette[h % palette.length];
 
+      // The stored record, or null when it could not be read. Each write below
+      // replaces the whole record, everyone's entries in it, so none is made
+      // from a read that failed: writing over one dropped every other user off
+      // the list until their own next heartbeat. A value that is not a record
+      // at all reads as an empty one, and the next write replaces it.
       async function _presenceFetch() {
         try {
           const r = await fetch(`${API_BASE}/data/${PRESENCE_KEY}`, {
             headers: { 'Authorization': `Bearer ${token}` }
           });
-          if (!r.ok) return {};
-          const j = await r.json();
-          return j.value || {};
-        } catch { return {}; }
+          if (!r.ok) return null;
+          const v = (await r.json()).value;
+          return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+        } catch { return null; }
       }
 
       async function _presencePut(data) {
@@ -9816,6 +9842,7 @@
 
       window._presenceRemoveSelf = async function () {
         const data = await _presenceFetch();
+        if (!data) return;
         delete data[myId];
         await _presencePut(data);
       };
@@ -9845,6 +9872,7 @@
 
       async function heartbeat() {
         const data = await _presenceFetch();
+        if (!data) return;
         data[myId] = { username: myUser, initials: myInit, color: myColor, ts: Date.now() };
         await _presencePut(data);
         renderOnline(data);

@@ -2865,10 +2865,11 @@
     if (!token || !user) { window.location.replace('index.html'); }
 
     // ── Header user info ────────────────────────────────────────
+    // A company admin sets a username to whatever they type: escaped.
     document.getElementById('userAvatar').textContent =
       (user?.username || 'U').slice(0, 2).toUpperCase();
     document.getElementById('userInfo').innerHTML =
-      `<strong>${user?.username || ''}</strong>&nbsp;·&nbsp;${user?.companyName || user?.companyCode || ''}`;
+      `<strong>${escapeHtml(user?.username || '')}</strong>&nbsp;·&nbsp;${escapeHtml(user?.companyName || user?.companyCode || '')}`;
 
     // ── Tab switching ───────────────────────────────────────────
     function switchTab(tab) {
@@ -13036,15 +13037,20 @@ ${sections}
       for (let i = 0; i < myName.length; i++) h = (h * 31 + myName.charCodeAt(i)) & 0xffff;
       const myColor = palette[h % palette.length];
 
+      // The stored record, or null when it could not be read. Each write below
+      // replaces the whole record, everyone's entries in it, so none is made
+      // from a read that failed: writing over one dropped every other user off
+      // the list until their own next heartbeat. A value that is not a record
+      // at all reads as an empty one, and the next write replaces it.
       async function presenceGet() {
         try {
           const res = await fetch(`/api/data/${PRESENCE_KEY}`, {
             headers: { Authorization: `Bearer ${token}` }
           });
-          if (!res.ok) return {};
-          const data = await res.json();
-          return (data && typeof data.value === 'object' && data.value) || {};
-        } catch { return {}; }
+          if (!res.ok) return null;
+          const v = (await res.json()).value;
+          return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+        } catch { return null; }
       }
 
       async function presencePut(data) {
@@ -13082,6 +13088,7 @@ ${sections}
 
       async function heartbeat() {
         const data = await presenceGet();
+        if (!data) return;
         data[myId] = { username: myUser, initials: myInit, color: myColor, ts: Date.now() };
         await presencePut(data);
         renderOnline(data);
@@ -13095,7 +13102,9 @@ ${sections}
       setInterval(heartbeat, HEARTBEAT_MS);
       setInterval(async () => {
         if (document.visibilityState === 'hidden') return;
-        renderOnline(await presenceGet());
+        // A read that failed leaves the list as it was drawn.
+        const data = await presenceGet();
+        if (data) renderOnline(data);
       }, POLL_MS);
     })();
 

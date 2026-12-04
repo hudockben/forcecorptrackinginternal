@@ -2822,8 +2822,9 @@
       avatarEl.textContent = initials;
       if (isPlatformAdmin) avatarEl.classList.add('platform');
 
+      // A company admin sets a username to whatever they type: escaped.
       document.getElementById('userLabel').innerHTML =
-        `<strong>${user.username}</strong>&nbsp;·&nbsp;${user.companyName || user.companyCode}`;
+        `<strong>${escHtml(user.username)}</strong>&nbsp;·&nbsp;${escHtml(user.companyName || user.companyCode)}`;
 
       if (isPlatformAdmin) {
         document.getElementById('platformBadge').style.display = '';
