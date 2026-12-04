@@ -205,7 +205,7 @@ async function homeFigures(page) {
     const iv = cards.find(x => tx(x.querySelector('.stage-name')) === 'Invoiced vs Cost');
     const stage = {};
     cards.forEach(c => {
-      const t = [...c.querySelectorAll('.home-metric-item')].find(x => tx(x.querySelector('.home-metric-label')) === 'Invoiced'
+      const t = [...c.querySelectorAll('.home-metric-item')].find(x => tx(x.querySelector('.home-metric-label')) === 'Invoiced Revenue'
         && x.dataset.sb && !x.dataset.sb.startsWith('inv|'));
       if (t) stage[tx(c.querySelector('.stage-name'))] = [tx(t.querySelector('.home-metric-value')), tx(t.querySelector('.home-metric-sub'))];
     });

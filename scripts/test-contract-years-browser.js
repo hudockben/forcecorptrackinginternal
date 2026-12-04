@@ -265,7 +265,7 @@ const dollars = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) * (/^-/.te
       JSON.stringify(r26));
     ok('  the totals whole — $1,000,000, GP $100,000 — and Left to Bill the whole contract less all it billed: $300,000',
       done.tiles['Contract Value'].value === '$1,000,000' && done.tiles['Gross Profit'].value === '$100,000'
-      && /^\$300,000 left to bill$/.test(done.tiles.Invoiced.sub), JSON.stringify(done.tiles));
+      && /^\$300,000 left to bill$/.test(done.tiles['Invoiced Revenue'].sub), JSON.stringify(done.tiles));
     ok('  the card says the contract is split by year, and where to see it — and the rule it gives for contracts says so too',
       /1 job counted here has its contract split by year on its card: each year's part of it, and of the bid budget, counts in that year — hover Contract to see the parts\./.test(done.note)
       && /a job's contract and bid budget stay in the year it finished, unless split by year on its card\./.test(done.note),
@@ -291,7 +291,7 @@ const dollars = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) * (/^-/.te
       && /\$650,000 of contract here is the 2025 part of 1 job finished outside 2025, split by year on its card: a part has no month, so it is in the "2025, month not set" row, and in no quarter or month\./.test(d25.note),
       JSON.stringify({ rows: d25.rows, note: d25.note }));
     ok('  and the Invoiced tile says what it holds: parts of contracts of jobs counted elsewhere',
-      d25.tiles.Invoiced.sub === 'parts of contracts of jobs counted elsewhere', JSON.stringify(d25.tiles.Invoiced));
+      d25.tiles['Invoiced Revenue'].sub === 'parts of contracts of jobs counted elsewhere', JSON.stringify(d25.tiles['Invoiced Revenue']));
     await page.selectOption('#home-content .stage-period select', '');
     await until(() => page.evaluate(() => !/month not set/.test(document.querySelector('#home-content .stage-card').textContent)));
 
@@ -374,7 +374,7 @@ const dollars = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) * (/^-/.te
       JSON.stringify({ foot: p25.foot, note: p25.note }));
     const i25 = await breakdown(bp, 'done|2025|invoiced');
     ok('Completed 2025, Invoiced: each job\'s contract beside what it billed and has left to bill — every column adding up to its total, no part it does not list',
-      same(i25.heads, ['Job', 'Contract', 'Invoiced', 'Left to Bill']) && i25.rows.length === 2
+      same(i25.heads, ['Job', 'Contract', 'Invoiced Revenue', 'Left to Bill']) && i25.rows.length === 2
       && same(i25.rows.map(r => r.cells), [['$500,000', '$500,000', '$0'], ['$200,000', '$100,000', '$100,000']])
       && i25.foot[1] === '$700,000' && adds(i25, 0) && adds(i25, 1) && adds(i25, 2),
       JSON.stringify({ heads: i25.heads, rows: i25.rows.map(r => [r.name, r.cells]), foot: i25.foot }));

@@ -787,11 +787,11 @@ const WIRING = [
 ];
 // What each Turf / Paving stage shows on its totals strip.
 const STAGE_TILES = {
-  done: ['Completed Jobs', 'Contract Value', 'Invoiced', 'Bid Budget', 'Actual Cost', 'Variance', 'Gross Profit'],
-  ip:   ['Jobs In Progress', 'Contract Value', 'Invoiced', 'Bid Budget', 'Actual Spend', 'Variance', 'Projected Profit',
+  done: ['Completed Jobs', 'Contract Value', 'Invoiced Revenue', 'Bid Budget', 'Actual Cost', 'Bid to Actual Variance', 'Gross Profit'],
+  ip:   ['Jobs In Progress', 'Contract Value', 'Invoiced Revenue', 'Bid Budget', 'Actual Spend', 'Bid to Actual Variance', 'Projected Profit',
          'GP Earned to Date'],
   // Invoiced on Awarded too: a school can pay for a job before its work starts.
-  aw:   ['Awarded Jobs', 'Awarded Backlog', 'Invoiced', 'Bid Budget', 'Projected Profit'],
+  aw:   ['Awarded Jobs', 'Awarded Backlog', 'Invoiced Revenue', 'Bid Budget', 'Projected Profit'],
 };
 // renderHomeTab's keep of the card the reader is on, as round 9 wrote it.
 // Before the write: the top of what the reader can see (seen) — the bottom

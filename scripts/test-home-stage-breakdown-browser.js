@@ -22,7 +22,10 @@
  *   - a pinned breakdown closes on ✕, Esc, a click elsewhere or a second click
  *     on its figure, and follows its figure through a redraw with the new
  *     numbers;
- *   - a tap opens it on a touch screen, where there is no hover.
+ *   - a tap opens it on a touch screen, where there is no hover;
+ *   - a tile's label too long for one line — Bid to Actual Variance, on a
+ *     narrow tile — takes a second line and leaves its figure level with the
+ *     others of its row.
  *
  * Harness traps (see test-haul-browser.js): served over HTTP, not file://, and
  * fct_division must match the page or it bounces to divisions.html.
@@ -160,6 +163,45 @@ async function centre(page, key) {
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
+// The tiles of every Jobs by Stage & Year strip, in the rows they fall into on
+// the screen: the lines each label takes, the room left over its first line
+// inside its tile, and where its figure stands.
+const stripRows = page => page.evaluate(() => [...document.querySelectorAll('#home-content .stage-strip')].flatMap(strip => {
+  const rows = new Map();
+  for (const tile of strip.querySelectorAll('.home-metric-item')) {
+    const label = tile.querySelector('.home-metric-label');
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const lines = [...range.getClientRects()].filter(r => r.width > 0);
+    const box   = tile.getBoundingClientRect();
+    const row   = Math.round(box.top);
+    if (!rows.has(row)) rows.set(row, []);
+    rows.get(row).push({
+      label: label.textContent.trim(),
+      lines: new Set(lines.map(r => Math.round(r.top))).size,
+      above: Math.round(Math.min(...lines.map(r => r.top)) - box.top),
+      value: Math.round(tile.querySelector('.home-metric-value').getBoundingClientRect().top),
+    });
+  }
+  return [...rows.values()];
+}));
+
+// A label too long for its tile takes a second line, and the figure under it
+// stays level with the others of its row. Pushed down by its label, In
+// Progress's Bid to Actual Variance stood a line below its seven neighbours.
+async function labelsStayLevel(page, where) {
+  const rows  = await stripRows(page);
+  const tiles = rows.flat();
+  const long  = tiles.filter(t => t.lines > 1);
+  ok(`${where}: Bid to Actual Variance takes two lines on a tile too narrow for one (control)`,
+    long.some(t => t.label === 'Bid to Actual Variance') && long.every(t => t.lines === 2), JSON.stringify(long));
+  const off = rows.filter(r => new Set(r.map(t => t.value)).size > 1);
+  ok(`  and every figure stays level with the others of its row (${tiles.length} tiles)`,
+    tiles.length >= 20 && !off.length, JSON.stringify(off));
+  ok('  its first line inside its tile, clear of the top edge',
+    long.length > 0 && long.every(t => t.above >= 3), JSON.stringify(long));
+}
+
 async function run(browser, cfg) {
   console.log(`\n${cfg.file}`);
   const { ctx, page, errors, puts } = await openPage(browser, cfg);
@@ -176,6 +218,10 @@ async function run(browser, cfg) {
   const settle = key => centre(page, key);
   const hover  = async key => { await settle(key); await fig(key).hover(); };
   const click  = async key => { await settle(key); await fig(key).click(); };
+
+  // ── A label on two lines ──
+  // In Progress has eight tiles across: Bid to Actual Variance does not fit one line there.
+  await labelsStayLevel(page, 'eight tiles across');
 
   // ── Every figure adds up ──
   const keys = await page.$$eval('#home-content [data-sb]', els => els.map(e => e.dataset.sb));
@@ -256,7 +302,7 @@ async function run(browser, cfg) {
     return c ? [...c.querySelectorAll('thead th')].map(th => th.textContent.trim()) : null;
   });
   ok('Awarded has an Invoiced column, after Contract, and an Invoiced tile',
-    !!awCols && awCols.indexOf('Invoiced') === awCols.indexOf('Contract') + 1
+    !!awCols && awCols.indexOf('Invoiced Revenue') === awCols.indexOf('Contract') + 1
     && (await page.locator('#home-content [data-sb="aw|*|invoiced"]').count()) === 1, JSON.stringify(awCols));
 
   // Invoiced counts where each invoice is dated: the carryover's $5,000,
@@ -668,28 +714,28 @@ async function run(browser, cfg) {
       + 'with how its invoices split, and says it adds only those',
       !!r25 && same(r25.subs, ['finished in 2026 — only its invoices dated here count here',
                                'invoices: 2025 $40,000 · 2026 $100,000 · no date $20,000'])
-      && cell(r25, 'Invoiced') === '$40,000' && cell(r25, 'Contract') === '—' && cell(r25, 'Left to Bill') === '—'
+      && cell(r25, 'Invoiced Revenue') === '$40,000' && cell(r25, 'Contract') === '—' && cell(r25, 'Left to Bill') === '—'
       && r25.note.includes('1 job finished in another year adds only its invoices dated here.')
       && /and invoices of 1 other/.test(r25.foot), JSON.stringify(r25));
     const r26 = await lineIn('done|2026|invoiced', 'Billed Over Years');
     ok('  in 2026, its own line: $120,000 here, the split under its name, and Left to Bill its $200,000 contract less all $160,000 it has '
       + 'billed, $40,000 — not less the $120,000 counted here',
       !!r26 && same(r26.subs, ['invoices: 2025 $40,000 · 2026 $100,000 · no date $20,000'])
-      && cell(r26, 'Invoiced') === '$120,000' && cell(r26, 'Contract') === '$200,000' && cell(r26, 'Left to Bill') === '$40,000'
+      && cell(r26, 'Invoiced Revenue') === '$120,000' && cell(r26, 'Contract') === '$200,000' && cell(r26, 'Left to Bill') === '$40,000'
       && r26.how.includes('one with no date with its job') && r26.how.includes("Left to Bill is a job's contract value less all it has billed to date"),
       JSON.stringify(r26));
     const doneNoteAll = await noteOf('done');
     ok('  and Completed\'s note says so: invoices count in the year each is dated; 1 job has invoices dated outside the year it finished in',
       doneNoteAll.includes('Cost counts in the year each daily entry is dated, and invoices in the year each is dated; a job\'s contract and '
         + 'bid budget stay in the year it finished.')
-      && doneNoteAll.includes('1 job has invoices dated outside the year it finished in: hover Invoiced to see where they count.'), doneNoteAll);
+      && doneNoteAll.includes('1 job has invoices dated outside the year it finished in: hover Invoiced Revenue to see where they count.'), doneNoteAll);
     const awNoteAll = await noteOf('aw');
     ok('Awarded under every year: Mt Lebanon, set to start in 2027, has its $60,000 in 2026, the year it was billed, and the note says why',
       awNoteAll === 'Invoices count in the year each is dated; a job\'s contract and bid budget stay in the year it is set to start. '
-        + '1 job has invoices dated outside the year it is set to start in: hover Invoiced to see where they count.', awNoteAll);
+        + '1 job has invoices dated outside the year it is set to start in: hover Invoiced Revenue to see where they count.', awNoteAll);
     const invTh = await bp.evaluate(() => {
       const a = document.querySelector('#home-content [data-sb^="done|"]');
-      const th = a && [...a.closest('.stage-card').querySelectorAll('thead th')].find(x => x.textContent.trim() === 'Invoiced');
+      const th = a && [...a.closest('.stage-card').querySelectorAll('thead th')].find(x => x.textContent.trim() === 'Invoiced Revenue');
       return th ? th.title : null;
     });
     ok('  the Invoiced column\'s header says each invoice counts where it is dated, one with no date with its job',
@@ -709,7 +755,7 @@ async function run(browser, cfg) {
     const awInvAll = await lineIn('aw|*|invoiced', 'Mt Lebanon');
     ok('  Awarded\'s Invoiced breakdown names what was billed ahead of the work as Invoiced, not Left to Bill',
       !!awInvAll && awInvAll.how.endsWith("Left to Bill is a job's contract value less all it has billed to date, on a job with a contract; a job billed past its contract shows by how much, and takes nothing off another's. "
-        + 'On an awarded job, Invoiced is what was billed before the work started — a school paying ahead.')
+        + 'On an awarded job, Invoiced Revenue is what was billed before the work started — a school paying ahead.')
       && !awInvAll.how.includes('On an awarded job it is'), JSON.stringify(awInvAll && awInvAll.how));
     const awP26 = await lineIn('aw|2026|profit', 'Mt Lebanon');
     ok('  a row of invoices alone lists no job under Projected Profit: Mt Lebanon\'s invoice carries no profit',
@@ -717,11 +763,11 @@ async function run(browser, cfg) {
     const aw26 = await lineIn('aw|2026|invoiced', 'Mt Lebanon');
     ok('  its 2026 breakdown names it "set to start in 2027 — only its invoices dated here count here", and says it adds only those',
       !!aw26 && same(aw26.subs, ['set to start in 2027 — only its invoices dated here count here'])
-      && cell(aw26, 'Invoiced') === '$60,000' && aw26.note.includes('1 job set to start in another year adds only its invoices dated here.'),
+      && cell(aw26, 'Invoiced Revenue') === '$60,000' && aw26.note.includes('1 job set to start in another year adds only its invoices dated here.'),
       JSON.stringify(aw26));
     const aw27 = await lineIn('aw|2027|invoiced', 'Mt Lebanon');
     ok('  in 2027 it counts as a job, its invoice outside the row, and Left to Bill is its contract less the $60,000 billed ahead',
-      !!aw27 && cell(aw27, 'Invoiced') === '$0' && cell(aw27, 'Contract') === '$596,600' && cell(aw27, 'Left to Bill') === '$536,600'
+      !!aw27 && cell(aw27, 'Invoiced Revenue') === '$0' && cell(aw27, 'Contract') === '$596,600' && cell(aw27, 'Left to Bill') === '$536,600'
       && same(aw27.subs, ['invoices: 2026 $60,000']), JSON.stringify(aw27));
 
     // 2026, by month
@@ -734,7 +780,7 @@ async function run(browser, cfg) {
       JSON.stringify(m));
     const jun = await lineIn('done|2026-06|invoiced', 'Billed Over Years');
     ok('  its June line: the undated $20,000 counts with it, its April invoice is shown, and the 2025 one left out of 2026',
-      !!jun && same(jun.subs, ['invoices: Apr 2026 $100,000 · no date $20,000 · outside 2026 $40,000']) && cell(jun, 'Invoiced') === '$20,000',
+      !!jun && same(jun.subs, ['invoices: Apr 2026 $100,000 · no date $20,000 · outside 2026 $40,000']) && cell(jun, 'Invoiced Revenue') === '$20,000',
       JSON.stringify(jun));
     const doneNote26 = await noteOf('done');
     ok('  Completed\'s note: 1 job finished in 2026 has invoices dated in other months, $40,000 of them outside 2026, and Invoiced vs Cost has '
@@ -773,11 +819,11 @@ async function run(browser, cfg) {
       awTile27.includes('1 job billed outside 2027') && !awTile27.includes('nothing billed yet'), awTile27);
     const awTot27 = await lineIn('aw|*|invoiced', 'Mt Lebanon');
     ok('  and the totals\' line says where its invoice is: "invoices: outside 2027 $60,000"',
-      !!awTot27 && same(awTot27.subs, ['invoices: outside 2027 $60,000']) && cell(awTot27, 'Invoiced') === '$0'
+      !!awTot27 && same(awTot27.subs, ['invoices: outside 2027 $60,000']) && cell(awTot27, 'Invoiced Revenue') === '$0'
       && cell(awTot27, 'Left to Bill') === '$536,600', JSON.stringify(awTot27));
     const mar = await lineIn('aw|2027-03|invoiced', 'Mt Lebanon');
     ok('  its March line: invoiced $0 here, "invoices: outside 2027 $60,000", Left to Bill $536,600',
-      !!mar && cell(mar, 'Invoiced') === '$0' && cell(mar, 'Left to Bill') === '$536,600' && same(mar.subs, ['invoices: outside 2027 $60,000']),
+      !!mar && cell(mar, 'Invoiced Revenue') === '$0' && cell(mar, 'Left to Bill') === '$536,600' && same(mar.subs, ['invoices: outside 2027 $60,000']),
       JSON.stringify(mar));
 
     // 2025: Billed Over Years is left out, its December invoice in.
@@ -785,7 +831,7 @@ async function run(browser, cfg) {
     const dec = await lineIn('done|2025-12|invoiced', 'Billed Over Years');
     ok('2025: Billed Over Years\' line says what 2025 leaves out — its 2026 invoice and, with the job, the one with no date: $120,000',
       !!dec && same(dec.subs, ['finished in Jun 2026 — only its invoices dated here count here',
-                               'invoices: Dec 2025 $40,000 · outside 2025 $120,000']) && cell(dec, 'Invoiced') === '$40,000',
+                               'invoices: Dec 2025 $40,000 · outside 2025 $120,000']) && cell(dec, 'Invoiced Revenue') === '$40,000',
       JSON.stringify(dec));
     const act25 = await lineIn('done|*|actual', 'Imported Field');
     ok('  Actual Cost lists the jobs finished in 2025, not Billed Over Years, which has only an invoice here, and says nothing of it',
@@ -848,10 +894,10 @@ async function run(browser, cfg) {
     ok('a job with no date has no year for its invoices to be dated outside of: Awarded\'s note under every year names Hillside Academy '
       + 'apart from Mt Lebanon',
       awAll === 'Invoices count in the year each is dated; a job\'s contract and bid budget stay in the year it is set to start. '
-        + '1 job has invoices dated outside the year it is set to start in, and 1 with no date has dated invoices: hover Invoiced to see '
+        + '1 job has invoices dated outside the year it is set to start in, and 1 with no date has dated invoices: hover Invoiced Revenue to see '
         + 'where they count.', awAll);
     ok('  and Completed\'s says "1 job with no date has dated invoices" of Undated Field, not that it finished outside their year',
-      doneAll.includes('1 job with no date has dated invoices: hover Invoiced to see where they count.')
+      doneAll.includes('1 job with no date has dated invoices: hover Invoiced Revenue to see where they count.')
       && !doneAll.includes('invoices dated outside the year it finished in'), doneAll);
     const legacy = await subsOf('done|2024|invoiced', 'Legacy Billed');
     ok('  a job billed before invoices were dated has its Invoiced to Date under its name as an invoice with no date',
@@ -889,6 +935,7 @@ async function run(browser, cfg) {
   await touch.page.locator('#home-content [data-sb="ip|*|actual"]').tap();
   ok('a tap opens the breakdown where there is no hover',
     (await touch.page.locator('.stage-tip.pinned').count()) === 1);
+  await labelsStayLevel(touch.page, 'on a touch screen, the tiles over several rows');
   ok('  with no page errors', !touch.errors.length, touch.errors.join(' | '));
   await touch.ctx.close();
 }
