@@ -43,6 +43,9 @@
 const fs     = require('fs');
 const path   = require('path');
 const Module = require('module');
+// The build a current job page names on every request: the server takes a
+// job's save from no older one (api/lib/page-rev.js).
+const PAGE_REV = String(require('../api/lib/page-rev').MIN_PAGE_REV);
 const { Pool } = require('pg');
 
 const URL = process.env.PG_TEST_URL || 'postgres://fct_test_user:test@localhost/fct_test';
@@ -116,9 +119,12 @@ function fakeRes() {
     json(o) { this.body = o; return this; }, end() { return this; },
   };
 }
-async function call(method, query, body, user) {
+// Sent as a job page of the current build sends it: the page names its build
+// on every request. `rev` null = a page from before it named one.
+async function call(method, query, body, user, rev = PAGE_REV) {
   const res = fakeRes();
   const headers = user ? { authorization: 'Bearer ' + (typeof user === 'string' ? user : user.token) } : {};
+  if (rev !== null) headers['x-fct-page-rev'] = rev;
   await handler({ method, query: query || {}, body: body === undefined ? {} : body, headers }, res);
   return res;
 }
@@ -819,6 +825,15 @@ function schemaStatements() {
     await new Promise(res => setTimeout(res, 1100));
     const since = (await q("SELECT to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS t"))[0].t;
 
+    // Not from a job page that is out of date (api/lib/page-rev.js): it
+    // cannot delete the job, so the job's rows stay with it.
+    r = await call('DELETE', { division: 'turf', project_id: 'job-1' }, null, L3, null);
+    assert('a page that is out of date cannot delete a whole job\'s rows (409 Reload), and none goes',
+      r.statusCode === 409 && r.body.error === 'Reload'
+        && Number((await q("SELECT count(*) FROM procurement_items WHERE company_code = $1 AND project_id = 'job-1' AND deleted_at IS NULL", [CO]))[0].count) === liveJob1, show(r));
+    r = await call('DELETE', { division: 'turf', id: manual.id, project_id: 'job-1' }, null, L3, null);
+    assert('…and is still told which of two it meant (400), as before', r.statusCode === 400, show(r));
+
     r = await del(L3, { project_id: 'job-1' });
     assert('a level3 deletes every row of a deleted job', r.statusCode === 200 && r.body.deleted === liveJob1 && liveJob1 > 3, show(r));
     assert('…every one marked deleted, by the level3', (await q("SELECT count(*) FROM procurement_items WHERE company_code = $1 AND project_id = 'job-1' AND (deleted_at IS NULL OR (deleted_at > $2::timestamptz AND deleted_by <> 'p_l3'))", [CO, since]))[0].count === '0'
@@ -919,7 +934,7 @@ function schemaStatements() {
     const putLine = async (user, pid, item, key = `fct_project_${pid}`) => {
       const res = fakeRes();
       await bidHandler({ method: 'PUT', query: { id: item.id, projectId: pid, projectKey: key },
-        body: { bidItem: item, ts: Date.now() }, headers: { authorization: 'Bearer ' + user.token } }, res);
+        body: { bidItem: item, ts: Date.now() }, headers: { authorization: 'Bearer ' + user.token, 'x-fct-page-rev': PAGE_REV } }, res);
       return res;
     };
     const PID = 'prtest-renamejob';
@@ -988,7 +1003,7 @@ function schemaStatements() {
     const bidHandler = require(path.join(ROOT, 'api/bid-items.js'));
     const poCodes = require(path.join(ROOT, 'api/lib/bid-po-codes.js'));
     const PID = 'prtest-pocodes';
-    const auth = user => ({ authorization: 'Bearer ' + user.token });
+    const auth = user => ({ authorization: 'Bearer ' + user.token, 'x-fct-page-rev': PAGE_REV });
     // The bid page's whole-job save (saveProject), and its per-line save.
     const putJob = async (user, items, key = `fct_project_${PID}`) => {
       const res = fakeRes();
@@ -1281,7 +1296,7 @@ function schemaStatements() {
       const putBidLine = async item => {
         const res = fakeRes();
         await bidHandler({ method: 'PUT', query: { id: item.id, projectId: PID, projectKey: `fct_project_${PID}` },
-          body: { bidItem: item, ts: Date.now() }, headers: { authorization: 'Bearer ' + L2.token } }, res);
+          body: { bidItem: item, ts: Date.now() }, headers: { authorization: 'Bearer ' + L2.token, 'x-fct-page-rev': PAGE_REV } }, res);
         // Keep this test's copy of the bid in step with what the PUT stored.
         bid = bid.map(x => (x.id === item.id ? BL(item.id, item.cost_code, item.sub_code) : x));
         return res;

@@ -90,6 +90,8 @@ const { cleanStr, isPlainObject } = require('./lib/custom-report-runs');
 // Called through the module (procDocs.x, never a destructured copy) so the
 // tests can stand a failing re-file in for the real one.
 const procDocs = require('./lib/procurement-docs');
+// What a job page left open since before the current build may still do.
+const { isCurrentPage, refuseOldPage } = require('./lib/page-rev');
 
 const DIVISIONS             = ['turf', 'paving', 'kiewit'];
 const EDIT_LEVELS           = ['admin', 'level3', 'level2'];
@@ -1207,6 +1209,9 @@ module.exports = async (req, res) => {
     // A whole job's rows: only when the job itself is deleted, so it takes
     // what deleting a job takes.
     if (given[0] === 'project_id') {
+      // Not for a job page that is out of date (api/lib/page-rev.js): it
+      // cannot delete the job, so the job's Procurement rows stay with it.
+      if (!isCurrentPage(req)) return refuseOldPage(res);
       if (!PROJECT_DELETE_LEVELS.includes(level)) {
         return fail(res, 403, 'level3_required', 'Only admin and level 3 users can delete a whole job\'s Procurement rows.');
       }

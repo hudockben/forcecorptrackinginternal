@@ -47,6 +47,8 @@ const poLineDocs          = require('./lib/po-line-docs');
 const { costCodeCounts, scopeVersion } = require('./lib/cost-code-counts');
 const storage             = require('./lib/storage');
 const crypto              = require('crypto');
+// What a job page left open since before the current build may still do.
+const { isCurrentPage, refuseOldPage } = require('./lib/page-rev');
 
 // The standard folders every job gets, in the order they render.
 //
@@ -1576,6 +1578,9 @@ module.exports = async (req, res) => {
       // unreachable and billed forever.
       if (req.query.project) {
         if (!projectId) return res.status(400).json({ error: 'projectId is required' });
+        // Not for a job page that is out of date (api/lib/page-rev.js): it
+        // cannot delete the job, so the job's documents stay with it.
+        if (!isCurrentPage(req)) return refuseOldPage(res);
         // Same bar as deleting the project itself (admin or level3), and it is
         // a soft delete, so everything stays recoverable for 30 days.
         if (!caps.canManage) {

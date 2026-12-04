@@ -10,6 +10,8 @@
  */
 const { neon }        = require('@neondatabase/serverless');
 const { requireAuth } = require('./lib/auth');
+// What a job page left open since before the current build may still do.
+const { isCurrentPage, refuseOldPage } = require('./lib/page-rev');
 
 function safeDate(v) {
   if (!v) return null;
@@ -308,6 +310,9 @@ module.exports = async (req, res) => {
     if (req.method === 'DELETE') {
       const { id } = req.query;
       if (!id) return res.status(400).json({ error: 'id required' });
+      // Not for a job page that is out of date (api/lib/page-rev.js): it
+      // cannot delete the job's record, so the job's rows stay with it.
+      if (!isCurrentPage(req)) return refuseOldPage(res);
       // bid_items cascade via FK; daily_tracking rows need explicit delete
       await sql`DELETE FROM daily_tracking WHERE project_id = ${id} AND company_code = ${companyCode}`;
       await sql`DELETE FROM projects       WHERE id = ${id}          AND company_code = ${companyCode}`;

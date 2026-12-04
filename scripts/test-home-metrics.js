@@ -1306,6 +1306,8 @@ async function drGetAllRun(file, answer, opts) {
 // answers 'not kept' on a page that does not).
 const RETRY_DECLS = ['_DR_BACKFILL_RETRY_MS', '_drBackfillGen', '_drBackfillFailed', '_drRecentFailed'];
 const RECENT_DECLS = ['_drRecentIn'];
+// The jobs the loader has looked through for rows embedded in their record.
+const SEEN_DECLS = ['_drEmbeddedSeen'];
 function rowLoader(file, { autoReport = false } = {}) {
   const src = pageText(file);
   const world = { since90: '2026-09-01', recent: [], hasMore: false, every: [], loadedDuring: false,
@@ -1316,7 +1318,7 @@ function rowLoader(file, { autoReport = false } = {}) {
     let archivedProjects = [];
     ${optionalFunction(src, '_drJobs')}
     const _drHistoryWaiting = new WeakSet(), _drHistoryLanded = new WeakSet(), _drHistoryJobs = new WeakSet();
-    ${[...RETRY_DECLS, ...RECENT_DECLS].map(n => optionalDecl(src, n)).join('\n    ')}
+    ${[...RETRY_DECLS, ...RECENT_DECLS, ...SEEN_DECLS].map(n => optionalDecl(src, n)).join('\n    ')}
     const _AUTO_REPORT = autoReport;
     const _fctSessionOver = () => world.sessionOver;
     ${extractFunction(src, '_drHistoryIn')}

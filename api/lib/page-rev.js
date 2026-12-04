@@ -1,0 +1,111 @@
+'use strict';
+/**
+ * Which build of a job page a request came from, and what an out-of-date one
+ * may still do.
+ *
+ * A browser tab keeps running the page it loaded until someone reloads it,
+ * and tabs are left open for days — on an office PC, on a laptop that sleeps
+ * and wakes. Fixing the page does nothing for those tabs: they go on running
+ * the code that was fixed. In December 2026 Turf's Home figures swung from
+ * one look to the next, and contract amounts, bid lines and invoices the
+ * team had entered read zero again, as older copies of the jobs would. The
+ * stored data was not there to inspect, so what saved them is not known.
+ * What was reproduced, against the server as it then stood, is three ways a
+ * page saves its own, older copy of every job over the stored one. One was
+ * in the pages as they then were and is fixed in them: a load that put a job
+ * back on the list posted every job's embedded daily rows again and saved
+ * each of those jobs from its own copy. The other two are in pages from
+ * before earlier fixes, which only a tab left open still runs:
+ *
+ *   - a page from before the "never save from a failed read" fix took one
+ *     failed read of the job index for "no index", and saved its own copy of
+ *     every job — this browser's, or the old single list's — over the stored
+ *     records;
+ *   - a page from before the archive took an archived job for one that had
+ *     dropped off the index, put it back, and with it saved every job again
+ *     from its own copy — on every reload, about once a minute — so a bid
+ *     line a colleague saved in between was gone.
+ *
+ * The server took all of it: a job's save said nothing of how old the page
+ * sending it was. So each job page now says which build it is, on every
+ * request (the X-FCT-Page-Rev header, which the page adds to all its API
+ * calls), and the server holds an out-of-date page to this:
+ *
+ *   - it cannot save a job: its record (whole, or a partial update), or one
+ *     of its bid lines. Refused, answered 409 with a line the page shows:
+ *     reload, then make the change again;
+ *   - nor delete what goes with one: a whole job's daily entries, documents
+ *     and Procurement rows, or a sub code's entries across the jobs. Each is
+ *     half of a change whose other half — the job's record, its bid lines —
+ *     it cannot save: the entries went and the job stayed;
+ *   - its save of the job index moves the index's stamp and nothing else, so
+ *     the other pages still read again after it — the list of jobs is the
+ *     stored one's (it writes the index on every daily entry, and a list read
+ *     before a colleague made a job took that job off everyone's);
+ *   - it is not shown what it would act on wrongly: an archived job reads as
+ *     deleted and is not listed among the stored jobs, and the old single
+ *     list reads as empty — the first it would put back as a job, the second
+ *     it would save over the stored records (oldJobPage, by the Referer: the
+ *     other pages that read these are answered as before).
+ *
+ * Daily entries are otherwise left alone: an out-of-date page still adds,
+ * changes and deletes them, one at a time or a day's worth at once.
+ *
+ * MIN_PAGE_REV is the oldest build the server takes job saves from. Raise it,
+ * and the FCT_PAGE_REV of tracker.html, paving.html and kiewit-pinetree.html
+ * with it, whenever a release fixes something an open tab would otherwise go
+ * on doing to stored jobs. A page that sends no build is older than any.
+ */
+
+const MIN_PAGE_REV = 1;
+
+// The job pages, by file name, and the division each keeps the jobs of.
+const JOB_PAGES = {
+  'tracker.html': 'turf',
+  'paving.html': 'paving',
+  'kiewit-pinetree.html': 'kiewit',
+};
+
+function header(req, name) {
+  const h = (req && req.headers) || {};
+  const v = h[name] !== undefined ? h[name] : h[name.toLowerCase()];
+  return Array.isArray(v) ? String(v[0] || '') : String(v == null ? '' : v);
+}
+
+/** The build the page named, a whole number; 0 where it named none. */
+function pageRev(req) {
+  const v = header(req, 'x-fct-page-rev').trim();
+  return /^\d{1,9}$/.test(v) ? Number(v) : 0;
+}
+
+/** Whether the request came from a page of a build the server takes job saves from. */
+function isCurrentPage(req) {
+  return pageRev(req) >= MIN_PAGE_REV;
+}
+
+/**
+ * The division of the job page a request came from, where that page is out of
+ * date: 'turf', 'paving' or 'kiewit'. null for a current page, and for any
+ * request that does not name a job page as where it came from — another page
+ * (Intercompany and Payroll read job records too), a script, or a browser
+ * that sends no Referer.
+ */
+function oldJobPage(req) {
+  if (isCurrentPage(req)) return null;
+  const ref = header(req, 'referer') || header(req, 'referrer');
+  if (!ref) return null;
+  let path = '';
+  try { path = new URL(ref, 'http://x').pathname; } catch { return null; }
+  const file = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+  return Object.prototype.hasOwnProperty.call(JOB_PAGES, file) ? JOB_PAGES[file] : null;
+}
+
+/** The answer to a job save from an out-of-date page. The page shows `detail`. */
+function refuseOldPage(res) {
+  return res.status(409).json({
+    error: 'Reload',
+    detail: 'This page is out of date, so the change was not saved. Reload the page, then make the change again.',
+  });
+}
+
+module.exports = { MIN_PAGE_REV, JOB_PAGES, pageRev, isCurrentPage, oldJobPage, refuseOldPage };

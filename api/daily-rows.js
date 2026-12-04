@@ -4,6 +4,8 @@ const { neon }            = require('@neondatabase/serverless');
 const { requireDivision } = require('./lib/auth');
 const poSync              = require('./lib/po-sync');
 const { PROJECT_KEY_PREFIX } = require('./lib/procurement-docs');
+// What a job page left open since before the current build may still do.
+const { isCurrentPage, refuseOldPage } = require('./lib/page-rev');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -522,6 +524,13 @@ module.exports = async (req, res) => {
     // ── DELETE — by row id, by project, or by cost/sub code ───────────────
     if (req.method === 'DELETE') {
       const { id, projectId, costCode, subCode } = req.query;
+
+      // One row at a time is all a job page that is out of date deletes
+      // (api/lib/page-rev.js). A whole job's rows go with the job, and a sub
+      // code's with its bid lines, and that page can save neither: the rows
+      // went, the job or the bid lines stayed, and the page said nothing had
+      // been saved. Refused whole, as the other half is: reload.
+      if (!id && !isCurrentPage(req)) return refuseOldPage(res);
 
       if (id) {
         // Block single-row deletes against auto-injected rows — they belong
