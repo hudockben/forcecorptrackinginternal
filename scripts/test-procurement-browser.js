@@ -3604,6 +3604,119 @@ async function reviewFour(browser) {
   }
 }
 
+// The sheet's ↗ beside a PO number, double clicked. Its first click draws the
+// Purchase Orders tab under the pointer, so the second used to land on the
+// order just opened: a delivery's date box took the focus (the first two window
+// sizes here), or its paperclip was pressed and its dialog covered the page
+// (the third). After a click made with a pointer the page now lets a press at
+// that spot go by, for half a second.
+async function openPoTwice(browser) {
+  console.log('\n[↗ double clicked] The order opens once, and the second click of the pair goes by');
+  const t = i => new Date(Date.UTC(2026, 9, 6) + i * 1000).toISOString();
+  // `box`: what sits where the ↗ was is a delivery's box, so a click there can
+  // be followed without opening anything.
+  for (const { viewport, box } of [{ viewport: { width: 1474, height: 900 }, box: true }, { viewport: { width: 1600, height: 900 }, box: true },
+                                   { viewport: { width: 1920, height: 1000 }, box: false }]) {
+    const at = `${viewport.width}×${viewport.height}`;
+    const W = makeWorld();
+    W.rows.push({ ...BLANK_ROW, id: 'G1', project_id: 'p1', source: 'bid', bid_item_id: 'b1', cost_code: 'Stormwater', sub_code: 'Geofabric',
+      vendor: 'LB Water', created_at: t(1), updated_at: t(1) });
+    // An order somebody goes to look at has deliveries on it.
+    W.pos[0].lines = [0, 1, 2, 3, 4, 5].map(i => ({ id: 'pl' + i, invoice_num: 'T-' + (88100 + i), date: plusDays(i - 8), qty: String(20 + i),
+      unit_cost: '12.75', tax: '', tax_pct: '6', employee: 'Sam' }));
+    const { page, ctx, errors } = await openPage(browser, W, 'level2', { viewport, storage: { fct_proc_project_turf: 'p1', fct_proc_group_turf: 'none' } });
+    try {
+      const arrow = rowTr(page, 'G1').locator('[data-act="open-po"]');
+      const toSheet = async () => {
+        await page.click('.tab-btn[data-tab="procurement"]');
+        await until(() => page.locator('#procurement-root tr.fctproc-row').count().then(n => n === 1));
+        await sleep(400);
+        const b = await arrow.boundingBox();
+        return [b.x + b.width / 2, b.y + b.height / 2];
+      };
+      let [x, y] = await toSheet();
+      ok(`${at}: the row is on PO-0007, and has its ↗`, await cell(page, 'G1', 'po').inputValue() === 'PO-0007' && await arrow.count() === 1);
+      // Two logs. `seen`: every press the browser delivers, read at the window
+      // on its way down, with its time. `reached`: what gets as far as the
+      // page — a press let go by is stopped on that way down, and never comes
+      // back up to the document.
+      await page.evaluate(() => {
+        window.__seen = []; window.__reached = [];
+        const where = el => (el.closest('#po-root') ? 'order' : el.closest('#procurement-root') ? 'sheet' : el.closest('.tab-btn') ? 'tab' : 'page');
+        ['mousedown', 'click', 'dblclick'].forEach(k => {
+          window.addEventListener(k, e => window.__seen.push({ k, t: e.timeStamp }), true);
+          document.addEventListener(k, e => window.__reached.push(k + ' ' + where(e.target)));
+        });
+      });
+      const state = () => page.evaluate(([x, y]) => {
+        const a = document.activeElement, u = document.elementFromPoint(x, y);
+        const name = el => (el ? el.tagName + (el.dataset && el.dataset.lineField ? '[' + el.dataset.lineField + ']' : '') : '');
+        return { tab: activeTab, search: poSearch, open: _poExpanded.has('po7'), reached: window.__reached.splice(0), seen: window.__seen.splice(0),
+          focus: name(a), focusInOrder: !!(a && a.closest && a.closest('#po-root')),
+          under: name(u), underControl: !!(u && u.closest('#po-root') && u.matches('input, button, select, textarea')),
+          underBox: !!(u && u.closest('#po-root') && u.matches('input')) };
+      }, [x, y]);
+      const FIRST = ['mousedown sheet', 'click tab', 'click sheet'];   // the ↗ pressed, the tab it shows, the ↗ clicked
+      const brief = s => ({ ...s, seen: s.seen.map(e => e.k).join(' ') });
+
+      // One click, to see what the order puts where the ↗ was.
+      await page.mouse.click(x, y);
+      await sleep(560);
+      const one = await state();
+      ok(`${at}: a click on ↗ shows the order on the Purchase Orders tab, its deliveries open`,
+        one.tab === 'po' && one.search === 'PO-0007' && one.open && eq(one.reached, FIRST), brief(one));
+      ok(`${at}: (control) ${box ? 'a delivery\'s box' : 'one of the order\'s own controls'} sits where the ↗ was`, box ? one.underBox : one.underControl, brief(one));
+
+      // The double click. Both presses are sent in one go (mouse.dblclick), so
+      // a busy machine cannot stretch the pair past the half second. Not a
+      // locator's dblclick: that holds the second press back itself once the
+      // first has changed what is under the pointer.
+      [x, y] = await toSheet();
+      await state();
+      await page.mouse.dblclick(x, y);
+      await sleep(200);
+      let s = await state();
+      const downs = s.seen.filter(e => e.k === 'mousedown');
+      const pair = downs.length === 2 ? downs[1].t - downs[0].t : -1;
+      ok(`${at}: (control) the browser delivered both presses of the pair, inside the half second`, pair >= 0 && pair < 450, { pair, ...brief(s) });
+      ok(`${at}: a double click on ↗ shows the order as one click does`, s.tab === 'po' && s.search === 'PO-0007' && s.open, brief(s));
+      ok(`${at}: …and its second click never reaches the page`, eq(s.reached, FIRST), s.reached);
+      ok(`${at}: …so nothing in the order has the focus, and nothing has opened over it`, !s.focusInOrder && s.under === one.under && s.underControl, brief(s));
+
+      if (box) {
+        // Past the half second the spot is the order's again.
+        await sleep(360);
+        await page.mouse.click(x, y);
+        s = await state();
+        ok(`${at}: after the half second, a click there goes to the order: the box takes the focus`,
+          eq(s.reached, ['mousedown order', 'click order']) && s.focusInOrder && s.focus === one.under, brief(s));
+
+        // From the keyboard there is no second click to come, and nothing is
+        // held back: a click made straight after goes to the order. Made again
+        // if this machine took the half second over it, which would prove nothing.
+        let key, gap;
+        for (let go = 0; go < 4; go++) {
+          [x, y] = await toSheet();
+          await state();
+          await arrow.focus();
+          await page.keyboard.press('Enter');
+          await page.mouse.click(x, y);
+          key = await state();
+          const opened = key.seen.find(e => e.k === 'click'), pressed = key.seen.find(e => e.k === 'mousedown');
+          gap = opened && pressed ? pressed.t - opened.t : -1;
+          if (gap < 450) break;
+        }
+        ok(`${at}: Enter on ↗ shows the order too`, key.tab === 'po' && key.search === 'PO-0007' && eq(key.reached.slice(0, 2), ['click tab', 'click sheet']), brief(key));
+        ok(`${at}: …and holds nothing back: a click made straight after goes to the order`,
+          gap >= 0 && gap < 450 && eq(key.reached.slice(2), ['mousedown order', 'click order']) && key.focusInOrder, { gap, ...brief(key) });
+      }
+      ok(`${at}: no page errors`, errors.length === 0, errors.join(' | '));
+    } finally {
+      await ctx.close();
+    }
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({ executablePath: CHROME });
   try {
@@ -3633,6 +3746,7 @@ async function reviewFour(browser) {
     await reviewThreePO(browser);
     await siteOrderedMaterials(browser);
     await reviewFour(browser);
+    await openPoTwice(browser);
   } finally {
     await browser.close();
     server.close();

@@ -27407,7 +27407,12 @@ function _procEnsureConfigured() {
     addSupplier:  name => fctAddSupplier(name),
     isSupplierListed: name => procSupplierListed(name),
     createPurchaseOrder: seed => fctCreatePurchaseOrder(seed),
-    openPurchaseOrder:   poId => openPurchaseOrder(poId),
+    // The sheet's ↗ beside a PO number. This draws the Purchase Orders tab
+    // under the pointer, so a double click's second click landed on the order
+    // just opened: a delivery's date box took the focus, or its paperclip was
+    // pressed. The click that asked goes to _bidMatSecondClick(), which lets
+    // that second one go by, as it does for a PO number in a bid's Material list.
+    openPurchaseOrder:   (poId, click) => { openPurchaseOrder(poId); _bidMatSecondClick(click); },
     // Each line's attached documents, and the cost-code folder each section
     // of the sheet compiles them into. The files live in the Document Vault
     // (documents.js); the sheet only reads its counts and asks for it to open.

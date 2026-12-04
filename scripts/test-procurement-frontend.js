@@ -322,7 +322,7 @@ function makeEnv({ perm = { canView: true, canEdit: true }, rows = [], serverCan
     getSuppliers: () => SUPPLIERS,
     addSupplier: async name => { env.created.push(['supplier', name]); return name; },
     createPurchaseOrder: async seed => { const po = { id: 'npo' + (env.created.length + 1), po_number: 'PO-01' + env.created.length, ...seed, date_created: TODAY }; env.created.push(['po', seed]); purchaseOrders.push(po); return po; },
-    openPurchaseOrder: id => env.created.push(['open', id]),
+    openPurchaseOrder: (id, click) => env.created.push(['open', id, click]),
     showSaveError: msg => env.errors.push(msg),
     today: () => TODAY,
     storage: {
@@ -943,6 +943,10 @@ function makeEnv({ perm = { canView: true, canEdit: true }, rows = [], serverCan
   assert('the PO has a button that opens it', !!tr1.querySelector('[data-act="open-po"][data-po="po1"]'));
   tr1.querySelector('[data-act="open-po"]').click();
   assert('clicking it calls cfg.openPurchaseOrder', env.created.some(c => c[0] === 'open' && c[1] === 'po1'));
+  // The page draws the Purchase Orders tab under the pointer, so it needs the
+  // click to let a double click's second one go by (tracker.html's bridge).
+  assert('  with the click that asked for it', env.created.some(c => c[0] === 'open' && c[1] === 'po1' && !!c[2] && c[2].type === 'click'),
+    env.created.filter(c => c[0] === 'open').map(c => [c[1], c[2] && c[2].type]));
   assert('auto PO -> Ordered (blue pill)', tr1.querySelector('.fctproc-pill').textContent === 'Ordered' && tr1.querySelector('.fctproc-pill').classList.contains('st-ord'));
   assert("derived Date Ordered shows the PO's date, muted", env.field('r1', 'date_ordered').value === '2026-03-01' && env.field('r1', 'date_ordered').classList.contains('derived'));
   assert('not ordered + needed yesterday -> Late (red edge)', /Late/.test(tr2.querySelector('.c-status').textContent) && tr2.querySelector('.c-status').classList.contains('flag-red'));

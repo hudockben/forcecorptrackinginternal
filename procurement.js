@@ -97,6 +97,9 @@
     getSuppliers: () => [],
     addSupplier: null,
     createPurchaseOrder: null,
+    //   openPurchaseOrder(poId, click) -> shows the order on the page's
+    //                                     Purchase Orders tab; click is the
+    //                                     click on the ↗ that asked for it
     openPurchaseOrder: null,
     showSaveError: msg => console.warn('[procurement]', msg),
     today: null,
@@ -5666,7 +5669,9 @@
       case 'csv': exportRows('csv'); break;
       case 'pdf': printRows(); break;
       case 'clear': clearFilters(); break;
-      case 'open-po': if (typeof cfg.openPurchaseOrder === 'function') cfg.openPurchaseOrder(b.dataset.po); break;
+      // The click goes with it: the page draws the Purchase Orders tab under
+      // the pointer, and has to let a double click's second click go by.
+      case 'open-po': if (typeof cfg.openPurchaseOrder === 'function') cfg.openPurchaseOrder(b.dataset.po, e); break;
       case 'files': openAttachments(rowId); break;
       case 'use-bid': useBid(rowId, true); break;
       case 'dismiss-bid': useBid(rowId, false); break;
