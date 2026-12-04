@@ -95,14 +95,18 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
       return r;
     };
     const call = async (req, sql) => { SQL = sql; syncCalls = []; const r = res(); await handler(req, r); return r; };
+    // As a page of the current build names it on every request
+    // (api/lib/page-rev.js): one that is out of date adds no row to a job
+    // with no record, and deletes no more than a row at a time.
+    const current = { 'x-fct-page-rev': String(require('../api/lib/page-rev').MIN_PAGE_REV) };
 
-    let r = await call({ method: 'POST', query: {}, body: { projectId: 'p1', rows: [
+    let r = await call({ method: 'POST', query: {}, headers: current, body: { projectId: 'p1', rows: [
       { id: 'a', po_num: 'PO-0003', units_purchased: '2' }, { id: 'b', po_num: '' }, { id: 'c', po_num: '  ' },
       { id: 'ts9-1-0-x', po_num: 'PO-0003' } ] } }, makeSql());
     assert('POST hands over the inserted rows that name an order — and only those',
       syncCalls.length === 1 && JSON.stringify(syncCalls[0].rowIds) === '["a"]', JSON.stringify(syncCalls));
     assert('  scoped to the company and division', syncCalls[0] && syncCalls[0].companyCode === 'FCT' && syncCalls[0].division === 'turf');
-    r = await call({ method: 'POST', query: {}, body: { projectId: 'p1', rows: [{ id: 'b' }] } }, makeSql());
+    r = await call({ method: 'POST', query: {}, headers: current, body: { projectId: 'p1', rows: [{ id: 'b' }] } }, makeSql());
     assert('POST of rows naming no order reads no orders at all', syncCalls.length === 0 && r.body.ok);
 
     r = await call({ method: 'PUT', query: { id: 'r1' }, body: { projectId: 'p1', row: { po_num: 'PO-0003' } } },
@@ -137,9 +141,7 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
       syncCalls.length === 1 && JSON.stringify(syncCalls[0].deletedIds) === '["r1"]' && r.body.ok);
     r = await call({ method: 'DELETE', query: { id: 'r1' } }, makeSql({ r1: { timesheet_entry_id: 9 } }));
     assert('a refused delete of a payroll row touches no order', r.statusCode === 409 && syncCalls.length === 0);
-    // More than a row at a time is deleted only for a page of the current
-    // build (api/lib/page-rev.js), which names it on every request.
-    const current = { 'x-fct-page-rev': String(require('../api/lib/page-rev').MIN_PAGE_REV) };
+    // More than a row at a time is deleted only for a page of the current build.
     r = await call({ method: 'DELETE', query: { subCode: '0420' }, headers: current },
       makeSql({}, [{ row_id: 'x', po_num: 'PO-1' }, { row_id: 'y', po_num: null }]));
     assert('a bulk delete hands over the deleted rows that named an order',

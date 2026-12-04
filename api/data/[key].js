@@ -276,7 +276,8 @@ module.exports = async (req, res) => {
     // one, and saved, took that job off everyone's list.
     if (JOB_INDEX_KEYS.has(key) && !isCurrentPage(req)) {
       const ts = Number(value && typeof value === 'object' && !Array.isArray(value) ? value._ts : NaN);
-      if (Number.isFinite(ts) && ts > 0) {
+      // A stamp is a time in milliseconds: one the column cannot hold is none.
+      if (Number.isSafeInteger(Math.trunc(ts)) && ts > 0) {
         await sql`
           UPDATE app_data
           SET value = jsonb_set(value, '{_ts}', to_jsonb(${Math.trunc(ts)}::bigint)), updated_at = NOW()
@@ -284,6 +285,14 @@ module.exports = async (req, res) => {
         `;
       }
       return res.json({ ok: true, listKept: true });
+    }
+
+    // Nor does it save the old single list (fct_projects and its like). No
+    // page has saved one since each job was given a record of its own, but
+    // the pages still read it: a job on it with no record is put back as a
+    // job, and where there is no index at all it is taken for the jobs.
+    if (OLD_JOB_LIST_KEYS.has(key) && !isCurrentPage(req)) {
+      return refuseOldPage(res, req, payload, `a save of the old job list ${key}`);
     }
 
     // Dust Control Other Billing audit: capture previous blob so we can
@@ -560,8 +569,12 @@ module.exports = async (req, res) => {
     // the archive itself is changed only by a whole save, which carries the
     // archive it was read under.
     const isJob = PROJECT_BLOB_RE.test(key);
-    // Nor from a page that is out of date (see the PUT handler).
-    if (isJob && !isCurrentPage(req)) return refuseOldPage(res, req, payload, `a partial save of ${key}`);
+    // Nor from a page that is out of date (see the PUT handler): a job's
+    // record, and the job index or the old single list, whose list of jobs a
+    // merge of `ids` would replace where the whole save's is kept as stored.
+    if ((isJob || JOB_INDEX_KEYS.has(key) || OLD_JOB_LIST_KEYS.has(key)) && !isCurrentPage(req)) {
+      return refuseOldPage(res, req, payload, `a partial save of ${key}`);
+    }
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
       return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
     }

@@ -44,6 +44,13 @@
  *     the other pages still read again after it — the list of jobs is the
  *     stored one's (it writes the index on every daily entry, and a list read
  *     before a colleague made a job took that job off everyone's);
+ *   - nor does it change the list of jobs some other way, none of which a
+ *     page has used in a long while: a partial update of the index, a save of
+ *     the old single list (a job on it with no record of its own is still
+ *     put back as a job by the pages), or of the jobs table (/api/projects);
+ *   - nor add a daily entry to a job that has no record. A job it made was
+ *     refused, so its entries would be kept under a job no page lists
+ *     (refuseOldEntry);
  *   - it is not shown what it would act on wrongly: an archived job reads as
  *     deleted and is not listed among the stored jobs, and the old single
  *     list reads as empty — the first it would put back as a job, the second
@@ -81,10 +88,15 @@ function header(req, name) {
   return Array.isArray(v) ? String(v[0] || '') : String(v == null ? '' : v);
 }
 
-/** The build the page named, a whole number; 0 where it named none. */
+/**
+ * The build the page named, a whole number; 0 where it named none. A header
+ * sent twice reaches a handler as one value, "1, 1": the oldest build it
+ * names then, and none where a part of it is not a build.
+ */
 function pageRev(req) {
-  const v = header(req, 'x-fct-page-rev').trim();
-  return /^\d{1,9}$/.test(v) ? Number(v) : 0;
+  const v = ((req && req.headers) || {})['x-fct-page-rev'];
+  const named = (Array.isArray(v) ? v.join(',') : String(v == null ? '' : v)).split(',').map(s => s.trim());
+  return named.every(s => /^\d{1,9}$/.test(s)) ? Math.min(...named.map(Number)) : 0;
 }
 
 /** Whether the request came from a page of a build the server takes job saves from. */
@@ -161,4 +173,15 @@ function refuseOldBidLine(res, req, who, what) {
   return res.status(404).json(RELOAD);
 }
 
-module.exports = { MIN_PAGE_REV, JOB_PAGES, pageRev, isCurrentPage, oldJobPage, refuseOldPage, refuseOldBidLine };
+/**
+ * The answer to a daily entry an out-of-date page adds to a job that has no
+ * record: 404, with the same body. Not 409: every page takes a 409 on a daily
+ * entry for "payroll took this row back", drops its copy and shows the save
+ * as done. A 404 it shows as not saved, and does not send again.
+ */
+function refuseOldEntry(res, req, who, what) {
+  logRefusal(req, who, what);
+  return res.status(404).json(RELOAD);
+}
+
+module.exports = { MIN_PAGE_REV, JOB_PAGES, pageRev, isCurrentPage, oldJobPage, refuseOldPage, refuseOldBidLine, refuseOldEntry };

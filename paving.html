@@ -3697,8 +3697,14 @@ const FCT_PAGE_REV = '1';
     let url = '';
     try { url = typeof input === 'string' ? input : (input instanceof URL ? input.href : ''); } catch {}
     if (!(/^\/api\//.test(url) || url.indexOf(location.origin + '/api/') === 0)) return send.call(this, input, init);
-    const headers = new Headers((init && init.headers) || undefined);
-    headers.set('X-FCT-Page-Rev', FCT_PAGE_REV);
+    // Headers a browser will not take (a token with a line break in it) go
+    // as they came, for fetch to refuse as it always did: with a rejected
+    // promise, which the caller's own catch shows, not an exception from here.
+    let headers;
+    try {
+      headers = new Headers((init && init.headers) || undefined);
+      headers.set('X-FCT-Page-Rev', FCT_PAGE_REV);
+    } catch { return send.call(this, input, init); }
     return send.call(this, input, Object.assign({}, init, { headers }));
   };
 })();
@@ -9476,6 +9482,7 @@ async function loadProjects() {
             delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
             projectsList.push(p);
             _recoveredIds.add(p.id);
+            _drNothingEmbedded(p);
           }
         });
       }
@@ -9506,6 +9513,7 @@ async function loadProjects() {
               delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
               projectsList.push(p);
               _recoveredIds.add(p.id);
+              _drNothingEmbedded(p);
             }
           });
         }
@@ -9652,6 +9660,17 @@ function _projBlob(p) {
 // stored record (step 1 of _loadAndMigrateDailyRows), each once: from then on
 // the rows a job holds are Daily Tracking's own, read from it or entered here.
 const _drEmbeddedSeen = new WeakSet();
+// A job a recovery pass has just read from storage, by its own record: where
+// that record carries no rows, there is nothing of it to move, and that is
+// said at once. The read of the older rows may still be out from the load
+// before (two seconds on, it hands every listed job its rows). Landing while
+// the passes were still reading, it left this job holding rows read from
+// Daily Tracking, and the load after the passes took them for rows its record
+// carried: posted again, a deleted one with them, and the job saved from the
+// copy read here, over whatever was saved to it in that second.
+function _drNothingEmbedded(p) {
+  if (!(p.dailyRows || []).some(r => !_drIsInjectedRow(r))) _drEmbeddedSeen.add(p);
+}
 
 /**
  * Loads all daily rows for this company from the DB and distributes them

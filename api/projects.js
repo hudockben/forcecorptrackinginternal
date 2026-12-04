@@ -265,6 +265,14 @@ module.exports = async (req, res) => {
       return res.json({ projects });
     }
 
+    // Not from a job page that is out of date (api/lib/page-rev.js), either
+    // PUT below. No page has sent one in a long while — the jobs table is
+    // kept from the job records now — and the whole-list form deletes every
+    // job the list sent leaves out.
+    if (req.method === 'PUT' && !isCurrentPage(req)) {
+      return refuseOldPage(res, req, payload, req.query.id ? `a save of job ${req.query.id} to the jobs table` : 'a save of the jobs table');
+    }
+
     // ── PUT (single project, debounced) ───────────────────────────────────
     if (req.method === 'PUT' && req.query.id) {
       const p = req.body;

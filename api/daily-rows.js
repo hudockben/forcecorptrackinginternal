@@ -5,7 +5,7 @@ const { requireDivision } = require('./lib/auth');
 const poSync              = require('./lib/po-sync');
 const { PROJECT_KEY_PREFIX } = require('./lib/procurement-docs');
 // What a job page left open since before the current build may still do.
-const { isCurrentPage, refuseOldPage } = require('./lib/page-rev');
+const { isCurrentPage, refuseOldPage, refuseOldEntry } = require('./lib/page-rev');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -41,6 +41,17 @@ const namesPO = v => String(v == null ? '' : v).trim() !== '';
 // keeps them too.
 const archivedJobKey = (companyCode, division) =>
   (PROJECT_KEY_PREFIX[division] ? `${companyCode}:${PROJECT_KEY_PREFIX[division]}` : null);
+
+// Whether a job has a record: true too for a division that keeps no job
+// records. A deleted job's is JSON null, which is none.
+async function jobHasRecord(sql, companyCode, division, projectId) {
+  const prefix = archivedJobKey(companyCode, division);
+  if (!prefix) return true;
+  const rows = await sql`
+    SELECT 1 AS ok FROM app_data WHERE key = ${prefix + String(projectId)} AND jsonb_typeof(value) = 'object'
+  `;
+  return rows.length > 0;
+}
 
 // Falls back to today when date is missing (schema: date DATE NOT NULL)
 function dateOrToday(v) {
@@ -374,6 +385,15 @@ module.exports = async (req, res) => {
       const toInsert = rows || (row ? [row] : []);
       if (!toInsert.length) return res.status(400).json({ error: 'row or rows required' });
 
+      // Not from a job page that is out of date (api/lib/page-rev.js), for a
+      // job with no record. A job made on such a page is refused, and the
+      // page goes on showing it: its entries were stored under a job no page
+      // lists once reloaded. Told now that they are not saved (404: see
+      // refuseOldEntry). To a job that has its record it adds as before.
+      if (!isCurrentPage(req) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
+        return refuseOldEntry(res, req, payload, `a daily entry for job ${projectId}, which has no record`);
+      }
+
       // Payroll owns injected rows — see isInjectedRowId. Skip rather than
       // reject so a legitimate batch (CSV import, offline WAL replay) still
       // lands the rows it is allowed to write.
@@ -439,6 +459,12 @@ module.exports = async (req, res) => {
           error: 'This row was removed when its timesheet entry was un-approved in payroll, so it can no longer be edited here.',
           removed: true,
         });
+      }
+
+      // Nor is a row added here for a job with no record, by a page that is
+      // out of date (see POST). A row that is there it still changes.
+      if (projectId && !existingDt && !isCurrentPage(req) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
+        return refuseOldEntry(res, req, payload, `a daily entry for job ${projectId}, which has no record`);
       }
 
       if (projectId) {

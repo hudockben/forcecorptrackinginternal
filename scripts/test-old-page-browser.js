@@ -20,7 +20,9 @@
  *     Now only a job read from storage for the first time is looked at, so a
  *     job from the old single list still has its embedded rows moved, once,
  *     and is given the record it lacked; a job put back on the list is not
- *     saved again;
+ *     saved again — nor when the pass is slow and the read of the older rows,
+ *     out since the load began, hands that job its rows before the loader
+ *     runs again (they were taken for rows its record carried);
  *   - the page names its build on its requests, so its own saves are taken
  *     and it reads the archived jobs;
  *   - the same page as a tab that is out of date (its build not sent): a job
@@ -157,7 +159,7 @@ let browser = null, BASE = '';
  * The page opened as `who`. `outOfDate`: the build it names is taken off each
  * request before the server sees it, as a tab from before the build was named
  * sends them; the Referer stays, as the browser sends it. `ctl.onKeys`: run
- * before the key listing is answered (the recovery pass's read).
+ * before the key listing is answered (the recovery pass's read), handed the page.
  */
 async function openPage(who, opts = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'en-US' });
@@ -186,7 +188,7 @@ async function openPage(who, opts = {}) {
     if (p.startsWith('/api/data/')) {
       const key = decodeURIComponent(p.slice('/api/data/'.length));
       const e = note(key);
-      if (key === '_keys' && ctl.onKeys) { const f = ctl.onKeys; ctl.onKeys = null; await f(); }
+      if (key === '_keys' && ctl.onKeys) { const f = ctl.onKeys; ctl.onKeys = null; await f(page); }
       e.status = await viaHandler(H.data, route, { ...q, key }, headers);
       return;
     }
@@ -290,6 +292,40 @@ const banner = page => page.evaluate(() => {
       jobPuts(again.log).length === 0 && !again.log.some(l => l.key === 'daily-rows' && l.m === 'POST'),
       JSON.stringify(again.log.filter(l => l.m !== 'GET').map(l => [l.m, l.key])));
     await one.ctx.close(); await again.ctx.close();
+
+    // The same pass, slow. The read of the older rows goes out two seconds
+    // after the load's first read of the rows and hands every listed job its
+    // rows. With the listing of the stored jobs still out by then, the job
+    // the pass has just put back is among them: holding rows read from Daily
+    // Tracking, it was taken for one whose record carried them — its rows
+    // posted again, and its record saved from the copy the pass had read.
+    await putKey('fct_projects_index', { ids: listed.concat('olden'), _ts: 5000 });   // 'lost' is off the index again
+    await addRow(`${CO}-lost-old`, 'lost', day(220), 50);
+    let late = null;
+    const slow = await openPage('office', { onKeys: async page => {
+      // Held until the older rows are in, the job put back holding its own.
+      await page.waitForFunction(() => {
+        const p = projectsList.find(j => j.id === 'lost');
+        return Boolean(p && p._drFullLoaded && (p.dailyRows || []).length === 2);
+      }, null, { timeout: 30000 });
+      // And then a colleague saves a bid line on that job, and deletes one of its entries.
+      late = await call(H.bid, { method: 'PUT', who: 'peer',
+        query: { id: 'b-late', projectId: 'lost', projectKey: 'fct_project_lost' },
+        body: { bidItem: { id: 'b-late', cost_code: 'Turf', sub_code: 'Infill', quantity: '300', unit: 'SF', unit_cost: '2' }, ts: Date.now() } });
+      await pool.query('DELETE FROM daily_tracking WHERE row_id = $1', [`${CO}-lost-recent`]);
+    } });
+    assert('(control) with the listing slow, the colleague\'s bid line on the job put back was saved meanwhile', late && late.status === 200, JSON.stringify(late));
+    assert('(control)   and the page lists that job again', await slow.page.evaluate(() => projectsList.some(p => p.id === 'lost')));
+    assert('the page saved no job then: not the one it put back, from the copy it had read',
+      jobPuts(slow.log).length === 0, jobPuts(slow.log).map(l => l.key).join(' '));
+    const slowPosts = slow.log.filter(l => l.key === 'daily-rows' && l.m === 'POST');
+    assert('  and posted no rows again', slowPosts.length === 0, JSON.stringify(slowPosts.map(l => [l.job, l.rows])));
+    const lost = await getKey('fct_project_lost');
+    assert('  the colleague\'s bid line is still on that job', (lost.bidItems || []).some(b => b.id === 'b-late'), (lost.bidItems || []).map(b => b.id).join(' '));
+    assert('  and the daily entry deleted meanwhile stays deleted', (await rowIds('lost')).join(' ') === `${CO}-lost-old`, (await rowIds('lost')).join(' '));
+    assert('  the job is back on the index', ((await getKey('fct_projects_index')).ids || []).includes('lost'), JSON.stringify(await getKey('fct_projects_index')));
+    assert('  no page errors', slow.errors.length === 0, slow.errors.join(' | '));
+    await slow.ctx.close();
 
     // ── The page names its build; its saves are taken ────────────────────────
     console.log('\n[the page names its build, so its saves are taken and it reads the archive]');
