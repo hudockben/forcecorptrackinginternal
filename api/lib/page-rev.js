@@ -73,7 +73,7 @@
  * on doing to stored jobs. A page that sends no build is older than any.
  */
 
-const MIN_PAGE_REV = 1;
+const MIN_PAGE_REV = 2;
 
 // The job pages, by file name, and the division each keeps the jobs of.
 const JOB_PAGES = {

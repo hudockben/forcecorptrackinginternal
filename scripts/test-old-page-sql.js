@@ -241,7 +241,9 @@ async function cleanUp() {
         told(line, 404), JSON.stringify(line));
       assert(`${div}:   the bid as it was, and no line added`, await kept(), JSON.stringify((await stored(key) || {}).bidItems));
       assert(`${div}:   the index's stamp as it was`, (await stored(indexKey))._ts === 1000, JSON.stringify(await stored(indexKey)));
-      for (const [what, rev] of [['an older build', '0'], ['a build that is no number', 'abc'], ['a negative one', '-1'], ['an empty one', '']]) {
+      // The build before this one is the one a tab left open over the last
+      // raise of MIN_PAGE_REV is running: the tabs that raise was made for.
+      for (const [what, rev] of [['the build before this one', String(pageRev.MIN_PAGE_REV - 1)], ['an older build', '0'], ['a build that is no number', 'abc'], ['a negative one', '-1'], ['an empty one', '']]) {
         await fresh();
         const r = await put(key, STALE('j1'), { referer: page, 'x-fct-page-rev': rev });
         assert(`${div}: a page that names ${what} is refused too`, isReload(r) && await kept(), JSON.stringify(r));
