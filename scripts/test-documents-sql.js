@@ -119,14 +119,18 @@ const ADMIN   = { companyCode: 'FCT', userId: 4, username: 'admin',   role: 'adm
 const PAVER   = { companyCode: 'FCT', userId: 5, username: 'paver',   role: 'level3', divisionRoles: { paving: 'level3' } };
 const OTHERCO = { companyCode: 'OTH', userId: 6, username: 'rival',   role: 'admin',  divisionRoles: { turf: 'admin' } };
 
-async function call(method, query, body, auth) {
+// Sent as a job page of the current build sends it: the page names its build
+// on every request (api/lib/page-rev.js). `rev` null = a page from before it
+// named one.
+const PAGE_REV = String(require('../api/lib/page-rev').MIN_PAGE_REV);
+async function call(method, query, body, auth, rev = PAGE_REV) {
   AUTH = auth;
   const res = {
     statusCode: 200, body: null,
     setHeader() {}, status(c) { this.statusCode = c; return this; },
     json(b) { this.body = b; return this; }, end() { return this; },
   };
-  await handler({ method, query: query || {}, body: body || {} }, res);
+  await handler({ method, query: query || {}, body: body || {}, headers: rev === null ? {} : { 'x-fct-page-rev': rev } }, res);
   return res;
 }
 
@@ -765,6 +769,14 @@ async function upload(folderId, filename, auth, extra = {}) {
       documentId: 'doc-doomed', filename: 'contract.pdf', storageKey: dKey,
       folderId: dPhotos.id, sizeBytes: 2048,
     }, PM);
+
+    // Not from a job page that is out of date: it cannot delete the job, so
+    // the job's documents stay with it.
+    const refused = await call('DELETE', { division: 'turf', projectId: deadJob, project: '1' }, null, PM, null);
+    assert('a page that is out of date cannot delete a job\'s documents (409 Reload), and none goes',
+      refused.statusCode === 409 && refused.body.error === 'Reload'
+        && !(await call('GET', { division: 'turf', trash: '1' }, null, ADMIN)).body.documents.some(d => d.id === 'doc-doomed'),
+      JSON.stringify(refused.body));
 
     const cascade = await call('DELETE', { division: 'turf', projectId: deadJob, project: '1' }, null, PM);
     assert('deleting a job soft-deletes its documents', cascade.statusCode === 200 && cascade.body.documents === 1,

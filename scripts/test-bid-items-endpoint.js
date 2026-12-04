@@ -20,6 +20,9 @@
 
 const path = require('path');
 const Module = require('module');
+// The build a current job page names on every request: the server takes a
+// job's save from no older one (api/lib/page-rev.js).
+const PAGE_REV = String(require('../api/lib/page-rev').MIN_PAGE_REV);
 
 let passed = 0;
 let failed = 0;
@@ -138,7 +141,7 @@ function loadEndpoint({ sql, authPayload, divisionAllowed = true }) {
 // Minimal req/res mocks.
 // ─────────────────────────────────────────────────────────────────────
 function makeReq({ method = 'PUT', query = {}, body = {}, headers = {} } = {}) {
-  return { method, query, body, headers };
+  return { method, query, body, headers: { 'x-fct-page-rev': PAGE_REV, ...headers } };
 }
 function makeRes() {
   const res = {

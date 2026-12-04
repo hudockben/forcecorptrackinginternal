@@ -1,0 +1,700 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * What a job page left open since before the current build may still do, on
+ * the server, over a real Postgres.
+ *
+ * Run: PG_TEST_URL=postgres://... node scripts/test-old-page-sql.js
+ *
+ * A tab keeps running the page it loaded until it is reloaded. In December
+ * 2026 old copies of Turf's jobs were saved over the stored ones: contract
+ * amounts, bid lines and invoices the team had entered were gone. Two ways an
+ * open tab does that were reproduced against the server as it stood, with the
+ * pages from before two fixes (a page from before the failed-read fix saving
+ * its own copy of every job after one failed read of the index; a page from
+ * before the archive putting an archived job back and saving every job again
+ * on each reload). The server took all of it: nothing in a save said how old
+ * the page sending it was.
+ *
+ * Each job page now names its build on every request (X-FCT-Page-Rev), and
+ * the server holds a page that names none, or an older one, to this
+ * (api/lib/page-rev.js). Checked here:
+ *
+ *   - PUT and PATCH /api/data/<a job's record>, on all three divisions: a
+ *     save, a delete and a partial update are refused (409 Reload) and the
+ *     record is left as it was; from a page of the current build they go as
+ *     before;
+ *   - PUT /api/bid-items: a bid line is refused, the bid and the index's
+ *     stamp left as they were. A page that names no build is answered 404
+ *     with the same line (the pages from before the build was named save the
+ *     whole job on a 404, and show that save's refusal: reload); one that
+ *     names a build the server no longer takes, 409;
+ *   - PUT /api/data/<a job index>: answered ok, the stamp moved, the list of
+ *     jobs and of archived jobs left as stored — and no index made where
+ *     there was none; from a current page the list is stored;
+ *   - the other ways to the list of jobs, which no page has used in a long
+ *     while, are shut to it too: a partial update of the index, a save of the
+ *     old single list (a job on it with no record is still put back as a job
+ *     by the pages), and a save of the jobs table (PUT /api/projects, whose
+ *     whole-list form deletes the jobs left out);
+ *   - what an out-of-date job page reads (named by its Referer): an archived
+ *     job as a deleted one, in the batch read and read alone, and not listed
+ *     among the stored jobs; the old single list as empty. A current page,
+ *     another page (Intercompany reads job records too) and a request that
+ *     names no page read all of it as stored;
+ *   - what goes with a job is not deleted for it either: a whole job's daily
+ *     entries (DELETE /api/daily-rows by job, and /api/projects), its
+ *     documents and its Procurement rows, nor a sub code's entries across the
+ *     jobs — the other half of each, the job's record or its bid lines, it
+ *     cannot save. One daily entry at a time it still adds, changes and
+ *     deletes — but adds none to a job that has no record (a job it made was
+ *     refused, and its entries would be kept under a job no page lists):
+ *     answered 404, which a page shows as not saved, where a 409 on a daily
+ *     entry it takes for done;
+ *   - nothing else is held back: a save of the pick lists, with no build
+ *     named, goes as before;
+ *   - every refusal is logged, one line each: what was refused, the account
+ *     the tab is signed in as and its company, the build the page named and
+ *     its browser — how the tabs still on an old build are found, when nobody
+ *     can be asked to reload every device. What is let through logs nothing;
+ *   - the three job pages name a build the server takes, on every request to
+ *     this site's API and on no other.
+ *
+ * The real handlers run here, their SQL sent to Postgres through a stand-in
+ * for the Neon driver; auth and the normalized mirror are stubbed. Only this
+ * test's own rows (company TESTOLDPAGE) are written, and they are taken off.
+ */
+
+const fs     = require('fs');
+const path   = require('path');
+const vm     = require('vm');
+const Module = require('module');
+const { Client } = require('pg');
+const pageRev = require('../api/lib/page-rev');
+
+const url = process.env.PG_TEST_URL || 'postgres://fct_test_user:test@localhost/fct_test';
+const dbName = (url.split('/').pop() || '').split('?')[0];
+if (!/test/i.test(dbName)) {
+  console.error(`Refusing to run: "${dbName}" does not look like a test database.`);
+  console.error('This script writes to app_data. Point PG_TEST_URL at a scratch database.');
+  process.exit(1);
+}
+const CO = 'TESTOLDPAGE';
+const REV = String(pageRev.MIN_PAGE_REV);
+
+let passed = 0, failed = 0;
+function assert(label, cond, detail) {
+  if (cond) { passed++; console.log(`  ✓ ${label}`); }
+  else { failed++; console.error(`  ✗ ${label}${detail ? '  — ' + String(detail).slice(0, 500) : ''}`); }
+}
+// Equal whatever order their keys come in: Postgres hands a record back with
+// its keys in its own order.
+const canon = v => (Array.isArray(v) ? v.map(canon)
+  : v && typeof v === 'object' ? Object.keys(v).sort().reduce((o, k) => { o[k] = canon(v[k]); return o; }, {}) : v);
+const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+
+const db = new Client({ connectionString: url });
+// Neon's tagged template, and its sql(text, params) form (the daily rows' bulk insert).
+const neonShim = () => (strings, ...vals) => {
+  if (typeof strings === 'string') return db.query(strings, vals[0] || []).then(r => r.rows);
+  const text = strings.reduce((q, s, i) => q + s + (i < vals.length ? '$' + (i + 1) : ''), '');
+  return db.query(text, vals).then(r => r.rows);
+};
+
+const PAYLOAD = { companyCode: CO, isPlatformAdmin: true, userId: 1, username: 'tester', role: 'admin',
+  allowedDivisions: ['turf', 'paving', 'kiewit'] };
+const AUTH = path.resolve(__dirname, '../api/lib/auth.js');
+const SYNC = path.resolve(__dirname, '../api/lib/sync-normalized.js');
+const realAuth = require(AUTH);
+const authStub = Object.assign({}, realAuth, {
+  requireAuth: async () => PAYLOAD,
+  requireDivision: async req => ({ payload: PAYLOAD, division: (req.query && req.query.division) || 'turf' }),
+  hasDivisionAccess: () => true,
+  hasAnyDivisionAccess: () => true,
+});
+const PAGE_REV_FILE = require.resolve('../api/lib/page-rev');
+// The rules as they will be once the server asks for the next build: the
+// file itself, its MIN_PAGE_REV one more. A page of today's build is then out
+// of date — and names its build, which no out-of-date page does yet.
+const nextBuildRules = (() => {
+  const src = fs.readFileSync(PAGE_REV_FILE, 'utf8');
+  const min = /^const MIN_PAGE_REV = (\d+);$/m.exec(src);
+  if (!min) throw new Error('api/lib/page-rev.js: no "const MIN_PAGE_REV = <n>;" line');
+  const m = new Module(PAGE_REV_FILE, module);
+  m.filename = PAGE_REV_FILE;
+  m.paths = Module._nodeModulePaths(path.dirname(PAGE_REV_FILE));
+  m._compile(src.replace(min[0], `const MIN_PAGE_REV = ${Number(min[1]) + 1};`), PAGE_REV_FILE);
+  return m.exports;
+})();
+let underNextBuild = false;   // a handler loaded while this is set gets those rules
+const orig = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === '@neondatabase/serverless') return { neon: neonShim };
+  let resolved = null;
+  try { resolved = Module._resolveFilename(request, parent, isMain); } catch { /* not a file */ }
+  if (resolved === AUTH) return authStub;
+  if (resolved === SYNC) return { syncForKey: async () => {} };
+  if (resolved === PAGE_REV_FILE && underNextBuild) return nextBuildRules;
+  return orig.apply(this, arguments);
+};
+process.env.DATABASE_URL = url;
+const dataHandler = require(path.resolve(__dirname, '../api/data/[key].js'));
+const bidHandler  = require(path.resolve(__dirname, '../api/bid-items.js'));
+const rowsHandler = require(path.resolve(__dirname, '../api/daily-rows.js'));
+const jobsHandler = require(path.resolve(__dirname, '../api/projects.js'));
+const docsHandler = require(path.resolve(__dirname, '../api/documents.js'));
+const procHandler = require(path.resolve(__dirname, '../api/procurement.js'));
+// The bid-line handler a second time, under the next build's rules.
+const BID_FILE = path.resolve(__dirname, '../api/bid-items.js');
+delete require.cache[BID_FILE];
+underNextBuild = true;
+const bidHandlerNext = require(BID_FILE);
+underNextBuild = false;
+
+// Who a request says it is from. A page of the current build names it; one
+// left open since before names none (or an older one), and the browser says
+// which page it is in the Referer.
+const SITE = 'https://app.example.test';
+const CURRENT = { 'x-fct-page-rev': REV, referer: SITE + '/tracker.html' };
+const OLD_TURF = { referer: SITE + '/tracker.html' };
+const NO_PAGE = {};
+const run = (handler, method, query, body, from) => new Promise((resolve, reject) => {
+  const req = { method, query: query || {}, headers: Object.assign({ authorization: 'Bearer t' }, from || {}), body: body || {} };
+  const res = {
+    setHeader() {}, status(c) { this._c = c; return this; },
+    json(o) { resolve({ code: this._c || 200, body: o }); return this; },
+    end() { resolve({ code: this._c || 200, body: null }); return this; },
+  };
+  Promise.resolve(handler(req, res)).catch(reject);
+});
+const put   = (key, value, from)  => run(dataHandler, 'PUT', { key }, { value }, from);
+const patch = (key, fields, from) => run(dataHandler, 'PATCH', { key }, { fields }, from);
+const get   = (key, from, query)  => run(dataHandler, 'GET', Object.assign({ key }, query || {}), null, from);
+const bid   = (jobKey, jobId, item, from) => run(bidHandler, 'PUT',
+  { id: item.id, projectId: jobId, projectKey: jobKey }, { bidItem: item, ts: 777 }, from);
+const seed = (key, value) => db.query(
+  `INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
+   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [CO + ':' + key, JSON.stringify(value)]);
+const stored = async key => {
+  const r = await db.query(`SELECT value FROM app_data WHERE key = $1`, [CO + ':' + key]);
+  return r.rows.length ? r.rows[0].value : undefined;
+};
+// The server logs every refusal ("[old-page] refused ..."). The lines are
+// kept off this run's output and read where a check asks what fn logged; its
+// other warnings go where they went.
+const oldPageLog = [];
+const warnAsBefore = console.warn;
+console.warn = (...args) => {
+  const line = args.map(String).join(' ');
+  if (line.startsWith('[old-page]')) oldPageLog.push(line); else warnAsBefore.apply(console, args);
+};
+const logged = async fn => { const from = oldPageLog.length; await fn(); return oldPageLog.slice(from); };
+const JOB = (id, name, extra) => Object.assign({ id, 'project-name': name, status: 'Complete', 'contract-amount': '250000',
+  invoices: [{ id: 'i1', date: '2026-11-20', amount: '90000', number: '1001' }],
+  bidItems: [{ id: 'b1-' + id, cost_code: 'Turf', sub_code: 'Install', quantity: '1000', unit: 'SF', unit_cost: '5', change_orders: [] },
+             { id: 'b2-' + id, cost_code: 'Turf', sub_code: 'Infill', quantity: '500', unit: 'SF', unit_cost: '2', change_orders: [] }] }, extra || {});
+// The copy an open tab holds: the job as it was before the team's entries.
+const STALE = id => ({ id, 'project-name': 'Old copy', status: 'In Progress', 'contract-amount': '', bidItems: [] });
+const told = (r, code) => r.code === code && r.body && r.body.error === 'Reload' && /out of date/.test(r.body.detail || '') && /Reload the page/.test(r.body.detail || '');
+const isReload = r => told(r, 409);
+
+async function cleanUp() {
+  await db.query(`DELETE FROM app_data WHERE key LIKE $1`, [CO + ':%']);
+  for (const table of ['daily_tracking', 'project_documents', 'procurement_items', 'projects']) {
+    await db.query(`DELETE FROM ${table} WHERE company_code = $1`, [CO]);
+  }
+  await db.query(`DELETE FROM companies WHERE code = $1`, [CO]);
+}
+
+(async () => {
+  await db.connect();
+  try {
+    await cleanUp();
+
+    console.log('\n[a job is saved only by a page of the current build]');
+    const DIVS = [
+      ['Turf', 'fct_project_', 'fct_projects_index', SITE + '/tracker.html'],
+      ['Paving', 'fct_paving_project_', 'fct_paving_projects_index', SITE + '/paving.html'],
+      ['Kiewit', 'fct_kiewit_project_', 'fct_kiewit_projects_index', SITE + '/kiewit-pinetree.html'],
+    ];
+    for (const [div, prefix, indexKey, page] of DIVS) {
+      const key = prefix + 'j1';
+      const job = JOB('j1', div + ' job');
+      // Each check on the job as the team left it, whatever the one before did.
+      const fresh = async () => { await seed(key, job); await seed(indexKey, { ids: ['j1'], _ts: 1000 }); };
+      const kept = async () => same(await stored(key), job);
+      const old = { referer: page };
+
+      await fresh();
+      const whole = await put(key, STALE('j1'), old);
+      assert(`${div}: a whole save of the job from a page that names no build is refused (409 Reload)`, isReload(whole), JSON.stringify(whole));
+      assert(`${div}:   the record is as it was: contract, bid lines and invoices kept`, await kept(), JSON.stringify(await stored(key)));
+      await fresh();
+      const del = await put(key, null, old);
+      assert(`${div}: so is its delete`, isReload(del) && await kept(), JSON.stringify(del));
+      await fresh();
+      const part = await patch(key, { invoices: [], invoiced: '' }, old);
+      assert(`${div}: and a partial update (its invoices)`, isReload(part) && await kept(), JSON.stringify(part));
+      await fresh();
+      const line = await bid(key, 'j1', { id: 'b1-j1', cost_code: 'Turf', sub_code: 'Install', quantity: '0', unit_cost: '0' }, old);
+      assert(`${div}: a bid line from it is refused: 404, with the same line (such a page then saves the whole job, and shows that save's refusal)`,
+        told(line, 404), JSON.stringify(line));
+      assert(`${div}:   the bid as it was, and no line added`, await kept(), JSON.stringify((await stored(key) || {}).bidItems));
+      assert(`${div}:   the index's stamp as it was`, (await stored(indexKey))._ts === 1000, JSON.stringify(await stored(indexKey)));
+      for (const [what, rev] of [['an older build', '0'], ['a build that is no number', 'abc'], ['a negative one', '-1'], ['an empty one', '']]) {
+        await fresh();
+        const r = await put(key, STALE('j1'), { referer: page, 'x-fct-page-rev': rev });
+        assert(`${div}: a page that names ${what} is refused too`, isReload(r) && await kept(), JSON.stringify(r));
+      }
+      await fresh();
+      const noPage = await put(key, STALE('j1'), NO_PAGE);
+      assert(`${div}: and a save that names no page at all (no Referer): the build is what counts`, isReload(noPage) && await kept(), JSON.stringify(noPage));
+
+      // (control) A page of the current build saves as before.
+      await fresh();
+      const cur = { referer: page, 'x-fct-page-rev': REV };
+      const edited = Object.assign({}, job, { 'contract-amount': '260000' });
+      const ok = await put(key, edited, cur);
+      assert(`${div}: (control) a page of the current build saves the job`, ok.code === 200 && same(await stored(key), edited), JSON.stringify(ok));
+      const okPatch = await patch(key, { invoiced: '90000' }, cur);
+      assert(`${div}: (control) and updates part of it`, okPatch.code === 200 && (await stored(key)).invoiced === '90000', JSON.stringify(okPatch));
+      const okLine = await bid(key, 'j1', { id: 'b2-j1', cost_code: 'Turf', sub_code: 'Infill', quantity: '650', unit: 'SF', unit_cost: '2' }, cur);
+      const after = await stored(key);
+      assert(`${div}: (control) and saves a bid line, the index's stamp moved`, okLine.code === 200
+        && Number(after.bidItems.find(b => b.id === 'b2-j1').quantity) === 650 && (await stored(indexKey))._ts === 777, JSON.stringify(okLine));
+      const newer = await put(key, after, { referer: page, 'x-fct-page-rev': String(pageRev.MIN_PAGE_REV + 3) });
+      assert(`${div}: (control) as does a page of a newer build than the server asks for`, newer.code === 200, JSON.stringify(newer));
+      const okDel = await put(prefix + 'j1', null, cur);
+      assert(`${div}: (control) and deletes it`, okDel.code === 200 && (await stored(key)) === null, JSON.stringify(okDel));
+    }
+
+    console.log('\n[a bid line from a page that names a build the server no longer takes]');
+    {
+      await cleanUp();
+      const job = JOB('j1', 'Job one');
+      await seed('fct_project_j1', job);
+      await seed('fct_projects_index', { ids: ['j1'], _ts: 1000 });
+      const NEXT = String(pageRev.MIN_PAGE_REV + 1);
+      const bidNext = (item, from) => run(bidHandlerNext, 'PUT',
+        { id: item.id, projectId: 'j1', projectKey: 'fct_project_j1' }, { bidItem: item, ts: 777 }, from);
+      const LINE = { id: 'b1-j1', cost_code: 'Turf', sub_code: 'Install', quantity: '0', unit: 'SF', unit_cost: '0' };
+      assert('(control) the rules of the next build ask for it', nextBuildRules.MIN_PAGE_REV === pageRev.MIN_PAGE_REV + 1
+        && !nextBuildRules.isCurrentPage({ headers: { 'x-fct-page-rev': REV } }) && nextBuildRules.isCurrentPage({ headers: { 'x-fct-page-rev': NEXT } }));
+      const named = await bidNext(LINE, { referer: SITE + '/tracker.html', 'x-fct-page-rev': REV });
+      assert('once the server asks for the next build, a bid line from a page of this one is refused 409: it names its build, and shows the reason itself',
+        isReload(named) && same(await stored('fct_project_j1'), job), JSON.stringify(named));
+      const unnamed = await bidNext(LINE, OLD_TURF);
+      assert('  one from a page that names none is still answered 404', told(unnamed, 404) && same(await stored('fct_project_j1'), job), JSON.stringify(unnamed));
+      assert('  the index\'s stamp as it was through both', (await stored('fct_projects_index'))._ts === 1000, JSON.stringify(await stored('fct_projects_index')));
+      const next = await bidNext(Object.assign({}, LINE, { quantity: '1200', unit_cost: '5' }), { referer: SITE + '/tracker.html', 'x-fct-page-rev': NEXT });
+      assert('(control) and a page of the next build saves the line', next.code === 200
+        && Number((await stored('fct_project_j1')).bidItems.find(b => b.id === 'b1-j1').quantity) === 1200, JSON.stringify(next));
+    }
+
+    console.log('\n[an out-of-date page\'s save of the job index moves the stamp alone]');
+    for (const [div, prefix, indexKey, page] of DIVS) {
+      await cleanUp();
+      for (const id of ['a', 'b', 'c']) await seed(prefix + id, JOB(id, 'Job ' + id));
+      const index = div === 'Turf' ? { ids: ['a', 'b', 'c'], archived: ['z'], _ts: 1000 } : { ids: ['a', 'b', 'c'], _ts: 1000 };
+      await seed(indexKey, index);
+      // Its own list: read before a colleague made job c, and no archive.
+      const r = await put(indexKey, { ids: ['b', 'a'], _ts: 2000 }, { referer: page });
+      const now = await stored(indexKey);
+      assert(`${div}: answered ok (every daily entry saves the index: the entry was saved)`, r.code === 200 && r.body && r.body.ok === true, JSON.stringify(r));
+      assert(`${div}:   the stamp moved, so the other pages read again`, now._ts === 2000, JSON.stringify(now));
+      assert(`${div}:   the list of jobs as stored — the job it had not read still listed`, same(now.ids, index.ids), JSON.stringify(now));
+      if (div === 'Turf') assert('Turf:   and the archived jobs as stored', same(now.archived, ['z']), JSON.stringify(now));
+      const junk = await put(indexKey, { ids: [], _ts: 'soon' }, { referer: page });
+      assert(`${div}: one with no stamp to move changes nothing`, junk.code === 200 && same(await stored(indexKey), now), JSON.stringify(await stored(indexKey)));
+      const empty = await put(indexKey, [], { referer: page });
+      assert(`${div}: nor does an empty list in the index's place`, empty.code === 200 && same(await stored(indexKey), now), JSON.stringify(await stored(indexKey)));
+      const huge = await put(indexKey, { ids: [], _ts: 1e30 }, { referer: page }).catch(e => ({ code: 500, body: String(e && e.message) }));
+      assert(`${div}: nor one whose stamp is no time at all: answered, not an error`, huge.code === 200 && same(await stored(indexKey), now), JSON.stringify(huge));
+      // (control) A current page's list is stored.
+      const cur = await put(indexKey, { ids: ['c', 'a', 'b'], _ts: 3000 }, { referer: page, 'x-fct-page-rev': REV });
+      const then = await stored(indexKey);
+      assert(`${div}: (control) a current page's index is stored: its list and its stamp`, cur.code === 200 && same(then.ids, ['c', 'a', 'b']) && then._ts === 3000, JSON.stringify(then));
+      // No index: none is made from an out-of-date page's list.
+      await db.query(`DELETE FROM app_data WHERE key = $1`, [CO + ':' + indexKey]);
+      const none = await put(indexKey, { ids: ['a'], _ts: 4000 }, { referer: page });
+      assert(`${div}: where there is no index, an out-of-date page's makes none`, none.code === 200 && (await stored(indexKey)) === undefined, JSON.stringify(await stored(indexKey)));
+    }
+
+    console.log('\n[the other ways to the list of jobs, which no page uses, are shut to it too]');
+    for (const [div, prefix, indexKey, page] of DIVS) {
+      await cleanUp();
+      const oldKey = indexKey.replace('_index', '');   // fct_projects, fct_paving_projects, fct_kiewit_projects
+      const index = { ids: ['a', 'b', 'c'], archived: [], _ts: 1000 };
+      const LIST = [{ id: 'a', 'project-name': 'Long ago' }];
+      const GHOST = [{ id: 'ghost', 'project-name': 'Never stored', dailyRows: [{ id: 'r9', quantity: '5' }] }];
+      await seed(indexKey, index);
+      await seed(oldKey, LIST);
+      const part = await patch(indexKey, { ids: ['b'], archived: [] }, { referer: page });
+      assert(`${div}: a partial update of the index is refused (409 Reload), its list as stored`, isReload(part) && same(await stored(indexKey), index), JSON.stringify(part) + ' ' + JSON.stringify(await stored(indexKey)));
+      const old = await put(oldKey, GHOST, { referer: page });
+      assert(`${div}: a save of the old single list is refused, the list as stored`, isReload(old) && same(await stored(oldKey), LIST), JSON.stringify(old) + ' ' + JSON.stringify(await stored(oldKey)));
+      const oldPart = await patch(oldKey, { ids: ['b'] }, { referer: page });
+      assert(`${div}:   so is a partial update of it`, isReload(oldPart) && same(await stored(oldKey), LIST), JSON.stringify(oldPart));
+      const noPage = await put(oldKey, GHOST, NO_PAGE);
+      assert(`${div}:   and a save of it that names no page`, isReload(noPage) && same(await stored(oldKey), LIST), JSON.stringify(noPage));
+      // (control) A current page's go as before.
+      const curPart = await patch(indexKey, { _ts: 1500 }, { referer: page, 'x-fct-page-rev': REV });
+      assert(`${div}: (control) a current page's partial update of the index goes as before`, curPart.code === 200
+        && same(await stored(indexKey), Object.assign({}, index, { _ts: 1500 })), JSON.stringify(curPart) + ' ' + JSON.stringify(await stored(indexKey)));
+      const curOld = await put(oldKey, GHOST, { referer: page, 'x-fct-page-rev': REV });
+      assert(`${div}: (control)   and its save of the old single list`, curOld.code === 200 && same(await stored(oldKey), GHOST), JSON.stringify(curOld));
+    }
+    {
+      // The jobs table (/api/projects). Its whole-list form deletes every job
+      // the list leaves out.
+      await cleanUp();
+      await db.query(`INSERT INTO companies (code, name) VALUES ($1, 'Old page test') ON CONFLICT (code) DO NOTHING`, [CO]);
+      const P = n => ({ id: CO + '-' + n, 'project-name': 'Job ' + n, status: 'In Progress', bidItems: [] });
+      const table = async () => (await db.query(`SELECT id FROM projects WHERE company_code = $1 ORDER BY id`, [CO])).rows.map(r => r.id.replace(CO + '-', '')).join(' ');
+      const both = await run(jobsHandler, 'PUT', {}, { projects: [P('m1'), P('m2')] }, CURRENT);
+      assert('(control) a current page\'s save of the jobs table (PUT /api/projects) goes as before', both.code === 200 && (await table()) === 'm1 m2', JSON.stringify(both) + ' ' + await table());
+      const shorter = await run(jobsHandler, 'PUT', {}, { projects: [P('m1')] }, OLD_TURF);
+      assert('an out-of-date page\'s is refused (409 Reload): the job its list leaves out is still in the table', isReload(shorter) && (await table()) === 'm1 m2', JSON.stringify(shorter) + ' ' + await table());
+      const oneJob = await run(jobsHandler, 'PUT', { id: CO + '-m3' }, P('m3'), OLD_TURF);
+      assert('  nor is one job saved to it', isReload(oneJob) && (await table()) === 'm1 m2', JSON.stringify(oneJob) + ' ' + await table());
+      const noPage = await run(jobsHandler, 'PUT', {}, { projects: [] }, NO_PAGE);
+      assert('  nor emptied by a request that names no page', isReload(noPage) && (await table()) === 'm1 m2', JSON.stringify(noPage) + ' ' + await table());
+      const read = await run(jobsHandler, 'GET', {}, null, OLD_TURF);
+      assert('  it still reads the table', read.code === 200 && Array.isArray(read.body.projects) && read.body.projects.length === 2, JSON.stringify(read).slice(0, 200));
+      const curOne = await run(jobsHandler, 'PUT', { id: CO + '-m3' }, P('m3'), CURRENT);
+      const curShort = await run(jobsHandler, 'PUT', {}, { projects: [P('m1')] }, CURRENT);
+      assert('(control)   and a current page saves one job to it, and a shorter list', curOne.code === 200 && curShort.code === 200 && (await table()) === 'm1', JSON.stringify(curShort) + ' ' + await table());
+    }
+
+    console.log('\n[what an out-of-date job page reads]');
+    await cleanUp();
+    const live = JOB('live', 'On the list');
+    const arch = JOB('arch', 'Archived', { archived: true, archivedAt: '2026-12-03T23:40:00.000Z', archivedBy: 'office' });
+    const back = JOB('back', 'Restored', { archived: false, archivedAt: '2026-12-03T23:41:00.000Z', restoredAt: '2026-12-04T01:00:00.000Z' });
+    await seed('fct_project_live', live);
+    await seed('fct_project_arch', arch);
+    await seed('fct_project_back', back);
+    await seed('fct_project_gone', null);
+    await seed('fct_projects_index', { ids: ['live', 'back'], archived: ['arch'], _ts: 1000 });
+    const OLD_LIST = [{ id: 'live', 'project-name': 'On the list, long ago', dailyRows: [{ id: 'r1', quantity: '5' }] }];
+    await seed('fct_projects', OLD_LIST);
+    const KEYS = 'fct_project_live,fct_project_arch,fct_project_back,fct_project_gone,fct_project_never';
+    const batch = from => get('_batch', from, { keys: KEYS }).then(r => r.body.values);
+    const keys = from => get('_keys', from, { prefix: 'fct_project_' }).then(r => (r.body.ids || []).slice().sort());
+
+    const oldBatch = await batch(OLD_TURF);
+    assert('the batch read hands an out-of-date Turf page an archived job as a deleted one (null, present)',
+      Object.prototype.hasOwnProperty.call(oldBatch, 'fct_project_arch') && oldBatch.fct_project_arch === null, JSON.stringify(oldBatch.fct_project_arch));
+    assert('  the jobs on the list as stored, a restored one among them', same(oldBatch.fct_project_live, live) && same(oldBatch.fct_project_back, back));
+    assert('  a deleted job null and a job never stored left out, as before',
+      oldBatch.fct_project_gone === null && !Object.prototype.hasOwnProperty.call(oldBatch, 'fct_project_never'), JSON.stringify(Object.keys(oldBatch)));
+    assert('the key listing leaves the archived job out for it', same(await keys(OLD_TURF), ['back', 'live']), JSON.stringify(await keys(OLD_TURF)));
+    const oldOne = await get('fct_project_arch', OLD_TURF);
+    assert('read alone, the archived job is a deleted one to it', oldOne.code === 200 && oldOne.body.value === null, JSON.stringify(oldOne));
+    const oldList = await get('fct_projects', OLD_TURF);
+    assert('and the old single list reads as empty', oldList.code === 200 && oldList.body.value === null, JSON.stringify(oldList).slice(0, 200));
+    assert('  the list itself is still stored', same(await stored('fct_projects'), OLD_LIST));
+    const oldIndex = await get('fct_projects_index', OLD_TURF);
+    assert('the index it reads as stored', same(oldIndex.body.value, { ids: ['live', 'back'], archived: ['arch'], _ts: 1000 }), JSON.stringify(oldIndex.body));
+    assert('a page that names an older build reads the same as one that names none',
+      (await batch({ referer: SITE + '/tracker.html', 'x-fct-page-rev': '0' })).fct_project_arch === null);
+    assert('wherever the page is served from (a path, a query)',
+      (await batch({ referer: SITE + '/app/tracker.html?job=live#bid' })).fct_project_arch === null
+      && (await batch({ referer: SITE + '/TRACKER.HTML' })).fct_project_arch === null);
+    for (const [div, page] of [['Paving', 'paving.html'], ['Kiewit', 'kiewit-pinetree.html']]) {
+      assert(`an out-of-date ${div} page is one too`, (await batch({ referer: SITE + '/' + page })).fct_project_arch === null);
+    }
+
+    // (control) Everyone else reads what is stored.
+    for (const [who, from] of [
+      ['a Turf page of the current build', CURRENT],
+      ['another page — Intercompany, which reads job records for their names', { referer: SITE + '/intercompany.html' }],
+      ['Payroll', { referer: SITE + '/payroll.html' }],
+      ['a request that names no page', NO_PAGE],
+      ['a page whose name only ends like a job page\'s', { referer: SITE + '/not-tracker.html' }],
+      ['a Referer that is no address', { referer: '::::' }],
+    ]) {
+      const b = await batch(from);
+      assert(`(control) ${who} reads the archived job as stored`, same(b.fct_project_arch, arch), JSON.stringify(b.fct_project_arch));
+      assert('(control)   and finds it in the key listing', same(await keys(from), ['arch', 'back', 'live']), JSON.stringify(await keys(from)));
+      const one = await get('fct_project_arch', from);
+      assert('(control)   and read alone', same(one.body.value, arch) && typeof one.body.updated_at === 'string', JSON.stringify(one.body).slice(0, 200));
+      const list = await get('fct_projects', from);
+      assert('(control)   and the old single list', same(list.body.value, OLD_LIST), JSON.stringify(list.body).slice(0, 200));
+    }
+
+    console.log('\n[what goes with a job is not deleted for an out-of-date page; one daily entry at a time still is]');
+    {
+      const addRow = (rowId, jobId, sub) => db.query(
+        `INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, employee, cost_code, sub_code, labor_hours, rate, quantity)
+         VALUES ($1, $2, $3, 'turf', '2026-11-20', 'Dale', 'Turf', $4, 8, 30, 100)`, [rowId, jobId, CO, sub]);
+      const rowsNow = async () => (await db.query(
+        `SELECT row_id FROM daily_tracking WHERE company_code = $1 ORDER BY row_id`, [CO])).rows.map(r => r.row_id.replace(CO + '-', '')).join(' ');
+      const seedRows = async () => {
+        await db.query(`DELETE FROM daily_tracking WHERE company_code = $1`, [CO]);
+        await addRow(CO + '-r1', 'j1', 'Install'); await addRow(CO + '-r2', 'j1', 'Infill'); await addRow(CO + '-r3', 'j2', 'Install');
+      };
+      const delRows = (query, from) => run(rowsHandler, 'DELETE', Object.assign({ division: 'turf' }, query), null, from);
+      await seed('fct_project_j1', JOB('j1', 'Job one'));
+      await seed('fct_project_j2', JOB('j2', 'Job two'));
+
+      // The rows: a job's, a sub code's.
+      await seedRows();
+      for (const [what, query] of [
+        ['a whole job\'s daily entries', { projectId: 'j1' }],
+        ['a cost code and sub code\'s, across the jobs', { costCode: 'Turf', subCode: 'Install' }],
+        ['a sub code\'s, across the jobs', { subCode: 'Install' }],
+      ]) {
+        const r = await delRows(query, OLD_TURF);
+        assert(`${what} are not deleted for a page that names no build (409 Reload)`, isReload(r) && (await rowsNow()) === 'r1 r2 r3', JSON.stringify(r) + ' ' + await rowsNow());
+      }
+      const noPageDel = await delRows({ projectId: 'j1' }, NO_PAGE);
+      assert('nor for a request that names no page, or an older build', isReload(noPageDel)
+        && isReload(await delRows({ projectId: 'j1' }, { referer: SITE + '/tracker.html', 'x-fct-page-rev': '0' })) && (await rowsNow()) === 'r1 r2 r3', JSON.stringify(noPageDel));
+      const oldJobDel = await run(jobsHandler, 'DELETE', { id: 'j1' }, null, OLD_TURF);
+      assert('the job\'s own delete (/api/projects, which takes its entries) is refused the same way', isReload(oldJobDel) && (await rowsNow()) === 'r1 r2 r3', JSON.stringify(oldJobDel) + ' ' + await rowsNow());
+
+      // One row at a time: the crews' day, from a tab nobody has reloaded.
+      const ROW = { id: CO + '-r4', date: '2026-12-01', employee: 'Dale', cost_code: 'Turf', sub_code: 'Install', labor_hours: '8', rate: '30', quantity: '10' };
+      const added = await run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'j1', row: ROW }, OLD_TURF);
+      assert('one daily entry it still adds', added.code === 200 && (await rowsNow()) === 'r1 r2 r3 r4', JSON.stringify(added) + ' ' + await rowsNow());
+      const changed = await run(rowsHandler, 'PUT', { division: 'turf', id: ROW.id }, { projectId: 'j1', row: Object.assign({}, ROW, { quantity: '25' }) }, OLD_TURF);
+      const qty = async () => Number((await db.query(`SELECT quantity FROM daily_tracking WHERE row_id = $1`, [ROW.id])).rows[0].quantity);
+      assert('  and changes', changed.code === 200 && (await qty()) === 25, JSON.stringify(changed));
+      const many = await run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'j2', rows: [Object.assign({}, ROW, { id: CO + '-r5' }), Object.assign({}, ROW, { id: CO + '-r6' })] }, OLD_TURF);
+      assert('  several at once it still adds (a day\'s rows, an import)', many.code === 200 && (await rowsNow()) === 'r1 r2 r3 r4 r5 r6', JSON.stringify(many) + ' ' + await rowsNow());
+      const one = await delRows({ id: ROW.id }, OLD_TURF);
+      assert('  and one it still deletes', one.code === 200 && (await rowsNow()) === 'r1 r2 r3 r5 r6', JSON.stringify(one) + ' ' + await rowsNow());
+
+      // But none to a job that has no record: a job it made was refused, and
+      // the page goes on showing it. Answered 404 — a 409 on a daily entry a
+      // page takes for "payroll took this row back", and shows as saved.
+      const R = (n, more) => Object.assign({}, ROW, { id: CO + '-' + n }, more || {});
+      const addTo = (jobId, row, from, division) => run(rowsHandler, 'POST', { division: division || 'turf' }, { projectId: jobId, row }, from);
+      const AS_IT_WAS = 'r1 r2 r3 r5 r6';
+      const orphan = await addTo('never', R('o1'), OLD_TURF);
+      assert('an entry for a job that has no record is not added for it (404, the same line)', told(orphan, 404) && (await rowsNow()) === AS_IT_WAS, JSON.stringify(orphan) + ' ' + await rowsNow());
+      const orphans = await run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'never', rows: [R('o2'), R('o3')] }, OLD_TURF);
+      assert('  nor several at once', told(orphans, 404) && (await rowsNow()) === AS_IT_WAS, JSON.stringify(orphans) + ' ' + await rowsNow());
+      const upsert = await run(rowsHandler, 'PUT', { division: 'turf', id: CO + '-o4' }, { projectId: 'never', row: R('o4') }, OLD_TURF);
+      assert('  nor by a change to a row that is not there', told(upsert, 404) && (await rowsNow()) === AS_IT_WAS, JSON.stringify(upsert) + ' ' + await rowsNow());
+      await seed('fct_project_gone', null);
+      const toDeleted = await addTo('gone', R('o5'), OLD_TURF);
+      assert('  nor to a deleted job, whose record is null', told(toDeleted, 404) && (await rowsNow()) === AS_IT_WAS, JSON.stringify(toDeleted) + ' ' + await rowsNow());
+      const noPageAdd = await addTo('never', R('o5'), NO_PAGE);
+      assert('  nor for a request that names no page', told(noPageAdd, 404) && (await rowsNow()) === AS_IT_WAS, JSON.stringify(noPageAdd) + ' ' + await rowsNow());
+      await seed('fct_paving_project_never', JOB('never', 'A Paving job of the same id'));
+      const otherDiv = await addTo('never', R('o5'), OLD_TURF);
+      assert('  another division\'s job of that id is no record of this one', told(otherDiv, 404) && (await rowsNow()) === AS_IT_WAS, JSON.stringify(otherDiv) + ' ' + await rowsNow());
+      await addRow(CO + '-o6', 'never', 'Install');
+      const fix = await run(rowsHandler, 'PUT', { division: 'turf', id: CO + '-o6' }, { projectId: 'never', row: R('o6', { quantity: '77' }) }, OLD_TURF);
+      const o6 = async () => Number((await db.query(`SELECT quantity FROM daily_tracking WHERE row_id = $1`, [CO + '-o6'])).rows[0].quantity);
+      assert('  a row that is there, of such a job, it still changes', fix.code === 200 && (await o6()) === 77, JSON.stringify(fix));
+      const curOrphan = await addTo('never', R('o7'), CURRENT);
+      assert('(control) a current page adds one to a job with no record, as before', curOrphan.code === 200 && (await rowsNow()) === 'o6 o7 ' + AS_IT_WAS, JSON.stringify(curOrphan) + ' ' + await rowsNow());
+      for (const [div, prefix, , page] of DIVS.slice(1)) {
+        const division = div.toLowerCase();
+        await seed(prefix + 'pj', JOB('pj', div + ' job'));
+        const has = await addTo('pj', R('p-' + division), { referer: page }, division);
+        const hasNot = await addTo('j1', R('q-' + division), { referer: page }, division);   // j1 is a Turf job
+        const there = (await db.query(`SELECT row_id FROM daily_tracking WHERE company_code = $1 AND division = $2`, [CO, division])).rows.map(r => r.row_id.replace(CO + '-', '')).join(' ');
+        assert(`${div}: an out-of-date page adds an entry to a job with a record, and none to one without`,
+          has.code === 200 && told(hasNot, 404) && there === 'p-' + division, JSON.stringify(has) + ' ' + JSON.stringify(hasNot) + ' ' + there);
+      }
+      const noJobs = await addTo('anything', R('o8'), { referer: SITE + '/dust-control.html' }, 'dust');
+      assert('(control) a division that keeps no job records adds as before', noJobs.code === 200, JSON.stringify(noJobs));
+      await db.query(`DELETE FROM daily_tracking WHERE company_code = $1 AND (division <> 'turf' OR project_id = 'never')`, [CO]);
+      await db.query(`DELETE FROM app_data WHERE key = ANY($1)`, [[CO + ':fct_project_gone', CO + ':fct_paving_project_never', CO + ':fct_paving_project_pj', CO + ':fct_kiewit_project_pj']]);
+
+      // Its documents and its Procurement rows (both hang off the company).
+      const DOC = CO + '-doc1', PROC = CO + '-proc1';
+      await db.query(`INSERT INTO companies (code, name) VALUES ($1, 'Old page test') ON CONFLICT (code) DO NOTHING`, [CO]);
+      await db.query(`INSERT INTO project_documents (id, company_code, division, project_id, filename, storage_key) VALUES ($1, $2, 'turf', 'j1', 'plans.pdf', $3)`, [DOC, CO, CO + '/plans.pdf']);
+      await db.query(`INSERT INTO procurement_items (id, company_code, division, project_id, description) VALUES ($1, $2, 'turf', 'j1', 'Infill')`, [PROC, CO]);
+      const docLive = async () => (await db.query(`SELECT deleted_at FROM project_documents WHERE id = $1`, [DOC])).rows[0].deleted_at === null;
+      const procLive = async () => (await db.query(`SELECT deleted_at FROM procurement_items WHERE id = $1`, [PROC])).rows[0].deleted_at === null;
+      const delDocs = from => run(docsHandler, 'DELETE', { division: 'turf', projectId: 'j1', project: '1' }, null, from);
+      const delProc = from => run(procHandler, 'DELETE', { division: 'turf', project_id: 'j1' }, null, from);
+      const oldDocs = await delDocs(OLD_TURF);
+      assert('a job\'s documents are not taken for it', isReload(oldDocs) && await docLive(), JSON.stringify(oldDocs));
+      const oldProc = await delProc(OLD_TURF);
+      assert('nor its Procurement rows', isReload(oldProc) && await procLive(), JSON.stringify(oldProc));
+      assert('the two jobs\' records are as they were', same(await stored('fct_project_j1'), JOB('j1', 'Job one')) && same(await stored('fct_project_j2'), JOB('j2', 'Job two')));
+
+      // (control) A page of the current build deletes all of it, as before.
+      const curDocs = await delDocs(CURRENT);
+      assert('(control) a page of the current build takes the job\'s documents (to the bin)', curDocs.code === 200 && !(await docLive()), JSON.stringify(curDocs));
+      const curProc = await delProc(CURRENT);
+      assert('(control)   and its Procurement rows', curProc.code === 200 && !(await procLive()), JSON.stringify(curProc));
+      const bySub = await delRows({ subCode: 'Infill' }, CURRENT);
+      assert('(control)   deletes a sub code\'s entries', bySub.code === 200 && (await rowsNow()) === 'r1 r3 r5 r6', JSON.stringify(bySub) + ' ' + await rowsNow());
+      const byJob = await delRows({ projectId: 'j2' }, CURRENT);
+      assert('(control)   a whole job\'s', byJob.code === 200 && (await rowsNow()) === 'r1', JSON.stringify(byJob) + ' ' + await rowsNow());
+      await addRow(CO + '-r7', 'j1', 'Infill');
+      const byCode = await delRows({ costCode: 'Turf', subCode: 'Install' }, CURRENT);
+      assert('(control)   a cost code and sub code\'s', byCode.code === 200 && (await rowsNow()) === 'r7', JSON.stringify(byCode) + ' ' + await rowsNow());
+      const curJobDel = await run(jobsHandler, 'DELETE', { id: 'j1' }, null, CURRENT);
+      assert('(control)   and the job with its entries (/api/projects)', curJobDel.code === 200 && (await rowsNow()) === '', JSON.stringify(curJobDel) + ' ' + await rowsNow());
+    }
+
+    console.log('\n[nothing else is held back]');
+    await seed('fct_lists', { employees: [{ name: 'Dale' }, { name: 'Ana' }], equipment: [] });
+    const lists = await put('fct_lists', { employees: [{ name: 'Dale' }, { name: 'Ana' }, { name: 'Lee' }], equipment: [] }, OLD_TURF);
+    assert('the pick lists save from a page that names no build, as before', lists.code === 200 && (await stored('fct_lists')).employees.length === 3, JSON.stringify(lists));
+    const rows = await put('fct_cost_rows', [{ id: 1 }], NO_PAGE);
+    assert('so does a list of another kind', rows.code === 200 && same(await stored('fct_cost_rows'), [{ id: 1 }]), JSON.stringify(rows));
+
+    console.log('\n[every refusal is logged: what was refused, and whose tab it was]');
+    {
+      await cleanUp();
+      const job = JOB('j1', 'Job one');
+      await seed('fct_project_j1', job);
+      await seed('fct_projects_index', { ids: ['j1'], _ts: 1000 });
+      const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0';
+      const OLD = Object.assign({ 'user-agent': UA }, OLD_TURF);
+      const LINE = /^\[old-page\] refused (.+) — user tester \(TESTOLDPAGE\), page build 0, browser Mozilla\/5\.0 \(Windows NT 10\.0; Win64; x64\) Chrome\/131\.0\.0\.0$/;
+      const what = lines => (lines.length === 1 && LINE.test(lines[0]) ? lines[0].match(LINE)[1] : null);
+      const BID = { id: 'b1-j1', cost_code: 'Turf', sub_code: 'Install', quantity: '0', unit_cost: '0' };
+      for (const [label, act, expected] of [
+        ['a save of a job', () => put('fct_project_j1', STALE('j1'), OLD), 'a save of fct_project_j1'],
+        ['its delete', () => put('fct_project_j1', null, OLD), 'a delete of fct_project_j1'],
+        ['a partial update', () => patch('fct_project_j1', { invoices: [] }, OLD), 'a partial save of fct_project_j1'],
+        ['a bid line', () => bid('fct_project_j1', 'j1', BID, OLD), 'a bid line of fct_project_j1'],
+        ['a Paving job', () => put('fct_paving_project_p1', STALE('p1'), OLD), 'a save of fct_paving_project_p1'],
+        ['a delete of a job\'s daily entries', () => run(rowsHandler, 'DELETE', { division: 'turf', projectId: 'j1' }, null, OLD), 'a delete of every daily entry of job j1'],
+        ['of a sub code\'s', () => run(rowsHandler, 'DELETE', { division: 'turf', subCode: 'Install' }, null, OLD), 'a delete of the daily entries under a sub code (Install)'],
+        ['of the job (/api/projects)', () => run(jobsHandler, 'DELETE', { id: 'j1' }, null, OLD), 'a delete of job j1'],
+        ['of its documents', () => run(docsHandler, 'DELETE', { division: 'turf', projectId: 'j1', project: '1' }, null, OLD), 'a delete of the documents of job j1'],
+        ['of its Procurement rows', () => run(procHandler, 'DELETE', { division: 'turf', project_id: 'j1' }, null, OLD), 'a delete of the Procurement rows of job j1'],
+        ['a partial update of the index', () => patch('fct_projects_index', { ids: [] }, OLD), 'a partial save of fct_projects_index'],
+        ['a save of the old single list', () => put('fct_projects', [{ id: 'x' }], OLD), 'a save of the old job list fct_projects'],
+        ['of the jobs table (/api/projects)', () => run(jobsHandler, 'PUT', {}, { projects: [] }, OLD), 'a save of the jobs table'],
+        ['of one job to it', () => run(jobsHandler, 'PUT', { id: 'j1' }, { id: 'j1' }, OLD), 'a save of job j1 to the jobs table'],
+        ['a daily entry for a job with no record', () => run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'never', row: { id: CO + '-log0', date: '2026-12-01' } }, OLD),
+          'a daily entry for job never, which has no record'],
+      ]) {
+        const lines = await logged(act);
+        assert(`${label}: one line — "${expected}", the account, its company, the build and the browser`, what(lines) === expected, JSON.stringify(lines));
+      }
+      assert('  and the job as it was through all of it', same(await stored('fct_project_j1'), job), JSON.stringify(await stored('fct_project_j1')));
+      assert('  the index, and no row for the job that has no record', same(await stored('fct_projects_index'), { ids: ['j1'], _ts: 1000 })
+        && (await db.query(`SELECT 1 FROM daily_tracking WHERE company_code = $1`, [CO])).rows.length === 0, JSON.stringify(await stored('fct_projects_index')));
+      const older = await logged(() => put('fct_project_j1', STALE('j1'), { referer: SITE + '/tracker.html', 'x-fct-page-rev': '0' }));
+      assert('a page that names a build, and no browser: both said so',
+        older.length === 1 && / — user tester \(TESTOLDPAGE\), page build 0, browser not named$/.test(older[0]), JSON.stringify(older));
+      // What a sub code holds is typed by a person: it cannot start a line of its own.
+      const forged = await logged(() => run(rowsHandler, 'DELETE',
+        { division: 'turf', subCode: 'Install\n[old-page] refused a save of every job — user boss\r\n\u2028' + 'x'.repeat(400) }, null, OLD));
+      assert('whatever the request carries, a refusal is one line and a short one',
+        forged.length === 1 && !/[\r\n\u2028]/.test(forged[0]) && forged[0].length < 500
+        && forged[0].startsWith('[old-page] refused a delete of the daily entries under a sub code (Install [old-page] refused'), JSON.stringify(forged));
+
+      // (control) What is let through logs nothing.
+      const cur = Object.assign({ 'user-agent': UA }, CURRENT);
+      const ROW = { id: CO + '-log1', date: '2026-12-01', employee: 'Dale', cost_code: 'Turf', sub_code: 'Install', labor_hours: '8', rate: '30', quantity: '10' };
+      for (const [label, act] of [
+        ['a current page\'s save of the job', () => put('fct_project_j1', job, cur)],
+        ['its bid line', () => bid('fct_project_j1', 'j1', Object.assign({}, BID, { quantity: '1000', unit_cost: '5' }), cur)],
+        ['an out-of-date page\'s save of the index (its stamp alone)', () => put('fct_projects_index', { ids: [], _ts: 2000 }, OLD)],
+        ['its read of the jobs', () => get('_batch', OLD, { keys: 'fct_project_j1' })],
+        ['a daily entry it adds', () => run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'j1', row: ROW }, OLD)],
+        ['and one it deletes', () => run(rowsHandler, 'DELETE', { division: 'turf', id: ROW.id }, null, OLD)],
+        ['its save of the pick lists', () => put('fct_lists', { employees: [{ name: 'Dale' }], equipment: [] }, OLD)],
+      ]) {
+        const lines = await logged(act);
+        assert(`(control) ${label} logs nothing`, lines.length === 0, JSON.stringify(lines));
+      }
+
+      // The line itself, whatever it is handed.
+      const answer = () => ({ status(c) { this.code = c; return this; }, json(o) { this.body = o; return this; } });
+      const say = async (...args) => { let r; const lines = await logged(async () => { r = pageRev.refuseOldPage(answer(), ...args); }); return { r, line: lines.join('|') }; };
+      const noName = await say({ headers: {} }, { userId: 42, companyCode: 'ACME' }, 'a save of fct_project_x');
+      assert('an account with no name is named by its id', noName.line === '[old-page] refused a save of fct_project_x — user 42 (ACME), page build 0, browser not named', noName.line);
+      const nobody = await say(undefined, undefined, undefined);
+      assert('with nothing to go on it still says a save was refused, and answers', nobody.line === '[old-page] refused a save — user unknown, page build 0, browser not named'
+        && isReload(nobody.r), nobody.line + ' ' + JSON.stringify(nobody.r));
+      const warn = console.warn;
+      console.warn = () => { throw new Error('the log is down'); };
+      let down;
+      try { down = pageRev.refuseOldPage(answer(), { headers: {} }, PAYLOAD, 'a save of fct_project_x'); } finally { console.warn = warn; }
+      assert('a log that fails does not keep the answer from the page', isReload(down), JSON.stringify(down));
+    }
+
+    console.log('\n[reading the build and the page off a request]');
+    {
+      const rq = h => ({ headers: h });
+      assert('a whole number is the build; none, junk or a negative is 0',
+        pageRev.pageRev(rq({ 'x-fct-page-rev': '7' })) === 7 && pageRev.pageRev(rq({})) === 0 && pageRev.pageRev(rq({ 'x-fct-page-rev': '1.5' })) === 0
+        && pageRev.pageRev(rq({ 'x-fct-page-rev': '-2' })) === 0 && pageRev.pageRev(rq({ 'x-fct-page-rev': ' 3 ' })) === 3 && pageRev.pageRev({}) === 0);
+      // Node hands a handler a header sent twice as one value, "1, 1".
+      assert('a header sent twice is read as the build it names twice',
+        pageRev.pageRev(rq({ 'x-fct-page-rev': REV + ', ' + REV })) === Number(REV) && pageRev.pageRev(rq({ 'x-fct-page-rev': [REV, REV] })) === Number(REV));
+      assert('  as the oldest where it names two, and as none where a part of it is no build',
+        pageRev.pageRev(rq({ 'x-fct-page-rev': '3, 2' })) === 2 && pageRev.pageRev(rq({ 'x-fct-page-rev': [REV, '0'] })) === 0
+        && pageRev.pageRev(rq({ 'x-fct-page-rev': REV + ', x' })) === 0 && pageRev.pageRev(rq({ 'x-fct-page-rev': REV + ',' })) === 0);
+      await seed('fct_project_tw', JOB('tw', 'Sent twice'));
+      const twice = await put('fct_project_tw', JOB('tw', 'Sent twice', { status: 'In Progress' }), { referer: SITE + '/tracker.html', 'x-fct-page-rev': REV + ', ' + REV });
+      assert('  so a current page whose header went out twice still saves its job', twice.code === 200 && (await stored('fct_project_tw')).status === 'In Progress', JSON.stringify(twice));
+      assert('the job pages are tracker.html (turf), paving.html and kiewit-pinetree.html',
+        pageRev.oldJobPage(rq({ referer: SITE + '/tracker.html' })) === 'turf' && pageRev.oldJobPage(rq({ referer: SITE + '/paving.html' })) === 'paving'
+        && pageRev.oldJobPage(rq({ referer: SITE + '/kiewit-pinetree.html' })) === 'kiewit');
+      assert('a current page is no out-of-date one, whatever its Referer', pageRev.oldJobPage(rq(CURRENT)) === null);
+      assert('nor is a request with no Referer, or another page\'s',
+        pageRev.oldJobPage(rq({})) === null && pageRev.oldJobPage(rq({ referer: SITE + '/' })) === null && pageRev.oldJobPage(rq({ referer: SITE + '/divisions.html' })) === null);
+    }
+
+    console.log('\n[the job pages name their build on every request to this site\'s API]');
+    for (const file of ['tracker.html', 'paving.html', 'kiewit-pinetree.html']) {
+      const src = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
+      const at = src.indexOf('\nconst FCT_PAGE_REV = ');
+      const end = at < 0 ? -1 : src.indexOf('\n})();\n', at);
+      const block = end < 0 ? '' : src.slice(at + 1, end + '\n})();\n'.length);
+      assert(`${file}: names its build (FCT_PAGE_REV) and wraps fetch once, before any request`,
+        Boolean(block) && src.split('const FCT_PAGE_REV = ').length === 2 && src.split('window.fetch = function').length === 2
+        && at < src.indexOf("const API_BASE = '/api';"), block ? '' : 'no block');
+      if (!block) continue;
+      const sent = [];
+      // The page's own block, run with a window whose fetch records what it is
+      // handed; Headers and URL are Node's, as a browser has them.
+      const boxHeaders = Headers, boxURL = URL;
+      const win = { fetch(input, init) { sent.push({ input, init, self: this }); return 'answer'; } };
+      const rev = vm.runInContext(`(function (window, location, Headers, URL) {\n${block}\nreturn FCT_PAGE_REV;\n})`, vm.createContext({}))(
+        win, { origin: SITE }, boxHeaders, boxURL);
+      assert(`${file}: its build is one the server takes job saves from`, /^\d+$/.test(rev) && Number(rev) >= pageRev.MIN_PAGE_REV, rev);
+      const head = i => { const h = sent[i].init && sent[i].init.headers; return h && typeof h.get === 'function' ? h.get('X-FCT-Page-Rev') : (h ? h['X-FCT-Page-Rev'] : undefined); };
+
+      const got = win.fetch('/api/data/fct_project_j1', { method: 'PUT', keepalive: true, body: '{}',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer t' } });
+      assert(`${file}: a save to /api/ carries the build`, head(0) === rev, String(head(0)));
+      assert(`${file}:   with the headers it had, its method, body and keepalive`, sent[0].init.headers.get('Authorization') === 'Bearer t'
+        && sent[0].init.headers.get('Content-Type') === 'application/json' && sent[0].init.method === 'PUT' && sent[0].init.keepalive === true && sent[0].init.body === '{}');
+      assert(`${file}:   and hands back what fetch answers`, got === 'answer' && sent[0].self === win);
+      win.fetch('/api/data/_batch?keys=fct_project_j1');
+      assert(`${file}: a read with no options carries it`, head(1) === rev, String(head(1)));
+      win.fetch(SITE + '/api/daily-rows?division=turf', { headers: new boxHeaders({ Authorization: 'Bearer t' }) });
+      assert(`${file}: so does one to this site's API by its whole address, its headers a Headers object`,
+        head(2) === rev && sent[2].init.headers.get('Authorization') === 'Bearer t', String(head(2)));
+      win.fetch(new boxURL(SITE + '/api/projects'));
+      assert(`${file}: and one given as a URL object`, head(3) === rev, String(head(3)));
+      const init = { method: 'PUT', headers: { 'Content-Type': 'image/png' } };
+      win.fetch('https://uploads.example.test/api/put-here', init);
+      assert(`${file}: a request to another site goes as it was — no header of the page's`, sent[4].init === init && head(4) === undefined, JSON.stringify(sent[4].init));
+      win.fetch('daily-pm-ai');
+      win.fetch('/apiary/x');
+      assert(`${file}: as does one that is not the API's`, sent[5].init === undefined && sent[6].init === undefined);
+      // Headers a browser will not take: fetch answers those with a rejected
+      // promise, which the caller's catch shows. The page's own code must not
+      // throw in its place.
+      const bad = { method: 'PUT', headers: { Authorization: 'Bearer a\nb' } };
+      let threw = null, handed;
+      try { handed = win.fetch('/api/data/fct_project_j1', bad); } catch (e) { threw = e; }
+      assert(`${file}: headers a browser will not take go to fetch as they came, for it to refuse — nothing thrown here`,
+        threw === null && handed === 'answer' && sent[7] && sent[7].init === bad, threw ? String(threw.message) : JSON.stringify(sent[7] && sent[7].init));
+    }
+  } finally {
+    await cleanUp().catch(() => {});
+    await db.end();
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch(err => { console.error(err); process.exit(1); });

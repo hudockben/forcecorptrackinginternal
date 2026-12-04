@@ -24,6 +24,8 @@ const procDocs = require('./lib/procurement-docs');
 // …and a renamed cost or sub code renames the job's purchase orders (step 6).
 // Called through the module so the tests can stand a failing one in.
 const poCodes = require('./lib/bid-po-codes');
+// A bid line is saved only by a page of the current build.
+const { isCurrentPage, refuseOldBidLine } = require('./lib/page-rev');
 
 const STATUS_VALUES = new Set(['Active', 'Complete', 'On Hold', 'At Risk']);
 
@@ -72,7 +74,7 @@ function normalize(bi) {
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'PUT, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-FCT-Page-Rev');
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   const payload = await requireAuth(req, res);
@@ -100,6 +102,13 @@ module.exports = async (req, res) => {
   if (!hasDivisionAccess(payload, division)) {
     return res.status(403).json({ error: 'You do not have access to this division\'s data' });
   }
+
+  // Not from a job page left open since before the current build
+  // (api/lib/page-rev.js): the line it holds is as old as its last read, and
+  // a line the server does not hold is added — one a colleague had deleted
+  // since came back on the bid. Answered as a job's own save is: reload —
+  // in the way the page that sent it will show (refuseOldBidLine).
+  if (!isCurrentPage(req)) return refuseOldBidLine(res, req, payload, `a bid line of ${projectKey}`);
 
   const { bidItem, ts: clientTs } = req.body || {};
   if (!bidItem || typeof bidItem !== 'object' || !bidItem.id) {

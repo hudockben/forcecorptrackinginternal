@@ -7,6 +7,8 @@ const { guardInjectedBlobWrite } = require('../lib/injected-blob-guard');
 // Tracking and Dust Control Tracking grids, is read straight off this generic
 // blob endpoint — so its read-time orphan sweep has to live here.
 const { sweepInjectedObRows } = require('../lib/dust-ob-injected');
+// What a job page left open since before the current build may still do.
+const { isCurrentPage, oldJobPage, refuseOldPage } = require('../lib/page-rev');
 const {
   requireAuth,
   hasDivisionAccess,
@@ -34,6 +36,12 @@ const KEY_SCAN_PREFIXES = ['fct_project_', 'fct_paving_project_', 'fct_kiewit_pr
 
 // A job's blob, whose bidItems is the job's bid (see the PUT handler).
 const PROJECT_BLOB_RE = /^fct_(?:paving_|kiewit_)?project_[a-zA-Z0-9_-]+$/;
+// Each division's job index ({ ids, _ts }; Turf's lists its archived jobs too),
+// and the single list each kept its jobs in before they were stored a record
+// apiece. Nothing deletes that old list, and nothing current saves it.
+const JOB_INDEX_KEYS = new Set(['fct_projects_index', 'fct_paving_projects_index', 'fct_kiewit_projects_index']);
+const OLD_JOB_LIST_KEYS = new Set(['fct_projects', 'fct_paving_projects', 'fct_kiewit_projects']);
+const isArchivedRecord = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v) && v.archived === true;
 
 function isAllowedKey(k) {
   return ALLOWED_KEYS.includes(k)
@@ -110,7 +118,7 @@ async function fileJobsByRecord(sql, companyCode, index) {
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, PATCH, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-FCT-Page-Rev');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 
@@ -119,6 +127,15 @@ module.exports = async (req, res) => {
 
   const key = req.query.key;
   const sql = neon(process.env.DATABASE_URL);
+  // A job page left open since before the current build (api/lib/page-rev.js)
+  // is not shown what it would act on wrongly. An archived job reads to it as
+  // a deleted one, and is not listed among the stored jobs: a page from before
+  // the archive took one for a job that had dropped off the index, put it
+  // back, and saved every job again from its own copy — on every reload. And
+  // the old single list reads as empty: a page from before the failed-read
+  // fix saved it over the stored records, and at every load posted its daily
+  // rows again, deleted ones with them.
+  const fromOldJobPage = Boolean(oldJobPage(req));
 
   // ── Batch GET: fetch multiple keys in one query ──
   if (key === '_batch' && req.method === 'GET') {
@@ -133,7 +150,10 @@ module.exports = async (req, res) => {
     const rows = await sql`SELECT key, value FROM app_data WHERE key = ANY(${scopedKeys})`;
     const prefix = payload.companyCode + ':';
     const result = {};
-    rows.forEach(r => { result[r.key.replace(prefix, '')] = r.value; });
+    rows.forEach(r => {
+      const k = r.key.replace(prefix, '');
+      result[k] = fromOldJobPage && PROJECT_BLOB_RE.test(k) && isArchivedRecord(r.value) ? null : r.value;
+    });
     return res.json({ values: result });
   }
 
@@ -169,9 +189,11 @@ module.exports = async (req, res) => {
     // through (it is not SQL NULL), so every deleted job was listed too.
     // Callers can therefore treat every id returned as a project that should
     // exist.
+    // Nor, to a job page that is out of date, the archived ones (above).
     const rows = await sql`
       SELECT key FROM app_data
       WHERE LEFT(key, ${scoped.length}) = ${scoped} AND value IS NOT NULL AND value <> 'null'::jsonb
+        AND (NOT ${fromOldJobPage}::boolean OR value->'archived' IS DISTINCT FROM 'true'::jsonb)
     `;
     const ids = rows
       .map(r => r.key.slice(scoped.length))
@@ -203,6 +225,11 @@ module.exports = async (req, res) => {
     // it keep the previous last-writer-wins behaviour.
     const rows = await sql`SELECT value, updated_at FROM app_data WHERE key = ${scopedKey}`;
     let value = rows.length ? rows[0].value : null;
+    // To a job page that is out of date: no old single list, and an archived
+    // job as a deleted one (above).
+    if (fromOldJobPage && (OLD_JOB_LIST_KEYS.has(key) || (PROJECT_BLOB_RE.test(key) && isArchivedRecord(value)))) {
+      return res.json({ value: null, updated_at: null });
+    }
 
     // A payroll row that outlived its timesheet entry is a row nobody can
     // remove: the Other Billing tab refuses to delete payroll's rows, and
@@ -232,6 +259,40 @@ module.exports = async (req, res) => {
     const { value } = req.body;
     if (value === undefined) {
       return res.status(400).json({ error: '`value` field is required in request body' });
+    }
+
+    // A job is saved only by a page of the current build (api/lib/page-rev.js).
+    // A tab left open runs the page it loaded, and one from before a fix went
+    // on saving its own copy of every job over the stored ones: all of a
+    // job's record refused here — a save, a delete, an archive.
+    if (PROJECT_BLOB_RE.test(key) && !isCurrentPage(req)) {
+      return refuseOldPage(res, req, payload, `${value === null ? 'a delete' : 'a save'} of ${key}`);
+    }
+    // Its save of the job index moves the stamp alone. Every daily entry
+    // saves the index, so refusing it would tell a foreman on an open tab
+    // that an entry which was saved was not; and the stamp is what has the
+    // other pages read the jobs and rows again. But the list is the stored
+    // one's: this page's was read before a colleague made a job, or archived
+    // one, and saved, took that job off everyone's list.
+    if (JOB_INDEX_KEYS.has(key) && !isCurrentPage(req)) {
+      const ts = Number(value && typeof value === 'object' && !Array.isArray(value) ? value._ts : NaN);
+      // A stamp is a time in milliseconds: one the column cannot hold is none.
+      if (Number.isSafeInteger(Math.trunc(ts)) && ts > 0) {
+        await sql`
+          UPDATE app_data
+          SET value = jsonb_set(value, '{_ts}', to_jsonb(${Math.trunc(ts)}::bigint)), updated_at = NOW()
+          WHERE key = ${scopedKey} AND jsonb_typeof(value) = 'object'
+        `;
+      }
+      return res.json({ ok: true, listKept: true });
+    }
+
+    // Nor does it save the old single list (fct_projects and its like). No
+    // page has saved one since each job was given a record of its own, but
+    // the pages still read it: a job on it with no record is put back as a
+    // job, and where there is no index at all it is taken for the jobs.
+    if (OLD_JOB_LIST_KEYS.has(key) && !isCurrentPage(req)) {
+      return refuseOldPage(res, req, payload, `a save of the old job list ${key}`);
     }
 
     // Dust Control Other Billing audit: capture previous blob so we can
@@ -508,6 +569,12 @@ module.exports = async (req, res) => {
     // the archive itself is changed only by a whole save, which carries the
     // archive it was read under.
     const isJob = PROJECT_BLOB_RE.test(key);
+    // Nor from a page that is out of date (see the PUT handler): a job's
+    // record, and the job index or the old single list, whose list of jobs a
+    // merge of `ids` would replace where the whole save's is kept as stored.
+    if ((isJob || JOB_INDEX_KEYS.has(key) || OLD_JOB_LIST_KEYS.has(key)) && !isCurrentPage(req)) {
+      return refuseOldPage(res, req, payload, `a partial save of ${key}`);
+    }
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
       return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
     }

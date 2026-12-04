@@ -3501,6 +3501,36 @@ const fctUser     = (() => { try { return JSON.parse(localStorage.getItem('fct_u
 const fctDivision = localStorage.getItem('fct_division');
 const DIVISION    = 'kiewit';
 
+// Which build of the page this is, sent with every request it makes to this
+// site's API (X-FCT-Page-Rev). A tab left open runs the page it loaded, for
+// days: one from before a fix went on saving its own copy of every job over
+// the stored ones, and bid lines, contracts and invoices entered since were
+// gone. So the server takes a job's save — its record, a bid line — only from
+// a page of the build it names (api/lib/page-rev.js, MIN_PAGE_REV), and an
+// older one is told it is out of date: reload. Raise the two together.
+// Added here, to every request, not at each save: one left out would be
+// refused, or read as an old page's and shown no archived job.
+const FCT_PAGE_REV = '1';
+(function () {
+  const send = window.fetch;
+  window.fetch = function (input, init) {
+    // This site's API only: a header of the page's own on a request to
+    // another site (a file's upload) has the browser ask that site first.
+    let url = '';
+    try { url = typeof input === 'string' ? input : (input instanceof URL ? input.href : ''); } catch {}
+    if (!(/^\/api\//.test(url) || url.indexOf(location.origin + '/api/') === 0)) return send.call(this, input, init);
+    // Headers a browser will not take (a token with a line break in it) go
+    // as they came, for fetch to refuse as it always did: with a rejected
+    // promise, which the caller's own catch shows, not an exception from here.
+    let headers;
+    try {
+      headers = new Headers((init && init.headers) || undefined);
+      headers.set('X-FCT-Page-Rev', FCT_PAGE_REV);
+    } catch { return send.call(this, input, init); }
+    return send.call(this, input, Object.assign({}, init, { headers }));
+  };
+})();
+
 // Whose copies these are. The page keeps some of the company's data in the
 // browser: the job list it draws before the server answers, the inventory,
 // daily-row writes not yet confirmed. One browser is signed into by more than
@@ -4650,8 +4680,11 @@ function apiPut(key, value, opts = {}) {
     // was refused and can decide whether to retry per-row.
     if (r.status === 409) {
       let detail = 'A save was refused to prevent accidental data loss.';
-      try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch {}
-      _showSaveError(false, detail);
+      // 'Reload' = this page is out of date (api/lib/page-rev.js): the change
+      // is to be made again after a reload, so the banner does not say it was kept.
+      let kept = true;
+      try { const j = await r.json(); if (j && j.detail) detail = j.detail; if (j && j.error === 'Reload') kept = false; } catch {}
+      _showSaveError(false, detail, kept);
       return;
     }
     _showSaveError(r.status === 401);
@@ -6767,6 +6800,9 @@ async function loadProjects() {
     //           but were dropped from the index AND have no daily rows yet).
     const _preRecoveryCount = projectsList.length;
     const _recoveredIds     = new Set(projectsList.map(p => p.id));
+    // The jobs the old single list brings back (pass 1): they alone have no
+    // record of their own yet, and are given one below.
+    const _noRecord = [];
     try {
       const legacy = await apiGet('fct_kiewit_projects');
       const olds = (Array.isArray(legacy) ? legacy : []).filter(p => p && p.id && !_recoveredIds.has(p.id));
@@ -6785,6 +6821,7 @@ async function loadProjects() {
           delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
           projectsList.push(p);
           _recoveredIds.add(p.id);
+          _noRecord.push(p);
         });
       }
     } catch (e) { console.warn('[recovery] legacy blob check failed:', e.message); }
@@ -6800,6 +6837,7 @@ async function loadProjects() {
             delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
             projectsList.push(p);
             _recoveredIds.add(p.id);
+            _drNothingEmbedded(p);
           }
         });
       }
@@ -6830,6 +6868,7 @@ async function loadProjects() {
               delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
               projectsList.push(p);
               _recoveredIds.add(p.id);
+              _drNothingEmbedded(p);
             }
           });
         }
@@ -6838,7 +6877,11 @@ async function loadProjects() {
     if (projectsList.length > _preRecoveryCount) {
       console.log('[recovery] restored', projectsList.length - _preRecoveryCount, 'missing project(s)');
       await _loadAndMigrateDailyRows();
-      projectsList.slice(_preRecoveryCount).forEach(p => apiPut('fct_kiewit_project_' + p.id, _projBlob(p)));
+      // Only a job with no record is given one. A job found by its daily rows,
+      // or among the stored jobs, has its record: saved again from the copy
+      // read a moment ago, that went over whatever had been saved to the job
+      // meanwhile — a bid line a colleague was entering on it.
+      _noRecord.forEach(p => apiPut('fct_kiewit_project_' + p.id, _projBlob(p)));
       saveProjectIndex();
       loadProjects._wrote = _lastProjIndexTs;
     }
@@ -6968,6 +7011,22 @@ function _projBlob(p) {
   return blob;
 }
 
+// The jobs the row loader has looked through for rows still embedded in their
+// stored record (step 1 of _loadAndMigrateDailyRows), each once: from then on
+// the rows a job holds are Daily Tracking's own, read from it or entered here.
+const _drEmbeddedSeen = new WeakSet();
+// A job a recovery pass has just read from storage, by its own record: where
+// that record carries no rows, there is nothing of it to move, and that is
+// said at once. The read of the older rows may still be out from the load
+// before (two seconds on, it hands every listed job its rows). Landing while
+// the passes were still reading, it left this job holding rows read from
+// Daily Tracking, and the load after the passes took them for rows its record
+// carried: posted again, a deleted one with them, and the job saved from the
+// copy read here, over whatever was saved to it in that second.
+function _drNothingEmbedded(p) {
+  if (!(p.dailyRows || []).some(r => !_drIsInjectedRow(r))) _drEmbeddedSeen.add(p);
+}
+
 /**
  * Loads all daily rows for this company from the DB and distributes them
  * into each project's in-memory p.dailyRows array.
@@ -6989,8 +7048,18 @@ async function _loadAndMigrateDailyRows(opts) {
   // by which point p.dailyRows is usually already populated from the DB — so
   // without the filter, one recovery after an un-approve would re-POST the
   // deleted rows and resurrect them unlinked.
+  // Each job once, the first time it is read from storage (_drEmbeddedSeen):
+  // the rows it holds then are the ones its stored record carried. On that
+  // re-run every other job holds its rows as read from Daily Tracking, and
+  // each was taken for one still to be moved: its rows posted again, putting
+  // back any deleted since, and its record saved again from this page's copy
+  // — every job with a daily entry, one after another — over whatever had
+  // been saved to it since the page read it. A bid line a colleague saved
+  // meanwhile was gone.
   // Not from the cached copy: the migration saves the job record.
-  const toMigrate = (cached ? [] : projectsList)
+  const unseen = cached ? [] : projectsList.filter(p => !_drEmbeddedSeen.has(p));
+  unseen.forEach(p => _drEmbeddedSeen.add(p));
+  const toMigrate = unseen
     .map(p => ({ p, rows: (p.dailyRows || []).filter(r => !_drIsInjectedRow(r)) }))
     .filter(x => x.rows.length > 0);
   for (const { p, rows } of toMigrate) {
@@ -7202,6 +7271,15 @@ function _doBidItemPut(projId, biId, keepalive) {
     // 404 = blob doesn't exist yet (newly created project hasn't been
     // saved). Fall back to the full saveProject path which creates it.
     if (r.status === 404) { saveProject(projId); return; }
+    // 409 = the server refused the line and says why — the job deleted since
+    // this page read it, or this page out of date: the banner says it.
+    if (r.status === 409) {
+      let detail = '';
+      let kept = true;   // not where the page is out of date ('Reload', as in apiPut)
+      try { const j = await r.json(); if (j && j.detail) detail = j.detail; if (j && j.error === 'Reload') kept = false; } catch {}
+      _showSaveError(false, detail || undefined, kept);
+      return;
+    }
     _showSaveError(false);
   }).catch(err => {
     // Network failure — keep the localStorage backup and surface the

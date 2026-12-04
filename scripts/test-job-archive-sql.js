@@ -48,6 +48,9 @@
 
 const path   = require('path');
 const Module = require('module');
+// The build a current job page names on every request: the server takes a
+// job's save from no older one (api/lib/page-rev.js).
+const PAGE_REV = String(require('../api/lib/page-rev').MIN_PAGE_REV);
 const { Client } = require('pg');
 
 const url = process.env.PG_TEST_URL || 'postgres://fct_test_user:test@localhost/fct_test';
@@ -102,7 +105,7 @@ const board        = require(path.resolve(__dirname, '../api/scheduler/board.js'
 const poCatalog    = require(path.resolve(__dirname, '../api/po-catalog.js'));
 
 const run = (handler, method, query, body) => new Promise((resolve, reject) => {
-  const req = { method, query: query || {}, headers: { authorization: 'Bearer t' }, body: body || {} };
+  const req = { method, query: query || {}, headers: { authorization: 'Bearer t', 'x-fct-page-rev': PAGE_REV }, body: body || {} };
   const res = {
     setHeader() {}, status(c) { this._c = c; return this; },
     json(o) { resolve({ code: this._c || 200, body: o }); return this; },

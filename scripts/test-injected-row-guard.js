@@ -103,7 +103,11 @@ function makeSql(seed = {}) {
   return sql;
 }
 
+// As a page of the current build sends it (api/lib/page-rev.js): a page that
+// is out of date adds no row to a job with no record, and none is stored here.
+const CURRENT_PAGE = { 'x-fct-page-rev': String(require('../api/lib/page-rev').MIN_PAGE_REV) };
 async function call(req, sql) {
+  req = Object.assign({ headers: CURRENT_PAGE }, req);
   CURRENT_SQL = sql;
   const res = makeRes();
   await dailyRows(req, res);
