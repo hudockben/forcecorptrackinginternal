@@ -17,6 +17,13 @@
  * Clicking or tapping it opens the same list as a panel, for an iPad, which
  * never shows a hover tooltip.
  *
+ * Each entry also says how much was bought: a Qty column in the panel, under
+ * named columns, and "Qty 22.41" in the tooltip. And in the panel a PO entry's
+ * number is a link to that order on the Purchase Orders tab, with the delivery
+ * the entry came off picked out (scripts/test-bid-material-po-jump-browser.js
+ * follows the link in a real browser; here it is shown to ask for the right
+ * order and delivery, and to be offered only where there is a tab to land on).
+ *
  * Layers, matching the other bid-view tests:
  *   1. Behavioural — the real helpers out of each division page, run against
  *      the job from the request: what counts as material on a line (the same
@@ -29,7 +36,8 @@
  *      is shown to land in the sub code cell beside ✓ Complete and nowhere on
  *      a labor-only line, and the PO lookup is built once per table.
  *   3. The panel a tap opens — every entry, read fresh, escaped; and every way
- *      it closes, leaving no listener behind; and where it is placed.
+ *      it closes, leaving no listener behind; and where it is placed. Its
+ *      quantities, and its PO numbers as links.
  *   4. Staying current — a polled change to the open job's orders or inventory
  *      redraws the bid, but never under someone typing or reading the panel.
  *   5. Structural — the page wiring and CSS, and the helpers being the same
@@ -41,9 +49,12 @@ const path = require('path');
 const { JSDOM } = require('jsdom');
 
 const PAGES = ['tracker.html', 'paving.html', 'kiewit-pinetree.html'];
-const HELPERS = ['_bidMaterialSources', '_rowMaterialInCost', 'materialForBidItem', '_bidMaterialEntry', '_bidMatMoney',
+const HELPERS = ['_bidMaterialSources', '_rowMaterialInCost', 'materialForBidItem', '_bidMaterialEntry', '_bidMatMoney', '_bidMatQty',
   '_bidMatAmountText', '_bidMaterialTip', '_bidMaterialTagHTML', '_bidMatPopToggle', '_bidMatPopOpen', '_bidMatPopClose',
-  '_bidMatPopHTML', '_bidMatPopPlace', '_bidMatListChanged', '_bidMatRefreshDue'];
+  '_bidMatPopHTML', '_poTabReachable', '_bidMatGoToPO', '_bidMatSecondClick', '_bidMatPopPlace', '_bidMatListChanged', '_bidMatRefreshDue'];
+// Where a PO number in the list lands: the Purchase Orders tab's own. Not run
+// here (a real browser runs them), but held to one implementation below.
+const PO_TAB = ['openPurchaseOrder', '_poShowDelivery'];
 const STATE = ['const BID_MAT_TIP_MAX =', 'let _bidMatPop = null;', 'let _bidMatRefreshFor = null'];
 
 let passed = 0, failed = 0;
@@ -91,7 +102,8 @@ const P = 'p26053';
    text and its target called directly, and a real browser clicks it in the
    end-to-end check. */
 function load(src) {
-  const dom = new JSDOM(`<!doctype html><body><table><tbody id="tb"></tbody><tbody id="ro"></tbody>
+  const dom = new JSDOM(`<!doctype html><body><nav class="tab-bar"><button class="tab-btn" data-tab="po">Purchase Orders</button></nav>
+    <table><tbody id="tb"></tbody><tbody id="ro"></tbody>
     <tbody id="btbody-${P}"></tbody></table><input id="elsewhere"><div id="scroller"></div></body>`,
     { runScripts: 'outside-only' });
   const w = dom.window;
@@ -158,6 +170,15 @@ function load(src) {
     function renders() { const n = _renders; _renders = 0; return n; }
     function popOpen() { return !!_bidMatPop; }
 
+    // Where a PO number in the list sends the reader. The tab's own
+    // openPurchaseOrder is the page's (a real browser runs it); here it notes
+    // what it was asked for, and what was still open when it was.
+    let _jumps = [], _bidCloses = 0;
+    function openPurchaseOrder(poId, lineId) { _jumps.push({ poId, lineId, popOpen: !!_bidMatPop, bidOpen: bidViewProjId }); }
+    function closeBidView() { _bidCloses++; _bidMatPopClose(); bidViewProjId = null; }
+    function jumps() { const j = _jumps; _jumps = []; return j; }
+    function bidCloses() { const n = _bidCloses; _bidCloses = 0; return n; }
+
     // renderBidTable's other company, flattened.
     function _bidScrollParent() { return null; }
     function renderBidFooter() {}
@@ -180,7 +201,7 @@ function load(src) {
     function _bidPlanRateCellHTML() { return '<td></td>'; }
     function cbHtml(listKey, value) { return '<div class="cb-wrap"><input class="cb-input" value="' + _cbEsc(value) + '"></div>'; }
 
-    window.__t = { setData, setPOs, getPOs, setPV, setView, srcCalls, renders, popOpen,
+    window.__t = { setData, setPOs, getPOs, setPV, setView, srcCalls, renders, popOpen, jumps, bidCloses,
       renderBidTable, actualForBidItem, calcDaily, BID_MAT_TIP_MAX, ${HELPERS.join(', ')} };
   `);
   return { w, doc: w.document, t: w.__t, tick, timers, listening };
@@ -205,27 +226,38 @@ function fixture() {
     labor('r4', 'E&S', 'Silt Fence', '2026-07-17', 12),
     // Synced from PO-0412's delivery line. The row id came back from the
     // server as text; the PO line still holds the number it was minted as.
+    // Its Units Purchased is the line's Qty, as the server stores it: text,
+    // to four places.
     mat('1721.5', 'E&S', 'Silt Fence', '2026-07-16', '580.50',
-      { field_type: 'Material', material: 'Silt fence 36" x 100\'', supplier: 'Hanson & Sons Supply', po_num: 'PO-0412' }),
-    // Typed straight onto a job row.
-    mat('r6', 'E&S', 'Silt Fence', '7/17/2026', 42.18, { material: 'Wood stakes', supplier: 'Home Depot' }),
+      { field_type: 'Material', material: 'Silt fence 36" x 100\'', supplier: 'Hanson & Sons Supply', po_num: 'PO-0412',
+        units_purchased: '12.5000', unit_cost: '46.4400' }),
+    // Typed straight onto a job row, as a lump sum: no quantity anywhere.
+    mat('r6', 'E&S', 'Silt Fence', '7/17/2026', 42.18, { material: 'Wood stakes', supplier: 'Home Depot', units_purchased: '', quantity: '' }),
     // The same sub code name under another cost code is another line.
     mat('r7', 'E&S Phase 2', 'Silt Fence', '2026-07-20', 99),
     // Stone base: three tickets on one PO, the last not invoiced yet. The row
     // for the second carries no supplier or description of its own.
     labor('r8', 'Earthwork', 'Stone Base', '2026-08-03', 40),
-    mat('r9',  'Earthwork', 'Stone Base', '2026-08-05', 6839.42, { material: '2A Modified Stone', supplier: 'New Enterprise', po_num: 'PO-0420' }),
-    mat('r10', 'Earthwork', 'Stone Base', '2026-08-03', 6952.31, { po_num: 'PO-0420' }),
-    mat('r11', 'Earthwork', 'Stone Base', '', 3931.11, { material: '2A Modified Stone', supplier: 'New Enterprise', po_num: 'PO-0420' }),
+    mat('r9',  'Earthwork', 'Stone Base', '2026-08-05', 6839.42, { material: '2A Modified Stone', supplier: 'New Enterprise', po_num: 'PO-0420',
+      units_purchased: 506.6237 }),
+    mat('r10', 'Earthwork', 'Stone Base', '2026-08-03', 6952.31, { po_num: 'PO-0420', units_purchased: '515' }),
+    // The ticket not invoiced yet came in with no Qty on its delivery line.
+    // The 291 on its row is what the crew placed that day, not what was bought.
+    mat('r11', 'Earthwork', 'Stone Base', '', 3931.11, { material: '2A Modified Stone', supplier: 'New Enterprise', po_num: 'PO-0420',
+      units_purchased: '', quantity: '291' }),
     // A truck that hauled stone: it names the material, but its cost is equipment.
     { id: 'r12', cost_code: 'Earthwork', sub_code: 'Stone Base', date: '2026-08-04', job_class: 'Trucking', equipment: 'Tri-axle',
       equip_unit_cost: 95, equip_hours: 9, material: '2A Modified Stone', quantity: 18, material_cost: 0 },
     { id: 'r13', cost_code: 'Earthwork', sub_code: 'Fine Grading', date: '2026-08-10', rate: 52, labor_hours: 10,
       equip_unit_cost: 120, equip_hours: 10, material_cost: '' },
     // Infill drawn out of inventory, with a PO # typed on the row as well.
-    mat('r14', 'Synthetic Turf', 'Infill', '2026-09-02', 11400, { material: 'SBR Rubber Infill', supplier: 'Liberty Tire', po_num: '7731' }),
-    // A job row carrying a supplier's own PO #, linked to nothing.
-    mat('r15', 'Synthetic Turf', 'Turf Glue', '2026-09-03', 310.4, { material: 'Seam adhesive', supplier: 'Synthetic Supply', po_num: '7731' }),
+    // Its Units Purchased is the bags the entry drew; the 40 is the day's work.
+    mat('r14', 'Synthetic Turf', 'Infill', '2026-09-02', 11400, { material: 'SBR Rubber Infill', supplier: 'Liberty Tire', po_num: '7731',
+      units_purchased: '1200', quantity: '40' }),
+    // A job row carrying a supplier's own PO #, linked to nothing. No Units
+    // Purchased was typed with it, only the row's Quantity.
+    mat('r15', 'Synthetic Turf', 'Turf Glue', '2026-09-03', 310.4, { material: 'Seam adhesive', supplier: 'Synthetic Supply', po_num: '7731',
+      quantity: '4' }),
   ];
   return {
     projects: [{
@@ -357,23 +389,23 @@ for (const page of PAGES) {
   let tip = tipOf(M(SILT));
   assert('the first line says how much and from how many entries',
     tip[0] === 'Material on this sub code: $622.68 from 2 entries (part of its Actual Cost)', tip[0]);
-  assert('a PO delivery: its PO, its invoice #, the supplier, what, and the amount',
-    tip[1] === '07/16/2026 · PO-0412 · Inv 88412 · Hanson & Sons Supply · Silt fence 36" x 100\' · $580.50', tip[1]);
+  assert('a PO delivery: its PO, its invoice #, the supplier, what, how much, and the amount',
+    tip[1] === '07/16/2026 · PO-0412 · Inv 88412 · Hanson & Sons Supply · Silt fence 36" x 100\' · Qty 12.5 · $580.50', tip[1]);
   assert('…found by row id though the PO holds a number and the row a string', /PO-0412/.test(tip[1]));
-  assert('material typed on a job row with no PO says so',
+  assert('material typed on a job row with no PO says so, and with no quantity on the row claims none',
     tip[2] === '07/17/2026 · Job row — no PO · Home Depot · Wood stakes · $42.18', tip[2]);
   tip = tipOf(M(STONE));
   assert('a delivery still waiting on its invoice says "no invoice #"',
     tip.some(l => /^no date · PO-0420 · no invoice # · New Enterprise · 2A Modified Stone · \$3,931\.11$/.test(l)), tip.join(' | '));
   assert('a row with no supplier or description of its own takes the PO\'s',
-    tip.includes('08/03/2026 · PO-0420 · Inv T-55190 · New Enterprise Stone & Lime · 2A Modified Stone (PO title) · $6,952.31'),
+    tip.includes('08/03/2026 · PO-0420 · Inv T-55190 · New Enterprise Stone & Lime · 2A Modified Stone (PO title) · Qty 515 · $6,952.31'),
     tip.join(' | '));
   tip = tipOf(M(item('Infill', 'Synthetic Turf')));
   assert('material drawn from inventory names the entry, and claims no invoice',
-    tip[1] === '09/02/2026 · Inventory INV-0003 · Liberty Tire · SBR Rubber Infill · $11,400.00', tip[1]);
+    tip[1] === '09/02/2026 · Inventory INV-0003 · Liberty Tire · SBR Rubber Infill · Qty 1,200 · $11,400.00', tip[1]);
   tip = tipOf(M(item('Turf Glue', 'Synthetic Turf')));
   assert('a job row with a PO # typed on it, linked to nothing, shows the reference',
-    tip[1] === '09/03/2026 · Job row (ref 7731) · Synthetic Supply · Seam adhesive · $310.40', tip[1]);
+    tip[1] === '09/03/2026 · Job row (ref 7731) · Synthetic Supply · Seam adhesive · Qty 4 · $310.40', tip[1]);
 
   const d2 = fixture();
   d2.purchaseOrders[0].po_number = '4471';
@@ -382,6 +414,48 @@ for (const page of PAGES) {
   assert('a PO number typed bare gets its "PO"', /· PO 4471 · Inv 88412 ·/.test(t._bidMaterialTip(M(SILT))));
   assert('a PO with no number at all still reads as a PO', /· PO \(no number\) · Inv T-55190 ·/.test(t._bidMaterialTip(M(STONE))));
   t.setData(fixture());
+
+  // ── 2b. How much, and on which order ──────────────────────────────────────
+  console.log('  — how much each entry bought, and which order it is on');
+  const qtys = b => JSON.stringify(M(b).entries.map(e => e.qty));
+  assert('a delivery\'s quantity is its row\'s Units Purchased (the PO line\'s Qty, text to four places as the server keeps it)',
+    qtys(SILT) === '[12.5,null]', qtys(SILT));
+  assert('…and a lump sum typed on a job row, with no quantity anywhere, has none: null, never 0', M(SILT).entries[1].qty === null);
+  assert('a delivery with no Qty takes none from its row\'s Quantity, which is what the crew placed',
+    qtys(STONE) === '[515,506.6237,null]', qtys(STONE));
+  assert('an inventory draw is its bags, not the day\'s work on the row', qtys(item('Infill', 'Synthetic Turf')) === '[1200]',
+    qtys(item('Infill', 'Synthetic Turf')));
+  assert('material typed on a job row with no Units Purchased falls back on the row\'s Quantity, as the job summary lists it',
+    qtys(item('Turf Glue', 'Synthetic Turf')) === '[4]', qtys(item('Turf Glue', 'Synthetic Turf')));
+  const qf = fixture();
+  qf.projects[0].dailyRows.push(
+    mat('q1', 'Qty', 'Both', '2026-07-01', 30, { units_purchased: '3', quantity: '250' }),
+    mat('q2', 'Qty', 'Zero', '2026-07-01', 30, { units_purchased: '0', quantity: '0' }),
+    mat('q3', 'Qty', 'Junk', '2026-07-01', 30, { units_purchased: 'n/a', quantity: 'some' }),
+    mat('q4', 'Qty', 'Return', '2026-07-01', -30, { units_purchased: '-3', unit_cost: '10', supplier: 'Quarry' }));
+  t.setData(qf);
+  assert('Units Purchased wins over the row\'s Quantity where the row has both', qtys(item('Both', 'Qty')) === '[3]', qtys(item('Both', 'Qty')));
+  assert('a zero, or text that is no number, is no quantity',
+    qtys(item('Zero', 'Qty')) === '[null]' && qtys(item('Junk', 'Qty')) === '[null]', qtys(item('Zero', 'Qty')) + qtys(item('Junk', 'Qty')));
+  assert('a return keeps its sign, in the quantity as in the money',
+    qtys(item('Return', 'Qty')) === '[-3]' && tipOf(M(item('Return', 'Qty')))[1] === '07/01/2026 · Job row — no PO · Quarry · Qty -3 · -$30.00',
+    tipOf(M(item('Return', 'Qty')))[1]);
+  t.setData(fixture());
+  const Q = t._bidMatQty;
+  assert('a quantity is written with its thousands grouped and no trailing zeros',
+    Q(1200) === '1,200' && Q(12.5) === '12.5' && Q(1234567.5) === '1,234,567.5' && Q(-3) === '-3',
+    [Q(1200), Q(12.5), Q(1234567.5), Q(-3)].join(' '));
+  assert('…to the four places a job row stores, and no further', Q(506.6237) === '506.6237' && Q(0.125) === '0.125' && Q(1.23456) === '1.2346',
+    [Q(506.6237), Q(0.125), Q(1.23456)].join(' '));
+  assert('…and none at all is the empty string, for the caller to show as it likes',
+    [null, undefined, 0, NaN, Infinity, ''].every(v => Q(v) === ''));
+  const pos = b => JSON.stringify(M(b).entries.map(e => e.po));
+  assert('a PO entry names its order and the delivery line it came off; a job-row entry names none',
+    pos(SILT) === '[{"id":"po2","line":"l1"},null]', pos(SILT));
+  assert('…each of an order\'s deliveries its own line', pos(STONE) === '[{"id":"po3","line":"l3"},{"id":"po3","line":"l2"},{"id":"po3","line":"l4"}]',
+    pos(STONE));
+  assert('…and neither an inventory draw nor a typed PO # is an order to open',
+    pos(item('Infill', 'Synthetic Turf')) === '[null]' && pos(item('Turf Glue', 'Synthetic Turf')) === '[null]');
 
   // The lookup the table builds once.
   const s = t._bidMaterialSources();
@@ -525,10 +599,27 @@ for (const page of PAGES) {
     /^Material \$622\.68 · 2 entries, part of this sub code's Actual Cost/.test(pop.querySelector('.bmp-head').textContent),
     pop.querySelector('.bmp-head').textContent);
   let trs = pop.querySelectorAll('tbody tr');
-  assert('a row per entry, oldest first: date, PO and invoice, supplier and what, amount',
+  assert('a row per entry, oldest first: date, PO and invoice, supplier and what, quantity, amount',
     trs.length === 2 && [...trs[0].children].map(c => c.textContent).join(' | ')
-      === '07/16/2026 | PO-0412Inv 88412 | Hanson & Sons SupplySilt fence 36" x 100\' | $580.50',
+      === '07/16/2026 | PO-0412Inv 88412 | Hanson & Sons SupplySilt fence 36" x 100\' | 12.5 | $580.50',
     trs[0] && [...trs[0].children].map(c => c.textContent).join(' | '));
+  const ths = [...pop.querySelectorAll('thead th')];
+  assert('named columns head the list', ths.map(c => c.textContent).join(' | ') === 'Date | Source | Supplier / Material | Qty | Amount'
+    && ths.every(c => c.getAttribute('scope') === 'col'), ths.map(c => c.textContent).join(' | '));
+  assert('…with a cell under each on every row', [...trs].every(r => r.children.length === ths.length));
+  assert('…the two figures\' names on the right, over their figures',
+    ths.map(c => c.className).join('|') === '|||bmp-num|bmp-num' && trs[0].children[3].className === 'bmp-qty' && trs[0].children[4].className === 'bmp-amt');
+  assert('the Qty heading says which quantity it is', /Units Purchased/.test(ths[3].title) && /Quantity/.test(ths[3].title), ths[3].title);
+  assert('an entry with no quantity shows a dash, greyed, not a zero',
+    trs[1].children[3].textContent === '—' && trs[1].children[3].className === 'bmp-qty bmp-none', trs[1].children[3].outerHTML);
+  let links = pop.querySelectorAll('button.bmp-po');
+  assert('the PO entry\'s number is a link to its order; the job-row entry has none',
+    links.length === 1 && links[0].textContent === 'PO-0412' && links[0].type === 'button'
+    && trs[0].querySelector('.bmp-from').firstElementChild === links[0] && !trs[1].querySelector('button'), pop.querySelector('tbody').innerHTML);
+  assert('…carrying its order and delivery line, and no handler written into the markup',
+    links[0].dataset.po === 'po2' && links[0].dataset.poLine === 'l1' && !links[0].hasAttribute('onclick') && !!links[0].title);
+  assert('…with the invoice # left as plain text beside it, to select and copy',
+    trs[0].querySelector('.bmp-sub').textContent === 'Inv 88412' && !links[0].contains(trs[0].querySelector('.bmp-sub')));
   assert('the button says it is open, and drops its tooltip while the panel shows the same list',
     btn.getAttribute('aria-expanded') === 'true' && !btn.hasAttribute('title') && t.popOpen());
   assert('it listens for the ways it closes', listening.pointerdown > 0 && listening.keydown > 0 && listening.scroll > 0 && listening.focusin > 0);
@@ -569,6 +660,162 @@ for (const page of PAGES) {
     [...pop.querySelectorAll('.bmp-missing')].map(e => e.textContent).join() === 'no invoice #');
   t._bidMatPopClose();
 
+  // A PO number, clicked.
+  t.jumps(); t.bidCloses();
+  t._bidMatPopToggle(btn);
+  doc.querySelector('.bid-mat-pop .bmp-po').click();
+  let went = t.jumps();
+  assert('clicking a PO number asks the Purchase Orders tab for that order, at that delivery',
+    went.length === 1 && went[0].poId === 'po2' && went[0].lineId === 'l1', JSON.stringify(went));
+  assert('…with the list closed first, and the bid page that covers the tabs',
+    went[0].popOpen === false && went[0].bidOpen === null && t.bidCloses() === 1 && pops().length === 0, JSON.stringify(went));
+  assert('…its tag put back as it was, and no listener left behind',
+    btn.title === tipBefore && btn.getAttribute('aria-expanded') === 'false' && live() === baseline, live());
+  t.setView(null);
+  t.renderBidTable(P, { tbodyId: 'ro', readonly: true });
+  t._bidMatPopToggle(cellFor('ro', 'Stone Base', 0).querySelector('.bid-mat-tag'));
+  links = doc.querySelectorAll('.bid-mat-pop .bmp-po');
+  assert('every delivery of an order links to it, the one with no invoice # too',
+    links.length === 3 && [...links].map(a => a.dataset.po + '/' + a.dataset.poLine).join() === 'po3/l3,po3/l2,po3/l4',
+    [...links].map(a => a.dataset.po + '/' + a.dataset.poLine).join());
+  links[1].click();
+  went = t.jumps();
+  assert('from the dashboard\'s read-only table, with no bid page open, it goes straight there',
+    went.length === 1 && went[0].poId === 'po3' && went[0].lineId === 'l2' && t.bidCloses() === 0 && pops().length === 0, JSON.stringify(went));
+  t.setView(P);
+
+  // Ids are whatever the server minted: a number, or text no handler string could hold.
+  const odd = fixture();
+  odd.purchaseOrders[0].id = 77;
+  odd.purchaseOrders[0].lines[0].id = 5;
+  odd.purchaseOrders[1].id = 'po "1" & <2>';
+  odd.purchaseOrders[1].lines[0].id = `l"3'\\ &amp; <b>x</b>`;
+  t.setData(odd);
+  t.renderBidTable(P);
+  t._bidMatPopToggle(btnFor('Silt Fence'));
+  doc.querySelector('.bid-mat-pop .bmp-po').click();
+  went = t.jumps();
+  assert('an order whose id is a number is asked for by that number, as the tab looks it up',
+    went.length === 1 && went[0].poId === 77 && went[0].lineId === '5', JSON.stringify(went));
+  t.setView(P);
+  t._bidMatPopToggle(btnFor('Stone Base'));
+  pop = doc.querySelector('.bid-mat-pop');
+  const oddLink = [...pop.querySelectorAll('.bmp-po')].find(a => a.dataset.poLine !== 'l3' && a.dataset.poLine !== 'l4');
+  assert('ids ride in data attributes and come back exact, quotes, brackets, backslash and all',
+    !!oddLink && oddLink.dataset.po === 'po "1" & <2>' && oddLink.dataset.poLine === `l"3'\\ &amp; <b>x</b>` && !pop.querySelector('tbody b'),
+    oddLink && oddLink.outerHTML);
+  oddLink.click();
+  went = t.jumps();
+  assert('…and are handed on exact', went.length === 1 && went[0].poId === 'po "1" & <2>' && went[0].lineId === `l"3'\\ &amp; <b>x</b>`,
+    JSON.stringify(went));
+  t.setView(P);
+
+  // The order went while the list was open: deleted in central purchasing, polled away.
+  t.setData(fixture());
+  t.renderBidTable(P);
+  btn = btnFor('Silt Fence');
+  t._bidMatPopToggle(btn);
+  const goneLink = doc.querySelector('.bid-mat-pop .bmp-po');
+  t.setPOs(t.getPOs().filter(o => o && o.id !== 'po2'));
+  t.bidCloses();
+  goneLink.click();
+  pop = doc.querySelector('.bid-mat-pop');
+  assert('an order deleted since the list was drawn is not jumped to, and the bid page stays open',
+    t.jumps().length === 0 && t.bidCloses() === 0);
+  assert('…the list is read again instead, and says where the money is now: on its job row, with no link',
+    pops().length === 1 && t.popOpen() && !!pop && /Job row \(ref PO-0412\)/.test(pop.textContent) && !pop.querySelector('.bmp-po')
+    && pop.querySelector('.bmp-qty').textContent === '12.5' && btn.getAttribute('aria-expanded') === 'true', pop && pop.textContent);
+  t._bidMatPopClose();
+  assert('…and closes as any other, nothing left behind', pops().length === 0 && live() === baseline, live());
+  t.setData(fixture());
+  t.renderBidTable(P);
+  btn = btnFor('Silt Fence');
+  t._bidMatPopToggle(btn);
+  const staleLink = doc.querySelector('.bid-mat-pop .bmp-po');
+  t.setPOs([]);
+  btn.remove();
+  staleLink.click();
+  assert('…and off a tag that has left the table with it, nothing is opened at all',
+    pops().length === 0 && !t.popOpen() && t.jumps().length === 0 && t.bidCloses() === 0 && live() === baseline, live());
+
+  // A double click. The first click has gone to the order; the second is still
+  // to come, and lands on whatever is now under the pointer: on the Purchase
+  // Orders tab, a box of the order just opened, focused and selected for the
+  // next key to type over. (.click() above is a click from the keyboard: it
+  // counts none, and left no listener.)
+  const elsewhere = doc.getElementById('elsewhere');
+  const got = [];
+  ['mousedown', 'click', 'dblclick'].forEach(k => elsewhere.addEventListener(k, e => got.push(k)));
+  const mouse = (on, type, x, y, detail) => {
+    const e = new w.MouseEvent(type, { bubbles: true, cancelable: true, detail, clientX: x, clientY: y });
+    on.dispatchEvent(e);
+    return e;
+  };
+  const second = (x, y) => {
+    got.length = 0;
+    const stopped = ['mousedown', 'click', 'dblclick'].map(k => mouse(elsewhere, k, x, y, 2).defaultPrevented);
+    return { got: got.join(), stopped: stopped.join() };
+  };
+  t.setData(fixture());
+  t.renderBidTable(P);
+  t._bidMatPopToggle(btnFor('Silt Fence'));
+  t.jumps();
+  mouse(doc.querySelector('.bid-mat-pop .bmp-po'), 'click', 300, 400, 1);
+  went = t.jumps();
+  assert('a click of the mouse on a PO number is followed as any other', went.length === 1 && went[0].poId === 'po2' && went[0].lineId === 'l1'
+    && pops().length === 0, JSON.stringify(went));
+  let hit = second(310, 388);
+  assert('…and the second click of a double click, landing at that spot on the tab, is let go by: its press, its click and its double click',
+    hit.got === '' && hit.stopped === 'true,true,true', JSON.stringify(hit));
+  hit = second(300, 430);
+  assert('…while a click anywhere else is an ordinary click', hit.got === 'mousedown,click,dblclick' && hit.stopped === 'false,false,false',
+    JSON.stringify(hit));
+  hit = second(340, 400);
+  assert('…to either side as well', hit.got === 'mousedown,click,dblclick' && hit.stopped === 'false,false,false', JSON.stringify(hit));
+  assert('that lasts half a second and no longer', live() !== baseline && tick() === 1 && live() === baseline, live());
+  hit = second(300, 400);
+  assert('…after which a click at that very spot is an ordinary click too', hit.got === 'mousedown,click,dblclick' && hit.stopped === 'false,false,false',
+    JSON.stringify(hit));
+  // An order that has gone is not followed, so there is no second click to wait for.
+  t.setData(fixture());
+  t.renderBidTable(P);
+  t._bidMatPopToggle(btnFor('Silt Fence'));
+  const goneLink2 = doc.querySelector('.bid-mat-pop .bmp-po');
+  t.setPOs(t.getPOs().filter(o => o && o.id !== 'po2'));
+  mouse(goneLink2, 'click', 300, 400, 1);
+  hit = second(300, 400);
+  assert('a click on an order that has gone waits for no second click: the list is back, and takes clicks as ever',
+    t.jumps().length === 0 && pops().length === 1 && hit.got === 'mousedown,click,dblclick' && tick() === 0, JSON.stringify(hit));
+  t._bidMatPopClose();
+  assert('…and nothing is left behind', live() === baseline, live());
+
+  // Nowhere to land: no link.
+  const poTab = doc.querySelector('.tab-btn[data-tab="po"]');
+  t.setData(fixture());
+  t.renderBidTable(P);
+  assert('(control) with the Purchase Orders tab on the page there is somewhere to land', t._poTabReachable() === true);
+  poTab.style.display = 'none';
+  t._bidMatPopToggle(btnFor('Stone Base'));
+  pop = doc.querySelector('.bid-mat-pop');
+  assert('with the tab hidden (a phone, a role without it) a PO number is plain text',
+    t._poTabReachable() === false && !pop.querySelector('.bmp-po') && !pop.querySelector('tbody button')
+    && pop.querySelector('.bmp-from').textContent === 'PO-0420' && pop.querySelector('.bmp-from').children.length === 0,
+    pop.querySelector('tbody tr').innerHTML);
+  assert('…and the rest of the row reads as before', [...pop.querySelector('tbody tr').children].map(c => c.textContent).join(' | ')
+    === '08/03/2026 | PO-0420Inv T-55190 | New Enterprise Stone & Lime2A Modified Stone (PO title) | 515 | $6,952.31',
+    [...pop.querySelector('tbody tr').children].map(c => c.textContent).join(' | '));
+  t._bidMatPopClose();
+  const tabBar = poTab.parentElement;
+  poTab.remove();
+  t._bidMatPopToggle(btnFor('Stone Base'));
+  assert('…as it is on a page with no such tab at all', t._poTabReachable() === false && !doc.querySelector('.bid-mat-pop .bmp-po'));
+  t._bidMatPopClose();
+  poTab.style.display = '';
+  tabBar.appendChild(poTab);
+  t._bidMatPopToggle(btnFor('Stone Base'));
+  assert('(control) the tab back, the links are too', doc.querySelectorAll('.bid-mat-pop .bmp-po').length === 3);
+  t._bidMatPopClose();
+
   // Read fresh: the invoice arrives after the table was drawn.
   const fresh = t.getPOs();
   fresh[1].lines.find(l => l && l.id === 'l4').invoice_num = 'T-55302';
@@ -598,7 +845,21 @@ for (const page of PAGES) {
   assert('a capped entry says so in the panel too',
     /\$400\.00of \$800\.00 on the row, capped by its imported Total Cost/.test(doc.querySelector('.bid-mat-pop').textContent),
     doc.querySelector('.bid-mat-pop').textContent);
+  assert('…in its amount cell, the last of the five',
+    [...doc.querySelectorAll('.bid-mat-pop tbody tr')].every(r => r.children.length === 5)
+    && /capped by its imported Total Cost$/.test(doc.querySelector('.bid-mat-pop tbody tr').children[4].textContent));
   t._bidMatPopClose();
+
+  t.setData(qf);
+  t.renderBidTable(P);
+  const qtyBtn = doc.createElement('button');
+  qtyBtn.dataset.matProj = P; qtyBtn.dataset.matItem = 'b5';
+  doc.body.appendChild(qtyBtn);
+  t._bidMatPopToggle(qtyBtn);
+  assert('a quantity in the thousands is grouped in the panel as in the tooltip',
+    doc.querySelector('.bid-mat-pop .bmp-qty').textContent === '1,200', doc.querySelector('.bid-mat-pop .bmp-qty').textContent);
+  t._bidMatPopClose();
+  qtyBtn.remove();
 
   const ghost = doc.createElement('button');
   ghost.dataset.matProj = P; ghost.dataset.matItem = 'deleted-line';
@@ -695,6 +956,48 @@ for (const page of PAGES) {
     /@media \(pointer: coarse\) \{\n\s+\.bid-mat-tag::after \{ content: ''; position: absolute;/.test(src));
   assert('the panel puts back the wrapping and borders the page\'s table rules take away',
     /\.bid-mat-pop table \{[^}]*white-space: normal;/.test(src) && /\.bid-mat-pop td \{ border: none;/.test(src));
+  const popOpenSrc = extractFunction(src, '_bidMatPopOpen');
+  assert('the column names stick under the list\'s head while it scrolls, however tall the head came out',
+    /\.bmp-head \{ position: sticky; top: 0; z-index: 2;/.test(src)
+    && /\.bid-mat-pop th \{ position: sticky; top: var\(--bmp-head-h, 0px\); z-index: 1; background: var\(--surface\);/.test(src)
+    && /el\.style\.setProperty\('--bmp-head-h', el\.querySelector\('\.bmp-head'\)\.getBoundingClientRect\(\)\.height \+ 'px'\);/.test(popOpenSrc));
+  assert('quantities line up on the right, in figures of one width',
+    /\.bid-mat-pop td\.bmp-qty \{ text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; \}/.test(src)
+    && /\.bid-mat-pop th\.bmp-num \{ text-align: right; \}/.test(src));
+  // The list is as wide as its entries need, up to a width with room for the
+  // Qty column, and a window narrower than that width and its two margins gets
+  // tighter cells that may wrap. Both figures are read off the page, so one
+  // cannot be changed and the other left behind: a list 540px wide at most was
+  // 6px too narrow for five columns of an ordinary job row.
+  const cap   = (src.match(/\.bid-mat-pop \{ position: fixed; z-index: 520; width: max-content; max-width: min\((\d+)px, calc\(100vw - (\d+)px\)\);/) || [])
+    .slice(1).map(Number);
+  const tight = src.match(new RegExp('@media \\(max-width: (\\d+)px\\) \\{\\n\\s+\\.bid-mat-pop th, \\.bid-mat-pop td \\{ padding-left: 0\\.4rem; padding-right: 0\\.4rem; \\}'
+    + '\\n\\s+\\.bid-mat-pop th, \\.bmp-from \\{ white-space: normal; \\}\\n\\s+\\}'));
+  assert('the list has room for its Qty column: 600px at most, and never wider than the window less a margin each side',
+    cap[0] === 600 && cap[1] === 16, cap.join(' / '));
+  assert('…and a window too narrow for that width gets tighter cells, with a source and column names that may wrap',
+    !!tight && Number(tight[1]) === cap[0] + cap[1], tight ? tight[1] : 'no such rule');
+  assert('an amount stays on one line, and the note under one an imported total capped wraps',
+    /\.bid-mat-pop td\.bmp-amt \{ text-align: right; white-space: nowrap;[^}]*\}/.test(src)
+    && /\.bid-mat-pop td\.bmp-amt \.bmp-sub \{ white-space: normal; \}/.test(src));
+  assert('a PO number reads as a link: the division\'s link colour, underlined, a pointer over it',
+    /\.bmp-po \{[^}]*color: var\(--blue\); cursor: pointer; text-decoration: underline;/.test(src)
+    && /\.bmp-po:focus-visible \{ outline: 1px solid var\(--blue\);/.test(src));
+  assert('…and on a touch screen its tap target reaches past the number',
+    /@media \(pointer: coarse\) \{[^@]*\.bmp-po::before \{ content: ''; position: absolute;/.test(src));
+  assert('the links are wired from their data attributes: no id is ever written into a handler string',
+    /el\.querySelectorAll\('\.bmp-po'\)\.forEach\(a => \{ a\.onclick = e => _bidMatGoToPO\(a\.dataset\.po, a\.dataset\.poLine, e\); \}\);/.test(popOpenSrc)
+    && !/onclick/.test(extractFunction(src, '_bidMatPopHTML')));
+  assert('the delivery a link lands on is picked out, and stays marked for a reader who asked for no motion',
+    /tr\.po-line-flash > td \{ background-color: rgba\(234,179,8,0\.09\); animation: po-line-flash/.test(src)
+    && /@media \(prefers-reduced-motion: reduce\) \{ tr\.po-line-flash > td \{ animation: none; \} \}/.test(src)
+    && /if \(box\) tr\.classList\.add\('po-line-flash'\);/.test(extractFunction(src, '_poShowDelivery')));
+  const openPO = extractFunction(src, 'openPurchaseOrder');
+  assert('the tab is asked for the delivery once it is drawn, and again behind a tab that draws itself a moment later',
+    /if \(!po \|\| lineId === undefined\) return;\n  _poShowDelivery\(po\.id, lineId\);\n[\s\S]*setTimeout\(\(\) => \{ if \(activeTab === 'po'\) _poShowDelivery\(po\.id, lineId\); \}, 0\);/.test(openPO), openPO);
+  assert('…on the page of the list its order falls on',
+    /const at  = po \? _poNewestFirst\(applyPOFilters\(\)\)\.indexOf\(po\) : -1;\n  poPage    = at > 0 \? Math\.floor\(at \/ PO_PER_PAGE\) : 0;/.test(openPO)
+    && /slice\(poPage \* PO_PER_PAGE, \(poPage \+ 1\) \* PO_PER_PAGE\)/.test(extractFunction(src, 'renderPOTab')));
   const poll = extractFunction(src, '_pollPurchaseOrders');
   assert('the PO poll hands the open bid the old and new lists, after its editing bail-out',
     /if \(_isEditing\(\)(?: && activeTab !== 'procurement')?\) return;[\s\S]*const _poBefore = purchaseOrders;\n    purchaseOrders = incoming;\n[\s\S]*_bidMatListChanged\(_poBefore, incoming\);/
@@ -714,6 +1017,22 @@ for (const name of HELPERS) {
 for (const line of STATE) {
   const got = PAGES.map(p => extractLine(sources[p], line));
   assert(`…and so is "${line}"`, got.every(x => x === got[0]));
+}
+for (const name of PO_TAB) {
+  const [a, ...rest] = PAGES.map(p => extractFunction(sources[p], name));
+  assert(`${name}, where a PO number lands, is the same on all three`, rest.every(x => x === a));
+}
+{
+  const got = PAGES.map(p => extractLine(sources[p], 'const PO_PER_PAGE ='));
+  assert('…and so is the page size it counts by', got.every(x => x === got[0]) && /^const PO_PER_PAGE = 10;/.test(got[0]), got[0]);
+}
+{
+  // The list's own styles, and the mark on the delivery a link lands on.
+  const between = (s, from, to) => { const a = s.indexOf(from), b = a < 0 ? -1 : s.indexOf(to, a); return b < 0 ? null : s.slice(a, b); };
+  const list = PAGES.map(p => between(sources[p], '/* The list a tap on the tag opens', '/* Rolled-up percent complete'));
+  assert('the list is styled the same on all three', !!list[0] && list[0].includes('.bmp-po {') && list.every(x => x === list[0]));
+  const mark = PAGES.map(p => between(sources[p], 'tr.po-line-flash > td {', '@media (prefers-reduced-motion: reduce) { tr.po-line-flash'));
+  assert('…and so is the delivery a link lands on', !!mark[0] && mark[0].includes('@keyframes po-line-flash') && mark.every(x => x === mark[0]));
 }
 
 console.log(`\n${failed ? '❌' : '✅'}  ${passed} passed, ${failed} failed`);
