@@ -14,7 +14,7 @@
  */
 
 const { neon }        = require('@neondatabase/serverless');
-const { requireAuth } = require('./lib/auth');
+const { requireAuth, hasDivisionAccess } = require('./lib/auth');
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -55,6 +55,21 @@ module.exports = async (req, res) => {
 
   const payload = await requireAuth(req, res);
   if (!payload) return;
+
+  // These are the dust division's settings and lists: the same data as the
+  // dust_settings and dust_lists blobs, which api/data/[key].js only lets a
+  // caller with dust access read or write. Only someone who can open Dust
+  // Control may change them. Intercompany reads them too (a customer's own
+  // UB rate prices its dust billing there), so intercompany access reads but
+  // does not write. Checked before anything touches the database.
+  const canDust = hasDivisionAccess(payload, 'dust');
+  if (req.method === 'GET' ? !(canDust || hasDivisionAccess(payload, 'intercompany')) : !canDust) {
+    return res.status(403).json({
+      error: req.method === 'GET'
+        ? 'You do not have access to the Dust Control settings.'
+        : 'You do not have access to change the Dust Control settings.',
+    });
+  }
 
   const { companyCode } = payload;
   const sql = neon(process.env.DATABASE_URL);

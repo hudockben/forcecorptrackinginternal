@@ -19,7 +19,7 @@
  * They are not stored in the DB to avoid drift.
  */
 const { neon }        = require('@neondatabase/serverless');
-const { requireAuth } = require('./lib/auth');
+const { requireAuth, hasDivisionAccess } = require('./lib/auth');
 // Rows payroll injected when it approved a dust customer haul. This tab does not
 // own them: it may fill in the invoice sub-row and nothing else, it may not
 // delete them, and a stale save must not resurrect one payroll has withdrawn.
@@ -244,6 +244,14 @@ module.exports = async (req, res) => {
 
   const payload = await requireAuth(req, res);
   if (!payload) return;
+
+  // Dust Control's own entries: only dust.html reads or writes them, and
+  // api/data/[key].js keeps the dust_ blobs to callers with dust access.
+  // Checked before anything touches the database: even a GET writes, since it
+  // recovers rows from Intercompany billing first.
+  if (!hasDivisionAccess(payload, 'dust')) {
+    return res.status(403).json({ error: 'You do not have access to Dust Control.' });
+  }
 
   const { companyCode } = payload;
   const sql = neon(process.env.DATABASE_URL);

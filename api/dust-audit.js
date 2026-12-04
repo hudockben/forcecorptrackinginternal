@@ -13,7 +13,7 @@
  *                         changes, snapshot, created_at } ] }
  */
 const { neon }        = require('@neondatabase/serverless');
-const { requireAuth } = require('./lib/auth');
+const { requireAuth, hasDivisionAccess } = require('./lib/auth');
 
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -24,6 +24,12 @@ module.exports = async (req, res) => {
 
   const payload = await requireAuth(req, res);
   if (!payload) return;
+
+  // The log holds every dust entry's before-and-after: dust access only, as
+  // for the entries themselves (api/dust-rows.js).
+  if (!hasDivisionAccess(payload, 'dust')) {
+    return res.status(403).json({ error: 'You do not have access to Dust Control.' });
+  }
 
   const { companyCode } = payload;
   const sql = neon(process.env.DATABASE_URL);

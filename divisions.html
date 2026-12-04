@@ -6052,11 +6052,46 @@
     }
 
     // ── Sign out ────────────────────────────────────────────────────────────
+    // Takes this user off the "Online:" list first. A division page drops its
+    // user from the shared presence record only when it signs out itself, and
+    // intercompany and quarry have no Sign Out: their users come back here
+    // through Switch Division and sign out from this page, which left them
+    // listed as online to everyone else until their entry went stale, two
+    // minutes on. The record holds everyone's entries and a write replaces it
+    // whole, so it is written back only from a read that worked, and only
+    // when this user is in it. Signing out waits for that at most two
+    // seconds: it used to be instant, and a slow server must not hold it.
+    async function _presenceRemoveSelf() {
+      const myId = String((user && (user.userId || user.username)) || '');
+      if (!token || !myId) return;
+      try {
+        const r = await fetch('/api/data/fct_presence', { headers: { Authorization: `Bearer ${token}` } });
+        if (!r.ok) return;
+        const v = (await r.json()).value;
+        if (!v || typeof v !== 'object' || Array.isArray(v)) return;
+        if (!Object.prototype.hasOwnProperty.call(v, myId)) return;
+        delete v[myId];
+        // keepalive: the page is about to go, and the write should not go with it.
+        await fetch('/api/data/fct_presence', {
+          method: 'PUT',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ value: v }),
+        });
+      } catch { /* best-effort: the entry goes stale on its own */ }
+    }
+
+    let _signingOut = false;
     function signOut() {
-      localStorage.removeItem('fct_token');
-      localStorage.removeItem('fct_user');
-      localStorage.removeItem('fct_division');
-      window.location.replace('index.html');
+      if (_signingOut) return;
+      _signingOut = true;
+      const go = () => {
+        localStorage.removeItem('fct_token');
+        localStorage.removeItem('fct_user');
+        localStorage.removeItem('fct_division');
+        window.location.replace('index.html');
+      };
+      Promise.race([_presenceRemoveSelf(), new Promise(r => setTimeout(r, 2000))]).finally(go);
     }
   </script>
 
