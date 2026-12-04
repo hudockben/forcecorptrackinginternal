@@ -81,6 +81,12 @@ console.log('\n[tracker.html — wiring]');
                    'attachmentCount', 'refreshAttachmentCounts', 'openAttachments', 'costCodeDocCount', 'openCostCodeFolder']) {
     assert(`  configure() is handed ${k}`, new RegExp(`\\n    ${k}[:,]`).test(conf));
   }
+  // The sheet's ↗ draws the Purchase Orders tab under the pointer. The click
+  // that asked goes on to the guard that lets a double click's second one go
+  // by, once the order is on screen.
+  assert('  ↗ opens the order, then hands the click that asked to the double-click guard',
+    /\n    openPurchaseOrder:\s+\(poId, click\) => \{ openPurchaseOrder\(poId\); _bidMatSecondClick\(click\); \},/.test(conf),
+    (conf.split('\n').find(l => /^\s+openPurchaseOrder:/.test(l)) || '').trim());
   assert('  as turf', /division:\s+PROC_DIVISION,/.test(conf) && /const PROC_DIVISION = 'turf';/.test(SRC));
   assert('  the attachment hooks go through the page\'s documents helpers, never procurement.js to documents.js',
     /\n    openAttachments: line => openProcurementDocs\(line\),/.test(conf)
@@ -675,6 +681,10 @@ async function runAdminChecks(b, cfg) {
       refreshCostCodeCounts: (pid, opts) => { seen.push(['cc', pid, opts]); return Promise.resolve({ Stormwater: 5 }); },
       openProcurementAttach: line => { seen.push(['attach', line]); },
       openCostCodeFolder: o => { seen.push(['folder', o]); },
+      // …and the two the Purchase Orders tab asks each time it is drawn (the
+      // orders' own paperclips), so the tab draws once this has arrived.
+      poCount: () => 0,
+      refreshPoCounts: () => Promise.resolve({}),
     };
     assert('before documents.js has run, every count is 0', cfg.attachmentCount('j1', 'r1') === 0 && cfg.costCodeDocCount('j1', 'Stormwater') === 0);
     const line = { id: 'r1', project_id: 'j1', cost_code: 'Stormwater', sub_code: 'Geofabric', label: 'Stormwater / Geofabric' };
@@ -773,6 +783,37 @@ async function runAdminChecks(b, cfg) {
     assert('  searched down to its number, with the filters cleared',
       w.eval('poSearch') === sent.po_number && w.eval('Object.keys(poFilters).length') === 0 && w.eval('poPage') === 0);
     assert('  and its lines open', w.eval(`_poExpanded.has(${JSON.stringify(sent.id)})`));
+
+    // ↗ double clicked. The tab is drawn under the pointer, so the second
+    // click of the pair used to land on the order just opened: a delivery's
+    // date box took the focus, or its paperclip was pressed. The sheet hands
+    // over the click that asked, and for half a second a press or a click at
+    // that spot is let go by.
+    {
+      const at = { bubbles: true, cancelable: true, clientX: 341, clientY: 408 };
+      const reached = [];
+      const note = e => reached.push(e.type);
+      const kinds = ['mousedown', 'click', 'dblclick'];
+      kinds.forEach(k => w.document.body.addEventListener(k, note));
+      // true when it was let go by: its default prevented, and never reaching the page
+      const press = (type, o = {}) => { const e = new w.MouseEvent(type, { ...at, detail: 2, ...o }); w.document.body.dispatchEvent(e); return e.defaultPrevented; };
+      cfg.openPurchaseOrder(sent.id, new w.MouseEvent('click', { ...at, detail: 1 }));
+      assert('opened by a click on the sheet\'s ↗, a second press, click and double click at that spot are let go by',
+        press('mousedown') && press('click') && press('dblclick') && reached.length === 0, reached.join(','));
+      assert('  the order is on screen all the same', w.eval('activeTab') === 'po' && w.eval('poSearch') === sent.po_number
+        && w.eval(`_poExpanded.has(${JSON.stringify(sent.id)})`));
+      assert('  a press somewhere else is not held back', !press('mousedown', { clientX: 600 }) && reached.join() === 'mousedown', reached.join(','));
+      await settle(560);
+      reached.length = 0;
+      assert('  nor one at that spot once the half second is over', !press('mousedown') && !press('click') && reached.join() === 'mousedown,click', reached.join(','));
+      reached.length = 0;
+      cfg.openPurchaseOrder(sent.id, new w.MouseEvent('click', { ...at, detail: 0 }));
+      assert('opened from the keyboard (a click that counts no presses), nothing is held back', !press('mousedown') && reached.join() === 'mousedown', reached.join(','));
+      reached.length = 0;
+      cfg.openPurchaseOrder(sent.id);
+      assert('  nor when no click comes with it (an older procurement.js still in a browser\'s cache)', !press('mousedown') && reached.join() === 'mousedown', reached.join(','));
+      kinds.forEach(k => w.document.body.removeEventListener(k, note));
+    }
 
     // A refusal comes back as null, with the reason in the banner.
     routes.unshift(c => (c.method === 'POST' && /purchase-orders/.test(c.url) ? { status: 409, body: { error: 'Conflict', detail: 'Lost the race.' } } : null));

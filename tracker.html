@@ -1083,21 +1083,35 @@
        code box sits just above it. */
     @media (pointer: coarse) {
       .bid-mat-tag::after { content: ''; position: absolute; top: -3px; right: -4px; bottom: -8px; left: -4px; }
+      /* ...and so does a PO number in the list it opens: further up than
+         down, because the invoice # sits just under it. */
+      .bmp-po::before { content: ''; position: absolute; top: -7px; right: -10px; bottom: -2px; left: -8px; }
     }
     /* The list a tap on the tag opens — see _bidMatPopOpen(). It hangs off
        <body>, so the page's own table and td rules (no wrapping, a border on
-       every cell) are put back to what a list wants. */
-    .bid-mat-pop { position: fixed; z-index: 520; width: max-content; max-width: min(540px, calc(100vw - 16px));
+       every cell) are put back to what a list wants. As wide as its entries
+       need, up to 600px: the 540px it had before it showed quantities, and
+       the width of that column. */
+    .bid-mat-pop { position: fixed; z-index: 520; width: max-content; max-width: min(600px, calc(100vw - 16px));
       max-height: min(60vh, 440px); overflow: auto; -webkit-overflow-scrolling: touch;
       background: var(--surface); color: var(--text); border: 1px solid rgba(234,179,8,0.45); border-radius: 6px;
       box-shadow: 0 8px 28px rgba(0,0,0,0.55); font-size: 0.74rem; }
-    .bmp-head { position: sticky; top: 0; display: flex; align-items: baseline; gap: 0.5rem;
+    .bmp-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: baseline; gap: 0.5rem;
       padding: 0.5rem 0.35rem 0.5rem 0.7rem; background: var(--surface); border-bottom: 1px solid var(--border); color: var(--muted); }
     .bmp-head strong { color: var(--yellow); white-space: nowrap; }
     .bmp-close { margin-left: auto; align-self: center; background: none; border: none; color: var(--muted);
       font-size: 0.85rem; line-height: 1; padding: 0.2rem 0.4rem; cursor: pointer; }
     .bmp-close:hover { color: var(--text); }
     .bid-mat-pop table { border-collapse: collapse; width: 100%; min-width: 0; white-space: normal; }
+    /* The column names, held just under the head while a long list scrolls
+       beneath both: --bmp-head-h is the head's height, measured as the list
+       opens (_bidMatPopOpen). A shadow draws the rule under them, because a
+       collapsed table's borders do not travel with a sticky cell. */
+    .bid-mat-pop th { position: sticky; top: var(--bmp-head-h, 0px); z-index: 1; background: var(--surface);
+      border: none; box-shadow: inset 0 -1px 0 var(--border); padding: 0.32rem 0.7rem; text-align: left;
+      font-size: 0.6rem; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted);
+      white-space: nowrap; }
+    .bid-mat-pop th.bmp-num { text-align: right; }
     .bid-mat-pop td { border: none; border-top: 1px solid var(--border); padding: 0.4rem 0.7rem; vertical-align: top; text-align: left; }
     .bid-mat-pop tr:first-child td { border-top: none; }
     .bmp-date { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -1105,6 +1119,30 @@
     .bmp-sub { font-size: 0.68rem; color: var(--muted); }
     .bmp-sub.bmp-missing { color: #fbbf24; }
     .bid-mat-pop td.bmp-amt { text-align: right; white-space: nowrap; color: var(--yellow); font-variant-numeric: tabular-nums; }
+    /* ...but the note under a capped amount wraps: on one line it made the
+       list wider than its box, the amounts a sideways scroll away. */
+    .bid-mat-pop td.bmp-amt .bmp-sub { white-space: normal; }
+    /* What the money bought — see _bidMaterialEntry(). A dash where the row
+       gives no quantity, muted. */
+    .bid-mat-pop td.bmp-qty { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .bid-mat-pop td.bmp-qty.bmp-none { color: var(--muted); }
+    /* A PO entry's number is the way over to its order on the Purchase Orders
+       tab — see _bidMatGoToPO(). A button dressed as a link: it reads as
+       something to press, and a tap lands on it. */
+    .bmp-po { position: relative; margin: 0; padding: 0; background: none; border: none; font: inherit; line-height: inherit;
+      color: var(--blue); cursor: pointer; text-decoration: underline; text-underline-offset: 2px;
+      -webkit-appearance: none; appearance: none; -webkit-tap-highlight-color: rgba(96,165,250,0.25); }
+    .bmp-po::after { content: '\2192'; display: inline-block; margin-left: 0.3em; }
+    .bmp-po:hover { color: var(--text); }
+    .bmp-po:focus-visible { outline: 1px solid var(--blue); outline-offset: 2px; border-radius: 2px; }
+    /* A window too narrow for the list's full width (600px and its 8px
+       margins) still has to hold all five columns: tighter cells, and a
+       source and column names that may wrap. Left as they are above, a
+       phone had the quantity and the amount off the right edge of the list. */
+    @media (max-width: 616px) {
+      .bid-mat-pop th, .bid-mat-pop td { padding-left: 0.4rem; padding-right: 0.4rem; }
+      .bid-mat-pop th, .bmp-from { white-space: normal; }
+    }
     /* Rolled-up percent complete on the cost-code header — see bidGroupPct() */
     .bid-grp-pct { display: inline-flex; align-items: center; gap: 0.4rem; margin-left: 0.9rem; font-size: 0.68rem; font-weight: 600; vertical-align: middle; white-space: nowrap; }
     .bid-grp-pct-bar { width: 62px; height: 6px; flex-shrink: 0; border: 1px solid #2a4a2a; border-radius: 3px; background: #0b140b; overflow: hidden; }
@@ -1384,6 +1422,12 @@
     }
     .po-line-clip:hover, .po-line-clip:focus-visible { color: var(--text); border-color: var(--muted); }
     .po-line-clip.has-docs { color: var(--green); }
+    /* The delivery an order was opened on from a bid line's Material list —
+       see _poShowDelivery(). A wash that fades to a faint one, so it is found
+       at a glance and is still marked after; the tab's next redraw clears it. */
+    tr.po-line-flash > td { background-color: rgba(234,179,8,0.09); animation: po-line-flash 2.4s ease-out; }
+    @keyframes po-line-flash { from { background-color: rgba(234,179,8,0.38); } to { background-color: rgba(234,179,8,0.09); } }
+    @media (prefers-reduced-motion: reduce) { tr.po-line-flash > td { animation: none; } }
 
     /* Cost code group rows */
     .cost-group-hdr { background: #161c16; cursor: pointer; user-select: none; }
@@ -18419,7 +18463,13 @@ function actualForBidItem(b, projId) {
    straight onto a job row, any PO # typed with it. Those links are kept on the
    owners (a PO line's po_row_id, an inventory entry's inv_row_id), not on the
    row, so they are looked up by row id. `src` is that lookup, from
-   _bidMaterialSources(); a caller drawing a whole table builds it once. */
+   _bidMaterialSources(); a caller drawing a whole table builds it once.
+
+   Each entry also says how much was bought, the row's Units Purchased (or,
+   on a job row with none, its Quantity), and, for a PO delivery, which order
+   and which of its deliveries it is: the list a tap opens shows the quantity
+   beside the money, and its PO number takes the reader to that delivery on
+   the Purchase Orders tab. */
 function _bidMaterialSources() {
   const po = new Map(), inv = new Map();
   // Compared as strings: a row id comes back from the server as text while the
@@ -18480,6 +18530,10 @@ function _bidMaterialEntry(r, amount, src) {
   const viaInv = src.inv.get(id);
   const day    = _dailySortDate(r.date, '');
   const onRow  = parseFloat(r.material_cost) || 0;
+  // A delivery's row takes its Units Purchased from its PO line's Qty, and an
+  // inventory draw's from its bags. Material typed on a job row with none
+  // falls back on the row's Quantity, as the job summary lists it.
+  const qty    = parseFloat(r.units_purchased) || ((viaPO || viaInv) ? 0 : parseFloat(r.quantity)) || 0;
   let from, invoice = null;   // null: this source has no invoice # to report
   if (viaPO) {
     // Numbers are minted as PO-0001; one typed bare gets the "PO" it lacks.
@@ -18498,14 +18552,27 @@ function _bidMaterialEntry(r, amount, src) {
     from, invoice,
     supplier: String(r.supplier || (viaPO && viaPO.po.supplier) || '').trim(),
     what:     String(r.material || (viaPO && viaPO.po.title) || '').trim(),
+    // What the money bought. Null where the row gives no quantity (a lump
+    // sum, an imported cost), which the list shows as a dash, not as a zero.
+    qty: qty || null,
     amount,
     // The row's own material figure, when its imported total holds only part
     // of it — so the list can say why it differs from Daily Tracking.
     onRow: Math.abs(onRow - amount) >= 0.005 ? onRow : null,
+    // The order and the delivery line the row came off, which the list's PO
+    // number opens on the Purchase Orders tab. Null for inventory and for
+    // material typed on a job row: there is no order behind those to open.
+    po: viaPO ? { id: viaPO.po.id, line: viaPO.line.id } : null,
   };
 }
 
 function _bidMatMoney(v) { return (v < 0 ? '-$' : '$') + fmt(Math.abs(v)); }
+
+// A quantity as the list shows it: thousands grouped, to the four places a job
+// row stores at most, and no trailing zeros. '' for none.
+function _bidMatQty(q) {
+  return (q == null || !isFinite(q) || !q) ? '' : Number(q).toLocaleString('en-US', { maximumFractionDigits: 4 });
+}
 
 function _bidMatAmountText(e) {
   return _bidMatMoney(e.amount) + (e.onRow == null ? '' : ` of ${_bidMatMoney(e.onRow)} (capped by its imported Total Cost)`);
@@ -18521,7 +18588,9 @@ function _bidMaterialTip(m) {
   const lines = [`Material on this sub code: ${_bidMatMoney(m.total)} from ${n} entr${n === 1 ? 'y' : 'ies'} (part of its Actual Cost)`];
   m.entries.slice(0, BID_MAT_TIP_MAX).forEach(e => {
     const from = e.from + (e.invoice === null ? '' : e.invoice ? ' \u00b7 Inv ' + e.invoice : ' \u00b7 no invoice #');
-    lines.push([e.date || 'no date', from, e.supplier, e.what, _bidMatAmountText(e)].filter(Boolean).join(' \u00b7 '));
+    const qty  = _bidMatQty(e.qty);
+    lines.push([e.date || 'no date', from, e.supplier, e.what, qty && 'Qty ' + qty, _bidMatAmountText(e)]
+      .filter(Boolean).join(' \u00b7 '));
   });
   if (n > BID_MAT_TIP_MAX) {
     lines.push(`\u2026and ${n - BID_MAT_TIP_MAX} more. Click the tag to see them all.`);
@@ -18547,7 +18616,12 @@ function _bidMaterialTagHTML(m, projId, itemId) {
    the job at that moment and with every entry, scrolling if it is long. Its
    invoice numbers can be selected and copied, which a tooltip's cannot. It
    closes on a tap anywhere else, the ✕, Esc, a scroll, a resize, or focus
-   moving away. */
+   moving away.
+
+   Each entry is a row under named columns: its date, where it came from, the
+   supplier and what was bought, the quantity, and the amount. A PO entry's
+   number is a link, which opens that order on the Purchase Orders tab with the
+   delivery the entry came off picked out (_bidMatGoToPO). */
 let _bidMatPop = null;   // { el, btn, and the listeners that close it }
 
 function _bidMatPopToggle(btn) {
@@ -18568,6 +18642,8 @@ function _bidMatPopOpen(btn) {
   el.setAttribute('aria-label', 'Material on ' + (b.sub_code || b.cost_code));
   el.innerHTML = _bidMatPopHTML(m);
   document.body.appendChild(el);
+  // The column names stick just under the head, however tall it came out.
+  el.style.setProperty('--bmp-head-h', el.querySelector('.bmp-head').getBoundingClientRect().height + 'px');
   _bidMatPopPlace(el, btn);
   btn.setAttribute('aria-expanded', 'true');
   // The hover tooltip would only cover the panel with the same list.
@@ -18581,6 +18657,9 @@ function _bidMatPopOpen(btn) {
     focus:  e => { if (outside(e.target)) _bidMatPopClose(); },
   };
   el.querySelector('.bmp-close').onclick = () => _bidMatPopClose();
+  // The order and delivery come back out of the dataset, as the tag's own job
+  // and line do, so no id is ever written into a handler string.
+  el.querySelectorAll('.bmp-po').forEach(a => { a.onclick = e => _bidMatGoToPO(a.dataset.po, a.dataset.poLine, e); });
   document.addEventListener('pointerdown', pop.down, true);
   document.addEventListener('keydown', pop.key, true);
   document.addEventListener('scroll', pop.scroll, true);
@@ -18605,6 +18684,8 @@ function _bidMatPopClose() {
 
 function _bidMatPopHTML(m) {
   const n = m.entries.length;
+  // A PO number is a link only where there is a Purchase Orders tab to land on.
+  const canGo = _poTabReachable();
   const rows = m.entries.map(e => {
     const inv = e.invoice === null ? ''
       : e.invoice ? `<div class="bmp-sub">Inv ${_cbEsc(e.invoice)}</div>`
@@ -18612,15 +18693,68 @@ function _bidMatPopHTML(m) {
     const what = e.what ? `<div class="bmp-sub">${_cbEsc(e.what)}</div>` : '';
     const part = e.onRow == null ? ''
       : `<div class="bmp-sub">of ${_cbEsc(_bidMatMoney(e.onRow))} on the row, capped by its imported Total Cost</div>`;
+    const from = (e.po && canGo)
+      ? `<button type="button" class="bmp-po" data-po="${_cbEsc(e.po.id)}" data-po-line="${_cbEsc(e.po.line)}"`
+        + ` title="Open this order on the Purchase Orders tab">${_cbEsc(e.from)}</button>`
+      : _cbEsc(e.from);
+    const qty = _bidMatQty(e.qty);
     return `<tr><td class="bmp-date">${_cbEsc(e.date || 'no date')}</td>`
-      + `<td><div class="bmp-from">${_cbEsc(e.from)}</div>${inv}</td>`
+      + `<td><div class="bmp-from">${from}</div>${inv}</td>`
       + `<td>${_cbEsc(e.supplier || '\u2014')}${what}</td>`
+      + `<td class="bmp-qty${qty ? '' : ' bmp-none'}">${_cbEsc(qty || '\u2014')}</td>`
       + `<td class="bmp-amt">${_cbEsc(_bidMatMoney(e.amount))}${part}</td></tr>`;
   }).join('');
   return `<div class="bmp-head"><span><strong>Material ${_cbEsc(_bidMatMoney(m.total))}</strong> \u00b7 `
     + `${n} entr${n === 1 ? 'y' : 'ies'}, part of this sub code's Actual Cost</span>`
     + `<button type="button" class="bmp-close" aria-label="Close">\u2715</button></div>`
-    + `<table><tbody>${rows}</tbody></table>`;
+    + `<table><thead><tr><th scope="col">Date</th><th scope="col">Source</th><th scope="col">Supplier / Material</th>`
+    + `<th scope="col" class="bmp-num" title="Units Purchased on the delivery or job row. A job row with none shows its Quantity.">Qty</th>`
+    + `<th scope="col" class="bmp-num">Amount</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+/* Is there a Purchase Orders tab for this user to land on? Read off the tab's
+   own button, so it follows whatever hides the tab: a role that does not get
+   it, and a phone, where it goes with the other desktop-only tabs. */
+function _poTabReachable() {
+  const btn = document.querySelector('.tab-btn[data-tab="po"]');
+  return !!btn && getComputedStyle(btn).display !== 'none';
+}
+
+/* From an entry to its order: the Purchase Orders tab, on that order, with the
+   delivery the entry came off in view and picked out. The list closes first,
+   and so does the bid page it hangs over, which covers the tabs; closing that
+   sends its edits not saved yet (closeBidView). An order that has gone since
+   the list was drawn, deleted in central purchasing and polled away, leaves
+   nowhere to land: the list is read again instead, and says where the entry's
+   money is now. `click` is the click that asked, when there was one. */
+function _bidMatGoToPO(poId, lineId, click) {
+  const tag = _bidMatPop && _bidMatPop.btn;
+  const po  = (Array.isArray(purchaseOrders) ? purchaseOrders : []).find(o => o && String(o.id) === String(poId));
+  _bidMatPopClose();
+  if (!po) { if (tag && tag.isConnected) _bidMatPopOpen(tag); return; }
+  if (bidViewProjId) closeBidView();
+  openPurchaseOrder(po.id, lineId);
+  _bidMatSecondClick(click);
+}
+
+/* A double click on a PO number has a second click still to come, and it lands
+   on whatever the first one put under the pointer. On the Purchase Orders tab
+   that was, as often as not, an invoice # or a date box of the order just
+   opened: focused, its contents selected, the next key typed over them and
+   saved. So for the half second a double click can take, a press or a click
+   at that same spot is let go by. One made from the keyboard has no second
+   coming, and says so by counting no clicks. */
+function _bidMatSecondClick(first) {
+  if (!first || !first.detail) return;
+  const x = first.clientX, y = first.clientY;
+  const stop = e => {
+    if (Math.abs(e.clientX - x) > 24 || Math.abs(e.clientY - y) > 24) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  const kinds = ['mousedown', 'click', 'dblclick'];
+  kinds.forEach(k => document.addEventListener(k, stop, true));
+  setTimeout(() => kinds.forEach(k => document.removeEventListener(k, stop, true)), 500);
 }
 
 /* Under the tag, its left edge on the tag's, kept inside the window: above the
@@ -24863,6 +24997,7 @@ function _subCodeOpts(po) {
 let poFilters = {};   // { field: Set<string> } — absent key = no filter
 let poSearch = '';
 let poPage   = 0;    // current page (0-indexed), 10 POs per page
+const PO_PER_PAGE = 10;   // ...as renderPOTab draws them, and openPurchaseOrder finds an order's page
 let _pffField = null;
 let _pffPending = null;
 
@@ -25074,7 +25209,6 @@ function renderPOTab() {
     `<th style="${TH_S}${right ? ';text-align:right' : ''}">${label}</th>`;
 
   const allFilteredPOs = _poNewestFirst(applyPOFilters());
-  const PO_PER_PAGE = 10;
   const totalPages  = Math.max(1, Math.ceil(allFilteredPOs.length / PO_PER_PAGE));
   if (poPage >= totalPages) poPage = totalPages - 1;
   if (poPage < 0) poPage = 0;
@@ -25413,6 +25547,69 @@ function _poShowJobs(poId) {
   renderPOTab();
   const el = document.getElementById('po-jobs-' + poId);
   if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+}
+
+/**
+ * Show one order on the Purchase Orders tab: filters cleared, searched down
+ * to its number, on the page of the list it falls on, delivery lines open. A
+ * number is not unique across jobs, so this can leave a neighbour or two on
+ * screen — the order asked for is the one opened. Given one of its deliveries
+ * as well, as the Material list on a bid line gives (_bidMatGoToPO), that
+ * delivery is brought into view and picked out.
+ */
+function openPurchaseOrder(poId, lineId) {
+  const po = (Array.isArray(purchaseOrders) ? purchaseOrders : []).find(p => p && p.id === poId);
+  poFilters = {};
+  poSearch  = po ? String(po.po_number || '') : '';
+  // Its page of what the search leaves. An order with no number is searched
+  // down to nothing, and sits wherever its date puts it among them all.
+  const at  = po ? _poNewestFirst(applyPOFilters()).indexOf(po) : -1;
+  poPage    = at > 0 ? Math.floor(at / PO_PER_PAGE) : 0;
+  if (po) _poExpanded.add(po.id);
+  const btn = document.querySelector('.tab-btn[data-tab="po"]');
+  if (btn && activeTab !== 'po') btn.click();   // the tab's own handler draws it
+  else renderPOTab();
+  if (!po || lineId === undefined) return;
+  _poShowDelivery(po.id, lineId);
+  // And again behind that handler where it draws the tab a moment after it
+  // shows it, as Paving's and Kiewit's do so the change of tab paints first:
+  // that draw took the mark off again, on a tab left wherever it had stood.
+  setTimeout(() => { if (activeTab === 'po') _poShowDelivery(po.id, lineId); }, 0);
+}
+
+/**
+ * Bring one delivery of an order drawn on the tab into view and pick it out
+ * (.po-line-flash). The order's own row when the delivery is not there, taken
+ * off since or never named, so whoever asked still lands on the order.
+ *
+ * Where it lands: the tab from its top, search box and all, when the delivery
+ * shows from there. Further down, the order's own row goes to the top of the
+ * window with the delivery under it, so the delivery is read with the order
+ * it is on. Only a delivery too far down a long order for both is centred on
+ * its own. Centred every time, the twelfth delivery of an order already had
+ * the order's row and the column titles scrolled away above it.
+ */
+function _poShowDelivery(poId, lineId) {
+  const root = document.getElementById('po-root');
+  if (!root) return;
+  const want  = lineId == null ? '' : String(lineId);
+  const box   = want ? [...root.querySelectorAll('[data-line-id]')]
+    .find(el => el.dataset.poId === String(poId) && el.dataset.lineId === want) : null;
+  const lines = document.getElementById('po-lines-' + poId);
+  const head  = lines && lines.previousElementSibling;   // the order's own row
+  const tr    = box ? box.closest('tr') : head;
+  if (!tr) return;
+  if (box) tr.classList.add('po-line-flash');
+  window.scrollTo(0, 0);
+  // The page's header and tabs stay put over what is scrolled, so the top of
+  // what can be seen is their foot (read as _homeKeepRead reads it). And its
+  // foot is taken 72px short of the window's: the Mathis button sits there.
+  const top  = Math.max(0, ...[...document.querySelectorAll('header, .tab-bar')].map(b => b.getBoundingClientRect().bottom));
+  const foot = window.innerHeight - 72;
+  const from = (head || tr).getBoundingClientRect().top, to = tr.getBoundingClientRect().bottom;
+  if (to <= foot) return;
+  if (to - from <= foot - top) window.scrollBy(0, from - top);
+  else if (tr.scrollIntoView) tr.scrollIntoView({ block: 'center' });
 }
 
 /**
@@ -27210,7 +27407,12 @@ function _procEnsureConfigured() {
     addSupplier:  name => fctAddSupplier(name),
     isSupplierListed: name => procSupplierListed(name),
     createPurchaseOrder: seed => fctCreatePurchaseOrder(seed),
-    openPurchaseOrder:   poId => openPurchaseOrder(poId),
+    // The sheet's ↗ beside a PO number. This draws the Purchase Orders tab
+    // under the pointer, so a double click's second click landed on the order
+    // just opened: a delivery's date box took the focus, or its paperclip was
+    // pressed. The click that asked goes to _bidMatSecondClick(), which lets
+    // that second one go by, as it does for a PO number in a bid's Material list.
+    openPurchaseOrder:   (poId, click) => { openPurchaseOrder(poId); _bidMatSecondClick(click); },
     // Each line's attached documents, and the cost-code folder each section
     // of the sheet compiles them into. The files live in the Document Vault
     // (documents.js); the sheet only reads its counts and asks for it to open.
@@ -27386,23 +27588,6 @@ async function fctCreatePurchaseOrder(seed) {
     // counts as a save, so such a read is let go (see _poSaveEpoch).
     _poSaveEpoch++;
   }
-}
-
-/**
- * Show one order on the Purchase Orders tab: filters cleared, searched down
- * to its number, delivery lines open. A number is not unique across jobs, so
- * this can leave a neighbour or two on screen — the order asked for is the
- * one opened.
- */
-function openPurchaseOrder(poId) {
-  const po = (Array.isArray(purchaseOrders) ? purchaseOrders : []).find(p => p && p.id === poId);
-  poFilters = {};
-  poSearch  = po ? String(po.po_number || '') : '';
-  poPage    = 0;
-  if (po) _poExpanded.add(po.id);
-  const btn = document.querySelector('.tab-btn[data-tab="po"]');
-  if (btn && activeTab !== 'po') btn.click();   // the tab's own handler draws it
-  else renderPOTab();
 }
 
 /**
