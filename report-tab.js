@@ -109,6 +109,10 @@
      exactly as before — one write, then close. */
   function openerTab(o) {
     const win = window.open('', '_blank', o.features || undefined);
+    // Nothing in a report needs this page: no handle back to it, as a
+    // noopener tab has none. (A sent copy from the custom-report history is
+    // somebody else's HTML; it relied on this before it came here.)
+    if (win) { try { win.opener = null; } catch (e) { /* fine */ } }
     let placed = false, settled = false, cancelled = false, waiting = o.waiting;
     if (!win && o.onBlocked) o.onBlocked();
     const place = () => {

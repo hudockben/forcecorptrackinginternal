@@ -12737,9 +12737,7 @@ function _crmPrintReport(title, subtitle, cols, rows, table) {
     ? ordered.map(r => `<tr>${cols.map(c => `<td>${esc(_crmCellText(c, r))}</td>`).join('')}</tr>`).join('')
     : `<tr><td colspan="${cols.length}" style="text-align:center;padding:2rem;color:#666">Nothing to report.</td></tr>`;
 
-  const w = window.open('', '_blank');
-  if (!w) { alert('Allow pop-ups for this site to print.'); return; }
-  dwWrite(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
+  dwReportTab({ onBlocked: () => alert('Allow pop-ups for this site to print.') }).fill(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
     <style>
       @page { size: landscape; margin: 0.4in; }
       body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; color:#111; margin:0; padding:0.5rem; }
@@ -12757,7 +12755,6 @@ function _crmPrintReport(title, subtitle, cols, rows, table) {
     <table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>
     <script>window.onload=()=>{window.print();}<\/script>
     </body></html>`);
-  w.document.close();
 }
 
 /**
@@ -16762,9 +16759,7 @@ function downloadInvPDF(year, selectedMonths) {
       }).join('')}
     </div>`;
 
-  const doc = window.open('', '_blank', 'width=1100,height=800');
-  if (!doc) return;
-  dwWrite(doc, `<!DOCTYPE html><html><head><meta charset="utf-8">
+  dwReportTab({ features: 'width=1100,height=800' }).fill(`<!DOCTYPE html><html><head><meta charset="utf-8">
   <title>Rubber Infill Inventory — ${year}</title>
   <style>
     body { font-family: Arial, sans-serif; font-size: 11px; color: #111; background: #fff; padding: 1.5rem; }
@@ -16792,7 +16787,6 @@ function downloadInvPDF(year, selectedMonths) {
   ${breakdownHTML}
   <script>window.onload=function(){window.print();}<\/script>
   </body></html>`);
-  doc.document.close();
 }
 
 let _invPDFYear = null;
@@ -30627,9 +30621,7 @@ function exportEquipPDF() {
   <script>window.onload=()=>{window.print();}<\/script>
   </body></html>`;
 
-  const win = window.open('', '_blank');
-  dwWrite(win, html);
-  win.document.close();
+  dwReportTab({}).fill(html);
 }
 
 /* ═══════════════════════════════════════════
@@ -32134,8 +32126,7 @@ function _printSoEDetail(detId) {
   const innerHtml = td.innerHTML;
   const dateStr   = new Date().toLocaleDateString('en-US', { year:'numeric', month:'long', day:'numeric' });
 
-  const win = window.open('', '_blank');
-  dwWrite(win, `<!DOCTYPE html><html><head><meta charset="utf-8">
+  dwReportTab({}).fill(`<!DOCTYPE html><html><head><meta charset="utf-8">
   <title>Scale of Economy Detail</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -32171,7 +32162,6 @@ function _printSoEDetail(detId) {
   ${innerHtml}
   <script>window.onload = () => { window.print(); }<\/script>
   </body></html>`);
-  win.document.close();
 }
 
 function _toggleSoEDetail(detId, row) {
@@ -34020,9 +34010,7 @@ function exportBidPDF(projId, selectedCostCodes = null, opts = {}) {
   if (opts && opts.returnHtml) {
     return { html: _html, name, jobNo };
   }
-  const win = window.open('', '_blank');
-  dwWrite(win, _html);
-  win.document.close();
+  dwReportTab({}).fill(_html);
   return null;
 }
 
@@ -35053,9 +35041,7 @@ function printFinancials() {
     (finFilters.q || '').trim() ? 'Search: "' + esc2(finFilters.q.trim()) + '"' : '',
   ].filter(Boolean).join(' · ');
 
-  const win = window.open('', '_blank');
-  if (!win) { alert('Your browser blocked the print window. Allow pop-ups for this site and try again.'); return; }
-  dwWrite(win, `<!DOCTYPE html><html><head><meta charset="utf-8">
+  dwReportTab({ onBlocked: () => alert('Your browser blocked the print window. Allow pop-ups for this site and try again.') }).fill(`<!DOCTYPE html><html><head><meta charset="utf-8">
   <title>Financials — ${esc2(_finDivisionLabel())}</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -35110,7 +35096,6 @@ function printFinancials() {
   <p class="note">Projected Profit is contract value minus projected final cost. GP Earned to Date is the contract earned so far (cost to date over projected cost) less cost to date — blank until a job has spend, contract minus final cost once it is complete.${t.noContract ? ` ${t.noContract} job${t.noContract === 1 ? ' has' : 's have'} no contract amount and ${t.noContract === 1 ? 'is' : 'are'} excluded from both profit totals.` : ''} Net Profit is invoiced less actual cost. Bonus Amount is ${b.share}% of the net profit left after ${b.overhead}% overhead and the ${b.target}% profit target come off the invoiced amount; a job below that line shows a negative bonus, which nets against the total. Man Hours leave out travel. OT Hours are payroll's: each employee's hours past 40 in a Monday–Sunday week, credited to the job they were worked on and added up over every week${_finOtState === 'ready' ? '' : ' (not available for this printout)'}.${t.noInvoice ? ` ${t.noInvoice} job${t.noInvoice === 1 ? ' has' : 's have'} nothing invoiced yet and ${t.noInvoice === 1 ? 'is' : 'are'} left out of the Net Profit and Bonus totals.` : ''}${ranged ? ` The date range keeps the jobs with a daily entry or an invoice dated inside it; every other column is the whole job. Actual in Range is the cost of just the entries dated inside the range, Invoiced in Range what was billed on the invoices dated inside it, and Net in Range the one less the other.${t.noDateJobs ? ` ${t.noDateJobs} job${t.noDateJobs === 1 ? ' carries' : 's carry'} ${_invMoney(t.noDateInv)} invoiced with no date, which is in no range.` : ''}` : ''}${filterNote ? ' Totals cover the filtered rows only.' : ''}</p>
   <script>window.onload = () => { window.print(); }<\/script>
   </body></html>`);
-  win.document.close();
 }
 
 /* ── Custom Reporting ─────────────────────────────────────────────────────
@@ -36011,10 +35996,7 @@ function exportSubCodePDF() {
   <script>window.onload=()=>{window.print();}<\/script>
   </body></html>`;
 
-  const win = window.open('', '_blank');
-  if (!win) { alert('Pop-up blocked — please allow pop-ups for this site and try again.'); return; }
-  dwWrite(win, html);
-  win.document.close();
+  dwReportTab({ onBlocked: () => alert('Pop-up blocked — please allow pop-ups for this site and try again.') }).fill(html);
 }
 
 function _updateCostFilterButtons() {
@@ -36699,9 +36681,7 @@ function exportCrewSignInPDF(date) {
   <script>window.onload=()=>{window.print();}<\/script>
   </body></html>`;
 
-  const win = window.open('', '_blank');
-  dwWrite(win, html);
-  win.document.close();
+  dwReportTab({}).fill(html);
 }
 
 function openDailySummaryReport() {
@@ -37057,9 +37037,7 @@ function exportDailySummaryPDF(projVal, startDate, endDate, opts) {
   if (_returnHtml) {
     return { html: _html, titleStr, startDate, endDate, projVal };
   }
-  const win = window.open('', '_blank');
-  dwWrite(win, _html);
-  win.document.close();
+  dwReportTab({}).fill(_html);
   return null;
 }
 
@@ -38769,9 +38747,7 @@ function _sePrint() {
 
   const dateStr = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
   const projLabel = _seProjName ? esc2(_seProjName) : 'Untitled Project';
-  const win = window.open('', '_blank');
-  if (!win) { alert('Pop-up blocked — allow pop-ups to export the schedule.'); return; }
-  dwWrite(win, `<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>Project Schedule</title>
+  dwReportTab({ onBlocked: () => alert('Pop-up blocked — allow pop-ups to export the schedule.') }).fill(`<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>Project Schedule</title>
   <style>
     *{box-sizing:border-box;margin:0;padding:0;font-family:Arial,Helvetica,sans-serif}
     body{color:#111;background:#fff;padding:0.6cm 0.7cm}
@@ -38845,7 +38821,6 @@ function _sePrint() {
     </div>
     <script>window.onload=function(){window.print();}<\/script>
   </body></html>`);
-  win.document.close();
 }
 
 
@@ -39200,8 +39175,7 @@ function exportProdSubCodePDF(panelId, projName, cc, sc) {
 
   const dateStr = new Date().toLocaleDateString('en-US', { year:'numeric', month:'long', day:'numeric' });
 
-  const win = window.open('', '_blank');
-  dwWrite(win, `<!DOCTYPE html>
+  dwReportTab({}).fill(`<!DOCTYPE html>
 <html><head>
   <meta charset="UTF-8"/>
   <title>${projName} — ${cc} / ${sc} Production Report</title>
@@ -39228,7 +39202,6 @@ function exportProdSubCodePDF(panelId, projName, cc, sc) {
   ${tableHtml}
   <script>window.onload = function(){ window.print(); }<\/script>
 </body></html>`);
-  win.document.close();
 }
 
 let bidFilters = {};
@@ -41807,9 +41780,7 @@ function printDailyPMReport(opts) {
     return { html, projId, projName, jobNum };
   }
 
-  const win = window.open('', '_blank');
-  dwWrite(win, html);
-  win.document.close();
+  dwReportTab({}).fill(html);
   return null;
 }
 
@@ -42057,9 +42028,7 @@ async function printSchedulePDF() {
   <script>window.onload = () => { window.print(); }<\/script>
   </body></html>`;
 
-  const win = window.open('', '_blank');
-  dwWrite(win, html);
-  win.document.close();
+  dwReportTab({}).fill(html);
 }
 
 /* ── Gantt Chart Modal (interactive) ────────────────────────────────────── */
@@ -42758,9 +42727,7 @@ function printGanttPDF() {
   <script>window.onload = () => { window.print(); }<\/script>
   </body></html>`;
 
-  const win = window.open('', '_blank');
-  dwWrite(win, html);
-  win.document.close();
+  dwReportTab({}).fill(html);
 }
 
 /* ── AI Insights ─────────────────────────────────────────────────────────── */
@@ -45746,9 +45713,7 @@ function _csExportPdf() {
     </div>
     <div class="kpis">${kpis}</div>`;
 
-  const win = window.open('', '_blank');
-  if (!win) { alert('Pop-up blocked — allow pop-ups to export the schedule.'); return; }
-  dwWrite(win, `<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>Construction Schedule — ${esc(titleTxt)}</title>
+  dwReportTab({ onBlocked: () => alert('Pop-up blocked — allow pop-ups to export the schedule.') }).fill(`<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>Construction Schedule — ${esc(titleTxt)}</title>
   <style>
     :root{--border:#d5d8dd;--muted:#666;--fg:#111;--surface:#f4f4f4;--red:#dc2626;--blue:#16a34a}
     *{box-sizing:border-box;margin:0;padding:0;font-family:Arial,Helvetica,sans-serif}
@@ -45800,7 +45765,6 @@ function _csExportPdf() {
     </div>
     <script>window.onload=function(){window.print();}<\/script>
   </body></html>`);
-  win.document.close();
 }
 
 /* ── Email the schedule — reuses the shared report-email modal ────────────── */

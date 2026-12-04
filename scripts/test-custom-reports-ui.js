@@ -9,7 +9,8 @@
  * builder, the live preview, saving, and the Print / Email / Excel buttons.
  * Here it is driven in jsdom the way a user drives it — clicks, ticks and
  * typing, through the real delegated listeners — with the REAL engine
- * (custom-reports-engine.js) and report-branding.js loaded first, and
+ * (custom-reports-engine.js), report-branding.js and report-tab.js loaded
+ * first, and
  * /api/custom-reports answered by an in-memory stand-in that keeps the API's
  * rules (per-scope unique names, optimistic versions, soft delete, restore,
  * the run log). Nothing is stubbed between the UI and the engine, so a figure
@@ -51,6 +52,7 @@ const PREVIEW_WAIT = 320;   // the builder redraws the preview 250 ms after the 
 const ROOT     = path.resolve(__dirname, '..');
 const ENGINE   = fs.readFileSync(path.join(ROOT, 'custom-reports-engine.js'), 'utf8');
 const BRANDING = fs.readFileSync(path.join(ROOT, 'report-branding.js'), 'utf8');
+const REPORT_TAB = fs.readFileSync(path.join(ROOT, 'report-tab.js'), 'utf8');
 // CR_UI_FILE points the suite at another copy of the builder — used to prove
 // the checks catch a deliberately broken one without touching the repo file.
 const UI       = fs.readFileSync(process.env.CR_UI_FILE || path.join(ROOT, 'custom-reports.js'), 'utf8');
@@ -410,6 +412,11 @@ function boot(o) {
   window.eval(BRANDING);
   const realDw = window.dwWrite;
   window.dwWrite = (w, ...c) => { h.dwCalls.push(c.join('')); return realDw(w, ...c); };
+  // Print, the full preview and a sent copy open through dwReportTab. jsdom
+  // has no BroadcastChannel, so it opens them the old way, window.open('')
+  // and a write — the stand-in pop-ups above record it — and writes through
+  // dwWrite, so h.dwCalls sees what it brands.
+  window.eval(REPORT_TAB);
   window.eval(UI);
 
   h.cfg = Object.assign({

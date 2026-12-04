@@ -6820,19 +6820,18 @@
    * Print / PDF: the rows shown (search and filters apply; a folded section
    * prints whole), in their sections, as a light page in a new window that
    * opens the print dialog — where "Save as PDF" makes the file, the way
-   * every other report on the page does. Written through dwWrite, so it
-   * carries the DataWatch header like them (report-branding.js).
+   * every other report on the page does. Branded on the way in, so it
+   * carries the DataWatch header like them (report-branding.js), and opened
+   * as a tab of its own (dwReportTab, report-tab.js), so its print dialog
+   * does not freeze this page.
    */
   function printRows() {
     if (st.loadState !== 'ok') return;
     const ctx = makeCtx();
     if (exportBlocked(ctx)) return;
     // Opened here, in the click, or the browser blocks it as a pop-up.
-    const win = window.open('', '_blank');
-    if (!win) { toast('Allow pop-ups for this site to print or save a PDF.', 'error'); return; }
-    const write = typeof window.dwWrite === 'function' ? window.dwWrite : (w, ...c) => w.document.write(...c);
-    write(win, buildPrintHtml(ctx));
-    win.document.close();
+    dwReportTab({ title: 'Procurement', onBlocked: () => toast('Allow pop-ups for this site to print or save a PDF.', 'error') })
+      .fill(buildPrintHtml(ctx));
   }
 
   function buildPrintHtml(ctx, { printedAt = new Date() } = {}) {

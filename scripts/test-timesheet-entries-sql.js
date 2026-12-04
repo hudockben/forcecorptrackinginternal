@@ -54,33 +54,25 @@ function makeSql(c) {
   };
 }
 
+// The REAL api/lib/auth.js, with only requireAuth replaced: it reads the
+// caller's account from the database, and here the caller is whichever payload
+// a step hands to call(). Everything that decides what that caller may do —
+// hasDivisionAccess, payrollAccess (canApprove, the gate on every money path),
+// accessFromRow, PAYROLL_CODER_LEVEL — is the code the server runs, so the
+// scoping and approval assertions below test the permission checks that exist.
+//
+// The payloads give their grants the way a signed-in account carries them:
+// divisionRoles.payroll 'level3' approves, 'level2' is a coder who may not.
+// A hand-written copy of payrollAccess here once read a payrollAdmin flag no
+// real payload carries, and every approval in this suite answered 403.
 let AUTH = null;
+const realAuthPath = path.resolve(__dirname, '..', 'api', 'lib', 'auth.js');
 const origLoad = Module._load;
-Module._load = function (request) {
+Module._load = function (request, parent) {
   if (request === '@neondatabase/serverless') return { neon: () => makeSql(client) };
-  if (request === './lib/auth') {
-    return {
-      // Payroll's grant is two answers — see payrollAccess in api/lib/auth.js.
-      // Mirrored here rather than stubbed to a constant: canApprove is what
-      // every money path gates on, and a stub that always said yes would let
-      // the coder tests pass without any of it being enforced.
-      //   payrollAdmin  → holds payroll
-      //   payrollCoder  → holds it as a CODER: may propose, may not approve
-      payrollAccess: (p) => {
-        const canCode = !!(p && p.payrollAdmin);
-        const isCoder = canCode && !!p.payrollCoder;
-        return { canCode, canApprove: canCode && !isCoder, isCoder };
-      },
-      requireAuth: () => AUTH,
-      requireDivision: () => null,
-      // Mirror the real gate rather than always saying yes, so the scoping
-      // assertions below are testing a permission check that exists.
-      hasDivisionAccess: (p, area) => {
-        if (!p) return false;
-        if (p.isPlatformAdmin) return true;
-        return !!(p.divisionRoles && p.divisionRoles[area] && p.divisionRoles[area] !== 'no_access');
-      },
-    };
+  if (request === './lib/auth' && parent && /timesheet-entries\.js$/.test(parent.filename || '')) {
+    const real = origLoad.call(this, realAuthPath, parent);
+    return Object.assign({}, real, { requireAuth: () => AUTH });
   }
   return origLoad.apply(this, arguments);
 };
@@ -304,14 +296,22 @@ async function theMachinesNamedSurviveTheRoundTrip() {
       && stored.equipment_used[0].name === 'Roller' && Number(stored.equipment_used[0].hours) === 7,
     JSON.stringify(stored.equipment_used));
 
+  // Payroll edits a day once it has been handed in: the PUT lets payroll touch
+  // a submitted or approved entry, never somebody's draft. Without the submit
+  // every edit below was refused, and the first check passed only because
+  // nothing had changed.
+  const handedIn = await call('POST', { action: 'submit', id: rid }, {}, FIELD);
+  assert('  the day is submitted for payroll', handedIn.statusCode === 200, JSON.stringify(handedIn.body));
+
   // Payroll's Edit Entry modal: it edits the day and sends no equipment_used.
-  await call('PUT', { id: rid }, {
+  const edited = await call('PUT', { id: rid }, {
     entry_type: 'daily', work_date: '2026-08-20', division: 'paving',
     job_id: '26019', job_label: 'Punxsy Storage Lot',
     start_time: '06:30', end_time: '15:30',
     lunch_break: false, operated_equipment: true,
     supervisor_id: 3, supervisor_name: 'Steve Travis', notes: '',
   }, ADMIN);
+  assert('payroll\'s edit goes through', edited.statusCode === 200, JSON.stringify(edited.body));
   const kept = (await client.query(
     `SELECT start_time, equipment_used FROM timesheet_entries WHERE id=$1`, [rid])).rows[0];
   assert('an edit that never mentions them keeps them, hours and all',
@@ -323,31 +323,35 @@ async function theMachinesNamedSurviveTheRoundTrip() {
 
   // Answering No takes them with it — a row claiming no equipment while naming
   // an excavator is a row nobody can price.
-  await call('PUT', { id: rid }, Object.assign({}, RAN, {
+  const turnedOff = await call('PUT', { id: rid }, Object.assign({}, RAN, {
     operated_equipment: false, equipment_used: undefined,
   }), ADMIN);
+  assert('  (the No goes through)', turnedOff.statusCode === 200, JSON.stringify(turnedOff.body));
   const off = (await client.query(
     `SELECT operated_equipment, equipment_used FROM timesheet_entries WHERE id=$1`, [rid])).rows[0];
   assert('turning the answer off clears the machines',
     off.operated_equipment === false && off.equipment_used == null, JSON.stringify(off));
 
   // Present still wins — this is how the operator's own form clears a mistake.
-  await call('PUT', { id: rid }, Object.assign({}, RAN, {
+  const named = await call('PUT', { id: rid }, Object.assign({}, RAN, {
     equipment_used: [{ name: 'Excavator', hours: 8 }],
   }), ADMIN);
-  await call('PUT', { id: rid }, Object.assign({}, RAN, { equipment_used: [] }), ADMIN);
+  const emptied = await call('PUT', { id: rid }, Object.assign({}, RAN, { equipment_used: [] }), ADMIN);
+  assert('  (both edits go through)', named.statusCode === 200 && emptied.statusCode === 200,
+    JSON.stringify([named.body, emptied.body]));
   const blanked = (await client.query(
     `SELECT equipment_used FROM timesheet_entries WHERE id=$1`, [rid])).rows[0];
   assert('sending an empty list still clears them',
     blanked.equipment_used == null, JSON.stringify(blanked));
 
   // And the normalizer's rules hold over the wire, not just in a unit test.
-  await call('PUT', { id: rid }, Object.assign({}, RAN, {
+  const messy = await call('PUT', { id: rid }, Object.assign({}, RAN, {
     equipment_used: [
       { name: '  Roller  ', hours: 4 }, { name: 'roller', hours: 2.5 },
       { name: '', hours: 3 }, { name: 'Excavator', hours: null },
     ],
   }), ADMIN);
+  assert('  (the untidy list goes through)', messy.statusCode === 200, JSON.stringify(messy.body));
   const tidied = (await client.query(
     `SELECT equipment_used FROM timesheet_entries WHERE id=$1`, [rid])).rows[0];
   assert('blanks drop, one machine named twice stays one, and its hours add up',

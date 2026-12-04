@@ -363,6 +363,31 @@ section('projected cost');
     near(labProj, WAGES * 2), labProj);
 }
 
+// The job with a line of every shape a line's codes can take beside its own.
+// A wildcard line takes pieces under other codes too, so whether the Weiler
+// moves depends on it: never onto more lines than took it where it was booked
+// (see "a move never counts the machine more times…"). The Equipment sub code
+// under any code (w2) puts the Equipment side on three lines — b2, the whole
+// code, w2 — against two for Labor — b1, the whole code. With `laborToo`, the
+// Labor sub code under any code (w5) evens them at three, and the Weiler moves;
+// without it, it stays on Labor.
+function wildcardJob(laborToo) {
+  const p = job();
+  p.bidItems.push(
+    { id: 'w1', cost_code: CC,  sub_code: '',  unit: 'LS', quantity: '1', unit_cost: '1' },   // the whole cost code
+    { id: 'w2', cost_code: '',  sub_code: EQP, unit: 'LS', quantity: '1', unit_cost: '1' },   // the sub code, under any code
+    { id: 'w3', cost_code: '',  sub_code: '',  unit: 'LS', quantity: '1', unit_cost: '1' },   // nothing
+    { id: 'w4', cost_code: SUP, sub_code: LAB, unit: 'LS', quantity: '1', unit_cost: '1' });  // the pair
+  if (laborToo) {
+    p.bidItems.push({ id: 'w5', cost_code: '', sub_code: LAB, unit: 'LS', quantity: '1', unit_cost: '1' });   // Labor, under any code
+  }
+  p.dailyRows.push(
+    { id: 'z1', date: '2026-11-07', cost_code: SUP, sub_code: EQP, rate: '10', labor_hours: '2', quantity: '7' },
+    // No Equipment line under SUP: this row's machine stays on its Labor line.
+    { id: 'z2', date: '2026-11-07', cost_code: SUP, sub_code: LAB, rate: '10', labor_hours: '1', equip_unit_cost: '5', equip_hours: '1', quantity: '3' });
+  return p;
+}
+
 section('projected cost reads every line off one walk of the job');
 {
   // projectedCostForProject adds the pieces up once (_bidCodeTotals) instead of
@@ -374,18 +399,10 @@ section('projected cost reads every line off one walk of the job');
     rate: '45', labor_hours: '0.5', equipment: 'Pickup', equip_unit_cost: '35', equip_hours: '0.5' });
   const imp = job();
   imp.dailyRows.find(r => r.id === 'r3').total_cost = '500';
-  const wild = job();
-  wild.bidItems.push(
-    { id: 'w1', cost_code: CC,  sub_code: '',  unit: 'LS', quantity: '1', unit_cost: '1' },   // the whole cost code
-    { id: 'w2', cost_code: '',  sub_code: EQP, unit: 'LS', quantity: '1', unit_cost: '1' },   // the sub code, under any code
-    { id: 'w3', cost_code: '',  sub_code: '',  unit: 'LS', quantity: '1', unit_cost: '1' },   // nothing
-    { id: 'w4', cost_code: SUP, sub_code: LAB, unit: 'LS', quantity: '1', unit_cost: '1' });
-  wild.dailyRows.push(
-    { id: 'z1', date: '2026-11-07', cost_code: SUP, sub_code: EQP, rate: '10', labor_hours: '2', quantity: '7' },
-    // No Equipment line under SUP: this row's machine stays on its Labor line.
-    { id: 'z2', date: '2026-11-07', cost_code: SUP, sub_code: LAB, rate: '10', labor_hours: '1', equip_unit_cost: '5', equip_hours: '1', quantity: '3' });
+  const wild = wildcardJob(true), kept = wildcardJob(false);
   const cases = [['the job', job(), false], ['a Travel-stamped Labor row', tv, false], ['an imported total', imp, false],
-    ['the PV preview', job(), true], ['every wildcard', wild, false]];
+    ['the PV preview', job(), true], ['every wildcard, through the split', wild, false],
+    ['every wildcard, the machine kept on Labor', kept, false]];
   for (const [label, p, pv] of cases) {
     t.set([p]); t.pv(pv, pv ? 70 : 0);
     const totals = t._bidCodeTotals(p);
@@ -395,21 +412,38 @@ section('projected cost reads every line off one walk of the job');
     t.pv(false, 0);
   }
   t.set([wild]);
+  assert('the Weiler moves beside every wildcard once Labor\'s lines match Equipment\'s',
+    near(line$(wild, LAB), WAGES) && near(line$(wild, EQP), 765), `${line$(wild, LAB)} / ${line$(wild, EQP)}`);
   assert('…the wildcards read what they should: the whole code, the sub code under both codes, nothing, the pair',
     near(t.actualForBidItem(wild.bidItems[5], wild.id), rowsTotal(job()))
       && near(t.actualForBidItem(wild.bidItems[6], wild.id), 765 + 20) && t.runningQtyForBidItem(wild.bidItems[6], wild.id) === 7
       && t.actualForBidItem(wild.bidItems[7], wild.id) === 0
       && near(t.actualForBidItem(wild.bidItems[8], wild.id), 15) && t.runningQtyForBidItem(wild.bidItems[8], wild.id) === 3,
     wild.bidItems.slice(5).map(b => t.actualForBidItem(b, wild.id)).join(' / '));
+  assert('…and Labor under any code reads both codes\' Labor, the Weiler gone from it',
+    near(t.actualForBidItem(wild.bidItems[9], wild.id), WAGES + 15) && t.runningQtyForBidItem(wild.bidItems[9], wild.id) === 3523 + 3,
+    `${t.actualForBidItem(wild.bidItems[9], wild.id)} / ${t.runningQtyForBidItem(wild.bidItems[9], wild.id)}`);
+  t.set([kept]);
+  assert('without Labor under any code the Weiler stays on Labor: on Equipment it would count once more than where it was booked',
+    near(line$(kept, LAB), WAGES + 765) && line$(kept, EQP) === 0, `${line$(kept, LAB)} / ${line$(kept, EQP)}`);
+  assert('…so the wildcards read: the whole code, the sub code under SUP alone, nothing, the pair',
+    near(t.actualForBidItem(kept.bidItems[5], kept.id), rowsTotal(job()))
+      && near(t.actualForBidItem(kept.bidItems[6], kept.id), 20) && t.runningQtyForBidItem(kept.bidItems[6], kept.id) === 7
+      && t.actualForBidItem(kept.bidItems[7], kept.id) === 0
+      && near(t.actualForBidItem(kept.bidItems[8], kept.id), 15) && t.runningQtyForBidItem(kept.bidItems[8], kept.id) === 3,
+    kept.bidItems.slice(5).map(b => t.actualForBidItem(b, kept.id)).join(' / '));
   // And the job's projected cost is the line-by-line sum, one walk per line.
-  const byLine = wild.bidItems.reduce((s, b) => {
-    const q = parseFloat(b.quantity) || 0;
-    return s + t.projForBidItem(b, t.actualForBidItem(b, wild.id), t.runningQtyForBidItem(b, wild.id), q,
-      q * (parseFloat(b.unit_cost) || 0), !!b.is_complete);
-  }, 0);
-  const want = Math.max(byLine + t.offBidForProject(wild).total, rowsTotal(wild));
-  assert('the projected cost is what walking it one line at a time gives', t.projectedCostForProject(wild) === want,
-    `${t.projectedCostForProject(wild)} vs ${want}`);
+  for (const [label, p] of [['through the split', wild], ['the machine kept on Labor', kept]]) {
+    t.set([p]);
+    const byLine = p.bidItems.reduce((s, b) => {
+      const q = parseFloat(b.quantity) || 0;
+      return s + t.projForBidItem(b, t.actualForBidItem(b, p.id), t.runningQtyForBidItem(b, p.id), q,
+        q * (parseFloat(b.unit_cost) || 0), !!b.is_complete);
+    }, 0);
+    const want = Math.max(byLine + t.offBidForProject(p).total, rowsTotal(p));
+    assert(`every wildcard, ${label}: the projected cost is what walking it one line at a time gives`,
+      t.projectedCostForProject(p) === want, `${t.projectedCostForProject(p)} vs ${want}`);
+  }
 }
 
 // ── Past average ────────────────────────────────────────────────────────────
@@ -550,6 +584,25 @@ const report = require(path.join(ROOT, 'api/executive/report.js'));
     const ftv = (await report.buildFinancials(fakeSql(groupRows(tv.id, tv.dailyRows)), 'C', 'paving', [tv])).perProject.get(tv.id);
     assert('a Travel-stamped Labor row: the Executive projection still matches the page',
       near(ftv.projected, t.projectedCostForProject(tv)), `${ftv.projected} vs ${t.projectedCostForProject(tv)}`);
+
+    // Wildcard lines decide whether the Weiler moves (wildcardJob); the report
+    // has to decide it the same way, or its projection parts from the page's.
+    for (const [label, w] of [['through the split', wildcardJob(true)], ['the machine kept on Labor', wildcardJob(false)]]) {
+      t.set([w]);
+      const fw = (await report.buildFinancials(fakeSql(groupRows(w.id, w.dailyRows)), 'C', 'paving', [w])).perProject.get(w.id);
+      assert(`every wildcard, ${label}: the Executive projection and off-bid match the page`,
+        near(fw.projected, t.projectedCostForProject(w)) && near(fw.offBid, t.offBidForProject(w).total),
+        `${fw.projected} vs ${t.projectedCostForProject(w)}; off-bid ${fw.offBid} vs ${t.offBidForProject(w).total}`);
+      // Line by line too: here a move shifts as much onto */Equipment's
+      // projection as it takes off Labor's, so the job's total alone would not
+      // tell a report that split from one that did not.
+      const g = report.pavingEquipToEquipLine(groupRows(w.id, w.dailyRows).map(x => ({ cost_code: x.cost_code,
+        sub_code: x.sub_code, actual: x.actual, rangeActual: 0, rangeRows: 0, rqty: x.rqty, equipActual: x.equip_actual })), w.bidItems);
+      const at = sc => g.filter(x => x.cost_code === CC && x.sub_code === sc).reduce((s, x) => s + x.actual, 0);
+      assert(`every wildcard, ${label}: the report moves the Weiler where the page does`,
+        near(at(LAB), line$(w, LAB)) && near(at(EQP), line$(w, EQP)),
+        `Labor ${at(LAB)} vs ${line$(w, LAB)}; Equipment ${at(EQP)} vs ${line$(w, EQP)}`);
+    }
 
     const q = job(); q.bidItems = q.bidItems.filter(b => b.sub_code !== LAB); t.set([q]);
     const fq = (await report.buildFinancials(fakeSql(groupRows(q.id, q.dailyRows)), 'C', 'paving', [q])).perProject.get(q.id);

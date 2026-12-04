@@ -153,6 +153,12 @@ const fallbackChecks = (async () => {
     assert('brand: false writes the HTML exactly as given', log.join('|') === 'write:<p>raw</p>|close', log.join('|'));
   }
   {
+    const { win, w } = standIn();
+    w.opener = win;
+    win.dwReportTab({ brand: false }).fill('<p>raw</p>');
+    assert('the window keeps no handle back to the app, as a noopener tab has none', w.opener === null);
+  }
+  {
     const { win, w, log } = standIn();
     const t = win.dwReportTab({});
     t.close();

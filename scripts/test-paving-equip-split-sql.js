@@ -41,8 +41,12 @@ function assert(label, cond, detail) {
 const near = (a, b) => Math.abs(a - b) < 0.005;
 
 // ── The page, lifted ────────────────────────────────────────────────────────
-const LIFT = ['calcDaily', 'dailyRowCost', '_bidEachCostPiece', 'actualForBidItem', 'runningQtyForBidItem',
-  'offBidForProject', 'projIsDone', 'projForBidItem', 'projectedCostForProject'];
+// Everything the lifted functions call, in the order test-paving-equip-split.js
+// lifts them: projectedCostForProject prices every line off one walk of the
+// job (_bidCodeTotals), and the walk and the line matching both read each code
+// through _codeKey.
+const LIFT = ['calcDaily', 'dailyRowCost', '_codeKey', '_bidLineMatcher', '_bidEachCostPiece', '_bidCodeTotals',
+  'actualForBidItem', 'runningQtyForBidItem', 'offBidForProject', 'projIsDone', 'projForBidItem', 'projectedCostForProject'];
 const ctx = vm.createContext({ console });
 vm.runInContext([
   SRC.slice(SRC.indexOf('const HAUL_FIELD_TYPE_RE ='), SRC.indexOf('\n', SRC.indexOf('const HAUL_FIELD_TYPE_RE ='))),
