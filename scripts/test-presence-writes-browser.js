@@ -18,12 +18,14 @@
  * read the server refused or that never reached it, and signing out did it
  * the same way. A refresh whose read failed also cleared the list on screen.
  *
- * Checked on all seven pages, over a stub server holding two other users: the
- * write made on load keeps them, and the list shows them at once; after a read
- * that is refused, or that never arrives, the heartbeat and signing out write
- * nothing and the list keeps showing them; signing out over a good read takes
- * this user out and keeps the others; and a stored value that is not a record
- * at all (a list, a string) is replaced by one that holds this user.
+ * Checked on all seven pages, over a stub server holding two other users and
+ * this user's own entry from an earlier visit: the write made on load keeps
+ * the others and freshens this user's entry, and the list shows the others at
+ * once; after a read that is refused, or that never arrives, the heartbeat and
+ * signing out write nothing and the list keeps showing them; signing out over
+ * a good read takes this user out and keeps the others; and a stored value
+ * that is not a record at all (a list, a string) is replaced by one that holds
+ * this user.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -67,20 +69,26 @@ const ME = '7';
 const ADMIN = { id: 7, userId: 7, username: 'office', role: 'admin', companyCode: 'FCT', companyName: 'Force Corp',
   isPlatformAdmin: true, allowedDivisions: DIVS, divisionRoles: Object.fromEntries(DIVS.map(d => [d, 'admin'])) };
 
-// The two other users signed in elsewhere, as the stub holds them.
+// The two other users signed in elsewhere, as the stub holds them, and this
+// user's own entry from an earlier visit: a write must freshen it, and signing
+// out must take it out (a write that only put back what it read would not).
 const OTHERS = ts => ({
   u1: { username: 'ann', initials: 'AL', color: '#3498db', ts },
   u2: { username: 'bob', initials: 'BK', color: '#2ecc71', ts },
 });
+const STORED = ts => ({ ...OTHERS(ts), [ME]: { username: 'office', initials: 'OLD', color: '#000000', ts: ts - 60000 } });
 const keepsOthers = v => !!v && typeof v === 'object' && !Array.isArray(v)
   && ['u1', 'u2'].every(k => v[k] && v[k].username === OTHERS(0)[k].username && v[k].initials === OTHERS(0)[k].initials);
 const hasMe = v => !!v && typeof v === 'object' && !!v[ME] && v[ME].username === 'office';
+// This user's entry as the page writes it, not the one the stub held.
+const freshMe = (v, since) => hasMe(v) && v[ME].initials === 'OF' && v[ME].ts >= since;
 
 async function run(browser, { file, division }) {
   console.log(`\n${file}`);
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
   const errors = [];
   const puts = [];   // the value of each PUT to fct_presence, in order
+  let gets = 0;      // reads of fct_presence the stub has answered
   // What a read of fct_presence meets: the record, a refusal, no answer, or a
   // stored value that is not a record.
   let mode = 'ok';
@@ -112,11 +120,12 @@ async function run(browser, { file, division }) {
         puts.push(v);
         return json({ ok: true });
       }
+      gets++;
       if (mode === 'refused') return json({ error: 'down for maintenance' }, 500);
       if (mode === 'unreached') return route.abort('connectionrefused').catch(() => {});
       if (mode === 'list') return json({ value: [1, 2], updated_at: null });
       if (mode === 'text') return json({ value: 'not a record', updated_at: null });
-      return json({ value: OTHERS(Date.now()), updated_at: null });
+      return json({ value: STORED(Date.now()), updated_at: null });
     }
     if (p === '/api/data/_batch') return json({ values: {} });
     if (p === '/api/data/_keys') return json({ prefix: u.searchParams.get('prefix') || '', ids: [] });
@@ -133,13 +142,14 @@ async function run(browser, { file, division }) {
   const canSignOut = () => page.evaluate(() => typeof window._presenceRemoveSelf === 'function');
   const signOut = () => page.evaluate(() => window._presenceRemoveSelf());
 
+  const t0 = Date.now();
   await page.goto((await BASE) + '/' + file);
   await page.waitForFunction(() => document.readyState === 'complete' && window.__beats.length > 0, null, { timeout: 15000 });
 
   // ── On load ──
   await until(() => puts.length > 0, 6000);
   const first = puts[0];
-  ok('on load, the page writes this user into the record', hasMe(first), JSON.stringify(first));
+  ok('on load, the page writes this user into the record, freshened', freshMe(first, t0), JSON.stringify(first && first[ME]));
   ok('  and keeps both other users in it', keepsOthers(first), JSON.stringify(first));
   await page.waitForFunction(() => document.querySelectorAll('#online-users .user-avatar').length === 2, null, { timeout: 3000 }).catch(() => {});
   let seen = await listed();
@@ -148,10 +158,14 @@ async function run(browser, { file, division }) {
   // ── A read that fails ──
   for (const [m, label] of [['refused', 'refused by the server'], ['unreached', 'that never reaches the server']]) {
     mode = m;
-    const n = puts.length;
+    const n = puts.length, g = gets;
     await beat();
+    // tracker, paving and kiewit-pinetree start the heartbeat from a timer that
+    // does not wait for it, so wait for its read, then for any write after it.
+    await until(() => gets > g, 3000);
     await sleep(400);
-    ok(`after a read ${label}, the heartbeat writes nothing`, puts.length === n, JSON.stringify(puts.slice(n)));
+    ok(`after a read ${label}, the heartbeat writes nothing`, gets > g && puts.length === n,
+      gets > g ? JSON.stringify(puts.slice(n)) : 'the heartbeat made no read');
     seen = await listed();
     ok('  and the list still shows the others', JSON.stringify(seen) === '["ann","bob"]', JSON.stringify(seen));
     if (await page.evaluate(() => window.__polls.length > 0)) {
@@ -161,9 +175,11 @@ async function run(browser, { file, division }) {
       ok('  nor does the 30-second refresh clear it', JSON.stringify(seen) === '["ann","bob"]', JSON.stringify(seen));
     }
     if (await canSignOut()) {
+      const g2 = gets;
       await signOut();
       await sleep(300);
-      ok('  and signing out writes nothing either', puts.length === n, JSON.stringify(puts.slice(n)));
+      ok('  and signing out writes nothing either', gets > g2 && puts.length === n,
+        gets > g2 ? JSON.stringify(puts.slice(n)) : 'signing out made no read');
     }
   }
 
@@ -174,7 +190,8 @@ async function run(browser, { file, division }) {
     await signOut();
     await until(() => puts.length > n, 2000);
     const v = puts[n];
-    ok('signing out writes the record back without this user', puts.length === n + 1 && !!v && !(ME in v), JSON.stringify(puts.slice(n)));
+    ok('signing out writes the record back without this user\'s entry', puts.length === n + 1 && !!v && typeof v === 'object' && !(ME in v),
+      JSON.stringify(puts.slice(n)));
     ok('  and with both other users still in it', keepsOthers(v), JSON.stringify(v));
   }
 

@@ -209,7 +209,8 @@ async function malformedDates(browser) {
 
   console.log('\n[Analytics ▸ Monthly Trend]');
   await page.evaluate(() => switchTab('analytics'));
-  await sleep(300);
+  // The tab loads its data before it draws, so wait for the table itself.
+  await page.waitForFunction(() => !!document.querySelector('#analyticsBody .an-trend-tbl'), null, { timeout: 10000 }).catch(() => {});
   const trend = await page.evaluate(() => {
     const t = document.querySelector('#analyticsBody .an-trend-tbl');
     return t && {

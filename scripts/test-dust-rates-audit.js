@@ -86,7 +86,9 @@ assert('dust-config PUT: ON CONFLICT updates ub_rate',
 assert('dust.html: calc() uses ubRateForRow(row), not the bare global',
   /const ubTotal\s*=\s*round2\(gallons \* ubRateForRow\(row\)\)/.test(dustHtml));
 assert('dust.html: Manage Lists exposes a UB $/gal input bound to ub_rate',
-  /updateCompanyRate\('\$\{co\.id\}','ub_rate'/.test(dustHtml));
+  // The customer's id is passed escaped for the handler (cid = escJs(co.id)).
+  /updateCompanyRate\('\$\{(cid|escJs\(co\.id\))\}','ub_rate'/.test(dustHtml)
+    && /const cid\s*=\s*escJs\(co\.id\)/.test(dustHtml));
 assert('dust.html: config poller refreshes companies (incl. ub_rate)',
   /incoming\s*=\s*\{[\s\S]*?companies:\s*Array\.isArray\(lists\.companies\)/.test(dustHtml));
 

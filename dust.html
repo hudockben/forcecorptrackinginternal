@@ -4926,7 +4926,7 @@
             <div class="list-item">
               <span style="font-size:0.82rem;font-weight:600;color:var(--text);flex:1">${esc(name)}</span>
               <span class="list-item-lbl">Labor Rate $</span>
-              <input type="number" class="short" value="${rate != null ? rate : ''}" placeholder="0.00" min="0" step="0.01"
+              <input type="number" class="short" value="${rate != null ? esc(rate) : ''}" placeholder="0.00" min="0" step="0.01"
                 oninput="updateEmployeeRate('${safe}',this.value)" />
               <button class="remove-item" onclick="removeListItem('employees','${safe}')">✕</button>
             </div>`;
@@ -4949,14 +4949,14 @@
         ? sorted.map(eq => `
             <div class="list-item">
               <input type="text" value="${esc(eq.name)}" placeholder="Vehicle name"
-                oninput="updateListItem('equipment','${eq.id}','name',this.value)" />
+                oninput="updateListItem('equipment','${escJs(eq.id)}','name',this.value)" />
               <span class="list-item-lbl">Unit #</span>
               <input type="text" class="short" value="${esc(eq.unit_number||'')}" placeholder="Unit #"
-                oninput="updateListItem('equipment','${eq.id}','unit_number',this.value)" />
+                oninput="updateListItem('equipment','${escJs(eq.id)}','unit_number',this.value)" />
               <span class="list-item-lbl">Rate $</span>
-              <input type="number" class="short" value="${eq.vehicle_rate != null ? eq.vehicle_rate : ''}" placeholder="0.00" min="0" step="0.01"
-                oninput="updateListItem('equipment','${eq.id}','vehicle_rate',parseFloat(this.value)||0)" />
-              <button class="remove-item" onclick="removeListItem('equipment','${eq.id}')">✕</button>
+              <input type="number" class="short" value="${eq.vehicle_rate != null ? esc(eq.vehicle_rate) : ''}" placeholder="0.00" min="0" step="0.01"
+                oninput="updateListItem('equipment','${escJs(eq.id)}','vehicle_rate',parseFloat(this.value)||0)" />
+              <button class="remove-item" onclick="removeListItem('equipment','${escJs(eq.id)}')">✕</button>
             </div>`).join('')
         : '<div class="empty-hint">No equipment added yet.</div>';
     }
@@ -4977,12 +4977,15 @@
       document.getElementById('li-companies').innerHTML = sorted.length
         ? sorted.map(co => {
             const isOpen = coExpanded.has(co.id);
+            // Every id below arrives as stored, and is passed to its handler
+            // as a '…' string: escaped for the JS layer, then the attribute.
+            const cid    = escJs(co.id);
             const coMen  = (co.men || []).slice().sort((a,b) => a.name.localeCompare(b.name));
             const mensHtml = coMen.length
               ? coMen.map(m => `
                   <div class="list-item co-location-item" style="padding:0.28rem 0.5rem">
                     <span style="flex:1;font-size:0.82rem;color:var(--text)">${esc(m.name)}</span>
-                    <button class="remove-item" onclick="removeCompanyMan('${co.id}','${m.id}')">✕</button>
+                    <button class="remove-item" onclick="removeCompanyMan('${cid}','${escJs(m.id)}')">✕</button>
                   </div>`).join('')
               : '<div class="empty-hint">No company men added yet.</div>';
 
@@ -4992,10 +4995,10 @@
               ? coLocs.map(loc => `
                   <div class="list-item co-location-item" style="padding:0.28rem 0.5rem">
                     <input type="text" value="${esc(loc.name)}" placeholder="Well pad name"
-                      oninput="updateCompanyLocation('${co.id}','${loc.id}','name',this.value)" />
+                      oninput="updateCompanyLocation('${cid}','${escJs(loc.id)}','name',this.value)" />
                     <span class="list-item-lbl">State</span>
                     <select style="flex:none;width:80px;background:transparent;border:none;outline:none;color:var(--text);font-size:0.78rem"
-                      onchange="updateCompanyLocation('${co.id}','${loc.id}','state',this.value)">
+                      onchange="updateCompanyLocation('${cid}','${escJs(loc.id)}','state',this.value)">
                       <option value="">—</option>
                       ${(() => {
                         // Keep a saved location state visible even if it's no
@@ -5006,7 +5009,7 @@
                           `<option value="${esc(s)}"${loc.state===s?' selected':''}>${esc(s)}</option>`).join('');
                       })()}
                     </select>
-                    <button class="remove-item" onclick="removeCompanyLocation('${co.id}','${loc.id}')">✕</button>
+                    <button class="remove-item" onclick="removeCompanyLocation('${cid}','${escJs(loc.id)}')">✕</button>
                   </div>`).join('')
               : '<div class="empty-hint">No well pads added yet.</div>';
 
@@ -5015,26 +5018,26 @@
             return `
               <div class="list-item company-item">
                 <div class="company-header">
-                  <button class="company-chev${isOpen ? ' open' : ''}" onclick="toggleCompanyExpand('${co.id}')" title="${isOpen ? 'Collapse' : 'Expand'}">▶</button>
+                  <button class="company-chev${isOpen ? ' open' : ''}" onclick="toggleCompanyExpand('${cid}')" title="${isOpen ? 'Collapse' : 'Expand'}">▶</button>
                   <input type="text" value="${esc(co.name)}" placeholder="Company name"
-                    oninput="updateListItem('companies','${co.id}','name',this.value)" />
+                    oninput="updateListItem('companies','${cid}','name',this.value)" />
                   <span class="company-collapsed-meta">${meta}</span>
                   <span class="list-item-lbl">Tier</span>
                   <input type="text" class="short" value="${esc(co.tier||'')}" placeholder="Tier"
-                    oninput="updateListItem('companies','${co.id}','tier',this.value)" />
-                  <button class="remove-item" onclick="removeListItem('companies','${co.id}')">✕</button>
+                    oninput="updateListItem('companies','${cid}','tier',this.value)" />
+                  <button class="remove-item" onclick="removeListItem('companies','${cid}')">✕</button>
                 </div>
                 <div class="company-rates-row">
                   <span class="list-item-lbl">V1 Default $</span>
-                  <input type="number" class="short" value="${co.v1_rate != null ? co.v1_rate : ''}" placeholder="0.00" min="0" step="0.01"
-                    oninput="updateCompanyRate('${co.id}','v1_rate',this.value)" />
+                  <input type="number" class="short" value="${co.v1_rate != null ? esc(co.v1_rate) : ''}" placeholder="0.00" min="0" step="0.01"
+                    oninput="updateCompanyRate('${cid}','v1_rate',this.value)" />
                   <span class="list-item-lbl">V2 Default $</span>
-                  <input type="number" class="short" value="${co.v2_rate != null ? co.v2_rate : ''}" placeholder="0.00" min="0" step="0.01"
-                    oninput="updateCompanyRate('${co.id}','v2_rate',this.value)" />
+                  <input type="number" class="short" value="${co.v2_rate != null ? esc(co.v2_rate) : ''}" placeholder="0.00" min="0" step="0.01"
+                    oninput="updateCompanyRate('${cid}','v2_rate',this.value)" />
                   <span class="list-item-lbl" title="Per-customer UB price per gallon. Blank = use the global UB Rate.">UB $/gal</span>
-                  <input type="number" class="short" value="${co.ub_rate != null ? co.ub_rate : ''}" placeholder="default" min="0" step="0.01"
+                  <input type="number" class="short" value="${co.ub_rate != null ? esc(co.ub_rate) : ''}" placeholder="default" min="0" step="0.01"
                     title="Per-customer UB price per gallon. Blank = use the global UB Rate."
-                    oninput="updateCompanyRate('${co.id}','ub_rate',this.value)" onchange="onCompanyUbRateChange()" />
+                    oninput="updateCompanyRate('${cid}','ub_rate',this.value)" onchange="onCompanyUbRateChange()" />
                 </div>
                 <div class="company-body" ${isOpen ? '' : 'hidden'}>
                   <div class="co-locations-section">
@@ -5042,7 +5045,7 @@
                     <div class="co-location-items">${mensHtml}</div>
                     <div class="add-location-row">
                       <input type="text" class="new-man-name-co" placeholder="Company man name…" />
-                      <button class="btn-list-add" onclick="addCompanyMan('${co.id}',this)">+ Add</button>
+                      <button class="btn-list-add" onclick="addCompanyMan('${cid}',this)">+ Add</button>
                     </div>
                   </div>
                   <div class="co-locations-section">
@@ -5054,7 +5057,7 @@
                         <option value="">State…</option>
                         ${stateOpts}
                       </select>
-                      <button class="btn-list-add" onclick="addCompanyLocation('${co.id}',this)">+ Add</button>
+                      <button class="btn-list-add" onclick="addCompanyLocation('${cid}',this)">+ Add</button>
                     </div>
                   </div>
                 </div>
@@ -5112,24 +5115,25 @@
       document.getElementById('li-codes').innerHTML = sorted.length
         ? sorted.map(cc => {
             const isOpen = codeExpanded.has(cc.id);
+            const ccid   = escJs(cc.id);   // as stored; see renderCompaniesPanel
             const subs   = (cc.sub_codes || []).slice().sort((a, b) => String(a.code).localeCompare(String(b.code)));
             const subsHtml = subs.length
               ? subs.map(sc => `
                   <div class="list-item co-location-item" style="padding:0.28rem 0.5rem">
                     <input type="text" value="${esc(sc.code)}" placeholder="Sub code"
-                      oninput="updateSubCode('${cc.id}','${sc.id}',this.value)" />
-                    <button class="remove-item" onclick="removeSubCode('${cc.id}','${sc.id}')">✕</button>
+                      oninput="updateSubCode('${ccid}','${escJs(sc.id)}',this.value)" />
+                    <button class="remove-item" onclick="removeSubCode('${ccid}','${escJs(sc.id)}')">✕</button>
                   </div>`).join('')
               : '<div class="empty-hint">No sub codes added yet.</div>';
             const meta = `${subs.length} sub code${subs.length === 1 ? '' : 's'}`;
             return `
               <div class="list-item company-item">
                 <div class="company-header">
-                  <button class="company-chev${isOpen ? ' open' : ''}" onclick="toggleCodeExpand('${cc.id}')" title="${isOpen ? 'Collapse' : 'Expand'}">▶</button>
+                  <button class="company-chev${isOpen ? ' open' : ''}" onclick="toggleCodeExpand('${ccid}')" title="${isOpen ? 'Collapse' : 'Expand'}">▶</button>
                   <input type="text" value="${esc(cc.code)}" placeholder="Cost code"
-                    oninput="updateListItem('cost_codes','${cc.id}','code',this.value)" />
+                    oninput="updateListItem('cost_codes','${ccid}','code',this.value)" />
                   <span class="company-collapsed-meta">${meta}</span>
-                  <button class="remove-item" onclick="removeListItem('cost_codes','${cc.id}')">✕</button>
+                  <button class="remove-item" onclick="removeListItem('cost_codes','${ccid}')">✕</button>
                 </div>
                 <div class="company-body" ${isOpen ? '' : 'hidden'}>
                   <div class="co-locations-section">
@@ -5137,7 +5141,7 @@
                     <div class="co-location-items">${subsHtml}</div>
                     <div class="add-location-row">
                       <input type="text" class="new-subcode-name" placeholder="Sub code…" />
-                      <button class="btn-list-add" onclick="addSubCode('${cc.id}',this)">+ Add</button>
+                      <button class="btn-list-add" onclick="addSubCode('${ccid}',this)">+ Add</button>
                     </div>
                   </div>
                 </div>
