@@ -27,16 +27,21 @@
  * that is not a record at all (a list, a string) is replaced by one that holds
  * this user.
  *
- * Then signing out the way each page's users do, over a stub that keeps what
- * is written: the Sign Out button on tracker, paving, kiewit-pinetree, dust
- * and trucking; Switch Division and then Sign Out on the division picker from
- * intercompany and quarry, which have no Sign Out of their own. The record the
- * server is left holding has the others and not this user. The picker's
- * sign-out did not touch the record at all, so a user signing out from
- * intercompany or quarry stayed on everyone's list for two more minutes. On
+ * Then signing out the way users do, over a stub that keeps what is written,
+ * and each time the record the server is left holding has the others and not
+ * this user:
+ *   - the Sign Out button on every page;
+ *   - on intercompany and quarry, an account with that division alone: the
+ *     division picker sends it straight back to the page, so the page's own
+ *     Sign Out is its only way out (the pages had none, and such a user could
+ *     not sign out at all);
+ *   - from intercompany and quarry, an account with both, through Switch
+ *     Division and the picker's Sign Out (which did not touch the record, so
+ *     the user stayed on everyone's list for two more minutes).
+ * The removals those pages and the picker make are sent with keepalive. On
  * the picker itself: a read that is refused, never arrives or holds no entry
- * for this user writes nothing, a read that hangs holds the sign-out two
- * seconds at most, and a double click removes once.
+ * for this user writes nothing; a read that hangs shows "Signing out…" and
+ * holds the sign-out about two seconds; and a double click removes once.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -222,23 +227,37 @@ async function run(browser, { file, division }) {
   await page.close();
 }
 
-// A tab signed in as ADMIN once: signing out clears the storage, and the page
-// it lands on has to find it cleared, so it is not seeded again on the way.
+// A tab signed in as `user` once: signing out clears the storage, and the
+// page it lands on has to find it cleared, so it is not seeded again on the
+// way. Every page in it logs each write to fct_presence, and whether it was
+// sent with keepalive, where the next page can read it (sentPuts).
 // `presence` answers each read of fct_presence (with a json helper) and is
 // told of each write; everything else answers as an empty company.
-async function signedInTab(browser, division, presence) {
+async function signedInTab(browser, division, presence, user = ADMIN) {
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
   const errors = [];
   page.on('pageerror', e => errors.push(`${new URL(page.url()).pathname}: ${e.message}`));
   page.on('dialog', d => d.dismiss().catch(() => {}));
   await page.addInitScript(({ user, division }) => {
+    const send = window.fetch;
+    window.fetch = function (input, init) {
+      try {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        if (/fct_presence/.test(url) && init && String(init.method || '').toUpperCase() === 'PUT') {
+          const log = JSON.parse(sessionStorage.getItem('__presencePuts') || '[]');
+          log.push({ from: location.pathname, keepalive: !!init.keepalive });
+          sessionStorage.setItem('__presencePuts', JSON.stringify(log));
+        }
+      } catch { /* the log is the test's, never the page's problem */ }
+      return send.apply(this, arguments);
+    };
     if (sessionStorage.getItem('__seeded')) return;
     sessionStorage.setItem('__seeded', '1');
     localStorage.setItem('fct_token', 'x.y.z');
     localStorage.setItem('fct_user', JSON.stringify(user));
     localStorage.setItem('fct_division', division);
     ['turf', 'paving', 'kiewit', 'personal'].forEach(d => sessionStorage.setItem('fct_mathis_nudge_' + d, '1'));
-  }, { user: ADMIN, division });
+  }, { user, division });
   await page.route('**/api/**', route => {
     const req = route.request(), u = new URL(req.url()), p = u.pathname, m = req.method();
     const json = (b, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
@@ -261,30 +280,53 @@ async function signedInTab(browser, division, presence) {
 }
 const signedOut = page => page.waitForURL(/\/index\.html$/, { timeout: 8000 }).then(() => true, () => false);
 const tokenLeft = page => page.evaluate(() => localStorage.getItem('fct_token')).catch(() => '(unreadable)');
+const sentPuts  = page => page.evaluate(() => JSON.parse(sessionStorage.getItem('__presencePuts') || '[]')).catch(() => []);
+
+// Accounts other than the platform admin, as the same user (ME, 'office').
+// The division picker sends an account with one division that is not a
+// platform admin straight into that division.
+const ACCOUNT = roles => ({ id: 7, userId: 7, username: 'office', role: 'level3', companyCode: 'FCT',
+  companyName: 'Force Corp', isPlatformAdmin: false, allowedDivisions: Object.keys(roles), divisionRoles: roles });
+const ONLY = d => ACCOUNT({ [d]: 'level3' });
+const BOTH = ACCOUNT({ intercompany: 'level3', quarry: 'level3' });
 
 // ── Signing out the way each page's users do ──
-async function signOutFrom(browser, { file, division }) {
-  console.log(`\n${file}: signing out`);
+// via 'page': the page's own Sign Out. 'bounce': Switch Division first, which
+// for an account with one division comes straight back to the page, so its
+// own Sign Out is the only way out. 'picker': Switch Division to the division
+// picker, and its Sign Out. `keepalive`: the removal is sent with keepalive.
+async function signOutFrom(browser, { file, division, user = ADMIN, via = 'page', who = 'platform admin', keepalive }) {
+  console.log(`\n${file}, ${who}: signing out ${via === 'picker' ? 'from the division picker' : 'from the page'}`);
   let store = STORED(Date.now());   // what the server holds, as each write leaves it
   const writes = [];
   const { page, errors } = await signedInTab(browser, division, {
     read: (route, json) => json({ value: store, updated_at: null }),
     wrote: v => { writes.push(v); store = v; },
-  });
+  }, user);
   const t0 = Date.now();
   await page.goto((await BASE) + '/' + file);
   await until(() => writes.length > 0, 8000);
   ok('the page puts this user on the list', freshMe(store, t0) && keepsOthers(store), JSON.stringify(store));
 
-  const own = page.locator('button', { hasText: /^\s*Sign Out\s*$/ });
-  if (await own.count()) {
-    await own.first().click();
+  const switchDivision = page.locator('button', { hasText: /^\s*Switch Division\s*$/ }).first();
+  if (via === 'bounce') {
+    const n = writes.length;
+    await switchDivision.click();
+    // Through the picker and back: the page loads again and writes again.
+    const back = await until(() => writes.length > n, 8000) && /\/divisions\.html$/.test(page.url()) === false
+      && new URL(page.url()).pathname === '/' + file;
+    ok(`  Switch Division brings this account straight back to ${file}`, back, page.url());
+  }
+  if (via === 'picker') {
+    await switchDivision.click();
+    const there = await page.waitForURL(/\/divisions\.html$/, { timeout: 8000 }).then(() => true, () => false);
+    ok('  Switch Division goes to the division picker', there, page.url());
+    await page.locator('button.sign-out-btn').click({ timeout: 8000 }).catch(() => {});
   } else {
-    // No Sign Out here: back to the division picker, and sign out there.
-    await page.locator('button', { hasText: /^\s*Switch Division\s*$/ }).first().click();
-    await page.waitForURL(/\/divisions\.html$/, { timeout: 8000 });
-    ok('  (no Sign Out on the page: Switch Division goes to the division picker)', true);
-    await page.locator('button.sign-out-btn').click();
+    const own = page.locator('button', { hasText: /^\s*Sign Out\s*$/ });
+    const has = await own.first().isVisible().catch(() => false);
+    ok('  the page has a Sign Out', has);
+    if (has) await own.first().click();
   }
   ok('Sign Out lands on the sign-in page, signed out', await signedOut(page) && (await tokenLeft(page)) === null,
     page.url());
@@ -292,6 +334,11 @@ async function signOutFrom(browser, { file, division }) {
   ok('  and the server is left with a record that does not list this user', !!store && typeof store === 'object' && !(ME in store),
     JSON.stringify(store));
   ok('  and still lists both other users', keepsOthers(store), JSON.stringify(store));
+  if (keepalive) {
+    const last = (await sentPuts(page)).slice(-1)[0];
+    ok('  the write that takes this user out is sent with keepalive, so leaving the page cannot cancel it',
+      !!last && last.keepalive === true, JSON.stringify(last));
+  }
   ok('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
   await page.close();
 }
@@ -309,6 +356,14 @@ async function pickerSignOut(browser, label, answer, expect) {
   await button.waitFor({ timeout: 8000 });
   const t = Date.now();
   if (expect.doubleClick) await button.dblclick(); else await button.click();
+  if (expect.busy) {
+    const state = await page.evaluate(() => {
+      const b = document.querySelector('.sign-out-btn');
+      return b ? { disabled: b.disabled, text: b.textContent.trim() } : null;
+    }).catch(() => null);
+    ok(`${label}: while it waits, Sign Out reads "Signing out…" and takes no more clicks`,
+      !!state && state.disabled && state.text === 'Signing out…', JSON.stringify(state));
+  }
   const out = await signedOut(page);
   const took = Date.now() - t;
   await sleep(400);
@@ -318,6 +373,9 @@ async function pickerSignOut(browser, label, answer, expect) {
     ok('  writes the record back once, without this user and with both others',
       reads === 1 && writes.length === 1 && !(ME in writes[0]) && keepsOthers(writes[0]),
       `${reads} read(s), writes ${JSON.stringify(writes)}`);
+    const sent = await sentPuts(page);
+    ok('  sent with keepalive, so leaving the page cannot cancel it',
+      sent.length === 1 && sent[0].keepalive === true, JSON.stringify(sent));
   } else {
     ok('  reads the record, and writes nothing back', reads >= 1 && writes.length === 0,
       `${reads} read(s), writes ${JSON.stringify(writes)}`);
@@ -330,7 +388,14 @@ async function pickerSignOut(browser, label, answer, expect) {
   const browser = await chromium.launch({ executablePath: fs.existsSync(CHROME) ? CHROME : undefined });
   try {
     for (const p of PAGES) await run(browser, p);
-    for (const p of PAGES) await signOutFrom(browser, p);
+    for (const p of PAGES) {
+      await signOutFrom(browser, { ...p, keepalive: ['intercompany', 'quarry'].includes(p.division) });
+    }
+    for (const d of ['intercompany', 'quarry']) {
+      const p = PAGES.find(q => q.division === d);
+      await signOutFrom(browser, { ...p, user: ONLY(d), who: `${d} only`, via: 'bounce', keepalive: true });
+      await signOutFrom(browser, { ...p, user: BOTH, who: 'intercompany and quarry', via: 'picker', keepalive: true });
+    }
     console.log('\ndivisions.html: Sign Out');
     await pickerSignOut(browser, 'with this user listed', (route, json) => json({ value: STORED(Date.now()) }),
       { removes: true });
@@ -341,7 +406,7 @@ async function pickerSignOut(browser, label, answer, expect) {
       route => route.abort('connectionrefused').catch(() => {}), {});
     await pickerSignOut(browser, 'with this user not listed', (route, json) => json({ value: OTHERS(Date.now()) }), {});
     await pickerSignOut(browser, 'over a stored value that is not a record', (route, json) => json({ value: [1, 2] }), {});
-    await pickerSignOut(browser, 'over a read that never answers', () => {}, { within: 4000 });
+    await pickerSignOut(browser, 'over a read that never answers', () => {}, { within: 3000, busy: true });
   } finally {
     await browser.close();
     server.close();

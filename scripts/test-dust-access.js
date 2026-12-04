@@ -18,7 +18,8 @@
  *
  *   - dust-config: changing it needs dust access; reading it needs dust or
  *     intercompany access (intercompany.html prices dust billing with a
- *     customer's own UB rate from it);
+ *     customer's own UB rate from it), and a reader without dust access gets
+ *     the UB rate and each customer's name and UB rate, and nothing else;
  *   - dust-rows and dust-audit: dust access, either way;
  *   - a caller refused is refused before the handler touches the database:
  *     the only statement run is the users read behind requireAuth.
@@ -45,7 +46,25 @@ function assert(label, cond, detail) {
 // is recorded and answers an empty company (no rows, and counts of 0): what
 // matters is whether the handler got that far.
 const USER_READ = /^SELECT u\.division_roles, .* FROM users u JOIN companies c ON c\.code = u\.company_code WHERE u\.id =/;
-const DB = { users: new Map(), calls: [] };
+// `dust`, when set, is a company's dust config for GET /api/dust-config to
+// read: { tables: {...} } as the normalized tables hold it, { blobs: {...} }
+// as the dust_settings and dust_lists blobs do.
+const DB = { users: new Map(), calls: [], dust: null };
+
+function dustRead(q, values) {
+  const t = (DB.dust && DB.dust.tables) || {}, b = (DB.dust && DB.dust.blobs) || {};
+  if (/^SELECT ub_rate FROM dust_settings WHERE/.test(q)) return t.ub_rate != null ? [{ ub_rate: String(t.ub_rate) }] : [];
+  if (/^SELECT \* FROM dust_equipment WHERE/.test(q)) return t.equipment || [];
+  if (/^SELECT value FROM dropdown_lists WHERE .*'dust_employees'/.test(q)) return (t.employees || []).map(value => ({ value }));
+  if (/^SELECT \* FROM dust_companies WHERE/.test(q)) return t.companies || [];
+  if (/^SELECT \* FROM dust_company_locations WHERE/.test(q)) return t.locations || [];
+  if (/^SELECT \* FROM dust_company_personnel WHERE/.test(q)) return t.personnel || [];
+  if (/^SELECT value FROM app_data WHERE key = \?$/.test(q)) {
+    const v = values[0] === COMPANY + ':dust_settings' ? b.settings : values[0] === COMPANY + ':dust_lists' ? b.lists : null;
+    return v ? [{ value: JSON.parse(JSON.stringify(v)) }] : [];
+  }
+  return null;
+}
 
 function sql(strings, ...values) {
   const q = (Array.isArray(strings) ? strings.join('?') : String(strings)).replace(/\s+/g, ' ').trim();
@@ -53,6 +72,10 @@ function sql(strings, ...values) {
   if (USER_READ.test(q)) {
     const row = DB.users.get(values[0]);
     return Promise.resolve(row ? [{ ...row }] : []);
+  }
+  if (DB.dust) {
+    const rows = dustRead(q, values);
+    if (rows) return Promise.resolve(rows);
   }
   // A count with no GROUP BY is one row however empty the table; its columns
   // are the names after AS.
@@ -227,8 +250,102 @@ async function main() {
     assert(`OPTIONS ${file.replace('api/', '/api/').replace('.js', '')} is 200 without a token`, res.statusCode === 200);
   }
 
+  await narrowRead();
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
+}
+
+// ── What a reader without dust access is given ──────────────────────────────
+// intercompany.html reads the UB rate and each customer's own UB rate, and
+// nothing else (loadRates). Anyone else who may read the config is a dust
+// user, who gets all of it.
+function icRates(dc) {   // what intercompany.html makes of an answer
+  const out = { ub: parseFloat(dc && dc.settings && dc.settings.ub_rate), customers: {} };
+  const cos = dc && dc.lists && dc.lists.companies;
+  if (Array.isArray(cos)) cos.forEach(co => {
+    if (co && co.name && co.ub_rate != null && co.ub_rate !== '') {
+      const r = parseFloat(co.ub_rate);
+      if (!isNaN(r)) out.customers[String(co.name).trim().toLowerCase()] = r;
+    }
+  });
+  return out;
+}
+const PRIVATE = ['employees', 'employee_rates', 'equipment', 'cost_codes', 'materials', 'states', 'mu'];
+
+async function narrowRead() {
+  const ic   = signIn(account({ division_roles: { intercompany: 'level3' } }));
+  const dust = signIn(account({ division_roles: { dust: 'level1' } }));
+  const lists = {
+    employees: ['A. Ruiz'], employee_rates: { 'A. Ruiz': 38 }, cost_codes: [{ code: '310', sub_codes: [] }],
+    equipment: [{ id: 'eq1', name: 'Water truck 12', vehicle_rate: 95 }], materials: ['Water'], states: ['NV'], mu: ['gal'],
+    companies: [
+      { id: 'co1', name: 'Kiewit', tier: 'A', v1_rate: 120, v2_rate: 140, ub_rate: 0.05,
+        locations: [{ id: 'l1', name: 'Pad 7', state: 'NV' }], men: [{ id: 'p1', name: 'J. Doe' }] },
+      null,
+      { id: 'co2', name: 'Granite', v1_rate: 110 },
+    ],
+  };
+  const cases = {
+    'the normalized tables': {
+      tables: {
+        ub_rate: 0.0425, employees: ['A. Ruiz'],
+        equipment: [{ id: 'eq1', name: 'Water truck 12', unit_number: '12', vehicle_rate: 95 }],
+        companies: [
+          { id: 'co1', name: 'Kiewit', tier: 'A', v1_rate: '120', v2_rate: '140', ub_rate: '0.05' },
+          { id: 'co2', name: 'Granite', tier: '', v1_rate: '110', v2_rate: null, ub_rate: null },
+        ],
+        locations: [{ id: 'l1', dust_company_id: 'co1', name: 'Pad 7', state: 'NV' }],
+        personnel: [{ id: 'p1', dust_company_id: 'co1', name: 'J. Doe' }],
+      },
+      blobs: { settings: { ub_rate: 0.0425, profit_margin: 22 }, lists },
+      ub: 0.0425,
+    },
+    'the blobs, before the tables are filled': {
+      blobs: { settings: { ub_rate: 0.04, profit_margin: 22 }, lists },
+      ub: 0.04,
+    },
+  };
+  for (const [from, dustCfg] of Object.entries(cases)) {
+    console.log(`\n[GET /api/dust-config without dust access, read from ${from}: the UB rates and nothing else]`);
+    DB.dust = dustCfg;
+    const saved = [console.error, console.warn, console.log];
+    let icRes, dustRes;
+    try {
+      ({ res: icRes } = await call('api/dust-config.js', ic, 'GET'));
+      ({ res: dustRes } = await call('api/dust-config.js', dust, 'GET'));
+      // A read from the blobs refills the tables in the background: let it finish quietly.
+      console.error = console.warn = console.log = () => {};
+      await new Promise(r => setTimeout(r, 100));
+    } finally {
+      [console.error, console.warn, console.log] = saved;
+    }
+    const body = icRes.body || {};
+    assert('intercompany only: 200, with the settings and lists it reads',
+      icRes.statusCode === 200 && !!body.settings && !!body.lists, `${icRes.statusCode} ${JSON.stringify(body).slice(0, 200)}`);
+    assert('  the UB rate and nothing else of the settings',
+      JSON.stringify(Object.keys(body.settings || {})) === '["ub_rate"]' && parseFloat(body.settings.ub_rate) === dustCfg.ub,
+      JSON.stringify(body.settings));
+    assert('  each customer\'s name and own UB rate, and nothing else of the lists',
+      JSON.stringify(body.lists) === JSON.stringify({ companies: [{ name: 'Kiewit', ub_rate: 0.05 }, { name: 'Granite', ub_rate: null }] }),
+      JSON.stringify(body.lists));
+    assert(`  none of ${PRIVATE.join(', ')}, nor a customer's other rates, locations or company men`,
+      !PRIVATE.some(k => body.lists && k in body.lists)
+      && !(body.lists && (body.lists.companies || []).some(c => c && ('v1_rate' in c || 'men' in c || 'locations' in c || 'id' in c))),
+      JSON.stringify(body.lists));
+    const full = dustRes.body || {};
+    assert('dust level1: 200 with all of it (employee rates, equipment, cost codes, company men, profit margin)',
+      dustRes.statusCode === 200 && full.lists && full.lists.employee_rates && full.lists.employee_rates['A. Ruiz'] === 38
+      && (full.lists.equipment || []).length === 1 && (full.lists.cost_codes || []).length === 1
+      && full.lists.companies.some(c => c && c.name === 'Kiewit' && (c.men || []).length === 1 && Number(c.v1_rate) === 120)
+      && full.settings.profit_margin === 22,
+      JSON.stringify(full).slice(0, 300));
+    assert('  and intercompany.html makes the same UB rates of either answer',
+      JSON.stringify(icRates(body)) === JSON.stringify(icRates(full))
+      && icRates(body).customers.kiewit === 0.05 && icRates(body).ub === dustCfg.ub,
+      `${JSON.stringify(icRates(body))} vs ${JSON.stringify(icRates(full))}`);
+  }
+  DB.dust = null;
 }
 
 main().catch(err => { console.error(err); process.exit(1); });

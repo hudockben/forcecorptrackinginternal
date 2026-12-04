@@ -79,6 +79,19 @@ module.exports = async (req, res) => {
 
     // ── GET ────────────────────────────────────────────────────────────────
     if (req.method === 'GET') {
+      // Intercompany reads this for the UB rate and each customer's own UB
+      // rate, nothing else. A caller without dust access gets only those:
+      // not the employee rates, cost codes, equipment and customer contacts
+      // that /api/data refuses them as dust_lists.
+      const answer = (settings, lists) => res.json(canDust ? { settings, lists } : {
+        settings: { ub_rate: settings.ub_rate },
+        lists: {
+          companies: (Array.isArray(lists.companies) ? lists.companies : [])
+            .filter(co => co && typeof co === 'object')
+            .map(co => ({ name: co.name, ub_rate: co.ub_rate ?? null })),
+        },
+      });
+
       const [settingsRows, equipRows, empRows, matRows, stateRows, muRows, coRows] = await Promise.all([
         sql`SELECT ub_rate FROM dust_settings WHERE company_code = ${companyCode}`,
         sql`SELECT * FROM dust_equipment
@@ -146,14 +159,12 @@ module.exports = async (req, res) => {
             .map(p => ({ id: p.id, name: p.name })),
         }));
 
-        return res.json({
-          settings: {
+        return answer({
             ub_rate: parseFloat(settingsRows[0]?.ub_rate) || 0,
             // profit_margin lives only in the settings blob (no normalized
             // column); surface it here so the Profit Margin tab persists.
             profit_margin: blobSettingsVal.profit_margin ?? null,
-          },
-          lists: {
+          }, {
             equipment: equipRows.map(e => ({
               id:           e.id,
               name:         e.name,
@@ -179,8 +190,7 @@ module.exports = async (req, res) => {
             // Cost codes (with nested sub_codes) also live only in the blob.
             cost_codes: (blobListsRaw && Array.isArray(blobListsRaw.cost_codes)
               && blobListsRaw.cost_codes) || [],
-          },
-        });
+          });
       }
 
       // Normalized tables are stale or empty — use blobs and re-sync.
@@ -194,7 +204,7 @@ module.exports = async (req, res) => {
         );
       }
 
-      return res.json({ settings, lists });
+      return answer(settings, lists);
     }
 
     // ── PUT ────────────────────────────────────────────────────────────────

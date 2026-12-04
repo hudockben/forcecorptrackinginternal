@@ -1390,6 +1390,7 @@
       <div class="user-avatar" id="userAvatar"></div>
       <div class="user-info" id="userInfo"></div>
       <button class="btn-ghost" onclick="switchDivision()">Switch Division</button>
+      <button class="btn-ghost" onclick="signOut()">Sign Out</button>
     </div>
   </header>
 
@@ -2906,6 +2907,28 @@
     function switchDivision() {
       localStorage.removeItem('fct_division');
       window.location.replace('divisions.html');
+    }
+
+    // ── Sign out ────────────────────────────────────────────────
+    // This page had no Sign Out. Switch Division sends an account with one
+    // division straight back here, so a user with quarry alone could not sign
+    // out at all. Takes this user off the "Online:" list on the way out, as
+    // the other division pages do, waiting for that at most two seconds.
+    // `var`: hoisted, so the button still works if something above it threw.
+    var _signingOut = false;
+    function signOut() {
+      if (_signingOut) return;
+      _signingOut = true;
+      const btn = document.querySelector('button[onclick="signOut()"]');
+      if (btn) { btn.disabled = true; btn.textContent = 'Signing out…'; }
+      const go = () => {
+        localStorage.removeItem('fct_token');
+        localStorage.removeItem('fct_user');
+        localStorage.removeItem('fct_division');
+        window.location.replace('index.html');
+      };
+      const removed = window._presenceRemoveSelf ? window._presenceRemoveSelf() : Promise.resolve();
+      Promise.race([removed, new Promise(r => setTimeout(r, 2000))]).finally(go);
     }
 
     // ── Manage Lists modal ──────────────────────────────────────
@@ -13053,15 +13076,27 @@ ${sections}
         } catch { return null; }
       }
 
-      async function presencePut(data) {
+      // keepalive for the write made on the way out, which the page's going
+      // must not cancel.
+      async function presencePut(data, keepalive = false) {
         try {
           await fetch(`/api/data/${PRESENCE_KEY}`, {
             method: 'PUT',
+            keepalive,
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
             body: JSON.stringify({ value: data })
           });
         } catch { /* best-effort */ }
       }
+
+      // Signing out: this user's entry comes out of the record, and only from
+      // a read that worked.
+      window._presenceRemoveSelf = async function () {
+        const data = await presenceGet();
+        if (!data) return;
+        delete data[myId];
+        await presencePut(data, true);
+      };
 
       function renderOnline(data) {
         const el = document.getElementById('online-users');
