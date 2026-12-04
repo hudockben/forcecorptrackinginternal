@@ -896,8 +896,11 @@ const freshLists = () => ({
     // esc() leaves an apostrophe alone, and the name goes into a JS string
     // literal inside an onclick — so "Kinkead's" used to break its own delete
     // button, which reads to the office as another name that won't go away.
+    // Escaping the apostrophe alone still let a backslash or a line break
+    // break it, so the names go through the page's escJs(), which escapes the
+    // JS layer and then the attribute (test-handler-escapes runs it).
     assert('a name with an apostrophe can still be deleted',
-      /const argEsc = v => esc\(v\)\.replace\(\/'\/g, "\\\\'"\)/.test(TRUCKING));
+      /const argEsc = escJs;/.test(TRUCKING) && /\n    function escJs\(s\) \{/.test(TRUCKING));
     assert('and the delete buttons use it',
       /removeFromList\('\$\{key\}','\$\{argEsc\(v\)\}'\)/.test(TRUCKING) &&
       /removeUnit\('\$\{argEsc\(u\.name\)\}'\)/.test(TRUCKING));
