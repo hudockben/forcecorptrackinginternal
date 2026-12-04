@@ -530,7 +530,11 @@ module.exports = async (req, res) => {
       // code's with its bid lines, and that page can save neither: the rows
       // went, the job or the bid lines stayed, and the page said nothing had
       // been saved. Refused whole, as the other half is: reload.
-      if (!id && !isCurrentPage(req)) return refuseOldPage(res);
+      if (!id && !isCurrentPage(req)) {
+        return refuseOldPage(res, req, payload, projectId
+          ? `a delete of every daily entry of job ${projectId}`
+          : `a delete of the daily entries under a sub code (${subCode})`);
+      }
 
       if (id) {
         // Block single-row deletes against auto-injected rows — they belong

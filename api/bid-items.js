@@ -107,7 +107,7 @@ module.exports = async (req, res) => {
   // (api/lib/page-rev.js): the line it holds is as old as its last read, and
   // a line the server does not hold is added — one a colleague had deleted
   // since came back on the bid. Answered as a job's own save is: reload.
-  if (!isCurrentPage(req)) return refuseOldPage(res);
+  if (!isCurrentPage(req)) return refuseOldPage(res, req, payload, `a bid line of ${projectKey}`);
 
   const { bidItem, ts: clientTs } = req.body || {};
   if (!bidItem || typeof bidItem !== 'object' || !bidItem.id) {

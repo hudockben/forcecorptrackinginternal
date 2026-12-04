@@ -42,6 +42,10 @@
  *     deletes;
  *   - nothing else is held back: a save of the pick lists, with no build
  *     named, goes as before;
+ *   - every refusal is logged, one line each: what was refused, the account
+ *     the tab is signed in as and its company, the build the page named and
+ *     its browser — how the tabs still on an old build are found, when nobody
+ *     can be asked to reload every device. What is let through logs nothing;
  *   - the three job pages name a build the server takes, on every request to
  *     this site's API and on no other.
  *
@@ -142,6 +146,16 @@ const stored = async key => {
   const r = await db.query(`SELECT value FROM app_data WHERE key = $1`, [CO + ':' + key]);
   return r.rows.length ? r.rows[0].value : undefined;
 };
+// The server logs every refusal ("[old-page] refused ..."). The lines are
+// kept off this run's output and read where a check asks what fn logged; its
+// other warnings go where they went.
+const oldPageLog = [];
+const warnAsBefore = console.warn;
+console.warn = (...args) => {
+  const line = args.map(String).join(' ');
+  if (line.startsWith('[old-page]')) oldPageLog.push(line); else warnAsBefore.apply(console, args);
+};
+const logged = async fn => { const from = oldPageLog.length; await fn(); return oldPageLog.slice(from); };
 const JOB = (id, name, extra) => Object.assign({ id, 'project-name': name, status: 'Complete', 'contract-amount': '250000',
   invoices: [{ id: 'i1', date: '2026-11-20', amount: '90000', number: '1001' }],
   bidItems: [{ id: 'b1-' + id, cost_code: 'Turf', sub_code: 'Install', quantity: '1000', unit: 'SF', unit_cost: '5', change_orders: [] },
@@ -385,6 +399,74 @@ async function cleanUp() {
     assert('so does a list of another kind', rows.code === 200 && same(await stored('fct_cost_rows'), [{ id: 1 }]), JSON.stringify(rows));
     const oldSingle = await put('fct_projects', OLD_LIST, OLD_TURF);
     assert('and the old single list itself (nothing reads it as the jobs)', oldSingle.code === 200, JSON.stringify(oldSingle));
+
+    console.log('\n[every refusal is logged: what was refused, and whose tab it was]');
+    {
+      await cleanUp();
+      const job = JOB('j1', 'Job one');
+      await seed('fct_project_j1', job);
+      await seed('fct_projects_index', { ids: ['j1'], _ts: 1000 });
+      const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0';
+      const OLD = Object.assign({ 'user-agent': UA }, OLD_TURF);
+      const LINE = /^\[old-page\] refused (.+) — user tester \(TESTOLDPAGE\), page build 0, browser Mozilla\/5\.0 \(Windows NT 10\.0; Win64; x64\) Chrome\/131\.0\.0\.0$/;
+      const what = lines => (lines.length === 1 && LINE.test(lines[0]) ? lines[0].match(LINE)[1] : null);
+      const BID = { id: 'b1-j1', cost_code: 'Turf', sub_code: 'Install', quantity: '0', unit_cost: '0' };
+      for (const [label, act, expected] of [
+        ['a save of a job', () => put('fct_project_j1', STALE('j1'), OLD), 'a save of fct_project_j1'],
+        ['its delete', () => put('fct_project_j1', null, OLD), 'a delete of fct_project_j1'],
+        ['a partial update', () => patch('fct_project_j1', { invoices: [] }, OLD), 'a partial save of fct_project_j1'],
+        ['a bid line', () => bid('fct_project_j1', 'j1', BID, OLD), 'a bid line of fct_project_j1'],
+        ['a Paving job', () => put('fct_paving_project_p1', STALE('p1'), OLD), 'a save of fct_paving_project_p1'],
+        ['a delete of a job\'s daily entries', () => run(rowsHandler, 'DELETE', { division: 'turf', projectId: 'j1' }, null, OLD), 'a delete of every daily entry of job j1'],
+        ['of a sub code\'s', () => run(rowsHandler, 'DELETE', { division: 'turf', subCode: 'Install' }, null, OLD), 'a delete of the daily entries under a sub code (Install)'],
+        ['of the job (/api/projects)', () => run(jobsHandler, 'DELETE', { id: 'j1' }, null, OLD), 'a delete of job j1'],
+        ['of its documents', () => run(docsHandler, 'DELETE', { division: 'turf', projectId: 'j1', project: '1' }, null, OLD), 'a delete of the documents of job j1'],
+        ['of its Procurement rows', () => run(procHandler, 'DELETE', { division: 'turf', project_id: 'j1' }, null, OLD), 'a delete of the Procurement rows of job j1'],
+      ]) {
+        const lines = await logged(act);
+        assert(`${label}: one line — "${expected}", the account, its company, the build and the browser`, what(lines) === expected, JSON.stringify(lines));
+      }
+      assert('  and the job as it was through all of it', same(await stored('fct_project_j1'), job), JSON.stringify(await stored('fct_project_j1')));
+      const older = await logged(() => put('fct_project_j1', STALE('j1'), { referer: SITE + '/tracker.html', 'x-fct-page-rev': '0' }));
+      assert('a page that names a build, and no browser: both said so',
+        older.length === 1 && / — user tester \(TESTOLDPAGE\), page build 0, browser not named$/.test(older[0]), JSON.stringify(older));
+      // What a sub code holds is typed by a person: it cannot start a line of its own.
+      const forged = await logged(() => run(rowsHandler, 'DELETE',
+        { division: 'turf', subCode: 'Install\n[old-page] refused a save of every job — user boss\r\n\u2028' + 'x'.repeat(400) }, null, OLD));
+      assert('whatever the request carries, a refusal is one line and a short one',
+        forged.length === 1 && !/[\r\n\u2028]/.test(forged[0]) && forged[0].length < 500
+        && forged[0].startsWith('[old-page] refused a delete of the daily entries under a sub code (Install [old-page] refused'), JSON.stringify(forged));
+
+      // (control) What is let through logs nothing.
+      const cur = Object.assign({ 'user-agent': UA }, CURRENT);
+      const ROW = { id: CO + '-log1', date: '2026-12-01', employee: 'Dale', cost_code: 'Turf', sub_code: 'Install', labor_hours: '8', rate: '30', quantity: '10' };
+      for (const [label, act] of [
+        ['a current page\'s save of the job', () => put('fct_project_j1', job, cur)],
+        ['its bid line', () => bid('fct_project_j1', 'j1', Object.assign({}, BID, { quantity: '1000', unit_cost: '5' }), cur)],
+        ['an out-of-date page\'s save of the index (its stamp alone)', () => put('fct_projects_index', { ids: [], _ts: 2000 }, OLD)],
+        ['its read of the jobs', () => get('_batch', OLD, { keys: 'fct_project_j1' })],
+        ['a daily entry it adds', () => run(rowsHandler, 'POST', { division: 'turf' }, { projectId: 'j1', row: ROW }, OLD)],
+        ['and one it deletes', () => run(rowsHandler, 'DELETE', { division: 'turf', id: ROW.id }, null, OLD)],
+        ['its save of the pick lists', () => put('fct_lists', { employees: [{ name: 'Dale' }], equipment: [] }, OLD)],
+      ]) {
+        const lines = await logged(act);
+        assert(`(control) ${label} logs nothing`, lines.length === 0, JSON.stringify(lines));
+      }
+
+      // The line itself, whatever it is handed.
+      const answer = () => ({ status(c) { this.code = c; return this; }, json(o) { this.body = o; return this; } });
+      const say = async (...args) => { let r; const lines = await logged(async () => { r = pageRev.refuseOldPage(answer(), ...args); }); return { r, line: lines.join('|') }; };
+      const noName = await say({ headers: {} }, { userId: 42, companyCode: 'ACME' }, 'a save of fct_project_x');
+      assert('an account with no name is named by its id', noName.line === '[old-page] refused a save of fct_project_x — user 42 (ACME), page build 0, browser not named', noName.line);
+      const nobody = await say(undefined, undefined, undefined);
+      assert('with nothing to go on it still says a save was refused, and answers', nobody.line === '[old-page] refused a save — user unknown, page build 0, browser not named'
+        && isReload(nobody.r), nobody.line + ' ' + JSON.stringify(nobody.r));
+      const warn = console.warn;
+      console.warn = () => { throw new Error('the log is down'); };
+      let down;
+      try { down = pageRev.refuseOldPage(answer(), { headers: {} }, PAYLOAD, 'a save of fct_project_x'); } finally { console.warn = warn; }
+      assert('a log that fails does not keep the answer from the page', isReload(down), JSON.stringify(down));
+    }
 
     console.log('\n[reading the build and the page off a request]');
     {

@@ -265,7 +265,9 @@ module.exports = async (req, res) => {
     // A tab left open runs the page it loaded, and one from before a fix went
     // on saving its own copy of every job over the stored ones: all of a
     // job's record refused here — a save, a delete, an archive.
-    if (PROJECT_BLOB_RE.test(key) && !isCurrentPage(req)) return refuseOldPage(res);
+    if (PROJECT_BLOB_RE.test(key) && !isCurrentPage(req)) {
+      return refuseOldPage(res, req, payload, `${value === null ? 'a delete' : 'a save'} of ${key}`);
+    }
     // Its save of the job index moves the stamp alone. Every daily entry
     // saves the index, so refusing it would tell a foreman on an open tab
     // that an entry which was saved was not; and the stamp is what has the
@@ -559,7 +561,7 @@ module.exports = async (req, res) => {
     // archive it was read under.
     const isJob = PROJECT_BLOB_RE.test(key);
     // Nor from a page that is out of date (see the PUT handler).
-    if (isJob && !isCurrentPage(req)) return refuseOldPage(res);
+    if (isJob && !isCurrentPage(req)) return refuseOldPage(res, req, payload, `a partial save of ${key}`);
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
       return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
     }

@@ -1580,7 +1580,7 @@ module.exports = async (req, res) => {
         if (!projectId) return res.status(400).json({ error: 'projectId is required' });
         // Not for a job page that is out of date (api/lib/page-rev.js): it
         // cannot delete the job, so the job's documents stay with it.
-        if (!isCurrentPage(req)) return refuseOldPage(res);
+        if (!isCurrentPage(req)) return refuseOldPage(res, req, payload, `a delete of the documents of job ${projectId}`);
         // Same bar as deleting the project itself (admin or level3), and it is
         // a soft delete, so everything stays recoverable for 30 days.
         if (!caps.canManage) {

@@ -1211,7 +1211,7 @@ module.exports = async (req, res) => {
     if (given[0] === 'project_id') {
       // Not for a job page that is out of date (api/lib/page-rev.js): it
       // cannot delete the job, so the job's Procurement rows stay with it.
-      if (!isCurrentPage(req)) return refuseOldPage(res);
+      if (!isCurrentPage(req)) return refuseOldPage(res, req, payload, `a delete of the Procurement rows of job ${q.project_id}`);
       if (!PROJECT_DELETE_LEVELS.includes(level)) {
         return fail(res, 403, 'level3_required', 'Only admin and level 3 users can delete a whole job\'s Procurement rows.');
       }

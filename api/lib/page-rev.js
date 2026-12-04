@@ -51,6 +51,13 @@
  * Daily entries are otherwise left alone: an out-of-date page still adds,
  * changes and deletes them, one at a time or a day's worth at once.
  *
+ * Every refusal is logged ("[old-page] refused ..."): what the tab tried,
+ * the account it is signed in as, and the browser it runs in. Nobody can be
+ * asked to reload every device, so the log is how the tabs still on an old
+ * build are found: the few accounts it names, and which of a person's
+ * devices. One account refused a save of every job within the same moment is
+ * a tab that was saving its old copies.
+ *
  * MIN_PAGE_REV is the oldest build the server takes job saves from. Raise it,
  * and the FCT_PAGE_REV of tracker.html, paving.html and kiewit-pinetree.html
  * with it, whenever a release fixes something an open tab would otherwise go
@@ -100,8 +107,24 @@ function oldJobPage(req) {
   return Object.prototype.hasOwnProperty.call(JOB_PAGES, file) ? JOB_PAGES[file] : null;
 }
 
-/** The answer to a job save from an out-of-date page. The page shows `detail`. */
-function refuseOldPage(res) {
+// One line of the log, whatever it is handed: no line breaks, and not long.
+const logText = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, max);
+
+/**
+ * The answer to a job save from an out-of-date page. The page shows `detail`.
+ * Logged first: `what` is what was refused, in a few words ("a save of
+ * fct_project_abc"), `who` the signed-in account as its token names it, and
+ * `req` gives the build the page named (0: none) and the browser, which tells
+ * a person's office PC from their laptop. The answer never waits on the log,
+ * nor fails with it.
+ */
+function refuseOldPage(res, req, who, what) {
+  try {
+    const user = who && (who.username || who.userId);
+    console.warn(`[old-page] refused ${logText(what, 160) || 'a save'}`
+      + ` — user ${logText(user, 80) || 'unknown'}${who && who.companyCode ? ` (${logText(who.companyCode, 40)})` : ''}`
+      + `, page build ${pageRev(req)}, browser ${logText(header(req, 'user-agent'), 160) || 'not named'}`);
+  } catch { /* the log is not what the page waits for */ }
   return res.status(409).json({
     error: 'Reload',
     detail: 'This page is out of date, so the change was not saved. Reload the page, then make the change again.',
