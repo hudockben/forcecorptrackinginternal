@@ -27,11 +27,15 @@
  *     the server takes as leave to drop entries; with nothing stored it names
  *     none, and the lists count as read;
  *   - a save the server refuses as a wipe (2 crews read, 10 more stored since,
- *     one added; the same for the save sent blind as the tab is hidden) is
- *     not sent again: the page shows the server's reason as it stands, never
- *     that the change was kept, reads the list again and shows what is
- *     stored, and the next visit does not send the refused change from this
- *     browser's copy;
+ *     one added; the same for the crews' save sent blind as the tab is
+ *     hidden) is not sent again: the page shows the server's reason as it
+ *     stands, never that the change was kept, reads the list again and shows
+ *     what is stored, and the next visit does not send the refused change
+ *     from this browser's copy;
+ *   - the bookings' save sent blind as the tab is hidden, refused the same
+ *     way while the page is still open, is not dropped: an ordinary save
+ *     follows, reading first and naming the read it follows, and the booking
+ *     is saved beside every one stored;
  *   - another scheduler's save landing between this page's read and its save
  *     is answered Conflict: the page goes again at once, reading first, and
  *     says nothing alarming; a save the server could not check (503
@@ -504,7 +508,9 @@ const SCARY = /fail|could not|not saved|⚠|kept locally/i;
       puts(T.log, CREWS).length === 1 && crewsText(await getKey(CREWS)) === crewsText(C12), JSON.stringify(puts(T.log, CREWS).map(e => e.status)));
     await done();
 
-    // Bookings: two read, 25 more saved since, one added, the tab hidden.
+    // Bookings: two read, 25 more saved since, one added, the tab hidden. The
+    // page is still open, so the booking is not dropped: it goes in an
+    // ordinary save, which reads first, merges and names the read it follows.
     const two = [[D0, bk('k1', EMPS[0], 'j1')], [D0, bk('k2', EMPS[1], 'j1')]];
     await putKey(ASSIGN, { version: 1, assignments: plan(two), siteTimes: {} });
     await putKey(CREWS, { version: 1, crews: crewsN(3) });
@@ -518,23 +524,29 @@ const SCARY = /fail|could not|not saved|⚠|kept locally/i;
     const kb = puts(T.log, ASSIGN)[0];
     assert('2 bookings read, 25 more stored since, one added and the tab hidden: the save sent blind is refused',
       !!(kb && kb.status === 409 && kb.base == null && kb.res && kb.res.error === 'Reload'), JSON.stringify(kb && [kb.status, kb.base, kb.res]));
-    await sleep(300);
-    assert('  the page shows the server\'s reason as it stands', !!(kb && kb.res && T.toasts.includes(kb.res.detail)), JSON.stringify(T.toasts.slice(-3)));
-    await until(async () => same(await pageIds(T.page), idsOf(S27)), 8000);
-    assert('  the bookings are read again: the board holds the 27 stored', same(await pageIds(T.page), idsOf(S27)), (await pageIds(T.page)).length);
+    const want28 = idsOf(S27).concat([rId]).sort();
+    await until(async () => same(idsOf(await getKey(ASSIGN)), want28), 8000);
+    const kn = puts(T.log, ASSIGN).slice(1);
+    assert('  the booking is not dropped: an ordinary save follows, naming the read it follows, and it is saved beside the 27 stored',
+      same(idsOf(await getKey(ASSIGN)), want28) && kn.length === 1 && kn[0].status === 200 && !!kn[0].base,
+      JSON.stringify(puts(T.log, ASSIGN).map(e => [e.status, !!e.base])) + ' ' + idsOf(await getKey(ASSIGN)).length);
+    await until(async () => same(await pageIds(T.page), want28), 4000);
+    assert('  the board holds the 28 stored', same(await pageIds(T.page), want28), (await pageIds(T.page)).length);
+    assert('  and the refusal is not shown: nothing was lost, and nothing is wrong with the board',
+      !(kb && kb.res && T.toasts.includes(kb.res.detail)) && !T.statuses.some(s => /Not saved/.test(s)), JSON.stringify(T.toasts.slice(-3)));
     await setVisibility(T.page, 'visible');
     await sleep(2500);
-    assert('  the tab back, it is not sent again; the 27 stored as they were',
-      puts(T.log, ASSIGN).length === 1 && same(idsOf(await getKey(ASSIGN)), idsOf(S27)), JSON.stringify(puts(T.log, ASSIGN).map(e => e.status)));
+    assert('  the tab back, nothing more is sent; the 28 stored as they were',
+      puts(T.log, ASSIGN).length === 2 && same(idsOf(await getKey(ASSIGN)), want28), JSON.stringify(puts(T.log, ASSIGN).map(e => e.status)));
     const copy3 = await localCopy(T.page);
-    assert('  this browser\'s copy no longer holds the refused booking', !!copy3 && copy3.synced === true && !idsOf(copy3).includes(rId),
+    assert('  this browser\'s copy is saved, and holds the booking', !!copy3 && copy3.synced === true && idsOf(copy3).includes(rId),
       JSON.stringify(copy3 && { synced: copy3.synced, n: idsOf(copy3).length, has: idsOf(copy3).includes(rId) }));
     mark = T.log.length;
     await T.page.reload();
     await boardUp(T.page);
     await sleep(2500);
-    assert('  reloaded, it is not put back: nothing sent, and the board holds the 27',
-      puts(T.log.slice(mark), ASSIGN).length === 0 && same(await pageIds(T.page), idsOf(S27)),
+    assert('  reloaded, nothing is sent, and the board holds the 28',
+      puts(T.log.slice(mark), ASSIGN).length === 0 && same(await pageIds(T.page), want28),
       JSON.stringify(puts(T.log.slice(mark), ASSIGN).map(e => [e.status, idsOf(e.value).length])) + ' ' + (await pageIds(T.page)).length);
     await done();
 

@@ -562,7 +562,7 @@ async function loadAll() {
     state.crews = (c && Array.isArray(c.crews)) ? c.crews : [];
     _crewsLoaded = !!crews;
     _baseline = _snap();
-    _baselineTimes = JSON.stringify(state.siteTimes);
+    _baselineTimes = _canon(state.siteTimes);
 
     // Recover edits that were cached locally but never confirmed saved to the
     // server (a save that was slow/dropped/failed before the last reload).
@@ -598,6 +598,7 @@ async function loadAll() {
 // before each write we re-read the server copy and merge by assignment id so
 // two schedulers editing at once don't clobber each other. On tab hide/close
 // we force-flush (keepalive) so in-progress edits aren't lost.
+// The baselines are what was last read or saved, as _canon() writes it.
 let _baseline = '{}', _baselineTimes = '{}';
 let _undo = [], _redo = [];
 let _saveTimer = null, _dirtyAssign = false, _dirtyCrews = false, _flushing = false;
@@ -613,6 +614,9 @@ let _crewsLoaded = false;
 let _heldBookings = null, _heldCrews = null;
 // Saves answered Conflict one after another (see flushSaves).
 let _conflicts = 0;
+// Saves of each list sent so far. A keepalive answered after another save of
+// its list went out is not the last word on what is stored (_keepaliveSaved).
+let _assignSends = 0, _crewSends = 0;
 // Local write-through cache: every edit is mirrored to localStorage *before*
 // the (debounced) network save, so edits survive a reload even if the save is
 // slow, dropped (mobile keepalive), or fails — they get re-pushed on next load.
@@ -647,9 +651,9 @@ function _replayLocal(local) {
   let back = false;
   const serverStr = _snap();
   const recovered = _recoverAdds(ownRows(state.assignments), local.assignments || {});
-  if (JSON.stringify(recovered) !== serverStr) { state.assignments = withForeign(recovered); _dirtyAssign = true; back = true; }
+  if (_canon(recovered) !== serverStr) { state.assignments = withForeign(recovered); _dirtyAssign = true; back = true; }
   const recoveredTimes = _recoverTimes(state.siteTimes, local.siteTimes || {});
-  if (JSON.stringify(recoveredTimes) !== JSON.stringify(state.siteTimes)) { state.siteTimes = recoveredTimes; _dirtyAssign = true; back = true; }
+  if (_canon(recoveredTimes) !== _canon(state.siteTimes)) { state.siteTimes = recoveredTimes; _dirtyAssign = true; back = true; }
   return back;
 }
 // The bookings have been read — by a save, a refresh — after a read that
@@ -658,6 +662,11 @@ function _replayLocal(local) {
 function _bookingsLoaded() {
   if (!state.assignReadError) return '';
   state.assignReadError = null;
+  // An undo step taken before now holds a board with none of the stored
+  // bookings on it. Undone, that board was saved with the read time of the
+  // read that loaded them, so the server let it through, and every booking
+  // stored was gone. A change made before they loaded is not undone.
+  _undo = []; _redo = []; updateUndoButtons();
   const held = _heldBookings; _heldBookings = null;
   return held && _replayLocal(held) ? 'The saved bookings have loaded · restoring unsaved changes…' : 'The saved bookings have loaded';
 }
@@ -690,26 +699,34 @@ function _scheduleRetry(err, said) {
   _retryTimer = setTimeout(() => flushSaves(false), _retryDelay);
 }
 // A list whose read failed is read again soon, then less often (2, 5, 15 and
-// 30 seconds later), until `load` resolves true; ⟳ Refresh reads it too. One
-// series per name at a time; a save refused because its list has not loaded
-// asks for another once one has run out.
+// 30 seconds later, then once a minute), until `load` resolves true. They had
+// stopped after the fourth: a phone out of signal for a minute kept an empty
+// board until ⟳ Refresh. ⟳ Refresh reads it too, and so does the browser
+// coming back online or the tab being shown again (_readUnloaded). One series
+// per name at a time.
 const _UNLOADED_RETRY_MS = [2000, 5000, 15000, 30000];
+const _UNLOADED_RETRY_THEN_MS = 60000;
 const _unloadedRetries = {};
 function _retryRead(name, load) {
-  const t = _unloadedRetries[name];
-  if (t && (t.timer || t.n < _UNLOADED_RETRY_MS.length)) return;
+  if (_unloadedRetries[name]) return;
   const r = _unloadedRetries[name] = { n: 0, timer: null };
   const next = () => {
-    if (r.n >= _UNLOADED_RETRY_MS.length) return;
     r.timer = setTimeout(async () => {
       r.timer = null; r.n++;
       let ok = false;
       try { ok = await load(); } catch (err) { console.warn('[scheduler] ' + name + ': read failed again', err && err.message); }
       if (ok) { if (_unloadedRetries[name] === r) delete _unloadedRetries[name]; return; }
       next();
-    }, _UNLOADED_RETRY_MS[r.n]);
+    }, r.n < _UNLOADED_RETRY_MS.length ? _UNLOADED_RETRY_MS[r.n] : _UNLOADED_RETRY_THEN_MS);
   };
   next();
+}
+// The lists that have not loaded, read again at once: the browser is back
+// online, or the tab is shown again. Bookings with a change waiting are left
+// to its save, which reads them first.
+function _readUnloaded() {
+  if (!_crewsLoaded) _reloadCrews();
+  if (state.assignReadError && !_dirtyAssign) refreshData({ quiet: true });
 }
 // ── Trucking hauls: read through, never copied ────────────────────────
 // A haul lives in trucking.html's dispatch blob and is READ THROUGH into
@@ -858,7 +875,20 @@ function flushTruckingKeepalive() {
       body: JSON.stringify(body) }).catch(() => {});
   });
 }
-function _snap() { return JSON.stringify(ownRows(state.assignments)); }
+// JSON with every object's keys in one order, so the same content reads the
+// same whoever wrote it. The server hands each booking back with its keys in
+// its own order (shorter keys first), not in the order this page made them:
+// compared as written, every read after a save that made one differed from
+// the baseline, and a scheduler working alone was told another scheduler's
+// changes had been merged.
+function _canonKeys(k, v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return v;
+  const o = {};
+  for (const key of Object.keys(v).sort()) o[key] = v[key];
+  return o;
+}
+function _canon(v) { return JSON.stringify(v, _canonKeys); }
+function _snap() { return _canon(ownRows(state.assignments)); }
 // Undo carries the WHOLE map, hauls included. It never leaves the tab, so there
 // is no blob to keep them out of — and a haul dragged somewhere by accident is
 // exactly the thing a scheduler reaches for Ctrl+Z over.
@@ -944,7 +974,7 @@ function _wipeRefused(err) {
   if (err.key === ASSIGN_KEY) {
     // What the board holds is taken as read, so it is no change of this page's:
     // the read below shows what is stored rather than merge it back in.
-    _baseline = _snap(); _baselineTimes = JSON.stringify(state.siteTimes); _dirtyAssign = false;
+    _baseline = _snap(); _baselineTimes = _canon(state.siteTimes); _dirtyAssign = false;
   } else if (err.key === CREWS_KEY) _dirtyCrews = false;
   _writeLocal(!(_dirtyAssign || _dirtyCrews));
   setSaveStatus('refused', err.message);
@@ -957,9 +987,36 @@ function _wipeRefused(err) {
   }
 }
 // A keepalive answered while the page is still open (the tab was hidden, not
-// closed). Refused as a wipe, it is dealt with as any save's refusal; any other
-// failure leaves the change unsaved, to go when the tab is back.
-function _keepaliveFailed(err) { if (_refusedAsWipe(err)) _wipeRefused(err); }
+// closed). The bookings' one goes with no read first and no read time, so the
+// server refuses it for a Clear that drops most of a big board this page has
+// read. That change is not dropped: it stays, and goes in an ordinary save,
+// which reads, merges and names the read it follows — or in the save already
+// on its way. The crews' ordinary save is as blind as their keepalive, so a
+// refusal of that is dealt with as any save's refusal. Any other failure
+// leaves the change unsaved, to go when the tab is back.
+function _keepaliveFailed(err) {
+  if (!_refusedAsWipe(err)) return;
+  if (err.key !== ASSIGN_KEY) { _wipeRefused(err); return; }
+  if (!_flushing && _dirtyAssign) _scheduleFlush();
+}
+// A keepalive answered OK while the page is still open, with no other save of
+// its list sent since and none on its way: what it carried is stored, as after
+// any save. Left unsaved here, this browser's copy was put back on the next
+// visit, over bookings other schedulers had deleted since.
+function _keepaliveSaved(key, n, sent, sentTimes) {
+  if (_flushing) return;
+  if (key === ASSIGN_KEY) {
+    if (n !== _assignSends) return;
+    _baseline = sent; _baselineTimes = sentTimes;
+    _dirtyAssign = _snap() !== sent || _canon(state.siteTimes) !== sentTimes;
+  } else {
+    if (n !== _crewSends) return;
+    _dirtyCrews = _canon(state.crews) !== sent;
+  }
+  if (_dirtyAssign || _dirtyCrews) return;
+  _writeLocal(true);
+  if (!truckDirty()) setSaveStatus('saved');
+}
 function _flat(a) { const m={}; for (const d in a) for (const x of (a[d]||[])) m[x.id] = { ...x, _d:d }; return m; }
 function _unflat(m) { const o={}; for (const id in m) { const { _d, ...rest } = m[id]; (o[_d] = o[_d] || []).push(rest); } return o; }
 // Site times flatten to "date jobKey" -> "HH:MM" so they merge like assignments.
@@ -973,11 +1030,13 @@ function mergeSiteTimes(baseStr, ours, theirs) {
   return _unflatTimes(res);
 }
 // 3-way merge: start from theirs, then layer our adds/removes/edits (by id) on top.
+// An edit is told key order aside: the base is written by _canon(), and our
+// own rows keep the order they were made or read in.
 function mergeAssignments(baseStr, ours, theirs) {
   const b=_flat(JSON.parse(baseStr||'{}')), o=_flat(ours), t=_flat(theirs), res={ ...t };
   for (const id in o) if (!(id in b)) res[id] = o[id];                                                   // we added
   for (const id in b) if (!(id in o)) delete res[id];                                                    // we removed
-  for (const id in o) if (id in b && JSON.stringify(o[id]) !== JSON.stringify(b[id])) res[id] = o[id];   // we edited
+  for (const id in o) if (id in b && _canon(o[id]) !== _canon(b[id])) res[id] = o[id];                   // we edited
   return _unflat(res);
 }
 // Collapse duplicate assignments that share the same logical identity — same
@@ -1016,11 +1075,19 @@ async function flushSaves(keepalive) {
   clearTimeout(_saveTimer);
   if (keepalive) { // tab hiding/closing — best-effort PUT. Keep dirty flags set
     // so if the tab comes back (or the keepalive was dropped) we still flush;
-    // the local cache stays unsynced until a real success confirms the write.
+    // the local cache stays unsynced until a real success confirms the write
+    // (_keepaliveSaved, where the page is still open to hear it).
     // These go without a read first, so never for a list this page has not
     // read: it holds none of what is stored, only what was added since.
-    if (_dirtyAssign && !state.assignReadError) _putKey(ASSIGN_KEY, { version:1, assignments: ownRows(state.assignments), siteTimes: state.siteTimes }, true).catch(_keepaliveFailed);
-    if (_dirtyCrews && _crewsLoaded)  _putKey(CREWS_KEY,  { version:1, crews: state.crews }, true).catch(_keepaliveFailed);
+    if (_dirtyAssign && !state.assignReadError) {
+      const sent = _snap(), sentTimes = _canon(state.siteTimes), n = ++_assignSends;
+      _putKey(ASSIGN_KEY, { version:1, assignments: JSON.parse(sent), siteTimes: JSON.parse(sentTimes) }, true)
+        .then(() => _keepaliveSaved(ASSIGN_KEY, n, sent, sentTimes), _keepaliveFailed);
+    }
+    if (_dirtyCrews && _crewsLoaded) {
+      const sent = _canon(state.crews), n = ++_crewSends;
+      _putKey(CREWS_KEY, { version:1, crews: JSON.parse(sent) }, true).then(() => _keepaliveSaved(CREWS_KEY, n, sent), _keepaliveFailed);
+    }
     if (truckDirty()) flushTruckingKeepalive();
     return;
   }
@@ -1038,22 +1105,42 @@ async function flushSaves(keepalive) {
     if (sv) {
       const theirs = (sv.value && sv.value.assignments) || {};
       const theirsTimes = (sv.value && sv.value.siteTimes) || {};
+      const theirsStr = _canon(theirs), theirsTimesStr = _canon(theirsTimes);
       let merged = false;
-      if (JSON.stringify(theirs) !== _baseline) { state.assignments = withForeign(mergeAssignments(_baseline, ownRows(state.assignments), theirs)); merged = true; }
-      if (JSON.stringify(theirsTimes) !== _baselineTimes) { state.siteTimes = mergeSiteTimes(_baselineTimes, state.siteTimes, theirsTimes); merged = true; }
+      if (theirsStr !== _baseline) { state.assignments = withForeign(mergeAssignments(_baseline, ownRows(state.assignments), theirs)); merged = true; }
+      if (theirsTimesStr !== _baselineTimes) { state.siteTimes = mergeSiteTimes(_baselineTimes, state.siteTimes, theirsTimes); merged = true; }
+      // What was read is now what this page's own changes are made over, as
+      // after a refresh. A save that fails goes again with those alone: kept
+      // on the base before, what this read brought in (another scheduler's
+      // Clear, put back by their Undo since) went again as this page's own.
+      _baseline = theirsStr; _baselineTimes = theirsTimesStr;
       const loaded = _bookingsLoaded();   // the first read that worked since one failed
       if (merged || loaded) { toast(loaded || 'Merged another scheduler’s changes'); render(); }
       if (dedupeAssignmentMap(state.assignments)) render(); // never persist duplicate assignments
-      // With the updated_at that read gave (see _putKey).
-      await _putKey(ASSIGN_KEY, { version:1, assignments: ownRows(state.assignments), siteTimes: state.siteTimes }, false, sv.updated_at);
-      _baseline = _snap(); _baselineTimes = JSON.stringify(state.siteTimes); _dirtyAssign = false;
+      // Exactly this goes, with the updated_at that read gave (see _putKey).
+      // Once in, it is what is stored. A change made while it was on its way
+      // is still a change, and goes next: it had been counted as saved, and
+      // was never sent.
+      const sent = _snap(), sentTimes = _canon(state.siteTimes);
+      _assignSends++;
+      await _putKey(ASSIGN_KEY, { version:1, assignments: JSON.parse(sent), siteTimes: JSON.parse(sentTimes) }, false, sv.updated_at);
+      _baseline = sent; _baselineTimes = sentTimes;
+      _dirtyAssign = _snap() !== sent || _canon(state.siteTimes) !== sentTimes;
     }
-    if (_dirtyCrews) { await _putKey(CREWS_KEY, { version:1, crews: state.crews }, false); _dirtyCrews = false; }
+    if (_dirtyCrews) {
+      const sent = _canon(state.crews);
+      _crewSends++;
+      await _putKey(CREWS_KEY, { version:1, crews: JSON.parse(sent) }, false);
+      _dirtyCrews = _canon(state.crews) !== sent;
+    }
     // Last, and inside the same try: a haul that fails to reach trucking leaves
     // _foreignBase alone and drops into the same retry the board's own saves use.
     await flushTrucking();
     if (unread) throw unread;
-    _writeLocal(true); _retryDelay = 0; _conflicts = 0; clearTimeout(_retryTimer); setSaveStatus('saved');
+    _retryDelay = 0; _conflicts = 0; clearTimeout(_retryTimer);
+    // Saved only with nothing left to save; a change made meanwhile goes next.
+    if (_dirtyAssign || _dirtyCrews || truckDirty()) { setSaveStatus('pending'); _scheduleFlush(); }
+    else { _writeLocal(true); setSaveStatus('saved'); }
   } catch (err) {
     if (_refusedAsWipe(err)) _wipeRefused(err);
     else if (err.status === 409 && err.body && err.body.error === 'Conflict' && _conflicts < 3) {
@@ -1073,8 +1160,10 @@ async function flushSaves(keepalive) {
 // True once it has read; false, with the board left as it was, when it could not.
 async function refreshData(opts) {
   const quiet = !!(opts && opts.quiet === true);
-  // Crews that did not load are read again with it.
-  if (!_crewsLoaded) _reloadCrews();
+  // Crews that did not load are read again with it — unless this is a read the
+  // page makes by itself and their own retries are reading them: the crews
+  // were read twice at every retry.
+  if (!_crewsLoaded && (!quiet || !_unloadedRetries.crews)) _reloadCrews();
   try {
     // The bookings with the read that throws: a read that failed is not an
     // empty schedule, and taken for one it emptied the board.
@@ -1092,9 +1181,9 @@ async function refreshData(opts) {
     _foreignBase = JSON.stringify(freshHauls);
     state.assignments = withForeign(ownNext, nextHauls);
     if (dedupeAssignmentMap(state.assignments)) _dirtyAssign = true;
-    state.siteTimes = (_dirtyAssign || JSON.stringify(state.siteTimes) !== _baselineTimes) ? mergeSiteTimes(_baselineTimes, state.siteTimes, theirsTimes) : theirsTimes;
-    _baseline = JSON.stringify(theirs);
-    _baselineTimes = JSON.stringify(theirsTimes);
+    state.siteTimes = (_dirtyAssign || _canon(state.siteTimes) !== _baselineTimes) ? mergeSiteTimes(_baselineTimes, state.siteTimes, theirsTimes) : theirsTimes;
+    _baseline = _canon(theirs);
+    _baselineTimes = _canon(theirsTimes);
     const loaded = _bookingsLoaded();   // the first read that worked since one failed
     _writeLocal(!(_dirtyAssign || _dirtyCrews));
     render(); if (loaded || !quiet) toast(loaded || 'Refreshed');
@@ -1111,10 +1200,13 @@ function commitNoteTyping() {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { commitNoteTyping(); flushSaves(true); }
-  else if (_dirtyAssign || _dirtyCrews || truckDirty()) flushSaves(false); // tab returned with unsaved edits — retry now
+  else {
+    _readUnloaded();
+    if (_dirtyAssign || _dirtyCrews || truckDirty()) flushSaves(false); // tab returned with unsaved edits — retry now
+  }
 });
 window.addEventListener('pagehide', () => { commitNoteTyping(); flushSaves(true); });
-window.addEventListener('online', () => { if (_dirtyAssign || _dirtyCrews || truckDirty()) flushSaves(false); });
+window.addEventListener('online', () => { _readUnloaded(); if (_dirtyAssign || _dirtyCrews || truckDirty()) flushSaves(false); });
 document.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (e.key === 'Escape') {

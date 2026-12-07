@@ -296,9 +296,16 @@ console.log('\n[every path that persists or compares carries our rows only]');
     const src = requireFn(SCHED, anchor.replace('function ', '').replace('()', ''), 'scheduler.html');
     assert(what + ' is own rows only', /ownRows\(/.test(src), src.slice(0, 120));
   });
-  const puts = SCHED.match(/_putKey\(ASSIGN_KEY,[^\n]*/g) || [];
+  const puts = [...SCHED.matchAll(/_putKey\(ASSIGN_KEY,[^\n]*/g)];
   eq('both saves of the board’s blob are found', puts.length, 2);
-  puts.forEach((p, i) => assert('  save ' + (i + 1) + ' sends own rows only', /ownRows\(state\.assignments\)/.test(p), p));
+  // Each names ownRows() outright, or sends the _snap() taken just before it
+  // (kept as what was sent, to tell a change made while it was on its way).
+  puts.forEach((p, i) => {
+    const m = p[0].match(/assignments: JSON\.parse\((\w+)\)/);
+    const before = SCHED.slice(Math.max(0, p.index - 300), p.index);
+    const ok = /ownRows\(state\.assignments\)/.test(p[0]) || (!!m && new RegExp('const ' + m[1] + ' = _snap\\(\\)').test(before));
+    assert('  save ' + (i + 1) + ' sends own rows only', ok, p[0]);
+  });
 }
 {
   // And every wholesale replacement of state.assignments puts the hauls back.
