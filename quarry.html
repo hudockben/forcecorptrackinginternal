@@ -2908,6 +2908,77 @@
       window.location.replace('divisions.html');
     }
 
+    // ── A list that has not loaded is not saved ─────────────────
+    // Every list on this page is read from the server whole and saved whole.
+    // A read that failed (an error answer, a dropped connection) left the list
+    // empty here, which looks just like a list with nothing in it, and the next
+    // change saved that — the one new entry — over everything stored. So each
+    // list has a flag (salesFetchedOnce, listsFetchedOnce, …) that only a read
+    // that worked sets, one that finds nothing stored included. Until it is
+    // set, a save of that list is not sent: the user is told why, and the list
+    // is read again 2, 5, 15 and 30 seconds later; opening its tab reads it
+    // again too. The server refuses such a save as well
+    // (api/lib/wipe-guard.js), for tabs still on an older build of this page.
+    const QUARRY_REREAD_MS = [2000, 5000, 15000, 30000];
+    const quarryRereads = {};
+    const quarryUnloadedTold = {};
+    // Read list `name` again until `load` (which reads and redraws it)
+    // resolves true. One series at a time per list: a call while one runs does
+    // nothing, and a call after one ran out starts another.
+    function quarryRereadUnloaded(name, load) {
+      const t = quarryRereads[name];
+      if (t && (t.timer || t.n < QUARRY_REREAD_MS.length)) return;
+      quarryRereads[name] = { n: 0, timer: null };
+      quarryNextReread(name, load);
+    }
+    function quarryNextReread(name, load) {
+      const t = quarryRereads[name];
+      if (!t || t.n >= QUARRY_REREAD_MS.length) return;
+      t.timer = setTimeout(async () => {
+        t.timer = null;
+        t.n++;
+        let loaded = false;
+        try { loaded = await load(); } catch (err) { console.warn(`[quarry] ${name} read failed again:`, err); }
+        if (loaded) { delete quarryRereads[name]; return; }
+        quarryNextReread(name, load);
+      }, QUARRY_REREAD_MS[t.n]);
+    }
+    // A save of a list that has not loaded: not sent, the user told why, and
+    // the list read again. Said once for a burst of changes — a box saves on
+    // every key, and an alert would follow each one — and every time for a
+    // button that asks first (`click`: a lock, Reset ranges, an import).
+    function quarryUnloadedSave(name, what, load, click) {
+      if (click || !(Date.now() - (quarryUnloadedTold[name] || 0) < 3000)) {
+        alert(`The ${what} have not loaded from the server, so that change was not saved. Reload the page, then make it again.`);
+      }
+      quarryUnloadedTold[name] = Date.now();
+      quarryRereadUnloaded(name, load);
+    }
+
+    // A save the server turned down for a reason it gives, as the error the
+    // save's loop shows (quarrySaveFailed): `wipe` — refused because it would
+    // have erased stored entries this page does not have (api/lib/
+    // wipe-guard.js), so this page's copy is not what is stored; `unchecked` —
+    // a 503: the server could not check the save against what is stored, and
+    // saved nothing. Null for any other answer, which each list shows as before.
+    async function quarrySaveRefusal(res) {
+      if (res.status !== 409 && res.status !== 503) return null;
+      let j = null;
+      try { j = await res.clone().json(); } catch { return null; }
+      if (!j || !j.detail) return null;
+      if (res.status === 409 && j.wipe) return Object.assign(new Error(j.detail), { wipe: true });
+      if (res.status === 503 && j.error === 'Unavailable') return Object.assign(new Error(j.detail), { unchecked: true });
+      return null;
+    }
+    // What a failed save of a list shows: the server's own words for a refusal
+    // it explains (above), and `message`, the list's own, for anything else. A
+    // save refused as a wipe kept nothing — not "kept locally" — so the list
+    // is read again (`reread`) and the screen shows what is stored.
+    function quarrySaveFailed(err, message, reread) {
+      if (err && err.wipe) reread();
+      alert(err && (err.wipe || err.unchecked) ? err.message : message);
+    }
+
     // ── Manage Lists modal ──────────────────────────────────────
     const LIST_TYPES = [
       { key: 'customer',  label: 'customer',  placeholder: 'Customer name' },
@@ -2936,6 +3007,10 @@
 
     let quarryLists = emptyLists();
     let listsLoaded = false;
+    // listsLoaded is set once the first read is over, worked or not (the
+    // panels stop saying "Loading…"); this one only by a read that worked
+    // (see quarryUnloadedSave).
+    let listsFetchedOnce = false;
     let savePending = null;
     let saveInFlight = false;
 
@@ -2960,6 +3035,8 @@
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_LISTS_KEY}`, init);
       if (!res.ok) {
+        const refusal = await quarrySaveRefusal(res);
+        if (refusal) throw refusal;
         const text = await res.text().catch(() => '');
         throw new Error(`PUT ${QUARRY_LISTS_KEY} → ${res.status} ${text}`);
       }
@@ -2967,6 +3044,8 @@
 
     // Coalesces rapid edits into a single in-flight PUT.
     function scheduleSave() {
+      // Not until the lists have loaded (quarryUnloadedSave).
+      if (!listsFetchedOnce) { quarryUnloadedSave('lists', 'lists', rereadLists); return; }
       savePending = quarryLists;
       if (saveInFlight) return;
       flushSave();
@@ -2980,16 +3059,29 @@
           await putLists(snapshot);
         } catch (err) {
           console.error('[quarry] save failed:', err);
-          alert('Could not save changes — please check your connection and try again.');
+          // Refused as a wipe: what was queued behind it was made on the same
+          // copy, so it is not sent either.
+          if (err && err.wipe) savePending = null;
+          quarrySaveFailed(err, 'Could not save changes — please check your connection and try again.', rereadLists);
         } finally {
           saveInFlight = false;
         }
       }
     }
+    // The lists read again after a failed read or a save refused as a wipe:
+    // true once they have loaded. A read that fails before they ever loaded
+    // shows them empty again, as the first did, not with the refused change.
+    async function rereadLists() {
+      await refreshListsQuiet();
+      if (!listsFetchedOnce) { quarryLists = emptyLists(); renderAllPanels(); }
+      else if (salesLoaded) renderSales();
+      return listsFetchedOnce;
+    }
 
     async function loadInitial() {
       try {
         const server = await fetchLists();
+        listsFetchedOnce = true;
         const serverHasData = LIST_TYPES.some(t => server[t.key].length);
 
         // One-time migration: if the server is empty but a previous version
@@ -3225,6 +3317,7 @@
         const fresh = await fetchLists();
         quarryLists = fresh;
         listsLoaded = true;
+        listsFetchedOnce = true;
         renderAllPanels();
       } catch (err) {
         console.error('[quarry] refresh failed:', err);
@@ -3326,6 +3419,8 @@
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_SALES_KEY}`, init);
       if (!res.ok) {
+        const refusal = await quarrySaveRefusal(res);
+        if (refusal) throw refusal;
         // 409 = backend bulk-wipe protection refused the save (e.g. empty
         // list against a non-trivial existing table). Surface the detail.
         if (res.status === 409) {
@@ -3341,6 +3436,8 @@
     }
 
     function scheduleSalesSave() {
+      // Not until the sales have loaded (quarryUnloadedSave).
+      if (!salesFetchedOnce) { quarryUnloadedSave('sales', 'sales', rereadSales); return; }
       salesSavePending = salesRows.map(r => ({ ...r }));
       if (salesSaveInFlight) return;
       flushSalesSave();
@@ -3354,11 +3451,12 @@
           await putSales(snapshot);
         } catch (err) {
           console.error('[quarry] sales save failed:', err);
-          if (err && err.refused) {
-            alert('Sales save refused:\n\n' + err.message + '\n\nYour edits are kept locally. To force the save, contact an admin.');
-          } else {
-            alert('Could not save sales changes — please check your connection and try again.');
-          }
+          // Refused as a wipe: what was queued behind it was made on the same
+          // copy, so it is not sent either.
+          if (err && err.wipe) salesSavePending = null;
+          quarrySaveFailed(err, err && err.refused
+            ? 'Sales save refused:\n\n' + err.message + '\n\nYour edits are kept locally. To force the save, contact an admin.'
+            : 'Could not save sales changes — please check your connection and try again.', refreshSales);
         } finally {
           salesSaveInFlight = false;
         }
@@ -3369,7 +3467,7 @@
       // First open: also refresh manage lists so dropdowns reflect other devices.
       try {
         if (listsLoaded) {
-          fetchLists().then(fresh => { quarryLists = fresh; renderSales(); }).catch(() => {});
+          fetchLists().then(fresh => { quarryLists = fresh; listsFetchedOnce = true; renderSales(); }).catch(() => {});
         }
         const fresh = await fetchSales();
         salesRows = fresh;
@@ -3384,6 +3482,10 @@
           renderSales();
         }
       }
+    }
+    // Read again after a failed read (quarryRereadUnloaded): true once loaded.
+    function rereadSales() {
+      return refreshSales().then(() => salesFetchedOnce);
     }
 
     function rowTotal(row) {
@@ -4204,7 +4306,10 @@
         msRenderFilters('sales', salesRows);
       }
       if (!salesRows.length) {
-        tbody.innerHTML = `<tr><td colspan="12" class="sales-empty">No sales yet. Click “+ Add Row” to get started.</td></tr>`;
+        // A read that failed is not "no sales yet".
+        tbody.innerHTML = salesFetchedOnce
+          ? `<tr><td colspan="12" class="sales-empty">No sales yet. Click “+ Add Row” to get started.</td></tr>`
+          : `<tr><td colspan="12" class="sales-empty">The sales did not load from the server, so none are shown here. Reload the page.</td></tr>`;
         updateSalesSummary();
         return;
       }
@@ -5314,6 +5419,8 @@
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_CRUSH_KEY}`, init);
       if (!res.ok) {
+        const refusal = await quarrySaveRefusal(res);
+        if (refusal) throw refusal;
         if (res.status === 409) {
           let detail = 'The server refused this save to prevent accidental data loss.';
           try { const j = await res.json(); if (j && j.detail) detail = j.detail; } catch {}
@@ -5326,6 +5433,8 @@
       }
     }
     function scheduleCrushSave() {
+      // Not until the crushing entries have loaded (quarryUnloadedSave).
+      if (!crushFetchedOnce) { quarryUnloadedSave('crushing', 'crushing entries', rereadCrush); return; }
       crushSavePending = crushRows.map(r => ({ ...r }));
       if (crushSaveInFlight) return;
       flushCrushSave();
@@ -5339,11 +5448,12 @@
           await putCrush(snapshot);
         } catch (err) {
           console.error('[quarry] crushing save failed:', err);
-          if (err && err.refused) {
-            alert('Crushing save refused:\n\n' + err.message + '\n\nYour edits are kept locally. To force the save, contact an admin.');
-          } else {
-            alert('Could not save crushing changes — please check your connection and try again.');
-          }
+          // Refused as a wipe: what was queued behind it was made on the same
+          // copy, so it is not sent either.
+          if (err && err.wipe) crushSavePending = null;
+          quarrySaveFailed(err, err && err.refused
+            ? 'Crushing save refused:\n\n' + err.message + '\n\nYour edits are kept locally. To force the save, contact an admin.'
+            : 'Could not save crushing changes — please check your connection and try again.', refreshCrush);
         } finally {
           crushSaveInFlight = false;
         }
@@ -5352,7 +5462,7 @@
     async function refreshCrush() {
       try {
         if (listsLoaded) {
-          fetchLists().then(fresh => { quarryLists = fresh; renderCrush(); }).catch(() => {});
+          fetchLists().then(fresh => { quarryLists = fresh; listsFetchedOnce = true; renderCrush(); }).catch(() => {});
         }
         const fresh = await fetchCrush();
         crushRows = fresh;
@@ -5367,6 +5477,10 @@
           renderCrush();
         }
       }
+    }
+    // Read again after a failed read (quarryRereadUnloaded): true once loaded.
+    function rereadCrush() {
+      return refreshCrush().then(() => crushFetchedOnce);
     }
 
     function crushCalc(row) {
@@ -5599,7 +5713,10 @@
         msRenderFilters('crushing', crushRows);
       }
       if (!crushRows.length) {
-        tbody.innerHTML = `<tr><td colspan="19" class="sales-empty">No crushing entries yet. Click “+ Add Row” to get started.</td></tr>`;
+        // A read that failed is not "no entries yet".
+        tbody.innerHTML = crushFetchedOnce
+          ? `<tr><td colspan="19" class="sales-empty">No crushing entries yet. Click “+ Add Row” to get started.</td></tr>`
+          : `<tr><td colspan="19" class="sales-empty">The crushing entries did not load from the server, so none are shown here. Reload the page.</td></tr>`;
         updateCrushSummary();
         return;
       }
@@ -5889,6 +6006,8 @@
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_DAILY_KEY}`, init);
       if (!res.ok) {
+        const refusal = await quarrySaveRefusal(res);
+        if (refusal) throw refusal;
         if (res.status === 409) {
           let detail = 'The server refused this save to prevent accidental data loss.';
           try { const j = await res.json(); if (j && j.detail) detail = j.detail; } catch {}
@@ -5901,6 +6020,8 @@
       }
     }
     function scheduleDailySave() {
+      // Not until the daily entries have loaded (quarryUnloadedSave).
+      if (!dailyFetchedOnce) { quarryUnloadedSave('daily', 'daily entries', rereadDaily); return; }
       dailySavePending = dailyRows.map(r => ({ ...r }));
       if (dailySaveInFlight) return;
       flushDailySave();
@@ -5914,11 +6035,12 @@
           await putDaily(snapshot);
         } catch (err) {
           console.error('[quarry] daily save failed:', err);
-          if (err && err.refused) {
-            alert('Daily tracking save refused:\n\n' + err.message + '\n\nYour edits are kept locally. To force the save, contact an admin.');
-          } else {
-            alert('Could not save daily tracking changes — please check your connection and try again.');
-          }
+          // Refused as a wipe: what was queued behind it was made on the same
+          // copy, so it is not sent either.
+          if (err && err.wipe) dailySavePending = null;
+          quarrySaveFailed(err, err && err.refused
+            ? 'Daily tracking save refused:\n\n' + err.message + '\n\nYour edits are kept locally. To force the save, contact an admin.'
+            : 'Could not save daily tracking changes — please check your connection and try again.', refreshDaily);
         } finally {
           dailySaveInFlight = false;
         }
@@ -5930,41 +6052,43 @@
     // page tears down, dropping the last edit. We fire a fresh keepalive
     // PUT carrying the current local state for any save type that has
     // pending or in-flight work — server-side it's an idempotent overwrite.
+    // A list that has not loaded is never sent from here either (see
+    // quarryUnloadedSave): nothing of it can be pending, and this keeps it so.
     function _quarryFlushOnUnload() {
       try {
-        if (savePending || saveInFlight) {
+        if (listsFetchedOnce && (savePending || saveInFlight)) {
           putLists(quarryLists, { keepalive: true }).catch(() => {});
           savePending = null;
         }
-        if (salesSavePending || salesSaveInFlight) {
+        if (salesFetchedOnce && (salesSavePending || salesSaveInFlight)) {
           putSales(salesRows.map(r => ({ ...r })), { keepalive: true }).catch(() => {});
           salesSavePending = null;
         }
-        if (crushSavePending || crushSaveInFlight) {
+        if (crushFetchedOnce && (crushSavePending || crushSaveInFlight)) {
           putCrush(crushRows.map(r => ({ ...r })), { keepalive: true }).catch(() => {});
           crushSavePending = null;
         }
-        if (dailySavePending || dailySaveInFlight) {
+        if (dailyFetchedOnce && (dailySavePending || dailySaveInFlight)) {
           putDaily(dailyRows.map(r => ({ ...r })), { keepalive: true }).catch(() => {});
           dailySavePending = null;
         }
-        if (monthlyFixedSavePending || monthlyFixedSaveInFlight) {
+        if (monthlyFixedFetchedOnce && (monthlyFixedSavePending || monthlyFixedSaveInFlight)) {
           putMonthlyFixed(quarryMonthlyFixed, { keepalive: true }).catch(() => {});
           monthlyFixedSavePending = null;
         }
-        if (royaltySavePending || royaltySaveInFlight) {
+        if (royaltyFetchedOnce && (royaltySavePending || royaltySaveInFlight)) {
           putRoyalty(quarryRoyalty, { keepalive: true }).catch(() => {});
           royaltySavePending = null;
         }
-        if (benchmarksSavePending || benchmarksSaveInFlight) {
+        if (benchmarksFetchedOnce && (benchmarksSavePending || benchmarksSaveInFlight)) {
           putBenchmarks(quarryBenchmarks, { keepalive: true }).catch(() => {});
           benchmarksSavePending = null;
         }
-        if (lossPctSavePending || lossPctSaveInFlight) {
+        if (lossPctFetchedOnce && (lossPctSavePending || lossPctSaveInFlight)) {
           putLossPct(quarryLossPct, { keepalive: true }).catch(() => {});
           lossPctSavePending = null;
         }
-        if (inventorySavePending || inventorySaveInFlight) {
+        if (inventoryFetchedOnce && (inventorySavePending || inventorySaveInFlight)) {
           putInventory(invSnapshot(), { keepalive: true }).catch(() => {});
           inventorySavePending = null;
         }
@@ -5977,7 +6101,7 @@
     async function refreshDaily() {
       try {
         if (listsLoaded) {
-          fetchLists().then(fresh => { quarryLists = fresh; renderDaily(); }).catch(() => {});
+          fetchLists().then(fresh => { quarryLists = fresh; listsFetchedOnce = true; renderDaily(); }).catch(() => {});
         }
         const fresh = await fetchDaily();
         dailyRows = fresh;
@@ -5992,6 +6116,10 @@
           renderDaily();
         }
       }
+    }
+    // Read again after a failed read (quarryRereadUnloaded): true once loaded.
+    function rereadDaily() {
+      return refreshDaily().then(() => dailyFetchedOnce);
     }
 
     function dailyCalc(row) {
@@ -6021,7 +6149,10 @@
         msRenderFilters('daily', dailyRows);
       }
       if (!dailyRows.length) {
-        tbody.innerHTML = `<tr><td colspan="13" class="sales-empty">No daily entries yet. Click “+ Add Row” to get started.</td></tr>`;
+        // A read that failed is not "no entries yet".
+        tbody.innerHTML = dailyFetchedOnce
+          ? `<tr><td colspan="13" class="sales-empty">No daily entries yet. Click “+ Add Row” to get started.</td></tr>`
+          : `<tr><td colspan="13" class="sales-empty">The daily entries did not load from the server, so none are shown here. Reload the page.</td></tr>`;
         updateDailySummary();
         return;
       }
@@ -6788,6 +6919,11 @@
     function confirmBulk(key) {
       const cfg = BULK_CONFIGS[key];
       if (!bulkParsed[key] || !cfg.state.isLoaded()) return;
+      // The rows are matched to the lists by name, and new names are added to
+      // them: before the lists have loaded every name would be new, and the
+      // lists' save is not sent (quarryUnloadedSave). Nothing is imported then,
+      // rather than rows naming list items that were never saved.
+      if (!listsFetchedOnce) { quarryUnloadedSave('lists', 'lists', rereadLists, true); return; }
       const autoCreate = document.getElementById(bulkAutoCreateId(key))?.checked !== false;
       const ok = bulkParsed[key].parsed.filter(r => !r.errors.length);
       const valid   = ok.filter(r => r.action === 'new');
@@ -7394,12 +7530,16 @@
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_MONTHLY_FIXED_KEY}`, init);
       if (!res.ok) {
+        const refusal = await quarrySaveRefusal(res);
+        if (refusal) throw refusal;
         const text = await res.text().catch(() => '');
         throw new Error(`PUT ${QUARRY_MONTHLY_FIXED_KEY} → ${res.status} ${text}`);
       }
     }
     // Coalesces rapid edits into a single in-flight PUT (mirrors lists save).
     function scheduleMonthlyFixedSave() {
+      // Not until the fixed costs have loaded (quarryUnloadedSave).
+      if (!monthlyFixedFetchedOnce) { quarryUnloadedSave('monthlyFixed', 'monthly fixed costs', rereadMonthlyFixed); return; }
       monthlyFixedSavePending = quarryMonthlyFixed;
       if (monthlyFixedSaveInFlight) return;
       flushMonthlyFixedSave();
@@ -7413,22 +7553,30 @@
           await putMonthlyFixed(snapshot);
         } catch (err) {
           console.error('[quarry] monthly fixed save failed:', err);
-          alert('Could not save fixed costs — please check your connection and try again.');
+          if (err && err.wipe) monthlyFixedSavePending = null;
+          quarrySaveFailed(err, 'Could not save fixed costs — please check your connection and try again.', rereadMonthlyFixed);
         } finally {
           monthlyFixedSaveInFlight = false;
         }
       }
     }
+    // monthlyFixedFetchedOnce: set by a read that worked, and only by one
+    // (see quarryUnloadedSave). A failed first read still shows none, as before.
     async function refreshMonthlyFixed() {
       try {
         quarryMonthlyFixed = await fetchMonthlyFixed();
         monthlyFixedLoaded = true;
+        monthlyFixedFetchedOnce = true;
       } catch (err) {
         console.error('[quarry] monthly fixed load failed:', err);
         if (!monthlyFixedFetchedOnce) { quarryMonthlyFixed = {}; monthlyFixedLoaded = true; }
-      } finally {
-        monthlyFixedFetchedOnce = true;
       }
+    }
+    // Read again after a failed read or a save refused as a wipe, and redrawn.
+    async function rereadMonthlyFixed() {
+      await refreshMonthlyFixed();
+      renderBreakeven();
+      return monthlyFixedFetchedOnce;
     }
 
     // One scope's fixed cost for a single month (0 if none).
@@ -7566,11 +7714,15 @@
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_ROYALTY_KEY}`, init);
       if (!res.ok) {
+        const refusal = await quarrySaveRefusal(res);
+        if (refusal) throw refusal;
         const text = await res.text().catch(() => '');
         throw new Error(`PUT ${QUARRY_ROYALTY_KEY} → ${res.status} ${text}`);
       }
     }
     function scheduleRoyaltySave() {
+      // Not until the royalty owners have loaded (quarryUnloadedSave).
+      if (!royaltyFetchedOnce) { quarryUnloadedSave('royalty', 'royalty owners', rereadRoyalty); return; }
       royaltySavePending = quarryRoyalty;
       if (royaltySaveInFlight) return;
       flushRoyaltySave();
@@ -7584,22 +7736,33 @@
           await putRoyalty(snapshot);
         } catch (err) {
           console.error('[quarry] royalty save failed:', err);
-          alert('Could not save royalty rate — please check your connection and try again.');
+          if (err && err.wipe) royaltySavePending = null;
+          quarrySaveFailed(err, 'Could not save royalty rate — please check your connection and try again.', rereadRoyalty);
         } finally {
           royaltySaveInFlight = false;
         }
       }
     }
+    // royaltyFetchedOnce: set by a read that worked, and only by one (see
+    // quarryUnloadedSave). A failed first read still shows no owners, as before.
     async function refreshRoyalty() {
       try {
         quarryRoyalty = await fetchRoyalty();
         royaltyLoaded = true;
+        royaltyFetchedOnce = true;
       } catch (err) {
         console.error('[quarry] royalty load failed:', err);
         if (!royaltyFetchedOnce) { quarryRoyalty = {}; royaltyLoaded = true; }
-      } finally {
-        royaltyFetchedOnce = true;
       }
+    }
+    // Read again after a failed read or a save refused as a wipe, and redrawn
+    // where owners are edited: the Break-Even dialog and Reports → Royalties.
+    async function rereadRoyalty() {
+      await refreshRoyalty();
+      renderRoyaltyOwners();
+      renderRoyaltyReport();
+      renderBreakeven();
+      return royaltyFetchedOnce;
     }
     // A pit's royalty owners (empty when none configured).
     function royaltyOwners(loc) {
@@ -7697,11 +7860,17 @@
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_LOSS_PCT_KEY}`, init);
       if (!res.ok) {
+        const refusal = await quarrySaveRefusal(res);
+        if (refusal) throw refusal;
         const text = await res.text().catch(() => '');
         throw new Error(`PUT ${QUARRY_LOSS_PCT_KEY} → ${res.status} ${text}`);
       }
     }
+    // The server keeps no count of these (a few pits' figures), so this page's
+    // check is what stops a failed read's empty stand-in from being saved over
+    // every pit's figure (quarryUnloadedSave).
     function scheduleLossPctSave() {
+      if (!lossPctFetchedOnce) { quarryUnloadedSave('lossPct', 'processing-loss percentages', rereadLossPct); return; }
       lossPctSavePending = quarryLossPct;
       if (lossPctSaveInFlight) return;
       flushLossPctSave();
@@ -7715,22 +7884,30 @@
           await putLossPct(snapshot);
         } catch (err) {
           console.error('[quarry] loss % save failed:', err);
-          alert('Could not save the processing-loss % — please check your connection and try again.');
+          if (err && err.wipe) lossPctSavePending = null;
+          quarrySaveFailed(err, 'Could not save the processing-loss % — please check your connection and try again.', rereadLossPct);
         } finally {
           lossPctSaveInFlight = false;
         }
       }
     }
+    // lossPctFetchedOnce: set by a read that worked, and only by one (see
+    // quarryUnloadedSave). A failed first read still shows no figures, as before.
     async function refreshLossPct() {
       try {
         quarryLossPct = await fetchLossPct();
         lossPctLoaded = true;
+        lossPctFetchedOnce = true;
       } catch (err) {
         console.error('[quarry] loss % load failed:', err);
         if (!lossPctFetchedOnce) { quarryLossPct = {}; lossPctLoaded = true; }
-      } finally {
-        lossPctFetchedOnce = true;
       }
+    }
+    // Read again after a failed read, and redrawn where it is edited (Analytics).
+    async function rereadLossPct() {
+      await refreshLossPct();
+      renderAnalytics();
+      return lossPctFetchedOnce;
     }
     // Configured loss % for a location (0 when none entered / unknown pit).
     function locationLossPct(loc) {
@@ -7897,6 +8074,8 @@
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_INVENTORY_KEY}`, init);
       if (!res.ok) {
+        const refusal = await quarrySaveRefusal(res);
+        if (refusal) throw refusal;
         const text = await res.text().catch(() => '');
         throw new Error(`PUT ${QUARRY_INVENTORY_KEY} → ${res.status} ${text}`);
       }
@@ -7909,6 +8088,8 @@
       };
     }
     function scheduleInventorySave() {
+      // Not until the inventory has loaded (quarryUnloadedSave).
+      if (!inventoryFetchedOnce) { quarryUnloadedSave('inventory', 'inventory entries', rereadInventory); return; }
       inventorySavePending = invSnapshot();
       if (inventorySaveInFlight) return;
       flushInventorySave();
@@ -7922,22 +8103,31 @@
           await putInventory(snapshot);
         } catch (err) {
           console.error('[quarry] inventory save failed:', err);
-          alert('Could not save the inventory changes — please check your connection and try again.');
+          if (err && err.wipe) inventorySavePending = null;
+          quarrySaveFailed(err, 'Could not save the inventory changes — please check your connection and try again.', rereadInventory);
         } finally {
           inventorySaveInFlight = false;
         }
       }
     }
+    // inventoryFetchedOnce: set by a read that worked, and only by one (see
+    // quarryUnloadedSave). A failed first read still shows an empty store, as
+    // before; inventoryLoaded lets the tab be used.
     async function refreshInventoryStore() {
       try {
         quarryInventory = await fetchInventory();
         inventoryLoaded = true;
+        inventoryFetchedOnce = true;
       } catch (err) {
         console.error('[quarry] inventory load failed:', err);
         if (!inventoryFetchedOnce) { quarryInventory = emptyInventory(); inventoryLoaded = true; }
-      } finally {
-        inventoryFetchedOnce = true;
       }
+    }
+    // Read again after a failed read or a save refused as a wipe, and redrawn.
+    async function rereadInventory() {
+      await refreshInventoryStore();
+      renderInventory();
+      return inventoryFetchedOnce;
     }
     async function refreshInventory() {
       // Paint from whatever is already in memory, then pull the tabs this
@@ -9113,11 +9303,17 @@ ${sections}
       if (opts.keepalive) init.keepalive = true;
       const res = await fetch(`/api/data/${QUARRY_BENCHMARKS_KEY}`, init);
       if (!res.ok) {
+        const refusal = await quarrySaveRefusal(res);
+        if (refusal) throw refusal;
         const text = await res.text().catch(() => '');
         throw new Error(`PUT ${QUARRY_BENCHMARKS_KEY} → ${res.status} ${text}`);
       }
     }
+    // The server keeps no count of these (one fixed set of ranges), so this
+    // page's check is what stops a failed read's stand-in — the industry
+    // defaults — from being saved over the company's own (quarryUnloadedSave).
     function scheduleBenchmarksSave() {
+      if (!benchmarksFetchedOnce) { quarryUnloadedSave('benchmarks', 'benchmark settings', rereadBenchmarks); return; }
       benchmarksSavePending = quarryBenchmarks;
       if (benchmarksSaveInFlight) return;
       flushBenchmarksSave();
@@ -9131,22 +9327,30 @@ ${sections}
           await putBenchmarks(snapshot);
         } catch (err) {
           console.error('[quarry] benchmarks save failed:', err);
-          alert('Could not save benchmark settings — please check your connection and try again.');
+          if (err && err.wipe) benchmarksSavePending = null;
+          quarrySaveFailed(err, 'Could not save benchmark settings — please check your connection and try again.', rereadBenchmarks);
         } finally {
           benchmarksSaveInFlight = false;
         }
       }
     }
+    // benchmarksFetchedOnce: set by a read that worked, and only by one (see
+    // quarryUnloadedSave). A failed first read still shows the defaults, as before.
     async function refreshBenchmarks() {
       try {
         quarryBenchmarks = await fetchBenchmarks();
         benchmarksLoaded = true;
+        benchmarksFetchedOnce = true;
       } catch (err) {
         console.error('[quarry] benchmarks load failed:', err);
         if (!benchmarksFetchedOnce) { quarryBenchmarks = JSON.parse(JSON.stringify(BE_BENCH_DEFAULTS)); benchmarksLoaded = true; }
-      } finally {
-        benchmarksFetchedOnce = true;
       }
+    }
+    // Read again after a failed read, and redrawn where it is edited (Break-Even).
+    async function rereadBenchmarks() {
+      await refreshBenchmarks();
+      renderBreakeven();
+      return benchmarksFetchedOnce;
     }
 
     // Month key (YYYY-MM) from either YYYY-MM-DD or M/D/YYYY.
@@ -9468,6 +9672,9 @@ ${sections}
     }
 
     function resetBreakevenBenchmarks() {
+      // Before the settings have loaded the reset could not be saved
+      // (quarryUnloadedSave): say so before asking to confirm it.
+      if (!benchmarksFetchedOnce) { quarryUnloadedSave('benchmarks', 'benchmark settings', rereadBenchmarks, true); return; }
       if (!confirm('Reset benchmark ranges and labor rate to the industry defaults?')) return;
       quarryBenchmarks = JSON.parse(JSON.stringify(BE_BENCH_DEFAULTS));
       scheduleBenchmarksSave();
@@ -11924,11 +12131,15 @@ ${sections}
         body: JSON.stringify({ value }),
       });
       if (!res.ok) {
+        const refusal = await quarrySaveRefusal(res);
+        if (refusal) throw refusal;
         const text = await res.text().catch(() => '');
         throw new Error(`PUT ${QUARRY_ROY_PERIODS_KEY} → ${res.status} ${text}`);
       }
     }
     function scheduleRoyPeriodsSave() {
+      // Not until the locked months have loaded (quarryUnloadedSave).
+      if (!royPeriodsFetchedOnce) { quarryUnloadedSave('royPeriods', 'locked royalty months', rereadRoyPeriods); return; }
       royPeriodsSavePending = royPeriods;
       if (royPeriodsSaveInFlight) return;
       flushRoyPeriodsSave();
@@ -11942,22 +12153,30 @@ ${sections}
           await putRoyPeriods(snapshot);
         } catch (err) {
           console.error('[quarry] royalty periods save failed:', err);
-          alert('Could not save the locked month — please check your connection and try again.');
+          if (err && err.wipe) royPeriodsSavePending = null;
+          quarrySaveFailed(err, 'Could not save the locked month — please check your connection and try again.', rereadRoyPeriods);
         } finally {
           royPeriodsSaveInFlight = false;
         }
       }
     }
+    // royPeriodsFetchedOnce: set by a read that worked, and only by one (see
+    // quarryUnloadedSave). A failed first read still shows no month locked.
     async function refreshRoyPeriods() {
       try {
         royPeriods = await fetchRoyPeriods();
         royPeriodsLoaded = true;
+        royPeriodsFetchedOnce = true;
       } catch (err) {
         console.error('[quarry] royalty periods load failed:', err);
         if (!royPeriodsFetchedOnce) { royPeriods = {}; royPeriodsLoaded = true; }
-      } finally {
-        royPeriodsFetchedOnce = true;
       }
+    }
+    // Read again after a failed read or a save refused as a wipe, and redrawn.
+    async function rereadRoyPeriods() {
+      await refreshRoyPeriods();
+      renderRoyaltyReport();
+      return royPeriodsFetchedOnce;
     }
 
     // ── Computation ─────────────────────────────────────────────
@@ -12114,6 +12333,7 @@ ${sections}
       try {
         quarryLists = await fetchLists();
         listsLoaded = true;
+        listsFetchedOnce = true;
         renderAllPanels();
       } catch (err) {
         console.error('[quarry] lists refresh failed:', err);
@@ -12124,7 +12344,8 @@ ${sections}
       renderRoyaltyReport();
       const tasks = [];
       if (!salesFetchedOnce) tasks.push(refreshSales());
-      if (!listsLoaded) tasks.push(refreshListsQuiet());
+      // Read again until a read of the lists has worked, not only begun.
+      if (!listsFetchedOnce) tasks.push(refreshListsQuiet());
       if (!royaltySavePending && !royaltySaveInFlight) tasks.push(refreshRoyalty());
       if (!royPeriodsSavePending && !royPeriodsSaveInFlight) tasks.push(refreshRoyPeriods());
       if (tasks.length) { await Promise.allSettled(tasks); renderRoyaltyReport(); }
@@ -12338,6 +12559,10 @@ ${sections}
     function royToggleLock() {
       const mk = roySelectedMonth;
       if (!mk) return;
+      // Before the locked months have loaded every month reads as open, and
+      // the change could not be saved (quarryUnloadedSave): say so before
+      // asking to confirm one.
+      if (!royPeriodsFetchedOnce) { quarryUnloadedSave('royPeriods', 'locked royalty months', rereadRoyPeriods, true); return; }
       if (royPeriods[mk]) {
         if (!confirm(`Unlock ${invMonthLabel(mk)}?\n\nThe stored figures from when it was paid will be discarded, and the month will go back to tracking live sales data.`)) return;
         delete royPeriods[mk];
@@ -12561,11 +12786,15 @@ ${sections}
         body: JSON.stringify({ value }),
       });
       if (!res.ok) {
+        const refusal = await quarrySaveRefusal(res);
+        if (refusal) throw refusal;
         const text = await res.text().catch(() => '');
         throw new Error(`PUT ${QUARRY_STX_PERIODS_KEY} → ${res.status} ${text}`);
       }
     }
     function scheduleStxPeriodsSave() {
+      // Not until the filed periods have loaded (quarryUnloadedSave).
+      if (!stxPeriodsFetchedOnce) { quarryUnloadedSave('stxPeriods', 'filed sales-tax periods', rereadStxPeriods); return; }
       stxPeriodsSavePending = stxPeriods;
       if (stxPeriodsSaveInFlight) return;
       flushStxPeriodsSave();
@@ -12579,22 +12808,30 @@ ${sections}
           await putStxPeriods(snapshot);
         } catch (err) {
           console.error('[quarry] sales tax periods save failed:', err);
-          alert('Could not save the filed period — please check your connection and try again.');
+          if (err && err.wipe) stxPeriodsSavePending = null;
+          quarrySaveFailed(err, 'Could not save the filed period — please check your connection and try again.', rereadStxPeriods);
         } finally {
           stxPeriodsSaveInFlight = false;
         }
       }
     }
+    // stxPeriodsFetchedOnce: set by a read that worked, and only by one (see
+    // quarryUnloadedSave). A failed first read still shows no period filed.
     async function refreshStxPeriods() {
       try {
         stxPeriods = await fetchStxPeriods();
         stxPeriodsLoaded = true;
+        stxPeriodsFetchedOnce = true;
       } catch (err) {
         console.error('[quarry] sales tax periods load failed:', err);
         if (!stxPeriodsFetchedOnce) { stxPeriods = {}; stxPeriodsLoaded = true; }
-      } finally {
-        stxPeriodsFetchedOnce = true;
       }
+    }
+    // Read again after a failed read or a save refused as a wipe, and redrawn.
+    async function rereadStxPeriods() {
+      await refreshStxPeriods();
+      renderSalesTaxReport();
+      return stxPeriodsFetchedOnce;
     }
 
     // ── Period keys ─────────────────────────────────────────────
@@ -12736,7 +12973,8 @@ ${sections}
       renderSalesTaxReport();
       const tasks = [];
       if (!salesFetchedOnce) tasks.push(refreshSales());
-      if (!listsLoaded) tasks.push(refreshListsQuiet());
+      // Read again until a read of the lists has worked, not only begun.
+      if (!listsFetchedOnce) tasks.push(refreshListsQuiet());
       if (!stxPeriodsSavePending && !stxPeriodsSaveInFlight) tasks.push(refreshStxPeriods());
       if (tasks.length) { await Promise.allSettled(tasks); renderSalesTaxReport(); }
     }
@@ -12856,6 +13094,10 @@ ${sections}
     function stxToggleLock() {
       const pk = stxSelectedPeriod;
       if (!pk) return;
+      // Before the filed periods have loaded every period reads as open, and
+      // the change could not be saved (quarryUnloadedSave): say so before
+      // asking to confirm one.
+      if (!stxPeriodsFetchedOnce) { quarryUnloadedSave('stxPeriods', 'filed sales-tax periods', rereadStxPeriods, true); return; }
       if (stxPeriods[pk]) {
         if (!confirm(`Reopen ${stxPeriodLabel(pk)}?\n\nThe figures stored when it was filed will be discarded, and the period will go back to tracking live sales data.`)) return;
         delete stxPeriods[pk];
