@@ -31,6 +31,12 @@
  *   - on the quarry tabs, only the tab's own rows are weighed: payroll's and
  *     the scale house's rows, written meanwhile, neither make an up-to-date
  *     tab's save look like a wipe nor hide one;
+ *   - what a page drops on purpose as it saves is not counted as stored: CRM
+ *     touches and status changes past the page's age-out (730 and 400 days,
+ *     counted from 2 days short of those), and royalty owners with no rate
+ *     and no floor, which the quarry page drops at every read. A tab on the
+ *     old page, which sends neither ?force=1 nor a base, saves; a copy
+ *     missing what colleagues logged since is still refused;
  *   - ?force=1 and a baseUpdatedAt that matches let a deliberate replace
  *     through; a stale base is still answered Conflict;
  *   - a merge (PATCH) that would wipe is refused too;
@@ -38,6 +44,10 @@
  *     refuses an empty list as before;
  *   - a stored value the server cannot read is not taken for an empty one:
  *     nothing is saved (503);
+ *   - nor is a save stored as the page sent it when the payroll-row guard's
+ *     own read fails, on /api/data and /api/truck-division: nothing is saved
+ *     (503), and the payroll and scale-house rows written after the tab read
+ *     the list stay stored, a withdrawn one not put back;
  *   - lists not guarded save as before;
  *   - every refusal is logged, one line, with what would have been lost.
  *
@@ -67,12 +77,16 @@ const canon = v => (Array.isArray(v) ? v.map(canon)
 const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 
 const db = new Client({ connectionString: url });
-// A read of the stored value that fails, for the one check that needs it.
-let failReadOf = null;
+// A read of the stored value that fails, for the checks that need it: every
+// read of the key `failReadOf`, or only the payroll-row guard's own read of
+// the key `failGuardReadOf` (made from api/lib/injected-blob-guard.js).
+let failReadOf = null, failGuardReadOf = null;
 const neonShim = () => (strings, ...vals) => {
   if (typeof strings === 'string') return db.query(strings, vals[0] || []).then(r => r.rows);
   const text = strings.reduce((q, s, i) => q + s + (i < vals.length ? '$' + (i + 1) : ''), '');
-  if (failReadOf && /^\s*SELECT value FROM app_data WHERE key = \$1\s*$/.test(text) && vals[0] === failReadOf) {
+  if (/^\s*SELECT value FROM app_data WHERE key = \$1\s*$/.test(text)
+      && ((failReadOf && vals[0] === failReadOf)
+        || (failGuardReadOf && vals[0] === failGuardReadOf && /injected-blob-guard\.js/.test(new Error().stack)))) {
     return Promise.reject(new Error('connection lost (test)'));
   }
   return db.query(text, vals).then(r => r.rows);
@@ -101,6 +115,7 @@ Module._load = function (request, parent, isMain) {
 process.env.DATABASE_URL = url;
 const dataHandler = require(path.resolve(__dirname, '../api/data/[key].js'));
 const truckingHandler = require(path.resolve(__dirname, '../api/trucking.js'));
+const truckDivisionHandler = require(path.resolve(__dirname, '../api/truck-division.js'));
 
 const FROM = { referer: 'https://app.example.test/tracker.html', 'user-agent': 'TestBrowser/1.0' };
 const run = (handler, method, query, body) => new Promise((resolve, reject) => {
@@ -116,6 +131,7 @@ const put = (key, value, query, extra) => run(dataHandler, 'PUT', Object.assign(
 const patch = (key, fields) => run(dataHandler, 'PATCH', { key }, { fields });
 const getData = key => run(dataHandler, 'GET', { key }, null);
 const putTrucking = (division, list, query) => run(truckingHandler, 'PUT', Object.assign({ division }, query || {}), { truckingEntries: list });
+const putTruckDivision = (entries, lists) => run(truckDivisionHandler, 'PUT', {}, { entries, lists });
 const seed = (key, value) => db.query(
   `INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [CO + ':' + key, JSON.stringify(value)]);
@@ -133,7 +149,8 @@ const errorAsBefore = console.error;
 console.error = (...args) => {
   const line = args.map(String).join(' ');
   if (line.startsWith('[wipe-guard]') || line.startsWith('[data] read prev failed') || line.startsWith('[data] read before merge')
-      || line.startsWith('[trucking] read before save')) wipeLog.push(line);
+      || line.startsWith('[trucking] read before save') || line.startsWith('[injected-blob-guard] PUT')
+      || line.startsWith('[truck-division] injected-row write guard failed')) wipeLog.push(line);
   else errorAsBefore.apply(console, args);
 };
 const isWipe = r => r.code === 409 && r.body && r.body.error === 'Reload' && r.body.wipe
@@ -157,10 +174,21 @@ const schedule = (n, extraTimes) => {
   return { version: 1, assignments, siteTimes: extraTimes || { '2026-11-03': { 'turf:j1': '07:00' }, '2026-11-04': { 'turf:j2': '06:30' } } };
 };
 const tr = (i, extra) => Object.assign({ id: 'tr' + i, tr_number: 'TR-' + String(i).padStart(4, '0'), driver: 'Driver ' + i, project_id: 'j1', date: '2026-12-02', loads: '3', status: 'pending' }, extra || {});
+// A CRM log's entries, `at` the given days (and hours) ago.
+const ago = (days, hours = 0) => new Date(Date.now() - days * 864e5 - hours * 36e5).toISOString();
+const touch = (id, at) => ({ id, at, person_id: 'P1', opp_id: '', company: 'Acme Turf', channel: 'Call', note: 'touch ' + id,
+  next_step: '', next_step_date: '', by: 'office' });
+const move = (id, at) => ({ id, at, opp_id: 'O1', opp_name: 'Deal', company: 'Acme Turf', field: 'Stage',
+  from: 'Prospecting', to: 'Proposal', by: 'office' });
+const owner = (id, name, rate, floor = 0) => ({ id, name, rate, floor });
 
 async function cleanUp() {
   await db.query(`DELETE FROM app_data WHERE key LIKE $1`, [CO + ':%']);
   await db.query(`DELETE FROM trucking_entries WHERE company_code = $1`, [CO]).catch(() => {});
+  // What /api/truck-division mirrors its save into.
+  for (const table of ['truck_division_entries', 'truck_division_units', 'dropdown_lists']) {
+    await db.query(`DELETE FROM ${table} WHERE company_code = $1`, [CO]).catch(() => {});
+  }
 }
 
 (async () => {
@@ -312,6 +340,105 @@ async function cleanUp() {
     const salesWipe = await put('fct_quarry_sales', [sale(100)]);
     assert('a sales tab that read nothing, the form rows the majority: refused', isWipe(salesWipe), JSON.stringify(salesWipe));
 
+    console.log('\n[the CRM logs: entries past the page\'s age-out are not counted]');
+    // Every "Log it" and status move drops, in the same save, the entries past
+    // 730 (touches) or 400 days (moves). What a tab on the old page sends:
+    // no ?force=1, no base.
+    for (const [key, noun, entry, age] of [['fct_crm_touches', 'touches', touch, 730], ['fct_crm_status_log', 'status changes', move, 400]]) {
+      for (const [old, n] of [[4, 6], [5, 5], [7, 12]]) {
+        const log = Array.from({ length: n }, (_, i) => entry(`${key}-${i}`, i < old ? ago(age + 5 + i) : ago(3 + i)));
+        await seed(key, log);
+        const sent = [...log.slice(old), entry(`${key}-new`, ago(0))];
+        const r = await put(key, sent);
+        assert(`${noun}: a save that ages ${old} of ${n} stored out and adds one, from an old tab: saved`, ok(r), JSON.stringify(r));
+        assert('  stored: the recent ones and the new one', same(await stored(key), sent), JSON.stringify((await stored(key) || []).map(e => e.id)));
+      }
+      // A copy missing what colleagues logged since is still refused, its
+      // age-out or not.
+      const oldSix = Array.from({ length: 6 }, (_, i) => entry(`${key}-old${i}`, ago(age + 70 + i)));
+      const colleagues = Array.from({ length: 10 }, (_, i) => entry(`${key}-col${i}`, ago(0, i + 1)));
+      await seed(key, [...oldSix, ...colleagues]);
+      const behind = await put(key, [entry(`${key}-mine`, ago(0))]);
+      assert(`${noun}: a save from a copy without the 10 colleagues logged since, its age-out dropping 6 old: refused`, isWipe(behind), JSON.stringify(behind));
+      assert('  the counts are the 10, not the 6 aged out', same(behind.body && behind.body.wipe, { stored: 10, kept: 0, added: 1 }),
+        JSON.stringify(behind.body));
+      assert('  stored as it was', same(await stored(key), [...oldSix, ...colleagues]));
+      const mine = [entry(`${key}-m1`, ago(4)), entry(`${key}-m2`, ago(4))];
+      await seed(key, [...oldSix, ...mine, ...colleagues]);
+      const behind2 = await put(key, [...mine, entry(`${key}-mine2`, ago(0))]);
+      assert(`${noun}: the same keeping its own 2 of the 12 recent: refused`, isWipe(behind2), JSON.stringify(behind2));
+      assert('  stored as it was', same(await stored(key), [...oldSix, ...mine, ...colleagues]));
+    }
+    assert('a touches refusal names what would be lost: "erased 10 saved logged touches"',
+      await (async () => {
+        await seed('fct_crm_touches', [touch('o1', ago(800)), touch('o2', ago(800)), ...Array.from({ length: 10 }, (_, i) => touch('c' + i, ago(1)))]);
+        const r = await put('fct_crm_touches', [touch('n', ago(0))]);
+        return /erased 10 saved logged touches that/.test(r.body && r.body.detail);
+      })());
+    // Counted from 2 days short of the page's age, so a clock up to 2 days
+    // ahead of the server's drops only what is not counted.
+    for (const [key, entry, age] of [['fct_crm_touches', touch, 730], ['fct_crm_status_log', move, 400]]) {
+      const two = at => [entry('b1', at), entry('b2', at)];
+      const cases = [
+        [`${age - 2} days less an hour`, ago(age - 3, 23), false],
+        [`${age - 2} days and an hour`, ago(age - 2, 1), true],
+        [`${age} days less an hour (the page keeps them)`, ago(age - 1, 23), true],
+        [`${age} days and an hour (the page drops them)`, ago(age, 1), true],
+      ];
+      for (const [label, at, saves] of cases) {
+        await seed(key, two(at));
+        const r = await put(key, [entry('b9', ago(0))]);
+        assert(`${key}: both stored entries ${label} old, a save without them: ${saves ? 'saved' : 'refused'}`,
+          saves ? ok(r) : isWipe(r), JSON.stringify(r));
+      }
+    }
+    await seed('fct_crm_touches', [{ id: 'x1', person_id: 'P1', note: 'no time' }, touch('x2', 'not a date')]);
+    assert('touches whose time cannot be read count: a save without them is refused',
+      isWipe(await put('fct_crm_touches', [touch('x9', ago(0))])));
+    await seed('fct_paving_crm_touches', [touch('p1', ago(800)), touch('p2', ago(800))]);
+    assert('Paving\'s touches the same: two past the age, a save without them saved', ok(await put('fct_paving_crm_touches', [touch('p9', ago(0))])));
+    await seed('fct_kiewit_crm_status_log', [move('k1', ago(450)), move('k2', ago(450))]);
+    assert('Kiewit\'s status changes the same', ok(await put('fct_kiewit_crm_status_log', [move('k9', ago(0))])));
+    await seed('fct_crm_people', [person(1, { at: ago(900) }), person(2, { at: ago(900) })]);
+    assert('the other CRM lists count every entry, whatever its time: refused',
+      isWipe(await put('fct_crm_people', [person(3)])));
+
+    console.log('\n[royalty owners with no rate and no floor, which the page drops at its read, are not counted]');
+    // quarry.html saves a new owner at once with rate and floor 0, and drops
+    // every such owner from its copy at the next read.
+    await seed('fct_quarry_royalty', { 'North Pit': [owner('a', 'Hale Family Trust', 0), owner('b', 'County Land Co', 0)] });
+    const named = await put('fct_quarry_royalty', { 'North Pit': [owner('n1', 'Royalty', 0)] });
+    assert('two owners named, no rate or floor yet, then "+ Add owner" from the page that dropped them: saved', ok(named), JSON.stringify(named));
+    await seed('fct_quarry_royalty', { 'North Pit': [owner('a', 'Hale', 0)], 'River Pit': [owner('b', 'River Estate', 0)] });
+    const split = await put('fct_quarry_royalty', { 'River Pit': [owner('n2', 'Royalty', 0)] });
+    assert('one such owner on each of two pits, an add on River Pit: saved', ok(split), JSON.stringify(split));
+    await seed('fct_quarry_royalty', { 'North Pit': [{ id: 'a', name: 'No rate typed' }, { id: 'b', name: 'Junk', rate: 'n/a', floor: null },
+      { id: 'c', name: 'Cleared', rate: '0', floor: '' }, { id: 'd', name: 'Rounds to nothing', rate: 0.00004, floor: 0 }] });
+    const junk = await put('fct_quarry_royalty', { 'North Pit': [owner('n3', 'Royalty', 0)] });
+    assert('a rate or floor missing, not a number, or 0 at four places counts as none: saved', ok(junk), JSON.stringify(junk));
+    const rated = { 'North Pit': [owner('a', 'A', 5), owner('b', 'B', 2)], 'River Pit': [owner('c', 'C', 4)] };
+    await seed('fct_quarry_royalty', rated);
+    const blind = await put('fct_quarry_royalty', { 'North Pit': [owner('n4', 'Royalty', 0)] });
+    assert('an add from a failed read over 3 owners with rates: still refused', isWipe(blind)
+      && same(blind.body.wipe, { stored: 3, kept: 0, added: 1 }), JSON.stringify(blind));
+    assert('  stored as it was', same(await stored('fct_quarry_royalty'), rated));
+    await seed('fct_quarry_royalty', { 'North Pit': [owner('a', 'A', 0, 1.25), owner('b', 'B', '0', '0.5')] });
+    assert('owners with a floor and no rate count: refused',
+      isWipe(await put('fct_quarry_royalty', { 'North Pit': [owner('n5', 'Royalty', 0)] })));
+    // result.json "royaltymixed": North Pit has 3 owners with rates, River Pit
+    // 4 named whose rates are not in yet.
+    const mixed = {
+      'North Pit': [owner('n1', 'Hale Family Trust', 5), owner('n2', 'County Land Co', 2), owner('n3', 'Energy Rights LLC', 1)],
+      'River Pit': [owner('r1', 'Riverside Estate', 0), owner('r2', 'Mill Creek Assoc', 0), owner('r3', 'Township', 0), owner('r4', 'Ward Heirs', 0)],
+    };
+    await seed('fct_quarry_royalty', mixed);
+    const mixedAdd = await put('fct_quarry_royalty', { 'North Pit': [...mixed['North Pit'], owner('n9', 'Royalty', 0)] });
+    assert('"royaltymixed": "+ Add owner" on North Pit from the page, which holds its 3: saved', ok(mixedAdd), JSON.stringify(mixedAdd));
+    await seed('fct_quarry_royalty', mixed);
+    const mixedBlind = await put('fct_quarry_royalty', { 'River Pit': [owner('n10', 'Royalty', 0)] });
+    assert('  an add over it from a failed read: refused, the 3 with rates counted',
+      isWipe(mixedBlind) && same(mixedBlind.body.wipe, { stored: 3, kept: 0, added: 1 }), JSON.stringify(mixedBlind));
+
     console.log('\n[a deliberate replace goes through with ?force=1 or a base that matches]');
     await seed('fct_crm_people', people(12));
     assert('Replace all with ?force=1', ok(await put('fct_crm_people', [person(200), person(201)], { force: '1' })));
@@ -357,6 +484,85 @@ async function cleanUp() {
     const unreadTr = await putTrucking('turf', [tr(99)]);
     failReadOf = null;
     assert('the same on the trucking endpoint', unreadTr.code === 503, JSON.stringify(unreadTr));
+
+    console.log('\n[the payroll-row guard\'s own read fails: nothing is saved]');
+    // The tab read its rows before payroll approved four timesheets; the
+    // wipe check's read works (it leaves payroll's rows out by design), the
+    // guard's own read, made after it, does not.
+    const own3 = [{ id: 'd01', date: '2026-11-10', hours: 8 }, { id: 'd02', date: '2026-11-11', hours: 7 }, { id: 'd03', date: '2026-11-12', hours: 9 }];
+    const tsq = [301, 302, 303, 304].map(e => ({ id: `tsq-${e}-1796000000000`, date: '2026-11-12', hours: 8 }));
+    const edited = own3.map(r => (r.id === 'd02' ? Object.assign({}, r, { hours: 7.5 }) : r));
+    await seed('fct_quarry_daily', [...own3, ...tsq]);
+    failGuardReadOf = CO + ':fct_quarry_daily';
+    const guardDown = await put('fct_quarry_daily', edited);
+    failGuardReadOf = null;
+    assert('a Daily edit from a tab that has not seen 4 payroll rows: refused (503 Unavailable), not stored as sent',
+      guardDown.code === 503 && guardDown.body && guardDown.body.error === 'Unavailable' && /nothing was saved/.test(guardDown.body.detail || ''),
+      JSON.stringify(guardDown));
+    assert('  the 4 payroll rows are still stored, and the rest as it was', same(await stored('fct_quarry_daily'), [...own3, ...tsq]),
+      JSON.stringify((await stored('fct_quarry_daily') || []).map(r => r.id)));
+    // Payroll withdrew a row after the tab read it.
+    const withdrawn = { id: 'tsq-601-1796000000000', date: '2026-11-12', hours: 6 };
+    await seed('fct_quarry_daily', own3);
+    failGuardReadOf = CO + ':fct_quarry_daily';
+    const back = await put('fct_quarry_daily', [...edited, withdrawn]);
+    failGuardReadOf = null;
+    assert('a Daily edit from a tab still holding a withdrawn payroll row: refused (503), the row not put back',
+      back.code === 503 && same(await stored('fct_quarry_daily'), own3), JSON.stringify(back));
+    // The scale house's loads on Sales Tracking.
+    const qss = [7001, 7002, 7003, 7004, 7005, 7006].map(n => ({ id: `qss-${n}-row`, tons: 18, pricePerTon: 12 }));
+    await seed('fct_quarry_sales', [sale(1), sale(2), ...qss]);
+    failGuardReadOf = CO + ':fct_quarry_sales';
+    const salesDown = await put('fct_quarry_sales', [sale(1), sale(2, { tons: 23 }), qss[0]]);
+    failGuardReadOf = null;
+    assert('a Sales edit from a tab that has not seen 5 loads: refused (503), the 6 loads still stored',
+      salesDown.code === 503 && same(await stored('fct_quarry_sales'), [sale(1), sale(2), ...qss]), JSON.stringify(salesDown));
+    const tso = { id: 'tso-77-1', date: '2026-11-12', customer: 'CNX', gallons_bags: '400', price_per_unit: '2.5' };
+    const obOwn = { id: 'ob-1', date: '2026-11-10', customer: 'CNX', gallons_bags: '100', price_per_unit: '2.5' };
+    await seed('dust_other_billing_rows', [obOwn, tso]);
+    failGuardReadOf = CO + ':dust_other_billing_rows';
+    const obDown = await put('dust_other_billing_rows', [Object.assign({}, obOwn, { gallons_bags: '120' })]);
+    failGuardReadOf = null;
+    assert('the same on Dust Other Billing: refused (503), payroll\'s row still stored',
+      obDown.code === 503 && same(await stored('dust_other_billing_rows'), [obOwn, tso]), JSON.stringify(obDown));
+    // As before when the guard can read.
+    await seed('fct_quarry_daily', [...own3, ...tsq]);
+    const guarded = await put('fct_quarry_daily', edited);
+    assert('the same Daily edit with the guard\'s read working: saved', ok(guarded), JSON.stringify(guarded));
+    assert('  the edit stored, the 4 payroll rows kept', same(await stored('fct_quarry_daily'), [...edited, ...tsq]),
+      JSON.stringify(await stored('fct_quarry_daily')));
+    await seed('fct_quarry_daily', own3);
+    assert('  and a withdrawn row not put back', ok(await put('fct_quarry_daily', [...edited, withdrawn]))
+      && same(await stored('fct_quarry_daily'), edited));
+    assert('a refused save is logged with what failed',
+      wipeLog.some(l => l.startsWith('[injected-blob-guard] PUT fct_quarry_daily connection lost (test)')), wipeLog.slice(-6).join(' | '));
+
+    // /api/truck-division saves the rows and the lists in one request.
+    const office = (id, extra) => Object.assign({ id, task_number: id, actual_date: '2026-11-20', driver: 'Nick', total_hours: '8',
+      haul_fee: '121', customer: 'Kinkead', notes: '' }, extra || {});
+    const tst = { id: 'tst-42-1796000000000', task_number: 'TR-0042', actual_date: '2026-11-21', driver: 'Mike Barr', total_hours: '12.5',
+      haul_fee: '121', customer: 'Antero', notes: '' };
+    const tdLists = { drivers: ['Nick', 'Mike Barr'], customers: ['Kinkead', 'Antero'], units: [] };
+    const tdSent = [office('TR-1001', { notes: 'called ahead' }), office('TR-1002')];
+    const tdListsSent = Object.assign({}, tdLists, { drivers: [...tdLists.drivers, 'New Driver'] });
+    await seed('fct_truck_division', [office('TR-1001'), office('TR-1002'), tst]);
+    await seed('fct_truck_division_lists', tdLists);
+    failGuardReadOf = CO + ':fct_truck_division';
+    const tdDown = await putTruckDivision(tdSent, tdListsSent);
+    failGuardReadOf = null;
+    assert('/api/truck-division: a save from a tab that has not seen a payroll row: refused (503 Unavailable)',
+      tdDown.code === 503 && tdDown.body && tdDown.body.error === 'Unavailable', JSON.stringify(tdDown));
+    assert('  the rows are as they were, the payroll row with them', same(await stored('fct_truck_division'), [office('TR-1001'), office('TR-1002'), tst]),
+      JSON.stringify((await stored('fct_truck_division') || []).map(r => r.id)));
+    assert('  and so are the lists: nothing of the save was written', same(await stored('fct_truck_division_lists'), tdLists));
+    const tdOk = await putTruckDivision(tdSent, tdListsSent);
+    // It writes its tables after it has answered (here they refuse a company
+    // that is not on file, as the trucking endpoint's do above): let that
+    // finish, so its queries and this test's do not share the connection.
+    await new Promise(r => setTimeout(r, 300));
+    assert('the same save with the guard\'s read working: saved', ok(tdOk), JSON.stringify(tdOk));
+    assert('  the edit stored, the payroll row kept, and the lists', same(await stored('fct_truck_division'), [...tdSent, tst])
+      && same(await stored('fct_truck_division_lists'), tdListsSent), JSON.stringify(await stored('fct_truck_division')));
 
     console.log('\n[lists not guarded save as before]');
     await seed('fct_inventory', people(6));

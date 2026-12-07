@@ -25,6 +25,8 @@ const {
   backfillInjectedTaskNumbers,
 } = require('./lib/truck-injected');
 const { guardInjectedBlobWrite } = require('./lib/injected-blob-guard');
+// The answer when what is stored could not be read to guard a save.
+const { refuseUnchecked } = require('./lib/wipe-guard');
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -308,12 +310,16 @@ module.exports = async (req, res) => {
       // approval that has landed since — so without this a routine cell edit
       // silently deletes work payroll approved seconds earlier, and a stale
       // copy of an un-approved row puts it back. See lib/injected-blob-guard.
+      // When the guard cannot read what is stored, nothing is saved, neither
+      // the rows nor the lists: stored unguarded, the page's copy did just what
+      // the guard is there to stop. The answer is a 503, which trucking.html
+      // takes for a save that did not go through (_putLost).
       let stored = entries;
       try {
         stored = await guardInjectedBlobWrite(sql, companyCode, 'fct_truck_division', entries);
       } catch (err) {
-        // Non-fatal, but say so loudly: this write is unguarded.
         console.error('[truck-division] injected-row write guard failed:', err.message);
+        return refuseUnchecked(res, 'fct_truck_division');
       }
 
       // Write blobs in parallel with the normalized sync so neither blocks the response

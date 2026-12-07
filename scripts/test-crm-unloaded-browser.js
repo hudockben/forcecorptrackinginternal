@@ -23,9 +23,10 @@
  *       and the stored entries are kept. Nothing stored is a list too. A
  *       read that was out meanwhile and is answered late, with what was
  *       stored before that add, does not take the add off the page;
- *   (c) a deliberate replace — CSV "Replace all", a "Log it" or a status
- *       change whose save ages old entries out — is sent marked (?force=1)
- *       and stored; an ordinary save, CSV "Append" included, is not marked;
+ *   (c) a deliberate replace — CSV "Replace all" — is sent marked
+ *       (?force=1) and stored; an ordinary save is not marked: CSV "Append",
+ *       and a "Log it" or a status change whose save ages most of the log
+ *       out (the server does not count entries that old as stored);
  *   (d) a tab that read 2 entries, after another user stored 10 more: its
  *       add is refused by the server, the page shows the server's words
  *       without "kept locally", sends it once, and ends showing the 12;
@@ -517,6 +518,8 @@ const namesOf = (v, f) => (Array.isArray(v) ? v.map(x => x && x[f]) : []);
       await putKey('fct_crm_opportunities', range('O', 3, OPP));
       await putKey('fct_crm_fields', range('F', 3, FIELD));
       // Six touches and six status changes past their age, two of each recent.
+      // The save that ages the six out is not a replace: the server does not
+      // count entries that old as stored, so it is not marked.
       await putKey('fct_crm_touches', [...['T1', 'T2', 'T3', 'T4', 'T5', 'T6'].map(id => TOUCH(id, 800)), TOUCH('T7', 10), TOUCH('T8', 10)]);
       await putKey('fct_crm_status_log', [...['L1', 'L2', 'L3', 'L4', 'L5', 'L6'].map(id => MOVE(id, 500)), MOVE('L7', 10), MOVE('L8', 10)]);
       const t2 = await openPage('tracker.html', 'turf');
@@ -572,21 +575,21 @@ const namesOf = (v, f) => (Array.isArray(v) ? v.map(x => x && x[f]) : []);
         check: st => idsOf(st).length === 3 && !idsOf(st).includes('O3'), detail: 'it is gone, the rest kept' });
 
       await crmTab(t2, 'people');
-      await saved(t2, { key: 'fct_crm_touches', label: '(c) "Log it" whose save ages six old touches out', forced: true,
+      await saved(t2, { key: 'fct_crm_touches', label: '(c) "Log it" whose save ages six old touches out',
         act: () => logTouch(t2, 'P1'),
         check: st => idsOf(st).length === 3 && ['T7', 'T8'].every(id => idsOf(st).includes(id)), detail: 'stored: the two recent and the new one' });
       await saved(t2, { key: 'fct_crm_touches', label: '(e) "Log it" again, nothing aged out',
         act: () => logTouch(t2, 'P2'),
         check: st => idsOf(st).length === 4 && ['T7', 'T8'].every(id => idsOf(st).includes(id)), detail: '4 stored' });
-      await saved(t2, { key: 'fct_crm_status_log', label: '(c) a stage change whose save ages six old moves out', forced: true,
+      await saved(t2, { key: 'fct_crm_status_log', label: '(c) a stage change whose save ages six old moves out',
         act: () => statusMove(t2, 'O1', 'stage', 'Prospecting', 'Proposal'),
         check: st => idsOf(st).length === 3 && ['L7', 'L8'].every(id => idsOf(st).includes(id)), detail: 'stored: the two recent and the new one' });
       await saved(t2, { key: 'fct_crm_status_log', label: '(e) a status change, nothing aged out',
         act: () => statusMove(t2, 'O2', 'status', 'Open', 'Won'),
         check: st => idsOf(st).length === 4 && ['L7', 'L8'].every(id => idsOf(st).includes(id)), detail: '4 stored' });
-      // A save that ages out only a few (two of six) is an ordinary save to
-      // the server, so it is not marked: marked, a tab whose copy is behind
-      // would drop what others logged since (see the stale tab below).
+      // Nor is a save that ages out only a few (two of six): marked, a tab
+      // whose copy is behind would drop what others logged since (see the
+      // stale tab below).
       await saved(t2, { key: 'fct_crm_touches', label: '(e) two touches past their age stored beside the four',
         act: () => t2.page.evaluate(old => { crmTouches.push(...old); saveCrmTouches(); }, [TOUCH('T9', 800), TOUCH('T10', 800)]),
         check: st => idsOf(st).length === 6, detail: '6 stored' });
@@ -674,15 +677,17 @@ const namesOf = (v, f) => (Array.isArray(v) ? v.map(x => x && x[f]) : []);
 
       // The same from a stale tab whose save also ages a few old entries out
       // (3 of the 15 it holds): not marked as a replace, so the server weighs
-      // it — 12 more were stored since — and refuses it, rather than letting
-      // it drop what others logged. Read again, the page then saves it.
+      // it and refuses it, rather than letting it drop what others logged: 13
+      // more were stored since, more than the 12 recent ones the tab holds
+      // (the server does not count the 3 old ones). Read again, the page then
+      // saves it.
       const staleAgeOut = async ({ key, noun, push, save, act, onPage, label }) => {
         await t3.page.evaluate(({ push, save, old }) => { window[push](old); window[save](); },
           { push, save, old: key === 'fct_crm_touches' ? [TOUCH('OT1', 800), TOUCH('OT2', 800), TOUCH('OT3', 800)] : [MOVE('OL1', 500), MOVE('OL2', 500), MOVE('OL3', 500)] });
         await until(async () => idsOf(await getKey(key)).length === 15, 5000);
         assert(`${label}: the tab holds 15, three of them past their age, and so does the server`,
           idsOf(await getKey(key)).length === 15 && (await t3.page.evaluate(onPage)) === 15, JSON.stringify(idsOf(await getKey(key))));
-        const newer = key === 'fct_crm_touches' ? range('YT', 12, id => TOUCH(id, 2)) : range('YL', 12, id => MOVE(id, 2));
+        const newer = key === 'fct_crm_touches' ? range('YT', 13, id => TOUCH(id, 2)) : range('YL', 13, id => MOVE(id, 2));
         await putKey(key, [...(await getKey(key)), ...newer]);
         await clearBanner(t3);
         const from = t3.log.length;
@@ -691,18 +696,18 @@ const namesOf = (v, f) => (Array.isArray(v) ? v.map(x => x && x[f]) : []);
         await until(async () => (await banner(t3)) !== '', 4000);
         assert(`  refused by the server (409), not sent as a replace`, sent.length === 1 && sent[0].status === 409 && !sent[0].force, brief(sent));
         const b = await banner(t3);
-        assert(`  the page shows the server's words: the 15 ${noun} it does not have or ages out`,
-          b.includes(`Not saved: it would have erased 15 saved ${noun} that this page does not have`), b || 'no message');
-        assert('  the 27 stored are still stored', idsOf(await getKey(key)).length === 27, JSON.stringify(idsOf(await getKey(key))));
-        await until(async () => (await t3.page.evaluate(onPage)) === 27, 6000);
-        assert('  and the page reads the 27 again', (await t3.page.evaluate(onPage)) === 27, String(await t3.page.evaluate(onPage)));
+        assert(`  the page shows the server's words: the 13 ${noun} it does not have`,
+          b.includes(`Not saved: it would have erased 13 saved ${noun} that this page does not have`), b || 'no message');
+        assert('  the 28 stored are still stored', idsOf(await getKey(key)).length === 28, JSON.stringify(idsOf(await getKey(key))));
+        await until(async () => (await t3.page.evaluate(onPage)) === 28, 6000);
+        assert('  and the page reads the 28 again', (await t3.page.evaluate(onPage)) === 28, String(await t3.page.evaluate(onPage)));
         const again = t3.log.length;
         await clearBanner(t3);
         await act();
         const sent2 = await sentAfter(t3, key, again);
-        assert(`  then the same change saves (200), not marked: three of 27 aged out`, sent2.length >= 1 && sent2.every(e => e.status === 200 && !e.force), brief(sent2));
+        assert(`  then the same change saves (200), not marked: three of 28 aged out`, sent2.length >= 1 && sent2.every(e => e.status === 200 && !e.force), brief(sent2));
         const st = await getKey(key);
-        assert('  stored: the 24 and the new one', idsOf(st).length === 25 && !idsOf(st).some(id => /^O[TL]\d$/.test(id)), JSON.stringify(idsOf(st)));
+        assert('  stored: the 25 and the new one', idsOf(st).length === 26 && !idsOf(st).some(id => /^O[TL]\d$/.test(id)), JSON.stringify(idsOf(st)));
       };
       await t3.page.evaluate(() => {
         window.__pushTouches = old => { crmTouches.push(...old); }; window.__saveTouches = () => saveCrmTouches();

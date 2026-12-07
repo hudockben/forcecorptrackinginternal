@@ -148,6 +148,40 @@ function ownRowsOf(prefix) {
   return v => topArray(v).filter(e => !(e.el && typeof e.el === 'object' && String(e.el.id || '').startsWith(prefix)));
 }
 
+/**
+ * The quarry's royalty owners ({ pit: [owner] }). quarry.html saves a new
+ * owner at once with no rate and no floor, but drops every such owner at each
+ * read (normalizeOwners: neither above 0 once rounded to four places; none,
+ * or not a number, is 0). Counted, those owners made every later add look
+ * like a page that had not read the list, and it was refused for good:
+ * reloading drops them again. So they are not counted as stored.
+ */
+function royaltyOwners(v) {
+  const set = n => Number.isFinite(n) && Math.round(n * 10000) > 0;
+  return arraysIn(null)(v).map(e => (set(Number(e.el && e.el.rate)) || set(Number(e.el && e.el.floor))
+    ? e : { ...e, countable: false }));
+}
+
+/**
+ * A CRM log (logged touches, status changes), each entry stamped `at`. The
+ * save that adds an entry drops, on purpose, those older than the log keeps
+ * (tracker.html: touches 730 days, status changes 400). Those are not counted
+ * as stored, so a save that ages most of a log out is not taken for a wipe:
+ * it was refused from every tab, every time, and reloading did not help. The
+ * age here is 2 days short of the page's, so a computer whose clock runs up
+ * to 2 days ahead of the server's drops only entries not counted here. An
+ * entry whose time cannot be read counts.
+ */
+function crmLog(days) {
+  return v => {
+    const cutoff = Date.now() - days * 86400000;
+    return topArray(v).map(e => {
+      const at = e.el && typeof e.el === 'object' ? Date.parse(e.el.at) : NaN;
+      return Number.isFinite(at) && at < cutoff ? { ...e, countable: false } : e;
+    });
+  };
+}
+
 // Turf's companies list holds its schools too; Paving and Kiewit have none.
 const CRM_NOUNS = {
   people: 'contacts', companies: 'companies', opportunities: 'opportunities',
@@ -164,8 +198,10 @@ function crmNoun(k) {
  * minReplace 2, minHalf 6, requireAdd.
  */
 const SPECS = [
-  { test: k => /^fct_(?:paving_|kiewit_)?crm_(people|companies|opportunities|fields|touches|status_log)$/.test(k),
+  { test: k => /^fct_(?:paving_|kiewit_)?crm_(people|companies|opportunities|fields)$/.test(k),
     what: crmNoun, entries: topArray },
+  { test: k => /^fct_(?:paving_|kiewit_)?crm_touches$/.test(k),    what: crmNoun, entries: crmLog(730 - 2) },
+  { test: k => /^fct_(?:paving_|kiewit_)?crm_status_log$/.test(k), what: crmNoun, entries: crmLog(400 - 2) },
   { test: k => /^fct_(?:kiewit_)?conschedule_templates$/.test(k),
     what: () => 'schedule templates', entries: topArray, minReplace: 1 },
   { test: k => /^fct_(?:kiewit_)?conschedule_[a-zA-Z0-9_-]+$/.test(k) && !/_templates$/.test(k),
@@ -179,7 +215,7 @@ const SPECS = [
   { test: k => k === 'fct_quarry_crushing', what: () => 'crushing entries', entries: ownRowsOf('tsq-') },
   { test: k => k === 'fct_quarry_inventory', what: () => 'inventory entries', entries: arraysIn(['openings', 'adjustments']) },
   { test: k => k === 'fct_quarry_lists',    what: () => 'list items',       entries: arraysIn(null) },
-  { test: k => k === 'fct_quarry_royalty',  what: () => 'royalty owners',   entries: arraysIn(null) },
+  { test: k => k === 'fct_quarry_royalty',  what: () => 'royalty owners',   entries: royaltyOwners },
   { test: k => k === 'fct_quarry_royalty_periods',  what: () => 'locked royalty months', entries: topKeys, requireAdd: false },
   { test: k => k === 'fct_quarry_salestax_periods', what: () => 'filed sales-tax periods', entries: topKeys, requireAdd: false },
   { test: k => k === 'fct_quarry_monthly_fixed',    what: () => 'monthly fixed costs', entries: keysTwoDeep, requireAdd: false },

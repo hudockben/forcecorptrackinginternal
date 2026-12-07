@@ -11954,30 +11954,13 @@ function _crmSavable(name) {
 
 /**
  * apiPut's options for a save of list `name`. `force` only for a deliberate
- * replace (CSV "Replace all", a save that prunes old entries). When the server
- * refuses a save as a wipe, this page's copy is not what is stored: nothing
- * more of it is saved until it has been read again, which also puts back on
- * screen what is stored rather than what was refused.
+ * replace (CSV "Replace all"). When the server refuses a save as a wipe, this
+ * page's copy is not what is stored: nothing more of it is saved until it has
+ * been read again, which also puts back on screen what is stored rather than
+ * what was refused.
  */
 function _crmPutOpts(name, force) {
   return { force: !!force, onWipeRefused: () => { _crmLoaded[name] = false; _crmLoadList(name); } };
-}
-
-/**
- * Whether a save that ages old entries out of a log (touches, status moves)
- * drops so many of those the page held (`before`) that the server would take
- * it for a wipe (api/lib/wipe-guard.js: it keeps none of 2 or more, or fewer
- * than half of 6 or more, and adds one). Only such a save is marked as
- * deliberate (force). One that ages a few out is not, so that from a tab
- * whose copy is behind the server still weighs it, and refuses it rather
- * than let it drop what others logged since.
- */
-function _crmAgeOutIsWipe(before, after) {
-  const kept = new Set(after);
-  let k = 0;
-  for (const e of before) if (kept.has(e)) k++;
-  const t = before.length;
-  return (t >= 2 && k === 0) || (t >= 6 && k * 2 < t);
 }
 
 /** What an empty table says while its list has not loaded. */
@@ -14471,7 +14454,6 @@ function saveCrmStatusLog(opts) {
 function logCrmStatusChange(opp, field, from, to) {
   if (!opp || String(from || '') === String(to || '')) return;
   if (!_crmSavable('statusLog')) return;
-  const before = crmStatusLog.slice();
   crmStatusLog.push({
     id:       uid(),
     at:       new Date().toISOString(),
@@ -14489,9 +14471,11 @@ function logCrmStatusChange(opp, field, from, to) {
     .filter(e => Date.parse(e.at) >= cutoff)
     .slice(-_CRM_LOG_MAX);
 
-  // A save that ages old moves out drops them on purpose; marked as such only
-  // when it drops most of them (_crmAgeOutIsWipe).
-  saveCrmStatusLog({ force: _crmAgeOutIsWipe(before, crmStatusLog) });
+  // Moves past their age drop out in this same save. The server does not
+  // count moves that old as stored (api/lib/wipe-guard.js), so the save is not
+  // marked as a replace: from a tab whose copy is behind, it is refused and
+  // the log read again, rather than let it drop what others logged since.
+  saveCrmStatusLog();
   if (document.getElementById('crm-panel-reports')?.classList.contains('active')) renderCrmReportsTab();
 }
 
@@ -15805,7 +15789,6 @@ function saveCrmTouch() {
   // whatever timezone the browser happens to be in.
   const at = day ? new Date(`${day}T12:00:00`).toISOString() : new Date().toISOString();
 
-  const before = crmTouches.slice();
   crmTouches.push({
     id:        uid(),
     at,
@@ -15825,10 +15808,11 @@ function saveCrmTouch() {
     .slice(-_CRM_TOUCH_MAX);
 
   _crmReindexTouches();
-  // Touches past two years age out in this same save. Once most of those
-  // stored are that old, the server would take it for a wipe and refuse
-  // every later "Log it" too, so such a save is marked (_crmAgeOutIsWipe).
-  saveCrmTouches({ force: _crmAgeOutIsWipe(before, crmTouches) });
+  // Touches past two years age out in this same save. The server does not
+  // count touches that old as stored (api/lib/wipe-guard.js), so the save is
+  // not marked as a replace: from a tab whose copy is behind, it is refused
+  // and the log read again, rather than let it drop what others logged since.
+  saveCrmTouches();
   closeCrmTouch();
 
   const panel = document.querySelector('.crm-sub-panel.active')?.id;

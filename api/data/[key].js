@@ -413,9 +413,17 @@ module.exports = async (req, res) => {
     // delete labor payroll approved seconds earlier, with the entry still
     // reading 'approved' and the tab refusing to let anyone re-add the row.
     // A no-op for every key that carries no injected rows.
+    // Its own read of what is stored is made only for a list of a key it
+    // guards. When that read fails, nothing is saved (503): the page's copy
+    // stored as it came erased the payroll and scale-house rows that arrived
+    // after the tab read the list, which the wipe check above leaves out by
+    // design, and put back a row payroll had withdrawn.
     let stored = value;
     try { stored = await guardInjectedBlobWrite(sql, payload.companyCode, key, value); }
-    catch (err) { console.error('[injected-blob-guard] PUT', key, err.message); }
+    catch (err) {
+      console.error('[injected-blob-guard] PUT', key, err.message);
+      return refuseUnchecked(res, key);
+    }
 
     // Turf's job index, each job filed by its record (fileJobsByRecord). A
     // failed read files nothing: the index is stored as the page sent it.
