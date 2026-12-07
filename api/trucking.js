@@ -9,6 +9,8 @@
  */
 const { neon }            = require('@neondatabase/serverless');
 const { requireDivision } = require('./lib/auth');
+// A save that would wipe the list: refused (api/lib/wipe-guard.js).
+const { checkWipe, refuseWipe, refuseUnchecked } = require('./lib/wipe-guard');
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -94,16 +96,29 @@ module.exports = async (req, res) => {
       // non-trivial blob is almost always a client bug and would silently
       // destroy this division's trucking data. Single-row deletes still
       // work. Override with ?force=1 for genuine wipes.
-      if (truckingEntries.length === 0 && req.query.force !== '1') {
-        const existing = await sql`SELECT value FROM app_data WHERE key = ${blobKey}`;
-        const existingArr = Array.isArray(existing[0]?.value) ? existing[0].value : null;
-        if (existingArr && existingArr.length > 1) {
+      if (req.query.force !== '1') {
+        // Read once, for both checks. A read that fails is not an empty list:
+        // nothing is saved rather than a save let through unchecked.
+        let existing;
+        try { existing = await sql`SELECT value FROM app_data WHERE key = ${blobKey}`; }
+        catch (err) {
+          console.error('[trucking] read before save failed:', err.message);
+          return refuseUnchecked(res, `fct_trucking:${division}`);
+        }
+        const stored = existing.length ? existing[0].value : null;
+        const existingArr = Array.isArray(stored) ? stored : null;
+        if (truckingEntries.length === 0 && existingArr && existingArr.length > 1) {
           console.warn(`[trucking] refused empty PUT: would have wiped ${existingArr.length} entries for ${blobKey}`);
           return res.status(409).json({
             error: 'Refusing to wipe trucking entries',
             detail: `Cannot replace ${existingArr.length} entries with an empty list. Pass ?force=1 to override.`,
           });
         }
+        // A save that keeps none, or less than half, of the stored entries
+        // while bringing new ones: what a page whose read of the list failed
+        // sends — its one new entry over the division's list.
+        const refusal = checkWipe(`fct_trucking:${division}`, stored, truckingEntries, false);
+        if (refusal) return refuseWipe(res, req, payload, `fct_trucking:${division}`, refusal);
       }
 
       // Always write to the division-specific JSON blob first — source of truth.

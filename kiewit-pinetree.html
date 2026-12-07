@@ -4579,6 +4579,36 @@ function _unloadedSaveRefused(what) {
 }
 
 /**
+ * A list whose read failed is read again soon, then less often (2, 5, 15 and
+ * 30 seconds later) until it has loaded; where the list has a poll, the poll
+ * keeps trying after that. `load` reads the list and returns, or resolves to,
+ * true once it has loaded. One series at a time per `name`; a call while one
+ * is under way does nothing, and a call after one ran out starts another (a
+ * save refused because its list has not loaded asks for one).
+ */
+const _UNLOADED_RETRY_MS = [2000, 5000, 15000, 30000];
+const _unloadedRetries = {};
+function _retryUnloadedRead(name, load) {
+  const t = _unloadedRetries[name];
+  if (t && (t.timer || t.n < _UNLOADED_RETRY_MS.length)) return;
+  _unloadedRetries[name] = { n: 0, timer: null };
+  _nextUnloadedRead(name, load);
+}
+function _nextUnloadedRead(name, load) {
+  const t = _unloadedRetries[name];
+  if (!t || t.n >= _UNLOADED_RETRY_MS.length) return;
+  t.timer = setTimeout(async () => {
+    t.timer = null;
+    t.n++;
+    if (_fctSessionOver()) return;
+    let loaded = false;
+    try { loaded = await load(); } catch (err) { console.warn(`[${name}] read failed again:`, err.message); }
+    if (loaded) { delete _unloadedRetries[name]; return; }
+    _nextUnloadedRead(name, load);
+  }, _UNLOADED_RETRY_MS[t.n]);
+}
+
+/**
  * Fetch multiple keys in one request: { ok, values: { key1: value1, ... } }.
  * A key nothing is stored under is left out of `values`, and so is every key
  * when the request failed — `ok` says which it was (see apiGetChecked).
@@ -4669,7 +4699,10 @@ function apiPut(key, value, opts = {}) {
   const release = opts.keepalive ? _keepaliveTake(init.body) : null;
   if (release) init.keepalive = true;
   // Returned so a caller can wait for the save to land. It never rejects.
-  const sent = fetch(`${API_BASE}/data/${key}`, init);
+  // { force: true } marks a deliberate replace (a CSV "Replace all", a
+  // schedule template applied over the tasks): the server then lets the save
+  // drop what is stored (api/lib/wipe-guard.js). Never for an ordinary save.
+  const sent = fetch(`${API_BASE}/data/${key}${opts.force ? '?force=1' : ''}`, init);
   if (release) sent.then(release, release);
   return sent.then(async r => {
     if (r.ok) return;
@@ -4683,9 +4716,24 @@ function apiPut(key, value, opts = {}) {
       // 'Reload' = this page is out of date (api/lib/page-rev.js): the change
       // is to be made again after a reload, so the banner does not say it was kept.
       let kept = true;
-      try { const j = await r.json(); if (j && j.detail) detail = j.detail; if (j && j.error === 'Reload') kept = false; } catch {}
+      let wipe = false;
+      try { const j = await r.json(); if (j && j.detail) detail = j.detail; if (j && j.error === 'Reload') kept = false; wipe = !!(j && j.wipe); } catch {}
       _showSaveError(false, detail, kept);
+      // Refused as a wipe (api/lib/wipe-guard.js): this page's copy of the
+      // list is not what is stored. A caller that passed onWipeRefused
+      // reads the list again, so the screen shows what is stored rather
+      // than an entry that was not saved.
+      if (wipe && typeof opts.onWipeRefused === 'function') {
+        try { opts.onWipeRefused(); } catch (err) { console.warn(`[DB] re-read after the refused ${key} failed:`, err.message); }
+      }
       return;
+    }
+    // 503 with a reason: the server could not check the save against what
+    // is stored, so it saved nothing (api/lib/wipe-guard.js).
+    if (r.status === 503) {
+      let detail = null;
+      try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
+      if (detail) { _showSaveError(false, detail); return; }
     }
     _showSaveError(r.status === 401);
   }).catch(err => {
