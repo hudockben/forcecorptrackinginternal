@@ -223,8 +223,10 @@ console.log('\n[tracker.html — wiring]');
         && /_flushPendingProjectSaves\(\{ keepalive: false \}\);/.test(requireFn(SRC, 'closeBidView')));
     assert('  the renamed lines never go ahead of the whole-job save as the page closes (their keepalive saves would crowd it out)',
       !/_bidRenamedLines/.test(flush.replace(/_putProjectThenRenamedLines/g, '')) && !/_doBidItemPut\(id, bi/.test(flush));
+    // False for each way a save fails: refused (409), a server that could not
+    // check it (503 Unavailable), any other failed answer, and no answer.
     assert('apiPut answers true once a save has landed, false when it failed',
-      /if \(r\.ok\) return true;/.test(requireFn(SRC, 'apiPut')) && (requireFn(SRC, 'apiPut').match(/return false;/g) || []).length === 3);
+      /if \(r\.ok\) return true;/.test(requireFn(SRC, 'apiPut')) && (requireFn(SRC, 'apiPut').match(/return false;/g) || []).length === 4);
   }
 
   const pollAll = requireFn(SRC, '_pollAll');
