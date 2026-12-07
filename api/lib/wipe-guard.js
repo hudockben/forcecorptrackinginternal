@@ -148,18 +148,24 @@ function ownRowsOf(prefix) {
   return v => topArray(v).filter(e => !(e.el && typeof e.el === 'object' && String(e.el.id || '').startsWith(prefix)));
 }
 
+// Turf's companies list holds its schools too; Paving and Kiewit have none.
 const CRM_NOUNS = {
-  people: 'contacts', companies: 'companies and schools', opportunities: 'opportunities',
+  people: 'contacts', companies: 'companies', opportunities: 'opportunities',
   fields: 'fields', touches: 'logged touches', status_log: 'status changes',
 };
+function crmNoun(k) {
+  if (k === 'fct_crm_companies') return 'companies and schools';
+  return CRM_NOUNS[k.replace(/^fct_(?:paving_|kiewit_)?crm_/, '')];
+}
 
 /**
  * The lists guarded, by key (without the company prefix). `what` names the
- * entries for the message. Defaults: minReplace 2, minHalf 6, requireAdd.
+ * entries for the message, which puts "saved" before it. Defaults:
+ * minReplace 2, minHalf 6, requireAdd.
  */
 const SPECS = [
   { test: k => /^fct_(?:paving_|kiewit_)?crm_(people|companies|opportunities|fields|touches|status_log)$/.test(k),
-    what: k => CRM_NOUNS[k.replace(/^fct_(?:paving_|kiewit_)?crm_/, '')], entries: topArray },
+    what: crmNoun, entries: topArray },
   { test: k => /^fct_(?:kiewit_)?conschedule_templates$/.test(k),
     what: () => 'schedule templates', entries: topArray, minReplace: 1 },
   { test: k => /^fct_(?:kiewit_)?conschedule_[a-zA-Z0-9_-]+$/.test(k) && !/_templates$/.test(k),
@@ -182,9 +188,9 @@ const SPECS = [
   // of it; past that, nothing on the board drops half the bookings ever made.
   { test: k => k === 'fct_scheduler_assignments',
     what: () => 'bookings and site times', entries: schedulerEntries, requireAdd: false, minReplace: 20, minHalf: 20 },
-  { test: k => k === 'fct_scheduler_crews', what: () => 'saved crews', entries: arraysIn(['crews']), requireAdd: false },
+  { test: k => k === 'fct_scheduler_crews', what: () => 'crews', entries: arraysIn(['crews']), requireAdd: false },
   { test: k => k === 'fct_intercompany_companies', what: () => 'intercompany companies', entries: topArray },
-  { test: k => k === 'fct_lucius_locations', what: () => 'saved locations', entries: topArray },
+  { test: k => k === 'fct_lucius_locations', what: () => 'locations', entries: topArray },
 ];
 
 // The job pages' trucking list, which /api/trucking keeps under

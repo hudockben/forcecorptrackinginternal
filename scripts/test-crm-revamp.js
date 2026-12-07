@@ -1549,7 +1549,8 @@ console.log('\nTab wiring and columns');
     (SRC.match(/activePanel === 'crm-panel-schools'\)\s+renderCrmSchoolsTab\(\)/g) || []).length === 2);
 
   for (const key of ['fct_crm_fields', 'fct_crm_news', 'fct_crm_status_log', 'fct_crm_touches']) {
-    assert(`${key} is loaded on boot`, SRC.includes(`apiGet('${key}')`));
+    // apiGetChecked where a failed read must not pass for an empty list.
+    assert(`${key} is loaded on boot`, SRC.includes(`apiGet('${key}')`) || SRC.includes(`apiGetChecked('${key}')`));
   }
   assert('stage and status moves are logged', SRC.includes('logCrmStatusChange(opp, field, before, el.value)'));
   assert('the paving CRM was left alone',

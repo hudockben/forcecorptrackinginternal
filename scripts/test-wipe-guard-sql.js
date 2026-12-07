@@ -197,12 +197,25 @@ async function cleanUp() {
       ['fct_intercompany_companies', [{ id: 'ic1', name: 'Nu Logistics' }, { id: 'ic2', name: 'River Haul' }], [{ id: 'ic9', name: 'Added' }]],
       ['fct_lucius_locations', [{ name: 'Area A', lat: 1, lng: 2, radiusMiles: 10 }, { name: 'Area B', lat: 3, lng: 4, radiusMiles: 5 }], [{ name: 'Area C', lat: 5, lng: 6, radiusMiles: 5 }]],
     ];
+    const details = {};
     for (const [key, before, sent] of failedReadCases) {
       await seed(key, before);
       const r = await put(key, sent);
       assert(`${key}: refused (409 Reload, with the counts)`, isWipe(r), JSON.stringify(r));
       assert(`${key}: the stored list is as it was`, same(await stored(key), before));
+      details[key] = (r.body && r.body.detail) || '';
     }
+    const doubled = Object.keys(details).filter(k => /\bsaved saved\b/.test(details[k]));
+    assert('no refusal says "saved" twice (the message puts "saved" before what it names)', doubled.length === 0,
+      JSON.stringify(doubled.map(k => details[k])));
+    assert('the crews refusal names them once: "erased 3 saved crews"', /erased 3 saved crews that/.test(details.fct_scheduler_crews), details.fct_scheduler_crews);
+    assert('the locations refusal: "erased 2 saved locations"', /erased 2 saved locations that/.test(details.fct_lucius_locations), details.fct_lucius_locations);
+    assert('Paving\'s companies are named without schools (it has none)',
+      /erased 4 saved companies that/.test(details.fct_paving_crm_companies), details.fct_paving_crm_companies);
+    await seed('fct_crm_companies', people(4));
+    const turfCompanies = await put('fct_crm_companies', [person(98)]);
+    assert('Turf\'s companies list holds its schools, and says so',
+      /erased 4 saved companies and schools that/.test(turfCompanies.body && turfCompanies.body.detail), JSON.stringify(turfCompanies.body));
     const peopleRefusal = await (async () => { await seed('fct_crm_people', people(12)); return put('fct_crm_people', [person(99)]); })();
     assert('the detail names what would have been lost',
       /erased 12 saved contacts/.test(peopleRefusal.body && peopleRefusal.body.detail), JSON.stringify(peopleRefusal.body));

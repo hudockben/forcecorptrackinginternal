@@ -4,7 +4,9 @@
  * The CRM lists when a read of them fails, in a real browser: tracker.html
  * (Turf: contacts, companies and schools, opportunities, fields, logged
  * touches, status changes) and paving.html (contacts, companies,
- * opportunities), over the real data handler and a real Postgres.
+ * opportunities), over the real data handler and a real Postgres. Kiewit
+ * (kiewit-pinetree.html) shows no CRM tab, but polls its three lists and
+ * keeps Paving's code for them: those functions are called directly.
  *
  * Run: PG_TEST_URL=postgres://... node scripts/test-crm-unloaded-browser.js
  *      (skips when playwright is not installed; PW_CHROMIUM picks the browser)
@@ -60,7 +62,7 @@ const neonShim = () => (strings, ...vals) => {
 };
 const USERS = {
   office: { userId: 1, username: 'office', name: 'office user', companyCode: CO, role: 'admin', isPlatformAdmin: false,
-            divisionRoles: { turf: 'admin', paving: 'admin' }, allowedDivisions: ['turf', 'paving'] },
+            divisionRoles: { turf: 'admin', paving: 'admin', kiewit: 'admin' }, allowedDivisions: ['turf', 'paving', 'kiewit'] },
 };
 const whoOf = r => USERS[String((r.headers && (r.headers.authorization || r.headers.Authorization)) || '').replace(/^Bearer\s+/, '')] || null;
 const AUTH = path.resolve(ROOT, 'api/lib/auth.js');
@@ -582,6 +584,21 @@ const namesOf = (v, f) => (Array.isArray(v) ? v.map(x => x && x[f]) : []);
       await saved(t2, { key: 'fct_crm_status_log', label: '(e) a status change, nothing aged out',
         act: () => statusMove(t2, 'O2', 'status', 'Open', 'Won'),
         check: st => idsOf(st).length === 4 && ['L7', 'L8'].every(id => idsOf(st).includes(id)), detail: '4 stored' });
+      // A save that ages out only a few (two of six) is an ordinary save to
+      // the server, so it is not marked: marked, a tab whose copy is behind
+      // would drop what others logged since (see the stale tab below).
+      await saved(t2, { key: 'fct_crm_touches', label: '(e) two touches past their age stored beside the four',
+        act: () => t2.page.evaluate(old => { crmTouches.push(...old); saveCrmTouches(); }, [TOUCH('T9', 800), TOUCH('T10', 800)]),
+        check: st => idsOf(st).length === 6, detail: '6 stored' });
+      await saved(t2, { key: 'fct_crm_touches', label: '(e) "Log it" whose save ages two of six out',
+        act: () => logTouch(t2, 'P1'),
+        check: st => idsOf(st).length === 5 && !idsOf(st).includes('T9') && !idsOf(st).includes('T10'), detail: 'stored: the four and the new one, the two old gone' });
+      await saved(t2, { key: 'fct_crm_status_log', label: '(e) two moves past their age stored beside the four',
+        act: () => t2.page.evaluate(old => { crmStatusLog.push(...old); saveCrmStatusLog(); }, [MOVE('L9', 500), MOVE('L10', 500)]),
+        check: st => idsOf(st).length === 6, detail: '6 stored' });
+      await saved(t2, { key: 'fct_crm_status_log', label: '(e) a stage change whose save ages two of six out',
+        act: () => statusMove(t2, 'O1', 'stage', 'Proposal', 'Negotiation'),
+        check: st => idsOf(st).length === 5 && !idsOf(st).includes('L9') && !idsOf(st).includes('L10'), detail: 'stored: the four and the new one, the two old gone' });
 
       // CSV: Replace all is the deliberate replace; Append is not.
       const PEOPLE_CSV = 'name,company,title\nAnn Replace,Erie Turf,Owner\nBob Replace,Erie Turf,Buyer\n';
@@ -654,6 +671,49 @@ const namesOf = (v, f) => (Array.isArray(v) ? v.map(x => x && x[f]) : []);
         act: () => logTouch(t3, 'P1'), onPage: () => crmTouches.length });
       await refusedStale(t3, { key: 'fct_crm_status_log', noun: 'status changes', label: '(d) a stage change logged',
         act: () => statusMove(t3, 'O1', 'stage', 'Prospecting', 'Proposal'), onPage: () => crmStatusLog.length });
+
+      // The same from a stale tab whose save also ages a few old entries out
+      // (3 of the 15 it holds): not marked as a replace, so the server weighs
+      // it — 12 more were stored since — and refuses it, rather than letting
+      // it drop what others logged. Read again, the page then saves it.
+      const staleAgeOut = async ({ key, noun, push, save, act, onPage, label }) => {
+        await t3.page.evaluate(({ push, save, old }) => { window[push](old); window[save](); },
+          { push, save, old: key === 'fct_crm_touches' ? [TOUCH('OT1', 800), TOUCH('OT2', 800), TOUCH('OT3', 800)] : [MOVE('OL1', 500), MOVE('OL2', 500), MOVE('OL3', 500)] });
+        await until(async () => idsOf(await getKey(key)).length === 15, 5000);
+        assert(`${label}: the tab holds 15, three of them past their age, and so does the server`,
+          idsOf(await getKey(key)).length === 15 && (await t3.page.evaluate(onPage)) === 15, JSON.stringify(idsOf(await getKey(key))));
+        const newer = key === 'fct_crm_touches' ? range('YT', 12, id => TOUCH(id, 2)) : range('YL', 12, id => MOVE(id, 2));
+        await putKey(key, [...(await getKey(key)), ...newer]);
+        await clearBanner(t3);
+        const from = t3.log.length;
+        await act();
+        const sent = await sentAfter(t3, key, from);
+        await until(async () => (await banner(t3)) !== '', 4000);
+        assert(`  refused by the server (409), not sent as a replace`, sent.length === 1 && sent[0].status === 409 && !sent[0].force, brief(sent));
+        const b = await banner(t3);
+        assert(`  the page shows the server's words: the 15 ${noun} it does not have or ages out`,
+          b.includes(`Not saved: it would have erased 15 saved ${noun} that this page does not have`), b || 'no message');
+        assert('  the 27 stored are still stored', idsOf(await getKey(key)).length === 27, JSON.stringify(idsOf(await getKey(key))));
+        await until(async () => (await t3.page.evaluate(onPage)) === 27, 6000);
+        assert('  and the page reads the 27 again', (await t3.page.evaluate(onPage)) === 27, String(await t3.page.evaluate(onPage)));
+        const again = t3.log.length;
+        await clearBanner(t3);
+        await act();
+        const sent2 = await sentAfter(t3, key, again);
+        assert(`  then the same change saves (200), not marked: three of 27 aged out`, sent2.length >= 1 && sent2.every(e => e.status === 200 && !e.force), brief(sent2));
+        const st = await getKey(key);
+        assert('  stored: the 24 and the new one', idsOf(st).length === 25 && !idsOf(st).some(id => /^O[TL]\d$/.test(id)), JSON.stringify(idsOf(st)));
+      };
+      await t3.page.evaluate(() => {
+        window.__pushTouches = old => { crmTouches.push(...old); }; window.__saveTouches = () => saveCrmTouches();
+        window.__pushMoves = old => { crmStatusLog.push(...old); }; window.__saveMoves = () => saveCrmStatusLog();
+      });
+      await staleAgeOut({ key: 'fct_crm_touches', noun: 'logged touches', push: '__pushTouches', save: '__saveTouches',
+        label: '(d) "Log it" from a stale tab, its save aging out 3 old touches', act: () => logTouch(t3, 'P1'), onPage: () => crmTouches.length });
+      let moveTo = 0;
+      await staleAgeOut({ key: 'fct_crm_status_log', noun: 'status changes', push: '__pushMoves', save: '__saveMoves',
+        label: '(d) a stage change from a stale tab, its save aging out 3 old moves',
+        act: () => statusMove(t3, 'O1', 'stage', 'Proposal', 'Stage ' + (++moveTo)), onPage: () => crmStatusLog.length });
       assert('no page errors', t3.errors.length === 0, t3.errors.join(' | '));
       await t3.ctx.close();
       lap('Turf (d)');
@@ -770,8 +830,8 @@ const namesOf = (v, f) => (Array.isArray(v) ? v.map(x => x && x[f]) : []);
         act: () => p3.page.click('#crm-people-root button[onclick="addCrmPerson()"]'),
         onPage: () => crmPeople.length, shown: () => shownIds(p3, 'crm-people-root') });
       await crmTab(p3, 'companies');
-      // The server names the list by what Turf's holds (CRM_NOUNS in api/lib/wipe-guard.js).
-      await refusedStale(p3, { key: 'fct_paving_crm_companies', noun: 'companies and schools', label: '(d) + Add Company',
+      // Paving's list holds no schools, and the server names it so (crmNoun in api/lib/wipe-guard.js).
+      await refusedStale(p3, { key: 'fct_paving_crm_companies', noun: 'companies', label: '(d) + Add Company',
         act: () => p3.page.click('#crm-companies-root button[onclick="addCrmCompany()"]'),
         onPage: () => crmCompanies.length, shown: () => shownIds(p3, 'crm-companies-root') });
       await crmTab(p3, 'opportunities');
@@ -781,6 +841,42 @@ const namesOf = (v, f) => (Array.isArray(v) ? v.map(x => x && x[f]) : []);
       assert('no page errors', p3.errors.length === 0, p3.errors.join(' | '));
       await p3.ctx.close();
       lap('Paving (d)');
+    });
+
+    // ══ Kiewit: no CRM tab, but the lists are polled; the code called directly ══
+    await section('Kiewit', async () => {
+      console.log('\n[Kiewit: no CRM tab is shown, but the page polls its lists — its functions are called directly]');
+      await cleanUp();
+      await putKey('fct_kiewit_crm_people', range('P', 3, PERSON));
+      await putKey('fct_kiewit_crm_companies', [COMPANY('C1', 'Co 1'), COMPANY('C2', 'Co 2')]);
+      const KK = ['fct_kiewit_crm_people', 'fct_kiewit_crm_companies', 'fct_kiewit_crm_opportunities'];
+      const k1 = await openPage('kiewit-pinetree.html', 'kiewit', KK);
+      {
+        const from = k1.log.length;
+        await poll(k1);
+        await until(() => KK.every(k => getsOf(k1, k, from).some(e => e.status === 503)), 8000);
+        await sleep(600);
+      }
+      await refusedUnloaded(k1, { key: 'fct_kiewit_crm_people', noun: 'contacts', label: '(a) addCrmPerson() after the poll\'s reads failed',
+        act: () => k1.page.evaluate(() => addCrmPerson()) });
+      KK.forEach(k => k1.ctl.fail.delete(k));
+      {
+        const from = k1.log.length;
+        await poll(k1);
+        await until(() => KK.every(k => getsOf(k1, k, from).some(e => e.status === 200)), 8000);
+        await sleep(600);
+      }
+      await saved(k1, { key: 'fct_kiewit_crm_people', label: '(b) once the poll has read them, the same add',
+        act: () => k1.page.evaluate(() => addCrmPerson()),
+        check: st => idsOf(st).length === 4 && ['P1', 'P2', 'P3'].every(id => idsOf(st).includes(id)), detail: 'the 3 stored kept, and the new one' });
+      await saved(k1, { key: 'fct_kiewit_crm_opportunities', label: '(b) nothing stored is a list: addCrmOpportunity()',
+        act: () => k1.page.evaluate(() => addCrmOpportunity()), check: st => idsOf(st).length === 1, detail: 'the one stored' });
+      await putKey('fct_kiewit_crm_companies', [COMPANY('C1', 'Co 1'), COMPANY('C2', 'Co 2'), ...range('XC', 10, COMPANY)]);
+      await refusedStale(k1, { key: 'fct_kiewit_crm_companies', noun: 'companies', label: '(d) addCrmCompany() from a tab that read 2 of 12',
+        act: () => k1.page.evaluate(() => addCrmCompany()), onPage: () => crmCompanies.length });
+      assert('no page errors', k1.errors.length === 0, k1.errors.join(' | '));
+      await k1.ctx.close();
+      lap('Kiewit');
     });
   } finally {
     await cleanUp().catch(() => {});
