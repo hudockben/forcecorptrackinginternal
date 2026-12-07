@@ -30,6 +30,23 @@ function assert(label, cond, detail) {
   else { failed++; console.error(`  ✗ ${label}${detail ? '  — ' + detail : ''}`); }
 }
 const near = (a, b) => Math.abs(a - b) < 0.01;
+// The range a figure rebuilt here can take. The digest rounds each figure it
+// sends to the cent (money() in api/lib/mathis-context.js), but the server works
+// a derived figure out from the unrounded ones and rounds only the answer. So
+// rebuilding one from the digest's own cents can miss it by more than a cent:
+// in contract x cost / projection, the projection's half cent moves the result
+// by contract x cost / projection² times as much (about 2 for Atwood). f taken at
+// every corner of its inputs ± half a cent bounds it, since f is monotone in
+// each input over so small a range.
+function rebuilt(f, ...inputs) {
+  let lo = Infinity, hi = -Infinity;
+  for (let corner = 0; corner < (1 << inputs.length); corner++) {
+    const v = f(...inputs.map((x, i) => x + (corner & (1 << i) ? 0.005 : -0.005)));
+    lo = Math.min(lo, v);
+    hi = Math.max(hi, v);
+  }
+  return { lo, hi };
+}
 
 process.env.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || 'sk-ant-test';
 process.env.DATABASE_URL      = process.env.DATABASE_URL      || 'postgres://test/test';
@@ -553,13 +570,24 @@ console.log('\n══════════ the paving question ════�
 
   // GP earned to date: the share of the projection spent, times the contract,
   // less the spend. Asserted as the relationship, like projected profit above.
+  // Rebuilt from the rounded contract, cost and projection, it may differ from
+  // the digest's by what that rounding moves it (rebuilt()), and by the half
+  // cent the digest rounded its own figure by. The projection follows the
+  // job's schedule to the millisecond and the fixture's dates follow the
+  // clock, so a flat one-cent allowance passed or failed by the time the test ran.
+  const gpRange = atwood && rebuilt((c, a, p) => c * a / p - a,
+    atwood.contract, atwood.actualCost, atwood.projectedFinalCost);
   assert('  GP earned to date is the contract earned so far less the cost to date',
     atwood && atwood.gpEarnedToDate !== null
-      && near(atwood.gpEarnedToDate, atwood.contract * atwood.actualCost / atwood.projectedFinalCost - atwood.actualCost)
+      && atwood.gpEarnedToDate >= gpRange.lo - 0.005 - 1e-9 && atwood.gpEarnedToDate <= gpRange.hi + 0.005 + 1e-9
       && !near(atwood.gpEarnedToDate, atwood.contract - atwood.actualCost),
-    atwood && JSON.stringify(atwood));
+    atwood && `${JSON.stringify(atwood)}, rebuilt ${gpRange.lo.toFixed(4)} to ${gpRange.hi.toFixed(4)}`);
+  // Rounded to a tenth of a percent from the unrounded cost and projection:
+  // rebuilt from their cents, it may fall on either side of a rounding step.
+  const pctRange = atwood && rebuilt((a, p) => a / p, atwood.actualCost, atwood.projectedFinalCost);
+  const tenths = x => Math.round(x * 1000) / 10;
   assert('  and carries the percent complete behind it',
-    atwood && near(atwood.percentComplete, Math.round(atwood.actualCost / atwood.projectedFinalCost * 1000) / 10),
+    atwood && atwood.percentComplete >= tenths(pctRange.lo) - 1e-9 && atwood.percentComplete <= tenths(pctRange.hi) + 1e-9,
     atwood && JSON.stringify(atwood));
   assert('  and no row carries the retired contract-minus-spend figure',
     d.rows.every(r => !('actualProfit' in r)));
