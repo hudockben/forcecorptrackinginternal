@@ -1910,10 +1910,20 @@ console.log('\n══════════ employees, and who may see what th
        .assigned.rows.includes('M. Poole'),
     JSON.stringify(em && em.byJob.rows));
 
+  // A rate counts only as a number of its own: 61.25, or 48.1 (48.10 as typed),
+  // with no digit or point on either side. The response and the prompt also
+  // carry job figures that follow the clock, and a projected cost of 54048.15 or
+  // a GP earned of 66261.25 holds the same characters without being a rate:
+  // matched as bare text, these two checks failed for about seven minutes a day.
+  const RATE = /(?<![\d.])(?:61\.250*|48\.10*)(?!\d)/;
+  const rateAt = s => {
+    const m = RATE.exec(s);
+    return m ? `; found …${s.slice(Math.max(0, m.index - 40), m.index + m[0].length + 10)}…` : '';
+  };
   const raw = JSON.stringify(res.body);
   assert('  and NO pay rate, anywhere in the response',
-    em.payVisible === false && !/61\.25|48\.1|"prevailingRate"|"nonPrevailingRate"/.test(raw),
-    'their own page hides this; a chat window must not be the way around it');
+    em.payVisible === false && !RATE.test(raw) && !/"prevailingRate"|"nonPrevailingRate"/.test(raw),
+    'their own page hides this; a chat window must not be the way around it' + rateAt(raw));
   assert('  and no worked hours or labor cost either',
     em.worked === null && !/laborCost|totalLaborCost/.test(raw),
     'the Daily tab and Labor Analytics are hidden at this level too');
@@ -1922,8 +1932,8 @@ console.log('\n══════════ employees, and who may see what th
   // the prompt is a figure that can be repeated in prose.
   const modelSaw = JSON.stringify(sent[sent.length - 1]);
   assert('  and the model is never handed the rates at all',
-    !/61\.25|48\.1/.test(modelSaw),
-    'redacting the digest but prompting with the figures redacts nothing');
+    !RATE.test(modelSaw),
+    'redacting the digest but prompting with the figures redacts nothing' + rateAt(modelSaw));
 
   assert('  while the digest says WHY they are missing',
     d.covers.some(c => /NOT here/.test(c) && /access level/i.test(c)),
@@ -2320,6 +2330,9 @@ console.log('\n══════════ the nightly snapshot ════�
   assert('  with projected profit as contract minus PROJECTED final cost',
     Math.abs(projProfit - (contract - projCost)) < 0.01,
     `${projProfit} vs ${contract} - ${projCost}`);
+  // A flat cent is enough here, unlike the digest's GP check in section 1: the
+  // snapshot writes its figures unrounded (num() in api/cron/job-snapshot.js),
+  // so the relationship holds to the float wherever the clock puts the projection.
   assert('  and GP earned as the contract earned so far less cost to date',
     Math.abs(gpEarned - (contract * actualCost / projCost - actualCost)) < 0.01
       && Math.abs(gpEarned - (contract - actualCost)) > 1
