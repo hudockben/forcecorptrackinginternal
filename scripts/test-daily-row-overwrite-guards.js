@@ -12,7 +12,10 @@
  *      its supplier, silently undid a re-categorization the supervisor had
  *      made on the row. The codes now ride along only when the PO's own codes
  *      are what changed, which is the sub-code combobox commit and nothing
- *      else.
+ *      else. Since the order's save took the row write over (2900213), the
+ *      page shows the change on screen only and the server writes the row
+ *      (writeTabRows in api/lib/po-sync.js), under the same rule: the codes
+ *      only when the edit marked the order's codes as changed.
  *
  *   2. The fill-handle drag took its write range from data-i, which indexes
  *      p.dailyRows — but a column filter hides rows without renumbering the
@@ -23,12 +26,14 @@
  *      newest first: a higher index is not a lower row.
  *
  * No DB, no server, no browser: structural greps over the three division apps
- * plus both units evaluated in a vm sandbox with a hand-built DOM.
+ * plus both units evaluated in a vm sandbox with a hand-built DOM, and the
+ * server's writeTabRows run over an in-memory stand-in for the job's row.
  */
 
-const fs   = require('fs');
-const path = require('path');
-const vm   = require('vm');
+const fs     = require('fs');
+const path   = require('path');
+const vm     = require('vm');
+const poSync = require('../api/lib/po-sync');
 
 let passed = 0, failed = 0;
 function assert(label, cond, detail) {
@@ -111,12 +116,53 @@ function structuralChecks(file) {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// 2) Behavioural — _syncPOHeaderToLines in a sandbox
+// 2) Behavioural — _syncPOHeaderToLines in a sandbox, and the order's save
+//    that persists the row
 // ─────────────────────────────────────────────────────────────────────
 
-function poSyncChecks(file) {
+// The division whose orders each page saves (purchase-orders?division=…).
+const PO_DIVISION = { 'tracker.html': 'turf', 'paving.html': 'paving', 'kiewit-pinetree.html': 'kiewit' };
+
+/* The order's save, as the server makes it for a division tab:
+   PUT /api/purchase-orders calls writeTabRows (api/lib/po-sync.js) with the
+   order as stored and the header fields the tab says it changed
+   (editedFields). The database is one job row; the only statement understood
+   is the header UPDATE writeTabRows sends for a row the order raised, and any
+   other statement fails the save, so a new write cannot pass unseen. Answers
+   the ids of the rows it wrote. */
+async function orderSave(division, po, prevPO, headerEdits, row) {
+  const written = [];
+  const sql = (strings, ...vals) => {
+    let q = '';
+    strings.forEach((s, i) => { q += s; if (i < vals.length) q += `$${i + 1}`; });
+    q = q.replace(/\s+/g, ' ').trim();
+    const m = q.match(new RegExp('^UPDATE daily_tracking SET material = \\$(\\d+), supplier = \\$(\\d+), '
+      + 'po_num = \\$(\\d+), cost_code = CASE WHEN \\$(\\d+) THEN \\$(\\d+) ELSE cost_code END, '
+      + 'sub_code = CASE WHEN \\$(\\d+) THEN \\$(\\d+) ELSE sub_code END, updated_at = NOW\\(\\) '
+      + 'WHERE company_code = \\$(\\d+) AND division = \\$(\\d+) AND project_id = \\$(\\d+) '
+      + 'AND row_id = \\$(\\d+) AND timesheet_entry_id IS NULL$'));
+    if (!m) return Promise.reject(new Error('a statement this stand-in does not know: ' + q));
+    const p = n => vals[Number(n) - 1];
+    if (p(m[8]) === row.company_code && p(m[9]) === row.division && p(m[10]) === row.project_id
+        && p(m[11]) === row.row_id && !row.timesheet_entry_id) {
+      Object.assign(row, { material: p(m[1]), supplier: p(m[2]), po_num: p(m[3]) });
+      if (p(m[4])) row.cost_code = p(m[5]);
+      if (p(m[6])) row.sub_code  = p(m[7]);
+      written.push(row.row_id);
+    }
+    return Promise.resolve([]);
+  };
+  await poSync.writeTabRows(sql, {
+    companyCode: 'FCT', division, po, prevPO,
+    headerEdits: new Set(headerEdits), lineEdits: new Map(), rowsById: new Map(),
+  });
+  return written;
+}
+
+async function poSyncChecks(file) {
   console.log(`\n[behavioural: PO header sync — ${file}]`);
   const src = readApp(file);
+  const division = PO_DIVISION[file];
   // Declared `async` now — it may have to read the job's rows before it can
   // safely write one — and extractFn matches from `function`, so the keyword
   // has to go back on or the await inside is a syntax error.
@@ -131,17 +177,19 @@ function poSyncChecks(file) {
 
   // The supervisor re-categorized the material row after the PO created it:
   // the PO still says Paving / Base, the row says Excavation / Haul.
-  function run(syncCodes) {
+  const order = over => Object.assign({
+    id: 'po1', project_id: 'p1', title: 'new title', supplier: 'new supplier',
+    po_number: 'PO-1', cost_code: 'Paving', sub_code: 'Base',
+    lines: [{ id: 'L1', po_row_id: 'r1' }],
+  }, over || {});
+  // drPutNow is what the page used to persist the row with; it must not now.
+  async function run(syncCodes) {
     const row = {
       id: 'r1', material: 'old title', supplier: 'old supplier', po_num: 'PO-1',
       cost_code: 'Excavation', sub_code: 'Haul', labor_hours: '4',
     };
     const proj = { id: 'p1', dailyRows: [row] };
-    const po = {
-      project_id: 'p1', title: 'new title', supplier: 'new supplier',
-      po_number: 'PO-1', cost_code: 'Paving', sub_code: 'Base',
-      lines: [{ po_row_id: 'r1' }],
-    };
+    const po = order();
     const puts = [];
     const sandbox = {
       console,
@@ -155,32 +203,32 @@ function poSyncChecks(file) {
     vm.runInContext(helpers, sandbox);
     vm.runInContext(fn, sandbox);
     // proj.dailyRows already holds r1, so the "read the job's rows first"
-    // branch is not taken and the body runs to completion before it yields.
-    sandbox._syncPOHeaderToLines(po, syncCodes);
+    // branch is not taken.
+    await sandbox._syncPOHeaderToLines(po, syncCodes);
     return { row, puts };
   }
 
   // The bug: editing the title used to drag the PO's codes along with it.
   {
-    const { row, puts } = run(undefined);
+    const { row, puts } = await run(undefined);
     assert('a header-only edit leaves cost_code alone', row.cost_code === 'Excavation', row.cost_code);
     assert('a header-only edit leaves sub_code alone',  row.sub_code  === 'Haul',       row.sub_code);
     assert('a header-only edit still pushes the title', row.material  === 'new title',  row.material);
     assert('a header-only edit still pushes the supplier', row.supplier === 'new supplier', row.supplier);
-    assert('the row is still persisted',                puts.length === 1);
-    assert('the persisted row carries the kept codes',
-      puts[0] && puts[0].cost_code === 'Excavation' && puts[0].sub_code === 'Haul',
-      JSON.stringify(puts[0]));
+    // On screen only. The page used to PUT the row from here, WHOLE from its
+    // own copy of the job, which nothing refreshes when purchasing or the job's
+    // tab changes the row: retitling an order put back every delivery's old
+    // quantity and cost. The order's save persists the row instead (below).
+    assert('the page writes no row itself — the order\'s save does, on the server',
+      puts.length === 0, JSON.stringify(puts));
   }
 
   // The behaviour that must survive: changing the PO's own codes still lands.
   {
-    const { row, puts } = run(true);
+    const { row, puts } = await run(true);
     assert('a code change propagates cost_code',        row.cost_code === 'Paving', row.cost_code);
     assert('a code change propagates sub_code',         row.sub_code  === 'Base',   row.sub_code);
-    assert('the persisted row carries the new codes',
-      puts[0] && puts[0].cost_code === 'Paving' && puts[0].sub_code === 'Base',
-      JSON.stringify(puts[0]));
+    assert('…and the page writes no row for it either', puts.length === 0, JSON.stringify(puts));
   }
 
   // A PO whose codes were never set must not blank a row that has them.
@@ -194,10 +242,52 @@ function poSyncChecks(file) {
     vm.createContext(sandbox);
     vm.runInContext(helpers, sandbox);
     vm.runInContext(fn, sandbox);
-    sandbox._syncPOHeaderToLines(po);
+    await sandbox._syncPOHeaderToLines(po);
     assert('an uncoded PO cannot blank the row it is linked to',
       row.cost_code === 'Excavation' && row.sub_code === 'Haul',
       JSON.stringify(row));
+  }
+
+  // The row is persisted by the order's save: the edit marks the field it
+  // changed (_poNoteEdit), the save sends the marks (editedFields), and the
+  // server writes each row the order raised from the order as stored
+  // (writeTabRows) — its codes only when the marks say the codes changed.
+  const handler = extractFn(src, 'function _handlePOEvent(') || '';
+  assert('a title / supplier edit marks only its own field for the order\'s save',
+    /\} else \{\s*\n(?:\s*\/\/[^\n]*\n)*\s*if \(po\[field\] === el\.value\) return;\s*\n\s*po\[field\] = el\.value;\s*\n\s*_poNoteEdit\(po\.id, field\);\s*\n\s*\}/.test(handler));
+  assert('the sub-code commit marks the order\'s codes, and saves, before it syncs the rows on screen',
+    /_poNoteEdit\(po\.id, 'cost_code', 'sub_code'\);\s*\n\s*savePurchaseOrders\(\);[\s\S]{0,300}?_syncPOHeaderToLines\(po, true\)/.test(handler));
+  const named = src.match(/purchase-orders\?division=[a-z_]+/g) || [];
+  assert(`the page saves its orders to the ${division} division`,
+    new RegExp(`^const DIVISION\\s*=\\s*'${division}';`, 'm').test(src)
+    && named.length > 0 && named.every(u => u === `purchase-orders?division=${division}`), named.join());
+
+  const storedRow = () => ({
+    row_id: 'r1', project_id: 'p1', company_code: 'FCT', division, timesheet_entry_id: null,
+    material: 'old title', supplier: 'old supplier', po_num: 'PO-1',
+    cost_code: 'Excavation', sub_code: 'Haul',
+  });
+  {
+    const row = storedRow();
+    const written = await orderSave(division, order(), order({ title: 'old title', supplier: 'old supplier' }),
+      ['title', 'supplier'], row);
+    assert('the row is still persisted',
+      written.length === 1 && row.material === 'new title' && row.supplier === 'new supplier', JSON.stringify(row));
+    assert('the persisted row carries the kept codes',
+      row.cost_code === 'Excavation' && row.sub_code === 'Haul', JSON.stringify(row));
+  }
+  {
+    const row = storedRow();
+    const written = await orderSave(division, order(), order({ sub_code: 'Binder' }), ['cost_code', 'sub_code'], row);
+    assert('the persisted row carries the new codes',
+      written.length === 1 && row.cost_code === 'Paving' && row.sub_code === 'Base', JSON.stringify(row));
+  }
+  {
+    const row = storedRow();
+    const uncoded = order({ title: 't', cost_code: '', sub_code: '' });
+    const written = await orderSave(division, uncoded, order({ cost_code: '', sub_code: '' }), ['title'], row);
+    assert('…nor can an uncoded PO\'s save blank the row on the server',
+      written.length === 1 && row.cost_code === 'Excavation' && row.sub_code === 'Haul', JSON.stringify(row));
   }
 }
 
@@ -347,12 +437,12 @@ function fillDragChecks(file) {
 
 // ─────────────────────────────────────────────────────────────────────
 
-(function main() {
+(async function main() {
   for (const f of FILES) {
     structuralChecks(f);
-    poSyncChecks(f);
+    await poSyncChecks(f);
     fillDragChecks(f);
   }
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
-})();
+})().catch(err => { console.error(err); process.exit(1); });

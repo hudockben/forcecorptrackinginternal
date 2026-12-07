@@ -84,6 +84,9 @@ function load(src) {
     ${extractLine(src, 'const _cbEsc =')}
     ${extractLine(src, 'const UNIT_OPTS =')}
     ${extractLine(src, 'const BID_GROUP_UNIT_DEFAULT =')}
+    // Turf's rename queue for Procurement, which its updateBidGroupCode fills
+    // (see "One difference is meant" below); the other pages have none.
+    ${src.includes('const _bidRenamedLines =') ? extractLine(src, 'const _bidRenamedLines =') : ''}
     ${extractFunction(src, '_bidGroupMeasure')}
     ${extractFunction(src, '_bidGroupUnitCostText')}
     ${extractFunction(src, '_bidGroupUnitCostTip')}
@@ -324,9 +327,48 @@ console.log('\n[the three pages agree]');
 const NAMES = ['_bidGroupMeasure', '_bidGroupUnitCostText', '_bidGroupUnitCostTip', '_bidGroupUnitCostHTML',
   '_bidGroupMeasureOpen', '_bidGroupMeasureBlur', '_bidGroupMeasureEdit', 'updateBidGroupCode', 'removeBidGroup'];
 const srcs = PAGES.map(pg => fs.readFileSync(path.resolve(__dirname, '..', pg.file), 'utf8'));
+
+/* One difference is meant. A rename on the turf page also queues the renamed
+   lines for the per-line save (_bidRenamedLines, sent once the whole-job save
+   lands), which copies the new cost code onto the job's Procurement rows and
+   moves their files. Procurement is turf's alone (tracker.html PROC_DIVISION),
+   so a paving or Kiewit job has no rows to copy it to, and the whole-job save
+   carries a rename to the job's purchase orders on every division
+   (api/data/[key].js). That queue is taken out of the copy that has it, each
+   piece found exactly once and its code exactly as turf writes it (only its
+   comment may be reworded); the rest must match line for line. The queue
+   itself is tested in test-procurement-page.js. */
+const TURF_RENAME_QUEUE = [
+  ['  const renamed = [];\n', ''],
+  ['{ if (b.cost_code === oldCode) { b.cost_code = newCode; renamed.push(b.id); } }',
+   '{ if (b.cost_code === oldCode) b.cost_code = newCode; }'],
+  [new RegExp(String.raw`\n  // Each renamed line also goes through the per-line save[^\n]*(?:\n  //[^\n]*)*`
+    + String.raw`\n  if \(oldCode !== newCode && renamed\.length\) \{`
+    + String.raw`\n    const waiting = _bidRenamedLines\[projId\] \|\| \(_bidRenamedLines\[projId\] = new Set\(\)\);`
+    + String.raw`\n    renamed\.forEach\(id => waiting\.add\(id\)\);\n  \}`), ''],
+];
+function withoutTurfRenameQueue(body) {
+  let text = body, pieces = 0;
+  for (const [from, to] of TURF_RENAME_QUEUE) {
+    const hits = typeof from === 'string' ? text.split(from).length - 1
+      : (text.match(new RegExp(from.source, 'g')) || []).length;
+    if (hits === 1) { text = text.replace(from, to); pieces++; }
+  }
+  return { text, pieces };
+}
+
 for (const name of NAMES) {
   const bodies = srcs.map(s => extractFunction(s, name));
-  assert(`${name} is the same on every page`, bodies.every(b => b === bodies[0]));
+  if (name !== 'updateBidGroupCode') {
+    assert(`${name} is the same on every page`, bodies.every(b => b === bodies[0]));
+    continue;
+  }
+  const shared = bodies.map(withoutTurfRenameQueue);
+  const want = PAGES.map(pg => (pg.file === 'tracker.html' ? TURF_RENAME_QUEUE.length : 0));
+  assert(`${name}: turf's copy queues its renamed lines for Procurement, whole, and the others not at all`,
+    shared.every((s, i) => s.pieces === want[i]),
+    PAGES.map((pg, i) => `${pg.file} ${shared[i].pieces}/${want[i]}`).join(', '));
+  assert(`${name} is the same on every page, but for that queue`, shared.every(s => s.text === shared[0].text));
 }
 
 console.log(`\n${failed === 0 ? '✅' : '❌'}  ${passed} passed, ${failed} failed`);
