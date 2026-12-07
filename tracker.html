@@ -45734,6 +45734,25 @@ let _csData      = null;    // { v, header:{...}, rows:[...] }  (null while load
 let _csTemplates = null;    // cached template list (null until first load)
 let _csSaveTimer = null;
 let _csDirty     = false;
+// The job's schedule could not be read (an error answer, a dropped
+// connection). There is then no schedule on this page: _csData stays null, so
+// nothing can be saved over the stored one, and the tab says so, with a way to
+// try again. A blank schedule used to stand in for it, and the first edit
+// saved that blank over every stored row.
+let _csLoadFailed = false;
+let _csLoadSeq    = 0;      // the latest read of a job's schedule; an older one answering late is dropped
+// Set by Apply template over tasks with anything in them: the saves carrying
+// that replace go with ?force=1, so the server's wipe check lets them drop the
+// stored rows (api/lib/wipe-guard.js). Each apply has its own number, cleared
+// once a save sent under it has landed; reset when a job is loaded or left.
+// No other save is forced.
+let _csForce      = 0;
+let _csForceSeq   = 0;
+// The template read under way (the toolbar, a retry and a use share it), and
+// whether the last one failed. A failed read leaves the templates unread
+// (null), never an empty list: see _csEnsureTemplates.
+let _csTemplatesLoading = null;
+let _csTemplatesFailed  = false;
 
 const _CS_STATUSES   = ['Not Yet Started', 'In Progress', 'Complete', 'On Hold'];
 const _CS_PRIORITIES = ['High', 'Medium', 'Low'];
@@ -46988,33 +47007,86 @@ function _csScheduleSave() {
 }
 function _csSaveNow() {
   if (_csSaveTimer) { clearTimeout(_csSaveTimer); _csSaveTimer = null; }
+  // The job's schedule never loaded: there is nothing here to save, and a
+  // stand-in saved would replace the stored schedule.
+  if (_csProjId && _csLoadFailed) { _unloadedSaveRefused('schedule rows'); _csRetryLater(); return; }
   if (!_csProjId || !_csData) return;
   _csSetSaveInd('saving');
+  const projId = _csProjId, force = _csForce;
   const payload = Object.assign({}, _csData, { projectId:_csProjId, updatedAt:new Date().toISOString() });
-  fetch(`${API_BASE}/data/${_csKey(_csProjId)}`, {
+  fetch(`${API_BASE}/data/${_csKey(_csProjId)}${force ? '?force=1' : ''}`, {
     method:'PUT',
     headers:{ 'Content-Type':'application/json', 'Authorization':`Bearer ${fctToken}` },
     body: JSON.stringify({ value: payload }),
-  }).then(r => {
+  }).then(async r => {
     if (r.status === 401) { logout(); return; }
     _csDirty = !r.ok;
     _csSetSaveInd(r.ok ? 'saved' : 'error');
+    // The template's replace has landed: the saves after it are ordinary ones,
+    // unless another template was applied since, whose save is still to come.
+    if (r.ok && force && _csForce === force) _csForce = 0;
     if (!r.ok) console.warn('[CS] save failed HTTP', r.status);
+    if (r.status !== 409 && r.status !== 503) return;
+    let j = null;
+    try { j = await r.json(); } catch {}
+    if (r.status === 409 && j && j.wipe) {
+      // Refused as a wipe (api/lib/wipe-guard.js): this tab's copy is not what
+      // is stored; it lacks rows saved from another tab. Nothing was saved or
+      // kept, so the server's reason is shown as it stands, the save is not
+      // sent again, and the schedule is read again: the tab shows what is
+      // stored, and its next change saves. Left as it was, every later save
+      // from the tab was refused the same way.
+      _showSaveError(false, j.detail || 'That change was not saved.', false);
+      if (_csProjId === projId) _csLoadJob(projId);
+    } else if (r.status === 503 && j && j.error === 'Unavailable' && j.detail) {
+      // The server could not check the save, so it saved nothing. Shown; the
+      // next edit sends the schedule again, as after any failed save.
+      _showSaveError(false, j.detail);
+    }
   }).catch(e => { _csSetSaveInd('error'); console.warn('[CS] save error', e.message); });
 }
 
 /* ── job load / pick ─────────────────────────────────────────────────────── */
-async function _csLoadJob(projId) {
+// After a failed read of the job's schedule: read it again shortly, then less
+// often, until it has loaded or the tab has left the job.
+function _csRetryLater() { _retryUnloadedRead('construction schedule', () => _csRetryLoad(true)); }
+// The open job's schedule read again where its read failed (Try again, and the
+// retries). True once there is nothing left to read: it loaded, or the tab is
+// on another job or none (or, for the retries, the job is gone).
+function _csRetryLoad(fromRetry) {
+  if (!_csProjId || !_csLoadFailed || (fromRetry && !getProj(_csProjId))) return true;
+  return _csLoadJob(_csProjId, fromRetry);
+}
+async function _csLoadJob(projId, fromRetry) {
   const p = getProj(projId);
-  if (!p) { alert('Project not found.'); return; }
+  if (!p) { alert('Project not found.'); return false; }
+  const seq = ++_csLoadSeq;
+  // A save still waiting is of the copy about to be replaced.
+  if (_csSaveTimer) { clearTimeout(_csSaveTimer); _csSaveTimer = null; }
   _csProjId = projId;
   _csData   = null;                 // triggers the "Loading…" view
+  _csLoadFailed = false;
+  _csForce  = 0;
   renderConstructionSchedule();
-  const saved = await apiGet(_csKey(projId));
+  const got = await apiGetChecked(_csKey(projId));
+  // Another read began meanwhile, or the tab left the job: theirs stands.
+  if (seq !== _csLoadSeq || _csProjId !== projId) return false;
+  if (!got.ok) {
+    // Nothing is known about what is stored. A blank schedule shown now would
+    // be saved over it by the first edit, so none is: the tab says the
+    // schedule could not be loaded, and it is read again shortly.
+    _csLoadFailed = true;
+    _csDirty = false;
+    renderConstructionSchedule();
+    if (!fromRetry) _csRetryLater();
+    return false;
+  }
+  const saved = got.value;
   if (saved && typeof saved === 'object' && Array.isArray(saved.rows)) {
     _csData = saved;
     _csData.header = Object.assign({ heading:'', projectTitle:'', pm:'', company:'', date:'' }, saved.header || {});
   } else {
+    // Nothing stored yet: a new schedule, started blank.
     _csData = _csBlankData();
   }
   _csAutofillHeader(p);
@@ -47031,6 +47103,7 @@ async function _csLoadJob(projId) {
   _csDirty = false;
   renderConstructionSchedule();
   if (_csMig) _csScheduleSave();   // persist the one-time cleanup
+  return true;
 }
 function _csPickJob() {
   const el  = document.getElementById('cs-job-input');
@@ -47044,6 +47117,7 @@ function _csPickJob() {
 function _csChangeJob() {
   if (_csDirty) _csSaveNow();       // flush before leaving the job
   _csProjId = null; _csData = null;
+  _csLoadFailed = false; _csForce = 0;   // both were the job's
   renderConstructionSchedule();
 }
 
@@ -47109,18 +47183,60 @@ function _csMoveRow(id, dir) {
 }
 
 /* ── templates (reusable task lists across jobs) ─────────────────────────── */
+// The list as stored, or null where it could not be read. It is saved whole,
+// so an empty list standing in for one that did not load went over every
+// stored template with the next one saved, and the tab never read it again.
+// A failed read is made again at the next use, and shortly after.
 async function _csEnsureTemplates() {
   if (_csTemplates !== null) return _csTemplates;
-  const t = await apiGet('fct_conschedule_templates');
-  _csTemplates = Array.isArray(t) ? t : [];
-  return _csTemplates;
+  if (!_csTemplatesLoading) {
+    _csTemplatesLoading = apiGetChecked('fct_conschedule_templates').then(got => {
+      _csTemplatesFailed = !got.ok;
+      if (got.ok) _csTemplates = Array.isArray(got.value) ? got.value : [];
+      return _csTemplates;
+    }).finally(() => { _csTemplatesLoading = null; });
+  }
+  return _csTemplatesLoading;
 }
-function _csPersistTemplates() { apiPut('fct_conschedule_templates', _csTemplates || []); }
+// Reads the templates and draws the editor again with them, or with a note
+// that they did not load (then read again shortly).
+function _csLoadTemplates() {
+  _csEnsureTemplates().then(t => {
+    if (_csProjId && _csData) renderConstructionSchedule();
+    if (!t) _retryUnloadedRead('schedule templates', _csRetryTemplates);
+  });
+}
+// One more read of templates that have not loaded; true once they have.
+async function _csRetryTemplates() {
+  if (!(await _csEnsureTemplates())) return false;
+  if (_csProjId && _csData) renderConstructionSchedule();
+  return true;
+}
+// Save as template, Delete template or Apply template with the templates not
+// read: nothing is changed, the page says why, and reads them again.
+function _csTemplatesUnloaded() {
+  _unloadedSaveRefused('schedule templates');
+  _retryUnloadedRead('schedule templates', _csRetryTemplates);
+}
+// A template save refused as a wipe: this tab's list is not what is stored
+// (templates were saved from another tab since it read them). Read it again,
+// so the menus show the stored templates and the next save keeps them. Also
+// the toolbar's "try again" when they did not load.
+function _csReloadTemplates() {
+  _csTemplates = null;
+  _csTemplatesFailed = false;
+  _csLoadTemplates();
+}
+function _csPersistTemplates() {
+  if (_csTemplates === null) { _csTemplatesUnloaded(); return; }   // only a list read from the server is saved
+  apiPut('fct_conschedule_templates', _csTemplates, { onWipeRefused: _csReloadTemplates });
+}
 async function _csSaveAsTemplate() {
   if (!_csData || !(_csData.rows || []).length) { alert('Add some tasks first.'); return; }
   const name = prompt('Save this task list as a reusable template. Template name:');
   if (!name || !name.trim()) return;
-  await _csEnsureTemplates();
+  if (!(await _csEnsureTemplates())) { _csTemplatesUnloaded(); return; }
+  if (!_csData) return;              // the schedule is being read again meanwhile
   const rows = _csData.rows.map(r => r.kind === 'divider'
     ? { kind:'divider', description:r.description }
     : r.kind === 'milestone'
@@ -47140,13 +47256,26 @@ async function _csSaveAsTemplate() {
   _csPersistTemplates();
   renderConstructionSchedule();
 }
+// A row with anything in it: what the server counts as a stored row when it
+// weighs a save (scheduleRows in api/lib/wipe-guard.js). The blank row a new
+// schedule starts with, or one just added, is not.
+function _csRowFilled(r) {
+  return !!r && (['description', 'start', 'end', 'duration', 'deliverable', 'code', 'subcode']
+    .some(f => r[f] != null && String(r[f]).trim() !== '') || Number(r.pct) > 0);
+}
 async function _csApplyTemplate(tid) {
   if (!tid) return;
-  await _csEnsureTemplates();
+  const projId = _csProjId;
+  if (!(await _csEnsureTemplates())) { _csTemplatesUnloaded(); return; }
+  if (!_csData || _csProjId !== projId) return;   // the job was left, or is being read again, meanwhile
   const t = _csTemplates.find(x => x.id === tid);
   if (!t) return;
   const hasWork = (_csData.rows || []).some(r => r.description || r.start || r.end || r.duration || (r.pct && +r.pct > 0));
   if (hasWork && !confirm('Replace the current task list with template “' + t.name + '”? The job header is kept.')) return;
+  // Over tasks with anything in them this replaces them on purpose, so its
+  // save goes with ?force=1 (_csSaveNow). Over blank rows nothing is lost,
+  // and it is saved as any change is.
+  if ((_csData.rows || []).some(_csRowFilled)) _csForce = ++_csForceSeq;
   // Re-point each "same time as" link at the freshly created row it refers to.
   const idMap = {};
   const rows = (t.rows || []).map(r => {
@@ -47163,7 +47292,7 @@ async function _csApplyTemplate(tid) {
   _csScheduleSave(); renderConstructionSchedule();
 }
 async function _csDeleteTemplate(tid) {
-  await _csEnsureTemplates();
+  if (!(await _csEnsureTemplates())) { _csTemplatesUnloaded(); return; }
   const t = _csTemplates.find(x => x.id === tid);
   if (!t || !confirm('Delete template “' + t.name + '”? This cannot be undone.')) return;
   _csTemplates = _csTemplates.filter(x => x.id !== tid);
@@ -47454,6 +47583,23 @@ function renderConstructionSchedule() {
     return;
   }
 
+  /* ---- job picked, its schedule could not be read: nothing to edit ---- */
+  if (!_csData && _csLoadFailed) {
+    const lp = getProj(_csProjId);
+    el.innerHTML = `
+      <div style="max-width:640px;margin:2.5rem auto;text-align:center">
+        <div style="font-size:1.05rem;font-weight:800;color:var(--red);margin-bottom:0.5rem">⚠ The schedule for ${_csEsc((lp && lp['project-name']) || 'this job')} could not be loaded</div>
+        <div style="font-size:0.82rem;color:var(--muted);line-height:1.5;margin-bottom:1.2rem">
+          It could not be read from the server, so it is not shown and nothing on it can be changed here. What is saved stays as it is. The page tries again in a moment, or you can try now.
+        </div>
+        <div style="display:flex;gap:0.5rem;justify-content:center;flex-wrap:wrap">
+          <button onclick="_csChangeJob()" style="${ghostBtn}">← Change job</button>
+          <button onclick="_csRetryLoad()" style="${greenBtn}">Try again</button>
+        </div>
+      </div>`;
+    return;
+  }
+
   /* ---- job picked, still loading from DB ---- */
   if (!_csData) {
     el.innerHTML = `<div style="padding:2.5rem;text-align:center;color:var(--muted);font-size:0.9rem">Loading schedule…</div>`;
@@ -47476,6 +47622,10 @@ function renderConstructionSchedule() {
          <option value="">Delete template…</option>${tmplOptions}
        </select>`
     : '';
+  // The templates could not be read: no menus for them, so say why.
+  const tmplFailed = (_csTemplates === null && _csTemplatesFailed)
+    ? `<button onclick="_csReloadTemplates()" style="${ghostBtn};color:var(--red)" title="The saved templates could not be loaded from the server">⚠ Templates did not load — try again</button>`
+    : '';
 
   const hInp = (field, val, ph) => `<input value="${_csEsc(val)}" placeholder="${ph}" oninput="_csHeaderEdit('${field}',this.value)"
       style="width:100%;background:transparent;border:none;border-bottom:1px solid var(--border);color:var(--fg);font-size:0.85rem;padding:0.2rem 0.1rem;outline:none">`;
@@ -47490,7 +47640,7 @@ function renderConstructionSchedule() {
           <span id="cs-save-ind" style="font-size:0.75rem;color:var(--muted)"></span>
         </div>
         <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap">
-          ${tmplApply}${tmplDelete}
+          ${tmplApply}${tmplDelete}${tmplFailed}
           ${(() => {
             const b = _csBaseline(), varc = _csBaselineVariance();
             if (!b) return `<button onclick="_csSetBaseline()" style="${ghostBtn}" title="Save the current schedule as the plan of record, to measure slippage against">◧ Set baseline</button>`;
@@ -47562,7 +47712,9 @@ function renderConstructionSchedule() {
     </div>`;
 
   // Lazily load templates once, then refresh so the toolbar dropdowns populate.
-  if (_csTemplates === null) _csEnsureTemplates().then(() => { if (_csProjId && _csData) renderConstructionSchedule(); });
+  // A read that failed is not made again by every redraw: it is retried
+  // shortly, and at the next use (_csEnsureTemplates).
+  if (_csTemplates === null && !_csTemplatesFailed && !_csTemplatesLoading) _csLoadTemplates();
 
   // Reflect the current unsaved/saved state on (re)render.
   if (_csDirty) _csSetSaveInd('dirty');
