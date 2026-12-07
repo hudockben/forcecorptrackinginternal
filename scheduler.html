@@ -524,7 +524,9 @@ function offDayText(x) { return shortDate(x.date) + ': ' + x.off.type + ' · ' +
 const _clientTag = 'c' + Math.random().toString(36).slice(2, 7); // per-client tag so ids never collide across schedulers
 let _uid = 0;
 function uid() { return _clientTag + (++_uid).toString(36); }
-function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 1900); }
+// `ms`: how long it stays. Most say a word or two; a reason the server gave
+// for not saving is a sentence, and is there long enough to be read.
+function toast(msg, ms) { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), ms || 1900); }
 async function api(path, opts = {}) {
   const res = await fetch(path, { ...opts, headers: { 'Content-Type':'application/json', Authorization:'Bearer '+token, ...(opts.headers||{}) } });
   if (res.status === 401) { location.replace('index.html'); throw new Error('Unauthorized'); }
@@ -541,7 +543,8 @@ async function loadAll() {
       // A failed read is noted, not just emptied: Auto Reports must not send
       // (or skip) a dispatch with every crew missing as if that were the day.
       api('/api/data/' + ASSIGN_KEY).catch(err => ({ value:null, readError: (err && err.message) || 'failed' })),
-      api('/api/data/' + CREWS_KEY).catch(() => ({ value:null })),
+      // Null when the read failed, which is not "no saved crews": see _crewsLoaded.
+      _readKey(CREWS_KEY, 'crews').catch(() => null),
       api('/api/data/' + ROWS_KEY).catch(() => ({ value:null })),
     ]);
     state.board = board;
@@ -557,24 +560,32 @@ async function loadAll() {
     state.siteTimes = (v && typeof v === 'object' && v.siteTimes && typeof v.siteTimes === 'object') ? v.siteTimes : {};
     const c = crews && crews.value;
     state.crews = (c && Array.isArray(c.crews)) ? c.crews : [];
+    _crewsLoaded = !!crews;
     _baseline = _snap();
     _baselineTimes = JSON.stringify(state.siteTimes);
 
     // Recover edits that were cached locally but never confirmed saved to the
     // server (a save that was slow/dropped/failed before the last reload).
+    // Each list only over what the server answered it holds. Over a read that
+    // failed every booking in the copy would count as new — put back over
+    // another scheduler's later edit of it — and the crews would go out over
+    // every crew stored; so that list's part is held, and put back once the
+    // list has been read (_bookingsLoaded, _reloadCrews).
     const local = _readLocal();
     if (local && local.synced === false) {
-      const serverStr = _snap();
-      const recovered = _recoverAdds(ownRows(state.assignments), local.assignments || {});
-      if (JSON.stringify(recovered) !== serverStr) { state.assignments = withForeign(recovered); _dirtyAssign = true; }
-      const recoveredTimes = _recoverTimes(state.siteTimes, local.siteTimes || {});
-      if (JSON.stringify(recoveredTimes) !== JSON.stringify(state.siteTimes)) { state.siteTimes = recoveredTimes; _dirtyAssign = true; }
-      if (Array.isArray(local.crews) && local.crews.length && !state.crews.length) { state.crews = local.crews; _dirtyCrews = true; }
+      if (state.assignReadError) _heldBookings = local; else _replayLocal(local);
+      if (Array.isArray(local.crews) && local.crews.length) {
+        if (!_crewsLoaded) _heldCrews = local.crews;
+        else if (!state.crews.length) { state.crews = local.crews; _dirtyCrews = true; }
+      }
       if (_dirtyAssign || _dirtyCrews) { toast('Restored unsaved changes — saving…'); _scheduleFlush(); }
     }
     // Clean up any duplicate assignments left by past merges, and persist the fix.
     if (dedupeAssignmentMap(state.assignments)) { _dirtyAssign = true; _scheduleFlush(); }
     _writeLocal(!(_dirtyAssign || _dirtyCrews));
+    // What did not load is read again shortly (and by ⟳ Refresh).
+    if (state.assignReadError) _retryRead('bookings', () => !state.assignReadError || refreshData({ quiet: true }));
+    if (!_crewsLoaded) _retryRead('crews', () => _crewsLoaded || _reloadCrews());
 
     if (!state.weekAnchor) state.weekAnchor = startOfDay(new Date());
     render();
@@ -590,31 +601,115 @@ async function loadAll() {
 let _baseline = '{}', _baselineTimes = '{}';
 let _undo = [], _redo = [];
 let _saveTimer = null, _dirtyAssign = false, _dirtyCrews = false, _flushing = false;
+// Whether the saved crews have been read. Until they have, state.crews is an
+// empty stand-in, not the company's crews: saved, it put the one crew just
+// made over every crew stored. saveCrews() refuses until this is set, and the
+// crews are read again shortly. The bookings keep the same in
+// state.assignReadError, set by a read that failed and cleared by the first
+// that works (_bookingsLoaded); their saves read first and wait for that.
+let _crewsLoaded = false;
+// The local copy's part (below) of a list that had not loaded, with changes
+// of the last visit that never reached the server: put back once it has.
+let _heldBookings = null, _heldCrews = null;
+// Saves answered Conflict one after another (see flushSaves).
+let _conflicts = 0;
 // Local write-through cache: every edit is mirrored to localStorage *before*
 // the (debounced) network save, so edits survive a reload even if the save is
 // slow, dropped (mobile keepalive), or fails — they get re-pushed on next load.
 // Namespaced per company+user so a shared browser doesn't cross-contaminate.
 const LOCAL_KEY = 'fct_sched_cache:' + ((user && user.companyCode) || '') + ':' + ((user && user.username) || '');
-let _saveState = 'saved';                 // 'saved' | 'pending' | 'saving' | 'error'
+let _saveState = 'saved';                 // 'saved' | 'pending' | 'saving' | 'error' | 'refused'
+let _saveWhy = '';                        // why, where the status line has a reason to give
 let _retryTimer = null, _retryDelay = 0;
-function _writeLocal(synced) { try { localStorage.setItem(LOCAL_KEY, JSON.stringify({ v:1, synced: !!synced, assignments: ownRows(state.assignments), crews: state.crews, siteTimes: state.siteTimes })); } catch {} }
+function _writeLocal(synced) {
+  try {
+    // A list that has not loaded is not written over the copy kept of it here:
+    // the page holds nothing of it but what was added since. That copy stays,
+    // with this visit's additions put in beside it — and unsaved, while it
+    // holds changes of the last visit that never reached the server.
+    const was = (state.assignReadError || !_crewsLoaded) ? (_readLocal() || {}) : {};
+    const old = state.assignReadError ? (_heldBookings || (_dirtyAssign ? {} : was)) : null;
+    localStorage.setItem(LOCAL_KEY, JSON.stringify({ v:1, synced: !!synced && !_heldBookings,
+      assignments: old ? _recoverAdds(ownRows(state.assignments), old.assignments || {}) : ownRows(state.assignments),
+      crews: _crewsLoaded ? state.crews : (was.crews || []),
+      siteTimes: old ? _recoverTimes(state.siteTimes, old.siteTimes || {}) : state.siteTimes }));
+  } catch {}
+}
 function _readLocal() { try { return JSON.parse(localStorage.getItem(LOCAL_KEY) || 'null'); } catch { return null; } }
 // Recover locally-cached additions the server never confirmed. Additions only
 // (never deletes) so a stale cache can't wipe another device's work.
 function _recoverAdds(server, local) { const res = _flat(server), lo = _flat(local); for (const id in lo) if (!(id in res)) res[id] = lo[id]; return _unflat(res); }
 function _recoverTimes(server, local) { const res = _flatTimes(server), lo = _flatTimes(local); for (const k in lo) if (!(k in res)) res[k] = lo[k]; return _unflatTimes(res); }
-function setSaveStatus(s) { _saveState = s; renderSaveStatus(); }
+// The bookings and site times of a local copy left unsaved (a save that was
+// slow, dropped or failed before the last reload) put back over what the
+// server holds. Only over a read that worked. True if any came back.
+function _replayLocal(local) {
+  let back = false;
+  const serverStr = _snap();
+  const recovered = _recoverAdds(ownRows(state.assignments), local.assignments || {});
+  if (JSON.stringify(recovered) !== serverStr) { state.assignments = withForeign(recovered); _dirtyAssign = true; back = true; }
+  const recoveredTimes = _recoverTimes(state.siteTimes, local.siteTimes || {});
+  if (JSON.stringify(recoveredTimes) !== JSON.stringify(state.siteTimes)) { state.siteTimes = recoveredTimes; _dirtyAssign = true; back = true; }
+  return back;
+}
+// The bookings have been read — by a save, a refresh — after a read that
+// failed. They are loaded, and a local copy held since goes back on. What to
+// tell the scheduler, or '' where they had loaded already.
+function _bookingsLoaded() {
+  if (!state.assignReadError) return '';
+  state.assignReadError = null;
+  const held = _heldBookings; _heldBookings = null;
+  return held && _replayLocal(held) ? 'The saved bookings have loaded · restoring unsaved changes…' : 'The saved bookings have loaded';
+}
+function setSaveStatus(s, why) {
+  // A change the server refused stays said until the next edit or save: the
+  // read that follows the refusal would call the board "Saved" at once.
+  if (s === 'saved' && _saveState === 'refused') return;
+  _saveState = s; _saveWhy = why || ''; renderSaveStatus();
+}
+// What has not loaded. A board missing it is not called "Saved".
+function _unloadedWhat() {
+  const b = !!state.assignReadError, c = !_crewsLoaded;
+  return b && c ? 'saved bookings and crews' : b ? 'saved bookings' : c ? 'saved crews' : '';
+}
 function renderSaveStatus() {
   const el = document.getElementById('saveStatus'); if (!el) return;
-  const map = { saved:['✓ Saved','#16a34a'], pending:['• Unsaved…','#b45309'], saving:['⟳ Saving…','#6b7280'], error:['⚠ Unsaved — retrying','#b91c1c'] };
-  const [txt, col] = map[_saveState] || map.saved;
+  const map = { saved:['✓ Saved','#16a34a'], pending:['• Unsaved…','#b45309'], saving:['⟳ Saving…','#6b7280'], error:['⚠ Unsaved — retrying','#b91c1c'],
+                refused:['⚠ Not saved','#b91c1c'], unloaded:['⚠ Not loaded','#b91c1c'] };
+  const unloaded = _saveState === 'saved' ? _unloadedWhat() : '';
+  const [txt, col] = map[unloaded ? 'unloaded' : _saveState] || map.saved;
   el.textContent = txt; el.style.color = col;
+  el.title = unloaded ? 'The ' + unloaded + ' could not be read from the server, so they are not shown. ⟳ Refresh reads them again.'
+                      : (_saveWhy || 'Schedule save status');
 }
-function _scheduleRetry(err) {
+function _scheduleRetry(err, said) {
   clearTimeout(_retryTimer);
   _retryDelay = Math.min(_retryDelay ? _retryDelay * 2 : 2000, 30000);
-  toast('Save failed — retrying' + (err && err.message ? ' (' + err.message + ')' : ''));
+  // A reason in a sentence (the server's, or `said`) stays long enough to read.
+  toast(said || ('Save failed — retrying' + (err && err.message ? ' (' + err.message + ')' : '')), said || (err && err.body && err.body.detail) ? 6000 : 0);
   _retryTimer = setTimeout(() => flushSaves(false), _retryDelay);
+}
+// A list whose read failed is read again soon, then less often (2, 5, 15 and
+// 30 seconds later), until `load` resolves true; ⟳ Refresh reads it too. One
+// series per name at a time; a save refused because its list has not loaded
+// asks for another once one has run out.
+const _UNLOADED_RETRY_MS = [2000, 5000, 15000, 30000];
+const _unloadedRetries = {};
+function _retryRead(name, load) {
+  const t = _unloadedRetries[name];
+  if (t && (t.timer || t.n < _UNLOADED_RETRY_MS.length)) return;
+  const r = _unloadedRetries[name] = { n: 0, timer: null };
+  const next = () => {
+    if (r.n >= _UNLOADED_RETRY_MS.length) return;
+    r.timer = setTimeout(async () => {
+      r.timer = null; r.n++;
+      let ok = false;
+      try { ok = await load(); } catch (err) { console.warn('[scheduler] ' + name + ': read failed again', err && err.message); }
+      if (ok) { if (_unloadedRetries[name] === r) delete _unloadedRetries[name]; return; }
+      next();
+    }, _UNLOADED_RETRY_MS[r.n]);
+  };
+  next();
 }
 // ── Trucking hauls: read through, never copied ────────────────────────
 // A haul lives in trucking.html's dispatch blob and is READ THROUGH into
@@ -774,13 +869,97 @@ function undo() { if (!_undo.length) return; _redo.push(_undoSnap()); state.assi
 function redo() { if (!_redo.length) return; _undo.push(_undoSnap()); state.assignments = JSON.parse(_redo.pop()); if (state.assignCtx) closeAssign(); _dirtyAssign = true; _scheduleFlush(); render(); }
 function _scheduleFlush() { _writeLocal(false); if (_saveState !== 'saving') setSaveStatus('pending'); clearTimeout(_saveTimer); _saveTimer = setTimeout(() => flushSaves(false), 500); }
 function saveAssignments() { _dirtyAssign = true; _scheduleFlush(); }
-function saveCrews() { _dirtyCrews = true; _scheduleFlush(); }
-async function _getVal(key) { try { const r = await api('/api/data/' + key); return r && r.value; } catch { return null; } }
-async function _putKey(key, value, keepalive) {
-  const res = await fetch('/api/data/' + key, { method:'PUT', keepalive,
-    headers: { 'Content-Type':'application/json', Authorization:'Bearer ' + token }, body: JSON.stringify({ value }) });
-  if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || ('Error ' + res.status)); }
+function saveCrews() {
+  // Not before the saved crews have loaded: the page holds none of them, and
+  // its list would go out over every crew stored.
+  if (!_crewsLoaded) { _crewsNotLoaded(); return; }
+  _dirtyCrews = true; _scheduleFlush();
 }
+// A change to the saved crews made before they loaded: not saved, and said so.
+function _crewsNotLoaded() {
+  toast('The saved crews have not loaded from the server, so that change was not saved. They are being read again — make it once they show.', 8000);
+  _retryRead('crews', () => _crewsLoaded || _reloadCrews());
+}
+async function _getVal(key) { try { const r = await api('/api/data/' + key); return r && r.value; } catch { return null; } }
+// A read of one saved list that tells "nothing stored" from a read that
+// failed. Answered, it gives the value (null where nothing is stored) and when
+// it was last saved; failed — an error answer, a dropped connection, an answer
+// that is not the server's — it throws, saying what could not be read.
+// _getVal takes both for null, which only the board's row picks can afford.
+async function _readKey(key, what) {
+  let r = null;
+  try { r = await api('/api/data/' + key); } catch (err) { console.warn('[scheduler] reading ' + key + ' failed:', err.message); }
+  if (!r || typeof r !== 'object' || !('value' in r)) { const err = new Error('the saved ' + what + ' could not be read from the server'); err.unread = true; throw err; }
+  return { value: r.value, updated_at: r.updated_at || null };
+}
+// `base`: the updated_at of the read this save follows (none where nothing was
+// stored: a base for a list the server does not hold is answered Conflict). A
+// save with it is refused (409 Conflict) if anyone has saved the list since;
+// one taken proves the page read the list as it stands, so the server lets it
+// drop entries — a Clear, an Undo of a copied week (api/lib/wipe-guard.js).
+// A failure throws with the answer (status, body) and the key on it, in the
+// server's own words where they are for people: a save refused as a wipe
+// ('Reload') and one it could not check ('Unavailable').
+async function _putKey(key, value, keepalive, base) {
+  const res = await fetch('/api/data/' + key, { method:'PUT', keepalive,
+    headers: { 'Content-Type':'application/json', Authorization:'Bearer ' + token }, body: JSON.stringify(base ? { value, baseUpdatedAt: base } : { value }) });
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}));
+    const said = (d.error === 'Reload' || d.error === 'Unavailable') && d.detail;
+    const err = new Error(said || (d.error === 'Conflict' ? 'another scheduler saved at the same moment' : d.error || ('Error ' + res.status)));
+    err.status = res.status; err.body = d; err.key = key;
+    throw err;
+  }
+}
+// The saved crews, read again: after a read that failed, and after a save of
+// them the server refused. True once they have loaded.
+async function _reloadCrews() {
+  let r;
+  try { r = await _readKey(CREWS_KEY, 'crews'); } catch { return false; }
+  const c = r.value;
+  state.crews = (c && Array.isArray(c.crews)) ? c.crews : [];
+  if (!_crewsLoaded) {
+    _crewsLoaded = true;
+    // A local copy's crews held at load go out only where the server answered
+    // that it holds none, as in loadAll.
+    if (_heldCrews && !state.crews.length) { state.crews = _heldCrews; _dirtyCrews = true; _scheduleFlush(); }
+    _heldCrews = null;
+  }
+  _writeLocal(!(_dirtyAssign || _dirtyCrews));
+  if (document.getElementById('crewsOverlay') && !state.crewEdit) openCrewsModal();
+  if (state.board) render();
+  renderSaveStatus();
+  return true;
+}
+// The server refused a save as a wipe (409 'Reload', api/lib/wipe-guard.js):
+// it would have erased entries this page does not have, so the page's copy of
+// that list is not what is stored. Sent again it would be refused again, so it
+// is not retried. What it carried is dropped — here, and from the copy kept in
+// this browser, so the next visit does not send it again — the server's reason
+// is shown as it stands, and the list is read again so the board shows what is
+// stored.
+function _refusedAsWipe(err) { return !!(err && err.status === 409 && err.body && err.body.error === 'Reload'); }
+function _wipeRefused(err) {
+  clearTimeout(_retryTimer); _retryDelay = 0;
+  if (err.key === ASSIGN_KEY) {
+    // What the board holds is taken as read, so it is no change of this page's:
+    // the read below shows what is stored rather than merge it back in.
+    _baseline = _snap(); _baselineTimes = JSON.stringify(state.siteTimes); _dirtyAssign = false;
+  } else if (err.key === CREWS_KEY) _dirtyCrews = false;
+  _writeLocal(!(_dirtyAssign || _dirtyCrews));
+  setSaveStatus('refused', err.message);
+  toast(err.message, 12000);
+  if (err.key === ASSIGN_KEY) {
+    refreshData({ quiet: true }).then(ok => { if (!ok) _retryRead('bookings again', () => refreshData({ quiet: true })); });
+  } else {
+    _reloadCrews().then(ok => { if (!ok) _retryRead('crews again', _reloadCrews); });
+    if (_dirtyAssign || truckDirty()) _scheduleFlush();
+  }
+}
+// A keepalive answered while the page is still open (the tab was hidden, not
+// closed). Refused as a wipe, it is dealt with as any save's refusal; any other
+// failure leaves the change unsaved, to go when the tab is back.
+function _keepaliveFailed(err) { if (_refusedAsWipe(err)) _wipeRefused(err); }
 function _flat(a) { const m={}; for (const d in a) for (const x of (a[d]||[])) m[x.id] = { ...x, _d:d }; return m; }
 function _unflat(m) { const o={}; for (const id in m) { const { _d, ...rest } = m[id]; (o[_d] = o[_d] || []).push(rest); } return o; }
 // Site times flatten to "date jobKey" -> "HH:MM" so they merge like assignments.
@@ -838,8 +1017,10 @@ async function flushSaves(keepalive) {
   if (keepalive) { // tab hiding/closing — best-effort PUT. Keep dirty flags set
     // so if the tab comes back (or the keepalive was dropped) we still flush;
     // the local cache stays unsynced until a real success confirms the write.
-    if (_dirtyAssign) _putKey(ASSIGN_KEY, { version:1, assignments: ownRows(state.assignments), siteTimes: state.siteTimes }, true).catch(()=>{});
-    if (_dirtyCrews)  _putKey(CREWS_KEY,  { version:1, crews: state.crews }, true).catch(()=>{});
+    // These go without a read first, so never for a list this page has not
+    // read: it holds none of what is stored, only what was added since.
+    if (_dirtyAssign && !state.assignReadError) _putKey(ASSIGN_KEY, { version:1, assignments: ownRows(state.assignments), siteTimes: state.siteTimes }, true).catch(_keepaliveFailed);
+    if (_dirtyCrews && _crewsLoaded)  _putKey(CREWS_KEY,  { version:1, crews: state.crews }, true).catch(_keepaliveFailed);
     if (truckDirty()) flushTruckingKeepalive();
     return;
   }
@@ -847,34 +1028,61 @@ async function flushSaves(keepalive) {
   if (!_dirtyAssign && !_dirtyCrews && !truckDirty()) return;
   _flushing = true; setSaveStatus('saving');
   try {
-    if (_dirtyAssign) {
-      const sv = await _getVal(ASSIGN_KEY);
-      const theirs = (sv && sv.assignments) || {};
-      const theirsTimes = (sv && sv.siteTimes) || {};
+    // With the read that throws: a read that failed is not an empty schedule,
+    // and merged over, it dropped every booking and time this save had not
+    // touched. The edits stay as they are, and the retry reads again. It holds
+    // up the bookings alone: the crews and the hauls still go, and it is thrown
+    // into the retry after them.
+    let unread = null;
+    const sv = _dirtyAssign ? await _readKey(ASSIGN_KEY, 'bookings').catch(err => { unread = err; return null; }) : null;
+    if (sv) {
+      const theirs = (sv.value && sv.value.assignments) || {};
+      const theirsTimes = (sv.value && sv.value.siteTimes) || {};
       let merged = false;
       if (JSON.stringify(theirs) !== _baseline) { state.assignments = withForeign(mergeAssignments(_baseline, ownRows(state.assignments), theirs)); merged = true; }
       if (JSON.stringify(theirsTimes) !== _baselineTimes) { state.siteTimes = mergeSiteTimes(_baselineTimes, state.siteTimes, theirsTimes); merged = true; }
-      if (merged) { toast('Merged another scheduler’s changes'); render(); }
+      const loaded = _bookingsLoaded();   // the first read that worked since one failed
+      if (merged || loaded) { toast(loaded || 'Merged another scheduler’s changes'); render(); }
       if (dedupeAssignmentMap(state.assignments)) render(); // never persist duplicate assignments
-      await _putKey(ASSIGN_KEY, { version:1, assignments: ownRows(state.assignments), siteTimes: state.siteTimes }, false);
+      // With the updated_at that read gave (see _putKey).
+      await _putKey(ASSIGN_KEY, { version:1, assignments: ownRows(state.assignments), siteTimes: state.siteTimes }, false, sv.updated_at);
       _baseline = _snap(); _baselineTimes = JSON.stringify(state.siteTimes); _dirtyAssign = false;
     }
     if (_dirtyCrews) { await _putKey(CREWS_KEY, { version:1, crews: state.crews }, false); _dirtyCrews = false; }
     // Last, and inside the same try: a haul that fails to reach trucking leaves
     // _foreignBase alone and drops into the same retry the board's own saves use.
     await flushTrucking();
-    _writeLocal(true); _retryDelay = 0; clearTimeout(_retryTimer); setSaveStatus('saved');
+    if (unread) throw unread;
+    _writeLocal(true); _retryDelay = 0; _conflicts = 0; clearTimeout(_retryTimer); setSaveStatus('saved');
   } catch (err) {
-    _writeLocal(false); setSaveStatus('error'); _scheduleRetry(err);
+    if (_refusedAsWipe(err)) _wipeRefused(err);
+    else if (err.status === 409 && err.body && err.body.error === 'Conflict' && _conflicts < 3) {
+      // Another scheduler saved between this page's read and its save. Nothing
+      // is wrong, and nothing is said: it goes again at once, reading first.
+      _conflicts++; _writeLocal(false); clearTimeout(_retryTimer); _retryTimer = setTimeout(() => flushSaves(false), 300);
+    } else {
+      _writeLocal(false); setSaveStatus('error', err.message);
+      // Bookings that have not loaded: the change waits here for them.
+      _scheduleRetry(err, err.unread && state.assignReadError
+        ? 'The saved bookings have not loaded from the server, so that change is not saved yet. It is kept here, and saved once they load.' : '');
+    }
   } finally { _flushing = false; }
 }
-async function refreshData() {
+// `{ quiet: true }`: a read the page makes by itself — of bookings that had not
+// loaded, or after a refused save — and says nothing unless it brings them.
+// True once it has read; false, with the board left as it was, when it could not.
+async function refreshData(opts) {
+  const quiet = !!(opts && opts.quiet === true);
+  // Crews that did not load are read again with it.
+  if (!_crewsLoaded) _reloadCrews();
   try {
-    const [board, sv, rows] = await Promise.all([ api('/api/scheduler/board?today=' + todayStr()), _getVal(ASSIGN_KEY), _getVal(ROWS_KEY) ]);
+    // The bookings with the read that throws: a read that failed is not an
+    // empty schedule, and taken for one it emptied the board.
+    const [board, sv, rows] = await Promise.all([ api('/api/scheduler/board?today=' + todayStr()), _readKey(ASSIGN_KEY, 'bookings'), _getVal(ROWS_KEY) ]);
     state.board = board;
     takeRowChoices(rows);
-    const theirs = (sv && sv.assignments) || {};
-    const theirsTimes = (sv && sv.siteTimes) || {};
+    const theirs = (sv.value && sv.value.assignments) || {};
+    const theirsTimes = (sv.value && sv.value.siteTimes) || {};
     // Hauls reconcile the same way the board's own rows do, against their own
     // baseline: start from what trucking has now, then replay whatever this tab
     // has done since and not yet sent. Computed BEFORE _foreignBase moves on.
@@ -887,10 +1095,12 @@ async function refreshData() {
     state.siteTimes = (_dirtyAssign || JSON.stringify(state.siteTimes) !== _baselineTimes) ? mergeSiteTimes(_baselineTimes, state.siteTimes, theirsTimes) : theirsTimes;
     _baseline = JSON.stringify(theirs);
     _baselineTimes = JSON.stringify(theirsTimes);
+    const loaded = _bookingsLoaded();   // the first read that worked since one failed
     _writeLocal(!(_dirtyAssign || _dirtyCrews));
-    render(); toast('Refreshed');
+    render(); if (loaded || !quiet) toast(loaded || 'Refreshed');
     if (_dirtyAssign || _dirtyCrews || truckDirty()) { setSaveStatus('pending'); _scheduleFlush(); } else setSaveStatus('saved');
-  } catch (err) { toast('Refresh failed: ' + err.message); }
+    return true;
+  } catch (err) { if (!quiet) toast('Refresh failed: ' + err.message); return false; }
 }
 // A note saves when its field is left, and closing the tab does not leave it —
 // so a note still being typed is kept here, before the last save goes out.
@@ -2409,6 +2619,7 @@ function railListHtml() {
     cs.sort((a,b) => a.name.localeCompare(b.name));
     html = cs.map(railCrewRow).join('');
     if (!html) html = '<div class="rail-empty">'+(q ? 'No crew matches \u201c'+esc(state.railSearch.trim())+'\u201d.'
+      : !_crewsLoaded ? 'The saved crews have not loaded from the server yet.'
       : 'No saved crews yet.<br><span class="lnk" onclick="openCrewsModal()">Build one</span>, or put men on a job and hit \u201cSave as crew\u201d.')+'</div>';
     return html;
   }
@@ -3347,7 +3558,7 @@ function crewListHtml() {
         '<div class="muted" style="font-size:0.66rem">'+(c.members.length ? c.members.map(m => (m.kind==='equip'?'🚜 ':'')+esc(m.name)).join(', ') : 'empty')+'</div></span>'+
         '<button class="btn mini" onclick="editCrew(\''+c.id+'\')">Edit</button>'+
         '<button class="btn mini" onclick="deleteCrew(\''+c.id+'\')">Delete</button></div>').join('')
-    : '<div class="muted" style="font-size:0.8rem">No saved crews yet.</div>';
+    : '<div class="muted" style="font-size:0.8rem">'+(_crewsLoaded ? 'No saved crews yet.' : 'The saved crews have not loaded from the server yet.')+'</div>';
   return '<div class="modal"><div class="modal-head"><div style="font-weight:700">👥 Saved crews</div><button class="x" onclick="closeCrews()">✕</button></div><div class="modal-body">'+
     '<div class="muted" style="font-size:0.74rem;margin-bottom:0.6rem">Reusable crew templates. Drag one out of the ★ list in the crew panel onto any day, or pick it from the assign dialog.</div>'+
     '<button class="btn primary" style="margin-bottom:0.7rem" onclick="newCrew()">＋ New crew</button>'+
@@ -3403,6 +3614,9 @@ function saveCrewEdit() {
   const name = (ce.name || '').trim();
   if (!name) { toast('Give the crew a name'); const el = document.getElementById('crewName'); if (el) el.focus(); return; }
   if (!ce.members.length) { toast('Add at least one person'); return; }
+  // Before they have loaded nothing is saved; the editor stays open, so the
+  // crew is still here to save once they have.
+  if (!_crewsLoaded) { _crewsNotLoaded(); return; }
   if (ce.id) { const c = state.crews.find(x => x.id === ce.id); if (c) { c.name = name; c.members = ce.members.slice(); } }
   else state.crews.push({ id: uid(), name, members: ce.members.slice() });
   saveCrews(); state.crewEdit = null; openCrewsModal(); render();
