@@ -9,6 +9,8 @@ const { guardInjectedBlobWrite } = require('../lib/injected-blob-guard');
 const { sweepInjectedObRows } = require('../lib/dust-ob-injected');
 // What a job page left open since before the current build may still do.
 const { isCurrentPage, oldJobPage, refuseOldPage } = require('../lib/page-rev');
+// A save that would wipe a list: refused (api/lib/wipe-guard.js).
+const { wipeSpecFor, checkWipe, refuseWipe, refuseUnchecked } = require('../lib/wipe-guard');
 const {
   requireAuth,
   hasDivisionAccess,
@@ -300,6 +302,9 @@ module.exports = async (req, res) => {
     // below for the bulk-wipe protection check so we only read once.
     let _prevValue = null;
     let _prevValueLoaded = false;
+    // Whether that read failed: the checks below then see nothing stored,
+    // which the wipe check must not take for an empty list.
+    let _prevReadFailed = false;
     async function _loadPrev() {
       if (_prevValueLoaded) return _prevValue;
       try {
@@ -307,6 +312,7 @@ module.exports = async (req, res) => {
         _prevValue = prev.length ? prev[0].value : null;
       } catch (err) {
         console.error('[data] read prev failed:', err.message);
+        _prevReadFailed = true;
       }
       _prevValueLoaded = true;
       return _prevValue;
@@ -324,6 +330,9 @@ module.exports = async (req, res) => {
     // of overwriting a newer value, and can re-read and retry. Omitting the
     // field keeps the old last-writer-wins behaviour, so no existing caller
     // changes behaviour.
+    // A base that matched proves the page read the value as it stands, which
+    // the wipe check below takes as leave to drop entries.
+    let _baseMatched = false;
     if (req.body.baseUpdatedAt !== undefined && req.body.baseUpdatedAt !== null) {
       const base = Date.parse(req.body.baseUpdatedAt);
       if (isNaN(base)) {
@@ -340,6 +349,7 @@ module.exports = async (req, res) => {
           updated_at: curTs === null ? null : new Date(curTs).toISOString(),
         });
       }
+      _baseMatched = true;
     }
 
     // Bulk-wipe protection: refuse to overwrite a non-trivial existing
@@ -383,6 +393,18 @@ module.exports = async (req, res) => {
           });
         }
       }
+    }
+
+    // A save that would wipe a list: one that keeps none, or less than half,
+    // of what is stored while bringing new entries — what a page whose read
+    // of the list failed sends (api/lib/wipe-guard.js). Weighed on what the
+    // page sent, before the payroll and scale-house rows are put back below:
+    // those are not the tab's, and the rule counts only the tab's own.
+    if (wipeSpecFor(key) && req.query.force !== '1' && !_baseMatched) {
+      const prev = await _loadPrev();
+      if (_prevReadFailed) return refuseUnchecked(res, key);
+      const refusal = checkWipe(key, prev, value, false);
+      if (refusal) return refuseWipe(res, req, payload, key, refusal);
     }
 
     // Payroll owns the rows it injects into the quarry Daily/Crushing blobs.
@@ -577,6 +599,23 @@ module.exports = async (req, res) => {
     }
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
       return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
+    }
+    // A merge can wipe a list as a whole save can — `{ assignments: {} }`
+    // into the scheduler's bookings — so the wipe check weighs what the merge
+    // would leave (api/lib/wipe-guard.js). No page merges into these lists.
+    if (wipeSpecFor(key) && req.query.force !== '1') {
+      let cur;
+      try {
+        const now = await sql`SELECT value FROM app_data WHERE key = ${scopedKey}`;
+        cur = now.length ? now[0].value : null;
+      } catch (err) {
+        console.error('[data] read before merge failed:', err.message);
+        return refuseUnchecked(res, key);
+      }
+      if (cur && typeof cur === 'object' && !Array.isArray(cur)) {
+        const refusal = checkWipe(key, cur, { ...cur, ...fields }, false);
+        if (refusal) return refuseWipe(res, req, payload, key, refusal);
+      }
     }
     const archivedAs = isJob && typeof req.body.archivedAs === 'string' && req.body.archivedAs ? req.body.archivedAs : null;
     const updated = await sql`
