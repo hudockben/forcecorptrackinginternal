@@ -100,8 +100,9 @@ function fixture() {
 // can_edit, per-scope unique names (case and whitespace blind), optimistic
 // versions, soft delete and restore, kind / customer_safe derived from the
 // definition, the run log (with v2's job / action / kind filters, paging,
-// one run, its archived copy and who may open it), v ∈ {1,2} and the 409
-// client_outdated for a v1 save over a v2 report. Beside it: report
+// one run, its archived copy and who may open it), v ∈ {1,2,3} and the 409
+// client_outdated for a save from a builder older than the report (read as
+// api/lib/custom-report-runs.js builderVersion reads it). Beside it: report
 // contacts, company branding, the Team Directory, recipient groups and the
 // custom-report schedules, each with the validation the UI shows.
 function makeServer(opts) {
@@ -120,6 +121,9 @@ function makeServer(opts) {
     kind: def && def.jobs && def.jobs.mode === 'saved' && Array.isArray(def.jobs.ids) && def.jobs.ids.length ? 'report' : 'template',
     customer_safe: !(def && def.includeInternal === true),
   });
+  // Which builder sent a save: its own word (builder), else the definition's v.
+  const builderV = b => (Number.isInteger(b && b.builder) ? b.builder
+    : (b && b.definition && Number.isInteger(b.definition.v) ? b.definition.v : null));
   const visible = r => !r.deleted_at && (r.visibility === 'shared' || r.owner_user_id === srv.me.userId);
   const mayEdit = r => (r.visibility === 'private' && r.owner_user_id === srv.me.userId) || (r.visibility === 'shared' && srv.canShare);
   const shape = r => Object.assign({}, r, { mine: r.owner_user_id === srv.me.userId, can_edit: mayEdit(r) });
@@ -316,7 +320,7 @@ function makeServer(opts) {
         canShare: srv.canShare, me: srv.me });
     }
     if (method === 'POST' && q.action === 'run') {
-      if (!body.definition || ![1, 2].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version' });
+      if (!body.definition || ![1, 2, 3].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version' });
       const run = srv.addRun(Object.assign({ created_at: stamp(), run_by_username: 'pat' }, body));
       const r = body.report_id != null ? srv.find(body.report_id) : null;
       if (r && visible(r)) { r.run_count++; r.last_run_at = run.created_at; }
@@ -332,7 +336,7 @@ function makeServer(opts) {
     }
     if (method === 'POST') {
       if (!body || !body.name || !String(body.name).trim()) return res(400, { error: 'Give the report a name.' });
-      if (!body.definition || ![1, 2].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version (expected v: 1 or 2)' });
+      if (!body.definition || ![1, 2, 3].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version (expected v: 1, 2 or 3)' });
       const vis = body.visibility || 'private';
       if (vis === 'shared' && !srv.canShare) return res(403, { error: 'Only an admin or level 3 user can share a report with the division.' });
       if (clash(body.name, vis, srv.me.userId)) return res(409, { error: 'name_taken' });
@@ -345,8 +349,10 @@ function makeServer(opts) {
       if (!mayEdit(r)) return res(403, { error: 'Only an admin or level 3 user can change a shared template.' });
       if (r.version !== body.version) return res(409, { error: 'version_conflict', report: shape(r) });
       if (body.definition !== undefined) {
-        if (![1, 2].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version' });
-        if (body.definition.v === 1 && r.definition && r.definition.v === 2) return res(409, { error: 'client_outdated' });
+        if (![1, 2, 3].includes(body.definition.v)) return res(400, { error: 'Unsupported report definition version' });
+        const have = r.definition && Number.isInteger(r.definition.v) ? r.definition.v : null;
+        const sent = builderV(body);
+        if (have != null && sent != null && sent < have) return res(409, { error: 'client_outdated' });
       }
       const name = body.name !== undefined ? String(body.name).trim() : r.name;
       const vis = body.visibility || r.visibility;
@@ -731,8 +737,8 @@ function seed(srv) {
     m.querySelector('[data-m="ok"]').click();
     await tick();
     const post = h.srv.calls('POST', e => !e.q.action).pop();
-    assert('it POSTs the name and a v2 definition (the engine VERSION)', post && post.body.name === 'Route 30 weekly'
-      && post.body.definition.v === h.window.FCTReportEngine.VERSION && h.window.FCTReportEngine.VERSION === 2);
+    assert('it POSTs the name and a v2 definition (nothing in it is of v3, the engine VERSION)', post && post.body.name === 'Route 30 weekly'
+      && post.body.definition.v === 2 && h.window.FCTReportEngine.VERSION === 3);
     assert('…private by default', post.body.visibility === 'private');
     assert('…with every section, in order', post.body.definition.sections.map(s => s.type).join() === h.S().doc.def.sections.map(s => s.type).join());
     assert('…the edits made above', post.body.definition.title === 'Route 30 — Week 44'
@@ -792,6 +798,8 @@ function seed(srv) {
       em.customReport && em.customReport.report_id === h.S().doc.id && JSON.stringify(em.customReport.project_ids) === '["p1","p2"]'
         && em.customReport.date_from === '2026-10-01' && em.customReport.definition.v === 2 && em.customReport.included_internal === false
         && !('recipients' in em.customReport) && !('action' in em.customReport), JSON.stringify(em.customReport && Object.keys(em.customReport)));
+    assert('…and which builder built it (3), so the server can tell an out-of-date tab from a report that is simply v2',
+      em.customReport && em.customReport.builder === 3, em.customReport && em.customReport.builder);
     assert('…subject "<title> — <jobs>"', em.defaultSubject === 'Route 30 — Week 44 — 2 jobs', em.defaultSubject);
     assert('…and the report HTML on demand, branded', typeof em.getHTML === 'function' && /data-dw-brand/.test(em.getHTML()));
     const runsBefore = h.srv.calls('POST', e => e.q.action === 'run').length;
@@ -4114,16 +4122,19 @@ function seed(srv) {
     h.click(h.$('[data-act="open"][data-id="1"]'));
     h.click(h.$('#cr-step-3'));
     h.type(h.$('[data-bind="title"]'), 'Edited in a stale tab');
-    // The stored report is v2; this tab sends a v1 definition (an old builder).
+    // The stored report is v2; this tab sends a v1 definition and, like the
+    // builders before v3, does not say which version it is (an old builder).
     h.srv.find(1).definition.v = 2;
     const E = h.window.FCTReportEngine;
-    const realNorm = E.normalizeDefinition;
+    const realNorm = E.normalizeDefinition, realV = E.VERSION;
     E.normalizeDefinition = x => Object.assign(realNorm(x), { v: 1 });
+    E.VERSION = undefined;
     h.click(h.act('save'));
     await tick(6);
     E.normalizeDefinition = realNorm;
+    E.VERSION = realV;
     const put = h.srv.calls('PUT').pop();
-    assert('the stand-in refuses a v1 save over a v2 report with 409 client_outdated', put && put.body.definition.v === 1);
+    assert('the stand-in refuses a v1 save over a v2 report with 409 client_outdated', put && put.body.definition.v === 1 && !('builder' in put.body));
     const m = h.modal();
     assert('the UI says DataWatch was updated and offers Reload', m && /DataWatch was updated/.test(m.textContent) && /reload the page to keep editing/.test(m.textContent)
       && !!m.querySelector('[data-m="reload"]'));
@@ -4145,8 +4156,211 @@ function seed(srv) {
     h2.click(h2.act('save'));
     await tick(6);
     const put2 = h2.srv.calls('PUT').pop();
-    assert('…and saves as v2 this time', put2 && put2.body.definition.v === 2 && put2.body.definition.title === 'Edited in a stale tab' && h2.$('.cr-dirty').hidden);
+    assert('…and saves as v2 this time, saying it is builder 3', put2 && put2.body.definition.v === 2 && put2.body.builder === 3
+      && put2.body.definition.title === 'Edited in a stale tab' && h2.$('.cr-dirty').hidden);
     h.close(); h2.close();
+  }
+
+  // ════════════════════════════════════════════════════════════════════
+  section('v3 · Hours by Employee — each person once across the jobs; an older tab cannot strip it');
+  {
+    const srv = makeServer();
+    srv.add({ id: 40, name: 'Crew hours', definition: { v: 3, title: 'Crew hours', includeInternal: true,
+      jobs: { mode: 'saved', ids: ['p1', 'p2'] }, dates: { preset: 'job_to_date', from: '', to: '' },
+      sections: [{ type: 'employee_hours', columns: ['employee', 'days_worked', 'labor_hours'] }, { type: 'job_info' }] } });
+    srv.seq = 100;
+    const h = boot({ server: srv });
+    await h.render();
+    h.click(h.$('[data-act="open"][data-id="40"]'));
+    await sleep(PREVIEW_WAIT);
+    assert('a v3 report opens with its Hours by Employee section', !!h.sec('employee_hours') && JSON.stringify(h.S().doc.picked) === '["p1","p2"]');
+    const doc = h.srcdoc();
+    const at = doc.indexOf('class="sec sec-employee_hours"');
+    assert('the preview lists each person once, totalled across both jobs (Joe: 2 days, 18 h; Eve 4 h on Elm Street; 32 h in all)',
+      (doc.match(/Joe Secretworker/g) || []).length === 1
+        && /<td>Joe Secretworker<\/td><td class="num">2<\/td><td class="num">18<\/td>/.test(doc)
+        && /<td>Eve Gray<\/td><td class="num">1<\/td><td class="num">4<\/td>/.test(doc)
+        && /<tr class="tot"><td>Totals<\/td><td class="num">4<\/td><td class="num">32<\/td>/.test(doc), doc.slice(at, at + 700));
+    assert('…printed once, ahead of the job bands, not once per job', (doc.match(/class="sec sec-employee_hours"/g) || []).length === 1
+      && at > 0 && at < doc.indexOf('class="job-band"') && (doc.match(/class="sec sec-job_info"/g) || []).length === 2);
+
+    // A tab still running the v2 builder: it drops the section it does not
+    // know, writes v2, and does not say which version it is.
+    h.click(h.$('#cr-step-3'));
+    h.type(h.$('[data-bind="title"]'), 'Crew hours — stale tab');
+    const E = h.window.FCTReportEngine;
+    const realNorm = E.normalizeDefinition, realV = E.VERSION;
+    E.normalizeDefinition = x => { const d = realNorm(x); d.sections = d.sections.filter(s => s.type !== 'employee_hours'); d.v = 2; return d; };
+    E.VERSION = undefined;
+    h.click(h.act('save'));
+    await tick(6);
+    E.normalizeDefinition = realNorm;
+    E.VERSION = realV;
+    let put = h.srv.calls('PUT').pop();
+    const m = h.modal();
+    assert('a v2 tab saving over the v3 report is refused (client_outdated): "DataWatch was updated", Reload offered',
+      put && put.body.definition.v === 2 && !('builder' in put.body) && m && /DataWatch was updated/.test(m.textContent) && !!m.querySelector('[data-m="reload"]'));
+    assert('…and the saved report keeps its Hours by Employee section', srv.find(40).version === 1 && srv.find(40).definition.v === 3
+      && srv.find(40).definition.sections.some(s => s.type === 'employee_hours'));
+    m.querySelector('[data-m="later"]').click();
+
+    // This builder may write the report back down to v2: without the section
+    // nothing in it is of v3 any more, and it says it is builder 3.
+    h.click(h.$('#cr-step-2'));
+    h.click(h.$(`[data-act="sec-remove"][data-sec="${h.sec('employee_hours').id}"]`));
+    h.click(h.act('save'));
+    await tick(6);
+    put = h.srv.calls('PUT').pop();
+    assert('this builder saves it back down to v2 (builder 3), and the server takes it', put && put.body.definition.v === 2 && put.body.builder === 3
+      && srv.find(40).version === 2 && srv.find(40).definition.v === 2 && !srv.find(40).definition.sections.some(s => s.type === 'employee_hours')
+      && h.$('.cr-dirty').hidden, JSON.stringify(put && { v: put.body.definition.v, builder: put.body.builder }));
+    h.close();
+  }
+
+  section('v3 · Hours by Employee and Equipment Hours are internal through and through');
+  {
+    const h = boot({ server: makeServer() });
+    await h.render();
+    h.click(h.$('.cr-card[data-starter="customer_progress"]'));
+    h.click(h.$('#cr-step-2'));
+    h.click(h.act('add-menu'));
+    const offered = [...h.document.querySelectorAll('.cr-menu [data-type]')].map(i => i.getAttribute('data-type'));
+    assert('"+ Add section" offers Hours by Employee and Equipment Hours', offered.includes('employee_hours') && offered.includes('equipment_hours'), offered.join());
+    h.click([...h.document.querySelectorAll('.cr-menu [data-type]')].find(i => i.getAttribute('data-type') === 'employee_hours'));
+    const eh = h.sec('employee_hours');
+    const body = () => h.$(`.cr-sec[data-sec="${eh.id}"]`).textContent;
+    assert('added on a customer-safe report, it says it prints nothing until internal data is on',
+      /Everything in this section is internal data/.test(body()) && /Include internal data/.test(body()));
+    assert('…every column of it is locked', h.$$(`.cr-sec[data-sec="${eh.id}"] input[data-bind="col"]`).every(i => i.disabled));
+    await sleep(PREVIEW_WAIT);
+    assert('…and the preview prints nothing of it', !/class="sec sec-employee_hours"/.test(h.srcdoc()) && !/Hours by Employee/.test(h.srcdoc()));
+    h.click(h.$(`[data-act="sec-toggle"][data-sec="${eh.id}"]`));
+    assert('folded, its summary says the same', /Internal data only — switch on “Include internal data” to print it/.test(h.$(`.cr-sec[data-sec="${eh.id}"] .cr-sec-sum`).textContent));
+    h.click(h.$(`[data-act="sec-toggle"][data-sec="${eh.id}"]`));
+    h.answers.push(true);
+    h.$('[data-bind="internal"]').click();
+    await tick();
+    assert('with internal data on the note goes and the columns unlock', !/Everything in this section is internal data/.test(body())
+      && h.$$(`.cr-sec[data-sec="${eh.id}"] input[data-bind="col"]`).some(i => !i.disabled));
+    h.click(h.$('#cr-step-1'));
+    h.$$('.cr-job input')[0].click();
+    await sleep(PREVIEW_WAIT);
+    assert('…and it prints', /class="sec sec-employee_hours"/.test(h.srcdoc()) && /Joe Secretworker/.test(h.srcdoc()));
+    h.close();
+
+    const h2 = boot({ server: makeServer(), cfg: { perm: { role: 'level1', canSeeCosts: false, canSeeFinancials: false, canShare: false } } });
+    await h2.render();
+    h2.click(h2.$('.cr-card[data-starter="customer_progress"]'));
+    h2.click(h2.$('#cr-step-2'));
+    h2.click(h2.act('add-menu'));
+    const offered2 = [...h2.document.querySelectorAll('.cr-menu [data-type]')].map(i => i.getAttribute('data-type'));
+    assert('a role that cannot add internal data is not offered either — they could never print', !offered2.includes('employee_hours')
+      && !offered2.includes('equipment_hours') && offered2.includes('bid_progress') && offered2.includes('notes'), offered2.join());
+    h2.close();
+  }
+
+  section('v3 · A report that prints nothing customer-safe cannot be scheduled (it would go out empty)');
+  {
+    const srv = makeServer();
+    srv.add({ id: 41, name: 'Crew only', definition: { v: 3, title: 'Crew only', includeInternal: true, jobs: { mode: 'saved', ids: ['p1'] },
+      dates: { preset: 'job_to_date', from: '', to: '' }, sections: [{ type: 'employee_hours' }, { type: 'equipment_hours' }] } });
+    srv.add({ id: 42, name: 'Crew made safe', definition: { v: 3, title: 'Crew made safe', includeInternal: false, jobs: { mode: 'saved', ids: ['p1'] },
+      dates: { preset: 'job_to_date', from: '', to: '' }, sections: [{ type: 'employee_hours' }, { type: 'notes', text: '  ' }] } });
+    srv.add({ id: 43, name: 'Crew and progress', definition: { v: 3, title: 'Crew and progress', includeInternal: false, jobs: { mode: 'saved', ids: ['p1'] },
+      dates: { preset: 'job_to_date', from: '', to: '' }, sections: [{ type: 'employee_hours' }, { type: 'bid_progress' }] } });
+    srv.seq = 100;
+    const h = boot({ server: srv });
+    await h.render();
+    const closeDoc = async () => { h.click(h.act('doc-menu')); h.click(h.document.querySelector('.cr-menu [data-act="close"]')); await tick(); };
+    const EMPTY = /^Scheduled sends are customer-safe, and nothing in this report prints that way — Hours by Employee and Equipment Hours are internal data\. Print, email or download it instead\.$/;
+    h.click(h.$('[data-act="open"][data-id="41"]'));
+    assert('roll-ups alone, internal data on: Schedule… is off, saying it would send nothing (not "switch internal data off")',
+      h.act('schedule').disabled && EMPTY.test(h.act('schedule').title), h.act('schedule').title);
+    await closeDoc();
+    h.click(h.$('[data-act="open"][data-id="42"]'));
+    assert('…made customer-safe (and an empty note), still off, for the same reason', h.act('schedule').disabled && EMPTY.test(h.act('schedule').title), h.act('schedule').title);
+    await closeDoc();
+    h.click(h.$('[data-act="open"][data-id="43"]'));
+    assert('with a section that prints customer-safe it can be scheduled', !h.act('schedule').disabled, h.act('schedule').title);
+    await closeDoc();
+    h.click(h.$('[data-act="item-menu"][data-id="42"]'));
+    const item = h.document.querySelector('.cr-menu [data-act="menu-schedule"]');
+    assert('the list\'s ⋯ menu says so too', item && /Nothing in it prints on a customer-safe copy/.test(item.textContent), item && item.textContent);
+    h.click(item);
+    await tick();
+    assert('…and its Schedule… refuses, saying why, with no schedule dialog', EMPTY.test(h.toast()) && !h.modal(), h.toast());
+    h.close();
+  }
+
+  section('v3 · Prevailing wage — the job card\'s setting picks jobs, on turf only');
+  {
+    const turf = () => {
+      const d = fixture();
+      d.projects[0].prevailing_wage = true;    // Route 30, In Progress
+      d.projects[1].prevailing_wage = false;   // Elm Street Lot, In Progress
+      d.projects[2].prevailing_wage = true;    // the <img> job, Complete
+      return d;
+    };
+    const mounts = [];
+    const stubAI = w => { w.FCTReportAI = { mount(el, adapter) { mounts.push(adapter); return { destroy() {} }; } }; };
+    const h = boot({ server: makeServer({ division: 'turf' }), data: turf(), cfg: { division: 'turf', divisionLabel: 'Turf' } });
+    stubAI(h.window);
+    await h.render();
+    h.click(h.$('.cr-card[data-starter="customer_progress"]'));
+    await tick();
+    const tags = () => h.$$('.cr-job-pw').map(t => t.closest('.cr-job').querySelector('input').value);
+    assert('turf: the job list tags each Prevailing Wage job "PW"', JSON.stringify(tags()) === '["p1","p3"]', JSON.stringify(tags()));
+    const pw = () => h.$('[data-bind="jobs-pw"]');
+    assert('…and offers a Prevailing wage… picker', pw() && [...pw().options].map(o => o.value).join() === ',pw,pw_active,std', pw() && pw().innerHTML);
+    h.$$('.cr-job input')[1].click();   // Elm Street, by hand: what Undo goes back to
+    h.change(pw(), 'pw');
+    assert('"Prevailing wage jobs" selects exactly those, says so, with Undo', JSON.stringify(h.S().doc.picked.slice().sort()) === '["p1","p3"]'
+      && /Selected 2 prevailing wage jobs\./.test(h.toast()) && !!h.document.querySelector('.cr-toast button') && pw().value === '', h.toast());
+    h.change(pw(), 'pw_active');
+    assert('"Prevailing wage, In Progress" leaves out the finished one', JSON.stringify(h.S().doc.picked) === '["p1"]'
+      && /Selected 1 prevailing wage job In Progress\./.test(h.toast()), h.toast());
+    h.change(pw(), 'std');
+    assert('"Standard rate jobs" selects the rest', JSON.stringify(h.S().doc.picked) === '["p2"]' && /Selected 1 standard rate job\./.test(h.toast()), h.toast());
+    h.document.querySelector('.cr-toast button').click();
+    assert('…and Undo puts back what it replaced', JSON.stringify(h.S().doc.picked) === '["p1"]');
+    h.type(h.$('[data-bind="job-search"]'), 'prevailing');
+    assert('searching "prevailing" finds the PW jobs', JSON.stringify(h.$$('.cr-job input').map(i => i.value)) === '["p1","p3"]');
+    h.type(h.$('[data-bind="job-search"]'), '');
+    h.click(h.act('ai-toggle'));
+    const jobs = mounts.length ? mounts[0].getJobs() : [];
+    assert('the AI builder is told each job\'s setting, true or false, and nothing more of it',
+      jobs.length === 3 && jobs.every(j => JSON.stringify(Object.keys(j)) === '["id","name","number","client","status","prevailingWage","costCodes","subCodes"]')
+        && JSON.stringify(jobs.map(j => j.prevailingWage)) === '[true,false,true]', JSON.stringify(jobs[0]));
+    h.close();
+
+    const none = turf();
+    none.projects.forEach(p => { p.prevailing_wage = false; });
+    const h3 = boot({ server: makeServer({ division: 'turf' }), data: none, cfg: { division: 'turf', divisionLabel: 'Turf' } });
+    await h3.render();
+    h3.click(h3.$('.cr-card[data-starter="customer_progress"]'));
+    h3.$$('.cr-job input')[1].click();
+    h3.change(h3.$('[data-bind="jobs-pw"]'), 'pw');
+    assert('with no job marked, it says so and leaves the selection alone', /No jobs are marked Prevailing Wage on their job card/.test(h3.toast())
+      && JSON.stringify(h3.S().doc.picked) === '["p2"]' && h3.$$('.cr-job-pw').length === 0, h3.toast());
+    h3.close();
+
+    // Paving's job card has no such setting: a stray value is never shown,
+    // offered or sent.
+    const stray = fixture();
+    stray.projects[0].prevailing_wage = true;
+    mounts.length = 0;
+    const h2 = boot({ server: makeServer(), data: stray });
+    stubAI(h2.window);
+    await h2.render();
+    h2.click(h2.$('.cr-card[data-starter="customer_progress"]'));
+    assert('paving: no Prevailing wage… picker and no PW tag', !h2.$('[data-bind="jobs-pw"]') && h2.$$('.cr-job-pw').length === 0);
+    h2.type(h2.$('[data-bind="job-search"]'), 'prevailing');
+    assert('…"prevailing" matches no job', h2.$$('.cr-job').length === 0);
+    h2.type(h2.$('[data-bind="job-search"]'), '');
+    h2.click(h2.act('ai-toggle'));
+    const pj = mounts.length ? mounts[0].getJobs() : [{}];
+    assert('…and the AI builder is told nothing of it', pj.length === 3 && pj.every(j => !('prevailingWage' in j)), JSON.stringify(pj[0]));
+    h2.close();
   }
 
   section('v2 · Send History names scheduled and resent emails');

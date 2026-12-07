@@ -36288,6 +36288,11 @@ async function _crScheduledReport(spec, jobFor) {
   // Customer-safe or not at all — whatever the saved report says.
   def.includeInternal = false;
   const cfg = _crEngineCfg();
+  // Nothing in it prints that way (Hours by Employee and Equipment Hours are
+  // internal data through and through): skipped, not an empty email.
+  if (typeof E.printsAnything === 'function' && !E.printsAnything(def, cfg.perm, cfg.division)) {
+    return { skip: 'Nothing in the report prints on a customer-safe copy — scheduled sends are customer-safe only' };
+  }
 
   const mode = _CR_JOBS_MODES.includes(spec.jobsMode) ? spec.jobsMode
     : (spec.projectId != null && spec.projectId !== '*' ? 'each' : 'saved');

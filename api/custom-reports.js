@@ -78,7 +78,7 @@ const {
 const {
   DIVISIONS, RUN_RATE_LIMIT, RUN_ACTIONS, RUN_KINDS,
   cleanStr, oneLine, isPlainObject, readDefinition, toId, readRun, shapeRun, recentRunCount, insertRun,
-  pruneSnapshots, readArchive, pruneArchives,
+  pruneSnapshots, readArchive, pruneArchives, builderVersion,
 } = require('./lib/custom-report-runs');
 
 const MAX_NAME             = 120;
@@ -128,6 +128,13 @@ function boolInternal(def) {
     def.includeInternal = false;
   }
   return def;
+}
+
+/** Whether the builder sending `b` is older than the stored definition `cur`. */
+function outdatedBuilder(b, cur) {
+  const have = isPlainObject(cur) && Number.isInteger(cur.v) ? cur.v : null;
+  const sent = builderVersion(b);
+  return have != null && sent != null && sent < have;
 }
 
 /**
@@ -458,11 +465,15 @@ module.exports = async (req, res) => {
       if (!mayEdit(cur, me, canShare)) {
         return res.status(403).json({ ok: false, error: 'Only an admin or level 3 user can change a shared template. Use Save As to make your own copy.' });
       }
-      // A v1 builder saving over a v2 report would silently strip what it
-      // does not know (filters, branding, the new sections). Asked before the
+      // A builder older than the report it saves over would silently strip
+      // what it does not know: a v1 builder the filters, branding and v2
+      // sections; a v2 builder the roll-up sections (Hours by Employee,
+      // Equipment Hours) and the job card's Prevailing Wage column. A builder
+      // since v3 says which version it is (`builder`), because it writes a
+      // report down to v2 when it no longer uses anything of v3; one that
+      // does not say is as old as the definition it sent. Asked before the
       // version check: reloading is the answer to both.
-      if (isPlainObject(b.definition) && b.definition.v === 1
-          && isPlainObject(cur.definition) && cur.definition.v === 2) {
+      if (isPlainObject(b.definition) && outdatedBuilder(b, cur.definition)) {
         return res.status(409).json({ ok: false, error: 'client_outdated',
           message: 'DataWatch was updated — reload the page to keep editing.' });
       }

@@ -1048,6 +1048,17 @@ async function checkScheduledBuilder(page, src) {
   assert('…the mark is read however it is spaced or quoted', !!spaced && spaced.skip === SKIP);
   h.useEngine();
 
+  // ── nothing in it prints customer-safe: skipped, not an empty email ──
+  const NOTHING = 'Nothing in the report prints on a customer-safe copy — scheduled sends are customer-safe only';
+  const crewOnly = await reg.fn(spec({ customReport: { id: 1, name: 'Crew hours', definition: crDefinition({ v: 3,
+    sections: [{ id: 'r1', type: 'employee_hours' }, { id: 'r2', type: 'equipment_hours' }, { id: 'n1', type: 'notes', text: '  ' }] }) } }));
+  assert('a report of nothing but Hours by Employee, Equipment Hours and an empty note is skipped, saying why',
+    !!crewOnly && crewOnly.skip === NOTHING && !crewOnly.html, JSON.stringify(crewOnly));
+  const crewPlus = await reg.fn(spec({ customReport: { id: 1, name: 'Crew hours', definition: crDefinition({ v: 3,
+    sections: [{ id: 'r1', type: 'employee_hours' }, { id: 's1', type: 'job_info', columns: ['project-name', 'client'] }] }) } }));
+  assert('…one with a section that prints goes, the roll-up left off it', !!crewPlus && !!crewPlus.html
+    && !/class="sec sec-employee_hours"/.test(crewPlus.html) && /class="sec sec-job_info"/.test(crewPlus.html), crewPlus && (crewPlus.skip || ''));
+
   // ── what the runner might send badly ──
   let e1 = null, e2 = null;
   try { await reg.fn(spec({ customReport: { id: 1, name: 'R' } })); } catch (e) { e1 = e; }

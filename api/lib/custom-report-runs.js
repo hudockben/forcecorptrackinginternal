@@ -35,9 +35,11 @@ const RUN_ACTIONS          = ['print', 'email', 'excel'];
 // two are the schedule runner's, and a browser claiming one is logged 'user'.
 const RUN_KINDS            = ['user', 'schedule', 'send_now', 'resend'];
 const USER_RUN_KINDS       = ['user', 'resend'];
-// The definition shapes a saved report may have: the builder writes v2, and
-// v1 reports saved before it are still read (and upgraded on their next save).
-const DEFINITION_VERSIONS  = [1, 2];
+// The definition shapes a saved report may have: the builder writes v2, or
+// v3 when the report uses a roll-up section or the job card's Prevailing Wage
+// column; v1 reports saved before v2 are still read (and upgraded on their
+// next save).
+const DEFINITION_VERSIONS  = [1, 2, 3];
 const MAX_RUN_JOBS         = 500;
 // One email from the modal carries at most 50 addresses (api/lib/email.js), but
 // a scheduled send's groups, extra addresses and job contacts can add up to
@@ -106,8 +108,8 @@ const isPlainObject = v => Boolean(v) && typeof v === 'object' && !Array.isArray
 
 /**
  * A report definition fit to store, as { value, json }, or { status, error }.
- * Saved reports must be v1 or v2 — the shapes the builder reads; the run log
- * keeps whatever snapshot it was given (requireV false).
+ * Saved reports must be v1, v2 or v3 — the shapes the builder reads; the run
+ * log keeps whatever snapshot it was given (requireV false).
  */
 function readDefinition(raw, { requireV = true } = {}) {
   if (!isPlainObject(raw)) return { status: 400, error: 'definition must be an object' };
@@ -119,9 +121,29 @@ function readDefinition(raw, { requireV = true } = {}) {
   const c = cleanJson(raw);
   if (c.tooDeep) return { status: 400, error: 'definition is nested too deeply' };
   if (requireV && !DEFINITION_VERSIONS.includes(c.value.v)) {
-    return { status: 400, error: 'Unsupported report definition version (expected v: 1 or 2)' };
+    return { status: 400, error: 'Unsupported report definition version (expected v: 1, 2 or 3)' };
   }
   return { value: c.value, json: JSON.stringify(c.value) };
+}
+
+// The newest definition version there is: a builder this new cannot be
+// behind any saved report.
+const LATEST_DEFINITION = Math.max(...DEFINITION_VERSIONS);
+
+/**
+ * The version of the builder that sent a save or an email: `b` is the PUT
+ * body, or a send's custom_report record. A builder since v3 says so in
+ * `builder`, because it writes a report down to v2 when the report no longer
+ * uses anything of v3; one that does not say is as old as the definition it
+ * sent. null when neither says. api/custom-reports.js and
+ * api/email/send-report.js both refuse (409 client_outdated) a builder older
+ * than the saved report, which would strip what it does not know.
+ */
+function builderVersion(b) {
+  if (!isPlainObject(b)) return null;
+  if (Number.isInteger(b.builder)) return b.builder;
+  const v = isPlainObject(b.definition) ? b.definition.v : undefined;
+  return Number.isInteger(v) ? v : null;
 }
 
 // A YYYY-MM-DD that is a real calendar day, or null. Postgres would refuse
@@ -376,6 +398,7 @@ async function pruneSnapshots(sql, company, division) {
 
 module.exports = {
   DIVISIONS, MAX_DEFINITION_BYTES, RUN_ACTIONS, RUN_KINDS, USER_RUN_KINDS, DEFINITION_VERSIONS,
+  LATEST_DEFINITION, builderVersion,
   MAX_RUN_JOBS, MAX_RUN_RECIPIENTS, MAX_SUBJECT, MAX_REPORT_NAME,
   RUN_RATE_LIMIT, SNAPSHOT_KEEP_DAYS, ARCHIVE_KEEP_DAYS, MAX_ARCHIVE_BYTES, INTERNAL_MARK,
   cleanStr, oneLine, cleanJson, isPlainObject, readDefinition, readDate, readList, readRecipients, toId,

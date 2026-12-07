@@ -12,7 +12,9 @@
  *   history     the conversation so far, [{ role: 'user'|'assistant', content }]
  *               — the last 12, each ≤ 4000 characters
  *   definition  the report on screen now (≤ 64 KB of JSON), or nothing
- *   jobs        the division's jobs [{ id, name, number, client, status }]
+ *   jobs        the division's jobs [{ id, name, number, client, status,
+ *               prevailingWage?, costCodes?, subCodes? }] — prevailingWage only
+ *               where the job card has the setting (turf)
  *   codes       { costCodes: [...], subCodes: [{ code, description, unit }] }
  *   today       the user's date, YYYY-MM-DD
  * → 200 { ok: true, reply, changes, needs_internal, clarifying_question,
@@ -25,8 +27,9 @@
  *
  *   The model never sees a figure. It is told the catalog (section types and
  *   columns, each flagged internal / financial), the division's job list —
- *   id, name, number, client, status and the codes on each job's bid items,
- *   and nothing else, whatever the browser sends — the code lists and the
+ *   id, name, number, client, status, whether the job card marks it
+ *   Prevailing Wage, and the codes on each job's bid items, and nothing
+ *   else, whatever the browser sends — the code lists and the
  *   current definition. A report's
  *   numbers are worked out in the browser when it runs, so there is nothing
  *   here for it to misquote, and nothing of a job's money to leak.
@@ -279,6 +282,18 @@ THE WORK AND ITS WORDS
 - Paving tonnage comes from the daily entries; loads come from trucking tickets. The trucking section is the haul log. Per Load on production_kpis is tons per load for each bid item.
 - Bid Item Progress (bid_progress) is quantity installed, remaining and percent complete per item. Daily Production is each day's quantities. Materials Delivered lists purchase-order deliveries. Change Orders lists contract and quantity change orders. Schedule lists each item's start and target with a timeline bar. Job Information is a card per job. Summary Figures is a strip of headline numbers. Notes is a paragraph of text you write in options.text.
 
+PEOPLE AND EQUIPMENT ACROSS JOBS
+- Hours by Employee (employee_hours) and Equipment Hours (equipment_hours) add the daily entries up per person or per machine across every job on the report, in one table, whatever the layout — no job list, no Job column. Use them for anything about people's or machines' hours: "hours by employee", "employee totals", "who worked the most", "travel hours per person", "prevailing wage hours", "equipment hours", "machine usage", "hours on the skid steer". Do not use Daily Production for these: it lists every entry, one line per person per day.
+- Their groupBy option: "none" (one row per person or machine, every job together — company-wide totals) is the default. "job" puts each job's people under the job's name, with a subtotal per job — "by project and employee", "per job". "sub_code", "week" and "month" group the same way by those.
+- employee_hours columns: work_hours (hours on the job, not travel), travel_hours (travel entries: field type Travel or a code that says travel), haul_hours (haul entries), labor_hours (all of them, labelled Total Hours), days_worked, jobs_count, avg_hours_day, labor_cost, avg_rate, first_date, last_date and, on turf, pw_hours and std_hours: hours paid at the prevailing wage (work on a prevailing-wage job — travel and hauls to or from the site are paid at the standard rate) and hours at the standard rate.
+- "Travel hours" means the travel_hours column. Do not filter a section to travel sub codes for it.
+- These sections reach every job picked, so for company-wide totals pick every job that fits — all jobs, or all In Progress, or every prevailing-wage job. Employee names, equipment names, hours and costs are internal: set needs_internal true and say so.
+
+PREVAILING WAGE
+- On turf, each job in JOBS carries prevailingWage: true when its job card is set to Prevailing Wage Project — Yes, false when it is set to No (standard rates). "Prevailing wage jobs", "PW jobs", "the prevailing jobs" are the jobs with prevailingWage true; "non-prevailing" or "standard rate" jobs are the ones with false.
+- When no job in JOBS carries prevailingWage, this division's job cards have no prevailing-wage setting: say so, and ask which jobs to use instead of guessing.
+- Job Information has a prevailing_wage column (Yes / No) on turf.
+
 CUSTOMER DATA COMES FIRST
 These reports go to customers. A report is customer-safe unless the user deliberately switches internal data on.
 - Internal columns (internal: true) are the company's own figures: labor hours, crew size, man-hours, crew-hours, equipment hours and costs, costs and unit costs, pay rates, employee and driver names, internal notes. Financial columns (financial: true) are contract value, change-order amounts, invoiced, retention and profit. Both print only when internal data is on.
@@ -289,7 +304,7 @@ These reports go to customers. A report is customer-safe unless the user deliber
 - Never write a figure, a cost or a rate of pay into a title, label, intro, footer or note unless the user typed it for you.
 
 PICKING JOBS
-- JOBS in the request is every job in this division you may use: id, job number, name, client, status, and the codes on its bid items (costCodes, subCodes). Put ids from that list into definition.jobs.ids exactly as written. Never invent or guess an id.
+- JOBS in the request is every job in this division you may use: id, job number, name, client, status, on turf whether it is a prevailing-wage job (prevailingWage), and the codes on its bid items (costCodes, subCodes). Put ids from that list into definition.jobs.ids exactly as written. Never invent or guess an id.
 - "Active", "in progress", "current", "running" or "open" jobs means every job whose status is In Progress; "finished", "complete" or "closed" means status Complete. Compare statuses without regard to case.
 - Match names, job numbers and clients loosely: "Maple" finds "Maple Ave Phase 2", "the Acme jobs" finds every job whose client is Acme Township, "26101" is a job number. When several jobs fit and you cannot tell which one the user meant, do not pick: ask which (ASKING INSTEAD OF GUESSING).
 - Nothing matches: keep the current jobs, say what you could not find, and ask, offering the closest jobs as choices.
@@ -357,9 +372,10 @@ const systemFor = division => [{ type: 'text', text: SYSTEM_TEXT[division], cach
 // ── Reading the request ────────────────────────────────────────────────────
 // Only these fields of a job ever reach the model, whatever else the browser
 // put on it — a contract value or a cost on a job object goes nowhere: id,
-// number, name, client, status, and the codes on its bid items (each code a
-// short string — never a quantity or a cost). The codes let the model tell
-// what work a job has, and ask when a job lacks the work named.
+// number, name, client, status, whether its job card marks it Prevailing
+// Wage (a real boolean, or nothing), and the codes on its bid items (each
+// code a short string — never a quantity or a cost). The codes let the model
+// tell what work a job has, and ask when a job lacks the work named.
 //
 // A job's codes are sent whole or not at all: once the request's allowance
 // would run out, that job and every later one go without them (no keys, not
@@ -383,6 +399,7 @@ function readJobs(raw) {
     seen.add(id);
     const job = { id, number: line(j.number, MAX_FIELD), name: line(j.name, MAX_FIELD),
       client: line(j.client, MAX_FIELD), status: line(j.status, MAX_FIELD) };
+    if (typeof j.prevailingWage === 'boolean') job.prevailingWage = j.prevailingWage;
     if (Array.isArray(j.costCodes) && Array.isArray(j.subCodes) && left > 0) {
       const costCodes = codesIn(j.costCodes, MAX_JOB_COST_CODES), subCodes = codesIn(j.subCodes, MAX_JOB_SUB_CODES);
       if (costCodes.length + subCodes.length <= left) {
@@ -476,6 +493,9 @@ function contextText({ today, division, jobs, codes }) {
   if (jobs.length) {
     out.push(`JOBS (${jobs.length}) — one per line:`);
     jobs.forEach(j => out.push(JSON.stringify(j)));
+    const pw = jobs.filter(j => typeof j.prevailingWage === 'boolean');
+    if (!pw.length) out.push('(No job came with prevailingWage: in this division a job card has no prevailing-wage setting.)');
+    else if (pw.length < jobs.length) out.push(`(${jobs.length - pw.length} of these jobs came without prevailingWage: whether ${jobs.length - pw.length === 1 ? 'that job is' : 'those are'} prevailing-wage jobs is not known here.)`);
     const without = jobs.filter(j => !j.subCodes).length;
     if (without === jobs.length) out.push('(No job came with its codes (costCodes, subCodes): which codes a job carries is not known here.)');
     else if (without) out.push(`(${without} of these jobs came without their codes (costCodes, subCodes): for ${without === 1 ? 'that job, which codes it carries' : 'those, which codes they carry'} is not known here.)`);
@@ -566,6 +586,8 @@ function postProcess(raw, { jobs, codes, current, division }) {
   const kept = isObj(current) ? toModelShape(current) : {};
   const d = isObj(raw) ? { ...kept, ...Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== undefined)) } : {};
   const dropped = { jobs: 0, codes: 0, sections: 0 };
+  // The browser runs this through the engine's normalizeDefinition, which
+  // writes the version the definition needs (v3 for a roll-up section).
   const def = { v: 2 };
   def.title = line(d.title, 120);
   def.description = line(d.description, 500);
@@ -934,6 +956,7 @@ module.exports.postProcess = postProcess;
 module.exports.toModelShape = toModelShape;
 module.exports.buildMessages = buildMessages;
 module.exports.readJobs = readJobs;
+module.exports.contextText = contextText;
 module.exports.readCodes = readCodes;
 module.exports.readHistory = readHistory;
 module.exports.answerTexts = answerTexts;
