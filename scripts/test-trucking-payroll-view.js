@@ -217,6 +217,8 @@ async function pageTests() {
     evalSlice(`
       let activeTab = 'trucking';
       let truckingEntries = [];
+      // The tab's own entries have loaded (until then it says they are loading).
+      let _truckingLoaded = true, _truckingReadFailed = false;
       let projectsList = [];
       const perm = { canEdit: true, visibleTabs: null };
       function getProj(id) { return projectsList.find(p => p.id === id); }

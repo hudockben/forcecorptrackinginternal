@@ -4549,13 +4549,16 @@ async function apiGet(key) {
   return (await apiGetChecked(key)).value;
 }
 
-function _showSaveError(isAuth, customMsg, keptLocally = true) {
+// `list`: the key of the list the banner is about, when it is about one. It is
+// taken down once that list's next save lands, and, when it says the list has
+// not loaded (`untilLoaded`), once the list has loaded (_saveErrorCleared).
+function _showSaveError(isAuth, customMsg, keptLocally = true, list = '', untilLoaded = false) {
   const banner = document.getElementById('save-error-banner');
   if (!banner) return;
   const msg   = document.getElementById('save-error-msg');
   const link  = document.getElementById('save-error-login-link');
   if (isAuth) {
-    if (msg)  msg.textContent  = '⚠ Your session has expired — changes could not be saved. Your edits are kept locally.';
+    if (msg)  msg.textContent  = '⚠ Your session has expired — changes could not be saved.' + (keptLocally ? ' Your edits are kept locally.' : '');
     if (link) link.hidden = false;
   } else if (customMsg) {
     // Pass-through for backend conflict detail (e.g. the bulk-wipe
@@ -4566,18 +4569,34 @@ function _showSaveError(isAuth, customMsg, keptLocally = true) {
     if (msg)  msg.textContent  = '⚠ Changes could not be saved to the server. Your edits are kept locally.';
     if (link) link.hidden = true;
   }
+  banner.dataset.list = list || '';
+  banner.dataset.untilLoaded = untilLoaded ? '1' : '';
   banner.style.display = '';
+}
+
+// The banner, while it still says what it was shown to say about `list`, is
+// taken down once what it said no longer holds: that list's save has landed,
+// or (`loaded`) the list it said had not loaded has. A refusal stays up when
+// its list is read again: the change it names is still not saved. A banner
+// about another list, or about none, stays.
+function _saveErrorCleared(list, loaded = false) {
+  const banner = document.getElementById('save-error-banner');
+  if (!banner || banner.style.display === 'none' || !list || banner.dataset.list !== list) return;
+  if (loaded && banner.dataset.untilLoaded !== '1') return;
+  banner.style.display = 'none';
 }
 
 /**
  * A save refused because its list never loaded from the server. What the page
  * holds then is an empty stand-in, and saving it would replace the real list
- * with it. Nothing was kept, so the banner does not say it was.
+ * with it. Nothing was kept, so the banner does not say it was. The page reads
+ * the list again by itself; `list`, its key, takes the banner down once it has
+ * loaded or saved (_saveErrorCleared).
  */
-function _unloadedSaveRefused(what) {
+function _unloadedSaveRefused(what, list) {
   console.warn(`[${what}] not saved: not loaded from the server yet`);
   _showSaveError(false, `The ${what} have not loaded from the server, so that change was not saved. ` +
-    'Reload the page, then make it again.', false);
+    'The page is reading them again: make the change once they show.', false, list, true);
 }
 
 /**
@@ -4700,14 +4719,19 @@ function apiPut(key, value, opts = {}) {
   // Nothing is sent again after it fails.
   const release = opts.keepalive ? _keepaliveTake(init.body) : null;
   if (release) init.keepalive = true;
-  // Returned so a caller can wait for the save to land. It never rejects.
+  // Returned so a caller can wait for the save to land: true once it has,
+  // false when it failed (_soeSetUnit waits for it). It never rejects —
+  // failures are shown here.
   // { force: true } marks a deliberate replace (a CSV "Replace all", a
   // schedule template applied over the tasks): the server then lets the save
   // drop what is stored (api/lib/wipe-guard.js). Never for an ordinary save.
   const sent = fetch(`${API_BASE}/data/${key}${opts.force ? '?force=1' : ''}`, init);
   if (release) sent.then(release, release);
   return sent.then(async r => {
-    if (r.ok) return;
+    // A banner about this list's last save (refused, or not checked) is out
+    // of date once a save of it has landed.
+    if (r.ok) _saveErrorCleared(key);
+    if (r.ok) return true;
     console.warn(`[DB] PUT ${key} failed: HTTP ${r.status}`);
     // 409 = backend bulk-wipe protection refused the request. The server
     // returns a JSON body with a `detail` field explaining what would
@@ -4720,7 +4744,7 @@ function apiPut(key, value, opts = {}) {
       let kept = true;
       let wipe = false;
       try { const j = await r.json(); if (j && j.detail) detail = j.detail; if (j && j.error === 'Reload') kept = false; wipe = !!(j && j.wipe); } catch {}
-      _showSaveError(false, detail, kept);
+      _showSaveError(false, detail, kept, key);
       // Refused as a wipe (api/lib/wipe-guard.js): this page's copy of the
       // list is not what is stored. A caller that passed onWipeRefused
       // reads the list again, so the screen shows what is stored rather
@@ -4728,19 +4752,22 @@ function apiPut(key, value, opts = {}) {
       if (wipe && typeof opts.onWipeRefused === 'function') {
         try { opts.onWipeRefused(); } catch (err) { console.warn(`[DB] re-read after the refused ${key} failed:`, err.message); }
       }
-      return;
+      return false;
     }
     // 503 with a reason: the server could not check the save against what
-    // is stored, so it saved nothing (api/lib/wipe-guard.js).
+    // is stored, so it saved nothing (api/lib/wipe-guard.js). Its words say
+    // so, and the banner does not add that the edit was kept.
     if (r.status === 503) {
       let detail = null;
       try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
-      if (detail) { _showSaveError(false, detail); return; }
+      if (detail) { _showSaveError(false, detail, false, key); return false; }
     }
     _showSaveError(r.status === 401);
+    return false;
   }).catch(err => {
     console.warn(`[DB] PUT ${key} failed:`, err.message);
     _showSaveError(false);
+    return false;
   });
 }
 
@@ -7899,6 +7926,9 @@ let truckingEntries = [];
 // below, the data poll, the re-read after a refused save.
 let _truckingLoaded = false;
 let _truckingRereading = null;
+// A read of them failed since they were last asked for: the Trucking tab says
+// they could not be loaded, rather than that they are loading.
+let _truckingReadFailed = false;
 
 // One read of the entries; true once they are in hand. A read that failed
 // says nothing about what is stored, so the page keeps what it holds, and
@@ -7917,17 +7947,27 @@ async function _readTruckingEntries() {
     incoming = Array.isArray(data.truckingEntries) ? data.truckingEntries : [];
   } catch (err) {
     console.warn('[trucking] entries not read:', err.message);
+    // The tab, open and saying they are loading, says they could not be.
+    if (!_truckingLoaded && !_truckingReadFailed) {
+      _truckingReadFailed = true;
+      if (activeTab === 'trucking') renderTruckingTab();
+    }
     return false;
   }
   if (_truckingLoaded) return true;
   truckingEntries = incoming;
   _truckingLoaded = true;
+  _saveErrorCleared('trucking', true);
   try { localStorage.setItem('fct_kiewit_trucking', JSON.stringify(truckingEntries)); } catch { _fctSetMakingRoom('fct_kiewit_trucking', JSON.stringify(truckingEntries)); }
   return true;
 }
 
 async function loadTruckingEntries() {
-  if (await _readTruckingEntries()) return true;
+  if (await _readTruckingEntries()) {
+    // The tab, opened while they were loading, is drawn with them.
+    if (activeTab === 'trucking') renderTruckingTab();
+    return true;
+  }
   _retryUnloadedRead('trucking entries', _rereadTruckingEntries);
   return false;
 }
@@ -7946,7 +7986,7 @@ async function _rereadTruckingEntries() {
 // A change made before the list has loaded is not made: the page says why,
 // and reads the list again.
 function _truckingUnloaded() {
-  _unloadedSaveRefused('trucking entries');
+  _unloadedSaveRefused('trucking entries', 'trucking');
   _retryUnloadedRead('trucking entries', _rereadTruckingEntries);
 }
 
@@ -7956,11 +7996,17 @@ function _truckingUnloaded() {
 // until a read lands.
 function _truckingWipeRefused() {
   _truckingLoaded = false;
+  _truckingReadFailed = false;
   if (_truckingRereading) return;
   _truckingRereading = _rereadTruckingEntries()
     .then(ok => { if (!ok) _retryUnloadedRead('trucking entries', _rereadTruckingEntries); })
     .finally(() => { _truckingRereading = null; });
 }
+
+// A trucking save that failed is not kept anywhere the page reads back: this
+// browser's copy is never read, and the next data poll puts the stored list
+// back. So the banner says it was not saved, never that it was kept.
+const _TRUCKING_NOT_SAVED = 'The trucking change was not saved to the server. Make it again.';
 
 function saveTruckingEntries() {
   if (!_truckingLoaded) { _truckingUnloaded(); return; }
@@ -7970,26 +8016,26 @@ function saveTruckingEntries() {
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
     body: JSON.stringify({ truckingEntries })
   }).then(async r => {
-    if (r.ok) return;
+    if (r.ok) { _saveErrorCleared('trucking'); return; }
     if (r.status === 409) {
       let detail = 'A trucking save was refused to prevent accidental data loss.';
-      // Refused as a wipe ('Reload', with `wipe`): nothing was kept, so the
-      // banner does not say it was, and the list is read again.
-      let kept = true, wipe = false;
-      try { const j = await r.json(); if (j && j.detail) detail = j.detail; if (j && j.error === 'Reload') kept = false; wipe = !!(j && j.wipe); } catch {}
-      _showSaveError(false, detail, kept);
+      // Refused as a wipe ('Reload', with `wipe`): the list is read again.
+      let wipe = false;
+      try { const j = await r.json(); if (j && j.detail) detail = j.detail; wipe = !!(j && j.wipe); } catch {}
+      _showSaveError(false, detail, false, 'trucking');
       if (wipe) _truckingWipeRefused();
       return;
     }
     // 503 with a reason: the server could not check the save against what is
-    // stored, so it saved nothing (api/lib/wipe-guard.js).
+    // stored, so it saved nothing (api/lib/wipe-guard.js), and its words say so.
     if (r.status === 503) {
       let detail = null;
       try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
-      if (detail) { _showSaveError(false, detail); return; }
+      if (detail) { _showSaveError(false, detail, false, 'trucking'); return; }
     }
-    _showSaveError(r.status === 401);
-  }).catch(() => _showSaveError(false));
+    if (r.status === 401) _showSaveError(true, null, false, 'trucking');
+    else _showSaveError(false, _TRUCKING_NOT_SAVED, false, 'trucking');
+  }).catch(() => _showSaveError(false, _TRUCKING_NOT_SAVED, false, 'trucking'));
 }
 
 function nextTRNumber() {
@@ -8051,7 +8097,10 @@ const _crmReads = {
 };
 const _crmReading = {};
 function _crmRead(name) {
-  if (!_crmReading[name]) _crmReading[name] = _crmReads[name]().finally(() => { _crmReading[name] = null; });
+  if (!_crmReading[name]) _crmReading[name] = _crmReads[name]()
+    // A banner saying the list had not loaded is out of date once it has.
+    .then(ok => { if (ok) _saveErrorCleared('crm-' + name, true); return ok; })
+    .finally(() => { _crmReading[name] = null; });
   return _crmReading[name];
 }
 
@@ -8067,7 +8116,7 @@ async function _crmLoadList(name) {
  */
 function _crmSavable(name) {
   if (_crmLoaded[name]) return true;
-  _unloadedSaveRefused(_CRM_LIST_NOUN[name]);
+  _unloadedSaveRefused(_CRM_LIST_NOUN[name], 'crm-' + name);
   _retryUnloadedRead('crm-' + name, () => _crmRead(name));
   return false;
 }
@@ -9066,6 +9115,7 @@ async function _readScaleManualEntries() {
   if (_scaleManualLoaded) return true;
   scaleManualEntries = Array.isArray(got.value) ? got.value : [];
   _scaleManualLoaded = true;
+  _saveErrorCleared('fct_kiewit_scale_manual', true);
   return true;
 }
 
@@ -9088,7 +9138,7 @@ async function _rereadScaleManualEntries() {
 // A change made before the entries have loaded is not made: the page says
 // why, and reads them again.
 function _scaleManualUnloaded() {
-  _unloadedSaveRefused('Scale of Economy entries');
+  _unloadedSaveRefused('Scale of Economy entries', 'fct_kiewit_scale_manual');
   _retryUnloadedRead('Scale of Economy entries', _rereadScaleManualEntries);
 }
 
@@ -9128,6 +9178,7 @@ async function _readSoeUnitOverrides() {
   const saved = got.value;
   soeUnitOverrides = (saved && typeof saved === 'object' && !Array.isArray(saved)) ? saved : {};
   _soeUnitsLoaded = true;
+  _saveErrorCleared('fct_kiewit_soe_units', true);
   return true;
 }
 
@@ -9145,7 +9196,7 @@ async function _rereadSoeUnitOverrides() {
 }
 
 function _soeUnitsUnloaded() {
-  _unloadedSaveRefused('Scale of Economy unit settings');
+  _unloadedSaveRefused('Scale of Economy unit settings', 'fct_kiewit_soe_units');
   _retryUnloadedRead('Scale of Economy unit settings', _rereadSoeUnitOverrides);
 }
 
@@ -9157,9 +9208,11 @@ function _soeUnitsWipeRefused() {
     .finally(() => { _soeUnitsRereading = null; });
 }
 
+// Returns the save, as apiPut does (true once it has landed); false, at once,
+// when it is not made.
 function saveSoeUnitOverrides() {
-  if (!_soeUnitsLoaded) { _soeUnitsUnloaded(); return; }
-  apiPut('fct_kiewit_soe_units', soeUnitOverrides, { onWipeRefused: _soeUnitsWipeRefused });
+  if (!_soeUnitsLoaded) { _soeUnitsUnloaded(); return Promise.resolve(false); }
+  return apiPut('fct_kiewit_soe_units', soeUnitOverrides, { onWipeRefused: _soeUnitsWipeRefused });
 }
 
 // The Scale of Economy table drawn again after a read, unless a box has the
@@ -16417,8 +16470,13 @@ function renderTruckingTab() {
   const pageStart = _trPage * TR_PAGE_SIZE;
   const pageTRs   = filteredTRs.slice(pageStart, pageStart + TR_PAGE_SIZE);
 
-  const bodyHTML = allCount === 0
-    ? `<tr><td colspan="14" style="padding:1.5rem;text-align:center;color:var(--muted);font-size:0.85rem">No trucking entries yet. Click + New Entry to begin.</td></tr>`
+  // Until the entries have loaded the tab says so, rather than that there are
+  // none: + New Entry is refused until then (saveTruckingEntries).
+  const loadNote = _truckingLoaded ? ''
+    : _truckingReadFailed ? 'The trucking entries could not be loaded from the server. The page is trying again.'
+    : 'Loading trucking entries…';
+  const bodyHTML = (loadNote ? `<tr><td colspan="14" style="padding:1.5rem;text-align:center;color:var(--muted);font-size:0.85rem">${loadNote}</td></tr>` : '') + (allCount === 0
+    ? (loadNote ? '' : `<tr><td colspan="14" style="padding:1.5rem;text-align:center;color:var(--muted);font-size:0.85rem">No trucking entries yet. Click + New Entry to begin.</td></tr>`)
     : filteredTRs.length === 0
     ? `<tr><td colspan="14" style="padding:1.5rem;text-align:center;color:var(--muted);font-size:0.85rem">No trucking entries match the current filters.</td></tr>`
     : pageTRs.map(tr => {
@@ -16477,7 +16535,7 @@ function renderTruckingTab() {
           <td style="padding:0.35rem 0.6rem;min-width:140px;color:${statusColor}">${sel('status', statusOpts)}${statusMetaHtml}</td>
           ${perm.canEdit ? `<td style="padding:0.25rem 0.4rem;text-align:center"><button class="del-btn" data-tab="trucking" data-tr-id="${tr.id}">&#10005;</button></td>` : '<td></td>'}
         </tr>`;
-      }).join('');
+      }).join(''));
 
   const hasFilters = Object.keys(trFilters).length > 0 || trSearch;
 
@@ -21486,18 +21544,24 @@ function _soeSetUnit(costCode, subCode, newUnit) {
   } else {
     delete soeUnitOverrides[key];
   }
-  saveSoeUnitOverrides();
-
-  // Also propagate to any existing bid items so they stay in sync
-  projectsList.forEach(p => {
-    let changed = false;
-    (p.bidItems || []).forEach(bi => {
-      if ((bi.cost_code || '') === costCode && (bi.sub_code || '') === subCode) {
-        bi.unit = newUnit;
-        changed = true;
-      }
+  // The jobs' bid lines take the unit only once it has been saved. A save the
+  // server refused (this page's units were not what is stored; its re-read
+  // draws the table again) or that failed stored nothing, and the bid lines
+  // saved anyway were left out of step with the units.
+  saveSoeUnitOverrides().then(saved => {
+    if (!saved) return;
+    // Also propagate to any existing bid items so they stay in sync
+    projectsList.forEach(p => {
+      let changed = false;
+      (p.bidItems || []).forEach(bi => {
+        if ((bi.cost_code || '') === costCode && (bi.sub_code || '') === subCode) {
+          bi.unit = newUnit;
+          changed = true;
+        }
+      });
+      if (changed) saveProject(p.id);
     });
-    if (changed) saveProject(p.id);
+    _soeDrawRead();
   });
   renderScaleOfEconomy();
 }
@@ -27893,11 +27957,17 @@ const _bootReady = (async () => {
     if (!r.ok) return;
     const data = await r.json();
     const incoming = Array.isArray(data.truckingEntries) ? data.truckingEntries : [];
-    // Still a successful read, so it completes a load that failed.
-    if (JSON.stringify(incoming) === JSON.stringify(truckingEntries)) { _truckingLoaded = true; return; }
+    // Still a successful read, so it completes a load that failed: the tab,
+    // which said they had not loaded, is drawn with them, and a banner that
+    // said so is taken down.
+    if (JSON.stringify(incoming) === JSON.stringify(truckingEntries)) {
+      if (!_truckingLoaded) { _truckingLoaded = true; _saveErrorCleared('trucking', true); if (activeTab === 'trucking') renderTruckingTab(); }
+      return;
+    }
     // A list that has not loaded holds no edit to keep — a stand-in, or one a
     // refused save showed to be wrong — so it is replaced even then.
     if (_truckingLoaded && _isEditing()) return; // don't overwrite pending edits
+    if (!_truckingLoaded) _saveErrorCleared('trucking', true);
     truckingEntries = incoming;
     _truckingLoaded = true;
     if (activeTab === 'trucking') renderTruckingTab();
@@ -27947,6 +28017,8 @@ const _bootReady = (async () => {
     if (!_crmLoaded.people)        { if (inPeople) { _crmLoaded.people = true;        peopleChanged = true; } else _crmRead('people'); }
     if (!_crmLoaded.companies)     { if (inCos)    { _crmLoaded.companies = true;     cosChanged    = true; } else _crmRead('companies'); }
     if (!_crmLoaded.opportunities) { if (inOpps)   { _crmLoaded.opportunities = true; oppsChanged   = true; } else _crmRead('opportunities'); }
+    // A banner saying a list had not loaded is out of date once it has.
+    Object.keys(_crmLoaded).forEach(n => { if (_crmLoaded[n]) _saveErrorCleared('crm-' + n, true); });
     if (activeTab !== 'crm') return;
     const activePanel = document.querySelector('.crm-sub-panel.active')?.id;
     if (peopleChanged) {
@@ -27977,8 +28049,8 @@ const _bootReady = (async () => {
     // taken even while a box has the cursor, as nothing of such a list can be
     // edited. Drawn below unless someone is typing; their commit draws it.
     let changed = false;
-    if (mGot.ok && !_scaleManualLoaded) { scaleManualEntries = inManual || []; _scaleManualLoaded = true; _projSubAggCache = null; changed = true; }
-    if (uGot.ok && !_soeUnitsLoaded)    { soeUnitOverrides  = inUnits  || {}; _soeUnitsLoaded = true;    changed = true; }
+    if (mGot.ok && !_scaleManualLoaded) { scaleManualEntries = inManual || []; _scaleManualLoaded = true; _projSubAggCache = null; changed = true; _saveErrorCleared('fct_kiewit_scale_manual', true); }
+    if (uGot.ok && !_soeUnitsLoaded)    { soeUnitOverrides  = inUnits  || {}; _soeUnitsLoaded = true;    changed = true; _saveErrorCleared('fct_kiewit_soe_units', true); }
     if (_isEditing()) return; // don't overwrite pending edits on the Scale of Economy tab
     if (inManual && JSON.stringify(inManual) !== JSON.stringify(scaleManualEntries)) { scaleManualEntries = inManual; changed = true; }
     if (inUnits  && JSON.stringify(inUnits)  !== JSON.stringify(soeUnitOverrides))   { soeUnitOverrides  = inUnits;  changed = true; }

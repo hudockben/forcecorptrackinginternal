@@ -276,6 +276,8 @@ function makePage(file, server) {
     let _projRetries = 0, _projRetryTimer = null;
     const _fctSessionOver = () => false, _homePickerFocused = () => false;
     const logout = () => {}, _showSaveError = () => {}, _unloadedSaveRefused = () => {};
+    // apiPut takes down the banner of a list whose save has landed.
+    const _saveErrorCleared = () => {};
     const perm = { canEdit: true }, confirm = () => true, _invRender = () => {}, _invRefresh = () => {}, _bidMatPopClose = () => {};
     // A job added; a job deleted through its dialog, the name typed in it.
     const uid = () => 'nj';

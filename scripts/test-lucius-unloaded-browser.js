@@ -261,7 +261,7 @@ async function scan(t, elements) {
   await until(async () => OVERPASS.calls > was && !(await t.page.evaluate(() => document.getElementById('lucius-run-btn').disabled)), 20000);
   await sleep(300);
 }
-const NOT_LOADED = /have not loaded from the server, so that change was not saved\. Reload the page, then make it again\./;
+const NOT_LOADED = /have not loaded from the server, so that change was not saved\. The page is reading them again: make the change once they show\./;
 
 (async () => {
   BASE = await new Promise(r => server.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + server.address().port)));

@@ -1,0 +1,533 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * The save-error banner on the three job pages (tracker.html, paving.html,
+ * kiewit-pinetree.html), and their Trucking tab while its entries have not
+ * loaded, in a real browser over the real trucking and data handlers and a
+ * real Postgres.
+ *
+ * Run: PG_TEST_URL=postgres://... node scripts/test-save-banner-browser.js
+ *      (skips when playwright is not installed; PW_CHROMIUM picks the browser,
+ *       PAGES=tracker.html,paving.html the pages — all three by default)
+ *
+ * The banner said a change was not saved and stayed up until it was
+ * dismissed: after the list it named had loaded, and after a save of that
+ * list had landed. It told the person to reload, though the page reads the
+ * list again by itself. The Trucking tab said "No trucking entries yet" while
+ * its entries were loading, or had failed to load. A trucking save that
+ * failed said the edit was kept, though nothing keeps it. Checked, in full on
+ * Turf and in part on Paving and Kiewit, which share the code:
+ *
+ *   - the trucking entries' read fails at open: the tab says they could not
+ *     be loaded and that the page is trying again; + New Entry sends nothing
+ *     and the banner says the page is reading them again; once the page's own
+ *     retry has read them, the banner is gone and the tab shows them;
+ *   - the contacts' read fails at open: + Add Person sends nothing, and once
+ *     the page's retry has read them the banner is gone. A banner about
+ *     another list (the trucking entries) stays when the companies load, and
+ *     goes when the trucking entries load on the poll;
+ *   - the trucking entries load on the poll as an empty list: the tab says
+ *     there are none, no longer that they could not be loaded;
+ *   - a trucking save answered 503 shows the server's words as they are, not
+ *     that the edit was kept; one that never reached the server says the
+ *     change was not saved, to make it again; the next trucking save that
+ *     lands takes the banner down;
+ *   - a refused save's banner stays while the page reads the list again, and
+ *     goes when that list's next save lands;
+ *   - the first trucking read slow, another read the page waits for as it
+ *     loads slower still: the tab says the entries are loading, and shows
+ *     them as soon as they come.
+ */
+let chromium;
+try { ({ chromium } = require('playwright')); }
+catch { console.log('playwright not installed — skipping browser checks'); process.exit(0); }
+const path   = require('path');
+const http   = require('http');
+const fs     = require('fs');
+const Module = require('module');
+const { Pool } = require('pg');
+
+const ROOT   = path.resolve(__dirname, '..');
+const CHROME = process.env.PW_CHROMIUM || '/opt/pw-browsers/chromium';
+const URL_   = process.env.PG_TEST_URL || 'postgres://fct_test_user:test@localhost/fct_test';
+const dbName = (URL_.split('/').pop() || '').split('?')[0];
+if (!/test/i.test(dbName)) { console.error(`Refusing to run: "${dbName}" does not look like a test database.`); process.exit(1); }
+const CO = 'TESTU1FJBBANNER';
+
+// `full`: every check (Turf); Paving and Kiewit share the code and run a part.
+// Kiewit shows no CRM tab: its contacts are added by calling the page's own function.
+const PAGES = {
+  'tracker.html':         { division: 'turf',   prefix: 'fct_',        full: true },
+  'paving.html':          { division: 'paving', prefix: 'fct_paving_', full: false },
+  'kiewit-pinetree.html': { division: 'kiewit', prefix: 'fct_kiewit_', full: false, noCrmTab: true },
+};
+const ONLY = (process.env.PAGES || '').split(',').map(s => s.trim()).filter(Boolean);
+
+const pool = new Pool({ connectionString: URL_, max: 4 });
+// Neon's tagged template, and its sql(text, params) form.
+const neonShim = () => (strings, ...vals) => {
+  if (typeof strings === 'string') return pool.query(strings, vals[0] || []).then(r => r.rows);
+  const text = strings.reduce((q, s, i) => q + s + (i < vals.length ? '$' + (i + 1) : ''), '');
+  return pool.query(text, vals).then(r => r.rows);
+};
+const USER = { userId: 1, username: 'anna', name: 'Anna A', companyCode: CO, role: 'admin', isPlatformAdmin: false,
+               divisionRoles: { turf: 'admin', paving: 'admin', kiewit: 'admin' }, allowedDivisions: ['turf', 'paving', 'kiewit'] };
+const whoOf = r => String((r.headers && (r.headers.authorization || r.headers.Authorization)) || '').replace(/^Bearer\s+/, '') === 'anna' ? USER : null;
+const AUTH = path.resolve(ROOT, 'api/lib/auth.js');
+const SYNC = path.resolve(ROOT, 'api/lib/sync-normalized.js');
+const realAuth = require(AUTH);
+const authStub = Object.assign({}, realAuth, {
+  requireAuth: async (r, res) => { const u = whoOf(r); if (!u) { res.status(401).json({ error: 'no' }); return null; } return u; },
+  requireDivision: async (r, res) => {
+    const u = whoOf(r); if (!u) { res.status(401).json({ error: 'no' }); return null; }
+    return { payload: u, division: (r.query && r.query.division) || 'turf' };
+  },
+});
+const orig = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === '@neondatabase/serverless') return { neon: neonShim };
+  let resolved = null;
+  try { resolved = Module._resolveFilename(request, parent, isMain); } catch { /* not a file */ }
+  if (resolved === AUTH) return authStub;
+  if (resolved === SYNC) return { syncForKey: async () => {} };
+  return orig.apply(this, arguments);
+};
+process.env.DATABASE_URL = URL_;
+const H = {
+  data:     require(path.join(ROOT, 'api/data/[key].js')),
+  trucking: require(path.join(ROOT, 'api/trucking.js')),
+  rows:     require(path.join(ROOT, 'api/daily-rows.js')),
+  bid:      require(path.join(ROOT, 'api/bid-items.js')),
+};
+// What the server answers when it could not check a save against what is
+// stored (api/lib/wipe-guard.js), word for word.
+const UNCHECKED = (() => {
+  const { refuseUnchecked } = require(path.join(ROOT, 'api/lib/wipe-guard.js'));
+  const out = {}, quiet = console.error;
+  console.error = () => {};
+  try { refuseUnchecked({ status(c) { out.status = c; return this; }, json(b) { out.body = b; return this; } }, 'trucking'); }
+  finally { console.error = quiet; }
+  return out;
+})();
+
+let passed = 0, failed = 0;
+function assert(label, cond, detail) {
+  if (cond) { passed++; console.log(`  ✓ ${label}`); }
+  else { failed++; console.error(`  ✗ ${label}${detail !== undefined ? '  — ' + String(detail).slice(0, 500) : ''}`); }
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(cond, ms = 10000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    try { if (await cond()) return true; } catch { /* not there yet */ }
+    if (Date.now() > end) return false;
+    await sleep(100);
+  }
+}
+const sameSet = (a, b) => a.length === b.length && [...a].sort().join('|') === [...b].sort().join('|');
+
+const server = http.createServer((rq, res) => {
+  const f = path.join(ROOT, decodeURIComponent(rq.url.split('?')[0]));
+  if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end('no'); }
+  res.writeHead(200, { 'Content-Type': f.endsWith('.js') ? 'text/javascript' : 'text/html' });
+  res.end(fs.readFileSync(f));
+});
+
+async function cleanUp() {
+  await pool.query('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);
+  for (const t of ['daily_tracking', 'trucking_entries', 'scale_manual_entries', 'bid_items', 'app_data_snapshots', 'companies']) {
+    await pool.query(`DELETE FROM ${t} WHERE ${t === 'companies' ? 'code' : 'company_code'} = $1`, [CO]);
+  }
+}
+const putKey = (key, value) => pool.query(
+  `INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
+   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [CO + ':' + key, JSON.stringify(value)]);
+const getKey = async key => { const r = await pool.query('SELECT value FROM app_data WHERE key = $1', [CO + ':' + key]); return r.rows.length ? r.rows[0].value : undefined; };
+const day = n => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+
+const LISTS = {
+  employees: [{ name: 'Dale Hart', non_prevailing_rate: 30, prevailing_rate: 45, job_class: 'Laborer' }],
+  job_classes: ['Laborer', 'Driver'], equipment: [{ name: 'Tri-Axle', unit_cost: 95 }], suppliers: [{ name: 'Acme', state: 'PA' }],
+  field_types: ['Install'], cost_codes: [{ value: 'Turf', description: 'Turf' }],
+};
+const JOB = (id, name) => ({ id, 'project-name': name, status: 'In Progress', 'contract-amount': '100000', 'start-date': day(200), 'end-date': day(-30),
+  bidItems: [{ id: 'b1-' + id, cost_code: 'Turf', sub_code: 'Install', unit: 'SF', quantity: '1000', unit_cost: '5', change_orders: [] }] });
+const TR = (id, n) => ({ id, tr_number: 'TR-' + String(n).padStart(4, '0'), driver: 'Dale Hart', truck_type: 'Tri-Axle', project_id: '',
+  date: day(10 + n), material_hauled: 'Stone', loads: '3', rate: '95', hours: '6', status: 'pending', notes: '', cost_code: '', sub_code: '' });
+const PERSON = (id, name) => ({ id, tag: '', lead_contact: '', name, company: 'Acme Turf', work_email: '', title: '', contact_type: '',
+  work_phone: '', work_website: '', address: '', city: '', state: '', zip: '', linkedin: '', personal_interest: '', turf_product: '', description: '' });
+const COMPANY = (id, name) => ({ id, tag: '', lead_contact: '', company_name: name, contact_type: 'Contractor',
+  work_phone: '', email_domain: '', work_website: '', address: '', city: 'Erie', state: 'PA', zip: '', field_type: '', field_size: '',
+  personal_interest: '', turf_product: '' });
+
+/** Two jobs, the lists, the trucking entries given, two contacts and two companies. */
+async function seed(cfg, trucking) {
+  await cleanUp();
+  const P = cfg.prefix, DV = cfg.division;
+  // The company, which the trucking entries' table (the handler's mirror of the list) refers to.
+  await pool.query("INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Test U1 banner', $2)", [CO, ['turf', 'paving', 'kiewit']]);
+  await putKey(P + 'lists', LISTS);
+  await putKey(P + 'project_j1', JOB('j1', 'Job One'));
+  await putKey(P + 'project_j2', JOB('j2', 'Job Two'));
+  await putKey(P + 'projects_index', DV === 'turf' ? { ids: ['j1', 'j2'], archived: [], _ts: Date.now() - 5000 } : { ids: ['j1', 'j2'], _ts: Date.now() - 5000 });
+  await putKey('fct_trucking:' + DV, trucking);
+  await putKey(P + 'crm_people', [PERSON('p1', 'Pat One'), PERSON('p2', 'Pam Two')]);
+  await putKey(P + 'crm_companies', [COMPANY('c1', 'Acme Turf'), COMPANY('c2', 'Erie Sports')]);
+  await putKey(P + 'scale_manual', []);
+  await putKey(P + 'soe_units', {});
+}
+
+/** A request handed to the real handler as the server would: its answer, for the page and the log. */
+function viaHandler(handler, route, query, headers) {
+  const rq = route.request();
+  let body = {};
+  try { body = rq.postData() ? JSON.parse(rq.postData()) : {}; } catch { body = {}; }
+  return new Promise(resolve => {
+    const vreq = { method: rq.method(), query, headers, body };
+    const vres = { statusCode: 200, setHeader() {}, status(c) { this.statusCode = c; return this; },
+      json(o) { resolve({ status: this.statusCode, body: o }); return this; }, end() { resolve({ status: this.statusCode, body: null }); return this; } };
+    Promise.resolve(handler(vreq, vres)).catch(err => resolve({ status: 500, body: { error: err.message } }));
+  }).then(out => {
+    route.fulfill({ status: out.status, contentType: 'application/json', body: JSON.stringify(out.body) }).catch(() => {});
+    return out;
+  });
+}
+
+let browser = null, BASE = '';
+/** Every read of `key` answered only once the function returned is called. */
+function hold(ctl, key) {
+  let release;
+  ctl.held = ctl.held || {};
+  ctl.held[key] = new Promise(r => { release = r; });
+  return () => { delete ctl.held[key]; release(); };
+}
+/**
+ * The page opened. `ctl`, changed by the test as it goes, keyed by 'trucking'
+ * for the trucking entries and by data key otherwise: `fail`, reads answered
+ * 503; `held`, reads answered only once released (hold); `answerPut`, saves
+ * answered so instead of stored; `dropPut`, the next save never reaching the
+ * server. `wait` false: returned as soon as the page is open, not once it has
+ * loaded.
+ */
+async function openPage(file, cfg, ctl, wait = true) {
+  ctl.fail = ctl.fail || new Set();
+  ctl.held = ctl.held || {};
+  ctl.answerPut = ctl.answerPut || {};
+  ctl.dropPut = ctl.dropPut || new Set();
+  const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US' });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(8000);   // a control that is not there fails the scenario soon
+  const errors = [], log = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('dialog', d => d.accept().catch(() => {}));
+  await page.addInitScript(({ user, division }) => {
+    localStorage.setItem('fct_token', user.username);
+    localStorage.setItem('fct_user', JSON.stringify(user));
+    localStorage.setItem('fct_division', division);
+    ['turf', 'paving', 'kiewit', 'personal'].forEach(d => sessionStorage.setItem('fct_mathis_nudge_' + d, '1'));
+    // The polls are run by hand here.
+    const every = window.setInterval;
+    window.setInterval = (fn, ms, ...rest) => (ms >= 60000 ? 0 : every(fn, ms, ...rest));
+  }, { user: USER, division: cfg.division });
+  await page.route('**/api/**', async route => {
+    const rq = route.request(), url = new URL(rq.url()), p = url.pathname, m = rq.method();
+    const q = Object.fromEntries(url.searchParams);
+    const headers = Object.assign({}, rq.headers());
+    const json = (b, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
+    const key = p === '/api/trucking' ? 'trucking' : p.startsWith('/api/data/') ? decodeURIComponent(p.slice('/api/data/'.length)) : null;
+    if (key !== null) {
+      const e = { m, key, t: Date.now(), force: q.force === '1', status: 0 };
+      log.push(e);
+      if (m === 'GET' && ctl.fail.has(key)) { e.status = 503; e.done = Date.now(); return json({ error: 'Database error', detail: 'test: this read fails' }, 503); }
+      if (m === 'GET' && ctl.held[key]) await ctl.held[key];
+      if (m === 'PUT' && ctl.dropPut.has(key)) { ctl.dropPut.delete(key); e.status = -1; e.done = Date.now(); return route.abort('failed').catch(() => {}); }
+      if (m === 'PUT' && ctl.answerPut[key]) { const a = ctl.answerPut[key]; e.status = a.status; e.answer = a.body; e.done = Date.now(); return json(a.body, a.status); }
+      const out = await viaHandler(key === 'trucking' ? H.trucking : H.data, route, key === 'trucking' ? q : { ...q, key }, headers);
+      e.status = out.status; e.answer = out.body; e.done = Date.now();
+      return;
+    }
+    if (p === '/api/daily-rows') return viaHandler(H.rows, route, q, headers);
+    if (p === '/api/bid-items')  return viaHandler(H.bid, route, q, headers);
+    if (p === '/api/purchase-orders') return json(m === 'GET' ? { purchaseOrders: [], updatedAt: null } : { ok: true });
+    if (p === '/api/deadlines') return json(m === 'GET' ? { deadlines: [] } : { ok: true });
+    if (p === '/api/job-overtime') return json({ jobs: {} });
+    if (p === '/api/projects') return json(m === 'GET' ? { projects: [] } : { ok: true });
+    return json({});
+  });
+  await page.goto(BASE + '/' + file, { timeout: 40000 });
+  if (wait) {
+    await page.waitForFunction(() => typeof _bootReady !== 'undefined', null, { timeout: 40000 });
+    await page.evaluate(() => _bootReady.then(() => true, () => true));
+    await quiet(log);
+  }
+  return { ctx, page, errors, log };
+}
+// No request for 1.5 s: the load and its follow-ups are in.
+async function quiet(log, ms = 1500) {
+  let last = -1;
+  await until(async () => { const n = log.length; const done = n === last; last = n; if (!done) await sleep(ms); return done; }, 60000);
+}
+const banner = page => page.evaluate(() => {
+  const b = document.getElementById('save-error-banner');
+  return b && b.style.display !== 'none' ? document.getElementById('save-error-msg').textContent : '';
+});
+const dismiss = page => page.evaluate(() => { const b = document.getElementById('save-error-banner'); if (b) b.style.display = 'none'; });
+const puts = (log, key, since = 0) => log.slice(since).filter(e => e.m === 'PUT' && e.key === key);
+const readOk = (log, key, since = 0) => log.slice(since).some(e => e.m === 'GET' && e.key === key && e.status === 200);
+const notLoaded = what => `⚠ The ${what} have not loaded from the server, so that change was not saved. The page is reading them again: make the change once they show.`;
+const NOT_SAVED = '⚠ The trucking change was not saved to the server. Make it again.';
+const TR_FAILED = 'The trucking entries could not be loaded from the server. The page is trying again.';
+const TR_LOADING = 'Loading trucking entries…';
+
+// The page's own controls.
+const ADD_TR = '#trucking-root button[onclick="addTR()"]';
+const trShown = page => page.$$eval('#trucking-root .del-btn[data-tab="trucking"][data-tr-id]', bs => [...new Set(bs.map(b => b.dataset.trId))]);
+const trBody = page => page.evaluate(() => ((document.querySelector('#trucking-root tbody') || {}).textContent || '').replace(/\s+/g, ' ').trim());
+async function openTab(page, tab) { await page.click(`.tab-btn[data-tab="${tab}"]`); await sleep(600); }
+/** + Add Person: from the CRM tab's Contacts, or, on a page that shows no CRM tab, the page's own function. */
+async function addPerson(page, cfg) {
+  if (cfg.noCrmTab) return page.evaluate(() => addCrmPerson());
+  await page.click('.tab-btn[data-tab="crm"]');
+  await page.click('.crm-sub-btn[data-crm-tab="people"]');
+  await sleep(300);
+  await page.click('#crm-people-root button[onclick="addCrmPerson()"]');
+}
+// A tab coming back into view runs the polls; nothing may hold the focus, or
+// they stand down.
+async function poll(page) {
+  await page.evaluate(() => {
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+}
+async function addTrucking(page, log) {
+  const mark = log.length;
+  await page.click(ADD_TR);
+  await until(() => puts(log, 'trucking', mark).some(e => e.done), 8000);
+  await sleep(300);
+  return puts(log, 'trucking', mark);
+}
+
+/**
+ * The trucking entries' read fails at open; the page's own retry reads them.
+ */
+async function truckingRetry(file, cfg) {
+  console.log(`\n[${file}: the trucking entries' read fails at open; the page reads them again]`);
+  await seed(cfg, [TR('t1', 1), TR('t2', 2), TR('t3', 3), TR('t4', 4)]);
+  const ctl = { fail: new Set(['trucking']) };
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+  try {
+    await openTab(page, 'trucking');
+    const body = await trBody(page);
+    assert('the Trucking tab says the entries could not be loaded and that the page is trying again', body.includes(TR_FAILED) && !/No trucking entries/.test(body), body);
+    let mark = log.length;
+    await page.click(ADD_TR);
+    await sleep(1000);
+    assert('+ New Entry sends nothing', puts(log, 'trucking', mark).length === 0, JSON.stringify(puts(log, 'trucking', mark).map(e => e.status)));
+    assert('… and the banner says the page is reading them again, to make the change once they show', await banner(page) === notLoaded('trucking entries'), await banner(page));
+    mark = log.length;
+    ctl.fail.delete('trucking');
+    // The page reads again 2, 5, 15 and 30 seconds apart.
+    assert('the page reads them again by itself', await until(() => readOk(log, 'trucking', mark), 40000));
+    assert('… and the banner is gone', await until(async () => (await banner(page)) === '', 3000), await banner(page));
+    assert('… and the tab shows the 4 stored, without its note', await until(async () => sameSet(await trShown(page), ['t1', 't2', 't3', 't4']), 5000)
+      && !(await trBody(page)).includes(TR_FAILED), JSON.stringify(await trShown(page)));
+    const sent = await addTrucking(page, log);
+    assert('… and + New Entry saves', sent.length === 1 && sent[0].status === 200, JSON.stringify(sent.map(e => [e.status, e.answer])));
+    assert('… with no banner', await banner(page) === '', await banner(page));
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    await ctx.close();
+  }
+}
+
+/**
+ * The contacts, the CRM companies and the trucking entries all fail to read at
+ * open: each banner goes when its own list loads, and stays when another does.
+ */
+async function bannerPerList(file, cfg) {
+  console.log(`\n[${file}: a banner goes when its own list loads, and stays when another does]`);
+  const P = cfg.prefix, PEOPLE = P + 'crm_people', COS = P + 'crm_companies';
+  await seed(cfg, [TR('t1', 1), TR('t2', 2)]);
+  const ctl = { fail: new Set(['trucking', PEOPLE, COS]) };
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+  try {
+    let mark = log.length;
+    await addPerson(page, cfg);
+    await sleep(1000);
+    assert('contacts not loaded: + Add Person sends nothing', puts(log, PEOPLE, mark).length === 0, JSON.stringify(puts(log, PEOPLE, mark).map(e => e.status)));
+    assert('… and the banner says the page is reading them again', await banner(page) === notLoaded('contacts'), await banner(page));
+    mark = log.length;
+    ctl.fail.delete(PEOPLE);
+    assert('the page reads the contacts again by itself', await until(() => readOk(log, PEOPLE, mark), 40000));
+    assert('… and the banner is gone', await until(async () => (await banner(page)) === '', 3000), await banner(page));
+    if (!cfg.full) return;
+
+    await openTab(page, 'trucking');
+    await page.click(ADD_TR);
+    await sleep(800);
+    assert('trucking entries not loaded: + New Entry says so', await banner(page) === notLoaded('trucking entries'), await banner(page));
+    mark = log.length;
+    ctl.fail.delete(COS);
+    await poll(page);
+    assert('the poll reads the CRM companies', await until(() => readOk(log, COS, mark), 10000));
+    await sleep(800);
+    assert('… and the banner about the trucking entries stays', await banner(page) === notLoaded('trucking entries'), await banner(page));
+    mark = log.length;
+    ctl.fail.delete('trucking');
+    await poll(page);
+    assert('the poll reads the trucking entries', await until(() => readOk(log, 'trucking', mark), 10000));
+    assert('… and the banner is gone', await until(async () => (await banner(page)) === '', 3000), await banner(page));
+    assert('… and the tab shows them, without its note', await until(async () => sameSet(await trShown(page), ['t1', 't2']), 5000)
+      && !(await trBody(page)).includes(TR_FAILED), JSON.stringify(await trShown(page)));
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    await ctx.close();
+  }
+}
+
+/**
+ * No trucking entries stored, and the read fails at open: once the poll reads
+ * the empty list, the tab says there are none.
+ */
+async function emptyOnPoll(file, cfg) {
+  console.log(`\n[${file}: no trucking entries stored; the poll reads them after a read that failed]`);
+  await seed(cfg, []);
+  const ctl = { fail: new Set(['trucking']) };
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+  try {
+    await openTab(page, 'trucking');
+    assert('the tab says the entries could not be loaded', (await trBody(page)).includes(TR_FAILED), await trBody(page));
+    const mark = log.length;
+    ctl.fail.delete('trucking');
+    await poll(page);
+    assert('the poll reads them', await until(() => readOk(log, 'trucking', mark), 10000));
+    assert('… and the tab says there are none, no longer that they could not be loaded',
+      await until(async () => /No trucking entries yet/.test(await trBody(page)) && !(await trBody(page)).includes(TR_FAILED), 5000), await trBody(page));
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    await ctx.close();
+  }
+}
+
+/**
+ * A loaded list: a trucking save answered 503, then one that never reaches
+ * the server, then one that lands.
+ */
+async function truckingSaveFails(file, cfg) {
+  console.log(`\n[${file}: trucking saves that fail, then one that lands]`);
+  await seed(cfg, [TR('t1', 1), TR('t2', 2)]);
+  const ctl = {};
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+  try {
+    await openTab(page, 'trucking');
+    await page.waitForSelector(ADD_TR, { timeout: 10000 });
+    ctl.answerPut.trucking = UNCHECKED;
+    let sent = await addTrucking(page, log);
+    delete ctl.answerPut.trucking;
+    assert('(control) the save is answered 503, as the server answers one it could not check', sent.length === 1 && sent[0].status === 503, JSON.stringify(sent.map(e => e.status)));
+    assert('… and the banner shows the server\'s words as they are, not that the edit was kept',
+      await banner(page) === '⚠ ' + UNCHECKED.body.detail, await banner(page));
+    if (!cfg.full) return;
+    ctl.dropPut.add('trucking');
+    sent = await addTrucking(page, log);
+    assert('(control) the next save never reaches the server', sent.length === 1 && sent[0].status === -1, JSON.stringify(sent.map(e => e.status)));
+    assert('… and the banner says the change was not saved, to make it again', await banner(page) === NOT_SAVED, await banner(page));
+    sent = await addTrucking(page, log);
+    assert('the next trucking save lands', sent.length === 1 && sent[0].status === 200, JSON.stringify(sent.map(e => [e.status, e.answer])));
+    assert('… and the banner is gone', await until(async () => (await banner(page)) === '', 3000), await banner(page));
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    await ctx.close();
+  }
+}
+
+/**
+ * The tab read 2 entries; someone else stored 10 more. Its add is refused: the
+ * banner stays while the page reads the 12, and goes once a save lands.
+ */
+async function refusalStays(file, cfg) {
+  console.log(`\n[${file}: a refused trucking save; the page reads the list again; the next save lands]`);
+  const TK = 'fct_trucking:' + cfg.division;
+  const T2 = [TR('s1', 1), TR('s2', 2)];
+  await seed(cfg, T2);
+  const { ctx, page, errors, log } = await openPage(file, cfg, {});
+  try {
+    const T12 = T2.concat(Array.from({ length: 10 }, (_, k) => TR('o' + (k + 1), 20 + k)));
+    await putKey(TK, T12);
+    await openTab(page, 'trucking');
+    await page.waitForSelector(ADD_TR, { timeout: 10000 });
+    let mark = log.length;
+    let sent = await addTrucking(page, log);
+    const first = sent[0] || {};
+    assert('(control) the server refuses the add as a wipe', first.status === 409 && first.answer && !!first.answer.wipe, JSON.stringify(sent.map(e => [e.status, e.answer])));
+    assert('… the page reads the 12 again and shows them', await until(async () => (await trShown(page)).length === 12, 8000) && readOk(log, 'trucking', mark),
+      JSON.stringify(await trShown(page)));
+    await sleep(500);
+    assert('… and the banner still shows the server\'s words: the add is still not saved',
+      !!(first.answer && first.answer.detail) && await banner(page) === '⚠ ' + first.answer.detail, await banner(page));
+    sent = await addTrucking(page, log);
+    assert('the same add, made again, is saved', sent.length === 1 && sent[0].status === 200, JSON.stringify(sent.map(e => [e.status, e.answer])));
+    assert('… and the banner is gone', await until(async () => (await banner(page)) === '', 3000), await banner(page));
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    await ctx.close();
+  }
+}
+
+/**
+ * The first trucking read is slow, and the Scale of Economy units' read (one
+ * every page waits for as it loads) slower still: the page has not finished
+ * loading when the trucking entries come.
+ */
+async function slowFirstRead(file, cfg) {
+  console.log(`\n[${file}: the Trucking tab opened while its first read is out]`);
+  await seed(cfg, [TR('t1', 1), TR('t2', 2), TR('t3', 3)]);
+  const ctl = {};
+  const releaseTrucking = hold(ctl, 'trucking'), releaseUnits = hold(ctl, cfg.prefix + 'soe_units');
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl, false);
+  try {
+    await page.waitForSelector('.tab-btn[data-tab="trucking"]', { timeout: 30000 });
+    await page.waitForFunction(() => typeof addTR === 'function' && typeof renderTruckingTab === 'function', null, { timeout: 30000 });
+    assert('(control) the trucking entries\' read has been asked for, and not answered', await until(() => log.some(e => e.m === 'GET' && e.key === 'trucking'), 15000)
+      && !readOk(log, 'trucking'));
+    await openTab(page, 'trucking');
+    const body = await trBody(page);
+    assert('the Trucking tab says the entries are loading, not that there are none', body.includes(TR_LOADING) && !/No trucking entries/.test(body), body);
+    releaseTrucking();
+    assert('(control) the trucking entries\' read is answered', await until(() => readOk(log, 'trucking'), 10000));
+    assert('(control) the page has not finished loading: the units\' read is still out', !readOk(log, cfg.prefix + 'soe_units'));
+    assert('… and the tab shows them as soon as they come', await until(async () => sameSet(await trShown(page), ['t1', 't2', 't3']), 3000)
+      && !(await trBody(page)).includes(TR_LOADING), JSON.stringify(await trShown(page)) + ' / ' + (await trBody(page)).slice(0, 120));
+    releaseUnits();
+    await page.evaluate(() => _bootReady.then(() => true, () => true));
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    releaseTrucking(); releaseUnits();
+    await ctx.close();
+  }
+}
+
+(async () => {
+  BASE = await new Promise(r => server.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + server.address().port)));
+  browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
+  try {
+    for (const [file, cfg] of Object.entries(PAGES)) {
+      if (ONLY.length && !ONLY.includes(file)) continue;
+      const scenarios = cfg.full
+        ? [truckingRetry, bannerPerList, emptyOnPoll, truckingSaveFails, refusalStays, slowFirstRead]
+        : [truckingRetry, bannerPerList, truckingSaveFails, slowFirstRead];
+      for (const scenario of scenarios) {
+        try { await scenario(file, cfg); }
+        catch (err) { failed++; console.error(`  ✗ ${file}: the scenario stopped: ${String(err && err.message || err).split('\n')[0]}`); }
+      }
+    }
+  } finally {
+    try { await browser.close(); } catch { /* closed */ }
+    try { await cleanUp(); } catch (err) { console.error('cleanup failed:', err.message); }
+    await pool.end();
+    server.close();
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();

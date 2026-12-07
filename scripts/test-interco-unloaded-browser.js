@@ -27,6 +27,11 @@
  *   - the page loaded 2 companies, another user stored 10 more, and the page
  *     adds one: the server refuses it, the page shows the server's words,
  *     does not send it again, and reads the list, showing the 12 stored;
+ *   - the same, but the read after the refusal fails: the companies count as
+ *     not loaded, so removing the refused company (which the page still
+ *     shows) sends nothing — sent, it was stored over the 12, erasing 10 —
+ *     and the page says why; once a read works, Manage Lists shows the 12,
+ *     the banner is gone, and the add made again is saved;
  *   - with the lists loaded, adding, editing and removing a company and
  *     changing a rate are saved as before.
  *
@@ -223,7 +228,10 @@ async function companyButton(t, name, cls) {
 }
 // The rest of what is saved with a rate, as stored.
 const otherRates = (v, except) => Object.fromEntries(['truck', 'labor', 'dust', 'quarryLabor', 'kiewitLabor'].filter(k => k !== except).map(k => [k, v && v[k]]));
+// The rates' words are as they were; the companies' say the page is reading
+// them again (and the banner goes once they have loaded).
 const NOT_LOADED = /have not loaded from the server, so that change was not saved\. Reload the page, then make it again\./;
+const CO_NOT_LOADED = /have not loaded from the server, so that change was not saved\. The page is reading them again: make the change once they show\./;
 
 (async () => {
   BASE = await new Promise(r => server.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + server.address().port)));
@@ -257,11 +265,10 @@ const NOT_LOADED = /have not loaded from the server, so that change was not save
     assert('adding a company sends nothing', puts(one.log, CO_KEY, mark).length === 0, JSON.stringify(puts(one.log, CO_KEY, mark).map(e => [e.status, names(e.value)])));
     assert('  the stored companies are as they were', same(await getKey(CO_KEY), TWO()), JSON.stringify(names(await getKey(CO_KEY))));
     assert('  the page says why, without saying the change was kept',
-      /The companies have not loaded/.test(await banner(p)) && NOT_LOADED.test(await banner(p)) && !/kept locally/i.test(await banner(p)), await banner(p));
+      /The companies have not loaded/.test(await banner(p)) && CO_NOT_LOADED.test(await banner(p)) && !/kept locally/i.test(await banner(p)), await banner(p));
     assert('  and the form keeps the company, saying it was not saved',
       await box(p, 'coNameInput') === 'Nu Logistics' && /Not saved/.test(await p.textContent('#coFormResult')),
       `${await box(p, 'coNameInput')} / ${await p.textContent('#coFormResult')}`);
-    await hideBanner(p);
 
     // ── The reads answer again ───────────────────────────────────────────────
     console.log('\n[the reads answer again]');
@@ -274,6 +281,7 @@ const NOT_LOADED = /have not loaded from the server, so that change was not save
     await until(async () => (await listShown(p)).length === 2, 3000);
     assert('the companies poll completes the load, a box having the focus: Manage Lists shows the 2 stored',
       /have not loaded/.test(before) && same(await listShown(p), ['Alpha Energy', 'Beta Gas']), `${before} -> ${(await listShown(p)).join(', ')}`);
+    assert('  and the banner saying they had not loaded is gone', (await banner(p)) === '', await banner(p));
     // The page reads again 2, 5, 15 and 30 seconds apart: the longest gap is waited out.
     const back = await until(async () => (await box(p, 'ciTruckRate')) === '130', 60000);
     assert('the page reads the rates again by itself, soon: the boxes show the stored rates, the UB rate the dust settings\'',
@@ -404,6 +412,49 @@ const NOT_LOADED = /have not loaded from the server, so that change was not save
     assert('the page shows no save error', (await banner(p3)) === '', await banner(p3));
     assert('no page errors', three.errors.length === 0, three.errors.join(' | '));
     await three.ctx.close();
+
+    // ── The read after a refused save fails ─────────────────────────────────
+    console.log('\n[the page loaded 2 companies; another user stored 10 more; the read after the refused add fails]');
+    await cleanUp();
+    await putKey(CO_KEY, TWO());
+    await putKey(RATES_KEY, RATES());
+    const four = await openPage();
+    const p4 = four.page;
+    await manageLists(four);
+    assert('(control) Manage Lists shows the 2 stored', same(await listShown(p4), ['Alpha Energy', 'Beta Gas']), (await listShown(p4)).join(', '));
+    await putKey(CO_KEY, TWELVE);
+    four.ctl.fail.add(CO_KEY);
+    mark = four.log.length;
+    await addCompany(four, 'Nu Logistics');
+    const readFailed = () => four.log.slice(mark).some(e => e.m === 'GET' && e.key === CO_KEY && e.status === 503);
+    await until(() => puts(four.log, CO_KEY, mark).some(e => e.status !== null) && readFailed(), 8000);
+    const refusedAdd = puts(four.log, CO_KEY, mark);
+    assert('(control) the add is refused by the server (409, as a wipe), and the read after it fails',
+      refusedAdd.length === 1 && refusedAdd[0].status === 409 && Boolean(refusedAdd[0].answer && refusedAdd[0].answer.wipe) && readFailed(),
+      JSON.stringify(four.log.slice(mark).map(e => [e.m, e.key, e.status])));
+    await sleep(500);
+    mark = four.log.length;
+    const removed = await companyButton(four, 'Nu Logistics', '.btn-co-del');
+    await sleep(1500);
+    assert('removing the refused company, still shown, sends nothing', removed && puts(four.log, CO_KEY, mark).length === 0,
+      `${removed ? 'Remove clicked' : 'no Remove shown'}: ${JSON.stringify(puts(four.log, CO_KEY, mark).map(e => [e.status, names(e.value)]))}`);
+    assert('  the page says the companies have not loaded, without saying the change was kept',
+      CO_NOT_LOADED.test(await banner(p4)) && !/kept locally/i.test(await banner(p4)), await banner(p4));
+    assert('  and the 12 stored are as the other user left them', same(await getKey(CO_KEY), TWELVE), JSON.stringify(names(await getKey(CO_KEY))));
+    four.ctl.fail.clear();
+    // The page reads again 2, 5, 15 and 30 seconds apart.
+    const all12 = await until(async () => (await listShown(p4)).length === 12, 40000);
+    assert('once a read works, Manage Lists, left open, shows the 12', all12 && same(await listShown(p4), names(TWELVE)), (await listShown(p4)).join(', ') || await listText(p4));
+    assert('  the banner saying they had not loaded is gone', await until(async () => (await banner(p4)) === '', 3000), await banner(p4));
+    assert('  and nothing was erased', same(await getKey(CO_KEY), TWELVE), JSON.stringify(names(await getKey(CO_KEY))));
+    mark = four.log.length;
+    await addCompany(four, 'Nu Logistics');
+    await until(() => puts(four.log, CO_KEY, mark).some(e => e.status !== null), 8000);
+    assert('the add, made again, is saved, the 12 kept', puts(four.log, CO_KEY, mark).length === 1 && puts(four.log, CO_KEY, mark)[0].status === 200
+      && same(names(await getKey(CO_KEY)), names(TWELVE).concat('Nu Logistics')), JSON.stringify(names(await getKey(CO_KEY))));
+    assert('the page shows no save error', (await banner(p4)) === '', await banner(p4));
+    assert('no page errors', four.errors.length === 0, four.errors.join(' | '));
+    await four.ctx.close();
   } finally {
     await cleanUp().catch(() => {});
     await browser.close().catch(() => {});

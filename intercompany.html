@@ -1383,8 +1383,11 @@
     /** Show the save-error banner. `customMsg` lets backend conflict
      *  detail (e.g. the bulk-wipe protection's response body) flow
      *  through to the user. `keptLocally` false: nothing was kept (a save
-     *  refused as a wipe, or one never sent), so the banner does not say so. */
-    function _showSaveError(isAuth, customMsg, keptLocally = true) {
+     *  refused as a wipe, or one never sent), so the banner does not say so.
+     *  `list`: the key of the list the banner is about, when it is about one;
+     *  it is taken down once that list's next save lands, and, when it says
+     *  the list has not loaded (`untilLoaded`), once it has (_saveErrorCleared). */
+    function _showSaveError(isAuth, customMsg, keptLocally = true, list = '', untilLoaded = false) {
       const banner = document.getElementById('save-error-banner');
       if (!banner) return;
       const msgEl = document.getElementById('save-error-msg');
@@ -1399,13 +1402,29 @@
         if (msgEl) msgEl.textContent = '⚠ Changes could not be saved to the server. Your edits are kept locally.';
         if (link)  link.hidden = true;
       }
+      banner.dataset.list = list || '';
+      banner.dataset.untilLoaded = untilLoaded ? '1' : '';
       banner.style.display = '';
+    }
+
+    // The banner, while it still says what it was shown to say about `list`,
+    // is taken down once what it said no longer holds: that list's save has
+    // landed, or (`loaded`) the list it said had not loaded has. A refusal
+    // stays up when its list is read again: the change it names is still not
+    // saved. A banner about another list, or about none, stays.
+    function _saveErrorCleared(list, loaded = false) {
+      const banner = document.getElementById('save-error-banner');
+      if (!banner || banner.style.display === 'none' || !list || banner.dataset.list !== list) return;
+      if (loaded && banner.dataset.untilLoaded !== '1') return;
+      banner.style.display = 'none';
     }
 
     /** Standard error handler for a PUT response — surfaces 409 conflict
      *  detail and 401 auth issues via the save-error banner. */
     async function _handleSaveResponse(r, fallbackLabel, opts = {}) {
-      if (r.ok) return;
+      // `opts.list`: the key of the list saved, whose banner a save that
+      // landed takes down (_saveErrorCleared).
+      if (r.ok) { _saveErrorCleared(opts.list); return; }
       console.warn(`[${fallbackLabel}] PUT failed: HTTP ${r.status}`);
       if (r.status === 409) {
         let detail = 'A save was refused to prevent accidental data loss.';
@@ -1417,7 +1436,7 @@
         let kept = true;
         let wipe = false;
         try { const j = await r.json(); if (j && j.detail) detail = j.detail; if (j && j.error === 'Reload') kept = false; wipe = !!(j && j.wipe); } catch {}
-        _showSaveError(false, detail, kept);
+        _showSaveError(false, detail, kept, opts.list);
         if (wipe && typeof opts.onWipeRefused === 'function') {
           try { opts.onWipeRefused(); } catch (err) { console.warn(`[${fallbackLabel}] read after the refused save failed:`, err.message); }
         }
@@ -1428,7 +1447,7 @@
       if (r.status === 503) {
         let detail = null;
         try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
-        if (detail) { _showSaveError(false, detail); return; }
+        if (detail) { _showSaveError(false, detail, true, opts.list); return; }
       }
       _showSaveError(r.status === 401);
     }
@@ -1569,6 +1588,7 @@
         const { value } = await r.json();
         icCompanies = Array.isArray(value) ? value : [];
         icCompaniesLoaded = true;
+        _saveErrorCleared(IC_COMPANIES_KEY, true);
         return true;
       } catch (err) {
         console.warn('[companies] read failed:', err.message);
@@ -1594,11 +1614,11 @@
 
     // A change to the companies refused because they have not loaded from the
     // server. Nothing was kept, so the banner does not say it was; they are
-    // read again.
+    // read again, and the banner is taken down once they have loaded.
     function _companiesNotLoaded() {
       console.warn('[companies] not saved: not loaded from the server yet');
       _showSaveError(false, 'The companies have not loaded from the server, so that change was not saved. ' +
-        'Reload the page, then make it again.', false);
+        'The page is reading them again: make the change once they show.', false, IC_COMPANIES_KEY, true);
       _icRetryRead('companies', _loadCompaniesLate);
     }
 
@@ -1609,6 +1629,10 @@
     async function _companiesWipeRefused() {
       const result = document.getElementById('coFormResult');
       if (result) result.textContent = '';
+      // Not loaded until that read lands: until then no change to them is
+      // sent, and a read that fails is tried again (loadCompanies) and by the
+      // poll, rather than the page's wrong list being taken for the stored one.
+      icCompaniesLoaded = false;
       if (await loadCompanies()) _redrawCoListIfOpen();
     }
 
@@ -1625,7 +1649,7 @@
       };
       if (opts.keepalive) init.keepalive = true;
       fetch(`${API_BASE}/data/${IC_COMPANIES_KEY}`, init)
-        .then(r => { _pendingCompaniesSave = false; return _handleSaveResponse(r, 'companies', { onWipeRefused: _companiesWipeRefused }); })
+        .then(r => { _pendingCompaniesSave = false; return _handleSaveResponse(r, 'companies', { onWipeRefused: _companiesWipeRefused, list: IC_COMPANIES_KEY }); })
         .catch(() => _showSaveError(false));
     }
 
@@ -5461,6 +5485,7 @@
           if (!icCompaniesLoaded) {
             icCompanies = incoming;
             icCompaniesLoaded = true;
+            _saveErrorCleared(IC_COMPANIES_KEY, true);
             _redrawCoListIfOpen();
             return;
           }

@@ -239,7 +239,7 @@ const banner = page => page.evaluate(() => {
 });
 const dismiss = page => page.evaluate(() => { const b = document.getElementById('save-error-banner'); if (b) b.style.display = 'none'; });
 const puts = (log, key, since = 0) => log.slice(since).filter(e => e.m === 'PUT' && e.key === key);
-const notLoaded = what => `⚠ The ${what} have not loaded from the server, so that change was not saved. Reload the page, then make it again.`;
+const notLoaded = what => `⚠ The ${what} have not loaded from the server, so that change was not saved. The page is reading them again: make the change once they show.`;
 const storedIds = async key => ((await getKey(key)) || []).map(e => e && e.id);
 
 // The page's own controls.
