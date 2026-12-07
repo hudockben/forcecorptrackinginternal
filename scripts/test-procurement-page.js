@@ -223,8 +223,8 @@ console.log('\n[tracker.html — wiring]');
         && /_flushPendingProjectSaves\(\{ keepalive: false \}\);/.test(requireFn(SRC, 'closeBidView')));
     assert('  the renamed lines never go ahead of the whole-job save as the page closes (their keepalive saves would crowd it out)',
       !/_bidRenamedLines/.test(flush.replace(/_putProjectThenRenamedLines/g, '')) && !/_doBidItemPut\(id, bi/.test(flush));
-    assert('apiPut answers true once a save has landed, false when it failed',
-      /if \(r\.ok\) return true;/.test(requireFn(SRC, 'apiPut')) && (requireFn(SRC, 'apiPut').match(/return false;/g) || []).length === 3);
+    // What apiPut answers, which the whole-job save waits on, is run rather
+    // than read off the source: runApiPutChecks() below.
   }
 
   const pollAll = requireFn(SRC, '_pollAll');
@@ -535,11 +535,46 @@ const JOB = {
   }
 
   await runRenameFlushChecks();
+  await runApiPutChecks();
   await runRealDocumentsChecks();
 
   console.log(`\n${failed === 0 ? '✓' : '✗'} ${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 })().catch(err => { console.error(err); process.exit(1); });
+
+/**
+ * apiPut's answer: the whole-job save sends the renamed lines only once it
+ * says the save has landed (_putProjectThenRenamedLines). True then, false
+ * however the save failed, each failure shown once, and never a rejection.
+ * Run against every way the server can answer. Counting the source's
+ * `return false;` broke when the wipe guard added a failure (503: the save
+ * could not be checked against what is stored) that answers false, as it
+ * should.
+ */
+async function runApiPutChecks() {
+  console.log('\n[apiPut: what a save answers]');
+  const src = requireFn(SRC, 'apiPut');
+  const reply = (status, body) => () => Promise.resolve({ ok: status >= 200 && status < 300, status, json: async () => body });
+  const cases = [
+    ['a save that landed', reply(200, {}), true],
+    ['refused: the page is out of date (409 Reload)', reply(409, { error: 'Reload', detail: 'Reload the page' }), false],
+    ['refused as a wipe (409)', reply(409, { error: 'Conflict', wipe: true, detail: 'It would erase most of the list' }), false],
+    ['not checked against what is stored (503)', reply(503, { error: 'Unavailable', detail: 'Try again' }), false],
+    ['a 503 with no reason', reply(503, {}), false],
+    ['signed out (401)', reply(401, {}), false],
+    ['a server error (500)', reply(500, { error: 'Server error' }), false],
+    ['no connection', () => Promise.reject(new Error('Failed to fetch')), false],
+  ];
+  for (const [label, fetchStub, want] of cases) {
+    const shown = [];
+    const apiPut = new Function('fetch', 'API_BASE', 'fctToken', '_keepaliveTake', '_showSaveError', 'console',
+      `${src}\nreturn apiPut;`)(fetchStub, '/api', 'tok', () => null, (...a) => shown.push(a), { warn() {} });
+    let got;
+    try { got = await apiPut('fct_project_j1', { id: 'j1' }); } catch (err) { got = `rejected (${err.message})`; }
+    assert(want ? `true for ${label}, nothing shown` : `false for ${label}, the failure shown once`,
+      got === want && shown.length === (want ? 0 : 1), `answered ${JSON.stringify(got)}, shown ${JSON.stringify(shown)}`);
+  }
+}
 
 /**
  * A section renamed, then the bid page's Send to Procurement at once: the
