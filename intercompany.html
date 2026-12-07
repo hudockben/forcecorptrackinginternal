@@ -1293,6 +1293,14 @@
     }
     initRateInputs();
 
+    // True once the rates have been read from the server, with the dust UB rate
+    // they start from. Until then the boxes hold this browser's last copy or
+    // the defaults, and the first keystroke saved all six of those over the
+    // stored rates. Rate saves are refused until both reads have answered.
+    let icRatesLoaded = false;
+
+    // Resolves true once the rates have loaded. A read that failed leaves the
+    // rates as they were and, with none loaded yet, they are read again shortly.
     async function loadRates() {
       try {
         const [ratesRes, dustRes] = await Promise.all([
@@ -1334,14 +1342,49 @@
           }
         }
 
+        if (ratesRes.ok && dustRes.ok) icRatesLoaded = true;
         initRateInputs();
       } catch { /* keep localStorage fallback values */ }
+      if (!icRatesLoaded) _icRetryRead('rates', _loadRatesLate);
+      return icRatesLoaded;
+    }
+
+    // The read made again after one failed (_icRetryRead): once the rates have
+    // loaded, the open tab is drawn again with them.
+    async function _loadRatesLate() {
+      if (icRatesLoaded) return true;
+      if (!(await loadRates())) return false;
+      _icRedrawOpenTab();
+      return true;
+    }
+
+    // A rate change refused because the rates have not loaded from the server.
+    // Nothing was kept, so the banner does not say it was; they are read again.
+    function _ratesNotLoaded() {
+      console.warn('[rates] not saved: not loaded from the server yet');
+      _showSaveError(false, 'The IC rates have not loaded from the server, so that change was not saved. ' +
+        'Reload the page, then make it again.', false);
+      _icRetryRead('rates', _loadRatesLate);
+    }
+
+    // The open tab drawn again once what it is drawn from has loaded late,
+    // unless it has not been drawn yet (its own load draws it) or a box in it
+    // has the focus, which a redraw would take away.
+    function _icRedrawOpenTab() {
+      const btn = document.querySelector('.tab-btn.active');
+      const tab = btn ? btn.dataset.tab : '';
+      const draw = { dashboard: [renderDashboard, 'dashBody'], 'company-info': [renderCompanyInfo, 'ciBody'],
+                     analytics: [renderAnalytics, 'analyticsBody'] }[tab];
+      const body = draw && document.getElementById(draw[1]);
+      if (!body || !icEntriesLoaded || body.contains(document.activeElement)) return;
+      draw[0]();
     }
 
     /** Show the save-error banner. `customMsg` lets backend conflict
      *  detail (e.g. the bulk-wipe protection's response body) flow
-     *  through to the user. */
-    function _showSaveError(isAuth, customMsg) {
+     *  through to the user. `keptLocally` false: nothing was kept (a save
+     *  refused as a wipe, or one never sent), so the banner does not say so. */
+    function _showSaveError(isAuth, customMsg, keptLocally = true) {
       const banner = document.getElementById('save-error-banner');
       if (!banner) return;
       const msgEl = document.getElementById('save-error-msg');
@@ -1350,7 +1393,7 @@
         if (msgEl) msgEl.textContent = '⚠ Your session has expired — changes could not be saved. Your edits are kept locally.';
         if (link)  link.hidden = false;
       } else if (customMsg) {
-        if (msgEl) msgEl.textContent = '⚠ ' + customMsg + ' Your edits are kept locally.';
+        if (msgEl) msgEl.textContent = '⚠ ' + customMsg + (keptLocally ? ' Your edits are kept locally.' : '');
         if (link)  link.hidden = true;
       } else {
         if (msgEl) msgEl.textContent = '⚠ Changes could not be saved to the server. Your edits are kept locally.';
@@ -1361,16 +1404,59 @@
 
     /** Standard error handler for a PUT response — surfaces 409 conflict
      *  detail and 401 auth issues via the save-error banner. */
-    async function _handleSaveResponse(r, fallbackLabel) {
+    async function _handleSaveResponse(r, fallbackLabel, opts = {}) {
       if (r.ok) return;
       console.warn(`[${fallbackLabel}] PUT failed: HTTP ${r.status}`);
       if (r.status === 409) {
         let detail = 'A save was refused to prevent accidental data loss.';
-        try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch {}
-        _showSaveError(false, detail);
+        // 'Reload' with `wipe`: refused as a save that would erase stored
+        // entries this page does not have (api/lib/wipe-guard.js). Nothing
+        // was kept, so the banner does not say it was, and a caller that
+        // passed onWipeRefused reads its list again, so the screen shows
+        // what is stored rather than an entry that was not saved.
+        let kept = true;
+        let wipe = false;
+        try { const j = await r.json(); if (j && j.detail) detail = j.detail; if (j && j.error === 'Reload') kept = false; wipe = !!(j && j.wipe); } catch {}
+        _showSaveError(false, detail, kept);
+        if (wipe && typeof opts.onWipeRefused === 'function') {
+          try { opts.onWipeRefused(); } catch (err) { console.warn(`[${fallbackLabel}] read after the refused save failed:`, err.message); }
+        }
         return;
       }
+      // 503 with a reason: the server could not check the save against what
+      // is stored, so it saved nothing (api/lib/wipe-guard.js).
+      if (r.status === 503) {
+        let detail = null;
+        try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
+        if (detail) { _showSaveError(false, detail); return; }
+      }
       _showSaveError(r.status === 401);
+    }
+
+    /**
+     * A list whose read failed is read again soon, then less often (2, 5, 15
+     * and 30 seconds later) until it has loaded, as on the job pages; the
+     * companies' 60-second poll keeps trying after that. `load` reads it and
+     * resolves to true once it has loaded. One series at a time per `name`,
+     * including while its read is out; a call after one ran out starts another
+     * (a save refused because its list has not loaded asks for one).
+     */
+    const _IC_RETRY_MS = [2000, 5000, 15000, 30000];
+    const _icRetries = {};
+    function _icRetryRead(name, load) {
+      if (_icRetries[name]) return;
+      const t = _icRetries[name] = { n: 0 };
+      const next = () => {
+        if (t.n >= _IC_RETRY_MS.length || !localStorage.getItem('fct_token')) { delete _icRetries[name]; return; }
+        setTimeout(async () => {
+          t.n++;
+          let loaded = false;
+          try { loaded = await load(); } catch (err) { console.warn(`[${name}] read failed again:`, err.message); }
+          if (loaded) delete _icRetries[name];
+          else next();
+        }, _IC_RETRY_MS[t.n]);
+      };
+      next();
     }
 
     // Track the latest payload so the unload flush can re-fire any save
@@ -1378,6 +1464,9 @@
     // race with page navigation otherwise.
     let _pendingRatesPayload = null;
     function saveRates(opts = {}) {
+      // All six are saved at once: before they have loaded, that would put
+      // this browser's old copy or the defaults over the stored rates.
+      if (!icRatesLoaded) { _ratesNotLoaded(); return; }
       const payload = {
         truck: icTruckRate, labor: icLaborRate,
         dust: icDustRate, ub: icUbRate,
@@ -1403,6 +1492,9 @@
     }
 
     function onRateChange() {
+      // Refused until the rates have loaded (saveRates); the rates in use stay
+      // as they are, and the boxes show the stored ones once those are in.
+      if (!icRatesLoaded) { _ratesNotLoaded(); return; }
       icTruckRate       = parseFloat(document.getElementById('ciTruckRate').value)       || 0;
       icLaborRate       = parseFloat(document.getElementById('ciLaborRate').value)       || 0;
       icDustRate        = parseFloat(document.getElementById('ciDustRate').value)        || 0;
@@ -1454,24 +1546,77 @@
     // ── Data ────────────────────────────────────────────────────
     const IC_COMPANIES_KEY = 'fct_intercompany_companies';
     let icCompanies = [];
+    // True once the companies have been read from the server. Until then
+    // icCompanies is an empty stand-in: a read that failed showed "No
+    // companies yet", and the next add saved a list of that one company over
+    // all of them. Adding, editing and removing are refused until a read has
+    // answered (tried again shortly, and by the 60-second poll).
+    let icCompaniesLoaded = false;
 
     function esc(s) { return String(s || '').replace(/"/g, '&quot;'); }
     function escT(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
     function uid()  { return Date.now().toString(36) + Math.random().toString(36).slice(2); }
 
+    // Resolves true when the read answered. One that failed keeps the list an
+    // earlier read gave, never an empty one in its place; with none loaded
+    // yet, the companies are read again shortly.
     async function loadCompanies() {
       try {
         const r = await fetch(`${API_BASE}/data/${IC_COMPANIES_KEY}`, {
           headers: { Authorization: `Bearer ${token}` }
         });
-        if (!r.ok) return;
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const { value } = await r.json();
         icCompanies = Array.isArray(value) ? value : [];
-      } catch { icCompanies = []; }
+        icCompaniesLoaded = true;
+        return true;
+      } catch (err) {
+        console.warn('[companies] read failed:', err.message);
+        if (!icCompaniesLoaded) _icRetryRead('companies', _loadCompaniesLate);
+        return false;
+      }
+    }
+
+    // The read made again after one failed (_icRetryRead; the poll below
+    // completes a load too): once the companies have loaded, Manage Lists
+    // shows them.
+    async function _loadCompaniesLate() {
+      if (icCompaniesLoaded) return true;
+      if (!(await loadCompanies())) return false;
+      _redrawCoListIfOpen();
+      return true;
+    }
+
+    function _redrawCoListIfOpen() {
+      const backdrop = document.getElementById('listsBackdrop');
+      if (backdrop && backdrop.classList.contains('open')) renderCoList();
+    }
+
+    // A change to the companies refused because they have not loaded from the
+    // server. Nothing was kept, so the banner does not say it was; they are
+    // read again.
+    function _companiesNotLoaded() {
+      console.warn('[companies] not saved: not loaded from the server yet');
+      _showSaveError(false, 'The companies have not loaded from the server, so that change was not saved. ' +
+        'Reload the page, then make it again.', false);
+      _icRetryRead('companies', _loadCompaniesLate);
+    }
+
+    // A save the server refused as one that would erase stored companies this
+    // page does not have (api/lib/wipe-guard.js): it is not sent again. The
+    // companies are read again, so the list shows what is stored rather than
+    // the one just added.
+    async function _companiesWipeRefused() {
+      const result = document.getElementById('coFormResult');
+      if (result) result.textContent = '';
+      if (await loadCompanies()) _redrawCoListIfOpen();
     }
 
     let _pendingCompaniesSave = false;
     function saveCompanies(opts = {}) {
+      // Never before the companies have loaded: the page holds none of them,
+      // and the list it sent would replace them all.
+      if (!icCompaniesLoaded) { _companiesNotLoaded(); return; }
       _pendingCompaniesSave = true;
       const init = {
         method: 'PUT',
@@ -1480,7 +1625,7 @@
       };
       if (opts.keepalive) init.keepalive = true;
       fetch(`${API_BASE}/data/${IC_COMPANIES_KEY}`, init)
-        .then(r => { _pendingCompaniesSave = false; return _handleSaveResponse(r, 'companies'); })
+        .then(r => { _pendingCompaniesSave = false; return _handleSaveResponse(r, 'companies', { onWipeRefused: _companiesWipeRefused }); })
         .catch(() => _showSaveError(false));
     }
 
@@ -1519,6 +1664,10 @@
     // ── Render company list ─────────────────────────────────────
     function renderCoList() {
       const body = document.getElementById('coListBody');
+      if (!icCompaniesLoaded) {
+        body.innerHTML = `<div class="co-empty">The companies have not loaded from the server yet.</div>`;
+        return;
+      }
       if (!icCompanies.length) {
         body.innerHTML = `<div class="co-empty">No companies yet — add one below.</div>`;
         return;
@@ -1557,6 +1706,14 @@
         result.textContent = 'Company name is required.';
         return;
       }
+      // Refused until the companies have loaded (saveCompanies). The form
+      // keeps what was typed, to be saved once they have.
+      if (!icCompaniesLoaded) {
+        _companiesNotLoaded();
+        result.style.color = '#ef4444';
+        result.textContent = 'Not saved: the companies have not loaded yet.';
+        return;
+      }
 
       const divisions = ['trucking', 'dust', 'quarry', 'turf'].filter(d =>
         document.getElementById(`co-div-${d}`).checked
@@ -1593,6 +1750,8 @@
     }
 
     function deleteCompany(id) {
+      // As for an add (saveCompany): not before the companies have loaded.
+      if (!icCompaniesLoaded) { _companiesNotLoaded(); return; }
       const co = icCompanies.find(c => c.id === id);
       if (!co) return;
       if (!confirm(`Remove "${co.name}"?`)) return;
@@ -5297,6 +5456,14 @@
           if (!r.ok) return;
           const { value } = await r.json();
           const incoming = Array.isArray(value) ? value : [];
+          // A read that answers completes a load that failed (loadCompanies),
+          // whatever has the focus: the page held no list to keep.
+          if (!icCompaniesLoaded) {
+            icCompanies = incoming;
+            icCompaniesLoaded = true;
+            _redrawCoListIfOpen();
+            return;
+          }
           if (JSON.stringify(incoming) === JSON.stringify(icCompanies)) return;
           // Skip while the user is editing the company list — otherwise
           // their unsaved typing would be replaced by the server snapshot.

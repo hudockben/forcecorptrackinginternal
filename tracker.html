@@ -44723,6 +44723,16 @@ let _luciusSortCol        = 'name';
 let _luciusSortAsc        = true;
 let _luciusView           = 'map';    // 'map' | 'split' | 'list'
 let _luciusSavedLocations = [];
+// True once the saved locations have been read from the server. A read that
+// failed was taken for none saved: the select offered nothing, and the next
+// ＋ Save stored a list of the one new location over every one there was.
+// Until then ＋ Save is refused (_luciusSaveLocations).
+let _luciusLocationsLoaded = false;
+// True once the fields cache has been read from the server. A read that failed
+// was taken for an empty cache: a scan then saved only the fields it found,
+// and every other field, with the status someone set on it, was gone. Until
+// then nothing saves the cache (_luciusSaveCache).
+let _luciusCacheLoaded    = false;
 
 // ── Config load / save ────────────────────────────────────────
 async function _luciusLoadConfig() {
@@ -44739,28 +44749,58 @@ async function _luciusSaveConfig() {
 }
 
 // ── Saved locations ───────────────────────────────────────────
+// Read each time the tab is opened. A read that failed keeps what an earlier
+// one read; with none read yet, the locations are read again shortly.
 async function _luciusLoadLocations() {
-  try {
-    const d = await apiGet(LUCIUS_LOCATIONS_KEY);
-    _luciusSavedLocations = Array.isArray(d) ? d : [];
-  } catch { _luciusSavedLocations = []; }
+  if (!(await _luciusReadLocations())) _luciusRetryLocations();
+}
+
+// Read again after 2, 5, 15 and 30 seconds, until they have loaded: by those
+// reads, or by opening the tab again (then nothing more is read).
+function _luciusRetryLocations() {
+  _retryUnloadedRead('lucius-locations', () => _luciusLocationsLoaded || _luciusReadLocations());
+}
+
+// One read of the saved locations, drawn into the select. True once they have
+// loaded, by this read or an earlier one (a read that answers with nothing
+// stored is none saved). Also how a save the server refused as one that would
+// erase them is followed, so the select shows what is stored.
+async function _luciusReadLocations() {
+  const got = await apiGetChecked(LUCIUS_LOCATIONS_KEY);
+  if (got.ok) {
+    _luciusSavedLocations = Array.isArray(got.value) ? got.value : [];
+    _luciusLocationsLoaded = true;
+  }
   _luciusRenderLocationDropdown();
+  return _luciusLocationsLoaded;
 }
 
 async function _luciusSaveLocations() {
-  try { await apiPut(LUCIUS_LOCATIONS_KEY, _luciusSavedLocations); } catch {}
+  // The page holds none of the saved locations yet: the list it would save
+  // replaces them all.
+  if (!_luciusLocationsLoaded) { _luciusLocationsUnloaded(); return; }
+  try { await apiPut(LUCIUS_LOCATIONS_KEY, _luciusSavedLocations, { onWipeRefused: _luciusReadLocations }); } catch {}
+}
+
+function _luciusLocationsUnloaded() {
+  _unloadedSaveRefused('saved locations');
+  _luciusRetryLocations();
 }
 
 function _luciusRenderLocationDropdown() {
   const sel = document.getElementById('lucius-saved-loc-sel');
   if (!sel) return;
   sel.innerHTML = '<option value="">— custom —</option>' +
+    (_luciusLocationsLoaded ? '' : '<option value="" disabled>Saved locations have not loaded</option>') +
     _luciusSavedLocations.map((loc, i) =>
       `<option value="${i}">${esc(loc.name)}</option>`
     ).join('');
 }
 
 function _luciusSaveLocationPrompt() {
+  // Not before the saved locations have loaded (_luciusSaveLocations): the
+  // name would be asked for, and then not saved.
+  if (!_luciusLocationsLoaded) { _luciusLocationsUnloaded(); return; }
   const name = prompt('Name this location:', `${_luciusConfig.lat.toFixed(3)}, ${_luciusConfig.lng.toFixed(3)}`);
   if (!name || !name.trim()) return;
   _luciusSavedLocations.push({
@@ -44821,15 +44861,53 @@ function _luciusIsTurf(surface) {
 }
 
 // ── Cache helpers ─────────────────────────────────────────────
+// The fields as stored, or null when the read failed: that is not an empty
+// cache (see _luciusCacheLoaded).
 async function _luciusLoadCache() {
-  try {
-    const data = await apiGet(LUCIUS_CACHE_KEY);
-    return Array.isArray(data) ? data : [];
-  } catch { return []; }
+  const got = await apiGetChecked(LUCIUS_CACHE_KEY);
+  if (!got.ok) return null;
+  _luciusCacheLoaded = true;
+  return Array.isArray(got.value) ? got.value : [];
 }
 
 async function _luciusSaveCache(fields) {
-  try { await apiPut(LUCIUS_CACHE_KEY, fields); } catch { /* non-fatal */ }
+  // The page holds none of the stored fields yet, or only what a scan just
+  // found: saved, that list would replace them all.
+  if (!_luciusCacheLoaded) { _luciusCacheUnloaded(); return; }
+  try { await apiPut(LUCIUS_CACHE_KEY, fields, { onWipeRefused: _luciusReadCache }); } catch { /* non-fatal */ }
+}
+
+function _luciusCacheUnloaded() {
+  _unloadedSaveRefused('Lucius fields');
+  _luciusRetryCache();
+}
+
+// Read again after 2, 5, 15 and 30 seconds, until it has loaded: by those
+// reads, or by another (a scan's, the tab opened again), after which nothing
+// more is read — a read then would put the fields as stored over a scan's.
+function _luciusRetryCache() {
+  _retryUnloadedRead('lucius-fields', () => _luciusCacheLoaded || _luciusReadCache());
+}
+
+/**
+ * Reads the fields cache again and shows the fields as stored: after a read
+ * that failed (tried again shortly, and each time the tab is opened), and after
+ * a save the server refused. A scan not saved meanwhile is no longer shown; it
+ * is run again. True once the cache has loaded.
+ */
+async function _luciusReadCache() {
+  const cached = await _luciusLoadCache();
+  if (!cached) return _luciusCacheLoaded;
+  _luciusAllFields = cached;
+  _luciusStaleIds  = new Set();
+  const staleBtn = document.getElementById('lucius-remove-stale-btn');
+  if (staleBtn) staleBtn.style.display = 'none';
+  _luciusRenderAll();
+  const shown = cached.filter(f => !_luciusIsExcludedSport(f.sport)).length;
+  _luciusSetStatus(cached.length
+    ? `Showing ${shown} cached field${cached.length !== 1 ? 's' : ''}. Click Run Lucius to refresh.`
+    : 'Set a location and click Run Lucius.');
+  return true;
 }
 
 // ── Filter helpers ────────────────────────────────────────────
@@ -44900,6 +44978,9 @@ function _luciusSetView(view) {
 async function _luciusSetFieldStatus(id, status) {
   const f = _luciusAllFields.find(f => f.id === id);
   if (!f) return;
+  // Refused until the cache has loaded (_luciusSaveCache): the field keeps the
+  // status it had, drawn again in place of the one picked.
+  if (!_luciusCacheLoaded) { _luciusCacheUnloaded(); _luciusRenderAll(); return; }
   f.status = status || 'Uncontacted';
   await _luciusSaveCache(_luciusAllFields);
   _luciusRenderAll();
@@ -45200,6 +45281,10 @@ function _luciusAddToCrm(id, opts = {}) {
  * priority. That is a starting point, not a judgement; the rep changes it.
  */
 function _luciusSendToCrm(id, target) {
+  // Filing a field marks it Converted in the cache, which cannot be saved
+  // until the cache has loaded: nothing is filed until then, so it is done
+  // again whole rather than half.
+  if (!_luciusCacheLoaded) { _luciusCacheUnloaded(); return; }
   const r = _luciusAddToCrm(id);
   if (!r) return;
   const f = _luciusAllFields.find(x => x.id === id);
@@ -45241,6 +45326,10 @@ function _luciusNotInCrm() {
 
 /** Files every visible field the CRM has not got, in one pass. */
 function _luciusAddAllToCrm() {
+  // As for one field (_luciusSendToCrm). Done before the cache has loaded,
+  // the fields would be filed with their Converted never saved, and a later
+  // + All to CRM passes over the fields already filed.
+  if (!_luciusCacheLoaded) { _luciusCacheUnloaded(); return; }
   const missing = _luciusNotInCrm();
   if (!missing.length) { _luciusSetStatus('Every field shown is already in the CRM.'); return; }
   if (!confirm(`Add ${missing.length} field${missing.length === 1 ? '' : 's'} to the CRM as companies and fields? Install years are left blank for someone to fill in.`)) return;
@@ -45575,12 +45664,20 @@ async function initLuciusTab() {
   await _luciusInitMap();
   await _luciusLoadLocations();
 
-  if (_luciusInitDone) return;
+  if (_luciusInitDone) {
+    // A cache whose read failed is read again each time the tab is opened.
+    if (!_luciusCacheLoaded && !(await _luciusReadCache())) _luciusRetryCache();
+    return;
+  }
   _luciusInitDone = true;
 
-  _luciusAllFields = await _luciusLoadCache();
+  const cached = await _luciusLoadCache();
+  _luciusAllFields = cached || [];
   _luciusSetView('map');
-  if (_luciusAllFields.length) {
+  if (!cached) {
+    _luciusSetStatus('The saved fields have not loaded from the server yet.');
+    _luciusRetryCache();
+  } else if (_luciusAllFields.length) {
     _luciusRenderAll();
     _luciusSetStatus(
       `Showing ${_luciusAllFields.filter(f => !_luciusIsExcludedSport(f.sport)).length} cached field${_luciusAllFields.length !== 1 ? 's' : ''}. Click Run Lucius to refresh.`
@@ -45597,9 +45694,8 @@ async function runLucius() {
   _luciusInitMap();
 
   const cached   = await _luciusLoadCache();
-  const cacheMap = new Map(cached.map(f => [f.id, f]));
 
-  if (cached.length) {
+  if (cached && cached.length) {
     _luciusAllFields = cached;
     _luciusRenderAll();
   }
@@ -45645,6 +45741,13 @@ async function runLucius() {
     return;
   }
 
+  // The fields the scan is merged into: those just read or, where that read
+  // failed, the ones this page loaded before (a read tried again meanwhile may
+  // have loaded them). With none loaded the scan is shown and not saved
+  // (_luciusSaveCache): a failed read is no empty cache, and the fields it
+  // missed would be gone.
+  const base     = cached || (_luciusCacheLoaded ? _luciusAllFields : []);
+  const cacheMap = new Map(base.map(f => [f.id, f]));
   const now      = new Date().toISOString();
   const freshIds = new Set();
 
@@ -45691,11 +45794,12 @@ async function runLucius() {
   const turfCount    = allFields.filter(f =>  f.isTurf && !staleIds.has(f.id)).length;
   const nonTurfCount = allFields.filter(f => !f.isTurf && !staleIds.has(f.id)).length;
   const staleCount   = staleIds.size;
-  const newCount     = [...freshIds].filter(id => !cached.find(f => f.id === id)).length;
+  const newCount     = [...freshIds].filter(id => !base.find(f => f.id === id)).length;
 
   _luciusAllFields = allFields;
   _luciusStaleIds  = staleIds;
 
+  const saved = _luciusCacheLoaded;
   await _luciusSaveCache(allFields);
   _luciusRenderAll();
 
@@ -45705,6 +45809,7 @@ async function runLucius() {
   let status = `${_luciusConfig.radiusMiles}mi scan — ${turfCount} turf · ${nonTurfCount} non-turf`;
   if (staleCount) status += ` · ${staleCount} cached/not found`;
   if (newCount > 0) status += ` · ${newCount} new`;
+  if (!saved) status += ' · not saved: the saved fields have not loaded';
   _luciusSetStatus(status);
 
   if (btn) btn.disabled = false;
