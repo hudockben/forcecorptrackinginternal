@@ -25,9 +25,10 @@
  *     once the templates are read (again by itself), the new one is saved
  *     beside the others;
  *   - Apply template over a schedule's tasks is a deliberate replace: sent with
- *     ?force=1 and stored, as is another one straight after; the edit after it
- *     is an ordinary save, and so is a template applied to a new, blank
- *     schedule;
+ *     the baseUpdatedAt of the read its tasks were checked against (never
+ *     ?force=1) and stored, as is another one straight after; the edit after it
+ *     is an ordinary save, with no base, and so is a template applied to a new,
+ *     blank schedule (scripts/test-cs-template-base-browser.js has the rest);
  *   - a tab whose copy is out of date — it read 2 rows, and 10 more were stored
  *     since from another tab — is refused when it adds one: it shows the
  *     server's reason as it stands, not that the edit was kept, sends that save
@@ -172,7 +173,7 @@ let browser = null, BASE = '';
  * `ctl.answerPut[key]`: the next save of that key answered with this instead
  * of being handled. `ctl.prompt`: what the next prompt is answered with.
  * Every request to the data handler is in `log`, a save with what it sent,
- * whether it was forced, and the answer.
+ * whether it was forced, the base it carried (baseUpdatedAt), and the answer.
  */
 async function openPage(cfg, ctl) {
   const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US' });
@@ -200,7 +201,9 @@ async function openPage(cfg, ctl) {
     if (p.startsWith('/api/data/')) {
       const key = decodeURIComponent(p.slice('/api/data/'.length));
       const e = { m, key, force: q.force === '1', t: Date.now() };
-      if (m === 'PUT') { try { e.value = JSON.parse(rq.postData() || '{}').value; } catch { e.value = undefined; } }
+      if (m === 'PUT') {
+        try { const b = JSON.parse(rq.postData() || '{}'); e.value = b.value; e.base = b.baseUpdatedAt; } catch { e.value = undefined; }
+      }
       log.push(e);
       if (m === 'GET' && ctl.failGet.has(key)) { e.status = 503; e.body = { error: 'Database error' }; return json(e.body, 503); }
       if (m === 'PUT' && ctl.answerPut[key]) {
@@ -433,9 +436,9 @@ async function runPage(cfg) {
   await B.page.selectOption('#construction-root select[onchange*="_csApplyTemplate"]', 'tp1');
   e = await nextPut(B, CS('j1'), n);
   let st = (await getKey(CS('j1'))) || {};
-  assert('Apply template over the 12 tasks asks first, then is sent with ?force=1 and stored (200)',
-    B.dialogs.slice(dialogs0).some(d => /^confirm: Replace the current task list/.test(d)) && e && e.status === 200 && e.force,
-    JSON.stringify([B.dialogs.slice(dialogs0), e && e.status, e && e.force]));
+  assert('Apply template over the 12 tasks asks first, then is sent with a base (baseUpdatedAt), not ?force=1, and stored (200)',
+    B.dialogs.slice(dialogs0).some(d => /^confirm: Replace the current task list/.test(d)) && e && e.status === 200 && !e.force && !!e.base,
+    JSON.stringify([B.dialogs.slice(dialogs0), e && e.status, e && e.force, e && e.base]));
   assert('  the stored schedule is the template\'s 6 tasks, none of the 12',
     (st.rows || []).length === 6 && st.rows.every(r => /^Turf field standard step/.test(r.description)) && !st.rows.some(r => S12_IDS.includes(r.id)),
     JSON.stringify((st.rows || []).map(r => r.description)));
@@ -443,30 +446,35 @@ async function runPage(cfg) {
   n = puts(B.log, CS('j1')).length;
   await B.page.fill(`#construction-root input[oninput^="_csEdit('${firstTplRow}','description'"]`, 'Mobilize crew');
   e = await nextPut(B, CS('j1'), n);
-  assert('the edit after it is an ordinary save: not forced (200)', e && e.status === 200 && !e.force
-    && ((await rowOf(CS('j1'), firstTplRow)) || {}).description === 'Mobilize crew', e && JSON.stringify([e.status, e.force]));
+  assert('the edit after it is an ordinary save: not forced, no base (200)', e && e.status === 200 && !e.force && !e.base
+    && ((await rowOf(CS('j1'), firstTplRow)) || {}).description === 'Mobilize crew', e && JSON.stringify([e.status, e.force, e.base]));
   n = puts(B.log, CS('j1')).length;
   await B.page.selectOption('#construction-root select[onchange*="_csApplyTemplate"]', 'tp2');
   e = await nextPut(B, CS('j1'), n);
   st = (await getKey(CS('j1'))) || {};
-  assert('another template applied over those is sent with ?force=1 and stored: its 8 tasks', e && e.status === 200 && e.force
+  assert('another template applied over those is sent with a base, not forced, and stored: its 8 tasks', e && e.status === 200 && !e.force && !!e.base
     && (st.rows || []).length === 8 && st.rows.every(r => /^Track and field step/.test(r.description)),
-    JSON.stringify([e && e.status, e && e.force, (st.rows || []).map(r => r.description)]));
+    JSON.stringify([e && e.status, e && e.force, e && e.base, (st.rows || []).map(r => r.description)]));
   n = puts(B.log, CS('j1')).length;
   await B.page.evaluate(() => { _csApplyTemplate('tp1'); });
   await B.page.waitForFunction(() => _csData && _csData.rows.length === 6, null, { timeout: 4000 }).catch(() => {});
   await B.page.evaluate(() => { _csApplyTemplate('tp2'); });
-  e = await nextPut(B, CS('j1'), n);
+  // The second is checked against what is stored, so the first's save, still
+  // waiting, goes before it: two saves, each with its own base.
+  e = await nextPut(B, CS('j1'), n + 1);
   await sleep(1000);
   st = (await getKey(CS('j1'))) || {};
-  assert('two applied straight after each other, inside one save\'s wait: one save, forced, the second\'s 8 tasks stored',
-    puts(B.log, CS('j1')).length === n + 1 && e && e.status === 200 && e.force && (st.rows || []).length === 8
-      && st.rows.every(r => /^Track and field step/.test(r.description)),
-    JSON.stringify([puts(B.log, CS('j1')).slice(n).map(l => [l.status, l.force]), (st.rows || []).length]));
+  const pair = puts(B.log, CS('j1')).slice(n);
+  assert('two applied straight after each other, inside one save\'s wait: the first\'s save goes first, then the second\'s; each with a base, '
+    + 'neither forced; the second\'s 8 tasks stored',
+    pair.length === 2 && pair.every(l => l.status === 200 && !l.force && !!l.base) && pair[0].base !== pair[1].base
+      && (pair[0].value.rows || []).length === 6 && (st.rows || []).length === 8 && st.rows.every(r => /^Track and field step/.test(r.description)),
+    JSON.stringify([pair.map(l => [l.status, l.force, l.base, (l.value && l.value.rows || []).length]), (st.rows || []).length]));
   n = puts(B.log, CS('j1')).length;
   await B.page.click(ADD);
   e = await nextPut(B, CS('j1'), n);
-  assert('  and the add after it is not forced (200)', e && e.status === 200 && !e.force, e && JSON.stringify([e.status, e.force]));
+  assert('  and the add after it is not forced, and has no base (200)', e && e.status === 200 && !e.force && !e.base,
+    e && JSON.stringify([e.status, e.force, e.base]));
 
   // A new schedule: nothing stored, one blank row. The template replaces nothing.
   await B.page.click('#construction-root button[onclick="_csChangeJob()"]');
@@ -477,9 +485,9 @@ async function runPage(cfg) {
   await B.page.selectOption('#construction-root select[onchange*="_csApplyTemplate"]', 'tp1');
   e = await nextPut(B, CS('j2'), n);
   st = (await getKey(CS('j2'))) || {};
-  assert('Apply template to a new, blank schedule: no question asked, an ordinary save (not forced), stored (200)',
-    B.dialogs.length === d2 && e && e.status === 200 && !e.force && (st.rows || []).length === 6,
-    JSON.stringify([B.dialogs.slice(d2), e && e.status, e && e.force, (st.rows || []).length]));
+  assert('Apply template to a new, blank schedule: no question asked, an ordinary save (not forced, no base), stored (200)',
+    B.dialogs.length === d2 && e && e.status === 200 && !e.force && !e.base && (st.rows || []).length === 6,
+    JSON.stringify([B.dialogs.slice(d2), e && e.status, e && e.force, e && e.base, (st.rows || []).length]));
 
   // A save the server could not check against what is stored.
   console.log(`\n[${F}: a save the server could not check]`);
