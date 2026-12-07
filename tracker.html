@@ -11901,16 +11901,92 @@ document.addEventListener('click', () => { if (_crmFilterPop) _crmCloseFilter();
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && _crmFilterPop) _crmCloseFilter(); });
 window.addEventListener('resize', () => { if (_crmFilterPop) _crmDrawFilterPop(); });
 
-async function loadCrmPeople() {
-  const saved = await apiGet('fct_crm_people');
-  crmPeople = Array.isArray(saved) ? saved : [];
-  if (document.getElementById('crm-panel-people')?.classList.contains('active'))     renderCrmPeopleTab();
-  if (document.getElementById('crm-panel-dashboard')?.classList.contains('active'))  renderCrmDashboard();
+/*
+ * Whether each CRM list has loaded from the server.
+ *
+ * Each list is saved whole, as often as every keystroke, and its loader used
+ * to take a read that failed for an empty list: the tab said "0 contacts",
+ * someone added one, and the page saved its list of one over every contact
+ * stored. A list counts as loaded only once a read of it has been answered —
+ * an answer that nothing is stored is an empty list, and fine to add to. Until
+ * then nothing of it is saved: the page says why and reads it again
+ * (_retryUnloadedRead), and the 60-second poll finishes a load that failed.
+ */
+const _crmLoaded = { people: false, companies: false, opportunities: false, fields: false, touches: false, statusLog: false };
+const _CRM_LIST_NOUN = {
+  people: 'contacts', companies: 'companies and schools', opportunities: 'opportunities',
+  fields: 'fields', touches: 'logged touches', statusLog: 'status changes',
+};
+// Each list's read, which takes what the server answered and draws it: true
+// once answered. One at a time per list, so an older answer cannot land last;
+// and one answered after its list has loaded another way (the poll) takes
+// nothing — that copy is as new, and edits made since would be put back over.
+const _crmReads = {
+  people:        () => _crmReadPeople(),
+  companies:     () => _crmReadCompanies(),
+  opportunities: () => _crmReadOpportunities(),
+  fields:        () => _crmReadFields(),
+  touches:       () => _crmReadTouches(),
+  statusLog:     () => _crmReadStatusLog(),
+};
+const _crmReading = {};
+function _crmRead(name) {
+  if (!_crmReading[name]) _crmReading[name] = _crmReads[name]().finally(() => { _crmReading[name] = null; });
+  return _crmReading[name];
 }
 
-function saveCrmPeople() { apiPut('fct_crm_people', crmPeople); }
+/** Reads list `name` now, and again shortly while that read fails. */
+async function _crmLoadList(name) {
+  if (!(await _crmRead(name))) _retryUnloadedRead('crm-' + name, () => _crmRead(name));
+}
+
+/**
+ * Whether list `name` may be saved: it has loaded. When it has not, the page
+ * holds an empty stand-in, and saved, it would replace every entry stored —
+ * so nothing is sent, the page says why, and it reads the list again.
+ */
+function _crmSavable(name) {
+  if (_crmLoaded[name]) return true;
+  _unloadedSaveRefused(_CRM_LIST_NOUN[name]);
+  _retryUnloadedRead('crm-' + name, () => _crmRead(name));
+  return false;
+}
+
+/**
+ * apiPut's options for a save of list `name`. `force` only for a deliberate
+ * replace (CSV "Replace all", a save that prunes old entries). When the server
+ * refuses a save as a wipe, this page's copy is not what is stored: nothing
+ * more of it is saved until it has been read again, which also puts back on
+ * screen what is stored rather than what was refused.
+ */
+function _crmPutOpts(name, force) {
+  return { force: !!force, onWipeRefused: () => { _crmLoaded[name] = false; _crmLoadList(name); } };
+}
+
+/** What an empty table says while its list has not loaded. */
+function _crmNotLoadedNote(name) {
+  return `The ${_CRM_LIST_NOUN[name]} have not loaded from the server yet. The page is trying again; if they do not appear, reload the page.`;
+}
+
+async function _crmReadPeople() {
+  const got = await apiGetChecked('fct_crm_people');
+  if (!got.ok) return false;
+  if (_crmLoaded.people) return true;   // loaded meanwhile: see _crmRead
+  crmPeople = Array.isArray(got.value) ? got.value : [];
+  _crmLoaded.people = true;
+  if (document.getElementById('crm-panel-people')?.classList.contains('active'))     renderCrmPeopleTab();
+  if (document.getElementById('crm-panel-dashboard')?.classList.contains('active'))  renderCrmDashboard();
+  return true;
+}
+async function loadCrmPeople() { await _crmLoadList('people'); }
+
+function saveCrmPeople(opts) {
+  if (!_crmSavable('people')) return;
+  apiPut('fct_crm_people', crmPeople, _crmPutOpts('people', opts && opts.force));
+}
 
 function addCrmPerson() {
+  if (!_crmSavable('people')) return;
   const id = uid();
   // Newest first: a row added to the bottom of six hundred contacts is a row
   // you have to go looking for.
@@ -12089,7 +12165,8 @@ function renderCrmPeopleTab() {
       table: 'people', cols: _CRM_PEOPLE_COLS, rows: visible,
       filter: _crmPeopleFilter,
       actions, actionCols: [2.5, 2.5, 2], minWidth: 1800,
-      empty: isFiltered
+      empty: !_crmLoaded.people ? _crmNotLoadedNote('people')
+        : isFiltered
         ? 'No contacts match the current filters.'
         : 'No contacts yet — click <strong style="color:var(--text)">+ Add Person</strong> to start.',
     })}`;
@@ -12127,13 +12204,18 @@ function _crmPanelActive(tab) {
   return !!document.getElementById('crm-panel-' + tab)?.classList.contains('active');
 }
 
-async function loadCrmCompanies() {
-  const saved = await apiGet('fct_crm_companies');
-  crmCompanies = Array.isArray(saved) ? saved : [];
+async function _crmReadCompanies() {
+  const got = await apiGetChecked('fct_crm_companies');
+  if (!got.ok) return false;
+  if (_crmLoaded.companies) return true;   // loaded meanwhile: see _crmRead
+  crmCompanies = Array.isArray(got.value) ? got.value : [];
+  _crmLoaded.companies = true;
   if (_crmPanelActive('companies')) renderCrmCompaniesTab();
   if (_crmPanelActive('schools'))   renderCrmSchoolsTab();
   if (_crmPanelActive('dashboard')) renderCrmDashboard();
+  return true;
 }
+async function loadCrmCompanies() { await _crmLoadList('companies'); }
 
 /*
  * One save at a time, and always the newest.
@@ -12144,15 +12226,25 @@ async function loadCrmCompanies() {
  * quietly undoes the newest edit. So a save waits for the one in flight, and
  * whatever was typed meanwhile goes out after it as one current copy.
  */
-const _crmCosSave = { busy: false, again: false, sent: 0 };
+const _crmCosSave = { busy: false, again: false, sent: 0, force: false };
 
-function saveCrmCompanies() {
+function saveCrmCompanies(opts) {
   _crmDataVer++;
+  if (!_crmSavable('companies')) return;
+  // A deliberate replace goes with the save that carries it, sent now or
+  // queued behind the one in flight; the saves after it are ordinary.
+  if (opts && opts.force) _crmCosSave.force = true;
   if (_crmCosSave.busy) { _crmCosSave.again = true; return; }
   _crmCosSave.busy  = true;
   _crmCosSave.again = false;
   _crmCosSave.sent++;
-  Promise.resolve(apiPut('fct_crm_companies', crmCompanies)).finally(() => {
+  const put = _crmPutOpts('companies', _crmCosSave.force);
+  _crmCosSave.force = false;
+  // Refused as a wipe: whatever waits behind it was made on the same copy,
+  // so it is not sent — the list is read again instead (_crmPutOpts).
+  const reread = put.onWipeRefused;
+  put.onWipeRefused = () => { _crmCosSave.again = false; _crmCosSave.force = false; reread(); };
+  Promise.resolve(apiPut('fct_crm_companies', crmCompanies, put)).finally(() => {
     _crmCosSave.busy = false;
     if (_crmCosSave.again) saveCrmCompanies();
   });
@@ -12165,6 +12257,7 @@ window.addEventListener('beforeunload', e => {
 });
 
 function addCrmCompany() {
+  if (!_crmSavable('companies')) return;
   const id = uid();
   crmCompanies.unshift({
     id, tag: '', lead_contact: '', company_name: '', contact_type: '',
@@ -12182,6 +12275,7 @@ function addCrmCompany() {
 
 /** A new school starts typed as one, or it would be born on the other tab. */
 function addCrmSchool() {
+  if (!_crmSavable('companies')) return;
   const id = uid();
   crmCompanies.unshift({
     id, tag: '', lead_contact: '', company_name: '', contact_type: 'High School',
@@ -12439,7 +12533,8 @@ function _crmRenderOrgTab(side) {
       filter,
       actions, actionCols: S.actionCols, minWidth: S.minWidth,
       page: 200,
-      empty: isFiltered
+      empty: !_crmLoaded.companies ? _crmNotLoadedNote('companies')
+        : isFiltered
         ? `No ${S.many} match the current filters.`
         : side === 'schools'
           ? 'No schools yet — click <strong style="color:var(--text)">+ Add School</strong>, or <strong style="color:var(--text)">Upload CSV</strong> to bring in a list. A company typed High School, College / University or School District shows here too.'
@@ -12452,16 +12547,25 @@ function _crmRenderOrgTab(side) {
 ═══════════════════════════════════════════ */
 let crmOpportunities = [];
 
-async function loadCrmOpportunities() {
-  const saved = await apiGet('fct_crm_opportunities');
-  crmOpportunities = Array.isArray(saved) ? saved : [];
+async function _crmReadOpportunities() {
+  const got = await apiGetChecked('fct_crm_opportunities');
+  if (!got.ok) return false;
+  if (_crmLoaded.opportunities) return true;   // loaded meanwhile: see _crmRead
+  crmOpportunities = Array.isArray(got.value) ? got.value : [];
+  _crmLoaded.opportunities = true;
   if (document.getElementById('crm-panel-opportunities')?.classList.contains('active')) renderCrmOpportunitiesTab();
   if (document.getElementById('crm-panel-dashboard')?.classList.contains('active'))     renderCrmDashboard();
+  return true;
+}
+async function loadCrmOpportunities() { await _crmLoadList('opportunities'); }
+
+function saveCrmOpportunities(opts) {
+  if (!_crmSavable('opportunities')) return;
+  apiPut('fct_crm_opportunities', crmOpportunities, _crmPutOpts('opportunities', opts && opts.force));
 }
 
-function saveCrmOpportunities() { apiPut('fct_crm_opportunities', crmOpportunities); }
-
 function addCrmOpportunity() {
+  if (!_crmSavable('opportunities')) return;
   const id = uid();
   crmOpportunities.unshift({
     id, tag: '', lead_contact: '', name: '', company: '',
@@ -12598,7 +12702,8 @@ function renderCrmOpportunitiesTab() {
       table: 'opportunities', cols: _CRM_OPP_COLS, rows: visible,
       filter: _crmOppFilter,
       actions, actionCols: [2.5, 2.5], minWidth: 1700,
-      empty: isFiltered
+      empty: !_crmLoaded.opportunities ? _crmNotLoadedNote('opportunities')
+        : isFiltered
         ? 'No opportunities match the current filters.'
         : 'No opportunities yet — click <strong style="color:var(--text)">+ Add Opportunity</strong> to start.',
     })}`;
@@ -13260,20 +13365,30 @@ let _crmCompaniesView = 'companies';   // 'companies' | 'fields' | 'find'
 let _crmSchoolsView   = 'schools';     // 'schools'   | 'fields' | 'find'
 
 
-async function loadCrmFields() {
-  const saved = await apiGet('fct_crm_fields');
-  crmFields = Array.isArray(saved) ? saved : [];
+async function _crmReadFields() {
+  const got = await apiGetChecked('fct_crm_fields');
+  if (!got.ok) return false;
+  if (_crmLoaded.fields) return true;   // loaded meanwhile: see _crmRead
+  crmFields = Array.isArray(got.value) ? got.value : [];
+  _crmLoaded.fields = true;
   _crmRenderOrgTabs();
   if (_crmPanelActive('dashboard')) renderCrmDashboard();
+  return true;
 }
+async function loadCrmFields() { await _crmLoadList('fields'); }
 
-function saveCrmFields() { _crmDataVer++; apiPut('fct_crm_fields', crmFields); }
+function saveCrmFields() {
+  _crmDataVer++;
+  if (!_crmSavable('fields')) return;
+  apiPut('fct_crm_fields', crmFields, _crmPutOpts('fields'));
+}
 
 /**
  * Adds a field, on whichever tab asked: the company's own, when it came from
  * a row, or the one the "+ Add Field" button sits on.
  */
 function addCrmField(companyId, fromSide) {
+  if (!_crmSavable('fields')) return;
   const co = companyId ? crmCompanies.find(c => c.id === companyId) : null;
   const side = co ? _crmSideOf(co) : (fromSide || (_crmPanelActive('schools') ? 'schools' : 'companies'));
   const id = uid();
@@ -13484,7 +13599,8 @@ function renderCrmFieldsView(root, side) {
       filter: _crmFieldFilter,
       actions, actionCols: [2.5], minWidth: 1100,
       page: 200,
-      empty: crmFields.length
+      empty: !_crmLoaded.fields ? _crmNotLoadedNote('fields')
+        : crmFields.length
         ? 'No fields match the current filters.'
         : 'No fields yet — add one to start tracking install years, and the dashboard buckets will fill in.',
     })}`;
@@ -13989,6 +14105,7 @@ function _crmMakeOpportunity(seed) {
 function crmPersonToOpportunity(id) {
   const p = crmPeople.find(x => x.id === id);
   if (!p) return;
+  if (!_crmSavable('opportunities')) return;
   const co = crmCompanies.find(c => (c.company_name || '') === (p.company || ''));
   _crmMakeOpportunity({
     name:    `${p.company || p.name || 'New'} — turf`,
@@ -14008,6 +14125,7 @@ function crmPersonToOpportunity(id) {
 function crmCompanyToOpportunity(id) {
   const c = crmCompanies.find(x => x.id === id);
   if (!c) return;
+  if (!_crmSavable('opportunities')) return;
   // Named for the tab the deal came from. An install seeded before Schools
   // existed has no such source on its list yet, so the first one adds it.
   const source = _crmIsSchool(c) ? 'Schools' : 'Companies';
@@ -14144,6 +14262,7 @@ function _crmSearchSetWeb(on) { _crmSearch.includeWeb = !!on; }
 function crmSearchPushSelected() {
   const picked = _crmSearch.matches.filter(m => _crmSearch.selected.has(m._row));
   if (!picked.length) return;
+  if (!_crmSavable('opportunities')) return;
   if (!confirm(`Create ${picked.length} opportunit${picked.length === 1 ? 'y' : 'ies'} from the selected row${picked.length === 1 ? '' : 's'}?`)) return;
 
   for (const m of picked) {
@@ -14306,13 +14425,23 @@ let _crmStatusDays = 30;
 const _CRM_LOG_MAX  = 3000;
 const _CRM_LOG_DAYS = 400;
 
-async function loadCrmStatusLog() {
-  const saved = await apiGet('fct_crm_status_log');
-  crmStatusLog = Array.isArray(saved) ? saved : [];
+// Read once at load; nothing polls it, so a read that failed is finished by
+// the retries (_crmLoadList), or asked for again by a save it refused.
+async function _crmReadStatusLog() {
+  const got = await apiGetChecked('fct_crm_status_log');
+  if (!got.ok) return false;
+  if (_crmLoaded.statusLog) return true;   // loaded meanwhile: see _crmRead
+  crmStatusLog = Array.isArray(got.value) ? got.value : [];
+  _crmLoaded.statusLog = true;
   if (document.getElementById('crm-panel-reports')?.classList.contains('active')) renderCrmReportsTab();
+  return true;
 }
+async function loadCrmStatusLog() { await _crmLoadList('statusLog'); }
 
-function saveCrmStatusLog() { apiPut('fct_crm_status_log', crmStatusLog); }
+function saveCrmStatusLog(opts) {
+  if (!_crmSavable('statusLog')) return;
+  apiPut('fct_crm_status_log', crmStatusLog, _crmPutOpts('statusLog', opts && opts.force));
+}
 
 /**
  * Records one status or stage move.
@@ -14324,6 +14453,7 @@ function saveCrmStatusLog() { apiPut('fct_crm_status_log', crmStatusLog); }
  */
 function logCrmStatusChange(opp, field, from, to) {
   if (!opp || String(from || '') === String(to || '')) return;
+  if (!_crmSavable('statusLog')) return;
   crmStatusLog.push({
     id:       uid(),
     at:       new Date().toISOString(),
@@ -14337,11 +14467,14 @@ function logCrmStatusChange(opp, field, from, to) {
   });
 
   const cutoff = Date.now() - _CRM_LOG_DAYS * 86400000;
+  const held = crmStatusLog.length;
   crmStatusLog = crmStatusLog
     .filter(e => Date.parse(e.at) >= cutoff)
     .slice(-_CRM_LOG_MAX);
 
-  saveCrmStatusLog();
+  // A save that ages old moves out drops them on purpose: the server would
+  // take a save that keeps few of those stored for a wipe, so it is marked.
+  saveCrmStatusLog({ force: crmStatusLog.length < held });
   if (document.getElementById('crm-panel-reports')?.classList.contains('active')) renderCrmReportsTab();
 }
 
@@ -15496,17 +15629,25 @@ function _crmReindexTouches() {
   _crmTouchLatest = { person, opp, company };
 }
 
-async function loadCrmTouches() {
-  const saved = await apiGet('fct_crm_touches');
-  crmTouches = Array.isArray(saved) ? saved : [];
+async function _crmReadTouches() {
+  const got = await apiGetChecked('fct_crm_touches');
+  if (!got.ok) return false;
+  if (_crmLoaded.touches) return true;   // loaded meanwhile: see _crmRead
+  crmTouches = Array.isArray(got.value) ? got.value : [];
+  _crmLoaded.touches = true;
   _crmReindexTouches();
   const panel = document.querySelector('.crm-sub-panel.active')?.id;
   if (panel === 'crm-panel-people')        renderCrmPeopleTab();
   if (panel === 'crm-panel-opportunities') renderCrmOpportunitiesTab();
   if (panel === 'crm-panel-reports')       renderCrmReportsTab();
+  return true;
 }
+async function loadCrmTouches() { await _crmLoadList('touches'); }
 
-function saveCrmTouches() { apiPut('fct_crm_touches', crmTouches); }
+function saveCrmTouches(opts) {
+  if (!_crmSavable('touches')) return;
+  apiPut('fct_crm_touches', crmTouches, _crmPutOpts('touches', opts && opts.force));
+}
 
 /** Whole days since an ISO timestamp, or null. */
 function _crmDaysSince(iso) {
@@ -15635,6 +15776,9 @@ function closeCrmTouch() {
 
 function saveCrmTouch() {
   if (!_crmTouchTarget) return;
+  // Not saved while the log has not loaded; the dialog stays open, so what
+  // was typed in it is still there to log once it has.
+  if (!_crmSavable('touches')) return;
   const { kind, id, company } = _crmTouchTarget;
   const day  = document.getElementById('crm-touch-date').value;
   const note = document.getElementById('crm-touch-note').value.trim();
@@ -15658,12 +15802,16 @@ function saveCrmTouch() {
   });
 
   const cutoff = Date.now() - _CRM_TOUCH_DAYS * 86400000;
+  const held = crmTouches.length;
   crmTouches = crmTouches
     .filter(t => Date.parse(t.at) >= cutoff)
     .slice(-_CRM_TOUCH_MAX);
 
   _crmReindexTouches();
-  saveCrmTouches();
+  // Touches past two years age out in this same save. Once most of those
+  // stored are that old, the server would take it for a wipe and refuse
+  // every later "Log it" too, so a save that drops some on purpose is marked.
+  saveCrmTouches({ force: crmTouches.length < held });
   closeCrmTouch();
 
   const panel = document.querySelector('.crm-sub-panel.active')?.id;
@@ -15883,6 +16031,7 @@ function _crmFindToggleAll() {
  * address come from" should still have an answer outside this page.
  */
 function crmFindAddSelected() {
+  if (!_crmSavable('people')) return;
   const today = new Date().toISOString().slice(0, 10);
   let added = 0;
 
@@ -16491,6 +16640,9 @@ function _crmDownloadTemplate(type) {
 }
 
 function _crmTriggerUpload(type) {
+  // Schools are rows of the companies list. A list that has not loaded takes
+  // no import: added to its stand-in, the file would be saved over it.
+  if (!_crmSavable(type === 'schools' ? 'companies' : type)) return;
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = '.csv,text/csv';
   inp.onchange = () => {
@@ -16928,6 +17080,9 @@ function _crmCommitUpload(type) {
   const pending = _crmUploadPending;
   _crmUploadPending = null;
   if (!pending) return;
+  // The list may have stopped counting as loaded while the dialog was open
+  // (a save of it refused as a wipe, and its read not answered yet).
+  if (!_crmSavable(type === 'schools' ? 'companies' : type)) return;
 
   if (type === 'schools') {
     const plan = _crmPlanSchoolImport(pending, crmCompanies);
@@ -16951,9 +17106,11 @@ function _crmCommitUpload(type) {
 
   const rows = pending;
   if (!rows.length) return;
+  // "Replace all" drops what is stored on purpose — the option says how many
+  // it deletes — so its save is marked as a deliberate replace; Append's is not.
   if (type === 'people') {
     crmPeople = replace ? rows : [...rows, ...crmPeople];
-    saveCrmPeople();
+    saveCrmPeople({ force: replace });
     renderCrmPeopleTab();
   } else if (type === 'companies') {
     if (replace) {
@@ -16969,11 +17126,11 @@ function _crmCommitUpload(type) {
     } else {
       crmCompanies = [...rows, ...crmCompanies];
     }
-    saveCrmCompanies();
+    saveCrmCompanies({ force: replace });
     renderCrmCompaniesTab();
   } else if (type === 'opportunities') {
     crmOpportunities = replace ? rows : [...rows, ...crmOpportunities];
-    saveCrmOpportunities();
+    saveCrmOpportunities({ force: replace });
     renderCrmOpportunitiesTab();
   }
 }
@@ -41374,6 +41531,15 @@ const _bootReady = (async () => {
     // A colleague logging a call is exactly the kind of thing the rest of the
     // tab reads, so the index has to be rebuilt, not just the array swapped.
     if (inTouch  && JSON.stringify(inTouch)  !== JSON.stringify(crmTouches))        { crmTouches = inTouch; _crmReindexTouches(); touchChanged = true; }
+    // A list whose read failed is loaded by an answered one: a list read here
+    // is the server's, now on the page, and drawn again without its note. But
+    // apiGet answers null both for a failed read and for a list never stored,
+    // so a list still not loaded is read again the way that tells them apart.
+    if (!_crmLoaded.people)        { if (inPeople)            { _crmLoaded.people = true;        peopleChanged = true; } else _crmRead('people'); }
+    if (!_crmLoaded.companies)     { if (inCos && !cosSaving) { _crmLoaded.companies = true;     cosChanged    = true; } else if (!inCos) _crmRead('companies'); }
+    if (!_crmLoaded.opportunities) { if (inOpps)              { _crmLoaded.opportunities = true; oppsChanged   = true; } else _crmRead('opportunities'); }
+    if (!_crmLoaded.fields)        { if (inFields)            { _crmLoaded.fields = true;        fieldsChanged = true; } else _crmRead('fields'); }
+    if (!_crmLoaded.touches)       { if (inTouch)             { _crmLoaded.touches = true;       touchChanged  = true; } else _crmRead('touches'); }
     if (activeTab !== 'crm') return;
     const activePanel = document.querySelector('.crm-sub-panel.active')?.id;
     if (peopleChanged) {
@@ -45334,6 +45500,9 @@ function _luciusAddToCrm(id, opts = {}) {
     alert('The CRM has not loaded yet — open a CRM tab once, then try again.');
     return null;
   }
+  // Both lists are saved whole: added to before they have loaded from the
+  // server, each would be saved over what is stored.
+  if (!_crmSavable('companies') || !_crmSavable('fields')) return null;
 
   const key  = _luciusOsmKey(f);
   const link = _luciusCrmLink(f);
@@ -45400,6 +45569,9 @@ function _luciusAddToCrm(id, opts = {}) {
  * priority. That is a starting point, not a judgement; the rep changes it.
  */
 function _luciusSendToCrm(id, target) {
+  // Asked first, so a deal that cannot be saved does not leave the company
+  // and field filed without it.
+  if (target === 'opportunity' && !_crmSavable('opportunities')) return;
   const r = _luciusAddToCrm(id);
   if (!r) return;
   const f = _luciusAllFields.find(x => x.id === id);
@@ -45443,6 +45615,7 @@ function _luciusNotInCrm() {
 function _luciusAddAllToCrm() {
   const missing = _luciusNotInCrm();
   if (!missing.length) { _luciusSetStatus('Every field shown is already in the CRM.'); return; }
+  if (!_crmSavable('companies') || !_crmSavable('fields')) return;
   if (!confirm(`Add ${missing.length} field${missing.length === 1 ? '' : 's'} to the CRM as companies and fields? Install years are left blank for someone to fill in.`)) return;
 
   let companies = 0, fields = 0;

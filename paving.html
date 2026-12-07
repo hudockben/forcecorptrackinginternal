@@ -10752,16 +10752,86 @@ function _crmApplyFilter(rows, filter) {
   );
 }
 
-async function loadCrmPeople() {
-  const saved = await apiGet('fct_paving_crm_people');
-  crmPeople = Array.isArray(saved) ? saved : [];
-  if (document.getElementById('crm-panel-people')?.classList.contains('active'))     renderCrmPeopleTab();
-  if (document.getElementById('crm-panel-dashboard')?.classList.contains('active'))  renderCrmDashboard();
+/*
+ * Whether each CRM list has loaded from the server.
+ *
+ * Each list is saved whole, on every keystroke, and its loader used to take a
+ * read that failed for an empty list: the tab showed no contacts, someone
+ * added one, and the page saved its list of one over every contact stored. A
+ * list counts as loaded only once a read of it has been answered — an answer
+ * that nothing is stored is an empty list, and fine to add to. Until then
+ * nothing of it is saved: the page says why and reads it again
+ * (_retryUnloadedRead), and the 60-second poll finishes a load that failed.
+ */
+const _crmLoaded = { people: false, companies: false, opportunities: false };
+const _CRM_LIST_NOUN = { people: 'contacts', companies: 'companies', opportunities: 'opportunities' };
+// Each list's read, which takes what the server answered and draws it: true
+// once answered. One at a time per list, so an older answer cannot land last;
+// and one answered after its list has loaded another way (the poll) takes
+// nothing — that copy is as new, and edits made since would be put back over.
+const _crmReads = {
+  people:        () => _crmReadPeople(),
+  companies:     () => _crmReadCompanies(),
+  opportunities: () => _crmReadOpportunities(),
+};
+const _crmReading = {};
+function _crmRead(name) {
+  if (!_crmReading[name]) _crmReading[name] = _crmReads[name]().finally(() => { _crmReading[name] = null; });
+  return _crmReading[name];
 }
 
-function saveCrmPeople() { apiPut('fct_paving_crm_people', crmPeople); }
+/** Reads list `name` now, and again shortly while that read fails. */
+async function _crmLoadList(name) {
+  if (!(await _crmRead(name))) _retryUnloadedRead('crm-' + name, () => _crmRead(name));
+}
+
+/**
+ * Whether list `name` may be saved: it has loaded. When it has not, the page
+ * holds an empty stand-in, and saved, it would replace every entry stored —
+ * so nothing is sent, the page says why, and it reads the list again.
+ */
+function _crmSavable(name) {
+  if (_crmLoaded[name]) return true;
+  _unloadedSaveRefused(_CRM_LIST_NOUN[name]);
+  _retryUnloadedRead('crm-' + name, () => _crmRead(name));
+  return false;
+}
+
+/**
+ * apiPut's options for a save of list `name`. `force` only for a deliberate
+ * replace (CSV "Replace all"). When the server refuses a save as a wipe, this
+ * page's copy is not what is stored: nothing more of it is saved until it has
+ * been read again, which also puts back on screen what is stored rather than
+ * what was refused.
+ */
+function _crmPutOpts(name, force) {
+  return { force: !!force, onWipeRefused: () => { _crmLoaded[name] = false; _crmLoadList(name); } };
+}
+
+/** What an empty table says while its list has not loaded. */
+function _crmNotLoadedNote(name) {
+  return `The ${_CRM_LIST_NOUN[name]} have not loaded from the server yet. The page is trying again; if they do not appear, reload the page.`;
+}
+
+async function _crmReadPeople() {
+  const got = await apiGetChecked('fct_paving_crm_people');
+  if (!got.ok) return false;
+  if (_crmLoaded.people) return true;   // loaded meanwhile: see _crmRead
+  crmPeople = Array.isArray(got.value) ? got.value : [];
+  _crmLoaded.people = true;
+  if (document.getElementById('crm-panel-people')?.classList.contains('active'))     renderCrmPeopleTab();
+  if (document.getElementById('crm-panel-dashboard')?.classList.contains('active'))  renderCrmDashboard();
+  return true;
+}
+async function loadCrmPeople() { await _crmLoadList('people'); }
+
+function saveCrmPeople(opts) {
+  if (!_crmSavable('people')) return;
+  apiPut('fct_paving_crm_people', crmPeople, _crmPutOpts('people', opts && opts.force));
+}
 
 function addCrmPerson() {
+  if (!_crmSavable('people')) return;
   crmPeople.push({
     id: uid(), tag: '', name: '', company: '',
     work_email: '', title: '', contact_type: '',
@@ -10888,7 +10958,7 @@ function renderCrmPeopleTab() {
         </td>
       </tr>`).join('')
     : `<tr><td colspan="15" style="padding:2.5rem;text-align:center;color:var(--muted)">
-         ${isFiltered ? 'No contacts match the current filters.' : 'No contacts yet — click <strong style="color:var(--text)">+ Add Person</strong> to start.'}
+         ${!_crmLoaded.people ? _crmNotLoadedNote('people') : isFiltered ? 'No contacts match the current filters.' : 'No contacts yet — click <strong style="color:var(--text)">+ Add Person</strong> to start.'}
        </td></tr>`;
 
   root.innerHTML = `
@@ -10930,16 +11000,25 @@ function renderCrmPeopleTab() {
 ═══════════════════════════════════════════ */
 let crmCompanies = [];
 
-async function loadCrmCompanies() {
-  const saved = await apiGet('fct_paving_crm_companies');
-  crmCompanies = Array.isArray(saved) ? saved : [];
+async function _crmReadCompanies() {
+  const got = await apiGetChecked('fct_paving_crm_companies');
+  if (!got.ok) return false;
+  if (_crmLoaded.companies) return true;   // loaded meanwhile: see _crmRead
+  crmCompanies = Array.isArray(got.value) ? got.value : [];
+  _crmLoaded.companies = true;
   if (document.getElementById('crm-panel-companies')?.classList.contains('active'))  renderCrmCompaniesTab();
   if (document.getElementById('crm-panel-dashboard')?.classList.contains('active'))  renderCrmDashboard();
+  return true;
+}
+async function loadCrmCompanies() { await _crmLoadList('companies'); }
+
+function saveCrmCompanies(opts) {
+  if (!_crmSavable('companies')) return;
+  apiPut('fct_paving_crm_companies', crmCompanies, _crmPutOpts('companies', opts && opts.force));
 }
 
-function saveCrmCompanies() { apiPut('fct_paving_crm_companies', crmCompanies); }
-
 function addCrmCompany() {
+  if (!_crmSavable('companies')) return;
   crmCompanies.push({
     id: uid(), tag: '', company_name: '', contact_type: '',
     work_phone: '', email_domain: '', work_website: '',
@@ -11001,7 +11080,7 @@ function renderCrmCompaniesTab() {
         </td>
       </tr>`).join('')
     : `<tr><td colspan="13" style="padding:2.5rem;text-align:center;color:var(--muted)">
-         ${isFiltered ? 'No companies match the current filters.' : 'No companies yet — click <strong style="color:var(--text)">+ Add Company</strong> to start.'}
+         ${!_crmLoaded.companies ? _crmNotLoadedNote('companies') : isFiltered ? 'No companies match the current filters.' : 'No companies yet — click <strong style="color:var(--text)">+ Add Company</strong> to start.'}
        </td></tr>`;
 
   root.innerHTML = `
@@ -11041,16 +11120,25 @@ function renderCrmCompaniesTab() {
 ═══════════════════════════════════════════ */
 let crmOpportunities = [];
 
-async function loadCrmOpportunities() {
-  const saved = await apiGet('fct_paving_crm_opportunities');
-  crmOpportunities = Array.isArray(saved) ? saved : [];
+async function _crmReadOpportunities() {
+  const got = await apiGetChecked('fct_paving_crm_opportunities');
+  if (!got.ok) return false;
+  if (_crmLoaded.opportunities) return true;   // loaded meanwhile: see _crmRead
+  crmOpportunities = Array.isArray(got.value) ? got.value : [];
+  _crmLoaded.opportunities = true;
   if (document.getElementById('crm-panel-opportunities')?.classList.contains('active')) renderCrmOpportunitiesTab();
   if (document.getElementById('crm-panel-dashboard')?.classList.contains('active'))     renderCrmDashboard();
+  return true;
+}
+async function loadCrmOpportunities() { await _crmLoadList('opportunities'); }
+
+function saveCrmOpportunities(opts) {
+  if (!_crmSavable('opportunities')) return;
+  apiPut('fct_paving_crm_opportunities', crmOpportunities, _crmPutOpts('opportunities', opts && opts.force));
 }
 
-function saveCrmOpportunities() { apiPut('fct_paving_crm_opportunities', crmOpportunities); }
-
 function addCrmOpportunity() {
+  if (!_crmSavable('opportunities')) return;
   crmOpportunities.push({
     id: uid(), tag: '', name: '', company: '',
     stage: '', value: '', close_date: '',
@@ -11175,7 +11263,7 @@ function renderCrmOpportunitiesTab() {
         </td>
       </tr>`).join('')
     : `<tr><td colspan="14" style="padding:2.5rem;text-align:center;color:var(--muted)">
-         ${isFiltered ? 'No opportunities match the current filters.' : 'No opportunities yet — click <strong style="color:var(--text)">+ Add Opportunity</strong> to start.'}
+         ${!_crmLoaded.opportunities ? _crmNotLoadedNote('opportunities') : isFiltered ? 'No opportunities match the current filters.' : 'No opportunities yet — click <strong style="color:var(--text)">+ Add Opportunity</strong> to start.'}
        </td></tr>`;
 
   root.innerHTML = `
@@ -11508,6 +11596,9 @@ function _crmDownloadTemplate(type) {
 }
 
 function _crmTriggerUpload(type) {
+  // A list that has not loaded takes no import: added to its stand-in, the
+  // file would be saved over what is stored.
+  if (!_crmSavable(type)) return;
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = '.csv,text/csv';
   inp.onchange = () => { if (inp.files[0]) _crmShowUploadModal(type, inp.files[0]); };
@@ -11660,17 +11751,22 @@ function _crmCommitUpload(type) {
   const rows = _crmUploadPending;
   _crmUploadPending = null;
   if (!rows || !rows.length) return;
+  // The list may have stopped counting as loaded while the dialog was open
+  // (a save of it refused as a wipe, and its read not answered yet).
+  if (!_crmSavable(type)) return;
+  // "Replace all" drops what is stored on purpose — the option says how many
+  // it deletes — so its save is marked as a deliberate replace; Append's is not.
   if (type === 'people') {
     crmPeople = replace ? rows : [...crmPeople, ...rows];
-    saveCrmPeople();
+    saveCrmPeople({ force: replace });
     renderCrmPeopleTab();
   } else if (type === 'companies') {
     crmCompanies = replace ? rows : [...crmCompanies, ...rows];
-    saveCrmCompanies();
+    saveCrmCompanies({ force: replace });
     renderCrmCompaniesTab();
   } else {
     crmOpportunities = replace ? rows : [...crmOpportunities, ...rows];
-    saveCrmOpportunities();
+    saveCrmOpportunities({ force: replace });
     renderCrmOpportunitiesTab();
   }
 }
@@ -31009,6 +31105,13 @@ const _bootReady = (async () => {
     if (inPeople && JSON.stringify(inPeople) !== JSON.stringify(crmPeople))         { crmPeople        = inPeople;  peopleChanged = true; }
     if (inCos    && JSON.stringify(inCos)    !== JSON.stringify(crmCompanies))      { crmCompanies     = inCos;     cosChanged    = true; }
     if (inOpps   && JSON.stringify(inOpps)   !== JSON.stringify(crmOpportunities))  { crmOpportunities = inOpps;    oppsChanged   = true; }
+    // A list whose read failed is loaded by an answered one: a list read here
+    // is the server's, now on the page, and drawn again without its note. But
+    // apiGet answers null both for a failed read and for a list never stored,
+    // so a list still not loaded is read again the way that tells them apart.
+    if (!_crmLoaded.people)        { if (inPeople) { _crmLoaded.people = true;        peopleChanged = true; } else _crmRead('people'); }
+    if (!_crmLoaded.companies)     { if (inCos)    { _crmLoaded.companies = true;     cosChanged    = true; } else _crmRead('companies'); }
+    if (!_crmLoaded.opportunities) { if (inOpps)   { _crmLoaded.opportunities = true; oppsChanged   = true; } else _crmRead('opportunities'); }
     if (activeTab !== 'crm') return;
     const activePanel = document.querySelector('.crm-sub-panel.active')?.id;
     if (peopleChanged) {
@@ -34818,6 +34921,7 @@ function _luciusSendToCrm(id, target) {
   if (!f) return;
   if (target === 'company') {
     if (!Array.isArray(crmCompanies)) { alert('CRM not loaded — open the CRM tab first.'); return; }
+    if (!_crmSavable('companies')) return;
     const exists = crmCompanies.find(c => c.company_name === f.name);
     if (exists && !confirm(`"${f.name}" already exists in CRM Companies. Add anyway?`)) return;
     crmCompanies.push({
@@ -34836,6 +34940,7 @@ function _luciusSendToCrm(id, target) {
     alert(`"${f.name}" added to CRM Companies.`);
   } else {
     if (!Array.isArray(crmOpportunities)) { alert('CRM not loaded — open the CRM tab first.'); return; }
+    if (!_crmSavable('opportunities')) return;
     crmOpportunities.push({
       id: uid(), tag: '',
       name: `Turf Install – ${f.name}`,
