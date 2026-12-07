@@ -50,7 +50,15 @@
   // v2 adds report-wide code filters, the branding / contact header fields
   // and three section types (plan_vs_actual, chart, rate_summary). A v1
   // definition reads as v2 with those at their defaults.
-  const VERSION = 2;
+  //
+  // v3 adds the two roll-up sections (employee_hours, equipment_hours) and
+  // the job card's Prevailing Wage field. A definition is written as the
+  // lowest version that holds it (definitionVersion): one that uses none of
+  // v3 stays v2, so a tab still running a v2 builder can go on saving it,
+  // and only a report that does use them is one such a tab must not save
+  // over (it would drop them) — the server refuses that save with
+  // client_outdated, which a v2 builder already answers with "reload".
+  const VERSION = 3;
 
   // ── Small utilities ────────────────────────────────────────────────────
   const isObj = v => v != null && typeof v === 'object' && !Array.isArray(v);
@@ -343,6 +351,15 @@
   const SUB_CODES = { key: 'subCodes', label: 'Sub codes', kind: 'subCodes' };
   const TOTALS = B('totals', 'Totals row');
   const PAVING = ['paving'], TURF = ['turf'], KIEWIT = ['kiewit'];
+  // The divisions whose job card says whether a job is a prevailing-wage job
+  // (turf's "Prevailing Wage Project", p.prevailing_wage). Paving and Kiewit
+  // jobs carry no such setting, so nothing there may claim a job is standard.
+  const PW_DIVISIONS = ['turf'];
+  const tracksPrevailingWage = division => PW_DIVISIONS.includes(division);
+  // Group by for the roll-up sections: one row per person or machine, across
+  // every job on the report — or within each job, sub code, week or month.
+  const ROLLUP_GROUP = { key: 'groupBy', label: 'Group by', kind: 'select',
+    choices: [['none', 'All jobs together'], ['job', 'Job'], ['sub_code', 'Sub code'], ['week', 'Week'], ['month', 'Month']] };
 
   const CATALOG = {
     job_info: {
@@ -359,6 +376,9 @@
         col('contract-days', 'Contract Days', 'days'), col('scope', 'Scope', 'text'),
         col('sqft', 'Area', 'qty'), col('pct_complete', '% Complete', 'percent', 'd'),
         col('days_worked', 'Days Worked', 'days'),
+        // The job card's Prevailing Wage Project setting. Only turf's job
+        // card has it; elsewhere there is nothing to print.
+        col('prevailing_wage', 'Prevailing Wage', 'text', '', PW_DIVISIONS),
         col('notes', 'Internal Notes', 'text', 'i'),
         col('contract', 'Contract Value', 'money', 'f'), col('retention', 'Retention', 'percent', 'f'),
         col('invoiced', 'Invoiced', 'money', 'f'),
@@ -442,6 +462,40 @@
           choices: [['none', 'No grouping'], ['date', 'Day'], ['week', 'Week'], ['sub_code', 'Sub code']] },
         B('hideZeroQty', 'Hide rows with no quantity'), TOTALS, COST_CODES, SUB_CODES,
       ],
+    },
+    // The two roll-ups read the same daily entries as Daily Production, but
+    // total them per person or per machine across every job on the report,
+    // in one table whatever the layout: a company-wide figure, with no list
+    // of jobs unless "Group by Job" asks for one.
+    employee_hours: {
+      type: 'employee_hours', label: 'Hours by Employee', table: true, rollup: true,
+      blurb: 'Each person\'s hours added up across every job on the report — one row per employee, with no job list unless you group by job. Travel hours and (on turf) prevailing-wage hours split out.',
+      columns: [
+        col('employee', 'Employee', 'text', 'id'), col('job_class', 'Job Class', 'text', 'i'),
+        col('days_worked', 'Days Worked', 'days', 'ids'), col('jobs_count', 'Job Count', 'number', 'i'),
+        col('work_hours', 'Work Hours', 'number', 'ids'), col('travel_hours', 'Travel Hours', 'number', 'ids'),
+        col('haul_hours', 'Haul Hours', 'number', 'is'), col('labor_hours', 'Total Hours', 'number', 'ids'),
+        col('pw_hours', 'Prevailing Wage Hours', 'number', 'is', PW_DIVISIONS),
+        col('std_hours', 'Standard Rate Hours', 'number', 'is', PW_DIVISIONS),
+        col('avg_hours_day', 'Avg Hours / Day', 'number', 'i'),
+        col('labor_cost', 'Labor Cost', 'money', 'is'), col('avg_rate', 'Avg Rate', 'money', 'i'),
+        col('first_date', 'First Day', 'date', 'i'), col('last_date', 'Last Day', 'date', 'i'),
+      ],
+      options: { groupBy: 'none', totals: true, costCodes: [], subCodes: [] },
+      optionSpec: [ROLLUP_GROUP, TOTALS, COST_CODES, SUB_CODES],
+    },
+    equipment_hours: {
+      type: 'equipment_hours', label: 'Equipment Hours', table: true, rollup: true,
+      blurb: 'Each machine\'s hours and cost added up across every job on the report — one row per piece of equipment, with no job list unless you group by job.',
+      columns: [
+        col('equipment', 'Equipment', 'text', 'id'), col('days_used', 'Days Used', 'days', 'ids'),
+        col('jobs_count', 'Job Count', 'number', 'i'), col('equip_hours', 'Equip Hours', 'number', 'ids'),
+        col('avg_hours_day', 'Avg Hours / Day', 'number', 'i'),
+        col('equip_cost', 'Equip Cost', 'money', 'is'), col('cost_per_hour', 'Cost / Hour', 'money', 'i'),
+        col('first_date', 'First Day', 'date', 'i'), col('last_date', 'Last Day', 'date', 'i'),
+      ],
+      options: { groupBy: 'none', totals: true, costCodes: [], subCodes: [] },
+      optionSpec: [ROLLUP_GROUP, TOTALS, COST_CODES, SUB_CODES],
     },
     materials: {
       type: 'materials', label: 'Materials Delivered', table: true,
@@ -561,7 +615,13 @@
     },
   };
   const SECTION_ORDER = ['job_info', 'summary_kpis', 'bid_progress', 'production_kpis', 'daily_production',
+    'employee_hours', 'equipment_hours',
     'materials', 'trucking', 'change_orders', 'schedule', 'plan_vs_actual', 'chart', 'rate_summary', 'notes'];
+  // Sections printed once for the whole report, never once per job.
+  const ROLLUP = new Set(SECTION_ORDER.filter(t => CATALOG[t].rollup));
+  // What makes a definition v3 (see VERSION).
+  const V3_TYPES = new Set(['employee_hours', 'equipment_hours']);
+  const V3_COLS = { job_info: ['prevailing_wage'] };
   const COLS = {};
   Object.keys(CATALOG).forEach(t => {
     COLS[t] = {};
@@ -569,6 +629,7 @@
   });
   // What an empty section says: "No material deliveries in this period."
   const NOUN = { bid_progress: 'bid items', production_kpis: 'production', daily_production: 'daily production',
+    employee_hours: 'hours worked', equipment_hours: 'equipment hours',
     materials: 'material deliveries', trucking: 'trucking tickets', change_orders: 'change orders',
     schedule: 'scheduled bid items', plan_vs_actual: 'bid items', chart: 'production', rate_summary: 'production' };
   // A combined report's tables open with this; it is never internal.
@@ -597,7 +658,7 @@
 
   function defaultDefinition() {
     return {
-      v: VERSION, title: '', jobs: { mode: 'pick', ids: [] }, layout: 'separate', pageBreakPerJob: false,
+      v: 2, title: '', jobs: { mode: 'pick', ids: [] }, layout: 'separate', pageBreakPerJob: false,
       dates: { preset: 'job_to_date', from: '', to: '' }, includeInternal: false, orientation: 'portrait',
       filters: { costCodes: [], subCodes: [] },
       header: { preparedFor: '', preparedBy: '', intro: '', footer: '', showGenerated: true,
@@ -722,7 +783,20 @@
     const used = new Set();
     out.sections = (Array.isArray(d.sections) ? d.sections : [])
       .map(s => normSection(s, used)).filter(Boolean).slice(0, 20);
+    out.v = definitionVersion(out);
     return out;
+  }
+  /* The lowest version that holds a normalized definition: 3 once it has a
+     roll-up section, or the job card's Prevailing Wage among its columns or
+     labels (a v2 builder would drop either on save); else 2. */
+  function definitionVersion(d) {
+    const v3 = (Array.isArray(d && d.sections) ? d.sections : []).some(s => {
+      if (!s || V3_TYPES.has(s.type)) return !!s;
+      const keys = V3_COLS[s.type];
+      if (!keys) return false;
+      return keys.some(k => (Array.isArray(s.columns) && s.columns.includes(k)) || (isObj(s.labels) && has(s.labels, k)));
+    });
+    return v3 ? 3 : 2;
   }
 
   // ── Dates & jobs ───────────────────────────────────────────────────────
@@ -848,6 +922,18 @@
       const c = colOf(s.type, k);
       return c && c.internal && columnState(s.type, k, d, perm, c.divisions ? c.divisions[0] : undefined) === 'available';
     }));
+  }
+
+  /* Whether any of the report prints as the definition stands — internal
+     data on or off, this role, this division: a note with text, or a
+     section with a column it may show. Hours by Employee and Equipment Hours
+     are internal through and through, so a report of nothing else prints
+     nothing on a customer-safe copy, which is what every scheduled send is:
+     the Schedule button and the scheduled build both ask this, rather than
+     send an empty email. */
+  function printsAnything(def, perm, division) {
+    const d = normalizeDefinition(def);
+    return d.sections.some(s => (s.type === 'notes' ? !!txt(s.text) : effectiveColumns(s, d, perm, division).length > 0));
   }
 
   function costCodesFor(jobs) {
@@ -1415,7 +1501,7 @@
      has anything in it — the report's lists and the section's (an empty list
      is no filter). Codes match trimmed and case-blind, as _bidCsKey does. */
   const DATA_TYPES = new Set(['bid_progress', 'daily_production', 'production_kpis', 'materials', 'trucking',
-    'change_orders', 'schedule', 'plan_vs_actual', 'chart', 'rate_summary']);
+    'change_orders', 'schedule', 'plan_vs_actual', 'chart', 'rate_summary', 'employee_hours', 'equipment_hours']);
   function lowerSet(list) {
     const a = (Array.isArray(list) ? list : []).map(x => txt(x).toLowerCase()).filter(Boolean);
     return a.length ? new Set(a) : null;
@@ -1688,6 +1774,8 @@
     c.sqft = num(p.sqft) || null;
     c.pct_complete = js.pct;
     c.days_worked = js.daysEnd.size;
+    // As the job card reads it: only Yes is a prevailing-wage job.
+    c.prevailing_wage = p.prevailing_wage === true ? 'Yes' : 'No';
     c.contract = js.contract || null;
     c.retention = txt(p.retention) ? num(p.retention) : null;
     // What was billed: the job's invoices added up where it has them
@@ -2076,6 +2164,141 @@
     c.unit = singleUnit(recs);
     ['labor_hours', 'labor_cost', 'equip_hours', 'equip_cost', 'material_cost', 'total_cost'].forEach(k => { c[k] = sumOf(recs, k); });
     c.rate = c.labor_hours > 0 ? c.labor_cost / c.labor_hours : null;
+    return c;
+  }
+
+  /* ── The roll-ups: Hours by Employee and Equipment Hours ──
+     One pass over every report job's daily entries in the period (under the
+     code filters), each row filed under the person — or the machine — it was
+     booked to, within the group asked for: all jobs together, or each job,
+     sub code, week or month. Names match as people type them: trimmed,
+     case-blind, spaces collapsed; the first spelling met is the one printed.
+
+     Hours by Employee counts rows with labour hours on them (a delivery or a
+     ticket booked with no hours is not a day worked). Its splits are the
+     office's own rules: travel is Financials' (_finIsTravel, isTravelRow),
+     haul is payroll's field type ("Haul — On Site" / "Haul — To/From Site"),
+     and prevailing / standard is payroll's split done row by row — on a job
+     whose card says Prevailing Wage every hour is prevailing except travel
+     and a haul to or from the site, which are paid at the standard rate; on
+     any other job every hour is standard.
+
+     Equipment Hours counts rows with equipment hours or an equipment cost —
+     a trucking ticket's row among them, under its truck type, as the job's
+     daily entries show it.
+
+     A day is a date: one person on two jobs the same day worked one day. A
+     subtotal or total adds the rows' days up (man-days, machine-days), as a
+     sum of the column would. */
+  const OFFSITE_HAUL_RE = /^haul\s*[—–-]\s*to\s*\/\s*from\b/i;
+  const nameKey = v => txt(v).replace(/\s+/g, ' ').toLowerCase();
+  const monthLabel = m => MONTHS[+m.slice(5, 7) - 1] + ' ' + m.slice(0, 4);
+  // [sort key, label] of the group a row falls in.
+  function rollupGroup(groupBy, p, jobAt, f) {
+    if (groupBy === 'job') return [jobAt, jobLabel(p)];
+    if (groupBy === 'sub_code') { const sc = txt(f.r.sub_code); return [sc, sc || '(No sub code)']; }
+    if (groupBy === 'week') { const m = f.date ? mondayOf(f.date) : ''; return [m, m ? 'Week of ' + fmtDate(m) : 'No date']; }
+    if (groupBy === 'month') { const m = f.date ? f.date.slice(0, 7) : ''; return [m, m ? monthLabel(m) : 'No date']; }
+    return ['', null];
+  }
+  // Groups in reading order: jobs as the report lists them, sub codes as
+  // the pickers sort them, dates in order; "none" / "No date" last.
+  function rollupGroupCmp(groupBy) {
+    if (groupBy === 'job') return (a, b) => a.sk - b.sk;
+    return (a, b) => (a.sk === '' ? 1 : 0) - (b.sk === '' ? 1 : 0)
+      || (groupBy === 'sub_code' ? codeSort(a.sk, b.sk) : a.sk < b.sk ? -1 : a.sk > b.sk ? 1 : 0);
+  }
+  function rollupRecs(type, ctx, opts, scope) {
+    const emp = type === 'employee_hours';
+    const H = helpersOf(ctx), sc = scope || NO_SCOPE;
+    const groupBy = opts && ROLLUP_GROUP.choices.some(c => c[0] === opts.groupBy) ? opts.groupBy : 'none';
+    const groups = new Map();
+    (ctx.jobs || []).forEach((p, jobAt) => {
+      const ix = jobIndex(ctx, p);
+      const pwJob = !!p && p.prevailing_wage === true;
+      ix.facts.forEach(f => {
+        if (!f.inP) return;
+        const r = f.r;
+        if (sc.active && !sc.codes(r.cost_code, r.sub_code)) return;
+        let hrs, cost, name;
+        if (emp) {
+          hrs = f.hrs;
+          if (!hrs) return;
+          cost = num(H.calc(r).labor_cost);
+          name = txt(r.employee);
+        } else {
+          hrs = num(r.equip_hours);
+          cost = num(H.calc(r).equip_total);
+          if (!hrs && !cost) return;
+          name = txt(r.equipment);
+        }
+        const [sk, label] = rollupGroup(groupBy, p, jobAt, f);
+        const gk = typeof sk === 'number' ? 'j' + sk : 's' + (groupBy === 'sub_code' ? codeKey(sk) : sk);
+        let g = groups.get(gk);
+        if (!g) { g = { gk, sk, label, ents: new Map() }; groups.set(gk, g); }
+        const k = nameKey(name);
+        let e = g.ents.get(k);
+        if (!e) {
+          e = { name: name.replace(/\s+/g, ' '), days: new Set(), jobs: new Set(), cls: null, hrs: 0, cost: 0,
+            trv: 0, haul: 0, pw: 0, first: '', last: '' };
+          g.ents.set(k, e);
+        }
+        e.hrs += hrs;
+        e.cost += cost;
+        e.jobs.add(jobKey(p));
+        if (f.date) {
+          e.days.add(f.date);
+          if (!e.first || f.date < e.first) e.first = f.date;
+          if (f.date > e.last) e.last = f.date;
+        }
+        if (emp) {
+          const jc = txt(r.job_class);
+          if (jc) e.cls = e.cls === null || e.cls === jc ? jc : 'Multiple';
+          if (f.trv) e.trv += hrs;
+          if (f.haul) e.haul += hrs;
+          if (pwJob && !f.trv && !OFFSITE_HAUL_RE.test(txt(r.field_type))) e.pw += hrs;
+        }
+      });
+    });
+    const out = [];
+    const byName = (a, b) => (a.name ? 0 : 1) - (b.name ? 0 : 1)
+      || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    [...groups.values()].sort(rollupGroupCmp(groupBy)).forEach(g => {
+      [...g.ents.values()].sort(byName).forEach(e => {
+        const days = e.days.size;
+        const c = emp ? {
+          employee: e.name || '(No employee named)', job_class: e.cls, days_worked: days, jobs_count: e.jobs.size,
+          work_hours: e.hrs - e.trv, travel_hours: e.trv, haul_hours: e.haul, labor_hours: e.hrs,
+          pw_hours: e.pw, std_hours: e.hrs - e.pw, avg_hours_day: days ? e.hrs / days : null,
+          labor_cost: e.cost, avg_rate: e.hrs ? e.cost / e.hrs : null,
+          first_date: e.first || null, last_date: e.last || null,
+        } : {
+          equipment: e.name || '(No equipment named)', days_used: days, jobs_count: e.jobs.size,
+          equip_hours: e.hrs, avg_hours_day: days ? e.hrs / days : null,
+          equip_cost: e.cost, cost_per_hour: e.hrs ? e.cost / e.hrs : null,
+          first_date: e.first || null, last_date: e.last || null,
+        };
+        out.push({ c, m: { unit: '', gk: g.gk, gl: g.label, jobs: e.jobs }, job: null });
+      });
+    });
+    return out;
+  }
+  // A subtotal or total: hours, days and money add up; jobs are counted once
+  // however many rows they appear on; averages are worked out again.
+  function rollupAgg(recs) {
+    const c = {};
+    ['days_worked', 'days_used', 'work_hours', 'travel_hours', 'haul_hours', 'labor_hours', 'pw_hours', 'std_hours',
+      'labor_cost', 'equip_hours', 'equip_cost'].forEach(k => { c[k] = sumOf(recs, k); });
+    const jobs = new Set();
+    recs.forEach(r => r.m.jobs.forEach(j => jobs.add(j)));
+    c.jobs_count = jobs.size;
+    const days = isNum(c.days_worked) ? c.days_worked : c.days_used;
+    const hrs = isNum(c.labor_hours) ? c.labor_hours : c.equip_hours;
+    c.avg_hours_day = days && isNum(hrs) ? hrs / days : null;
+    c.avg_rate = c.labor_hours ? c.labor_cost / c.labor_hours : null;
+    c.cost_per_hour = c.equip_hours ? c.equip_cost / c.equip_hours : null;
+    c.first_date = minIso(recs.map(r => r.c.first_date));
+    c.last_date = maxIso(recs.map(r => r.c.last_date));
     return c;
   }
 
@@ -2980,6 +3203,7 @@
   const AGG = {
     bid_progress: bidProgressAgg, production_kpis: productionAgg, daily_production: dailyAgg,
     materials: materialAgg, trucking: truckingAgg, plan_vs_actual: planAgg,
+    employee_hours: rollupAgg, equipment_hours: rollupAgg,
   };
   const byDateThen = (a, b, more) => {
     const da = a.c.date || '\uffff', db = b.c.date || '\uffff';
@@ -3000,6 +3224,7 @@
 
   // How a table's rows fall into groups: [{ key, label }] per record.
   function groupOf(type, opts, combined) {
+    if (ROLLUP.has(type)) return opts.groupBy && opts.groupBy !== 'none' ? r => ({ key: r.m.gk, label: r.m.gl }) : null;
     // Planned vs actual on a combined report rolls each job up on its own.
     if (type === 'plan_vs_actual' && (combined || opts.groupBy === 'cost_code')) {
       return r => {
@@ -3125,6 +3350,11 @@
       const charts = jobs.map(p => chartFor(ctx, p, opts, scope, keys));
       blocks = combined ? [{ job: null, groups: [], totals: null, charts, empty: !charts.length }]
         : charts.map(ch => ({ job: ch.job, groups: [], totals: null, charts: [ch], empty: false }));
+    } else if (ROLLUP.has(type)) {
+      // One table for every job on the report, whatever the layout, and no
+      // Job column: the point is the company-wide figure.
+      blocks = [finishBlock(type, null, rollupRecs(type, ctx, opts, scope), cols, opts, ctx, false)];
+      blocks[0].notes = [];
     } else if (combined) {
       const recs = [], info = newInfo();
       jobs.forEach(p => BUILD[type](ctx, p, opts, scope, info).forEach(r => recs.push(r)));
@@ -3138,7 +3368,7 @@
         return b;
       });
     }
-    return { type, title, columns: combined && cat.table ? [JOB_COL].concat(cols) : cols, blocks };
+    return { type, title, columns: combined && cat.table && !ROLLUP.has(type) ? [JOB_COL].concat(cols) : cols, blocks };
   }
   // The footnotes under a table: what the filter left out, and the plan's
   // basis.
@@ -3423,19 +3653,24 @@ figure.crc figcaption{font-size:8.5px;color:#555;margin-top:3px;line-height:1.35
       if (!combined && jobs.length === 1) body += jobBand(jobs[0], false, pmFor(d, ctx, jobs[0]));
       d.sections.forEach((s, i) => { body += blockHtml(data[i], data[i].blocks[0], s, ctx, combined); });
     } else {
-      // Several jobs, each its own block. Notes are said once, not per job:
-      // ones written ahead of every data section print before the jobs, the
-      // rest after them.
-      const firstData = d.sections.findIndex(s => s.type !== 'notes');
+      // Several jobs, each its own block. Notes and the roll-ups (Hours by
+      // Employee, Equipment Hours) are said once, not per job: ones placed
+      // ahead of every per-job section print before the jobs, the rest after
+      // them. A report of nothing but roll-ups (and notes) prints no job
+      // blocks at all — they would only be a list of empty job headings.
+      const once = s => s.type === 'notes' || ROLLUP.has(s.type);
+      const firstData = d.sections.findIndex(s => !once(s));
       const lead = [], tail = [];
-      d.sections.forEach((s, i) => { if (s.type === 'notes') (firstData < 0 || i < firstData ? lead : tail).push(i); });
-      lead.forEach(i => { body += blockHtml(data[i], null, d.sections[i], ctx, false); });
-      jobs.forEach((p, j) => {
-        let part = jobBand(p, j > 0 && d.pageBreakPerJob, pmFor(d, ctx, p));
-        d.sections.forEach((s, i) => { if (s.type !== 'notes') part += blockHtml(data[i], data[i].blocks[j], s, ctx, false); });
-        body += `<div class="job">${part}</div>`;
-      });
-      tail.forEach(i => { body += blockHtml(data[i], null, d.sections[i], ctx, false); });
+      d.sections.forEach((s, i) => { if (once(s)) (firstData < 0 || i < firstData ? lead : tail).push(i); });
+      lead.forEach(i => { body += blockHtml(data[i], data[i].blocks[0] || null, d.sections[i], ctx, false); });
+      if (firstData >= 0 || !d.sections.some(s => ROLLUP.has(s.type))) {
+        jobs.forEach((p, j) => {
+          let part = jobBand(p, j > 0 && d.pageBreakPerJob, pmFor(d, ctx, p));
+          d.sections.forEach((s, i) => { if (!once(s)) part += blockHtml(data[i], data[i].blocks[j], s, ctx, false); });
+          body += `<div class="job">${part}</div>`;
+        });
+      }
+      tail.forEach(i => { body += blockHtml(data[i], data[i].blocks[0] || null, d.sections[i], ctx, false); });
     }
     if (!jobs.length) body = '<p class="none">No jobs selected.</p>' + body;
 
@@ -3810,7 +4045,7 @@ figure.crc figcaption{font-size:8.5px;color:#555;margin-top:3px;line-height:1.35
       if (!CATALOG[sd.type].table || !sd.columns.length) return;
       // Several jobs in one sheet always carry a Job column, so the sheet
       // filters by job whichever layout the HTML used.
-      const addJob = jobs.length > 1 && !sd.columns.some(c => c.key === '_job');
+      const addJob = jobs.length > 1 && !ROLLUP.has(sd.type) && !sd.columns.some(c => c.key === '_job');
       const cols = addJob ? [JOB_COL].concat(sd.columns) : sd.columns;
       const rows = [];
       rows.push({ cells: [{ v: sd.title, s: S.title }], ht: 20 });
@@ -4081,8 +4316,8 @@ figure.crc figcaption{font-size:8.5px;color:#555;margin-top:3px;line-height:1.35
   root.FCTReportEngine = {
     VERSION, CATALOG, SECTION_ORDER, STARTERS, DATE_PRESETS,
     defaultDefinition, newSection, normalizeDefinition, resolveDateRange, resolveJobs,
-    columnState, effectiveColumns, hiddenFinancialCount, hasInternal, costCodesFor, subCodesFor,
+    columnState, effectiveColumns, hiddenFinancialCount, hasInternal, printsAnything, costCodesFor, subCodesFor,
     makeContext, buildSectionData, buildReportHtml, buildXlsx, xlsxFileName, formatCell, escHtml,
-    XLSX_MIME, countWorkdays, normUnit, startersFor, aiCatalog,
+    XLSX_MIME, countWorkdays, normUnit, startersFor, aiCatalog, definitionVersion, tracksPrevailingWage,
   };
 })();

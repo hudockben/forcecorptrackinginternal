@@ -725,8 +725,10 @@ async function cleanUp() {
     r = await create(ALICE, { name: 'v2', definition: { v: 2 } });
     assert('v: 2 is a saved report too (201), stored as v2', r.statusCode === 201 && r.body.report.definition.v === 2, show(r));
     r = await create(ALICE, { name: 'v3', definition: { v: 3 } });
-    assert('v: 3 → 400, naming the versions it takes',
-      r.statusCode === 400 && /expected v: 1 or 2/.test(r.body.error), show(r));
+    assert('v: 3 is a saved report too (201), stored as v3', r.statusCode === 201 && r.body.report.definition.v === 3, show(r));
+    r = await create(ALICE, { name: 'v4', definition: { v: 4 } });
+    assert('v: 4 → 400, naming the versions it takes',
+      r.statusCode === 400 && /expected v: 1, 2 or 3/.test(r.body.error), show(r));
     r = await create(ALICE, { name: 'v string', definition: { v: '1' } });
     assert('v: "1" → 400', r.statusCode === 400, show(r));
     r = await create(ALICE, { name: 'v string 2', definition: { v: '2' } });
@@ -737,7 +739,7 @@ async function cleanUp() {
     r = await put(ALICE, tgt.id, { definition: { v: 1, pad: 'x'.repeat(70000) }, version: 1 });
     assert('a save over the cap → 413, and the report is unchanged',
       r.statusCode === 413 && (await dbRow(tgt.id)).version === 1, show(r));
-    r = await put(ALICE, tgt.id, { definition: { v: 3 }, version: 1 });
+    r = await put(ALICE, tgt.id, { definition: { v: 4 }, version: 1 });
     assert('a save with the wrong v → 400, and the report is unchanged', r.statusCode === 400 && (await dbRow(tgt.id)).version === 1, show(r));
   }
 
@@ -1333,6 +1335,66 @@ async function cleanUp() {
     assert('…a v1 definition naming a v1 report goes out as it always did', r.statusCode === 200 && r.body.ok, show(r));
     r = await sendAs({ definition: DEF() });
     assert('…and so does a v1 definition naming no saved report', r.statusCode === 200 && r.body.ok, show(r));
+  }
+
+  // ─────────────────────────────────────────────────────────────────────
+  console.log('\nDefinition v3: a v2 tab cannot strip Hours by Employee; builder 3 may save a report back down to v2');
+  {
+    const V3 = (over = {}) => ({ ...DEF(), v: 3, includeInternal: true,
+      sections: [{ id: 's1', type: 'employee_hours', title: '', columns: ['employee', 'travel_hours', 'labor_hours'], labels: {}, options: { groupBy: 'job' } }],
+      ...over });
+    const V2 = (over = {}) => ({ ...DEF(), v: 2, ...over });
+    let r = await create(ALICE, { name: 'Born v3', definition: V3() });
+    const born = r.body.report;
+    assert('a v3 report saves, its Hours by Employee section kept', r.statusCode === 201 && born.definition.v === 3
+      && born.definition.sections[0].type === 'employee_hours' && born.customer_safe === false, show(r));
+    r = await put(ALICE, born.id, { definition: V2({ title: 'v2 over v3' }), version: 1 });
+    assert('a v2 save over it from a tab that does not say its version (a v2 builder) → 409 client_outdated, saying to reload',
+      r.statusCode === 409 && r.body.error === 'client_outdated' && /reload/i.test(r.body.message), show(r));
+    const row = await dbRow(born.id);
+    assert('…and nothing changed: still v3, still version 1, the section intact',
+      row.version === 1 && row.definition.v === 3 && row.definition.sections[0].type === 'employee_hours');
+    r = await put(ALICE, born.id, { definition: V2(), version: 1, builder: 2 });
+    assert('…the same from a tab that says it is builder 2', r.statusCode === 409 && r.body.error === 'client_outdated', show(r));
+    r = await put(ALICE, born.id, { definition: DEF({ title: 'v1 over v3' }), version: 1 });
+    assert('…and from a v1 tab', r.statusCode === 409 && r.body.error === 'client_outdated', show(r));
+    r = await put(ALICE, born.id, { definition: V2(), version: 1, builder: '3' });
+    assert('…a builder that is not a whole number is not believed ("3" is read as the v2 it sent)',
+      r.statusCode === 409 && r.body.error === 'client_outdated', show(r));
+    r = await put(ALICE, born.id, { definition: V3({ title: 'v3 again' }), version: 1, builder: 3 });
+    assert('builder 3 saving v3 over it goes through', r.statusCode === 200 && r.body.report.definition.title === 'v3 again'
+      && r.body.report.version === 2, show(r));
+    r = await put(ALICE, born.id, { definition: V2({ title: 'Down to v2' }), version: 2, builder: 3 });
+    assert('builder 3 may save it back down to v2 (the roll-up taken off)', r.statusCode === 200 && r.body.report.definition.v === 2
+      && (await dbRow(born.id)).definition.v === 2, show(r));
+    r = await put(ALICE, born.id, { definition: V3({ title: 'And up again' }), version: 3 });
+    assert('…and a v3 save over a v2 report needs no builder word', r.statusCode === 200 && r.body.report.definition.v === 3, show(r));
+    r = await put(ALICE, born.id, { name: 'Born v3 renamed', version: 4 });
+    assert('a rename with no definition goes through and keeps the v3 definition',
+      r.statusCode === 200 && r.body.report.name === 'Born v3 renamed' && r.body.report.definition.v === 3, show(r));
+    r = await run(ALICE, { definition: V3(), report_name: 'v3 run', included_internal: true });
+    assert('a v3 snapshot logs', r.statusCode === 201 && (await dbRun(r.body.run.id)).definition.v === 3, show(r));
+
+    // Emailing it: the same rule, before anything goes out.
+    const sendAs = cr => call('POST', {}, { report_type: 'paving_custom_report', recipients: ['gc@example.com'], subject: 'Stale v2 send',
+      attach_pdf: false, html: '<p>Report</p>', custom_report: { report_name: 'Born v3', project_ids: [], ...cr } }, ALICE, { h: sendReport });
+    const runCount = async () => (await client.query("SELECT count(*)::int AS n FROM custom_report_runs WHERE company_code = $1 AND subject = 'Stale v2 send'", [CO])).rows[0].n;
+    const mails0 = RESEND.sent.length, runs0 = await runCount();
+    r = await sendAs({ report_id: born.id, definition: V2() });
+    assert('a v2 tab emailing the v3 report → 409 client_outdated; no email went out and nothing was logged',
+      r.statusCode === 409 && r.body.ok === false && r.body.code === 'client_outdated' && /reload/i.test(r.body.error)
+        && RESEND.sent.length === mails0 && (await runCount()) === runs0, show(r));
+    r = await sendAs({ report_id: born.id, definition: V2(), builder: 3 });
+    assert('…the same v2 definition from builder 3 (the section taken off, not saved) goes out',
+      r.statusCode === 200 && r.body.ok && RESEND.sent.length === mails0 + 1, show(r));
+    const sentRunId = r.body.run_id;
+    r = await sendAs({ report_id: born.id, definition: V3(), builder: 3 });
+    assert('…and so does the v3 definition', r.statusCode === 200 && r.body.ok && RESEND.sent.length === mails0 + 2, show(r));
+    r = await sendAs({ report_id: born.id, definition: V2(), run_kind: 'resend', resent_from_run_id: sentRunId });
+    assert('…a Customer History resend of a v2 snapshot still goes out', r.statusCode === 200 && r.body.ok && RESEND.sent.length === mails0 + 3, show(r));
+    const v2Report = (await create(ALICE, { name: 'Sent as v2', definition: V2() })).body.report;
+    r = await sendAs({ report_id: v2Report.id, definition: V2() });
+    assert('…a v2 tab emailing a v2 report goes out as it always did', r.statusCode === 200 && r.body.ok, show(r));
   }
 
   // ─────────────────────────────────────────────────────────────────────

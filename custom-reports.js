@@ -185,6 +185,12 @@
   }
   function divLabel() { return txt(cfg.divisionLabel) || 'the division'; }
   const jobName = p => txt(p && p['project-name']) || 'Untitled job';
+  // Turf's job card says whether a job is a Prevailing Wage Project; the
+  // other divisions' cards have no such setting, so there it is never shown,
+  // offered or sent to the AI builder (a job with nothing set is not a
+  // "standard" job there, it is a job nobody was asked about).
+  const tracksPW = () => !!(E && typeof E.tracksPrevailingWage === 'function' && E.tracksPrevailingWage(cfg.division));
+  const isPW = p => !!p && p.prevailing_wage === true;
   const projectById = id => projects().find(p => sameId(p.id, id)) || null;
   // The server's client key: lower(btrim(client)).
   const clientKey = c => txt(c).toLowerCase();
@@ -804,6 +810,7 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
 .cr-sec-sum{padding:0 .7rem .55rem 2.9rem;font-size:.72rem;opacity:.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cr-sec-body{padding:.15rem .65rem .75rem;border-top:1px solid var(--crb)}
 .cr-blurb{font-size:.74rem;opacity:.65;margin:.5rem 0 .2rem;line-height:1.4}
+.cr-sec-note{background:var(--crs2);border-left:3px solid var(--cra);border-radius:4px;padding:.4rem .6rem;font-size:.76rem;margin:.3rem 0 .2rem;line-height:1.45}
 .cr-subhead{font-size:.62rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;opacity:.6;margin:.7rem 0 .25rem}
 .cr-cols{display:flex;flex-direction:column}
 .cr-col{display:flex;align-items:center;gap:.4rem;padding:.12rem .3rem;border-radius:4px;min-height:2.15rem;flex-wrap:wrap}
@@ -891,6 +898,7 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
 .cr-flist-h{font-size:.6rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;opacity:.55;margin:.35rem 0 .1rem}
 .cr-job-ct{flex:none;background:none;border:1px solid var(--crb);border-radius:999px;color:var(--cra);font:inherit;font-size:.64rem;font-weight:600;padding:.05rem .45rem;cursor:pointer;white-space:nowrap}
 .cr-job-ct:hover{border-color:var(--cra)}
+.cr-job-pw{flex:none;border:1px solid var(--cra);border-radius:3px;color:var(--cra);font-size:.6rem;font-weight:700;letter-spacing:.04em;padding:0 .3rem;line-height:1.3}
 .cr-view-head{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap;margin-bottom:.4rem}
 .cr-toolrow{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;margin:.5rem 0}
 /* A set width, so a long job name in a <select> cannot make the view wider
@@ -1335,8 +1343,22 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
     if (!S.canShare) return 'Only an admin or level 3 user can schedule reports.';
     if (!d || !d.id) return 'Save the report first — a schedule sends a saved report.';
     const r = S.reports.find(x => sameId(x.id, d.id));
+    // Asked first: switching internal data off would not help a report that
+    // prints nothing without it, and it would then go out empty.
+    const empty = emptyWhenSafe(d.def);
+    if (empty) return empty;
     if ((r && r.customer_safe === false) || internalOn()) return 'Only customer-safe reports can be scheduled — switch internal data off and save.';
     return '';
+  }
+  // Scheduled sends are customer-safe: why a report that prints nothing that
+  // way (Hours by Employee and Equipment Hours are internal data through and
+  // through) cannot be scheduled, or '' when it prints something.
+  function emptyWhenSafe(def) {
+    if (!def || !E || typeof E.printsAnything !== 'function'
+      || E.printsAnything(Object.assign({}, def, { includeInternal: false }), perm(), cfg.division)) return '';
+    return (Array.isArray(def.sections) ? def.sections : []).some(s => s && internalOnly(s.type))
+      ? 'Scheduled sends are customer-safe, and nothing in this report prints that way — Hours by Employee and Equipment Hours are internal data. Print, email or download it instead.'
+      : 'Scheduled sends are customer-safe, and nothing in this report prints that way.';
   }
 
   function bannersHtml() {
@@ -1477,6 +1499,8 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
           <button type="button" class="btn btn-ghost cr-sm" data-act="jobs-active" data-fk="jobs-active" title="Select every job that is In Progress (replaces the current selection)">All In Progress</button>
           ${clients.length ? `<select class="cr-input cr-sm" data-bind="jobs-client" data-fk="jobs-client" aria-label="Select every job for one client (replaces the current selection)">
             <option value="">Client…</option>${clients.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select>` : ''}
+          ${tracksPW() ? `<select class="cr-input cr-sm" data-bind="jobs-pw" data-fk="jobs-pw" aria-label="Select jobs by the Prevailing Wage setting on their job card (replaces the current selection)">
+            <option value="">Prevailing wage…</option>${PW_PICKS.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>` : ''}
         </div>
         <div class="cr-joblist" role="group" aria-labelledby="cr-jobs-label">${jobListHtml()}</div>
       </div>
@@ -1598,8 +1622,19 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
   }
   function matchJob(p, q) {
     if (!q) return true;
-    return [p['project-name'], p['job-number'], p.client, p.status].some(v => txt(v).toLowerCase().includes(q));
+    return [p['project-name'], p['job-number'], p.client, p.status, tracksPW() && isPW(p) ? 'Prevailing wage' : '']
+      .some(v => txt(v).toLowerCase().includes(q));
   }
+  // The Prevailing wage… picker: [value, label, which jobs, what was
+  // selected, what to say when there are none].
+  const PW_PICKS = [
+    ['pw', 'Prevailing wage jobs', p => isPW(p), n => plural(n, 'prevailing wage job'),
+      'No jobs are marked Prevailing Wage on their job card.'],
+    ['pw_active', 'Prevailing wage, In Progress', p => isPW(p) && txt(p.status) === 'In Progress',
+      n => `${plural(n, 'prevailing wage job')} In Progress`, 'No prevailing wage jobs are In Progress.'],
+    ['std', 'Standard rate jobs', p => !isPW(p), n => plural(n, 'standard rate job'),
+      'Every job is marked Prevailing Wage on its job card.'],
+  ];
   function jobListHtml() {
     const all = projects();
     S.lastJobCount = all.length;
@@ -1614,13 +1649,14 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
     const shown = all.filter(p => matchJob(p, q));
     if (!shown.length) return `<p class="cr-empty" style="padding:.7rem">No jobs match “${esc(S.jobSearch.trim())}”.</p>`;
     const counts = contactCounts();
+    const pw = tracksPW();
     return shown.map(p => {
       const id = String(p.id), on = picked.has(id);
       const meta = [txt(p['job-number']) ? '#' + txt(p['job-number']) : '', txt(p.status), txt(p.client)].filter(Boolean).join(' · ');
       const nc = counts(p);
       return `<label class="cr-job${on ? ' on' : ''}">
         <input type="checkbox" data-bind="job" value="${esc(id)}"${on ? ' checked' : ''}>
-        <span class="cr-job-name">${esc(jobName(p))}</span>${meta ? `<span class="cr-job-meta">${esc(meta)}</span>` : ''}
+        <span class="cr-job-name">${esc(jobName(p))}</span>${pw && isPW(p) ? '<span class="cr-job-pw" title="Prevailing Wage Project (set on the job card)">PW</span>' : ''}${meta ? `<span class="cr-job-meta">${esc(meta)}</span>` : ''}
         ${nc ? `<button type="button" class="cr-job-ct" data-act="job-contacts" data-id="${esc(id)}" title="Saved contacts for this job and its client — they fill in the email">${plural(nc, 'contact')}</button>` : ''}
       </label>`;
     }).join('');
@@ -1702,6 +1738,10 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
       return t ? t.split(/\r?\n/)[0].slice(0, 120) : 'No text yet';
     }
     const cols = shownColumns(s);
+    if (!cols.length && internalOnly(s.type)) {
+      return perm().canSeeCosts === false ? 'Internal data only — it prints nothing for your role'
+        : 'Internal data only — switch on “Include internal data” to print it';
+    }
     if (!cols.length) return 'No columns that can print — expand to choose some';
     const noun = s.type === 'chart' ? 'measure' : (E.CATALOG[s.type] || {}).table === false ? 'figure' : 'column';
     return `${plural(cols.length, noun)}: ${cols.map(c => c.label).join(', ')}`;
@@ -1709,6 +1749,17 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
   // The chosen columns that can print here (this role, this division, the
   // customer-safe switch), with their printed labels.
   const colState = (type, key) => E.columnState(type, key, S.doc.def, perm(), cfg.division);
+  // Every column internal (Hours by Employee, Equipment Hours): the section
+  // prints nothing on a customer-safe report.
+  const internalOnly = t => { const cat = E.CATALOG[t]; return !!cat && cat.columns.length > 0 && cat.columns.every(c => c.internal); };
+  // Said where the section is, rather than left to an empty preview.
+  function internalNote(s) {
+    if (!internalOnly(s.type) || internalOn()) return '';
+    return perm().canSeeCosts === false
+      ? '<p class="cr-sec-note">Everything in this section is internal data, which your role can’t add to a report — it prints nothing.</p>'
+      : '<p class="cr-sec-note">Everything in this section is internal data — hours, names and costs. It prints nothing while the report is '
+        + 'customer-safe: switch on <b>Include internal data</b> above to use it.</p>';
+  }
   function shownColumns(s) {
     const cat = E.CATALOG[s.type];
     if (!cat || !Array.isArray(s.columns)) return [];
@@ -1736,7 +1787,7 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
       </div>
       ${open ? `<div class="cr-sec-body" id="cr-secbody-${s.id}">
           <p class="cr-blurb">${esc(cat.blurb)}</p>
-          ${s.type === 'notes' ? notesEditorHtml(s, false) : colsHtml(s) + optsHtml(s)}
+          ${s.type === 'notes' ? notesEditorHtml(s, false) : internalNote(s) + colsHtml(s) + optsHtml(s)}
         </div>`
         : `<div class="cr-sec-sum" id="cr-secbody-${s.id}">${esc(secSummary(s))}</div>`}
     </div>`;
@@ -2149,7 +2200,8 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
     const items = [{ act: 'menu-open', id: r.id, label: 'Open' }, { act: 'menu-duplicate', id: r.id, label: 'Duplicate', blurb: 'A private copy you can change' }];
     if (S.canShare) {
       items.push({ act: 'menu-schedule', id: r.id, label: 'Schedule…',
-        blurb: r.customer_safe === false ? 'Customer-safe reports only — switch internal data off first' : 'Email it on a schedule' });
+        blurb: emptyWhenSafe(r.definition) ? 'Nothing in it prints on a customer-safe copy, which is what a schedule sends'
+          : r.customer_safe === false ? 'Customer-safe reports only — switch internal data off first' : 'Email it on a schedule' });
     }
     if (r.can_edit) {
       items.push({ act: 'menu-rename', id: r.id, label: 'Rename' });
@@ -2172,8 +2224,11 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
     items.push({ act: 'close', label: 'Close report' });
     openMenu(trigger, items, 'right');
   }
+  // A section with nothing this role may ever print — Hours by Employee and
+  // Equipment Hours for a role that cannot add internal data — is not offered.
+  const printable = t => t === 'notes' || E.CATALOG[t].columns.some(c => colState(t, c.key) !== 'hidden');
   function addMenu(trigger) {
-    openMenu(trigger, E.SECTION_ORDER.filter(t => E.CATALOG[t]).map(t => ({
+    openMenu(trigger, E.SECTION_ORDER.filter(t => E.CATALOG[t] && printable(t)).map(t => ({
       act: 'add-section', type: t, label: E.CATALOG[t].label, blurb: E.CATALOG[t].blurb,
     })), 'left');
   }
@@ -2706,7 +2761,10 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
     if (stops && !window.confirm(S.doc === d ? stops : `“${name}”: ${stops}`)) { settle(); return; }
     let err = null;
     try {
-      const res = await api.update(id, { name, description: sent.typedDesc || null, definition: def, version });
+      // builder: the newest definition this tab can hold, so the server can
+      // tell an out-of-date tab (which would drop what it does not know)
+      // from one that simply saved a report down to an older shape.
+      const res = await api.update(id, { name, description: sent.typedDesc || null, definition: def, version, builder: E.VERSION });
       if (S.doc === d && sameId(d.id, id)) { adoptSaved(res.report, sent); toast(`Saved “${res.report.name}”.`); }
       else {
         // They moved on while it was out (or saved it as a new report). It
@@ -3115,6 +3173,10 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
     const jobLabel = one ? jobName(one) : `${jobs.length} jobs`;
     const record = runBody('email', built);
     delete record.action; delete record.recipients; delete record.subject;
+    // This builder's version: send-report refuses a builder older than the
+    // saved report (client_outdated), and a v2 definition can rightly come
+    // from this one (see the save).
+    record.builder = E.VERSION;
     const pre = await contactsP;
     if (typeof window.openReportEmailModal !== 'function') return;
     window.openReportEmailModal({
@@ -4442,8 +4504,14 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
       // Only what the builder needs to pick jobs and the work on them: never a
       // contract or cost. The codes on a job's bid items let the AI tell what
       // a job carries — and ask, rather than guess, when it lacks the work named.
-      getJobs: () => projects().map(p => ({ id: String(p.id), name: jobName(p), number: txt(p['job-number']), client: txt(p.client), status: txt(p.status),
-        costCodes: E.costCodesFor([p]), subCodes: subCodesFor([p]).map(x => txt(x.code)) })),
+      // On turf, each job's Prevailing Wage setting from its job card, as
+      // true or false, so "the prevailing wage jobs" can be picked.
+      getJobs: () => {
+        const pw = tracksPW();
+        return projects().map(p => Object.assign({ id: String(p.id), name: jobName(p), number: txt(p['job-number']), client: txt(p.client), status: txt(p.status) },
+          pw ? { prevailingWage: isPW(p) } : {},
+          { costCodes: E.costCodesFor([p]), subCodes: subCodesFor([p]).map(x => txt(x.code)) }));
+      },
       getCodes: () => {
         const all = projects();
         return {
@@ -4981,6 +5049,8 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
       case 'menu-schedule': {
         const r = report();
         if (!r) break;
+        const empty = emptyWhenSafe(r.definition);
+        if (empty) { toast(empty, 'error'); break; }
         if (r.customer_safe === false) { toast('Only customer-safe reports can be scheduled — switch internal data off and save.', 'error'); break; }
         openSchedule(r.id);
         break;
@@ -5026,6 +5096,15 @@ select.cr-input.cr-sm{font-size:.74rem;padding:.26rem .4rem}
         if (!c) break;
         const list = projects().filter(p => txt(p.client) === c);
         replaceJobs(list, `Selected ${plural(list.length, 'job')} for ${c}.`);
+        break;
+      }
+      case 'jobs-pw': {
+        const pick = PW_PICKS.find(x => x[0] === el.value);
+        el.value = '';
+        if (!pick || !tracksPW()) break;
+        const list = projects().filter(pick[2]);
+        if (!list.length) { toast(pick[4], 'error'); break; }
+        replaceJobs(list, `Selected ${pick[3](list.length)}.`);
         break;
       }
       case 'preset': {

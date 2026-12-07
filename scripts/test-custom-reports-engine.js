@@ -306,9 +306,10 @@ function deepNear(a, b, at = '') {
   const API = ['VERSION', 'CATALOG', 'SECTION_ORDER', 'STARTERS', 'DATE_PRESETS', 'defaultDefinition', 'newSection',
     'normalizeDefinition', 'resolveDateRange', 'resolveJobs', 'columnState', 'effectiveColumns', 'hiddenFinancialCount',
     'hasInternal', 'costCodesFor', 'makeContext', 'buildSectionData', 'buildReportHtml', 'buildXlsx', 'xlsxFileName',
-    'formatCell', 'escHtml', 'subCodesFor', 'countWorkdays', 'normUnit', 'startersFor', 'aiCatalog'];
+    'formatCell', 'escHtml', 'subCodesFor', 'countWorkdays', 'normUnit', 'startersFor', 'aiCatalog', 'definitionVersion',
+    'tracksPrevailingWage', 'printsAnything'];
   assert('window.FCTReportEngine exposes every member of the contract', API.every(k => k in E), API.filter(k => !(k in E)).join(', '));
-  assert('VERSION is 2', E.VERSION === 2);
+  assert('VERSION is 3 (v3 adds the roll-up sections and the Prevailing Wage column)', E.VERSION === 3);
   assert('loads in a bare vm: no fetch, document, TextEncoder or Blob needed',
     typeof bare.document === 'undefined' && typeof bare.fetch === 'undefined' && typeof bare.TextEncoder === 'undefined');
   assert('engine source never reaches for the DOM or the network',
@@ -320,9 +321,10 @@ function deepNear(a, b, at = '') {
   section('Catalog');
   const TYPES = ['text', 'number', 'qty', 'money', 'date', 'percent', 'days'];
   const allTypes = Object.keys(E.CATALOG);
-  assert('thirteen section types (v2 adds plan_vs_actual, chart, rate_summary), in the + Add section order',
-    allTypes.length === 13 && E.SECTION_ORDER.length === 13 && E.SECTION_ORDER.every(t => E.CATALOG[t])
-      && JSON.stringify(E.SECTION_ORDER.slice(-4)) === JSON.stringify(['plan_vs_actual', 'chart', 'rate_summary', 'notes']));
+  assert('fifteen section types (v2 adds plan_vs_actual, chart, rate_summary; v3 employee_hours, equipment_hours), in the + Add section order',
+    allTypes.length === 15 && E.SECTION_ORDER.length === 15 && E.SECTION_ORDER.every(t => E.CATALOG[t])
+      && JSON.stringify(E.SECTION_ORDER.slice(-4)) === JSON.stringify(['plan_vs_actual', 'chart', 'rate_summary', 'notes'])
+      && JSON.stringify(E.SECTION_ORDER.slice(5, 7)) === JSON.stringify(['employee_hours', 'equipment_hours']));
   let colProblems = [];
   allTypes.forEach(t => {
     const cat = E.CATALOG[t];
@@ -332,7 +334,11 @@ function deepNear(a, b, at = '') {
       if (!c.key || !c.label || !TYPES.includes(c.type)) colProblems.push(`${t}.${c.key}: key/label/type`);
       if (typeof c.internal !== 'boolean' || typeof c.financial !== 'boolean' || typeof c.def !== 'boolean') colProblems.push(`${t}.${c.key}: flags`);
       if (c.financial && !c.internal) colProblems.push(`${t}.${c.key}: financial but not internal`);
-      if (c.def && c.internal) colProblems.push(`${t}.${c.key}: an internal column on by default`);
+      // A roll-up is internal through and through — its rows are people's
+      // or machines' names — so its defaults are internal too: locked, and
+      // printing nothing, until internal data is switched on.
+      if (c.def && c.internal && !cat.rollup) colProblems.push(`${t}.${c.key}: an internal column on by default`);
+      if (cat.rollup && !c.internal) colProblems.push(`${t}.${c.key}: a roll-up column that is not internal`);
       if (c.total !== null && c.total !== 'sum') colProblems.push(`${t}.${c.key}: total`);
       if (keys.has(c.key)) colProblems.push(`${t}.${c.key}: duplicate`);
       keys.add(c.key);
@@ -344,7 +350,7 @@ function deepNear(a, b, at = '') {
       if (o.kind === 'select' && !o.choices.some(c => c[0] === cat.options[o.key])) colProblems.push(`${t}.${o.key}: default not a choice`);
     });
   });
-  assert('every column has key, label, a known type, boolean flags; financial ⇒ internal; nothing internal on by default',
+  assert('every column has key, label, a known type, boolean flags; financial ⇒ internal; nothing internal on by default outside the (all-internal) roll-ups',
     !colProblems.length, colProblems.join('; '));
   const flagged = (t, k) => E.CATALOG[t].columns.find(c => c.key === k);
   const MUST_INTERNAL = { bid_progress: ['unit_cost', 'bid_total', 'actual_cost', 'variance', 'projected_cost', 'labor_hours', 'crew_size', 'cost_per_unit', 'units_per_mh'],
@@ -1745,7 +1751,7 @@ function deepNear(a, b, at = '') {
     const turfCat = V.aiCatalog('turf'), pavCat = V.aiCatalog('paving');
     const rs = c => c.sections.find(s => s.type === 'rate_summary').columns.map(x => x.key);
     assert('aiCatalog(division): every section type, no other division\'s columns, flags carried',
-      turfCat.version === 2 && turfCat.sections.length === 13 && !rs(turfCat).some(k => /^tons|^homes|mh_per_home/.test(k)) && rs(turfCat).includes('sf_per_mh')
+      turfCat.version === 3 && turfCat.sections.length === 15 && !rs(turfCat).some(k => /^tons|^homes|mh_per_home/.test(k)) && rs(turfCat).includes('sf_per_mh')
         && rs(pavCat).includes('tons_per_load') && pavCat.sections.find(s => s.type === 'job_info').columns.find(c => c.key === 'contract').financial === true
         && pavCat.sections.find(s => s.type === 'chart').columns.find(c => c.key === 'crew_hours').internal === true);
     assert('…options with their kinds and choices, presets, layouts, starters for the division; plain JSON, the same every call',
@@ -4066,6 +4072,220 @@ function deepNear(a, b, at = '') {
         && near(split[2].page, cost(j7.dailyRows.filter(r => r.cost_code === 'CC0')))
         && near(sk.actual_cost, cost(j7.dailyRows)), J(split));
     env.ctx.projectsList = d0.projects;
+  }
+
+  // ────────────────────────────────────────────────────────────────────────
+  section('Roll-ups: Hours by Employee and Equipment Hours — worked by hand (v3)');
+  {
+    // Turf's own helpers, as tracker.html passes them.
+    const tenv = pageEngine('tracker.html');
+    const TE = tenv.ctx.FCTReportEngine;
+    // Two jobs, one a prevailing-wage job. Ken works both, on the same day
+    // once; his name is typed three ways. Travel, a haul to the site, a haul
+    // on it, a delivery with no hours and a row outside the range.
+    const pw = {
+      id: 'w1', 'project-name': 'Pburgh BSB Lab', 'job-number': '26005', status: 'In Progress', client: 'City', prevailing_wage: true,
+      bidItems: [{ id: 'wb1', cost_code: '100', sub_code: 'Turf Install', unit: 'SF', quantity: '10000' }],
+      dailyRows: [
+        { id: 'a1', date: '2026-11-02', cost_code: '100', sub_code: 'Turf Install', quantity: '900', labor_hours: '8', rate: '52',
+          employee: 'Ken Stewart', job_class: 'Laborer', equipment: 'Skid Steer 3', equip_hours: '6', equip_unit_cost: '40' },
+        { id: 'a2', date: '2026-11-02', cost_code: '900', sub_code: 'Travel (EA)', quantity: '0', labor_hours: '2', rate: '45', employee: 'Ken Stewart' },
+        { id: 'a3', date: '2026-11-03', cost_code: '100', sub_code: 'Turf Install', quantity: '0', labor_hours: '3', rate: '52',
+          employee: 'ken  stewart ', field_type: 'Haul — To/From Site' },
+        { id: 'a4', date: '2026-11-03', cost_code: '100', sub_code: 'Turf Install', quantity: '0', labor_hours: '1.5', rate: '52',
+          employee: 'KEN STEWART', field_type: 'Haul — On Site', job_class: 'Driver' },
+        { id: 'a5', date: '2026-11-03', cost_code: '100', sub_code: 'Turf Install', quantity: '0', labor_hours: '0', employee: 'Purchase Order',
+          material_cost: '500' },
+        { id: 'a6', date: '2026-11-04', cost_code: '100', sub_code: 'Turf Install', quantity: '700', labor_hours: '8', rate: '50',
+          employee: 'Kris Fairman', equipment: 'skid steer 3', equip_hours: '4', equip_unit_cost: '40' },
+        { id: 'a7', date: '2026-10-20', cost_code: '100', sub_code: 'Turf Install', quantity: '100', labor_hours: '8', rate: '50', employee: 'Kris Fairman' },
+      ],
+    };
+    const std = {
+      id: 'w2', 'project-name': 'West Suburban', 'job-number': '26001', status: 'In Progress', client: 'School', prevailing_wage: false,
+      bidItems: [{ id: 'sb1', cost_code: '100', sub_code: 'Turf Install', unit: 'SF', quantity: '5000' }],
+      dailyRows: [
+        { id: 'b1', date: '2026-11-02', cost_code: '100', sub_code: 'Turf Install', quantity: '300', labor_hours: '4', rate: '30', employee: 'Ken Stewart',
+          equipment: 'Loader 1', equip_hours: '3', equip_total_override: '210' },
+        { id: 'b2', date: '2026-11-04', cost_code: '900', sub_code: 'Project Management and Travel (HR)', quantity: '0', labor_hours: '1', rate: '45',
+          employee: 'Colton McMillan' },
+        { id: 'b3', date: '', cost_code: '100', sub_code: 'Turf Install', quantity: '0', labor_hours: '2', rate: '30' },
+      ],
+    };
+    const tdata = { projects: [pw, std], pos: [], trucks: [] };
+    tenv.ctx.projectsList = tdata.projects;
+    const tcfg = extra => Object.assign({ division: 'turf', divisionLabel: 'Turf Management', areaUnit: 'SF', perm: ADMIN,
+      getProjects: () => tdata.projects, getPurchaseOrders: () => [], getTruckingEntries: () => [], helpers: tenv.helpers }, extra || {});
+    const tmk = (def, ids, extra) => TE.makeContext(def, tcfg(extra), { pickedIds: ids || ['w1', 'w2'], today: TODAY, now: NOW });
+    const range = { preset: 'custom', from: '2026-11-01', to: '2026-11-30' };
+    const rdef = (type, opts, defPatch) => {
+      const s = TE.newSection(type);
+      s.columns = TE.CATALOG[type].columns.map(c => c.key);
+      Object.assign(s.options, opts || {});
+      return TE.normalizeDefinition(Object.assign({ title: 'Roll-up', includeInternal: true, dates: range, sections: [s] }, defPatch || {}));
+    };
+    const build = (def, ids, extra) => TE.buildSectionData(def.sections[0], def, tmk(def, ids, extra));
+    const cost = r => tenv.ctx.calcDaily(r);
+
+    const eh = build(rdef('employee_hours'));
+    const er = rowsOf(eh);
+    const ken = byKey(er, 'employee', 'Ken Stewart'), kris = byKey(er, 'employee', 'Kris Fairman'), col = byKey(er, 'employee', 'Colton McMillan');
+    const jtd = rowsOf(build(rdef('employee_hours', {}, { dates: { preset: 'job_to_date' } })));
+    const none = byKey(jtd, 'employee', '(No employee named)');
+    assert('one block for both jobs, no Job column, whatever the layout', eh.blocks.length === 1 && eh.blocks[0].job === null
+      && !eh.columns.some(c => c.key === '_job') && eh.columns[0].key === 'employee');
+    assert('one row per person, names matched however typed (first spelling prints), in name order; no row for a zero-hour delivery',
+      er.map(r => r.employee).join('|') === 'Colton McMillan|Ken Stewart|Kris Fairman', er.map(r => r.employee).join('|'));
+    assert('…job to date, the unnamed hours too, last', jtd.map(r => r.employee).join('|') === 'Colton McMillan|Ken Stewart|Kris Fairman|(No employee named)');
+    // Ken: w1 8 + 2 travel + 3 off-site haul + 1.5 on-site haul; w2 4.
+    assert('Ken: 18.5 hours in all — 2 of them travel, 4.5 haul, 16.5 work; 2 days (Nov 2 on both jobs is one day), 2 jobs',
+      near(ken.labor_hours, 18.5) && near(ken.travel_hours, 2) && near(ken.haul_hours, 4.5) && near(ken.work_hours, 16.5)
+        && ken.days_worked === 2 && ken.jobs_count === 2 && ken.first_date === '2026-11-02' && ken.last_date === '2026-11-03', J(ken));
+    assert('prevailing = work on the prevailing-wage job less travel and the haul to/from the site (8 + 1.5); the rest standard',
+      near(ken.pw_hours, 9.5) && near(ken.std_hours, 9), J(ken));
+    const kenCost = [pw.dailyRows[0], pw.dailyRows[1], pw.dailyRows[2], pw.dailyRows[3], std.dailyRows[0]].reduce((t, r) => t + cost(r).labor_cost, 0);
+    assert('labor cost is the page\'s calcDaily over his rows; the average rate is cost per hour',
+      near(ken.labor_cost, kenCost) && near(ken.avg_rate, kenCost / 18.5) && near(ken.avg_hours_day, 18.5 / 2), `${ken.labor_cost} vs ${kenCost}`);
+    assert('job class: the one he carries, "Multiple" when it differs', ken.job_class === 'Multiple' && kris.job_class === null);
+    assert('the range holds: Kris\'s October day is out (8 h, 1 day)', near(kris.labor_hours, 8) && kris.days_worked === 1);
+    assert('travel on a "…and Travel" sub code counts as travel; a standard job is all standard',
+      near(col.travel_hours, 1) && near(col.work_hours, 0) && near(col.pw_hours, 0) && near(col.std_hours, 1));
+    assert('an undated row with hours: in the job to date (not in a range), with no day', none.days_worked === 0 && near(none.labor_hours, 2)
+      && none.avg_hours_day === null && near(byKey(jtd, 'employee', 'Kris Fairman').labor_hours, 16));
+    const tot = eh.blocks[0].totals;
+    assert('Totals: hours and days added up (man-days), jobs counted once, averages worked again',
+      tot.employee === 'Totals' && near(tot.labor_hours, 18.5 + 8 + 1) && tot.days_worked === 2 + 1 + 1 && tot.jobs_count === 2
+        && near(tot.travel_hours, 3) && near(tot.pw_hours, 9.5 + 8) && near(tot.avg_hours_day, 27.5 / 4)
+        && tot.first_date === '2026-11-02' && tot.last_date === '2026-11-04', J(tot));
+
+    // Group by job: each job its people, a subtotal, then the totals.
+    const byJob = flat(build(rdef('employee_hours', { groupBy: 'job' })))[0];
+    assert('Group by Job: a group per job in the report\'s order, named "Job · #", people under it',
+      byJob.groups.map(g => g.label).join('|') === 'Pburgh BSB Lab · 26005|West Suburban · 26001'
+        && byJob.groups[0].rows.map(r => r.employee).join('|') === 'Ken Stewart|Kris Fairman'
+        && byJob.groups[1].rows.map(r => r.employee).join('|') === 'Colton McMillan|Ken Stewart', J(byJob.groups.map(g => g.label)));
+    const kenW1 = byJob.groups[0].rows[0];
+    assert('…each person\'s hours on that job alone; a subtotal per job; totals equal the ungrouped ones',
+      near(kenW1.labor_hours, 14.5) && kenW1.jobs_count === 1 && near(byJob.groups[0].subtotal.labor_hours, 22.5)
+        && byJob.groups[0].subtotal.employee === 'Subtotal' && near(byJob.totals.labor_hours, tot.labor_hours) && byJob.totals.jobs_count === 2);
+    const bySub = flat(build(rdef('employee_hours', { groupBy: 'sub_code' })))[0];
+    assert('Group by Sub code: sub codes sorted, travel codes apart',
+      bySub.groups.map(g => g.label).join('|') === 'Project Management and Travel (HR)|Travel (EA)|Turf Install', J(bySub.groups.map(g => g.label)));
+    const byWeek = flat(build(rdef('employee_hours', { groupBy: 'week' }, { dates: { preset: 'job_to_date' } })))[0];
+    assert('Group by Week: Monday weeks in order, the undated row last under No date',
+      byWeek.groups.map(g => g.label).join('|') === 'Week of Oct 19, 2026|Week of Nov 2, 2026|No date', J(byWeek.groups.map(g => g.label)));
+    const byMonth = flat(build(rdef('employee_hours', { groupBy: 'month' }, { dates: { preset: 'job_to_date' } })))[0];
+    assert('Group by Month (job to date): Oct, Nov, then No date',
+      byMonth.groups.map(g => g.label).join('|') === 'Oct 2026|Nov 2026|No date', J(byMonth.groups.map(g => g.label)));
+
+    // Code filters reach the roll-ups, report-wide and per section.
+    const travelOnly = rowsOf(build(rdef('employee_hours', {}, { filters: { costCodes: ['900'], subCodes: [] } })));
+    assert('a report filter on the travel cost code leaves only travel hours',
+      travelOnly.map(r => r.employee).join('|') === 'Colton McMillan|Ken Stewart' && travelOnly.every(r => near(r.labor_hours, r.travel_hours)), J(travelOnly));
+    const secOnly = rowsOf(build(rdef('employee_hours', { subCodes: ['travel (ea)'] })));
+    assert('…and a section\'s own sub-code filter (case-blind)', secOnly.length === 1 && near(secOnly[0].labor_hours, 2));
+
+    // Equipment Hours.
+    const qh = build(rdef('equipment_hours'));
+    const qr = rowsOf(qh);
+    const skid = byKey(qr, 'equipment', 'Skid Steer 3'), loader = byKey(qr, 'equipment', 'Loader 1');
+    assert('Equipment Hours: one row per machine across jobs, names matched case-blind', qr.map(r => r.equipment).join('|') === 'Loader 1|Skid Steer 3');
+    assert('…its hours, days, jobs and cost (the page\'s equip_total, an override included)',
+      near(skid.equip_hours, 10) && skid.days_used === 2 && skid.jobs_count === 1 && near(skid.equip_cost, 400) && near(skid.cost_per_hour, 40)
+        && near(loader.equip_hours, 3) && near(loader.equip_cost, 210) && near(loader.cost_per_hour, 70), J(qr));
+    assert('…and its totals', near(qh.blocks[0].totals.equip_hours, 13) && near(qh.blocks[0].totals.equip_cost, 610) && qh.blocks[0].totals.jobs_count === 2);
+
+    // Customer-safe: nothing of a roll-up prints.
+    const safeDef = rdef('employee_hours', {}, { includeInternal: false, sections: undefined });
+    const safe = TE.normalizeDefinition(Object.assign({}, safeDef, { sections: [TE.newSection('employee_hours'), TE.newSection('equipment_hours')] }));
+    const sh = TE.buildReportHtml(safe, tmk(safe));
+    assert('customer-safe: neither roll-up prints a heading, a name or an hour', !/Hours by Employee|Equipment Hours|Ken Stewart|Skid Steer/.test(sh)
+      && !/data-cr-internal/.test(sh));
+    assert('a new roll-up starts with its defaults, every one internal and locked until internal data is on',
+      TE.newSection('employee_hours').columns.join() === 'employee,days_worked,work_hours,travel_hours,labor_hours'
+        && TE.effectiveColumns(TE.newSection('employee_hours'), safe, ADMIN, 'turf').length === 0
+        && TE.CATALOG.employee_hours.columns.every(c => TE.columnState('employee_hours', c.key, safe, ADMIN, 'turf') !== 'available'));
+    assert('a role that cannot see costs never sees one', TE.CATALOG.equipment_hours.columns.every(c =>
+      TE.columnState('equipment_hours', c.key, rdef('equipment_hours'), { canSeeCosts: false }, 'turf') === 'hidden'));
+    // What the Schedule button and the scheduled build ask: does anything of
+    // it print? A customer-safe copy of roll-ups alone is empty.
+    const prints = (secs, over) => TE.printsAnything(Object.assign({ includeInternal: false, sections: secs }, over || {}), ADMIN, 'turf');
+    assert('printsAnything: roll-ups alone print nothing customer-safe, an empty note adds nothing, a note with text or Job Information does',
+      prints([{ type: 'employee_hours' }, { type: 'equipment_hours' }]) === false
+        && prints([{ type: 'employee_hours' }, { type: 'notes', text: '   ' }]) === false
+        && prints([{ type: 'employee_hours' }, { type: 'notes', text: 'Crew totals below' }]) === true
+        && prints([{ type: 'employee_hours' }, { type: 'job_info' }]) === true && prints([]) === false);
+    assert('…with internal data on the roll-ups print; for a role that cannot see costs they never do',
+      prints([{ type: 'employee_hours' }], { includeInternal: true }) === true
+        && TE.printsAnything({ includeInternal: true, sections: [{ type: 'employee_hours' }] }, { canSeeCosts: false }, 'turf') === false);
+    assert('prevailing / standard hours are turf\'s only', TE.columnState('employee_hours', 'pw_hours', rdef('employee_hours'), ADMIN, 'paving') === 'hidden'
+      && TE.columnState('employee_hours', 'pw_hours', rdef('employee_hours'), ADMIN, 'turf') === 'available');
+
+    // The printed report: separate layout prints a roll-up once, not per job.
+    const mixed = TE.normalizeDefinition({ title: 'Mixed', includeInternal: true, dates: range, sections: [
+      TE.newSection('employee_hours'), TE.newSection('bid_progress'), TE.newSection('equipment_hours')] });
+    const mh = TE.buildReportHtml(mixed, tmk(mixed));
+    const bands = (mh.match(/<div class="job-band/g) || []).length;
+    assert('separate layout: each roll-up prints once — the one ahead of the jobs before them, the one after, after',
+      bands === 2 && (mh.match(/<h3>Hours by Employee<\/h3>/g) || []).length === 1 && (mh.match(/<h3>Equipment Hours<\/h3>/g) || []).length === 1
+        && mh.indexOf('Hours by Employee') < mh.indexOf('<div class="job-band') && mh.indexOf('<h3>Equipment Hours') > mh.lastIndexOf('<div class="job-band'), bands);
+    const only = TE.normalizeDefinition({ title: 'People', includeInternal: true, dates: range, sections: [TE.newSection('notes'), TE.newSection('employee_hours')] });
+    only.sections[0].text = 'Hours for payroll.';
+    const oh = TE.buildReportHtml(only, tmk(only));
+    assert('…and a report of only roll-ups (and notes) prints no empty job headings', !/<div class="job-band/.test(oh) && /Ken Stewart/.test(oh) && /Hours for payroll/.test(oh));
+    const comb = TE.normalizeDefinition(Object.assign({}, mixed, { layout: 'combined' }));
+    const ch = TE.buildReportHtml(comb, tmk(comb));
+    const empTable = ch.slice(ch.indexOf('<h3>Hours by Employee'), ch.indexOf('</table>', ch.indexOf('<h3>Hours by Employee')));
+    assert('combined layout: no Job column on a roll-up', !/<th>Job<\/th>/.test(empTable) && /<th>Employee<\/th>/.test(empTable));
+    const oneJob = TE.buildReportHtml(mixed, tmk(mixed, ['w1']));
+    assert('one job: the roll-up covers that job alone', /Ken Stewart/.test(oneJob) && !/Colton McMillan/.test(oneJob));
+    const xmlEsc = TE.normalizeDefinition({ title: 'X', includeInternal: true, dates: range, sections: [TE.newSection('employee_hours')] });
+    const hostile = { projects: [{ id: 'h1', 'project-name': 'H', dailyRows: [{ date: '2026-11-02', labor_hours: '1', employee: '<img src=x onerror=alert(1)>' }] }] };
+    const hh = TE.buildReportHtml(xmlEsc, TE.makeContext(xmlEsc, Object.assign(tcfg(), { getProjects: () => hostile.projects }), { pickedIds: ['h1'], today: TODAY, now: NOW }));
+    assert('a name is printed as text', !/<img src=x/.test(hh) && /&lt;img src&#61;x/.test(hh));
+
+    // The workbook: a sheet per roll-up, no Job column, group rows by job.
+    const wbDef = TE.normalizeDefinition({ title: 'WB', includeInternal: true, dates: range, sections: [
+      Object.assign(TE.newSection('employee_hours'), { options: { groupBy: 'job', totals: true, costCodes: [], subCodes: [] } }),
+      TE.newSection('equipment_hours')] });
+    const wb = workbook(TE.buildXlsx(wbDef, tmk(wbDef)));
+    const es = wb.sheets['Hours by Employee'], qs = wb.sheets['Equipment Hours'];
+    const vals = cells => Object.values(cells).map(c => c.v);
+    assert('XLSX: a sheet each, well-formed', !wb.bad.length && !!es && !!qs, wb.names.join());
+    assert('…no Job column; job names only as group rows; Ken\'s hours on the job; totals',
+      !vals(es).includes('Job') && vals(es).includes('Employee') && vals(es).includes('Pburgh BSB Lab · 26005')
+        && vals(es).includes(14.5) && vals(es).includes('Totals') && vals(qs).includes('Skid Steer 3') && vals(qs).includes(10), JSON.stringify(vals(es)).slice(0, 400));
+
+    // The job card's Prevailing Wage, on Job Information.
+    const ji = TE.normalizeDefinition({ title: 'J', sections: [Object.assign(TE.newSection('job_info'), { columns: ['project-name', 'prevailing_wage'] })] });
+    const jr = TE.buildSectionData(ji.sections[0], ji, tmk(ji));
+    assert('Job Information: Prevailing Wage Yes / No as the job card reads it (customer-safe)',
+      rowsOf(jr, 0)[0].prevailing_wage === 'Yes' && rowsOf(jr, 1)[0].prevailing_wage === 'No'
+        && TE.columnState('job_info', 'prevailing_wage', ji, ADMIN, 'turf') === 'available');
+    assert('…and on paving and kiewit, whose cards have no such setting, the column does not exist',
+      TE.columnState('job_info', 'prevailing_wage', ji, ADMIN, 'paving') === 'hidden' && TE.columnState('job_info', 'prevailing_wage', ji, ADMIN, 'kiewit') === 'hidden'
+        && TE.tracksPrevailingWage('turf') && !TE.tracksPrevailingWage('paving') && !TE.tracksPrevailingWage('kiewit'));
+    assert('the AI catalog lists the roll-ups everywhere and the prevailing columns on turf only', (() => {
+      const t = TE.aiCatalog('turf'), pv = TE.aiCatalog('paving');
+      const has = (c, type, k) => c.sections.find(x => x.type === type).columns.some(x => x.key === k);
+      return has(t, 'employee_hours', 'pw_hours') && has(t, 'job_info', 'prevailing_wage') && !has(pv, 'employee_hours', 'pw_hours')
+        && !has(pv, 'job_info', 'prevailing_wage') && has(pv, 'equipment_hours', 'equip_hours');
+    })());
+  }
+
+  section('Definition versions: v3 only when a report uses something of v3');
+  {
+    const N = V.normalizeDefinition;
+    assert('a definition with nothing of v3 stays v2 (a v2 builder can still save it)',
+      N({ sections: [{ type: 'job_info' }, { type: 'bid_progress' }] }).v === 2 && N(null).v === 2 && V.defaultDefinition().v === 2);
+    assert('a roll-up section makes it v3', N({ sections: [{ type: 'employee_hours' }] }).v === 3 && N({ sections: [{ type: 'equipment_hours' }] }).v === 3);
+    assert('so does the Prevailing Wage column on Job Information, ticked or relabelled',
+      N({ sections: [{ type: 'job_info', columns: ['project-name', 'prevailing_wage'] }] }).v === 3
+        && N({ sections: [{ type: 'job_info', columns: ['project-name'], labels: { prevailing_wage: 'PW' } }] }).v === 3);
+    assert('taking them out again writes v2', N({ v: 3, sections: [{ type: 'notes', text: 'x' }] }).v === 2);
+    assert('a v3 definition read by normalizeDefinition keeps its roll-up options',
+      N({ v: 3, sections: [{ type: 'employee_hours', options: { groupBy: 'job', totals: false, subCodes: ['Travel'] } }] }).sections[0].options.groupBy === 'job'
+        && N({ sections: [{ type: 'employee_hours', options: { groupBy: 'nonsense' } }] }).sections[0].options.groupBy === 'none');
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

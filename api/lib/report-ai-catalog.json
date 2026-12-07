@@ -1,10 +1,10 @@
 {
   "_generated": "By scripts/gen-report-ai-catalog.js from custom-reports-engine.js. Do not edit by hand: run node scripts/gen-report-ai-catalog.js after changing the engine catalog.",
-  "engineVersion": 2,
+  "engineVersion": 3,
   "source": "aiCatalog",
   "divisions": {
     "turf": {
-      "version": 2,
+      "version": 3,
       "division": "turf",
       "sections": [
         {
@@ -32,6 +32,7 @@
             { "key": "sqft", "label": "Area", "type": "qty", "internal": false, "financial": false, "default": false },
             { "key": "pct_complete", "label": "% Complete", "type": "percent", "internal": false, "financial": false, "default": true },
             { "key": "days_worked", "label": "Days Worked", "type": "days", "internal": false, "financial": false, "default": false },
+            { "key": "prevailing_wage", "label": "Prevailing Wage", "type": "text", "internal": false, "financial": false, "default": false, "divisions": ["turf"] },
             { "key": "notes", "label": "Internal Notes", "type": "text", "internal": true, "financial": false, "default": false },
             { "key": "contract", "label": "Contract Value", "type": "money", "internal": true, "financial": true, "default": false },
             { "key": "retention", "label": "Retention", "type": "percent", "internal": true, "financial": true, "default": false },
@@ -160,6 +161,58 @@
             { "key": "summarize", "label": "One row per day and sub code", "kind": "bool", "default": true },
             { "key": "groupBy", "label": "Group by", "kind": "select", "default": "none", "choices": ["none", "date", "week", "sub_code"] },
             { "key": "hideZeroQty", "label": "Hide rows with no quantity", "kind": "bool", "default": true },
+            { "key": "totals", "label": "Totals row", "kind": "bool", "default": true },
+            { "key": "costCodes", "label": "Cost codes", "kind": "costCodes", "default": [] },
+            { "key": "subCodes", "label": "Sub codes", "kind": "subCodes", "default": [] }
+          ]
+        },
+        {
+          "type": "employee_hours",
+          "label": "Hours by Employee",
+          "blurb": "Each person's hours added up across every job on the report — one row per employee, with no job list unless you group by job. Travel hours and (on turf) prevailing-wage hours split out.",
+          "table": true,
+          "columns": [
+            { "key": "employee", "label": "Employee", "type": "text", "internal": true, "financial": false, "default": true },
+            { "key": "job_class", "label": "Job Class", "type": "text", "internal": true, "financial": false, "default": false },
+            { "key": "days_worked", "label": "Days Worked", "type": "days", "internal": true, "financial": false, "default": true },
+            { "key": "jobs_count", "label": "Job Count", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "work_hours", "label": "Work Hours", "type": "number", "internal": true, "financial": false, "default": true },
+            { "key": "travel_hours", "label": "Travel Hours", "type": "number", "internal": true, "financial": false, "default": true },
+            { "key": "haul_hours", "label": "Haul Hours", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "labor_hours", "label": "Total Hours", "type": "number", "internal": true, "financial": false, "default": true },
+            { "key": "pw_hours", "label": "Prevailing Wage Hours", "type": "number", "internal": true, "financial": false, "default": false, "divisions": ["turf"] },
+            { "key": "std_hours", "label": "Standard Rate Hours", "type": "number", "internal": true, "financial": false, "default": false, "divisions": ["turf"] },
+            { "key": "avg_hours_day", "label": "Avg Hours / Day", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "labor_cost", "label": "Labor Cost", "type": "money", "internal": true, "financial": false, "default": false },
+            { "key": "avg_rate", "label": "Avg Rate", "type": "money", "internal": true, "financial": false, "default": false },
+            { "key": "first_date", "label": "First Day", "type": "date", "internal": true, "financial": false, "default": false },
+            { "key": "last_date", "label": "Last Day", "type": "date", "internal": true, "financial": false, "default": false }
+          ],
+          "options": [
+            { "key": "groupBy", "label": "Group by", "kind": "select", "default": "none", "choices": ["none", "job", "sub_code", "week", "month"] },
+            { "key": "totals", "label": "Totals row", "kind": "bool", "default": true },
+            { "key": "costCodes", "label": "Cost codes", "kind": "costCodes", "default": [] },
+            { "key": "subCodes", "label": "Sub codes", "kind": "subCodes", "default": [] }
+          ]
+        },
+        {
+          "type": "equipment_hours",
+          "label": "Equipment Hours",
+          "blurb": "Each machine's hours and cost added up across every job on the report — one row per piece of equipment, with no job list unless you group by job.",
+          "table": true,
+          "columns": [
+            { "key": "equipment", "label": "Equipment", "type": "text", "internal": true, "financial": false, "default": true },
+            { "key": "days_used", "label": "Days Used", "type": "days", "internal": true, "financial": false, "default": true },
+            { "key": "jobs_count", "label": "Job Count", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "equip_hours", "label": "Equip Hours", "type": "number", "internal": true, "financial": false, "default": true },
+            { "key": "avg_hours_day", "label": "Avg Hours / Day", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "equip_cost", "label": "Equip Cost", "type": "money", "internal": true, "financial": false, "default": false },
+            { "key": "cost_per_hour", "label": "Cost / Hour", "type": "money", "internal": true, "financial": false, "default": false },
+            { "key": "first_date", "label": "First Day", "type": "date", "internal": true, "financial": false, "default": false },
+            { "key": "last_date", "label": "Last Day", "type": "date", "internal": true, "financial": false, "default": false }
+          ],
+          "options": [
+            { "key": "groupBy", "label": "Group by", "kind": "select", "default": "none", "choices": ["none", "job", "sub_code", "week", "month"] },
             { "key": "totals", "label": "Totals row", "kind": "bool", "default": true },
             { "key": "costCodes", "label": "Cost codes", "kind": "costCodes", "default": [] },
             { "key": "subCodes", "label": "Sub codes", "kind": "subCodes", "default": [] }
@@ -367,7 +420,7 @@
       ]
     },
     "paving": {
-      "version": 2,
+      "version": 3,
       "division": "paving",
       "sections": [
         {
@@ -523,6 +576,56 @@
             { "key": "summarize", "label": "One row per day and sub code", "kind": "bool", "default": true },
             { "key": "groupBy", "label": "Group by", "kind": "select", "default": "none", "choices": ["none", "date", "week", "sub_code"] },
             { "key": "hideZeroQty", "label": "Hide rows with no quantity", "kind": "bool", "default": true },
+            { "key": "totals", "label": "Totals row", "kind": "bool", "default": true },
+            { "key": "costCodes", "label": "Cost codes", "kind": "costCodes", "default": [] },
+            { "key": "subCodes", "label": "Sub codes", "kind": "subCodes", "default": [] }
+          ]
+        },
+        {
+          "type": "employee_hours",
+          "label": "Hours by Employee",
+          "blurb": "Each person's hours added up across every job on the report — one row per employee, with no job list unless you group by job. Travel hours and (on turf) prevailing-wage hours split out.",
+          "table": true,
+          "columns": [
+            { "key": "employee", "label": "Employee", "type": "text", "internal": true, "financial": false, "default": true },
+            { "key": "job_class", "label": "Job Class", "type": "text", "internal": true, "financial": false, "default": false },
+            { "key": "days_worked", "label": "Days Worked", "type": "days", "internal": true, "financial": false, "default": true },
+            { "key": "jobs_count", "label": "Job Count", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "work_hours", "label": "Work Hours", "type": "number", "internal": true, "financial": false, "default": true },
+            { "key": "travel_hours", "label": "Travel Hours", "type": "number", "internal": true, "financial": false, "default": true },
+            { "key": "haul_hours", "label": "Haul Hours", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "labor_hours", "label": "Total Hours", "type": "number", "internal": true, "financial": false, "default": true },
+            { "key": "avg_hours_day", "label": "Avg Hours / Day", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "labor_cost", "label": "Labor Cost", "type": "money", "internal": true, "financial": false, "default": false },
+            { "key": "avg_rate", "label": "Avg Rate", "type": "money", "internal": true, "financial": false, "default": false },
+            { "key": "first_date", "label": "First Day", "type": "date", "internal": true, "financial": false, "default": false },
+            { "key": "last_date", "label": "Last Day", "type": "date", "internal": true, "financial": false, "default": false }
+          ],
+          "options": [
+            { "key": "groupBy", "label": "Group by", "kind": "select", "default": "none", "choices": ["none", "job", "sub_code", "week", "month"] },
+            { "key": "totals", "label": "Totals row", "kind": "bool", "default": true },
+            { "key": "costCodes", "label": "Cost codes", "kind": "costCodes", "default": [] },
+            { "key": "subCodes", "label": "Sub codes", "kind": "subCodes", "default": [] }
+          ]
+        },
+        {
+          "type": "equipment_hours",
+          "label": "Equipment Hours",
+          "blurb": "Each machine's hours and cost added up across every job on the report — one row per piece of equipment, with no job list unless you group by job.",
+          "table": true,
+          "columns": [
+            { "key": "equipment", "label": "Equipment", "type": "text", "internal": true, "financial": false, "default": true },
+            { "key": "days_used", "label": "Days Used", "type": "days", "internal": true, "financial": false, "default": true },
+            { "key": "jobs_count", "label": "Job Count", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "equip_hours", "label": "Equip Hours", "type": "number", "internal": true, "financial": false, "default": true },
+            { "key": "avg_hours_day", "label": "Avg Hours / Day", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "equip_cost", "label": "Equip Cost", "type": "money", "internal": true, "financial": false, "default": false },
+            { "key": "cost_per_hour", "label": "Cost / Hour", "type": "money", "internal": true, "financial": false, "default": false },
+            { "key": "first_date", "label": "First Day", "type": "date", "internal": true, "financial": false, "default": false },
+            { "key": "last_date", "label": "Last Day", "type": "date", "internal": true, "financial": false, "default": false }
+          ],
+          "options": [
+            { "key": "groupBy", "label": "Group by", "kind": "select", "default": "none", "choices": ["none", "job", "sub_code", "week", "month"] },
             { "key": "totals", "label": "Totals row", "kind": "bool", "default": true },
             { "key": "costCodes", "label": "Cost codes", "kind": "costCodes", "default": [] },
             { "key": "subCodes", "label": "Sub codes", "kind": "subCodes", "default": [] }
@@ -734,7 +837,7 @@
       ]
     },
     "kiewit": {
-      "version": 2,
+      "version": 3,
       "division": "kiewit",
       "sections": [
         {
@@ -890,6 +993,56 @@
             { "key": "summarize", "label": "One row per day and sub code", "kind": "bool", "default": true },
             { "key": "groupBy", "label": "Group by", "kind": "select", "default": "none", "choices": ["none", "date", "week", "sub_code"] },
             { "key": "hideZeroQty", "label": "Hide rows with no quantity", "kind": "bool", "default": true },
+            { "key": "totals", "label": "Totals row", "kind": "bool", "default": true },
+            { "key": "costCodes", "label": "Cost codes", "kind": "costCodes", "default": [] },
+            { "key": "subCodes", "label": "Sub codes", "kind": "subCodes", "default": [] }
+          ]
+        },
+        {
+          "type": "employee_hours",
+          "label": "Hours by Employee",
+          "blurb": "Each person's hours added up across every job on the report — one row per employee, with no job list unless you group by job. Travel hours and (on turf) prevailing-wage hours split out.",
+          "table": true,
+          "columns": [
+            { "key": "employee", "label": "Employee", "type": "text", "internal": true, "financial": false, "default": true },
+            { "key": "job_class", "label": "Job Class", "type": "text", "internal": true, "financial": false, "default": false },
+            { "key": "days_worked", "label": "Days Worked", "type": "days", "internal": true, "financial": false, "default": true },
+            { "key": "jobs_count", "label": "Job Count", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "work_hours", "label": "Work Hours", "type": "number", "internal": true, "financial": false, "default": true },
+            { "key": "travel_hours", "label": "Travel Hours", "type": "number", "internal": true, "financial": false, "default": true },
+            { "key": "haul_hours", "label": "Haul Hours", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "labor_hours", "label": "Total Hours", "type": "number", "internal": true, "financial": false, "default": true },
+            { "key": "avg_hours_day", "label": "Avg Hours / Day", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "labor_cost", "label": "Labor Cost", "type": "money", "internal": true, "financial": false, "default": false },
+            { "key": "avg_rate", "label": "Avg Rate", "type": "money", "internal": true, "financial": false, "default": false },
+            { "key": "first_date", "label": "First Day", "type": "date", "internal": true, "financial": false, "default": false },
+            { "key": "last_date", "label": "Last Day", "type": "date", "internal": true, "financial": false, "default": false }
+          ],
+          "options": [
+            { "key": "groupBy", "label": "Group by", "kind": "select", "default": "none", "choices": ["none", "job", "sub_code", "week", "month"] },
+            { "key": "totals", "label": "Totals row", "kind": "bool", "default": true },
+            { "key": "costCodes", "label": "Cost codes", "kind": "costCodes", "default": [] },
+            { "key": "subCodes", "label": "Sub codes", "kind": "subCodes", "default": [] }
+          ]
+        },
+        {
+          "type": "equipment_hours",
+          "label": "Equipment Hours",
+          "blurb": "Each machine's hours and cost added up across every job on the report — one row per piece of equipment, with no job list unless you group by job.",
+          "table": true,
+          "columns": [
+            { "key": "equipment", "label": "Equipment", "type": "text", "internal": true, "financial": false, "default": true },
+            { "key": "days_used", "label": "Days Used", "type": "days", "internal": true, "financial": false, "default": true },
+            { "key": "jobs_count", "label": "Job Count", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "equip_hours", "label": "Equip Hours", "type": "number", "internal": true, "financial": false, "default": true },
+            { "key": "avg_hours_day", "label": "Avg Hours / Day", "type": "number", "internal": true, "financial": false, "default": false },
+            { "key": "equip_cost", "label": "Equip Cost", "type": "money", "internal": true, "financial": false, "default": false },
+            { "key": "cost_per_hour", "label": "Cost / Hour", "type": "money", "internal": true, "financial": false, "default": false },
+            { "key": "first_date", "label": "First Day", "type": "date", "internal": true, "financial": false, "default": false },
+            { "key": "last_date", "label": "Last Day", "type": "date", "internal": true, "financial": false, "default": false }
+          ],
+          "options": [
+            { "key": "groupBy", "label": "Group by", "kind": "select", "default": "none", "choices": ["none", "job", "sub_code", "week", "month"] },
             { "key": "totals", "label": "Totals row", "kind": "bool", "default": true },
             { "key": "costCodes", "label": "Cost codes", "kind": "costCodes", "default": [] },
             { "key": "subCodes", "label": "Sub codes", "kind": "subCodes", "default": [] }

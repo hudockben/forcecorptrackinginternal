@@ -34,7 +34,7 @@
 //
 //     custom_report?: { report_id?, report_name?, project_ids?, project_names?,
 //                       date_from?, date_to?, included_internal?, definition?,
-//                       run_kind?: 'user' | 'resend', resent_from_run_id? }
+//                       run_kind?: 'user' | 'resend', resent_from_run_id?, builder? }
 //                                  // a *_custom_report send: what to put in the
 //                                  // Custom Reporting send history
 //   }
@@ -44,7 +44,11 @@
 //     logged?, run_id?, archived? }
 //   | { ok: false, error: '...' }
 //   | 409 { ok: false, code: 'client_outdated', error } — a builder from before
-//     an update sending, as v1, a custom report now saved as v2 (not a resend)
+//     an update sending a custom report saved since in a newer format than it
+//     knows (not a resend)
+//
+//     custom_report.builder, sent by a builder since v3, is the version of the
+//     builder (it can send a v2 definition of a report saved as v3).
 //
 // subject is the one the email actually went out with (an empty one becomes
 // the report's label). For a *_custom_report type the send is written to
@@ -84,21 +88,28 @@ const { REPORT_TYPES, mayUseDivision } = require('../lib/report-catalog');
 const { neon } = require('@neondatabase/serverless');
 const {
   readRun, insertRun, insertArchive, pruneArchives, isPlainObject, toId, INTERNAL_MARK,
+  builderVersion, LATEST_DEFINITION,
 } = require('../lib/custom-report-runs');
 
 /**
  * A tab still running the Custom Reporting builder from before an update
- * reads a report saved since in the newer format with its old code — which
- * drops what it does not know (the code filters, the newer sections) — and
- * would email what is left. Saving that way is refused (api/custom-reports.js,
- * 409 client_outdated); sending is too, here, before anything goes out. A
- * Customer History resend is exempt: it repeats an archived email, whose
- * definition snapshot can rightly be older than the report it names. Fails
- * open — a database that cannot answer never stops a send.
+ * reads a report saved since in a newer format with its old code — which
+ * drops what it does not know (a v1 builder the code filters and the v2
+ * sections; a v2 builder Hours by Employee, Equipment Hours and the job
+ * card's Prevailing Wage column) — and would email what is left. Saving that
+ * way is refused (api/custom-reports.js, 409 client_outdated); sending is
+ * too, here, before anything goes out. Which builder sent it is read as the
+ * save reads it (builderVersion): a current builder says so and is never
+ * asked about, so its sends cost no query. A Customer History resend is
+ * exempt: it repeats an archived email, whose definition snapshot can rightly
+ * be older than the report it names. Fails open — a database that cannot
+ * answer never stops a send.
  */
 async function staleBuilderSend(payload, division, body) {
   const cr = isPlainObject(body.custom_report) ? body.custom_report : null;
-  if (!cr || cr.run_kind === 'resend' || !isPlainObject(cr.definition) || Number(cr.definition.v) !== 1) return false;
+  if (!cr || cr.run_kind === 'resend' || !isPlainObject(cr.definition)) return false;
+  const sent = builderVersion(cr);
+  if (sent == null || sent >= LATEST_DEFINITION) return false;
   const id = toId(cr.report_id);
   if (!id || !payload.companyCode || !process.env.DATABASE_URL) return false;
   try {
@@ -106,7 +117,7 @@ async function staleBuilderSend(payload, division, body) {
     const rows = await sql`
       SELECT definition->>'v' AS v FROM custom_reports
        WHERE id = ${id}::bigint AND company_code = ${payload.companyCode} AND division = ${division} AND deleted_at IS NULL`;
-    return !!rows[0] && Number(rows[0].v) >= 2;
+    return !!rows[0] && Number(rows[0].v) > sent;
   } catch (err) {
     console.error('[email/send-report] saved report version not read, sending anyway:', err.message);
     return false;

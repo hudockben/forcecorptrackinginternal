@@ -15,8 +15,10 @@
  *                              undone, false when it could not be,
  *                              'declined' when the person said no to its
  *                              "edits since will be lost" question
- *   getJobs()                  [{ id, name, number, client, status,
- *                                costCodes: [...], subCodes: [...] }]  (codes optional)
+ *   getJobs()                  [{ id, name, number, client, status, prevailingWage?,
+ *                                costCodes: [...], subCodes: [...] }]  (codes optional;
+ *                                prevailingWage only where the job card has
+ *                                the setting — turf)
  *   getCodes()                 { costCodes: [...], subCodes: [{ code, description, unit }] }
  *   division, divisionLabel, apiBase, getToken(), onAuthError()
  *   requestInternal()          the builder's own "include internal data" confirm
@@ -32,8 +34,8 @@
  *   - apply anything that has not been through the engine's
  *     normalizeDefinition — the same pass a saved report gets.
  *   - send a job's contract, costs or anything else beyond id, name, number,
- *     client, status and the codes on its bid items to the server (which
- *     whitelists them again).
+ *     client, status, its prevailing-wage setting (true / false) and the
+ *     codes on its bid items to the server (which whitelists them again).
  *
  * When the AI cannot tell what was meant — a job it cannot find, work a job
  * does not carry — it asks instead of guessing, and offers up to four
@@ -87,10 +89,11 @@
   }
 
   // ── What goes to the server ─────────────────────────────────────────
-  /* The division's jobs: id, name, number, client, status and the codes on
-     each job's bid items, and nothing else — a job object carrying a contract
-     value or costs still sends only these. A code is a short string, never a
-     quantity or a cost. */
+  /* The division's jobs: id, name, number, client, status, whether the job
+     card marks it Prevailing Wage (a boolean, and only when the builder says)
+     and the codes on each job's bid items, and nothing else — a job object
+     carrying a contract value or costs still sends only these. A code is a
+     short string, never a quantity or a cost. */
   function codeStrings(raw) {
     if (!Array.isArray(raw)) return undefined;
     const out = [];
@@ -108,9 +111,12 @@
       const id = field(j.id, MAX_FIELD);
       if (!id || seen.has(id)) return;
       seen.add(id);
-      out.push({ id, name: field(j.name, MAX_FIELD), number: field(j.number, MAX_FIELD),
-        client: field(j.client, MAX_FIELD), status: field(j.status, MAX_FIELD),
-        costCodes: codeStrings(j.costCodes), subCodes: codeStrings(j.subCodes) });
+      const job = { id, name: field(j.name, MAX_FIELD), number: field(j.number, MAX_FIELD),
+        client: field(j.client, MAX_FIELD), status: field(j.status, MAX_FIELD) };
+      if (typeof j.prevailingWage === 'boolean') job.prevailingWage = j.prevailingWage;
+      job.costCodes = codeStrings(j.costCodes);
+      job.subCodes = codeStrings(j.subCodes);
+      out.push(job);
     });
     return out;
   }
