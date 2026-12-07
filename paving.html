@@ -10617,26 +10617,78 @@ function nextPONumber() {
 
 /* ── Trucking store ── */
 let truckingEntries = [];
+// True once the entries have been read from the server. Until then the empty
+// list above is a stand-in: a read that failed used to be taken for an empty
+// list, and the next entry added was saved over every entry the division had.
+// Nothing of the list is changed or saved until a read lands — the retries
+// below, the data poll, the re-read after a refused save.
+let _truckingLoaded = false;
+let _truckingRereading = null;
 
-async function loadTruckingEntries() {
+// One read of the entries; true once they are in hand. A read that failed
+// says nothing about what is stored, so the page keeps what it holds, and
+// this browser keeps its copy. One that lands after the list has loaded (the
+// poll read it meanwhile) is not taken: the list may have been changed since,
+// and this read be from before that change was saved.
+async function _readTruckingEntries() {
+  let incoming;
   try {
     const r = await fetch(`${API_BASE}/trucking?division=${DIVISION}`, {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
-    if (r.status === 401) { logout(); return; }
-    if (r.ok) {
-      const data = await r.json();
-      truckingEntries = Array.isArray(data.truckingEntries) ? data.truckingEntries : [];
-    } else {
-      truckingEntries = [];
-    }
-  } catch {
-    truckingEntries = [];
+    if (r.status === 401) { logout(); return false; }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    incoming = Array.isArray(data.truckingEntries) ? data.truckingEntries : [];
+  } catch (err) {
+    console.warn('[trucking] entries not read:', err.message);
+    return false;
   }
+  if (_truckingLoaded) return true;
+  truckingEntries = incoming;
+  _truckingLoaded = true;
   try { localStorage.setItem('fct_paving_trucking', JSON.stringify(truckingEntries)); } catch { _fctSetMakingRoom('fct_paving_trucking', JSON.stringify(truckingEntries)); }
+  return true;
+}
+
+async function loadTruckingEntries() {
+  if (await _readTruckingEntries()) return true;
+  _retryUnloadedRead('trucking entries', _rereadTruckingEntries);
+  return false;
+}
+
+// Read again, and draw what was read: after a read that failed, or a save the
+// server refused because this page's list is not what it holds. Drawn even
+// while a box has the cursor: what the page held was a stand-in, or wrong.
+// Not once the list has loaded (the poll read it meanwhile).
+async function _rereadTruckingEntries() {
+  if (_truckingLoaded) return true;
+  if (!(await _readTruckingEntries())) return false;
+  if (activeTab === 'trucking') renderTruckingTab();
+  return true;
+}
+
+// A change made before the list has loaded is not made: the page says why,
+// and reads the list again.
+function _truckingUnloaded() {
+  _unloadedSaveRefused('trucking entries');
+  _retryUnloadedRead('trucking entries', _rereadTruckingEntries);
+}
+
+// The server refused a save as a wipe (api/lib/wipe-guard.js): it would have
+// erased entries this page does not have, so the page's list is not what is
+// stored. Nothing of it is sent again until it has been read again — now, and
+// until a read lands.
+function _truckingWipeRefused() {
+  _truckingLoaded = false;
+  if (_truckingRereading) return;
+  _truckingRereading = _rereadTruckingEntries()
+    .then(ok => { if (!ok) _retryUnloadedRead('trucking entries', _rereadTruckingEntries); })
+    .finally(() => { _truckingRereading = null; });
 }
 
 function saveTruckingEntries() {
+  if (!_truckingLoaded) { _truckingUnloaded(); return; }
   try { localStorage.setItem('fct_paving_trucking', JSON.stringify(truckingEntries)); } catch { _fctSetMakingRoom('fct_paving_trucking', JSON.stringify(truckingEntries)); }
   fetch(`${API_BASE}/trucking?division=${DIVISION}`, {
     method: 'PUT',
@@ -10646,9 +10698,20 @@ function saveTruckingEntries() {
     if (r.ok) return;
     if (r.status === 409) {
       let detail = 'A trucking save was refused to prevent accidental data loss.';
-      try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch {}
-      _showSaveError(false, detail);
+      // Refused as a wipe ('Reload', with `wipe`): nothing was kept, so the
+      // banner does not say it was, and the list is read again.
+      let kept = true, wipe = false;
+      try { const j = await r.json(); if (j && j.detail) detail = j.detail; if (j && j.error === 'Reload') kept = false; wipe = !!(j && j.wipe); } catch {}
+      _showSaveError(false, detail, kept);
+      if (wipe) _truckingWipeRefused();
       return;
+    }
+    // 503 with a reason: the server could not check the save against what is
+    // stored, so it saved nothing (api/lib/wipe-guard.js).
+    if (r.status === 503) {
+      let detail = null;
+      try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
+      if (detail) { _showSaveError(false, detail); return; }
     }
     _showSaveError(r.status === 401);
   }).catch(() => _showSaveError(false));
@@ -11615,29 +11678,126 @@ function _crmCommitUpload(type) {
 // ── Scale of Economy — manual job entries ────────────────────────────────────
 // Summarized jobs that feed Scale of Economy analysis without daily tracking rows.
 let scaleManualEntries = [];
+// True once the entries have been read from the server. Until then the list is
+// a stand-in: a read that failed used to be taken for an empty list, and the
+// next Send was saved over every entry stored. Nothing is sent until a read
+// lands — the retries below, the 60-second poll, the re-read after a refused
+// save.
+let _scaleManualLoaded = false;
+let _scaleManualRereading = null;
 
-async function loadScaleManualEntries() {
-  const saved = await apiGet('fct_paving_scale_manual');
-  scaleManualEntries = Array.isArray(saved) ? saved : [];
+// One read of the entries; true once they are in hand (nothing stored is an
+// empty list). A read that failed leaves the page's list as it was; one that
+// lands after the list has loaded is not taken (as for the trucking entries).
+async function _readScaleManualEntries() {
+  const got = await apiGetChecked('fct_paving_scale_manual');
+  if (!got.ok) return false;
+  if (_scaleManualLoaded) return true;
+  scaleManualEntries = Array.isArray(got.value) ? got.value : [];
+  _scaleManualLoaded = true;
+  return true;
 }
 
+async function loadScaleManualEntries() {
+  if (await _readScaleManualEntries()) return true;
+  _retryUnloadedRead('Scale of Economy entries', _rereadScaleManualEntries);
+  return false;
+}
+
+// Read again, and draw: after a read that failed, or a save the server refused
+// because this page's list is not what it holds. Not once it has loaded.
+async function _rereadScaleManualEntries() {
+  if (_scaleManualLoaded) return true;
+  if (!(await _readScaleManualEntries())) return false;
+  _projSubAggCache = null;
+  _soeDrawRead();
+  return true;
+}
+
+// A change made before the entries have loaded is not made: the page says
+// why, and reads them again.
+function _scaleManualUnloaded() {
+  _unloadedSaveRefused('Scale of Economy entries');
+  _retryUnloadedRead('Scale of Economy entries', _rereadScaleManualEntries);
+}
+
+// The server refused a save as a wipe (apiPut has said so): the page's list is
+// not what is stored. Nothing of it is sent again until it has been read
+// again — now, and until a read lands.
+function _scaleManualWipeRefused() {
+  _scaleManualLoaded = false;
+  if (_scaleManualRereading) return;
+  _scaleManualRereading = _rereadScaleManualEntries()
+    .then(ok => { if (!ok) _retryUnloadedRead('Scale of Economy entries', _rereadScaleManualEntries); })
+    .finally(() => { _scaleManualRereading = null; });
+}
+
+// Returns the save, as apiPut does; false, at once, when it is not made.
 function saveScaleManualEntries() {
-  apiPut('fct_paving_scale_manual', scaleManualEntries);
+  if (!_scaleManualLoaded) { _scaleManualUnloaded(); return Promise.resolve(false); }
+  const saved = apiPut('fct_paving_scale_manual', scaleManualEntries, { onWipeRefused: _scaleManualWipeRefused });
   _projSubAggCache = null; // invalidate so next render picks up the change
+  return saved;
 }
 
 // Persistent unit overrides for the Scale of Economy table.
 // Keyed by 'costCode||subCode' so units always stick even when no bidItems exist.
 let soeUnitOverrides = {};
 let _soeStats = [];  // shared cache — populated by renderScaleOfEconomy()
+// True once the units have been read from the server. Until then they are a
+// stand-in, and one unit saved over it would replace every unit set. Read
+// again, and refused, as the entries above are.
+let _soeUnitsLoaded = false;
+let _soeUnitsRereading = null;
+
+async function _readSoeUnitOverrides() {
+  const got = await apiGetChecked('fct_paving_soe_units');
+  if (!got.ok) return false;
+  if (_soeUnitsLoaded) return true;
+  const saved = got.value;
+  soeUnitOverrides = (saved && typeof saved === 'object' && !Array.isArray(saved)) ? saved : {};
+  _soeUnitsLoaded = true;
+  return true;
+}
 
 async function loadSoeUnitOverrides() {
-  const saved = await apiGet('fct_paving_soe_units');
-  soeUnitOverrides = (saved && typeof saved === 'object' && !Array.isArray(saved)) ? saved : {};
+  if (await _readSoeUnitOverrides()) return true;
+  _retryUnloadedRead('Scale of Economy unit settings', _rereadSoeUnitOverrides);
+  return false;
+}
+
+async function _rereadSoeUnitOverrides() {
+  if (_soeUnitsLoaded) return true;
+  if (!(await _readSoeUnitOverrides())) return false;
+  _soeDrawRead();
+  return true;
+}
+
+function _soeUnitsUnloaded() {
+  _unloadedSaveRefused('Scale of Economy unit settings');
+  _retryUnloadedRead('Scale of Economy unit settings', _rereadSoeUnitOverrides);
+}
+
+function _soeUnitsWipeRefused() {
+  _soeUnitsLoaded = false;
+  if (_soeUnitsRereading) return;
+  _soeUnitsRereading = _rereadSoeUnitOverrides()
+    .then(ok => { if (!ok) _retryUnloadedRead('Scale of Economy unit settings', _rereadSoeUnitOverrides); })
+    .finally(() => { _soeUnitsRereading = null; });
 }
 
 function saveSoeUnitOverrides() {
-  apiPut('fct_paving_soe_units', soeUnitOverrides);
+  if (!_soeUnitsLoaded) { _soeUnitsUnloaded(); return; }
+  apiPut('fct_paving_soe_units', soeUnitOverrides, { onWipeRefused: _soeUnitsWipeRefused });
+}
+
+// The Scale of Economy table drawn again after a read, unless a box has the
+// cursor: a unit being typed is committed by the blur a redraw causes, and its
+// commit draws the table anyway.
+function _soeDrawRead() {
+  const el = document.activeElement;
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) return;
+  if (activeTab === 'scale') renderScaleOfEconomy();
 }
 
 async function loadInventoryEntries() {
@@ -18725,6 +18885,10 @@ document.getElementById('po-root').addEventListener('change', _handlePOEvent);
 
 /* ── Trucking Tab ── */
 function addTR() {
+  // Not until the entries have loaded: the list is a stand-in until then, and
+  // an entry added to it — or the daily row its project would post — would
+  // outlive the stand-in the next read replaces.
+  if (!_truckingLoaded) { _truckingUnloaded(); return; }
   truckingEntries.push({
     id:              uid(),
     tr_number:       nextTRNumber(),
@@ -18747,6 +18911,9 @@ function addTR() {
 }
 
 function deleteTR(id) {
+  // The entry's daily row goes with it: neither, while the list is not the
+  // one stored (a save of it was refused and the read since has not landed).
+  if (!_truckingLoaded) { _truckingUnloaded(); return; }
   const tr = truckingEntries.find(t => t.id === id);
   const oldProj = tr ? tr.project_id : '';
   if (tr && tr.tr_row_id && oldProj) {
@@ -19805,6 +19972,8 @@ document.getElementById('trucking-root').addEventListener('input', e => {
   if (field === 'project_id' || field === 'sub_code_sel' || field === 'driver' || field === 'truck_type' || field === 'status') return;
   const tr = truckingEntries.find(t => t.id === id);
   if (!tr) return;
+  // Nor the entry's daily row, while the list is not the one stored.
+  if (!_truckingLoaded) { _truckingUnloaded(); return; }
   tr[field] = el.value;
   saveTruckingEntries();
   if (['loads', 'rate', 'hours'].includes(field)) {
@@ -19855,6 +20024,8 @@ document.getElementById('trucking-root').addEventListener('change', e => {
     const [cc, sc] = mapped.split('||');
     // No-op commit (focus+blur, or re-picking the same item) — skip redundant re-sync.
     if ((cc || '') === (tr.cost_code || '') && (sc || '') === (tr.sub_code || '')) return;
+    // Nor the entry's daily row, while the list is not the one stored.
+    if (!_truckingLoaded) { _truckingUnloaded(); return; }
     tr.cost_code = cc || '';
     tr.sub_code  = sc || '';
     saveTruckingEntries();
@@ -19873,11 +20044,14 @@ document.getElementById('trucking-root').addEventListener('change', e => {
     // No-op commit: re-selecting the current project (or a focus+blur) must NOT
     // clear the sub code or delete/recreate the linked daily row below.
     if (newProj === oldProj) return;
+    // Nor post or delete a daily row, while the list is not the one stored.
+    if (!_truckingLoaded) { _truckingUnloaded(); return; }
     tr[field] = newProj;
   } else {
     // No-op commit for driver / truck_type / status — skip redundant work, and
     // stop truck_type from re-overwriting a manually edited rate on a blur.
     if (tr[field] === el.value) return;
+    if (!_truckingLoaded) { _truckingUnloaded(); return; }
     tr[field] = el.value;
   }
 
@@ -23362,6 +23536,9 @@ function exportLaborCSV() {
 // ── Scale of Economy — sent-entries helpers ──────────────────────────────────
 
 function _soeDeleteManual(id) {
+  // Not while the list is not the one stored (a save of it was refused and
+  // the read since has not landed).
+  if (!_scaleManualLoaded) { _scaleManualUnloaded(); return; }
   if (!confirm('Remove this entry from Scale of Economy?')) return;
   scaleManualEntries = scaleManualEntries.filter(e => e.id !== id);
   saveScaleManualEntries();
@@ -23448,6 +23625,9 @@ function _soeSendFromCT(btn, costCode, subCode, runQty, totalCost, laborHrs, equ
 function _soeSendConfirm() {
   const pop = document.getElementById('soe-send-pop');
   if (!pop) return;
+  // Not until the entries have loaded: sent with the stand-in, these would
+  // replace every entry stored. The popover stays open, to send once they have.
+  if (!_scaleManualLoaded) { _scaleManualUnloaded(); return; }
   const labelEl = document.getElementById('soe-send-label');
   const projects = pop._projects || [];
 
@@ -23468,10 +23648,13 @@ function _soeSendConfirm() {
     });
   });
 
-  saveScaleManualEntries();
+  const saved = saveScaleManualEntries();
   pop.remove();
   const btn = pop._sourceBtn;
-  if (btn) { btn.style.color = '#4ade80'; setTimeout(() => { btn.style.color = ''; }, 1200); }
+  // Green once the save is answered, not as it goes: not when the server
+  // refused it as a wipe (the entries are then read again), nor when it
+  // failed, where the save says so.
+  if (btn) saved.then(ok => { if (ok !== false && _scaleManualLoaded) { btn.style.color = '#4ade80'; setTimeout(() => { btn.style.color = ''; }, 1200); } });
 }
 
 function renderScaleOfEconomy() {
@@ -24441,6 +24624,11 @@ function _soeEditUnit(costCode, subCode, el) {
 }
 
 function _soeSetUnit(costCode, subCode, newUnit) {
+  // Not while the units have not loaded: this one, saved over the stand-in,
+  // would replace every unit set — so neither it nor the bid lines below
+  // change. The table is drawn again as it was, after the editor's blur (its
+  // second commit, refused the same way) rather than inside it.
+  if (!_soeUnitsLoaded) { _soeUnitsUnloaded(); setTimeout(renderScaleOfEconomy, 0); return; }
   // Always persist in the dedicated unit-override store so units stick even
   // when no bidItems exist for this cost code / sub code combination.
   const key = costCode + '||' + subCode;
@@ -30774,9 +30962,13 @@ const _bootReady = (async () => {
     if (!r.ok) return;
     const data = await r.json();
     const incoming = Array.isArray(data.truckingEntries) ? data.truckingEntries : [];
-    if (JSON.stringify(incoming) === JSON.stringify(truckingEntries)) return;
-    if (_isEditing()) return; // don't overwrite pending edits
+    // Still a successful read, so it completes a load that failed.
+    if (JSON.stringify(incoming) === JSON.stringify(truckingEntries)) { _truckingLoaded = true; return; }
+    // A list that has not loaded holds no edit to keep — a stand-in, or one a
+    // refused save showed to be wrong — so it is replaced even then.
+    if (_truckingLoaded && _isEditing()) return; // don't overwrite pending edits
     truckingEntries = incoming;
+    _truckingLoaded = true;
     if (activeTab === 'trucking') renderTruckingTab();
   }
 
@@ -30835,13 +31027,21 @@ const _bootReady = (async () => {
 
   async function _pollSoe() {
     const [mRes, uRes] = await Promise.allSettled([
-      apiGet('fct_paving_scale_manual'),
-      apiGet('fct_paving_soe_units'),
+      apiGetChecked('fct_paving_scale_manual'),
+      apiGetChecked('fct_paving_soe_units'),
     ]);
-    const inManual = mRes.status === 'fulfilled' && Array.isArray(mRes.value) ? mRes.value : null;
-    const inUnits  = uRes.status === 'fulfilled' && uRes.value && typeof uRes.value === 'object' && !Array.isArray(uRes.value) ? uRes.value : null;
-    if (_isEditing()) return; // don't overwrite pending edits on the Scale of Economy tab
+    const mGot = mRes.status === 'fulfilled' ? mRes.value : { ok: false };
+    const uGot = uRes.status === 'fulfilled' ? uRes.value : { ok: false };
+    const inManual = mGot.ok && Array.isArray(mGot.value) ? mGot.value : null;
+    const inUnits  = uGot.ok && uGot.value && typeof uGot.value === 'object' && !Array.isArray(uGot.value) ? uGot.value : null;
+    // A read that landed completes a load that failed, or replaces a list a
+    // refused save showed to be wrong (nothing stored is an empty list then):
+    // taken even while a box has the cursor, as nothing of such a list can be
+    // edited. Drawn below unless someone is typing; their commit draws it.
     let changed = false;
+    if (mGot.ok && !_scaleManualLoaded) { scaleManualEntries = inManual || []; _scaleManualLoaded = true; _projSubAggCache = null; changed = true; }
+    if (uGot.ok && !_soeUnitsLoaded)    { soeUnitOverrides  = inUnits  || {}; _soeUnitsLoaded = true;    changed = true; }
+    if (_isEditing()) return; // don't overwrite pending edits on the Scale of Economy tab
     if (inManual && JSON.stringify(inManual) !== JSON.stringify(scaleManualEntries)) { scaleManualEntries = inManual; changed = true; }
     if (inUnits  && JSON.stringify(inUnits)  !== JSON.stringify(soeUnitOverrides))   { soeUnitOverrides  = inUnits;  changed = true; }
     if (changed && activeTab === 'scale') renderScaleOfEconomy();
