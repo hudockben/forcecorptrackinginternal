@@ -54,6 +54,12 @@
  *     one is on its way. The earlier one landing took the banner down, and
  *     once a poll had put the stored list back, the contact was gone and
  *     nothing on the page said so;
+ *   - a contact's save answered 503, then a company's: the banner shows the
+ *     message about the companies, and once a company saves, the message
+ *     about the contact comes back, since it is still not stored (one
+ *     list's save landing took down the banner, and the other's change was
+ *     then dropped unseen); once a contact saves, the banner goes. A message
+ *     dismissed does not come back (all three pages);
  *   - a refused save's banner stays while the page reads the list again, and
  *     goes when that list's next save lands;
  *   - the first trucking read slow, another read the page waits for as it
@@ -696,6 +702,73 @@ async function contactSaveFailsBesideOne(file, cfg) {
 }
 
 /**
+ * A contact's save and then a company's answered 503: once a company saves,
+ * the banner says again that the contact is not saved; once a contact saves,
+ * it goes. Dismissed, a message does not come back.
+ */
+async function twoListsOneBanner(file, cfg) {
+  console.log(`\n[${file}: a contact's save fails, then a company's; then a company saves]`);
+  const PEOPLE = cfg.prefix + 'crm_people', COS = cfg.prefix + 'crm_companies';
+  const SAID = '⚠ ' + UNCHECKED.body.detail.replace(/\s*Try again in a moment\.?\s*$/, '')
+    + ' The change is still on this page and goes with the next save; if the page stops showing it, make it again.';
+  await seed(cfg, [TR('t1', 1)]);
+  const ctl = {};
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+  const bannerList = () => page.evaluate(() => document.getElementById('save-error-banner').dataset.list);
+  const addCompany = () => page.evaluate(() => addCrmCompany());
+  const settled = async (key, at) => { await until(() => puts(log, key, at).some(e => e.done), 8000); await sleep(300); return puts(log, key, at); };
+  const failing = async (key, add) => {
+    ctl.answerPut[key] = UNCHECKED;
+    const at = log.length;
+    await add();
+    const sent = await settled(key, at);
+    delete ctl.answerPut[key];
+    return sent;
+  };
+  try {
+    // Kiewit shows no CRM tab, and reads its lists when first asked for.
+    await page.evaluate(() => Promise.all([_crmLoaded.people || _crmRead('people'), _crmLoaded.companies || _crmRead('companies')]));
+    assert('(control) the contacts and companies are loaded', await until(() => page.evaluate(() => _crmLoaded.people && _crmLoaded.companies), 8000));
+    const p1 = await failing(PEOPLE, () => addPerson(page, cfg));
+    const c1 = await failing(COS, addCompany);
+    assert('(control) a contact\'s save and then a company\'s are answered 503',
+      p1.length === 1 && p1[0].status === 503 && c1.length === 1 && c1[0].status === 503, JSON.stringify([p1.map(e => e.status), c1.map(e => e.status)]));
+    assert('… the banner shows the message about the companies', await banner(page) === SAID && await bannerList() === COS,
+      JSON.stringify([await banner(page), await bannerList()]));
+    let at = log.length;
+    await addCompany();
+    let sent = await settled(COS, at);
+    assert('the next company\'s save lands (200)', sent.length === 1 && sent[0].status === 200, JSON.stringify(sent.map(e => e.status)));
+    assert('… and the banner shows again the message about the contact, which is still not stored',
+      await banner(page) === SAID && await bannerList() === PEOPLE, JSON.stringify([await banner(page), await bannerList()]));
+    at = log.length;
+    await addPerson(page, cfg);
+    sent = await settled(PEOPLE, at);
+    assert('the next contact\'s save lands, and the banner is gone', sent.length === 1 && sent[0].status === 200
+      && await until(async () => (await banner(page)) === '', 3000), JSON.stringify([sent.map(e => e.status), await banner(page)]));
+    const people = await getKey(PEOPLE), cos = await getKey(COS);
+    assert('… stored: the 2 contacts and the 2 added, the 2 companies and the 2 added',
+      Array.isArray(people) && people.length === 4 && Array.isArray(cos) && cos.length === 4,
+      JSON.stringify([(people || []).map(e => e.id), (cos || []).map(e => e.id)]));
+    // Dismissed, a message does not come back.
+    await failing(PEOPLE, () => addPerson(page, cfg));
+    await page.click('#save-error-banner button');
+    assert('(control) a contact\'s save answered 503, and the banner dismissed', await banner(page) === '', await banner(page));
+    await failing(COS, addCompany);
+    assert('(control) then a company\'s save answered 503: the banner shows it', await banner(page) === SAID && await bannerList() === COS,
+      JSON.stringify([await banner(page), await bannerList()]));
+    at = log.length;
+    await addCompany();
+    sent = await settled(COS, at);
+    assert('once a company saves, the banner goes: the message dismissed does not come back', sent.length === 1 && sent[0].status === 200
+      && await until(async () => (await banner(page)) === '', 3000), JSON.stringify([sent.map(e => e.status), await banner(page)]));
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    await ctx.close();
+  }
+}
+
+/**
  * The tab read 2 entries; someone else stored 10 more. Its add is refused: the
  * banner stays while the page reads the 12, and goes once a save lands.
  */
@@ -769,8 +842,9 @@ async function slowFirstRead(file, cfg) {
       if (ONLY.length && !ONLY.includes(file)) continue;
       const scenarios = cfg.full
         ? [truckingRetry, bannerPerList, inventoryOnPoll, emptyOnPoll, truckingSaveFails, truckingTypeThroughFailure, truckingSaveFailsBesideOne,
-           contactSaveFailsBesideOne, refusalStays, slowFirstRead]
-        : [truckingRetry, bannerPerList, inventoryOnPoll, truckingSaveFails, truckingTypeThroughFailure, contactSaveFailsBesideOne, slowFirstRead];
+           contactSaveFailsBesideOne, twoListsOneBanner, refusalStays, slowFirstRead]
+        : [truckingRetry, bannerPerList, inventoryOnPoll, truckingSaveFails, truckingTypeThroughFailure, contactSaveFailsBesideOne, twoListsOneBanner,
+           slowFirstRead];
       for (const scenario of scenarios) {
         try { await scenario(file, cfg); }
         catch (err) { failed++; console.error(`  ✗ ${file}: the scenario stopped: ${String(err && err.message || err).split('\n')[0]}`); }

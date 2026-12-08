@@ -4755,38 +4755,59 @@ async function apiGet(key) {
 // `list`: the key of the list the banner is about, when it is about one. It is
 // taken down once that list's next save lands, and, when it says the list has
 // not loaded (`untilLoaded`), once the list has loaded (_saveErrorCleared).
+// The banner shows one message at a time, so the message about each list that
+// still holds is kept (_showSaveError.held, newest last), and one taken down
+// puts back the newest still held about another list. Without that, a second
+// list's message took the place of the first's, went once that list saved,
+// and the first list's change, still not saved, was dropped unseen. A message
+// shown once the banner has been dismissed starts afresh: what was dismissed
+// does not come back.
 function _showSaveError(isAuth, customMsg, keptLocally = true, list = '', untilLoaded = false) {
   const banner = document.getElementById('save-error-banner');
   if (!banner) return;
-  const msg   = document.getElementById('save-error-msg');
-  const link  = document.getElementById('save-error-login-link');
+  let text;
   if (isAuth) {
-    if (msg)  msg.textContent  = '⚠ Your session has expired — changes could not be saved.' + (keptLocally ? ' Your edits are kept locally.' : '');
-    if (link) link.hidden = false;
+    text = '⚠ Your session has expired — changes could not be saved.' + (keptLocally ? ' Your edits are kept locally.' : '');
   } else if (customMsg) {
     // Pass-through for backend conflict detail (e.g. the bulk-wipe
     // protection's "Cannot replace N items with an empty list" message).
-    if (msg)  msg.textContent  = '⚠ ' + customMsg + (keptLocally ? ' Your edits are kept locally.' : '');
-    if (link) link.hidden = true;
+    text = '⚠ ' + customMsg + (keptLocally ? ' Your edits are kept locally.' : '');
   } else {
-    if (msg)  msg.textContent  = '⚠ Changes could not be saved to the server. Your edits are kept locally.';
-    if (link) link.hidden = true;
+    text = '⚠ Changes could not be saved to the server. Your edits are kept locally.';
   }
-  banner.dataset.list = list || '';
-  banner.dataset.untilLoaded = untilLoaded ? '1' : '';
+  const shown = { list: list || '', text, login: !!isAuth, untilLoaded: !!untilLoaded };
+  const held = banner.style.display === 'none' ? [] : (_showSaveError.held || []).filter(h => h.list !== shown.list);
+  held.push(shown);
+  _showSaveError.held = held;
+  _saveErrorDraw(banner, shown);
+}
+
+function _saveErrorDraw(banner, shown) {
+  const msg  = document.getElementById('save-error-msg');
+  const link = document.getElementById('save-error-login-link');
+  if (msg)  msg.textContent = shown.text;
+  if (link) link.hidden = !shown.login;
+  banner.dataset.list = shown.list;
+  banner.dataset.untilLoaded = shown.untilLoaded ? '1' : '';
   banner.style.display = '';
 }
 
-// The banner, while it still says what it was shown to say about `list`, is
-// taken down once what it said no longer holds: that list's save has landed,
-// or (`loaded`) the list it said had not loaded has. A refusal stays up when
-// its list is read again: the change it names is still not saved. A banner
-// about another list, or about none, stays.
+// The message about `list` is taken down once what it said no longer holds:
+// that list's save has landed, or (`loaded`) the list it said had not loaded
+// has. A refusal stays when its list is read again: the change it names is
+// still not saved. Messages about other lists, or about none, stay; shown in
+// its place, the newest of them comes back.
 function _saveErrorCleared(list, loaded = false) {
   const banner = document.getElementById('save-error-banner');
-  if (!banner || banner.style.display === 'none' || !list || banner.dataset.list !== list) return;
-  if (loaded && banner.dataset.untilLoaded !== '1') return;
-  banner.style.display = 'none';
+  if (!banner || !list) return;
+  const held = _showSaveError.held || [];
+  const was = held.find(h => h.list === list);
+  if (!was || (loaded && !was.untilLoaded)) return;
+  _showSaveError.held = held.filter(h => h !== was);
+  if (banner.style.display === 'none' || banner.dataset.list !== list) return;
+  const next = _showSaveError.held[_showSaveError.held.length - 1];
+  if (next) _saveErrorDraw(banner, next);
+  else banner.style.display = 'none';
 }
 
 // What a save the server could not check says (a 503 with its reason,
