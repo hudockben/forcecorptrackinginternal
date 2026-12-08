@@ -60,6 +60,17 @@
  *     list's save landing took down the banner, and the other's change was
  *     then dropped unseen); once a contact saves, the banner goes. A message
  *     dismissed does not come back (all three pages);
+ *   - a contact's save that never reached the server, then a company's
+ *     answered 500: each message is about its list, so once a contact and
+ *     then a company have saved, the banner goes (said about no list, the
+ *     first message came back once the companies' went, though all was
+ *     stored); a message about no list, shown before a list's, does not
+ *     come back once that list saves (all three pages);
+ *   - a refused trucking save, then an entry added while the page reads the
+ *     list again: the banner says the entries have not loaded, and once they
+ *     have, the refusal's words show again, since the refused add is still
+ *     not stored (the banner went); once the add made again is saved, it
+ *     goes (all three pages);
  *   - a refused save's banner stays while the page reads the list again, and
  *     goes when that list's next save lands;
  *   - the first trucking read slow, another read the page waits for as it
@@ -585,7 +596,8 @@ async function truckingTypeThroughFailure(file, cfg) {
     ctl.dropPut.add('trucking');
     sent = await typeOne('b');
     assert('(control) the second keystroke\'s save never reaches the server', sent.length === 1 && sent[0].status === -1, JSON.stringify(sent.map(e => e.status)));
-    assert('… the banner says the edits are kept', await banner(page) === KEPT, await banner(page));
+    // The page hears of it a moment after the request is cut.
+    assert('… the banner says the edits are kept', await until(async () => (await banner(page)) === KEPT, 3000), await banner(page));
     sent = await typeOne('c');
     await sleep(2500);
     assert('the box keeps the cursor and what was typed', await focusedOn('t1', 'notes') === 'abc', JSON.stringify(await focusedOn('t1', 'notes')));
@@ -769,6 +781,129 @@ async function twoListsOneBanner(file, cfg) {
 }
 
 /**
+ * A contact's save never reached the server, then a company's was answered
+ * 500: both messages are about their lists, and once a contact and a company
+ * have saved, the banner goes. A message about no list does not come back
+ * once a message shown over it goes.
+ */
+async function noListMessage(file, cfg) {
+  console.log(`\n[${file}: a contact's save never reaches the server, a company's fails; then both save]`);
+  const PEOPLE = cfg.prefix + 'crm_people', COS = cfg.prefix + 'crm_companies';
+  const SAID = '⚠ ' + UNCHECKED.body.detail.replace(/\s*Try again in a moment\.?\s*$/, '')
+    + ' The change is still on this page and goes with the next save; if the page stops showing it, make it again.';
+  // As the page words a purchase order not created: a message about no list.
+  const PO = 'The purchase order was not created. Check the connection and try again.';
+  await seed(cfg, [TR('t1', 1)]);
+  const ctl = {};
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+  const bannerList = () => page.evaluate(() => document.getElementById('save-error-banner').dataset.list);
+  const addCompany = () => page.evaluate(() => addCrmCompany());
+  const settled = async (key, at) => { await until(() => puts(log, key, at).some(e => e.done), 8000); await sleep(300); return puts(log, key, at); };
+  const shows = async () => JSON.stringify([await banner(page), await bannerList()]);
+  try {
+    // Kiewit shows no CRM tab, and reads its lists when first asked for.
+    await page.evaluate(() => Promise.all([_crmLoaded.people || _crmRead('people'), _crmLoaded.companies || _crmRead('companies')]));
+    assert('(control) the contacts and companies are loaded', await until(() => page.evaluate(() => _crmLoaded.people && _crmLoaded.companies), 8000));
+    ctl.dropPut.add(PEOPLE);
+    let at = log.length;
+    await addPerson(page, cfg);
+    let sent = await settled(PEOPLE, at);
+    assert('(control) a contact\'s save never reaches the server', sent.length === 1 && sent[0].status === -1, JSON.stringify(sent.map(e => e.status)));
+    assert('… the banner says the edits are kept, about the contacts', await banner(page) === KEPT && await bannerList() === PEOPLE, await shows());
+    ctl.answerPut[COS] = { status: 500, body: { error: 'Server error' } };
+    at = log.length;
+    await addCompany();
+    sent = await settled(COS, at);
+    delete ctl.answerPut[COS];
+    assert('(control) then a company\'s save is answered 500', sent.length === 1 && sent[0].status === 500, JSON.stringify(sent.map(e => e.status)));
+    assert('… the banner says the edits are kept, about the companies', await banner(page) === KEPT && await bannerList() === COS, await shows());
+    at = log.length;
+    await addPerson(page, cfg);
+    sent = await settled(PEOPLE, at);
+    assert('the next contact\'s save lands (200)', sent.length === 1 && sent[0].status === 200, JSON.stringify(sent.map(e => e.status)));
+    assert('… and the banner still says so about the companies, which are not stored yet', await banner(page) === KEPT && await bannerList() === COS,
+      await shows());
+    at = log.length;
+    await addCompany();
+    sent = await settled(COS, at);
+    assert('the next company\'s save lands, and the banner is gone: nothing is left unsaved',
+      sent.length === 1 && sent[0].status === 200 && await until(async () => (await banner(page)) === '', 3000),
+      JSON.stringify(sent.map(e => e.status)) + ' ' + await shows());
+    const people = await getKey(PEOPLE), cos = await getKey(COS);
+    assert('… stored: the 2 contacts and the 2 added, the 2 companies and the 2 added',
+      Array.isArray(people) && people.length === 4 && Array.isArray(cos) && cos.length === 4,
+      JSON.stringify([(people || []).map(e => e.id), (cos || []).map(e => e.id)]));
+    await page.evaluate(t => _showSaveError(false, t, false), PO);
+    assert('(control) a message about no list shows', await banner(page) === '⚠ ' + PO && await bannerList() === '', await shows());
+    ctl.answerPut[PEOPLE] = UNCHECKED;
+    at = log.length;
+    await addPerson(page, cfg);
+    sent = await settled(PEOPLE, at);
+    delete ctl.answerPut[PEOPLE];
+    assert('(control) then a contact\'s save answered 503: the banner shows it', sent.length === 1 && sent[0].status === 503
+      && await banner(page) === SAID && await bannerList() === PEOPLE, await shows());
+    at = log.length;
+    await addPerson(page, cfg);
+    sent = await settled(PEOPLE, at);
+    assert('once a contact saves, the banner goes: the message about no list does not come back',
+      sent.length === 1 && sent[0].status === 200 && await until(async () => (await banner(page)) === '', 3000),
+      JSON.stringify(sent.map(e => e.status)) + ' ' + await shows());
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    await ctx.close();
+  }
+}
+
+/**
+ * A trucking save refused as a wipe; while the page reads the list again, an
+ * entry is added, and the page says the entries have not loaded. Once they
+ * have, the refusal's words show again: the refused add is still not stored.
+ * Once the add made again is saved, the banner goes.
+ */
+async function refusalThenNotLoaded(file, cfg) {
+  console.log(`\n[${file}: a refused trucking save; an add while the page reads the list again; the list loads; the add made again]`);
+  const TK = 'fct_trucking:' + cfg.division;
+  const T2 = [TR('s1', 1), TR('s2', 2)];
+  await seed(cfg, T2);
+  const ctl = {};
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+  let release = () => {};
+  try {
+    await putKey(TK, T2.concat(Array.from({ length: 10 }, (_, k) => TR('o' + (k + 1), 20 + k))));
+    await openTab(page, 'trucking');
+    await page.waitForSelector(ADD_TR, { timeout: 10000 });
+    release = hold(ctl, 'trucking');
+    const mark = log.length;
+    const sent = await addTrucking(page, log);
+    const first = sent[0] || {};
+    const REFUSED = '⚠ ' + ((first.answer && first.answer.detail) || '?');
+    assert('(control) the server refuses the add as a wipe, and the banner shows its words',
+      first.status === 409 && !!(first.answer && first.answer.wipe && first.answer.detail) && await banner(page) === REFUSED,
+      JSON.stringify(sent.map(e => [e.status, e.answer])) + ' ' + await banner(page));
+    assert('(control) the page reads the entries again, and that read is held',
+      await until(() => log.slice(mark).some(e => e.m === 'GET' && e.key === 'trucking'), 5000) && !readOk(log, 'trucking', mark));
+    await page.click(ADD_TR);
+    assert('an entry added meanwhile: nothing is sent, and the banner says the entries have not loaded',
+      await until(async () => (await banner(page)) === notLoaded('trucking entries'), 3000) && puts(log, 'trucking', mark).length === 1,
+      JSON.stringify(puts(log, 'trucking', mark).map(e => e.status)) + ' ' + await banner(page));
+    release();
+    assert('the read lands: the 12 entries show', await until(async () => (await trShown(page)).length === 12, 8000) && readOk(log, 'trucking', mark),
+      JSON.stringify(await trShown(page)));
+    assert('… and the banner shows the server\'s words again: the refused add is still not stored',
+      await until(async () => (await banner(page)) === REFUSED, 3000), await banner(page));
+    const again = await addTrucking(page, log);
+    assert('the add made again is saved, and the banner is gone', again.length === 1 && again[0].status === 200
+      && await until(async () => (await banner(page)) === '', 3000), JSON.stringify(again.map(e => e.status)) + ' ' + await banner(page));
+    const st = await getKey(TK);
+    assert('… stored: the 12 entries and the one added', Array.isArray(st) && st.length === 13, JSON.stringify((st || []).map(e => e.id)));
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    release();
+    await ctx.close();
+  }
+}
+
+/**
  * The tab read 2 entries; someone else stored 10 more. Its add is refused: the
  * banner stays while the page reads the 12, and goes once a save lands.
  */
@@ -842,9 +977,9 @@ async function slowFirstRead(file, cfg) {
       if (ONLY.length && !ONLY.includes(file)) continue;
       const scenarios = cfg.full
         ? [truckingRetry, bannerPerList, inventoryOnPoll, emptyOnPoll, truckingSaveFails, truckingTypeThroughFailure, truckingSaveFailsBesideOne,
-           contactSaveFailsBesideOne, twoListsOneBanner, refusalStays, slowFirstRead]
+           contactSaveFailsBesideOne, twoListsOneBanner, noListMessage, refusalStays, refusalThenNotLoaded, slowFirstRead]
         : [truckingRetry, bannerPerList, inventoryOnPoll, truckingSaveFails, truckingTypeThroughFailure, contactSaveFailsBesideOne, twoListsOneBanner,
-           slowFirstRead];
+           noListMessage, refusalThenNotLoaded, slowFirstRead];
       for (const scenario of scenarios) {
         try { await scenario(file, cfg); }
         catch (err) { failed++; console.error(`  ✗ ${file}: the scenario stopped: ${String(err && err.message || err).split('\n')[0]}`); }

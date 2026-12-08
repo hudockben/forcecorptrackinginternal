@@ -63,7 +63,12 @@
  *       which is behind, refused as a wipe: the list read again over the
  *       page drops the school too, and the refusal does not count as a save
  *       that landed: as (e). The import used to be made without the school,
- *       and nothing said so.
+ *       and nothing said so;
+ *   (r) as (q), and the edit then made again, its save landing: as (e), since
+ *       that save does not carry the school the list read again dropped;
+ *   (s) a school added here whose saves failed, then a poll that reads the
+ *       list over it, then an edit whose save lands: as (r). In both the
+ *       import was made without the school, and nothing said so.
  *
  * After any of these the import used to be made, and the page then guessed
  * which change made here it had left out. It told people to make again a
@@ -251,6 +256,18 @@ async function quiet(log, ms = 2000) {
   await until(async () => { const n = log.length; const done = n === last; last = n; if (!done) await sleep(ms); return done; }, 30000);
 }
 const putsOf = (o, from) => o.log.slice(from).filter(e => e.m === 'PUT' && e.key === KEY);
+// The page's polls, run once as a tab coming back into view runs them: the
+// list as stored, read and taken over the page. Nothing may hold the focus,
+// or they stand down.
+async function pollOnce(o) {
+  const from = o.log.length;
+  await o.page.evaluate(() => {
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await until(() => o.log.slice(from).some(e => e.m === 'GET' && e.key === KEY && e.status), 8000);
+  await quiet(o.log, 1000);
+}
 const getsOf = (o, from) => o.log.slice(from).filter(e => e.m === 'GET' && e.key === KEY);
 const brief = sent => JSON.stringify(sent.map(e => [e.status, (e.ids || []).length, e.force ? 'force' : '']));
 const banner = o => o.page.evaluate(() => {
@@ -746,6 +763,68 @@ async function importMade(o, text = FILE) {
       assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
       const st = await reloadAndImport('(q)');
       assert('  stored: the file\'s 2 companies and the 9 schools', FILE_PLUS(st, idsOf(ADDED)), JSON.stringify(st.map(c => c.company_name)));
+    });
+
+    // ── (r) ───────────────────────────────────────────────────────────────────
+    console.log('\n[tracker.html: as (q), and the refused edit then made again, its save landing, then Replace all]');
+    await section('(r)', async () => {
+      const o = await readThenColleague();
+      o.ctl.failPuts = 99;
+      let from = o.log.length;
+      const id = await addSchool(o, 'Bradford Area HS');
+      await quiet(o.log, 1000);
+      o.ctl.failPuts = 0;
+      assert('(control) the school\'s saves failed (500)', putsOf(o, from).length >= 1 && putsOf(o, from).every(e => e.status === 500),
+        brief(putsOf(o, from)));
+      from = o.log.length;
+      const cell = () => o.page.locator('#crm-companies-root input[data-crm-id="C2"][data-crm-field="company_name"]');
+      await cell().fill('Co 2 Renamed');
+      await cell().blur();
+      await until(() => putsOf(o, from).some(e => e.status === 409), 6000);
+      assert('(control) the edit\'s save is refused (409)', putsOf(o, from).some(e => e.status === 409), brief(putsOf(o, from)));
+      assert('(control) the page reads the list again: the 12 stored, without the school added here',
+        await until(async () => (await held(o)).length === 12, 8000) && !(await held(o)).some(c => c.id === id),
+        JSON.stringify((await held(o)).map(c => c.name)));
+      await quiet(o.log, 1000);
+      from = o.log.length;
+      await cell().fill('Co 2 Renamed');
+      await cell().blur();
+      await quiet(o.log, 1000);
+      assert('(control) the edit made again: its save lands (200), and the school added here is not in it',
+        putsOf(o, from).length >= 1 && putsOf(o, from).every(e => e.status === 200) && !(await getKey(KEY) || []).some(c => c.id === id)
+          && (await getKey(KEY) || []).some(c => c.id === 'C2' && c.company_name === 'Co 2 Renamed'), brief(putsOf(o, from)));
+      await importStopped(o, '(r)');
+      assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
+      const st = await reloadAndImport('(r)');
+      assert('  stored: the file\'s 2 companies and the 9 schools', FILE_PLUS(st, idsOf(ADDED)), JSON.stringify(st.map(c => c.company_name)));
+    });
+
+    // ── (s) ───────────────────────────────────────────────────────────────────
+    console.log('\n[tracker.html: a school added here whose saves failed, a poll, an edit whose save lands, then Replace all]');
+    await section('(s)', async () => {
+      const o = await freshPage();
+      o.ctl.failPuts = 99;
+      let from = o.log.length;
+      const id = await addSchool(o, 'Bradford Area HS');
+      await quiet(o.log, 1000);
+      o.ctl.failPuts = 0;
+      assert('(control) the school\'s saves failed (500)', putsOf(o, from).length >= 1 && putsOf(o, from).every(e => e.status === 500),
+        brief(putsOf(o, from)));
+      await pollOnce(o);
+      assert('(control) the poll takes the list as stored over the page: the school added here is gone from it',
+        sameSet((await held(o)).map(c => c.id), idsOf(READ)), JSON.stringify((await held(o)).map(c => c.name)));
+      from = o.log.length;
+      const cell = o.page.locator('#crm-companies-root input[data-crm-id="C2"][data-crm-field="company_name"]');
+      await cell.fill('Co 2 Renamed');
+      await cell.blur();
+      await quiet(o.log, 1000);
+      assert('(control) an edit made after: its save lands (200), and the school added here is not in it',
+        putsOf(o, from).length >= 1 && putsOf(o, from).every(e => e.status === 200) && !(await getKey(KEY) || []).some(c => c.id === id),
+        brief(putsOf(o, from)));
+      await importStopped(o, '(s)');
+      assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
+      const st = await reloadAndImport('(s)');
+      assert('  stored: the file\'s 2 companies and Allegany', FILE_PLUS(st, []), JSON.stringify(st.map(c => c.company_name)));
     });
   } finally {
     await cleanUp().catch(() => {});

@@ -4755,13 +4755,17 @@ async function apiGet(key) {
 // `list`: the key of the list the banner is about, when it is about one. It is
 // taken down once that list's next save lands, and, when it says the list has
 // not loaded (`untilLoaded`), once the list has loaded (_saveErrorCleared).
-// The banner shows one message at a time, so the message about each list that
-// still holds is kept (_showSaveError.held, newest last), and one taken down
-// puts back the newest still held about another list. Without that, a second
-// list's message took the place of the first's, went once that list saved,
-// and the first list's change, still not saved, was dropped unseen. A message
-// shown once the banner has been dismissed starts afresh: what was dismissed
-// does not come back.
+// The banner shows one message at a time, so the messages about each list
+// that still hold are kept (_showSaveError.held, newest last), one of each
+// kind: a save's, and that the list has not loaded. One taken down puts back
+// the newest still held. Without that, a second list's message took the place
+// of the first's, went once that list saved, and the first list's change,
+// still not saved, was dropped unseen; and a message that a list had not
+// loaded took the place of a refusal about it, went once it had loaded, and
+// the refused change was not stored. A message about no list is not kept
+// beneath a newer one: nothing but Dismiss takes it down, so it came back
+// once its problem had gone. A message shown once the banner has been
+// dismissed starts afresh: what was dismissed does not come back.
 function _showSaveError(isAuth, customMsg, keptLocally = true, list = '', untilLoaded = false) {
   const banner = document.getElementById('save-error-banner');
   if (!banner) return;
@@ -4776,7 +4780,8 @@ function _showSaveError(isAuth, customMsg, keptLocally = true, list = '', untilL
     text = '⚠ Changes could not be saved to the server. Your edits are kept locally.';
   }
   const shown = { list: list || '', text, login: !!isAuth, untilLoaded: !!untilLoaded };
-  const held = banner.style.display === 'none' ? [] : (_showSaveError.held || []).filter(h => h.list !== shown.list);
+  const held = banner.style.display === 'none' ? []
+    : (_showSaveError.held || []).filter(h => h.list && (h.list !== shown.list || h.untilLoaded !== shown.untilLoaded));
   held.push(shown);
   _showSaveError.held = held;
   _saveErrorDraw(banner, shown);
@@ -4792,19 +4797,22 @@ function _saveErrorDraw(banner, shown) {
   banner.style.display = '';
 }
 
-// The message about `list` is taken down once what it said no longer holds:
-// that list's save has landed, or (`loaded`) the list it said had not loaded
-// has. A refusal stays when its list is read again: the change it names is
-// still not saved. Messages about other lists, or about none, stay; shown in
-// its place, the newest of them comes back.
+// The messages about `list` are taken down once what they said no longer
+// holds: that list's save has landed (both: a list is saved only once it has
+// loaded), or (`loaded`) the list said not to have loaded has (that one
+// alone). A refusal stays when its list is read again: the change it names
+// is still not saved. Messages about other lists stay; shown in place of one
+// taken down, the newest of them comes back. The message shown is the newest
+// held (_showSaveError).
 function _saveErrorCleared(list, loaded = false) {
   const banner = document.getElementById('save-error-banner');
   if (!banner || !list) return;
   const held = _showSaveError.held || [];
-  const was = held.find(h => h.list === list);
-  if (!was || (loaded && !was.untilLoaded)) return;
-  _showSaveError.held = held.filter(h => h !== was);
-  if (banner.style.display === 'none' || banner.dataset.list !== list) return;
+  const shown = held[held.length - 1];
+  const gone = held.filter(h => h.list === list && (h.untilLoaded || !loaded));
+  if (!gone.length) return;
+  _showSaveError.held = held.filter(h => !gone.includes(h));
+  if (banner.style.display === 'none' || !gone.includes(shown)) return;
   const next = _showSaveError.held[_showSaveError.held.length - 1];
   if (next) _saveErrorDraw(banner, next);
   else banner.style.display = 'none';
@@ -5011,12 +5019,16 @@ function apiPut(key, value, opts = {}) {
       try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
       if (detail) { _showSaveError(false, _uncheckedSaveMsg(detail), false, key); return false; }
     }
-    _showSaveError(r.status === 401);
+    // Keyed to the list, as the messages above: a save of it sent after this
+    // one carries the change, and once it lands the message goes. About no
+    // list, it stayed up after that, and came back each time a message about
+    // a list went.
+    _showSaveError(r.status === 401, null, true, key);
     return false;
   }).catch(err => {
     notLanded();
     console.warn(`[DB] PUT ${key} failed:`, err.message);
-    _showSaveError(false);
+    _showSaveError(false, null, true, key);
     return false;
   });
 }

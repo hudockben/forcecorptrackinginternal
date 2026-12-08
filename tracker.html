@@ -5385,13 +5385,17 @@ async function apiGet(key) {
 // `list`: the key of the list the banner is about, when it is about one. It is
 // taken down once that list's next save lands, and, when it says the list has
 // not loaded (`untilLoaded`), once the list has loaded (_saveErrorCleared).
-// The banner shows one message at a time, so the message about each list that
-// still holds is kept (_showSaveError.held, newest last), and one taken down
-// puts back the newest still held about another list. Without that, a second
-// list's message took the place of the first's, went once that list saved,
-// and the first list's change, still not saved, was dropped unseen. A message
-// shown once the banner has been dismissed starts afresh: what was dismissed
-// does not come back.
+// The banner shows one message at a time, so the messages about each list
+// that still hold are kept (_showSaveError.held, newest last), one of each
+// kind: a save's, and that the list has not loaded. One taken down puts back
+// the newest still held. Without that, a second list's message took the place
+// of the first's, went once that list saved, and the first list's change,
+// still not saved, was dropped unseen; and a message that a list had not
+// loaded took the place of a refusal about it, went once it had loaded, and
+// the refused change was not stored. A message about no list is not kept
+// beneath a newer one: nothing but Dismiss takes it down, so it came back
+// once its problem had gone. A message shown once the banner has been
+// dismissed starts afresh: what was dismissed does not come back.
 function _showSaveError(isAuth, customMsg, keptLocally = true, list = '', untilLoaded = false) {
   const banner = document.getElementById('save-error-banner');
   if (!banner) return;
@@ -5406,7 +5410,8 @@ function _showSaveError(isAuth, customMsg, keptLocally = true, list = '', untilL
     text = '⚠ Changes could not be saved to the server. Your edits are kept locally.';
   }
   const shown = { list: list || '', text, login: !!isAuth, untilLoaded: !!untilLoaded };
-  const held = banner.style.display === 'none' ? [] : (_showSaveError.held || []).filter(h => h.list !== shown.list);
+  const held = banner.style.display === 'none' ? []
+    : (_showSaveError.held || []).filter(h => h.list && (h.list !== shown.list || h.untilLoaded !== shown.untilLoaded));
   held.push(shown);
   _showSaveError.held = held;
   _saveErrorDraw(banner, shown);
@@ -5422,19 +5427,22 @@ function _saveErrorDraw(banner, shown) {
   banner.style.display = '';
 }
 
-// The message about `list` is taken down once what it said no longer holds:
-// that list's save has landed, or (`loaded`) the list it said had not loaded
-// has. A refusal stays when its list is read again: the change it names is
-// still not saved. Messages about other lists, or about none, stay; shown in
-// its place, the newest of them comes back.
+// The messages about `list` are taken down once what they said no longer
+// holds: that list's save has landed (both: a list is saved only once it has
+// loaded), or (`loaded`) the list said not to have loaded has (that one
+// alone). A refusal stays when its list is read again: the change it names
+// is still not saved. Messages about other lists stay; shown in place of one
+// taken down, the newest of them comes back. The message shown is the newest
+// held (_showSaveError).
 function _saveErrorCleared(list, loaded = false) {
   const banner = document.getElementById('save-error-banner');
   if (!banner || !list) return;
   const held = _showSaveError.held || [];
-  const was = held.find(h => h.list === list);
-  if (!was || (loaded && !was.untilLoaded)) return;
-  _showSaveError.held = held.filter(h => h !== was);
-  if (banner.style.display === 'none' || banner.dataset.list !== list) return;
+  const shown = held[held.length - 1];
+  const gone = held.filter(h => h.list === list && (h.untilLoaded || !loaded));
+  if (!gone.length) return;
+  _showSaveError.held = held.filter(h => !gone.includes(h));
+  if (banner.style.display === 'none' || !gone.includes(shown)) return;
   const next = _showSaveError.held[_showSaveError.held.length - 1];
   if (next) _saveErrorDraw(banner, next);
   else banner.style.display = 'none';
@@ -5639,12 +5647,16 @@ function apiPut(key, value, opts = {}) {
       try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
       if (detail) { _showSaveError(false, _uncheckedSaveMsg(detail), false, key); return false; }
     }
-    _showSaveError(r.status === 401);
+    // Keyed to the list, as the messages above: a save of it sent after this
+    // one carries the change, and once it lands the message goes. About no
+    // list, it stayed up after that, and came back each time a message about
+    // a list went.
+    _showSaveError(r.status === 401, null, true, key);
     return false;
   }).catch(err => {
     notLanded();
     console.warn(`[DB] PUT ${key} failed:`, err.message);
-    _showSaveError(false);
+    _showSaveError(false, null, true, key);
     return false;
   });
 }
@@ -12310,6 +12322,7 @@ async function _crmReadCompanies() {
   const got = await apiGetChecked('fct_crm_companies');
   if (!got.ok) return false;
   if (_crmLoaded.companies) return true;   // loaded meanwhile: see _crmRead
+  if (_crmCosSave.unsaved) _crmCosSave.dropped = true;   // read over a change not saved
   crmCompanies = Array.isArray(got.value) ? got.value : [];
   _crmLoaded.companies = true;
   if (_crmPanelActive('companies')) renderCrmCompaniesTab();
@@ -12334,10 +12347,13 @@ async function loadCrmCompanies() { await _crmLoadList('companies'); }
 // the next save that lands carries it. `refusal`: the server's words for a
 // save it refused as a wipe. That change is not on the page either: the list
 // is read again over it (_crmPutOpts), which also drops a change whose save
-// had failed before it, so a refusal leaves `unsaved` as it was. A "Replace
-// all" is not made while either holds (_crmCommitUpload): it keeps the
-// schools as stored, so the change would not be in it.
-const _crmCosSave = { busy: false, again: false, sent: 0, force: false, current: null, unsaved: false, refusal: null };
+// had failed before it, so a refusal leaves `unsaved` as it was. `dropped`:
+// the list was read over the page while `unsaved` held (that re-read, or a
+// poll), so such a change is no longer on the page, and a save that lands
+// after it does not carry it; a reload clears it. A "Replace all" is not made
+// while one of them holds (_crmCommitUpload): it keeps the schools as stored,
+// so the change would not be in it.
+const _crmCosSave = { busy: false, again: false, sent: 0, force: false, current: null, unsaved: false, refusal: null, dropped: false };
 
 function saveCrmCompanies(opts) {
   _crmDataVer++;
@@ -17303,8 +17319,10 @@ async function _crmCommitUpload(type) {
       // not there is made again, then the file imported. Made over it, the
       // import dropped such a change unseen, and a guess afterwards at which
       // change had been left out also told people to make again a school that
-      // was stored, which was then there twice.
-      if (_crmCosSave.unsaved) {
+      // was stored, which was then there twice. The same once the list has
+      // been read over such a change (`dropped`): a save that landed after
+      // that did not carry it, and nothing on the page shows it any more.
+      if (_crmCosSave.unsaved || _crmCosSave.dropped) {
         _showSaveError(false, 'The import was not made: a change made on this page has not been saved to the server. '
           + 'Reload the page, make again any change of yours that is not there, then import the file again.', false, 'fct_crm_companies');
         return;
@@ -41762,7 +41780,12 @@ const _bootReady = (async () => {
     // next edit would then save them over the new ones — an import included.
     // The next poll, with nothing in flight, reads the settled list.
     const cosSaving = cosPendingAtAsk || _crmCosSave.busy || _crmCosSave.again || _crmCosSave.sent !== cosSentAtAsk;
-    if (inCos && !cosSaving && JSON.stringify(inCos) !== JSON.stringify(crmCompanies)) { crmCompanies = inCos; cosChanged = true; }
+    // Taken over a change whose save failed, it drops that change: a "Replace
+    // all" then waits for a reload (_crmCosSave.dropped).
+    if (inCos && !cosSaving && JSON.stringify(inCos) !== JSON.stringify(crmCompanies)) {
+      if (_crmCosSave.unsaved) _crmCosSave.dropped = true;
+      crmCompanies = inCos; cosChanged = true;
+    }
     if (inOpps   && JSON.stringify(inOpps)   !== JSON.stringify(crmOpportunities))  { crmOpportunities = inOpps;    oppsChanged   = true; }
     if (inFields && JSON.stringify(inFields) !== JSON.stringify(crmFields))         { crmFields        = inFields; fieldsChanged = true; }
     // The news hub is written by the overnight cron, so it arrives this way
