@@ -20,7 +20,19 @@
  *       merged into the stored one, not added a second time;
  *   (c) when that read fails nothing is saved, the page says the import was
  *       not made and to try again, and the stored list is as it was; tried
- *       again with the read answered, it is made.
+ *       again with the read answered, it is made, and the message goes.
+ *
+ * This tab's own changes to the schools go first, then the list is read: one
+ * not stored yet when it was read was erased by the replace.
+ *
+ *   (d) a school added here whose save is still on its way: the list is not
+ *       read until that save has landed, and the school is kept;
+ *   (e) one whose saves failed: they are sent once more first, and it is kept;
+ *   (f) when that is not saved either, nothing of the import is sent, the
+ *       page says why, and the stored list is as it was; tried again once
+ *       saves work, it is made, the school kept, and the message goes;
+ *   (g) a school edited here while the read was out (its save landed before
+ *       the answer came back): the list is read again, and the edit kept.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -135,7 +147,7 @@ async function openPage() {
   const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US' });
   OPEN.push(ctx);
   const page = await ctx.newPage();
-  const errors = [], log = [], ctl = { fail: new Set() };
+  const errors = [], log = [], ctl = { fail: new Set(), failPuts: 0, holdPut: null, holdGetAnswer: null };
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.accept().catch(() => {}));
   await page.addInitScript(({ t, user }) => {
@@ -159,6 +171,10 @@ async function openPage() {
       }
       log.push(e);
       if (m === 'GET' && ctl.fail.has(key)) { e.status = 503; return json({ error: 'Service unavailable' }, 503); }
+      // The next saves of the list answered 500, as a server that failed.
+      if (m === 'PUT' && key === KEY && ctl.failPuts > 0) { ctl.failPuts--; e.status = 500; return json({ error: 'Server error' }, 500); }
+      // The next save of the list held before it reaches the server.
+      if (m === 'PUT' && key === KEY && ctl.holdPut) { const h = ctl.holdPut; ctl.holdPut = null; e.held = true; await h; }
       const rqH = Object.assign({}, rq.headers());
       e.status = await new Promise(resolve => {
         let body = {};
@@ -168,6 +184,9 @@ async function openPage() {
           json(o) { e.body = o; resolve(this.statusCode); return this; }, end() { resolve(this.statusCode); return this; } };
         Promise.resolve(H.data(vreq, vres)).catch(err => { vres.statusCode = 500; e.body = { error: err.message }; resolve(500); });
       });
+      // The next read of the list answered by the server, and its answer held
+      // on the way back: what it carries is the list as it stood when it was read.
+      if (m === 'GET' && key === KEY && ctl.holdGetAnswer) { const h = ctl.holdGetAnswer; ctl.holdGetAnswer = null; e.heldAnswer = true; await h; }
       route.fulfill({ status: e.status, contentType: 'application/json', body: JSON.stringify(e.body === undefined ? null : e.body) }).catch(() => {});
       return;
     }
@@ -220,6 +239,30 @@ async function readThenColleague() {
   return o;
 }
 const READ_FAILED = '⚠ The import was not made: the companies and schools could not be read from the server. Try again.';
+const NOT_SAVED_FIRST = '⚠ The import was not made: the last change to the companies and schools could not be saved first. Try again.';
+const KEPT_LOCALLY = '⚠ Changes could not be saved to the server. Your edits are kept locally.';
+function gate() { let open; const p = new Promise(r => { open = r; }); return { p, open }; }
+// The page read READ. + Add School on the Schools tab, the name typed in, and
+// back to Companies: the new school's id. The saves it sends (the add, the
+// typing, the cell left) go as the route lets them.
+async function addSchool(o, name) {
+  await o.page.click('.crm-sub-btn[data-crm-tab="schools"]');
+  await o.page.click('#crm-schools-root button[onclick="addCrmSchool()"]');
+  const id = await o.page.evaluate(() => crmCompanies[0] && crmCompanies[0].id);
+  await o.page.locator(`#crm-schools-root input[data-crm-id="${id}"][data-crm-field="company_name"]`).fill(name);
+  await o.page.click('.crm-sub-btn[data-crm-tab="companies"]');
+  return id;
+}
+async function freshPage() {
+  await cleanUp();
+  await putKey(KEY, READ);
+  const o = await openPage();
+  const h = await held(o);
+  assert('(control) the page read 3 companies and 1 school', sameSet(h.map(c => c.id), idsOf(READ)), JSON.stringify(h.map(c => c.id)));
+  return o;
+}
+const FILE_PLUS = (st, extra) => sameSet(st.filter(c => !isSchool(c)).map(c => c.company_name), ['New Co A', 'New Co B'])
+  && sameSet(idsOf(st.filter(isSchool)), ['S1', ...extra]);
 
 (async () => {
   const t0 = Date.now();
@@ -288,9 +331,8 @@ const READ_FAILED = '⚠ The import was not made: the companies and schools coul
       assert('  the page says the import was not made, and to try again (not that anything was kept)', b === READ_FAILED && !/kept/i.test(b), b || 'no message');
       const h = await held(o);
       assert('  and the page\'s list is as it was: no import on it', sameSet(h.map(c => c.id), idsOf(READ)), JSON.stringify(h.map(c => c.id)));
-      // Tried again with the read answered: made.
+      // Tried again with the read answered, the message still up: made.
       o.ctl.fail.delete(KEY);
-      await o.page.evaluate(() => { document.getElementById('save-error-banner').style.display = 'none'; });
       from = o.log.length;
       await importReplace(o, FILE);
       await until(() => putsOf(o, from).some(e => e.status), 8000);
@@ -300,6 +342,131 @@ const READ_FAILED = '⚠ The import was not made: the companies and schools coul
       assert('tried again with the read answered: saved (200), forced, the file\'s 2 companies and the 9 schools stored',
         sent.length === 1 && sent[0].status === 200 && sent[0].force && sameSet(idsOf(st.filter(isSchool)), NINE)
           && sameSet(st.filter(c => !isSchool(c)).map(c => c.company_name), ['New Co A', 'New Co B']), brief(sent) + ' ' + JSON.stringify(idsOf(st)));
+      assert('  the message that said the import was not made is gone', (await banner(o)) === '', await banner(o));
+      assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
+    });
+
+    // ── (d) ───────────────────────────────────────────────────────────────────
+    console.log('\n[tracker.html: Replace all while the save of a school just added here is still on its way]');
+    await section('(d)', async () => {
+      const o = await freshPage();
+      const hold = gate();
+      o.ctl.holdPut = hold.p;
+      const from = o.log.length;
+      const id = await addSchool(o, 'Bradford Area HS');
+      assert('(control) the school\'s save is out, held', await until(() => putsOf(o, from).some(e => e.held), 4000), brief(putsOf(o, from)));
+      const fromImport = o.log.length;
+      await importReplace(o, FILE);
+      await sleep(1500);
+      assert('the list is not read while this tab\'s save of it is out', getsOf(o, fromImport).length === 0,
+        JSON.stringify(getsOf(o, fromImport).map(e => e.status)));
+      hold.open();
+      await until(() => putsOf(o, from).some(e => e.force && e.status), 8000);
+      await sleep(300);
+      const sent = putsOf(o, from);
+      assert('the school\'s saves land (200), then the list is read (200), then the replace is saved (200, forced)',
+        sent.length >= 2 && sent.slice(0, -1).every(e => e.status === 200 && !e.force) && sent[sent.length - 1].status === 200
+          && sent[sent.length - 1].force && getsOf(o, fromImport).length === 1 && getsOf(o, fromImport)[0].status === 200,
+        brief(sent) + ' reads ' + JSON.stringify(getsOf(o, fromImport).map(e => e.status)));
+      const st = await getKey(KEY) || [];
+      const school = st.find(c => c.id === id);
+      assert('  stored: the file\'s 2 companies, Allegany and the school added here, by the name typed',
+        FILE_PLUS(st, [id]) && school && school.company_name === 'Bradford Area HS', JSON.stringify(st.map(c => c.company_name)));
+      const h = await held(o);
+      assert('  the page holds the same', sameSet(h.map(c => c.id), idsOf(st)), JSON.stringify(h.map(c => c.name)));
+      assert('no save error shown', (await banner(o)) === '', await banner(o));
+      assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
+    });
+
+    // ── (e) ───────────────────────────────────────────────────────────────────
+    console.log('\n[tracker.html: Replace all after the saves of a school added here failed]');
+    await section('(e)', async () => {
+      const o = await freshPage();
+      o.ctl.failPuts = 99;
+      const from = o.log.length;
+      const id = await addSchool(o, 'Bradford Area HS');
+      await quiet(o.log, 1000);
+      o.ctl.failPuts = 0;
+      assert('(control) the school\'s saves failed (500), and the page says the edits are kept here',
+        putsOf(o, from).length >= 1 && putsOf(o, from).every(e => e.status === 500) && (await banner(o)) === KEPT_LOCALLY,
+        brief(putsOf(o, from)) + ' ' + await banner(o));
+      assert('(control) the school is not stored', !(await getKey(KEY) || []).some(c => c.id === id));
+      const fromImport = o.log.length;
+      await importReplace(o, FILE);
+      await until(() => putsOf(o, fromImport).some(e => e.force && e.status), 8000);
+      await sleep(300);
+      const sent = putsOf(o, fromImport);
+      assert('this tab\'s list is sent once more first (200, carrying the school), then read, then the replace saved (200, forced)',
+        sent.length === 2 && sent[0].status === 200 && !sent[0].force && (sent[0].ids || []).includes(id)
+          && sent[1].status === 200 && sent[1].force && getsOf(o, fromImport).length === 1
+          && getsOf(o, fromImport)[0].at >= sent[0].at, brief(sent));
+      const st = await getKey(KEY) || [];
+      assert('  stored: the file\'s 2 companies, Allegany and the school added here', FILE_PLUS(st, [id]),
+        JSON.stringify(st.map(c => c.company_name)));
+      assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
+    });
+
+    // ── (f) ───────────────────────────────────────────────────────────────────
+    console.log('\n[tracker.html: Replace all when this tab\'s last change cannot be saved first]');
+    await section('(f)', async () => {
+      const o = await freshPage();
+      o.ctl.failPuts = 99;
+      const from = o.log.length;
+      const id = await addSchool(o, 'Bradford Area HS');
+      await quiet(o.log, 1000);
+      assert('(control) the school\'s saves failed (500)', putsOf(o, from).length >= 1 && putsOf(o, from).every(e => e.status === 500),
+        brief(putsOf(o, from)));
+      o.ctl.failPuts = 1;
+      let fromImport = o.log.length;
+      await importReplace(o, FILE);
+      await until(() => putsOf(o, fromImport).some(e => e.status), 4000);
+      await sleep(1500);
+      let sent = putsOf(o, fromImport);
+      assert('this tab\'s list is sent once more (500), and nothing of the import is sent, nor the list read',
+        sent.length === 1 && sent[0].status === 500 && !sent[0].force && getsOf(o, fromImport).length === 0,
+        brief(sent) + ' reads ' + JSON.stringify(getsOf(o, fromImport).map(e => e.status)));
+      assert('  the stored list is as it was', JSON.stringify(idsOf(await getKey(KEY))) === JSON.stringify(idsOf(READ)),
+        JSON.stringify(idsOf(await getKey(KEY))));
+      const b = await banner(o);
+      assert('  the page says the import was not made, why, and to try again', b === NOT_SAVED_FIRST, b || 'no message');
+      // Tried again once saves work: made, the school kept, the message gone.
+      fromImport = o.log.length;
+      await importReplace(o, FILE);
+      await until(() => putsOf(o, fromImport).some(e => e.force && e.status), 8000);
+      await sleep(300);
+      sent = putsOf(o, fromImport);
+      const st = await getKey(KEY) || [];
+      assert('tried again once saves work: the list sent first (200), then the replace (200, forced), the school kept',
+        sent.length === 2 && sent[0].status === 200 && !sent[0].force && sent[1].status === 200 && sent[1].force && FILE_PLUS(st, [id]),
+        brief(sent) + ' ' + JSON.stringify(st.map(c => c.company_name)));
+      assert('  the message that said the import was not made is gone', (await banner(o)) === '', await banner(o));
+      assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
+    });
+
+    // ── (g) ───────────────────────────────────────────────────────────────────
+    console.log('\n[tracker.html: a school edited here while Replace all reads the list]');
+    await section('(g)', async () => {
+      const o = await freshPage();
+      const hold = gate();
+      o.ctl.holdGetAnswer = hold.p;
+      const fromImport = o.log.length;
+      await importReplace(o, FILE);
+      assert('(control) the list is read, its answer held', await until(() => getsOf(o, fromImport).some(e => e.heldAnswer), 4000));
+      await o.page.click('.crm-sub-btn[data-crm-tab="schools"]');
+      await o.page.locator('#crm-schools-root input[data-crm-id="S1"][data-crm-field="company_name"]').fill('Allegany-Limestone High School');
+      await until(() => putsOf(o, fromImport).some(e => e.status === 200 && !e.force), 4000);
+      assert('(control) the edit\'s save landed (200) before the read\'s answer came back',
+        putsOf(o, fromImport).some(e => e.status === 200 && !e.force), brief(putsOf(o, fromImport)));
+      hold.open();
+      await until(() => putsOf(o, fromImport).some(e => e.force && e.status), 8000);
+      await sleep(300);
+      const reads = getsOf(o, fromImport);
+      assert('the list is read again (200) after that answer', reads.length === 2 && reads[1].status === 200, JSON.stringify(reads.map(e => e.status)));
+      const st = await getKey(KEY) || [];
+      const s1 = st.find(c => c.id === 'S1');
+      assert('  the replace is saved (200, forced) and keeps the school as edited here',
+        FILE_PLUS(st, []) && s1 && s1.company_name === 'Allegany-Limestone High School', JSON.stringify(st.map(c => c.company_name)));
+      assert('no save error shown', (await banner(o)) === '', await banner(o));
       assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
     });
   } finally {
