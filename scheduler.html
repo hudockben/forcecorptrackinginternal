@@ -623,6 +623,9 @@ let _assignHideSaves = 0, _crewHideSaves = 0;
 // Reads of the bookings on their way, a save's or a refresh's. While one is,
 // the tab hiding sends no save of them (flushSaves).
 let _assignReads = 0;
+// A save of the bookings the tab hiding held back while one was: it goes once
+// the read is over, if the tab is still hidden (_assignReadOver).
+let _assignHeld = false;
 // What the last save of the bookings that got no answer carried, as _canon()
 // writes it: { sent, sentTimes }. It may have been stored (flushSaves).
 let _assignUnheard = null;
@@ -1112,7 +1115,29 @@ function dedupeAssignmentMap(map) {
   }
   return removed;
 }
-async function flushSaves(keepalive) {
+// The bookings' save sent as the tab hides or closes: the board as it stands,
+// with no read first (flushSaves).
+function _bookingsHideSave() {
+  const sent = _snap(), sentTimes = _canon(state.siteTimes), n = ++_assignSends;
+  _assignHideSaves++;
+  _putKey(ASSIGN_KEY, { version:1, assignments: JSON.parse(sent), siteTimes: JSON.parse(sentTimes) }, true)
+    .then(() => _keepaliveSaved(ASSIGN_KEY, n, sent, sentTimes), err => _keepaliveFailed(ASSIGN_KEY, err, sent, sentTimes));
+}
+// A read of the bookings is over: taken in, or failed. True where the save of
+// them the tab hiding held back while it was on its way is to go now: no other
+// read is out, and the tab is still hidden with a change of them waiting.
+// Shown again meanwhile, the tab has saved in the ordinary way. Left for the
+// tab to be shown, the change waited unsent while the tab stayed hidden, and
+// a phone that stopped the page there, or discarded it, never sent it.
+function _assignReadOver() {
+  if (--_assignReads) return false;
+  const due = _assignHeld && document.visibilityState === 'hidden' && _dirtyAssign && !state.assignReadError;
+  _assignHeld = false;
+  return due;
+}
+// `closing`: the page is going away for good (pagehide, not into the browser's
+// back/forward cache).
+async function flushSaves(keepalive, closing) {
   clearTimeout(_saveTimer);
   if (keepalive) { // tab hiding/closing — best-effort PUT. Keep dirty flags set
     // so if the tab comes back (or the keepalive was dropped) we still flush;
@@ -1124,13 +1149,14 @@ async function flushSaves(keepalive) {
     // refresh's). Sent with the board as it was before that read, and stored
     // after the server had answered it, this page's own save was taken for
     // another scheduler's change: what the read brought in was undone, and the
-    // page said Saved. The save or refresh reading them saves the board once
-    // its read is in, as a keepalive while the tab is hidden (see below).
-    if (_dirtyAssign && !state.assignReadError && !_assignReads) {
-      const sent = _snap(), sentTimes = _canon(state.siteTimes), n = ++_assignSends;
-      _assignHideSaves++;
-      _putKey(ASSIGN_KEY, { version:1, assignments: JSON.parse(sent), siteTimes: JSON.parse(sentTimes) }, true)
-        .then(() => _keepaliveSaved(ASSIGN_KEY, n, sent, sentTimes), err => _keepaliveFailed(ASSIGN_KEY, err, sent, sentTimes));
+    // page said Saved. It is held back: the save reading them saves the board
+    // once its read is in, as a keepalive while the tab is hidden (see below),
+    // and a refresh's read, or a read that failed, sends it once it is over
+    // (_assignReadOver). Not as the page closes: it will never take that read
+    // in, and held back, the change made just before was lost.
+    if (_dirtyAssign && !state.assignReadError) {
+      if (_assignReads && !closing) _assignHeld = true;
+      else { _assignHeld = false; _bookingsHideSave(); }
     }
     if (_dirtyCrews && _crewsLoaded) {
       const sent = _canon(state.crews), n = ++_crewSends;
@@ -1155,7 +1181,9 @@ async function flushSaves(keepalive) {
       // of the bookings, and the one below goes in its place.
       _assignReads++;
       sv = await _readKey(ASSIGN_KEY, 'bookings').catch(err => { unread = err; return null; });
-      _assignReads--;
+      // Taken in, the save below is the one held back as the tab hid. Failed,
+      // the board is as it was before it, and that one goes now.
+      if (_assignReadOver() && unread) _bookingsHideSave();
     }
     if (sv) {
       const theirs = (sv.value && sv.value.assignments) || {};
@@ -1180,9 +1208,11 @@ async function flushSaves(keepalive) {
       // Exactly this goes, with the updated_at that read gave (see _putKey).
       // Once in, it is what is stored. A change made while it was on its way
       // is still a change, and goes next: it had been counted as saved, and
-      // was never sent. With the tab hidden it goes as a keepalive, sent even
-      // if the tab is closed now: hidden while the read was on its way, the tab
-      // sent no save of the bookings, and this is it.
+      // was never sent. With the tab hidden it goes as a keepalive, which the
+      // browser sends on even if the tab is closed once it has gone: hidden
+      // while the read was on its way, the tab sent no save of the bookings,
+      // and this is it. Closed before the read was in, the page sent the board
+      // as it stood as it went (flushSaves(true, true)).
       const ka = document.visibilityState === 'hidden' ? 'if-room' : false;
       const sent = _snap(), sentTimes = _canon(state.siteTimes);
       _assignSends++;
@@ -1232,8 +1262,12 @@ async function refreshData(opts) {
   if (!_crewsLoaded && (!quiet || !_unloadedRetries.crews)) _reloadCrews();
   // The bookings count as being read until what was read is taken in below:
   // the tab hiding meanwhile sends no save of them (flushSaves). A change
-  // waiting goes in the save scheduled below.
+  // waiting goes in the save scheduled below; with the tab hidden since, the
+  // save held back then goes as soon as the read is over: at once, reading
+  // first, where it was taken in, and as the tab hiding sends it where it
+  // failed (_assignReadOver).
   _assignReads++;
+  let took = false;
   try {
     // The bookings with the read that throws: a read that failed is not an
     // empty schedule, and taken for one it emptied the board.
@@ -1259,11 +1293,12 @@ async function refreshData(opts) {
     _assignUnheard = null;
     const loaded = _bookingsLoaded();   // the first read that worked since one failed
     _writeLocal(!(_dirtyAssign || _dirtyCrews));
+    took = true;
     render(); if (loaded || !quiet) toast(loaded || 'Refreshed');
     if (_dirtyAssign || _dirtyCrews || truckDirty()) { setSaveStatus('pending'); _scheduleFlush(); } else setSaveStatus('saved');
     return true;
   } catch (err) { if (!quiet) toast('Refresh failed: ' + err.message); return false; }
-  finally { _assignReads--; }
+  finally { if (_assignReadOver()) flushSaves(!took); }
 }
 // A note saves when its field is left, and closing the tab does not leave it —
 // so a note still being typed is kept here, before the last save goes out.
@@ -1279,7 +1314,10 @@ document.addEventListener('visibilitychange', () => {
     if (_dirtyAssign || _dirtyCrews || truckDirty()) flushSaves(false); // tab returned with unsaved edits — retry now
   }
 });
-window.addEventListener('pagehide', () => { commitNoteTyping(); flushSaves(true); });
+// Going away for good, the page never takes in a read of the bookings on its
+// way: the save held back for it goes now (flushSaves). Into the browser's
+// back/forward cache, it may come back and take it in, as after a hide.
+window.addEventListener('pagehide', e => { commitNoteTyping(); flushSaves(true, !e.persisted); });
 window.addEventListener('online', () => { _readUnloaded(); if (_dirtyAssign || _dirtyCrews || truckDirty()) flushSaves(false); });
 document.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }

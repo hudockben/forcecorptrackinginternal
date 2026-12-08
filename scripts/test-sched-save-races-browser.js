@@ -47,6 +47,14 @@
  *     ordinary request where it does not, and never sent twice — one whose
  *     connection failed may have been stored, and is read for before it goes
  *     again. Hidden at any other moment, the tab sends what it did before;
+ *   - the tab closed while a save is reading the bookings: the page will never
+ *     take that read in, and the board goes as it closes. Held back for the
+ *     read, the change made just before was lost: the next visit showed it
+ *     undone, and said Saved. Hidden while a read is on its way, with the
+ *     page's timers stopped (a phone): a read that fails sends the save held
+ *     back at the hide at once, and a ⟳ Refresh's read that is taken in saves
+ *     at once, reading first. Left for the tab to be shown, the change waited
+ *     unsent;
  *   - two saves sent as the tab hides, landing out of order: the page does not
  *     say Saved while the older one can still land over the newer, and the
  *     next ordinary save sends what it put back (bookings and crews);
@@ -117,7 +125,28 @@ function assert(label, cond, detail) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(cond, ms = 10000) { const end = Date.now() + ms; while (Date.now() < end) { if (await cond()) return true; await sleep(100); } return false; }
 
+// Requests the page sends as it closes pass none of its routes (page.route):
+// they come to the test's server, which answers them with the real handlers
+// and keeps them here.
+const DIRECT = [];
+function directApi(rq, res, raw) {
+  const url = new URL(rq.url, 'http://x'), p = url.pathname, q = Object.fromEntries(url.searchParams);
+  let body = {};
+  try { body = raw ? JSON.parse(raw) : {}; } catch { body = {}; }
+  let handler = null, query = q;
+  if (p.startsWith('/api/data/')) { handler = H.data; query = { ...q, key: decodeURIComponent(p.slice('/api/data/'.length)) }; }
+  else if (p === '/api/scheduler/board') handler = H.board;
+  else if (p === '/api/scheduler/trucking') handler = H.truck;
+  const e = { m: rq.method, key: query.key || p, at: Date.now(), base: body.baseUpdatedAt, value: body.value };
+  DIRECT.push(e);
+  const send = (status, o) => { e.status = status; e.res = o; res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+  if (!handler) return send(200, {});
+  const vres = { statusCode: 200, setHeader() {}, status(c) { this.statusCode = c; return this; },
+    json(o) { send(this.statusCode, o); return this; }, end() { send(this.statusCode, null); return this; } };
+  Promise.resolve(handler({ method: rq.method, query, headers: Object.assign({}, rq.headers), body }, vres)).catch(err => send(500, { error: err.message }));
+}
 const server = http.createServer((rq, res) => {
+  if (rq.url.startsWith('/api/')) { let raw = ''; rq.on('data', c => { raw += c; }); rq.on('end', () => directApi(rq, res, raw)); return; }
   const f = path.join(ROOT, decodeURIComponent(rq.url.split('?')[0]));
   if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end('no'); }
   res.writeHead(200, { 'Content-Type': f.endsWith('.js') ? 'text/javascript' : 'text/html' });
@@ -210,7 +239,9 @@ const COPY_KEY = 'fct_sched_cache:' + CO + ':sched';
  * reaches the server. `ctl.readHold[key]`: the next read of it is answered by
  * the server, and that answer held this long on its way back (`e.answered`
  * is when the server answered). `ctl.dropAnswer[key]`: the next save of it is
- * stored, and its answer lost on the way back. `ctl.afterRead[key]`,
+ * stored, and its answer lost on the way back. `ctl.dropRead[key]`: the next
+ * read of it is answered by the server, and that answer lost on its way back
+ * (after `ctl.afterRead` and any hold). `ctl.afterRead[key]`,
  * `ctl.afterSave[key]`: run once the server has answered the next read (save)
  * of it, before the answer goes back. `opts.ctx`: a browser context of an
  * earlier visit, with this browser's copy in it. `opts.clock`: the page's
@@ -221,7 +252,7 @@ async function openPage(who, opts = {}) {
   const page = await ctx.newPage();
   const errors = [], log = [], toasts = [], statuses = [];
   const ctl = { failReads: new Set(opts.failReads || []), putReply: {}, putDelay: {}, beforePut: {}, putGate: {},
-                readHold: {}, dropAnswer: {}, afterRead: {}, afterSave: {}, closed: false };
+                readHold: {}, dropAnswer: {}, dropRead: {}, afterRead: {}, afterSave: {}, closed: false };
   const take = (o, key) => { const v = o[key]; delete o[key]; return v; };
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.accept().catch(() => {}));
@@ -265,7 +296,7 @@ async function openPage(who, opts = {}) {
         if (ctl.beforePut[key]) { const f = ctl.beforePut[key]; delete ctl.beforePut[key]; await f(e); }
       }
       const hold = m === 'GET' ? take(ctl.readHold, key) : 0;
-      const dropAnswer = m !== 'GET' && !!take(ctl.dropAnswer, key);
+      const dropAnswer = !!take(m === 'GET' ? ctl.dropRead : ctl.dropAnswer, key);
       const after = take(m === 'GET' ? ctl.afterRead : ctl.afterSave, key);
       if (hold) e.hold = hold;
       const out = await viaHandler(H.data, route, { ...q, key }, headers, { hold, dropAnswer,
@@ -709,7 +740,7 @@ const CELL16 = Array.from({ length: 16 }, (_, i) => [D0, bk('cl' + (i + 1), EMPS
           pH.length === 1 && pH[0].status === 200 && !!pH[0].base, putsText(pH));
         assert('  another scheduler\'s five kept, the booking they took off stays off, and the booking added here is saved', same(sH, want), peerKept(sH));
         const kH = (await pagePuts(T.page)).filter(p => p.key === ASSIGN);
-        assert('  it goes as a keepalive, the tab being hidden, which is sent even if the tab is closed', kH.length === 1 && kH[0].keepalive && kH[0].out === 200, JSON.stringify(kH));
+        assert('  it goes as a keepalive, the tab being hidden: once it has gone, the browser sends it on even if the tab is closed', kH.length === 1 && kH[0].keepalive && kH[0].out === 200, JSON.stringify(kH));
         assert('  the page says Saved', (await statusOf(T.page)).text === '✓ Saved', JSON.stringify(await statusOf(T.page)));
         await setVisibility(T.page, 'visible');
         await sleep(1500);
@@ -844,6 +875,91 @@ const CELL16 = Array.from({ length: 16 }, (_, i) => [D0, bk('cl' + (i + 1), EMPS
     pO = puts(T.log, ASSIGN);
     assert('a save that failed, waiting to go again, and the tab hidden: a save goes as it hides, with no read first (as before)',
       pO.length === 2 && pO[0].status === 500 && !pO[1].base && pO[1].status === 200, putsText(pO));
+
+    // ── h2) The tab closed, or a read over with the tab hidden ─────────────
+    console.log('\n[the tab closed, or a read over with the tab hidden, while the bookings are being read]');
+    // A booking taken off, and the tab closed while that save's read is on its
+    // way back (held 800 ms). The page never takes that read in, so the board
+    // goes as it closes.
+    {
+      await fresh();
+      await putKey(ASSIGN, S24);
+      const ctxC = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'en-US' });
+      open.push(ctxC);
+      T = await openPage('sched', { ctx: ctxC });
+      let readOut = false;
+      T.ctl.readHold[ASSIGN] = 800;
+      T.ctl.afterRead[ASSIGN] = async () => { readOut = true; };
+      await T.page.evaluate(([d]) => removeAssignment(d, 'q3'), [Q24[2][0]]);
+      await until(() => readOut, 4000);
+      await sleep(150);
+      const A = T, from = DIRECT.length;
+      T = null;
+      pageErrors.push(...A.errors);
+      await A.page.close().catch(() => {});
+      A.ctl.closed = true;
+      await until(async () => !(await storedIds()).includes('q3'), 6000);
+      await sleep(500);
+      const atClose = DIRECT.slice(from).filter(e => e.m === 'PUT' && e.key === ASSIGN), sC = await storedIds();
+      assert('a booking taken off, and the tab closed while that save\'s read is on its way back: the board goes as the page closes, and the booking is off the server',
+        readOut && puts(A.log, ASSIGN).length === 0 && atClose.length === 1 && atClose[0].status === 200 && !sC.includes('q3') && sC.length === 23,
+        `read out ${readOut}; puts while open ${putsText(puts(A.log, ASSIGN))}; at close ${JSON.stringify(atClose.map(e => [e.status, e.base ? 'base' : 'no base', idsOf(e.value).length]))}; ${sC.length} stored, q3 ${sC.includes('q3')}`);
+      T = await openPage('sched', { ctx: ctxC });
+      await sleep(2000);
+      assert('  the next visit in the same browser: the booking stays off, nothing is put back, and the page says Saved',
+        !(await pageIds(T.page)).includes('q3') && same(await storedIds(), sC) && !T.toasts.some(s => /Restored|restoring/.test(s)) && (await statusOf(T.page)).text === '✓ Saved',
+        JSON.stringify(T.toasts) + ' ' + JSON.stringify(await statusOf(T.page)) + ' ' + (await storedIds()).length);
+      await done();
+    }
+
+    // The tab hidden while a read of the bookings is on its way, the page's
+    // timers stopped from then on (as a phone's are), and the tab shown again
+    // later. `how`: 'refresh fails' — ⟳ Refresh pressed with a change not
+    // saved yet, and its read failing; 'save read fails' — the save's own read
+    // failing; 'refresh taken in' — ⟳ Refresh's read answered, bringing
+    // another scheduler's change.
+    for (const how of ['refresh fails', 'save read fails', 'refresh taken in']) {
+      await fresh();
+      await putKey(ASSIGN, S24);
+      const noonH = new Date(); noonH.setHours(12, 0, 0, 0);
+      T = await openPage('sched', { clock: noonH });
+      await recordPuts(T.page);
+      if (how === 'refresh taken in') await peerFive();
+      const before = await storedIds();
+      let hidAt = 0;
+      T.ctl.readHold[ASSIGN] = 300;
+      if (how !== 'refresh taken in') T.ctl.dropRead[ASSIGN] = true;
+      T.ctl.afterRead[ASSIGN] = async () => {
+        await setVisibility(T.page, 'hidden');
+        const now = await T.page.evaluate(() => Date.now());
+        await T.page.clock.pauseAt(new Date(now + 200));
+        hidAt = Date.now();
+      };
+      const yS = await addBooking(T.page, EMPS[31], 'j3', D2);
+      if (how !== 'save read fails') await T.page.evaluate(() => document.getElementById('refreshBtn').click());
+      const wantS = before.concat([yS]).sort();
+      await until(() => hidAt > 0, 4000);
+      await until(async () => same(await storedIds(), wantS), 3000);
+      await sleep(500);
+      const pS = puts(T.log, ASSIGN), kS = (await pagePuts(T.page)).filter(p => p.key === ASSIGN), sS = await storedIds();
+      if (how === 'refresh taken in') {
+        assert('⟳ Refresh\'s read taken in with the tab hidden and its timers stopped: the change is saved at once, reading first, and the save names that read',
+          hidAt > 0 && same(sS, wantS) && pS.length === 1 && pS[0].status === 200 && !!pS[0].base && kS.length === 1 && kS[0].keepalive,
+          `${putsText(pS)} ${JSON.stringify(kS)} ${peerKept(sS)} y ${sS.includes(yS)}`);
+      } else {
+        assert(`the tab hidden while ${how === 'refresh fails' ? '⟳ Refresh\'s' : 'the save\'s'} read is on its way, that read failing, and the page's timers stopped: the save held back at the hide goes at once, as a keepalive`,
+          hidAt > 0 && gets(T.log, ASSIGN).some(e => e.status === 'lost') && same(sS, wantS) && pS.length === 1 && pS[0].status === 200 && !pS[0].base && kS.length === 1 && kS[0].keepalive,
+          `${putsText(pS)} ${JSON.stringify(kS)} ${sS.length} stored, y ${sS.includes(yS)}`);
+      }
+      assert('  the page says Saved while still hidden', (await statusOf(T.page)).text === '✓ Saved', JSON.stringify(await statusOf(T.page)));
+      await T.page.clock.resume();
+      await setVisibility(T.page, 'visible');
+      await sleep(2500);
+      assert('  the tab shown again: nothing more is sent, the board is what is stored, and the page says Saved; no other scheduler\'s change is claimed where there was none',
+        puts(T.log, ASSIGN).length === 1 && same(await pageIds(T.page), wantS) && (await statusOf(T.page)).text === '✓ Saved'
+          && (how === 'refresh taken in' || !T.toasts.some(s => MERGED.test(s))),
+        `${putsText(puts(T.log, ASSIGN))} ${JSON.stringify(await statusOf(T.page))} ${JSON.stringify(T.toasts)}`);
+    }
 
     // ── i) Saves sent as the tab hides, landing out of order ─────────────────
     console.log('\n[saves sent as the tab hides, landing out of order]');

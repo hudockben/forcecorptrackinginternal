@@ -383,9 +383,9 @@ const D = '2026-09-28', D2 = '2026-09-29', DIV = 'turf', JOB = '26049';
     p.commitNoteTyping();
     eq('  and a dialog line still being typed is saved too', p.getJobNote(D, DIV, JOB, 2), 'From the dialog');
 
-    const away = /document\.addEventListener\('visibilitychange'[\s\S]*?\}\);\s*window\.addEventListener\('pagehide'[^\n]*/.exec(SCHED);
+    const away = /document\.addEventListener\('visibilitychange'[\s\S]*?\}\);\s*(?:\/\/[^\n]*\n\s*)*window\.addEventListener\('pagehide'[^\n]*/.exec(SCHED);
     assert('  on both ways out, before the last save goes',
-      away && (away[0].match(/commitNoteTyping\(\); flushSaves\(true\)/g) || []).length === 2, away && away[0]);
+      away && (away[0].match(/commitNoteTyping\(\); flushSaves\(true[,)]/g) || []).length === 2, away && away[0]);
 
     const render = requireFn(SCHED, 'render', 'scheduler.html');
     const iCap = render.indexOf('captureNoteTyping()'), iDraw = render.indexOf('main.innerHTML'), iRes = render.indexOf('restoreNoteTyping(typing)');
