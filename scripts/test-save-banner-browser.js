@@ -14,9 +14,8 @@
  * dismissed: after the list it named had loaded, and after a save of that
  * list had landed. It told the person to reload, though the page reads the
  * list again by itself. The Trucking tab said "No trucking entries yet" while
- * its entries were loading, or had failed to load. A trucking save that
- * failed said the edit was kept, though nothing keeps it. Checked, in full on
- * Turf and in part on Paving and Kiewit, which share the code:
+ * its entries were loading, or had failed to load. Checked, in full on Turf
+ * and in part on Paving and Kiewit, which share the code:
  *
  *   - the trucking entries' read fails at open: the tab says they could not
  *     be loaded and that the page is trying again; + New Entry sends nothing
@@ -34,15 +33,18 @@
  *     there are none, no longer that they could not be loaded;
  *   - a trucking save answered 503 shows the server's words as they are, not
  *     that the edit was kept; one that never reached the server says the
- *     change may not have been saved, to look once the entries show and make
- *     it again if it is not there. Either way the page reads the entries
- *     again and shows what is stored, and the next save sends only that and
- *     the new change: a change made again as the banner says is not stored
- *     twice. The next trucking save that lands takes the banner down;
- *   - a trucking save that fails while an earlier one is on its way: the page
- *     reads the entries again only once the earlier one is answered, so it
- *     shows what that stored, and the banner stays, since the change that
- *     failed is still not stored;
+ *     edits are kept. Either way the entry stays on the page, the page does
+ *     not read the entries again over it, and the next save carries it: once
+ *     that save lands the banner is gone and every entry is stored;
+ *   - an entry added while its save fails, then typed into, and a box typed
+ *     into while one of its keystrokes' saves fails: the row stays, the box
+ *     keeps the cursor and what was typed, and the next keystroke's save
+ *     stores the entry and the typing (the page used to read the entries
+ *     again after a save that failed, and put the stored list back over them);
+ *   - a trucking save that fails while an earlier one is on its way: the
+ *     earlier one landing does not take the banner down, since the change
+ *     that failed is not stored yet; the next save stores it, and the banner
+ *     goes;
  *   - a refused save's banner stays while the page reads the list again, and
  *     goes when that list's next save lands;
  *   - the first trucking read slow, another read the page waits for as it
@@ -295,8 +297,7 @@ const dismiss = page => page.evaluate(() => { const b = document.getElementById(
 const puts = (log, key, since = 0) => log.slice(since).filter(e => e.m === 'PUT' && e.key === key);
 const readOk = (log, key, since = 0) => log.slice(since).some(e => e.m === 'GET' && e.key === key && e.status === 200);
 const notLoaded = what => `⚠ The ${what} have not loaded from the server, so that change was not saved. The page is reading them again: make the change once they show.`;
-const NOT_SAVED = '⚠ The trucking change may not have been saved to the server. '
-  + 'The page is reading the entries again: if the change is not there once they show, make it again.';
+const KEPT = '⚠ Changes could not be saved to the server. Your edits are kept locally.';
 const TR_FAILED = 'The trucking entries could not be loaded from the server. The page is trying again.';
 const TR_LOADING = 'Loading trucking entries…';
 
@@ -469,12 +470,14 @@ async function emptyOnPoll(file, cfg) {
   }
 }
 
+/** No read of the trucking entries in the log since `mark`. */
+const noTruckingRead = (log, mark) => !log.slice(mark).some(e => e.m === 'GET' && e.key === 'trucking');
+
 /**
  * A loaded list: a trucking save answered 503, then one that never reaches
- * the server, then one that lands. Neither entry whose save failed stays in
- * the page's list: the page reads the entries again and shows the stored, so
- * the next save does not send them, and an entry made again as the banner
- * says is not stored twice.
+ * the server, then one that lands. The entries whose saves failed stay on the
+ * page, and the page does not read the entries again over them: the save that
+ * lands carries them, and the banner goes.
  */
 async function truckingSaveFails(file, cfg) {
   console.log(`\n[${file}: trucking saves that fail, then one that lands]`);
@@ -492,24 +495,24 @@ async function truckingSaveFails(file, cfg) {
     assert('(control) the save is answered 503, as the server answers one it could not check', sent.length === 1 && sent[0].status === 503, JSON.stringify(sent.map(e => e.status)));
     assert('… and the banner shows the server\'s words as they are, not that the edit was kept',
       await banner(page) === '⚠ ' + UNCHECKED.body.detail, await banner(page));
-    assert('… the page reads the entries again and shows the 2 stored, not the entry that was not saved',
-      await until(async () => readOk(log, 'trucking', mark) && (await trShown(page)).length === 2, 8000), JSON.stringify(await trShown(page)));
-    if (!cfg.full) return;
+    await sleep(2500);   // the page read the entries again 2 s after such a save
+    assert('… the entry stays on the page, and the page does not read the entries again over it',
+      (await trShown(page)).length === 3 && noTruckingRead(log, mark), JSON.stringify([await trShown(page), log.slice(mark).map(e => [e.m, e.key, e.status])]));
     ctl.dropPut.add('trucking');
     mark = log.length;
     sent = await addTrucking(page, log);
     assert('(control) the next save never reaches the server', sent.length === 1 && sent[0].status === -1, JSON.stringify(sent.map(e => e.status)));
-    assert('… and the banner says the change may not have been saved: look once the entries show, and make it again if it is not there',
-      await banner(page) === NOT_SAVED, await banner(page));
-    assert('… the page reads the entries again and shows the 2 stored',
-      await until(async () => readOk(log, 'trucking', mark) && (await trShown(page)).length === 2, 8000), JSON.stringify(await trShown(page)));
-    assert('… and the banner stays', await banner(page) === NOT_SAVED, await banner(page));
+    assert('… and the banner says the edits are kept', await banner(page) === KEPT, await banner(page));
+    await sleep(2500);
+    assert('… both entries stay on the page, and the page does not read the entries again',
+      (await trShown(page)).length === 4 && noTruckingRead(log, mark), JSON.stringify([await trShown(page), log.slice(mark).map(e => [e.m, e.key, e.status])]));
+    const shown = await trShown(page);
     sent = await addTrucking(page, log);
-    assert('the entry made again: its save lands', sent.length === 1 && sent[0].status === 200, JSON.stringify(sent.map(e => [e.status, e.answer])));
+    assert('the next entry\'s save lands', sent.length === 1 && sent[0].status === 200, JSON.stringify(sent.map(e => [e.status, e.answer])));
     assert('… and the banner is gone', await until(async () => (await banner(page)) === '', 3000), await banner(page));
     const st = await getKey(TK);
-    assert('… stored: the 2 entries and the one made again, nothing of the two saves that failed',
-      Array.isArray(st) && st.length === 3 && ['t1', 't2'].every(id => st.some(e => e.id === id)), JSON.stringify((st || []).map(e => e.id)));
+    assert('… stored: the 2 entries, the two whose saves failed, and the new one',
+      Array.isArray(st) && st.length === 5 && shown.every(id => st.some(e => e.id === id)), JSON.stringify((st || []).map(e => e.id)));
     assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
   } finally {
     await ctx.close();
@@ -517,9 +520,75 @@ async function truckingSaveFails(file, cfg) {
 }
 
 /**
- * A trucking save on its way when the next one fails: the page reads the
- * entries again only once the first is answered, so it shows what that one
- * stored; the banner stays, since the second change is still not stored.
+ * Typing through a save that failed. An entry added while its save fails,
+ * then typed into; then a box typed into while one keystroke's save fails.
+ * The row stays, the box keeps the cursor and what was typed, and the next
+ * keystroke's save stores it all.
+ */
+async function truckingTypeThroughFailure(file, cfg) {
+  console.log(`\n[${file}: typing into the trucking entries through a save that failed]`);
+  const TK = 'fct_trucking:' + cfg.division;
+  await seed(cfg, [TR('t1', 1), TR('t2', 2)]);
+  const ctl = {};
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+  const box = (id, field) => `#trucking-root input[data-tr-id="${id}"][data-tr-field="${field}"]`;
+  const focusedOn = (id, field) => page.evaluate(([id, field]) => {
+    const a = document.activeElement;
+    return !!a && a.dataset.trId === id && a.dataset.trField === field ? a.value : null;
+  }, [id, field]);
+  const typeOne = async ch => {
+    const at = log.length;
+    await page.keyboard.type(ch);
+    await until(() => puts(log, 'trucking', at).some(e => e.done), 8000);
+    return puts(log, 'trucking', at);
+  };
+  try {
+    await openTab(page, 'trucking');
+    await page.waitForSelector(ADD_TR, { timeout: 10000 });
+    ctl.dropPut.add('trucking');
+    let mark = log.length;
+    let sent = await addTrucking(page, log);
+    const a = (await trShown(page)).find(id => id !== 't1' && id !== 't2');
+    assert('(control) the new entry\'s save never reaches the server', sent.length === 1 && sent[0].status === -1 && !!a, JSON.stringify(sent.map(e => e.status)));
+    await page.click(box(a, 'material_hauled'));
+    for (const ch of 'Gravel') await typeOne(ch);
+    await sleep(2500);   // the page read the entries again 2 s after such a save
+    assert('the new row stays, and its box keeps the cursor and what was typed',
+      (await trShown(page)).includes(a) && await focusedOn(a, 'material_hauled') === 'Gravel', JSON.stringify([await trShown(page), await focusedOn(a, 'material_hauled')]));
+    const typed = puts(log, 'trucking', mark).slice(1);
+    assert('… each keystroke\'s save lands, and the page does not read the entries again',
+      typed.length === 6 && typed.every(e => e.status === 200) && noTruckingRead(log, mark), JSON.stringify([typed.map(e => e.status), log.slice(mark).filter(e => e.m === 'GET').map(e => [e.key, e.status])]));
+    assert('… the banner is gone', await banner(page) === '', await banner(page));
+    let st = await getKey(TK);
+    let got = (st || []).find(e => e.id === a);
+    assert('… stored: the 2 entries and the new one, with what was typed',
+      Array.isArray(st) && st.length === 3 && !!got && got.material_hauled === 'Gravel', JSON.stringify((st || []).map(e => [e.id, e.material_hauled])));
+    mark = log.length;
+    await page.click(box('t1', 'notes'));
+    sent = await typeOne('a');
+    assert('(control) the first keystroke\'s save lands', sent.length === 1 && sent[0].status === 200, JSON.stringify(sent.map(e => e.status)));
+    ctl.dropPut.add('trucking');
+    sent = await typeOne('b');
+    assert('(control) the second keystroke\'s save never reaches the server', sent.length === 1 && sent[0].status === -1, JSON.stringify(sent.map(e => e.status)));
+    assert('… the banner says the edits are kept', await banner(page) === KEPT, await banner(page));
+    sent = await typeOne('c');
+    await sleep(2500);
+    assert('the box keeps the cursor and what was typed', await focusedOn('t1', 'notes') === 'abc', JSON.stringify(await focusedOn('t1', 'notes')));
+    assert('… the third keystroke\'s save lands, the page does not read the entries again, and the banner is gone',
+      sent.length === 1 && sent[0].status === 200 && noTruckingRead(log, mark) && await banner(page) === '', JSON.stringify([sent.map(e => e.status), await banner(page)]));
+    st = await getKey(TK);
+    got = (st || []).find(e => e.id === 't1');
+    assert('… stored: what was typed, whole', !!got && got.notes === 'abc' && st.length === 3, JSON.stringify((st || []).map(e => [e.id, e.notes])));
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    await ctx.close();
+  }
+}
+
+/**
+ * A trucking save on its way when the next one fails: the first landing does
+ * not take the banner down, since the second change is not stored yet; the
+ * next save stores it, and the banner goes.
  */
 async function truckingSaveFailsBesideOne(file, cfg) {
   console.log(`\n[${file}: a trucking save fails while an earlier one is on its way]`);
@@ -532,7 +601,7 @@ async function truckingSaveFailsBesideOne(file, cfg) {
     await openTab(page, 'trucking');
     await page.waitForSelector(ADD_TR, { timeout: 10000 });
     release = holdPut(ctl, 'trucking');
-    let mark = log.length;
+    const mark = log.length;
     await page.click(ADD_TR);
     await until(() => puts(log, 'trucking', mark).length === 1, 5000);
     const first = puts(log, 'trucking', mark)[0] || {};
@@ -544,25 +613,19 @@ async function truckingSaveFailsBesideOne(file, cfg) {
     const b = (await trShown(page)).find(id => !withA.includes(id));
     assert('(control) the first save is on its way, the second never reaches the server',
       puts(log, 'trucking', mark).map(e => e.status).join() === '0,-1' && !!a && !!b, JSON.stringify(puts(log, 'trucking', mark).map(e => e.status)));
-    assert('… the banner says the change may not have been saved', await until(async () => (await banner(page)) === NOT_SAVED, 3000), await banner(page));
-    const readMark = log.length;
-    await sleep(3000);   // the page's first retry is 2 s after the failure
-    assert('… and while the first save is on its way the page does not read the entries',
-      !log.slice(readMark).some(e => e.m === 'GET' && e.key === 'trucking'), JSON.stringify(log.slice(readMark).map(e => [e.m, e.key, e.status])));
-    mark = log.length;
+    assert('… the banner says the edits are kept', await until(async () => (await banner(page)) === KEPT, 3000), await banner(page));
     release();
     assert('the first save lands', await until(() => first.status === 200, 8000), String(first.status));
-    assert('… then the page reads the entries and shows the 3 stored, the first change with them and not the second',
-      await until(async () => readOk(log, 'trucking', mark) && (await trShown(page)).length === 3, 8000)
-      && (await trShown(page)).includes(a) && !(await trShown(page)).includes(b), JSON.stringify(await trShown(page)));
     await sleep(500);
-    assert('… and the banner stays: the second change is still not stored', await banner(page) === NOT_SAVED, await banner(page));
+    assert('… and the banner stays: the second change is not stored yet', await banner(page) === KEPT, await banner(page));
+    assert('… both entries stay on the page, and the page does not read the entries again',
+      sameSet(await trShown(page), ['t1', 't2', a, b]) && noTruckingRead(log, mark), JSON.stringify(await trShown(page)));
     const sent = await addTrucking(page, log);
-    assert('the second entry made again: its save lands, and the banner is gone', sent.length === 1 && sent[0].status === 200
+    assert('the next entry\'s save lands, and the banner is gone', sent.length === 1 && sent[0].status === 200
       && await until(async () => (await banner(page)) === '', 3000), JSON.stringify([sent.map(e => e.status), await banner(page)]));
     const st = await getKey(TK);
-    assert('… stored: the 2 entries, the first change and the one made again, and not the entry whose save failed',
-      Array.isArray(st) && st.length === 4 && ['t1', 't2', a].every(id => st.some(e => e.id === id)) && !st.some(e => e.id === b),
+    assert('… stored: the 2 entries, both changes, and the new one',
+      Array.isArray(st) && st.length === 5 && ['t1', 't2', a, b].every(id => st.some(e => e.id === id)),
       JSON.stringify((st || []).map(e => e.id)));
     assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
   } finally {
@@ -644,8 +707,8 @@ async function slowFirstRead(file, cfg) {
     for (const [file, cfg] of Object.entries(PAGES)) {
       if (ONLY.length && !ONLY.includes(file)) continue;
       const scenarios = cfg.full
-        ? [truckingRetry, bannerPerList, inventoryOnPoll, emptyOnPoll, truckingSaveFails, truckingSaveFailsBesideOne, refusalStays, slowFirstRead]
-        : [truckingRetry, bannerPerList, inventoryOnPoll, truckingSaveFails, slowFirstRead];
+        ? [truckingRetry, bannerPerList, inventoryOnPoll, emptyOnPoll, truckingSaveFails, truckingTypeThroughFailure, truckingSaveFailsBesideOne, refusalStays, slowFirstRead]
+        : [truckingRetry, bannerPerList, inventoryOnPoll, truckingSaveFails, truckingTypeThroughFailure, slowFirstRead];
       for (const scenario of scenarios) {
         try { await scenario(file, cfg); }
         catch (err) { failed++; console.error(`  ✗ ${file}: the scenario stopped: ${String(err && err.message || err).split('\n')[0]}`); }

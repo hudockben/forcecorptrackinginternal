@@ -10655,9 +10655,8 @@ let _truckingLoaded = false;
 let _truckingRereading = null;
 // Saves are numbered as they are sent (saveTruckingEntries). One that is
 // stored takes the banner down only if it was sent after the last that was
-// not: an earlier one does not hold that change. A read waits for the saves
-// on their way (_rereadTruckingEntries).
-let _truckingSaveSeq = 0, _truckingNotStoredSeq = 0, _truckingSaving = 0, _truckingReadWanted = false;
+// not: an earlier one does not hold that change.
+let _truckingSaveSeq = 0, _truckingNotStoredSeq = 0;
 // A read of them failed since they were last asked for: the Trucking tab says
 // they could not be loaded, rather than that they are loading.
 let _truckingReadFailed = false;
@@ -10704,16 +10703,12 @@ async function loadTruckingEntries() {
   return false;
 }
 
-// Read again, and draw what was read: after a read that failed, or a save
-// that the server refused or that was not stored, because this page's list
-// is not what it holds. Drawn even while a box has the cursor: what the page
-// held was a stand-in, or wrong. Not once the list has loaded (the poll read
-// it meanwhile), and not while a save is on its way: the read could be from
-// before that save lands, so the last save to be answered reads again
-// (saveTruckingEntries).
+// Read again, and draw what was read: after a read that failed, or a save the
+// server refused because this page's list is not what it holds. Drawn even
+// while a box has the cursor: what the page held was a stand-in, or wrong.
+// Not once the list has loaded (the poll read it meanwhile).
 async function _rereadTruckingEntries() {
   if (_truckingLoaded) return true;
-  if (_truckingSaving) { _truckingReadWanted = true; return false; }
   if (!(await _readTruckingEntries())) return false;
   if (activeTab === 'trucking') renderTruckingTab();
   return true;
@@ -10726,12 +10721,11 @@ function _truckingUnloaded() {
   _retryUnloadedRead('trucking entries', _rereadTruckingEntries);
 }
 
-// The page's list is not what is stored, so nothing of it is sent again until
-// it has been read again — now, or once the saves on their way are answered,
-// and until a read lands. After a save the server refused as a wipe
-// (api/lib/wipe-guard.js): it would have erased entries this page does not
-// have. And after a save that was not stored (_truckingNotStored).
-function _truckingReadAgain() {
+// The server refused a save as a wipe (api/lib/wipe-guard.js): it would have
+// erased entries this page does not have, so the page's list is not what is
+// stored. Nothing of it is sent again until it has been read again — now, and
+// until a read lands.
+function _truckingWipeRefused() {
   _truckingLoaded = false;
   _truckingReadFailed = false;
   if (_truckingRereading) return;
@@ -10740,25 +10734,16 @@ function _truckingReadAgain() {
     .finally(() => { _truckingRereading = null; });
 }
 
-// A trucking save that was not stored (an error, or no answer) is not kept
-// anywhere the page reads back: this browser's copy is never read, and the
-// data poll puts the stored list back. Left in the page's list, the change
-// went with the next save instead — back after the banner said to make it
-// again, and twice once it was made again. So the list is read again, and the
-// screen shows what is stored. An answer that was lost can hide a save that
-// was stored, so the banner says to look before making it again.
-const _TRUCKING_NOT_SAVED = 'The trucking change may not have been saved to the server. ' +
-  'The page is reading the entries again: if the change is not there once they show, make it again.';
-function _truckingNotStored(detail) {
-  _showSaveError(false, detail || _TRUCKING_NOT_SAVED, false, 'trucking');
-  _truckingReadAgain();
-}
+// A save that was not stored (an error, or no answer) leaves its change in
+// the page's list, and the next save carries it: the banner says the edits
+// are kept, and goes once a save sent after it lands. The list is not read
+// again over it: that put the stored list back over what the person was
+// typing, and over an entry they had just added.
 function saveTruckingEntries() {
   if (!_truckingLoaded) { _truckingUnloaded(); return; }
   try { localStorage.setItem('fct_paving_trucking', JSON.stringify(truckingEntries)); } catch { _fctSetMakingRoom('fct_paving_trucking', JSON.stringify(truckingEntries)); }
   const n = ++_truckingSaveSeq;
   const notStored = () => { _truckingNotStoredSeq = Math.max(_truckingNotStoredSeq, n); };
-  _truckingSaving++;
   fetch(`${API_BASE}/trucking?division=${DIVISION}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
@@ -10772,7 +10757,7 @@ function saveTruckingEntries() {
       let wipe = false;
       try { const j = await r.json(); if (j && j.detail) detail = j.detail; wipe = !!(j && j.wipe); } catch {}
       _showSaveError(false, detail, false, 'trucking');
-      if (wipe) _truckingReadAgain();
+      if (wipe) _truckingWipeRefused();
       return;
     }
     // 503 with a reason: the server could not check the save against what is
@@ -10780,15 +10765,11 @@ function saveTruckingEntries() {
     if (r.status === 503) {
       let detail = null;
       try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
-      if (detail) { _truckingNotStored(detail); return; }
+      if (detail) { _showSaveError(false, detail, false, 'trucking'); return; }
     }
     if (r.status === 401) _showSaveError(true, null, false, 'trucking');
-    else _truckingNotStored();
-  }).catch(() => { notStored(); _truckingNotStored(); })
-    .finally(() => {
-      _truckingSaving--;
-      if (!_truckingSaving && _truckingReadWanted) { _truckingReadWanted = false; _truckingReadAgain(); }
-    });
+    else _showSaveError(false, null, true, 'trucking');
+  }).catch(() => { notStored(); _showSaveError(false, null, true, 'trucking'); });
 }
 
 function nextTRNumber() {
@@ -31174,9 +31155,6 @@ const _bootReady = (async () => {
     if (!r.ok) return;
     const data = await r.json();
     const incoming = Array.isArray(data.truckingEntries) ? data.truckingEntries : [];
-    // A list read again after a save that was not stored waits for the saves
-    // on their way: this read could be from before they land (saveTruckingEntries).
-    if (!_truckingLoaded && _truckingSaving) return;
     // Still a successful read, so it completes a load that failed: the tab,
     // which said they had not loaded, is drawn with them, and a banner that
     // said so is taken down.
