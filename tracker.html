@@ -5581,9 +5581,9 @@ function apiPut(key, value, opts = {}) {
       // Refused as a wipe (api/lib/wipe-guard.js): this page's copy of the
       // list is not what is stored. A caller that passed onWipeRefused
       // reads the list again, so the screen shows what is stored rather
-      // than an entry that was not saved.
+      // than an entry that was not saved. It is handed the server's words.
       if (wipe && typeof opts.onWipeRefused === 'function') {
-        try { opts.onWipeRefused(); } catch (err) { console.warn(`[DB] re-read after the refused ${key} failed:`, err.message); }
+        try { opts.onWipeRefused(detail); } catch (err) { console.warn(`[DB] re-read after the refused ${key} failed:`, err.message); }
       }
       return false;
     }
@@ -12287,7 +12287,14 @@ async function loadCrmCompanies() { await _crmLoadList('companies'); }
  * quietly undoes the newest edit. So a save waits for the one in flight, and
  * whatever was typed meanwhile goes out after it as one current copy.
  */
-const _crmCosSave = { busy: false, again: false, sent: 0, force: false, current: null };
+//
+// `unsaved`: a save of the list failed (an error, or no answer) and none has
+// landed since. The change it carried is on the page and not stored; the next
+// save that lands carries it. `refusal`: the server's words for a save it
+// refused as a wipe. That change is not on the page either: the list is read
+// again over it (_crmPutOpts). A "Replace all" says what became of either
+// (_crmCommitUpload): it keeps the schools as stored, so neither is in it.
+const _crmCosSave = { busy: false, again: false, sent: 0, force: false, current: null, unsaved: false, refusal: null };
 
 function saveCrmCompanies(opts) {
   _crmDataVer++;
@@ -12304,11 +12311,17 @@ function saveCrmCompanies(opts) {
   // Refused as a wipe: whatever waits behind it was made on the same copy,
   // so it is not sent — the list is read again instead (_crmPutOpts).
   const reread = put.onWipeRefused;
-  put.onWipeRefused = () => { _crmCosSave.again = false; _crmCosSave.force = false; reread(); };
+  let refused = false;
+  put.onWipeRefused = detail => {
+    refused = true;
+    _crmCosSave.refusal = String(detail || '');
+    _crmCosSave.again = false; _crmCosSave.force = false; reread();
+  };
   // `current` answers once this save is done and whatever was queued behind
   // it has been sent.
   _crmCosSave.current = Promise.resolve(apiPut('fct_crm_companies', crmCompanies, put))
     .catch(() => false)
+    .then(ok => { _crmCosSave.unsaved = !ok && !refused; })
     .finally(() => {
       _crmCosSave.busy = false;
       if (_crmCosSave.again) saveCrmCompanies();
@@ -17214,6 +17227,7 @@ async function _crmCommitUpload(type) {
     saveCrmPeople({ force: replace });
     renderCrmPeopleTab();
   } else if (type === 'companies') {
+    let lost = false;
     if (replace) {
       // Replacing Companies must not take the schools with it: they share the
       // list, and the Replace option only ever counted — and warned about —
@@ -17227,13 +17241,28 @@ async function _crmCommitUpload(type) {
       // added here and not yet stored would be too. Without that read nothing
       // is saved.
       // Said until a save of the list lands, not only until it loads.
+      _crmCosSave.refusal = null;
       const got = await _crmReadCompaniesSettled();
       if (!got.ok) {
-        _showSaveError(false, `The import was not made: ${got.why}`, false, 'fct_crm_companies');
+        // A save of a change made here was refused while the import waited
+        // for it (a tab that is behind): that change was not saved either,
+        // and the server's words say why. Said in place of the read's reason,
+        // which hid it.
+        const why = _crmCosSave.refusal != null && _crmCosSave.refusal.replace(/^Not saved: /, '');
+        _showSaveError(false, why
+          ? `The import was not made, and the change made here just before it was not saved: ${why} Then import the file again.`
+          : `The import was not made: ${got.why}`, false, 'fct_crm_companies');
         return;
       }
       if (!_crmSavable('companies')) return;   // stopped counting as loaded meanwhile (as above)
       const kept = (Array.isArray(got.value) ? got.value : []).filter(_crmIsSchool);
+      // A change made here that the server did not take is not in what was
+      // read, so it is not in the import. Said once the import is made, in
+      // place of a banner that said it was kept: where a save was refused, or
+      // one failed and the schools here are not those read (a change to a
+      // company goes with the replace either way).
+      lost = _crmCosSave.refusal != null
+        || (_crmCosSave.unsaved && JSON.stringify(crmCompanies.filter(_crmIsSchool)) !== JSON.stringify(kept));
       const plan = _crmPlanSchoolImport(rows.filter(_crmIsSchool), kept);
       for (const { into, patch } of plan.fill) Object.assign(into, patch);
       crmCompanies = [...rows.filter(r => !_crmIsSchool(r)), ...plan.add, ...kept];
@@ -17242,6 +17271,9 @@ async function _crmCommitUpload(type) {
     }
     saveCrmCompanies({ force: replace });
     renderCrmCompaniesTab();
+    // Its own key: the import's save landing does not take it down.
+    if (lost) _showSaveError(false, 'The import was made. A change made here before it had not been saved to the server, '
+      + 'so it is not in the list now. If it was to a school, make it again.', false, 'crm-import');
   } else if (type === 'opportunities') {
     crmOpportunities = replace ? rows : [...rows, ...crmOpportunities];
     saveCrmOpportunities({ force: replace });

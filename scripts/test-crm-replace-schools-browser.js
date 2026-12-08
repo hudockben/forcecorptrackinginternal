@@ -29,14 +29,24 @@
  *       read until that save has landed, and the school is kept;
  *   (e) one whose saves failed, and a school a colleague stored since: the
  *       failed save is not sent again (sent whole, the page's older copy
- *       erased the colleague's school), and the colleague's school is kept;
+ *       erased the colleague's school), and the colleague's school is kept.
+ *       The school added here is not in the import, and the page says so, in
+ *       place of the banner that said the edits were kept;
  *   (f) a school added here from a tab that is behind, its save on its way
- *       and then refused: nothing of the import is sent, the page says the
- *       import was not made and to try once the list shows (said still once
- *       it shows), and the stored list is as it was; tried again, it is made,
- *       every stored school kept, and the message goes;
+ *       and then refused: nothing of the import is sent, and the page says
+ *       the import was not made and that the school added here was not saved
+ *       either, in the server's words (said still once the list shows: the
+ *       read's own reason hid the refusal); the stored list is as it was;
+ *       tried again, the import is made, every stored school kept, and the
+ *       message goes;
  *   (g) a school edited here while the read was out (its save landed before
- *       the answer came back): the list is read again, and the edit kept.
+ *       the answer came back): the list is read again, and the edit kept;
+ *   (h) as (e), with saves that never reached the server (the connection
+ *       reset);
+ *   (i) a school edited here whose saves failed: the import keeps the school
+ *       as stored, and the page says the change is not in it;
+ *   (j) a company edited here whose saves failed: the file replaces the
+ *       companies, and nothing is said of a change left out.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -151,7 +161,7 @@ async function openPage() {
   const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US' });
   OPEN.push(ctx);
   const page = await ctx.newPage();
-  const errors = [], log = [], ctl = { fail: new Set(), failPuts: 0, holdPut: null, holdGetAnswer: null };
+  const errors = [], log = [], ctl = { fail: new Set(), failPuts: 0, dropPuts: 0, holdPut: null, holdGetAnswer: null };
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.accept().catch(() => {}));
   await page.addInitScript(({ t, user }) => {
@@ -177,6 +187,8 @@ async function openPage() {
       if (m === 'GET' && ctl.fail.has(key)) { e.status = 503; return json({ error: 'Service unavailable' }, 503); }
       // The next saves of the list answered 500, as a server that failed.
       if (m === 'PUT' && key === KEY && ctl.failPuts > 0) { ctl.failPuts--; e.status = 500; return json({ error: 'Server error' }, 500); }
+      // The next saves of the list never reach the server: the connection reset.
+      if (m === 'PUT' && key === KEY && ctl.dropPuts > 0) { ctl.dropPuts--; e.status = 'dropped'; return route.abort('connectionreset').catch(() => {}); }
       // The next save of the list held before it reaches the server.
       if (m === 'PUT' && key === KEY && ctl.holdPut) { const h = ctl.holdPut; ctl.holdPut = null; e.held = true; await h; }
       const rqH = Object.assign({}, rq.headers());
@@ -245,6 +257,13 @@ async function readThenColleague() {
 const READ_FAILED = '⚠ The import was not made: the companies and schools could not be read from the server. Try again.';
 const NOT_LOADED_YET = '⚠ The import was not made: the companies and schools have not loaded from the server. The page is reading them again: try again once they show.';
 const KEPT_LOCALLY = '⚠ Changes could not be saved to the server. Your edits are kept locally.';
+// A change made here that the server did not take, left out of the import.
+const IMPORT_LOST = '⚠ The import was made. A change made here before it had not been saved to the server, '
+  + 'so it is not in the list now. If it was to a school, make it again.';
+// The import stopped by a save of a change made here that the server refused:
+// its words, after what was not made.
+const REFUSED_IMPORT = detail => '⚠ The import was not made, and the change made here just before it was not saved: '
+  + String(detail).replace(/^Not saved: /, '') + ' Then import the file again.';
 function gate() { let open; const p = new Promise(r => { open = r; }); return { p, open }; }
 // The page read READ. + Add School on the Schools tab, the name typed in, and
 // back to Companies: the new school's id. The saves it sends (the add, the
@@ -406,6 +425,10 @@ const FILE_PLUS = (st, extra) => sameSet(st.filter(c => !isSchool(c)).map(c => c
       const st = await getKey(KEY) || [];
       assert('  stored: the file\'s 2 companies, Allegany and the colleague\'s school', FILE_PLUS(st, ['SD']),
         JSON.stringify(st.map(c => c.company_name)));
+      const h = await held(o);
+      assert('  the school added here is not in it, on the server or on the page', !st.some(c => c.id === id) && sameSet(h.map(c => c.id), idsOf(st)),
+        JSON.stringify(h.map(c => c.name)));
+      assert('  the page says so, in place of the banner that said the edits were kept', (await banner(o)) === IMPORT_LOST, await banner(o));
       assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
     });
 
@@ -422,18 +445,21 @@ const FILE_PLUS = (st, extra) => sameSet(st.filter(c => !isSchool(c)).map(c => c
       await importReplace(o, FILE);
       await sleep(1000);
       hold.open();
-      await until(async () => (await banner(o)) === NOT_LOADED_YET, 6000);
+      await until(async () => /^⚠ The import was not made/.test(await banner(o)), 6000);
+      await sleep(300);
       let sent = putsOf(o, from);
       assert('(control) that save is refused (409): it would have erased the 8 schools the colleague stored',
         sent.length >= 1 && sent[0].status === 409 && sent.every(e => !e.force), brief(sent));
+      const refusedWith = REFUSED_IMPORT(sent[0] && sent[0].body && sent[0].body.detail);
       assert('nothing of the import is sent', putsOf(o, fromImport).every(e => !e.force), brief(putsOf(o, fromImport)));
       const b = await banner(o);
-      assert('  the page says the import was not made, and to try once the list shows', b === NOT_LOADED_YET, b || 'no message');
+      assert('  the page says the import was not made, and that the school added here was not saved either, in the server\'s words',
+        b === refusedWith && b !== NOT_LOADED_YET, b || 'no message');
       assert('  the stored list is as the colleague left it', sameSet(idsOf(await getKey(KEY)), [...idsOf(READ), ...idsOf(ADDED)]),
         JSON.stringify(idsOf(await getKey(KEY))));
       assert('  the page reads the list again', await until(async () => (await held(o)).length === 12, 8000), JSON.stringify((await held(o)).map(c => c.id)));
       await sleep(500);
-      assert('  … and still says the import was not made once it shows', (await banner(o)) === NOT_LOADED_YET, await banner(o) || 'no message');
+      assert('  … and still says so once it shows', (await banner(o)) === refusedWith, await banner(o) || 'no message');
       // Tried again: made, every stored school kept, the message gone.
       fromImport = o.log.length;
       await importReplace(o, FILE);
@@ -472,6 +498,87 @@ const FILE_PLUS = (st, extra) => sameSet(st.filter(c => !isSchool(c)).map(c => c
       assert('  the replace is saved (200, forced) and keeps the school as edited here',
         FILE_PLUS(st, []) && s1 && s1.company_name === 'Allegany-Limestone High School', JSON.stringify(st.map(c => c.company_name)));
       assert('no save error shown', (await banner(o)) === '', await banner(o));
+      assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
+    });
+
+    // ── (h) ───────────────────────────────────────────────────────────────────
+    console.log('\n[tracker.html: Replace all after the saves of a school added here never reached the server]');
+    await section('(h)', async () => {
+      const o = await freshPage();
+      o.ctl.dropPuts = 99;
+      const from = o.log.length;
+      const id = await addSchool(o, 'Bradford Area HS');
+      await quiet(o.log, 1000);
+      o.ctl.dropPuts = 0;
+      assert('(control) the school\'s saves never reached the server, and the page says the edits are kept here',
+        putsOf(o, from).length >= 1 && putsOf(o, from).every(e => e.status === 'dropped') && (await banner(o)) === KEPT_LOCALLY,
+        brief(putsOf(o, from)) + ' ' + await banner(o));
+      const fromImport = o.log.length;
+      await importReplace(o, FILE);
+      await until(() => putsOf(o, fromImport).some(e => e.force && e.status), 8000);
+      await sleep(300);
+      const sent = putsOf(o, fromImport);
+      assert('the failed save is not sent again: the list is read, then the replace saved (200, forced)',
+        sent.length === 1 && sent[0].status === 200 && sent[0].force && getsOf(o, fromImport).length === 1, brief(sent));
+      const st = await getKey(KEY) || [];
+      const h = await held(o);
+      assert('  stored, and on the page: the file\'s 2 companies and Allegany; the school added here is not in the import',
+        FILE_PLUS(st, []) && !st.some(c => c.id === id) && sameSet(h.map(c => c.id), idsOf(st)), JSON.stringify(h.map(c => c.name)));
+      assert('  the page says so, in place of the banner that said the edits were kept', (await banner(o)) === IMPORT_LOST, await banner(o));
+      assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
+    });
+
+    // ── (i) ───────────────────────────────────────────────────────────────────
+    console.log('\n[tracker.html: Replace all after the saves of a school edited here failed]');
+    await section('(i)', async () => {
+      const o = await freshPage();
+      o.ctl.failPuts = 99;
+      const from = o.log.length;
+      await o.page.click('.crm-sub-btn[data-crm-tab="schools"]');
+      await o.page.locator('#crm-schools-root input[data-crm-id="S1"][data-crm-field="company_name"]').fill('Allegany-Limestone High School');
+      await o.page.click('.crm-sub-btn[data-crm-tab="companies"]');
+      await quiet(o.log, 1000);
+      o.ctl.failPuts = 0;
+      assert('(control) the edit\'s saves failed (500), and the page says the edits are kept here',
+        putsOf(o, from).length >= 1 && putsOf(o, from).every(e => e.status === 500) && (await banner(o)) === KEPT_LOCALLY,
+        brief(putsOf(o, from)) + ' ' + await banner(o));
+      const fromImport = o.log.length;
+      await importReplace(o, FILE);
+      await until(() => putsOf(o, fromImport).some(e => e.force && e.status), 8000);
+      await sleep(300);
+      const sent = putsOf(o, fromImport);
+      assert('the failed save is not sent again: the replace is saved (200, forced)',
+        sent.length === 1 && sent[0].status === 200 && sent[0].force, brief(sent));
+      const st = await getKey(KEY) || [];
+      const s1 = st.find(c => c.id === 'S1');
+      assert('  the school is kept as stored, without the edit that was not saved',
+        FILE_PLUS(st, []) && s1 && s1.company_name === 'Allegany High School', JSON.stringify(st.map(c => c.company_name)));
+      assert('  the page says the change is not in the import', (await banner(o)) === IMPORT_LOST, await banner(o));
+      assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
+    });
+
+    // ── (j) ───────────────────────────────────────────────────────────────────
+    console.log('\n[tracker.html: Replace all after the saves of a company edited here failed]');
+    await section('(j)', async () => {
+      const o = await freshPage();
+      o.ctl.failPuts = 99;
+      const from = o.log.length;
+      await o.page.locator('#crm-companies-root input[data-crm-id="C1"][data-crm-field="company_name"]').fill('Co 1 Renamed');
+      await o.page.locator('#crm-companies-root input[data-crm-id="C1"][data-crm-field="company_name"]').blur();
+      await quiet(o.log, 1000);
+      o.ctl.failPuts = 0;
+      assert('(control) the edit\'s saves failed (500)', putsOf(o, from).length >= 1 && putsOf(o, from).every(e => e.status === 500),
+        brief(putsOf(o, from)));
+      const fromImport = o.log.length;
+      await importReplace(o, FILE);
+      await until(() => putsOf(o, fromImport).some(e => e.force && e.status), 8000);
+      await sleep(300);
+      const sent = putsOf(o, fromImport);
+      const st = await getKey(KEY) || [];
+      assert('the replace is saved (200, forced): the file\'s 2 companies and Allegany',
+        sent.length === 1 && sent[0].status === 200 && sent[0].force && FILE_PLUS(st, []), brief(sent) + ' ' + JSON.stringify(st.map(c => c.company_name)));
+      assert('  nothing is said of a change left out of the import: the file replaces the companies',
+        !(await banner(o)).includes('The import was made'), await banner(o));
       assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
     });
   } finally {
