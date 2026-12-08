@@ -4789,6 +4789,19 @@ function _saveErrorCleared(list, loaded = false) {
   banner.style.display = 'none';
 }
 
+// What a save the server could not check says (a 503 with its reason,
+// api/lib/wipe-guard.js): its words, less "Try again in a moment", and what
+// became of the change. It is still on the page, and the next save carries
+// it, until the page reads the list again over it (a poll does, about once a
+// minute): the page then no longer shows it, and it is to be made again.
+// "Your edits are kept locally" was untrue once a poll had put the stored
+// list back, and the change was lost unseen; "Try again" alone got it made
+// again while it was still on the page, and stored twice.
+function _uncheckedSaveMsg(detail) {
+  return String(detail).replace(/\s*Try again in a moment\.?\s*$/, '')
+    + ' The change is still on this page and goes with the next save; if the page stops showing it, make it again.';
+}
+
 /**
  * A save refused because its list never loaded from the server. What the page
  * holds then is an empty stand-in, and saving it would replace the real list
@@ -4960,15 +4973,12 @@ function apiPut(key, value, opts = {}) {
       return false;
     }
     // 503 with a reason: the server could not check the save against what
-    // is stored, so it saved nothing (api/lib/wipe-guard.js). Its words say
-    // so, and the banner adds that the edits are kept: the change is still on
-    // the page, and the next save of the list carries it. Without that, the
-    // server's "Try again" read as "make the change again", and a change made
-    // again could be stored twice.
+    // is stored, so it saved nothing (api/lib/wipe-guard.js). The banner says
+    // so, and what became of the change (_uncheckedSaveMsg).
     if (r.status === 503) {
       let detail = null;
       try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
-      if (detail) { _showSaveError(false, detail, true, key); return false; }
+      if (detail) { _showSaveError(false, _uncheckedSaveMsg(detail), false, key); return false; }
     }
     _showSaveError(r.status === 401);
     return false;
@@ -10764,13 +10774,12 @@ function saveTruckingEntries() {
       return;
     }
     // 503 with a reason: the server could not check the save against what is
-    // stored, so it saved nothing (api/lib/wipe-guard.js). Its words say so,
-    // and the banner adds that the edits are kept: the entry is still in the
-    // list, and the next save carries it. Made again, it was stored twice.
+    // stored, so it saved nothing (api/lib/wipe-guard.js). The banner says so,
+    // and what became of the change (_uncheckedSaveMsg).
     if (r.status === 503) {
       let detail = null;
       try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
-      if (detail) { _showSaveError(false, detail, true, 'trucking'); return; }
+      if (detail) { _showSaveError(false, _uncheckedSaveMsg(detail), false, 'trucking'); return; }
     }
     if (r.status === 401) _showSaveError(true, null, false, 'trucking');
     else _showSaveError(false, null, true, 'trucking');

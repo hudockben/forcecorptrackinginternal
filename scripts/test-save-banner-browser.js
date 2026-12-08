@@ -31,10 +31,13 @@
  *     says to reload);
  *   - the trucking entries load on the poll as an empty list: the tab says
  *     there are none, no longer that they could not be loaded;
- *   - a trucking save answered 503 shows the server's words and that the
- *     edits are kept (its "Try again" alone read as "make it again", and made
- *     again, the entry was stored twice); one that never reached the server
- *     says the edits are kept. Either way the entry stays on the page, the page does
+ *   - a trucking save answered 503 shows the server's words, less "Try again
+ *     in a moment", and that the change is still on the page and goes with
+ *     the next save, or is to be made again if the page stops showing it (its
+ *     "Try again" alone read as "make it again", and made again, the entry
+ *     was stored twice; "kept locally" was untrue once a poll had put the
+ *     stored list back); one that never reached the server says the edits
+ *     are kept. Either way the entry stays on the page, the page does
  *     not read the entries again over it, and the next save carries it: once
  *     that save lands the banner is gone and every entry is stored;
  *   - an entry added while its save fails, then typed into, and a box typed
@@ -494,8 +497,8 @@ async function truckingSaveFails(file, cfg) {
     let sent = await addTrucking(page, log);
     delete ctl.answerPut.trucking;
     assert('(control) the save is answered 503, as the server answers one it could not check', sent.length === 1 && sent[0].status === 503, JSON.stringify(sent.map(e => e.status)));
-    assert('… and the banner shows the server\'s words, and that the edits are kept',
-      await banner(page) === '⚠ ' + UNCHECKED.body.detail + ' Your edits are kept locally.', await banner(page));
+    assert('… and the banner shows the server\'s words, and that the change is still on the page and goes with the next save',
+      await banner(page) === '⚠ ' + UNCHECKED.body.detail.replace(/\s*Try again in a moment\.?\s*$/, '') + ' The change is still on this page and goes with the next save; if the page stops showing it, make it again.', await banner(page));
     await sleep(2500);   // the page read the entries again 2 s after such a save
     assert('… the entry stays on the page, and the page does not read the entries again over it',
       (await trShown(page)).length === 3 && noTruckingRead(log, mark), JSON.stringify([await trShown(page), log.slice(mark).map(e => [e.m, e.key, e.status])]));

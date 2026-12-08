@@ -35,7 +35,8 @@
  *     once, then shows the 12 stored rows, and its next add saves. The same for
  *     the templates;
  *   - a save the server could not check (503 Unavailable) says why, and that
- *     the edits are kept, and the next edit saves them;
+ *     the change is still on the page and goes with the next save, and the
+ *     next edit saves it;
  *   - with the lists loaded, the ordinary add, edit, delete, leaving the job,
  *     Save as template and Delete template still save, none of them forced.
  */
@@ -498,7 +499,8 @@ async function runPage(cfg) {
   e = await nextPut(B, CS('j2'), n);
   await until(async () => (await banner(B.page)) !== '', 3000);
   assert('(control) the save was answered 503 Unavailable', e && e.status === 503, e && e.status);
-  assert('  the page shows the server\'s reason, and that the edits are kept', (await banner(B.page)) === '⚠ ' + UNAVAILABLE + ' Your edits are kept locally.', await banner(B.page));
+  assert('  the page shows the server\'s reason, and that the change is still on the page and goes with the next save',
+    (await banner(B.page)) === '⚠ ' + UNAVAILABLE.replace(/\s*Try again in a moment\.?\s*$/, '') + ' The change is still on this page and goes with the next save; if the page stops showing it, make it again.', await banner(B.page));
   assert('  and the schedule\'s indicator shows the save failed', /Save failed/.test(await indicator(B.page)), await indicator(B.page));
   await hideBanner(B.page);
   n = puts(B.log, CS('j2')).length;
