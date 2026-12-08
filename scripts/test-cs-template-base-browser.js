@@ -39,7 +39,10 @@
  *     saved first: nothing applied, nothing sent over the stored rows, and the
  *     page says why;
  *   - tasks holding only a cost code, sub code or deliverable are asked about
- *     before they are replaced, and No changes nothing.
+ *     before they are replaced, and No changes nothing;
+ *   - tasks stored without a Code or Subcode field (older saves): the editor
+ *     fills in blank ones as it draws them, which is no change, and the
+ *     template is applied (saved with a base), not refused as changed.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -611,6 +614,28 @@ async function runPage(cfg) {
     const e = await nextPut(T, CS, n);
     assert('  answered Yes: asked, then saved with a base (200), the template\'s 6 stored',
       asked(T, d0) && e && e.status === 200 && !!e.base && !e.force && isTpl1(await storedRows(CS)), brief(e ? [e] : []));
+    assert('no page errors', T.errors.length === 0, T.errors.join(' | '));
+  });
+
+  // ── Tasks stored without a Code or Subcode field ────────────────────────────
+  console.log(`\n[${F}: tasks stored without a Code or Subcode field, as older saves have them]`);
+  const OLD = SIX.map(r => { const o = Object.assign({}, r); delete o.code; delete o.subcode; return o; });
+  await section(`${F}: tasks stored without a Code or Subcode field`, async open => {
+    await seed(cfg, OLD);
+    const T = open(await openJobOne(cfg, 6));
+    await sleep(500);
+    const filled = await T.page.evaluate(() => (_csData.rows || []).every(r => r.code === '' && r.subcode === ''));
+    const st0 = await storedRows(CS);
+    assert('(control) the tab\'s rows carry a blank Code and Subcode; the stored ones have neither field',
+      filled && st0.every(r => !('code' in r) && !('subcode' in r)), JSON.stringify([filled, st0.map(r => 'code' in r)]));
+    const n = puts(T.log, CS).length, d0 = T.dialogs.length;
+    const stamp = await stampOf(CS);
+    await pickTemplate(T.page, 'tp1');
+    const e = await nextPut(T, CS, n);
+    assert('Apply template asks, then saves (200) with the base of the stored copy, not forced',
+      asked(T, d0) && e && e.status === 200 && !e.force && e.base === stamp, JSON.stringify([e && e.status, e && e.force, e && e.base, stamp]));
+    assert('  stored: the template\'s 6 tasks', isTpl1(await storedRows(CS)), JSON.stringify((await storedRows(CS) || []).map(r => r.description)));
+    assert('  and no message that the schedule had changed', (await banner(T.page)) === '', await banner(T.page));
     assert('no page errors', T.errors.length === 0, T.errors.join(' | '));
   });
 }

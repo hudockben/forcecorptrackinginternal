@@ -33948,10 +33948,13 @@ function _csRowFilled(r) {
     .some(f => r[f] != null && String(r[f]).trim() !== '') || Number(r.pct) > 0);
 }
 // Rows as text, each object's keys in order: the same rows read the same
-// whichever order the server's storage gave their keys.
+// whichever order the server's storage gave their keys. A field left blank
+// reads the same as one not there: the editor fills in a blank Code and
+// Subcode as it draws rows stored without them (_csFlushCells), and that is
+// no change to the schedule.
 function _csRowsKey(rows) {
   return JSON.stringify(rows || [], (k, x) => (x && typeof x === 'object' && !Array.isArray(x)
-    ? Object.keys(x).sort().reduce((o, key) => { o[key] = x[key]; return o; }, {}) : x));
+    ? Object.keys(x).sort().reduce((o, key) => { if (x[key] !== '' && x[key] != null) o[key] = x[key]; return o; }, {}) : x));
 }
 async function _csApplyTemplate(tid) {
   if (!tid) return;
