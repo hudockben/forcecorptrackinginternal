@@ -22,7 +22,10 @@
  *     jobs' bid lines with it;
  *   - (Turf) a unit save the server could not check (503): the banner shows
  *     its words as they are, not that the edit was kept, and no job is saved;
- *     the same unit set once the server answers is saved, the jobs with it.
+ *     the same unit set once the server answers is saved, the jobs with it;
+ *   - a unit whose saves failed on the network, carried by the save of the
+ *     next unit set: once that lands, the jobs' bid lines take both units,
+ *     not only the one just set.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -184,9 +187,14 @@ function viaHandler(handler, route, query, headers) {
 }
 
 let browser = null, BASE = '';
-/** The page opened. `ctl.answerPut[key]`: saves of that data key answered so (until removed) instead of stored. */
+/**
+ * The page opened. `ctl.answerPut[key]`: saves of that data key answered so
+ * (until removed) instead of stored. `ctl.dropPut[key]`: saves of it lost on
+ * the network (until removed).
+ */
 async function openPage(file, cfg, ctl) {
   ctl.answerPut = ctl.answerPut || {};
+  ctl.dropPut = ctl.dropPut || {};
   const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US' });
   const page = await ctx.newPage();
   page.setDefaultTimeout(8000);   // a control that is not there fails the scenario soon
@@ -213,6 +221,7 @@ async function openPage(file, cfg, ctl) {
       const key = decodeURIComponent(p.slice('/api/data/'.length));
       const e = note(key);
       if (m === 'PUT' && ctl.answerPut[key]) { const a = ctl.answerPut[key]; e.status = a.status; e.answer = a.body; e.done = Date.now(); return json(a.body, a.status); }
+      if (m === 'PUT' && ctl.dropPut[key]) { e.status = 'network error'; e.done = Date.now(); return route.abort('failed').catch(() => {}); }
       return answered(e, await viaHandler(H.data, route, { ...q, key }, headers));
     }
     if (p === '/api/trucking') return answered(note('trucking'), await viaHandler(H.trucking, route, q, headers));
@@ -360,13 +369,53 @@ async function uncheckedUnits(file, cfg) {
   }
 }
 
+async function failedThenCarried(file, cfg) {
+  console.log(`\n[${file}: a unit whose saves failed, carried by the save of the next unit set]`);
+  const P = cfg.prefix, KU = P + 'soe_units';
+  await seed(cfg, U2);
+  const ctl = {};
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+  try {
+    await openSoe(page);
+    ctl.dropPut[KU] = true;
+    let mark = log.length;
+    await setUnit(page, 'Turf', 'Install', 'CY');
+    await unitSettled(log, KU, mark);
+    assert('(control) the unit\'s saves are lost on the network', puts(log, KU, mark).length >= 1 && puts(log, KU, mark).every(e => e.status === 'network error'),
+      JSON.stringify(puts(log, KU, mark).map(e => e.status)));
+    assert('(control) no job is saved, and the stored units are as they were', jobSaves(log, P, mark).length === 0 && sameMap(await getKey(KU), U2),
+      JSON.stringify([jobSaves(log, P, mark).map(e => [e.key, e.status]), await getKey(KU)]));
+
+    delete ctl.dropPut[KU];
+    mark = log.length;
+    await setUnit(page, 'Base', 'Stone', 'TN');
+    await unitSettled(log, KU, mark);
+    assert('the next unit set is saved (200), carrying both units', puts(log, KU, mark).length >= 1 && puts(log, KU, mark).every(e => e.status === 200)
+      && sameMap(await getKey(KU), Object.assign({}, U2, { 'Turf||Install': 'CY', 'Base||Stone': 'TN' })),
+      JSON.stringify([puts(log, KU, mark).map(e => e.status), await getKey(KU)]));
+    await until(async () => JSON.stringify(await storedBidUnits(P, 'Turf', 'Install')) === '["CY","CY"]'
+      && JSON.stringify(await storedBidUnits(P, 'Base', 'Stone')) === '["TN","TN"]', 5000);
+    assert('… the jobs\' bid lines take the unit just set (TN)', JSON.stringify(await storedBidUnits(P, 'Base', 'Stone')) === '["TN","TN"]',
+      JSON.stringify(await storedBidUnits(P, 'Base', 'Stone')));
+    assert('… and the one whose own saves failed (CY), as the units now stored hold', JSON.stringify(await storedBidUnits(P, 'Turf', 'Install')) === '["CY","CY"]',
+      JSON.stringify(await storedBidUnits(P, 'Turf', 'Install')));
+    assert('… and so do the jobs the page holds', JSON.stringify(await heldBidUnits(page, 'Turf', 'Install')) === '["CY","CY"]'
+      && JSON.stringify(await heldBidUnits(page, 'Base', 'Stone')) === '["TN","TN"]',
+      JSON.stringify([await heldBidUnits(page, 'Turf', 'Install'), await heldBidUnits(page, 'Base', 'Stone')]));
+    const odd = errors.filter(m => !KNOWN_ERROR.test(m));
+    assert('no error on the page', odd.length === 0, [...new Set(odd)].join(' | '));
+  } finally {
+    await ctx.close();
+  }
+}
+
 (async () => {
   BASE = await new Promise(r => server.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + server.address().port)));
   browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
   try {
     for (const [file, cfg] of Object.entries(PAGES)) {
       if (ONLY.length && !ONLY.includes(file)) continue;
-      for (const scenario of cfg.full ? [staleUnits, uncheckedUnits] : [staleUnits]) {
+      for (const scenario of cfg.full ? [staleUnits, uncheckedUnits, failedThenCarried] : [staleUnits, failedThenCarried]) {
         try { await scenario(file, cfg); }
         catch (err) { failed++; console.error(`  ✗ ${file}: the scenario stopped: ${String(err && err.message || err).split('\n')[0]}`); }
       }

@@ -33690,6 +33690,12 @@ function _soeEditUnit(costCode, subCode, el) {
   });
 }
 
+// Unit changes whose jobs' bid lines wait for a save of the units to land, by
+// 'costCode||subCode', each numbered; and the number of the change each unit's
+// bid lines were last brought in line with (_soeSetUnit).
+const _soeUnitsWaiting = new Map(), _soeUnitsInLine = new Map();
+let _soeUnitChange = 0;
+
 function _soeSetUnit(costCode, subCode, newUnit) {
   // Not while the units have not loaded: this one, saved over the stand-in,
   // would replace every unit set — so neither it nor the bid lines below
@@ -33707,20 +33713,33 @@ function _soeSetUnit(costCode, subCode, newUnit) {
   // The jobs' bid lines take the unit only once it has been saved. A save the
   // server refused (this page's units were not what is stored; its re-read
   // draws the table again) or that failed stored nothing, and the bid lines
-  // saved anyway were left out of step with the units.
+  // saved anyway were left out of step with the units. A change whose save
+  // failed is carried by the next save of the units: the one that lands brings
+  // the bid lines of every change it carried in line with the unit it stored.
+  _soeUnitsWaiting.set(key, { costCode, subCode, n: ++_soeUnitChange });
+  const carried = [..._soeUnitsWaiting];
+  const units = Object.assign({}, soeUnitOverrides);
   saveSoeUnitOverrides().then(saved => {
     if (!saved) return;
-    // Also propagate to any existing bid items so they stay in sync
-    projectsList.forEach(p => {
-      let changed = false;
-      (p.bidItems || []).forEach(bi => {
-        if ((bi.cost_code || '') === costCode && (bi.sub_code || '') === subCode) {
-          bi.unit = newUnit;
-          changed = true;
-        }
+    const jobs = new Set();
+    carried.forEach(([k, w]) => {
+      if (_soeUnitsWaiting.get(k) === w) _soeUnitsWaiting.delete(k);
+      // A later change of the same unit already in line (its save answered
+      // first): this older one is not put back over it.
+      if ((_soeUnitsInLine.get(k) || 0) >= w.n) return;
+      _soeUnitsInLine.set(k, w.n);
+      const unit = units[k] || '';
+      // Also propagate to any existing bid items so they stay in sync
+      projectsList.forEach(p => {
+        (p.bidItems || []).forEach(bi => {
+          if ((bi.cost_code || '') === w.costCode && (bi.sub_code || '') === w.subCode && bi.unit !== unit) {
+            bi.unit = unit;
+            jobs.add(p.id);
+          }
+        });
       });
-      if (changed) saveProject(p.id);
     });
+    jobs.forEach(id => saveProject(id));
     _soeDrawRead();
   });
   renderScaleOfEconomy();
