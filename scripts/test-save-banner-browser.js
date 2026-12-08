@@ -26,6 +26,10 @@
  *     the page's retry has read them the banner is gone. A banner about
  *     another list (the trucking entries) stays when the companies load, and
  *     goes when the trucking entries load on the poll;
+ *   - the inventory entries' read fails at open: + New Entry sends nothing,
+ *     and once the poll has read them the banner is gone and the entry made
+ *     again is saved (Paving and Kiewit do not read them again: the banner
+ *     says to reload);
  *   - the trucking entries load on the poll as an empty list: the tab says
  *     there are none, no longer that they could not be loaded;
  *   - a trucking save answered 503 shows the server's words as they are, not
@@ -404,6 +408,44 @@ async function bannerPerList(file, cfg) {
 }
 
 /**
+ * The inventory entries' read fails at open, and + New Entry is refused: once
+ * the poll reads them, the banner saying they had not loaded is gone, and the
+ * entry made again is saved.
+ */
+async function inventoryOnPoll(file, cfg) {
+  console.log(`\n[${file}: inventory entries not loaded at open; the poll reads them]`);
+  const KI = cfg.prefix + 'inventory';
+  await seed(cfg, [TR('t1', 1)]);
+  const ctl = { fail: new Set([KI]) };
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+  try {
+    let mark = log.length;
+    await page.evaluate(() => addINV());
+    await sleep(800);
+    assert('inventory not loaded: + New Entry sends nothing', puts(log, KI, mark).length === 0, JSON.stringify(puts(log, KI, mark).map(e => e.status)));
+    if (!cfg.full) {
+      // Paving and Kiewit do not read the inventory entries again by themselves.
+      assert('… and the banner says to reload the page, then make it again', await banner(page) === '⚠ The inventory entries have not loaded '
+        + 'from the server, so that change was not saved. Reload the page, then make it again.', await banner(page));
+      return;
+    }
+    assert('… and the banner says the page is reading them again', await banner(page) === notLoaded('inventory entries'), await banner(page));
+    mark = log.length;
+    ctl.fail.delete(KI);
+    await poll(page);
+    assert('the poll reads the inventory entries', await until(() => readOk(log, KI, mark), 10000));
+    assert('… and the banner is gone', await until(async () => (await banner(page)) === '', 3000), await banner(page));
+    mark = log.length;
+    await page.evaluate(() => addINV());
+    assert('+ New Entry, made again, is saved (200)', await until(() => puts(log, KI, mark).some(e => e.done && e.status === 200), 8000),
+      JSON.stringify(puts(log, KI, mark).map(e => e.status)));
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    await ctx.close();
+  }
+}
+
+/**
  * No trucking entries stored, and the read fails at open: once the poll reads
  * the empty list, the tab says there are none.
  */
@@ -602,8 +644,8 @@ async function slowFirstRead(file, cfg) {
     for (const [file, cfg] of Object.entries(PAGES)) {
       if (ONLY.length && !ONLY.includes(file)) continue;
       const scenarios = cfg.full
-        ? [truckingRetry, bannerPerList, emptyOnPoll, truckingSaveFails, truckingSaveFailsBesideOne, refusalStays, slowFirstRead]
-        : [truckingRetry, bannerPerList, truckingSaveFails, slowFirstRead];
+        ? [truckingRetry, bannerPerList, inventoryOnPoll, emptyOnPoll, truckingSaveFails, truckingSaveFailsBesideOne, refusalStays, slowFirstRead]
+        : [truckingRetry, bannerPerList, inventoryOnPoll, truckingSaveFails, slowFirstRead];
       for (const scenario of scenarios) {
         try { await scenario(file, cfg); }
         catch (err) { failed++; console.error(`  ✗ ${file}: the scenario stopped: ${String(err && err.message || err).split('\n')[0]}`); }

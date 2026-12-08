@@ -5422,14 +5422,16 @@ function _saveErrorCleared(list, loaded = false) {
 /**
  * A save refused because its list never loaded from the server. What the page
  * holds then is an empty stand-in, and saving it would replace the real list
- * with it. Nothing was kept, so the banner does not say it was. The page reads
- * the list again by itself; `list`, its key, takes the banner down once it has
- * loaded or saved (_saveErrorCleared).
+ * with it. Nothing was kept, so the banner does not say it was. `list` names a
+ * list the page reads again by itself: the banner, keyed to it, goes once it
+ * has loaded or saved (_saveErrorCleared). A list the page does not read again
+ * (no `list`) loads with the page: the banner says to reload it.
  */
 function _unloadedSaveRefused(what, list) {
   console.warn(`[${what}] not saved: not loaded from the server yet`);
   _showSaveError(false, `The ${what} have not loaded from the server, so that change was not saved. ` +
-    'The page is reading them again: make the change once they show.', false, list, true);
+    (list ? 'The page is reading them again: make the change once they show.' : 'Reload the page, then make it again.'),
+    false, list, true);
 }
 
 /**
@@ -10218,7 +10220,7 @@ async function loadProjects() {
     // The jobs these replace, for their history (_loadAndMigrateDailyRows).
     const _replaced = new Map(projectsList.map(p => [p.id, p]));
     projectsList = results;
-    _projectsLoaded = true;
+    _projectsLoaded = true; _saveErrorCleared('jobs', true);
     projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
     archivedProjects = archivedResults.map(_archivedTaken);
     // Re-save recovered blobs only when the batch fetch clearly succeeded (at
@@ -10392,7 +10394,7 @@ async function loadProjects() {
     if (_projectsLoaded || _overtaken()) return false;
     loadProjects._taken = _readNo;
     projectsList = saved;
-    _projectsLoaded = true;
+    _projectsLoaded = true; _saveErrorCleared('jobs', true);
     projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
     // Migrate to per-project blob storage; _loadAndMigrateDailyRows handles the rows
     projectsList.forEach(p => {
@@ -10442,7 +10444,7 @@ async function loadProjects() {
         console.warn('[recovery] project index was empty —', found.length,
           'project blob(s) still on the server; restoring and rewriting the index');
         projectsList = rescued;
-        _projectsLoaded = true;
+        _projectsLoaded = true; _saveErrorCleared('jobs', true);
         projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
         archivedProjects = found.filter(_isArchivedJob).map(_archivedTaken);
         await _loadAndMigrateDailyRows();
@@ -10461,7 +10463,7 @@ async function loadProjects() {
   loadProjects._taken = _readNo;
   projectsList = [];
   archivedProjects = [];
-  _projectsLoaded = true;
+  _projectsLoaded = true; _saveErrorCleared('jobs', true);
   // The server has said the division has no job (a listing that failed has
   // returned above): this browser's copy says so too. Kept, it drew the
   // deleted last job at every open, and with the server out of reach showed
@@ -10700,7 +10702,7 @@ const _saveProjTimers = {};
 function saveProject(id) {
   const p = getProj(id); if (!p) return;
   // Not from this browser's copy of the job: it would go over the server's.
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   _projSaveSeq++;
   try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
   // Debounce server writes — coalesces rapid field edits into one PUT per project
@@ -10827,7 +10829,7 @@ function patchBidItem(projId, biId) {
   // Not from this browser's copy of the job (see saveProject): the server adds
   // a line it does not hold, so an edit to a line a colleague had deleted
   // since put the line back on the bid.
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   _projSaveSeq++;
   _biSavePending[biId] = projId;
   clearTimeout(_biSaveTimers[biId]);
@@ -10910,7 +10912,7 @@ function saveProjectIndex() {
 
 // Save every project blob — only used for bulk operations that touch all projects
 function saveProjects() {
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
   projectsList.forEach(p => apiPut('fct_project_' + p.id, _projBlob(p)));
   saveProjectIndex();
@@ -17408,11 +17410,11 @@ async function loadInventoryEntries() {
     } catch {}
   }
   inventoryEntries = Array.isArray(saved) ? saved : [];
-  _inventoryLoaded = true;
+  _inventoryLoaded = true; _saveErrorCleared('inventory', true);
 }
 
 function saveInventoryEntries() {
-  if (!_inventoryLoaded) { _unloadedSaveRefused('inventory entries'); return; }
+  if (!_inventoryLoaded) { _unloadedSaveRefused('inventory entries', 'inventory'); return; }
   // Never in the way of the save: with storage full it threw, before the PUT.
   const copy = JSON.stringify(inventoryEntries);
   try { localStorage.setItem('fct_inventory' + _FCT_CACHE_SCOPE, copy); } catch { _fctSetMakingRoom('fct_inventory' + _FCT_CACHE_SCOPE, copy); }
@@ -17433,7 +17435,7 @@ function nextINVNumber() {
 // links to one — would outlive the stand-in the next poll replaces. Copy and
 // delete need an existing entry, and end in the guarded save.
 function addINV() {
-  if (!_inventoryLoaded) { _unloadedSaveRefused('inventory entries'); return; }
+  if (!_inventoryLoaded) { _unloadedSaveRefused('inventory entries', 'inventory'); return; }
   inventoryEntries.push({
     id:              uid(),
     inv_number:      nextINVNumber(),
@@ -17677,7 +17679,7 @@ function deleteProject(id) {
   // Not from this browser's copy of the job list (see saveProject): its index
   // write is skipped then, so the job's rows, files and Procurement rows went
   // but the job stayed listed, and a colleague's next load put it back.
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   const projName = (p['project-name'] || '').trim() || 'Unnamed Project';
   // Its shares of combined invoices: the other jobs keep theirs, so each such
   // invoice no longer adds up until it is shared again among them. One no
@@ -18144,7 +18146,7 @@ function archiveProject(id) {
   const p = getProj(id);
   if (!p) return;
   // Not from this browser's copy of the job list (see deleteProject).
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   const name = (p['project-name'] || '').trim() || 'Unnamed Project';
   // Its count only once every entry is in hand (_drHistoryIn).
   const n = _drHistoryIn(p) ? (p.dailyRows || []).length : null;
@@ -18170,7 +18172,7 @@ function archiveProject(id) {
 function restoreProject(id) {
   const p = getArchivedProj(id);
   if (!p) return;
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   const name = (p['project-name'] || '').trim() || 'Unnamed Project';
   _jobArcDialog('Restore job', `
         <p class="job-arc-lead"><strong>${_cbEsc(name)}</strong> goes back on the job list, with its bid and its daily entries.</p>
@@ -18192,7 +18194,7 @@ function restoreProject(id) {
 function deleteArchivedProject(id) {
   const p = getArchivedProj(id);
   if (!p) return;
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   const name = (p['project-name'] || '').trim() || 'Unnamed Project';
   const n = p._drFullLoaded ? (p.dailyRows || []).length : null;
   const entries = n === null ? 'its daily entries' : `its ${n.toLocaleString()} daily ${n === 1 ? 'entry' : 'entries'}`;
@@ -18267,7 +18269,7 @@ function deleteDailyRowsBySubCode(costCode, subCode) {
   // Not from this browser's copy of the jobs (see deleteProject): the rows'
   // DELETE went, the bid lines' half was refused with saveProject, and the
   // banner said nothing had been saved.
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   // costCode is ignored — always operate cross-code by sub code name only
   let dailyCount = 0, dailyProjCount = 0;
   projectsList.forEach(p => {
@@ -22146,7 +22148,7 @@ const _invComboTicks = x => !/^(bidding|on hold)$/i.test(String((x && x.status) 
 function invComboNew(projId) {
   if (!perm.canEdit) return;
   const p = _invComboJob(projId); if (!p) return;
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   const jobs = [p, ..._invComboSiblings(p)].map(x => ({ id: String(x.id), ticked: x === p || _invComboTicks(x), amount: '' }));
   _invComboOpen({ mode: 'new', projId: String(p.id), lineId: '', cid: '', base: null, goneBase: null, src: null,
                   date: '', number: '', total: '', note: '', by: 'contract', stored: false, jobs, missing: [], deleted: false });
@@ -22160,7 +22162,7 @@ function invComboSplit(projId, lineId) {
   const p = _invComboJob(projId); if (!p) return;
   const l = _invLines(p).find(x => String(x.id) === String(lineId));
   if (!l || _invComboOf(l)) { _invRender(p); return; }
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   const was = _invComboFromOf(p, l);
   if (was) {
     alert('This invoice was already split across jobs, and is back here whole: an older copy of the job was saved over it. '
@@ -22188,7 +22190,7 @@ function invComboEdit(projId, lineId) {
   const l = _invLines(p).find(x => String(x.id) === String(lineId));
   const c = _invComboOf(l);
   if (!c) { _invRender(p); return; }
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   _invComboOpenSaved(String(c.id), p, String(l.id));
 }
 
@@ -23379,7 +23381,7 @@ async function _invComboRecheckTry() {
  *  'one', one job ticked where two are needed; as _invComboWrite's. */
 async function _invComboSave(st, parts, fields) {
   if (!perm.canEdit) return { stop: 'perm' };
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return { stop: 'unloaded' }; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return { stop: 'unloaded' }; }
   if (!Array.isArray(parts) || !parts.length || (parts.length < 2 && st.mode !== 'edit')) return { stop: 'one' };
   const missing = parts.filter(x => !_invComboJob(x.id)).map(x => String(x.id));
   if (missing.length) return { stop: 'gone', gone: missing };
@@ -23529,7 +23531,7 @@ async function _invComboSave(st, parts, fields) {
  *  or { stop }: 'asked', the question answered No; or as _invComboSave's. */
 async function _invComboDelete(st) {
   if (!perm.canEdit) return { stop: 'perm' };
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return { stop: 'unloaded' }; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return { stop: 'unloaded' }; }
   const now = _invComboState(st.cid);
   if (!now) return { done: true, failed: [] };
   const c = now.combo, d = _invDate(now.line), num = String(now.line.number || '').trim();
@@ -24020,7 +24022,7 @@ async function _readLists() {
   // object only adds the description the document folders label themselves with.
   lists.cost_codes = (lists.cost_codes || []).map(c => typeof c === 'string'
     ? { value: c, description: '' } : { value: '', description: '', ...c });
-  _listsLoaded = true;
+  _listsLoaded = true; _saveErrorCleared('lists', true);
   // First run fills the CRM pick lists with a starting vocabulary.
   if (typeof _crmSeedLists === 'function' && _crmSeedLists()) saveLists();
 }
@@ -24084,7 +24086,7 @@ let _listsSaving = Promise.resolve();
 function saveLists() {
   // The lists on this page are the empty defaults, not the company's.
   // Saving them would wipe every list on the server.
-  if (!_listsLoaded) { _unloadedSaveRefused('employee, equipment and supplier lists'); return; }
+  if (!_listsLoaded) { _unloadedSaveRefused('employee, equipment and supplier lists', 'lists'); return; }
   const saving = apiPut('fct_lists', lists);
   _listsSaving = _listsSaving.then(() => saving);
 }
@@ -28214,7 +28216,7 @@ async function _procAddSupplierNow(name) {
   // The lists on this page are still the empty defaults: nothing here can
   // say whether the name is new, and nothing may be saved over the real ones.
   if (!_listsLoaded) {
-    _unloadedSaveRefused('supplier lists');   // "The supplier lists have not loaded…"
+    _unloadedSaveRefused('supplier lists', 'lists');   // "The supplier lists have not loaded…"
     throw new Error('The supplier list has not loaded yet.');
   }
   if (!perm.canEdit) throw new Error('You have view-only access.');
@@ -28748,7 +28750,7 @@ document.getElementById('inventory-root').addEventListener('change', e => {
   // Picking a project here posts a linked daily row before the entry is saved.
   // Before inventory has loaded, the entry is a stand-in the next poll throws
   // away, and the row would stay on the job with nothing owning it.
-  if (!_inventoryLoaded) { _unloadedSaveRefused('inventory entries'); return; }
+  if (!_inventoryLoaded) { _unloadedSaveRefused('inventory entries', 'inventory'); return; }
   const entry = inventoryEntries.find(x => x.id === id);
   if (!entry) return;
   const oldProj = entry.project_id;
@@ -29990,10 +29992,10 @@ async function loadCostRows() {
     } catch {}
   }
   costRows = Array.isArray(saved) ? saved : [];
-  _costRowsLoaded = true;
+  _costRowsLoaded = true; _saveErrorCleared('cost-rows', true);
 }
 function saveCostRows() {
-  if (!_costRowsLoaded) { _unloadedSaveRefused('cost rows'); return; }
+  if (!_costRowsLoaded) { _unloadedSaveRefused('cost rows', 'cost-rows'); return; }
   apiPut('fct_cost_rows', costRows);
 }
 
@@ -41445,13 +41447,13 @@ const _bootReady = (async () => {
     if (!got.ok) return;
     const incoming = Array.isArray(got.value) ? got.value : [];
     // Still a successful read, so it completes a first load that failed.
-    if (JSON.stringify(incoming) === JSON.stringify(costRows)) { _costRowsLoaded = true; return; }
+    if (JSON.stringify(incoming) === JSON.stringify(costRows)) { _costRowsLoaded = true; _saveErrorCleared('cost-rows', true); return; }
     // Don't overwrite the in-memory array while the user is typing — the
     // next save would otherwise echo this polled snapshot back to the
     // server, wiping pending edits.
     if (_isEditing()) return;
     costRows = incoming;
-    _costRowsLoaded = true;
+    _costRowsLoaded = true; _saveErrorCleared('cost-rows', true);
     if (activeTab === 'cost') renderCostTable();
   }
 
@@ -41649,11 +41651,11 @@ const _bootReady = (async () => {
     // A failed read is not an empty list — see _pollCostRows.
     if (!got.ok) return;
     const incoming = Array.isArray(got.value) ? got.value : [];
-    if (JSON.stringify(incoming) === JSON.stringify(inventoryEntries)) { _inventoryLoaded = true; return; }
+    if (JSON.stringify(incoming) === JSON.stringify(inventoryEntries)) { _inventoryLoaded = true; _saveErrorCleared('inventory', true); return; }
     if (_isEditing()) return; // don't overwrite pending edits
     const _invBefore = inventoryEntries;
     inventoryEntries = incoming;
-    _inventoryLoaded = true;
+    _inventoryLoaded = true; _saveErrorCleared('inventory', true);
     if (activeTab === 'inventory') renderInventoryTab();
     _bidMatListChanged(_invBefore, incoming);   // an open bid's material tags
   }
@@ -45305,7 +45307,7 @@ async function _luciusReadLocations() {
   const got = await apiGetChecked(LUCIUS_LOCATIONS_KEY);
   if (got.ok) {
     _luciusSavedLocations = Array.isArray(got.value) ? got.value : [];
-    _luciusLocationsLoaded = true;
+    _luciusLocationsLoaded = true; _saveErrorCleared('lucius-locations', true);
   }
   _luciusRenderLocationDropdown();
   return _luciusLocationsLoaded;
@@ -45319,7 +45321,7 @@ async function _luciusSaveLocations() {
 }
 
 function _luciusLocationsUnloaded() {
-  _unloadedSaveRefused('saved locations');
+  _unloadedSaveRefused('saved locations', 'lucius-locations');
   _luciusRetryLocations();
 }
 
@@ -45402,7 +45404,7 @@ function _luciusIsTurf(surface) {
 async function _luciusLoadCache() {
   const got = await apiGetChecked(LUCIUS_CACHE_KEY);
   if (!got.ok) return null;
-  _luciusCacheLoaded = true;
+  _luciusCacheLoaded = true; _saveErrorCleared('lucius-fields', true);
   return Array.isArray(got.value) ? got.value : [];
 }
 
@@ -45414,7 +45416,7 @@ async function _luciusSaveCache(fields) {
 }
 
 function _luciusCacheUnloaded() {
-  _unloadedSaveRefused('Lucius fields');
+  _unloadedSaveRefused('Lucius fields', 'lucius-fields');
   _luciusRetryCache();
 }
 

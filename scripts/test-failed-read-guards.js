@@ -121,6 +121,8 @@ function page(SRC, L, { respond, local = null, editing = false, tab = L.tab }) {
     },
     apiPut: (key, value) => { puts.push({ key, value: JSON.parse(JSON.stringify(value)) }); },
     _showSaveError: (isAuth, msg, kept) => { banners.push({ isAuth, msg, kept }); },
+    // A list that loads takes down the banner saying it had not (not shown here).
+    _saveErrorCleared: () => {},
     _isEditing: () => editing,
     activeTab: tab,
     [L.render]: () => draws.push(L.render),
@@ -281,7 +283,7 @@ const fail503 = { status: 503, body: { error: 'Could not check your access just 
     const head = SRC.slice(SRC.search(/(document\.getElementById\('inventory-root'\)|_invRoot)\.addEventListener\('change'/));
     const beforePost = head.slice(0, head.indexOf('drPost('));
     assert(`${file}: the project picker refuses before it posts a daily row`,
-      beforePost.length > 0 && /if \(!_inventoryLoaded\) \{ _unloadedSaveRefused\('inventory entries'\); return; \}/.test(beforePost));
+      beforePost.length > 0 && /if \(!_inventoryLoaded\) \{ _unloadedSaveRefused\('inventory entries'(?:, 'inventory')?\); return; \}/.test(beforePost));
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

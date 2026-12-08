@@ -19,8 +19,9 @@
  *     of either list, +Opp files nothing in the CRM, the stored lists are as
  *     they were, and the page says why — not that the change was kept;
  *   - the reads answer again: the page reads both again by itself, without
- *     the tab being opened again, and then ＋ Save, a status change and a scan
- *     are saved, the stored entries kept, and ✕ Stale is saved as before;
+ *     the tab being opened again, and its message that they had not loaded
+ *     goes; then ＋ Save, a status change and a scan are saved, the stored
+ *     entries kept, and ✕ Stale is saved as before;
  *   - the page loaded 2 saved locations, another user stored 10 more, and the
  *     page saves a third: the server refuses it, the page shows the server's
  *     words, does not send it again, and reads the list, showing the 12 stored;
@@ -316,7 +317,6 @@ const NOT_LOADED = /have not loaded from the server, so that change was not save
     await sleep(1500);
     assert('+Opp on a field files nothing: no save is sent at all', writes(one.log, mark).length === 0, JSON.stringify(writes(one.log, mark).map(e => [e.m, e.key, e.status])));
     assert('  and the page says why', /The Lucius fields have not loaded/.test(await banner(p)), await banner(p));
-    await hideBanner(p);
     assert('the stored lists are still as they were', same(await getKey(LOC_KEY), TWO()) && same(await getKey(FIELDS_KEY), SIX()));
 
     // ── The reads answer again ───────────────────────────────────────────────
@@ -328,6 +328,7 @@ const NOT_LOADED = /have not loaded from the server, so that change was not save
     assert('the page reads both again by itself, soon: the select offers the 2 stored, the list shows the 6 stored fields',
       back, `${(await offered(p)).join(', ')} / ${(await rowsShown(p)).join(', ')}`);
     assert('  without the tab being opened again', one.log.filter(e => e.m === 'GET' && e.key === CONFIG_KEY).length === openings);
+    assert('  and the message that said the fields had not loaded is gone once they show', (await banner(p)) === '', await banner(p));
     assert('  with the statuses stored on them', await statusShown(p, 1) === 'Contacted' && await statusShown(p, 2) === 'Interested',
       `${await statusShown(p, 1)} / ${await statusShown(p, 2)}`);
     assert('  and the status line says what it shows', /^Showing 6 cached fields/.test(await statusLine(p)), await statusLine(p));

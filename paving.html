@@ -4792,14 +4792,16 @@ function _saveErrorCleared(list, loaded = false) {
 /**
  * A save refused because its list never loaded from the server. What the page
  * holds then is an empty stand-in, and saving it would replace the real list
- * with it. Nothing was kept, so the banner does not say it was. The page reads
- * the list again by itself; `list`, its key, takes the banner down once it has
- * loaded or saved (_saveErrorCleared).
+ * with it. Nothing was kept, so the banner does not say it was. `list` names a
+ * list the page reads again by itself: the banner, keyed to it, goes once it
+ * has loaded or saved (_saveErrorCleared). A list the page does not read again
+ * (no `list`) loads with the page: the banner says to reload it.
  */
 function _unloadedSaveRefused(what, list) {
   console.warn(`[${what}] not saved: not loaded from the server yet`);
   _showSaveError(false, `The ${what} have not loaded from the server, so that change was not saved. ` +
-    'The page is reading them again: make the change once they show.', false, list, true);
+    (list ? 'The page is reading them again: make the change once they show.' : 'Reload the page, then make it again.'),
+    false, list, true);
 }
 
 /**
@@ -9481,7 +9483,7 @@ async function loadProjects() {
     // The jobs these replace, for their history (_loadAndMigrateDailyRows).
     const _replaced = new Map(projectsList.map(p => [p.id, p]));
     projectsList = results;
-    _projectsLoaded = true;
+    _projectsLoaded = true; _saveErrorCleared('jobs', true);
     projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
     // Re-save recovered blobs only when the batch fetch clearly succeeded (at
     // least one blob came back). If none came back, the request itself likely
@@ -9644,7 +9646,7 @@ async function loadProjects() {
     if (_projectsLoaded || _overtaken()) return false;
     loadProjects._taken = _readNo;
     projectsList = saved;
-    _projectsLoaded = true;
+    _projectsLoaded = true; _saveErrorCleared('jobs', true);
     projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
     // Migrate to per-project blob storage; _loadAndMigrateDailyRows handles the rows
     projectsList.forEach(p => {
@@ -9691,7 +9693,7 @@ async function loadProjects() {
         console.warn('[recovery] project index was empty —', rescued.length,
           'project blob(s) still on the server; restoring and rewriting the index');
         projectsList = rescued;
-        _projectsLoaded = true;
+        _projectsLoaded = true; _saveErrorCleared('jobs', true);
         projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
         await _loadAndMigrateDailyRows();
         saveProjectIndex();
@@ -9708,7 +9710,7 @@ async function loadProjects() {
   if (_overtaken()) return false;
   loadProjects._taken = _readNo;
   projectsList = [];
-  _projectsLoaded = true;
+  _projectsLoaded = true; _saveErrorCleared('jobs', true);
   // The server has said the division has no job (a listing that failed has
   // returned above): this browser's copy says so too. Kept, it drew the
   // deleted last job at every open, and with the server out of reach showed
@@ -9947,7 +9949,7 @@ const _saveProjTimers = {};
 function saveProject(id) {
   const p = getProj(id); if (!p) return;
   // Not from this browser's copy of the job: it would go over the server's.
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   _projSaveSeq++;
   try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
   // Debounce server writes — coalesces rapid field edits into one PUT per project
@@ -10030,7 +10032,7 @@ function patchBidItem(projId, biId) {
   // Not from this browser's copy of the job (see saveProject): the server adds
   // a line it does not hold, so an edit to a line a colleague had deleted
   // since put the line back on the bid.
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   _projSaveSeq++;
   _biSavePending[biId] = projId;
   clearTimeout(_biSaveTimers[biId]);
@@ -10108,7 +10110,7 @@ function saveProjectIndex() {
 
 // Save every project blob — only used for bulk operations that touch all projects
 function saveProjects() {
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
   projectsList.forEach(p => apiPut('fct_paving_project_' + p.id, _projBlob(p)));
   saveProjectIndex();
@@ -12219,7 +12221,7 @@ function deleteProject(id) {
   // Not from this browser's copy of the job list (see saveProject): its index
   // write is skipped then, so the job's rows, files and Procurement rows went
   // but the job stayed listed, and a colleague's next load put it back.
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   const projName = (p['project-name'] || '').trim() || 'Unnamed Project';
 
   // Build modal
@@ -12301,7 +12303,7 @@ function deleteDailyRowsBySubCode(costCode, subCode) {
   // Not from this browser's copy of the jobs (see deleteProject): the rows'
   // DELETE went, the bid lines' half was refused with saveProject, and the
   // banner said nothing had been saved.
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
+  if (!_projectsLoaded) { _unloadedSaveRefused('jobs', 'jobs'); return; }
   // costCode is ignored — always operate cross-code by sub code name only
   let dailyCount = 0, dailyProjCount = 0;
   projectsList.forEach(p => {
@@ -16273,7 +16275,7 @@ async function _readLists() {
   // object only adds the description the document folders label themselves with.
   lists.cost_codes = (lists.cost_codes || []).map(c => typeof c === 'string'
     ? { value: c, description: '' } : { value: '', description: '', ...c });
-  _listsLoaded = true;
+  _listsLoaded = true; _saveErrorCleared('lists', true);
 }
 
 // After a failed first read: try again soon, then less often. The 60-second
@@ -16337,7 +16339,7 @@ function costCodeLabel(code, fallback) {
 let _listsSaving = Promise.resolve();
 function saveLists() {
   // The lists on this page are the empty defaults, not the division's.
-  if (!_listsLoaded) { _unloadedSaveRefused('employee, equipment and supplier lists'); return; }
+  if (!_listsLoaded) { _unloadedSaveRefused('employee, equipment and supplier lists', 'lists'); return; }
   const saving = apiPut('fct_paving_lists', lists);
   _listsSaving = _listsSaving.then(() => saving);
 }
@@ -21078,10 +21080,10 @@ async function loadCostRows() {
     } catch {}
   }
   costRows = Array.isArray(saved) ? saved : [];
-  _costRowsLoaded = true;
+  _costRowsLoaded = true; _saveErrorCleared('cost-rows', true);
 }
 function saveCostRows() {
-  if (!_costRowsLoaded) { _unloadedSaveRefused('cost rows'); return; }
+  if (!_costRowsLoaded) { _unloadedSaveRefused('cost rows', 'cost-rows'); return; }
   apiPut('fct_paving_cost_rows', costRows);
 }
 
@@ -31038,14 +31040,14 @@ const _bootReady = (async () => {
     if (!got.ok) return;
     const incoming = Array.isArray(got.value) ? got.value : [];
     // Still a successful read, so it completes a first load that failed.
-    if (JSON.stringify(incoming) === JSON.stringify(costRows)) { _costRowsLoaded = true; return; }
+    if (JSON.stringify(incoming) === JSON.stringify(costRows)) { _costRowsLoaded = true; _saveErrorCleared('cost-rows', true); return; }
     // Don't overwrite the in-memory array while the user is typing — the
     // next save would otherwise echo this polled snapshot back to the
     // server, wiping any pending edits. Skip the whole cycle; the next
     // poll (or a focus change) will pick it up.
     if (_isEditing()) return;
     costRows = incoming;
-    _costRowsLoaded = true;
+    _costRowsLoaded = true; _saveErrorCleared('cost-rows', true);
     if (activeTab === 'cost') renderCostTable();
   }
 

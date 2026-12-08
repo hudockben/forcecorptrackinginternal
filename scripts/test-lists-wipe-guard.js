@@ -118,6 +118,8 @@ function page({ respond, local = null, focused = null, tab = 'info', src = SRC, 
     localStorage: { getItem: k => (local && k === key ? JSON.stringify(local) : null) },
     apiPut: (key, value) => { puts.push({ key, value: JSON.parse(JSON.stringify(value)) }); },
     _showSaveError: (isAuth, msg, kept) => { banners.push({ isAuth, msg, kept }); },
+    // A list that loads takes down the banner saying it had not (not shown here).
+    _saveErrorCleared: () => {},
     _fctSessionOver: () => false,
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     document: {
