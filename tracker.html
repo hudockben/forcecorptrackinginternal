@@ -12333,9 +12333,10 @@ async function loadCrmCompanies() { await _crmLoadList('companies'); }
 // landed since. The change it carried is on the page and may not be stored;
 // the next save that lands carries it. `refusal`: the server's words for a
 // save it refused as a wipe. That change is not on the page either: the list
-// is read again over it (_crmPutOpts). A "Replace all" is not made while
-// either holds (_crmCommitUpload): it keeps the schools as stored, so the
-// change would not be in it.
+// is read again over it (_crmPutOpts), which also drops a change whose save
+// had failed before it, so a refusal leaves `unsaved` as it was. A "Replace
+// all" is not made while either holds (_crmCommitUpload): it keeps the
+// schools as stored, so the change would not be in it.
 const _crmCosSave = { busy: false, again: false, sent: 0, force: false, current: null, unsaved: false, refusal: null };
 
 function saveCrmCompanies(opts) {
@@ -12363,7 +12364,7 @@ function saveCrmCompanies(opts) {
   // it has been sent.
   _crmCosSave.current = Promise.resolve(apiPut('fct_crm_companies', crmCompanies, put))
     .catch(() => false)
-    .then(ok => { _crmCosSave.unsaved = !ok && !refused; })
+    .then(ok => { if (!refused) _crmCosSave.unsaved = !ok; })
     .finally(() => {
       _crmCosSave.busy = false;
       if (_crmCosSave.again) saveCrmCompanies();

@@ -58,7 +58,12 @@
  *   (n) an import whose own save failed, asked for again: as (e); once
  *       reloaded it is made, and the school the file brings is stored once;
  *   (p) a school added here whose saves failed, then an edit whose save
- *       lands, carrying it: the import is made, and keeps the school, once.
+ *       lands, carrying it: the import is made, and keeps the school, once;
+ *   (q) a school added here whose saves failed, then an edit from this tab,
+ *       which is behind, refused as a wipe: the list read again over the
+ *       page drops the school too, and the refusal does not count as a save
+ *       that landed: as (e). The import used to be made without the school,
+ *       and nothing said so.
  *
  * After any of these the import used to be made, and the page then guessed
  * which change made here it had left out. It told people to make again a
@@ -713,6 +718,34 @@ async function importMade(o, text = FILE) {
         brief(sent) + ' ' + JSON.stringify(st.map(c => c.company_name)));
       assert('  nothing says the import was not made', !(await banner(o)).includes('The import was'), await banner(o));
       assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
+    });
+
+    // ── (q) ───────────────────────────────────────────────────────────────────
+    console.log('\n[tracker.html: a school added here whose saves failed, then an edit refused from a tab that is behind, then Replace all]');
+    await section('(q)', async () => {
+      const o = await readThenColleague();
+      o.ctl.failPuts = 99;
+      let from = o.log.length;
+      const id = await addSchool(o, 'Bradford Area HS');
+      await quiet(o.log, 1000);
+      o.ctl.failPuts = 0;
+      assert('(control) the school\'s saves failed (500)', putsOf(o, from).length >= 1 && putsOf(o, from).every(e => e.status === 500),
+        brief(putsOf(o, from)));
+      from = o.log.length;
+      const cell = o.page.locator('#crm-companies-root input[data-crm-id="C2"][data-crm-field="company_name"]');
+      await cell.fill('Co 2 Renamed');
+      await cell.blur();
+      await until(() => putsOf(o, from).some(e => e.status === 409), 6000);
+      assert('(control) the edit\'s save is refused (409): it would have erased the 8 schools the colleague stored',
+        putsOf(o, from).some(e => e.status === 409), brief(putsOf(o, from)));
+      assert('(control) the page reads the list again: the 12 stored, without the school added here',
+        await until(async () => (await held(o)).length === 12, 8000) && !(await held(o)).some(c => c.id === id),
+        JSON.stringify((await held(o)).map(c => c.name)));
+      await quiet(o.log, 1000);
+      await importStopped(o, '(q)');
+      assert('no page errors', o.errors.length === 0, o.errors.join(' | '));
+      const st = await reloadAndImport('(q)');
+      assert('  stored: the file\'s 2 companies and the 9 schools', FILE_PLUS(st, idsOf(ADDED)), JSON.stringify(st.map(c => c.company_name)));
     });
   } finally {
     await cleanUp().catch(() => {});
