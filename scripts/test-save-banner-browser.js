@@ -30,8 +30,15 @@
  *     there are none, no longer that they could not be loaded;
  *   - a trucking save answered 503 shows the server's words as they are, not
  *     that the edit was kept; one that never reached the server says the
- *     change was not saved, to make it again; the next trucking save that
- *     lands takes the banner down;
+ *     change may not have been saved, to look once the entries show and make
+ *     it again if it is not there. Either way the page reads the entries
+ *     again and shows what is stored, and the next save sends only that and
+ *     the new change: a change made again as the banner says is not stored
+ *     twice. The next trucking save that lands takes the banner down;
+ *   - a trucking save that fails while an earlier one is on its way: the page
+ *     reads the entries again only once the earlier one is answered, so it
+ *     shows what that stored, and the banner stays, since the change that
+ *     failed is still not stored;
  *   - a refused save's banner stays while the page reads the list again, and
  *     goes when that list's next save lands;
  *   - the first trucking read slow, another read the page waits for as it
@@ -201,17 +208,25 @@ function hold(ctl, key) {
   ctl.held[key] = new Promise(r => { release = r; });
   return () => { delete ctl.held[key]; release(); };
 }
+/** The next save of `key` handled only once the function returned is called. */
+function holdPut(ctl, key) {
+  let release;
+  ctl.heldPut = ctl.heldPut || {};
+  ctl.heldPut[key] = new Promise(r => { release = r; });
+  return () => release();
+}
 /**
  * The page opened. `ctl`, changed by the test as it goes, keyed by 'trucking'
  * for the trucking entries and by data key otherwise: `fail`, reads answered
- * 503; `held`, reads answered only once released (hold); `answerPut`, saves
- * answered so instead of stored; `dropPut`, the next save never reaching the
- * server. `wait` false: returned as soon as the page is open, not once it has
+ * 503; `held`, reads answered only once released (hold); `heldPut`, the next
+ * save handled only once released (holdPut); `answerPut`, saves answered so
+ * instead of stored; `dropPut`, the next save never reaching the server. `wait` false: returned as soon as the page is open, not once it has
  * loaded.
  */
 async function openPage(file, cfg, ctl, wait = true) {
   ctl.fail = ctl.fail || new Set();
   ctl.held = ctl.held || {};
+  ctl.heldPut = ctl.heldPut || {};
   ctl.answerPut = ctl.answerPut || {};
   ctl.dropPut = ctl.dropPut || new Set();
   const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US' });
@@ -240,6 +255,7 @@ async function openPage(file, cfg, ctl, wait = true) {
       log.push(e);
       if (m === 'GET' && ctl.fail.has(key)) { e.status = 503; e.done = Date.now(); return json({ error: 'Database error', detail: 'test: this read fails' }, 503); }
       if (m === 'GET' && ctl.held[key]) await ctl.held[key];
+      if (m === 'PUT' && ctl.heldPut[key]) { const h = ctl.heldPut[key]; delete ctl.heldPut[key]; await h; }
       if (m === 'PUT' && ctl.dropPut.has(key)) { ctl.dropPut.delete(key); e.status = -1; e.done = Date.now(); return route.abort('failed').catch(() => {}); }
       if (m === 'PUT' && ctl.answerPut[key]) { const a = ctl.answerPut[key]; e.status = a.status; e.answer = a.body; e.done = Date.now(); return json(a.body, a.status); }
       const out = await viaHandler(key === 'trucking' ? H.trucking : H.data, route, key === 'trucking' ? q : { ...q, key }, headers);
@@ -275,7 +291,8 @@ const dismiss = page => page.evaluate(() => { const b = document.getElementById(
 const puts = (log, key, since = 0) => log.slice(since).filter(e => e.m === 'PUT' && e.key === key);
 const readOk = (log, key, since = 0) => log.slice(since).some(e => e.m === 'GET' && e.key === key && e.status === 200);
 const notLoaded = what => `⚠ The ${what} have not loaded from the server, so that change was not saved. The page is reading them again: make the change once they show.`;
-const NOT_SAVED = '⚠ The trucking change was not saved to the server. Make it again.';
+const NOT_SAVED = '⚠ The trucking change may not have been saved to the server. '
+  + 'The page is reading the entries again: if the change is not there once they show, make it again.';
 const TR_FAILED = 'The trucking entries could not be loaded from the server. The page is trying again.';
 const TR_LOADING = 'Loading trucking entries…';
 
@@ -412,10 +429,14 @@ async function emptyOnPoll(file, cfg) {
 
 /**
  * A loaded list: a trucking save answered 503, then one that never reaches
- * the server, then one that lands.
+ * the server, then one that lands. Neither entry whose save failed stays in
+ * the page's list: the page reads the entries again and shows the stored, so
+ * the next save does not send them, and an entry made again as the banner
+ * says is not stored twice.
  */
 async function truckingSaveFails(file, cfg) {
   console.log(`\n[${file}: trucking saves that fail, then one that lands]`);
+  const TK = 'fct_trucking:' + cfg.division;
   await seed(cfg, [TR('t1', 1), TR('t2', 2)]);
   const ctl = {};
   const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
@@ -423,21 +444,87 @@ async function truckingSaveFails(file, cfg) {
     await openTab(page, 'trucking');
     await page.waitForSelector(ADD_TR, { timeout: 10000 });
     ctl.answerPut.trucking = UNCHECKED;
+    let mark = log.length;
     let sent = await addTrucking(page, log);
     delete ctl.answerPut.trucking;
     assert('(control) the save is answered 503, as the server answers one it could not check', sent.length === 1 && sent[0].status === 503, JSON.stringify(sent.map(e => e.status)));
     assert('… and the banner shows the server\'s words as they are, not that the edit was kept',
       await banner(page) === '⚠ ' + UNCHECKED.body.detail, await banner(page));
+    assert('… the page reads the entries again and shows the 2 stored, not the entry that was not saved',
+      await until(async () => readOk(log, 'trucking', mark) && (await trShown(page)).length === 2, 8000), JSON.stringify(await trShown(page)));
     if (!cfg.full) return;
     ctl.dropPut.add('trucking');
+    mark = log.length;
     sent = await addTrucking(page, log);
     assert('(control) the next save never reaches the server', sent.length === 1 && sent[0].status === -1, JSON.stringify(sent.map(e => e.status)));
-    assert('… and the banner says the change was not saved, to make it again', await banner(page) === NOT_SAVED, await banner(page));
+    assert('… and the banner says the change may not have been saved: look once the entries show, and make it again if it is not there',
+      await banner(page) === NOT_SAVED, await banner(page));
+    assert('… the page reads the entries again and shows the 2 stored',
+      await until(async () => readOk(log, 'trucking', mark) && (await trShown(page)).length === 2, 8000), JSON.stringify(await trShown(page)));
+    assert('… and the banner stays', await banner(page) === NOT_SAVED, await banner(page));
     sent = await addTrucking(page, log);
-    assert('the next trucking save lands', sent.length === 1 && sent[0].status === 200, JSON.stringify(sent.map(e => [e.status, e.answer])));
+    assert('the entry made again: its save lands', sent.length === 1 && sent[0].status === 200, JSON.stringify(sent.map(e => [e.status, e.answer])));
     assert('… and the banner is gone', await until(async () => (await banner(page)) === '', 3000), await banner(page));
+    const st = await getKey(TK);
+    assert('… stored: the 2 entries and the one made again, nothing of the two saves that failed',
+      Array.isArray(st) && st.length === 3 && ['t1', 't2'].every(id => st.some(e => e.id === id)), JSON.stringify((st || []).map(e => e.id)));
     assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
   } finally {
+    await ctx.close();
+  }
+}
+
+/**
+ * A trucking save on its way when the next one fails: the page reads the
+ * entries again only once the first is answered, so it shows what that one
+ * stored; the banner stays, since the second change is still not stored.
+ */
+async function truckingSaveFailsBesideOne(file, cfg) {
+  console.log(`\n[${file}: a trucking save fails while an earlier one is on its way]`);
+  const TK = 'fct_trucking:' + cfg.division;
+  await seed(cfg, [TR('t1', 1), TR('t2', 2)]);
+  const ctl = {};
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+  let release = () => {};
+  try {
+    await openTab(page, 'trucking');
+    await page.waitForSelector(ADD_TR, { timeout: 10000 });
+    release = holdPut(ctl, 'trucking');
+    let mark = log.length;
+    await page.click(ADD_TR);
+    await until(() => puts(log, 'trucking', mark).length === 1, 5000);
+    const first = puts(log, 'trucking', mark)[0] || {};
+    const withA = await trShown(page);
+    const a = withA.find(id => id !== 't1' && id !== 't2');
+    ctl.dropPut.add('trucking');
+    await page.click(ADD_TR);
+    await until(() => puts(log, 'trucking', mark).some(e => e.status === -1), 5000);
+    const b = (await trShown(page)).find(id => !withA.includes(id));
+    assert('(control) the first save is on its way, the second never reaches the server',
+      puts(log, 'trucking', mark).map(e => e.status).join() === '0,-1' && !!a && !!b, JSON.stringify(puts(log, 'trucking', mark).map(e => e.status)));
+    assert('… the banner says the change may not have been saved', await until(async () => (await banner(page)) === NOT_SAVED, 3000), await banner(page));
+    const readMark = log.length;
+    await sleep(3000);   // the page's first retry is 2 s after the failure
+    assert('… and while the first save is on its way the page does not read the entries',
+      !log.slice(readMark).some(e => e.m === 'GET' && e.key === 'trucking'), JSON.stringify(log.slice(readMark).map(e => [e.m, e.key, e.status])));
+    mark = log.length;
+    release();
+    assert('the first save lands', await until(() => first.status === 200, 8000), String(first.status));
+    assert('… then the page reads the entries and shows the 3 stored, the first change with them and not the second',
+      await until(async () => readOk(log, 'trucking', mark) && (await trShown(page)).length === 3, 8000)
+      && (await trShown(page)).includes(a) && !(await trShown(page)).includes(b), JSON.stringify(await trShown(page)));
+    await sleep(500);
+    assert('… and the banner stays: the second change is still not stored', await banner(page) === NOT_SAVED, await banner(page));
+    const sent = await addTrucking(page, log);
+    assert('the second entry made again: its save lands, and the banner is gone', sent.length === 1 && sent[0].status === 200
+      && await until(async () => (await banner(page)) === '', 3000), JSON.stringify([sent.map(e => e.status), await banner(page)]));
+    const st = await getKey(TK);
+    assert('… stored: the 2 entries, the first change and the one made again, and not the entry whose save failed',
+      Array.isArray(st) && st.length === 4 && ['t1', 't2', a].every(id => st.some(e => e.id === id)) && !st.some(e => e.id === b),
+      JSON.stringify((st || []).map(e => e.id)));
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    release();
     await ctx.close();
   }
 }
@@ -515,7 +602,7 @@ async function slowFirstRead(file, cfg) {
     for (const [file, cfg] of Object.entries(PAGES)) {
       if (ONLY.length && !ONLY.includes(file)) continue;
       const scenarios = cfg.full
-        ? [truckingRetry, bannerPerList, emptyOnPoll, truckingSaveFails, refusalStays, slowFirstRead]
+        ? [truckingRetry, bannerPerList, emptyOnPoll, truckingSaveFails, truckingSaveFailsBesideOne, refusalStays, slowFirstRead]
         : [truckingRetry, bannerPerList, truckingSaveFails, slowFirstRead];
       for (const scenario of scenarios) {
         try { await scenario(file, cfg); }
