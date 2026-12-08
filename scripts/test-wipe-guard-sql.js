@@ -40,7 +40,9 @@
  *   - those entries still count toward the size floors, so a small list
  *     holding some of them — an owner with a rate beside one without, five
  *     recent touches beside two old ones — is still guarded against a tab
- *     that had not read it, the loss counted in what counts;
+ *     that had not read it, the loss counted in what counts; and since a
+ *     CRM log is only ever added to, a save keeping none of even one recent
+ *     entry is refused there (other lists keep the 2-entry floor);
  *   - ?force=1 and a baseUpdatedAt that matches let a deliberate replace
  *     through; a stale base is still answered Conflict;
  *   - a merge (PATCH) that would wipe is refused too;
@@ -497,7 +499,29 @@ async function cleanUp() {
       const keepsOne = [one, entry(`${key}-b2`, ago(0))];
       assert(`${noun}: the same log, the page's own save holding the 1: saved`,
         ok(await put(key, keepsOne)) && same(await stored(key), keepsOne));
+      // A log is only ever added to: a save that keeps none of even one
+      // recent entry is from a tab without it. Here a colleague's save aged
+      // the old ones out, and their call is all that is stored.
+      const theirs = [entry(`${key}-theirs`, ago(0, 2))];
+      await seed(key, theirs);
+      const staleOne = await put(key, [entry(`${key}-mine`, ago(0))]);
+      assert(`${noun}: a colleague's one recent entry alone, a save from a copy without it: refused`,
+        isWipe(staleOne) && same(staleOne.body.wipe, { stored: 1, kept: 0, added: 1 }), JSON.stringify(staleOne));
+      assert('  stored as it was', same(await stored(key), theirs));
+      const withTheirs = [...theirs, entry(`${key}-mine2`, ago(0))];
+      assert(`${noun}: the same, from the page that holds it: saved`, ok(await put(key, withTheirs)) && same(await stored(key), withTheirs));
+      await seed(key, []);
+      assert(`${noun}: the first entry of an empty log: saved`, ok(await put(key, [entry(`${key}-first`, ago(0))])));
     }
+    assert('a one-entry refusal on a log names it: "erased 1 saved logged touches"',
+      await (async () => {
+        await seed('fct_crm_touches', [touch('only', ago(1))]);
+        const r = await put('fct_crm_touches', [touch('n1', ago(0))]);
+        return /erased 1 saved logged touches that/.test(r.body && r.body.detail);
+      })());
+    await seed('fct_crm_people', [person(1)]);
+    assert('the other CRM lists keep the 2-entry floor: one contact, a save without it, saved',
+      ok(await put('fct_crm_people', [person(2)])));
 
     console.log('\n[a deliberate replace goes through with ?force=1 or a base that matches]');
     await seed('fct_crm_people', people(12));

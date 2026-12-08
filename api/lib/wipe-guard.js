@@ -182,7 +182,11 @@ function royaltyOwners(v) {
  * age here is 2 days short of the page's, so a computer whose clock runs up
  * to 2 days ahead of the server's drops only entries not counted here. An
  * entry whose time cannot be read counts. Old entries still hold a small log
- * above the floors (floorAll, above).
+ * above the floors (floorAll, above). And a log loses nothing else: entries
+ * are only ever added, so a save that keeps none of even one recent entry is
+ * from a tab that does not have it (minReplace 1) — after a save aged the rest
+ * out, a colleague's call is all that is stored, and a tab whose copy is from
+ * before it would otherwise erase it.
  */
 function crmLog(days) {
   return v => {
@@ -213,8 +217,8 @@ function crmNoun(k) {
 const SPECS = [
   { test: k => /^fct_(?:paving_|kiewit_)?crm_(people|companies|opportunities|fields)$/.test(k),
     what: crmNoun, entries: topArray },
-  { test: k => /^fct_(?:paving_|kiewit_)?crm_touches$/.test(k),    what: crmNoun, entries: crmLog(730 - 2), floorAll: true },
-  { test: k => /^fct_(?:paving_|kiewit_)?crm_status_log$/.test(k), what: crmNoun, entries: crmLog(400 - 2), floorAll: true },
+  { test: k => /^fct_(?:paving_|kiewit_)?crm_touches$/.test(k),    what: crmNoun, entries: crmLog(730 - 2), floorAll: true, minReplace: 1 },
+  { test: k => /^fct_(?:paving_|kiewit_)?crm_status_log$/.test(k), what: crmNoun, entries: crmLog(400 - 2), floorAll: true, minReplace: 1 },
   { test: k => /^fct_(?:kiewit_)?conschedule_templates$/.test(k),
     what: () => 'schedule templates', entries: topArray, minReplace: 1 },
   { test: k => /^fct_(?:kiewit_)?conschedule_[a-zA-Z0-9_-]+$/.test(k) && !/_templates$/.test(k),
