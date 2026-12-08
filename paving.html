@@ -24831,7 +24831,11 @@ function _soeSetUnit(costCode, subCode, newUnit) {
   // saved anyway were left out of step with the units. A change whose save
   // failed is carried by the next save of the units: the one that lands brings
   // the bid lines of every change it carried in line with the unit it stored.
-  _soeUnitsWaiting.set(key, { costCode, subCode, n: ++_soeUnitChange });
+  // Not a change the units it stored no longer hold: the poll, or the read
+  // after a refused save, put the stored units back over it, so it was never
+  // stored, and its bid lines keep their unit. Carried as the unit stored for
+  // it, it emptied the unit of every bid line on that code.
+  _soeUnitsWaiting.set(key, { costCode, subCode, unit: newUnit || '', n: ++_soeUnitChange });
   const carried = [..._soeUnitsWaiting];
   const units = Object.assign({}, soeUnitOverrides);
   saveSoeUnitOverrides().then(saved => {
@@ -24839,11 +24843,12 @@ function _soeSetUnit(costCode, subCode, newUnit) {
     const jobs = new Set();
     carried.forEach(([k, w]) => {
       if (_soeUnitsWaiting.get(k) === w) _soeUnitsWaiting.delete(k);
+      const unit = units[k] || '';
+      if (unit !== w.unit) return;
       // A later change of the same unit already in line (its save answered
       // first): this older one is not put back over it.
       if ((_soeUnitsInLine.get(k) || 0) >= w.n) return;
       _soeUnitsInLine.set(k, w.n);
-      const unit = units[k] || '';
       // Also propagate to any existing bid items so they stay in sync
       projectsList.forEach(p => {
         (p.bidItems || []).forEach(bi => {

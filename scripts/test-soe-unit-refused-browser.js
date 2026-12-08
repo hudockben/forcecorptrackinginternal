@@ -25,7 +25,11 @@
  *     the same unit set once the server answers is saved, the jobs with it;
  *   - a unit whose saves failed on the network, carried by the save of the
  *     next unit set: once that lands, the jobs' bid lines take both units,
- *     not only the one just set.
+ *     not only the one just set;
+ *   - a unit whose saves failed, put back by the poll (or refused, and put
+ *     back by the read that follows), then another unit set: the first
+ *     code's bid lines keep their unit. Carried as the unit stored for it —
+ *     none — that change emptied them.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -409,13 +413,65 @@ async function failedThenCarried(file, cfg) {
   }
 }
 
+async function failedThenPutBack(file, cfg) {
+  for (const how of ['poll', 'refused']) {
+    console.log(`\n[${file}: a unit whose saves ${how === 'poll' ? 'failed, put back by the poll' : 'were refused, put back by the read that follows'}; then another unit set]`);
+    const P = cfg.prefix, KU = P + 'soe_units';
+    await seed(cfg, U2);
+    const ctl = {};
+    const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+    try {
+      await openSoe(page);
+      let mark = log.length;
+      if (how === 'poll') {
+        ctl.dropPut[KU] = true;
+        await setUnit(page, 'Turf', 'Install', 'CY');
+        await unitSettled(log, KU, mark);
+        delete ctl.dropPut[KU];
+        // The minute's poll (run by hand here) puts back the units stored.
+        const stored = await getKey(KU);
+        await page.evaluate(u => { soeUnitOverrides = u; renderScaleOfEconomy(); }, stored);
+      } else {
+        // Ten more units stored meanwhile: the tab's save is refused as a
+        // wipe, and the page reads the 12.
+        const U12 = Object.assign({}, U2);
+        for (let k = 1; k <= 10; k++) U12['Extra||K' + k] = 'EA';
+        await putKey(KU, U12);
+        await setUnit(page, 'Turf', 'Install', 'CY');
+        await unitSettled(log, KU, mark);
+        await until(() => page.evaluate(() => Object.keys(soeUnitOverrides).length).then(n => n === 12), 5000);
+      }
+      await sleep(300);
+      assert('(control) CY is not stored, no job is saved, and the table shows Turf / Install in SF again',
+        !('Turf||Install' in (await getKey(KU))) && jobSaves(log, P, mark).length === 0 && await unitShown(page, 'Turf', 'Install') === 'SF',
+        JSON.stringify([await getKey(KU), jobSaves(log, P, mark).map(e => [e.key, e.status]), await unitShown(page, 'Turf', 'Install')]));
+      mark = log.length;
+      await setUnit(page, 'Base', 'Stone', 'TN');
+      await unitSettled(log, KU, mark);
+      const after = await getKey(KU);
+      assert('the next unit set (TN) is saved, and nothing for Turf / Install with it', puts(log, KU, mark).length >= 1 && puts(log, KU, mark).every(e => e.status === 200)
+        && after['Base||Stone'] === 'TN' && !('Turf||Install' in after), JSON.stringify([puts(log, KU, mark).map(e => e.status), after]));
+      await until(async () => JSON.stringify(await storedBidUnits(P, 'Base', 'Stone')) === '["TN","TN"]', 5000);
+      assert('… the jobs\' bid lines take TN', JSON.stringify(await storedBidUnits(P, 'Base', 'Stone')) === '["TN","TN"]',
+        JSON.stringify(await storedBidUnits(P, 'Base', 'Stone')));
+      assert('… and the Turf / Install bid lines keep their unit (SF), stored and on the page',
+        JSON.stringify(await storedBidUnits(P, 'Turf', 'Install')) === '["SF","SF"]' && JSON.stringify(await heldBidUnits(page, 'Turf', 'Install')) === '["SF","SF"]',
+        JSON.stringify([await storedBidUnits(P, 'Turf', 'Install'), await heldBidUnits(page, 'Turf', 'Install')]));
+      const odd = errors.filter(m => !KNOWN_ERROR.test(m));
+      assert('no error on the page', odd.length === 0, [...new Set(odd)].join(' | '));
+    } finally {
+      await ctx.close();
+    }
+  }
+}
+
 (async () => {
   BASE = await new Promise(r => server.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + server.address().port)));
   browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
   try {
     for (const [file, cfg] of Object.entries(PAGES)) {
       if (ONLY.length && !ONLY.includes(file)) continue;
-      for (const scenario of cfg.full ? [staleUnits, uncheckedUnits, failedThenCarried] : [staleUnits, failedThenCarried]) {
+      for (const scenario of cfg.full ? [staleUnits, uncheckedUnits, failedThenCarried, failedThenPutBack] : [staleUnits, failedThenCarried, failedThenPutBack]) {
         try { await scenario(file, cfg); }
         catch (err) { failed++; console.error(`  ✗ ${file}: the scenario stopped: ${String(err && err.message || err).split('\n')[0]}`); }
       }
