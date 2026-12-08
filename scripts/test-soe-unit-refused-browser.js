@@ -21,7 +21,7 @@
  *     the 12 again, and goes once the same unit, set again, is saved — the
  *     jobs' bid lines with it;
  *   - (Turf) a unit save the server could not check (503): the banner shows
- *     its words as they are, not that the edit was kept, and no job is saved;
+ *     its words and that the edits are kept, and no job is saved;
  *     the same unit set once the server answers is saved, the jobs with it;
  *   - a unit whose saves failed on the network, carried by the save of the
  *     next unit set: once that lands, the jobs' bid lines take both units,
@@ -350,7 +350,7 @@ async function uncheckedUnits(file, cfg) {
     await unitSettled(log, KU, mark);
     assert('(control) the unit\'s saves are answered 503', puts(log, KU, mark).length >= 1 && puts(log, KU, mark).every(e => e.status === 503),
       JSON.stringify(puts(log, KU, mark).map(e => e.status)));
-    assert('the banner shows the server\'s words as they are, not that the edit was kept', await banner(page) === '⚠ ' + UNCHECKED.body.detail, await banner(page));
+    assert('the banner shows the server\'s words, and that the edits are kept', await banner(page) === '⚠ ' + UNCHECKED.body.detail + ' Your edits are kept locally.', await banner(page));
     assert('no job is saved', jobSaves(log, P, mark).length === 0, JSON.stringify(jobSaves(log, P, mark).map(e => [e.key, e.status])));
     assert('… each job\'s stored bid line keeps its unit (TON)', JSON.stringify(await storedBidUnits(P, 'Base', 'Stone')) === '["TON","TON"]',
       JSON.stringify(await storedBidUnits(P, 'Base', 'Stone')));

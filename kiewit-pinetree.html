@@ -4758,11 +4758,14 @@ function apiPut(key, value, opts = {}) {
     }
     // 503 with a reason: the server could not check the save against what
     // is stored, so it saved nothing (api/lib/wipe-guard.js). Its words say
-    // so, and the banner does not add that the edit was kept.
+    // so, and the banner adds that the edits are kept: the change is still on
+    // the page, and the next save of the list carries it. Without that, the
+    // server's "Try again" read as "make the change again", and a change made
+    // again could be stored twice.
     if (r.status === 503) {
       let detail = null;
       try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
-      if (detail) { _showSaveError(false, detail, false, key); return false; }
+      if (detail) { _showSaveError(false, detail, true, key); return false; }
     }
     _showSaveError(r.status === 401);
     return false;
@@ -8036,11 +8039,13 @@ function saveTruckingEntries() {
       return;
     }
     // 503 with a reason: the server could not check the save against what is
-    // stored, so it saved nothing (api/lib/wipe-guard.js), and its words say so.
+    // stored, so it saved nothing (api/lib/wipe-guard.js). Its words say so,
+    // and the banner adds that the edits are kept: the entry is still in the
+    // list, and the next save carries it. Made again, it was stored twice.
     if (r.status === 503) {
       let detail = null;
       try { const j = await r.json(); if (j && j.error === 'Unavailable' && j.detail) detail = j.detail; } catch {}
-      if (detail) { _showSaveError(false, detail, false, 'trucking'); return; }
+      if (detail) { _showSaveError(false, detail, true, 'trucking'); return; }
     }
     if (r.status === 401) _showSaveError(true, null, false, 'trucking');
     else _showSaveError(false, null, true, 'trucking');
@@ -33681,9 +33686,10 @@ function _csPut(projId, data, base) {
       _showSaveError(false, j.detail || 'That change was not saved.', false, _csKey(projId));
       if (_csProjId === projId) _csLoadJob(projId);
     } else if (r.status === 503 && j && j.error === 'Unavailable' && j.detail) {
-      // The server could not check the save, so it saved nothing. Shown; the
-      // next edit sends the schedule again, as after any failed save.
-      _showSaveError(false, j.detail, false, _csKey(projId));
+      // The server could not check the save, so it saved nothing. Shown, with
+      // the edits kept: the next edit sends the schedule again, as after any
+      // failed save, so a task made again would be there twice.
+      _showSaveError(false, j.detail, true, _csKey(projId));
     }
     return false;
   }).catch(e => { _csSetSaveInd('error'); console.warn('[CS] save error', e.message); return false; });
