@@ -32,6 +32,16 @@
  * board when it failed, an edit or a delete is the wipe too: requireAdd is
  * off there, and those screens remove entries one at a time.
  *
+ * Where the entries that do not count are ones every page drops of its own
+ * accord as it saves (`floorAll`: a CRM log's old entries, royalty owners
+ * with no rate), they still count toward minReplace and minHalf, as they did
+ * before they stopped counting: a page that read the list had them too.
+ * Without them, a small list — one owner with a rate beside one without, five
+ * recent touches beside two old ones — fell under the floors, and a tab that
+ * had not read it could erase what counts. What a save would lose is still
+ * counted only in entries that count, and a list with none to lose is never
+ * refused.
+ *
  * Entries are told apart by their `id`. One stored without an id is matched
  * by everything else it holds, which also matches an entry whose id a page
  * minted at load, or a contact re-imported with a new id but the same fields.
@@ -154,7 +164,8 @@ function ownRowsOf(prefix) {
  * read (normalizeOwners: neither above 0 once rounded to four places; none,
  * or not a number, is 0). Counted, those owners made every later add look
  * like a page that had not read the list, and it was refused for good:
- * reloading drops them again. So they are not counted as stored.
+ * reloading drops them again. So they are not counted as stored, though they
+ * still hold a small list above the floors (floorAll, above).
  */
 function royaltyOwners(v) {
   const set = n => Number.isFinite(n) && Math.round(n * 10000) > 0;
@@ -170,7 +181,8 @@ function royaltyOwners(v) {
  * it was refused from every tab, every time, and reloading did not help. The
  * age here is 2 days short of the page's, so a computer whose clock runs up
  * to 2 days ahead of the server's drops only entries not counted here. An
- * entry whose time cannot be read counts.
+ * entry whose time cannot be read counts. Old entries still hold a small log
+ * above the floors (floorAll, above).
  */
 function crmLog(days) {
   return v => {
@@ -195,13 +207,14 @@ function crmNoun(k) {
 /**
  * The lists guarded, by key (without the company prefix). `what` names the
  * entries for the message, which puts "saved" before it. Defaults:
- * minReplace 2, minHalf 6, requireAdd.
+ * minReplace 2, minHalf 6, requireAdd; floorAll off (a construction
+ * schedule's empty rows, for one, are no more than a placeholder).
  */
 const SPECS = [
   { test: k => /^fct_(?:paving_|kiewit_)?crm_(people|companies|opportunities|fields)$/.test(k),
     what: crmNoun, entries: topArray },
-  { test: k => /^fct_(?:paving_|kiewit_)?crm_touches$/.test(k),    what: crmNoun, entries: crmLog(730 - 2) },
-  { test: k => /^fct_(?:paving_|kiewit_)?crm_status_log$/.test(k), what: crmNoun, entries: crmLog(400 - 2) },
+  { test: k => /^fct_(?:paving_|kiewit_)?crm_touches$/.test(k),    what: crmNoun, entries: crmLog(730 - 2), floorAll: true },
+  { test: k => /^fct_(?:paving_|kiewit_)?crm_status_log$/.test(k), what: crmNoun, entries: crmLog(400 - 2), floorAll: true },
   { test: k => /^fct_(?:kiewit_)?conschedule_templates$/.test(k),
     what: () => 'schedule templates', entries: topArray, minReplace: 1 },
   { test: k => /^fct_(?:kiewit_)?conschedule_[a-zA-Z0-9_-]+$/.test(k) && !/_templates$/.test(k),
@@ -215,7 +228,7 @@ const SPECS = [
   { test: k => k === 'fct_quarry_crushing', what: () => 'crushing entries', entries: ownRowsOf('tsq-') },
   { test: k => k === 'fct_quarry_inventory', what: () => 'inventory entries', entries: arraysIn(['openings', 'adjustments']) },
   { test: k => k === 'fct_quarry_lists',    what: () => 'list items',       entries: arraysIn(null) },
-  { test: k => k === 'fct_quarry_royalty',  what: () => 'royalty owners',   entries: royaltyOwners },
+  { test: k => k === 'fct_quarry_royalty',  what: () => 'royalty owners',   entries: royaltyOwners, floorAll: true },
   { test: k => k === 'fct_quarry_royalty_periods',  what: () => 'locked royalty months', entries: topKeys, requireAdd: false },
   { test: k => k === 'fct_quarry_salestax_periods', what: () => 'filed sales-tax periods', entries: topKeys, requireAdd: false },
   { test: k => k === 'fct_quarry_monthly_fixed',    what: () => 'monthly fixed costs', entries: keysTwoDeep, requireAdd: false },
@@ -270,10 +283,10 @@ function contentOf(e) {
 }
 
 /**
- * T, K and A (above) for a save of `incoming` over `stored`, by `spec`.
- * Entries are matched by id first; only those left over are compared by
- * content, so the usual save — every id still there — is cheap however long
- * the list.
+ * T, K and A (above) for a save of `incoming` over `stored`, by `spec`, and
+ * `all`, every entry stored, counted or not. Entries are matched by id first;
+ * only those left over are compared by content, so the usual save — every id
+ * still there — is cheap however long the list.
  */
 function census(spec, stored, incoming) {
   const S = spec.entries(stored);
@@ -314,7 +327,7 @@ function census(spec, stored, incoming) {
     }
     A = iLeft.filter(e => !(comparable(e) && stContent.has(contentOf(e)))).length;
   }
-  return { T, K, A };
+  return { T, K, A, all: S.length };
 }
 
 /**
@@ -326,13 +339,16 @@ function checkWipe(key, stored, incoming, exempt) {
   if (exempt) return null;
   const spec = wipeSpecFor(key);
   if (!spec) return null;
-  const { T, K, A } = census(spec, stored, incoming);
+  const { T, K, A, all } = census(spec, stored, incoming);
   const minReplace = spec.minReplace || 2;
   const minHalf = spec.minHalf || 6;
   const requireAdd = spec.requireAdd !== false;
   const adds = A >= 1 || !requireAdd;
-  const replaces = T >= minReplace && K === 0 && adds;
-  const halves = T >= minHalf && K * 2 < T && adds;
+  // The size the floors are measured against (floorAll, above). What would
+  // be lost is still T - K, so a list with nothing that counts is let through.
+  const size = spec.floorAll ? all : T;
+  const replaces = T >= 1 && size >= minReplace && K === 0 && adds;
+  const halves = size >= minHalf && K * 2 < T && adds;
   if (!replaces && !halves) return null;
   const lost = T - K;
   const what = spec.what(key);

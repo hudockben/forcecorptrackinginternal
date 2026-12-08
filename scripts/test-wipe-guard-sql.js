@@ -37,6 +37,10 @@
  *     and no floor, which the quarry page drops at every read. A tab on the
  *     old page, which sends neither ?force=1 nor a base, saves; a copy
  *     missing what colleagues logged since is still refused;
+ *   - those entries still count toward the size floors, so a small list
+ *     holding some of them — an owner with a rate beside one without, five
+ *     recent touches beside two old ones — is still guarded against a tab
+ *     that had not read it, the loss counted in what counts;
  *   - ?force=1 and a baseUpdatedAt that matches let a deliberate replace
  *     through; a stale base is still answered Conflict;
  *   - a merge (PATCH) that would wipe is refused too;
@@ -438,6 +442,62 @@ async function cleanUp() {
     const mixedBlind = await put('fct_quarry_royalty', { 'River Pit': [owner('n10', 'Royalty', 0)] });
     assert('  an add over it from a failed read: refused, the 3 with rates counted',
       isWipe(mixedBlind) && same(mixedBlind.body.wipe, { stored: 3, kept: 0, added: 1 }), JSON.stringify(mixedBlind));
+
+    console.log('\n[entries not counted still hold a small list above the size floors]');
+    // A page that read the list had them too. Without them a list of one
+    // owner with a rate and one without, or of five recent touches and two
+    // old, fell under the floors (2 to replace, 6 to halve), and a tab that
+    // had not read it erased what counts. The loss is counted in what counts.
+    const hale = { 'North Pit': [owner('h1', 'Hale Family Trust', 5), owner('h2', 'County Land Co', 0)] };
+    await seed('fct_quarry_royalty', hale);
+    const haleBlind = await put('fct_quarry_royalty', { 'North Pit': [owner('n11', 'Royalty', 0)] });
+    assert('royalty: an owner with a rate beside one without, an add from a failed read: refused',
+      isWipe(haleBlind) && same(haleBlind.body.wipe, { stored: 1, kept: 0, added: 1 }), JSON.stringify(haleBlind));
+    assert('  stored as it was', same(await stored('fct_quarry_royalty'), hale));
+    assert('  the refusal names the one owner with a rate', /erased 1 saved royalty owners that/.test(haleBlind.body && haleBlind.body.detail));
+    const haleAdd = { 'North Pit': [owner('h1', 'Hale Family Trust', 5), owner('n12', 'Royalty', 0)] };
+    const haleOk = await put('fct_quarry_royalty', haleAdd);
+    assert('  "+ Add owner" from the page, which holds Hale and dropped the other at its read: saved',
+      ok(haleOk) && same(await stored('fct_quarry_royalty'), haleAdd), JSON.stringify(haleOk));
+    const sixOwners = {
+      'North Pit': [owner('s1', 'A', 5), owner('s2', 'B', 2), owner('s3', 'C', 1)],
+      'River Pit': [owner('s4', 'D', 0), owner('s5', 'E', 0), owner('s6', 'F', 0)],
+    };
+    await seed('fct_quarry_royalty', sixOwners);
+    const sixBehind = await put('fct_quarry_royalty', { 'North Pit': [owner('s1', 'A', 5), owner('n13', 'Royalty', 0)] });
+    assert('royalty: 3 owners with rates and 3 without, a save keeping 1 of the 3 and adding one: refused',
+      isWipe(sixBehind) && same(sixBehind.body.wipe, { stored: 3, kept: 1, added: 1 }), JSON.stringify(sixBehind));
+    assert('  stored as it was', same(await stored('fct_quarry_royalty'), sixOwners));
+    const sixAdd = { 'North Pit': [...sixOwners['North Pit'], owner('n14', 'Royalty', 0)] };
+    assert('  "+ Add owner" from the page, which holds the 3: saved', ok(await put('fct_quarry_royalty', sixAdd))
+      && same(await stored('fct_quarry_royalty'), sixAdd));
+    const sevenNone = { 'North Pit': Array.from({ length: 7 }, (_, i) => owner('z' + i, 'Owner ' + i, 0)) };
+    await seed('fct_quarry_royalty', sevenNone);
+    const noneLost = await put('fct_quarry_royalty', { 'North Pit': [owner('n15', 'Royalty', 0)] });
+    assert('royalty: 7 owners, none with a rate or floor, an add from a failed read: saved (nothing that counts is lost)',
+      ok(noneLost), JSON.stringify(noneLost));
+    for (const [key, noun, entry, age] of [['fct_crm_touches', 'touches', touch, 730], ['fct_crm_status_log', 'status changes', move, 400]]) {
+      const recent = Array.from({ length: 5 }, (_, i) => entry(`${key}-r${i}`, ago(1 + i)));
+      const old2 = [entry(`${key}-o1`, ago(age + 10)), entry(`${key}-o2`, ago(age + 11))];
+      await seed(key, [...old2, ...recent]);
+      const behind = await put(key, [...recent.slice(0, 2), entry(`${key}-s`, ago(0))]);
+      assert(`${noun}: 5 recent and 2 old, a save from a copy holding 2 of the 5, its age-out dropping the 2 old: refused`,
+        isWipe(behind) && same(behind.body.wipe, { stored: 5, kept: 2, added: 1 }), JSON.stringify(behind));
+      assert('  stored as it was', same(await stored(key), [...old2, ...recent]));
+      const upToDate = [...recent, entry(`${key}-u`, ago(0))];
+      assert(`${noun}: the same log, the page's own save holding the 5 and ageing out the 2: saved`,
+        ok(await put(key, upToDate)) && same(await stored(key), upToDate));
+      const one = entry(`${key}-one`, ago(2));
+      const old6 = Array.from({ length: 6 }, (_, i) => entry(`${key}-oo${i}`, ago(age + 20 + i)));
+      await seed(key, [...old6, one]);
+      const blindOne = await put(key, [entry(`${key}-b`, ago(0))]);
+      assert(`${noun}: 1 recent and 6 old, an add from a failed read: refused`,
+        isWipe(blindOne) && same(blindOne.body.wipe, { stored: 1, kept: 0, added: 1 }), JSON.stringify(blindOne));
+      assert('  stored as it was', same(await stored(key), [...old6, one]));
+      const keepsOne = [one, entry(`${key}-b2`, ago(0))];
+      assert(`${noun}: the same log, the page's own save holding the 1: saved`,
+        ok(await put(key, keepsOne)) && same(await stored(key), keepsOne));
+    }
 
     console.log('\n[a deliberate replace goes through with ?force=1 or a base that matches]');
     await seed('fct_crm_people', people(12));
