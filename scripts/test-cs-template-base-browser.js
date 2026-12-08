@@ -20,13 +20,14 @@
  *
  *   - a tab out of date (it read 6 tasks; 10 more stored since) applies
  *     nothing: no save of the schedule, the 16 stored intact, the page says
- *     why and shows the 16; applied again then, it is saved;
+ *     why and shows the 16, and says so until the schedule is saved; applied
+ *     again then, it is saved, and that message goes;
  *   - over current content the template is saved: sent with the base of the
  *     read (the stored updated_at), not ?force=1; the edit after it has none;
  *   - its save fails on the network, then a colleague stores rows: the next
  *     edit's save carries the same base and is refused (409 Conflict), sent
  *     once, nothing stored is lost, the page says the template was not applied
- *     and shows what is stored;
+ *     and shows what is stored; that message goes once the next save lands;
  *   - its save fails on the network and nobody else edits: the next edit's
  *     save, with the base, lands the replace;
  *   - its save landed but the answer was lost: the next edit meets its own
@@ -352,8 +353,8 @@ async function runPage(cfg) {
     assert('  the 16 stored tasks are intact', same(await storedRows(CS), SIXTEEN), JSON.stringify(idsOf(await storedRows(CS))));
     assert('  the page says the schedule had changed, so the template was not applied', msg.ok, msg.b);
     assert('  and shows the stored copy: the 16 on screen', same(await shownRows(T.page), idsOf(SIXTEEN)), JSON.stringify(await shownRows(T.page)));
-    // Applied again, over what it now holds: saved.
-    await T.page.evaluate(() => { document.getElementById('save-error-banner').style.display = 'none'; });
+    // Applied again, over what it now holds: saved, and the banner goes.
+    assert('  the banner stays up until the schedule is saved', (await banner(T.page)) === '⚠ ' + MSG.stale, await banner(T.page));
     n = puts(T.log, CS).length; d0 = T.dialogs.length;
     const stamp = await stampOf(CS);
     await pickTemplate(T.page, 'tp1');
@@ -361,6 +362,7 @@ async function runPage(cfg) {
     assert('applied again, it asks, and is saved (200) with the base of the stored copy, not forced',
       asked(T, d0) && e && e.status === 200 && !e.force && e.base === stamp, JSON.stringify([e && e.status, e && e.force, e && e.base, stamp]));
     assert('  stored: the template\'s 6 tasks', isTpl1(await storedRows(CS)), JSON.stringify((await storedRows(CS) || []).map(r => r.description)));
+    assert('  and the banner that said it was not applied is gone', await until(async () => (await banner(T.page)) === '', 3000), await banner(T.page));
     assert('no page errors', T.errors.length === 0, T.errors.join(' | '));
   });
 
@@ -426,6 +428,7 @@ async function runPage(cfg) {
     const st = await storedRows(CS);
     assert('the tab is not stuck: its next add is an ordinary save (200), the 16 kept',
       e && e.status === 200 && !e.base && !e.force && st && st.length === 17 && idsOf(OTHERS).every(id => idsOf(st).includes(id)), brief(e ? [e] : []));
+    assert('  and the banner that said the template was not applied is gone', await until(async () => (await banner(T.page)) === '', 3000), await banner(T.page));
     assert('no page errors', T.errors.length === 0, T.errors.join(' | '));
   });
 

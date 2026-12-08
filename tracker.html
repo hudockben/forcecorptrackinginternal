@@ -47684,7 +47684,7 @@ async function _csConflict(projId, base) {
   if (_csProjId !== projId) {
     const p = getProj(projId);
     _showSaveError(false, `The template applied to the schedule of ${(p && p['project-name']) || 'another job'} was not saved: ` +
-      'the schedule was changed meanwhile. Open it to see it as stored, and apply the template again if it is still wanted.', false);
+      'the schedule was changed meanwhile. Open it to see it as stored, and apply the template again if it is still wanted.', false, _csKey(projId));
     return;
   }
   const loaded = await _csLoadJob(projId);
@@ -47696,7 +47696,7 @@ async function _csConflict(projId, base) {
   _showSaveError(false, ours
     ? 'Your latest changes to the schedule were not saved. It now shows the schedule as stored; make them again.'
     : 'The template was not applied, nor the changes made after it: the schedule was changed meanwhile.' +
-      (loaded ? ' It now shows the schedule as stored; apply the template again if it is still wanted.' : ''), false);
+      (loaded ? ' It now shows the schedule as stored; apply the template again if it is still wanted.' : ''), false, _csKey(projId));
 }
 // What the tab holds sent, and every save of the schedule out answered: true
 // once all of it has landed (an edit made meanwhile is sent too).
@@ -47959,14 +47959,14 @@ async function _csApplyTemplate(tid) {
   const flushed = await _csFlush();
   if (_csData !== data || _csProjId !== projId) return;   // read again (the refused save says why), or left
   if (!flushed) {
-    _showSaveError(false, 'The template was not applied: the last change to the schedule could not be saved first. Try again.', false);
+    _showSaveError(false, 'The template was not applied: the last change to the schedule could not be saved first. Try again.', false, _csKey(projId));
     return;
   }
   const held = _csRowsKey(data.rows);
   const got = await apiGetChecked(_csKey(projId));
   if (_csData !== data || _csProjId !== projId) return;
   if (!got.ok) {
-    _showSaveError(false, 'The template was not applied: the schedule could not be read from the server to check it first. Try again.', false);
+    _showSaveError(false, 'The template was not applied: the schedule could not be read from the server to check it first. Try again.', false, _csKey(projId));
     return;
   }
   const stored = got.value && Array.isArray(got.value.rows) ? got.value.rows : [];
@@ -47975,7 +47975,7 @@ async function _csApplyTemplate(tid) {
     if (_csRowsKey(stored) !== held) {
       await _csLoadJob(projId, false, got);
       _showSaveError(false, 'The template was not applied: the schedule had changed since this page read it. ' +
-        'It now shows the schedule as stored; apply the template again if it is still wanted.', false);
+        'It now shows the schedule as stored; apply the template again if it is still wanted.', false, _csKey(projId));
       return;
     }
     base = { projId, at: got.updated_at, sent: new Set() };
