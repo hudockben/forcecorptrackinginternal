@@ -51,10 +51,10 @@
  *     take that read in, and the board goes as it closes. Held back for the
  *     read, the change made just before was lost: the next visit showed it
  *     undone, and said Saved. Hidden while a read is on its way, with the
- *     page's timers stopped (a phone): a read that fails sends the save held
- *     back at the hide at once, and a ⟳ Refresh's read that is taken in saves
- *     at once, reading first. Left for the tab to be shown, the change waited
- *     unsent;
+ *     page's timers stopped (a phone): once the read is over, taken in or
+ *     failed, the change is saved at once, reading first. Left for the tab to
+ *     be shown, the change waited unsent; sent without a read where the read
+ *     failed, it undid what another scheduler saved while the read was out;
  *   - two saves sent as the tab hides, landing out of order: the page does not
  *     say Saved while the older one can still land over the newer, and the
  *     next ordinary save sends what it put back (bookings and crews);
@@ -917,7 +917,8 @@ const CELL16 = Array.from({ length: 16 }, (_, i) => [D0, bk('cl' + (i + 1), EMPS
     // later. `how`: 'refresh fails' — ⟳ Refresh pressed with a change not
     // saved yet, and its read failing; 'save read fails' — the save's own read
     // failing; 'refresh taken in' — ⟳ Refresh's read answered, bringing
-    // another scheduler's change.
+    // another scheduler's change. Where the read fails, another scheduler
+    // saves after the server has answered it: the page has not seen that.
     for (const how of ['refresh fails', 'save read fails', 'refresh taken in']) {
       await fresh();
       await putKey(ASSIGN, S24);
@@ -930,6 +931,7 @@ const CELL16 = Array.from({ length: 16 }, (_, i) => [D0, bk('cl' + (i + 1), EMPS
       T.ctl.readHold[ASSIGN] = 300;
       if (how !== 'refresh taken in') T.ctl.dropRead[ASSIGN] = true;
       T.ctl.afterRead[ASSIGN] = async () => {
+        if (how !== 'refresh taken in') await peerFive();
         await setVisibility(T.page, 'hidden');
         const now = await T.page.evaluate(() => Date.now());
         await T.page.clock.pauseAt(new Date(now + 200));
@@ -937,7 +939,8 @@ const CELL16 = Array.from({ length: 16 }, (_, i) => [D0, bk('cl' + (i + 1), EMPS
       };
       const yS = await addBooking(T.page, EMPS[31], 'j3', D2);
       if (how !== 'save read fails') await T.page.evaluate(() => document.getElementById('refreshBtn').click());
-      const wantS = before.concat([yS]).sort();
+      const wantS = (how === 'refresh taken in' ? before
+        : before.filter(i => i !== 'q5').concat([0, 1, 2, 3, 4].map(k => 'peerF' + k))).concat([yS]).sort();
       await until(() => hidAt > 0, 4000);
       await until(async () => same(await storedIds(), wantS), 3000);
       await sleep(500);
@@ -947,17 +950,16 @@ const CELL16 = Array.from({ length: 16 }, (_, i) => [D0, bk('cl' + (i + 1), EMPS
           hidAt > 0 && same(sS, wantS) && pS.length === 1 && pS[0].status === 200 && !!pS[0].base && kS.length === 1 && kS[0].keepalive,
           `${putsText(pS)} ${JSON.stringify(kS)} ${peerKept(sS)} y ${sS.includes(yS)}`);
       } else {
-        assert(`the tab hidden while ${how === 'refresh fails' ? '⟳ Refresh\'s' : 'the save\'s'} read is on its way, that read failing, and the page's timers stopped: the save held back at the hide goes at once, as a keepalive`,
-          hidAt > 0 && gets(T.log, ASSIGN).some(e => e.status === 'lost') && same(sS, wantS) && pS.length === 1 && pS[0].status === 200 && !pS[0].base && kS.length === 1 && kS[0].keepalive,
-          `${putsText(pS)} ${JSON.stringify(kS)} ${sS.length} stored, y ${sS.includes(yS)}`);
+        assert(`the tab hidden while ${how === 'refresh fails' ? '⟳ Refresh\'s' : 'the save\'s'} read is on its way, that read failing, another scheduler saving meanwhile, and the page's timers stopped: the change is saved at once, reading first (a keepalive that names the read), and the other scheduler's change is kept`,
+          hidAt > 0 && gets(T.log, ASSIGN).some(e => e.status === 'lost') && same(sS, wantS) && pS.length === 1 && pS[0].status === 200 && !!pS[0].base && kS.length === 1 && kS[0].keepalive,
+          `${putsText(pS)} ${JSON.stringify(kS)} ${peerKept(sS)} y ${sS.includes(yS)}`);
       }
       assert('  the page says Saved while still hidden', (await statusOf(T.page)).text === '✓ Saved', JSON.stringify(await statusOf(T.page)));
       await T.page.clock.resume();
       await setVisibility(T.page, 'visible');
       await sleep(2500);
-      assert('  the tab shown again: nothing more is sent, the board is what is stored, and the page says Saved; no other scheduler\'s change is claimed where there was none',
-        puts(T.log, ASSIGN).length === 1 && same(await pageIds(T.page), wantS) && (await statusOf(T.page)).text === '✓ Saved'
-          && (how === 'refresh taken in' || !T.toasts.some(s => MERGED.test(s))),
+      assert('  the tab shown again: nothing more is sent, the board is what is stored, and the page says Saved',
+        puts(T.log, ASSIGN).length === 1 && same(await pageIds(T.page), wantS) && (await statusOf(T.page)).text === '✓ Saved',
         `${putsText(puts(T.log, ASSIGN))} ${JSON.stringify(await statusOf(T.page))} ${JSON.stringify(T.toasts)}`);
     }
 

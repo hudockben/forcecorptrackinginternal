@@ -1150,10 +1150,13 @@ async function flushSaves(keepalive, closing) {
     // after the server had answered it, this page's own save was taken for
     // another scheduler's change: what the read brought in was undone, and the
     // page said Saved. It is held back: the save reading them saves the board
-    // once its read is in, as a keepalive while the tab is hidden (see below),
-    // and a refresh's read, or a read that failed, sends it once it is over
-    // (_assignReadOver). Not as the page closes: it will never take that read
-    // in, and held back, the change made just before was lost.
+    // once its read is in, as a keepalive while the tab is hidden (see below);
+    // a refresh's read starts that save once it is over (_assignReadOver); and
+    // where the read failed, that save goes again at once, reading first. Sent
+    // as the board stood before the read, after another scheduler's save made
+    // while it was out, it undid their change. Not as the page closes: it will
+    // never take that read in, and held back, the change made just before was
+    // lost.
     if (_dirtyAssign && !state.assignReadError) {
       if (_assignReads && !closing) _assignHeld = true;
       else { _assignHeld = false; _bookingsHideSave(); }
@@ -1169,6 +1172,9 @@ async function flushSaves(keepalive, closing) {
   if (_flushing) { _scheduleFlush(); return; }
   if (!_dirtyAssign && !_dirtyCrews && !truckDirty()) return;
   _flushing = true; setSaveStatus('saving');
+  // A save held back as the tab hid, whose read failed: it goes again at once,
+  // reading first, once this one is over (below).
+  let againNow = false;
   try {
     // With the read that throws: a read that failed is not an empty schedule,
     // and merged over, it dropped every booking and time this save had not
@@ -1182,8 +1188,9 @@ async function flushSaves(keepalive, closing) {
       _assignReads++;
       sv = await _readKey(ASSIGN_KEY, 'bookings').catch(err => { unread = err; return null; });
       // Taken in, the save below is the one held back as the tab hid. Failed,
-      // the board is as it was before it, and that one goes now.
-      if (_assignReadOver() && unread) _bookingsHideSave();
+      // this save goes again at once, reading first (below): a phone may stop
+      // the hidden page's timers, and the retry's with them.
+      againNow = _assignReadOver() && !!unread;
     }
     if (sv) {
       const theirs = (sv.value && sv.value.assignments) || {};
@@ -1249,7 +1256,7 @@ async function flushSaves(keepalive, closing) {
       _scheduleRetry(err, err.unread && state.assignReadError
         ? 'The saved bookings have not loaded from the server, so that change is not saved yet. It is kept here, and saved once they load.' : '');
     }
-  } finally { _flushing = false; }
+  } finally { _flushing = false; if (againNow) flushSaves(false); }
 }
 // `{ quiet: true }`: a read the page makes by itself — of bookings that had not
 // loaded, or after a refused save — and says nothing unless it brings them.
@@ -1263,11 +1270,11 @@ async function refreshData(opts) {
   // The bookings count as being read until what was read is taken in below:
   // the tab hiding meanwhile sends no save of them (flushSaves). A change
   // waiting goes in the save scheduled below; with the tab hidden since, the
-  // save held back then goes as soon as the read is over: at once, reading
-  // first, where it was taken in, and as the tab hiding sends it where it
-  // failed (_assignReadOver).
+  // save held back then goes as soon as the read is over, reading first,
+  // whether the read was taken in or failed (_assignReadOver). Sent without a
+  // read where it failed, it put the board as it was back over another
+  // scheduler's save made while that read was out.
   _assignReads++;
-  let took = false;
   try {
     // The bookings with the read that throws: a read that failed is not an
     // empty schedule, and taken for one it emptied the board.
@@ -1293,12 +1300,11 @@ async function refreshData(opts) {
     _assignUnheard = null;
     const loaded = _bookingsLoaded();   // the first read that worked since one failed
     _writeLocal(!(_dirtyAssign || _dirtyCrews));
-    took = true;
     render(); if (loaded || !quiet) toast(loaded || 'Refreshed');
     if (_dirtyAssign || _dirtyCrews || truckDirty()) { setSaveStatus('pending'); _scheduleFlush(); } else setSaveStatus('saved');
     return true;
   } catch (err) { if (!quiet) toast('Refresh failed: ' + err.message); return false; }
-  finally { if (_assignReadOver()) flushSaves(!took); }
+  finally { if (_assignReadOver()) flushSaves(false); }
 }
 // A note saves when its field is left, and closing the tab does not leave it —
 // so a note still being typed is kept here, before the last save goes out.
