@@ -12279,7 +12279,6 @@ async function _crmReadCompanies() {
   if (!got.ok) return false;
   if (_crmLoaded.companies) return true;   // loaded meanwhile: see _crmRead
   crmCompanies = Array.isArray(got.value) ? got.value : [];
-  _crmCosStoredJson = JSON.stringify(crmCompanies);
   _crmLoaded.companies = true;
   if (_crmPanelActive('companies')) renderCrmCompaniesTab();
   if (_crmPanelActive('schools'))   renderCrmSchoolsTab();
@@ -12299,54 +12298,13 @@ async function loadCrmCompanies() { await _crmLoadList('companies'); }
  */
 //
 // `unsaved`: a save of the list failed (an error, or no answer) and none has
-// landed since. The change it carried is on the page and not stored; the next
-// save that lands carries it. `refusal`: the server's words for a save it
-// refused as a wipe. That change is not on the page either: the list is read
-// again over it (_crmPutOpts). A "Replace all" says what became of either
-// (_crmCommitUpload): it keeps the schools as stored, so neither is in it.
+// landed since. The change it carried is on the page and may not be stored;
+// the next save that lands carries it. `refusal`: the server's words for a
+// save it refused as a wipe. That change is not on the page either: the list
+// is read again over it (_crmPutOpts). A "Replace all" is not made while
+// either holds (_crmCommitUpload): it keeps the schools as stored, so the
+// change would not be in it.
 const _crmCosSave = { busy: false, again: false, sent: 0, force: false, current: null, unsaved: false, refusal: null };
-// The list as this tab last knew it stored, as JSON: read, taken from the
-// poll, or sent by a save that landed. A school on the page that differs from
-// it was changed here (_crmOwnSchoolsLeftOut).
-let _crmCosStoredJson = null;
-
-// A row as JSON with its keys in one order, at every level. The server hands a
-// row back with its keys in another order than the page built it in, so the
-// two JSON strings of the same row differ.
-function _crmStableJson(v) {
-  if (Array.isArray(v)) return '[' + v.map(_crmStableJson).join(',') + ']';
-  if (v && typeof v === 'object') {
-    return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + _crmStableJson(v[k])).join(',') + '}';
-  }
-  return JSON.stringify(v);
-}
-
-// True when a school this tab added, changed or removed since the list it last
-// knew stored is not so in `stored`, the list as read for a "Replace all": that
-// change is then not in the import. Schools only: the replace takes the
-// companies from the file either way. A school this tab changed whose save was
-// stored, its answer lost, is in `stored` as it is here, and does not count.
-function _crmOwnSchoolsLeftOut(stored) {
-  if (_crmCosStoredJson == null) return false;
-  const byId = list => {
-    const m = new Map();
-    for (const r of (Array.isArray(list) ? list : [])) if (r && r.id != null) m.set(r.id, r);
-    return m;
-  };
-  const known = byId(JSON.parse(_crmCosStoredJson)), now = byId(stored), here = new Set();
-  for (const row of crmCompanies) {
-    if (!row || row.id == null) continue;
-    here.add(row.id);
-    const was = known.get(row.id);
-    if (!_crmIsSchool(row) && !_crmIsSchool(was)) continue;
-    const mine = _crmStableJson(JSON.parse(JSON.stringify(row)));   // as it would be sent
-    if (was && _crmStableJson(was) === mine) continue;               // not changed here
-    const is = now.get(row.id);
-    if (!is || _crmStableJson(is) !== mine) return true;
-  }
-  for (const [id, was] of known) if (!here.has(id) && _crmIsSchool(was) && now.has(id)) return true;
-  return false;
-}
 
 function saveCrmCompanies(opts) {
   _crmDataVer++;
@@ -12370,11 +12328,10 @@ function saveCrmCompanies(opts) {
     _crmCosSave.again = false; _crmCosSave.force = false; reread();
   };
   // `current` answers once this save is done and whatever was queued behind
-  // it has been sent. Landed, what it sent is what this tab knows stored.
-  const sentJson = JSON.stringify(crmCompanies);
+  // it has been sent.
   _crmCosSave.current = Promise.resolve(apiPut('fct_crm_companies', crmCompanies, put))
     .catch(() => false)
-    .then(ok => { _crmCosSave.unsaved = !ok && !refused; if (ok) _crmCosStoredJson = sentJson; })
+    .then(ok => { _crmCosSave.unsaved = !ok && !refused; })
     .finally(() => {
       _crmCosSave.busy = false;
       if (_crmCosSave.again) saveCrmCompanies();
@@ -17280,7 +17237,6 @@ async function _crmCommitUpload(type) {
     saveCrmPeople({ force: replace });
     renderCrmPeopleTab();
   } else if (type === 'companies') {
-    let lost = false;
     if (replace) {
       // Replacing Companies must not take the schools with it: they share the
       // list, and the Replace option only ever counted — and warned about —
@@ -17296,27 +17252,36 @@ async function _crmCommitUpload(type) {
       // Said until a save of the list lands, not only until it loads.
       _crmCosSave.refusal = null;
       const got = await _crmReadCompaniesSettled();
+      // A save of a change made here was refused while the import waited for
+      // it (a tab that is behind): that change was not saved either, and the
+      // server's words say why. Said in place of the read's reason, which hid
+      // it.
+      const why = _crmCosSave.refusal != null && _crmCosSave.refusal.replace(/^Not saved: /, '');
+      if (why) {
+        _showSaveError(false, `The import was not made, and the change made here just before it was not saved: ${why} Then import the file again.`,
+          false, 'fct_crm_companies');
+        return;
+      }
+      // The last save of the list from this page did not land: it failed, or
+      // its answer never came. The page may hold a change the server does not
+      // have, and the import would not carry it: the schools it keeps are
+      // those read, and the file replaces the companies. So nothing is
+      // imported. Reloaded, the page shows what is stored; a change that is
+      // not there is made again, then the file imported. Made over it, the
+      // import dropped such a change unseen, and a guess afterwards at which
+      // change had been left out also told people to make again a school that
+      // was stored, which was then there twice.
+      if (_crmCosSave.unsaved) {
+        _showSaveError(false, 'The import was not made: a change made on this page has not been saved to the server. '
+          + 'Reload the page, make again any change of yours that is not there, then import the file again.', false, 'fct_crm_companies');
+        return;
+      }
       if (!got.ok) {
-        // A save of a change made here was refused while the import waited
-        // for it (a tab that is behind): that change was not saved either,
-        // and the server's words say why. Said in place of the read's reason,
-        // which hid it.
-        const why = _crmCosSave.refusal != null && _crmCosSave.refusal.replace(/^Not saved: /, '');
-        _showSaveError(false, why
-          ? `The import was not made, and the change made here just before it was not saved: ${why} Then import the file again.`
-          : `The import was not made: ${got.why}`, false, 'fct_crm_companies');
+        _showSaveError(false, `The import was not made: ${got.why}`, false, 'fct_crm_companies');
         return;
       }
       if (!_crmSavable('companies')) return;   // stopped counting as loaded meanwhile (as above)
       const kept = (Array.isArray(got.value) ? got.value : []).filter(_crmIsSchool);
-      // A change made here that the server did not take is not in what was
-      // read, so it is not in the import. Said once the import is made, in
-      // place of a banner that said it was kept: where a save was refused, or
-      // one failed and a school changed here is not in what was read as it
-      // is here (_crmOwnSchoolsLeftOut). A change to a company goes with the
-      // replace either way, and another user's change to a school is theirs.
-      lost = _crmCosSave.refusal != null
-        || (_crmCosSave.unsaved && _crmOwnSchoolsLeftOut(got.value));
       const plan = _crmPlanSchoolImport(rows.filter(_crmIsSchool), kept);
       for (const { into, patch } of plan.fill) Object.assign(into, patch);
       crmCompanies = [...rows.filter(r => !_crmIsSchool(r)), ...plan.add, ...kept];
@@ -17325,9 +17290,6 @@ async function _crmCommitUpload(type) {
     }
     saveCrmCompanies({ force: replace });
     renderCrmCompaniesTab();
-    // Its own key: the import's save landing does not take it down.
-    if (lost) _showSaveError(false, 'The import was made. A change made here before it had not been saved to the server, '
-      + 'so it is not in the list now. If it was to a school, make it again.', false, 'crm-import');
   } else if (type === 'opportunities') {
     crmOpportunities = replace ? rows : [...rows, ...crmOpportunities];
     saveCrmOpportunities({ force: replace });
@@ -41767,11 +41729,7 @@ const _bootReady = (async () => {
     // next edit would then save them over the new ones — an import included.
     // The next poll, with nothing in flight, reads the settled list.
     const cosSaving = cosPendingAtAsk || _crmCosSave.busy || _crmCosSave.again || _crmCosSave.sent !== cosSentAtAsk;
-    if (inCos && !cosSaving) {
-      const inCosJson = JSON.stringify(inCos);
-      if (inCosJson !== JSON.stringify(crmCompanies)) { crmCompanies = inCos; cosChanged = true; }
-      _crmCosStoredJson = inCosJson;   // what is stored, and what the page holds
-    }
+    if (inCos && !cosSaving && JSON.stringify(inCos) !== JSON.stringify(crmCompanies)) { crmCompanies = inCos; cosChanged = true; }
     if (inOpps   && JSON.stringify(inOpps)   !== JSON.stringify(crmOpportunities))  { crmOpportunities = inOpps;    oppsChanged   = true; }
     if (inFields && JSON.stringify(inFields) !== JSON.stringify(crmFields))         { crmFields        = inFields; fieldsChanged = true; }
     // The news hub is written by the overnight cron, so it arrives this way
