@@ -49,6 +49,11 @@
  *     earlier one landing does not take the banner down, since the change
  *     that failed is not stored yet; the next save stores it, and the banner
  *     goes;
+ *   - the same for a contact, whose saves go through the pages' shared save
+ *     (apiPut), on all three pages: its save answered 503 while an earlier
+ *     one is on its way. The earlier one landing took the banner down, and
+ *     once a poll had put the stored list back, the contact was gone and
+ *     nothing on the page said so;
  *   - a refused save's banner stays while the page reads the list again, and
  *     goes when that list's next save lands;
  *   - the first trucking read slow, another read the page waits for as it
@@ -639,6 +644,58 @@ async function truckingSaveFailsBesideOne(file, cfg) {
 }
 
 /**
+ * A contact's save answered 503 while an earlier one is on its way: the first
+ * landing does not take the banner down, since the second contact is not
+ * stored yet; the next save stores it, and the banner goes.
+ */
+async function contactSaveFailsBesideOne(file, cfg) {
+  console.log(`\n[${file}: a contact's save fails while an earlier one is on its way]`);
+  const PEOPLE = cfg.prefix + 'crm_people';
+  const SAID = '⚠ ' + UNCHECKED.body.detail.replace(/\s*Try again in a moment\.?\s*$/, '')
+    + ' The change is still on this page and goes with the next save; if the page stops showing it, make it again.';
+  await seed(cfg, [TR('t1', 1)]);
+  const ctl = {};
+  const { ctx, page, errors, log } = await openPage(file, cfg, ctl);
+  let release = () => {};
+  try {
+    // Kiewit shows no CRM tab, and reads its contacts when first asked for.
+    await page.evaluate(() => _crmLoaded.people || _crmRead('people'));
+    assert('(control) the contacts are loaded', await until(() => page.evaluate(() => _crmLoaded.people), 8000));
+    release = holdPut(ctl, PEOPLE);
+    const mark = log.length;
+    await addPerson(page, cfg);
+    await until(() => puts(log, PEOPLE, mark).length === 1, 5000);
+    const first = puts(log, PEOPLE, mark)[0] || {};
+    ctl.answerPut[PEOPLE] = UNCHECKED;
+    await addPerson(page, cfg);
+    await until(() => puts(log, PEOPLE, mark).some(e => e.status === 503), 5000);
+    delete ctl.answerPut[PEOPLE];
+    assert('(control) the first save is on its way, the second is answered 503, as the server answers one it could not check',
+      puts(log, PEOPLE, mark).map(e => e.status).join() === '0,503', JSON.stringify(puts(log, PEOPLE, mark).map(e => e.status)));
+    assert('… the banner shows the server\'s words, and that the change is still on the page',
+      await until(async () => (await banner(page)) === SAID, 3000), await banner(page));
+    release();
+    assert('the first save lands', await until(() => first.status === 200, 8000), String(first.status));
+    await sleep(500);
+    assert('… and the banner stays: the second contact is not stored yet', await banner(page) === SAID, await banner(page));
+    let st = await getKey(PEOPLE);
+    assert('(control) stored: the 2 contacts and the first added', Array.isArray(st) && st.length === 3, JSON.stringify((st || []).map(e => e.id)));
+    const at = log.length;
+    await addPerson(page, cfg);
+    await until(() => puts(log, PEOPLE, at).some(e => e.done), 8000);
+    const sent = puts(log, PEOPLE, at);
+    assert('the next contact\'s save lands, and the banner is gone', sent.length === 1 && sent[0].status === 200
+      && await until(async () => (await banner(page)) === '', 3000), JSON.stringify([sent.map(e => e.status), await banner(page)]));
+    st = await getKey(PEOPLE);
+    assert('… stored: the 2 contacts and the 3 added', Array.isArray(st) && st.length === 5, JSON.stringify((st || []).map(e => e.id)));
+    assert('no error on the page', errors.length === 0, [...new Set(errors)].join(' | '));
+  } finally {
+    release();
+    await ctx.close();
+  }
+}
+
+/**
  * The tab read 2 entries; someone else stored 10 more. Its add is refused: the
  * banner stays while the page reads the 12, and goes once a save lands.
  */
@@ -711,8 +768,9 @@ async function slowFirstRead(file, cfg) {
     for (const [file, cfg] of Object.entries(PAGES)) {
       if (ONLY.length && !ONLY.includes(file)) continue;
       const scenarios = cfg.full
-        ? [truckingRetry, bannerPerList, inventoryOnPoll, emptyOnPoll, truckingSaveFails, truckingTypeThroughFailure, truckingSaveFailsBesideOne, refusalStays, slowFirstRead]
-        : [truckingRetry, bannerPerList, inventoryOnPoll, truckingSaveFails, truckingTypeThroughFailure, slowFirstRead];
+        ? [truckingRetry, bannerPerList, inventoryOnPoll, emptyOnPoll, truckingSaveFails, truckingTypeThroughFailure, truckingSaveFailsBesideOne,
+           contactSaveFailsBesideOne, refusalStays, slowFirstRead]
+        : [truckingRetry, bannerPerList, inventoryOnPoll, truckingSaveFails, truckingTypeThroughFailure, contactSaveFailsBesideOne, slowFirstRead];
       for (const scenario of scenarios) {
         try { await scenario(file, cfg); }
         catch (err) { failed++; console.error(`  ✗ ${file}: the scenario stopped: ${String(err && err.message || err).split('\n')[0]}`); }

@@ -5573,13 +5573,23 @@ function apiPut(key, value, opts = {}) {
   // { force: true } marks a deliberate replace (a CSV "Replace all", a
   // schedule template applied over the tasks): the server then lets the save
   // drop what is stored (api/lib/wipe-guard.js). Never for an ordinary save.
+  // Saves of each list sent, by key, and the last of them that did not land
+  // (refused, failed, or no answer): apiPut.sent, apiPut.failed.
+  const sentOf = apiPut.sent || (apiPut.sent = {}), failedOf = apiPut.failed || (apiPut.failed = {});
+  const n = sentOf[key] = (sentOf[key] || 0) + 1;
+  const notLanded = () => { failedOf[key] = Math.max(failedOf[key] || 0, n); };
   const sent = fetch(`${API_BASE}/data/${key}${opts.force ? '?force=1' : ''}`, init);
   if (release) sent.then(release, release);
   return sent.then(async r => {
     // A banner about this list's last save (refused, or not checked) is out
-    // of date once a save of it has landed.
-    if (r.ok) _saveErrorCleared(key);
+    // of date once a save of it sent after that one has landed. One sent
+    // before it, landing after it, carried the list without the change the
+    // banner is about: the banner went while that change was still not
+    // stored, and once a poll had put the stored list back, it was gone
+    // unseen (saveTruckingEntries keeps to the same order).
+    if (r.ok && n > (failedOf[key] || 0)) _saveErrorCleared(key);
     if (r.ok) return true;
+    notLanded();
     console.warn(`[DB] PUT ${key} failed: HTTP ${r.status}`);
     // 409 = backend bulk-wipe protection refused the request. Surface
     // the detail message so the user knows which save was refused.
@@ -5611,6 +5621,7 @@ function apiPut(key, value, opts = {}) {
     _showSaveError(r.status === 401);
     return false;
   }).catch(err => {
+    notLanded();
     console.warn(`[DB] PUT ${key} failed:`, err.message);
     _showSaveError(false);
     return false;
