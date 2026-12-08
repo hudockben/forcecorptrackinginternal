@@ -36,7 +36,22 @@
  *     another scheduler deleted since;
  *   - lists that could not be read are read again: every minute once the first
  *     retries are spent, and at once when the browser is back online or the
- *     tab is shown, the crews once each time.
+ *     tab is shown, the crews once each time;
+ *   - the tab hidden while the bookings are being read (by a save, or by
+ *     ⟳ Refresh) sends no save of them without that read. Sent anyway, and
+ *     stored after the server had answered the read, this page's own board
+ *     was taken for another scheduler's change: their bookings were dropped,
+ *     one they took off came back, and the page said Saved. The save that
+ *     read goes in its place: as a keepalive where it fits beside the page's
+ *     other keepalives on their way (the browser allows 64 KB in all), as an
+ *     ordinary request where it does not, and never sent twice — one whose
+ *     connection failed may have been stored, and is read for before it goes
+ *     again. Hidden at any other moment, the tab sends what it did before;
+ *   - two saves sent as the tab hides, landing out of order: the page does not
+ *     say Saved while the older one can still land over the newer, and the
+ *     next ordinary save sends what it put back (bookings and crews);
+ *   - a save stored whose answer was lost: the save sent again tells nobody
+ *     another scheduler's changes were merged, and a real merge still says so.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -159,7 +174,11 @@ const storedIds = async () => idsOf(await getKey(ASSIGN));
 
 // ── The page ────────────────────────────────────────────────────────────────
 // A request handed to the real handler, and its answer back to the page.
-function viaHandler(handler, route, query, headers) {
+// `opts.answered`: run once the server has answered, before the answer goes
+// back. `opts.hold`: the answer is held this long on its way back.
+// `opts.dropAnswer`: it never arrives (the connection drops).
+function viaHandler(handler, route, query, headers, opts) {
+  const how = opts || {};
   const rq = route.request();
   let body = {};
   try { body = rq.postData() ? JSON.parse(rq.postData()) : {}; } catch { body = {}; }
@@ -168,8 +187,11 @@ function viaHandler(handler, route, query, headers) {
     const vres = { statusCode: 200, setHeader() {}, status(c) { this.statusCode = c; return this; },
       json(o) { resolve({ status: this.statusCode, body: o }); return this; }, end() { resolve({ status: this.statusCode, body: null }); return this; } };
     Promise.resolve(handler(vreq, vres)).catch(err => resolve({ status: 500, body: { error: err.message } }));
-  }).then(out => {
-    route.fulfill({ status: out.status, contentType: 'application/json', body: JSON.stringify(out.body) }).catch(() => {});
+  }).then(async out => {
+    if (how.answered) await how.answered(out);
+    if (how.hold) await sleep(how.hold);
+    if (how.dropAnswer) route.abort('connectionreset').catch(() => {});
+    else route.fulfill({ status: out.status, contentType: 'application/json', body: JSON.stringify(out.body) }).catch(() => {});
     return out;
   });
 }
@@ -183,15 +205,24 @@ const COPY_KEY = 'fct_sched_cache:' + CO + ':sched';
  * place of the server's ({ abort: true } drops the connection).
  * `ctl.putDelay[key]`: the next save of it is held this long before it
  * reaches the server. `ctl.beforePut[key]`: run once before the next save of
- * it reaches the server. `opts.ctx`: a browser context of an earlier visit,
- * with this browser's copy in it. `opts.clock`: the page's clock starts at
- * this time, and is moved on by the test.
+ * it reaches the server. `ctl.putGate[key]`: a list of functions, one per
+ * save of it in turn; each save waits for its function's promise before it
+ * reaches the server. `ctl.readHold[key]`: the next read of it is answered by
+ * the server, and that answer held this long on its way back (`e.answered`
+ * is when the server answered). `ctl.dropAnswer[key]`: the next save of it is
+ * stored, and its answer lost on the way back. `ctl.afterRead[key]`,
+ * `ctl.afterSave[key]`: run once the server has answered the next read (save)
+ * of it, before the answer goes back. `opts.ctx`: a browser context of an
+ * earlier visit, with this browser's copy in it. `opts.clock`: the page's
+ * clock starts at this time, and is moved on by the test.
  */
 async function openPage(who, opts = {}) {
   const ctx = opts.ctx || await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'en-US' });
   const page = await ctx.newPage();
   const errors = [], log = [], toasts = [], statuses = [];
-  const ctl = { failReads: new Set(opts.failReads || []), putReply: {}, putDelay: {}, beforePut: {}, closed: false };
+  const ctl = { failReads: new Set(opts.failReads || []), putReply: {}, putDelay: {}, beforePut: {}, putGate: {},
+                readHold: {}, dropAnswer: {}, afterRead: {}, afterSave: {}, closed: false };
+  const take = (o, key) => { const v = o[key]; delete o[key]; return v; };
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.accept().catch(() => {}));
   await page.exposeFunction('__toastSeen', s => toasts.push(s));
@@ -228,11 +259,18 @@ async function openPage(who, opts = {}) {
         const canned = ctl.putReply[key] && ctl.putReply[key].shift();
         if (canned && canned.abort) { e.status = 'dropped'; e.done = Date.now(); return route.abort('connectionreset').catch(() => {}); }
         if (canned) { e.status = canned.status; e.res = canned.body; e.done = Date.now(); return json(canned.body, canned.status); }
+        const gate = ctl.putGate[key] && ctl.putGate[key].shift();
+        if (gate) { e.gated = true; await gate(e); }
         if (ctl.putDelay[key]) { const ms = ctl.putDelay[key]; delete ctl.putDelay[key]; e.held = ms; await sleep(ms); }
         if (ctl.beforePut[key]) { const f = ctl.beforePut[key]; delete ctl.beforePut[key]; await f(e); }
       }
-      const out = await viaHandler(H.data, route, { ...q, key }, headers);
-      e.status = out.status; e.res = out.body; e.done = Date.now();
+      const hold = m === 'GET' ? take(ctl.readHold, key) : 0;
+      const dropAnswer = m !== 'GET' && !!take(ctl.dropAnswer, key);
+      const after = take(m === 'GET' ? ctl.afterRead : ctl.afterSave, key);
+      if (hold) e.hold = hold;
+      const out = await viaHandler(H.data, route, { ...q, key }, headers, { hold, dropAnswer,
+        answered: async () => { e.answered = Date.now(); if (after) await after(e); } });
+      e.status = dropAnswer ? 'lost' : out.status; e.res = out.body; e.done = Date.now();
       return;
     }
     if (p === '/api/scheduler/board') { await viaHandler(H.board, route, q, headers); return; }
@@ -264,6 +302,23 @@ const setVisibility = (page, s) => page.evaluate(st => {
   Object.defineProperty(document, 'hidden', { configurable: true, get: () => st === 'hidden' });
   document.dispatchEvent(new Event('visibilitychange'));
 }, s);
+// Every save the page hands the browser from now on, as it hands it: the key,
+// whether as a keepalive, its size, and how it ended — the status it was
+// answered with, or 'failed' where the browser gave no answer (it refused to
+// send it, or the connection failed).
+const recordPuts = page => page.evaluate(() => {
+  const real = window.fetch;
+  window.__puts = [];
+  window.fetch = function (input, init) {
+    if (!init || init.method !== 'PUT') return real.call(this, input, init);
+    const e = { key: decodeURIComponent(String(input).replace(/^.*\/api\/data\//, '')), keepalive: !!init.keepalive, bytes: new Blob([init.body || '']).size };
+    window.__puts.push(e);
+    const p = real.call(this, input, init);
+    p.then(r => { e.out = r.status; }, () => { e.out = 'failed'; });
+    return p;
+  };
+});
+const pagePuts = page => page.evaluate(() => window.__puts || []);
 // A man put on a job for a day the way the assign dialog does it. His booking's id.
 const addBooking = (page, who, job, date, hide) => page.evaluate(([who, job, date, hide]) => {
   openAssignJob('turf', job, '', date); pickAdd(who, 'emp'); closeAssign();
@@ -608,6 +663,284 @@ const CELL16 = Array.from({ length: 16 }, (_, i) => [D0, bk('cl' + (i + 1), EMPS
       await loadedOn(P.waits) && (await statusOf(P.waits.page)).text === '✓ Saved',
       `board ${(await pageIds(P.waits.page)).length} of 30; crews ${await P.waits.page.evaluate(() => state.crews.length)}; ${JSON.stringify(await statusOf(P.waits.page))}`);
     for (const w in P) { pageErrors.push(...P[w].errors); await P[w].close(); }
+
+    // ── h) The tab hidden while the bookings are being read ─────────────────
+    console.log('\n[the tab hidden while the bookings are being read]');
+    // Another scheduler adds five men and takes one booking (q5) off, saved
+    // after this page read the board: 28 stored.
+    const peerFive = async () => {
+      const v = await getKey(ASSIGN);
+      for (let k = 0; k < 5; k++) (v.assignments[D4] = v.assignments[D4] || []).push(bk('peerF' + k, EMPS[26 + k], 'j2'));
+      const q5d = Q24[4][0]; v.assignments[q5d] = v.assignments[q5d].filter(x => x.id !== 'q5');
+      await putKey(ASSIGN, v);
+    };
+    const peerKept = ids => `${ids.length} stored; their five kept ${ids.filter(i => /^peerF/.test(i)).length}; q5 back ${ids.includes('q5')}`;
+    const readHeld = () => until(() => gets(T.log, ASSIGN).some(e => e.hold && e.answered), 4000);
+    for (const how of ['hidden', 'shown again']) {
+      await fresh();
+      await putKey(ASSIGN, S24);
+      T = await openPage('sched');
+      await recordPuts(T.page);
+      await peerFive();
+      const stored28 = await storedIds();
+      // The save's read is answered by the server, and held 800 ms on its way
+      // back; the tab is hidden 200 ms into that.
+      T.ctl.readHold[ASSIGN] = 800;
+      const y = await addBooking(T.page, EMPS[31], 'j3', D2);
+      const want = stored28.concat([y]).sort();
+      await readHeld();
+      await sleep(200);
+      await setVisibility(T.page, 'hidden');
+      if (how === 'shown again') { await sleep(200); await setVisibility(T.page, 'visible'); }
+      await until(async () => same(await storedIds(), want), 8000);
+      await saved(T.page);
+      await sleep(1500);
+      const pH = puts(T.log, ASSIGN), sH = await storedIds();
+      if (how === 'hidden') {
+        assert('the tab hidden while a save\'s read is on its way back: nothing goes without a read, and the save that read goes, naming it',
+          pH.length === 1 && pH[0].status === 200 && !!pH[0].base, putsText(pH));
+        assert('  another scheduler\'s five kept, the booking they took off stays off, and the booking added here is saved', same(sH, want), peerKept(sH));
+        const kH = (await pagePuts(T.page)).filter(p => p.key === ASSIGN);
+        assert('  it goes as a keepalive, the tab being hidden, which is sent even if the tab is closed', kH.length === 1 && kH[0].keepalive && kH[0].out === 200, JSON.stringify(kH));
+        assert('  the page says Saved', (await statusOf(T.page)).text === '✓ Saved', JSON.stringify(await statusOf(T.page)));
+        await setVisibility(T.page, 'visible');
+        await sleep(1500);
+        assert('  the tab shown: the board shows the other scheduler\'s five, and is what is stored; nothing more is sent',
+          same(await pageIds(T.page), want) && puts(T.log, ASSIGN).length === 1, peerKept(await pageIds(T.page)) + ' ' + putsText(puts(T.log, ASSIGN)));
+      } else {
+        assert('the tab hidden and shown again before the save\'s read is in: one save, naming the read it follows; nothing sent twice',
+          pH.length === 1 && pH[0].status === 200 && !!pH[0].base, putsText(pH));
+        assert('  another scheduler\'s five kept, the booking they took off stays off, and the booking added here is saved', same(sH, want), peerKept(sH));
+        assert('  the board is what is stored, and the page says Saved', same(await pageIds(T.page), want) && (await statusOf(T.page)).text === '✓ Saved',
+          peerKept(await pageIds(T.page)) + ' ' + JSON.stringify(await statusOf(T.page)));
+      }
+    }
+
+    // ⟳ Refresh pressed with a change not saved yet; the tab hidden as soon as
+    // the server has answered the refresh's read, its answer then held 800 ms.
+    await fresh();
+    await putKey(ASSIGN, S24);
+    T = await openPage('sched');
+    await peerFive();
+    const stored28r = await storedIds();
+    let atHide = null;
+    T.ctl.readHold[ASSIGN] = 800;
+    T.ctl.afterRead[ASSIGN] = async () => { atHide = { puts: puts(T.log, ASSIGN).length }; await setVisibility(T.page, 'hidden'); };
+    const yR = await addBooking(T.page, EMPS[31], 'j3', D2);
+    await T.page.evaluate(() => document.getElementById('refreshBtn').click());
+    const wantR = stored28r.concat([yR]).sort();
+    await until(async () => same(await storedIds(), wantR), 8000);
+    await saved(T.page);
+    await sleep(1000);
+    const pRf = puts(T.log, ASSIGN), sRf = await storedIds();
+    assert('⟳ Refresh pressed with a change not saved yet, the tab hidden while its read is on its way back: nothing goes without a read, and one save goes',
+      !!atHide && atHide.puts === 0 && pRf.length === 1 && !!pRf[0].base && pRf[0].status === 200, JSON.stringify(atHide) + ' ' + putsText(pRf));
+    assert('  another scheduler\'s five kept, the booking they took off stays off, and the change is saved', same(sRf, wantR), peerKept(sRf));
+    assert('  the page says Saved, and its board is what is stored', (await statusOf(T.page)).text === '✓ Saved' && same(await pageIds(T.page), sRf),
+      JSON.stringify(await statusOf(T.page)) + ' board: ' + peerKept(await pageIds(T.page)));
+
+    // The save that read goes as a keepalive only where it fits: the browser
+    // lets a page's keepalives on their way come to 64 KB, and refuses one
+    // more unsent. The crews' save sent as the tab hid may be one of them.
+    await fresh();
+    const G200 = Array.from({ length: 200 }, (_, i) => [day(-41 + Math.floor(i / 5)), bk('g' + i, EMPS[i % 5], ['j1', 'j2', 'j3'][i % 3])]);
+    await putKey(ASSIGN, { version: 1, assignments: plan(G200), siteTimes: {} });
+    const bigCrews = Array.from({ length: 36 }, (_, i) => ({ id: 'c' + (i + 1), name: 'Crew ' + (i + 1),
+      members: Array.from({ length: 40 }, (_, k) => ({ name: EMPS[(i + k) % EMPS.length], kind: 'emp' })) }));
+    await putKey(CREWS, { version: 1, crews: bigCrews });
+    T = await openPage('sched');
+    await recordPuts(T.page);
+    let releaseBig = null;
+    T.ctl.putGate[CREWS] = [() => new Promise(r => { releaseBig = r; })];
+    T.ctl.readHold[ASSIGN] = 800;
+    await renameCrew(T.page, 'c3', 'Crew Three renamed');
+    const yB = await addBooking(T.page, EMPS[31], 'j3', D2);
+    await readHeld();
+    await sleep(200);
+    await setVisibility(T.page, 'hidden');
+    await until(async () => (await storedIds()).includes(yB), 6000);
+    await sleep(300);
+    const kB = (await pagePuts(T.page)).filter(p => p.key === ASSIGN), kC = (await pagePuts(T.page)).filter(p => p.key === CREWS);
+    assert('the crews\' save sent as the tab hid, about 48 KB, still on its way: the bookings\' save that read (about 27 KB) does not fit beside it, and goes once, as an ordinary request',
+      kC.length >= 1 && kC[0].keepalive && kC[0].bytes > 40000 && kC[0].out === undefined && kB.length === 1 && kB[0].bytes > 20000
+        && kB[0].bytes + kC[0].bytes > 65536 && !kB[0].keepalive && kB[0].out === 200 && puts(T.log, ASSIGN).every(e => !!e.base),
+      JSON.stringify({ bookings: kB, crews: kC.map(p => [p.keepalive, p.bytes, p.out]) }));
+    if (releaseBig) releaseBig();
+    await until(async () => crewNames(await getKey(CREWS)).includes('c3:Crew Three renamed'), 6000);
+    await saved(T.page);
+    assert('  the booking and the new crew name are stored, and the page says Saved',
+      (await storedIds()).length === 201 && crewNames(await getKey(CREWS)).includes('c3:Crew Three renamed') && (await statusOf(T.page)).text === '✓ Saved',
+      (await storedIds()).length + ' ' + JSON.stringify(await statusOf(T.page)));
+
+    // The save that read goes as a keepalive, is stored, and its answer is
+    // lost. The page cannot tell that from one the browser would not send, so
+    // it is not sent again at once (with its read time, it would be answered
+    // Conflict, its own save taken for another scheduler's): the next save
+    // reads first, finds it stored, and goes.
+    await fresh();
+    await putKey(ASSIGN, S24);
+    T = await openPage('sched');
+    await recordPuts(T.page);
+    await peerFive();
+    const stored28k = await storedIds();
+    T.ctl.readHold[ASSIGN] = 800;
+    T.ctl.dropAnswer[ASSIGN] = true;
+    const yK = await addBooking(T.page, EMPS[31], 'j3', D2);
+    const wantK = stored28k.concat([yK]).sort();
+    await readHeld();
+    await sleep(200);
+    await setVisibility(T.page, 'hidden');
+    await until(() => puts(T.log, ASSIGN).some(e => e.status === 200), 12000);
+    await saved(T.page);
+    await sleep(500);
+    const pK = puts(T.log, ASSIGN), kK = (await pagePuts(T.page)).filter(p => p.key === ASSIGN);
+    const readsBetween = pK.length === 2 ? gets(T.log, ASSIGN).filter(g => g.at > pK[0].at && g.at < pK[1].at).length : -1;
+    assert('the save that read goes as a keepalive, is stored, and its answer is lost: not sent again at once; the next save reads first, and is taken',
+      pK.map(e => e.status).join(' ') === 'lost 200' && pK.every(e => !!e.base) && kK.length === 2 && kK[0].keepalive && kK[0].out === 'failed'
+        && readsBetween === 1 && same(await storedIds(), wantK), putsText(pK) + ' reads between ' + readsBetween + ' ' + JSON.stringify(kK));
+    assert('  another scheduler\'s merge is told once, and the save stored meanwhile is not taken for theirs; the page says Saved',
+      T.toasts.filter(s => MERGED.test(s)).length === 1 && (await statusOf(T.page)).text === '✓ Saved' && same(await pageIds(T.page), wantK),
+      JSON.stringify(T.toasts) + ' ' + JSON.stringify(await statusOf(T.page)));
+
+    // The tab hidden at any other moment sends what it did before.
+    await fresh();
+    await putKey(ASSIGN, S24);
+    T = await openPage('sched');
+    await recordPuts(T.page);
+    const yA = await addBooking(T.page, EMPS[31], 'j3', D2, true);
+    await until(async () => (await storedIds()).includes(yA), 6000);
+    await sleep(500);
+    let pO = puts(T.log, ASSIGN);
+    assert('a booking added and the tab hidden before its save has started: a save goes as it hides, with no read first, as a keepalive (as before)',
+      pO.length === 1 && pO[0].status === 200 && !pO[0].base && (await pagePuts(T.page)).filter(p => p.key === ASSIGN).every(p => p.keepalive), putsText(pO));
+    await fresh();
+    await putKey(ASSIGN, S24);
+    T = await openPage('sched');
+    T.ctl.putDelay[ASSIGN] = 1500;
+    const yP = await addBooking(T.page, EMPS[31], 'j3', D2);
+    await until(() => puts(T.log, ASSIGN).length >= 1, 4000);
+    await sleep(200);
+    await setVisibility(T.page, 'hidden');
+    await until(() => puts(T.log, ASSIGN).some(e => !e.base && e.status === 200), 4000);
+    pO = puts(T.log, ASSIGN);
+    assert('the tab hidden while a save\'s PUT is on its way: a save goes as it hides, with no read first (as before)',
+      pO.length === 2 && !!pO[0].base && !pO[1].base && pO[1].status === 200, putsText(pO));
+    await until(async () => (await storedIds()).includes(yP) && (await statusOf(T.page)).text === '✓ Saved', 8000);
+    assert('  the booking is stored, and the page says Saved', (await storedIds()).includes(yP) && (await statusOf(T.page)).text === '✓ Saved',
+      putsText(puts(T.log, ASSIGN)) + ' ' + JSON.stringify(await statusOf(T.page)));
+    await fresh();
+    await putKey(ASSIGN, S24);
+    T = await openPage('sched');
+    T.ctl.putReply[ASSIGN] = [{ status: 500, body: { error: 'boom' } }];
+    const yF = await addBooking(T.page, EMPS[31], 'j3', D2);
+    await until(() => puts(T.log, ASSIGN).some(e => e.status === 500), 4000);
+    await sleep(200);
+    await setVisibility(T.page, 'hidden');
+    await until(async () => (await storedIds()).includes(yF), 6000);
+    pO = puts(T.log, ASSIGN);
+    assert('a save that failed, waiting to go again, and the tab hidden: a save goes as it hides, with no read first (as before)',
+      pO.length === 2 && pO[0].status === 500 && !pO[1].base && pO[1].status === 200, putsText(pO));
+
+    // ── i) Saves sent as the tab hides, landing out of order ─────────────────
+    console.log('\n[saves sent as the tab hides, landing out of order]');
+    await fresh();
+    await putKey(ASSIGN, S24);
+    T = await openPage('sched');
+    let releaseK1 = null;
+    T.ctl.putGate[ASSIGN] = [() => new Promise(r => { releaseK1 = r; })];
+    const o1 = await addBooking(T.page, EMPS[30], 'j3', D2, true);       // sent as the tab hides, and held
+    await until(() => puts(T.log, ASSIGN).some(e => e.gated), 4000);
+    await setVisibility(T.page, 'visible');                               // shown: an ordinary save goes
+    await until(() => puts(T.log, ASSIGN).some(e => !!e.base && e.status === 200), 6000);
+    await saved(T.page);
+    const o2 = await addBooking(T.page, EMPS[31], 'j1', D3, true);       // sent as the tab hides, answered at once
+    const o2at = Date.now();
+    await until(() => puts(T.log, ASSIGN).some(e => !e.base && e.status === 200), 6000);
+    await sleep(300);
+    if (releaseK1) releaseK1();                                           // the first lands last
+    await until(() => puts(T.log, ASSIGN).filter(e => !e.base && e.status === 200).length >= 2, 6000);
+    await sleep(500);
+    const sO = await storedIds();
+    assert('a booking added and the tab hidden, its save held; shown, saved; another added and hidden: the first save lands last, over the second',
+      sO.includes(o1) && !sO.includes(o2), putsText(puts(T.log, ASSIGN)) + ' ' + sO.length);
+    const copyO = await localCopy(T.page);
+    assert('  the page does not say Saved, and this browser\'s copy is not marked saved',
+      (await statusOf(T.page)).text !== '✓ Saved' && !!copyO && copyO.synced === false, JSON.stringify({ status: await statusOf(T.page), synced: copyO && copyO.synced }));
+    await setVisibility(T.page, 'visible');
+    await until(async () => (await storedIds()).includes(o2), 6000);
+    await saved(T.page);
+    const pO2 = puts(T.log, ASSIGN), putO2 = pO2.find(e => !!e.base && e.status === 200 && idsOf(e.value).includes(o2));
+    assert('the tab shown: the next save sends the second booking, naming the read it follows, and both are stored',
+      !!putO2 && same(await storedIds(), idsOf(S24).concat([o1, o2]).sort()), putsText(pO2));
+    const savedO = T.statuses.filter(s => s.at >= o2at && s.s === '✓ Saved');
+    assert('  the page said Saved only once it was stored, and this browser\'s copy is saved',
+      !!putO2 && savedO.length > 0 && savedO.every(s => s.at >= putO2.done) && (await localCopy(T.page)).synced === true,
+      JSON.stringify(T.statuses.filter(s => s.at >= o2at)) + ' ' + (putO2 && putO2.done));
+    const o3 = await addBooking(T.page, EMPS[29], 'j2', D4);
+    await until(async () => (await storedIds()).includes(o3), 6000);
+    await saved(T.page);
+    assert('a later change: saved, and the second booking is still stored and on the board; nothing said another scheduler\'s changes were merged',
+      (await storedIds()).includes(o2) && (await pageIds(T.page)).includes(o2) && !T.toasts.some(s => MERGED.test(s)), JSON.stringify(T.toasts));
+
+    // The same for the crews: two renames, the first one's save landing last.
+    await fresh();
+    await putKey(ASSIGN, S24);
+    await putKey(CREWS, { version: 1, crews: crewsN(4) });
+    T = await openPage('sched');
+    let releaseC1 = null;
+    T.ctl.putGate[CREWS] = [() => new Promise(r => { releaseC1 = r; })];
+    await renameCrew(T.page, 'c1', 'Crew One renamed');
+    await setVisibility(T.page, 'hidden');                                // sent as the tab hides, and held
+    await until(() => puts(T.log, CREWS).some(e => e.gated), 4000);
+    await setVisibility(T.page, 'visible');                               // shown: an ordinary save goes
+    await until(() => puts(T.log, CREWS).some(e => e.status === 200), 6000);
+    await saved(T.page);
+    await renameCrew(T.page, 'c2', 'Crew Two renamed');
+    await setVisibility(T.page, 'hidden');                                // sent as the tab hides, answered at once
+    await until(() => puts(T.log, CREWS).filter(e => e.status === 200).length >= 2, 6000);
+    await sleep(300);
+    if (releaseC1) releaseC1();                                           // the first lands last
+    await until(() => puts(T.log, CREWS).filter(e => e.status === 200).length >= 3, 6000);
+    await sleep(500);
+    const cO = crewNames(await getKey(CREWS));
+    assert('a crew renamed and the tab hidden, its save held; shown, saved; another renamed and hidden: the first save lands last, over the second',
+      cO.includes('c1:Crew One renamed') && cO.includes('c2:Crew 2'), JSON.stringify(cO) + ' ' + putsText(puts(T.log, CREWS)));
+    const copyCO = await localCopy(T.page);
+    assert('  the page does not say Saved, and this browser\'s copy is not marked saved',
+      (await statusOf(T.page)).text !== '✓ Saved' && !!copyCO && copyCO.synced === false, JSON.stringify({ status: await statusOf(T.page), synced: copyCO && copyCO.synced }));
+    await setVisibility(T.page, 'visible');
+    await until(async () => crewNames(await getKey(CREWS)).includes('c2:Crew Two renamed'), 6000);
+    await saved(T.page);
+    assert('the tab shown: both renames are stored, the other crews as they were, and the page says Saved',
+      same(crewNames(await getKey(CREWS)), ['c1:Crew One renamed', 'c2:Crew Two renamed', 'c3:Crew 3', 'c4:Crew 4']) && (await statusOf(T.page)).text === '✓ Saved',
+      JSON.stringify(crewNames(await getKey(CREWS))) + ' ' + putsText(puts(T.log, CREWS)));
+
+    // ── j) A save whose answer is lost ──────────────────────────────────────
+    console.log('\n[a save whose answer is lost]');
+    for (const peer of [false, true]) {
+      await fresh();
+      await putKey(ASSIGN, S24);
+      T = await openPage('sched');
+      T.ctl.dropAnswer[ASSIGN] = true;
+      // Another scheduler saves a booking of theirs once this page's save is stored.
+      if (peer) T.ctl.afterSave[ASSIGN] = async () => { const v = await getKey(ASSIGN); (v.assignments[D4] = v.assignments[D4] || []).push(bk('peerL', EMPS[29], 'j2')); await putKey(ASSIGN, v); };
+      const l1 = await addBooking(T.page, EMPS[30], 'j3', D2);
+      const wantL = idsOf(S24).concat(peer ? [l1, 'peerL'] : [l1]).sort();
+      await until(() => puts(T.log, ASSIGN).some(e => e.status === 200), 10000);
+      await saved(T.page);
+      const pL = puts(T.log, ASSIGN), sL = await storedIds();
+      if (!peer) {
+        assert('a save stored, its answer lost: the page saves again, naming the read it follows, and the booking is stored',
+          pL.map(e => e.status).join(' ') === 'lost 200' && pL.every(e => !!e.base) && same(sL, wantL), putsText(pL) + ' ' + sL.length);
+        assert('  nothing says another scheduler\'s changes were merged', !T.toasts.some(s => MERGED.test(s)), JSON.stringify(T.toasts));
+        assert('  the page says Saved, and the board is what is stored', (await statusOf(T.page)).text === '✓ Saved' && same(await pageIds(T.page), wantL),
+          JSON.stringify(await statusOf(T.page)) + ' ' + (await pageIds(T.page)).length);
+      } else {
+        assert('the same, another scheduler saving a booking once this page\'s save is in: theirs is merged and kept, and the page says so',
+          same(sL, wantL) && T.toasts.some(s => MERGED.test(s)), JSON.stringify(T.toasts) + ' ' + putsText(pL) + ' ' + sL.length);
+        assert('  the board shows it', (await pageIds(T.page)).includes('peerL'), (await pageIds(T.page)).length);
+      }
+    }
 
     console.log('\n[throughout]');
     assert('no save was forced (?force=1)', ALL.every(e => !e.force), JSON.stringify(ALL.filter(e => e.force).map(e => [e.m, e.key])));

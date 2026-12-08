@@ -617,6 +617,15 @@ let _conflicts = 0;
 // Saves of each list sent so far. A keepalive answered after another save of
 // its list went out is not the last word on what is stored (_keepaliveSaved).
 let _assignSends = 0, _crewSends = 0;
+// Saves of each list sent as the tab hid and not answered yet. One sent earlier
+// can still land after a later one, over it (_keepaliveSaved).
+let _assignHideSaves = 0, _crewHideSaves = 0;
+// Reads of the bookings on their way, a save's or a refresh's. While one is,
+// the tab hiding sends no save of them (flushSaves).
+let _assignReads = 0;
+// What the last save of the bookings that got no answer carried, as _canon()
+// writes it: { sent, sentTimes }. It may have been stored (flushSaves).
+let _assignUnheard = null;
 // Local write-through cache: every edit is mirrored to localStorage *before*
 // the (debounced) network save, so edits survive a reload even if the save is
 // slow, dropped (mobile keepalive), or fails — they get re-pushed on next load.
@@ -870,7 +879,7 @@ async function flushTrucking() {
 // if it landed it is a no-op replayed.
 function flushTruckingKeepalive() {
   truckPayloads().forEach(body => {
-    fetch('/api/scheduler/trucking', { method: 'POST', keepalive: true,
+    _keepaliveFetch('/api/scheduler/trucking', { method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
       body: JSON.stringify(body) }).catch(() => {});
   });
@@ -922,6 +931,24 @@ async function _readKey(key, what) {
   if (!r || typeof r !== 'object' || !('value' in r)) { const err = new Error('the saved ' + what + ' could not be read from the server'); err.unread = true; throw err; }
   return { value: r.value, updated_at: r.updated_at || null };
 }
+// Keepalive requests go even as the tab closes. The browser lets a page's come
+// to 64 KB at a time, each counted until its answer is in whole, and refuses
+// one more unsent — with the same error as a connection that failed after the
+// server took the save, so the page cannot tell the two apart. These (the
+// saves sent as the tab hides, and the trucking ones) are the only ones this
+// page sends, so it counts them itself: a save that would not fit goes as an
+// ordinary request from the start, and one that went and failed is never sent
+// again at once, since it may have been stored (flushSaves reads first).
+const _KEEPALIVE_BYTES = 65536;
+let _keepaliveBytes = 0;
+function _keepaliveFetch(url, init) {
+  const n = new Blob([init.body || '']).size;
+  _keepaliveBytes += n;
+  const done = () => { _keepaliveBytes -= n; };
+  const p = fetch(url, Object.assign({}, init, { keepalive: true }));
+  p.then(res => { try { res.clone().arrayBuffer().then(done, done); } catch { done(); } }, done);
+  return p;
+}
 // `base`: the updated_at of the read this save follows (none where nothing was
 // stored: a base for a list the server does not hold is answered Conflict). A
 // save with it is refused (409 Conflict) if anyone has saved the list since;
@@ -929,10 +956,17 @@ async function _readKey(key, what) {
 // drop entries — a Clear, an Undo of a copied week (api/lib/wipe-guard.js).
 // A failure throws with the answer (status, body) and the key on it, in the
 // server's own words where they are for people: a save refused as a wipe
-// ('Reload') and one it could not check ('Unavailable').
+// ('Reload') and one it could not check ('Unavailable'). One that got no
+// answer throws the browser's error, with no status: it may have been stored.
+// `keepalive`: true for the save sent as the tab hides, which the browser sends
+// even as the tab closes. 'if-room': a save sent while the tab is hidden, as a
+// keepalive where it fits beside this page's others on their way, and as an
+// ordinary request where it does not (_keepaliveFetch).
 async function _putKey(key, value, keepalive, base) {
-  const res = await fetch('/api/data/' + key, { method:'PUT', keepalive,
-    headers: { 'Content-Type':'application/json', Authorization:'Bearer ' + token }, body: JSON.stringify(base ? { value, baseUpdatedAt: base } : { value }) });
+  const body = JSON.stringify(base ? { value, baseUpdatedAt: base } : { value });
+  const init = { method:'PUT', headers: { 'Content-Type':'application/json', Authorization:'Bearer ' + token }, body };
+  const ka = keepalive === 'if-room' ? _keepaliveBytes + new Blob([body]).size <= _KEEPALIVE_BYTES : !!keepalive;
+  const res = await (ka ? _keepaliveFetch('/api/data/' + key, init) : fetch('/api/data/' + key, init));
   if (!res.ok) {
     const d = await res.json().catch(() => ({}));
     const said = (d.error === 'Reload' || d.error === 'Unavailable') && d.detail;
@@ -993,24 +1027,31 @@ function _wipeRefused(err) {
 // which reads, merges and names the read it follows — or in the save already
 // on its way. The crews' ordinary save is as blind as their keepalive, so a
 // refusal of that is dealt with as any save's refusal. Any other failure
-// leaves the change unsaved, to go when the tab is back.
-function _keepaliveFailed(err) {
+// leaves the change unsaved, to go when the tab is back. A save of the
+// bookings that got no answer at all may have been stored (see flushSaves).
+function _keepaliveFailed(key, err, sent, sentTimes) {
+  if (key === ASSIGN_KEY) { _assignHideSaves--; _assignUnheard = err.status ? null : { sent, sentTimes }; }
+  else _crewHideSaves--;
   if (!_refusedAsWipe(err)) return;
-  if (err.key !== ASSIGN_KEY) { _wipeRefused(err); return; }
+  if (key !== ASSIGN_KEY) { _wipeRefused(err); return; }
   if (!_flushing && _dirtyAssign) _scheduleFlush();
 }
 // A keepalive answered OK while the page is still open, with no other save of
 // its list sent since and none on its way: what it carried is stored, as after
 // any save. Left unsaved here, this browser's copy was put back on the next
-// visit, over bookings other schedulers had deleted since.
+// visit, over bookings other schedulers had deleted since. Not while one sent
+// before it as the tab hid is still unanswered: that one can still land after
+// it, over it, and the page had said Saved and never sent the change again.
+// The list stays unsaved then, and the next ordinary save sends it.
 function _keepaliveSaved(key, n, sent, sentTimes) {
+  if (key === ASSIGN_KEY) { _assignHideSaves--; _assignUnheard = null; } else _crewHideSaves--;
   if (_flushing) return;
   if (key === ASSIGN_KEY) {
-    if (n !== _assignSends) return;
+    if (n !== _assignSends || _assignHideSaves) return;
     _baseline = sent; _baselineTimes = sentTimes;
     _dirtyAssign = _snap() !== sent || _canon(state.siteTimes) !== sentTimes;
   } else {
-    if (n !== _crewSends) return;
+    if (n !== _crewSends || _crewHideSaves) return;
     _dirtyCrews = _canon(state.crews) !== sent;
   }
   if (_dirtyAssign || _dirtyCrews) return;
@@ -1079,14 +1120,22 @@ async function flushSaves(keepalive) {
     // (_keepaliveSaved, where the page is still open to hear it).
     // These go without a read first, so never for a list this page has not
     // read: it holds none of what is stored, only what was added since.
-    if (_dirtyAssign && !state.assignReadError) {
+    // Nor for the bookings while a read of them is on its way (a save's or a
+    // refresh's). Sent with the board as it was before that read, and stored
+    // after the server had answered it, this page's own save was taken for
+    // another scheduler's change: what the read brought in was undone, and the
+    // page said Saved. The save or refresh reading them saves the board once
+    // its read is in, as a keepalive while the tab is hidden (see below).
+    if (_dirtyAssign && !state.assignReadError && !_assignReads) {
       const sent = _snap(), sentTimes = _canon(state.siteTimes), n = ++_assignSends;
+      _assignHideSaves++;
       _putKey(ASSIGN_KEY, { version:1, assignments: JSON.parse(sent), siteTimes: JSON.parse(sentTimes) }, true)
-        .then(() => _keepaliveSaved(ASSIGN_KEY, n, sent, sentTimes), _keepaliveFailed);
+        .then(() => _keepaliveSaved(ASSIGN_KEY, n, sent, sentTimes), err => _keepaliveFailed(ASSIGN_KEY, err, sent, sentTimes));
     }
     if (_dirtyCrews && _crewsLoaded) {
       const sent = _canon(state.crews), n = ++_crewSends;
-      _putKey(CREWS_KEY, { version:1, crews: JSON.parse(sent) }, true).then(() => _keepaliveSaved(CREWS_KEY, n, sent), _keepaliveFailed);
+      _crewHideSaves++;
+      _putKey(CREWS_KEY, { version:1, crews: JSON.parse(sent) }, true).then(() => _keepaliveSaved(CREWS_KEY, n, sent), err => _keepaliveFailed(CREWS_KEY, err));
     }
     if (truckDirty()) flushTruckingKeepalive();
     return;
@@ -1100,12 +1149,23 @@ async function flushSaves(keepalive) {
     // touched. The edits stay as they are, and the retry reads again. It holds
     // up the bookings alone: the crews and the hauls still go, and it is thrown
     // into the retry after them.
-    let unread = null;
-    const sv = _dirtyAssign ? await _readKey(ASSIGN_KEY, 'bookings').catch(err => { unread = err; return null; }) : null;
+    let unread = null, sv = null;
+    if (_dirtyAssign) {
+      // Counted while it is on its way: the tab hiding meanwhile sends no save
+      // of the bookings, and the one below goes in its place.
+      _assignReads++;
+      sv = await _readKey(ASSIGN_KEY, 'bookings').catch(err => { unread = err; return null; });
+      _assignReads--;
+    }
     if (sv) {
       const theirs = (sv.value && sv.value.assignments) || {};
       const theirsTimes = (sv.value && sv.value.siteTimes) || {};
       const theirsStr = _canon(theirs), theirsTimesStr = _canon(theirsTimes);
+      // Exactly what a save of the bookings that got no answer carried: it was
+      // stored, and what is stored is this page's own. Nothing is merged, and
+      // nothing said: a scheduler working alone was told another scheduler's
+      // changes had been merged.
+      if (_assignUnheard && _assignUnheard.sent === theirsStr && _assignUnheard.sentTimes === theirsTimesStr) { _baseline = theirsStr; _baselineTimes = theirsTimesStr; }
       let merged = false;
       if (theirsStr !== _baseline) { state.assignments = withForeign(mergeAssignments(_baseline, ownRows(state.assignments), theirs)); merged = true; }
       if (theirsTimesStr !== _baselineTimes) { state.siteTimes = mergeSiteTimes(_baselineTimes, state.siteTimes, theirsTimes); merged = true; }
@@ -1120,10 +1180,16 @@ async function flushSaves(keepalive) {
       // Exactly this goes, with the updated_at that read gave (see _putKey).
       // Once in, it is what is stored. A change made while it was on its way
       // is still a change, and goes next: it had been counted as saved, and
-      // was never sent.
+      // was never sent. With the tab hidden it goes as a keepalive, sent even
+      // if the tab is closed now: hidden while the read was on its way, the tab
+      // sent no save of the bookings, and this is it.
+      const ka = document.visibilityState === 'hidden' ? 'if-room' : false;
       const sent = _snap(), sentTimes = _canon(state.siteTimes);
       _assignSends++;
-      await _putKey(ASSIGN_KEY, { version:1, assignments: JSON.parse(sent), siteTimes: JSON.parse(sentTimes) }, false, sv.updated_at);
+      try { await _putKey(ASSIGN_KEY, { version:1, assignments: JSON.parse(sent), siteTimes: JSON.parse(sentTimes) }, ka, sv.updated_at); }
+      // No answer: it may have been stored, and be what the next read finds.
+      catch (err) { _assignUnheard = err.status ? null : { sent, sentTimes }; throw err; }
+      _assignUnheard = null;
       _baseline = sent; _baselineTimes = sentTimes;
       _dirtyAssign = _snap() !== sent || _canon(state.siteTimes) !== sentTimes;
     }
@@ -1164,6 +1230,10 @@ async function refreshData(opts) {
   // page makes by itself and their own retries are reading them: the crews
   // were read twice at every retry.
   if (!_crewsLoaded && (!quiet || !_unloadedRetries.crews)) _reloadCrews();
+  // The bookings count as being read until what was read is taken in below:
+  // the tab hiding meanwhile sends no save of them (flushSaves). A change
+  // waiting goes in the save scheduled below.
+  _assignReads++;
   try {
     // The bookings with the read that throws: a read that failed is not an
     // empty schedule, and taken for one it emptied the board.
@@ -1184,12 +1254,16 @@ async function refreshData(opts) {
     state.siteTimes = (_dirtyAssign || _canon(state.siteTimes) !== _baselineTimes) ? mergeSiteTimes(_baselineTimes, state.siteTimes, theirsTimes) : theirsTimes;
     _baseline = _canon(theirs);
     _baselineTimes = _canon(theirsTimes);
+    // A save that got no answer is told apart only by the read after it, over
+    // the base it was made on, and the base has moved on to this read.
+    _assignUnheard = null;
     const loaded = _bookingsLoaded();   // the first read that worked since one failed
     _writeLocal(!(_dirtyAssign || _dirtyCrews));
     render(); if (loaded || !quiet) toast(loaded || 'Refreshed');
     if (_dirtyAssign || _dirtyCrews || truckDirty()) { setSaveStatus('pending'); _scheduleFlush(); } else setSaveStatus('saved');
     return true;
   } catch (err) { if (!quiet) toast('Refresh failed: ' + err.message); return false; }
+  finally { _assignReads--; }
 }
 // A note saves when its field is left, and closing the tab does not leave it —
 // so a note still being typed is kept here, before the last save goes out.
