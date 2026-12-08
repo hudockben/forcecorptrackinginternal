@@ -12301,7 +12301,7 @@ async function loadCrmCompanies() { await _crmLoadList('companies'); }
  * quietly undoes the newest edit. So a save waits for the one in flight, and
  * whatever was typed meanwhile goes out after it as one current copy.
  */
-const _crmCosSave = { busy: false, again: false, sent: 0, force: false, failed: false, current: null };
+const _crmCosSave = { busy: false, again: false, sent: 0, force: false, current: null };
 
 function saveCrmCompanies(opts) {
   _crmDataVer++;
@@ -12320,48 +12320,48 @@ function saveCrmCompanies(opts) {
   const reread = put.onWipeRefused;
   put.onWipeRefused = () => { _crmCosSave.again = false; _crmCosSave.force = false; reread(); };
   // `current` answers once this save is done and whatever was queued behind
-  // it has been sent: true if it landed. `failed`: the last save did not.
+  // it has been sent.
   _crmCosSave.current = Promise.resolve(apiPut('fct_crm_companies', crmCompanies, put))
-    .then(ok => { _crmCosSave.failed = !ok; return ok; }, () => { _crmCosSave.failed = true; return false; })
+    .catch(() => false)
     .finally(() => {
       _crmCosSave.busy = false;
       if (_crmCosSave.again) saveCrmCompanies();
     });
 }
 
-// What this tab holds of the companies and schools sent, and every save of
-// them answered: true once all of it has landed (a change made meanwhile is
-// sent too, and a last save that failed is sent once more). False when it
-// could not be, or the list stopped counting as loaded.
+// This tab's saves of the companies and schools answered, and a change made
+// meanwhile sent too: true once none is on its way. A save that failed is not
+// sent again: the page's copy may be older than what is stored, and sent
+// whole it erased a school someone else had added since, or put back one they
+// had deleted. False when the list stopped counting as loaded (a save of it
+// was refused, and it is being read again), or saves kept coming.
 async function _crmCosFlush() {
-  let resent = false;
   for (let i = 0; i < 10; i++) {
     if (!_crmLoaded.companies) return false;
     if (_crmCosSave.busy) { await _crmCosSave.current; continue; }
     if (_crmCosSave.again) { saveCrmCompanies(); continue; }
-    if (!_crmCosSave.failed) return true;
-    if (resent) return false;
-    resent = true;
-    saveCrmCompanies();
+    return true;
   }
   return false;
 }
 
 // The companies and schools as stored, read for a "Replace all" once this
-// tab's own changes to them have landed: a school added or changed here and
-// still on its way, or whose save failed, is then in what is read, and kept.
-// A change saved while the read was out may be missing from it, so the list
-// is read again after it. { ok: false, why } when it could not be read so.
+// tab's saves of them on their way have landed: a school added or changed
+// here and not stored yet is then in what is read, and kept. A change saved
+// while the read was out may be missing from it, so the list is read again
+// after it. { ok: false, why } when it could not be read so: why the import
+// was not made, and what to do.
 async function _crmReadCompaniesSettled() {
   for (let i = 0; i < 3; i++) {
-    if (!(await _crmCosFlush())) return { ok: false, why: 'the last change to the companies and schools could not be saved first' };
+    if (!(await _crmCosFlush())) break;
     const sent = _crmCosSave.sent;
     const got = await apiGetChecked('fct_crm_companies');
-    if (!got.ok) return { ok: false, why: 'the companies and schools could not be read from the server' };
+    if (!got.ok) return { ok: false, why: 'the companies and schools could not be read from the server. Try again.' };
     if (_crmCosSave.sent === sent) return got;
   }
+  if (!_crmLoaded.companies) return { ok: false, why: 'the companies and schools have not loaded from the server. The page is reading them again: try again once they show.' };
   await _crmCosFlush();
-  return { ok: false, why: 'the companies and schools kept changing while they were read' };
+  return { ok: false, why: 'the companies and schools kept changing while they were read. Try again.' };
 }
 
 // A save queued behind the one in flight has not left yet. Leaving now would
@@ -17240,12 +17240,13 @@ async function _crmCommitUpload(type) {
       // a school added since this page read the list would be erased, and one
       // added here and not yet stored would be too. Without that read nothing
       // is saved.
+      // Said until a save of the list lands, not only until it loads.
       const got = await _crmReadCompaniesSettled();
-      if (!_crmSavable('companies')) return;   // stopped counting as loaded meanwhile (as above)
       if (!got.ok) {
-        _showSaveError(false, `The import was not made: ${got.why}. Try again.`, false, 'fct_crm_companies');
+        _showSaveError(false, `The import was not made: ${got.why}`, false, 'fct_crm_companies');
         return;
       }
+      if (!_crmSavable('companies')) return;   // stopped counting as loaded meanwhile (as above)
       const kept = (Array.isArray(got.value) ? got.value : []).filter(_crmIsSchool);
       const plan = _crmPlanSchoolImport(rows.filter(_crmIsSchool), kept);
       for (const { into, patch } of plan.fill) Object.assign(into, patch);
