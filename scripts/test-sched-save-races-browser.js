@@ -675,7 +675,17 @@ const CELL16 = Array.from({ length: 16 }, (_, i) => [D0, bk('cl' + (i + 1), EMPS
       await putKey(ASSIGN, v);
     };
     const peerKept = ids => `${ids.length} stored; their five kept ${ids.filter(i => /^peerF/.test(i)).length}; q5 back ${ids.includes('q5')}`;
-    const readHeld = () => until(() => gets(T.log, ASSIGN).some(e => e.hold && e.answered), 4000);
+    // The next read of the bookings is answered by the server, and its answer
+    // held 800 ms on its way back; the tab is hidden as soon as the server has
+    // answered it, so always while the read is on its way, however slow the
+    // machine running this is.
+    let hiddenAt = 0;
+    const hideOnRead = () => {
+      hiddenAt = 0;
+      T.ctl.readHold[ASSIGN] = 800;
+      T.ctl.afterRead[ASSIGN] = async () => { await setVisibility(T.page, 'hidden'); hiddenAt = Date.now(); };
+    };
+    const readHeld = () => until(() => hiddenAt > 0, 4000);
     for (const how of ['hidden', 'shown again']) {
       await fresh();
       await putKey(ASSIGN, S24);
@@ -683,14 +693,12 @@ const CELL16 = Array.from({ length: 16 }, (_, i) => [D0, bk('cl' + (i + 1), EMPS
       await recordPuts(T.page);
       await peerFive();
       const stored28 = await storedIds();
-      // The save's read is answered by the server, and held 800 ms on its way
-      // back; the tab is hidden 200 ms into that.
-      T.ctl.readHold[ASSIGN] = 800;
+      // The save's read is answered by the server, and held on its way back;
+      // the tab is hidden meanwhile.
+      hideOnRead();
       const y = await addBooking(T.page, EMPS[31], 'j3', D2);
       const want = stored28.concat([y]).sort();
       await readHeld();
-      await sleep(200);
-      await setVisibility(T.page, 'hidden');
       if (how === 'shown again') { await sleep(200); await setVisibility(T.page, 'visible'); }
       await until(async () => same(await storedIds(), want), 8000);
       await saved(T.page);
@@ -752,12 +760,10 @@ const CELL16 = Array.from({ length: 16 }, (_, i) => [D0, bk('cl' + (i + 1), EMPS
     await recordPuts(T.page);
     let releaseBig = null;
     T.ctl.putGate[CREWS] = [() => new Promise(r => { releaseBig = r; })];
-    T.ctl.readHold[ASSIGN] = 800;
+    hideOnRead();
     await renameCrew(T.page, 'c3', 'Crew Three renamed');
     const yB = await addBooking(T.page, EMPS[31], 'j3', D2);
     await readHeld();
-    await sleep(200);
-    await setVisibility(T.page, 'hidden');
     await until(async () => (await storedIds()).includes(yB), 6000);
     await sleep(300);
     const kB = (await pagePuts(T.page)).filter(p => p.key === ASSIGN), kC = (await pagePuts(T.page)).filter(p => p.key === CREWS);
@@ -783,13 +789,11 @@ const CELL16 = Array.from({ length: 16 }, (_, i) => [D0, bk('cl' + (i + 1), EMPS
     await recordPuts(T.page);
     await peerFive();
     const stored28k = await storedIds();
-    T.ctl.readHold[ASSIGN] = 800;
+    hideOnRead();
     T.ctl.dropAnswer[ASSIGN] = true;
     const yK = await addBooking(T.page, EMPS[31], 'j3', D2);
     const wantK = stored28k.concat([yK]).sort();
     await readHeld();
-    await sleep(200);
-    await setVisibility(T.page, 'hidden');
     await until(() => puts(T.log, ASSIGN).some(e => e.status === 200), 12000);
     await saved(T.page);
     await sleep(500);
