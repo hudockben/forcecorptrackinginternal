@@ -33594,7 +33594,7 @@ function _csSaveNow() {
   if (_csSaveTimer) { clearTimeout(_csSaveTimer); _csSaveTimer = null; }
   // The job's schedule never loaded: there is nothing here to save, and a
   // stand-in saved would replace the stored schedule.
-  if (_csProjId && _csLoadFailed) { _unloadedSaveRefused('schedule rows'); _csRetryLater(); return Promise.resolve(false); }
+  if (_csProjId && _csLoadFailed) { _unloadedSaveRefused('schedule rows', _csKey(_csProjId)); _csRetryLater(); return Promise.resolve(false); }
   if (!_csProjId || !_csData) return Promise.resolve(false);
   return _csPut(_csProjId, _csData, _csBase);
 }
@@ -33627,6 +33627,7 @@ function _csPut(projId, data, base) {
   }).then(async r => {
     if (r.status === 401) { logout(); return false; }
     _csDirty = !r.ok;
+    if (r.ok) _saveErrorCleared(_csKey(projId));
     _csSetSaveInd(r.ok ? 'saved' : 'error');
     // The template's replace has landed: the saves after it are ordinary ones.
     if (r.ok && live) { live.landed = true; if (_csBase === live) _csBase = null; }
@@ -33644,12 +33645,12 @@ function _csPut(projId, data, base) {
       // sent again, and the schedule is read again: the tab shows what is
       // stored, and its next change saves. Left as it was, every later save
       // from the tab was refused the same way.
-      _showSaveError(false, j.detail || 'That change was not saved.', false);
+      _showSaveError(false, j.detail || 'That change was not saved.', false, _csKey(projId));
       if (_csProjId === projId) _csLoadJob(projId);
     } else if (r.status === 503 && j && j.error === 'Unavailable' && j.detail) {
       // The server could not check the save, so it saved nothing. Shown; the
       // next edit sends the schedule again, as after any failed save.
-      _showSaveError(false, j.detail);
+      _showSaveError(false, j.detail, false, _csKey(projId));
     }
     return false;
   }).catch(e => { _csSetSaveInd('error'); console.warn('[CS] save error', e.message); return false; });
@@ -33734,6 +33735,7 @@ async function _csLoadJob(projId, fromRetry, read) {
     if (!fromRetry) _csRetryLater();
     return false;
   }
+  _saveErrorCleared(_csKey(projId), true);
   const saved = got.value;
   if (saved && typeof saved === 'object' && Array.isArray(saved.rows)) {
     _csData = saved;
@@ -33845,7 +33847,7 @@ async function _csEnsureTemplates() {
   if (!_csTemplatesLoading) {
     _csTemplatesLoading = apiGetChecked('fct_kiewit_conschedule_templates').then(got => {
       _csTemplatesFailed = !got.ok;
-      if (got.ok) _csTemplates = Array.isArray(got.value) ? got.value : [];
+      if (got.ok) { _csTemplates = Array.isArray(got.value) ? got.value : []; _saveErrorCleared('fct_kiewit_conschedule_templates', true); }
       return _csTemplates;
     }).finally(() => { _csTemplatesLoading = null; });
   }
@@ -33868,7 +33870,7 @@ async function _csRetryTemplates() {
 // Save as template, Delete template or Apply template with the templates not
 // read: nothing is changed, the page says why, and reads them again.
 function _csTemplatesUnloaded() {
-  _unloadedSaveRefused('schedule templates');
+  _unloadedSaveRefused('schedule templates', 'fct_kiewit_conschedule_templates');
   _retryUnloadedRead('schedule templates', _csRetryTemplates);
 }
 // A template save refused as a wipe: this tab's list is not what is stored
