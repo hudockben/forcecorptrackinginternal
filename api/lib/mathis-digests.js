@@ -37,6 +37,7 @@ const dustCost = require('./dust-cost-metrics');
 const dailyM   = require('./daily-cost-metrics');
 const truckM   = require('./trucking-metrics');
 const icM      = require('./ic-metrics');
+const officeTime = require('./report-schedule-time');
 const payrollM = require('./payroll-metrics');
 const schedBoard = require('../scheduler/board');
 const driverSched = require('../driver/schedule');
@@ -1100,12 +1101,21 @@ async function icDigest(c) {
       .catch(() => []),
   ]);
 
-  // icMetrics dedupes internally (ic-metrics.js:160), so raw entries go in.
+  // The office's calendar, not the server's. Vercel runs on UTC, which turns
+  // the year over at 7 PM Eastern on New Year's Eve and every evening ages an
+  // invoice a day early. The Intercompany page opens on the whole calendar year
+  // by its user's own clock, so the digest covers that year, and ages unpaid
+  // invoices against the office's today.
+  const asOfIso = officeTime.localDate(new Date(), officeTime.DEFAULT_TZ);
+
+  // icMetrics dedupes internally, so raw entries go in.
   const m = icM.icMetrics({
     entries: asArray(entries),
     ratesBlob,
     dustUbRate: dustUbRate || 0,
     dustCompanies: dustCompanies || [],
+    year: asOfIso.slice(0, 4),
+    asOfIso,
   });
 
   return {
