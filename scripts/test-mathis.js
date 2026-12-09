@@ -1283,7 +1283,7 @@ console.log('\n══════════ intercompany ═══════
     refusal({ ...base, year: IC_YEAR, asOfIso: '2026-02-30' }) instanceof TypeError);
   const asNumber = refusal({ ...base, year: Number(IC_YEAR), asOfIso: IC_TODAY }) === null
     && icm.icMetrics({ ...base, year: Number(IC_YEAR), asOfIso: IC_TODAY }).entryCount === 1;
-  assert('  while a year given as a number, as the Executive Report gives it, still counts', asNumber);
+  assert('  while a year given as a number still counts', asNumber);
 }
 {
   // A billing record that cannot be read is not a year of no billing. The
