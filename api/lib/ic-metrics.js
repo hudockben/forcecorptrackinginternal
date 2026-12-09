@@ -153,7 +153,18 @@ function icAmount(e, { truckRate, ubRateFor }) {
   return num(e.v1_total) + num(e.v2_total) + num(e.gallons_ub) * ubRateFor(e.company_name);
 }
 
+// Both are required. Left out, `year` became the string "undefined", which no
+// entry's date starts with, and `asOfIso` aged nothing — so a caller that forgot
+// either got a year of zeros that read exactly like a quiet year. Mathis did,
+// and told intercompany users nothing had been billed.
 function icMetrics({ entries, ratesBlob, dustUbRate, dustCompanies, year, asOfIso }) {
+  if (!/^\d{4}$/.test(String(year))) {
+    throw new TypeError(`icMetrics needs the calendar year to scope on, as YYYY (got ${year})`);
+  }
+  // A real day, not just its shape: Date rolls 2026-02-30 on to March 2nd.
+  if (typeof asOfIso !== 'string' || shiftDaysIso(asOfIso, 0) !== asOfIso) {
+    throw new TypeError(`icMetrics needs asOfIso, the YYYY-MM-DD day unpaid invoices age against (got ${asOfIso})`);
+  }
   const rates = icRates({ ratesBlob, dustUbRate, dustCompanies });
   const amt   = e => icAmount(e, rates);
   const yr    = String(year);
@@ -180,12 +191,10 @@ function icMetrics({ entries, ratesBlob, dustUbRate, dustCompanies, year, asOfIs
   // Aged receivable: invoiced more than 30 days ago with no payment recorded.
   // Not year-scoped — an invoice from last year that is still unpaid is more of a
   // problem, not less. `asOf` is passed in so a whole report ages against one day.
-  const agedCutoff = asOfIso ? shiftDaysIso(asOfIso, -AR_AGED_DAYS) : null;
-  const aged = agedCutoff
-    ? deduped.filter(e => e.invoice_sent_date
-        && String(e.invoice_sent_date).slice(0, 10) < agedCutoff
-        && !e.payment_received_date)
-    : [];
+  const agedCutoff = shiftDaysIso(asOfIso, -AR_AGED_DAYS);
+  const aged = deduped.filter(e => e.invoice_sent_date
+    && String(e.invoice_sent_date).slice(0, 10) < agedCutoff
+    && !e.payment_received_date);
 
   // Per company — the dashboard's Top Companies list, widened into a table.
   const byCompany = new Map();

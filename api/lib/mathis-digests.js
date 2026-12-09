@@ -37,6 +37,7 @@ const dustCost = require('./dust-cost-metrics');
 const dailyM   = require('./daily-cost-metrics');
 const truckM   = require('./trucking-metrics');
 const icM      = require('./ic-metrics');
+const officeTime = require('./report-schedule-time');
 const payrollM = require('./payroll-metrics');
 const schedBoard = require('../scheduler/board');
 const driverSched = require('../driver/schedule');
@@ -132,6 +133,24 @@ async function readScopedBlob(c, keyFor, requested) {
 async function blobValue(c, key) {
   const r = await readBlob(c, key);
   return r.status === 'ok' ? r.value : null;
+}
+
+/**
+ * Read a blob that holds a list, keeping "could not be read" apart from
+ * "nothing there".
+ *
+ * [] when the company has no such record: nothing has been entered, and no
+ * activity is the true answer. null when it could not be read: the query
+ * failed, the read was refused, or what is stored is not a list. blobValue
+ * returns null for both, and asArray(null) is [], so a database error used to
+ * reach the model as a confident year of nothing: no hauls, $0 billed. The
+ * only trace was a line in the server log.
+ */
+async function listOrNull(c, key) {
+  const r = await readBlob(c, key);
+  if (r.status === 'empty') return [];
+  if (r.status === 'ok' && Array.isArray(r.value)) return r.value;
+  return null;
 }
 
 // ── Job divisions: turf, paving, kiewit ────────────────────────────────────
@@ -932,12 +951,7 @@ async function dustDigest(c) {
   // A book that could not be read must stay null. Collapsing it to [] reports
   // the division as billing less than it did, and the smaller figure looks
   // exactly like a real one — dustMetrics reads null as "unavailable".
-  const bookOf = async key => {
-    const r = await readBlob(c, key);
-    if (r.status === 'ok')    return Array.isArray(r.value) ? r.value : null;
-    if (r.status === 'empty') return [];
-    return null;
-  };
+  const bookOf = key => listOrNull(c, key);
 
   const [rows, companies, ubRate, obRows, eesRows] = await Promise.all([
     c.sql`
@@ -1047,12 +1061,34 @@ const TRUCKING_LIMITS = [
   'Only this company\'s own trucking blob is read. Figures cover the hauls recorded there and nothing else.',
 ];
 
+// Put first, and only into a digest whose haul record could not be read. The
+// failure it guards against is a confident zero, and with no figures in the
+// digest nothing else in it would contradict one.
+const TRUCKING_UNREADABLE_LIMITS = [
+  'THE TRUCKING HAUL RECORD COULD NOT BE READ just now, so this digest carries no figures at all. That is not a quiet year and it is not zero: never say there were no hauls, that nothing is waiting to be invoiced, or quote $0 or zero hours. Tell the user the haul record could not be read and to ask again in a moment.',
+];
+
 async function truckingDigest(c) {
   // Only the company-scoped key, never the unprefixed 'fct_truck_division'
   // when this one is empty: app_data has no company_code column, so that row
   // belongs to whichever tenant wrote it last. A company with no hauls of its
   // own must read as having none.
-  const entries = asArray(await blobValue(c, 'fct_truck_division'));
+  //
+  // And a company whose hauls could not be read must not read as having none
+  // either. listOrNull keeps the two apart: [] is no hauls, null is a failed
+  // read, which used to come back as revenue $0 over 0 hours.
+  const entries = await listOrNull(c, 'fct_truck_division');
+  if (entries === null) {
+    return {
+      division: 'trucking',
+      divisionName: 'Trucking',
+      kind: 'trucking',
+      covers: COVERS.trucking,
+      error: true,
+      unavailable: ['haul entries'],
+      limits: TRUCKING_UNREADABLE_LIMITS.concat(TRUCKING_LIMITS),
+    };
+  }
   const m = truckM.truckingMetrics({ entries, fallbackYear: new Date().getUTCFullYear() });
 
   return {
@@ -1089,24 +1125,83 @@ const IC_LIMITS = [
   'These figures come from the intercompany billing blob, which is the authoritative record. The mirrored table over-reports, so any figure a report drew from that table may be higher; this one is the correct one.',
   'Intercompany amounts are what one division bills another. They are not customer revenue and not profit.',
   'A duplicate count above zero means the same haul was posted more than once and has already been collapsed. Mention it if it is not zero.',
+  'When unavailableRates names a rate, that rate could not be read just now, and every billed dollar figure that may depend on it is null: unknown, not zero, and not priced at a default rate, which could be wrong in either direction. Entry counts, hours and customer revenue use no rate and still stand. Say which rate could not be read rather than estimating a billed amount.',
+];
+
+// Put first, and only into a digest whose billing record could not be read —
+// see TRUCKING_UNREADABLE_LIMITS.
+const IC_UNREADABLE_LIMITS = [
+  'THE INTERCOMPANY BILLING RECORD COULD NOT BE READ just now, so this digest carries no figures at all. That is not a quiet year and it is not zero: never say nothing was billed, that nothing is outstanding or aged, or quote $0 or no entries. Tell the user the billing record could not be read and to ask again in a moment.',
 ];
 
 async function icDigest(c) {
-  const [entries, ratesBlob, dustUbRate, dustCompanies] = await Promise.all([
-    blobValue(c, 'fct_intercompany_billing_entries'),
-    blobValue(c, 'fct_intercompany_rates'),
+  // Each source is read so that "could not be read" survives the read. A
+  // failed read of the billing record used to become an empty list, and so a
+  // year of $0. A failed read of a rate was quieter still: it priced every
+  // entry at the default, so a stored $135 an hour came back as $121, a figure
+  // that looks exactly like a real one. The two dust queries answer null when
+  // they fail, which no successful read returns.
+  const [entries, ratesRead, dustUbRate, dustCompanies] = await Promise.all([
+    listOrNull(c, 'fct_intercompany_billing_entries'),
+    readBlob(c, 'fct_intercompany_rates'),
     c.sql`SELECT ub_rate::float AS v FROM dust_settings WHERE company_code = ${c.companyCode}`
-      .then(r => (r[0] && r[0].v) || 0).catch(() => 0),
+      .then(r => (r[0] && r[0].v) || 0)
+      .catch(err => { console.error('[mathis] dust UB rate read failed:', err.message); return null; }),
     c.sql`SELECT name, ub_rate::float AS ub_rate FROM dust_companies WHERE company_code = ${c.companyCode}`
-      .catch(() => []),
+      .catch(err => { console.error('[mathis] dust customer UB rates read failed:', err.message); return null; }),
   ]);
 
-  // icMetrics dedupes internally (ic-metrics.js:160), so raw entries go in.
+  if (entries === null) {
+    return {
+      division: 'intercompany',
+      divisionName: 'Intercompany',
+      kind: 'intercompany',
+      covers: COVERS.intercompany,
+      error: true,
+      unavailable: ['billing entries'],
+      limits: IC_UNREADABLE_LIMITS.concat(IC_LIMITS),
+    };
+  }
+
+  // A rate that could not be read is not the default rate. The page falls back
+  // to whatever its own browser last saw and then to $121; the server has
+  // neither, so its default is a guess that can be off either way. So a billed
+  // amount that may depend on an unread rate is null, and unavailableRates
+  // says why.
+  //
+  // Which rates price what: a trucking entry bills its hours at the saved
+  // truck rate, and nothing else. A dust entry bills its gallons at its
+  // customer's own UB rate, else the saved UB rate, else dust's shared one, so
+  // the dust figure is null when any of the three is unread. That is decided
+  // per figure, not per entry: working out which entries an unread rate would
+  // have priced means re-deriving icRates' order here, and a failed read is
+  // put right by asking again. Every other amount (the total, what is
+  // outstanding, each company's) mixes the two. The counts, the hours and what
+  // the customer was charged use no rate and stand.
+  const savedRatesUnread = ratesRead.status === 'error' || ratesRead.status === 'denied';
+  const unavailableRates = [];
+  if (savedRatesUnread)       unavailableRates.push('the saved intercompany rates');
+  if (dustUbRate === null)    unavailableRates.push('the dust UB rate');
+  if (dustCompanies === null) unavailableRates.push('the dust customers\' own UB rates');
+  const allPriced = unavailableRates.length === 0;
+  const billedAmount = (v, priced = allPriced) => (priced ? money(v) : null);
+  const unpriced = o => (allPriced || !o ? o : { ...o, amount: null });
+
+  // The office's calendar, not the server's. Vercel runs on UTC, which turns
+  // the year over at 7 PM Eastern on New Year's Eve and every evening ages an
+  // invoice a day early. The Intercompany page opens on the whole calendar year
+  // by its user's own clock, so the digest covers that year, and ages unpaid
+  // invoices against the office's today.
+  const asOfIso = officeTime.localDate(new Date(), officeTime.DEFAULT_TZ);
+
+  // icMetrics dedupes internally, so raw entries go in.
   const m = icM.icMetrics({
-    entries: asArray(entries),
-    ratesBlob,
+    entries,
+    ratesBlob: ratesRead.status === 'ok' ? ratesRead.value : null,
     dustUbRate: dustUbRate || 0,
     dustCompanies: dustCompanies || [],
+    year: asOfIso.slice(0, 4),
+    asOfIso,
   });
 
   return {
@@ -1117,18 +1212,23 @@ async function icDigest(c) {
     year: m.year,
     entryCount: m.entryCount,
     duplicatesCollapsed: m.duplicates,
-    billed: { total: money(m.totalIc), truck: money(m.truckIc), dust: money(m.dustIc) },
+    unavailableRates,
+    billed: {
+      total: billedAmount(m.totalIc),
+      truck: billedAmount(m.truckIc, !savedRatesUnread),
+      dust:  billedAmount(m.dustIc),
+    },
     truckEntries: m.truckEntries,
     dustEntries: m.dustEntries,
     customerRevenue: money(m.customerRevenue),
     totalHours: round2(m.totalHours),
-    outstanding: m.outstanding,
-    notInvoiced: m.notInvoiced,
-    awaitingPayment: m.awaitingPayment,
-    aged: m.aged,
+    outstanding: unpriced(m.outstanding),
+    notInvoiced: unpriced(m.notInvoiced),
+    awaitingPayment: unpriced(m.awaitingPayment),
+    aged: unpriced(m.aged),
     companies: capList((m.companies || []).map(x => ({
       name:   safeText(x.name || x.company, 60),
-      amount: money(x.ic),
+      amount: billedAmount(x.ic),
     }))),
     limits: IC_LIMITS,
   };
@@ -1509,10 +1609,19 @@ const EXEC_LIMITS = [
   'These are the same figures each division page shows. The Executive Report leaves out jobs below its job-number floor, jobs with no job number and jobs flagged to be hidden from it, which this does NOT, and whoever reads it can narrow it to a year, quarter or month, so its totals are legitimately different. If the user cites a figure from that report, both can be right — say which one you are quoting.',
   'Each division means something different by its headline figure: job divisions report profit, quarry a per-ton contribution, dust and trucking revenue only, payroll hours. They cannot be added together, and a total across them would be meaningless.',
   'Every division\'s own limits still apply inside its section. Trucking in particular has no cost and therefore no profit at all.',
+  'A division marked available: false could not be read this time. Say that it could not be read; never describe it as zero, as a quiet period or as having no activity.',
+  'A section that lists unavailableBooks or unavailableRates was read only in part. Dust revenue with an unavailable book is a floor, not the division\'s earnings. An intercompany figure that is null because a rate could not be read is unknown, not zero. Say which part could not be read.',
 ];
 
 // What is worth carrying up from each division. Deliberately small: an
 // executive summary that reproduced every digest would just be every digest.
+//
+// What could not be read travels up with the figures. A division digest that
+// failed outright is { available: false }; one read only in part names the
+// missing part, because the executive digest carries only EXEC_LIMITS, and
+// without the name a floor or a null reaches the model looking complete.
+const partlyRead = (key, list) => (Array.isArray(list) && list.length ? { [key]: list } : {});
+
 function execSlice(d) {
   if (!d || d.error) return { available: false };
   if (d.kind === 'jobs') {
@@ -1535,6 +1644,7 @@ function execSlice(d) {
     measure: 'revenue, plus a product margin',
     revenue: d.revenueYtd, gallons: d.gallonsYtd,
     marginPct: d.productMargin && d.productMargin.marginPct,
+    ...partlyRead('unavailableBooks', d.unavailableBooks),
   };
   if (d.kind === 'trucking') return {
     measure: 'revenue only — no cost is captured, so no profit exists',
@@ -1543,6 +1653,7 @@ function execSlice(d) {
   if (d.kind === 'intercompany') return {
     measure: 'billed between divisions',
     billed: d.billed && d.billed.total, notInvoiced: d.notInvoiced && d.notInvoiced.amount,
+    ...partlyRead('unavailableRates', d.unavailableRates),
   };
   if (d.kind === 'payroll') return {
     measure: 'hours only — no rate exists in this data',

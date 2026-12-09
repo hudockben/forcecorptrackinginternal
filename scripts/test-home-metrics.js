@@ -219,6 +219,20 @@
  * paginated caller), and a reload whose 90-day read failed carries no job in
  * hand. The loader runs over a stand-in clock.
  *
+ * Every page's backfill is also run over more daily rows than one read of
+ * them gives (10,000 a page, api/daily-rows' limit), paged as the server
+ * pages them: every page must reach the jobs, and a page that cannot be read
+ * must leave every job waiting, the backfill to be tried again — not be taken
+ * for the whole history. Kiewit (kiewit-pinetree.html) keeps the eight-figure
+ * strip, but its figures, job cards and reports are added up from the same
+ * rows, and its backfill read one page (drGetAll): a job past the first
+ * 10,000 rows showed too little actual cost, every job marked read whole
+ * (_drFullLoaded) all the same, and a read that failed was taken for no older
+ * rows. Its row loader, drGetEvery and what feeds them must now be Turf's and
+ * Paving's word for word, but for the key its jobs are kept under, and the
+ * checks above run on it as on theirs; its line over the strip and its
+ * Activity Log say what theirs do while a read has failed.
+ *
  * Each of these checks fails on a page without the helper it runs rather
  * than stopping the run, and each helper is lifted on its own, so a page that
  * lacks one fails only the checks that use it.
@@ -2120,6 +2134,167 @@ function reloadChecks(file) {
         };
         return is(o, o.another.state === 'in hand, landed' && o.more.state === 'waiting' && o.down.state === 'waiting'
           && Object.values(o).every(c => same(c.flags, { failed: true, recent: true })));
+      },
+      detail: said },
+  ];
+}
+
+// The page's own row loader (_loadAndMigrateDailyRows) with its own reads of
+// the rows — drGetAll for the last 90 days, drGetEvery for the rest, or, on a
+// page from before it, drGetAll() alone — over a stand-in for /api/daily-rows
+// that pages as api/daily-rows.js does: 10,000 rows a page unless fewer are
+// asked for, in job order (project_id, then date, then as entered), from
+// `offset`, with hasMore where the page is full. world.store holds the
+// server's rows; world.fail, the answers to the read of every row that fail,
+// each once: { offset, status } answers that page so, { offset, error } fails
+// its request. The loader's timers are run by hand (fire()). Whether a job is
+// in hand is the page's own _drHistoryIn, and whether a try failed its own
+// _drBackfillFailed, where the page has them ('not kept' where it has not).
+const PAGE_ROWS = 10000;
+function pagedLoader(file) {
+  const src = pageText(file);
+  const world = { since90: '2026-09-01', store: [], fail: [], reads: [], log: [], timers: [] };
+  const fetch = async url => {
+    const q = new URL(url, 'https://datawatch.test').searchParams;
+    const since = q.get('since'), pid = q.get('projectId');
+    const limit = Math.min(Math.max(parseInt(q.get('limit'), 10) || PAGE_ROWS, 1), 50000);
+    const offset = Math.max(parseInt(q.get('offset'), 10) || 0, 0);
+    world.reads.push(`${since ? `since ${since}` : pid ? `job ${pid}` : 'every row'} @${offset}, ${q.get('division')}`);
+    const f = since || pid ? -1 : world.fail.findIndex(x => x.offset === offset);
+    if (f >= 0) {
+      const [x] = world.fail.splice(f, 1);
+      if (x.error) throw new Error(x.error);
+      return { status: x.status, ok: false, json: async () => ({ error: 'server error' }) };
+    }
+    const rows = world.store.filter(r => (!since || r.date >= since) && (!pid || r._projectId === pid))
+      .sort((a, b) => a._projectId.localeCompare(b._projectId) || a.date.localeCompare(b.date) || a.seq - b.seq);
+    const page = rows.slice(offset, offset + limit).map(({ seq, ...r }) => ({ ...r }));
+    return { status: 200, ok: true, json: async () => ({ rows: page, hasMore: page.length === limit }) };
+  };
+  const api = new Function('world', 'fetch', `
+    let projectsList = [], _projectsLoaded = true, _drBackfillDone = Promise.resolve();
+    let archivedProjects = [];
+    ${optionalFunction(src, '_drJobs')}
+    const _drHistoryWaiting = new WeakSet(), _drHistoryLanded = new WeakSet(), _drHistoryJobs = new WeakSet();
+    ${[...RETRY_DECLS, ...RECENT_DECLS, ...SEEN_DECLS].map(n => optionalDecl(src, n)).join('\n    ')}
+    const _AUTO_REPORT = false;
+    const _fctSessionOver = () => false;
+    ${optionalFunction(src, '_drHistoryIn')}
+    ${extractFunction(src, '_dailySortDate')}
+    const API_BASE = '/api', fctToken = 'token-1', DIVISION = ${JSON.stringify(pageDivision(src))};
+    const console = { warn: () => world.log.push('warned'), log: () => {} };
+    const logout = () => world.log.push('logged out');
+    const _localDateStr = () => world.since90;
+    const _drIsInjectedRow = () => false;
+    const drPostBulk = async () => { world.log.push('moved embedded rows'); };
+    const _projBlob = p => p;
+    const _redrawJobFigures = () => world.log.push('redrew');
+    const setTimeout = (fn, ms) => { world.timers.push([fn, ms]); return world.timers.length; };
+    ${declaredFunction(src, 'drGetAll')}
+    ${src.includes('function drGetEvery(') ? declaredFunction(src, 'drGetEvery') : ''}
+    ${declaredFunction(src, '_loadAndMigrateDailyRows')}
+    return {
+      jobs: js => { projectsList = js; },
+      load: opts => _loadAndMigrateDailyRows(opts),
+      // The next timer run, awaited: the backfill's first try, then each try again.
+      fire: async () => { const t = world.timers.shift(); if (!t) return null; await t[0](); return t[1]; },
+      done: () => _drBackfillDone,
+      pending: () => world.timers.map(([, ms]) => ms),
+      inHand: p => (typeof _drHistoryIn === 'function' ? _drHistoryIn(p) : 'not kept'),
+      failed: () => (typeof _drBackfillFailed === 'undefined' ? 'not kept' : _drBackfillFailed),
+    };`)(world, fetch);
+  return { world, ...api };
+}
+// A division with more daily rows than a page holds: 19 jobs of 1,100 rows,
+// 20,900 in all, so three pages (10,000, 10,000, 900) with J10 and J19 each
+// split across two. Two of each job's rows are within the last 90 days (from
+// 2026-09-01), the rest older.
+const PAGED_JOBS = Array.from({ length: 19 }, (_, i) => `J${String(i + 1).padStart(2, '0')}`);
+function pagedStore() {
+  const store = [];
+  let seq = 0;
+  PAGED_JOBS.forEach(job => {
+    for (let n = 0; n < 1100; n++) {
+      const date = n === 0 ? '2026-10-05' : n === 1 ? '2026-11-12'
+        : `${2024 + (n % 3)}-${String(1 + (n % 8)).padStart(2, '0')}-${String(1 + (n % 28)).padStart(2, '0')}`;
+      store.push({ id: `${job}-${n}`, _projectId: job, date, material_cost: '1', seq: seq++ });
+    }
+  });
+  return store;
+}
+// The first read of the rows of PAGED_JOBS over pagedStore, the read of every
+// row answering as `fail` says; `tries` timers run: the backfill's first try
+// (2 s after the 90-day read), then each try again.
+async function pagedRead(file, { fail = [], tries = 1 } = {}) {
+  const L = pagedLoader(file);
+  L.world.store = pagedStore();
+  L.world.fail = fail.slice();
+  const jobs = PAGED_JOBS.map(id => ({ id, dailyRows: [] }));
+  L.jobs(jobs);
+  await L.load();
+  const firstMs = L.pending()[0];
+  for (let i = 0; i < tries; i++) await L.fire();
+  await L.done();
+  const onServer = id => L.world.store.filter(r => r._projectId === id).map(r => r.id).sort();
+  const held = p => (p.dailyRows || []).map(r => String(r.id)).sort();
+  const short = jobs.filter(p => !same(held(p), onServer(p.id)));
+  return {
+    firstMs, reads: L.world.reads, pending: L.pending(), failed: L.failed(), log: L.world.log.join(', '),
+    rows: jobs.reduce((n, p) => n + (p.dailyRows || []).length, 0),
+    // The jobs that do not hold every row the server has for them, none twice.
+    short: short.map(p => `${p.id} ${(p.dailyRows || []).length} of ${onServer(p.id).length}`),
+    recentOnly: jobs.every(p => same(held(p), [`${p.id}-0`, `${p.id}-1`])),
+    whole: jobs.filter(p => p._drFullLoaded === true).length,
+    inHand: jobs.filter(p => L.inHand(p) === true).length,
+    kept: L.inHand(jobs[0]) !== 'not kept',
+  };
+}
+const PAGED_ABOUT = 'more daily rows than a page holds: every page of them read, or none of them taken';
+function pagedChecks(file) {
+  const div = pageDivision(pageText(file));
+  const said = got => (got ? JSON.stringify(got.o) : 'no result');
+  const is = (o, ok) => ({ ok, o });
+  const EVERY_PAGE = [`since 2026-09-01 @0, ${div}`, `every row @0, ${div}`, `every row @10000, ${div}`, `every row @20000, ${div}`];
+  // A first try that failed: every job keeps waiting with its last 90 days
+  // alone, none of the older rows any page brought taken in, none marked read
+  // whole; _drBackfillFailed holds and a try again is set 2 s on.
+  const notTaken = r => r.recentOnly && r.whole === 0 && r.kept && r.inHand === 0 && r.failed === true && same(r.pending, [2000]);
+  return [
+    { label: `the row loader's backfill reads every page of the division's rows as the server sends them — /api/daily-rows?division=${div}, then offset=10000 and offset=20000, 10,000 rows a page — and all 20,900, over 19 jobs (two split across pages), reach their jobs: each holds every row it has on the server, none twice`,
+      run: async () => {
+        const r = await pagedRead(file);
+        return is({ reads: r.reads, rows: r.rows, short: r.short.slice(0, 6), firstMs: r.firstMs },
+          r.firstMs === 2000 && same(r.reads, EVERY_PAGE) && r.rows === 20900 && r.short.length === 0);
+      },
+      detail: said },
+    { label: '  and once they are in, every job is in hand (_drHistoryIn) and marked read whole (_drFullLoaded, which the PO syncs trust), _drBackfillFailed unset, nothing left to try again',
+      run: async () => {
+        const r = await pagedRead(file);
+        return is({ whole: r.whole, inHand: r.inHand, failed: r.failed, pending: r.pending, kept: r.kept },
+          r.whole === 19 && r.kept && r.inHand === 19 && r.failed === false && r.pending.length === 0);
+      },
+      detail: said },
+    { label: '  a page that cannot be read is not taken for the whole history: with the second page answering 503, the first page\'s 10,000 rows are not taken in, no job is marked read whole, every job keeps waiting with its last 90 days alone, _drBackfillFailed is set and a try again set 2 s on',
+      run: async () => {
+        const r = await pagedRead(file, { fail: [{ offset: 10000, status: 503 }] });
+        return is({ reads: r.reads, whole: r.whole, inHand: r.inHand, recentOnly: r.recentOnly, failed: r.failed, pending: r.pending, log: r.log },
+          same(r.reads, EVERY_PAGE.slice(0, 3)) && notTaken(r));
+      },
+      detail: said },
+    { label: '  and so where the first page answers 500, and where the third page\'s request fails (offline) after two pages were read',
+      run: async () => {
+        const first = await pagedRead(file, { fail: [{ offset: 0, status: 500 }] });
+        const third = await pagedRead(file, { fail: [{ offset: 20000, error: 'offline' }] });
+        const o = c => ({ reads: c.reads.length, whole: c.whole, inHand: c.inHand, recentOnly: c.recentOnly, failed: c.failed, pending: c.pending });
+        return is({ first: o(first), third: o(third) }, notTaken(first) && first.reads.length === 2 && notTaken(third) && third.reads.length === 4);
+      },
+      detail: said },
+    { label: '  and the try again, the server answering, reads every page anew and brings every row to its job, every job in hand and read whole, _drBackfillFailed cleared',
+      run: async () => {
+        const r = await pagedRead(file, { fail: [{ offset: 10000, status: 503 }], tries: 2 });
+        return is({ reads: r.reads, short: r.short.slice(0, 6), whole: r.whole, inHand: r.inHand, failed: r.failed, pending: r.pending },
+          same(r.reads, [...EVERY_PAGE.slice(0, 3), ...EVERY_PAGE.slice(1)]) && r.rows === 20900 && r.short.length === 0
+          && r.whole === 19 && r.inHand === 19 && r.failed === false && r.pending.length === 0);
       },
       detail: said },
   ];
@@ -4999,111 +5174,14 @@ for (const file of STAGE_FILES) {
     () => same(periodSet(false, '2025', '03'), { year: '2025', part: '03', stored: 1, closed: 1, drawn: 1 }),
     () => JSON.stringify(periodSet(false, '2025', '03')));
 
-  // The gate on a job's older rows (_drHistoryIn), where the page sets it.
-  // The row loader and drGetEvery are run further down (they await); here,
-  // the reload and the boot that feed it, and where it is marked.
-  console.log('\n[the jobs waiting for their rows older than 90 days: who marks them, and when]');
-  check('a job made on the page — by hand or by an import — has no older rows to wait for: _drHistoryIn holds a job nothing marked in hand',
-    () => P._drHistoryIn({ id: 'new', dailyRows: [] }) === true && P._drHistoryIn({ id: 'imported', dailyRows: [{ date: '2023-05-01' }] }) === true,
-    () => JSON.stringify(P._drHistoryIn({ id: 'new', dailyRows: [] })));
-  const count = (re, text = SRC) => (text.match(re) || []).length;
-  // A job's own Reload in Daily Tracking (reloadDailyRows) reads every row it
-  // has; where the server says there are no more (no hasMore), that read is
-  // its history, and the job need not wait on the division's backfill for it.
-  // Where it is the last job waiting, nothing is missing: the flags a failed
-  // backfill left set go with it.
-  const LANDS_ON_RELOAD = /\n(\s*)const rows = Array\.isArray\(body && body\.rows\) \? body\.rows : null;\n(?:\1\/\/[^\n]*\n)*\1if \(rows && !body\.hasMore && _drHistoryWaiting\.has\(p\)\) \{\n\1  _drHistoryWaiting\.delete\(p\); _drHistoryLanded\.add\(p\);\n(?:\1  \/\/[^\n]*\n)*\1  if \(!projectsList\.some\(q => _drHistoryWaiting\.has\(q\)\)\) \{ _drBackfillFailed = false; _drRecentFailed = false; \}\n\1\}\n/;
-  // As round 6 had it: the landing alone, the flags left as they were.
-  const LANDS_ONLY = /\n(\s*)if \(rows && !body\.hasMore && _drHistoryWaiting\.has\(p\)\) \{ _drHistoryWaiting\.delete\(p\); _drHistoryLanded\.add\(p\); \}\n/;
-  const reloadSrc = () => extractFunction(SRC, 'reloadDailyRows');
-  // The row loader marks the jobs it reads as it starts, before its 90-day
-  // read: a reload's jobs come with none of their rows (the contract split by
-  // year, review of 2026-12-02), and that read's answer takes the mark off a
-  // job it finds whole, as the job it replaces had it.
-  check('  the page marks jobs waiting in two places alone — the row loader, for the jobs it reads, as it starts, and the boot, for this browser\'s copy — and takes them out, into _drHistoryLanded, in three alone: the backfill, the row loader\'s 90-day read for a job a reload brings back whole within those days, and a job\'s own Reload in Daily Tracking that read all its rows (reloadDailyRows: an array of rows, no hasMore), right where it reads them, clearing there _drBackfillFailed and _drRecentFailed once no job in projectsList still waits',
-    () => count(/_drHistoryWaiting\.add\(/g) === 2 && count(/_drHistoryWaiting\.add\(/g, extractFunction(SRC, '_loadAndMigrateDailyRows')) === 1
-      && /const replaced = \(opts && opts\.replaced\) \|\| null;\n(?:\s*\/\/[^\n]*\n)*\s*projectsList\.forEach\(p => \{ if \(!_drHistoryLanded\.has\(p\)\) _drHistoryWaiting\.add\(p\); \}\);/.test(extractFunction(SRC, '_loadAndMigrateDailyRows'))
-      && count(/_drHistoryWaiting\.delete\(/g) === 3 && count(/_drHistoryWaiting\.delete\(/g, extractFunction(SRC, '_loadAndMigrateDailyRows')) === 2
-      && /_drHistoryLanded\.add\(p\);\n\s*_drHistoryWaiting\.delete\(p\);\n\s*return false;/.test(extractFunction(SRC, '_loadAndMigrateDailyRows'))
-      && /waiting\.forEach\(p => \{ _drHistoryWaiting\.delete\(p\); _drHistoryLanded\.add\(p\); \}\);/.test(extractFunction(SRC, '_loadAndMigrateDailyRows'))
-      && count(/_drHistoryWaiting\.delete\(/g, reloadSrc()) === 1 && LANDS_ON_RELOAD.test(reloadSrc())
-      && count(/_drHistoryLanded\.add\(/g) === 3 && count(/_drHistoryLanded\.add\(/g, reloadSrc()) === 1,
-    () => `${count(/_drHistoryWaiting\.add\(/g)} marks, ${count(/_drHistoryWaiting\.delete\(/g)} unmarks, ${count(/_drHistoryLanded\.add\(/g)} landings; `
-      + `reloadDailyRows ${LANDS_ON_RELOAD.test(reloadSrc()) ? 'lands the job where it reads its rows, clearing both flags once none waits'
-        : LANDS_ONLY.test(reloadSrc()) ? 'lands the job where it reads its rows, but clears no flag there' : 'does not land the job where it reads its rows'}`);
-  const bootBlock = () => {
-    const i = SRC.indexOf('  // ── Instant render from localStorage cache'), end = '\n  } catch {}', j = i < 0 ? -1 : SRC.indexOf(end, i);
-    if (j < 0) throw new Error('no boot draw from this browser\'s copy');
-    return SRC.slice(i, j + end.length);
-  };
-  // Read from storage, the copy carries no mark of a job's rows read whole
-  // (_drFullLoaded, the PO syncs'): saved with the job record by an older
-  // page, the mark came back before anything was read, and the PO syncs
-  // skipped their read of the job's rows, building a stand-in under a row
-  // older than 90 days.
-  const BOOT_MARKS = /\n\s*projectsList = cached;\n\s*projectsList\.forEach\(p => \{ if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\]; delete p\._drFullLoaded; \}\);\n(?:\s*\/\/[^\n]*\n)*\s*projectsList\.forEach\(p => _drHistoryWaiting\.add\(p\)\);\n\s*if \(!perm\.visibleTabs \|\| perm\.visibleTabs\.has\('home'\)\) renderHomeTab\(\);/;
-  const BOOT_WAITS = /\n\s*projectsList = cached;\n\s*projectsList\.forEach\(p => \{ if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\];[^\n]*\}\);\n(?:\s*\/\/[^\n]*\n)*\s*projectsList\.forEach\(p => _drHistoryWaiting\.add\(p\)\);\n\s*if \(!perm\.visibleTabs \|\| perm\.visibleTabs\.has\('home'\)\) renderHomeTab\(\);/;
-  check('  boot marks this browser\'s copy of the jobs waiting before it draws them, and takes the mark of a job\'s rows read whole off them (delete p._drFullLoaded): none of their rows is in hand, old or new',
-    () => BOOT_MARKS.test(bootBlock()),
-    () => (BOOT_WAITS.test(bootBlock()) ? 'boot marks the copy waiting, but leaves _drFullLoaded on its jobs' : bootBlock().slice(0, 600)));
-  // The boot's draw from that copy, run: whether its jobs are in hand as the
-  // tab is drawn, and how many carry the mark of their rows read whole.
-  const bootDraw = (cached = [{ id: 'A' }, { id: 'B', dailyRows: [{ date: '2026-11-02' }] }]) => {
-    const log = [];
-    new Function('localStorage', 'PROJECTS_KEY', 'perm', 'log', `
-      let projectsList = [];
-      const _drHistoryWaiting = new WeakSet(), _drHistoryLanded = new WeakSet(), _drHistoryJobs = new WeakSet();
-      ${extractFunction(SRC, '_drHistoryIn')}
-      const renderHomeTab = () => log.push('drawn, ' + projectsList.filter(p => _drHistoryIn(p)).length + ' of ' + projectsList.length + ' in hand'
-        + (projectsList.some(p => p._drFullLoaded) ? ', ' + projectsList.filter(p => p._drFullLoaded).length + ' marked read whole' : ''));
-      ${bootBlock()}`)({ getItem: () => JSON.stringify(cached) }, 'jobs', { visibleTabs: null }, log);
-    return log.join(', ');
-  };
-  check('  (control) drawn from that copy, none of its jobs is in hand: a job filed under a year with Set years keeps its entries on their dates until the rows are read',
-    () => bootDraw() === 'drawn, 0 of 2 in hand', bootDraw);
-  const MARKED_COPY = [{ id: 'A', _drFullLoaded: true }, { id: 'B', dailyRows: [{ date: '2026-11-02' }], _drFullLoaded: true }, { id: 'C' }];
-  check('  drawn from a copy an older page saved with the mark of their rows read whole (_drFullLoaded), boot draws none of its jobs so marked',
-    () => bootDraw(MARKED_COPY) === 'drawn, 0 of 3 in hand', () => bootDraw(MARKED_COPY));
-  // The mark is this page's own state, never the job record's: the record
-  // saved (_projBlob, to the server and this browser alike) leaves it out,
-  // as it does the rows, and every place a job list is read from storage
-  // takes it off — loadProjects' server read (results), the legacy list
-  // (saved), the rescued blobs (rescued) and boot's copy (cached) — as does
-  // each job loadProjects' recovery passes push: the legacy list's, the
-  // orphan rows' and the missing blobs'.
-  const projBlobRun = () => {
-    const job = { id: 'j1', 'project-name': 'Oval', 'home-year': '2023', dailyRows: [{ id: 'r1' }], _drFullLoaded: true };
-    const blob = new Function(`${extractFunction(SRC, '_projBlob')}\n    return _projBlob;`)()(job);
-    return `${Object.keys(blob).sort().join(', ')}; the job ${job._drFullLoaded === true && job.dailyRows.length === 1 ? 'as it was' : 'changed'}`;
-  };
-  check('_projBlob, the job record saved to the server and to this browser, leaves out the rows and the mark of the job\'s rows read whole (_drFullLoaded), the rest kept and the job in hand as it was',
-    () => projBlobRun() === 'home-year, id, project-name; the job as it was', projBlobRun);
-  const LIST_READS = ['results', 'saved', 'rescued', 'cached'];
-  const listReadOf = v => new RegExp(`\\n(\\s*)projectsList = ${v};\\n(?:\\1[^\\n]*\\n)?\\1projectsList\\.forEach\\(p => \\{ if \\(!Array\\.isArray\\(p\\.dailyRows\\)\\) p\\.dailyRows = \\[\\]; delete p\\._drFullLoaded; \\}\\);\\n`);
-  const PUSHED = /\n([ \t]*)if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\];\n\1delete p\._drFullLoaded;[^\n]*\n\1projectsList\.push\(p\);\n/g;
-  const loadPoints = () => {
-    const lp = extractFunction(SRC, 'loadProjects');
-    return { reads: LIST_READS.filter(v => !listReadOf(v).test(v === 'cached' ? bootBlock() : lp)),
-             pushes: (lp.match(/projectsList\.push\(p\);/g) || []).length, cleared: (lp.match(PUSHED) || []).length,
-             bare: (SRC.match(/projectsList\.forEach\(p => \{ if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\]; \}\);/g) || []).length };
-  };
-  check('  and every place a job list is read from storage takes the mark off each job (delete p._drFullLoaded) — loadProjects\' server read, the legacy list and the rescued blobs, and boot\'s copy — as does each job loadProjects\' recovery passes push: the legacy list\'s, the orphan rows\', the missing blobs\'',
-    () => { const r = loadPoints(); return r.reads.length === 0 && r.pushes === 3 && r.cleared === 3 && r.bare === 0; },
-    () => { const r = loadPoints(); return `the mark left on: ${r.reads.join(', ') || 'none of the reads'}; ${r.cleared} of ${r.pushes} recovery pushes take it off; ${r.bare} list reads leave it`; });
-  const reloadLines = () => extractFunction(SRC, 'loadProjects').split('\n').filter(l => /_replaced/.test(l)).map(l => l.trim());
-  check('  a reload (loadProjects) keeps the jobs it replaces, by id, before it takes the new ones, and hands them to the row loader ({ replaced: _replaced })',
-    () => {
-      const lp = extractFunction(SRC, 'loadProjects');
-      const i = lp.indexOf('const _replaced = new Map(projectsList.map(p => [p.id, p]));'), j = lp.indexOf('projectsList = results;');
-      return i >= 0 && j > i && /const _replaced = new Map\(projectsList\.map\(p => \[p\.id, p\]\)\);\n\s*projectsList = results;/.test(lp)
-        && lp.indexOf('await _loadAndMigrateDailyRows({ replaced: _replaced });') > j && same(reloadLines(), [
-          'const _replaced = new Map(projectsList.map(p => [p.id, p]));', 'await _loadAndMigrateDailyRows({ replaced: _replaced });']);
-    },
-    () => JSON.stringify(reloadLines()));
+  // Who marks a job waiting for its older rows, and when: the row loader, the
+  // reload and the boot that feed it (historyMarkChecks, run for Kiewit too).
+  historyMarkChecks(file, SRC, P);
   // The row loader and drGetEvery await, so their checks run once the rest have.
   laterChecks(file, rowLoaderChecks(file));
   laterChecks(file, retryChecks(file), 'a backfill that fails, tried again');
   laterChecks(file, reloadChecks(file), 'a job\'s own Reload in Daily Tracking: its history in hand');
+  laterChecks(file, pagedChecks(file), PAGED_ABOUT);
 
   // Whether a job's daily rows older than 90 days are in hand (_drHistoryIn):
   // a job waits (_drHistoryWaiting) from the read of its last 90 days until a
@@ -6483,6 +6561,114 @@ for (const file of STAGE_FILES) {
     () => JSON.stringify([scView(whole('2024')).totals.list.find(j => j.id === 'ls1'), scRecords.find(x => x.id === 'ls1')?.actual]));
 }
 
+// The gate on a job's older rows (_drHistoryIn), where the page sets it, read
+// from `SRC`, the page's text; `P`, its lifted helpers (periodHelpers). Run
+// for Turf and Paving in the loop above, and for Kiewit, whose row loader is
+// theirs, below.
+function historyMarkChecks(file, SRC, P) {
+  // The gate on a job's older rows (_drHistoryIn), where the page sets it.
+  // The row loader and drGetEvery are run further down (they await); here,
+  // the reload and the boot that feed it, and where it is marked.
+  console.log('\n[the jobs waiting for their rows older than 90 days: who marks them, and when]');
+  check('a job made on the page — by hand or by an import — has no older rows to wait for: _drHistoryIn holds a job nothing marked in hand',
+    () => P._drHistoryIn({ id: 'new', dailyRows: [] }) === true && P._drHistoryIn({ id: 'imported', dailyRows: [{ date: '2023-05-01' }] }) === true,
+    () => JSON.stringify(P._drHistoryIn({ id: 'new', dailyRows: [] })));
+  const count = (re, text = SRC) => (text.match(re) || []).length;
+  // A job's own Reload in Daily Tracking (reloadDailyRows) reads every row it
+  // has; where the server says there are no more (no hasMore), that read is
+  // its history, and the job need not wait on the division's backfill for it.
+  // Where it is the last job waiting, nothing is missing: the flags a failed
+  // backfill left set go with it.
+  const LANDS_ON_RELOAD = /\n(\s*)const rows = Array\.isArray\(body && body\.rows\) \? body\.rows : null;\n(?:\1\/\/[^\n]*\n)*\1if \(rows && !body\.hasMore && _drHistoryWaiting\.has\(p\)\) \{\n\1  _drHistoryWaiting\.delete\(p\); _drHistoryLanded\.add\(p\);\n(?:\1  \/\/[^\n]*\n)*\1  if \(!projectsList\.some\(q => _drHistoryWaiting\.has\(q\)\)\) \{ _drBackfillFailed = false; _drRecentFailed = false; \}\n\1\}\n/;
+  // As round 6 had it: the landing alone, the flags left as they were.
+  const LANDS_ONLY = /\n(\s*)if \(rows && !body\.hasMore && _drHistoryWaiting\.has\(p\)\) \{ _drHistoryWaiting\.delete\(p\); _drHistoryLanded\.add\(p\); \}\n/;
+  const reloadSrc = () => extractFunction(SRC, 'reloadDailyRows');
+  // The row loader marks the jobs it reads as it starts, before its 90-day
+  // read: a reload's jobs come with none of their rows (the contract split by
+  // year, review of 2026-12-02), and that read's answer takes the mark off a
+  // job it finds whole, as the job it replaces had it.
+  check('  the page marks jobs waiting in two places alone — the row loader, for the jobs it reads, as it starts, and the boot, for this browser\'s copy — and takes them out, into _drHistoryLanded, in three alone: the backfill, the row loader\'s 90-day read for a job a reload brings back whole within those days, and a job\'s own Reload in Daily Tracking that read all its rows (reloadDailyRows: an array of rows, no hasMore), right where it reads them, clearing there _drBackfillFailed and _drRecentFailed once no job in projectsList still waits',
+    () => count(/_drHistoryWaiting\.add\(/g) === 2 && count(/_drHistoryWaiting\.add\(/g, extractFunction(SRC, '_loadAndMigrateDailyRows')) === 1
+      && /const replaced = \(opts && opts\.replaced\) \|\| null;\n(?:\s*\/\/[^\n]*\n)*\s*projectsList\.forEach\(p => \{ if \(!_drHistoryLanded\.has\(p\)\) _drHistoryWaiting\.add\(p\); \}\);/.test(extractFunction(SRC, '_loadAndMigrateDailyRows'))
+      && count(/_drHistoryWaiting\.delete\(/g) === 3 && count(/_drHistoryWaiting\.delete\(/g, extractFunction(SRC, '_loadAndMigrateDailyRows')) === 2
+      && /_drHistoryLanded\.add\(p\);\n\s*_drHistoryWaiting\.delete\(p\);\n\s*return false;/.test(extractFunction(SRC, '_loadAndMigrateDailyRows'))
+      && /waiting\.forEach\(p => \{ _drHistoryWaiting\.delete\(p\); _drHistoryLanded\.add\(p\); \}\);/.test(extractFunction(SRC, '_loadAndMigrateDailyRows'))
+      && count(/_drHistoryWaiting\.delete\(/g, reloadSrc()) === 1 && LANDS_ON_RELOAD.test(reloadSrc())
+      && count(/_drHistoryLanded\.add\(/g) === 3 && count(/_drHistoryLanded\.add\(/g, reloadSrc()) === 1,
+    () => `${count(/_drHistoryWaiting\.add\(/g)} marks, ${count(/_drHistoryWaiting\.delete\(/g)} unmarks, ${count(/_drHistoryLanded\.add\(/g)} landings; `
+      + `reloadDailyRows ${LANDS_ON_RELOAD.test(reloadSrc()) ? 'lands the job where it reads its rows, clearing both flags once none waits'
+        : LANDS_ONLY.test(reloadSrc()) ? 'lands the job where it reads its rows, but clears no flag there' : 'does not land the job where it reads its rows'}`);
+  const bootBlock = () => {
+    const i = SRC.indexOf('  // ── Instant render from localStorage cache'), end = '\n  } catch {}', j = i < 0 ? -1 : SRC.indexOf(end, i);
+    if (j < 0) throw new Error('no boot draw from this browser\'s copy');
+    return SRC.slice(i, j + end.length);
+  };
+  // Read from storage, the copy carries no mark of a job's rows read whole
+  // (_drFullLoaded, the PO syncs'): saved with the job record by an older
+  // page, the mark came back before anything was read, and the PO syncs
+  // skipped their read of the job's rows, building a stand-in under a row
+  // older than 90 days.
+  const BOOT_MARKS = /\n\s*projectsList = cached;\n\s*projectsList\.forEach\(p => \{ if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\]; delete p\._drFullLoaded; \}\);\n(?:\s*\/\/[^\n]*\n)*\s*projectsList\.forEach\(p => _drHistoryWaiting\.add\(p\)\);\n\s*if \(!perm\.visibleTabs \|\| perm\.visibleTabs\.has\('home'\)\) renderHomeTab\(\);/;
+  const BOOT_WAITS = /\n\s*projectsList = cached;\n\s*projectsList\.forEach\(p => \{ if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\];[^\n]*\}\);\n(?:\s*\/\/[^\n]*\n)*\s*projectsList\.forEach\(p => _drHistoryWaiting\.add\(p\)\);\n\s*if \(!perm\.visibleTabs \|\| perm\.visibleTabs\.has\('home'\)\) renderHomeTab\(\);/;
+  check('  boot marks this browser\'s copy of the jobs waiting before it draws them, and takes the mark of a job\'s rows read whole off them (delete p._drFullLoaded): none of their rows is in hand, old or new',
+    () => BOOT_MARKS.test(bootBlock()),
+    () => (BOOT_WAITS.test(bootBlock()) ? 'boot marks the copy waiting, but leaves _drFullLoaded on its jobs' : bootBlock().slice(0, 600)));
+  // The boot's draw from that copy, run: whether its jobs are in hand as the
+  // tab is drawn, and how many carry the mark of their rows read whole.
+  const bootDraw = (cached = [{ id: 'A' }, { id: 'B', dailyRows: [{ date: '2026-11-02' }] }]) => {
+    const log = [];
+    new Function('localStorage', 'PROJECTS_KEY', 'perm', 'log', `
+      let projectsList = [];
+      const _drHistoryWaiting = new WeakSet(), _drHistoryLanded = new WeakSet(), _drHistoryJobs = new WeakSet();
+      ${extractFunction(SRC, '_drHistoryIn')}
+      const renderHomeTab = () => log.push('drawn, ' + projectsList.filter(p => _drHistoryIn(p)).length + ' of ' + projectsList.length + ' in hand'
+        + (projectsList.some(p => p._drFullLoaded) ? ', ' + projectsList.filter(p => p._drFullLoaded).length + ' marked read whole' : ''));
+      ${bootBlock()}`)({ getItem: () => JSON.stringify(cached) }, 'jobs', { visibleTabs: null }, log);
+    return log.join(', ');
+  };
+  check('  (control) drawn from that copy, none of its jobs is in hand: a job filed under a year with Set years keeps its entries on their dates until the rows are read',
+    () => bootDraw() === 'drawn, 0 of 2 in hand', bootDraw);
+  const MARKED_COPY = [{ id: 'A', _drFullLoaded: true }, { id: 'B', dailyRows: [{ date: '2026-11-02' }], _drFullLoaded: true }, { id: 'C' }];
+  check('  drawn from a copy an older page saved with the mark of their rows read whole (_drFullLoaded), boot draws none of its jobs so marked',
+    () => bootDraw(MARKED_COPY) === 'drawn, 0 of 3 in hand', () => bootDraw(MARKED_COPY));
+  // The mark is this page's own state, never the job record's: the record
+  // saved (_projBlob, to the server and this browser alike) leaves it out,
+  // as it does the rows, and every place a job list is read from storage
+  // takes it off — loadProjects' server read (results), the legacy list
+  // (saved), the rescued blobs (rescued) and boot's copy (cached) — as does
+  // each job loadProjects' recovery passes push: the legacy list's, the
+  // orphan rows' and the missing blobs'.
+  const projBlobRun = () => {
+    const job = { id: 'j1', 'project-name': 'Oval', 'home-year': '2023', dailyRows: [{ id: 'r1' }], _drFullLoaded: true };
+    const blob = new Function(`${extractFunction(SRC, '_projBlob')}\n    return _projBlob;`)()(job);
+    return `${Object.keys(blob).sort().join(', ')}; the job ${job._drFullLoaded === true && job.dailyRows.length === 1 ? 'as it was' : 'changed'}`;
+  };
+  check('_projBlob, the job record saved to the server and to this browser, leaves out the rows and the mark of the job\'s rows read whole (_drFullLoaded), the rest kept and the job in hand as it was',
+    () => projBlobRun() === 'home-year, id, project-name; the job as it was', projBlobRun);
+  const LIST_READS = ['results', 'saved', 'rescued', 'cached'];
+  const listReadOf = v => new RegExp(`\\n(\\s*)projectsList = ${v};\\n(?:\\1[^\\n]*\\n)?\\1projectsList\\.forEach\\(p => \\{ if \\(!Array\\.isArray\\(p\\.dailyRows\\)\\) p\\.dailyRows = \\[\\]; delete p\\._drFullLoaded; \\}\\);\\n`);
+  const PUSHED = /\n([ \t]*)if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\];\n\1delete p\._drFullLoaded;[^\n]*\n\1projectsList\.push\(p\);\n/g;
+  const loadPoints = () => {
+    const lp = extractFunction(SRC, 'loadProjects');
+    return { reads: LIST_READS.filter(v => !listReadOf(v).test(v === 'cached' ? bootBlock() : lp)),
+             pushes: (lp.match(/projectsList\.push\(p\);/g) || []).length, cleared: (lp.match(PUSHED) || []).length,
+             bare: (SRC.match(/projectsList\.forEach\(p => \{ if \(!Array\.isArray\(p\.dailyRows\)\) p\.dailyRows = \[\]; \}\);/g) || []).length };
+  };
+  check('  and every place a job list is read from storage takes the mark off each job (delete p._drFullLoaded) — loadProjects\' server read, the legacy list and the rescued blobs, and boot\'s copy — as does each job loadProjects\' recovery passes push: the legacy list\'s, the orphan rows\', the missing blobs\'',
+    () => { const r = loadPoints(); return r.reads.length === 0 && r.pushes === 3 && r.cleared === 3 && r.bare === 0; },
+    () => { const r = loadPoints(); return `the mark left on: ${r.reads.join(', ') || 'none of the reads'}; ${r.cleared} of ${r.pushes} recovery pushes take it off; ${r.bare} list reads leave it`; });
+  const reloadLines = () => extractFunction(SRC, 'loadProjects').split('\n').filter(l => /_replaced/.test(l)).map(l => l.trim());
+  check('  a reload (loadProjects) keeps the jobs it replaces, by id, before it takes the new ones, and hands them to the row loader ({ replaced: _replaced })',
+    () => {
+      const lp = extractFunction(SRC, 'loadProjects');
+      const i = lp.indexOf('const _replaced = new Map(projectsList.map(p => [p.id, p]));'), j = lp.indexOf('projectsList = results;');
+      return i >= 0 && j > i && /const _replaced = new Map\(projectsList\.map\(p => \[p\.id, p\]\)\);\n\s*projectsList = results;/.test(lp)
+        && lp.indexOf('await _loadAndMigrateDailyRows({ replaced: _replaced });') > j && same(reloadLines(), [
+          'const _replaced = new Map(projectsList.map(p => [p.id, p]));', 'await _loadAndMigrateDailyRows({ replaced: _replaced });']);
+    },
+    () => JSON.stringify(reloadLines()));
+}
+
 // Turf and Paving carry this code by copy: a fix made on one page alone would
 // have the two draw different figures for the same jobs.
 console.log('\n══════════ the period code, Turf and Paving alike ══════════');
@@ -6857,6 +7043,128 @@ check('  and so is the whole block, the stored choice it starts from included, b
 check('  which is each page\'s own: fct_home_period_turf on Turf, fct_home_period_paving on Paving',
   () => PERIOD_KEY.exec(periodBlock(pageSrc('tracker.html')))[1] === 'fct_home_period_turf'
     && PERIOD_KEY.exec(periodBlock(pageSrc('paving.html')))[1] === 'fct_home_period_paving');
+
+// Kiewit opens on the eight-figure strip, with no stage cards, but its
+// figures — Actual Spend, Variance, Projected Profit, GP Earned — its job
+// cards and its reports are added up from the same daily rows, and it reads
+// them as Turf and Paving do: the last 90 days at once, then every page of
+// the rest (drGetEvery), each job waiting for them (_drHistoryWaiting) until
+// they land, and a backfill that fails tried again (_drBackfillFailed), with
+// a line over the strip while one has failed. Its backfill read one page
+// with drGetAll(): past 10,000 rows the jobs after that page never had their
+// older rows, while every job was marked as having them all (_drFullLoaded,
+// which the PO syncs trust), and a read that failed was taken for no older
+// rows and never tried again, nothing on the page saying so.
+const KIEWIT = 'kiewit-pinetree.html';
+console.log(`\n══════════ ${KIEWIT} — its daily rows, read as Turf's and Paving's are ══════════`);
+{
+  const SRC = pageSrc(KIEWIT);
+  let P;
+  try { P = periodHelpers(KIEWIT); } catch (e) { P = unlifted(e.message); }
+  historyMarkChecks(KIEWIT, SRC, P);
+
+  console.log('\n[the row loader and what feeds it, word for word Turf\'s and Paving\'s]');
+  // The key each page keeps its jobs under is its own: fct_project_ on Turf,
+  // fct_paving_project_ on Paving, fct_kiewit_project_ on Kiewit.
+  const JOB_KEY = /fct_(?:paving_|kiewit_)?project_/g;
+  const LOADER_SPANS = PAGE_SPANS.filter(([what]) => /gate's declarations|row loader|_replaced|boot's draw/.test(what));
+  const loaderParts = f => {
+    const s = pageSrc(f), out = {};
+    const take = (what, get) => { try { out[what] = get().replace(JOB_KEY, 'fct_<division>project_'); } catch (e) { out[what] = `missing: ${e.message}`; } };
+    take('_loadAndMigrateDailyRows', () => declaredFunction(s, '_loadAndMigrateDailyRows'));
+    take('drGetEvery', () => declaredFunction(s, 'drGetEvery'));
+    take('_drHistoryIn', () => extractFunction(s, '_drHistoryIn'));
+    take('_DR_BACKFILL_RETRY_MS', () => extractConst(s, '_DR_BACKFILL_RETRY_MS'));
+    LOADER_SPANS.forEach(sp => take(sp[0], () => pageSpan(s, sp)));
+    return out;
+  };
+  const loaderDiffers = () => {
+    const [t, p, k] = FILES.map(loaderParts);
+    return Object.keys(t).filter(n => k[n] !== t[n] || k[n] !== p[n] || /^missing: /.test(k[n]));
+  };
+  check('Kiewit\'s row loader (_loadAndMigrateDailyRows), drGetEvery, _drHistoryIn and its tries again (_DR_BACKFILL_RETRY_MS) are word for word Turf\'s and Paving\'s but for the key each page keeps its jobs under, and so are the gate\'s declarations, the reload\'s _replaced lines and the boot\'s marking of this browser\'s copy',
+    () => loaderDiffers().length === 0,
+    () => `differ: ${loaderDiffers().join(', ')}`);
+
+  // The line over the strip (loadNoteHTML), renderHomeTab's own, over a
+  // projectsList of jobs given as [name, waiting], with _drBackfillFailed
+  // (`failed`) and _drRecentFailed (`recent`): the same words as the line
+  // over Turf's and Paving's cards, less what it says of Set years, which
+  // Kiewit has not.
+  console.log('\n[the line over the strip while the daily entries cannot be loaded]');
+  const homeSrc = () => extractFunction(SRC, 'renderHomeTab');
+  const stripLine = (spec, { failed = true, recent = false } = {}) => {
+    const home = homeSrc();
+    const i = home.indexOf('  const loadNoteHTML = () => {'), j = i < 0 ? -1 : home.indexOf('\n  };', i);
+    if (j < 0) throw new Error('renderHomeTab has no loadNoteHTML: no line over the strip');
+    const waiting = new WeakSet();
+    const list = spec.map(([name, waits], k) => {
+      const p = { id: `kl${k}`, 'project-name': name };
+      if (waits) waiting.add(p);
+      return p;
+    });
+    return new Function('_drBackfillFailed', '_drRecentFailed', 'projectsList', '_drHistoryIn', `
+      ${extractConst(SRC, '_cbEsc')}
+      ${(/\n  const loadLeft = [^\n]*\n/.exec(home) || [''])[0]}
+      ${home.slice(i, j + 5)}
+      return loadNoteHTML();`)(failed, recent, list, p => !waiting.has(p));
+  };
+  const STRIP_LINE = (whose, recent = false) => `<div class="stage-load-note">${recent ? 'Daily entries' : 'Daily entries more than 90 days old'} `
+    + `could not be loaded from the server yet${whose}, so the costs and margins here leave them out; the page keeps trying.</div>`;
+  const stripMisses = cases => cases.filter(([, spec, want, opts]) => stripLine(spec, opts) !== want)
+    .map(([what, spec, , opts]) => `${what}: ${JSON.stringify(stripLine(spec, opts))}`);
+  const kw = name => [name, true], kh = name => [name, false];
+  check('(control) the line over the strip is there only while a read of the rows has failed and some job still waits for its rows: none with no read failed, none with every job in hand, none with no jobs',
+    () => stripMisses([
+      ['no read failed', [kw('Pine Tree'), kw('Kiewit Yard')], '', { failed: false }],
+      ['every job in hand, the backfill failed', [kh('Pine Tree'), kh('Kiewit Yard')], ''],
+      ['  the 90-day read failed too', [kh('Pine Tree'), kh('Kiewit Yard')], '', { recent: true }],
+      ['no jobs', [], ''],
+    ]).length === 0,
+    () => stripMisses([['no read failed', [kw('Pine Tree')], '', { failed: false }], ['every job in hand', [kh('Pine Tree')], ''], ['no jobs', [], '']]).join(' | '));
+  const STRIP_CASES = [
+    ['the backfill failed, every job waiting: no job named', [kw('Pine Tree'), kw('Kiewit Yard')], STRIP_LINE('')],
+    ['one of three', [kh('Pine Tree'), kw('Kiewit Yard'), kh('Haul Road')], STRIP_LINE(' for Kiewit Yard')],
+    ['three of four, by name, sorted', [kw('Pine Tree'), kw('Kiewit Yard'), kw('Haul Road'), kh('Shop')], STRIP_LINE(' for Haul Road, Kiewit Yard and Pine Tree')],
+    ['four of five, by count', [kw('A'), kw('B'), kw('C'), kw('D'), kh('E')], STRIP_LINE(' for 4 jobs')],
+    ['a name two jobs share, once with how many', [kw('Pond'), kw('Pond'), kh('Shop')], STRIP_LINE(' for Pond (2 jobs)')],
+    ['a job with no name', [kw(''), kh('Shop')], STRIP_LINE(' for Untitled Project')],
+    ['a name with markup, escaped', [kw('A <North> & "South" Lot'), kh('Shop')], STRIP_LINE(' for A &lt;North&gt; &amp; &quot;South&quot; Lot')],
+    ['the 90-day read failed: "Daily entries", at once', [kw('Pine Tree'), kh('Kiewit Yard')], STRIP_LINE(' for Pine Tree', true), { failed: false, recent: true }],
+  ];
+  check('  and it says which jobs\' entries are missing from the figures, as Turf\'s and Paving\'s line does: every job, or up to three names (sorted, escaped, a shared name once with how many), else how many jobs; "Daily entries" where the read of the last 90 days failed, "Daily entries more than 90 days old" where only the backfill did',
+    () => stripMisses(STRIP_CASES).length === 0, () => stripMisses(STRIP_CASES).join(' | '));
+  const STRIP_AT = /\$\{tickerHTML\}\s*\$\{loadNoteHTML\(\)\}\s*<div class="home-metric-strip">/;
+  check('  it is drawn over the strip, between the ticker and the figures, and styled (.stage-load-note)',
+    () => STRIP_AT.test(homeSrc()) && SRC.includes('    .stage-load-note {'),
+    () => `${STRIP_AT.test(homeSrc()) ? 'over the strip' : 'not over the strip'}; ${SRC.includes('    .stage-load-note {') ? 'styled' : 'not styled'}`);
+  // The Activity Log's empty state, renderHomeTab's own expression, run over
+  // the entries it would list (recent), _drRecentFailed and loadLeft().
+  const kiewitLog = (recent, recentFailed, left) => {
+    const home = homeSrc();
+    const i = home.indexOf('    ${recent.length === 0\n'), j = i < 0 ? -1 : home.indexOf('\n    }\n', i);
+    if (j < 0) throw new Error('renderHomeTab has no Activity Log');
+    return new Function('recent', 'activityRows', '_drRecentFailed', 'loadLeft', `return \`${home.slice(i + 4, j + 6)}\`;`)(
+      recent, '<entries>', recentFailed, () => left);
+  };
+  const LOG = {
+    empty:  '<div class="home-empty">No daily entries yet. Open a project in Project Dashboard to add daily records.</div>',
+    unread: '<div class="home-empty">No daily entries loaded yet: they could not be read from the server, and the page keeps trying.</div>',
+    older:  '<div class="home-empty">No daily entries loaded yet: those more than 90 days old could not be read from the server, and the page keeps trying.</div>',
+  };
+  const ONE_WAITING = [{ id: 'kw', 'project-name': 'Pine Tree' }];
+  check('  the Activity Log, with no entry to list while a job still waits, says its entries could not be read — "they" where the read of the last 90 days failed, "those more than 90 days old" where only the backfill did — not "No daily entries yet. Open a project …"; as before otherwise',
+    () => kiewitLog([], true, ONE_WAITING) === LOG.unread && kiewitLog([], false, ONE_WAITING) === LOG.older
+      && kiewitLog([], true, []) === LOG.empty && kiewitLog([], false, []) === LOG.empty
+      && kiewitLog([{ date: '2026-11-20' }], true, ONE_WAITING) === '<div class="activity-feed"><entries></div>',
+    () => JSON.stringify([kiewitLog([], true, ONE_WAITING), kiewitLog([], false, ONE_WAITING), kiewitLog([], true, [])]));
+}
+// What awaits — drGetEvery, the row loader, its tries again, a job's own
+// Reload, and the backfill over more rows than a page holds — run with the rest.
+laterChecks(KIEWIT, rowLoaderChecks(KIEWIT));
+laterChecks(KIEWIT, retryChecks(KIEWIT), 'a backfill that fails, tried again');
+laterChecks(KIEWIT, reloadChecks(KIEWIT), 'a job\'s own Reload in Daily Tracking: its history in hand');
+laterChecks(KIEWIT, pagedChecks(KIEWIT), PAGED_ABOUT);
 if (TZ_WAS === undefined) delete process.env.TZ; else process.env.TZ = TZ_WAS;
 
 runLater().catch(e => assert('the checks that wait on the page\'s code ran to the end', false, e.message)).then(() => {
