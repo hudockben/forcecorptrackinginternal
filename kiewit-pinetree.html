@@ -1265,6 +1265,10 @@
       border-bottom: 1px solid var(--border);
     }
 
+    /* Over the strip while daily entries could not all be loaded (loadNoteHTML). */
+    .stage-load-note { padding: 0.55rem 1.25rem; font-size: 0.72rem; color: var(--text); background: var(--surface);
+      border: 1px solid var(--border); border-left: 3px solid var(--yellow); border-radius: 6px; margin-bottom: 1.25rem; }
+
     /* ── Metric strip ── */
     .home-metric-strip {
       display: flex;
@@ -3946,6 +3950,31 @@ async function drGetAll(opts) {
   }
 }
 
+/** Every daily row of the division, read page after page as the server sends
+ *  them (10,000 rows a page, in job order) until a page says there are no
+ *  more; the first page is asked for as drGetAll() asks. Unlike drGetAll(), a
+ *  page that cannot be read throws: the caller can tell a read that failed,
+ *  or stopped at a page, from one that found no rows, and take what it gets
+ *  as the whole history (the backfill). */
+async function drGetEvery() {
+  const rows = [];
+  for (let page = 0; ; page++) {
+    if (page >= 500) throw new Error('more pages of daily rows than can be read');
+    const qs = new URLSearchParams();
+    if (rows.length) qs.set('offset', String(rows.length));
+    qs.set('division', DIVISION);
+    const r = await fetch(`${API_BASE}/daily-rows?${qs}`, {
+      headers: { 'Authorization': `Bearer ${fctToken}` }
+    });
+    if (r.status === 401) { logout(); throw new Error('signed out'); }
+    if (!r.ok) throw new Error(`GET failed: ${r.status}`);
+    const data = await r.json();
+    if (!data || !Array.isArray(data.rows)) throw new Error('GET answered with no rows');
+    for (const row of data.rows) rows.push(row);
+    if (!data.hasMore || !data.rows.length) return rows;
+  }
+}
+
 /**
  * True for a row that payroll owns: one auto-injected into daily_tracking when
  * a timesheet entry was approved. They carry a timesheet_entry_id, and a
@@ -5893,10 +5922,34 @@ function renderHomeTab() {
     `<option value="${esc(p['project-name']||'')}">${esc(p['project-name']||'Untitled')}</option>`
   ).join('');
 
+  // The jobs whose entries could not all be loaded, while the page knows it:
+  // the backfill failed, or the read of the last 90 days did (_drRecentFailed).
+  const loadLeft = () => ((_drBackfillFailed || _drRecentFailed) ? projectsList.filter(p => !_drHistoryIn(p)) : []);
+  // While a failed read of the daily rows is tried again (_drBackfillFailed):
+  // one line over the strip, for the jobs still waiting, as Turf and Paving
+  // have over their stage cards. Their entries are missing from Actual Spend,
+  // Variance, Projected Profit and GP Earned, and nothing said so: a job
+  // finished more than 90 days ago read $0 spent.
+  const loadNoteHTML = () => {
+    const left = loadLeft();
+    if (!left.length) return '';
+    const andList = xs => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs[0] || '');
+    // A name two jobs share is said once, with how many.
+    const by    = new Map();
+    left.map(p => p['project-name'] || 'Untitled Project').sort((a, b) => a.localeCompare(b))
+      .forEach(n => by.set(n, (by.get(n) || 0) + 1));
+    const whose = left.length === projectsList.length ? ''
+      : by.size <= 3 ? ` for ${andList([...by].map(([n, k]) => _cbEsc(n) + (k > 1 ? ` (${k} jobs)` : '')))}` : ` for ${left.length} jobs`;
+    return `<div class="stage-load-note">${_drRecentFailed ? 'Daily entries' : 'Daily entries more than 90 days old'} could not be loaded from the server yet${whose}, `
+      + `so the costs and margins here leave them out; the page keeps trying.</div>`;
+  };
+
   document.getElementById('home-content').innerHTML = `
   <div class="home-wrap">
 
     ${tickerHTML}
+
+    ${loadNoteHTML()}
 
     <div class="home-metric-strip">
       <div class="home-metric-item" title="Jobs in progress, plus jobs awarded and not yet started, of ${projectsList.length} projects.">
@@ -5998,7 +6051,8 @@ function renderHomeTab() {
 
     <p class="home-section-title">Activity Log</p>
     ${recent.length === 0
-      ? `<div class="home-empty">No daily entries yet. Open a project in Project Dashboard to add daily records.</div>`
+      ? (loadLeft().length ? `<div class="home-empty">No daily entries loaded yet: ${_drRecentFailed ? 'they' : 'those more than 90 days old'} could not be read from the server, and the page keeps trying.</div>`
+        : `<div class="home-empty">No daily entries yet. Open a project in Project Dashboard to add daily records.</div>`)
       : `<div class="activity-feed">${activityRows}</div>`
     }
 
@@ -6592,6 +6646,10 @@ const PROJECTS_KEY = 'fct_kiewit_projects' + _FCT_CACHE_SCOPE;
 const INFO_KEY_LEGACY = 'fct_kiewit_project_info'; // for migration only
 
 let projectsList = [];
+// The jobs whose daily rows the row loader holds (_loadAndMigrateDailyRows).
+// Kiewit keeps no archive of jobs, so its job list's alone; Turf's adds its
+// archived jobs', whose rows its Cost Tracking counts.
+function _drJobs() { return projectsList; }
 // Whether the job list in hand is the server's. Until a read of the job index
 // has been answered it is this browser's copy — drawn at boot so the home tab
 // shows at once, or kept after a read that failed — and that copy can be a day
@@ -6605,6 +6663,41 @@ let _projectsLoaded = false;
 // read the whole history, and a person who has had the page open a few
 // seconds has it — so a scheduled report (auto-report.js) waits for it too.
 let _drBackfillDone = Promise.resolve();
+// The jobs whose daily rows older than 90 days are still to come: each read
+// of the rows puts the jobs it loads here as their last 90 days land, and its
+// backfill takes them out once it has read every page (never, if one fails).
+// So does this browser's copy of the jobs drawn at boot. A job made on the
+// page, by hand or by an import, has no older rows to wait for.
+// _drHistoryLanded holds the jobs whose history a backfill has brought: a
+// read again of the same jobs (a recovery pass) does not take it from them.
+// Kept apart from the job record, which is saved whole (_projBlob): a mark on
+// it would reach the next load before that load's own older rows did.
+const _drHistoryWaiting = new WeakSet();
+const _drHistoryLanded  = new WeakSet();
+function _drHistoryIn(p) { return !_drHistoryWaiting.has(p); }
+// The jobs a read of the last 90 days has served. A read again of the same
+// jobs (a recovery pass) whose own 90-day read fails leaves them their rows,
+// so that failure says nothing of those jobs' recent entries (_drRecentFailed).
+const _drRecentIn = new WeakSet();
+// A backfill that fails is tried again for the jobs it left waiting, until a
+// try works or a newer read of the rows (a reload, a recovery pass) takes
+// over. Read once, a passing failure kept every row older than 90 days out of
+// the figures until a colleague's save brought a reload; and that read took
+// one page of the rows (10,000, in job order), so on a division with more,
+// the jobs past that page never had theirs while every job was marked as
+// having them all (_drFullLoaded, which the PO syncs trust). Now the backfill
+// reads every page (drGetEvery), as Turf's and Paving's do.
+// _drBackfillFailed: the newest read's backfill failed and has not yet
+// worked, and some job of it still waits (a line over the Home strip says
+// so). _drRecentFailed: that read's own read of the last 90 days failed, for
+// a job with no earlier read of them, so it has no entry in hand at all: the
+// line shows at once, not after the backfill's first try has failed too —
+// which, against a server timing out, took that long again with the tab
+// reading "No daily entries yet." and $0 spent.
+const _DR_BACKFILL_RETRY_MS = [2000, 5000, 15000, 30000, 60000, 120000, 300000];
+let _drBackfillGen = 0;
+let _drBackfillFailed = false;
+let _drRecentFailed = false;
 // Settles the first time loadProjects has the jobs and their daily rows in
 // hand: the job records and the last 90 days of rows. Its recovery passes come
 // after that, and read the old single job list, every daily row the company
@@ -6808,6 +6901,8 @@ async function loadProjects() {
       if (Object.prototype.hasOwnProperty.call(batchResult, 'fct_kiewit_project_' + id)) return;
       if (_lsById[id]) { results.push(_lsById[id]); _missingBlobIds.push(id); }
     });
+    // The jobs these replace, for their history (_loadAndMigrateDailyRows).
+    const _replaced = new Map(projectsList.map(p => [p.id, p]));
     projectsList = results;
     _projectsLoaded = true;
     projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
@@ -6823,7 +6918,7 @@ async function loadProjects() {
       });
     }
     // Load daily rows from DB (populates p.dailyRows; migrates any still-embedded rows)
-    await _loadAndMigrateDailyRows();
+    await _loadAndMigrateDailyRows({ replaced: _replaced });
     // What the Home tab draws from is in; the passes below need not hold it.
     _jobRowsInResolve();
 
@@ -6874,6 +6969,12 @@ async function loadProjects() {
       }
     } catch (e) { console.warn('[recovery] legacy blob check failed:', e.message); }
     try {
+      // One page of the rows (10,000, in job order) is enough here. This pass
+      // brings back only a job with a stored record of its own, and the scan
+      // of the stored records below finds every such job, whatever page its
+      // rows are on. Reading every page would read the division's rows whole
+      // a second time at every load of the jobs, beside the backfill's read.
+      // Only where that scan fails too does such a job wait, for the next load.
       const allDbRows = await drGetAll();
       const orphanIds = [...new Set(allDbRows.map(r => r._projectId).filter(id => id && !_recoveredIds.has(id)))];
       if (orphanIds.length) {
@@ -7090,6 +7191,14 @@ async function _loadAndMigrateDailyRows(opts) {
   // then, and not taken if the jobs have loaded meanwhile: that load reads
   // the rows itself.
   const cached = Boolean(opts && opts.cached);
+  // `{ replaced }`: for a reload, the jobs its own replace, by id (loadProjects).
+  const replaced = (opts && opts.replaced) || null;
+  // A read of the jobs hands back job objects with none of their rows yet:
+  // each waits for its history (_drHistoryIn) from here, not only once the
+  // read of the last 90 days below has answered — save one whose history is
+  // in hand already. Taken for one with its history in that while, a job
+  // with no rows had its contract split by year from its dates alone.
+  projectsList.forEach(p => { if (!_drHistoryLanded.has(p)) _drHistoryWaiting.add(p); });
   // Step 1 — migrate any projects that still carry embedded rows.
   // Injected rows are excluded: payroll created them and payroll deletes them.
   // This function re-runs whenever a project-recovery pass restores a project,
@@ -7132,19 +7241,26 @@ async function _loadAndMigrateDailyRows(opts) {
   const dbRows = await drGetAll({ since: since90 });
   if (cached && _projectsLoaded) return;
   const recentRows = Array.isArray(dbRows.rows) ? dbRows.rows : (Array.isArray(dbRows) ? dbRows : []);
+  // A read that failed is not one that found no rows: taken as one, a reload
+  // during an outage carried its jobs in hand with none, and with every job
+  // carried no try again was made, so the tab read "No daily entries yet."
+  // until the next reload.
+  const recentFailed = Boolean(dbRows && dbRows.failed);
 
   function _distributeRows(rows, options) {
     if (!rows.length) return;
     const merge = options && options.merge;
     const projectsInDb = new Set(rows.map(r => r._projectId));
-    const projMap = Object.fromEntries(projectsList.map(p => [p.id, p]));
+    // Every job whose rows are held (_drJobs).
+    const jobs = _drJobs();
+    const projMap = Object.fromEntries(jobs.map(p => [p.id, p]));
     // Reset on initial load only. On backfill we MUST merge — wiping
     // p.dailyRows would silently discard in-memory rows whose POST/PUT is
     // still in flight, and the next edit to an unrelated field on that
     // row would write the stale DB snapshot back, overwriting the user's
     // pending change.
     if (!merge) {
-      projectsList.forEach(p => { if (projectsInDb.has(p.id) && !p._drFullLoaded) p.dailyRows = []; });
+      jobs.forEach(p => { if (projectsInDb.has(p.id) && !p._drFullLoaded) p.dailyRows = []; });
     }
     rows.forEach(row => {
       const proj = projMap[row._projectId];
@@ -7157,26 +7273,93 @@ async function _loadAndMigrateDailyRows(opts) {
     });
   }
 
+  // The jobs on hand, waiting since this read began, keep waiting for their
+  // older rows (_drHistoryIn), save those that have them: a job a backfill
+  // has brought its history, read again (a recovery pass), never marked; and
+  // one a reload brings back whose every row, as the job it replaces had them
+  // in hand, is dated within these 90 days, so that this read is its whole
+  // history, its mark taken off. A job made on the page meanwhile was never
+  // marked. Kept waiting, a job filed with Set
+  // years put its history back on the month it was keyed in until the
+  // reload's backfill had answered. Not when this read failed: it is no
+  // job's history then, and every job waits for the backfill to bring it.
+  const inWindow = r => { const d = _dailySortDate(r.date, ''); return Boolean(d) && d >= since90; };
+  const waiting = projectsList.filter(p => {
+    if (_drHistoryLanded.has(p)) return false;
+    const was = replaced && replaced.get(p.id);
+    if (was && was !== p && !recentFailed && _drHistoryIn(was) && !dbRows.hasMore && (was.dailyRows || []).every(inWindow)) {
+      _drHistoryLanded.add(p);
+      _drHistoryWaiting.delete(p);
+      return false;
+    }
+    return true;
+  });
   _distributeRows(recentRows);
+  if (!recentFailed) projectsList.forEach(p => _drRecentIn.add(p));
 
   // Backfill older rows in the background (non-blocking). Kept as a promise
   // so a scheduled report can wait for the whole history — see _drBackfillDone.
+  const gen = ++_drBackfillGen;
+  // Only where a job waiting has no read of its last 90 days behind it.
+  _drRecentFailed = recentFailed && waiting.some(p => !_drRecentIn.has(p));
+  const backfill = async () => {
+    if (cached && _projectsLoaded) return;
+    // Every page of it, or nothing: a read that failed, or stopped at a
+    // page, is not the history, and the jobs keep waiting for it.
+    const olderRows = await drGetEvery();
+    if (cached && _projectsLoaded) return;
+    // Merged whatever its length (the merge adds only rows not in hand): a
+    // try again minutes on, after rows were removed meanwhile, could read
+    // fewer than the 90-day read had, older ones among them, and those were
+    // left out while every job was marked as having its history.
+    _distributeRows(olderRows, { merge: true });
+    _drJobs().forEach(p => p._drFullLoaded = true);
+    // Every job's history is in hand now, older rows or none: the Home tab
+    // may count a job's entries in the year it is filed under (_homeLateYear).
+    waiting.forEach(p => { _drHistoryWaiting.delete(p); _drHistoryLanded.add(p); });
+    if (gen === _drBackfillGen) { _drBackfillFailed = false; _drRecentFailed = false; }
+    // The job figures on screen take the older rows in. This used to call
+    // a renderCurrentTab() the page never had, so nothing was redrawn: the
+    // Home tab kept the last 90 days, and a job finished before then read
+    // $0 actual cost until the tab was left and opened again.
+    _redrawJobFigures();
+  };
+  // What this read is still wanted for: a job waiting for its history, or a
+  // job whose rows the loader holds off the job list (_drJobs: Turf's
+  // archived jobs; Paving and Kiewit hold none) still without its older rows
+  // (_drFullLoaded), which Cost Tracking counts. Those wait on no tab, and a
+  // reload may find no job on the list waiting — each one's rows all in the
+  // last 90 days — while an archived job, finished, is mostly older rows:
+  // with a read of them that failed not tried again, their production was
+  // out of Cost Tracking until the next reload.
+  const wanted = () => waiting.some(p => _drHistoryWaiting.has(p))
+    || _drJobs().some(p => !p._drFullLoaded && !projectsList.includes(p));
+  // A try again, while this is the newest read of the rows and some of it is
+  // still wanted: sooner at first, then every few minutes.
+  const retry = i => setTimeout(async () => {
+    if (gen !== _drBackfillGen || _fctSessionOver()) return;
+    // Every job it waited for was read whole meanwhile, by its own Reload:
+    // nothing is missing, and a later read's wait is not a failure.
+    if (!wanted()) { _drBackfillFailed = false; _drRecentFailed = false; return; }
+    try {
+      await backfill();
+    } catch (err) {
+      console.warn(`[daily-rows] backfill error (try ${i + 2}):`, err.message);
+      retry(i + 1);
+    }
+  }, _DR_BACKFILL_RETRY_MS[Math.min(i, _DR_BACKFILL_RETRY_MS.length - 1)]);
   _drBackfillDone = new Promise(resolve => setTimeout(async () => {
     try {
-      if (cached && _projectsLoaded) return;
-      const older = await drGetAll();
-      const olderRows = Array.isArray(older) ? older : [];
-      if (olderRows.length > recentRows.length && !(cached && _projectsLoaded)) {
-        _distributeRows(olderRows, { merge: true });
-        projectsList.forEach(p => p._drFullLoaded = true);
-        // The job figures on screen take the older rows in. This used to call
-        // a renderCurrentTab() the page never had, so nothing was redrawn: the
-        // Home tab kept the last 90 days, and a job finished before then read
-        // $0 actual cost until the tab was left and opened again.
-        _redrawJobFigures();
-      }
+      await backfill();
     } catch (err) {
       console.warn('[daily-rows] backfill error:', err.message);
+      // Not on the report robot's page: its report is built from what this
+      // try brought, and a later one would change the rows under it.
+      if (gen === _drBackfillGen && !_AUTO_REPORT && !_fctSessionOver() && !(cached && _projectsLoaded) && wanted()) {
+        _drBackfillFailed = true;
+        _redrawJobFigures();
+        retry(0);
+      }
     } finally {
       resolve();
     }
@@ -25379,6 +25562,14 @@ async function reloadDailyRows(projId) {
       // through — neither may be read as "this project has no rows".
       const body = await r.json();
       const rows = Array.isArray(body && body.rows) ? body.rows : null;
+      // Every row the job has, read whole: its history is in hand, and the
+      // Home tab need not wait on the division's backfill for it (_drHistoryIn).
+      if (rows && !body.hasMore && _drHistoryWaiting.has(p)) {
+        _drHistoryWaiting.delete(p); _drHistoryLanded.add(p);
+        // The last job a failed backfill left waiting: nothing is missing now,
+        // and the next read's wait must not read as that failure.
+        if (!projectsList.some(q => _drHistoryWaiting.has(q))) { _drBackfillFailed = false; _drRecentFailed = false; }
+      }
       // An empty array IS an answer: the job has no rows. With rows in memory,
       // every one was removed server-side, which normally means payroll
       // un-approved the timesheet entries that injected them. And with none,
@@ -27216,6 +27407,8 @@ const _bootReady = (async () => {
     if (Array.isArray(cached) && cached.length) {
       projectsList = cached;
       projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
+      // None of their rows is in hand yet, old or new (_drHistoryIn).
+      projectsList.forEach(p => _drHistoryWaiting.add(p));
       if (!perm.visibleTabs || perm.visibleTabs.has('home')) renderHomeTab();
     }
   } catch {}

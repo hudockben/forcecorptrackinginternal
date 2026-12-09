@@ -9519,6 +9519,12 @@ async function loadProjects() {
       }
     } catch (e) { console.warn('[recovery] legacy blob check failed:', e.message); }
     try {
+      // One page of the rows (10,000, in job order) is enough here. This pass
+      // brings back only a job with a stored record of its own, and the scan
+      // of the stored records below finds every such job, whatever page its
+      // rows are on. Reading every page would read the division's rows whole
+      // a second time at every load of the jobs, beside the backfill's read.
+      // Only where that scan fails too does such a job wait, for the next load.
       const allDbRows = await drGetAll();
       const orphanIds = [...new Set(allDbRows.map(r => r._projectId).filter(id => id && !_recoveredIds.has(id)))];
       if (orphanIds.length) {
@@ -9870,7 +9876,7 @@ async function _loadAndMigrateDailyRows(opts) {
   };
   // What this read is still wanted for: a job waiting for its history, or a
   // job whose rows the loader holds off the job list (_drJobs: Turf's
-  // archived jobs; Paving holds none) still without its older rows
+  // archived jobs; Paving and Kiewit hold none) still without its older rows
   // (_drFullLoaded), which Cost Tracking counts. Those wait on no tab, and a
   // reload may find no job on the list waiting — each one's rows all in the
   // last 90 days — while an archived job, finished, is mostly older rows:
