@@ -404,6 +404,14 @@
 
   var CELL_UNKNOWN = '<td class="n unk" title="No value on file. This is unknown, not zero.">—</td>';
 
+  /* A division whose record could not be read has no figures at all, and a
+   * table of its usual rows would be a column of dashes or, worse, zeros. One
+   * row says what happened; the note under it says it is not zero. */
+  function postUnreadable(label, what) {
+    post(kv([[label, '<td class="n unk" title="Could not be read just now. Unknown, not zero.">could not be read</td>']]),
+      ['The ' + what + ' could not be read just now, so there are no figures to show. Unavailable, not zero. Ask again in a moment.']);
+  }
+
   function money(v) {
     if (v === null || v === undefined) return CELL_UNKNOWN;
     var t = fmtMoney(v);
@@ -643,6 +651,7 @@
   }
 
   function renderTrucking(d) {
+    if (d.error) { postUnreadable('Haul entries', 'trucking haul record'); return; }
     var i = d.invoices || {};
     var html = kv([
       ['Revenue',          money(d.revenue)],
@@ -694,6 +703,7 @@
   }
 
   function renderIc(d) {
+    if (d.error) { postUnreadable('Billing entries', 'intercompany billing record'); return; }
     var b = d.billed || {};
     var html = kv([
       ['Billed — total',    money(b.total)],
@@ -709,6 +719,10 @@
     }, 'companies');
     var notes = ['Intercompany billing — what one division bills another, not customer revenue.'];
     if (d.duplicatesCollapsed) notes.push(d.duplicatesCollapsed + ' duplicate entries were collapsed.');
+    if (d.unavailableRates && d.unavailableRates.length) {
+      notes.push('Could not read ' + d.unavailableRates.join(', ') +
+        ', so the amounts priced with them are not shown rather than priced at a default rate. Hours and entry counts are unaffected.');
+    }
     post(html, notes);
   }
 
@@ -769,6 +783,20 @@
       (spans.length === 1 ? '' : 's') + ' you have access to — not the whole company.'];
     if ((d.notCovered || []).length) notes.push('Not shown: ' + d.notCovered.join(', ') + '.');
     notes.push('Each row is a different measure. They cannot be added together.');
+    // A row read only in part says so here: without it a floor, or a dash
+    // where a rate was missing, reads as the whole figure.
+    var unread = parts.filter(function (p) { return p.slice && p.slice.available === false; })
+      .map(function (p) { return p.division; });
+    if (unread.length) notes.push('Could not be read just now: ' + unread.join(', ') + '. Unavailable, not zero.');
+    parts.forEach(function (p) {
+      var sl = p.slice || {};
+      if (sl.unavailableBooks && sl.unavailableBooks.length) {
+        notes.push(p.division + ': could not read ' + sl.unavailableBooks.join(', ') + ', so its figure is a floor.');
+      }
+      if (sl.unavailableRates && sl.unavailableRates.length) {
+        notes.push(p.division + ': could not read ' + sl.unavailableRates.join(', ') + ', so its billed amount is not shown.');
+      }
+    });
     post(html, notes);
   }
 
