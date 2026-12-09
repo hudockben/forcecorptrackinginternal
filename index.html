@@ -8,6 +8,23 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <!-- ── Seasonal theme ────────────────────────────────────────────
+       From 1 December through New Year's Day the sign-in page wears the
+       Christmas backdrop; the rest of the year it keeps the cadence
+       ridges. Decided here, before first paint, so neither backdrop
+       flashes in ahead of the other. ?theme=christmas shows it on any
+       date and ?theme=standard turns it off for that visit.
+  ──────────────────────────────────────────────────────────────────── -->
+  <script>
+    (function () {
+      var asked = new URLSearchParams(location.search).get('theme');
+      var d = new Date();
+      var inSeason = d.getMonth() === 11 || (d.getMonth() === 0 && d.getDate() === 1);
+      if (asked === 'christmas' || (inSeason && asked !== 'standard')) {
+        document.documentElement.setAttribute('data-theme', 'christmas');
+      }
+    })();
+  </script>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -514,6 +531,30 @@
       .status-dot { animation: none; }
     }
 
+    /* ── Christmas backdrop ──────────────────────────────────── */
+    /* Two canvases: the scene is painted once per resize, the snow and
+       the twinkling bulbs are the only things redrawn each frame. */
+    .xmas-layer {
+      display: none;
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+    }
+    #xmasScene { z-index: 0; }
+    /* Same layer as the vignette but later in the page, so the snow
+       falls in front of the darkened edges, still behind the card. */
+    #xmasSnow  { z-index: 2; }
+
+    html[data-theme="christmas"] body { background: #060a16; }
+    html[data-theme="christmas"] .xmas-layer { display: block; }
+    html[data-theme="christmas"] #bgCanvas,
+    html[data-theme="christmas"] .grid-overlay { display: none; }
+    html[data-theme="christmas"] .vignette {
+      background:
+        radial-gradient(ellipse 120% 95% at 50% 45%, transparent 55%, rgba(0,0,0,0.42) 100%),
+        linear-gradient(180deg, rgba(0,0,0,0.40) 0%, transparent 20%, transparent 74%, rgba(0,0,0,0.58) 100%);
+    }
+
     /* ── Mobile ──────────────────────────────────────────────── */
     @media (max-width: 980px) {
       .page {
@@ -540,9 +581,11 @@
 </head>
 <body>
   <canvas id="bgCanvas"></canvas>
+  <canvas id="xmasScene" class="xmas-layer" aria-hidden="true"></canvas>
   <div class="grain" id="bgGrain"></div>
   <div class="grid-overlay"></div>
   <div class="vignette"></div>
+  <canvas id="xmasSnow" class="xmas-layer" aria-hidden="true"></canvas>
 
   <div class="chrome">
     <span class="chrome-corner tl"></span>
@@ -892,15 +935,661 @@
         draw();
       }
 
+      paintGrain();
+
+      // The Christmas theme brings its own backdrop (next script); the
+      // grain above is shared, the ridges are not.
+      if (document.documentElement.getAttribute('data-theme') === 'christmas') return;
+
       window.addEventListener('resize', () => {
         clearTimeout(resizeTimer);
         resizeTimer = setTimeout(resize, 120);
       });
 
-      paintGrain();
       resize();
       if (still) draw();
       else requestAnimationFrame(frame);
+    })();
+  </script>
+
+  <!-- ── Christmas backdrop ─────────────────────────────────────
+       A snowy night over the hills, with a tower crane strung with
+       lights standing in the gap between the brand block and the card,
+       hoisting a present, and a lit fir at its foot.
+
+       Same budget as the cadence backdrop above. Everything that does
+       not move (sky, moon, stars, hills, trees, the crane's steel) is
+       painted once per resize on #xmasScene. The frame loop, capped at
+       30fps, only clears #xmasSnow and draws snowflakes (one fill per
+       depth tier), the bulbs (one pre-rendered glow sprite each) and a
+       handful of twinkling stars. A seeded random keeps the same hills
+       and trees through a resize instead of dealing a new scene.
+  ──────────────────────────────────────────────────────────────────── -->
+  <script>
+    (function () {
+      if (document.documentElement.getAttribute('data-theme') !== 'christmas') return;
+
+      const sceneEl = document.getElementById('xmasScene');
+      const snowEl  = document.getElementById('xmasSnow');
+      const sc      = sceneEl.getContext('2d');
+      const sn      = snowEl.getContext('2d');
+      const still   = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      // The scene carries thin lattice lines, so it gets up to 2x; it is
+      // only painted on resize. The moving layer holds soft dots and stays
+      // at the cadence backdrop's 1.5x ceiling.
+      const SCENE_RES = Math.min(window.devicePixelRatio || 1, 2);
+      const SNOW_RES  = Math.min(window.devicePixelRatio || 1, 1.5);
+
+      const TAU = Math.PI * 2;
+
+      const BULB_COLOURS = [
+        [255,  82,  82],   // red
+        [255, 196,  72],   // gold
+        [ 56, 214, 116],   // green
+        [ 98, 168, 255],   // blue
+        [255, 238, 205]    // warm white
+      ];
+
+      // Back to front. base and amp are fractions of the viewport height;
+      // each ridge is three sine waves whose wavelengths are fractions of
+      // its width, so the skyline keeps its character at any size.
+      const HILLS = [
+        { base: 0.61, amp: [0.050, 0.020, 0.007], top: [36, 50, 82],   bot: [12, 18, 36], rim: 0.10 },
+        { base: 0.70, amp: [0.042, 0.017, 0.006], top: [52, 68, 104],  bot: [16, 24, 46], rim: 0.14 },
+        { base: 0.80, amp: [0.034, 0.013, 0.005], top: [78, 96, 134],  bot: [22, 30, 56], rim: 0.18 },
+        { base: 0.91, amp: [0.028, 0.011, 0.004], top: [108, 126, 164], bot: [30, 40, 68], rim: 0.24 }
+      ];
+      const WAVES = [0.9, 0.33, 0.11];
+
+      // One stand of firs per ridge: `per` is viewport px per tree.
+      const FIRS = [
+        { per: 10,  h: [0.015, 0.027], col: 'rgb(12,19,33)', snow: null },
+        { per: 24,  h: [0.025, 0.043], col: 'rgb(10,17,29)', snow: 'rgba(150,170,206,0.38)' },
+        { per: 58,  h: [0.048, 0.080], col: 'rgb(8,14,24)',  snow: 'rgba(188,206,236,0.55)' },
+        { per: 150, h: [0.080, 0.130], col: 'rgb(6,11,19)',  snow: 'rgba(214,228,250,0.72)' }
+      ];
+
+      const SNOW_TIERS = [
+        { share: 0.55, r: [0.5, 1.0], vy: [10, 20], sway: 6,  alpha: 0.40 },
+        { share: 0.32, r: [1.0, 1.7], vy: [20, 34], sway: 10, alpha: 0.65 },
+        { share: 0.13, r: [1.8, 2.8], vy: [36, 56], sway: 16, alpha: 0.88 }
+      ];
+
+      let W = 0, H = 0, clock = 0, last = 0, resizeTimer = 0;
+      let hills = [];      // per ridge: { base, waves: [{ a, f, p }] } in px
+      let bulbs = [];      // { x, y, r, c, ph, rate, chase }
+      let stars = [];      // the few that twinkle: { x, y, s, ph, rate }
+      let toppers = [];    // gold stars on the crane and the tree: { x, y, r }
+      let flakes = [];
+      let sprites = [];
+
+      function seeded(a) {
+        return function () {
+          a = (a + 0x6D2B79F5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+      const between = (rnd, lo, hi) => lo + (hi - lo) * rnd();
+      const rgb = (c, a) => a == null
+        ? 'rgb(' + c.join(',') + ')'
+        : 'rgba(' + c.join(',') + ',' + a + ')';
+
+      function hillY(i, x) {
+        const L = hills[i];
+        let y = L.base;
+        for (const w of L.waves) y -= Math.sin(x * w.f + w.p) * w.a;
+        return y;
+      }
+
+      // Lowest point the near ridges leave visible at x: anything drawn on
+      // the moving layer (which sits over the whole scene) below this would
+      // show through a hill that should hide it.
+      function horizonAt(x) { return Math.min(hillY(2, x), hillY(3, x)); }
+
+      // ── Sprites ───────────────────────────────────────────────────
+      function glowSprite(c) {
+        const s = 48;
+        const cv = document.createElement('canvas');
+        cv.width = cv.height = s;
+        const g = cv.getContext('2d');
+        const grd = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+        grd.addColorStop(0,    'rgba(255,255,255,1)');
+        grd.addColorStop(0.09, rgb(c.map(v => Math.round(v + (255 - v) * 0.55)), 1));
+        grd.addColorStop(0.2,  rgb(c, 0.85));
+        grd.addColorStop(0.45, rgb(c, 0.22));
+        grd.addColorStop(1,    rgb(c, 0));
+        g.fillStyle = grd;
+        g.fillRect(0, 0, s, s);
+        return cv;
+      }
+
+      // ── Scene pieces ──────────────────────────────────────────────
+      function drawSky(g) {
+        const sky = g.createLinearGradient(0, 0, 0, H);
+        sky.addColorStop(0,    '#03050c');
+        sky.addColorStop(0.42, '#08112a');
+        sky.addColorStop(0.70, '#112243');
+        sky.addColorStop(1,    '#0a1428');
+        g.fillStyle = sky;
+        g.fillRect(0, 0, W, H);
+      }
+
+      // Rectangles a twinkling star must stay out of: the copy and the
+      // card sit on see-through grounds, and a star flaring behind a
+      // letter reads as a stray mark in the text.
+      function keepClear() {
+        return ['.brand', '.auth'].map(q => {
+          const el = document.querySelector(q);
+          const r = el && el.getBoundingClientRect();
+          return r && r.width ? { l: r.left - 16, r: r.right + 16, t: r.top - 16, b: r.bottom + 16 } : null;
+        }).filter(Boolean);
+      }
+
+      function drawStars(g, rnd) {
+        const n = Math.round(W * H / 3200);
+        const clear = keepClear();
+        stars = [];
+        for (let i = 0; i < n; i++) {
+          const x = rnd() * W;
+          const y = Math.pow(rnd(), 1.5) * H * 0.62;   // thicker overhead
+          const fade = 1 - y / (H * 0.66);
+          const a = between(rnd, 0.18, 0.85) * fade;
+          const s = rnd() < 0.08 ? between(rnd, 1.1, 1.6) : between(rnd, 0.4, 1.0);
+          g.fillStyle = 'rgba(225,235,255,' + a.toFixed(3) + ')';
+          g.beginPath();
+          g.arc(x, y, s, 0, TAU);
+          g.fill();
+          if (s > 1.05 && stars.length < 28 && y < H * 0.5 &&
+              !clear.some(c => x > c.l && x < c.r && y > c.t && y < c.b)) {
+            stars.push({ x, y, s, ph: rnd() * TAU, rate: between(rnd, 0.0009, 0.0022) });
+          }
+        }
+      }
+
+      function drawMoon(g, x, y, r) {
+        const halo = g.createRadialGradient(x, y, r * 0.8, x, y, r * 10);
+        halo.addColorStop(0,    'rgba(196,214,255,0.17)');
+        halo.addColorStop(0.3,  'rgba(160,186,245,0.06)');
+        halo.addColorStop(1,    'rgba(160,186,245,0)');
+        g.fillStyle = halo;
+        g.fillRect(x - r * 10, y - r * 10, r * 20, r * 20);
+
+        const disc = g.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.1, x, y, r);
+        disc.addColorStop(0, '#fdfbf2');
+        disc.addColorStop(1, '#d8dcd2');
+        g.fillStyle = disc;
+        g.beginPath();
+        g.arc(x, y, r, 0, TAU);
+        g.fill();
+
+        g.fillStyle = 'rgba(140,146,150,0.16)';
+        [[-0.30, -0.15, 0.28], [0.22, 0.18, 0.22], [0.05, -0.42, 0.14], [-0.12, 0.40, 0.16]]
+          .forEach(m => { g.beginPath(); g.arc(x + m[0] * r, y + m[1] * r, m[2] * r, 0, TAU); g.fill(); });
+      }
+
+      function drawHill(g, i) {
+        const L = HILLS[i];
+        const crest = H * (L.base - L.amp[0] - L.amp[1] - L.amp[2]);
+        const grd = g.createLinearGradient(0, crest, 0, H);
+        grd.addColorStop(0, rgb(L.top));
+        grd.addColorStop(1, rgb(L.bot));
+
+        const edge = new Path2D();
+        edge.moveTo(-10, hillY(i, -10));
+        for (let x = 0; x <= W + 10; x += 8) edge.lineTo(x, hillY(i, x));
+        const body = new Path2D(edge);
+        body.lineTo(W + 10, H + 10);
+        body.lineTo(-10, H + 10);
+        body.closePath();
+
+        g.fillStyle = grd;
+        g.fill(body);
+        // Moonlight catching the crest of the snow.
+        g.strokeStyle = 'rgba(210,226,255,' + L.rim + ')';
+        g.lineWidth = 1.2;
+        g.stroke(edge);
+      }
+
+      // A fir in three tiers whose lower edges droop at the tips, with
+      // snow lying along each edge and a cap on the lit (moon) side.
+      function drawFir(g, x, y, h, col, snow) {
+        const w = h * 0.46;
+        g.fillStyle = col;
+        g.fillRect(x - h * 0.025, y - h * 0.1, h * 0.05, h * 0.12);
+        for (let k = 0; k < 3; k++) {
+          const base = y - h * 0.08 - k * h * 0.24;
+          const tw   = w * (1 - k * 0.24);
+          const top  = base - h * (k === 2 ? 0.44 : 0.38);
+          g.fillStyle = col;
+          g.beginPath();
+          g.moveTo(x, top);
+          g.lineTo(x + tw / 2, base);
+          g.quadraticCurveTo(x, base - h * 0.12, x - tw / 2, base);
+          g.closePath();
+          g.fill();
+          if (snow) {
+            g.strokeStyle = snow;
+            g.lineWidth = Math.max(0.7, h * 0.024);
+            g.lineCap = 'round';
+            g.beginPath();
+            g.moveTo(x - tw * 0.40, base - h * 0.018);
+            g.quadraticCurveTo(x, base - h * 0.125, x + tw * 0.46, base - h * 0.008);
+            g.stroke();
+            if (k === 2) {
+              g.fillStyle = snow;
+              g.beginPath();
+              g.moveTo(x, top);
+              g.lineTo(x + tw * 0.20, top + h * 0.15);
+              g.lineTo(x - tw * 0.04, top + h * 0.11);
+              g.closePath();
+              g.fill();
+            }
+          }
+        }
+      }
+
+      function drawStand(g, i, rnd, skip) {
+        const F = FIRS[i];
+        const n = Math.max(2, Math.round(W / F.per));
+        for (let k = 0; k < n; k++) {
+          const x = rnd() * W;
+          const h = H * between(rnd, F.h[0], F.h[1]);
+          if (skip && Math.abs(x - skip.x) < skip.r) continue;
+          drawFir(g, x, hillY(i, x) + h * 0.06, h, F.col, F.snow);
+        }
+      }
+
+      // Bulbs strung along a polyline, one every `gap` px of its length.
+      // `behindHills` drops those the near ridges should hide: true for
+      // the crane, which stands behind them, not for the lit tree on the
+      // nearest ridge.
+      function stringAlong(pts, gap, r, offset, chase, behindHills) {
+        let carry = gap * 0.5, idx = offset || 0;
+        for (let k = 1; k < pts.length; k++) {
+          const [x0, y0] = pts[k - 1], [x1, y1] = pts[k];
+          const len = Math.hypot(x1 - x0, y1 - y0);
+          let d = carry;
+          while (d <= len) {
+            const x = x0 + (x1 - x0) * d / len;
+            const y = y0 + (y1 - y0) * d / len;
+            if (!behindHills || y < horizonAt(x) - 3) {
+              bulbs.push({
+                x, y, r,
+                c: idx % BULB_COLOURS.length,
+                ph: idx * 0.7 + (idx * 2.399) % TAU,
+                rate: 0.0012 + ((idx * 37) % 11) * 0.00011,
+                chase: chase ? idx : -1
+              });
+            }
+            idx++;
+            d += gap;
+          }
+          carry = d - len;
+        }
+        return idx;
+      }
+
+      // Scalloped festoon hanging between points spaced `span` apart.
+      function festoon(x0, x1, y, span, sag) {
+        const pts = [];
+        const n = Math.max(1, Math.round(Math.abs(x1 - x0) / span));
+        for (let s = 0; s < n; s++) {
+          const a = x0 + (x1 - x0) * s / n, b = x0 + (x1 - x0) * (s + 1) / n;
+          for (let q = 0; q <= 10; q++) {
+            if (s > 0 && q === 0) continue;
+            const t = q / 10;
+            pts.push([a + (b - a) * t, y + sag * 4 * t * (1 - t)]);
+          }
+        }
+        return pts;
+      }
+
+      function lattice(g, ax, ay, bx, by, cx, cy, dx, dy, panels) {
+        // Chords a→b (top) and d→c (bottom), zig-zag web between them.
+        g.beginPath();
+        g.moveTo(ax, ay); g.lineTo(bx, by);
+        g.moveTo(dx, dy); g.lineTo(cx, cy);
+        for (let k = 0; k <= panels; k++) {
+          const t = k / panels;
+          const tx = ax + (bx - ax) * t, ty = ay + (by - ay) * t;
+          const ux = dx + (cx - dx) * t, uy = dy + (cy - dy) * t;
+          if (k < panels) {
+            const t2 = (k + 1) / panels;
+            const ux2 = dx + (cx - dx) * t2, uy2 = dy + (cy - dy) * t2;
+            g.moveTo(tx, ty); g.lineTo(ux2, uy2);
+          }
+          if (k === 0 || k === panels) { g.moveTo(tx, ty); g.lineTo(ux, uy); }
+        }
+        g.stroke();
+      }
+
+      function drawGift(g, x, y, s) {
+        g.fillStyle = '#b3202c';
+        g.fillRect(x - s / 2, y, s, s * 0.82);
+        g.fillStyle = 'rgba(0,0,0,0.22)';                  // shaded side
+        g.fillRect(x + s * 0.12, y, s * 0.38, s * 0.82);
+        g.fillStyle = '#d92f3c';                           // lid
+        g.fillRect(x - s * 0.56, y - s * 0.02, s * 1.12, s * 0.2);
+        g.fillStyle = '#f2c14e';                           // ribbon
+        g.fillRect(x - s * 0.07, y - s * 0.02, s * 0.14, s * 0.84);
+        g.fillRect(x - s * 0.56, y + s * 0.05, s * 1.12, s * 0.08);
+        g.strokeStyle = '#f2c14e';
+        g.lineWidth = Math.max(1.4, s * 0.07);
+        g.beginPath();                                     // bow
+        g.ellipse(x - s * 0.15, y - s * 0.1, s * 0.15, s * 0.08, -0.5, 0, TAU);
+        g.ellipse(x + s * 0.15, y - s * 0.1, s * 0.15, s * 0.08,  0.5, 0, TAU);
+        g.stroke();
+      }
+
+      // Where the crane goes: between the brand block and the card, clear
+      // of the top HUD. Desktop only; on a phone the card fills the width.
+      function craneSpot() {
+        if (W < 980 || H < 560) return null;
+        const brand = document.querySelector('.brand');
+        const auth  = document.querySelector('.auth');
+        if (!brand || !auth) return null;
+        const b = brand.getBoundingClientRect(), a = auth.getBoundingClientRect();
+        if (!b.width || !a.width) return null;
+        const mastX = (b.right + a.left) / 2;
+        const jibY  = Math.min(H * 0.17, b.top - 46);
+        const apexY = Math.max(66, jibY - Math.max(58, H * 0.085));
+        if (jibY - apexY < 40) return null;
+        return { mastX, jibY, apexY, brandRight: b.right, brandTop: b.top, authLeft: a.left };
+      }
+
+      function drawCrane(g, spot) {
+        const { mastX, jibY, apexY } = spot;
+        const mw   = Math.max(10, Math.min(18, H * 0.017));
+        const jh   = mw * 1.15;                          // jib depth at the mast
+        const tipX = Math.max(64, mastX - W * 0.31);
+        const L    = mastX - mw / 2 - tipX;
+        const cjX  = mastX + mw / 2 + L * 0.3;           // counter-jib end
+        const foot = H + 10;
+        const steel = 'rgb(124,106,56)';   // tower-crane yellow, by night
+
+        g.strokeStyle = steel;
+        g.fillStyle = steel;
+        g.lineJoin = 'round';
+        g.lineCap = 'round';
+
+        // Mast
+        g.lineWidth = 1.6;
+        const ml = mastX - mw / 2, mr = mastX + mw / 2;
+        const panels = Math.ceil((foot - jibY) / mw);
+        lattice(g, ml, jibY, ml, foot, mr, foot, mr, jibY, panels);
+
+        // Jib, tapering to the tip, and counter-jib
+        g.lineWidth = 1.3;
+        lattice(g, ml, jibY - jh, tipX, jibY - jh * 0.45, tipX, jibY, ml, jibY,
+                Math.max(6, Math.round(L / (jh * 1.1))));
+        lattice(g, mr, jibY - jh * 0.8, cjX, jibY - jh * 0.8, cjX, jibY, mr, jibY,
+                Math.max(3, Math.round((cjX - mr) / (jh * 1.1))));
+
+        // Counterweights, slewing ring, cab
+        g.fillRect(cjX - L * 0.1, jibY - 1, L * 0.085, mw * 1.7);
+        g.fillRect(ml - 2, jibY - jh - 3, mw + 4, jh + 5);
+        const cabW = mw * 1.4, cabH = mw * 1.15;
+        g.fillRect(ml - cabW, jibY + 1, cabW, cabH);
+        g.fillStyle = 'rgba(255,196,120,0.9)';           // the operator's lit window
+        g.fillRect(ml - cabW + 2, jibY + 3, cabW * 0.6, cabH * 0.45);
+        const win = g.createRadialGradient(ml - cabW * 0.6, jibY + cabH * 0.35, 1,
+                                           ml - cabW * 0.6, jibY + cabH * 0.35, cabW * 1.6);
+        win.addColorStop(0, 'rgba(255,190,110,0.22)');
+        win.addColorStop(1, 'rgba(255,190,110,0)');
+        g.fillStyle = win;
+        g.fillRect(ml - cabW * 2.2, jibY - cabW * 1.2, cabW * 3.2, cabW * 2.8);
+        g.fillStyle = steel;
+
+        // Tower head (A-frame) and the pendant ties
+        g.lineWidth = 1.6;
+        g.beginPath();
+        g.moveTo(ml + 1, jibY - jh); g.lineTo(mastX, apexY); g.lineTo(mr - 1, jibY - jh);
+        g.moveTo(ml + mw * 0.25, jibY - jh - (jibY - jh - apexY) * 0.35);
+        g.lineTo(mr - mw * 0.25, jibY - jh - (jibY - jh - apexY) * 0.35);
+        g.stroke();
+        const tieX = tipX + L * 0.38;
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(mastX, apexY); g.lineTo(tieX, jibY - jh * 0.6);
+        g.moveTo(mastX, apexY); g.lineTo(cjX - 2, jibY - jh * 0.8);
+        g.stroke();
+
+        // Trolley, hook and the present it is lifting. In the gap if the
+        // gap is wide enough, otherwise kept above the brand block.
+        const gap = spot.authLeft - spot.brandRight;
+        const gift = Math.max(22, Math.min(36, H * 0.04));
+        let hookX, giftY;
+        if (gap > gift * 3) {
+          hookX = mastX - Math.max(gift * 1.2, (mastX - spot.brandRight) * 0.55);
+          giftY = jibY + H * 0.11;
+        } else {
+          // Clear of the festoon under the jib, clear of the kicker below.
+          hookX = tipX + L * 0.55;
+          giftY = Math.min(jibY + 34, spot.brandTop - 10 - gift * 0.82);
+          if (giftY < jibY + 26) hookX = null;
+        }
+        if (hookX != null) {
+          g.fillRect(hookX - mw * 0.5, jibY, mw, mw * 0.35);       // trolley
+          g.lineWidth = 0.9;
+          g.beginPath();
+          g.moveTo(hookX - 1.5, jibY + mw * 0.35); g.lineTo(hookX - 1.5, giftY - gift * 0.55);
+          g.moveTo(hookX + 1.5, jibY + mw * 0.35); g.lineTo(hookX + 1.5, giftY - gift * 0.55);
+          g.stroke();
+          g.fillRect(hookX - mw * 0.45, giftY - gift * 0.62, mw * 0.9, mw * 0.55);   // hook block
+          g.beginPath();                                                    // slings
+          g.moveTo(hookX, giftY - gift * 0.1 - mw * 0.1);
+          g.lineTo(hookX - gift * 0.45, giftY - gift * 0.04);
+          g.moveTo(hookX, giftY - gift * 0.1 - mw * 0.1);
+          g.lineTo(hookX + gift * 0.45, giftY - gift * 0.04);
+          g.stroke();
+          drawGift(g, hookX, giftY, gift);
+        }
+
+        // Lights: festooned under the jib and counter-jib, up both pendant
+        // ties (with the jib they outline a tree) and down both mast legs.
+        let n = 0;
+        n = stringAlong(festoon(tipX + 4, ml - 2, jibY + 2, 46, 11), 11, 1, n, true, true);
+        n = stringAlong(festoon(mr + 2, cjX - 2, jibY + 2, 40, 9), 11, 1, n, true, true);
+        n = stringAlong([[tieX, jibY - jh * 0.6], [mastX, apexY + 6]], 13, 0.9, n, false, true);
+        n = stringAlong([[mastX, apexY + 6], [cjX - 2, jibY - jh * 0.8]], 13, 0.9, n, false, true);
+        n = stringAlong([[ml, jibY + cabH + 8], [ml, foot]], 16, 0.95, n, false, true);
+        stringAlong([[mr, jibY + 8], [mr, foot]], 16, 0.95, n + 3, false, true);
+
+        toppers.push({ x: mastX, y: apexY - 8, r: Math.max(7, mw * 0.65) });
+        return { mastX, reach: mw * 3 };
+      }
+
+      // The fir at the crane's foot (on a phone, at the right), dressed in
+      // garlands of bulbs with a star on top.
+      function drawLitTree(g, rnd, x) {
+        const h = H * (W < 980 ? 0.12 : 0.17);
+        const y = hillY(3, x) + h * 0.05;
+        drawFir(g, x, y, h, 'rgb(7,22,18)', 'rgba(214,228,250,0.6)');
+        const w = h * 0.46;
+        let n = 0;
+        for (let j = 0; j < 4; j++) {
+          const f   = 0.2 + j * 0.19;                    // height up the tree
+          const yy  = y - h * 0.08 - f * h * 0.92;
+          const hw  = (w / 2) * (1 - f * 0.92) * 0.92;
+          const pts = [];
+          for (let q = 0; q <= 12; q++) {
+            const t = q / 12;
+            pts.push([x - hw + 2 * hw * t, yy + h * 0.05 * 4 * t * (1 - t) - (t - 0.5) * h * 0.06]);
+          }
+          n = stringAlong(pts, Math.max(6, h * 0.05), 0.85, n + 2, false, false);
+        }
+        toppers.push({ x, y: y - h - 2, r: Math.max(6, h * 0.06) });
+        return { x, r: w * 0.7 };
+      }
+
+      function paintScene() {
+        const g = sc;
+        const rnd = seeded(20261225);
+        hills = HILLS.map(L => ({
+          base: H * L.base,
+          waves: WAVES.map((wl, k) => ({
+            a: H * L.amp[k],
+            f: TAU / Math.max(120, W * wl),
+            p: rnd() * TAU
+          }))
+        }));
+        bulbs = [];
+        toppers = [];
+
+        g.setTransform(SCENE_RES, 0, 0, SCENE_RES, 0, 0);
+        drawSky(g);
+        drawStars(g, rnd);
+        drawMoon(g, W * 0.86, H * 0.15, Math.max(12, Math.min(34, Math.min(W, H) * 0.032)));
+
+        drawHill(g, 0); drawStand(g, 0, rnd);
+        drawHill(g, 1); drawStand(g, 1, rnd);
+
+        const spot = craneSpot();
+        const crane = spot ? drawCrane(g, spot) : null;
+        const treeX = crane ? crane.mastX + crane.reach + H * 0.05 : W * 0.84;
+
+        drawHill(g, 2); drawStand(g, 2, rnd, crane && { x: treeX, r: H * 0.05 });
+        drawHill(g, 3); drawStand(g, 3, rnd, { x: treeX, r: H * 0.09 });
+        drawLitTree(g, rnd, treeX);
+      }
+
+      // ── Moving layer ──────────────────────────────────────────────
+      function seedFlakes() {
+        const rnd = Math.random;
+        const want = Math.round(Math.max(90, Math.min(420, W * H / 5200)));
+        flakes = [];
+        SNOW_TIERS.forEach((T, ti) => {
+          const n = Math.round(want * T.share);
+          for (let i = 0; i < n; i++) {
+            flakes.push({
+              t: ti,
+              x: rnd() * W, y: rnd() * H,
+              r: between(rnd, T.r[0], T.r[1]),
+              vy: between(rnd, T.vy[0], T.vy[1]),
+              sw: T.sway * between(rnd, 0.5, 1),
+              ph: rnd() * TAU,
+              fr: between(rnd, 0.0004, 0.0011)
+            });
+          }
+        });
+      }
+
+      function drawStar(g, x, y, r) {
+        g.beginPath();
+        for (let k = 0; k < 10; k++) {
+          const a = -Math.PI / 2 + k * Math.PI / 5;
+          const rr = k % 2 ? r * 0.45 : r;
+          g.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+        }
+        g.closePath();
+        g.fill();
+      }
+
+      function drawMoving(t, dt) {
+        const g = sn;
+        g.setTransform(SNOW_RES, 0, 0, SNOW_RES, 0, 0);
+        g.clearRect(0, 0, W, H);
+
+        // Twinkling stars
+        g.fillStyle = '#eaf1ff';
+        for (const s of stars) {
+          const k = 0.5 + 0.5 * Math.sin(t * s.rate + s.ph);
+          g.globalAlpha = 0.15 + 0.85 * k * k;
+          g.fillRect(s.x - s.s * 2.6, s.y - 0.4, s.s * 5.2, 0.8);
+          g.fillRect(s.x - 0.4, s.y - s.s * 2.6, 0.8, s.s * 5.2);
+        }
+
+        // Bulbs: the jib strings chase gently along their length, the rest
+        // twinkle out of step with one another. Never fully out.
+        for (const b of bulbs) {
+          const k = b.chase >= 0
+            ? 0.5 + 0.5 * Math.sin(b.chase * 0.55 - t * 0.0021)
+            : 0.5 + 0.5 * Math.sin(t * b.rate + b.ph);
+          g.globalAlpha = 0.5 + 0.5 * k;
+          const d = 13 * b.r * (0.85 + 0.3 * k);
+          g.drawImage(sprites[b.c], b.x - d / 2, b.y - d / 2, d, d);
+        }
+
+        // Stars on the crane's tower head and on the tree
+        for (const s of toppers) {
+          const k = 0.5 + 0.5 * Math.sin(t * 0.0016 + s.x);
+          g.globalAlpha = 0.55 + 0.35 * k;
+          const d = s.r * 6;
+          g.drawImage(sprites[1], s.x - d / 2, s.y - d / 2, d, d);
+          g.globalAlpha = 1;
+          g.fillStyle = '#ffd76a';
+          drawStar(g, s.x, s.y, s.r);
+        }
+
+        // Snow, one fill per depth tier
+        const wind = 7 * Math.sin(t * 0.00011);
+        const step = dt / 1000;
+        for (let ti = 0; ti < SNOW_TIERS.length; ti++) {
+          g.globalAlpha = SNOW_TIERS[ti].alpha;
+          g.fillStyle = '#f4f8ff';
+          g.beginPath();
+          for (const f of flakes) {
+            if (f.t !== ti) continue;
+            f.y += f.vy * step;
+            f.x += wind * (0.5 + ti * 0.4) * step;
+            if (f.y > H + 6) { f.y = -6; f.x = Math.random() * W; }
+            if (f.x > W + 20) f.x -= W + 40; else if (f.x < -20) f.x += W + 40;
+            const x = f.x + Math.sin(f.ph + t * f.fr) * f.sw;
+            g.moveTo(x + f.r, f.y);
+            g.arc(x, f.y, f.r, 0, TAU);
+          }
+          g.fill();
+        }
+        g.globalAlpha = 1;
+      }
+
+      // ── Size and loop ─────────────────────────────────────────────
+      function resize() {
+        const oldW = W, oldH = H;
+        W = window.innerWidth;
+        H = window.innerHeight;
+        sceneEl.width  = Math.round(W * SCENE_RES);
+        sceneEl.height = Math.round(H * SCENE_RES);
+        snowEl.width   = Math.round(W * SNOW_RES);
+        snowEl.height  = Math.round(H * SNOW_RES);
+        sceneEl.style.width  = snowEl.style.width  = W + 'px';
+        sceneEl.style.height = snowEl.style.height = H + 'px';
+        paintScene();
+        if (!flakes.length || !oldW) seedFlakes();
+        else flakes.forEach(f => { f.x *= W / oldW; f.y *= H / oldH; });
+        if (still) drawMoving(0, 0);
+      }
+
+      const MIN_FRAME_MS = 1000 / 30;
+
+      function frame(now) {
+        requestAnimationFrame(frame);
+        if (!last) { last = now; drawMoving(clock, 0); return; }
+        const dt = now - last;
+        if (dt < MIN_FRAME_MS) return;
+        const step = Math.min(dt, 64);
+        clock += step;
+        last = now;
+        drawMoving(clock, step);
+      }
+
+      sprites = BULB_COLOURS.map(glowSprite);
+
+      window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(resize, 120);
+      });
+      // The crane is placed against the brand block, whose height moves
+      // once the web fonts land.
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => { paintScene(); if (still) drawMoving(0, 0); });
+      }
+
+      resize();
+      if (!still) requestAnimationFrame(frame);
     })();
   </script>
 
