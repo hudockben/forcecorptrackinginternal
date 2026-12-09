@@ -491,8 +491,14 @@ function makeSql(opts = {}) {
           amount_charged: 270, payment: 'account' },
       ]);
     }
-    if (/FROM dust_companies/.test(text))  return Promise.resolve([{ name: 'Kiewit', ub_rate: 0.42 }]);
-    if (/FROM dust_settings/.test(text))   return Promise.resolve([{ v: 0.4 }]);
+    if (/FROM dust_companies/.test(text)) {
+      if (opts.dustCompaniesThrow) return Promise.reject(new Error('dust companies unavailable'));
+      return Promise.resolve([{ name: 'Kiewit', ub_rate: 0.42 }]);
+    }
+    if (/FROM dust_settings/.test(text)) {
+      if (opts.dustSettingsThrow) return Promise.reject(new Error('dust settings unavailable'));
+      return Promise.resolve([{ v: 0.4 }]);
+    }
     if (/SELECT key, value FROM app_data/.test(text)) {
       const keys = values[0] || [];
       return Promise.resolve(keys.map(k => {
@@ -1041,6 +1047,44 @@ console.log('\n══════════ trucking ════════�
   assert('  and the shared row is not consulted even then',
     !keys.includes('fct_truck_division'),
     'an empty own-blob is exactly when the legacy fallback fires');
+  assert('  and no hauls is not mistaken for a failed read', d && !d.error, JSON.stringify(d && d.error));
+}
+{
+  // A haul record that cannot be read is not a year with no hauls. readBlob
+  // tells the two apart; blobValue folded both into null and asArray made that
+  // an empty list, so a database error came back as revenue $0 over 0 hours.
+  const roles = { trucking: 'level3' };
+  const res = await call({ message: 'what did we haul this year', division: 'trucking' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles, unreadableBlobs: ['fct_truck_division'] } });
+  const d = res.body.digest || {};
+  assert('an unreadable haul record still answers, with the trucking digest',
+    res.statusCode === 200 && d.kind === 'trucking', `${res.statusCode} ${d.kind}`);
+  assert('  marked as an error and naming what could not be read, not counted as zero',
+    d.error === true && Array.isArray(d.unavailable) && d.unavailable.includes('haul entries'),
+    JSON.stringify(d));
+  assert('  with no figure in it at all: no revenue, hours or count that could read as $0',
+    !['revenue', 'hours', 'entryCount', 'invoices', 'customers', 'avgHaulFee'].some(k => k in d),
+    JSON.stringify(d));
+  const prompt = JSON.stringify(sent[sent.length - 1]);
+  assert('  and the model is told it could not be read, and never to report $0 or no hauls',
+    /THE TRUCKING HAUL RECORD COULD NOT BE READ/.test(prompt) && /never say there were no hauls/.test(prompt));
+  assert('  while still being told trucking has no cost to report',
+    /NO TRUCKING COST ANYWHERE IN THIS SYSTEM/.test(prompt));
+  const keys = queries.filter(q => /app_data/.test(q.text)).map(q => String(q.values[0] || ''));
+  assert('  and a failed read does not reach for another tenant\'s shared row either',
+    !keys.includes('fct_truck_division'), keys.join(', '));
+}
+{
+  // Stored, but not a list: nothing can be counted from it, so it is not read
+  // as no hauls either. Same rule as a dust book.
+  const roles = { trucking: 'level3' };
+  const res = await call({ message: 'revenue?', division: 'trucking' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles, blobs: { fct_truck_division: { entries: 'not a list' } } } });
+  const d = res.body.digest || {};
+  assert('a haul record that is not a list is unreadable, not empty',
+    d.error === true && !('revenue' in d), JSON.stringify(d));
 }
 
 // ── 10b. Quarry: a per-ton contribution, never job profit ──────────────────
@@ -1241,6 +1285,125 @@ console.log('\n══════════ intercompany ═══════
     && icm.icMetrics({ ...base, year: Number(IC_YEAR), asOfIso: IC_TODAY }).entryCount === 1;
   assert('  while a year given as a number, as the Executive Report gives it, still counts', asNumber);
 }
+{
+  // A billing record that cannot be read is not a year of no billing. The
+  // digest used to read it through blobValue, which folds a failed read into
+  // the same null as an empty one, and asArray made that []: the model was
+  // handed { entryCount: 0, billed: { total: 0, ... } } and nothing else.
+  const roles = { intercompany: 'level3' };
+  const res = await call({ message: 'what have we billed across this year', division: 'intercompany' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles, unreadableBlobs: ['fct_intercompany_billing_entries'] } });
+  const d = res.body.digest || {};
+  assert('an unreadable billing record still answers, with the intercompany digest',
+    res.statusCode === 200 && d.kind === 'intercompany', `${res.statusCode} ${d.kind}`);
+  assert('  marked as an error and naming what could not be read, not counted as zero',
+    d.error === true && Array.isArray(d.unavailable) && d.unavailable.includes('billing entries'),
+    JSON.stringify(d));
+  assert('  with no figure in it at all: nothing billed, outstanding or aged that could read as $0',
+    !['billed', 'entryCount', 'totalHours', 'customerRevenue', 'outstanding', 'notInvoiced',
+      'awaitingPayment', 'aged', 'companies'].some(k => k in d),
+    JSON.stringify(d));
+  const prompt = JSON.stringify(sent[sent.length - 1]);
+  assert('  and the model is told it could not be read, and never to say nothing was billed',
+    /THE INTERCOMPANY BILLING RECORD COULD NOT BE READ/.test(prompt)
+      && /never say nothing was billed/.test(prompt) && /quote \$0/.test(prompt));
+}
+{
+  // Empty is still empty: a company that has billed nothing between its
+  // divisions reads as no activity, not as a failure.
+  const roles = { intercompany: 'level3' };
+  const res = await call({ message: 'billed?', division: 'intercompany' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles, emptyBlobs: ['fct_intercompany_billing_entries'] } });
+  const d = res.body.digest || {};
+  assert('an empty billing record still reads as no activity',
+    !d.error && d.entryCount === 0 && d.billed && d.billed.total === 0
+      && (d.unavailableRates || []).length === 0,
+    JSON.stringify({ e: d.error, n: d.entryCount, b: d.billed, u: d.unavailableRates }));
+}
+{
+  // The rates. Readable, a saved $135 an hour prices the haul; never saved, the
+  // page's own $121 does, and that is not a failure. Unreadable, the digest
+  // used to price it at $121 without a word — $1,210 where the page shows
+  // $1,350, a figure that looks exactly like a real one.
+  const roles = { intercompany: 'level3' };
+  const ask = sqlOpts => call({ message: 'what did trucking bill', division: 'intercompany' },
+    { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles, ...sqlOpts } });
+
+  const saved = (await ask({ blobs: { fct_intercompany_rates: { truck: 135 } } })).body.digest || {};
+  assert('a saved IC truck rate prices the trucking billed',
+    saved.billed && near(saved.billed.truck, 1350) && near(saved.billed.total, 2770)
+      && (saved.unavailableRates || []).length === 0,
+    JSON.stringify({ b: saved.billed, u: saved.unavailableRates }));
+
+  const never = (await ask({ emptyBlobs: ['fct_intercompany_rates'] })).body.digest || {};
+  assert('  rates never saved price at the page\'s default, and are not reported as unread',
+    never.billed && near(never.billed.truck, 1210) && (never.unavailableRates || []).length === 0,
+    JSON.stringify({ b: never.billed, u: never.unavailableRates }));
+
+  const res = await ask({ unreadableBlobs: ['fct_intercompany_rates'] });
+  const d = res.body.digest || {};
+  assert('unreadable IC rates are named, not quietly replaced by the default',
+    !d.error && Array.isArray(d.unavailableRates)
+      && d.unavailableRates.length === 1 && /saved intercompany rates/.test(d.unavailableRates[0]),
+    JSON.stringify(d.unavailableRates));
+  const b = d.billed || {};
+  assert('  every billed amount they price is unknown, not $1,210 at the default rate',
+    b.total === null && b.truck === null && b.dust === null, JSON.stringify(b));
+  assert('  and so is every amount built from them: outstanding, not invoiced, awaiting payment, aged',
+    d.outstanding && d.outstanding.amount === null && d.notInvoiced && d.notInvoiced.amount === null
+      && d.awaitingPayment && d.awaitingPayment.amount === null && d.aged && d.aged.amount === null,
+    JSON.stringify({ o: d.outstanding, ni: d.notInvoiced, ap: d.awaitingPayment, a: d.aged }));
+  const cos = (d.companies && d.companies.rows) || [];
+  assert('  and each company\'s amount, though the companies are still listed',
+    cos.length === 2 && cos[0].name === 'Kiewit' && cos.every(x => x.amount === null), JSON.stringify(cos));
+  assert('  while the counts, the hours and the customer revenue, which use no rate, stand',
+    d.entryCount === 3 && d.truckEntries === 1 && d.dustEntries === 2 && near(d.totalHours, 16)
+      && near(d.customerRevenue, 3200) && d.notInvoiced.count === 1 && d.awaitingPayment.count === 1
+      && d.aged.count === 1,
+    JSON.stringify({ n: d.entryCount, h: d.totalHours, rev: d.customerRevenue }));
+  assert('  and the model is told an unread rate leaves its amounts unknown, not at a default',
+    /When unavailableRates names a rate/.test(JSON.stringify(sent[sent.length - 1])));
+}
+{
+  // The two dust rates price only dust: the shared UB rate and each
+  // customer's own. With either unread the dust figure (and every amount that
+  // mixes it in) is unknown, and trucking, priced by the saved truck rate
+  // alone, stands. Before, a failed read was a rate of 0 or no override.
+  const roles = { intercompany: 'level3' };
+  const ask = sqlOpts => call({ message: 'what did dust bill', division: 'intercompany' },
+    { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles, ...sqlOpts } });
+
+  // Moon Township has no UB rate of its own, so the shared $0.40 prices its
+  // 500 gallons: 100 + 200 = 300. Read as 0, it billed 100.
+  const ubEntries = [
+    IC_HAUL,
+    { actual_date: `${IC_YEAR}-01-03`, company_name: 'Moon Township', source: 'dust', source_id: 'dct-2',
+      location: 'Lot B', total_hours: 4, v1_total: 100, v2_total: 0, gallons_ub: 500, total: 400 },
+  ];
+  const ok = (await ask({ blobs: { fct_intercompany_billing_entries: ubEntries } })).body.digest || {};
+  assert('the shared dust UB rate prices a customer without its own',
+    ok.billed && near(ok.billed.dust, 300) && near(ok.billed.total, 1510), JSON.stringify(ok.billed));
+
+  const noUb = (await ask({ blobs: { fct_intercompany_billing_entries: ubEntries },
+                            dustSettingsThrow: true })).body.digest || {};
+  assert('an unreadable dust UB rate is named, and the dust billed is unknown rather than priced at 0',
+    Array.isArray(noUb.unavailableRates) && noUb.unavailableRates.some(r => /dust UB rate/.test(r))
+      && noUb.billed && noUb.billed.dust === null && noUb.billed.total === null,
+    JSON.stringify({ u: noUb.unavailableRates, b: noUb.billed }));
+  assert('  while trucking, which no UB rate prices, still stands',
+    noUb.billed && near(noUb.billed.truck, 1210), JSON.stringify(noUb.billed));
+
+  // Kiewit's own $0.42 prices its 1,000 gallons: 200 + 420 + Moon's flat 800
+  // = 1,420. Without the overrides it fell back to $0.40: 1,400.
+  const noCos = (await ask({ dustCompaniesThrow: true })).body.digest || {};
+  assert('unreadable per-customer UB rates are named, and the dust billed is unknown rather than repriced',
+    Array.isArray(noCos.unavailableRates) && noCos.unavailableRates.some(r => /own UB rates/.test(r))
+      && noCos.billed && noCos.billed.dust === null && noCos.billed.total === null,
+    JSON.stringify({ u: noCos.unavailableRates, b: noCos.billed }));
+  assert('  and trucking still stands', noCos.billed && near(noCos.billed.truck, 1210), JSON.stringify(noCos.billed));
+}
 
 // ── 10e2. Scheduler ────────────────────────────────────────────────────────
 console.log('\n══════════ scheduler ══════════');
@@ -1337,6 +1500,62 @@ console.log('\n══════════ what is still not built ═══�
     /cannot be added together/.test(prompt));
   assert('  and that the Executive Report legitimately differs',
     /job-number floor/.test(prompt) && /both can be right/.test(prompt));
+}
+{
+  // What could not be read travels up into the rollup. Trucking and
+  // intercompany whose records failed used to arrive as revenue 0 and billed 0
+  // beside the divisions that read fine.
+  const roles = { executive: 'level3', trucking: 'level3', intercompany: 'level3' };
+  const res = await call({ message: 'roll it all up', division: 'executive' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles,
+                 unreadableBlobs: ['fct_truck_division', 'fct_intercompany_billing_entries'] } });
+  const d = res.body.digest || {};
+  const slice = div => ((d.divisions || []).find(x => x.division === div) || {}).slice || {};
+  assert('a rollup over unreadable trucking and intercompany records marks both unavailable',
+    slice('trucking').available === false && slice('intercompany').available === false,
+    JSON.stringify(d.divisions));
+  assert('  with no revenue or billed figure on either that could read as $0',
+    !('revenue' in slice('trucking')) && !('billed' in slice('intercompany')),
+    JSON.stringify(d.divisions));
+  assert('  and the model is told unavailable means could not be read, not zero',
+    /available: false could not be read/.test(JSON.stringify(sent[sent.length - 1])));
+}
+{
+  // Read in part: the rollup says which part, because the executive digest
+  // carries only its own limits and a floor or a null would otherwise arrive
+  // looking complete.
+  const roles = { executive: 'level3', dust: 'level3', intercompany: 'level3' };
+  const res = await call({ message: 'roll it all up', division: 'executive' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles,
+                 unreadableBlobs: ['fct_intercompany_rates', 'dust_other_billing_rows'] } });
+  const d = res.body.digest || {};
+  const slice = div => ((d.divisions || []).find(x => x.division === div) || {}).slice || {};
+  const ic = slice('intercompany'), dust = slice('dust');
+  assert('a rollup names the intercompany rates it could not read, and shows billed as unknown',
+    Array.isArray(ic.unavailableRates) && ic.unavailableRates.length === 1 && ic.billed === null
+      && ic.notInvoiced === null,
+    JSON.stringify(ic));
+  assert('  and names the dust book it could not read beside the revenue it is a floor of',
+    Array.isArray(dust.unavailableBooks) && dust.unavailableBooks.includes('Other Billing')
+      && typeof dust.revenue === 'number',
+    JSON.stringify(dust));
+  assert('  and the model is told such a section was read only in part',
+    /read only in part/.test(JSON.stringify(sent[sent.length - 1])));
+}
+{
+  // Read in full, a slice carries no such list: an empty one in every slice
+  // would be noise the model has to read past.
+  const roles = { executive: 'level3', dust: 'level3', intercompany: 'level3' };
+  const res = await call({ message: 'roll it all up', division: 'executive' },
+    { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles } });
+  const d = res.body.digest || {};
+  const slices = (d.divisions || []).map(x => x.slice || {});
+  assert('a rollup read in full lists nothing as unread',
+    slices.length === 2 && slices.every(s => !('unavailableRates' in s) && !('unavailableBooks' in s)
+      && s.available !== false),
+    JSON.stringify(slices));
 }
 {
   const roles = { fuel_admin: 'level3' };
@@ -3188,6 +3407,58 @@ console.log('\n══════════ every digest kind renders ══�
     assert('a truncated breakdown says how many it is showing', /Top 15 of 42/.test(cap));
     assert('  and an unreadable book is called out as a floor',
       /Could not read: Other Billing/.test(cap) && /floor/.test(cap));
+
+    // A record that could not be read draws no table of zeros or dashes: one
+    // row saying so, and a note that it is unavailable, not zero.
+    // The answers here say nothing about the failure, so whatever the checks
+    // find was drawn from the digest, not repeated from the reply.
+    const { html: icErr } = await run('intercompany.html', {
+      kind: 'intercompany', division: 'intercompany', error: true, unavailable: ['billing entries'],
+    }, 'Here is what I have.');
+    assert('an unreadable intercompany record renders as could not be read, not as zero',
+      />could not be read</.test(icErr) && /Unavailable, not zero/.test(icErr), icErr.slice(-500));
+    assert('  with no $0 and none of the billed rows it has no figures for',
+      !/\$0/.test(icErr) && !/Billed — total/.test(icErr), icErr.slice(-500));
+
+    const { html: trErr } = await run('trucking.html', {
+      kind: 'trucking', division: 'trucking', error: true, unavailable: ['haul entries'],
+    }, 'Here is what I have.');
+    assert('an unreadable trucking record renders as could not be read, with no $0 and no revenue row',
+      />could not be read</.test(trErr) && /Unavailable, not zero/.test(trErr) && !/\$0/.test(trErr)
+        && !/>Revenue</.test(trErr),
+      trErr.slice(-500));
+
+    const { html: icPart } = await run('intercompany.html', {
+      kind: 'intercompany', division: 'intercompany', year: '2026', entryCount: 3,
+      unavailableRates: ['the saved intercompany rates'],
+      billed: { total: null, truck: null, dust: null }, totalHours: 16,
+      notInvoiced: { amount: null, count: 1 }, awaitingPayment: { amount: null, count: 1 },
+      aged: { amount: null, count: 1, days: 30 },
+      companies: { rows: [{ name: 'Kiewit', amount: null }], total: 1, truncated: false },
+    }, 'Here is what I have.');
+    assert('billed amounts a rate could not price render as unknown, never $0',
+      !/\$0/.test(icPart) && /unknown, not zero/.test(icPart) && />16</.test(icPart), icPart.slice(0, 400));
+    assert('  and the note names the rate that could not be read',
+      /Could not read the saved intercompany rates/.test(icPart), icPart.slice(-500));
+
+    const { html: ex } = await run('executive.html', {
+      kind: 'executive', division: 'executive',
+      coversDivisions: ['trucking', 'dust', 'intercompany'], notCovered: [],
+      divisions: [
+        { division: 'trucking', slice: { available: false } },
+        { division: 'dust', slice: { measure: 'revenue, plus a product margin', revenue: 10,
+                                     unavailableBooks: ['Other Billing'] } },
+        { division: 'intercompany', slice: { measure: 'billed between divisions', billed: null,
+                                             notInvoiced: null,
+                                             unavailableRates: ['the saved intercompany rates'] } },
+      ],
+    }, 'Here is the rollup.');
+    assert('the rollup says which divisions could not be read, and that it is not zero',
+      /Could not be read just now: trucking\. Unavailable, not zero/.test(ex), ex.slice(-600));
+    assert('  which figure is only a floor, and which billed amount is not shown',
+      /dust: could not read Other Billing, so its figure is a floor/.test(ex)
+        && /intercompany: could not read the saved intercompany rates, so its billed amount is not shown/.test(ex),
+      ex.slice(-600));
   }
 }
 
