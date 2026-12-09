@@ -2106,10 +2106,10 @@
               <div class="ar-hint">Payroll's own Monday–Sunday weeks and pay cycles</div>
             </div>
             <div id="ar-sections-wrap">
-              <label for="ar-sections">Divisions</label>
+              <label for="ar-sections">Sections</label>
               <select id="ar-sections" onchange="arOnSectionsChange()">
-                <option value="all">Every division — the whole report</option>
-                <option value="pick">Pick divisions…</option>
+                <option value="all">Every section — the whole report</option>
+                <option value="pick">Pick sections…</option>
               </select>
             </div>
           </div>
@@ -2123,7 +2123,7 @@
           </div>
           <div class="ar-picks-wrap" id="ar-secpicks-wrap" style="display:none">
             <div class="ar-picks-head">
-              <span class="ar-picks-title">Divisions on the report</span>
+              <span class="ar-picks-title">Sections on the report</span>
               <button type="button" class="ar-link-btn" onclick="arSectionAll(true)">All</button>
               <button type="button" class="ar-link-btn" onclick="arSectionAll(false)">Clear</button>
             </div>
@@ -2448,7 +2448,7 @@
       <div class="exec-entry-text">
         <div class="exec-entry-eyebrow">Cross-Division</div>
         <div class="exec-entry-name">Executive Division</div>
-        <div class="exec-entry-sub">Roll-up reporting across all 6 divisions</div>
+        <div class="exec-entry-sub">Turf, Paving and Kiewit jobs, rolled up by stage</div>
       </div>
     </a>
 
@@ -3805,8 +3805,12 @@
       const secs = arSectionNames(def, o.sections);
       if (picked) {
         parts.push(`${picked.length} picked job${picked.length === 1 ? '' : 's'}`);
+      } else if (secs && !secs.length) {
+        // Saved before the report had these sections: sent whole if it
+        // picked a division every section now carries, else not at all.
+        parts.push(arSectionsWhole(def, o.sections) ? 'Every section' : 'Sections to pick again');
       } else if (secs) {
-        parts.push(`${secs.length} picked division${secs.length === 1 ? '' : 's'}`);
+        parts.push(`${secs.length} picked section${secs.length === 1 ? '' : 's'}`);
       } else if (scope === 'job') {
         parts.push(s.project_id === '*' ? 'Every In Progress job' : (s.project_name || 'Job ' + s.project_id));
       } else if (scope === 'job_or_all') {
@@ -3816,10 +3820,10 @@
         // the Safety Center's, every form posted for the weeks it covers.
         parts.push(s.division === 'payroll' ? 'All employees'
           : s.division === 'safety' ? 'Every form posted'
-          : def && def.sections ? 'Every division' : 'Whole division');
+          : def && def.sections ? 'Every section' : 'Whole division');
       }
       const sub = [];
-      if (secs) sub.push(secs.slice(0, 3).join(', ') + (secs.length > 3 ? ` +${secs.length - 3}` : ''));
+      if (secs && secs.length) sub.push(secs.slice(0, 3).join(', ') + (secs.length > 3 ? ` +${secs.length - 3}` : ''));
       if (picked) {
         const names = picked.map(j => j.name || 'Job ' + j.id);
         sub.push(names.slice(0, 3).join(', ') + (names.length > 3 ? ` +${names.length - 3}` : ''));
@@ -3827,7 +3831,8 @@
       if (scope === 'job' && s.project_id === '*') sub.push('one email per job');
       if (o.period && arData && arData.periods) sub.push(arData.periods[o.period] || o.period);
       if (o.day) sub.push({ today: 'for the same day', tomorrow: 'for the next day', next_workday: 'for the next workday' }[o.day] || o.day);
-      if (o.year) sub.push(o.year === 'all' ? 'all years' : 'this year');
+      const year = o.year || (def && def.yearDefault);
+      if (year) sub.push(year === 'all' ? 'all years' : 'this year');
       if (o.range && arData && arData.payRanges) sub.push(arData.payRanges[o.range] || o.range);
       return { main: parts.join(''), sub: sub.join(' · ') };
     }
@@ -4188,7 +4193,7 @@
       }
       document.getElementById('ar-period-hint').textContent = (def && def.period && def.periodHint) || '';
       if (def && def.day) document.getElementById('ar-day').value = (preset && preset.day) || def.day;
-      if (def && def.year) document.getElementById('ar-year').value = (preset && preset.year) || 'current';
+      if (def && def.year) document.getElementById('ar-year').value = (preset && preset.year) || def.yearDefault || 'current';
       if (def && def.payRange) {
         arFillSelect(document.getElementById('ar-range'), Object.entries((arData && arData.payRanges) || {}),
           (preset && preset.range) || def.payRange);
@@ -4300,13 +4305,19 @@
       arUpdateSummary();
     }
 
-    // A report made of division sections (the Executive Report): all of
-    // them, or the ones ticked — its Email button's checklist, saved on the
-    // schedule. Every one starts ticked, so picking is unticking.
+    // A report made of sections (the Executive Report): all of them, or the
+    // ones ticked — its Email button's checklist, saved on the schedule.
+    // Every one starts ticked, so picking is unticking. Picks saved before
+    // the report had these sections tick none of them: the whole report if
+    // they picked a division every section now carries (as it is sent),
+    // else nothing ticked, to pick again.
     function arFillSections(def, saved) {
       const offered = def && Array.isArray(def.sections) && def.sections.length ? def.sections : null;
       document.getElementById('ar-sections-wrap').style.display = offered ? '' : 'none';
-      const keep = offered && Array.isArray(saved) && saved.length ? new Set(saved.map(String)) : null;
+      const stale = offered && Array.isArray(saved) && saved.length
+        && !saved.some(k => offered.some(x => x.key === String(k)));
+      const keep = offered && Array.isArray(saved) && saved.length && !(stale && arSectionsWhole(def, saved))
+        ? new Set(saved.map(String)) : null;
       document.getElementById('ar-sections').value = keep ? 'pick' : 'all';
       document.getElementById('ar-secpicks').innerHTML = (offered || []).map(x => `
         <label class="ar-check">
@@ -4326,6 +4337,13 @@
     function arSectionAll(on) {
       document.querySelectorAll('#ar-secpicks input').forEach(i => { i.checked = on; });
       arUpdateSummary();
+    }
+
+    // Whether picks saved before the report had its sections are sent the
+    // whole report: one of them a division every section now carries.
+    function arSectionsWhole(def, keys) {
+      const whole = def && Array.isArray(def.wholeFor) ? def.wholeFor : [];
+      return Array.isArray(keys) && keys.some(k => whole.includes(String(k)));
     }
 
     // Picked section keys as their names, in the report's order; null for
@@ -4530,9 +4548,11 @@
       if (v.options.range) what += `, covering ${((arData.payRanges || {})[v.options.range] || '').toLowerCase()}`;
       if (v.options.sections) {
         const names = arSectionNames(def, v.options.sections) || [];
-        what += !names.length ? ' with divisions still to tick'
+        what += !names.length ? ' with sections still to tick'
           : ` with ${names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]} only`;
       }
+      // Every figure in the report follows the year it counts.
+      if (v.options.year) what += v.options.year === 'all' ? ', counting every year,' : ', counting the year it is sent in,';
       const when = !v.send_time ? 'at a time still to pick'
         : arFreq === 'daily' ? `every day at ${arClock(v.send_time)}`
         : arFreq === 'weekdays' ? `Monday to Friday at ${arClock(v.send_time)}`
@@ -4620,7 +4640,7 @@
         return;
       }
       if (defNow && defNow.sections && document.getElementById('ar-sections').value === 'pick' && !(v.options.sections || []).length) {
-        out.textContent = 'Tick at least one division — or choose every division.';
+        out.textContent = 'Tick at least one section — or choose every section.';
         return;
       }
       const id = document.getElementById('ar-edit-id').value;

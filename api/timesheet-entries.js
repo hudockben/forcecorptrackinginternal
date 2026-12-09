@@ -1851,8 +1851,8 @@ function quarryNum(v, max = 1e12) {
 // estimated_tons = loads*tonsPerLoad, etc.) can overflow the NUMERIC(14,4)
 // mirror columns (max ≈ 1e10) inside syncForKey — which would otherwise throw
 // AFTER the blob was already written and leave blob/mirror inconsistent.
-// ppg (Daily) and fuelCost (Crushing) are PRICES PER GALLON — the tracker, the
-// executive report and quarry-metrics all cost fuel as fuelGallons × the rate.
+// ppg (Daily) and fuelCost (Crushing) are PRICES PER GALLON — the tracker and
+// quarry-metrics both cost fuel as fuelGallons × the rate.
 // At $1,000/gal the cap admitted any day's fuel bill typed in by mistake, and
 // the row then priced the whole day off it. A pump price ceiling rejects that
 // instead; see PER_GALLON_MSG for what the caller is told.
@@ -2765,8 +2765,8 @@ async function insertTruckingRows(sql, companyCode, entry, fields = {}, flags = 
 
   // Number each row out of the tab's own TR-#### series, so a haul that came
   // from a timesheet is identifiable in the Task Number column — and on the
-  // invoice, in Intercompany billing and in the executive report — exactly like
-  // one the office typed. Until this, an injected row carried a blank there.
+  // invoice and in Intercompany billing — exactly like one the office typed.
+  // Until this, an injected row carried a blank there.
   //
   // Minted here rather than in the page because injected-blob-guard takes every
   // column but TRUCK_TAB_FIELDS from the server's copy of the row, so a number

@@ -250,33 +250,54 @@ const V2_SCHEDULE_DDL = [
     await client.query('DELETE FROM report_schedules WHERE id = $1', [sid]);
   }
 
-  console.log('\nExecutive: picking its divisions');
+  console.log('\nExecutive: picking its sections');
   {
     const exId = await mkUser('execboss', { executive: 'admin' });
     const EXEC = { companyCode: CO, userId: exId, username: 'execboss', role: 'level1', divisionRoles: { executive: 'admin' } };
+    const DEF = require(path.join(ROOT, 'api/lib/report-catalog.js')).SCHEDULABLE.executive;
     let r = await call('GET', {}, null, EXEC);
     const exDiv = r.body.divisions && r.body.divisions.find(d => d.key === 'executive');
     const exRep = exDiv && exDiv.reports.find(x => x.type === 'executive');
-    assert('the Executive Report offers its divisions to pick, in the order it reads them',
+    assert('the Executive Report offers its tiers to pick, in the order it reads them',
       exRep && JSON.stringify((exRep.sections || []).map(x => x.key))
-        === '["turf","paving","kiewit","quarry","dust","trucking","intercompany","payroll","safety"]'
-        && exRep.sections[0].name === 'Turf Management', JSON.stringify(exRep));
+        === '["completed","in_progress","awarded","cost_booked","invoiced_vs_cost"]'
+        && exRep.sections[0].name === 'Completed', JSON.stringify(exRep));
+    assert('…with the old division picks it sends the whole report for, and all years to start',
+      exRep && JSON.stringify(exRep.wholeFor) === '["turf","paving","kiewit"]' && exRep.year === true && exRep.yearDefault === 'all',
+      JSON.stringify(exRep));
     const body = { report_type: 'executive', frequency: 'weekly', days_of_week: [1], send_time: '07:00', group_ids: [g1] };
-    r = await call('POST', {}, { ...body, options: { sections: ['payroll', 'turf', 'turf'] } }, EXEC);
-    assert('the divisions picked are kept, once each, in the report\'s order',
-      r.statusCode === 200 && JSON.stringify(r.body.schedule.options.sections) === '["turf","payroll"]', JSON.stringify(r.body));
+    r = await call('POST', {}, { ...body, options: { sections: ['invoiced_vs_cost', 'completed', 'completed'] } }, EXEC);
+    assert('the sections picked are kept, once each, in the report\'s order, for all years',
+      r.statusCode === 200 && JSON.stringify(r.body.schedule.options.sections) === '["completed","invoiced_vs_cost"]'
+        && r.body.schedule.options.year === 'all', JSON.stringify(r.body));
     const sid = r.body.schedule.id;
-    const spec = runner.specFor(await row(sid), require(path.join(ROOT, 'api/lib/report-catalog.js')).SCHEDULABLE.executive, new Date());
-    assert('…and the run hands them to the page', JSON.stringify(spec.options.sections) === '["turf","payroll"]', JSON.stringify(spec));
-    r = await call('PUT', { id: sid }, { ...body, options: { sections: ['turf', 'payrol'] } }, EXEC);
-    assert('a division the report does not have is refused, not dropped',
-      r.statusCode === 400 && /Pick divisions from the list/.test(r.body.error)
-        && JSON.stringify((await row(sid)).options.sections) === '["turf","payroll"]', JSON.stringify(r.body));
+    const spec = runner.specFor(await row(sid), DEF, new Date());
+    assert('…and the run hands them to the page, with every year',
+      JSON.stringify(spec.options.sections) === '["completed","invoiced_vs_cost"]' && spec.year === 'all', JSON.stringify(spec));
+    r = await call('PUT', { id: sid }, { ...body, options: { sections: ['completed', 'payroll'] } }, EXEC);
+    assert('a section the report does not have is refused, not dropped',
+      r.statusCode === 400 && /Pick sections from the list/.test(r.body.error)
+        && JSON.stringify((await row(sid)).options.sections) === '["completed","invoiced_vs_cost"]', JSON.stringify(r.body));
+    r = await call('PUT', { id: sid }, { ...body, options: { sections: ['turf'] } }, EXEC);
+    assert('…and so is a division: a schedule is saved with the sections it has now',
+      r.statusCode === 400 && /Pick sections from the list/.test(r.body.error), JSON.stringify(r.body));
+    r = await call('PUT', { id: sid }, { ...body, options: { sections: ['awarded'], year: 'current' } }, EXEC);
+    const thisYear = runner.specFor(await row(sid), DEF, new Date('2026-10-07T15:00:00Z'));
+    assert('this year, picked, is kept and sent as the year it is run in',
+      r.statusCode === 200 && r.body.schedule.options.year === 'current' && thisYear.year === '2026', JSON.stringify(thisYear));
     r = await call('PUT', { id: sid }, { ...body, options: { sections: [] } }, EXEC);
     assert('none picked is the whole report',
       r.statusCode === 200 && !('sections' in r.body.schedule.options), JSON.stringify(r.body));
-    const whole = runner.specFor(await row(sid), require(path.join(ROOT, 'api/lib/report-catalog.js')).SCHEDULABLE.executive, new Date());
+    const whole = runner.specFor(await row(sid), DEF, new Date());
     assert('…which the run hands over as nothing picked', whole.options.sections === null, JSON.stringify(whole.options));
+    // Saved before the report was tiers: its division picks, and no year.
+    // The run hands them over as saved — the page sends the whole report for
+    // Turf, Paving or Kiewit, and refuses one with only sections it no longer
+    // has (test-auto-report-browser.js) — and every year, as it was then.
+    await client.query('UPDATE report_schedules SET options = $1 WHERE id = $2', [JSON.stringify({ sections: ['turf', 'payroll'] }), sid]);
+    const old = runner.specFor(await row(sid), DEF, new Date());
+    assert('a schedule saved with the old division picks still runs, as saved, over every year',
+      JSON.stringify(old.options.sections) === '["turf","payroll"]' && old.year === 'all', JSON.stringify(old));
     await client.query('DELETE FROM report_schedules WHERE id = $1', [sid]);
   }
 

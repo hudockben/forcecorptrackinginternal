@@ -1,10 +1,10 @@
 /* Cross-division job financials for the Intercompany ▸ Reports ▸ Financials
    report — every project the company runs, under one roof.
  *
- * Deliberately NOT the executive portfolio. That one is a curated summary:
- * capped at 12 projects, completed work dropped unless pinned, and filtered by
- * a job-number cutoff. This report has to show everything, because Actual
- * Profit is the profit on FINISHED jobs and would otherwise always read zero.
+ * Deliberately NOT the Executive Report's tiers. Those leave out jobs below a
+ * job-number floor, jobs with no job number and jobs hidden from the roll-up.
+ * This report has to show everything, every finished job included, because
+ * Actual Profit is the profit on FINISHED jobs.
  *
  * The cost logic is reused from report.js rather than reimplemented. Three
  * separate copies of it across the division pages produced three separate bugs

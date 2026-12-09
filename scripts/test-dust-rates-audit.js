@@ -8,7 +8,7 @@
  * Covers the two features:
  *   1. Per-customer UB $/gal override (dust_companies.ub_rate) — must be
  *      saved, retrieved, and applied everywhere UB revenue is computed
- *      (dust calc, intercompany, executive report), with global fallback.
+ *      (dust calc, intercompany, dust-metrics), with global fallback.
  *   2. Vehicle-rate back-fill — blank V1/V2 rates filled from the customer's
  *      defaults on load, without touching invoiced rows or non-blank rates.
  *
@@ -60,7 +60,7 @@ function extractFn(src, signature) {
 const dustHtml = read('dust.html');
 const icHtml   = read('intercompany.html');
 const cfgJs    = read('api/dust-config.js');
-const reportJs = read('api/executive/report.js');
+const mathisJs = read('api/lib/mathis-digests.js');
 const schema   = read('neon-schema.sql');
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -99,31 +99,34 @@ assert('intercompany: no dust UB term still multiplies by the bare icUbRate',
 assert('intercompany: dust UB terms route through dustUbRateFor()',
   (icHtml.match(/\* dustUbRateFor\(/g) || []).length >= 6);
 
-// executive report — apply path. The report no longer does this arithmetic in
-// SQL: it reads the rows, the customer list and the division default, then runs
-// dust.html's own formula over them in api/lib/dust-metrics. The requirement is
-// unchanged — a per-customer override must beat the global rate — so the checks
-// follow it to where it now lives.
+// Mathis's dust digest — apply path. The server does not do this arithmetic
+// in SQL: it reads the rows, the customer list and the division default, then
+// runs dust.html's own formula over them in api/lib/dust-metrics. The
+// requirement — a per-customer override must beat the global rate — is
+// checked where it lives. (The Executive Report applied it too, for its Dust
+// Control section; the report is the job divisions' tiers now.)
 const dustMetricsJs = read('api/lib/dust-metrics.js');
-assert('executive report: reads dust_companies so per-customer rates are available',
-  /FROM dust_companies/.test(reportJs));
-assert('executive report: reads the division default from dust_settings',
-  /FROM dust_settings WHERE company_code =/.test(reportJs));
+assert('Mathis: reads dust_companies so per-customer rates are available',
+  /FROM dust_companies/.test(mathisJs));
+assert('Mathis: reads the division default from dust_settings',
+  /FROM dust_settings WHERE company_code =/.test(mathisJs));
 // Matched on the call's own argument block rather than a fixed character window
 // from `dustMetrics({` — a comment added inside the call once pushed `companies:`
 // past 200 chars and failed this while the behaviour was unchanged. The claim is
 // that both values are HANDED OVER, and that the rate is not resolved in SQL.
-const dustMetricsCall = (reportJs.match(/dustMetrics\(\{[\s\S]*?\n  \}\)/) || [''])[0];
-assert('executive report: hands both to dustMetrics rather than computing in SQL',
+const dustMetricsCall = (mathisJs.match(/dustMetrics\(\{[\s\S]*?\n  \}\)/) || [''])[0];
+assert('Mathis: hands both to dustMetrics rather than computing in SQL',
   /companies:/.test(dustMetricsCall) && /ubRate:/.test(dustMetricsCall)
-  && !/COALESCE\([a-z_]*\.?ub_rate/i.test(reportJs),
+  && !/COALESCE\([a-z_]*\.?ub_rate/i.test(mathisJs),
   dustMetricsCall.replace(/\s+/g, ' ').slice(0, 160));
-assert('executive report: the customer override wins over the default',
+assert('dust-metrics: the customer override wins over the default',
   /const own = byName\.get\(String\(\(row && row\.company\) \|\| ''\)\);\s*\n\s*return own != null \? own : fallback;/.test(dustMetricsJs));
-assert('executive report: gallons are billed at that resolved rate',
+assert('dust-metrics: gallons are billed at that resolved rate',
   /ubTotal\s*=\s*round2\(gallons \* ubRateFor\(row\)\)/.test(dustMetricsJs));
-assert('executive report: ensures ub_rate column before querying',
-  /ALTER TABLE IF EXISTS dust_companies ADD COLUMN IF NOT EXISTS ub_rate/.test(reportJs));
+// The column is ensured where the rates are saved (dust-config.js); the
+// Executive Report's own copy of the ALTER went with its Dust section.
+assert('dust-config: ensures the ub_rate column before reading or saving it',
+  /ALTER TABLE dust_companies ADD COLUMN IF NOT EXISTS ub_rate/.test(cfgJs));
 
 // ──────────────────────────────────────────────────────────────────────────
 section('B. ubRateForRow() — customer override wins, else global');

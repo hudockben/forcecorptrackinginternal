@@ -1,7 +1,7 @@
 'use strict';
 
-// Trucking roll-up arithmetic, ported from trucking.html so the executive report
-// reports the numbers the Trucking page reports.
+// Trucking roll-up arithmetic, ported from trucking.html so the server (Mathis's
+// Trucking digest) reports the numbers the Trucking page reports.
 //
 // Pure functions over truck-division entries. Two things carry over from the
 // page and both matter:

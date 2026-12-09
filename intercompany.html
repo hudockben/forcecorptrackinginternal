@@ -1670,11 +1670,11 @@
       switch (preset) {
         case 'all':    return { start: '', end: '' };
         // The whole calendar year, not the part of it that has happened. This
-        // is the default, and it has to stay the default: the executive
-        // report's Intercompany card scopes on the year alone
-        // (api/lib/ic-metrics.js), so anything dated later this year counts
-        // there. Opening on YTD instead would drop those entries here and post
-        // two different totals for the same metric on two screens.
+        // is the default, and it has to stay the default: api/lib/ic-metrics.js,
+        // which Mathis's Intercompany digest reads, scopes on the year alone,
+        // so anything dated later this year counts there. Opening on YTD
+        // instead would drop those entries here and give two different totals
+        // for the same metric.
         case 'year':   return span(new Date(y, 0, 1), new Date(y, 11, 31));
         case 'ytd':    return span(new Date(y, 0, 1), now);
         case 'qtd':    return span(new Date(y, Math.floor(m / 3) * 3, 1), now);

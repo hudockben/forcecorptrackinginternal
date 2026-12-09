@@ -882,7 +882,7 @@ async function syncQuarryCrushing(sql, companyCode, value) {
 
     const totalPayroll   = (hours != null && hourlyRate != null) ? hours * hourlyRate : null;
     // fuelCost is a PER-GALLON rate (matches the crushing grid in quarry.html and
-    // the executive report — both compute fuelGallons × fuelCost). Multiply here so
+    // api/lib/quarry-metrics.js — both compute fuelGallons × fuelCost). Multiply here so
     // the normalized total_fuel/total_cost columns aren't undercounted by a factor
     // of gallons. Mirrors the Daily branch above (fuelGallons × ppg).
     const totalFuel      = (fuelGallons != null && fuelCost != null) ? fuelGallons * fuelCost : null;

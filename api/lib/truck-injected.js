@@ -54,9 +54,9 @@ const TRUCK_DIVISION_BLOB = 'fct_truck_division';
  *                       number otherwise.
  *
  * Deriving into haul_fee is the point. Everything that prices a haul reads that
- * one column — the tab's own totals, Intercompany billing, the executive
- * report, trucking-metrics, the normalized mirror, the CSV the office invoices
- * from, and payroll's own Edit Row — and an override each of them had to know
+ * one column — the tab's own totals, Intercompany billing, trucking-metrics,
+ * the normalized mirror, the CSV the office invoices from, and payroll's own
+ * Edit Row — and an override each of them had to know
  * about separately is an override some of them would miss, which is a row
  * billing one figure and reported at another. They keep reading one column;
  * this decides what is in it, at both of the two writers (a tab save through
@@ -328,8 +328,8 @@ function truckRowLegIndex(rowId) {
 /* ── Task numbers ───────────────────────────────────────────────────────────
  *
  * "TR-####" is how the Truck Tracking tab names a haul: it heads the first
- * column, rides along to Intercompany billing and lands on the executive
- * report. The tab numbers every row it creates itself (nextTaskNum and the CSV
+ * column and rides along to Intercompany billing. The tab numbers every row it
+ * creates itself (nextTaskNum and the CSV
  * import in trucking.html) — but a row arriving from payroll was injected with
  * an empty task_number, so the hauls the office bills for out of a timesheet
  * were the only ones with nothing to call them: a "← Timesheet" badge and a
@@ -462,9 +462,9 @@ async function backfillInjectedTaskNumbers(sql, companyCode, entries) {
 
   await setTruckBlobTaskNumbers(sql, companyCode, assigned);
 
-  // Keep the normalized mirror honest — the executive report and Intercompany
-  // read it directly, and it is what the GET falls back to when the blob is
-  // empty. Blank-only there too, so this can never renumber a live row.
+  // Keep the normalized mirror honest — Intercompany reads it directly, and it
+  // is what the GET falls back to when the blob is empty. Blank-only there too,
+  // so this can never renumber a live row.
   const ids  = assigned.map(a => a.id);
   const nums = assigned.map(a => a.task_number);
   await sql`

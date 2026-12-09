@@ -434,12 +434,12 @@ const icEntry = (sourceId, over = {}) => ({
 
   // Every reader of findStaleTruckRows has to ask the same question, or they
   // disagree about which rows exist: the tab retires a legacy UB row on read
-  // while the executive report goes on counting it as trucking revenue, and the
+  // while another reader goes on counting it as trucking revenue, and the
   // repair tool reports "nothing to do" over rows the next tab load removes.
+  // (The Executive Report was one, for its Trucking section, now gone.)
   {
     const read = f => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8');
     for (const [file, label] of [
-      ['api/executive/report.js',              'the executive report'],
       ['scripts/repair-orphaned-truck-rows.js', 'the repair tool'],
       ['api/lib/truck-injected.js',            'the read-time sweep'],
     ]) {

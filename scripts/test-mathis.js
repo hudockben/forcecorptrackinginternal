@@ -960,9 +960,9 @@ console.log('\n══════════ trucking ════════�
     /hours multiplied by the haul fee/.test(prompt));
 }
 {
-  // report.js reads the UNPREFIXED 'fct_truck_division' when a company's own
-  // blob is empty. app_data has no company_code column, so that row belongs to
-  // whichever tenant wrote it last. Mathis must not inherit that read.
+  // Never the UNPREFIXED 'fct_truck_division' when a company's own blob is
+  // empty: app_data has no company_code column, so that row belongs to
+  // whichever tenant wrote it last. Mathis must not make that read.
   const res = await call({ message: 'revenue?', division: 'trucking' },
     { token: tokenFor({ divisionRoles: { trucking: 'level3' } }),
       sqlOpts: { divisionRoles: { trucking: 'level3' } } });
@@ -1210,6 +1210,11 @@ console.log('\n══════════ what is still not built ═══�
     /cannot be added together/.test(prompt));
   assert('  and that the Executive Report legitimately differs',
     /job-number floor/.test(prompt) && /both can be right/.test(prompt));
+  // Why it differs, as the report is now: what it leaves out and the period
+  // it can be narrowed to — not the portfolio tables' row cap, long gone.
+  const why = l => /jobs with no job number/.test(l) && /year, quarter or month/.test(l) && !/portfolio cap/.test(l);
+  assert('  and why: the jobs it leaves out and its period, not a cap it no longer has', why(prompt)
+    && ctxlib.JOB_LIMITS.some(why) && !ctxlib.JOB_LIMITS.some(l => /portfolio cap/.test(l)));
 }
 {
   const roles = { fuel_admin: 'level3' };

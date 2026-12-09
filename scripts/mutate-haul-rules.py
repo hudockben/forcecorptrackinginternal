@@ -119,9 +119,6 @@ MUT=[
  ("mathis: drop haul_hours from the digest SELECT","api/lib/mathis-digests.js",
   "             haul_type,\n             haul_hours::float           AS haul_hours\n",
   "             haul_type\n","scripts/test-executive-layout.js"),
- ("executive: drop haul_hours from the report SELECT","api/executive/report.js",
-  "      haul_type,\n      haul_hours::float                  AS haul_hours\n",
-  "      haul_type\n","scripts/test-executive-layout.js"),
 
  # ── the per-row rule ──────────────────────────────────────────────────────
  # Each of these puts the day-level answer back in some form: the whole day

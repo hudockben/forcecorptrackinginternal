@@ -360,7 +360,7 @@ console.log('\n[and what Save sends]');
     JSON.stringify(typed.productId));
   boxes.q_productName.value = '2A Modified';
 
-  // The grid and the executive report both cost fuel as gallons × the stored
+  // The grid and api/lib/quarry-metrics.js both cost fuel as gallons × the stored
   // per-gallon rate. That product is the total the modal showed — which is the
   // whole point: what was on screen is what the quarry office gets billed.
   assert('the grid re-derives the $855 the modal showed',

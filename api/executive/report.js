@@ -2,95 +2,26 @@
 
 // GET /api/executive/report
 //
-// Cross-division roll-up for the Executive Division dashboard.
+// The Executive Division's roll-up: the Turf and Paving Home tabs'
+// Completed, In Progress, Awarded, Cost Booked and Invoiced vs Cost, for
+// every division that runs jobs — Turf, Paving and Kiewit — a division a
+// row. The page (executive.html, executive-tiers.js) runs the Home tab's own
+// code on the jobs this sends: see buildExecutiveTiers.
 // Access: platform admins, or any user whose divisionRoles.executive
 // is not 'no_access' (gated by hasDivisionAccess below).
 //
-// The report is one section per division, each built from live SQL
-// scoped to the caller's company_code. Every section builds
-// independently and falls back to its mock shape on failure, so a
-// single bad query can't blank the whole report.
+// Each division is read from live SQL scoped to the caller's company_code,
+// and on its own: one that cannot be read is sent marked so, and the others
+// stand.
+//
+// The module also lends its job readers and cost arithmetic to the nightly
+// job history (api/cron), the Intercompany financials and Mathis
+// (buildFinancials, the read*Projects readers, gpEarnedToDate and the other
+// exports at the end).
 
 const { neon }                          = require('@neondatabase/serverless');
 const { requireAuth, hasDivisionAccess } = require('../lib/auth');
-const {
-  quarryMetrics,
-  INV_RATE_WINDOW_DAYS: QUARRY_RATE_WINDOW_DAYS,
-} = require('../lib/quarry-metrics');
-const {
-  dustMetrics,
-  INVOICE_ERA_START_YEAR,
-  OVERDUE_AFTER_DAYS: DUST_OVERDUE_DAYS,
-} = require('../lib/dust-metrics');
-const { payrollMetrics } = require('../lib/payroll-metrics');
-const { truckingMetrics } = require('../lib/trucking-metrics');
-const { icMetrics } = require('../lib/ic-metrics');
-const {
-  TRUCK_DIVISION_BLOB,
-  entryIdFromTruckRowId,
-  findStaleTruckRows,
-} = require('../lib/truck-injected');
-// The per-leg half of the same staleness check: which dust hauls the dust
-// office bills off its own grid, and so posts nothing to Truck Tracking.
-const { dustBilledLegs } = require('../lib/dust-injected');
-const { requiredSigners, mondayOf, dateOnly } = require('../lib/safety');
-
-const DUST_INVOICE_ERA_START = `${INVOICE_ERA_START_YEAR}-01-01`;
-
-// "Active" mirrors tracker.html's isDone() inverse: anything whose
-// status is NOT 'complete' or 'closed' (case-insensitive) counts as
-// active — including null/empty, 'Bidding', 'Awarded', 'In Progress',
-// 'Substantially Complete', 'On Hold'. The home page status dropdown
-// (tracker.html line 7050) is the source of truth for valid values.
-// SQL fragments inline `NOT IN ('complete', 'closed')` after a
-// LOWER(COALESCE(status, '')) so binding never relies on Postgres
-// array support.
-
-// ── Date / formatting helpers ────────────────────────────────────────────
-// Local calendar date, not UTC: the quarry stockpile balances "through today"
-// and toISOString() would roll that to tomorrow for anyone west of UTC in the
-// evening, quietly pulling a day of crushing into the pile.
-function localDateIso(d) {
-  const p = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
-                     'July', 'August', 'September', 'October', 'November', 'December'];
-// 'YYYY-MM' → 'August 2026'
-function monthName(monthKey) {
-  const m = String(monthKey || '').match(/^(\d{4})-(\d{2})$/);
-  if (!m) return String(monthKey || '');
-  const idx = Number(m[2]) - 1;
-  return MONTH_NAMES[idx] ? `${MONTH_NAMES[idx]} ${m[1]}` : String(monthKey);
-}
-
-function fmtCurrency(n) {
-  const v = Math.round(Number(n) || 0);
-  // Prefix the minus before the $ ("−$1,234" not "$-1,234") so loss values
-  // read cleanly on KPI tiles. Uses U+2212 rather than a hyphen.
-  if (v < 0) return '−$' + Math.abs(v).toLocaleString('en-US');
-  return '$' + v.toLocaleString('en-US');
-}
-
-// Money to the cent, matching quarry.html's formatMoney and dust.html's money.
-// Per-ton economics need the cents: rounding $19.20/ton to $19 and $4.35 to $4
-// turns a margin the pit lives on into a rounding artefact.
-function fmtCurrency2(n) {
-  const v = Number(n) || 0;
-  const body = Math.abs(v).toLocaleString('en-US', {
-    minimumFractionDigits: 2, maximumFractionDigits: 2,
-  });
-  return (v < 0 ? '−$' : '$') + body;
-}
-
-// Tons, matching quarry.html's formatTons: up to two decimals, none forced, so
-// a round 230 tons reads as "230".
-function fmtTons(n) {
-  const v = Number(n);
-  if (!Number.isFinite(v)) return '0';
-  return v.toLocaleString('en-US', { maximumFractionDigits: 2 });
-}
+const { zonedToUtc, DEFAULT_TZ }        = require('../lib/report-schedule-time');
 
 // ── Blob readers ─────────────────────────────────────────────────────
 // The Turf and Paving home pages persist their project state to
@@ -195,15 +126,6 @@ const readTurfProjects   = projectReaderFor('turf');
 const readPavingProjects = projectReaderFor('paving');
 const readKiewitProjects = projectReaderFor('kiewit');
 
-// The divisions that run jobs: each has projects, bid items and a contract
-// value, and each has a home page whose layout this report mirrors. Trucking,
-// Dust and Quarry have no jobs, so they are not in here.
-const PROJECT_DIVISIONS = [
-  { key: 'turf',   name: 'Turf Management', accent: '#22c55e', read: readTurfProjects   },
-  { key: 'paving', name: 'Paving',          accent: '#60a5fa', read: readPavingProjects },
-  { key: 'kiewit', name: 'Kiewit Pinetree', accent: '#a78bfa', read: readKiewitProjects },
-];
-
 // Rubber inventory blob — same shape as the home page's `inventoryEntries`.
 // Entries with project_id are treated as "used by a project", entries without
 // project_id are stock-add (produced). Mirrors tracker.html ~line 3756.
@@ -248,11 +170,6 @@ const projMeetsExecCutoff = p => {
   const n = projJobInt(p);
   return Number.isFinite(n) && n >= EXEC_MIN_JOB_NUMBER;
 };
-const projEndDate    = p => p['end-date']   || p.end_date   || p['target-completion'] || p.target_completion || null;
-const projPinned     = p => p.pinned === true;
-const projClient     = p => String(p['client'] || p.client || '').trim();
-const projPm         = p => String(p['pm']     || p.pm     || '').trim();
-
 function projNum(v) {
   if (v == null || v === '') return 0;
   const n = parseFloat(String(v).replace(/[^0-9.\-]/g, ''));
@@ -295,21 +212,11 @@ function projBidLines(p) {
     // Drives the projection: a completed line's actual IS its final cost. Only
     // the Schedule-tab flag travels in the blob — the division pages also treat
     // a sub code as done when the Construction Schedule says so, which lives in
-    // a separate key this rollup does not read.
+    // a separate key: buildFinancials reads that only when handed it
+    // (opts.csComplete, which the Executive's tiers pass).
     is_complete: !!(b.is_complete || b.isComplete),
   }));
 }
-const projBidTotal = p => projBidLines(p).reduce((s, b) => s + b.quantity * b.unit_cost, 0);
-
-// Each KPI runs independently; one failure must not poison the response.
-async function safeRun(label, fn) {
-  try { return await fn(); }
-  catch (err) {
-    console.error(`[executive/report] ${label} failed:`, err.message);
-    return null;
-  }
-}
-
 // Smoke-test the live SQL surface area when ?debug=1 is set. Returns
 // pass/fail per probe with a sample row so we can see what's happening
 // without server logs. Read-only — runs simple queries that don't touch
@@ -513,13 +420,21 @@ function pavingEquipToEquipLine(groups, bidLines) {
 //             spend figure alongside the lifetime one; it does NOT narrow the
 //             lifetime figures, because a bid budget and a projection describe
 //             a whole job and mean nothing clipped to a month.
-async function buildFinancials(sql, companyCode, division, projects, range) {
+//   opts:     optional { csComplete: Map of project id → Set of bidCsKey()s }:
+//             the sub codes each job's Construction Schedule has complete
+//             (readCsComplete). A line so marked settles at its actual, as
+//             the page's bidItemComplete() settles it. Without it, only the
+//             Schedule tab's flag (is_complete) does, as before.
+async function buildFinancials(sql, companyCode, division, projects, range, opts) {
+  const csComplete = (opts && opts.csComplete) || null;
   const ids = projects.map(p => p.id).filter(Boolean);
   const rStart = (range && range.start) || null;
   const rEnd   = (range && range.end)   || null;
   // Daily cost groups (cost_code/sub_code) per project. The per-row cost mirrors
   // tracker.html's dailyRowCost/calcDaily EXACTLY so the Executive reconciles
-  // with the home page: total_cost_override (if non-zero) wins, else
+  // with the home page: total_cost_override wins when it is above zero
+  // (dailyRowCost's `importedCost > 0`: a negative one is costed from its
+  // hours, as the page costs it), else
   // labor*rate + (equip_total_override || equip_hours*equip_unit_cost) + material.
   // NULLIF(...,0) reproduces calcDaily's `override || computed` short-circuit;
   // the previous formula ignored equip_total_override and understated actuals.
@@ -541,12 +456,12 @@ async function buildFinancials(sql, companyCode, division, projects, range) {
           project_id,
           cost_code,
           COALESCE(sub_code, '') AS sub_code,
-          COALESCE(NULLIF(total_cost_override, 0),
+          CASE WHEN total_cost_override > 0 THEN total_cost_override ELSE
             COALESCE(labor_hours, 0) * COALESCE(rate, 0)
             + COALESCE(NULLIF(equip_total_override, 0),
                        COALESCE(equip_hours, 0) * COALESCE(equip_unit_cost, 0))
             + COALESCE(material_cost, 0)
-          )                      AS row_cost,
+          END                    AS row_cost,
           COALESCE(NULLIF(equip_total_override, 0),
                    COALESCE(equip_hours, 0) * COALESCE(equip_unit_cost, 0)) AS equip_cost,
           COALESCE(quantity, 0)  AS qty,
@@ -597,6 +512,22 @@ async function buildFinancials(sql, companyCode, division, projects, range) {
   }
 
   const today = Date.now();
+  // A bid line's start and target are days on the office's calendar, and the
+  // page reads each as midnight where it is open (projForBidItem:
+  // new Date(date + 'T00:00:00')). The office keeps Eastern time, as its
+  // report schedules do (DEFAULT_TZ). Read as UTC midnight, a line starting
+  // tomorrow was already hours under way from 7 or 8 pm the evening before,
+  // and its spend so far was projected over the whole line.
+  const midnights = new Map();
+  const officeMidnight = s => {
+    if (!s) return null;
+    const key = String(s);
+    if (!midnights.has(key)) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+      midnights.set(key, m ? zonedToUtc(+m[1], +m[2], +m[3], 0, 0, DEFAULT_TZ).getTime() : NaN);
+    }
+    return midnights.get(key);
+  };
   const perProject = new Map();
   let contract_total = 0, bid_total = 0, actual_total = 0, projected_total = 0;
 
@@ -631,6 +562,11 @@ async function buildFinancials(sql, companyCode, division, projects, range) {
     // bid item by its own wildcard-matched actuals/quantities.
     let bid = 0, projected = 0;
     const projDone = projIsComplete(p);
+    // The page's bidItemComplete(): the Schedule tab's flag, or every
+    // Construction Schedule task on the line's sub code complete.
+    const csSet = csComplete ? csComplete.get(String(p.id)) : null;
+    const lineDone = b => b.is_complete
+      || Boolean(csSet && b.sub_code.trim() && csSet.has(_bidCsKey(b.cost_code, b.sub_code)));
     for (const b of bidLines) {
       const itemBid = b.quantity * b.unit_cost;
       bid += itemBid;
@@ -647,9 +583,9 @@ async function buildFinancials(sql, companyCode, division, projects, range) {
       // at its actual first — $0 included: its work was booked elsewhere (or
       // never needed), and projecting the bid on top counted it twice.
       let proj;
-      const startMs  = b.start_date  ? new Date(b.start_date  + 'T00:00:00Z').getTime() : null;
-      const targetMs = b.target_date ? new Date(b.target_date + 'T00:00:00Z').getTime() : null;
-      if (projDone || b.is_complete) {
+      const startMs  = officeMidnight(b.start_date);
+      const targetMs = officeMidnight(b.target_date);
+      if (projDone || lineDone(b)) {
         proj = a > 0 ? a : 0;
       } else if (!(a > 0)) {
         proj = itemBid;
@@ -698,417 +634,214 @@ async function buildFinancials(sql, companyCode, division, projects, range) {
   return { contract_total, bid_total, actual_total, projected_total, perProject };
 }
 
-// ── Trucking ─────────────────────────────────────────────────────────
-// The Trucking page reads its entries from the fct_truck_division blob rather
-// than the normalized truck_division_entries table, because a save writes the
-// blob synchronously and the table is synced fire-and-forget behind it. Reading
-// the table here would show the report a version of the day that is seconds —
-// occasionally minutes — behind what the division is looking at, so this reads
-// the blob too, with the same scoped-then-legacy preference /api/truck-division
-// uses, and falls back to the table only when the blob has nothing.
-async function readTruckDivisionEntries(sql, companyCode) {
-  const [scoped, legacy] = await Promise.all([
-    safeRun('trucking.blob', async () => {
-      const r = await sql`SELECT value FROM app_data WHERE key = ${`${companyCode}:${TRUCK_DIVISION_BLOB}`}`;
-      return r[0]?.value;
-    }),
-    safeRun('trucking.blob_legacy', async () => {
-      const r = await sql`SELECT value FROM app_data WHERE key = ${TRUCK_DIVISION_BLOB}`;
-      return r[0]?.value;
-    }),
-  ]);
+// ── The Executive's tiers ────────────────────────────────────────────
+// The report is the Turf and Paving Home tabs' Completed, In Progress,
+// Awarded, Cost Booked and Invoiced vs Cost, for every job division at once,
+// a division a row (executive-tiers.js). The page runs the Home tab's own
+// code on each division's jobs; this sends the jobs as the division page
+// lists them, with the four things that page works out from what it has
+// loaded and the Executive does not: each daily entry's cost, whether it is
+// a material delivery, the job's contract and its projected final cost —
+// each worked out the way that page works it out.
 
-  const pick = v => (Array.isArray(v) ? v : null);
-  const blobEntries = (pick(scoped) && pick(scoped).length ? pick(scoped) : pick(legacy)) || [];
-  if (blobEntries.length) {
-    // Injected rows whose timesheet entry was un-approved or deleted are hidden
-    // on the page. Hide them here too — but only hide them. The page's loader
-    // sweeps them from storage; a report has no business deleting anything, so
-    // this uses the read-only half of that check.
-    const stale = await safeRun('trucking.stale_injected', async () => {
-      const entryIds = [...new Set(
-        blobEntries.map(r => (r && typeof r === 'object') ? entryIdFromTruckRowId(r.id) : null)
-                   .filter(id => id != null)
-      )];
-      if (!entryIds.length) return [];
-      const rows = await sql`
-        SELECT id, status, entry_type, division, job_id, split_destinations
-          FROM timesheet_entries
-         WHERE company_code = ${companyCode} AND id = ANY(${entryIds}::bigint[])
-      `;
-      const entriesById = new Map(rows.map(r => [Number(r.id), r]));
-      // Which of these hauls the dust office bills off its own tracking grid.
-      // Asked here for the same reason the tab asks it: a dust haul billed off
-      // Dust Control Tracking posts no Truck Tracking row any more, and the
-      // rows posted before that was true are retired on read. Without this the
-      // report goes on counting them as trucking revenue until somebody opens
-      // the Trucking tab — the same hauls the dust roll-up is already billing,
-      // counted twice, with the total moving when a tab is loaded.
-      const dustEntryIds = [...entriesById.values()]
-        .filter(e => e && e.division === 'dust')
-        .map(e => Number(e.id));
-      const ubLegs = dustEntryIds.length
-        ? await dustBilledLegs(sql, companyCode, dustEntryIds)
-        : null;
-      return findStaleTruckRows(blobEntries, entriesById, ubLegs);
+// The divisions that run jobs, in the report's order, coloured as the
+// Divisions page colours their cards. `cs`: where each job's Construction
+// Schedule is kept (the page's _csKey), for a division that has one.
+const TIER_DIVISIONS = [
+  { key: 'turf',   name: 'Turf Management', color: '#22c55e', read: readTurfProjects,   cs: 'fct_conschedule_'        },
+  { key: 'paving', name: 'Paving',          color: '#60a5fa', read: readPavingProjects, cs: null                      },
+  { key: 'kiewit', name: 'Kiewit Pinetree', color: '#FDB913', read: readKiewitProjects, cs: 'fct_kiewit_conschedule_' },
+];
+
+// A Construction Schedule's complete sub codes — word for word the pages'
+// _bidCsKey() and _csCompletionSet() (tracker.html, kiewit-pinetree.html).
+function _bidCsKey(cc, sc) {
+  return (cc || '').trim().toLowerCase() + '||' + (sc || '').trim().toLowerCase();
+}
+function _csCompletionSet(data) {
+  // A sub code counts as complete only when every construction task carrying it
+  // is Complete (or 100%) — a half-finished second task on the same sub code
+  // keeps it open. Tasks without a sub code are ignored.
+  const seen = new Map();   // key -> all-tasks-complete-so-far
+  if (data && Array.isArray(data.rows)) {
+    data.rows.forEach(r => {
+      if (!r || r.kind !== 'task') return;
+      const sc = (r.subcode || '').trim();
+      if (!sc) return;
+      const key  = _bidCsKey(r.code, sc);
+      const done = r.status === 'Complete' || (parseFloat(r.pct) || 0) >= 100;
+      seen.set(key, seen.has(key) ? (seen.get(key) && done) : done);
     });
-    if (stale && stale.length) {
-      const staleSet = new Set(stale.map(String));
-      return blobEntries.filter(r => !(r && staleSet.has(String(r.id))));
-    }
-    return blobEntries;
   }
-
-  // No blob for this company — read the mirror table instead of reporting a
-  // division with no work.
-  const rows = await safeRun('trucking.table', () => sql`
-    SELECT actual_date::text AS actual_date, driver, unit, customer, task_number,
-           total_hours::float AS total_hours,
-           haul_fee::float    AS haul_fee,
-           invoice_sent_date::text AS invoice_sent_date,
-           date_paid::text         AS date_paid
-      FROM truck_division_entries
-     WHERE company_code = ${companyCode}
-  `);
-  return rows || [];
+  const set = new Set();
+  seen.forEach((allDone, key) => { if (allDone) set.add(key); });
+  return set;
 }
 
-async function buildTruckingPortfolio(sql, companyCode) {
-  const entries = await readTruckDivisionEntries(sql, companyCode);
-  const m = truckingMetrics({ entries, fallbackYear: new Date().getFullYear() });
+// Each job's complete sub codes, as the page reads them for its projected
+// cost (_loadAllBidCsCompletion): a Map of job id → Set, for buildFinancials.
+// A job with no schedule saved has an empty set, as on the page.
+async function readCsComplete(sql, companyCode, prefix, ids) {
+  const out = new Map();
+  if (!prefix || !ids.length) return out;
+  const keys = ids.map(id => `${companyCode}:${prefix}${id}`);
+  const rows = await sql`SELECT key, value FROM app_data WHERE key = ANY(${keys})`;
+  const byKey = new Map(rows.map(r => [r.key, r.value]));
+  ids.forEach(id => out.set(String(id), _csCompletionSet(byKey.get(`${companyCode}:${prefix}${id}`))));
+  return out;
+}
 
-  const money = fmtCurrency2;
-  const hrs   = n => (Number(n) || 0).toFixed(1);
-  const count = n => Math.round(Number(n) || 0).toLocaleString('en-US');
+// Material alone, by the pages' _homeDeliveryRow(): no labor or equipment
+// hours, and a Field Type of "Material" (any case, spaces round it), a
+// material cost or units bought at a price. Passed as a parameter (see
+// SQL_TRAVEL_FIELD_RE), the spaces round it written out as the characters
+// themselves: every one the page's trim() takes off — a no-break space
+// included — and nothing else, where Postgres's own \s follows the locale.
+const SQL_TRIM_CHARS = ' \t\n\v\f\r\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+const SQL_MATERIAL_FIELD_RE = `^[${SQL_TRIM_CHARS}]*material[${SQL_TRIM_CHARS}]*$`;
 
-  // Year-over-year, in the page's words: a signed percentage against last year.
-  const vsPrev = (curr, prev) => {
-    if (!m.prevYear || !prev) return null;
-    const pct = ((curr - prev) / prev) * 100;
-    return `${pct >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(1)}% vs ${m.prevYear}`;
-  };
+// Each job's daily entries, a day at a time: [date, cost, entries,
+// delivery], the day's entries of one kind added up — the page lays them out
+// again one a record (execTierJobs). Every entry is costed as the job's
+// Actual Cost costs it (dailyRowCost/calcDaily): its imported total where
+// that is above nothing, else labor hours × rate, equipment (its imported
+// total, else hours × rate) and material. The date is the one the page reads
+// off /api/daily-rows (_isoDate there). Oldest first.
+async function readTierDays(sql, companyCode, division, ids) {
+  const out = new Map();
+  if (!ids.length) return out;
+  const rows = await sql`
+    SELECT project_id,
+           to_char(date, 'YYYY-MM-DD') AS day,
+           COALESCE(labor_hours, 0) <= 0 AND COALESCE(equip_hours, 0) <= 0
+             AND (COALESCE(field_type, '') ~* ${SQL_MATERIAL_FIELD_RE}
+                  OR COALESCE(material_cost, 0) > 0
+                  OR COALESCE(units_purchased, 0) * COALESCE(unit_cost, 0) > 0) AS delivery,
+           SUM(CASE WHEN COALESCE(total_cost_override, 0) > 0 THEN total_cost_override
+                    ELSE COALESCE(labor_hours, 0) * COALESCE(rate, 0)
+                         + COALESCE(NULLIF(equip_total_override, 0),
+                                    COALESCE(equip_hours, 0) * COALESCE(equip_unit_cost, 0))
+                         + COALESCE(material_cost, 0)
+               END)::float AS cost,
+           COUNT(*)::int AS entries
+    FROM daily_tracking
+    WHERE company_code = ${companyCode}
+      AND division     = ${division}
+      AND project_id   = ANY(${ids})
+    GROUP BY project_id, day, delivery
+    ORDER BY project_id, day, delivery
+  `;
+  for (const r of rows) {
+    const list = out.get(String(r.project_id)) || [];
+    list.push([r.day || '', Number(r.cost) || 0, Number(r.entries) || 0, r.delivery ? 1 : 0]);
+    out.set(String(r.project_id), list);
+  }
+  return out;
+}
 
-  let status, statusKind;
-  if      (!m.entryCount)                       { status = 'No Activity'; statusKind = 'mute';  }
-  else if (m.invoices.uninvoiced.count > 0)      { status = `${m.invoices.uninvoiced.count} To Invoice`; statusKind = 'amber'; }
-  else if (m.invoices.awaiting.count > 0)        { status = `${m.invoices.awaiting.count} Awaiting Payment`; statusKind = 'amber'; }
-  else                                          { status = 'On Track';    statusKind = 'green'; }
+// Paving's contract, word for word paving.html's: with change orders on the
+// job, the original contract and the change orders added up; else the
+// revised amount, the contract amount or the contract value.
+function contractCOs(p) {
+  return Array.isArray(p && p['contract-cos']) ? p['contract-cos'] : [];
+}
+function contractCOTotal(p) {
+  return contractCOs(p).reduce((s, co) => s + (parseFloat(co.amount) || 0), 0);
+}
+function originalContract(p) {
+  return parseFloat(p['contract-amount']) || parseFloat(p['contract-value']) || 0;
+}
+function revisedContract(p) {
+  return originalContract(p) + contractCOTotal(p);
+}
+function projectContract(p) {
+  if (!p) return 0;
+  if (contractCOs(p).length) return revisedContract(p);
+  return parseFloat(p['revised-amount']) || parseFloat(p['contract-amount']) || parseFloat(p['contract-value']) || 0;
+}
+// The job's contract as its own page's Home tab reads it: Paving's above;
+// Turf's — and Kiewit's, whose pages read it the same way — the revised
+// amount, the contract amount or the contract value, change orders aside.
+function tierContract(division, p) {
+  if (division === 'paving') return projectContract(p);
+  return parseFloat(p['revised-amount']) || parseFloat(p['contract-amount']) || parseFloat(p['contract-value']) || 0;
+}
 
-  return {
-    key: 'trucking', name: 'Trucking', accent: '#ef4444',
-    status, statusKind,
-    year: m.year,
-    entryCount: m.entryCount,
-    metrics: [
-      {
-        label: 'Total Revenue', value: money(m.revenue), tone: 'amber',
-        sub: vsPrev(m.revenue, m.prevRevenue)
-          || `${count(m.entryCount)} entr${m.entryCount === 1 ? 'y' : 'ies'} this year`,
-      },
-      {
-        label: 'Total Hours', value: hrs(m.hours), tone: 'blue',
-        sub: vsPrev(m.hours, m.prevHours) || 'logged this year',
-      },
-      { label: 'Active Units',   value: count(m.activeUnits),   tone: 'plain', sub: 'units running' },
-      { label: 'Active Drivers', value: count(m.activeDrivers), tone: 'plain', sub: 'drivers active' },
-      {
-        label: 'Avg Revenue / Entry', value: money(m.avgRevenuePerEntry), tone: 'green',
-        sub: `${count(m.entryCount)} entr${m.entryCount === 1 ? 'y' : 'ies'}`,
-      },
-      { label: 'Avg Haul Fee', value: money(m.avgHaulFee), tone: 'plain', sub: 'per hour, averaged' },
-      {
-        label: 'To Invoice', value: money(m.invoices.uninvoiced.amount),
-        tone: m.invoices.uninvoiced.amount > 0 ? 'amber' : 'green',
-        sub: `${count(m.invoices.uninvoiced.count)} haul${m.invoices.uninvoiced.count === 1 ? '' : 's'} not yet sent`,
-      },
-      {
-        label: 'Awaiting Payment', value: money(m.invoices.awaiting.amount),
-        tone: m.invoices.awaiting.amount > 0 ? 'amber' : 'green',
-        sub: `${money(m.invoices.paid.amount)} paid`,
-      },
-    ],
-    rows: m.customers.map(c => ({
-      name:        c.name,
-      meta:        [
-        c.units.length   ? `${c.units.length} unit${c.units.length === 1 ? '' : 's'}`     : '',
-        c.drivers.length ? `${c.drivers.length} driver${c.drivers.length === 1 ? '' : 's'}` : '',
-        c.lastHaul ? `last haul ${c.lastHaul}` : '',
-      ].filter(Boolean).join(' · '),
-      entries:     c.entries,
-      hours:       c.hours,
-      revenue:     c.revenue,
-      avgHaulFee:  c.avgHaulFee,
-      uninvoiced:  c.uninvoiced,
-      awaiting:    c.awaiting,
-      paid:        c.paid,
+// What the page's Home tab reads of a job, and nothing else: the job record
+// carries its notes, documents and crew, which the tiers never read.
+function tierJob(division, p, days, fin) {
+  const job = {
+    id: String(p.id),
+    'project-name': p['project-name'],
+    status: p['status'],
+    'start-date': p['start-date'],
+    'end-date': p['end-date'],
+    'home-year': p['home-year'],
+    'contract-years': p['contract-years'],
+    // As the page reads a line for the bid budget: its quantity, its unit
+    // cost and its change orders' quantities, each as keyed.
+    bidItems: (Array.isArray(p.bidItems) ? p.bidItems : []).filter(b => b && typeof b === 'object').map(b => ({
+      quantity: b.quantity, unit_cost: b.unit_cost, status: b.status,
+      change_orders: (Array.isArray(b.change_orders) ? b.change_orders : []).filter(co => co && typeof co === 'object')
+        .map(co => ({ qty_delta: co.qty_delta })),
     })),
+    contract: tierContract(division, p),
+    projected: fin ? fin.projected : 0,
+    rows: days || [],
   };
-}
-
-// ── Dust Control ─────────────────────────────────────────────────────
-// The division's home dashboard, read back: year-to-date service figures, the
-// invoice picture from the invoice era forward, and its customers ranked by
-// revenue. The row-level money is computed in JS by api/lib/dust-metrics so it
-// comes out of the same formula dust.html uses.
-/**
- * One of Dust Control's two blob-backed billing books, as an array.
- *
- * Returns [] for a book that genuinely has no rows and null for one that could
- * not be read — safeRun collapses both to null, and the difference matters more
- * here than anywhere else in this file: a book read as empty silently subtracts
- * its revenue from the division, and the smaller figure looks exactly like a
- * real one. dustMetrics takes null as "unavailable" and says so on the page
- * rather than quietly reporting less money than the division earned.
- *
- * A stored value that is not an array is treated as unreadable rather than
- * empty, for the same reason.
- */
-async function readDustBook(sql, companyCode, key) {
-  try {
-    const r = await sql`SELECT value FROM app_data WHERE key = ${`${companyCode}:${key}`}`;
-    if (!r.length || r[0].value == null) return [];      // no rows yet — genuinely empty
-    return Array.isArray(r[0].value) ? r[0].value : null; // malformed — do not count it as empty
-  } catch (err) {
-    console.error(`[executive/report] dust.${key} failed:`, err.message);
-    return null;
+  // Its invoices, each with its date, its amount and the combined invoice it
+  // is a share of; or, for a job keyed in before invoices were lines, its
+  // Invoiced to Date (_invLines on the page reads one or the other).
+  if (Array.isArray(p.invoices)) {
+    job.invoices = p.invoices.filter(l => l && typeof l === 'object').map(l => ({
+      date: l.date, amount: l.amount,
+      ...(l.combo && typeof l.combo === 'object' && l.combo.id != null ? { combo: { id: l.combo.id } } : {}),
+    }));
+  } else if (p['invoiced'] != null) {
+    job.invoiced = p['invoiced'];
   }
+  return job;
 }
 
-async function buildDustPortfolio(sql, companyCode) {
-  // Per-customer UB $/gal override column may not exist on older DBs; the
-  // dust-config endpoint adds it lazily, but the report can run first. Ensure it
-  // so the customer rates below can be read.
-  await safeRun('dust.ensure_ub_col', () =>
-    sql`ALTER TABLE IF EXISTS dust_companies ADD COLUMN IF NOT EXISTS ub_rate NUMERIC(10,4)`);
-
-  const yearStart = `${new Date().getFullYear()}-01-01`;
-  // Two windows are needed and they only coincide while the current year IS the
-  // first invoice year: the KPIs are year-to-date, the invoice overview runs
-  // from the start of the invoice era. Fetch from whichever is earlier.
-  const from = yearStart < DUST_INVOICE_ERA_START ? yearStart : DUST_INVOICE_ERA_START;
-
-  const [rows, companies, ubRate, obRows, eesRows] = await Promise.all([
-    safeRun('dust.rows', () => sql`
-      SELECT date::text AS date, company, location, state,
-             start_time, end_time,
-             v1_rate::float  AS v1_rate,
-             v2_rate::float  AS v2_rate,
-             gallons_ub::float AS gallons_ub,
-             inv_sent::text  AS inv_sent,
-             inv_received::text AS inv_received,
-             inv_status
-        FROM dust_control_entries
-       WHERE company_code = ${companyCode}
-         AND date IS NOT NULL
-         AND date >= ${from}::date
-    `),
-    safeRun('dust.companies', () => sql`
-      SELECT name, ub_rate::float AS ub_rate
-        FROM dust_companies
-       WHERE company_code = ${companyCode}
-    `),
-    safeRun('dust.ub_rate', async () => {
-      const r = await sql`SELECT ub_rate::float AS v FROM dust_settings WHERE company_code = ${companyCode}`;
-      return r[0]?.v ?? 0;
-    }),
-    // The division's other two billing books. Payroll posts an approved haul
-    // into exactly one of the three, so counting only the first understated
-    // Dust Control by whatever the other two billed — which, since payroll
-    // started injecting material hauls, is a growing number.
-    readDustBook(sql, companyCode, 'dust_other_billing_rows'),
-    readDustBook(sql, companyCode, 'dust_ees_other_rows'),
+// One division's jobs for the tiers: those its page lists, less those the
+// roll-up leaves out — hidden from it on the job's card ("Hide from
+// rollup"), numbered below EXEC_MIN_JOB_NUMBER, or with no job number —
+// which are counted in `left` so the report can say so.
+async function buildTierDivision(sql, companyCode, div) {
+  const listed = await div.read(sql, companyCode);
+  const jobs   = listed.filter(p => p && p.id != null && String(p.id) !== '');
+  const kept   = jobs.filter(projMeetsExecCutoff);
+  const hidden = jobs.filter(projExcludedFromExec).length;
+  // The cutoff reads a job's number: one with none to read is left out with
+  // those below it, but said apart — "numbered below 25019" would be untrue.
+  const unnumbered = jobs.filter(p => !projExcludedFromExec(p) && !Number.isFinite(projJobInt(p))).length;
+  const ids    = kept.map(p => String(p.id));
+  const csComplete = await readCsComplete(sql, companyCode, div.cs, ids);
+  const [days, fin] = await Promise.all([
+    readTierDays(sql, companyCode, div.key, ids),
+    buildFinancials(sql, companyCode, div.key, kept, null, { csComplete }),
   ]);
-
-  const m = dustMetrics({
-    // NOT `rows || []`. safeRun answers null when the query threw, and
-    // collapsing that to an empty list would report the division's largest book
-    // as billing nothing — the smaller figure looking exactly like a real one,
-    // which is the failure readDustBook exists to prevent. dustMetrics reads
-    // null as "unavailable" and the section says so.
-    rows,
-    obRows,      // null when unreadable — see readDustBook
-    eesRows,
-    companies: companies || [],
-    ubRate:    ubRate    || 0,
-  });
-
-  const money = fmtCurrency2;
-  const count = n => Math.round(Number(n) || 0).toLocaleString('en-US');
-
-  // Lines across all three books, not pad visits alone: a year spent entirely
-  // on material deliveries has no tracking rows at all, and reading "No
-  // Activity" over a division with revenue on screen is the exact failure this
-  // change exists to fix.
-  const totalLines = m.books.reduce((n, b) => n + b.lines, 0);
-  // A book that could not be read is not a book with nothing in it. Say so
-  // rather than let the strip below report a total that is missing a third of
-  // itself and looks fine.
-  const missing = m.books.filter(b => !b.available).map(b => b.label);
-
-  let status, statusKind;
-  if      (missing.length)                 { status = `${missing.length} Book${missing.length === 1 ? '' : 's'} Unavailable`; statusKind = 'red'; }
-  else if (!totalLines)                    { status = 'No Activity'; statusKind = 'mute';  }
-  else if (m.invoices.overdue.count > 0)   { status = `${m.invoices.overdue.count} Overdue`; statusKind = 'red'; }
-  else if (m.invoices.needsSent.count > 0) { status = `${m.invoices.needsSent.count} To Invoice`; statusKind = 'amber'; }
-  else                                     { status = 'On Track'; statusKind = 'green'; }
-
   return {
-    key: 'dust', name: 'Dust Control', accent: '#fbbf24',
-    status, statusKind,
-    year: m.year,
-    metrics: [
-      {
-        // All three billing books. The sub-caption names the split whenever
-        // more than one contributes, because a blended total with no
-        // composition is what let two of the three go unnoticed for so long.
-        label: 'YTD Revenue', value: money(m.revenueYtd), tone: 'amber',
-        sub: (m.revenue.other || m.revenue.ees)
-          ? [
-              `${money(m.revenue.tracking)} tracking`,
-              m.revenue.other ? `${money(m.revenue.other)} other billing` : '',
-              m.revenue.ees   ? `${money(m.revenue.ees)} EES` : '',
-            ].filter(Boolean).join(' · ')
-          : `${count(m.jobsYtd)} job${m.jobsYtd === 1 ? '' : 's'} in ${m.year}`,
-      },
-      {
-        label: 'Jobs This Month', value: count(m.jobsThisMonth),
-        tone: m.jobsThisMonth > 0 ? 'green' : 'mute',
-        sub:  `${monthName(m.month)} · pad visits`,
-      },
-      {
-        // UB applied, and only that. Other Billing's delivered quantity is a
-        // different measure in a unit that varies row to row, so it rides
-        // alongside in its own units rather than being added in.
-        label: 'Gallons YTD', value: count(m.gallonsYtd), tone: 'blue',
-        // books[1].volume, not a re-derivation: `count` rounds, and dust's own
-        // formatter deliberately keeps two decimals so a part-bag is not
-        // reported as a quantity nobody delivered.
-        sub: m.deliveredQuantity.length
-          ? `UB applied · plus ${(m.books.find(b => b.key === 'other') || {}).volume} delivered`
-          : 'UB product applied',
-      },
-      {
-        label: 'Active Customers', value: count(m.activeCustomers), tone: 'amber',
-        sub: m.states.length
-          ? `served across ${m.states.length} state${m.states.length === 1 ? '' : 's'}`
-          : 'served this year',
-      },
-      {
-        // Tracking revenue over tracking visits — the two halves have to come
-        // off the same book or it is not an average of anything.
-        label: 'Avg Rev / Job', value: money(m.avgRevenuePerJob), tone: 'green',
-        sub: 'per pad visit · tracking',
-      },
-      {
-        label: 'Service Hours YTD', value: m.hoursYtd.toFixed(1), tone: 'blue',
-        sub: [
-          'field hours · tracking',
-          m.otherHoursYtd     ? `${m.otherHoursYtd.toFixed(1)} trucking` : '',
-          m.eesHoursYtd.billable ? `${m.eesHoursYtd.billable.toFixed(1)} EES` : '',
-        ].filter(Boolean).join(' · '),
-      },
-      {
-        label: 'Overdue', value: money(m.invoices.overdue.amount),
-        tone: m.invoices.overdue.amount > 0 ? 'red' : 'green',
-        sub: `${count(m.invoices.overdue.count)} invoice${m.invoices.overdue.count === 1 ? '' : 's'} past ${DUST_OVERDUE_DAYS} days · tracking`,
-      },
-      {
-        label: 'Unpaid / Pending', value: money(m.invoices.outstanding.amount),
-        tone: m.invoices.outstanding.amount > 0 ? 'amber' : 'green',
-        // Only Dust Control Tracking carries invoice dates, so only its rows
-        // can be aged. Naming the money the other two books hold is the point:
-        // read without it, this tile looks like the division's whole AR
-        // picture, and it is not.
-        sub: m.invoices.untracked.amount
-          ? `${m.invoices.needsSent.count
-              ? `${count(m.invoices.needsSent.count)} still to invoice`
-              : `${count(m.invoices.outstanding.count)} awaiting payment`} · tracking; ${money(m.invoices.untracked.amount)} not AR-tracked`
-          : (m.invoices.needsSent.count
-              ? `${count(m.invoices.needsSent.count)} still to invoice · tracking`
-              : `${count(m.invoices.outstanding.count)} awaiting payment · tracking`),
-      },
-    ],
-    rows: m.customers.map(c => ({
-      name:        c.name,
-      meta:        c.states.length ? c.states.join(' · ') : '',
-      lastVisit:   c.lastVisit,
-      // Tracking's measures — a customer served only off Other Billing has no
-      // pad visits, no UB gallons and no field hours, and showing zeroes there
-      // is the honest answer rather than a gap.
-      visits:      c.visits,
-      gallons:     c.gallons,
-      hours:       c.hours,
-      // Revenue across all three books, with the split beside it so a customer
-      // whose money is mostly untracked is visible as such.
-      revenue:     c.revenue,
-      revenueTracking: c.revenueTracking,
-      revenueOther:    c.revenueOther,
-      revenueEes:      c.revenueEes,
-      avgPerVisit: c.avgPerVisit,
-      overdue:     c.overdue,
-      unpaid:      c.unpaid,
-      paid:        c.paidAmt,
-      // Billed, but on a book with no invoice state — so it will never appear
-      // in Overdue, Unpaid or Paid however long it goes uncollected.
-      untracked:   c.untracked,
-    })),
-    invoices: m.invoices,
-    // Everything that could not honestly be folded into one number: what each
-    // book billed and in what units, the money no AR process can see, and work
-    // recorded with nobody's price on it. Rendered under the metric strip.
-    books: m.books,
-    unpriced: m.unpriced,
-    coverage: m.coverage,
-    unavailable: missing,
+    key: div.key, name: div.name, color: div.color,
+    jobs: kept.map(p => tierJob(div.key, p, days.get(String(p.id)), fin.perProject.get(p.id))),
+    left: { hidden, early: jobs.length - kept.length - hidden - unnumbered, unnumbered, cutoff: EXEC_MIN_JOB_NUMBER },
   };
 }
 
-// ── Per-division project portfolios (page 2+) ────────────────────────
-// One block per job-running division, shaped like that division's own home
-// page: the metric strip across the top, then the project table beneath it
-// (pinned first, then the most recent). The layout is copied deliberately —
-// an executive reading a figure here should find the identical figure on the
-// division page it came from, with no translation in between.
-//
-// Everything the division owns feeds the metric strip. The table shows the
-// same six rows the home page shows, with the rest reported as a count.
-
-// tracker.html / paving.html / kiewit-pinetree.html each cap the home tab at
-// six projects (MAX_CARDS), and their tables list those same six.
-const MAX_PORTFOLIO_ROWS = 6;
-
-const pct1 = n => `${(Number(n) || 0).toLocaleString('en-US', {
-  minimumFractionDigits: 1, maximumFractionDigits: 1,
-})}%`;
-
-// Bid-item statuses drive the home table's Status cell: a line flagged At Risk
-// or On Hold outranks the project's own status there, because it is the thing
-// that needs someone to look at it.
-function bidStatusCounts(p) {
-  const items = Array.isArray(p.bidItems) ? p.bidItems : [];
-  let atRisk = 0, onHold = 0;
-  for (const b of items) {
-    if (!b) continue;
-    if      (b.status === 'At Risk') atRisk++;
-    else if (b.status === 'On Hold') onHold++;
-  }
-  return { atRisk, onHold };
-}
-
-// Days to the target completion date. null for a finished job (its deadline
-// stopped mattering) or one with no end date recorded.
-function daysLeftFor(p) {
-  const end = projEndDate(p);
-  if (!end || projIsComplete(p)) return null;
-  const endMs = new Date(String(end) + 'T00:00:00Z').getTime();
-  if (!Number.isFinite(endMs)) return null;
-  return Math.ceil((endMs - Date.now()) / 86400000);
+// Every division's, in order. One that cannot be read is sent with `failed`
+// and no jobs: the page says so on its rows and counts it in no total, and
+// the others stand.
+async function buildExecutiveTiers(sql, companyCode) {
+  return Promise.all(TIER_DIVISIONS.map(div => buildTierDivision(sql, companyCode, div).catch(err => {
+    console.error(`[executive/report] ${div.key} tiers failed:`, err.message);
+    return { key: div.key, name: div.name, color: div.color, jobs: [], failed: 'the jobs could not be read just now' };
+  })));
 }
 
 /* Gross profit earned to date — the server's copy of gpEarnedToDate() on the
-   division pages, and the only one: the portfolio rows here, api/lib/
-   job-financials.js (Intercompany, Mathis) and the nightly mathis_job_facts
-   history all read it from this function. The contract is earned cost-to-cost — cost to date
+   division pages, and the only one: api/lib/job-financials.js (Intercompany,
+   Mathis) and the nightly mathis_job_facts history read it from this
+   function. The contract is earned cost-to-cost — cost to date
    over projected final cost is the share complete — and the gross profit so
    far is that earned share less the cost to date. A finished job's projection
    IS its actual, so it settles at contract minus final cost.
@@ -1124,336 +857,10 @@ function gpEarnedToDate(contract, actual, projected) {
   return { gp: earned - a, earned, pct };
 }
 
-function portfolioRow(p, fin) {
-  const f         = fin || { bid: 0, actual: 0, projected: 0, offBid: 0, offBidCodes: [] };
-  const contract  = projContract(p);
-  const bid       = Number(f.bid)       || 0;
-  const actual    = Number(f.actual)    || 0;
-  const projected = Number(f.projected) || 0;
-  const { atRisk, onHold } = bidStatusCounts(p);
-
-  // Progress is spend against budget, so it tracks the same three bands the
-  // division pages use: at or over budget is red, the last 15% is amber.
-  const burn = bid > 0 ? actual / bid : null;
-  const progressTone = burn == null ? 'mute' : burn >= 1 ? 'red' : burn >= 0.85 ? 'amber' : 'green';
-  const projectedTone = bid <= 0        ? 'mute'
-                      : projected > bid        ? 'red'
-                      : projected > bid * 0.85 ? 'amber'
-                      : 'green';
-
-  // A job with no contract value has no revenue to subtract a cost from, so
-  // its profit is unknown rather than zero. GP Earned to Date additionally
-  // needs real spend behind it — nothing is earned before work is done.
-  const profit    = contract > 0 && projected > 0 ? contract - projected : null;
-  const gpE       = gpEarnedToDate(contract, actual, projected);
-  const gpEarned  = gpE ? gpE.gp : null;
-
-  return {
-    id:          p.id,
-    name:        projName(p),
-    jobNumber:   projJob(p) || '',
-    client:      projClient(p),
-    pm:          projPm(p),
-    status:      projStatus(p),
-    atRisk,
-    onHold,
-    daysLeft:    daysLeftFor(p),
-    pinned:      projPinned(p),
-    progressPct: burn == null ? 0 : Math.min(Math.round(burn * 100), 100),
-    progressTone,
-    projectedTone,
-    contract,
-    bid,
-    actual,
-    variance:    bid - actual,
-    projected,
-    profit,
-    profitPct:    profit    != null && contract > 0 ? (profit    / contract) * 100 : null,
-    gpEarned,
-    // Margin on the revenue earned so far, as a WIP schedule states it.
-    gpEarnedPct: gpE && gpE.earned > 0 ? (gpE.gp / gpE.earned) * 100 : null,
-    offBid:      Number(f.offBid) || 0,
-    offBidCodes: Array.isArray(f.offBidCodes) ? f.offBidCodes : [],
-  };
-}
-
-// The metric strip, in the division pages' own words. The split between "in
-// progress" and "awarded" is theirs too and it matters: an awarded job carries
-// a contract and a budget but has spent nothing against either, so folding it
-// into Actual Spend or Variance would report the company further under budget
-// every time it won work. GP Earned to Date is earned on the work in place
-// whatever a job's status, so it covers every job with a contract and spend.
-function portfolioMetrics(rows, totalProjects) {
-  const live = rows.filter(r => r.status === 'In Progress');
-  const awd  = rows.filter(r => r.status === 'Awarded');
-  const gp   = rows.filter(r => r.gpEarned != null);
-  const sum  = (list, k) => list.reduce((s, r) => s + (Number(r[k]) || 0), 0);
-
-  const ipContract = sum(live, 'contract');
-  const ipBid      = sum(live, 'bid');
-  const ipActual   = sum(live, 'actual');
-  const awContract = sum(awd,  'contract');
-  const awBid      = sum(awd,  'bid');
-
-  const ipVariance = ipBid - ipActual;
-  const burnPct    = ipBid > 0 ? (ipActual / ipBid) * 100 : 0;
-  const spendTone  = burnPct >= 100 ? 'red' : burnPct >= 85 ? 'amber' : 'green';
-
-  // Only jobs carrying a contract can contribute a profit figure, and the
-  // margin percentage has to be read against those same jobs' contracts.
-  const withContract   = [...live, ...awd].filter(r => r.profit != null);
-  const bookProfit     = sum(withContract, 'profit');
-  const bookProfitBase = sum(withContract, 'contract');
-  const gpTotal        = sum(gp, 'gpEarned');
-  const gpDone         = gp.filter(r => r.complete).length;
-
-  const bookCount    = live.length + awd.length;
-  const bookContract = ipContract + awContract;
-
-  return [
-    {
-      label: 'Active Projects',
-      value: String(bookCount),
-      sub:   awd.length
-        ? `${live.length} in progress · ${awd.length} awarded`
-        : `in progress of ${totalProjects}`,
-      tone: 'blue',
-    },
-    {
-      label: 'Total Contract Value',
-      value: fmtCurrency(bookContract),
-      sub:   awd.length ? 'in progress + awarded' : 'in progress jobs',
-      tone:  'blue',
-    },
-    {
-      label: 'Awarded Backlog',
-      value: fmtCurrency(awContract),
-      sub:   awd.length
-        ? `${awd.length} awarded job${awd.length === 1 ? '' : 's'} not started`
-        : 'nothing awarded',
-      tone: awContract ? 'awarded' : 'plain',
-    },
-    {
-      label: 'Total Bid Budget',
-      value: fmtCurrency(ipBid + awBid),
-      sub:   awd.length ? 'in progress + awarded' : 'in progress jobs',
-      tone:  'green',
-    },
-    {
-      label: 'Total Actual Spend',
-      value: fmtCurrency(ipActual),
-      sub:   `${pct1(burnPct)} of in-progress budget`,
-      tone:  spendTone,
-    },
-    {
-      label: 'Total Variance',
-      value: fmtCurrency(ipVariance),
-      sub:   `${ipVariance >= 0 ? 'under' : 'over'} budget · in progress`,
-      tone:  ipVariance >= 0 ? 'green' : 'red',
-    },
-    {
-      label: 'Total Projected Profit',
-      value: fmtCurrency(bookProfit),
-      sub:   bookProfitBase
-        ? `${pct1((bookProfit / bookProfitBase) * 100)} margin`
-        : (awd.length ? 'in progress + awarded' : 'in progress jobs'),
-      tone:  bookProfit >= 0 ? 'green' : 'red',
-    },
-    {
-      label: 'Total GP Earned to Date',
-      value: fmtCurrency(gpTotal),
-      sub:   `${gp.length} job${gp.length === 1 ? '' : 's'} · ${gpDone} completed`,
-      tone:  gpTotal >= 0 ? 'green' : 'red',
-    },
-  ];
-}
-
-async function buildDivisionPortfolio(sql, companyCode, div) {
-  const all = (await div.read(sql, companyCode)).filter(projMeetsExecCutoff);
-
-  // One grouped query covers the whole division, so the strip can be built
-  // from every project rather than just the six on show.
-  const fin = all.length
-    ? await buildFinancials(sql, companyCode, div.key, all)
-    : null;
-  const finFor = p => (fin && fin.perProject.get(p.id)) || null;
-
-  const allRows = all.map(p => {
-    const row = portfolioRow(p, finFor(p));
-    row.complete = projIsComplete(p);
-    return row;
-  });
-
-  // Row order mirrors the home pages: pinned first (most recently pinned
-  // first), then the most recent unpinned, six in total.
-  const pinned   = allRows.filter(r => r.pinned).slice().reverse().slice(0, MAX_PORTFOLIO_ROWS);
-  const unpinned = allRows.filter(r => !r.pinned).slice().reverse()
-    .slice(0, MAX_PORTFOLIO_ROWS - pinned.length);
-  const rows     = [...pinned, ...unpinned];
-  const hidden   = Math.max(0, allRows.filter(r => !r.pinned).length - unpinned.length);
-
-  const onHoldProjects = allRows.filter(r => r.status === 'On Hold').length;
-  const live           = allRows.filter(r => r.status === 'In Progress' || r.status === 'Awarded');
-  const overContract   = live.filter(r => r.profit != null && r.profit < 0).length;
-
-  let status, statusKind;
-  if      (!allRows.length)    { status = 'No Projects';   statusKind = 'mute';  }
-  else if (overContract > 0)   { status = 'Margin Risk';   statusKind = 'amber'; }
-  else if (onHoldProjects > 0) { status = `${onHoldProjects} On Hold`; statusKind = 'amber'; }
-  else                         { status = 'On Track';      statusKind = 'green'; }
-
-  return {
-    key:     div.key,
-    name:    div.name,
-    accent:  div.accent,
-    status,
-    statusKind,
-    metrics: portfolioMetrics(allRows, allRows.length),
-    rows,
-    shown:   rows.length,
-    pinned:  pinned.length,
-    recent:  unpinned.length,
-    hidden,
-    total:   allRows.length,
-  };
-}
-
-// A division whose blobs can't be read is reported as an errored division
-// rather than dropped, so a missing index reads as "couldn't load" instead of
-// silently looking like a division with no work.
-function buildDivisionPortfolios(sql, companyCode) {
-  return Promise.all(PROJECT_DIVISIONS.map(div =>
-    buildDivisionPortfolio(sql, companyCode, div).catch(err => {
-      console.error(`[executive/report] ${div.key} portfolio failed:`, err.message);
-      return {
-        key: div.key, name: div.name, accent: div.accent,
-        status: 'Unavailable', statusKind: 'mute',
-        metrics: [], rows: [],
-        shown: 0, pinned: 0, recent: 0, hidden: 0, total: 0,
-        error: true,
-      };
-    })
-  ));
-}
-
-// ── Intercompany Billing ─────────────────────────────────────────────
-// Reads the blob the Intercompany page reads, for two reasons. The page's
-// payment_received_date and its per-source rates live only there — the mirror
-// table has neither — and the blob's duplicates are collapsed on load, which the
-// table's row-for-row sync keeps, so counting from the table over-reports.
-async function buildIcPortfolio(sql, companyCode) {
-  // Per-customer UB $/gal override column may not exist on older DBs.
-  await safeRun('ic.ensure_ub_col', () =>
-    sql`ALTER TABLE IF EXISTS dust_companies ADD COLUMN IF NOT EXISTS ub_rate NUMERIC(10,4)`);
-
-  const [billingBlob, ratesBlob, dustUbRate, dustCompanies] = await Promise.all([
-    safeRun('ic.billing_blob', async () => {
-      const r = await sql`SELECT value FROM app_data WHERE key = ${`${companyCode}:fct_intercompany_billing_entries`}`;
-      return r[0]?.value;
-    }),
-    safeRun('ic.rates_blob', async () => {
-      const r = await sql`SELECT value FROM app_data WHERE key = ${`${companyCode}:fct_intercompany_rates`}`;
-      return r[0]?.value;
-    }),
-    safeRun('ic.dust_ub_rate', async () => {
-      const r = await sql`SELECT ub_rate::float AS v FROM dust_settings WHERE company_code = ${companyCode}`;
-      return r[0]?.v ?? 0;
-    }),
-    safeRun('ic.dust_companies', () => sql`
-      SELECT name, ub_rate::float AS ub_rate FROM dust_companies WHERE company_code = ${companyCode}
-    `),
-  ]);
-
-  const m = icMetrics({
-    entries:       Array.isArray(billingBlob) ? billingBlob : [],
-    ratesBlob,
-    dustUbRate:    dustUbRate || 0,
-    dustCompanies: dustCompanies || [],
-    year:          new Date().getFullYear(),
-    asOfIso:       localDateIso(new Date()),
-  });
-
-  const money = fmtCurrency2;
-  const hrs   = n => Math.round(Number(n) || 0).toLocaleString('en-US');
-  const count = n => Math.round(Number(n) || 0).toLocaleString('en-US');
-  const entryWord = n => `${count(n)} entr${n === 1 ? 'y' : 'ies'}`;
-
-  let status, statusKind;
-  if      (!m.entryCount)               { status = 'No Activity'; statusKind = 'mute';  }
-  else if (m.notInvoiced.count > 0)     { status = `${m.notInvoiced.count} To Invoice`; statusKind = 'red'; }
-  else if (m.awaitingPayment.count > 0) { status = `${m.awaitingPayment.count} Awaiting Payment`; statusKind = 'amber'; }
-  else                                  { status = 'Settled';     statusKind = 'green'; }
-
-  return {
-    key: 'intercompany', name: 'Intercompany Billing', accent: '#a78bfa',
-    status, statusKind,
-    year: m.year,
-    entryCount: m.entryCount,
-    duplicates: m.duplicates,
-    truckRate:  m.rates.truckRate,
-    metrics: [
-      { label: 'Total IC Revenue — YTD', value: money(m.totalIc), tone: 'plain', sub: entryWord(m.entryCount) },
-      { label: 'Trucking IC — YTD',      value: money(m.truckIc), tone: 'red',   sub: `${entryWord(m.truckEntries)} at ${money(m.rates.truckRate)}/hr` },
-      { label: 'Dust Control IC — YTD',  value: money(m.dustIc),  tone: 'amber', sub: entryWord(m.dustEntries) },
-      { label: 'Total Hours — YTD',      value: hrs(m.totalHours), tone: 'blue', sub: 'across all divisions' },
-      {
-        label: 'Customer Revenue — YTD', value: money(m.customerRevenue), tone: 'green',
-        sub: 'billed at customer rates',
-      },
-      {
-        label: 'Outstanding IC', value: money(m.outstanding.amount),
-        tone: m.outstanding.amount > 0 ? 'amber' : 'green',
-        sub: `${count(m.outstanding.count)} action required`,
-      },
-      {
-        label: 'Not Yet Invoiced', value: money(m.notInvoiced.amount),
-        tone: m.notInvoiced.amount > 0 ? 'red' : 'green',
-        sub: entryWord(m.notInvoiced.count),
-      },
-      {
-        label: 'Awaiting Payment', value: money(m.awaitingPayment.amount),
-        tone: m.awaitingPayment.amount > 0 ? 'amber' : 'green',
-        sub: entryWord(m.awaitingPayment.count),
-      },
-    ],
-    rows: m.companies.map(c => ({
-      name:            c.name,
-      meta:            entryWord(c.entries),
-      hours:           c.hours,
-      truckIc:         c.truckIc,
-      dustIc:          c.dustIc,
-      ic:              c.ic,
-      revenue:         c.revenue,
-      notInvoiced:     c.notInvoiced,
-      awaitingPayment: c.awaitingPayment,
-      paid:            c.paid,
-    })),
-    // Section-level roll-up of the same deduped list the rows come from, so a
-    // consumer that wants the totals doesn't re-add the rows itself.
-    summary: {
-      aged:        m.aged,
-      notInvoiced: m.notInvoiced,
-      outstanding: m.outstanding,
-    },
-    total: {
-      name:            'All Companies',
-      meta:            entryWord(m.entryCount),
-      hours:           m.totalHours,
-      truckIc:         m.truckIc,
-      dustIc:          m.dustIc,
-      ic:              m.totalIc,
-      revenue:         m.customerRevenue,
-      notInvoiced:     m.notInvoiced.amount,
-      awaitingPayment: m.awaitingPayment.amount,
-      paid:            m.companies.reduce((s, c) => s + c.paid, 0),
-      isTotal:         true,
-    },
-  };
-}
-
 // Rubber inventory summary — one row per rubber type with produced / used /
-// in_stock / lbs_total. Mirrors the home page's per-type aggregation so the
-// executive PDF surfaces the same numbers users see on the tracker.
+// in_stock / lbs_total. Mirrors the home page's per-type aggregation so
+// Mathis (api/lib/mathis-digests.js) reports the numbers users see on the
+// tracker.
 async function buildRubberInventory(sql, companyCode) {
   const entries = await readInventoryEntries(sql, companyCode);
   const byType = new Map();
@@ -1471,7 +878,7 @@ async function buildRubberInventory(sql, companyCode) {
   }
   return [...byType.entries()]
     // Push TOTES (non-rubber containers) to the end so the rubber types
-    // line up next to each other on the home page / exec PDF.
+    // line up next to each other on the home page.
     .sort(([a], [b]) => Number(/tote/i.test(a)) - Number(/tote/i.test(b)))
     .map(([rubber_type, v]) => ({
       rubber_type,
@@ -1494,9 +901,7 @@ async function buildRubberInventory(sql, companyCode) {
 //   fct_quarry_royalty       → { '<pit>': [ { name, rate, floor } ] }
 //   fct_quarry_lists         → { product: [ { id, name, royalty } ], … }
 //
-// All eight are read and handed to api/lib/quarry-metrics, which is a port of
-// the Quarry page's own arithmetic — the report is meant to agree with the page
-// down to the cent, and the only way to guarantee that is to run its formulas.
+// Mathis's digests (api/lib/mathis-digests.js) read them by these names.
 const QUARRY_BLOBS = {
   sales:        'fct_quarry_sales',
   daily:        'fct_quarry_daily',
@@ -1508,138 +913,8 @@ const QUARRY_BLOBS = {
   lists:        'fct_quarry_lists',
 };
 
-async function buildQuarryPortfolio(sql, companyCode) {
-  const names = Object.keys(QUARRY_BLOBS);
-  const values = await Promise.all(names.map(n => safeRun(`quarry.${n}_blob`, async () => {
-    const r = await sql`SELECT value FROM app_data WHERE key = ${`${companyCode}:${QUARRY_BLOBS[n]}`}`;
-    return r[0]?.value;
-  })));
-  const blob = {};
-  names.forEach((n, i) => { blob[n] = values[i]; });
-
-  // The Quarry Home tab defaults its Year filter to the current year, and its
-  // stockpile balances through today for that year. Mirror both.
-  const now  = new Date();
-  const year = now.getFullYear();
-  const m = quarryMetrics({
-    sales:        blob.sales,
-    daily:        blob.daily,
-    crush:        blob.crush,
-    inventory:    blob.inventory,
-    lossPct:      blob.lossPct,
-    monthlyFixed: blob.monthlyFixed,
-    royalty:      blob.royalty,
-    lists:        blob.lists,
-    year,
-    cutoff:       localDateIso(now),
-  });
-
-  const tons  = fmtTons;
-  const money = fmtCurrency2;
-  const haveTons = m.total.tonsSold > 0;
-  const pits     = m.inventory.locations.length;
-
-  let status, statusKind;
-  const be = m.breakEven.status;
-  if      (!m.entryCount)                { status = 'No Data';     statusKind = 'mute'; }
-  else if (m.alert.tone === 'red')        { status = 'Stock Alert'; statusKind = 'red';  }
-  else if (be.value === 'Below')          { status = 'Below B/E';   statusKind = 'red';  }
-  else if (be.value === 'Above')          { status = 'Above B/E';   statusKind = 'green'; }
-  else                                    { status = 'On Track';    statusKind = 'green'; }
-
-  return {
-    key: 'quarry', name: 'Quarry', accent: '#f97316',
-    status, statusKind,
-    year: m.year,
-    entryCount: m.entryCount,
-    metrics: [
-      // Stockpile & flow — the page's first KPI row.
-      {
-        label: 'Tons On Hand', value: tons(m.inventory.total.onHand),
-        tone: m.inventory.total.onHand < -0.005 ? 'red' : 'plain',
-        sub: pits ? `${pits} location${pits === 1 ? '' : 's'} · as of ${m.cutoff}` : 'Set up Inventory to track the piles',
-      },
-      {
-        label: 'Days of Supply',
-        value: m.inventory.total.daysOfSupply !== null ? `${Math.round(m.inventory.total.daysOfSupply)} days` : '—',
-        tone: 'plain',
-        sub: m.inventory.total.dailyRate > 0
-          ? `at ${tons(m.inventory.total.dailyRate)} tons/day sold`
-          : `no sales in the last ${QUARRY_RATE_WINDOW_DAYS} days`,
-      },
-      {
-        label: 'Net Change',
-        value: (m.flow.net > 0 ? '+' : '') + tons(m.flow.net),
-        tone: m.flow.net > 0.005 ? 'green' : m.flow.net < -0.005 ? 'red' : 'plain',
-        sub: `${m.flow.month} · crushed ${tons(m.flow.produced)} · sold ${tons(m.flow.sold)}`,
-      },
-      { label: 'Needs Attention', value: m.alert.value, tone: m.alert.tone, sub: m.alert.sub },
-
-      // Per-ton economics — the page's second KPI row.
-      {
-        label: 'Margin / Ton',
-        value: haveTons ? money(m.total.avgPricePerTon - m.total.avgCostPerTonSold) : '—',
-        tone: !haveTons ? 'plain'
-          : (m.total.avgPricePerTon - m.total.avgCostPerTonSold) > 0 ? 'green' : 'red',
-        sub: haveTons
-          ? `${m.total.marginPct.toFixed(1)}% margin · ${money(m.total.grossMargin)} total`
-          : 'no tons sold this year',
-      },
-      {
-        label: 'Avg Price / Ton', value: haveTons ? money(m.total.avgPricePerTon) : '—', tone: 'blue',
-        sub: haveTons
-          ? `${tons(m.total.tonsSold)} tons across ${m.total.salesCount} sale${m.total.salesCount === 1 ? '' : 's'}`
-          : 'sales ÷ tons sold',
-      },
-      {
-        label: 'Cost / Ton', value: haveTons ? money(m.total.avgCostPerTonSold) : '—', tone: 'amber',
-        sub: haveTons
-          ? `daily ${money(m.total.dailyCost)} · crushing ${money(m.total.crushCost)}`
-          : 'daily + crushing ÷ tons sold',
-      },
-      { label: 'Break-Even', value: be.value, tone: be.tone, sub: be.sub },
-    ],
-    // Ordered by margin, the way the Analytics tab's Performance by Location
-    // table orders it — the pit losing money belongs at the top, not the one
-    // selling the most.
-    rows: m.locations.slice().sort((a, b) => b.grossMargin - a.grossMargin).map(e => ({
-      name:            e.name,
-      meta:            `${e.salesCount} sale${e.salesCount === 1 ? '' : 's'}`,
-      sales:           e.totalSales,
-      cost:            e.totalCost,
-      margin:          e.grossMargin,
-      marginPct:       e.totalSales > 0 ? e.marginPct : null,
-      tonsSold:        e.tonsSold,
-      costPerTonSold:  e.tonsSold > 0 ? e.avgCostPerTonSold : null,
-      costPerTon:      e.tonsCrushed > 0 ? e.costPerTon : null,
-      tonsCrushed:     e.tonsCrushed,
-      // A pit with no loss figure entered shows a dash, not 0% — an unset
-      // percentage must not read as a perfect screen.
-      lossPct:         (e.tonsCrushed > 0 && e.hasLoss) ? e.lossPct : null,
-      finalScreenTons: (e.tonsCrushed > 0 && e.hasLoss) ? e.finalScreenTons : null,
-      hours:           e.totalHours,
-    })),
-    total: {
-      name:            m.total.name,
-      meta:            `${m.total.salesCount} sale${m.total.salesCount === 1 ? '' : 's'}`,
-      sales:           m.total.totalSales,
-      cost:            m.total.totalCost,
-      margin:          m.total.grossMargin,
-      marginPct:       m.total.totalSales > 0 ? m.total.marginPct : null,
-      tonsSold:        m.total.tonsSold,
-      costPerTonSold:  m.total.tonsSold > 0 ? m.total.avgCostPerTonSold : null,
-      costPerTon:      m.total.tonsCrushed > 0 ? m.total.costPerTon : null,
-      tonsCrushed:     m.total.tonsCrushed,
-      lossPct:         (m.total.tonsCrushed > 0 && m.total.hasLoss) ? m.total.lossPct : null,
-      finalScreenTons: (m.total.tonsCrushed > 0 && m.total.hasLoss) ? m.total.finalScreenTons : null,
-      hours:           m.total.totalHours,
-    },
-  };
-}
-
-// ── Payroll pay-period summary ───────────────────────────────────────
-// Aggregates submitted + approved timesheet_entries into a per-employee
-// total-hours roll-up for the current biweekly pay period. The period
+// ── Payroll pay period ───────────────────────────────────────────────
+// The current biweekly pay period, for Mathis's digests. The period
 // is anchored on the same Sun May 10, 2026 end-date the payroll page
 // uses (payroll.html ~line 1259), so cycles roll forward by 14 days and
 // always match the "Current Biweekly" button on the payroll review screen.
@@ -1694,344 +969,13 @@ async function attachPrevailingWage(sql, companyCode, entries) {
   return entries;
 }
 
-// The payroll section, shaped like the Payroll page's Reports tab: its Hours
-// Report totals across the strip, then its per-employee table. Scoped to the
-// current biweekly cycle, the same cycle the page's "Current Biweekly" button
-// selects, so the two land on the same fortnight.
-async function buildPayrollSummary(sql, companyCode) {
-  const { startIso, endIso } = biweeklyPayPeriod(new Date());
-
-  const rows = await safeRun('payroll.entries', () => sql`
-    SELECT
-      user_id, username, entry_type, status, division, job_id,
-      work_date::text                    AS work_date,
-      computed_hours::float              AS computed_hours,
-      travel_hours::float                AS travel_hours,
-      travel_to_site_hours::float        AS travel_to_site_hours,
-      travel_to_shop_hours::float        AS travel_to_shop_hours,
-      -- payrollMetrics sends an off-site haul's work hours to standard rather
-      -- than prevailing. This column list is explicit, so leaving it out here
-      -- would have the executive report quietly disagree with the Payroll page
-      -- about the same fortnight.
-      -- haul_hours is the other half of that answer: how much of the day was
-      -- actually the truck, for the driver who hauled there and then worked the
-      -- site. Without it every row arrives looking un-split, and the report
-      -- pays his whole day at standard while the Payroll page pays part of it
-      -- at prevailing.
-      -- haul_off_site_hours narrows that again to the legs he hauled TO OR FROM
-      -- the site, which are the only ones that lose the premium. On a day
-      -- holding both kinds of haul it is smaller than haul_hours, and leaving
-      -- it out sends the on-site legs to standard as well.
-      haul_type,
-      haul_hours::float                  AS haul_hours,
-      haul_off_site_hours::float         AS haul_off_site_hours,
-      -- How long an approved day off was. Same trap as the three columns above,
-      -- and the same cost: leave this out and every time-off row arrives with
-      -- it undefined, which every reader takes as "nobody said" and pays as a
-      -- FULL day. A crew of half days would be reported at double the hours
-      -- they are owed, and nothing about the figure would look wrong.
-      time_off_hours::float              AS time_off_hours,
-      -- id and created_at are here for the ORDER the overtime walk needs, not
-      -- for display. Two entries on one date — a split day — are counted in
-      -- sequence, and whichever comes first keeps the regular hours while the
-      -- other takes the overtime. Without these the rows arrive in whatever
-      -- order the database chose and this report can disagree with the Payroll
-      -- page about which of a driver's two blocks was the overtime one.
-      id,
-      -- ::text for the same reason work_date is: the driver hands TIMESTAMPTZ
-      -- back as a JS Date, and the browser gets this column as an ISO string
-      -- over JSON. Casting here means both paths sort the same characters.
-      created_at::text                   AS created_at
-    FROM timesheet_entries
-    WHERE company_code = ${companyCode}
-      AND status IN ('submitted', 'approved')
-      AND work_date >= ${startIso}::date
-      AND work_date <= ${endIso}::date
-    ORDER BY work_date, created_at, id
-  `);
-
-  const entries = rows || [];
-  // A failed lookup must not silently reclassify prevailing work as standard —
-  // leave the flag null (the "no such concept" value) and let the figures show
-  // everything as standard rather than inventing a split.
-  await safeRun('payroll.prevailing_wage', () => attachPrevailingWage(sql, companyCode, entries));
-
-  const m = payrollMetrics({ entries, periodStart: startIso, periodEnd: endIso });
-
-  const hrs = n => (Number(n) || 0).toFixed(2);
-  const t   = m.totals;
-
-  let status, statusKind;
-  if      (!t.employees)         { status = 'No Timesheets';  statusKind = 'mute';  }
-  else if (t.pendingHours > 0.001) { status = `${hrs(t.pendingHours)} h Pending`; statusKind = 'amber'; }
-  else                           { status = 'All Approved';   statusKind = 'green'; }
-
-  return {
-    key: 'payroll', name: 'Payroll', accent: '#22d3ee',
-    status, statusKind,
-    periodStart: m.periodStart,
-    periodEnd:   m.periodEnd,
-    metrics: [
-      {
-        label: 'Employees', value: String(t.employees), tone: 'blue',
-        // Employee-days, not calendar days: each worker's distinct dates, added
-        // across the crew. Two people on one date is two.
-        sub: `${t.daysWorked} employee-day${t.daysWorked === 1 ? '' : 's'} logged`,
-      },
-      { label: 'Hours',        value: hrs(t.workHours),   tone: 'plain',
-        // Split when there was any driving: an hour moving a truck and an hour
-        // laying material are both worked and paid, but only one of them shows
-        // up as production on the ground.
-        sub: t.truckHours > 0.001
-          ? `${hrs(t.workHours - t.truckHours)} h labour · ${hrs(t.truckHours)} h hauling`
-          : 'worked on the job' },
-      { label: 'Travel',       value: hrs(t.travelHours), tone: 'mute',
-        sub: `to site ${hrs(t.travelToSite)} · to shop ${hrs(t.travelToShop)}` },
-      {
-        // Overtime is measured a WEEK at a time — the pay period is two
-        // Monday-to-Sunday weeks and neither is added to the other to find it.
-        // The prevailing share is named because it is not the same money: 1.5x
-        // the base rate plus the FULL fringe, the fringe never multiplied.
-        label: 'Total Hours', value: hrs(t.totalHours), tone: 'green',
-        sub: t.otHours > 0.001
-          ? (t.otPwHours > 0.001
-              ? `work + travel · ${hrs(t.otHours)} h over 40 in a week, ${hrs(t.otPwHours)} h of it prevailing`
-              : `work + travel · ${hrs(t.otHours)} h over 40 in a week`)
-          : 'work + travel · no week passed 40 hours',
-      },
-      {
-        label: 'Prevailing Hrs', value: hrs(t.pwHours), tone: 'amber',
-        sub: t.haulHours > 0.001
-          ? `work on prevailing-wage jobs · ${hrs(t.haulHours)} h off-site haul excluded`
-          : 'work on prevailing-wage jobs',
-      },
-      {
-        label: 'Standard Hrs', value: hrs(t.stdHours), tone: 'plain',
-        sub: 'everything at the standard rate',
-      },
-      {
-        label: 'Pending Hrs', value: hrs(t.pendingHours),
-        tone: t.pendingHours > 0.001 ? 'amber' : 'green',
-        sub: t.pendingOff
-          ? `${t.pendingOff} time-off request${t.pendingOff === 1 ? '' : 's'} too — ${hrs(t.pendingOffHours)} h if approved`
-          : 'awaiting approval',
-      },
-      {
-        label: 'Approved Hrs', value: hrs(t.approvedHours), tone: 'green',
-        sub: t.approvedOff
-          ? `plus ${t.approvedOff} approved day${t.approvedOff === 1 ? '' : 's'} off — ${hrs(t.offHours)} h of paid leave`
-          : 'signed off',
-      },
-      {
-        // The figure the check is cut from, and the reason this strip now has
-        // one: hours worked and hours paid stopped being the same number the
-        // moment paid leave was counted, and the office reads the strip before
-        // it reads the table.
-        label: 'Total Paid Hrs', value: hrs(t.totalPaidHours),
-        // Keyed on the COUNT of approved days, the way the Approved Hrs tile
-        // above already is — not on the hours summing to zero. A period whose
-        // only leave was unpaid has approvedOff set and offHours 0, and the
-        // hours test had this tile read "no time off in this period" directly
-        // under one reading "plus 1 approved day off". Two tiles in one strip
-        // contradicting each other about the same fortnight.
-        tone: t.approvedOff ? 'teal' : 'mute',
-        sub: t.approvedOff
-          ? `${hrs(t.totalHours)} h worked + ${hrs(t.offHours)} h paid leave`
-          : 'no time off in this period',
-      },
-    ],
-    rows: m.employees.map(e => ({
-      name:          e.username,
-      meta:          e.divisions.length ? e.divisions.join(' · ') : '',
-      daysWorked:    e.daysWorked,
-      workHours:     e.workHours,
-      truckHours:    e.truckHours,
-      travelToSite:  e.travelToSite,
-      travelToShop:  e.travelToShop,
-      travelHours:   e.travelHours,
-      totalHours:    e.totalHours,
-      regHours:      e.regHours,
-      otHours:       e.otHours,
-      pwHours:       e.pwHours,
-      otPwHours:     e.otPwHours,
-      otStdHours:    e.otStdHours,
-      stdHours:      e.stdHours,
-      pendingHours:  e.pendingHours,
-      approvedHours: e.approvedHours,
-      pendingOff:    e.pendingOff,
-      approvedOff:   e.approvedOff,
-      // Days off, and what they pay: an approved one pays the hours its entry
-      // says — four for a half day, zero for an unpaid one, a full day only
-      // when it does not say.
-      // totalHours above is the hours WORKED — it has to stay that, because the
-      // regular/overtime split is measured against it — so the leave rejoins
-      // the row here, in the figure the check is cut from.
-      offHours:      e.offHours,
-      pendingOffHours: e.pendingOffHours,
-      totalPaidHours: e.totalPaidHours,
-      hasPending:    e.hasPending,
-    })),
-    total: {
-      name:          `Totals · ${t.employees} employee${t.employees === 1 ? '' : 's'}`,
-      meta:          '',
-      workHours:     t.workHours,
-      truckHours:    t.truckHours,
-      travelToSite:  t.travelToSite,
-      travelToShop:  t.travelToShop,
-      travelHours:   t.travelHours,
-      totalHours:    t.totalHours,
-      regHours:      t.regHours,
-      otHours:       t.otHours,
-      pwHours:       t.pwHours,
-      otPwHours:     t.otPwHours,
-      otStdHours:    t.otStdHours,
-      stdHours:      t.stdHours,
-      pendingHours:  t.pendingHours,
-      approvedHours: t.approvedHours,
-      pendingOff:    t.pendingOff,
-      approvedOff:   t.approvedOff,
-      offHours:      t.offHours,
-      pendingOffHours: t.pendingOffHours,
-      totalPaidHours: t.totalPaidHours,
-      hasPending:    t.pendingHours > 0.001,
-      isTotal:       true,
-    },
-  };
-}
-
-// The Safety Center's sign-off for the week, as a plain list: who on the
-// signing roster has signed this week's document (and when), and who has not.
-// "The week's document" is whatever live document is filed under this week's
-// Monday — the same week-of rule the Safety Center files by. A week with none
-// posted yet falls back to the most recent live document, so the section shows
-// the last tailgate still being chased rather than going blank on a Monday
-// morning before the new one is up.
-async function buildSafetySignoff(sql, companyCode) {
-  const thisWeek = mondayOf(localDateIso(new Date()));
-  let docs = await sql`
-    SELECT id, title, week_of, uploaded_at FROM safety_documents
-    WHERE  company_code = ${companyCode} AND archived_at IS NULL
-      AND  week_of = ${thisWeek}::date
-    ORDER  BY uploaded_at DESC`;
-  let isCurrentWeek = true;
-  if (!docs.length) {
-    isCurrentWeek = false;
-    docs = await sql`
-      SELECT id, title, week_of, uploaded_at FROM safety_documents
-      WHERE  company_code = ${companyCode} AND archived_at IS NULL
-      ORDER  BY week_of DESC, uploaded_at DESC
-      LIMIT  1`;
-  }
-
-  const base = {
-    key: 'safety', name: 'Safety Sign-Off', accent: '#10b981',
-    weekOf: thisWeek, isCurrentWeek, documents: [],
-  };
-  if (!docs.length) {
-    return { ...base, status: 'No Document Posted', statusKind: 'mute', metrics: [] };
-  }
-
-  const ids = docs.map(d => d.id);
-  // Never the signature image — only who and when.
-  const [sigs, roster] = await Promise.all([
-    sql`
-      SELECT document_id, user_id, username, full_name, signed_at
-      FROM   safety_signatures
-      WHERE  company_code = ${companyCode} AND document_id = ANY(${ids})
-      ORDER  BY signed_at ASC`,
-    requiredSigners(sql, companyCode),
-  ]);
-  const rosterIds = new Set(roster.map(r => r.userId));
-
-  const documents = docs.map(d => {
-    const signedRows = sigs.filter(s => s.document_id === d.id);
-    const signedBy   = new Set(signedRows.map(s => s.user_id));
-    return {
-      id:     d.id,
-      title:  d.title,
-      weekOf: dateOnly(d.week_of),
-      signed: signedRows.map(s => ({
-        username: s.username,
-        fullName: s.full_name,
-        signedAt: s.signed_at instanceof Date ? s.signed_at.toISOString() : s.signed_at,
-        onRoster: rosterIds.has(s.user_id),
-      })),
-      // Roster minus who signed, same rule as the Safety Center's own report.
-      notSigned: roster
-        .filter(r => !signedBy.has(r.userId))
-        .map(r => ({ username: r.username })),
-      expected: roster.length,
-      signedCount: signedRows.filter(s => rosterIds.has(s.user_id)).length,
-    };
-  });
-
-  const outstanding = documents.reduce((n, d) => n + d.notSigned.length, 0);
-  const expected    = documents.reduce((n, d) => n + d.expected, 0);
-  const signedCount = documents.reduce((n, d) => n + d.signedCount, 0);
-  return {
-    ...base,
-    status: !expected ? 'No Signers Assigned'
-      : outstanding ? `${outstanding} Not Signed` : 'All Signed',
-    statusKind: !expected ? 'mute' : outstanding ? 'amber' : 'green',
-    metrics: [
-      { label: 'Signed', value: `${signedCount} / ${expected}`, tone: outstanding ? 'amber' : 'green',
-        sub: expected ? `${Math.round((signedCount / expected) * 100)}% of the roster` : 'nobody on the roster' },
-      { label: 'Not Signed', value: String(outstanding), tone: outstanding ? 'red' : 'green',
-        sub: outstanding ? 'still to sign' : 'nobody outstanding' },
-    ],
-    documents,
-  };
-}
-
 function mockReport() {
   return {
     ok: true,
     generatedAt: new Date().toISOString(),
-
-    // One entry per job-running division, each carrying that division's
-    // metric strip + project table. Empty until the live build fills them in.
-    portfolios: PROJECT_DIVISIONS.map(d => ({
-      key: d.key, name: d.name, accent: d.accent,
-      status: '—', statusKind: 'mute',
-      metrics: [], rows: [],
-      shown: 0, pinned: 0, recent: 0, hidden: 0, total: 0,
-    })),
-
-    // Quarry and Dust Control each get their own section, shaped like their own
-    // page rather than like a project table.
-    quarry: {
-      key: 'quarry', name: 'Quarry', accent: '#f97316',
-      status: '—', statusKind: 'mute',
-      metrics: [], rows: [], total: null,
-    },
-    dust: {
-      key: 'dust', name: 'Dust Control', accent: '#fbbf24',
-      status: '—', statusKind: 'mute',
-      metrics: [], rows: [],
-    },
-    trucking: {
-      key: 'trucking', name: 'Trucking', accent: '#ef4444',
-      status: '—', statusKind: 'mute',
-      metrics: [], rows: [],
-    },
-    intercompany: {
-      key: 'intercompany', name: 'Intercompany Billing', accent: '#a78bfa',
-      status: '—', statusKind: 'mute',
-      metrics: [], rows: [], total: null,
-    },
-
-    payroll: {
-      key: 'payroll', name: 'Payroll', accent: '#22d3ee',
-      status: '—', statusKind: 'mute',
-      periodStart: null, periodEnd: null,
-      metrics: [], rows: [], total: null,
-    },
-
-    safety: {
-      key: 'safety', name: 'Safety Sign-Off', accent: '#10b981',
-      status: '—', statusKind: 'mute',
-      metrics: [], documents: [],
-    },
+    // The divisions that run jobs, each with its jobs for the tiers: none
+    // until the live build below reads them.
+    divisions: TIER_DIVISIONS.map(d => ({ key: d.key, name: d.name, color: d.color, jobs: [] })),
   };
 }
 
@@ -2057,61 +1001,14 @@ module.exports = async (req, res) => {
   const debug  = req.query?.debug === '1' || req.query?.debug === 'true';
   const diag   = debug ? [] : null;
 
-  // Live KPIs scoped to the caller's primary companyCode. Each builder
-  // wraps its own queries in safeRun() so a single failure degrades to
-  // '—' rather than blanking the report. If the entire build throws —
-  // DB unreachable, missing config — we keep the mock placeholders.
+  // The tiers, from the caller's own company. Each division is read on its
+  // own (buildExecutiveTiers): one that fails is sent marked so, and the
+  // others stand. With no database, the empty divisions above.
   if (payload.companyCode && process.env.DATABASE_URL) {
     const sql     = neon(process.env.DATABASE_URL);
     const company = payload.companyCode;
 
-    // Division sections. The project divisions come as a set; every other
-    // division builds its own, since none of them runs jobs and each mirrors a
-    // different page. A builder that fails leaves the mock's empty placeholder,
-    // so one bad division cannot blank the report.
-    const [
-      livePortfolios, liveQuarry, liveDust, liveTrucking, liveIc,
-      liveInventory, livePayroll, liveSafety,
-    ] = await Promise.all([
-      buildDivisionPortfolios(sql, company).catch(err => {
-        console.error('[executive/report] portfolios build failed:', err.message); return null;
-      }),
-      buildQuarryPortfolio(sql, company).catch(err => {
-        console.error('[executive/report] quarry portfolio failed:', err.message); return null;
-      }),
-      buildDustPortfolio(sql, company).catch(err => {
-        console.error('[executive/report] dust portfolio failed:', err.message); return null;
-      }),
-      buildTruckingPortfolio(sql, company).catch(err => {
-        console.error('[executive/report] trucking portfolio failed:', err.message); return null;
-      }),
-      buildIcPortfolio(sql, company).catch(err => {
-        console.error('[executive/report] intercompany portfolio failed:', err.message); return null;
-      }),
-      buildRubberInventory(sql, company).catch(err => {
-        console.error('[executive/report] inventory build failed:', err.message); return null;
-      }),
-      buildPayrollSummary(sql, company).catch(err => {
-        console.error('[executive/report] payroll summary failed:', err.message); return null;
-      }),
-      buildSafetySignoff(sql, company).catch(err => {
-        console.error('[executive/report] safety sign-off failed:', err.message); return null;
-      }),
-    ]);
-    if (Array.isArray(livePortfolios) && livePortfolios.length) {
-      report.portfolios = livePortfolios;
-    }
-    if (liveQuarry)   report.quarry      = liveQuarry;
-    if (liveDust)     report.dust        = liveDust;
-    if (liveTrucking) report.trucking    = liveTrucking;
-    if (liveIc)       report.intercompany = liveIc;
-    if (Array.isArray(liveInventory)) {
-      report.inventory = liveInventory;
-    }
-    if (livePayroll && Array.isArray(livePayroll.rows)) {
-      report.payroll = livePayroll;
-    }
-    if (liveSafety) report.safety = liveSafety;
+    report.divisions = await buildExecutiveTiers(sql, company);
 
     // Diagnostics — only when ?debug=1. Helps identify missing
     // columns, status mismatches, empty tables, etc. without server
@@ -2126,12 +1023,11 @@ module.exports = async (req, res) => {
 };
 
 module.exports.PROJECT_KEYS       = PROJECT_KEYS;
-// Shared with api/lib/mathis-digests.js so the assistant reads the same pay
-// period and the same prevailing-wage rule this report does, rather than a
-// second implementation that could drift a day or a flag away from it.
+// api/lib/mathis-digests.js reads the quarry's blobs, the rubber inventory,
+// the pay period and the prevailing-wage rule through these, rather than a
+// second implementation that could drift a day or a flag away from them.
 module.exports.QUARRY_BLOBS       = QUARRY_BLOBS;
 module.exports.buildRubberInventory = buildRubberInventory;
-module.exports.buildSafetySignoff = buildSafetySignoff;
 module.exports.biweeklyPayPeriod  = biweeklyPayPeriod;
 module.exports.attachPrevailingWage = attachPrevailingWage;
 module.exports.readTurfProjects   = readTurfProjects;
@@ -2145,3 +1041,16 @@ module.exports.projJob            = projJob;
 module.exports.projStatus         = projStatus;
 module.exports.projContract       = projContract;
 module.exports.projIsComplete     = projIsComplete;
+// The tiers' feed, for scripts/test-executive-tiers.js.
+module.exports.TIER_DIVISIONS     = TIER_DIVISIONS;
+module.exports.buildExecutiveTiers = buildExecutiveTiers;
+module.exports.buildTierDivision  = buildTierDivision;
+module.exports.readTierDays       = readTierDays;
+module.exports.readCsComplete     = readCsComplete;
+module.exports.tierJob            = tierJob;
+module.exports.tierContract       = tierContract;
+module.exports.pavingProjectContract = projectContract;
+module.exports._bidCsKey          = _bidCsKey;
+module.exports._csCompletionSet   = _csCompletionSet;
+module.exports.SQL_MATERIAL_FIELD_RE = SQL_MATERIAL_FIELD_RE;
+module.exports.EXEC_MIN_JOB_NUMBER = EXEC_MIN_JOB_NUMBER;

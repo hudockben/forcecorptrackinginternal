@@ -95,9 +95,13 @@ const PAY_RANGES = {
 //         the report; periodHint, a line under the choice saying how it reads.
 // sections: the parts of a division report a schedule may pick, as the
 //         page's own Email checklist offers them. None picked is all of it.
+// wholeFor: section keys the report had before, whose figures every section
+//         now carries: a schedule saved with one of them is sent the whole
+//         report (and the page says so of one that picked only others).
 // day:    the default day a dispatch sheet is for — today, tomorrow or the
 //         next workday.
-// year:   offers "this year" or "all years".
+// year:   offers "this year" or "all years": true starts on this year,
+//         'all' on all years — for a schedule saved without one, too.
 // payRange: the default PAY_RANGES entry a payroll report covers.
 // customReport: a saved Custom Reporting report (scope 'custom'). Which one
 //         is the schedule's custom_report_id; which jobs, its jobs_mode
@@ -116,19 +120,21 @@ const JOB_REPORTS = (div, label) => ({
     blurb: 'Contract, budget, cost and schedule for a job on one page.' },
 });
 
-// The Executive Report's sections, one per division, in the order it reads
-// them (renderPortfolios in executive.html, where each is #portfolio-<key>).
+// The Executive Report's sections — the Turf and Paving Home tabs' tiers, a
+// row a division under each — in the order it reads them (EXEC_TIERS in
+// executive-tiers.js, where each is #tier-<key>).
 const EXEC_SECTIONS = [
-  { key: 'turf',         name: 'Turf Management'      },
-  { key: 'paving',       name: 'Paving'               },
-  { key: 'kiewit',       name: 'Kiewit Pinetree'      },
-  { key: 'quarry',       name: 'Quarry'               },
-  { key: 'dust',         name: 'Dust Control'         },
-  { key: 'trucking',     name: 'Trucking'             },
-  { key: 'intercompany', name: 'Intercompany Billing' },
-  { key: 'payroll',      name: 'Payroll'              },
-  { key: 'safety',       name: 'Safety Sign-Off'      },
+  { key: 'completed',        name: 'Completed'        },
+  { key: 'in_progress',      name: 'In Progress'      },
+  { key: 'awarded',          name: 'Awarded'          },
+  { key: 'cost_booked',      name: 'Cost Booked'      },
+  { key: 'invoiced_vs_cost', name: 'Invoiced vs Cost' },
 ];
+// Its sections before it was tiers were divisions. Turf, Paving and Kiewit
+// are a row in every tier now: a schedule that picked any of them is sent
+// the whole report. Quarry, Dust Control, Trucking, Intercompany Billing,
+// Payroll and Safety Sign-Off are not on it any more.
+const EXEC_WHOLE_FOR = ['turf', 'paving', 'kiewit'];
 
 // A saved custom report, as Auto Reports lists it.
 const CUSTOM_REPORT = {
@@ -162,7 +168,8 @@ const SCHEDULE_DEFS = {
   scheduler_dispatch:     { name: 'Crew Dispatch', scope: 'division', day: 'next_workday',
     blurb: 'The Scheduler board for one day, by job.' },
   executive:              { name: 'Executive Report', scope: 'division', sections: EXEC_SECTIONS,
-    blurb: 'The cross-division roll-up: every division, or the ones you pick.' },
+    wholeFor: EXEC_WHOLE_FOR, year: 'all',
+    blurb: 'The cross-division roll-up: Completed, In Progress, Awarded, Cost Booked and Invoiced vs Cost, a row a division — every section, or the ones you pick.' },
   payroll_hours:          { name: 'Payroll Hours Report', scope: 'division', payRange: 'last_week',
     blurb: 'Every employee: hours worked, regular and overtime, prevailing, time off, pending against approved.' },
   payroll_projects:       { name: 'Project Overtime Report', scope: 'division', payRange: 'last_week',
@@ -225,6 +232,16 @@ function pickSections(def, raw) {
   return { sections: sections.length ? sections : null, unknown: sections.length < want.size };
 }
 
+/**
+ * The year a report with a year choice is sent for: the schedule's own
+ * ('current' or 'all'), else the report's default — 'all' where its `year`
+ * says so, else this year.
+ */
+function yearChoice(def, saved) {
+  if (saved === 'current' || saved === 'all') return saved;
+  return def && def.year === 'all' ? 'all' : 'current';
+}
+
 /** The PERIODS a report offers: its own short list, or all of them. */
 function periodsFor(def, all) {
   const keys = Object.keys(all || {});
@@ -245,5 +262,5 @@ function customTypeFor(division) {
 
 module.exports = {
   REPORT_TYPES, DIVISIONS, SCHEDULABLE, PAY_RANGES, JOBS_MODES,
-  mayUseDivision, periodsFor, pickSections, isCustomType, customTypeFor,
+  mayUseDivision, periodsFor, pickSections, yearChoice, isCustomType, customTypeFor,
 };

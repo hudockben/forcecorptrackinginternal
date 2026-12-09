@@ -1,7 +1,8 @@
 'use strict';
 
 // Intercompany roll-up arithmetic, ported from intercompany.html so the
-// executive report reports the numbers the Intercompany page reports.
+// server (Mathis's Intercompany digest) reports the numbers the Intercompany
+// page reports.
 //
 // This one has to read the same SOURCE, not just run the same formula. The page
 // works off the fct_intercompany_billing_entries blob and two fields that only

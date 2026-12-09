@@ -22,6 +22,7 @@
       --amber:     #fbbf24;
       --orange:    #f97316;
       --purple:    #a78bfa;
+      --yellow:    #eab308;
     }
 
     body {
@@ -295,154 +296,62 @@
       border-top: 1px solid var(--border);
     }
 
+
     /* ── Report container (this is what gets printed) ──
-       Wide enough for the eleven-column project table to sit without a
-       horizontal scrollbar, which is the point of mirroring the division
-       tables: every figure visible at once. */
+       width + min-width:0 pin it to the window: body is a flex column and the
+       auto side margins opt this item out of cross-axis stretch, so without
+       them a wide tier table would size it past the window and scroll the
+       whole page sideways instead of just the table. */
     .report {
       max-width: 1500px;
       margin: 0 auto 3rem;
       padding: 0 2rem;
-      /* body is a flex column and the auto side margins above opt this item
-         out of cross-axis stretch, so without an explicit width it sizes to
-         fit its content — which the project table's min-width then drags wider
-         than the window, scrolling the whole page sideways instead of just the
-         table. width + min-width:0 pins it to the window and lets
-         .ptable-wrap do the scrolling. */
       width: 100%;
       min-width: 0;
     }
 
-    /* ── Filters ── */
-    .filters {
-      display: flex;
-      gap: 0.5rem;
-      margin-bottom: 1.5rem;
-      align-items: center;
-      flex-wrap: wrap;
-    }
-    .filter-label {
-      font-size: 0.62rem;
-      text-transform: uppercase;
-      letter-spacing: 0.12em;
-      color: var(--muted);
-      margin-right: 0.4rem;
-    }
-    .filter-chip {
-      font-size: 0.7rem;
-      font-weight: 600;
-      padding: 0.35rem 0.8rem;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--muted);
-      cursor: pointer;
-      transition: all 0.15s;
-      letter-spacing: 0.02em;
-    }
-    .filter-chip.on {
-      color: var(--text);
-      border-color: var(--purple);
-      background: rgba(167,139,250,0.08);
-    }
-
-    /* ── Section ── */
-    .section {
-      margin-bottom: 2.5rem;
-    }
-    .section-head {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      margin-bottom: 1rem;
-      padding-bottom: 0.6rem;
-      border-bottom: 1px solid var(--border);
-    }
-    .section-title {
-      font-size: 0.95rem;
-      font-weight: 700;
-      color: #fff;
-      letter-spacing: -0.01em;
-    }
-    .section-sub {
-      font-size: 0.7rem;
-      color: var(--muted);
-      letter-spacing: 0.02em;
-    }
-    .section-head-projects {
-      align-items: center;
-      gap: 1rem;
-      flex-wrap: wrap;
-    }
-    .section-head-text {
-      display: flex;
-      flex-direction: column;
-      gap: 0.18rem;
-      min-width: 0;
-    }
+    /* ── Section (what the picker lists and the PDF buttons print) ── */
     .section-action-btn {
-      font-size: 0.65rem;
-      padding: 0.5rem 0.85rem;
+      font-size: 0.6rem;
+      padding: 0.32rem 0.65rem;
+      margin-left: 0.6rem;
       flex-shrink: 0;
     }
+    .section-action-btn svg { width: 12px; height: 12px; }
 
-    /* ── Division portfolio: metric strip ──
-       A copy of the strip that heads each division's own home page
-       (tracker.html / paving.html / kiewit-pinetree.html), so a figure read
-       here is the same figure, in the same place, on the page it came from. */
-    /* Four across, two deep: the strip carries eight figures, and a flex row
-       that wraps leaves a single orphan on the second line. A grid splits them
-       evenly and keeps every label on one line. */
-    /* Dust Control's per-book composition, under its metric strip. */
-    .dust-books { margin-bottom: 1rem; }
-    .dust-books tfoot td { font-weight: 700; border-top: 2px solid var(--border); }
-    .dust-book-out td { opacity: 0.55; font-style: italic; }
-    .dust-book-warn {
-      margin: 0 0 0.75rem;
-      padding: 0.55rem 0.8rem;
-      border: 1px solid #b45309;
-      border-left-width: 3px;
-      border-radius: 6px;
-      background: rgba(180, 83, 9, 0.10);
-      font-size: 0.78rem;
-      line-height: 1.4;
-    }
-    .dust-book-note {
-      margin: -0.4rem 0 1.1rem;
-      font-size: 0.76rem;
-      line-height: 1.5;
-      color: var(--muted);
-    }
-    .dust-book-note > div + div { margin-top: 0.2rem; }
-    .metric-strip {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
+    /* ── The tiers ──
+       Each is a stage card from the Turf and Paving Home tabs (tracker.html,
+       paving.html): the same strip of figures, the same table, the same
+       colours — so a figure read here reads as it does there. The strip is
+       every division's jobs together; the table under it has a row a
+       division, marked in the division's colour, and the total of them. */
+    .home-metric-strip {
+      display: flex;
+      flex-wrap: wrap;
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 6px;
       overflow: hidden;
+      margin-bottom: 2rem;
       background: var(--surface);
-      margin-bottom: 1.25rem;
     }
-    .metric-item {
-      padding: 0.85rem 1.1rem;
+    .home-metric-item {
+      flex: 1 1 150px;
+      padding: 1rem 1.25rem;
       border-right: 1px solid var(--border);
-      border-top: 1px solid var(--border);
       display: flex;
       flex-direction: column;
       gap: 0.25rem;
       min-width: 0;
     }
-    .metric-item:nth-child(4n) { border-right: none; }
-    .metric-item:nth-child(-n+4) { border-top: none; }
-    .metric-label {
-      font-size: 0.55rem;
-      font-weight: 700;
+    .home-metric-item:last-child { border-right: none; }
+    .home-metric-label {
+      font-size: 0.58rem;
       letter-spacing: 0.14em;
       text-transform: uppercase;
       color: var(--muted);
     }
-    .metric-value {
-      font-size: 1.2rem;
+    .home-metric-value {
+      font-size: 1.3rem;
       font-weight: 700;
       font-variant-numeric: tabular-nums;
       color: var(--text);
@@ -451,260 +360,148 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .metric-sub { font-size: 0.6rem; color: var(--muted); }
-    /* Shared by the metric strip, the status column and the Projected Cost
-       cell, so one place decides what "over budget" looks like — and so the
-       print rules can swap the whole palette for ink without fighting inline
-       styles. The shades match tracker.html's statusTextColor(). */
-    .tone-blue    { color: var(--blue); }
-    .tone-green   { color: var(--green); }
-    .tone-teal    { color: #34d399; }
-    .tone-amber   { color: var(--amber); }
-    /* Hauling, the same violet the Haul pill and the Haul column wear on the
-       Payroll page — one answer reads the same wherever it is printed. */
-    .tone-violet  { color: #a78bfa; }
-    .tone-red     { color: var(--red); }
-    .tone-awarded { color: #86efac; }
-    .tone-mute    { color: var(--muted); }
-    .tone-plain   { color: var(--text); }
-
-    /* ── Division portfolio: section head ── */
-    .div-dot {
-      display: inline-block;
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      margin-right: 0.5rem;
-      vertical-align: middle;
-      background: var(--accent, var(--border));
-    }
-    .section-title .div-status {
-      font-size: 0.55rem;
-      font-weight: 700;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-      padding: 0.2rem 0.5rem;
-      border-radius: 3px;
-      margin-left: 0.6rem;
-      vertical-align: middle;
-    }
-    .ptable-more {
-      text-align: center;
-      margin-top: 0.85rem;
-      font-size: 0.7rem;
+    .home-metric-sub {
+      font-size: 0.63rem;
       color: var(--muted);
     }
-    .ptable-more a { color: var(--green); text-decoration: none; }
-    .ptable-more a:hover { text-decoration: underline; }
-    .section-empty {
-      padding: 2rem 1rem;
-      text-align: center;
-      font-size: 0.78rem;
-      color: var(--muted);
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
+    /* Every division's jobs together run to more digits than one division's
+       do, and a figure cut to "$3,400,…" reads as nothing. A tile here is
+       never narrower than its figure: the strip takes a second row first.
+       On screen the figure is a touch smaller than the Home tab's, so eight
+       tiles of millions still sit in one row on a laptop. */
+    .tier-card .home-metric-item  { min-width: auto; }
+    .tier-card .home-metric-value { overflow: visible; text-overflow: clip; }
+    @media screen {
+      .tier-card .home-metric-item  { padding-left: 1rem; padding-right: 1rem; }
+      .tier-card .home-metric-value { font-size: 1.15rem; }
     }
-    .inv-head {
-      font-size: 0.55rem;
-      font-weight: 700;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-      color: var(--muted);
-      margin-bottom: 0.5rem;
-    }
-
-    /* ── Rubber inventory strip (on Projects page + PDF) ── */
-    .inv-strip {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.6rem;
-      margin-bottom: 1rem;
-    }
-    .inv-card {
-      flex: 1 1 150px;
-      min-width: 150px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.7rem 0.85rem;
-    }
-    .inv-type {
-      font-size: 0.6rem;
-      font-weight: 700;
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
-      color: var(--muted);
-      margin-bottom: 0.3rem;
-    }
-    .inv-stock {
-      font-size: 1.35rem;
-      font-weight: 700;
-      line-height: 1;
-    }
-    .inv-stock.lo  { color: var(--red); }
-    .inv-stock.mid { color: var(--amber); }
-    .inv-stock.ok  { color: var(--green); }
-    .inv-stock-lbl {
-      font-size: 0.62rem;
-      color: var(--muted);
-      margin-top: 0.15rem;
-    }
-    .inv-meta {
-      display: flex;
-      gap: 0.7rem;
-      font-size: 0.62rem;
-      color: var(--muted);
-      margin-top: 0.45rem;
-    }
-    .inv-lbs {
-      font-size: 0.62rem;
-      color: var(--muted);
-      margin-top: 0.18rem;
-    }
-
-    /* ── Projects financial table ── */
-    .ptable-wrap {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 0.5rem 0.25rem;
-      overflow-x: auto;
-    }
-    .ptable {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.78rem;
-      /* Eleven columns of money need the room; the wrap scrolls if the window
-         is narrower than this. */
-      min-width: 1180px;
-    }
-    .ptable th {
-      text-align: left;
-      padding: 0.85rem 0.6rem 0.6rem;
-      font-size: 0.55rem;
-      font-weight: 700;
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
-      color: var(--muted);
-      border-bottom: 1px solid var(--border);
-      /* Deliberately NOT nowrap, and the same reason as the Payroll page: a
-         two-word heading over a column of 0.00 sets that column's width from
-         the heading. At fifteen columns the headings wanted 1175px of the
-         977px a landscape page gives, and this table prints with overflow
-         VISIBLE — so Approved Hrs, Time Off and Status were not scrolled off
-         the executive PDF, they were cut off it. They wrap now and the figures
-         decide their own widths. */
-      white-space: normal;
-      line-height: 1.3;
-      vertical-align: bottom;
-    }
-    .ptable td {
-      padding: 0.7rem 0.6rem;
-      border-bottom: 1px solid rgba(42,42,58,0.4);
-      vertical-align: middle;
-      white-space: nowrap;
-      font-variant-numeric: tabular-nums;
-    }
-    .ptable tr:last-child td { border-bottom: none; }
-    .ptable .pname {
+    .stage-stack {
       display: flex;
       flex-direction: column;
-      gap: 0.18rem;
+      gap: 0.85rem;
     }
-    /* Names and their job-number / client / PM line are clipped rather than
-       allowed to widen the column — every cell in the table is nowrap, so one
-       long project name would otherwise push the money columns off the page. */
-    .ptable .pname-main {
-      font-weight: 700;
-      color: #fff;
-      letter-spacing: -0.01em;
-      font-size: 0.85rem;
-      max-width: 260px;
+    .tier-card {
+      border: 1px solid var(--border);
+      border-top: 2px solid var(--stage, var(--border));
+      border-radius: 6px;
+      background: var(--surface);
       overflow: hidden;
-      text-overflow: ellipsis;
+      margin: 0;
     }
-    .ptable .pname-sub {
-      font-size: 0.65rem;
-      color: var(--muted);
-      letter-spacing: 0.02em;
-      max-width: 260px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .ptable .pstatus {
-      font-size: 0.65rem;
-      color: var(--muted);
-      letter-spacing: 0.02em;
-    }
-    .ptable .pprogress {
+    .stage-card-head {
       display: flex;
       align-items: center;
-      gap: 0.5rem;
-      min-width: 118px;
+      gap: 0.45rem;
+      padding: 0.65rem 1.25rem 0.55rem;
     }
-    .ptable .pprogress-track {
-      flex: 1;
-      height: 7px;
-      background: rgba(42,42,58,0.5);
-      border-radius: 4px;
-      overflow: hidden;
-      min-width: 80px;
+    .stage-dot   { width: 6px; height: 6px; border-radius: 50%; background: var(--stage); flex-shrink: 0; }
+    .stage-name  { font-size: 0.62rem; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text); }
+    .stage-basis { margin-left: auto; font-size: 0.62rem; color: var(--muted); white-space: nowrap; }
+    .tier-period { font-size: 0.62rem; color: var(--muted); margin-left: 0.35rem; white-space: nowrap; }
+    .home-metric-strip.stage-strip {
+      border: 0;
+      border-top: 1px solid var(--border);
+      border-radius: 0;
+      margin: 0;
+      background: transparent;
     }
-    .ptable .pprogress-fill {
-      height: 100%;
-      background: var(--green);
-      border-radius: 4px;
-      transition: width 0.3s ease;
+    .stage-strip .home-metric-label {
+      display: flex;
+      align-items: flex-end;
+      height: 1lh;
     }
-    .ptable .pprogress-pct {
-      font-size: 0.7rem;
+    .stage-table-wrap { overflow-x: auto; border-top: 1px solid var(--border); }
+    .stage-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.76rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .stage-table th {
+      padding: 0.35rem 0.75rem;
+      font-size: 0.55rem;
+      font-weight: 500;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
       color: var(--muted);
-      font-weight: 600;
-      min-width: 32px;
       text-align: right;
-    }
-    .ptable .col-num   { text-align: right; }
-    .ptable .v-contract  { color: #60a5fa; }      /* blue */
-    .ptable .v-bid       { color: #22c55e; }      /* green */
-    .ptable .v-actual    { color: var(--text); }
-    .ptable .v-variance-under { color: #22c55e; }
-    .ptable .v-variance-over  { color: #ef4444; }
-    .ptable .v-profit-pos     { color: #22c55e; }
-    .ptable .v-profit-neg     { color: #ef4444; }
-    .ptable .v-profit-pct {
-      color: var(--muted);
-      font-size: 0.68rem;
-      margin-left: 0.25rem;
-    }
-    .ptable .offbid-flag {
-      display: block;
-      margin-top: 0.15rem;
-      color: var(--amber);
-      font-size: 0.62rem;
-      font-weight: 600;
+      border-bottom: 1px solid var(--border);
       white-space: nowrap;
-      cursor: help;
     }
-    .ptable .v-mute      { color: var(--muted); }
-    /* A table's own total row: separated from the body and set in the page's
-       own "this is the sum" weight, the way the pit cards mark Division Total. */
-    .ptable tfoot .ptable-total td {
+    .stage-table td {
+      padding: 0.4rem 0.75rem;
+      text-align: right;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .stage-table th:first-child, .stage-table td:first-child { text-align: left; padding-left: 1.25rem; }
+    .stage-table th:last-child,  .stage-table td:last-child  { padding-right: 1.25rem; }
+    .stage-table tbody tr:last-child td { border-bottom: none; }
+    .stage-table tbody tr:hover td { background: var(--surface2); }
+    .stage-empty { padding: 0.1rem 1.25rem 0.9rem; font-size: 0.74rem; color: var(--muted); }
+    .stage-note  { padding: 0.45rem 1.25rem 0.55rem; font-size: 0.62rem; color: var(--muted); border-top: 1px solid var(--border); }
+
+    /* A division's row: its colour down the left edge and on a chip by its
+       name, so the eye can run along one division through every tier. The
+       first cell's padding gives back the edge's 3px, so the names line up
+       with the total's. */
+    .tier-table td.tier-div { font-weight: 600; color: var(--text); padding-left: calc(1.25rem - 3px); }
+    .tier-chip {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      margin-right: 0.5rem;
+      vertical-align: -1px;
+      flex-shrink: 0;
+    }
+    .tier-table td.tier-failed { text-align: left; white-space: normal; color: var(--red); font-style: italic; }
+    .stage-empty .tier-unread { color: var(--red); font-style: italic; }
+    .tier-table tfoot td {
+      font-weight: 700;
       border-top: 1px solid var(--border);
       border-bottom: none;
+      background: var(--surface2);
+    }
+
+    /* The period picker — the Home tab's, which every tier reads — and the
+       divisions' key. Page controls: neither prints. */
+    .tier-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.6rem 1.25rem;
+      margin-bottom: 0.85rem;
+    }
+    .tier-bar-label {
+      font-size: 0.6rem;
       font-weight: 700;
-      padding-top: 0.8rem;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--muted);
     }
-    .ptable tfoot .ptable-total .pname-main { color: var(--text); }
-    .ptable .pstar       {
-      color: #22c55e;
-      font-size: 0.95rem;
-      text-align: center;
-      width: 20px;
-      padding-left: 0.3rem;
-      padding-right: 0.3rem;
+    .stage-period { display: inline-flex; flex-wrap: wrap; gap: 0.35rem; vertical-align: middle; }
+    .stage-period select {
+      background: var(--surface2); color: var(--text); cursor: pointer;
+      border: 1px solid var(--border); border-radius: 3px; padding: 0.25rem 0.4rem;
+      font-size: 0.75rem; letter-spacing: 0.02em; text-transform: none;
     }
-    .ptable .pstar.off   { color: rgba(42,42,58,0.7); }
+    .stage-period select:focus { outline: none; border-color: var(--purple); }
+    .tier-legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.4rem 1.1rem;
+      margin-left: auto;
+      font-size: 0.72rem;
+      color: var(--text);
+    }
+    .tier-legend-item { display: inline-flex; align-items: center; }
+    /* What the tiers leave out, and a division that could not be read. */
+    .tier-notes { margin: -0.25rem 0 0.85rem; font-size: 0.7rem; line-height: 1.5; color: var(--muted); }
+    .tier-notes:empty { display: none; }
+    .tier-notes .tier-warn { color: var(--red); }
 
     /* ── Footer ── */
     footer {
@@ -716,140 +513,78 @@
       border-top: 1px solid var(--border);
     }
 
-    /* ── Print ── */
+    /* ── On paper, and in the emailed PDF ──
+       Ink on white: the palette the tiers draw with, swapped for darker
+       shades of the same colours. The email wraps what it sends in
+       .exec-light, which takes the same palette, and the server prints that
+       to the PDF it attaches. */
+    .exec-light {
+      --bg: #fff; --surface: #fff; --surface2: #f5f6f8; --border: #d5d8dd;
+      --text: #111; --muted: #555;
+      --green: #15803d; --green-dim: #166534; --blue: #1d4ed8; --red: #b91c1c;
+      --yellow: #a16207; --amber: #a16207; --orange: #c2410c; --purple: #6d28d9;
+    }
     @media print {
       @page { size: letter landscape; margin: 0.4in; }
-      body { background: #fff; color: #000; }
-      header, .action-bar, footer, .filters, .section-action-btn,
-      .picker-backdrop, .ptable-more { display: none !important; }
+      :root {
+        --bg: #fff; --surface: #fff; --surface2: #f5f6f8; --border: #d5d8dd;
+        --text: #111; --muted: #555;
+        --green: #15803d; --green-dim: #166534; --blue: #1d4ed8; --red: #b91c1c;
+        --yellow: #a16207; --amber: #a16207; --orange: #c2410c; --purple: #6d28d9;
+      }
+      body { background: #fff; color: #111; }
+      header, .action-bar, footer, .tier-bar, .section-action-btn,
+      .picker-backdrop { display: none !important; }
       .report { max-width: none; margin: 0; padding: 0; }
-      .section-title { color: #000; }
-      .section-sub   { color: #555; }
-      .section-head { border-color: #ccc; }
-      .ptable-wrap { background: #fff; border: 1px solid #ccc; overflow: visible; }
-      .ptable      { min-width: 0; font-size: 0.55rem; table-layout: auto; }
-      /* The payroll table is the widest on the sheet at fifteen columns, and
-         .ptable-wrap prints with overflow VISIBLE — anything that does not fit
-         is cut off the PDF, not scrolled. Tightening the heading's letter
-         spacing here (it is 0.1em on screen, which is most of a heading's
-         width at this size) leaves room to spare rather than a few pixels. */
-      /* 0.25rem of side padding, not 0.3: the payroll table is seventeen
-         columns and each one pays for its gutter twice, so on paper — where
-         this wrap has overflow VISIBLE and nothing that overshoots can be
-         scrolled to — the gutter is what pays for Time Off Hrs and Total Paid.
-         scripts/test-report-width.js measures what is left. */
-      .ptable th   { color: #555; border-color: #ccc; padding: 0.35rem 0.25rem; font-size: 0.5rem;
-                     letter-spacing: 0.04em; }
-      .ptable td   { border-color: #eee; color: #000; padding: 0.3rem 0.25rem; }
-      .ptable .pname-main { color: #000; font-size: 0.65rem; }
-      .ptable .v-actual   { color: #000; }
-      .ptable .pname-sub, .ptable .pstatus,
-      .ptable .pprogress-pct, .ptable .v-mute,
-      .ptable .v-profit-pct { color: #555; font-size: 0.5rem; }
-      .ptable .offbid-flag { color: #92400e; font-size: 0.5rem; }
-      .ptable .pstar.off { color: #ddd; }
-      .ptable .pprogress { min-width: 70px; gap: 0.3rem; }
-      .ptable .pprogress-track { background: #eee; min-width: 40px; }
-      .page-break { break-before: page; page-break-before: always; }
+      .tier-notes { margin: 0 0 0.6rem; font-size: 0.6rem; }
 
-      /* Single-section print scope: a division's "PDF" button marks that
-         section .print-scope and puts body in printing-scoped, which hides
-         every other section so the browser's native print-to-PDF renders
-         just that one. The first printed section must not force a page
-         break, or the PDF opens on a blank sheet. */
-      body.printing-scoped #reportBody > .section:not(.print-scope),
-      body.printing-scoped #portfolioSections > .section:not(.print-scope) {
-        display: none !important;
-      }
-      body.printing-scoped .print-scope {
-        break-before: auto !important;
-        page-break-before: auto !important;
-      }
+      /* A tier keeps to one sheet where it fits, and they follow on. */
+      .stage-stack { gap: 0.6rem; }
+      .tier-card { break-inside: avoid; page-break-inside: avoid; }
+      .stage-card-head { padding: 0.45rem 0.8rem 0.4rem; }
+      .home-metric-item { padding: 0.45rem 0.6rem; flex-basis: 110px; }
+      /* A label too long for one line takes its first above the second, in
+         the tile's top padding (.stage-strip .home-metric-label): on paper
+         the padding must still hold that line — Bid to Actual Variance,
+         seven or eight tiles across a sheet. */
+      .stage-strip .home-metric-item { padding-top: 0.75rem; }
+      .home-metric-value { font-size: 0.85rem; }
+      .home-metric-label, .home-metric-sub { font-size: 0.5rem; }
+      .stage-table-wrap { overflow: visible; }
+      .stage-table { font-size: 0.62rem; }
+      .stage-table th { padding: 0.28rem 0.4rem; font-size: 0.5rem; letter-spacing: 0.06em; }
+      .stage-table td { padding: 0.28rem 0.4rem; }
+      .stage-table th:first-child, .stage-table td:first-child { padding-left: 0.8rem; }
+      .tier-table td.tier-div { padding-left: calc(0.8rem - 3px); }
+      .stage-table th:last-child,  .stage-table td:last-child  { padding-right: 0.8rem; }
+      .stage-note, .stage-empty { padding-left: 0.8rem; padding-right: 0.8rem; }
 
-      /* Picked-section print scope: the section picker marks every section the
-         user unchecked .print-omit and puts body in printing-picked, so the
-         printout carries only what was left checked. Same first-section rule as
-         above — whichever section leads the printout must not force a break. */
-      body.printing-picked #reportBody > .section.print-omit,
-      body.printing-picked #portfolioSections > .section.print-omit {
-        display: none !important;
-      }
-      body.printing-picked .print-first {
-        break-before: auto !important;
-        page-break-before: auto !important;
-      }
+      /* The few colours the Home tab sets as literals, which are pale on
+         white: the same hues, inked. Matched at the start of the style, as
+         the tiles set them — a card's own border-top-color is left be. */
+      [style^="color:#86efac"] { color: #15803d !important; }
+      [style^="color:#34d399"] { color: #047857 !important; }
+      [style^="color:#60a5fa"] { color: #1d4ed8 !important; }
+      [style^="color:#38bdf8"] { color: #0369a1 !important; }
+      [style^="--stage:#86efac"] { --stage: #15803d !important; }
+      [style^="--stage:#60a5fa"] { --stage: #1d4ed8 !important; }
+      [style^="--stage:#a78bfa"] { --stage: #6d28d9 !important; }
+      [style^="--stage:#38bdf8"] { --stage: #0369a1 !important; }
 
-      /* Division sections in print: the metric strip is the whole point of
-         the layout, so it keeps its borders and drops to ink-on-paper. */
-      .metric-strip { background: #fff; border-color: #ccc; grid-template-columns: repeat(4, 1fr); }
-      .metric-item  { border-right-color: #ccc; border-top-color: #ccc; padding: 0.4rem 0.5rem; }
-      .metric-item:nth-child(4n)   { border-right: none; }
-      .metric-item:nth-child(-n+4) { border-top: none; }
-      .metric-value { font-size: 0.8rem; }
-      .metric-label { font-size: 0.45rem; }
-      .metric-sub   { font-size: 0.45rem; }
-
-      /* Ink versions of the tone palette. The screen shades are tuned for a
-         near-black background and several of them (amber especially) are
-         unreadable on paper. */
-      .tone-plain, .tone-mute    { color: #000; }
-      .tone-blue                 { color: #1d4ed8; }
-      .tone-green, .tone-awarded,
-      .tone-teal                 { color: #166534; }
-      .tone-amber                { color: #92400e; }
-      .tone-violet               { color: #5b21b6; }
-      .tone-red                  { color: #991b1b; }
-      .ptable .pstatus.tone-mute { color: #555; }
-      .metric-label, .metric-sub { color: #555; }
-      /* No .metric-value colour here: every value carries a tone class, and a
-         blanket rule after the palette above flattened the whole strip to black
-         on paper — margin, variance and overdue all reading the same. */
-
-      /* Status pills: the screen versions are a translucent tint plus bright
-         text, which on paper leaves light-on-light. Give them solid ink. */
-      .status-green { background: #e8f7ec; color: #166534; border-color: #bbe5c6; }
-      .status-amber { background: #fdf3d6; color: #92400e; border-color: #eedca6; }
-      .status-red   { background: #fce8e8; color: #991b1b; border-color: #f2c4c4; }
-      .status-mute  { background: #f1f1f4; color: #555;    border-color: #ddd;    }
-
-      /* Rubber inventory cards were never given print colours — they printed as
-         a black block in the middle of an otherwise white page. */
-      .inv-head { color: #555; }
-      .inv-card { background: #fff; border: 1px solid #ccc; }
-      .inv-type, .inv-stock-lbl, .inv-meta, .inv-lbs { color: #555; }
-      .inv-stock.lo  { color: #991b1b; }
-      .inv-stock.mid { color: #92400e; }
-      .inv-stock.ok  { color: #166534; }
-      .section-empty { background: #fff; border-color: #ccc; color: #555; }
-      .division-section .section-title { color: #000; }
-      /* The money columns keep their meaning on paper: contract in blue,
-         budget and under-budget in green, over-budget and losses in red —
-         all at ink-weight rather than the screen's brighter shades. */
-      .ptable .v-contract        { color: #1d4ed8; }
-      .ptable .v-bid             { color: #166534; }
-      .ptable .v-variance-under  { color: #166534; }
-      .ptable .v-variance-over   { color: #991b1b; }
-      .ptable .v-profit-pos      { color: #166534; }
-      .ptable .v-profit-neg      { color: #991b1b; }
-      .ptable .pstar             { color: #166534; }
-      .ptable tfoot .ptable-total td { border-top-color: #ccc; }
-      .ptable tfoot .ptable-total .pname-main { color: #000; }
-      .division-section { break-inside: auto; }
-    }
-
-    @media (max-width: 1200px) {
-      .metric-strip { grid-template-columns: repeat(2, 1fr); }
-      .metric-item:nth-child(4n)   { border-right: 1px solid var(--border); }
-      .metric-item:nth-child(2n)   { border-right: none; }
-      .metric-item:nth-child(-n+4) { border-top: 1px solid var(--border); }
-      .metric-item:nth-child(-n+2) { border-top: none; }
+      /* One section's PDF button: every other section is hidden, and it
+         prints alone. */
+      body.printing-scoped #tierSections > .section:not(.print-scope) { display: none !important; }
+      /* The picker's choice: the sections left unchecked are hidden. */
+      body.printing-picked #tierSections > .section.print-omit { display: none !important; }
     }
 
     @media (max-width: 900px) {
       .action-bar { padding: 1rem; }
       .report { padding: 0 1rem; }
+      .tier-legend { margin-left: 0; }
     }
   </style>
+  <script src="executive-tiers.js"></script>
   <script src="auto-report.js"></script>
   <script src="report-branding.js" defer></script>
   <script src="report-email.js" defer></script>
@@ -907,16 +642,13 @@
       <button class="btn" onclick="loadReport()">Retry</button>
     </div>
 
-    <!-- Body sections (populated by JS from /api/executive/report) -->
+    <!-- The report: the Home tab's Completed, In Progress, Awarded, Cost
+         Booked and Invoiced vs Cost, for every division that runs jobs, a row
+         a division. renderTiers() builds it from /api/executive/report. -->
     <div id="reportBody" style="display:none;">
-
-      <!-- ─────────── ONE SECTION PER DIVISION ───────────
-           Turf, Paving and Kiewit get the layout of their own home page — the
-           metric strip, then the project table. Quarry, Dust Control and Payroll
-           each get the layout of theirs. renderPortfolios() builds them all from
-           /api/executive/report. -->
-      <div id="portfolioSections"></div>
-
+      <div class="tier-bar" id="tierBar"></div>
+      <div class="tier-notes" id="tierNotes"></div>
+      <div class="stage-stack" id="tierSections"></div>
     </div>
 
   </main>
@@ -954,809 +686,123 @@
       if (el) el.textContent = `Generated ${fmt}`;
     }
 
-    // ── Renderers ──
-    // Currency formatter — "$12,345.67" or "—" for null/zero
-    function fmtMoney(n, opts = {}) {
-      if (n == null || (opts.zeroDash && Math.abs(Number(n)) < 0.005)) return '—';
-      const v = Number(n);
-      if (!isFinite(v)) return '—';
-      return (v < 0 ? '−$' : '$') + Math.abs(v).toLocaleString('en-US', {
-        minimumFractionDigits: 2, maximumFractionDigits: 2,
+    /* ═══════════════════════════════════════════
+       THE TIERS
+       What the report draws is executive-tiers.js: the Home tab's own code,
+       run on every division's jobs at once and on each division's alone.
+       This page keeps the period, draws the cards for it and hands them to
+       the PDF and email buttons.
+    ═══════════════════════════════════════════ */
+
+    // The period every tier counts, as the Home tab keeps its own: a year
+    // ('' for every year) and a part of it ('' for the whole year, 'Q1'-'Q4'
+    // or a month '01'-'12'). Kept on this device for the next visit — apart
+    // from the Home tabs' own, so choosing one here moves neither of them.
+    const EXEC_PERIOD_KEY = 'fct_exec_period';
+    let _homePeriod = (() => {
+      try {
+        const v = JSON.parse(localStorage.getItem(EXEC_PERIOD_KEY) || 'null');
+        if (v && /^\d{4}$/.test(String(v.year))) return { year: String(v.year), part: _homePeriodPart(v.part) };
+      } catch (e) { /* nothing kept, or storage closed: every year */ }
+      return { year: '', part: '' };
+    })();
+
+    // The divisions as /api/executive/report last sent them, and the model
+    // the cards on the page were drawn from.
+    let _execDivisions = null;
+    let _execModel = null;
+
+    /** The period pickers' change: a year ('' for every year) and a part of
+     *  it; the part left out keeps the one chosen, so Q1 can be compared year
+     *  on year. The cards are drawn again and the pickers set where they
+     *  stand — the one being used is not replaced under the pointer. */
+    function setHomePeriod(year, part, opts) {
+      const y = /^\d{4}$/.test(String(year || '')) ? String(year) : '';
+      _homePeriod = { year: y, part: y ? _homePeriodPart(part === undefined ? _homePeriod.part : part) : '' };
+      if (!(opts && opts.keep === false)) {
+        try { localStorage.setItem(EXEC_PERIOD_KEY, JSON.stringify(_homePeriod)); } catch (e) { /* kept for this visit only */ }
+      }
+      renderTierCards();
+      syncPeriodPicker();
+    }
+
+    // The year picker's options: every year a tier counts something in, this
+    // year, and the year chosen.
+    function periodYearOptions(years) {
+      return `
+        <option value=""${_homePeriod.year ? '' : ' selected'}>All years</option>${years.map(y => `
+        <option value="${esc(y)}"${y === _homePeriod.year ? ' selected' : ''}>${esc(y)}</option>`).join('')}`;
+    }
+
+    // The period picker and the divisions' key, drawn once the report is in.
+    function renderTierBar(m) {
+      const bar = document.getElementById('tierBar');
+      if (!bar) return;
+      const legend = m.divs.map(d => `
+        <span class="tier-legend-item"><span class="tier-chip" style="background:${d.color}"></span>${esc(d.name)}</span>`).join('');
+      bar.innerHTML = `
+        <span class="tier-bar-label">Period</span>
+        <span class="stage-period">
+          <select aria-label="Period: year" title="Narrow every tier to the jobs whose date falls in this period, with the cost and invoices dated in it — as each division's Home tab does" onchange="setHomePeriod(this.value)">${periodYearOptions(m.all.fig.periodYears())}
+          </select>${_homePeriod.year ? `
+          ${_homePartPickerHTML(_homePeriod.part)}` : ''}
+        </span>
+        <span class="tier-legend" aria-label="Divisions">${legend}
+        </span>`;
+    }
+
+    // The pickers where they stand, after a change: the year's value, and the
+    // part's picker added, set or taken away.
+    function syncPeriodPicker() {
+      const box = document.querySelector('#tierBar .stage-period');
+      if (!box) return;
+      const [ys, ps] = box.querySelectorAll('select');
+      if (ys && ys.value !== _homePeriod.year) ys.value = _homePeriod.year;
+      if (!_homePeriod.year) { if (ps) ps.remove(); }
+      else if (!ps) box.insertAdjacentHTML('beforeend', _homePartPickerHTML(_homePeriod.part));
+      else if (ps.value !== _homePeriod.part) ps.value = _homePeriod.part;
+    }
+
+    // Under the picker: the jobs the tiers leave out, division by division —
+    // a division's Home tab counts every one — and a division that could not
+    // be read.
+    function tierNotesHTML(m) {
+      const out = [];
+      const and = a => (a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}` : a.join(''));
+      const left = m.divs.filter(d => !d.failed && d.left).map(d => {
+        const bits = [];
+        const hidden = Number(d.left.hidden) || 0, early = Number(d.left.early) || 0, unnumbered = Number(d.left.unnumbered) || 0;
+        if (hidden)     bits.push(`${hidden} set to Hide from rollup`);
+        if (early)      bits.push(`${early} numbered below ${esc(d.left.cutoff)}`);
+        if (unnumbered) bits.push(`${unnumbered} with no job number`);
+        return bits.length ? `${esc(d.name)} ${and(bits)}` : '';
+      }).filter(Boolean);
+      if (left.length) {
+        out.push(`<div>Not counted here, as on every Executive Report: ${left.join(' · ')}. The divisions' own Home tabs count every job.</div>`);
+      }
+      m.divs.filter(d => d.failed).forEach(d => {
+        out.push(`<div class="tier-warn">${esc(d.name)} could not be read: ${esc(d.failed)}. It is left out of every total — reload to try again.</div>`);
       });
+      return out.join('');
     }
 
-    // Tone → colour, shared by the metric strip, the progress bar and the
-    // Projected Cost column. Same three bands the division pages use.
-    const TONE_COLORS = {
-      blue:    '#60a5fa',
-      green:   '#22c55e',
-      amber:   '#fbbf24',
-      red:     '#ef4444',
-      awarded: '#86efac',
-      mute:    '#666',
-      plain:   '#e0e0e0',
-    };
-    const toneColor = t => TONE_COLORS[t] || TONE_COLORS.plain;
-
-    // Project status → tone, mirroring tracker.html's statusTextColor so a
-    // status reads the same colour here as it does on the division page.
-    const STATUS_TONES = {
-      'Bidding':                'blue',
-      'Awarded':                'awarded',
-      'In Progress':            'green',
-      'Substantially Complete': 'teal',
-      'Complete':               'blue',
-      'On Hold':                'amber',
-    };
-
-    // A signed percentage in parentheses — "(20.0%)" / "(−4.2%)" — matching the
-    // division tables, which show the sign only when the figure is negative.
-    function pctNote(pct) {
-      if (pct == null || !isFinite(pct)) return '';
-      const sign = pct < 0 ? '−' : '';
-      return ` <span class="v-profit-pct">(${sign}${Math.abs(pct).toFixed(1)}%)</span>`;
+    // The five cards for the period, in order, from the divisions last read.
+    function renderTierCards() {
+      if (!_execDivisions) return;
+      const m = execTierModel(_execDivisions, _homePeriod, _localDateStr());
+      _execModel = m;
+      const wrap = document.getElementById('tierSections');
+      if (wrap) wrap.innerHTML = execTierCards(m).join('');
+      const notes = document.getElementById('tierNotes');
+      if (notes) notes.innerHTML = tierNotesHTML(m);
+      return m;
     }
 
-    // A profit cell: the money, its sign colour, and the margin percentage.
-    // null means "unknowable" (no contract value, or no spend yet for Actual
-    // Profit) and shows as a dash rather than a misleading zero.
-    function profitCell(value, pct) {
-      if (value == null) return '<td class="col-num v-mute">—</td>';
-      const cls = value >= 0 ? 'v-profit-pos' : 'v-profit-neg';
-      return `<td class="col-num ${cls}">${esc(fmtMoney(value))}${pctNote(pct)}</td>`;
-    }
-
-    // Tons and hours, matching the quarry page's formatTons: up to two decimals,
-    // none forced, so a round 200 tons reads as "200".
-    function fmtTons(n) {
-      const v = Number(n);
-      if (!isFinite(v)) return '—';
-      return v.toLocaleString('en-US', { maximumFractionDigits: 2 });
-    }
-    // Hours to two decimals, the way payroll reads them.
-    function fmtHours(n) {
-      const v = Number(n);
-      if (!isFinite(v)) return '0.00';
-      return v.toFixed(2);
-    }
-    // "Aug 3 – Aug 16, 2026" for a pay period.
-    function fmtPeriod(a, b) {
-      if (!a || !b) return 'No pay period';
-      const da = new Date(a + 'T00:00:00Z');
-      const db = new Date(b + 'T00:00:00Z');
-      if (isNaN(da) || isNaN(db)) return 'No pay period';
-      const opts  = { month: 'short', day: 'numeric', timeZone: 'UTC' };
-      const yOpts = { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' };
-      return `${da.toLocaleDateString('en-US', opts)} – ${db.toLocaleDateString('en-US', yOpts)}`;
-    }
-    // Whole counts — visits, gallons, entries.
-    function fmtCount(n) {
-      const v = Number(n);
-      if (!isFinite(v)) return '—';
-      return Math.round(v).toLocaleString('en-US');
-    }
-
-    function renderProjectRow(p) {
-      const progressPct = Math.max(0, Math.min(100, Number(p.progressPct) || 0));
-
-      // Variance: + = under bid (green), − = over bid (red)
-      let varCell;
-      if (!p.bid) {
-        varCell = `<td class="col-num v-mute">—</td>`;
-      } else if (p.variance >= 0) {
-        varCell = `<td class="col-num v-variance-under">${esc(fmtMoney(p.variance))} <span class="v-profit-pct">under</span></td>`;
-      } else {
-        varCell = `<td class="col-num v-variance-over">${esc(fmtMoney(Math.abs(p.variance)))} <span class="v-profit-pct">over</span></td>`;
-      }
-
-      // Off-bid flag: part of Actual is booked under codes that aren't on the
-      // bid, so it's counted in Actual but not attributed to any bid item (and
-      // therefore not reflected in Projected). Surface a ⚠ with the amount +
-      // offending codes so the drift is visible and can be cleaned up.
-      let offBidFlag = '';
-      const offBid = Number(p.offBid) || 0;
-      if (offBid > 0.005) {
-        const list  = Array.isArray(p.offBidCodes) ? p.offBidCodes : [];
-        const lines = list.slice(0, 8)
-          .map(c => `  ${c.cost_code || '(blank)'}${c.sub_code ? ' / ' + c.sub_code : ''}: ${fmtMoney(c.actual)}`)
-          .join('\n');
-        const more  = list.length > 8 ? `\n  …and ${list.length - 8} more` : '';
-        const title = `${fmtMoney(offBid)} of Actual is logged under codes not on the bid — counted in Actual but not tied to any bid item (so not in Projected):\n${lines}${more}`;
-        offBidFlag  = `<div class="offbid-flag" title="${esc(title)}">⚠ ${esc(fmtMoney(offBid))} off-bid</div>`;
-      }
-
-      // Sub-line under the project name: job number, client, project manager —
-      // the same line the division tables carry.
-      const metaBits = [p.jobNumber, p.client].filter(Boolean).map(esc);
-      if (p.pm) metaBits.push('PM: ' + esc(p.pm));
-      const meta = metaBits.join(' · ');
-
-      // A bid line flagged At Risk or On Hold outranks the project's own status:
-      // it is the thing that needs someone to look at it.
-      let statusCell;
-      if (p.atRisk > 0) {
-        statusCell = `<span class="pstatus tone-red" style="font-weight: 600;">⚠ ${p.atRisk} At Risk</span>`;
-      } else if (p.onHold > 0) {
-        statusCell = `<span class="pstatus tone-amber" style="font-weight: 600;">◼ ${p.onHold} On Hold</span>`;
-      } else if (p.status) {
-        statusCell = `<span class="pstatus tone-${STATUS_TONES[p.status] || 'mute'}">${esc(p.status)}</span>`;
-      } else {
-        statusCell = '<span class="pstatus tone-mute">—</span>';
-      }
-
-      // Deadline note, shown only when it is close enough to matter.
-      let deadline = '';
-      if (p.daysLeft != null) {
-        if (p.daysLeft < 0) {
-          deadline = `<div class="offbid-flag tone-red">${Math.abs(p.daysLeft)}d overdue</div>`;
-        } else if (p.daysLeft <= 14) {
-          deadline = `<div class="offbid-flag tone-amber">${p.daysLeft}d left</div>`;
-        }
-      }
-
-      return `
-        <tr>
-          <td>
-            <div class="pname">
-              <span class="pname-main">${esc(p.name)}</span>
-              ${meta ? `<span class="pname-sub">${meta}</span>` : ''}
-            </div>
-          </td>
-          <td>${statusCell}${deadline}</td>
-          <td>
-            <div class="pprogress">
-              <div class="pprogress-track">
-                <div class="pprogress-fill" style="width: ${progressPct}%; background: ${toneColor(p.progressTone)};"></div>
-              </div>
-              <span class="pprogress-pct">${progressPct}%</span>
-            </div>
-          </td>
-          <td class="col-num v-contract">${esc(fmtMoney(p.contract, { zeroDash: true }))}</td>
-          <td class="col-num v-bid">${esc(fmtMoney(p.bid,      { zeroDash: true }))}</td>
-          <td class="col-num v-actual">${esc(fmtMoney(p.actual, { zeroDash: true }))}${offBidFlag}</td>
-          ${varCell}
-          <td class="col-num tone-${esc(p.projectedTone || 'plain')}">${esc(fmtMoney(p.projected, { zeroDash: true }))}</td>
-          ${profitCell(p.profit, p.profitPct)}
-          ${profitCell(p.gpEarned, p.gpEarnedPct)}
-          <td class="${p.pinned ? 'pstar' : 'pstar off'}">${p.pinned ? '★' : '☆'}</td>
-        </tr>
-      `;
-    }
-
-    // ── Division portfolio sections ──
-    // One per job-running division, laid out like that division's home page:
-    // the metric strip, then the project table. The executive report and the
-    // division page are the same view of the same numbers, which is what makes
-    // a figure here traceable without translation.
-    const DIVISION_PAGES = {
-      turf:   { href: 'tracker.html',          label: 'Turf'   },
-      paving: { href: 'paving.html',           label: 'Paving' },
-      kiewit: { href: 'kiewit-pinetree.html',  label: 'Kiewit' },
-    };
-
-    function renderMetricStrip(metrics) {
-      if (!metrics.length) return '';
-      return `<div class="metric-strip">${metrics.map(m => `
-        <div class="metric-item">
-          <span class="metric-label">${esc(m.label)}</span>
-          <span class="metric-value tone-${esc(m.tone || 'plain')}">${esc(m.value)}</span>
-          <span class="metric-sub">${esc(m.sub || '')}</span>
-        </div>`).join('')}</div>`;
-    }
-
-    // Section chrome every division shares: its accent dot, name, status pill,
-    // sub-line, and its own PDF button — then the metric strip and whatever
-    // table that division's page puts under it.
-    function renderDivisionSection(d, opts) {
-      const id = 'portfolio-' + d.key;
-      return `
-        <div class="section division-section page-break" id="${id}"
-             data-section-name="${esc(d.name)}" style="--accent: ${esc(d.accent || '#666')};">
-          <div class="section-head section-head-projects">
-            <div class="section-head-text">
-              <div class="section-title">
-                <span class="div-dot"></span>${esc(d.name)}
-                <span class="div-status status-${esc(d.statusKind || 'mute')}">${esc(d.status || '—')}</span>
-              </div>
-              <div class="section-sub">${esc(opts.sub || '')}</div>
-            </div>
-            <button class="btn section-action-btn" onclick="printSection('${id}')" title="Print just this division">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                <polyline points="7 10 12 15 17 10"/>
-                <line x1="12" y1="15" x2="12" y2="3"/>
-              </svg>
-              PDF
-            </button>
-          </div>
-          ${renderMetricStrip(Array.isArray(d.metrics) ? d.metrics : [])}
-          ${opts.extra || ''}
-          ${opts.body || ''}
-        </div>
-      `;
-    }
-
-    function renderPortfolioSection(d, extraHTML) {
-      const page  = DIVISION_PAGES[d.key] || null;
-      const rows  = Array.isArray(d.rows) ? d.rows : [];
-      const parts = [];
-      if (d.pinned) parts.push(`${d.pinned} pinned`);
-      if (d.recent) parts.push(`${d.recent} most recent`);
-      const sub = d.error
-        ? 'Could not load this division'
-        : (d.total
-            ? `${parts.join(' · ') || `${rows.length} shown`} of ${d.total} project${d.total === 1 ? '' : 's'}`
-            : 'No projects');
-
-      const body = rows.length ? `
-        <div class="ptable-wrap">
-          <table class="ptable">
-            <thead>
-              <tr>
-                <th>Project</th>
-                <th>Status</th>
-                <th>Progress</th>
-                <th class="col-num">Contract Value</th>
-                <th class="col-num">Bid Budget</th>
-                <th class="col-num">Actual</th>
-                <th class="col-num">Variance</th>
-                <th class="col-num">Projected Cost</th>
-                <th class="col-num">Projected Profit</th>
-                <th class="col-num" title="Contract earned so far (cost to date ÷ projected cost) less cost to date. Contract minus final cost once the job is complete.">GP Earned to Date</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>${rows.map(renderProjectRow).join('')}</tbody>
-          </table>
-        </div>
-        ${d.hidden > 0 && page
-          ? `<p class="ptable-more">${d.hidden} more — <a href="${page.href}">View all in ${esc(page.label)}</a></p>`
-          : ''}`
-        : `<div class="section-empty">${d.error
-              ? 'This division\'s projects could not be loaded.'
-              : 'No projects in this division yet.'}</div>`;
-
-      return renderDivisionSection(d, { sub, body, extra: extraHTML });
-    }
-
-    // ── Quarry ──
-    // Mirrors the Quarry page: its eight Home KPIs across the strip, then the
-    // Analytics tab's "Performance by Location" table — the pits are what a
-    // quarry has instead of projects, so they are the rows.
-    function renderQuarrySection(d) {
-      const rows  = Array.isArray(d.rows) ? d.rows : [];
-      const total = d.total || null;
-      const sub   = d.entryCount
-        ? `${fmtCount(d.entryCount)} entr${d.entryCount === 1 ? 'y' : 'ies'} for ${esc(d.year || '')}`
-        : 'Add entries on Daily, Crushing or Sales to populate this section';
-
-      // Margin carries its percentage the way the pit cards do.
-      const marginCell = r => {
-        if (r.margin == null) return '<td class="col-num v-mute">—</td>';
-        const cls = r.margin >= 0 ? 'v-profit-pos' : 'v-profit-neg';
-        const pct = r.marginPct != null
-          ? ` <span class="v-profit-pct">(${r.marginPct < 0 ? '−' : ''}${Math.abs(r.marginPct).toFixed(1)}%)</span>`
-          : '';
-        return `<td class="col-num ${cls}">${esc(fmtMoney(r.margin))}${pct}</td>`;
-      };
-
-      const row = (r, isTotal) => `
-        <tr${isTotal ? ' class="ptable-total"' : ''}>
-          <td>
-            <div class="pname">
-              <span class="pname-main">${esc(r.name)}</span>
-              ${r.meta ? `<span class="pname-sub">${esc(r.meta)}</span>` : ''}
-            </div>
-          </td>
-          <td class="col-num v-contract">${esc(fmtMoney(r.sales))}</td>
-          <td class="col-num tone-amber">${esc(fmtMoney(r.cost))}</td>
-          ${marginCell(r)}
-          <td class="col-num v-actual">${esc(fmtTons(r.tonsSold))}</td>
-          <td class="col-num ${r.costPerTonSold == null ? 'v-mute' : 'tone-amber'}">${esc(r.costPerTonSold == null ? '—' : fmtMoney(r.costPerTonSold))}</td>
-          <td class="col-num ${r.costPerTon == null ? 'v-mute' : 'tone-amber'}">${esc(r.costPerTon == null ? '—' : fmtMoney(r.costPerTon))}</td>
-          <td class="col-num v-actual">${esc(fmtTons(r.tonsCrushed))}</td>
-          <td class="col-num ${r.lossPct == null ? 'v-mute' : 'tone-red'}">${esc(r.lossPct == null ? '—' : r.lossPct.toFixed(1) + '%')}</td>
-          <td class="col-num ${r.finalScreenTons == null ? 'v-mute' : 'v-bid'}">${esc(r.finalScreenTons == null ? '—' : fmtTons(r.finalScreenTons))}</td>
-          <td class="col-num v-mute">${esc(fmtTons(r.hours))}</td>
-        </tr>`;
-
-      const body = rows.length ? `
-        <div class="ptable-wrap">
-          <table class="ptable">
-            <thead>
-              <tr>
-                <th>Location</th>
-                <th class="col-num">Sales</th>
-                <th class="col-num">Cost</th>
-                <th class="col-num">Margin</th>
-                <th class="col-num">Tons Sold</th>
-                <th class="col-num" title="Total pit cost (daily + crushing) divided by tons sold.">Cost / Ton Sold</th>
-                <th class="col-num" title="Crushing cost divided by tons crushed — the production cost.">Cost / Ton (Prod.)</th>
-                <th class="col-num">Tons Crushed</th>
-                <th class="col-num" title="Share of tonnage fed to the jaw crusher that does not reach the final screen.">Loss %</th>
-                <th class="col-num">Final Screen Tons</th>
-                <th class="col-num">Hours</th>
-              </tr>
-            </thead>
-            <tbody>${rows.map(r => row(r, false)).join('')}</tbody>
-            ${total ? `<tfoot>${row(total, true)}</tfoot>` : ''}
-          </table>
-        </div>`
-        : `<div class="section-empty">No quarry activity recorded for ${esc(d.year || 'this year')}.</div>`;
-
-      return renderDivisionSection(d, { sub, body });
-    }
-
-    // ── Dust Control ──
-    // Mirrors the Dust Control home dashboard: its year-to-date KPIs plus the
-    // invoice picture across the strip, then its Top Customers ranking widened
-    // into a table. Customers are the unit of work here, so they are the rows.
-    // Dust Control bills off three books — Dust Control Tracking, Other Billing
-    // and EES Other — and payroll posts an approved haul into exactly one of
-    // them. Revenue is their sum; almost nothing else is, because they measure
-    // in different units and only the first carries invoice dates. So the strip
-    // above reports the total and this block reports the composition: what each
-    // book billed, in its own measures, and what its invoice regime actually is.
-    // Without it the reader has a blended number and no way to question it.
-    function renderDustBooks(d) {
-      const books = Array.isArray(d.books) ? d.books : [];
-      if (!books.length) return '';
-      const total = books.reduce((n, b) => n + (Number(b.revenue) || 0), 0);
-      const lines = books.reduce((n, b) => n + (Number(b.lines) || 0), 0);
-      // A book that could not be read makes every total on this page smaller
-      // than the truth while looking exactly like a real one, so it is called
-      // out above the numbers rather than under them.
-      const warn = (Array.isArray(d.unavailable) && d.unavailable.length)
-        ? `<div class="dust-book-warn">Could not read ${d.unavailable.map(esc).join(' and ')} —
-             the figures on this page exclude ${d.unavailable.length === 1 ? 'it' : 'them'}.</div>`
-        : '';
-      const untracked = (d.invoices && d.invoices.untracked) || null;
-      const unpriced  = d.unpriced || null;
-      const notes = [
-        untracked && untracked.amount
-          ? `${fmtMoney(untracked.amount)} of this revenue has no dust-side invoice state, so it never
-             appears in Overdue, Unpaid or Paid however long it goes uncollected.`
-          : '',
-        unpriced && unpriced.count
-          ? `${fmtCount(unpriced.count)} line${unpriced.count === 1 ? '' : 's'} record work at no price —
-             they total $0 and are not revenue until somebody rates them.`
-          : '',
-      ].filter(Boolean);
-
-      return `
-        ${warn}
-        <div class="ptable-wrap dust-books">
-          <table class="ptable">
-            <thead>
-              <tr>
-                <th>Billing book</th>
-                <th class="col-num">Lines</th>
-                <th class="col-num">Revenue</th>
-                <th class="col-num">Share</th>
-                <th>Volume</th>
-                <th>Hours</th>
-                <th>Invoicing</th>
-              </tr>
-            </thead>
-            <tbody>${books.map(b => `
-              <tr${b.available ? '' : ' class="dust-book-out"'}>
-                <td><div class="pname"><span class="pname-main">${esc(b.label)}</span></div></td>
-                <td class="col-num v-actual">${b.available ? esc(fmtCount(b.lines)) : '—'}</td>
-                <td class="col-num v-contract">${b.available ? esc(fmtMoney(b.revenue, { zeroDash: true })) : '—'}</td>
-                <td class="col-num v-mute">${b.available && total > 0.005
-                    ? esc((100 * b.revenue / total).toFixed(0) + '%') : '—'}</td>
-                <td class="v-mute">${b.available ? esc(b.volume || '—') : 'unavailable'}</td>
-                <td class="v-mute">${b.available ? esc(b.hoursText || '—') : '—'}</td>
-                <td class="v-mute">${esc(b.ar)}</td>
-              </tr>`).join('')}</tbody>
-            <tfoot>
-              <tr>
-                <td>Division</td>
-                <td class="col-num v-actual">${esc(fmtCount(lines))}</td>
-                <td class="col-num v-contract">${esc(fmtMoney(total, { zeroDash: true }))}</td>
-                <td class="col-num v-mute">100%</td>
-                <td class="v-mute" title="The three books measure different things — UB applied, quantity delivered, hours worked — so there is no division total.">—</td>
-                <td class="v-mute" title="Field hours, trucking hours and EES hours are three different measures.">—</td>
-                <td></td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-        ${notes.length ? `<div class="dust-book-note">${notes.map(n => `<div>${n}</div>`).join('')}</div>` : ''}`;
-    }
-
-    function renderDustSection(d) {
-      const rows = Array.isArray(d.rows) ? d.rows : [];
-      const sub  = rows.length
-        ? `${fmtCount(rows.length)} customer${rows.length === 1 ? '' : 's'} · ${esc(d.year || '')} year to date`
-        : 'No dust control jobs recorded this year';
-
-      const body = rows.length ? `
-        <div class="ptable-wrap">
-          <table class="ptable">
-            <thead>
-              <tr>
-                <th>Customer</th>
-                <th class="col-num">Visits</th>
-                <th class="col-num">Gallons</th>
-                <th class="col-num">Hours</th>
-                <th class="col-num">Revenue</th>
-                <th class="col-num">Avg / Visit</th>
-                <th class="col-num" title="Invoiced, unpaid, and older than 45 days. Dust Control Tracking only — it is the one book that carries invoice dates.">Overdue</th>
-                <th class="col-num" title="Invoiced or awaiting invoice, not yet paid. Dust Control Tracking only.">Unpaid</th>
-                <th class="col-num" title="Dust Control Tracking only.">Paid</th>
-                <th class="col-num" title="Billed off Other Billing or EES Other, which carry no invoice dates — so this money never ages into Overdue, Unpaid or Paid. Overdue + Unpaid + Paid + Untracked = Revenue.">Untracked</th>
-              </tr>
-            </thead>
-            <tbody>${rows.map(r => `
-              <tr>
-                <td>
-                  <div class="pname">
-                    <span class="pname-main">${esc(r.name)}</span>
-                    ${(r.meta || r.lastVisit)
-                      ? `<span class="pname-sub">${[r.meta, r.lastVisit ? `last visit ${r.lastVisit}` : '']
-                          .filter(Boolean).map(esc).join(' · ')}</span>`
-                      : ''}
-                  </div>
-                </td>
-                <td class="col-num v-actual">${esc(fmtCount(r.visits))}</td>
-                <td class="col-num tone-blue">${esc(fmtCount(r.gallons))}</td>
-                <td class="col-num v-mute">${esc(Number(r.hours || 0).toFixed(1))}</td>
-                <td class="col-num v-contract" title="${esc([
-                    `Dust Control Tracking ${fmtMoney(r.revenueTracking || 0)}`,
-                    r.revenueOther ? `Other Billing ${fmtMoney(r.revenueOther)}` : '',
-                    r.revenueEes   ? `EES Other ${fmtMoney(r.revenueEes)}` : '',
-                  ].filter(Boolean).join(' · '))}">${esc(fmtMoney(r.revenue, { zeroDash: true }))}</td>
-                <td class="col-num v-mute">${esc(fmtMoney(r.avgPerVisit, { zeroDash: true }))}</td>
-                <td class="col-num ${r.overdue > 0.005 ? 'v-profit-neg' : 'v-mute'}">${esc(fmtMoney(r.overdue, { zeroDash: true }))}</td>
-                <td class="col-num ${r.unpaid  > 0.005 ? 'tone-amber'   : 'v-mute'}">${esc(fmtMoney(r.unpaid,  { zeroDash: true }))}</td>
-                <td class="col-num ${r.paid    > 0.005 ? 'v-profit-pos' : 'v-mute'}">${esc(fmtMoney(r.paid,    { zeroDash: true }))}</td>
-                <td class="col-num ${r.untracked > 0.005 ? 'tone-blue' : 'v-mute'}">${esc(fmtMoney(r.untracked, { zeroDash: true }))}</td>
-              </tr>`).join('')}</tbody>
-          </table>
-        </div>`
-        : `<div class="section-empty">No dust control jobs recorded for ${esc(d.year || 'this year')}.</div>`;
-
-      return renderDivisionSection(d, { sub, body, extra: renderDustBooks(d) });
-    }
-
-    // ── Trucking ──
-    // Mirrors the Trucking dashboard's YTD Overview and the Financials sub-tab's
-    // averages across the strip, then the Customer Data sub-tab's per-customer
-    // aggregation as the table — widened with the invoice state, because the
-    // money is only half the question once a haul is done.
-    function renderTruckingSection(d) {
-      const rows = Array.isArray(d.rows) ? d.rows : [];
-      const sub  = d.entryCount
-        ? `${fmtCount(d.entryCount)} entr${d.entryCount === 1 ? 'y' : 'ies'} for ${esc(d.year || '')}`
-        : 'No hauls recorded';
-
-      const body = rows.length ? `
-        <div class="ptable-wrap">
-          <table class="ptable">
-            <thead>
-              <tr>
-                <th>Customer</th>
-                <th class="col-num">Entries</th>
-                <th class="col-num">Hours</th>
-                <th class="col-num">Revenue</th>
-                <th class="col-num" title="Revenue divided by hours — what the work billed at, on average.">Avg / Hr</th>
-                <th class="col-num" title="Billable and not yet invoiced.">To Invoice</th>
-                <th class="col-num" title="Invoiced and not yet paid.">Awaiting Payment</th>
-                <th class="col-num">Paid</th>
-              </tr>
-            </thead>
-            <tbody>${rows.map(r => `
-              <tr>
-                <td>
-                  <div class="pname">
-                    <span class="pname-main">${esc(r.name)}</span>
-                    ${r.meta ? `<span class="pname-sub">${esc(r.meta)}</span>` : ''}
-                  </div>
-                </td>
-                <td class="col-num v-actual">${esc(fmtCount(r.entries))}</td>
-                <td class="col-num v-mute">${esc(Number(r.hours || 0).toFixed(1))}</td>
-                <td class="col-num v-contract">${esc(fmtMoney(r.revenue, { zeroDash: true }))}</td>
-                <td class="col-num v-mute">${esc(fmtMoney(r.avgHaulFee, { zeroDash: true }))}</td>
-                <td class="col-num ${r.uninvoiced > 0.005 ? 'v-profit-neg' : 'v-mute'}">${esc(fmtMoney(r.uninvoiced, { zeroDash: true }))}</td>
-                <td class="col-num ${r.awaiting   > 0.005 ? 'tone-amber'   : 'v-mute'}">${esc(fmtMoney(r.awaiting,   { zeroDash: true }))}</td>
-                <td class="col-num ${r.paid       > 0.005 ? 'v-profit-pos' : 'v-mute'}">${esc(fmtMoney(r.paid,       { zeroDash: true }))}</td>
-              </tr>`).join('')}</tbody>
-          </table>
-        </div>`
-        : `<div class="section-empty">No hauls recorded for ${esc(d.year || 'this year')}.</div>`;
-
-      return renderDivisionSection(d, { sub, body });
-    }
-
-    // ── Intercompany Billing ──
-    // Mirrors the Intercompany dashboard: its six KPIs plus the two halves of
-    // "outstanding" across the strip, then its Top Companies list as a table.
-    // Intercompany and customer revenue sit side by side on purpose — they are
-    // two different prices for the same work, and the gap is the point.
-    function renderIcSection(d) {
-      const rows  = Array.isArray(d.rows) ? d.rows : [];
-      const total = d.total || null;
-      const bits  = [];
-      if (d.entryCount) bits.push(`${fmtCount(d.entryCount)} entr${d.entryCount === 1 ? 'y' : 'ies'} for ${d.year || ''}`);
-      if (d.duplicates > 0) bits.push(`${fmtCount(d.duplicates)} duplicate${d.duplicates === 1 ? '' : 's'} collapsed`);
-      const sub = bits.length ? bits.join(' · ') : 'No billing entries';
-
-      const row = (r, isTotal) => `
-        <tr${isTotal ? ' class="ptable-total"' : ''}>
-          <td>
-            <div class="pname">
-              <span class="pname-main">${esc(r.name)}</span>
-              ${r.meta ? `<span class="pname-sub">${esc(r.meta)}</span>` : ''}
-            </div>
-          </td>
-          <td class="col-num v-mute">${esc(fmtCount(r.hours))}</td>
-          <td class="col-num tone-red">${esc(fmtMoney(r.truckIc, { zeroDash: true }))}</td>
-          <td class="col-num tone-amber">${esc(fmtMoney(r.dustIc, { zeroDash: true }))}</td>
-          <td class="col-num v-actual">${esc(fmtMoney(r.ic, { zeroDash: true }))}</td>
-          <td class="col-num v-contract">${esc(fmtMoney(r.revenue, { zeroDash: true }))}</td>
-          <td class="col-num ${r.notInvoiced     > 0.005 ? 'v-profit-neg' : 'v-mute'}">${esc(fmtMoney(r.notInvoiced,     { zeroDash: true }))}</td>
-          <td class="col-num ${r.awaitingPayment > 0.005 ? 'tone-amber'   : 'v-mute'}">${esc(fmtMoney(r.awaitingPayment, { zeroDash: true }))}</td>
-          <td class="col-num ${r.paid            > 0.005 ? 'v-profit-pos' : 'v-mute'}">${esc(fmtMoney(r.paid,            { zeroDash: true }))}</td>
-        </tr>`;
-
-      const body = rows.length ? `
-        <div class="ptable-wrap">
-          <table class="ptable">
-            <thead>
-              <tr>
-                <th>Company</th>
-                <th class="col-num">Hours</th>
-                <th class="col-num">Trucking IC</th>
-                <th class="col-num">Dust IC</th>
-                <th class="col-num">Total IC</th>
-                <th class="col-num" title="What the end customer is billed, at customer rates.">Customer Revenue</th>
-                <th class="col-num" title="Billable intercompany work with no invoice sent.">Not Invoiced</th>
-                <th class="col-num" title="Invoiced with no payment recorded.">Awaiting Payment</th>
-                <th class="col-num">Paid</th>
-              </tr>
-            </thead>
-            <tbody>${rows.map(r => row(r, false)).join('')}</tbody>
-            ${total ? `<tfoot>${row(total, true)}</tfoot>` : ''}
-          </table>
-        </div>`
-        : `<div class="section-empty">No intercompany billing entries for ${esc(d.year || 'this year')}.</div>`;
-
-      return renderDivisionSection(d, { sub, body });
-    }
-
-    function renderReport(data) {
-      renderPortfolios({
-        portfolios: Array.isArray(data.portfolios) ? data.portfolios : [],
-        inventory:  Array.isArray(data.inventory)  ? data.inventory  : [],
-        quarry:       data.quarry       || null,
-        dust:         data.dust         || null,
-        trucking:     data.trucking     || null,
-        intercompany: data.intercompany || null,
-        payroll:      data.payroll      || null,
-        safety:       data.safety       || null,
-      });
-    }
-
-    // One section per division, in the order the report reads: the job-running
-    // divisions first, then the service divisions, then Payroll. Each is shaped
-    // like its own page. Rubber inventory rides along inside the Turf section,
-    // which is where it lives on the division page too — and it means a
-    // Turf-only PDF still carries the stock counts.
-    function renderPortfolios(data) {
-      const wrap = document.getElementById('portfolioSections');
-      if (!wrap) return;
-      wrap.innerHTML = [
-        ...data.portfolios.map(d => renderPortfolioSection(
-          d,
-          d.key === 'turf' ? renderRubberInventory(data.inventory) : '',
-        )),
-        data.quarry       ? renderQuarrySection(data.quarry)        : '',
-        data.dust         ? renderDustSection(data.dust)            : '',
-        data.trucking     ? renderTruckingSection(data.trucking)    : '',
-        data.intercompany ? renderIcSection(data.intercompany)      : '',
-        data.payroll      ? renderPayrollSection(data.payroll)      : '',
-        data.safety       ? renderSafetySection(data.safety)        : '',
-      ].join('');
-    }
-
-    // ── Safety Sign-Off ──
-    // The week's Safety Center document: who has signed it and when, then who
-    // has not. Signed first, earliest signature at the top, so the list reads
-    // in the order the crew signed; the outstanding names follow alphabetically.
-    function fmtSignedAt(iso) {
-      if (!iso) return '—';
-      const d = new Date(iso);
-      if (isNaN(d.getTime())) return '—';
-      return d.toLocaleString('en-US', {
-        weekday: 'short', month: 'short', day: 'numeric',
-        hour: 'numeric', minute: '2-digit',
-      });
-    }
-
-    function fmtWeekOf(ymd) {
-      const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-      if (!m) return '';
-      return new Date(+m[1], +m[2] - 1, +m[3])
-        .toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    }
-
-    function renderSafetySection(d) {
-      const docs = Array.isArray(d.documents) ? d.documents : [];
-      if (!docs.length) {
-        return renderDivisionSection(d, {
-          sub: `Week of ${fmtWeekOf(d.weekOf)} · no safety document posted`,
-          body: '<div class="section-empty">No document has been posted in the Safety Center yet.</div>',
-        });
-      }
-
-      const sub = (d.isCurrentWeek ? '' : 'Nothing posted this week — showing the latest document · ')
-        + docs.map(doc => `${doc.title} (week of ${fmtWeekOf(doc.weekOf)})`).join(' · ');
-
-      const table = doc => {
-        const signed = (doc.signed || []).map(s => {
-          // The typed name is the signature; the login rides underneath so it
-          // can be matched against the "not signed" names below.
-          const meta = [
-            s.fullName && s.username && s.fullName !== s.username ? s.username : '',
-            s.onRoster ? '' : 'not on the signing roster',
-          ].filter(Boolean).join(' · ');
-          return `
-          <tr>
-            <td>
-              <div class="pname">
-                <span class="pname-main">${esc(s.fullName || s.username)}</span>
-                ${meta ? `<span class="pname-sub">${esc(meta)}</span>` : ''}
-              </div>
-            </td>
-            <td><span class="pstatus tone-green">Signed</span></td>
-            <td class="v-actual">${esc(fmtSignedAt(s.signedAt))}</td>
-          </tr>`;
-        }).join('');
-        const notSigned = (doc.notSigned || []).map(n => `
-          <tr>
-            <td><div class="pname"><span class="pname-main">${esc(n.username)}</span></div></td>
-            <td><span class="pstatus tone-red">Not signed</span></td>
-            <td class="v-mute">—</td>
-          </tr>`).join('');
-        const heading = docs.length > 1 ? `<div class="inv-head">${esc(doc.title)}</div>` : '';
-        return signed || notSigned ? `
-          ${heading}
-          <div class="ptable-wrap">
-            <table class="ptable">
-              <thead>
-                <tr><th>Name</th><th>Status</th><th>Signed At</th></tr>
-              </thead>
-              <tbody>${signed}${notSigned}</tbody>
-            </table>
-          </div>`
-          : `${heading}<div class="section-empty">Nobody is assigned to sign in the Safety Center.</div>`;
-      };
-
-      return renderDivisionSection(d, { sub, body: docs.map(table).join('') });
-    }
-
-    // ── Payroll ──
-    // Mirrors the Payroll page's Reports tab: its Hours Report totals across the
-    // strip, then its per-employee table, seventeen columns and a totals row. The
-    // travel split, the prevailing/standard split and the regular/overtime split
-    // are the point — a single "total hours" figure cannot tell payroll what
-    // rate anything is paid at, and overtime is not the period's hours minus 40.
-    function renderPayrollSection(d) {
-      const rows  = Array.isArray(d.rows) ? d.rows : [];
-      const total = d.total || null;
-      const sub   = rows.length
-        ? `${fmtPeriod(d.periodStart, d.periodEnd)} · ${fmtCount(rows.length)} employee${rows.length === 1 ? '' : 's'} · ${fmtHours(total ? total.totalHours : 0)} total hours`
-        : `${fmtPeriod(d.periodStart, d.periodEnd)} · no submitted timesheets`;
-
-      // Time off, as HOURS rather than a count of requests — an approved day
-      // off is a full paid day, and "2 approved" left the sixteen hours to be
-      // remembered. Pending days pay nothing until a supervisor signs them off,
-      // so they stay out of the figure and are named in the tooltip instead.
-      // Mirrors the Payroll page's timeOffCellHtml.
-      const timeOffTitle = r => {
-        const days = n => `${n} day${n === 1 ? '' : 's'}`;
-        // Not "8.00 h each": half days can be filed, and a total and a count
-        // cannot tell 4 + 12 from 8 + 8. The Payroll page's per-entry
-        // breakdown is where each day's own hours are.
-        const bits = [r.approvedOff
-          ? `${days(r.approvedOff)} off, approved — ${fmtHours(r.offHours || 0)} h in all`
-          : 'No approved time off'];
-        if (r.pendingOff) {
-          bits.push(`${days(r.pendingOff)} still pending approval — ${fmtHours(r.pendingOffHours || 0)} h more once signed off, not counted here`);
-        }
-        bits.push('Paid leave is not hours worked: none of it counts toward the 40, and none of it is prevailing');
-        return bits.join('. ');
-      };
-      const statusCell = r => r.hasPending
-        ? `<span class="pstatus tone-amber">${esc(fmtHours(r.pendingHours))} h pending</span>`
-        : `<span class="pstatus tone-green">All approved</span>`;
-
-      const row = (r, isTotal) => `
-        <tr${isTotal ? ' class="ptable-total"' : ''}>
-          <td>
-            <div class="pname">
-              <span class="pname-main">${esc(r.name)}</span>
-              ${r.meta ? `<span class="pname-sub">${esc(r.meta)}</span>` : ''}
-            </div>
-          </td>
-          <td class="col-num v-actual">${esc(fmtHours(r.workHours - (r.truckHours || 0)))}</td>
-          <td class="col-num ${r.truckHours > 0.001 ? 'tone-violet' : 'v-mute'}">${esc(fmtHours(r.truckHours || 0))}</td>
-          <td class="col-num v-mute">${esc(fmtHours(r.travelToSite))}</td>
-          <td class="col-num v-mute">${esc(fmtHours(r.travelToShop))}</td>
-          <td class="col-num v-mute">${esc(fmtHours(r.travelHours))}</td>
-          <td class="col-num v-profit-pos">${esc(fmtHours(r.totalHours))}</td>
-          <td class="col-num v-actual">${esc(fmtHours(r.regHours))}</td>
-          <td class="col-num ${r.otHours > 0.001 ? 'tone-amber' : 'v-mute'}">${esc(fmtHours(r.otHours))}</td>
-          <td class="col-num ${r.pwHours > 0.001 ? 'tone-amber' : 'v-mute'}">${esc(fmtHours(r.pwHours))}</td>
-          <td class="col-num ${r.otPwHours > 0.001 ? 'tone-amber' : 'v-mute'}">${esc(fmtHours(r.otPwHours))}</td>
-          <td class="col-num v-actual">${esc(fmtHours(r.stdHours))}</td>
-          <td class="col-num ${r.pendingHours > 0.001 ? 'tone-amber' : 'v-mute'}">${esc(fmtHours(r.pendingHours))}</td>
-          <td class="col-num ${r.approvedHours > 0.001 ? 'v-profit-pos' : 'v-mute'}">${esc(fmtHours(r.approvedHours))}</td>
-          <td class="col-num ${r.offHours > 0.001 ? 'tone-teal' : 'v-mute'}" title="${esc(timeOffTitle(r))}">${esc(fmtHours(r.offHours || 0))}</td>
-          <td class="col-num v-profit-pos">${esc(fmtHours(r.totalPaidHours != null ? r.totalPaidHours : r.totalHours))}</td>
-          <td>${statusCell(r)}</td>
-        </tr>`;
-
-      const body = rows.length ? `
-        <div class="ptable-wrap">
-          <table class="ptable">
-            <thead>
-              <tr>
-                <th>Employee</th>
-                <th class="col-num" title="Hours worked ON THE JOB — labour. Time in the truck is the Haul column beside this; the two add up to the hours worked.">Work Hrs</th>
-                <th class="col-num" title="Hours of the same day spent IN THE TRUCK — hauling on site or to &amp; from it. Paid either way; held apart because driving is not labour on the job. Not the prevailing split: a haul ON the site is driving and still prevailing.">Haul Hrs</th>
-                <th class="col-num" title="Timesheet field: Travel Time to Site">Travel to Site</th>
-                <th class="col-num" title="Timesheet field: Travel Time to Shop">Travel to Shop</th>
-                <th class="col-num" title="Travel to site + travel to shop">Travel</th>
-                <th class="col-num">Total</th>
-                <th class="col-num" title="Hours up to 40 in each Monday–Sunday week, added across the weeks in the period.">Reg Hrs</th>
-                <th class="col-num" title="Hours past 40 in a Monday–Sunday week. Counted one week at a time — the fortnight's hours are never added together to find it. Paid leave does not count toward the 40.">OT Hrs</th>
-                <th class="col-num" title="Work hours on prevailing-wage jobs. Travel is excluded — it is not paid at the prevailing rate.">Prevailing Hrs</th>
-                <th class="col-num" title="The prevailing-wage hours that fell in overtime — 1.5x the base rate plus the FULL fringe, the fringe never multiplied. Not the same money as standard overtime.">Prevailing OT</th>
-                <th class="col-num" title="Everything paid at the standard rate: work on non-prevailing jobs plus all travel time.">Standard Hrs</th>
-                <th class="col-num">Pending Hrs</th>
-                <th class="col-num">Approved Hrs</th>
-                <th class="col-num" title="Paid leave: every APPROVED day off in the period, at the hours the entry says — a half day is 4.00, and one that says nothing is a full 8.00. A day still waiting on a supervisor pays nothing yet. These hours are paid but never worked — they count toward no week's 40 and are never prevailing.">Time Off Hrs</th>
-                <th class="col-num" title="Total + Time Off Hrs — the hours the check is cut for. Total is the hours WORKED, which is what the regular/overtime split is measured against; this is that plus the approved leave.">Total Paid</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>${rows.map(r => row(r, false)).join('')}</tbody>
-            ${total ? `<tfoot>${row(total, true)}</tfoot>` : ''}
-          </table>
-        </div>`
-        : '<div class="section-empty">No submitted timesheets in this pay period.</div>';
-
-      return renderDivisionSection(d, { sub, body });
-    }
-
-    // Mirrors the home page's per-rubber-type stock cards so the executive
-    // report (and a Turf-only PDF) carries the same inventory snapshot.
-    // Returns HTML — the caller decides where it lands.
-    function renderRubberInventory(rows) {
-      if (!Array.isArray(rows) || !rows.length) return '';
-      const fmt = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
-      const cards = rows.map(r => {
-        const stock    = Number(r.in_stock) || 0;
-        const stockCls = stock <= 0 ? 'lo' : stock < 50 ? 'mid' : 'ok';
-        return `
-          <div class="inv-card">
-            <div class="inv-type">${esc(r.rubber_type)}</div>
-            <div class="inv-stock ${stockCls}">${fmt(stock)}</div>
-            <div class="inv-stock-lbl">bags in stock</div>
-            <div class="inv-meta">
-              <span>&#8679; ${fmt(r.produced)} produced</span>
-              <span>&#8681; ${fmt(r.used)} used</span>
-            </div>
-            <div class="inv-lbs">${fmt(r.lbs_total)} lbs total</div>
-          </div>
-        `;
-      }).join('');
-      return `
-        <div class="inv-head">Rubber Inventory</div>
-        <div class="inv-strip">${cards}</div>
-      `;
+    // The whole report, from what /api/executive/report sent.
+    function renderTiers(data) {
+      _execDivisions = Array.isArray(data && data.divisions) ? data.divisions : [];
+      const m = renderTierCards();
+      if (m) renderTierBar(m);
     }
 
     // ── Fetch ──
@@ -1782,7 +828,7 @@
         if (!data.ok) throw new Error(data.error || 'Report unavailable');
 
         setReportDate(data.generatedAt);
-        renderReport(data);
+        renderTiers(data);
 
         loadingEl.style.display = 'none';
         bodyEl.style.display    = '';
@@ -1797,10 +843,67 @@
     const _execBoot = loadReport();
 
     // ── Email Report ──
-    // Captures the sections the picker checked, as read on screen. The page's
-    // <style> blocks ride along with the CSS variables resolved to literal hex
-    // values, so email clients render the colours even when they strip
-    // <style>.
+    // The sections the picker checked, as read on screen, in ink on white:
+    // the email wraps them in .exec-light, the print palette, with the page's
+    // own <style> blocks, and the server prints that to the PDF it attaches.
+    // The period and what the tiers leave out ride above them, as the page
+    // shows them above its cards.
+    // Each tier's headline figures, for the body of the email: its tiles of
+    // these figures (data-f), named by the tier.
+    const EXEC_HEADLINES = {
+      completed:        ['contract', 'profit'],
+      in_progress:      ['contract', 'profit'],
+      awarded:          ['contract', 'profit'],
+      cost_booked:      ['total'],
+      invoiced_vs_cost: ['amount', 'diff'],
+    };
+    function emailSummary(sections) {
+      const out = [];
+      sections.forEach(el => {
+        const want = EXEC_HEADLINES[el.dataset.tier] || [];
+        const tier = sectionLabel(el);
+        want.forEach(f => {
+          const tile = el.querySelector(`.home-metric-item[data-f="${f}"]`);
+          if (!tile) return;
+          const label = (tile.querySelector('.home-metric-label')?.textContent || '').trim();
+          const value = (tile.querySelector('.home-metric-value')?.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!label || !value || value === '—') return;
+          const signed = f === 'profit' || f === 'diff';
+          const item = { label: label.toLowerCase().startsWith(tier.toLowerCase()) ? label : `${tier} · ${label}`, value };
+          if (signed) item.tone = value.startsWith('-') ? 'bad' : 'good';
+          out.push(item);
+        });
+      });
+      return out.slice(0, 12);
+    }
+
+    // The email body is read on white, and a mail client may drop the
+    // <style> it carries or read no CSS variable, so the print rules above do
+    // not reach it. The colours a tier sets on an element itself (the Home
+    // tab's few pale literals, and the card's --stage, which its headline
+    // figure reads) are written there in the ink the printout uses: the same
+    // pairs as those rules. The stripe and the division marks keep their own
+    // colours, as on paper. A tier set in a theme colour (var(--green)) takes
+    // the .exec-light palette.
+    const EMAIL_INK = {
+      '#86efac': '#15803d', '#34d399': '#047857', '#60a5fa': '#1d4ed8',
+      '#38bdf8': '#0369a1', '#a78bfa': '#6d28d9',
+    };
+    function inkForEmail(card) {
+      const ink   = c => EMAIL_INK[c.toLowerCase()] || c;
+      const stage = ((card.getAttribute('style') || '').match(/(?:^|;)\s*--stage\s*:\s*(#[0-9a-fA-F]{3,8})\b/) || [])[1];
+      [card, ...card.querySelectorAll('[style]')].forEach(node => {
+        const was = node.getAttribute('style') || '';
+        const now = was
+          .replace(/(^|;)(\s*)(color|--stage)(\s*:\s*)(#[0-9a-fA-F]{3,8})\b/g,
+            (m, at, sp, prop, colon, hex) => at + sp + prop + colon + ink(hex))
+          // For the clients that read no CSS variable: the card's own ink.
+          .replace(/(^|;)(\s*)color(\s*:\s*)var\(--stage\)/g,
+            (m, at, sp, colon) => (stage ? at + sp + 'color' + colon + ink(stage) : m));
+        if (now !== was) node.setAttribute('style', now);
+      });
+    }
+
     function emailExecutiveReport(picked) {
       if (typeof window.openReportEmailModal !== 'function') {
         alert('Email module is still loading — please try again in a moment.');
@@ -1819,76 +922,54 @@
         alert('There is nothing to email yet — the report has no sections.');
         return;
       }
-      // Resolve CSS variables to literal values so the email keeps colors
-      // even when the email client strips <style> tags.
-      const cs = getComputedStyle(document.documentElement);
-      const vars = ['--bg','--surface','--surface2','--text','--muted','--border','--green','--red','--amber','--blue'];
-      const resolved = vars
-        .map(v => `${v}: ${cs.getPropertyValue(v).trim()};`)
-        .join(' ');
       const styles = Array.from(document.querySelectorAll('style'))
         .map(s => s.innerHTML)
         .join('\n');
       const reportDate = document.getElementById('reportDate')?.textContent || '';
-      // Clone the captured sections so we can apply email-safe inline
-      // styles without mutating the live in-page report. The page CSS
-      // uses color:#fff for headings/names (dark theme), which becomes
-      // white-on-white on the email's light background — and selector
-      // specificity beats the wrapper's inline color. Forcing color via
-      // inline style on the clones guarantees the text shows up even
-      // when the email client strips <style> blocks.
-      const darkTextSel = '.pname-main, .pname-sub, .section-title, .page-title-h, .metric-value';
+      // The per-section PDF buttons are page controls, not report content.
       const clones = sections.map(el => {
         const clone = el.cloneNode(true);
-        // The per-division PDF buttons are page controls, not report content.
         clone.querySelectorAll('.section-action-btn').forEach(btn => btn.remove());
-        clone.querySelectorAll(darkTextSel).forEach(node => {
-          const isMuted = node.classList.contains('pname-sub');
-          // A tone class already carries its own colour; overriding it would
-          // flatten every metric to plain black.
-          if (node.className && /\btone-/.test(node.className)) return;
-          node.style.color = isMuted ? '#555' : '#111';
-        });
-        // Stack name + job-number vertically even when <style> is stripped
-        // (the on-page layout relies on flex column on .pname).
-        clone.querySelectorAll('.pname').forEach(node => { node.style.display = 'block'; });
-        clone.querySelectorAll('.pname-main, .pname-sub').forEach(node => { node.style.display = 'block'; });
+        clone.classList.remove('print-scope', 'print-omit');
+        inkForEmail(clone);
         return clone.outerHTML;
       });
       // A partial send says so, in the subject and above the report, so a
-      // recipient reading three divisions doesn't take it for the whole
-      // roll-up. The full report is left to read exactly as it did before.
+      // recipient reading two tiers doesn't take them for the whole roll-up.
+      // A period narrower than every year is named in the subject too.
       const names   = sections.map(sectionLabel);
       const partial = sections.length < all.length;
       const today   = new Date().toLocaleDateString();
+      const period  = _execPeriodLabel(_homePeriod);
+      const forPeriod = _homePeriod.year ? ` (${period})` : '';
       const subject = partial && names.length === 1
-        ? `Executive Report: ${names[0]} — ${today}`
+        ? `Executive Report: ${names[0]}${forPeriod} — ${today}`
         : partial
-          ? `Executive Report (${names.length} of ${all.length} sections) — ${today}`
-          : `Executive Report — ${today}`;
-      const scopeLine = partial
-        ? `<div style="font-size:0.72rem;color:#555;margin-bottom:1rem;">Sections included: ${esc(names.join(' · '))}</div>`
-        : '';
-
-      // Order matters: include the page's original <style> blocks first, then
-      // an override block that resolves :root CSS variables to literal hex
-      // values. This way email clients that respect <style> get the same
-      // theme variables (resolved values overriding the variables that
-      // would otherwise need :root to resolve). Email clients that strip
-      // <style> entirely fall back to plain text with the inline styles
-      // already present on most elements.
+          ? `Executive Report (${names.length} of ${all.length} sections)${forPeriod} — ${today}`
+          : `Executive Report${forPeriod} — ${today}`;
+      const line = html => `<div style="font-size:0.72rem;color:#555;margin-bottom:0.3rem;">${html}</div>`;
+      const notes = _execModel ? tierNotesHTML(_execModel) : '';
+      const legend = _execModel ? _execModel.divs.map(d =>
+        `<span style="display:inline-block;margin-right:1rem;"><span style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:0.4rem;background:${d.color};"></span>${esc(d.name)}</span>`).join('') : '';
       const wrapped = `
-<div style="background:#fff;color:#111;padding:1.5rem;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;">
-  <style>${styles}\n:root { ${resolved} }</style>
+<div class="exec-light" style="background:#fff;color:#111;padding:1.5rem;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;">
+  <style>${styles}</style>
   <div style="font-size:0.95rem;font-weight:700;margin-bottom:0.2rem;">Executive Report</div>
-  <div style="font-size:0.78rem;color:#555;margin-bottom:${scopeLine ? '0.3rem' : '1rem'};">${reportDate}</div>
-  ${scopeLine}
+  <div style="font-size:0.78rem;color:#555;margin-bottom:0.3rem;">${esc(reportDate)}</div>
+  ${line(`Period: ${esc(period)}`)}
+  ${partial ? line(`Sections included: ${esc(names.join(' · '))}`) : ''}
+  ${legend ? line(legend) : ''}
+  ${notes ? `<div class="tier-notes" style="font-size:0.72rem;color:#555;margin:0 0 0.8rem;">${notes}</div>` : '<div style="height:0.5rem"></div>'}
+  <div class="stage-stack">
   ${clones.join('\n')}
+  </div>
 </div>`;
+      const summary = emailSummary(sections);
       window.openReportEmailModal({
         reportType: 'executive',
         defaultSubject: subject,
         getHTML: () => wrapped,
+        getSummary: () => summary,
       });
     }
 
@@ -1902,8 +983,8 @@
     // ── Section picker: what goes in the PDF, and what goes in the email ──
     // Both top-of-page buttons open the same checklist of everything the
     // report rendered, every box checked — the default is the whole report.
-    // Unchecking a division drops it from the printout (through the same
-    // @media print mechanism the per-division PDF buttons use, just with a
+    // Unchecking a tier drops it from the printout (through the same
+    // @media print mechanism the per-section PDF buttons use, just with a
     // set of sections rather than a single one), or drops it out of the
     // emailed HTML. Nothing is remembered between openings: each run starts
     // from the full report again.
@@ -1938,19 +1019,12 @@
 
     // Every section the report currently renders, in the order it is read.
     function reportSections() {
-      return Array.from(document.querySelectorAll('#reportBody .section'));
+      return Array.from(document.querySelectorAll('#tierSections > .section'));
     }
 
-    // A section's name for the checklist, without the status pill that shares
-    // its heading. Divisions carry it on the element; anything else falls back
-    // to the rendered title.
+    // A section's name for the checklist and the email: the tier's.
     function sectionLabel(el) {
-      if (el.dataset.sectionName) return el.dataset.sectionName;
-      const title = el.querySelector('.section-title');
-      if (!title) return 'Section';
-      const clone = title.cloneNode(true);
-      clone.querySelectorAll('.div-status').forEach(n => n.remove());
-      return clone.textContent.trim() || 'Section';
+      return (el && el.dataset && el.dataset.sectionName) || 'Section';
     }
 
     // The "Email Report" button. The module that owns the email modal loads
@@ -1977,11 +1051,13 @@
       if (!sections.length) { mode.empty(); return; }
 
       const rows = sections.map(el => {
-        // The division's accent, read back off its own inline custom property.
-        // Only a literal colour is echoed into the dot's style attribute.
-        const accent = (el.style.getPropertyValue('--accent') || '').trim();
-        const dot    = /^#[0-9a-fA-F]{3,8}$/.test(accent) ? ` style="background: ${accent};"` : '';
-        const meta   = (el.querySelector('.section-sub')?.textContent || '').trim();
+        // The tier's colour, read back off its own inline custom property.
+        // Only a literal colour, or one of the page's own colour variables
+        // (In Progress is var(--green)), is echoed into the dot's style.
+        const accent = (el.style.getPropertyValue('--stage') || '').trim();
+        const dot    = /^(#[0-9a-fA-F]{3,8}|var\(--[a-z0-9-]+\))$/.test(accent) ? ` style="background: ${accent};"` : '';
+        const meta   = [el.querySelector('.tier-period')?.textContent, el.querySelector('.stage-basis')?.textContent]
+          .map(s => String(s || '').trim()).filter(Boolean).join(' · ');
         return `
           <label class="picker-row">
             <input type="checkbox" checked />
@@ -2052,7 +1128,11 @@
       wrap.querySelector('#pickerAll').onclick    = () => setAll(true);
       wrap.querySelector('#pickerNone').onclick   = () => setAll(false);
       goBtn.onclick = () => {
-        const picked = sections.filter((_, i) => boxes[i].checked);
+        // By the tier's id, from the cards on the page now: a period changed
+        // behind the picker (the keyboard still reaches the bar) draws them
+        // again, and the ones it listed are no longer the ones on the page.
+        const ids    = sections.filter((_, i) => boxes[i].checked).map(el => el.id);
+        const picked = reportSections().filter(el => ids.includes(el.id));
         if (!picked.length) return;
         // Close first: the picker is a page control, not report content. The
         // print dialog captures whatever is in the DOM when it opens, and the
@@ -2067,10 +1147,9 @@
     }
 
     // Print a chosen set of sections: everything else is marked .print-omit and
-    // hidden by the print stylesheet, and the first one that survives is
-    // cleared of its forced page break so the PDF doesn't open on a blank
-    // sheet. Cleanup takes the same two paths as printSection() — the classes
-    // must not linger, or the next printout is silently truncated.
+    // hidden by the print stylesheet. Cleanup takes the same two paths as
+    // printSection() — the classes must not linger, or the next printout is
+    // silently truncated.
     function printSections(picked) {
       const all = reportSections();
       if (!picked.length) return;
@@ -2079,16 +1158,13 @@
       if (picked.length === all.length) { window.print(); return; }
 
       const omitted = all.filter(el => !picked.includes(el));
-      const first   = picked[0];
       omitted.forEach(el => el.classList.add('print-omit'));
-      first.classList.add('print-first');
       document.body.classList.add('printing-picked');
 
       const mql = window.matchMedia('print');
       const cleanup = () => {
         document.body.classList.remove('printing-picked');
         omitted.forEach(el => el.classList.remove('print-omit'));
-        first.classList.remove('print-first');
         window.removeEventListener('afterprint', cleanup);
         mql.removeEventListener?.('change', onMqlChange);
       };
@@ -2099,11 +1175,11 @@
     }
 
     // ── PDF: native browser print, scoped to one section ──
-    // The per-division "PDF" button — marking one section as the print scope
+    // A tier's own "PDF" button — marking one section as the print scope
     // hides every other one via the @media print rules, so the user gets a
-    // single-division PDF out of their browser's Save as PDF flow. The
+    // single-tier PDF out of their browser's Save as PDF flow. The
     // top-of-page "Generate Report (PDF)" button does the same thing with a
-    // set of sections instead of one; see printSections() below.
+    // set of sections instead of one; see printSections() above.
     function printSection(sectionId) {
       const target = document.getElementById(sectionId);
       if (!target) { window.print(); return; }
@@ -2130,10 +1206,15 @@
        SCHEDULED REPORTS — Manage Users → Auto Reports
        The server opens this page in a headless browser, signed in as the
        admin who set the schedule up, and asks for a report through
-       auto-report.js. It is the Email button: with the divisions the
+       auto-report.js. It is the Email button: for the year the schedule
+       chose (every year, or the one it is sent in), with the sections the
        schedule ticked, as its checklist would have handed them over, or
        with nothing picked — the whole report, as read on screen.
     ═══════════════════════════════════════════ */
+    // A schedule saved before the report was tiers picked divisions, whose
+    // figures every tier now carries, a row each: one that picked any of
+    // these is sent the whole report (EXEC_WHOLE_FOR in api/lib/report-catalog.js).
+    const EXEC_WHOLE_FOR = ['turf', 'paving', 'kiewit'];
     (function registerAutoReports() {
       const AR = window.dwAutoReport;
       if (!AR) return;
@@ -2141,14 +1222,25 @@
       AR.register('executive', spec => {
         const body = document.getElementById('reportBody');
         if (!body || body.style.display === 'none') throw new Error('The executive report did not load.');
-        // Each division's section is #portfolio-<key>; the schedule saves the keys.
+        // The period is the schedule's, never one kept on this device.
+        const year = spec && /^\d{4}$/.test(String(spec.year || '')) ? String(spec.year) : '';
+        setHomePeriod(year, '', { keep: false });
+        // A division that could not be read is left out of every total. The
+        // page says so above its cards, but the email's headline figures
+        // would not, so a schedule's send fails instead and its row says
+        // why, as the other pages' reports do when what they count could
+        // not be read.
+        const unread = (_execModel ? _execModel.divs : []).filter(d => d.failed).map(d => d.name);
+        if (unread.length) {
+          throw new Error(`${unread.join(' and ')} could not be read just now, and every total would leave ${unread.length === 1 ? 'it' : 'them'} out, so the report was not sent.`);
+        }
+        // Each tier's section carries its key in data-tier; the schedule saves the keys.
         const want = spec && spec.options && Array.isArray(spec.options.sections) ? spec.options.sections.map(String) : [];
         if (!want.length) return AR.capture(() => emailExecutiveReport());
-        const picked = reportSections().filter(el => want.includes(String(el.id).replace(/^portfolio-/, '')));
-        if (!picked.length) {
-          throw new Error('None of the divisions this schedule picks are on the Executive Report any more. Open it and pick them again.');
-        }
-        return AR.capture(() => emailExecutiveReport(picked));
+        const picked = reportSections().filter(el => want.includes(String(el.dataset.tier)));
+        if (picked.length) return AR.capture(() => emailExecutiveReport(picked));
+        if (want.some(k => EXEC_WHOLE_FOR.includes(k))) return AR.capture(() => emailExecutiveReport());
+        throw new Error('None of the sections this schedule picks are on the Executive Report any more. Open it and pick them again.');
       });
     })();
   </script>

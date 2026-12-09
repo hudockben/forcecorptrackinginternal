@@ -1,7 +1,7 @@
 'use strict';
 
-// Dust Control roll-up arithmetic, ported from dust.html so the executive
-// report reports the numbers the Dust Control home dashboard reports.
+// Dust Control roll-up arithmetic, ported from dust.html so the server (Mathis's
+// Dust Control digest) reports the numbers the Dust Control home dashboard reports.
 //
 // Pure functions over rows already fetched from the division's THREE billing
 // books. The per-row money is computed here rather than in SQL for one reason:
@@ -197,7 +197,7 @@ function invoiceStatus(row, today) {
   return row.inv_status || '';
 }
 
-// ── The roll-up the executive report asks for ────────────────────────
+// ── The roll-up the server reports ───────────────────────────────────
 // Returns the home dashboard's KPIs plus a per-customer table: the page ranks
 // customers by year-to-date revenue, and that ranking is the closest thing Dust
 // Control has to a project list — customers are the unit of work.

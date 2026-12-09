@@ -1,14 +1,18 @@
 'use strict';
 /**
- * Layout test for executive.html.
+ * Layout test for executive.html, and for the server code it shares with the
+ * division pages.
  *
- * The executive report is meant to READ THE SAME as the division home pages it
- * rolls up: the same metric strip, the same project table, in the same order,
- * with the same words. That is the whole point of the layout — a figure an
- * executive questions has to be findable on the division page without
- * translation. This test pins that correspondence down by comparing
- * executive.html against tracker.html / paving.html / kiewit-pinetree.html,
- * so drift on either side shows up here rather than in a meeting.
+ * The Executive Report is the Turf and Paving Home tabs' Completed, In
+ * Progress, Awarded, Cost Booked and Invoiced vs Cost, for every division that
+ * runs jobs, a row a division (executive-tiers.js runs the Home tab's own
+ * code: scripts/test-executive-tiers.js holds it to the pages word for word,
+ * and the cards to their figures). This pins down what the page is around
+ * those cards — nothing of the sections it had before, the PDF and email
+ * scoping, ink on paper — and the server helpers the report, Mathis and the
+ * Intercompany financials share with the division pages: bid budgets with
+ * change orders, gross profit earned to date, the payroll arithmetic, the
+ * prevailing-wage lookup and the pay period.
  *
  * Run:  node scripts/test-executive-layout.js
  */
@@ -18,6 +22,8 @@ const path = require('path');
 
 const read = f => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8');
 const exec    = read('executive.html');
+const tiers   = read('executive-tiers.js');
+const report  = read('api/executive/report.js');
 const tracker = read('tracker.html');
 const paving  = read('paving.html');
 const kiewit  = read('kiewit-pinetree.html');
@@ -25,9 +31,6 @@ const quarry  = read('quarry.html');
 const dust    = read('dust.html');
 const payroll = read('payroll.html');
 const truck   = read('trucking.html');
-const ic      = read('intercompany.html');
-
-const vm = require('vm');
 
 let failed = 0;
 const assert = (msg, cond, detail) => {
@@ -36,14 +39,6 @@ const assert = (msg, cond, detail) => {
   console.error('  ✗ ' + msg);
   if (detail) console.error('      ' + String(detail).slice(0, 300));
 };
-
-// ── The project table matches the division tables, column for column ──
-console.log('\n[the project table mirrors the division tables]');
-
-const COLUMNS = [
-  'Project', 'Status', 'Progress', 'Contract Value', 'Bid Budget', 'Actual',
-  'Variance', 'Projected Cost', 'Projected Profit', 'GP Earned to Date',
-];
 
 // Pull the <th> labels out of a page's project table, in document order.
 function headerLabels(html, marker, span = 1600) {
@@ -59,51 +54,45 @@ function headerLabels(html, marker, span = 1600) {
   return [...slice.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map(m => m[1].trim());
 }
 
-const execCols = headerLabels(exec, '<th>Project</th>');
-assert('executive.html lists the ten division columns in order',
-  COLUMNS.every((c, i) => execCols[i] === c),
-  'got: ' + JSON.stringify(execCols));
-assert('and an eleventh, unlabelled column for the pin star',
-  execCols.length === 11 && execCols[10] === '',
-  'got ' + execCols.length + ' columns');
-
-for (const [name, html] of [['tracker', tracker], ['paving', paving], ['kiewit-pinetree', kiewit]]) {
-  const cols = headerLabels(html, '<th>Project</th>');
-  assert(`${name}.html still has those same columns — the report is mirroring a live layout`,
-    COLUMNS.every((c, i) => cols[i] === c),
-    'got: ' + JSON.stringify(cols));
-}
-
-// The tooltip is the formula, so it has to be the division pages' own words.
-const GP_TIP = 'title="Contract earned so far (cost to date ÷ projected cost) less cost to date. Contract minus final cost once the job is complete."';
-assert('GP Earned to Date carries the division pages\' own tooltip',
-  exec.includes(GP_TIP) && [tracker, paving, kiewit].every(h => h.includes(GP_TIP)));
-
-// ── The metric strip matches, label for label ──
-console.log('\n[the metric strip mirrors the division strips]');
-
-const METRICS = [
-  'Active Projects', 'Total Contract Value', 'Awarded Backlog', 'Total Bid Budget',
-  'Total Actual Spend', 'Total Variance', 'Total Projected Profit', 'Total GP Earned to Date',
-];
-
-const report = read('api/executive/report.js');
-for (const label of METRICS) {
-  assert(`the API builds "${label}"`, report.includes(`label: '${label}'`));
-  assert(`  and kiewit-pinetree.html still shows it`, kiewit.includes(`>${label}</span>`));
-}
-// Turf and Paving dropped that strip for Completed / In Progress / Awarded
-// sections broken out by year. The report's book figures are the In Progress
-// and Awarded sections added together (scripts/test-home-metrics.js checks
-// that arithmetic), so the report still summarises what those pages show.
+// ── The report is the job divisions' tiers, and nothing else ──
+console.log('\n[the report is the tiers, a row a division]');
+assert('the page draws the tiers from the divisions the API sends',
+  exec.includes('<script src="executive-tiers.js"></script>') && /function renderTiers\(data\) \{/.test(exec)
+  && exec.includes('data.divisions') && exec.includes('id="tierSections"') && exec.includes('execTierCards('));
+assert('and the API sends them, every division read on its own',
+  /report\.divisions = await buildExecutiveTiers\(sql, company\);/.test(report)
+  && /divisions: TIER_DIVISIONS\.map\(/.test(report));
+assert('the five tiers are the Home tab\'s, in its order',
+  /key: 'completed',\s+stage: 'done'/.test(tiers) && /key: 'in_progress',\s+stage: 'ip'/.test(tiers)
+  && /key: 'awarded',\s+stage: 'aw'/.test(tiers) && /key: 'cost_booked'/.test(tiers) && /key: 'invoiced_vs_cost'/.test(tiers));
 for (const [name, html] of [['tracker', tracker], ['paving', paving]]) {
-  assert(`${name}.html breaks the same figures out by stage and year instead`,
-    html.includes('Jobs by Stage &amp; Year')
-    && ["label: 'Awarded Backlog'", "label: 'Actual Spend'", "label: 'Projected Profit'", "label: 'GP Earned to Date'"]
-      .every(l => html.includes(l)));
+  assert(`${name}.html still breaks its jobs out by stage, the cards the tiers copy`,
+    html.includes('Jobs by Stage &amp; Year') && /function renderHomeTab\(/.test(html));
 }
-assert('the strip is exactly those eight figures, no more',
-  (report.match(/^\s+label: '(?:Active Projects|Total [A-Za-z ]+|Awarded Backlog)',$/gm) || []).length === METRICS.length);
+// None of the sections the report had before: not on the page, not built by
+// the API, not read from the payload.
+const GONE_PAGE = ['renderPortfolios', 'renderPortfolioSection', 'renderDivisionSection', 'renderQuarrySection',
+  'renderDustSection', 'renderTruckingSection', 'renderIcSection', 'renderPayrollSection', 'renderSafetySection',
+  'renderRubberInventory', 'id="portfolioSections"', 'data.portfolios', 'data.quarry', 'data.dust', 'data.trucking',
+  'data.intercompany', 'data.payroll', 'data.safety', 'data.inventory'];
+const leftOnPage = GONE_PAGE.filter(s => exec.includes(s) || tiers.includes(s));
+assert('the old division, Quarry, Dust, Trucking, Intercompany, Payroll and Safety sections are gone from the page',
+  leftOnPage.length === 0, leftOnPage.join(', '));
+const GONE_API = ['buildDivisionPortfolio', 'buildQuarryPortfolio', 'buildDustPortfolio', 'buildTruckingPortfolio',
+  'buildIcPortfolio', 'buildPayrollSummary', 'buildSafetySignoff', 'portfolioRow', 'portfolioMetrics',
+  "require('../lib/quarry-metrics')", "require('../lib/dust-metrics')", "require('../lib/trucking-metrics')",
+  "require('../lib/ic-metrics')", "require('../lib/payroll-metrics')", "require('../lib/safety')"];
+const leftInApi = GONE_API.filter(s => report.includes(s));
+assert('and the API builds none of them', leftInApi.length === 0, leftInApi.join(', '));
+assert('nothing is a snapshot tile',
+  !exec.includes('id="divGrid"') && !exec.includes('renderDivisionTile')
+  && !/snapshot\.divisions/.test(report));
+assert('and the Company Snapshot is gone too',
+  !exec.includes('Company Snapshot') && !exec.includes('id="heroKpis"')
+  && !exec.includes('renderHero') && !/\bsnapshot\b/.test(report)
+  && !/buildHero|mockHero/.test(report));
+assert('no division page\'s DIVISION is set for Mathis to read as the Executive\'s',
+  !/\bconst DIVISION\b/.test(exec) && !/\bconst DIVISION\b/.test(tiers));
 
 // ── Bid budgets include change orders, as the division pages do ──
 console.log('\n[bid budgets agree with the division pages]');
@@ -115,38 +104,11 @@ for (const [name, html] of [['tracker', tracker], ['paving', paving], ['kiewit-p
     html.includes('change_orders||[]).reduce((s,co)=>s+(parseFloat(co.qty_delta)||0),0)'));
 }
 
-// ── One section per job-running division ──
-console.log('\n[one section per job-running division]');
-assert('the report renders sections from `portfolios`, not a merged project list',
-  exec.includes('renderPortfolios(') && exec.includes("data.portfolios"));
-assert('the old cross-division Projects table is gone',
-  !exec.includes('id="projectsBody"') && !exec.includes('id="projectsSub"'));
-for (const [key, href] of [['turf', 'tracker.html'], ['paving', 'paving.html'], ['kiewit', 'kiewit-pinetree.html']]) {
-  assert(`${key} links back to ${href} for the projects the table leaves out`,
-    new RegExp(`${key}:\\s*\\{[^}]*href:\\s*'${href.replace('.', '\\.')}'`).test(exec));
-}
-assert('the API covers all three divisions',
-  /PROJECT_DIVISIONS = \[[\s\S]*?'turf'[\s\S]*?'paving'[\s\S]*?'kiewit'[\s\S]*?\]/.test(report));
-assert('Turf, Paving and Kiewit no longer double as snapshot tiles',
-  !report.includes('buildTurfTile') && !report.includes('buildPavingTile'));
-assert('rubber inventory rides inside the Turf section',
-  /d\.key === 'turf' \? renderRubberInventory/.test(exec));
-
-// ── Table rows carry what the division tables carry ──
-console.log('\n[rows carry the same detail]');
-assert('the name sub-line is job number · client · PM',
-  /metaBits = \[p\.jobNumber, p\.client\]/.test(exec) && exec.includes("metaBits.push('PM: '"));
-assert('a bid line At Risk / On Hold outranks the project status',
-  /p\.atRisk > 0[\s\S]{0,200}p\.onHold > 0[\s\S]{0,200}p\.status/.test(exec));
-assert('overdue and near-deadline jobs are flagged',
-  exec.includes('d overdue') && exec.includes('d left'));
-assert('GP Earned to Date is rendered from its own field',
-  exec.includes('profitCell(p.gpEarned, p.gpEarnedPct)'));
-assert('and the API builds it through the one server helper',
-  /const gpE\s*=\s*gpEarnedToDate\(contract, actual, projected\);/.test(report)
-  && /module\.exports\.gpEarnedToDate\s*=\s*gpEarnedToDate;/.test(report));
-assert('  with its margin on revenue earned, as the division pages state it',
-  /gpEarnedPct: gpE && gpE\.earned > 0 \? \(gpE\.gp \/ gpE\.earned\) \* 100 : null/.test(report));
+// ── Gross profit earned to date: one server helper, the pages' formula ──
+console.log('\n[gross profit earned to date]');
+assert('the server builds it through the one helper, and lends it out',
+  /module\.exports\.gpEarnedToDate\s*=\s*gpEarnedToDate;/.test(report)
+  && /report\.gpEarnedToDate\(/.test(read('api/lib/job-financials.js')));
 // The server helper and the page helper are two copies of one formula — the
 // pages run in the browser and cannot require it — so pin that they agree.
 {
@@ -162,154 +124,25 @@ assert('  with its margin on revenue earned, as the division pages state it',
   assert('  and it gives the same answer as the division pages\' copy on every case', same);
 }
 
-// ── Quarry mirrors the Quarry page ──
-console.log('\n[quarry mirrors the Quarry page]');
-
-// The eight Home KPIs, in the page's own words and the page's own order.
-const QUARRY_METRICS = [
-  'Tons On Hand', 'Days of Supply', 'Net Change', 'Needs Attention',
-  'Margin / Ton', 'Avg Price / Ton', 'Cost / Ton', 'Break-Even',
-];
-for (const label of QUARRY_METRICS) {
-  assert(`the API builds "${label}"`, report.includes(`label: '${label}'`));
-  // Tag-agnostic: the Home tab's KPI labels moved from <div class="kpi-label">
-  // onto the shared strip's <span class="home-metric-label">.
-  assert(`  and quarry.html still shows it`,
-    new RegExp(`>\\s*${label.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')}\\s*<`).test(quarry));
-}
-
-// The Analytics tab's Performance by Location table, column for column.
+// The Quarry page's Performance by Location table, column for column: its
+// Home tab and its Analytics tab run one builder (checked below).
 const QUARRY_COLUMNS = [
   'Location', 'Sales', 'Cost', 'Margin', 'Tons Sold', 'Cost / Ton Sold',
   'Cost / Ton (Prod.)', 'Tons Crushed', 'Loss %', 'Final Screen Tons', 'Hours',
 ];
-const execQuarryCols = headerLabels(exec, '<th>Location</th>');
-assert('the executive quarry table has the same eleven columns',
-  QUARRY_COLUMNS.every((c, i) => execQuarryCols[i] === c),
-  'got: ' + JSON.stringify(execQuarryCols));
-// Anchor on the table's own id — the Daily Tracking table also opens with a
-// Location column, and it comes first in the file.
 const pageQuarryCols = headerLabels(quarry, 'id="analyticsLocationTable"');
-assert('and quarry.html\'s Performance by Location table still has them',
+assert('quarry.html\'s Performance by Location table has them',
   QUARRY_COLUMNS.every((c, i) => pageQuarryCols[i] === c),
   'got: ' + JSON.stringify(pageQuarryCols));
 
-assert('the quarry arithmetic is ported, not re-derived',
-  fs.existsSync(path.resolve(__dirname, '../api/lib/quarry-metrics.js'))
-  && report.includes("require('../lib/quarry-metrics')"));
-assert('the old approximate Quarry tile is gone',
-  !report.includes('buildQuarryTile') && report.includes('buildQuarryPortfolio'));
-const qm = read('api/lib/quarry-metrics.js');
-assert('cost per ton sold divides total cost by tons sold, and cost per ton divides crushing by tons crushed',
-  /avgCostPerTonSold\s*=\s*e\.tonsSold > 0 \? e\.totalCost \/ e\.tonsSold/.test(qm)
-  && /costPerTon\s*=\s*e\.tonsCrushed > 0 \? e\.crushCost \/ e\.tonsCrushed/.test(qm));
-assert('break-even takes royalty off the price before dividing fixed cost',
-  /avgPrice - royaltyPerTon - varCostPerTon/.test(qm));
-assert('and the division break-even sums the pits rather than blending them',
-  /breakEvenTons: T\.beTonsAny \? T\.beTons : null/.test(qm));
-assert('the stockpile balances opening + produced − sold + adjustments',
-  /onHand\s*=\s*e\.opening \+ e\.produced - e\.tonsSold \+ e\.adjustments/.test(qm));
-assert('a pit with no loss figure reports null rather than 0%',
-  /hasLoss\) \? e\.lossPct : null/.test(report));
-
-// ── Dust Control mirrors the Dust Control page ──
-console.log('\n[dust control mirrors the Dust Control page]');
-
-const DUST_METRICS = [
-  'YTD Revenue', 'Jobs This Month', 'Gallons YTD', 'Active Customers',
-  'Avg Rev / Job', 'Service Hours YTD',
-];
-for (const label of DUST_METRICS) {
-  assert(`the API builds "${label}"`, report.includes(`label: '${label}'`));
-  assert(`  and dust.html still shows it`, dust.includes(`kpiCard('${label}'`));
-}
-// The invoice buckets moved onto the same strip component as the KPIs above
-// them, so they are built the same way now.
-assert('plus the page\'s two invoice buckets',
-  report.includes("label: 'Overdue'") && report.includes("label: 'Unpaid / Pending'")
-  && dust.includes("kpiCard('Overdue'") && dust.includes("kpiCard('Unpaid / Pending'"));
-
-const DUST_COLUMNS = ['Customer', 'Visits', 'Gallons', 'Hours', 'Revenue',
-                      'Avg / Visit', 'Overdue', 'Unpaid', 'Paid'];
-const execDustCols = headerLabels(exec, '<th>Customer</th>');
-assert('the customer table carries visits, volume, revenue and the invoice state',
-  DUST_COLUMNS.every((c, i) => execDustCols[i] === c),
-  'got: ' + JSON.stringify(execDustCols));
-
-const dm = read('api/lib/dust-metrics.js');
-assert('the dust arithmetic is ported, not re-derived in SQL',
-  fs.existsSync(path.resolve(__dirname, '../api/lib/dust-metrics.js'))
-  && report.includes("require('../lib/dust-metrics')"));
-assert('the old approximate Dust tile is gone',
-  !report.includes('buildDustTile') && report.includes('buildDustPortfolio'));
-assert('a job invoices for vehicle hours plus gallons at the customer\'s UB rate',
-  /v1Total\s*=\s*round2\(num\(row && row\.v1_rate\) \* hours\)/.test(dm)
-  && /ubTotal\s*=\s*round2\(gallons \* ubRateFor\(row\)\)/.test(dm));
-assert('an overnight shift wraps instead of going negative',
-  /if \(mins < 0\) mins \+= 24 \* 60/.test(dm));
-assert('a per-customer UB rate override beats the division default',
-  /const own = byName\.get/.test(dm));
-assert('an unpaid invoice past 45 days reads overdue, and paid stays paid',
-  /OVERDUE_AFTER_DAYS = 45/.test(dm)
-  && /inv_status === 'paid' \|\| row\.inv_received/.test(dm));
-
-// ── Payroll mirrors the Payroll page's Reports tab ──
-console.log('\n[payroll mirrors the Payroll page]');
-
-// The Hours Report's seventeen columns, in the page's own words and order.
-//
-// Reg / OT / Prevailing OT sit where they do on purpose. Overtime splits the
-// Total beside it, so it follows Total; and Prevailing OT follows Prevailing
-// Hrs because it answers the question that column raises the moment a week runs
-// long — how much of this is owed at 1.5x base plus the full fringe.
-//
-// Haul follows Work for the same reason: it splits the column beside it. The
-// day's hours are labour plus time in the truck, and the office reads the two
-// together or neither means anything.
-//
-// Time Off Hrs and Total Paid sit at the end, in that order, because that is
-// the order the question is asked: what was he paid for leave, and what does
-// that make the check. Total Paid is deliberately NOT beside Total — Total is
-// the hours WORKED and the overtime split is measured against it, so the two
-// are not the same kind of figure and a reader who reads them as a pair would
-// be adding paid leave into a week's forty.
-const PAYROLL_COLUMNS = [
-  'Employee', 'Work Hrs', 'Haul Hrs', 'Travel to Site', 'Travel to Shop', 'Travel', 'Total',
-  'Reg Hrs', 'OT Hrs', 'Prevailing Hrs', 'Prevailing OT', 'Standard Hrs',
-  'Pending Hrs', 'Approved Hrs', 'Time Off Hrs', 'Total Paid', 'Status',
-];
-const execPayrollCols = headerLabels(exec, '<th>Employee</th>');
-assert('the executive payroll table has the same seventeen columns',
-  PAYROLL_COLUMNS.every((c, i) => execPayrollCols[i] === c)
-  && execPayrollCols.length === PAYROLL_COLUMNS.length,
-  'got: ' + JSON.stringify(execPayrollCols));
-// Anchor inside the Reports tab's own table — the Pending tab's table also opens
-// with an Employee column and comes first in the file. Sliced to the <thead>
-// that follows rather than a character count: the tooltips on these headers are
-// long, and a fixed window silently stopped covering the last of them.
-// The page writes the headers with &nbsp; and inline alignment, so compare on
-// the text.
-const payrollThead = (() => {
-  const from = payroll.indexOf('<div class="report-scroll">');
-  return payroll.slice(from, payroll.indexOf('</thead>', from));
-})();
-const pagePayrollCols = [...payrollThead.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)]
-  .map(m => m[1].replace(/&nbsp;/g, ' ').replace(/<[^>]*>/g, '').trim());
-assert('and payroll.html\'s Hours Report still has them',
-  PAYROLL_COLUMNS.every((c, i) => pagePayrollCols[i] === c)
-  && pagePayrollCols.length === PAYROLL_COLUMNS.length,
-  'got: ' + JSON.stringify(pagePayrollCols));
-
-assert('the two tooltips that explain the pay-rate split come across verbatim',
-  exec.includes('Travel is excluded — it is not paid at the prevailing rate.')
-  && payroll.includes('Travel is excluded — it is not paid at the prevailing rate.')
-  && exec.includes('work on non-prevailing jobs plus all travel time')
-  && payroll.includes('work on non-prevailing jobs plus all travel time'));
+// ── The payroll arithmetic: the Payroll page's, wherever the server reads it ──
+// api/lib/payroll-metrics.js is the Payroll page's Reports arithmetic on the
+// server (Mathis, the overtime and vacation APIs read through it). The
+// Executive Report rendered the fortnight from it too, in a Payroll section
+// it no longer has.
+console.log('\n[payroll-metrics is the Payroll page\'s arithmetic]');
 
 const pm = read('api/lib/payroll-metrics.js');
-assert('the payroll arithmetic is ported, not re-derived in SQL',
-  fs.existsSync(path.resolve(__dirname, '../api/lib/payroll-metrics.js'))
-  && report.includes("require('../lib/payroll-metrics')"));
 
 // EVERY consumer must feed payrollMetrics the column it now classifies by.
 // Both of them SELECT an explicit column list from timesheet_entries, so
@@ -406,10 +239,10 @@ assert('travel never counts as prevailing — the prevailing job\'s travel falls
 // An off-site haul is standard for the same reason travel is: the prevailing
 // premium is for work on the covered site, and a driver running to and from it
 // never worked there. Asserted in BOTH implementations for the same reason the
-// travel rule is — the executive report renders the fortnight from
+// travel rule is — Mathis's payroll digest reads the fortnight from
 // payroll-metrics.js while payroll.html renders it in the browser, and a rule
-// that lands in only one of them shows the office two different answers for
-// the same pay period.
+// that lands in only one of them gives two different answers for the same pay
+// period.
 //
 // And only the hours he ACTUALLY hauled. A man who drives to the job, gets out
 // and works it did both inside one block, and haul_type cannot say how much was
@@ -454,7 +287,7 @@ assert('an on-site haul stays prevailing — only off_site is excluded',
 // on-site haul is driving that keeps its premium, so it counts here and not in
 // offSiteHaulWork — a single function serving both questions would have to get
 // one of them wrong. Mirrored for the same reason everything else here is: the
-// Payroll page and the executive report render the same fortnight.
+// Payroll page and Mathis's payroll digest read the same fortnight.
 const pmTruck      = fnBody(pm, 'haulWorkHours');
 const payrollTruck = fnBody(payroll, 'haulWorkHours');
 assert('both implementations carry the labour/driving split too',
@@ -492,172 +325,6 @@ assert('a missing project blob reads as not-prevailing, never as prevailing',
 assert('the pay period is the biweekly cycle anchored on the page\'s own date',
   /new Date\(Date\.UTC\(2026, 4, 10\)\)/.test(report)
   && /new Date\(2026, 4, 10\)/.test(payroll));
-
-assert('payroll is a division section like the rest, not a bespoke block',
-  exec.includes('renderPayrollSection(data.payroll)')
-  && !exec.includes('id="payrollBody"') && !exec.includes('id="payrollSub"'));
-
-// ── Trucking mirrors the Trucking page ──
-console.log('\n[trucking mirrors the Trucking page]');
-
-// The Trucking page's Dashboard now carries the same eight-figure strip the
-// other division pages carry, and the report's section mirrors it — so this can
-// compare them label for label instead of spot-checking four.
-const TRUCK_METRICS = [
-  'Total Revenue', 'Total Hours', 'Active Units', 'Active Drivers',
-  'Avg Revenue / Entry', 'Avg Haul Fee', 'To Invoice', 'Awaiting Payment',
-];
-// renderDashboard runs to the next function; slicing there keeps the Analytics
-// sub-tabs' own cards out of the comparison.
-const truckDash = truck.slice(truck.indexOf('function renderDashboard()'),
-                              truck.indexOf('function downloadAnalyticsPDF'));
-const pageTruckMetrics = [...truckDash.matchAll(/\$\{metric\('([^']+)'/g)].map(m => m[1]);
-assert('the Trucking page\'s strip carries the eight figures in order',
-  TRUCK_METRICS.every((l, i) => pageTruckMetrics[i] === l),
-  'got: ' + JSON.stringify(pageTruckMetrics));
-for (const label of TRUCK_METRICS) {
-  assert(`  and the report's section reports "${label}" too`, report.includes(`label: '${label}'`));
-}
-assert('the page uses the same strip component as tracker/paving/kiewit',
-  truck.includes('home-metric-strip') && truck.includes('home-metric-value')
-  && tracker.includes('home-metric-strip'));
-assert('and the same project-table component for its own tables',
-  truck.includes('class="proj-table"') && tracker.includes('.proj-table {'));
-assert('the old bespoke stat cards are gone from the dashboard',
-  !truckDash.includes('statCard('));
-const tm = read('api/lib/trucking-metrics.js');
-assert('the trucking arithmetic is ported, not re-derived in SQL',
-  fs.existsSync(path.resolve(__dirname, '../api/lib/trucking-metrics.js'))
-  && report.includes("require('../lib/trucking-metrics')"));
-assert('the old approximate Trucking tile is gone',
-  !report.includes('buildTruckingTile') && report.includes('buildTruckingPortfolio'));
-assert('revenue is hours × haul fee, as it is on the page — there is no stored column',
-  /num\(e && e\.total_hours\) \* num\(e && e\.haul_fee\)/.test(tm)
-  && /\(parseFloat\(e\.total_hours\)\|\|0\)\*\(parseFloat\(e\.haul_fee\)\|\|0\)/.test(truck));
-assert('"this year" is the latest year with entries, falling back to the calendar year',
-  /years\.length \? years\[years\.length - 1\] : String\(fallbackYear\)/.test(tm)
-  && /allYears\.length \? allYears\[allYears\.length-1\] : String\(new Date\(\)\.getFullYear\(\)\)/.test(truck));
-assert('the average haul fee is the mean rate, not revenue divided by hours',
-  /reduce\(\(s, e\) => s \+ num\(e\.haul_fee\), 0\) \/ cur\.length/.test(tm));
-
-// The page reads the blob because a save writes it synchronously; the mirror
-// table lags behind. Reading the table here would show a stale day.
-assert('trucking reads the same blob the page reads, with the table as a fallback',
-  report.includes('TRUCK_DIVISION_BLOB') && /FROM truck_division_entries/.test(report));
-assert('and hides orphaned injected rows without deleting them — a report mutates nothing',
-  report.includes('findStaleTruckRows') && !report.includes('sweepInjectedTruckRows'));
-// A dust haul billed off Dust Control Tracking posts no Truck Tracking row any
-// more, and the rows posted before that was true are retired on read. Hiding
-// them needs the per-leg half of the check as well: without it the report goes
-// on counting those hauls as trucking revenue — the same hauls the dust
-// roll-up already bills — until somebody happens to open the Trucking tab, at
-// which point the division total moves on its own.
-assert('the per-leg UB exclusion is applied here too, or the report double-counts a dust haul',
-  report.includes('dustBilledLegs')
-  && /findStaleTruckRows\(blobEntries, entriesById, ubLegs\)/.test(report));
-
-const TRUCK_COLUMNS = ['Customer', 'Entries', 'Hours', 'Revenue', 'Avg / Hr',
-                       'To Invoice', 'Awaiting Payment', 'Paid'];
-const execTruckCols = headerLabels(exec, 'function renderTruckingSection(d) {', 2600);
-assert('the customer table carries the work and the money still owed on it',
-  TRUCK_COLUMNS.every((c, i) => execTruckCols[i] === c),
-  'got: ' + JSON.stringify(execTruckCols));
-const pageTruckCols = headerLabels(truck, 'const custTableHtml', 1400);
-assert('and the Trucking page\'s own customer table has the same columns',
-  TRUCK_COLUMNS.every((c, i) => pageTruckCols[i] === c),
-  'got: ' + JSON.stringify(pageTruckCols));
-// The page decides invoice state from the fields its Truck Tracking tab edits;
-// the report has to read those same fields or the two will disagree.
-assert('both read invoice state off invoice_sent_date and date_paid',
-  /if \(e\.date_paid\)\s+return 'paid';/.test(truck)
-  && /if \(e\.invoice_sent_date\)\s+return 'awaiting';/.test(truck)
-  && /if \(e\.date_paid\) return 'paid';/.test(tm)
-  && /if \(e\.invoice_sent_date\) return 'awaiting';/.test(tm));
-
-// ── Intercompany mirrors the Intercompany dashboard ──
-console.log('\n[intercompany mirrors the Intercompany dashboard]');
-
-// The executive card is a fixed year-to-date snapshot and says so on every
-// tile. The intercompany dashboard now carries a user-chosen date range, so it
-// names the period once in its header badge instead of repeating a claim on six
-// tiles that a narrowed window would make false. The two therefore mirror each
-// other on the metric NAMES, and on the figures whenever the dashboard is on
-// its default window — which is asserted directly below, because that default
-// is the whole thing keeping the two screens reconciled.
-const IC_METRICS = ['Total IC Revenue', 'Trucking IC', 'Dust Control IC',
-                    'Total Hours', 'Customer Revenue', 'Outstanding IC'];
-for (const label of IC_METRICS) {
-  // Outstanding is the one tile the executive card does not date-qualify.
-  const execLabel = label === 'Outstanding IC' ? label : `${label} — YTD`;
-  assert(`the API builds "${execLabel}"`, report.includes(`label: '${execLabel}'`));
-  assert(`  and intercompany.html still shows it`, ic.includes(`kpiCard('${label}'`));
-}
-// ic-metrics.js scopes on the year alone, so entries dated later this year are
-// in its totals. The dashboard has to open on the same whole-year window or the
-// two screens post different numbers for the same metric on first load.
-assert('  and the dashboard opens on the whole year, matching ic-metrics',
-  /let icRange = \{ preset: 'year'/.test(ic)
-  && /case 'year':\s+return span\(new Date\(y, 0, 1\), new Date\(y, 11, 31\)\)/.test(ic),
-  'the default range must cover the calendar year, not year-to-date');
-assert('  and ic-metrics still scopes the executive card on the year',
-  /slice\(0, 4\) === yr/.test(read('api/lib/ic-metrics.js')));
-
-const im = read('api/lib/ic-metrics.js');
-assert('the intercompany arithmetic is ported, not re-derived in SQL',
-  fs.existsSync(path.resolve(__dirname, '../api/lib/ic-metrics.js'))
-  && report.includes("require('../lib/ic-metrics')"));
-assert('the old approximate Intercompany tile is gone',
-  !report.includes('buildIntercompanyTile') && report.includes('buildIcPortfolio'));
-
-// The blob is the source, not the mirror table: payment_received_date and the
-// rates live only there, and the table keeps the duplicates the page collapses.
-const icSection = report.slice(report.indexOf('async function buildIcPortfolio'));
-assert('intercompany reads the billing blob, not the mirror table',
-  report.includes('fct_intercompany_billing_entries')
-  && !/FROM intercompany_billing_entries/.test(icSection));
-assert('and nothing queries the mirror table for aged invoices either',
-  !/FROM intercompany_billing_entries/.test(report));
-assert('payment_received_date is a blob-only field, which is why',
-  /payment_received_date/.test(im) && /payment_received_date/.test(ic)
-  && !/payment_received_date/.test(read('neon-schema.sql')));
-assert('the page\'s two-pass dedup comes across, so a re-send is not billed twice',
-  /bestBySourceId/.test(im) && /bestByJobKey/.test(im)
-  && /bestBySourceId/.test(ic) && /bestByJobKey/.test(ic));
-assert('a payroll-injected dust row is decided by source_id alone — two are two real hauls',
-  /isInjectedDust/.test(im) && /isInjectedDust/.test(ic));
-assert('the intercompany amount is rate × quantity per source, with flat-total sources apart',
-  /DUST_FLAT_TOTAL_SOURCES/.test(im) && /num\(e\.total_hours\) \* truckRate/.test(im)
-  && /DUST_FLAT_TOTAL_SOURCES = \['dust-other-billing', 'dust-ees-other'\]/.test(ic));
-assert('and it is not the customer total — the two prices are reported side by side',
-  /customerRevenue/.test(report) && exec.includes('Customer Revenue'));
-assert('the truck rate falls back to the page\'s own default when nothing is saved',
-  /DEFAULT_TRUCK_RATE = 121/.test(im) && /ic_truck_rate.*121/.test(ic));
-
-const IC_COLUMNS = ['Company', 'Hours', 'Trucking IC', 'Dust IC', 'Total IC',
-                    'Customer Revenue', 'Not Invoiced', 'Awaiting Payment', 'Paid'];
-const execIcCols = headerLabels(exec, '<th>Company</th>');
-assert('the company table splits intercompany by division and by invoice state',
-  IC_COLUMNS.every((c, i) => execIcCols[i] === c),
-  'got: ' + JSON.stringify(execIcCols));
-
-// ── The report is division sections and nothing else ──
-console.log('\n[every division has its own section]');
-assert('nothing is a snapshot tile',
-  !exec.includes('id="divGrid"') && !exec.includes('renderDivisionTile')
-  && !/snapshot\.divisions/.test(report));
-assert('and the Company Snapshot above them is gone too',
-  !exec.includes('Company Snapshot') && !exec.includes('id="heroKpis"')
-  && !exec.includes('renderHero') && !/\bsnapshot\b/.test(report)
-  && !/buildHero|mockHero/.test(report));
-assert('the hero CSS went with it',
-  !exec.includes('.hero-kpi') && !exec.includes('.delta-'));
-assert('and the tile CSS went with it',
-  !exec.includes('.div-tile') && !exec.includes('.div-kpi-'));
-assert('as did the legacy timeline block it shared print rules with',
-  !exec.includes('.timeline-'));
-for (const key of ['turf', 'paving', 'kiewit', 'quarry', 'dust', 'trucking', 'intercompany', 'payroll']) {
-  assert(`${key} has a section`, new RegExp(`'${key}'`).test(report));
-}
 
 // ── Every division page opens on the same components ──
 console.log('\n[the division pages share one dashboard layout]');
@@ -703,146 +370,67 @@ assert('and classifies invoices with effectiveInvStatus, as the Invoice Overview
 
 // ── Print + email scope ──
 console.log('\n[print and email scope]');
-assert('each division section prints on its own via printSection()',
-  exec.includes('function printSection(sectionId)') && exec.includes("printSection('${id}')"));
-assert('the scoped print hides the other sections',
-  /body\.printing-scoped #reportBody > \.section:not\(\.print-scope\)/.test(exec) &&
-  /body\.printing-scoped #portfolioSections > \.section:not\(\.print-scope\)/.test(exec));
-assert('and drops its scope classes when printing ends, so the full-report button still works',
-  /afterprint[\s\S]{0,400}remove\('printing-scoped'\)|remove\('printing-scoped'\)[\s\S]{0,400}afterprint/.test(exec));
-assert('the emailed report covers every section on the page',
-  exec.includes("'#reportBody .section'"));
-assert('and every division builds one, so none can be left out of it',
-  ['renderPortfolioSection', 'renderQuarrySection', 'renderDustSection',
-   'renderTruckingSection', 'renderIcSection', 'renderPayrollSection']
-    .every(fn => exec.includes(`function ${fn}(`))
-  && /renderDivisionSection\(d, \{/.test(exec));
-assert('the per-project detail pages are gone from the report',
-  !/pd-table|project-detail|renderDetail|projectDetails/.test(exec));
-assert('and from the API, along with the per-project queries they needed',
-  !/buildProjectDetails|buildDetailObject/.test(report));
-assert('and strips the per-division PDF buttons out of the email',
+assert('each tier prints on its own via printSection()',
+  exec.includes('function printSection(sectionId)') && tiers.includes("onclick=\"printSection('tier-${o.key}')\""));
+assert('the scoped print hides the other tiers',
+  /body\.printing-scoped #tierSections > \.section:not\(\.print-scope\)/.test(exec));
+assert('the picked print hides the tiers left unchecked',
+  /body\.printing-picked #tierSections > \.section\.print-omit/.test(exec));
+assert('and both drop their classes when printing ends, so the next printout is whole',
+  /afterprint[\s\S]{0,400}remove\('printing-scoped'\)|remove\('printing-scoped'\)[\s\S]{0,400}afterprint/.test(exec)
+  && /remove\('printing-picked'\)[\s\S]{0,300}afterprint/.test(exec));
+assert('the picker, the email and the schedules read the same sections',
+  /function reportSections\(\) \{\s*return Array\.from\(document\.querySelectorAll\('#tierSections > \.section'\)\);/.test(exec));
+assert('and strips the per-tier PDF buttons out of the email',
   /section-action-btn'\)\.forEach\(btn => btn\.remove\(\)\)/.test(exec));
+assert('the email is the print palette, ink on white, around the page\'s own styles',
+  /class="exec-light"/.test(exec) && /\.exec-light \{[^}]*--bg: #fff;[^}]*--text: #111;/.test(exec));
+assert('the page prints with window.print(), as every report page does',
+  exec.includes('window.print();') && !/window\.open\(['"`]/.test(exec));
 
 // ── Print legibility: nothing may print in a screen-only shade ──
 console.log('\n[the PDF is ink on paper]');
-const printBlock = exec.slice(exec.indexOf('@media print'), exec.indexOf('@media (max-width: 1200px)'));
-for (const sel of ['.metric-strip', '.inv-card', '.tone-amber', '.ptable .v-contract',
-                   '.ptable .v-variance-over', '.section-empty',
-                   '.status-red', '.ptable tfoot .ptable-total td']) {
-  assert(`${sel} has print colours`, printBlock.includes(sel));
-}
-// "18 more — View all in Turf" is a page control, not a figure: a link to
-// another page is nothing on paper, and as the last thing in a section it takes
-// a sheet of its own whenever the table fills the page. The section's own
-// sub-line already reports the truncation — "6 pinned of 25 projects".
-const moreRule = (printBlock.match(/[^{}]*\.ptable-more[^{}]*\{[^}]*\}/) || [''])[0];
-assert('the "N more — View all in …" link does not print',
-  /display:\s*none/.test(moreRule), moreRule || '(no .ptable-more rule in the print block)');
-assert('and keeps no ink colours it can no longer use',
-  moreRule !== '' && !/color:/.test(moreRule), moreRule);
-// A blanket .metric-value colour after the tone palette flattens every figure on
-// the strip to black on paper — margin, variance and overdue all reading alike.
-assert('no blanket .metric-value colour undoes the tone palette in print',
-  !/\.metric-value\s*\{[^}]*color:/.test(printBlock));
-assert('row colours come from tone classes, not inline styles that would beat the print rules',
-  exec.includes('class="pstatus tone-') && !exec.includes('STATUS_COLORS'));
-
-console.log('');
-// ── Dust Control renders its per-book composition ──────────────────────────
-// Not a grep: the "Revenue by Billing Book" block was attached to
-// renderQuarrySection for a whole commit — a one-line paste into the first of
-// several identically-ending section renderers — and every structural check
-// still passed, because the call WAS there and renderDustBooks DID exist. Only
-// rendering the section catches that. Quarry carries no `books`, so the block
-// silently returned '' there and the executive report simply never showed the
-// composition behind a revenue figure that had just changed meaning.
-console.log('\n[the executive report renders Dust Control\'s billing books]');
+const printBlock = exec.slice(exec.indexOf('@media print'), exec.indexOf('@media (max-width: 900px)'));
+assert('the print block sets the page in ink on white',
+  /@page \{ size: letter landscape;/.test(printBlock)
+  && /:root \{[^}]*--bg: #fff;[^}]*--text: #111;[^}]*--muted: #555;/.test(printBlock));
+assert('and the email\'s light palette is the print palette, colour for colour',
+  (() => {
+    const vars = s => (s.match(/--[a-z-]+: #[0-9a-f]+;/g) || []).join(' ');
+    const root = (printBlock.match(/:root \{([^}]*)\}/) || [, ''])[1];
+    const light = (exec.match(/\.exec-light \{([^}]*)\}/) || [, ''])[1];
+    return vars(root) !== '' && vars(root) === vars(light);
+  })());
+// The Home tab's own code sets a few pale colours as literals (green, blue
+// and violet text on a dark page), which vanish on white. Every one the cards
+// write — rendered, with a job in every stage — has its print colour, matched
+// at the start of the style attribute: a card's own border-top-color is left
+// as it is, so a literal anywhere else in a style would go unprinted.
 {
-  // The render helpers, sliced out and run for real against stubs. Everything
-  // from renderMetricStrip through the end of renderDustSection, which is all
-  // of them plus the two other section renderers the block must NOT be on.
-  const from = exec.indexOf('    function renderMetricStrip(metrics) {');
-  const to   = exec.indexOf('\n', exec.indexOf('    function renderDustSection(d) {'));
-  const end  = exec.indexOf('\n    }\n', to) + '\n    }\n'.length;
-  assert('the render helpers are where the test expects', from > 0 && end > from);
-
-  const ctx = {
-    esc: s => String(s ?? '').replace(/[&<>"']/g, c =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
-    fmtMoney: (n, o = {}) => (o.zeroDash && !(Math.abs(Number(n) || 0) > 0.005))
-      ? '—' : '$' + (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-    fmtCount: n => Math.round(Number(n) || 0).toLocaleString('en-US'),
-    DIVISION_PAGES: {},
-    console,
-  };
-  vm.createContext(ctx);
-  vm.runInContext(exec.slice(from, end), ctx);
-
-  const payload = {
-    key: 'dust', name: 'Dust Control', accent: '#fbbf24',
-    status: 'On Track', statusKind: 'green', year: '2026',
-    metrics: [{ label: 'YTD Revenue', value: '$50,000.00', tone: 'amber', sub: 'x' }],
-    books: [
-      { key: 'tracking', label: 'Dust Control Tracking', available: true, lines: 12,
-        revenue: 30000, hours: 96, hoursLabel: 'field hours',
-        hoursText: '96.0 field hours', volume: '40,000 gal UB',
-        ar: 'invoiced here — sent, paid and overdue all tracked' },
-      { key: 'other', label: 'Other Billing', available: true, lines: 5,
-        revenue: 15000, hours: 20, hoursLabel: 'trucking hours',
-        hoursText: '20.0 trucking hours', volume: '4,500.5 GAL · 40 BAG',
-        ar: 'invoice number only — no sent or paid date on this side' },
-      { key: 'ees', label: 'EES Other', available: false, lines: 0,
-        revenue: 0, hours: 0, hoursLabel: 'billable hours',
-        hoursText: '', volume: '',
-        ar: 'no dust-side invoice — billed through Intercompany' },
-    ],
-    unavailable: ['EES Other'],
-    unpriced: { count: 3, other: 1, ees: 2 },
-    invoices: { untracked: { amount: 15000, count: 5, byBook: { other: 15000, ees: 0 } } },
-    rows: [{
-      name: 'CNX', meta: 'PA · WV', lastVisit: '2026-08-04',
-      visits: 12, gallons: 40000, hours: 96,
-      revenue: 45000, revenueTracking: 30000, revenueOther: 15000, revenueEes: 0,
-      avgPerVisit: 2500, overdue: 1000, unpaid: 2000, paid: 27000, untracked: 15000,
-    }],
-  };
-
-  ctx.__d = payload;
-  const html = vm.runInContext('renderDustSection(__d)', ctx);
-
-  assert('the Dust section renders the billing-book table',
-    /Revenue by Billing Book|Billing book/.test(html), html.slice(0, 200));
-  for (const label of ['Dust Control Tracking', 'Other Billing', 'EES Other']) {
-    assert(`  it lists ${label}`, html.includes(label));
-  }
-  assert('  with the module\'s own volume string, not a re-rounded one',
-    html.includes('4,500.5 GAL · 40 BAG'), 'part-bag was rounded away');
-  assert('  and the module\'s own hours string',
-    html.includes('96.0 field hours') && html.includes('20.0 trucking hours'));
-  assert('  it states each book\'s invoicing regime',
-    html.includes('sent, paid and overdue all tracked')
-    && html.includes('no sent or paid date on this side'));
-  assert('an unreadable book is called out, not shown as zero',
-    /Could not read/.test(html) && html.includes('EES Other'), 'no unavailable banner');
-  assert('money with no invoice state is named as such',
-    /not AR-tracked|no dust-side invoice state/i.test(html), 'untracked note missing');
-  assert('work recorded at no price is surfaced',
-    /record work at no price|no price/i.test(html), 'unpriced note missing');
-  assert('the customer table carries the Untracked column',
-    html.includes('>Untracked<'), 'column missing');
-  assert('and the per-customer books split is in the revenue tooltip',
-    html.includes('Other Billing $15,000.00'), 'tooltip missing the split');
-
-  // The other two section renderers must NOT carry it — that is the actual bug.
-  const quarryHtml = vm.runInContext(
-    'renderQuarrySection({ key: "quarry", name: "Quarry", metrics: [], rows: [], locations: [] })', ctx);
-  assert('the Quarry section does not render dust\'s books block',
-    !/Billing book/.test(quarryHtml));
+  const vm = require('vm');
+  const ctx = vm.createContext({});
+  vm.runInContext(tiers + '\nthis.cards = d => execTierCards(execTierModel(d, { year: "", part: "" }, "2026-12-09")).join("");', ctx);
+  const job = (id, status) => ({ id, 'project-name': 'Job ' + id, status, 'start-date': '2026-02-01', 'end-date': '2026-06-30',
+    contract: 100000, projected: 120000, bidItems: [{ quantity: '1', unit_cost: '90000' }],
+    rows: [['2026-03-02', 130000, 1, 0]], invoices: [{ date: '2026-04-01', amount: '20000' }] });
+  const html = ctx.cards([{ key: 'turf', name: 'Turf', color: '#22c55e',
+    jobs: ['Complete', 'Substantially Complete', 'In Progress', 'Awarded'].map((st, i) => job(String(26000 + i), st)) }]);
+  const styles = [...html.matchAll(/style="([^"]*)"/g)].map(m => m[1]);
+  const lead = [...new Set(styles.map(st => (/^(color|--stage):(#[0-9a-f]{3,8})/i.exec(st) || [])[0]).filter(Boolean)
+    .map(x => x.toLowerCase()))];
+  const unInked = lead.filter(l => !printBlock.includes(`[style^="${l}"]`));
+  assert('every literal colour the cards write has a print colour', lead.length >= 5 && unInked.length === 0,
+    `written: ${lead.join(', ')}; without a print colour: ${unInked.join(', ')}`);
+  const buried = styles.filter(st => /(^|;)\s*color:\s*#/i.test(st) && !/^color:#/i.test(st));
+  assert('  and each is at the start of its style, where the print rule finds it', buried.length === 0, buried.slice(0, 3).join(' | '));
+  assert('  matched at the start, not anywhere in the style', !/\[style\*="(color|--stage):/.test(printBlock));
 }
+assert('the page controls do not print', /header, \.action-bar, footer, \.tier-bar, \.section-action-btn,\s*\.picker-backdrop \{ display: none !important; \}/.test(printBlock));
+assert('a tier keeps to one sheet where it fits', /\.tier-card \{ break-inside: avoid;/.test(printBlock));
+assert('a table prints whole, not scrolled', /\.stage-table-wrap \{ overflow: visible; \}/.test(printBlock));
 
 if (failed) {
-  console.error(`❌ ${failed} assertion(s) failed`);
+  console.error(`\n❌ ${failed} assertion${failed === 1 ? '' : 's'} failed`);
   process.exit(1);
 }
-console.log('✅ all assertions passed');
+console.log('\n✅ all assertions passed');

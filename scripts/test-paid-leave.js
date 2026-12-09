@@ -27,7 +27,7 @@
  * directions:
  *
  *   PAID.      The hours have to reach the sheet payroll runs the cycle off —
- *              as a figure, on the row, in the workbook, in the executive PDF.
+ *              as a figure, on the row, in the workbook.
  *
  *   NOT WORKED. And they must reach none of the columns that measure work.
  *              Paid leave that leaked into the weekly total would push a man
@@ -61,8 +61,6 @@ function sliceConst(src, start, end) {
 
 const ROOT = path.resolve(__dirname, '..');
 const PAGE = fs.readFileSync(path.join(ROOT, 'payroll.html'),    'utf8');
-const EXEC = fs.readFileSync(path.join(ROOT, 'executive.html'),  'utf8');
-const API  = fs.readFileSync(path.join(ROOT, 'api/executive/report.js'), 'utf8');
 
 let passed = 0, failed = 0;
 function assert(label, cond, detail) {
@@ -538,8 +536,9 @@ console.log('\n[the API stores what the form asked for, and refuses what it cann
 // crew of half days is reported at double what it is owed.
 console.log('\n[every reader of the timesheet table selects the column]');
 {
+  // (The Executive Report read it for its Payroll section, which is gone:
+  // the report is the job divisions' tiers now.)
   const consumers = [
-    'api/executive/report.js',
     'api/lib/mathis-digests.js',
   ];
   for (const rel of consumers) {
@@ -718,17 +717,6 @@ console.log('\n[an approved day of ZERO hours still happened]');
   // the next time somebody adds a figure that can legitimately be zero.
   assert('the guard is keyed on the requests, not on their hours',
     /if \(!r\.approvedOff && !r\.pendingOff\)/.test(PAY));
-
-  // executive.html never had the guard, so the two surfaces disagreed. They are
-  // documented as mirrors; check they now agree on this exact case.
-  assert('and the executive table, which mirrors it, agrees',
-    /r\.offHours > 0\.001 \? 'tone-teal' : 'v-mute'/.test(EXEC)
-    && /\$\{days\(r\.approvedOff\)\} off, approved/.test(EXEC));
-
-  // The strip tile beside it had the same shape of bug, keyed on the sum.
-  assert('the executive strip keys its leave caption on the day count too',
-    /tone: t\.approvedOff \? 'teal' : 'mute'/.test(API)
-    && /sub: t\.approvedOff/.test(API));
 }
 
 // ── The comments are the authority on the rule ──────────────────────────────
@@ -747,16 +735,9 @@ console.log('\n[no comment still claims every day off is eight hours]');
   }
 }
 
-// ── The executive report reads the same numbers ─────────────────────────────
-console.log('\n[the executive report carries it through]');
+// ── Mathis reads the same numbers ───────────────────────────────────────────
+console.log('\n[Mathis carries it through]');
 {
-  assert('the API hands the rows their leave and their paid total',
-    /offHours:\s+e\.offHours/.test(API) && /totalPaidHours:\s+e\.totalPaidHours/.test(API));
-  assert('  and the totals row as well',
-    /offHours:\s+t\.offHours/.test(API) && /totalPaidHours:\s+t\.totalPaidHours/.test(API));
-  assert('  and the strip names the hours the check is cut for',
-    /label: 'Total Paid Hrs'/.test(API));
-
   // The assistant is asked "did he take any time off", which is a question
   // about DAYS. Answered from offHours alone, an approved unpaid day reads as
   // none — the crew totals carried the counts all along, the per-person list
@@ -766,10 +747,6 @@ console.log('\n[the executive report carries it through]');
     /approvedOff:\s+e\.approvedOff/.test(DIG) && /pendingOff:\s+e\.pendingOff/.test(DIG));
   assert('  and says outright that 0.00 hours is not the same as no leave',
     /OFFHOURS OF 0\.00 DOES NOT MEAN NO LEAVE/.test(DIG));
-  assert('the executive table reads offHours, not a count of requests',
-    /r\.offHours/.test(EXEC) && !/\$\{r\.pendingOff\} pending \/ \$\{r\.approvedOff\} approved/.test(EXEC));
-  assert('  and shows Total Paid beside it',
-    /r\.totalPaidHours/.test(EXEC));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

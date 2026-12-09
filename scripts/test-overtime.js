@@ -328,9 +328,9 @@ console.log('\n[a timestamp orders the same whichever shape it arrives in]');
 }
 
 // ── The two copies of the rule ──────────────────────────────────────────────
-// payroll.html carries its own, because the page cannot import this module. The
-// executive report renders the fortnight from here and payroll checks it there,
-// so a difference between them is two answers for one week.
+// payroll.html carries its own, because the page cannot import this module.
+// Mathis's payroll digest reads the fortnight from here and payroll checks it
+// there, so a difference between them is two answers for one week.
 console.log('\n[payroll.html says the same thing]');
 {
   assert('payroll.html carries its own weekly overtime arithmetic',
@@ -357,7 +357,7 @@ console.log('\n[payroll.html says the same thing]');
     [MON, TUE, WED, THU, FRI, SAT, SUN].every(d => page.weekStartOf(d) === weekStartOf(d)));
 
   // Every case above, put through both copies. A number that differs is a week
-  // payroll and the executive report would report differently.
+  // the Payroll page and Mathis would report differently.
   const SETS = [
     [entry(MON, { computed_hours: 10 }), entry(TUE, { computed_hours: 10 }),
      entry(WED, { computed_hours: 10 }), entry(THU, { computed_hours: 10 }),
@@ -500,8 +500,8 @@ console.log('\n[the week band survives being printed]');
 // A split day is two rows sharing a work_date, and the walk counts them in
 // sequence: whichever sorts first keeps the regular hours and the other takes
 // the overtime. If the order is not pinned, the answer falls to however the
-// database returned the rows — and the executive report disagrees with the
-// Payroll page about the same driver's same day.
+// database returned the rows — and Mathis disagrees with the Payroll page
+// about the same driver's same day.
 console.log('\n[a split day is counted in a fixed order, not the order it arrived]');
 {
   const split = (id, hours, pw, created_at) => ({
@@ -551,14 +551,14 @@ console.log('\n[a split day is counted in a fixed order, not the order it arrive
     entrySorters.length >= 3 && entrySorters.every(x => /^byEntryOrder$/.test(x.trim())),
     entrySorters.filter(x => !/^byEntryOrder$/.test(x.trim())).join(' | ') || 'none');
 
-  // Both server callers have to SELECT what the comparator sorts on, and order
-  // the rows themselves — the column list is explicit, so omitting one is
-  // silent.
-  const consumers = ['../api/executive/report.js', '../api/lib/mathis-digests.js'];
+  // The server's caller has to SELECT what the comparator sorts on, and order
+  // the rows itself — the column list is explicit, so omitting one is silent.
+  // (The Executive Report was the other, for its Payroll section, now gone.)
+  const consumers = ['../api/lib/mathis-digests.js'];
   for (const rel of consumers) {
     const src = fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
-    // Anchor on the call, not on the table: report.js reads timesheet_entries
-    // for the truck grid as well, and that query is nowhere near this one.
+    // Anchor on the call, not on the table: a module can read
+    // timesheet_entries for something else, nowhere near this query.
     const call = src.indexOf('payrollMetrics({');
     const q    = src.slice(src.lastIndexOf('SELECT', call), call);
     assert(`  ${rel.split('/').pop()} selects created_at and id`,

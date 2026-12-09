@@ -15,8 +15,8 @@
  *
  * It is asked per JOB BLOCK on the timesheet (timesheet_entries.haul_type), and
  * a block is already a leg: the form posts one row per block. This test pins
- * down the arithmetic that reads it, in the module the Payroll page and the
- * executive report both roll their fortnight up through.
+ * down the arithmetic that reads it, in the module the Payroll page mirrors
+ * and Mathis's payroll digest rolls its fortnight up through.
  *
  * And a man can do BOTH INSIDE ONE BLOCK. He is meant to file the two halves
  * separately, but plenty of days arrive as one 9-hour block answered "to & from"
@@ -280,9 +280,9 @@ assert('  and so is a negative one',
   `pw=${negative.pwHours} std=${negative.stdHours}`);
 
 // ── The two copies of the rule ──────────────────────────────────────────────
-// payroll.html carries its own, because the page cannot import this module. The
-// executive report renders the fortnight from here and payroll checks it there,
-// so a difference between them is two numbers for one day.
+// payroll.html carries its own, because the page cannot import this module.
+// Mathis's payroll digest reads the fortnight from here and payroll checks it
+// there, so a difference between them is two numbers for one day.
 console.log('\n[payroll.html says the same thing]');
 {
   const pageSrc = requireFn(PAGE, 'offSiteHaulWork', 'payroll.html');
