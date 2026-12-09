@@ -14,6 +14,37 @@ const path = require('path');
 const COMPANY = 'TEST_CO';
 const queries = [];
 
+// ── The day the report is run as of ──
+// The report reads the clock all through: Dust Control, Intercompany and Quarry
+// scope on this calendar year, a dust job is overdue 45 days after the work, an
+// intercompany invoice is aged 30 days after it went out, and the quarry pile
+// balances through today. So every fixture date one of those figures reads is
+// built from REPORT_NOW below, and the handler runs with the clock stopped at
+// that same instant (atInstant), so a run that crosses midnight cannot split them.
+//
+// REPORT_NOW is now, except in a year's first 60 days. Until mid-February no dust
+// job can be both this year's and 45 days old, and until February no invoice for
+// this year's work can be 30 days old, so on 4 January no dating at all gives the
+// figures checked below. In those weeks the report runs as of noon on the 60th
+// day after New Year's Day (1 or 2 March) instead: the same year, so every
+// year-scoped figure still scopes on the year it really is.
+//
+// Days are the report's calendar, the server's local day (localDateIso in
+// api/executive/report.js), not UTC's: of an evening in New York the UTC date is
+// already tomorrow's, and stone dated tomorrow is not on the pile today.
+const OLDEST_DAYS = 60;   // the oldest of this year's dates below, in days back
+const pad2   = n => String(n).padStart(2, '0');
+const isoDay = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const realNow    = new Date();
+const earliest   = new Date(realNow.getFullYear(), 0, 1 + OLDEST_DAYS, 12);
+const REPORT_NOW = isoDay(realNow) < isoDay(earliest) ? earliest : realNow;
+const THIS_YEAR  = REPORT_NOW.getFullYear();
+const LAST_YEAR  = THIS_YEAR - 1;
+// The day n days before the report's, taken at noon so no clock change moves it.
+const daysAgo   = n => isoDay(new Date(THIS_YEAR, REPORT_NOW.getMonth(), REPORT_NOW.getDate() - n, 12));
+const todayIso  = daysAgo(0);
+const thisMonth = todayIso.slice(0, 7);
+
 // Turf project blobs — shape that tracker.html persists (dashed keys for
 // the fields, bidItems with cost_code / sub_code / quantity / unit_cost).
 const FAKE_TURF = [
@@ -140,8 +171,6 @@ const FAKE_KIEWIT_DAILY = [
 // ── Quarry blobs ──
 // Two pits with round numbers so every derived figure can be checked by hand.
 // Altoona: 35 tons sold at $18 = $630; McGees: 15 t at $22 = $330.
-const todayIso  = new Date().toISOString().slice(0, 10);
-const thisMonth = todayIso.slice(0, 7);
 const FAKE_QUARRY_SALES = [
   { date: todayIso, locationName: 'Pit 1 — Altoona',       productName: '#57 Limestone', tons: 25, pricePerTon: 18 },
   { date: todayIso, locationName: 'Pit 3 — Hollidaysburg', productName: '2A Modified',   tons: 15, pricePerTon: 22 },
@@ -160,10 +189,11 @@ const FAKE_QUARRY_CRUSH = [
     loadsToCrusher: 10, tonsPerLoad: 20, hoursCrushing: 8,
   },
 ];
-// Opening count of 100 tons at Altoona, taken before the rows above.
+// Opening count of 100 tons at Altoona, taken on New Year's Day, before the rows
+// above.
 const FAKE_QUARRY_INVENTORY = {
   basis: 'final',
-  openings: [{ locationName: 'Pit 1 — Altoona', productName: '#57 Limestone', tons: 100, asOf: '2026-01-01' }],
+  openings: [{ locationName: 'Pit 1 — Altoona', productName: '#57 Limestone', tons: 100, asOf: `${THIS_YEAR}-01-01` }],
   adjustments: [],
 };
 // 10% jaws→screen loss at Altoona: 200 tons crushed → 180 sellable.
@@ -173,23 +203,25 @@ const FAKE_QUARRY_ROYALTY = { 'Pit 1 — Altoona': [{ name: 'Landowner', rate: 1
 const FAKE_QUARRY_LISTS = { product: [{ id: 'pr1', name: '#57 Limestone', royalty: true }] };
 
 // ── Dust Control rows ──
-// Three jobs: two for Acme (one paid, one long overdue), one for Borough.
-// Acme has its own UB rate of $2/gal; Borough falls back to the $1.50 default.
+// Three jobs this year: two for Acme (one paid, one long overdue), one for
+// Borough. Both unpaid jobs are 50 days old or more, past the 45 that makes a job
+// overdue. Acme has its own UB rate of $2/gal; Borough falls back to the $1.50
+// default.
 const FAKE_DUST_ROWS = [
   {
-    date: `${todayIso.slice(0, 4)}-03-02`, company: 'Acme Aggregates', location: 'Route 22', state: 'PA',
+    date: daysAgo(60), company: 'Acme Aggregates', location: 'Route 22', state: 'PA',
     start_time: '07:00', end_time: '15:00',          // 8 hours
     v1_rate: 100, v2_rate: 50, gallons_ub: 500,      // 8×150 = 1200 + 500×2 = 1000 → $2,200
-    inv_sent: `${todayIso.slice(0, 4)}-03-05`, inv_received: `${todayIso.slice(0, 4)}-03-20`, inv_status: 'paid',
+    inv_sent: daysAgo(57), inv_received: daysAgo(42), inv_status: 'paid',
   },
   {
-    date: `${todayIso.slice(0, 4)}-03-09`, company: 'Acme Aggregates', location: 'Route 22', state: 'PA',
+    date: daysAgo(53), company: 'Acme Aggregates', location: 'Route 22', state: 'PA',
     start_time: '08:00', end_time: '12:00',          // 4 hours
     v1_rate: 100, v2_rate: 0, gallons_ub: 200,       // 4×100 = 400 + 200×2 = 400 → $800
     inv_sent: null, inv_received: null, inv_status: null,
   },
   {
-    date: `${todayIso.slice(0, 4)}-04-01`, company: 'Cresson Borough', location: 'Main St', state: 'WV',
+    date: daysAgo(50), company: 'Cresson Borough', location: 'Main St', state: 'WV',
     start_time: '22:00', end_time: '02:00',          // overnight: 4 hours
     v1_rate: 80, v2_rate: 0, gallons_ub: 100,       // 4×80 = 320 + 100×1.5 = 150 → $470
     inv_sent: null, inv_received: null, inv_status: null,
@@ -202,25 +234,25 @@ const FAKE_DUST_UB_RATE = 1.5;
 // Revenue is total_hours × haul_fee, so these are exact:
 //   Kiewit  8h × $120 = $960 (paid) + 6h × $120 = $720 (invoiced, unpaid)
 //   Hanson  4h × $110 = $440 (not invoiced)
-// Total 18 hours, $2,120, over 3 hauls in 2026.
+// Total 18 hours, $2,120, over 3 hauls this year.
 const FAKE_TRUCK_DIVISION = [
   {
-    id: 'td1', actual_date: '2026-03-04', task_number: 'T-1', driver: 'R. Kelso', unit: '304',
+    id: 'td1', actual_date: daysAgo(58), task_number: 'T-1', driver: 'R. Kelso', unit: '304',
     customer: 'Kiewit', total_hours: 8, haul_fee: 120,
-    invoice_sent_date: '2026-03-10', date_paid: '2026-03-25',
+    invoice_sent_date: daysAgo(52), date_paid: daysAgo(37),
   },
   {
-    id: 'td2', actual_date: '2026-03-11', task_number: 'T-2', driver: 'R. Kelso', unit: '307',
+    id: 'td2', actual_date: daysAgo(51), task_number: 'T-2', driver: 'R. Kelso', unit: '307',
     customer: 'Kiewit', total_hours: 6, haul_fee: 120,
-    invoice_sent_date: '2026-03-20', date_paid: null,
+    invoice_sent_date: daysAgo(42), date_paid: null,
   },
   {
-    id: 'td3', actual_date: '2026-04-02', task_number: 'T-3', driver: 'D. Yost', unit: '304',
+    id: 'td3', actual_date: daysAgo(30), task_number: 'T-3', driver: 'D. Yost', unit: '304',
     customer: 'Hanson', total_hours: 4, haul_fee: 110,
     invoice_sent_date: null, date_paid: null,
   },
-  // Prior year, so it feeds only the year-over-year comparison: 10h × $100.
-  { id: 'td0', actual_date: '2025-06-01', driver: 'R. Kelso', unit: '304',
+  // Last year, so it feeds only the year-over-year comparison: 10h × $100.
+  { id: 'td0', actual_date: `${LAST_YEAR}-06-01`, driver: 'R. Kelso', unit: '304',
     customer: 'Kiewit', total_hours: 10, haul_fee: 100 },
 ];
 
@@ -232,38 +264,40 @@ const FAKE_TRUCK_DIVISION = [
 //   ic3 dust      $1,200 + $0 + 500 gal × $2 = $2,200 IC (not invoiced)
 //   ic4 flat-total dust-other-billing → its own total, $450 (paid)
 // ic2dup re-sends ic2 with a later sent_at, so the dedup must drop the original
-// rather than bill the hours twice.
+// rather than bill the hours twice. All of it is this year's work, on the days
+// of the hauls and the dust job it bills; ic2's invoice went out 42 days ago and
+// is unpaid, so it is also the one aged receivable (past 30 days).
 const FAKE_IC_BILLING = [
   {
     id: 'ic1', source: 'trucking', source_id: 'td1', company_name: 'Kiewit',
-    actual_date: '2026-03-04', actual_start: '06:00', total_hours: 8, total: 960,
-    sent_at: '2026-03-05T10:00:00Z',
-    invoice_sent_date: '2026-03-10', payment_received_date: '2026-03-25',
+    actual_date: daysAgo(58), actual_start: '06:00', total_hours: 8, total: 960,
+    sent_at: `${daysAgo(57)}T10:00:00Z`,
+    invoice_sent_date: daysAgo(52), payment_received_date: daysAgo(37),
   },
   {
     id: 'ic2', source: 'trucking', source_id: 'td2', company_name: 'Kiewit',
-    actual_date: '2026-03-11', actual_start: '06:00', total_hours: 6, total: 720,
-    sent_at: '2026-03-12T10:00:00Z',
-    invoice_sent_date: '2026-03-20', payment_received_date: null,
+    actual_date: daysAgo(51), actual_start: '06:00', total_hours: 6, total: 720,
+    sent_at: `${daysAgo(50)}T10:00:00Z`,
+    invoice_sent_date: daysAgo(42), payment_received_date: null,
   },
   {
     // Same (source, source_id) as ic2 — a re-send. Deduped away.
     id: 'ic2dup', source: 'trucking', source_id: 'td2', company_name: 'Kiewit',
-    actual_date: '2026-03-11', actual_start: '06:00', total_hours: 6, total: 720,
-    sent_at: '2026-03-13T10:00:00Z',
-    invoice_sent_date: '2026-03-20', payment_received_date: null,
+    actual_date: daysAgo(51), actual_start: '06:00', total_hours: 6, total: 720,
+    sent_at: `${daysAgo(49)}T10:00:00Z`,
+    invoice_sent_date: daysAgo(42), payment_received_date: null,
   },
   {
     id: 'ic3', source: 'dust', source_id: 'dust-1', company_name: 'Acme Aggregates',
-    actual_date: '2026-03-02', location: 'Route 22', vehicle1: 'DT-1',
+    actual_date: daysAgo(60), location: 'Route 22', vehicle1: 'DT-1',
     total_hours: 8, total: 2200, v1_total: 1200, v2_total: 0, gallons_ub: 500,
-    sent_at: '2026-03-03T10:00:00Z',
+    sent_at: `${daysAgo(59)}T10:00:00Z`,
     invoice_sent_date: null, payment_received_date: null,
   },
   {
     id: 'ic4', source: 'dust-other-billing', company_name: 'Acme Aggregates',
-    actual_date: '2026-05-01', total: 450, total_hours: 0,
-    invoice_sent_date: '2026-05-05', payment_received_date: '2026-05-20',
+    actual_date: daysAgo(20), total: 450, total_hours: 0,
+    invoice_sent_date: daysAgo(16), payment_received_date: daysAgo(1),
   },
 ];
 const FAKE_IC_RATES = { truck: 130 };
@@ -450,8 +484,29 @@ const res = {
   end()     { return this; },
 };
 
+// Runs fn with the clock stopped at `when`: Date.now(), new Date() and Date()
+// all read that instant. Only the clock stops; new Date(x), Date.UTC and
+// Date.parse are the real ones.
+async function atInstant(when, fn) {
+  const RealDate = Date;
+  const ms = when.getTime();
+  function Stopped(...args) {
+    if (!new.target) return new RealDate(ms).toString();
+    return args.length ? new RealDate(...args) : new RealDate(ms);
+  }
+  Stopped.prototype = RealDate.prototype;
+  Stopped.now   = () => ms;
+  Stopped.parse = RealDate.parse;
+  Stopped.UTC   = RealDate.UTC;
+  global.Date = Stopped;
+  try { return await fn(); }
+  finally { global.Date = RealDate; }
+}
+
 (async () => {
-  await handler(req, res);
+  console.log(`report run as of ${REPORT_NOW.toString()}`
+    + (REPORT_NOW === realNow ? '' : ` — today, ${isoDay(realNow)}, is in the year's first ${OLDEST_DAYS} days`));
+  await atInstant(REPORT_NOW, () => handler(req, res));
 
   console.log('\n──── SQL queries emitted (' + queries.length + ') ────');
   queries.forEach((q, i) => {
@@ -532,6 +587,21 @@ const res = {
   let failed = 0;
   const fail = m => { console.error('  FAIL: ' + m); failed++; };
   const pass = m => console.log('  OK:   ' + m);
+
+  // The fixture's own dates first, so that a figure below failing over where a
+  // date fell is named here: all of this year's work is dated this year, and
+  // none of it after the day the report ran.
+  {
+    const thisYears = [
+      ...FAKE_DUST_ROWS.map(r => r.date),
+      ...FAKE_TRUCK_DIVISION.filter(e => e.id !== 'td0').map(e => e.actual_date),
+      ...FAKE_IC_BILLING.map(e => e.actual_date),
+      ...FAKE_QUARRY_SALES.map(r => r.date),
+    ];
+    const off = thisYears.filter(d => !d.startsWith(`${THIS_YEAR}-`) || d > todayIso);
+    if (off.length) fail(`fixture dates outside ${THIS_YEAR}-01-01 … ${todayIso}: ${off.join(', ')}`);
+    else pass(`this year's ${thisYears.length} fixture dates all fall in ${THIS_YEAR}, on or before ${todayIso}`);
+  }
 
   // The report is division sections only — the Company Snapshot that used to
   // head it is gone, so the payload carries no snapshot at all.
@@ -700,7 +770,7 @@ const res = {
     } else pass(`dust: Acme ${acme.visits} visits, ${acme.gallons} gallons, ${acme.hours} hours`);
     if (!acme || Math.abs(acme.paid - 2200) > 0.01) fail(`Acme paid = ${acme && acme.paid} (expected 2200)`);
     else pass(`dust: Acme $${acme.paid} paid`);
-    // The unpaid March job is well past 45 days, so it reads overdue.
+    // The unpaid job is 53 days old, past 45, so it reads overdue.
     if (!acme || Math.abs(acme.overdue - 800) > 0.01) fail(`Acme overdue = ${acme && acme.overdue} (expected 800 — unpaid past 45 days)`);
     else pass(`dust: Acme $${acme.overdue} overdue (unpaid past 45 days)`);
     // A 22:00→02:00 shift is four hours, not minus twenty.
@@ -725,7 +795,7 @@ const res = {
 
   // ── Trucking ──
   // Revenue is total_hours × haul_fee: Kiewit 8×120 + 6×120 = $1,680 over 14 h,
-  // Hanson 4×110 = $440 over 4 h. 2025 held one 10 h haul at $100 = $1,000.
+  // Hanson 4×110 = $440 over 4 h. Last year held one 10 h haul at $100 = $1,000.
   const tr = payload.trucking;
   const trMetric = label => (tr && tr.metrics || []).find(m => m.label === label);
   if (!tr) fail('trucking section missing');
@@ -746,13 +816,13 @@ const res = {
     if (!rev || rev.value !== '$2,120.00') fail(`trucking Total Revenue = ${rev && rev.value} (expected $2,120.00)`);
     else pass(`trucking Total Revenue = ${rev.value} — ${rev.sub}`);
     // The page compares against the previous year with data, not "last year".
-    if (!rev || !/\+112\.0% vs 2025/.test(rev.sub || '')) {
-      fail(`trucking year-over-year = "${rev && rev.sub}" (expected +112.0% vs 2025)`);
+    if (!rev || !(rev.sub || '').includes(`+112.0% vs ${LAST_YEAR}`)) {
+      fail(`trucking year-over-year = "${rev && rev.sub}" (expected +112.0% vs ${LAST_YEAR})`);
     } else pass('trucking: revenue carries its year-over-year against the last year with data');
     const fee = trMetric('Avg Haul Fee');
     if (!fee || fee.value !== '$116.67') fail(`trucking Avg Haul Fee = ${fee && fee.value} (expected $116.67 — the mean rate, not revenue ÷ hours)`);
     else pass(`trucking Avg Haul Fee = ${fee.value}, the mean rate across entries`);
-    if (tr.year !== '2026') fail(`trucking year = ${tr.year} (expected 2026)`);
+    if (tr.year !== String(THIS_YEAR)) fail(`trucking year = ${tr.year} (expected ${THIS_YEAR})`);
     else pass(`trucking scopes to ${tr.year}, the latest year with entries`);
     if ((tr.metrics || []).length !== 8) fail(`trucking has ${(tr.metrics || []).length} metrics (expected 8)`);
     else pass('trucking carries the dashboard KPIs plus the Financials averages');
