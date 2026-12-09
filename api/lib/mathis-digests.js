@@ -1284,7 +1284,8 @@ async function payrollDigest(c) {
              -- entries on one date are counted in sequence, and the first keeps
              -- the regular hours while the second takes the overtime.
              id,
-             -- ::text for the same reason work_date is — see report.js.
+             -- ::text for the same reason work_date is: see stampKey in
+             -- api/lib/payroll-metrics.js.
              created_at::text            AS created_at
         FROM timesheet_entries
        WHERE company_code = ${c.companyCode}

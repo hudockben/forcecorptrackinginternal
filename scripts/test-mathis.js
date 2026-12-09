@@ -1034,8 +1034,9 @@ console.log('\n══════════ trucking ════════�
 }
 {
   // The case that actually exercises the fallback: a company with no hauls of
-  // its own. report.js reads the shared unprefixed row here, and reporting
-  // another tenant's revenue as this one's is the whole hazard.
+  // its own. api/truck-division.js still falls back to the shared unprefixed
+  // row here; Mathis must not, and reporting another tenant's revenue as this
+  // one's is the whole hazard.
   const res = await call({ message: 'revenue?', division: 'trucking' },
     { token: tokenFor({ divisionRoles: { trucking: 'level3' } }),
       sqlOpts: { divisionRoles: { trucking: 'level3' }, emptyBlobs: ['fct_truck_division'] } });
