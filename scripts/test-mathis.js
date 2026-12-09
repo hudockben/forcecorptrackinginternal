@@ -270,6 +270,36 @@ const COST_ROWS = [
     bid_item_cost: 55, status: 'Active' },
 ];
 
+// Intercompany billing, dated by the office's calendar, which is what the
+// digest scopes on. This blob was empty, and an empty blob let a digest that
+// scoped on no year at all pass: every figure it reported was the $0 an empty
+// blob gives anyway.
+//
+// Trucking bills its hours at the IC truck rate (121, with no rate saved); a
+// dust tracking row bills its trucks plus its gallons at the customer's UB rate
+// (Kiewit's own 0.42, from the dust_companies stub); a flat-total dust tag bills
+// its total. So this year: Kiewit 1,210 trucking + 620 dust, and Moon Township
+// 800, with the 1,210 haul posted twice. Last year's haul is in none of the
+// year's figures, but its unpaid invoice is aged, and aging is not year-scoped.
+const officeTime = require(root('api/lib/report-schedule-time.js'));
+const IC_TODAY = officeTime.localDate(new Date(), officeTime.DEFAULT_TZ);
+const IC_YEAR  = IC_TODAY.slice(0, 4);
+const IC_LAST  = String(Number(IC_YEAR) - 1);
+const IC_HAUL  = { actual_date: `${IC_YEAR}-01-02`, company_name: 'Kiewit', source: 'trucking',
+                   actual_start: '07:00', location: 'Pit 4', total_hours: 10, total: 1500 };
+const IC_ENTRIES = [
+  IC_HAUL,
+  { ...IC_HAUL },
+  { actual_date: `${IC_YEAR}-01-02`, company_name: 'Kiewit', source: 'dust', source_id: 'dct-1',
+    location: 'Pit 4', total_hours: 6, v1_total: 200, v2_total: 0, gallons_ub: 1000, total: 900,
+    invoice_sent_date: IC_TODAY, payment_received_date: IC_TODAY },
+  { actual_date: `${IC_YEAR}-01-01`, company_name: 'Moon Township', source: 'dust-other-billing',
+    source_id: 'dob-1', total: 800, invoice_sent_date: IC_TODAY },
+  { actual_date: `${IC_LAST}-11-03`, company_name: 'Atwood Borough', source: 'trucking',
+    actual_start: '06:30', location: 'Yard', total_hours: 4, total: 600,
+    invoice_sent_date: `${IC_LAST}-11-05` },
+];
+
 const BLOBS = {
   'fct_paving_projects_index': { ids: ['p1', 'p2'] },
   'fct_purchase_orders:paving': PURCHASE_ORDERS,
@@ -291,7 +321,7 @@ const BLOBS = {
   },
   'fct_paving_cost_rows': COST_ROWS,
   'fct_truck_division': TRUCK_ENTRIES,
-  'fct_intercompany_billing_entries': [],
+  'fct_intercompany_billing_entries': IC_ENTRIES,
   'fct_intercompany_rates': {},
   'dust_other_billing_rows': [],
   'dust_ees_other_rows': [],
@@ -406,6 +436,7 @@ function makeSql(opts = {}) {
         return Promise.resolve(key === 'fct_truck_division' ? [{ value: FOREIGN_TRUCK_ENTRIES }] : []);
       }
       const bare = key.slice(COMPANY.length + 1);
+      if (opts.blobs && bare in opts.blobs) return Promise.resolve([{ value: opts.blobs[bare] }]);
       if (opts.emptyBlobs && opts.emptyBlobs.includes(bare)) return Promise.resolve([]);
       if (opts.unreadableBlobs && opts.unreadableBlobs.includes(bare)) {
         return Promise.reject(new Error('blob read failed'));
@@ -537,6 +568,25 @@ async function call(body, { token = tokenFor(), sqlOpts = {}, sse = false, scrip
   finally { scriptedTurns = null; modelError = null; }
   if (sse) res.frames = parseSSE(res.raw);
   return res;
+}
+
+// Runs fn with the clock stopped at `iso`: Date.now(), new Date() and Date()
+// all read that instant. Only the clock stops; new Date(x), Date.UTC and
+// Date.parse are the real ones.
+async function atInstant(iso, fn) {
+  const RealDate = Date;
+  const ms = RealDate.parse(iso);
+  function Stopped(...args) {
+    if (!new.target) return new RealDate(ms).toString();
+    return args.length ? new RealDate(...args) : new RealDate(ms);
+  }
+  Stopped.prototype = RealDate.prototype;
+  Stopped.now   = () => ms;
+  Stopped.parse = RealDate.parse;
+  Stopped.UTC   = RealDate.UTC;
+  global.Date = Stopped;
+  try { return await fn(); }
+  finally { global.Date = RealDate; }
 }
 
 function resetModel() {
@@ -1113,6 +1163,83 @@ console.log('\n══════════ intercompany ═══════
     res.body.digest && res.body.digest.billed && 'truck' in res.body.digest.billed);
   assert('the model is told the blob is authoritative over the mirror table',
     /mirrored table over-reports/.test(JSON.stringify(sent[sent.length - 1])));
+
+  // The figures themselves. Asked with no year, the digest scoped on the year
+  // "undefined", which no entry's date starts with, and told the user nothing
+  // had been billed; asked with no day, it aged nothing.
+  const d = res.body.digest || {};
+  assert('  scoped on this calendar year, by the office\'s clock',
+    d.year === IC_YEAR, JSON.stringify(d.year));
+  assert('  counting this year\'s entries, the haul posted twice counted once',
+    d.entryCount === 3 && d.duplicatesCollapsed === 1 && d.truckEntries === 1 && d.dustEntries === 2,
+    JSON.stringify({ n: d.entryCount, dup: d.duplicatesCollapsed, t: d.truckEntries, du: d.dustEntries }));
+  const b = d.billed || {};
+  assert('  billing trucking at the IC truck rate and dust at the customer\'s UB rate',
+    near(b.truck, 1210) && near(b.dust, 1420) && near(b.total, 2630), JSON.stringify(b));
+  assert('  with the hours and the customer revenue of the same entries',
+    near(d.totalHours, 16) && near(d.customerRevenue, 3200),
+    JSON.stringify({ h: d.totalHours, rev: d.customerRevenue }));
+  assert('  what is not invoiced and what is invoiced and unpaid',
+    d.notInvoiced && d.notInvoiced.count === 1 && near(d.notInvoiced.amount, 1210)
+      && d.awaitingPayment && d.awaitingPayment.count === 1 && near(d.awaitingPayment.amount, 800)
+      && d.outstanding && d.outstanding.count === 2 && near(d.outstanding.amount, 2010),
+    JSON.stringify({ ni: d.notInvoiced, ap: d.awaitingPayment, o: d.outstanding }));
+  const cos = (d.companies && d.companies.rows) || [];
+  assert('  per company, and last year\'s customer is not among them',
+    cos.length === 2 && cos[0].name === 'Kiewit' && near(cos[0].amount, 1830)
+      && cos[1].name === 'Moon Township' && near(cos[1].amount, 800),
+    JSON.stringify(cos));
+  assert('  and last year\'s unpaid invoice is aged, against today',
+    d.aged && d.aged.count === 1 && near(d.aged.amount, 484) && d.aged.days === 30,
+    JSON.stringify(d.aged));
+}
+{
+  // The office's day, not the server's. The server runs on UTC, where 10:30 PM
+  // Eastern on New Year's Eve is already the next year: scoped on that year the
+  // digest would count none of December's work, and aged against that day it
+  // would age an invoice exactly 30 days old. The first entry counts only on
+  // the office's year, the second (invoiced 30 days before the office's day) is
+  // aged only on UTC's, and the third (31 days) is aged on both.
+  const STOPPED = '2027-01-01T03:30:00Z';   // 2026-12-31 22:30 in America/New_York
+  const entries = [
+    { actual_date: '2026-12-30', company_name: 'Kiewit', source: 'trucking',
+      actual_start: '07:00', location: 'Pit 4', total_hours: 5, total: 700 },
+    { actual_date: '2026-11-20', company_name: 'Kiewit', source: 'trucking', actual_start: '07:00',
+      location: 'Pit 4', total_hours: 2, total: 300, invoice_sent_date: '2026-12-01' },   // 30 days
+    { actual_date: '2026-11-19', company_name: 'Kiewit', source: 'trucking', actual_start: '07:00',
+      location: 'Pit 4', total_hours: 3, total: 450, invoice_sent_date: '2026-11-30' },   // 31 days
+  ];
+  const roles = { intercompany: 'level3' };
+  const res = await atInstant(STOPPED, () => call({ message: 'what have we billed this year', division: 'intercompany' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles, blobs: { fct_intercompany_billing_entries: entries } } }));
+  const d = res.body.digest || {};
+  assert('on New Year\'s Eve evening the digest is still on the office\'s year',
+    d.year === '2026' && d.entryCount === 3 && near(d.billed && d.billed.truck, 10 * 121),
+    JSON.stringify({ year: d.year, n: d.entryCount, billed: d.billed }));
+  assert('  and ages invoices against the office\'s day: 31 days old is aged, 30 is not',
+    d.aged && d.aged.count === 1 && near(d.aged.amount, 3 * 121), JSON.stringify(d.aged));
+}
+{
+  // A caller that leaves out the year or the day is refused, rather than
+  // answered with zeros that look exactly like a quiet year.
+  const icm = require(root('api/lib/ic-metrics.js'));
+  const base = { entries: [IC_HAUL], ratesBlob: null, dustUbRate: 0, dustCompanies: [] };
+  const refusal = args => { try { icm.icMetrics(args); return null; } catch (err) { return err; } };
+  const noYear = refusal({ ...base, asOfIso: IC_TODAY });
+  assert('ic-metrics refuses to run with no year to scope on',
+    noYear instanceof TypeError && /year/.test(noYear.message), String(noYear));
+  const noDay = refusal({ ...base, year: IC_YEAR });
+  assert('  or with no day to age invoices against',
+    noDay instanceof TypeError && /asOfIso/.test(noDay.message), String(noDay));
+  assert('  or with either one malformed',
+    refusal({ ...base, year: 'undefined', asOfIso: IC_TODAY }) instanceof TypeError
+      && refusal({ ...base, year: IC_YEAR, asOfIso: '12/09/2026' }) instanceof TypeError);
+  assert('  or with a day that is not on the calendar, which Date would roll into March',
+    refusal({ ...base, year: IC_YEAR, asOfIso: '2026-02-30' }) instanceof TypeError);
+  const asNumber = refusal({ ...base, year: Number(IC_YEAR), asOfIso: IC_TODAY }) === null
+    && icm.icMetrics({ ...base, year: Number(IC_YEAR), asOfIso: IC_TODAY }).entryCount === 1;
+  assert('  while a year given as a number, as the Executive Report gives it, still counts', asNumber);
 }
 
 // ── 10e2. Scheduler ────────────────────────────────────────────────────────
