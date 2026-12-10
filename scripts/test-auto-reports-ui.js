@@ -449,47 +449,91 @@ async function cleanUp() {
       (await page.$$eval('#ar-period option', os => os.length)) === 8 && await page.$eval('#ar-period-hint', e => e.textContent) === '');
     await page.evaluate(() => arCloseForm());
 
-    console.log('\nAn Executive Report with some divisions');
+    console.log('\nAn Executive Report with some sections');
     await page.evaluate(() => arNew('executive'));
     await page.waitForFunction(() => document.getElementById('ar-form').classList.contains('open'));
-    ok('offers every division or a pick, every division to start',
+    ok('offers every section or a pick, every section to start',
       await page.$eval('#ar-sections-wrap', e => e.style.display !== 'none') && await page.$eval('#ar-sections', s => s.value) === 'all'
-        && await page.$eval('#ar-secpicks-wrap', e => e.style.display === 'none'));
+        && await page.$eval('#ar-secpicks-wrap', e => e.style.display === 'none')
+        && /Every section/.test(await page.$eval('#ar-sections', s => s.selectedOptions[0].textContent)));
+    ok('…over all years to start, as the page opens', await page.$eval('#ar-year', s => s.value) === 'all');
     await page.select('#ar-sections', 'pick');
     const secBoxes = await page.$$eval('#ar-secpicks input', is => is.map(i => [i.value, i.checked]));
-    ok('Pick divisions… lists all nine, every one ticked to start',
-      secBoxes.length === 9 && secBoxes.every(([, c]) => c) && secBoxes[0][0] === 'turf', JSON.stringify(secBoxes));
+    ok('Pick sections… lists the five tiers, every one ticked to start',
+      JSON.stringify(secBoxes.map(([v]) => v)) === '["completed","in_progress","awarded","cost_booked","invoiced_vs_cost"]'
+        && secBoxes.every(([, c]) => c), JSON.stringify(secBoxes));
     await page.evaluate(() => arSectionAll(false));
     await page.click(`#ar-groups input[value="${g1}"]`);
     await page.click('#ar-save');
-    ok('with none ticked it will not save', /Tick at least one division/.test(await page.$eval('#ar-form-result', e => e.textContent)),
+    ok('with none ticked it will not save', /Tick at least one section/.test(await page.$eval('#ar-form-result', e => e.textContent)),
       await page.$eval('#ar-form-result', e => e.textContent));
-    await page.click('#ar-secpicks input[value="payroll"]');
-    await page.click('#ar-secpicks input[value="turf"]');
+    await page.click('#ar-secpicks input[value="invoiced_vs_cost"]');
+    await page.click('#ar-secpicks input[value="completed"]');
     const exSum = await page.$eval('#ar-summary', e => e.textContent);
-    ok('the sentence names them', /Executive Report with Turf Management and Payroll only/.test(exSum), exSum);
+    ok('the sentence names them', /Executive Report with Completed and Invoiced vs Cost only/.test(exSum), exSum);
+    ok('…and the years it counts', /Invoiced vs Cost only, counting every year, Monday to Friday at /.test(exSum), exSum);
+    await page.select('#ar-year', 'current');
+    const exSumYear = await page.$eval('#ar-summary', e => e.textContent);
+    ok('…which follows the Year picked', /only, counting the year it is sent in, Monday to Friday at /.test(exSumYear), exSumYear);
+    await page.select('#ar-year', 'all');
     await page.click('#ar-save');
     await page.waitForFunction(() => !document.getElementById('ar-form').classList.contains('open'), { timeout: 8000 }).catch(() => {});
     let exRow = (await db.schedules()).find(r => r.report_type === 'executive');
-    ok('saves the divisions picked', exRow && JSON.stringify(exRow.options.sections) === '["turf","payroll"]',
-      JSON.stringify(exRow && exRow.options));
+    ok('saves the sections picked, over all years', exRow && JSON.stringify(exRow.options.sections) === '["completed","invoiced_vs_cost"]'
+      && exRow.options.year === 'all', JSON.stringify(exRow && exRow.options));
     await page.waitForFunction(id => document.querySelector(`.ar-row[data-id="${id}"]`), { timeout: 8000 }, exRow && exRow.id).catch(() => {});
-    ok('…and its row reads as two picked divisions, by name',
-      exRow && /2 picked divisions[\s\S]*Turf Management, Payroll/.test(await page.$eval(`.ar-row[data-id="${exRow.id}"]`, r => r.innerText)));
+    const exRowText = exRow ? await page.$eval(`.ar-row[data-id="${exRow.id}"]`, r => r.innerText) : '';
+    ok('…and its row reads as two picked sections, by name, all years',
+      /2 picked sections[\s\S]*Completed, Invoiced vs Cost[\s\S]*all years/.test(exRowText), exRowText);
     await page.evaluate(id => arEdit(id), Number(exRow.id));
     await page.waitForFunction(() => document.getElementById('ar-form').classList.contains('open'));
     const reopened = await page.$$eval('#ar-secpicks input:checked', is => is.map(i => i.value));
-    ok('opened again, it is on Pick divisions… with those two ticked',
-      await page.$eval('#ar-sections', s => s.value) === 'pick' && JSON.stringify(reopened) === '["turf","payroll"]', JSON.stringify(reopened));
+    ok('opened again, it is on Pick sections… with those two ticked',
+      await page.$eval('#ar-sections', s => s.value) === 'pick' && JSON.stringify(reopened) === '["completed","invoiced_vs_cost"]', JSON.stringify(reopened));
     await page.select('#ar-sections', 'all');
     await page.click('#ar-save');
     await page.waitForFunction(() => !document.getElementById('ar-form').classList.contains('open'), { timeout: 8000 }).catch(() => {});
     exRow = (await db.schedules()).find(r => r.report_type === 'executive');
-    ok('switched back to every division, it saves as the whole report', exRow && !('sections' in (exRow.options || {})),
+    ok('switched back to every section, it saves as the whole report', exRow && !('sections' in (exRow.options || {})),
       JSON.stringify(exRow && exRow.options));
-    await page.waitForFunction(id => /Every division/.test((document.querySelector(`.ar-row[data-id="${id}"]`) || {}).innerText || ''),
+    await page.waitForFunction(id => /Every section/.test((document.querySelector(`.ar-row[data-id="${id}"]`) || {}).innerText || ''),
       { timeout: 8000 }, exRow && exRow.id).catch(() => {});
-    ok('…and reads as every division', exRow && /Every division/.test(await page.$eval(`.ar-row[data-id="${exRow.id}"]`, r => r.innerText)));
+    ok('…and reads as every section', exRow && /Every section/.test(await page.$eval(`.ar-row[data-id="${exRow.id}"]`, r => r.innerText)));
+
+    console.log('\nAn Executive Report saved when its sections were divisions');
+    // Picked Turf and Payroll: Turf is a row in every tier now, so it is sent
+    // whole, and reads and opens as every section.
+    await db.q('UPDATE report_schedules SET options = $1 WHERE id = $2', [JSON.stringify({ sections: ['turf', 'payroll'] }), exRow.id]);
+    await page.evaluate(() => loadAutoReports({ quiet: true }));
+    await page.waitForFunction(id => /Every section/.test((document.querySelector(`.ar-row[data-id="${id}"]`) || {}).innerText || ''),
+      { timeout: 8000 }, exRow.id).catch(() => {});
+    const oldWhole = await page.$eval(`.ar-row[data-id="${exRow.id}"]`, r => r.innerText);
+    ok('one that picked a division reads as every section, over all years', /Every section[\s\S]*all years/.test(oldWhole)
+      && !/Turf Management|Payroll|picked section/.test(oldWhole), oldWhole);
+    ok('…its second line the year alone, with no stray separator',
+      await page.$eval(`.ar-row[data-id="${exRow.id}"] .ar-c-job .ar-sub`, e => e.textContent.trim()) === 'all years',
+      await page.$eval(`.ar-row[data-id="${exRow.id}"] .ar-c-job .ar-sub`, e => JSON.stringify(e.textContent)));
+    await page.evaluate(id => arEdit(id), Number(exRow.id));
+    await page.waitForFunction(() => document.getElementById('ar-form').classList.contains('open'));
+    ok('…and opens on every section', await page.$eval('#ar-sections', s => s.value) === 'all'
+      && await page.$eval('#ar-year', s => s.value) === 'all');
+    await page.evaluate(() => arCloseForm());
+    // Picked Payroll alone: not on the report any more, so it is not sent —
+    // the row says so, and Edit opens on the pick with nothing ticked.
+    await db.q('UPDATE report_schedules SET options = $1 WHERE id = $2', [JSON.stringify({ sections: ['payroll'] }), exRow.id]);
+    await page.evaluate(() => loadAutoReports({ quiet: true }));
+    await page.waitForFunction(id => /Sections to pick again/.test((document.querySelector(`.ar-row[data-id="${id}"]`) || {}).innerText || ''),
+      { timeout: 8000 }, exRow.id).catch(() => {});
+    const oldGone = await page.$eval(`.ar-row[data-id="${exRow.id}"]`, r => r.innerText);
+    ok('one that picked only what the report no longer has asks for its sections again', /Sections to pick again/.test(oldGone), oldGone);
+    await page.evaluate(id => arEdit(id), Number(exRow.id));
+    await page.waitForFunction(() => document.getElementById('ar-form').classList.contains('open'));
+    const staleTicked = await page.$$eval('#ar-secpicks input:checked', is => is.map(i => i.value));
+    const staleSum = await page.$eval('#ar-summary', e => e.textContent);
+    ok('…and opens on Pick sections… with none ticked, to pick again',
+      await page.$eval('#ar-sections', s => s.value) === 'pick' && staleTicked.length === 0
+        && /with sections still to tick/.test(staleSum), JSON.stringify({ staleTicked, staleSum }));
+    await page.evaluate(() => arCloseForm());
 
     console.log('\nA Send now on a report that failed last time');
     const failedId = Number((await db.q("SELECT id FROM report_schedules WHERE company_code = $1 AND report_type = 'turf_daily_pm'", [CO]))[0].id);

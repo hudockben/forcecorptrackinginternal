@@ -43,12 +43,13 @@ console.log('\n[the list itself]');
   assert('isDustSource tolerates junk', !isDustSource(null) && !isDustSource(undefined) && !isDustSource(''));
 }
 
-console.log('\n[the executive report reads the list, it does not restate it]');
+console.log('\n[ic-metrics reads the list, it does not restate it]');
 {
-  // The report's intercompany section no longer splits dust from trucking in
-  // SQL — it reads the same blob intercompany.html reads and classifies each row
-  // in api/lib/ic-metrics. The requirement is unchanged: one shared list, named
-  // in one place, because a hand-written copy is what drifted twice before.
+  // The server's intercompany roll-up (api/lib/ic-metrics, which Mathis's
+  // Intercompany digest reads) does not split dust from trucking in SQL — it
+  // reads the same blob intercompany.html reads and classifies each row. The
+  // requirement is unchanged: one shared list, named in one place, because a
+  // hand-written copy is what drifted twice before.
   const src = read('api/lib/ic-metrics.js');
   assert('requires the shared list', /require\('\.\/ic-sources'\)/.test(src));
   assert('classifies dust rows through it rather than by prefix',
@@ -64,8 +65,10 @@ console.log('\n[the executive report reads the list, it does not restate it]');
     !/\['dust'[^\]]*\]|\['dust-[^\]]*\]/.test(src),
     'found a literal dust source array');
 
+  // The Executive Report no longer reports intercompany at all; nor may it
+  // grow a list of its own again.
   const report = read('api/executive/report.js');
-  assert('and the report itself no longer enumerates them',
+  assert('and the Executive Report enumerates none of them',
     !/source IN \([^)]*dust/.test(report) && !/DUST_IC_SOURCES/.test(report));
 }
 

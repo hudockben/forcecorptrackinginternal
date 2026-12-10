@@ -71,8 +71,8 @@ const CO = 'ACME', KEY = `${CO}:${TRUCK_DIVISION_BLOB}`;
  * truck_division_entries mirror the injector upserts each row into.
  *
  * The mirror rows are read positionally out of upsertTruckDivisionEntry's
- * column list. That table is what the executive report and Intercompany read,
- * so a fee derived into the blob but not into the mirror is a row billed at one
+ * column list. That table is what Intercompany reads, so a fee derived into
+ * the blob but not into the mirror is a row billed at one
  * number and reported at another.
  */
 function mockSql(store, mirror = new Map()) {
@@ -295,7 +295,7 @@ function rowCells(doc, id) {
     [row] = store.get(KEY);
     assert('a fee typed in payroll does not overwrite the office\'s', row.haul_fee === 135);
     assert('but it is recorded behind it', row[HAUL_FEE_PAYROLL] === 115);
-    // The mirror is what the executive report and Intercompany read.
+    // The mirror is what Intercompany reads.
     const mir = sql.mirror.get(row.id);
     assert('the mirror bills the same number', mir && mir.haul_fee === 135, JSON.stringify(mir));
     assert('and records where it came from',

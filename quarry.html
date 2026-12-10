@@ -2431,7 +2431,7 @@
           <li><strong>Avg price/ton</strong> and <strong>variable cost/ton</strong> are pulled automatically from your Sales and Crushing entries for the selected year. Variable cost = crushing labor &amp; fuel ÷ tons crushed (daily tracking is not included).</li>
           <li><strong>Royalty</strong> (per pit, in the table below) comes off the price, lowering contribution. Click a pit's <strong>Royalty %</strong> cell to add its <strong>owners</strong> — each pit can stack several (e.g., mineral + surface + energies), and each owner is the greater of its <em>% of the sale</em> or a <em>$/ton floor</em>. The cell shows the combined rate; contribution and break-even update automatically. Royalty applies <strong>only to material you flag as royalty-bearing</strong> — open <em>Manage Lists → Product</em> and check the rock products that carry a royalty; sales of unchecked products (fill, millings, etc.) are excluded, so contribution isn't over-deducted.</li>
           <li><strong>Contribution/ton</strong> = price − variable cost — what each ton puts toward fixed costs. If it's $0 or less, you lose money on every ton and there's no break-even.</li>
-          <li><strong>Monthly fixed costs</strong> are the bills you pay no matter how much you crush: equipment payments, insurance, permits/royalties, salaried staff, taxes. Enter them per month in the <strong>Month-by-Month</strong> table below — pick a pit and type each month's figure. This column shows each location's average monthly fixed; <strong>All Pits is the total across pits</strong> (your full company-wide monthly fixed), and the executive dashboard mirrors it. Entries save automatically.</li>
+          <li><strong>Monthly fixed costs</strong> are the bills you pay no matter how much you crush: equipment payments, insurance, permits/royalties, salaried staff, taxes. Enter them per month in the <strong>Month-by-Month</strong> table below — pick a pit and type each month's figure. This column shows each location's average monthly fixed; <strong>All Pits is the total across pits</strong> (your full company-wide monthly fixed). Entries save automatically.</li>
         </ul>
       </div>
 
@@ -7348,8 +7348,8 @@
     // Month-by-Month table and stored nested by the location scope shown
     // there: { scope: { 'YYYY-MM': amount } } where scope is 'all' or a pit
     // name. The By-Location "Monthly Fixed Cost" for each row is the AVERAGE
-    // of that scope's entries, and the executive tile mirrors the All-Pits
-    // average. Price and cost per ton are blended over the Year filter.
+    // of that scope's entries, and Mathis's Quarry digest mirrors the
+    // All-Pits average. Price and cost per ton are blended over the Year filter.
     // ─────────────────────────────────────────────────────────────
     const QUARRY_MONTHLY_FIXED_KEY = 'fct_quarry_monthly_fixed';
     const BE_NO_LOC = '— No location —';
@@ -9717,7 +9717,7 @@ ${sections}
         note.innerHTML = (editing
             ? `Type <strong>${escapeHtml(locLabel)}</strong>'s monthly <strong>fixed overhead</strong> in the Fixed Cost column. `
             : `Fixed cost here is the <strong>total across all pits</strong> (read-only) — pick a single pit above to enter its monthly fixed costs. `)
-          + `The <strong>By Quarry Location</strong> table shows ${editing ? "this pit's average" : 'the All-Pits total'} (${formatMoney(byLocFixed)}/mo), and the executive dashboard mirrors the All-Pits total. `
+          + `The <strong>By Quarry Location</strong> table shows ${editing ? "this pit's average" : 'the All-Pits total'} (${formatMoney(byLocFixed)}/mo). `
           + `<strong>Total cost = crushing + fixed + royalty</strong> (royalty is % of sales); Profit / Loss = revenue − total cost. `
           + `<em>Break-even tons = (crushing + fixed) ÷ your net-of-royalty price. Only months with activity are shown.</em>`;
       }

@@ -203,6 +203,8 @@ const AI_DELAY = {};
 const BYPASS_SEEN = { app: 0, other: 0 };
 // Paths that are never answered, to see what a stuck page reports.
 const HANG = new Set();
+// A division /api/executive/report says it could not read ('' for none).
+let EXEC_UNREAD = '';
 // Every app path the pages asked for, to see what the robot's page reads.
 const ASKED = [];
 // AI reads in flight at once, and the most there ever were.
@@ -321,12 +323,22 @@ const server = http.createServer((req, res) => {
         .map(g => safetyGroup(g, false)) });
     }
     if (p === '/api/executive/report') {
-      // Five of its sections, as the server's placeholders shape them.
-      const sec = (key, name) => ({ key, name, accent: '#666', status: '—', statusKind: 'mute', metrics: [], rows: [], total: 0 });
+      // Every division that runs jobs, as the server shapes them: a job in
+      // each stage, dated in this year, with a day's cost and an invoice.
+      // Stand-in figures. EXEC_UNREAD names a division the server could not read.
+      const yr = String(today.getFullYear());
+      const job = (status, i) => ({
+        id: String(26000 + i), 'project-name': `Job ${i}`, status, 'start-date': `${yr}-01-01`,
+        'end-date': status === 'Complete' ? `${yr}-01-01` : '', contract: 100000 * (i + 1), projected: 80000 * (i + 1),
+        bidItems: [{ quantity: '1', unit_cost: String(80000 * (i + 1)) }],
+        rows: [[`${yr}-01-01`, 1000, 1, 0]], invoices: [{ date: `${yr}-01-01`, amount: String(20000 * (i + 1)) }],
+      });
       return json(res, { ok: true, generatedAt: new Date().toISOString(),
-        portfolios: [sec('turf', 'Turf Management'), sec('paving', 'Paving'), sec('kiewit', 'Kiewit Pinetree')],
-        quarry: sec('quarry', 'Quarry'),
-        safety: { key: 'safety', name: 'Safety Sign-Off', accent: '#f59e0b', weekOf: YESTERDAY, documents: [] } });
+        divisions: [['turf', 'Turf Management', '#22c55e'], ['paving', 'Paving', '#60a5fa'], ['kiewit', 'Kiewit Pinetree', '#FDB913']]
+          .map(([key, name, color]) => key === EXEC_UNREAD
+            ? { key, name, color, jobs: [], failed: 'the jobs could not be read just now' }
+            : { key, name, color, left: { hidden: 0, early: 0, cutoff: '25019' },
+                jobs: ['Complete', 'In Progress', 'Awarded'].map(job) }) });
     }
     // Custom Reporting's reads, as the job pages make them (a scheduled custom
     // report's builder reads the company's branding and the people list for
@@ -518,26 +530,69 @@ function pngSize(dataUrl) {
     delete STORE.fct_quarry_sales;
 
     console.log('\nExecutive — executive.html');
+    const TIER_IDS = ['completed', 'in_progress', 'awarded', 'cost_booked', 'invoiced_vs_cost'];
+    const secIds = item => item ? [...item.html.matchAll(/id="tier-([a-z_]+)"/g)].map(m => m[1]) : [];
+    const yearNow = String(today.getFullYear());
     r = await build(browser, baseUrl, 'executive');
     const ex = r.out && r.out.items[0];
-    const secIds = item => item ? [...item.html.matchAll(/id="portfolio-([a-z]+)"/g)].map(m => m[1]) : [];
-    ok('the executive report builds, every section', !r.error && r.out.items.length === 1 && /^Executive Report — /.test(ex.subject)
-      && JSON.stringify(secIds(ex)) === '["turf","paving","kiewit","quarry","safety"]', r.error || JSON.stringify({ s: ex && ex.subject, ids: secIds(ex) }));
-    r = await build(browser, baseUrl, 'executive', { options: { sections: ['safety', 'paving'] } });
+    ok('the executive report builds, every tier', !r.error && r.out.items.length === 1 && /^Executive Report — /.test(ex.subject)
+      && JSON.stringify(secIds(ex)) === JSON.stringify(TIER_IDS), r.error || JSON.stringify({ s: ex && ex.subject, ids: secIds(ex), errs: r.out && r.out.errors }));
+    ok('…a row a division under each, and the total',
+      ex && ['turf', 'paving', 'kiewit'].every(k => (ex.html.match(new RegExp(`data-division="${k}"`, 'g')) || []).length === 5)
+        && (ex.html.match(/<td>All divisions<\/td>/g) || []).length === 5,
+      ex && JSON.stringify(['turf', 'paving', 'kiewit'].map(k => (ex.html.match(new RegExp(`data-division="${k}"`, 'g')) || []).length)));
+    ok('…for every year, as the schedule saved none', ex && has(ex, 'Period: All years') && !has(ex, 'Sections included'),
+      ex && ex.subject);
+    ok('…without the page\'s PDF buttons', ex && !has(ex, 'class="btn section-action-btn"') && !has(ex, 'printSection('));
+    ok('…and its headline figures for the email\'s body', ex && Array.isArray(ex.summary) && ex.summary.length > 0
+      && ex.summary.some(x => /^Completed/.test(x.label)), ex && JSON.stringify(ex.summary));
+    ok('…and nothing written', r.writes.length === 0, r.writes.join(', '));
+
+    r = await build(browser, baseUrl, 'executive', { options: { sections: ['invoiced_vs_cost', 'in_progress'] } });
     const ex2 = r.out && r.out.items[0];
-    ok('with divisions picked, only those, in the report\'s order',
-      !r.error && r.out.items.length === 1 && JSON.stringify(secIds(ex2)) === '["paving","safety"]',
+    ok('with tiers picked, only those, in the report\'s order',
+      !r.error && r.out.items.length === 1 && JSON.stringify(secIds(ex2)) === '["in_progress","invoiced_vs_cost"]',
       r.error || JSON.stringify({ ids: secIds(ex2), errs: r.out && r.out.errors }));
     ok('…and it says so, as the Email checklist does: in the subject and above the report',
-      ex2 && /^Executive Report \(2 of 5 sections\) — /.test(ex2.subject) && has(ex2, 'Sections included: Paving · Safety Sign-Off'),
+      ex2 && /^Executive Report \(2 of 5 sections\) — /.test(ex2.subject) && has(ex2, 'Sections included: In Progress · Invoiced vs Cost'),
       ex2 && ex2.subject);
-    r = await build(browser, baseUrl, 'executive', { options: { sections: ['quarry'] } });
-    ok('one division picked is named in the subject',
-      !r.error && r.out.items.length === 1 && /^Executive Report: Quarry — /.test(r.out.items[0].subject) && JSON.stringify(secIds(r.out.items[0])) === '["quarry"]',
+    r = await build(browser, baseUrl, 'executive', { options: { sections: ['cost_booked'] } });
+    ok('one tier picked is named in the subject',
+      !r.error && r.out.items.length === 1 && /^Executive Report: Cost Booked — /.test(r.out.items[0].subject) && JSON.stringify(secIds(r.out.items[0])) === '["cost_booked"]',
       r.error || JSON.stringify(r.out.items[0] && r.out.items[0].subject));
+
+    r = await build(browser, baseUrl, 'executive', { year: yearNow });
+    const ex3 = r.out && r.out.items[0];
+    ok('a schedule for the year it is sent in counts that year, and says so',
+      !r.error && r.out.items.length === 1 && ex3.subject.startsWith(`Executive Report (${yearNow}) — `) && has(ex3, `Period: ${yearNow}`)
+        && (ex3.html.match(new RegExp(`<span class="tier-period">${yearNow}</span>`, 'g')) || []).length === 5,
+      r.error || JSON.stringify(ex3 && ex3.subject));
+    r = await build(browser, baseUrl, 'executive');
+    ok('…and the next one with no year is every year again: the year is the schedule\'s, never kept',
+      !r.error && r.out.items.length === 1 && /^Executive Report — /.test(r.out.items[0].subject) && has(r.out.items[0], 'Period: All years'),
+      r.error || JSON.stringify(r.out.items[0] && r.out.items[0].subject));
+
+    r = await build(browser, baseUrl, 'executive', { options: { sections: ['turf'] } });
+    ok('a schedule saved when the sections were divisions is sent the whole report: every tier has their rows',
+      !r.error && r.out.items.length === 1 && /^Executive Report — /.test(r.out.items[0].subject)
+        && JSON.stringify(secIds(r.out.items[0])) === JSON.stringify(TIER_IDS),
+      r.error || JSON.stringify({ s: r.out.items[0] && r.out.items[0].subject, ids: secIds(r.out.items[0]) }));
     r = await build(browser, baseUrl, 'executive', { options: { sections: ['payroll'] } });
-    ok('picked divisions the report no longer has fail, rather than sending the whole report',
-      !r.error && r.out.items.length === 0 && /None of the divisions this schedule picks/.test((r.out.errors[0] || {}).error),
+    ok('picked sections the report no longer has fail, rather than sending the whole report',
+      !r.error && r.out.items.length === 0 && /None of the sections this schedule picks are on the Executive Report any more/.test((r.out.errors[0] || {}).error),
+      r.error || JSON.stringify(r.out));
+
+    EXEC_UNREAD = 'paving';
+    r = await build(browser, baseUrl, 'executive');
+    EXEC_UNREAD = '';
+    ok('a division the server could not read fails the send, rather than email totals without it',
+      !r.error && r.out.items.length === 0 && /^Paving could not be read just now, and every total would leave it out/.test((r.out.errors[0] || {}).error),
+      r.error || JSON.stringify(r.out));
+    FAIL.add('/api/executive/report');
+    r = await build(browser, baseUrl, 'executive');
+    FAIL.clear();
+    ok('a report that would not load fails, rather than email an empty one',
+      !r.error && r.out.items.length === 0 && /did not load/.test((r.out.errors[0] || {}).error),
       r.error || JSON.stringify(r.out));
 
     console.log('\nScheduler — scheduler.html');

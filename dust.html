@@ -5535,8 +5535,8 @@
       // ── The division's other two billing books ──
       // Dust Control invoices off three grids and payroll posts an approved
       // haul into exactly one of them, so revenue is their SUM — see the header
-      // of api/lib/dust-metrics.js, which computes these same figures for the
-      // executive report and must not disagree with this.
+      // of api/lib/dust-metrics.js, which computes these same figures for
+      // Mathis's Dust Control digest and must not disagree with this.
       //
       // Almost nothing else adds: gallons_ub is UB applied while gallons_bags
       // is a quantity delivered in whatever the MU column says, and the three
@@ -5637,8 +5637,8 @@
         // A row with no customer on it is still money, and this table's footer
         // now claims to total the division's revenue — so it buckets rather
         // than drops. Dropping is what it used to do, which left the footer
-        // quietly disagreeing with the YTD Revenue tile above it and with the
-        // executive report, whose dustMetrics has always bucketed these.
+        // quietly disagreeing with the YTD Revenue tile above it and with
+        // dustMetrics (api/lib/dust-metrics.js), which has always bucketed these.
         const key = custKey(rawName) || NO_CUSTOMER;
         if (!coMap.has(key)) coMap.set(key, {
           name: String(rawName || '').trim() || NO_CUSTOMER, rev: 0, jobs: 0, gallons: 0, hours: 0,
@@ -5780,8 +5780,8 @@
       // ── States coverage this year ──
       // Other Billing carries a state column too, and a customer served only off
       // that book is still a state this division worked in this year. EES has
-      // none. Mirrors `states` in api/lib/dust-metrics.js, which the executive
-      // report's "served across N states" reads — the two have to agree.
+      // none. Mirrors `states` in api/lib/dust-metrics.js — the two have to
+      // agree.
       const states = [...new Set([
         ...ytd.map(r => r.state),
         ...obYtd.map(r => r.state),
@@ -5877,7 +5877,7 @@
 
       // One line per book: what it billed, in its own measures, and what its
       // invoice regime actually is. Mirrors `books` in api/lib/dust-metrics.js,
-      // which builds the same rows for the executive report.
+      // which builds the same rows on the server.
       // Mirrors `books` in api/lib/dust-metrics.js — the labels, the unit words
       // and the invoicing sentences are compared string-for-string by
       // scripts/test-dust-metrics-port.js, so this list and that one describe

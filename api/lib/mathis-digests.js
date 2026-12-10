@@ -13,10 +13,10 @@
  * Two rules every builder here follows.
  *
  *   Read only through readBlob. It prefixes the company code and derives the
- *   division check from the key. api/executive/report.js reads the UNPREFIXED
- *   'fct_truck_division' as a fallback when a company's own blob is empty —
- *   app_data has no company_code column, so that row is shared by every
- *   tenant. Deliberately not inherited: see truckingDigest.
+ *   division check from the key. Never the UNPREFIXED 'fct_truck_division' as
+ *   a fallback when a company's own blob is empty: app_data has no
+ *   company_code column, so that row is shared by every tenant. See
+ *   truckingDigest.
  *
  *   Say what you cannot answer. Every digest carries a `limits` array, and for
  *   several divisions the most important thing in it is that a figure the user
@@ -722,7 +722,8 @@ async function documents(c, division, projects) {
 /**
  * Rubber inventory, turf's own. This is what somebody asked about first and
  * got projected profit for instead, because the digest held nothing else.
- * buildRubberInventory is the executive report's reader, not a second one.
+ * buildRubberInventory (api/executive/report.js) is the server's reader of
+ * it; this keeps no second one.
  */
 async function rubberInventory(c) {
   try {
@@ -1068,10 +1069,10 @@ const TRUCKING_UNREADABLE_LIMITS = [
 ];
 
 async function truckingDigest(c) {
-  // Only the company-scoped key. api/executive/report.js also reads the
-  // unprefixed 'fct_truck_division' when this one is empty, and since app_data
-  // has no company_code column that row belongs to whichever tenant wrote it
-  // last. A company with no hauls of its own must read as having none.
+  // Only the company-scoped key, never the unprefixed 'fct_truck_division'
+  // when this one is empty: app_data has no company_code column, so that row
+  // belongs to whichever tenant wrote it last. A company with no hauls of its
+  // own must read as having none.
   //
   // And a company whose hauls could not be read must not read as having none
   // either. listOrNull keeps the two apart: [] is no hauls, null is a failed
@@ -1260,7 +1261,7 @@ async function payrollDigest(c) {
   // figure and the only one that moves his pay. This SELECT is explicit.
   // Leave any of them out and every row reaches payrollMetrics looking un-split, so
   // Mathis keeps answering with the OLD split — silently, and in disagreement
-  // with both the Payroll page and the executive report. Written out here
+  // with the Payroll page. Written out here
   // rather than inside the query: the sql tag only sees text, and a backtick in
   // it would close the template.
   let rows;
@@ -1283,7 +1284,8 @@ async function payrollDigest(c) {
              -- entries on one date are counted in sequence, and the first keeps
              -- the regular hours while the second takes the overtime.
              id,
-             -- ::text for the same reason work_date is — see report.js.
+             -- ::text for the same reason work_date is: see stampKey in
+             -- api/lib/payroll-metrics.js.
              created_at::text            AS created_at
         FROM timesheet_entries
        WHERE company_code = ${c.companyCode}
@@ -1605,7 +1607,7 @@ async function fuelAdminDigest(c, opts = {}) {
 
 const EXEC_LIMITS = [
   'This rollup covers ONLY the divisions this user can reach. It is not every division the company runs, so never describe it as a company-wide total — say which divisions it covers.',
-  'These are the same figures each division page shows. The Executive Report applies a job-number floor, a per-project exclusion flag and a portfolio cap that this does NOT, so its totals are legitimately different. If the user cites a figure from that report, both can be right — say which one you are quoting.',
+  'These are the same figures each division page shows. The Executive Report leaves out jobs below its job-number floor, jobs with no job number and jobs flagged to be hidden from it, which this does NOT, and whoever reads it can narrow it to a year, quarter or month, so its totals are legitimately different. If the user cites a figure from that report, both can be right — say which one you are quoting.',
   'Each division means something different by its headline figure: job divisions report profit, quarry a per-ton contribution, dust and trucking revenue only, payroll hours. They cannot be added together, and a total across them would be meaningless.',
   'Every division\'s own limits still apply inside its section. Trucking in particular has no cost and therefore no profit at all.',
   'A division marked available: false could not be read this time. Say that it could not be read; never describe it as zero, as a quiet period or as having no activity.',

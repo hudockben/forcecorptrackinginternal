@@ -408,40 +408,106 @@ const PRINT_PX = 979;
     getComputedStyle(document.querySelector('.report > .report-scroll > table > tbody > tr.emp-row > td.name')).backgroundImage);
   assert('the name cell still takes the row-hover tint', hoverTint !== 'none', hoverTint);
 
-  // ── The executive report prints the same sixteen columns ──
-  // .ptable-wrap prints with overflow VISIBLE, so anything too wide is not
-  // scrolled off the PDF — it is cut off it, silently, every month.
-  console.log('\n[the executive PDF carries all seventeen columns too]');
-  const EXEC = fs.readFileSync(path.join(ROOT, 'executive.html'), 'utf8');
-  const stripI = t => { let prev; do { prev = t; t = t.replace(/\$\{[^{}]*\}/g, ''); } while (t !== prev); return t.replace(/`/g, ''); };
-  const sec  = EXEC.slice(EXEC.indexOf('function renderPayrollSection'));
-  const eHead = stripI(sec.match(/<thead>[\s\S]*?<\/thead>/)[0]);
-  const eRow  = stripI(sec.match(/<tr[\s\S]*?<\/tr>/)[0]);
-  // The widest content these cells realistically carry.
-  const EV = ['shuffstallmatt', '190.50', '118.25', '10.00', '10.00', '20.00', '190.50',
-    '185.25', '15.25', '116.50', '14.25', '174.00', '10.00', '190.50',
-    '272.00', '462.50', '216.75 h pending'];
-  let n = 0;
-  const eBody = eRow.replace(/(<td[^>]*>)(\s*)(<\/td>)/g, (m, o, _w, c) => o + (EV[n++] ?? '') + c);
+  // ── The Executive Report's tiers fit the printed page ──
+  // A tier's table prints with overflow VISIBLE (.stage-table-wrap), so a
+  // column too wide is not scrolled off the PDF — it is cut off it, silently.
+  // Eight-digit money in every cell of every tier, a row for every division:
+  // the widest the report realistically gets.
+  console.log('\n[the executive PDF fits every tier\'s table and tiles on the page]');
+  const EXEC  = fs.readFileSync(path.join(ROOT, 'executive.html'), 'utf8');
+  const TIERS = fs.readFileSync(path.join(ROOT, 'executive-tiers.js'), 'utf8');
   const eCss  = [...EXEC.matchAll(/<style>([\s\S]*?)<\/style>/g)].map(m => m[1]).join('\n');
-  await page.setViewport({ width: 400, height: 900 });   // narrow: measures min-content
-  await page.setContent(`<!doctype html><html><head><style>${eCss}</style></head><body><main>` +
-    `<div class="section"><div class="ptable-wrap"><table class="ptable">${eHead}` +
-    `<tbody>${eBody}</tbody></table></div></div></main></body></html>`, { waitUntil: 'load' });
+  const tierJob = (id, status, o) => ({ id, 'project-name': 'Job ' + id, status, 'start-date': o.start || '', 'end-date': o.end || '',
+    contract: 90000000, projected: 80000000, bidItems: [{ quantity: '1', unit_cost: '80000000' }], invoices: o.inv || [], rows: o.rows || [] });
+  const tierJobs = k => [
+    tierJob(k + '1', 'Complete', { start: '2025-03-03', end: '2025-08-29', rows: [['2025-03-10', 85000000, 3, 0]], inv: [{ date: '2025-09-01', amount: '90000000' }] }),
+    tierJob(k + '2', 'In Progress', { start: '2025-09-15', end: '2026-12-15', rows: [['2025-09-22', 40000000, 2, 0]], inv: [{ date: '2026-03-01', amount: '50000000' }] }),
+    tierJob(k + '3', 'Awarded', { start: '2027-04-01' }),
+  ];
+  const DIVS = [
+    { key: 'turf', name: 'Turf Management', color: '#22c55e', jobs: tierJobs('t') },
+    { key: 'paving', name: 'Paving', color: '#60a5fa', jobs: tierJobs('p') },
+    { key: 'kiewit', name: 'Kiewit Pinetree', color: '#FDB913', jobs: tierJobs('k') },
+  ];
+  await page.setViewport({ width: PRINT_PX, height: 900 });   // the sheet, less its margins
+  await page.setContent(`<!doctype html><html><head><style>${eCss}</style></head><body>` +
+    `<main class="report"><div id="reportBody"><div class="stage-stack" id="tierSections"></div></div></main>` +
+    `<script>${TIERS.replace(/<\/script/gi, '<\\/script')}</script>` +
+    `<script>document.getElementById('tierSections').innerHTML = execTierCards(execTierModel(${JSON.stringify(DIVS)}, { year: '', part: '' }, '2026-12-09')).join('');</script>` +
+    `</body></html>`, { waitUntil: 'load' });
   await page.emulateMediaType('print');
-  const ex = await page.evaluate(() => {
-    const t = document.querySelector('.ptable');
-    return { need: Math.round(t.scrollWidth),
-             cols: t.querySelectorAll('thead th').length,
-             wrap: getComputedStyle(t.querySelector('thead th')).whiteSpace,
-             overflow: getComputedStyle(document.querySelector('.ptable-wrap')).overflowX };
+  const tiers = await page.evaluate(() => [...document.querySelectorAll('#tierSections .tier-card')].map(c => {
+    const t = c.querySelector('table.tier-table'), w = c.querySelector('.stage-table-wrap');
+    const cut = [...c.querySelectorAll('.home-metric-value')].filter(v => v.scrollWidth > v.clientWidth + 0.5).map(v => v.textContent);
+    return { tier: c.dataset.tier, rows: t ? t.querySelectorAll('tbody tr').length : 0, need: t ? Math.ceil(t.scrollWidth) : 0,
+             room: w ? w.clientWidth : 0, cut };
+  }));
+  console.log('  ' + tiers.map(t => `${t.tier} ${t.need}/${t.room}px`).join(' · '));
+  assert('all five tiers print, a row a division in each', tiers.length === 5 && tiers.every(t => t.rows === 3),
+    JSON.stringify(tiers.map(t => [t.tier, t.rows])));
+  assert(`  every tier's table fits the ${PRINT_PX}px page`, tiers.every(t => t.need > 0 && t.need <= t.room),
+    tiers.filter(t => !(t.need > 0 && t.need <= t.room)).map(t => `${t.tier} ${t.need}px > ${t.room}px`).join('; '));
+  assert('  and no tile\'s figure is cut short', tiers.every(t => !t.cut.length),
+    tiers.filter(t => t.cut.length).map(t => `${t.tier}: ${t.cut.join(', ')}`).join('; '));
+  // A label too long for one line takes its first line above, in the tile's
+  // own padding (.stage-strip .home-metric-label): the padding must hold it,
+  // or the strip's top edge cuts "Bid to Actual" in half.
+  const risen = () => page.evaluate(() => [...document.querySelectorAll('#tierSections .stage-strip .home-metric-label')].filter(l => {
+    const r = document.createRange();
+    r.selectNodeContents(l);
+    const strip = l.closest('.home-metric-strip').getBoundingClientRect();
+    return r.getBoundingClientRect().top < strip.top + 1;   // under the strip's 1px top border
+  }).map(l => `${l.closest('.tier-card').dataset.tier} ${l.textContent.trim()}`));
+  const risenPrint = await risen();
+  assert('  and no tile\'s label rises out of its tile', !risenPrint.length, risenPrint.join('; '));
+  // A tier's top stripe is its colour, as on the Home tab's stage cards:
+  // none the plain grey of the card's other sides. In Progress, whose
+  // colour is the theme's green, was.
+  const stripes = () => page.evaluate(() => {
+    const cards = [...document.querySelectorAll('#tierSections .tier-card')];
+    const probe = document.createElement('i');
+    probe.style.color = 'var(--green)';
+    document.getElementById('tier-in_progress').appendChild(probe);
+    const green = getComputedStyle(probe).color;
+    probe.remove();
+    return {
+      grey: cards.filter(c => getComputedStyle(c).borderTopColor === getComputedStyle(c).borderLeftColor).map(c => c.dataset.tier),
+      ip: [getComputedStyle(document.getElementById('tier-in_progress')).borderTopColor, green],
+    };
   });
-  console.log(`  the executive payroll table wants ${ex.need}px at its narrowest`);
-  assert('it is the same seventeen columns as the Payroll page', ex.cols === 17, `got ${ex.cols}`);
-  assert('  its headings wrap, so the figures set the column widths',
-    ex.wrap !== 'nowrap', ex.wrap);
-  assert(`  and it fits the ${PRINT_PX}px page — this table has no scrollbar to fall back on (overflow ${ex.overflow})`,
-    ex.need <= PRINT_PX, `${ex.need}px > ${PRINT_PX}px`);
+  const stripePrint = await stripes();
+  assert('  and every tier\'s top stripe is its colour, In Progress\'s the green of the page',
+    !stripePrint.grey.length && stripePrint.ip[0] === stripePrint.ip[1], JSON.stringify(stripePrint));
+
+  // On screen as well. Every division's jobs together run to more digits than
+  // one division's do: a figure is never cut to "$3,400,…" on a laptop or a
+  // narrower window — the strip takes a second row first.
+  await page.emulateMediaType('screen');
+  const stripeScreen = await stripes();
+  assert('on screen as well, every tier\'s top stripe is its colour',
+    !stripeScreen.grey.length && stripeScreen.ip[0] === stripeScreen.ip[1], JSON.stringify(stripeScreen));
+  const cutOn = () => page.evaluate(() => [...document.querySelectorAll('#tierSections .home-metric-value')]
+    .filter(v => v.scrollWidth > v.clientWidth + 0.5
+      || v.getBoundingClientRect().right > v.closest('.home-metric-item').getBoundingClientRect().right + 0.5)
+    .map(v => `${v.closest('.tier-card').dataset.tier} ${v.textContent.trim()}`));
+  for (const width of [1440, 1280, 1024]) {
+    await page.setViewport({ width, height: 900 });
+    const cut = await cutOn();
+    assert(`on a ${width}px screen no tile's figure is cut short, at $270,000,000 a tier`, !cut.length, cut.join('; '));
+    const up = await risen();
+    assert(`  …nor a label risen out of its tile`, !up.length, up.join('; '));
+  }
+  // Millions, as most companies' totals run: eight tiles still in one row.
+  await page.evaluate(divs => {
+    document.getElementById('tierSections').innerHTML = execTierCards(execTierModel(divs, { year: '', part: '' }, '2026-12-09')).join('');
+  }, DIVS.map(d => ({ ...d, jobs: d.jobs.map(j => ({ ...j, contract: j.contract / 100, projected: j.projected / 100,
+    bidItems: [{ quantity: '1', unit_cost: String(Number(j.bidItems[0].unit_cost) / 100) }],
+    rows: j.rows.map(r => [r[0], r[1] / 100, r[2], r[3]]), invoices: j.invoices.map(i => ({ ...i, amount: String(Number(i.amount) / 100) })) })) })));
+  await page.setViewport({ width: 1280, height: 900 });
+  const rowsOfTiles = await page.evaluate(() => [...document.querySelectorAll('#tierSections .tier-card')].map(c =>
+    [c.dataset.tier, new Set([...c.querySelectorAll('.home-metric-item')].map(t => Math.round(t.getBoundingClientRect().top))).size]));
+  assert('on a 1280px screen, totals in the millions keep every tier\'s tiles to one row, uncut',
+    rowsOfTiles.every(([, n]) => n === 1) && !(await cutOn()).length, JSON.stringify(rowsOfTiles));
 
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed`);

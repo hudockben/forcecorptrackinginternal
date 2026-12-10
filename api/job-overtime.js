@@ -102,7 +102,7 @@ async function handler(req, res) {
     const sql = neon(process.env.DATABASE_URL);
     // Every counted day of every employee who has ever booked one to this
     // division — in ANY division, because the forty is counted across all of
-    // them. The column list is api/executive/report.js's, for its reasons:
+    // them. The columns every payroll-metrics reader carries, for these reasons:
     const entries = await sql`
       SELECT id, username, entry_type, status, division, job_id,
              -- ::text, or the driver hands DATE back as a JS Date, weekStartOf

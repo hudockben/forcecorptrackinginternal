@@ -8,10 +8,11 @@
  *
  * Two things matter most here:
  *
- *   It must NOT reuse the executive portfolio. That one is a curated summary —
- *   capped at 12 projects, completed jobs dropped unless pinned, filtered by a
- *   job-number cutoff. GP Earned to Date counts every finished job at contract
- *   minus final cost, so a feed that drops completed work understates it.
+ *   It must NOT reuse the Executive Report's set of jobs, which leaves out
+ *   jobs below a job-number floor, with no job number or hidden from the
+ *   roll-up, nor ever cap or drop completed work as the old Executive
+ *   portfolio did. GP Earned to Date counts every finished job at contract
+ *   minus final cost, so a feed that drops any understates it.
  *
  *   The cost logic must stay in one place. Three copies across the division
  *   pages produced three bugs in this codebase, one of which made the profit
@@ -74,7 +75,7 @@ assert('  and asking for one by key gets nothing rather than a turf answer',
   jobFin.jobDivision('trucking') === null && jobFin.jobDivision('quarry') === null,
   'a silent fallback here would answer a trucking profit question with turf jobs');
 
-console.log('\n[it is not the curated executive portfolio]');
+console.log('\n[it is not the Executive Report\'s filtered set of jobs]');
 assert('no 12-project cap', !/slice\(0, ?12\)/.test(finSrc));
 assert('no executive job-number cutoff', !/projMeetsExecCutoff/.test(finSrc));
 assert('completed jobs are kept, since GP Earned to Date counts them',

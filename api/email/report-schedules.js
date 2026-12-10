@@ -38,7 +38,7 @@
 
 const { neon } = require('@neondatabase/serverless');
 const { requireAuth, isSalesIn } = require('../lib/auth');
-const { SCHEDULABLE, DIVISIONS, PAY_RANGES, mayUseDivision, periodsFor, pickSections, isCustomType } = require('../lib/report-catalog');
+const { SCHEDULABLE, DIVISIONS, PAY_RANGES, mayUseDivision, periodsFor, pickSections, yearChoice, isCustomType } = require('../lib/report-catalog');
 const T = require('../lib/report-schedule-time');
 const runner = require('../lib/report-schedule-runner');
 const jobFin = require('../lib/job-financials');
@@ -172,7 +172,7 @@ function normalizeBody(body, payload) {
     options.period = periodsFor(def, T.PERIODS).includes(inOpts.period) ? inOpts.period : def.period;
   }
   if (def.day)  options.day  = DAY_CHOICES.includes(inOpts.day) ? inOpts.day : def.day;
-  if (def.year) options.year = YEAR_CHOICES.includes(inOpts.year) ? inOpts.year : 'current';
+  if (def.year) options.year = yearChoice(def, YEAR_CHOICES.includes(inOpts.year) ? inOpts.year : null);
   if (def.payRange) {
     options.range = Object.prototype.hasOwnProperty.call(PAY_RANGES, inOpts.range) ? inOpts.range : def.payRange;
   }
@@ -180,7 +180,7 @@ function normalizeBody(body, payload) {
     // None ticked is the whole report; ticks the report has no section for
     // are refused rather than quietly sending something else.
     const { sections, unknown } = pickSections(def, inOpts.sections);
-    if (unknown) return { error: 'Pick divisions from the list.' };
+    if (unknown) return { error: 'Pick sections from the list.' };
     if (sections) options.sections = sections;
   }
 
@@ -275,8 +275,9 @@ module.exports = async (req, res) => {
           reports: Object.values(SCHEDULABLE).filter(s => s.division === d.key).map(s => ({
             type: s.type, name: s.name, label: s.label, scope: s.scope, blurb: s.blurb,
             period: s.period || null, day: s.day || null, year: Boolean(s.year), payRange: s.payRange || null,
+            yearDefault: s.year ? yearChoice(s, null) : null,
             periods: s.period ? periodsFor(s, T.PERIODS) : null, periodHint: s.periodHint || null,
-            sections: s.sections || null,
+            sections: s.sections || null, wholeFor: s.wholeFor || null,
             // Listed so its rows and history read by name; not one this
             // editor creates (managed in Custom Reporting).
             ...(s.customReport ? { customReport: true, managed_in: 'custom_reporting' } : {}),

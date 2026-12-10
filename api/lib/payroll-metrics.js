@@ -1,7 +1,7 @@
 'use strict';
 
 // Payroll roll-up arithmetic, ported from payroll.html's buildReportModel so the
-// executive report shows the hours payroll is looking at.
+// server (Mathis's payroll digest) reads the hours payroll is looking at.
 //
 // A pure function over timesheet entries already fetched from
 // timesheet_entries, with `prevailing_wage` resolved onto each one (it lives on
@@ -81,9 +81,9 @@ const COUNTED_STATUSES = new Set(['submitted', 'approved']);
  * Clamped to the day, because prevailing + standard must still add up to the
  * hours the man is owed — reclassifying hours may never create or destroy any.
  *
- * Mirrored in payroll.html (offSiteHaulWork). The two must agree: the executive
- * report renders the fortnight from here and the Payroll page is where it is
- * checked.
+ * Mirrored in payroll.html (offSiteHaulWork). The two must agree: Mathis's
+ * payroll digest reads the fortnight from here and the Payroll page is where it
+ * is checked.
  */
 function offSiteHaulWork(e, work) {
   if (!e || e.haul_type !== 'off_site') return 0;

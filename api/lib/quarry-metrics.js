@@ -1,7 +1,7 @@
 'use strict';
 
-// Quarry roll-up arithmetic, ported from quarry.html so the executive report
-// reports the pit numbers the Quarry page reports.
+// Quarry roll-up arithmetic, ported from quarry.html so the server (Mathis's
+// Quarry digest) reports the pit numbers the Quarry page reports.
 //
 // Everything here is a pure function over the blob arrays the Quarry page keeps
 // in app_data — no SQL, no dates read from the clock except the ones passed in.
@@ -214,8 +214,8 @@ function stockStatus(onHand, daysOfSupply) {
 }
 
 // Pit-level stockpile balance as of `cutoff`. The per-product split the
-// Inventory tab shows is left out — the executive report reports the piles, not
-// the material breakdown.
+// Inventory tab shows is left out — the roll-up reports the piles, not the
+// material breakdown.
 function computeInventory({ sales, crush, inventory, cutoff, loss }) {
   const inv     = (inventory && typeof inventory === 'object') ? inventory : {};
   const basis   = inv.basis === 'crusher' ? 'crusher' : 'final';
@@ -570,7 +570,7 @@ function breakEvenStatus(d) {
     : { tone: 'red',   value: 'Below', sub: `by ${Math.abs(diff).toFixed(2)} t/mo · need ${d.breakEvenTons.toFixed(2)}` };
 }
 
-// ── The roll-up the executive report asks for ────────────────────────
+// ── The roll-up the server reports ───────────────────────────────────
 // `year` scopes the activity figures (the Quarry Home tab's Year filter, which
 // defaults to the current year). `cutoff` is the date the stockpile balances
 // through — today for the current year, that year's end for a past one.

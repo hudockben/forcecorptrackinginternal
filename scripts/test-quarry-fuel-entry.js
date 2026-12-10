@@ -6,8 +6,8 @@
  *
  * Run: node scripts/test-quarry-fuel-entry.js
  *
- * A crushing row stores fuelCost as a PER-GALLON rate — crushCalc, the
- * executive report and quarry-metrics all cost fuel as fuelGallons × fuelCost.
+ * A crushing row stores fuelCost as a PER-GALLON rate — crushCalc and
+ * quarry-metrics both cost fuel as fuelGallons × fuelCost.
  * The column was headed "Fuel Cost" anyway, with the dollars beside it headed
  * "Total Fuel", and the CSV template shipped a sample of 175 against 50
  * gallons: a $175 fuel bill written into a column that reads it as $175/gal,

@@ -4416,7 +4416,7 @@
             // man who drove there and then worked the site is owed the premium
             // for the half he spent on it.
             // Mirrors payrollMetrics in api/lib/payroll-metrics.js — the two
-            // must agree, because the executive report renders the same
+            // must agree, because Mathis's payroll digest reads the same
             // fortnight from that module and this page is where payroll checks it.
             const haulWork = offSiteHaulWork(e, work);
             if (e.prevailing_wage === true) {
@@ -10017,7 +10017,7 @@
     // the hours the man is owed.
     //
     // Mirrors offSiteHaulWork in api/lib/payroll-metrics.js — the two must
-    // agree, because the executive report renders the same fortnight from that
+    // agree, because Mathis's payroll digest reads the same fortnight from that
     // module and this page is where payroll checks it.
     function offSiteHaulWork(e, work) {
       if (!isOffSiteHaul(e)) return 0;
@@ -10087,8 +10087,8 @@
     // It is counted on its own and added back once, in the Total Paid column.
     //
     // Mirrors PAID_LEAVE_HOURS / timeOffPayHours / leaveHoursOf in
-    // api/lib/payroll-metrics.js. The two must agree: the executive report
-    // renders the same fortnight from that module and this page is where
+    // api/lib/payroll-metrics.js. The two must agree: Mathis's payroll digest
+    // reads the same fortnight from that module and this page is where
     // payroll checks it.
     const PAID_LEAVE_HOURS = 8;
     // The longest one day off can pay, so a single bad row cannot invent a week.
@@ -10137,8 +10137,9 @@
     // push a week into overtime.
     //
     // Mirrors weeklyOvertime in api/lib/payroll-metrics.js. The two must agree:
-    // the executive report renders the same fortnight from that module and this
-    // page is where payroll checks it.
+    // Mathis's payroll digest reads the same fortnight from that module (and
+    // api/job-overtime.js the same weeks), and this page is where payroll
+    // checks it.
     const OT_WEEKLY_THRESHOLD = 40;
 
     // The Monday of the week a YYYY-MM-DD work date falls in.
@@ -13820,9 +13821,10 @@
                           : cEmpRate != null
                           ? `Pre-filled from ${(quarryEntry && quarryEntry.username) || 'the employee'}'s quarry rate — editable`
                           : `Default quarry rate ($${QUARRY_DEFAULT_RATE}/h) — no per-employee rate on file — editable`;
-        // Crushing stores fuelCost as a PER-GALLON rate (the grid and the executive
-        // report both compute fuelGallons × fuelCost), so the pump price typed
-        // here is stored as-is and the dollar total is the read-only one.
+        // Crushing stores fuelCost as a PER-GALLON rate (the grid and
+        // api/lib/quarry-metrics.js both compute fuelGallons × fuelCost), so
+        // the pump price typed here is stored as-is and the dollar total is the
+        // read-only one.
         const cHasFuel   = r.fuelGallons != null && r.fuelGallons !== '' && r.fuelCost != null && r.fuelCost !== '';
         const cCostVal   = cHasFuel ? num2(Number(r.fuelGallons) * Number(r.fuelCost)) : '';
         const cPerGalVal = (r.fuelCost == null || r.fuelCost === '') ? '' : String(r.fuelCost);
@@ -13968,8 +13970,8 @@
           loadsToCrusher: _qval('q_loadsToCrusher'),
           tonsPerLoad:    _qval('q_tonsPerLoad'),
           fuelGallons:    _qval('q_fuelGallons'),
-          // fuelCost is stored PER-GALLON (grid + exec report compute
-          // gallons × fuelCost) — which is exactly what was typed, so it goes
+          // fuelCost is stored PER-GALLON (grid + api/lib/quarry-metrics.js
+          // compute gallons × fuelCost) — which is exactly what was typed, so it goes
           // through undivided. The Fuel Cost box beside it is derived and
           // read-only; it is never what gets stored.
           fuelCost:       _qval('q_fuelPerGal'),

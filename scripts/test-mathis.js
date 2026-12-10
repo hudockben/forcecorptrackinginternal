@@ -1016,9 +1016,9 @@ console.log('\n══════════ trucking ════════�
     /hours multiplied by the haul fee/.test(prompt));
 }
 {
-  // report.js reads the UNPREFIXED 'fct_truck_division' when a company's own
-  // blob is empty. app_data has no company_code column, so that row belongs to
-  // whichever tenant wrote it last. Mathis must not inherit that read.
+  // Never the UNPREFIXED 'fct_truck_division' when a company's own blob is
+  // empty: app_data has no company_code column, so that row belongs to
+  // whichever tenant wrote it last. Mathis must not make that read.
   const res = await call({ message: 'revenue?', division: 'trucking' },
     { token: tokenFor({ divisionRoles: { trucking: 'level3' } }),
       sqlOpts: { divisionRoles: { trucking: 'level3' } } });
@@ -1034,8 +1034,9 @@ console.log('\n══════════ trucking ════════�
 }
 {
   // The case that actually exercises the fallback: a company with no hauls of
-  // its own. report.js reads the shared unprefixed row here, and reporting
-  // another tenant's revenue as this one's is the whole hazard.
+  // its own. api/truck-division.js still falls back to the shared unprefixed
+  // row here; Mathis must not, and reporting another tenant's revenue as this
+  // one's is the whole hazard.
   const res = await call({ message: 'revenue?', division: 'trucking' },
     { token: tokenFor({ divisionRoles: { trucking: 'level3' } }),
       sqlOpts: { divisionRoles: { trucking: 'level3' }, emptyBlobs: ['fct_truck_division'] } });
@@ -1283,7 +1284,7 @@ console.log('\n══════════ intercompany ═══════
     refusal({ ...base, year: IC_YEAR, asOfIso: '2026-02-30' }) instanceof TypeError);
   const asNumber = refusal({ ...base, year: Number(IC_YEAR), asOfIso: IC_TODAY }) === null
     && icm.icMetrics({ ...base, year: Number(IC_YEAR), asOfIso: IC_TODAY }).entryCount === 1;
-  assert('  while a year given as a number, as the Executive Report gives it, still counts', asNumber);
+  assert('  while a year given as a number still counts', asNumber);
 }
 {
   // A billing record that cannot be read is not a year of no billing. The
@@ -1500,6 +1501,11 @@ console.log('\n══════════ what is still not built ═══�
     /cannot be added together/.test(prompt));
   assert('  and that the Executive Report legitimately differs',
     /job-number floor/.test(prompt) && /both can be right/.test(prompt));
+  // Why it differs, as the report is now: what it leaves out and the period
+  // it can be narrowed to — not the portfolio tables' row cap, long gone.
+  const why = l => /jobs with no job number/.test(l) && /year, quarter or month/.test(l) && !/portfolio cap/.test(l);
+  assert('  and why: the jobs it leaves out and its period, not a cap it no longer has', why(prompt)
+    && ctxlib.JOB_LIMITS.some(why) && !ctxlib.JOB_LIMITS.some(l => /portfolio cap/.test(l)));
 }
 {
   // What could not be read travels up into the rollup. Trucking and

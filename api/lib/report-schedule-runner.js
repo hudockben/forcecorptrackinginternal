@@ -40,7 +40,7 @@ const { currentAccess, isSalesIn } = require('./auth');
 const { MAX_HTML_BYTES, isValidEmail, normalizeAttachments, sanitizeReportHtml } = require('./email');
 const { launchBrowser } = require('./pdf');
 const { deliverReport } = require('./report-delivery');
-const { SCHEDULABLE, DIVISIONS, PAY_RANGES, JOBS_MODES, mayUseDivision, periodsFor } = require('./report-catalog');
+const { SCHEDULABLE, DIVISIONS, PAY_RANGES, JOBS_MODES, mayUseDivision, periodsFor, yearChoice } = require('./report-catalog');
 const T = require('./report-schedule-time');
 const CR = require('./custom-report-runs');
 const { contactsForJobs, clientKeyOf } = require('./report-contacts');
@@ -546,7 +546,7 @@ function specFor(sched, def, at) {
     spec.options = { ...spec.options, sections: Array.isArray(opts.sections) && opts.sections.length ? opts.sections.map(String) : null };
   }
   if (def.year) {
-    spec.year = opts.year === 'all' ? 'all' : spec.today.slice(0, 4);
+    spec.year = yearChoice(def, opts.year) === 'all' ? 'all' : spec.today.slice(0, 4);
   }
   return spec;
 }
