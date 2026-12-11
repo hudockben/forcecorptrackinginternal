@@ -431,7 +431,7 @@
       const blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `equipment-cost-recovery-${r.year}${r.period.complete ? '' : '-to-' + r.period.to}.csv`;
+      a.download = `equipment-cost-recovery-${r.year}${r.period.complete || !r.period.to ? '' : '-to-' + r.period.to}.csv`;
       document.body.appendChild(a);
       a.click();
       setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);

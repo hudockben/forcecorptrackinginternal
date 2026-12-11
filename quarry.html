@@ -2304,6 +2304,9 @@
         </div>
       </div>
 
+      <!-- Cost recovery from the equipment register, drawn by equipment-cost.js -->
+      <div id="quarryEquipRecovery" style="margin-bottom: 1.1rem"></div>
+
       <div class="home-panel" style="margin-bottom: 1.1rem">
         <div class="home-panel-title">Equipment Utilization (Daily Tracking)</div>
         <div style="overflow:auto">
@@ -2859,6 +2862,7 @@
   <script src="report-tab.js" defer></script>
   <script src="report-email.js" defer></script>
   <script src="mathis.js" defer></script>
+  <script src="equipment-cost.js" defer></script>
   <script>
     // ── Auth guard ──────────────────────────────────────────────
     const token = localStorage.getItem('fct_token');
@@ -10349,6 +10353,9 @@ ${sections}
     function renderAnalyticsEquipment(a) {
       const tbody = document.querySelector('#analyticsEquipmentTable tbody');
       if (!tbody) return;
+      // The register's cost recovery for the quarry's machines (drawn once;
+      // its own year picker and ↻ read it again).
+      if (typeof EquipCost !== 'undefined') EquipCost.panel(document.getElementById('quarryEquipRecovery'), 'quarry');
       const map = new Map();
       a.visibleDaily.forEach(r => {
         const key = (r.equipmentName || '').trim() || '— No equipment —';
