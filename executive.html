@@ -524,6 +524,22 @@
       --green: #15803d; --green-dim: #166534; --blue: #1d4ed8; --red: #b91c1c;
       --yellow: #a16207; --amber: #a16207; --orange: #c2410c; --purple: #6d28d9;
     }
+    /* The page's two views: the report, and Equipment (equipment-cost.js,
+       from /api/equipment-utilization). A view is switched by a class on
+       body, never by #reportBody's own display, which the PDF, the email
+       and the scheduled runs read as "the report has loaded". The report's
+       Email and PDF buttons are for the report: the Equipment tab has its
+       own download and print. */
+    .exec-tabs { display: flex; gap: 0.2rem; padding: 0 1.75rem; border-bottom: 1px solid var(--border); }
+    .exec-tab { font: inherit; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+      color: var(--muted); background: none; border: none; border-bottom: 2px solid transparent;
+      padding: 0.7rem 0.9rem 0.6rem; margin-bottom: -1px; cursor: pointer; }
+    .exec-tab:hover { color: var(--text); }
+    .exec-tab.active { color: var(--text); border-bottom-color: var(--purple); }
+    #equipView { display: none; padding-top: 1.25rem; padding-bottom: 2rem; }
+    body.view-equipment #report, body.view-equipment .action-btns { display: none; }
+    body.view-equipment #equipView { display: block; }
+
     @media print {
       @page { size: letter landscape; margin: 0.4in; }
       :root {
@@ -535,6 +551,7 @@
       body { background: #fff; color: #111; }
       header, .action-bar, footer, .tier-bar, .section-action-btn,
       .picker-backdrop { display: none !important; }
+      .exec-tabs { display: none !important; }
       .report { max-width: none; margin: 0; padding: 0; }
       .tier-notes { margin: 0 0 0.6rem; font-size: 0.6rem; }
 
@@ -580,6 +597,7 @@
 
     @media (max-width: 900px) {
       .action-bar { padding: 1rem; }
+      .exec-tabs { padding: 0 1rem; }
       .report { padding: 0 1rem; }
       .tier-legend { margin-left: 0; }
     }
@@ -589,6 +607,7 @@
   <script src="report-branding.js" defer></script>
   <script src="report-email.js" defer></script>
   <script src="mathis.js" defer></script>
+  <script src="equipment-cost.js" defer></script>
 </head>
 <body>
 
@@ -630,6 +649,11 @@
     </div>
   </div>
 
+  <nav class="exec-tabs" id="execTabs" aria-label="Executive views">
+    <button type="button" class="exec-tab active" data-view="report" aria-current="page">Report</button>
+    <button type="button" class="exec-tab" data-view="equipment">Equipment</button>
+  </nav>
+
   <main class="report" id="report">
 
     <!-- Loading / error overlays (hidden once data renders) -->
@@ -653,6 +677,10 @@
 
   </main>
 
+  <!-- The Equipment tab: every machine in the company, its hours, utilization
+       and cost recovery (equipment-cost.js draws it on first open). -->
+  <div class="report" id="equipView"></div>
+
   <footer>© DataWatch · Force Corp · Executive Division · All rights reserved</footer>
 
   <script>
@@ -671,6 +699,30 @@
     } else if (!hasExecAccess) {
       window.location.replace('divisions.html');
     }
+
+    // ── The two views: the report, and Equipment (equipment-cost.js) ──
+    // Equipment is read on its first open, not at load: the report and its
+    // scheduled runs never wait on it. #equipment in the address opens it.
+    function showExecView(view) {
+      const eq = view === 'equipment';
+      document.body.classList.toggle('view-equipment', eq);
+      document.querySelectorAll('#execTabs .exec-tab').forEach(b => {
+        const on = b.getAttribute('data-view') === view;
+        b.classList.toggle('active', on);
+        if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+      });
+      if (eq) {
+        const el = document.getElementById('equipView');
+        if (typeof EquipCost !== 'undefined') EquipCost.executive(el);
+        else el.innerHTML = '<div style="padding:2rem 0;color:var(--red)">The Equipment tab could not load. Reload the page to try again.</div>';
+      }
+      try { history.replaceState(null, '', eq ? '#equipment' : location.pathname + location.search); } catch {}
+    }
+    document.getElementById('execTabs').addEventListener('click', e => {
+      const b = e.target.closest('[data-view]');
+      if (b) showExecView(b.getAttribute('data-view'));
+    });
+    if (location.hash === '#equipment') document.addEventListener('DOMContentLoaded', () => showExecView('equipment'));
 
     // ── Tiny HTML helpers ──
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
