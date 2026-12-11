@@ -163,6 +163,10 @@ const { neon } = require('@neondatabase/serverless');
 const { requireAuth, hasDivisionAccess, payrollAccess, accessFromRow, PAYROLL_CODER_LEVEL } = require('./lib/auth');
 const { syncForKey } = require('./lib/sync-normalized');
 const { readEquipmentRoster } = require('./lib/equipment');
+// Machines renamed from the equipment register: a timesheet, or a payroll
+// split, naming one by its old name (a picker loaded before the rename) is
+// saved under the new one (api/lib/equipment-rename.js).
+const { renameEntry, renameSplitRows } = require('./lib/equipment-rename');
 // Identity + lifecycle rules for the Truck Tracking rows this file injects.
 // Shared with api/truck-division.js, which sweeps rows that outlived their
 // entry on read — see the header of that module for why they live in one place.
@@ -5525,6 +5529,7 @@ module.exports = async (req, res) => {
 
       const { data, error } = normalizeEntryBody(req.body || {});
       if (error) return res.status(400).json({ error });
+      await renameEntry(sql, companyCode, data);
 
       // Absent split keys on a create mean "not a split". Time off is never
       // split — there is no job to split it across.
@@ -5868,7 +5873,7 @@ module.exports = async (req, res) => {
         }
         const { rows, error } = validateSplit((req.body && req.body.split) || [], existing);
         if (error) return res.status(400).json({ error });
-        splitRows = rows;
+        splitRows = await renameSplitRows(sql, companyCode, rows, existing.division);
 
         // The approver's answer to the hauling question, when they gave one.
         //
@@ -6372,8 +6377,9 @@ module.exports = async (req, res) => {
       // rather than the one on the entry. A proposal that does not add up is
       // refused here rather than waiting to fail under the approver's hand at
       // the last step.
-      const { rows: proposed, error: preErr } = validateSplit(cleanSplit, existing, namedTravel);
+      const { rows: proposedRows, error: preErr } = validateSplit(cleanSplit, existing, namedTravel);
       if (preErr) return res.status(400).json({ error: preErr });
+      const proposed = await renameSplitRows(sql, companyCode, proposedRows, existing.division);
 
       // ── A SUB CODE ON EVERY ROW ──────────────────────────────────────
       // normalizeSplitRow asks for a cost code OR a sub code, because that is
@@ -6906,8 +6912,9 @@ module.exports = async (req, res) => {
         return res.status(400).json({ error: 'Cannot inject: entry has no job_id (project)' });
       }
 
-      const { rows: splitRows, error } = validateSplit((req.body && req.body.split) || [], existing);
+      const { rows: resplitRows, error } = validateSplit((req.body && req.body.split) || [], existing);
       if (error) return res.status(400).json({ error });
+      const splitRows = await renameSplitRows(sql, companyCode, resplitRows, existing.division);
 
       // Same rule as the approve path: an answer supplied here wins, an absent
       // key leaves the entry's own alone. This is the only way to correct a
@@ -7590,6 +7597,7 @@ module.exports = async (req, res) => {
 
       const { data, error } = normalizeEntryBody(req.body || {}, existing);
       if (error) return res.status(400).json({ error });
+      await renameEntry(sql, companyCode, data);
 
       // Absent split keys on an edit mean "leave the tag as it is" — see
       // normalizeSplitTag. Changing an entry to time off drops it either way.

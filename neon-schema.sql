@@ -3152,3 +3152,98 @@ CREATE TABLE IF NOT EXISTS report_builder_usage (
   turns INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (company_code, user_id, day)
 );
+
+-- ─────────────────────────────────────────────────
+-- EQUIPMENT REGISTER, RENAMES AND OLD NAMES
+-- Every record of a machine points at it by name (daily_tracking.equipment,
+-- timesheet_entries.equipment_used, a job's assigned_equipment, the quarry's
+-- day list), so a machine is renamed everywhere at once or its history splits
+-- in two. api/equipment-rename.js does that from the equipment register, the
+-- sheet that gives each machine its new name and its VIN. See
+-- api/lib/equipment-rename.js.
+-- ─────────────────────────────────────────────────
+
+-- The register itself: one row per machine. unit_key is the VIN when the
+-- sheet gives one, so a later import that corrects a machine's name updates
+-- the same machine, and 'name:' plus its name otherwise. app_names holds the
+-- names each division's list called it before, as division to name.
+CREATE TABLE IF NOT EXISTS equipment_units (
+  id                      BIGSERIAL PRIMARY KEY,
+  company_code            TEXT NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+  unit_key                TEXT NOT NULL,
+  name                    TEXT NOT NULL,
+  vin                     TEXT,
+  make                    TEXT,
+  model                   TEXT,
+  type                    TEXT,
+  model_year              INTEGER,
+  home_division           TEXT,
+  moves_between_divisions BOOLEAN NOT NULL DEFAULT FALSE,
+  status                  TEXT,
+  ownership               TEXT,
+  internal_rate           NUMERIC(14,4),
+  annual_payment          NUMERIC(14,2),
+  annual_depreciation     NUMERIC(14,2),
+  annual_insurance        NUMERIC(14,2),
+  annual_registration     NUMERIC(14,2),
+  annual_other            NUMERIC(14,2),
+  in_service_date         TEXT,
+  purchase_price          NUMERIC(14,2),
+  fuel_truck_number       TEXT,
+  app_names               JSONB NOT NULL DEFAULT '{}'::jsonb,
+  notes                   TEXT,
+  updated_by              TEXT,
+  updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (company_code, unit_key)
+);
+CREATE INDEX IF NOT EXISTS idx_equipment_units_company ON equipment_units(company_code);
+
+-- One rename, as it was applied: each division's map of old name (case and
+-- spacing folded) to new name, the old names as the lists spelled them, and
+-- how many records each place had renamed. An undo is a batch of its own,
+-- the maps turned around, pointing at the batch it undoes.
+CREATE TABLE IF NOT EXISTS equipment_rename_batches (
+  id          BIGSERIAL PRIMARY KEY,
+  company_code TEXT NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+  kind        TEXT NOT NULL DEFAULT 'rename' CHECK (kind IN ('rename', 'undo')),
+  divisions   JSONB NOT NULL DEFAULT '[]'::jsonb,
+  maps        JSONB NOT NULL,
+  originals   JSONB NOT NULL DEFAULT '{}'::jsonb,
+  counts      JSONB NOT NULL DEFAULT '{}'::jsonb,
+  undoes      BIGINT,
+  undone_by   BIGINT,
+  applied_by  TEXT,
+  applied_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_equipment_rename_batches_company ON equipment_rename_batches(company_code, id DESC);
+
+-- What each rename changed, as it was just before: the whole value of each
+-- app_data record it rewrote, and the renamed columns of each table row
+-- (source names the table and column). Copied in the rename's own
+-- transaction, so there is a copy of everything it changed or it changed
+-- nothing. For restoring by hand: Undo renames back instead, which keeps
+-- every edit made since.
+CREATE TABLE IF NOT EXISTS equipment_rename_backup (
+  batch_id     BIGINT NOT NULL REFERENCES equipment_rename_batches(id) ON DELETE CASCADE,
+  company_code TEXT NOT NULL,
+  source       TEXT NOT NULL,
+  row_key      TEXT NOT NULL,
+  before       JSONB,
+  PRIMARY KEY (batch_id, source, row_key)
+);
+
+-- The old names a rename left behind, per division. A tab left open since
+-- before the rename, or a timesheet filed off last week's picker, still sends
+-- an old name, and every write path renames it through this table on the way
+-- in, so an old name cannot come back. old_norm is the old name with case and
+-- spacing folded.
+CREATE TABLE IF NOT EXISTS equipment_aliases (
+  company_code TEXT NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+  division     TEXT NOT NULL,
+  old_norm     TEXT NOT NULL,
+  old_name     TEXT NOT NULL,
+  new_name     TEXT NOT NULL,
+  batch_id     BIGINT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (company_code, division, old_norm)
+);

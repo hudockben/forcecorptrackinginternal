@@ -6,6 +6,10 @@ const poSync              = require('./lib/po-sync');
 const { PROJECT_KEY_PREFIX } = require('./lib/procurement-docs');
 // What a job page left open since before the current build may still do.
 const { isCurrentPage, refuseOldPage, refuseOldEntry } = require('./lib/page-rev');
+// A machine renamed from the equipment register: a row naming it by its old
+// name (a tab loaded before the rename, an offline entry replayed) is saved
+// under the new one (api/lib/equipment-rename.js).
+const { renameRecords } = require('./lib/equipment-rename');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -397,7 +401,8 @@ module.exports = async (req, res) => {
       // Payroll owns injected rows — see isInjectedRowId. Skip rather than
       // reject so a legitimate batch (CSV import, offline WAL replay) still
       // lands the rows it is allowed to write.
-      const clean   = toInsert.filter(r => r && !isInjectedRowId(r.id));
+      const clean   = await renameRecords(sql, companyCode, division,
+        toInsert.filter(r => r && !isInjectedRowId(r.id)), 'equipment');
       const skipped = toInsert.length - clean.length;
       if (skipped) {
         console.warn(`[daily-rows] refused ${skipped} payroll-injected row(s) on POST — approve/un-approve owns these`);
@@ -415,8 +420,9 @@ module.exports = async (req, res) => {
       const { id } = req.query;
       if (!id) return res.status(400).json({ error: 'id query param required' });
 
-      const { row, projectId } = req.body;
-      if (!row) return res.status(400).json({ error: 'row required in body' });
+      const { projectId } = req.body;
+      if (!req.body.row) return res.status(400).json({ error: 'row required in body' });
+      const [row] = await renameRecords(sql, companyCode, division, [req.body.row], 'equipment');
 
       // Auto-injected rows (linked to a timesheet_entry_id) are partially
       // editable from the division cost tracking tab — supervisors may

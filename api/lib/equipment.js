@@ -44,8 +44,9 @@
 // The divisions whose equipment reaches nobody unless it is read from their
 // blob. Deliberately NOT `fct_lists`: turf's list is what the table already
 // holds, and reading turf's blob on top of it would undo any removal the table
-// records — syncLists only ever upserts, so a machine dropped from the table
-// would walk straight back in off the blob that fed it. Same bargain
+// records — a machine deleted from the table (DELETE /api/equipment) would walk
+// straight back in off the blob that fed it. (syncLists keeps the table's
+// active rows to the names the list holds.) Same bargain
 // api/lib/roster.js strikes: canonical table for turf, blobs for the two
 // divisions that were never synced into one.
 const DIVISION_LIST_KEYS = [

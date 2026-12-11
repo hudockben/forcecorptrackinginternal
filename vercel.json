@@ -8,6 +8,10 @@
       "memory": 2048,
       "maxDuration": 60
     },
+    "api/equipment-rename.js": {
+      "memory": 1024,
+      "maxDuration": 120
+    },
     "api/ai/mathis.js": {
       "includeFiles": "api/**",
       "memory": 1024,

@@ -11,6 +11,9 @@ const { sweepInjectedObRows } = require('../lib/dust-ob-injected');
 const { isCurrentPage, oldJobPage, refuseOldPage } = require('../lib/page-rev');
 // A save that would wipe a list: refused (api/lib/wipe-guard.js).
 const { wipeSpecFor, checkWipe, refuseWipe, refuseUnchecked } = require('../lib/wipe-guard');
+// Machines renamed from the equipment register: old names saved by a stale tab
+// are put through the aliases (api/lib/equipment-rename.js).
+const { renameForSave } = require('../lib/equipment-rename');
 const {
   requireAuth,
   hasDivisionAccess,
@@ -258,7 +261,7 @@ module.exports = async (req, res) => {
   }
 
   if (req.method === 'PUT') {
-    const { value } = req.body;
+    let { value } = req.body;
     if (value === undefined) {
       return res.status(400).json({ error: '`value` field is required in request body' });
     }
@@ -296,6 +299,16 @@ module.exports = async (req, res) => {
     if (OLD_JOB_LIST_KEYS.has(key) && !isCurrentPage(req)) {
       return refuseOldPage(res, req, payload, `a save of the old job list ${key}`);
     }
+
+    // Machines renamed from the equipment register (api/equipment-rename.js).
+    // A tab that loaded before a rename still holds the old names, and its
+    // next save of a list, a job, the Inventory or Trucking tab, the quarry's
+    // days or the Scheduler would put them back. Each old name is renamed
+    // here, before anything below weighs the save — so a stale list differs
+    // from the stored one in nothing but what it changed, and the wipe check
+    // does not take its old names for entries it dropped. A no-op for every
+    // other key, and for a company that has renamed nothing.
+    value = await renameForSave(sql, payload.companyCode, key, value);
 
     // Dust Control Other Billing audit: capture previous blob so we can
     // diff it against the incoming one after the upsert lands. Reused
@@ -570,10 +583,12 @@ module.exports = async (req, res) => {
 
   // ── PATCH — merge fields into existing JSONB blob (partial update) ──
   if (req.method === 'PATCH') {
-    const { fields } = req.body;
+    let { fields } = req.body;
     if (!fields || typeof fields !== 'object') {
       return res.status(400).json({ error: '`fields` object required in body' });
     }
+    // Old machine names renamed, as on a whole save (see the PUT handler).
+    fields = await renameForSave(sql, payload.companyCode, key, fields);
     // Use JSONB concatenation operator to merge fields into existing value,
     // then return the merged result so we can sync the full updated value.
     // Only into an object. A deleted job is stored as JSON null (the project

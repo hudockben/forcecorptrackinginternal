@@ -153,6 +153,7 @@ async function syncLists(sql, companyCode, lists) {
   const equipList = Array.isArray(lists.equipment)
     ? lists.equipment
     : (Array.isArray(lists.equipmentList) ? lists.equipmentList : []);
+  const equipName = [];
 
   for (let i = 0; i < equipList.length; i++) {
     const eq = equipList[i];
@@ -161,15 +162,40 @@ async function syncLists(sql, companyCode, lists) {
     if (!name) continue;
     const unitCost = typeof eq === 'object' ? (safeFloat(eq.unit_cost ?? eq.unitCost) ?? 0) : 0;
 
+    // The conflict target names the index's WHERE: the only unique index on
+    // (company_code, name) is partial (neon-schema.sql), and Postgres infers a
+    // partial index only from its predicate. Without it every upsert here
+    // failed ("no unique or exclusion constraint matching the ON CONFLICT
+    // specification"), syncForKey logged it and went on, and the table — the
+    // Timesheet picker's list of turf's machines — stopped following the list.
+    // api/equipment.js has always named it.
     await sql`
-      INSERT INTO equipment_list (name, unit_cost, sort_order, company_code, updated_at)
-      VALUES (${name}, ${unitCost}, ${i}, ${companyCode}, NOW())
-      ON CONFLICT (company_code, name) DO UPDATE SET
+      INSERT INTO equipment_list (name, unit_cost, sort_order, company_code, active, updated_at)
+      VALUES (${name}, ${unitCost}, ${i}, ${companyCode}, TRUE, NOW())
+      ON CONFLICT (company_code, name) WHERE company_code IS NOT NULL DO UPDATE SET
         unit_cost  = EXCLUDED.unit_cost,
         sort_order = EXCLUDED.sort_order,
+        active     = TRUE,
         updated_at = NOW()
     `;
+    equipName.push(name);
     equipment++;
+  }
+
+  // The table mirrors the list: a name the list no longer holds goes off the
+  // Timesheet picker (api/lib/equipment.js reads active rows only). Manage
+  // Lists saves on every keystroke, so typing "Excavator 2" upserted "E",
+  // "Ex", "Exc"... and each stayed on the picker for good, as did a machine
+  // renamed or deleted from the list. Rows are kept, not deleted: a timesheet
+  // that names one still finds its rate on the list, or prices it as before.
+  // Only when the list names machines at all — a save carrying none is not
+  // taken to mean the company has none (the wipe guard refuses that save, but
+  // syncLists is also run from elsewhere).
+  if (Array.isArray(lists.equipment) && equipName.length) {
+    await sql`
+      UPDATE equipment_list SET active = FALSE, updated_at = NOW()
+      WHERE  company_code = ${companyCode} AND active = TRUE AND NOT (name = ANY(${equipName}))
+    `;
   }
 
   // Suppliers
