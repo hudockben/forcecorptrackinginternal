@@ -1,0 +1,262 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * Equipment utilization and cost recovery (api/equipment-utilization.js and
+ * api/lib/equipment-metrics.js), over a real Postgres.
+ *
+ * Run: PG_TEST_URL=postgres://... node scripts/test-equipment-utilization-sql.js
+ *
+ * Checked:
+ *   - the work-day calendar: the register sheet's six holidays, observed as
+ *     the sheet observes them, and its 255 work days in 2027;
+ *   - each machine's hours for the year: daily rows (case and spacing folded,
+ *     the equipment-total override as what the job was charged, a deleted
+ *     job's rows and other years' rows left out), the Trucking tab's entries
+ *     with no daily row of their own, the quarry's daily entries; a machine
+ *     that worked for two divisions; a division not renamed yet, matched by
+ *     the name its list had (app_names);
+ *   - the figures: available hours, utilization, ownership cost to date,
+ *     break-even, recovery, shortfall; a machine put in service mid-year
+ *     counted from then; a sold machine out of the fleet; an idle one; one
+ *     with no costs on the register; names on no register row;
+ *   - the totals, the company's and each division's;
+ *   - a division's view: its own machines and those that worked for it;
+ *   - who sees what: the Executive division for the company, a division's
+ *     people for theirs, costs only for admins, level 3 and Executive;
+ *   - hours per work day: company admins only, and it moves every figure.
+ *
+ * Only this test's rows (company TESTEQUT) are written, and they are taken off.
+ */
+
+const path   = require('path');
+const Module = require('module');
+const { Client } = require('pg');
+
+const url = process.env.PG_TEST_URL || 'postgres://fct_test_user:test@localhost/fct_eqren_test';
+const dbName = (url.split('/').pop() || '').split('?')[0];
+if (!/test/i.test(dbName)) { console.error(`Refusing to run: "${dbName}" does not look like a test database.`); process.exit(1); }
+const CO = 'TESTEQUT';
+
+let passed = 0, failed = 0;
+function assert(label, cond, detail) {
+  if (cond) { passed++; console.log(`  ✓ ${label}`); }
+  else { failed++; console.error(`  ✗ ${label}${detail !== undefined ? '  — ' + String(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 700) : ''}`); }
+}
+const near = (a, b, eps) => a != null && b != null && Math.abs(a - b) <= (eps || 0.006);
+
+const db = new Client({ connectionString: url });
+const lazy = (text, params) => {
+  let p = null;
+  const go = () => (p = p || db.query(text, params).then(r => r.rows));
+  return { then: (a, b) => go().then(a, b), catch: b => go().catch(b) };
+};
+const neonShim = () => (strings, ...vals) => {
+  if (typeof strings === 'string') return lazy(strings, vals[0] || []);
+  const text = strings.reduce((q, s, i) => q + s + (i < vals.length ? '$' + (i + 1) : ''), '');
+  return lazy(text, vals);
+};
+
+const ADMIN = { companyCode: CO, userId: 1, username: 'boss', role: 'admin', isPlatformAdmin: false,
+  divisionRoles: { turf: 'admin', paving: 'admin', kiewit: 'admin', quarry: 'admin', executive: 'admin' } };
+let PAYLOAD = ADMIN;
+const AUTH = path.resolve(__dirname, '../api/lib/auth.js');
+const realAuth = require(AUTH);
+const authStub = Object.assign({}, realAuth, { requireAuth: async () => PAYLOAD });
+const orig = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === '@neondatabase/serverless') return { neon: neonShim };
+  let resolved = null;
+  try { resolved = Module._resolveFilename(request, parent, isMain); } catch { /* not a file */ }
+  if (resolved === AUTH) return authStub;
+  return orig.apply(this, arguments);
+};
+process.env.DATABASE_URL = url;
+const handler = require(path.resolve(__dirname, '../api/equipment-utilization.js'));
+const M = require(path.resolve(__dirname, '../api/lib/equipment-metrics.js'));
+
+const call = (method, query, body) => new Promise((resolve, reject) => {
+  const req = { method, query: query || {}, headers: { authorization: 'Bearer t' }, body: body || {} };
+  const res = {
+    setHeader() {}, status(c) { this._c = c; return this; },
+    json(o) { resolve({ code: this._c || 200, body: o }); return this; },
+    end() { resolve({ code: this._c || 200, body: null }); return this; },
+  };
+  Promise.resolve(handler(req, res)).catch(reject);
+});
+const q = (text, params) => db.query(text, params || []).then(r => r.rows);
+const seed = (key, value) => q(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
+  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [`${CO}:${key}`, JSON.stringify(value)]);
+
+async function cleanup() {
+  await q('DELETE FROM app_data WHERE key LIKE $1', [`${CO}:%`]);
+  for (const t of ['equipment_units', 'daily_tracking']) await q(`DELETE FROM ${t} WHERE company_code = $1`, [CO]);
+  await q('DELETE FROM companies WHERE code = $1', [CO]);
+}
+
+const unit = (key, name, home, f) => q(`
+  INSERT INTO equipment_units (company_code, unit_key, name, vin, home_division, moves_between_divisions, status, internal_rate,
+    annual_payment, annual_depreciation, annual_insurance, in_service_date, app_names)
+  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)`,
+  [CO, key, name, f.vin || key.padEnd(17, '0'), home, !!f.moves, f.status || 'Active', f.rate == null ? null : f.rate,
+   f.payment == null ? null : f.payment, f.dep == null ? null : f.dep, f.ins == null ? null : f.ins, f.inService || null, JSON.stringify(f.old || {})]);
+const row = (division, project, date, equipment, hours, uc, override) => q(`
+  INSERT INTO daily_tracking (company_code, division, project_id, date, equipment, equip_hours, equip_unit_cost, equip_total_override, updated_at)
+  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())`, [CO, division, project, date, equipment, hours, uc, override == null ? null : override]);
+
+async function seedAll() {
+  await q(`INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Utilization test', '{turf,paving,kiewit,quarry}')`, [CO]);
+  await unit('A', 'Cat 315 Excavator - 1234', 'turf', { rate: 100, dep: 25500, old: { turf: 'Excavator 1' } });
+  await unit('B', 'Bobcat S650 Skid Steer - 9999', 'turf', { rate: 50 });
+  await unit('C', 'Hamm HD12 Roller - 4444', 'paving', { rate: 40, payment: 30000, ins: 10000, moves: true, old: { paving: 'Roller 3' } });
+  await unit('D', 'Cat 950 Loader - 3333', 'quarry', { rate: 80, dep: 16000, old: { quarry: 'Crusher Loader' } });
+  await unit('E', 'Volvo L60 Loader - 2222', 'kiewit', { rate: 70, dep: 9000, status: 'Sold' });
+  await unit('F', 'Deere 310 Backhoe - 5555', 'turf', { rate: 50, dep: 10000, inService: '2025-07-01' });
+  await unit('G', 'Kubota KX040 Mini Excavator - 6666', 'turf', { rate: 50, dep: 5000 });
+  await unit('H', 'Mack Granite Tri-Axle - 4321', 'turf', { rate: 90, dep: 9000 });
+  await seed('fct_project_j1', { id: 'j1', name: 'Job 1' });
+  await seed('fct_project_j2', { id: 'j2', name: 'Deleted job' });
+  await q(`UPDATE app_data SET value = 'null'::jsonb WHERE key = $1`, [`${CO}:fct_project_j2`]);
+  // Turf, 2025.
+  await row('turf', 'j1', '2025-03-03', 'Cat 315 Excavator - 1234', 6, 100);
+  await row('turf', 'j1', '2025-03-04', 'cat 315  excavator - 1234', 2, 100);
+  await row('turf', 'j1', '2025-04-01', 'Cat 315 Excavator - 1234', 2, 100, 500);
+  await row('turf', 'j2', '2025-04-02', 'Cat 315 Excavator - 1234', 50, 100);     // a deleted job
+  await row('turf', 'j1', '2024-06-03', 'Cat 315 Excavator - 1234', 100, 100);    // another year
+  await row('turf', 'j1', '2025-03-03', 'Bobcat S650 Skid Steer - 9999', 3, 50);
+  await row('turf', 'j1', '2025-05-05', 'Hamm HD12 Roller - 4444', 5, 40);
+  await row('turf', 'j3', '2025-08-01', 'Deere 310 Backhoe - 5555', 8, 50);       // a job in no record of its own
+  await row('turf', 'j1', '2025-03-03', 'Laser', 1, 10);
+  await row('turf', 'j1', '2025-03-05', 'Laser', 0, 10);                         // no hours, no total
+  // Paving, 2025: not renamed yet.
+  await row('paving', 'p1', '2025-06-02', 'Roller 3', 10, 40);
+  await row('paving', 'p1', '2025-06-02', 'Excavator 1', 4, 120);                // Paving's own Excavator 1
+  await seed('fct_trucking:turf', [
+    { id: 't1', truck_type: 'Mack Granite Tri-Axle - 4321', date: '2025-09-02', hours: '4', rate: '90', project_id: 'j1' },
+    { id: 't2', truck_type: 'Mack Granite Tri-Axle - 4321', date: '2025-09-03', hours: '6', rate: '90', project_id: 'j1', tr_row_id: 'dr-1' },
+  ]);
+  await seed('fct_quarry_daily', [
+    { id: 'q1', date: '2025-03-03', equipmentName: 'Cat 950 Loader - 3333', hours: 7, rate: 25 },
+    { id: 'q2', date: '2024-03-03', equipmentName: 'Cat 950 Loader - 3333', hours: 99, rate: 25 },
+  ]);
+}
+
+(async () => {
+  await db.connect();
+  await cleanup();
+
+  console.log('\nThe calendar');
+  assert('2027: the six holidays, observed as the sheet has them', JSON.stringify(M.holidays(2027)) ===
+    JSON.stringify(['2027-01-01', '2027-05-31', '2027-07-05', '2027-09-06', '2027-11-25', '2027-12-24']), M.holidays(2027));
+  assert('2027 has 255 work days, as the sheet counts (2,040 hours at 8)', M.workDays('2027-01-01', '2027-12-31') === 255);
+  assert('a Saturday New Year\'s Day is observed the year before: 2022 has five in the year', M.holidays(2022).length === 5 && !M.holidays(2022).includes('2022-01-01'));
+  assert('a Sunday holiday goes to Monday (2022-12-26), a Saturday one to Friday (2026-07-03)', M.holidays(2022).includes('2022-12-26') && M.holidays(2026).includes('2026-07-03'));
+  const p26 = M.periodFor(2026, '2026-12-11');
+  assert('a year still running is measured to today', p26.started && !p26.complete && p26.to === '2026-12-11' && p26.workDays === M.workDays('2026-01-01', '2026-12-11'), p26);
+  const p27 = M.periodFor(2027, '2026-12-11');
+  assert('a year not started has no days yet', !p27.started && p27.workDays === 0 && p27.yearWorkDays === 255, p27);
+  assert('today is the company\'s day, not UTC\'s (10pm in New York is still the 11th)', M.todayIn('America/New_York', new Date('2026-12-12T03:00:00Z')) === '2026-12-11');
+
+  await seedAll();
+  const W = M.workDays('2025-01-01', '2025-12-31');
+
+  console.log('\nThe company, 2025');
+  let r = await call('GET', { division: 'all', year: '2025' });
+  assert('answers 200, the period complete, costs shown to an admin', r.code === 200 && r.body.period.complete && r.body.costs === true, r.body.error || r.body.period);
+  const all = r.body;
+  const by = Object.fromEntries(all.machines.map(m => [m.key, m]));
+  const A = by.A;
+  assert('Excavator: 10 hours (case and spacing folded; the deleted job and 2024 left out)', A.hours === 10, A);
+  assert('... charged $1,300: the override taken as the row\'s total', A.charged === 1300, A.charged);
+  assert('... 3 days, 1 job, last used 2025-04-01', A.days === 3 && A.jobs === 1 && A.lastUsed === '2025-04-01', A);
+  assert('... available hours: every work day × 8', A.availableHours === W * 8 && near(A.utilization, 10 / (W * 8), 0.0001), A);
+  assert('... ownership $25,500, break-even 255 hours, all of it to date', A.annualCost === 25500 && A.costToDate === 25500 && A.breakEvenYear === 255 && A.breakEvenToDate === 255, A);
+  assert('... recovery 10 ÷ 255, short by $24,500', near(A.recovery, 10 / 255, 0.0001) && A.shortfall === 24500 && A.state === 'short', A);
+  assert('... monthly hours', A.months['2025-03'] === 8 && A.months['2025-04'] === 2, A.months);
+  assert('Skid steer: hours, no costs on the register', by.B.hours === 3 && by.B.state === 'no-cost' && by.B.breakEvenToDate == null && by.B.recovery == null, by.B);
+  const C = by.C;
+  assert('Roller: 5 hours for Turf under its new name, 10 for Paving under the old one', C.byDivision.turf === 5 && C.byDivision.paving === 10 && C.hours === 15, C);
+  assert('... break-even 1,000 hours a year (40,000 ÷ 40)', C.breakEvenYear === 1000 && C.state === 'short', C);
+  assert('Loader at the quarry: 7 hours (2024\'s left out), nothing charged to jobs', by.D.hours === 7 && by.D.charged === null && by.D.byDivision.quarry === 7, by.D);
+  assert('Sold loader: out of the fleet', by.E.state === 'gone' && by.E.inFleet === false, by.E);
+  const daysF = M.workDays('2025-07-01', '2025-12-31');
+  assert('Backhoe in service 2025-07-01: counted from then', by.F.availableHours === daysF * 8 && near(by.F.costToDate, 10000 * daysF / W, 0.01), by.F);
+  assert('... a job with no record of its own still counts', by.F.hours === 8);
+  assert('Mini excavator: idle, short by its whole cost', by.G.state === 'idle' && by.G.hours === 0 && by.G.shortfall === 5000, by.G);
+  assert('Tri-axle: the Trucking tab\'s entry (the one with a daily row left out), charged 4 × 90', by.H.hours === 4 && by.H.charged === 360, by.H);
+  const loose = all.machines.filter(m => !m.onRegister);
+  assert('names on no register row, by division: Turf\'s Laser, Paving\'s Excavator 1', loose.length === 2
+    && loose.some(m => m.name === 'Laser' && m.homeDivision === 'turf' && m.hours === 1)
+    && loose.some(m => m.name === 'Excavator 1' && m.homeDivision === 'paving' && m.hours === 4 && m.state === 'unregistered'), loose);
+  assert('Paving\'s Excavator 1 is not taken for Turf\'s old Excavator 1', A.byDivision.paving === undefined);
+  const f = all.fleet;
+  assert('fleet: 7 machines (the sold one out), 6 used, 1 idle', f.machines === 7 && f.used === 6 && f.idle === 1, f);
+  assert('fleet hours 47 (10+3+15+7+8+4)', f.hours === 47, f.hours);
+  assert('fleet available hours and utilization', f.availableHours === 6 * W * 8 + daysF * 8 && near(f.utilization, 47 / f.availableHours, 0.0001), f);
+  const costed = ['A', 'C', 'D', 'F', 'G', 'H'].map(k => by[k]);
+  assert('fleet ownership to date, earned and recovery over the 6 with costs', f.costed === 6
+    && near(f.costToDate, costed.reduce((s, m) => s + m.costToDate, 0), 0.02)
+    && near(f.earned, 1000 + 15 * 40 + 7 * 80 + 8 * 50 + 0 + 4 * 90, 0.01) && near(f.recovery, f.earned / f.costToDate, 0.0001), f);
+  assert('below break-even: all 6; shortfall summed', f.belowBreakEven === 6 && near(f.shortfall, costed.reduce((s, m) => s + m.shortfall, 0), 0.02), f);
+  assert('2 names off the register, 5 hours', f.unregistered === 2 && f.unregisteredHours === 5, f);
+  const bd = Object.fromEntries(all.byDivision.map(d => [d.key, d]));
+  assert('by division: Turf is home to 5, worked 31 hours there', bd.turf.machines === 5 && bd.turf.hoursWorked === 31, bd.turf);
+  assert('... Paving home to the roller; 14 hours worked there', bd.paving.machines === 1 && bd.paving.hoursWorked === 14, bd.paving);
+  assert('... Quarry home to the loader, 7 hours; Kiewit\'s sold loader is not counted', bd.quarry.machines === 1 && bd.quarry.hoursWorked === 7 && (!bd.kiewit || bd.kiewit.machines === 0), all.byDivision);
+
+  console.log('\nA division\'s view');
+  PAYLOAD = { ...ADMIN, role: 'level2', divisionRoles: { paving: 'level3' } };
+  r = await call('GET', { division: 'paving', year: '2025' });
+  assert('Paving level 3: 200, costs shown', r.code === 200 && r.body.costs === true, r.body);
+  const pv = r.body;
+  assert('the roller (home) and Paving\'s Excavator 1 (on no register row)', pv.machines.length === 2 && pv.machines.some(m => m.key === 'C') && pv.machines.some(m => m.name === 'Excavator 1'), pv.machines.map(m => m.name));
+  assert('Paving\'s totals are its own machines\'', pv.fleet.machines === 1 && pv.fleet.hours === 15, pv.fleet);
+  assert('no company roll-up in a division\'s view', pv.byDivision === null);
+  PAYLOAD = { ...ADMIN, role: 'level2', divisionRoles: { turf: 'level3' } };
+  r = await call('GET', { division: 'turf', year: '2025' });
+  assert('Turf\'s view: its five, the roller that worked for it, and the Laser', r.code === 200 && r.body.machines.length === 7
+    && r.body.machines.some(m => m.key === 'C') && r.body.fleet.machines === 5, r.body.machines && r.body.machines.map(m => m.name));
+  PAYLOAD = { ...ADMIN, role: 'level1', divisionRoles: { paving: 'level1' } };
+  r = await call('GET', { division: 'paving', year: '2025' });
+  const lv1 = r.body.machines.find(m => m.key === 'C');
+  assert('Paving level 1: hours and utilization, no costs', r.code === 200 && r.body.costs === false && lv1.hours === 15 && lv1.utilization != null
+    && !('annualCost' in lv1) && !('breakEvenToDate' in lv1) && !('recovery' in lv1) && !('rate' in lv1) && lv1.state === 'used', lv1);
+  assert('... and no cost totals', !('costToDate' in r.body.fleet) && !('shortfall' in r.body.fleet), r.body.fleet);
+  r = await call('GET', { division: 'turf', year: '2025' });
+  assert('... Turf, which they cannot open, is refused', r.code === 403, r.body);
+  r = await call('GET', { division: 'all', year: '2025' });
+  assert('... the company view is the Executive division\'s', r.code === 403, r.body);
+  PAYLOAD = { ...ADMIN, role: 'level1', divisionRoles: { executive: 'level1' } };
+  r = await call('GET', { division: 'all', year: '2025' });
+  assert('the Executive division sees the company, costs and all', r.code === 200 && r.body.costs === true, r.body.error);
+  r = await call('GET', { division: 'dust', year: '2025' });
+  assert('a division with no figures yet is refused (400)', r.code === 400);
+
+  console.log('\nThe year');
+  PAYLOAD = ADMIN;
+  const thisYear = Number(M.todayIn(M.TZ).slice(0, 4));
+  r = await call('GET', { division: 'all', year: String(thisYear + 1) });
+  assert('next year: not started, no hours', r.code === 200 && r.body.period.started === false && r.body.fleet.hours === 0, r.body.period);
+  r = await call('GET', { division: 'all', year: String(thisYear + 2) });
+  assert('the year after is refused', r.code === 400);
+  r = await call('GET', { division: 'all' });
+  assert('no year asked: this year, to date', r.code === 200 && r.body.year === thisYear && r.body.period.to === M.todayIn(M.TZ), r.body.period);
+  assert('the years offered run from the first with hours (2024) to next year', r.body.years.includes(2024) && r.body.years.includes(thisYear + 1) && r.body.years[0] === thisYear + 1, r.body.years);
+
+  console.log('\nHours per work day');
+  PAYLOAD = { ...ADMIN, role: 'level3', divisionRoles: { executive: 'admin' } };
+  r = await call('PUT', {}, { hoursPerDay: 10 });
+  assert('only a company admin may change it', r.code === 403);
+  PAYLOAD = ADMIN;
+  r = await call('PUT', {}, { hoursPerDay: 30 });
+  assert('a day of 30 hours is refused', r.code === 400);
+  r = await call('PUT', {}, { hoursPerDay: 10 });
+  assert('10 hours saved', r.code === 200 && r.body.hoursPerDay === 10, r.body);
+  r = await call('GET', { division: 'all', year: '2025' });
+  const A10 = r.body.machines.find(m => m.key === 'A');
+  assert('every available hour moves with it; break-even does not', r.body.hoursPerDay === 10 && A10.availableHours === W * 10 && A10.breakEvenYear === 255, A10);
+
+  await cleanup();
+  await db.end();
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch(async err => { console.error(err); try { await cleanup(); await db.end(); } catch { /* ignore */ } process.exit(1); });

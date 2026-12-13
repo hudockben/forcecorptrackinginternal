@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='38' fill='%230a0f1e' stroke='%2322c55e' stroke-width='6'/><circle cx='50' cy='50' r='12' fill='%2322c55e'/></svg>">
+  <title>DataWatch — Rename Equipment</title>
+  <!--
+    Rename the company's machines from the equipment register, in one pass
+    (api/equipment-rename.js). Company admins only.
+
+    The register is the 2027 sheet: one row per machine, its new name
+    ("Cat 315 Excavator - 1234", the last 4 of its VIN), and the name each
+    division's list calls it today. Download its Register tab as .xlsx or .csv
+    and load it here. Check shows what each rename would move; Apply moves it
+    all at once. Every rename can be undone, newest first.
+
+    The sheet is read here, in the browser — .xlsx is unzipped with the
+    browser's own DecompressionStream, so nothing is uploaded but the rows —
+    and the server checks every row again before anything changes.
+  -->
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #0a0a0f; --surface: #111118; --surface2: #1a1a26; --border: #2a2a3a;
+      --green: #22c55e; --text: #e0e0e0; --muted: #8a8a9a; --red: #f87171; --amber: #fbbf24;
+    }
+    body { min-height: 100vh; background: var(--bg); color: var(--text);
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; font-size: 0.92rem; line-height: 1.45; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+      padding: 0.875rem 1.75rem; background: var(--surface); border-bottom: 1px solid var(--border); }
+    .brand { font-size: 0.68rem; letter-spacing: 0.3em; text-transform: uppercase; color: var(--green); font-weight: 700; }
+    .hlink { color: var(--muted); text-decoration: none; font-size: 0.8rem; }
+    .hlink:hover { color: var(--text); }
+    main { max-width: 1100px; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; }
+    h1 { font-size: 1.35rem; font-weight: 600; margin-bottom: 0.35rem; }
+    h2 { font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); font-weight: 700; margin-bottom: 0.75rem; }
+    .lede { color: var(--muted); max-width: 70ch; margin-bottom: 1.25rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.1rem 1.2rem; margin-bottom: 1.1rem; }
+    ol.steps { padding-left: 1.2rem; color: var(--muted); }
+    ol.steps li { margin: 0.2rem 0; }
+    ol.steps b { color: var(--text); font-weight: 600; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+    .btn { font: inherit; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+      color: var(--green); background: none; border: 1px solid rgba(34,197,94,0.45); border-radius: 5px;
+      padding: 0.5rem 0.95rem; cursor: pointer; }
+    .btn:hover:not(:disabled) { background: rgba(34,197,94,0.1); }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn.primary { background: var(--green); color: #04130a; border-color: var(--green); }
+    .btn.primary:hover:not(:disabled) { background: #34d36d; }
+    .btn.warn { color: var(--amber); border-color: rgba(251,191,36,0.45); }
+    .btn.small { font-size: 0.68rem; padding: 0.3rem 0.6rem; }
+    input[type=file] { color: var(--muted); font: inherit; font-size: 0.85rem; }
+    input[type=file]::file-selector-button { font: inherit; font-size: 0.78rem; font-weight: 600; color: var(--text);
+      background: var(--surface2); border: 1px solid var(--border); border-radius: 5px; padding: 0.45rem 0.8rem; margin-right: 0.6rem; cursor: pointer; }
+    .divs label { display: inline-flex; align-items: center; gap: 0.4rem; background: var(--surface2); border: 1px solid var(--border);
+      border-radius: 5px; padding: 0.4rem 0.7rem; cursor: pointer; }
+    .divs input { accent-color: var(--green); }
+    .note { color: var(--muted); font-size: 0.82rem; }
+    .msg { margin-top: 0.75rem; font-size: 0.86rem; }
+    .msg.ok { color: var(--green); } .msg.err { color: var(--red); }
+    ul.list { list-style: none; margin: 0.25rem 0 0.75rem; }
+    ul.list li { padding: 0.4rem 0.6rem; border-left: 3px solid var(--border); background: var(--surface2); margin-bottom: 0.3rem; border-radius: 0 4px 4px 0; }
+    ul.problems li { border-left-color: var(--red); }
+    ul.warnings li { border-left-color: var(--amber); }
+    .counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.6rem; margin-bottom: 0.9rem; }
+    .count { background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem 0.75rem; }
+    .count .lbl { font-size: 0.68rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+    .count .big { font-size: 1.3rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .count .sub { font-size: 0.78rem; color: var(--muted); }
+    .scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; }
+    table { border-collapse: collapse; width: 100%; font-size: 0.83rem; }
+    th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { font-size: 0.66rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); background: var(--surface2); position: sticky; top: 0; }
+    td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .ren { white-space: nowrap; }
+    .ren .from { color: var(--muted); }
+    .tag { display: inline-block; font-size: 0.68rem; padding: 0.05rem 0.4rem; border-radius: 3px; background: var(--surface2); border: 1px solid var(--border); color: var(--muted); margin-left: 0.3rem; }
+    .tag.miss { color: var(--amber); border-color: rgba(251,191,36,0.4); }
+    .unclaimed { color: var(--muted); font-size: 0.84rem; margin-bottom: 0.4rem; }
+    .applybar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.9rem; margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid var(--border); }
+    .hidden { display: none !important; }
+    @media (max-width: 640px) { header { padding: 0.75rem 1rem; } main { padding: 1rem 0.75rem 3rem; } }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="brand">DataWatch</span>
+    <a class="hlink" href="divisions.html">← Divisions</a>
+  </header>
+  <main>
+    <h1>Rename equipment</h1>
+    <p class="lede">Renames machines across the app in one pass, from the equipment register. Each machine's list entry, past daily rows, timesheets, jobs, planner days, scheduler bookings, inventory and Trucking-tab entries move to the new name together, so its history stays in one place. The old names keep working: anything still sending one, such as an open tab or a late timesheet, is saved under the new name.</p>
+
+    <div id="denied" class="card hidden"></div>
+
+    <div id="app" class="hidden">
+      <section class="card">
+        <h2>1 · Load the register</h2>
+        <ol class="steps">
+          <li>In the <b>Equipment register 2027</b> sheet, download the <b>Register</b> tab as <b>.xlsx</b> or <b>.csv</b>.</li>
+          <li>Load it here. Nothing changes until you press Apply.</li>
+        </ol>
+        <div class="row" style="margin-top:0.8rem">
+          <input type="file" id="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+        </div>
+        <div class="msg" id="fileMsg" role="status"></div>
+      </section>
+
+      <section class="card">
+        <h2>2 · Pick the divisions to rename</h2>
+        <p class="note" style="margin-bottom:0.6rem">One at a time is fine. The rest of the sheet waits for its turn.</p>
+        <div class="row divs" id="divs"></div>
+        <p class="note" id="later" style="margin-top:0.6rem"></p>
+      </section>
+
+      <section class="card">
+        <h2>3 · Check</h2>
+        <div class="row">
+          <button class="btn" id="checkBtn" disabled>Check the sheet</button>
+          <span class="note" id="checkNote">Load the register first.</span>
+        </div>
+        <div class="msg" id="checkMsg" role="status"></div>
+        <div id="result" class="hidden" style="margin-top:1rem">
+          <div id="problems"></div>
+          <div id="totals" class="counts"></div>
+          <div id="warnings"></div>
+          <div id="unclaimed"></div>
+          <h2 style="margin-top:0.9rem">Machine by machine</h2>
+          <div class="scroll"><table>
+            <thead><tr><th>Row</th><th>New name</th><th>VIN</th><th>Renames</th><th class="num">Daily rows</th><th class="num">Equip. hrs</th><th class="num">Timesheets</th><th class="num">Jobs</th><th class="num">Planned</th></tr></thead>
+            <tbody id="rowsBody"></tbody>
+          </table></div>
+          <div class="applybar">
+            <button class="btn primary" id="applyBtn" disabled>Apply the rename</button>
+            <span class="note" id="applyNote"></span>
+          </div>
+          <div class="msg" id="applyMsg" role="status"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>History</h2>
+        <p class="note" style="margin-bottom:0.7rem">Every rename is kept, with a copy of everything it changed. Undo renames back, newest first, and keeps every edit made since.</p>
+        <div class="msg" id="histMsg" role="status"></div>
+        <div class="scroll"><table>
+          <thead><tr><th>When</th><th>Who</th><th>What</th><th>Divisions</th><th class="num">Machines</th><th class="num">Records changed</th><th></th></tr></thead>
+          <tbody id="histBody"><tr><td colspan="7" class="note">Loading…</td></tr></tbody>
+        </table></div>
+      </section>
+    </div>
+  </main>
+
+<script>
+'use strict';
+const token = localStorage.getItem('fct_token');
+const user = (() => { try { return JSON.parse(localStorage.getItem('fct_user')); } catch { return null; } })();
+if (!token || !user) location.replace('index.html');
+
+const $ = id => document.getElementById(id);
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+const fmt = n => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+const plural = (n, one, many) => `${fmt(n)} ${Number(n) === 1 ? one : (many || one + 's')}`;
+
+async function api(method, body) {
+  const res = await fetch('/api/equipment-rename', {
+    method,
+    headers: Object.assign({ Authorization: 'Bearer ' + token }, body ? { 'Content-Type': 'application/json' } : {}),
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 401) { location.replace('index.html'); throw new Error('Signed out'); }
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (!data) throw new Error(`The server answered ${res.status}.`);
+  data._status = res.status;
+  return data;
+}
+
+// ── Reading the sheet ──────────────────────────────────────────────────────
+
+// The register's columns, matched by their headings: case and punctuation
+// do not count, and a heading the sheet renamed a little still matches.
+const COLUMNS = [
+  ['newName',            h => h.startsWith('new name')],
+  ['make',               h => h === 'make'],
+  ['model',              h => h === 'model'],
+  ['type',               h => h === 'type'],
+  ['vin',                h => /\bvin\b|serial/.test(h)],
+  ['homeDivision',       h => h.includes('home division')],
+  ['moves',              h => h.startsWith('moves')],
+  ['year',               h => h === 'year'],
+  ['status',             h => h === 'status'],
+  ['ownership',          h => h === 'ownership'],
+  ['internalRate',       h => h.includes('internal rate')],
+  ['annualPayment',      h => h.includes('payment') || h.includes('lease')],
+  ['annualDepreciation', h => h.includes('depreciation')],
+  ['annualInsurance',    h => h.includes('insurance')],
+  ['annualRegistration', h => h.includes('registration') || h.includes('permit')],
+  ['annualOther',        h => h.includes('other annual')],
+  ['inServiceDate',      h => h.includes('in service') || h.includes('in-service')],
+  ['purchasePrice',      h => h.includes('purchase price')],
+  ['current.turf',       h => h.includes('current name') && h.includes('turf')],
+  ['current.paving',     h => h.includes('current name') && h.includes('paving')],
+  ['current.kiewit',     h => h.includes('current name') && h.includes('kiewit')],
+  ['current.quarry',     h => h.includes('current name') && h.includes('quarry')],
+  ['current.dust',       h => h.includes('current name') && h.includes('dust')],
+  ['fuelTruck',          h => h.includes('fuel')],
+  ['notes',              h => h === 'notes'],
+];
+const headKey = s => String(s == null ? '' : s).toLowerCase().replace(/\(.*?\)/g, ' ').replace(/[^a-z0-9#\- ]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+// Rows of cells → the register's machines. `cells[i]` is [sheetRow, values[]].
+function rowsFromTable(cells) {
+  let head = -1, map = null;
+  for (let i = 0; i < Math.min(cells.length, 10) && head < 0; i++) {
+    const heads = cells[i][1].map(headKey);
+    if (heads.includes('make') && heads.some(h => /\bvin\b|serial/.test(h))) {
+      head = i;
+      map = {};
+      heads.forEach((h, col) => {
+        if (/\bauto\b/.test(String(cells[i][1][col]).toLowerCase()) && !h.startsWith('new name')) return;
+        const hit = COLUMNS.find(([field, test]) => !(field in map) && test(h));
+        if (hit) map[hit[0]] = col;
+      });
+    }
+  }
+  if (head < 0) throw new Error('No heading row with Make and VIN was found. Download the Register tab of the equipment register.');
+  if (!Object.keys(map).some(k => k.startsWith('current.'))) throw new Error('The sheet has no "Current Name in App" columns, so there is nothing to rename from.');
+  const out = [];
+  for (let i = head + 1; i < cells.length; i++) {
+    const [sheetRow, vals] = cells[i];
+    const r = { sheetRow, current: {} };
+    let any = false;
+    for (const [field, col] of Object.entries(map)) {
+      let v = vals[col];
+      if (v == null) continue;
+      if (typeof v === 'string') v = v.trim();
+      if (v === '') continue;
+      if (field === 'inServiceDate' && typeof v === 'number') v = serialDate(v);
+      if (field.startsWith('current.')) r.current[field.slice(8)] = String(v);
+      else r[field] = v;
+      if (field !== 'newName') any = true;
+    }
+    if (any) out.push(r);
+  }
+  return { rows: out, columns: Object.keys(map) };
+}
+function serialDate(n) {
+  const d = new Date(Date.UTC(1899, 11, 30) + Math.round(n) * 86400000);
+  return isNaN(d) ? String(n) : d.toISOString().slice(0, 10);
+}
+
+function parseCsv(text) {
+  text = text.replace(/^﻿/, '');
+  const rows = [];
+  let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+      else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell); rows.push(row); row = []; cell = '';
+    } else cell += c;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows.map((r, i) => [i + 1, r]);
+}
+
+// An .xlsx is a zip of XML files. Read the central directory, inflate what
+// is needed with the browser's DecompressionStream.
+function unzip(buf) {
+  const dv = new DataView(buf);
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 65557); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('That file is not an .xlsx workbook.');
+  const count = dv.getUint16(eocd + 10, true);
+  let off = dv.getUint32(eocd + 16, true);
+  const files = {};
+  const dec = new TextDecoder();
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(off, true) !== 0x02014b50) throw new Error('The workbook could not be read.');
+    const method = dv.getUint16(off + 10, true), csize = dv.getUint32(off + 20, true);
+    const nameLen = dv.getUint16(off + 28, true), extraLen = dv.getUint16(off + 30, true), commentLen = dv.getUint16(off + 32, true);
+    const local = dv.getUint32(off + 42, true);
+    files[dec.decode(new Uint8Array(buf, off + 46, nameLen))] = { method, csize, local };
+    off += 46 + nameLen + extraLen + commentLen;
+  }
+  return async name => {
+    const f = files[name];
+    if (!f) return null;
+    const start = f.local + 30 + dv.getUint16(f.local + 26, true) + dv.getUint16(f.local + 28, true);
+    const data = new Uint8Array(buf, start, f.csize);
+    if (f.method === 0) return dec.decode(data);
+    if (f.method !== 8) throw new Error('The workbook uses a compression this page cannot read. Download it as .csv instead.');
+    if (typeof DecompressionStream === 'undefined') throw new Error('This browser cannot open .xlsx here. Download the sheet as .csv instead.');
+    const out = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+    return dec.decode(out);
+  };
+}
+const xml = s => new DOMParser().parseFromString(s, 'application/xml');
+const tags = (node, name) => Array.from(node.getElementsByTagNameNS('*', name));
+const colIndex = ref => { let n = 0; for (const ch of String(ref).replace(/\d+/g, '')) n = n * 26 + (ch.charCodeAt(0) - 64); return n - 1; };
+
+async function parseXlsx(buf) {
+  const read = unzip(buf);
+  const wb = xml(await read('xl/workbook.xml') || '');
+  const rels = xml(await read('xl/_rels/workbook.xml.rels') || '<r/>');
+  const sheets = tags(wb, 'sheet');
+  if (!sheets.length) throw new Error('The workbook has no sheets.');
+  const sheet = sheets.find(s => /^register$/i.test(s.getAttribute('name') || '')) || sheets[0];
+  const rid = sheet.getAttribute('r:id') || sheet.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+  const rel = tags(rels, 'Relationship').find(r => r.getAttribute('Id') === rid);
+  let target = rel ? rel.getAttribute('Target') : 'worksheets/sheet1.xml';
+  target = target.startsWith('/') ? target.slice(1) : 'xl/' + target.replace(/^\.\//, '');
+  const sstText = await read('xl/sharedStrings.xml');
+  const strings = sstText ? tags(xml(sstText), 'si').map(si =>
+    tags(si, 't').filter(t => !t.parentNode || t.parentNode.localName !== 'rPh').map(t => t.textContent).join('')) : [];
+  const ws = xml(await read(target) || '');
+  const out = [];
+  for (const row of tags(ws, 'row')) {
+    const vals = [];
+    for (const c of tags(row, 'c')) {
+      const i = colIndex(c.getAttribute('r'));
+      const t = c.getAttribute('t');
+      const v = tags(c, 'v')[0];
+      let val = null;
+      if (t === 's') val = v ? strings[Number(v.textContent)] : '';
+      else if (t === 'inlineStr') val = tags(c, 't').map(x => x.textContent).join('');
+      else if (t === 'str' || t === 'e') val = v ? v.textContent : '';
+      else if (t === 'b') val = v ? v.textContent === '1' : '';
+      // A formula never calculated (a workbook written by a program, not
+      // opened in a spreadsheet since) has an empty value: that is a blank
+      // cell, not the number 0.
+      else if (v && v.textContent.trim() !== '') { const n = Number(v.textContent); val = Number.isFinite(n) ? n : v.textContent; }
+      if (i >= 0) vals[i] = val;
+    }
+    out.push([Number(row.getAttribute('r')) || out.length + 1, vals]);
+  }
+  return { cells: out, sheet: sheet.getAttribute('name') || '' };
+}
+
+// ── State ──────────────────────────────────────────────────────────────────
+
+let sheetRows = null;      // the machines read from the file
+let preview = null;        // the last check, with what it was made from
+let busy = false;
+let divisionsOpen = [];
+
+function chosen() { return Array.from(document.querySelectorAll('#divs input:checked')).map(i => i.value); }
+function staleCheck() {
+  preview = null;
+  $('applyBtn').disabled = true;
+  $('applyNote').textContent = '';
+  if (!$('result').classList.contains('hidden')) $('checkMsg').textContent = 'Something changed since the check. Check again before applying.';
+  $('checkMsg').className = 'msg';
+  refreshButtons();
+}
+function refreshButtons() {
+  $('checkBtn').disabled = busy || !sheetRows || !chosen().length;
+  $('checkNote').textContent = !sheetRows ? 'Load the register first.' : !chosen().length ? 'Pick at least one division.' : '';
+}
+
+$('file').addEventListener('change', async () => {
+  const f = $('file').files[0];
+  sheetRows = null;
+  staleCheck();
+  $('result').classList.add('hidden');
+  $('checkMsg').textContent = '';
+  const msg = $('fileMsg');
+  msg.className = 'msg';
+  if (!f) { msg.textContent = ''; refreshButtons(); return; }
+  msg.textContent = 'Reading…';
+  try {
+    let table, from = '';
+    if (/\.csv$/i.test(f.name) || f.type === 'text/csv') table = parseCsv(await f.text());
+    else { const x = await parseXlsx(await f.arrayBuffer()); table = x.cells; from = x.sheet ? ` (sheet "${x.sheet}")` : ''; }
+    const { rows } = rowsFromTable(table);
+    if (!rows.length) throw new Error('The sheet has no machines in it yet.');
+    sheetRows = rows;
+    const named = rows.filter(r => Object.keys(r.current).length).length;
+    msg.className = 'msg ok';
+    msg.textContent = `Read ${plural(rows.length, 'machine')} from ${f.name}${from}. ${plural(named, 'has', 'have')} a current name to rename from.`;
+  } catch (err) {
+    msg.className = 'msg err';
+    msg.textContent = err.message;
+  }
+  refreshButtons();
+});
+
+$('checkBtn').addEventListener('click', async () => {
+  if (!sheetRows) return;
+  busy = true; refreshButtons();
+  const divisions = chosen();
+  $('checkMsg').className = 'msg';
+  $('checkMsg').textContent = 'Checking…';
+  $('applyMsg').textContent = '';
+  try {
+    const r = await api('POST', { action: 'preview', rows: sheetRows, divisions });
+    if (!r.ok) throw new Error(r.error || 'The check failed.');
+    preview = { ...r, sentRows: sheetRows, sentDivisions: divisions };
+    showPreview(r);
+    $('checkMsg').textContent = '';
+  } catch (err) {
+    $('checkMsg').className = 'msg err';
+    $('checkMsg').textContent = err.message;
+  } finally { busy = false; refreshButtons(); }
+});
+
+function list(items, cls, title) {
+  if (!items.length) return '';
+  return `<h2 style="margin-top:0.4rem">${esc(title)}</h2><ul class="list ${cls}">${items.map(m => `<li>${esc(m.message)}</li>`).join('')}</ul>`;
+}
+
+function showPreview(r) {
+  $('result').classList.remove('hidden');
+  $('problems').innerHTML = list(r.problems, 'problems', `${plural(r.problems.length, 'problem')} to fix in the sheet first`);
+  const label = d => (divisionsOpen.find(x => x.key === d) || { label: d }).label;
+  $('totals').innerHTML = Object.entries(r.totals).map(([d, t]) => `
+    <div class="count"><div class="lbl">${esc(t.label)}</div>
+      <div class="big">${plural(t.renames, 'rename')}</div>
+      <div class="sub">${plural(t.rows, 'daily row')} · ${fmt(t.hours)} equip. hrs<br>${plural(t.entries, 'timesheet')} · ${plural(t.jobs, 'job')} · ${fmt(t.planned)} planned</div></div>`).join('')
+    + `<div class="count"><div class="lbl">Register</div><div class="big">${plural(r.machines, 'machine')}</div>
+       <div class="sub">kept with VIN and costs${r.fuelVins ? `<br>${plural(r.fuelVins, 'Fuel Admin truck')} gets its VIN` : ''}</div></div>`;
+  $('warnings').innerHTML = list(r.warnings, 'warnings', `${plural(r.warnings.length, 'thing')} to look at`);
+  const unc = Object.entries(r.unclaimed || {});
+  $('unclaimed').innerHTML = unc.length ? `<h2 style="margin-top:0.4rem">On a list, but on no row of the sheet</h2>`
+    + unc.map(([d, names]) => `<div class="unclaimed"><b>${esc(label(d))}</b> (${names.length}): ${names.map(esc).join(', ')}</div>`).join('')
+    + `<p class="note" style="margin-bottom:0.6rem">These keep their names. Add a row for each machine to rename it too.</p>` : '';
+
+  const body = [];
+  for (const row of r.rows) {
+    const live = row.renames.filter(x => !x.later && !x.notThisTime);
+    const cells = row.renames.map(x => {
+      if (x.later) return `<div class="ren"><span class="from">${esc(x.label)}: ${esc(x.from)}</span><span class="tag">not renamed yet</span></div>`;
+      if (x.notThisTime) return `<div class="ren"><span class="from">${esc(x.label)}: ${esc(x.from)}</span><span class="tag">not this time</span></div>`;
+      const found = x.onList || x.rows || x.entries || x.jobs || x.planned || x.other;
+      return `<div class="ren"><span class="from">${esc(x.label)}: ${esc(x.from)}</span> → ${x.changes ? esc(row.newName) : '<span class="tag">already named so</span>'}${found ? '' : '<span class="tag miss">not found</span>'}</div>`;
+    }).join('') || '<span class="note">no current name</span>';
+    const sum = f => live.reduce((n, x) => n + (Number(x[f]) || 0), 0);
+    body.push(`<tr><td class="num">${esc(row.sheetRow)}</td><td>${esc(row.newName) || '<span class="note">—</span>'}</td><td>${esc(row.vin)}</td><td>${cells}</td>
+      <td class="num">${fmt(sum('rows'))}</td><td class="num">${fmt(sum('hours'))}</td><td class="num">${fmt(sum('entries'))}</td><td class="num">${fmt(sum('jobs'))}</td><td class="num">${fmt(sum('planned'))}</td></tr>`);
+  }
+  $('rowsBody').innerHTML = body.join('') || '<tr><td colspan="9" class="note">No machines.</td></tr>';
+
+  const renames = Object.values(r.totals).reduce((n, t) => n + t.renames, 0);
+  $('applyBtn').disabled = !r.canApply;
+  $('applyNote').textContent = r.problems.length ? 'Fix the problems above, load the sheet again and check it.'
+    : !r.canApply ? 'Nothing to rename.'
+    : `Renames ${plural(renames, 'machine')} in ${r.divisions.map(label).join(', ')}, in one step. Undo is in History.`;
+}
+
+$('applyBtn').addEventListener('click', async () => {
+  if (!preview || !preview.canApply) return;
+  const renames = Object.values(preview.totals).reduce((n, t) => n + t.renames, 0);
+  const where = preview.divisions.map(d => (divisionsOpen.find(x => x.key === d) || { label: d }).label).join(', ');
+  if (!confirm(`Rename ${plural(renames, 'machine')} in ${where}?\n\nEvery list, past daily row, timesheet, job, planner day, booking and inventory entry moves to the new names at once. It can be undone from History.`)) return;
+  busy = true; $('applyBtn').disabled = true; refreshButtons();
+  $('applyMsg').className = 'msg';
+  $('applyMsg').textContent = 'Renaming…';
+  try {
+    const r = await api('POST', { action: 'apply', rows: preview.sentRows, divisions: preview.sentDivisions, expectLastBatchId: preview.lastBatchId });
+    if (!r.ok) {
+      if (r.problems && r.problems.length) showPreview(r);
+      throw new Error(r.error || 'The rename failed. Nothing was changed.');
+    }
+    const total = Object.values(r.counts || {}).reduce((n, v) => n + v, 0);
+    $('applyMsg').className = 'msg ok';
+    $('applyMsg').textContent = `Done. ${plural(renames, 'machine')} renamed; ${plural(total, 'record')} changed. Open pages pick up the new names on their next refresh.`;
+    preview = null;
+    $('applyNote').textContent = '';
+    loadHistory();
+  } catch (err) {
+    $('applyMsg').className = 'msg err';
+    $('applyMsg').textContent = err.message;
+    if (/Check the sheet again/.test(err.message)) staleCheck();
+  } finally { busy = false; refreshButtons(); }
+});
+
+// ── History ────────────────────────────────────────────────────────────────
+
+async function loadHistory() {
+  try {
+    const r = await api('GET');
+    if (!r.ok) throw new Error(r.error || 'Could not read the history.');
+    divisionsOpen = r.divisions;
+    if (!$('divs').childElementCount) {
+      $('divs').innerHTML = r.divisions.map(d => `<label><input type="checkbox" value="${esc(d.key)}" checked> ${esc(d.label)}</label>`).join('');
+      $('divs').addEventListener('change', staleCheck);
+      $('later').textContent = r.later.length ? `${r.later.map(d => d.label).join(' and ')}, and the Trucking division's units, are not renamed by this page yet. Their vehicles are named in step with intercompany billing and get a pass of their own. Their names on the sheet are kept with each machine.` : '';
+    }
+    const label = d => (r.divisions.find(x => x.key === d) || { label: d }).label;
+    $('histBody').innerHTML = r.history.length ? r.history.map(b => {
+      const machines = Object.values(b.renamed || {}).reduce((n, v) => n + v, 0);
+      const records = Object.values(b.counts || {}).reduce((n, v) => n + v, 0);
+      const what = b.kind === 'undo' ? `Undo of #${esc(b.undoes)}` : `Rename #${esc(b.id)}${b.undoneBy ? ' <span class="tag">undone</span>' : ''}`;
+      const btn = b.id === r.undoable ? `<button class="btn warn small" data-undo="${esc(b.id)}">Undo</button>` : '';
+      return `<tr><td>${esc(new Date(b.appliedAt).toLocaleString())}</td><td>${esc(b.appliedBy)}</td><td>${what}</td>
+        <td>${esc((b.divisions || []).map(label).join(', '))}</td><td class="num">${fmt(machines)}</td><td class="num">${fmt(records)}</td><td>${btn}</td></tr>`;
+    }).join('') : '<tr><td colspan="7" class="note">No renames yet.</td></tr>';
+  } catch (err) {
+    $('histMsg').className = 'msg err';
+    $('histMsg').textContent = err.message;
+  }
+  refreshButtons();
+}
+
+$('histBody').addEventListener('click', async e => {
+  const btn = e.target.closest('[data-undo]');
+  if (!btn || busy) return;
+  const id = btn.getAttribute('data-undo');
+  if (!confirm(`Undo rename #${id}?\n\nEvery machine it renamed goes back to its old name, everywhere. Edits made since are kept.`)) return;
+  busy = true; btn.disabled = true;
+  $('histMsg').className = 'msg';
+  $('histMsg').textContent = 'Undoing…';
+  try {
+    const r = await api('POST', { action: 'undo', batchId: id });
+    if (!r.ok) throw new Error([r.error, ...(r.problems || []).map(p => p.message)].filter(Boolean).join(' '));
+    $('histMsg').className = 'msg ok';
+    $('histMsg').textContent = `Rename #${id} undone.`;
+    staleCheck();
+  } catch (err) {
+    $('histMsg').className = 'msg err';
+    $('histMsg').textContent = err.message;
+  } finally { busy = false; loadHistory(); }
+});
+
+if (user && (user.role === 'admin' || user.isPlatformAdmin || user.is_platform_admin)) {
+  $('app').classList.remove('hidden');
+  loadHistory();
+} else if (user) {
+  $('denied').classList.remove('hidden');
+  $('denied').innerHTML = 'Renaming equipment is for company admins. <a class="hlink" href="divisions.html">Back to Divisions</a>';
+}
+</script>
+</body>
+</html>

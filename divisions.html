@@ -1586,6 +1586,7 @@
         <div class="user-label" id="userLabel"></div>
         <span class="platform-badge" id="platformBadge" style="display:none">Platform Admin</span>
       </div>
+      <a class="add-user-btn" id="eqRenameBtn" href="equipment-rename.html" style="display:none;text-decoration:none" title="Rename machines across the app from the equipment register">Rename Equipment</a>
       <button class="add-user-btn" id="addUserBtn"        style="display:none" onclick="openUserModal()">+ Manage System</button>
       <button class="sign-out-btn" onclick="signOut()">Sign Out</button>
     </div>
@@ -2952,6 +2953,8 @@
     // ── Show admin-only buttons ─────────────────────────────────────────────
     if (user && (user.role === 'admin' || isPlatformAdmin)) {
       document.getElementById('addUserBtn').style.display = '';
+      // Renaming machines from the equipment register (equipment-rename.html).
+      document.getElementById('eqRenameBtn').style.display = '';
       // A scheduled report that failed or was missed puts a dot on the
       // button, so it is seen on the way past rather than only by somebody
       // who thought to go and look.

@@ -11,6 +11,9 @@ const { neon }            = require('@neondatabase/serverless');
 const { requireDivision } = require('./lib/auth');
 // A save that would wipe the list: refused (api/lib/wipe-guard.js).
 const { checkWipe, refuseWipe, refuseUnchecked } = require('./lib/wipe-guard');
+// A machine renamed from the equipment register, saved by its old name from a
+// tab loaded before the rename, is saved under the new one.
+const { renameRecords } = require('./lib/equipment-rename');
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -87,10 +90,10 @@ module.exports = async (req, res) => {
 
     // ── PUT (full sync) ───────────────────────────────────────────────────
     if (req.method === 'PUT') {
-      const { truckingEntries } = req.body || {};
-      if (!Array.isArray(truckingEntries)) {
+      if (!Array.isArray((req.body || {}).truckingEntries)) {
         return res.status(400).json({ error: 'truckingEntries array required' });
       }
+      const truckingEntries = await renameRecords(sql, companyCode, division, req.body.truckingEntries, 'truck_type');
 
       // Bulk-wipe protection: an empty incoming list against an existing
       // non-trivial blob is almost always a client bug and would silently
