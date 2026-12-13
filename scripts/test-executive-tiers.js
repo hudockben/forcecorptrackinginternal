@@ -81,6 +81,7 @@ for (const [label, get] of [
   ['HOME_MONTH_NAMES',  s => linesFrom(s, 'const HOME_MONTH_NAMES = [', "'August'")],
   ['_homePeriodPart',   s => lineOf(s, 'const _homePeriodPart = p =>')],
   ['HOME_OWN_DATES',    s => linesFrom(s, 'const HOME_OWN_DATES = {', "aw:   ['Start Date', 'first daily entry'] };")],
+  ['STAGE_TIP_MAX',     s => lineOf(s, 'const STAGE_TIP_MAX = ')],
 ]) {
   const mine = get(TIERS);
   assert(`${label} is the pages' own`, Boolean(mine) && mine === get(PAVING) && mine === get(TRACKER), mine ? '' : 'missing');
@@ -123,6 +124,40 @@ for (const [label, [get]] of Object.entries(SPANS)) {
 }
 assert('the Turf page still reads a job\'s contract as the server reads a Turf job\'s',
   rhtTrk.includes(TURF_CONTRACT) && rhtPav.includes(PAV_CONTRACT));
+
+// The breakdown a figure opens on hover or tap, copied the same way: the
+// parts of renderHomeTab it is built from, each from its first line to the
+// `  };` that closes it, and the body of _homeStageTipBuild, which the copy
+// holds as stageTipHTML's.
+function blockTo(src, from, last) {
+  const a = src.indexOf(from);
+  if (a < 0) return null;
+  const ls = src.lastIndexOf('\n', a) + 1;
+  const b = src.indexOf('\n' + last + '\n', a);
+  return b < 0 ? null : src.slice(ls, b + 1 + last.length);
+}
+const TIP_SPANS = {
+  'andList':                     r => lineSpan(r, '  // "a, b and c"', '  const andList = xs =>'),
+  'cbAway':                      r => blockTo(r, '  // Entries dated in `where` that count in the year their job is filed under,', '  };'),
+  'costTipHTML':                 r => blockTo(r, "  // A cost figure's breakdown: the jobs whose entries make it, each with its", '  };'),
+  'ivJobs':                      r => blockTo(r, "  // A figure's breakdown: the jobs it is made of, each with what was invoiced", '  };'),
+  'invTipHTML':                  r => blockTo(r, '  const invTipHTML = (yr, field, full) => {', '  };'),
+  'the breakdown\'s columns and words': r => {
+    const s = lineSpan(r, '  // ── How each figure was compiled: the hover breakdown ──',
+      "    return _cbEsc(j.name) + subs.map(s => `<div class=\"stage-tip-sub\">${s}</div>`).join('');");
+    return s && s + '\n  };';
+  },
+  'the breakdown (_homeStageTipBuild\'s body)': r => {
+    const s = blockTo(r, '  _homeStageTipBuild = (key, full) => {', '  };');
+    return s && '  const stageTipHTML = (key, full) => {' + s.slice(s.indexOf('\n'));
+  },
+};
+for (const [label, get] of Object.entries(TIP_SPANS)) {
+  const pav = get(rhtPav), trk = get(rhtTrk);
+  assert(`renderHomeTab's ${label}: in executive-tiers.js word for word`, Boolean(pav) && TIERS.includes(pav),
+    pav ? 'differs' : 'span not found in paving.html');
+  assert('  … and the same on the Turf page', Boolean(trk) && trk === pav, trk ? 'tracker.html and paving.html differ here' : 'span not found in tracker.html');
+}
 
 // What the copy reads off a job that the Executive is sent instead of
 // working out: the same names, so the copied code calls them as it is.
@@ -275,7 +310,7 @@ function fullCase() {
   const m = T.execTierModel(fullCase(), { year: '2026', part: '' }, '2026-12-09');
   const cards = T.execTierCards(m);
   assert('five cards, each a row a division and a total', cards.length === 5
-    && cards.every(c => (c.match(/class="tier-row"/g) || []).length === 3 && c.includes('<tr class="tier-total"><td>All divisions</td>')),
+    && cards.every(c => (c.match(/class="tier-row"/g) || []).length === 3 && /<tr class="tier-total"><td data-sb="(done|ip|aw|cost|inv)\|\*\|year">All divisions<\/td>/.test(c)),
     cards.map(c => (c.match(/class="tier-row"/g) || []).length).join());
   assert('… each row its own division\'s, in its colour',
     cards.every(c => ['turf', 'paving', 'kiewit'].every(k => c.includes(`data-division="${k}"`)) && c.includes('border-left:3px solid #60a5fa')));
@@ -424,6 +459,182 @@ function printedCards(cards) {
 assert('the period names each card', T._execPeriodLabel({ year: '', part: '' }) === 'All years'
   && T._execPeriodLabel({ year: '2026', part: '' }) === '2026' && T._execPeriodLabel({ year: '2026', part: 'Q1' }) === 'Q1 2026'
   && T._execPeriodLabel({ year: '2026', part: '03' }) === 'March 2026');
+
+// ─────────────────────────────────────────────────────────────────────────────
+console.log('\n[2b. What a figure opens: the Home tab\'s breakdown]');
+
+const vmTip = vm.createContext({ console });
+vm.runInContext(TIERS + '\nthis.__t = { execTierModel, execTierCards, execTierTipHTML, STAGE_TIP_MAX };', vmTip);
+const TT = vmTip.__t;
+let JSDOM_;
+try { ({ JSDOM: JSDOM_ } = require('jsdom')); } catch { ({ JSDOM: JSDOM_ } = require(path.join(ROOT, 'node_modules/jsdom'))); }
+const frag = html => new JSDOM_(`<body>${html}</body>`).window.document;
+// A breakdown as read: its head, its figure, its job names (the first cell of
+// each body row, without the lines under it), its rows and its total's cells.
+function readTip(html) {
+  const doc = frag(html);
+  const tip = doc.body;
+  return {
+    head:  (tip.querySelector('.stage-tip-head span') || {}).textContent || '',
+    fig:   ((tip.querySelector('.stage-tip-fig strong') || {}).textContent || '').trim(),
+    names: [...tip.querySelectorAll('.stage-tip-table tbody tr')].map(tr => [...tr.children[0].childNodes]
+      .filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim()),
+    rows:  tip.querySelectorAll('.stage-tip-table tbody tr').length,
+    more:  ((tip.querySelector('.stage-tip-more') || {}).textContent || '').trim(),
+    how:   ((tip.querySelector('.stage-tip-how') || {}).textContent || '').trim(),
+    text:  tip.textContent,
+    hasClose: Boolean(tip.querySelector('.stage-tip-close')),
+  };
+}
+// Every figure a card draws, with the breakdown it opens: [card, division
+// (null for the strip and the All divisions row), key, the figure printed].
+function figuresOf(cards) {
+  const doc = frag(cards.join(''));
+  const out = [];
+  doc.querySelectorAll('.tier-card').forEach(card => {
+    card.querySelectorAll('[data-sb]').forEach(el => {
+      const tr = el.closest('tr');
+      const division = tr && tr.dataset.division !== undefined ? tr.dataset.division : null;
+      const key = el.dataset.sb;
+      // A division's name, or All divisions, lists its jobs as its Jobs cell
+      // counts them (Invoiced vs Cost: what its Invoiced cell reads).
+      const [sk, , field] = key.split('|');
+      let shown;
+      if (field === 'year') {
+        const want = sk === 'inv' ? 'inv|*|amount' : `${sk}|*|jobs`;
+        shown = [...tr.children].find(td => td.dataset.sb === want).textContent.trim();
+      } else {
+        shown = (el.classList.contains('home-metric-item') ? el.querySelector('.home-metric-value') : el).textContent.trim();
+      }
+      out.push({ tier: card.dataset.tier, division, key, shown, tile: el.classList.contains('home-metric-item') });
+    });
+  });
+  return { out, doc };
+}
+{
+  // The hand-worked case: every figure, every period, its breakdown shows
+  // the number on the card.
+  for (const period of [{ year: '', part: '' }, { year: '2026', part: '' }, { year: '2025', part: 'Q3' }, { year: '2026', part: '04' }]) {
+    const m = TT.execTierModel(handCase(), period, '2026-12-09');
+    const { out, doc } = figuresOf(TT.execTierCards(m));
+    const label = period.year ? `${period.part || ''} ${period.year}`.trim() : 'all years';
+    const cells = doc.querySelectorAll('.tier-card td').length - doc.querySelectorAll('.tier-card td[data-sb]').length;
+    assert(`${label}: every figure on every card opens a breakdown (${out.length} figures)`, out.length > 0 && cells === 0,
+      `${cells} cells carry no key`);
+    let same = 0, opened = 0, firstBad = '';
+    for (const f of out) {
+      const html = TT.execTierTipHTML(m, f.division, f.key, true);
+      if (!html) continue;   // a division with nothing in the card: nothing to list
+      opened++;
+      const tip = readTip(html);
+      if (tip.fig === f.shown) same++;
+      else if (!firstBad) firstBad = `${f.tier} ${f.division || 'all'} ${f.key}: card ${f.shown}, breakdown ${tip.fig}`;
+    }
+    assert(`${label}: each breakdown shows the figure the card prints (${opened} opened)`, opened > 0 && same === opened, firstBad);
+  }
+  // The strip and the All divisions row open every division's jobs, each
+  // named with its division; a division's row its own, under their own names.
+  const m = TT.execTierModel(handCase(), { year: '', part: '' }, '2026-12-09');
+  const all = readTip(TT.execTierTipHTML(m, null, 'done|*|contract', true));
+  assert('the strip\'s breakdown lists every division\'s jobs, each named with its division',
+    all.names.length === 6 && ['Turf Management', 'Paving', 'Kiewit Pinetree'].every(n => all.names.filter(x => x.endsWith(' · ' + n)).length === 2),
+    JSON.stringify(all.names));
+  assert('… and its head says whose it is', /^All divisions · Completed · all years$/.test(all.head), all.head);
+  const pav = readTip(TT.execTierTipHTML(m, 'paving', 'done|*|contract', true));
+  assert('a division\'s row lists its own jobs alone, under their own names',
+    JSON.stringify(pav.names) === JSON.stringify(['Job 25001', 'Job 26001']) && pav.fig === '$220,000' && /^Paving · Completed · all years$/.test(pav.head),
+    JSON.stringify(pav));
+  const cost = readTip(TT.execTierTipHTML(m, 'kiewit', 'cost|*|ip', true));
+  assert('… on Cost Booked too', JSON.stringify(cost.names) === JSON.stringify(['Job 26002']) && cost.fig === '$60,000'
+    && /^Kiewit Pinetree · Cost booked · all years$/.test(cost.head), JSON.stringify(cost));
+  const inv = readTip(TT.execTierTipHTML(m, 'turf', 'inv|*|diff', true));
+  assert('… and on Invoiced vs Cost', inv.fig === '$39,000' && /^Turf Management · Invoiced vs cost · all years$/.test(inv.head)
+    && inv.names.length === 3, JSON.stringify(inv));
+  // Words of the Home tab's that mean its year rows are put as this page has them.
+  const act = readTip(TT.execTierTipHTML(m, null, 'done|*|actual', true));
+  const every = ['done', 'ip', 'aw', 'cost', 'inv'].flatMap(sk => ['jobs', 'contract', 'bid', 'actual', 'profit', 'gp', 'invoiced', 'total', 'amount', 'diff']
+    .map(f => TT.execTierTipHTML(m, null, `${sk}|*|${f}`, true))).join('');
+  assert('"In the rows" (the Home tab\'s year rows) reads "With a year picked above" here',
+    !every.includes('In the rows') && act.how.includes('With a year picked above, each entry counts in the year it is dated'), act.how);
+  // Pinned (full), a breakdown has its ✕; a hover preview has none.
+  assert('a pinned breakdown has its ✕, a hover preview none',
+    readTip(TT.execTierTipHTML(m, null, 'ip|*|gp', true)).hasClose && !readTip(TT.execTierTipHTML(m, null, 'ip|*|gp', false)).hasClose);
+  // Set years is on each division's Home tab, not here.
+  assert('no breakdown offers Set years', !every.includes('openHomeYears') && !every.includes('stage-tip-act'));
+  assert('a key no figure carries opens nothing', TT.execTierTipHTML(m, null, 'nope|*|jobs', true) === ''
+    && TT.execTierTipHTML(m, 'nowhere', 'done|*|jobs', true) === '' && TT.execTierTipHTML(null, null, 'done|*|jobs', true) === '');
+}
+// The seeded sweep's jobs over every period: costs over several years,
+// jobs with no dates, filed by hand, billed with no date, contracts of none.
+{
+  const tipFig = html => {
+    const m = /<div class="stage-tip-fig"><span>[^<]*<\/span><strong>([\s\S]*?)<\/strong>/.exec(html);
+    return m ? m[1].replace(/<[^>]+>/g, '').trim() : null;
+  };
+  let cases = 0, opened = 0, same = 0, firstBad = '';
+  for (let seed = 1; seed <= 6; seed++) {
+    const { divisions } = sweepCase(seed);
+    for (const period of PERIODS) {
+      cases++;
+      const m = TT.execTierModel(divisions, period, '2026-12-09');
+      for (const f of figuresOf(TT.execTierCards(m)).out) {
+        const html = TT.execTierTipHTML(m, f.division, f.key, false);
+        if (!html) continue;
+        opened++;
+        if (tipFig(html) === f.shown) same++;
+        else if (!firstBad) firstBad = `seed ${seed} ${JSON.stringify(period)} ${f.division || 'all'} ${f.key}: card ${f.shown}, breakdown ${tipFig(html)}`;
+      }
+    }
+  }
+  assert(`over ${cases} sweeps, every breakdown shows the figure its card prints (${opened} opened)`, opened > 0 && same === opened, firstBad);
+}
+// A division with nothing in a card opens nothing on it; one with no
+// invoices says so; one that could not be read draws no key on its row.
+{
+  const divisions = fullCase().map(d => (d.key === 'kiewit' ? { ...d, jobs: d.jobs.filter(j => j.status === 'Awarded').map(j => ({ ...j, rows: [], invoices: [] })) } : d));
+  divisions.push({ key: 'quarry', name: 'Quarry', color: '#888888', jobs: [], failed: 'the jobs could not be read just now' });
+  const m = TT.execTierModel(divisions, { year: '', part: '' }, '2026-12-09');
+  assert('a division with no job in a stage opens nothing on that stage\'s row',
+    ['jobs', 'contract', 'actual', 'year'].every(f => TT.execTierTipHTML(m, 'kiewit', `done|*|${f}`, false) === ''));
+  assert('… nor on Cost Booked with no entry', ['total', 'jobs', 'year'].every(f => TT.execTierTipHTML(m, 'kiewit', `cost|*|${f}`, false) === ''));
+  const kInv = readTip(TT.execTierTipHTML(m, 'kiewit', 'inv|*|amount', false));
+  assert('… and Invoiced vs Cost says it has no invoice', kInv.fig === '$0' && /No invoice in every year\./.test(kInv.text), kInv.text);
+  assert('… while its awarded job opens as it does on the Home tab', readTip(TT.execTierTipHTML(m, 'kiewit', 'aw|*|contract', false)).names.length === 1);
+  const cards = TT.execTierCards(m).join('');
+  const failedRow = frag(cards).querySelectorAll('tr.tier-row-failed');
+  assert('a division that could not be read has no figure to open on its rows',
+    failedRow.length === 5 && [...failedRow].every(tr => !tr.querySelector('[data-sb]')));
+  assert('… and opens nothing if asked', TT.execTierTipHTML(m, 'quarry', 'done|*|jobs', true) === '');
+}
+// A hover preview lists a dozen jobs at most and says how many more; pinned,
+// it lists them all.
+{
+  const [turf, paving] = fullCase();
+  const many = { ...turf, jobs: Array.from({ length: 17 }, (_, i) => ({ ...turf.jobs[0], id: String(24000 + i), 'project-name': `Archive Field ${String(i + 1).padStart(2, '0')}` })) };
+  const m = TT.execTierModel([many, paving], { year: '', part: '' }, '2026-12-09');
+  const hover = readTip(TT.execTierTipHTML(m, 'turf', 'done|*|contract', false));
+  const pinned = readTip(TT.execTierTipHTML(m, 'turf', 'done|*|contract', true));
+  assert(`a hover preview lists ${TT.STAGE_TIP_MAX} jobs and says how many more`, hover.rows === TT.STAGE_TIP_MAX
+    && hover.more === '…and 5 more. Click the figure to see them all.', `${hover.rows} rows, "${hover.more}"`);
+  assert('… pinned, every one', pinned.rows === 17 && pinned.more === '');
+  const strip = readTip(TT.execTierTipHTML(m, null, 'done|*|jobs', true));
+  assert('… and the strip\'s, every division\'s', strip.rows === 18 && strip.fig === '18', `${strip.rows} rows, figure ${strip.fig}`);
+}
+// A name is text: a job's and a division's, in the breakdown and its head.
+// A "$" in one is kept as written.
+{
+  const [turf] = fullCase();
+  const name = '<img src=x onerror=alert(1)> $& Sons $\'';
+  const divisions = [{ ...turf, name: 'Turf <b>&</b> $1 $& $\'', jobs: turf.jobs.map(j => ({ ...j, 'project-name': name })) },
+    { key: 'paving', name: 'Paving', color: '#60a5fa', jobs: [] }];
+  const m = TT.execTierModel(divisions, { year: '', part: '' }, '2026-12-09');
+  const own = TT.execTierTipHTML(m, 'turf', 'done|*|contract', true);
+  const all = TT.execTierTipHTML(m, null, 'cost|*|total', true);
+  assert('a job\'s name and a division\'s are escaped in the breakdown', !/<img|<b>/.test(own + all)
+    && own.includes('&lt;img src=x onerror=alert(1)&gt; $&amp; Sons $&#39;') && all.includes('Turf &lt;b&gt;&amp;&lt;/b&gt; $1 $&amp; $&#39;'));
+  assert('… and read back as written', readTip(own).names[0] === name && readTip(own).head === 'Turf <b>&</b> $1 $& $\' · Completed · all years'
+    && readTip(all).names.every(n => n === `${name} · Turf <b>&</b> $1 $& $'`), JSON.stringify([readTip(own).head, readTip(all).names]));
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 console.log('\n[3. The server\'s copies of the pages\' rules, and the job it sends]');
