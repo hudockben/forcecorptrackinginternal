@@ -503,6 +503,71 @@
     .tier-notes:empty { display: none; }
     .tier-notes .tier-warn { color: var(--red); }
 
+    /* How a figure was compiled — hover for a preview, click or tap to pin
+       it: the Home tab's breakdown (tracker.html, paving.html), the same
+       panel and the same rules. */
+    .stage-hint { font-size: 0.68rem; color: var(--muted); }
+    #tierSections [data-sb] { cursor: help; }
+    /* iPad Safari sends a tap to a plain cell only when it looks clickable. */
+    @media (hover: none) { #tierSections [data-sb] { cursor: pointer; } }
+    #tierSections .stage-table td[data-sb]:hover,
+    #tierSections .stage-strip .home-metric-item[data-sb]:hover { box-shadow: inset 0 -2px 0 var(--stage); }
+    .stage-tip {
+      position: fixed;
+      z-index: 1400;
+      width: max-content;
+      max-width: min(680px, calc(100vw - 16px));
+      padding-bottom: 0.5rem;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-top: 2px solid var(--stage, var(--border));
+      border-radius: 6px;
+      box-shadow: 0 8px 28px rgba(0,0,0,0.6);
+      font-size: 0.74rem;
+      pointer-events: none;
+    }
+    .stage-tip.pinned {
+      pointer-events: auto;
+      max-height: min(70vh, 560px);
+      overflow: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .stage-tip-head {
+      display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem 0;
+      font-size: 0.58rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted);
+    }
+    .stage-tip-close { margin-left: auto; background: none; border: none; color: var(--muted);
+      font-size: 0.85rem; line-height: 1; padding: 0.1rem 0.3rem; cursor: pointer; }
+    .stage-tip-close:hover { color: var(--text); }
+    .stage-tip-fig { display: flex; align-items: baseline; gap: 0.6rem; padding: 0.2rem 0.75rem 0; font-weight: 600; }
+    .stage-tip-fig strong { font-size: 1rem; font-variant-numeric: tabular-nums; }
+    .stage-tip-how, .stage-tip-note, .stage-tip-more { max-width: 62ch; white-space: normal; line-height: 1.45; color: var(--muted); }
+    .stage-tip-how  { padding: 0.25rem 0.75rem 0.55rem; }
+    .stage-tip-note, .stage-tip-more { padding: 0.45rem 0.75rem 0; font-size: 0.66rem; }
+    .stage-tip-more { color: var(--stage, var(--muted)); }
+    .stage-tip-table { width: 100%; min-width: 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    .stage-tip-table th, .stage-tip-table td {
+      border: 0; padding: 0.3rem 0.75rem; text-align: right; white-space: nowrap; vertical-align: top;
+    }
+    .stage-tip-table th {
+      font-size: 0.55rem; font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase;
+      color: var(--muted); border-bottom: 1px solid var(--border);
+    }
+    .stage-tip-table td { border-top: 1px solid var(--border); }
+    .stage-tip-table tbody tr:first-child td { border-top: 0; }
+    .stage-tip-table th:first-child, .stage-tip-table td:first-child { text-align: left; white-space: normal; min-width: 10rem; }
+    .stage-tip-table .hl { font-weight: 700; }
+    .stage-tip-table th.hl { color: var(--stage, var(--text)); }
+    .stage-tip-table tfoot td { font-weight: 700; background: var(--surface2); }
+    .stage-tip-sub { font-size: 0.64rem; color: var(--muted); font-weight: 400; white-space: normal; }
+    /* A column of words, as Counted by, wraps rather than run past the panel. */
+    .stage-tip-table td.stage-tip-wrap { white-space: normal; min-width: 5.5rem; }
+    @media (max-width: 480px) {
+      .stage-tip-table th, .stage-tip-table td { padding: 0.3rem 0.45rem; }
+      .stage-tip-table th:first-child, .stage-tip-table td:first-child { min-width: 7rem; }
+    }
+
     /* ── Footer ── */
     footer {
       text-align: center;
@@ -524,6 +589,22 @@
       --green: #15803d; --green-dim: #166534; --blue: #1d4ed8; --red: #b91c1c;
       --yellow: #a16207; --amber: #a16207; --orange: #c2410c; --purple: #6d28d9;
     }
+    /* The page's two views: the report, and Equipment (equipment-cost.js,
+       from /api/equipment-utilization). A view is switched by a class on
+       body, never by #reportBody's own display, which the PDF, the email
+       and the scheduled runs read as "the report has loaded". The report's
+       Email and PDF buttons are for the report: the Equipment tab has its
+       own download and print. */
+    .exec-tabs { display: flex; gap: 0.2rem; padding: 0 1.75rem; border-bottom: 1px solid var(--border); }
+    .exec-tab { font: inherit; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+      color: var(--muted); background: none; border: none; border-bottom: 2px solid transparent;
+      padding: 0.7rem 0.9rem 0.6rem; margin-bottom: -1px; cursor: pointer; }
+    .exec-tab:hover { color: var(--text); }
+    .exec-tab.active { color: var(--text); border-bottom-color: var(--purple); }
+    #equipView { display: none; padding-top: 1.25rem; padding-bottom: 2rem; }
+    body.view-equipment #report, body.view-equipment .action-btns { display: none; }
+    body.view-equipment #equipView { display: block; }
+
     @media print {
       @page { size: letter landscape; margin: 0.4in; }
       :root {
@@ -535,6 +616,9 @@
       body { background: #fff; color: #111; }
       header, .action-bar, footer, .tier-bar, .section-action-btn,
       .picker-backdrop { display: none !important; }
+      /* A figure's breakdown, open as the page is printed: a page control. */
+      .stage-tip { display: none !important; }
+      .exec-tabs { display: none !important; }
       .report { max-width: none; margin: 0; padding: 0; }
       .tier-notes { margin: 0 0 0.6rem; font-size: 0.6rem; }
 
@@ -580,6 +664,7 @@
 
     @media (max-width: 900px) {
       .action-bar { padding: 1rem; }
+      .exec-tabs { padding: 0 1rem; }
       .report { padding: 0 1rem; }
       .tier-legend { margin-left: 0; }
     }
@@ -589,6 +674,7 @@
   <script src="report-branding.js" defer></script>
   <script src="report-email.js" defer></script>
   <script src="mathis.js" defer></script>
+  <script src="equipment-cost.js" defer></script>
 </head>
 <body>
 
@@ -630,6 +716,11 @@
     </div>
   </div>
 
+  <nav class="exec-tabs" id="execTabs" aria-label="Executive views">
+    <button type="button" class="exec-tab active" data-view="report" aria-current="page">Report</button>
+    <button type="button" class="exec-tab" data-view="equipment">Equipment</button>
+  </nav>
+
   <main class="report" id="report">
 
     <!-- Loading / error overlays (hidden once data renders) -->
@@ -653,6 +744,10 @@
 
   </main>
 
+  <!-- The Equipment tab: every machine in the company, its hours, utilization
+       and cost recovery (equipment-cost.js draws it on first open). -->
+  <div class="report" id="equipView"></div>
+
   <footer>© DataWatch · Force Corp · Executive Division · All rights reserved</footer>
 
   <script>
@@ -671,6 +766,30 @@
     } else if (!hasExecAccess) {
       window.location.replace('divisions.html');
     }
+
+    // ── The two views: the report, and Equipment (equipment-cost.js) ──
+    // Equipment is read on its first open, not at load: the report and its
+    // scheduled runs never wait on it. #equipment in the address opens it.
+    function showExecView(view) {
+      const eq = view === 'equipment';
+      document.body.classList.toggle('view-equipment', eq);
+      document.querySelectorAll('#execTabs .exec-tab').forEach(b => {
+        const on = b.getAttribute('data-view') === view;
+        b.classList.toggle('active', on);
+        if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+      });
+      if (eq) {
+        const el = document.getElementById('equipView');
+        if (typeof EquipCost !== 'undefined') EquipCost.executive(el);
+        else el.innerHTML = '<div style="padding:2rem 0;color:var(--red)">The Equipment tab could not load. Reload the page to try again.</div>';
+      }
+      try { history.replaceState(null, '', eq ? '#equipment' : location.pathname + location.search); } catch {}
+    }
+    document.getElementById('execTabs').addEventListener('click', e => {
+      const b = e.target.closest('[data-view]');
+      if (b) showExecView(b.getAttribute('data-view'));
+    });
+    if (location.hash === '#equipment') document.addEventListener('DOMContentLoaded', () => showExecView('equipment'));
 
     // ── Tiny HTML helpers ──
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
@@ -747,6 +866,7 @@
           </select>${_homePeriod.year ? `
           ${_homePartPickerHTML(_homePeriod.part)}` : ''}
         </span>
+        <span class="stage-hint">Hover or tap any figure to see how it adds up</span>
         <span class="tier-legend" aria-label="Divisions">${legend}
         </span>`;
     }
@@ -787,8 +907,11 @@
     }
 
     // The five cards for the period, in order, from the divisions last read.
+    // A breakdown open over the old cards goes with them: its figures were
+    // the old period's.
     function renderTierCards() {
       if (!_execDivisions) return;
+      _stageTipClose();
       const m = execTierModel(_execDivisions, _homePeriod, _localDateStr());
       _execModel = m;
       const wrap = document.getElementById('tierSections');
@@ -804,6 +927,94 @@
       const m = renderTierCards();
       if (m) renderTierBar(m);
     }
+
+    /* ── How a figure was compiled ───────────────────────────────────────────
+       Every figure on the cards carries data-sb="card|*|field", as the Home
+       tab's do. Hovering one previews the jobs behind it, each job's share
+       and the arithmetic, STAGE_TIP_MAX jobs at most; a click or tap pins it
+       open with every job, scrolling if it is long — an iPad never shows a
+       hover — and it closes on a tap anywhere else, its ✕, Esc, a scroll or
+       a resize. A figure on a division's row lists that division's jobs; one
+       on the strip or the All divisions row, every division's
+       (execTierTipHTML, from the model the cards on screen were drawn from). */
+    let _stageTip = null;            // { el, key, anchor, pinned, off }
+
+    // Under the figure, above it when there is no room below, kept on screen
+    // either way — the Home tab's placement (_bidMatPopPlace there).
+    function _stageTipPlace(el, anchor) {
+      const r   = anchor.getBoundingClientRect();
+      const vw  = document.documentElement.clientWidth  || window.innerWidth;
+      const vh  = document.documentElement.clientHeight || window.innerHeight;
+      const w   = el.offsetWidth, h = el.offsetHeight, gap = 6, pad = 8;
+      const left = Math.max(pad, Math.min(r.left, vw - w - pad));
+      let top = r.bottom + gap;
+      if (top + h > vh - pad) top = r.top - gap - h >= pad ? r.top - gap - h : Math.max(pad, vh - h - pad);
+      el.style.left = Math.round(left) + 'px';
+      el.style.top  = Math.round(top) + 'px';
+    }
+
+    function _stageTipOpen(anchor, pinned) {
+      _stageTipClose();
+      const key  = anchor.dataset.sb;
+      const row  = anchor.closest('tr[data-division]');
+      const html = execTierTipHTML(_execModel, row ? row.dataset.division : null, key, pinned);
+      if (!html) return;
+      const el = document.createElement('div');
+      el.className = 'stage-tip' + (pinned ? ' pinned' : '');
+      // The panel hangs off <body>, outside the card that sets the colour.
+      const card = anchor.closest('.tier-card');
+      if (card) el.style.setProperty('--stage', card.style.getPropertyValue('--stage'));
+      if (pinned) el.setAttribute('role', 'dialog');
+      el.innerHTML = html;
+      document.body.appendChild(el);
+      _stageTipPlace(el, anchor);
+      const tip = { el, key, anchor, pinned, off: null };
+      if (pinned) {
+        const down = e => { if (!el.contains(e.target) && !anchor.contains(e.target)) _stageTipClose(); };
+        const key  = e => { if (e.key === 'Escape') _stageTipClose(); };
+        el.querySelector('.stage-tip-close').onclick = () => _stageTipClose();
+        document.addEventListener('pointerdown', down, true);
+        document.addEventListener('keydown', key, true);
+        tip.off = () => {
+          document.removeEventListener('pointerdown', down, true);
+          document.removeEventListener('keydown', key, true);
+        };
+      }
+      _stageTip = tip;
+    }
+
+    function _stageTipClose() {
+      const tip = _stageTip;
+      if (!tip) return;
+      _stageTip = null;
+      if (tip.off) tip.off();
+      tip.el.remove();
+    }
+
+    (function () {
+      const figureAt = t => (t && t.closest ? t.closest('#tierSections [data-sb]') : null);
+      document.addEventListener('mouseover', e => {
+        const a = figureAt(e.target);
+        if (!a || (_stageTip && (_stageTip.pinned || _stageTip.anchor === a))) return;
+        _stageTipOpen(a, false);
+      });
+      document.addEventListener('mouseout', e => {
+        const tip = _stageTip;
+        if (tip && !tip.pinned && !tip.anchor.contains(e.relatedTarget)) _stageTipClose();
+      });
+      document.addEventListener('click', e => {
+        const a = figureAt(e.target);
+        if (!a) return;
+        if (_stageTip && _stageTip.pinned && _stageTip.anchor === a) { _stageTipClose(); return; }
+        _stageTipOpen(a, true);
+      });
+      // A scroll carries the figure out from under its breakdown — unless it
+      // is the pinned panel itself being scrolled.
+      document.addEventListener('scroll', e => {
+        if (_stageTip && !(_stageTip.pinned && _stageTip.el.contains(e.target))) _stageTipClose();
+      }, true);
+      window.addEventListener('resize', () => _stageTipClose());
+    })();
 
     // ── Fetch ──
     async function loadReport() {
@@ -926,10 +1137,13 @@
         .map(s => s.innerHTML)
         .join('\n');
       const reportDate = document.getElementById('reportDate')?.textContent || '';
-      // The per-section PDF buttons are page controls, not report content.
+      // The per-section PDF buttons are page controls, not report content;
+      // so is the key a figure opens its breakdown by (data-sb), which a
+      // mail client has no page to open.
       const clones = sections.map(el => {
         const clone = el.cloneNode(true);
         clone.querySelectorAll('.section-action-btn').forEach(btn => btn.remove());
+        clone.querySelectorAll('[data-sb]').forEach(node => node.removeAttribute('data-sb'));
         clone.classList.remove('print-scope', 'print-omit');
         inkForEmail(clone);
         return clone.outerHTML;

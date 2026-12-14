@@ -2932,6 +2932,7 @@
   <script src="custom-reports.js?v=2" defer></script>
   <script src="custom-reports-ai.js?v=2" defer></script>
   <script src="mathis.js" defer></script>
+  <script src="equipment-cost.js" defer></script>
 </head>
 <body>
 
@@ -3259,6 +3260,7 @@
 <!-- ══════════════ USERS TAB (admin only) ══════════════ -->
 <!-- ══════════════ EQUIPMENT UTILIZATION TAB ══════════════ -->
 <div class="tab-panel" id="tab-equip">
+  <div id="equip-recovery" style="padding:1rem 1rem 0"><!-- cost recovery, drawn by equipment-cost.js --></div>
   <div id="equip-content" style="padding:1rem"><!-- rendered by JS --></div>
 </div>
 
@@ -9355,6 +9357,8 @@ function _redrawJobFigures() {
   // Cost Tracking's production rates, the older rows in (renderCostTable
   // keeps the sub codes opened to their jobs open).
   if (activeTab === 'cost') renderCostTable();
+  // Equipment Utilization's hours and costs, the older rows in.
+  if (activeTab === 'equip') renderEquipTable();
 }
 
 /* The Home tab drawn again for jobs or rows that changed under it: the older
@@ -22238,7 +22242,8 @@ function _buildEquipAgg(filters = {}) {
       const a       = agg[name];
       const hrs     = parseFloat(row.equip_hours)    || 0;
       const uc      = parseFloat(row.equip_unit_cost) || 0;
-      const rowCost = uc * hrs;
+      // A pre-computed total on the row is its cost, as everywhere else.
+      const rowCost = (parseFloat(row.equip_total_override) || 0) || uc * hrs;
       a.hours += hrs;
       a.cost  += rowCost;
       if (uc > 0) a.unitCosts.push(uc);
@@ -22352,6 +22357,9 @@ function _equipToggleSection(key) {
 function renderEquipTable() {
   const el = document.getElementById('equip-content');
   if (!el) return;
+  // The register's cost recovery for this division above the table (drawn
+  // once; its own year picker and ↻ read it again).
+  if (typeof EquipCost !== 'undefined') EquipCost.panel(document.getElementById('equip-recovery'), DIVISION);
 
   const agg      = _buildEquipAgg(equipFilters);
   const allNames = Object.keys(agg);
