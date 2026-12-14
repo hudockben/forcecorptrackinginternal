@@ -589,12 +589,13 @@
       --green: #15803d; --green-dim: #166534; --blue: #1d4ed8; --red: #b91c1c;
       --yellow: #a16207; --amber: #a16207; --orange: #c2410c; --purple: #6d28d9;
     }
-    /* The page's two views: the report, and Equipment (equipment-cost.js,
-       from /api/equipment-utilization). A view is switched by a class on
-       body, never by #reportBody's own display, which the PDF, the email
-       and the scheduled runs read as "the report has loaded". The report's
-       Email and PDF buttons are for the report: the Equipment tab has its
-       own download and print. */
+    /* The page's three views: the report, Equipment (equipment-cost.js,
+       from /api/equipment-utilization) and Labor (labor-analytics.js, from
+       /api/labor-analytics). A view is switched by a class on body, never
+       by #reportBody's own display, which the PDF, the email and the
+       scheduled runs read as "the report has loaded". The report's Email
+       and PDF buttons are for the report: the Equipment and Labor tabs have
+       their own download and print. */
     .exec-tabs { display: flex; gap: 0.2rem; padding: 0 1.75rem; border-bottom: 1px solid var(--border); }
     .exec-tab { font: inherit; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
       color: var(--muted); background: none; border: none; border-bottom: 2px solid transparent;
@@ -604,6 +605,9 @@
     #equipView { display: none; padding-top: 1.25rem; padding-bottom: 2rem; }
     body.view-equipment #report, body.view-equipment .action-btns { display: none; }
     body.view-equipment #equipView { display: block; }
+    #laborView { display: none; padding-top: 1.25rem; padding-bottom: 2rem; }
+    body.view-labor #report, body.view-labor .action-btns { display: none; }
+    body.view-labor #laborView { display: block; }
 
     @media print {
       @page { size: letter landscape; margin: 0.4in; }
@@ -675,6 +679,7 @@
   <script src="report-email.js" defer></script>
   <script src="mathis.js" defer></script>
   <script src="equipment-cost.js" defer></script>
+  <script src="labor-analytics.js" defer></script>
 </head>
 <body>
 
@@ -719,6 +724,7 @@
   <nav class="exec-tabs" id="execTabs" aria-label="Executive views">
     <button type="button" class="exec-tab active" data-view="report" aria-current="page">Report</button>
     <button type="button" class="exec-tab" data-view="equipment">Equipment</button>
+    <button type="button" class="exec-tab" data-view="labor">Labor</button>
   </nav>
 
   <main class="report" id="report">
@@ -748,6 +754,11 @@
        and cost recovery (equipment-cost.js draws it on first open). -->
   <div class="report" id="equipView"></div>
 
+  <!-- The Labor tab: every division's labor, a row each, opening to its
+       employees, their jobs and their daily entries (labor-analytics.js
+       draws it on first open). -->
+  <div class="report" id="laborView"></div>
+
   <footer>© DataWatch · Force Corp · Executive Division · All rights reserved</footer>
 
   <script>
@@ -767,29 +778,35 @@
       window.location.replace('divisions.html');
     }
 
-    // ── The two views: the report, and Equipment (equipment-cost.js) ──
-    // Equipment is read on its first open, not at load: the report and its
-    // scheduled runs never wait on it. #equipment in the address opens it.
+    // ── The three views: the report, Equipment (equipment-cost.js) and
+    // Labor (labor-analytics.js) ──
+    // Equipment and Labor are read on their first open, not at load: the
+    // report and its scheduled runs never wait on them. #equipment or
+    // #labor in the address opens that tab.
+    const EXEC_VIEWS = {
+      equipment: { panel: 'equipView', name: 'Equipment', draw: el => (typeof EquipCost !== 'undefined' ? (EquipCost.executive(el), true) : false) },
+      labor:     { panel: 'laborView', name: 'Labor',     draw: el => (typeof LaborAnalytics !== 'undefined' ? (LaborAnalytics.executive(el), true) : false) },
+    };
     function showExecView(view) {
-      const eq = view === 'equipment';
-      document.body.classList.toggle('view-equipment', eq);
+      if (!EXEC_VIEWS[view]) view = 'report';
+      Object.keys(EXEC_VIEWS).forEach(v => document.body.classList.toggle('view-' + v, v === view));
       document.querySelectorAll('#execTabs .exec-tab').forEach(b => {
         const on = b.getAttribute('data-view') === view;
         b.classList.toggle('active', on);
         if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
       });
-      if (eq) {
-        const el = document.getElementById('equipView');
-        if (typeof EquipCost !== 'undefined') EquipCost.executive(el);
-        else el.innerHTML = '<div style="padding:2rem 0;color:var(--red)">The Equipment tab could not load. Reload the page to try again.</div>';
+      const v = EXEC_VIEWS[view];
+      if (v) {
+        const el = document.getElementById(v.panel);
+        if (!v.draw(el)) el.innerHTML = `<div style="padding:2rem 0;color:var(--red)">The ${v.name} tab could not load. Reload the page to try again.</div>`;
       }
-      try { history.replaceState(null, '', eq ? '#equipment' : location.pathname + location.search); } catch {}
+      try { history.replaceState(null, '', v ? '#' + view : location.pathname + location.search); } catch {}
     }
     document.getElementById('execTabs').addEventListener('click', e => {
       const b = e.target.closest('[data-view]');
       if (b) showExecView(b.getAttribute('data-view'));
     });
-    if (location.hash === '#equipment') document.addEventListener('DOMContentLoaded', () => showExecView('equipment'));
+    if (EXEC_VIEWS[location.hash.slice(1)]) document.addEventListener('DOMContentLoaded', () => showExecView(location.hash.slice(1)));
 
     // ── Tiny HTML helpers ──
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({

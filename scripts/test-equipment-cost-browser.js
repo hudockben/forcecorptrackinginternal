@@ -317,7 +317,7 @@ const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: path.j
     await page.waitForTimeout(300);
     ok('the page opens on the report, and Equipment is not read until its tab is opened',
       CALLS.length === 0 && await page.isVisible('#report') && !await page.isVisible('#equipView'), CALLS);
-    ok('the tab bar shows Report and Equipment', (await heads(page, '#execTabs .exec-tab')).join('|') === 'Report|Equipment');
+    ok('the tab bar shows Report, Equipment and Labor', (await heads(page, '#execTabs .exec-tab')).join('|') === 'Report|Equipment|Labor');
     await page.click('#execTabs [data-view="equipment"]');
     await until(page, () => document.querySelector('#equipView .ec-machines table'));
     ok('opening Equipment reads the whole company, this year', CALLS.length === 1 && /division=all/.test(CALLS[0]) && !/year=/.test(CALLS[0]), CALLS);
