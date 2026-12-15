@@ -22,6 +22,12 @@
     list to it on every save. Past entries keep the names they were saved
     under.
 
+    Tie past hours: before the register, several machines were entered under
+    one generic name (Pickup, Lowboy, Tri Axle Dump). Step 4 lists each such
+    name job by job, with a call sheet to print; the admin picks the machine
+    the foreman says was on each job (saved as they go), and Apply moves those
+    jobs' daily rows, Trucking hauls and timesheets onto the machine.
+
     The sheet is read here, in the browser — .xlsx is unzipped with the
     browser's own DecompressionStream, so nothing is uploaded but the rows —
     and the server checks every row again before anything changes.
@@ -96,6 +102,31 @@
     .offer input { accent-color: var(--amber); }
     .offer .sub { color: var(--muted); font-size: 0.78rem; }
     .applybar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.9rem; margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid var(--border); }
+    .tie { background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; margin-bottom: 0.45rem; }
+    .tie > summary { cursor: pointer; padding: 0.55rem 0.75rem; }
+    .tie > summary .sub { color: var(--muted); font-size: 0.8rem; margin-left: 0.4rem; }
+    .tie .tiejobs { padding: 0 0.6rem 0.6rem; }
+    .tie table { font-size: 0.8rem; }
+    .tie select { font: inherit; font-size: 0.8rem; max-width: 22rem; background: var(--surface); color: var(--text);
+      border: 1px solid var(--border); border-radius: 4px; padding: 0.25rem 0.35rem; }
+    .tie select.picked { border-color: rgba(34,197,94,0.6); }
+    .tie tr.done td { color: var(--muted); }
+    input[type=search] { font: inherit; font-size: 0.85rem; background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 5px; padding: 0.42rem 0.65rem; min-width: 14rem; }
+    .callsheet { display: none; }
+    @media print {
+      body.print-calls { background: #fff; color: #000; }
+      body.print-calls > *:not(#callSheet) { display: none !important; }
+      body.print-calls #callSheet { display: block; font-size: 10pt; }
+      #callSheet h1 { font-size: 14pt; margin-bottom: 4pt; }
+      #callSheet h2 { font-size: 11pt; color: #000; letter-spacing: 0; text-transform: none; margin: 10pt 0 4pt; }
+      #callSheet h3 { font-size: 10pt; margin: 8pt 0 3pt; }
+      #callSheet p { margin-bottom: 6pt; }
+      #callSheet table { width: 100%; border-collapse: collapse; page-break-inside: auto; }
+      #callSheet tr { page-break-inside: avoid; }
+      #callSheet th, #callSheet td { border: 1px solid #999; padding: 3pt 5pt; text-align: left; vertical-align: top; color: #000; background: #fff; position: static; }
+      #callSheet td.blank { width: 32%; }
+    }
     .hidden { display: none !important; }
     @media (max-width: 640px) { header { padding: 0.75rem 1rem; } main { padding: 1rem 0.75rem 3rem; } }
   </style>
@@ -158,9 +189,27 @@
         </div>
       </section>
 
+      <section class="card" id="tieCard">
+        <h2>4 · Tie past hours to machines</h2>
+        <p class="note" style="margin-bottom:0.7rem">Before the register, some machines were entered under one name, like Pickup or Lowboy, so their past hours can't move to one machine all at once. Each name below is listed job by job. Call the job's foreman and pick the machine that was there: picks save as you go. Apply moves those jobs' daily rows, Trucking hauls and timesheets to the machine picked, at the rates they were entered at. A job left blank keeps the old name. A name that was always one machine is quicker to fix in the sheet's Current Name column.</p>
+        <div class="row">
+          <input type="search" id="tieFind" placeholder="Find a name or job" aria-label="Find a name or job" />
+          <button class="btn" id="tiePrint" disabled>Print call sheet</button>
+          <button class="btn" id="tieCsv" disabled>Download call sheet</button>
+          <button class="btn" id="tieReload">Refresh</button>
+        </div>
+        <div class="msg" id="tieMsg" role="status"></div>
+        <div id="ties" style="margin-top:0.8rem"></div>
+        <div class="applybar">
+          <button class="btn primary" id="tieApply" disabled>Apply picks</button>
+          <span class="note" id="tieNote"></span>
+        </div>
+        <div class="msg" id="tieApplyMsg" role="status"></div>
+      </section>
+
       <section class="card">
         <h2>History</h2>
-        <p class="note" style="margin-bottom:0.7rem">Every apply is kept, with a copy of everything it changed. Undo puts the names and lists back, newest first, and keeps every edit made since.</p>
+        <p class="note" style="margin-bottom:0.7rem">Every apply and tie is kept, with a copy of everything it changed. Undo puts the names, lists and ties back, newest first, and keeps every edit made since.</p>
         <div class="msg" id="histMsg" role="status"></div>
         <div class="scroll"><table>
           <thead><tr><th>When</th><th>Who</th><th>What</th><th>Divisions</th><th class="num">Renamed</th><th>Lists</th><th class="num">Records changed</th><th></th></tr></thead>
@@ -169,6 +218,7 @@
       </section>
     </div>
   </main>
+  <div id="callSheet" class="callsheet"></div>
 
 <script>
 'use strict';
@@ -581,6 +631,7 @@ $('applyBtn').addEventListener('click', async () => {
     preview = null;
     $('applyNote').textContent = '';
     loadHistory();
+    loadTies();
   } catch (err) {
     $('applyMsg').className = 'msg err';
     $('applyMsg').textContent = err.message;
@@ -606,10 +657,14 @@ async function loadHistory() {
       const records = Object.values(b.counts || {}).reduce((n, v) => n + v, 0);
       const lists = Object.entries(b.lists || {}).filter(([, x]) => x && (x.added || x.retired || x.installed))
         .map(([d, x]) => `${esc(label(d))} <span class="note">+${fmt(x.added)} −${fmt(x.retired)}</span>`).join('<br>') || '<span class="note">—</span>';
-      const what = b.kind === 'undo' ? `Undo of #${esc(b.undoes)}` : `Apply #${esc(b.id)}${b.undoneBy ? ' <span class="tag">undone</span>' : ''}`;
-      const btn = b.id === r.undoable ? `<button class="btn warn small" data-undo="${esc(b.id)}">Undo</button>` : '';
+      const tied = Object.values(b.ties || {}).reduce((n, v) => n + v, 0);
+      const tiedBy = Object.entries(b.ties || {}).filter(([, n]) => n).map(([d, n]) => `${esc(label(d))} <span class="note">${esc(plural(n, 'job'))} tied</span>`).join('<br>');
+      const undoneTag = b.undoneBy ? ' <span class="tag">undone</span>' : '';
+      const what = b.kind === 'undo' ? `Undo of #${esc(b.undoes)}` : b.kind === 'tie' ? `Tie #${esc(b.id)}${undoneTag}` : `Apply #${esc(b.id)}${undoneTag}`;
+      const btn = b.id === r.undoable ? `<button class="btn warn small" data-undo="${esc(b.id)}" data-kind="${esc(b.kind)}">Undo</button>` : '';
       return `<tr><td>${esc(new Date(b.appliedAt).toLocaleString())}</td><td>${esc(b.appliedBy)}</td><td>${what}</td>
-        <td>${esc((b.divisions || []).map(label).join(', '))}</td><td class="num">${fmt(machines)}</td><td>${b.kind === 'undo' ? '' : lists}</td><td class="num">${fmt(records)}</td><td>${btn}</td></tr>`;
+        <td>${esc((b.divisions || []).map(label).join(', '))}</td><td class="num">${b.kind === 'rename' ? fmt(machines) : ''}</td>
+        <td>${b.kind === 'undo' ? '' : b.kind === 'tie' ? (tiedBy || fmt(tied)) : lists}</td><td class="num">${fmt(records)}</td><td>${btn}</td></tr>`;
     }).join('') : '<tr><td colspan="8" class="note">Nothing applied yet.</td></tr>';
   } catch (err) {
     $('histMsg').className = 'msg err';
@@ -622,7 +677,10 @@ $('histBody').addEventListener('click', async e => {
   const btn = e.target.closest('[data-undo]');
   if (!btn || busy) return;
   const id = btn.getAttribute('data-undo');
-  if (!confirm(`Undo apply #${id}?\n\nEvery machine it renamed goes back to its old name, everywhere, and each list it set goes back: the machines it added come off, the names it took off go back on. Edits made since are kept.`)) return;
+  const isTie = btn.getAttribute('data-kind') === 'tie';
+  if (!confirm(isTie
+    ? `Undo tie #${id}?\n\nThe jobs it tied go back to the old name, and their picks come back to change. Edits made since are kept.`
+    : `Undo apply #${id}?\n\nEvery machine it renamed goes back to its old name, everywhere, and each list it set goes back: the machines it added come off, the names it took off go back on. Edits made since are kept.`)) return;
   busy = true; btn.disabled = true;
   $('histMsg').className = 'msg';
   $('histMsg').textContent = 'Undoing…';
@@ -630,17 +688,252 @@ $('histBody').addEventListener('click', async e => {
     const r = await api('POST', { action: 'undo', batchId: id });
     if (!r.ok) throw new Error([r.error, ...(r.problems || []).map(p => p.message)].filter(Boolean).join(' '));
     $('histMsg').className = 'msg ok';
-    $('histMsg').textContent = `Apply #${id} undone.`;
+    $('histMsg').textContent = `${isTie ? 'Tie' : 'Apply'} #${id} undone.`;
     staleCheck();
+    loadTies();
   } catch (err) {
     $('histMsg').className = 'msg err';
     $('histMsg').textContent = err.message;
   } finally { busy = false; loadHistory(); }
 });
 
+// ── Tie past hours to machines ─────────────────────────────────────────────
+// Each name past entries carry that is not a register machine, job by job.
+// A pick saves at once (action 'pick'); Apply ties every pick made so far.
+
+let ties = null;      // the last read: { lastBatchId, machines, divisions, names }
+let tieBusy = false;
+const normN = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase();
+const looseKey = s => String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, '');
+const shortDate = s => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || '')); return m ? `${+m[2]}/${+m[3]}/${m[1]}` : ''; };
+const jobName = j => j.label || (j.job ? `Job ${j.job}` : 'No job set');
+const dateSpan = j => (!j.first ? '' : j.first === j.last ? shortDate(j.first) : `${shortDate(j.first)} – ${shortDate(j.last)}`);
+const tieGroup = (d, k) => ((ties && ties.names[d]) || []).find(g => g.k === k);
+
+function tieSummary(g) {
+  const open = g.jobs.filter(j => !j.tied).length;
+  const picked = g.jobs.filter(j => j.pick && !j.tied).length;
+  const tied = g.jobs.filter(j => j.tied).length;
+  return [g.hours ? `${fmt(g.hours)} equip. hrs` : '', g.hauls ? plural(g.hauls, 'haul') : '',
+    open ? `${plural(open, 'job')} to tie` : 'every job tied', picked ? `${fmt(picked)} picked` : '', tied ? `${fmt(tied)} tied` : '']
+    .filter(Boolean).join(' · ');
+}
+
+// The register's machines to pick from: the ones like the name first.
+function machineOptions(g, pick) {
+  const ms = ties.machines;
+  const gk = looseKey(g.name);
+  const like = m => {
+    const tk = looseKey(m.type);
+    return !!gk && ((tk && (gk.includes(tk) || tk.includes(gk))) || looseKey(m.name).includes(gk));
+  };
+  const opt = m => `<option value="${esc(m.name)}"${pick && normN(pick) === normN(m.name) ? ' selected' : ''}>${esc(m.name)}${m.gone ? ' (sold or retired)' : ''}</option>`;
+  const a = ms.filter(like), b = ms.filter(m => !like(m));
+  let html = `<option value="">Leave as ${esc(g.name)}</option>`;
+  if (pick && !ms.some(m => normN(m.name) === normN(pick))) html += `<option value="${esc(pick)}" selected>${esc(pick)} (not in the register)</option>`;
+  if (a.length) html += `<optgroup label="Like ${esc(g.name)}">${a.map(opt).join('')}</optgroup>`;
+  if (b.length) html += `<optgroup label="${a.length ? 'Every other machine' : 'Every machine'}">${b.map(opt).join('')}</optgroup>`;
+  return html;
+}
+
+function fillJobs(el) {
+  const g = tieGroup(el.getAttribute('data-div'), el.getAttribute('data-k'));
+  const box = el.querySelector('.tiejobs');
+  if (!g || !box) return;
+  const rows = g.jobs.map(j => {
+    const hauls = j.hauls ? `${plural(j.hauls, 'haul')}${j.loads ? ` · ${fmt(j.loads)} loads` : ''}` : '';
+    const cell = j.tied
+      ? `<span class="tag">tied</span> ${esc(j.tied)} <span class="note">(Tie #${esc(j.tiedBatch)})</span>`
+      : `<select data-pick data-job="${esc(j.job)}" class="${j.pick ? 'picked' : ''}" aria-label="Machine on ${esc(jobName(j))}">${machineOptions(g, j.pick)}</select>`;
+    return `<tr class="${j.tied ? 'done' : ''}"><td>${esc(jobName(j))}</td><td>${esc(dateSpan(j))}</td><td class="num">${fmt(j.days)}</td>
+      <td class="num">${j.hours ? fmt(j.hours) : ''}</td><td>${esc(hauls)}</td><td>${esc((j.people || []).join(', '))}</td><td>${cell}</td></tr>`;
+  }).join('');
+  box.innerHTML = `<div class="scroll"><table><thead><tr><th>Job</th><th>Dates</th><th class="num">Days</th><th class="num">Equip. hrs</th><th>Hauls</th><th>Logged by</th><th>Machine</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
+}
+
+function renderTies() {
+  if (!ties) return;
+  const f = normN($('tieFind').value);
+  const was = new Set(Array.from($('ties').querySelectorAll('details.tie[open]')).map(el => `${el.getAttribute('data-div')}|${el.getAttribute('data-k')}`));
+  const out = [];
+  for (const dv of ties.divisions) {
+    const groups = (ties.names[dv.key] || []).filter(g => !f || normN(g.name).includes(f) || g.jobs.some(j => normN(jobName(j)).includes(f)));
+    if (!groups.length) continue;
+    out.push(`<h2 style="margin-top:0.6rem">${esc(dv.label)}</h2>`);
+    for (const g of groups) {
+      const open = f || was.has(`${dv.key}|${g.k}`);
+      out.push(`<details class="tie" data-div="${esc(dv.key)}" data-k="${esc(g.k)}"${open ? ' open' : ''}>
+        <summary><b>${esc(g.name)}</b> <span class="sub">${esc(tieSummary(g))}</span></summary><div class="tiejobs"></div></details>`);
+    }
+  }
+  const any = ties.divisions.some(dv => (ties.names[dv.key] || []).length);
+  $('ties').innerHTML = out.join('') || `<p class="note">${f ? 'Nothing matches.' : any ? '' : 'Every name in the past entries is a machine in the register: nothing to tie.'}</p>`;
+  for (const el of $('ties').querySelectorAll('details.tie[open]')) fillJobs(el);
+  tieButtons();
+}
+
+function tieButtons() {
+  const all = ties ? ties.divisions.flatMap(dv => ties.names[dv.key] || []) : [];
+  const picked = all.reduce((n, g) => n + g.jobs.filter(j => j.pick && !j.tied).length, 0);
+  const open = all.reduce((n, g) => n + g.jobs.filter(j => !j.tied).length, 0);
+  $('tieApply').disabled = tieBusy || !picked;
+  $('tiePrint').disabled = $('tieCsv').disabled = !open;
+  $('tieNote').textContent = !ties ? ''
+    : !ties.machines.length ? 'Apply the sheet first: the machines to pick from are the register\'s.'
+    : picked ? `${plural(picked, 'job')} picked. Apply moves their past entries to the machines picked. Undo is in History.`
+    : open ? 'Pick a machine for a job to tie it.' : '';
+}
+
+async function loadTies() {
+  const msg = $('tieMsg');
+  msg.className = 'msg';
+  if (!ties) msg.textContent = 'Reading past entries…';
+  try {
+    const r = await api('POST', { action: 'ties' });
+    if (!r.ok) throw new Error(r.error || 'Could not read the past entries.');
+    ties = r;
+    msg.textContent = '';
+    renderTies();
+  } catch (err) {
+    msg.className = 'msg err';
+    msg.textContent = err.message;
+  }
+}
+
+$('ties').addEventListener('toggle', e => {
+  if (e.target.matches && e.target.matches('details.tie') && e.target.open) fillJobs(e.target);
+}, true);
+$('tieFind').addEventListener('input', renderTies);
+$('tieReload').addEventListener('click', () => { $('tieApplyMsg').textContent = ''; loadTies(); });
+
+$('ties').addEventListener('change', async e => {
+  const sel = e.target.closest('select[data-pick]');
+  if (!sel) return;
+  const el = sel.closest('details.tie');
+  const d = el.getAttribute('data-div');
+  const g = tieGroup(d, el.getAttribute('data-k'));
+  const job = g && g.jobs.find(j => j.job === sel.getAttribute('data-job'));
+  if (!job) return;
+  const prev = job.pick || '';
+  const to = sel.value;
+  sel.disabled = true;
+  try {
+    const r = await api('POST', { action: 'pick', division: d, name: g.name, job: job.job, to });
+    if (!r.ok) throw new Error(r.error || 'The pick was not saved.');
+    job.pick = to || null;
+    sel.classList.toggle('picked', !!to);
+    el.querySelector('summary .sub').textContent = tieSummary(g);
+    $('tieMsg').className = 'msg ok';
+    $('tieMsg').textContent = to ? `Saved: ${g.name} on ${jobName(job)} was ${to}.` : `Cleared: ${g.name} on ${jobName(job)} stays ${g.name}.`;
+  } catch (err) {
+    sel.value = prev;
+    $('tieMsg').className = 'msg err';
+    $('tieMsg').textContent = err.message;
+  } finally { sel.disabled = false; tieButtons(); }
+});
+
+// The jobs still to tie, for the call sheet: by division, then name.
+function callRows() {
+  const out = [];
+  for (const dv of ties.divisions) {
+    for (const g of ties.names[dv.key] || []) {
+      for (const j of g.jobs) if (!j.tied) out.push({ dv, g, j });
+    }
+  }
+  return out;
+}
+
+$('tiePrint').addEventListener('click', () => {
+  if (!ties) return;
+  const rows = callRows();
+  const parts = [`<h1>Call sheet: which machine was on which job</h1>
+    <p>Printed ${esc(new Date().toLocaleDateString())}. For each job, ask the foreman which machine it was and write it in. Then pick it on the Rename Equipment page.</p>`];
+  let lastDiv = null, lastName = null;
+  for (const { dv, g, j } of rows) {
+    if (dv.key !== lastDiv) { if (lastName !== null) parts.push('</tbody></table>'); parts.push(`<h2>${esc(dv.label)}</h2>`); lastDiv = dv.key; lastName = null; }
+    if (g.k !== lastName) {
+      if (lastName !== null) parts.push('</tbody></table>');
+      parts.push(`<h3>${esc(g.name)}</h3><table><thead><tr><th>Job</th><th>Dates</th><th>Equip. hrs</th><th>Hauls</th><th>Logged by</th><th>Machine</th></tr></thead><tbody>`);
+      lastName = g.k;
+    }
+    parts.push(`<tr><td>${esc(jobName(j))}</td><td>${esc(dateSpan(j))}</td><td>${j.hours ? esc(fmt(j.hours)) : ''}</td><td>${j.hauls ? esc(plural(j.hauls, 'haul')) : ''}</td>
+      <td>${esc((j.people || []).join(', '))}</td><td class="blank">${esc(j.pick || '')}</td></tr>`);
+  }
+  if (lastName !== null) parts.push('</tbody></table>');
+  $('callSheet').innerHTML = parts.join('');
+  // The class only changes what prints; the screen stays as it is.
+  document.body.classList.add('print-calls');
+  const done = () => { document.body.classList.remove('print-calls'); window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  window.print();
+});
+
+$('tieCsv').addEventListener('click', () => {
+  if (!ties) return;
+  // A typed name that starts like a formula is kept as text when the file
+  // opens in a spreadsheet.
+  const cell = v => {
+    let t = String(v == null ? '' : v);
+    if (/^[=+\-@\t\r]/.test(t) && !/^-?\d+(\.\d+)?$/.test(t)) t = "'" + t;
+    return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  const lines = [['Division', 'Name', 'Job', 'First date', 'Last date', 'Days', 'Equip. hrs', 'Hauls', 'Loads', 'Logged by', 'Machine picked'].join(',')];
+  for (const { dv, g, j } of callRows()) {
+    lines.push([dv.label, g.name, jobName(j), j.first || '', j.last || '', j.days, j.hours || '', j.hauls || '', j.loads || '', (j.people || []).join('; '), j.pick || ''].map(cell).join(','));
+  }
+  const url = URL.createObjectURL(new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/csv' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `call-sheet-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+});
+
+$('tieApply').addEventListener('click', async () => {
+  if (!ties || tieBusy) return;
+  const picked = callRows().filter(x => x.j.pick);
+  if (!picked.length) return;
+  if (!confirm(`Tie ${plural(picked.length, 'job')} to the machines picked?\n\n`
+    + 'On each job, the daily rows, Trucking hauls and timesheets under the old name move to the machine. Rates don\'t change. Other jobs keep the old name.\n\n'
+    + 'It can be undone from History.')) return;
+  tieBusy = true; tieButtons();
+  const msg = $('tieApplyMsg');
+  msg.className = 'msg';
+  msg.textContent = 'Tying…';
+  try {
+    const r = await api('POST', { action: 'applyTies', expectLastBatchId: ties.lastBatchId });
+    const skipped = (r.skipped || []).map(s => {
+      const g = tieGroup(s.division, normN(s.name));
+      const j = g && g.jobs.find(x => x.job === s.job);
+      return `<li>${esc(s.name)} on ${esc(j ? jobName(j) : (s.job ? `Job ${s.job}` : 'No job set'))}: ${esc(s.why)}</li>`;
+    });
+    const skippedHtml = skipped.length ? `<ul class="list warnings" style="margin-top:0.5rem">${skipped.join('')}</ul>` : '';
+    if (!r.ok) {
+      msg.className = 'msg err';
+      msg.innerHTML = esc(r.error || 'Nothing was tied.') + skippedHtml;
+      if (r.stale) loadTies();
+      return;
+    }
+    const total = Object.entries(r.counts || {}).filter(([k]) => /\.tie\.(daily_rows|trucking_table|timesheet_)/.test(k)).reduce((n, [, v]) => n + v, 0);
+    msg.className = 'msg ok';
+    msg.innerHTML = esc(`Done. ${plural(r.tied, 'job')} tied; ${plural(total, 'entry', 'entries')} moved to their machines.`)
+      + (skipped.length ? ` <span class="note">${esc(plural(skipped.length, 'pick'))} not applied:</span>${skippedHtml}` : '');
+    staleCheck();
+    loadHistory();
+    await loadTies();
+  } catch (err) {
+    msg.className = 'msg err';
+    msg.textContent = err.message;
+  } finally { tieBusy = false; tieButtons(); }
+});
+
 if (user && (user.role === 'admin' || user.isPlatformAdmin || user.is_platform_admin)) {
   $('app').classList.remove('hidden');
   loadHistory();
+  loadTies();
 } else if (user) {
   $('denied').classList.remove('hidden');
   $('denied').innerHTML = 'Renaming equipment is for company admins. <a class="hlink" href="divisions.html">Back to Divisions</a>';

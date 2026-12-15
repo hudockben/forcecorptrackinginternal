@@ -3208,7 +3208,7 @@ ALTER TABLE equipment_units ADD COLUMN IF NOT EXISTS odometer_miles NUMERIC(12,1
 CREATE TABLE IF NOT EXISTS equipment_rename_batches (
   id          BIGSERIAL PRIMARY KEY,
   company_code TEXT NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
-  kind        TEXT NOT NULL DEFAULT 'rename' CHECK (kind IN ('rename', 'undo')),
+  kind        TEXT NOT NULL DEFAULT 'rename' CHECK (kind IN ('rename', 'undo', 'tie')),
   divisions   JSONB NOT NULL DEFAULT '[]'::jsonb,
   maps        JSONB NOT NULL,
   originals   JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -3254,4 +3254,41 @@ CREATE TABLE IF NOT EXISTS equipment_aliases (
   batch_id     BIGINT,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (company_code, division, old_norm)
+);
+
+-- Tying past hours to machines, job by job. Before the register, several
+-- machines were entered under one generic name ("Pickup", "Lowboy"); a
+-- foreman knows which one was on which job. A tie batch (kind 'tie', its
+-- ties by division in `ties`: [{ k: old name folded, j: job, v: machine,
+-- name: old name }]) moves a job's entries under the name onto the machine.
+ALTER TABLE equipment_rename_batches ADD COLUMN IF NOT EXISTS ties JSONB;
+ALTER TABLE equipment_rename_batches DROP CONSTRAINT IF EXISTS equipment_rename_batches_kind_check;
+ALTER TABLE equipment_rename_batches ADD CONSTRAINT equipment_rename_batches_kind_check CHECK (kind IN ('rename', 'undo', 'tie'));
+
+-- What a tie left behind: on this job, this generic name is this machine. A
+-- tab still open with the generic name on the job saves the machine instead.
+CREATE TABLE IF NOT EXISTS equipment_job_aliases (
+  company_code TEXT NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+  division     TEXT NOT NULL,
+  job_id       TEXT NOT NULL,
+  old_norm     TEXT NOT NULL,
+  old_name     TEXT,
+  new_name     TEXT NOT NULL,
+  batch_id     BIGINT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (company_code, division, job_id, old_norm)
+);
+
+-- The machine picked for a generic name on a job, saved pick by pick while
+-- the foremen are called, until the picks are applied.
+CREATE TABLE IF NOT EXISTS equipment_tie_picks (
+  company_code TEXT NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+  division     TEXT NOT NULL,
+  old_norm     TEXT NOT NULL,
+  job_id       TEXT NOT NULL,
+  old_name     TEXT,
+  to_name      TEXT NOT NULL,
+  updated_by   TEXT,
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (company_code, division, old_norm, job_id)
 );

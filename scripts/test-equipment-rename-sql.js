@@ -369,7 +369,7 @@ const ROWS = [
     && r.body.undoable === secondBatch && r.body.history[0].divisions.join() === 'paving,kiewit,quarry', r.body);
   assert('history keeps the counts', r.body.history[1].counts['turf.daily_rows'] === 3, r.body.history[1]);
   r = await call('POST', { action: 'undo', batchId: turfBatch });
-  assert('undoing the older rename first is refused', r.code === 409 && /newer renames first/.test(r.body.error), r.body);
+  assert('undoing the older rename first is refused', r.code === 409 && /Undo the newer changes first/.test(r.body.error), r.body);
   r = await call('POST', { action: 'undo', batchId: secondBatch });
   assert('undo of the newest rename applied', r.code === 200 && r.body.undone === secondBatch, r.body);
   assert('Paving list back as it was', JSON.stringify((await val('fct_paving_lists')).equipment) === JSON.stringify([{ name: 'Excavator 1', unit_cost: 120 }, 'Roller 3']));

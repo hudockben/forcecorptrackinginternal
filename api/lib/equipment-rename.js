@@ -698,6 +698,17 @@ async function renameForSave(sql, companyCode, key, value) {
   const plan = aliasPlanForKey(key);
   if (!plan || value == null || typeof value !== 'object') return value;
   let out = value;
+  // A Trucking tab's hauls: a generic truck tied on a haul's job is its
+  // machine (equipment_job_aliases), before the names are renamed.
+  if (plan.kind === 'records' && plan.field === 'truck_type' && TIE_DIVISIONS.includes(plan.division) && Array.isArray(value)) {
+    try {
+      const jm = (await loadJobAliases(sql, companyCode))[plan.division];
+      if (jm) out = translateRecordsByJob(out, jm, 'truck_type', { field: 'project_id' });
+    } catch (err) {
+      console.error('[equipment-rename] hauls left untied:', key, err.message);
+    }
+  }
+  const tied = out;
   try {
     const aliasMaps = await loadAliasMaps(sql, companyCode);
     if (hasRenames(aliasMaps)) {
@@ -706,11 +717,11 @@ async function renameForSave(sql, companyCode, key, value) {
         try { live = await loadLiveNames(sql, companyCode); }
         catch (err) { console.error('[equipment-rename] list read failed (Scheduler renamed by division only):', err.message); }
       }
-      out = translateValueForKey(key, value, aliasMaps, live);
+      out = translateValueForKey(key, out, aliasMaps, live);
     }
   } catch (err) {
     console.error('[equipment-rename] save left untranslated:', key, err.message);
-    out = value;
+    out = tied;
   }
   if (plan.kind === 'list') {
     try {
@@ -723,13 +734,26 @@ async function renameForSave(sql, companyCode, key, value) {
   return out;
 }
 
-/** Records naming one machine each in `field`, of one division (daily rows, Trucking tab entries). */
-async function renameRecords(sql, companyCode, division, records, field) {
+/**
+ * Records naming one machine each in `field`, of one division (daily rows,
+ * Trucking tab entries). `job`, where given, is the job they are on — the
+ * job id of them all, or { field } the field that holds it on each — and a
+ * generic name tied on that job (equipment_job_aliases) becomes its machine
+ * first.
+ */
+async function renameRecords(sql, companyCode, division, records, field, job) {
   if (!DIVISIONS[division] || !Array.isArray(records) || !records.length) return records;
   try {
-    const map = (await loadAliasMaps(sql, companyCode))[division];
-    if (!map || !Object.keys(map).length) return records;
-    return translateRecords(records, map, field);
+    const byJob = job != null && job !== '' && TIE_DIVISIONS.includes(division);
+    const [maps, jobs] = await Promise.all([
+      loadAliasMaps(sql, companyCode),
+      byJob ? loadJobAliases(sql, companyCode) : null,
+    ]);
+    let out = records;
+    if (jobs && jobs[division]) out = translateRecordsByJob(out, jobs[division], field, job);
+    const map = maps[division];
+    if (!map || !Object.keys(map).length) return out;
+    return translateRecords(out, map, field);
   } catch (err) {
     console.error('[equipment-rename] records left untranslated:', err.message);
     return records;
@@ -741,7 +765,18 @@ async function renameEntry(sql, companyCode, data) {
   if (!data || !DIVISIONS[data.division]) return data;
   if (!Array.isArray(data.equipment_used) && !data.truck_unit) return data;
   try {
-    const map = (await loadAliasMaps(sql, companyCode))[data.division];
+    const byJob = TIE_DIVISIONS.includes(data.division);
+    const [maps, jobs] = await Promise.all([
+      loadAliasMaps(sql, companyCode),
+      byJob ? loadJobAliases(sql, companyCode) : null,
+    ]);
+    // A generic name tied on the entry's job is its machine (equipment_job_aliases).
+    const jm = jobs && jobs[data.division] && jobs[data.division][String(data.job_id == null ? '' : data.job_id)];
+    if (jm) {
+      if (Array.isArray(data.equipment_used)) data.equipment_used = translateEquipmentUsed(data.equipment_used, jm);
+      if (data.truck_unit) data.truck_unit = translateName(data.truck_unit, jm);
+    }
+    const map = maps[data.division];
     if (!map || !Object.keys(map).length) return data;
     if (Array.isArray(data.equipment_used)) data.equipment_used = translateEquipmentUsed(data.equipment_used, map);
     if (data.truck_unit) data.truck_unit = translateName(data.truck_unit, map);
@@ -753,18 +788,23 @@ async function renameEntry(sql, companyCode, data) {
 
 /**
  * Split rows (validateSplit's), each naming the machine of the division it
- * posts to: its dest's, or the entry's own.
+ * posts to: its dest's, or the entry's own. A generic name tied on the job a
+ * row posts to (its dest's, or `entryJob`) is its machine first.
  */
-async function renameSplitRows(sql, companyCode, rows, entryDivision) {
+async function renameSplitRows(sql, companyCode, rows, entryDivision, entryJob) {
   if (!Array.isArray(rows) || !rows.length) return rows;
   try {
-    const maps = await loadAliasMaps(sql, companyCode);
-    if (!hasRenames(maps)) return rows;
+    const [maps, jobs] = await Promise.all([loadAliasMaps(sql, companyCode), loadJobAliases(sql, companyCode)]);
+    if (!hasRenames(maps) && !Object.keys(jobs).length) return rows;
     let changed = false;
     const out = rows.map(r => {
       if (!r || typeof r !== 'object' || typeof r.equipment !== 'string' || !r.equipment) return r;
-      const div = (r.dest && typeof r.dest === 'object' && r.dest.division) || entryDivision;
-      const to = translateName(r.equipment, maps[div]);
+      const dest = r.dest && typeof r.dest === 'object' ? r.dest : null;
+      const div = (dest && dest.division) || entryDivision;
+      const jobId = dest && dest.job_id != null ? dest.job_id : entryJob;
+      const job = jobId == null ? '' : String(jobId);
+      const tied = jobs[div] && jobs[div][job] ? translateName(r.equipment, jobs[div][job]) : r.equipment;
+      const to = translateName(tied, maps[div]);
       if (to === r.equipment) return r;
       changed = true;
       return { ...r, equipment: to };
@@ -1475,7 +1515,10 @@ function placeStatements(co, s) {
   const p = s.params;
   const coP = `$${p.length + 1}`;
   const srcP = `$${p.length + 2}`;
-  const withM = s.withMap ? `m AS (SELECT key AS k, value AS v FROM jsonb_each_text(${s.mapParam}::jsonb))` : '';
+  // `withSql`: the CTEs the statement reads (an `m` of its own making, say);
+  // `from`: what the UPDATE joins (`m`, a backup table...).
+  const withM = s.withSql || (s.withMap ? `m AS (SELECT key AS k, value AS v FROM jsonb_each_text(${s.mapParam}::jsonb))` : '');
+  const from = s.from || (s.withMap ? 'm' : '');
   return [
     {
       label: `${s.label}.backup`,
@@ -1483,7 +1526,7 @@ function placeStatements(co, s) {
         ${withM ? `WITH ${withM}` : ''}
         INSERT INTO equipment_rename_backup (batch_id, company_code, source, row_key, before)
         SELECT ${BATCH_ID}, ${coP}::text, ${srcP}::text, (${s.rowKey})::text, ${s.before}
-        FROM   ${s.table} ${s.alias}${s.withMap ? ', m' : ''}
+        FROM   ${s.table} ${s.alias}${from ? `, ${from}` : ''}
         WHERE  ${s.where}
         ON CONFLICT (batch_id, source, row_key) DO NOTHING`,
       params: [...p, co, s.source],
@@ -1492,7 +1535,7 @@ function placeStatements(co, s) {
       label: s.label,
       text: `
         WITH ${withM ? `${withM},` : ''}
-        u AS (UPDATE ${s.table} ${s.alias} SET ${s.set}${s.withMap ? ' FROM m' : ''} WHERE ${s.where} RETURNING 1)
+        u AS (UPDATE ${s.table} ${s.alias} SET ${s.set}${from ? ` FROM ${from}` : ''} WHERE ${s.where} RETURNING 1)
         SELECT COUNT(*)::int AS n FROM u`,
       params: p,
     },
@@ -1765,13 +1808,7 @@ function buildApplyStatements(co, maps, opts) {
 
   // One rename at a time per company, and none over a rename that landed
   // after the sheet was checked: the checks were made against what it saw.
-  stmts.push({ label: 'lock', text: `SELECT pg_advisory_xact_lock(hashtext('equipment-rename:' || $1::text)) IS NULL AS n`, params: [co] });
-  stmts.push({
-    label: 'unchanged',
-    text: `SELECT CASE WHEN (SELECT MAX(id)::text FROM equipment_rename_batches WHERE company_code = $1) IS DISTINCT FROM $2::text
-                       THEN ${refuse('another rename landed since this one was checked')} ELSE 0 END AS n`,
-    params: [co, o.expectLastBatchId == null ? null : String(o.expectLastBatchId)],
-  });
+  stmts.push(...lockStatements(co, o.expectLastBatchId));
   stmts.push({
     label: 'batch',
     text: `INSERT INTO equipment_rename_batches (company_code, kind, divisions, maps, originals, undoes, applied_by, lists)
@@ -2057,18 +2094,7 @@ function buildApplyStatements(co, maps, opts) {
 
   // Every open job page reads its jobs and their rows again on the next
   // stamp it sees, and so takes the new names without a reload.
-  const stamp = Number.isFinite(o.now) ? Math.trunc(o.now) : Date.now();
-  for (const d of JOB_DIVISIONS) {
-    if (!has(d)) continue;
-    stmts.push({
-      label: `${d}.job_index_stamp`,
-      text: `
-        WITH u AS (UPDATE app_data SET value = jsonb_set(value, '{_ts}', to_jsonb($2::bigint)), updated_at = NOW()
-                   WHERE key = $1 AND jsonb_typeof(value) = 'object' RETURNING 1)
-        SELECT COUNT(*)::int AS n FROM u`,
-      params: [scoped(co, DIVISIONS[d].jobIndex), String(stamp)],
-    });
-  }
+  stmts.push(...stampStatements(co, JOB_DIVISIONS.filter(has), o.now));
 
   return stmts;
 }
@@ -2114,6 +2140,502 @@ function originalsFromRows(rows) {
   return out;
 }
 
+// ── Tying past hours of a generic name to machines, job by job ──────────────
+// Before the register, several machines were entered under one generic name
+// ("Pickup", "Lowboy", "Tri Axle Dump"), so their past hours cannot be renamed
+// as one machine. A foreman knows which machine was on which job: the admin
+// picks, for each job a generic name was logged on, the register machine it
+// was (equipment_tie_picks, saved pick by pick while the calls are made), and
+// applying the picks moves that job's entries under the name onto the
+// machine: its daily rows, its Trucking-tab hauls (the tab and its table) and
+// its timesheets. A job left unpicked keeps the generic name. Costs do not
+// change: each row keeps its own rate.
+//
+// A tie is a batch (kind 'tie') like a rename, undone newest first from what
+// it backed up; it leaves a job-scoped alias (equipment_job_aliases) so a tab
+// still open with the generic name on that job saves the machine instead.
+
+const TIE_DIVISIONS = JOB_DIVISIONS;
+const MAX_JOB_ID = 200;
+
+// m: one division's ties — k: the old name normalised, j: the job, v: the
+// machine, name: the old name as entered.
+const tieWith = param => `m AS (SELECT x ->> 'k' AS k, x ->> 'j' AS j, x ->> 'v' AS v, x ->> 'name' AS name
+                               FROM jsonb_array_elements(${param}::jsonb) AS x)`;
+// The machine a name on a job is tied to, or NULL.
+const tieLook = (nameExpr, jobExpr) => `(SELECT m.v FROM m WHERE m.k = ${sqlNorm(nameExpr)} AND m.j = COALESCE(${jobExpr}, '') LIMIT 1)`;
+
+/**
+ * What can be tied, for the divisions given (job divisions only): each name
+ * the daily rows and Trucking tabs carry that is not a register machine, job
+ * by job — its dates, days, rows, hours, hauls and who logged it — with the
+ * pick made for each job and the jobs tied already. `machines` are the
+ * register's, to pick from.
+ */
+async function readTieCandidates(sql, co, divisions) {
+  const divs = (divisions || []).filter(d => TIE_DIVISIONS.includes(d));
+  const units = await sql`
+    SELECT name, type, make, model, home_division, status FROM equipment_units
+    WHERE company_code = ${co} ORDER BY name`;
+  const register = new Set(units.map(u => normName(u.name)));
+  const out = { machines: units.map(u => ({ name: u.name, type: u.type || '', make: u.make || '', model: u.model || '',
+    home: u.home_division || '', gone: GONE_STATUS.test(u.status || '') })), divisions: {} };
+  if (!divs.length) return out;
+
+  const daily = await sql(`
+    SELECT division, ${sqlNorm('equipment')} AS k, MIN(equipment) AS name, COALESCE(project_id, '') AS j,
+           MIN(date)::text AS first, MAX(date)::text AS last, COUNT(DISTINCT date)::int AS days,
+           COUNT(*)::int AS rows, COALESCE(SUM(equip_hours), 0)::float8 AS hours,
+           (array_agg(DISTINCT btrim(employee)) FILTER (WHERE btrim(COALESCE(employee, '')) <> ''))[1:8] AS people
+    FROM   daily_tracking
+    WHERE  company_code = $1 AND division = ANY($2::text[]) AND btrim(COALESCE(equipment, '')) <> ''
+    GROUP  BY 1, 2, 4`, [co, divs]);
+  const hauls = await sql(`
+    SELECT division, ${sqlNorm('truck_type')} AS k, MIN(truck_type) AS name, COALESCE(project_id, '') AS j,
+           MIN(date)::text AS first, MAX(date)::text AS last, COUNT(DISTINCT date)::int AS days,
+           COUNT(*)::int AS hauls, COALESCE(SUM(loads), 0)::float8 AS loads, COALESCE(SUM(hours), 0)::float8 AS hours,
+           (array_agg(DISTINCT btrim(driver)) FILTER (WHERE btrim(COALESCE(driver, '')) <> ''))[1:8] AS people
+    FROM   trucking_entries
+    WHERE  company_code = $1 AND division = ANY($2::text[]) AND btrim(COALESCE(truck_type, '')) <> ''
+    GROUP  BY 1, 2, 4`, [co, divs]);
+  const tied = await sql`
+    SELECT division, job_id, old_norm, old_name, new_name, batch_id::text AS batch_id
+    FROM   equipment_job_aliases WHERE company_code = ${co} AND division = ANY(${divs})`;
+  const picks = await sql`
+    SELECT division, old_norm, job_id, old_name, to_name FROM equipment_tie_picks
+    WHERE  company_code = ${co} AND division = ANY(${divs})`;
+
+  const by = {};
+  for (const d of divs) by[d] = new Map();
+  const group = (d, k, name) => {
+    let g = by[d].get(k);
+    if (!g) { g = { k, name, rows: 0, hours: 0, hauls: 0, loads: 0, jobs: new Map() }; by[d].set(k, g); }
+    return g;
+  };
+  const job = (g, j) => {
+    let e = g.jobs.get(j);
+    if (!e) {
+      e = { job: j, label: '', first: null, last: null, days: 0, rows: 0, hours: 0, hauls: 0, loads: 0, truckHours: 0,
+        people: [], pick: null, tied: null, tiedBatch: null };
+      g.jobs.set(j, e);
+    }
+    return e;
+  };
+  const span = (e, r) => {
+    if (r.first && (!e.first || r.first < e.first)) e.first = r.first;
+    if (r.last && (!e.last || r.last > e.last)) e.last = r.last;
+    e.days = Math.max(e.days, r.days || 0);
+    for (const p of r.people || []) if (p && !e.people.includes(p) && e.people.length < 8) e.people.push(p);
+  };
+  for (const r of daily) {
+    if (!by[r.division] || !r.k || register.has(r.k)) continue;
+    const g = group(r.division, r.k, r.name);
+    const e = job(g, r.j);
+    e.rows += r.rows; e.hours += Number(r.hours) || 0;
+    g.rows += r.rows; g.hours += Number(r.hours) || 0;
+    span(e, r);
+  }
+  for (const r of hauls) {
+    if (!by[r.division] || !r.k || register.has(r.k)) continue;
+    const g = group(r.division, r.k, r.name);
+    const e = job(g, r.j);
+    e.hauls += r.hauls; e.loads += Number(r.loads) || 0; e.truckHours += Number(r.hours) || 0;
+    g.hauls += r.hauls; g.loads += Number(r.loads) || 0;
+    span(e, r);
+  }
+  for (const t of tied) {
+    const g = group(t.division, t.old_norm, t.old_name);
+    const e = job(g, t.job_id);
+    e.tied = t.new_name; e.tiedBatch = t.batch_id;
+  }
+  for (const p of picks) {
+    const g = group(p.division, p.old_norm, p.old_name);
+    job(g, p.job_id).pick = p.to_name;
+  }
+
+  // The jobs' names, from their records.
+  const ids = {};
+  for (const d of divs) ids[d] = new Set([...by[d].values()].flatMap(g => [...g.jobs.keys()]).filter(Boolean));
+  const keys = divs.flatMap(d => [...ids[d]].map(j => scoped(co, DIVISIONS[d].jobPrefix + j)));
+  const labels = new Map();
+  if (keys.length) {
+    const recs = await sql`
+      SELECT key, value ->> 'project-name' AS pn, value ->> 'name' AS nm,
+             COALESCE(value ->> 'job-number', value ->> 'job_number') AS num
+      FROM   app_data WHERE key = ANY(${keys}) AND jsonb_typeof(value) = 'object'`;
+    for (const r of recs) {
+      const name = String(r.pn || r.nm || '').trim();
+      const num = String(r.num || '').trim();
+      labels.set(r.key, name ? (num ? `${name} · ${num}` : name) : (num || ''));
+    }
+  }
+  const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+  for (const d of divs) {
+    out.divisions[d] = [...by[d].values()].map(g => ({
+      k: g.k, name: g.name, rows: g.rows, hours: r2(g.hours), hauls: g.hauls, loads: r2(g.loads),
+      jobs: [...g.jobs.values()].map(e => ({
+        ...e, hours: r2(e.hours), loads: r2(e.loads), truckHours: r2(e.truckHours),
+        label: e.job ? (labels.get(scoped(co, DIVISIONS[d].jobPrefix + e.job)) || '') : '',
+      })).sort((a, b) => (b.hours + b.truckHours) - (a.hours + a.truckHours) || String(a.first || '').localeCompare(String(b.first || ''))),
+    })).sort((a, b) => (b.hours - a.hours) || a.name.localeCompare(b.name));
+  }
+  return out;
+}
+
+/**
+ * One pick saved (or cleared, with no `to`): the machine `name` on `job` was,
+ * in `division`. Answers { ok, pick } or { ok: false, error }.
+ */
+async function saveTiePick(sql, co, p, by) {
+  const d = p && p.division;
+  if (!TIE_DIVISIONS.includes(d)) return { ok: false, error: 'Pick a job division.' };
+  const name = cellText(p.name);
+  const k = normName(name);
+  if (!k || name.length > 255) return { ok: false, error: 'Which name?' };
+  const job = typeof p.job === 'string' ? p.job.trim() : '';
+  if (job.length > MAX_JOB_ID) return { ok: false, error: 'Which job?' };
+  const to = cellText(p.to);
+  if (to.length > MAX_NAME) return { ok: false, error: 'That machine name is too long.' };
+  if (!to) {
+    await sql`DELETE FROM equipment_tie_picks WHERE company_code = ${co} AND division = ${d} AND old_norm = ${k} AND job_id = ${job}`;
+    return { ok: true, pick: { division: d, k, job, to: null } };
+  }
+  await sql`
+    INSERT INTO equipment_tie_picks (company_code, division, old_norm, job_id, old_name, to_name, updated_by, updated_at)
+    VALUES (${co}, ${d}, ${k}, ${job}, ${name}, ${to}, ${by || null}, NOW())
+    ON CONFLICT (company_code, division, old_norm, job_id)
+    DO UPDATE SET to_name = EXCLUDED.to_name, old_name = EXCLUDED.old_name, updated_by = EXCLUDED.updated_by, updated_at = NOW()`;
+  return { ok: true, pick: { division: d, k, job, to } };
+}
+
+/**
+ * The picks of `divisions` that can be applied now, by division
+ * ({ d: [{ k, j, v, name }] }), and those that cannot, with why: a machine
+ * not in the register yet, a job tied already, a name picked for itself.
+ */
+async function planTies(sql, co, divisions) {
+  const divs = (divisions || []).filter(d => TIE_DIVISIONS.includes(d));
+  const ties = {}, skipped = [];
+  if (!divs.length) return { ties, skipped };
+  const units = await sql`SELECT name FROM equipment_units WHERE company_code = ${co}`;
+  const register = new Map(units.map(u => [normName(u.name), u.name]));
+  const picks = await sql`
+    SELECT division, old_norm, job_id, old_name, to_name FROM equipment_tie_picks
+    WHERE  company_code = ${co} AND division = ANY(${divs})
+    ORDER  BY division, old_norm, job_id`;
+  const tied = await sql`
+    SELECT division, job_id, old_norm, new_name FROM equipment_job_aliases
+    WHERE  company_code = ${co} AND division = ANY(${divs})`;
+  const done = new Map(tied.map(t => [`${t.division}|${t.old_norm}|${t.job_id}`, t.new_name]));
+  for (const p of picks) {
+    const why = msg => skipped.push({ division: p.division, name: p.old_name, job: p.job_id, to: p.to_name, why: msg });
+    const v = register.get(normName(p.to_name));
+    const was = done.get(`${p.division}|${p.old_norm}|${p.job_id}`);
+    if (was != null) { why(`already tied to ${was}. Undo that tie in History to change it.`); continue; }
+    if (!v) { why(`${p.to_name} is not in the register yet. Apply the sheet first.`); continue; }
+    if (normName(v) === p.old_norm) { why('that is the same name.'); continue; }
+    // A register machine's own entries are never moved onto another machine.
+    if (register.has(p.old_norm)) { why(`${register.get(p.old_norm)} is a machine in the register. Change its name in the sheet.`); continue; }
+    (ties[p.division] || (ties[p.division] = [])).push({ k: p.old_norm, j: p.job_id, v, name: p.old_name });
+  }
+  return { ties, skipped };
+}
+
+// The lock, and the check that no batch landed since the page read.
+function lockStatements(co, expectLastBatchId) {
+  return [
+    { label: 'lock', text: `SELECT pg_advisory_xact_lock(hashtext('equipment-rename:' || $1::text)) IS NULL AS n`, params: [co] },
+    {
+      label: 'unchanged',
+      text: `SELECT CASE WHEN (SELECT MAX(id)::text FROM equipment_rename_batches WHERE company_code = $1) IS DISTINCT FROM $2::text
+                         THEN ${refuse('another rename landed since this one was checked')} ELSE 0 END AS n`,
+      params: [co, expectLastBatchId == null ? null : String(expectLastBatchId)],
+    },
+  ];
+}
+
+// Every open job page of the divisions reads its jobs and rows again.
+function stampStatements(co, divisions, now) {
+  const stamp = Number.isFinite(now) ? Math.trunc(now) : Date.now();
+  return divisions.filter(d => DIVISIONS[d] && DIVISIONS[d].jobIndex).map(d => ({
+    label: `${d}.job_index_stamp`,
+    text: `
+      WITH u AS (UPDATE app_data SET value = jsonb_set(value, '{_ts}', to_jsonb($2::bigint)), updated_at = NOW()
+                 WHERE key = $1 AND jsonb_typeof(value) = 'object' RETURNING 1)
+      SELECT COUNT(*)::int AS n FROM u`,
+    params: [scoped(co, DIVISIONS[d].jobIndex), String(stamp)],
+  }));
+}
+
+/**
+ * The statements that apply `ties` ({ d: [{ k, j, v, name }] }) as one batch:
+ * the job's entries under the name moved onto the machine, the job aliases
+ * left, the picks applied cleared. The statement labelled 'batch' answers the
+ * batch's id.
+ */
+function buildTieStatements(co, ties, opts) {
+  const o = opts || {};
+  const divs = TIE_DIVISIONS.filter(d => ties[d] && ties[d].length);
+  const stmts = [...lockStatements(co, o.expectLastBatchId)];
+  stmts.push({
+    label: 'batch',
+    text: `INSERT INTO equipment_rename_batches (company_code, kind, divisions, maps, ties, applied_by)
+           VALUES ($1, 'tie', $2::jsonb, '{}'::jsonb, $3::jsonb, $4) RETURNING id::text AS n`,
+    params: [co, JSON.stringify(divs), JSON.stringify(ties), o.appliedBy || null],
+  });
+  for (const d of divs) {
+    const T = JSON.stringify(ties[d].map(t => ({ k: t.k, j: t.j, v: t.v, name: t.name })));
+    const L = DIVISIONS[d];
+    stmts.push(...placeStatements(co, {
+      label: `${d}.tie.daily_rows`, table: 'daily_tracking', alias: 't', source: 'daily_tracking.equipment',
+      rowKey: 't.id', before: `jsonb_build_object('equipment', t.equipment)`,
+      withSql: tieWith('$3'), from: 'm',
+      set: 'equipment = m.v, updated_at = NOW()',
+      where: `t.company_code = $1 AND t.division = $2 AND ${N('t.equipment')} = m.k AND COALESCE(t.project_id, '') = m.j`,
+      params: [co, d, T],
+    }));
+    stmts.push(...placeStatements(co, {
+      label: `${d}.tie.trucking_table`, table: 'trucking_entries', alias: 't', source: 'trucking_entries.truck_type',
+      rowKey: 't.id', before: `jsonb_build_object('truck_type', t.truck_type)`,
+      withSql: tieWith('$3'), from: 'm',
+      set: 'truck_type = m.v, updated_at = NOW()',
+      where: `t.company_code = $1 AND t.division = $2 AND ${N('t.truck_type')} = m.k AND COALESCE(t.project_id, '') = m.j`,
+      params: [co, d, T],
+    }));
+    const hit = e => `CASE WHEN jsonb_typeof(${e}) = 'object' THEN ${tieLook(`${e} ->> 'truck_type'`, `${e} ->> 'project_id'`)} END`;
+    stmts.push(...placeStatements(co, {
+      label: `${d}.tie.trucking_tab`, table: 'app_data', alias: 'a', source: 'app_data', rowKey: 'a.key', before: 'a.value',
+      withSql: tieWith('$2'),
+      set: `value = (SELECT jsonb_agg(CASE WHEN ${hit('x.e')} IS NULL THEN x.e ELSE jsonb_set(x.e, '{truck_type}', to_jsonb(${hit('x.e')})) END ORDER BY x.o)
+                     FROM jsonb_array_elements(a.value) WITH ORDINALITY AS x(e, o)), updated_at = NOW()`,
+      where: `a.key = $1 AND jsonb_typeof(a.value) = 'array'
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(a.value) AS y(e) WHERE ${hit('y.e')} IS NOT NULL)`,
+      params: [scoped(co, L.truckingKey), T],
+    }));
+    // Timesheets: the machines and the truck of an entry on the job, and the
+    // split rows posting to the job (a row's own dest, or the entry's).
+    const usedHit = e => `CASE WHEN jsonb_typeof(${e}) = 'object' THEN ${tieLook(`${e} ->> 'name'`, 't.job_id')} END`;
+    stmts.push(...placeStatements(co, {
+      label: `${d}.tie.timesheet_machines`, table: 'timesheet_entries', alias: 't', source: 'timesheet_entries.equipment_used',
+      rowKey: 't.id', before: `jsonb_build_object('equipment_used', t.equipment_used)`,
+      withSql: tieWith('$3'),
+      set: `equipment_used = (SELECT jsonb_agg(CASE WHEN ${usedHit('x.e')} IS NULL THEN x.e ELSE jsonb_set(x.e, '{name}', to_jsonb(${usedHit('x.e')})) END ORDER BY x.o)
+                              FROM jsonb_array_elements(t.equipment_used) WITH ORDINALITY AS x(e, o))`,
+      where: `t.company_code = $1 AND t.division = $2 AND jsonb_typeof(t.equipment_used) = 'array'
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.equipment_used) AS y(e) WHERE ${usedHit('y.e')} IS NOT NULL)`,
+      params: [co, d, T],
+    }));
+    stmts.push(...placeStatements(co, {
+      label: `${d}.tie.timesheet_truck`, table: 'timesheet_entries', alias: 't', source: 'timesheet_entries.truck_unit',
+      rowKey: 't.id', before: `jsonb_build_object('truck_unit', t.truck_unit)`,
+      withSql: tieWith('$3'),
+      set: `truck_unit = ${tieLook('t.truck_unit', 't.job_id')}`,
+      where: `t.company_code = $1 AND t.division = $2 AND t.truck_unit IS NOT NULL AND ${tieLook('t.truck_unit', 't.job_id')} IS NOT NULL`,
+      params: [co, d, T],
+    }));
+    const splitHit = e => `CASE WHEN jsonb_typeof(${e}) = 'object' AND COALESCE(${e} -> 'dest' ->> 'division', t.division) = $2
+                                THEN ${tieLook(`${e} ->> 'equipment'`, `COALESCE(${e} -> 'dest' ->> 'job_id', t.job_id)`)} END`;
+    stmts.push(...placeStatements(co, {
+      label: `${d}.tie.timesheet_splits`, table: 'timesheet_entries', alias: 't', source: 'timesheet_entries.proposed_split',
+      rowKey: 't.id', before: `jsonb_build_object('proposed_split', t.proposed_split)`,
+      withSql: tieWith('$3'),
+      set: `proposed_split = (SELECT jsonb_agg(CASE WHEN ${splitHit('x.e')} IS NULL THEN x.e ELSE jsonb_set(x.e, '{equipment}', to_jsonb(${splitHit('x.e')})) END ORDER BY x.o)
+                              FROM jsonb_array_elements(t.proposed_split) WITH ORDINALITY AS x(e, o))`,
+      where: `t.company_code = $1 AND jsonb_typeof(t.proposed_split) = 'array'
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.proposed_split) AS y(e) WHERE ${splitHit('y.e')} IS NOT NULL)`,
+      params: [co, d, T],
+    }));
+    stmts.push({
+      label: `${d}.tie.aliases`,
+      text: `
+        WITH u AS (
+          INSERT INTO equipment_job_aliases (company_code, division, job_id, old_norm, old_name, new_name, batch_id)
+          SELECT $1, $2, x ->> 'j', x ->> 'k', x ->> 'name', x ->> 'v', ${BATCH_ID}
+          FROM   jsonb_array_elements($3::jsonb) AS x
+          ON CONFLICT (company_code, division, job_id, old_norm)
+          DO UPDATE SET old_name = EXCLUDED.old_name, new_name = EXCLUDED.new_name, batch_id = EXCLUDED.batch_id, created_at = NOW()
+          RETURNING 1)
+        SELECT COUNT(*)::int AS n FROM u`,
+      params: [co, d, T],
+    });
+    stmts.push({
+      label: `${d}.tie.picks_applied`,
+      text: `
+        WITH u AS (DELETE FROM equipment_tie_picks p USING jsonb_array_elements($3::jsonb) AS x
+                   WHERE p.company_code = $1 AND p.division = $2 AND p.old_norm = x ->> 'k' AND p.job_id = x ->> 'j' RETURNING 1)
+        SELECT COUNT(*)::int AS n FROM u`,
+      params: [co, d, T],
+    });
+  }
+  stmts.push(...stampStatements(co, divs, o.now));
+  return stmts;
+}
+
+/**
+ * The statements that take tie batch `b` ({ id, ties }) back: each entry it
+ * moved, and that still names the machine, goes back to the generic name; its
+ * job aliases go; its picks come back to be changed. Edits made since are
+ * kept. Recorded as an undo batch.
+ */
+function buildTieUndoStatements(co, b, opts) {
+  const o = opts || {};
+  const ties = (b && b.ties) || {};
+  const divs = TIE_DIVISIONS.filter(d => Array.isArray(ties[d]) && ties[d].length);
+  const X = String(b.id);
+  const stmts = [...lockStatements(co, o.expectLastBatchId)];
+  stmts.push({
+    label: 'batch',
+    text: `INSERT INTO equipment_rename_batches (company_code, kind, divisions, maps, ties, undoes, applied_by)
+           VALUES ($1, 'undo', $2::jsonb, '{}'::jsonb, $3::jsonb, $4::bigint, $5) RETURNING id::text AS n`,
+    params: [co, JSON.stringify(divs), JSON.stringify(ties), X, o.appliedBy || null],
+  });
+  const bk = (source, p) => `bk.batch_id = ${p}::bigint AND bk.company_code = t.company_code AND bk.source = '${source}' AND bk.row_key = t.id::text`;
+  for (const d of divs) {
+    const T = JSON.stringify(ties[d].map(t => ({ k: t.k, j: t.j, v: t.v, name: t.name })));
+    const L = DIVISIONS[d];
+    stmts.push(...placeStatements(co, {
+      label: `${d}.untie.daily_rows`, table: 'daily_tracking', alias: 't', source: 'daily_tracking.equipment',
+      rowKey: 't.id', before: `jsonb_build_object('equipment', t.equipment)`,
+      withSql: tieWith('$3'), from: 'equipment_rename_backup bk, m',
+      set: `equipment = bk.before ->> 'equipment', updated_at = NOW()`,
+      where: `t.company_code = $1 AND t.division = $2 AND ${bk('daily_tracking.equipment', '$4')}
+              AND m.k = ${N(`bk.before ->> 'equipment'`)} AND m.j = COALESCE(t.project_id, '') AND ${N('t.equipment')} = ${N('m.v')}`,
+      params: [co, d, T, X],
+    }));
+    stmts.push(...placeStatements(co, {
+      label: `${d}.untie.trucking_table`, table: 'trucking_entries', alias: 't', source: 'trucking_entries.truck_type',
+      rowKey: 't.id', before: `jsonb_build_object('truck_type', t.truck_type)`,
+      withSql: tieWith('$3'), from: 'equipment_rename_backup bk, m',
+      set: `truck_type = bk.before ->> 'truck_type', updated_at = NOW()`,
+      where: `t.company_code = $1 AND t.division = $2 AND ${bk('trucking_entries.truck_type', '$4')}
+              AND m.k = ${N(`bk.before ->> 'truck_type'`)} AND m.j = COALESCE(t.project_id, '') AND ${N('t.truck_type')} = ${N('m.v')}`,
+      params: [co, d, T, X],
+    }));
+    // The tab: each entry by its id, back to the name the backup holds for
+    // it, while it still names the machine its tie gave it.
+    const back = e => `(SELECT bt.tt FROM bt, m WHERE jsonb_typeof(${e}) = 'object' AND bt.id = ${e} ->> 'id'
+                          AND m.k = ${N('bt.tt')} AND m.j = bt.pj AND ${N(`${e} ->> 'truck_type'`)} = ${N('m.v')} LIMIT 1)`;
+    stmts.push(...placeStatements(co, {
+      label: `${d}.untie.trucking_tab`, table: 'app_data', alias: 'a', source: 'app_data', rowKey: 'a.key', before: 'a.value',
+      withSql: `${tieWith('$2')},
+        bt AS (SELECT be ->> 'id' AS id, be ->> 'truck_type' AS tt, COALESCE(be ->> 'project_id', '') AS pj
+               FROM   equipment_rename_backup bk0,
+                      jsonb_array_elements(CASE WHEN jsonb_typeof(bk0.before) = 'array' THEN bk0.before ELSE '[]'::jsonb END) AS be
+               WHERE  bk0.batch_id = $3::bigint AND bk0.source = 'app_data' AND bk0.row_key = $1 AND jsonb_typeof(be) = 'object')`,
+      set: `value = (SELECT jsonb_agg(CASE WHEN ${back('x.e')} IS NULL THEN x.e ELSE jsonb_set(x.e, '{truck_type}', to_jsonb(${back('x.e')})) END ORDER BY x.o)
+                     FROM jsonb_array_elements(a.value) WITH ORDINALITY AS x(e, o)), updated_at = NOW()`,
+      where: `a.key = $1 AND jsonb_typeof(a.value) = 'array'
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(a.value) AS y(e) WHERE ${back('y.e')} IS NOT NULL)`,
+      params: [scoped(co, L.truckingKey), T, X],
+    }));
+    // Timesheets: an element that names the tie's machine goes back to what
+    // the backup holds at the same place, where that was the generic name.
+    const at = (col, o, field) => `(bk.before -> '${col}' -> ((${o}) - 1)::int ->> '${field}')`;
+    const usedBack = (e, o) => `(SELECT ${at('equipment_used', o, 'name')} FROM m
+                                 WHERE jsonb_typeof(${e}) = 'object' AND m.j = COALESCE(t.job_id, '')
+                                   AND ${N(`${e} ->> 'name'`)} = ${N('m.v')} AND ${N(at('equipment_used', o, 'name'))} = m.k LIMIT 1)`;
+    stmts.push(...placeStatements(co, {
+      label: `${d}.untie.timesheet_machines`, table: 'timesheet_entries', alias: 't', source: 'timesheet_entries.equipment_used',
+      rowKey: 't.id', before: `jsonb_build_object('equipment_used', t.equipment_used)`,
+      withSql: tieWith('$3'), from: 'equipment_rename_backup bk',
+      set: `equipment_used = (SELECT jsonb_agg(CASE WHEN ${usedBack('x.e', 'x.o')} IS NULL THEN x.e
+                                                    ELSE jsonb_set(x.e, '{name}', to_jsonb(${usedBack('x.e', 'x.o')})) END ORDER BY x.o)
+                              FROM jsonb_array_elements(t.equipment_used) WITH ORDINALITY AS x(e, o))`,
+      where: `t.company_code = $1 AND t.division = $2 AND ${bk('timesheet_entries.equipment_used', '$4')} AND jsonb_typeof(t.equipment_used) = 'array'
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.equipment_used) WITH ORDINALITY AS y(e, o) WHERE ${usedBack('y.e', 'y.o')} IS NOT NULL)`,
+      params: [co, d, T, X],
+    }));
+    const truckBack = `(SELECT bk.before ->> 'truck_unit' FROM m WHERE m.j = COALESCE(t.job_id, '') AND ${N('t.truck_unit')} = ${N('m.v')}
+                          AND m.k = ${N(`bk.before ->> 'truck_unit'`)} LIMIT 1)`;
+    stmts.push(...placeStatements(co, {
+      label: `${d}.untie.timesheet_truck`, table: 'timesheet_entries', alias: 't', source: 'timesheet_entries.truck_unit',
+      rowKey: 't.id', before: `jsonb_build_object('truck_unit', t.truck_unit)`,
+      withSql: tieWith('$3'), from: 'equipment_rename_backup bk',
+      set: `truck_unit = ${truckBack}`,
+      where: `t.company_code = $1 AND t.division = $2 AND ${bk('timesheet_entries.truck_unit', '$4')} AND ${truckBack} IS NOT NULL`,
+      params: [co, d, T, X],
+    }));
+    const splitBack = (e, o) => `(SELECT ${at('proposed_split', o, 'equipment')} FROM m
+                                  WHERE jsonb_typeof(${e}) = 'object' AND COALESCE(${e} -> 'dest' ->> 'division', t.division) = $2
+                                    AND m.j = COALESCE(${e} -> 'dest' ->> 'job_id', t.job_id, '') AND ${N(`${e} ->> 'equipment'`)} = ${N('m.v')}
+                                    AND ${N(at('proposed_split', o, 'equipment'))} = m.k LIMIT 1)`;
+    stmts.push(...placeStatements(co, {
+      label: `${d}.untie.timesheet_splits`, table: 'timesheet_entries', alias: 't', source: 'timesheet_entries.proposed_split',
+      rowKey: 't.id', before: `jsonb_build_object('proposed_split', t.proposed_split)`,
+      withSql: tieWith('$3'), from: 'equipment_rename_backup bk',
+      set: `proposed_split = (SELECT jsonb_agg(CASE WHEN ${splitBack('x.e', 'x.o')} IS NULL THEN x.e
+                                                    ELSE jsonb_set(x.e, '{equipment}', to_jsonb(${splitBack('x.e', 'x.o')})) END ORDER BY x.o)
+                              FROM jsonb_array_elements(t.proposed_split) WITH ORDINALITY AS x(e, o))`,
+      where: `t.company_code = $1 AND ${bk('timesheet_entries.proposed_split', '$4')} AND jsonb_typeof(t.proposed_split) = 'array'
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.proposed_split) WITH ORDINALITY AS y(e, o) WHERE ${splitBack('y.e', 'y.o')} IS NOT NULL)`,
+      params: [co, d, T, X],
+    }));
+    stmts.push({
+      label: `${d}.untie.aliases`,
+      text: `WITH u AS (DELETE FROM equipment_job_aliases WHERE company_code = $1 AND division = $2 AND batch_id = $3::bigint RETURNING 1)
+             SELECT COUNT(*)::int AS n FROM u`,
+      params: [co, d, X],
+    });
+    stmts.push({
+      label: `${d}.untie.picks_back`,
+      text: `
+        WITH u AS (
+          INSERT INTO equipment_tie_picks (company_code, division, old_norm, job_id, old_name, to_name, updated_by, updated_at)
+          SELECT $1, $2, x ->> 'k', x ->> 'j', x ->> 'name', x ->> 'v', $4, NOW() FROM jsonb_array_elements($3::jsonb) AS x
+          ON CONFLICT (company_code, division, old_norm, job_id) DO NOTHING
+          RETURNING 1)
+        SELECT COUNT(*)::int AS n FROM u`,
+      params: [co, d, T, o.appliedBy || null],
+    });
+  }
+  stmts.push({
+    label: 'undone',
+    text: `WITH u AS (UPDATE equipment_rename_batches SET undone_by = ${BATCH_ID}
+                      WHERE company_code = $1 AND id = $2::bigint AND undone_by IS NULL RETURNING 1)
+           SELECT CASE WHEN COUNT(*) = 1 THEN 1 ELSE ${refuse('that rename was already undone')} END AS n FROM u`,
+    params: [co, X],
+  });
+  stmts.push(...stampStatements(co, divs, o.now));
+  return stmts;
+}
+
+/**
+ * The job aliases of a company: { div: { job: { old name normalised → machine } } }.
+ * A read that fails answers {} and says so in the log: the save goes on.
+ */
+async function loadJobAliases(sql, companyCode) {
+  const out = {};
+  try {
+    const rows = await sql`
+      SELECT division, job_id, old_norm, new_name FROM equipment_job_aliases WHERE company_code = ${companyCode}
+    `;
+    for (const r of rows) {
+      const dm = out[r.division] || (out[r.division] = {});
+      const jm = dm[r.job_id] || (dm[r.job_id] = {});
+      jm[r.old_norm] = r.new_name;
+    }
+  } catch (err) {
+    console.error('[equipment-rename] job alias read failed (save goes on untranslated):', err.message);
+  }
+  return out;
+}
+
+// Records each naming one machine in `field`, renamed by the job each is on:
+// `job` is the job id of them all, or { field } the job's field on each.
+function translateRecordsByJob(records, jobMaps, field, job) {
+  if (!Array.isArray(records) || !jobMaps || !Object.keys(jobMaps).length) return records;
+  let changed = false;
+  const out = records.map(r => {
+    if (!r || typeof r !== 'object' || typeof r[field] !== 'string' || !r[field]) return r;
+    const j = typeof job === 'string' ? job : String((job && r[job.field]) || '');
+    const to = jobMaps[j] ? jobMaps[j][normName(r[field])] : undefined;
+    if (to === undefined || to === r[field]) return r;
+    changed = true;
+    return { ...r, [field]: to };
+  });
+  return changed ? out : records;
+}
+
 module.exports = {
   DIVISIONS, DIVISION_KEYS, JOB_DIVISIONS, LATER_DIVISIONS, SHEET_DIVISIONS, TRUCK_NAME_RES, PICKUP_RE, MAX_NAME,
   SCHEDULER_ASSIGN_KEY, SCHEDULER_CREWS_KEY,
@@ -2127,4 +2649,6 @@ module.exports = {
   readHolding, checkFuelTrucks, buildApplyStatements, unitsFromRows, originalsFromRows,
   GONE_STATUS, homeDivisionKey, installTargets, installList, planInstall, rulesFromBatches, loadInstallRules,
   enforceInstall, uninstallList,
+  TIE_DIVISIONS, readTieCandidates, saveTiePick, planTies, buildTieStatements, buildTieUndoStatements,
+  loadJobAliases, translateRecordsByJob,
 };

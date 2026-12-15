@@ -14,7 +14,19 @@
  *   POST { action:'undo',    batchId }
  *                             → a rename renamed back: the newest one still
  *                               standing (`undoable`), so renames come off
- *                               newest first
+ *                               newest first. A tie is undone the same way.
+ *
+ * Tying past hours to machines, job by job (job divisions only):
+ *   POST { action:'ties' }    → { ok, lastBatchId, machines, divisions: { d: [names] } }:
+ *                               each name entries carry that is not a register
+ *                               machine, job by job, with the pick made and
+ *                               the jobs tied already
+ *   POST { action:'pick', division, name, job, to }
+ *                             → one pick saved (no `to`: cleared)
+ *   POST { action:'applyTies', divisions, expectLastBatchId }
+ *                             → the picks applied as one tie batch: each job's
+ *                               daily rows, Trucking-tab hauls and timesheets
+ *                               under the name moved onto its machine
  *
  * `rows` are the register's rows as the page read them from the sheet (see
  * cleanRow in api/lib/equipment-rename.js for the fields). `divisions` are the
@@ -202,7 +214,7 @@ module.exports = async (req, res) => {
     try {
       const batches = await sql`
         SELECT id::text AS id, kind, divisions, maps, counts, undoes::text AS undoes, undone_by::text AS undone_by,
-               applied_by, applied_at,
+               applied_by, applied_at, ties,
                (SELECT jsonb_object_agg(l.k, jsonb_build_object(
                          'installed', jsonb_array_length(COALESCE(l.v -> 'installed', '[]'::jsonb)),
                          'added', jsonb_array_length(COALESCE(l.v -> 'added', '[]'::jsonb)),
@@ -217,7 +229,7 @@ module.exports = async (req, res) => {
       const newest = batches[0] || null;
       const undoable = await sql`
         SELECT id::text AS id FROM equipment_rename_batches
-        WHERE  company_code = ${co} AND kind = 'rename' AND undone_by IS NULL
+        WHERE  company_code = ${co} AND kind IN ('rename', 'tie') AND undone_by IS NULL
         ORDER  BY equipment_rename_batches.id DESC LIMIT 1
       `;
       const history = batches.map(b => ({
@@ -225,6 +237,8 @@ module.exports = async (req, res) => {
         undoes: b.undoes, undoneBy: b.undone_by, counts: b.counts || {},
         renamed: Object.fromEntries(Object.entries(b.maps || {}).map(([d, m]) => [d, Object.keys(m || {}).length])),
         lists: b.listed || {},
+        ties: Object.fromEntries(Object.entries(b.ties && typeof b.ties === 'object' ? b.ties : {})
+          .map(([d, a]) => [d, Array.isArray(a) ? a.length : 0])),
       }));
       return res.json({
         ok: true,
@@ -312,14 +326,24 @@ module.exports = async (req, res) => {
         SELECT id::text AS id, kind, divisions, maps, originals, lists, undone_by::text AS undone_by,
                (SELECT MAX(id)::text FROM equipment_rename_batches WHERE company_code = ${co}) AS newest,
                (SELECT MAX(id)::text FROM equipment_rename_batches
-                WHERE company_code = ${co} AND kind = 'rename' AND undone_by IS NULL) AS standing
+                WHERE company_code = ${co} AND kind IN ('rename', 'tie') AND undone_by IS NULL) AS standing,
+               ties
         FROM   equipment_rename_batches WHERE company_code = ${co} AND id = ${batchId}::bigint
       `;
       const b = rows[0];
       if (!b) return res.status(404).json({ ok: false, error: 'No such rename.' });
-      if (b.kind !== 'rename') return res.status(400).json({ ok: false, error: 'An undo cannot be undone. Apply the sheet again instead.' });
+      if (b.kind !== 'rename' && b.kind !== 'tie') return res.status(400).json({ ok: false, error: 'An undo cannot be undone. Apply the sheet again instead.' });
       if (b.undone_by) return res.status(409).json({ ok: false, stale: true, error: 'That rename was already undone.' });
-      if (b.standing !== b.id) return res.status(409).json({ ok: false, stale: true, error: 'Undo the newer renames first: renames come off newest first.' });
+      if (b.standing !== b.id) return res.status(409).json({ ok: false, stale: true, error: 'Undo the newer changes first: they come off newest first.' });
+      if (b.kind === 'tie') {
+        const ties = b.ties && typeof b.ties === 'object' ? b.ties : {};
+        const tieDivs = R.TIE_DIVISIONS.filter(d => Array.isArray(ties[d]) && ties[d].length);
+        const shutT = tieDivs.filter(d => !hasDivisionAccess(payload, d));
+        if (shutT.length) return res.status(403).json({ ok: false, error: `That tie reached ${shutT.map(d => R.DIVISIONS[d].label).join(', ')}, which you do not have access to.` });
+        const stmts = R.buildTieUndoStatements(co, { id: b.id, ties }, { expectLastBatchId: b.newest, appliedBy: who, now: Date.now() });
+        const { batchId: undoId, counts } = await run(sql, stmts);
+        return res.json({ ok: true, undone: b.id, batchId: undoId, counts });
+      }
       const lists = b.lists && typeof b.lists === 'object' ? b.lists : {};
       const divisions = R.DIVISION_KEYS.filter(d => (b.maps && b.maps[d] && Object.keys(b.maps[d]).length) || lists[d]);
       const shut = divisions.filter(d => !hasDivisionAccess(payload, d));
@@ -362,6 +386,69 @@ module.exports = async (req, res) => {
       const { batchId: undoId, counts } = await run(sql, stmts);
       return res.json({ ok: true, undone: b.id, batchId: undoId, counts });
     } catch (err) {
+      return failure(res, err);
+    }
+  }
+
+  // ── Tying past hours to machines, job by job ───────────────────────────
+  const tieOpen = () => R.TIE_DIVISIONS.filter(d => hasDivisionAccess(payload, d));
+  const lastBatch = async () => {
+    const r = await sql`SELECT MAX(id)::text AS id FROM equipment_rename_batches WHERE company_code = ${co}`;
+    return r[0] ? r[0].id : null;
+  };
+
+  if (action === 'ties') {
+    try {
+      const divisions = tieOpen();
+      const [lastBatchId, read] = await Promise.all([lastBatch(), R.readTieCandidates(sql, co, divisions)]);
+      return res.json({
+        ok: true, lastBatchId, machines: read.machines,
+        divisions: divisions.map(d => ({ key: d, label: R.DIVISIONS[d].label })),
+        names: read.divisions,
+      });
+    } catch (err) {
+      console.error('[equipment-rename] ties', err.message);
+      return res.status(500).json({ ok: false, error: `Could not read the past entries: ${err.message}` });
+    }
+  }
+
+  if (action === 'pick') {
+    const d = String(body.division || '').toLowerCase();
+    if (!R.TIE_DIVISIONS.includes(d)) return res.status(400).json({ ok: false, error: 'Pick a job division.' });
+    if (!hasDivisionAccess(payload, d)) return res.status(403).json({ ok: false, error: `You do not have access to ${R.DIVISIONS[d].label}.` });
+    try {
+      const out = await R.saveTiePick(sql, co, { division: d, name: body.name, job: body.job, to: body.to }, who);
+      return res.status(out.ok ? 200 : 400).json(out);
+    } catch (err) {
+      console.error('[equipment-rename] pick', err.message);
+      return res.status(500).json({ ok: false, error: `The pick was not saved: ${err.message}` });
+    }
+  }
+
+  if (action === 'applyTies') {
+    const open = tieOpen();
+    const asked = Array.isArray(body.divisions) ? body.divisions.map(d => String(d).toLowerCase()) : open;
+    const shut = asked.filter(d => R.TIE_DIVISIONS.includes(d) && !open.includes(d));
+    if (shut.length) return res.status(403).json({ ok: false, error: `You do not have access to ${shut.map(d => R.DIVISIONS[d].label).join(', ')}.` });
+    const divisions = R.TIE_DIVISIONS.filter(d => asked.includes(d) && open.includes(d));
+    if (!Object.prototype.hasOwnProperty.call(body, 'expectLastBatchId')) {
+      return res.status(400).json({ ok: false, error: 'Read the past entries before applying the picks.' });
+    }
+    const expect = body.expectLastBatchId == null ? null : String(body.expectLastBatchId);
+    try {
+      if (expect !== await lastBatch()) {
+        return res.status(409).json({ ok: false, stale: true, error: 'Something was applied since this page read the past entries. Read them again before applying.' });
+      }
+      const { ties, skipped } = await R.planTies(sql, co, divisions);
+      const n = Object.values(ties).reduce((a, t) => a + t.length, 0);
+      if (!n) return res.status(400).json({ ok: false, skipped, error: skipped.length ? 'None of the picks can be applied.' : 'No picks to apply yet.' });
+      const stmts = R.buildTieStatements(co, ties, { expectLastBatchId: expect, appliedBy: who, now: Date.now() });
+      const { batchId, counts } = await run(sql, stmts);
+      return res.json({ ok: true, applied: true, batchId, counts, tied: n, skipped });
+    } catch (err) {
+      if (/another rename landed/.test(String((err && err.message) || err))) {
+        return res.status(409).json({ ok: false, stale: true, error: 'Something was applied since this page read the past entries. Read them again before applying.' });
+      }
       return failure(res, err);
     }
   }
