@@ -230,7 +230,7 @@ const FEED = {
   divisions: [
     { key: 'turf', name: 'Turf', jobs: 3 },
     { key: 'paving', name: 'Paving', jobs: 1 },
-    { key: 'kiewit', name: 'Kiewit', jobs: 1 },
+    { key: 'kiewit', name: 'Pinetree', jobs: 1 },
   ],
 };
 icFns.load(FEED);

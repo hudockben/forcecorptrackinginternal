@@ -26,10 +26,10 @@ const num = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
 // them — asking Mathis for "profit on the last 5 trucking jobs" has no answer
 // in this shape, and it must say so rather than substitute revenue.
 const JOB_DIVISIONS = [
-  { key: 'turf',   name: 'Turf',   read: report.readTurfProjects   },
-  { key: 'paving', name: 'Paving', read: report.readPavingProjects },
-  { key: 'kiewit', name: 'Kiewit', read: report.readKiewitProjects },
-  { key: 'mansio', name: 'Mansio', read: report.readMansioProjects },
+  { key: 'turf',   name: 'Turf',     read: report.readTurfProjects   },
+  { key: 'paving', name: 'Paving',   read: report.readPavingProjects },
+  { key: 'kiewit', name: 'Pinetree', read: report.readKiewitProjects },
+  { key: 'mansio', name: 'Mansio',   read: report.readMansioProjects },
 ];
 
 const jobDivision = key => JOB_DIVISIONS.find(d => d.key === key) || null;

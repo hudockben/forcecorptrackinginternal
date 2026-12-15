@@ -67,7 +67,7 @@ const DIVISIONS = {
     inventoryKey: 'fct_paving_inventory', truckingKey: 'fct_trucking:paving',
   },
   kiewit: {
-    label: 'Kiewit', listKey: 'fct_kiewit_lists', listPaths: ['equipment'],
+    label: 'Pinetree', listKey: 'fct_kiewit_lists', listPaths: ['equipment'],
     jobPrefix: 'fct_kiewit_project_', jobIndex: 'fct_kiewit_projects_index',
     inventoryKey: 'fct_kiewit_inventory', truckingKey: 'fct_trucking:kiewit',
   },

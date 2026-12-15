@@ -297,13 +297,14 @@ function timesheetPage() {
 function otherPages() {
   console.log('\n[coding.html, driver.html, trucking.html]');
   const coding = constValue(read('coding.html'), 'DIV_LABEL', 'coding.html');
-  assert('Code Time labels a Mansio day', coding.mansio === 'Mansio' && coding.kiewit === 'Kiewit', JSON.stringify(coding));
+  assert('Code Time labels a Mansio day Mansio, and a Pinetree day Pinetree', coding.mansio === 'Mansio' && coding.kiewit === 'Pinetree', JSON.stringify(coding));
   const driver = constValue(read('driver.html'), 'DIV_LABEL', 'driver.html');
-  assert('the driver page labels a Mansio haul', driver.mansio === 'Mansio' && driver.kiewit === 'Kiewit', JSON.stringify(driver));
+  assert('the driver page labels a Mansio haul Mansio, and a Pinetree haul Pinetree', driver.mansio === 'Mansio' && driver.kiewit === 'Pinetree', JSON.stringify(driver));
   const sched = constValue(read('trucking.html'), 'SCHED_DIVISIONS', 'trucking.html');
   const keys = sched.map(d => d.key);
   assert('the trucking Scheduler can assign a haul to a Mansio job, listed right after Pinetree',
-    keys.indexOf('mansio') === keys.indexOf('kiewit') + 1 && sched.find(d => d.key === 'mansio').label === 'Mansio',
+    keys.indexOf('mansio') === keys.indexOf('kiewit') + 1 && sched.find(d => d.key === 'mansio').label === 'Mansio'
+    && sched.find(d => d.key === 'kiewit').label === 'Pinetree',
     JSON.stringify(sched));
 }
 

@@ -80,6 +80,12 @@
     try { return localStorage.getItem('fct_division') || ''; } catch (e) { return ''; }
   }
 
+  /* What the panel calls a division where it names one. The key reads well
+   * for most ("paving", "fuel admin"); Pinetree's would say "kiewit", which
+   * both Kiewit jobs are, so the two go by their own names. */
+  var DIVISION_NAMES = { kiewit: 'Pinetree', mansio: 'Mansio' };
+  function divisionName(d) { return DIVISION_NAMES[d] || String(d).replace(/_/g, ' '); }
+
   /* Pages where the honest subject is the person, not the division. */
   var PERSONAL_PAGES = ['timesheet', 'fuel', 'driver', 'quarry_sales', 'safety'];
   function isPersonalPage() {
@@ -292,7 +298,7 @@
     // panel's own greeting is where the limit is stated honestly; promising
     // "anything about trucking" out here would be a promise he cannot keep.
     if (HAS_FIGURES.indexOf(d) < 0) return 'Hi, I\'m Mathis — ask me anything.';
-    return 'Hi, I\'m Mathis — ask me anything about ' + d.replace(/_/g, ' ') + '.';
+    return 'Hi, I\'m Mathis — ask me anything about ' + divisionName(d) + '.';
   }
 
   function showNudge() {
@@ -337,7 +343,7 @@
     panel.classList.toggle('on', state.open);
     if (state.open) {
       var d = division();
-      whereEl.textContent = (d && !isPersonalPage()) ? d.replace(/_/g, ' ') : 'your entries';
+      whereEl.textContent = (d && !isPersonalPage()) ? divisionName(d) : 'your entries';
       // A new division is a new conversation: replaying paving history into a
       // quarry answer would invite exactly the cross-division confusion the
       // server-side scoping exists to prevent.
@@ -371,7 +377,7 @@
       return;
     }
     if (HAS_FIGURES.indexOf(d) < 0) {
-      add('it', 'I don\'t have ' + d.replace(/_/g, ' ') + ' figures yet — that part is not built. ' +
+      add('it', 'I don\'t have ' + divisionName(d) + ' figures yet — that part is not built. ' +
                 'I can still answer about your own timesheet, or about another division you have access to.');
       return;
     }
@@ -384,7 +390,7 @@
       kiewit: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork',
       mansio: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork'
     };
-    add('it', 'Ask me about ' + d.replace(/_/g, ' ') +
+    add('it', 'Ask me about ' + divisionName(d) +
               (SUBJECTS[d] ? ' — ' + SUBJECTS[d] + '.' : ' — I answer from this division\'s own figures.') +
               ' I answer from this division\'s own figures and say so when something is not tracked.');
   }

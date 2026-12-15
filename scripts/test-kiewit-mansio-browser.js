@@ -21,7 +21,10 @@
  *     land in Mansio's records, each carrying the page's build;
  *   - someone with a role in one Kiewit division only is sent from the
  *     division picker straight to that division's page, and works there at
- *     the role they hold in it.
+ *     the role they hold in it;
+ *   - where a label has one word, each goes by its own name, Pinetree or
+ *     Mansio, and never the "Kiewit" both are: the Financials export's title
+ *     and file name, and Mathis's panel.
  *
  * Harness traps (see test-home-boot-draw-browser.js): served over HTTP, not
  * file://, and fct_division must match the page or it bounces to
@@ -53,8 +56,8 @@ const ok = (l, c, d) => {
 };
 
 const PAGES = {
-  kiewit: { file: 'kiewit-pinetree.html', division: 'kiewit', prefix: 'fct_kiewit_', name: 'Kiewit Pinetree' },
-  mansio: { file: 'kiewit-mansio.html',   division: 'mansio', prefix: 'fct_mansio_', name: 'Kiewit Mansio' },
+  kiewit: { file: 'kiewit-pinetree.html', division: 'kiewit', prefix: 'fct_kiewit_', name: 'Kiewit Pinetree', short: 'Pinetree' },
+  mansio: { file: 'kiewit-mansio.html',   division: 'mansio', prefix: 'fct_mansio_', name: 'Kiewit Mansio',   short: 'Mansio' },
 };
 
 const ymd = d => d.toISOString().slice(0, 10);
@@ -182,6 +185,18 @@ function sig(r, division) {
       ok(`  every request that names a division names ${div}`, divs.length > 3 && divs.every(d => d === div), [...new Set(divs)].join(', '));
       const bodies = b.reqs.filter(r => r.body).map(r => r.body).join('\n');
       ok(`  and nothing it sends names ${PAGES[other].name}'s records`, !bodies.includes(`fct_${other}_`));
+
+      // Its one-word name: the Financials export's title and file name, and
+      // Mathis's panel, read as they show (innerText, after the panel's CSS).
+      const exportName = await b.page.evaluate(() => _finDivisionLabel()).catch(e => 'threw: ' + e.message);
+      ok(`where a label has one word it is ${cfg.short}: "Financials — ${cfg.short}"`, exportName === cfg.short, exportName);
+      await b.page.click('#mathis-launch');
+      const panel = await b.page.evaluate(() => ({
+        head: document.getElementById('mathis-where').innerText,
+        greeting: (document.querySelector('#mathis-log .mathis-msg') || {}).innerText || '',
+      })).catch(e => ({ error: e.message }));
+      ok(`  and in Mathis's panel: "${cfg.short}" at its head, "Ask me about ${cfg.short}" in its greeting`,
+        panel.head === cfg.short && panel.greeting.startsWith(`Ask me about ${cfg.short} — `), JSON.stringify(panel));
       ok('  no page errors', !b.errors.length, b.errors.slice(0, 3).join(' | '));
 
       seen[div] = new Set(b.reqs.slice(0, before).map(r => sig(r, div)));

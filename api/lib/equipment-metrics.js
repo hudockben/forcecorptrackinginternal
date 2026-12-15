@@ -46,7 +46,7 @@ const SETTINGS_KEY = 'fct_equipment_settings';
 // the quarry's daily entries.
 const HOUR_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry'];
 const JOB_HOUR_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
-const LABELS = { turf: 'Turf', paving: 'Paving', kiewit: 'Kiewit', mansio: 'Mansio', quarry: 'Quarry', dust: 'Dust', trucking: 'Trucking' };
+const LABELS = { turf: 'Turf', paving: 'Paving', kiewit: 'Pinetree', mansio: 'Mansio', quarry: 'Quarry', dust: 'Dust', trucking: 'Trucking' };
 // Register statuses that take a machine out of the fleet.
 const GONE = /^(sold|retired)\b/i;
 

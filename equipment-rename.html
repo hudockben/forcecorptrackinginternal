@@ -204,8 +204,10 @@ const COLUMNS = [
   ['current.turf',       h => h.includes('current name') && h.includes('turf')],
   ['current.paving',     h => h.includes('current name') && h.includes('paving')],
   // Kiewit Mansio before Kiewit: a "Kiewit Mansio" heading names both words.
+  // Pinetree's column may say Kiewit, as registers always have, or Pinetree,
+  // as the app labels it now.
   ['current.mansio',     h => h.includes('current name') && h.includes('mansio')],
-  ['current.kiewit',     h => h.includes('current name') && h.includes('kiewit') && !h.includes('mansio')],
+  ['current.kiewit',     h => h.includes('current name') && (h.includes('pinetree') || (h.includes('kiewit') && !h.includes('mansio')))],
   ['current.quarry',     h => h.includes('current name') && h.includes('quarry')],
   ['current.dust',       h => h.includes('current name') && h.includes('dust')],
   ['fuelTruck',          h => h.includes('fuel')],

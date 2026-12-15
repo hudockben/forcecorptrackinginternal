@@ -21,6 +21,12 @@ const CACHE_TTL_MS  = 30 * 60 * 1000;
 const RATE_LIMIT_MS = 30 * 1000;
 const _rateLimitMap = new Map();
 
+// A job's division as the advice should name it. The two Kiewit jobs go by
+// their own names: Pinetree's key would read KIEWIT, which both are, and the
+// advice could not say which one it meant.
+const DIVISION_NAMES = { kiewit: 'Pinetree', mansio: 'Mansio' };
+const divisionName = d => DIVISION_NAMES[d] || String(d || '');
+
 function hasScheduler(payload) {
   if (!payload) return false;
   if (payload.isPlatformAdmin) return true;
@@ -85,7 +91,7 @@ module.exports = async (req, res) => {
       ].filter(Boolean);
       return parts.join('\n');
     }).join('\n');
-    return `  ${j.division.toUpperCase()} · ${j.name}${j.jobNumber ? ' (#' + j.jobNumber + ')' : ''}${j.deadline ? ' — deadline ' + j.deadline : ''}\n${codes || '    (no sub-codes need attention)'}`;
+    return `  ${divisionName(j.division).toUpperCase()} · ${j.name}${j.jobNumber ? ' (#' + j.jobNumber + ')' : ''}${j.deadline ? ' — deadline ' + j.deadline : ''}\n${codes || '    (no sub-codes need attention)'}`;
   }).join('\n\n');
 
   const conflictLines = conflicts.length
