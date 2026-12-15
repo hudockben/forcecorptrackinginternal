@@ -501,12 +501,28 @@ function makeSql(opts = {}) {
     }
     if (/SELECT key, value FROM app_data/.test(text)) {
       const keys = values[0] || [];
+      // A test's own job records, by their key without the company prefix, for
+      // any job division. Otherwise paving's two jobs above.
+      if (opts.projectBlobs) {
+        return Promise.resolve(keys.map(k => {
+          const bare = String(k).slice(COMPANY.length + 1);
+          return bare in opts.projectBlobs ? { key: k, value: opts.projectBlobs[bare] } : null;
+        }).filter(Boolean));
+      }
       return Promise.resolve(keys.map(k => {
         const id = String(k).split('fct_paving_project_')[1];
         return PROJECTS[id] ? { key: k, value: PROJECTS[id] } : null;
       }).filter(Boolean));
     }
     if (/FROM daily_tracking/.test(text)) {
+      // A test's own cost groups, answered as the database answers
+      // buildFinancials: its division (values[1]) and the jobs it asked for
+      // (values[2]) only.
+      if (opts.dailyTracking) {
+        const ids = new Set((values[2] || []).map(String));
+        return Promise.resolve(opts.dailyTracking
+          .filter(r => r.division === values[1] && ids.has(String(r.project_id))));
+      }
       return Promise.resolve([
         { project_id: 'p1', cost_code: '2100', sub_code: 'A', actual: 51390, range_actual: 0, range_rows: 0, rqty: 60 },
         { project_id: 'p2', cost_code: '2100', sub_code: 'B', actual: 20000, range_actual: 0, range_rows: 0, rqty: 25 },
@@ -1565,6 +1581,134 @@ console.log('\n══════════ what is still not built ═══�
     slices.length === 2 && slices.every(s => !('unavailableRates' in s) && !('unavailableBooks' in s)
       && s.available !== false),
     JSON.stringify(slices));
+}
+
+// ── 10g2. A job division of more than 8 jobs is rolled up whole ────────────
+// The rollup took each job division's own digest with a window of 8 and
+// added up only those: fifteen jobs, twelve of them in progress, rolled up as
+// the 8 newest — five in progress and $500,000 of their $1,250,000 contract —
+// while the model was told these were the division pages' own figures.
+//
+// The same fifteen jobs in every job division, oldest first as the index
+// keeps them. e01, the oldest, is set to Hide from rollup: its page counts
+// it, so this counts it (only the Executive Report leaves it out). e13 is
+// finished. e14 is archived: off the job list, so off the totals. e15, the
+// newest, is still being bid. $10,000 is booked on each job in progress and
+// $60,000 on the finished one.
+console.log('\n══════════ the rollup counts every job ══════════');
+const ROLLUP_IDS = Array.from({ length: 15 }, (_, i) => `e${String(i + 1).padStart(2, '0')}`);
+function rollupFixture(divisions) {
+  const report_ = require(root('api/executive/report.js'));
+  const job = (id, over) => ({ id, 'project-name': `Rollup ${id}`, 'job-number': `26${id.slice(1)}0`,
+                               status: 'In Progress', 'contract-amount': '100000', ...over });
+  const jobs = Object.fromEntries(ROLLUP_IDS.map(id => [id, job(id)]));
+  Object.assign(jobs, {
+    e01: job('e01', { 'contract-amount': '150000', 'exclude-from-executive': true }),
+    e13: job('e13', { status: 'Complete', 'contract-amount': '80000' }),
+    e14: job('e14', { 'contract-amount': '999999', archived: true }),
+    e15: job('e15', { status: 'Bidding', 'contract-amount': '' }),
+  });
+  const blobs = {}, projectBlobs = {}, dailyTracking = [];
+  for (const div of divisions) {
+    const keys = report_.PROJECT_KEYS[div];
+    blobs[keys.index] = { ids: ROLLUP_IDS };
+    for (const id of ROLLUP_IDS) {
+      projectBlobs[keys.prefix + id] = jobs[id];
+      if (id !== 'e15') dailyTracking.push({ division: div, project_id: id, cost_code: '2100', sub_code: 'A',
+        actual: id === 'e13' ? 60000 : 10000, range_actual: 0, range_rows: 0, rqty: 1, equip_actual: 0 });
+    }
+  }
+  return { blobs, projectBlobs, dailyTracking };
+}
+{
+  // Every division that runs jobs — Kiewit Mansio too, once it is one.
+  const JOB_DIVS = require(root('api/lib/job-financials.js')).JOB_DIVISIONS.map(x => x.key);
+  const roles = Object.fromEntries([['executive', 'level3'], ...JOB_DIVS.map(k => [k, 'level3'])]);
+  const res = await call({ message: 'roll it all up', division: 'executive' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles, ...rollupFixture(JOB_DIVS) } });
+  const d = res.body.digest || {};
+  const slice = div => ((d.divisions || []).find(x => x.division === div) || {}).slice || {};
+
+  for (const div of JOB_DIVS) {
+    const s = slice(div);
+    assert(`${div}: every job in progress is rolled up, not the 8 newest`,
+      s.activeProjects === 12 && near(s.contract, 1250000) && near(s.actualCost, 120000),
+      JSON.stringify(s));
+  }
+  const s = slice('paving');
+  assert('  the oldest job, set to Hide from rollup, among them, as its page counts it',
+    near(s.contract - 11 * 100000, 150000), String(s.contract));
+  // Counted, the archived job would make thirteen in progress and $2,249,999.
+  assert('  but not the archived job, which is off the job list',
+    s.totalJobs === 14 && s.activeProjects === 12 && near(s.contract, 1250000), JSON.stringify(s));
+  assert('  their projected profit, and the GP earned to date on the finished job as well',
+    near(s.projectedProfit, 1130000) && near(s.gpEarnedToDate, 1150000)
+      && s.gpEarnedJobs === 13 && s.completedJobs === 1,
+    JSON.stringify(s));
+  assert('  and the slice says how many jobs it counted', s.totalJobs === 14, String(s.totalJobs));
+  assert('  with no per-job row in it, and no purchase order, document or crew read to be thrown away',
+    !('rows' in s)
+      && !queries.some(q => /FROM project_documents/.test(q.text))
+      && !queries.some(q => /fct_purchase_orders|fct_\w*lists/.test(String(q.values[0]))),
+    queries.map(q => String(q.values[0])).filter(v => /purchase|lists/.test(v)).join(', '));
+
+  const prompt = JSON.stringify(sent[sent.length - 1]);
+  assert('the model is told a job division\'s figures come from every job on its list',
+    /every job on its job list, not only the most recent/.test(prompt) && /totalJobs is how many/.test(prompt));
+  assert('  and still that the Executive Report leaves out the jobs hidden from it',
+    /Hide from rollup on their job cards, which this does NOT/.test(prompt));
+}
+{
+  // The division's own digest still lists its window of newest jobs: only
+  // the rollup's totals reach past it.
+  const roles = { paving: 'level3' };
+  const res = await call({ message: 'how are our jobs doing', division: 'paving' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles, ...rollupFixture(['paving']) } });
+  const d = res.body.digest || {};
+  assert('a division digest still lists only its window of the newest jobs',
+    d.rows && d.rows.length > 0 && d.rows.length <= digests.DEFAULT_JOB_ROWS && d.truncated === true
+      && !d.rows.some(r => r.name === 'Rollup e01'),
+    JSON.stringify({ rows: d.rows && d.rows.length, truncated: d.truncated }));
+}
+{
+  // Sales sees no job's money on its own page, and the rollup adds up none
+  // for it either — nor reads any to throw away.
+  const roles = { executive: 'level3', paving: 'sales' };
+  const res = await call({ message: 'roll it all up', division: 'executive' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles, ...rollupFixture(['paving']) } });
+  const s = (((res.body.digest || {}).divisions || []).find(x => x.division === 'paving') || {}).slice || {};
+  assert('a salesman who holds executive gets no paving money in the rollup',
+    s.available !== false
+      && ['contract', 'actualCost', 'projectedProfit', 'gpEarnedToDate'].every(k => s[k] == null)
+      && !(s.activeProjects > 0) && !(s.totalJobs > 0),
+    JSON.stringify(s));
+  assert('  and no job\'s cost was read for it', !queries.some(q => /FROM daily_tracking/.test(q.text)));
+}
+{
+  // A job list that cannot be read is a division that could not be read,
+  // never one with $0 in progress.
+  const roles = { executive: 'level3', paving: 'level3' };
+  const res = await call({ message: 'roll it all up', division: 'executive' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles, unreadableBlobs: ['fct_paving_projects_index'] } });
+  const s = (((res.body.digest || {}).divisions || []).find(x => x.division === 'paving') || {}).slice || {};
+  assert('a rollup over an unreadable job list marks the division unavailable, with no figure to read as $0',
+    s.available === false && !('contract' in s) && !('activeProjects' in s) && !('totalJobs' in s),
+    JSON.stringify(s));
+}
+{
+  // A job division with no job on its list has none in progress: a true zero,
+  // said with the count behind it, where it used to arrive as nulls.
+  const roles = { executive: 'level3', turf: 'level3' };
+  const res = await call({ message: 'roll it all up', division: 'executive' },
+    { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles } });
+  const s = (((res.body.digest || {}).divisions || []).find(x => x.division === 'turf') || {}).slice || {};
+  assert('a job division with no jobs rolls up as none, and says it counted none',
+    s.totalJobs === 0 && s.activeProjects === 0 && s.contract === 0 && s.projectedProfit === null,
+    JSON.stringify(s));
 }
 {
   const roles = { fuel_admin: 'level3' };
