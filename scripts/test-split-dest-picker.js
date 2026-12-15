@@ -55,7 +55,8 @@ console.log('[the page and the server name the same destinations]');
   assert('and the two lists are identical',
     JSON.stringify(page) === JSON.stringify(server),
     `page ${JSON.stringify(page)} vs server ${JSON.stringify(server)}`);
-  assert('every division is reachable', page.length === 6);
+  // Seven: turf, paving, Kiewit Pinetree, Kiewit Mansio, trucking, dust, quarry.
+  assert('every division is reachable', page.length === 7, JSON.stringify(page));
 
   // Which of them take a whole split row. The server decides this with
   // AUTO_INJECT_DIVISIONS — the divisions whose cost lives in daily_tracking —

@@ -350,7 +350,9 @@
   const COST_CODES = { key: 'costCodes', label: 'Cost codes', kind: 'costCodes' };
   const SUB_CODES = { key: 'subCodes', label: 'Sub codes', kind: 'subCodes' };
   const TOTALS = B('totals', 'Totals row');
-  const PAVING = ['paving'], TURF = ['turf'], KIEWIT = ['kiewit'];
+  // KIEWIT: the divisions that set mobile homes — Kiewit Pinetree and Kiewit
+  // Mansio, whose page is built from Pinetree's (scripts/build-kiewit-mansio.js).
+  const PAVING = ['paving'], TURF = ['turf'], KIEWIT = ['kiewit', 'mansio'];
   // The divisions whose job card says whether a job is a prevailing-wage job
   // (turf's "Prevailing Wage Project", p.prevailing_wage). Paving and Kiewit
   // jobs carry no such setting, so nothing there may claim a job is standard.
@@ -645,7 +647,7 @@
     { key: 'last_30', label: 'Last 30 days' }, { key: 'custom', label: 'Custom range' },
   ];
   const PRESET_KEYS = new Set(DATE_PRESETS.map(p => p.key));
-  const DIV_LABELS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree' };
+  const DIV_LABELS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio' };
 
   const clone = v => JSON.parse(JSON.stringify(v));
 
@@ -2863,7 +2865,7 @@
                turf install) cover the same ground, so they never add up —
                the line with the most bid quantity, unless a sub code is
                picked
-       kiewit  homes on one EA line, by the same rule
+       kiewit  homes on one EA line, by the same rule (mansio the same)
      Every division leaves out the trucking tickets written into the daily
      rows (their quantity is loads) and haul rows: neither is production, and
      neither is a day the crew worked the line. On turf and Kiewit the bid
@@ -2872,13 +2874,13 @@
      each day's shift (site labour hours over the people booking them);
      man-hours leave out haul and travel, as Cost Tracking's MU / labor hour
      does. Anything off hours or crew is internal. */
-  const RATE_UNIT = { paving: 'TON', turf: 'SF', kiewit: 'EA' };
+  const RATE_UNIT = { paving: 'TON', turf: 'SF', kiewit: 'EA', mansio: 'EA' };
   function rateRec(ctx, p, scope) {
     const ix = jobIndex(ctx, p), div = divisionOf(ctx);
     const captions = [];
     const inScope = f => f.inP && (!scope.active || scope.codes(f.r.cost_code, f.r.sub_code));
     let facts;
-    if (div === 'turf' || div === 'kiewit') {
+    if (div === 'turf' || div === 'kiewit' || div === 'mansio') {
       const want = RATE_UNIT[div], what = div === 'turf' ? 'SF' : 'Homes';
       const lines = scopedItems(ix, scope).filter(b => normUnit(b.unit) === want);
       let best = null;

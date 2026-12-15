@@ -27,7 +27,7 @@ const crypto = require('crypto');
 // Where each division keeps a job's blob, the bid (bidItems) included — the
 // keys api/bid-items.js and the pages write. api/procurement.js reads its
 // bid-line checks from the same table, so there is one copy of this map.
-const PROJECT_KEY_PREFIX = { turf: 'fct_project_', paving: 'fct_paving_project_', kiewit: 'fct_kiewit_project_' };
+const PROJECT_KEY_PREFIX = { turf: 'fct_project_', paving: 'fct_paving_project_', kiewit: 'fct_kiewit_project_', mansio: 'fct_mansio_project_' };
 
 // A division with no job blobs (or no Procurement) has no bid to read a live
 // code from: null makes the bid-line join below match nothing, and every row

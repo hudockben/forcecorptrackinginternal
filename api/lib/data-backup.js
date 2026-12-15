@@ -77,8 +77,8 @@ const DELETED = 'deleted';
 // Lists that shrink as a matter of course. A drop in these is not data loss.
 const UNWATCHED = [
   /presence/,
-  /^fct_(paving_|kiewit_)?project_/,          // one job's own record: its lists are edited, not accumulated
-  /^fct_(paving_|kiewit_)?conschedule_/,      // construction schedules and their templates
+  /^fct_(paving_|kiewit_|mansio_)?project_/,  // one job's own record: its lists are edited, not accumulated
+  /^fct_(paving_|kiewit_|mansio_)?conschedule_/, // construction schedules and their templates
   /^fct_scheduler/,                           // the Scheduler board's assignments roll forward
   /^fct_trucking(_labor)?_schedule/,          // so do the trucking boards
   /crm_news/,                                 // rewritten by the overnight news pull
@@ -265,7 +265,7 @@ function findDrops(prev, now) {
 }
 
 const DIVISION_PREFIXES = [
-  ['paving_', 'Paving'], ['kiewit_', 'Kiewit'], ['quarry_', 'Quarry'],
+  ['paving_', 'Paving'], ['kiewit_', 'Pinetree'], ['mansio_', 'Mansio'], ['quarry_', 'Quarry'],
   ['intercompany_', 'Intercompany'], ['crm_', 'Turf CRM'],
 ];
 

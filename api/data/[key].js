@@ -25,27 +25,29 @@ const {
   CROSS_DIVISION_CONTRIBUTORS,
 } = require('../lib/auth');
 
-// fct_fin_settings: turf's Analytics ▸ Financials bonus percentages. Paving
-// and kiewit keep theirs under their own prefixes (fct_paving_fin_settings,
-// fct_kiewit_fin_settings), which the patterns below already admit.
+// fct_fin_settings: turf's Analytics ▸ Financials bonus percentages. Paving,
+// kiewit and mansio keep theirs under their own prefixes (fct_paving_fin_settings,
+// fct_kiewit_fin_settings, fct_mansio_fin_settings), which the patterns below
+// already admit.
 const ALLOWED_KEYS = ['fct_projects', 'fct_projects_index', 'fct_lists', 'fct_cost_rows', 'fct_purchase_orders', 'fct_presence', 'fct_trucking', 'fct_inventory', 'fct_scale_manual', 'fct_soe_units', 'fct_truck_division', 'fct_truck_division_lists', 'fct_trucking_schedule', 'fct_trucking_labor_schedule', 'fct_fin_settings'];
 // The divisions' pick-list blobs: one object holding the employee roster, the
 // equipment list, suppliers, cost codes and the rest, each as an array. A PUT
 // may not empty any of those arrays that holds more than one entry — see the
 // list-wipe check in the PUT handler.
-const LIST_BLOB_KEYS = new Set(['fct_lists', 'fct_paving_lists', 'fct_kiewit_lists']);
+const LIST_BLOB_KEYS = new Set(['fct_lists', 'fct_paving_lists', 'fct_kiewit_lists', 'fct_mansio_lists']);
 
-// The only prefixes /api/data/_keys will enumerate. Keeping this to the three
-// project-blob prefixes is what stops it becoming a general key scanner.
-const KEY_SCAN_PREFIXES = ['fct_project_', 'fct_paving_project_', 'fct_kiewit_project_'];
+// The only prefixes /api/data/_keys will enumerate. Keeping this to the
+// job divisions' project-blob prefixes is what stops it becoming a general key
+// scanner.
+const KEY_SCAN_PREFIXES = ['fct_project_', 'fct_paving_project_', 'fct_kiewit_project_', 'fct_mansio_project_'];
 
 // A job's blob, whose bidItems is the job's bid (see the PUT handler).
-const PROJECT_BLOB_RE = /^fct_(?:paving_|kiewit_)?project_[a-zA-Z0-9_-]+$/;
+const PROJECT_BLOB_RE = /^fct_(?:paving_|kiewit_|mansio_)?project_[a-zA-Z0-9_-]+$/;
 // Each division's job index ({ ids, _ts }; Turf's lists its archived jobs too),
 // and the single list each kept its jobs in before they were stored a record
 // apiece. Nothing deletes that old list, and nothing current saves it.
-const JOB_INDEX_KEYS = new Set(['fct_projects_index', 'fct_paving_projects_index', 'fct_kiewit_projects_index']);
-const OLD_JOB_LIST_KEYS = new Set(['fct_projects', 'fct_paving_projects', 'fct_kiewit_projects']);
+const JOB_INDEX_KEYS = new Set(['fct_projects_index', 'fct_paving_projects_index', 'fct_kiewit_projects_index', 'fct_mansio_projects_index']);
+const OLD_JOB_LIST_KEYS = new Set(['fct_projects', 'fct_paving_projects', 'fct_kiewit_projects', 'fct_mansio_projects']);
 const isArchivedRecord = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v) && v.archived === true;
 
 function isAllowedKey(k) {
@@ -58,6 +60,7 @@ function isAllowedKey(k) {
     || /^dust_[a-zA-Z0-9_-]+$/.test(k)
     || /^fct_paving_[a-zA-Z0-9_-]+$/.test(k)
     || /^fct_kiewit_[a-zA-Z0-9_-]+$/.test(k)
+    || /^fct_mansio_[a-zA-Z0-9_-]+$/.test(k)
     || /^fct_quarry_[a-zA-Z0-9_-]+$/.test(k)
     || /^fct_scheduler[_a-zA-Z0-9-]*$/.test(k)
     || /^fct_conschedule_[a-zA-Z0-9_-]+$/.test(k);
@@ -171,8 +174,8 @@ module.exports = async (req, res) => {
   // ever receives turf projects, so paving and kiewit recovered nothing.
   //
   // Deliberately NOT a general key scanner: the prefix must be one of the
-  // three project prefixes, so this cannot be turned into an enumeration of
-  // auth, config or any other blob. Returns ids only; the caller fetches the
+  // job divisions' project prefixes, so this cannot be turned into an
+  // enumeration of auth, config or any other blob. Returns ids only; the caller fetches the
   // blobs it actually wants through _batch.
   if (key === '_keys' && req.method === 'GET') {
     const prefix = String(req.query.prefix || '');
@@ -334,6 +337,16 @@ module.exports = async (req, res) => {
     let _obOldValue = null;
     if (key === 'dust_other_billing_rows') {
       _obOldValue = await _loadPrev();
+    }
+
+    // The intercompany rates are one record, saved whole (saveRates in
+    // intercompany.html). A tab still open on a build from before a rate was
+    // added (Kiewit Mansio's labor rate, mansioLabor) saves them without it,
+    // and the rate would be gone. So a rate a save leaves out is kept as
+    // stored: no build drops one, each changes only the ones it shows.
+    if (key === 'fct_intercompany_rates' && value && typeof value === 'object' && !Array.isArray(value)) {
+      const prev = await _loadPrev();
+      if (prev && typeof prev === 'object' && !Array.isArray(prev)) value = Object.assign({}, prev, value);
     }
 
     // Optimistic concurrency. Shared blobs (above all the intercompany billing

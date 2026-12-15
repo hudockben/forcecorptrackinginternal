@@ -31,7 +31,7 @@ const vm   = require('vm');
 const ROOT        = path.resolve(__dirname, '..');
 const ENGINE_FILE = path.join(ROOT, 'custom-reports-engine.js');
 const OUT_FILE    = path.join(ROOT, 'api', 'lib', 'report-ai-catalog.json');
-const DIVISIONS   = ['turf', 'paving', 'kiewit'];
+const DIVISIONS   = ['turf', 'paving', 'kiewit', 'mansio'];
 
 /** The engine, loaded in a bare vm with nothing but a window object. */
 function loadEngine(file) {

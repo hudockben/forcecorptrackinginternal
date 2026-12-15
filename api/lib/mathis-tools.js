@@ -35,9 +35,9 @@ const help    = require('./mathis-help');
 // Divisions with a digest behind them. Anything else is answered by saying
 // what is missing, not by a tool that returns an apology as if it were data.
 // Divisions the nightly snapshot writes history for.
-const JOB_HISTORY_DIVISIONS = ['turf', 'paving', 'kiewit'];
+const JOB_HISTORY_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 
-const SUPPORTED = ['turf', 'paving', 'kiewit', 'quarry', 'dust', 'trucking',
+const SUPPORTED = ['turf', 'paving', 'kiewit', 'mansio', 'quarry', 'dust', 'trucking',
                    'intercompany', 'payroll', 'scheduler', 'executive', 'fuel_admin',
                    'purchase_orders'];
 
@@ -48,6 +48,7 @@ const PERSONAL_AREAS = ['timesheet', 'fuel', 'driver', 'quarry_sales', 'safety']
 
 const HUMAN = {
   turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree',
+  mansio: 'Kiewit Mansio',
   quarry: 'Quarry', dust: 'Dust Control', trucking: 'Trucking',
   intercompany: 'Intercompany', payroll: 'Payroll', scheduler: 'Scheduler',
   executive: 'Executive', fuel_admin: 'Fuel Administration',

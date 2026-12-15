@@ -427,14 +427,14 @@
       font-size: 0.78rem;
     }
 
-    /* Column widths — username + 16 divisions + actions, adding to 100%.
+    /* Column widths — username + 18 divisions + actions, adding to 100%.
        There must be one <col class="c-div"> per division column in the header:
        table-layout is fixed, so a header column with no <col> of its own takes
        whatever is left, and adding one without adding a <col> here slides
        c-act onto the last division and collapses Actions — with the Edit and
        Remove buttons — to nothing. */
     .user-table col.c-user   { width: 12%;     }
-    .user-table col.c-div    { width: 4.5882%; }  /* × 17 = 78% */
+    .user-table col.c-div    { width: 4.3333%; }  /* × 18 = 78% */
     .user-table col.c-act    { width: 10%;     }
 
     .mu-sort-btn {
@@ -698,7 +698,7 @@
     }
 
     /* ── Team Directory table ──
-       Narrower than the Manage Users matrix: five columns, not seventeen. */
+       Narrower than the Manage Users matrix: five columns, not eighteen. */
     .dir-modal { max-width: 1040px; }
     .dir-table col.c-dir-name  { width: 23%; }
     .dir-table col.c-dir-phone { width: 17%; }
@@ -1160,10 +1160,11 @@
       .dir-table td.mu-empty-cell::before { content: none; }
     }
 
-    /* Between ~1180 and 1300px the division columns get tight enough that a
+    /* Between ~1180 and 1400px the division columns get tight enough that a
        longer header like TRUCKING would butt into its neighbour — a smaller,
-       unspaced label buys back the room without dropping to cards early. */
-    @media (max-width: 1300px) {
+       unspaced label buys back the room without dropping to cards early.
+       (1400 since Kiewit Mansio made it eighteen division columns.) */
+    @media (max-width: 1400px) {
       .user-table.matrix th { font-size: 0.54rem; letter-spacing: 0; padding-left: 0.2rem; padding-right: 0.2rem; }
       .user-table.matrix td { padding-left: 0.2rem; padding-right: 0.2rem; }
       .user-table.matrix .div-role-badge { font-size: 0.58rem; padding: 0.1rem 0.24rem; }
@@ -1671,7 +1672,7 @@
             <col class="c-div" /><col class="c-div" /><col class="c-div" /><col class="c-div" />
             <col class="c-div" /><col class="c-div" /><col class="c-div" /><col class="c-div" />
             <col class="c-div" /><col class="c-div" /><col class="c-div" />
-            <col class="c-div" /><col class="c-div" />
+            <col class="c-div" /><col class="c-div" /><col class="c-div" />
             <col class="c-act" />
           </colgroup>
           <thead>
@@ -1684,7 +1685,8 @@
               <th scope="col" title="Turf Management">Turf</th>
               <th scope="col" title="Dust Control">Dust</th>
               <th scope="col" title="Paving">Paving</th>
-              <th scope="col" title="Kiewit Pinetree">Kiewit</th>
+              <th scope="col" title="Kiewit Pinetree">Pinetree</th>
+              <th scope="col" title="Kiewit Mansio">Mansio</th>
               <th scope="col" title="Trucking">Trucking</th>
               <th scope="col" title="Quarry">Quarry</th>
               <th scope="col" title="Intercompany Billing">Billing</th>
@@ -1702,7 +1704,7 @@
             </tr>
           </thead>
           <tbody id="userListBody">
-            <tr><td colspan="19" class="mu-empty-cell">Loading…</td></tr>
+            <tr><td colspan="20" class="mu-empty-cell">Loading…</td></tr>
           </tbody>
         </table>
       </div>
@@ -1789,6 +1791,16 @@
             <div class="div-role-row">
               <span class="div-role-label">Kiewit Pinetree</span>
               <select id="mu-role-kiewit">
+                <option value="no_access" selected>No Access</option>
+                <option value="level1">Level 1 — View only</option>
+                <option value="level2">Level 2 — Insert &amp; edit</option>
+                <option value="level3">Level 3 — Full access</option>
+                <option value="admin">Admin — Manage users</option>
+              </select>
+            </div>
+            <div class="div-role-row">
+              <span class="div-role-label">Kiewit Mansio</span>
+              <select id="mu-role-mansio">
                 <option value="no_access" selected>No Access</option>
                 <option value="level1">Level 1 — View only</option>
                 <option value="level2">Level 2 — Insert &amp; edit</option>
@@ -2536,10 +2548,26 @@
                   <rect x="9" y="14" width="6" height="6"/>
                 </svg>`,
       },
-      // Central purchasing. It raises orders against turf, paving, kiewit and
-      // quarry and stores each one in that division's own list, so an order
-      // booked here is already in that division's Purchase Orders tab — there
-      // is no second copy and nothing to reconcile. Quarry has no jobs and no
+      // A second Kiewit housing job, run exactly as Pinetree is: its page is
+      // Pinetree's, built from it by scripts/build-kiewit-mansio.js.
+      mansio: {
+        name:  'Kiewit Mansio',
+        desc:  'Mobile-home setup tracking, cost tracking, scheduling, purchase orders, trucking, and analytics for housing Kiewit employees.',
+        color: '#FDB913',
+        href:  'kiewit-mansio.html',
+        built: true,
+        icon:  `<svg viewBox="0 0 24 24" fill="none" stroke="#FDB913" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2 10l10-6 10 6"/>
+                  <path d="M4 9v11h16V9"/>
+                  <rect x="7" y="12" width="3" height="3"/>
+                  <rect x="14" y="12" width="3" height="3"/>
+                  <path d="M10.5 20v-3.5h3V20"/>
+                </svg>`,
+      },
+      // Central purchasing. It raises orders against turf, paving, kiewit,
+      // mansio and quarry and stores each one in that division's own list, so
+      // an order booked here is already in that division's Purchase Orders tab
+      // — there is no second copy and nothing to reconcile. Quarry has no jobs and no
       // Purchase Orders tab of its own, so its orders are read here. Its own
       // list holds only the general orders that belong to no job.
       purchase_orders: {
@@ -2709,7 +2737,7 @@
       },
     };
 
-    const ALL_DIVISIONS = ['turf', 'dust', 'paving', 'kiewit', 'trucking', 'quarry', 'intercompany', 'executive', 'scheduler', 'timesheet', 'payroll', 'fuel', 'fuel_admin', 'driver', 'quarry_sales', 'purchase_orders', 'safety'];
+    const ALL_DIVISIONS = ['turf', 'dust', 'paving', 'kiewit', 'mansio', 'trucking', 'quarry', 'intercompany', 'executive', 'scheduler', 'timesheet', 'payroll', 'fuel', 'fuel_admin', 'driver', 'quarry_sales', 'purchase_orders', 'safety'];
 
     // ── Auth guard ──────────────────────────────────────────────────────────
     const token = localStorage.getItem('fct_token');
@@ -2980,23 +3008,23 @@
       sales:     'Sales — no cost screens',
       no_access: 'No access',
     };
-    const DIV_KEYS = ['turf', 'dust', 'paving', 'kiewit', 'trucking', 'quarry', 'intercompany', 'executive', 'scheduler', 'timesheet', 'payroll', 'fuel', 'fuel_admin', 'driver', 'quarry_sales', 'purchase_orders', 'safety'];
+    const DIV_KEYS = ['turf', 'dust', 'paving', 'kiewit', 'mansio', 'trucking', 'quarry', 'intercompany', 'executive', 'scheduler', 'timesheet', 'payroll', 'fuel', 'fuel_admin', 'driver', 'quarry_sales', 'purchase_orders', 'safety'];
 
     // The five-level selects. The rest (timesheet, payroll, fuel, fuel_admin,
     // driver, quarry_sales, safety) only offer one or two grant levels each,
     // so "set all" skips them.
-    const DIV_KEYS_FULL_SCALE = ['turf', 'dust', 'paving', 'kiewit', 'trucking', 'quarry', 'intercompany', 'executive', 'scheduler', 'purchase_orders'];
+    const DIV_KEYS_FULL_SCALE = ['turf', 'dust', 'paving', 'kiewit', 'mansio', 'trucking', 'quarry', 'intercompany', 'executive', 'scheduler', 'purchase_orders'];
 
     // Column labels for the user table and the "saved" summary line. Only the
     // keys whose prettified form isn't just Capitalised need an entry.
-    const DIV_LABELS = { safety: 'Safety', kiewit: 'Kiewit', intercompany: 'Billing', fuel: 'Fuel', fuel_admin: 'Fuel Admin', driver: 'Driver', quarry_sales: 'Qry Sales', purchase_orders: 'POs' };
+    const DIV_LABELS = { safety: 'Safety', kiewit: 'Pinetree', mansio: 'Mansio', intercompany: 'Billing', fuel: 'Fuel', fuel_admin: 'Fuel Admin', driver: 'Driver', quarry_sales: 'Qry Sales', purchase_orders: 'POs' };
     function divLabel(k) { return DIV_LABELS[k] || (k.charAt(0).toUpperCase() + k.slice(1)); }
 
     // Longer names for the division filter and the spreadsheet header, where
     // there's room to say what each column actually is.
     const DIV_LONG = {
       turf: 'Turf Management', dust: 'Dust Control', paving: 'Paving',
-      kiewit: 'Kiewit Pinetree', trucking: 'Trucking', quarry: 'Quarry',
+      kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio', trucking: 'Trucking', quarry: 'Quarry',
       intercompany: 'Intercompany Billing', executive: 'Executive',
       scheduler: 'Scheduler (cross-division)', timesheet: 'Timesheet (field entry)',
       payroll: 'Payroll (admin review)', fuel: 'Fuel Submissions (field entry)',

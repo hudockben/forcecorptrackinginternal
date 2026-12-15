@@ -1590,7 +1590,7 @@ function deepNear(a, b, at = '') {
   // page's own numbers; the fallbacks are shown equal to the helpers above.
   const V = bareEngine().FCTReportEngine;
   const ADMIN = { role: 'admin', canSeeCosts: true, canSeeFinancials: true, canShare: true };
-  const DIVS = { paving: ['Paving', 'SY'], turf: ['Turf Management', 'SF'], kiewit: ['Kiewit Pinetree', 'SY'] };
+  const DIVS = { paving: ['Paving', 'SY'], turf: ['Turf Management', 'SF'], kiewit: ['Kiewit Pinetree', 'SY'], mansio: ['Kiewit Mansio', 'SY'] };
   const vcfg = (data, extra) => Object.assign({
     division: 'paving', divisionLabel: 'Paving', areaUnit: 'SY', perm: ADMIN,
     getProjects: () => data.projects, getPurchaseOrders: () => data.pos || [], getTruckingEntries: () => data.trucks || [],
@@ -1710,9 +1710,10 @@ function deepNear(a, b, at = '') {
     assert('signed (g) columns: qty vs plan, days ahead / behind, finish vs target, quantity change orders',
       ['qty_variance', 'ahead_days', 'forecast_vs_target'].every(k => col('plan_vs_actual', k).signed === true)
         && col('change_orders', 'qty_change').signed === true && col('plan_vs_actual', 'spi').signed === false);
-    assert('division tiles are scoped: tons to paving, SF to turf, homes to kiewit; the common ones to all',
+    assert('division tiles are scoped: tons to paving, SF to turf, homes to the two Kiewit divisions (Pinetree, Mansio); the common ones to all',
       JSON.stringify(col('rate_summary', 'tons_period').divisions) === '["paving"]' && JSON.stringify(col('rate_summary', 'sf_per_mh').divisions) === '["turf"]'
-        && JSON.stringify(col('rate_summary', 'homes_per_day').divisions) === '["kiewit"]' && !col('rate_summary', 'work_days').divisions);
+        && ['homes_period', 'homes_per_day', 'mh_per_home'].every(k => JSON.stringify(col('rate_summary', k).divisions) === '["kiewit","mansio"]')
+        && !col('rate_summary', 'work_days').divisions);
   }
 
   section('Division-scoped columns, hasInternal, starters, AI catalog, sub codes');
@@ -2707,8 +2708,13 @@ function deepNear(a, b, at = '') {
        One rule is carried forward into the fixture: a line marked complete
        projects its actual even when nothing is charged to it ($0), where
        round 7 projected its bid. The bid page made the same change, so a
-       100%-complete cost code projects exactly its actual cost; the fixture
-       is otherwise run as it was kept. */
+       100%-complete cost code projects exactly its actual cost.
+
+       And the homes columns name the division added since: Kiewit Mansio
+       sets homes as Kiewit Pinetree does, and a column's list of divisions
+       travels with it in every report, so the fixture's list reads as the
+       engine's. It changes which divisions offer the columns, never a
+       figure. The fixture is otherwise run as it was kept. */
     const OLD = (() => {
       const c = {};
       vm.createContext(c);
@@ -2717,7 +2723,9 @@ function deepNear(a, b, at = '') {
       const NEW_RULE = '    if (isComplete) return actual > 0 ? actual : 0;\n    if (!(actual > 0)) return bidTot;';
       const src = fs.readFileSync(path.join(__dirname, 'fixtures', 'custom-reports-engine-382f3c9.js'), 'utf8');
       if (src.split(OLD_RULE).length !== 2) throw new Error('round-7 fixture: the complete-line projection rule moved');
-      vm.runInContext(src.replace(OLD_RULE, NEW_RULE), c, { filename: 'custom-reports-engine-382f3c9.js' });
+      const OLD_HOMES = "KIEWIT = ['kiewit'];", NEW_HOMES = "KIEWIT = ['kiewit', 'mansio'];";
+      if (src.split(OLD_HOMES).length !== 2) throw new Error('round-7 fixture: the homes columns\' division list moved');
+      vm.runInContext(src.replace(OLD_RULE, NEW_RULE).replace(OLD_HOMES, NEW_HOMES), c, { filename: 'custom-reports-engine-382f3c9.js' });
       return c.FCTReportEngine;
     })();
     /* The seeded case generator the properties share: random jobs (bid
@@ -3566,6 +3574,23 @@ function deepNear(a, b, at = '') {
     assert('kiewit: trucking-ticket loads and haul rows on Homes are not homes set nor work days — 5 homes over 2 days, 16 man-hours ÷ 5',
       ktr.homes_period === 5 && ktr.work_days === 2 && ktr.homes_per_day === 2.5 && near(ktr.mh_per_home, 16 / 5)
         && kt.blocks[0].notes.includes('Trucking and haul rows are not counted as homes set.'), JSON.stringify({ ktr, notes: kt.blocks[0].notes }));
+    // Kiewit Mansio is built as Pinetree is (scripts/build-kiewit-mansio.js):
+    // the same job reads the same in every section, and the printed report
+    // differs by the division's name alone.
+    {
+      const all = vdef(Object.keys(V.CATALOG).map(t => vsec(t, { columns: allCols(t) })),
+        { includeInternal: true, dates: { preset: 'job_to_date', from: '', to: '' } });
+      const out = div => all.sections.map(x => JSON.stringify(V.buildSectionData(x, all, vmk(all, KIEWIT(), ['rk'], null, divCfg(div)))));
+      const pine = out('kiewit'), man = out('mansio');
+      const differ = all.sections.filter((x, i) => pine[i] !== man[i]).map(x => x.type);
+      assert(`Kiewit Mansio reads a job as Kiewit Pinetree does, in all ${all.sections.length} sections (homes, days and man-hours included)`,
+        all.sections.length >= 10 && differ.length === 0 && /"homes_period"/.test(pine.join()), differ.join(', '));
+      const html = div => V.buildReportHtml(all, vmk(all, KIEWIT(), ['rk'], null, divCfg(div))).split(DIVS[div][0]).join('@');
+      assert('…and prints the same report, but for the division\'s name', html('kiewit') === html('mansio') && html('mansio').includes('@'));
+      const mt = rr(rateDef(), TRK('EA'), ['tk'], 'mansio');
+      assert('…trucking-ticket loads and haul rows on Homes left out there too: 5 homes over 2 days, and the same captions',
+        JSON.stringify(mt) === JSON.stringify(kt) && rowsOf(mt)[0].homes_period === 5, JSON.stringify({ cells: rowsOf(mt), notes: mt.blocks[0].notes }));
+    }
     const tt = rr(rateDef(), TRK('SF'), ['tk'], 'turf');
     const ttr = rowsOf(tt)[0];
     assert('turf: the same on the SF line — 5 SF over 2 days (the haul-only day is no work day), 5 ÷ 16 SF a man-hour',

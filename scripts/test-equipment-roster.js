@@ -229,8 +229,8 @@ async function libTests() {
   console.log('\n[turf keeps its canonical table, and its removals]');
   {
     const entries = require(LIB).DIVISION_LIST_KEYS.map(([d, k]) => d + ':' + k).join(',');
-    assert('only the two divisions that were never synced are read from blobs',
-      entries === 'paving:fct_paving_lists,kiewit:fct_kiewit_lists', entries);
+    assert('only the divisions that were never synced are read from blobs',
+      entries === 'paving:fct_paving_lists,kiewit:fct_kiewit_lists,mansio:fct_mansio_lists', entries);
 
     // syncLists only ever upserts, so turf's blob still carries a machine the
     // table no longer does. Reading that blob would walk the removal back.

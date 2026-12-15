@@ -153,7 +153,7 @@ async function listOrNull(c, key) {
   return null;
 }
 
-// ── Job divisions: turf, paving, kiewit ────────────────────────────────────
+// ── Job divisions: turf, paving, kiewit, mansio ────────────────────────────
 
 const JOB_LIMITS = ctx.JOB_LIMITS.concat([
   'A purchase order\'s value is what was ordered — quantity times unit cost, plus tax, across its lines. It is not what has been spent and not what has been invoiced, and it must never be added to a job\'s actual cost, which already counts the delivered material.',
@@ -222,6 +222,7 @@ const COST_ROW_KEYS = {
   turf:   'fct_cost_rows',
   paving: 'fct_paving_cost_rows',
   kiewit: 'fct_kiewit_cost_rows',
+  mansio: 'fct_mansio_cost_rows',
 };
 
 // ./numeric, not Number(): these are strings somebody typed, and Number('360,82')
@@ -353,6 +354,7 @@ const LISTS_KEYS = {
   turf:   'fct_lists',
   paving: 'fct_paving_lists',
   kiewit: 'fct_kiewit_lists',
+  mansio: 'fct_mansio_lists',
 };
 
 /**
@@ -1362,7 +1364,7 @@ async function payrollDigest(c) {
 const SCHEDULER_LIMITS = [
   'A sub-code\'s status comes from its pace against its remaining working days. "no-data" means there is no bid quantity to measure against — it is not on track, it is unmeasured. Say so rather than counting it as either.',
   'A conflict is one person or machine booked on two different jobs on the SAME DAY. It is decided per day, not per hour, so a genuine morning-on-one-job, afternoon-on-another split appears here as a conflict. Say what it means before calling it a problem.',
-  'This board carries the whole company, and its rows are not all the same kind of thing. activeJobs counts PROJECTS — turf, paving and kiewit work, which carries bid items and a pace to keep, and is the only work the sub-code figures describe. otherWorkRows counts the rest: dust customers, the two EES activities (Pre Loading and Washing) and trucking hauls, which have no bid items and nothing to pace. Never add the two together and call the result jobs, and never report a pace, a percentage or a status for anything in the second group — there is nothing to measure it against.',
+  'This board carries the whole company, and its rows are not all the same kind of thing. activeJobs counts PROJECTS — turf, paving, kiewit and mansio work, which carries bid items and a pace to keep, and is the only work the sub-code figures describe. otherWorkRows counts the rest: dust customers, the two EES activities (Pre Loading and Washing) and trucking hauls, which have no bid items and nothing to pace. Never add the two together and call the result jobs, and never report a pace, a percentage or a status for anything in the second group — there is nothing to measure it against.',
   'Trucking hauls on this board are read through from the Trucking dispatch board; that board owns them and this one shows them so a driver is not scheduled twice. Their hours, trucks and loads are not here — only who is on what, and on which day.',
   'addlLaborersNeeded is arithmetic — the extra bodies the pace implies — not a decision about who is available. Never present it as a staffing instruction.',
   'These figures are the plan as it stands today. There is no history here, so nothing about how the schedule has moved over time can be answered.',
@@ -1668,7 +1670,7 @@ function execSlice(d) {
   return { available: false };
 }
 
-const EXEC_DIVISIONS = ['turf', 'paving', 'kiewit', 'quarry', 'dust', 'trucking',
+const EXEC_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry', 'dust', 'trucking',
                         'intercompany', 'payroll', 'scheduler'];
 
 async function executiveDigest(c, opts = {}) {
@@ -1956,11 +1958,11 @@ const PURCHASING_LIMITS = [
  *
  * Every other digest answers for one division. This one is a roll-up across
  * several by design, because that is what the division IS: a buyer raising
- * orders against turf, paving, kiewit and quarry needs to see them side by side, and
+ * orders against turf, paving, kiewit, mansio and quarry needs to see them side by side, and
  * seeing one at a time would be the same view their own tabs already give.
  *
  * It stays defensible because the widening is bounded by the same rule that
- * bounds the page — canAccessPODivision, which reaches the four source divisions
+ * bounds the page — canAccessPODivision, which reaches the five source divisions
  * and the general list and nothing else — and because purchase orders are all
  * it ever reads. No bids, no daily rows, no pay.
  */

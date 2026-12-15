@@ -69,8 +69,10 @@
  *
  * MIN_PAGE_REV is the oldest build the server takes job saves from. Raise it,
  * and the FCT_PAGE_REV of tracker.html, paving.html and kiewit-pinetree.html
- * with it, whenever a release fixes something an open tab would otherwise go
- * on doing to stored jobs. A page that sends no build is older than any.
+ * with it (kiewit-mansio.html is built from kiewit-pinetree.html, so it follows:
+ * scripts/build-kiewit-mansio.js), whenever a release fixes something an open
+ * tab would otherwise go on doing to stored jobs. A page that sends no build is
+ * older than any.
  */
 
 const MIN_PAGE_REV = 2;
@@ -80,6 +82,7 @@ const JOB_PAGES = {
   'tracker.html': 'turf',
   'paving.html': 'paving',
   'kiewit-pinetree.html': 'kiewit',
+  'kiewit-mansio.html': 'mansio',
 };
 
 function header(req, name) {
@@ -106,7 +109,7 @@ function isCurrentPage(req) {
 
 /**
  * The division of the job page a request came from, where that page is out of
- * date: 'turf', 'paving' or 'kiewit'. null for a current page, and for any
+ * date: 'turf', 'paving', 'kiewit' or 'mansio'. null for a current page, and for any
  * request that does not name a job page as where it came from — another page
  * (Intercompany and Payroll read job records too), a script, or a browser
  * that sends no Referer.

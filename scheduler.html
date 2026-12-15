@@ -393,10 +393,12 @@ const DIV_COLORS = { turf:'#22c55e', paving:'#60a5fa', dust:'#fbbf24', trucking:
                      // Not a division. See OTHER_DIV — work with no project behind it.
                      other:'#a78bfa' };
 // What a division is CALLED, wherever its key would read wrong — an initialism
-// the title-caser would mangle into "Ees", or a name the business uses in full.
+// the title-caser would mangle into "Ees", a name the business uses in full,
+// or the two Kiewit jobs, which go by their own names: Pinetree's key would
+// print "Kiewit", a name both share.
 // The div-badge uppercases, so badges were always right; this is for the places
 // that print the name as words.
-const DIV_LABELS = { ees:'EES', dust:'Dust Control' };
+const DIV_LABELS = { ees:'EES', dust:'Dust Control', kiewit:'Pinetree', mansio:'Mansio' };
 function divTitle(div) { return DIV_LABELS[div] || (div ? div[0].toUpperCase() + div.slice(1) : ''); }
 const STATUS_RANK = { behind:0, 'at-risk':1, 'no-data':2, 'not-started':3, 'on-track':4, complete:5 };
 
@@ -3292,7 +3294,7 @@ function modalResourceHtml(ctx) {
   const off = isOff(ctx.resource, ctx.date);
   const curHtml = current.length ? current.map(a => { const col = divColor(a.division); return '<div class="cur-asn"><span class="div-badge" style="color:'+col+';border-color:'+col+'">'+esc(divLabel(a.division))+'</span><span class="grow">'+esc(a.jobName)+(a.costCode?' <span class="code-tag">'+esc(a.costCode)+'</span>':'')+'</span><button class="btn mini" onclick="toggleHalf(\''+ctx.date+'\',\''+a.id+'\');afterMutate()">'+(a.half?'½ day':'full')+'</button><button class="btn mini" onclick="removeAssignment(\''+ctx.date+'\',\''+a.id+'\');afterMutate()">✕</button></div>'; }).join('') : '<div class="muted" style="font-size:0.78rem">Not scheduled this day.</div>';
   const jobs = visibleJobs();
-  const jobOpts = '<option value="">Select job…</option>' + (state.board.sourceDivisions||[]).map(div => { const inDiv = jobs.filter(j => j.division === div); if (!inDiv.length) return ''; return '<optgroup label="'+div.toUpperCase()+'">'+inDiv.map(j => '<option value="'+esc(j.division)+'::'+esc(j.id)+'">'+esc(j.name)+(j.jobNumber?' (#'+esc(j.jobNumber)+')':'')+'</option>').join('')+'</optgroup>'; }).join('');
+  const jobOpts = '<option value="">Select job…</option>' + (state.board.sourceDivisions||[]).map(div => { const inDiv = jobs.filter(j => j.division === div); if (!inDiv.length) return ''; return '<optgroup label="'+esc(divTitle(div).toUpperCase())+'">'+inDiv.map(j => '<option value="'+esc(j.division)+'::'+esc(j.id)+'">'+esc(j.name)+(j.jobNumber?' (#'+esc(j.jobNumber)+')':'')+'</option>').join('')+'</optgroup>'; }).join('');
   // Kept off the Scheduler: what they are booked on, to take off, and nothing
   // to book them on — offering a job only to refuse it is a dead end.
   const kept = keptOff(ctx.resource, ctx.kind);

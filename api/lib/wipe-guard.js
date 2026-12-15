@@ -158,15 +158,15 @@ const CRM_NOUNS = {
  * entries for the message. Defaults: minReplace 2, minHalf 6, requireAdd.
  */
 const SPECS = [
-  { test: k => /^fct_(?:paving_|kiewit_)?crm_(people|companies|opportunities|fields|touches|status_log)$/.test(k),
-    what: k => CRM_NOUNS[k.replace(/^fct_(?:paving_|kiewit_)?crm_/, '')], entries: topArray },
-  { test: k => /^fct_(?:kiewit_)?conschedule_templates$/.test(k),
+  { test: k => /^fct_(?:paving_|kiewit_|mansio_)?crm_(people|companies|opportunities|fields|touches|status_log)$/.test(k),
+    what: k => CRM_NOUNS[k.replace(/^fct_(?:paving_|kiewit_|mansio_)?crm_/, '')], entries: topArray },
+  { test: k => /^fct_(?:kiewit_|mansio_)?conschedule_templates$/.test(k),
     what: () => 'schedule templates', entries: topArray, minReplace: 1 },
-  { test: k => /^fct_(?:kiewit_)?conschedule_[a-zA-Z0-9_-]+$/.test(k) && !/_templates$/.test(k),
+  { test: k => /^fct_(?:kiewit_|mansio_)?conschedule_[a-zA-Z0-9_-]+$/.test(k) && !/_templates$/.test(k),
     what: () => 'schedule rows', entries: scheduleRows },
-  { test: k => /^fct_(?:paving_|kiewit_)?scale_manual$/.test(k),
+  { test: k => /^fct_(?:paving_|kiewit_|mansio_)?scale_manual$/.test(k),
     what: () => 'Scale of Economy entries', entries: topArray },
-  { test: k => /^fct_(?:paving_|kiewit_)?soe_units$/.test(k),
+  { test: k => /^fct_(?:paving_|kiewit_|mansio_)?soe_units$/.test(k),
     what: () => 'unit settings', entries: keyValuePairs, requireAdd: false },
   { test: k => k === 'fct_quarry_sales',    what: () => 'sales',            entries: ownRowsOf('qss-') },
   { test: k => k === 'fct_quarry_daily',    what: () => 'daily entries',    entries: ownRowsOf('tsq-') },

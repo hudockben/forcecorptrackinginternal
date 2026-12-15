@@ -272,8 +272,17 @@ async function cleanUp() {
     const at = file.indexOf('CUSTOM REPORTS (Analytics');
     const v2At = file.indexOf('\n-- CUSTOM REPORTING V2');
     const v2Start = v2At < 0 ? file.length : file.lastIndexOf('\n-- ─', v2At);
+    // …and V2 runs to the next section's header (EQUIPMENT REGISTER came
+    // after it), or to the end of the file.
+    const afterV2 = v2At < 0 ? -1 : file.slice(v2At + 1).search(/\n-- ─+\n-- [A-Z]{2}/);
+    const v2End = afterV2 < 0 ? file.length : v2At + 1 + afterV2;
     const section = at < 0 ? '' : file.slice(file.lastIndexOf('\n-- ─', at), v2Start);
     const stmts = splitSql(section);
+    // Besides CREATE … IF NOT EXISTS (and in V2, ADD COLUMN IF NOT EXISTS), the
+    // one statement these sections hold: a table whose division CHECK is
+    // declared inline drops it and adds it again by its name, so a database
+    // made before a division joined the list takes it.
+    const DIV_SWAP = /^ALTER TABLE (\w+) (?:DROP CONSTRAINT IF EXISTS \1_division_check|ADD\s+CONSTRAINT \1_division_check\s+CHECK \(division IN \('[a-z_]+'(?:,'[a-z_]+')*\)\))$/;
     let okRuns = 0, firstErr = '';
     for (let pass = 0; pass < 2; pass++) {
       for (const s of stmts) {
@@ -281,7 +290,7 @@ async function cleanUp() {
       }
     }
     assert(`neon-schema.sql's section splits into ${stmts.length} statements that each run, twice, the run-schema way`,
-      stmts.length === 9 && okRuns === 18 && stmts.every(s => /^CREATE (TABLE|INDEX|UNIQUE INDEX) IF NOT EXISTS/.test(s)),
+      stmts.length === 11 && okRuns === 22 && stmts.every(s => /^CREATE (TABLE|INDEX|UNIQUE INDEX) IF NOT EXISTS/.test(s) || DIV_SWAP.test(s)),
       firstErr || `${stmts.length} statements, ${okRuns} ran`);
     // Checked after the section has run, as a deploy runs it on top of the
     // database that is already there.
@@ -293,11 +302,19 @@ async function cleanUp() {
         'idx_custom_report_runs_snapshot'].every(n => idx.includes(n)), idx.join(','));
 
     // ── CUSTOM REPORTING V2 ─────────────────────────────────────────────
-    const v2 = v2At < 0 ? '' : file.slice(v2Start);
+    const v2 = v2At < 0 ? '' : file.slice(v2Start, v2End);
     const v2Stmts = splitSql(v2);
     const v2Comments = v2.split('\n').filter(l => l.trim().startsWith('--'));
-    assert('neon-schema.sql ends with the CUSTOM REPORTING V2 section, after CUSTOM REPORTS',
-      v2At > at && at > 0 && !/\n-- ─+\n-- (?!CUSTOM REPORTING V2)[A-Z]{2}/.test(v2), String(v2At));
+    // What V2 makes or changes, so a slice that ran into the next section
+    // (EQUIPMENT REGISTER's equipment_units, say) shows here.
+    const V2_TABLES = ['report_contacts', 'company_branding', 'custom_report_run_archives', 'custom_report_runs',
+      'report_schedules', 'report_schedule_runs', 'report_builder_usage'];
+    const tableOf = st => (/^CREATE TABLE IF NOT EXISTS (\w+)/.exec(st) || /^ALTER TABLE (\w+)/.exec(st)
+      || /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS \w+ ON (\w+)/.exec(st) || [])[1];
+    const strays = splitSql(v2).filter(st => !V2_TABLES.includes(tableOf(st)));
+    assert('neon-schema.sql has the CUSTOM REPORTING V2 section after CUSTOM REPORTS, and stops where the next section starts',
+      v2At > at && at > 0 && v2.length > 0 && strays.length === 0 && /^\n-- ─+\n-- EQUIPMENT REGISTER/.test(file.slice(v2End)),
+      strays.map(st => st.slice(0, 60)).join(' | ') || JSON.stringify(file.slice(v2End, v2End + 120)));
     assert('…with no DO $$ block and no \';\' inside a comment (run-schema splits on every one)',
       !/DO\s*\$\$/i.test(v2) && v2Comments.every(l => !l.includes(';')), v2Comments.filter(l => l.includes(';')).join(' | '));
     let v2Ok = 0, v2Err = '';
@@ -306,11 +323,61 @@ async function cleanUp() {
         try { await client.query(st); v2Ok++; } catch (e) { v2Err = v2Err || `${e.message} in: ${st.slice(0, 80)}`; }
       }
     }
-    assert(`…which splits into 18 statements that each run, twice, the run-schema way`,
-      v2Stmts.length === 18 && v2Ok === 36, v2Err || `${v2Stmts.length} statements, ${v2Ok} ran`);
-    assert('…every one CREATE … IF NOT EXISTS or ALTER TABLE … ADD COLUMN IF NOT EXISTS',
-      v2Stmts.every(st => /^(CREATE (TABLE|INDEX|UNIQUE INDEX) IF NOT EXISTS|ALTER TABLE \w+ ADD COLUMN IF NOT EXISTS)/.test(st)),
-      v2Stmts.filter(st => !/^(CREATE|ALTER TABLE \w+ ADD COLUMN IF NOT EXISTS)/.test(st)).join(' | ').slice(0, 300));
+    assert(`…which splits into 20 statements that each run, twice, the run-schema way`,
+      v2Stmts.length === 20 && v2Ok === 40, v2Err || `${v2Stmts.length} statements, ${v2Ok} ran`);
+    assert('…every one CREATE … IF NOT EXISTS, ALTER TABLE … ADD COLUMN IF NOT EXISTS or a division list put in step',
+      v2Stmts.every(st => /^(CREATE (TABLE|INDEX|UNIQUE INDEX) IF NOT EXISTS|ALTER TABLE \w+ ADD COLUMN IF NOT EXISTS)/.test(st) || DIV_SWAP.test(st)),
+      v2Stmts.filter(st => !/^(CREATE|ALTER TABLE \w+ ADD COLUMN IF NOT EXISTS)/.test(st) && !DIV_SWAP.test(st)).join(' | ').slice(0, 300));
+    // A database made before Kiewit Mansio, deployed onto. CREATE TABLE IF NOT
+    // EXISTS leaves its tables on the old division list, so the sections drop
+    // the inline CHECK by the name Postgres gave it and add it again. That name
+    // is read back here, not assumed: both tables are made the way that
+    // database made them (today's CREATE TABLE, on the old list), in a schema
+    // of their own so no table the other checks use is touched, and both
+    // sections then run on top, as a deploy runs them.
+    const OLD = 'before_mansio';
+    const createOf = (list, t) => list.find(st => st.startsWith(`CREATE TABLE IF NOT EXISTS ${t} (`)) || '';
+    const onOldList = st => st.split("('turf','paving','kiewit','mansio')").join("('turf','paving','kiewit')");
+    const divChecks = async () => (await client.query(
+      `SELECT c.relname AS t, k.conname AS name, pg_get_constraintdef(k.oid) AS def, k.convalidated
+         FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1 AND k.contype = 'c' AND pg_get_constraintdef(k.oid) LIKE '%(division %' ORDER BY c.relname`, [OLD])).rows;
+    let oldErr = '';
+    try {
+      await client.query(`DROP SCHEMA IF EXISTS ${OLD} CASCADE`);
+      await client.query(`CREATE SCHEMA ${OLD}`);
+      await client.query(`SET search_path TO ${OLD}, public`);
+      const crOld = onOldList(createOf(stmts, 'custom_reports')), rcOld = onOldList(createOf(v2Stmts, 'report_contacts'));
+      assert('today\'s CREATE TABLE for both tables, put back on the division list they had before Kiewit Mansio',
+        /'kiewit'\)\)/.test(crOld) && /'kiewit'\)\)/.test(rcOld) && !/mansio/.test(crOld + rcOld), `${crOld.slice(0, 60)} | ${rcOld.slice(0, 60)}`);
+      await client.query(crOld);
+      await client.query(rcOld);
+      const before = await divChecks();
+      assert('Postgres names each inline division CHECK <table>_division_check, the name the sections drop',
+        before.length === 2 && before[0].t === 'custom_reports' && before[0].name === 'custom_reports_division_check'
+          && before[1].t === 'report_contacts' && before[1].name === 'report_contacts_division_check'
+          && before.every(c => !/mansio/.test(c.def)), JSON.stringify(before));
+      assert('such a database refuses a Kiewit Mansio report',
+        await fails(() => ins({ division: 'mansio', name: 'Mansio before' }), '23514'));
+      for (const st of [...stmts, ...v2Stmts]) {
+        try { await client.query(st); } catch (e) { oldErr = oldErr || `${e.message} in: ${st.slice(0, 80)}`; }
+      }
+      const after = await divChecks();
+      assert('…and running both sections on it puts Kiewit Mansio on both tables\' lists, checked against every row',
+        !oldErr && after.length === 2 && after.every(c => /'mansio'/.test(c.def) && /'kiewit'/.test(c.def) && c.convalidated === true),
+        oldErr || JSON.stringify(after));
+      const mansioReport = await ins({ division: 'mansio', name: 'Mansio after' }).then(r => r.rows[0], e => ({ error: e.message }));
+      const mansioContact = await client.query(
+        "INSERT INTO report_contacts (company_code, division, project_id, email) VALUES ($1, 'mansio', 'p', 'a@x.com') RETURNING division", [CO])
+        .then(r => r.rows[0], e => ({ error: e.message }));
+      assert('…so a Kiewit Mansio report and contact save there, and a division without Custom Reporting is still refused',
+        mansioReport.division === 'mansio' && mansioContact.division === 'mansio'
+          && await fails(() => ins({ division: 'dust', name: 'Dust again' }), '23514'), JSON.stringify({ mansioReport, mansioContact }));
+    } finally {
+      await client.query('RESET search_path');
+      await client.query(`DROP SCHEMA IF EXISTS ${OLD} CASCADE`);
+    }
+    await client.query('DELETE FROM custom_reports WHERE company_code = $1', [CO]);
     const cols = async (table) => (await client.query(
       'SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_name = $1', [table])).rows
       .reduce((m, c) => { m[c.column_name] = c; return m; }, {});

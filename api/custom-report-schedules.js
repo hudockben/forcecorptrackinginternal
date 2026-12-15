@@ -63,7 +63,7 @@ const T = require('./lib/report-schedule-time');
 const runner = require('./lib/report-schedule-runner');
 const { toId, isPlainObject, oneLine, cleanStr } = require('./lib/custom-report-runs');
 
-const DIVISIONS        = ['turf', 'paving', 'kiewit'];
+const DIVISIONS        = ['turf', 'paving', 'kiewit', 'mansio'];
 // Shared with Auto Reports: one count of report_schedules rows per company.
 const MAX_SCHEDULES    = 200;
 const MAX_GROUPS       = 10;

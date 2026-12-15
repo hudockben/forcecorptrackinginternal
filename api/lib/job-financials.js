@@ -1,6 +1,6 @@
 'use strict';
 /* Job financials — the one place a project row and a portfolio summary are
- * shaped, for every division that runs jobs (turf, paving, kiewit).
+ * shaped, for every division that runs jobs (turf, paving, kiewit, mansio).
  *
  * This used to live inside api/executive/financials.js as two module-private
  * functions. It moved here the moment a second caller needed it, because the
@@ -26,9 +26,10 @@ const num = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
 // them — asking Mathis for "profit on the last 5 trucking jobs" has no answer
 // in this shape, and it must say so rather than substitute revenue.
 const JOB_DIVISIONS = [
-  { key: 'turf',   name: 'Turf',   read: report.readTurfProjects   },
-  { key: 'paving', name: 'Paving', read: report.readPavingProjects },
-  { key: 'kiewit', name: 'Kiewit', read: report.readKiewitProjects },
+  { key: 'turf',   name: 'Turf',     read: report.readTurfProjects   },
+  { key: 'paving', name: 'Paving',   read: report.readPavingProjects },
+  { key: 'kiewit', name: 'Pinetree', read: report.readKiewitProjects },
+  { key: 'mansio', name: 'Mansio',   read: report.readMansioProjects },
 ];
 
 const jobDivision = key => JOB_DIVISIONS.find(d => d.key === key) || null;

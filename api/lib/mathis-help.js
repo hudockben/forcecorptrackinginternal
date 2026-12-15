@@ -9,9 +9,10 @@
  * does not know (rule 9), and that is correct but not useful.
  *
  * This is the third option: tell it. Every sentence below describes a control
- * that exists in tracker.html, paving.html and kiewit-pinetree.html, and every
- * `claims` entry is a literal string scripts/test-mathis.js greps for in all
- * three of those files. Rename "+ New PO" and the suite fails. That test is
+ * that exists in tracker.html, paving.html, kiewit-pinetree.html and
+ * kiewit-mansio.html (built from kiewit-pinetree.html), and every `claims`
+ * entry is a literal string scripts/test-mathis.js greps for in all of those
+ * files. Rename "+ New PO" and the suite fails. That test is
  * the whole reason this file is safe to keep — help text that has quietly gone
  * stale is worse than no help text, because somebody follows it.
  *
@@ -25,7 +26,7 @@
  */
 
 // The pages every claim below is asserted against.
-const JOB_PAGES = ['tracker.html', 'paving.html', 'kiewit-pinetree.html'];
+const JOB_PAGES = ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'];
 
 // Divisions this file describes, and the page each one is. Anything else gets
 // no help tool at all.
@@ -33,6 +34,7 @@ const PAGE_FOR = {
   turf:   'tracker.html',
   paving: 'paving.html',
   kiewit: 'kiewit-pinetree.html',
+  mansio: 'kiewit-mansio.html',
 };
 const HELP_DIVISIONS = Object.keys(PAGE_FOR);
 
@@ -148,6 +150,11 @@ const JOB_TOPICS = {
         claims: ['schedules-item-schedule', 'schedules-item-construction'],
         text: 'On this page the Schedule and the Construction Schedule sit behind a Schedules ▾ dropdown. There is no CRM tab.',
       },
+      // Kiewit Mansio's page is Kiewit Pinetree's, built from it.
+      mansio: {
+        claims: ['schedules-item-schedule', 'schedules-item-construction'],
+        text: 'On this page the Schedule and the Construction Schedule sit behind a Schedules ▾ dropdown. There is no CRM tab.',
+      },
     },
   },
 };
@@ -176,7 +183,7 @@ function helpFor(division, topic) {
     text: variant ? `${t.text} ${variant.text}` : t.text,
     limits: [
       'This is everything written down about this screen. It is not a view of the page — you cannot see it. If the question needs a detail that is not in the text above, say that much is not written down rather than filling it in.',
-      'It describes the three job pages, which are laid out the same. Do not describe any other division\'s screen from it.',
+      'It describes the job pages, which are laid out the same. Do not describe any other division\'s screen from it.',
     ],
   };
 }

@@ -629,6 +629,7 @@
               <option value="dust">Dust Control</option>
               <option value="paving">Paving</option>
               <option value="kiewit">Kiewit Pinetree</option>
+              <option value="mansio">Kiewit Mansio</option>
               <option value="trucking">Trucking</option>
               <option value="quarry">Quarry</option>
               <option value="safety">Safety Center</option>
@@ -1104,7 +1105,7 @@
     // The divisions whose approval posts a cost-tracking row with an equipment
     // column — the only ones where naming the truck has anywhere to land.
     // Mirrors AUTO_INJECT_DIVISIONS in api/timesheet-entries.js.
-    const HAUL_UNIT_DIVISIONS = ['turf', 'paving', 'kiewit'];
+    const HAUL_UNIT_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 
     // The company's equipment list, fetched once and shared by every block.
     // Same list the payroll split modal offers, so what the driver picks is a
@@ -1112,8 +1113,8 @@
     // be translated.
     //
     // Every name in the company, and the same names split by the list each one
-    // is kept on. A block offers its OWN division's list: turf, paving and
-    // kiewit each maintain one, and a paving operator scrolling turf's mowers
+    // is kept on. A block offers its OWN division's list: turf, paving, kiewit
+    // and mansio each maintain one, and a paving operator scrolling turf's mowers
     // to find his paver is how the wrong machine gets picked. The flat list is
     // what a block falls back to — see equipNamesFor.
     let equipmentNames        = null;
@@ -1170,7 +1171,7 @@
     //       and quarry keep no equipment list, and a division that has simply
     //       never filled its own in must not be left with an empty picker
     //
-    // Only turf, paving and kiewit maintain a list, and those are exactly the
+    // Only turf, paving, kiewit and mansio maintain a list, and those are exactly the
     // divisions whose approval prices a machine per piece (AUTO_INJECT_DIVISIONS
     // in api/timesheet-entries.js) — so narrowing costs nothing anywhere it
     // would have mattered.
@@ -1191,8 +1192,8 @@
     // already picked stays on the list rather than disappearing under a thumb.
     //
     // Narrowed to the block's division for the same reason the machine picker
-    // is: this question is only ever asked on turf, paving and kiewit
-    // (HAUL_UNIT_DIVISIONS), and each of the three keeps its own trucks.
+    // is: this question is only ever asked on turf, paving, kiewit and mansio
+    // (HAUL_UNIT_DIVISIONS), and each of them keeps its own trucks.
     function haulUnitFill(i) {
       const sel = bel(i, 'haul-unit');
       if (!sel) return;
@@ -3098,6 +3099,7 @@
     function prettyDivision(d) {
       if (!d) return '';
       if (d === 'kiewit') return 'Kiewit Pinetree';
+      if (d === 'mansio') return 'Kiewit Mansio';
       if (d === 'dust')   return 'Dust Control';
       if (d === 'safety') return 'Safety Center';
       return d.charAt(0).toUpperCase() + d.slice(1);
@@ -3556,7 +3558,7 @@
         // (trucking, and dust customer hauls); the server nulls them for
         // anything else, so this only decides whether the value makes the trip.
         const isTruck   = isTruckSelection(b.i);
-        // A haul on turf/paving/kiewit names its truck here instead — the same
+        // A haul on turf/paving/kiewit/mansio names its truck here instead — the same
         // column, because it is the same fact, and the two selections never
         // overlap (isTruckSelection covers only trucking and dust customers).
         const truckUnit = b.haulUnit != null

@@ -40,6 +40,7 @@ const EXEC    = read('executive.html');
 const TRACKER = read('tracker.html');
 const PAVING  = read('paving.html');
 const KIEWIT  = read('kiewit-pinetree.html');
+const MANSIO  = read('kiewit-mansio.html');
 const report  = require(path.join(ROOT, 'api/executive/report.js'));
 const catalog = require(path.join(ROOT, 'api/lib/report-catalog.js'));
 
@@ -640,8 +641,8 @@ function figuresOf(cards) {
 console.log('\n[3. The server\'s copies of the pages\' rules, and the job it sends]');
 
 const REPORT_SRC = read('api/executive/report.js');
-for (const [n, pages] of [['_bidCsKey', [['tracker.html', TRACKER], ['kiewit-pinetree.html', KIEWIT]]],
-                          ['_csCompletionSet', [['tracker.html', TRACKER], ['kiewit-pinetree.html', KIEWIT]]]]) {
+for (const [n, pages] of [['_bidCsKey', [['tracker.html', TRACKER], ['kiewit-pinetree.html', KIEWIT], ['kiewit-mansio.html', MANSIO]]],
+                          ['_csCompletionSet', [['tracker.html', TRACKER], ['kiewit-pinetree.html', KIEWIT], ['kiewit-mansio.html', MANSIO]]]]) {
   const mine = fnSource(REPORT_SRC, n);
   for (const [f, src] of pages) assert(`${n} is ${f}'s`, Boolean(mine) && mine === fnSource(src, n));
 }
@@ -654,6 +655,9 @@ assert('… and Kiewit\'s', KIEWIT.includes("'fct_kiewit_conschedule_'")
   && report.TIER_DIVISIONS.find(d => d.key === 'kiewit').cs === 'fct_kiewit_conschedule_'
   && report.TIER_DIVISIONS.find(d => d.key === 'turf').cs === 'fct_conschedule_'
   && report.TIER_DIVISIONS.find(d => d.key === 'paving').cs === null);
+assert('… and Kiewit Mansio\'s, its own and not Pinetree\'s', MANSIO.includes("'fct_mansio_conschedule_'")
+  && !MANSIO.includes('fct_kiewit_conschedule_')
+  && report.TIER_DIVISIONS.find(d => d.key === 'mansio').cs === 'fct_mansio_conschedule_');
 
 // A Turf or Kiewit job's contract, as their Home tabs read it, on what a
 // number input can hold and what an import can leave.
@@ -661,11 +665,14 @@ assert('… and Kiewit\'s', KIEWIT.includes("'fct_kiewit_conschedule_'")
   const turfReads = new Function('p', 'return ' + TURF_CONTRACT.replace(/^\s*const projContract = /, '').replace(/;$/, ''));
   const kiewitLine = /const projContract = (parseFloat\(p\['revised-amount'\]\)[^;]*);/.exec(requireFn(KIEWIT, 'renderHomeTab'));
   const kiewitReads = kiewitLine ? new Function('p', 'return ' + kiewitLine[1]) : null;
+  const mansioLine = /const projContract = (parseFloat\(p\['revised-amount'\]\)[^;]*);/.exec(requireFn(MANSIO, 'renderHomeTab'));
+  const mansioReads = mansioLine ? new Function('p', 'return ' + mansioLine[1]) : null;
   const CASES = [{}, { 'revised-amount': '0', 'contract-amount': '5000' }, { 'revised-amount': ' ', 'contract-value': '7' },
     { 'revised-amount': 'n/a', 'contract-amount': '12' }, { 'contract-amount': '1,200' }, { 'contract-amount': '$5,000', 'contract-value': '9' },
     { 'revised-amount': 1500.5 }, { 'revised-amount': '-30', 'contract-amount': '40' }, { 'contract-value': '2e3' }];
   assert('a Turf job\'s contract is the Turf page\'s', CASES.every(p => report.tierContract('turf', p) === turfReads(p)));
   assert('a Kiewit job\'s contract is the Kiewit page\'s', Boolean(kiewitReads) && CASES.every(p => report.tierContract('kiewit', p) === kiewitReads(p)));
+  assert('a Kiewit Mansio job\'s contract is the Mansio page\'s', Boolean(mansioReads) && CASES.every(p => report.tierContract('mansio', p) === mansioReads(p)));
   const pavCtx = vm.createContext({});
   vm.runInContext(['contractCOs', 'contractCOTotal', 'originalContract', 'revisedContract', 'projectContract'].map(n => requireFn(PAVING, n)).join('\n')
     + '\nthis.f = projectContract;', pavCtx);
@@ -849,14 +856,51 @@ async function dbChecks() {
       && j1.invoices.length === 1 && j1.invoices[0].amount === '25000');
     assert('a line the Construction Schedule finished is projected at what it cost, as on the Turf page',
       j1b.projected !== j1.projected && near(j1b.projected - j1.projected, 5000 - 500), `before ${j1b.projected}, after ${j1.projected}`);
+    // Kiewit Pinetree and Kiewit Mansio keep their jobs apart, even under the
+    // same id: each division sends its own job, contract and days, and only
+    // its own Construction Schedule settles its lines.
+    const bid = [{ cost_code: '300', sub_code: 'C', quantity: '1', unit_cost: '9000', is_complete: false }];
+    await put('fct_kiewit_projects_index', { ids: ['k1'], archived: [] });
+    await put('fct_kiewit_project_k1', { id: 'k1', 'job-number': '26301', 'project-name': 'Pinetree Lots', status: 'In Progress', 'revised-amount': '300000', bidItems: bid });
+    await put('fct_mansio_projects_index', { ids: ['k1'], archived: [] });
+    await put('fct_mansio_project_k1', { id: 'k1', 'job-number': '26401', 'project-name': 'Mansio Lots', status: 'In Progress', 'revised-amount': '200000', bidItems: bid });
+    await insert('kiewit', 'k1', { date: '2026-04-01', cost_code: '300', sub_code: 'C', rate: 50, labor_hours: 10 });
+    await insert('mansio', 'k1', { date: '2026-04-02', cost_code: '300', sub_code: 'C', rate: 60, labor_hours: 5 });
+    await insert('mansio', 'k1', { date: '2026-04-03', rate: 60, labor_hours: 1 });
+    const tierOf = async key => (await report.buildTierDivision(sql, CO, report.TIER_DIVISIONS.find(d => d.key === key))).jobs;
+    let pine = await tierOf('kiewit'), man = await tierOf('mansio');
+    assert('Kiewit Pinetree and Kiewit Mansio each send their own job under the same id: its name, contract and days',
+      pine.length === 1 && man.length === 1 && pine[0]['project-name'] === 'Pinetree Lots' && man[0]['project-name'] === 'Mansio Lots'
+      && pine[0].contract === 300000 && man[0].contract === 200000
+      && JSON.stringify(pine[0].rows.map(r => [r[0], r[1]])) === '[["2026-04-01",500]]'
+      && JSON.stringify(man[0].rows.map(r => [r[0], r[1]])) === '[["2026-04-02",300],["2026-04-03",60]]',
+      JSON.stringify({ pine: pine.map(j => [j['project-name'], j.contract, j.rows]), man: man.map(j => [j['project-name'], j.contract, j.rows]) }));
+    const was = { pine: pine[0].projected, man: man[0].projected };
+    await put('fct_kiewit_conschedule_k1', { rows: [{ kind: 'task', code: '300', subcode: 'C', status: 'Complete' }] });
+    pine = await tierOf('kiewit'); man = await tierOf('mansio');
+    assert('Pinetree\'s schedule settles Pinetree\'s line at what it cost, and not Mansio\'s job of the same id',
+      near(was.pine - pine[0].projected, 9000 - 500, 1e-6) && man[0].projected === was.man, JSON.stringify({ was, now: [pine[0].projected, man[0].projected] }));
+    await put('fct_mansio_conschedule_k1', { rows: [{ kind: 'task', code: '300', subcode: 'C', status: 'Complete' }] });
+    const pineNow = pine[0].projected;
+    pine = await tierOf('kiewit'); man = await tierOf('mansio');
+    assert('…and Mansio\'s own schedule settles Mansio\'s', near(was.man - man[0].projected, 9000 - 300, 1e-6) && pine[0].projected === pineNow,
+      JSON.stringify({ was, now: [pine[0].projected, man[0].projected] }));
     // A division that cannot be read leaves the others standing.
     const realRead = div.read;
     div.read = async () => { throw new Error('boom'); };
     let all;
     try { all = await report.buildExecutiveTiers(sql, CO); } finally { div.read = realRead; }
     assert('a division that cannot be read is sent marked so, the others as read',
-      all.length === 3 && all[0].failed === 'the jobs could not be read just now' && all[0].jobs.length === 0
-      && !all[1].failed && !all[2].failed && Array.isArray(all[1].jobs));
+      JSON.stringify(all.map(d => d.key)) === '["turf","paving","kiewit","mansio"]'
+      && all[0].failed === 'the jobs could not be read just now' && all[0].jobs.length === 0
+      && all.slice(1).every(d => !d.failed && Array.isArray(d.jobs)) && all[3].jobs.length === 1, JSON.stringify(all.map(d => [d.key, d.failed, d.jobs.length])));
+    const mDiv = report.TIER_DIVISIONS.find(d => d.key === 'mansio');
+    const realMansio = mDiv.read;
+    mDiv.read = async () => { throw new Error('boom'); };
+    try { all = await report.buildExecutiveTiers(sql, CO); } finally { mDiv.read = realMansio; }
+    assert('…and Kiewit Mansio failing leaves Kiewit Pinetree standing, with its job',
+      all[3].failed && all[3].jobs.length === 0 && !all[2].failed && all[2].jobs.length === 1 && all[2].jobs[0]['project-name'] === 'Pinetree Lots',
+      JSON.stringify(all.map(d => [d.key, d.failed, d.jobs.length])));
   } finally {
     await c.end().catch(() => {});
   }

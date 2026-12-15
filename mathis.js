@@ -47,6 +47,7 @@
     'tracker.html':          'turf',
     'paving.html':           'paving',
     'kiewit-pinetree.html':  'kiewit',
+    'kiewit-mansio.html':    'mansio',
     'quarry.html':           'quarry',
     'dust.html':             'dust',
     'trucking.html':         'trucking',
@@ -67,7 +68,7 @@
    * cannot do BEFORE somebody spends a question finding out — the greeting is
    * free, an answer is not. scripts/test-mathis.js fails if this drifts from
    * the server's own list. */
-  var HAS_FIGURES = ['turf', 'paving', 'kiewit', 'quarry', 'dust', 'trucking',
+  var HAS_FIGURES = ['turf', 'paving', 'kiewit', 'mansio', 'quarry', 'dust', 'trucking',
                      'intercompany', 'payroll', 'scheduler', 'executive', 'fuel_admin',
                      'timesheet', 'fuel', 'driver', 'quarry_sales', 'purchase_orders',
                      'safety'];
@@ -78,6 +79,12 @@
     if (PAGE_DIVISION[file]) return PAGE_DIVISION[file];
     try { return localStorage.getItem('fct_division') || ''; } catch (e) { return ''; }
   }
+
+  /* What the panel calls a division where it names one. The key reads well
+   * for most ("paving", "fuel admin"); Pinetree's would say "kiewit", which
+   * both Kiewit jobs are, so the two go by their own names. */
+  var DIVISION_NAMES = { kiewit: 'Pinetree', mansio: 'Mansio' };
+  function divisionName(d) { return DIVISION_NAMES[d] || String(d).replace(/_/g, ' '); }
 
   /* Pages where the honest subject is the person, not the division. */
   var PERSONAL_PAGES = ['timesheet', 'fuel', 'driver', 'quarry_sales', 'safety'];
@@ -291,7 +298,7 @@
     // panel's own greeting is where the limit is stated honestly; promising
     // "anything about trucking" out here would be a promise he cannot keep.
     if (HAS_FIGURES.indexOf(d) < 0) return 'Hi, I\'m Mathis — ask me anything.';
-    return 'Hi, I\'m Mathis — ask me anything about ' + d.replace(/_/g, ' ') + '.';
+    return 'Hi, I\'m Mathis — ask me anything about ' + divisionName(d) + '.';
   }
 
   function showNudge() {
@@ -336,7 +343,7 @@
     panel.classList.toggle('on', state.open);
     if (state.open) {
       var d = division();
-      whereEl.textContent = (d && !isPersonalPage()) ? d.replace(/_/g, ' ') : 'your entries';
+      whereEl.textContent = (d && !isPersonalPage()) ? divisionName(d) : 'your entries';
       // A new division is a new conversation: replaying paving history into a
       // quarry answer would invite exactly the cross-division confusion the
       // server-side scoping exists to prevent.
@@ -370,7 +377,7 @@
       return;
     }
     if (HAS_FIGURES.indexOf(d) < 0) {
-      add('it', 'I don\'t have ' + d.replace(/_/g, ' ') + ' figures yet — that part is not built. ' +
+      add('it', 'I don\'t have ' + divisionName(d) + ' figures yet — that part is not built. ' +
                 'I can still answer about your own timesheet, or about another division you have access to.');
       return;
     }
@@ -380,9 +387,10 @@
     var SUBJECTS = {
       turf:   'jobs and profit, rubber stock, purchase orders, equipment, the crew, paperwork',
       paving: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork',
-      kiewit: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork'
+      kiewit: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork',
+      mansio: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork'
     };
-    add('it', 'Ask me about ' + d.replace(/_/g, ' ') +
+    add('it', 'Ask me about ' + divisionName(d) +
               (SUBJECTS[d] ? ' — ' + SUBJECTS[d] + '.' : ' — I answer from this division\'s own figures.') +
               ' I answer from this division\'s own figures and say so when something is not tracked.');
   }
@@ -760,7 +768,7 @@
     var body = parts.map(function (p) {
       var sl = p.slice || {};
       if (sl.available === false) {
-        return '<tr><td>' + esc(p.division) + '</td><td>' + esc(sl.measure || '—') +
+        return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>' + esc(sl.measure || '—') +
                '</td><td class="n unk">unavailable</td></tr>';
       }
       // Each division's headline is a DIFFERENT measure, so the middle column
@@ -773,7 +781,7 @@
                : sl.behind !== undefined ? sl.behind
                : null;
       var cell = (sl.measure && /hours|behind|schedule/.test(sl.measure)) ? num(head) : money(head);
-      return '<tr><td>' + esc(p.division) + '</td><td>' + esc(sl.measure || '') + '</td>' + cell + '</tr>';
+      return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>' + esc(sl.measure || '') + '</td>' + cell + '</tr>';
     }).join('');
     var html = '<div class="mathis-wrap"><table class="mathis-tbl"><thead><tr>' +
       '<th>Division</th><th>Headline is</th><th style="text-align:right">Figure</th>' +
@@ -781,20 +789,20 @@
     var spans = d.coversDivisions || [];
     var notes = ['Covers ' + spans.length + ' division' +
       (spans.length === 1 ? '' : 's') + ' you have access to — not the whole company.'];
-    if ((d.notCovered || []).length) notes.push('Not shown: ' + d.notCovered.join(', ') + '.');
+    if ((d.notCovered || []).length) notes.push('Not shown: ' + d.notCovered.map(divisionName).join(', ') + '.');
     notes.push('Each row is a different measure. They cannot be added together.');
     // A row read only in part says so here: without it a floor, or a dash
     // where a rate was missing, reads as the whole figure.
     var unread = parts.filter(function (p) { return p.slice && p.slice.available === false; })
-      .map(function (p) { return p.division; });
+      .map(function (p) { return divisionName(p.division); });
     if (unread.length) notes.push('Could not be read just now: ' + unread.join(', ') + '. Unavailable, not zero.');
     parts.forEach(function (p) {
       var sl = p.slice || {};
       if (sl.unavailableBooks && sl.unavailableBooks.length) {
-        notes.push(p.division + ': could not read ' + sl.unavailableBooks.join(', ') + ', so its figure is a floor.');
+        notes.push(divisionName(p.division) + ': could not read ' + sl.unavailableBooks.join(', ') + ', so its figure is a floor.');
       }
       if (sl.unavailableRates && sl.unavailableRates.length) {
-        notes.push(p.division + ': could not read ' + sl.unavailableRates.join(', ') + ', so its billed amount is not shown.');
+        notes.push(divisionName(p.division) + ': could not read ' + sl.unavailableRates.join(', ') + ', so its billed amount is not shown.');
       }
     });
     post(html, notes);

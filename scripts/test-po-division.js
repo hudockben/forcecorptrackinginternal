@@ -389,10 +389,15 @@ console.log('\n[poCapabilities — reaching a division is not permission to writ
 }
 
 console.log('\n[poDivisionsFor]');
-assert('purchasing sees all five lists',
-  JSON.stringify(poDivisionsFor(purchasing)) === JSON.stringify(['turf','paving','kiewit','quarry','purchase_orders']));
+assert('purchasing sees all six lists',
+  JSON.stringify(poDivisionsFor(purchasing)) === JSON.stringify(['turf','paving','kiewit','mansio','quarry','purchase_orders']));
 assert('paving user sees only paving',
   JSON.stringify(poDivisionsFor(pavingOnly)) === JSON.stringify(['paving']));
+// The two Kiewit divisions are two divisions: a role in one reaches its own
+// purchase orders and not the other's.
+assert('a Kiewit Pinetree user sees only Pinetree\'s, a Kiewit Mansio user only Mansio\'s',
+  JSON.stringify(poDivisionsFor({ username: 'pine', companyCode: 'FCT', divisionRoles: { kiewit: 'level3' } })) === JSON.stringify(['kiewit'])
+  && JSON.stringify(poDivisionsFor({ username: 'mansio', companyCode: 'FCT', divisionRoles: { mansio: 'level3' } })) === JSON.stringify(['mansio']));
 assert('dust user sees none', poDivisionsFor(dustOnly).length === 0);
 
 // ════════════════════════════════════════════════════════════════════════════

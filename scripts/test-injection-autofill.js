@@ -535,10 +535,18 @@ async function refreshTests() {
       .then(() => ({ res, updates, scans, audits }));
   }
 
-  const row = over => Object.assign({
-    row_id: 'ts99-a-0-1', division: 'turf', employee: 'brewerzach', job_class: null,
-    rate: 0, equipment: '', equip_unit_cost: 0, username: 'brewerzach', job_id: 'J1',
-  }, over);
+  // project_id is the job the row is booked to, which is the job its
+  // prevailing-wage flag is read from; every row an approval posts has one.
+  // entry_division is the day's own division: the row's, unless it says the
+  // row was sent there from another.
+  const row = over => {
+    const r = Object.assign({
+      row_id: 'ts99-a-0-1', division: 'turf', project_id: 'J1', employee: 'brewerzach', job_class: null,
+      rate: 0, equipment: '', equip_unit_cost: 0, username: 'brewerzach',
+    }, over);
+    if (!(over && 'entry_division' in over)) r.entry_division = r.division;
+    return r;
+  };
 
   // The backfill reads the driver's answer off the ENTRY (the scan joins
   // timesheet_entries) — but WHICH ROWS it applies to is the row's own business,

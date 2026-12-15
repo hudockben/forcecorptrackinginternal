@@ -3,7 +3,7 @@
  * Active/awarded jobs for a given division — used by the Timesheet field
  * form to populate the "which job did you work on?" dropdown.
  *
- *   GET /api/timesheet-jobs?division=<turf|dust|paving|kiewit|trucking|quarry|safety>
+ *   GET /api/timesheet-jobs?division=<turf|dust|paving|kiewit|mansio|trucking|quarry|safety>
  *     → { jobs: [{ id: string, label: string }, ...] }
  *
  * STRICTLY READ-ONLY. This endpoint does not write, modify, or migrate any
@@ -13,6 +13,8 @@
  *   turf      → `app_data` JSON blobs (fct_project_<id>) anchored to the
  *                fct_projects_index so orphan blobs don't leak through
  *   paving    → same pattern with fct_paving_project_<id> + index
+ *   kiewit    → same pattern with fct_kiewit_project_<id> + index (Pinetree)
+ *   mansio    → same pattern with fct_mansio_project_<id> + index (Mansio)
  *   trucking  → `dropdown_lists` rows where list_name = 'truck_customers'
  *                (the Trucking division's customer roster)
  *   dust      → `dust_companies` (customer-level — no status, show all)
@@ -31,7 +33,7 @@ const { neon } = require('@neondatabase/serverless');
 const { requireAuth, hasDivisionAccess } = require('./lib/auth');
 const { SAFETY_JOBS } = require('./lib/safety');
 
-const SUPPORTED = ['turf', 'dust', 'paving', 'kiewit', 'trucking', 'quarry', 'safety'];
+const SUPPORTED = ['turf', 'dust', 'paving', 'kiewit', 'mansio', 'trucking', 'quarry', 'safety'];
 const ACTIVE_PROJECT_STATUSES = ['Awarded', 'In Progress', 'Substantially Complete'];
 
 /**
@@ -102,6 +104,12 @@ async function pavingJobs(sql, companyCode) {
 
 async function kiewitJobs(sql, companyCode) {
   return projectsFromBlobs(sql, companyCode, 'fct_kiewit_project_', 'fct_kiewit_projects_index');
+}
+
+// Kiewit Mansio: built as Kiewit Pinetree is, with its own job records and
+// index — never Pinetree's, and never turf's.
+async function mansioJobs(sql, companyCode) {
+  return projectsFromBlobs(sql, companyCode, 'fct_mansio_project_', 'fct_mansio_projects_index');
 }
 
 async function truckingJobs(sql, companyCode) {
@@ -218,8 +226,8 @@ module.exports = async (req, res) => {
 
   // Any user with timesheet or payroll access can read the job picker.
   // Trucking is here because its Scheduler asks the same question this
-  // endpoint exists to answer: a driver hauls for turf, paving, kiewit and
-  // dust as well as trucking, so the assignment has to name a job in whatever
+  // endpoint exists to answer: a driver hauls for turf, paving, kiewit, mansio
+  // and dust as well as trucking, so the assignment has to name a job in whatever
   // division the haul is for. Read-only, and job names and numbers are all it
   // returns, so widening it costs nothing a dispatcher cannot already see.
   const allowed =
@@ -243,6 +251,7 @@ module.exports = async (req, res) => {
     if      (division === 'turf')     jobs = await turfJobs(sql, payload.companyCode);
     else if (division === 'paving')   jobs = await pavingJobs(sql, payload.companyCode);
     else if (division === 'kiewit')   jobs = await kiewitJobs(sql, payload.companyCode);
+    else if (division === 'mansio')   jobs = await mansioJobs(sql, payload.companyCode);
     else if (division === 'trucking') jobs = await truckingJobs(sql, payload.companyCode);
     else if (division === 'dust')     jobs = await dustJobs(sql, payload.companyCode);
     else if (division === 'quarry')   jobs = await quarryJobs(sql, payload.companyCode);

@@ -30,6 +30,7 @@
       --div-turf:   #22c55e;
       --div-paving: #60a5fa;
       --div-kiewit: #fdb913;
+      --div-mansio: #fdb913;
       --div-quarry: #f97316;
       --div-none:   #818cf8;
     }
@@ -577,10 +578,10 @@ function switchDivision() {
  */
 // The divisions purchasing raises orders against. Mirrors
 // PO_SOURCE_DIVISIONS in api/lib/auth.js.
-const PO_SOURCE = ['turf', 'paving', 'kiewit', 'quarry'];
+const PO_SOURCE = ['turf', 'paving', 'kiewit', 'mansio', 'quarry'];
 // The ones with jobs to charge. Quarry has none, so its orders carry no job and
 // no codes. Mirrors PO_JOB_DIVISIONS in api/lib/auth.js.
-const PO_JOB = ['turf', 'paving', 'kiewit'];
+const PO_JOB = ['turf', 'paving', 'kiewit', 'mansio'];
 
 /**
  * This user's level in one division, with no cross-division guessing.
@@ -1037,7 +1038,7 @@ const _savedDivision = {};
 // shows a completed move as undone and points _savedDivision at the list the
 // order has already left.
 let _saveEpoch = 0;
-const DIV_COLORS = { turf: 'var(--div-turf)', paving: 'var(--div-paving)', kiewit: 'var(--div-kiewit)', quarry: 'var(--div-quarry)' };
+const DIV_COLORS = { turf: 'var(--div-turf)', paving: 'var(--div-paving)', kiewit: 'var(--div-kiewit)', mansio: 'var(--div-mansio)', quarry: 'var(--div-quarry)' };
 
 let catalog       = { divisions: [], vendors: [], employees: [], truncated: [] };
 let sourceDivs    = [];        // [{ division, label, projects: [...] }]
@@ -1061,7 +1062,7 @@ let filters       = { division: '', status: '', job: '', vendor: '' };
 
 // The canonical labels, so a catalogue failure degrades to the right names
 // rather than to raw keys. Mirrors DIVISION_BLOBS in api/po-catalog.js.
-const PO_SOURCE_LABELS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', quarry: 'Quarry' };
+const PO_SOURCE_LABELS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio', quarry: 'Quarry' };
 
 /**
  * The division rows the UI offers.
@@ -1182,7 +1183,7 @@ async function loadCatalog() {
     notes.push('You can raise orders in ' + editable.map(named).join(', ') +
                ', but not general (non-job) ones — those need a Purchase Orders role.');
   } else if (editable.length === 1) {
-    notes.push('You can raise general (non-job) orders here. Raising one in Turf, Paving, Kiewit or Quarry needs a role in that division.');
+    notes.push('You can raise general (non-job) orders here. Raising one in Turf, Paving, Kiewit Pinetree, Kiewit Mansio or Quarry needs a role in that division.');
   }
   if (!sourceDivs.length) {
     notes.push('The job and vendor lists are unavailable, so orders cannot be tied to a job right now.');

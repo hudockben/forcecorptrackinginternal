@@ -128,7 +128,7 @@ async function syncLists(sql, companyCode, lists) {
     // are managed globally from divisions.html ("Manage Users" for the flags,
     // "Team Directory" for the contact card) and must survive every sync of the
     // per-division employee list blob.
-    // is_driver especially: a driver hauls for turf, paving AND kiewit, and
+    // is_driver especially: a driver hauls for turf, paving, kiewit AND mansio, and
     // those divisions each own a separate roster blob. If a blob sync could
     // clear the flag, saving the turf employee list would silently stop asking
     // that driver the hauling question on every job he touches. The contact

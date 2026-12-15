@@ -18,7 +18,7 @@
   'use strict';
   if (window.EquipCost) return;
 
-  const DIVS = ['turf', 'paving', 'kiewit', 'quarry'];
+  const DIVS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry'];
   const STATE = {
     covering:         { label: 'Covering its cost',  cls: 'ok',    rank: 4 },
     short:            { label: 'Below break-even',   cls: 'warn',  rank: 1 },
@@ -363,7 +363,7 @@
           <span class="ec-sub ec-count">${num(rows.length)} of ${num(r.machines.length)}</span>
         </div>
         <div class="ec-machines">${table(rows, mcols, st.sort)}</div>
-        <div class="ec-note">Hours are what the jobs recorded: every daily row (archived jobs too), Trucking-tab entries with no daily row, and the quarry's daily entries; Turf, Paving and Kiewit charge them to jobs at the row's rate. Available hours count every work day (Mon–Fri less six holidays) at the company's hours a day, from the in-service date for a machine bought this year. ${costs
+        <div class="ec-note">Hours are what the jobs recorded: every daily row (archived jobs too), Trucking-tab entries with no daily row, and the quarry's daily entries; Turf, Paving and Kiewit (Pinetree and Mansio) charge them to jobs at the row's rate. Available hours count every work day (Mon–Fri less six holidays) at the company's hours a day, from the in-service date for a machine bought this year. ${costs
           ? 'Ownership cost is the register\'s yearly payment or depreciation, insurance, registration and other costs, spread over the year\'s work days; break-even is that cost ÷ the internal rate, and recovery is hours ÷ break-even hours. A division\'s totals count the machines based there; the hours columns show where each one worked. Ownership only: the rate also has to pay for fuel and repairs.'
           : ''} Dust and the Trucking division's units are not counted yet.</div>
       </div>`;

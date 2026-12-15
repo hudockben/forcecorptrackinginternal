@@ -4,9 +4,9 @@
 //
 // The Executive Division's roll-up: the Turf and Paving Home tabs'
 // Completed, In Progress, Awarded, Cost Booked and Invoiced vs Cost, for
-// every division that runs jobs — Turf, Paving and Kiewit — a division a
-// row. The page (executive.html, executive-tiers.js) runs the Home tab's own
-// code on the jobs this sends: see buildExecutiveTiers.
+// every division that runs jobs — Turf, Paving, Kiewit Pinetree and Kiewit
+// Mansio — a division a row. The page (executive.html, executive-tiers.js)
+// runs the Home tab's own code on the jobs this sends: see buildExecutiveTiers.
 // Access: platform admins, or any user whose divisionRoles.executive
 // is not 'no_access' (gated by hasDivisionAccess below).
 //
@@ -110,7 +110,7 @@ async function readProjectBlobs(sql, companyCode, indexKey, projKeyPrefix, legac
   return [];
 }
 
-// The three project blob namespaces, written down once. Anything that needs
+// The job divisions' project blob namespaces, written down once. Anything that needs
 // the index itself — counting how many projects a company has without reading
 // every one of their blobs — derives the key from here rather than repeating
 // the string and drifting from the reader that uses it.
@@ -118,6 +118,7 @@ const PROJECT_KEYS = {
   turf:   { index: 'fct_projects_index',        prefix: 'fct_project_',        legacy: 'fct_projects'        },
   paving: { index: 'fct_paving_projects_index', prefix: 'fct_paving_project_', legacy: 'fct_paving_projects' },
   kiewit: { index: 'fct_kiewit_projects_index', prefix: 'fct_kiewit_project_', legacy: 'fct_kiewit_projects' },
+  mansio: { index: 'fct_mansio_projects_index', prefix: 'fct_mansio_project_', legacy: 'fct_mansio_projects' },
 };
 const projectReaderFor = div => (sql, cc, opts) =>
   readProjectBlobs(sql, cc, PROJECT_KEYS[div].index, PROJECT_KEYS[div].prefix, PROJECT_KEYS[div].legacy, opts);
@@ -125,6 +126,7 @@ const projectReaderFor = div => (sql, cc, opts) =>
 const readTurfProjects   = projectReaderFor('turf');
 const readPavingProjects = projectReaderFor('paving');
 const readKiewitProjects = projectReaderFor('kiewit');
+const readMansioProjects = projectReaderFor('mansio');
 
 // Rubber inventory blob — same shape as the home page's `inventoryEntries`.
 // Entries with project_id are treated as "used by a project", entries without
@@ -637,10 +639,12 @@ const TIER_DIVISIONS = [
   { key: 'turf',   name: 'Turf Management', color: '#22c55e', read: readTurfProjects,   cs: 'fct_conschedule_'        },
   { key: 'paving', name: 'Paving',          color: '#60a5fa', read: readPavingProjects, cs: null                      },
   { key: 'kiewit', name: 'Kiewit Pinetree', color: '#FDB913', read: readKiewitProjects, cs: 'fct_kiewit_conschedule_' },
+  { key: 'mansio', name: 'Kiewit Mansio',   color: '#FDB913', read: readMansioProjects, cs: 'fct_mansio_conschedule_' },
 ];
 
 // A Construction Schedule's complete sub codes — word for word the pages'
-// _bidCsKey() and _csCompletionSet() (tracker.html, kiewit-pinetree.html).
+// _bidCsKey() and _csCompletionSet() (tracker.html, kiewit-pinetree.html and
+// kiewit-mansio.html).
 function _bidCsKey(cc, sc) {
   return (cc || '').trim().toLowerCase() + '||' + (sc || '').trim().toLowerCase();
 }
@@ -746,7 +750,7 @@ function projectContract(p) {
   return parseFloat(p['revised-amount']) || parseFloat(p['contract-amount']) || parseFloat(p['contract-value']) || 0;
 }
 // The job's contract as its own page's Home tab reads it: Paving's above;
-// Turf's — and Kiewit's, whose pages read it the same way — the revised
+// Turf's — and Kiewit's (Pinetree and Mansio), whose pages read it the same way — the revised
 // amount, the contract amount or the contract value, change orders aside.
 function tierContract(division, p) {
   if (division === 'paving') return projectContract(p);
@@ -918,8 +922,8 @@ function biweeklyPayPeriod(today) {
 
 // The prevailing-wage flag lives on the project blob, not the timesheet row, so
 // resolving it needs one app_data read per batch. Same rule and same key scheme
-// as attachPrevailingWage in api/timesheet-entries.js: only turf, paving and
-// kiewit keep projects there, and the other divisions have no prevailing-wage
+// as attachPrevailingWage in api/timesheet-entries.js: only turf, paving,
+// kiewit and mansio keep projects there, and the other divisions have no prevailing-wage
 // concept at all.
 //   true / false → read from the project blob (false when the blob is gone)
 //   null         → division has no such concept, or no job is attached
@@ -927,6 +931,7 @@ const PW_PROJECT_PREFIX = {
   turf:   'fct_project_',
   paving: 'fct_paving_project_',
   kiewit: 'fct_kiewit_project_',
+  mansio: 'fct_mansio_project_',
 };
 
 async function attachPrevailingWage(sql, companyCode, entries) {
@@ -1015,6 +1020,7 @@ module.exports.attachPrevailingWage = attachPrevailingWage;
 module.exports.readTurfProjects   = readTurfProjects;
 module.exports.readPavingProjects = readPavingProjects;
 module.exports.readKiewitProjects = readKiewitProjects;
+module.exports.readMansioProjects = readMansioProjects;
 module.exports.buildFinancials    = buildFinancials;
 module.exports.pavingEquipToEquipLine = pavingEquipToEquipLine;
 module.exports.gpEarnedToDate     = gpEarnedToDate;

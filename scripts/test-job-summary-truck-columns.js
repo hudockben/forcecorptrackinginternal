@@ -120,11 +120,13 @@ function fetchStub(url) {
   if (u.startsWith('/api/daily-rows')) {
     if (u.includes('division=paving')) return ok({ rows: pavingRows });
     if (u.includes('division=kiewit')) return ok({ rows: [] });
+    if (u.includes('division=mansio')) return ok({ rows: [] });
     return ok({ rows: turfRows });
   }
   if (u.startsWith('/api/trucking')) {
     if (u.includes('division=paving')) return ok({ truckingEntries: [] });
     if (u.includes('division=kiewit')) return ok({ truckingEntries: [] });
+    if (u.includes('division=mansio')) return ok({ truckingEntries: [] });
     return ok({ truckingEntries: turfTrucking });
   }
   throw new Error('unexpected fetch ' + u);

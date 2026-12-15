@@ -33,6 +33,7 @@ const DIVISION_BLOBS = {
   turf:   { prefix: 'fct_',        label: 'Turf Management' },
   paving: { prefix: 'fct_paving_', label: 'Paving' },
   kiewit: { prefix: 'fct_kiewit_', label: 'Kiewit Pinetree' },
+  mansio: { prefix: 'fct_mansio_', label: 'Kiewit Mansio' },
   quarry: { prefix: 'fct_quarry_', label: 'Quarry' },
 };
 

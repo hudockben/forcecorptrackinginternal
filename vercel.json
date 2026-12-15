@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "buildCommand": "node scripts/run-schema.js",
+  "buildCommand": "node scripts/build-kiewit-mansio.js --deploy && node scripts/run-schema.js",
   "outputDirectory": ".",
   "functions": {
     "api/email/send-report.js": {

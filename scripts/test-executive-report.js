@@ -168,6 +168,22 @@ const FAKE_KIEWIT_DAILY = [
   { project_id: 'kw1', cost_code: '01', sub_code: '', actual: 90000, rqty: 9 },
 ];
 
+// Kiewit Mansio, built as Pinetree is. Its one job has Pinetree's job's id on
+// purpose, with figures of its own: each division's row has to read its own
+// job record and its own daily rows, never the other's.
+const FAKE_MANSIO = [
+  {
+    id: 'kw1', 'project-name': 'Mansio Lots 1–10', 'job-number': '26062',
+    status: 'In Progress', 'contract-amount': '200000',
+    bidItems: [
+      { id: 'bi-mn-01', cost_code: '01', sub_code: '', quantity: 10, unit_cost: 20000 },
+    ],
+  },
+];
+const FAKE_MANSIO_DAILY = [
+  { project_id: 'kw1', cost_code: '01', sub_code: '', actual: 50000, rqty: 2 },
+];
+
 // Each job's days, as the tiers' query hands them back: a row a job, day and
 // kind (work, or a material delivery), its entries' cost added up.
 const FAKE_DAYS = {
@@ -178,6 +194,7 @@ const FAKE_DAYS = {
   ],
   paving: [{ project_id: 'pv1', day: '2026-05-01', delivery: false, cost: 42000, entries: 8 }],
   kiewit: [{ project_id: 'kw1', day: '2026-04-01', delivery: false, cost: 90000, entries: 5 }],
+  mansio: [{ project_id: 'kw1', day: '2026-04-02', delivery: false, cost: 50000, entries: 3 }],
 };
 
 // Adams TWP LL's Construction Schedule finishes sub code 02/b: the line
@@ -188,8 +205,9 @@ const DAILY_BY_DIVISION = {
   turf:   FAKE_TURF_DAILY,
   paving: FAKE_PAVING_DAILY,
   kiewit: FAKE_KIEWIT_DAILY,
+  mansio: FAKE_MANSIO_DAILY,
 };
-const DIVISION_KEYS = ['turf', 'paving', 'kiewit'];
+const DIVISION_KEYS = ['turf', 'paving', 'kiewit', 'mansio'];
 
 let FAIL_INDEX = null;   // a division whose job list cannot be read
 const unexpected = [];
@@ -214,6 +232,9 @@ function fakeSql(strings, ...values) {
     if (key === `${COMPANY}:fct_kiewit_projects_index`) {
       return Promise.resolve([{ value: { ids: FAKE_KIEWIT.map(p => p.id) } }]);
     }
+    if (key === `${COMPANY}:fct_mansio_projects_index`) {
+      return Promise.resolve([{ value: { ids: FAKE_MANSIO.map(p => p.id) } }]);
+    }
     return Promise.resolve([]);
   }
 
@@ -237,6 +258,11 @@ function fakeSql(strings, ...values) {
       m = String(k).match(/^[^:]+:fct_kiewit_project_(.+)$/);
       if (m) {
         const proj = FAKE_KIEWIT.find(p => p.id === m[1]);
+        if (proj) { rows.push({ key: k, value: proj }); continue; }
+      }
+      m = String(k).match(/^[^:]+:fct_mansio_project_(.+)$/);
+      if (m) {
+        const proj = FAKE_MANSIO.find(p => p.id === m[1]);
         if (proj) rows.push({ key: k, value: proj });
       }
     }
@@ -340,9 +366,21 @@ async function call(method = 'GET', query = {}) {
   check('the payload is the divisions alone — no snapshot, portfolio, quarry, dust, trucking, intercompany, payroll, safety or inventory',
     JSON.stringify(Object.keys(payload).sort()) === '["divisions","generatedAt","ok"]', JSON.stringify(Object.keys(payload)));
   const divs = payload.divisions || [];
-  check('Turf, Paving and Kiewit, in the report\'s order, named and coloured as the Divisions page does',
+  check('Turf, Paving, Kiewit Pinetree and Kiewit Mansio, in the report\'s order, named and coloured as the Divisions page does',
     JSON.stringify(divs.map(d => [d.key, d.name, d.color])) === JSON.stringify(handler.TIER_DIVISIONS.map(d => [d.key, d.name, d.color]))
-      && JSON.stringify(divs.map(d => d.key)) === '["turf","paving","kiewit"]', JSON.stringify(divs.map(d => d.key)));
+      && JSON.stringify(divs.map(d => d.key)) === '["turf","paving","kiewit","mansio"]', JSON.stringify(divs.map(d => d.key)));
+  // The names and colours are the Divisions page's own cards'.
+  {
+    const cat = require('fs').readFileSync(path.resolve(__dirname, '..', 'divisions.html'), 'utf8');
+    const card = key => {
+      const m = cat.match(new RegExp('\\n\\s*' + key + ':\\s*\\{[\\s\\S]{0,1200}?name:\\s*\'([^\']+)\'[\\s\\S]{0,1200}?color:\\s*\'([^\']+)\''));
+      return m ? [m[1], m[2].toUpperCase()] : null;
+    };
+    const bad = handler.TIER_DIVISIONS.filter(d => d.key === 'kiewit' || d.key === 'mansio')
+      .filter(d => JSON.stringify(card(d.key)) !== JSON.stringify([d.name, d.color.toUpperCase()]));
+    check('…Kiewit Pinetree and Kiewit Mansio by the names and colours of their cards on the Divisions page',
+      bad.length === 0, JSON.stringify(bad.map(d => [d.key, card(d.key)])));
+  }
   const byKey = k => divs.find(d => d.key === k) || { jobs: [] };
   const job = (k, id) => byKey(k).jobs.find(j => j.id === id);
 
@@ -392,6 +430,15 @@ async function call(method = 'GET', query = {}) {
   check('Kiewit sends its jobs, contract and projection: 90,000 of 9 of 18',
     kw1 && kw1.contract === 310000 && near(kw1.projected, 180000) && JSON.stringify(kw1.rows) === '[["2026-04-01",90000,5,0]]',
     JSON.stringify(kw1));
+  const mn1 = job('mansio', 'kw1');
+  check('Kiewit Mansio sends its own job, under the same id as Pinetree\'s: 50,000 of 2 of 10, on its own contract',
+    mn1 && mn1['project-name'] === 'Mansio Lots 1–10' && mn1.contract === 200000 && near(mn1.projected, 250000)
+      && JSON.stringify(mn1.rows) === '[["2026-04-02",50000,3,0]]',
+    JSON.stringify(mn1));
+  check('…and each Kiewit division sends one job, its own',
+    byKey('kiewit').jobs.length === 1 && byKey('mansio').jobs.length === 1
+      && byKey('kiewit').jobs[0]['project-name'] === 'Pinetree Pads 12–18',
+    JSON.stringify([byKey('kiewit').jobs.map(j => j['project-name']), byKey('mansio').jobs.map(j => j['project-name'])]));
 
   // ── What it reads ──
   // The company in the query, or in every key it reads.
@@ -405,6 +452,7 @@ async function call(method = 'GET', query = {}) {
     .flatMap(q => q.values[0]).filter(k => /conschedule/.test(k));
   check('a Construction Schedule is read for Turf and Kiewit jobs, never Paving',
     csKeys.some(k => k === `${COMPANY}:fct_conschedule_p3`) && csKeys.some(k => k === `${COMPANY}:fct_kiewit_conschedule_kw1`)
+      && csKeys.some(k => k === `${COMPANY}:fct_mansio_conschedule_kw1`)
       && !csKeys.some(k => /paving/.test(k)), JSON.stringify(csKeys));
   check('and only for the jobs it sends: the old-numbered and unnumbered ones too, never the hidden one',
     !csKeys.some(k => /_p9$/.test(k)) && csKeys.includes(`${COMPANY}:fct_conschedule_p8`) && csKeys.includes(`${COMPANY}:fct_conschedule_p10`),
@@ -457,7 +505,7 @@ async function call(method = 'GET', query = {}) {
       }
       return Promise.resolve([]);
     };
-    for (const [div, read] of [['turf', handler.readTurfProjects], ['paving', handler.readPavingProjects], ['kiewit', handler.readKiewitProjects]]) {
+    for (const [div, read] of [['turf', handler.readTurfProjects], ['paving', handler.readPavingProjects], ['kiewit', handler.readKiewitProjects], ['mansio', handler.readMansioProjects]]) {
       const K = handler.PROJECT_KEYS[div];
       store.clear();
       store.set(`${COMPANY}:${K.legacy}`, OLD);

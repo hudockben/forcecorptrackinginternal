@@ -259,7 +259,7 @@
                   sendTo: rememberedSendTo(), sending: false };
     let sheet = null;   // { entry, rows, codes, saving }
 
-    const DIV_LABEL = { turf:'Turf', paving:'Paving', kiewit:'Kiewit' };
+    const DIV_LABEL = { turf:'Turf', paving:'Paving', kiewit:'Pinetree', mansio:'Mansio' };
 
     function pad(n) { return String(n).padStart(2, '0'); }
     function dstr(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
@@ -452,8 +452,8 @@
           ? `<div class="empty">
               Nothing to code for this day.<br><br>
               You code the days your crew files with <strong>you as their supervisor</strong>,
-              and the crew of a job <strong>you worked yourself</strong>. Only turf, paving
-              and kiewit jobs are coded here.${notOnList}
+              and the crew of a job <strong>you worked yourself</strong>. Only turf, paving,
+              Kiewit Pinetree and Kiewit Mansio jobs are coded here.${notOnList}
             </div>`
           : state.ownFiled === false
           ? `<div class="empty">
@@ -467,8 +467,8 @@
           : `<div class="empty">
               Nothing to code for this day yet.<br><br>
               You have filed your own day, so this fills in as the men on your job —
-              and anyone who names you as supervisor — submit theirs. Only turf, paving
-              and kiewit jobs are coded here.${notOnList}
+              and anyone who names you as supervisor — submit theirs. Only turf, paving,
+              Kiewit Pinetree and Kiewit Mansio jobs are coded here.${notOnList}
             </div>`;
       } else {
         body = renderGroups();

@@ -2996,6 +2996,7 @@
           <option value="dust">Dust Control</option>
           <option value="paving">Paving</option>
           <option value="kiewit">Kiewit Pinetree</option>
+          <option value="mansio">Kiewit Mansio</option>
           <option value="trucking">Trucking</option>
           <option value="quarry">Quarry</option>
           <option value="safety">Safety Center</option>
@@ -9366,6 +9367,7 @@
     function prettyDiv(d) {
       if (!d) return '';
       if (d === 'kiewit') return 'Kiewit Pinetree';
+      if (d === 'mansio') return 'Kiewit Mansio';
       if (d === 'dust')   return 'Dust Control';
       if (d === 'safety') return 'Safety Center';
       return d.charAt(0).toUpperCase() + d.slice(1);
@@ -9589,7 +9591,7 @@
     // the queue — and a driver who simply forgot could only be fixed by sending
     // the day back.
     //
-    // Asked on every turf/paving/kiewit approval rather than only for flagged
+    // Asked on every turf/paving/kiewit/mansio approval rather than only for flagged
     // drivers: payroll is the one place that can see the truck on the row and
     // the labour rate beside it at the same time, and "nobody remembered to
     // flag him" is exactly the case this has to catch.
@@ -10573,10 +10575,11 @@
       }
     }
 
-    // Turf/paving/kiewit daily entries auto-inject into division cost tracking
-    // on approval. They go through the split modal instead of the single-shot
-    // POST. Other divisions (and time-off entries) keep the legacy flow.
-    const SPLIT_DIVISIONS = ['turf', 'paving', 'kiewit'];
+    // Turf/paving/kiewit/mansio daily entries auto-inject into division cost
+    // tracking on approval. They go through the split modal instead of the
+    // single-shot POST. Other divisions (and time-off entries) keep the legacy
+    // flow.
+    const SPLIT_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
     function entryNeedsSplit(e) {
       return e && e.entry_type === 'daily' && SPLIT_DIVISIONS.includes(e.division);
     }
@@ -11052,6 +11055,7 @@
               <option value="dust">Dust Control</option>
               <option value="paving">Paving</option>
               <option value="kiewit">Kiewit Pinetree</option>
+              <option value="mansio">Kiewit Mansio</option>
               <option value="trucking">Trucking</option>
               <option value="quarry">Quarry</option>
               <option value="safety">Safety Center</option>
@@ -11372,7 +11376,7 @@
     }
 
     // ──────────────────────────────────────────────────────────────────────
-    // SPLIT MODAL — approval & resplit for turf/paving/kiewit entries
+    // SPLIT MODAL — approval & resplit for turf/paving/kiewit/mansio entries
     // ──────────────────────────────────────────────────────────────────────
     //
     // State for the open modal. splitMode is 'approve' (entry is currently
@@ -11388,10 +11392,10 @@
     const splitCcCache = {};
     // Equipment list: global list loaded once, per-job list built on each modal open
     let splitEquipmentGlobal = null;
-    // The same names split by the list each is kept on. Turf, paving and kiewit
-    // each maintain one, and a row is coded against ONE of them — so offering
-    // all three is offering two divisions' iron to an approver coding the
-    // third. The timesheet narrows the operator's picker the same way; this is
+    // The same names split by the list each is kept on. Turf, paving, kiewit
+    // and mansio each maintain one, and a row is coded against ONE of them — so
+    // offering all of them is offering the other divisions' iron to an approver
+    // coding this one. The timesheet narrows the operator's picker the same way; this is
     // the same list arriving at the desk that codes it.
     let splitEquipmentByDivision = null;
     // Just the equipment the office assigned to THIS job, kept apart from the
@@ -11472,13 +11476,14 @@
       const base      = splitEquipNamesFor(division);
       const globalSet = new Set(base);
       let projEquip = [];
-      if (jobId && (division === 'turf' || division === 'paving' || division === 'kiewit')) {
+      if (jobId && (division === 'turf' || division === 'paving' || division === 'kiewit' || division === 'mansio')) {
         const cacheKey = `${division}::${jobId}`;
         if (_projEquipCache[cacheKey]) {
           projEquip = _projEquipCache[cacheKey];
         } else {
           const prefix = division === 'paving' ? 'fct_paving_project_'
                        : division === 'kiewit' ? 'fct_kiewit_project_'
+                       : division === 'mansio' ? 'fct_mansio_project_'
                        : 'fct_project_';
           try {
             const res = await fetch('/api/data/' + encodeURIComponent(prefix + jobId), { headers: authHeaders() });
@@ -12174,12 +12179,12 @@
     // The hours are untouched by any of this. The grid still balances against
     // the entry's own clock, and the driver is paid for the day he worked — all
     // that moves is which division's cost tracking carries the row.
-    const SPLIT_DEST_DIVISIONS = ['turf', 'paving', 'kiewit', 'trucking', 'dust', 'quarry'];
+    const SPLIT_DEST_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio', 'trucking', 'dust', 'quarry'];
     // Divisions whose cost tracking is daily_tracking, and which therefore take
     // a split row whole — cost code, sub code, equipment, quantity and all. The
     // other three keep theirs in a JSON blob with no such columns, so a row sent
     // to one of them carries only what that tab can hold.
-    const SPLIT_DEST_DAILY = ['turf', 'paving', 'kiewit'];
+    const SPLIT_DEST_DAILY = ['turf', 'paving', 'kiewit', 'mansio'];
     // Jobs per destination division, fetched once each and reused. The picker
     // is per row, so a six-row split must not mean six lookups of the same list.
     const splitDestJobsCache = {};

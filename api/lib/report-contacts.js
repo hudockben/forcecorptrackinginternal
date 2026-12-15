@@ -14,7 +14,7 @@
 // same comparison the builder makes when it warns that picked jobs belong to
 // different clients.
 
-const DIVISIONS = ['turf', 'paving', 'kiewit'];
+const DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 
 /** The key a client-level contact is filed under, or '' for no client. */
 function clientKeyOf(client) {

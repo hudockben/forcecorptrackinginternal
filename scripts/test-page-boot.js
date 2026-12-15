@@ -48,6 +48,7 @@ const PAGES = [
   { file: 'tracker.html',         placeholder: null },
   { file: 'paving.html',          placeholder: null },
   { file: 'kiewit-pinetree.html', placeholder: null },
+  { file: 'kiewit-mansio.html',   placeholder: null },
   { file: 'divisions.html',       placeholder: null },
 ];
 
@@ -55,7 +56,7 @@ const SESSION = {
   fct_token: 'harness',
   fct_user: JSON.stringify({
     userId: 1, username: 'harness', companyCode: 'FCT', isPlatformAdmin: true,
-    divisionRoles: { turf:'level5', paving:'level5', kiewit:'level5', scheduler:'level5', safety:'level3' },
+    divisionRoles: { turf:'level5', paving:'level5', kiewit:'level5', mansio:'level5', scheduler:'level5', safety:'level3' },
   }),
   fct_division: 'turf',
 };
