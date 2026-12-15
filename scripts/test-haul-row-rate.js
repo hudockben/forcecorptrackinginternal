@@ -262,12 +262,18 @@ console.log('\n[the re-rate sweep does not walk over the approver]');
 // refresh-rates re-prices every injected row in a date range. It used to read
 // the haul answer off the ENTRY alone and re-stamp every non-travel row, which
 // would put the $0 straight back onto the site-labour row on the next run.
-// Wide enough to reach the audit record at the end of the branch: the
-// haul_hours adjustment and the line naming whose prevailing split moved both
-// live past where the old 12000-char window stopped, and the ?unpriced=1 blank
-// fill pushed them past 16000.
-const sweep = src.slice(src.indexOf("req.query.action === 'refresh-rates'"),
-                        src.indexOf("req.query.action === 'refresh-rates'") + 18000);
+// The whole branch, up to the handler after it, so it reaches the audit record
+// at the end: the haul_hours adjustment and the line naming whose prevailing
+// split moved both live there. A fixed width kept falling short as the branch
+// grew — 12000 chars, then 16000 once the ?unpriced=1 blank fill went in, then
+// 18000 once split rows were priced off their own job.
+// Both ends must be found: a missing end marker would let every check below
+// pass on code outside the branch, so it reads as empty instead and they fail.
+const sweepAt  = src.indexOf("req.query.action === 'refresh-rates'");
+const sweepEnd = src.indexOf('// ── GET ?action=split&id=N', sweepAt);
+const sweep = (sweepAt > 0 && sweepEnd > sweepAt) ? src.slice(sweepAt, sweepEnd) : '';
+assert('the refresh-rates branch is found, and ends where the split read-back starts',
+  sweep.length > 1000 && /haul_hours_reclassified/.test(sweep), `${sweepAt} → ${sweepEnd}`);
 assert('it reads the stamp already on the row',
   /const stamped\s*=\s*HAUL_FIELD_TYPE_RE\.test\(String\(r\.field_type \|\| ''\)\)/.test(sweep));
 assert('  and hands the truck plus that stored answer to the rule the approval uses',

@@ -7118,7 +7118,10 @@ module.exports = async (req, res) => {
     // the job. In that mode only a $0 row is touched, a priced row keeps the
     // rate it was approved at (no restating old work after a raise), and a haul
     // — stamped, or a haul by the rule below — is skipped whole, so the fill
-    // never moves anyone's prevailing hours. ?division= keeps it to one tab.
+    // never moves anyone's prevailing hours. ?division= keeps it to one tab:
+    // that tab's own rows, and on the blank fill, a row the tab's days sent to
+    // another tab whose list does not hold the man. That row was priced off
+    // this tab's list, so a rate typed in here is the one it was waiting for.
     if (req.method === 'POST' && req.query.action === 'refresh-rates') {
       if (!canAdmin) {
         return res.status(403).json({ error: 'Payroll admin access is required' });
@@ -7134,11 +7137,12 @@ module.exports = async (req, res) => {
 
       const scanRows = (from && to)
         ? await sql`
-            SELECT dt.row_id, dt.division, dt.employee, dt.job_class, dt.rate,
+            SELECT dt.row_id, dt.division, dt.project_id, dt.employee, dt.job_class, dt.rate,
                    dt.equipment, dt.equip_unit_cost, dt.equip_hours,
                    dt.field_type, dt.cost_code, dt.sub_code, dt.is_haul,
                    dt.timesheet_entry_id, dt.labor_hours,
-                   te.username, te.job_id, te.haul_type, te.truck_unit,
+                   te.username, te.division AS entry_division,
+                   te.haul_type, te.truck_unit,
                    te.computed_hours
             FROM daily_tracking dt
             JOIN timesheet_entries te
@@ -7147,17 +7151,19 @@ module.exports = async (req, res) => {
               AND dt.timesheet_entry_id IS NOT NULL
               AND te.status = 'approved'
               AND te.work_date >= ${from} AND te.work_date <= ${to}
-              AND (${onlyDivision}::text IS NULL OR COALESCE(dt.division, 'turf') = ${onlyDivision})
+              AND (${onlyDivision}::text IS NULL OR COALESCE(dt.division, 'turf') = ${onlyDivision}
+                   OR (${unpricedOnly}::boolean AND te.division = ${onlyDivision}))
               AND (NOT ${unpricedOnly}::boolean OR COALESCE(dt.rate, 0) = 0)
             ORDER BY dt.row_id
             LIMIT ${SCAN_LIMIT}
           `
         : await sql`
-            SELECT dt.row_id, dt.division, dt.employee, dt.job_class, dt.rate,
+            SELECT dt.row_id, dt.division, dt.project_id, dt.employee, dt.job_class, dt.rate,
                    dt.equipment, dt.equip_unit_cost, dt.equip_hours,
                    dt.field_type, dt.cost_code, dt.sub_code, dt.is_haul,
                    dt.timesheet_entry_id, dt.labor_hours,
-                   te.username, te.job_id, te.haul_type, te.truck_unit,
+                   te.username, te.division AS entry_division,
+                   te.haul_type, te.truck_unit,
                    te.computed_hours
             FROM daily_tracking dt
             JOIN timesheet_entries te
@@ -7165,7 +7171,8 @@ module.exports = async (req, res) => {
             WHERE dt.company_code = ${companyCode}
               AND dt.timesheet_entry_id IS NOT NULL
               AND te.status = 'approved'
-              AND (${onlyDivision}::text IS NULL OR COALESCE(dt.division, 'turf') = ${onlyDivision})
+              AND (${onlyDivision}::text IS NULL OR COALESCE(dt.division, 'turf') = ${onlyDivision}
+                   OR (${unpricedOnly}::boolean AND te.division = ${onlyDivision}))
               AND (NOT ${unpricedOnly}::boolean OR COALESCE(dt.rate, 0) = 0)
             ORDER BY dt.row_id
             LIMIT ${SCAN_LIMIT}
@@ -7193,17 +7200,51 @@ module.exports = async (req, res) => {
       // list, or they are in it under a name the login does not resolve to —
       // and the answer is useless without seeing the names.
       const rosters = {};
+      // The job a row is BOOKED to, which is the job the approval priced it
+      // from. A row the split sent elsewhere carries its destination's job here
+      // and its destination's division above; the day's own job only says where
+      // the day started. Read that instead and a row sent onto another job's
+      // prevailing-wage work fell to the standard rate on every refresh, a row
+      // sent off a prevailing job took the premium back, and another
+      // division's job that only shared the day's number answered for both.
+      // Every row an approval posts carries its job (project_id existed before
+      // the first one was posted), so the day's is never read, not even as a
+      // fallback: on a row sent to another division it is the wrong answer.
+      const rowJob = r => String(r.project_id || '');
+      // Each home division's list, read once, for the men a destination's list
+      // does not hold — see the fallback below.
+      const homeResolvers = new Map();
       for (const [division, rows] of byDivision) {
         const resolver = await buildCostResolver(
           sql, companyCode, division, rows.map(r => r.equipment),
         );
         rosters[division] = resolver.rosterNames();
         const pwFlags = await prevailingWageByJob(
-          sql, companyCode, division, rows.map(r => r.job_id),
+          sql, companyCode, division, rows.map(rowJob),
         );
 
         for (const r of rows) {
-          const emp = resolver.employeeFor(r.username);
+          let emp = resolver.employeeFor(r.username);
+          // The approval's own fallback (insertSplitRows): a man lent to
+          // another division's job is priced off his own division's list when
+          // that division's list does not hold him. Without it, every refresh
+          // reported him as missing from a list he was never meant to be on,
+          // left his row at whatever it was approved at, and the blank fill
+          // could never price it.
+          const home = r.entry_division;
+          let fromHome = false;
+          if (!emp && home && home !== division) {
+            if (!homeResolvers.has(home)) {
+              homeResolvers.set(home, await buildCostResolver(sql, companyCode, home, []));
+            }
+            emp = homeResolvers.get(home).employeeFor(r.username);
+            fromHome = !!emp;
+          }
+          // A row on another tab, scanned only because its day is this tab's
+          // (the blank fill above): it is this tab's to fill only when this
+          // tab's list is what prices it. Otherwise it belongs to its own tab's
+          // fill and its own list, and is not reported here either.
+          if (onlyDivision && division !== onlyDivision && !fromHome) continue;
           if (!emp) {
             const key = `${r.username}\u0000${division}`;
             const seen = unresolved.get(key) || { username: r.username, division, rows: 0 };
@@ -7267,7 +7308,7 @@ module.exports = async (req, res) => {
           // bills the job twice for one man. Hours are left alone.
           const rate      = haulType
             ? 0
-            : resolver.rateFor(emp, !travelRow && !!pwFlags.get(String(r.job_id)));
+            : resolver.rateFor(emp, !travelRow && !!pwFlags.get(rowJob(r)));
           // Filling blanks only: a priced row is not a blank, a haul either way
           // round is the full sweep's call, because changing sides moves the
           // man's prevailing hours, and a roster still at $0 has nothing to

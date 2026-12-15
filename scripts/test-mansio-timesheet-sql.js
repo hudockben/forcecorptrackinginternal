@@ -35,7 +35,8 @@
  *   - cost codes can be proposed (?action=precode) on a Mansio day, as on
  *     Pinetree's,
  *   - refresh-rates?division=mansio re-prices the Mansio rows from Mansio's
- *     list and leaves turf's alone.
+ *     list — the turf day's row sent to Mansio off Mansio's job, as its
+ *     approval was — and leaves turf's alone.
  */
 
 const path   = require('path');
@@ -233,8 +234,8 @@ async function run() {
   console.log('\n[refresh-rates?division=mansio re-prices from Mansio\'s list, and only Mansio]');
   await put('FCT:fct_mansio_lists', lists('Mansio Operator', 44, 72, 75, 14));
   await put('FCT:fct_lists',        lists('Turf Laborer',    25, 33, 11,  9));
-  // The Mansio day only: a routed row is priced off the day's own job, which
-  // this check is not about.
+  // The Mansio day first; the turf day's row sent to Mansio is checked below,
+  // under the wider range.
   const refreshed = await call('POST',
     { action: 'refresh-rates', division: 'mansio', from: '2026-07-29', to: '2026-07-29' }, {}, ADMIN);
   assert('refresh ran', refreshed.statusCode === 200 && refreshed.body.ok, JSON.stringify(refreshed.body));
@@ -254,6 +255,12 @@ async function run() {
   assert('turf\'s rows keep turf\'s old rate — ?division=mansio did not reach them',
     turfAfter.length === 2 && turfAfter.every(r => Number(r.rate) === 22),
     JSON.stringify(turfAfter.map(r => r.rate)));
+  // Priced off the job it was sent to, as its approval was: Mansio's M100 is
+  // prevailing wage. Read off the turf day's own job instead, it looked for a
+  // Mansio job T7, found none, and fell to Mansio's standard rate (44).
+  const sentAfter = (turfId ? await rowsOf(turfId) : []).find(r => r.division === 'mansio');
+  assert('the turf day\'s row sent to Mansio re-prices to Mansio\'s new PREVAILING rate, off M100',
+    sentAfter && Number(sentAfter.rate) === 72, sentAfter && String(sentAfter.rate));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   await client.end();
