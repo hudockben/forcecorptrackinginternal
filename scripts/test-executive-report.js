@@ -101,7 +101,8 @@ const FAKE_TURF = [
     ],
   },
   {
-    // Numbered below the roll-up's floor: the report leaves it out, and says so.
+    // Numbered below 25019, the floor the report kept until 2026-12-15: a
+    // job keyed in from the years before, counted as on the Home tab.
     id: 'p8', 'project-name': 'Old Job', 'job-number': '24-010', 'status': 'Complete',
     'contract-amount': '9000', bidItems: [],
   },
@@ -111,8 +112,7 @@ const FAKE_TURF = [
     'contract-amount': '9000', 'exclude-from-executive': true, bidItems: [],
   },
   {
-    // No job number to read against the floor: left out with those below
-    // it, and said apart from them.
+    // No job number yet: counted, as on the Home tab.
     id: 'p10', 'project-name': 'Unnumbered Job', 'job-number': 'TBD', 'status': 'Awarded',
     'contract-amount': '9000', bidItems: [],
   },
@@ -348,10 +348,10 @@ async function call(method = 'GET', query = {}) {
 
   // ── The jobs a division sends ──
   const turf = byKey('turf');
-  check('Turf sends the jobs its page lists, in its order, less the three the roll-up leaves out',
-    JSON.stringify(turf.jobs.map(j => j.id)) === '["p1","p2","p3","p4","p5","p6","p7"]', JSON.stringify(turf.jobs.map(j => j.id)));
-  check('…and says how many it left out, and why',
-    JSON.stringify(turf.left) === JSON.stringify({ hidden: 1, early: 1, unnumbered: 1, cutoff: handler.EXEC_MIN_JOB_NUMBER }), JSON.stringify(turf.left));
+  check('Turf sends every job its page lists, in its order, less the one set to Hide from rollup — an old job number or none at all counts, as on the Home tab',
+    JSON.stringify(turf.jobs.map(j => j.id)) === '["p1","p2","p3","p4","p5","p6","p7","p8","p10"]', JSON.stringify(turf.jobs.map(j => j.id)));
+  check('…and says how many it left out: the hidden one, and nothing about job numbers',
+    JSON.stringify(turf.left) === JSON.stringify({ hidden: 1 }), JSON.stringify(turf.left));
   check('a job is what the tiers read, and none of its notes, crew, client, PM, pins or wage flag',
     turf.jobs.every(j => JSON.stringify(Object.keys(j).filter(k => k !== 'invoices' && k !== 'invoiced'))
       === '["id","project-name","status","start-date","end-date","home-year","contract-years","bidItems","contract","projected","rows"]'),
@@ -406,7 +406,9 @@ async function call(method = 'GET', query = {}) {
   check('a Construction Schedule is read for Turf and Kiewit jobs, never Paving',
     csKeys.some(k => k === `${COMPANY}:fct_conschedule_p3`) && csKeys.some(k => k === `${COMPANY}:fct_kiewit_conschedule_kw1`)
       && !csKeys.some(k => /paving/.test(k)), JSON.stringify(csKeys));
-  check('and only for the jobs it sends', !csKeys.some(k => /_p8$|_p9$|_p10$/.test(k)));
+  check('and only for the jobs it sends: the old-numbered and unnumbered ones too, never the hidden one',
+    !csKeys.some(k => /_p9$/.test(k)) && csKeys.includes(`${COMPANY}:fct_conschedule_p8`) && csKeys.includes(`${COMPANY}:fct_conschedule_p10`),
+    JSON.stringify(csKeys));
 
   // ── A division that cannot be read ──
   queries.length = 0;

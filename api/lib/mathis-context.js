@@ -192,7 +192,7 @@ const JOB_LIMITS = [
   'A job with no contract value on file has UNKNOWN profit, shown as null. It is not a profit of zero and it is not a loss. Say the contract is missing.',
   'NEVER tell somebody a job they named does not exist unless `searchedEveryJob` is true in this digest. Without it you are looking at the most recent handful, and a job absent from those rows is almost certainly just outside that window — a real, open, pinned job. Look it up: call the figures tool again with `job` set to what they called it. "That is not a job" about a job on their screen is the worst answer this can give.',
   'These figures are TODAY only. This digest has no history in it, so nothing here answers "profit last quarter" or "is margin improving" — applying today\'s contract to an older period reports a fiction. Movement over time is a separate read: use get_job_history if it is offered, and if it is not, say the history does not exist rather than estimating.',
-  'These figures may differ from the Executive report, which leaves out jobs below a job-number floor, jobs with no job number and jobs flagged to be hidden from it, which this data does not, and can be narrowed to a year, quarter or month. If the user cites a different number from that page, both can be right.',
+  'These figures may differ from the Executive report, which leaves out jobs set to Hide from rollup on their job cards, which this data does not, and can be narrowed to a year, quarter or month. If the user cites a different number from that page, both can be right.',
 ];
 
 const PERSONAL_LIMITS = [

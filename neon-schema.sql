@@ -477,19 +477,19 @@ ALTER TABLE purchase_orders   DROP CONSTRAINT IF EXISTS purchase_orders_division
 -- Purchase Orders tab without a second copy to reconcile. 'quarry' is a
 -- purchasing division with no jobs — its orders are filed here but never cost
 -- a job, so daily_tracking_division_chk below deliberately does not admit it.
-ALTER TABLE purchase_orders   ADD  CONSTRAINT purchase_orders_division_chk   CHECK (division IN ('turf','dust','paving','kiewit','trucking','intercompany','quarry','purchase_orders'));
+ALTER TABLE purchase_orders   ADD  CONSTRAINT purchase_orders_division_chk   CHECK (division IN ('turf','dust','paving','kiewit','mansio','trucking','intercompany','quarry','purchase_orders'));
 
 ALTER TABLE trucking_entries  DROP CONSTRAINT IF EXISTS trucking_entries_division_chk;
-ALTER TABLE trucking_entries  ADD  CONSTRAINT trucking_entries_division_chk  CHECK (division IN ('turf','dust','paving','kiewit','trucking','intercompany'));
+ALTER TABLE trucking_entries  ADD  CONSTRAINT trucking_entries_division_chk  CHECK (division IN ('turf','dust','paving','kiewit','mansio','trucking','intercompany'));
 
 ALTER TABLE daily_tracking    DROP CONSTRAINT IF EXISTS daily_tracking_division_chk;
-ALTER TABLE daily_tracking    ADD  CONSTRAINT daily_tracking_division_chk    CHECK (division IN ('turf','dust','paving','kiewit','trucking','intercompany'));
+ALTER TABLE daily_tracking    ADD  CONSTRAINT daily_tracking_division_chk    CHECK (division IN ('turf','dust','paving','kiewit','mansio','trucking','intercompany'));
 
 ALTER TABLE company_board     DROP CONSTRAINT IF EXISTS company_board_division_chk;
-ALTER TABLE company_board     ADD  CONSTRAINT company_board_division_chk     CHECK (division IN ('turf','dust','paving','kiewit','trucking','intercompany'));
+ALTER TABLE company_board     ADD  CONSTRAINT company_board_division_chk     CHECK (division IN ('turf','dust','paving','kiewit','mansio','trucking','intercompany'));
 
 ALTER TABLE deadlines         DROP CONSTRAINT IF EXISTS deadlines_division_chk;
-ALTER TABLE deadlines         ADD  CONSTRAINT deadlines_division_chk         CHECK (division IN ('turf','dust','paving','kiewit','trucking','intercompany'));
+ALTER TABLE deadlines         ADD  CONSTRAINT deadlines_division_chk         CHECK (division IN ('turf','dust','paving','kiewit','mansio','trucking','intercompany'));
 
 -- ─────────────────────────────────────────────────
 -- DUST CONTROL ENTRIES
@@ -1839,7 +1839,7 @@ ALTER TABLE project_folders ADD  CONSTRAINT project_folders_kind_chk
 
 ALTER TABLE project_folders DROP CONSTRAINT IF EXISTS project_folders_division_chk;
 ALTER TABLE project_folders ADD  CONSTRAINT project_folders_division_chk
-  CHECK (division IN ('turf','dust','paving','kiewit','trucking','intercompany','quarry','purchase_orders'));
+  CHECK (division IN ('turf','dust','paving','kiewit','mansio','trucking','intercompany','quarry','purchase_orders'));
 
 -- COALESCE(project_id, '') matches the predicate the handler uses. Plain
 -- project_id could not: the queries originally said
@@ -1893,7 +1893,7 @@ ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS purge_last_error TIMESTAM
 
 ALTER TABLE project_documents DROP CONSTRAINT IF EXISTS project_documents_division_chk;
 ALTER TABLE project_documents ADD  CONSTRAINT project_documents_division_chk
-  CHECK (division IN ('turf','dust','paving','kiewit','trucking','intercompany','quarry','purchase_orders'));
+  CHECK (division IN ('turf','dust','paving','kiewit','mansio','trucking','intercompany','quarry','purchase_orders'));
 
 DROP INDEX IF EXISTS idx_pd_scope;
 CREATE INDEX IF NOT EXISTS idx_pd_company_div_proj ON project_documents(company_code, division, COALESCE(project_id, ''));
@@ -2865,7 +2865,7 @@ CREATE TABLE IF NOT EXISTS procurement_items (
 -- here that every database picks up on the next deploy.
 ALTER TABLE procurement_items DROP CONSTRAINT IF EXISTS procurement_items_division_chk;
 ALTER TABLE procurement_items ADD  CONSTRAINT procurement_items_division_chk
-  CHECK (division IN ('turf','paving','kiewit'));
+  CHECK (division IN ('turf','paving','kiewit','mansio'));
 ALTER TABLE procurement_items DROP CONSTRAINT IF EXISTS procurement_items_source_chk;
 ALTER TABLE procurement_items ADD  CONSTRAINT procurement_items_source_chk
   CHECK (source IN ('bid','manual'));
@@ -2923,7 +2923,7 @@ CREATE TABLE IF NOT EXISTS supplier_contacts (
 );
 ALTER TABLE supplier_contacts DROP CONSTRAINT IF EXISTS supplier_contacts_division_chk;
 ALTER TABLE supplier_contacts ADD  CONSTRAINT supplier_contacts_division_chk
-  CHECK (division IN ('turf','paving','kiewit'));
+  CHECK (division IN ('turf','paving','kiewit','mansio'));
 ALTER TABLE supplier_contacts DROP CONSTRAINT IF EXISTS supplier_contacts_name_or_email_chk;
 ALTER TABLE supplier_contacts ADD  CONSTRAINT supplier_contacts_name_or_email_chk
   CHECK (name <> '' OR email <> '');
@@ -2976,7 +2976,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_supplier_contacts_name
 CREATE TABLE IF NOT EXISTS custom_reports (
     id                  BIGSERIAL PRIMARY KEY,
     company_code        TEXT        NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
-    division            TEXT        NOT NULL CHECK (division IN ('turf','paving','kiewit')),
+    division            TEXT        NOT NULL CHECK (division IN ('turf','paving','kiewit','mansio')),
     name                TEXT        NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 120),
     description         TEXT,
     visibility          TEXT        NOT NULL DEFAULT 'private' CHECK (visibility IN ('private','shared')),
@@ -2997,6 +2997,15 @@ CREATE TABLE IF NOT EXISTS custom_reports (
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- The division CHECK above is declared inline, so CREATE TABLE IF NOT EXISTS
+-- leaves a database that already has the table on its old list. Dropped and
+-- added again under the name Postgres gave the inline one, so a division added
+-- to the list (Kiewit Mansio, December 2026) reaches every database on the
+-- next deploy.
+ALTER TABLE custom_reports DROP CONSTRAINT IF EXISTS custom_reports_division_check;
+ALTER TABLE custom_reports ADD  CONSTRAINT custom_reports_division_check
+  CHECK (division IN ('turf','paving','kiewit','mansio'));
 
 -- The list the tab opens on: a division's live reports, newest change first.
 CREATE INDEX IF NOT EXISTS idx_custom_reports_list ON custom_reports(company_code, division, updated_at DESC) WHERE deleted_at IS NULL;
@@ -3049,6 +3058,8 @@ CREATE INDEX IF NOT EXISTS idx_custom_report_runs_snapshot ON custom_report_runs
 -- What Custom Reporting v2 adds on top of the CUSTOM REPORTS section above.
 -- Every statement is idempotent and additive, so the file can be re-run on a
 -- database that already has it, or on one that has only the section above.
+-- The one exception is report_contacts' division list, dropped and added again
+-- after its table so a database made before a division joined the list takes it.
 --
 -- report_contacts: the customer people a job's reports go to. A row belongs
 -- to one job (project_id) or to every job of one client (client_key, the
@@ -3060,7 +3071,7 @@ CREATE INDEX IF NOT EXISTS idx_custom_report_runs_snapshot ON custom_report_runs
 CREATE TABLE IF NOT EXISTS report_contacts (
   id BIGSERIAL PRIMARY KEY,
   company_code TEXT NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
-  division TEXT NOT NULL CHECK (division IN ('turf','paving','kiewit')),
+  division TEXT NOT NULL CHECK (division IN ('turf','paving','kiewit','mansio')),
   project_id TEXT,
   client_key TEXT,
   client_name TEXT,
@@ -3079,6 +3090,12 @@ CREATE TABLE IF NOT EXISTS report_contacts (
   deleted_at TIMESTAMPTZ,
   CHECK (project_id IS NOT NULL OR client_key IS NOT NULL)
 );
+-- The division CHECK is inline above, so it is dropped and added again by the
+-- name Postgres gave it, as custom_reports' is: a database that already has
+-- the table then takes a division added to the list.
+ALTER TABLE report_contacts DROP CONSTRAINT IF EXISTS report_contacts_division_check;
+ALTER TABLE report_contacts ADD  CONSTRAINT report_contacts_division_check
+  CHECK (division IN ('turf','paving','kiewit','mansio'));
 CREATE UNIQUE INDEX IF NOT EXISTS uq_report_contacts_live ON report_contacts (company_code, division, COALESCE(project_id,''), COALESCE(client_key,''), lower(email)) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_report_contacts_project ON report_contacts (company_code, division, project_id) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_report_contacts_client ON report_contacts (company_code, division, client_key) WHERE deleted_at IS NULL;

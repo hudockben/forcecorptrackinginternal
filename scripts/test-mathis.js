@@ -1500,10 +1500,13 @@ console.log('\n══════════ what is still not built ═══�
   assert('  and that the divisions cannot be added together',
     /cannot be added together/.test(prompt));
   assert('  and that the Executive Report legitimately differs',
-    /job-number floor/.test(prompt) && /both can be right/.test(prompt));
+    /Hide from rollup/.test(prompt) && /both can be right/.test(prompt));
   // Why it differs, as the report is now: what it leaves out and the period
-  // it can be narrowed to — not the portfolio tables' row cap, long gone.
-  const why = l => /jobs with no job number/.test(l) && /year, quarter or month/.test(l) && !/portfolio cap/.test(l);
+  // it can be narrowed to — not the portfolio tables' row cap, long gone, nor
+  // the job-number floor, gone since 2026-12-15 (it counts every job its
+  // pages list but those set to Hide from rollup).
+  const why = l => /Hide from rollup/.test(l) && /year, quarter or month/.test(l) && !/portfolio cap/.test(l)
+    && !/job-number floor|no job number/.test(l);
   assert('  and why: the jobs it leaves out and its period, not a cap it no longer has', why(prompt)
     && ctxlib.JOB_LIMITS.some(why) && !ctxlib.JOB_LIMITS.some(l => /portfolio cap/.test(l)));
 }
