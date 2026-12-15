@@ -230,13 +230,14 @@ const { SAFETY_DIVISION, SAFETY_JOBS } = require('./lib/safety');
 // is deliberately absent from AUTO_INJECT_DIVISIONS and SPLIT_DEST_DIVISIONS
 // below: there is nothing for a cost code to code and nowhere for a split row
 // to be sent.
-const VALID_DIVISIONS = ['turf', 'dust', 'paving', 'kiewit', 'trucking', 'quarry', 'safety'];
+const VALID_DIVISIONS = ['turf', 'dust', 'paving', 'kiewit', 'mansio', 'trucking', 'quarry', 'safety'];
 const VALID_TIME_OFF  = ['vacation', 'sick', 'jury_duty', 'bereavement', 'holiday'];
 
 // Auto-inject into daily_tracking is only meaningful for divisions whose cost
-// tracking lives there (rows per project). Turf and paving qualify; the other
-// divisions either store labor elsewhere or don't track per-project cost.
-const AUTO_INJECT_DIVISIONS = ['turf', 'paving', 'kiewit'];
+// tracking lives there (rows per project). Turf, paving and the two Kiewit
+// divisions (Pinetree, Mansio) qualify; the other divisions either store labor
+// elsewhere or don't track per-project cost.
+const AUTO_INJECT_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 
 // Where a single split row is allowed to be SENT, overriding the division the
 // driver picked on his timesheet.
@@ -249,14 +250,14 @@ const AUTO_INJECT_DIVISIONS = ['turf', 'paving', 'kiewit'];
 // turf and four were a haul for EAI", which is the day this override exists
 // for. See splitDestOf and injectSplitDestinations.
 //
-// The three daily_tracking divisions take a row whole — cost code, sub code,
+// The daily_tracking divisions take a row whole — cost code, sub code,
 // equipment, quantity and hours all mean the same thing on the other side. The
 // three blob divisions are written by their own injectors from what a timesheet
 // can actually tell them (the hours, the driver, and the job named here); the
 // money each of those tabs prices its row from — a haul fee, gallons, a
 // crusher's tons — stays theirs to fill in, exactly as it is on a day the
 // driver files correctly.
-const SPLIT_DEST_DIVISIONS = ['turf', 'paving', 'kiewit', 'trucking', 'dust', 'quarry'];
+const SPLIT_DEST_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio', 'trucking', 'dust', 'quarry'];
 
 // Quarry auto-injects too, but into the quarry division's OWN cost tracking —
 // the fct_quarry_daily / fct_quarry_crushing app_data blobs (mirrored to
@@ -604,18 +605,21 @@ function dbToEntry(r) {
 
 // ── Prevailing-wage lookup ────────────────────────────────────────────────
 // The prevailing-wage flag lives on the project blob in app_data, not on the
-// timesheet row. Only turf/paving keep their projects there — keyed
-// fct_project_<id> / fct_paving_project_<id> — with a top-level
+// timesheet row. Only the job divisions keep their projects there — keyed
+// fct_project_<id> / fct_paving_project_<id> / fct_kiewit_project_<id> /
+// fct_mansio_project_<id> — with a top-level
 // `prevailing_wage` boolean; the other divisions' "jobs" are customers or
 // locations with no such concept. Resolve it for a whole batch of entries
 // with a single app_data read (same key = ANY(...) pattern timesheet-jobs.js
 // uses) so the payroll list can show Yes/No per row.
-const PW_PROJECT_PREFIX = { turf: 'fct_project_', paving: 'fct_paving_project_', kiewit: 'fct_kiewit_project_' };
+const PW_PROJECT_PREFIX = { turf: 'fct_project_', paving: 'fct_paving_project_', kiewit: 'fct_kiewit_project_', mansio: 'fct_mansio_project_' };
 
 // Roster blob (employees + equipment) per division. turf uses the shared
-// fct_lists; paving and kiewit each keep their own roster blob. Any division
-// not listed falls back to the turf roster.
-const DIVISION_LISTS_KEY = { turf: 'fct_lists', paving: 'fct_paving_lists', kiewit: 'fct_kiewit_lists' };
+// fct_lists; paving, kiewit and mansio each keep their own roster blob. Any
+// division not listed falls back to the turf roster — so a job division added
+// later must be listed here (and in PW_PROJECT_PREFIX), or its days are priced
+// off turf's list and turf's job records.
+const DIVISION_LISTS_KEY = { turf: 'fct_lists', paving: 'fct_paving_lists', kiewit: 'fct_kiewit_lists', mansio: 'fct_mansio_lists' };
 
 // app_data key for an entry's project, or null when its division has no
 // prevailing-wage concept (or the entry has no job attached).
@@ -1053,7 +1057,7 @@ function validateSplit(rawSplit, entry, travelOverride) {
 // The normalized employees/projects tables are NOT usable here:
 // sync-normalized.js drops prevailing_wage on the way into projects, and the
 // employees table holds pay rates only as a backup copy of the TURF list —
-// paving's and kiewit's lists never reach it, and the list stays the one
+// paving's, kiewit's and mansio's lists never reach it, and the list stays the one
 // source of truth. Equipment does keep its unit_cost, so the company-wide
 // equipment union serves as the fallback the payroll dropdown needs.
 const _eqKey = s => String(s == null ? '' : s).trim().toLowerCase();
@@ -1661,7 +1665,7 @@ async function injectSplitDestinations(sql, companyCode, entry, rows, flags = {}
     .map(r => ({ row: r, dest: splitDestOf(entry, r) }))
     .filter(({ dest }) => !dest.home && !AUTO_INJECT_DIVISIONS.includes(dest.division));
 
-  // ── daily_tracking destinations: turf, paving, kiewit ───────────────────
+  // ── daily_tracking destinations: turf, paving, kiewit, mansio ───────────
   // One call per destination, each priced from that division's own lists and
   // that job's own prevailing-wage flag. seqOffset keeps the row ids apart
   // across the calls — see insertSplitRows.
@@ -1992,7 +1996,7 @@ async function matchQuarryEmployee(sql, companyCode, name) {
 /**
  * Build the quarry blob row for one activity. Shared by the ordinary quarry
  * approval (one row for the whole entry) and by a division override sending
- * part of a turf/paving/kiewit day here — the two must produce the same shape
+ * part of a turf/paving/kiewit/mansio day here — the two must produce the same shape
  * of row or the tab reads one of them as foreign.
  *
  * `jobId`/`jobLabel` are passed rather than read off the entry so an override
@@ -2068,8 +2072,8 @@ async function insertQuarryRow(sql, companyCode, entry, activity, fields) {
 }
 
 /**
- * Quarry rows written by a DIVISION OVERRIDE: a day filed against turf, paving
- * or kiewit, part of which was really quarry work.
+ * Quarry rows written by a DIVISION OVERRIDE: a day filed against turf, paving,
+ * kiewit or mansio, part of which was really quarry work.
  *
  * Both activity blobs are swept before anything is written, and each is written
  * at most once. Going through insertQuarryRow per destination instead would
@@ -6543,7 +6547,7 @@ module.exports = async (req, res) => {
       }
       if (existing.entry_type !== 'daily' || !AUTO_INJECT_DIVISIONS.includes(existing.division)
           || !existing.job_id) {
-        return res.status(400).json({ error: 'Only a coded turf, paving or kiewit day can be sent' });
+        return res.status(400).json({ error: 'Only a coded turf, paving, kiewit or mansio day can be sent' });
       }
 
       // SCOPE — narrower than coding. A coder may CODE any day on a job he
@@ -6906,7 +6910,7 @@ module.exports = async (req, res) => {
       }
 
       if (existing.entry_type !== 'daily' || !AUTO_INJECT_DIVISIONS.includes(existing.division)) {
-        return res.status(400).json({ error: 'Resplit applies only to daily entries in turf/paving/kiewit/quarry/trucking' });
+        return res.status(400).json({ error: 'Resplit applies only to daily entries in turf/paving/kiewit/mansio/quarry/trucking' });
       }
       if (!existing.job_id) {
         return res.status(400).json({ error: 'Cannot inject: entry has no job_id (project)' });
@@ -7623,7 +7627,7 @@ module.exports = async (req, res) => {
       const staysTruck  = needsTruckTrackingRow({
         entry_type: data.entry_type, division: data.division, job_id: data.job_id,
       });
-      // A haul on turf/paving/kiewit keeps its truck in this same column, so it
+      // A haul on turf/paving/kiewit/mansio keeps its truck in this same column, so it
       // needs the same "absent means keep" protection. Without it, payroll
       // correcting the hours on a haul day — an edit that sends neither key —
       // wiped the unit the driver had named, while keepHaul below preserved the

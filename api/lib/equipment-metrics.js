@@ -44,9 +44,9 @@ const DEFAULT_HOURS_PER_DAY = 8;
 const SETTINGS_KEY = 'fct_equipment_settings';
 // Where hours come from: the job divisions' daily rows and Trucking tabs, and
 // the quarry's daily entries.
-const HOUR_DIVISIONS = ['turf', 'paving', 'kiewit', 'quarry'];
-const JOB_HOUR_DIVISIONS = ['turf', 'paving', 'kiewit'];
-const LABELS = { turf: 'Turf', paving: 'Paving', kiewit: 'Kiewit', quarry: 'Quarry', dust: 'Dust', trucking: 'Trucking' };
+const HOUR_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry'];
+const JOB_HOUR_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
+const LABELS = { turf: 'Turf', paving: 'Paving', kiewit: 'Kiewit', mansio: 'Mansio', quarry: 'Quarry', dust: 'Dust', trucking: 'Trucking' };
 // Register statuses that take a machine out of the fleet.
 const GONE = /^(sold|retired)\b/i;
 
@@ -210,6 +210,7 @@ async function readHours(sql, co, per) {
              SELECT 1 FROM app_data a
              WHERE a.key = $1 || ':' || (CASE dt.division WHEN 'turf' THEN '${prefix('turf')}'
                                                            WHEN 'paving' THEN '${prefix('paving')}'
+                                                           WHEN 'mansio' THEN '${prefix('mansio')}'
                                                            ELSE '${prefix('kiewit')}' END) || dt.project_id
                AND (a.value IS NULL OR jsonb_typeof(a.value) = 'null'))
     GROUP  BY dt.division, ${sqlNorm('dt.equipment')}, TO_CHAR(dt.date, 'YYYY-MM')`,

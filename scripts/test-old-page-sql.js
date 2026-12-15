@@ -102,7 +102,7 @@ const neonShim = () => (strings, ...vals) => {
 };
 
 const PAYLOAD = { companyCode: CO, isPlatformAdmin: true, userId: 1, username: 'tester', role: 'admin',
-  allowedDivisions: ['turf', 'paving', 'kiewit'] };
+  allowedDivisions: ['turf', 'paving', 'kiewit', 'mansio'] };
 const AUTH = path.resolve(__dirname, '../api/lib/auth.js');
 const SYNC = path.resolve(__dirname, '../api/lib/sync-normalized.js');
 const realAuth = require(AUTH);
@@ -216,6 +216,7 @@ async function cleanUp() {
       ['Turf', 'fct_project_', 'fct_projects_index', SITE + '/tracker.html'],
       ['Paving', 'fct_paving_project_', 'fct_paving_projects_index', SITE + '/paving.html'],
       ['Kiewit', 'fct_kiewit_project_', 'fct_kiewit_projects_index', SITE + '/kiewit-pinetree.html'],
+      ['Mansio', 'fct_mansio_project_', 'fct_mansio_projects_index', SITE + '/kiewit-mansio.html'],
     ];
     for (const [div, prefix, indexKey, page] of DIVS) {
       const key = prefix + 'j1';
@@ -403,7 +404,7 @@ async function cleanUp() {
     assert('wherever the page is served from (a path, a query)',
       (await batch({ referer: SITE + '/app/tracker.html?job=live#bid' })).fct_project_arch === null
       && (await batch({ referer: SITE + '/TRACKER.HTML' })).fct_project_arch === null);
-    for (const [div, page] of [['Paving', 'paving.html'], ['Kiewit', 'kiewit-pinetree.html']]) {
+    for (const [div, page] of [['Paving', 'paving.html'], ['Kiewit', 'kiewit-pinetree.html'], ['Mansio', 'kiewit-mansio.html']]) {
       assert(`an out-of-date ${div} page is one too`, (await batch({ referer: SITE + '/' + page })).fct_project_arch === null);
     }
 
@@ -637,16 +638,35 @@ async function cleanUp() {
       await seed('fct_project_tw', JOB('tw', 'Sent twice'));
       const twice = await put('fct_project_tw', JOB('tw', 'Sent twice', { status: 'In Progress' }), { referer: SITE + '/tracker.html', 'x-fct-page-rev': REV + ', ' + REV });
       assert('  so a current page whose header went out twice still saves its job', twice.code === 200 && (await stored('fct_project_tw')).status === 'In Progress', JSON.stringify(twice));
-      assert('the job pages are tracker.html (turf), paving.html and kiewit-pinetree.html',
+      assert('the job pages are tracker.html (turf), paving.html, kiewit-pinetree.html and kiewit-mansio.html',
         pageRev.oldJobPage(rq({ referer: SITE + '/tracker.html' })) === 'turf' && pageRev.oldJobPage(rq({ referer: SITE + '/paving.html' })) === 'paving'
-        && pageRev.oldJobPage(rq({ referer: SITE + '/kiewit-pinetree.html' })) === 'kiewit');
+        && pageRev.oldJobPage(rq({ referer: SITE + '/kiewit-pinetree.html' })) === 'kiewit'
+        && pageRev.oldJobPage(rq({ referer: SITE + '/kiewit-mansio.html' })) === 'mansio');
       assert('a current page is no out-of-date one, whatever its Referer', pageRev.oldJobPage(rq(CURRENT)) === null);
       assert('nor is a request with no Referer, or another page\'s',
         pageRev.oldJobPage(rq({})) === null && pageRev.oldJobPage(rq({ referer: SITE + '/' })) === null && pageRev.oldJobPage(rq({ referer: SITE + '/divisions.html' })) === null);
     }
 
+    console.log('\n[a tab of a build from before a rate was added cannot drop it from the intercompany rates]');
+    {
+      const RATES = { truck: 95, labor: 65, dust: 0.12, ub: 0, quarryLabor: 72, kiewitLabor: 121, mansioLabor: 134 };
+      await seed('fct_intercompany_rates', RATES);
+      // What intercompany.html saved before Kiewit Mansio: every rate but its own.
+      const older = { truck: 99, labor: 65, dust: 0.12, ub: 0, quarryLabor: 72, kiewitLabor: 121 };
+      const r = await put('fct_intercompany_rates', older, { referer: SITE + '/intercompany.html' });
+      const now = await stored('fct_intercompany_rates');
+      assert('its save goes through, with the rate it changed', r.code === 200 && now.truck === 99, JSON.stringify(r) + ' ' + JSON.stringify(now));
+      assert('  and Kiewit Mansio\'s rate, which it does not know, kept as stored', now.mansioLabor === 134, JSON.stringify(now));
+      const current = Object.assign({}, RATES, { mansioLabor: 140 });
+      await put('fct_intercompany_rates', current, { referer: SITE + '/intercompany.html' });
+      assert('(control) a current tab changes Mansio\'s rate', (await stored('fct_intercompany_rates')).mansioLabor === 140);
+      await db.query(`DELETE FROM app_data WHERE key = $1`, [CO + ':fct_intercompany_rates']);
+      await put('fct_intercompany_rates', older, { referer: SITE + '/intercompany.html' });
+      assert('(control) with nothing stored, the save is stored as sent', same(await stored('fct_intercompany_rates'), older));
+    }
+
     console.log('\n[the job pages name their build on every request to this site\'s API]');
-    for (const file of ['tracker.html', 'paving.html', 'kiewit-pinetree.html']) {
+    for (const file of ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html']) {
       const src = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
       const at = src.indexOf('\nconst FCT_PAGE_REV = ');
       const end = at < 0 ? -1 : src.indexOf('\n})();\n', at);

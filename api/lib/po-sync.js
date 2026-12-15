@@ -1624,7 +1624,7 @@ async function deleteOrderRows(sql, { companyCode, division, rowIds, jobs, poNum
  */
 async function syncPOCostRows(sql, { companyCode, division, po, prevPO, prevDivision, priorCopies, figureLineIds }) {
   const lines = Array.isArray(po.lines) ? po.lines : [];
-  // Only turf, paving and kiewit keep a job ledger a purchase order can charge.
+  // Only turf, paving, kiewit and mansio keep a job ledger a purchase order can charge.
   // An order filed anywhere else carries no job: the general list by design,
   // quarry because it has no projects to charge, and every other division
   // because normalizeDivision accepts all sixteen and daily_tracking's own

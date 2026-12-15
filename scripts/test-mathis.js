@@ -1671,6 +1671,7 @@ console.log('\n══════════ wiring ═════════
 
   const PAGES = [
     'tracker.html', 'paving.html', 'kiewit-pinetree.html',      // job divisions
+    'kiewit-mansio.html',
     'quarry.html', 'dust.html', 'trucking.html',
     'intercompany.html', 'payroll.html', 'scheduler.html',      // Phase 2
     'timesheet.html',                                           // personal mode
@@ -2428,7 +2429,7 @@ console.log('\n══════════ the help text is still true ══
     help.JOB_PAGES.map(f => [f, fs.readFileSync(root(f), 'utf8')]));
 
   assert('the pages the help describes all exist',
-    help.JOB_PAGES.length === 3 && Object.values(pages).every(src => src.length > 1000));
+    help.JOB_PAGES.length === 4 && Object.values(pages).every(src => src.length > 1000));
 
   for (const [topic, t] of Object.entries(help.JOB_TOPICS)) {
     assert(`${topic} names the controls it depends on`,

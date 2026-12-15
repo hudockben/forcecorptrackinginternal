@@ -47,6 +47,7 @@
     'tracker.html':          'turf',
     'paving.html':           'paving',
     'kiewit-pinetree.html':  'kiewit',
+    'kiewit-mansio.html':    'mansio',
     'quarry.html':           'quarry',
     'dust.html':             'dust',
     'trucking.html':         'trucking',
@@ -67,7 +68,7 @@
    * cannot do BEFORE somebody spends a question finding out — the greeting is
    * free, an answer is not. scripts/test-mathis.js fails if this drifts from
    * the server's own list. */
-  var HAS_FIGURES = ['turf', 'paving', 'kiewit', 'quarry', 'dust', 'trucking',
+  var HAS_FIGURES = ['turf', 'paving', 'kiewit', 'mansio', 'quarry', 'dust', 'trucking',
                      'intercompany', 'payroll', 'scheduler', 'executive', 'fuel_admin',
                      'timesheet', 'fuel', 'driver', 'quarry_sales', 'purchase_orders',
                      'safety'];
@@ -380,7 +381,8 @@
     var SUBJECTS = {
       turf:   'jobs and profit, rubber stock, purchase orders, equipment, the crew, paperwork',
       paving: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork',
-      kiewit: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork'
+      kiewit: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork',
+      mansio: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork'
     };
     add('it', 'Ask me about ' + d.replace(/_/g, ' ') +
               (SUBJECTS[d] ? ' — ' + SUBJECTS[d] + '.' : ' — I answer from this division\'s own figures.') +

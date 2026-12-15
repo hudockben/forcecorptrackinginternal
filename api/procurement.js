@@ -93,7 +93,7 @@ const procDocs = require('./lib/procurement-docs');
 // What a job page left open since before the current build may still do.
 const { isCurrentPage, refuseOldPage } = require('./lib/page-rev');
 
-const DIVISIONS             = ['turf', 'paving', 'kiewit'];
+const DIVISIONS             = ['turf', 'paving', 'kiewit', 'mansio'];
 const EDIT_LEVELS           = ['admin', 'level3', 'level2'];
 const PROJECT_DELETE_LEVELS = ['admin', 'level3'];
 const SCA_STATUSES          = ['Pending', 'Needed', 'Not Needed', 'Executed'];

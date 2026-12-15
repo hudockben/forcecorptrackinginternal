@@ -23,7 +23,7 @@
 const zlib = require('zlib');
 
 // The divisions whose pages carry Custom Reporting.
-const DIVISIONS = ['turf', 'paving', 'kiewit'];
+const DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 
 const MAX_DEFINITION_BYTES = 64 * 1024;
 // A definition is a few levels deep (sections → columns / labels / options).

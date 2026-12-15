@@ -1,6 +1,6 @@
 'use strict';
 /**
- * POST /api/ai/report-builder?division=turf|paving|kiewit
+ * POST /api/ai/report-builder?division=turf|paving|kiewit|mansio
  *
  * The AI report builder in Analytics → Custom Reporting. A PM types "Turf
  * Install on all active jobs, last week, with a chart" and gets a report
@@ -118,8 +118,8 @@ const MAX_FILTER_CODES = 200;
 const MAX_FILTER_CODE_LEN = 60;
 const MAX_OPTION_CODES = 300;
 const MAX_OPTION_CODE_LEN = 120;
-const DIVISIONS = ['turf', 'paving', 'kiewit'];
-const DIV_LABELS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree' };
+const DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
+const DIV_LABELS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio' };
 // The answer is due 150 s after the request arrives: sign-in, the turn
 // counter and the model call — the whole streamed answer, not just its first
 // byte — all count, and a turn that overruns ends in a message the panel can

@@ -71,13 +71,18 @@ const DIVISIONS = {
     jobPrefix: 'fct_kiewit_project_', jobIndex: 'fct_kiewit_projects_index',
     inventoryKey: 'fct_kiewit_inventory', truckingKey: 'fct_trucking:kiewit',
   },
+  mansio: {
+    label: 'Mansio', listKey: 'fct_mansio_lists', listPaths: ['equipment'],
+    jobPrefix: 'fct_mansio_project_', jobIndex: 'fct_mansio_projects_index',
+    inventoryKey: 'fct_mansio_inventory', truckingKey: 'fct_trucking:mansio',
+  },
   quarry: {
     label: 'Quarry', listKey: 'fct_quarry_lists', listPaths: ['equipment'],
     jobPrefix: null, jobIndex: null, inventoryKey: null, truckingKey: null,
   },
 };
 const DIVISION_KEYS = Object.keys(DIVISIONS);
-const JOB_DIVISIONS = ['turf', 'paving', 'kiewit'];
+const JOB_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 // Read from the sheet and kept with each machine; not renamed by this pass.
 const LATER_DIVISIONS = { dust: 'Dust' };
 const SHEET_DIVISIONS = [...DIVISION_KEYS, ...Object.keys(LATER_DIVISIONS)];
@@ -96,8 +101,9 @@ const isTruckName = s => TRUCK_NAME_RES.some(re => re.test(String(s == null ? ''
 //   line, not the work.
 const PICKUP_RE = /\bpick\s*-?\s*ups?\b/i;
 const isPickupName = s => PICKUP_RE.test(String(s == null ? '' : s));
-//   'Turf Machine' is the Inventory tab's default machine in all three job
-//   pages (tracker.html, paving.html, kiewit-pinetree.html), by that name.
+//   'Turf Machine' is the Inventory tab's default machine in all the job
+//   pages (tracker.html, paving.html, kiewit-pinetree.html, kiewit-mansio.html),
+//   by that name.
 const INVENTORY_DEFAULT = 'turf machine';
 
 // Case and spacing do not count, as in api/lib/equipment.js's eqKey, which

@@ -62,6 +62,20 @@ const truckingOnly = {
   isPlatformAdmin: false,
 };
 
+// Kiewit Mansio is a division of its own: a role on Pinetree reaches none of
+// Mansio's jobs, lists or orders, and a role on Mansio none of Pinetree's.
+const pinetreeOnly = {
+  username: 'pinetree-user',
+  divisionRoles: { turf: 'no_access', paving: 'no_access', kiewit: 'level3', mansio: 'no_access' },
+  isPlatformAdmin: false,
+};
+
+const mansioOnly = {
+  username: 'mansio-user',
+  divisionRoles: { turf: 'no_access', paving: 'no_access', kiewit: 'no_access', mansio: 'level3' },
+  isPlatformAdmin: false,
+};
+
 const platformAdmin = {
   username: 'platform-admin',
   divisionRoles: null,
@@ -90,13 +104,14 @@ const legacyEmpty = {
 
 // ── Tests ───────────────────────────────────────────────────────────────────
 console.log('\n[ALL_DIVISIONS]');
-const EXPECTED_DIVISIONS = ['turf', 'dust', 'paving', 'kiewit', 'trucking', 'quarry', 'intercompany', 'executive', 'scheduler', 'timesheet', 'payroll', 'fuel', 'fuel_admin', 'driver', 'quarry_sales', 'purchase_orders', 'safety'];
+const EXPECTED_DIVISIONS = ['turf', 'dust', 'paving', 'kiewit', 'mansio', 'trucking', 'quarry', 'intercompany', 'executive', 'scheduler', 'timesheet', 'payroll', 'fuel', 'fuel_admin', 'driver', 'quarry_sales', 'purchase_orders', 'safety'];
 assert('contains exactly the canonical divisions',
   ALL_DIVISIONS.length === EXPECTED_DIVISIONS.length &&
   EXPECTED_DIVISIONS.every(d => ALL_DIVISIONS.includes(d)));
 assert('includes quarry',          ALL_DIVISIONS.includes('quarry'));
 assert('includes purchase_orders', ALL_DIVISIONS.includes('purchase_orders'));
 assert('includes paving',          ALL_DIVISIONS.includes('paving'));
+assert('includes mansio (Kiewit Mansio)', ALL_DIVISIONS.includes('mansio'));
 assert('includes intercompany',    ALL_DIVISIONS.includes('intercompany'));
 assert('includes timesheet',       ALL_DIVISIONS.includes('timesheet'));
 assert('includes payroll',         ALL_DIVISIONS.includes('payroll'));
@@ -112,6 +127,7 @@ assert('rejects unknown',           normalizeDivision('foo') === null);
 assert('rejects empty',             normalizeDivision('') === null);
 assert('rejects null',              normalizeDivision(null) === null);
 assert('accepts trucking',          normalizeDivision('trucking') === 'trucking');
+assert('accepts mansio',            normalizeDivision('mansio') === 'mansio' && normalizeDivision('MANSIO') === 'mansio');
 // fuel_admin is the first division key carrying an underscore — the character
 // class in normalizeDivision has to keep it, or the key silently becomes
 // 'fueladmin' and stops matching anything.
@@ -126,6 +142,14 @@ assert('turf BLOCKED',              hasDivisionAccess(pavingOnly, 'turf') === fa
 assert('dust BLOCKED',              hasDivisionAccess(pavingOnly, 'dust') === false);
 assert('trucking BLOCKED',          hasDivisionAccess(pavingOnly, 'trucking') === false);
 assert('intercompany BLOCKED',      hasDivisionAccess(pavingOnly, 'intercompany') === false);
+
+console.log('\n[hasDivisionAccess — Kiewit Pinetree and Kiewit Mansio are kept apart]');
+assert('pinetree user: kiewit allowed',   hasDivisionAccess(pinetreeOnly, 'kiewit') === true);
+assert('pinetree user: mansio BLOCKED',   hasDivisionAccess(pinetreeOnly, 'mansio') === false);
+assert('mansio user: mansio allowed',     hasDivisionAccess(mansioOnly, 'mansio') === true);
+assert('mansio user: kiewit BLOCKED',     hasDivisionAccess(mansioOnly, 'kiewit') === false);
+assert('paving user: mansio BLOCKED',     hasDivisionAccess(pavingOnly, 'mansio') === false);
+assert('legacy multi-division token: mansio BLOCKED', hasDivisionAccess(legacyMulti, 'mansio') === false);
 
 console.log('\n[hasDivisionAccess — turf-only user]');
 assert('turf allowed',              hasDivisionAccess(turfOnly, 'turf') === true);
@@ -167,6 +191,11 @@ assert('dust_routes → dust',                   divisionForKey('dust_routes') =
 assert('fct_intercompany_billing → intercompany', divisionForKey('fct_intercompany_billing_entries') === 'intercompany');
 assert('fct_trucking → trucking',              divisionForKey('fct_trucking') === 'trucking');
 assert('fct_truck_division → trucking',        divisionForKey('fct_truck_division') === 'trucking');
+assert('fct_kiewit_lists → kiewit',            divisionForKey('fct_kiewit_lists') === 'kiewit');
+assert('fct_mansio_lists → mansio',            divisionForKey('fct_mansio_lists') === 'mansio');
+assert('fct_mansio_project_x → mansio',        divisionForKey('fct_mansio_project_x') === 'mansio');
+assert('fct_mansio_projects_index → mansio',   divisionForKey('fct_mansio_projects_index') === 'mansio');
+assert('fct_mansio_conschedule_x → mansio',    divisionForKey('fct_mansio_conschedule_x') === 'mansio');
 assert('fct_projects → null (turf default)',   divisionForKey('fct_projects') === null);
 assert('fct_lists → null (turf default)',      divisionForKey('fct_lists') === null);
 
@@ -176,6 +205,8 @@ const scenarios = [
   { user: pavingOnly,  allowedKey: 'fct_paving_projects',          blockedKeys: ['dust_routes', 'fct_intercompany_billing', 'fct_trucking', 'fct_projects'] },
   { user: turfOnly,    allowedKey: 'fct_projects',                  blockedKeys: ['fct_paving_projects', 'dust_routes', 'fct_intercompany_billing'] },
   { user: dustViewer,  allowedKey: 'dust_routes',                   blockedKeys: ['fct_paving_projects', 'fct_projects', 'fct_intercompany_billing', 'fct_trucking'] },
+  { user: pinetreeOnly, allowedKey: 'fct_kiewit_project_j1',        blockedKeys: ['fct_mansio_project_j1', 'fct_mansio_lists', 'fct_mansio_projects_index', 'fct_mansio_cost_rows'] },
+  { user: mansioOnly,  allowedKey: 'fct_mansio_project_j1',         blockedKeys: ['fct_kiewit_project_j1', 'fct_kiewit_lists', 'fct_kiewit_projects_index', 'fct_kiewit_cost_rows', 'fct_projects', 'fct_paving_projects'] },
 ];
 
 for (const { user, allowedKey, blockedKeys } of scenarios) {

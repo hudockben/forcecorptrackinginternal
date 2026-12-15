@@ -143,8 +143,8 @@ const call = (prefix, opts = {}) => new Promise(resolve => {
   assert('the mirror write is gated on the turf prefix',
     /const mirrorsToNormalized = projectKey\.startsWith\('fct_project_'\);/.test(src)
     && /if \(mirrorsToNormalized\) try \{/.test(src));
-  assert('  the endpoint still accepts all three divisions',
-    /\^fct_\(project\|paving_project\|kiewit_project\)_/.test(src));
+  assert('  the endpoint still accepts all four divisions',
+    /\^fct_\(project\|paving_project\|kiewit_project\|mansio_project\)_/.test(src));
   assert('  and the comment no longer promises a reconcile that never comes',
     !/next full saveProject will reconcile via syncProjects/.test(src));
 

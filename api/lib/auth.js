@@ -24,7 +24,7 @@ const jwt = require('jsonwebtoken');
 // shape fuel and timesheet use, because the two sides of it are not two
 // queues — they are two LEVELS of the same screen. level1 opens the document
 // and signs it; level3 and admin post documents and read the sign-off report.
-const ALL_DIVISIONS = ['turf', 'dust', 'paving', 'kiewit', 'trucking', 'quarry', 'intercompany', 'executive', 'scheduler', 'timesheet', 'payroll', 'fuel', 'fuel_admin', 'driver', 'quarry_sales', 'purchase_orders', 'safety'];
+const ALL_DIVISIONS = ['turf', 'dust', 'paving', 'kiewit', 'mansio', 'trucking', 'quarry', 'intercompany', 'executive', 'scheduler', 'timesheet', 'payroll', 'fuel', 'fuel_admin', 'driver', 'quarry_sales', 'purchase_orders', 'safety'];
 
 // Divisions reached ONLY through an explicit, non-no_access entry in
 // users.division_roles — never through the legacy users.divisions list or the
@@ -37,13 +37,13 @@ const RESTRICTED_DIVISIONS = new Set(['timesheet', 'payroll', 'fuel', 'fuel_admi
 // of these lives in THAT division's purchase-order list — there is no second
 // copy to reconcile, which is what makes "shows up in the division's own tab"
 // true by construction rather than by a sync job.
-const PO_SOURCE_DIVISIONS = ['turf', 'paving', 'kiewit', 'quarry'];
+const PO_SOURCE_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry'];
 
 // The source divisions that keep a JOB ledger an order can be charged to.
 // Quarry is a source division without one: it has no projects and no bid
 // items, so an order filed there carries no job and no cost rows — and
 // daily_tracking's CHECK does not admit it, so one that tried would 500.
-const PO_JOB_DIVISIONS = ['turf', 'paving', 'kiewit'];
+const PO_JOB_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 
 // Where a general (non-job) purchase order is filed. Orders with no division
 // belong to no job ledger, so they stay in purchasing's own list.
@@ -101,6 +101,7 @@ function isIcQuarryReadOnlyGet(key, payload, method) {
 const KEY_PREFIX_DIVISION = [
   ['fct_paving_',       'paving'],
   ['fct_kiewit_',       'kiewit'],
+  ['fct_mansio_',       'mansio'],
   ['fct_trucking',      'trucking'],
   ['fct_truck_division','trucking'],
   ['fct_quarry_',       'quarry'],

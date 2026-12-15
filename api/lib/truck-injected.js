@@ -216,7 +216,7 @@ function needsTruckTrackingRow(entry) {
  * True when this entry's approved split SENT rows to `division`.
  *
  * The division override (SPLIT_DEST_DIVISIONS in api/timesheet-entries.js) lets
- * payroll route part of a turf/paving/kiewit day into another division's cost
+ * payroll route part of a turf/paving/kiewit/mansio day into another division's cost
  * tracking, for the day a driver files his hours under the wrong division. The
  * row that lands over there is payroll's and legitimate — but the ENTRY still
  * says turf.

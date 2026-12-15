@@ -271,15 +271,19 @@ async function cleanUp() {
 
     const cat = JSON.parse(committed);
     const E = bareEngine();
-    assert('one catalog per job division', ['turf', 'paving', 'kiewit'].every(d => cat.divisions[d]) && Object.keys(cat.divisions).length === 3,
+    assert('one catalog per job division', ['turf', 'paving', 'kiewit', 'mansio'].every(d => cat.divisions[d]) && Object.keys(cat.divisions).length === 4,
       Object.keys(cat.divisions).join());
+    // Kiewit Mansio runs Kiewit Pinetree's page, so its reports are Pinetree's.
+    assert('Kiewit Mansio\'s catalog is Kiewit Pinetree\'s, its division aside',
+      cat.divisions.mansio.division === 'mansio' && cat.divisions.kiewit.division === 'kiewit'
+        && JSON.stringify({ ...cat.divisions.mansio, division: 'x' }) === JSON.stringify({ ...cat.divisions.kiewit, division: 'x' }));
     assert('read from the engine\'s aiCatalog when it has one', cat.source === (typeof E.aiCatalog === 'function' ? 'aiCatalog' : 'CATALOG'), cat.source);
     assert('the engine version is recorded', cat.engineVersion === E.VERSION, cat.engineVersion);
 
     // Every column flag agrees with the engine's own catalog — the model is
     // told exactly what is internal.
     const mism = [];
-    for (const d of ['turf', 'paving', 'kiewit']) {
+    for (const d of ['turf', 'paving', 'kiewit', 'mansio']) {
       for (const s of cat.divisions[d].sections) {
         const ec = E.CATALOG[s.type];
         if (!ec) { mism.push(`${d}:${s.type} not in engine`); continue; }
@@ -294,9 +298,11 @@ async function cleanUp() {
     assert('every column\'s internal / financial / default flag matches the engine', !mism.length, mism.slice(0, 8).join(', '));
     const all = d => cat.divisions[d].sections.flatMap(s => s.columns.map(c => `${s.type}.${c.key}`));
     assert('tons are on the paving catalog only', all('paving').includes('rate_summary.tons_per_day')
-      && !all('turf').includes('rate_summary.tons_per_day') && !all('kiewit').includes('rate_summary.tons_per_day'));
-    assert('square feet on turf only, homes on Kiewit only', all('turf').includes('rate_summary.sf_per_day') && !all('paving').includes('rate_summary.sf_per_day')
-      && all('kiewit').includes('rate_summary.homes_per_day') && !all('turf').includes('rate_summary.homes_per_day'));
+      && !all('turf').includes('rate_summary.tons_per_day') && !all('kiewit').includes('rate_summary.tons_per_day')
+      && !all('mansio').includes('rate_summary.tons_per_day'));
+    assert('square feet on turf only, homes on the two Kiewit divisions only', all('turf').includes('rate_summary.sf_per_day') && !all('paving').includes('rate_summary.sf_per_day')
+      && all('kiewit').includes('rate_summary.homes_per_day') && all('mansio').includes('rate_summary.homes_per_day')
+      && !all('turf').includes('rate_summary.homes_per_day') && !all('paving').includes('rate_summary.homes_per_day'));
     const finNotInt = Object.values(cat.divisions).flatMap(x => x.sections.flatMap(s => s.columns.filter(c => c.financial && !c.internal)));
     assert('every financial column is also internal', !finNotInt.length);
     assert('labor hours, crew-hour rates and employee names are flagged internal',
@@ -362,6 +368,7 @@ async function cleanUp() {
   const TURF   = await mk('turfpm',  { turf: 'level1' });
   const PAVE   = await mk('pavepm',  { paving: 'level3' });
   const KIE    = await mk('kpm',     { kiewit: 'level2' });
+  const MANS   = await mk('mpm',     { mansio: 'level2' });
   const SALES  = await mk('seller',  { paving: 'sales', turf: 'level1' });
   const DUSTY  = await mk('dusty',   { dust: 'admin' });
   const CAPPED = await mk('busy',    { turf: 'admin' });
@@ -579,6 +586,29 @@ async function cleanUp() {
     SDK.calls.length = 0;
     await call('POST', { division: 'kiewit' }, body({ jobs: [] }), KIE.token);
     assert('Kiewit (level2) may use it, with homes in its catalog', SDK.calls.length === 1 && /homes_per_day/.test(SDK.calls[0].body.system[0].text));
+    const kieSys = SDK.calls[0].body.system[0].text;
+    SDK.calls.length = 0;
+    await call('POST', { division: 'mansio' }, body({ jobs: [] }), MANS.token);
+    // Its own catalog, not Pinetree's under another heading: the prompt is
+    // Pinetree's with exactly the heading and the catalog's division changed.
+    const mansSys = SDK.calls.length === 1 ? SDK.calls[0].body.system[0].text : '';
+    const mansCat = mansSys.slice(mansSys.indexOf('division (JSON):\n') + 'division (JSON):\n'.length);
+    let embedded = null;
+    try { embedded = JSON.parse(mansCat); } catch (_) { /* reported below */ }
+    const KIE_HEAD = 'CATALOG — Kiewit Pinetree division (JSON):', MANS_HEAD = 'CATALOG — Kiewit Mansio division (JSON):';
+    assert('Kiewit Mansio (level2) may use it, with its own catalog: Pinetree\'s, named for Mansio',
+      SDK.calls.length === 1 && /homes_per_day/.test(mansSys) && mansSys.startsWith(handler.INSTRUCTIONS)
+        && mansSys.includes(MANS_HEAD) && !mansSys.includes('Kiewit Pinetree')
+        && embedded !== null && embedded.division === 'mansio'
+        && mansSys.replace(MANS_HEAD, KIE_HEAD).replace('"division":"mansio"', '"division":"kiewit"') === kieSys,
+      embedded ? `catalog division ${embedded.division}` : 'no catalog JSON after the heading');
+    assert('…and its request names the division Kiewit Mansio',
+      /^DIVISION: Kiewit Mansio$/m.test((SDK.calls[0] && SDK.calls[0].body.messages[0].content[0].text) || ''));
+    SDK.calls.length = 0;
+    const crossed = await call('POST', { division: 'kiewit' }, body({ jobs: [] }), MANS.token);
+    const crossedBack = await call('POST', { division: 'mansio' }, body({ jobs: [] }), KIE.token);
+    assert('…and neither Kiewit division\'s user may use it on the other\'s (403)',
+      crossed.statusCode === 403 && crossedBack.statusCode === 403 && SDK.calls.length === 0, show(crossed) + ' / ' + show(crossedBack));
     // Caps on what is forwarded.
     SDK.calls.length = 0;
     const many = [];

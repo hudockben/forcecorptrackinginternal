@@ -92,7 +92,7 @@ module.exports = async (req, res) => {
 
   // Only known project blob key shapes are accepted — anything else
   // would let a caller probe arbitrary app_data rows.
-  if (!/^fct_(project|paving_project|kiewit_project)_[a-zA-Z0-9_-]+$/.test(projectKey)) {
+  if (!/^fct_(project|paving_project|kiewit_project|mansio_project)_[a-zA-Z0-9_-]+$/.test(projectKey)) {
     return res.status(400).json({ error: 'Invalid projectKey' });
   }
 
@@ -130,6 +130,8 @@ module.exports = async (req, res) => {
     ? 'fct_paving_projects_index'
     : projectKey.startsWith('fct_kiewit_project_')
     ? 'fct_kiewit_projects_index'
+    : projectKey.startsWith('fct_mansio_project_')
+    ? 'fct_mansio_projects_index'
     : 'fct_projects_index';
   const scopedIndexKey = `${companyCode}:${indexKey}`;
 
@@ -293,7 +295,7 @@ module.exports = async (req, res) => {
     //    that can do it: once the copy is rewritten here, the Procurement tab
     //    sees nothing to bring up to date and never writes the code itself.
     let changed = [];
-    const keyProjectId = projectKey.replace(/^fct_(?:paving_|kiewit_)?project_/, '');
+    const keyProjectId = projectKey.replace(/^fct_(?:paving_|kiewit_|mansio_)?project_/, '');
     // As Procurement stores text: one line, trimmed.
     const oneLine = v => String(v || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
     const cc = oneLine(item.cost_code), sc = oneLine(item.sub_code);

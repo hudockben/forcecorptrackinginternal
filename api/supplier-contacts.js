@@ -46,7 +46,7 @@ const { requireDivision, levelFor, isSalesIn, poCapabilities } = require('./lib/
 const { cleanStr, isPlainObject } = require('./lib/custom-report-runs');
 const poSync = require('./lib/po-sync');
 
-const DIVISIONS    = ['turf', 'paving', 'kiewit'];
+const DIVISIONS    = ['turf', 'paving', 'kiewit', 'mansio'];
 const EDIT_LEVELS  = ['admin', 'level3', 'level2'];
 const MAX_SUPPLIER = 120;
 const MAX_NAME     = 120;

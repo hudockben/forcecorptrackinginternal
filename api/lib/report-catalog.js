@@ -30,6 +30,11 @@ const REPORT_TYPES = {
   kiewit_bid_items:     { division: 'kiewit',    label: 'Bid Line Items vs Actuals — Kiewit Pinetree' },
   kiewit_job_summary:   { division: 'kiewit',    label: 'Job Summary — Kiewit Pinetree'               },
   kiewit_construction_schedule: { division: 'kiewit', label: 'Construction Schedule'                  },
+  mansio_daily_pm:      { division: 'mansio',    label: 'Daily PM Report'                            },
+  mansio_daily_summary: { division: 'mansio',    label: 'Daily Summary Report'                       },
+  mansio_bid_items:     { division: 'mansio',    label: 'Bid Line Items vs Actuals — Kiewit Mansio'  },
+  mansio_job_summary:   { division: 'mansio',    label: 'Job Summary — Kiewit Mansio'                },
+  mansio_construction_schedule: { division: 'mansio', label: 'Construction Schedule'                  },
   // Analytics → Custom Reporting: whatever report the user built and named,
   // emailed from the builder — and, customer-safe only, on a timetable (see
   // SCHEDULE_DEFS: each page registers a builder that runs the saved recipe
@@ -37,6 +42,7 @@ const REPORT_TYPES = {
   turf_custom_report:   { division: 'turf',      label: 'Custom Report — Turf'                       },
   paving_custom_report: { division: 'paving',    label: 'Custom Report — Paving'                     },
   kiewit_custom_report: { division: 'kiewit',    label: 'Custom Report — Kiewit Pinetree'            },
+  mansio_custom_report: { division: 'mansio',    label: 'Custom Report — Kiewit Mansio'              },
   quarry_breakeven:     { division: 'quarry',    label: 'Quarry Break-Even Analysis'          },
   dust_tracking_summary:{ division: 'dust',      label: 'Dust Control Tracking Report'        },
   scheduler_dispatch:   { division: 'scheduler', label: 'Crew Dispatch Schedule'              },
@@ -63,6 +69,7 @@ const DIVISIONS = [
   { key: 'turf',      name: 'Turf Management', page: 'tracker.html'         },
   { key: 'paving',    name: 'Paving',          page: 'paving.html'          },
   { key: 'kiewit',    name: 'Kiewit Pinetree', page: 'kiewit-pinetree.html' },
+  { key: 'mansio',    name: 'Kiewit Mansio',   page: 'kiewit-mansio.html'   },
   { key: 'dust',      name: 'Dust Control',    page: 'dust.html'            },
   { key: 'quarry',    name: 'Quarry',          page: 'quarry.html'          },
   { key: 'trucking',  name: 'Trucking',        page: 'trucking.html'        },
@@ -157,6 +164,9 @@ const SCHEDULE_DEFS = {
   ...JOB_REPORTS('kiewit', 'Kiewit Pinetree'),
   kiewit_construction_schedule: { name: 'Construction Schedule', scope: 'job',
     blurb: 'The job\'s construction schedule and Gantt chart, as built in its tab.' },
+  ...JOB_REPORTS('mansio', 'Kiewit Mansio'),
+  mansio_construction_schedule: { name: 'Construction Schedule', scope: 'job',
+    blurb: 'The job\'s construction schedule and Gantt chart, as built in its tab.' },
   dust_tracking_summary:  { name: 'Dust Control Tracking Report', scope: 'division', period: 'prev_week',
     blurb: 'Every dust entry over the period, all customers, with hours, gallons and totals.' },
   quarry_breakeven:       { name: 'Quarry Break-Even Analysis', scope: 'division', year: true,
@@ -186,6 +196,7 @@ const SCHEDULE_DEFS = {
   turf_custom_report:     { ...CUSTOM_REPORT },
   paving_custom_report:   { ...CUSTOM_REPORT },
   kiewit_custom_report:   { ...CUSTOM_REPORT },
+  mansio_custom_report:   { ...CUSTOM_REPORT },
 };
 
 // Each schedulable report with its division, label and page filled in from

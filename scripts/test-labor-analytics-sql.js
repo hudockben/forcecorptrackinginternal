@@ -95,7 +95,7 @@ async function cleanup() {
 }
 
 // ── The division pages' own figures: _buildLaborAgg, from the pages ──
-const PAGES = { turf: 'tracker.html', paving: 'paving.html', kiewit: 'kiewit-pinetree.html' };
+const PAGES = { turf: 'tracker.html', paving: 'paving.html', kiewit: 'kiewit-pinetree.html', mansio: 'kiewit-mansio.html' };
 function lift(file) {
   const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
   const a = src.indexOf('function _buildLaborAgg(');
@@ -127,6 +127,11 @@ const TURF_JOBS = [
 ];
 const PAVING_JOBS = [{ id: 'p1', 'project-name': 'Route 30 Overlay', 'job-number': '26201', status: 'Active' }];
 const KIEWIT_JOBS = [{ id: 'k1', 'project-name': 'Pinetree Haul Road', 'job-number': '26301', status: 'In Progress' }];
+// Kiewit Mansio: k1 has Pinetree's job's id on purpose, and is a job of its own.
+const MANSIO_JOBS = [
+  { id: 'k1', 'project-name': 'Mansio Lots 1-10', 'job-number': '26401', status: 'In Progress' },
+  { id: 'm2', 'project-name': 'Mansio Lots 11-20', 'job-number': '26402', status: 'Awarded' },
+];
 const MARKUP = 'Ann <b>Lee</b> & $1';
 
 // [division, job, date, employee, hours, rate, cost code, job class]
@@ -151,7 +156,12 @@ const ENTRIES = [
   ['paving', 'p1', '2026-06-02', 'Dana Pierce', 8, 47.5, 'P200', 'Screed'],
   ['kiewit', 'k1', '2026-07-01', 'Lee Moreno', 10, 55, 'K1', 'Operator'],
   ['kiewit', 'k1', '2027-01-04', 'Lee Moreno', 9, 55, 'K1', 'Operator'],           // next year
+  ['mansio', 'k1', '2026-07-02', 'Lee Moreno', 6, 52, 'M1', 'Setter'],             // Pinetree's Lee, on Mansio's k1
+  ['mansio', 'm2', '2026-07-03', 'Rae Quinn', 8, 48, 'M2', 'Setter'],
+  ['mansio', 'p1', '2026-07-06', 'Rae Quinn', 30, 48, 'M2', 'Setter'],             // a paving job's id, in Mansio
 ];
+// The jobs on each division's list: an entry counts only on one of these.
+const ON_LIST = { turf: ['t1', 't2'], paving: ['p1'], kiewit: ['k1'], mansio: ['k1', 'm2'] };
 
 async function seedAll() {
   await seed('fct_projects_index', ['t1', 't2', 't3', 'tdel', 'tmissing']);   // tmissing: on the index, no record
@@ -162,6 +172,8 @@ async function seedAll() {
   await seed('fct_paving_projects', PAVING_JOBS);
   await seed('fct_kiewit_projects_index', { ids: ['k1'] });                      // the index's other shape
   await seed('fct_kiewit_project_k1', KIEWIT_JOBS[0]);
+  await seed('fct_mansio_projects_index', MANSIO_JOBS.map(j => j.id));
+  for (const j of MANSIO_JOBS) await seed(`fct_mansio_project_${j.id}`, j);
   for (const [d, job, date, emp, h, rate, cc, jc] of ENTRIES) {
     await q(`INSERT INTO daily_tracking (company_code, division, project_id, date, employee, labor_hours, rate, cost_code, job_class, sub_code, field_type, updated_at)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'Sub','Production',NOW())`, [CO, d, job, date, emp, h, rate, cc, jc]);
@@ -204,7 +216,7 @@ async function tieOut(title, query, filters) {
   const r = await call(query);
   ok(`${title}: answered`, r.code === 200 && r.body.ok, r.body);
   if (!(r.code === 200 && r.body.ok)) return null;
-  const jobsFor = { turf: TURF_JOBS, paving: PAVING_JOBS, kiewit: KIEWIT_JOBS };
+  const jobsFor = { turf: TURF_JOBS, paving: PAVING_JOBS, kiewit: KIEWIT_JOBS, mansio: MANSIO_JOBS };
   for (const d of r.body.divisions) {
     const agg = await pageAgg(d.key, jobsFor[d.key], filters);
     const names = Object.keys(agg).sort();
@@ -229,9 +241,9 @@ async function tieOut(title, query, filters) {
     await cleanup();
     await seedAll();
 
-    console.log('\nThe three pages');
-    ok('Turf, Paving and Kiewit have _buildLaborAgg, word for word the same',
-      LIFTED.turf && LIFTED.turf === LIFTED.paving && LIFTED.turf === LIFTED.kiewit);
+    console.log('\nThe four pages');
+    ok('Turf, Paving, Kiewit Pinetree and Kiewit Mansio have _buildLaborAgg, word for word the same',
+      LIFTED.turf && LIFTED.turf === LIFTED.paving && LIFTED.turf === LIFTED.kiewit && LIFTED.turf === LIFTED.mansio);
 
     console.log('\nThe job lists, as the Executive report reads them');
     const report = require(path.join(ROOT, 'api/executive/report.js'));
@@ -270,18 +282,29 @@ async function tieOut(title, query, filters) {
     ok('jobs, cost codes and classes most hours first; months newest first',
       sam.jobList[0].id === 't1' && sam.costCodes[0].name === '0100' && sam.months.map(m => m.month).join(',') === '2026-04,2026-03,2025-11', sam);
     ok('the old single list counts where a division has no index', all.divisions.find(d => d.key === 'paving').jobs === 1);
+    const pineD = all.divisions.find(d => d.key === 'kiewit'), manD = all.divisions.find(d => d.key === 'mansio');
+    const pineLee = pineD.people.find(p => p.name === 'Lee Moreno'), manLee = manD.people.find(p => p.name === 'Lee Moreno');
+    const rae = manD.people.find(p => p.name === 'Rae Quinn');
+    ok('Kiewit Mansio counts its own entries on its own jobs: Lee\'s 6 hours on its k1, not Pinetree\'s 19 on Pinetree\'s',
+      manLee && manLee.hours === 6 && JSON.stringify(manLee.jobList.map(j => [j.id, j.name])) === '[["k1","Mansio Lots 1-10"]]'
+      && pineLee && pineLee.hours === 19 && JSON.stringify(pineLee.jobList.map(j => [j.id, j.name])) === '[["k1","Pinetree Haul Road"]]',
+      { manLee, pineLee });
+    ok('…and not an entry on another division\'s job id: Rae\'s 8 hours, not the 30 on a Paving job\'s id',
+      rae && rae.hours === 8 && manD.hours === 14 && manD.employees === 2, { rae, hours: manD.hours });
 
     console.log('\nThe company');
     const c = all.company;
-    ok('one person across divisions when the names match with case and spacing folded: 4 employees, not 5', c.employees === 4, c.employees);
+    ok('one person across divisions when the names match with case and spacing folded: 5 employees, not 6', c.employees === 5, c.employees);
     ok('Turf\'s Sam is also in Paving, and Paving\'s in Turf',
       JSON.stringify(sam.elsewhere) === '["paving"]' && JSON.stringify(all.divisions.find(d => d.key === 'paving').people.find(p => /sam/.test(p.name)).elsewhere) === '["turf"]');
+    ok('Kiewit Pinetree\'s Lee is also in Kiewit Mansio, and Mansio\'s in Pinetree',
+      JSON.stringify(pineLee.elsewhere) === '["mansio"]' && JSON.stringify(manLee.elsewhere) === '["kiewit"]', { pine: pineLee.elsewhere, man: manLee.elsewhere });
     ok('the company\'s totals are its divisions\'', near(c.hours, all.divisions.reduce((s, d) => s + d.hours, 0)) && near(c.cost, all.divisions.reduce((s, d) => s + d.cost, 0)), c);
     ok('most hours: Sam, both divisions together (36.5 hrs)', c.mostHours.name === 'Sam Ortiz' && c.mostHours.hours === 36.5
       && c.mostHours.divisions.join(',') === 'turf,paving', c.mostHours);
-    ok('days worked across the company', c.days === new Set(ENTRIES.filter(e => e[4] > 0 && e[3].trim() && ['t1', 't2', 'p1', 'k1'].includes(e[1])
-      && !(e[0] === 'turf' && e[1] === 'p1')).map(e => e[2])).size, c.days);
-    ok('the divisions in the report\'s order, with its names', all.divisions.map(d => d.name).join('|') === 'Turf Management|Paving|Kiewit Pinetree');
+    ok('days worked across the company', c.days === new Set(ENTRIES.filter(e => e[4] > 0 && e[3].trim() && ON_LIST[e[0]].includes(e[1]))
+      .map(e => e[2])).size, c.days);
+    ok('the divisions in the report\'s order, with its names', all.divisions.map(d => d.name).join('|') === 'Turf Management|Paving|Kiewit Pinetree|Kiewit Mansio');
     ok('the years run from the first entry to this year', all.years[all.years.length - 1] === 2025 && all.years[0] === Number(all.today.slice(0, 4)), all.years);
 
     console.log('\nOne employee\'s entries on one job');
@@ -304,6 +327,11 @@ async function tieOut(title, query, filters) {
     ok('a job on the old single list is read', e.code === 200 && e.body.entries.length === 2, e.body);
     e = await call({ entries: '1', division: 'kiewit', job: 'k1', employee: 'Lee Moreno', year: '2027' });
     ok('…and one on an index of the other shape, in the period', e.code === 200 && e.body.entries.length === 1 && e.body.entries[0].date === '2027-01-04', e.body);
+    e = await call({ entries: '1', division: 'mansio', job: 'k1', employee: 'Lee Moreno' });
+    ok('Kiewit Mansio\'s job gives its own entries, not those of Pinetree\'s job of the same id',
+      e.code === 200 && e.body.entries.map(x => [x.date, x.hours]).join('|') === '2026-07-02,6', e.body);
+    e = await call({ entries: '1', division: 'mansio', job: 'p1', employee: 'Rae Quinn' });
+    ok('…and a job that is not on its list is refused', e.code === 404, e);
     e = await call({ entries: '1', division: 'quarry', job: 't1', employee: 'Sam Ortiz' });
     ok('an unknown division is refused', e.code === 400, e);
     e = await call({ entries: '1', division: 'turf', job: 't1', employee: '  ' });
@@ -318,6 +346,15 @@ async function tieOut(title, query, filters) {
     ok('it is marked, with nothing in it, and the others stand',
       r.code === 200 && r.body.divisions.find(d => d.key === 'kiewit').failed === true && r.body.divisions.find(d => d.key === 'kiewit').people.length === 0
       && near(r.body.divisions.find(d => d.key === 'turf').hours, turf.hours), r.body.divisions.map(d => [d.key, d.failed, d.hours]));
+    const md = L.LABOR_DIVISIONS.find(d => d.key === 'mansio');
+    const realMansio = md.read;
+    md.read = async () => { throw new Error('read failed'); };
+    r = await call({});
+    md.read = realMansio;
+    ok('Kiewit Mansio failing leaves Kiewit Pinetree standing, with Lee\'s 19 hours',
+      r.code === 200 && r.body.divisions.find(d => d.key === 'mansio').failed === true && r.body.divisions.find(d => d.key === 'mansio').people.length === 0
+      && !r.body.divisions.find(d => d.key === 'kiewit').failed && r.body.divisions.find(d => d.key === 'kiewit').hours === 19,
+      r.body.divisions.map(d => [d.key, d.failed, d.hours]));
 
     console.log('\nWho may read it, and the period');
     PAYLOAD = { companyCode: CO, userId: 2, username: 'turfboss', role: 'level3', isPlatformAdmin: false, divisionRoles: { turf: 'admin', paving: 'admin', executive: 'no_access' } };
@@ -339,7 +376,7 @@ async function tieOut(title, query, filters) {
     ok('next year: only its entries', r.code === 200 && r.body.company.hours === 9 && r.body.period.label === (Number(r.body.today.slice(0, 4)) === 2027 ? '2027 to date' : '2027'), r.body.company);
     r = await call({ from: '2030-01-01' });
     ok('a period with no entries: every division there, with nothing in it',
-      r.code === 200 && r.body.divisions.length === 3 && r.body.divisions.every(d => d.hours === 0 && !d.people.length) && r.body.company.employees === 0, r.body);
+      r.code === 200 && r.body.divisions.length === 4 && r.body.divisions.every(d => d.hours === 0 && !d.people.length) && r.body.company.employees === 0, r.body);
   } catch (err) {
     failed++;
     console.error('  ✗ threw:', err.stack);

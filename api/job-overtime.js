@@ -1,6 +1,6 @@
 'use strict';
 /**
- * GET /api/job-overtime?division=turf|paving|kiewit
+ * GET /api/job-overtime?division=turf|paving|kiewit|mansio
  *   → { division, jobs: { [jobId]: { otHours, weeks, lastWeek, lastWeekOt } } }
  *
  * Overtime hours per job, for the OT Hours column on Analytics ▸ Financials.
@@ -32,7 +32,7 @@ const { weeklyOvertime } = require('./lib/payroll-metrics');
 
 // The divisions whose jobs are projects with a Financials tab. A timesheet
 // job_id in these is the project's id (api/timesheet-jobs.js).
-const JOB_DIVISIONS = new Set(['turf', 'paving', 'kiewit']);
+const JOB_DIVISIONS = new Set(['turf', 'paving', 'kiewit', 'mansio']);
 // Roles the division pages hide Financials from (perm.visibleTabs).
 const NO_FINANCIALS = new Set(['level1', 'level2', 'sales']);
 
@@ -92,7 +92,7 @@ async function handler(req, res) {
   if (!guard) return;
   const { payload, division } = guard;
   if (!JOB_DIVISIONS.has(division)) {
-    return res.status(400).json({ error: 'division must be turf, paving or kiewit' });
+    return res.status(400).json({ error: 'division must be turf, paving, kiewit or mansio' });
   }
   if (NO_FINANCIALS.has(levelFor(payload, division))) {
     return res.status(403).json({ error: 'Your role does not include Financials' });

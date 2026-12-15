@@ -95,9 +95,11 @@ const JOBS = {
   turf:   [['t1', 'Northside Park Fields', '26101'], ['t2', 'Riverbend School Track', '26102'], ['t3', 'Lakeview Soccer Complex', '26103']],
   paving: [['p1', 'Elm Street Overlay', '26201'], ['p2', 'County Lot Resurface', '26202']],
   kiewit: [['k1', 'Quarry Haul Road', '26301']],
+  // Kiewit Mansio's k1 has Pinetree's job's id on purpose: a job of its own.
+  mansio: [['k1', 'Mansio Lots 1-10', '26401'], ['m2', 'Mansio Lots 11-20', '26402']],
 };
-const PFX = { turf: 'fct_project_', paving: 'fct_paving_project_', kiewit: 'fct_kiewit_project_' };
-const IDX = { turf: 'fct_projects_index', paving: 'fct_paving_projects_index', kiewit: 'fct_kiewit_projects_index' };
+const PFX = { turf: 'fct_project_', paving: 'fct_paving_project_', kiewit: 'fct_kiewit_project_', mansio: 'fct_mansio_project_' };
+const IDX = { turf: 'fct_projects_index', paving: 'fct_paving_projects_index', kiewit: 'fct_kiewit_projects_index', mansio: 'fct_mansio_projects_index' };
 // [division, name, rate, days this year, days last year]
 const PEOPLE = [
   ['turf', 'Sam Ortiz', 40, 30, 4], ['turf', 'Dana Pierce', 45, 26, 0], ['turf', 'Lee Moreno', 50, 22, 2],
@@ -106,6 +108,7 @@ const PEOPLE = [
   ['paving', 'sam  ortiz', 40, 5, 0], ['paving', 'Robin Vance', 50, 24, 3], ['paving', 'Taylor Brooks', 45, 20, 0],
   ['paving', 'Casey Lund', 40, 14, 0],
   ['kiewit', 'Avery Cole', 55, 15, 0], ['kiewit', FORMULA, 50, 2, 0],
+  ['mansio', 'Avery Cole', 55, 4, 0], ['mansio', 'Rae Quinn', 48, 6, 0],
 ];
 const CLASSES = ['Operator', 'Laborer', 'Foreman'];
 const CODES = ['0100', '0200', '0300'];
@@ -171,7 +174,7 @@ async function cleanUp() {
   await q('DELETE FROM companies WHERE code = $1', [CO]);
 }
 async function seed() {
-  await q("INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Labor test', '{turf,paving,kiewit,executive}')", [CO]);
+  await q("INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Labor test', '{turf,paving,kiewit,mansio,executive}')", [CO]);
   for (const [div, list] of Object.entries(JOBS)) {
     await q('INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())', [`${CO}:${IDX[div]}`, JSON.stringify(list.map(j => j[0]))]);
     for (const [id, name, num] of list) {
@@ -266,7 +269,7 @@ const fmt = (n, d) => Number(n).toLocaleString('en-US', { minimumFractionDigits:
 
     let divs = await rowsOf(page, 'la-div');
     ok('it opens condensed: a row a division, in the report\'s order, and no employee',
-      divs.map(d => d.name).join('|') === 'Turf Management|Paving|Kiewit Pinetree' && (await rowsOf(page, 'la-emp')).length === 0, divs.map(d => d.name));
+      divs.map(d => d.name).join('|') === 'Turf Management|Paving|Kiewit Pinetree|Kiewit Mansio' && (await rowsOf(page, 'la-emp')).length === 0, divs.map(d => d.name));
     const turfAll = of('turf');
     ok('Turf\'s row: its hours and cost, a row a division',
       divs[0].cells[3] === fmt(hoursOf(turfAll), 1) && divs[0].cells[4] === '$' + fmt(costOf(turfAll), 2), divs[0].cells);
@@ -276,8 +279,8 @@ const fmt = (n, d) => Number(n).toLocaleString('en-US', { minimumFractionDigits:
     const foot = await page.$$eval('#laborView .la-total td', tds => tds.map(td => td.innerText.trim()));
     ok('the Company row: every division\'s hours and cost', foot[3] === fmt(allH, 1) && foot[4] === '$' + fmt(allC, 2), foot);
     const tiles = await page.$$eval('#laborView .la-tile', ts => ts.map(t => t.innerText.replace(/\s+/g, ' ').trim()));
-    ok('the tiles: 13 employees (Sam once across Turf and Paving), the hours, the cost and who worked most',
-      tiles.some(t => /^Employees 13 /i.test(t)) && tiles.some(t => t.toUpperCase().startsWith(`LABOR HOURS ${fmt(allH, 1)}`))
+    ok('the tiles: 14 employees (Sam once across Turf and Paving, Avery once across the two Kiewit divisions), the hours, the cost and who worked most',
+      tiles.some(t => /^Employees 14 /i.test(t)) && tiles.some(t => t.toUpperCase().startsWith(`LABOR HOURS ${fmt(allH, 1)}`))
       && tiles.some(t => /^Most hours Sam Ortiz/i.test(t) && /Turf Management, Paving/.test(t)), tiles);
     await shot(page, 'labor-condensed');
 
@@ -351,17 +354,17 @@ const fmt = (n, d) => Number(n).toLocaleString('en-US', { minimumFractionDigits:
     emps = await rowsOf(page, 'la-emp');
     ok('the search opens the divisions with a match and hides the rest', divs.map(d => d.name).join('|') === 'Turf Management|Paving'
       && emps.map(e => e.name).join('|') === 'Sam Ortiz|sam  ortiz', { divs: divs.map(d => d.name), emps: emps.map(e => e.name) });
-    ok('…and says how many match', /^2 of 14 employee rows match/.test(await page.innerText('#laborView .la-count')), await page.innerText('#laborView .la-count'));
+    ok('…and says how many match', /^2 of 16 employee rows match/.test(await page.innerText('#laborView .la-count')), await page.innerText('#laborView .la-count'));
     ok('…with the focus still in the search box', await page.evaluate(() => document.activeElement && document.activeElement.classList.contains('la-search')));
     await page.click('#laborView tr.la-div >> nth=1');
     ok('a division can be closed while the search runs', (await rowsOf(page, 'la-emp')).map(e => e.name).join('|') === 'Sam Ortiz');
     await page.fill('#laborView .la-search', '');
     divs = await rowsOf(page, 'la-div');
-    ok('clearing it brings every division back, open as they were', divs.length === 3 && (await rowsOf(page, 'la-emp')).length === 8);
+    ok('clearing it brings every division back, open as they were', divs.length === 4 && (await rowsOf(page, 'la-emp')).length === 8);
     await page.click('#laborView .la-collapse');
     ok('Close all closes them', (await rowsOf(page, 'la-emp')).length === 0 && !await page.$('#laborView .la-detail'));
     await page.click('#laborView .la-expand');
-    ok('Open every division opens them all', (await rowsOf(page, 'la-emp')).length === 14);
+    ok('Open every division opens them all', (await rowsOf(page, 'la-emp')).length === 16);
 
     console.log('\nThe period');
     await page.click(`#laborView tr.la-emp[data-key='${JSON.stringify(['e', 'turf', 'Sam Ortiz'])}']`);
@@ -400,8 +403,8 @@ const fmt = (n, d) => Number(n).toLocaleString('en-US', { minimumFractionDigits:
     const lines = text.trim().split(/\r\n/);
     ok('the file is named for the period', dl.suggestedFilename() === 'labor-analytics-all-time.csv', dl.suggestedFilename());
     ok('a line a division, employee and job, and the company', lines[0].startsWith('Level,Division,Employee,Job,Job #,Avg Rate')
-      && lines.filter(l => l.startsWith('Division,')).length === 3 && lines.filter(l => l.startsWith('Employee,')).length === 14
-      && lines.filter(l => l.startsWith('Job,')).length > 14 && lines[lines.length - 1].startsWith('Company,'), lines.slice(0, 4));
+      && lines.filter(l => l.startsWith('Division,')).length === 4 && lines.filter(l => l.startsWith('Employee,')).length === 16
+      && lines.filter(l => l.startsWith('Job,')).length > 16 && lines[lines.length - 1].startsWith('Company,'), lines.slice(0, 4));
     ok('a name a spreadsheet would run as a formula is kept as text', text.includes(`"'=HYPERLINK(""http://x"",""y"")"`), lines.filter(l => /HYPERLINK/.test(l)));
     const samLine = lines.find(l => l.startsWith('Employee,Turf Management,Sam Ortiz,'));
     ok('…and an employee\'s line carries their figures', samLine && samLine.split(',')[8] === String(hoursOf(samT)) && samLine.split(',')[9] === String(costOf(samT)), samLine);
@@ -413,7 +416,7 @@ const fmt = (n, d) => Number(n).toLocaleString('en-US', { minimumFractionDigits:
     ok('says so', /could not be read: The database is resting/.test(await page.innerText('#laborView')));
     await page.click('#laborView .la-retry');
     await until(page, () => document.querySelector('#laborView .la-main'));
-    ok('…and Try again reads it again', (await rowsOf(page, 'la-div')).length === 3);
+    ok('…and Try again reads it again', (await rowsOf(page, 'la-div')).length === 4);
 
     console.log('\nPrinting');
     await page.click('#laborView .la-expand');
@@ -434,6 +437,37 @@ const fmt = (n, d) => Number(n).toLocaleString('en-US', { minimumFractionDigits:
     await page.goto(`${base}/executive.html#labor`, { waitUntil: 'domcontentloaded' });
     await until(page, () => document.querySelector('#laborView .la-main'));
     ok('#labor in the address opens the tab straight away', await page.isVisible('#laborView') && CALLS.length === n + 1);
+    await page.ctx.close();
+
+    console.log('\nKiewit Mansio');
+    page = await signedInPage(browser, exec);
+    await page.goto(`${base}/executive.html#labor`, { waitUntil: 'domcontentloaded' });
+    await until(page, () => document.querySelector('#laborView .la-main'));
+    const manAll = of('mansio');
+    const mRow = (await rowsOf(page, 'la-div')).find(d => d.name === 'Kiewit Mansio');
+    ok('its row: its own hours, cost and two employees, Rae with most hours',
+      Boolean(mRow) && mRow.key === JSON.stringify(['d', 'mansio']) && mRow.cells[3] === fmt(hoursOf(manAll), 1) && mRow.cells[4] === '$' + fmt(costOf(manAll), 2)
+        && /^2 employees · most hours: Rae Quinn \(/.test(mRow.small), mRow);
+    await page.click(`#laborView tr.la-div[data-key='${JSON.stringify(['d', 'mansio'])}']`);
+    const mEmps = await rowsOf(page, 'la-emp');
+    const avM = mEmps.find(e => e.key === JSON.stringify(['e', 'mansio', 'Avery Cole']));
+    ok('it opens to its own employees, most hours first, and Avery\'s row says Avery also worked in Kiewit Pinetree',
+      mEmps.map(e => e.name).join('|') === 'Rae Quinn|Avery Cole' && avM && avM.small === 'also worked in Kiewit Pinetree'
+        && avM.cells[3] === fmt(hoursOf(of('mansio', 'Avery Cole')), 1), mEmps.map(e => [e.name, e.small, e.cells[3]]));
+    await page.click(`#laborView tr.la-emp[data-key='${JSON.stringify(['e', 'mansio', 'Avery Cole'])}']`);
+    await until(page, () => document.querySelector('#laborView .la-detail'));
+    const k1Key = JSON.stringify(['j', 'mansio', 'Avery Cole', 'k1']);
+    const avK1 = of('mansio', 'Avery Cole').filter(e => e[1] === 'k1');
+    n = CALLS.length;
+    await page.click(`#laborView tr.la-job[data-key='${k1Key}']`);
+    await until(page, () => document.querySelector('#laborView tr.la-entries tfoot'));
+    const mCall = new URLSearchParams(CALLS[n] || '');
+    const mFoot = await page.$$eval('#laborView tr.la-entries tfoot td', tds => tds.map(td => td.innerText.trim()));
+    ok('Avery\'s Mansio job reads Mansio\'s entries on it, not those of Pinetree\'s job of the same id',
+      mCall.get('division') === 'mansio' && mCall.get('job') === 'k1' && mCall.get('employee') === 'Avery Cole'
+        && (await page.$$('#laborView tr.la-entries tbody tr')).length === avK1.length && mFoot[1] === fmt(hoursOf(avK1), 1),
+      { call: CALLS[n], foot: mFoot, want: avK1.length });
+    ok('no page error', page.errors.length === 0, page.errors);
     await page.ctx.close();
 
     console.log('\nA phone');

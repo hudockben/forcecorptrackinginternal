@@ -2,7 +2,7 @@
 /**
  * Cost codes + sub codes for a given timesheet job (project).
  *
- *   GET /api/timesheet-job-costcodes?division=<turf|paving>&jobId=<projectId>
+ *   GET /api/timesheet-job-costcodes?division=<turf|paving|kiewit|mansio>&jobId=<projectId>
  *     → {
  *         cost_codes: [
  *           { cost_code: '101', sub_codes: ['A', 'B', ''] },
@@ -24,7 +24,7 @@
 const { neon } = require('@neondatabase/serverless');
 const { requireAuth, hasDivisionAccess } = require('./lib/auth');
 
-const SUPPORTED_DIVISIONS = ['turf', 'paving', 'kiewit'];
+const SUPPORTED_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 
 // Where each division's project blob lives. Same map api/timesheet-jobs.js
 // uses to list the jobs, so a job that appears in the picker always has a
@@ -33,6 +33,7 @@ const PROJECT_PREFIX = {
   turf:   'fct_project_',
   paving: 'fct_paving_project_',
   kiewit: 'fct_kiewit_project_',
+  mansio: 'fct_mansio_project_',
 };
 
 module.exports = async (req, res) => {

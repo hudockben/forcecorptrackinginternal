@@ -9,7 +9,7 @@ const DIV_ROLE_VALUES   = ['admin', 'level3', 'level2', 'level1', 'sales', 'no_a
 // 'sales' is a grant for the divisions that sell work and nowhere else — see
 // SALES_LEVEL in api/lib/auth.js. Mirrors SALES_DIVISIONS there.
 const SALES_DIVISIONS   = ['turf', 'paving'];
-const ALL_DIVISIONS     = ['turf', 'dust', 'paving', 'kiewit', 'trucking', 'quarry', 'intercompany', 'executive', 'scheduler', 'timesheet', 'payroll', 'fuel', 'fuel_admin', 'driver', 'quarry_sales', 'purchase_orders', 'safety'];
+const ALL_DIVISIONS     = ['turf', 'dust', 'paving', 'kiewit', 'mansio', 'trucking', 'quarry', 'intercompany', 'executive', 'scheduler', 'timesheet', 'payroll', 'fuel', 'fuel_admin', 'driver', 'quarry_sales', 'purchase_orders', 'safety'];
 
 /**
  * Derive the legacy `role` column value from division_roles (turf role, or

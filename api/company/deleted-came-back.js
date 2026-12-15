@@ -62,6 +62,9 @@ const DIVISIONS = [
   { division: 'turf',   label: 'Turf',   oldList: 'fct_projects',        record: 'fct_project_' },
   { division: 'paving', label: 'Paving', oldList: 'fct_paving_projects', record: 'fct_paving_project_' },
   { division: 'kiewit', label: 'Kiewit', oldList: 'fct_kiewit_projects', record: 'fct_kiewit_project_' },
+  // Not Kiewit Mansio: it was made in December 2026, long after the old
+  // single lists stopped being read, so none of its entries can have come
+  // back this way.
 ];
 
 // Every entry on the old list was in Daily Tracking by now (see above).

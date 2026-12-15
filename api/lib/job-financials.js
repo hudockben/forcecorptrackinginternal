@@ -1,6 +1,6 @@
 'use strict';
 /* Job financials — the one place a project row and a portfolio summary are
- * shaped, for every division that runs jobs (turf, paving, kiewit).
+ * shaped, for every division that runs jobs (turf, paving, kiewit, mansio).
  *
  * This used to live inside api/executive/financials.js as two module-private
  * functions. It moved here the moment a second caller needed it, because the
@@ -29,6 +29,7 @@ const JOB_DIVISIONS = [
   { key: 'turf',   name: 'Turf',   read: report.readTurfProjects   },
   { key: 'paving', name: 'Paving', read: report.readPavingProjects },
   { key: 'kiewit', name: 'Kiewit', read: report.readKiewitProjects },
+  { key: 'mansio', name: 'Mansio', read: report.readMansioProjects },
 ];
 
 const jobDivision = key => JOB_DIVISIONS.find(d => d.key === key) || null;

@@ -8,6 +8,8 @@
  *   - `equipment_list`                     canonical (turf)
  *   - `<company>:fct_paving_lists`         paving's blob
  *   - `<company>:fct_kiewit_lists`         kiewit's blob
+ *   - `<company>:fct_mansio_lists`         mansio's blob (Kiewit Mansio, built
+ *                                          like Pinetree's)
  *
  * The table is turf's list and nothing else. Everything in it arrived through
  * sync-normalized.js, and syncForKey routes ONLY `fct_lists` to syncLists —
@@ -52,6 +54,7 @@
 const DIVISION_LIST_KEYS = [
   ['paving', 'fct_paving_lists'],
   ['kiewit', 'fct_kiewit_lists'],
+  ['mansio', 'fct_mansio_lists'],
 ];
 
 const eqKey = s => String(s == null ? '' : s).trim().toLowerCase();

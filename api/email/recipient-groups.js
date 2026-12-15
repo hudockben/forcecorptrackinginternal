@@ -30,13 +30,14 @@ const VALID_REPORT_TYPES = new Set([
   'turf_daily_pm', 'turf_daily_summary',
   'paving_daily_pm', 'paving_daily_summary',
   'kiewit_daily_pm', 'kiewit_daily_summary',
+  'mansio_daily_pm', 'mansio_daily_summary',
   'quarry_breakeven',
   'dust_tracking_summary',
   'scheduler_dispatch',
   'trucking_dispatch',
   'trucking_labor_dispatch',
   'crm_next_steps',
-  'turf_custom_report', 'paving_custom_report', 'kiewit_custom_report',
+  'turf_custom_report', 'paving_custom_report', 'kiewit_custom_report', 'mansio_custom_report',
 ]);
 const MAX_NAME_LEN     = 120;
 const MAX_EMAILS       = 50;

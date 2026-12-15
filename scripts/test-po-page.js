@@ -79,9 +79,9 @@ console.log('\n[the division is registered everywhere it has to be]');
   const auth = read('api/lib/auth.js');
   assert('in the canonical division list',   /const ALL_DIVISIONS = \[[^\]]*'purchase_orders'/.test(auth));
   assert('with the divisions it buys for',
-    /const PO_SOURCE_DIVISIONS = \['turf', 'paving', 'kiewit', 'quarry'\]/.test(auth));
+    /const PO_SOURCE_DIVISIONS = \['turf', 'paving', 'kiewit', 'mansio', 'quarry'\]/.test(auth));
   assert('of which only the ones with jobs can be charged',
-    /const PO_JOB_DIVISIONS = \['turf', 'paving', 'kiewit'\]/.test(auth));
+    /const PO_JOB_DIVISIONS = \['turf', 'paving', 'kiewit', 'mansio'\]/.test(auth));
 
   // Sign-in and the session refresh keep no division list of their own: what
   // an account may open comes from api/lib/auth.js, so the canonical list
@@ -126,7 +126,7 @@ console.log('\n[the division is registered everywhere it has to be]');
 
   // Over 100% is scaled down silently, so it does not break outright — it just
   // squeezes every column and stops meaning what the stylesheet says.
-  const pct = { 'c-user': 12, 'c-div': 4.5882, 'c-act': 10 };
+  const pct = { 'c-user': 12, 'c-div': 4.3333, 'c-act': 10 };
   Object.entries(pct).forEach(([cls, want]) => {
     const re = new RegExp('col\\.' + cls + '\\s*\\{\\s*width:\\s*([\\d.]+)%');
     const got = (divs.match(re) || [])[1];
@@ -514,11 +514,11 @@ console.log('\n[rights are per division, not per page]');
     /if \(dr && typeof dr === 'object'\) \{[\s\S]{0,160}return \(r && r !== 'no_access'\) \? r : 'no_access';/.test(PAGE));
   assert('rights are computed per division', /function capsFor\(division\)/.test(PAGE));
   assert('the page\'s source-division list matches the server\'s',
-    /const PO_SOURCE = \['turf', 'paving', 'kiewit', 'quarry'\];/.test(PAGE) &&
-    JSON.stringify(require('../api/lib/auth').PO_SOURCE_DIVISIONS) === JSON.stringify(['turf','paving','kiewit','quarry']));
+    /const PO_SOURCE = \['turf', 'paving', 'kiewit', 'mansio', 'quarry'\];/.test(PAGE) &&
+    JSON.stringify(require('../api/lib/auth').PO_SOURCE_DIVISIONS) === JSON.stringify(['turf','paving','kiewit','mansio','quarry']));
   assert('and so does its list of divisions with jobs',
-    /const PO_JOB = \['turf', 'paving', 'kiewit'\];/.test(PAGE) &&
-    JSON.stringify(require('../api/lib/auth').PO_JOB_DIVISIONS) === JSON.stringify(['turf','paving','kiewit']));
+    /const PO_JOB = \['turf', 'paving', 'kiewit', 'mansio'\];/.test(PAGE) &&
+    JSON.stringify(require('../api/lib/auth').PO_JOB_DIVISIONS) === JSON.stringify(['turf','paving','kiewit','mansio']));
   // The sandboxes below restate these constants, so the PAGE's own copies are
   // pinned here — otherwise dropping quarry from them would pass every check.
   assert('the page names quarry for a catalogue failure',
@@ -543,8 +543,8 @@ console.log('\n[rights are per division, not per page]');
     const DIVISION = 'purchase_orders';
     const GENERAL  = 'purchase_orders';
     // Lifted from the page rather than restated, so the two cannot drift.
-    const PO_SOURCE = ['turf', 'paving', 'kiewit', 'quarry'];
-    const PO_SOURCE_LABELS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', quarry: 'Quarry' };
+    const PO_SOURCE = ['turf', 'paving', 'kiewit', 'mansio', 'quarry'];
+    const PO_SOURCE_LABELS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio', quarry: 'Quarry' };
     let sourceDivs = [{ division: 'paving', label: 'Paving', projects: [] }];
     let fctUser = null;
   `, ctx);
@@ -981,8 +981,8 @@ console.log('\n[load failures do not corrupt numbering]');
     const ctx = vm.createContext({ console });
     vm.runInContext(`
       const GENERAL = 'purchase_orders';
-      const PO_SOURCE = ['turf', 'paving', 'kiewit', 'quarry'];
-      const PO_SOURCE_LABELS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', quarry: 'Quarry' };
+      const PO_SOURCE = ['turf', 'paving', 'kiewit', 'mansio', 'quarry'];
+      const PO_SOURCE_LABELS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio', quarry: 'Quarry' };
       let sourceDivs = [];          // the catalogue failed
     `, ctx);
     ['listDivs', 'divMeta', 'divLabel', 'listKeys']
@@ -990,10 +990,10 @@ console.log('\n[load failures do not corrupt numbering]');
     const r = e => vm.runInContext(e, ctx);
     assert('a catalogue failure still fetches every list',
       JSON.stringify(r('listKeys()')) ===
-      JSON.stringify(['turf', 'paving', 'kiewit', 'quarry', 'purchase_orders']), JSON.stringify(r('listKeys()')));
+      JSON.stringify(['turf', 'paving', 'kiewit', 'mansio', 'quarry', 'purchase_orders']), JSON.stringify(r('listKeys()')));
     assert('and every division is still offered, so no order is mislabelled',
       JSON.stringify(r('listDivs().map(d => d.division)')) ===
-      JSON.stringify(['turf', 'paving', 'kiewit', 'quarry']), JSON.stringify(r('listDivs()')));
+      JSON.stringify(['turf', 'paving', 'kiewit', 'mansio', 'quarry']), JSON.stringify(r('listDivs()')));
     assert('quarry included, under its real name',
       r("divLabel('quarry')") === 'Quarry', r("divLabel('quarry')"));
     assert('under its real name, not its key',
@@ -2644,9 +2644,9 @@ console.log('\n[cost / sub code, vendor and received by are typeahead pickers]')
 
   const harness = [
     `var GENERAL = 'purchase_orders';
-     var PO_SOURCE = ['turf', 'paving', 'kiewit', 'quarry'];
-     var PO_JOB = ['turf', 'paving', 'kiewit'];
-     var PO_SOURCE_LABELS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', quarry: 'Quarry' };
+     var PO_SOURCE = ['turf', 'paving', 'kiewit', 'mansio', 'quarry'];
+     var PO_JOB = ['turf', 'paving', 'kiewit', 'mansio'];
+     var PO_SOURCE_LABELS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio', quarry: 'Quarry' };
      var sourceDivs = [{ division: 'paving', label: 'Paving', projects: [{ id: 'p1', name: 'Route 9', jobNumber: '2201', codes: [
        { cost_code: '100', sub_code: 'Mobilization', description: '' },
        { cost_code: '420', sub_code: 'Base',    description: 'Stone base' },
@@ -2660,7 +2660,7 @@ console.log('\n[cost / sub code, vendor and received by are typeahead pickers]')
      var purchaseOrders = [{ id: 'po1', po_number: 'PO-0001', _division: 'paving', project_id: 'p1',
        cost_code: '420', sub_code: 'Base', supplier: 'Home Depot', lines: [{ id: 'l1', employee: '' }] }];
      var fctUser = { username: 'tester' };
-     var DIV_COLORS = { turf: 'var(--div-turf)', paving: 'var(--div-paving)', kiewit: 'var(--div-kiewit)', quarry: 'var(--div-quarry)' };
+     var DIV_COLORS = { turf: 'var(--div-turf)', paving: 'var(--div-paving)', kiewit: 'var(--div-kiewit)', mansio: 'var(--div-mansio)', quarry: 'var(--div-quarry)' };
      var saves = [], renders = 0;
      var _editedLines = {};
      function capsFor() { return { canEdit: true, canDelete: true }; }

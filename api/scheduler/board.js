@@ -35,7 +35,8 @@ const { readEquipmentRoster } = require('../lib/equipment');
 const ACTIVE_PROJECT_STATUSES = ['Awarded', 'In Progress', 'Substantially Complete'];
 
 // Per-project opt-out set on the division dashboard's project info card
-// ("Scheduler" select in tracker.html / paving.html / kiewit-pinetree.html).
+// ("Scheduler" select in tracker.html / paving.html / kiewit-pinetree.html /
+// kiewit-mansio.html).
 // The twin of exclude-from-executive, which does the same job for the Executive
 // rollup — a live project the master scheduler never staffs (owner-run work,
 // a job another crew handles) is noise on the board, and this is how a PM
@@ -56,6 +57,7 @@ const SOURCE_DIVISIONS = [
   { division: 'turf',   prefix: 'fct_project_',        index: 'fct_projects_index'        },
   { division: 'paving', prefix: 'fct_paving_project_', index: 'fct_paving_projects_index' },
   { division: 'kiewit', prefix: 'fct_kiewit_project_', index: 'fct_kiewit_projects_index' },
+  { division: 'mansio', prefix: 'fct_mansio_project_', index: 'fct_mansio_projects_index' },
 ];
 
 const HORIZON_DAYS = 120; // how far ahead to export Projection Planner assignments

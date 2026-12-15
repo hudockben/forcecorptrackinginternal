@@ -2,20 +2,21 @@
 /**
  * The company's people, as ONE definition.
  *
- * A name can live in four places, because each division brought its own roster
+ * A name can live in five places, because each division brought its own roster
  * with it:
  *
  *   - `employees`                          canonical (turf / dust / trucking)
  *   - `<company>:fct_paving_lists`         paving's blob
- *   - `<company>:fct_kiewit_lists`         kiewit's blob
+ *   - `<company>:fct_kiewit_lists`         kiewit's blob (Kiewit Pinetree)
+ *   - `<company>:fct_mansio_lists`         mansio's blob (Kiewit Mansio)
  *   - `quarry_employees`                   quarry's table
  *
- * The "Manage employees" list has always shown the union of all four. The
+ * The "Manage employees" list has always shown the union of all of them. The
  * Scheduler used to read only the first and then fold in any name it found on
  * a project's daily rows, which meant the two lists disagreed in BOTH
  * directions: the Scheduler offered people nobody could find in Manage (a name
  * off an old daily row, someone since removed from the roster, a typo), and it
- * was missing anyone who only exists on the paving, kiewit or quarry list and
+ * was missing anyone who only exists on the paving, kiewit, mansio or quarry list and
  * has not worked a job yet.
  *
  * So the union lives here and both callers read it. A name is a name once:
@@ -102,6 +103,9 @@ async function readEmployeeRoster(sql, companyCode) {
 
   try { addBlobList(byName, await readBlobEmployees(sql, companyCode + ':fct_kiewit_lists'), 'kiewit'); }
   catch (err) { console.error('[roster] kiewit blob read failed (non-fatal):', err.message); }
+
+  try { addBlobList(byName, await readBlobEmployees(sql, companyCode + ':fct_mansio_lists'), 'mansio'); }
+  catch (err) { console.error('[roster] mansio blob read failed (non-fatal):', err.message); }
 
   try {
     const qRows = await sql`SELECT name FROM quarry_employees WHERE company_code = ${companyCode}`;
@@ -319,7 +323,7 @@ async function writeLoginLink(sql, companyCode, login, link) {
 // lowercased. So a login folded into its person is covered by the person's
 // entry, and a login nobody could be matched to — which is on the crew list
 // under its own name — is its own entry. Not on the employees row: half the
-// roster has no row (paving's and kiewit's lists, quarry's table), and making
+// roster has no row (paving's, kiewit's and mansio's lists, quarry's table), and making
 // one just to hold this would put a blank job class ahead of the one on the
 // division's list. One app_data row per company, an entry per person, written
 // in place — the same shape, and for the same reason, as the login answers.
