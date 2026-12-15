@@ -3466,6 +3466,35 @@ console.log('\n══════════ every digest kind renders ══�
       /dust: could not read Other Billing, so its figure is a floor/.test(ex)
         && /intercompany: could not read the saved intercompany rates, so its billed amount is not shown/.test(ex),
       ex.slice(-600));
+
+    // Both Kiewit divisions are Kiewit, so the rollup names them Pinetree and
+    // Mansio, as the rest of the panel does, and never by their keys.
+    const KEY = /\bkiewit\b|\bmansio\b/;
+    const { html: exK } = await run('executive.html', {
+      kind: 'executive', division: 'executive',
+      coversDivisions: ['turf', 'kiewit', 'mansio'],
+      notCovered: ['paving', 'quarry', 'dust', 'trucking', 'intercompany', 'payroll', 'scheduler'],
+      divisions: [
+        { division: 'turf', slice: { measure: 'projected profit', projectedProfit: 5000 } },
+        { division: 'kiewit', slice: { measure: 'projected profit', projectedProfit: 12000 } },
+        { division: 'mansio', slice: { available: false } },
+      ],
+    }, 'Here is the rollup.');
+    assert('the rollup names the Kiewit rows Pinetree and Mansio',
+      /<td>Pinetree<\/td><td>projected profit<\/td>/.test(exK) && /<td>Mansio<\/td><td>—<\/td>/.test(exK)
+        && /<td>turf<\/td>/.test(exK),
+      exK.slice(0, 600));
+    assert('  and the division it could not read as Mansio',
+      /Could not be read just now: Mansio\. Unavailable, not zero/.test(exK), exK.slice(-600));
+    assert('  with no key printed anywhere in it', !KEY.test(exK), (exK.match(KEY) || [''])[0]);
+
+    const { html: exN } = await run('executive.html', {
+      kind: 'executive', division: 'executive',
+      coversDivisions: ['turf'], notCovered: ['paving', 'kiewit', 'mansio', 'quarry'],
+      divisions: [{ division: 'turf', slice: { measure: 'projected profit', projectedProfit: 5000 } }],
+    }, 'Here is the rollup.');
+    assert('the divisions a rollup leaves out are named Pinetree and Mansio too',
+      /Not shown: paving, Pinetree, Mansio, quarry\./.test(exN) && !KEY.test(exN), exN.slice(-600));
   }
 }
 

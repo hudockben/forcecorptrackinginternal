@@ -768,7 +768,7 @@
     var body = parts.map(function (p) {
       var sl = p.slice || {};
       if (sl.available === false) {
-        return '<tr><td>' + esc(p.division) + '</td><td>' + esc(sl.measure || '—') +
+        return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>' + esc(sl.measure || '—') +
                '</td><td class="n unk">unavailable</td></tr>';
       }
       // Each division's headline is a DIFFERENT measure, so the middle column
@@ -781,7 +781,7 @@
                : sl.behind !== undefined ? sl.behind
                : null;
       var cell = (sl.measure && /hours|behind|schedule/.test(sl.measure)) ? num(head) : money(head);
-      return '<tr><td>' + esc(p.division) + '</td><td>' + esc(sl.measure || '') + '</td>' + cell + '</tr>';
+      return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>' + esc(sl.measure || '') + '</td>' + cell + '</tr>';
     }).join('');
     var html = '<div class="mathis-wrap"><table class="mathis-tbl"><thead><tr>' +
       '<th>Division</th><th>Headline is</th><th style="text-align:right">Figure</th>' +
@@ -789,20 +789,20 @@
     var spans = d.coversDivisions || [];
     var notes = ['Covers ' + spans.length + ' division' +
       (spans.length === 1 ? '' : 's') + ' you have access to — not the whole company.'];
-    if ((d.notCovered || []).length) notes.push('Not shown: ' + d.notCovered.join(', ') + '.');
+    if ((d.notCovered || []).length) notes.push('Not shown: ' + d.notCovered.map(divisionName).join(', ') + '.');
     notes.push('Each row is a different measure. They cannot be added together.');
     // A row read only in part says so here: without it a floor, or a dash
     // where a rate was missing, reads as the whole figure.
     var unread = parts.filter(function (p) { return p.slice && p.slice.available === false; })
-      .map(function (p) { return p.division; });
+      .map(function (p) { return divisionName(p.division); });
     if (unread.length) notes.push('Could not be read just now: ' + unread.join(', ') + '. Unavailable, not zero.');
     parts.forEach(function (p) {
       var sl = p.slice || {};
       if (sl.unavailableBooks && sl.unavailableBooks.length) {
-        notes.push(p.division + ': could not read ' + sl.unavailableBooks.join(', ') + ', so its figure is a floor.');
+        notes.push(divisionName(p.division) + ': could not read ' + sl.unavailableBooks.join(', ') + ', so its figure is a floor.');
       }
       if (sl.unavailableRates && sl.unavailableRates.length) {
-        notes.push(p.division + ': could not read ' + sl.unavailableRates.join(', ') + ', so its billed amount is not shown.');
+        notes.push(divisionName(p.division) + ': could not read ' + sl.unavailableRates.join(', ') + ', so its billed amount is not shown.');
       }
     });
     post(html, notes);
