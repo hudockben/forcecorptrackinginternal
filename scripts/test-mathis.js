@@ -2954,6 +2954,11 @@ console.log('\n══════════ the nightly snapshot ════�
   assert('  that a move in projected profit has more than one possible cause',
     /cannot tell those apart/.test(L) && /do not assert WHY/.test(L),
     'cost booked and a contract edited look identical here');
+  // A line that becomes complete settles at its actual, on the Schedule tab's
+  // flag or on its Construction Schedule (buildFinancials reads both), and
+  // moves the projection with no cost booked and nothing edited.
+  assert('  among them a line becoming complete, on either the Schedule tab or the Construction Schedule',
+    /bid line became complete/.test(L) && /Schedule tab/.test(L) && /Construction Schedule/.test(L));
   assert('  that a missing day is a missing snapshot, not a quiet day',
     /Do not read a gap as a pause/.test(L));
   assert('  that a job appearing mid-series did not start then',

@@ -493,7 +493,7 @@ const MAX_HISTORY_DAYS     = 400;   // matches the cron's retention
 const HISTORY_LIMITS = [
   'This series begins the day the nightly snapshot started running. There is NO data before `firstDay`, and a question about a period earlier than that has no answer here — say the history does not go back that far rather than describing the earliest point as if it were the start of the job.',
   'A row is the projection AS IT STOOD at the end of that day, not what was spent that day. actualCost is cost-to-date and climbs; the difference between two days is roughly what was booked between them, and only if nobody edited a bid item in between.',
-  'Projected profit can move because cost was booked, because somebody changed the contract value, or because a bid item was edited. These rows cannot tell those apart. Describe WHAT changed; do not assert WHY unless the figures make it unambiguous.',
+  'Projected profit can move because cost was booked, because somebody changed the contract value, because a bid item was edited, or because a bid line became complete — marked so on the Schedule tab, or every Construction Schedule task on its sub code Complete — which settles that line at its actual cost. These rows cannot tell those apart. Describe WHAT changed; do not assert WHY unless the figures make it unambiguous.',
   'A missing day is a day the snapshot did not run — a deploy, an outage, a job that had not been created yet. It is not a day with no work. Do not read a gap as a pause.',
   'A job appearing part-way through the series entered the data then, which is not the same as the job starting then.',
   'With fewer than two distinct days there is no trend, only one point. Say so plainly instead of describing a direction.',

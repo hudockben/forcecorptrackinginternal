@@ -200,8 +200,8 @@ function projBidLines(p) {
     // Drives the projection: a completed line's actual IS its final cost. Only
     // the Schedule-tab flag travels in the blob — the division pages also treat
     // a sub code as done when the Construction Schedule says so, which lives in
-    // a separate key: buildFinancials reads that only when handed it
-    // (opts.csComplete, which the Executive's tiers pass).
+    // a separate key: buildFinancials reads that itself (readCsComplete),
+    // unless a caller that has read it already hands it in (opts.csComplete).
     is_complete: !!(b.is_complete || b.isComplete),
   }));
 }
@@ -403,19 +403,25 @@ function pavingEquipToEquipLine(groups, bidLines) {
 // scale by elapsed-vs-total time; else if a running quantity exists,
 // scale by qty burn rate; else fall back to the bid total. Inputs:
 //   projects: array of blob objects (already filtered to "active")
-//   division: 'turf' | 'paving' — used to scope daily_tracking
+//   division: a job division's key — scopes daily_tracking, and says where
+//             its jobs' Construction Schedules are kept
 //   range:    optional { start, end } 'YYYY-MM-DD' window. Adds a windowed
 //             spend figure alongside the lifetime one; it does NOT narrow the
 //             lifetime figures, because a bid budget and a projection describe
 //             a whole job and mean nothing clipped to a month.
 //   opts:     optional { csComplete: Map of project id → Set of bidCsKey()s }:
 //             the sub codes each job's Construction Schedule has complete
-//             (readCsComplete). A line so marked settles at its actual, as
-//             the page's bidItemComplete() settles it. Without it, only the
-//             Schedule tab's flag (is_complete) does, as before.
+//             (readCsComplete), for a caller that has read them already (the
+//             tiers). A line so marked settles at its actual, as the page's
+//             bidItemComplete() settles it. Without it they are read here, so
+//             every caller projects a job as its page does. Until 2026-12 they
+//             were read only when handed in, and Mathis's digests, the nightly
+//             job history and the Intercompany financials, which handed none,
+//             projected a line finished on the schedule alone as unfinished.
 async function buildFinancials(sql, companyCode, division, projects, range, opts) {
-  const csComplete = (opts && opts.csComplete) || null;
   const ids = projects.map(p => p.id).filter(Boolean);
+  const csComplete = (opts && opts.csComplete)
+    || await readCsComplete(sql, companyCode, csPrefixFor(division), ids.map(String));
   const rStart = (range && range.start) || null;
   const rEnd   = (range && range.end)   || null;
   // Daily cost groups (cost_code/sub_code) per project. The per-row cost mirrors
@@ -679,6 +685,14 @@ async function readCsComplete(sql, companyCode, prefix, ids) {
   const byKey = new Map(rows.map(r => [r.key, r.value]));
   ids.forEach(id => out.set(String(id), _csCompletionSet(byKey.get(`${companyCode}:${prefix}${id}`))));
   return out;
+}
+
+// Where a job division keeps each job's Construction Schedule — TIER_DIVISIONS'
+// `cs`, the page's _csKey — or null for one that keeps none (Paving), whose
+// projection is then the Schedule tab's flag alone, as on its page.
+function csPrefixFor(division) {
+  const d = TIER_DIVISIONS.find(x => x.key === division);
+  return (d && d.cs) || null;
 }
 
 // Material alone, by the pages' _homeDeliveryRow(): no labor or equipment
@@ -1035,6 +1049,7 @@ module.exports.buildExecutiveTiers = buildExecutiveTiers;
 module.exports.buildTierDivision  = buildTierDivision;
 module.exports.readTierDays       = readTierDays;
 module.exports.readCsComplete     = readCsComplete;
+module.exports.csPrefixFor        = csPrefixFor;
 module.exports.tierJob            = tierJob;
 module.exports.tierContract       = tierContract;
 module.exports.pavingProjectContract = projectContract;
