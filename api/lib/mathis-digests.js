@@ -859,6 +859,38 @@ async function jobDigest(c, division, opts = {}) {
   };
 }
 
+/**
+ * A job division's totals for the executive rollup, over EVERY job on its job
+ * list: the jobs its page lists and counts, archived ones left out as the page
+ * leaves them. jobDigest's summary covers only the window of newest jobs it
+ * lists, and the rollup used to take that with a window of 8, so a division
+ * with twelve jobs in progress was rolled up as eight ($800,000 of contract
+ * where there was $1,200,000) under a limit saying these were the division
+ * pages' own figures.
+ *
+ * Totals only. The rollup carries no per-job row, purchase order, piece of
+ * equipment, document or crew list, so none is read. Jobs set to Hide from
+ * rollup are counted, as the division pages count them; only the Executive
+ * Report leaves them out, which EXEC_LIMITS says.
+ */
+async function jobTotals(c, division) {
+  const div = jobFin.jobDivision(division);
+  if (!div) return null;
+
+  // jobDigest's access check, made off the index's key.
+  const idx = await readBlob(c, report.PROJECT_KEYS[division].index);
+  if (idx.status === 'denied') return { division, kind: 'denied' };
+  // Sales sees no job's money on its own page, so none is added up for it here.
+  if (auth.isSalesIn(c.authz, division)) return { division, kind: 'jobs', summary: null };
+
+  const projects = (await div.read(c.sql, c.companyCode)).filter(Boolean);
+  const fin  = projects.length
+    ? await report.buildFinancials(c.sql, c.companyCode, division, projects, null)
+    : null;
+  const rows = jobFin.rowsFor(div, projects, fin, false);
+  return { division, kind: 'jobs', summary: jobFin.summarise(rows) };
+}
+
 // ── Quarry ─────────────────────────────────────────────────────────────────
 
 const QUARRY_LIMITS = [
@@ -1610,6 +1642,7 @@ async function fuelAdminDigest(c, opts = {}) {
 const EXEC_LIMITS = [
   'This rollup covers ONLY the divisions this user can reach. It is not every division the company runs, so never describe it as a company-wide total — say which divisions it covers.',
   'These are the same figures each division page shows. The Executive Report leaves out jobs set to Hide from rollup on their job cards, which this does NOT, and whoever reads it can narrow it to a year, quarter or month, so its totals are legitimately different. If the user cites a figure from that report, both can be right — say which one you are quoting.',
+  'A job division\'s figures are taken from every job on its job list, not only the most recent: totalJobs is how many. activeProjects, contract, actualCost and projectedProfit are the jobs among them that are In Progress; gpEarnedToDate adds up every job with a contract and spend, whatever its status — gpEarnedJobs of them, completedJobs of those complete.',
   'Each division means something different by its headline figure: job divisions report profit, quarry a per-ton contribution, dust and trucking revenue only, payroll hours. They cannot be added together, and a total across them would be meaningless.',
   'Every division\'s own limits still apply inside its section. Trucking in particular has no cost and therefore no profit at all.',
   'A division marked available: false could not be read this time. Say that it could not be read; never describe it as zero, as a quiet period or as having no activity.',
@@ -1630,7 +1663,7 @@ function execSlice(d) {
   if (d.kind === 'jobs') {
     const s = d.summary || {};
     return {
-      measure: 'projected profit', activeProjects: s.activeProjects,
+      measure: 'projected profit', totalJobs: s.totalProjects, activeProjects: s.activeProjects,
       contract: money(s.contract), actualCost: money(s.actual),
       projectedProfit: s.projProfit === null ? null : money(s.projProfit),
       gpEarnedToDate: s.gpEarned == null ? null : money(s.gpEarned),
@@ -1681,7 +1714,12 @@ async function executiveDigest(c, opts = {}) {
   const covered = EXEC_DIVISIONS.filter(d => scope.includes(d));
 
   const parts = await Promise.all(covered.map(async d => {
-    try { return { division: d, slice: execSlice(await buildDigest(c, d, { limit: 8 })) }; }
+    try {
+      // A job division's figures come from its whole job list (jobTotals), not
+      // from the window of newest jobs its own digest lists.
+      const digest = jobFin.jobDivision(d) ? await jobTotals(c, d) : await buildDigest(c, d);
+      return { division: d, slice: execSlice(digest) };
+    }
     catch (err) {
       console.error(`[mathis] exec rollup ${d} failed:`, err.message);
       return { division: d, slice: { available: false } };
@@ -2115,6 +2153,7 @@ module.exports = {
   capList,
   buildDigest,
   jobDigest,
+  jobTotals,
   personalDigest,
   rubberInventory,
   purchaseOrders,
