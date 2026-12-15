@@ -337,7 +337,7 @@ const server = http.createServer((req, res) => {
         divisions: [['turf', 'Turf Management', '#22c55e'], ['paving', 'Paving', '#60a5fa'], ['kiewit', 'Kiewit Pinetree', '#FDB913']]
           .map(([key, name, color]) => key === EXEC_UNREAD
             ? { key, name, color, jobs: [], failed: 'the jobs could not be read just now' }
-            : { key, name, color, left: { hidden: 0, early: 0, cutoff: '25019' },
+            : { key, name, color, left: { hidden: 0 },
                 jobs: ['Complete', 'In Progress', 'Awarded'].map(job) }) });
     }
     // Custom Reporting's reads, as the job pages make them (a scheduled custom
