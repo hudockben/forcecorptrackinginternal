@@ -819,7 +819,7 @@ $('ties').addEventListener('change', async e => {
   const to = sel.value;
   sel.disabled = true;
   try {
-    const r = await api('POST', { action: 'pick', division: d, name: g.name, job: job.job, to });
+    const r = await api('POST', { action: 'pick', division: d, name: g.name, k: g.k, job: job.job, to });
     if (!r.ok) throw new Error(r.error || 'The pick was not saved.');
     job.pick = to || null;
     sel.classList.toggle('picked', !!to);
@@ -904,7 +904,11 @@ $('tieApply').addEventListener('click', async () => {
   msg.className = 'msg';
   msg.textContent = 'Tying…';
   try {
-    const r = await api('POST', { action: 'applyTies', expectLastBatchId: ties.lastBatchId });
+    // Every pick this page shows: the server applies them only if they are
+    // still the picks saved.
+    const shown = ties.divisions.flatMap(dv => (ties.names[dv.key] || []).flatMap(g => g.jobs.filter(j => j.pick)
+      .map(j => ({ division: dv.key, k: g.k, job: j.job, to: j.pick }))));
+    const r = await api('POST', { action: 'applyTies', expectLastBatchId: ties.lastBatchId, picks: shown });
     const skipped = (r.skipped || []).map(s => {
       const g = tieGroup(s.division, normN(s.name));
       const j = g && g.jobs.find(x => x.job === s.job);

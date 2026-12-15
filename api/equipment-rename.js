@@ -21,12 +21,16 @@
  *                               each name entries carry that is not a register
  *                               machine, job by job, with the pick made and
  *                               the jobs tied already
- *   POST { action:'pick', division, name, job, to }
- *                             → one pick saved (no `to`: cleared)
- *   POST { action:'applyTies', divisions, expectLastBatchId }
+ *   POST { action:'pick', division, name, k, job, to }
+ *                             → one pick saved (no `to`: cleared); `k` is the
+ *                               name's key as the read gave it
+ *   POST { action:'applyTies', divisions, expectLastBatchId, picks }
  *                             → the picks applied as one tie batch: each job's
  *                               daily rows, Trucking-tab hauls and timesheets
- *                               under the name moved onto its machine
+ *                               under the name moved onto its machine.
+ *                               `picks` are the picks the page shows
+ *                               ([{ division, k, job, to }]): refused if the
+ *                               saved picks differ (another admin's)
  *
  * `rows` are the register's rows as the page read them from the sheet (see
  * cleanRow in api/lib/equipment-rename.js for the fields). `divisions` are the
@@ -417,7 +421,7 @@ module.exports = async (req, res) => {
     if (!R.TIE_DIVISIONS.includes(d)) return res.status(400).json({ ok: false, error: 'Pick a job division.' });
     if (!hasDivisionAccess(payload, d)) return res.status(403).json({ ok: false, error: `You do not have access to ${R.DIVISIONS[d].label}.` });
     try {
-      const out = await R.saveTiePick(sql, co, { division: d, name: body.name, job: body.job, to: body.to }, who);
+      const out = await R.saveTiePick(sql, co, { division: d, name: body.name, k: body.k, job: body.job, to: body.to }, who);
       return res.status(out.ok ? 200 : 400).json(out);
     } catch (err) {
       console.error('[equipment-rename] pick', err.message);
@@ -431,7 +435,7 @@ module.exports = async (req, res) => {
     const shut = asked.filter(d => R.TIE_DIVISIONS.includes(d) && !open.includes(d));
     if (shut.length) return res.status(403).json({ ok: false, error: `You do not have access to ${shut.map(d => R.DIVISIONS[d].label).join(', ')}.` });
     const divisions = R.TIE_DIVISIONS.filter(d => asked.includes(d) && open.includes(d));
-    if (!Object.prototype.hasOwnProperty.call(body, 'expectLastBatchId')) {
+    if (!Object.prototype.hasOwnProperty.call(body, 'expectLastBatchId') || !Array.isArray(body.picks)) {
       return res.status(400).json({ ok: false, error: 'Read the past entries before applying the picks.' });
     }
     const expect = body.expectLastBatchId == null ? null : String(body.expectLastBatchId);
@@ -439,7 +443,11 @@ module.exports = async (req, res) => {
       if (expect !== await lastBatch()) {
         return res.status(409).json({ ok: false, stale: true, error: 'Something was applied since this page read the past entries. Read them again before applying.' });
       }
-      const { ties, skipped } = await R.planTies(sql, co, divisions);
+      const { ties, skipped, saved } = await R.planTies(sql, co, divisions);
+      const sent = body.picks.filter(p => p && divisions.includes(p.division));
+      if (!R.samePicks(sent, saved)) {
+        return res.status(409).json({ ok: false, stale: true, error: 'The picks changed since this page read them: someone else may be picking too. Look them over, then apply again.' });
+      }
       const n = Object.values(ties).reduce((a, t) => a + t.length, 0);
       if (!n) return res.status(400).json({ ok: false, skipped, error: skipped.length ? 'None of the picks can be applied.' : 'No picks to apply yet.' });
       const stmts = R.buildTieStatements(co, ties, { expectLastBatchId: expect, appliedBy: who, now: Date.now() });

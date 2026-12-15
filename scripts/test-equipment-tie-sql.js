@@ -142,6 +142,9 @@ const rowsBy = () => q(`SELECT row_id, division, project_id, equipment, equip_un
   .then(rs => Object.fromEntries(rs.map(r => [r.row_id, r])));
 const hauls = () => q(`SELECT id, truck_type FROM trucking_entries WHERE company_code = $1 ORDER BY id`, [CO]).then(rs => Object.fromEntries(rs.map(r => [r.id, r.truck_type])));
 const tab = async () => Object.fromEntries(((await val('fct_trucking:turf')) || []).map(e => [e.id, e.truck_type]));
+// What a page shows and sends back with Apply: every pick saved.
+const shown = () => q(`SELECT division, old_norm AS k, job_id AS job, to_name AS "to" FROM equipment_tie_picks WHERE company_code = $1`, [CO]);
+const applyTies = async extra => call('POST', { action: 'applyTies', picks: await shown(), ...extra });
 const nameOf = (res, d, n) => (res.body.names[d] || []).find(g => g.name.toLowerCase().trim() === n.toLowerCase());
 const jobOf = (g, j) => g && g.jobs.find(x => x.job === j);
 
@@ -171,7 +174,7 @@ const TRUCKING = [
   await daily('turf', '101', 'Lowboy', '2026-10-02', 3, 'Sam', 'r4');
   await daily('turf', '101', M.cat, '2026-10-02', 5, 'Bob', 'r5');
   await daily('paving', '201', 'Pickup', '2026-10-07', 5, 'Ed', 'r6');
-  await seed('fct_trucking:turf', TRUCKING);
+  await seed('fct_trucking:turf', [...TRUCKING, { truck_type: 'Tri Axle Dump', project_id: '101', loads: '1' }]);
   for (const t of TRUCKING) {
     await q(`INSERT INTO trucking_entries (id, company_code, division, tr_number, driver, truck_type, project_id, date, loads, hours)
              VALUES ($1, $2, 'turf', $3, $4, $5, $6, $7, $8, $9)`, [t.id, CO, t.tr_number, t.driver, t.truck_type, t.project_id, t.date, t.loads, t.hours]);
@@ -182,6 +185,7 @@ const TRUCKING = [
   const e2 = await entry('turf', '102', [{ name: 'Pickup', hours: 4 }], null, null);
   const e3 = await entry('paving', '201', [{ name: 'Pickup', hours: 5 }], null, null);
   const e4 = await entry('turf', '101', [{ name: M.ford, hours: 2 }, { name: 'PICKUP', hours: 3 }], null, null);
+  const e5 = await entry('turf', '101', [{ name: 'Pickup', hours: 4 }], null, [{ equipment: 'Pickup', hours: 4, cost_code: '01' }]);
 
   console.log('\nWhat can be tied');
   let r = await call('POST', { action: 'ties' });
@@ -218,7 +222,7 @@ const TRUCKING = [
   assert('a division the admin cannot open: refused', r.code === 403, r);
   r = await call('POST', { action: 'ties' });
   assert('... and not shown', !r.body.names.paving && r.body.divisions.map(d => d.key).join() === 'turf,kiewit', r.body.divisions);
-  r = await call('POST', { action: 'applyTies', divisions: ['paving'], expectLastBatchId: firstLast });
+  r = await applyTies({ divisions: ['paving'], expectLastBatchId: firstLast });
   assert('... nor applied', r.code === 403, r);
   PAYLOAD.allowedDivisions = ['turf', 'paving', 'kiewit', 'quarry'];
   r = await call('POST', { action: 'ties' });
@@ -228,10 +232,14 @@ const TRUCKING = [
   console.log('\nApply');
   r = await call('POST', { action: 'applyTies' });
   assert('refused without the read it was made from', r.code === 400, r);
-  r = await call('POST', { action: 'applyTies', expectLastBatchId: '999999' });
+  r = await applyTies({ expectLastBatchId: '999999' });
   assert('refused over a newer batch', r.code === 409 && r.body.stale, r);
   const before = await rowsBy();
-  r = await call('POST', { action: 'applyTies', expectLastBatchId: firstLast });
+  r = await call('POST', { action: 'applyTies', expectLastBatchId: firstLast, picks: (await shown()).filter(p => p.job !== '201') });
+  assert('refused when the page does not show every pick saved (another admin\'s)', r.code === 409 && r.body.stale && /picks changed/.test(r.body.error), r.body);
+  r = await call('POST', { action: 'applyTies', expectLastBatchId: firstLast, picks: (await shown()).map(p => (p.job === '201' ? { ...p, to: M.ford } : p)) });
+  assert('... or shows one picked otherwise', r.code === 409 && r.body.stale, r.body);
+  r = await applyTies({ expectLastBatchId: firstLast });
   assert('applied: 3 ties, the Lowboy pick skipped (not in the register)', r.code === 200 && r.body.applied && r.body.tied === 3
     && r.body.skipped.length === 1 && r.body.skipped[0].name === 'Lowboy' && /not in the register/.test(r.body.skipped[0].why), r.body);
   const tie1 = r.body.batchId;
@@ -244,7 +252,8 @@ const TRUCKING = [
   let h = await hauls(), tb = await tab();
   assert('the Trucking table: Smith Park\'s tri-axle is the Mack; the rest untouched', h.t1 === M.mack && h.t2 === 'Tri Axle Dump' && h.t3 === 'Lowboy', h);
   assert('the Trucking tab the same, its other fields kept', tb.t1 === M.mack && tb.t2 === 'Tri Axle Dump' && tb.t3 === 'Lowboy'
-    && (await val('fct_trucking:turf'))[0].loads === '4' && (await val('fct_trucking:turf')).length === 3, await val('fct_trucking:turf'));
+    && (await val('fct_trucking:turf'))[0].loads === '4' && (await val('fct_trucking:turf')).length === 4, await val('fct_trucking:turf'));
+  assert('a tab entry with no id is left alone (an undo could not find it)', (await val('fct_trucking:turf'))[3].truck_type === 'Tri Axle Dump', await val('fct_trucking:turf'));
   let t1 = await getEntry(e1);
   assert('a timesheet on Smith Park: its Pickup is the Ford, hours kept, Laser left; its truck the Mack', JSON.stringify(t1.equipment_used) === JSON.stringify([{ name: M.ford, hours: 8 }, { name: 'Laser', hours: 1 }])
     && t1.truck_unit === M.mack, t1);
@@ -302,18 +311,18 @@ const TRUCKING = [
 
   console.log('\nA job tied already');
   await pick('turf', 'Pickup', '101', M.chevy);
-  r = await call('POST', { action: 'applyTies', expectLastBatchId: afterTie });
+  r = await applyTies({ expectLastBatchId: afterTie });
   assert('skipped, with the way to change it', r.code === 400 && r.body.skipped.some(s => s.job === '101' && /already tied to Ford/.test(s.why)), r.body);
   await pick('turf', 'Pickup', '101', '');
   await pick('turf', M.cat, '101', M.ford);
-  r = await call('POST', { action: 'applyTies', expectLastBatchId: afterTie });
+  r = await applyTies({ expectLastBatchId: afterTie });
   assert('a register machine\'s own entries are never moved onto another', r.code === 400
     && r.body.skipped.some(s => s.name === M.cat && /is a machine in the register/.test(s.why)) && (await rowsBy()).r5.equipment === M.cat, r.body);
   await pick('turf', M.cat, '101', '');
 
   console.log('\nA second tie, and undo newest first');
   await pick('turf', 'Pickup', '102', M.kenworth);
-  r = await call('POST', { action: 'applyTies', divisions: ['turf'], expectLastBatchId: afterTie });
+  r = await applyTies({ divisions: ['turf'], expectLastBatchId: afterTie });
   assert('Oak Street tied too', r.code === 200 && r.body.tied === 1, r.body);
   const tie2 = r.body.batchId;
   rows = await rowsBy();
@@ -331,6 +340,9 @@ const TRUCKING = [
 
   console.log('\nUndo the first tie');
   await q(`UPDATE daily_tracking SET equipment = 'Laser' WHERE company_code = $1 AND row_id = 'r2'`, [CO]);
+  // A Ford line added at the front since, and the tied split row's hours changed.
+  await q(`UPDATE timesheet_entries SET equipment_used = $2::jsonb, proposed_split = $3::jsonb WHERE id = $1`, [e5,
+    JSON.stringify([{ name: M.ford, hours: 2 }, { name: M.ford, hours: 4 }]), JSON.stringify([{ equipment: M.ford, hours: 5, cost_code: '01' }])]);
   PAYLOAD.allowedDivisions = ['turf'];
   r = await call('POST', { action: 'undo', batchId: tie1 });
   assert('refused to an admin who cannot open Paving, which it reached', r.code === 403, r);
@@ -349,6 +361,9 @@ const TRUCKING = [
     && t1.truck_unit === 'Tri Axle Dump' && t1.proposed_split.map(s => s.equipment).join('|') === 'Pickup|Pickup|Pickup', t1);
   assert('the one that held the Ford and "PICKUP": the Ford stays, PICKUP comes back as it was typed', JSON.stringify((await getEntry(e4)).equipment_used.map(x => x.name)) === JSON.stringify([M.ford, 'PICKUP']));
   assert('Paving\'s timesheet back', (await getEntry(e3)).equipment_used[0].name === 'Pickup');
+  const t5 = await getEntry(e5);
+  assert('a line added since keeps the Ford; the tied line goes back; a split row changed since keeps the Ford',
+    JSON.stringify(t5.equipment_used) === JSON.stringify([{ name: M.ford, hours: 2 }, { name: 'Pickup', hours: 4 }]) && t5.proposed_split[0].equipment === M.ford, t5);
   assert('the job aliases gone', (await q(`SELECT 1 FROM equipment_job_aliases WHERE company_code=$1`, [CO])).length === 0);
   const back = await q(`SELECT division, job_id, to_name FROM equipment_tie_picks WHERE company_code=$1 ORDER BY division, job_id, old_norm`, [CO]);
   assert('the picks back to change (and the skipped one still there)', back.map(b => `${b.division}/${b.job_id}=${b.to_name}`).join('|')
@@ -359,6 +374,46 @@ const TRUCKING = [
   assert('a tab saving "Pickup" on Smith Park now keeps Pickup', fresh[0].equipment === 'Pickup', fresh);
   r = await call('GET');
   assert('nothing left to undo', r.body.undoable === null, r.body.undoable);
+
+  console.log('\nA name that differs only by a space Postgres keeps');
+  await daily('turf', '103', 'Pickup', '2026-10-08', 2, 'Bob', 'r7');
+  await daily('turf', '103', 'Pickup\u00a0', '2026-10-08', 1, 'Bob', 'r8');
+  r = await call('POST', { action: 'ties' });
+  const odd = (r.body.names.turf || []).filter(g => jobOf(g, '103') && g.k !== 'pickup');
+  if (odd.length) {
+    await call('POST', { action: 'pick', division: 'turf', name: odd[0].name, k: odd[0].k, job: '103', to: M.chevy });
+    await pick('turf', 'Pickup', '103', M.ford);
+    const p103 = await q(`SELECT old_norm, to_name FROM equipment_tie_picks WHERE company_code = $1 AND job_id = '103' ORDER BY to_name`, [CO]);
+    assert('each group\'s pick is its own', p103.length === 2 && p103[0].to_name === M.chevy && p103[0].old_norm === odd[0].k && p103[1].old_norm === 'pickup', p103);
+  } else {
+    assert('(this Postgres folds that space: one group, nothing to tell apart)', true);
+  }
+  r = await call('POST', { action: 'pick', division: 'turf', name: 'Pickup', job: ' 101 ', to: M.ford });
+  assert('a job id is kept exactly, not trimmed', r.code === 200 && r.body.pick.job === ' 101 ', r.body);
+  await call('POST', { action: 'pick', division: 'turf', name: 'Pickup', job: ' 101 ', to: '' });
+
+  console.log('\nTies follow a rename of their machine');
+  r = await call('GET');
+  r = await applyTies({ expectLastBatchId: r.body.lastBatchId });
+  assert('the picks applied again', r.code === 200 && r.body.applied, r.body);
+  if (odd.length) {
+    const r103 = await rowsBy();
+    assert('... each group to its own machine', r103.r7.equipment === M.ford && r103.r8.equipment === M.chevy, [r103.r7, r103.r8]);
+  }
+  await pick('turf', 'Pickup', '102', M.ford);
+  const renamedFord = 'Ford F-250 Super Duty Pickup - 1111';
+  const map = { turf: { [R.normName(M.ford)]: renamedFord } };
+  const last = (await q(`SELECT MAX(id)::text AS id FROM equipment_rename_batches WHERE company_code = $1`, [CO]))[0].id;
+  const st2 = R.buildApplyStatements(CO, map, { kind: 'rename', divisions: ['turf'], originals: { turf: { [R.normName(M.ford)]: M.ford } },
+    expectLastBatchId: last, appliedBy: 'tester', held: R.heldForScheduler(R.emptyHolding(), {}), now: 7 });
+  await sqlTag.transaction(st2.map(x => sqlTag(x.text, x.params)));
+  const ja2 = await q(`SELECT job_id, new_name FROM equipment_job_aliases WHERE company_code = $1 AND division = 'turf' AND old_norm = 'pickup'`, [CO]);
+  assert('the jobs tied to the Ford now name its new name', ja2.length >= 1 && ja2.every(a => a.new_name === renamedFord), ja2);
+  assert('... and so does a pick waiting to be applied', (await q(`SELECT to_name FROM equipment_tie_picks WHERE company_code = $1 AND job_id = '102'`, [CO]))[0].to_name === renamedFord);
+  await q(`INSERT INTO equipment_units (company_code, unit_key, name, type) VALUES ($1, 'OTHERFORD', $2, 'Pickup')`, [CO, M.ford]);
+  await q(`DELETE FROM equipment_aliases WHERE company_code = $1`, [CO]);
+  const later = await R.renameRecords(sqlTag, CO, 'turf', [{ equipment: 'Pickup' }], 'equipment', '101');
+  assert('a tab saving "Pickup" on the job gets the renamed machine, even once its old name is another machine\'s', later[0].equipment === renamedFord, later);
 
   console.log('\nStatements stay in shape');
   const st = R.buildTieStatements(CO, { turf: [{ k: 'pickup', j: '101', v: M.ford, name: 'Pickup' }] }, { expectLastBatchId: null, now: 5 });

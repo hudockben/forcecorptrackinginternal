@@ -2055,6 +2055,20 @@ function buildApplyStatements(co, maps, opts) {
         SELECT COUNT(*)::int AS n FROM u`,
       params: [co, d, mapJson(d)],
     });
+    // A job tied to a machine, and a pick of one, follow the machine's rename.
+    if (TIE_DIVISIONS.includes(d)) {
+      for (const [label, table, col] of [['job_aliases', 'equipment_job_aliases', 'new_name'], ['tie_picks', 'equipment_tie_picks', 'to_name']]) {
+        stmts.push({
+          label: `${d}.${label}.repoint`,
+          text: `
+            WITH m AS (SELECT key AS k, value AS v FROM jsonb_each_text($3::jsonb)),
+            u AS (UPDATE ${table} a SET ${col} = m.v FROM m
+                  WHERE a.company_code = $1 AND a.division = $2 AND ${N(`a.${col}`)} = m.k RETURNING 1)
+            SELECT COUNT(*)::int AS n FROM u`,
+          params: [co, d, mapJson(d)],
+        });
+      }
+    }
     stmts.push({
       label: `${d}.aliases.live`,
       text: `
@@ -2290,9 +2304,13 @@ async function saveTiePick(sql, co, p, by) {
   const d = p && p.division;
   if (!TIE_DIVISIONS.includes(d)) return { ok: false, error: 'Pick a job division.' };
   const name = cellText(p.name);
-  const k = normName(name);
-  if (!k || name.length > 255) return { ok: false, error: 'Which name?' };
-  const job = typeof p.job === 'string' ? p.job.trim() : '';
+  // The key the read grouped the entries by (sqlNorm), as it gave it: a key
+  // worked out again here could fold a space Postgres does not, and land the
+  // pick on another group.
+  const k = typeof p.k === 'string' && p.k ? p.k : normName(name);
+  if (!k || k.length > 300 || name.length > 255) return { ok: false, error: 'Which name?' };
+  // The job id exactly as the entries hold it.
+  const job = typeof p.job === 'string' ? p.job : '';
   if (job.length > MAX_JOB_ID) return { ok: false, error: 'Which job?' };
   const to = cellText(p.to);
   if (to.length > MAX_NAME) return { ok: false, error: 'That machine name is too long.' };
@@ -2316,7 +2334,7 @@ async function saveTiePick(sql, co, p, by) {
 async function planTies(sql, co, divisions) {
   const divs = (divisions || []).filter(d => TIE_DIVISIONS.includes(d));
   const ties = {}, skipped = [];
-  if (!divs.length) return { ties, skipped };
+  if (!divs.length) return { ties, skipped, saved: [] };
   const units = await sql`SELECT name FROM equipment_units WHERE company_code = ${co}`;
   const register = new Map(units.map(u => [normName(u.name), u.name]));
   const picks = await sql`
@@ -2338,7 +2356,9 @@ async function planTies(sql, co, divisions) {
     if (register.has(p.old_norm)) { why(`${register.get(p.old_norm)} is a machine in the register. Change its name in the sheet.`); continue; }
     (ties[p.division] || (ties[p.division] = [])).push({ k: p.old_norm, j: p.job_id, v, name: p.old_name });
   }
-  return { ties, skipped };
+  // Every pick saved, as a page that shows them sends them back (samePicks).
+  const saved = picks.map(p => ({ division: p.division, k: p.old_norm, job: p.job_id, to: p.to_name }));
+  return { ties, skipped, saved };
 }
 
 // The lock, and the check that no batch landed since the page read.
@@ -2365,6 +2385,17 @@ function stampStatements(co, divisions, now) {
       SELECT COUNT(*)::int AS n FROM u`,
     params: [scoped(co, DIVISIONS[d].jobIndex), String(stamp)],
   }));
+}
+
+/**
+ * Whether the picks a page shows (`sent`: [{ division, k, job, to }]) are the
+ * picks saved now: another admin's picks are not applied unseen.
+ */
+function samePicks(sent, saved) {
+  const key = p => `${p.division}\u0000${p.k}\u0000${p.job == null ? '' : p.job}\u0000${normName(p.to)}`;
+  if (!Array.isArray(sent) || sent.length !== saved.length) return false;
+  const have = new Set(saved.map(key));
+  return sent.every(p => p && typeof p === 'object' && have.has(key(p)));
 }
 
 /**
@@ -2402,7 +2433,8 @@ function buildTieStatements(co, ties, opts) {
       where: `t.company_code = $1 AND t.division = $2 AND ${N('t.truck_type')} = m.k AND COALESCE(t.project_id, '') = m.j`,
       params: [co, d, T],
     }));
-    const hit = e => `CASE WHEN jsonb_typeof(${e}) = 'object' THEN ${tieLook(`${e} ->> 'truck_type'`, `${e} ->> 'project_id'`)} END`;
+    // An entry with no id is left alone: an undo finds each entry by its id.
+    const hit = e => `CASE WHEN jsonb_typeof(${e}) = 'object' AND ${e} ? 'id' THEN ${tieLook(`${e} ->> 'truck_type'`, `${e} ->> 'project_id'`)} END`;
     stmts.push(...placeStatements(co, {
       label: `${d}.tie.trucking_tab`, table: 'app_data', alias: 'a', source: 'app_data', rowKey: 'a.key', before: 'a.value',
       withSql: tieWith('$2'),
@@ -2462,7 +2494,8 @@ function buildTieStatements(co, ties, opts) {
       label: `${d}.tie.picks_applied`,
       text: `
         WITH u AS (DELETE FROM equipment_tie_picks p USING jsonb_array_elements($3::jsonb) AS x
-                   WHERE p.company_code = $1 AND p.division = $2 AND p.old_norm = x ->> 'k' AND p.job_id = x ->> 'j' RETURNING 1)
+                   WHERE p.company_code = $1 AND p.division = $2 AND p.old_norm = x ->> 'k' AND p.job_id = x ->> 'j'
+                     AND ${N('p.to_name')} = ${N(`x ->> 'v'`)} RETURNING 1)
         SELECT COUNT(*)::int AS n FROM u`,
       params: [co, d, T],
     });
@@ -2528,21 +2561,24 @@ function buildTieUndoStatements(co, b, opts) {
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(a.value) AS y(e) WHERE ${back('y.e')} IS NOT NULL)`,
       params: [scoped(co, L.truckingKey), T, X],
     }));
-    // Timesheets: an element that names the tie's machine goes back to what
-    // the backup holds at the same place, where that was the generic name.
-    const at = (col, o, field) => `(bk.before -> '${col}' -> ((${o}) - 1)::int ->> '${field}')`;
-    const usedBack = (e, o) => `(SELECT ${at('equipment_used', o, 'name')} FROM m
-                                 WHERE jsonb_typeof(${e}) = 'object' AND m.j = COALESCE(t.job_id, '')
-                                   AND ${N(`${e} ->> 'name'`)} = ${N('m.v')} AND ${N(at('equipment_used', o, 'name'))} = m.k LIMIT 1)`;
+    // Timesheets: an element that names the tie's machine goes back to the
+    // generic name where the backup holds that element as it was: the
+    // generic name, and every other field (hours, job, codes) the same. A line
+    // added or changed since keeps the machine.
+    const was = (col, field, e) => `(SELECT b ->> '${field}'
+        FROM m, jsonb_array_elements(${asArr(`bk.before -> '${col}'`)}) AS b
+        WHERE jsonb_typeof(${e}) = 'object' AND ${N(`${e} ->> '${field}'`)} = ${N('m.v')}
+          AND jsonb_typeof(b) = 'object' AND ${N(`b ->> '${field}'`)} = m.k AND (b - '${field}') = (${e} - '${field}')`;
+    const usedBack = e => `${was('equipment_used', 'name', e)} AND m.j = COALESCE(t.job_id, '') LIMIT 1)`;
     stmts.push(...placeStatements(co, {
       label: `${d}.untie.timesheet_machines`, table: 'timesheet_entries', alias: 't', source: 'timesheet_entries.equipment_used',
       rowKey: 't.id', before: `jsonb_build_object('equipment_used', t.equipment_used)`,
       withSql: tieWith('$3'), from: 'equipment_rename_backup bk',
-      set: `equipment_used = (SELECT jsonb_agg(CASE WHEN ${usedBack('x.e', 'x.o')} IS NULL THEN x.e
-                                                    ELSE jsonb_set(x.e, '{name}', to_jsonb(${usedBack('x.e', 'x.o')})) END ORDER BY x.o)
+      set: `equipment_used = (SELECT jsonb_agg(CASE WHEN ${usedBack('x.e')} IS NULL THEN x.e
+                                                    ELSE jsonb_set(x.e, '{name}', to_jsonb(${usedBack('x.e')})) END ORDER BY x.o)
                               FROM jsonb_array_elements(t.equipment_used) WITH ORDINALITY AS x(e, o))`,
       where: `t.company_code = $1 AND t.division = $2 AND ${bk('timesheet_entries.equipment_used', '$4')} AND jsonb_typeof(t.equipment_used) = 'array'
-              AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.equipment_used) WITH ORDINALITY AS y(e, o) WHERE ${usedBack('y.e', 'y.o')} IS NOT NULL)`,
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.equipment_used) AS y(e) WHERE ${usedBack('y.e')} IS NOT NULL)`,
       params: [co, d, T, X],
     }));
     const truckBack = `(SELECT bk.before ->> 'truck_unit' FROM m WHERE m.j = COALESCE(t.job_id, '') AND ${N('t.truck_unit')} = ${N('m.v')}
@@ -2555,19 +2591,17 @@ function buildTieUndoStatements(co, b, opts) {
       where: `t.company_code = $1 AND t.division = $2 AND ${bk('timesheet_entries.truck_unit', '$4')} AND ${truckBack} IS NOT NULL`,
       params: [co, d, T, X],
     }));
-    const splitBack = (e, o) => `(SELECT ${at('proposed_split', o, 'equipment')} FROM m
-                                  WHERE jsonb_typeof(${e}) = 'object' AND COALESCE(${e} -> 'dest' ->> 'division', t.division) = $2
-                                    AND m.j = COALESCE(${e} -> 'dest' ->> 'job_id', t.job_id, '') AND ${N(`${e} ->> 'equipment'`)} = ${N('m.v')}
-                                    AND ${N(at('proposed_split', o, 'equipment'))} = m.k LIMIT 1)`;
+    const splitBack = e => `${was('proposed_split', 'equipment', e)}
+          AND COALESCE(${e} -> 'dest' ->> 'division', t.division) = $2 AND m.j = COALESCE(${e} -> 'dest' ->> 'job_id', t.job_id, '') LIMIT 1)`;
     stmts.push(...placeStatements(co, {
       label: `${d}.untie.timesheet_splits`, table: 'timesheet_entries', alias: 't', source: 'timesheet_entries.proposed_split',
       rowKey: 't.id', before: `jsonb_build_object('proposed_split', t.proposed_split)`,
       withSql: tieWith('$3'), from: 'equipment_rename_backup bk',
-      set: `proposed_split = (SELECT jsonb_agg(CASE WHEN ${splitBack('x.e', 'x.o')} IS NULL THEN x.e
-                                                    ELSE jsonb_set(x.e, '{equipment}', to_jsonb(${splitBack('x.e', 'x.o')})) END ORDER BY x.o)
+      set: `proposed_split = (SELECT jsonb_agg(CASE WHEN ${splitBack('x.e')} IS NULL THEN x.e
+                                                    ELSE jsonb_set(x.e, '{equipment}', to_jsonb(${splitBack('x.e')})) END ORDER BY x.o)
                               FROM jsonb_array_elements(t.proposed_split) WITH ORDINALITY AS x(e, o))`,
       where: `t.company_code = $1 AND ${bk('timesheet_entries.proposed_split', '$4')} AND jsonb_typeof(t.proposed_split) = 'array'
-              AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.proposed_split) WITH ORDINALITY AS y(e, o) WHERE ${splitBack('y.e', 'y.o')} IS NOT NULL)`,
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.proposed_split) AS y(e) WHERE ${splitBack('y.e')} IS NOT NULL)`,
       params: [co, d, T, X],
     }));
     stmts.push({
@@ -2649,6 +2683,6 @@ module.exports = {
   readHolding, checkFuelTrucks, buildApplyStatements, unitsFromRows, originalsFromRows,
   GONE_STATUS, homeDivisionKey, installTargets, installList, planInstall, rulesFromBatches, loadInstallRules,
   enforceInstall, uninstallList,
-  TIE_DIVISIONS, readTieCandidates, saveTiePick, planTies, buildTieStatements, buildTieUndoStatements,
+  TIE_DIVISIONS, readTieCandidates, saveTiePick, planTies, samePicks, buildTieStatements, buildTieUndoStatements,
   loadJobAliases, translateRecordsByJob,
 };
