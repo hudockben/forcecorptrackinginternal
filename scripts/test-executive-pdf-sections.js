@@ -48,7 +48,7 @@ const REPORT = {
   divisions: [['turf', 'Turf Management', '#22c55e'], ['paving', 'Paving', '#60a5fa'], ['kiewit', 'Kiewit Pinetree', '#FDB913']]
     .map(([key, name, color], di) => ({
       key, name, color,
-      left: { hidden: 0, early: 0, cutoff: '25019' },
+      left: { hidden: 0 },
       jobs: ['Complete', 'In Progress', 'Awarded'].map((status, si) => ({
         id: String(26000 + si), 'project-name': `Job ${si}`, status,
         'start-date': '2026-02-01', 'end-date': status === 'Complete' ? '2026-06-30' : '',
@@ -383,14 +383,13 @@ async function main() {
   win.setHomePeriod('');
 
   // ── What the tiers leave out, said under the period ──
-  console.log('\n[the note says what each division leaves out, and why]');
+  console.log('\n[the note says what each division leaves out: its jobs set to Hide from rollup]');
   win.renderTiers({ divisions: REPORT.divisions.map((d, i) => ({ ...d,
-    left: [{ hidden: 1, early: 2, unnumbered: 3, cutoff: 25019 }, { hidden: 0, early: 0, unnumbered: 1, cutoff: 25019 },
-           { hidden: 0, early: 0, unnumbered: 0, cutoff: 25019 }][i] })) });
-  check('each reason by name, a division with none not named',
+    left: [{ hidden: 1 }, { hidden: 0 }, { hidden: 2 }][i] })) });
+  check('each division with jobs hidden by name, a division with none not named',
     doc.getElementById('tierNotes').textContent.trim(),
-    'Not counted here, as on every Executive Report: Turf Management 1 set to Hide from rollup, 2 numbered below 25019 and 3 with no job number'
-      + ' · Paving 1 with no job number. The divisions\' own Home tabs count every job.');
+    'Not counted here, as on every Executive Report: Turf Management 1 set to Hide from rollup'
+      + ' · Kiewit Pinetree 2 set to Hide from rollup. The divisions\' own Home tabs count every job.');
   win.renderTiers(REPORT);
   check('… and with nothing left out, no note', doc.getElementById('tierNotes').textContent.trim(), '');
 

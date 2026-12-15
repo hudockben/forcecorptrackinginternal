@@ -1607,7 +1607,7 @@ async function fuelAdminDigest(c, opts = {}) {
 
 const EXEC_LIMITS = [
   'This rollup covers ONLY the divisions this user can reach. It is not every division the company runs, so never describe it as a company-wide total — say which divisions it covers.',
-  'These are the same figures each division page shows. The Executive Report leaves out jobs below its job-number floor, jobs with no job number and jobs flagged to be hidden from it, which this does NOT, and whoever reads it can narrow it to a year, quarter or month, so its totals are legitimately different. If the user cites a figure from that report, both can be right — say which one you are quoting.',
+  'These are the same figures each division page shows. The Executive Report leaves out jobs set to Hide from rollup on their job cards, which this does NOT, and whoever reads it can narrow it to a year, quarter or month, so its totals are legitimately different. If the user cites a figure from that report, both can be right — say which one you are quoting.',
   'Each division means something different by its headline figure: job divisions report profit, quarry a per-ton contribution, dust and trucking revenue only, payroll hours. They cannot be added together, and a total across them would be meaningless.',
   'Every division\'s own limits still apply inside its section. Trucking in particular has no cost and therefore no profit at all.',
   'A division marked available: false could not be read this time. Say that it could not be read; never describe it as zero, as a quiet period or as having no activity.',

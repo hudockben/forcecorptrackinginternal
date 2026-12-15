@@ -65,19 +65,19 @@ const REPORT = {
   ok: true,
   generatedAt: '2026-12-13T12:00:00Z',
   divisions: [
-    { key: 'turf', name: 'Turf Management', color: '#22c55e', left: { hidden: 0, early: 0, cutoff: '25019' }, jobs: [
+    { key: 'turf', name: 'Turf Management', color: '#22c55e', left: { hidden: 0 }, jobs: [
       ...Array.from({ length: 16 }, (_, i) => job(String(25000 + i), `Archive Field ${String(i + 1).padStart(2, '0')}`, 'Complete', 100000,
         { end: '2026-06-30', rows: [['2026-03-02', 70000, 2, 0]], invoices: [{ date: '2026-07-01', amount: '100000' }] })),
       job('25100', TRICKY, 'Complete', 200000, { end: '2026-08-31', rows: [['2026-05-04', 150000, 3, 0]], invoices: [{ date: '2026-09-01', amount: '200000' }] }),
       job('26001', 'Franklin Regional', 'In Progress', 500000, { rows: [['2026-10-01', 120000, 4, 0]], invoices: [{ date: '2026-10-15', amount: '90000' }] }),
       job('26002', 'Moon Township', 'Awarded', 300000, { start: '2027-04-01' }),
     ] },
-    { key: 'paving', name: 'Paving', color: '#60a5fa', left: { hidden: 0, early: 0, cutoff: '25019' }, jobs: [
+    { key: 'paving', name: 'Paving', color: '#60a5fa', left: { hidden: 0 }, jobs: [
       job('P1', 'Lot Resurface', 'Complete', 80000, { end: '2026-05-30', rows: [['2026-05-01', 50000, 2, 0]], invoices: [{ date: '2026-06-01', amount: '80000' }] }),
       job('P2', 'Main St Overlay', 'In Progress', 60000, { rows: [['2026-11-01', 20000, 1, 0]] }),
       job('P3', 'Parking Deck', 'Awarded', 40000, { start: '2027-03-01' }),
     ] },
-    { key: 'kiewit', name: 'Kiewit Pinetree', color: '#f59e0b', left: { hidden: 0, early: 0, cutoff: '25019' }, jobs: [
+    { key: 'kiewit', name: 'Kiewit Pinetree', color: '#f59e0b', left: { hidden: 0 }, jobs: [
       job('K1', 'Pinetree Phase 2', 'Awarded', 250000, { start: '2027-05-01' }),
     ] },
   ],

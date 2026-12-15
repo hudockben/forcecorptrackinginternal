@@ -148,28 +148,14 @@ const projJob  = p => String(p['job-number']   || p.job_number || '').trim();
 const projStatus = p => String(p['status'] || p.status || '').trim();
 const projIsComplete = p => ['complete','closed'].includes(projStatus(p).toLowerCase());
 
-// Executive rollup cutoff: legacy / preloaded projects have job numbers
-// below this threshold. Real production projects start at Saint Edmunds
-// (job # 25019), so excluding anything below that keeps the rollup honest.
-const EXEC_MIN_JOB_NUMBER = 25019;
-function projJobInt(p) {
-  // Concatenate every digit (handles "2026-0220", "26-022-0", "26 0220",
-  // "JOB-260220", etc.) instead of just the leading run. Job numbers in
-  // tracker.html are free-text (placeholder "e.g. 2025-014") so hyphens
-  // are expected.
-  const digits = String(projJob(p) || '').replace(/\D/g, '');
-  return digits ? parseInt(digits, 10) : NaN;
-}
 // Per-project opt-out toggle set in tracker.html / paving.html
-// ("Executive Report" select on the project info card).
+// ("Executive Report" select on the project info card). It is the one thing
+// that keeps a job its page lists out of the roll-up. Until 2026-12-15 a job
+// numbered below 25019, or with no job number, was left out too; the jobs
+// keyed in since from the years before are real, and the divisions' Home tabs
+// count them, so the report does.
 const projExcludedFromExec = p =>
   p && (p['exclude-from-executive'] === true || p.exclude_from_executive === true);
-
-const projMeetsExecCutoff = p => {
-  if (projExcludedFromExec(p)) return false;
-  const n = projJobInt(p);
-  return Number.isFinite(n) && n >= EXEC_MIN_JOB_NUMBER;
-};
 function projNum(v) {
   if (v == null || v === '') return 0;
   const n = parseFloat(String(v).replace(/[^0-9.\-]/g, ''));
@@ -803,18 +789,14 @@ function tierJob(division, p, days, fin) {
   return job;
 }
 
-// One division's jobs for the tiers: those its page lists, less those the
-// roll-up leaves out — hidden from it on the job's card ("Hide from
-// rollup"), numbered below EXEC_MIN_JOB_NUMBER, or with no job number —
-// which are counted in `left` so the report can say so.
+// One division's jobs for the tiers: every one its page lists (and so its
+// Home tab counts), less those hidden from the roll-up on the job's card
+// ("Hide from rollup"), which are counted in `left` so the report can say so.
 async function buildTierDivision(sql, companyCode, div) {
   const listed = await div.read(sql, companyCode);
   const jobs   = listed.filter(p => p && p.id != null && String(p.id) !== '');
-  const kept   = jobs.filter(projMeetsExecCutoff);
-  const hidden = jobs.filter(projExcludedFromExec).length;
-  // The cutoff reads a job's number: one with none to read is left out with
-  // those below it, but said apart — "numbered below 25019" would be untrue.
-  const unnumbered = jobs.filter(p => !projExcludedFromExec(p) && !Number.isFinite(projJobInt(p))).length;
+  const kept   = jobs.filter(p => !projExcludedFromExec(p));
+  const hidden = jobs.length - kept.length;
   const ids    = kept.map(p => String(p.id));
   const csComplete = await readCsComplete(sql, companyCode, div.cs, ids);
   const [days, fin] = await Promise.all([
@@ -824,7 +806,7 @@ async function buildTierDivision(sql, companyCode, div) {
   return {
     key: div.key, name: div.name, color: div.color,
     jobs: kept.map(p => tierJob(div.key, p, days.get(String(p.id)), fin.perProject.get(p.id))),
-    left: { hidden, early: jobs.length - kept.length - hidden - unnumbered, unnumbered, cutoff: EXEC_MIN_JOB_NUMBER },
+    left: { hidden },
   };
 }
 
@@ -1053,4 +1035,3 @@ module.exports.pavingProjectContract = projectContract;
 module.exports._bidCsKey          = _bidCsKey;
 module.exports._csCompletionSet   = _csCompletionSet;
 module.exports.SQL_MATERIAL_FIELD_RE = SQL_MATERIAL_FIELD_RE;
-module.exports.EXEC_MIN_JOB_NUMBER = EXEC_MIN_JOB_NUMBER;

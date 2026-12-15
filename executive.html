@@ -901,18 +901,13 @@
     }
 
     // Under the picker: the jobs the tiers leave out, division by division —
-    // a division's Home tab counts every one — and a division that could not
-    // be read.
+    // those set to Hide from rollup on their cards; a division's Home tab
+    // counts every one — and a division that could not be read.
     function tierNotesHTML(m) {
       const out = [];
-      const and = a => (a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}` : a.join(''));
       const left = m.divs.filter(d => !d.failed && d.left).map(d => {
-        const bits = [];
-        const hidden = Number(d.left.hidden) || 0, early = Number(d.left.early) || 0, unnumbered = Number(d.left.unnumbered) || 0;
-        if (hidden)     bits.push(`${hidden} set to Hide from rollup`);
-        if (early)      bits.push(`${early} numbered below ${esc(d.left.cutoff)}`);
-        if (unnumbered) bits.push(`${unnumbered} with no job number`);
-        return bits.length ? `${esc(d.name)} ${and(bits)}` : '';
+        const hidden = Number(d.left.hidden) || 0;
+        return hidden ? `${esc(d.name)} ${hidden} set to Hide from rollup` : '';
       }).filter(Boolean);
       if (left.length) {
         out.push(`<div>Not counted here, as on every Executive Report: ${left.join(' · ')}. The divisions' own Home tabs count every job.</div>`);

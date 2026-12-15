@@ -9,8 +9,7 @@
  * Two things matter most here:
  *
  *   It must NOT reuse the Executive Report's set of jobs, which leaves out
- *   jobs below a job-number floor, with no job number or hidden from the
- *   roll-up, nor ever cap or drop completed work as the old Executive
+ *   jobs set to Hide from rollup, nor ever cap or drop completed work as the old Executive
  *   portfolio did. GP Earned to Date counts every finished job at contract
  *   minus final cost, so a feed that drops any understates it.
  *
@@ -77,7 +76,7 @@ assert('  and asking for one by key gets nothing rather than a turf answer',
 
 console.log('\n[it is not the Executive Report\'s filtered set of jobs]');
 assert('no 12-project cap', !/slice\(0, ?12\)/.test(finSrc));
-assert('no executive job-number cutoff', !/projMeetsExecCutoff/.test(finSrc));
+assert('the Executive Report\'s Hide from rollup is not applied', !/projExcludedFromExec|exclude-from-executive|exclude_from_executive/.test(finSrc));
 assert('completed jobs are kept, since GP Earned to Date counts them',
   /complete:\s*report\.projIsComplete/.test(jobFinSrc)
   && !/!projIsComplete\(p\)/.test(jobFinSrc));

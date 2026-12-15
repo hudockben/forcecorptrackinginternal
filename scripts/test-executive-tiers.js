@@ -816,7 +816,9 @@ async function dbChecks() {
       ['26001', '26002'].every(id => near(finA.perProject.get(id).actual, pageActual(id), 1e-6)),
       ['26001', '26002'].map(id => `${id}: sent ${finA.perProject.get(id).actual}, page ${pageActual(id)}`).join('; '));
 
-    // A division's jobs: those its page lists, less the roll-up's own leaving-out.
+    // A division's jobs: every one its page lists (archived jobs it does not),
+    // less those set to Hide from rollup — as its Home tab counts them, an old
+    // job number or none at all included.
     const put = (k, v) => c.query('INSERT INTO app_data (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [`${CO}:${k}`, JSON.stringify(v)]);
     await put('fct_projects_index', { ids: ['26001', '26002', '26003', '24010', '26009', 'tbd1'], archived: [] });
     await put('fct_project_26001', { id: '26001', 'job-number': '26001', 'project-name': 'Field', status: 'In Progress', 'start-date': '2026-03-01',
@@ -828,7 +830,7 @@ async function dbChecks() {
     await put('fct_project_26003', { id: '26003', 'job-number': '26003', 'project-name': 'Archived', status: 'Complete', archived: true });
     await put('fct_project_24010', { id: '24010', 'job-number': '24-010', 'project-name': 'Old', status: 'Complete' });
     await put('fct_project_26009', { id: '26009', 'job-number': '26009', 'project-name': 'Awarded', status: 'Awarded', 'contract-amount': '5000' });
-    // Not numbered yet: left out with the old ones, but counted apart.
+    // Not numbered yet: counted, as on the Home tab.
     await put('fct_project_tbd1', { id: 'tbd1', 'job-number': '', 'project-name': 'Awarded, no number yet', status: 'Awarded', 'contract-amount': '7000' });
     // The schedule finishes sub code B of 26001: its line is settled at what it cost.
     await insert('turf', '26001', { date: '2026-03-06', cost_code: '200', sub_code: 'B', rate: 50, labor_hours: 10 });
@@ -836,9 +838,11 @@ async function dbChecks() {
     const before = await report.buildTierDivision(sql, CO, div);
     await put('fct_conschedule_26001', { rows: [{ kind: 'task', code: '200', subcode: 'B', status: 'Complete' }] });
     const after = await report.buildTierDivision(sql, CO, div);
-    assert('a division sends the jobs its page lists that the roll-up counts',
-      JSON.stringify(after.jobs.map(j => j.id)) === JSON.stringify(['26001', '26009']), JSON.stringify(after.jobs.map(j => j.id)));
-    assert('… and says how many it left out, and why', JSON.stringify(after.left) === JSON.stringify({ hidden: 1, early: 1, unnumbered: 1, cutoff: report.EXEC_MIN_JOB_NUMBER }),
+    assert('a division sends every job its page lists, in its order, less the one set to Hide from rollup',
+      JSON.stringify(after.jobs.map(j => j.id)) === JSON.stringify(['26001', '24010', '26009', 'tbd1']), JSON.stringify(after.jobs.map(j => j.id)));
+    assert('… a job numbered below 25019 (24-010) and one with no number yet among them, as on the Home tab',
+      after.jobs.some(j => j.id === '24010' && j['project-name'] === 'Old') && after.jobs.some(j => j.id === 'tbd1' && j.contract === 7000));
+    assert('… and says how many it left out: the hidden one, and nothing about job numbers', JSON.stringify(after.left) === JSON.stringify({ hidden: 1 }),
       JSON.stringify(after.left));
     const j1b = before.jobs.find(j => j.id === '26001'), j1 = after.jobs.find(j => j.id === '26001');
     assert('a job\'s days, contract and invoices come with it', j1.rows.length > 0 && j1.contract === 100000
