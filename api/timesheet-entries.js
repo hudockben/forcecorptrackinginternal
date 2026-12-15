@@ -5873,7 +5873,7 @@ module.exports = async (req, res) => {
         }
         const { rows, error } = validateSplit((req.body && req.body.split) || [], existing);
         if (error) return res.status(400).json({ error });
-        splitRows = await renameSplitRows(sql, companyCode, rows, existing.division);
+        splitRows = await renameSplitRows(sql, companyCode, rows, existing.division, existing.job_id);
 
         // The approver's answer to the hauling question, when they gave one.
         //
@@ -6379,7 +6379,7 @@ module.exports = async (req, res) => {
       // the last step.
       const { rows: proposedRows, error: preErr } = validateSplit(cleanSplit, existing, namedTravel);
       if (preErr) return res.status(400).json({ error: preErr });
-      const proposed = await renameSplitRows(sql, companyCode, proposedRows, existing.division);
+      const proposed = await renameSplitRows(sql, companyCode, proposedRows, existing.division, existing.job_id);
 
       // ── A SUB CODE ON EVERY ROW ──────────────────────────────────────
       // normalizeSplitRow asks for a cost code OR a sub code, because that is
@@ -6914,7 +6914,7 @@ module.exports = async (req, res) => {
 
       const { rows: resplitRows, error } = validateSplit((req.body && req.body.split) || [], existing);
       if (error) return res.status(400).json({ error });
-      const splitRows = await renameSplitRows(sql, companyCode, resplitRows, existing.division);
+      const splitRows = await renameSplitRows(sql, companyCode, resplitRows, existing.division, existing.job_id);
 
       // Same rule as the approve path: an answer supplied here wins, an absent
       // key leaves the entry's own alone. This is the only way to correct a

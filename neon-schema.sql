@@ -3214,6 +3214,9 @@ CREATE TABLE IF NOT EXISTS equipment_units (
   UNIQUE (company_code, unit_key)
 );
 CREATE INDEX IF NOT EXISTS idx_equipment_units_company ON equipment_units(company_code);
+-- The odometer reading the sheet gives (trucks, pickups), as of the last time
+-- it was applied (updated_at).
+ALTER TABLE equipment_units ADD COLUMN IF NOT EXISTS odometer_miles NUMERIC(12,1);
 
 -- One rename, as it was applied: each division's map of old name (case and
 -- spacing folded) to new name, the old names as the lists spelled them, and
@@ -3222,7 +3225,7 @@ CREATE INDEX IF NOT EXISTS idx_equipment_units_company ON equipment_units(compan
 CREATE TABLE IF NOT EXISTS equipment_rename_batches (
   id          BIGSERIAL PRIMARY KEY,
   company_code TEXT NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
-  kind        TEXT NOT NULL DEFAULT 'rename' CHECK (kind IN ('rename', 'undo')),
+  kind        TEXT NOT NULL DEFAULT 'rename' CHECK (kind IN ('rename', 'undo', 'tie')),
   divisions   JSONB NOT NULL DEFAULT '[]'::jsonb,
   maps        JSONB NOT NULL,
   originals   JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -3233,6 +3236,11 @@ CREATE TABLE IF NOT EXISTS equipment_rename_batches (
   applied_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_equipment_rename_batches_company ON equipment_rename_batches(company_code, id DESC);
+-- What applying the sheet did to each division's equipment list, by division:
+-- the machines it installed (the rule every later save of the list is kept
+-- to), the names it took off, the machines it added and the entries it
+-- changed. NULL for a rename made before lists were installed, and for an undo.
+ALTER TABLE equipment_rename_batches ADD COLUMN IF NOT EXISTS lists JSONB;
 
 -- What each rename changed, as it was just before: the whole value of each
 -- app_data record it rewrote, and the renamed columns of each table row
@@ -3263,4 +3271,41 @@ CREATE TABLE IF NOT EXISTS equipment_aliases (
   batch_id     BIGINT,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (company_code, division, old_norm)
+);
+
+-- Tying past hours to machines, job by job. Before the register, several
+-- machines were entered under one generic name ("Pickup", "Lowboy"); a
+-- foreman knows which one was on which job. A tie batch (kind 'tie', its
+-- ties by division in `ties`: [{ k: old name folded, j: job, v: machine,
+-- name: old name }]) moves a job's entries under the name onto the machine.
+ALTER TABLE equipment_rename_batches ADD COLUMN IF NOT EXISTS ties JSONB;
+ALTER TABLE equipment_rename_batches DROP CONSTRAINT IF EXISTS equipment_rename_batches_kind_check;
+ALTER TABLE equipment_rename_batches ADD CONSTRAINT equipment_rename_batches_kind_check CHECK (kind IN ('rename', 'undo', 'tie'));
+
+-- What a tie left behind: on this job, this generic name is this machine. A
+-- tab still open with the generic name on the job saves the machine instead.
+CREATE TABLE IF NOT EXISTS equipment_job_aliases (
+  company_code TEXT NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+  division     TEXT NOT NULL,
+  job_id       TEXT NOT NULL,
+  old_norm     TEXT NOT NULL,
+  old_name     TEXT,
+  new_name     TEXT NOT NULL,
+  batch_id     BIGINT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (company_code, division, job_id, old_norm)
+);
+
+-- The machine picked for a generic name on a job, saved pick by pick while
+-- the foremen are called, until the picks are applied.
+CREATE TABLE IF NOT EXISTS equipment_tie_picks (
+  company_code TEXT NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+  division     TEXT NOT NULL,
+  old_norm     TEXT NOT NULL,
+  job_id       TEXT NOT NULL,
+  old_name     TEXT,
+  to_name      TEXT NOT NULL,
+  updated_by   TEXT,
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (company_code, division, old_norm, job_id)
 );

@@ -402,7 +402,7 @@ module.exports = async (req, res) => {
       // reject so a legitimate batch (CSV import, offline WAL replay) still
       // lands the rows it is allowed to write.
       const clean   = await renameRecords(sql, companyCode, division,
-        toInsert.filter(r => r && !isInjectedRowId(r.id)), 'equipment');
+        toInsert.filter(r => r && !isInjectedRowId(r.id)), 'equipment', String(projectId));
       const skipped = toInsert.length - clean.length;
       if (skipped) {
         console.warn(`[daily-rows] refused ${skipped} payroll-injected row(s) on POST — approve/un-approve owns these`);
@@ -422,7 +422,8 @@ module.exports = async (req, res) => {
 
       const { projectId } = req.body;
       if (!req.body.row) return res.status(400).json({ error: 'row required in body' });
-      const [row] = await renameRecords(sql, companyCode, division, [req.body.row], 'equipment');
+      const [row] = await renameRecords(sql, companyCode, division, [req.body.row], 'equipment',
+        projectId != null && projectId !== '' ? String(projectId) : null);
 
       // Auto-injected rows (linked to a timesheet_entry_id) are partially
       // editable from the division cost tracking tab — supervisors may

@@ -93,7 +93,7 @@ module.exports = async (req, res) => {
       if (!Array.isArray((req.body || {}).truckingEntries)) {
         return res.status(400).json({ error: 'truckingEntries array required' });
       }
-      const truckingEntries = await renameRecords(sql, companyCode, division, req.body.truckingEntries, 'truck_type');
+      const truckingEntries = await renameRecords(sql, companyCode, division, req.body.truckingEntries, 'truck_type', { field: 'project_id' });
 
       // Bulk-wipe protection: an empty incoming list against an existing
       // non-trivial blob is almost always a client bug and would silently

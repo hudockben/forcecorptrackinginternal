@@ -146,7 +146,8 @@ async function readRegister(sql, co) {
            status, ownership, internal_rate::float8 AS internal_rate,
            annual_payment::float8 AS annual_payment, annual_depreciation::float8 AS annual_depreciation,
            annual_insurance::float8 AS annual_insurance, annual_registration::float8 AS annual_registration,
-           annual_other::float8 AS annual_other, in_service_date, app_names
+           annual_other::float8 AS annual_other, in_service_date, odometer_miles::float8 AS odometer_miles,
+           updated_at, app_names
     FROM equipment_units WHERE company_code = ${co} ORDER BY name`;
 }
 
@@ -318,6 +319,7 @@ function buildReport({ units, hours, per, hoursPerDay, focus, costs }) {
       key: u.unit_key, name: u.name, onRegister: true, vin: u.vin || '', make: u.make || '', model: u.model || '', type: u.type || '',
       homeDivision: home, moves: !!u.moves_between_divisions, status: u.status || '', ownership: u.ownership || '',
       inFleet: !gone, inService: u.in_service_date || '',
+      odometer: numOrNull(u.odometer_miles), odometerAsOf: u.odometer_miles != null && u.updated_at ? new Date(u.updated_at).toISOString().slice(0, 10) : '',
       hours: round(t.hours, 2), byDivision: Object.fromEntries(Object.entries(m).map(([d, s]) => [d, round(s.hours, 2)])),
       charged: t.chargedKnown ? round(t.charged, 2) : null, days: t.days, jobs: t.jobs, lastUsed: t.last, months: t.months,
       availableHours: round(available, 2), utilization: available > 0 ? round(t.hours / available, 4) : null,

@@ -174,7 +174,8 @@
     }));
   }
 
-  const nameCell = m => `${esc(m.name)}<small>${esc([m.vin ? `VIN ${m.vin}` : '', m.type, m.status && m.status !== 'Active' ? m.status : ''].filter(Boolean).join(' · ')
+  const miles = m => (m.odometer == null ? '' : `${Number(m.odometer).toLocaleString(undefined, { maximumFractionDigits: 0 })} mi${m.odometerAsOf ? ` (${m.odometerAsOf})` : ''}`);
+  const nameCell = m => `${esc(m.name)}<small>${esc([m.vin ? `VIN ${m.vin}` : '', m.type, miles(m), m.status && m.status !== 'Active' ? m.status : ''].filter(Boolean).join(' · ')
     || (m.onRegister ? '' : 'On no row of the equipment register'))}</small>`;
   const label = (r, d) => (r.labels && r.labels[d]) || d;
 
@@ -416,13 +417,13 @@
         if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
         return /[",\n\r]/.test(s) || s !== String(v) ? `"${s.replace(/"/g, '""')}"` : s;
       };
-      const head = ['Machine', 'VIN', 'Make', 'Model', 'Type', 'Based', 'Register status', ...divs.map(d => `Hours ${label(r, d)}`), 'Total hours',
+      const head = ['Machine', 'VIN', 'Make', 'Model', 'Type', 'Odometer (miles)', 'Odometer as of', 'Based', 'Register status', ...divs.map(d => `Hours ${label(r, d)}`), 'Total hours',
         'Available hours', 'Utilization %'];
       if (r.costs) head.push('Internal rate', 'Ownership cost a year', 'Ownership cost to date', 'Break-even hours a year', 'Break-even hours to date', 'Earned at rate', 'Recovery %', 'Short by');
       head.push('Charged to jobs', 'Days used', 'Last used', 'Status');
       const lines = [head.map(q).join(',')];
       for (const m of rows) {
-        const line = [m.name, m.vin, m.make, m.model, m.type, label(r, m.homeDivision), m.status, ...divs.map(d => (m.byDivision || {})[d] || 0), m.hours,
+        const line = [m.name, m.vin, m.make, m.model, m.type, m.odometer == null ? '' : m.odometer, m.odometerAsOf || '', label(r, m.homeDivision), m.status, ...divs.map(d => (m.byDivision || {})[d] || 0), m.hours,
           m.availableHours, m.utilization == null ? '' : (m.utilization * 100).toFixed(1)];
         if (r.costs) line.push(m.rate, m.annualCost, m.costToDate, m.breakEvenYear, m.breakEvenToDate, m.earned, m.recovery == null ? '' : (m.recovery * 100).toFixed(1), m.shortfall);
         line.push(m.charged, m.days, m.lastUsed, (STATE[m.state] || STATE.used).label);

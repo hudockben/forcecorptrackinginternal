@@ -11,8 +11,10 @@
  *
  *   - the preview says what each old name carries (list, daily rows and
  *     hours, timesheets, jobs, planned days) and what stops a rename;
- *   - a rename of one division (Turf) renames its list (both arrays, the
- *     rate kept), the Timesheet picker's table (old name off, new name on at
+ *   - a rename of one division (Turf) renames its list (both arrays; the
+ *     sheet's rate where it gives one, else the list's; each machine marked
+ *     as the register's — the install itself is test-equipment-install-sql.js),
+ *     the Timesheet picker's table (old name off, new name on at
  *     the list's rate), its daily rows (spacing and case folded), its
  *     timesheets (machines, truck, split rows, sent rows — a split row sent to
  *     Paving left alone), its job records (assigned equipment, Projection
@@ -256,8 +258,10 @@ const ROWS = [
   assert('counts: 3 daily rows renamed on Turf (Excavator ×2, Skid Steer)', counts['turf.daily_rows'] === 3, counts);
 
   const L = await val('fct_lists');
-  assert('Turf list renamed, rate kept, order kept', L.equipment[0].name === 'Cat 315 Excavator - 1234' && L.equipment[0].unit_cost === '95'
-    && L.equipment[1] === 'Bobcat S650 Skid Steer - 9999' && L.equipment[2].name === 'Mack Granite Tri-Axle - 4321', L.equipment);
+  assert('Turf list renamed, at the sheet\'s rate, order kept, marked as the register\'s', L.equipment[0].name === 'Cat 315 Excavator - 1234'
+    && L.equipment[0].unit_cost === 95 && L.equipment[0].register === true
+    && L.equipment[1].name === 'Bobcat S650 Skid Steer - 9999' && L.equipment[1].register === true
+    && L.equipment[2].name === 'Mack Granite Tri-Axle - 4321' && L.equipment[2].unit_cost === 80, L.equipment);
   assert('Turf Machine left alone; employees untouched', L.equipment[4].name === 'Turf Machine' && L.employees[0] === 'Bob', L);
   assert('the old equipmentList array is renamed too', L.equipmentList.join('|') === 'Cat 315 Excavator - 1234|Bobcat S650 Skid Steer - 9999', L.equipmentList);
   const el = await q(`SELECT name, unit_cost::float8 AS c, active FROM equipment_list WHERE company_code=$1 ORDER BY name`, [CO]);
@@ -335,7 +339,10 @@ const ROWS = [
   r = await call('POST', { action: 'apply', rows: ROWS, divisions: ['paving', 'kiewit', 'quarry'], expectLastBatchId: turfBatch });
   assert('applied', r.code === 200 && r.body.applied, r.body);
   const secondBatch = r.body.batchId;
-  assert('Paving list renamed (rate kept)', JSON.stringify((await val('fct_paving_lists')).equipment) === JSON.stringify([{ name: 'Cat 320 Excavator - 5678', unit_cost: 120 }, 'Hamm HD12 Roller - 4444']));
+  const pl = (await val('fct_paving_lists')).equipment;
+  assert('Paving list renamed (rate kept: the sheet gives none)', pl.length === 2
+    && pl[0].name === 'Cat 320 Excavator - 5678' && pl[0].unit_cost === 120 && pl[0].register === true
+    && pl[1].name === 'Hamm HD12 Roller - 4444' && pl[1].register === true && !('unit_cost' in pl[1]), pl);
   assert('Paving daily row, timesheet, job renamed', (await q(`SELECT equipment FROM daily_tracking WHERE company_code=$1 AND division='paving'`, [CO]))[0].equipment === 'Cat 320 Excavator - 5678'
     && (await q(`SELECT equipment_used FROM timesheet_entries WHERE company_code=$1 AND division='paving'`, [CO]))[0].equipment_used[0].name === 'Cat 320 Excavator - 5678'
     && (await val('fct_paving_project_9')).assigned_equipment[0] === 'Cat 320 Excavator - 5678');
@@ -348,7 +355,7 @@ const ROWS = [
   const crews2 = await val('fct_scheduler_crews');
   assert('crews: the roller renamed; "Excavator 1" still two machines, left', crews2.crews[0].members[0].name === 'Hamm HD12 Roller - 4444'
     && crews2.crews[0].members[1].name === 'Excavator 1' && crews2.crews[0].members[2].name === 'Bob', crews2);
-  assert('Kiewit list renamed', (await val('fct_kiewit_lists')).equipment[0] === 'Volvo L60 Loader - 2222');
+  assert('Kiewit list renamed', (await val('fct_kiewit_lists')).equipment[0].name === 'Volvo L60 Loader - 2222', (await val('fct_kiewit_lists')).equipment);
   const ql = await val('fct_quarry_lists');
   assert('Quarry list renamed, id and other lists kept', ql.equipment[0].id === 'q1' && ql.equipment[0].name === 'Cat 950 Loader - 3333' && ql.products[0] === '57 stone', ql);
   assert('Quarry table renamed', (await q(`SELECT name FROM quarry_equipment WHERE company_code=$1`, [CO]))[0].name === 'Cat 950 Loader - 3333');
@@ -362,7 +369,7 @@ const ROWS = [
     && r.body.undoable === secondBatch && r.body.history[0].divisions.join() === 'paving,kiewit,quarry', r.body);
   assert('history keeps the counts', r.body.history[1].counts['turf.daily_rows'] === 3, r.body.history[1]);
   r = await call('POST', { action: 'undo', batchId: turfBatch });
-  assert('undoing the older rename first is refused', r.code === 409 && /newer renames first/.test(r.body.error), r.body);
+  assert('undoing the older rename first is refused', r.code === 409 && /Undo the newer changes first/.test(r.body.error), r.body);
   r = await call('POST', { action: 'undo', batchId: secondBatch });
   assert('undo of the newest rename applied', r.code === 200 && r.body.undone === secondBatch, r.body);
   assert('Paving list back as it was', JSON.stringify((await val('fct_paving_lists')).equipment) === JSON.stringify([{ name: 'Excavator 1', unit_cost: 120 }, 'Roller 3']));
@@ -403,7 +410,7 @@ const ROWS = [
   assert('a swap (A→B, B→A) is allowed', r.body.problems.length === 0 && r.body.canApply, r.body.problems);
   r = await call('POST', { action: 'apply', rows: [{ sheetRow: 2, newName: 'Skid Steer', current: { turf: 'Excavator 1' } }, { sheetRow: 3, newName: 'Excavator 1', current: { turf: 'Skid Steer' } }], divisions: ['turf'], expectLastBatchId: r.body.lastBatchId });
   const swapped = (await val('fct_lists')).equipment;
-  assert('... and swaps', r.code === 200 && swapped[0].name === 'Skid Steer' && swapped[0].unit_cost === '95' && swapped[1] === 'Excavator 1', { code: r.code, body: r.body, swapped });
+  assert('... and swaps', r.code === 200 && swapped[0].name === 'Skid Steer' && swapped[0].unit_cost === '95' && swapped[1].name === 'Excavator 1', { code: r.code, body: r.body, swapped });
   const elSwap = Object.fromEntries((await q(`SELECT name, unit_cost::float8 AS c, active FROM equipment_list WHERE company_code=$1`, [CO])).map(x => [x.name, x]));
   assert('... the picker table follows the swap, rates moved with the machines', elSwap['Skid Steer'].active && elSwap['Skid Steer'].c === 95 && elSwap['Excavator 1'].active && elSwap['Excavator 1'].c === 0, elSwap);
   const swapAliases = await q(`SELECT old_norm FROM equipment_aliases WHERE company_code=$1 AND division='turf' AND old_norm IN ('excavator 1','skid steer')`, [CO]);
