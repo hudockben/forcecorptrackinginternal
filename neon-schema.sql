@@ -3197,6 +3197,9 @@ CREATE TABLE IF NOT EXISTS equipment_units (
   UNIQUE (company_code, unit_key)
 );
 CREATE INDEX IF NOT EXISTS idx_equipment_units_company ON equipment_units(company_code);
+-- The odometer reading the sheet gives (trucks, pickups), as of the last time
+-- it was applied (updated_at).
+ALTER TABLE equipment_units ADD COLUMN IF NOT EXISTS odometer_miles NUMERIC(12,1);
 
 -- One rename, as it was applied: each division's map of old name (case and
 -- spacing folded) to new name, the old names as the lists spelled them, and
@@ -3216,6 +3219,11 @@ CREATE TABLE IF NOT EXISTS equipment_rename_batches (
   applied_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_equipment_rename_batches_company ON equipment_rename_batches(company_code, id DESC);
+-- What applying the sheet did to each division's equipment list, by division:
+-- the machines it installed (the rule every later save of the list is kept
+-- to), the names it took off, the machines it added and the entries it
+-- changed. NULL for a rename made before lists were installed, and for an undo.
+ALTER TABLE equipment_rename_batches ADD COLUMN IF NOT EXISTS lists JSONB;
 
 -- What each rename changed, as it was just before: the whole value of each
 -- app_data record it rewrote, and the renamed columns of each table row

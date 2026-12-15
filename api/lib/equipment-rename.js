@@ -55,6 +55,9 @@
 //   inventoryKey the Inventory tab's entries (each names a machine)
 //   truckingKey  the job pages' Trucking tab (truck_type), mirrored in
 //                trucking_entries
+//   listIds      the list's entries are { id, name } (the quarry's, mirrored
+//                by id in quarry_equipment); otherwise { name, unit_cost }
+//   listRates    false where the list keeps no rate
 const DIVISIONS = {
   turf: {
     label: 'Turf', listKey: 'fct_lists', listPaths: ['equipment', 'equipmentList'],
@@ -74,6 +77,7 @@ const DIVISIONS = {
   quarry: {
     label: 'Quarry', listKey: 'fct_quarry_lists', listPaths: ['equipment'],
     jobPrefix: null, jobIndex: null, inventoryKey: null, truckingKey: null,
+    listIds: true, listRates: false,
   },
 };
 const DIVISION_KEYS = Object.keys(DIVISIONS);
@@ -171,6 +175,7 @@ function cleanRow(raw, index) {
     annualOther:        cellNumber(r.annualOther),
     inServiceDate: cellText(r.inServiceDate).slice(0, 20),
     purchasePrice: cellNumber(r.purchasePrice),
+    odometerMiles: cellNumber(r.odometerMiles),
     fuelTruck:     cellText(r.fuelTruck).replace(/^#/, '').slice(0, 20),
     notes:         cellText(r.notes).slice(0, 2000),
     current: {},
@@ -251,6 +256,13 @@ function heldForScheduler(holding, aliased) {
  *   - a new name longer than a timesheet keeps
  *   - a new name another machine in that division already carries, which
  *     this rename does not move out of the way: the two would merge
+ * A row whose VIN the register already holds under another name (opts.
+ * unitNames) takes that name as its current name wherever a division still
+ * holds it and holds the row's own name there nowhere (`carried`): the sheet
+ * is where a machine's name is changed. A row whose old name a division holds
+ * nowhere, where it holds the new name, was renamed there by an earlier pass
+ * (`already`): nothing to do, and nothing said.
+ *
  * What is said:
  *   - an old name the division holds nowhere (a typo, most often)
  *   - a VIN that is not 17 characters (fine for an older serial plate)
@@ -259,7 +271,8 @@ function heldForScheduler(holding, aliased) {
  *   - names in a division this pass does not rename (Dust)
  *   - machines still on a list that no row claims (`unclaimed`)
  */
-function checkRegister(rawRows, holding) {
+function checkRegister(rawRows, holding, opts) {
+  const o = opts || {};
   const problems = [];
   const warnings = [];
   if (!Array.isArray(rawRows)) {
@@ -270,6 +283,27 @@ function checkRegister(rawRows, holding) {
   }
   const rows = rawRows.map(cleanRow).filter(r => !isBlankRow(r));
   const where = r => `Row ${r.sheetRow}${r.newName ? ` (${r.newName})` : ''}`;
+
+  // A machine renamed in the sheet since it was last applied: the register
+  // knows it by its VIN, under the name that pass gave it (`unitNames`, VIN →
+  // name). Where a division still holds that name and the row names nothing
+  // there, that name is the row's current name, so the machine is renamed,
+  // history and all, rather than put on the list a second time.
+  if (o.unitNames && holding) {
+    for (const r of rows) {
+      const prev = r.vin ? o.unitNames.get(r.vin) : null;
+      if (!prev || !r.newName || normName(prev) === normName(r.newName)) continue;
+      for (const d of DIVISION_KEYS) {
+        // The row's own name for it there stands, unless the division holds
+        // that name nowhere (the old name the sheet still shows, long since
+        // renamed to the one the register knows).
+        if (r.current[d] && holdsAnything(holding[d].get(normName(r.current[d])))) continue;
+        if (!holdsAnything(holding[d].get(normName(prev)))) continue;
+        r.current[d] = prev;
+        (r.carried || (r.carried = {}))[d] = true;
+      }
+    }
+  }
   const divsOf = r => Object.keys(r.current).filter(d => DIVISIONS[d]);
 
   const byNew = new Map(), byVin = new Map();
@@ -307,20 +341,25 @@ function checkRegister(rawRows, holding) {
     warnings.push({ message: `${later[d]} row${later[d] === 1 ? ' names' : 's name'} a ${LATER_DIVISIONS[d]} vehicle. ${LATER_DIVISIONS[d]} is not renamed by this pass yet, so those names stay as they are; they are kept with each machine's record.` });
   }
 
-  // Each division's renames, and what each would collide with.
+  // Each division's renames, and what each would collide with. A row whose
+  // old name the division holds nowhere while it holds the new one was
+  // renamed by an earlier pass (the sheet still shows the old name): it is
+  // left out, so the same sheet applies again without calling it a merge.
   const maps = {};
   for (const d of DIVISION_KEYS) {
     const map = {};
+    const held = holding ? holding[d] : new Map();
+    const done = (ok, r) => normName(r.newName) !== ok && !holdsAnything(held.get(ok)) && holdsAnything(held.get(normName(r.newName)));
     for (const [ok, r] of byOld[d]) {
       if (!r.newName) continue;
       if (cellText(r.current[d]) === r.newName) continue; // already named so
+      if (done(ok, r)) { (r.already || (r.already = {}))[d] = true; continue; }
       map[ok] = r.newName;
     }
     maps[d] = map;
-    const held = holding ? holding[d] : new Map();
     const L = DIVISIONS[d].label;
     for (const [ok, r] of byOld[d]) {
-      if (!r.newName) continue;
+      if (!r.newName || (r.already && r.already[d])) continue;
       const nk = normName(r.newName);
       const from = r.current[d];
       const msg = (text, list) => list.push({ row: r.sheetRow, divisions: [d], message: `${where(r)}: ${text}` });
@@ -650,23 +689,38 @@ async function loadLiveNames(sql, companyCode) {
 // it was, when nothing was renamed or the aliases could not be read. None of
 // them throws: a rename must never be the reason a save fails.
 
-/** A saved app_data value (api/data/[key].js PUT, or a PATCH's fields). */
+/**
+ * A saved app_data value (api/data/[key].js PUT, or a PATCH's fields): old
+ * names renamed, and a division's equipment list kept to the register's
+ * install (enforceInstall).
+ */
 async function renameForSave(sql, companyCode, key, value) {
   const plan = aliasPlanForKey(key);
   if (!plan || value == null || typeof value !== 'object') return value;
+  let out = value;
   try {
     const aliasMaps = await loadAliasMaps(sql, companyCode);
-    if (!hasRenames(aliasMaps)) return value;
-    let live = null;
-    if (plan.kind === 'schedulerAssignments' || plan.kind === 'schedulerCrews') {
-      try { live = await loadLiveNames(sql, companyCode); }
-      catch (err) { console.error('[equipment-rename] list read failed (Scheduler renamed by division only):', err.message); }
+    if (hasRenames(aliasMaps)) {
+      let live = null;
+      if (plan.kind === 'schedulerAssignments' || plan.kind === 'schedulerCrews') {
+        try { live = await loadLiveNames(sql, companyCode); }
+        catch (err) { console.error('[equipment-rename] list read failed (Scheduler renamed by division only):', err.message); }
+      }
+      out = translateValueForKey(key, value, aliasMaps, live);
     }
-    return translateValueForKey(key, value, aliasMaps, live);
   } catch (err) {
     console.error('[equipment-rename] save left untranslated:', key, err.message);
-    return value;
+    out = value;
   }
+  if (plan.kind === 'list') {
+    try {
+      const rule = (await loadInstallRules(sql, companyCode))[plan.division];
+      if (rule) out = enforceInstall(out, plan.division, rule);
+    } catch (err) {
+      console.error('[equipment-rename] list saved as sent (install not read):', key, err.message);
+    }
+  }
+  return out;
 }
 
 /** Records naming one machine each in `field`, of one division (daily rows, Trucking tab entries). */
@@ -766,6 +820,414 @@ function translateValueForKey(key, value, aliasMaps, live) {
   return value;
 }
 
+// ── Installing the register as each division's list ────────────────────────
+// Applying the sheet to a division makes the register its equipment list:
+// every machine the sheet puts in that division is on the list, under its new
+// name and at its internal rate; a machine the sheet marks Sold or Retired
+// comes off; and so does each old name the admin retires — a name on the list
+// that no row of the sheet claims, most often a generic "Pickup" or "Lowboy"
+// that several machines were entered under before each had its own. Past
+// records keep the names they were entered under and their own rates (a daily
+// row carries its unit cost), so retiring a name takes it off the pickers and
+// changes nothing that was entered.
+//
+// Which divisions a machine goes on: its home division, every division where
+// the sheet gives it a current name or whose list already carries its new
+// name, and, when it moves between divisions, every job division.
+//
+// Every open page saves its whole list, and a tab open since before the
+// install still holds the old one. So each division's list is kept to its
+// install on every save (enforceInstall, from renameForSave): a register
+// machine missing from what a page sends is put back at the register's rate,
+// and a retired name is taken off. The install a division is kept to is the
+// newest standing (not undone) one that reached it; the names retired are
+// those of every standing install. Entries the register put on carry
+// `register: true`, which Manage Lists shows read-only: the sheet is where
+// they change.
+
+// Register statuses that take a machine out of the fleet (equipment-metrics.js GONE).
+const GONE_STATUS = /^(sold|retired)\b/i;
+
+/** The division a Home Division cell names ("Kiewit Mansio", "Turf"), or null (Dust, Trucking). */
+function homeDivisionKey(text) {
+  const h = normName(text);
+  if (!h) return null;
+  const label = d => normName(DIVISIONS[d].label);
+  const exact = DIVISION_KEYS.find(d => d === h || label(d) === h);
+  if (exact) return exact;
+  const words = h.split(/[^a-z0-9]+/).filter(Boolean);
+  for (const test of [d => words.includes(label(d)), d => words.includes(d)]) {
+    const hits = DIVISION_KEYS.filter(test);
+    if (hits.length === 1) return hits[0];
+  }
+  return null;
+}
+
+const isGone = r => GONE_STATUS.test(String((r && r.status) || ''));
+
+/**
+ * The divisions a register row goes on, of `divisions` (the ones applied).
+ * None for a row with no usable new name, or a machine sold or retired.
+ */
+function installTargets(r, divisions, holding) {
+  if (!r || !r.newName || r.tooLong || isGone(r)) return [];
+  const nk = normName(r.newName);
+  const home = homeDivisionKey(r.homeDivision);
+  return DIVISION_KEYS.filter(d => divisions.includes(d) && (
+    d === home
+    || !!r.current[d]
+    || (r.moves && JOB_DIVISIONS.includes(d))
+    || !!(holding && holding[d] && holding[d].get(nk) && holding[d].get(nk).onList)));
+}
+
+const elName = el => (typeof el === 'string' ? el : (el && typeof el === 'object' && !Array.isArray(el) && typeof el.name === 'string' ? el.name : ''));
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// The rate a list entry carries, as a number, or null.
+function elRate(el) {
+  if (!el || typeof el !== 'object') return null;
+  const v = el.unit_cost != null ? el.unit_cost : el.unitCost;
+  const n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN);
+  return Number.isFinite(n) ? n : null;
+}
+
+// A list entry as the register has it: its name, its rate (when the register
+// gives one), marked. The entry itself when it is already so.
+function registerEl(el, m, d) {
+  const L = DIVISIONS[d];
+  const base = el && typeof el === 'object' && !Array.isArray(el) ? el : null;
+  const rates = L.listRates !== false;
+  const ok = base && base.name === m.name && base.register === true
+    && (!rates || m.rate == null || elRate(base) === m.rate)
+    && (!L.listIds || (typeof base.id === 'string' && base.id) || typeof base.id === 'number');
+  if (ok) return el;
+  const out = base ? { ...base } : {};
+  out.name = m.name;
+  if (rates && m.rate != null) out.unit_cost = m.rate;
+  if (L.listIds && !out.id) out.id = m.id;
+  out.register = true;
+  return out;
+}
+// A register machine the list does not hold yet.
+function newRegisterEl(m, d) {
+  const L = DIVISIONS[d];
+  if (L.listIds) return { id: m.id, name: m.name, register: true };
+  return L.listRates === false ? { name: m.name, register: true } : { name: m.name, unit_cost: m.rate == null ? 0 : m.rate, register: true };
+}
+// An entry the register does not keep: as it is, without the mark.
+function unmarkedEl(el) {
+  if (!el || typeof el !== 'object' || Array.isArray(el) || !('register' in el)) return el;
+  const out = { ...el };
+  delete out.register;
+  return out;
+}
+
+// An id for a register machine on a list of { id, name }, from its VIN or name.
+function registerId(unitKey, taken) {
+  const base = `reg-${String(unitKey).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'unit'}`;
+  let id = base;
+  for (let i = 2; taken.has(id); i++) id = `${base}-${i}`;
+  taken.add(id);
+  return id;
+}
+
+/**
+ * One division's list with the sheet installed. Pure: the caller writes it.
+ *   value    the list blob as stored (null when there is none)
+ *   d        the division
+ *   map      the division's renames (normalised old → new)
+ *   machines Map(normalised name → { name, rate, id }) the register puts on it
+ *   retire   Set of normalised names to take off (after renaming)
+ * Answers { after, changed, record } where record is what the batch keeps:
+ *   installed  [{ name, rate, id? }]  the rule later saves are kept to
+ *   kept       [name]                  names no row claims that the admin
+ *                                       kept on (planInstall fills it in)
+ *   retired    [{ path, name, as, el }] the entries taken off (el as it was)
+ *   added      [name]                   machines the list did not hold
+ *   altered    [{ path, as, was, now }] entries changed in place (renamed,
+ *                                       re-priced, marked), as they were and are
+ */
+function installList(value, d, map, machines, retire) {
+  const L = DIVISIONS[d];
+  const isObj = value && typeof value === 'object' && !Array.isArray(value);
+  const v = isObj ? value : {};
+  const after = { ...v };
+  const record = { installed: [], retired: [], added: [], altered: [] };
+  for (const m of machines.values()) record.installed.push(L.listIds ? { name: m.name, rate: m.rate, id: m.id } : { name: m.name, rate: m.rate });
+  L.listPaths.forEach((p, pi) => {
+    const primary = pi === 0;
+    if (!Array.isArray(v[p]) && !primary) return;
+    const arr = Array.isArray(v[p]) ? v[p] : [];
+    const seen = new Set();
+    const next = [];
+    for (const el of arr) {
+      const name = elName(el);
+      if (!name) { next.push(el); continue; }
+      const as = translateName(name, map);
+      const k = normName(as);
+      const m = machines.get(k);
+      if (!m && retire.has(k)) { record.retired.push({ path: p, name, as, el }); continue; }
+      if (m) {
+        if (seen.has(k)) continue; // the same machine twice (an old name and its new one)
+        seen.add(k);
+      }
+      // The old array turf's earliest lists kept (read only when there is no
+      // `equipment`) is renamed and pruned, and otherwise left in its shape.
+      let now = !primary ? el : m ? registerEl(el, m, d) : unmarkedEl(el);
+      const to = m ? m.name : as;
+      if (elName(now) !== to) now = typeof now === 'string' ? to : { ...now, name: to };
+      if (!sameJson(now, el)) record.altered.push({ path: p, as: elName(now), was: el, now });
+      next.push(now);
+    }
+    if (primary) {
+      for (const [k, m] of machines) {
+        if (seen.has(k)) continue;
+        next.push(newRegisterEl(m, d));
+        record.added.push(m.name);
+      }
+    }
+    if (Array.isArray(v[p]) || next.length) after[p] = next;
+  });
+  return { after, changed: !isObj ? Object.keys(after).length > 0 : !sameJson(after, v), record };
+}
+
+/**
+ * What applying the sheet does to each division's list.
+ *   rows       checkRegister's rows
+ *   divisions  the divisions applied
+ *   holding    readHolding's holding; lists: its listValues
+ *   maps       the renames, cut to the divisions applied
+ *   unclaimed  checkRegister's: names on a list that no row claims
+ *   keep       { div: [names] } those the admin keeps on the list; for a
+ *              division it does not name, those kept the last time (`rules`)
+ *   rules      readHolding's: the install each list is kept to now
+ * Answers { div: { key, hash, before, after, changed, record, shown } }.
+ */
+function planInstall(rows, divisions, holding, lists, maps, unclaimed, keep, rules) {
+  const out = {};
+  const taken = new Set();
+  for (const d of divisions) {
+    const v = lists && lists[d] ? lists[d].value : null;
+    for (const p of DIVISIONS[d].listPaths) for (const el of (v && Array.isArray(v[p]) ? v[p] : [])) if (el && el.id != null) taken.add(String(el.id));
+  }
+  for (const d of divisions) {
+    const L = DIVISIONS[d];
+    const held = (holding && holding[d]) || new Map();
+    const before = lists && lists[d] ? lists[d].value : null;
+    const map = (maps && maps[d]) || {};
+
+    // The machines it carries, and the ids a list of { id, name } knows them by.
+    const ids = new Map();
+    for (const p of L.listPaths) for (const el of (before && Array.isArray(before[p]) ? before[p] : [])) {
+      const n = elName(el);
+      if (n && el && el.id != null) ids.set(normName(translateName(n, map)), el.id);
+    }
+    const machines = new Map();
+    for (const r of rows) {
+      if (!installTargets(r, [d], holding).length) continue;
+      const k = normName(r.newName);
+      if (machines.has(k)) continue; // a duplicate new name: a problem the check reports
+      const rate = r.internalRate != null && Number.isFinite(r.internalRate) && r.internalRate >= 0 && r.internalRate < 1e7
+        ? Math.round(r.internalRate * 10000) / 10000 : null;
+      const m = { name: r.newName, rate, sheetRow: r.sheetRow };
+      if (L.listIds) m.id = ids.get(k) || registerId(r.vin || `name-${k}`, taken);
+      machines.set(k, m);
+    }
+
+    // The names it takes off: those no row claims, but the ones kept, and the
+    // machines sold or retired.
+    const keptBefore = rules && rules[d] && Array.isArray(rules[d].kept) ? rules[d].kept : [];
+    const kept = new Set(((keep && Array.isArray(keep[d]) ? keep[d] : keptBefore) || []).map(normName));
+    const retire = new Set();
+    const offered = [];
+    for (const name of (unclaimed && unclaimed[d]) || []) {
+      const k = normName(name);
+      if (k === INVENTORY_DEFAULT && JOB_DIVISIONS.includes(d)) continue;
+      offered.push(name);
+      if (!kept.has(k)) retire.add(k);
+    }
+    const gone = [];
+    for (const r of rows) {
+      if (!isGone(r) || !r.newName) continue;
+      const k = normName(r.newName);
+      if (machines.has(k)) continue;
+      const on = held.get(k);
+      const from = r.current[d] ? held.get(normName(r.current[d])) : null;
+      if ((on && on.onList) || (from && from.onList)) gone.push(r.newName);
+      retire.add(k);
+    }
+
+    const res = installList(before, d, map, machines, retire);
+    res.record.kept = offered.filter(n => kept.has(normName(n)));
+    const wasOn = new Set();
+    for (const p of L.listPaths) for (const el of (before && Array.isArray(before[p]) ? before[p] : [])) {
+      const n = elName(el);
+      if (n) wasOn.add(normName(translateName(n, map)));
+    }
+    const priced = [];
+    for (const a of res.record.altered) {
+      const from = elRate(a.was), to = elRate(a.now);
+      if (a.now && a.now.register && to != null && from !== to) priced.push({ name: a.as, from, to });
+    }
+    const counts = name => {
+      const e = held.get(normName(name)) || {};
+      return { rows: e.rows || 0, hours: Math.round((e.hours || 0) * 100) / 100, entries: e.entries || 0, jobs: e.jobs || 0, planned: (e.planned || 0) + (e.booked || 0), other: e.other || 0 };
+    };
+    out[d] = {
+      key: L.listKey,
+      hash: lists && lists[d] ? lists[d].hash : null,
+      before,
+      after: res.after,
+      changed: res.changed,
+      record: res.record,
+      shown: {
+        label: L.label,
+        changes: res.changed,
+        machines: machines.size,
+        added: res.record.added,
+        unpriced: [...machines.values()].filter(m => m.rate == null && L.listRates !== false).map(m => m.name),
+        rates: priced,
+        offered: offered.map(name => ({ name, kept: kept.has(normName(name)), ...counts(name) })),
+        gone,
+        alreadyOn: [...machines.keys()].filter(k => wasOn.has(k)).length,
+      },
+    };
+  }
+  return out;
+}
+
+/**
+ * The rule each division's list is kept to, from the `lists` of the standing
+ * renames, oldest first: { div: { installed: [{ name, rate, id }], retired:
+ * Set, kept: [names] } } — the newest install's machines and kept names, and
+ * every standing install's retired names but those it puts back on.
+ */
+function rulesFromBatches(listsInOrder) {
+  const rules = {};
+  for (const lists of listsInOrder || []) {
+    if (!lists || typeof lists !== 'object') continue;
+    for (const d of DIVISION_KEYS) {
+      const rec = lists[d];
+      if (!rec || !Array.isArray(rec.installed)) continue;
+      const rule = rules[d] || (rules[d] = { installed: [], retired: new Set(), kept: [] });
+      rule.installed = rec.installed.filter(m => m && typeof m.name === 'string' && m.name);
+      rule.kept = Array.isArray(rec.kept) ? rec.kept.filter(n => typeof n === 'string') : [];
+      for (const x of Array.isArray(rec.retired) ? rec.retired : []) {
+        if (x && typeof x.name === 'string') rule.retired.add(normName(x.name));
+        if (x && typeof x.as === 'string') rule.retired.add(normName(x.as));
+      }
+    }
+  }
+  for (const d of Object.keys(rules)) for (const m of rules[d].installed) rules[d].retired.delete(normName(m.name));
+  return rules;
+}
+
+async function loadInstallRules(sql, companyCode) {
+  const rows = await sql`
+    SELECT lists FROM equipment_rename_batches
+    WHERE  company_code = ${companyCode} AND kind = 'rename' AND undone_by IS NULL AND lists IS NOT NULL
+    ORDER  BY id`;
+  return rulesFromBatches(rows.map(r => r.lists));
+}
+
+/**
+ * A saved list (a whole blob, or a PATCH's fields) kept to its division's
+ * install: retired names off, register machines on, at the register's rates
+ * and marked; the mark off anything else. Only the arrays the value holds are
+ * touched, and missing machines go back on the first (`equipment`). Returns
+ * the value itself when nothing changed.
+ */
+function enforceInstall(value, d, rule) {
+  if (!rule || !DIVISIONS[d] || !value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const machines = new Map();
+  for (const m of rule.installed) {
+    const k = normName(m.name);
+    if (k && !machines.has(k)) machines.set(k, { name: m.name, rate: m.rate == null || !Number.isFinite(Number(m.rate)) ? null : Number(m.rate), id: m.id });
+  }
+  let out = value;
+  DIVISIONS[d].listPaths.forEach((p, pi) => {
+    if (!Array.isArray(value[p])) return;
+    const arr = value[p];
+    const seen = new Set();
+    const next = [];
+    let changed = false;
+    for (const el of arr) {
+      const name = elName(el);
+      if (!name) { next.push(el); continue; }
+      const k = normName(name);
+      const m = machines.get(k);
+      if (!m && rule.retired.has(k)) { changed = true; continue; }
+      if (m) {
+        if (seen.has(k)) { changed = true; continue; }
+        seen.add(k);
+      }
+      const now = pi > 0 ? el : m ? registerEl(el, m, d) : unmarkedEl(el);
+      if (now !== el) changed = true;
+      next.push(now);
+    }
+    if (pi === 0) {
+      for (const [k, m] of machines) {
+        if (seen.has(k)) continue;
+        next.push(newRegisterEl(m.id || !DIVISIONS[d].listIds ? m : { ...m, id: `reg-${k.replace(/[^a-z0-9]+/g, '-')}` }, d));
+        changed = true;
+      }
+    }
+    if (changed) {
+      if (out === value) out = { ...value };
+      out[p] = next;
+    }
+  });
+  return out;
+}
+
+/**
+ * One division's list with an install taken back, from the list as it stands
+ * now (edits made since are kept): the machines it added off, the entries it
+ * changed as they were, the rest renamed back, and the entries it took off
+ * put back. `record` is the install's (installList), `inv` the division's
+ * map turned around (invertMaps). Answers { after, changed }.
+ */
+function uninstallList(value, d, record, inv) {
+  const L = DIVISIONS[d];
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !record) return { after: value, changed: false };
+  const added = new Set((record.added || []).map(normName));
+  const altered = new Map();
+  for (const a of record.altered || []) if (a && typeof a.as === 'string') altered.set(`${a.path}|${normName(a.as)}`, a);
+  const after = { ...value };
+  for (const p of L.listPaths) {
+    const retired = (record.retired || []).filter(x => x && x.path === p);
+    if (!Array.isArray(value[p]) && !retired.length) continue;
+    const arr = Array.isArray(value[p]) ? value[p] : [];
+    const seen = new Set();
+    const next = [];
+    for (const el of arr) {
+      const name = elName(el);
+      if (!name) { next.push(el); continue; }
+      const k = normName(name);
+      const a = altered.get(`${p}|${k}`);
+      if (!a && added.has(k)) continue;
+      let now;
+      if (a) now = a.was;
+      else {
+        const back = translateName(name, inv);
+        now = back === name ? el : (typeof el === 'string' ? back : { ...el, name: back });
+      }
+      const nk = normName(elName(now));
+      if (nk && seen.has(nk)) continue;
+      if (nk) seen.add(nk);
+      next.push(now);
+    }
+    for (const x of retired) {
+      const k = normName(elName(x.el));
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      next.push(x.el);
+    }
+    after[p] = next;
+  }
+  return { after, changed: !sameJson(after, value) };
+}
+
 // ── What the company holds ──────────────────────────────────────────────────
 
 const scoped = (co, key) => `${co}:${key}`;
@@ -785,11 +1247,15 @@ const asObj = e => `(CASE WHEN jsonb_typeof(${e}) = 'object' THEN ${e} ELSE '{}'
 async function readHolding(sql, co) {
   const holding = emptyHolding();
 
-  // The lists.
+  // The lists, kept whole (`listValues`) for the install, with a hash of
+  // each as stored: the install writes a list only over the value it read.
   const listKeys = DIVISION_KEYS.map(d => scoped(co, DIVISIONS[d].listKey));
-  const lists = await sql`SELECT key, value FROM app_data WHERE key = ANY(${listKeys})`;
+  const lists = await sql`SELECT key, value, md5(value::text) AS h FROM app_data WHERE key = ANY(${listKeys})`;
+  const listValues = {};
+  for (const d of DIVISION_KEYS) listValues[d] = { value: null, hash: null };
   for (const row of lists) {
     const d = DIVISION_KEYS.find(x => scoped(co, DIVISIONS[x].listKey) === row.key);
+    listValues[d] = { value: row.value, hash: row.h };
     const v = row.value && typeof row.value === 'object' && !Array.isArray(row.value) ? row.value : {};
     for (const p of DIVISIONS[d].listPaths) {
       for (const el of Array.isArray(v[p]) ? v[p] : []) {
@@ -891,7 +1357,20 @@ async function readHolding(sql, co) {
 
   const lastBatch = await sql`SELECT MAX(id)::text AS id FROM equipment_rename_batches WHERE company_code = ${co}`;
 
-  return { holding, aliased, fuelTrucks, lastBatchId: lastBatch[0] && lastBatch[0].id != null ? String(lastBatch[0].id) : null };
+  // The register's machines by VIN, under the name each was last given.
+  const units = await sql`SELECT unit_key, name FROM equipment_units WHERE company_code = ${co} AND vin IS NOT NULL`;
+  const unitNames = new Map(units.map(u => [String(u.unit_key), String(u.name)]));
+
+  // The install each division's list is kept to now.
+  const rules = rulesFromBatches((await sql`
+    SELECT lists FROM equipment_rename_batches
+    WHERE  company_code = ${co} AND kind = 'rename' AND undone_by IS NULL AND lists IS NOT NULL
+    ORDER  BY id`).map(r => r.lists));
+
+  return {
+    holding, aliased, fuelTrucks, listValues, unitNames, rules,
+    lastBatchId: lastBatch[0] && lastBatch[0].id != null ? String(lastBatch[0].id) : null,
+  };
 }
 
 /**
@@ -1122,6 +1601,141 @@ function schedulerStatements(co, maps, held) {
   return out;
 }
 
+// A division's list written whole, as the install (or its undo) worked it
+// out, over the value it was worked out from: `hash` is md5 of the stored
+// text when it was read (null: there was none). A save that landed in between
+// stops the whole pass, to be checked again.
+function listWriteStatements(co, d, w) {
+  const key = scoped(co, DIVISIONS[d].listKey);
+  const changedSince = refuse('a list changed since it was checked');
+  const out = [{
+    label: `${d}.list.backup`,
+    text: `
+      INSERT INTO equipment_rename_backup (batch_id, company_code, source, row_key, before)
+      SELECT ${BATCH_ID}, $2::text, 'app_data', a.key, a.value FROM app_data a WHERE a.key = $1
+      ON CONFLICT (batch_id, source, row_key) DO NOTHING`,
+    params: [key, co],
+  }];
+  out.push(w.hash == null ? {
+    label: `${d}.list`,
+    text: `
+      WITH u AS (INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
+                 ON CONFLICT (key) DO NOTHING RETURNING 1)
+      SELECT CASE WHEN COUNT(*) = 1 THEN 1 ELSE ${changedSince} END AS n FROM u`,
+    params: [key, JSON.stringify(w.after)],
+  } : {
+    label: `${d}.list`,
+    text: `
+      WITH u AS (UPDATE app_data SET value = $2::jsonb, updated_at = NOW()
+                 WHERE key = $1 AND md5(value::text) = $3 RETURNING 1)
+      SELECT CASE WHEN COUNT(*) = 1 THEN 1 ELSE ${changedSince} END AS n FROM u`,
+    params: [key, JSON.stringify(w.after), w.hash],
+  });
+  return out;
+}
+
+// The tables that mirror a list, made to follow the list just written, as a
+// save of it would (sync-normalized.js): Turf's equipment_list, which the
+// Timesheet picker reads (syncLists), and quarry_equipment (syncQuarryLists).
+// Every row is copied first.
+function mirrorStatements(co, d, after) {
+  const v = after && typeof after === 'object' && !Array.isArray(after) ? after : {};
+  if (d === 'turf') {
+    const arr = Array.isArray(v.equipment) ? v.equipment : (Array.isArray(v.equipmentList) ? v.equipmentList : []);
+    const items = [];
+    const seen = new Set();
+    arr.forEach((el, i) => {
+      const name = elName(el);
+      if (!name || seen.has(name)) return;
+      seen.add(name);
+      const uc = elRate(el);
+      items.push({ name, uc: uc == null ? 0 : uc, ord: i });
+    });
+    const out = [{
+      label: 'turf.equipment_list.backup',
+      text: `
+        INSERT INTO equipment_rename_backup (batch_id, company_code, source, row_key, before)
+        SELECT ${BATCH_ID}, $1::text, 'equipment_list', l.id::text,
+               jsonb_build_object('name', l.name, 'active', l.active, 'unit_cost', l.unit_cost, 'sort_order', l.sort_order)
+        FROM   equipment_list l WHERE l.company_code = $1
+        ON CONFLICT (batch_id, source, row_key) DO NOTHING`,
+      params: [co],
+    }];
+    if (!items.length) return out;
+    if (Array.isArray(v.equipment)) {
+      out.push({
+        label: 'turf.equipment_list.off',
+        text: `
+          WITH u AS (UPDATE equipment_list SET active = FALSE, updated_at = NOW()
+                     WHERE company_code = $1 AND active AND NOT (name = ANY($2::text[])) RETURNING 1)
+          SELECT COUNT(*)::int AS n FROM u`,
+        params: [co, items.map(x => x.name)],
+      });
+    }
+    out.push({
+      label: 'turf.equipment_list.on',
+      text: `
+        WITH s AS (SELECT * FROM jsonb_to_recordset($2::jsonb) AS x(name text, uc numeric, ord int)),
+        u AS (
+          INSERT INTO equipment_list (company_code, name, unit_cost, sort_order, active, updated_at)
+          SELECT $1, name, uc, ord, TRUE, NOW() FROM s
+          ON CONFLICT (company_code, name) WHERE company_code IS NOT NULL DO UPDATE SET
+            unit_cost = EXCLUDED.unit_cost, sort_order = EXCLUDED.sort_order, active = TRUE, updated_at = NOW()
+          WHERE equipment_list.unit_cost IS DISTINCT FROM EXCLUDED.unit_cost
+             OR equipment_list.sort_order IS DISTINCT FROM EXCLUDED.sort_order
+             OR NOT equipment_list.active
+          RETURNING 1)
+        SELECT COUNT(*)::int AS n FROM u`,
+      params: [co, JSON.stringify(items)],
+    });
+    return out;
+  }
+  if (DIVISIONS[d] && DIVISIONS[d].listIds && d === 'quarry') {
+    const items = [];
+    const seen = new Set();
+    (Array.isArray(v.equipment) ? v.equipment : []).forEach((el, i) => {
+      if (!el || typeof el !== 'object' || el.id == null || el.id === '' || !elName(el)) return;
+      const id = String(el.id);
+      if (seen.has(id)) return;
+      seen.add(id);
+      items.push({ id, name: elName(el), ord: i });
+    });
+    const out = [{
+      label: 'quarry.equipment_table.backup',
+      text: `
+        INSERT INTO equipment_rename_backup (batch_id, company_code, source, row_key, before)
+        SELECT ${BATCH_ID}, $1::text, 'quarry_equipment', q.id,
+               jsonb_build_object('id', q.id, 'name', q.name, 'sort_order', q.sort_order)
+        FROM   quarry_equipment q WHERE q.company_code = $1
+        ON CONFLICT (batch_id, source, row_key) DO NOTHING`,
+      params: [co],
+    }];
+    if (!items.length) return out;
+    out.push({
+      label: 'quarry.equipment_table.off',
+      text: `
+        WITH u AS (DELETE FROM quarry_equipment WHERE company_code = $1 AND id <> ALL($2::text[]) RETURNING 1)
+        SELECT COUNT(*)::int AS n FROM u`,
+      params: [co, items.map(x => x.id)],
+    });
+    out.push({
+      label: 'quarry.equipment_table.on',
+      text: `
+        WITH s AS (SELECT * FROM jsonb_to_recordset($2::jsonb) AS x(id text, name text, ord int)),
+        u AS (
+          INSERT INTO quarry_equipment (id, company_code, name, sort_order, updated_at)
+          SELECT id, $1, name, ord, NOW() FROM s
+          ON CONFLICT (company_code, id) DO UPDATE SET name = EXCLUDED.name, sort_order = EXCLUDED.sort_order, updated_at = NOW()
+          WHERE quarry_equipment.name IS DISTINCT FROM EXCLUDED.name OR quarry_equipment.sort_order IS DISTINCT FROM EXCLUDED.sort_order
+          RETURNING 1)
+        SELECT COUNT(*)::int AS n FROM u`,
+      params: [co, JSON.stringify(items)],
+    });
+    return out;
+  }
+  return [];
+}
+
 /**
  * Every statement of one rename, in order. `maps` is checkRegister's, cut to
  * the divisions being renamed (mapsFor); opts:
@@ -1135,6 +1749,12 @@ function schedulerStatements(co, maps, held) {
  *   now                 the stamp open job pages see
  *   held                what each division held before (heldForScheduler),
  *                       for the Scheduler (schedulerMaps)
+ *   listWrites          { div: { hash, after, changed } } each division's list
+ *                       as the install (or its undo) worked it out; written
+ *                       whole in place of renaming it, with the tables that
+ *                       mirror it
+ *   listRecords         { div: installList's record } kept with the batch: the
+ *                       rule later saves of each list are kept to
  * The statement labelled 'batch' answers the new batch's id.
  */
 function buildApplyStatements(co, maps, opts) {
@@ -1154,19 +1774,29 @@ function buildApplyStatements(co, maps, opts) {
   });
   stmts.push({
     label: 'batch',
-    text: `INSERT INTO equipment_rename_batches (company_code, kind, divisions, maps, originals, undoes, applied_by)
-           VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6::bigint, $7) RETURNING id::text AS n`,
+    text: `INSERT INTO equipment_rename_batches (company_code, kind, divisions, maps, originals, undoes, applied_by, lists)
+           VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6::bigint, $7, $8::jsonb) RETURNING id::text AS n`,
     params: [co, o.kind || 'rename', JSON.stringify(o.divisions || DIVISION_KEYS.filter(has)),
              JSON.stringify(maps), JSON.stringify(o.originals || {}),
-             o.undoes == null ? null : String(o.undoes), o.appliedBy || null],
+             o.undoes == null ? null : String(o.undoes), o.appliedBy || null,
+             o.listRecords && Object.keys(o.listRecords).length ? JSON.stringify(o.listRecords) : null],
   });
+
+  // The lists the install reaches, written whole, and what mirrors them.
+  const writes = o.listWrites || {};
+  const installed = d => Object.prototype.hasOwnProperty.call(writes, d);
+  for (const d of DIVISION_KEYS) {
+    if (!installed(d)) continue;
+    if (writes[d].changed) stmts.push(...listWriteStatements(co, d, writes[d]));
+    stmts.push(...mirrorStatements(co, d, writes[d].after));
+  }
 
   for (const d of JOB_DIVISIONS) {
     if (!has(d)) continue;
     const L = DIVISIONS[d];
-    for (const p of L.listPaths) stmts.push(...blobStatements(co, `${d}.list.${p}`, scoped(co, L.listKey), p, maps[d]));
+    if (!installed(d)) for (const p of L.listPaths) stmts.push(...blobStatements(co, `${d}.list.${p}`, scoped(co, L.listKey), p, maps[d]));
 
-    if (d === 'turf') {
+    if (d === 'turf' && !installed(d)) {
       // The Timesheet picker reads turf's machines from equipment_list. The
       // old names go off it and the new ones come on, priced from the list
       // just renamed. Names, not ids: nothing keeps an equipment_list id.
@@ -1205,6 +1835,8 @@ function buildApplyStatements(co, maps, opts) {
           SELECT COUNT(*)::int AS n FROM u`,
         params: [co, scoped(co, L.listKey), Object.values(maps[d]).map(normName)],
       });
+    }
+    if (d === 'turf') {
       // The projects mirror holds Turf's jobs only (syncProjects).
       stmts.push(...placeStatements(co, {
         label: 'turf.projects', table: 'projects', alias: 'p', source: 'projects.assigned_equipment',
@@ -1288,14 +1920,16 @@ function buildApplyStatements(co, maps, opts) {
   }
 
   if (has('quarry')) {
-    stmts.push(...blobStatements(co, 'quarry.list.equipment', scoped(co, DIVISIONS.quarry.listKey), 'equipment', maps.quarry));
-    stmts.push(...placeStatements(co, {
-      label: 'quarry.equipment_table', table: 'quarry_equipment', alias: 'q', source: 'quarry_equipment.name',
-      rowKey: 'q.id', before: `jsonb_build_object('name', q.name)`,
-      set: 'name = m.v, updated_at = NOW()',
-      where: `q.company_code = $1 AND ${N('q.name')} = m.k`,
-      withMap: true, mapParam: '$2', params: [co, mapJson('quarry')],
-    }));
+    if (!installed('quarry')) {
+      stmts.push(...blobStatements(co, 'quarry.list.equipment', scoped(co, DIVISIONS.quarry.listKey), 'equipment', maps.quarry));
+      stmts.push(...placeStatements(co, {
+        label: 'quarry.equipment_table', table: 'quarry_equipment', alias: 'q', source: 'quarry_equipment.name',
+        rowKey: 'q.id', before: `jsonb_build_object('name', q.name)`,
+        set: 'name = m.v, updated_at = NOW()',
+        where: `q.company_code = $1 AND ${N('q.name')} = m.k`,
+        withMap: true, mapParam: '$2', params: [co, mapJson('quarry')],
+      }));
+    }
     stmts.push(...blobStatements(co, 'quarry.days', scoped(co, 'fct_quarry_daily'), null, maps.quarry,
       { objectsOnly: true, field: 'equipmentName' }));
     stmts.push(...placeStatements(co, {
@@ -1333,17 +1967,17 @@ function buildApplyStatements(co, maps, opts) {
             home_division text, moves_between_divisions boolean, status text, ownership text,
             internal_rate numeric, annual_payment numeric, annual_depreciation numeric,
             annual_insurance numeric, annual_registration numeric, annual_other numeric,
-            in_service_date text, purchase_price numeric, fuel_truck_number text,
+            in_service_date text, purchase_price numeric, odometer_miles numeric, fuel_truck_number text,
             app_names jsonb, notes text)),
         u AS (
           INSERT INTO equipment_units (company_code, unit_key, name, vin, make, model, type, model_year,
                  home_division, moves_between_divisions, status, ownership, internal_rate,
                  annual_payment, annual_depreciation, annual_insurance, annual_registration, annual_other,
-                 in_service_date, purchase_price, fuel_truck_number, app_names, notes, updated_by, updated_at)
+                 in_service_date, purchase_price, odometer_miles, fuel_truck_number, app_names, notes, updated_by, updated_at)
           SELECT $1, unit_key, name, vin, make, model, type, model_year, home_division,
                  COALESCE(moves_between_divisions, FALSE), status, ownership, internal_rate,
                  annual_payment, annual_depreciation, annual_insurance, annual_registration, annual_other,
-                 in_service_date, purchase_price, fuel_truck_number, COALESCE(app_names, '{}'::jsonb), notes, $3, NOW()
+                 in_service_date, purchase_price, odometer_miles, fuel_truck_number, COALESCE(app_names, '{}'::jsonb), notes, $3, NOW()
           FROM s
           ON CONFLICT (company_code, unit_key) DO UPDATE SET
             name = EXCLUDED.name, vin = EXCLUDED.vin, make = EXCLUDED.make, model = EXCLUDED.model,
@@ -1353,7 +1987,8 @@ function buildApplyStatements(co, maps, opts) {
             annual_payment = EXCLUDED.annual_payment, annual_depreciation = EXCLUDED.annual_depreciation,
             annual_insurance = EXCLUDED.annual_insurance, annual_registration = EXCLUDED.annual_registration,
             annual_other = EXCLUDED.annual_other, in_service_date = EXCLUDED.in_service_date,
-            purchase_price = EXCLUDED.purchase_price, fuel_truck_number = EXCLUDED.fuel_truck_number,
+            purchase_price = EXCLUDED.purchase_price, odometer_miles = EXCLUDED.odometer_miles,
+            fuel_truck_number = EXCLUDED.fuel_truck_number,
             app_names = equipment_units.app_names || EXCLUDED.app_names, notes = EXCLUDED.notes,
             updated_by = EXCLUDED.updated_by, updated_at = NOW()
           RETURNING 1)
@@ -1462,6 +2097,8 @@ function unitsFromRows(rows) {
       annual_depreciation: money(r.annualDepreciation), annual_insurance: money(r.annualInsurance),
       annual_registration: money(r.annualRegistration), annual_other: money(r.annualOther),
       in_service_date: r.inServiceDate || null, purchase_price: money(r.purchasePrice),
+      odometer_miles: r.odometerMiles != null && Number.isFinite(r.odometerMiles) && r.odometerMiles >= 0 && r.odometerMiles < 1e9
+        ? Math.round(r.odometerMiles * 10) / 10 : null,
       fuel_truck_number: r.fuelTruck || null, app_names: { ...r.current }, notes: r.notes || null,
     });
   }
@@ -1488,4 +2125,6 @@ module.exports = {
   loadAliasMaps, loadLiveNames, aliasPlanForKey, translateValueForKey,
   renameForSave, renameRecords, renameEntry, renameSplitRows,
   readHolding, checkFuelTrucks, buildApplyStatements, unitsFromRows, originalsFromRows,
+  GONE_STATUS, homeDivisionKey, installTargets, installList, planInstall, rulesFromBatches, loadInstallRules,
+  enforceInstall, uninstallList,
 };

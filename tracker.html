@@ -1551,6 +1551,12 @@
       transition: color 0.15s;
     }
     .list-item .remove-item:hover { color: var(--red); }
+    /* A machine from the equipment register: named and priced in the sheet. */
+    .list-item-register .list-item-name { flex: 1; font-size: 13px; color: var(--text); }
+    .list-item-register .list-item-cost { flex: 0 0 100px; text-align: right; font-size: 13px; color: #86efac; }
+    .list-item-tag { font-size: 0.62rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
+      border: 1px solid var(--border); border-radius: 3px; padding: 0 0.3rem; white-space: nowrap; }
+    .list-register-note { font-size: 0.75rem; color: var(--muted); margin-bottom: 0.4rem; }
     .list-item select {
       background: transparent; border: none; outline: none;
       color: var(--text); font-size: 13px; font-family: inherit;
@@ -29337,12 +29343,35 @@ function renderAllListPanels() {
       lists.job_classes.map(jc => `<option value="${esc(jc)}" ${jc === cur ? 'selected' : ''}>${esc(jc)}</option>`).join('');
   }
 
-  // Equipment (name + unit cost)
+  // Equipment (name + unit cost). A machine from the equipment register
+  // (register: true) is named and priced in the register sheet and comes
+  // onto this list from the Rename Equipment page; the server keeps it to the
+  // sheet on every save, so it is shown here, not offered to edit.
   const eqContainer = document.getElementById('items-equipment');
   eqContainer.innerHTML = '';
+  const _eqTxt = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  if (lists.equipment.some(item => item && item.register)) {
+    const note = document.createElement('div');
+    note.className = 'list-register-note';
+    note.textContent = 'Machines tagged Register come from the equipment register. Change their names and rates in the register sheet, then load it on the Rename Equipment page.';
+    eqContainer.appendChild(note);
+  }
   lists.equipment.forEach((item, idx) => {
     const div = document.createElement('div');
     div.className = 'list-item';
+    if (item && item.register) {
+      const cost = item.unit_cost === '' || item.unit_cost == null || !isFinite(Number(item.unit_cost)) ? '—' : Number(item.unit_cost).toFixed(2);
+      div.className = 'list-item list-item-register';
+      div.title = 'From the equipment register: change it in the register sheet.';
+      div.innerHTML = `
+      <span class="list-item-name">${_eqTxt(item.name)}</span>
+      <span class="list-item-label">Cost:</span>
+      <span class="list-item-cost">${_eqTxt(cost)}</span>
+      <span class="list-item-tag">Register</span>
+    `;
+      eqContainer.appendChild(div);
+      return;
+    }
     div.innerHTML = `
       <input type="text"   value="${esc(item.name)}"      data-key="equipment" data-idx="${idx}" data-field="name"      placeholder="Equipment name" />
       <span class="list-item-label">Cost:</span>

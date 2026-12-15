@@ -5,9 +5,11 @@
  * Users tab's rule — and only in divisions they can open.
  *
  *   GET                       → { ok, divisions, later, lastBatchId, undoable, history, aliases }
- *   POST { action:'preview', rows, divisions }
+ *                               (each history entry's `lists`: per division,
+ *                               how many machines it installed, added, took off)
+ *   POST { action:'preview', rows, divisions, keep }
  *                             → what the rename would do, and what stops it
- *   POST { action:'apply',   rows, divisions, expectLastBatchId }
+ *   POST { action:'apply',   rows, divisions, keep, expectLastBatchId }
  *                             → the rename, in one transaction
  *   POST { action:'undo',    batchId }
  *                             → a rename renamed back: the newest one still
@@ -20,6 +22,12 @@
  * sheet waits. `expectLastBatchId` is the preview's `lastBatchId`: a rename
  * applies only over the state its preview was checked against, so two admins
  * renaming at once cannot cross.
+ *
+ * Applying the sheet to a division also installs it as the division's
+ * equipment list (planInstall in the library): its machines go on, at their
+ * internal rates, machines sold or retired come off, and so does each name on
+ * the list that no row claims, unless `keep` ({ division: [names] }) keeps it.
+ * Later saves of the list are kept to it; undo takes it back.
  *
  * Apply re-reads and re-checks everything itself; nothing the preview said is
  * trusted. Its answer counts what each place had renamed. Nothing is changed
@@ -70,7 +78,7 @@ function describe(chk, holding, divisions, maps) {
       const e = holding[d].get(ok) || {};
       const changes = Object.prototype.hasOwnProperty.call(maps[d] || {}, ok);
       const item = {
-        division: d, label: R.DIVISIONS[d].label, from: r.current[d], changes,
+        division: d, label: R.DIVISIONS[d].label, from: r.current[d], changes, carried: !!(r.carried && r.carried[d]), already: !!(r.already && r.already[d]),
         onList: !!e.onList, rows: e.rows || 0, hours: round(e.hours || 0), entries: e.entries || 0,
         jobs: e.jobs || 0, planned: (e.planned || 0) + (e.booked || 0), other: e.other || 0,
       };
@@ -81,18 +89,49 @@ function describe(chk, holding, divisions, maps) {
         for (const f of ['rows', 'hours', 'entries', 'jobs', 'planned', 'other']) t[f] += item[f];
       }
     }
-    return { sheetRow: r.sheetRow, newName: r.newName, vin: r.vin, renames };
+    const on = R.installTargets(r, divisions, holding);
+    return {
+      sheetRow: r.sheetRow, newName: r.newName, vin: r.vin, renames,
+      goesOn: on.map(d => R.DIVISIONS[d].label), gone: R.GONE_STATUS.test(r.status || ''),
+      goesLater: R.installTargets(r, R.DIVISION_KEYS.filter(d => !divisions.includes(d)), holding).map(d => R.DIVISIONS[d].label),
+      odometer: r.odometerMiles != null ? r.odometerMiles : null,
+    };
   });
   for (const d of divisions) totals[d].hours = round(totals[d].hours);
   return { rows, totals };
+}
+
+// The names the admin keeps on each list: { division: [names] }, cleaned.
+function keepFrom(body) {
+  const out = {};
+  const k = body && body.keep && typeof body.keep === 'object' && !Array.isArray(body.keep) ? body.keep : {};
+  for (const d of R.DIVISION_KEYS) {
+    if (!Array.isArray(k[d])) continue;
+    out[d] = k[d].filter(n => typeof n === 'string' && n.trim()).slice(0, 5000).map(n => n.slice(0, 255));
+  }
+  return out;
+}
+
+// Where the sheet's machines go, said: those that go on no list (a home
+// division this page does not reach, Dust or Trucking), and those that go
+// only on divisions not applied this time.
+function placement(rows, chosen, holding) {
+  const nowhere = [], later = [];
+  for (const r of rows) {
+    if (!r.newName || r.tooLong || R.GONE_STATUS.test(r.status || '')) continue;
+    if (R.installTargets(r, chosen, holding).length) continue;
+    const any = R.installTargets(r, R.DIVISION_KEYS, holding);
+    (any.length ? later : nowhere).push({ row: r.sheetRow, name: r.newName, home: r.homeDivision || '', divisions: any.map(d => R.DIVISIONS[d].label) });
+  }
+  return { nowhere, later };
 }
 
 // Read, check and plan a rename. Shared by preview and apply, so apply runs
 // exactly what a preview of the same sheet would have shown.
 async function plan(sql, co, body, payload) {
   const { chosen, refused } = chosenDivisions(body, payload);
-  const { holding, aliased, fuelTrucks, lastBatchId } = await R.readHolding(sql, co);
-  const chk = R.checkRegister(body.rows, holding);
+  const { holding, aliased, fuelTrucks, lastBatchId, listValues, unitNames, rules } = await R.readHolding(sql, co);
+  const chk = R.checkRegister(body.rows, holding, { unitNames });
   const fuel = R.checkFuelTrucks(chk.rows, fuelTrucks);
   const maps = R.mapsFor(chk.maps, chosen);
   const problems = R.messagesFor(chk.problems, chosen);
@@ -103,7 +142,9 @@ async function plan(sql, co, body, payload) {
   for (const d of chosen) if (chk.unclaimed[d]) unclaimed[d] = chk.unclaimed[d];
   const units = R.unitsFromRows(chk.rows);
   const shown = describe(chk, holding, chosen, maps);
-  return { chosen, chk, maps, problems, warnings, unclaimed, units, fuel, lastBatchId, shown, held: R.heldForScheduler(holding, aliased) };
+  const install = R.planInstall(chk.rows, chosen, holding, listValues, maps, chk.unclaimed, keepFrom(body), rules);
+  const placed = placement(chk.rows, chosen, holding);
+  return { chosen, chk, maps, problems, warnings, unclaimed, units, fuel, lastBatchId, shown, install, placed, held: R.heldForScheduler(holding, aliased) };
 }
 
 // Run the statements as one transaction; answer the batch id and the counts.
@@ -137,6 +178,9 @@ function failure(res, err) {
   if (/already undone/.test(msg)) {
     return res.status(409).json({ ok: false, stale: true, error: 'That rename was already undone.' });
   }
+  if (/a list changed since it was checked/.test(msg)) {
+    return res.status(409).json({ ok: false, stale: true, error: 'Someone saved an equipment list while this ran, so nothing was changed. Check the sheet again before applying it.' });
+  }
   console.error('[equipment-rename]', msg);
   return res.status(500).json({ ok: false, error: `Nothing was changed: ${msg}` });
 }
@@ -158,9 +202,14 @@ module.exports = async (req, res) => {
     try {
       const batches = await sql`
         SELECT id::text AS id, kind, divisions, maps, counts, undoes::text AS undoes, undone_by::text AS undone_by,
-               applied_by, applied_at
+               applied_by, applied_at,
+               (SELECT jsonb_object_agg(l.k, jsonb_build_object(
+                         'installed', jsonb_array_length(COALESCE(l.v -> 'installed', '[]'::jsonb)),
+                         'added', jsonb_array_length(COALESCE(l.v -> 'added', '[]'::jsonb)),
+                         'retired', jsonb_array_length(COALESCE(l.v -> 'retired', '[]'::jsonb))))
+                FROM jsonb_each(CASE WHEN jsonb_typeof(lists) = 'object' THEN lists ELSE '{}'::jsonb END) AS l(k, v)) AS listed
         FROM   equipment_rename_batches WHERE company_code = ${co}
-        ORDER  BY id DESC LIMIT ${HISTORY}
+        ORDER  BY equipment_rename_batches.id DESC LIMIT ${HISTORY}
       `;
       const aliases = await sql`
         SELECT division, COUNT(*)::int AS n FROM equipment_aliases WHERE company_code = ${co} GROUP BY division
@@ -169,12 +218,13 @@ module.exports = async (req, res) => {
       const undoable = await sql`
         SELECT id::text AS id FROM equipment_rename_batches
         WHERE  company_code = ${co} AND kind = 'rename' AND undone_by IS NULL
-        ORDER  BY id DESC LIMIT 1
+        ORDER  BY equipment_rename_batches.id DESC LIMIT 1
       `;
       const history = batches.map(b => ({
         id: b.id, kind: b.kind, divisions: b.divisions || [], appliedBy: b.applied_by, appliedAt: b.applied_at,
         undoes: b.undoes, undoneBy: b.undone_by, counts: b.counts || {},
         renamed: Object.fromEntries(Object.entries(b.maps || {}).map(([d, m]) => [d, Object.keys(m || {}).length])),
+        lists: b.listed || {},
       }));
       return res.json({
         ok: true,
@@ -211,9 +261,13 @@ module.exports = async (req, res) => {
       unclaimed: p.unclaimed,
       rows: p.shown.rows,
       totals: p.shown.totals,
+      lists: Object.fromEntries(Object.entries(p.install).map(([d, x]) => [d, x.shown])),
+      nowhere: p.placed.nowhere,
+      notThisTime: p.placed.later,
       machines: p.units.length,
       fuelVins: p.fuel.fills.length,
-      canApply: p.problems.length === 0 && (R.hasRenames(p.maps) || p.units.length > 0),
+      canApply: p.problems.length === 0
+        && (R.hasRenames(p.maps) || p.units.length > 0 || Object.values(p.install).some(x => x.changed)),
     };
     if (action === 'preview') return res.json(answer);
 
@@ -237,6 +291,8 @@ module.exports = async (req, res) => {
       fuelFills: p.fuel.fills,
       held: p.held,
       now: Date.now(),
+      listWrites: Object.fromEntries(Object.entries(p.install).map(([d, x]) => [d, { hash: x.hash, after: x.after, changed: x.changed }])),
+      listRecords: Object.fromEntries(Object.entries(p.install).map(([d, x]) => [d, x.record])),
     });
     try {
       const { batchId, counts } = await run(sql, stmts);
@@ -253,7 +309,7 @@ module.exports = async (req, res) => {
       // Renames come off newest first: the one undone is the newest rename
       // still standing (any newer one was undone already).
       const rows = await sql`
-        SELECT id::text AS id, kind, divisions, maps, originals, undone_by::text AS undone_by,
+        SELECT id::text AS id, kind, divisions, maps, originals, lists, undone_by::text AS undone_by,
                (SELECT MAX(id)::text FROM equipment_rename_batches WHERE company_code = ${co}) AS newest,
                (SELECT MAX(id)::text FROM equipment_rename_batches
                 WHERE company_code = ${co} AND kind = 'rename' AND undone_by IS NULL) AS standing
@@ -264,14 +320,15 @@ module.exports = async (req, res) => {
       if (b.kind !== 'rename') return res.status(400).json({ ok: false, error: 'An undo cannot be undone. Apply the sheet again instead.' });
       if (b.undone_by) return res.status(409).json({ ok: false, stale: true, error: 'That rename was already undone.' });
       if (b.standing !== b.id) return res.status(409).json({ ok: false, stale: true, error: 'Undo the newer renames first: renames come off newest first.' });
-      const divisions = R.DIVISION_KEYS.filter(d => b.maps && b.maps[d] && Object.keys(b.maps[d]).length);
+      const lists = b.lists && typeof b.lists === 'object' ? b.lists : {};
+      const divisions = R.DIVISION_KEYS.filter(d => (b.maps && b.maps[d] && Object.keys(b.maps[d]).length) || lists[d]);
       const shut = divisions.filter(d => !hasDivisionAccess(payload, d));
       if (shut.length) return res.status(403).json({ ok: false, error: `That rename reached ${shut.map(d => R.DIVISIONS[d].label).join(', ')}, which you do not have access to.` });
 
       const inv = R.invertMaps(b.maps, b.originals);
       // An old name that is in use again — added back since by hand — would
       // merge with the machine renamed back onto it.
-      const { holding, aliased } = await R.readHolding(sql, co);
+      const { holding, aliased, listValues } = await R.readHolding(sql, co);
       const problems = [];
       for (const d of divisions) {
         for (const [newNorm, oldName] of Object.entries(inv[d])) {
@@ -289,8 +346,18 @@ module.exports = async (req, res) => {
         originals[d] = {};
         for (const newName of Object.values((b.maps && b.maps[d]) || {})) originals[d][R.normName(newName)] = newName;
       }
+      // Each list the rename installed the sheet in, taken back from the
+      // list as it stands now.
+      const listWrites = {};
+      for (const d of R.DIVISION_KEYS) {
+        if (!lists[d]) continue;
+        const cur = listValues[d] || { value: null, hash: null };
+        const back = R.uninstallList(cur.value, d, lists[d], inv[d]);
+        listWrites[d] = { hash: cur.hash, after: back.after, changed: back.changed && cur.hash != null };
+      }
       const stmts = R.buildApplyStatements(co, inv, {
         kind: 'undo', undoes: b.id, divisions, originals, expectLastBatchId: b.newest, appliedBy: who, held: R.heldForScheduler(holding, aliased), now: Date.now(),
+        listWrites,
       });
       const { batchId: undoId, counts } = await run(sql, stmts);
       return res.json({ ok: true, undone: b.id, batchId: undoId, counts });
@@ -302,4 +369,4 @@ module.exports = async (req, res) => {
   return res.status(400).json({ ok: false, error: 'Unknown action' });
 };
 
-module.exports._test = { isCompanyAdmin, chosenDivisions, describe };
+module.exports._test = { isCompanyAdmin, chosenDivisions, describe, keepFrom, placement };

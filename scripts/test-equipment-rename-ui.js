@@ -17,15 +17,21 @@
  *     server, the Register tab picked over the sheet before it;
  *   - the check shows each machine's old name → new name, its daily rows and
  *     hours, Paving's rows as "not this time" when only Turf is picked, the
- *     Dust row as not renamed yet, and a list name no row claims;
+ *     Dust row as not renamed yet, the lists each machine goes on, and what
+ *     each division's list becomes (machines on it, rates the sheet sets,
+ *     a machine on no list);
  *   - changing the divisions after a check asks for a new check;
- *   - Apply renames (the list and the daily rows), and History shows it with
- *     an Undo button;
+ *   - Apply renames and sets the list from the sheet (the register's rates,
+ *     marked as the register's), the daily rows renamed, and History shows
+ *     it with an Undo button;
  *   - a .csv with two rows giving one new name is stopped with the problem
  *     shown, and a name with markup in it is shown as text, never run;
  *   - a rename applied by somebody else after the check is refused, and the
  *     page asks for a new check;
  *   - Undo renames back, newest first;
+ *   - names on a list that no row claims are offered to take off, each with
+ *     what it carries: ticked ones come off, an unticked one stays, and the
+ *     past entries under a name taken off keep it;
  *   - the page fits a phone's width.
  *
  * Only this test's rows (company TESTEQUI) are written, and they are taken off.
@@ -258,7 +264,7 @@ async function seed() {
   const put = (key, value) => q(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW() - interval '1 day')`,
     [CO + ':' + key, JSON.stringify(value)]);
   await put('fct_lists', { employees: ['Bob'], equipment: [{ name: 'Excavator 1', unit_cost: '95' }, 'Skid Steer', 'Turf Machine'] });
-  await put('fct_paving_lists', { equipment: [{ name: 'Excavator 1', unit_cost: 120 }, 'Roller 3'] });
+  await put('fct_paving_lists', { equipment: [{ name: 'Excavator 1', unit_cost: 120 }, 'Roller 3', { name: 'Old Paver', unit_cost: 50 }, { name: 'Paving Pickup', unit_cost: 20 }] });
   const row = (division, equipment, hours) => q(
     `INSERT INTO daily_tracking (company_code, division, date, equipment, equip_hours, updated_at) VALUES ($1, $2, '2026-11-02', $3, $4, NOW() - interval '1 day')`,
     [CO, division, equipment, hours]);
@@ -267,6 +273,7 @@ async function seed() {
   await row('turf', 'Skid Steer', 3);
   await row('paving', 'Excavator 1', 5);
   await row('paving', 'Roller 3', 4);
+  await row('paving', 'Paving Pickup', 7);
 }
 
 async function addUser(username, role, roles) {
@@ -354,7 +361,7 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
     const divs = await page.$$eval('#divs input', els => els.map(e => e.value + (e.checked ? '+' : '-')));
     ok('the divisions open to the admin are offered, all picked', divs.join() === 'turf+,paving+', divs);
     ok('Dust and the Trucking division are said to wait for a pass of their own', /Dust.*Trucking division's units/.test(await text(page, '#later')));
-    ok('History says no renames yet', /No renames yet/.test(await text(page, '#histBody')));
+    ok('History says nothing is applied yet', /Nothing applied yet/.test(await text(page, '#histBody')), await text(page, '#histBody'));
     ok('Check waits for a file', await page.locator('#checkBtn').isDisabled() && /Load the register first/.test(await text(page, '#checkNote')));
 
     console.log('\nLoading the register (.xlsx)');
@@ -387,14 +394,28 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
     const r3 = rowsTxt.find(r => r[0] === '3');
     ok('row 3: new name built from Make, Model, Type and the last 4 of the VIN', r3 && r3[1] === 'Cat 315 Excavator - 1234', r3);
     ok('... Turf: Excavator 1 → the new name, with its 2 rows and 8 hours', r3 && /Turf: Excavator 1 → Cat 315 Excavator - 1234/.test(r3[3])
-      && r3[4] === '2' && r3[5] === '8', r3);
+      && r3[5] === '2' && r3[6] === '8', r3);
     ok('... Paving\'s Excavator 1, another machine, is not renamed this time', r3 && /Paving: Excavator 1\s*not this time/.test(r3[3]), r3);
     const r6 = rowsTxt.find(r => r[0] === '6');
     ok('the Dust row waits for its own pass', r6 && /Dust: Water Truck 1\s*not renamed yet/.test(r6[3]), r6);
-    ok('a Turf list name no row claims is shown', /Turf\s*\(1\): Turf Machine/.test(await text(page, '#unclaimed')), await text(page, '#unclaimed'));
+    ok('... it goes on Turf, and on Paving (which names it) when Paving is picked', r3 && /^Turf\s*Paving\s*not this time$/.test(r3[4]), r3);
+    const r5g = rowsTxt.find(r => r[0] === '5');
+    ok('the roller goes on Paving, not picked this time', r5g && /^Paving\s*not this time$/.test(r5g[4]), r5g);
+    const r6g = rowsTxt.find(r => r[0] === '6');
+    ok('the Dust row goes on no list', r6g && r6g[4] === 'no list', r6g);
+    const lists = await text(page, '#lists');
+    ok('Turf\'s list: 2 machines from the sheet, both already on it, none to add', /TURF LIST/i.test(lists)
+      && /2 machines\s*from the sheet · 2 already on the list · 0 to add/.test(lists), lists);
+    ok('... nothing of Paving\'s list', !/PAVING LIST/i.test(lists), lists);
+    ok('... the Inventory tab\'s Turf Machine is not offered to take off', !/Turf Machine/.test(lists) && (await page.locator('#lists input[data-off]').count()) === 0, lists);
+    await page.click('#lists summary');
+    ok('... the rate the sheet gives the skid steer, which had none', /Bobcat S650 Skid Steer - 9999: — → \$55\.00/.test(await text(page, '#lists')), await text(page, '#lists'));
+    const placed = await text(page, '#placed');
+    ok('the water truck (Dust) is said to go on no list', /On no list/i.test(placed) && /Intl 7400 Water Truck - 5555 \(Dust\)/.test(placed), placed.replace(/\n/g, ' / '));
+    ok('the roller waits for Paving, not picked this time', /Hamm HD12 Roller - 4444 \(Paving\)/.test(placed), placed);
     ok('a warning about the Dust row', /Dust/.test(await text(page, '#warnings')), await text(page, '#warnings'));
     ok('Apply is ready, and says what it does', !(await page.locator('#applyBtn').isDisabled())
-      && /Renames 2 machines in Turf, in one step/.test(await text(page, '#applyNote')), await text(page, '#applyNote'));
+      && /Renames 2 machines and sets the equipment list of Turf from the sheet, in one step/.test(await text(page, '#applyNote')), await text(page, '#applyNote'));
     const numeric = await vercelCall(renameHandler, 'POST', { authorization: 'Bearer ' + admin.token },
       { action: 'preview', divisions: ['turf'], rows: [{ sheetRow: 4, make: 'Bobcat', model: 'S650', type: 'Skid Steer', vin: 'ABOBCATS650009999', newName: 0, current: { turf: 'Skid Steer' } }] });
     ok('the server builds the name when New Name comes as a number', numeric.code === 200 && numeric.body.rows[0].newName === 'Bobcat S650 Skid Steer - 9999', numeric.body);
@@ -414,21 +435,24 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
     await page.click('#applyBtn');
     await until(page, () => /Done|failed|Nothing|again/.test(document.getElementById('applyMsg').textContent), null, 30000);
     const applyMsg = await text(page, '#applyMsg');
-    ok('it asked first', dialogs.length === 1 && /Rename 2 machines in Turf\?/.test(dialogs[0]), dialogs);
+    ok('it asked first, saying what it does', dialogs.length === 1 && /Apply the sheet to Turf\?/.test(dialogs[0]) && /2 machines renamed/.test(dialogs[0])
+      && /0 machines added to the lists, 0 old names taken off/.test(dialogs[0]), dialogs);
     ok('done: 2 machines renamed', /^Done\. 2 machines renamed; \d+ records changed/.test(applyMsg), applyMsg);
     ok('Apply is not offered twice', await page.locator('#applyBtn').isDisabled());
     const L = (await q('SELECT value FROM app_data WHERE key = $1', [CO + ':fct_lists']))[0].value;
-    ok('Turf\'s list is renamed, the rate kept', L.equipment[0].name === 'Cat 315 Excavator - 1234' && L.equipment[0].unit_cost === '95'
-      && L.equipment[1] === 'Bobcat S650 Skid Steer - 9999' && L.equipment[2] === 'Turf Machine', L.equipment);
+    ok('Turf\'s list is the sheet\'s: renamed, at the sheet\'s rates, marked as the register\'s; Turf Machine kept',
+      L.equipment[0].name === 'Cat 315 Excavator - 1234' && L.equipment[0].unit_cost === 95 && L.equipment[0].register === true
+      && L.equipment[1].name === 'Bobcat S650 Skid Steer - 9999' && L.equipment[1].unit_cost === 55 && L.equipment[1].register === true
+      && L.equipment[2] === 'Turf Machine' && L.equipment.length === 3, L.equipment);
     const dt = await q("SELECT division, equipment FROM daily_tracking WHERE company_code = $1 ORDER BY division, equip_hours DESC", [CO]);
     ok('Turf\'s daily rows are renamed (spacing folded), Paving\'s are not',
-      dt.map(r => r.division + ':' + r.equipment).join('|') === 'paving:Excavator 1|paving:Roller 3|turf:Cat 315 Excavator - 1234|turf:Bobcat S650 Skid Steer - 9999|turf:Cat 315 Excavator - 1234', dt);
+      dt.map(r => r.division + ':' + r.equipment).join('|') === 'paving:Paving Pickup|paving:Excavator 1|paving:Roller 3|turf:Cat 315 Excavator - 1234|turf:Bobcat S650 Skid Steer - 9999|turf:Cat 315 Excavator - 1234', dt);
     const units = await q('SELECT name, vin FROM equipment_units WHERE company_code = $1 ORDER BY name', [CO]);
     ok('the register keeps each machine with its VIN', units.length === 4 && units.some(u => u.name === 'Cat 315 Excavator - 1234' && u.vin === '1CAT315EXC0001234'), units);
-    await until(page, () => /Rename #/.test(document.getElementById('histBody').textContent));
+    await until(page, () => /Apply #/.test(document.getElementById('histBody').textContent));
     const hist1 = await page.$$eval('#histBody tr', trs => trs.map(tr => tr.innerText.replace(/\s+/g, ' ')));
-    ok('History shows the rename, by whom, Turf, 2 machines', hist1.length === 1 && /equi_admin/.test(hist1[0]) && /Rename #\d+/.test(hist1[0])
-      && /Turf/.test(hist1[0]) && /\b2\b/.test(hist1[0]), hist1);
+    ok('History shows the apply, by whom, Turf, 2 machines, the list +0 −0', hist1.length === 1 && /equi_admin/.test(hist1[0]) && /Apply #\d+/.test(hist1[0])
+      && /Turf/.test(hist1[0]) && /\b2\b/.test(hist1[0]) && /Turf \+0 −0/.test(hist1[0]), hist1);
     ok('... with an Undo button', (await page.locator('#histBody [data-undo]').count()) === 1);
 
     console.log('\nA sheet with problems (.csv)');
@@ -460,6 +484,7 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
     const elsewhere = await vercelCall(renameHandler, 'POST', { authorization: 'Bearer ' + admin.token }, {
       action: 'apply', divisions: ['paving'], expectLastBatchId: (await q('SELECT MAX(id)::text AS id FROM equipment_rename_batches WHERE company_code = $1', [CO]))[0].id,
       rows: [{ sheetRow: 2, make: 'Hamm', model: 'HD12', type: 'Roller', vin: 'HAMMHD12ROLLR4444', current: { paving: 'Roller 3' } }],
+      keep: { paving: ['Excavator 1', 'Old Paver', 'Paving Pickup'] },
     });
     ok('(the other rename landed)', elsewhere.code === 200 && elsewhere.body.applied === true, elsewhere.body);
     await page.click('#applyBtn');
@@ -479,8 +504,8 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
     dialogs.length = 0;
     await page.click('#histBody [data-undo]');
     await until(page, () => /undone|cannot|failed|first/.test(document.getElementById('histMsg').textContent), null, 30000);
-    ok('it asked first', dialogs.length === 1 && new RegExp(`Undo rename #${newest}\\?`).test(dialogs[0]), dialogs);
-    ok('the newest is undone', new RegExp(`Rename #${newest} undone`).test(await text(page, '#histMsg')), await text(page, '#histMsg'));
+    ok('it asked first', dialogs.length === 1 && new RegExp(`Undo apply #${newest}\\?`).test(dialogs[0]), dialogs);
+    ok('the newest is undone', new RegExp(`Apply #${newest} undone`).test(await text(page, '#histMsg')), await text(page, '#histMsg'));
     ok('Paving\'s Roller 3 is back', (await q('SELECT value FROM app_data WHERE key = $1', [CO + ':fct_paving_lists']))[0].value.equipment[1] === 'Roller 3');
     await until(page, () => (document.querySelectorAll('#histBody tr').length === 3));
     const hist3 = await page.$$eval('#histBody tr', trs => trs.map(tr => tr.innerText.replace(/\s+/g, ' ')));
@@ -493,7 +518,44 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
     await until(page, () => (document.querySelectorAll('#histBody tr').length === 4));
     const L2 = (await q('SELECT value FROM app_data WHERE key = $1', [CO + ':fct_lists']))[0].value;
     ok('Turf\'s list is back to its old names', L2.equipment[0].name === 'Excavator 1' && L2.equipment[1] === 'Skid Steer', L2.equipment);
+    ok('... at its old rates', L2.equipment[0].unit_cost === '95' && !L2.equipment[0].register, L2.equipment);
     ok('no Undo is left to offer', (await page.locator('#histBody [data-undo]').count()) === 0);
+
+    console.log('\nNames no row claims: taken off, or kept');
+    await page.setInputFiles('#file', xlsxPath);
+    await until(page, () => /Read 4/.test(document.getElementById('fileMsg').textContent));
+    await page.check('#divs input[value="paving"]');
+    await page.uncheck('#divs input[value="turf"]');
+    await page.click('#checkBtn');
+    await until(page, () => !document.getElementById('applyBtn').disabled);
+    const offers = await page.$$eval('#lists input[data-off]', els => els.map(e => `${e.getAttribute('data-off')}${e.checked ? '+' : '-'}`));
+    ok('Paving offers its two names no row claims, both ticked to come off', offers.sort().join() === 'Old Paver+,Paving Pickup+', offers);
+    const offerTxt = await text(page, '#lists .offer');
+    ok('... each with what it carries (Paving Pickup: 1 daily row, 7 hrs; Old Paver: no entries)',
+      /Paving Pickup\s*1 daily row · 7 hrs/.test(offerTxt) && /Old Paver\s*no entries/.test(offerTxt), offerTxt);
+    ok('... the count of names to take off in the heading', /PAVING LIST · 2 TO TAKE OFF/i.test(await text(page, '#lists .lbl')), await text(page, '#lists .lbl'));
+    await page.uncheck('#lists input[data-off="Old Paver"]');
+    ok('unticking one counts it off', /PAVING LIST · 1 TO TAKE OFF/i.test(await text(page, '#lists .lbl')), await text(page, '#lists .lbl'));
+    dialogs.length = 0;
+    await page.click('#applyBtn');
+    await until(page, () => /Done|failed|Nothing|again/.test(document.getElementById('applyMsg').textContent), null, 30000);
+    ok('it asked, counting 1 name to take off', dialogs.length === 1 && /1 old name taken off/.test(dialogs[0]), dialogs);
+    ok('done', /^Done\./.test(await text(page, '#applyMsg')), await text(page, '#applyMsg'));
+    const PL = (await q('SELECT value FROM app_data WHERE key = $1', [CO + ':fct_paving_lists']))[0].value;
+    const plNames = PL.equipment.map(e => (typeof e === 'string' ? e : e.name));
+    ok('Paving\'s list: the sheet\'s machines, Old Paver kept, Paving Pickup off', plNames.includes('Cat 315 Excavator - 1234') && plNames.includes('Hamm HD12 Roller - 4444')
+      && plNames.includes('Old Paver') && !plNames.includes('Paving Pickup') && !plNames.includes('Excavator 1') && !plNames.includes('Roller 3'), plNames);
+    ok('... Hamm at the sheet\'s rate, Old Paver at its own', PL.equipment.find(e => e.name === 'Hamm HD12 Roller - 4444').unit_cost === 40
+      && PL.equipment.find(e => e.name === 'Old Paver').unit_cost === 50 && !PL.equipment.find(e => e.name === 'Old Paver').register, PL.equipment);
+    const pick = await q("SELECT equipment FROM daily_tracking WHERE company_code = $1 AND equip_hours = 7", [CO]);
+    ok('the past daily row of the name taken off keeps it', pick.length === 1 && pick[0].equipment === 'Paving Pickup', pick);
+    await until(page, () => /Paving \+0 −1/.test(document.getElementById('histBody').textContent));
+    ok('History counts it: Paving +0 −1', true);
+    await page.click('#checkBtn');
+    await until(page, () => !document.getElementById('result').classList.contains('hidden') && !/Checking/.test(document.getElementById('checkMsg').textContent));
+    await page.waitForTimeout(300);
+    const again = await page.$$eval('#lists input[data-off]', els => els.map(e => `${e.getAttribute('data-off')}${e.checked ? '+' : '-'}`));
+    ok('checked again: Old Paver stays kept, the sheet now matches', again.join() === 'Old Paver-' && /The lists already match the sheet/.test(await text(page, '#applyNote')), { again, note: await text(page, '#applyNote') });
     ok('no script errors on the page', page.errors.length === 0, page.errors);
     await page.context().close();
 

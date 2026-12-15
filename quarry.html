@@ -383,6 +383,12 @@
       border-radius: 3px; cursor: pointer; transition: background 0.15s;
     }
     .btn-del:hover { background: rgba(239,68,68,0.08); }
+    /* A machine from the equipment register: named in the sheet, not here. */
+    .ml-tag {
+      font-size: 0.6rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+      color: var(--muted); border: 1px solid var(--border); border-radius: 3px; padding: 0.15rem 0.45rem; white-space: nowrap;
+    }
+    .ml-register-note { font-size: 0.72rem; color: var(--muted); margin: 0 0 0.5rem; }
 
     /* ── Sales Tracking ── */
     .sales-wrap { padding: 1rem 1.25rem 2rem; }
@@ -3088,7 +3094,9 @@
               ${rateCell}
               ${royaltyCell}
               ${taxCell}
-              <button class="btn-del" onclick="deleteListItem('${type.key}', ${i})">Delete</button>
+              ${type.key === 'equipment' && it.register
+                ? `<span class="ml-tag" title="From the equipment register: change it in the register sheet.">Register</span>`
+                : `<button class="btn-del" onclick="deleteListItem('${type.key}', ${i})">Delete</button>`}
             </div>`;
           }).join('')}</div>`
         : `<div class="ml-empty">No ${type.label}s yet.</div>`;
@@ -3101,6 +3109,9 @@
           ${rateInputHtml}
           <button type="submit" class="btn-add" ${listsLoaded ? '' : 'disabled'}>Add</button>
         </form>
+        ${type.key === 'equipment' && items.some(it => it && it.register)
+          ? `<p class="ml-register-note">Machines tagged Register come from the equipment register. Change their names in the register sheet, then load it on the Rename Equipment page.</p>`
+          : ''}
         ${itemsHtml}
       `;
     }

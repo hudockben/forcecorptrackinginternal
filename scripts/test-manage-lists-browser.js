@@ -21,6 +21,11 @@
  *
  * Run against all three division pages, which carry the same modal.
  *
+ * Also: a machine from the equipment register (register: true) is shown, not
+ * offered to edit — its name and rate as text, a Register tag, no ✕ — and the
+ * list saved after other edits carries it as it was. The Quarry's Manage
+ * Lists shows the tag in place of Delete.
+ *
  * Harness traps (see test-haul-browser.js): served over HTTP, not file://, and
  * fct_division must match the page or it bounces to divisions.html.
  */
@@ -59,7 +64,12 @@ const PAGES = [
 
 // The tail of the equipment list in the report that started this.
 const EQUIPMENT = ['Groomer', 'Hamm Roller', 'Hydroseed Truck', 'Pick', 'Pick Up', 'PickUp',
-  'Pickup', 'Recalimer', 'Reclaimer', 'Rock Truck'].map((name, i) => ({ name, unit_cost: 10 * (i + 1) }));
+  'Pickup', 'Recalimer', 'Reclaimer', 'Rock Truck'].map((name, i) => ({ name, unit_cost: 10 * (i + 1) }))
+  .concat([
+    { name: 'Cat 315 Excavator - 1234', register: true, unit_cost: 95 },
+    { name: 'Odd <i>Model</i> Loader - 2222', register: true, unit_cost: '' },
+  ]);
+const REGISTER = EQUIPMENT.filter(e => e.register);
 
 async function run(browser, { file, division, listsKey, crm }) {
   console.log(`\n${file}`);
@@ -118,6 +128,23 @@ async function run(browser, { file, division, listsKey, crm }) {
   await page.evaluate(() => openModal());
   await page.click('#modal-tabs .modal-tab-btn[data-list="equipment"]');
 
+  // The register's machines: shown, not offered to edit.
+  const regRows = await page.$$eval('#items-equipment .list-item-register', els => els.map(el => ({
+    text: el.innerText.replace(/\s+/g, ' ').trim(),
+    inputs: el.querySelectorAll('input, select').length,
+    x: el.querySelectorAll('.remove-item').length,
+    markup: el.querySelectorAll('i').length,
+  })));
+  ok('the register\'s machines are shown as text, with a Register tag', regRows.length === 2
+    && /^Cat 315 Excavator - 1234 Cost: 95\.00 Register$/i.test(regRows[0].text)
+    && /^Odd <i>Model<\/i> Loader - 2222 Cost: — Register$/i.test(regRows[1].text), JSON.stringify(regRows));
+  ok('…no box to type in, no ✕', regRows.every(r => r.inputs === 0 && r.x === 0), JSON.stringify(regRows));
+  ok('…markup in a name is shown as text, never run', regRows.every(r => r.markup === 0));
+  ok('…with a note saying they are changed in the register sheet',
+    /change their names and rates in the register sheet/i.test(await page.innerText('#items-equipment .list-register-note')));
+  ok('the machines added by hand keep their boxes and ✕',
+    await page.locator('#items-equipment .list-item:not(.list-item-register) .remove-item').count() === EQUIPMENT.length - REGISTER.length);
+
   // ✕ then Yes takes the machine off the list, on the page and on the server.
   await (await xFor('Pick')).click();
   await sleep(100);
@@ -160,6 +187,9 @@ async function run(browser, { file, division, listsKey, crm }) {
   await sleep(300);
   const saved = (STORE[listsKey].equipment.find(e => e.name === 'Hydroseed Truck') || {}).unit_cost;
   ok('a unit cost typed into a row is saved', saved === 45, `server has ${saved}`);
+  const regSaved = STORE[listsKey].equipment.filter(e => e.register);
+  ok('…and the list saved carries the register\'s machines as they were', JSON.stringify(regSaved) === JSON.stringify(REGISTER),
+    JSON.stringify(regSaved));
 
   // Another list on the same modal: Field Types.
   await page.click('#modal-tabs .modal-tab-btn[data-list="field_types"]');
@@ -188,10 +218,60 @@ async function run(browser, { file, division, listsKey, crm }) {
   await page.close();
 }
 
+async function runQuarry(browser) {
+  console.log('\nquarry.html');
+  const STORE = {
+    fct_quarry_lists: {
+      customer: [], product: [], tasks: [], employees: [], location: [],
+      equipment: [{ id: 'reg-1', name: 'Cat 950 Loader - 3333', register: true }, { id: 'q9', name: 'Spare Screen' }],
+    },
+  };
+  const page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('dialog', d => d.accept().catch(() => {}));
+  await page.addInitScript(({ t }) => {
+    localStorage.setItem('fct_token', t);
+    localStorage.setItem('fct_user', JSON.stringify({ id: 7, username: 'hudockben', role: 'admin',
+      companyCode: 'FCT', isPlatformAdmin: true, allowedDivisions: ['quarry'] }));
+    localStorage.setItem('fct_division', 'quarry');
+  }, { t: TOKEN });
+  await page.route('**/api/**', route => {
+    const req = route.request();
+    const u = new URL(req.url());
+    const p = u.pathname;
+    const json = b => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(b) });
+    if (p === '/api/data/_batch') {
+      const keys = (u.searchParams.get('keys') || '').split(',').filter(Boolean);
+      return json({ values: Object.fromEntries(keys.filter(k => k in STORE).map(k => [k, STORE[k]])) });
+    }
+    if (p.startsWith('/api/data/')) {
+      const key = decodeURIComponent(p.slice('/api/data/'.length));
+      if (req.method() === 'GET') return json({ value: key in STORE ? STORE[key] : null });
+      if (req.method() === 'PUT') { try { STORE[key] = JSON.parse(req.postData() || '{}').value; } catch {} return json({ ok: true }); }
+    }
+    return json({});
+  });
+  await page.goto((await BASE) + '/quarry.html');
+  await page.waitForFunction(() => typeof listsLoaded !== 'undefined' && listsLoaded, null, { timeout: 20000 }).catch(() => {});
+  await page.evaluate(() => openManageLists());
+  await page.evaluate(() => switchListTab('equipment'));
+  await page.waitForSelector('#ml-equipment .ml-item', { timeout: 10000 }).catch(() => {});
+  const items = await page.$$eval('#ml-equipment .ml-item', els => els.map(el => ({
+    name: el.querySelector('.ml-item-name').innerText, del: !!el.querySelector('.btn-del'), tag: (el.querySelector('.ml-tag') || {}).innerText || '' })));
+  const reg = items.find(i => i.name === 'Cat 950 Loader - 3333'), own = items.find(i => i.name === 'Spare Screen');
+  ok('the register\'s machine: a Register tag, no Delete', reg && /register/i.test(reg.tag) && !reg.del, JSON.stringify(items));
+  ok('a machine added by hand keeps its Delete', own && own.del && !own.tag, JSON.stringify(items));
+  ok('…with the note saying where to change it', /register sheet/i.test(await page.innerText('#ml-equipment .ml-register-note').catch(() => '')));
+  ok('no page errors', errors.length === 0, errors.join(' | '));
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch({ executablePath: CHROME });
   try {
     for (const p of PAGES) await run(browser, p);
+    await runQuarry(browser);
   } finally {
     await browser.close();
     server.close();
