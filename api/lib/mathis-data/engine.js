@@ -30,7 +30,7 @@
  *   caller's level (mathis-context.js JOB_PAGE_TABS, the owner's decision of
  *   2026-12-16). So level 1 and 2 get what their tabs show — job details and
  *   contract, purchase orders, Procurement, trucking, documents, production
- *   quantities, the schedule at level 2 — and no job money: projected cost
+ *   quantities, the schedule — and no job money: projected cost
  *   and profit, bid budgets, unit costs and daily-entry costs are Cost
  *   Tracking's and Financials', which no job page opens below level 3. A query
  *   is run only over the divisions where the caller holds the level, and the

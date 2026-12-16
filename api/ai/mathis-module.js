@@ -50,8 +50,6 @@ const TIER_WORDS = {
 const BEST_TIERS = Object.keys(TIER_WORDS);
 
 const listWords = a => (a.length < 2 ? (a[0] || '') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
-// The job divisions that keep a Construction Schedule (Paving keeps none).
-const CONSTRUCTION_DIVISIONS = new Set(['turf', 'kiewit', 'mansio']);
 
 /**
  * What one level gives in a job division, from the tabs that division's page
@@ -72,8 +70,10 @@ function jobMeans(authz, d, tier) {
     return `${listWords(parts)} — no contract values, job cost or profit`;
   }
   const parts = ['job details and contract values'];
-  if (has('schedule')) parts.push('the schedule');
-  else if (has('info') && CONSTRUCTION_DIVISIONS.has(d)) parts.push('the Construction Schedule');
+  // The Schedule tab, or at level 1 the Job Summary Report on the Project
+  // Dashboard: the bid lines' dates, plan and status, and the Construction
+  // Schedule's tasks where the division keeps one.
+  if (has('schedule') || has('info')) parts.push('the schedule');
   if (has('po')) parts.push('purchase orders');
   if (has('procurement')) parts.push('Procurement');
   if (has('trucking')) parts.push('trucking');

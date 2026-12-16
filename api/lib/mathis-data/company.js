@@ -142,11 +142,21 @@ function canSeeEquipCosts(authz, focus) {
  * which Turf hides below level 3 (and Paving and Kiewit leave open to level 1
  * and 2): a division-level login reads them only where that tab is open to it
  * (mathis-context.js JOB_PAGE_TABS). The Executive division's company-wide
- * view is its own page, so it is not held to a job page's tabs.
+ * view is its own page, so it is not held to a job page's tabs — but Mathis
+ * gives an Executive holder only the divisions it holds, and none it holds
+ * at sales, where that page gives every division to any Executive grant.
  */
 function equipTierIn(authz, d) {
   if (!authz) return null;
-  if (auth.hasDivisionAccess(authz, 'executive')) return 'full';
+  // The Executive page's company-wide view, as the rollup gives it
+  // (mathis-digests rollupView): every division the login HOLDS, costs
+  // included, but none it holds at sales, and none it was not granted —
+  // Executive is not a key to another division. Machines with no home
+  // division belong to no division, so the company-wide view has them.
+  if (auth.hasDivisionAccess(authz, 'executive')) {
+    if (d === 'unassigned') return 'full';
+    if (ctx.resolveDivision(d, authz) === d && !auth.isSalesIn(authz, d)) return 'full';
+  }
   if (!M.HOUR_DIVISIONS.includes(d)) return null;
   if (!auth.hasDivisionAccess(authz, d)) return null;
   if (auth.isSalesIn(authz, d)) return 'sales';
@@ -1059,9 +1069,16 @@ const procurement = {
 // ── Labor (the Executive division's Labor tab) ─────────────────────────────
 
 // api/labor-analytics.js:28 — Executive access only, because every row
-// carries what people are paid. Nothing below that: a division's level 3 has
-// the same entries, division by division, in daily_entries.
-const laborTierIn = authz => (auth.hasDivisionAccess(authz, 'executive') ? 'full' : null);
+// carries what people are paid. The Executive page opens it to any Executive
+// grant, in every division; Mathis is tighter, as the owner's rules are:
+// pay is level 3, admin and platform admin only, division by division
+// (ctx.canSeePay), and holding Executive is not a key to a division the
+// login was not granted (the rollup and executiveDigest hold the same line).
+// So a division's rows come only where the login holds Executive AND holds
+// that division at level 3 or admin.
+const laborTierIn = (authz, d) => (auth.hasDivisionAccess(authz, 'executive')
+  && ctx.resolveDivision(d, authz) === d && ctx.canSeePay(authz, d) ? 'full' : null);
+const laborNeedWords = () => 'the Executive division and level 3 or admin (every row carries what people are paid)';
 
 const labor = {
   key: 'labor',
@@ -1070,6 +1087,7 @@ const labor = {
   divisions: L.LABOR_DIVISIONS.map(d => d.key),
   divisionLabel,
   tierIn: laborTierIn,
+  needWords: laborNeedWords,
   minTier: 'full',
   // The Executive division's own Labor tab; no job page's tab is involved.
   tabs: 'any',
@@ -1097,7 +1115,7 @@ const labor = {
     'An entry is a daily row naming an employee with labor hours above zero, on a job the division lists (archived Turf jobs and deleted jobs are not counted), as the division\'s Labor Analytics tab counts it. labor_cost is hours × the rate stored on each row.',
     'avg_rate is the plain average of the entries\' rates above zero, not weighted by hours. For a rate weighted by hours use metric ratio labor_cost per hours.',
     'One person is matched across divisions by name with case and spacing folded; a person who worked in two divisions is rows in both.',
-    'Executive division only, as the Labor tab is: it carries pay rates.',
+    'Executive division only, as the Labor tab is, and only in the divisions this login holds at level 3 or admin: it carries pay rates. A division left out for that is named in excludedDivisions; say their level does not include pay there, never that nobody worked.',
   ],
   async load(c, scope) {
     const { jobs, failed } = await L.readJobs(c.sql, c.companyCode, scope.divisions);

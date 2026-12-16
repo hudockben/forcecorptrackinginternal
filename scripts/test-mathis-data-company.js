@@ -260,6 +260,13 @@ mod._deps.readJobLists = async (c, divisions) => {
 // ── Callers ───────────────────────────────────────────────────────────────
 
 /** An authz as mathis-context's authzFrom builds it. `role` is the turf role, as accessFromRow sets it. */
+// An Executive holder who also holds every division at level 3: what the
+// Executive page's company-wide views give, Mathis gives this login. Holding
+// Executive alone is not a key to another division (see 'Executive is not a
+// key' below), and per-person pay stays level 3 and admin, division by
+// division.
+const OWNER = () => who({ executive: 'level1', turf: 'level3', paving: 'level3', kiewit: 'level3', mansio: 'level3',
+  quarry: 'level3', dust: 'level3', trucking: 'level3' });
 function who(divisionRoles, extra = {}) {
   const live = Object.entries(divisionRoles).filter(([, v]) => v && v !== 'no_access').map(([k]) => k);
   return {
@@ -342,7 +349,7 @@ console.log('\nEquipment register');
   assert('a company admin with paving level 1 sees paving rates (canSeeCosts)', !!r.digest && near(rowsOf(r)[0] && rowsOf(r)[0].internal_rate, 40), r.error);
 }
 {
-  const r = await run(who({ executive: 'level1' }), { dataset: 'equipment_register', columns: ['division', 'machine', 'internal_rate'] });
+  const r = await run(OWNER(), { dataset: 'equipment_register', columns: ['division', 'machine', 'internal_rate'] });
   const divs = col(r, 'division').sort();
   assert('an Executive holder reads every machine, Dust/Trucking/no-home included', JSON.stringify(divs) === JSON.stringify(['kiewit', 'paving', 'trucking', 'turf', 'unassigned']), JSON.stringify(divs));
   assert('  "kiewit pinetree" on the register is filed under kiewit', rowsOf(r).some(x => x.division === 'kiewit' && /Bobcat/.test(x.machine)));
@@ -365,13 +372,13 @@ console.log('\nEquipment register');
   assert('a failed register read is an error, never an empty register', !!r.error && /could not be read/.test(r.error) && !r.digest, r.error);
 }
 {
-  const r = await run(who({ executive: 'level1' }), { dataset: 'equipment_register', date_from: '2021-01-01', date_to: '2021-12-31' });
+  const r = await run(OWNER(), { dataset: 'equipment_register', date_from: '2021-01-01', date_to: '2021-12-31' });
   assert('date window selects machines by in-service date', JSON.stringify(col(r, 'machine')) === JSON.stringify(['Hamm HD12 Roller - 4444']), JSON.stringify(col(r, 'machine')));
 }
 
 console.log('\nEquipment utilization');
 {
-  const r = await run(who({ executive: 'level1' }), {
+  const r = await run(OWNER(), {
     dataset: 'equipment_utilization', filters: [{ field: 'year', op: 'eq', value: 2026 }],
     group_by: ['division'], metrics: [{ fn: 'sum', field: 'hours' }, { fn: 'sum', field: 'available_hours' }] });
   assert('Executive: utilization reads', !!r.digest, r.error);
@@ -385,7 +392,7 @@ console.log('\nEquipment utilization');
     JSON.stringify(hq.map(q => q.params.slice(2))));
 }
 {
-  const r = await run(who({ executive: 'level1' }), {
+  const r = await run(OWNER(), {
     dataset: 'equipment_utilization', filters: [{ field: 'machine', op: 'contains', value: 'Cat 315' }],
     columns: ['year', 'hours', 'available_hours', 'utilization_pct', 'charged', 'ownership_cost_to_date', 'recovery_pct', 'recovery_state'], sort: { by: 'year', dir: 'desc' } });
   const [y26, y25] = rowsOf(r);
@@ -405,11 +412,11 @@ console.log('\nEquipment utilization');
   assert('  and given at paving level 3', !!r3.digest && typeof rowsOf(r3)[0].recovery_pct === 'number', r3.error);
 }
 {
-  const r = await run(who({ executive: 'level1' }), { dataset: 'equipment_utilization', date_from: '2026-03-01' });
+  const r = await run(OWNER(), { dataset: 'equipment_utilization', date_from: '2026-03-01' });
   assert('a date window on utilization is a correction, not an empty answer', !!r.error && /no date to window on/.test(r.error), r.error);
 }
 {
-  const r = await run(who({ executive: 'level1' }), { dataset: 'equipment_utilization' }, ['equip_hours']);
+  const r = await run(OWNER(), { dataset: 'equipment_utilization' }, ['equip_hours']);
   assert('a failed hours read is an error, never 0 hours', !!r.error && /could not be read/.test(r.error), r.error);
 }
 
@@ -621,7 +628,7 @@ console.log('\nEmployee directory');
   assert('  and no equipment digest — reasons, limits and all — names the Executive division to a login that does not hold it',
     [r, ...others].every(x => x.digest && !/\bexecutive\b/i.test(told(x))),
     [r, ...others].map(x => (told(x).match(/.{60}\bexecutive\b.{20}/i) || [x.error || ''])[0]).join(' | '));
-  const exec = await run(who({ executive: 'level1' }), { dataset: 'equipment_register' });
+  const exec = await run(OWNER(), { dataset: 'equipment_register' });
   assert('  while an Executive holder still reads every machine, rates included', !!exec.digest && rowsOf(exec).some(x => near(x.internal_rate, 90)), exec.error);
 }
 
@@ -779,20 +786,64 @@ console.log('\nLabor (Executive)');
   assert('a division level 3 / admin without the Executive division is refused', !!r.error, JSON.stringify(r.digest && r.digest.rows));
 }
 {
-  const r = await run(who({ executive: 'level1' }), {
+  const r = await run(OWNER(), {
     dataset: 'labor', date_from: '2026-11-01', date_to: '2026-11-30',
     group_by: ['division'], metrics: [{ fn: 'sum', field: 'labor_cost' }, { fn: 'sum', field: 'hours' }] });
   assert('an Executive holder reads labor', !!r.digest, r.error);
   assert('  labor cost totals 820 over 18 hours', r.digest && near(r.digest.totals.sum_labor_cost, 820) && near(r.digest.totals.sum_hours, 18), JSON.stringify(r.digest && r.digest.totals));
   const q = r.log.find(x => x.kind === 'labor_figures');
   assert('  the window reached the SQL parameters', q && q.params[2] === '2026-11-01' && q.params[3] === '2026-11-30', JSON.stringify(q && q.params));
-  const r2 = await run(who({ executive: 'level1' }), { dataset: 'labor', columns: ['employee', 'job', 'avg_rate'] });
+  const r2 = await run(OWNER(), { dataset: 'labor', columns: ['employee', 'job', 'avg_rate'] });
   const al = rowsOf(r2).find(x => x.employee === 'Al Turf');
   assert('  job names come from the job list, rates from the entries', al && al.job === 'Atwood' && near(al.avg_rate, 50), JSON.stringify(al));
 }
 {
-  const r = await run(who({ executive: 'level1' }), { dataset: 'labor' }, ['labor_figures']);
+  const r = await run(OWNER(), { dataset: 'labor' }, ['labor_figures']);
   assert('a failed labor read is an error', !!r.error && /could not be read/.test(r.error), r.error);
+}
+
+// REGRESSION (final review, F3). laborTierIn and equipTierIn opened every
+// division to ANY Executive grant: an Executive level 1 login read each
+// person's pay in all four job divisions, Paving's and Kiewit's included
+// though it held neither, and an Executive level 3 login held at sales in
+// Paving read Paving's pay — while the rollup kept Paving's money from that
+// same login. Pay is level 3 and admin, division by division, and Executive
+// is not a key to a division the login was not granted.
+console.log('\nExecutive is not a key');
+{
+  const r = await run(who({ executive: 'level1' }), { dataset: 'labor' });
+  assert('Executive alone reads no labor: it holds no division at level 3 or admin', !r.digest && !!r.error, JSON.stringify(r.digest && r.digest.rows));
+  assert('  and the refusal names no division', !/Turf|Paving|Kiewit|Mansio/.test(r.error || ''), r.error);
+}
+{
+  const r = await run(who({ executive: 'level1', turf: 'level1' }), { dataset: 'labor' });
+  assert('Executive + Turf level 1 reads no pay', !r.digest || rowsOf(r).length === 0, JSON.stringify(r.digest && r.digest.rows));
+}
+{
+  const r = await run(who({ executive: 'level3', paving: 'sales', turf: 'level3' }), { dataset: 'labor' });
+  assert('Executive level 3 + Turf level 3 + Paving sales: labor covers Turf alone', !!r.digest
+    && JSON.stringify(r.digest.divisions) === JSON.stringify(['Turf Management']), r.error || JSON.stringify(r.digest.divisions));
+  assert('  no Paving person, job or pay reaches it', rowsOf(r).every(x => x.division === 'turf') && !rowsOf(r).some(x => /Pat Paver/.test(x.employee)), JSON.stringify(rowsOf(r)));
+  assert('  Paving, which it holds at sales, is named as left out, with the pay reason',
+    excludedNames(r).includes('Paving') && /level 3 or admin/.test(JSON.stringify(r.digest.excludedDivisions)), JSON.stringify(r.digest.excludedDivisions));
+  assert('  and Kiewit and Mansio, which it does not hold, are never named', !/Kiewit|Mansio/.test(JSON.stringify(r.digest)), JSON.stringify(r.digest.excludedDivisions));
+}
+{
+  const r = await run(who({ executive: 'level1' }), { dataset: 'equipment_register', columns: ['division', 'machine', 'internal_rate'] });
+  assert('Executive alone reads only the machines with no home division', !!r.digest
+    && JSON.stringify([...new Set(col(r, 'division'))]) === JSON.stringify(['unassigned']), r.error || JSON.stringify(col(r, 'division')));
+}
+{
+  const r = await run(who({ executive: 'level3', paving: 'sales' }), { dataset: 'equipment_register', columns: ['division', 'machine', 'internal_rate'] });
+  assert('Executive + Paving sales: no Paving machine or rate (the rollup gives sales no money either)',
+    !col(r, 'division').includes('paving'), JSON.stringify(rowsOf(r)));
+}
+{
+  const r = await run(who({ executive: 'level1', turf: 'level1' }), { dataset: 'equipment_register', columns: ['division', 'machine', 'internal_rate'] });
+  const divs = [...new Set(col(r, 'division'))].sort();
+  assert('Executive + Turf level 1: Turf\'s machines with their rates, as the Executive page and the rollup give them, and no other division',
+    JSON.stringify(divs) === JSON.stringify(['turf', 'unassigned']) && rowsOf(r).some(x => x.division === 'turf' && typeof x.internal_rate === 'number'),
+    JSON.stringify(rowsOf(r)));
 }
 
 // ── Every query, everywhere ───────────────────────────────────────────────

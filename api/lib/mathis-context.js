@@ -165,7 +165,8 @@ function canSeePay(authz, division) {
 /*
  * The owner's decision of 2026-12-16 ("Match the pages"): level 1 and level 2
  * get what their job-page tabs show them — job info, purchase orders,
- * Procurement, trucking, documents, and the schedule at level 2 — and NO
+ * Procurement, trucking, documents, and the schedule (level 1 too, as the
+ * Job Summary Report shows it) — and NO
  * projected cost or profit, bid budgets, unit costs or daily-entry costs.
  * Level 3 and admin keep everything.
  *

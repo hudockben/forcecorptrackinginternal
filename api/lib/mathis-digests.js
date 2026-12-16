@@ -243,7 +243,7 @@ function pickJobBasic(r) {
 
 const BASIC_JOB_COVERS = ['each job by name, number, status and contract value — its bid budget, cost to date, projected cost, projected profit, GP earned, percent complete and variance are NOT here, because this user\'s access level does not include them'];
 const BASIC_JOB_LIMITS = [
-  'This user holds level 1 or level 2 in this division, which gets what their job page\'s tabs show them: job details and contract value, purchase orders, trucking, documents, who and what is assigned to each job, and the schedule at level 2. Bid budgets, costs to date, projected cost, projected profit and margin, GP earned, percent complete, variance, unit costs, the cost-code catalogue, equipment cost, pay and what each daily entry cost are deliberately absent from this digest: they are on the Cost Tracking and Financials tabs, which the job pages open only at level 3 and admin. If asked for any of them, say their access level does not include job cost figures and that an administrator can change it. Never estimate one — not from the contract, a purchase order or anything else — and never describe the absence as the job having no cost, no budget or no profit.',
+  'This user holds level 1 or level 2 in this division, which gets what their job page\'s tabs show them: job details and contract value, purchase orders, trucking, documents, who and what is assigned to each job, and the schedule (the Construction Schedule\'s tasks where the division keeps one, and the bid lines\' dates, quantities, plan and status) at level 1 and 2 alike. Bid budgets, costs to date, projected cost, projected profit and margin, GP earned, percent complete, variance, unit costs, the cost-code catalogue, equipment cost, pay and what each daily entry cost are deliberately absent from this digest: they are on the Cost Tracking and Financials tabs, which the job pages open only at level 3 and admin. If asked for any of them, say their access level does not include job cost figures and that an administrator can change it. Never estimate one — not from the contract, a purchase order or anything else — and never describe the absence as the job having no cost, no budget or no profit.',
 ];
 
 // Level 1 and 2's division totals: how many jobs, and the contract on the
@@ -278,10 +278,11 @@ function jobView(c, division) {
  * contract, cost, projected profit and GP earned to anyone who holds the
  * Executive division, whatever their level in that division. So a login with
  * Executive and level 1 or 2 in a job division sees that division's profit on
- * its Executive page, and the rollup gives it the same — as equipTierIn and
- * laborTierIn (mathis-data/company.js) already give an Executive holder
- * equipment and labor cost. Matching the pages, the owner's rule of
- * 2026-12-16, means matching that page here. Re-read from this turn's roles
+ * its Executive page, and the rollup gives it the same — as equipTierIn
+ * (mathis-data/company.js) gives an Executive holder equipment cost in the
+ * divisions it holds. Matching the pages, the owner's rule of 2026-12-16,
+ * means matching that page here. Per-person pay is the exception: laborTierIn
+ * keeps it at level 3 and admin in each division, as canSeePay does. Re-read from this turn's roles
  * like jobView. Sales keeps none, as the rollup has never added up a sales
  * login's job money; the division's own digest (jobView) is untouched.
  */

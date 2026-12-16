@@ -385,8 +385,18 @@ console.log('\n══════════ what this login can read ═══
   const c1 = await cat({ turf: 'level1' });
   assert('levels: a level-1-only job login is at sales in jobs, so no money question is offered on it',
     tierOf(c1, 'jobs') === 'sales', JSON.stringify(c1.datasets));
-  assert('  and is offered neither bid lines (the Schedule tab, from level 2) nor the supplier list (Admin, level 3)',
-    !(c1.datasets || []).some(d => d.key === 'bid_lines' || d.key === 'suppliers'), (c1.datasets || []).map(d => d.key).join());
+  assert('  and is not offered the supplier list (Admin, level 3)',
+    !(c1.datasets || []).some(d => d.key === 'suppliers'), (c1.datasets || []).map(d => d.key).join());
+  // REGRESSION (final review, F4): the schedule stays open to level 1, as the
+  // Job Summary Report on every Project Dashboard prints it.
+  // bestTier is 'sales' there, as on jobs: no money field of it is open, so
+  // no money question is offered on it.
+  assert('  but is offered the bid lines\' schedule, with no money in it',
+    tierOf(c1, 'bid_lines') === 'sales', JSON.stringify((c1.datasets || []).find(d => d.key === 'bid_lines')));
+  const p1 = await cat({ paving: 'level1' });
+  assert('  and Paving level 1, which keeps no Construction Schedule, is told it can ask about the schedule',
+    /the schedule/.test(((p1.divisions || [])[0] || {}).means || '') && tierOf(p1, 'bid_lines') === 'sales',
+    JSON.stringify(p1.divisions));
   const t1 = (c1.divisions || [])[0] || {};
   assert('  its level is still basic, in words that name what it gets and what job money it does not',
     t1.level === 'basic' && /contract values/.test(t1.means) && /Procurement/.test(t1.means)

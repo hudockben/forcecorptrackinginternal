@@ -670,9 +670,9 @@ console.log('\n══════════ review fixes ═══════
   const TP = authzOf({ turf: 'sales', paving: 'level2' });
   for (const key of ['bid_lines', 'daily_entries']) {
     const label = data.registry.get(key).label;
-    // Bid lines are on the Schedule tab, which the job pages open from level 2,
-    // so that is what the reason names (not the dataset's level-1 floor).
-    const floor = key === 'bid_lines' ? 'level 2 or above' : 'level 1 or above';
+    // Bid lines' schedule is open from level 1 (the Job Summary Report on the
+    // Project Dashboard), so the reason names the dataset's level-1 floor.
+    const floor = 'level 1 or above';
     const want = `${label} needs ${floor} in this division; this login holds the sales level`;
     const r = await q(TP, { dataset: key });
     const d = r.digest;
@@ -1006,9 +1006,7 @@ console.log('\n══════════ match the pages: level 1 and 2 get
       assert(`${tag}: and so is profit hidden in a ratio`, !!margin.error && tabWhy.test(margin.error), JSON.stringify(margin).slice(0, 300));
 
       const unit = await q(who, { dataset: 'bid_lines', columns: ['job', 'cost_code', 'unit_cost', 'budget'] });
-      const unitWhy = lvl === 'level1'
-        ? new RegExp(`Bid lines is on the Schedule and Cost Tracking tabs, none of which level 1 opens in ${name}`)
-        : new RegExp(`Unit cost and Budget are on the Cost Tracking and Financials tabs, none of which level 2 opens in ${name}`);
+      const unitWhy = new RegExp(`Unit cost and Budget are on the Cost Tracking and Financials tabs, none of which ${lvl === 'level1' ? 'level 1' : 'level 2'} opens in ${name}`);
       assert(`${tag}: a bid line's unit cost and budget are refused, with why`,
         !!unit.error && unitWhy.test(unit.error) && !/2\.5|"3"|1066/.test(JSON.stringify(unit)), JSON.stringify(unit).slice(0, 300));
 
@@ -1033,9 +1031,25 @@ console.log('\n══════════ match the pages: level 1 and 2 get
   const l2p = await q(authzOf({ paving: 'level2' }, { role: 'level2' }), { dataset: 'bid_lines', columns: ['job', 'quantity', 'change_order_quantity'] });
   assert('  and Paving level 2 too, change orders included',
     l2p.digest && l2p.digest.rows.some(r => r.quantity === 5500 && r.change_order_quantity === 500), JSON.stringify(l2p).slice(0, 300));
-  const l1 = await q(authzOf({ turf: 'level1' }), { dataset: 'bid_lines' });
-  assert('  while level 1, with no Schedule tab, is refused bid lines and told why',
-    !!l1.error && /Schedule and Cost Tracking tabs, none of which level 1 opens in Turf Management/.test(l1.error), l1.error);
+  // REGRESSION (final review, F4). Level 1 was refused bid lines outright,
+  // so Paving level 1 — no Construction Schedule — had no schedule at all,
+  // though every job's Project Dashboard prints the bid items' schedule in
+  // its Job Summary Report, and the owner kept the schedule open to level 1.
+  for (const div of ['turf', 'paving', 'kiewit', 'mansio']) {
+    const l1 = await q(authzOf({ [div]: 'level1' }), { dataset: 'bid_lines', columns: ['job', 'cost_code', 'unit', 'quantity', 'planned_rate', 'status', 'start_date', 'target_date'] });
+    assert(`  ${div} level 1 reads its bid lines' schedule: codes, quantities, plan, status and dates`,
+      // The fixture has bid lines on Turf's and Paving's jobs only: Kiewit and
+      // Mansio must answer (no refusal), with whatever lines they have.
+      !!l1.digest && (['kiewit', 'mansio'].includes(div) || l1.digest.rows.length > 0), l1.error || JSON.stringify(l1.digest && l1.digest.rows));
+  }
+  const l1all = await q(authzOf({ paving: 'level1' }), { dataset: 'bid_lines' });
+  const l1cols = l1all.digest ? l1all.digest.columns.map(c => c.key) : [];
+  assert('  and with no columns named it gets the schedule columns, never a unit cost or budget',
+    !!l1all.digest && l1cols.includes('cost_code') && !l1cols.some(k => k === 'unit_cost' || k === 'budget')
+      && l1all.digest.rows.every(r => !('unit_cost' in r) && !('budget' in r)),
+    l1all.error || JSON.stringify({ cols: l1cols, row: l1all.digest && l1all.digest.rows[0] }));
+  const l1sum = await q(authzOf({ paving: 'level1' }), { dataset: 'bid_lines', metrics: [{ fn: 'sum', field: 'budget' }] });
+  assert('  and a budget total is still refused at level 1', !!l1sum.error && /Cost Tracking and Financials/.test(l1sum.error), l1sum.error || JSON.stringify(l1sum.digest && l1sum.digest.totals));
 
   // Mixed: Turf level 1 and Paving level 3. Paving's money, Turf named.
   const mixed = await q(authzOf({ turf: 'level1', paving: 'level3' }), { dataset: 'jobs', columns: ['job', 'projected_profit'] });

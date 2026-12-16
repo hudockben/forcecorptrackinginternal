@@ -256,14 +256,19 @@ function bidLinesOf(p) {
 const bidLines = {
   key: 'bid_lines',
   label: 'Bid lines',
-  about: 'every bid line on every listed job: cost code, sub code, description, unit, the bid quantity with change orders included, the planned quantity per working day (Plan / Day), status and target dates — as the Schedule tab shows them, from level 2 — and at level 3 and admin its unit cost and budget',
+  about: 'every bid line on every listed job: cost code, sub code, description, unit, the bid quantity with change orders included, the planned quantity per working day (Plan / Day), status and start and target dates — as the Schedule tab shows them, and at level 1 as the Job Summary Report prints the bid items\' schedule — and at level 3 and admin its unit cost and budget',
   divisions: JOB_DIVISIONS,
   divisionLabel,
   minTier: 'basic',
   // The Schedule tab (level 2 up; Turf's, Paving's and Kiewit's level 1 has
   // none) shows each line's codes, quantities, plan, status and dates;
-  // Cost Tracking shows the rest.
-  tabs: ['schedule', 'cost'],
+  // Cost Tracking shows the rest. The Project Dashboard ('info', every
+  // level) carries the Job Summary Report, which prints the bid items'
+  // schedule — codes, unit, start and target dates, status and progress —
+  // for any job with no Construction Schedule (every Paving job): the
+  // schedule the owner kept open to level 1. unit_cost and budget stay on
+  // MONEY_TABS, so level 1 and 2 never read them.
+  tabs: ['schedule', 'cost', 'info'],
   dateField: 'target_date',
   fields: {
     division:    { type: 'text', label: 'Division' },
@@ -292,7 +297,7 @@ const bidLines = {
     'To compare work done against a line, total daily_entries.quantity for the same job, cost_code and sub_code; the unit is the bid line\'s unit.',
     'planned_rate is the bid\'s "Plan / Day": what the line is planned to put down in a working day, in its own unit; null where none was typed (the line is planned from its Start and Target dates instead). Production against it is daily_entries metric per_day of quantity for the same job, cost_code and sub_code — units per day worked. Units per man-hour is a different figure: daily_entries metric ratio quantity per site_hours (hauling hours left out), never quantity per labor_hours. Custom Reporting\'s Planned vs Actual uses a planned_rate only above 0, on a line that has a quantity and is not lump sum (LS).',
     'complete is the Schedule tab\'s own flag on the line. The pages also count a line done when every Construction Schedule task on its sub code is Complete (schedule_tasks), which settles its projected cost in the jobs dataset; a line can be done that way with complete false here.',
-    'unit_cost and budget are level 3 and admin only, on Cost Tracking; level 2 reads a line\'s codes, quantities, plan and dates as the Schedule tab shows them, and level 1 opens neither tab. Where excludedDivisions says so, say the user\'s level does not include it there — never that the line is unpriced.',
+    'unit_cost and budget are level 3 and admin only, on Cost Tracking; level 1 and 2 read a line\'s codes, quantities, plan, status and dates — the schedule, as the Schedule tab and the Job Summary Report show it. Where excludedDivisions says so, say the user\'s level does not include it there — never that the line is unpriced.',
   ],
   async load(c, scope) {
     const { lists, unreadable } = await readJobLists(c, scope.divisions);
