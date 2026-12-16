@@ -515,6 +515,89 @@ function vehicleMonthTests() {
   }
 }
 
+// ── 4b. Odometer span: a blank or 0 mileage is not a reading ────────────────
+// The Mileage box is an odometer reading, and the office leaves it blank or
+// types 0 on fills where nobody read it. Number('') and Number(null) are 0,
+// so the by-month row once took 0 as the lowest reading and drew the whole
+// odometer — 132,540 for a month that ran 540 — on screen and in the CSV.
+function odometerSpanTests() {
+  console.log('\n[Odometer span — blank and 0 mileage]');
+  const file = 'fuel-admin.html';
+  const src  = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
+  let csv = null;
+  const api = new Function('FILTERS', 'capture', `
+    function val(id) { return FILTERS[id] || ''; }
+    function alert(m) { throw new Error('alert: ' + m); }
+    function downloadCsv(text) { capture(text); }
+    function vehicleMonthDetailHtml() { return ''; }
+    let vmSort = { col: 'truck', dir: 1 };
+    const vmOpen = new Set();
+    let reportModel = null;
+    ${liftConst(src, 'FUEL_CARDS',        file)}
+    ${liftConst(src, 'CARD_COLUMN_ORDER', file)}
+    ${liftConst(src, 'MAX_METER_FILL', file)}
+    ${liftFn(src, 'gallonsFromMeters',  file)}
+    ${liftFn(src, 'meterFlagged',       file)}
+    ${liftFn(src, 'n2',                 file)}
+    ${liftFn(src, 'n1',                 file)}
+    ${liftFn(src, 'monthOf',            file)}
+    ${liftFn(src, 'monthLabel',         file)}
+    ${liftFn(src, 'escapeHtml',         file)}
+    ${liftFn(src, 'escAttr',            file)}
+    ${liftFn(src, 'escJsAttr',          file)}
+    ${liftFn(src, 'csvEscape',          file)}
+    ${liftFn(src, 'sortedRows',         file)}
+    ${liftFn(src, 'buildReportModel',   file)}
+    ${liftFn(src, 'vehicleMonthRows',   file)}
+    ${liftFn(src, 'vehicleMonthBlockHtml', file)}
+    ${liftFn(src, 'exportReportCsv',    file)}
+    return {
+      build: (e, v) => (reportModel = buildReportModel(e, v)),
+      screen: m => vehicleMonthBlockHtml(m),
+      csv: () => exportReportCsv(),
+    };
+  `)(FILTERS, text => { csv = text; });
+
+  const m = api.build([
+    entry({ work_date: '2026-07-02', truck_number: 412, fuel_card: 'Guttman', gallons: 40, mileage: '' }),
+    entry({ work_date: '2026-07-05', truck_number: 412, fuel_card: 'Guttman', gallons: 50, mileage: 132000 }),
+    entry({ work_date: '2026-07-11', truck_number: 412, fuel_card: 'Wex',     gallons: 30, mileage: 0 }),
+    entry({ work_date: '2026-07-19', truck_number: 412, fuel_card: 'Guttman', gallons: 60, mileage: 132540 }),
+    entry({ work_date: '2026-07-23', truck_number: 412, fuel_card: 'Guttman', gallons: 20, mileage: null }),
+    entry({ work_date: '2026-07-24', truck_number: 412, fuel_card: 'Guttman', gallons: 25, mileage: '0' }),
+    // A truck whose only mileages are blank and 0 has no span at all.
+    entry({ work_date: '2026-07-08', truck_number: 77, fuel_card: 'Wex', gallons: 45, mileage: 0 }),
+    entry({ work_date: '2026-07-20', truck_number: 77, fuel_card: 'Wex', gallons: 15, mileage: '' }),
+  ], FLEET);
+
+  const r412 = m.byVehicleMonth.get('412|2026-07');
+  const r77  = m.byVehicleMonth.get('77|2026-07');
+  assert('the by-month row reads only the mileages above 0 (132,000 to 132,540)',
+    r412.minMileage === 132000 && r412.maxMileage === 132540, `${r412.minMileage}–${r412.maxMileage}`);
+  assert('  while every fill-up still counts toward gallons and fill-ups',
+    r412.entries === 6 && r412.gallons === 225, `${r412.entries} / ${r412.gallons}`);
+  assert('a truck with only blank and 0 mileages has no reading at all',
+    r77.minMileage === null && r77.maxMileage === null, `${r77.minMileage}–${r77.maxMileage}`);
+
+  const html = api.screen(m);
+  const spanCells = [...html.matchAll(/<td class="num">([^<]*)<\/td>\s*<\/tr>/g)].map(x => x[1].trim());
+  assert('on screen the Odometer Span is 540, never the whole odometer',
+    /<td class="num">540\.0<\/td>/.test(html) && !/132,540|132540/.test(html), spanCells.join(' | '));
+  assert('  and a truck with no reading shows a dash, not 0',
+    spanCells.includes('—') && !spanCells.includes('0.0'), spanCells.join(' | '));
+
+  api.csv();
+  const lines = String(csv || '').split('\n');
+  const head  = lines.findIndex(l => l.startsWith('Truck,Month,VIN'));
+  const cols  = head >= 0 ? lines[head].split(',') : [];
+  const at    = cols.indexOf('Odometer Span');
+  const rowOf = t => lines.slice(head + 1).find(l => l.split(',')[0] === String(t));
+  const c412  = rowOf(412) ? rowOf(412).split(',')[at] : undefined;
+  const c77   = rowOf(77)  ? rowOf(77).split(',')[at]  : undefined;
+  assert('in the CSV the Odometer Span is 540 too', at > 0 && c412 === '540.0', `col ${at}: "${c412}"`);
+  assert('  and blank for a truck with no reading', c77 === '', `"${c77}"`);
+}
+
 function statementTests() {
   console.log('\n[Reading a pasted statement]');
   const fns   = loadReportFns(FILTERS);
@@ -1197,6 +1280,7 @@ function statementTests2() {
   await routingTests();
   reportTests();
   vehicleMonthTests();
+  odometerSpanTests();
   statementTests();
   iftaBadgeTests();
   statementTests2();

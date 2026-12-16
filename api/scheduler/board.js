@@ -151,15 +151,21 @@ function schedStatus(pct, gap, daysLeft, bidQty) {
 }
 
 // ── Blob readers (mirror api/executive/report.js & timesheet-jobs.js) ───────
-async function readIndexIds(sql, companyCode, indexKey) {
+// `onUnread` is called when the index holds something that is not a list of
+// ids. The board still draws that division with no jobs, as it always has,
+// but that is a record it could not read, not a division with nothing on —
+// the Mathis digest's job counts must not take it for none (jobDigest reads
+// the same case as unread).
+async function readIndexIds(sql, companyCode, indexKey, onUnread) {
   const rows = await sql`SELECT value FROM app_data WHERE key = ${companyCode + ':' + indexKey}`;
   const v = rows.length ? rows[0].value : null;
   if (Array.isArray(v)) return v.filter(Boolean);
   if (v && Array.isArray(v.ids)) return v.ids.filter(Boolean);
+  if (v != null && typeof onUnread === 'function') onUnread();
   return [];
 }
-async function readProjects(sql, companyCode, prefix, indexKey) {
-  const ids = await readIndexIds(sql, companyCode, indexKey);
+async function readProjects(sql, companyCode, prefix, indexKey, onUnread) {
+  const ids = await readIndexIds(sql, companyCode, indexKey, onUnread);
   if (!ids.length) return [];
   const keys = ids.map(id => companyCode + ':' + prefix + id);
   const rows = await sql`SELECT key, value FROM app_data WHERE key = ANY(${keys})`;
@@ -305,9 +311,22 @@ function plannedAssignmentsFromSchedule(ppSchedule, todayStr, job) {
 // though: they ride along apart, so a day already booked for one of them is
 // drawn under their own name and said to be theirs, rather than passed off as
 // somebody who is not on the roster at all.
-async function readEmployees(sql, companyCode) {
+// Each reader below falls back to an empty answer when its read fails, so the
+// page still draws. An empty roster or no time off then looks exactly like a
+// real one, so each also names what it could not read in the caller's
+// `unreadable` list, which buildBoard returns beside the board.
+const noteUnreadable = (list, what) => { if (Array.isArray(list) && !list.includes(what)) list.push(what); };
+
+async function readEmployees(sql, companyCode, unreadable) {
   try {
-    const { people, matched, unmatched, manual, offCrew, guesses, loginPeople } = await readPeopleRoster(sql, companyCode);
+    const { people, matched, unmatched, manual, offCrew, guesses, loginPeople, failed } = await readPeopleRoster(sql, companyCode);
+    // A roster read only in part still draws — the page has always shown
+    // what it could — but a count taken off it is not the crew: with the
+    // off-scheduler list unread the office staff count as crew, and with a
+    // division's list unread its people are missing.
+    for (const what of Array.isArray(failed) ? failed : []) {
+      noteUnreadable(unreadable, what === 'off-scheduler list' ? 'the off-scheduler list' : 'part of the crew roster');
+    }
     const asCrew = r => ({
       name: (r.name || '').trim(),
       jobClass: r.job_class || '',
@@ -333,6 +352,7 @@ async function readEmployees(sql, companyCode) {
     };
   } catch (err) {
     console.warn('[scheduler/board] employees read failed:', err.message);
+    noteUnreadable(unreadable, 'crew roster');
     return { list: [], offScheduler: [], loginNames: {}, unmatchedLogins: [], manualLogins: [], offCrewLogins: [], loginGuesses: {}, loginPeople: {} };
   }
 }
@@ -380,7 +400,7 @@ const asBoardJob = (division, id, name) => ({
 /** The dust customers and the two EES activities, told apart. Neither keeps a
  *  schedule of its own, so both are ordinary scheduler rows — staffed here,
  *  saved here, and nowhere else. */
-async function readDustAndEes(sql, companyCode) {
+async function readDustAndEes(sql, companyCode, unreadable) {
   try {
     const dust = [], ees = [];
     (await dustJobs(sql, companyCode)).forEach(j => {
@@ -392,6 +412,7 @@ async function readDustAndEes(sql, companyCode) {
     return { dust, ees };
   } catch (err) {
     console.warn('[scheduler/board] dust and EES jobs read failed:', err.message);
+    noteUnreadable(unreadable, 'dust and EES jobs');
     return { dust: [], ees: [] };
   }
 }
@@ -425,7 +446,7 @@ function haulJobName(a) { return String((a && (a.project || a.customer)) || '').
 /** The hauls already dispatched, as jobs and as bookings, plus a row for every
  *  trucking customer with nothing on yet — otherwise the only jobs you could
  *  staff here are the ones somebody had already staffed in Trucking. */
-async function readTruckingBoards(sql, companyCode, todayStr) {
+async function readTruckingBoards(sql, companyCode, todayStr, unreadable) {
   const jobs = new Map(), assignments = {};
   const jobKeyOf = (boardKey, name) => boardKey + '¦' + normKey(name);
   const addJob = (b, name, row) => {
@@ -481,7 +502,10 @@ async function readTruckingBoards(sql, companyCode, todayStr) {
           });
         });
       }
-    } catch (err) { console.warn('[scheduler/board] ' + b.key + ' read failed:', err.message); }
+    } catch (err) {
+      console.warn('[scheduler/board] ' + b.key + ' read failed:', err.message);
+      noteUnreadable(unreadable, b.label + ' board');
+    }
   }
 
   // Customers with no haul booked yet — otherwise the only jobs you could staff
@@ -495,7 +519,10 @@ async function readTruckingBoards(sql, companyCode, todayStr) {
       const name = String((c && c.label) || '').trim();
       if (name) addJob(haulBoard, name, null);
     });
-  } catch (err) { console.warn('[scheduler/board] trucking customers read failed:', err.message); }
+  } catch (err) {
+    console.warn('[scheduler/board] trucking customers read failed:', err.message);
+    noteUnreadable(unreadable, 'trucking customers');
+  }
 
   return { jobs: [...jobs.values()].sort((a, b) => a.name.localeCompare(b.name)), assignments };
 }
@@ -505,11 +532,19 @@ async function readTruckingBoards(sql, companyCode, todayStr) {
 // paving and kiewit alike, and the equipment_list table holds only turf's
 // machines. Reading the table alone meant a paving job could never be given
 // the paver it runs on.
-async function readEquipment(sql, companyCode) {
+async function readEquipment(sql, companyCode, unreadable) {
   try {
-    const rows = await readEquipmentRoster(sql, companyCode);
+    // The division lists unread still leave the table's machines to draw, but
+    // not the whole roster.
+    const failed = [];
+    const rows = await readEquipmentRoster(sql, companyCode, failed);
+    if (failed.length) noteUnreadable(unreadable, 'part of the equipment roster');
     return rows.map(r => (r.name || '').trim()).filter(Boolean);
-  } catch (err) { console.warn('[scheduler/board] equipment read failed:', err.message); return []; }
+  } catch (err) {
+    console.warn('[scheduler/board] equipment read failed:', err.message);
+    noteUnreadable(unreadable, 'equipment roster');
+    return [];
+  }
 }
 // A FULL day off, in hours. The board asks a different question from payroll —
 // not "what is he owed" but "is he here" — and the answer turns on this number,
@@ -555,7 +590,7 @@ function offShape(row) {
 // Approved/pending time-off from the Timesheet division →
 // name → { dateStr → { status, type, hours, partial } }.
 // Pending (submitted) and approved both surface so a scheduler sees the risk early.
-async function readTimeOff(sql, companyCode, todayStr) {
+async function readTimeOff(sql, companyCode, todayStr, unreadable) {
   try {
     const rows = await sql`
       SELECT te.work_date, te.status, te.time_off_type,
@@ -578,7 +613,11 @@ async function readTimeOff(sql, companyCode, todayStr) {
         { status: r.status, type: r.time_off_type || 'time off' }, offShape(r));
     });
     return map;
-  } catch (err) { console.warn('[scheduler/board] time-off read failed:', err.message); return {}; }
+  } catch (err) {
+    console.warn('[scheduler/board] time-off read failed:', err.message);
+    noteUnreadable(unreadable, 'time off');
+    return {};
+  }
 }
 
 /**
@@ -588,13 +627,15 @@ async function readTimeOff(sql, companyCode, todayStr) {
  * to run the same function rather than a second reading of the same blobs.
  */
 async function buildBoard(sql, companyCode, todayStr) {
+  const unreadable = [];
   const [roster, equipment, timeOff, dustEes, trucking, ...divisionProjects] = await Promise.all([
-    readEmployees(sql, companyCode),
-    readEquipment(sql, companyCode),
-    readTimeOff(sql, companyCode, todayStr),
-    readDustAndEes(sql, companyCode),
-    readTruckingBoards(sql, companyCode, todayStr),
-    ...SOURCE_DIVISIONS.map(s => readProjects(sql, companyCode, s.prefix, s.index)),
+    readEmployees(sql, companyCode, unreadable),
+    readEquipment(sql, companyCode, unreadable),
+    readTimeOff(sql, companyCode, todayStr, unreadable),
+    readDustAndEes(sql, companyCode, unreadable),
+    readTruckingBoards(sql, companyCode, todayStr, unreadable),
+    ...SOURCE_DIVISIONS.map(s => readProjects(sql, companyCode, s.prefix, s.index,
+      () => noteUnreadable(unreadable, s.division + ' job list'))),
   ]);
 
   const jobs = [];
@@ -702,6 +743,14 @@ async function buildBoard(sql, companyCode, todayStr) {
     // without it, adding the rest of the company turned a customer list into a
     // project count.)
     projectDivisions: SOURCE_DIVISIONS.map(s => s.division),
+    // What could not be read this time: 'crew roster', 'part of the crew
+    // roster', 'the off-scheduler list', 'equipment roster', 'part of the
+    // equipment roster', 'time off', 'dust and EES jobs', 'Trucking board',
+    // 'Trucking labor board', 'trucking customers', '<division> job list'.
+    // Each of those parts is drawn empty (or as far as it was read) above so
+    // the page still works; this says the emptiness is a failed read, not a
+    // fact (api/lib/mathis-digests.js turns the counts it feeds to unknown).
+    unreadable,
   };
 }
 

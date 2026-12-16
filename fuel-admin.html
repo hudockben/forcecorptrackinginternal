@@ -2982,7 +2982,12 @@
         };
         vRow.entries++; vRow.gallons += g;
         m.byVehicle.set(tKey, vRow);
-        const mi = Number(e.mileage);
+        // The Mileage box is an odometer reading. Blank reads back as null or
+        // '' and Number() turns both into 0, and a 0 was never a truck's
+        // odometer: counted as a reading it made the span the whole odometer
+        // (132,540 for a month that ran 540). Only a reading above 0 counts.
+        const miN = Number(e.mileage);
+        const mi = e.mileage != null && e.mileage !== '' && Number.isFinite(miN) && miN > 0 ? miN : null;
 
         const card = e.fuel_card || '(none)';
         const cRow = m.byCard.get(card) || { key: card, entries: 0, gallons: 0 };
@@ -3006,7 +3011,7 @@
         vmRow.byCard.set(card, (vmRow.byCard.get(card) || 0) + g);
         if (e.state)     vmRow.states.add(e.state);
         if (e.fuel_type) vmRow.types.add(e.fuel_type);
-        if (Number.isFinite(mi)) {
+        if (mi !== null) {
           if (vmRow.minMileage == null || mi < vmRow.minMileage) vmRow.minMileage = mi;
           if (vmRow.maxMileage == null || mi > vmRow.maxMileage) vmRow.maxMileage = mi;
         }
@@ -3142,7 +3147,8 @@
             those statements. Click a heading to sort, click a row to open the fill-ups behind it.
             Odometer span is the highest mileage reported in the month minus the lowest: it comes off
             the fill-ups, not a trip log, so it under-counts any distance driven between the last fill
-            of one month and the first of the next.
+            of one month and the first of the next. A fill-up with the mileage blank or 0 has no reading
+            and is left out of the span.
           </div>
           <table class="vm-table">
             <thead>

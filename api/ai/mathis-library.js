@@ -1,0 +1,137 @@
+'use strict';
+/**
+ * /api/ai/mathis-library — the Mathis Library: outside documents people
+ * upload for Mathis to search and read.
+ *
+ *   GET                      the documents this login may read, newest first;
+ *                            where it may file one (targets); the limits
+ *   GET    ?probe=1          { library: true, limits } — whether this login
+ *                            has a library at all (403 when it has none),
+ *                            reading no document: the widget asks before it
+ *                            offers its paperclip
+ *   GET    ?id=N             one document's details
+ *   GET    ?id=N&part=K      part K of a finished document's original, as
+ *                            { part, partCount, data: base64 }
+ *   POST   { action: 'start', title, filename, contentType, sizeBytes,
+ *            sha256, visibility, division, minLevel, note }
+ *                            → { id, partBytes, partCount }
+ *   PUT    ?id=N&part=K  { data: base64 }
+ *                            one part of the caller's own unfinished upload
+ *   POST   { action: 'finish', id }
+ *                            check the parts, read the text (and the scan) →
+ *                            { document }. Safe to call twice.
+ *   POST   { action: 'reread', id }
+ *                            read a kept original again (a scan the reader
+ *                            could not get to, say) → { document }. For a
+ *                            no_text or failed document, by whoever may manage it.
+ *   PATCH  ?id=N  { title?, visibility?, division?, minLevel? }
+ *   DELETE ?id=N
+ *
+ * Who may read, file and manage what is api/lib/mathis-library.js; this file
+ * only routes. A document this login may not read answers 404, exactly like
+ * one that does not exist. Field-only logins have no library and get 403.
+ *
+ * A file travels in parts of 2 MB (about 2.8 MB as base64 in JSON) both ways,
+ * because the platform caps a request and a response at 4.5 MB. An original
+ * is never sent back as raw bytes from this site: an uploaded page served
+ * here could run as this site. The page puts the parts back together itself.
+ */
+
+const { neon } = require('@neondatabase/serverless');
+const { requireAuth } = require('../lib/auth');
+const mathis = require('../lib/mathis-context');
+const lib = require('../lib/mathis-library');
+
+function bodyOf(req) {
+  let b = req.body;
+  if (b == null || b === '') return {};
+  if (Buffer.isBuffer(b)) b = b.toString('utf8');
+  if (typeof b === 'string') {
+    try { b = JSON.parse(b); } catch { return null; }
+  }
+  return b && typeof b === 'object' && !Array.isArray(b) ? b : null;
+}
+
+const has = (q, k) => q && q[k] != null && q[k] !== '';
+
+function unavailable(err) {
+  const m = String((err && err.message) || '');
+  return (err && err.name === 'NeonDbError')
+    || /fetch failed|connection|ECONN|ETIMEDOUT|EAI_AGAIN|socket|network|timeout|terminat/i.test(m);
+}
+
+module.exports = async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (req.method === 'OPTIONS') return res.status(200).end();
+  if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const payload = await requireAuth(req, res);
+  if (!payload) return;
+
+  const authz = mathis.authzFrom(payload);
+  if (!authz) return res.status(401).json({ error: 'Your access could not be verified — please log in again.' });
+  if (!lib.hasLibrary(authz)) return res.status(403).json({ error: lib.NO_LIBRARY });
+
+  const q = req.query || {};
+  const sql = neon(process.env.DATABASE_URL);
+
+  try {
+    if (req.method === 'GET') {
+      // The 403 above has already answered a login with no library.
+      if (has(q, 'probe')) return res.status(200).json({ library: true, limits: lib.limits() });
+      if (has(q, 'id') && has(q, 'part')) {
+        return res.status(200).json(await lib.readPart(sql, authz, q.id, q.part));
+      }
+      if (has(q, 'id')) {
+        const document = await lib.getDocument(sql, authz, q.id);
+        if (!document) return res.status(404).json({ error: 'No such document.' });
+        return res.status(200).json({ document });
+      }
+      return res.status(200).json(await lib.listing(sql, authz));
+    }
+
+    const body = bodyOf(req);
+    if (!body) return res.status(400).json({ error: 'The request body must be a JSON object.' });
+
+    if (req.method === 'POST') {
+      if (body.action === 'start') {
+        return res.status(201).json(await lib.startUpload(sql, authz, body));
+      }
+      if (body.action === 'finish') {
+        const document = await lib.finishUpload(sql, authz, body.id);
+        if (!document) return res.status(404).json({ error: 'No such upload.' });
+        return res.status(200).json({ document });
+      }
+      if (body.action === 'reread') {
+        const document = await lib.rereadDocument(sql, authz, body.id);
+        if (!document) return res.status(404).json({ error: 'No such document.' });
+        return res.status(200).json({ document });
+      }
+      return res.status(400).json({ error: "action must be 'start', 'finish' or 'reread'." });
+    }
+
+    if (req.method === 'PUT') {
+      return res.status(200).json(await lib.putPart(sql, authz, q.id, q.part, body.data));
+    }
+
+    if (req.method === 'PATCH') {
+      return res.status(200).json({ document: await lib.updateDoc(sql, authz, q.id, body) });
+    }
+
+    // DELETE
+    return res.status(200).json(await lib.deleteDoc(sql, authz, q.id));
+  } catch (err) {
+    if (err instanceof lib.LibraryError) return res.status(err.status).json({ error: err.message });
+    console.error(`[mathis-library] ${req.method} failed:`, err && err.message);
+    if (unavailable(err)) {
+      return res.status(503).json({ error: 'The library could not be reached just now. Please try again.' });
+    }
+    return res.status(500).json({ error: 'Something went wrong in the library. Please try again.' });
+  }
+};

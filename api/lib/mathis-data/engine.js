@@ -1,0 +1,1171 @@
+'use strict';
+/* Mathis — the data engine.
+ *
+ * The digests in ../mathis-digests.js answer the questions they were built
+ * for: a division's jobs and their profit, a quarry's tons, a payroll period.
+ * Everything else somebody might ask — "man-hours per ton on Paving by week
+ * since September", "which vendors did we spend the most with on Kiewit
+ * jobs", "every day Hector ran the 315 in November" — is a filter, a grouping
+ * and a total over records the company already keeps. This engine is how the
+ * model asks for one of those without ever writing a query.
+ *
+ * The model names a DATASET, the FIELDS to filter on, group by and total, and
+ * this file does the rest. It holds three things up.
+ *
+ *   NO MODEL-WRITTEN SQL, AND NONE BUILT FROM ITS INPUT. Each dataset loads
+ *   its rows with a fixed, parameterised query (or the same readers the pages
+ *   use) scoped to the company and to the divisions this caller may see. The
+ *   model's filters, groupings and totals run over those rows here, in
+ *   JavaScript. Field names it sends are looked up in the dataset's own list
+ *   and anything else is refused, so nothing it writes reaches a database.
+ *
+ *   TIERED THE WAY THE PAGES ARE. Every dataset says which divisions it covers
+ *   and the lowest level that may read it; every field says the level it
+ *   needs. A caller's level is worked out per division from roles re-read this
+ *   turn: SALES (job identity only), BASIC (level 1 and 2) and FULL (level 3,
+ *   admin and platform admins: everything, pay rates and row-level cost
+ *   included). In the four job divisions a level is not enough on its own:
+ *   every field also names the job-page tab(s) that show it (`tabs`, on the
+ *   field or the dataset), and is read only where one of them is open to the
+ *   caller's level (mathis-context.js JOB_PAGE_TABS, the owner's decision of
+ *   2026-12-16). So level 1 and 2 get what their tabs show — job details and
+ *   contract, purchase orders, Procurement, trucking, documents, production
+ *   quantities, the schedule — and no job money: projected cost
+ *   and profit, bid budgets, unit costs and daily-entry costs are Cost
+ *   Tracking's and Financials', which no job page opens below level 3. A query
+ *   is run only over the divisions where the caller holds the level, and the
+ *   tab, every field it touches needs; the others are named back as left out,
+ *   with the reason, never mixed in as blanks. A total over some divisions'
+ *   rows with others silently missing is exactly the confident wrong figure
+ *   this whole feature exists to avoid.
+ *
+ *   UNKNOWN IS NOT ZERO. A field with no value stays null. Totals skip nulls,
+ *   and a total of nothing but nulls is null, not 0.
+ *
+ *   NO TOTAL THAT MEANS NOTHING. A field may say which totals make no sense
+ *   for it — `noSum` on a reading, a per-unit price or a percent; `noAvg` on
+ *   a reading; `notPer` on a pairing the page does not divide (quantity
+ *   over every labor hour, hauling included) — and a query asking for one is refused
+ *   with the right method, so a "Total Odometer" or a sum of unit prices is
+ *   never computed at all. A field marked `rateNeedsPositive` (site hours)
+ *   gives no rate where its total is zero or below, as the page shows none.
+ *
+ *   THE OFFICE'S DAY. "Today" and the day of a timestamp are the office's
+ *   (America/New_York), never the server's UTC day, which turns over at
+ *   7 pm Eastern.
+ */
+
+const ctx  = require('../mathis-context');
+const auth = require('../auth');
+const officeTime = require('../report-schedule-time');
+
+const { safeText, money } = ctx;
+
+// ── The office's day ──────────────────────────────────────────────────────
+
+const OFFICE_TZ = officeTime.DEFAULT_TZ;
+
+/** Today as the office counts it, YYYY-MM-DD. */
+function officeToday(now) {
+  return officeTime.localDate(now instanceof Date ? now : new Date(), OFFICE_TZ);
+}
+
+// An ISO-style timestamp that carries its zone: "2026-12-17T01:30:00Z",
+// "2026-12-17 01:30:00.123+00", "2026-12-16T20:30:00-05:00".
+const ZONED_TS = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)$/i;
+const PLAIN_DAY = /^(\d{4}-\d{2}-\d{2})/;
+
+function zonedInstant(m) {
+  let z = m[6].toUpperCase();
+  if (z !== 'Z') {
+    const digits = z.slice(1).replace(':', '');
+    z = `${z[0]}${digits.slice(0, 2)}:${(digits.slice(2) || '00').padEnd(2, '0')}`;
+  }
+  const t = new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4] || '00'}${m[5] || ''}${z}`);
+  return Number.isNaN(t.getTime()) ? null : t;
+}
+
+/**
+ * The office's calendar day of a moment in time — a timestamp column, a
+ * `created_at`/`sent_at` a page stamped with toISOString(). A plain
+ * YYYY-MM-DD is a day already and comes back as it is; a timestamp with no
+ * zone is a wall-clock time and keeps its own date.
+ */
+function officeDayOf(v) {
+  if (v == null || v === '') return null;
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : officeTime.localDate(v, OFFICE_TZ);
+  const s = String(v).trim();
+  const m = ZONED_TS.exec(s);
+  if (m) {
+    const t = zonedInstant(m);
+    return t ? officeTime.localDate(t, OFFICE_TZ) : null;
+  }
+  const d = PLAIN_DAY.exec(s);
+  return d ? d[1] : null;
+}
+
+/**
+ * A value that is MEANT to be a calendar day (a date field): YYYY-MM-DD as it
+ * is; a zoned timestamp at exactly midnight UTC is a DATE that went through a
+ * JSON round trip and keeps its date; any other zoned timestamp is a moment,
+ * and its day is the office's.
+ */
+function calendarDay(v) {
+  if (v == null || v === '') return null;
+  if (v instanceof Date) {
+    if (Number.isNaN(v.getTime())) return null;
+    // A Date here usually came from a driver that parsed a DATE column at
+    // midnight (UTC on the server, or the process's own zone): its fields at
+    // that midnight are the calendar day. Anything else is a moment.
+    if (!v.getUTCHours() && !v.getUTCMinutes() && !v.getUTCSeconds() && !v.getUTCMilliseconds()) return v.toISOString().slice(0, 10);
+    if (!v.getHours() && !v.getMinutes() && !v.getSeconds() && !v.getMilliseconds()) {
+      return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+    }
+    return officeTime.localDate(v, OFFICE_TZ);
+  }
+  const s = String(v).trim();
+  const m = ZONED_TS.exec(s);
+  if (m) {
+    const midnightUtc = m[2] === '00' && m[3] === '00' && (!m[4] || m[4] === '00') && (!m[5] || /^\.0*$/.test(m[5]))
+      && /^(z|[+-]00(:?00)?)$/i.test(m[6]);
+    if (midnightUtc) return m[1];
+    const t = zonedInstant(m);
+    return t ? officeTime.localDate(t, OFFICE_TZ) : null;
+  }
+  const d = PLAIN_DAY.exec(s);
+  return d ? d[1] : null;
+}
+
+// ── Levels ────────────────────────────────────────────────────────────────
+
+const TIER_RANK = { sales: 1, basic: 2, full: 3 };
+const TIER_WORDS = {
+  sales: 'the sales level',
+  basic: 'level 1 or level 2',
+  full:  'level 3 or admin',
+};
+
+/**
+ * This caller's level in one division, or null for none at all.
+ *
+ * The three answers map onto what the pages already do: a sales login sees
+ * job names and statuses but no money (isSalesIn), level 1 and 2 see a job's
+ * figures but no pay (canSeePay is false), level 3 and admin see everything.
+ */
+function tierIn(authz, division) {
+  if (!authz || !division) return null;
+  if (ctx.resolveDivision(division, authz) !== division) return null;
+  if (auth.isSalesIn(authz, division)) return 'sales';
+  return ctx.canSeePay(authz, division) ? 'full' : 'basic';
+}
+
+// The lowest level a dataset's floor lets in, for a reason that names it.
+const FLOOR_WORDS = {
+  sales: 'the sales level or above',
+  basic: 'level 1 or above',
+  full:  'level 3 or admin',
+};
+// A login's own level in one division, as Manage Users names it.
+const LEVEL_WORDS = {
+  sales: 'the sales level', level1: 'level 1', level2: 'level 2', level3: 'level 3', admin: 'admin',
+};
+
+const atLeast = (have, need) => Boolean(have) && TIER_RANK[have] >= TIER_RANK[need || 'basic'];
+const maxTier = list => list.reduce((m, t) => (TIER_RANK[t] > TIER_RANK[m] ? t : m), 'sales');
+
+// ── Job-page tabs ─────────────────────────────────────────────────────────
+
+/** The tab(s) a field's figures come from: its own `tabs`, else its dataset's; 'any' for none. */
+function tabsOf(ds, field) {
+  const f = ds.fields[field];
+  const t = f && f.tabs != null ? f.tabs : ds.tabs;
+  return t == null ? 'any' : t;
+}
+
+/**
+ * Is a figure on `tabs` open to this caller in division d?
+ *
+ * The job page's tab rule is what a HOLDER of the division sees on it. A
+ * division reached through another grant — central purchasing's orders, the
+ * Executive division's machines — is let in by the dataset's own gate, which
+ * is that other page's; the job page has no say there.
+ */
+function tabsOpen(authz, d, tabs) {
+  if (tabs === 'any' || tabs == null) return true;
+  if (!ctx.isJobPage(d)) return true;
+  if (ctx.resolveDivision(d, authz) !== d) return true;
+  return ctx.tabVisible(authz, d, tabs);
+}
+
+/** May this caller read this one field in division d, held at tier t? Level and tab both. */
+function fieldOpen(ds, authz, d, t, field) {
+  return atLeast(t, ds.fields[field].need) && tabsOpen(authz, d, tabsOf(ds, field));
+}
+
+const fieldLabel = (ds, f) => (ds.fields[f] && ds.fields[f].label) || f.replace(/_/g, ' ');
+
+/**
+ * Why `fields` (each open at this level) are shut in division d by their
+ * tabs, grouped by the tabs they share: "Projected profit and Bid budget are
+ * on the Cost Tracking and Financials tabs, none of which level 1 opens in
+ * Turf Management". Null when none is shut.
+ */
+function tabBlockReason(ds, authz, d, fields) {
+  const byTabs = new Map();
+  for (const f of fields) {
+    const tabs = tabsOf(ds, f);
+    if (tabsOpen(authz, d, tabs)) continue;
+    const k = JSON.stringify(tabs);
+    if (!byTabs.has(k)) byTabs.set(k, { tabs, fields: [] });
+    byTabs.get(k).fields.push(f);
+  }
+  if (!byTabs.size) return null;
+  return [...byTabs.values()].map(({ tabs, fields: fs }) => {
+    const names = fs.map(f => fieldLabel(ds, f));
+    const what = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+    return ctx.tabReason(authz, d, what, tabs, names.length > 1);
+  }).join('; ');
+}
+
+/**
+ * The best level at which this caller reads EVERY field of that level in
+ * division d: their tier, lowered while a field it would give them is shut
+ * by its tab. Level 1 holds 'basic' in Turf, but the job list's basic fields
+ * are its money, so on jobs it reads like 'sales' there.
+ */
+function effectiveTier(ds, authz, d, t) {
+  let have = t;
+  while (have) {
+    const shut = Object.keys(ds.fields).some(f => {
+      const need = ds.fields[f].need || 'basic';
+      return TIER_RANK[need] <= TIER_RANK[have] && !tabsOpen(authz, d, tabsOf(ds, f));
+    });
+    if (!shut) return have;
+    have = Object.keys(TIER_RANK).find(k => TIER_RANK[k] === TIER_RANK[have] - 1) || null;
+  }
+  return 'sales';
+}
+
+/**
+ * What a dataset's floor asks for in division d, in level names. In a job
+ * division the floor alone can say too little: Bid lines' floor is level 1,
+ * but its rows are on the Schedule tab, which the job pages open from level
+ * 2, so "level 1 or above" would send a sales login to a level that still
+ * cannot read it. There the words name the lowest level whose tabs show the
+ * dataset (mathis-context.js JOB_PAGE_TABS).
+ */
+const OPEN_RANK  = { sales: 0, level1: 1, level2: 2, full: 3 };
+const OPEN_WORDS = { sales: FLOOR_WORDS.sales, level1: FLOOR_WORDS.basic, level2: 'level 2 or above', full: FLOOR_WORDS.full };
+
+/** The lowest level ('sales' | 'level1' | 'level2' | 'full') whose tier meets
+ *  `need` and, in a job division, whose page opens one of `tabs`. */
+function lowestOpening(need, tabs, d) {
+  const page = ctx.isJobPage(d) && tabs != null && tabs !== 'any' ? ctx.JOB_PAGE_TABS[d] : null;
+  const want = Array.isArray(tabs) ? tabs : [tabs];
+  const opens = lvl => !page || (page[lvl] || []).some(t => want.includes(t));
+  if (atLeast('sales', need) && opens('sales')) return 'sales';
+  if (atLeast('basic', need) && opens('level1')) return 'level1';
+  if (atLeast('basic', need) && opens('level2')) return 'level2';
+  return 'full';
+}
+
+function floorWordsFor(ds, d) {
+  return OPEN_WORDS[lowestOpening(ds.minTier || 'basic', ds.tabs, d)];
+}
+
+/**
+ * What a query touching `fields` needs in division d, in level names: the
+ * highest of each field's lowest opening level. "Projected profit needs level
+ * 3 or admin" to a sales login, not "level 1 or level 2", which would send it
+ * to a level that cannot read it either.
+ */
+function needWordsFor(ds, authz, d, fields) {
+  const held = ctx.resolveDivision(d, authz) === d;
+  let worst = lowestOpening(ds.minTier || 'basic', held ? ds.tabs : 'any', d);
+  for (const f of fields) {
+    const o = lowestOpening(ds.fields[f].need || 'basic', held ? tabsOf(ds, f) : 'any', d);
+    if (OPEN_RANK[o] > OPEN_RANK[worst]) worst = o;
+  }
+  return OPEN_WORDS[worst];
+}
+
+/**
+ * The divisions of one dataset this caller may read at all, each with their
+ * level. A dataset with no divisions of its own (suppliers, the company
+ * board) answers through its own `access(authz)`, under the key '*'.
+ */
+function reachOf(ds, authz) {
+  const out = new Map();
+  if (Array.isArray(ds.divisions) && ds.divisions.length) {
+    for (const d of ds.divisions) {
+      const t = ds.tierIn ? ds.tierIn(authz, d) : tierIn(authz, d);
+      // In a job division the dataset's own tab must be open too: Bid lines
+      // are on the Schedule tab and Cost Tracking, neither open at Turf level 1.
+      if (t && atLeast(t, ds.minTier) && tabsOpen(authz, d, ds.tabs == null ? 'any' : ds.tabs)) out.set(d, t);
+    }
+  } else if (typeof ds.access === 'function') {
+    const t = ds.access(authz);
+    if (t && atLeast(t, ds.minTier)) out.set('*', t);
+  }
+  return out;
+}
+
+/**
+ * The divisions of a dataset this caller HOLDS but may not read it in —
+ * below its floor, shut out by its own gate, or (in a job division) on a tab
+ * their level does not open — each with the reason, so a query can name them
+ * as left out rather than let them vanish. Only a division the caller holds
+ * is ever named: one they do not hold is not theirs to be told about.
+ *
+ * A dataset with its own tierIn names its gate's refusals only when it says,
+ * in `needWords`, what that gate asks for; the engine cannot word another
+ * gate. A closed tab it can always word.
+ */
+function heldBelow(ds, authz, reach) {
+  const out = [];
+  if (!Array.isArray(ds.divisions) || !authz) return out;
+  for (const d of ds.divisions) {
+    if (reach.has(d)) continue;
+    if (ctx.resolveDivision(d, authz) !== d) continue;   // not theirs: never named
+    const t = ds.tierIn ? ds.tierIn(authz, d) : tierIn(authz, d);
+    if (t && atLeast(t, ds.minTier)) {
+      // Held at a level the floor lets in: shut by the dataset's tab.
+      out.push({ division: d, reason: ctx.tabReason(authz, d, ds.label, ds.tabs) });
+      continue;
+    }
+    if (ds.tierIn && !ds.needWords) continue;
+    const words = typeof ds.needWords === 'function' ? ds.needWords(d, authz)
+      : (ds.needWords || floorWordsFor(ds, d));
+    if (!words) continue;
+    const level = LEVEL_WORDS[auth.levelFor(authz, d)] || 'a level that does not include it';
+    out.push({ division: d, reason: `${ds.label} needs ${words} in this division; this login holds ${level}` });
+  }
+  return out;
+}
+
+// ── Values ────────────────────────────────────────────────────────────────
+
+// 'price' is a per-unit price or rate ($/unit, $/hr, $/gal): money, but kept
+// to four decimals, because a PO line at $0.045 a unit or fuel at $3.459 a
+// gallon is not $0.05 or $3.46. Totals of money ('money') round to cents.
+const FIELD_TYPES = new Set(['text', 'number', 'money', 'price', 'date', 'bool']);
+const NUMERIC = new Set(['number', 'money', 'price']);
+
+const r4 = v => (v == null ? null : Math.round(v * 10000) / 10000);
+
+function toNumber(v) {
+  if (v == null || v === '') return null;
+  const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/[$,\s]/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
+/** A date field's value as YYYY-MM-DD: a day as it is, a moment as the office's day. */
+function toDate(v) {
+  return calendarDay(v);
+}
+
+function cleanValue(type, v) {
+  switch (type) {
+    case 'money':  { const n = toNumber(v); return n == null ? null : money(n); }
+    case 'price':  { const n = toNumber(v); return n == null ? null : r4(n); }
+    case 'number': { const n = toNumber(v); return n == null ? null : Math.round(n * 10000) / 10000; }
+    case 'date':   return toDate(v);
+    case 'bool':   return v == null ? null : Boolean(v);
+    default: {
+      if (v == null) return null;
+      const s = safeText(v);
+      return s === '' ? null : s;
+    }
+  }
+}
+
+// ── Dates and buckets ─────────────────────────────────────────────────────
+
+const BUCKETS = ['day', 'week', 'month', 'quarter', 'year'];
+
+function bucketDate(iso, bucket) {
+  if (!iso) return null;
+  switch (bucket) {
+    case 'year':    return iso.slice(0, 4);
+    case 'month':   return iso.slice(0, 7);
+    case 'quarter': return `${iso.slice(0, 4)}-Q${Math.floor((Number(iso.slice(5, 7)) - 1) / 3) + 1}`;
+    case 'week': {
+      // The Monday that starts the week, as a date. Worked in UTC on purpose:
+      // these are calendar days, and the server's own zone has no say in them.
+      const d = new Date(`${iso}T00:00:00Z`);
+      if (Number.isNaN(d.getTime())) return null;
+      const back = (d.getUTCDay() + 6) % 7;
+      d.setUTCDate(d.getUTCDate() - back);
+      return d.toISOString().slice(0, 10);
+    }
+    default: return iso;
+  }
+}
+
+const isIsoDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s)
+  && !Number.isNaN(new Date(`${s}T00:00:00Z`).getTime());
+
+// ── Query shape ───────────────────────────────────────────────────────────
+
+const OPS = ['eq', 'ne', 'in', 'not_in', 'contains', 'not_contains', 'starts_with',
+             'gt', 'gte', 'lt', 'lte', 'between', 'is_empty', 'not_empty'];
+const FNS = ['count', 'count_distinct', 'sum', 'avg', 'min', 'max', 'ratio', 'per_day'];
+
+const MAX_FILTERS  = 12;
+const MAX_GROUP_BY = 3;
+const MAX_METRICS  = 8;
+const MAX_COLUMNS  = 20;
+const DEFAULT_GROUP_ROWS = 50;
+const MAX_GROUP_ROWS     = 200;
+const DEFAULT_RAW_ROWS   = 40;
+const MAX_RAW_ROWS       = 100;
+const MAX_IN_VALUES      = 50;
+
+class QueryError extends Error {}
+
+/** `field` or `field:bucket` → { field, bucket }. */
+function parseRef(ref) {
+  const s = String(ref == null ? '' : ref).trim();
+  const i = s.indexOf(':');
+  if (i < 0) return { field: s, bucket: null };
+  return { field: s.slice(0, i), bucket: s.slice(i + 1).toLowerCase() };
+}
+
+/**
+ * Check what the model sent against the dataset and turn it into a plan.
+ * Every name is looked up; anything unknown is a QueryError whose message is
+ * written for the model, naming what IS there, so its next call can be right.
+ */
+function normalise(ds, input, visibleFields) {
+  const q = input && typeof input === 'object' ? input : {};
+  const fieldNames = Object.keys(ds.fields);
+  const known = name => Object.prototype.hasOwnProperty.call(ds.fields, name);
+  const unknown = name => new QueryError(
+    `"${String(name).slice(0, 40)}" is not a field of ${ds.key}. Its fields are: ${visibleFields.join(', ')}.`);
+  const touched = new Set();
+
+  // Filters.
+  const rawFilters = Array.isArray(q.filters) ? q.filters : [];
+  if (rawFilters.length > MAX_FILTERS) throw new QueryError(`At most ${MAX_FILTERS} filters.`);
+  const filters = rawFilters.map(f => {
+    const field = String((f && f.field) || '').trim();
+    if (!known(field)) throw unknown(field);
+    const op = String((f && f.op) || 'eq').toLowerCase();
+    if (!OPS.includes(op)) throw new QueryError(`"${op.slice(0, 20)}" is not a filter. Use one of: ${OPS.join(', ')}.`);
+    const type = ds.fields[field].type;
+    let value = f ? f.value : undefined;
+    if (op === 'in' || op === 'not_in') {
+      if (!Array.isArray(value) || !value.length) throw new QueryError(`"${op}" on ${field} needs a list of values.`);
+      if (value.length > MAX_IN_VALUES) throw new QueryError(`At most ${MAX_IN_VALUES} values in one "${op}".`);
+      value = value.map(v => coerceFilterValue(type, v, field, op));
+    } else if (op === 'between') {
+      if (!Array.isArray(value) || value.length !== 2) throw new QueryError(`"between" on ${field} needs [low, high].`);
+      value = value.map(v => coerceFilterValue(type, v, field, op));
+    } else if (op !== 'is_empty' && op !== 'not_empty') {
+      value = coerceFilterValue(type, value, field, op);
+    }
+    touched.add(field);
+    return { field, op, value, type };
+  });
+
+  // Date window, on the dataset's own date field.
+  const dateFrom = q.date_from == null || q.date_from === '' ? null : String(q.date_from).trim();
+  const dateTo   = q.date_to   == null || q.date_to   === '' ? null : String(q.date_to).trim();
+  if ((dateFrom || dateTo) && !ds.dateField) {
+    throw new QueryError(`${ds.key} has no date to window on. Filter on one of its fields instead.`);
+  }
+  if (dateFrom && !isIsoDate(dateFrom)) throw new QueryError('date_from must be YYYY-MM-DD.');
+  if (dateTo   && !isIsoDate(dateTo))   throw new QueryError('date_to must be YYYY-MM-DD.');
+  if (dateFrom && dateTo && dateFrom > dateTo) throw new QueryError('date_from is after date_to.');
+  if (dateFrom || dateTo) touched.add(ds.dateField);
+
+  // Grouping.
+  const rawGroup = Array.isArray(q.group_by) ? q.group_by : (q.group_by ? [q.group_by] : []);
+  if (rawGroup.length > MAX_GROUP_BY) throw new QueryError(`Group by at most ${MAX_GROUP_BY} fields.`);
+  const groupBy = rawGroup.map(ref => {
+    const { field, bucket } = parseRef(ref);
+    if (!known(field)) throw unknown(field);
+    if (bucket) {
+      if (ds.fields[field].type !== 'date') throw new QueryError(`Only a date can be grouped by ${bucket}; ${field} is not a date.`);
+      if (!BUCKETS.includes(bucket)) throw new QueryError(`A date groups by one of: ${BUCKETS.join(', ')}.`);
+    }
+    touched.add(field);
+    return { field, bucket, key: bucket ? `${field}_${bucket}` : field };
+  });
+
+  // Totals.
+  const rawMetrics = Array.isArray(q.metrics) ? q.metrics : [];
+  if (rawMetrics.length > MAX_METRICS) throw new QueryError(`At most ${MAX_METRICS} metrics.`);
+  const metrics = rawMetrics.map(m => {
+    const fn = String((m && m.fn) || '').toLowerCase();
+    if (!FNS.includes(fn)) throw new QueryError(`"${fn.slice(0, 20)}" is not a metric. Use one of: ${FNS.join(', ')}.`);
+    if (fn === 'count') return { fn, field: null, per: null, key: 'count' };
+    const field = String((m && m.field) || '').trim();
+    if (!known(field)) throw unknown(field);
+    const type = ds.fields[field].type;
+    if (['sum', 'avg', 'ratio', 'per_day'].includes(fn) && !NUMERIC.has(type)) {
+      throw new QueryError(`${fn} needs a number; ${field} is ${type}.`);
+    }
+    if ((fn === 'min' || fn === 'max') && !(NUMERIC.has(type) || type === 'date')) {
+      throw new QueryError(`${fn} needs a number or a date; ${field} is ${type}.`);
+    }
+    // A total that means nothing for this field is refused, with the right
+    // method — never computed and labelled. sum, per_day and ratio all add
+    // the field up; avg is refused only where the field says so.
+    const def = ds.fields[field];
+    if ((fn === 'sum' || fn === 'per_day' || fn === 'ratio') && def.noSum) {
+      throw new QueryError(`${fn} of ${field} is refused — it adds ${field} up, and ${def.noSum}`);
+    }
+    if (fn === 'avg' && def.noAvg) throw new QueryError(`avg of ${field} is refused — ${def.noAvg}`);
+    touched.add(field);
+    if (fn === 'ratio') {
+      const per = String((m && m.per) || '').trim();
+      if (!known(per)) throw per ? unknown(per) : new QueryError('ratio needs `per`: the field to divide by.');
+      if (!NUMERIC.has(ds.fields[per].type)) throw new QueryError(`ratio divides by a number; ${per} is ${ds.fields[per].type}.`);
+      if (ds.fields[per].noSum) {
+        throw new QueryError(`ratio per ${per} is refused — it adds ${per} up, and ${ds.fields[per].noSum}`);
+      }
+      // A pairing the page does not divide (quantity over every labor hour,
+      // hauling included, where Cost Tracking leaves hauling out) is refused
+      // with the one it does use — never computed as a rate it does not show.
+      if (def.notPer && Object.prototype.hasOwnProperty.call(def.notPer, per)) {
+        throw new QueryError(`ratio of ${field} per ${per} is refused — ${def.notPer[per]}`);
+      }
+      touched.add(per);
+      return { fn, field, per, key: `${field}_per_${per}` };
+    }
+    if (fn === 'per_day') {
+      if (!ds.dateField) throw new QueryError(`${ds.key} has no date, so there is nothing to count days by.`);
+      touched.add(ds.dateField);
+      return { fn, field, per: null, key: `${field}_per_day` };
+    }
+    return { fn, field, per: null, key: `${fn}_${field}` };
+  });
+  // The same total asked for twice would collide on its key.
+  const seenKeys = new Set();
+  for (const m of metrics) {
+    if (seenKeys.has(m.key)) throw new QueryError(`${m.key} is asked for twice.`);
+    seenKeys.add(m.key);
+  }
+
+  const grouped = groupBy.length > 0 || metrics.length > 0;
+  if (grouped && !metrics.length) metrics.push({ fn: 'count', field: null, per: null, key: 'count' });
+
+  // Columns, for a plain list of rows.
+  let columns = null;
+  if (!grouped) {
+    const raw = Array.isArray(q.columns) ? q.columns : [];
+    if (raw.length > MAX_COLUMNS) throw new QueryError(`At most ${MAX_COLUMNS} columns.`);
+    columns = raw.map(c => String(c || '').trim()).filter(Boolean);
+    for (const c of columns) { if (!known(c)) throw unknown(c); touched.add(c); }
+  }
+
+  // Order.
+  let sort = null;
+  if (q.sort && typeof q.sort === 'object' && q.sort.by) {
+    const by = String(q.sort.by).trim();
+    const dir = String(q.sort.dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
+    const okGrouped = grouped && (groupBy.some(g => g.key === by || g.field === by) || metrics.some(m => m.key === by));
+    if (grouped && !okGrouped) {
+      throw new QueryError(`Sort a grouped result by a group or a metric: ${groupBy.map(g => g.key).concat(metrics.map(m => m.key)).join(', ')}.`);
+    }
+    if (!grouped && !known(by)) throw unknown(by);
+    if (!grouped) touched.add(by);
+    const g = grouped ? groupBy.find(x => x.key === by || x.field === by) : null;
+    sort = { by: g ? g.key : by, dir };
+  }
+
+  const maxRows = grouped ? MAX_GROUP_ROWS : MAX_RAW_ROWS;
+  const defRows = grouped ? DEFAULT_GROUP_ROWS : DEFAULT_RAW_ROWS;
+  const want = Number(q.limit);
+  const limit = Number.isFinite(want) && want >= 1 ? Math.min(Math.floor(want), maxRows) : defRows;
+
+  return { filters, dateFrom, dateTo, groupBy, metrics, columns, sort, limit, grouped, touched };
+}
+
+// The filters that ask whether a value IS one given.
+const EXACT_OPS = new Set(['eq', 'ne', 'in', 'not_in']);
+
+function coerceFilterValue(type, v, field, op) {
+  if (v == null) throw new QueryError(`The filter on ${field} needs a value.`);
+  if (NUMERIC.has(type)) {
+    const n = toNumber(v);
+    if (n == null) throw new QueryError(`${field} is a number; "${String(v).slice(0, 30)}" is not.`);
+    // A price is matched (eq, ne, in, not_in) at the four decimals its rows
+    // are kept to. A bound — gt, gte, lt, lte, between — is compared as
+    // given: rounded, 0.04504 would become 0.045 and "under 0.04504" would
+    // leave out the $0.045 line it should find.
+    return type === 'price' && EXACT_OPS.has(op) ? r4(n) : n;
+  }
+  if (type === 'date') {
+    const s = String(v).trim();
+    if (!isIsoDate(s)) throw new QueryError(`${field} is a date; give it as YYYY-MM-DD.`);
+    return s;
+  }
+  if (type === 'bool') {
+    if (typeof v === 'boolean') return v;
+    const s = String(v).trim().toLowerCase();
+    if (['true', 'yes', '1'].includes(s)) return true;
+    if (['false', 'no', '0'].includes(s)) return false;
+    throw new QueryError(`${field} is true or false.`);
+  }
+  return String(v).trim().slice(0, 120);
+}
+
+// ── Running it ────────────────────────────────────────────────────────────
+
+const lc = v => String(v == null ? '' : v).trim().toLowerCase();
+
+function matches(row, f) {
+  const v = row[f.field];
+  const empty = v == null || v === '';
+  if (f.op === 'is_empty')  return empty;
+  if (f.op === 'not_empty') return !empty;
+  // Every other test asks something of a value, and an unknown value answers
+  // none of them — "cost under $500" must not sweep in the rows with no cost.
+  if (empty) return f.op === 'ne' || f.op === 'not_in' || f.op === 'not_contains';
+
+  if (NUMERIC.has(f.type) || f.type === 'date' || f.type === 'bool') {
+    const a = v;
+    switch (f.op) {
+      case 'eq':  return a === f.value;
+      case 'ne':  return a !== f.value;
+      case 'in':  return f.value.includes(a);
+      case 'not_in': return !f.value.includes(a);
+      case 'gt':  return a >  f.value;
+      case 'gte': return a >= f.value;
+      case 'lt':  return a <  f.value;
+      case 'lte': return a <= f.value;
+      case 'between': return a >= f.value[0] && a <= f.value[1];
+      case 'contains': case 'starts_with': return lc(a).includes(lc(f.value));
+      case 'not_contains': return !lc(a).includes(lc(f.value));
+      default: return false;
+    }
+  }
+  const a = lc(v);
+  switch (f.op) {
+    case 'eq':  return a === lc(f.value);
+    case 'ne':  return a !== lc(f.value);
+    case 'in':  return f.value.some(x => lc(x) === a);
+    case 'not_in': return !f.value.some(x => lc(x) === a);
+    case 'contains':     return a.includes(lc(f.value));
+    case 'not_contains': return !a.includes(lc(f.value));
+    case 'starts_with':  return a.startsWith(lc(f.value));
+    case 'gt':  return a >  lc(f.value);
+    case 'gte': return a >= lc(f.value);
+    case 'lt':  return a <  lc(f.value);
+    case 'lte': return a <= lc(f.value);
+    case 'between': return a >= lc(f.value[0]) && a <= lc(f.value[1]);
+    default: return false;
+  }
+}
+
+function newAcc() {
+  return { count: 0, sum: new Map(), n: new Map(), min: new Map(), max: new Map(), distinct: new Map(), days: new Set() };
+}
+
+/**
+ * Each field is added in ONCE per row, however many metrics read it: a sum
+ * and an average of the same field asked together must not count it twice.
+ */
+function accFields(metrics) {
+  const values = new Set(), distinct = new Set();
+  for (const m of metrics) {
+    if (m.fn === 'count') continue;
+    if (m.fn === 'count_distinct') { distinct.add(m.field); continue; }
+    values.add(m.field);
+    if (m.per) values.add(m.per);
+  }
+  return { values: [...values], distinct: [...distinct] };
+}
+
+function accumulate(acc, row, fields, dateField) {
+  acc.count++;
+  if (dateField && row[dateField]) acc.days.add(row[dateField]);
+  for (const f of fields.distinct) {
+    const v = row[f];
+    if (v == null || v === '') continue;
+    if (!acc.distinct.has(f)) acc.distinct.set(f, new Set());
+    acc.distinct.get(f).add(lc(v));
+  }
+  for (const f of fields.values) {
+    const v = row[f];
+    if (v == null || v === '') continue;
+    if (typeof v === 'number') {
+      acc.sum.set(f, (acc.sum.get(f) || 0) + v);
+      acc.n.set(f, (acc.n.get(f) || 0) + 1);
+    }
+    if (!acc.min.has(f) || v < acc.min.get(f)) acc.min.set(f, v);
+    if (!acc.max.has(f) || v > acc.max.get(f)) acc.max.set(f, v);
+  }
+}
+
+function finishMetric(ds, acc, m) {
+  const type = m.field ? ds.fields[m.field].type : 'number';
+  // Money to cents; a price (min, max or average of one) and every other
+  // figure to four decimals.
+  const out = v => (v == null ? null : (type === 'money' && m.fn !== 'ratio' ? money(v) : r4(v)));
+  switch (m.fn) {
+    case 'count': return acc.count;
+    case 'count_distinct': return acc.distinct.has(m.field) ? acc.distinct.get(m.field).size : 0;
+    case 'sum': return acc.n.get(m.field) ? out(acc.sum.get(m.field)) : null;
+    case 'avg': return acc.n.get(m.field) ? out(acc.sum.get(m.field) / acc.n.get(m.field)) : null;
+    case 'min': return acc.min.has(m.field) ? (type === 'date' ? acc.min.get(m.field) : out(acc.min.get(m.field))) : null;
+    case 'max': return acc.max.has(m.field) ? (type === 'date' ? acc.max.get(m.field) : out(acc.max.get(m.field))) : null;
+    case 'ratio': {
+      const top = acc.n.get(m.field) ? acc.sum.get(m.field) : null;
+      const bot = acc.n.get(m.per) ? acc.sum.get(m.per) : null;
+      // Nothing to divide by is an unknown rate, not an infinite or a zero one.
+      if (top == null || !bot) return null;
+      // A field that is a rate's basis only above zero (site hours: where
+      // correction rows leave a group's total at or below zero, Cost Tracking
+      // shows no rate) gives no rate there either, on either side of it.
+      const positive = f => !ds.fields[f].rateNeedsPositive || (f === m.field ? top : bot) > 0;
+      if (!positive(m.field) || !positive(m.per)) return null;
+      return r4(top / bot);
+    }
+    case 'per_day': {
+      const top = acc.n.get(m.field) ? acc.sum.get(m.field) : null;
+      return top == null || !acc.days.size ? null : r4(top / acc.days.size);
+    }
+    default: return null;
+  }
+}
+
+function compare(a, b) {
+  if (a == null && b == null) return 0;
+  if (a == null) return 1;           // unknowns last, whichever way
+  if (b == null) return -1;
+  if (typeof a === 'number' && typeof b === 'number') return a - b;
+  return String(a).localeCompare(String(b));
+}
+
+function columnInfo(ds, key, label) {
+  const f = ds.fields[key];
+  return { key, label: label || (f && f.label) || key.replace(/_/g, ' '), type: f ? f.type : 'number' };
+}
+
+function metricLabel(ds, m) {
+  const name = f => (ds.fields[f] && ds.fields[f].label) || f.replace(/_/g, ' ');
+  switch (m.fn) {
+    case 'count': return 'Records';
+    case 'count_distinct': return `Distinct ${name(m.field)}`;
+    case 'sum': return `Total ${name(m.field)}`;
+    case 'avg': return `Average ${name(m.field)}`;
+    case 'min': return `Lowest ${name(m.field)}`;
+    case 'max': return `Highest ${name(m.field)}`;
+    case 'ratio': return `${name(m.field)} per ${name(m.per)}`;
+    case 'per_day': return `${name(m.field)} per day`;
+    default: return m.key;
+  }
+}
+
+function metricType(ds, m) {
+  if (m.fn === 'count' || m.fn === 'count_distinct' || m.fn === 'ratio' || m.fn === 'per_day') return 'number';
+  return ds.fields[m.field] ? ds.fields[m.field].type : 'number';
+}
+
+const BASE_LIMITS = [
+  'These rows are the company\'s own records, filtered, grouped and totalled by this server exactly as the `query` echoed here says. Every figure in them is real. Anything you work out from them — a difference, a share, a rate — show the figures it came from.',
+  'A null is UNKNOWN, never zero: a total of nothing but blanks is null, and a row with no value was left out of a sum rather than counted as 0. Say "not recorded" rather than "none".',
+  'If `excludedDivisions` is not empty, those divisions\' rows are NOT in these figures, for the reason given. Never present a total as company-wide or division-wide when a division was left out — say which one and why.',
+  'If `loadCapped` is true the read stopped at its row ceiling, so totals are a floor, not the figure. Ask again with a narrower date_from/date_to or a filter.',
+  'If `truncated` is true there are more groups or rows than were returned; `matchedRows` / `groupCount` say how many. The totals in `totals` cover everything matched, not just the rows shown.',
+  'If `unreadable` is not empty, what it names was there but could not be read just now, and its rows are NOT in these figures. Say which, and never report it as having nothing.',
+];
+
+// Added only to a digest that carries `notCovered`.
+const NOT_COVERED_LIMIT = '`notCovered` names part of what was asked for that this record does not keep at all (not a failed read): nothing from it is in these figures, so never answer "none" or "nobody" for that part — say the record does not cover it.';
+
+/**
+ * Run one query for this caller. Returns { digest } or { error } — the error
+ * a sentence addressed to the model, never a thrown exception.
+ */
+async function runQuery(c, registry, input) {
+  const key = String((input && input.dataset) || '').trim();
+  const ds = registry.get(key);
+  if (!ds) {
+    const offered = [...registry.values()].filter(d => reachOf(d, c.authz).size).map(d => d.key);
+    return { error: `There is no dataset called "${key.slice(0, 40)}" available to this user. Available: ${offered.join(', ') || 'none'}.` };
+  }
+  const human = d => (ds.divisionLabel ? ds.divisionLabel(d) : d);
+  const reach = reachOf(ds, c.authz);
+  // Divisions this caller holds that the dataset's floor or gate shuts out:
+  // named back with the reason, never left to vanish from the answer.
+  const below = heldBelow(ds, c.authz, reach);
+  if (!reach.size) {
+    const why = below.length ? ` (${below.map(b => `${human(b.division)}: ${b.reason}`).join('; ')})` : '';
+    return { error: `That dataset is not available at this user's access level${why}. Tell them so — do not name divisions they cannot see.` };
+  }
+
+  // What the caller could see in the most generous of their divisions bounds
+  // which field names they are even told about: a field open — level and
+  // tab — in at least one of them.
+  const visibleFields = Object.keys(ds.fields).filter(f => [...reach].some(([d, t]) => fieldOpen(ds, c.authz, d, t, f)));
+
+  let plan;
+  try { plan = normalise(ds, input, visibleFields); }
+  catch (err) {
+    if (err instanceof QueryError) return { error: err.message };
+    throw err;
+  }
+
+  // A plain list with no columns named shows the dataset's usual columns that
+  // this caller may see — level and tab — in EVERY division they reach, so
+  // the default never costs them a division.
+  if (!plan.grouped && !plan.columns.length) {
+    plan.columns = (ds.defaultColumns || Object.keys(ds.fields))
+      .filter(f => ds.fields[f] && [...reach].every(([d, t]) => fieldOpen(ds, c.authz, d, t, f))).slice(0, MAX_COLUMNS);
+    plan.columns.forEach(f => plan.touched.add(f));
+  }
+
+  // The level this query needs: the dataset's floor and every field it touches.
+  let need = ds.minTier || 'basic';
+  for (const f of plan.touched) {
+    const n = ds.fields[f].need || 'basic';
+    if (TIER_RANK[n] > TIER_RANK[need]) need = n;
+  }
+  const fieldsNeeding = [...plan.touched].filter(f => TIER_RANK[ds.fields[f].need || 'basic'] > TIER_RANK[ds.minTier || 'basic']);
+
+  // Rows carry a division's KEY; a filter may name it by its label
+  // ("Kiewit Pinetree") as the user would. Either is turned into the key here,
+  // so the filter below and the narrowing that follows agree.
+  if (ds.divisions) {
+    const toKey = v => {
+      const s = lc(v);
+      const hit = ds.divisions.find(d => d === s || lc(ds.divisionLabel ? ds.divisionLabel(d) : d) === s);
+      return hit || v;
+    };
+    for (const f of plan.filters) {
+      if (f.field !== 'division' || f.value == null) continue;
+      f.value = Array.isArray(f.value) ? f.value.map(toKey) : toKey(f.value);
+    }
+  }
+
+  // A division filter narrows which divisions are read at all.
+  let divisionsWanted = null;
+  if (ds.divisions) {
+    const df = plan.filters.find(f => f.field === 'division' && (f.op === 'eq' || f.op === 'in'));
+    if (df) {
+      const want = (Array.isArray(df.value) ? df.value : [df.value]).map(lc);
+      divisionsWanted = new Set(ds.divisions.filter(d => want.includes(d)));
+    }
+  }
+
+  const allowed = [];
+  const excluded = [];
+  for (const [d, t] of reach) {
+    if (divisionsWanted && !divisionsWanted.has(d)) continue;
+    if (!atLeast(t, need)) {
+      excluded.push({
+        division: d,
+        reason: `${fieldsNeeding.join(', ') || 'this data'} needs ${needWordsFor(ds, c.authz, d, [...plan.touched])} in this division; `
+          + (ctx.resolveDivision(d, c.authz) === d
+            ? `this login holds ${LEVEL_WORDS[auth.levelFor(c.authz, d)] || TIER_WORDS[t]}`
+            : `the user holds ${TIER_WORDS[t]}`),
+      });
+      continue;
+    }
+    // The level is enough; a field it touches may still be on a tab this
+    // level does not open in a job division (job money, at level 1 and 2).
+    const shut = tabBlockReason(ds, c.authz, d, [...plan.touched]);
+    if (shut) excluded.push({ division: d, reason: shut });
+    else allowed.push(d);
+  }
+  // A division held below the dataset's floor is left out of every query on
+  // it, and named — a filter naming it gets the reason, not "not available".
+  for (const b of below) {
+    if (divisionsWanted && !divisionsWanted.has(b.division)) continue;
+    excluded.push(b);
+  }
+  if (ds.divisions) excluded.sort((a, b) => ds.divisions.indexOf(a.division) - ds.divisions.indexOf(b.division));
+  if (!allowed.length) {
+    if (excluded.length) {
+      return { error: `Not at this user's access level: ${excluded.map(e => e.reason).join('; ')}. Tell them their level does not include it and that an administrator can change it. Never estimate the figure.` };
+    }
+    return { error: 'None of the divisions that filter names are available to this user. Tell them you cannot see it — do not name other divisions.' };
+  }
+
+  // Load. A dataset reads only the divisions in `allowed` and the window; a
+  // division that could not be read comes back in `unreadable`, never as no
+  // rows.
+  let loaded;
+  try {
+    loaded = await ds.load(c, {
+      divisions: ds.divisions ? allowed : null,
+      from: plan.dateFrom, to: plan.dateTo,
+      tiers: new Map(allowed.map(d => [d, reach.get(d)])),
+    });
+  } catch (err) {
+    // A loader that knows its record does not hold what was asked (not a
+    // failed read) says so in its own words.
+    if (err instanceof QueryError) return { error: err.message };
+    console.error(`[mathis-data] ${ds.key} load failed:`, err.message);
+    return { error: `${ds.label} could not be read just now. Say so — do not answer from anything else.` };
+  }
+  let rawRows = Array.isArray(loaded) ? loaded : (loaded && loaded.rows) || [];
+  // Every loader is asked for `allowed` only, and every one reads only that.
+  // This holds them to it: a row from any other division is dropped here, so
+  // one loader that forgets to narrow is a bug in a log, not another
+  // division's figures in an answer.
+  if (ds.divisions) {
+    const ok = new Set(allowed);
+    const kept = rawRows.filter(r => r && ok.has(r.division));
+    if (kept.length !== rawRows.length) {
+      console.error(`[mathis-data] ${ds.key}: dropped ${rawRows.length - kept.length} row(s) outside the divisions this caller may read`);
+      rawRows = kept;
+    }
+  }
+  const loadCapped = Boolean(loaded && loaded.capped);
+  // What could not be read, as the model is told it: a division by its label,
+  // anything else (a book, a job, a rate) as text — and every one through
+  // safeText, since a job name in it is whatever a colleague typed.
+  const unreadable = ((loaded && loaded.unreadable) || []).map(u => safeText(human(u)));
+  // What the record does not keep at all (days before today on a board that
+  // starts today). Shown, but never counted as a failed read.
+  const notCovered = (loaded && Array.isArray(loaded.notCovered) ? loaded.notCovered : []).map(u => safeText(u));
+  if (unreadable.length && unreadable.length >= allowed.length && !rawRows.length) {
+    return { error: `${ds.label} could not be read just now (${unreadable.join(', ')}). Say so — do not answer from anything else, and never as zero.` };
+  }
+
+  // Shape every row through the field list: types fixed, text made safe.
+  const rows = rawRows.map(r => {
+    const o = {};
+    for (const [name, f] of Object.entries(ds.fields)) o[name] = cleanValue(f.type, r[name]);
+    return o;
+  });
+
+  const dateField = ds.dateField;
+  const inWindow = r => {
+    if (!plan.dateFrom && !plan.dateTo) return true;
+    const d = r[dateField];
+    if (!d) return false;
+    return (!plan.dateFrom || d >= plan.dateFrom) && (!plan.dateTo || d <= plan.dateTo);
+  };
+  const filtered = rows.filter(r => inWindow(r) && plan.filters.every(f => matches(r, f)));
+
+  let columns, outRows, truncated, groupCount = null, totals = null;
+  if (plan.grouped) {
+    const groups = new Map();
+    const all = newAcc();
+    const fields = accFields(plan.metrics);
+    for (const r of filtered) {
+      accumulate(all, r, fields, dateField);
+      const keyVals = plan.groupBy.map(g => (g.bucket ? bucketDate(r[g.field], g.bucket) : r[g.field]));
+      const k = JSON.stringify(keyVals.map(v => (typeof v === 'string' ? v.toLowerCase() : v)));
+      let g = groups.get(k);
+      if (!g) groups.set(k, (g = { vals: keyVals, acc: newAcc() }));
+      accumulate(g.acc, r, fields, dateField);
+    }
+    let list = [...groups.values()].map(g => {
+      const o = {};
+      plan.groupBy.forEach((gb, i) => { o[gb.key] = g.vals[i] == null ? null : g.vals[i]; });
+      plan.metrics.forEach(m => { o[m.key] = finishMetric(ds, g.acc, m); });
+      return o;
+    });
+    const sortBy = plan.sort ? plan.sort.by : (plan.groupBy.some(g => g.bucket) && !plan.sort
+      ? plan.groupBy.find(g => g.bucket).key : plan.metrics[0].key);
+    const dir = plan.sort ? plan.sort.dir : (plan.groupBy.some(g => g.bucket) ? 'asc' : 'desc');
+    list.sort((a, b) => {
+      const c0 = compare(a[sortBy], b[sortBy]);
+      if (a[sortBy] == null || b[sortBy] == null) return c0;
+      return dir === 'asc' ? c0 : -c0;
+    });
+    groupCount = list.length;
+    truncated = list.length > plan.limit;
+    outRows = list.slice(0, plan.limit);
+    columns = plan.groupBy.map(g => columnInfo(ds, g.key, g.bucket
+      ? `${(ds.fields[g.field].label || g.field)} (${g.bucket})` : null))
+      .map((c0, i) => (plan.groupBy[i].bucket ? { ...c0, type: 'text' } : c0))
+      .concat(plan.metrics.map(m => ({ key: m.key, label: metricLabel(ds, m), type: metricType(ds, m) })));
+    totals = {};
+    plan.metrics.forEach(m => { totals[m.key] = finishMetric(ds, all, m); });
+  } else {
+    let list = filtered;
+    const sortBy = plan.sort ? plan.sort.by : (dateField || null);
+    const dir = plan.sort ? plan.sort.dir : 'desc';
+    if (sortBy) {
+      list = list.slice().sort((a, b) => {
+        const c0 = compare(a[sortBy], b[sortBy]);
+        if (a[sortBy] == null || b[sortBy] == null) return c0;
+        return dir === 'asc' ? c0 : -c0;
+      });
+    }
+    truncated = list.length > plan.limit;
+    columns = plan.columns.map(k => columnInfo(ds, k));
+    outRows = list.slice(0, plan.limit).map(r => {
+      const o = {};
+      plan.columns.forEach(k => { o[k] = r[k]; });
+      return o;
+    });
+  }
+
+  const limits = BASE_LIMITS.concat(notCovered.length ? [NOT_COVERED_LIMIT] : [], ds.limits || []);
+  return {
+    digest: {
+      kind: 'query',
+      dataset: ds.key,
+      label: ds.label,
+      covers: [ds.about],
+      query: {
+        filters: plan.filters.map(f => ({ field: f.field, op: f.op, ...(f.op === 'is_empty' || f.op === 'not_empty' ? {} : { value: f.value }) })),
+        ...(plan.dateFrom ? { date_from: plan.dateFrom } : {}),
+        ...(plan.dateTo ? { date_to: plan.dateTo } : {}),
+        ...(plan.grouped ? { group_by: plan.groupBy.map(g => g.key), metrics: plan.metrics.map(m => m.key) } : {}),
+        ...(plan.sort ? { sort: plan.sort } : {}),
+        limit: plan.limit,
+      },
+      ...(ds.divisions ? { divisions: allowed.map(human) } : {}),
+      excludedDivisions: excluded.map(e => ({ division: human(e.division), reason: e.reason })),
+      unreadable,
+      ...(notCovered.length ? { notCovered } : {}),
+      columns,
+      rows: outRows,
+      matchedRows: filtered.length,
+      ...(plan.grouped ? { groupCount, totals } : {}),
+      shown: outRows.length,
+      truncated,
+      loadCapped,
+      limits,
+    },
+  };
+}
+
+/**
+ * The catalogue as the model is told it: each dataset this caller can reach,
+ * with the fields they could use somewhere. A field above every level they
+ * hold is not mentioned — asking for it could only ever be refused.
+ *
+ * `bestTier` is the highest level ('sales' | 'basic' | 'full') at which this
+ * login reads every field of that level in some division within the
+ * dataset's reach — its level there, lowered in a job division while a field
+ * of that level is on a tab it does not open (for a dataset gated by
+ * access(), the level access() gives) — so a page can offer only questions
+ * the login can actually ask.
+ */
+function describeFor(registry, authz) {
+  const out = [];
+  for (const ds of registry.values()) {
+    const reach = reachOf(ds, authz);
+    if (!reach.size) continue;
+    // In a job division the level is lowered to what the caller's tabs give
+    // them (effectiveTier): a level 1 whose job-list figures are all money
+    // reads it like sales, so a page never offers "which jobs will finish
+    // over budget" to a login that would only be refused it.
+    const best = maxTier([...reach].map(([d, t]) => effectiveTier(ds, authz, d, t)));
+    const fields = Object.keys(ds.fields).filter(f => [...reach].some(([d, t]) => fieldOpen(ds, authz, d, t, f)));
+    out.push({
+      key: ds.key,
+      label: ds.label,
+      about: ds.about,
+      dateField: ds.dateField || null,
+      fields: fields.map(f => `${f}${ds.fields[f].type === 'text' ? '' : ` (${ds.fields[f].type})`}`),
+      bestTier: best,
+    });
+  }
+  return out;
+}
+
+// A numeric field whose name says it is a reading (an odometer), a per-unit
+// price or rate, or a percent must say what totals make sense for it: noSum
+// (with the right method) or, where adding it up IS the method, `additive`
+// with why. A new dataset cannot forget it.
+const NON_ADDITIVE_NAME = /odometer|(^|_)(rate|price|fee|ppg)(_|$)|unit_cost|price_per|_per_|(^|_)(pct|percent)(_|$)|margin/;
+
+/** Check a dataset definition when it is registered, so a typo fails a test rather than a question. */
+function checkDataset(ds) {
+  const where = `dataset ${ds && ds.key}`;
+  if (!ds || !ds.key || !/^[a-z][a-z0-9_]*$/.test(ds.key)) throw new Error(`${where}: bad key`);
+  if (!ds.label || !ds.about) throw new Error(`${where}: label and about are required`);
+  if (typeof ds.load !== 'function') throw new Error(`${where}: load() is required`);
+  if (!ds.divisions && typeof ds.access !== 'function') throw new Error(`${where}: needs divisions or access()`);
+  if (ds.minTier && !TIER_RANK[ds.minTier]) throw new Error(`${where}: bad minTier`);
+  if (!ds.fields || !Object.keys(ds.fields).length) throw new Error(`${where}: no fields`);
+  for (const [name, f] of Object.entries(ds.fields)) {
+    if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error(`${where}: bad field name ${name}`);
+    if (!FIELD_TYPES.has(f.type)) throw new Error(`${where}: field ${name} has bad type ${f.type}`);
+    if (f.need && !TIER_RANK[f.need]) throw new Error(`${where}: field ${name} has bad need ${f.need}`);
+    if (TIER_RANK[f.need || 'basic'] < TIER_RANK[ds.minTier || 'basic']) {
+      throw new Error(`${where}: field ${name} needs less than the dataset's own floor`);
+    }
+    for (const k of ['noSum', 'noAvg', 'additive', 'rateNeedsPositive']) {
+      if (f[k] == null) continue;
+      if (typeof f[k] !== 'string' || !f[k].trim()) throw new Error(`${where}: field ${name}'s ${k} must say why, in words`);
+      if (!NUMERIC.has(f.type)) throw new Error(`${where}: field ${name} has ${k} but is not a number`);
+    }
+    if (f.notPer != null) {
+      if (!NUMERIC.has(f.type)) throw new Error(`${where}: field ${name} has notPer but is not a number`);
+      if (typeof f.notPer !== 'object' || Array.isArray(f.notPer) || !Object.keys(f.notPer).length) {
+        throw new Error(`${where}: field ${name}'s notPer must map each refused divisor to why`);
+      }
+      for (const [per, why] of Object.entries(f.notPer)) {
+        if (!ds.fields[per]) throw new Error(`${where}: field ${name}'s notPer names ${per}, which is not a field`);
+        if (typeof why !== 'string' || !why.trim()) throw new Error(`${where}: field ${name}'s notPer.${per} must say why, in words`);
+      }
+    }
+    if (f.additive && (f.noSum || f.noAvg)) throw new Error(`${where}: field ${name} cannot be additive and refuse a total`);
+    if (f.type === 'price' && !f.noSum) {
+      throw new Error(`${where}: field ${name} is a per-unit price, so it needs noSum (a total of prices means nothing)`);
+    }
+    if (NUMERIC.has(f.type) && NON_ADDITIVE_NAME.test(name) && !f.noSum && !f.additive) {
+      throw new Error(`${where}: field ${name} looks like a reading, a price or rate, or a percent — say noSum (and the right method) or additive (and why)`);
+    }
+  }
+  // Tabs: 'any', or a list of the job pages' own tab keys.
+  const goodTabs = t => t === 'any' || (Array.isArray(t) && t.length > 0 && t.every(k => Object.prototype.hasOwnProperty.call(ctx.TAB_LABEL, k)));
+  if (ds.tabs != null && !goodTabs(ds.tabs)) throw new Error(`${where}: tabs must be 'any' or a list of job-page tabs`);
+  for (const [name, f] of Object.entries(ds.fields)) {
+    if (f.tabs != null && !goodTabs(f.tabs)) throw new Error(`${where}: field ${name} has bad tabs`);
+  }
+  // A dataset that reaches a job division says which tab its rows are on, and
+  // every money figure in it below level 3 says which tab shows it: a new
+  // one cannot hand level 1 a dollar no tab of theirs carries.
+  if (Array.isArray(ds.divisions) && ds.divisions.some(d => ctx.isJobPage(d))) {
+    if (ds.tabs == null) throw new Error(`${where}: reaches a job division, so it needs tabs ('any' or the job-page tabs its rows are on)`);
+    for (const [name, f] of Object.entries(ds.fields)) {
+      const t = f.tabs != null ? f.tabs : ds.tabs;
+      if ((f.type === 'money' || f.type === 'price') && (f.need || 'basic') !== 'full' && t === 'any') {
+        throw new Error(`${where}: field ${name} is money below level 3 in a job division, so it must name the tab that shows it`);
+      }
+    }
+  }
+  if (ds.dateField && (!ds.fields[ds.dateField] || ds.fields[ds.dateField].type !== 'date')) {
+    throw new Error(`${where}: dateField must be a date field`);
+  }
+  if (ds.divisions && !ds.fields.division) throw new Error(`${where}: a division-scoped dataset needs a division field`);
+  for (const c of ds.defaultColumns || []) {
+    if (!ds.fields[c]) throw new Error(`${where}: default column ${c} is not a field`);
+  }
+  return ds;
+}
+
+module.exports = {
+  TIER_RANK,
+  OPS,
+  FNS,
+  BUCKETS,
+  MAX_GROUP_ROWS,
+  MAX_RAW_ROWS,
+  BASE_LIMITS,
+  QueryError,
+  FIELD_TYPES,
+  NON_ADDITIVE_NAME,
+  tierIn,
+  atLeast,
+  reachOf,
+  heldBelow,
+  tabsOf,
+  tabsOpen,
+  floorWordsFor,
+  fieldOpen,
+  effectiveTier,
+  officeToday,
+  officeDayOf,
+  calendarDay,
+  bucketDate,
+  cleanValue,
+  normalise,
+  runQuery,
+  describeFor,
+  checkDataset,
+};

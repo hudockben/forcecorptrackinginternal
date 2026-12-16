@@ -273,6 +273,39 @@ const tick = () => new Promise(r => setTimeout(r, 0));
     const marked = markOffScheduler([{ name: 'Zach Brewer' }, { name: 'Zachary Brewer' }], { 'zach brewer': {} });
     eq('  a name is the whole name, not the start of one', marked.map(p => !!p.offScheduler), [true, false]);
     eq('  stored as an object only — anything else reads as nobody', await readOffScheduler(recordingSql(() => [{ value: { people: ['zach brewer'] } }]), 'FCT'), {});
+    // The list stays lenient for the pages, but a count off it is not: the
+    // sources that could not be read are named, so the Scheduler digest's
+    // crew size and kept-off count can say unknown instead of a wrong number.
+    eq('  a roster read in full names no source as unread', (await readPeopleRoster(rosterSql(OFF), 'FCT')).failed, []);
+    eq('  nothing stored is not a failed read either', none.failed, []);
+    assert('  an off-scheduler list that could not be read is named',
+      Array.isArray(broken.failed) && broken.failed.includes('off-scheduler list'), JSON.stringify(broken.failed));
+    const badShape = await readPeopleRoster(rosterSql(['zach brewer']), 'FCT');
+    assert('  and so is one stored in a shape this never writes, though it still keeps nobody off',
+      badShape.failed.includes('off-scheduler list') && badShape.people.every(p => p.offScheduler === undefined),
+      JSON.stringify(badShape.failed));
+    console.error = () => {};
+    const loginsGone = await readPeopleRoster(recordingSql((text) => {
+      if (/SELECT username FROM users/.test(text)) throw new Error('users table gone');
+      if (/FROM employees WHERE/.test(text)) return ROSTER.map(r => ({ ...r }));
+      return [];
+    }), 'FCT');
+    const listGone = await readPeopleRoster(rosterSql(OFF, (text, values) => {
+      if (/SELECT value FROM app_data WHERE key = \?/.test(text) && values[0] === 'FCT:fct_paving_lists') return [{ value: 'not a lists record' }];
+      return [];
+    }), 'FCT');
+    console.error = quiet;
+    assert('  a division list stored as something that is not a record is named, and the rest still read',
+      listGone.failed.includes('paving list') && listGone.people.some(p => p.name === 'Zach Brewer'),
+      JSON.stringify(listGone.failed));
+    assert('  logins that could not be read are named, and the roster still comes back',
+      loginsGone.failed.includes('logins') && loginsGone.people.length > 0, JSON.stringify(loginsGone.failed));
+    const failedOff = [];
+    await readOffScheduler(recordingSql(() => [{ value: { people: ['zach brewer'] } }]), 'FCT', failedOff);
+    eq('  readOffScheduler tells a caller\'s list when the stored shape is wrong', failedOff, ['off-scheduler list']);
+    const failedOk = [];
+    await readOffScheduler(recordingSql(() => []), 'FCT', failedOk);
+    eq('  and tells it nothing when nothing is stored', failedOk, []);
   }
 
   console.log('\n[the write, in place]');

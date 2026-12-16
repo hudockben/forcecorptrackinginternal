@@ -153,6 +153,33 @@ async function listOrNull(c, key) {
   return null;
 }
 
+const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * listOrNull's sibling for a blob that holds an object — a map keyed by pit, a
+ * settings record. {} when nothing has been entered; null when it could not be
+ * read, the read was refused, or what is stored is not a plain object.
+ */
+async function objectOrNull(c, key) {
+  const r = await readBlob(c, key);
+  if (r.status === 'empty') return {};
+  if (r.status === 'ok' && isPlainObject(r.value)) return r.value;
+  return null;
+}
+
+/** Name a part that could not be read, into a caller's list when it gave one. */
+const noteUnread = (list, what) => { if (Array.isArray(list) && !list.includes(what)) list.push(what); };
+
+/**
+ * Put first, and only into a digest that carries no figures because the one
+ * record behind it could not be read — the generic form of
+ * TRUCKING_UNREADABLE_LIMITS. Without it `error: true` reaches the model as a
+ * bare field that nothing explains, beside limits written for a digest that
+ * has figures.
+ */
+const unreadableLimit = what =>
+  `${String(what).toUpperCase()} COULD NOT BE READ just now, so this digest carries no figures at all. That is not zero and not "nothing there": never say there are no entries, hours, loads, documents or hauls, and never quote a zero. Tell the user it could not be read and to ask again in a moment.`;
+
 // ── Job divisions: turf, paving, kiewit, mansio ────────────────────────────
 
 const JOB_LIMITS = ctx.JOB_LIMITS.concat([
@@ -169,6 +196,8 @@ const JOB_LIMITS = ctx.JOB_LIMITS.concat([
   'Deleted documents are excluded, including any still inside the 30-day trash window. "No documents" for a job means none on file now.',
   'The document read stops at 500 files. When `documents.truncated` is true the counts are a floor, not a total — say so rather than reporting them as the whole vault.',
   'The cost-code catalogue is the list of codes this division uses with the quantity and unit cost carried against each. It is a catalogue, not spend: actual spend per job is each job\'s actualCost.',
+  'When unavailableParts names a subject (purchase orders, the cost-code catalogue, the equipment roster, the crew roster, the document vault, rubber inventory), it could not be read just now. It is missing from this digest because of the failed read, not because the division does not track it: never say there are none, and never say it is not covered. Say it could not be read and to ask again in a moment.',
+  'totalProjects null means the job list\'s index could not be read just now: the rows are real, but how many jobs the division has is unknown. Never call the count zero, and never present these rows as every job.',
 ]);
 
 const countIds = v => {
@@ -195,6 +224,72 @@ const SALES_JOB_COVERS = ['each job by name, number and status — its contract 
 const SALES_JOB_LIMITS = [
   'This user holds the SALES level in this division. Contract values, bid budgets, costs to date, projected cost, profit, variance, unit costs and equipment hours are deliberately absent from this digest. If asked for any of them, say their access level does not include job cost figures and that an administrator can change it. Never estimate one, and never describe the absence as the job having no cost or no contract on file.',
 ];
+
+// What level 1 and level 2 get for each job — the owner's "match the pages"
+// (2026-12-16; mathis-context.js JOB_PAGE_TABS): what their Project Dashboard
+// tab shows, which job it is, where it stands and its contract value, and
+// none of the job money on Cost Tracking and Financials, which no job page
+// opens below level 3. The withheld figures are ABSENT, not null: null means
+// "not on file", and a cached widget paints it as an unknown value with a note
+// that the contract is missing.
+function pickJobBasic(r) {
+  return {
+    ...pickJobIdentity(r),
+    // Read off the project as the Project Dashboard shows it; none on file is
+    // unknown, never a contract of $0.
+    contract: r.contract ? money(r.contract) : null,
+  };
+}
+
+const BASIC_JOB_COVERS = ['each job by name, number, status and contract value — its bid budget, cost to date, projected cost, projected profit, GP earned, percent complete and variance are NOT here, because this user\'s access level does not include them'];
+const BASIC_JOB_LIMITS = [
+  'This user holds level 1 or level 2 in this division, which gets what their job page\'s tabs show them: job details and contract value, purchase orders, trucking, documents, who and what is assigned to each job, and the schedule (the Construction Schedule\'s tasks where the division keeps one, and the bid lines\' dates, quantities, plan and status) at level 1 and 2 alike. Bid budgets, costs to date, projected cost, projected profit and margin, GP earned, percent complete, variance, unit costs, the cost-code catalogue, equipment cost, pay and what each daily entry cost are deliberately absent from this digest: they are on the Cost Tracking and Financials tabs, which the job pages open only at level 3 and admin. If asked for any of them, say their access level does not include job cost figures and that an administrator can change it. Never estimate one — not from the contract, a purchase order or anything else — and never describe the absence as the job having no cost, no budget or no profit.',
+];
+
+// Level 1 and 2's division totals: how many jobs, and the contract on the
+// ones In Progress. Not jobFin.summarise: with no financials read it would
+// report every job's cost as 0 and its profit as its whole contract. A
+// contract total over jobs that carry none is unknown (null), never $0.
+function basicSummary(rows) {
+  const live = rows.filter(r => r.inProgress);
+  const withContract = live.filter(r => r.contract);
+  return {
+    activeProjects: live.length,
+    totalProjects:  rows.length,
+    contract: withContract.length ? money(withContract.reduce((t, r) => t + r.contract, 0)) : null,
+    contractJobs: withContract.length,
+  };
+}
+
+/**
+ * How much of one job division's money this caller's level opens, re-read
+ * from this turn's roles: 'sales' (job identity), 'basic' (level 1 and 2:
+ * identity and contract — job money is on Cost Tracking and Financials, which
+ * no job page opens below level 3) or 'full' (level 3 and admin: everything).
+ */
+function jobView(c, division) {
+  if (auth.isSalesIn(c.authz, division)) return 'sales';
+  return ctx.tabVisible(c.authz, division, ctx.JOB_MONEY_TABS) ? 'full' : 'basic';
+}
+
+/**
+ * jobView for the executive rollup. The rollup's page is the Executive
+ * Report, not a job page: api/executive/report.js gives every division's
+ * contract, cost, projected profit and GP earned to anyone who holds the
+ * Executive division, whatever their level in that division. So a login with
+ * Executive and level 1 or 2 in a job division sees that division's profit on
+ * its Executive page, and the rollup gives it the same — as equipTierIn
+ * (mathis-data/company.js) gives an Executive holder equipment cost in the
+ * divisions it holds. Matching the pages, the owner's rule of 2026-12-16,
+ * means matching that page here. Per-person pay is the exception: laborTierIn
+ * keeps it at level 3 and admin in each division, as canSeePay does. Re-read from this turn's roles
+ * like jobView. Sales keeps none, as the rollup has never added up a sales
+ * login's job money; the division's own digest (jobView) is untouched.
+ */
+function rollupView(c, division) {
+  const view = jobView(c, division);
+  return view === 'basic' && auth.hasDivisionAccess(c.authz, 'executive') ? 'full' : view;
+}
 
 function pickJobRow(r) {
   return {
@@ -269,13 +364,22 @@ function poJobBreakdown(po, nameOf) {
  * answers no question anybody asks about a PO, and every field like it that
  * reaches the model is surface for no benefit.
  */
-async function purchaseOrders(c, division, projectNames) {
+async function purchaseOrders(c, division, projectNames, unread) {
   // 'empty' is a fact, not an absence: every job division raises purchase
   // orders, so a missing blob means none have been raised yet. Returning null
   // for it would drop the subject out of `covers`, and "I don't have purchase
   // orders" is a different — and wrong — answer from "none on file".
+  //
+  // A failed read, or a stored value that is not a list, is neither: it is
+  // dropped AND named in `unread`, so the model can say it could not be read
+  // instead of that the division does not track purchase orders. asArray used
+  // to make a malformed value 0 orders worth $0.
   const r = await readScopedBlob(c, d => `fct_purchase_orders:${d}`, division);
-  if (r.status === 'denied' || r.status === 'error') return null;
+  if (r.status === 'denied') return null;
+  if (r.status === 'error' || (r.status === 'ok' && !Array.isArray(r.value))) {
+    noteUnread(unread, 'purchase orders');
+    return null;
+  }
   const list = asArray(r.value);
   if (!list.length) return { count: 0, totalValue: 0, byStatus: {}, bySupplier: capList([]), rows: capList([]) };
 
@@ -328,13 +432,17 @@ async function purchaseOrders(c, division, projectNames) {
  * carried against each and what it is costed at. Not daily spend — that is in
  * daily_tracking and reaches the digest as each job's `actualCost`.
  */
-async function costCodes(c, division) {
+async function costCodes(c, division, unread) {
   const key = COST_ROW_KEYS[division];
   if (!key) return null;
   // readBlob, not blobValue: blobValue folds 'denied' and 'empty' into the
   // same null, and those are the two cases that have to be told apart here.
   const r = await readBlob(c, key);
-  if (r.status === 'denied' || r.status === 'error') return null;
+  if (r.status === 'denied') return null;
+  if (r.status === 'error' || (r.status === 'ok' && !Array.isArray(r.value))) {
+    noteUnread(unread, 'the cost-code catalogue');
+    return null;
+  }
   const list = asArray(r.value);
   if (!list.length) return { count: 0, rows: capList([]) };
   const rows = list.filter(r => r && typeof r === 'object').map(r => ({
@@ -369,19 +477,28 @@ const LISTS_KEYS = {
  * it: daily rows are what actual cost is made of. Saying so is the limit
  * below, and it is the same trap purchase orders set from the other side.
  */
-async function equipment(c, division, projects) {
+async function equipment(c, division, projects, unread, see = { cost: true, hours: true }) {
   const key = LISTS_KEYS[division];
   if (!key) return null;
   const r = await readBlob(c, key);
-  if (r.status === 'denied' || r.status === 'error') return null;
+  if (r.status === 'denied') return null;
+  // A lists record that is there but is not an object is unreadable, not an
+  // empty roster. One that is an object with no equipment in it is empty.
+  if (r.status === 'error' || (r.status === 'ok' && !isPlainObject(r.value))) {
+    noteUnread(unread, 'the equipment roster');
+    return null;
+  }
 
   const lists   = r.value && typeof r.value === 'object' ? r.value : {};
   const roster  = asArray(lists.equipment).length ? asArray(lists.equipment)
                                                   : asArray(lists.equipmentList);
+  // Below level 3 a unit cost is absent (not null: null is "not on file"),
+  // and so is every dollar below; hours only where the division's Equipment
+  // Utilization tab is open to the caller's level.
   const catalogue = roster.map(e => (typeof e === 'string'
-    ? { name: safeText(e, 80), unitCost: null }
+    ? { name: safeText(e, 80), ...(see.cost ? { unitCost: null } : {}) }
     : { name: safeText(e && e.name, 80),
-        unitCost: money(e && (e.unit_cost != null ? e.unit_cost : e.unitCost)) }
+        ...(see.cost ? { unitCost: money(e && (e.unit_cost != null ? e.unit_cost : e.unitCost)) } : {}) }
   )).filter(e => e.name);
 
   const usage = dailyM.equipmentUsage(projects, report.projName);
@@ -394,27 +511,33 @@ async function equipment(c, division, projects) {
       .map(n => safeText(n, 80)).filter(Boolean);
     const job = report.projName(proj);
     const ran = usage.rows.filter(u => u.jobs.includes(job));
-    if (!assigned.length && !ran.length) continue;
+    if (!assigned.length && !(see.hours && ran.length)) continue;
     byJob.push({
       job,
       assigned: capList(assigned),
-      piecesRun: ran.length,
-      hours: round2(ran.reduce((t, u) => t + u.hours, 0)),
-      cost:  money(ran.reduce((t, u) => t + u.cost, 0)),
+      ...(see.hours ? {
+        piecesRun: ran.length,
+        hours: round2(ran.reduce((t, u) => t + u.hours, 0)),
+      } : {}),
+      ...(see.cost ? { cost: money(ran.reduce((t, u) => t + u.cost, 0)) } : {}),
     });
   }
 
   return {
     count: catalogue.length,
     catalogue: capList(catalogue),
-    usage: {
-      totalHours: usage.totalHours,
-      totalCost:  money(usage.totalCost),
-      rows: capList(usage.rows.map(u => ({
-        name: u.name, hours: u.hours, cost: money(u.cost),
-        jobs: capList(u.jobs),
-      }))),
-    },
+    // Said, so a missing figure reads as access and not as "none on file".
+    ...(see.cost && see.hours ? {} : { costVisible: !!see.cost, hoursVisible: !!see.hours }),
+    ...(see.hours ? {
+      usage: {
+        totalHours: usage.totalHours,
+        ...(see.cost ? { totalCost: money(usage.totalCost) } : {}),
+        rows: capList(usage.rows.map(u => ({
+          name: u.name, hours: u.hours, ...(see.cost ? { cost: money(u.cost) } : {}),
+          jobs: capList(u.jobs),
+        }))),
+      },
+    } : {}),
     byJob: capList(byJob),
   };
 }
@@ -435,11 +558,15 @@ async function equipment(c, division, projects) {
  * missing. Without it the absence looks like no data, and "we have no rates on
  * file" is a wrong answer to a question that was really about permission.
  */
-async function employees(c, division, projects) {
+async function employees(c, division, projects, unread) {
   const key = LISTS_KEYS[division];
   if (!key) return null;
   const r = await readBlob(c, key);
-  if (r.status === 'denied' || r.status === 'error') return null;
+  if (r.status === 'denied') return null;
+  if (r.status === 'error' || (r.status === 'ok' && !isPlainObject(r.value))) {
+    noteUnread(unread, 'the crew roster');
+    return null;
+  }
 
   const payVisible = ctx.canSeePay(c.authz, division);
   const lists = r.value && typeof r.value === 'object' ? r.value : {};
@@ -520,6 +647,16 @@ async function jobHistory(c, division, opts = {}) {
       division, divisionName: div.name, kind: 'restricted',
       reason: 'Job history is contract, cost and profit over time, and this user\'s access level (sales) does not include job cost figures.',
       limits: SALES_JOB_LIMITS,
+    };
+  }
+  // Level 1 and 2: cost and profit are Cost Tracking's and Financials', which
+  // no job page opens below level 3, and a series of contract values alone is
+  // not what this history is for.
+  if (jobView(c, division) !== 'full') {
+    return {
+      division, divisionName: div.name, kind: 'restricted',
+      reason: 'Job history is contract, cost and profit over time. Cost and profit are on the Cost Tracking and Financials tabs, which this user\'s access level does not open in this division, so none of it is given.',
+      limits: BASIC_JOB_LIMITS,
     };
   }
 
@@ -662,7 +799,7 @@ async function jobHistory(c, division, opts = {}) {
  * an administrator can see through the documents page, and a digest that
  * counted them would answer a question the asker cannot verify.
  */
-async function documents(c, division, projects) {
+async function documents(c, division, projects, unread) {
   let rows;
   try {
     rows = await c.sql`
@@ -679,6 +816,7 @@ async function documents(c, division, projects) {
     `;
   } catch (err) {
     console.error('[mathis] documents read failed:', err.message);
+    noteUnread(unread, 'the document vault');
     return null;
   }
 
@@ -727,7 +865,7 @@ async function documents(c, division, projects) {
  * buildRubberInventory (api/executive/report.js) is the server's reader of
  * it; this keeps no second one.
  */
-async function rubberInventory(c) {
+async function rubberInventory(c, unread) {
   try {
     const inv = await report.buildRubberInventory(c.sql, c.companyCode);
     return capList((Array.isArray(inv) ? inv : []).map(r => ({
@@ -739,6 +877,7 @@ async function rubberInventory(c) {
     })));
   } catch (err) {
     console.error('[mathis] rubber inventory failed:', err.message);
+    noteUnread(unread, 'rubber inventory');
     return null;
   }
 }
@@ -752,12 +891,26 @@ async function jobDigest(c, division, opts = {}) {
 
   const idx = await readBlob(c, report.PROJECT_KEYS[division].index);
   if (idx.status === 'denied') return { division, kind: 'denied' };
-  const totalProjects = countIds(idx.value);
+  // An index that failed to read, or is not a list of ids, gives no count:
+  // countIds made it 0, so a transient failure beside rows read a moment later
+  // told the model a division showing jobs had none. Unknown, not zero.
+  const idxUnread = idx.status === 'error'
+    || (idx.status === 'ok' && !Array.isArray(idx.value) && !(idx.value && Array.isArray(idx.value.ids)));
+  const totalProjects = idxUnread ? null : countIds(idx.value);
+
+  // Each subject that could not be read is dropped from the digest and named
+  // here, so "could not be read" is not taken for "not tracked".
+  const unread = [];
 
   // Read before the empty-projects branch: rubber stock, purchase orders and
   // the cost-code catalogue all exist whether or not a single job is open, and
   // returning early skipped them entirely.
-  const inventory = division === 'turf' ? await rubberInventory(c) : null;
+  //
+  // Rubber stock is Turf's Infill Inventory tab, which only level 3 and admin
+  // open (mathis-context.js JOB_PAGE_TABS); nobody below is given it.
+  const view = jobView(c, division);
+  const inventory = division === 'turf' && ctx.tabVisible(c.authz, division, 'inventory')
+    ? await rubberInventory(c, unread) : null;
 
   // A job the user NAMED is searched for across the whole division, not hoped
   // for inside the window. This is what somebody asking "financials for
@@ -794,23 +947,32 @@ async function jobDigest(c, division, opts = {}) {
   // Sales sees purchase orders, documents and the crew on its own screen; the
   // cost-code catalogue (unit costs) and equipment (unit costs and hours) are
   // Cost Tracking and Analytics, which it does not. Pay is already withheld by
-  // canSeePay, which sales does not pass.
-  const sales = auth.isSalesIn(c.authz, division);
+  // canSeePay, which sales does not pass. Level 1 and 2 get no unit cost and
+  // no equipment cost either (the owner's "match the pages", 2026-12-16): the
+  // roster by name and what is assigned to each job, and the hours each
+  // machine ran only where their Equipment Utilization tab is open.
+  const sales = view === 'sales';
+  const full  = view === 'full';
+  const equipSee = full ? { cost: true, hours: true }
+    : { cost: false, hours: ctx.tabVisible(c.authz, division, 'equip') };
   const [pos, codes, equip, docs, crew] = await Promise.all([
-    purchaseOrders(c, division, projectNames),
-    sales ? null : costCodes(c, division),
-    sales ? null : equipment(c, division, projects),
-    documents(c, division, projects),
-    employees(c, division, projects),
+    purchaseOrders(c, division, projectNames, unread),
+    full ? costCodes(c, division, unread) : null,
+    sales ? null : equipment(c, division, projects, unread, equipSee),
+    documents(c, division, projects, unread),
+    employees(c, division, projects, unread),
   ]);
-  const covers = sales ? SALES_JOB_COVERS : COVERS.jobs;
-  const limits = sales ? SALES_JOB_LIMITS.concat(JOB_LIMITS) : JOB_LIMITS;
+  const covers = sales ? SALES_JOB_COVERS : full ? COVERS.jobs : BASIC_JOB_COVERS;
+  const limits = sales ? SALES_JOB_LIMITS.concat(JOB_LIMITS)
+    : full ? JOB_LIMITS : BASIC_JOB_LIMITS.concat(JOB_LIMITS);
 
   const extraCovers = [];
   if (inventory) extraCovers.push('rubber inventory by type: bags produced, used and in stock');
   if (pos)   extraCovers.push('purchase orders: value, supplier, status and which job each is against');
   if (codes) extraCovers.push('the cost-code catalogue: which codes this division uses, their quantities and unit costs');
-  if (equip) extraCovers.push('equipment: the roster and its unit costs, what is assigned to each job, and the hours each machine ran');
+  if (equip) extraCovers.push(full
+    ? 'equipment: the roster and its unit costs, what is assigned to each job, and the hours each machine ran'
+    : `equipment: the roster by name${equipSee.hours ? ', the hours each machine ran' : ''} and what is assigned to each job — unit costs, equipment cost${equipSee.hours ? '' : ' and hours run'} are NOT here, because this user's access level does not include them`);
   if (docs)  extraCovers.push('the document vault: how many files each job has, who uploaded them and when — file names only, never their contents');
   if (crew)  extraCovers.push(crew.payVisible
     ? 'employees: the roster with job classes and pay rates, who is assigned to each job, and the hours each person worked with the labor cost of those hours'
@@ -823,21 +985,27 @@ async function jobDigest(c, division, opts = {}) {
     ...(docs  ? { documents: docs } : {}),
     ...(crew  ? { employees: crew } : {}),
   };
+  const jobsCount = totalProjects === null ? '' : ` ${totalProjects}`;
   if (!projects.length) {
     return {
       division, divisionName: div.name, kind: 'jobs',
       covers: covers.concat(extraCovers),
       ...extras,
+      unavailableParts: unread,
       ...(searched || {}),
       totalProjects, includedProjects: 0, rows: [], summary: null,
+      ...(view === 'basic' ? { view } : {}),
       ordering: searched
-        ? `No job in this division matches "${searched.searchedFor}". Every one of its ${totalProjects} jobs was checked by name and job number, so this is a real absence rather than a window.`
-        : 'none — this division has no projects on file',
+        ? `No job in this division matches "${searched.searchedFor}". Every one of its${jobsCount} jobs was checked by name and job number, so this is a real absence rather than a window.`
+        : totalProjects === null
+          ? 'none read — the job list\'s index could not be read just now, so whether this division has jobs is unknown'
+          : 'none — this division has no projects on file',
       limits,
     };
   }
 
-  const fin  = await report.buildFinancials(c.sql, c.companyCode, division, projects, null);
+  // Job money is read only for a caller who is given it.
+  const fin  = full ? await report.buildFinancials(c.sql, c.companyCode, division, projects, null) : null;
   const rows = jobFin.rowsFor(div, projects, fin, false);
 
   return {
@@ -846,15 +1014,18 @@ async function jobDigest(c, division, opts = {}) {
     kind: 'jobs',
     covers: covers.concat(extraCovers),
     ...extras,
+    unavailableParts: unread,
     ...(searched || {}),
     totalProjects,
     includedProjects: rows.length,
-    truncated: searched ? !!searched.truncatedMatches : totalProjects > rows.length,
+    truncated: searched ? !!searched.truncatedMatches
+      : totalProjects === null ? null : totalProjects > rows.length,
     ordering: searched
-      ? `The jobs matching "${searched.searchedFor}" by name or job number, out of all ${totalProjects} in this division. Nothing was filtered by recency.`
+      ? `The jobs matching "${searched.searchedFor}" by name or job number, out of all${jobsCount || ' its jobs'} in this division. Nothing was filtered by recency.`
       : 'The most recently created jobs, newest first, with any pinned ones among them moved to the front — the same order the division page shows. Projects carry no created-at date, so position in the index is the only notion of recency there is; say which ordering you used.',
-    rows: rows.map(sales ? pickJobIdentity : pickJobRow),
-    summary: sales ? null : jobFin.summarise(rows),
+    rows: rows.map(sales ? pickJobIdentity : full ? pickJobRow : pickJobBasic),
+    summary: sales ? null : full ? jobFin.summarise(rows) : basicSummary(rows),
+    ...(view === 'basic' ? { view } : {}),
     limits,
   };
 }
@@ -881,9 +1052,16 @@ async function jobTotals(c, division) {
   const idx = await readBlob(c, report.PROJECT_KEYS[division].index);
   if (idx.status === 'denied') return { division, kind: 'denied' };
   // Sales sees no job's money on its own page, so none is added up for it here.
-  if (auth.isSalesIn(c.authz, division)) return { division, kind: 'jobs', summary: null };
+  const view = rollupView(c, division);
+  if (view === 'sales') return { division, kind: 'jobs', summary: null };
 
   const projects = (await div.read(c.sql, c.companyCode)).filter(Boolean);
+  // Level 1 and 2 without the Executive division: how many jobs and their
+  // contract, and no cost or profit — none is read (the owner's "match the
+  // pages", 2026-12-16).
+  if (view === 'basic') {
+    return { division, kind: 'jobs', view, summary: basicSummary(jobFin.rowsFor(div, projects, null, false)) };
+  }
   const fin  = projects.length
     ? await report.buildFinancials(c.sql, c.companyCode, division, projects, null)
     : null;
@@ -898,29 +1076,94 @@ const QUARRY_LIMITS = [
   'Sales tax, net-of-tax sales and total-due are derived in the browser from the sales-tax period settings and exist in no figure here. If asked, say the figure is not available server-side.',
   'There is no month-by-month trend in this data beyond the flow figure for the cutoff month. Do not describe a trend across months.',
   'Break-even tons is null when there is not enough information to compute it. Null means unknown; it does not mean zero and it does not mean the pit breaks even.',
+  'When unavailableParts names a quarry record (the crushing log, the daily equipment log, the stockpile inventory, the loss percentages, the monthly fixed costs, the royalty schedule, the product list), it could not be read just now, and every figure built from it is null: unknown, not zero, and not worked out without it — a contribution worked out without the royalty would be too high. Say which record could not be read; the figures that do not use it stand.',
 ];
+
+// Put first, and only into a digest whose sales record could not be read —
+// see TRUCKING_UNREADABLE_LIMITS. Sales feed every figure here, so a digest
+// without them carries none.
+const QUARRY_UNREADABLE_LIMITS = [
+  'THE QUARRY SALES RECORD COULD NOT BE READ just now, so this digest carries no figures at all. That is not a quiet year and it is not zero: never say nothing was sold, and never quote $0, 0 tons or a break-even status. Tell the user the sales record could not be read and to ask again in a moment.',
+];
+
+// What each quarry blob is called when it could not be read.
+const QUARRY_PART_NAMES = {
+  daily:        'the daily equipment log',
+  crush:        'the crushing log',
+  inventory:    'the stockpile inventory',
+  lossPct:      'the loss percentages',
+  monthlyFixed: 'the monthly fixed costs',
+  royalty:      'the royalty schedule',
+  lists:        'the product list',
+};
 
 async function quarryDigest(c, opts = {}) {
   const B = report.QUARRY_BLOBS;
+  // listOrNull / objectOrNull, not blobValue: blobValue folds a failed read
+  // into the same null as nothing entered, and asArray made that []. A failed
+  // sales read came back as $0 over 0 tons, an unread royalty schedule as a
+  // contribution worth the whole price, and an unread opening count as a pile
+  // of minus what was sold.
   const [sales, daily, crush, inventory, lossPct, monthlyFixed, royalty, lists] = await Promise.all([
-    blobValue(c, B.sales), blobValue(c, B.daily), blobValue(c, B.crush), blobValue(c, B.inventory),
-    blobValue(c, B.lossPct), blobValue(c, B.monthlyFixed), blobValue(c, B.royalty), blobValue(c, B.lists),
+    listOrNull(c, B.sales), listOrNull(c, B.daily), listOrNull(c, B.crush), objectOrNull(c, B.inventory),
+    objectOrNull(c, B.lossPct), objectOrNull(c, B.monthlyFixed), objectOrNull(c, B.royalty), objectOrNull(c, B.lists),
   ]);
 
+  // The Quarry page's own default: the current year by the office's clock, its
+  // stockpile balanced through today; a past year balances through its last
+  // day. No caller passes either, and quarryMetrics filtered on the year
+  // "undefined", so every quarry answer was $0 over 0 tons.
+  const today    = officeTime.localDate(new Date(), officeTime.DEFAULT_TZ);
+  const thisYear = today.slice(0, 4);
+  const year   = /^\d{4}$/.test(String(opts.year || '')) ? String(opts.year) : thisYear;
+  const cutoff = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.cutoff || ''))
+    ? String(opts.cutoff) : (year === thisYear ? today : `${year}-12-31`);
+
+  const base = {
+    division: 'quarry',
+    divisionName: 'Quarry',
+    kind: 'quarry',
+    covers: COVERS.quarry,
+    year,
+    cutoff,
+  };
+  if (sales === null) {
+    return { ...base, error: true, unavailable: ['quarry sales'],
+             limits: QUARRY_UNREADABLE_LIMITS.concat(QUARRY_LIMITS) };
+  }
+
+  const read = { daily, crush, inventory, lossPct, monthlyFixed, royalty, lists };
+  const gone = k => read[k] === null;
+  const unavailableParts = Object.keys(QUARRY_PART_NAMES).filter(gone).map(k => QUARRY_PART_NAMES[k]);
+
   const m = quarryM.quarryMetrics({
-    sales: asArray(sales), daily: asArray(daily), crush: asArray(crush),
-    inventory, lossPct, monthlyFixed, royalty, lists,
-    year: opts.year, cutoff: opts.cutoff,
+    sales, daily: daily || [], crush: crush || [],
+    inventory: inventory || {}, lossPct: lossPct || {}, monthlyFixed: monthlyFixed || {},
+    royalty: royalty || {}, lists: lists || {},
+    year, cutoff,
   });
+
+  // What each figure is built from, so an unread record nulls exactly what it
+  // feeds. The pile counts crushing in through the loss percentage unless the
+  // inventory is kept on the crusher basis, which uses none.
+  const lossUsed     = !(inventory && inventory.basis === 'crusher');
+  const pileUnread   = gone('inventory') || gone('crush') || (gone('lossPct') && lossUsed);
+  const royaltyUnread = gone('royalty') || gone('lists');
+  const varUnread    = gone('crush');
+  // A pit's fixed cost is averaged over its active months, crushing months among them.
+  const fixedUnread  = gone('monthlyFixed') || gone('crush');
+  const contribUnread = varUnread || royaltyUnread;
+  const beUnread     = contribUnread || fixedUnread;
+  const keep = (unknown, v) => (unknown ? null : v);
 
   const pit = e => ({
     name:        safeText(e.name, 60),
     totalSales:  money(e.totalSales),
     tonsSold:    round2(e.tonsSold),
     salesCount:  e.salesCount,
-    dailyCost:   money(e.dailyCost),
-    crushCost:   money(e.crushCost),
-    tonsCrushed: round2(e.tonsCrushed),
+    dailyCost:   keep(gone('daily'), money(e.dailyCost)),
+    crushCost:   keep(gone('crush'), money(e.crushCost)),
+    tonsCrushed: keep(gone('crush'), round2(e.tonsCrushed)),
   });
 
   const locations = capList((m.locations || []).map(pit));
@@ -928,20 +1171,21 @@ async function quarryDigest(c, opts = {}) {
     name:   safeText(l.name, 60),
     onHand: round2(l.onHand),
   })));
+  const pileTotal = m.inventory && m.inventory.total;
 
   return {
-    division: 'quarry',
-    divisionName: 'Quarry',
-    kind: 'quarry',
-    covers: COVERS.quarry,
-    year: m.year,
-    cutoff: m.cutoff,
-    entryCount: m.entryCount,
+    ...base,
+    entryCount: keep(gone('daily') || gone('crush'), m.entryCount),
+    unavailableParts,
     total: m.total ? pit(m.total) : null,
     locations,
-    inventory: { onHand: round2(m.inventory && m.inventory.onHand), byLocation: onHand },
-    monthFlow: m.flow || null,
-    stockAlert: m.alert ? {
+    // computeInventory reports the piles' sum as total.onHand; there is no
+    // inventory.onHand, so this was null on every answer.
+    inventory: pileUnread
+      ? { onHand: null, byLocation: null }
+      : { onHand: round2(pileTotal && pileTotal.onHand), byLocation: onHand },
+    monthFlow: pileUnread ? null : (m.flow || null),
+    stockAlert: !pileUnread && m.alert ? {
       pit:  safeText(m.alert.value, 60),
       note: safeText(m.alert.sub, 160),
       tone: safeText(m.alert.tone, 12),
@@ -949,15 +1193,15 @@ async function quarryDigest(c, opts = {}) {
     breakEven: m.breakEven ? {
       name:           safeText(m.breakEven.name, 60),
       avgPricePerTon: money(m.breakEven.avgPrice),
-      varCostPerTon:  money(m.breakEven.varCostPerTon),
-      royaltyPerTon:  money(m.breakEven.royaltyPerTon),
-      contributionPerTon: money(m.breakEven.contribution),
-      monthlyFixedCost:   money(m.breakEven.monthlyFixed),
-      breakEvenTons:  m.breakEven.breakEvenTons === null ? null : round2(m.breakEven.breakEvenTons),
+      varCostPerTon:  keep(varUnread, money(m.breakEven.varCostPerTon)),
+      royaltyPerTon:  keep(royaltyUnread, money(m.breakEven.royaltyPerTon)),
+      contributionPerTon: keep(contribUnread, money(m.breakEven.contribution)),
+      monthlyFixedCost:   keep(fixedUnread, money(m.breakEven.monthlyFixed)),
+      breakEvenTons:  beUnread || m.breakEven.breakEvenTons === null ? null : round2(m.breakEven.breakEvenTons),
       // breakEvenStatus returns {tone, value, sub}, not a string. Passing the
       // object through safeText stringified it to "[object Object]" — which
       // the model would have read as the status and could have repeated.
-      status: m.breakEven.status ? {
+      status: !beUnread && m.breakEven.status ? {
         state: safeText(m.breakEven.status.value, 40),
         note:  safeText(m.breakEven.status.sub, 120),
         tone:  safeText(m.breakEven.status.tone, 12),
@@ -971,9 +1215,11 @@ async function quarryDigest(c, opts = {}) {
 
 const DUST_LIMITS = [
   'productMargin is a PRODUCT margin: what one sprayed gallon costs to make against what one gallon is charged. It is not a margin on a job, a customer or a season, and it must never be described as one.',
-  'It is only as good as the batch entered on the Product Cost page. When productMargin.ready is false, marginPct and profitPerGal are null — that is unknown, not break-even. Say the batch has not been entered.',
+  'It is only as good as the batch entered on the Product Cost page. When productMargin.ready is false and productMargin.unavailable is not true, marginPct and profitPerGal are null — that is unknown, not break-even. Say the batch has not been entered.',
+  'When productMargin.unavailable is true, something the margin needs could not be read just now: the Product Cost batch (unavailableParts names it), or, on an invoice or UB charge basis, what Tracking charged (the Tracking book or a UB rate could not be read). Its figures are null. Say it could not be read — never that the batch has not been entered.',
   'Always state which charge basis it used. "invoice" is invoice total over gallons, "ub" is UB revenue over gallons, "custom" is a figure somebody typed in. The three give different margins on the same product and the division picks one.',
-  'A book shown as unavailable could not be read. Its revenue is missing from the totals, so the totals are a floor, not the division\'s earnings. Say so rather than reporting the smaller figure as if it were complete.',
+  'A book shown as unavailable could not be read. Its own figures are null — unknown, not zero — and its revenue is missing from the totals, so revenueYtd, the revenue total, activeCustomers and each customer\'s revenue are a floor, not the division\'s earnings. Say so rather than reporting the smaller figure as if it were complete. Tracking is the only book behind jobs, gallons, hours, the average per job and the invoice buckets, so when it is unavailable those are null too, and so is the customer list. When Other Billing or EES Other is unavailable, invoices.untracked.amount and invoices.untracked.count are null — unknown, not zero — and untracked.byBook keeps the figure of the book that was read (the unread one is null).',
+  'When unavailableRates names a UB rate, it could not be read just now, and every dollar figure priced from Tracking — Tracking revenue, the revenue total and revenueYtd, the average per job, the invoice buckets (their counts too, since which jobs are invoiced at all depends on the price), each customer\'s revenue, and an invoice- or UB-based margin — is null: unknown, not priced at a default. Other Billing, EES Other and invoices.untracked use no UB rate and stand, as do jobs, gallons and hours.',
   'Revenue spans three books: pad Tracking, Other Billing and EES Other. "Jobs" counts pad visits only, so job counts and revenue are not two views of the same rows.',
 ];
 
@@ -987,6 +1233,10 @@ async function dustDigest(c) {
   // exactly like a real one — dustMetrics reads null as "unavailable".
   const bookOf = key => listOrNull(c, key);
 
+  // The two rate reads answer null when they fail, which no successful read
+  // returns — icDigest's pattern. They used to answer [] and 0, which priced
+  // every customer at the shared rate, or every gallon at nothing, without a
+  // word.
   const [rows, companies, ubRate, obRows, eesRows] = await Promise.all([
     c.sql`
       SELECT date::text AS date, company, location, state,
@@ -1000,9 +1250,11 @@ async function dustDigest(c) {
          AND date >= ${from}::date
     `.catch(err => { console.error('[mathis] dust rows failed:', err.message); return null; }),
     c.sql`SELECT name, ub_rate::float AS ub_rate FROM dust_companies WHERE company_code = ${c.companyCode}`
-      .catch(() => []),
+      .then(r => (Array.isArray(r) ? r : null))
+      .catch(err => { console.error('[mathis] dust customer UB rates read failed:', err.message); return null; }),
     c.sql`SELECT ub_rate::float AS v FROM dust_settings WHERE company_code = ${c.companyCode}`
-      .then(r => (r[0] && r[0].v) || 0).catch(() => 0),
+      .then(r => (r[0] && r[0].v) || 0)
+      .catch(err => { console.error('[mathis] dust UB rate read failed:', err.message); return null; }),
     bookOf('dust_other_billing_rows'),
     bookOf('dust_ees_other_rows'),
   ]);
@@ -1011,8 +1263,14 @@ async function dustDigest(c) {
   // lives in the dust_settings blob. Read through readBlob, which prefixes the
   // company: dust-config.js also falls back to an UNPREFIXED 'dust_settings'
   // key, and that row belongs to whichever tenant wrote it last.
-  const settings = await blobValue(c, 'dust_settings');
-  const pm = (settings && typeof settings === 'object') ? settings.profit_margin : null;
+  //
+  // readBlob rather than blobValue, so a batch that could not be read is not
+  // reported as one nobody entered: 'empty' is not entered; an error, a
+  // refusal or a record that is not an object could not be read.
+  const settings = await readBlob(c, 'dust_settings');
+  const batchUnread = settings.status === 'error' || settings.status === 'denied'
+    || (settings.status === 'ok' && !isPlainObject(settings.value));
+  const pm = settings.status === 'ok' && !batchUnread ? settings.value.profit_margin : null;
 
   const m = dustM.dustMetrics({
     rows, obRows, eesRows,
@@ -1025,9 +1283,27 @@ async function dustDigest(c) {
   if (obRows === null)  unavailable.push('Other Billing');
   if (eesRows === null) unavailable.push('EES Other');
 
+  const unavailableRates = [];
+  if (ubRate === null)    unavailableRates.push('the dust UB rate');
+  if (companies === null) unavailableRates.push('the dust customers\' own UB rates');
+
+  const unavailableParts = batchUnread ? ['the Product Cost batch'] : [];
+
+  // Which figures an unread book or rate leaves unknown. Tracking's money is
+  // priced with the UB rates; the other two books use none. Tracking alone is
+  // behind jobs, gallons, hours and the invoice buckets.
+  const trackingUnread = rows === null;
+  const ratesUnread    = unavailableRates.length > 0;
+  const trackingMoney  = !trackingUnread && !ratesUnread;
+  const keep = (known, v) => (known ? v : null);
+  const bucket = b => (trackingMoney ? b : { amount: null, count: null });
+  const inv = m.invoices || {};
+  const otherUnread = obRows === null, eesUnread = eesRows === null;
+
   // The panel narrows its charge to the year the user picked; the rest of this
   // digest is year-to-date, so the same year keeps the two consistent.
-  const margin = dustProductMarginFor(pm, rows, ubRate, companies, m.year);
+  const margin = dustProductMarginFor(pm, rows, ubRate, companies, m.year,
+    { batch: batchUnread, tracking: trackingUnread, rates: ratesUnread });
 
   return {
     division: 'dust',
@@ -1037,18 +1313,42 @@ async function dustDigest(c) {
     year: m.year,
     productMargin: margin,
     unavailableBooks: unavailable,
-    revenue: m.revenue,
-    revenueYtd: money(m.revenueYtd),
-    jobsYtd: m.jobsYtd,
-    jobsThisMonth: m.jobsThisMonth,
-    gallonsYtd: round2(m.gallonsYtd),
-    hoursYtd: round2(m.hoursYtd),
-    activeCustomers: m.activeCustomers,
-    avgRevenuePerJob: money(m.avgRevenuePerJob),
-    invoices: m.invoices,
-    customers: capList((m.customers || []).map(x => ({
+    unavailableRates,
+    unavailableParts,
+    revenue: {
+      tracking: keep(trackingMoney, m.revenue.tracking),
+      other:    keep(!otherUnread, m.revenue.other),
+      ees:      keep(!eesUnread, m.revenue.ees),
+      // A floor when a book is unavailable (the limits say so); unknown when
+      // a rate is, since Tracking's share of it could be any figure.
+      total:    keep(!ratesUnread, m.revenue.total),
+    },
+    revenueYtd: keep(!ratesUnread, money(m.revenueYtd)),
+    jobsYtd: keep(!trackingUnread, m.jobsYtd),
+    jobsThisMonth: keep(!trackingUnread, m.jobsThisMonth),
+    gallonsYtd: keep(!trackingUnread, round2(m.gallonsYtd)),
+    hoursYtd: keep(!trackingUnread, round2(m.hoursYtd)),
+    activeCustomers: keep(!trackingUnread, m.activeCustomers),
+    avgRevenuePerJob: keep(trackingMoney, money(m.avgRevenuePerJob)),
+    invoices: {
+      overdue:      bucket(inv.overdue),
+      outstanding:  bucket(inv.outstanding),
+      paid:         bucket(inv.paid),
+      needsSent:    bucket(inv.needsSent),
+      needsPayment: bucket(inv.needsPayment),
+      untracked: (otherUnread || eesUnread) ? {
+        amount: null, count: null,
+        byBook: {
+          other: otherUnread ? null : inv.untracked && inv.untracked.byBook && inv.untracked.byBook.other,
+          ees:   eesUnread   ? null : inv.untracked && inv.untracked.byBook && inv.untracked.byBook.ees,
+        },
+      } : inv.untracked,
+    },
+    // Tracking is most of every customer's money, so with it unread a ranking
+    // of the rest would rank the wrong customers.
+    customers: trackingUnread ? null : capList((m.customers || []).map(x => ({
       name:    safeText(x.name || x.customer, 60),
-      revenue: money(x.revenue),
+      revenue: keep(!ratesUnread, money(x.revenue)),
       jobs:    x.jobs,
     }))),
     limits: DUST_LIMITS,
@@ -1059,29 +1359,45 @@ async function dustDigest(c) {
  * The product-cost margin, or an explicit "nothing entered" rather than a
  * pile of zeros. `rows` may be null when the Tracking book could not be read,
  * in which case an invoice- or UB-based charge has nothing behind it.
+ *
+ * `unread` says what could not be read: the Product Cost batch, the Tracking
+ * book, or a UB rate. Each leaves the margin unavailable rather than not
+ * entered — the batch always, the other two when the charge is what Tracking
+ * billed (a custom charge was typed in and stands).
  */
-function dustProductMarginFor(pm, rows, ubRate, companies, year) {
+function dustProductMarginFor(pm, rows, ubRate, companies, year, unread = {}) {
+  if (unread.batch) {
+    return {
+      ready: false, unavailable: true,
+      costToMakePerGal: null, chargePerGal: null, chargeBasis: null,
+      profitPerGal: null, marginPct: null, markupPct: null,
+      mixParts: null, concentratePerGal: null, batchTotalCost: null, batchGallons: null,
+      fromTracking: null,
+    };
+  }
   const out = dustCost.dustProductMargin({
     pm, rows: Array.isArray(rows) ? rows : [], ubRate: ubRate || 0,
     companies: companies || [], year,
   });
+  const chargeUnread = out.chargeBasis !== 'custom' && !!(unread.tracking || unread.rates);
   return {
-    ready:            out.ready,
+    ready:            chargeUnread ? false : out.ready,
+    unavailable:      chargeUnread,
     costToMakePerGal: out.costToMakePerGal || null,
-    chargePerGal:     out.chargePerGal || null,
+    chargePerGal:     chargeUnread ? null : (out.chargePerGal || null),
     chargeBasis:      out.chargeBasis,
-    profitPerGal:     out.profitPerGal,
-    marginPct:        out.marginPct,
-    markupPct:        out.markupPct,
+    profitPerGal:     chargeUnread ? null : out.profitPerGal,
+    marginPct:        chargeUnread ? null : out.marginPct,
+    markupPct:        chargeUnread ? null : out.markupPct,
     mixParts:         out.mixParts || null,
     concentratePerGal: out.concentratePerGal || null,
     batchTotalCost:   out.batch.totalCost || null,
     batchGallons:     out.batch.totalGallons || null,
-    fromTracking: {
+    fromTracking: unread.tracking ? null : {
       jobs:          out.tracking.jobs,
       gallons:       out.tracking.gallons,
-      perGalInvoice: out.tracking.perGalInvoice,
-      perGalUb:      out.tracking.perGalUb,
+      perGalInvoice: unread.rates ? null : out.tracking.perGalInvoice,
+      perGalUb:      unread.rates ? null : out.tracking.perGalUb,
       year:          out.tracking.year,
     },
   };
@@ -1181,7 +1497,10 @@ async function icDigest(c) {
     c.sql`SELECT ub_rate::float AS v FROM dust_settings WHERE company_code = ${c.companyCode}`
       .then(r => (r[0] && r[0].v) || 0)
       .catch(err => { console.error('[mathis] dust UB rate read failed:', err.message); return null; }),
+    // A result that is not a list is no read at all, not a company with no
+    // customer rates — dustDigest's guard.
     c.sql`SELECT name, ub_rate::float AS ub_rate FROM dust_companies WHERE company_code = ${c.companyCode}`
+      .then(r => (Array.isArray(r) ? r : null))
       .catch(err => { console.error('[mathis] dust customer UB rates read failed:', err.message); return null; }),
   ]);
 
@@ -1281,7 +1600,12 @@ const PAYROLL_LIMITS = [
   'Work and travel both count toward the 40. Paid leave does not: a holiday or vacation day is not hours worked and never pushes a week into overtime.',
   'offHours is PAID LEAVE: every APPROVED day off, at the hours its own entry says — half days are real and are 4, and an entry that does not say how long it was reads as a full day of 8. It is hours paid, not hours worked, so it is in none of the other figures — not workHours, not travelHours, not prevailing or standard, and not the 40. pendingOffHours is what the unapproved requests would be worth and is owed to nobody yet; never add it to anything. totalHours is the hours WORKED (regHours + otHours); totalPaidHours is that plus offHours, and is the figure to use when asked what someone is paid for the period. Still no rates: these are hours. AND OFFHOURS OF 0.00 DOES NOT MEAN NO LEAVE: an approved entry of zero hours is a recorded UNPAID day off. approvedOff and pendingOff are the day counts — read those to answer whether someone took time off, and offHours only to answer what it paid.',
   'otPwHours is the part of otHours worked on a prevailing-wage job, and it is already inside otHours — not a separate bucket. It is called out because it is not the same money: prevailing-wage overtime pays 1.5x the BASE rate plus the FULL fringe, the fringe never multiplied. That is a rate statement, and the rates are not in this data.',
+  'When unavailableParts names the prevailing-wage flags, which work was prevailing-wage could not be read just now: pwHours, stdHours, haulHours, otPwHours and otStdHours are null — unknown, not zero, and not all standard. Work, travel, truck, regular, overtime and leave hours do not depend on it and stand.',
 ];
+
+// The prevailing-wage split, per person and in the totals: every figure the
+// job flag decides, and so every one an unread flag leaves unknown.
+const PW_SPLIT_KEYS = ['pwHours', 'stdHours', 'haulHours', 'otPwHours', 'otStdHours'];
 
 async function payrollDigest(c) {
   const { startIso, endIso } = report.biweeklyPayPeriod(new Date());
@@ -1330,7 +1654,9 @@ async function payrollDigest(c) {
     `;
   } catch (err) {
     console.error('[mathis] payroll entries failed:', err.message);
-    return { division: 'payroll', kind: 'payroll', covers: COVERS.payroll, error: true, limits: PAYROLL_LIMITS };
+    return { division: 'payroll', kind: 'payroll', covers: COVERS.payroll, error: true,
+             unavailable: ['the timesheet entries for this pay period'],
+             limits: [unreadableLimit('the timesheet entries for this pay period')].concat(PAYROLL_LIMITS) };
   }
 
   const entries = rows || [];
@@ -1339,10 +1665,20 @@ async function payrollDigest(c) {
   // (report.js keys it "{company}:{prefix}{job_id}"), and it reads no figure:
   // this is the one place a payroll caller touches a job blob, and it comes
   // back with a flag, never a dollar.
+  //
+  // A lookup that fails leaves every entry unflagged, and payrollMetrics reads
+  // unflagged as standard: the prevailing-wage hours came back 0 — the hours
+  // that set prevailing-wage pay — and the model told payroll nobody worked
+  // any. So the split is unknown instead, and says why.
+  let pwUnread = false;
   try { await report.attachPrevailingWage(c.sql, c.companyCode, entries); }
-  catch (err) { console.error('[mathis] prevailing-wage lookup failed:', err.message); }
+  catch (err) { console.error('[mathis] prevailing-wage lookup failed:', err.message); pwUnread = true; }
 
   const m = payrollM.payrollMetrics({ entries, periodStart: startIso, periodEnd: endIso });
+  const pw = v => (pwUnread ? null : round2(v));
+  const totals = pwUnread
+    ? { ...m.totals, ...Object.fromEntries(PW_SPLIT_KEYS.map(k => [k, null])) }
+    : m.totals;
 
   return {
     division: 'payroll',
@@ -1351,15 +1687,16 @@ async function payrollDigest(c) {
     covers: COVERS.payroll,
     periodStart: m.periodStart,
     periodEnd: m.periodEnd,
-    totals: m.totals,
+    unavailableParts: pwUnread ? ['the prevailing-wage flags'] : [],
+    totals,
     employees: capList((m.employees || []).map(e => ({
       name:          safeText(e.username || e.name, 60),
       workHours:     round2(e.workHours),
       travelHours:   round2(e.travelHours),
       pendingHours:  round2(e.pendingHours),
       approvedHours: round2(e.approvedHours),
-      pwHours:       round2(e.pwHours),
-      stdHours:      round2(e.stdHours),
+      pwHours:       pw(e.pwHours),
+      stdHours:      pw(e.stdHours),
       // Inside workHours, not beside it — see the limits above. Sent per person
       // because "how much of his fortnight was driving" is a question about one
       // man, and a crew total cannot answer it.
@@ -1369,7 +1706,7 @@ async function payrollDigest(c) {
       // have to guess, or worse, subtract 40 from a two-week figure.
       regHours:      round2(e.regHours),
       otHours:       round2(e.otHours),
-      otPwHours:     round2(e.otPwHours),
+      otPwHours:     pw(e.otPwHours),
       // Paid leave, per person, for the same reason overtime is: "what is he
       // paid for this fortnight" is a question about one man, and a crew total
       // cannot answer it. Held apart from the hours worked above — see the
@@ -1401,6 +1738,7 @@ const SCHEDULER_LIMITS = [
   'addlLaborersNeeded is arithmetic — the extra bodies the pace implies — not a decision about who is available. Never present it as a staffing instruction.',
   'These figures are the plan as it stands today. There is no history here, so nothing about how the schedule has moved over time can be answered.',
   'crewSize counts the people the Scheduler can book. keptOffScheduler counts people still on the roster whom an admin has kept off the Scheduler\'s crew list in Manage System (office staff, crew away at school): they are not idle and not spare capacity, so never count them as either.',
+  'When unavailableParts names part of the board, that part could not be read just now. conflicts null means double-bookings are UNKNOWN, never that there are none; timeOff null means nobody\'s days off could be read, never that nobody is off; crewSize, keptOffScheduler, equipmentCount or otherWorkRows null is unknown, not zero. "part of the crew roster" or "the off-scheduler list" leaves crewSize and keptOffScheduler null (a count off a partial roster would miss people, or count office staff as crew); "part of the equipment roster" leaves equipmentCount null. A "<division> job list" named there could not be read, so activeJobs, subCodes, addlLaborersNeeded and unstaffedAtRisk are null — unknown, not zero — and problems lists only the jobs that were read. Say which part could not be read.',
   'timeOff is one row per person per DAY, and two fields on it decide what may be said. status is "approved" or "requested" — a requested day is a form a supervisor has not answered yet, so never report it as time the person is taking. partial is true when the day off leaves part of the day standing (hours says how much): that person IS working that day and IS schedulable, so never describe a partial day as being out. Only an approved, non-partial row means away for the whole day. Zero hours is an unpaid day off — away all day, and a payroll fact, not an extra kind of absence.',
 ];
 
@@ -1416,8 +1754,27 @@ async function schedulerDigest(c, opts = {}) {
     board = await schedBoard.buildBoard(c.sql, c.companyCode, today);
   } catch (err) {
     console.error('[mathis] scheduler board failed:', err.message);
-    return { division: 'scheduler', kind: 'scheduler', covers: COVERS.scheduler, error: true, limits: SCHEDULER_LIMITS };
+    return { division: 'scheduler', kind: 'scheduler', covers: COVERS.scheduler, error: true,
+             unavailable: ['the schedule board'],
+             limits: [unreadableLimit('the schedule board')].concat(SCHEDULER_LIMITS) };
   }
+
+  // What the board's own readers could not read. They fall back to an empty
+  // roster, no time off and no equipment so the Scheduler page still draws;
+  // board.unreadable names each, and the figures built from it are unknown.
+  const boardUnread = Array.isArray(board.unreadable) ? board.unreadable.map(String) : [];
+  const boardGone = what => boardUnread.includes(what);
+  // A roster read only in part counts as unread here: the page draws what it
+  // could, but a crew size off it misses people or counts the office.
+  const rosterUnread  = boardGone('crew roster') || boardGone('part of the crew roster')
+    || boardGone('the off-scheduler list');
+  const equipUnread   = boardGone('equipment roster') || boardGone('part of the equipment roster');
+  // A division's job list unread: the board drew it with no jobs, and every
+  // count across the projects would be a count over the rest.
+  const jobsUnread    = boardUnread.some(w => / job list$/.test(w));
+  const timeOffUnread = boardGone('time off');
+  const otherUnread   = boardGone('dust and EES jobs') || boardGone('trucking customers')
+    || boardUnread.some(w => / board$/.test(w));
 
   // The rows that are PROJECTS. The board also carries dust customers, the two
   // EES activities and trucking hauls; those are somewhere to send a man, not
@@ -1468,8 +1825,15 @@ async function schedulerDigest(c, opts = {}) {
   // day. Read from the dispatcher's own saved board rather than from the
   // planner-derived assignments, because what was actually placed is what a
   // dispatcher is asking about.
-  const saved = await blobValue(c, 'fct_scheduler_assignments');
-  const byDate = (saved && saved.assignments && typeof saved.assignments === 'object') ? saved.assignments : {};
+  //
+  // readBlob, so a board that could not be read is not a board with nobody
+  // double-booked on it: 'empty' is nothing placed yet; an error, a refusal or
+  // a record of the wrong shape leaves the double-bookings unknown.
+  const savedRead = await readBlob(c, 'fct_scheduler_assignments');
+  const savedOk = savedRead.status === 'ok' && isPlainObject(savedRead.value)
+    && (savedRead.value.assignments == null || isPlainObject(savedRead.value.assignments));
+  const assignmentsUnread = savedRead.status !== 'empty' && !savedOk;
+  const byDate = savedOk && savedRead.value.assignments ? savedRead.value.assignments : {};
   const conflicts = [];
   for (const date of Object.keys(byDate).sort()) {
     if (date < today) continue;                       // behind us is not a plan
@@ -1495,7 +1859,7 @@ async function schedulerDigest(c, opts = {}) {
   // one, and the assistant reported a man as out on the strength of a form his
   // supervisor had not looked at. HOW LONG: a half day is a man who is on the
   // job, and "Oakes is off Tuesday" is simply false about him.
-  const offBoard = (board.timeOff && typeof board.timeOff === 'object') ? board.timeOff : {};
+  const offBoard = (!timeOffUnread && board.timeOff && typeof board.timeOff === 'object') ? board.timeOff : {};
   const off = [];
   for (const name of Object.keys(offBoard)) {
     const byDate = offBoard[name] || {};
@@ -1526,17 +1890,19 @@ async function schedulerDigest(c, opts = {}) {
     // activities and trucking hauls, which carry no bid items — counting them
     // here would report a customer list as a project count, and they are
     // counted apart instead.
-    activeJobs: jobsPaced.length,
-    otherWorkRows: (board.jobs || []).length - jobsPaced.length,
-    subCodes: counts,
-    addlLaborersNeeded,
-    unstaffedAtRisk: unstaffed,
-    crewSize: (board.employees || []).length,
-    keptOffScheduler: (board.offScheduler || []).length,
-    equipmentCount: (board.equipment || []).length,
+    unavailableParts: (assignmentsUnread ? ['the saved assignments'] : []).concat(boardUnread),
+    activeJobs: jobsUnread ? null : jobsPaced.length,
+    otherWorkRows: otherUnread ? null : (board.jobs || []).length - jobsPaced.length,
+    subCodes: jobsUnread ? null : counts,
+    addlLaborersNeeded: jobsUnread ? null : addlLaborersNeeded,
+    unstaffedAtRisk: jobsUnread ? null : unstaffed,
+    crewSize: rosterUnread ? null : (board.employees || []).length,
+    keptOffScheduler: rosterUnread ? null : (board.offScheduler || []).length,
+    equipmentCount: equipUnread ? null : (board.equipment || []).length,
     problems: capList(problems),
-    conflicts: capList(conflicts),
-    timeOff: capList(off),
+    conflicts: assignmentsUnread ? null : capList(conflicts),
+    // Time off the board could not read is unknown, never nobody off.
+    ...(timeOffUnread ? { timeOff: null } : { timeOff: capList(off) }),
     limits: SCHEDULER_LIMITS,
   };
 }
@@ -1544,26 +1910,208 @@ async function schedulerDigest(c, opts = {}) {
 // ── Fuel administration ────────────────────────────────────────────────────
 
 const FUEL_ADMIN_LIMITS = [
-  'Miles per gallon here is total mileage over total gallons across the fill-ups in the window. It is a fleet average, not a per-truck reading unless the figure is under a truck number, and a fill-up with no mileage recorded contributes gallons but no miles — which drags the average down without being a truck that drank more.',
+  'The Mileage box is the truck\'s odometer reading at the fill-up, not miles driven; readings are never added or averaged. A truck\'s miles over the window are its odometerSpan — last reading minus first in date order — taken off the fill-ups, so it misses the distance between the last fill-up before the window and the first in it (the same as Fuel Admin\'s Odometer Span). A blank or 0 is no reading.',
+  'mpg is odometerSpan over gallonsOverSpan: the gallons of the fill-ups after the last one that still shows the first reading, up to and including the last reading. Fuel put in at the first reading was burned before the span began, and fuel put in after the last reading is burned after it. A fill-up with no reading on the day of the first reading counts as a split of that fill-up (left out), and one on the day of the last reading as a split of that one (counted). It assumes each fill replaces what was burned since the one before, so it is approximate. null is unknown, not zero; noMpgReason says why.',
+  'A fill-up inside a truck\'s span with no gallons (blank or 0) is fuel nobody recorded, not no fuel: that truck has no gallonsOverSpan and no mpg (noMpgReason "a fill-up inside the span has no gallons") and is left out of the fleet figure. gallons adds up only the fill-ups that have gallons; fillUpsWithoutGallons counts the rest, and while it is above 0 the gallons are a floor, not the window\'s fuel.',
+  'A draft dated after the day of a truck\'s first reading, up to and including the day of its last, is fuel put in over the span whose gallons nobody has checked, and drafts are never counted: that truck has no gallonsOverSpan and no mpg (noMpgReason "a draft fill-up inside the span") and is left out of the fleet figure. Say a draft is waiting to be sent, not that the truck used no fuel.',
+  'odometerProblems lists trucks whose readings go backwards or jump further than the allowance: 2,500 miles for each fill-up dated after the day of the reading before, up to and including the day of this one, drafts included. One on the day of the reading before is taken as part of that fill-up, not another tank. That allowance is a guess (about one tank and a missed fill), not a figure anyone set. A step beyond it may be a mistyped reading or fill-ups that were never entered, but neither is known — say the readings need checking on the dates given, never that a reading was mistyped. A fill-up that was never entered inside the allowance is not caught at all, and makes that truck\'s mpg too high. Which reading is wrong is not known, so a flagged truck has no span and no mpg.',
+  'fleetMpg is fleetOdometerSpan over fleetGallonsOverSpan across only the trucks with an mpg (trucksInFleetMpg); it is not computed from the window\'s total gallons. Drafts are left out of miles and mpg.',
   'Approval and balancing are two separate axes and must not be merged. A fill-up is approved or not (the daily review), and separately balanced or not (the monthly reconciliation against the fuel account). "Approved but not yet balanced" is where most of a month sits and is not a problem.',
   'Statement variance is what a reconciliation recorded at the time. It is not recomputed here, so a period nobody reconciled has no variance rather than a variance of zero.',
+  'A digest with error could not be read (unavailable names what), and a part named in unavailableParts could not be read — say so, never zero. Without error, unavailable only repeats unavailableParts for older screens: the figures that were read stand. When unavailableParts names the statement reconciliations, statementPeriods is null: that is not a month with no variance and not one nobody reconciled.',
 ];
+
+// Put first, and only into a digest whose fill-ups could not be read — see
+// TRUCKING_UNREADABLE_LIMITS.
+const FUEL_UNREADABLE_LIMITS = [
+  'THE FUEL FILL-UP RECORD COULD NOT BE READ just now, so this digest carries no figures at all. That is not a quiet period and it is not zero: never say there were no fill-ups, quote 0 gallons, or give any MPG. Tell the user the fill-up record could not be read and to ask again in a moment.',
+];
+
+// The fuel form's Mileage box is the truck's ODOMETER at the fill-up, not the
+// miles since the last one: Fuel Admin's By Vehicle & Month report takes max
+// minus min of it as the Odometer Span, its import maps an "Odometer" column
+// onto it, and a statement's transaction odometer is copied into it. Adding
+// readings up is meaningless (three fills near 132,000 used to report 397,580
+// miles and about 1,472 mpg). The form stores 0 when the box is left at its
+// placeholder, and an import offers 0 for a cell with no figure, so a 0 and a
+// blank are both "no reading".
+const odometerOf = v => (v == null || !(Number(v) > 0) ? null : Number(v));
+
+// Gallons as stored: a blank is null, never 0. Submit and import both refuse a
+// fill-up with no gallons, so one whose gallons nobody knew was given a typed
+// 0 or an import's default 0 — the same reason a 0 reading is no reading.
+// Kept apart from a real figure here; truckEconomy refuses an mpg across one.
+const gallonsOf = v => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+
+// The furthest one step between a truck's consecutive readings can honestly
+// be, PER FILL-UP made over that step. Further than any tank carries: the
+// largest fill in about 4,000 on file was 197 gal (fuel.html's MAX_METER_FILL
+// note), and this leaves room for one missed fill. It is a guess nobody has
+// confirmed, and FUEL_ADMIN_LIMITS says so. A step beyond it, with that many
+// fill-ups, is a mistyped reading — a digit dropped or added — or fill-ups
+// that were never entered, and either way the span would have miles in it with
+// no fuel against them. Fill-ups made with no reading, drafts among them, each
+// carried a tank's worth of miles, so each widens the step (three unread fills
+// between 100,000 and 103,000 are four tanks, not one mistyped reading) — those
+// dated after the reading before's day only, and a draft that widens a step
+// leaves its truck no mpg, since its gallons are never counted.
+const MAX_ODOMETER_STEP = 2500;
+
+/**
+ * One truck's economy over the window, from its odometer readings.
+ *
+ * `fills` are its non-draft fill-ups: { id, workDate, odometer, gallons }.
+ * `drafts` are its drafts' { workDate }: a draft is unchecked, so its reading
+ * and gallons are never used, but it was a fill-up and widens the jump check;
+ * one inside the span leaves the truck no mpg, its fuel being unknown.
+ * Fills are put in order here — by date, then by reading with the unread last
+ * within a day, then by id — so the order the database answers in does not
+ * matter. Two fills on one day are ordered by their readings, so a split
+ * transaction or a second fill that day can never look like a reading going
+ * backwards.
+ *
+ * Which reading is wrong in a pair that goes backwards or jumps is not known,
+ * so a truck with one has no span and no mpg at all, rather than one guessed
+ * around the reading that looks odd. Its first such step is reported instead.
+ */
+function truckEconomy(fills, drafts = []) {
+  const order = place => (a, b) =>
+    String(a.workDate || '').localeCompare(String(b.workDate || ''))
+    || ((place(a) === null) - (place(b) === null))
+    || ((place(a) || 0) - (place(b) || 0))
+    || ((Number(a.id) || 0) - (Number(b.id) || 0));
+  const sorted = fills.slice().sort(order(f => f.odometer));
+  const readIdx = [];
+  sorted.forEach((f, i) => { if (f.odometer !== null) readIdx.push(i); });
+
+  // Fill-ups with no reading to go by — the unread and every draft — counted
+  // on each day, for the allowance of each step between two readings.
+  //
+  // Only those dated AFTER the reading before's day widen its step. One on
+  // that very day is taken as a split of the fill that has the reading (the
+  // rule the span's fuel follows below): at the first reading its fuel is left
+  // out, so it carried no tank across the step, and a draft there is as
+  // likely the same fill-up saved twice. Counted, it let a 4,999-mile step
+  // through on 50 gallons. Every fill-up that does widen a step has its fuel
+  // inside the span — counted, or, for a draft, refused below.
+  const unreadOn = new Map();
+  const countUnread = d => unreadOn.set(String(d || ''), (unreadOn.get(String(d || '')) || 0) + 1);
+  sorted.forEach(f => { if (f.odometer === null) countUnread(f.workDate); });
+  (drafts || []).forEach(f => countUnread(f && f.workDate));
+  const unreadBetween = (fromDay, toDay) => {
+    let n = 0;
+    for (const [d, k] of unreadOn) if (d > String(fromDay || '') && d <= String(toDay || '')) n += k;
+    return n;
+  };
+
+  let problem = null;
+  for (let k = 1; k < readIdx.length && !problem; k++) {
+    const p = sorted[readIdx[k - 1]], f = sorted[readIdx[k]];
+    const allowed = MAX_ODOMETER_STEP * (1 + unreadBetween(p.workDate, f.workDate));
+    const kind = f.odometer < p.odometer ? 'backwards'
+               : f.odometer - p.odometer > allowed ? 'jump' : null;
+    if (kind) {
+      problem = { kind, date: f.workDate, reading: f.odometer,
+                  previousDate: p.workDate, previousReading: p.odometer };
+    }
+  }
+
+  const out = {
+    readings: readIdx.length,
+    firstOdometer: null, lastOdometer: null,
+    odometerSpan: null, gallonsOverSpan: null, mpg: null,
+    noMpgReason: null, odometerProblem: problem,
+  };
+  if (problem) { out.noMpgReason = 'readings to check'; return out; }
+  if (readIdx.length) {
+    out.firstOdometer = sorted[readIdx[0]].odometer;
+    out.lastOdometer  = sorted[readIdx[readIdx.length - 1]].odometer;
+  }
+  if (readIdx.length < 2) { out.noMpgReason = 'fewer than two readings'; return out; }
+
+  const first = out.firstOdometer, last = out.lastOdometer;
+  out.odometerSpan = last - first;
+  if (!(out.odometerSpan > 0)) { out.noMpgReason = 'no movement'; out.gallonsOverSpan = 0; return out; }
+
+  // A fill with no reading on the day of the first reading is taken as a
+  // split of the fill that has it, and one on the day of the last reading as
+  // a split of that one — the rule equal readings already follow, at both
+  // ends alike. Sorted last within its day, it used to be counted inside the
+  // span on the first day and left out of it on the last, so the same split
+  // gave very different mpg depending on which end of the window it fell.
+  // On a day holding both the first and the last reading it could be either
+  // side of the span, and the span's fuel is unknown.
+  const firstDay = String(sorted[readIdx[0]].workDate || '');
+  const lastDay  = String(sorted[readIdx[readIdx.length - 1]].workDate || '');
+  let unplaceable = false;
+  const placeOf = f => {
+    if (f.odometer !== null) return f.odometer;
+    const d = String(f.workDate || '');
+    if (d === firstDay && d === lastDay) { unplaceable = true; return null; }
+    if (d === firstDay) return first;
+    if (d === lastDay) return last;
+    return null;
+  };
+  const placed = sorted.map(f => ({ ...f, place: placeOf(f) })).sort(order(f => f.place));
+  if (unplaceable) { out.noMpgReason = 'a fill-up with no reading on the day of both readings'; return out; }
+
+  // A draft inside the span — after the first reading's day, up to and
+  // including the last's — was fuel put in over these miles whose gallons
+  // nobody has checked, and they are never counted. Left out, the miles stood
+  // over too little fuel: a draft between two readings gave 60 mpg where the
+  // same fill submitted gave 30. Its fuel is unknown, as a fill with no
+  // gallons is. One on the first reading's day is a split or a copy of that
+  // fill (left out either way), and one after the last is burned after it.
+  const draftInside = (drafts || []).some(f => {
+    const d = String((f && f.workDate) || '');
+    return d > firstDay && d <= lastDay;
+  });
+  if (draftInside) { out.noMpgReason = 'a draft fill-up inside the span'; return out; }
+
+  // With nothing flagged the readings only rise or hold along this order. The
+  // span starts at the LAST fill that still shows the first reading: fuel put
+  // in up to there was burned before the first mile of the span. It ends at
+  // the last fill showing the last reading; fuel put in after that is burned
+  // after the span. A fill with no reading between the two is counted — its
+  // fuel was burned inside the span.
+  let start = -1, end = -1;
+  placed.forEach((f, i) => { if (f.place === first) start = i; if (f.place === last) end = i; });
+  let gal = 0, unknownFuel = false;
+  for (let i = start + 1; i <= end; i++) {
+    const g = placed[i].gallons;
+    // Fuel nobody recorded is not no fuel: a 0 here made the truck's mpg and
+    // the fleet's too high, with nothing to say so.
+    if (!(g > 0)) unknownFuel = true; else gal += g;
+  }
+  if (unknownFuel) { out.noMpgReason = 'a fill-up inside the span has no gallons'; return out; }
+
+  out.gallonsOverSpan = gal;
+  if (!(gal > 0)) out.noMpgReason = 'no fuel after the first reading';
+  else out.mpg = out.odometerSpan / gal;
+  return out;
+}
 
 async function fuelAdminDigest(c, opts = {}) {
   const days = Number.isFinite(Number(opts.days)) ? Math.min(Math.max(7, Number(opts.days)), 365) : 90;
-  let rows = [], variance = [];
-  try {
-    [rows, variance] = await Promise.all([
-      c.sql`
-        SELECT status, balance_status, truck_number,
-               COALESCE(gallons, 0)::float AS gallons,
-               COALESCE(mileage, 0)::float AS mileage,
+  // Settled one by one so that "could not be read" stays with the part that
+  // failed. A failed reconciliation read used to throw the fill-ups away with
+  // it, and neither failure said what could not be read.
+  //
+  // mileage and gallons are selected as they are stored: COALESCE(.., 0) made
+  // a blank reading look like a reading of 0, and a blank gallons like a fill
+  // of no fuel. The alias stays `mileage`, and id comes along to order two
+  // fills on one day.
+  const [subs, stmts] = await Promise.allSettled([
+    Promise.resolve().then(() => c.sql`
+        SELECT id, status, balance_status, truck_number,
+               gallons::float AS gallons,
+               mileage::float AS mileage,
                work_date::text AS work_date
           FROM fuel_submissions
          WHERE company_code = ${c.companyCode}
            AND work_date >= CURRENT_DATE - (${days} || ' days')::interval
-      `,
-      c.sql`
+      `),
+    Promise.resolve().then(() => c.sql`
         SELECT period_month, account,
                ours_total::float AS ours_total,
                statement_total::float AS statement_total,
@@ -1573,57 +2121,113 @@ async function fuelAdminDigest(c, opts = {}) {
          WHERE company_code = ${c.companyCode}
          ORDER BY period_end DESC
          LIMIT 12
-      `,
-    ]);
-  } catch (err) {
-    console.error('[mathis] fuel admin digest failed:', err.message);
-    return { division: 'fuel_admin', kind: 'fuel_admin', covers: COVERS.fuel_admin, error: true, limits: FUEL_ADMIN_LIMITS };
-  }
-
-  const byStatus = {}, byBalance = {};
-  const perTruck = new Map();
-  let gallons = 0, mileage = 0, noMileage = 0;
-  for (const r of rows) {
-    byStatus[r.status || 'draft'] = (byStatus[r.status || 'draft'] || 0) + 1;
-    byBalance[r.balance_status || 'pending'] = (byBalance[r.balance_status || 'pending'] || 0) + 1;
-    const g = Number(r.gallons) || 0, m = Number(r.mileage) || 0;
-    gallons += g; mileage += m;
-    if (g > 0 && m <= 0) noMileage++;
-    const t = r.truck_number == null ? null : String(r.truck_number);
-    if (!t) continue;
-    if (!perTruck.has(t)) perTruck.set(t, { truck: t, gallons: 0, mileage: 0, fillUps: 0 });
-    const e = perTruck.get(t);
-    e.gallons += g; e.mileage += m; e.fillUps += 1;
-  }
-
-  const trucks = [...perTruck.values()]
-    .map(e => ({
-      truck: safeText(e.truck, 20),
-      fillUps: e.fillUps,
-      gallons: round2(e.gallons),
-      mileage: round2(e.mileage),
-      // Null, not zero: a truck whose fill-ups carry no odometer has no
-      // economy to report, and 0 mpg reads as a truck in trouble.
-      mpg: (e.gallons > 0 && e.mileage > 0) ? round2(e.mileage / e.gallons) : null,
-    }))
-    .sort((a, b) => (a.mpg === null ? 1 : b.mpg === null ? -1 : a.mpg - b.mpg));
-
-  return {
+      `),
+  ]);
+  const base = {
     division: 'fuel_admin',
     divisionName: 'Fuel Administration',
     kind: 'fuel_admin',
     covers: COVERS.fuel_admin,
     windowDays: days,
+  };
+  if (subs.status === 'rejected' || !Array.isArray(subs.value)) {
+    console.error('[mathis] fuel admin fill-ups read failed:',
+      subs.status === 'rejected' ? subs.reason && subs.reason.message : 'not a list');
+    return { ...base, error: true, unavailable: ['fill-ups'],
+             limits: FUEL_UNREADABLE_LIMITS.concat(FUEL_ADMIN_LIMITS) };
+  }
+  const rows = subs.value;
+  // A part read only in part is named in unavailableParts, as every other
+  // digest names one. The error digest above, which carries no figures at all,
+  // names what failed in `unavailable` with error: true; a digest read in part
+  // repeats its parts there too, for panels loaded before the rename (below).
+  const unavailableParts = [];
+  let variance = null;
+  if (stmts.status === 'rejected' || !Array.isArray(stmts.value)) {
+    console.error('[mathis] fuel statement reconciliations read failed:',
+      stmts.status === 'rejected' ? stmts.reason && stmts.reason.message : 'not a list');
+    unavailableParts.push('statement reconciliations');
+  } else {
+    variance = stmts.value;
+  }
+
+  const byStatus = {}, byBalance = {};
+  const perTruck = new Map();
+  let gallons = 0, noMileage = 0, noGallons = 0;
+  for (const r of rows) {
+    byStatus[r.status || 'draft'] = (byStatus[r.status || 'draft'] || 0) + 1;
+    byBalance[r.balance_status || 'pending'] = (byBalance[r.balance_status || 'pending'] || 0) + 1;
+    const g = gallonsOf(r.gallons), odo = odometerOf(r.mileage);
+    // Gallons add up only where there are some; a fill-up with none is
+    // counted apart, so the total says it is a floor rather than passing a
+    // blank off as no fuel.
+    if (g > 0) gallons += g; else noGallons++;
+    if (g > 0 && odo === null) noMileage++;
+    const t = r.truck_number == null ? null : String(r.truck_number);
+    if (!t) continue;
+    if (!perTruck.has(t)) perTruck.set(t, { truck: t, gallons: 0, fillUps: 0, fills: [], drafts: [] });
+    const e = perTruck.get(t);
+    if (g > 0) e.gallons += g;
+    e.fillUps += 1;
+    // A draft is unchecked and may hold half a reading; the review grid
+    // leaves drafts out, and so do miles and mpg. It was still a fill-up, so
+    // it widens the jump check between the readings either side of it.
+    if ((r.status || 'draft') !== 'draft') {
+      e.fills.push({ id: r.id, workDate: r.work_date, odometer: odo, gallons: g });
+    } else {
+      e.drafts.push({ workDate: r.work_date });
+    }
+  }
+
+  const problems = [];
+  let fleetSpan = 0, fleetGal = 0, inFleet = 0;
+  const trucks = [...perTruck.values()]
+    .map(e => {
+      const eco = truckEconomy(e.fills, e.drafts);
+      const truck = safeText(e.truck, 20);
+      if (eco.mpg !== null) { fleetSpan += eco.odometerSpan; fleetGal += eco.gallonsOverSpan; inFleet++; }
+      if (eco.odometerProblem) problems.push({ truck, ...eco.odometerProblem });
+      return {
+        truck,
+        fillUps: e.fillUps,
+        gallons: round2(e.gallons),
+        readings: eco.readings,
+        firstOdometer: eco.firstOdometer,
+        lastOdometer: eco.lastOdometer,
+        odometerSpan: eco.odometerSpan === null ? null : round2(eco.odometerSpan),
+        gallonsOverSpan: eco.gallonsOverSpan === null ? null : round2(eco.gallonsOverSpan),
+        // Null, not zero: a truck without two good readings has no economy
+        // to report, and 0 mpg reads as a truck in trouble.
+        mpg: eco.mpg === null ? null : round2(eco.mpg),
+        noMpgReason: eco.noMpgReason,
+        odometerProblem: eco.odometerProblem,
+      };
+    })
+    .sort((a, b) => (a.mpg === null ? (b.mpg === null ? 0 : 1) : b.mpg === null ? -1 : a.mpg - b.mpg));
+  problems.sort((a, b) => String(a.truck).localeCompare(String(b.truck), 'en', { numeric: true }));
+
+  return {
+    ...base,
     fillUps: rows.length,
     gallons: round2(gallons),
-    mileage: round2(mileage),
-    fleetMpg: (gallons > 0 && mileage > 0) ? round2(mileage / gallons) : null,
+    // Miles and mpg across only the trucks that have an mpg: the span of a
+    // truck with one reading is unknown, not zero, and its gallons have no
+    // miles to set against them.
+    fleetOdometerSpan: inFleet ? round2(fleetSpan) : null,
+    fleetGallonsOverSpan: inFleet ? round2(fleetGal) : null,
+    fleetMpg: inFleet && fleetGal > 0 ? round2(fleetSpan / fleetGal) : null,
+    trucksInFleetMpg: inFleet,
+    trucksWithoutMpg: trucks.length - inFleet,
     fillUpsWithoutMileage: noMileage,
+    fillUpsWithoutGallons: noGallons,
     byStatus,
     byBalanceStatus: byBalance,
     unbalanced: (byBalance.pending || 0) + (byBalance.issue || 0),
     trucks: capList(trucks),
-    statementPeriods: capList(variance.map(v => ({
+    // Its own list: trucks is capped with the ones without an mpg last, so a
+    // flagged truck could be cut from it.
+    odometerProblems: capList(problems),
+    statementPeriods: variance === null ? null : capList(variance.map(v => ({
       period:   safeText(v.period_month, 20),
       account:  safeText(v.account, 40),
       ours:     money(v.ours_total),
@@ -1633,6 +2237,14 @@ async function fuelAdminDigest(c, opts = {}) {
       missingFromOurs: v.not_in_ours_count,
       missingFromStatement: v.not_on_statement_count,
     }))),
+    unavailableParts,
+    // The same names again under `unavailable`, which is where a panel loaded
+    // at ea462b9 looks for them (its renderFuelAdmin reads nothing else): without
+    // it that panel dropped the "could not be read" row and note and showed
+    // the statements section as simply not there. No `error` comes with it,
+    // so no panel takes the digest for one with no figures; the current panel
+    // reads both lists and names each part once.
+    ...(unavailableParts.length ? { unavailable: unavailableParts.slice() } : {}),
     limits: FUEL_ADMIN_LIMITS,
   };
 }
@@ -1643,10 +2255,12 @@ const EXEC_LIMITS = [
   'This rollup covers ONLY the divisions this user can reach. It is not every division the company runs, so never describe it as a company-wide total — say which divisions it covers.',
   'These are the same figures each division page shows. The Executive Report leaves out jobs set to Hide from rollup on their job cards, which this does NOT, and whoever reads it can narrow it to a year, quarter or month, so its totals are legitimately different. If the user cites a figure from that report, both can be right — say which one you are quoting.',
   'A job division\'s figures are taken from every job on its job list, not only the most recent: totalJobs is how many. activeProjects, contract, actualCost and projectedProfit are the jobs among them that are In Progress; gpEarnedToDate adds up every job with a contract and spend, whatever its status — gpEarnedJobs of them, completedJobs of those complete.',
+  'A job division\'s cost, projected profit and GP earned are here for anyone who holds the Executive division, as the Executive Report page gives them, even where this user holds only level 1 or level 2 in that division and its own figures (whose job pages open cost only at level 3 and admin) leave them out. Quote them as the executive rollup\'s totals; they do not open that division\'s job-by-job cost.',
+  'A job division whose measure says "contract value only" is one where this user\'s level does not include job cost: its cost, projected profit and GP earned are deliberately absent. Never estimate them and never call them zero or unknown — say this user\'s access level does not include them.',
   'Each division means something different by its headline figure: job divisions report profit, quarry a per-ton contribution, dust and trucking revenue only, payroll hours. They cannot be added together, and a total across them would be meaningless.',
   'Every division\'s own limits still apply inside its section. Trucking in particular has no cost and therefore no profit at all.',
   'A division marked available: false could not be read this time. Say that it could not be read; never describe it as zero, as a quiet period or as having no activity.',
-  'A section that lists unavailableBooks or unavailableRates was read only in part. Dust revenue with an unavailable book is a floor, not the division\'s earnings. An intercompany figure that is null because a rate could not be read is unknown, not zero. Say which part could not be read.',
+  'A section that lists unavailableBooks, unavailableRates or unavailableParts was read only in part. Dust revenue with an unavailable book is a floor, not the division\'s earnings. Any figure that is null because a rate or a part could not be read is unknown — not zero, and not priced at a default. Say which part could not be read.',
 ];
 
 // What is worth carrying up from each division. Deliberately small: an
@@ -1662,6 +2276,14 @@ function execSlice(d) {
   if (!d || d.error) return { available: false };
   if (d.kind === 'jobs') {
     const s = d.summary || {};
+    // Level 1 and 2: projected profit, cost and GP earned are absent — not
+    // null, which a cached widget would read as "not on file" — and the
+    // measure says why. Its headline cell is a dash, never $0.
+    if (d.view === 'basic') return {
+      measure: 'contract value only — cost and projected profit are on the Cost Tracking and Financials tabs, which this login\'s level does not open in this division',
+      totalJobs: s.totalProjects, activeProjects: s.activeProjects,
+      contract: s.contract == null ? null : money(s.contract),
+    };
     return {
       measure: 'projected profit', totalJobs: s.totalProjects, activeProjects: s.activeProjects,
       contract: money(s.contract), actualCost: money(s.actual),
@@ -1675,12 +2297,15 @@ function execSlice(d) {
     sales: d.total && d.total.totalSales, tonsSold: d.total && d.total.tonsSold,
     contributionPerTon: d.breakEven && d.breakEven.contributionPerTon,
     breakEvenStatus: d.breakEven && d.breakEven.status && d.breakEven.status.state,
+    ...partlyRead('unavailableParts', d.unavailableParts),
   };
   if (d.kind === 'dust') return {
     measure: 'revenue, plus a product margin',
     revenue: d.revenueYtd, gallons: d.gallonsYtd,
     marginPct: d.productMargin && d.productMargin.marginPct,
     ...partlyRead('unavailableBooks', d.unavailableBooks),
+    ...partlyRead('unavailableRates', d.unavailableRates),
+    ...partlyRead('unavailableParts', d.unavailableParts),
   };
   if (d.kind === 'trucking') return {
     measure: 'revenue only — no cost is captured, so no profit exists',
@@ -1694,11 +2319,14 @@ function execSlice(d) {
   if (d.kind === 'payroll') return {
     measure: 'hours only — no rate exists in this data',
     totalHours: d.totals && d.totals.totalHours, employees: d.totals && d.totals.employees,
+    ...partlyRead('unavailableParts', d.unavailableParts),
   };
   if (d.kind === 'scheduler') return {
     measure: 'schedule health',
     behind: d.subCodes && d.subCodes.behind, atRisk: d.subCodes && d.subCodes.atRisk,
-    conflicts: d.conflicts && d.conflicts.total,
+    // null when the saved assignments could not be read: unknown, not none.
+    conflicts: d.conflicts ? d.conflicts.total : null,
+    ...partlyRead('unavailableParts', d.unavailableParts),
   };
   return { available: false };
 }
@@ -1748,10 +2376,13 @@ const OWN_LIMITS = [
 async function fuelOwnDigest(c) {
   let rows = [];
   try {
+    // mileage and gallons as stored: a blank reading is no reading, not a
+    // reading of 0, and blank gallons (a draft half filled in, typically) are
+    // fuel nobody has entered yet, not a fill of none.
     rows = await c.sql`
       SELECT work_date::text AS work_date, status, balance_status, truck_number,
-             COALESCE(gallons, 0)::float AS gallons,
-             COALESCE(mileage, 0)::float AS mileage,
+             gallons::float AS gallons,
+             mileage::float AS mileage,
              fueling_site, state
         FROM fuel_submissions
        WHERE company_code = ${c.companyCode} AND user_id = ${c.authz.userId}
@@ -1759,29 +2390,41 @@ async function fuelOwnDigest(c) {
        ORDER BY work_date DESC
        LIMIT 100
     `;
+    if (!Array.isArray(rows)) throw new Error('not a list');
   } catch (err) {
     console.error('[mathis] own fuel digest failed:', err.message);
-    return { division: 'fuel', kind: 'own_fuel', covers: COVERS.own_fuel, error: true, limits: OWN_LIMITS };
+    return { division: 'fuel', kind: 'own_fuel', covers: COVERS.own_fuel, error: true,
+             unavailable: ['your fill-ups'],
+             limits: [
+               'YOUR FILL-UPS COULD NOT BE READ just now, so this digest carries no figures at all. That is not zero: never say the user has no fill-ups or quote 0 gallons. Tell them their fill-ups could not be read and to ask again in a moment.',
+             ].concat(OWN_LIMITS) };
   }
   const byStatus = {};
-  let gallons = 0;
+  // Gallons add up only where there are some, as fuelAdminDigest's do; a
+  // fill-up with none is counted apart, so the total is said to be a floor.
+  let gallons = 0, noGallons = 0;
   for (const r of rows) {
     byStatus[r.status || 'draft'] = (byStatus[r.status || 'draft'] || 0) + 1;
-    gallons += Number(r.gallons) || 0;
+    const g = gallonsOf(r.gallons);
+    if (g > 0) gallons += g; else noGallons++;
   }
   return {
     division: 'fuel', kind: 'own_fuel', window: 'the last 90 days',
     covers: COVERS.own_fuel,
-    fillUps: rows.length, gallons: round2(gallons), byStatus,
+    fillUps: rows.length, gallons: round2(gallons), fillUpsWithoutGallons: noGallons, byStatus,
     rows: capList(rows.map(r => ({
       workDate: r.work_date, status: safeText(r.status, 20),
       balanceStatus: safeText(r.balance_status, 20),
       truck: r.truck_number == null ? null : String(r.truck_number),
-      gallons: round2(r.gallons), mileage: round2(r.mileage),
+      // A blank stays null — round2 would make it 0 — and a panel draws it
+      // as unknown, never as a fill of no fuel.
+      gallons: gallonsOf(r.gallons) === null ? null : round2(r.gallons), odometer: odometerOf(r.mileage),
       site: safeText(r.fueling_site, 60), state: safeText(r.state, 8),
     }))),
     limits: OWN_LIMITS.concat([
       'A draft is a fill-up the user has not sent yet. Saying how many are still in draft is useful; describing one as missing or late is not — it may simply be today\'s.',
+      'gallons on a row is null when none were entered (a draft half filled in, typically): that is fuel not yet entered, never 0 gallons. The gallons total adds up only the fill-ups that have some; fillUpsWithoutGallons counts the rest, and while it is above 0 the total is a floor, not all the fuel the user put in.',
+      'odometer on a row is the truck\'s odometer reading at that fill-up (the form\'s Mileage box), not miles driven; null means none was entered — never add readings up or call one a distance.',
     ]),
   };
 }
@@ -1802,7 +2445,8 @@ async function driverOwnDigest(c) {
     byDate = await driverSched.assignmentsFor(c.sql, c.companyCode, driver, today, to);
   } catch (err) {
     console.error('[mathis] own driver digest failed:', err.message);
-    return { division: 'driver', kind: 'own_driver', covers: COVERS.own_driver, error: true, limits: OWN_LIMITS };
+    return { division: 'driver', kind: 'own_driver', covers: COVERS.own_driver, error: true,
+             unavailable: ['your hauls'], limits: [unreadableLimit('your hauls')].concat(OWN_LIMITS) };
   }
 
   const out = [];
@@ -1847,7 +2491,8 @@ async function quarrySalesOwnDigest(c) {
     `;
   } catch (err) {
     console.error('[mathis] own quarry sales digest failed:', err.message);
-    return { division: 'quarry_sales', kind: 'own_quarry_sales', covers: COVERS.own_quarry_sales, error: true, limits: OWN_LIMITS };
+    return { division: 'quarry_sales', kind: 'own_quarry_sales', covers: COVERS.own_quarry_sales, error: true,
+             unavailable: ['your scale-house loads'], limits: [unreadableLimit('your scale-house loads')].concat(OWN_LIMITS) };
   }
   const byStatus = {};
   let tons = 0, charged = 0;
@@ -1898,7 +2543,8 @@ async function safetyOwnDigest(c) {
     `;
   } catch (err) {
     console.error('[mathis] own safety digest failed:', err.message);
-    return { division: 'safety', kind: 'own_safety', covers: COVERS.own_safety, error: true, limits: OWN_LIMITS };
+    return { division: 'safety', kind: 'own_safety', covers: COVERS.own_safety, error: true,
+             unavailable: ['your safety sign-offs'], limits: [unreadableLimit('your safety sign-offs')].concat(OWN_LIMITS) };
   }
 
   const out = rows.map(r => ({
@@ -1944,7 +2590,11 @@ async function personalDigest(c) {
     `;
   } catch (err) {
     console.error('[mathis] personal digest failed:', err.message);
-    return { division: null, kind: 'personal', covers: COVERS.personal, rows: [], byStatus: {}, error: true, limits: PERSONAL_LIMITS };
+    // No rows and no byStatus: an empty list beside error: true read as "no
+    // entries in 45 days", which is the one thing a failed read is not.
+    return { division: null, kind: 'personal', covers: COVERS.personal, error: true,
+             unavailable: ['your timesheet entries'],
+             limits: [unreadableLimit('your timesheet entries')].concat(PERSONAL_LIMITS) };
   }
 
   const byStatus = {};
@@ -1989,7 +2639,17 @@ const PURCHASING_LIMITS = [
   'Quarry orders never carry a job — the quarry has no jobs to charge — so every one of them counts toward generalCount by design. They are still filed under Quarry (byDivision.quarry), not general no-division purchases, and they are not part of the quarry\'s own cost-per-ton or break-even figures, which never read purchase orders.',
   'byDivision counts where each order is FILED, which is the division whose books it lands in. It is not who raised it.',
   'Only the divisions this user can reach are here. A total described as company-wide would be wrong whenever their access is partial — say which divisions it covers.',
+  'When unavailableParts names a division\'s purchase orders, that list could not be read just now. The cross-division totals — count, totalValue, pending, generalCount, byStatus and bySupplier — are null rather than totals over the rest, and that division\'s byDivision count and value are null — unknown, not zero; byDivision gives figures for each division that was read, and rows lists only their orders. Never describe the unread division as having no orders.',
 ];
+
+// Put first, and only into a digest none of whose lists could be read — see
+// TRUCKING_UNREADABLE_LIMITS.
+const PURCHASING_UNREADABLE_LIMITS = [
+  'THE PURCHASE ORDERS COULD NOT BE READ just now, so this digest carries no figures at all. That is not zero: never say there are no orders, that nothing is pending, or quote $0 ordered. Tell the user the purchase orders could not be read and to ask again in a moment.',
+];
+
+const poListName = division => (division === auth.PO_GENERAL_DIVISION
+  ? 'the general (non-job) purchase orders' : `${division} purchase orders`);
 
 /**
  * Central purchasing.
@@ -2009,24 +2669,43 @@ async function purchasingDigest(c) {
     .filter(d => auth.canAccessPODivision(c.authz, d))
     .concat(auth.canAccessPODivision(c.authz, auth.PO_GENERAL_DIVISION) ? [auth.PO_GENERAL_DIVISION] : []);
 
+  // On listOrNull's terms: no row is no orders yet, and a list is the list. A
+  // failed read, or a value that is not a list, is null — it used to be [], so
+  // that division read as 0 orders worth $0 and the totals left it out
+  // without a word.
   const lists = await Promise.all(divisions.map(async division => {
     try {
       const rows = await c.sql`
         SELECT value FROM app_data
         WHERE key = ${`${c.companyCode}:fct_purchase_orders:${division}`}
       `;
-      return { division, list: rows.length ? asArray(rows[0].value) : [] };
+      if (!Array.isArray(rows)) return { division, list: null };
+      if (!rows.length || rows[0].value == null) return { division, list: [] };
+      return { division, list: Array.isArray(rows[0].value) ? rows[0].value : null };
     } catch (err) {
       console.error(`[mathis] purchasing read failed for ${division}:`, err.message);
-      return { division, list: [] };
+      return { division, list: null };
     }
   }));
+
+  const unread = lists.filter(l => l.list === null).map(l => l.division);
+  const base = {
+    division: 'purchase_orders',
+    kind: 'purchasing',
+    covers: COVERS.purchasing,
+    divisionsCovered: divisions,
+  };
+  if (lists.length && unread.length === lists.length) {
+    return { ...base, error: true, unavailable: unread.map(poListName),
+             limits: PURCHASING_UNREADABLE_LIMITS.concat(PURCHASING_LIMITS) };
+  }
 
   const byDivision = {}, byStatus = {}, bySupplier = new Map();
   let total = 0, count = 0, general = 0, pending = 0;
   const rows = [];
 
   for (const { division, list } of lists) {
+    if (list === null) { byDivision[division] = { count: null, value: null }; continue; }
     let divTotal = 0, divCount = 0;
     for (const po of list) {
       if (!po || typeof po !== 'object') continue;
@@ -2070,20 +2749,23 @@ async function purchasingDigest(c) {
 
   rows.sort((a, b) => b.value - a.value);
 
+  // Read in part, a total over the rest looks exactly like the real one, so
+  // every figure that spans the divisions is unknown and byDivision carries
+  // what was read.
+  const whole = unread.length === 0;
+  const keep = v => (whole ? v : null);
   return {
-    division: 'purchase_orders',
-    kind: 'purchasing',
-    covers: COVERS.purchasing,
-    divisionsCovered: divisions,
-    count,
-    pending,
-    generalCount: general,
-    totalValue: round2(total),
+    ...base,
+    unavailableParts: unread.map(poListName),
+    count: keep(count),
+    pending: keep(pending),
+    generalCount: keep(general),
+    totalValue: keep(round2(total)),
     byDivision,
-    byStatus,
-    bySupplier: capList([...bySupplier.entries()]
+    byStatus: keep(byStatus),
+    bySupplier: keep(capList([...bySupplier.entries()]
       .map(([supplier, value]) => ({ supplier, value }))
-      .sort((a, b) => b.value - a.value)),
+      .sort((a, b) => b.value - a.value))),
     rows: capList(rows),
     limits: PURCHASING_LIMITS,
   };
@@ -2154,6 +2836,9 @@ module.exports = {
   buildDigest,
   jobDigest,
   jobTotals,
+  jobView,
+  execSlice,
+  BASIC_JOB_LIMITS,
   personalDigest,
   rubberInventory,
   purchaseOrders,

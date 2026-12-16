@@ -1,0 +1,789 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mathis — DataWatch</title>
+  <!-- The Mathis page. Kept deliberately plain: a thin bar, the conversation in
+       one centred column, and earlier conversations in a drawer that is only
+       there when asked for. The panel itself is mathis.js, built into
+       #mathis-module instead of floating. Every answer still goes through
+       /api/ai/mathis, which decides what each question may read from the
+       levels this login holds, division by division. -->
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:       #0a0a0f;
+      --surface:  #111118;
+      --surface2: #1a1a26;
+      --card:     #111118;
+      --border:   #24242f;
+      --text:     #e4e4e7;
+      --muted:    #8b8b9a;
+      --green:    #22c55e;
+      --red:      #ef4444;
+      --amber:    #fbbf24;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+    }
+
+    .bar {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.85rem 1.25rem;
+    }
+    .mark {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      font-size: 0.92rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      margin-right: auto;
+      color: var(--text);
+      text-decoration: none;
+    }
+    .mark i {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+    }
+    .btn {
+      background: none;
+      border: none;
+      color: var(--muted);
+      font: 0.82rem system-ui, -apple-system, 'Segoe UI', sans-serif;
+      padding: 0.4rem 0.65rem;
+      border-radius: 7px;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .btn:hover, .btn:focus-visible { color: var(--text); background: var(--surface); outline: none; }
+
+    #mathis-module { flex: 1 1 auto; min-height: 0; }
+
+    /* ── History drawer ── */
+    .scrim {
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s;
+      z-index: 20;
+    }
+    .drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(340px, 88vw);
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      transform: translateX(100%);
+      transition: transform 0.2s ease, visibility 0.2s;
+      z-index: 21;
+      display: flex;
+      flex-direction: column;
+      visibility: hidden;
+    }
+    body.history .scrim, body.library .scrim { opacity: 1; pointer-events: auto; }
+    body.history #drawer, body.library #libDrawer { transform: none; visibility: visible; }
+    #libDrawer { width: min(400px, 92vw); }
+    @media (prefers-reduced-motion: reduce) { .scrim, .drawer { transition: none; } }
+
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      padding: 0.9rem 0.9rem 0.6rem 1.1rem;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .drawer-head span { margin-right: auto; }
+    .threads { list-style: none; overflow-y: auto; flex: 1 1 auto; padding: 0 0.5rem; }
+    .threads li { display: flex; align-items: center; border-radius: 8px; }
+    .threads li:hover, .threads li.on { background: var(--surface2); }
+    .t-open {
+      flex: 1 1 auto;
+      min-width: 0;
+      background: none;
+      border: none;
+      text-align: left;
+      color: var(--text);
+      font: 0.84rem/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;
+      padding: 0.6rem 0.6rem;
+      cursor: pointer;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .t-when { color: var(--muted); font-size: 0.72rem; padding-right: 0.3rem; flex: 0 0 auto; }
+    .t-del {
+      flex: 0 0 auto;
+      background: none;
+      border: none;
+      color: var(--muted);
+      font-size: 1rem;
+      line-height: 1;
+      cursor: pointer;
+      padding: 0.3rem 0.55rem;
+      opacity: 0;
+    }
+    .threads li:hover .t-del, .t-del:focus-visible { opacity: 1; }
+    .t-del:hover { color: var(--red); }
+    .empty { color: var(--muted); font-size: 0.8rem; line-height: 1.5; padding: 0.4rem 1.1rem; }
+    .empty[hidden] { display: none; }
+
+    .access {
+      border-top: 1px solid var(--border);
+      padding: 0.8rem 1.1rem 1rem;
+      font-size: 0.78rem;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+    .access summary { cursor: pointer; list-style: none; color: var(--muted); }
+    .access summary::-webkit-details-marker { display: none; }
+    .access summary:hover { color: var(--text); }
+    .access dl { margin-top: 0.6rem; }
+    .access dt { color: var(--text); }
+    .access dd { margin-bottom: 0.45rem; }
+
+    /* ── Library drawer ── */
+    .lib-up { padding: 0 1.1rem 0.8rem; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 0.45rem; }
+    .lib-up[hidden] { display: none; }
+    .lib-row { display: flex; align-items: center; gap: 0.5rem; font-size: 0.78rem; color: var(--muted); }
+    .lib-row span { flex: 0 0 6.5rem; }
+    .lib-row[hidden] { display: none; }
+    .lib-sel {
+      flex: 1 1 auto; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; font: 0.8rem system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 0.3rem 0.4rem;
+    }
+    .lib-pick { align-self: flex-start; border: 1px solid var(--border); }
+    .lib-line { font-size: 0.76rem; line-height: 1.45; color: var(--muted); min-height: 0; }
+    .lib-line.err, .lib-i .err { color: var(--red); }
+    .lib-list { padding-top: 0.5rem; }
+    .lib-list li.lib-i { display: block; padding: 0.55rem 0.6rem; }
+    .lib-t { font-size: 0.84rem; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
+    .lib-m, .lib-s { font-size: 0.72rem; line-height: 1.45; color: var(--muted); margin-top: 0.15rem; overflow-wrap: anywhere; }
+    .lib-acts { display: flex; flex-wrap: wrap; gap: 0.15rem; margin-top: 0.3rem; }
+    .lib-acts .btn { font-size: 0.74rem; padding: 0.2rem 0.45rem; }
+    .lib-refile { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.4rem; }
+    .lib-refile[hidden] { display: none; }
+    .lib-failed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.6rem; }
+    .lib-failed.err { color: var(--red); }
+    .lib-failed[hidden], .lib-retry[hidden] { display: none; }
+    .lib-retry { font-size: 0.74rem; padding: 0.2rem 0.55rem; border: 1px solid var(--border); color: var(--text); }
+
+    @media (max-width: 600px) {
+      .bar { padding: 0.6rem 0.75rem; }
+      .t-del { opacity: 1; }
+    }
+    @media print {
+      .bar, .scrim, .drawer { display: none !important; }
+      body { height: auto; }
+    }
+  </style>
+  <!-- Versioned, unlike the division pages' copy: every division page caches
+       plain mathis.js for minutes after a deploy, and an older copy run here
+       builds a floating launcher instead of this page's module. Bump v when
+       this page needs something newer of the widget. -->
+  <script src="mathis.js?v=m3" defer></script>
+</head>
+<body>
+
+  <nav class="bar">
+    <a class="mark" href="divisions.html" title="Back to divisions"><i aria-hidden="true"></i>Mathis</a>
+    <button class="btn" id="newThread" type="button">New</button>
+    <button class="btn" id="openLibrary" type="button" aria-controls="libDrawer" aria-expanded="false" hidden>Library</button>
+    <button class="btn" id="openHistory" type="button" aria-controls="drawer" aria-expanded="false">History</button>
+    <a class="btn" href="divisions.html">Divisions</a>
+  </nav>
+
+  <div id="mathis-module"></div>
+
+  <div class="scrim" id="scrim"></div>
+  <aside class="drawer" id="drawer" aria-label="Earlier conversations">
+    <div class="drawer-head">
+      <span>Earlier conversations</span>
+      <button class="btn" id="closeHistory" type="button" aria-label="Close">&times;</button>
+    </div>
+    <ul class="threads" id="threads"></ul>
+    <div class="empty" id="threadsEmpty" hidden>Nothing yet. Questions you ask here are kept so you can come back to them — only you can see them.</div>
+    <div class="empty" id="threadsFailed" role="status" hidden></div>
+    <details class="access" id="access">
+      <summary>What I can read for you</summary>
+      <div id="accessBody"><div>Checking your access…</div></div>
+    </details>
+  </aside>
+  <aside class="drawer" id="libDrawer" aria-label="Library">
+    <div class="drawer-head">
+      <span>Library — documents Mathis can read</span>
+      <button class="btn" id="closeLibrary" type="button" aria-label="Close">&times;</button>
+    </div>
+    <div class="lib-up" id="libUp" hidden>
+      <label class="lib-row"><span>Who can read it</span><select class="lib-sel" id="libTarget"></select></label>
+      <label class="lib-row" id="libLevelRow"><span>From level</span><select class="lib-sel" id="libLevel"></select></label>
+      <button class="btn lib-pick" id="libPick" type="button">Upload a file…</button>
+      <input type="file" id="libFile" hidden accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.markdown,.jpg,.jpeg,.png,.webp,.gif">
+    </div>
+    <div class="lib-line" id="libLine" role="status" style="padding:0.5rem 1.1rem 0"></div>
+    <!-- Above the list, which grows to fill the drawer: a line under it sat at the foot of a tall empty panel. -->
+    <div class="empty lib-failed" id="libFailed" role="status" hidden><span id="libFailedText"></span><button class="btn lib-retry" id="libRetry" type="button" hidden>Try again</button></div>
+    <div class="empty" id="libEmpty" hidden>Nothing here yet. Upload a specification, a quote or a manual and Mathis can search it and quote it, citing the page.</div>
+    <ul class="threads lib-list" id="libList"></ul>
+  </aside>
+
+  <script>
+    // ── Auth guard ── a token is all this page needs to be shown; what any
+    // question may read is decided on the server, from this login's levels.
+    const token = localStorage.getItem('fct_token');
+    let user = null;
+    try { user = JSON.parse(localStorage.getItem('fct_user')); } catch {}
+    if (!token || !user) window.location.replace('index.html');
+
+    // Read by mathis.js with a typeof guard: 'all' is no one division in
+    // focus, every division this login holds.
+    const DIVISION = 'all';
+
+    function moduleApi(path, opts) {
+      return fetch('/api/ai/mathis-module' + (path || ''), Object.assign({
+        headers: { Authorization: 'Bearer ' + (localStorage.getItem('fct_token') || '') },
+      }, opts || {})).then(r => r.json().catch(() => ({})).then(j => {
+        if (r.status === 401) { window.location.replace('index.html'); throw new Error('signed out'); }
+        if (!r.ok) throw new Error((j && j.error) || 'Request failed');
+        return j;
+      }));
+    }
+
+    // ── Starting questions ──
+    // Offered only when the catalogue says this login can read what each
+    // needs, so a suggestion is never a question that will be refused.
+    // `needs` is the level the question needs in at least one division.
+    const STARTS = [
+      { ds: 'daily_entries',   needs: 'basic', q: 'Production rates by cost code over the last 30 days' },
+      { ds: 'jobs',            needs: 'basic', q: 'Which jobs are projected to finish over budget?' },
+      { ds: 'bid_lines',       needs: 'basic', q: 'Actual production against the bid on active jobs' },
+      { ds: 'purchase_orders', needs: 'sales', q: 'Top vendors by value ordered this year' },
+      { ds: 'schedule_tasks',  needs: 'sales', q: 'What is behind schedule right now?' },
+      { ds: 'timesheets',      needs: 'basic', q: 'Hours by job this week' },
+      { ds: 'jobs',            needs: 'sales', q: 'Active jobs with their start dates and PMs' },
+    ];
+    const RANK = { sales: 1, basic: 2, full: 3 };
+    let catalog = null;
+
+    // Checked against the level this login holds IN THAT DATASET — its
+    // bestTier from the catalogue, the best level among the divisions the
+    // dataset reaches for this login. A login at sales in the one division a
+    // dataset covers and full somewhere else is still at sales there. Where a
+    // dataset carries no bestTier, the best level anywhere is the fallback.
+    function startsFor(c) {
+      if (!c || c.fieldOnly) return [];
+      const best = (c.divisions || []).reduce((m, d) => Math.max(m, RANK[d.level] || 0), 0);
+      const tierOf = new Map((c.datasets || []).map(d => [d.key, RANK[d.bestTier] || best]));
+      return STARTS.filter(s => tierOf.has(s.ds) && tierOf.get(s.ds) >= RANK[s.needs])
+        .slice(0, 3).map(s => s.q);
+    }
+
+    function drawAccess() {
+      const body = document.getElementById('accessBody');
+      body.textContent = '';
+      const line = t => { const d = document.createElement('div'); d.textContent = t; body.appendChild(d); };
+      if (!catalog) { line('Could not check just now. Mathis still answers only from what your levels allow.'); return; }
+      if (catalog.fieldOnly) { line('Your own entries — your hours, fill-ups, hauls and loads.'); return; }
+      const dl = document.createElement('dl');
+      catalog.divisions.forEach(d => {
+        const dt = document.createElement('dt');
+        dt.textContent = d.name;
+        const dd = document.createElement('dd');
+        dd.textContent = d.means || 'Division summary figures';
+        dl.appendChild(dt);
+        dl.appendChild(dd);
+      });
+      body.appendChild(dl);
+      if (catalog.datasets.length) line('Records: ' + catalog.datasets.map(x => x.label).join(', ') + '.');
+      line('Levels come from your account; an administrator can change them.');
+    }
+
+    // ── History ──
+    let threads = [];
+    // What the last read of the list came to: null until one has answered,
+    // then 'ok' or 'failed'. "Nothing yet" is said only after a read that
+    // found nothing; a read that failed says so and never passes for an
+    // empty list, and a list read earlier stays up, marked as possibly old.
+    let threadsRead = null;
+    function when(ts) {
+      const d = new Date(ts);
+      if (isNaN(d)) return '';
+      return d.toDateString() === new Date().toDateString()
+        ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    }
+
+    function drawThreads() {
+      const ul = document.getElementById('threads');
+      const active = window.Mathis ? window.Mathis.threadId() : null;
+      ul.textContent = '';
+      threads.forEach(t => {
+        const li = document.createElement('li');
+        if (t.id === active) li.className = 'on';
+        const open = document.createElement('button');
+        open.type = 'button';
+        open.className = 't-open';
+        open.textContent = t.title;            // a question somebody typed: text, never markup
+        open.title = t.title;
+        open.onclick = () => openThread(t.id);
+        const at = document.createElement('span');
+        at.className = 't-when';
+        at.textContent = when(t.updatedAt);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 't-del';
+        del.setAttribute('aria-label', 'Delete this conversation');
+        del.title = 'Delete';
+        del.textContent = '×';
+        del.onclick = ev => { ev.stopPropagation(); deleteThread(t.id); };
+        li.appendChild(open);
+        li.appendChild(at);
+        li.appendChild(del);
+        ul.appendChild(li);
+      });
+      document.getElementById('threadsEmpty').hidden = !(threadsRead === 'ok' && threads.length === 0);
+      const failed = document.getElementById('threadsFailed');
+      failed.hidden = threadsRead !== 'failed';
+      failed.textContent = threadsRead !== 'failed' ? ''
+        : threads.length ? 'Could not read your conversations just now, so this list may be out of date.'
+        : 'Could not read your conversations just now.';
+    }
+
+    function loadThreads() {
+      return moduleApi('').then(j => {
+        if (!j || !Array.isArray(j.threads)) throw new Error('The list of conversations did not come back.');
+        threads = j.threads;
+        threadsRead = 'ok';
+        drawThreads();
+        return threads;
+      }).catch(err => {
+        threadsRead = 'failed';
+        drawThreads();
+        throw err;
+      });
+    }
+
+    function setHistory(open) {
+      if (open && document.body.classList.contains('library')) setLibrary(false);
+      document.body.classList.toggle('history', open);
+      document.getElementById('openHistory').setAttribute('aria-expanded', String(open));
+      if (open) {
+        loadThreads().catch(() => {});
+        document.getElementById('closeHistory').focus();
+      }
+    }
+
+    function openThread(id) {
+      if (!window.Mathis || window.Mathis.busy()) return;
+      moduleApi('?id=' + encodeURIComponent(id)).then(j => {
+        if (window.Mathis.openThread(j.thread.id, j.messages)) { drawThreads(); setHistory(false); }
+      }).catch(err => alert(err.message || 'Could not open that conversation.'));
+    }
+
+    // Set when the open conversation is deleted while its answer is still
+    // arriving: the panel cannot be cleared under a stream, so the fresh
+    // conversation starts as soon as that answer has finished (M.onTurn).
+    let freshAfterTurn = false;
+
+    function deleteThread(id) {
+      if (!confirm('Delete this conversation? This cannot be undone.')) return;
+      moduleApi('?id=' + encodeURIComponent(id), { method: 'DELETE' }).then(() => {
+        threads = threads.filter(t => t.id !== id);
+        const M = window.Mathis;
+        if (M) {
+          const open = M.threadId() === id;
+          // Lets go of the id at once and never remembers it again, even
+          // when the answer still arriving names it.
+          if (typeof M.dropThread === 'function') M.dropThread(id);
+          if (open) {
+            if (M.busy()) freshAfterTurn = true;
+            else M.newThread();
+          }
+        }
+        drawThreads();
+      }).catch(err => alert(err.message || 'Could not delete that conversation.'));
+    }
+
+    // ── Library ──
+    // Every request goes through the widget's window.Mathis.library — the
+    // same upload (2 MB parts), download (parts put back together here) and
+    // refusals the paperclip uses. What this login may read, file, re-file or
+    // delete is the endpoint's decision; this only draws what it answered.
+    // The filing choices are built only from the targets it offers this login.
+    const LEVEL_WORDS = { sales: 'everyone there, sales included', basic: 'level 1 and up', full: 'level 3 and admins only' };
+    const LEVELS = ['sales', 'basic', 'full'];
+    let libDocs = [];
+    let libTargets = [];
+    // null until a read has answered, then 'ok', 'failed' or 'none' (no library).
+    let libRead = null;
+    let libError = '';
+
+    function libLine(text, isErr) {
+      const el = document.getElementById('libLine');
+      el.textContent = text || '';
+      el.className = 'lib-line' + (isErr ? ' err' : '');
+    }
+    function sizeOf(n) {
+      n = Number(n);
+      if (!isFinite(n) || n < 0) return '';
+      if (n < 1024) return n + ' B';
+      if (n < 1048576) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
+      return (n / 1048576).toFixed(1) + ' MB';
+    }
+    function whoReads(d) {
+      if (d.visibility === 'private') return d.mine ? 'Only you' : 'Private';
+      const lvl = LEVEL_WORDS[d.minLevel] || '';
+      if (d.visibility === 'division') return (d.divisionName || 'A division') + (lvl ? ' — ' + lvl : '');
+      if (d.visibility === 'company') return 'Everyone in the company' + (lvl ? ' — ' + lvl : '');
+      return '';
+    }
+    function statusLine(d) {
+      if (d.status === 'uploading') return { text: 'Upload not finished.', err: true };
+      if (d.status === 'processing') return { text: 'Still being read…', err: false };
+      if (d.status === 'failed') return { text: 'Could not be read: ' + (d.error || 'the file did not read.'), err: true };
+      if (d.status === 'no_text') return { text: d.error || 'No text was found in this file.', err: true };
+      return null;
+    }
+
+    // Options for "who can read it" from the endpoint's own targets, and for
+    // "from level" up to the level that target allows — nothing else.
+    function fillTargets(sel, allowPrivate, current) {
+      sel.textContent = '';
+      libTargets.forEach((t, i) => {
+        if (t.visibility === 'private' && !allowPrivate) return;
+        const o = document.createElement('option');
+        o.value = String(i);
+        o.textContent = t.name;
+        if (current && t.visibility === current.visibility && (t.division || null) === (current.division || null)) o.selected = true;
+        sel.appendChild(o);
+      });
+    }
+    function fillLevels(sel, target, current) {
+      sel.textContent = '';
+      const max = target && target.maxLevel ? LEVELS.indexOf(target.maxLevel) : -1;
+      LEVELS.forEach((l, i) => {
+        if (i > max) return;
+        const o = document.createElement('option');
+        o.value = l;
+        o.textContent = LEVEL_WORDS[l];
+        sel.appendChild(o);
+      });
+      const want = current && LEVELS.indexOf(current) <= max ? current : (max >= 1 ? 'basic' : LEVELS[Math.max(0, max)]);
+      sel.value = want;
+    }
+    function targetOf(sel) { return libTargets[Number(sel.value)] || null; }
+    function filingOf(targetSel, levelSel) {
+      const t = targetOf(targetSel);
+      if (!t) return null;
+      const out = { visibility: t.visibility };
+      if (t.visibility === 'division') out.division = t.division;
+      if (t.visibility !== 'private') out.minLevel = levelSel.value;
+      return out;
+    }
+
+    function drawUpload() {
+      const up = document.getElementById('libUp');
+      up.hidden = !(libRead === 'ok' || (libRead === 'failed' && libTargets.length));
+      if (up.hidden) return;
+      const tSel = document.getElementById('libTarget');
+      const lSel = document.getElementById('libLevel');
+      const keep = targetOf(tSel);
+      fillTargets(tSel, true, keep);
+      const t = targetOf(tSel);
+      fillLevels(lSel, t, lSel.value);
+      document.getElementById('libLevelRow').hidden = !t || t.visibility === 'private';
+    }
+
+    function drawLibrary() {
+      const M = window.Mathis;
+      const ul = document.getElementById('libList');
+      ul.textContent = '';
+      libDocs.forEach(d => {
+        const li = document.createElement('li');
+        li.className = 'lib-i';
+        const t = document.createElement('div');
+        t.className = 'lib-t';
+        t.textContent = d.title;                 // typed by whoever uploaded it: text, never markup
+        li.appendChild(t);
+        const meta = [String(d.kind || '').toUpperCase(), sizeOf(d.sizeBytes),
+          d.mine ? 'filed by you' : (d.ownerName ? 'filed by ' + d.ownerName : ''), whoReads(d)].filter(Boolean);
+        const m = document.createElement('div');
+        m.className = 'lib-m';
+        m.textContent = meta.join(' · ');
+        li.appendChild(m);
+        if (d.ocr) {
+          const o = document.createElement('div');
+          o.className = 'lib-s';
+          o.textContent = 'Text read from a scan — figures can be misread.';
+          li.appendChild(o);
+        }
+        const st = statusLine(d);
+        if (st) {
+          const s = document.createElement('div');
+          s.className = 'lib-s' + (st.err ? ' err' : '');
+          s.textContent = st.text;
+          li.appendChild(s);
+        }
+        const msg = document.createElement('div');
+        msg.className = 'lib-s err';
+        const acts = document.createElement('div');
+        acts.className = 'lib-acts';
+        const act = (label, fn) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'btn';
+          b.textContent = label;
+          b.onclick = () => fn(b);
+          acts.appendChild(b);
+          return b;
+        };
+        if (d.downloadable) {
+          act('Download', b => {
+            b.disabled = true;
+            msg.textContent = '';
+            M.library.download(d.id).catch(err => { msg.textContent = err.message || 'The download did not finish.'; })
+              .then(() => { b.disabled = false; });
+          });
+        }
+        if (M.library.attachable(d)) {
+          act('Attach to next question', () => {
+            msg.textContent = M.library.attach(d) ? '' : 'Up to three documents can go with one question.';
+            if (!msg.textContent) setLibrary(false);
+          });
+        }
+        let form = null;
+        if (d.canManage) {
+          act('Re-file', () => { if (form) form.hidden = !form.hidden; });
+          act('Delete', b => {
+            if (!confirm('Delete "' + d.title + '" from the library? Mathis will no longer be able to read it. This cannot be undone.')) return;
+            b.disabled = true;
+            M.library.remove(d.id).then(() => loadLibrary())
+              .catch(err => { msg.textContent = err.message || 'Could not delete that document.'; b.disabled = false; });
+          });
+          form = document.createElement('div');
+          form.className = 'lib-refile';
+          form.hidden = true;
+          const tSel = document.createElement('select');
+          tSel.className = 'lib-sel';
+          tSel.setAttribute('aria-label', 'Who can read it');
+          const lSel = document.createElement('select');
+          lSel.className = 'lib-sel';
+          lSel.setAttribute('aria-label', 'From level');
+          // Only whoever uploaded a document can make it private.
+          fillTargets(tSel, d.mine, d);
+          const sync = () => {
+            const tt = targetOf(tSel);
+            fillLevels(lSel, tt, d.minLevel);
+            lSel.hidden = !tt || tt.visibility === 'private';
+          };
+          tSel.onchange = sync;
+          sync();
+          const save = document.createElement('button');
+          save.type = 'button';
+          save.className = 'btn lib-pick';
+          save.textContent = 'Save';
+          save.onclick = () => {
+            const f = filingOf(tSel, lSel);
+            if (!f) return;
+            save.disabled = true;
+            M.library.refile(d.id, f).then(() => loadLibrary())
+              .catch(err => { msg.textContent = err.message || 'Could not re-file that document.'; save.disabled = false; });
+          };
+          form.appendChild(tSel);
+          form.appendChild(lSel);
+          form.appendChild(save);
+        }
+        if (acts.childNodes.length) li.appendChild(acts);
+        if (form) li.appendChild(form);
+        li.appendChild(msg);
+        ul.appendChild(li);
+      });
+      document.getElementById('libEmpty').hidden = !(libRead === 'ok' && libDocs.length === 0);
+      const failed = document.getElementById('libFailed');
+      const showFail = libRead === 'failed' || libRead === 'none';
+      failed.hidden = !showFail;
+      document.getElementById('libFailedText').textContent = !showFail ? ''
+        : libRead === 'none' ? libError
+        : libDocs.length ? 'Could not read the library just now, so this list may be out of date.'
+        : 'Could not read the library just now.' + (libError ? ' ' + libError : '');
+      // A read that failed can be tried again; a login with no library cannot.
+      failed.classList.toggle('err', libRead === 'failed');
+      document.getElementById('libRetry').hidden = libRead !== 'failed';
+      drawUpload();
+    }
+
+    function loadLibrary() {
+      const M = window.Mathis;
+      if (!M || !M.library) return Promise.resolve();
+      return M.library.list().then(j => {
+        if (!j || !Array.isArray(j.documents)) throw new Error('The library list did not come back.');
+        libDocs = j.documents;
+        libTargets = Array.isArray(j.targets) ? j.targets : [];
+        libRead = 'ok';
+        libError = '';
+        drawLibrary();
+      }).catch(err => {
+        // 403 is the endpoint saying this login has no library: its own
+        // sentence, and no upload. Anything else is a failed read — never
+        // shown as an empty library.
+        if (err && err.status === 403) { libRead = 'none'; libDocs = []; libTargets = []; }
+        else libRead = 'failed';
+        libError = (err && err.message) || '';
+        drawLibrary();
+      });
+    }
+
+    function setLibrary(open) {
+      if (open) setHistory(false);
+      document.body.classList.toggle('library', open);
+      document.getElementById('openLibrary').setAttribute('aria-expanded', String(open));
+      if (open) {
+        loadLibrary();
+        document.getElementById('closeLibrary').focus();
+      }
+    }
+
+    function uploadFromDrawer(file) {
+      const M = window.Mathis;
+      const f = filingOf(document.getElementById('libTarget'), document.getElementById('libLevel'));
+      if (!f) { libLine('Choose who can read it first.', true); return; }
+      const pick = document.getElementById('libPick');
+      pick.disabled = true;
+      M.library.upload(file, f, t => libLine(t, false)).then(doc => {
+        const st = statusLine(doc || {});
+        if (!(st && st.err)) { libLine('Added “' + ((doc && doc.title) || file.name) + '”.', false); return; }
+        // The library's sentence says what became of the file. A file whose
+        // bytes were not what its name said is not kept at all, and a scan's
+        // sentence already says its original is: the line adds that only
+        // where the document says it can be downloaded and the sentence
+        // does not say so already.
+        const kept = Boolean(doc && doc.downloadable === true) && !/original is kept/i.test(st.text);
+        libLine(st.text + (kept ? ' The original is kept in the library.' : ''), true);
+      }, err => {
+        libLine((err && err.message) || 'The upload did not finish.', true);
+      }).then(() => { pick.disabled = false; return loadLibrary(); });
+    }
+
+    // ── A widget that is not this page's ──
+    // mathis.js is the division pages' file too, and a browser can hold an
+    // older copy of it for minutes after a deploy. That copy builds a floating
+    // launcher and no window.Mathis, which leaves this page with nothing to
+    // drive. Reload once to fetch the current one; the guard in
+    // sessionStorage means a second miss in a row says so instead of
+    // reloading again, so this can never loop. Cleared once the module loads,
+    // so a later stale copy gets its one reload too.
+    const RELOAD_KEY = 'fct_mathis_page_reloaded';
+    function widgetMissing() {
+      let tried = null;
+      try { tried = sessionStorage.getItem(RELOAD_KEY); } catch { tried = 'unavailable'; }
+      if (!tried) {
+        let marked = false;
+        try { sessionStorage.setItem(RELOAD_KEY, '1'); marked = sessionStorage.getItem(RELOAD_KEY) === '1'; } catch {}
+        // No reload unless the guard is in place: without it, a reload that
+        // fetches the same copy again would reload again.
+        if (marked) { location.reload(); return; }
+      }
+      const slot = document.getElementById('mathis-module');
+      const p = document.createElement('p');
+      p.className = 'empty';
+      p.textContent = 'Mathis did not load properly. Reload the page to try again — if it keeps happening, clear the browser cache.';
+      slot.appendChild(p);
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      if (!token || !user) return;
+      const M = window.Mathis;
+      // No API, or no module built in its slot: mathis.js did not load, or an
+      // older copy of it did. Either way there is nothing here to drive.
+      if (!M || typeof M.threadId !== 'function'
+          || !document.querySelector('#mathis-module #mathis-panel')) {
+        widgetMissing();
+        return;
+      }
+      try { sessionStorage.removeItem(RELOAD_KEY); } catch {}
+
+      M.onThread = () => { loadThreads().catch(() => {}); };
+      // After every answer. The open conversation deleted while that answer
+      // was arriving gives way to a fresh one now that the panel is free.
+      M.onTurn = () => {
+        if (freshAfterTurn && !M.busy()) {
+          freshAfterTurn = false;
+          M.newThread();
+        }
+        drawThreads();
+      };
+
+      document.getElementById('newThread').onclick = () => { if (M.newThread()) drawThreads(); };
+      document.getElementById('openHistory').onclick = () => setHistory(true);
+      document.getElementById('closeHistory').onclick = () => setHistory(false);
+      document.getElementById('scrim').onclick = () => { setHistory(false); setLibrary(false); };
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && document.body.classList.contains('history')) setHistory(false);
+        if (e.key === 'Escape' && document.body.classList.contains('library')) setLibrary(false);
+      });
+
+      // The Library drawer, where the widget offers the library to drive.
+      if (M.library && typeof M.library.list === 'function') {
+        const open = document.getElementById('openLibrary');
+        open.hidden = false;
+        open.onclick = () => setLibrary(true);
+        document.getElementById('closeLibrary').onclick = () => setLibrary(false);
+        const retry = document.getElementById('libRetry');
+        retry.onclick = () => {
+          retry.disabled = true;
+          loadLibrary().then(() => { retry.disabled = false; });
+        };
+        const fileIn = document.getElementById('libFile');
+        document.getElementById('libPick').onclick = () => fileIn.click();
+        fileIn.addEventListener('change', () => {
+          const f = fileIn.files && fileIn.files[0];
+          try { fileIn.value = ''; } catch {}
+          if (f) uploadFromDrawer(f);
+        });
+        document.getElementById('libTarget').onchange = () => {
+          const t = targetOf(document.getElementById('libTarget'));
+          fillLevels(document.getElementById('libLevel'), t, document.getElementById('libLevel').value);
+          document.getElementById('libLevelRow').hidden = !t || t.visibility === 'private';
+        };
+        // A file the paperclip uploaded shows up here without a reload.
+        M.onLibrary = () => { if (document.body.classList.contains('library')) loadLibrary(); };
+      }
+
+      moduleApi('?catalog=1').then(c => { catalog = c; }).catch(() => { catalog = null; }).then(() => {
+        drawAccess();
+        // A login with only its own entries has no library to open.
+        if (catalog && catalog.fieldOnly) document.getElementById('openLibrary').hidden = true;
+        M.suggest(startsFor(catalog), catalog && catalog.fieldOnly
+          ? 'Your login covers your own entries, so that is what I answer about here.' : '');
+      });
+
+      // A reload carries on the conversation the panel remembers, shown as
+      // its words. One deleted elsewhere is no longer listed: start fresh.
+      loadThreads().then(list => {
+        const id = M.threadId();
+        if (!id) return;
+        if (list.some(t => t.id === id)) openThread(id);
+        else M.newThread();
+      }).catch(() => {});
+    });
+  </script>
+</body>
+</html>
