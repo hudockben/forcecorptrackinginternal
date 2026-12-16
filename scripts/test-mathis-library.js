@@ -323,7 +323,7 @@ function useStubs() {
 const FAKE = {};
 function fakeReset() {
   Object.assign(FAKE, {
-    docs: [], parts: new Map(), chunks: [], nextId: 1, log: [], users: new Map(),
+    docs: [], parts: new Map(), chunks: [], nextId: 1, log: [], users: new Map(), folders: [],
     fail: null, expect: null, violations: [],
   });
 }
@@ -368,6 +368,11 @@ function fakeAnswer(t, v) {
   if (/d\.visibility = 'private' AND d\.owner_id/.test(t) || /d\.visibility = 'company' AND/.test(t)) return (FAKE.filterRows || []).slice();
 
   const eq = eqConds(t, v);
+  // The company's folders, read whole by most requests since folders came in
+  // (scripts/test-mathis-library-folders.js tests them against the real Postgres).
+  if (/^SELECT f\.id, f\.parent_id, f\.owner_id, f\.visibility, f\.division, f\.min_level FROM mathis_library_folders f WHERE f\.company_code = \$\d+ ORDER BY f\.id LIMIT \$\d+$/.test(t)) {
+    return FAKE.folders.filter(f => matches(f, eq)).map(f => ({ ...f, id: String(f.id) }));
+  }
   if (/^DELETE FROM mathis_library_docs WHERE/.test(t) && /status = 'uploading' AND created_at </.test(t)) {
     const gone = FAKE.docs.filter(d => matches(d, eq) && d.status === 'uploading' && d.created_at < minutesAgo(24 * 60));
     FAKE.docs = FAKE.docs.filter(d => !gone.includes(d));
@@ -1116,11 +1121,16 @@ async function dbSection() {
         .split(';').map(s => s.trim()).filter(Boolean);
       const all = [...statementsIn('auth-schema.sql'), ...statementsIn('neon-schema.sql')];
       const mine = all.filter(s => /mathis_library_/.test(s));
-      assert('the library section: 7 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
-        mine.length === 7 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 8, mine.map(s => s.slice(0, 45)).join(' | '));
+      // 7 for the documents, then 4 for folders (the folders table, its index,
+      // the documents' folder_id, its index): scripts/test-mathis-library-folders.js.
+      assert('the library section: 11 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
+        mine.length === 11 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 12
+          && all.slice(all.indexOf(mine[0])).every(s => mine.includes(s)), mine.map(s => s.slice(0, 45)).join(' | '));
       assert('…and it survives the semicolon splitter: no DO block, no $$, no comment inside a statement, no DROP',
         mine.every(s => !/\$\$/.test(s) && !/--/.test(s) && !/^\s*DO\b/i.test(s) && !/\bDROP\b/i.test(s)));
       assert('…its CHECKs are named, for a later drop-then-add', ['visibility_chk', 'division_chk', 'min_level_chk', 'status_chk'].every(n => mine[0].includes('mathis_library_docs_' + n)));
+      const foldersTable = mine.find(s => /^CREATE TABLE IF NOT EXISTS mathis_library_folders/.test(s)) || '';
+      assert('…and so are the folders table\'s', ['visibility_chk', 'division_chk', 'min_level_chk'].every(n => foldersTable.includes('mathis_library_folders_' + n)));
       let error = null;
       for (let pass = 1; pass <= 2 && !error; pass++) {
         for (const s of all) {

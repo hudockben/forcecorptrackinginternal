@@ -527,6 +527,9 @@
       if (opts.division) start.division = opts.division;
       if (opts.minLevel) start.minLevel = opts.minLevel;
       if (opts.title) start.title = opts.title;
+      // Into a folder (m6). Left out, the file goes to the top of the
+      // library, as every upload did before folders.
+      if (opts.folderId != null && opts.folderId !== '') start.folderId = Number(opts.folderId);
       return libFetch('POST', '', start);
     }).then(function (st) {
       var id = st && st.id;
@@ -823,6 +826,34 @@
         refile: function (id, patch) {
           return libFetch('PATCH', '?id=' + encodeURIComponent(id), patch || {}).then(function (j) { return j.document; });
         },
+        /* Folders (m6). The page shows its folder controls only where these
+         * are here: an older cached copy of this file has none, and would
+         * send every upload to the top of the library whatever folder the
+         * page had open. A document's move is its folderId (null = the top). */
+        move: function (id, folderId) {
+          return libFetch('PATCH', '?id=' + encodeURIComponent(id),
+            { folderId: folderId == null ? null : Number(folderId) }).then(function (j) { return j.document; });
+        },
+        folderCreate: function (fields) {
+          var f = fields || {};
+          var body = { action: 'folder_create', name: f.name, parentId: f.parentId == null ? null : Number(f.parentId),
+                       visibility: f.visibility };
+          if (f.division) body.division = f.division;
+          if (f.minLevel) body.minLevel = f.minLevel;
+          return libFetch('POST', '', body).then(function (j) { return j.folder; });
+        },
+        /* { name?, visibility?, division?, minLevel?, parentId? }: parentId
+         * present is a move (null = to the top). */
+        folderUpdate: function (id, patch) {
+          var body = {};
+          var p = patch || {};
+          for (var k in p) if (Object.prototype.hasOwnProperty.call(p, k)) body[k] = p[k];
+          body.action = 'folder_update';
+          body.id = Number(id);
+          if ('parentId' in body) body.parentId = body.parentId == null ? null : Number(body.parentId);
+          return libFetch('POST', '', body).then(function (j) { return j.folder; });
+        },
+        folderDelete: function (id) { return libFetch('POST', '', { action: 'folder_delete', id: Number(id) }); },
         /* Puts a document on the next question, as a chip. False when it
          * cannot go (no text, or three already). */
         attach: function (doc) {

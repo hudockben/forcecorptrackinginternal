@@ -867,10 +867,13 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // focus sent with each question are m4's (setFocus); a browser holding m3
   // under its old URL would show the map with no way to narrow a question.
   // m4 still has the library, so this pin covers lane L's too. m5 (only
-  // what was asked on screen) keeps both.
-  assert('the page loads the widget that has the library and the scope row in it, by its own URL (v=m5)',
-    /<script src="mathis\.js\?v=m5" defer><\/script>/.test(pageHtml)
-      && /library: \{/.test(widget) && /setFocus: function/.test(widget));
+  // what was asked on screen) keeps both. m6: the library's folder calls
+  // (move, folderCreate/Update/Delete, upload into a folder), which the
+  // drawer's folder controls need; m5 is still cached under its old URL.
+  assert('the page loads the widget that has the library, its folders and the scope row in it, by its own URL (v=m6)',
+    /<script src="mathis\.js\?v=m6" defer><\/script>/.test(pageHtml)
+      && /library: \{/.test(widget) && /setFocus: function/.test(widget)
+      && /folderCreate: function/.test(widget) && /move: function/.test(widget));
   assert('the page script never writes markup: every name and title goes in as text',
     !/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(pageScript));
   assert('  and its only server is its own endpoint',

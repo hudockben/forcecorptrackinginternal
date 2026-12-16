@@ -3401,3 +3401,60 @@ CREATE INDEX IF NOT EXISTS idx_mathis_library_chunks_tsv
   ON mathis_library_chunks USING GIN (tsv);
 CREATE INDEX IF NOT EXISTS idx_mathis_library_chunks_company
   ON mathis_library_chunks (company_code);
+
+-- ─────────────────────────────────────────────────
+-- MATHIS LIBRARY FOLDERS — a folder tree over the library's documents
+-- (api/lib/mathis-library.js, api/ai/mathis-library.js)
+-- ─────────────────────────────────────────────────
+-- A folder is filed exactly as a document is (private, a division at a level,
+-- or the whole company at a level), and its filing FOLLOWS INTO EVERYTHING IN
+-- IT: a folder is readable when its own filing is AND its parent is, all the
+-- way up, and a document in a folder is readable when its own filing is AND
+-- its folder is. So nothing inside a folder is ever more open than the
+-- folder, and narrowing a folder narrows everything under it at once. That
+-- rule is computed per request in mathis-library.js and handed to the same
+-- SQL read filter as before (folder_id NULL, or one of the readable folders).
+--
+-- The links (parent_id, and folder_id below) have no ON DELETE action on
+-- purpose. SET NULL would move a folder's contents to the top of the library
+-- when it went, widening every one of them back to its own filing. A folder
+-- is deleted only when it holds nothing at all, checked in the code, and the
+-- default NO ACTION refuses the rest. A company deleted takes both tables
+-- with it in one statement (both cascade from companies, and NO ACTION is
+-- checked only at the end of that statement).
+--
+-- owner_id carries no foreign key, as on mathis_library_docs: a folder filed
+-- for a division belongs to the people it was filed for.
+--
+-- Additive only, so a deploy can apply it to the live database as often as
+-- it likes: CREATE ... IF NOT EXISTS and ADD COLUMN IF NOT EXISTS. The CHECKs
+-- mirror the documents' and are named for the same drop-then-add pattern.
+CREATE TABLE IF NOT EXISTS mathis_library_folders (
+  id            BIGSERIAL   PRIMARY KEY,
+  company_code  TEXT        NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+  parent_id     BIGINT      REFERENCES mathis_library_folders(id),
+  owner_id      INTEGER     NOT NULL,
+  owner_name    TEXT,
+  name          TEXT        NOT NULL,
+  visibility    TEXT        NOT NULL,
+  division      TEXT,
+  min_level     TEXT        NOT NULL DEFAULT 'basic',
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT mathis_library_folders_visibility_chk CHECK (visibility IN ('private', 'division', 'company')),
+  CONSTRAINT mathis_library_folders_division_chk CHECK ((visibility = 'division') = (division IS NOT NULL)),
+  CONSTRAINT mathis_library_folders_min_level_chk CHECK (min_level IN ('sales', 'basic', 'full'))
+);
+
+-- A company's folders (read whole on every library request) and one
+-- folder's subfolders (the empty check before a delete).
+CREATE INDEX IF NOT EXISTS idx_mathis_library_folders_parent
+  ON mathis_library_folders (company_code, parent_id);
+
+-- The folder a document sits in. NULL is the top of the library.
+ALTER TABLE mathis_library_docs
+  ADD COLUMN IF NOT EXISTS folder_id BIGINT REFERENCES mathis_library_folders(id);
+
+-- One folder's documents (the empty check before a delete).
+CREATE INDEX IF NOT EXISTS idx_mathis_library_docs_folder
+  ON mathis_library_docs (company_code, folder_id);

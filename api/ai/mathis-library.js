@@ -3,8 +3,13 @@
  * /api/ai/mathis-library — the Mathis Library: outside documents people
  * upload for Mathis to search and read.
  *
- *   GET                      the documents this login may read, newest first;
- *                            where it may file one (targets); the limits
+ *   GET                      the documents this login may read, newest first
+ *                            (each with its folderId, null at the top); where
+ *                            it may file one (targets); the limits (with
+ *                            folders: { maxDepth, nameMax }); and the folders
+ *                            it may read (folders). Only the newest 1,000
+ *                            documents are listed; truncated: true is added
+ *                            when older ones were left out
  *   GET    ?probe=1          { library: true, limits } — whether this login
  *                            has a library at all (403 when it has none),
  *                            reading no document: the widget asks before it
@@ -13,8 +18,9 @@
  *   GET    ?id=N&part=K      part K of a finished document's original, as
  *                            { part, partCount, data: base64 }
  *   POST   { action: 'start', title, filename, contentType, sizeBytes,
- *            sha256, visibility, division, minLevel, note }
- *                            → { id, partBytes, partCount }
+ *            sha256, visibility, division, minLevel, note, folderId }
+ *                            → { id, partBytes, partCount }. folderId: the
+ *                            folder it goes in (left out or null: the top)
  *   PUT    ?id=N&part=K  { data: base64 }
  *                            one part of the caller's own unfinished upload
  *   POST   { action: 'finish', id }
@@ -24,8 +30,20 @@
  *                            read a kept original again (a scan the reader
  *                            could not get to, say) → { document }. For a
  *                            no_text or failed document, by whoever may manage it.
- *   PATCH  ?id=N  { title?, visibility?, division?, minLevel? }
+ *   PATCH  ?id=N  { title?, visibility?, division?, minLevel?, folderId? }
+ *                            folderId present is a move (null: to the top)
  *   DELETE ?id=N
+ *
+ *   POST   { action: 'folder_create', name, parentId, visibility, division, minLevel }
+ *                            → 201 { folder }
+ *   POST   { action: 'folder_update', id, name?, visibility?, division?, minLevel?, parentId? }
+ *                            → { folder }; parentId present is a move (null: to the top)
+ *   POST   { action: 'folder_delete', id }
+ *                            → { ok: true, id }; only an empty folder
+ *
+ * A folder's filing follows into everything in it: nothing inside is more
+ * open than the folder. A folder this login may not read answers 404 "No such
+ * folder.", exactly like one that does not exist.
  *
  * Who may read, file and manage what is api/lib/mathis-library.js; this file
  * only routes. A document this login may not read answers 404, exactly like
@@ -113,7 +131,16 @@ module.exports = async (req, res) => {
         if (!document) return res.status(404).json({ error: 'No such document.' });
         return res.status(200).json({ document });
       }
-      return res.status(400).json({ error: "action must be 'start', 'finish' or 'reread'." });
+      if (body.action === 'folder_create') {
+        return res.status(201).json({ folder: await lib.createFolder(sql, authz, body) });
+      }
+      if (body.action === 'folder_update') {
+        return res.status(200).json({ folder: await lib.updateFolder(sql, authz, body) });
+      }
+      if (body.action === 'folder_delete') {
+        return res.status(200).json(await lib.deleteFolder(sql, authz, body.id));
+      }
+      return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'folder_create', 'folder_update' or 'folder_delete'." });
     }
 
     if (req.method === 'PUT') {

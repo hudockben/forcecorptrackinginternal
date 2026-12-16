@@ -36,6 +36,27 @@
  *      An original is never served as raw bytes from this site — downloads are
  *      base64 inside JSON — so an uploaded page cannot run as this site.
  *
+ *   5. A FOLDER'S FILING FOLLOWS INTO EVERYTHING IN IT (the owner's "Follows
+ *      the folder", 2026-12-16). Folders (mathis_library_folders) are filed
+ *      exactly as documents are. A folder is readable when its own filing is
+ *      AND its parent is, all the way up; a document is readable when its own
+ *      filing is AND (it is in no folder OR its folder is readable). So
+ *      nothing inside a folder is ever more open than the folder, narrowing a
+ *      folder narrows everything under it at once, and widening one never
+ *      opens anything inside past that item's own filing. Every request loads
+ *      the company's folders (withFolders), works out the readable ones here,
+ *      and hands their ids to the SQL filter. That tree is read by an earlier
+ *      statement than the documents, so every read also brings each row's
+ *      folder chain from its own statement (folderChainOf) and keeps the row
+ *      only if the rule holds over both as that statement saw them
+ *      (readableNow): a folder narrowed, and a document put in it, between
+ *      the two reads is never served. Writes pin, as read, the chain of the
+ *      folder they write into AND of the one the item is in. FAIL CLOSED: a scope without
+ *      folders loaded reads no document that sits in a folder, in both
+ *      readableBy and readableFilter. A folder this login cannot read answers
+ *      exactly like one that does not exist, and no name, owner or count of
+ *      one ever leaves this file.
+ *
  * Reading text out of a file is ./doc-text.js and reading a scan is
  * ./doc-ocr.js. Both are required lazily through _deps, so a test can stand
  * in for either and a deployment missing one fails the upload, not the module.
@@ -79,6 +100,34 @@ const READ_DEFAULT   = 12000;
 const READ_MIN       = 2000;            // always more than one chunk, so a read always moves on
 const READ_MAX       = 60000;
 const LEVELS = ['sales', 'basic', 'full'];
+
+// Folders. A company may make FOLDER_MAX; every request reads them all, and
+// refuses rather than read past FOLDER_LOAD_MAX. The cap on making one is a
+// count inside each INSERT, so makes landing at the same moment can each see
+// the old count and pass it together, by about as many as are in flight at
+// once; the margin is wide (fifteen thousand at once), and deleting a folder
+// reads the tree without the limit, so going over can always be undone.
+const FOLDER_NAME_MAX  = 120;
+const FOLDER_MAX_DEPTH = 8;
+const FOLDER_MAX       = 5000;
+const FOLDER_LOAD_MAX  = FOLDER_MAX * 4;
+// The longest folder chain one statement follows up (folderChainOf). Only a
+// loop, which the move rules never make, could reach it; it then reads as a
+// chain that never reaches the top: not readable.
+const CHAIN_READ_MAX   = 1000;
+
+const NO_FOLDER        = 'No such folder.';
+const FOLDER_CHANGED   = 'Somebody changed this just now. Reload and try again.';
+const DOC_CHANGED      = 'Somebody changed this document just now. Reload and try again.';
+const FOLDER_NOT_EMPTY = 'This folder isn\'t empty. Move or delete what\'s in it first.';
+const MOVE_OUT         = 'You can\'t move this out of its folder: it would become visible to more people than you can share with.';
+const INTO_ITSELF      = 'A folder can\'t be moved into itself or into a folder inside it.';
+const TOO_DEEP         = `Folders go at most ${FOLDER_MAX_DEPTH} levels deep.`;
+const TOO_MANY_FOLDERS = 'The library can\'t hold any more folders. Delete folders nobody needs any more first.';
+const FOLDERS_UNREADABLE = 'The library has more folders than it can read at once, so it cannot be shown just now.';
+
+// Who can read something, in the words the Mathis page uses for a document's.
+const LEVEL_WORDS = { sales: 'everyone there, sales included', basic: 'level 1 and up', full: 'level 3 and admins only' };
 
 // ts_headline with no markers is plain text: no HTML ever reaches a snippet.
 const HEADLINE_OPTS = 'StartSel="", StopSel="", MaxWords=45, MinWords=18, MaxFragments=2, FragmentDelimiter=" … "';
@@ -235,6 +284,30 @@ function toPartNo(v) {
 }
 
 /**
+ * A folder name as people typed it, made one safe line: control characters
+ * and the invisible marks that reorder text (bidirectional overrides) become
+ * spaces, runs of space one. The page shows it as text, never as markup.
+ */
+function cleanFolderName(v) {
+  return String(v == null ? '' : v)
+    .replace(/[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]+/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Where something goes: null (or nothing) is the top of the library, else a
+ * folder id. Throws a 400 for anything else, before any statement runs.
+ */
+function folderIdFrom(v, field) {
+  if (v === undefined || v === null || v === '') return null;
+  const id = toId(v);
+  if (!id || (typeof v !== 'number' && typeof v !== 'string')) {
+    throw new LibraryError(400, `${field} must be a folder id, or null for the top of the library.`);
+  }
+  return id;
+}
+
+/**
  * A statement put together from fixed text and bound values, so the one read
  * filter can be written once and used in every list and search. Values stay
  * bound parameters; a fragment passed as a value is spliced in as text with
@@ -304,29 +377,127 @@ function requireScope(authz) {
   return s;
 }
 
-/** THE READ RULE, in JavaScript. Its SQL twin is readableFilter; keep them together. */
-function readableBy(s, doc) {
-  if (!s || !doc) return false;
-  if (String(doc.company_code || '').toUpperCase() !== s.companyCode) return false;
-  const own = Number(doc.owner_id) === s.userId;
-  if (doc.status === 'uploading' && !own) return false;
-  switch (doc.visibility) {
-    case 'private':  return own;
-    case 'division': return Boolean(doc.division) && atLeast(s.tiers[doc.division], doc.min_level);
-    case 'company':  return atLeast(s.best, doc.min_level);
+/**
+ * Whether a filing, on its own, lets this login read: private → its owner;
+ * division → their level there is at least min_level; company → their best
+ * level is. The one place this is written in JavaScript, for documents and
+ * folders alike.
+ */
+function filingReadable(s, row) {
+  switch (row.visibility) {
+    case 'private':  return Number(row.owner_id) === s.userId;
+    case 'division': return Boolean(row.division) && atLeast(s.tiers[row.division], row.min_level);
+    case 'company':  return atLeast(s.best, row.min_level);
     default:         return false;
   }
 }
 
 /**
+ * The folders this login may read, from the company's folders (id → row):
+ * a folder whose own filing is readable AND whose parent is, up to the top.
+ * A parent that is missing, or a loop (which the move rules never let form),
+ * makes everything below it unreadable: never readable by accident.
+ */
+function readableFolderSet(s, byId) {
+  const memo = new Map();
+  for (const start of byId.keys()) {
+    if (memo.has(start)) continue;
+    const path = [];
+    const onPath = new Set();
+    let cur = start;
+    let result;
+    for (;;) {
+      if (cur == null) { result = true; break; }
+      if (memo.has(cur)) { result = memo.get(cur); break; }
+      if (onPath.has(cur)) { result = false; break; }
+      const f = byId.get(cur);
+      if (!f) { result = false; break; }
+      if (!filingReadable(s, f)) { memo.set(cur, false); result = false; break; }
+      onPath.add(cur);
+      path.push(cur);
+      cur = f.parent_id;
+    }
+    for (const id of path) memo.set(id, result);
+  }
+  const out = new Set();
+  for (const [id, ok] of memo) if (ok) out.add(id);
+  return out;
+}
+
+/** Whether this login may read folder `id`. False when no folders were loaded: fail closed. */
+function folderReadable(s, id) {
+  const f = s && s.folders;
+  return Boolean(f && f.readable) && id != null && f.readable.has(Number(id));
+}
+
+/** The document's own half of the read rule: its company, an unfinished upload its owner's alone, its filing. */
+function ownHalfReadable(s, doc) {
+  if (!s || !doc) return false;
+  if (String(doc.company_code || '').toUpperCase() !== s.companyCode) return false;
+  const own = Number(doc.owner_id) === s.userId;
+  if (doc.status === 'uploading' && !own) return false;
+  return filingReadable(s, doc);
+}
+
+/** THE READ RULE, in JavaScript. Its SQL twin is readableFilter; keep them together. */
+function readableBy(s, doc) {
+  if (!ownHalfReadable(s, doc)) return false;
+  // Follows the folder. With no folders loaded, nothing in a folder is readable.
+  return doc.folder_id == null || folderReadable(s, doc.folder_id);
+}
+
+/**
+ * Whether a folder chain, as the statement that read a row read it
+ * (folderChainOf: [[id, parent_id, owner_id, visibility, division,
+ * min_level], …] nearest first), lets this login in: it starts at
+ * `folderId`, every folder on it has a filing this login may read, and it
+ * reaches the top. Anything else — no chain, one cut short, a repeat, text
+ * that does not parse — is not readable: fail closed.
+ */
+function chainReadable(s, raw, folderId) {
+  let chain;
+  try { chain = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return false; }
+  if (!Array.isArray(chain) || !chain.length || folderId == null) return false;
+  let want = Number(folderId);
+  const seen = new Set();
+  for (let i = 0; i < chain.length; i++) {
+    const link = chain[i];
+    if (!Array.isArray(link) || link.length < 6) return false;
+    const [id, parentId, ownerId, visibility, division, minLevel] = link;
+    if (Number(id) !== want || seen.has(want)) return false;
+    seen.add(want);
+    if (!filingReadable(s, { owner_id: ownerId, visibility, division, min_level: minLevel })) return false;
+    if (parentId == null) return i === chain.length - 1;
+    want = Number(parentId);
+  }
+  return false;   // the last folder read still had a parent: cut short
+}
+
+/**
+ * The read rule over a row and its folder chain AS ONE STATEMENT READ THEM
+ * (the row's folder_chain, from folderChainOf). The tree in s.folders was
+ * read by an earlier statement, so a folder narrowed between that read and
+ * this one, with a document then put in it, would pass readableBy alone;
+ * this sees both changes at the same moment as the row. A row with a folder
+ * but no chain read with it is not readable.
+ */
+function readableNow(s, doc) {
+  if (!ownHalfReadable(s, doc)) return false;
+  return doc.folder_id == null || chainReadable(s, doc.folder_chain, doc.folder_id);
+}
+
+/**
  * THE READ RULE, as SQL over `mathis_library_docs d`. Three lists of
  * divisions — where this caller is at least sales, at least basic, full —
- * the company levels they reach, and their id for their own documents.
+ * the company levels they reach, their id for their own documents, and the
+ * folders they may read (worked out by readableFolderSet: none at all when
+ * the scope carries no folders, so a document in any folder is refused).
  * The company is the first condition, always.
  */
 function readableFilter(s) {
   const divsAt = need => Object.keys(s.tiers).filter(d => atLeast(s.tiers[d], need));
   const companyLevels = LEVELS.filter(l => atLeast(s.best, l));
+  const folderIds = s.folders && s.folders.readable ? [...s.folders.readable] : [];
   return F`d.company_code = ${s.companyCode}
     AND (d.status <> 'uploading' OR d.owner_id = ${s.userId})
     AND (
@@ -336,22 +507,38 @@ function readableFilter(s) {
            OR (d.min_level = 'basic' AND d.division = ANY(${divsAt('basic')}))
            OR (d.min_level = 'full'  AND d.division = ANY(${divsAt('full')}))))
       OR (d.visibility = 'company' AND d.min_level = ANY(${companyLevels}))
-    )`;
+    )
+    AND (d.folder_id IS NULL OR d.folder_id = ANY(${folderIds}::bigint[]))`;
 }
 
 /**
- * Who may rename, re-file or delete: somebody who can read it AND is its
- * owner, or holds full level in its division, or (for a company document) is
- * a company admin. A platform admin is full in every division.
+ * Whether a login's standing over a filing lets them change it: its owner,
+ * full level in its division, or (filed for the company) a company admin. A
+ * platform admin is full in every division. Private is its owner's alone.
  */
-function manageableBy(s, doc) {
-  if (!readableBy(s, doc)) return false;
-  if (Number(doc.owner_id) === s.userId) return true;
-  if (doc.visibility === 'division') return s.tiers[doc.division] === 'full';
-  if (doc.visibility === 'company') return s.companyAdmin;
+function managesFiling(s, row) {
+  if (Number(row.owner_id) === s.userId) return true;
+  if (row.visibility === 'division') return s.tiers[row.division] === 'full';
+  if (row.visibility === 'company') return s.companyAdmin;
   return false;
 }
 
+/**
+ * Who may rename, re-file, move or delete: somebody who can read it AND is
+ * its owner, or holds full level in its division, or (for a company
+ * document) is a company admin.
+ */
+function manageableBy(s, doc) {
+  return readableBy(s, doc) && managesFiling(s, doc);
+}
+
+/** The same rule for a folder (a row of s.folders, or a full folder row). */
+function folderManageable(s, f) {
+  return Boolean(f) && folderReadable(s, f.id) && managesFiling(s, f);
+}
+
+// Without a database at hand these know no folders, so a document in a folder
+// reads as not readable here (fail closed); the library's own paths load them.
 const canRead   = (authz, doc) => readableBy(libraryScope(authz), doc);
 const canManage = (authz, doc) => manageableBy(libraryScope(authz), doc);
 
@@ -373,8 +560,11 @@ function targetsFor(s) {
  */
 const uploadTargets = authz => targetsFor(libraryScope(authz));
 
-/** A requested filing, checked against uploadTargets. Throws LibraryError. */
-function resolveTarget(s, { visibility, division, minLevel } = {}) {
+/**
+ * A requested filing, checked against uploadTargets. Throws LibraryError.
+ * `what` names the thing being filed in the refusals ('document' or 'folder').
+ */
+function resolveTarget(s, { visibility, division, minLevel } = {}, what = 'document') {
   const vis = String(visibility == null ? '' : visibility).toLowerCase().trim();
   const targets = targetsFor(s);
   const level = (max) => {
@@ -387,24 +577,241 @@ function resolveTarget(s, { visibility, division, minLevel } = {}) {
   if (vis === 'division') {
     const d = auth.normalizeDivision(division);
     const t = d && targets.find(x => x.visibility === 'division' && x.division === d);
-    if (!t) throw new LibraryError(403, 'A document can only be filed to a division you hold.');
+    if (!t) throw new LibraryError(403, `A ${what} can only be filed to a division you hold.`);
     const l = level(t.maxLevel);
     if (!atLeast(t.maxLevel, l)) {
-      throw new LibraryError(403, `You can only file a document in ${t.name} for levels you hold there yourself.`);
+      throw new LibraryError(403, `You can only file a ${what} in ${t.name} for levels you hold there yourself.`);
     }
     return { visibility: 'division', division: d, minLevel: l };
   }
   if (vis === 'company') {
     const t = targets.find(x => x.visibility === 'company');
-    if (!t) throw new LibraryError(403, 'Only a company admin can file a document for the whole company.');
+    if (!t) throw new LibraryError(403, `Only a company admin can file a ${what} for the whole company.`);
     const l = level(t.maxLevel);
     if (!atLeast(t.maxLevel, l)) {
-      throw new LibraryError(403, 'You can only file a company document for levels you hold yourself.');
+      throw new LibraryError(403, `You can only file a company ${what} for levels you hold yourself.`);
     }
     return { visibility: 'company', division: null, minLevel: l };
   }
   throw new LibraryError(400, 'visibility must be private, division or company.');
 }
+
+// ── Folders: the tree, read whole on every request ────────────────────────
+
+/**
+ * This scope with its company's folders loaded: s.folders = { byId, readable }.
+ * byId holds only what the rule needs (id, parent, owner, filing) — never a
+ * name — so nothing about a folder this login cannot read is in hand to leak.
+ * More than FOLDER_LOAD_MAX folders refuses the request rather than read part
+ * of the tree — unless { uncapped: true } (deleting a folder), so a library
+ * pushed past the limit can always be brought back under it.
+ */
+async function withFolders(sql, s, { uncapped = false } = {}) {
+  // LIMIT NULL is no limit at all.
+  const rows = await run(sql, F`SELECT f.id, f.parent_id, f.owner_id, f.visibility, f.division, f.min_level
+    FROM mathis_library_folders f
+    WHERE f.company_code = ${s.companyCode}
+    ORDER BY f.id
+    LIMIT ${uncapped ? null : FOLDER_LOAD_MAX + 1}`);
+  if (!uncapped && (rows || []).length > FOLDER_LOAD_MAX) {
+    console.error(`[mathis-library] company ${s.companyCode} holds more than ${FOLDER_LOAD_MAX} folders; its library was refused.`);
+    throw new LibraryError(503, FOLDERS_UNREADABLE);
+  }
+  const byId = new Map();
+  for (const r of rows || []) {
+    const id = Number(r.id);
+    byId.set(id, {
+      id,
+      parent_id: r.parent_id == null ? null : Number(r.parent_id),
+      owner_id: Number(r.owner_id),
+      visibility: r.visibility,
+      division: r.division || null,
+      min_level: r.min_level,
+    });
+  }
+  return { ...s, folders: { byId, readable: readableFolderSet(s, byId) } };
+}
+
+/** This caller's scope with folders, or null for no library (no statement then). */
+async function folderScope(c, authz) {
+  const s = libraryScope(authz);
+  return s ? withFolders(sqlOf(c), s) : null;
+}
+
+/** A folder row as written just now, put into the scope so its answer is drawn from it. */
+function noteFolder(s, row) {
+  const id = Number(row.id);
+  s.folders.byId.set(id, {
+    id,
+    parent_id: row.parent_id == null ? null : Number(row.parent_id),
+    owner_id: Number(row.owner_id),
+    visibility: row.visibility,
+    division: row.division || null,
+    min_level: row.min_level,
+  });
+  s.folders.readable = readableFolderSet(s, s.folders.byId);
+}
+
+/** A folder and every folder above it, nearest first: [rows]. [] for the top. */
+function chainOf(s, id) {
+  const out = [];
+  const seen = new Set();
+  let cur = id == null ? null : Number(id);
+  while (cur != null && !seen.has(cur)) {
+    seen.add(cur);
+    const f = s.folders.byId.get(cur);
+    if (!f) break;
+    out.push(f);
+    cur = f.parent_id;
+  }
+  return out;
+}
+
+/** How many levels down a folder sits: 1 at the top of the library, 0 for the top itself. */
+const depthOf = (s, id) => chainOf(s, id).length;
+
+/** Whether folder `id` is `ancestorId` or sits anywhere under it. */
+const isUnder = (s, id, ancestorId) => chainOf(s, id).some(f => f.id === Number(ancestorId));
+
+/**
+ * How many levels a folder and everything under it that THIS LOGIN MAY READ
+ * take up (1 for a folder with no subfolder they can read). Only readable
+ * subfolders count: counting the others would let anyone who manages a
+ * folder learn, from where the depth refusals start, how many levels of
+ * other people's private folders sit inside it. So a branch this login
+ * cannot see may end up deeper than FOLDER_MAX_DEPTH; nothing reads by depth
+ * (chainOf, readableFolderSet and folderChainOf follow any depth), and the
+ * page measures a move the same way (its own heightOf).
+ */
+function heightOf(s, id) {
+  const kids = new Map();
+  for (const f of s.folders.byId.values()) {
+    if (f.parent_id == null || !s.folders.readable.has(f.id)) continue;
+    if (!kids.has(f.parent_id)) kids.set(f.parent_id, []);
+    kids.get(f.parent_id).push(f.id);
+  }
+  let height = 0;
+  const seen = new Set();
+  let level = [Number(id)];
+  while (level.length) {
+    height++;
+    const next = [];
+    for (const x of level) {
+      if (seen.has(x)) continue;
+      seen.add(x);
+      for (const k of kids.get(x) || []) if (!seen.has(k)) next.push(k);
+    }
+    level = next;
+  }
+  return height;
+}
+
+/**
+ * Whether filing `item` is within filing `folder` — nobody reads the item
+ * whom the folder would not let in:
+ *   private ⊆ anything;
+ *   division(D, M) ⊆ division(D, L) and ⊆ company(L) when M is at least L;
+ *   company(M) ⊆ company(L) when M is at least L; nothing else.
+ * Both take { visibility, division, min_level | minLevel }.
+ */
+function within(item, folder) {
+  const lvl = x => x.min_level || x.minLevel;
+  const geq = (a, b) => Boolean(TIER_RANK[a]) && Boolean(TIER_RANK[b]) && TIER_RANK[a] >= TIER_RANK[b];
+  if (item.visibility === 'private') return true;
+  if (item.visibility === 'division') {
+    if (folder.visibility === 'division') return Boolean(item.division) && item.division === folder.division && geq(lvl(item), lvl(folder));
+    if (folder.visibility === 'company') return geq(lvl(item), lvl(folder));
+    return false;
+  }
+  if (item.visibility === 'company') return folder.visibility === 'company' && geq(lvl(item), lvl(folder));
+  return false;
+}
+
+/** Who can read something, in the words the Mathis page uses: "Turf Management — level 1 and up". */
+function accessWords(row, s) {
+  if (row.visibility === 'private') return s && Number(row.owner_id) === s.userId ? 'Only you' : 'Private';
+  const lvl = LEVEL_WORDS[row.min_level || row.minLevel] || '';
+  if (row.visibility === 'division') return (DIVISION_NAMES[row.division] || row.division || 'A division') + (lvl ? ' — ' + lvl : '');
+  if (row.visibility === 'company') return 'Everyone in the company' + (lvl ? ' — ' + lvl : '');
+  return '';
+}
+
+const notWithin = (what, folder, s) => new LibraryError(400,
+  `A ${what} in this folder can be no more open than the folder (${accessWords(folder, s)}).`);
+
+/**
+ * Whether this login could file something at this filing themselves — the
+ * test for a move that may widen it back to its own filing. Private only by
+ * its owner (anybody can "file privately", but only as their own).
+ */
+function canFileAt(s, filing, ownerId) {
+  if (filing.visibility === 'private') return Number(ownerId) === s.userId;
+  try {
+    resolveTarget(s, { visibility: filing.visibility, division: filing.division, minLevel: filing.min_level || filing.minLevel });
+    return true;
+  } catch (err) {
+    if (err instanceof LibraryError) return false;
+    throw err;
+  }
+}
+
+/**
+ * A condition that holds only if every folder of `chain` is still exactly as
+ * this request read it (parent and filing), and holds a share lock on each
+ * for the rest of the statement. A write into a folder carries the folder's
+ * chain this way, so a move or re-filing of anything above it at the same
+ * moment either waits for this one or makes it find nothing (a 409): two
+ * moves can never cross into a loop, and nothing is filed under a folder
+ * that has just changed underneath it.
+ */
+function pinned(s, chain) {
+  return F`(SELECT count(*) FROM (
+      SELECT pf.id FROM mathis_library_folders pf
+      JOIN unnest(${chain.map(f => f.id)}::bigint[], ${chain.map(f => f.parent_id)}::bigint[],
+                  ${chain.map(f => f.visibility)}::text[], ${chain.map(f => f.division)}::text[],
+                  ${chain.map(f => f.min_level)}::text[]) AS e(id, parent_id, visibility, division, min_level)
+        ON e.id = pf.id
+      WHERE pf.company_code = ${s.companyCode}
+        AND pf.parent_id IS NOT DISTINCT FROM e.parent_id AND pf.visibility = e.visibility
+        AND pf.division IS NOT DISTINCT FROM e.division AND pf.min_level = e.min_level
+      FOR SHARE OF pf) pin) = ${chain.length}`;
+}
+
+const isForeignKeyError = err => Boolean(err) && (err.code === '23503' || /foreign key constraint/i.test(String(err.message || '')));
+
+/**
+ * Postgres gave up one of two writes that crossed — a deadlock (two folder
+ * moves into each other at the same moment each hold a share lock the other
+ * needs), or a serialization failure. For the one given up that is exactly
+ * "somebody changed this just now": a 409, never "the library could not be
+ * reached".
+ */
+const isConflictError = err => Boolean(err) && (err.code === '40P01' || err.code === '40001'
+  || /deadlock detected|could not serialize access/i.test(String(err.message || '')));
+
+/**
+ * A column of the statement it is in: the folder `start` names and every
+ * folder above it, nearest first, as JSON text [[id, parent_id, owner_id,
+ * visibility, division, min_level], …] — read IN THE SAME STATEMENT, so in
+ * the same snapshot, as the row beside it; null for no folder. readableNow
+ * and chainReadable check a row against it. `start` and `company` are column
+ * names of that statement, fixed text written in this file, never a value.
+ */
+function folderChainOf(start, company) {
+  if (!/^[a-z]\.[a-z_]+$/.test(start) || !/^[a-z]\.[a-z_]+$/.test(company)) throw new Error('folderChainOf takes column names');
+  const text = `(CASE WHEN ${start} IS NULL THEN NULL ELSE (
+      SELECT json_agg(json_build_array(u.id, u.parent_id, u.owner_id, u.visibility, u.division, u.min_level) ORDER BY u.n)::text
+      FROM (WITH RECURSIVE up(id, parent_id, owner_id, visibility, division, min_level, n) AS (
+          SELECT cf.id, cf.parent_id, cf.owner_id, cf.visibility, cf.division, cf.min_level, 1
+            FROM mathis_library_folders cf WHERE cf.id = ${start} AND cf.company_code = ${company}
+          UNION ALL
+          SELECT cf.id, cf.parent_id, cf.owner_id, cf.visibility, cf.division, cf.min_level, up.n + 1
+            FROM mathis_library_folders cf JOIN up ON cf.id = up.parent_id
+           WHERE cf.company_code = ${company} AND up.n < ${CHAIN_READ_MAX})
+        SELECT * FROM up) u) END)`;
+  return { strings: [text], values: [], [FRAG]: true };
+}
+const DOC_CHAIN = F`${folderChainOf('d.folder_id', 'd.company_code')} AS folder_chain`;
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -444,7 +851,7 @@ function pageLabel(contentType) {
 
 // ── Rows out ──────────────────────────────────────────────────────────────
 
-const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility, d.division, d.min_level,
+const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility, d.division, d.min_level, d.folder_id,
   d.title, d.filename, d.content_type, d.kind, d.size_bytes, d.sha256, d.part_count, d.status, d.pages,
   d.text_chars, d.ocr, d.note, d.error, d.created_at, d.updated_at,
   EXISTS (SELECT 1 FROM mathis_library_parts p
@@ -473,6 +880,10 @@ function metaFor(row, s) {
     division:     row.division || null,
     divisionName: row.division ? (DIVISION_NAMES[row.division] || row.division) : null,
     minLevel:     row.min_level,
+    // Only a folder this login may read is ever named, even by its id: a
+    // document read as its uploader's own (an upload just finished, in a
+    // folder narrowed meanwhile) is shown at the top instead.
+    folderId:     row.folder_id != null && folderReadable(s, row.folder_id) ? Number(row.folder_id) : null,
     ownerName:    row.owner_name || null,
     mine:         Boolean(s) && Number(row.owner_id) === s.userId,
     canManage:    manageableBy(s, row),
@@ -482,6 +893,50 @@ function metaFor(row, s) {
     createdAt:    iso(row.created_at),
     updatedAt:    iso(row.updated_at),
   };
+}
+
+const FOLDER_COLS = F`f.id, f.company_code, f.parent_id, f.owner_id, f.owner_name, f.name, f.visibility, f.division,
+  f.min_level, f.created_at, f.updated_at`;
+
+/** One folder as the page sees it — only ever for a folder this login may read. */
+function folderMetaFor(row, s) {
+  return {
+    id:           Number(row.id),
+    parentId:     row.parent_id == null ? null : Number(row.parent_id),
+    name:         row.name,
+    visibility:   row.visibility,
+    division:     row.division || null,
+    divisionName: row.division ? (DIVISION_NAMES[row.division] || row.division) : null,
+    minLevel:     row.min_level,
+    ownerName:    row.owner_name || null,
+    mine:         Number(row.owner_id) === s.userId,
+    canManage:    folderManageable(s, row),
+    canAdd:       folderReadable(s, row.id),
+    access:       accessWords(row, s),
+    createdAt:    iso(row.created_at),
+    updatedAt:    iso(row.updated_at),
+  };
+}
+
+/** Whether a full folder row is still the one the rule was worked out from (parent, owner, filing). */
+function sameAsLoaded(s, row) {
+  const f = s.folders.byId.get(Number(row.id));
+  return Boolean(f) && f.parent_id === (row.parent_id == null ? null : Number(row.parent_id))
+    && f.owner_id === Number(row.owner_id) && f.visibility === row.visibility
+    && f.division === (row.division || null) && f.min_level === row.min_level;
+}
+
+/**
+ * One folder this caller may read, by id, whole — or null, the same null
+ * either way. A folder changed since the tree was read is null too (the
+ * caller answers 409 or 404 from the tree it read).
+ */
+async function readableFolderRow(sql, s, id) {
+  if (!folderReadable(s, id)) return null;
+  const rows = await run(sql, F`SELECT ${FOLDER_COLS} FROM mathis_library_folders f
+    WHERE f.id = ${Number(id)} AND f.company_code = ${s.companyCode}`);
+  const row = (rows || [])[0];
+  return row && sameAsLoaded(s, row) && filingReadable(s, row) ? row : null;
 }
 
 /**
@@ -498,31 +953,82 @@ function recheck(s, rows) {
   return kept;
 }
 
+/**
+ * Rows as their own statement read them, kept only where the read rule holds
+ * over each row and its folder chain read in that same statement
+ * (readableNow). The filter and recheck work from the tree this request read
+ * first; this sees a folder narrowed after that read — and anything then put
+ * in it — so nothing is served that the login could not read at the moment
+ * it was read. Quiet: a row dropped here lost a race, it is not a bug.
+ */
+const confirmNow = (s, rows) => rows.filter(r => readableNow(s, r));
+
 /** One document this caller may read, by id, or null — the same null either way. */
 async function readableRow(sql, s, id) {
-  const rows = await run(sql, F`SELECT ${DOC_COLS} FROM mathis_library_docs d
+  const rows = await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
     WHERE d.id = ${id} AND ${readableFilter(s)}`);
-  return recheck(s, rows || [])[0] || null;
+  return confirmNow(s, recheck(s, rows || []))[0] || null;
 }
 
-/** One of this caller's OWN documents, whatever its state, or null. */
+/** One of this caller's OWN documents, whatever its state, or null. Its folder chain comes with it (readableNow). */
 async function ownRow(sql, s, id) {
-  const rows = await run(sql, F`SELECT ${DOC_COLS} FROM mathis_library_docs d
+  const rows = await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
     WHERE d.id = ${id} AND d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId}`);
   return (rows && rows[0]) || null;
 }
 
+/**
+ * Whether the caller may read one of their own documents (from ownRow) now:
+ * by the tree, loaded here if the document is in a folder and the scope has
+ * none, and by the chain read with the row.
+ */
+async function ownRowReadable(sql, s, row) {
+  if (!row) return false;
+  const sf = row.folder_id != null && !(s.folders && s.folders.readable) ? await withFolders(sql, s) : s;
+  return readableBy(sf, row) && readableNow(sf, row);
+}
+
 // ── Listing ───────────────────────────────────────────────────────────────
+
+/**
+ * Every document a scope (folders loaded) may read, newest first, up to
+ * LIST_LIMIT. One row more is asked for, so `cut` (when given) learns whether
+ * older ones were left out: the page must not call a folder empty that only
+ * holds files older than the newest LIST_LIMIT.
+ */
+async function docsFor(sql, s, cut) {
+  const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+    WHERE ${readableFilter(s)}
+    ORDER BY d.created_at DESC, d.id DESC
+    LIMIT ${LIST_LIMIT + 1}`)) || [];
+  if (cut) cut.truncated = rows.length > LIST_LIMIT;
+  return confirmNow(s, recheck(s, rows.slice(0, LIST_LIMIT))).map(r => metaFor(r, s));
+}
 
 /** Every document this caller may read, newest first. [] for no library. */
 async function documentsFor(c, authz) {
-  const s = libraryScope(authz);
+  const s = await folderScope(c, authz);
   if (!s) return [];
-  const rows = await run(sqlOf(c), F`SELECT ${DOC_COLS} FROM mathis_library_docs d
-    WHERE ${readableFilter(s)}
-    ORDER BY d.created_at DESC, d.id DESC
-    LIMIT ${LIST_LIMIT}`);
-  return recheck(s, rows).map(r => metaFor(r, s));
+  return docsFor(sqlOf(c), s);
+}
+
+/**
+ * Every folder a scope may read, by name. Asked for by the ids the rule found
+ * readable and checked again against the row as it now is, and against its
+ * chain read in the same statement (chainReadable), so a folder re-filed or
+ * moved between the two reads — or one under a folder narrowed meanwhile,
+ * then renamed — is left out rather than shown.
+ */
+async function foldersFor(sql, s) {
+  const ids = [...s.folders.readable];
+  if (!ids.length) return [];
+  const rows = await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain
+    FROM mathis_library_folders f
+    WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${ids}::bigint[])
+    ORDER BY lower(f.name), f.id`);
+  return (rows || []).filter(r => folderReadable(s, r.id) && sameAsLoaded(s, r) && filingReadable(s, r)
+      && chainReadable(s, r.folder_chain, r.id))
+    .map(r => folderMetaFor(r, s));
 }
 
 function limits() {
@@ -533,25 +1039,34 @@ function limits() {
     types: TYPE_LIST.map(t => ({ ...t, contentType: EXT_MIME[t.ext] || MIME[EXT_KIND[t.ext]] })),
     accept: TYPE_LIST.map(t => '.' + t.ext).join(','),
     ocrMaxPages: OCR_MAX_PAGES,
+    folders: { maxDepth: FOLDER_MAX_DEPTH, nameMax: FOLDER_NAME_MAX },
   };
 }
 
 /** What the library page needs on opening it. */
 async function listing(c, authz) {
-  const s = requireScope(authz);
-  return {
-    documents: await documentsFor(c, authz),
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, requireScope(authz));
+  const cut = {};
+  const out = {
+    documents: await docsFor(sql, s, cut),
     targets: targetsFor(s),
     limits: limits(),
+    folders: await foldersFor(sql, s),
   };
+  // Only when older files were left out, so the usual answer keeps its shape.
+  if (cut.truncated) out.truncated = true;
+  return out;
 }
 
 /** One document's metadata, or null when it does not exist or is not readable. */
 async function getDocument(c, authz, id) {
-  const s = libraryScope(authz);
+  const s0 = libraryScope(authz);
   const docId = toId(id);
-  if (!s || !docId) return null;
-  const row = await readableRow(sqlOf(c), s, docId);
+  if (!s0 || !docId) return null;
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  const row = await readableRow(sql, s, docId);
   return row ? metaFor(row, s) : null;
 }
 
@@ -594,6 +1109,18 @@ async function startUpload(c, authz, body) {
 
   const target = resolveTarget(s, { visibility: b.visibility, division: b.division, minLevel: b.minLevel });
   const partCount = Math.ceil(size / PART_BYTES);
+  const folderId = folderIdFrom(b.folderId, 'folderId');
+
+  // Into a folder: one this login may read (else it answers as no folder at
+  // all), and filed no more openly than the folder is.
+  let pin = [];
+  if (folderId != null) {
+    const sf = await withFolders(sql, s);
+    if (!folderReadable(sf, folderId)) throw new LibraryError(404, NO_FOLDER);
+    const folder = sf.folders.byId.get(folderId);
+    if (!within(target, folder)) throw notWithin('file', folder, sf);
+    pin = chainOf(sf, folderId);
+  }
 
   await sql`DELETE FROM mathis_library_docs
     WHERE company_code = ${s.companyCode} AND owner_id = ${s.userId}
@@ -604,13 +1131,25 @@ async function startUpload(c, authz, body) {
     throw new LibraryError(429, `You have ${MAX_OPEN_UPLOADS} uploads still unfinished. Let them finish (or wait a day for them to clear) and try again.`);
   }
 
-  const rows = await sql`INSERT INTO mathis_library_docs
-      (company_code, owner_id, owner_name, visibility, division, min_level, title, filename,
-       content_type, kind, size_bytes, sha256, part_count, note)
-    VALUES (${s.companyCode}, ${s.userId}, ${safeText(authz.username, 60) || null}, ${target.visibility},
-            ${target.division}, ${target.minLevel}, ${title}, ${filename}, ${type.contentType}, ${type.kind},
-            ${size}, ${sha}, ${partCount}, ${note || null})
-    RETURNING id`;
+  // The folder's chain is pinned in the same statement: re-filed or moved
+  // since it was read, and nothing is written (409); deleted, and the
+  // foreign key refuses it (404, as for a folder that is not there).
+  let rows;
+  try {
+    rows = await run(sql, F`INSERT INTO mathis_library_docs
+        (company_code, owner_id, owner_name, visibility, division, min_level, title, filename,
+         content_type, kind, size_bytes, sha256, part_count, note, folder_id)
+      SELECT ${s.companyCode}, ${s.userId}, ${safeText(authz.username, 60) || null}, ${target.visibility},
+             ${target.division}, ${target.minLevel}, ${title}, ${filename}, ${type.contentType}, ${type.kind},
+             ${size}, ${sha}, ${partCount}, ${note || null}, ${folderId}
+      WHERE ${pinned(s, pin)}
+      RETURNING id`);
+  } catch (err) {
+    if (folderId != null && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER);
+    if (isConflictError(err)) throw new LibraryError(409, FOLDER_CHANGED);
+    throw err;
+  }
+  if (!rows[0]) throw new LibraryError(409, FOLDER_CHANGED);
   return { id: Number(rows[0].id), partBytes: PART_BYTES, partCount };
 }
 
@@ -639,11 +1178,14 @@ async function putPart(c, authz, id, partNo, data) {
   if (typeof data !== 'string' || !data) throw new LibraryError(400, 'data is required (the part as base64).');
   if (!isStrictBase64(data)) throw new LibraryError(400, 'data is not valid base64.');
 
-  const rows = await sql`SELECT id, status, part_count, size_bytes FROM mathis_library_docs
-    WHERE id = ${docId} AND company_code = ${s.companyCode} AND owner_id = ${s.userId}`;
-  const doc = rows[0];
+  const doc = await ownRow(sql, s, docId);
   if (!doc) throw new LibraryError(404, 'No such upload.');
-  if (doc.status !== 'uploading') throw new LibraryError(409, 'This upload has already been finished.');
+  if (doc.status !== 'uploading') {
+    // Finished, it is the owner's only as long as they may read it: once a
+    // folder hides it from them it answers exactly as an id with no upload.
+    if (FINISHED.has(doc.status) && !(await ownRowReadable(sql, s, doc))) throw new LibraryError(404, 'No such upload.');
+    throw new LibraryError(409, 'This upload has already been finished.');
+  }
   const count = Number(doc.part_count);
   const size = Number(doc.size_bytes);
   if (k >= count) throw new LibraryError(400, `part must be 0 to ${count - 1} for this upload.`);
@@ -912,11 +1454,14 @@ async function processClaimed(sql, s, doc, started = Date.now()) {
  * take over once it is ten minutes old.
  */
 async function finishUpload(c, authz, id) {
-  const s = requireScope(authz);
+  const s0 = requireScope(authz);
   const sql = sqlOf(c);
   const docId = toId(id);
   if (!docId) throw new LibraryError(400, 'id is required.');
   const started = Date.now();
+  // The upload is the owner's own whatever its folder; the folders are read
+  // only so the answer says rightly what they may do with it now.
+  const s = await withFolders(sql, s0);
 
   const claimed = await run(sql, F`UPDATE mathis_library_docs d
     SET status = 'processing', error = NULL, updated_at = NOW()
@@ -926,7 +1471,12 @@ async function finishUpload(c, authz, id) {
     RETURNING ${DOC_COLS}`);
   if (!claimed.length) {
     const row = await ownRow(sql, s, docId);
-    if (!row) throw new LibraryError(404, 'No such upload.');
+    // Unfinished, an upload is its owner's alone whatever its folder. Finished,
+    // it answers only while they may read it; once a folder hides it, exactly
+    // as an id with no upload behind it.
+    if (!row || (FINISHED.has(row.status) && !(await ownRowReadable(sql, s, row)))) {
+      throw new LibraryError(404, 'No such upload.');
+    }
     return metaFor(row, s);
   }
   return readClaimed(sql, s, claimed[0], started);
@@ -956,10 +1506,11 @@ async function readClaimed(sql, s, row, started) {
  * Two at once read it once: the second finds it no longer in that state.
  */
 async function rereadDocument(c, authz, id) {
-  const s = requireScope(authz);
+  const s0 = requireScope(authz);
   const sql = sqlOf(c);
   const docId = toId(id);
   if (!docId) throw new LibraryError(400, 'id is required.');
+  const s = await withFolders(sql, s0);
   const row = await readableRow(sql, s, docId);
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!manageableBy(s, row)) throw new LibraryError(403, 'You can read this document but not have it read again.');
@@ -987,12 +1538,13 @@ async function rereadDocument(c, authz, id) {
  * raw bytes: served from this site, an uploaded page could run as this site.
  */
 async function readPart(c, authz, id, partNo) {
-  const s = requireScope(authz);
+  const s0 = requireScope(authz);
   const sql = sqlOf(c);
   const docId = toId(id);
   if (!docId) throw new LibraryError(400, 'id is required.');
   const k = toPartNo(partNo);
   if (k == null) throw new LibraryError(400, 'part must be a part number.');
+  const s = await withFolders(sql, s0);
   const row = await readableRow(sql, s, docId);
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!FINISHED.has(row.status)) throw new LibraryError(409, 'This document is still being uploaded or read.');
@@ -1011,16 +1563,26 @@ async function readPart(c, authz, id, partNo) {
 // ── Managing ──────────────────────────────────────────────────────────────
 
 /**
- * Rename and/or re-file. The manage rule, then the filing rule for the new
- * place. Only the owner may make a document private, since private means
- * theirs alone. A level not sent is kept, never quietly lowered to fit.
+ * Rename, re-file and/or move (folderId: a folder id, or null for the top).
+ * The manage rule, then the filing rule for the new place. Only the owner may
+ * make a document private, since private means theirs alone. A level not sent
+ * is kept, never quietly lowered to fit.
+ *
+ * In a folder, a new filing must be within the folder's (nothing inside is
+ * more open than its folder). A move needs a folder this login may read, and
+ * moving INTO a folder may narrow a document freely. Moving it OUT of its
+ * folder, or to one not under it, can widen it back to its own filing, so
+ * that needs a login who could file it there themselves.
  */
 async function updateDoc(c, authz, id, patch) {
-  const s = requireScope(authz);
+  const s0 = requireScope(authz);
   const sql = sqlOf(c);
   const docId = toId(id);
   if (!docId) throw new LibraryError(400, 'id is required.');
   const p = patch && typeof patch === 'object' ? patch : {};
+  const moving = p.folderId !== undefined;
+  const dest = moving ? folderIdFrom(p.folderId, 'folderId') : null;
+  const s = await withFolders(sql, s0);
   const row = await readableRow(sql, s, docId);
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!manageableBy(s, row)) throw new LibraryError(403, 'You can read this document but not change it.');
@@ -1033,6 +1595,7 @@ async function updateDoc(c, authz, id, patch) {
   }
 
   let target = { visibility: row.visibility, division: row.division || null, minLevel: row.min_level };
+  let refiled = false;
   if (p.visibility !== undefined || p.division !== undefined || p.minLevel !== undefined) {
     const vis = p.visibility !== undefined ? p.visibility : row.visibility;
     const division = p.division !== undefined ? p.division : row.division;
@@ -1041,35 +1604,262 @@ async function updateDoc(c, authz, id, patch) {
       throw new LibraryError(403, 'Only the person who uploaded a document can make it private.');
     }
     target = resolveTarget(s, { visibility: vis, division, minLevel });
+    refiled = true;
   }
 
-  const rows = await run(sql, F`UPDATE mathis_library_docs d SET
-      title = ${title}, visibility = ${target.visibility}, division = ${target.division},
-      min_level = ${target.minLevel}, updated_at = NOW()
-    WHERE d.id = ${docId} AND d.company_code = ${s.companyCode}
-      AND d.owner_id = ${row.owner_id} AND d.visibility = ${row.visibility}
-      AND d.division IS NOT DISTINCT FROM ${row.division || null} AND d.min_level = ${row.min_level}
-    RETURNING ${DOC_COLS}`);
-  if (!rows[0]) throw new LibraryError(409, 'Somebody changed this document just now. Reload and try again.');
+  const from = row.folder_id == null ? null : Number(row.folder_id);
+  const to = moving ? dest : from;
+  if (to != null && to !== from && !folderReadable(s, to)) throw new LibraryError(404, NO_FOLDER);
+  if (refiled && to != null) {
+    const folder = s.folders.byId.get(to);
+    if (!within(target, folder)) throw notWithin('file', folder, s);
+  }
+  // Out of its folder, or across to a folder not under it: only for a login
+  // who could file it at its own filing (re-filed here, it has just been).
+  if (to !== from && from != null && !(to != null && isUnder(s, to, from))
+      && !refiled && !canFileAt(s, row, row.owner_id)) {
+    throw new LibraryError(403, MOVE_OUT);
+  }
+  // Pinned: the chain it goes into, and the chain it is in now. Every
+  // decision above was made from the tree as read; if the folder it sits in
+  // (or one above) has been re-filed or moved since, nothing is written.
+  const pinTo = to != null && (to !== from || refiled) ? chainOf(s, to) : [];
+  const pin = pinTo.concat(chainOf(s, from).filter(f => !pinTo.includes(f)));
+
+  let rows;
+  try {
+    rows = await run(sql, F`UPDATE mathis_library_docs d SET
+        title = ${title}, visibility = ${target.visibility}, division = ${target.division},
+        min_level = ${target.minLevel}, folder_id = ${to}, updated_at = NOW()
+      WHERE d.id = ${docId} AND d.company_code = ${s.companyCode}
+        AND d.owner_id = ${row.owner_id} AND d.visibility = ${row.visibility}
+        AND d.division IS NOT DISTINCT FROM ${row.division || null} AND d.min_level = ${row.min_level}
+        AND d.folder_id IS NOT DISTINCT FROM ${from}
+        AND ${pinned(s, pin)}
+      RETURNING ${DOC_COLS}`);
+  } catch (err) {
+    if (to !== from && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER);
+    if (isConflictError(err)) throw new LibraryError(409, DOC_CHANGED);
+    throw err;
+  }
+  if (!rows[0]) throw new LibraryError(409, DOC_CHANGED);
   return metaFor(rows[0], s);
 }
 
 /** Delete a document, its original and its text (the parts and chunks cascade). */
 async function deleteDoc(c, authz, id) {
-  const s = requireScope(authz);
+  const s0 = requireScope(authz);
   const sql = sqlOf(c);
   const docId = toId(id);
   if (!docId) throw new LibraryError(400, 'id is required.');
+  const s = await withFolders(sql, s0);
   const row = await readableRow(sql, s, docId);
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!manageableBy(s, row)) throw new LibraryError(403, 'You can read this document but not delete it.');
-  const rows = await sql`DELETE FROM mathis_library_docs
-    WHERE id = ${docId} AND company_code = ${s.companyCode}
-      AND owner_id = ${row.owner_id} AND visibility = ${row.visibility}
-      AND division IS NOT DISTINCT FROM ${row.division || null}
-    RETURNING id`;
-  if (!rows[0]) throw new LibraryError(409, 'Somebody changed this document just now. Reload and try again.');
+  // The folder it sits in, and every one above, pinned as read: re-filed or
+  // moved since, and nothing is deleted.
+  let rows;
+  try {
+    rows = await run(sql, F`DELETE FROM mathis_library_docs d
+      WHERE d.id = ${docId} AND d.company_code = ${s.companyCode}
+        AND d.owner_id = ${row.owner_id} AND d.visibility = ${row.visibility}
+        AND d.division IS NOT DISTINCT FROM ${row.division || null}
+        AND d.folder_id IS NOT DISTINCT FROM ${row.folder_id == null ? null : Number(row.folder_id)}
+        AND ${pinned(s, chainOf(s, row.folder_id))}
+      RETURNING d.id`);
+  } catch (err) {
+    if (isConflictError(err)) throw new LibraryError(409, DOC_CHANGED);
+    throw err;
+  }
+  if (!rows[0]) throw new LibraryError(409, DOC_CHANGED);
   return { ok: true, id: docId };
+}
+
+// ── Folders: making, changing, moving and deleting ────────────────────────
+
+/** The name in a request, checked. Throws a 400. */
+function folderNameFrom(v) {
+  const name = cleanFolderName(v);
+  if (!name) throw new LibraryError(400, 'A folder name is required.');
+  if (name.length > FOLDER_NAME_MAX) {
+    throw new LibraryError(400, `That folder name is too long (${FOLDER_NAME_MAX} characters at most).`);
+  }
+  return name;
+}
+
+/**
+ * Make a folder: { name, parentId, visibility, division, minLevel } →
+ * { folder }. Filed where a document may be filed; inside a folder this login
+ * may read, no more openly than that folder, at most FOLDER_MAX_DEPTH deep.
+ * Names may repeat: refusing one would say what is in folders others keep.
+ */
+async function createFolder(c, authz, body) {
+  const s0 = requireScope(authz);
+  const sql = sqlOf(c);
+  const b = body && typeof body === 'object' ? body : {};
+  const name = folderNameFrom(b.name);
+  const parentId = folderIdFrom(b.parentId, 'parentId');
+  const target = resolveTarget(s0, { visibility: b.visibility, division: b.division, minLevel: b.minLevel }, 'folder');
+
+  const s = await withFolders(sql, s0);
+  let pin = [];
+  if (parentId != null) {
+    if (!folderReadable(s, parentId)) throw new LibraryError(404, NO_FOLDER);
+    const parent = s.folders.byId.get(parentId);
+    if (!within(target, parent)) throw notWithin('folder', parent, s);
+    if (depthOf(s, parentId) + 1 > FOLDER_MAX_DEPTH) throw new LibraryError(400, TOO_DEEP);
+    pin = chainOf(s, parentId);
+  }
+  if (s.folders.byId.size >= FOLDER_MAX) throw new LibraryError(409, TOO_MANY_FOLDERS);
+
+  let rows;
+  try {
+    rows = await run(sql, F`INSERT INTO mathis_library_folders AS f
+        (company_code, parent_id, owner_id, owner_name, name, visibility, division, min_level)
+      SELECT ${s.companyCode}, ${parentId}, ${s.userId}, ${safeText(authz.username, 60) || null}, ${name},
+             ${target.visibility}, ${target.division}, ${target.minLevel}
+      WHERE ${pinned(s, pin)}
+        AND (SELECT count(*) FROM mathis_library_folders n WHERE n.company_code = ${s.companyCode}) < ${FOLDER_MAX}
+      RETURNING ${FOLDER_COLS}`);
+  } catch (err) {
+    if (parentId != null && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER);
+    if (isConflictError(err)) throw new LibraryError(409, FOLDER_CHANGED);
+    throw err;
+  }
+  if (!rows[0]) throw new LibraryError(409, FOLDER_CHANGED);
+  noteFolder(s, rows[0]);
+  return folderMetaFor(rows[0], s);
+}
+
+/**
+ * Rename, re-file and/or move a folder: { id, name?, visibility?, division?,
+ * minLevel?, parentId? } → { folder }. parentId present is a move (null: to
+ * the top). Managed like a document. A re-filing must stay within its parent
+ * and may narrow it freely: what is inside is not rewritten, the read rule
+ * narrows it. A move needs a destination this login may read, never into
+ * itself or anything under it, no deeper than FOLDER_MAX_DEPTH, and — out of
+ * its folder, or across — a login who could file it at its own filing.
+ */
+async function updateFolder(c, authz, body) {
+  const s0 = requireScope(authz);
+  const sql = sqlOf(c);
+  const b = body && typeof body === 'object' ? body : {};
+  const id = toId(b.id);
+  if (!id) throw new LibraryError(400, 'id is required.');
+  const name = b.name !== undefined ? folderNameFrom(b.name) : undefined;
+  const moving = b.parentId !== undefined;
+  const dest = moving ? folderIdFrom(b.parentId, 'parentId') : null;
+
+  const s = await withFolders(sql, s0);
+  const row = await readableFolderRow(sql, s, id);
+  if (!row) throw new LibraryError(404, NO_FOLDER);
+  if (!folderManageable(s, row)) throw new LibraryError(403, 'You can see this folder but not change it.');
+
+  let target = { visibility: row.visibility, division: row.division || null, minLevel: row.min_level };
+  let refiled = false;
+  if (b.visibility !== undefined || b.division !== undefined || b.minLevel !== undefined) {
+    const vis = b.visibility !== undefined ? b.visibility : row.visibility;
+    const division = b.division !== undefined ? b.division : row.division;
+    const minLevel = b.minLevel !== undefined ? b.minLevel : row.min_level;
+    if (String(vis).toLowerCase().trim() === 'private' && Number(row.owner_id) !== s.userId) {
+      throw new LibraryError(403, 'Only the person who made a folder can make it private.');
+    }
+    target = resolveTarget(s, { visibility: vis, division, minLevel }, 'folder');
+    refiled = true;
+  }
+
+  const from = row.parent_id == null ? null : Number(row.parent_id);
+  const to = moving ? dest : from;
+  if (to !== from) {
+    if (to != null && !folderReadable(s, to)) throw new LibraryError(404, NO_FOLDER);
+    if (to != null && isUnder(s, to, id)) throw new LibraryError(409, INTO_ITSELF);
+    if (depthOf(s, to) + heightOf(s, id) > FOLDER_MAX_DEPTH) {
+      throw new LibraryError(400, `${TOO_DEEP} Moving this folder there would go deeper.`);
+    }
+    if (from != null && !(to != null && isUnder(s, to, from)) && !refiled && !canFileAt(s, row, row.owner_id)) {
+      throw new LibraryError(403, MOVE_OUT);
+    }
+  }
+  if (refiled && to != null) {
+    const parent = s.folders.byId.get(to);
+    if (!within(target, parent)) throw notWithin('folder', parent, s);
+  }
+  // Pinned: the chain it goes into and, on a move, the chain it leaves — a
+  // parent narrowed since the tree was read (and something put inside this
+  // folder under that narrowing) is never widened again by a stale move out.
+  const pinTo = chainOf(s, to);
+  const pin = pinTo.concat(chainOf(s, from).filter(f => !pinTo.includes(f)));
+
+  let rows;
+  try {
+    rows = await run(sql, F`UPDATE mathis_library_folders f SET
+        name = ${name !== undefined ? name : row.name}, visibility = ${target.visibility},
+        division = ${target.division}, min_level = ${target.minLevel}, parent_id = ${to}, updated_at = NOW()
+      WHERE f.id = ${id} AND f.company_code = ${s.companyCode}
+        AND f.owner_id = ${row.owner_id} AND f.visibility = ${row.visibility}
+        AND f.division IS NOT DISTINCT FROM ${row.division || null} AND f.min_level = ${row.min_level}
+        AND f.parent_id IS NOT DISTINCT FROM ${from}
+        AND ${pinned(s, pin)}
+      RETURNING ${FOLDER_COLS}`);
+  } catch (err) {
+    if (to !== from && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER);
+    // Two moves that cross (G into H, H into G) at the same moment: each
+    // holds a share lock on the row the other must write, and Postgres gives
+    // one up. That one is simply the move that lost.
+    if (isConflictError(err)) throw new LibraryError(409, FOLDER_CHANGED);
+    throw err;
+  }
+  if (!rows[0]) throw new LibraryError(409, FOLDER_CHANGED);
+  noteFolder(s, rows[0]);
+  return folderMetaFor(rows[0], s);
+}
+
+/** Whether anything at all is in a folder — readable by this login or not. */
+async function folderInUse(sql, s, id) {
+  const r = await run(sql, F`SELECT
+      (SELECT count(*) FROM mathis_library_docs d WHERE d.company_code = ${s.companyCode} AND d.folder_id = ${id})::int
+    + (SELECT count(*) FROM mathis_library_folders k WHERE k.company_code = ${s.companyCode} AND k.parent_id = ${id})::int AS n`);
+  return Number(r[0] && r[0].n) > 0;
+}
+
+/**
+ * Delete an empty folder → { ok, id }. Empty means nothing in it at all,
+ * whoever may read it; the refusal never says what or how much.
+ */
+async function deleteFolder(c, authz, id) {
+  const s0 = requireScope(authz);
+  const sql = sqlOf(c);
+  const folderId = toId(id);
+  if (!folderId) throw new LibraryError(400, 'id is required.');
+  // The whole tree, past the limit too: a library pushed over FOLDER_LOAD_MAX
+  // (makes landing together) can always delete its way back under it.
+  const s = await withFolders(sql, s0, { uncapped: true });
+  if (!folderReadable(s, folderId)) throw new LibraryError(404, NO_FOLDER);
+  const f = s.folders.byId.get(folderId);
+  if (!folderManageable(s, f)) throw new LibraryError(403, 'You can see this folder but not delete it.');
+  if (await folderInUse(sql, s, folderId)) throw new LibraryError(409, FOLDER_NOT_EMPTY);
+  let rows;
+  try {
+    rows = await run(sql, F`DELETE FROM mathis_library_folders f
+      WHERE f.id = ${folderId} AND f.company_code = ${s.companyCode}
+        AND f.owner_id = ${f.owner_id} AND f.visibility = ${f.visibility}
+        AND f.division IS NOT DISTINCT FROM ${f.division} AND f.min_level = ${f.min_level}
+        AND f.parent_id IS NOT DISTINCT FROM ${f.parent_id}
+        AND NOT EXISTS (SELECT 1 FROM mathis_library_docs d WHERE d.company_code = ${s.companyCode} AND d.folder_id = ${folderId})
+        AND NOT EXISTS (SELECT 1 FROM mathis_library_folders k WHERE k.company_code = ${s.companyCode} AND k.parent_id = ${folderId})
+        AND ${pinned(s, chainOf(s, f.parent_id))}
+      RETURNING f.id`);
+  } catch (err) {
+    // Something was put in it at the same moment: the foreign key refused.
+    if (isForeignKeyError(err)) throw new LibraryError(409, FOLDER_NOT_EMPTY);
+    if (isConflictError(err)) throw new LibraryError(409, FOLDER_CHANGED);
+    throw err;
+  }
+  if (!rows[0]) {
+    if (await folderInUse(sql, s, folderId)) throw new LibraryError(409, FOLDER_NOT_EMPTY);
+    throw new LibraryError(409, FOLDER_CHANGED);
+  }
+  return { ok: true, id: folderId };
 }
 
 // ── What Mathis reads ─────────────────────────────────────────────────────
@@ -1142,18 +1932,25 @@ function resultOf(r, snippet) {
 async function searchLibrary(c, authz, query, { limit } = {}) {
   const q = cleanQuery(query);
   const out = { notice: NOTICE, query: q, matchedBy: null, results: [] };
-  const s = libraryScope(authz);
-  if (!s) return { ...out, available: false };
+  const s0 = libraryScope(authz);
+  if (!s0) return { ...out, available: false };
   if (!q) return out;
   const n = Math.min(SEARCH_MAX, Math.max(1, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : SEARCH_DEFAULT));
   const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  // The JavaScript rule again over every passage the filter let through, as
+  // the list does — and over its folder chain as the same statement read it
+  // (confirmNow): what reaches Mathis has passed all three.
+  const rechecked = rows => confirmNow(s, recheck(s, (rows || []).map(r => Object.assign(r, { id: r.doc_id }))));
 
-  const ranked = await run(sql, F`SELECT r.doc_id, r.chunk_no, r.page, r.title, r.kind, r.content_type, r.ocr,
-           r.division, r.visibility, r.rank,
-           ts_headline('english', r.body, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) AS snippet
+  const ranked = rechecked(await run(sql, F`SELECT r.doc_id, r.chunk_no, r.page, r.title, r.kind, r.content_type, r.ocr,
+           r.division, r.visibility, r.rank, r.company_code, r.owner_id, r.status, r.min_level, r.folder_id,
+           ts_headline('english', r.body, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) AS snippet,
+           ${folderChainOf('r.folder_id', 'r.company_code')} AS folder_chain
     FROM (
       SELECT c.doc_id, c.chunk_no, c.page, c.body, d.title, d.kind, d.content_type, d.ocr, d.division,
-             d.visibility, d.created_at, ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) AS rank,
+             d.visibility, d.company_code, d.owner_id, d.status, d.min_level, d.folder_id,
+             d.created_at, ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) AS rank,
              row_number() OVER (PARTITION BY c.doc_id
                                 ORDER BY ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) DESC, c.chunk_no) AS nth
       FROM mathis_library_chunks c
@@ -1165,15 +1962,15 @@ async function searchLibrary(c, authz, query, { limit } = {}) {
     ) r
     WHERE r.nth <= ${SEARCH_PER_DOC}
     ORDER BY r.rank DESC, r.created_at DESC, r.doc_id DESC, r.chunk_no
-    LIMIT ${n}`);
+    LIMIT ${n}`));
   if (ranked.length) {
     return { ...out, matchedBy: 'text', results: ranked.map(r => resultOf(r, snippetOf(r.snippet))) };
   }
 
   const words = fallbackWords(q);
   if (!words.length) return out;
-  const rows = await run(sql, F`SELECT c.doc_id, c.chunk_no, c.page, c.body, d.title, d.kind, d.content_type, d.ocr,
-           d.division, d.visibility
+  const rows = rechecked(await run(sql, F`SELECT c.doc_id, c.chunk_no, c.page, c.body, d.title, d.kind, d.content_type, d.ocr,
+           d.division, d.visibility, d.company_code, d.owner_id, d.status, d.min_level, d.folder_id, ${DOC_CHAIN}
     FROM mathis_library_chunks c
     JOIN mathis_library_docs d ON d.id = c.doc_id AND d.company_code = c.company_code
     WHERE c.company_code = ${s.companyCode}
@@ -1181,7 +1978,7 @@ async function searchLibrary(c, authz, query, { limit } = {}) {
       AND c.body ILIKE ANY(${words.map(w => '%' + likeEscape(w) + '%')})
       AND ${readableFilter(s)}
     ORDER BY d.created_at DESC, c.doc_id DESC, c.chunk_no
-    LIMIT ${n * 4}`);
+    LIMIT ${n * 4}`));
   const scored = rows.map((r, i) => {
     const lc = String(r.body || '').toLowerCase();
     return { r, i, hits: words.filter(w => lc.includes(w)).length };
@@ -1206,10 +2003,11 @@ async function searchLibrary(c, authz, query, { limit } = {}) {
  * not readable.
  */
 async function readDocument(c, authz, id, { fromChunk, maxChars } = {}) {
-  const s = libraryScope(authz);
+  const s0 = libraryScope(authz);
   const docId = toId(id);
-  if (!s || !docId) return null;
+  if (!s0 || !docId) return null;
   const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
   const row = await readableRow(sql, s, docId);
   if (!row) return null;
   const from = Math.max(0, Math.floor(Number(fromChunk)) || 0);
@@ -1260,18 +2058,24 @@ async function textForAttachment(c, authz, id, maxChars) {
 
 module.exports = {
   // limits and words
-  MAX_BYTES, PART_BYTES, MAX_PARTS, MAX_TEXT_CHARS, CHUNK_CHARS, OCR_MAX_PAGES, MAX_OPEN_UPLOADS,
+  MAX_BYTES, PART_BYTES, MAX_PARTS, MAX_TEXT_CHARS, CHUNK_CHARS, OCR_MAX_PAGES, MAX_OPEN_UPLOADS, LIST_LIMIT,
   NOTICE, NO_LIBRARY, DIVISION_NAMES,
   LibraryError,
   // who may do what
   libraryScope, hasLibrary, canRead, canManage, uploadTargets, readableFilter, readableBy, manageableBy,
   // the endpoint
   listing, getDocument, startUpload, putPart, finishUpload, rereadDocument, readPart, updateDoc, deleteDoc, limits,
+  createFolder, updateFolder, deleteFolder,
+  // folders: the rule
+  FOLDER_MAX_DEPTH, FOLDER_NAME_MAX, FOLDER_MAX, FOLDER_LOAD_MAX,
+  withFolders, folderScope, folderReadable, folderManageable,
   // Mathis
   documentsFor, searchLibrary, readDocument, textForAttachment,
   _deps,
   _test: {
     F, run, typeFromName, familyOf, isStrictBase64, base64Bytes, capPages, normaliseChunks, normalisePages,
     cleanText, cleanFilename, fallbackWords, likeEscape, partsProblem, resolveTarget, ocrError, readError,
+    filingReadable, readableFolderSet, within, accessWords, cleanFolderName, chainOf, heightOf, depthOf, canFileAt,
+    chainReadable, readableNow, isConflictError, folderChainOf,
   },
 };

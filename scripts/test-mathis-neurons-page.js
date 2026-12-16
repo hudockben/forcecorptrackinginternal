@@ -371,8 +371,9 @@ async function main(chromium) {
     // catalogue's answer or its own load event, whichever comes second
     // (the timing is checked in "a slow map file" below).
     const map = html.indexOf('<script src="mathis-neurons.js?v=n2" async id="mathis-neurons"></script>');
-    const widget = html.indexOf('<script src="mathis.js?v=m5" defer></script>');
-    ok('the map is loaded by its own versioned URL (n2), async, never ahead of the deferred widget (m5)',
+    // m6 (library folders) since 2026-12-16: the pin follows the widget's version.
+    const widget = html.indexOf('<script src="mathis.js?v=m6" defer></script>');
+    ok('the map is loaded by its own versioned URL (n2), async, never ahead of the deferred widget (m6)',
       map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
     ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',
       /body\.has-map \.bar, body\.has-map #mathis-module \{ position: relative; z-index: 1; \}/.test(html)
