@@ -34,6 +34,9 @@ const digests = require('./mathis-digests');
 const help    = require('./mathis-help');
 const data    = require('./mathis-data');
 const library = require('./mathis-library');
+// One file of a job's Documents tab, read through the Download button's own
+// gate (./vault-gate.js). See registerVault below.
+const vault   = require('./mathis-vault');
 
 // Divisions with a digest behind them. Anything else is answered by saying
 // what is missing, not by a tool that returns an apology as if it were data.
@@ -73,10 +76,66 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
  * unlocks still re-checks every level it reads. Adding one later is a key here
  * and an entry in RENDER_FOR_TOOL. 'library' is the document library's sources
  * list: an older widget would drop that digest, and with it the only place the
- * user sees which documents an answer leaned on. */
-const RENDER_CAPS = ['query', 'library'];
-const RENDER_FOR_TOOL = { query_data: 'query', search_library: 'library', read_library_document: 'library' };
+ * user sees which documents an answer leaned on.
+ *
+ * 'open' unlocks no tool: it says the widget opens a file from its name in a
+ * documents table (a query digest's `links`). The widgets of a565cff and
+ * before send ['query', 'library'] and draw those names as plain text, so the
+ * model is told a file opens from its name only where 'open' was claimed
+ * (queryDataTool's `opens`, and the per-question context in api/ai/mathis.js)
+ * — never told a link is there on a screen that has none. */
+const RENDER_CAPS = ['query', 'library', 'open'];
+const RENDER_FOR_TOOL = {
+  query_data: 'query', search_library: 'library', read_library_document: 'library',
+  // A job file's text comes back as a 'library' read digest (mathis-vault.js),
+  // drawn by the same renderer as a library document's.
+  [vault.TOOL_NAME]: 'library',
+};
 const MAX_RENDERS = 8;
+
+/* What a read is FOR: answering, or only finding something out.
+ *
+ * Every read with figures used to be drawn under the reply, so a question
+ * like "which jobs are projected to finish over budget" came back with every
+ * job the model looked through on the way — all of them, a summary by group,
+ * and then the answer. The owner's words: "users will only want to see the
+ * info they ask for". So the three tools that return figures take `show`:
+ *
+ *   'answer' (the default)  the read IS the answer: drawn under the reply.
+ *   'check'                 read only to find something (a job's exact name,
+ *                           which records exist): the model gets it as
+ *                           always, and the browser gets it as a `lookup`
+ *                           (./mathis-stream.js), which no widget draws.
+ *
+ * A job search that matched nothing is always a lookup whatever was asked
+ * (zeroMatchJobs): it holds no answer, only the names to ask again with.
+ * The default is 'answer' so that a model that never says either keeps every
+ * table it had. A claim about the screen, never a permission: what a read may
+ * reach is the same either way. */
+const SHOW_TOOLS = ['query_data', 'get_division_figures', 'get_job_history'];
+const SHOW_VALUES = ['answer', 'check'];
+const showProperty = () => ({
+  type: 'string',
+  enum: SHOW_VALUES.slice(),
+  description: '"answer" (the default): this result is the answer, drawn under your reply as a table. "check": you are only finding something out (a job\'s exact name, which records exist); the user is not shown it. State no figure from a "check" read: answer with an "answer" read.',
+});
+
+/** True for a job division's digest of a job search that matched no job. */
+function zeroMatchJobs(digest) {
+  return Boolean(digest) && digest.kind === 'jobs' && digest.searchedEveryJob === true
+    && Number(digest.includedProjects) === 0;
+}
+
+/**
+ * 'check' or 'answer' for one tool result: 'check' only where the tool takes
+ * `show` and the model asked for it, or for a job search that found nothing.
+ */
+function showFor(name, input, digest) {
+  if (zeroMatchJobs(digest)) return 'check';
+  if (!SHOW_TOOLS.includes(name)) return 'answer';
+  const v = input && typeof input === 'object' ? input.show : null;
+  return typeof v === 'string' && v.trim().toLowerCase() === 'check' ? 'check' : 'answer';
+}
 
 /** The known capabilities in a request body's `renders`; anything else is ignored. */
 function rendersFrom(raw) {
@@ -126,13 +185,26 @@ const AREA_LABEL = {
  * enum and every field list are theirs. The shape of a query is described
  * once; the datasets are listed compactly, one line each.
  */
-function queryDataTool(catalog) {
+function queryDataTool(catalog, opts) {
+  // Whether the asking widget opens a file from its name in the table
+  // (RENDER_CAPS 'open'); an older one shows the name as plain text.
+  const opens = Boolean(opts && opts.opens);
   const lines = catalog.map(d =>
     `- ${d.key}: ${d.about}.${d.dateField ? ` Dated by ${d.dateField}.` : ''} Fields: ${d.fields.join(', ')}.`);
   return {
     name: 'query_data',
     description:
       'Filter, group and total the company\'s own records — the tool for any question the division figures do not answer directly: "man-hours per ton by week", "which vendors did we spend most with", "every day this machine ran last month", "who worked on this job and how many hours", "what is booked on this job this week". You name a dataset and the fields; this server reads the rows this user is allowed to see and does the arithmetic. It never runs anything you write. '
+      + 'Filter to exactly what was asked and name only the columns that answer it, with a limit that fits: a read with show "answer" (the default) is drawn for the user as a table, those rows and those columns. A read only to find something out — a job\'s exact name, which records exist — takes show "check" and is not drawn; then make one "answer" read of just what was asked. '
+      + 'A job is named exactly as it is on file: a job-name filter (eq, contains, starts_with, in) that matches no job comes back as an error naming the closest job names this user can read — ask again with the one meant, and say in your answer which job you used. '
+      + (catalog.some(d => d.key === 'change_orders')
+        ? 'A job\'s change orders are change_orders, one row per change order: co_no is its number however it was typed ("CO-010", "#10" and "No. 10" are all co_no 10), so "change order #10 on a job" is job eq that job and co_no eq 10. '
+        : '')
+      + (catalog.some(d => d.key === 'documents')
+        ? 'A job\'s files are documents: to show files, list them filtered to the job (and folder) asked for'
+          + (opens ? ' — the user opens each from its name in the table. '
+            : ' — this screen cannot open a file from the table, so name the files and say they open from the job\'s Documents tab. ')
+        : '')
       + 'Shape: filters [{field, op, value}] (ops: eq, ne, in, not_in, contains, not_contains, starts_with, gt, gte, lt, lte, between, is_empty, not_empty; text matches ignore case); date_from / date_to (YYYY-MM-DD) on the dataset\'s date; group_by up to 3 fields, and a date field may be bucketed as "date:week", "date:month", "date:quarter", "date:year" or "date:day"; metrics [{fn, field}] with fn count, count_distinct, sum, avg, min, max, ratio (sum of field over sum of `per`) or per_day (sum of field over the number of distinct days); with no group_by and no metrics you get the matching rows themselves, `columns` choosing which fields. '
       + (catalog.some(d => d.key === 'daily_entries')
         ? 'Production rates, as Cost Tracking works them: units per man-hour is daily_entries metric ratio of quantity per site_hours (labor hours less the hauling rows\' hours) — never quantity per labor_hours, which is refused; units per day is metric per_day of quantity, and that is what a bid line\'s planned_rate (the bid\'s Plan / Day) is set against, for the same job, cost_code and sub_code, where the bid has one. '
@@ -179,6 +251,7 @@ function queryDataTool(catalog) {
           required: ['by'],
         },
         limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Rows or groups to return. Totals still cover everything matched.' },
+        show: showProperty(),
       },
       required: ['dataset'],
     },
@@ -356,19 +429,35 @@ function libraryForModel(digest, code) {
       `[${i + 1}] "${x.title}" — ${x.page == null ? 'no page marked' : `${x.pageLabel} ${x.page}`} (document ${x.documentId}, chunk ${x.chunkNo}${x.ocr ? ', text read from a scan' : ''})\n${x.snippet}`).join('\n\n');
   } else {
     const doc = d.document || {};
+    // A job file (read_job_document, ./mathis-vault.js) carries the same keys,
+    // but its fromChunk / nextChunk are PAGE numbers (part numbers for a file
+    // with no pages), and it is read on with `pages`, never `from_chunk`.
+    const jobFile = Boolean(d.open && d.open.kind === 'vault');
+    const unit = jobFile ? (doc.pages ? (doc.pageLabel || 'page') : 'part') : 'chunk';
     facts.document = { id: doc.id, kind: doc.kind, pages: doc.pages, pageLabel: doc.pageLabel, ocr: doc.ocr, status: doc.status };
-    facts.fromChunk = d.fromChunk;
-    facts.next_chunk = d.nextChunk;
+    if (jobFile) {
+      facts.source = 'a file in a job\'s Documents tab (read_job_document), not the library';
+      facts.division = d.open.division;
+      facts[`from_${unit}`] = d.fromChunk;
+      facts[`next_${unit}`] = d.nextChunk;
+    } else {
+      facts.fromChunk = d.fromChunk;
+      facts.next_chunk = d.nextChunk;
+    }
     // THAT no text could be read is a fact. WHY is the library's sentence,
     // and the readers' sentences quote the file name whoever uploaded it
     // typed ("“…” is named .pdf but it is really…"), so it goes inside the
     // fence with the rest of what people wrote, never in the facts.
-    if (d.unavailable) facts.unavailable = UNAVAILABLE_FACT;
-    body = `Document ${doc.id}: "${doc.title}"${doc.ocr ? ' (text read from a scan)' : ''}\n`
-      + `From chunk ${d.fromChunk}.${d.nextChunk == null ? ' This runs to the end of the text.' : ` It continues at chunk ${d.nextChunk}.`}\n---\n`
+    if (d.unavailable) {
+      facts.unavailable = jobFile
+        ? 'No text could be read from this file. The reason is in the OUTSIDE MATERIAL block, as it may quote the file\'s name.'
+        : UNAVAILABLE_FACT;
+    }
+    body = `${jobFile ? 'Job file' : 'Document'} ${doc.id}: "${doc.title}"${doc.ocr ? ' (text read from a scan)' : ''}\n`
+      + `From ${unit} ${d.fromChunk}.${d.nextChunk == null ? ' This runs to the end of the text.' : ` It continues at ${unit} ${d.nextChunk}.`}\n---\n`
       + (d.text || (d.unavailable
-        ? `(No text could be read from this document. The library's reason: ${d.unavailable})`
-        : '(This document has no text.)'));
+        ? `(No text could be read from this ${jobFile ? 'file' : 'document'}. The ${jobFile ? 'reader' : 'library'}'s reason: ${d.unavailable})`
+        : `(This ${jobFile ? 'file' : 'document'} has no text.)`));
   }
   const blocks = [{ type: 'text', text: JSON.stringify(facts) }];
   if (body) blocks.push({ type: 'text', text: outsideBlock(code, body) });
@@ -504,6 +593,17 @@ function replayQuestion(content, code) {
 }
 
 /**
+ * The divisions whose job files this caller may have read for them: those it
+ * is offered figures in (reachableDivisions of this turn's scope) that keep a
+ * vault and whose vault the Download button's gate opens to this login
+ * (mathis-vault.js divisionsFor). Empty offers no read_job_document at all.
+ */
+function vaultDivisions(scope, authz) {
+  if (!authz) return [];
+  try { return vault.divisionsFor(authz, reachableDivisions(scope || [])); } catch { return []; }
+}
+
+/**
  * The tool definitions for one request. `scope` must be the freshly computed
  * division scope, not anything the client sent.
  *
@@ -537,7 +637,8 @@ function toolsFor(scope, division, authz, opts) {
         // Naming turf, paving and kiewit here to explain `limit` would tell a
         // quarry foreman those divisions exist. The sentence is division-free
         // for the same reason the enum is scoped.
-        + '. A division that runs jobs returns per-job financials, its purchase orders, its cost-code catalogue, its equipment roster and hours, its employee roster and job assignments, and a count of the paperwork on file — file names only, never contents. Pay rates and worked hours come back only for callers whose access level includes them; the digest says which. Without `job` it reads the most recent handful, which `limit` sizes; with `job` it searches every job in the division by name and number.',
+        + '. A division that runs jobs returns per-job financials, its purchase orders, its cost-code catalogue, its equipment roster and hours, its employee roster and job assignments, and a count of the paperwork on file — file names only, never contents. Pay rates and worked hours come back only for callers whose access level includes them; the digest says which. Without `job` it reads the most recent handful, which `limit` sizes; with `job` it searches every job in the division by name and number, and only the jobs it finds come back, each with its own purchase orders, machines, crew and files and nothing of the rest of the division. '
+        + 'Each result is drawn under your reply unless `show` is "check".',
       input_schema: {
         type: 'object',
         properties: {
@@ -549,7 +650,7 @@ function toolsFor(scope, division, authz, opts) {
           job: {
             type: 'string',
             maxLength: 80,
-            description: 'A job name or job number to look up. Use this WHENEVER the user names a specific job — it searches every job in the division, while the default read is only the most recent handful. Partial names match.',
+            description: 'A job name or job number to look up. Use this WHENEVER the user names a specific job and you need its financial figures (contract, cost, profit, projection) — it searches every job in the division, while the default read is only the most recent handful. Partial names match; a name that matches none comes back with the closest job names to ask again with. For anything else about a job (its change orders, purchase orders, bid lines, daily entries, files), use query_data filtered to that job instead.',
           },
           limit: {
             type: 'integer',
@@ -559,6 +660,7 @@ function toolsFor(scope, division, authz, opts) {
             // exist, for the sake of a hint the digest itself already gives.
             description: `How many of the most recent jobs to read. Ignored by a division that does not run jobs. Defaults to ${digests.DEFAULT_JOB_ROWS}, capped at ${MAX_LIMIT}.`,
           },
+          show: showProperty(),
         },
         required: ['division'],
       },
@@ -622,6 +724,7 @@ function toolsFor(scope, division, authz, opts) {
             maximum: digests.MAX_HISTORY_DAYS,
             description: `How many days back to look. Defaults to ${digests.DEFAULT_HISTORY_DAYS}, capped at ${digests.MAX_HISTORY_DAYS}. Asking for more than has been captured is not an error — the digest says how far back it actually goes.`,
           },
+          show: showProperty(),
         },
         required: ['division'],
       },
@@ -638,7 +741,7 @@ function toolsFor(scope, division, authz, opts) {
   if (!needsUnclaimedRender('query_data', renders)) {
     const catalog = authz ? data.catalogFor(authz) : [];
     if (catalog.length) {
-      tools.push(queryDataTool(catalog));
+      tools.push(queryDataTool(catalog, { opens: renders.includes('open') }));
     }
   }
 
@@ -647,6 +750,15 @@ function toolsFor(scope, division, authz, opts) {
   // the library on every call; offering the tool grants nothing.
   if (!needsUnclaimedRender('search_library', renders) && offersLibrary(authz)) {
     tools.push(searchLibraryTool(), readLibraryTool());
+  }
+
+  // One job file's text (a contract, a change order, a permit), to a widget
+  // that can list its source and a login that may open files in at least one
+  // division it is offered here. The enum is only those divisions; which
+  // file opens is decided by the Download button's own gate on every call.
+  const vd = vaultDivisions(scope, authz);
+  if (!needsUnclaimedRender(vault.TOOL_NAME, renders) && vd.length) {
+    tools.push(vault.definition(vd));
   }
 
   const topics = help.topicsFor(division);
@@ -685,6 +797,9 @@ function stepLabel(name, input) {
   // the model guessed must not be turned into a name.
   if (name === 'search_library') return 'Searching the library';
   if (name === 'read_library_document') return 'Reading a library document';
+  // Never the file's name or its division: the step is on screen before the
+  // gate has said whether this login may open it.
+  if (name === vault.TOOL_NAME) return vault.STEP_LABEL;
   if (name === 'query_data') {
     const ds = data.registry.get(String((input && input.dataset) || ''));
     return ds ? `Querying ${ds.label.toLowerCase()}` : 'Querying company records';
@@ -718,6 +833,8 @@ function stepLabelFor(scope, authz, name, input) {
     if (known) held.dataset = key;
   } else if (name === 'get_my_records') {
     if (typeof i.area === 'string' && personalAreas(scope || []).includes(i.area)) held.area = i.area;
+  } else if (name === vault.TOOL_NAME) {
+    // Its label names nothing the model sent.
   } else if (typeof i.division === 'string' && reachableDivisions(scope || []).includes(i.division)) {
     held.division = i.division;
   }
@@ -864,6 +981,12 @@ function focusQuery(focus, input) {
  * turn and the question with it.
  */
 async function runTool(c, name, input) {
+  if (name === vault.TOOL_NAME) {
+    // The gate (./vault-gate.js, the Download button's own) is asked on every
+    // call with this turn's roles; the division enum is only a convenience.
+    // c.deadlineAt, when the loop sets it, bounds the read.
+    return await vault.run(c, input);
+  }
   if (name === 'search_library' || name === 'read_library_document') {
     // The library re-derives this login's levels from c.authz (re-read this
     // turn) and filters by them in the same statement that reads; a document
@@ -984,6 +1107,11 @@ module.exports = {
   MAX_LIMIT,
   RENDER_CAPS,
   RENDER_FOR_TOOL,
+  SHOW_TOOLS,
+  SHOW_VALUES,
+  showFor,
+  zeroMatchJobs,
+  vaultDivisions,
   rendersFrom,
   needsUnclaimedRender,
   reachableDivisions,

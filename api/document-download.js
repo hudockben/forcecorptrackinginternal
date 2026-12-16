@@ -18,14 +18,10 @@
  * has no idea who is asking, so the check has to live here.
  */
 const { neon } = require('@neondatabase/serverless');
-const {
-  requireAuth,
-  capabilities,
-  normalizeDivision,
-  hasDivisionAccess,
-  canAccessPODivision,
-} = require('./lib/auth');
-const { resolvePODocScope } = require('./lib/po-sync');
+const { requireAuth, normalizeDivision } = require('./lib/auth');
+// Who may open which file: one rule, shared with Mathis's reader
+// (api/lib/mathis-vault.js), so the two can never disagree.
+const vaultGate           = require('./lib/vault-gate');
 const storage             = require('./lib/storage');
 
 const DOWNLOAD_WINDOW_SECONDS = 300; // 5 minutes
@@ -57,52 +53,20 @@ module.exports = async (req, res) => {
 
   const sql = neon(process.env.DATABASE_URL);
 
-  // The two-stage check /api/documents applies. Central purchasing must be able
-  // to open the receipt it attached to one of its own orders in this division,
-  // and nothing else here — so under the carve-out the document has to be
-  // linked to the order the request names.
-  let poScope = null;
-  if (!hasDivisionAccess(payload, division)) {
-    poScope = await resolvePODocScope(sql, {
-      payload, division, companyCode, poId: req.query.poId || null,
-      canAccessPODivision,
-    });
-    if (!poScope) return res.status(403).json({ error: 'You do not have access to this division' });
-
-    const linked = await sql`
-      SELECT 1 FROM document_links
-      WHERE document_id = ${id} AND company_code = ${companyCode}
-        AND link_type = 'po' AND target_id = ${poScope.poId}
-      LIMIT 1
-    `;
-    // Same 404 an id that does not exist gets — a caller learns nothing about
-    // documents belonging to orders it has no business in.
-    if (!linked.length) return res.status(404).json({ error: 'Document not found' });
-  }
+  // The two-stage check /api/documents applies, then the document itself —
+  // both in ./lib/vault-gate.js, which says why each refusal reads as it does.
+  // The division stage stays outside the try below and the document stage
+  // inside it, as they always were.
+  const scope = await vaultGate.divisionGate(sql, payload, {
+    division, companyCode, id, poId: req.query.poId || null,
+  });
+  if (!scope.ok) return res.status(scope.status).json({ error: scope.error });
+  const { poScope } = scope;
 
   try {
-    // company_code AND division both in the WHERE clause: a turf user asking
-    // for a paving document gets the same 404 as one asking for a document
-    // that does not exist, which is the point.
-    const rows = await sql`
-      SELECT id, filename, content_type, storage_key, deleted_at
-      FROM   project_documents
-      WHERE  id = ${id} AND company_code = ${companyCode} AND division = ${division}
-    `;
-    if (!rows.length) return res.status(404).json({ error: 'Document not found' });
-
-    const doc = rows[0];
-    // Deleted documents stay readable so an admin can confirm what they are
-    // about to lose before the purge, but only an admin may look.
-    //
-    // The level has to come from capabilities(payload, division), not from
-    // payload.role: login.js sets payload.role from the caller's TURF role for
-    // tracker.html's benefit, so testing it here read the wrong division's role
-    // in both directions — it let a turf admin read documents deleted in
-    // paving, and it refused a real paving admin their own deleted file.
-    if (doc.deleted_at && (poScope || !capabilities(payload, division).canDelete)) {
-      return res.status(404).json({ error: 'Document not found' });
-    }
+    const found = await vaultGate.findDocument(sql, payload, { id, companyCode, division, poScope });
+    if (!found.ok) return res.status(found.status).json({ error: found.error });
+    const doc = found.doc;
 
     const inline = Boolean(req.query.inline) && INLINE_SAFE.has(doc.content_type);
     // contentType pins what the store serves. Without it the object replays

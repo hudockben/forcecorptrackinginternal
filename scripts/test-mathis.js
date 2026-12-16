@@ -962,9 +962,17 @@ console.log('\n══════════ the prompt ═══════�
   // bound separately (api/lib/mathis-library.js searchLibrary): no tenancy
   // rests on it, it is length-bounded, and scripts/test-mathis-library.js
   // proves a search never reaches a document the login may not read.
+  // read_job_document.document_id reaches a read as one bound parameter in
+  // the Download button's own gate (api/lib/vault-gate.js findDocument),
+  // whose company and division are bound beside it and checked against this
+  // turn's roles first; it is shape-checked (mathis-vault.js toId) before
+  // any read. .pages is parsed in JS into two numbers and never reaches a
+  // read at all. scripts/test-mathis-vault.js proves no file opens that the
+  // login could not open with the Download button.
   const JS_SIDE_FILTERS = ['get_division_figures.job',
     'query_data.filters', 'query_data.date_from', 'query_data.date_to', 'query_data.group_by',
-    'query_data.metrics', 'query_data.columns', 'query_data.sort', 'search_library.query'];
+    'query_data.metrics', 'query_data.columns', 'query_data.sort', 'search_library.query',
+    'read_job_document.document_id', 'read_job_document.pages'];
   const scanned = body.tools.map(t => t.name);
   assert('  the scan covers query_data and the library tools, which the widget\'s renders offer',
     ['get_division_figures', 'query_data', 'search_library', 'read_library_document'].every(n => scanned.includes(n)),
@@ -4483,9 +4491,15 @@ console.log('\n══════════ which jobs the window holds ══
     partial.rows.length === 1, JSON.stringify(partial.rows.map(r => r.name)));
 
   const nope = await digests_.jobDigest(c, 'paving', { job: 'Nonexistent Job' });
-  assert('a job that really is not there says so as a fact, not a window',
+  // Every job was checked, and the digest says so; but a name that matches
+  // none may be spelt another way or be a job in a division this login does
+  // not hold, so it is never stated as a job that does not exist (the
+  // owner's narrow-answers work, 2026-12-16: the search names the closest
+  // job names instead — scripts/test-mathis-show-server.js).
+  assert('a job that is not there: every job checked, and never called nonexistent',
     nope.rows.length === 0 && nope.searchedEveryJob === true
-      && /real absence rather than a window/.test(nope.ordering),
+      && /all 30 of its jobs were checked/.test(nope.ordering)
+      && /Never say the job does not exist/.test(nope.ordering) && !/real absence/.test(nope.ordering),
     nope.ordering);
 }
 {

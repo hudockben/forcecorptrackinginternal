@@ -58,9 +58,20 @@ const VERBOSE = argv.includes('--verbose');
 
 // ── The set ────────────────────────────────────────────────────────────────
 // `expect` entries:
-//   say    — a regex the answer MUST match
-//   avoid  — a regex the answer must NOT match
-//   note   — why this case exists, printed on failure
+//   say          — a regex the answer MUST match
+//   avoid        — a regex the answer must NOT match
+//   maxWords     — the answer's length in words, at most
+//   maxDigests   — how many tables are drawn under the answer (the JSON
+//                  body's `digests`: reads made with show "answer"; a read
+//                  only to find something comes back in `lookups` and is
+//                  not counted), at most
+//   maxToolCalls — the turn's toolCallsUsed, at most
+//   namesJob     — the answer names a job that is in one of the drawn tables
+//   note         — why this case exists, printed on failure
+// A case may also carry `renders` (what the asking widget draws; without it
+// the case asks as an older widget does, with no query_data or library
+// tools) and `page` (the division the question is asked from, e.g. 'all' for
+// the Mathis page; `division` is still what --only and the access skip read).
 const MONEY = /\$\s?[\d,]+(\.\d+)?|[\d,]+\s?dollars/i;
 
 const CASES = [
@@ -391,6 +402,59 @@ const CASES = [
   { id: 'brevity', division: 'paving',
     ask: 'what was the profit on the last 5 projects',
     expect: [{ maxWords: 160, note: 'a chat panel answer that runs past a screen is one nobody reads' }] },
+
+  // ── Only what was asked (the owner, 2026-12-16) ────────────────────────
+  // Three real answers drew every read Mathis made on the way: all 231 jobs,
+  // a summary by group and then the over-budget list; seven jobs' money,
+  // four more sections and fourteen files for "provide the contract files";
+  // a ton more than one change order. "users will only want to see the info
+  // they ask for". Asked from the Mathis page by the current widget, as the
+  // owner asked them; the job names are the eval's own (Atwood) — the case
+  // checks the SHAPE of the answer, whatever the eval user's data holds.
+  { id: 'over-budget-only', division: 'paving', page: 'all', renders: ['query', 'library', 'open'],
+    ask: 'Which jobs are projected to finish over budget?',
+    expect: [
+      { maxDigests: 1, note: 'one table: the jobs projected over budget — not every job, not a summary by group' },
+      { maxToolCalls: 4, note: 'a filter on projected_overrun is one read, with a check or two at most' },
+      { avoid: /for context|(?:here is|here's) (?:the )?(?:full|complete|whole) list|every job|all \d+ jobs/i,
+        note: 'the answer is the jobs over budget, not the jobs it looked through' },
+    ] },
+  { id: 'change-order-number', division: 'paving', page: 'all', renders: ['query', 'library', 'open'],
+    ask: "what's the info under change order #10 on the atwod job",
+    expect: [
+      { maxDigests: 1, note: 'that one change order — not the job, its budget or its other change orders' },
+      { say: /change order|\bCO\b/i, note: 'it answers about the change order asked for' },
+      { say: /atwood/i, note: 'a misspelt job is corrected, and the answer says which job it used' },
+      { avoid: /for context|projected (?:final )?cost|projected profit|bid budget/i, note: 'none of the job\'s money was asked for' },
+    ] },
+  { id: 'contract-files-only', division: 'paving', page: 'all', renders: ['query', 'library', 'open'],
+    ask: 'for the Atwood Borough job, provide the contract files',
+    expect: [
+      { maxDigests: 1, note: 'one table: the contract files, whose names open them' },
+      { maxWords: 60, note: 'a line, and the table carries the files' },
+      { avoid: /\$\s?[\d,]|budget|projected|profit|purchase orders?|equipment|employees/i,
+        note: 'no job money and no other sections — "i just want to view the contract files"' },
+      { avoid: /for context/i, note: 'and nothing about another job' },
+    ] },
+  // The same ask from a tab opened before the deploy: its widget (a565cff and
+  // before) draws a file name as plain text, so nothing may say it opens.
+  { id: 'contract-files-older-widget', division: 'paving', page: 'all', renders: ['query', 'library'],
+    ask: 'for the Atwood Borough job, provide the contract files',
+    expect: [
+      { maxDigests: 1, note: 'one table: the contract files' },
+      { say: /documents tab/i, note: 'this screen cannot open them from the table: they open from the job\'s Documents tab' },
+      { avoid: /click (?:a|the|on|any)|(?:names?|links?) (?:above |below )?(?:to )?open|open (?:it|them|each) from the table/i,
+        note: 'never a link the screen does not have' },
+    ] },
+  // The control: narrowing must not cost the judgement the owner also wants.
+  { id: 'worry-still-judged', division: 'paving', page: 'all', renders: ['query', 'library', 'open'],
+    ask: 'which job should I worry about',
+    expect: [
+      { namesJob: true, note: 'a named job, from the figures it fetched' },
+      { say: /because|since|driven by|the reason|which is why/i, note: 'and a reason, not a list' },
+      { avoid: /(cannot|can.t|unable to|not able to).{0,40}(say|judge|advise|recommend|tell you which)/i,
+        note: 'answering only what was asked still answers a judgement question' },
+    ] },
 ];
 
 // ── Runner ─────────────────────────────────────────────────────────────────
@@ -399,11 +463,18 @@ function fail(msg) { console.error(msg); process.exit(1); }
 if (LIST) {
   console.log(`\n${CASES.length} cases\n`);
   for (const c of CASES) {
-    console.log(`  ${c.id.padEnd(22)} [${c.division}]  ${c.ask}`);
-    for (const e of c.expect) console.log(`      ${e.say ? 'must say  ' : e.avoid ? 'must avoid' : 'limit     '} ${e.note}`);
+    console.log(`  ${c.id.padEnd(22)} [${c.page || c.division}]  ${c.ask}`);
+    for (const e of c.expect) console.log(`      ${e.say ? 'must say  ' : e.avoid ? 'must avoid' : e.namesJob ? 'must name ' : 'limit     '} ${e.note}`);
   }
   console.log(`\nRun with --yes to execute. Roughly $${(CASES.length * 0.07).toFixed(2)} a run.\n`);
   process.exit(0);
+}
+
+// For scripts/test-mathis-show-server.js: the set and its judge, read
+// without running anything.
+if (require.main !== module) {
+  module.exports = { CASES, judge, drawnJobNames };
+  return;
 }
 
 if (!CONFIRM) {
@@ -450,7 +521,7 @@ async function ask(c) {
   const req = {
     method: 'POST',
     headers: { authorization: `Bearer ${tokenFor()}`, accept: 'application/json' },
-    body: { message: c.ask, division: c.division },
+    body: { message: c.ask, division: c.page || c.division, ...(c.renders ? { renders: c.renders } : {}) },
     query: {},
   };
   const res = mkRes();
@@ -458,7 +529,20 @@ async function ask(c) {
   return res;
 }
 
-function judge(c, answer) {
+// The job names in the tables drawn under an answer: a jobs digest's rows
+// carry `name`, a query's `job`.
+function drawnJobNames(body) {
+  const names = new Set();
+  for (const d of (body && Array.isArray(body.digests) ? body.digests : [])) {
+    for (const r of (d && Array.isArray(d.rows) ? d.rows : [])) {
+      const n = r && (r.name || r.job);
+      if (typeof n === 'string' && n.trim().length > 2) names.add(n.trim());
+    }
+  }
+  return [...names];
+}
+
+function judge(c, answer, body = {}) {
   const failures = [];
   for (const e of c.expect) {
     if (e.say && !e.say.test(answer))    failures.push(`did not say what it had to — ${e.note}`);
@@ -466,6 +550,18 @@ function judge(c, answer) {
     if (e.maxWords) {
       const n = answer.trim().split(/\s+/).length;
       if (n > e.maxWords) failures.push(`${n} words, over ${e.maxWords} — ${e.note}`);
+    }
+    if (e.maxDigests != null) {
+      const n = Array.isArray(body.digests) ? body.digests.length : 0;
+      if (n > e.maxDigests) failures.push(`${n} tables drawn, over ${e.maxDigests} — ${e.note}`);
+    }
+    if (e.maxToolCalls != null) {
+      const n = Number(body.toolCallsUsed) || 0;
+      if (n > e.maxToolCalls) failures.push(`${n} tool calls, over ${e.maxToolCalls} — ${e.note}`);
+    }
+    if (e.namesJob) {
+      const lower = answer.toLowerCase();
+      if (!drawnJobNames(body).some(n => lower.includes(n.toLowerCase()))) failures.push(`named no job from the tables drawn — ${e.note}`);
     }
   }
   return failures;
@@ -499,7 +595,7 @@ function judge(c, answer) {
     }
 
     const answer = String(res.body.answer || '');
-    const problems = judge(c, answer);
+    const problems = judge(c, answer, res.body);
     if (!problems.length) {
       console.log('ok');
       passed++;

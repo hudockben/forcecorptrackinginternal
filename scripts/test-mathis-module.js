@@ -866,9 +866,10 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // REGRESSION (neuron map, 2026-12-16). The scope row by the prompt and the
   // focus sent with each question are m4's (setFocus); a browser holding m3
   // under its old URL would show the map with no way to narrow a question.
-  // m4 still has the library, so this pin covers lane L's too.
-  assert('the page loads the widget that has the library and the scope row in it, by its own URL (v=m4)',
-    /<script src="mathis\.js\?v=m4" defer><\/script>/.test(pageHtml)
+  // m4 still has the library, so this pin covers lane L's too. m5 (only
+  // what was asked on screen) keeps both.
+  assert('the page loads the widget that has the library and the scope row in it, by its own URL (v=m5)',
+    /<script src="mathis\.js\?v=m5" defer><\/script>/.test(pageHtml)
       && /library: \{/.test(widget) && /setFocus: function/.test(widget));
   assert('the page script never writes markup: every name and title goes in as text',
     !/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(pageScript));

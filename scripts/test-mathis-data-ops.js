@@ -778,6 +778,29 @@ console.log('\nreview fixes');
   assert('the purchase-order limits name no division', !/\bQuarry\b|\bTurf\b|\bPaving\b|Kiewit|Mansio/.test(text), (/\bQuarry\b|\bTurf\b|\bPaving\b/.exec(text) || [])[0]);
 }
 
+{
+  // A mistyped job is said, with the job it may mean, from the job lists the
+  // read already made for this login (engine.js jobNameCorrection).
+  const typo = await run(who({ turf: 'level1' }), { dataset: 'purchase_orders', filters: [{ field: 'job', op: 'eq', value: 'hempfeild baseball' }] });
+  assert('a mistyped job on the purchase orders is an error naming the job it may mean',
+    !!typo.error && /^No job matches "hempfeild baseball"\. The closest job names this user can read: "Hempfield Baseball"\. Ask again with job eq/.test(typo.error),
+    typo.error || show(typo.digest && typo.digest.rows));
+  const del = await run(PLATFORM, { dataset: 'po_deliveries', filters: [{ field: 'job', op: 'contains', value: 'rout 30 overlay' }] });
+  assert('  on the deliveries too', !!del.error && /"Route 30 Overlay"/.test(del.error), del.error || show(del.digest && del.digest.rows));
+  const trk = await run(PLATFORM, { dataset: 'job_trucks', filters: [{ field: 'job', op: 'eq', value: 'hempfeild lot a' }] });
+  assert('  and the jobs\' trucking', !!trk.error && /"Hempfield Lot A"/.test(trk.error), trk.error || show(trk.digest && trk.digest.rows));
+  const p2 = await run(who({ turf: 'level1' }), { dataset: 'purchase_orders', filters: [{ field: 'job', op: 'eq', value: 'hempfeild lot a' }] });
+  assert('  never offering a job of a division the login does not hold',
+    !!p2.digest && p2.digest.rows.length === 0 && !/Lot A/.test(show(p2)), p2.error || show(p2.digest && p2.digest.rows));
+  jobListFails = true;
+  const down = await run(who({ turf: 'level1' }), { dataset: 'purchase_orders', filters: [{ field: 'job', op: 'eq', value: 'hempfeild baseball' }] });
+  jobListFails = false;
+  assert('  and not when the job lists could not be read: no list, no correction',
+    !!down.digest && down.digest.rows.length === 0 && !down.error, down.error);
+  const ts = registry.get('timesheets');
+  assert('timesheets\' job (the label picked when filing) is marked a job name', ts.fields.job.jobName === true);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
 

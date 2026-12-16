@@ -152,6 +152,19 @@ async function jobNames(c, divisions) {
   return out;
 }
 
+/**
+ * The name of every job on the job lists jobNames read for `divisions`, for
+ * the engine's job-name check — or null where a list could not be read, so
+ * no job is ever called mistyped for want of its list.
+ */
+function listedJobNames(names, divisions) {
+  const wanted = divisions.filter(d => auth.PO_JOB_DIVISIONS.includes(d));
+  if (wanted.some(d => !names.has(d))) return null;
+  const out = [];
+  for (const d of wanted) for (const v of names.get(d).values()) out.push(v.job);
+  return out;
+}
+
 function jobOf(names, d, projectId) {
   const id = str(projectId);
   if (!id) return { job: null, job_number: null, job_id: null };
@@ -325,7 +338,7 @@ const purchaseOrders = {
     title:        { type: 'text',  need: 'sales', label: 'Title' },
     supplier:     { type: 'text',  need: 'sales', label: 'Supplier' },
     status:       { type: 'text',  need: 'sales', label: 'Status' },
-    job:          { type: 'text',  need: 'sales', label: 'Job' },
+    job:          { type: 'text',  need: 'sales', label: 'Job', jobName: true },
     job_number:   { type: 'text',  need: 'sales', label: 'Job #' },
     job_id:       { type: 'text',  need: 'sales', label: 'Job id' },
     cost_code:    { type: 'text',  need: 'sales', label: 'Cost code' },
@@ -392,7 +405,7 @@ const purchaseOrders = {
     }
     const cut = capByDate(rows, BLOB_ROW_CAP, 'date');
     rows = cut.rows;
-    return { rows, unreadable, capped: capped || cut.capped };
+    return { rows, unreadable, capped: capped || cut.capped, jobNames: listedJobNames(names, scope.divisions) };
   },
 };
 
@@ -413,7 +426,7 @@ const poDeliveries = {
     title:          { type: 'text',  need: 'sales', label: 'PO title' },
     supplier:       { type: 'text',  need: 'sales', label: 'Supplier' },
     order_status:   { type: 'text',  need: 'sales', label: 'PO status' },
-    job:            { type: 'text',  need: 'sales', label: 'Job' },
+    job:            { type: 'text',  need: 'sales', label: 'Job', jobName: true },
     job_number:     { type: 'text',  need: 'sales', label: 'Job #' },
     job_id:         { type: 'text',  need: 'sales', label: 'Job id' },
     cost_code:      { type: 'text',  need: 'sales', label: 'Cost code' },
@@ -470,7 +483,7 @@ const poDeliveries = {
     }
     const cut = capByDate(rows, BLOB_ROW_CAP, 'date');
     rows = cut.rows;
-    return { rows, unreadable, capped: capped || cut.capped };
+    return { rows, unreadable, capped: capped || cut.capped, jobNames: listedJobNames(names, scope.divisions) };
   },
 };
 
@@ -514,7 +527,7 @@ const jobTrucking = {
     date:       { type: 'date',   need: 'sales', label: 'Date' },
     division:   { type: 'text',   need: 'sales', label: 'Division' },
     tr_number:  { type: 'text',   need: 'sales', label: 'TR #' },
-    job:        { type: 'text',   need: 'sales', label: 'Job' },
+    job:        { type: 'text',   need: 'sales', label: 'Job', jobName: true },
     job_number: { type: 'text',   need: 'sales', label: 'Job #' },
     job_id:     { type: 'text',   need: 'sales', label: 'Job id' },
     cost_code:  { type: 'text',   need: 'sales', label: 'Cost code' },
@@ -582,7 +595,7 @@ const jobTrucking = {
     }
     const cut = capByDate(rows, BLOB_ROW_CAP, 'date');
     rows = cut.rows;
-    return { rows, unreadable, capped: capped || cut.capped };
+    return { rows, unreadable, capped: capped || cut.capped, jobNames: listedJobNames(names, scope.divisions) };
   },
 };
 
@@ -877,7 +890,7 @@ const timesheets = {
     entry_type:    { type: 'text',   label: 'Entry type' },
     status:        { type: 'text',   label: 'Status' },
     division:      { type: 'text',   label: 'Division' },
-    job:           { type: 'text',   label: 'Job' },
+    job:           { type: 'text',   label: 'Job', jobName: true },
     start_time:    { type: 'text',   label: 'Start' },
     end_time:      { type: 'text',   label: 'End' },
     work_hours:    { type: 'number', label: 'Work hours' },

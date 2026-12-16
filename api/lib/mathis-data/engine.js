@@ -53,11 +53,33 @@
  *   THE OFFICE'S DAY. "Today" and the day of a timestamp are the office's
  *   (America/New_York), never the server's UTC day, which turns over at
  *   7 pm Eastern.
+ *
+ *   A MISTYPED JOB IS SAID, NOT GUESSED. Text filters stay exact. When a
+ *   filter on a job's name (a field marked `jobName`) finds no job and the
+ *   query comes back empty, the model is told which names it could have meant
+ *   — taken only from what this query already read for this caller: its rows
+ *   and the job lists its loader read (`jobNames`) (./fuzzy.js) — and asks
+ *   again with the one it means, saying so. It never silently answers about a
+ *   different job, and a name it may not read is never offered. A dataset
+ *   whose loader reads no job list (a job typed as free text) is never
+ *   corrected: with no list, a real job with no rows cannot be told from a
+ *   misspelt one. Nor is a query that left out a division this login holds
+ *   (its level or tabs, or the dataset's floor): the job may be that
+ *   division's, and the empty answer names the division and why.
+ *
+ *   A FILE IS A LINK, NEVER ITS KEY IN A COLUMN. A dataset that lists files
+ *   may declare `link` ({ column, of(row) }): a plain list of its rows then
+ *   carries `links`, parallel to `rows`, each null or { kind: 'vault',
+ *   division, id }, and `linkColumn`, the column they belong to. The id is
+ *   never a field, so it is never a column, a filter or a total; the server
+ *   strips `links` from the copy the model reads, and the browser opens a
+ *   file only through the download endpoint, which checks the login again.
  */
 
 const ctx  = require('../mathis-context');
 const auth = require('../auth');
 const officeTime = require('../report-schedule-time');
+const fuzzy = require('./fuzzy');
 
 const { safeText, money } = ctx;
 
@@ -777,6 +799,65 @@ const BASE_LIMITS = [
 // Added only to a digest that carries `notCovered`.
 const NOT_COVERED_LIMIT = '`notCovered` names part of what was asked for that this record does not keep at all (not a failed read): nothing from it is in these figures, so never answer "none" or "nobody" for that part — say the record does not cover it.';
 
+// ── A file's link ─────────────────────────────────────────────────────────
+
+const LINK_KINDS = new Set(['vault']);
+const LINK_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+/**
+ * The link a dataset's `link.of` gives for one loaded row, checked: a known
+ * kind, the row's own division (one this caller was cleared for, since every
+ * other row has been dropped already) and an id of plain characters. Anything
+ * else is no link at all.
+ */
+function cleanLink(ds, raw) {
+  let l;
+  try { l = ds.link.of(raw); } catch { return null; }
+  if (!l || typeof l !== 'object' || !LINK_KINDS.has(l.kind)) return null;
+  const division = String(l.division == null ? '' : l.division);
+  const id = String(l.id == null ? '' : l.id);
+  if (!LINK_ID.test(id)) return null;
+  if (ds.divisions && (!ds.divisions.includes(division) || division !== raw.division)) return null;
+  return { kind: l.kind, division, id };
+}
+
+// ── A job name that matched nothing ───────────────────────────────────────
+
+// The filters that ask for a job BY NAME. A negative one (ne, not_in,
+// not_contains) finding nothing is not a misspelt job.
+const NAME_OPS = new Set(['eq', 'contains', 'starts_with', 'in']);
+
+/**
+ * When a query found nothing, the QueryError that says which job it may have
+ * meant, or null. For each filter on a `jobName` field whose typed name no
+ * job read here carries — neither a row nor a job on the lists the loader
+ * read (`listed`); a name one of them carries is not a typo, and the empty
+ * answer stands — the names among those that come close
+ * (fuzzy.closestNames). Both are only what this query loaded for the
+ * divisions this caller may read, so a job it may not read is never named.
+ * Nothing close is no correction: the empty result stands.
+ */
+function jobNameCorrection(ds, plan, rows, listed = []) {
+  const parts = [];
+  let field = null;
+  for (const f of plan.filters) {
+    const def = ds.fields[f.field];
+    if (!def || def.jobName !== true || def.type !== 'text' || !NAME_OPS.has(f.op)) continue;
+    let names = null;
+    for (const typed of Array.isArray(f.value) ? f.value : [f.value]) {
+      const one = { field: f.field, op: f.op === 'in' ? 'eq' : f.op, value: typed, type: f.type };
+      if (rows.some(r => matches(r, one)) || listed.some(n => matches({ [f.field]: n }, one))) continue;
+      if (!names) names = [...new Set(rows.map(r => r[f.field]).concat(listed).filter(v => v != null && v !== ''))];
+      const close = fuzzy.closestNames(typed, names);
+      if (!close.length) continue;
+      parts.push(`No job matches "${safeText(typed, 120)}". The closest job names this user can read: ${close.map(n => `"${n}"`).join(', ')}.`);
+      if (!field) field = f.field;
+    }
+  }
+  if (!parts.length) return null;
+  return new QueryError(`${parts.join(' ')} Ask again with ${field} eq the name you mean, and say in your answer which job you used.`);
+}
+
 /**
  * Run one query for this caller. Returns { digest } or { error } — the error
  * a sentence addressed to the model, never a thrown exception.
@@ -929,9 +1010,16 @@ async function runQuery(c, registry, input) {
   }
 
   // Shape every row through the field list: types fixed, text made safe.
+  // A file's link is read off the loaded row here, and kept beside the shaped
+  // row rather than in it: nothing outside the field list is ever a column.
+  const linkOf = new WeakMap();
   const rows = rawRows.map(r => {
     const o = {};
     for (const [name, f] of Object.entries(ds.fields)) o[name] = cleanValue(f.type, r[name]);
+    if (ds.link) {
+      const l = cleanLink(ds, r);
+      if (l) linkOf.set(o, l);
+    }
     return o;
   });
 
@@ -944,7 +1032,28 @@ async function runQuery(c, registry, input) {
   };
   const filtered = rows.filter(r => inWindow(r) && plan.filters.every(f => matches(r, f)));
 
+  // Nothing matched, and a job name was asked for that no job read here
+  // carries: say which names come close, so the next call names the job
+  // meant, rather than answer "none" about a job that exists under its real
+  // spelling. Only where the loader read the job lists of the divisions it
+  // was cleared for and hands their names back (`jobNames`): rows alone hold
+  // only the jobs that have something here, and a real job with nothing on
+  // it must get the empty answer, not "no job matches" and another job's
+  // name. Not where part of the read failed or stopped at its ceiling
+  // either — the job may be in what was not read. Nor where a division this
+  // login holds was left out of the query (its level or tabs do not reach a
+  // field asked for, or it is held below the dataset's floor): the job may be
+  // that division's, and the answer is the empty digest naming it as left
+  // out, with its reason — never another division's job of a like name.
+  const listedJobs = loaded && Array.isArray(loaded.jobNames)
+    ? loaded.jobNames.map(n => cleanValue('text', n)).filter(Boolean) : null;
+  if (!filtered.length && listedJobs && !unreadable.length && !loadCapped && !excluded.length) {
+    const fix = jobNameCorrection(ds, plan, rows, listedJobs);
+    if (fix) return { error: fix.message };
+  }
+
   let columns, outRows, truncated, groupCount = null, totals = null;
+  let links = null;
   if (plan.grouped) {
     const groups = new Map();
     const all = newAcc();
@@ -993,11 +1102,19 @@ async function runQuery(c, registry, input) {
     }
     truncated = list.length > plan.limit;
     columns = plan.columns.map(k => columnInfo(ds, k));
-    outRows = list.slice(0, plan.limit).map(r => {
+    const shownRows = list.slice(0, plan.limit);
+    outRows = shownRows.map(r => {
       const o = {};
       plan.columns.forEach(k => { o[k] = r[k]; });
       return o;
     });
+    // Links only on a plain list that shows the column they belong to: a
+    // grouped row is many files, and a link with no column to sit on would
+    // have nowhere to be drawn.
+    if (ds.link && plan.columns.includes(ds.link.column)) {
+      const l = shownRows.map(r => linkOf.get(r) || null);
+      if (l.some(Boolean)) links = l;
+    }
   }
 
   const limits = BASE_LIMITS.concat(notCovered.length ? [NOT_COVERED_LIMIT] : [], ds.limits || []);
@@ -1021,6 +1138,9 @@ async function runQuery(c, registry, input) {
       ...(notCovered.length ? { notCovered } : {}),
       columns,
       rows: outRows,
+      // For the browser only: api/ai/mathis.js strips both from the copy the
+      // model reads.
+      ...(links ? { links, linkColumn: ds.link.column } : {}),
       matchedRows: filtered.length,
       ...(plan.grouped ? { groupCount, totals } : {}),
       shown: outRows.length,
@@ -1104,6 +1224,9 @@ function checkDataset(ds) {
       }
     }
     if (f.additive && (f.noSum || f.noAvg)) throw new Error(`${where}: field ${name} cannot be additive and refuse a total`);
+    if (f.jobName != null && (f.jobName !== true || f.type !== 'text')) {
+      throw new Error(`${where}: field ${name}'s jobName marks a text field that holds a job's name, so it is true on a text field or absent`);
+    }
     if (f.type === 'price' && !f.noSum) {
       throw new Error(`${where}: field ${name} is a per-unit price, so it needs noSum (a total of prices means nothing)`);
     }
@@ -1136,6 +1259,12 @@ function checkDataset(ds) {
   for (const c of ds.defaultColumns || []) {
     if (!ds.fields[c]) throw new Error(`${where}: default column ${c} is not a field`);
   }
+  if (ds.link != null) {
+    const l = ds.link;
+    if (typeof l !== 'object' || typeof l.of !== 'function' || !ds.fields[l.column] || ds.fields[l.column].type !== 'text') {
+      throw new Error(`${where}: link must be { column: a text field, of(row) }`);
+    }
+  }
   return ds;
 }
 
@@ -1148,6 +1277,7 @@ module.exports = {
   MAX_RAW_ROWS,
   BASE_LIMITS,
   QueryError,
+  NAME_OPS,
   FIELD_TYPES,
   NON_ADDITIVE_NAME,
   tierIn,
@@ -1165,6 +1295,7 @@ module.exports = {
   bucketDate,
   cleanValue,
   normalise,
+  jobNameCorrection,
   runQuery,
   describeFor,
   checkDataset,

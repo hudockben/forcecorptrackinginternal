@@ -74,12 +74,64 @@ async function readJobLists(c, divisions) {
   return { lists: out, unreadable };
 }
 
+/**
+ * The name of every job on the lists read, for the engine's job-name check
+ * (engine.js jobNameCorrection): a job that is listed but has no rows here is
+ * a real job with nothing on it, never a mistyped one.
+ */
+function listedNames(lists) {
+  const out = [];
+  for (const list of lists.values()) for (const p of list) out.push(report.projName(p));
+  return out;
+}
+
+/**
+ * A job's contract as its own page reads it. Paving's page quotes the
+ * original contract plus its contract change orders whenever it has any
+ * (paving.html projectContract, which the Executive tiers port as
+ * report.tierContract) — not the cached 'revised-amount', which can fall
+ * behind. The other job pages read the revised amount, the contract amount or
+ * the contract value, as report.projContract does.
+ *
+ * Paving's change orders are counted from the entries that are records — the
+ * ones the change_orders dataset lists (changeOrdersOf) — so one stray null
+ * in the list is skipped rather than throwing inside the jobs read and losing
+ * every division's jobs with it.
+ */
+function contractOf(division, p) {
+  if (division !== 'paving') return jobFin.num(report.projContract(p));
+  const cos = p && p['contract-cos'];
+  const q = Array.isArray(cos) && cos.some(x => !x || typeof x !== 'object')
+    ? Object.assign({}, p, { 'contract-cos': cos.filter(x => x && typeof x === 'object') })
+    : p;
+  return jobFin.num(report.tierContract('paving', q));
+}
+
+/**
+ * A rowsFor row with the page's contract in it, and every figure worked from
+ * the contract — profit, GP earned to date and % complete — worked again from
+ * it, exactly as rowsFor works them. Exported with contractOf, so any other
+ * reader of rowsFor rows (Mathis's division figures) can quote the page's
+ * contract the same way: withContract(row, contractOf(division, job)).
+ */
+function withContract(r, contract) {
+  if (contract === r.contract) return r;
+  const g = report.gpEarnedToDate(contract, r.actual, r.projected);
+  return Object.assign({}, r, {
+    contract,
+    profit: contract ? contract - r.projected : null,
+    gpEarned: g ? g.gp : null,
+    earned: g ? g.earned : 0,
+    pctDone: g ? g.pct : null,
+  });
+}
+
 // ── jobs ───────────────────────────────────────────────────────────────────
 
 const jobs = {
   key: 'jobs',
   label: 'Jobs',
-  about: 'every job on the job divisions\' job lists — identity, people and dates; at level 1 and above the contract, as the Project Dashboard shows it; and at level 3 and admin the bid budget, cost to date, projected final cost, projected profit and margin, GP earned to date and percent complete, exactly as the division pages work them out',
+  about: 'every job on the job divisions\' job lists — identity, people and dates; at level 1 and above the contract, as the Project Dashboard shows it; and at level 3 and admin the bid budget, cost to date, projected final cost, how far it is projected over budget, projected profit and margin, GP earned to date and percent complete, exactly as the division pages work them out',
   divisions: JOB_DIVISIONS,
   divisionLabel,
   minTier: 'sales',
@@ -88,7 +140,7 @@ const jobs = {
   dateField: 'start_date',
   fields: {
     division:     { type: 'text', need: 'sales', label: 'Division' },
-    job:          { type: 'text', need: 'sales', label: 'Job' },
+    job:          { type: 'text', need: 'sales', label: 'Job', jobName: true },
     job_number:   { type: 'text', need: 'sales', label: 'Job #' },
     status:       { type: 'text', need: 'sales', label: 'Status' },
     complete:     { type: 'bool', need: 'sales', label: 'Complete' },
@@ -108,6 +160,9 @@ const jobs = {
     cost_to_date: { type: 'money', need: 'basic', label: 'Cost to date', tabs: MONEY_TABS },
     projected_final_cost: { type: 'money', need: 'basic', label: 'Projected final cost', tabs: MONEY_TABS },
     variance:     { type: 'money', need: 'basic', label: 'Variance (budget − cost)', tabs: MONEY_TABS },
+    // Projected final cost over the bid budget: positive is a job projected
+    // to finish over budget. Null where the job has no budget to be over.
+    projected_overrun: { type: 'money', need: 'basic', label: 'Projected over budget by', tabs: MONEY_TABS },
     projected_profit: { type: 'money', need: 'basic', label: 'Projected profit', tabs: MONEY_TABS },
     projected_margin_pct: { type: 'number', need: 'basic', label: 'Projected margin %', tabs: MONEY_TABS,
       noSum: 'a margin is a percent of each job\'s own contract, so margins of different jobs do not add. A group\'s margin is metric ratio projected_profit per contract (×100); avg is only the plain average of the jobs\' margins, a small job weighing as much as a big one.' },
@@ -119,6 +174,9 @@ const jobs = {
   defaultColumns: ['division', 'job', 'job_number', 'status', 'contract', 'cost_to_date', 'projected_final_cost', 'projected_profit', 'percent_complete'],
   limits: [
     'Projected profit is contract minus PROJECTED FINAL cost, and projected_margin_pct is that over the contract — the pages\' meaning of profit. A job with no contract on file has null profit and margin: unknown, not zero and not a loss.',
+    'contract is the job page\'s own contract figure: where a job carries contract change orders, the original contract plus those change orders.',
+    'bid_budget is null when the job has no priced bid lines (no line with a quantity and a unit cost). Such a job has no budget, so it can be neither over nor under budget: its variance and projected_overrun are null too — never count it as over budget, and never as on budget.',
+    '"Projected to finish over budget" is projected_overrun gt 0 (projected_final_cost above bid_budget); projected_overrun is by how much. "Over budget to date" is variance lt 0 (cost to date above bid_budget). Answer such a question with the jobs that match and the columns that show it — filter for them rather than listing every job.',
     'A bid line settles at its actual cost once it is done — the Schedule tab marks it complete, or every Construction Schedule task on its sub code is Complete — exactly as the division pages project it. If a division\'s schedules could not be read, its jobs are in `unreadable` rather than projected without them.',
     'GP earned to date is the profit the work in place has earned so far (the WIP-schedule figure the pages label GP Earned to Date); it is not contract minus cost to date.',
     'start_date is the date this dataset windows on, so date_from/date_to select jobs by when they START. To total cost booked in a period, query daily_entries for that period instead.',
@@ -156,11 +214,17 @@ const jobs = {
       const div = deps.jobDivision(d);
       const fins = fin ? jobFin.rowsFor(div, projects, fin, false) : null;
       projects.forEach((p, i) => {
-        const r = fins ? fins[i] : null;
-        // Without the financials, the contract as rowsFor reads it
-        // (report.projContract); 0 is a contract not on file, so null.
-        const contractOnly = !r && tier !== 'sales' ? (jobFin.num(report.projContract(p)) || null) : null;
+        const r0 = fins ? fins[i] : null;
+        // The contract as the job's own page reads it (contractOf); 0 is a
+        // contract not on file, so null.
+        const pageContract = contractOf(d, p);
+        const contractOnly = !r0 && tier !== 'sales' ? (pageContract || null) : null;
+        const r = r0 ? withContract(r0, pageContract) : null;
         const contract = r ? r.contract : null;
+        // A job with no priced bid lines has no budget (0 on the page's
+        // total): it is neither over nor under one, so its budget, variance
+        // and overrun are unknown rather than a $0 budget it overran.
+        const budget = r && Number.isFinite(r.bid) && r.bid !== 0 ? r.bid : null;
         rows.push({
           division: d,
           job: report.projName(p),
@@ -181,10 +245,11 @@ const jobs = {
           ...(r ? {
             // A contract of 0 is a contract not on file, as rowsFor reads it.
             contract: contract || null,
-            bid_budget: r.bid,
+            bid_budget: budget,
             cost_to_date: r.actual,
             projected_final_cost: r.projected,
-            variance: r.variance,
+            variance: budget == null ? null : r.variance,
+            projected_overrun: budget == null || r.projected == null ? null : r.projected - budget,
             projected_profit: r.profit,
             projected_margin_pct: r.profit != null && contract ? Math.round((r.profit / contract) * 1000) / 10 : null,
             gp_earned_to_date: r.gpEarned,
@@ -193,7 +258,7 @@ const jobs = {
         });
       });
     }
-    return { rows, unreadable };
+    return { rows, unreadable, jobNames: listedNames(lists) };
   },
 };
 
@@ -221,18 +286,24 @@ function planRateOf(v) {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+/** A keyed figure as a number, or null where none was entered: never 0 for a blank. */
+function numOrNull(v) {
+  if (v == null || v === '') return null;
+  const n = parseFloat(String(v).replace(/[^0-9.\-]/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
+/** A bid line's unit cost, under any of the names the pages have kept it. */
+const lineUnitCost = b => numOrNull(b.unit_cost ?? b.unitCost ?? b.bid_item_cost ?? b.bidItemCost);
+
 function bidLinesOf(p) {
   const items = Array.isArray(p.bidItems) ? p.bidItems : [];
-  const num = v => {
-    if (v == null || v === '') return null;
-    const n = parseFloat(String(v).replace(/[^0-9.\-]/g, ''));
-    return Number.isFinite(n) ? n : null;
-  };
+  const num = numOrNull;
   return items.filter(b => b && typeof b === 'object').map(b => {
     const cos = Array.isArray(b.change_orders) ? b.change_orders : [];
     const coQty = cos.reduce((s, co) => s + (num(co && co.qty_delta) || 0), 0);
     const qty = num(b.quantity);
-    const unitCost = num(b.unit_cost ?? b.unitCost ?? b.bid_item_cost ?? b.bidItemCost);
+    const unitCost = lineUnitCost(b);
     const quantity = qty == null && !coQty ? null : (qty || 0) + coQty;
     return {
       cost_code: str(b.cost_code || b.costCode) || null,
@@ -272,7 +343,7 @@ const bidLines = {
   dateField: 'target_date',
   fields: {
     division:    { type: 'text', label: 'Division' },
-    job:         { type: 'text', label: 'Job' },
+    job:         { type: 'text', label: 'Job', jobName: true },
     job_number:  { type: 'text', label: 'Job #' },
     cost_code:   { type: 'text', label: 'Cost code' },
     sub_code:    { type: 'text', label: 'Sub code' },
@@ -309,7 +380,181 @@ const bidLines = {
         for (const b of bidLinesOf(p)) rows.push({ division: d, job, job_number, ...b });
       }
     }
-    return { rows, unreadable };
+    return { rows, unreadable, jobNames: listedNames(lists) };
+  },
+};
+
+// ── change_orders ──────────────────────────────────────────────────────────
+//
+// Two different things share the name on the job pages (paving.html's own
+// note above contractCOs says so):
+//   • a bid line's change orders — bidItems[i].change_orders[], each
+//     { id, date, qty_delta, note } — move that line's QUANTITY. Every job
+//     division keeps them (tracker.html, paving.html, kiewit-pinetree.html,
+//     kiewit-mansio.html showCOModal / _addCO), listed in the order added;
+//   • a job's contract change orders — p['contract-cos'][], each
+//     { id, date, number, amount, note } — move its CONTRACT. Only Paving's
+//     page keeps them (showContractCOModal / _addContractCO), and only its
+//     contract counts them (report.tierContract).
+// Neither carries a status, an approval or who entered it.
+
+// The divisions whose page keeps contract change orders on a job.
+const CONTRACT_CO_DIVISIONS = new Set(['paving']);
+
+/**
+ * A change order's number, normalised so the ways people write one agree:
+ * "CO-010", "#10", "No. 10", "C.O. 10" and "10" are all "10". It is the first
+ * run of digits without its leading zeros, keeping a ".n" or a single letter
+ * straight after it ("10.1", "10A"). Null where the text carries no digit.
+ */
+function coNumber(v) {
+  const s = str(v);
+  if (!s) return null;
+  const m = /(\d+)(\.\d+|[a-z](?![a-z]))?/i.exec(s);
+  if (!m) return null;
+  return m[1].replace(/^0+(?=\d)/, '') + (m[2] ? m[2].toUpperCase() : '');
+}
+
+// An explicit change-order marker in free text, and the number after it:
+// "CO #10", "CO-010", "C.O. 10", "PCO 3", "Change Order 10", "change order
+// no. 10". A bare "#10" is not one — a note can number anything — and nor
+// is "CO2", which is carbon dioxide. Groups: 1 the marker word, 2 a "#",
+// "no." or "number" after it, 3 a separator, 4 the number.
+const CO_MARKER = /(?:^|[^a-z0-9])(change\s*order|c\s*\.\s*o\s*\.?|p?co(?!2(?![0-9a-z.])))\s*(#|no\b\.?|number\b)?\s*([-:#.])?\s*(\d+(?:\.\d+)?[a-z]?)(?![a-z0-9])/gi;
+
+/**
+ * The change-order number a note names explicitly, normalised; null for none.
+ * "Co" or "co" written as a word is as often a company ("Smith Co. 5 extra
+ * loads", "ABC Co 12 tons"), so it counts only with a "#", "-" or "no."
+ * after it ("co #10", "co-10", "co no. 10"); the capitals "CO 10" and
+ * "PCO 3", "C.O." and "change order" count as they stand. A skipped one does
+ * not hide a real marker later in the note.
+ */
+function coMarkerIn(text) {
+  for (const m of str(text).matchAll(CO_MARKER)) {
+    const word = m[1];
+    if (/^p?co$/i.test(word) && word !== word.toUpperCase() && !m[2] && m[3] !== '-' && m[3] !== '#') continue;
+    return coNumber(m[4]);
+  }
+  return null;
+}
+
+/**
+ * Every change order on one job, as its page lists them: the contract change
+ * orders (where the division keeps them) in their list's order, then each
+ * bid line's quantity change orders in the order the lines and their lists
+ * have them. `seq` is the place in its own list, 1 first.
+ */
+function changeOrdersOf(division, p) {
+  const out = [];
+  const isObj = x => x && typeof x === 'object';
+  const blankLine = { cost_code: null, sub_code: null, line_description: null, unit: null };
+  if (CONTRACT_CO_DIVISIONS.has(division)) {
+    const cos = (Array.isArray(p['contract-cos']) ? p['contract-cos'] : []).filter(isObj);
+    cos.forEach((co, i) => {
+      const number = str(co.number) || null;
+      out.push({
+        kind: 'Contract',
+        number,
+        co_no: coNumber(number) || (number ? null : coMarkerIn(co.note)),
+        seq: i + 1,
+        date: str(co.date) || null,
+        description: str(co.note) || null,
+        ...blankLine,
+        qty_change: null,
+        amount: numOrNull(co.amount),
+        line_unit_cost: null,
+        bid_cost_change: null,
+      });
+    });
+  }
+  const items = (Array.isArray(p.bidItems) ? p.bidItems : []).filter(isObj);
+  for (const b of items) {
+    const cos = (Array.isArray(b.change_orders) ? b.change_orders : []).filter(isObj);
+    if (!cos.length) continue;
+    const unitCost = lineUnitCost(b);
+    const line = {
+      cost_code: str(b.cost_code || b.costCode) || null,
+      sub_code: str(b.sub_code || b.subCode) || null,
+      line_description: str(b.description) || null,
+      unit: str(b.unit) || null,
+    };
+    cos.forEach((co, i) => {
+      const qty = numOrNull(co.qty_delta);
+      out.push({
+        kind: 'Quantity',
+        number: null,
+        co_no: coMarkerIn(co.note),
+        seq: i + 1,
+        date: str(co.date) || null,
+        description: str(co.note) || null,
+        ...line,
+        qty_change: qty,
+        amount: null,
+        line_unit_cost: unitCost,
+        bid_cost_change: qty == null || unitCost == null ? null : qty * unitCost,
+      });
+    });
+  }
+  return out;
+}
+
+const changeOrders = {
+  key: 'change_orders',
+  label: 'Change orders',
+  about: 'every change order on every listed job, one row each: contract change orders, which move the job\'s contract (CO number, date, amount and description), and bid-line quantity change orders, which move one bid line\'s quantity (date, the line\'s cost code, sub code, description and unit, the quantity change and its note) — and at level 3 and admin the line\'s unit cost and what the change does to the bid budget',
+  divisions: JOB_DIVISIONS,
+  divisionLabel,
+  minTier: 'basic',
+  // A bid line's change orders are part of its quantity, on the Schedule
+  // tab, Cost Tracking and the Project Dashboard's Job Summary Report, as
+  // bid_lines' change_order_quantity is; a contract change order's amount
+  // is part of the contract, which is wherever the contract is.
+  tabs: ['schedule', 'cost', 'info'],
+  dateField: 'date',
+  fields: {
+    division:    { type: 'text', label: 'Division' },
+    job:         { type: 'text', label: 'Job', jobName: true },
+    job_number:  { type: 'text', label: 'Job #' },
+    kind:        { type: 'text', label: 'Kind' },
+    number:      { type: 'text', label: 'CO #' },
+    co_no:       { type: 'text', label: 'CO no.' },
+    seq:         { type: 'number', label: 'Place in list',
+      noSum: 'seq is a change order\'s place in its own list, and places do not add. To count change orders use metric count.' },
+    date:        { type: 'date', label: 'Date' },
+    description: { type: 'text', label: 'Description' },
+    cost_code:   { type: 'text', label: 'Cost code' },
+    sub_code:    { type: 'text', label: 'Sub code' },
+    line_description: { type: 'text', label: 'Bid line' },
+    unit:        { type: 'text', label: 'Unit' },
+    qty_change:  { type: 'number', label: 'Qty change' },
+    amount:      { type: 'money', label: 'Amount', tabs: ['info', 'cost', 'financials'] },
+    line_unit_cost: { type: 'price', label: 'Line unit cost', tabs: MONEY_TABS,
+      noSum: 'line_unit_cost is the bid line\'s price per unit, and prices do not add. What the changes add to the bid budget is sum of bid_cost_change.' },
+    bid_cost_change: { type: 'money', label: 'Bid budget change', tabs: MONEY_TABS },
+  },
+  defaultColumns: ['job', 'kind', 'number', 'date', 'cost_code', 'sub_code', 'description', 'qty_change', 'unit', 'amount'],
+  limits: [
+    'Two kinds of change order are kept. kind "Contract" moves the job\'s CONTRACT, what the owner is billed, by amount. kind "Quantity" moves ONE bid line\'s QUANTITY by qty_change, in that line\'s unit; cost_code, sub_code, line_description and unit say which line.',
+    'amount is already inside the job\'s contract (jobs.contract), and qty_change is already inside the bid line\'s quantity (bid_lines.quantity and change_order_quantity). Never add either to those figures again.',
+    'Only contract change orders carry a number as typed (number). co_no is a number normalised — "CO-010", "#10", "No. 10" and "C.O. 10" are all co_no "10"; a quantity change order has a co_no only where its note names one ("CO #10", "Change Order 10"). "Change order #10" means co_no eq "10". Where no change order of that job has it, say so and list the job\'s change orders by date. Never take the tenth change order in a list (seq 10) for #10: seq is only a place in a list, not a number.',
+    'To answer about one change order, filter on its job and co_no and show that change order\'s own columns — not the job\'s other change orders or its figures.',
+    'No status, approval or author is kept for a change order: none is pending or approved here. description is free text, typed with it.',
+    'A division that keeps no contract change orders has no Contract rows. That does not mean its jobs\' contracts never changed — say the record does not keep them there, never that there were none.',
+    'line_unit_cost and bid_cost_change (qty_change × the line\'s unit cost: what the change adds to the bid budget) are level 3 and admin only, as the bid budget is. amount is given wherever the contract is.',
+    'date_from/date_to select change orders by the date typed on them; one with no date falls outside any window.',
+  ],
+  async load(c, scope) {
+    const { lists, unreadable } = await readJobLists(c, scope.divisions);
+    const rows = [];
+    for (const d of scope.divisions) {
+      for (const p of lists.get(d) || []) {
+        const job = report.projName(p);
+        const job_number = report.projJob(p) || null;
+        for (const co of changeOrdersOf(d, p)) rows.push({ division: d, job, job_number, ...co });
+      }
+    }
+    return { rows, unreadable, jobNames: listedNames(lists) };
   },
 };
 
@@ -329,7 +574,7 @@ const dailyEntries = {
   fields: {
     date:        { type: 'date', label: 'Date' },
     division:    { type: 'text', label: 'Division' },
-    job:         { type: 'text', label: 'Job' },
+    job:         { type: 'text', label: 'Job', jobName: true },
     job_number:  { type: 'text', label: 'Job #' },
     cost_code:   { type: 'text', label: 'Cost code' },
     sub_code:    { type: 'text', label: 'Sub code' },
@@ -373,7 +618,8 @@ const dailyEntries = {
     }
     const ids = [...names.keys()];
     const divisions = scope.divisions.filter(d => lists.has(d));
-    if (!ids.length || !divisions.length) return { rows: [], unreadable };
+    const jobNames = listedNames(lists);
+    if (!ids.length || !divisions.length) return { rows: [], unreadable, jobNames };
 
     const from = scope.from || null;
     const to = scope.to || null;
@@ -445,18 +691,24 @@ const dailyEntries = {
         total_cost: r.total_cost,
       };
     });
-    return { rows, capped, unreadable };
+    return { rows, capped, unreadable, jobNames };
   },
 };
 
 module.exports = {
-  datasets: [jobs, bidLines, dailyEntries],
+  datasets: [jobs, bidLines, changeOrders, dailyEntries],
   JOB_DIVISIONS,
   DAILY_ROW_CAP,
   divisionLabel,
   bidLinesOf,
+  changeOrdersOf,
+  coNumber,
+  coMarkerIn,
+  contractOf,
+  withContract,
   planRateOf,
   isHaulRow,
   readJobLists,
+  listedNames,
   _deps: deps,
 };
