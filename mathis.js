@@ -17,6 +17,13 @@
  *
  * Requires: an /api/ai/mathis endpoint, and a `DIVISION` const on the host
  * page. Loading it on a page without one falls back to personal mode.
+ *
+ * Two ways to sit on a page. Everywhere else it is the floating launcher and
+ * panel. A page with an element id="mathis-module" (mathis.html) gets the
+ * panel built INTO that element instead — always open, no launcher, no
+ * greeting bubble — and a small window.Mathis API so the page around it can
+ * start a question, open an earlier conversation or start a new one. Same
+ * renderers, same digest-only rule, same endpoint.
  */
 (function () {
   if (window.__mathisLoaded) return;
@@ -83,8 +90,16 @@
   /* What the panel calls a division where it names one. The key reads well
    * for most ("paving", "fuel admin"); Pinetree's would say "kiewit", which
    * both Kiewit jobs are, so the two go by their own names. */
-  var DIVISION_NAMES = { kiewit: 'Pinetree', mansio: 'Mansio' };
+  var DIVISION_NAMES = { kiewit: 'Pinetree', mansio: 'Mansio', all: 'all divisions' };
   function divisionName(d) { return DIVISION_NAMES[d] || String(d).replace(/_/g, ' '); }
+
+  /* 'all' is the Mathis page: no one division in focus. It is a request like
+   * any other — the server answers it with only what this login's roles
+   * reach, division by division. */
+  function isWholeCompany() { return division() === 'all'; }
+
+  /* The element the page reserved for the full-size module, if it has one. */
+  function embedHost() { return document.getElementById('mathis-module'); }
 
   /* Pages where the honest subject is the person, not the division. */
   var PERSONAL_PAGES = ['timesheet', 'fuel', 'driver', 'quarry_sales', 'safety'];
@@ -103,7 +118,11 @@
     return n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   };
 
-  var state = { open: false, busy: false, threadId: null, division: null, turnsRemaining: null };
+  var state = { open: false, busy: false, threadId: null, division: null, turnsRemaining: null, embedded: false };
+
+  /* window.Mathis, once built. Declared here so rememberThread can reach the
+   * page's callback; null until then. */
+  var api = null;
 
   /* What the answer on screen was built from. Collected as the digests arrive
    * so the inspector and the feedback both describe THIS answer rather than
@@ -123,9 +142,22 @@
     try { return Number(sessionStorage.getItem(threadKey(d))) || null; } catch (e) { return null; }
   }
   function rememberThread(id) {
+    var fresh = state.threadId !== id;
     state.threadId = id;
     try { sessionStorage.setItem(threadKey(state.division), String(id)); } catch (e) {}
+    // The module page lists conversations beside the panel; a new one should
+    // appear there without a reload. A page callback that throws is the
+    // page's problem, never a lost answer.
+    if (fresh && api && typeof api.onThread === 'function') {
+      try { api.onThread(id); } catch (e) {}
+    }
   }
+  function forgetThread() {
+    state.threadId = null;
+    try { sessionStorage.removeItem(threadKey(state.division)); } catch (e) {}
+  }
+  /* Conversations the page has deleted in this tab. Never remembered again. */
+  var droppedThreads = [];
 
   // ── Styles ───────────────────────────────────────────────────────────────
   // Theme variables with fallbacks: these pages define --bg/--text/--border,
@@ -157,6 +189,8 @@
     '.mathis-head b{font-size:13px;letter-spacing:.2px}',
     '.mathis-where{font-size:11px;color:var(--muted,#8b8b9a);margin-left:auto;text-transform:capitalize}',
     '.mathis-x{background:none;border:none;color:var(--muted,#8b8b9a);font-size:19px;cursor:pointer;line-height:1;padding:0 2px}',
+    '.mathis-full{font-size:11px;color:var(--muted,#8b8b9a);text-decoration:none;border:1px solid var(--border,#2a2a35);border-radius:5px;padding:1px 6px}',
+    '.mathis-full:hover{color:var(--text,#e0e0e0);border-color:var(--green,#22c55e)}',
     '.mathis-log{flex:1 1 auto;overflow-y:auto;padding:13px;display:flex;flex-direction:column;gap:12px}',
     '.mathis-msg{max-width:100%}',
     '.mathis-msg.me{align-self:flex-end;background:var(--green,#22c55e);color:#08130c;padding:7px 11px;border-radius:12px 12px 3px 12px;max-width:85%}',
@@ -177,7 +211,7 @@
     '.mathis-sec[open]>summary:before{content:"\\25BE "}',
     '.mathis-foot{flex:0 0 auto;border-top:1px solid var(--border,#2a2a35);padding:9px;display:flex;gap:7px;align-items:flex-end}',
     '#mathis-input{flex:1;resize:none;min-height:36px;max-height:110px;padding:8px 9px;border-radius:8px;',
-    'border:1px solid var(--border,#2a2a35);background:var(--bg,#0a0a0f);color:var(--text,#e0e0e0);font:13px/1.4 inherit}',
+    'border:1px solid var(--border,#2a2a35);background:var(--bg,#0a0a0f);color:var(--text,#e0e0e0);font:13px/1.4 system-ui,-apple-system,sans-serif}',
     '#mathis-input:focus{outline:none;border-color:var(--green,#22c55e)}',
     '#mathis-send{padding:8px 13px;border-radius:8px;border:none;background:var(--green,#22c55e);color:#08130c;font:600 12px system-ui;cursor:pointer}',
     '#mathis-send[disabled]{opacity:.5;cursor:default}',
@@ -189,11 +223,68 @@
     '.mathis-raw{margin-top:7px;max-height:260px;overflow:auto;padding:8px;border-radius:6px;',
     'background:var(--bg,#0a0a0f);border:1px solid var(--border,#2a2a35);',
     'font:11px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre;color:var(--text,#e0e0e0)}',
-    '@media(max-width:520px){#mathis-panel{right:8px;left:8px;width:auto;bottom:74px}}',
+    '@media(max-width:520px){#mathis-panel:not(.mathis-embed){right:8px;left:8px;width:auto;bottom:74px}}',
+    // Built into the module page: the page decides the size, so the panel fills
+    // its host rather than floating over it. Deliberately plain — no card, no
+    // header bar, one centred reading column — because on its own page the
+    // conversation IS the interface and anything around it is in the way.
+    // The column is made with padding rather than a max-width box so the
+    // scroll bar stays at the window's edge.
+    '#mathis-panel.mathis-embed{position:relative;right:auto;bottom:auto;z-index:auto;width:100%;max-width:none;',
+    'height:100%;max-height:none;display:flex;box-shadow:none;border:none;border-radius:0;background:transparent;font-size:14.5px}',
+    '.mathis-embed .mathis-head{display:none}',
+    '.mathis-embed .mathis-log{padding:28px max(20px,calc((100% - 760px)/2)) 12px;gap:22px}',
+    '.mathis-embed .mathis-msg.it{line-height:1.62}',
+    '.mathis-embed .mathis-msg.me{max-width:78%;background:var(--surface2,#1a1a26);color:var(--text,#e0e0e0);',
+    'padding:9px 14px;border-radius:14px}',
+    '.mathis-embed .mathis-tbl{font-size:12.5px}',
+    '.mathis-embed .mathis-tbl th{font-weight:500}',
+    '.mathis-embed .mathis-foot{border-top:none;padding:8px max(20px,calc((100% - 760px)/2)) 22px;gap:0;position:relative}',
+    '.mathis-embed #mathis-input{font-size:14.5px;max-height:180px;min-height:50px;padding:14px 64px 14px 16px;',
+    'border-radius:14px;background:var(--surface,#111118);border-color:var(--border,#2a2a35)}',
+    '.mathis-embed #mathis-input:focus{border-color:#3a3a4c}',
+    '.mathis-embed #mathis-send{position:absolute;right:max(28px,calc((100% - 760px)/2 + 8px));bottom:30px;',
+    'padding:8px 12px;border-radius:10px}',
+    // The actions under an answer stay out of the way until you reach for them.
+    '.mathis-embed .mathis-acts{opacity:.4;transition:opacity .15s}',
+    '.mathis-embed .mathis-msg:hover .mathis-acts,.mathis-embed .mathis-acts:focus-within{opacity:1}',
+    // The empty conversation: one question, centred, and a few quiet starts.
+    '.mathis-hello{margin:auto 0;text-align:center;padding:24px 0 8px}',
+    '.mathis-hello h2{font:600 22px/1.3 system-ui,-apple-system,sans-serif;color:var(--text,#e0e0e0);letter-spacing:-.01em}',
+    '.mathis-hello p{margin-top:8px;font-size:13px;color:var(--muted,#8b8b9a)}',
+    '.mathis-sugs{margin:22px auto 0;max-width:520px;display:flex;flex-direction:column}',
+    '.mathis-sug{background:none;border:none;border-top:1px solid var(--border,#2a2a35);padding:11px 4px;text-align:left;',
+    'color:var(--muted,#8b8b9a);font:13.5px/1.4 system-ui,-apple-system,sans-serif;cursor:pointer}',
+    '.mathis-sug:last-child{border-bottom:1px solid var(--border,#2a2a35)}',
+    '.mathis-sug:hover,.mathis-sug:focus-visible{color:var(--text,#e0e0e0);outline:none}',
+    '@media(prefers-reduced-motion:reduce){.mathis-embed .mathis-acts{transition:none}}',
+    // A query result: a caption, the table, and what it does not include.
+    '.mathis-q-cap{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12px}',
+    '.mathis-q-cap b{font-weight:600}',
+    '.mathis-q-tools{margin-left:auto;display:flex;gap:10px}',
+    '.mathis-tbl th.sort{cursor:pointer;user-select:none}',
+    '.mathis-tbl th.sort:hover{color:var(--text,#e0e0e0)}',
+    '.mathis-tbl th[aria-sort=ascending]:after{content:" \\25B4"}',
+    '.mathis-tbl th[aria-sort=descending]:after{content:" \\25BE"}',
+    '.mathis-tbl tfoot td{font-weight:600;border-top:1px solid var(--border,#2a2a35);border-bottom:none}',
+    '.mathis-q-warn{margin-top:6px;font-size:11.5px;color:var(--amber,#fbbf24)}',
+    // One series, so one colour and no legend; the value is printed at the
+    // bar's tip in text ink, and the table under it is the table view.
+    '.mathis-bars{margin-top:9px;display:grid;grid-template-columns:fit-content(38%) minmax(0,1fr);gap:4px 10px;align-items:center;font-size:11.5px}',
+    '.mathis-bars .lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text,#e0e0e0)}',
+    // Room for the value is kept as padding, so every bar is the same share
+    // of the same width and the lengths stay proportional to the figures.
+    '.mathis-bars .trk{display:flex;align-items:center;gap:6px;min-width:0;padding-right:76px}',
+    '.mathis-bars .bar{height:14px;min-width:2px;background:#338ced;border-radius:0 4px 4px 0;flex:0 0 auto}',
+    '.mathis-bars .val{flex:0 0 auto;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--text,#e0e0e0)}',
+    '.mathis-bars .bar:hover{filter:brightness(1.18)}',
+    '.mathis-bars-pick{margin-left:6px;background:var(--bg,#0a0a0f);color:var(--text,#e0e0e0);border:1px solid var(--border,#2a2a35);border-radius:5px;font:11px system-ui;padding:1px 4px}',
     // Never on paper. Every page that loads Mathis prints its reports with
     // window.print(), and a fixed-position element prints on each page it
     // overlays — the nudge came out as an empty card over the report's rows.
-    '@media print{#mathis-launch,#mathis-nudge,#mathis-panel{display:none!important}}'
+    // The module page IS the panel, so there it prints.
+    '@media print{#mathis-launch,#mathis-nudge,#mathis-panel:not(.mathis-embed){display:none!important}',
+    '.mathis-embed .mathis-foot,.mathis-embed .mathis-acts{display:none}}'
   ].join('');
 
   var log, input, sendBtn, panel, whereEl;
@@ -203,29 +294,47 @@
     style.textContent = CSS;
     document.head.appendChild(style);
 
-    var btn = document.createElement('button');
-    btn.id = 'mathis-launch';
-    btn.type = 'button';
-    btn.title = 'Ask ' + NAME;
-    btn.setAttribute('aria-label', 'Ask ' + NAME);
-    btn.textContent = 'M';
-    btn.onclick = toggle;
-    document.body.appendChild(btn);
+    var host = embedHost();
+    state.embedded = Boolean(host);
+
+    // The module page is the panel; a launcher on it would open what is
+    // already open.
+    if (!host) {
+      var btn = document.createElement('button');
+      btn.id = 'mathis-launch';
+      btn.type = 'button';
+      btn.title = 'Ask ' + NAME;
+      btn.setAttribute('aria-label', 'Ask ' + NAME);
+      btn.textContent = 'M';
+      btn.onclick = toggle;
+      document.body.appendChild(btn);
+    }
 
     panel = document.createElement('div');
     panel.id = 'mathis-panel';
-    panel.setAttribute('role', 'dialog');
+    if (host) {
+      panel.className = 'mathis-embed';
+      panel.setAttribute('role', 'region');
+    } else {
+      panel.setAttribute('role', 'dialog');
+    }
     panel.setAttribute('aria-label', NAME);
     panel.innerHTML =
       '<div class="mathis-head"><b>' + NAME + '</b>' +
       '<span class="mathis-where" id="mathis-where"></span>' +
+      // The way to the full page from every division page. Not on a page
+      // about the person's own entries, where there is nothing wider to ask.
+      (host || isPersonalPage() ? '' :
+        '<a class="mathis-full" href="mathis.html" title="Open the full Mathis page">full page</a>') +
       '<button class="mathis-x" type="button" aria-label="Close">&times;</button></div>' +
       '<div class="mathis-log" id="mathis-log"></div>' +
       '<div class="mathis-foot">' +
       '<textarea id="mathis-input" rows="1" maxlength="' + MAX_CHARS + '" ' +
-      'placeholder="Ask about this division…"></textarea>' +
+      'placeholder="' + (isWholeCompany()
+        ? 'Ask anything — jobs, production, crews, equipment…'
+        : 'Ask about this division…') + '"></textarea>' +
       '<button id="mathis-send" type="button">Ask</button></div>';
-    document.body.appendChild(panel);
+    (host || document.body).appendChild(panel);
 
     log     = panel.querySelector('#mathis-log');
     input   = panel.querySelector('#mathis-input');
@@ -238,10 +347,91 @@
     });
     input.addEventListener('input', function () {
       input.style.height = 'auto';
-      input.style.height = Math.min(input.scrollHeight, 110) + 'px';
+      input.style.height = Math.min(input.scrollHeight, state.embedded ? 160 : 110) + 'px';
     });
 
+    api = buildApi();
+    window.Mathis = api;
+
+    if (host) {
+      // Open from the start, and never a bubble: the whole page is the
+      // introduction.
+      toggle();
+      return;
+    }
     nudgeTimers.push(setTimeout(showNudge, NUDGE_DELAY));
+  }
+
+  /* What the module page can ask of the panel. Everything goes through the
+   * same send() a typed question does, so there is no second path for a
+   * figure to reach the screen by. Each call refuses while an answer is still
+   * arriving: swapping the conversation under a stream would paint half of
+   * one answer into another conversation. */
+  function buildApi() {
+    return {
+      onThread: null,
+      onTurn: null,
+      busy: function () { return state.busy; },
+      /* Starting questions for the empty conversation, and the line under
+       * its heading. Redrawn at once if the empty conversation is showing. */
+      suggest: function (list, note) {
+        suggestions = (Array.isArray(list) ? list : []).map(String).filter(Boolean).slice(0, 6);
+        helloNote = note ? String(note) : '';
+        if (log && log.querySelector('.mathis-hello')) { clearHello(); hello(); }
+      },
+      threadId: function () { return state.threadId; },
+      ask: function (q) {
+        if (state.busy || !q) return false;
+        if (!state.open) toggle();
+        input.value = String(q).slice(0, MAX_CHARS);
+        send();
+        return true;
+      },
+      newThread: function () {
+        if (state.busy) return false;
+        if (!state.open) toggle();
+        forgetThread();
+        log.innerHTML = '';
+        greet();
+        input.focus();
+        return true;
+      },
+      /* The page deleted conversation `id`. It is never remembered again —
+       * not even by an answer still arriving, whose done frame carries it —
+       * and if it is the open one the panel lets go of it at once, even
+       * mid-answer, so nothing more is sent to it. Starting the fresh
+       * conversation is the page's call (newThread, once busy() is false).
+       * True when it was the open one. */
+      dropThread: function (id) {
+        id = Number(id);
+        if (!isFinite(id) || id <= 0) return false;
+        if (droppedThreads.indexOf(id) < 0) droppedThreads.push(id);
+        if (state.threadId !== id) return false;
+        forgetThread();
+        return true;
+      },
+      /* Replays an earlier conversation's words. Only words: the server keeps
+       * the text of each turn and never its tables, because a table from last
+       * Tuesday shown as if it were today's is a wrong figure. Rendered with
+       * textContent, like every other reply. */
+      openThread: function (id, messages) {
+        id = Number(id);
+        if (state.busy || !isFinite(id) || id <= 0 || droppedThreads.indexOf(id) >= 0) return false;
+        if (!state.open) toggle();
+        log.innerHTML = '';
+        rememberThread(id);
+        (messages || []).forEach(function (m) {
+          if (!m || typeof m.content !== 'string') return;
+          add(m.role === 'user' ? 'me' : 'it', m.content);
+        });
+        // Tables are not stored: yesterday's figures shown as today's would
+        // be wrong ones.
+        add('it', 'Tables from earlier answers aren\u2019t kept \u2014 ask again for current figures.')
+          .classList.add('mathis-note');
+        input.focus();
+        return true;
+      }
+    };
   }
 
   /* The one time Mathis speaks first.
@@ -339,6 +529,7 @@
 
   function toggle() {
     dismissNudge();
+    if (state.embedded && state.open) return;   // the module page has nothing to close to
     state.open = !state.open;
     panel.classList.toggle('on', state.open);
     if (state.open) {
@@ -354,7 +545,9 @@
         greet();
         // The transcript is not restored — only the id — so say so rather than
         // let an empty panel imply Mathis has forgotten what was said.
-        if (state.threadId) {
+        // On the module page the page itself shows the earlier words, so the
+        // note would only repeat it.
+        if (state.threadId && !state.embedded) {
           add('it', 'Picking up where we left off — I still have the earlier questions in mind.')
             .classList.add('mathis-note');
         }
@@ -376,6 +569,16 @@
       add('it', 'Ask me about ' + (OWN[d] || OWN.timesheet) + '. I can only see your own records here.');
       return;
     }
+    // Before the HAS_FIGURES check: 'all' is not a division with figures of
+    // its own, it is every division this login holds.
+    if (state.embedded) { hello(); return; }
+    if (d === 'all') {
+      add('it', 'Ask me anything across the divisions you have access to — job profit, production ' +
+                'rates by cost code, crew hours, equipment, purchase orders, and more. I read the ' +
+                'records directly, work out the totals, and show you the table I used. If your access ' +
+                'level leaves a division or a figure out, I say so rather than guess.');
+      return;
+    }
     if (HAS_FIGURES.indexOf(d) < 0) {
       add('it', 'I don\'t have ' + divisionName(d) + ' figures yet — that part is not built. ' +
                 'I can still answer about your own timesheet, or about another division you have access to.');
@@ -393,6 +596,40 @@
     add('it', 'Ask me about ' + divisionName(d) +
               (SUBJECTS[d] ? ' — ' + SUBJECTS[d] + '.' : ' — I answer from this division\'s own figures.') +
               ' I answer from this division\'s own figures and say so when something is not tracked.');
+  }
+
+  /* The module page's empty conversation. The starting questions are the
+   * page's to choose (it knows what this login can read); each one is asked
+   * through send(), exactly as if it had been typed. */
+  var suggestions = [];
+  var helloNote = '';
+  function hello() {
+    var el = document.createElement('div');
+    el.className = 'mathis-hello';
+    var h = document.createElement('h2');
+    h.textContent = 'What would you like to know?';
+    var p = document.createElement('p');
+    p.textContent = helloNote || 'Answers come from the company\u2019s own records, at your access level.';
+    el.appendChild(h);
+    el.appendChild(p);
+    if (suggestions.length) {
+      var list = document.createElement('div');
+      list.className = 'mathis-sugs';
+      suggestions.forEach(function (q) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'mathis-sug';
+        b.textContent = q;
+        b.onclick = function () { if (!state.busy) { input.value = q; send(); } };
+        list.appendChild(b);
+      });
+      el.appendChild(list);
+    }
+    log.appendChild(el);
+  }
+  function clearHello() {
+    var el = log && log.querySelector('.mathis-hello');
+    if (el) el.parentNode.removeChild(el);
   }
 
   function add(kind, text) {
@@ -416,9 +653,15 @@
    * table of its usual rows would be a column of dashes or, worse, zeros. One
    * row says what happened; the note under it says it is not zero. */
   function postUnreadable(label, what) {
-    post(kv([[label, '<td class="n unk" title="Could not be read just now. Unknown, not zero.">could not be read</td>']]),
+    post(kv([[label, CELL_UNREAD]]),
       ['The ' + what + ' could not be read just now, so there are no figures to show. Unavailable, not zero. Ask again in a moment.']);
   }
+
+  /* One figure of a digest read only in part: the part behind it could not
+   * be read, so the cell says so rather than drawing a dash that could be
+   * taken for nothing on file. */
+  var CELL_UNREAD = '<td class="n unk" title="Could not be read just now. Unknown, not zero.">could not be read</td>';
+  function listOf(v) { return Array.isArray(v) ? v : []; }
 
   function money(v) {
     if (v === null || v === undefined) return CELL_UNKNOWN;
@@ -598,14 +841,17 @@
       own_quarry_sales: renderOwnQuarrySales,
       own_safety:       renderOwnSafety,
       job_history:      renderJobHistory,
-      purchasing:       renderPurchasing
+      purchasing:       renderPurchasing,
+      query:            renderQuery
     };
     var fn = by[digest.kind];
     if (fn) fn(digest);
   }
 
   function renderQuarry(d) {
+    if (d.error) { postUnreadable('Quarry sales', 'quarry sales record'); return; }
     var t = d.total || {}, be = d.breakEven || {}, inv = d.inventory || {};
+    var parts = listOf(d.unavailableParts);
     var html = kv([
       ['Sales',               money(t.totalSales)],
       ['Tons sold',           num(t.tonsSold)],
@@ -621,39 +867,59 @@
     var notes = ['Contribution per ton — this is not profit on a job.'];
     if (be.status && be.status.state) notes.push('Break-even: ' + be.status.state + ' — ' + (be.status.note || ''));
     if (d.stockAlert && d.stockAlert.note) notes.push(d.stockAlert.pit + ': ' + d.stockAlert.note);
+    if (parts.length) {
+      notes.push('Could not read ' + parts.join(', ') + ' just now, so the figures built from ' +
+        (parts.length === 1 ? 'it' : 'them') + ' are not shown. Unavailable, not zero.');
+    }
     post(html, notes);
   }
 
   function renderDust(d) {
     var r = d.revenue || {}, i = d.invoices || {}, pm = d.productMargin || {};
+    // What could not be read, and so which rows are unknown rather than
+    // drawn: a book's own revenue; Tracking's gallons and invoice buckets; and
+    // everything priced from Tracking when a UB rate could not be read.
+    var books = listOf(d.unavailableBooks), rates = listOf(d.unavailableRates);
+    var bookGone = function (b) { return books.indexOf(b) !== -1; };
+    var priced = !bookGone('Tracking') && !rates.length;
+    var batchGone = listOf(d.unavailableParts).indexOf('the Product Cost batch') !== -1;
+    var or = function (known, cell) { return known ? cell : CELL_UNREAD; };
     var html = kv([
-      ['Cost to make / gal',  money(pm.costToMakePerGal)],
-      ['Charged / gal',       money(pm.chargePerGal)],
-      ['Profit / gal',        money(pm.profitPerGal)],
-      ['Margin',              pm.marginPct === null || pm.marginPct === undefined
+      ['Cost to make / gal',  or(!batchGone, money(pm.costToMakePerGal))],
+      ['Charged / gal',       or(!pm.unavailable, money(pm.chargePerGal))],
+      ['Profit / gal',        or(!pm.unavailable, money(pm.profitPerGal))],
+      ['Margin',              pm.unavailable ? CELL_UNREAD
+        : pm.marginPct === null || pm.marginPct === undefined
         ? '<td class="n unk" title="The batch has not been entered on the Product Cost page. Unknown, not break-even.">—</td>'
         : '<td class="n ' + (pm.marginPct < 0 ? 'neg' : 'pos') + '">' + esc(pm.marginPct.toFixed(1)) + '%</td>'],
-      ['Revenue — Tracking',      money(r.tracking)],
-      ['Revenue — Other Billing', money(r.other)],
-      ['Revenue — EES Other',     money(r.ees)],
-      ['Revenue — total',         money(r.total)],
-      ['Gallons',                 num(d.gallonsYtd)],
-      ['Overdue invoices',        money(i.overdue && i.overdue.amount)],
-      ['Outstanding invoices',    money(i.outstanding && i.outstanding.amount)]
+      ['Revenue — Tracking',      or(priced, money(r.tracking))],
+      ['Revenue — Other Billing', or(!bookGone('Other Billing'), money(r.other))],
+      ['Revenue — EES Other',     or(!bookGone('EES Other'), money(r.ees))],
+      ['Revenue — total',         or(!rates.length, money(r.total))],
+      ['Gallons',                 or(!bookGone('Tracking'), num(d.gallonsYtd))],
+      ['Overdue invoices',        or(priced, money(i.overdue && i.overdue.amount))],
+      ['Outstanding invoices',    or(priced, money(i.outstanding && i.outstanding.amount))]
     ]);
     html += breakdown(['Customer', 'Revenue', 'Jobs'], d.customers, function (x) {
       return text(x.name) + money(x.revenue) + num(x.jobs, 0);
     }, 'customers');
     var notes = [];
-    if (pm.ready) {
+    if (pm.unavailable) {
+      notes.push('Could not read ' + (batchGone ? 'the Product Cost batch' : 'what Tracking charged') +
+        ' just now, so the margin is not shown. Unavailable, not break-even.');
+    } else if (pm.ready) {
       notes.push('Margin is per sprayed gallon, charged on the ' + (pm.chargeBasis || 'invoice') +
         ' basis — not a margin on a job or a customer.');
     } else {
       notes.push('Margin needs the batch entered on the Product Cost page.');
     }
-    if (d.unavailableBooks && d.unavailableBooks.length) {
-      notes.push('Could not read: ' + d.unavailableBooks.join(', ') +
+    if (books.length) {
+      notes.push('Could not read: ' + books.join(', ') +
         '. The totals above are a floor, not the division\'s earnings.');
+    }
+    if (rates.length) {
+      notes.push('Could not read ' + rates.join(', ') +
+        ', so the amounts priced with them are not shown rather than priced at a default rate. Other Billing, EES Other, jobs and gallons are unaffected.');
     }
     post(html, notes);
   }
@@ -681,17 +947,27 @@
   }
 
   function renderPurchasing(d) {
+    if (d.error) { postUnreadable('Purchase orders', 'purchase order record'); return; }
     var byDiv = d.byDivision || {};
+    var parts = listOf(d.unavailableParts);
+    // Read in part, the totals across divisions are not shown at all: a total
+    // over the rest would look exactly like the real one.
+    var total = function (v, cell) { return parts.length && (v === null || v === undefined) ? CELL_UNREAD : cell; };
     var html = kv([
-      ['Orders',            num(d.count, 0)],
-      ['Ordered — total',   money(d.totalValue)],
-      ['Pending approval',  num(d.pending, 0)],
-      ['No job attached',   num(d.generalCount, 0)]
+      ['Orders',            total(d.count, num(d.count, 0))],
+      ['Ordered — total',   total(d.totalValue, money(d.totalValue))],
+      ['Pending approval',  total(d.pending, num(d.pending, 0))],
+      ['No job attached',   total(d.generalCount, num(d.generalCount, 0))]
     ]);
-    html += breakdown(['Division', 'Ordered'], Object.keys(byDiv).map(function (k) {
-      return { name: k === 'purchase_orders' ? 'General' : k, v: byDiv[k] };
-    }), function (x) {
-      return text(x.name) + money(x.v && x.v.value);
+    // breakdown() takes the server's {rows,total,truncated}; handed a bare
+    // array, this table never drew.
+    var divRows = Object.keys(byDiv).map(function (k) {
+      return { name: k === 'purchase_orders' ? 'General' : k, v: byDiv[k] || {} };
+    });
+    html += breakdown(['Division', 'Orders', 'Ordered'], { rows: divRows, total: divRows.length, truncated: false }, function (x) {
+      return text(x.name) + (x.v.value === null || x.v.value === undefined
+        ? CELL_UNREAD + CELL_UNREAD
+        : num(x.v.count, 0) + money(x.v.value));
     }, 'divisions');
     html += breakdown(['Vendor', 'Ordered'], d.bySupplier, function (x) {
       return text(x.supplier) + money(x.value);
@@ -707,7 +983,307 @@
     });
     var notes = ['What was ORDERED — quantity times unit cost plus tax. Not what has been spent, and never added to a job\u2019s actual cost.'];
     if (covered.length) notes.push('Covers ' + covered.join(', ') + ' only.');
+    if (parts.length) {
+      notes.push('Could not read ' + parts.join(', ') + ' just now, so the totals across divisions are not shown ' +
+        'rather than totalled over the rest. Unavailable, not zero.');
+    }
     post(html, notes);
+  }
+
+  /* A query_data result: the company's own rows, filtered and totalled by the
+   * server exactly as the digest's `query` says.
+   *
+   * Every cell is built from the digest, typed by the column the server
+   * declared, and escaped. Three things are always said when they apply,
+   * because each turns a right-looking total into a wrong one if it is left
+   * unsaid: a division left out (and why), a read that stopped at its
+   * ceiling, and more rows than are shown. */
+  /* Column types whose cells are figures: right-aligned, written to a CSV as
+   * the bare number. 'price' is a per-unit price or rate the server keeps to
+   * four decimals ($0.045 a gallon, $1.875 a ton); it is shown as dollars to
+   * as many of them as it has, never rounded to the cent and never as a bare
+   * number, and it is never summed — a total of unit prices is not a figure. */
+  var Q_NUMERIC = { number: true, money: true, price: true };
+
+  /* A figure cell holds a figure only when the value IS a finite number. The
+   * engine sends numbers or null; anything else — ' ', true, [], '5' — would
+   * pass Number() or isFinite() as 0, 1 or 5, and a blank must never be
+   * shown as $0.00. Such a value is unknown. */
+  function qIsFigure(v) { return typeof v === 'number' && isFinite(v); }
+
+  function qPrice(v) {
+    if (!qIsFigure(v)) return null;
+    return v.toLocaleString('en-US', { style: 'currency', currency: 'USD',
+      minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  }
+
+  function qCell(type, v) {
+    if (v === null || v === undefined || v === '') {
+      return type === 'text' || type === 'date' ? text(null) : CELL_UNKNOWN;
+    }
+    if (Q_NUMERIC[type] === true && !qIsFigure(v)) return CELL_UNKNOWN;
+    if (type === 'money') {
+      // Cents on a rate or a unit cost, whole dollars on a total — the same
+      // split the page itself makes.
+      return Math.abs(v) < 1000 ? rate(v) : money(v);
+    }
+    if (type === 'price') {
+      var p = qPrice(v);
+      return p === null ? CELL_UNKNOWN : '<td class="n">' + esc(p) + '</td>';
+    }
+    if (type === 'number') return num(v);
+    if (type === 'bool') return text(v ? 'Yes' : 'No');
+    // Text, a date, or a type this copy does not know: shown as escaped text.
+    return text(v);
+  }
+
+  function qPlain(type, v) {
+    if (v === null || v === undefined) return '';
+    if (type === 'bool') return v ? 'Yes' : 'No';
+    return String(v);
+  }
+
+  /* CSV for a spreadsheet. A text cell that starts with = + - or @ is a
+   * formula to Excel, and these are names colleagues typed, so it is
+   * prefixed with a quote mark rather than handed over live. */
+  function qCsv(cols, rows) {
+    function cell(c, v) {
+      var s = qPlain(c.type, v);
+      // A figure goes over as the bare number (a negative one included). The
+      // guard is on the VALUE, not only the column's type: a figure column
+      // carrying a string is guarded like text.
+      var figure = Q_NUMERIC[c.type] === true && typeof v === 'number' && isFinite(v);
+      if (!figure && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+      return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    }
+    var out = [cols.map(function (c) { return cell({ type: 'text' }, c.label || c.key); }).join(',')];
+    rows.forEach(function (r) {
+      out.push(cols.map(function (c) { return cell(c, r[c.key]); }).join(','));
+    });
+    return out.join('\r\n');
+  }
+
+  function qCopy(textOut, btn) {
+    function done(ok) {
+      btn.textContent = ok ? 'copied' : 'could not copy';
+      setTimeout(function () { btn.textContent = 'copy as CSV'; }, 1600);
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(textOut).then(function () { done(true); }, function () { done(false); });
+        return;
+      }
+    } catch (e) {}
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = textOut;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand && document.execCommand('copy');
+      document.body.removeChild(ta);
+      done(Boolean(ok));
+    } catch (e) { done(false); }
+  }
+
+  /* The bar chart beside a grouped result. Only where it cannot mislead:
+   * one grouping column, two or more rows, and a measure with no negative
+   * and no missing value among the rows drawn — a variance or a profit runs
+   * both ways from zero, and a bar for a blank would read as zero. */
+  var BAR_ROWS = 15;
+  function qChartable(d) {
+    var cols = d.columns || [];
+    var groupCols = (d.query && d.query.group_by) || [];
+    if (groupCols.length !== 1 || (d.rows || []).length < 2) return [];
+    var rows = d.rows.slice(0, BAR_ROWS);
+    return cols.filter(function (c) {
+      if (Q_NUMERIC[c.type] !== true) return false;
+      if (groupCols.indexOf(c.key) >= 0) return false;
+      return rows.every(function (r) {
+        var v = r[c.key];
+        return typeof v === 'number' && isFinite(v) && v >= 0;
+      }) && rows.some(function (r) { return r[c.key] > 0; });
+    });
+  }
+
+  function qBars(d, labelCol, col) {
+    var rows = d.rows.slice(0, BAR_ROWS);
+    var max = 0;
+    rows.forEach(function (r) { if (r[col.key] > max) max = r[col.key]; });
+    var fmt = function (v) {
+      if (col.type === 'money') {
+        return Math.abs(v) < 1000 ? '$' + Number(v).toFixed(2) : (fmtMoney(v) || '');
+      }
+      if (col.type === 'price') return qPrice(v) || '';
+      return Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    };
+    var html = '<div class="mathis-bars" role="img" aria-label="' +
+      esc(col.label + ' by ' + (labelCol.label || labelCol.key)) + '">';
+    rows.forEach(function (r) {
+      var v = r[col.key];
+      var name = r[labelCol.key] == null || r[labelCol.key] === '' ? '—' : String(r[labelCol.key]);
+      var pct = max > 0 ? Math.max(0.5, (v / max) * 100) : 0;
+      var tip = name + ' — ' + col.label + ': ' + fmt(v);
+      html += '<div class="lbl" title="' + esc(name) + '">' + esc(name) + '</div>' +
+        '<div class="trk"><div class="bar" style="width:' + pct.toFixed(2) + '%" title="' +
+        esc(tip) + '"></div><span class="val">' + esc(fmt(v)) + '</span></div>';
+    });
+    html += '</div>';
+    if (d.rows.length > BAR_ROWS) {
+      html += '<div class="mathis-note">' + esc('Chart shows the first ' + BAR_ROWS +
+        ' rows; the table has all ' + d.rows.length + '.') + '</div>';
+    }
+    return html;
+  }
+
+  function renderQuery(d) {
+    var cols = d.columns || [];
+    var rows = (d.rows || []).slice();
+    var grouped = Boolean(d.query && d.query.group_by);
+
+    var el = document.createElement('div');
+    el.className = 'mathis-msg it';
+
+    // Caption: what this is and how much of it is on screen.
+    var count = grouped
+      ? (d.groupCount === d.shown ? d.shown + ' group' + (d.shown === 1 ? '' : 's')
+                                  : d.shown + ' of ' + d.groupCount + ' groups')
+        + ' from ' + Number(d.matchedRows || 0).toLocaleString('en-US') + ' records'
+      : (d.truncated ? d.shown + ' of ' + d.matchedRows : d.shown) + ' record' + (d.shown === 1 ? '' : 's');
+    var cap = document.createElement('div');
+    cap.className = 'mathis-q-cap';
+    cap.innerHTML = '<b>' + esc(d.label || 'Records') + '</b><span class="mathis-note">' + esc(count) + '</span>';
+    var tools = document.createElement('span');
+    tools.className = 'mathis-q-tools';
+    if (rows.length) {
+      var csv = document.createElement('button');
+      csv.type = 'button';
+      csv.className = 'mathis-act';
+      csv.textContent = 'copy as CSV';
+      csv.onclick = function () { qCopy(qCsv(cols, rows), csv); };
+      tools.appendChild(csv);
+    }
+    cap.appendChild(tools);
+    el.appendChild(cap);
+
+    // Chart first on the module page, folded away in the small panel.
+    var chartable = grouped ? qChartable(d) : [];
+    var chartHost = null;
+    if (chartable.length) {
+      var labelCol = cols.filter(function (c) { return c.key === d.query.group_by[0]; })[0] || cols[0];
+      chartHost = document.createElement('div');
+      var draw = function (key) {
+        var col = chartable.filter(function (c) { return c.key === key; })[0] || chartable[0];
+        var pick = '';
+        if (chartable.length > 1) {
+          pick = '<select class="mathis-bars-pick" aria-label="Measure to chart">' +
+            chartable.map(function (c) {
+              return '<option value="' + esc(c.key) + '"' + (c.key === col.key ? ' selected' : '') + '>' +
+                esc(c.label) + '</option>';
+            }).join('') + '</select>';
+        }
+        var body = '<div class="mathis-note">' + esc(col.label) + pick + '</div>' + qBars(d, labelCol, col);
+        // Picking a measure redraws the chart, and in the small panel the
+        // chart sits in a <details> that section() builds closed. Carry its
+        // open state across, and the focus on the picker, or every pick folds
+        // the chart away from under the person choosing.
+        var was = chartHost.querySelector('details');
+        var wasOpen = Boolean(was && was.open);
+        var hadFocus = Boolean(document.activeElement && chartHost.contains(document.activeElement));
+        chartHost.innerHTML = state.embedded ? body : section('Chart', col.label, body);
+        var det = chartHost.querySelector('details');
+        if (det && wasOpen) det.open = true;
+        var sel = chartHost.querySelector('select');
+        if (sel) sel.onchange = function () { draw(sel.value); };
+        if (sel && hadFocus) { try { sel.focus(); } catch (e) {} }
+      };
+      draw(chartable[0].key);
+      el.appendChild(chartHost);
+    }
+
+    // The table. Headers sort the rows on screen; the server's own order is
+    // the first one shown.
+    var wrap = document.createElement('div');
+    wrap.className = 'mathis-wrap';
+    el.appendChild(wrap);
+    var sortKey = null, sortDir = 1;
+    var paint = function () {
+      var shownRows = rows;
+      if (sortKey) {
+        shownRows = rows.slice().sort(function (a, b) {
+          var x = a[sortKey], y = b[sortKey];
+          if (x == null && y == null) return 0;
+          if (x == null) return 1;               // blanks last either way
+          if (y == null) return -1;
+          if (typeof x === 'number' && typeof y === 'number') return (x - y) * sortDir;
+          return String(x).localeCompare(String(y), 'en', { numeric: true }) * sortDir;
+        });
+      }
+      var head = cols.map(function (c) {
+        var right = Q_NUMERIC[c.type] === true;
+        var aria = sortKey === c.key ? (sortDir > 0 ? 'ascending' : 'descending') : 'none';
+        return '<th class="sort" data-k="' + esc(c.key) + '" aria-sort="' + aria + '"' +
+          (right ? ' style="text-align:right"' : '') + ' title="Sort">' + esc(c.label || c.key) + '</th>';
+      }).join('');
+      var body = shownRows.map(function (r) {
+        return '<tr>' + cols.map(function (c) { return qCell(c.type, r[c.key]); }).join('') + '</tr>';
+      }).join('');
+      var foot = '';
+      if (grouped && d.totals && rows.length > 1) {
+        foot = '<tfoot><tr>' + cols.map(function (c, i) {
+          // A price is never totalled, whatever the digest carries for it.
+          if (c.type !== 'price' && Object.prototype.hasOwnProperty.call(d.totals, c.key)) {
+            return qCell(c.type, d.totals[c.key]);
+          }
+          return i === 0 ? '<td>' + esc(d.truncated ? 'All ' + d.groupCount + ' groups' : 'All') + '</td>' : '<td></td>';
+        }).join('') + '</tr></tfoot>';
+      }
+      wrap.innerHTML = rows.length
+        ? '<table class="mathis-tbl"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody>' + foot + '</table>'
+        : '<div class="mathis-note">No records match.</div>';
+      Array.prototype.forEach.call(wrap.querySelectorAll('th.sort'), function (th) {
+        th.onclick = function () {
+          var k = th.getAttribute('data-k');
+          if (sortKey === k) sortDir = -sortDir; else { sortKey = k; sortDir = 1; }
+          paint();
+        };
+      });
+    };
+    paint();
+
+    // What these figures do not include. Said in the panel, from the digest,
+    // so it holds whatever the reply says.
+    var warn = [];
+    (d.excludedDivisions || []).forEach(function (x) {
+      warn.push('Not included: ' + x.division + ' — ' + x.reason + '.');
+    });
+    if ((d.unreadable || []).length) {
+      warn.push('Could not be read just now: ' + d.unreadable.join(', ') + '. Their rows are missing, not zero.');
+    }
+    if (d.loadCapped) warn.push('The read stopped at its row limit, so these totals are a floor. Narrow the dates to get the whole figure.');
+    if (warn.length) {
+      var w = document.createElement('div');
+      w.className = 'mathis-q-warn';
+      w.textContent = warn.join(' ');
+      el.appendChild(w);
+    }
+    var notes = [];
+    if (grouped && d.truncated) notes.push('The totals row covers all ' + d.groupCount + ' groups, not only the ones shown.');
+    if (!grouped && d.truncated) notes.push('Showing ' + d.shown + ' of ' + d.matchedRows + ' matching records.');
+    if (d.divisions && d.divisions.length) notes.push('Divisions: ' + d.divisions.join(', ') + '.');
+    if (d.query && (d.query.date_from || d.query.date_to)) {
+      notes.push('Dates: ' + (d.query.date_from || 'start') + ' to ' + (d.query.date_to || 'today') + '.');
+    }
+    notes.push('A dash is not recorded — unknown, not zero.');
+    var n = document.createElement('div');
+    n.className = 'mathis-note';
+    n.textContent = notes.join(' ');
+    el.appendChild(n);
+
+    log.appendChild(el);
+    log.scrollTop = log.scrollHeight;
   }
 
   function renderIc(d) {
@@ -735,7 +1311,9 @@
   }
 
   function renderScheduler(d) {
+    if (d.error) { postUnreadable('Board', 'schedule board'); return; }
     var c = d.subCodes || {};
+    var parts = listOf(d.unavailableParts);
     var html = kv([
       ['Active jobs',        num(d.activeJobs, 0)],
       ['Behind',             num(c.behind, 0)],
@@ -744,7 +1322,8 @@
       ['Unmeasured',         num(c.noData, 0)],
       ['Extra laborers implied', num(d.addlLaborersNeeded, 0)],
       ['At risk with no crew',   num(d.unstaffedAtRisk, 0)],
-      ['Double-bookings ahead',  num((d.conflicts || {}).total, 0)]
+      // null is the saved assignments unread: unknown, never "none".
+      ['Double-bookings ahead',  d.conflicts === null ? CELL_UNREAD : num((d.conflicts || {}).total, 0)]
     ]);
     html += breakdown(['Job', 'Code', 'Done', 'Days left', 'Need'], d.problems, function (p) {
       return text(p.job + ' · ' + p.status) +
@@ -759,6 +1338,8 @@
       notes.push('A double-booking is one resource on two jobs the same DAY, not the same hour.');
     }
     if ((d.timeOff || {}).total) notes.push((d.timeOff.total) + ' on time off.');
+    if (d.timeOff === null) notes.push('Time off could not be read just now — that is not nobody off.');
+    if (parts.length) notes.push('Could not read just now: ' + parts.join(', ') + '. Unavailable, not zero.');
     post(html, notes);
   }
 
@@ -802,34 +1383,75 @@
         notes.push(divisionName(p.division) + ': could not read ' + sl.unavailableBooks.join(', ') + ', so its figure is a floor.');
       }
       if (sl.unavailableRates && sl.unavailableRates.length) {
-        notes.push(divisionName(p.division) + ': could not read ' + sl.unavailableRates.join(', ') + ', so its billed amount is not shown.');
+        notes.push(divisionName(p.division) + ': could not read ' + sl.unavailableRates.join(', ') + ', so ' +
+          (p.division === 'intercompany' ? 'its billed amount is' : 'the amounts priced with them are') + ' not shown.');
+      }
+      if (sl.unavailableParts && sl.unavailableParts.length) {
+        notes.push(divisionName(p.division) + ': could not read ' + sl.unavailableParts.join(', ') +
+          ', so the figures built from ' + (sl.unavailableParts.length === 1 ? 'it' : 'them') + ' are not shown.');
       }
     });
     post(html, notes);
   }
 
+  /* The Mileage box is an odometer READING, so miles are a truck's span —
+   * last reading minus first — and never a sum of readings. The digest names
+   * the span fields odometerSpan / fleetOdometerSpan so that a panel loaded
+   * before this, which printed d.mileage as "Miles", finds nothing there and
+   * shows a dash rather than a sum of readings. */
   function renderFuelAdmin(d) {
-    var html = kv([
+    if (d.error) { postUnreadable('Fill-ups', 'fuel fill-up record'); return; }
+    var UNREAD = '<td class="n unk" title="Could not be read just now. Unknown, not zero.">could not be read</td>';
+    var unread = Array.isArray(d.unavailable) ? d.unavailable : [];
+    var probs = d.odometerProblems;
+    // Only a digest that measures spans has a fleet MPG worth printing; one
+    // built the old way divided summed readings by gallons.
+    var spans = 'fleetOdometerSpan' in d;
+    var pairs = [
       ['Fill-ups',            num(d.fillUps, 0)],
       ['Gallons',             num(d.gallons)],
-      ['Miles',               num(d.mileage)],
-      ['Fleet MPG',           num(d.fleetMpg)],
+      ['Odometer miles (trucks with an MPG)', num(d.fleetOdometerSpan)],
+      ['Gallons over those miles', num(d.fleetGallonsOverSpan)],
+      ['Fleet MPG',           spans ? num(d.fleetMpg) : CELL_UNKNOWN],
+      ['Trucks with an MPG',  num(d.trucksInFleetMpg, 0)],
+      ['Trucks with readings to check', num(probs && probs.total, 0)],
       ['Unbalanced',          num(d.unbalanced, 0)],
       ['Fill-ups with no odometer', num(d.fillUpsWithoutMileage, 0)]
-    ]);
-    html += breakdown(['Truck', 'Fill-ups', 'Gallons', 'MPG'], d.trucks, function (t) {
-      return text(t.truck) + num(t.fillUps, 0) + num(t.gallons) + num(t.mpg);
+    ];
+    if (unread.indexOf('statement reconciliations') !== -1) pairs.push(['Statement reconciliations', UNREAD]);
+    var html = kv(pairs);
+    html += breakdown(['Truck', 'Fill-ups', 'Gallons', 'Odometer span', 'Gallons over span', 'MPG'], d.trucks, function (t) {
+      var mpg = ('odometerSpan' in t) && t.mpg !== null && t.mpg !== undefined ? num(t.mpg)
+        : '<td class="n unk" title="' + esc((t.noMpgReason || 'No MPG') + '. Unknown, not zero.') + '">—</td>';
+      return text(t.truck) + num(t.fillUps, 0) + num(t.gallons) +
+        num(t.odometerSpan) + num(t.gallonsOverSpan) + mpg;
     }, 'trucks');
+    var reading = function (v) {
+      return v === null || v === undefined || !isFinite(v) ? null : Number(v).toLocaleString('en-US');
+    };
+    html += breakdown(['Truck', 'Readings', 'Date', 'Reading', 'Reading before'], probs, function (p) {
+      var before = reading(p.previousReading);
+      return text(p.truck) +
+        text(p.kind === 'backwards' ? 'go backwards' : p.kind === 'jump' ? 'jump too far' : p.kind) +
+        text(p.date) + num(p.reading, 1) +
+        text(before === null ? null : before + (p.previousDate ? ' on ' + p.previousDate : ''));
+    }, 'trucks with readings to check');
     html += breakdown(['Period', 'Ours', 'Statement', 'Difference'], d.statementPeriods, function (v) {
       return text(v.period) + money(v.ours) + money(v.statement) + money(v.difference);
     }, 'periods');
-    post(html, [
-      'MPG is miles over gallons across the window. A dash means no odometer was recorded, not a truck at zero.',
-      'Approved and balanced are separate — most of a month sits approved but not yet balanced.'
-    ]);
+    var notes = [
+      'Miles are each truck\'s odometer span (last reading minus first), never a sum of readings; MPG divides it by the fuel put in after the first reading, and Fleet MPG covers only the trucks with one. A dash means fewer than two readings, no movement, or readings to check — unknown, not zero.'
+    ];
+    if (probs && probs.total) {
+      notes.push('Readings to check: which reading is wrong is not known, so those trucks have no span and no MPG.');
+    }
+    if (unread.length) notes.push('Could not be read just now: ' + unread.join(', ') + '. Unavailable, not zero.');
+    notes.push('Approved and balanced are separate — most of a month sits approved but not yet balanced.');
+    post(html, notes);
   }
 
   function renderOwnFuel(d) {
+    if (d.error) { postUnreadable('Fill-ups', 'record of your fill-ups'); return; }
     var html = kv([['Fill-ups', num(d.fillUps, 0)], ['Gallons', num(d.gallons)]]);
     html += breakdown(['Date', 'Truck', 'Gallons', 'Status'], d.rows, function (r) {
       return text(r.workDate) + text(r.truck) + num(r.gallons) + text(r.status);
@@ -838,6 +1460,7 @@
   }
 
   function renderOwnDriver(d) {
+    if (d.error) { postUnreadable('Hauls', 'record of your hauls'); return; }
     if (d.unlinked) {
       post(kv([['Hauls', '<td class="n unk" title="This login is not linked to a driver on the board.">not linked</td>']]),
         ['This login is not tied to a driver name on the dispatch board, so there is nothing to show.']);
@@ -851,6 +1474,7 @@
   }
 
   function renderOwnQuarrySales(d) {
+    if (d.error) { postUnreadable('Loads', 'record of your scale-house loads'); return; }
     var html = kv([['Loads', num(d.loads, 0)], ['Tons', num(d.tons)], ['Charged', money(d.charged)]]);
     html += breakdown(['Date', 'Customer', 'Product', 'Tons', 'Charged'], d.rows, function (r) {
       return text(r.workDate) + text(r.customer) + text(r.product) + num(r.tons) + money(r.charged);
@@ -862,6 +1486,7 @@
    * and nothing else — the server digest carries no other signer, so there is
    * nothing here that could accidentally render a roll-call. */
   function renderOwnSafety(d) {
+    if (d.error) { postUnreadable('Documents', 'record of your safety sign-offs'); return; }
     var html = kv([
       ['Documents posted', num(d.documents, 0)],
       ['You have signed',  num(d.signed, 0)],
@@ -874,20 +1499,27 @@
   }
 
   function renderPayroll(d) {
+    if (d.error) { postUnreadable('Hours', 'timesheet record for this pay period'); return; }
     var t = d.totals || {};
+    var pwGone = listOf(d.unavailableParts).indexOf('the prevailing-wage flags') !== -1;
     var html = kv([
       ['Employees',      num(t.employees, 0)],
       ['Total hours',    num(t.totalHours)],
       ['Approved hours', num(t.approvedHours)],
       ['Pending hours',  num(t.pendingHours)],
       ['Travel hours',   num(t.travelHours)],
-      ['Prevailing-wage hours', num(t.pwHours)]
+      ['Prevailing-wage hours', pwGone ? CELL_UNREAD : num(t.pwHours)]
     ]);
     html += breakdown(['Employee', 'Worked', 'Travel', 'Approved'], d.employees, function (e) {
       return text(e.name) + num(e.workHours) + num(e.travelHours) + num(e.approvedHours);
     }, 'employees');
-    post(html, ['Pay period ' + (d.periodStart || '?') + ' to ' + (d.periodEnd || '?') +
-      '. Hours only — this data carries no pay rate.']);
+    var notes = ['Pay period ' + (d.periodStart || '?') + ' to ' + (d.periodEnd || '?') +
+      '. Hours only — this data carries no pay rate.'];
+    if (pwGone) {
+      notes.push('Could not read which jobs are prevailing-wage just now, so prevailing-wage hours are not shown — ' +
+        'unavailable, not zero and not all standard. Total, travel and approved hours are unaffected.');
+    }
+    post(html, notes);
   }
 
   /* Profit is the one figure worth colouring: a negative one should not have
@@ -1063,10 +1695,20 @@
       }
     }
 
+    if (d.totalProjects === null) notes.push('How many jobs this division has could not be read just now.');
+    var gone = listOf(d.unavailableParts);
+    if (gone.length) {
+      notes.push('Could not read ' + gone.join(', ') + ' just now, so ' + (gone.length === 1 ? 'it is' : 'they are') +
+        ' left out — not because there are none.');
+    }
+
     // Collapsed, and after the jobs table: a digest carries all of these
     // whatever was asked, so the answer to the actual question stays first.
     html += renderRubber(d) + renderPOs(d) + renderCostCodes(d) +
       renderEquipment(d) + renderEmployees(d) + renderDocuments(d);
+    // post() draws nothing without a table, and a note about what could not be
+    // read must not vanish with it.
+    if (!html && notes.length) html = kv([['Jobs', d.totalProjects === null ? CELL_UNREAD : num(rows.length, 0)]]);
     post(html, notes);
   }
 
@@ -1107,6 +1749,7 @@
   }
 
   function renderPersonal(d) {
+    if (d.error) { postUnreadable('Entries', 'record of your timesheet entries'); return; }
     var by = d.byStatus || {};
     var keys = Object.keys(by);
     if (!keys.length) return;
@@ -1139,6 +1782,7 @@
 
     input.value = '';
     input.style.height = 'auto';
+    clearHello();
     add('me', q);
     state.busy = true;
     sendBtn.disabled = true;
@@ -1163,6 +1807,10 @@
         state.busy = false;
         sendBtn.disabled = false;
         input.focus();
+        // The module page re-reads its conversation list after each answer.
+        if (api && typeof api.onTurn === 'function') {
+          try { api.onTurn(state.threadId); } catch (e) {}
+        }
       });
   }
 
@@ -1216,12 +1864,20 @@
     return (ctx.tab || ctx.job) ? ctx : undefined;
   }
 
+  /* What this copy of the widget can draw, sent with every question. The
+   * server offers a tool only to a widget that can draw what it returns, so a
+   * copy still open from before a deploy is never handed a table it would drop
+   * without a word. Add a kind here when its renderer is added, and in
+   * RENDER_CAPS in api/lib/mathis-tools.js. */
+  var RENDERS = ['query'];
+
   function body(q) {
     return JSON.stringify({
       message: q,
       division: division() || undefined,
       threadId: state.threadId,
-      pageContext: pageContext()
+      pageContext: pageContext(),
+      renders: RENDERS
     });
   }
 
@@ -1320,7 +1976,12 @@
   /* Shared tail for both paths. `answer` is passed only by the JSON path —
    * the stream has already painted its text. */
   function finish(payload, answer, shown) {
-    if (payload.threadId) rememberThread(payload.threadId);
+    // A conversation deleted while this answer was arriving stays deleted:
+    // the done frame carries the id it started with, and remembering it again
+    // would send the next question to a thread that is no longer there.
+    if (payload.threadId && droppedThreads.indexOf(Number(payload.threadId)) < 0) {
+      rememberThread(payload.threadId);
+    }
     state.turnsRemaining = payload.turnsRemaining;
 
     if (answer) { shown.any = true; turn.answer = answer; add('it', answer); }
@@ -1330,6 +1991,15 @@
     if (answer !== null && payload.digests && payload.digests.length) {
       shown.any = true;
       payload.digests.forEach(renderFigures);
+    }
+    // The server could not find the conversation this tab asked in — deleted
+    // elsewhere — and answered with no history. Let go of the stale id and
+    // say so, under the answer, rather than leave the earlier words on screen
+    // as if they were still in mind.
+    if (payload.threadReset) {
+      if (!payload.threadId) forgetThread();
+      add('it', 'That earlier conversation is no longer kept, so I answered this as a new one ' +
+                'without what was said before.').classList.add('mathis-note');
     }
     if (payload.answerTruncated) add('err', 'That answer was cut short — try a narrower question.');
     if (typeof payload.turnsRemaining === 'number' && payload.turnsRemaining <= 5) {

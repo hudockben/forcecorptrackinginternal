@@ -1,0 +1,977 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * Tests for the Mathis data engine (api/lib/mathis-data/) and the job
+ * datasets — jobs, bid_lines, daily_entries.
+ *
+ * Run: node scripts/test-mathis-data.js
+ *
+ * What these hold the engine to, in order of how badly it goes wrong if it
+ * slips:
+ *
+ *   1. Levels. A query runs only over the divisions where this caller holds
+ *      the level every field it touches needs. A field above their level
+ *      never leaves the server, in any division, by any route — a column, a
+ *      filter, a grouping, a total, a sort or a default.
+ *   2. Nothing the model writes reaches SQL. The statements are fixed text;
+ *      the only values bound into them are the company, the divisions and
+ *      jobs this caller may read, and a validated date window.
+ *   3. The company is on every statement.
+ *   4. Unknown is not zero: a blank stays out of a sum, a total of blanks is
+ *      null, a rate with nothing to divide by is null, and a division that
+ *      could not be read is named rather than counted as empty.
+ *   5. The arithmetic is right — including the three cases that were wrong
+ *      when the engine was first written (each marked REGRESSION).
+ *
+ * No database and no network: `sql` is a stub that records every statement
+ * and answers from fixtures, and the job readers are swapped through the
+ * dataset module's own _deps.
+ */
+
+const path = require('path');
+const root = p => path.resolve(__dirname, '..', p);
+
+let passed = 0, failed = 0;
+function assert(label, cond, detail) {
+  if (cond) { passed++; console.log(`  ✓ ${label}`); }
+  else { failed++; console.error(`  ✗ ${label}${detail ? '  — ' + detail : ''}`); }
+}
+const near = (a, b, eps = 0.001) => typeof a === 'number' && Math.abs(a - b) < eps;
+
+const data    = require(root('api/lib/mathis-data'));
+const engine  = require(root('api/lib/mathis-data/engine.js'));
+const jobsMod = require(root('api/lib/mathis-data/jobs.js'));
+const tools_  = require(root('api/lib/mathis-tools.js'));
+
+const COMPANY = 'FC';
+const HOSTILE = "'; DROP TABLE users; --";
+
+// ── Who is asking ─────────────────────────────────────────────────────────
+const authzOf = (divisionRoles, over = {}) => Object.assign({
+  userId: 7, username: 'tester', companyCode: COMPANY, role: 'level1',
+  divisionRoles, allowedDivisions: [], isPlatformAdmin: false,
+}, over);
+
+// Pay access on Turf, figures on Paving, sales on Pinetree, nothing on Mansio.
+const MIXED  = authzOf({ turf: 'level3', paving: 'level2', kiewit: 'sales' });
+const BASIC  = authzOf({ paving: 'level2' });
+const SALES  = authzOf({ turf: 'sales', paving: 'sales' });
+const ADMIN  = authzOf({}, { isPlatformAdmin: true, role: 'admin' });
+const NONE   = authzOf({ quarry: 'level3' });
+
+// ── Fixtures ──────────────────────────────────────────────────────────────
+const PROJECTS = {
+  turf: [
+    { id: 't1', 'project-name': 'Field House', 'job-number': 'T-101', status: 'In Progress',
+      'contract-value': 100000, pm: 'Ana', client: 'County', 'start-date': '2026-09-01',
+      bidItems: [
+        { cost_code: '100', sub_code: 'A', description: 'Sod', unit: 'SF', quantity: 1000, unit_cost: 2.5 },
+        { cost_code: '200', sub_code: '', description: 'Unpriced', unit: 'LF', quantity: 50 },
+      ] },
+    { id: 't2', 'project-name': 'No Contract Yet', 'job-number': 'T-102', status: 'In Progress',
+      'start-date': '2026-11-15', bidItems: [] },
+  ],
+  paving: [
+    { id: 'p1', 'project-name': 'Route 9', 'job-number': 'P-9', status: 'In Progress',
+      'contract-value': 250000, pm: 'Bo', 'start-date': '2026-10-01',
+      bidItems: [{ cost_code: '300', sub_code: 'B', description: 'Mill', unit: 'SY', quantity: 5000, unit_cost: 3,
+                   change_orders: [{ qty_delta: 500 }] }] },
+  ],
+  kiewit: [
+    { id: 'k1', 'project-name': 'Pinetree Yard', 'job-number': 'K-1', status: 'In Progress',
+      'contract-value': 900000, 'start-date': '2026-08-01', bidItems: [] },
+  ],
+  mansio: [
+    { id: 'm1', 'project-name': 'Mansio Lot', status: 'In Progress', 'contract-value': 50000, bidItems: [] },
+  ],
+};
+
+// One fixture per row of daily_tracking, as the fixed SELECT returns it.
+function dailyRow(o) {
+  return Object.assign({
+    date: '2026-12-01', division: 'turf', project_id: 't1', cost_code: '100', sub_code: 'A',
+    field_type: 'labor', quantity: 0, labor_hours: 0, crew_size: 0, equipment: null, equip_hours: 0,
+    material: null, supplier: null, po_num: null, units_purchased: 0, employee: null, job_class: null,
+    rate: 0, labor_cost: 0, equip_cost: 0, material_cost: 0, total_cost: 0,
+  }, o);
+}
+const DAILY = [
+  // Turf, Field House, code 100-A: 300 SF over 3 days, 30 labor hours.
+  dailyRow({ date: '2026-12-01', quantity: 100, labor_hours: 10, employee: 'Hector', rate: 30, labor_cost: 300, total_cost: 300 }),
+  dailyRow({ date: '2026-12-02', quantity: 120, labor_hours: 12, employee: 'Hector', rate: 30, labor_cost: 360, total_cost: 360 }),
+  dailyRow({ date: '2026-12-03', quantity: 80,  labor_hours: 8,  employee: 'Lou',    rate: 40, labor_cost: 320, total_cost: 320 }),
+  // An equipment entry: no quantity, no labor — must not drag the rate down.
+  dailyRow({ date: '2026-12-03', field_type: 'equipment', equipment: 'Skid 4', equip_hours: 6, equip_cost: 450, total_cost: 450 }),
+  // Paving, Route 9, code 300-B.
+  dailyRow({ date: '2026-12-07', division: 'paving', project_id: 'p1', cost_code: '300', sub_code: 'B',
+             quantity: 900, labor_hours: 30, employee: 'Ray', rate: 50, labor_cost: 1500, total_cost: 1500 }),
+  dailyRow({ date: '2026-12-13', division: 'paving', project_id: 'p1', cost_code: '300', sub_code: 'B',
+             quantity: 600, labor_hours: 20, employee: 'Ray', rate: 50, labor_cost: 1000, total_cost: 1000 }),
+];
+
+// ── The stubbed database ──────────────────────────────────────────────────
+let statements = [];
+let sqlOpts = {};
+function sql(strings, ...values) {
+  const text = strings.join('?').replace(/\s+/g, ' ').trim();
+  statements.push({ strings: strings.slice(), text, values });
+  if (/FROM daily_tracking/.test(text)) {
+    if (sqlOpts.dailyThrows) return Promise.reject(new Error('connection reset'));
+    if (sqlOpts.dailyRows) return Promise.resolve(sqlOpts.dailyRows);
+    // Answer as the database would: this company, these divisions, these
+    // jobs, this window. values: company, divisions, ids, from, from, to, to, cap.
+    const [co, divs, ids, from, , to] = values;
+    return Promise.resolve(DAILY.filter(r => co === COMPANY && divs.includes(r.division)
+      && ids.map(String).includes(String(r.project_id))
+      && (!from || r.date >= from) && (!to || r.date <= to)));
+  }
+  return Promise.resolve([]);
+}
+
+// The job readers and the financial builder, swapped for fixtures.
+const realDeps = Object.assign({}, jobsMod._deps);
+let readThrows = new Set();
+let finThrows = new Set();
+let readsAsked = [];
+let finAsked = [];
+jobsMod._deps.jobDivision = key => {
+  const real = realDeps.jobDivision(key);
+  if (!real) return null;
+  return {
+    key: real.key, name: real.name,
+    read: async (s, co) => {
+      readsAsked.push({ key, co });
+      if (readThrows.has(key)) throw new Error('blob store unavailable');
+      return co === COMPANY ? JSON.parse(JSON.stringify(PROJECTS[key] || [])) : [];
+    },
+  };
+};
+jobsMod._deps.buildFinancials = async (s, co, d, projects) => {
+  finAsked.push({ co, d });
+  if (finThrows.has(d)) throw new Error('financials unavailable');
+  const perProject = new Map();
+  for (const p of projects) {
+    // bid, actual, projected per job.
+    const f = { t1: [2500, 760, 2600], t2: [0, 0, 0], p1: [16500, 2500, 15000], k1: [800000, 400000, 820000], m1: [0, 0, 0] }[p.id];
+    if (f) perProject.set(p.id, { bid: f[0], actual: f[1], projected: f[2] });
+  }
+  return { perProject };
+};
+
+function ctx(authz) { return { sql, companyCode: authz.companyCode, authz, division: null }; }
+async function q(authz, input, opts = {}) {
+  statements = []; readsAsked = []; finAsked = []; sqlOpts = opts.sql || {};
+  readThrows = new Set(opts.readThrows || []); finThrows = new Set(opts.finThrows || []);
+  return data.runQuery(ctx(authz), input);
+}
+
+(async () => {
+
+// ── 1. The catalogue ──────────────────────────────────────────────────────
+console.log('\n══════════ the catalogue ══════════');
+{
+  const keys = [...data.registry.keys()];
+  assert('the job datasets are registered', ['jobs', 'bid_lines', 'daily_entries'].every(k => keys.includes(k)), keys.join(', '));
+  let ok = true, why = '';
+  for (const ds of data.registry.values()) {
+    try { engine.checkDataset(ds); } catch (e) { ok = false; why = e.message; }
+  }
+  assert('  and every registered dataset passes its own definition check', ok, why);
+
+  // A field whose level is BELOW the dataset's floor would be a field the
+  // floor is meant to keep out; the check refuses it at registration.
+  let threw = false;
+  try {
+    engine.checkDataset({ key: 'x', label: 'X', about: 'x', load() {}, divisions: ['turf'], minTier: 'basic',
+      fields: { division: { type: 'text' }, name: { type: 'text', need: 'sales' } } });
+  } catch { threw = true; }
+  assert('  a field that needs less than its dataset\'s floor is refused at registration', threw);
+
+  const mixed = data.catalogFor(MIXED).map(d => d.key);
+  assert('a mixed-level login is offered every job dataset', ['jobs', 'bid_lines', 'daily_entries'].every(k => mixed.includes(k)), mixed.join(', '));
+
+  // Other modules add datasets a sales login may read (the CRM, which the
+  // pages show sales); of the JOB datasets, only the job list.
+  const JOB_DS = ['jobs', 'bid_lines', 'daily_entries'];
+  const sales = data.catalogFor(SALES).filter(d => JOB_DS.includes(d.key));
+  assert('a sales login is offered the job list and no other job dataset',
+    sales.map(d => d.key).join(',') === 'jobs', sales.map(d => d.key).join(','));
+  const salesFields = (sales[0] && sales[0].fields) || [];
+  const MONEY = ['contract', 'bid_budget', 'cost_to_date', 'projected_final_cost', 'variance',
+                 'projected_profit', 'projected_margin_pct', 'gp_earned_to_date', 'percent_complete'];
+  assert('  and is not even told the money fields exist',
+    !salesFields.some(f => MONEY.includes(f.split(' ')[0])) && salesFields.includes('contract_type'),
+    salesFields.join(', '));
+
+  const basicDaily = data.catalogFor(BASIC).find(d => d.key === 'daily_entries');
+  assert('a level 2 login is told daily entries exist, without the pay fields',
+    basicDaily && !basicDaily.fields.some(f => /^(employee|job_class|rate|labor_cost|equip_cost|material_cost|total_cost)\b/.test(f)),
+    basicDaily && basicDaily.fields.join(', '));
+
+  assert('a login with no job division is offered no job dataset',
+    !data.catalogFor(NONE).some(d => ['jobs', 'bid_lines', 'daily_entries'].includes(d.key)),
+    data.catalogFor(NONE).map(d => d.key).join(', '));
+}
+
+// ── 2. Levels, per division ───────────────────────────────────────────────
+console.log('\n══════════ levels, per division ══════════');
+{
+  assert('level 3 is the full level', engine.tierIn(MIXED, 'turf') === 'full');
+  assert('level 2 is the basic level', engine.tierIn(MIXED, 'paving') === 'basic');
+  assert('sales is the sales level', engine.tierIn(MIXED, 'kiewit') === 'sales');
+  assert('no role is no level at all', engine.tierIn(MIXED, 'mansio') === null);
+  assert('a platform admin is full everywhere', engine.tierIn(ADMIN, 'mansio') === 'full');
+
+  // Grouping by employee touches a level-3 field. Turf qualifies; Paving is
+  // read at level 2 and is left out, BY NAME, with the reason. Pinetree is
+  // HELD, at the sales level, below the dataset's floor: it is left out too
+  // and named with its own reason — the user holds it, so it is theirs to be
+  // told about. Mansio, which they do not hold, is never named.
+  const r = await q(MIXED, { dataset: 'daily_entries', group_by: ['employee'], metrics: [{ fn: 'sum', field: 'labor_hours' }] });
+  const d = r.digest;
+  assert('a pay-level grouping runs over the divisions held at pay level', d && d.divisions.join() === 'Turf Management', JSON.stringify(d && d.divisions));
+  const exPaving = d && d.excludedDivisions.find(e => e.division === 'Paving');
+  assert('  and names the division it left out, with the reason',
+    exPaving && /employee/.test(exPaving.reason) && /level 3/.test(exPaving.reason),
+    JSON.stringify(d && d.excludedDivisions));
+  // REGRESSION (levels-engine-jobs-planning-1). A division held below the
+  // dataset's floor once vanished from excludedDivisions, so a total read as
+  // covering everything the user holds.
+  const exPine = d && d.excludedDivisions.find(e => e.division === 'Kiewit Pinetree');
+  assert('  and names the division it holds below the dataset\'s floor, with the level it holds',
+    d && d.excludedDivisions.length === 2 && exPine
+      && exPine.reason === 'Daily entries needs level 1 or above in this division; this login holds the sales level',
+    JSON.stringify(d && d.excludedDivisions));
+  assert('  never mentioning a division the login does not hold',
+    !JSON.stringify(d).includes('Mansio') && !JSON.stringify(d).includes('mansio'));
+  assert('  and no Paving name reached the rows', d && !d.rows.some(x => x.employee === 'Ray'), JSON.stringify(d && d.rows));
+  assert('  the read itself never asked for the left-out division',
+    statements.every(s => !/daily_tracking/.test(s.text) || !s.values[1].includes('paving')),
+    JSON.stringify(statements.map(s => s.values[1])));
+
+  // The same field in a filter, a sort and a list is the same field.
+  const byFilter = await q(BASIC, { dataset: 'daily_entries', filters: [{ field: 'employee', op: 'eq', value: 'Ray' }] });
+  assert('a level 2 login filtering on who worked is refused, not answered with blanks',
+    byFilter.error && /access level/.test(byFilter.error), JSON.stringify(byFilter).slice(0, 200));
+  const bySort = await q(BASIC, { dataset: 'daily_entries', columns: ['date', 'quantity'], sort: { by: 'rate', dir: 'desc' } });
+  assert('  sorting on a pay rate is refused the same way', bySort.error && /access level/.test(bySort.error));
+  const byCol = await q(BASIC, { dataset: 'daily_entries', columns: ['date', 'total_cost'] });
+  assert('  asking for the cost column is refused the same way', byCol.error && /access level/.test(byCol.error));
+  const byRatio = await q(BASIC, { dataset: 'daily_entries', group_by: ['cost_code'], metrics: [{ fn: 'ratio', field: 'quantity', per: 'labor_cost' }] });
+  assert('  hiding a pay field in a ratio\'s divisor is refused the same way', byRatio.error && /access level/.test(byRatio.error));
+  for (const r2 of [byFilter, bySort, byCol, byRatio]) {
+    if (JSON.stringify(r2).includes('Ray') || JSON.stringify(r2).includes('1500')) {
+      assert('  and no refused figure is in any refusal', false, JSON.stringify(r2));
+    }
+  }
+
+  // The default list, with no columns named, shows only what the caller may
+  // see in EVERY division — so leaving columns out never costs a division.
+  const plain = await q(MIXED, { dataset: 'daily_entries' });
+  const cols = plain.digest.columns.map(c => c.key);
+  assert('a plain list with no columns named leaves out the pay columns for a mixed login',
+    !cols.includes('employee') && !cols.includes('total_cost'), cols.join(', '));
+  assert('  and so keeps every division they hold at the dataset\'s floor',
+    plain.digest.divisions.join() === 'Turf Management,Paving'
+      && plain.digest.excludedDivisions.length === 1 && plain.digest.excludedDivisions[0].division === 'Kiewit Pinetree',
+    JSON.stringify(plain.digest.divisions) + ' ' + JSON.stringify(plain.digest.excludedDivisions));
+  assert('  and every row carries only the columns shown',
+    plain.digest.rows.every(r => Object.keys(r).every(k => cols.includes(k))));
+
+  // Sales: names, never money.
+  const salesList = await q(SALES, { dataset: 'jobs' });
+  const sk = salesList.digest.columns.map(c => c.key);
+  assert('a sales login\'s job list carries no money column',
+    !sk.some(k => /contract|cost|profit|variance|percent/.test(k)), sk.join(', '));
+  assert('  and the financials were never even computed for it', finAsked.length === 0, JSON.stringify(finAsked));
+  const salesMoney = await q(SALES, { dataset: 'jobs', columns: ['job', 'contract'] });
+  assert('  asking a sales login\'s list for the contract is refused', salesMoney.error && /access level/.test(salesMoney.error));
+  const salesGroup = await q(SALES, { dataset: 'jobs', group_by: ['division'], metrics: [{ fn: 'sum', field: 'projected_profit' }] });
+  assert('  and so is totalling profit', salesGroup.error && /access level/.test(salesGroup.error));
+  const salesBid = await q(SALES, { dataset: 'bid_lines' });
+  assert('  and bid lines are not available to it at all', salesBid.error && /not available/.test(salesBid.error));
+
+  const none = await q(NONE, { dataset: 'daily_entries' });
+  assert('a login with no job division gets a refusal that names no division',
+    none.error && !/turf|paving|pinetree|mansio/i.test(none.error), none.error);
+}
+
+// ── 3. Nothing the model writes reaches SQL ───────────────────────────────
+console.log('\n══════════ nothing the model writes reaches SQL ══════════');
+{
+  // A baseline: the statements an ordinary query on each dataset makes (the
+  // job list reads each job's Construction Schedule as well).
+  const baseline = new Set();
+  for (const plainQ of [
+    { dataset: 'daily_entries', group_by: ['cost_code'], metrics: [{ fn: 'sum', field: 'quantity' }] },
+    { dataset: 'jobs' }, { dataset: 'bid_lines' },
+  ]) {
+    await q(ADMIN, plainQ);
+    statements.forEach(s => baseline.add(s.strings.join('\u0000')));
+  }
+
+  const attempts = [
+    { dataset: 'daily_entries', filters: [{ field: 'employee', op: 'eq', value: HOSTILE }] },
+    { dataset: 'daily_entries', filters: [{ field: 'cost_code', op: 'in', value: [HOSTILE, 'x'] }] },
+    { dataset: 'daily_entries', filters: [{ field: 'job', op: 'contains', value: HOSTILE }], group_by: ['job'] },
+    { dataset: 'daily_entries', group_by: ['cost_code'], metrics: [{ fn: 'sum', field: 'quantity' }], sort: { by: 'sum_quantity', dir: HOSTILE } },
+    { dataset: 'jobs', filters: [{ field: 'pm', op: 'starts_with', value: HOSTILE }] },
+    { dataset: 'bid_lines', filters: [{ field: 'description', op: 'ne', value: HOSTILE }] },
+  ];
+  let allFixed = true, leaked = [];
+  for (const a of attempts) {
+    await q(ADMIN, a);
+    for (const s of statements) {
+      if (!baseline.has(s.strings.join('\u0000'))) allFixed = false;
+      if (JSON.stringify(s.values).includes('DROP TABLE')) leaked.push(s.text.slice(0, 60));
+    }
+  }
+  assert('a filter written by the model changes no statement\'s text', allFixed);
+  assert('  and none of its values is bound into any statement', leaked.length === 0, leaked.join(' | '));
+
+  const badField = await q(ADMIN, { dataset: 'daily_entries', group_by: [`cost_code; ${HOSTILE}`] });
+  assert('an unknown field name is refused, naming the fields that do exist',
+    badField.error && /is not a field of daily_entries/.test(badField.error) && /cost_code/.test(badField.error), badField.error);
+  assert('  before anything is read', statements.length === 0, statements.map(s => s.text).join(' | '));
+
+  const badDate = await q(ADMIN, { dataset: 'daily_entries', date_from: `2026-01-01'; ${HOSTILE}` });
+  assert('a date that is not a date is refused before anything is read',
+    badDate.error && /YYYY-MM-DD/.test(badDate.error) && statements.length === 0, badDate.error);
+
+  const badDs = await q(ADMIN, { dataset: 'users' });
+  assert('a dataset that is not in the catalogue does not exist', badDs.error && /no dataset called "users"/.test(badDs.error));
+  const badOp = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'job', op: 'regex', value: '.*' }] });
+  assert('an operator that is not on the list is refused', badOp.error && /is not a filter/.test(badOp.error));
+  const badFn = await q(ADMIN, { dataset: 'jobs', metrics: [{ fn: 'stddev', field: 'contract' }] });
+  assert('a metric that is not on the list is refused', badFn.error && /is not a metric/.test(badFn.error));
+
+  // The window that DOES reach SQL is the validated one.
+  await q(ADMIN, { dataset: 'daily_entries', date_from: '2026-12-02', date_to: '2026-12-10' });
+  const st = statements.find(s => /daily_tracking/.test(s.text));
+  assert('the date window is bound as values, after validation',
+    st && st.values.includes('2026-12-02') && st.values.includes('2026-12-10'), JSON.stringify(st && st.values));
+}
+
+// ── 4. The company, on every statement ────────────────────────────────────
+console.log('\n══════════ the company, on every statement ══════════');
+{
+  await q(ADMIN, { dataset: 'daily_entries', group_by: ['division'] });
+  const daily = statements.filter(s => /daily_tracking/.test(s.text));
+  assert('the daily read is scoped to the company in its WHERE',
+    daily.length === 1 && /WHERE company_code = \?/.test(daily[0].text) && daily[0].values[0] === COMPANY,
+    daily[0] && daily[0].text);
+  assert('  and to the divisions and jobs this caller may read, bound as lists',
+    Array.isArray(daily[0].values[1]) && Array.isArray(daily[0].values[2])
+      && /division = ANY\(\?\)/.test(daily[0].text) && /project_id = ANY\(\?\)/.test(daily[0].text));
+  assert('  and stops at its ceiling', daily[0].values[daily[0].values.length - 1] === jobsMod.DAILY_ROW_CAP + 1);
+  assert('every job list was read for this company', readsAsked.length > 0 && readsAsked.every(r => r.co === COMPANY), JSON.stringify(readsAsked));
+
+  // Another company's login reads its own company — the code comes from the
+  // caller's account, not from anything in the query.
+  const other = authzOf({ turf: 'level3' }, { companyCode: 'ZZ' });
+  await q(other, { dataset: 'daily_entries', companyCode: COMPANY, company_code: COMPANY });
+  assert('a company named in the query is ignored; the caller\'s own is used',
+    readsAsked.every(r => r.co === 'ZZ'), JSON.stringify(readsAsked));
+}
+
+// ── 5. Unknown is not zero ────────────────────────────────────────────────
+console.log('\n══════════ unknown is not zero ══════════');
+{
+  // Striping-style entries: hours, no quantity.
+  const r = await q(ADMIN, { dataset: 'daily_entries', filters: [{ field: 'field_type', op: 'eq', value: 'equipment' }],
+    group_by: ['equipment'], metrics: [{ fn: 'sum', field: 'quantity' }, { fn: 'ratio', field: 'quantity', per: 'site_hours' }, { fn: 'sum', field: 'equip_hours' }] });
+  const row = r.digest.rows[0];
+  assert('a total of nothing but blanks is null, not 0', row.sum_quantity === null, JSON.stringify(row));
+  assert('  a rate with nothing to divide by is null, not 0 or infinite', row.quantity_per_site_hours === null, JSON.stringify(row));
+  assert('  while the figure that WAS recorded is there', row.sum_equip_hours === 6);
+
+  // A filter on a value asks something of it; a blank answers nothing.
+  const lt = await q(ADMIN, { dataset: 'daily_entries', filters: [{ field: 'quantity', op: 'lt', value: 500 }], columns: ['date', 'quantity'] });
+  assert('"quantity under 500" does not sweep in the entries with no quantity',
+    lt.digest.rows.every(x => x.quantity != null), JSON.stringify(lt.digest.rows));
+
+  // One division unreadable: named, and the figures are the others'.
+  const part = await q(ADMIN, { dataset: 'jobs', group_by: ['division'], metrics: [{ fn: 'count' }] }, { readThrows: ['paving'] });
+  assert('a division whose job list could not be read is named as unreadable',
+    part.digest && part.digest.unreadable.includes('Paving'), JSON.stringify(part.digest && part.digest.unreadable));
+  assert('  and not shown as a division with no jobs',
+    !part.digest.rows.some(x => x.division === 'paving'), JSON.stringify(part.digest.rows));
+
+  const finFail = await q(ADMIN, { dataset: 'jobs', columns: ['job', 'contract'] }, { finThrows: ['turf'] });
+  assert('a division whose figures could not be built is unreadable, not a list of blank figures',
+    finFail.digest.unreadable.includes('Turf Management') && !finFail.digest.rows.some(x => x.job === 'Field House'),
+    JSON.stringify(finFail.digest));
+
+  const allFail = await q(BASIC, { dataset: 'jobs' }, { readThrows: ['paving'] });
+  assert('when nothing could be read, the answer is an error that says so, never an empty table',
+    allFail.error && /could not be read/.test(allFail.error) && /never as zero/.test(allFail.error), JSON.stringify(allFail));
+
+  const thrown = await q(ADMIN, { dataset: 'daily_entries' }, { sql: { dailyThrows: true } });
+  assert('a read that fails outright is an error, not an empty result',
+    thrown.error && /could not be read just now/.test(thrown.error), JSON.stringify(thrown));
+
+  // A job with no contract: profit and margin unknown, not zero, not a loss.
+  const nc = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'job', op: 'eq', value: 'No Contract Yet' }],
+    columns: ['job', 'contract', 'projected_profit', 'projected_margin_pct'] });
+  const ncRow = nc.digest.rows[0] || {};
+  assert('a job with no contract has no contract, profit or margin — null, not 0',
+    ncRow.contract === null && ncRow.projected_profit === null && ncRow.projected_margin_pct === null, JSON.stringify(ncRow));
+
+  // An unpriced bid line: no budget, rather than a free one.
+  const bl = await q(ADMIN, { dataset: 'bid_lines', filters: [{ field: 'job', op: 'eq', value: 'Field House' }],
+    columns: ['cost_code', 'quantity', 'unit_cost', 'budget'] });
+  const unpriced = bl.digest.rows.find(x => x.cost_code === '200');
+  assert('REGRESSION: a bid line with no unit cost has an unknown budget, not $0',
+    unpriced && unpriced.unit_cost === null && unpriced.budget === null && unpriced.quantity === 50, JSON.stringify(unpriced));
+  const blSum = await q(ADMIN, { dataset: 'bid_lines', filters: [{ field: 'job', op: 'eq', value: 'Field House' }],
+    metrics: [{ fn: 'sum', field: 'budget' }] });
+  assert('  and the job\'s budget total is still the page\'s: the priced lines\' sum',
+    blSum.digest.rows[0].sum_budget === 2500, JSON.stringify(blSum.digest.rows));
+
+  // A load that hit its ceiling says its totals are a floor.
+  const many = Array.from({ length: jobsMod.DAILY_ROW_CAP + 1 }, (_, i) =>
+    dailyRow({ date: '2026-11-01', quantity: 1, labor_hours: 1, employee: 'E' + (i % 3) }));
+  const capped = await q(ADMIN, { dataset: 'daily_entries', metrics: [{ fn: 'sum', field: 'quantity' }] }, { sql: { dailyRows: many } });
+  assert('a read that hit its ceiling says so', capped.digest.loadCapped === true);
+  assert('  and its total covers only the rows kept, never the extra one',
+    capped.digest.totals.sum_quantity === jobsMod.DAILY_ROW_CAP, JSON.stringify(capped.digest.totals));
+}
+
+// ── 6. The arithmetic ─────────────────────────────────────────────────────
+console.log('\n══════════ the arithmetic ══════════');
+{
+  // Production rate by job and cost code — the question this was built for.
+  const r = await q(ADMIN, { dataset: 'daily_entries', group_by: ['job', 'cost_code'],
+    metrics: [{ fn: 'sum', field: 'quantity' }, { fn: 'sum', field: 'labor_hours' },
+              { fn: 'ratio', field: 'quantity', per: 'site_hours' }, { fn: 'per_day', field: 'quantity' }],
+    sort: { by: 'job', dir: 'asc' } });
+  const fh = r.digest.rows.find(x => x.job === 'Field House');
+  const r9 = r.digest.rows.find(x => x.job === 'Route 9');
+  assert('units put in place are summed per job and cost code', fh.sum_quantity === 300 && r9.sum_quantity === 1500, JSON.stringify(r.digest.rows));
+  // No hauling rows here, so site hours are the labor hours (section 8 has the hauling case).
+  assert('  units per man-hour is total quantity over total site hours', near(fh.quantity_per_site_hours, 10) && near(r9.quantity_per_site_hours, 30));
+  // Field House worked 3 days (the equipment entry shares the 3rd), Route 9 two.
+  assert('  units per day is total quantity over the days with entries', near(fh.quantity_per_day, 100) && near(r9.quantity_per_day, 750),
+    JSON.stringify([fh.quantity_per_day, r9.quantity_per_day]));
+  assert('  sorted as asked', r.digest.rows[0].job === 'Field House');
+  assert('  and the totals row is a ratio of totals, not an average of rates',
+    near(r.digest.totals.quantity_per_site_hours, 1800 / 80), JSON.stringify(r.digest.totals));
+
+  // REGRESSION: two metrics on one field used to add the field in twice.
+  const both = await q(ADMIN, { dataset: 'daily_entries', group_by: ['job'],
+    metrics: [{ fn: 'sum', field: 'labor_hours' }, { fn: 'avg', field: 'labor_hours' }, { fn: 'max', field: 'labor_hours' }] });
+  const fh2 = both.digest.rows.find(x => x.job === 'Field House');
+  assert('REGRESSION: a sum and an average of the same field do not count it twice',
+    fh2.sum_labor_hours === 30 && near(fh2.avg_labor_hours, 10) && fh2.max_labor_hours === 12, JSON.stringify(fh2));
+
+  // REGRESSION: a division named by its label used to match nothing — rows
+  // carry the key, and "Turf Management" is not "turf".
+  const byLabel = await q(ADMIN, { dataset: 'daily_entries', filters: [{ field: 'division', op: 'eq', value: 'Turf Management' }],
+    metrics: [{ fn: 'sum', field: 'quantity' }] });
+  assert('REGRESSION: a division filtered by its name ("Turf Management") finds its rows',
+    byLabel.digest && byLabel.digest.totals.sum_quantity === 300, JSON.stringify(byLabel));
+  assert('  and reads only that division', byLabel.digest && byLabel.digest.divisions.join() === 'Turf Management');
+  const byLabel2 = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'division', op: 'in', value: ['Kiewit Pinetree', 'mansio'] }],
+    columns: ['division', 'job'] });
+  assert('  by full name or key, in a list', byLabel2.digest.rows.map(x => x.job).sort().join() === 'Mansio Lot,Pinetree Yard',
+    JSON.stringify(byLabel2.digest.rows));
+
+  // REGRESSION: sorting a date grouping by the field's own name.
+  const weekly = await q(ADMIN, { dataset: 'daily_entries', group_by: ['date:week'],
+    metrics: [{ fn: 'sum', field: 'quantity' }], sort: { by: 'date', dir: 'asc' } });
+  assert('REGRESSION: a weekly grouping sorts by "date" as asked',
+    weekly.digest && weekly.digest.rows.map(x => x.date_week).join() === '2026-11-30,2026-12-07',
+    JSON.stringify(weekly));
+  // 2026-12-13 is a Sunday: it belongs to the week that began Monday the 7th.
+  assert('  a week starts on Monday, and a Sunday belongs to the week before it',
+    engine.bucketDate('2026-12-13', 'week') === '2026-12-07' && engine.bucketDate('2026-12-14', 'week') === '2026-12-14');
+  assert('  months and quarters bucket by the calendar',
+    engine.bucketDate('2026-12-13', 'month') === '2026-12' && engine.bucketDate('2026-12-13', 'quarter') === '2026-Q4');
+
+  // Job money as the page has it.
+  const j = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'job', op: 'eq', value: 'Route 9' }],
+    columns: ['contract', 'bid_budget', 'cost_to_date', 'projected_final_cost', 'variance', 'projected_profit', 'projected_margin_pct'] });
+  const jr = j.digest.rows[0];
+  assert('a job\'s profit is contract minus projected final cost', jr.projected_profit === 235000, JSON.stringify(jr));
+  assert('  its margin is that over the contract, in percent', near(jr.projected_margin_pct, 94), JSON.stringify(jr));
+  assert('  and its variance is bid budget minus cost to date', jr.variance === 14000);
+
+  // Change orders are in a bid line's quantity, as the page reads it.
+  const co = await q(ADMIN, { dataset: 'bid_lines', filters: [{ field: 'job', op: 'eq', value: 'Route 9' }],
+    columns: ['original_quantity', 'change_order_quantity', 'quantity', 'budget'] });
+  assert('a bid line\'s quantity includes its change orders, and so does its budget',
+    co.digest.rows[0].quantity === 5500 && co.digest.rows[0].budget === 16500, JSON.stringify(co.digest.rows));
+
+  // Grouped totals cover everything matched, not just the rows shown.
+  const top1 = await q(ADMIN, { dataset: 'daily_entries', group_by: ['job'], metrics: [{ fn: 'sum', field: 'quantity' }], limit: 1 });
+  assert('a grouped result cut to one row says so', top1.digest.truncated && top1.digest.groupCount === 2 && top1.digest.shown === 1);
+  assert('  and its totals still cover both groups', top1.digest.totals.sum_quantity === 1800);
+
+  // count_distinct and min/max of a date.
+  const span = await q(ADMIN, { dataset: 'daily_entries', group_by: ['division'],
+    metrics: [{ fn: 'count_distinct', field: 'employee' }, { fn: 'min', field: 'date' }, { fn: 'max', field: 'date' }] });
+  const t = span.digest.rows.find(x => x.division === 'turf');
+  assert('distinct people and the first and last day are counted per group',
+    t.count_distinct_employee === 2 && t.min_date === '2026-12-01' && t.max_date === '2026-12-03', JSON.stringify(t));
+
+  // Limits are limits.
+  const many = await q(ADMIN, { dataset: 'jobs', limit: 100000 });
+  assert('a list is never longer than its ceiling', many.digest && many.digest.query.limit === engine.MAX_RAW_ROWS);
+  const tooMany = await q(ADMIN, { dataset: 'jobs', filters: Array.from({ length: 13 }, () => ({ field: 'job', op: 'not_empty' })) });
+  assert('  and a query cannot carry unbounded filters', tooMany.error && /At most 12 filters/.test(tooMany.error));
+}
+
+// ── 7. The tool, as the model is offered it ───────────────────────────────
+console.log('\n══════════ the tool ══════════');
+{
+  // The widget says it can draw the query table (lane B's `renders`); an
+  // older copy that cannot is not offered the tool at all.
+  const R = { renders: ['query'] };
+  const withAuthz = tools_.toolsFor(['turf', 'paving'], 'turf', MIXED, R).map(t => t.name);
+  assert('query_data is offered to a login that can read a dataset', withAuthz.includes('query_data'), withAuthz.join(', '));
+  const noAuthz = tools_.toolsFor(['turf', 'paving'], 'turf', undefined, R).map(t => t.name);
+  assert('  and never without the caller\'s levels to build it from', !noAuthz.includes('query_data'));
+  const qd = tools_.toolsFor(['turf', 'paving'], 'turf', SALES, R).find(t => t.name === 'query_data');
+  const dsEnum = qd && qd.input_schema && qd.input_schema.properties.dataset.enum;
+  assert('  whose dataset list is exactly what this login can read',
+    Array.isArray(dsEnum) && dsEnum.join() === data.catalogFor(SALES).map(d => d.key).join()
+      && !dsEnum.includes('bid_lines') && !dsEnum.includes('daily_entries'), JSON.stringify(dsEnum));
+
+  statements = [];
+  const viaTool = await tools_.runTool(ctx(BASIC), 'query_data', { dataset: 'daily_entries', columns: ['employee'] });
+  assert('the tool re-checks the level itself — the enum is not the check',
+    viaTool.error && /access level/.test(viaTool.error), JSON.stringify(viaTool));
+}
+{
+  // REGRESSION. The tool schema is prompt text the model can quote back, so a
+  // division a login does not hold is never named in it — the rule the
+  // division tools already keep. Dataset descriptions once listed "(Turf,
+  // Paving, Kiewit Pinetree, Kiewit Mansio)" and "the Turf and Paving CRMs"
+  // to everyone, and a key read "job_trucking" beside the Trucking division.
+  //
+  // REGRESSION (levels-engine-jobs-planning-3). The same holds for what a
+  // query sends back: scheduler_assignments once described the board as
+  // "turf, paving, Kiewit, dust, EES … trucking" to a scheduler-only login,
+  // and the CRM limits named Turf to a Paving sales login. So every login
+  // below — each job division, the other divisions with datasets, and the
+  // Scheduler, at every level — is checked against the schema it is offered
+  // AND the about/limits/everything-but-the-rows of a real query on every
+  // dataset it can read.
+  //
+  // REGRESSION (VA-6). This scan was once case-sensitive and partial
+  // (/\bTurf\b/, /Dust Control/, a lower-case-only /\btrucking\b/, nothing
+  // for the Scheduler, Executive or EES): "turf, paving, dust, EES … the
+  // Trucking hauls" put back into a description passed it, and so did "the
+  // Executive division" in the equipment limits, "the Scheduler" in
+  // driver_reports and "the Trucking DIVISION's haul log" in job_trucks. Now
+  // every name is matched as a word in any case. The only phrases let
+  // through are named here, each because it is not a division: a job's own
+  // "Trucking tab", the CRM's "turf product" (the grass, a field of the
+  // record), and EES, which is Dust Control's own billing.
+  const NAMES = {
+    turf: /\bturf\b/i, paving: /\bpaving\b/i, kiewit: /\bpinetree\b|\bkiewit\b(?!\s+mansio)/i, mansio: /\bmansio\b/i,
+    quarry: /\bquarr(?:y|ies)\b/i, dust: /\bdust\b/i, intercompany: /\bintercompany\b/i, trucking: /\btrucking\b/i,
+    scheduler: /\bscheduler\b/i, executive: /\bexecutive\b/i, safety: /\bsafety\b/i, ees: /\bees\b/i,
+  };
+  const OWNER = { ees: 'dust' };
+  const HARMLESS = [/\btrucking tabs?\b/gi, /\bturf product\b/gi];
+  const R = { renders: ['query'] };
+  const leaks = [];
+  let schemas = 0, digests = 0, answered = 0;
+  const answeredKeys = new Set();
+  const scan = (d, level, where, raw) => {
+    const text = HARMLESS.reduce((t, re) => t.replace(re, m => '·'.repeat(m.length)), raw);
+    for (const [other, re] of Object.entries(NAMES)) {
+      if ((OWNER[other] || other) === d) continue;
+      const m = re.exec(text);
+      if (m) leaks.push(`${d}/${level} ${where} → ${other}: …${raw.slice(Math.max(0, m.index - 50), m.index + 30)}…`);
+    }
+  };
+  // The equipment readers call sql(text, params), which the stub above does
+  // not answer; here every call answers with no rows, so those datasets come
+  // back as digests (limits and all) to be scanned, not as a failed read.
+  const scanSql = (s, ...v) => (Array.isArray(s) ? sql(s, ...v) : Promise.resolve([]));
+  // Intercompany is left out on purpose: its one dataset is the bills other
+  // divisions sent it, and every row says which division sent it, as its
+  // page does.
+  for (const d of ['turf', 'paving', 'kiewit', 'mansio', 'quarry', 'dust', 'trucking', 'scheduler', 'safety']) {
+    for (const level of ['sales', 'level1', 'level2', 'level3', 'admin']) {
+      const who = authzOf({ [d]: level }, { role: level });
+      const qd = tools_.toolsFor([d], d, who, R).find(t => t.name === 'query_data');
+      if (qd) { schemas++; scan(d, level, 'schema', JSON.stringify(qd)); }
+      for (const entry of data.catalogFor(who)) {
+        statements = []; sqlOpts = {};
+        const r = await data.runQuery(Object.assign(ctx(who), { sql: scanSql }), { dataset: entry.key });
+        // Everything the model is told but the rows themselves (whose values
+        // are the records this login may read).
+        const told = r.digest ? Object.assign({}, r.digest, { rows: undefined }) : r;
+        digests++;
+        if (r.digest) { answered++; answeredKeys.add(entry.key); }
+        scan(d, level, entry.key, JSON.stringify(told));
+      }
+    }
+  }
+  assert('the query_data schema names no division the login does not hold', !leaks.some(l => / schema → /.test(l)),
+    leaks.filter(l => / schema → /.test(l)).slice(0, 3).join(' | '));
+  assert('  nor does any digest a real query returns — about, limits, refusals and all — for any division\'s login, the Scheduler\'s included',
+    !leaks.length, `${leaks.length}: ` + leaks.slice(0, 4).join(' | '));
+  assert('  (and the check looked: schemas and digests were actually read)', schemas >= 40 && digests >= 200,
+    `${schemas} schemas, ${digests} digests`);
+  const mustAnswer = ['equipment_register', 'equipment_utilization', 'equipment_hours', 'job_trucks', 'driver_reports', 'scheduler_assignments', 'crm_companies'];
+  assert('  (and most were real digests with their limits, the equipment ones included, not refusals or failed reads)',
+    answered >= 150 && mustAnswer.every(k => answeredKeys.has(k)),
+    `${answered} answered; missing: ${mustAnswer.filter(k => !answeredKeys.has(k)).join(', ')}`);
+  const sched = authzOf({ scheduler: 'level1' });
+  assert('  a Scheduler-only login is offered the board, so its text was among them',
+    data.catalogFor(sched).some(e => e.key === 'scheduler_assignments'), data.catalogFor(sched).map(e => e.key).join(', '));
+}
+{
+  // REGRESSION. The engine once trusted every loader to read only the
+  // divisions it was given. A loader that forgets to narrow now loses the
+  // rows it should not have read, rather than answering with them.
+  const careless = {
+    key: 'careless', label: 'Careless', about: 'a loader that ignores its divisions',
+    divisions: ['turf', 'paving'], minTier: 'basic',
+    fields: { division: { type: 'text' }, job: { type: 'text' }, amount: { type: 'money' } },
+    async load() {
+      return [
+        { division: 'paving', job: 'Ours',   amount: 100 },
+        { division: 'turf',   job: 'Theirs', amount: 900 },
+        { division: null,     job: 'Nobody', amount: 50 },
+      ];
+    },
+  };
+  engine.checkDataset(careless);
+  const reg = new Map([['careless', careless]]);
+  const realError = console.error;
+  console.error = () => {};
+  let listed, summed;
+  try {
+    listed = await engine.runQuery(ctx(BASIC), reg, { dataset: 'careless' });
+    summed = await engine.runQuery(ctx(BASIC), reg, { dataset: 'careless', metrics: [{ fn: 'sum', field: 'amount' }] });
+  } finally { console.error = realError; }
+  const jobsShown = listed.digest ? listed.digest.rows.map(r => r.job) : [];
+  assert('a row from a division the caller does not hold never reaches an answer',
+    jobsShown.join() === 'Ours', JSON.stringify(jobsShown));
+  assert('  nor any total',
+    summed.digest && summed.digest.totals && Object.values(summed.digest.totals)[0] === 100,
+    JSON.stringify(summed.digest && summed.digest.totals));
+}
+
+// ── 8. Review fixes ───────────────────────────────────────────────────────
+console.log('\n══════════ review fixes ══════════');
+{
+  // REGRESSION (levels-engine-jobs-planning-1). A division the login HOLDS,
+  // but below a dataset's floor, is named in excludedDivisions with what it
+  // needs and what they hold — and a filter that names it gets that reason,
+  // not "none of the divisions that filter names are available".
+  const TP = authzOf({ turf: 'sales', paving: 'level1' });
+  for (const key of ['bid_lines', 'daily_entries']) {
+    const label = data.registry.get(key).label;
+    const want = `${label} needs level 1 or above in this division; this login holds the sales level`;
+    const r = await q(TP, { dataset: key });
+    const d = r.digest;
+    assert(`${key}: a division held at the sales level is named as left out, with the level it holds`,
+      d && d.divisions.join() === 'Paving' && d.excludedDivisions.length === 1
+        && d.excludedDivisions[0].division === 'Turf Management' && d.excludedDivisions[0].reason === want,
+      JSON.stringify(d ? d.excludedDivisions : r));
+    assert(`${key}:   and no division the login does not hold is named`,
+      !/Pinetree|Mansio|kiewit|mansio/.test(JSON.stringify(r)), JSON.stringify(r).slice(0, 200));
+    const f = await q(TP, { dataset: key, filters: [{ field: 'division', op: 'eq', value: 'Turf Management' }] });
+    assert(`${key}:   a filter naming it gets that reason, not "not available"`,
+      f.error && f.error.includes(want) && !/None of the divisions/.test(f.error), JSON.stringify(f));
+  }
+  const PT = authzOf({ turf: 'level1', paving: 'sales' });
+  const crmWant = 'CRM opportunities needs the sales level, level 3 or admin (the CRM tab is hidden at level 1 and level 2) in this division; this login holds level 1';
+  const crm = await q(PT, { dataset: 'crm_opportunities' });
+  assert('crm_opportunities: a division whose CRM tab is hidden at the login\'s level is named, with the level it holds',
+    crm.digest && crm.digest.divisions.join() === 'Paving' && crm.digest.excludedDivisions.length === 1
+      && crm.digest.excludedDivisions[0].division === 'Turf Management' && crm.digest.excludedDivisions[0].reason === crmWant,
+    JSON.stringify(crm.digest ? crm.digest.excludedDivisions : crm));
+  const crmF = await q(PT, { dataset: 'crm_opportunities', filters: [{ field: 'division', op: 'eq', value: 'turf' }] });
+  assert('  and a filter naming it gets that reason', crmF.error && crmF.error.includes(crmWant) && !/None of the divisions/.test(crmF.error),
+    JSON.stringify(crmF));
+  const unheld = await q(authzOf({ kiewit: 'level1' }), { dataset: 'crm_opportunities' });
+  assert('  while a login that holds neither CRM\'s division is refused without either being named',
+    unheld.error && /not available/.test(unheld.error) && !/Turf|Paving/.test(unheld.error), JSON.stringify(unheld));
+  const unheldF = await q(TP, { dataset: 'bid_lines', filters: [{ field: 'division', op: 'eq', value: 'mansio' }] });
+  assert('  and a filter naming a division the login does not hold still names nothing',
+    unheldF.error && /None of the divisions/.test(unheldF.error) && !/Mansio|Turf/.test(unheldF.error), JSON.stringify(unheldF));
+}
+{
+  // REGRESSION (levels-engine-jobs-planning-5). What could not be read is
+  // named — and a job's name in it is whatever a colleague typed: control
+  // characters out, capped, in the digest AND in the error that says nothing
+  // could be read.
+  const longName = 'Job \u0007' + 'x'.repeat(380);
+  const mk = rows => ({
+    key: 'unread_t', label: 'Unread', about: 'x', divisions: ['turf', 'paving'], minTier: 'basic',
+    fields: { division: { type: 'text' }, job: { type: 'text' } },
+    async load() { return { rows, unreadable: [`turf — ${longName}`] }; },
+  });
+  const reg1 = new Map([['unread_t', mk([{ division: 'paving', job: 'Ok' }])]]);
+  const part = await engine.runQuery(ctx(ADMIN), reg1, { dataset: 'unread_t' });
+  const u = part.digest && part.digest.unreadable[0];
+  assert('an unreadable entry is made safe and capped before the model sees it',
+    typeof u === 'string' && u.length <= 120 && !/[\u0000-\u001f]/.test(u) && u.endsWith('…'), JSON.stringify(u));
+  const reg2 = new Map([['unread_t', Object.assign(mk([]), { divisions: ['turf'] })]]);
+  const all = await engine.runQuery(ctx(ADMIN), reg2, { dataset: 'unread_t' });
+  assert('  and so is the error that says nothing could be read',
+    all.error && !/\u0007/.test(all.error) && !all.error.includes('x'.repeat(200)), JSON.stringify(all).slice(0, 300));
+}
+{
+  // REGRESSION (figures-correctness-1). A job's projection reads its
+  // Construction Schedule as the Executive tiers do (report.js
+  // buildTierDivision): a bid line whose sub code has every schedule task
+  // Complete settles at its actual cost. The verifier's case: contract
+  // 200,000; one line 10 × 10,000; 30,000 booked over 5 units; the sub code's
+  // only task Complete. The page projects 30,000; without the schedule the
+  // line projects 60,000.
+  const proj = { id: 'c1', 'project-name': 'CS Field', 'job-number': 'C-1', status: 'In Progress', 'contract-value': 200000,
+    bidItems: [{ cost_code: '100', sub_code: 'A', description: 'Sod', unit: 'U', quantity: 10, unit_cost: 10000 }] };
+  const csBlob = { rows: [{ kind: 'task', code: '100', subcode: 'A', status: 'Complete', pct: 100 }] };
+  let csFails = false;
+  const asked = [];
+  const csSql = (strings, ...values) => {
+    const t = strings.join('?');
+    if (/FROM daily_tracking/.test(t) && /GROUP BY project_id, cost_code, sub_code/.test(t)) {
+      return Promise.resolve([{ project_id: 'c1', cost_code: '100', sub_code: 'A', actual: 30000, range_actual: 0, range_rows: 0, rqty: 5, equip_actual: 0 }]);
+    }
+    if (/FROM app_data WHERE key = ANY/.test(t)) {
+      asked.push(values[0]);
+      if (csFails) return Promise.reject(new Error('schedule store down'));
+      return Promise.resolve(values[0].includes(`${COMPANY}:fct_conschedule_c1`) ? [{ key: `${COMPANY}:fct_conschedule_c1`, value: csBlob }] : []);
+    }
+    return Promise.resolve([]);
+  };
+  const saved = Object.assign({}, jobsMod._deps);
+  jobsMod._deps.buildFinancials = realDeps.buildFinancials;
+  jobsMod._deps.readCsComplete = realDeps.readCsComplete;
+  jobsMod._deps.jobDivision = key => ({ key, name: key, read: async () => (key === 'turf' || key === 'kiewit' ? [Object.assign({}, proj)] : []) });
+  const realError = console.error;
+  let r, kiewitKeys, failed1, failed2;
+  try {
+    r = await data.runQuery({ sql: csSql, companyCode: COMPANY, authz: ADMIN }, { dataset: 'jobs',
+      filters: [{ field: 'division', op: 'eq', value: 'turf' }], columns: ['job', 'projected_final_cost', 'projected_profit'] });
+    asked.length = 0;
+    await data.runQuery({ sql: csSql, companyCode: COMPANY, authz: ADMIN }, { dataset: 'jobs',
+      filters: [{ field: 'division', op: 'eq', value: 'kiewit' }], columns: ['job'] });
+    kiewitKeys = asked.slice();
+    csFails = true;
+    console.error = () => {};
+    failed1 = await data.runQuery({ sql: csSql, companyCode: COMPANY, authz: ADMIN }, { dataset: 'jobs',
+      filters: [{ field: 'division', op: 'eq', value: 'turf' }], columns: ['job', 'projected_final_cost'] });
+    failed2 = await data.runQuery({ sql: csSql, companyCode: COMPANY, authz: ADMIN }, { dataset: 'jobs',
+      filters: [{ field: 'division', op: 'in', value: ['turf', 'paving'] }], columns: ['division', 'job', 'projected_final_cost'] });
+  } finally {
+    console.error = realError;
+    Object.assign(jobsMod._deps, saved);
+  }
+  const row = r.digest && r.digest.rows[0];
+  assert('a line whose sub code\'s schedule tasks are all Complete projects at its actual cost, as the page does (30,000, not 60,000)',
+    row && row.projected_final_cost === 30000 && row.projected_profit === 170000, JSON.stringify(r.digest ? r.digest.rows : r));
+  assert('  each division\'s schedule is read under its own prefix',
+    kiewitKeys.length === 1 && JSON.stringify(kiewitKeys[0]) === JSON.stringify([`${COMPANY}:fct_kiewit_conschedule_c1`]), JSON.stringify(kiewitKeys));
+  assert('  a schedule that could not be read fails the division, never a projection without it',
+    failed1.error && /could not be read/.test(failed1.error) && /Turf Management/.test(failed1.error), JSON.stringify(failed1));
+  assert('  and beside a division that keeps no schedule, it is named unreadable while the other answers',
+    failed2.digest && failed2.digest.unreadable.join() === 'Turf Management'
+      && failed2.digest.divisions.includes('Paving') && !failed2.digest.rows.some(x => x.division === 'turf'),
+    JSON.stringify(failed2.digest || failed2).slice(0, 300));
+  assert('  and the limits say a line settles on its schedule',
+    r.digest && r.digest.limits.some(l => /Construction Schedule task on its sub code is Complete/.test(l)));
+}
+{
+  // REGRESSION (figures-correctness-4). A per-unit price is kept to four
+  // decimals, compared at four, and its min/max/avg stay a price.
+  const PRICED = [{ id: 'pr1', 'project-name': 'Priced', status: 'In Progress', bidItems: [
+    { cost_code: '500', sub_code: 'S', description: 'Seed', unit: 'LB', quantity: 40000, unit_cost: 0.045 },
+    { cost_code: '510', sub_code: 'T', description: 'Topsoil', unit: 'TON', quantity: 1000, unit_cost: 1.875 },
+  ] }];
+  const saved = jobsMod._deps.jobDivision;
+  jobsMod._deps.jobDivision = key => ({ key, name: key, read: async () => (key === 'turf' ? JSON.parse(JSON.stringify(PRICED)) : []) });
+  let list, grp, lt;
+  try {
+    list = await q(ADMIN, { dataset: 'bid_lines', filters: [{ field: 'job', op: 'eq', value: 'Priced' }], columns: ['cost_code', 'quantity', 'unit_cost', 'budget'] });
+    grp = await q(ADMIN, { dataset: 'bid_lines', filters: [{ field: 'job', op: 'eq', value: 'Priced' }], group_by: ['job'],
+      metrics: [{ fn: 'min', field: 'unit_cost' }, { fn: 'max', field: 'unit_cost' }, { fn: 'avg', field: 'unit_cost' }] });
+    lt = await q(ADMIN, { dataset: 'bid_lines', filters: [{ field: 'unit_cost', op: 'lt', value: 0.05 }], columns: ['cost_code', 'unit_cost'] });
+  } finally { jobsMod._deps.jobDivision = saved; }
+  const by = c => list.digest.rows.find(x => x.cost_code === c) || {};
+  assert('a unit cost of $0.045 and $1.875 comes back as it is, not $0.05 and $1.88',
+    by('500').unit_cost === 0.045 && by('510').unit_cost === 1.875, JSON.stringify(list.digest && list.digest.rows));
+  assert('  while the budget, a total, is unchanged', by('500').budget === 1800 && by('510').budget === 1875);
+  assert('  and the column is typed price', list.digest.columns.find(c => c.key === 'unit_cost').type === 'price');
+  const g = grp.digest.rows[0] || {};
+  assert('  the lowest unit cost is $0.045, and min/max/avg of a price are typed price',
+    g.min_unit_cost === 0.045 && g.max_unit_cost === 1.875 && near(g.avg_unit_cost, 0.96)
+      && grp.digest.columns.filter(c => /unit_cost/.test(c.key)).every(c => c.type === 'price'), JSON.stringify(grp.digest));
+  assert('  and a filter under $0.05 finds the $0.045 line', lt.digest.rows.map(x => x.cost_code).join() === '500', JSON.stringify(lt.digest.rows));
+  assert('  a price is cleaned to four decimals', engine.cleanValue('price', '1.23456') === 1.2346 && engine.cleanValue('money', '1.23456') === 1.23);
+}
+{
+  // REGRESSION (figures-correctness-3). A total that means nothing is refused
+  // with the method that does — a refusal the model reads.
+  const sumPct = await q(ADMIN, { dataset: 'jobs', metrics: [{ fn: 'sum', field: 'percent_complete' }] });
+  assert('sum of percent_complete is refused, naming the ratio that is the group\'s %',
+    sumPct.error && /refused/.test(sumPct.error) && /ratio cost_to_date per projected_final_cost/.test(sumPct.error), JSON.stringify(sumPct));
+  const sumUnit = await q(ADMIN, { dataset: 'bid_lines', metrics: [{ fn: 'sum', field: 'unit_cost' }] });
+  assert('  sum of a unit cost is refused, naming budget per quantity', sumUnit.error && /ratio budget per quantity/.test(sumUnit.error), JSON.stringify(sumUnit));
+  const perDayPct = await q(ADMIN, { dataset: 'jobs', metrics: [{ fn: 'per_day', field: 'percent_complete' }] });
+  assert('  so is per_day of it (a per-day total is a sum)', perDayPct.error && /refused/.test(perDayPct.error), JSON.stringify(perDayPct));
+  const ratioOver = await q(ADMIN, { dataset: 'bid_lines', metrics: [{ fn: 'ratio', field: 'budget', per: 'unit_cost' }] });
+  assert('  and so is dividing by a total of one', ratioOver.error && /refused/.test(ratioOver.error), JSON.stringify(ratioOver));
+  const avgUnit = await q(ADMIN, { dataset: 'bid_lines', metrics: [{ fn: 'avg', field: 'unit_cost' }, { fn: 'min', field: 'unit_cost' }] });
+  assert('  while avg (and min) of a unit cost is allowed', avgUnit.digest && avgUnit.digest.totals.avg_unit_cost != null, JSON.stringify(avgUnit).slice(0, 200));
+  const okMargin = await q(ADMIN, { dataset: 'jobs', metrics: [{ fn: 'ratio', field: 'projected_profit', per: 'contract' }] });
+  assert('  and the ratio the refusal names runs', okMargin.digest && okMargin.digest.totals.projected_profit_per_contract != null);
+  const base = { key: 'nt', label: 'NT', about: 'x', load() {}, divisions: ['turf'], minTier: 'basic' };
+  const refuses = fields => { try { engine.checkDataset(Object.assign({}, base, { fields: Object.assign({ division: { type: 'text' } }, fields) })); return false; } catch { return true; } };
+  assert('a dataset cannot register a reading, a rate or a percent without saying which totals make sense',
+    refuses({ odometer: { type: 'number' } }) && refuses({ unit_cost: { type: 'money' } }) && refuses({ haul_rate: { type: 'money' } })
+      && refuses({ win_pct: { type: 'number' } }) && refuses({ price_each: { type: 'price', noSum: '' } }));
+  assert('  nor a price without noSum', refuses({ each: { type: 'price' } }));
+  assert('  and one that says so registers', !refuses({ odometer: { type: 'number', noSum: 'a reading', noAvg: 'a reading' },
+    unit_cost: { type: 'price', noSum: 'a price' }, weighted_pct: { type: 'number', additive: 'made to add' } }));
+  assert('  every price field registered says noSum', [...data.registry.values()].every(ds =>
+    Object.values(ds.fields).every(f => f.type !== 'price' || f.noSum)));
+}
+{
+  // Production rates (review 10). site_hours is the page's labor less its
+  // hauling hours (tracker.html rowHaulHours / HAUL_FIELD_TYPE_RE), so units
+  // per man-hour is quantity per site_hours; planned_rate is the bid's
+  // Plan / Day (_bidPlanRateValue).
+  const HAUL = [
+    dailyRow({ date: '2026-12-01', sub_code: 'A', field_type: 'Labor', quantity: 100, labor_hours: 10 }),
+    dailyRow({ date: '2026-12-01', sub_code: 'A', field_type: 'Haul — On Site', quantity: 0, labor_hours: 4 }),
+    dailyRow({ date: '2026-12-02', sub_code: 'A', field_type: '  haul - To/From Site ', quantity: 0, labor_hours: 2 }),
+    dailyRow({ date: '2026-12-02', sub_code: 'A', field_type: 'Haul Off', quantity: 30, labor_hours: 3 }),
+    dailyRow({ date: '2026-12-02', sub_code: 'A', field_type: 'Material', quantity: 5, labor_hours: 0 }),
+    dailyRow({ date: '2026-12-03', sub_code: 'H', field_type: 'Haul — To/From Site', quantity: 12, labor_hours: 6 }),
+  ];
+  const rows = await q(ADMIN, { dataset: 'daily_entries', columns: ['date', 'sub_code', 'field_type', 'labor_hours', 'site_hours'] }, { sql: { dailyRows: HAUL } });
+  const site = (rows.digest ? rows.digest.rows : []).map(x => x.site_hours);
+  assert('a hauling row (field type "Haul — …", any dash, any case, trimmed) has no site hours; any other row\'s are its labor hours',
+    rows.digest && rows.digest.rows.length === 6
+      && JSON.stringify(rows.digest.rows.map(x => [x.field_type, x.site_hours]).sort()) === JSON.stringify([
+        ['haul - To/From Site', null], ['Haul Off', 3], ['Haul — On Site', null], ['Haul — To/From Site', null], ['Labor', 10], ['Material', null],
+      ].sort()), JSON.stringify(rows.digest ? rows.digest.rows : rows));
+  const g = await q(ADMIN, { dataset: 'daily_entries', group_by: ['sub_code'],
+    metrics: [{ fn: 'sum', field: 'quantity' }, { fn: 'sum', field: 'labor_hours' }, { fn: 'sum', field: 'site_hours' },
+              { fn: 'ratio', field: 'quantity', per: 'site_hours' }] },
+    { sql: { dailyRows: HAUL } });
+  const a = g.digest.rows.find(x => x.sub_code === 'A') || {};
+  const h = g.digest.rows.find(x => x.sub_code === 'H') || {};
+  // The page: rqty 135 (every row's quantity), labor 19, haul 6, site 13 → 135 / 13.
+  assert('  summed, site hours are the page\'s labor − haul hours (19 − 6 = 13)', a.sum_labor_hours === 19 && a.sum_site_hours === 13, JSON.stringify(a));
+  assert('  and quantity per site_hours is the page\'s units per man-hour (135 / 13)',
+    near(a.quantity_per_site_hours, 135 / 13), JSON.stringify(a));
+  // REGRESSION (VA-1). The prompt once taught "units per man-hour is
+  // quantity over labor_hours", and the engine ran it: 135 / 19 = 7.1, with
+  // the drivers' hauling hours in, where Cost Tracking shows 135 / 13 = 10.4.
+  // The engine now refuses that pairing (either way up) and names the one the
+  // page uses, whatever the prompt says.
+  const perLabor = await q(ADMIN, { dataset: 'daily_entries', group_by: ['sub_code'],
+    metrics: [{ fn: 'ratio', field: 'quantity', per: 'labor_hours' }] }, { sql: { dailyRows: HAUL } });
+  assert('  a ratio of quantity per labor_hours is refused, naming quantity per site_hours — never run as a rate no page shows',
+    !perLabor.digest && perLabor.error && /refused/.test(perLabor.error) && /ratio quantity per site_hours/.test(perLabor.error)
+      && /hauling/.test(perLabor.error), JSON.stringify(perLabor).slice(0, 300));
+  const laborPer = await q(ADMIN, { dataset: 'daily_entries',
+    metrics: [{ fn: 'ratio', field: 'labor_hours', per: 'quantity' }] }, { sql: { dailyRows: HAUL } });
+  assert('  and so is labor_hours per quantity, naming site_hours per quantity',
+    !laborPer.digest && laborPer.error && /refused/.test(laborPer.error) && /ratio site_hours per quantity/.test(laborPer.error),
+    JSON.stringify(laborPer).slice(0, 300));
+  const wage = await q(ADMIN, { dataset: 'daily_entries', metrics: [{ fn: 'ratio', field: 'labor_cost', per: 'labor_hours' }] }, { sql: { dailyRows: HAUL } });
+  assert('  while other ratios over labor_hours (labor_cost per labor_hours, the weighted rate) still run',
+    wage.digest && 'labor_cost_per_labor_hours' in wage.digest.totals, JSON.stringify(wage).slice(0, 300));
+  // REGRESSION (VA-4). A correction row (negative labor) can leave a group's
+  // site hours below zero: +8 and −10 on the work, 3 on a haul row. The page
+  // has labor 1, haul 3, site max(0, 1 − 3) = 0 and shows no rate (—). The
+  // engine once divided anyway: 100 / −2 = −50 units per man-hour.
+  const NEG = [
+    dailyRow({ date: '2026-12-01', sub_code: 'N', field_type: 'Labor', quantity: 100, labor_hours: 8 }),
+    dailyRow({ date: '2026-12-02', sub_code: 'N', field_type: 'Labor', quantity: 0, labor_hours: -10 }),
+    dailyRow({ date: '2026-12-02', sub_code: 'N', field_type: 'Haul — On Site', quantity: 0, labor_hours: 3 }),
+    dailyRow({ date: '2026-12-03', sub_code: 'Z', field_type: 'Labor', quantity: 40, labor_hours: 4 }),
+    dailyRow({ date: '2026-12-03', sub_code: 'Z', field_type: 'Labor', quantity: 0, labor_hours: -4 }),
+  ];
+  const neg = await q(ADMIN, { dataset: 'daily_entries', group_by: ['sub_code'],
+    metrics: [{ fn: 'sum', field: 'site_hours' }, { fn: 'ratio', field: 'quantity', per: 'site_hours' }, { fn: 'ratio', field: 'site_hours', per: 'quantity' }] },
+    { sql: { dailyRows: NEG } });
+  const n = (neg.digest ? neg.digest.rows : []).find(x => x.sub_code === 'N') || {};
+  const z = (neg.digest ? neg.digest.rows : []).find(x => x.sub_code === 'Z') || {};
+  assert('  where correction rows leave site hours below zero, units per man-hour is null (the page shows —), never −50',
+    n.sum_site_hours === -2 && n.quantity_per_site_hours === null, JSON.stringify(n));
+  assert('  and so is man-hours per unit over them; a total of exactly zero is null too',
+    n.site_hours_per_quantity === null && z.sum_site_hours === 0 && z.quantity_per_site_hours === null, JSON.stringify([n, z]));
+  assert('  and the total across both groups, whose site hours sum to −2, is null as well (140 / −2 is no rate)',
+    neg.digest && neg.digest.totals.quantity_per_site_hours === null, JSON.stringify(neg.digest && neg.digest.totals));
+  const base2 = { key: 'np', label: 'NP', about: 'x', load() {}, divisions: ['turf'], minTier: 'basic' };
+  const refuses2 = fields => { try { engine.checkDataset(Object.assign({}, base2, { fields: Object.assign({ division: { type: 'text' } }, fields) })); return false; } catch { return true; } };
+  assert('  a refused pairing must name a real field and say why; rateNeedsPositive must say why',
+    refuses2({ q: { type: 'number', notPer: { nope: 'x' } } }) && refuses2({ q: { type: 'number', notPer: { h: '' } }, h: { type: 'number' } })
+      && refuses2({ h: { type: 'number', rateNeedsPositive: true } }) && refuses2({ t: { type: 'text', notPer: { h: 'x' } }, h: { type: 'number' } })
+      && !refuses2({ q: { type: 'number', notPer: { h: 'why' } }, h: { type: 'number', rateNeedsPositive: 'why' } }));
+  assert('  a group of nothing but hauling has no rate — the page shows —, never 0', h.quantity_per_site_hours === null && h.sum_site_hours === null, JSON.stringify(h));
+  const lim = (rows.digest && rows.digest.limits.join(' ')) || '';
+  assert('  the limits say quantity per site_hours, never per labor_hours, and per_day against planned_rate',
+    /ratio quantity per site_hours/.test(lim) && /NEVER quantity per labor_hours/.test(lim) && /planned_rate/.test(lim) && /per_day of quantity/.test(lim));
+  assert('the pages\' hauling test, word for word', jobsMod.isHaulRow('Haul – On Site') && jobsMod.isHaulRow('HAUL-x') === false
+    && jobsMod.isHaulRow('Haul -x') === false && jobsMod.isHaulRow('haul -  x') && !jobsMod.isHaulRow('Hauling'));
+
+  const P = jobsMod.planRateOf;
+  assert('planned_rate is read as the page reads Plan / Day: blanks, typos and negatives are none, 0 is 0',
+    P(120) === 120 && P('1,250') === 1250 && P(' 7.5 ') === 7.5 && P('') === null && P('  ') === null && P(null) === null
+      && P(undefined) === null && P('abc') === null && P('-5') === null && P(-5) === null && P(0) === 0 && P('0') === 0
+      && P('1e2') === 100 && P('.') === null && P(NaN) === null && P(Infinity) === null,
+    JSON.stringify([P(120), P('1,250'), P(''), P('abc'), P(-5), P(0), P('1e2'), P('.')]));
+  const PLAN = [{ id: 'pl1', 'project-name': 'Planned', status: 'In Progress', bidItems: [
+    { cost_code: '600', sub_code: 'P', description: 'Pave', unit: 'TON', quantity: 900, unit_cost: 80, planned_rate: '300' },
+    { cost_code: '610', sub_code: 'Q', description: 'Base', unit: 'TON', quantity: 100, unit_cost: 20, planned_rate: '' },
+    { cost_code: '620', sub_code: 'R', description: 'Curb', unit: 'LF', quantity: 50, unit_cost: 9, planned_rate: 'fast' },
+  ] }];
+  const saved = jobsMod._deps.jobDivision;
+  jobsMod._deps.jobDivision = key => ({ key, name: key, read: async () => (key === 'paving' ? JSON.parse(JSON.stringify(PLAN)) : []) });
+  let bl;
+  try { bl = await q(ADMIN, { dataset: 'bid_lines', filters: [{ field: 'job', op: 'eq', value: 'Planned' }], columns: ['cost_code', 'planned_rate'] }); }
+  finally { jobsMod._deps.jobDivision = saved; }
+  assert('  and bid_lines carries it per line (300; a blank and a typo are null, not 0)',
+    bl.digest && JSON.stringify(bl.digest.rows.map(x => [x.cost_code, x.planned_rate]).sort()) === JSON.stringify([['600', 300], ['610', null], ['620', null]]),
+    JSON.stringify(bl.digest ? bl.digest.rows : bl));
+  const sumPlan = await q(ADMIN, { dataset: 'bid_lines', metrics: [{ fn: 'sum', field: 'planned_rate' }] });
+  assert('  and plans of different lines are never added', sumPlan.error && /refused/.test(sumPlan.error));
+}
+{
+  // CONTRACT WITH LANE B (review 11): each catalogue entry says the highest
+  // tier this login holds within the dataset's reach.
+  const cat = data.catalogFor(authzOf({ paving: 'sales', quarry: 'level3' }));
+  const jobsEntry = cat.find(e => e.key === 'jobs');
+  assert('catalogue entries carry bestTier: a quarry level 3 with Paving sales is "sales" on jobs',
+    jobsEntry && jobsEntry.bestTier === 'sales', JSON.stringify(jobsEntry));
+  const mixedJobs = data.catalogFor(MIXED).find(e => e.key === 'jobs');
+  assert('  and "full" for a login with level 3 in one of its divisions', mixedJobs && mixedJobs.bestTier === 'full');
+  assert('  every entry carries one of the three tiers', data.catalogFor(ADMIN).every(e => ['sales', 'basic', 'full'].includes(e.bestTier)));
+}
+{
+  // REGRESSION (figures-correctness-2/5). The office's day, not UTC's: at
+  // 2026-12-17T01:30Z it is 8:30 pm on 2026-12-16 in the office.
+  const RealDate = Date;
+  const FROZEN = new RealDate('2026-12-17T01:30:00Z').getTime();
+  class FrozenDate extends RealDate {
+    constructor(...a) { if (a.length) super(...a); else super(FROZEN); }
+    static now() { return FROZEN; }
+  }
+  global.Date = FrozenDate;
+  let today;
+  try { today = engine.officeToday(); } finally { global.Date = RealDate; }
+  assert('at 8:30 pm Eastern on the 16th (01:30 UTC on the 17th) the office\'s today is the 16th', today === '2026-12-16', today);
+  assert('  a stamp is the office\'s day of it', engine.officeDayOf('2026-12-17T01:30:00.000Z') === '2026-12-16'
+    && engine.officeDayOf(new RealDate('2026-12-17T01:30:00Z')) === '2026-12-16' && engine.officeDayOf('2026-12-17 01:30:00+00') === '2026-12-16');
+  assert('  a plain day stays as it is, and a date-only value at midnight UTC keeps its date',
+    engine.calendarDay('2026-12-16') === '2026-12-16' && engine.calendarDay('2026-12-17T00:00:00.000Z') === '2026-12-17'
+      && engine.calendarDay('2026-12-17T01:30:00Z') === '2026-12-16');
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);
+})().catch(err => { console.error(err); process.exit(1); });

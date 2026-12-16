@@ -1325,6 +1325,29 @@
       }
     }
 
+    /* ── Mathis entry (anyone with a division to ask about) ──
+       The mirror of the Executive entry, top right. What Mathis can answer
+       is decided on the server from the person's own levels; this only
+       decides whether the door is drawn. */
+    .exec-entry.mathis-entry {
+      left: auto;
+      right: 1.75rem;
+    }
+    .exec-entry.mathis-entry:hover {
+      border-color: #22c55e;
+      background: rgba(34,197,94,0.04);
+      box-shadow: 0 0 0 1px rgba(34,197,94,0.25),
+                  0 10px 30px rgba(34,197,94,0.10);
+    }
+    .mathis-entry .exec-entry-eyebrow { color: #22c55e; }
+    .mathis-entry-mark {
+      font: 700 17px/1 'Segoe UI', system-ui, sans-serif;
+      color: #22c55e;
+    }
+    @media (max-width: 900px) {
+      .exec-entry.mathis-entry { margin-top: 0; }
+    }
+
     .welcome {
       text-align: center;
       margin-bottom: 3.5rem;
@@ -2465,6 +2488,15 @@
       </div>
     </a>
 
+    <a href="mathis.html" class="exec-entry mathis-entry" id="mathisEntry" aria-label="Open Mathis, the company assistant">
+      <div class="exec-entry-logo"><span class="mathis-entry-mark" aria-hidden="true">M</span></div>
+      <div class="exec-entry-text">
+        <div class="exec-entry-eyebrow">Ask Anything</div>
+        <div class="exec-entry-name">Mathis</div>
+        <div class="exec-entry-sub">Questions across every division you can see</div>
+      </div>
+    </a>
+
     <div class="welcome">
       <div class="welcome-eyebrow">Force Corp Operations</div>
       <div class="welcome-heading" id="welcomeHeading">Select a Division</div>
@@ -2882,6 +2914,17 @@
     if (hasExecAccess) {
       const execEntry = document.getElementById('execEntry');
       if (execEntry) execEntry.style.display = 'flex';
+    }
+
+    // ── Mathis entry — for anyone holding a division beyond the field-side
+    // queues (timesheet, fuel, driver, quarry sales). Those logins get
+    // Mathis about their own entries on their own pages; the Mathis page is
+    // for asking across divisions. Drawing the door decides nothing: the
+    // server answers only from the levels this login holds.
+    const FIELD_SIDE = ['timesheet', 'fuel', 'driver', 'quarry_sales'];
+    if (visibleDivisions.some(d => !FIELD_SIDE.includes(d))) {
+      const mathisEntry = document.getElementById('mathisEntry');
+      if (mathisEntry) mathisEntry.style.display = 'flex';
     }
 
     // ── Render cards ────────────────────────────────────────────────────────

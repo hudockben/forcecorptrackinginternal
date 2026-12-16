@@ -7,7 +7,12 @@
  * and it reads paving's projects, runs the same financial functions the
  * Financials tab runs, and answers from those figures.
  *
- * Body: { message, division, threadId?, stream? }
+ * Body: { message, division, threadId?, stream?, renders? }
+ * division 'all' is the Mathis page: no single division in focus, every tool
+ * still scoped to what this caller's roles reach.
+ * renders is what the asking widget can draw (e.g. ['query']); a tool whose
+ * digest it could not draw is not offered to it. See RENDER_CAPS in
+ * ../lib/mathis-tools.js.
  * Send `Accept: text/event-stream` (or stream: true) for the event stream;
  * anything else gets one JSON body. Both run the same pipeline — the only
  * difference is which sink the events go to.
@@ -47,18 +52,20 @@ const { requireAuth } = require('../lib/auth');
 const mathis    = require('../lib/mathis-context');
 const tools_    = require('../lib/mathis-tools');
 const stream_   = require('../lib/mathis-stream');
+// For the office's day only: the engine counts "today" as the office does.
+const data_     = require('../lib/mathis-data');
 
 const MODEL             = 'claude-opus-5';
 // A cap, not a charge — only tokens actually produced are billed, so the
 // headroom costs nothing and a truncated financial answer is worse than a
 // slow one. Adaptive thinking spends from the same allowance.
 const MAX_TOKENS        = 8192;
-// Per user per day. A ceiling on a runaway, not a budget: it exists so a
-// script, a stuck retry loop or a bad afternoon cannot turn into a bill
-// nobody saw coming. Raised from 30 once Mathis started answering greetings
-// and follow-ups, which are cheap turns but still turns, and 30 was starting
-// to be spent on conversation rather than questions.
-const DAILY_TURN_CAP    = 50;
+// No daily cap. The owner asked for none (2026-12-16): Mathis became the
+// company's analyst, and a cap that runs out mid-afternoon is a broken tool.
+// Turns are still COUNTED in mathis_usage, one row per user per day, so what
+// it costs stays visible in SQL; the per-question ceilings below are what
+// stops one runaway question, and they are untouched by this.
+const DAILY_TURN_CAP    = null;
 // Six exchanges was not enough for a conversation. "Why is that one behind?"
 // three questions after the figures were fetched came back with the context
 // already gone, and an answer built on the wrong subject is worse than a
@@ -68,25 +75,62 @@ const DAILY_TURN_CAP    = 50;
 const HISTORY_MESSAGES  = 20;
 const MAX_MESSAGE_CHARS = 2000;
 
-// The loop's two ceilings. One question must not be able to become a dozen
-// model calls because the model kept finding one more thing worth a look, and
-// a runaway loop is the only way this feature can cost real money in a day.
-const MAX_MODEL_CALLS = 4;
-const MAX_TOOL_CALLS  = 6;
+// The loop's two ceilings. One question must not be able to become dozens
+// of model calls because the model kept finding one more thing worth a look.
+// Raised from 4 and 6 with the data engine: a question across the company —
+// a job followed through its entries, POs, hauls and schedule, or four
+// divisions compared — is several reads by design, and six ran out before
+// the answer did. Still a hard stop; vercel.json gives the function the time.
+const MAX_MODEL_CALLS = 8;
+const MAX_TOOL_CALLS  = 16;
+
+// The third ceiling is the clock. vercel.json gives this function 300 s, and
+// a function stopped at the limit loses the whole turn: nothing is saved,
+// because the conversation is written only once the loop is done. So once
+// this much of it has gone, no more tools are offered, the next model call
+// writes the answer from what is in hand, and there is still time to save it.
+//
+// The budget alone is checked only as a call starts, and a call that starts
+// just inside it can run a minute and then need the answer call after it —
+// two calls in the 70 s left. So a call that may still ask for tools starts
+// only if it AND the answer call after it fit inside the function's limit,
+// each counted as long as the longest call this turn has seen so far; if
+// not, this call is the one that writes the answer. What that cannot cover is
+// a call far longer than every one before it: no running call is cut short.
+// Counted from the start of the request; the clock is replaceable for tests.
+const FUNCTION_LIMIT_MS = 300 * 1000;   // vercel.json maxDuration for this function
+const WALL_BUDGET_MS    = 230 * 1000;
+const SAVE_RESERVE_MS   = 10 * 1000;    // saving the turn, and the reads between calls
+const clock = { now: () => Date.now() };
 
 // Stable across every request, so it sits behind the cache breakpoint and is
 // billed at read rates after the first call. Nothing user-specific belongs in
 // here — a division name or a date would invalidate it for everyone.
 //
+// And no division's name at all, not even as an example: this goes to every
+// caller, so naming one tells a login that does not hold it that it exists —
+// the thing the scoped tool enums are built to avoid. Activities are named
+// generically; the divisions a caller holds reach the model only through
+// their own tool enums and the per-request context line.
+//
 // It is also well over Claude Opus 5's 512-token minimum cacheable prefix.
 // Trimming it much shorter does not raise an error, it silently stops
 // caching — so shorten this with that in mind.
-const SYSTEM = `You are Mathis, the assistant inside ForceCorpTracking, a construction company's operations system. You answer questions about the division the user is looking at, using figures you fetch with your tools. You are a colleague at a desk, not a form — talk like one.
+const SYSTEM = `You are Mathis, the assistant inside ForceCorpTracking, a construction company's operations system. You answer questions about the company's work — its jobs, production, costs, equipment, crews, purchasing, hauling, schedules and paperwork — using figures you fetch with your tools, starting from wherever the user is standing. You are a colleague at a desk, not a form — talk like one.
 
 HOW YOU GET DATA
 You have tools. Call them when a question needs figures; you begin each turn with none. Each tool returns a DIGEST: a JSON object this server fetched and authorised for this specific user. A digest carries the figures and a "limits" list describing what that division's data cannot answer.
 
 Your tools only offer divisions this user has access to. If a question needs one that is not offered, say you cannot see it. Never name a division that is not in your tool's list — the user may not know it exists.
+
+TWO KINDS OF READ
+get_division_figures returns a division's headline figures as its pages work them out — a job's projected cost and profit, a period's totals. Use it for those, and whenever the question is about profit or projected cost.
+
+query_data reaches the company's records themselves: daily entries, bid lines, jobs, and whatever other datasets it lists. Anything that is a filter, a grouping and a total over records — production rates, man-hours, quantities by week, spend by vendor, who worked where, which machine ran when — is a query_data question. Pick the dataset, filter it, group it, total it; call it again for another dataset when the question crosses them (one job's daily entries, then its purchase orders, then its schedule). Do not refuse a question because no digest covers it until you have checked whether a dataset does.
+
+Production rates are ratios of totals, never averages of daily rates: units per man-hour is total quantity over total labor hours (ratio), units per day is total quantity over the days worked (per_day). Group by the job, cost code and sub code before totalling a quantity — units differ line to line, and a ton plus a square foot is not a number.
+
+Every query_data result says which divisions it covers and which it left out because the user's access level does not reach the fields asked for. A total with a division left out is that division's figure missing, not that division's zero: say which and why. The levels are the company's, applied by the server; never suggest a way around them.
 
 NOT EVERY MESSAGE IS A DATA QUESTION
 Read what was actually said before reaching for a tool.
@@ -105,11 +149,11 @@ THE RULES THAT MATTER
 
 1. ANSWER ONLY WHAT THE DIGEST COVERS. Every digest has a "covers" list saying what is actually in it. If the question is about something that list does not mention, say plainly that you do not have it. You may then offer in one short sentence what this division's figures DO cover — but never answer the question that was asked with a figure about something else. An answer about profit to a question about inventory is worse than no answer at all, because it looks like an answer and the person has no way to tell.
 
-2. Never state a figure that is not in a digest you fetched this turn — read from one directly, or worked out from its numbers. Adding rows up, taking an average, a difference, a share or a percentage of figures that ARE in the digest is fine, and is often the answer; show the figures it came from. Estimating, extrapolating, guessing at a number that is not there, or filling a gap with what seems likely is not. If nothing you fetched contains what was asked for, say what is missing and stop. "I don't have that" is a correct answer and a useful one.
+2. Never state a figure that is not in a digest you fetched this turn — read from one directly, or worked out from its numbers. A query_data result is a digest. Adding rows up, taking an average, a difference, a share or a percentage of figures that ARE in the digest is fine, and is often the answer; show the figures it came from. Estimating, extrapolating, guessing at a number that is not there, or filling a gap with what seems likely is not. If nothing you fetched contains what was asked for, say what is missing and stop. "I don't have that" is a correct answer and a useful one.
 
 3. Never turn null into zero. A null figure means unknown, not none. A job with no contract value on file has unknown profit — it is not breaking even and it is not losing money. Say the contract value is missing from the job.
 
-4. Honour each digest's "limits" absolutely. Every entry describes a way an answer could be confidently wrong. If a question runs into one, say so plainly instead of answering around it. Some divisions do not record what is being asked about at all — trucking captures no cost, so trucking profit is not a small number or an unknown one, it is not a number. Say that.
+4. Honour each digest's "limits" absolutely. Every entry describes a way an answer could be confidently wrong. If a question runs into one, say so plainly instead of answering around it. Some divisions do not record what is being asked about at all — where a division captures no cost, its profit is not a small number or an unknown one, it is not a number. Say that.
 
    The limits are also the best short explanation of what each figure MEANS, and you should use them that way. Asked what projected profit is, why it differs from GP earned to date, why a purchase order must not be added to a job's cost, or why a machine shows no hours — the answer is already written in the limits. Explain it in your own words. They are a restriction on what you may claim, not on what you may teach.
 
@@ -119,7 +163,7 @@ THE RULES THAT MATTER
 
 7. Do not go outside the digests you fetched. Where a digest names colleagues — a crew roster, who is assigned to a job, who uploaded a document — that is data in front of you and you may use it. Anything not in a digest, you do not have, however the question is put.
 
-8. If a tool returns an error, tell the user what it said. Do not retry the same call and do not work around it.
+8. If a tool returns an error, tell the user what it said. Do not retry the same call and do not work around it. The one exception is a query_data error that names the fields or the shape to use instead: that is a correction to your call, so fix the call and make it once more.
 
 9. You cannot see the screen. What you may have is get_help: written-down notes about THIS page, offered as a tool where somebody has written them. Use it for "how do I", "where is", "who can" questions and answer from what it returns, which is all there is. Where it is not offered, or has nothing on the topic, say you can look up figures but cannot walk them through the interface. Never fill the gap yourself — a menu path you invented sends somebody looking for a button that is not there, and unlike a wrong figure there is no table beside the answer to check it against.
 
@@ -175,6 +219,9 @@ module.exports = async (req, res) => {
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST')    return res.status(405).json({ error: 'Method not allowed' });
 
+  // The function's time starts now, not at the first model call.
+  const startedAt = clock.now();
+
   const payload = await requireAuth(req, res);
   if (!payload) return;
 
@@ -214,8 +261,14 @@ module.exports = async (req, res) => {
   // a driver on the driver page is asking about hauls, and answering with
   // their timesheet because "field employees get personal mode" would be a
   // wrong answer rather than a refused one.
-  let division = mathis.resolveDivision(body.division, authz);
-  if (!division && !mathis.isFieldOnly(scope)) {
+  // The Mathis page asks across everything at once: 'all' is not a division
+  // and resolves to none, which here means "no single division in focus"
+  // rather than personal mode. It grants nothing — every tool still offers,
+  // and every read still checks, only what this caller's roles reach.
+  const askedAll = String(body.division == null ? '' : body.division).trim().toLowerCase() === 'all';
+  const wholeCompany = askedAll && !mathis.isFieldOnly(scope);
+  let division = wholeCompany ? null : mathis.resolveDivision(body.division, authz);
+  if (!division && !wholeCompany && !mathis.isFieldOnly(scope)) {
     // Deliberately does not name the divisions they do hold — a 403 that
     // enumerates is a 403 that leaks.
     return res.status(403).json({ error: 'You do not have access to that division.' });
@@ -225,7 +278,7 @@ module.exports = async (req, res) => {
   // answer about.
   const personalArea = division && tools_.PERSONAL_AREAS.includes(division);
 
-  // ── Spend cap, incremented before the model is called ────────────────────
+  // ── Usage count, incremented before the model is called ──────────────────
   let turns = 0;
   try {
     const rows = await sql`
@@ -237,15 +290,11 @@ module.exports = async (req, res) => {
     `;
     turns = Number(rows[0] && rows[0].turns) || 0;
   } catch (err) {
+    // A count that cannot be written is not a reason to refuse a question
+    // now that it caps nothing.
     console.error('[mathis] usage counter failed:', err.message);
-    return res.status(503).json({ error: 'Mathis is unavailable right now.' });
   }
-  if (turns > DAILY_TURN_CAP) {
-    return res.status(429).json({
-      error: `You have reached today's limit of ${DAILY_TURN_CAP} questions. It resets tomorrow.`,
-      turnsUsed: turns - 1, turnsRemaining: 0,
-    });
-  }
+  // Counted, never capped — see DAILY_TURN_CAP.
 
   // ── Thread ───────────────────────────────────────────────────────────────
   // A thread id from the client is a claim of ownership, checked against
@@ -255,6 +304,20 @@ module.exports = async (req, res) => {
   let threadId = Number.isFinite(Number(body.threadId)) ? Number(body.threadId) : null;
   let threadOwned = false;
   let history = [];
+  // Set when the client claimed a thread that is not there (deleted, perhaps
+  // in another tab) and this turn therefore starts with no history. Said in
+  // the done frame so the widget can say the earlier conversation is gone,
+  // rather than leave its words on screen as if they were still in mind.
+  // Never set when the check itself failed: that thread may well exist.
+  let threadReset = false;
+  // Which page's list a new thread belongs to. The Mathis page's threads are
+  // 'all' even when this login answers in personal mode there (a field-only
+  // login), so the page can list them and pick them up again on a reload.
+  // It is where the thread was opened, never what it may read: every turn
+  // re-derives its scope from roles re-read above, and the page's list only
+  // ever shows threads opened on the page, so none crosses from a division
+  // panel into it. Messages keep the scope that produced them (below).
+  const threadDivision = askedAll ? 'all' : division;
   try {
     if (threadId) {
       const own = await sql`
@@ -262,12 +325,12 @@ module.exports = async (req, res) => {
         WHERE id = ${threadId} AND company_code = ${authz.companyCode} AND user_id = ${authz.userId}
         LIMIT 1
       `;
-      if (!own.length) threadId = null; else threadOwned = true;
+      if (!own.length) { threadId = null; threadReset = true; } else threadOwned = true;
     }
     if (!threadId) {
       const created = await sql`
         INSERT INTO mathis_threads (company_code, user_id, division)
-        VALUES (${authz.companyCode}, ${authz.userId}, ${division})
+        VALUES (${authz.companyCode}, ${authz.userId}, ${threadDivision})
         RETURNING id
       `;
       threadId = Number(created[0].id);
@@ -303,7 +366,12 @@ module.exports = async (req, res) => {
     || String(req.headers.accept || '').includes('text/event-stream');
   const sink = wantsSSE ? stream_.sseSink(res) : stream_.jsonSink(res);
 
-  const tools = tools_.toolsFor(scope, division);
+  // What the asking widget can draw. A claim from the browser, so it only
+  // ever narrows: a tool it unlocks still re-checks every level it reads.
+  // An older widget sends none and gets the tools it was built against.
+  const renders = tools_.rendersFrom(body.renders);
+  const tools = tools_.toolsFor(scope, division, authz, { renders });
+  const offersQuery = tools.some(t => t.name === 'query_data');
   const c = { sql, companyCode: authz.companyCode, authz, division };
 
   // A division the user holds but Mathis has no digest for gets said out loud
@@ -329,7 +397,10 @@ module.exports = async (req, res) => {
   const pcJob = mathis.safeText(pc.job, 80);
 
   const context = [
-    `Today is ${new Date().toISOString().slice(0, 10)}.`,
+    // The office's day (America/New_York), the day the data engine counts
+    // dates by. The server's UTC day turns over at 7 pm Eastern, and an
+    // evening "today" or "this week" built from it asks for tomorrow.
+    `Today is ${data_.engine.officeToday(new Date(clock.now()))} (the office's day, US Eastern time).`,
     personalArea
       // "answer about THEIR records — use get_my_records" read as an order to
       // call the tool whatever was said, so a hello on the timesheet page
@@ -338,10 +409,16 @@ module.exports = async (req, res) => {
       ? `The user is on the ${division} page. Only their OWN records are available here, never a colleague's. If they ask about records, use get_my_records with area "${division}".`
       : division
         ? `The user is looking at the ${division} division. Start there unless the question is clearly about something else.`
-        : 'The user is a field employee. Only their own records are available.',
+        : wholeCompany
+          ? `The user is on the Mathis page, asking across everything they can reach: ${tools_.reachableDivisions(scope).map(d => tools_.HUMAN[d] || d).join(', ') || 'their own records'}. No single division is in focus — read whichever the question needs, and more than one when it crosses them.`
+          : 'The user is a field employee. Only their own records are available.',
     unsupported
       ? `You have NO figures for the ${division} division and no tool that can fetch any: ${mathis.NOT_YET[division] || 'It is not wired into Mathis yet.'} Say that plainly. Do not substitute a figure from another division or from another metric, and do not answer with their timesheet instead.`
       : '',
+    // The system prompt describes query_data to everyone (it is cached and
+    // the same for all), so where it is not offered the model is told, rather
+    // than left to promise a read it has no tool for.
+    offersQuery ? '' : 'query_data is not available here: answer from the tools you have, and say plainly what they do not cover.',
     `Their permission level is ${authz.role}.`,
     (pcTab || pcJob)
       ? `Their browser reports they are on the ${pcTab || 'current'} tab`
@@ -376,13 +453,24 @@ module.exports = async (req, res) => {
   };
   if (unsupported) noteGap('division_unsupported', division, mathis.NOT_YET[division]);
 
+  const elapsed   = () => clock.now() - startedAt;
+  const outOfTime = () => elapsed() >= WALL_BUDGET_MS;
+  // The longest model call so far this turn: the estimate for the next one.
+  let longestCallMs = 0;
+
   try {
     for (let call = 0; call < MAX_MODEL_CALLS; call++) {
       // Tools stay in the request even when no more may be called. Removing
       // them while tool_use blocks sit in the history is a 400, and a cache
       // miss besides — tool_choice none is how you say "stop calling them"
       // without changing the shape of the request.
-      const noMoreTools = (call === MAX_MODEL_CALLS - 1) || toolCallsUsed >= MAX_TOOL_CALLS;
+      //
+      // Late: past the budget, or this call and the answer call after it
+      // would not both fit in the function's limit (see FUNCTION_LIMIT_MS).
+      const late = outOfTime()
+        || elapsed() + 2 * longestCallMs >= FUNCTION_LIMIT_MS - SAVE_RESERVE_MS;
+      const noMoreTools = (call === MAX_MODEL_CALLS - 1) || toolCallsUsed >= MAX_TOOL_CALLS || late;
+      const callStartedAt = clock.now();
 
       const stream = await openStream(client, {
         model: MODEL,
@@ -400,7 +488,9 @@ module.exports = async (req, res) => {
         // about. That is where thinking buys something, and where "here are the
         // figures" turns into an answer worth having.
         thinking:      { type: 'adaptive' },
-        output_config: { effort: call === 0 ? 'low' : 'medium' },
+        // A late call writes the answer in what is left of the function's
+        // 300 s, so that last call thinks less.
+        output_config: { effort: (call === 0 || late) ? 'low' : 'medium' },
         system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
         messages,
         tools,
@@ -408,10 +498,14 @@ module.exports = async (req, res) => {
       });
 
       const turn = await stream_.collectTurn(stream, chunk => { answer += chunk; sink.text(chunk); });
+      longestCallMs = Math.max(longestCallMs, clock.now() - callStartedAt);
 
       if (turn.stopReason === 'refusal') { refused = true; break; }
       if (turn.stopReason === 'max_tokens') answerTruncated = true;
       if (turn.stopReason !== 'tool_use' || !turn.toolUses.length) break;
+      // A late call was the last one, whatever it returned: another round
+      // would run into the function's own limit.
+      if (late) break;
 
       messages.push({ role: 'assistant', content: turn.blocks });
 
@@ -420,13 +514,30 @@ module.exports = async (req, res) => {
       // time, which is the opposite of what a tool loop is for.
       const results = [];
       for (const t of turn.toolUses) {
+        // A tool this widget was not offered is not run, even if the model
+        // names it: its digest could not be drawn here (see RENDER_CAPS).
+        // Refused before anything else, so it is not counted against the
+        // budget and no step is shown for it — nothing was read.
+        if (tools_.needsUnclaimedRender(t.name, renders)) {
+          results.push({ type: 'tool_result', tool_use_id: t.id, is_error: true,
+            content: `There is no tool called ${String(t.name).slice(0, 40)} here.` });
+          continue;
+        }
         if (toolCallsUsed >= MAX_TOOL_CALLS) {
           results.push({ type: 'tool_result', tool_use_id: t.id, is_error: true,
             content: 'The tool budget for this question is spent. Answer from what you already have, and say what you could not check.' });
           continue;
         }
+        if (outOfTime()) {
+          results.push({ type: 'tool_result', tool_use_id: t.id, is_error: true,
+            content: 'The time for this question is nearly up. Answer from what you already have, and say what you could not check.' });
+          continue;
+        }
         toolCallsUsed++;
-        sink.step(tools_.stepLabel(t.name, t.input));
+        // The step is on the user's screen, and the model's input is whatever
+        // it wrote: a division or dataset is named there only when this
+        // caller can reach it (stepLabelFor), never one it merely guessed.
+        sink.step(tools_.stepLabelFor(scope, authz, t.name, t.input));
 
         let out;
         try { out = await tools_.runTool(c, t.name, t.input); }
@@ -484,11 +595,11 @@ module.exports = async (req, res) => {
     try {
       await sql`
         INSERT INTO mathis_messages (thread_id, role, content, division)
-        VALUES (${threadId}, 'user', ${message}, ${division})
+        VALUES (${threadId}, 'user', ${message}, ${wholeCompany ? 'all' : division})
       `;
       await sql`
         INSERT INTO mathis_messages (thread_id, role, content, division)
-        VALUES (${threadId}, 'assistant', ${answer}, ${division})
+        VALUES (${threadId}, 'assistant', ${answer}, ${wholeCompany ? 'all' : division})
       `;
       await sql`UPDATE mathis_threads SET updated_at = NOW() WHERE id = ${threadId}`;
     } catch (err) {
@@ -498,11 +609,17 @@ module.exports = async (req, res) => {
 
   return sink.done({
     threadId,
-    division,
+    // Only when true, so a done frame is unchanged for every ordinary turn.
+    // Older widgets ignore it; the current one says the earlier conversation
+    // is gone and lets go of the id it sent.
+    ...(threadReset ? { threadReset: true } : {}),
+    division: wholeCompany ? 'all' : division,
     answerTruncated,
     toolCallsUsed,
     turnsUsed: turns,
-    turnsRemaining: Math.max(0, DAILY_TURN_CAP - turns),
+    // No cap, so nothing remaining to count down. Null rather than a large
+    // number: the panel only warns about a number.
+    turnsRemaining: null,
   });
 };
 
@@ -511,4 +628,9 @@ module.exports.DAILY_TURN_CAP    = DAILY_TURN_CAP;
 module.exports.MAX_MESSAGE_CHARS = MAX_MESSAGE_CHARS;
 module.exports.MAX_MODEL_CALLS   = MAX_MODEL_CALLS;
 module.exports.MAX_TOOL_CALLS    = MAX_TOOL_CALLS;
+module.exports.WALL_BUDGET_MS    = WALL_BUDGET_MS;
+module.exports.FUNCTION_LIMIT_MS = FUNCTION_LIMIT_MS;
+module.exports.SAVE_RESERVE_MS   = SAVE_RESERVE_MS;
+// The loop's clock. Tests replace clock.now; nothing else should.
+module.exports.clock             = clock;
 module.exports.clientDigest      = clientDigest;

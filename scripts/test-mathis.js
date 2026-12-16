@@ -378,6 +378,10 @@ const JOB_FACTS = [
 let queries = [];
 function makeSql(opts = {}) {
   queries = [];
+  // Blob keys in opts.unreadableOnce fail on their first read and answer on
+  // every read after it: a transient failure, as when one query of several
+  // hits a dropped connection.
+  const failedOnce = new Set();
   return function sql(strings, ...values) {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
     queries.push({ text, values });
@@ -394,6 +398,7 @@ function makeSql(opts = {}) {
       }]);
     }
     if (/INSERT INTO mathis_usage/.test(text)) {
+      if (opts.usageFails) return Promise.reject(new Error('usage table unavailable'));
       return Promise.resolve([{ turns: opts.turns === undefined ? 1 : opts.turns }]);
     }
     if (/SELECT id FROM mathis_threads/.test(text)) {
@@ -409,20 +414,31 @@ function makeSql(opts = {}) {
     if (/INSERT INTO mathis_messages/.test(text)) return Promise.resolve([]);
     if (/UPDATE mathis_threads/.test(text))       return Promise.resolve([]);
     if (/FROM timesheet_entries/.test(text)) {
+      // The Scheduler board's own time-off read.
+      if (/entry_type = 'time_off'/.test(text)) {
+        if (opts.timeOffThrow) return Promise.reject(new Error('time off unavailable'));
+      }
       // The personal digest aliases hours; the payroll one selects the real
       // column names for a whole pay period.
       if (/AS hours/.test(text)) {
+        if (opts.timesheetThrow) return Promise.reject(new Error('timesheet unavailable'));
         return Promise.resolve(opts.timesheet || [
           { work_date: '2026-08-28', status: 'submitted', entry_type: 'daily',
             time_off_type: null, job_label: 'Atwood', hours: 8.5, travel_hours: 0.75 },
         ]);
       }
-      return Promise.resolve([
+      if (opts.payrollThrow && /computed_hours::float/.test(text)) {
+        return Promise.reject(new Error('pay period entries unavailable'));
+      }
+      return Promise.resolve(opts.payrollRows || [
         { user_id: 7, username: 'jsmith', entry_type: 'daily', status: 'approved',
           division: 'paving', job_id: 'p1', work_date: '2026-08-28',
           computed_hours: 8.5, travel_hours: 0.75,
           travel_to_site_hours: 0.5, travel_to_shop_hours: 0.25 },
       ]);
+    }
+    if (/FROM equipment_list/.test(text) && opts.equipmentThrow) {
+      return Promise.reject(new Error('equipment list unavailable'));
     }
     // app_data. Only a key carrying this company's prefix resolves — an
     // unprefixed read gets nothing, which is how the trucking test proves the
@@ -441,6 +457,10 @@ function makeSql(opts = {}) {
       if (opts.unreadableBlobs && opts.unreadableBlobs.includes(bare)) {
         return Promise.reject(new Error('blob read failed'));
       }
+      if (opts.unreadableOnce && opts.unreadableOnce.includes(bare) && !failedOnce.has(bare)) {
+        failedOnce.add(bare);
+        return Promise.reject(new Error('blob read failed once'));
+      }
       return Promise.resolve(bare in BLOBS ? [{ value: BLOBS[bare] }] : []);
     }
     if (/FROM companies/.test(text) && /SELECT code/.test(text)) {
@@ -453,6 +473,9 @@ function makeSql(opts = {}) {
     }
     if (/INSERT INTO mathis_job_facts/.test(text)) return Promise.resolve([]);
     if (/DELETE FROM mathis_job_facts/.test(text)) return Promise.resolve({ count: 0 });
+    if (/FROM safety_documents/.test(text) && opts.safetyThrow) {
+      return Promise.reject(new Error('safety documents unavailable'));
+    }
     if (/FROM project_documents/.test(text)) {
       if (opts.docsThrow) return Promise.reject(new Error('documents unavailable'));
       return Promise.resolve(opts.documents || DOCUMENTS);
@@ -466,25 +489,29 @@ function makeSql(opts = {}) {
       }]);
     }
     if (/FROM fuel_statement_matches/.test(text)) {
+      if (opts.fuelStatementsThrow) return Promise.reject(new Error('statement matches unavailable'));
       return Promise.resolve([{ period_month: '2026-07', account: 'WEX', ours_total: 41200,
         statement_total: 41890, difference: -690, variance_count: 2,
         not_in_ours_count: 1, not_on_statement_count: 0 }]);
     }
     if (/FROM fuel_submissions/.test(text)) {
+      if (opts.fuelThrow) return Promise.reject(new Error('fill-ups unavailable'));
       const own = /user_id =/.test(text);
-      const all = [
-        { work_date: '2026-08-02', status: 'approved', balance_status: 'balanced',
-          truck_number: 412, gallons: 90, mileage: 540, fueling_site: 'Pilot', state: 'PA', user_id: USER_ID },
-        { work_date: '2026-08-09', status: 'approved', balance_status: 'pending',
-          truck_number: 412, gallons: 100, mileage: 500, fueling_site: 'Sheetz', state: 'PA', user_id: USER_ID },
-        // No odometer: contributes gallons and no miles, which is the case
-        // that quietly drags a fleet average down.
-        { work_date: '2026-08-14', status: 'submitted', balance_status: 'pending',
+      // The Mileage box is the truck's ODOMETER at the fill-up: 412 ran 540
+      // miles between these two, on the 100 gallons put in at the second.
+      const all = opts.fuelRows || [
+        { id: 1, work_date: '2026-08-02', status: 'approved', balance_status: 'balanced',
+          truck_number: 412, gallons: 90, mileage: 132000, fueling_site: 'Pilot', state: 'PA', user_id: USER_ID },
+        { id: 2, work_date: '2026-08-09', status: 'approved', balance_status: 'pending',
+          truck_number: 412, gallons: 100, mileage: 132540, fueling_site: 'Sheetz', state: 'PA', user_id: USER_ID },
+        // No odometer (the form stores the placeholder 0): gallons, no reading.
+        { id: 3, work_date: '2026-08-14', status: 'submitted', balance_status: 'pending',
           truck_number: 408, gallons: 60, mileage: 0, fueling_site: 'Pilot', state: 'WV', user_id: 99 },
       ];
       return Promise.resolve(own ? all.filter(r => r.user_id === USER_ID) : all);
     }
     if (/FROM quarry_sales_submissions/.test(text)) {
+      if (opts.quarrySalesThrow) return Promise.reject(new Error('scale-house loads unavailable'));
       return Promise.resolve([
         { work_date: '2026-08-20', status: 'approved', location_name: 'Pit 4',
           customer_name: 'Kiewit', product_name: '2A Modified', tons: 22.5,
@@ -500,6 +527,9 @@ function makeSql(opts = {}) {
       return Promise.resolve([{ v: 0.4 }]);
     }
     if (/SELECT key, value FROM app_data/.test(text)) {
+      // The batched read of job records by key: the job divisions' projects,
+      // and payroll's prevailing-wage lookup.
+      if (opts.jobBlobsThrow) return Promise.reject(new Error('job records unavailable'));
       const keys = values[0] || [];
       // A test's own job records, by their key without the company prefix, for
       // any job division. Otherwise paving's two jobs above.
@@ -762,42 +792,32 @@ console.log('\n══════════ legacy accounts ══════
     res.statusCode === 200, String(res.statusCode));
 }
 
-// ── 5. The spend cap ───────────────────────────────────────────────────────
-console.log('\n══════════ spend cap ══════════');
+// ── 5. Usage is counted, never capped ─────────────────────────────────────
+// The owner asked for no daily cap (2026-12-16). What stays: the atomic
+// per-user count, so spend is visible in SQL, and the per-question ceilings
+// in section 12c, which are what stop one runaway question.
+console.log('\n══════════ usage count, no daily cap ══════════');
 {
-  const res = await call({ message: 'x', division: 'paving' },
-    { sqlOpts: { turns: handler.DAILY_TURN_CAP + 1 } });
-  assert('over the daily cap the request is refused', res.statusCode === 429);
-  assert('  before the model is called',
-    !queries.some(q => /daily_tracking/.test(q.text)), 'the digest was built anyway');
-
-  assert('  and told the real number, so the message cannot drift from the cap',
-    new RegExp(`limit of ${handler.DAILY_TURN_CAP} questions`).test(res.body.error),
-    res.body.error);
+  const res = await call({ message: 'x', division: 'paving' }, { sqlOpts: { turns: 500 } });
+  assert('a heavy user\'s 500th question of the day is answered, not refused',
+    res.statusCode === 200, String(res.statusCode));
+  assert('  and the cap constant says there is none', handler.DAILY_TURN_CAP === null,
+    String(handler.DAILY_TURN_CAP));
+  assert('  and nothing counts down to a refusal', res.body.turnsRemaining === null,
+    String(res.body.turnsRemaining));
 
   const usage = queries.find(q => /INSERT INTO mathis_usage/.test(q.text));
-  assert('the counter increments atomically in one statement, not read-then-write',
+  assert('the counter still increments atomically in one statement, not read-then-write',
     usage && /ON CONFLICT/.test(usage.text) && /turns = mathis_usage\.turns \+ 1/.test(usage.text)
       && /RETURNING turns/.test(usage.text),
     'every concurrent instance passes a read-then-write check at once');
-
-  // A ceiling on a runaway, not a budget. Worth a sanity range: a typo that
-  // dropped a zero would lock everyone out by mid-morning, and one that added
-  // one would remove the ceiling entirely.
-  assert('the cap is a plausible day of questions',
-    handler.DAILY_TURN_CAP >= 20 && handler.DAILY_TURN_CAP <= 200,
-    String(handler.DAILY_TURN_CAP));
 }
 {
-  // One under is still served. The comparison is `turns > CAP` after an
-  // increment that already counted this request, so an off-by-one here spends
-  // somebody's last question on an error message.
-  const res = await call({ message: 'x', division: 'paving' },
-    { sqlOpts: { turns: handler.DAILY_TURN_CAP } });
-  assert('the last question of the day is answered, not refused',
+  // The count caps nothing now, so a count that cannot be written must not
+  // cost anybody an answer.
+  const res = await call({ message: 'x', division: 'paving' }, { sqlOpts: { usageFails: true } });
+  assert('a usage counter that cannot be written does not refuse the question',
     res.statusCode === 200, String(res.statusCode));
-  assert('  and reported as the last one',
-    res.body.turnsRemaining === 0, String(res.body.turnsRemaining));
 }
 {
   const res = await call({ message: 'x'.repeat(handler.MAX_MESSAGE_CHARS + 1), division: 'paving' });
@@ -900,7 +920,15 @@ console.log('\n══════════ the prompt ═══════�
   // the behavioural assertion below proves that rather than assuming it. Any
   // OTHER free-text input still fails here, so the next one gets the same
   // scrutiny this one did.
-  const JS_SIDE_FILTERS = ['get_division_figures.job'];
+  // query_data's inputs are the same kind of thing, checked harder: every
+  // field name is looked up in the dataset's own list and anything else is
+  // refused, values are compared in JS over rows already read for this
+  // caller, and the two dates are validated as YYYY-MM-DD before they are
+  // ever a bound parameter. scripts/test-mathis-data.js proves no query text
+  // is ever built from them.
+  const JS_SIDE_FILTERS = ['get_division_figures.job',
+    'query_data.filters', 'query_data.date_from', 'query_data.date_to', 'query_data.group_by',
+    'query_data.metrics', 'query_data.columns', 'query_data.sort'];
   const freeform = body.tools.flatMap(t =>
     Object.entries((t.input_schema && t.input_schema.properties) || {})
       .filter(([, sch]) => !(Array.isArray(sch.enum) && sch.enum.length) && sch.type !== 'integer')
@@ -1007,6 +1035,50 @@ console.log('\n══════════ personal mode ══════�
   assert('a fuel submitter gets their own fill-ups', d && d.kind === 'own_fuel');
   assert('  and only their own — the third belongs to somebody else',
     d && d.fillUps === 2, `${d && d.fillUps} fill-ups`);
+  // The Mileage box is an odometer reading. It travels as `odometer`, never
+  // under a name that reads as miles driven.
+  const rows = (d && d.rows && d.rows.rows) || [];
+  assert('  each row carries the odometer reading as odometer, and no mileage key',
+    rows.length === 2 && rows.every(r => !('mileage' in r))
+      && rows.map(r => r.odometer).sort().join() === '132000,132540',
+    JSON.stringify(rows));
+  const toldOwn = JSON.stringify(sent[sent.length - 1]);
+  assert('  and the model is told a reading is not miles driven, and never to add them',
+    /odometer on a row is the truck's odometer reading at that fill-up \(the form's Mileage box\), not miles driven; null means none was entered — never add/.test(toldOwn),
+    toldOwn.slice(0, 200));
+  const q = queries.find(x => /FROM fuel_submissions/.test(x.text));
+  assert('  and the query no longer turns a blank reading into 0',
+    q && !/COALESCE\(mileage/.test(q.text), q && q.text);
+}
+{
+  // A blank and a 0 are both no reading: neither is a reading of 0.
+  const fuelRows = [
+    { id: 7, work_date: '2026-08-20', status: 'submitted', balance_status: 'pending',
+      truck_number: 412, gallons: 30, mileage: 0, fueling_site: 'Pilot', state: 'PA', user_id: USER_ID },
+    { id: 8, work_date: '2026-08-21', status: 'draft', balance_status: 'pending',
+      truck_number: 412, gallons: 20, mileage: null, fueling_site: 'Pilot', state: 'PA', user_id: USER_ID },
+  ];
+  const res = await call({ message: 'my fill-ups?', division: 'fuel' },
+    { token: tokenFor({ divisionRoles: { fuel: 'level1' } }),
+      sqlOpts: { divisionRoles: { fuel: 'level1' }, fuelRows } });
+  const rows = ((res.body.digest || {}).rows || {}).rows || [];
+  assert('a 0 and a blank in the Mileage box both read as no odometer, not as 0',
+    rows.length === 2 && rows.every(r => r.odometer === null), JSON.stringify(rows));
+}
+{
+  // A failed read is not a person with no fill-ups.
+  const res = await call({ message: 'my fill-ups?', division: 'fuel' },
+    { token: tokenFor({ divisionRoles: { fuel: 'level1' } }),
+      sqlOpts: { divisionRoles: { fuel: 'level1' }, fuelThrow: true } });
+  const d = res.body.digest || {};
+  assert('own fill-ups that could not be read are an error naming what failed, with no figures',
+    d.kind === 'own_fuel' && d.error === true && (d.unavailable || []).includes('your fill-ups')
+      && !('fillUps' in d) && !('gallons' in d) && !('rows' in d),
+    JSON.stringify(d));
+  const toldErr = JSON.stringify(sent[sent.length - 1]);
+  assert('  and the model is told never to say they have none',
+    /YOUR FILL-UPS COULD NOT BE READ/.test(toldErr) && /never say the user has no fill-ups/.test(toldErr),
+    toldErr.slice(0, 200));
 }
 
 // ── 10. Trucking: revenue exists, profit does not ──────────────────────────
@@ -1583,6 +1655,551 @@ console.log('\n══════════ what is still not built ═══�
     JSON.stringify(slices));
 }
 
+// ── 10g1. A read that failed is not a zero ─────────────────────────────────
+// Each digest below kept "could not be read" apart from "nothing there" in
+// some places and folded the two together in others. A failed read came back
+// as $0 sales, no orders, nobody double-booked or no prevailing-wage hours —
+// figures that look exactly like real ones. Each case is checked against its
+// empty-record twin, which must still read as a true zero.
+console.log('\n══════════ a failed read is not a zero ══════════');
+// Written so that a digest of the old shape — no such list at all — fails the
+// check it is given rather than throwing and taking the rest of the run with it.
+const has  = (list, x) => Array.isArray(list) && list.includes(x);
+const none = list => Array.isArray(list) && list.length === 0;
+
+// The quarry, on today's office calendar: one sale of 100 t at $12 from Pit 4,
+// royalty-bearing (10% to the owner, so $1.20 a ton), a crushing day of 200 t
+// for $200 ($1 a ton), a daily equipment day of $400, $600 a month fixed, and
+// an opening count of 500 t at the end of last year. So: contribution
+// 12 − 1.20 − 1 = $9.80 a ton, break-even 600 / 9.8 = 61.22 t a month against
+// 100 sold, and 500 + 200 − 100 = 600 t on hand.
+const Q_SALE   = { date: `${IC_YEAR}-01-01`, locationName: 'Pit 4', productId: 'q2a', productName: '2A',
+                   tons: 100, pricePerTon: 12 };
+const Q_CRUSH  = { date: `${IC_YEAR}-01-01`, locationName: 'Pit 4', hourlyRate: 100, hours: 2,
+                   fuelGallons: 0, fuelCost: 0, loadsToCrusher: 10, tonsPerLoad: 20, hoursCrushing: 2 };
+const Q_DAILY  = { date: `${IC_YEAR}-01-01`, locationName: 'Pit 4', hours: 8, rate: 50, fuelGallons: 0, ppg: 0 };
+const QUARRY_BLOBS_FULL = {
+  fct_quarry_sales: [Q_SALE], fct_quarry_crushing: [Q_CRUSH], fct_quarry_daily: [Q_DAILY],
+  fct_quarry_lists: { product: [{ id: 'q2a', name: '2A', royalty: true }] },
+  fct_quarry_royalty: { 'Pit 4': [{ name: 'Owner', rate: 10, floor: 0 }] },
+  fct_quarry_monthly_fixed: { 'Pit 4': { [`${IC_YEAR}-01`]: 600 } },
+  fct_quarry_inventory: { openings: [{ locationName: 'Pit 4', tons: 500, asOf: `${IC_LAST}-12-31` }], adjustments: [] },
+  fct_quarry_loss_pct: {},
+};
+const QUARRY_KEYS = Object.keys(QUARRY_BLOBS_FULL);
+const quarryWith = async (sqlOpts = {}) => {
+  const roles = { quarry: 'level3' };
+  const blobs = { ...QUARRY_BLOBS_FULL };
+  for (const k of (sqlOpts.unreadableBlobs || []).concat(sqlOpts.emptyBlobs || [])) delete blobs[k];
+  const res = await call({ message: 'quarry figures', division: 'quarry' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles, ...sqlOpts, blobs: { ...blobs, ...(sqlOpts.blobs || {}) } } });
+  return { d: res.body.digest || {}, prompt: JSON.stringify(sent[sent.length - 1]) };
+};
+{
+  const { d } = await quarryWith();
+  const t = d.total || {}, be = d.breakEven || {};
+  assert('the quarry digest covers this year by the office\'s clock, not the year "undefined"',
+    d.year === IC_YEAR && /^\d{4}-\d{2}-\d{2}$/.test(String(d.cutoff)), JSON.stringify({ y: d.year, c: d.cutoff }));
+  assert('  so a sale this year is counted: $1,200 over 100 t, not $0 over 0 t',
+    near(t.totalSales, 1200) && near(t.tonsSold, 100) && near(t.crushCost, 200) && near(t.dailyCost, 400),
+    JSON.stringify(t));
+  assert('  with the royalty and crushing taken off the price: $9.80 a ton, break-even 61.22 t, Above',
+    near(be.avgPricePerTon, 12) && near(be.varCostPerTon, 1) && near(be.royaltyPerTon, 1.2)
+      && near(be.contributionPerTon, 9.8) && near(be.monthlyFixedCost, 600) && near(be.breakEvenTons, 61.22)
+      && be.status && be.status.state === 'Above',
+    JSON.stringify(be));
+  assert('  and tons on hand from the piles\' own total, 500 + 200 − 100, where it was always null',
+    d.inventory && near(d.inventory.onHand, 600), JSON.stringify(d.inventory));
+  assert('  read in full, it names nothing as unread',
+    !d.error && Array.isArray(d.unavailableParts) && none(d.unavailableParts), JSON.stringify(d.unavailableParts));
+}
+{
+  // Nothing entered anywhere is a quiet quarry, said as one.
+  const { d } = await quarryWith({ emptyBlobs: QUARRY_KEYS });
+  assert('a quarry with nothing entered still reads as a true zero, not as unreadable',
+    !d.error && d.total && d.total.totalSales === 0 && d.total.tonsSold === 0
+      && d.inventory && d.inventory.onHand === 0 && none(d.unavailableParts),
+    JSON.stringify({ e: d.error, t: d.total, i: d.inventory, u: d.unavailableParts }));
+}
+{
+  const { d, prompt } = await quarryWith({ unreadableBlobs: ['fct_quarry_sales'] });
+  assert('unreadable quarry sales are an error naming them, not $0 over 0 t',
+    d.error === true && Array.isArray(d.unavailable) && has(d.unavailable, 'quarry sales'),
+    JSON.stringify(d));
+  assert('  with no figure in it at all',
+    !['total', 'locations', 'inventory', 'breakEven', 'monthFlow', 'stockAlert', 'entryCount'].some(k => k in d),
+    JSON.stringify(Object.keys(d)));
+  assert('  and the model is told it could not be read, never that nothing was sold',
+    /THE QUARRY SALES RECORD COULD NOT BE READ/.test(prompt) && /never say nothing was sold/.test(prompt));
+}
+{
+  // Not a list is not an empty list.
+  const { d } = await quarryWith({ blobs: { fct_quarry_sales: { rows: [Q_SALE] } } });
+  assert('quarry sales stored as something other than a list are unreadable, not $0',
+    d.error === true && has(d.unavailable, 'quarry sales'), JSON.stringify(d));
+}
+{
+  const { d, prompt } = await quarryWith({ unreadableBlobs: ['fct_quarry_royalty'] });
+  const be = d.breakEven || {};
+  assert('an unreadable royalty schedule leaves royalty and contribution unknown, not the whole $12 price',
+    be.royaltyPerTon === null && be.contributionPerTon === null && be.breakEvenTons === null && be.status === null,
+    JSON.stringify(be));
+  assert('  names it, and keeps what does not use it: sales, price, crushing cost and fixed cost',
+    has(d.unavailableParts, 'the royalty schedule') && near(d.total.totalSales, 1200)
+      && near(be.avgPricePerTon, 12) && near(be.varCostPerTon, 1) && near(be.monthlyFixedCost, 600)
+      && d.inventory && near(d.inventory.onHand, 600),
+    JSON.stringify({ u: d.unavailableParts, be, t: d.total }));
+  assert('  and the model is told an unread record leaves its figures unknown, not worked out without it',
+    /When unavailableParts names a quarry record/.test(prompt) && /without the royalty would be too high/.test(prompt));
+}
+{
+  const { d } = await quarryWith({ unreadableBlobs: ['fct_quarry_lists'] });
+  assert('an unreadable product list leaves the royalty unknown too: which products bear it is in the list',
+    d.breakEven && d.breakEven.royaltyPerTon === null && d.breakEven.contributionPerTon === null
+      && has(d.unavailableParts, 'the product list'),
+    JSON.stringify({ be: d.breakEven, u: d.unavailableParts }));
+}
+{
+  const { d } = await quarryWith({ unreadableBlobs: ['fct_quarry_inventory'] });
+  assert('an unreadable stockpile inventory leaves the piles unknown, not 200 − 100 with no opening count',
+    d.inventory && d.inventory.onHand === null && d.inventory.byLocation === null
+      && d.monthFlow === null && d.stockAlert === null && has(d.unavailableParts, 'the stockpile inventory'),
+    JSON.stringify({ i: d.inventory, f: d.monthFlow, a: d.stockAlert }));
+  assert('  while sales and the break-even, which do not use it, stand',
+    near(d.total.totalSales, 1200) && near(d.breakEven.contributionPerTon, 9.8), JSON.stringify(d.breakEven));
+}
+{
+  const { d } = await quarryWith({ unreadableBlobs: ['fct_quarry_crushing'] });
+  const be = d.breakEven || {}, pit = ((d.locations || {}).rows || [])[0] || {};
+  assert('an unreadable crushing log leaves crushing cost and tons unknown, not 0',
+    d.total.crushCost === null && d.total.tonsCrushed === null && pit.crushCost === null && pit.tonsCrushed === null,
+    JSON.stringify({ t: d.total, pit }));
+  assert('  and everything built on it: cost and contribution a ton, break-even, the piles and the entry count',
+    be.varCostPerTon === null && be.contributionPerTon === null && be.breakEvenTons === null && be.status === null
+      && be.monthlyFixedCost === null && d.inventory.onHand === null && d.entryCount === null,
+    JSON.stringify({ be, i: d.inventory, n: d.entryCount }));
+  assert('  while sales, price and royalty stand, and the log is named',
+    near(d.total.totalSales, 1200) && near(be.royaltyPerTon, 1.2) && has(d.unavailableParts, 'the crushing log'),
+    JSON.stringify({ t: d.total, be, u: d.unavailableParts }));
+}
+{
+  const { d } = await quarryWith({ unreadableBlobs: ['fct_quarry_daily'] });
+  assert('an unreadable daily equipment log leaves daily cost and the entry count unknown, not 0',
+    d.total.dailyCost === null && d.entryCount === null && has(d.unavailableParts, 'the daily equipment log')
+      && near(d.breakEven.contributionPerTon, 9.8),
+    JSON.stringify({ t: d.total, n: d.entryCount }));
+}
+{
+  const { d } = await quarryWith({ unreadableBlobs: ['fct_quarry_monthly_fixed'] });
+  assert('unreadable monthly fixed costs leave the break-even unknown, not "Set costs on the Quarry page"',
+    d.breakEven.monthlyFixedCost === null && d.breakEven.breakEvenTons === null && d.breakEven.status === null
+      && near(d.breakEven.contributionPerTon, 9.8) && has(d.unavailableParts, 'the monthly fixed costs'),
+    JSON.stringify(d.breakEven));
+}
+{
+  const { d } = await quarryWith({ unreadableBlobs: ['fct_quarry_loss_pct'] });
+  assert('unreadable loss percentages leave a pile counted on the final-screen basis unknown',
+    d.inventory.onHand === null && has(d.unavailableParts, 'the loss percentages'), JSON.stringify(d.inventory));
+  const crusher = (await quarryWith({ unreadableBlobs: ['fct_quarry_loss_pct'], blobs: {
+    fct_quarry_inventory: { ...QUARRY_BLOBS_FULL.fct_quarry_inventory, basis: 'crusher' } } })).d;
+  assert('  but not one counted at the crusher, which uses no loss percentage',
+    crusher.inventory && near(crusher.inventory.onHand, 600), JSON.stringify(crusher.inventory));
+}
+{
+  // The rollup carries the quarry's figures, and what could not be read, up.
+  const roles = { executive: 'level3', quarry: 'level3' };
+  const roll = async extra => {
+    const blobs = { ...QUARRY_BLOBS_FULL };
+    for (const k of (extra.unreadableBlobs || [])) delete blobs[k];
+    const res = await call({ message: 'roll it all up', division: 'executive' },
+      { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles, blobs, ...extra } });
+    return ((((res.body.digest || {}).divisions || []).find(x => x.division === 'quarry')) || {}).slice || {};
+  };
+  const clean = await roll({});
+  assert('the rollup\'s quarry row carries this year\'s sales and contribution, not $0',
+    near(clean.sales, 1200) && near(clean.contributionPerTon, 9.8) && !('unavailableParts' in clean),
+    JSON.stringify(clean));
+  const noSales = await roll({ unreadableBlobs: ['fct_quarry_sales'] });
+  assert('  unreadable sales mark the quarry unavailable in the rollup',
+    noSales.available === false && !('sales' in noSales), JSON.stringify(noSales));
+  const noRoyalty = await roll({ unreadableBlobs: ['fct_quarry_royalty'] });
+  assert('  an unreadable royalty schedule travels up with the contribution it leaves unknown',
+    noRoyalty.contributionPerTon === null && near(noRoyalty.sales, 1200)
+      && Array.isArray(noRoyalty.unavailableParts) && has(noRoyalty.unavailableParts, 'the royalty schedule'),
+    JSON.stringify(noRoyalty));
+  assert('  and the model is told a part read only in part is unknown, not zero',
+    /unavailableBooks, unavailableRates or unavailableParts was read only in part/.test(JSON.stringify(sent[sent.length - 1])));
+}
+
+// Dust. The stub's Tracking row is Kiewit's: 8 hours at $120 and 4,200 gal at
+// Kiewit's own $0.42 (the shared rate is $0.40).
+const dustWith = async (sqlOpts = {}) => {
+  const roles = { dust: 'level3' };
+  const res = await call({ message: 'dust figures', division: 'dust' },
+    { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles, ...sqlOpts } });
+  return { d: res.body.digest || {}, prompt: JSON.stringify(sent[sent.length - 1]) };
+};
+{
+  const { d } = await dustWith();
+  assert('a dust digest read in full names no book, rate or part as unread',
+    none(d.unavailableBooks) && none(d.unavailableRates) && none(d.unavailableParts)
+      && typeof d.revenue.tracking === 'number' && typeof d.revenueYtd === 'number' && d.productMargin.unavailable === false,
+    JSON.stringify({ b: d.unavailableBooks, r: d.unavailableRates, p: d.unavailableParts, rev: d.revenue }));
+}
+{
+  const { d } = await dustWith({ dustRowsThrow: true });
+  const inv = d.invoices || {};
+  assert('an unreadable Tracking book leaves its own revenue unknown, not $0',
+    has(d.unavailableBooks, 'Tracking') && d.revenue.tracking === null, JSON.stringify(d.revenue));
+  assert('  and every figure only Tracking carries: jobs, gallons, hours, average per job',
+    d.jobsYtd === null && d.jobsThisMonth === null && d.gallonsYtd === null && d.hoursYtd === null
+      && d.avgRevenuePerJob === null && d.activeCustomers === null,
+    JSON.stringify({ j: d.jobsYtd, g: d.gallonsYtd, h: d.hoursYtd, a: d.avgRevenuePerJob, c: d.activeCustomers }));
+  assert('  the invoice buckets, amounts and counts, and the customer list',
+    ['overdue', 'outstanding', 'paid', 'needsSent', 'needsPayment'].every(k => inv[k] && inv[k].amount === null && inv[k].count === null)
+      && d.customers === null,
+    JSON.stringify({ inv, c: d.customers }));
+  assert('  while the other two books and the floor of a total stand',
+    typeof d.revenue.other === 'number' && typeof d.revenue.ees === 'number' && typeof d.revenueYtd === 'number'
+      && inv.untracked && typeof inv.untracked.amount === 'number',
+    JSON.stringify({ rev: d.revenue, ytd: d.revenueYtd, u: inv.untracked }));
+}
+{
+  const { d } = await dustWith({ unreadableBlobs: ['dust_other_billing_rows'] });
+  assert('an unreadable Other Billing book leaves its own revenue and the untracked money unknown, not $0',
+    d.revenue.other === null && d.invoices.untracked.amount === null && d.invoices.untracked.byBook.other === null
+      && typeof d.invoices.untracked.byBook.ees === 'number',
+    JSON.stringify({ rev: d.revenue, u: d.invoices.untracked }));
+  assert('  while Tracking\'s figures and the floor of a total stand',
+    typeof d.revenue.tracking === 'number' && typeof d.revenueYtd === 'number' && typeof d.jobsYtd === 'number'
+      && d.invoices.overdue && typeof d.invoices.overdue.amount === 'number',
+    JSON.stringify({ rev: d.revenue, ytd: d.revenueYtd }));
+}
+{
+  const { d, prompt } = await dustWith({ dustSettingsThrow: true });
+  const cos = (d.customers && d.customers.rows) || [];
+  assert('an unreadable dust UB rate is named, not priced at $0 a gallon',
+    has(d.unavailableRates, 'the dust UB rate'), JSON.stringify(d.unavailableRates));
+  assert('  and every dollar priced from Tracking is unknown: its revenue, the total, the average, each customer',
+    d.revenue.tracking === null && d.revenue.total === null && d.revenueYtd === null && d.avgRevenuePerJob === null
+      && cos.length > 0 && cos.every(x => x.revenue === null),
+    JSON.stringify({ rev: d.revenue, ytd: d.revenueYtd, cos }));
+  assert('  and the invoice buckets, whose very membership the price decides',
+    ['overdue', 'outstanding', 'paid', 'needsSent', 'needsPayment'].every(k => d.invoices[k].amount === null && d.invoices[k].count === null),
+    JSON.stringify(d.invoices));
+  assert('  while what no UB rate prices stands: the other books, jobs, gallons, a typed-in margin',
+    typeof d.revenue.other === 'number' && typeof d.revenue.ees === 'number' && typeof d.jobsYtd === 'number'
+      && typeof d.gallonsYtd === 'number' && typeof d.productMargin.marginPct === 'number'
+      && d.productMargin.chargeBasis === 'custom' && d.productMargin.unavailable === false,
+    JSON.stringify({ rev: d.revenue, j: d.jobsYtd, g: d.gallonsYtd, pm: d.productMargin }));
+  assert('  and the model is told such amounts are unknown, not priced at a default',
+    /When unavailableRates names a UB rate/.test(prompt) && /not priced at a default/.test(prompt));
+}
+{
+  const { d } = await dustWith({ dustCompaniesThrow: true });
+  assert('unreadable customers\' own UB rates are named, and Tracking revenue is unknown rather than repriced at the shared rate',
+    has(d.unavailableRates, 'the dust customers\' own UB rates') && d.revenue.tracking === null && d.revenueYtd === null,
+    JSON.stringify({ u: d.unavailableRates, rev: d.revenue }));
+}
+{
+  // On an invoice basis the charge IS what Tracking billed, so with a rate
+  // unread the margin is unavailable — not "the batch has not been entered".
+  const settings = { profit_margin: { ...BLOBS.dust_settings.profit_margin, charge_basis: 'invoice' } };
+  const { d } = await dustWith({ dustSettingsThrow: true, blobs: { dust_settings: settings } });
+  const pm = d.productMargin || {};
+  assert('an invoice-based margin with a UB rate unread is unavailable, its charge and margin unknown',
+    pm.unavailable === true && pm.ready === false && pm.chargePerGal === null && pm.marginPct === null
+      && pm.profitPerGal === null && pm.fromTracking && pm.fromTracking.perGalInvoice === null
+      && typeof pm.costToMakePerGal === 'number',
+    JSON.stringify(pm));
+  const noTracking = (await dustWith({ dustRowsThrow: true, blobs: { dust_settings: settings } })).d.productMargin || {};
+  assert('  and so is one with the Tracking book unread',
+    noTracking.unavailable === true && noTracking.marginPct === null && noTracking.fromTracking === null,
+    JSON.stringify(noTracking));
+}
+{
+  const { d, prompt } = await dustWith({ unreadableBlobs: ['dust_settings'] });
+  const pm = d.productMargin || {};
+  assert('an unreadable Product Cost batch is unavailable, not "not entered"',
+    pm.unavailable === true && pm.ready === false && has(d.unavailableParts, 'the Product Cost batch')
+      && ['costToMakePerGal', 'chargePerGal', 'profitPerGal', 'marginPct', 'markupPct'].every(k => pm[k] === null),
+    JSON.stringify({ pm, u: d.unavailableParts }));
+  assert('  and the model is told to say it could not be read, never that the batch was not entered',
+    /When productMargin.unavailable is true/.test(prompt) && /never that the batch has not been entered/.test(prompt));
+  const empty = (await dustWith({ emptyBlobs: ['dust_settings'] })).d;
+  assert('  while a batch nobody entered is still "not entered", with nothing marked unread',
+    empty.productMargin.ready === false && empty.productMargin.unavailable === false
+      && none(empty.unavailableParts),
+    JSON.stringify({ pm: empty.productMargin, u: empty.unavailableParts }));
+  const notObject = (await dustWith({ blobs: { dust_settings: [1, 2] } })).d;
+  assert('  and a settings record that is not an object is unreadable, not "not entered"',
+    notObject.productMargin.unavailable === true, JSON.stringify(notObject.productMargin));
+}
+{
+  const roles = { executive: 'level3', dust: 'level3' };
+  const res = await call({ message: 'roll it all up', division: 'executive' },
+    { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles, dustSettingsThrow: true } });
+  const dust = ((((res.body.digest || {}).divisions || []).find(x => x.division === 'dust')) || {}).slice || {};
+  assert('the rollup\'s dust row with a UB rate unread shows revenue unknown and names the rate',
+    dust.revenue === null && Array.isArray(dust.unavailableRates) && has(dust.unavailableRates, 'the dust UB rate'),
+    JSON.stringify(dust));
+}
+
+// Central purchasing. paving's list is the fixture's three orders, $4,950.
+const purchasingWith = async (sqlOpts = {}) => {
+  const roles = { purchase_orders: 'level3' };
+  const res = await call({ message: 'what is on order', division: 'purchase_orders' },
+    { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles, ...sqlOpts } });
+  return { res, d: res.body.digest || {}, prompt: JSON.stringify(sent[sent.length - 1]) };
+};
+const PO_KEYS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry', 'purchase_orders'].map(d => `fct_purchase_orders:${d}`);
+const TURF_PO = [{ po_number: 'T1', supplier: 'Acme', status: 'Open', lines: [{ qty: 1, unit_cost: 30 }] }];
+{
+  const { res, d } = await purchasingWith({ blobs: { 'fct_purchase_orders:turf': TURF_PO } });
+  assert('central purchasing read in full totals every division it reaches',
+    res.statusCode === 200 && d.kind === 'purchasing' && d.count === 4 && near(d.totalValue, 4980)
+      && near(d.byDivision.paving.value, 4950) && near(d.byDivision.turf.value, 30) && none(d.unavailableParts),
+    JSON.stringify({ s: res.statusCode, k: d.kind, n: d.count, v: d.totalValue, by: d.byDivision }));
+}
+{
+  const { d, prompt } = await purchasingWith({ blobs: { 'fct_purchase_orders:turf': TURF_PO },
+                                               unreadableBlobs: ['fct_purchase_orders:paving'] });
+  assert('a division\'s purchase orders that could not be read are named, and its entry is unknown, not 0 orders and $0',
+    has(d.unavailableParts, 'paving purchase orders') && d.byDivision.paving
+      && d.byDivision.paving.count === null && d.byDivision.paving.value === null,
+    JSON.stringify({ u: d.unavailableParts, by: d.byDivision }));
+  assert('  the cross-division totals are unknown rather than a total over the rest ($30)',
+    d.count === null && d.totalValue === null && d.pending === null && d.generalCount === null
+      && d.byStatus === null && d.bySupplier === null,
+    JSON.stringify({ n: d.count, v: d.totalValue, p: d.pending, g: d.generalCount, st: d.byStatus, su: d.bySupplier }));
+  assert('  while each division that was read keeps its own figures and orders',
+    d.byDivision.turf && d.byDivision.turf.count === 1 && near(d.byDivision.turf.value, 30)
+      && d.byDivision.kiewit.count === 0 && d.rows.rows.length === 1 && d.rows.rows[0].poNumber === 'T1',
+    JSON.stringify({ by: d.byDivision, rows: d.rows }));
+  assert('  and the model is told never to describe the unread division as having no orders',
+    /When unavailableParts names a division\\u0027s purchase orders|When unavailableParts names a division's purchase orders/.test(prompt)
+      && /Never describe the unread division as having no orders/.test(prompt));
+}
+{
+  const { d } = await purchasingWith({ blobs: { 'fct_purchase_orders:paving': { rows: [] } } });
+  assert('a purchase-order record that is not a list is unreadable, not 0 orders',
+    has(d.unavailableParts, 'paving purchase orders') && d.byDivision.paving.value === null && d.count === null,
+    JSON.stringify({ u: d.unavailableParts, by: d.byDivision.paving, n: d.count }));
+}
+{
+  const { d, prompt } = await purchasingWith({ unreadableBlobs: PO_KEYS });
+  assert('purchase orders none of which could be read are an error naming them, with no figure in it',
+    d.error === true && Array.isArray(d.unavailable) && d.unavailable.length === 6
+      && has(d.unavailable, 'paving purchase orders')
+      && !['count', 'totalValue', 'pending', 'generalCount', 'byDivision', 'bySupplier', 'rows'].some(k => k in d),
+    JSON.stringify(d));
+  assert('  and the model is told they could not be read, never $0 ordered',
+    /THE PURCHASE ORDERS COULD NOT BE READ/.test(prompt) && /quote \$0 ordered/.test(prompt));
+}
+{
+  const { d } = await purchasingWith({ emptyBlobs: PO_KEYS });
+  assert('purchasing with no orders anywhere is still a true zero, nothing marked unread',
+    !d.error && d.count === 0 && d.totalValue === 0 && none(d.unavailableParts)
+      && d.byDivision.paving.count === 0 && d.byDivision.paving.value === 0,
+    JSON.stringify({ e: d.error, n: d.count, v: d.totalValue, u: d.unavailableParts }));
+}
+
+// The Scheduler.
+const schedWith = async (sqlOpts = {}) => {
+  const roles = { scheduler: 'level3' };
+  const res = await call({ message: 'who is double-booked', division: 'scheduler' },
+    { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles, ...sqlOpts } });
+  return { d: res.body.digest || {}, prompt: JSON.stringify(sent[sent.length - 1]) };
+};
+{
+  const { d } = await schedWith();
+  assert('a scheduler digest read in full names nothing as unread, and counts what it read',
+    Array.isArray(d.unavailableParts) && none(d.unavailableParts) && d.conflicts && d.conflicts.total === 1
+      && Array.isArray(d.timeOff && d.timeOff.rows) && typeof d.equipmentCount === 'number' && typeof d.crewSize === 'number',
+    JSON.stringify({ u: d.unavailableParts, c: d.conflicts, e: d.equipmentCount }));
+}
+{
+  const { d, prompt } = await schedWith({ unreadableBlobs: ['fct_scheduler_assignments'] });
+  assert('unreadable saved assignments leave double-bookings unknown, not "none ahead"',
+    d.conflicts === null && has(d.unavailableParts, 'the saved assignments'), JSON.stringify({ c: d.conflicts, u: d.unavailableParts }));
+  assert('  and the model is told null is unknown, never that there are none',
+    /conflicts null means double-bookings are UNKNOWN, never that there are none/.test(prompt));
+  const empty = (await schedWith({ emptyBlobs: ['fct_scheduler_assignments'] })).d;
+  assert('  while a board with nothing placed yet has none, with nothing marked unread',
+    empty.conflicts && empty.conflicts.total === 0 && none(empty.unavailableParts),
+    JSON.stringify({ c: empty.conflicts, u: empty.unavailableParts }));
+  const malformed = (await schedWith({ blobs: { fct_scheduler_assignments: { assignments: [] } } })).d;
+  assert('  and saved assignments of the wrong shape are unreadable, not empty',
+    malformed.conflicts === null && has(malformed.unavailableParts, 'the saved assignments'),
+    JSON.stringify({ c: malformed.conflicts }));
+}
+{
+  const { d } = await schedWith({ timeOffThrow: true });
+  assert('time off the board could not read is unknown, not nobody off',
+    d.timeOff === null && has(d.unavailableParts, 'time off'), JSON.stringify({ t: d.timeOff, u: d.unavailableParts }));
+}
+{
+  const { d } = await schedWith({ equipmentThrow: true });
+  assert('an equipment roster the board could not read leaves the count unknown, not 0',
+    d.equipmentCount === null && has(d.unavailableParts, 'equipment roster') && typeof d.crewSize === 'number',
+    JSON.stringify({ e: d.equipmentCount, u: d.unavailableParts }));
+}
+{
+  const { d, prompt } = await schedWith({ unreadableBlobs: ['fct_paving_projects_index'] });
+  assert('a board that could not be built is an error naming it, with no counts in it',
+    d.error === true && Array.isArray(d.unavailable) && has(d.unavailable, 'the schedule board')
+      && !('conflicts' in d) && !('subCodes' in d),
+    JSON.stringify(d));
+  assert('  and the model is told first that it could not be read',
+    /THE SCHEDULE BOARD COULD NOT BE READ/.test(prompt));
+}
+{
+  // The board itself says what it could not read, and keeps every field's
+  // shape for the Scheduler page and the other callers.
+  const board = require(root('api/scheduler/board.js'));
+  const today = new Date().toISOString().slice(0, 10);
+  const ok = await board.buildBoard(makeSql({}), COMPANY, today);
+  assert('the Scheduler board names nothing as unreadable when every read works',
+    Array.isArray(ok.unreadable) && none(ok.unreadable), JSON.stringify(ok.unreadable));
+  const bad = await board.buildBoard(makeSql({ timeOffThrow: true, equipmentThrow: true }), COMPANY, today);
+  assert('  and names time off and the equipment roster when those reads fail',
+    has(bad.unreadable, 'time off') && has(bad.unreadable, 'equipment roster'), JSON.stringify(bad.unreadable));
+  assert('  while their fields keep the shape the page draws: an empty map and an empty list',
+    bad.timeOff && typeof bad.timeOff === 'object' && Object.keys(bad.timeOff).length === 0
+      && Array.isArray(bad.equipment) && bad.equipment.length === 0,
+    JSON.stringify({ t: bad.timeOff, e: bad.equipment }));
+}
+{
+  const roles = { executive: 'level3', scheduler: 'level3' };
+  const res = await call({ message: 'roll it all up', division: 'executive' },
+    { token: tokenFor({ divisionRoles: roles }),
+      sqlOpts: { divisionRoles: roles, unreadableBlobs: ['fct_scheduler_assignments'] } });
+  const s = ((((res.body.digest || {}).divisions || []).find(x => x.division === 'scheduler')) || {}).slice || {};
+  assert('the rollup\'s scheduler row with the assignments unread shows double-bookings unknown and says why',
+    s.conflicts === null && Array.isArray(s.unavailableParts) && has(s.unavailableParts, 'the saved assignments'),
+    JSON.stringify(s));
+}
+
+// Payroll.
+const payrollWith = async (sqlOpts = {}) => {
+  const roles = { payroll: 'level3' };
+  const res = await call({ message: 'prevailing-wage hours?', division: 'payroll' },
+    { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles, ...sqlOpts } });
+  return { d: res.body.digest || {}, prompt: JSON.stringify(sent[sent.length - 1]) };
+};
+{
+  const ok = (await payrollWith()).d;
+  assert('a payroll digest read in full splits the hours and names nothing as unread',
+    typeof ok.totals.pwHours === 'number' && typeof ok.totals.stdHours === 'number' && none(ok.unavailableParts),
+    JSON.stringify({ t: ok.totals, u: ok.unavailableParts }));
+  const { d, prompt } = await payrollWith({ jobBlobsThrow: true });
+  const t = d.totals || {}, e = ((d.employees || {}).rows || [])[0] || {};
+  assert('an unreadable prevailing-wage lookup leaves the split unknown, not every hour standard',
+    ['pwHours', 'stdHours', 'haulHours', 'otPwHours', 'otStdHours'].every(k => t[k] === null)
+      && e.pwHours === null && e.stdHours === null && e.otPwHours === null,
+    JSON.stringify({ t, e }));
+  assert('  names the flags, and keeps the hours that do not depend on them',
+    has(d.unavailableParts, 'the prevailing-wage flags') && near(t.workHours, 8.5) && near(t.totalHours, 9.25)
+      && near(e.workHours, 8.5) && near(e.travelHours, 0.75),
+    JSON.stringify({ u: d.unavailableParts, t, e }));
+  assert('  and the model is told the split is unknown, not all standard',
+    /When unavailableParts names the prevailing-wage flags/.test(prompt) && /not all standard/.test(prompt));
+  const roles = { executive: 'level3', payroll: 'level3' };
+  const res = await call({ message: 'roll it all up', division: 'executive' },
+    { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles, jobBlobsThrow: true } });
+  const s = ((((res.body.digest || {}).divisions || []).find(x => x.division === 'payroll')) || {}).slice || {};
+  assert('  the rollup\'s payroll row says the flags could not be read',
+    Array.isArray(s.unavailableParts) && has(s.unavailableParts, 'the prevailing-wage flags') && near(s.totalHours, 9.25),
+    JSON.stringify(s));
+}
+
+// A digest with no figures says why, first, and carries nothing that reads
+// as an empty record.
+{
+  const { d, prompt } = await payrollWith({ payrollThrow: true });
+  assert('unreadable pay-period entries are an error naming them, and the model is told first',
+    d.error === true && Array.isArray(d.unavailable) && d.unavailable.length === 1 && !('totals' in d)
+      && /THE TIMESHEET ENTRIES FOR THIS PAY PERIOD COULD NOT BE READ/.test(prompt),
+    JSON.stringify(d));
+}
+{
+  const res = await call({ message: 'how many hours did I log', division: 'timesheet' },
+    { token: tokenFor({ divisionRoles: { timesheet: 'level1' } }),
+      sqlOpts: { divisionRoles: { timesheet: 'level1' }, timesheetThrow: true } });
+  const d = res.body.digest || {};
+  const prompt = JSON.stringify(sent[sent.length - 1]);
+  assert('unreadable timesheet entries are an error with no empty rows or statuses to read as "none"',
+    d.kind === 'personal' && d.error === true && !('rows' in d) && !('byStatus' in d)
+      && Array.isArray(d.unavailable) && has(d.unavailable, 'your timesheet entries'),
+    JSON.stringify(d));
+  assert('  and the model is told first that they could not be read',
+    /YOUR TIMESHEET ENTRIES COULD NOT BE READ/.test(prompt), prompt.slice(0, 300));
+}
+{
+  const own = async (division, roles, sqlOpts) => {
+    const res = await call({ message: 'mine?', division },
+      { token: tokenFor({ username: 'jsmith', divisionRoles: roles }), sqlOpts: { divisionRoles: roles, ...sqlOpts } });
+    return { d: res.body.digest || {}, prompt: JSON.stringify(sent[sent.length - 1]) };
+  };
+  const driver = await own('driver', { driver: 'level1' }, { unreadableBlobs: ['fct_trucking_driver_logins'] });
+  assert('an unreadable driver record names what could not be read, and the model is told first',
+    driver.d.kind === 'own_driver' && driver.d.error === true && has(driver.d.unavailable, 'your hauls')
+      && !('assignments' in driver.d) && /YOUR HAULS COULD NOT BE READ/.test(driver.prompt),
+    JSON.stringify(driver.d));
+  const loads = await own('quarry_sales', { quarry_sales: 'level1' }, { quarrySalesThrow: true });
+  assert('  so does an unreadable record of scale-house loads',
+    loads.d.error === true && has(loads.d.unavailable, 'your scale-house loads') && !('loads' in loads.d)
+      && /YOUR SCALE-HOUSE LOADS COULD NOT BE READ/.test(loads.prompt),
+    JSON.stringify(loads.d));
+  const safety = await own('safety', { safety: 'level1' }, { safetyThrow: true });
+  assert('  and an unreadable record of safety sign-offs',
+    safety.d.error === true && has(safety.d.unavailable, 'your safety sign-offs') && !('documents' in safety.d)
+      && /YOUR SAFETY SIGN-OFFS COULD NOT BE READ/.test(safety.prompt),
+    JSON.stringify(safety.d));
+}
+
+// A job division's subjects.
+{
+  const res = await call({ message: 'any POs?', division: 'paving' });
+  const d = res.body.digest || {};
+  assert('a job digest read in full names no subject as unread, and counts its jobs',
+    Array.isArray(d.unavailableParts) && none(d.unavailableParts) && d.totalProjects === 2,
+    JSON.stringify({ u: d.unavailableParts, n: d.totalProjects }));
+}
+{
+  const res = await call({ message: 'any POs?', division: 'paving' },
+    { sqlOpts: { unreadableBlobs: ['fct_purchase_orders:paving'], docsThrow: true } });
+  const d = res.body.digest || {};
+  const prompt = JSON.stringify(sent[sent.length - 1]);
+  assert('a job digest names each subject it could not read, so the gap is not taken for "not tracked"',
+    has(d.unavailableParts, 'purchase orders') && has(d.unavailableParts, 'the document vault')
+      && !d.purchaseOrders && !d.documents,
+    JSON.stringify(d.unavailableParts));
+  assert('  and the model is told it is missing because of the failed read',
+    /missing from this digest because of the failed read, not because the division does not track it/.test(prompt));
+}
+{
+  const res = await call({ message: 'any POs?', division: 'paving' },
+    { sqlOpts: { blobs: { 'fct_purchase_orders:paving': {}, 'fct_paving_cost_rows': { a: 1 }, 'fct_paving_lists': 'garbage' } } });
+  const d = res.body.digest || {};
+  assert('stored records of the wrong shape are unreadable subjects, not 0 orders, no codes and no crew',
+    !d.purchaseOrders && !d.costCodes && !d.employees && !d.equipment
+      && ['purchase orders', 'the cost-code catalogue', 'the crew roster', 'the equipment roster'].every(x => has(d.unavailableParts, x)),
+    JSON.stringify({ u: d.unavailableParts, po: d.purchaseOrders, cc: d.costCodes }));
+}
+{
+  // The index read fails once; the job list read just after it works.
+  const res = await call({ message: 'profit?', division: 'paving' },
+    { sqlOpts: { unreadableOnce: ['fct_paving_projects_index'] } });
+  const d = res.body.digest || {};
+  assert('a job count whose index could not be read is unknown, not 0 beside the rows that were read',
+    d.totalProjects === null && d.truncated === null && Array.isArray(d.rows) && d.rows.length === 2,
+    JSON.stringify({ n: d.totalProjects, t: d.truncated, rows: (d.rows || []).length }));
+  assert('  and the model is told what a null count means',
+    /totalProjects null means the job list\\u0027s index could not be read|totalProjects null means the job list's index could not be read/.test(JSON.stringify(sent[sent.length - 1])));
+}
+
 // ── 10g2. A job division of more than 8 jobs is rolled up whole ────────────
 // The rollup took each job division's own digest with a window of 8 and
 // added up only those: fifteen jobs, twelve of them in progress, rolled up as
@@ -1716,18 +2333,259 @@ function rollupFixture(divisions) {
     { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles } });
   const d = res.body.digest;
   assert('a fuel administrator gets the fleet', d && d.kind === 'fuel_admin');
-  assert('  with a fleet MPG over every fill-up in the window',
-    d && near(d.gallons, 250) && near(d.fleetMpg, 1040 / 250), JSON.stringify({ g: d && d.gallons, mpg: d && d.fleetMpg }));
-  assert('  a truck with no odometer reads as unknown, not as zero MPG',
-    d && d.trucks.rows.find(t => t.truck === '408').mpg === null,
-    JSON.stringify(d && d.trucks.rows));
-  assert('  and the fill-ups missing one are counted, since they drag the average',
+  // The Mileage box is the odometer. 412 read 132,000 then 132,540: 540 miles
+  // on the 100 gallons put in at the second fill (the first fill's 90 were
+  // burned before the span began). Summed as miles it used to report 264,540
+  // miles and a fleet MPG of 1,058.
+  const t412 = d && d.trucks.rows.find(t => t.truck === '412');
+  assert('  a truck\'s miles are its odometer span, not a sum of its readings',
+    t412 && t412.odometerSpan === 540 && t412.firstOdometer === 132000 && t412.lastOdometer === 132540
+      && t412.readings === 2, JSON.stringify(t412));
+  assert('  its MPG is the span over the fuel put in after the first reading',
+    t412 && t412.gallonsOverSpan === 100 && near(t412.mpg, 5.4) && t412.noMpgReason === null,
+    JSON.stringify(t412));
+  assert('  the fleet MPG is the trucks\' spans over their fuel, not the window\'s gallons',
+    d && near(d.fleetMpg, 5.4) && d.fleetOdometerSpan === 540 && d.fleetGallonsOverSpan === 100
+      && d.trucksInFleetMpg === 1 && d.trucksWithoutMpg === 1,
+    JSON.stringify({ mpg: d && d.fleetMpg, span: d && d.fleetOdometerSpan, gal: d && d.fleetGallonsOverSpan }));
+  assert('  no summed mileage is sent, at the top or on any truck',
+    d && !('mileage' in d) && d.trucks.rows.every(t => !('mileage' in t)), JSON.stringify(d && d.trucks.rows));
+  assert('  the headline gallons are still every fill-up in the window',
+    d && near(d.gallons, 250) && d.fillUps === 3, JSON.stringify({ g: d && d.gallons, n: d && d.fillUps }));
+  const t408 = d && d.trucks.rows.find(t => t.truck === '408');
+  assert('  a truck with no odometer reads as unknown, not as zero MPG, and says why',
+    t408 && t408.mpg === null && t408.odometerSpan === null && t408.readings === 0
+      && t408.noMpgReason === 'fewer than two readings',
+    JSON.stringify(t408));
+  assert('  and the fill-ups missing one are counted',
     d && d.fillUpsWithoutMileage === 1, String(d && d.fillUpsWithoutMileage));
   assert('  approval and balancing are reported as separate axes',
     d && d.byStatus && d.byBalanceStatus && d.unbalanced === 2,
     JSON.stringify({ s: d && d.byStatus, b: d && d.byBalanceStatus }));
+  assert('  with nothing unread, nothing is named unavailable and the periods are there',
+    d && Array.isArray(d.unavailable) && d.unavailable.length === 0 && !d.error
+      && d.statementPeriods && d.statementPeriods.total === 1,
+    JSON.stringify({ u: d && d.unavailable, p: d && d.statementPeriods }));
   assert('the model is told not to merge those two axes',
     /two separate axes and must not be merged/.test(JSON.stringify(sent[sent.length - 1])));
+  const told = JSON.stringify(sent[sent.length - 1]);
+  assert('the model is told the Mileage box is an odometer reading, not miles driven',
+    /odometer reading/i.test(told) && /not miles driven/i.test(told)
+      && !/total mileage over total gallons/.test(told), told.slice(0, 200));
+  assert('  and that readings to check and unread parts are not figures',
+    /odometerProblems lists trucks whose readings go backwards or jump/.test(told)
+      && /could not be read — say so, never zero/.test(told));
+  const q = queries.find(x => /FROM fuel_submissions/.test(x.text) && !/user_id =/.test(x.text));
+  assert('the fill-up query keeps a blank reading blank and brings the id to order a day by',
+    q && !/COALESCE\(mileage/.test(q.text) && /SELECT id, /.test(q.text), q && q.text);
+}
+
+// ── Fuel economy reads the odometer ────────────────────────────────────────
+console.log('\n══════════ fuel economy from odometer readings ══════════');
+{
+  const roles = { fuel_admin: 'level3' };
+  const fuelAdmin = async (sqlOpts = {}) => (await call({ message: 'fleet economy?', division: 'fuel_admin' },
+    { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles, ...sqlOpts } })).body.digest || {};
+  let nextId = 100;
+  const fill = (truck, date, mileage, gallons, over = {}) => ({
+    id: over.id !== undefined ? over.id : nextId++, work_date: date, status: 'approved', balance_status: 'pending',
+    truck_number: truck, gallons, mileage, fueling_site: 'Pilot', state: 'PA', user_id: 99, ...over,
+  });
+  const truck = (d, n) => ((d.trucks || {}).rows || []).find(t => t.truck === String(n));
+  // A digest built before the fix has no such list; the checks then fail
+  // rather than stopping the run.
+  const probsOf = d => d.odometerProblems || { rows: [], total: null, truncated: null };
+
+  {
+    const d = await fuelAdmin({ fuelRows: [
+      fill(401, '2026-08-01', 120000, 40),
+      fill(401, '2026-08-08', 120300, 30),
+      fill(401, '2026-08-15', 120540, 25),
+    ] });
+    const t = truck(d, 401);
+    assert('readings 120,000 / 120,300 / 120,540 on 40 / 30 / 25 gal: a span of 540 on 55 gallons, 9.82 MPG',
+      t && t.odometerSpan === 540 && t.gallonsOverSpan === 55 && near(t.mpg, 9.82) && near(d.fleetMpg, 9.82),
+      JSON.stringify(t));
+  }
+  {
+    // The order the database answers in must not matter.
+    const d = await fuelAdmin({ fuelRows: [
+      fill(412, '2026-08-16', 133040, 80, { id: 3 }),
+      fill(412, '2026-08-02', 132000, 90, { id: 1 }),
+      fill(412, '2026-08-09', 132540, 100, { id: 2 }),
+    ] });
+    const t = truck(d, 412);
+    assert('fill-ups that arrive out of order are put in date order before the span is taken',
+      t && t.odometerSpan === 1040 && t.gallonsOverSpan === 180 && near(t.mpg, 5.78) && !t.odometerProblem,
+      JSON.stringify(t));
+  }
+  {
+    // Two fills on one day, the higher reading with the lower id: ordered by
+    // the reading, so it is not a reading that went backwards.
+    const d = await fuelAdmin({ fuelRows: [
+      fill(430, '2026-08-05', 61000, 25, { id: 14 }),
+      fill(430, '2026-08-05', 60800, 20, { id: 15 }),
+      fill(430, '2026-08-12', 61300, 22, { id: 16 }),
+    ] });
+    const t = truck(d, 430);
+    assert('two fills on one day are ordered by their readings, not flagged as going backwards',
+      t && !t.odometerProblem && t.odometerSpan === 500 && t.gallonsOverSpan === 47 && near(t.mpg, 10.64)
+        && probsOf(d).total === 0,
+      JSON.stringify(t));
+  }
+  {
+    const d = await fuelAdmin({ fuelRows: [
+      fill(415, '2026-08-03', 50000, 50),
+      fill(415, '2026-08-10', 49500, 50),
+      fill(415, '2026-08-17', 50600, 50),
+    ] });
+    const t = truck(d, 415);
+    assert('a reading that goes backwards gives the truck no span and no MPG, rather than a guessed one',
+      t && t.mpg === null && t.odometerSpan === null && t.gallonsOverSpan === null && t.firstOdometer === null
+        && t.noMpgReason === 'readings to check' && d.fleetMpg === null && d.trucksInFleetMpg === 0,
+      JSON.stringify(t));
+    const p = probsOf(d).rows[0] || {};
+    assert('  and it is listed to check, with the reading and the one before it',
+      probsOf(d).total === 1 && p.truck === '415' && p.kind === 'backwards' && p.date === '2026-08-10'
+        && p.reading === 49500 && p.previousDate === '2026-08-03' && p.previousReading === 50000
+        && t.odometerProblem && t.odometerProblem.kind === 'backwards',
+      JSON.stringify(probsOf(d)));
+  }
+  {
+    const d = await fuelAdmin({ fuelRows: [
+      fill(420, '2026-08-04', 80000, 30),
+      fill(420, '2026-08-11', 800400, 30),
+    ] });
+    const t = truck(d, 420);
+    const p = probsOf(d).rows[0] || {};
+    assert('a reading that jumps further than a tank carries (a digit too many) is flagged, with no MPG',
+      t && t.mpg === null && t.odometerSpan === null && p.kind === 'jump' && p.truck === '420'
+        && p.reading === 800400 && p.previousReading === 80000,
+      JSON.stringify({ t, p }));
+  }
+  {
+    const d = await fuelAdmin({ fuelRows: [fill(425, '2026-08-06', 70000, 40)] });
+    const t = truck(d, 425);
+    assert('a truck with one reading has no span and no MPG, and says it needs two',
+      t && t.mpg === null && t.odometerSpan === null && t.readings === 1 && t.firstOdometer === 70000
+        && t.noMpgReason === 'fewer than two readings' && d.fleetMpg === null && d.fleetOdometerSpan === null,
+      JSON.stringify(t));
+  }
+  {
+    // 0 and blank are both no reading: neither starts the span at 0.
+    const d = await fuelAdmin({ fuelRows: [
+      fill(408, '2026-08-14', 0, 60),
+      fill(408, '2026-08-15', null, 40),
+      fill(408, '2026-08-20', 90000, 50),
+      fill(408, '2026-08-27', 90450, 55),
+    ] });
+    const t = truck(d, 408);
+    assert('a 0 or a blank in the Mileage box is no reading, not a reading of 0',
+      t && t.readings === 2 && t.odometerSpan === 450 && t.gallonsOverSpan === 55 && near(t.mpg, 8.18)
+        && t.firstOdometer === 90000 && d.fillUpsWithoutMileage === 2,
+      JSON.stringify({ t, n: d.fillUpsWithoutMileage }));
+  }
+  {
+    // A fill with no reading INSIDE the span was burned in it; one after the
+    // last reading was not.
+    const d = await fuelAdmin({ fuelRows: [
+      fill(412, '2026-08-02', 132000, 90),
+      fill(412, '2026-08-09', 132540, 100),
+      fill(412, '2026-08-12', 0, 30),
+      fill(412, '2026-08-16', 133040, 80),
+      fill(412, '2026-08-20', null, 70),
+    ] });
+    const t = truck(d, 412);
+    assert('a missing reading in the middle keeps its fuel in the span; one after the last reading does not',
+      t && t.readings === 3 && t.odometerSpan === 1040 && t.gallonsOverSpan === 210 && near(t.mpg, 4.95),
+      JSON.stringify(t));
+  }
+  {
+    // Every kind together. Only 412 and 430 have an MPG; the fleet is theirs.
+    const d = await fuelAdmin({ fuelRows: [
+      fill(412, '2026-08-16', 133040, 80),
+      fill(412, '2026-08-02', 132000, 90),
+      fill(412, '2026-08-09', 132540, 100),
+      fill(430, '2026-08-05', 61000, 25, { id: 14 }),
+      fill(430, '2026-08-05', 60800, 20, { id: 15 }),
+      fill(430, '2026-08-12', 61300, 22, { id: 16 }),
+      // A draft is unchecked: half a reading in one must not flag the truck.
+      fill(430, '2026-08-13', 13, 5, { status: 'draft' }),
+      fill(415, '2026-08-03', 50000, 50),
+      fill(415, '2026-08-10', 49500, 50),
+      fill(415, '2026-08-17', 50600, 50),
+      fill(420, '2026-08-04', 80000, 30),
+      fill(420, '2026-08-11', 800400, 30),
+      fill(408, '2026-08-14', 0, 60),
+      fill(408, '2026-08-15', null, 40),
+    ] });
+    assert('the fleet MPG covers only the trucks with an MPG: 1,540 miles on 227 gallons',
+      near(d.fleetMpg, 6.78) && d.fleetOdometerSpan === 1540 && d.fleetGallonsOverSpan === 227
+        && d.trucksInFleetMpg === 2 && d.trucksWithoutMpg === 3,
+      JSON.stringify({ mpg: d.fleetMpg, span: d.fleetOdometerSpan, gal: d.fleetGallonsOverSpan,
+                       in: d.trucksInFleetMpg, out: d.trucksWithoutMpg }));
+    const t430 = truck(d, 430);
+    assert('  a draft\'s reading is left out of miles and MPG, and flags nothing',
+      t430 && !t430.odometerProblem && near(t430.mpg, 10.64) && t430.readings === 3
+        && probsOf(d).total === 2,
+      JSON.stringify({ t430, p: probsOf(d) }));
+    assert('  while the headline still counts every fill-up, drafts included',
+      d.fillUps === 14 && near(d.gallons, 652) && d.byStatus.draft === 1,
+      JSON.stringify({ n: d.fillUps, g: d.gallons, s: d.byStatus }));
+    assert('  trucks with an MPG come first, the rest after with a reason each',
+      d.trucks.rows.slice(0, 2).map(t => t.truck).join() === '412,430'
+        && d.trucks.rows.slice(2).every(t => t.mpg === null && t.noMpgReason),
+      JSON.stringify(d.trucks.rows.map(t => [t.truck, t.mpg, t.noMpgReason])));
+  }
+  {
+    const d = await fuelAdmin({ fuelRows: [
+      fill(450, '2026-08-01', 30000, 20), fill(450, '2026-08-08', 30000, 25),
+      fill(451, '2026-08-01', 40000, 20), fill(451, '2026-08-08', 40300, 0),
+      fill(452, '2026-08-01', 20000, 20), fill(452, '2026-08-08', 20300, 30),
+    ] });
+    assert('a truck that never moved, or put no fuel in after its first reading, has no MPG and says why',
+      truck(d, 450).mpg === null && truck(d, 450).noMpgReason === 'no movement' && truck(d, 450).odometerSpan === 0
+        && truck(d, 451).mpg === null && truck(d, 451).noMpgReason === 'no fuel after the first reading',
+      JSON.stringify(d.trucks.rows));
+    assert('  and neither one\'s miles or fuel reach the fleet figure',
+      near(d.fleetMpg, 10) && d.fleetOdometerSpan === 300 && d.fleetGallonsOverSpan === 30
+        && d.trucksInFleetMpg === 1 && d.trucksWithoutMpg === 2,
+      JSON.stringify({ mpg: d.fleetMpg, span: d.fleetOdometerSpan, gal: d.fleetGallonsOverSpan }));
+  }
+  {
+    // The truck list is capped, with the trucks without an MPG last. A truck
+    // whose readings need checking must not be cut away with them.
+    const fuelRows = [];
+    for (let i = 0; i < 20; i++) {
+      fuelRows.push(fill(500 + i, '2026-08-01', 10000, 30), fill(500 + i, '2026-08-08', 10300 + i, 30));
+    }
+    fuelRows.push(fill(415, '2026-08-03', 50000, 50), fill(415, '2026-08-10', 49500, 50));
+    const d = await fuelAdmin({ fuelRows });
+    assert('a truck with readings to check is still listed when the truck list is cut short',
+      d.trucks.truncated === true && !d.trucks.rows.some(t => t.truck === '415')
+        && probsOf(d).rows.some(p => p.truck === '415' && p.kind === 'backwards'),
+      JSON.stringify({ t: d.trucks.total, p: probsOf(d) }));
+  }
+  {
+    // A failed read of the fill-ups is not a fleet with none.
+    const d = await fuelAdmin({ fuelThrow: true });
+    assert('fill-ups that could not be read are an error naming them, with no figures at all',
+      d.error === true && (d.unavailable || []).includes('fill-ups') && !('gallons' in d) && !('fleetMpg' in d)
+        && !('trucks' in d) && !('fillUps' in d),
+      JSON.stringify(d));
+    const told = JSON.stringify(sent[sent.length - 1]);
+    assert('  and the model is told never to say there were none or quote 0 gallons',
+      /FUEL FILL-UP RECORD COULD NOT BE READ/.test(told) && /never say there were no fill-ups/.test(told),
+      told.slice(0, 200));
+  }
+  {
+    // A failed reconciliation read used to take the fill-ups down with it.
+    const d = await fuelAdmin({ fuelStatementsThrow: true });
+    assert('a failed statement read keeps the fill-up figures and names what could not be read',
+      !d.error && near(d.gallons, 250) && near(d.fleetMpg, 5.4) && d.statementPeriods === null
+        && JSON.stringify(d.unavailable) === '["statement reconciliations"]',
+      JSON.stringify({ e: d.error, g: d.gallons, mpg: d.fleetMpg, p: d.statementPeriods, u: d.unavailable }));
+  }
 }
 {
   for (const div of ['quarry', 'dust', 'trucking', 'intercompany', 'payroll']) {
@@ -2954,6 +3812,11 @@ console.log('\n══════════ the nightly snapshot ════�
   assert('  that a move in projected profit has more than one possible cause',
     /cannot tell those apart/.test(L) && /do not assert WHY/.test(L),
     'cost booked and a contract edited look identical here');
+  // A line that becomes complete settles at its actual, on the Schedule tab's
+  // flag or on its Construction Schedule (buildFinancials reads both), and
+  // moves the projection with no cost booked and nothing edited.
+  assert('  among them a line becoming complete, on either the Schedule tab or the Construction Schedule',
+    /bid line became complete/.test(L) && /Schedule tab/.test(L) && /Construction Schedule/.test(L));
   assert('  that a missing day is a missing snapshot, not a quiet day',
     /Do not read a gap as a pause/.test(L));
   assert('  that a job appearing mid-series did not start then',
@@ -3259,7 +4122,8 @@ console.log('\n══════════ the loop has ceilings ════
 {
   const oneCall = { text: '', tools: [{ name: 'get_division_figures', input: { division: 'paving' } }], stop: 'tool_use' };
   const res = await call({ message: 'keep going', division: 'paving' }, {
-    script: [oneCall, oneCall, oneCall, { text: 'Done.', stop: 'end_turn' }, oneCall, oneCall],
+    script: Array.from({ length: handler.MAX_MODEL_CALLS - 1 }, () => oneCall)
+      .concat([{ text: 'Done.', stop: 'end_turn' }, oneCall, oneCall]),
   });
   assert('the model is called at most MAX_MODEL_CALLS times',
     sent.length === handler.MAX_MODEL_CALLS, `${sent.length} of ${handler.MAX_MODEL_CALLS}`);
@@ -3280,14 +4144,20 @@ console.log('\n══════════ the loop has ceilings ════
     ],
     stop: 'tool_use',
   };
-  const four = { text: '', tools: three.tools.concat([{ name: 'get_my_timesheet', input: {} }]), stop: 'tool_use' };
+  // Enough threes to reach the budget exactly, then one turn of four that
+  // crosses it by one.
+  const full = Math.floor(handler.MAX_TOOL_CALLS / 3);
+  const left = handler.MAX_TOOL_CALLS - full * 3;
+  const last = { text: '', tools: three.tools.slice(0, left).concat([{ name: 'get_my_timesheet', input: {} }]), stop: 'tool_use' };
   const res = await call({ message: 'everything', division: 'paving' }, {
-    script: [three, four, { text: 'Done.', stop: 'end_turn' }],
+    script: Array.from({ length: full }, () => three).concat([last, { text: 'Done.', stop: 'end_turn' }]),
   });
+  assert('the tool budget fits inside the model-call budget, or this test proves nothing',
+    full + 2 <= handler.MAX_MODEL_CALLS, `${full + 2} turns for ${handler.MAX_MODEL_CALLS}`);
   assert('no more than MAX_TOOL_CALLS tools run',
     res.body.toolCallsUsed === handler.MAX_TOOL_CALLS,
     `${res.body.toolCallsUsed} of ${handler.MAX_TOOL_CALLS}`);
-  const results = sent[2].messages[sent[2].messages.length - 1].content;
+  const results = sent[full + 1].messages[sent[full + 1].messages.length - 1].content;
   const spent = results.filter(r => /budget for this question is spent/.test(String(r.content)));
   assert('  and the one over the line is told the budget is spent, not silently dropped',
     spent.length === 1, `${spent.length} of ${results.length} results`);
@@ -3372,7 +4242,7 @@ console.log('\n══════════ streaming ════════
 
   const done = res.frames[res.frames.length - 1].data;
   assert('  and done carries what the client needs to continue',
-    typeof done.threadId === 'number' && typeof done.turnsRemaining === 'number',
+    typeof done.threadId === 'number' && done.turnsRemaining === null && typeof done.turnsUsed === 'number',
     JSON.stringify(done));
 }
 {
@@ -3553,7 +4423,7 @@ console.log('\n══════════ every digest kind renders ══�
     assert('  and never a dollar sign', !p2.includes('$'), 'payroll data carries no rate');
 
     const { html: cap } = await run('dust.html', {
-      kind: 'dust', division: 'dust', revenue: { tracking: 10, other: 0, ees: 0, total: 10 },
+      kind: 'dust', division: 'dust', revenue: { tracking: 10, other: null, ees: 0, total: 10 },
       gallonsYtd: 100, invoices: {}, unavailableBooks: ['Other Billing'],
       customers: { rows: Array.from({ length: 15 }, (_, i) => ({ name: `C${i}`, revenue: i, jobs: 1 })),
                    total: 42, truncated: true },
@@ -3642,6 +4512,305 @@ console.log('\n══════════ every digest kind renders ══�
     }, 'Here is the rollup.');
     assert('the divisions a rollup leaves out are named Pinetree and Mansio too',
       /Not shown: paving, Pinetree, Mansio, quarry\./.test(exN) && !KEY.test(exN), exN.slice(-600));
+
+    // A digest read only in part draws each figure it could not read as
+    // "could not be read", and a digest with no figures draws one row saying
+    // so — never the usual table of zeros. The answers say nothing about the
+    // failure, so whatever the checks find was drawn from the digest.
+    const UNREAD = /<td class="n unk"[^>]*>could not be read<\/td>/;
+    const row = label => new RegExp(`<td>${label}<\\/td><td class="n unk"[^>]*>could not be read<\\/td>`);
+    assert('an Other Billing book that could not be read shows its row as could not be read, not $0',
+      row('Revenue — Other Billing').test(cap) && /<td>Revenue — Tracking<\/td><td class="n">\$10<\/td>/.test(cap),
+      cap.slice(0, 900));
+
+    const errCases = [
+      ['quarry.html',       { kind: 'quarry', division: 'quarry', error: true, unavailable: ['quarry sales'] },
+        /Sales<|Tons sold|Contribution|Break-even/],
+      ['purchasing.html',   { kind: 'purchasing', division: 'purchase_orders', error: true, unavailable: ['paving purchase orders'] },
+        /Orders<|Ordered — total|Pending approval/],
+      ['scheduler.html',    { kind: 'scheduler', division: 'scheduler', error: true, unavailable: ['the schedule board'] },
+        /Active jobs|Double-bookings|Behind/],
+      ['payroll.html',      { kind: 'payroll', division: 'payroll', error: true, unavailable: ['the timesheet entries for this pay period'] },
+        /Employees|Total hours|Prevailing-wage/],
+      ['driver.html',       { kind: 'own_driver', division: 'driver', error: true, unavailable: ['your hauls'] },
+        /Hauls assigned/],
+      ['quarry-sales.html', { kind: 'own_quarry_sales', division: 'quarry_sales', error: true, unavailable: ['your scale-house loads'] },
+        /<td>Tons<|Charged/],
+      ['safety.html',       { kind: 'own_safety', division: 'safety', error: true, unavailable: ['your safety sign-offs'] },
+        /Documents posted|Still to sign/],
+      ['timesheet.html',    { kind: 'personal', division: 'timesheet', error: true, unavailable: ['your timesheet entries'] },
+        /<th>Status<\/th>/],
+    ];
+    for (const [page, digest, usual] of errCases) {
+      const { html } = await run(page, digest, 'Here is what I have.');
+      assert(`an unreadable ${digest.kind} record renders as could not be read, with none of its usual rows and no zero`,
+        UNREAD.test(html) && /Unavailable, not zero/.test(html) && !usual.test(html)
+          && !/<td class="n">0<\/td>|\$0/.test(html),
+        html.slice(-600));
+    }
+
+    const { html: qPart } = await run('quarry.html', {
+      kind: 'quarry', division: 'quarry', year: '2026', cutoff: '2026-12-16',
+      total: { totalSales: 1200, tonsSold: 100, crushCost: null },
+      breakEven: { avgPricePerTon: 12, varCostPerTon: 1, royaltyPerTon: null, contributionPerTon: null,
+                   breakEvenTons: null, status: null },
+      inventory: { onHand: 600, byLocation: null }, monthFlow: null, stockAlert: null,
+      locations: { rows: [], total: 0, truncated: false },
+      unavailableParts: ['the royalty schedule'],
+    }, 'Here is what I have.');
+    assert('a quarry figure built on a record that could not be read is shown as such, naming the record',
+      /\$1,200/.test(qPart) && /Could not read the royalty schedule just now/.test(qPart) && /Unavailable, not zero/.test(qPart),
+      qPart.slice(-600));
+
+    const { html: dPm } = await run('dust.html', {
+      kind: 'dust', division: 'dust', revenue: { tracking: 10, other: 5, ees: 0, total: 15 }, revenueYtd: 15,
+      gallonsYtd: 100, invoices: {}, unavailableBooks: [], unavailableRates: [],
+      unavailableParts: ['the Product Cost batch'],
+      productMargin: { ready: false, unavailable: true, chargeBasis: null, costToMakePerGal: null,
+                       chargePerGal: null, profitPerGal: null, marginPct: null, markupPct: null, fromTracking: null },
+      customers: { rows: [], total: 0, truncated: false },
+    }, 'Here is what I have.');
+    assert('a Product Cost batch that could not be read shows the margin as could not be read',
+      row('Margin').test(dPm) && row('Cost to make / gal').test(dPm) && /Could not read the Product Cost batch/.test(dPm),
+      dPm.slice(0, 800));
+    assert('  and never says the batch needs entering',
+      !/needs the batch entered/.test(dPm) && !/has not been entered/.test(dPm), dPm.slice(-500));
+
+    const { html: dRate } = await run('dust.html', {
+      kind: 'dust', division: 'dust', revenue: { tracking: null, other: 5, ees: 2, total: null }, revenueYtd: null,
+      gallonsYtd: 100, unavailableBooks: [], unavailableRates: ['the dust UB rate'], unavailableParts: [],
+      invoices: { overdue: { amount: null, count: null }, outstanding: { amount: null, count: null } },
+      productMargin: { ready: true, unavailable: false, chargeBasis: 'custom', costToMakePerGal: 0.2,
+                       chargePerGal: 0.4, profitPerGal: 0.2, marginPct: 50 },
+      customers: { rows: [{ name: 'Kiewit', revenue: null, jobs: 1 }], total: 1, truncated: false },
+    }, 'Here is what I have.');
+    assert('dust amounts a UB rate could not price show as could not be read, naming the rate',
+      row('Revenue — Tracking').test(dRate) && row('Revenue — total').test(dRate) && row('Overdue invoices').test(dRate)
+        && /Could not read the dust UB rate/.test(dRate),
+      dRate.slice(0, 900));
+    assert('  while the books no rate prices show their own figures',
+      /<td>Revenue — Other Billing<\/td><td class="n">\$5<\/td>/.test(dRate) && /50\.0%/.test(dRate),
+      dRate.slice(0, 900));
+
+    const { html: po } = await run('purchasing.html', {
+      kind: 'purchasing', division: 'purchase_orders', divisionsCovered: ['turf', 'paving'],
+      count: null, totalValue: null, pending: null, generalCount: null, byStatus: null, bySupplier: null,
+      byDivision: { turf: { count: 1, value: 30 }, paving: { count: null, value: null } },
+      rows: { rows: [], total: 0, truncated: false },
+      unavailableParts: ['paving purchase orders'],
+    }, 'Here is what I have.');
+    assert('purchasing read in part draws each division, the unread one as could not be read',
+      /<td>turf<\/td><td class="n">1<\/td><td class="n">\$30<\/td>/.test(po)
+        && /<td>paving<\/td><td class="n unk"[^>]*>could not be read<\/td>/.test(po),
+      po.slice(0, 1200));
+    assert('  the totals across divisions as could not be read, never $0 or a total over the rest',
+      row('Orders').test(po) && row('Ordered — total').test(po) && !/\$0/.test(po)
+        && /Could not read paving purchase orders just now/.test(po),
+      po.slice(0, 1200));
+
+    const { html: poOk } = await run('purchasing.html', {
+      kind: 'purchasing', division: 'purchase_orders', divisionsCovered: ['turf', 'paving'],
+      count: 4, totalValue: 4980, pending: 1, generalCount: 0,
+      byDivision: { turf: { count: 1, value: 30 }, paving: { count: 3, value: 4950 } },
+      bySupplier: { rows: [], total: 0, truncated: false }, rows: { rows: [], total: 0, truncated: false },
+      unavailableParts: [],
+    }, 'Here is what I have.');
+    assert('purchasing read in full draws its division table, which a bare array never drew',
+      /<td>paving<\/td><td class="n">3<\/td><td class="n">\$4,950<\/td>/.test(poOk) && !UNREAD.test(poOk),
+      poOk.slice(0, 1200));
+
+    const { html: sc } = await run('scheduler.html', {
+      kind: 'scheduler', division: 'scheduler', activeJobs: 2, subCodes: { behind: 0, atRisk: 0, onTrack: 1, noData: 1 },
+      addlLaborersNeeded: 0, unstaffedAtRisk: 0, conflicts: null, timeOff: null,
+      problems: { rows: [], total: 0, truncated: false },
+      unavailableParts: ['the saved assignments', 'time off'],
+    }, 'Here is what I have.');
+    assert('double-bookings that could not be read show as could not be read, not 0',
+      row('Double-bookings ahead').test(sc) && /Time off could not be read just now/.test(sc)
+        && /Could not read just now: the saved assignments, time off/.test(sc),
+      sc.slice(-800));
+
+    const { html: pay } = await run('payroll.html', {
+      kind: 'payroll', division: 'payroll', periodStart: '2026-08-17', periodEnd: '2026-08-30',
+      totals: { employees: 1, totalHours: 9.25, approvedHours: 9.25, pendingHours: 0, travelHours: 0.75, pwHours: null },
+      employees: { rows: [], total: 0, truncated: false },
+      unavailableParts: ['the prevailing-wage flags'],
+    }, 'Here is what I have.');
+    assert('prevailing-wage hours whose flags could not be read show as could not be read',
+      row('Prevailing-wage hours').test(pay) && /not zero and not all standard/.test(pay) && /9\.25/.test(pay),
+      pay.slice(-700));
+
+    const { html: exP } = await run('executive.html', {
+      kind: 'executive', division: 'executive', coversDivisions: ['quarry', 'scheduler'], notCovered: [],
+      divisions: [
+        { division: 'quarry', slice: { measure: 'sales and contribution', sales: 1200, contributionPerTon: null,
+                                       unavailableParts: ['the royalty schedule'] } },
+        { division: 'scheduler', slice: { measure: 'pace', conflicts: null, unavailableParts: ['the saved assignments'] } },
+      ],
+    }, 'Here is the rollup.');
+    assert('the rollup names the part of each division it could not read',
+      /quarry: could not read the royalty schedule, so the figures built from it are not shown/.test(exP)
+        && /scheduler: could not read the saved assignments/.test(exP),
+      exP.slice(-700));
+
+    const { html: jb } = await run('tracker.html', {
+      kind: 'jobs', division: 'paving', totalProjects: null, truncated: null, rows: [],
+      unavailableParts: ['purchase orders'],
+    }, 'Here is what I have.');
+    assert('a job digest says when its job count and a subject could not be read, rather than drawing nothing',
+      /How many jobs this division has could not be read just now/.test(jb)
+        && /Could not read purchase orders just now/.test(jb) && UNREAD.test(jb),
+      jb.slice(-700));
+  }
+}
+
+// ── 13c (fuel). Fuel economy on screen, from a panel loaded before and after ─
+{
+  let JSDOM = null, VirtualConsole = null;
+  try { ({ JSDOM, VirtualConsole } = require('jsdom')); } catch { /* optional dev dependency */ }
+  if (!JSDOM) {
+    console.log('  ~ fuel render (skipped: jsdom not installed)');
+  } else {
+    console.log('\n══════════ fuel economy on screen ══════════');
+    const current = fs.readFileSync(root('mathis.js'), 'utf8');
+    // renderFuelAdmin as it shipped before the odometer fix (e36ee6f), word
+    // for word. Panels stay open for days, so this is what many of them will
+    // run against the new digest until they are reloaded.
+    const OLD_RENDER_FUEL_ADMIN = `  function renderFuelAdmin(d) {
+    var html = kv([
+      ['Fill-ups',            num(d.fillUps, 0)],
+      ['Gallons',             num(d.gallons)],
+      ['Miles',               num(d.mileage)],
+      ['Fleet MPG',           num(d.fleetMpg)],
+      ['Unbalanced',          num(d.unbalanced, 0)],
+      ['Fill-ups with no odometer', num(d.fillUpsWithoutMileage, 0)]
+    ]);
+    html += breakdown(['Truck', 'Fill-ups', 'Gallons', 'MPG'], d.trucks, function (t) {
+      return text(t.truck) + num(t.fillUps, 0) + num(t.gallons) + num(t.mpg);
+    }, 'trucks');
+    html += breakdown(['Period', 'Ours', 'Statement', 'Difference'], d.statementPeriods, function (v) {
+      return text(v.period) + money(v.ours) + money(v.statement) + money(v.difference);
+    }, 'periods');
+    post(html, [
+      'MPG is miles over gallons across the window. A dash means no odometer was recorded, not a truck at zero.',
+      'Approved and balanced are separate — most of a month sits approved but not yet balanced.'
+    ]);
+  }
+`;
+    const from = current.indexOf('  function renderFuelAdmin(d) {');
+    const to = current.indexOf('  function renderOwnFuel(d) {');
+    const old = from > 0 && to > from ? current.slice(0, from) + OLD_RENDER_FUEL_ADMIN + '\n' + current.slice(to) : null;
+    assert('the old panel\'s fuel renderer is swapped in for the check below',
+      old && old.includes("['Miles',               num(d.mileage)]") && !/function renderFuelAdmin[\s\S]{0,400}fleetOdometerSpan/.test(old));
+
+    const runWith = async (src, page, digest) => {
+      const errors = [];
+      const virtualConsole = new VirtualConsole();
+      virtualConsole.on('jsdomError', e => errors.push(String(e && (e.stack || e.message || e))));
+      virtualConsole.on('error', e => errors.push(String(e)));
+      const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>', {
+        url: `https://example.test/${page}`, runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole,
+      });
+      const win = dom.window;
+      win.localStorage.setItem('fct_token', 'test-token');
+      win.fetch = () => Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ ok: true, threadId: 1, answer: 'Here is what I have.', digests: [digest], turnsRemaining: 20 }),
+      });
+      await new Promise(r => {
+        if (win.document.readyState === 'complete') r();
+        else win.addEventListener('load', r);
+      });
+      win.eval(src);
+      win.document.getElementById('mathis-launch').click();
+      win.document.getElementById('mathis-input').value = 'figures please';
+      win.document.getElementById('mathis-send').click();
+      for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+      return { errors, html: win.document.getElementById('mathis-log').innerHTML };
+    };
+
+    const roles = { fuel_admin: 'level3' };
+    const built = (await call({ message: 'fleet economy?', division: 'fuel_admin' },
+      { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles } })).body.digest;
+    // The figure the summed readings used to give, and its MPG.
+    const WRONG = /264,540|1,058/;
+
+    if (old) {
+      const { html: o, errors } = await runWith(old, 'fuel-admin.html', built);
+      assert('a panel loaded before the fix shows a dash for Miles against the new digest, not a sum of readings',
+        /<td>Miles<\/td><td class="n unk"/.test(o) && !WRONG.test(o), o.slice(0, 600));
+      assert('  its Fleet MPG and truck 412\'s MPG are the new, right figure',
+        /<td>Fleet MPG<\/td><td class="n">5\.4<\/td>/.test(o)
+          && /<td>412<\/td><td class="n">2<\/td><td class="n">190<\/td><td class="n">5\.4<\/td>/.test(o),
+        o.slice(0, 1200));
+      assert('  and nothing throws', errors.length === 0 && !/mathis-msg err/.test(o) && /Fill-ups/.test(o),
+        errors.join(' | ') || o.slice(-300));
+
+      const { html: oErr, errors: e2 } = await runWith(old, 'fuel-admin.html',
+        { kind: 'fuel_admin', division: 'fuel_admin', error: true, unavailable: ['fill-ups'] });
+      assert('  against an unreadable digest it draws dashes, never a number, and does not throw',
+        e2.length === 0 && !/class="n">\d/.test(oErr) && /<td>Gallons<\/td><td class="n unk"/.test(oErr),
+        e2.join(' | ') || oErr.slice(0, 600));
+    }
+
+    {
+      const { html: n, errors } = await runWith(current, 'fuel-admin.html', built);
+      assert('the panel shows the odometer span and MPG under labels that say what they are',
+        /<th[^>]*>Odometer span<\/th>/.test(n) && /<th[^>]*>Gallons over span<\/th>/.test(n)
+          && /<td>412<\/td><td class="n">2<\/td><td class="n">190<\/td><td class="n">540<\/td><td class="n">100<\/td><td class="n">5\.4<\/td>/.test(n)
+          && /<td>Odometer miles \(trucks with an MPG\)<\/td><td class="n">540<\/td>/.test(n)
+          && /<td>Fleet MPG<\/td><td class="n">5\.4<\/td>/.test(n) && !WRONG.test(n),
+        n.slice(0, 1400));
+      assert('  a truck with no MPG shows a dash that says why, not 0',
+        /<td>408<\/td><td class="n">1<\/td><td class="n">60<\/td><td class="n unk"[^>]*>—<\/td><td class="n unk"[^>]*>—<\/td><td class="n unk" title="fewer than two readings\. Unknown, not zero\.">—<\/td>/.test(n),
+        n.slice(0, 1600));
+      assert('  and the caption says the span is not a sum of readings',
+        /never a sum of readings/.test(n) && errors.length === 0, errors.join(' | '));
+      assert('  with no Miles row printing a sum', !/<td>Miles<\/td>/.test(n));
+    }
+    {
+      const nasty = '<img src=x onerror=alert(1)>';
+      const { html: p } = await runWith(current, 'fuel-admin.html', {
+        kind: 'fuel_admin', division: 'fuel_admin', fillUps: 3, gallons: 150,
+        fleetOdometerSpan: null, fleetGallonsOverSpan: null, fleetMpg: null, trucksInFleetMpg: 0, trucksWithoutMpg: 1,
+        fillUpsWithoutMileage: 0, unbalanced: 0, unavailable: [],
+        trucks: { rows: [{ truck: '415', fillUps: 3, gallons: 150, readings: 3, firstOdometer: null, lastOdometer: null,
+          odometerSpan: null, gallonsOverSpan: null, mpg: null, noMpgReason: 'readings to check',
+          odometerProblem: { kind: 'backwards' } }], total: 1, truncated: false },
+        odometerProblems: { rows: [{ truck: '415', kind: 'backwards', date: '2026-08-10', reading: 49500,
+          previousDate: nasty, previousReading: 50000 }], total: 1, truncated: false },
+        statementPeriods: { rows: [], total: 0, truncated: false },
+      });
+      assert('a reading that goes backwards is listed with its date, the reading and the one before',
+        /<td>415<\/td><td>go backwards<\/td><td>2026-08-10<\/td><td class="n">49,500<\/td><td>50,000 on /.test(p)
+          && /<td>Trucks with readings to check<\/td><td class="n">1<\/td>/.test(p)
+          && /which reading is wrong is not known/.test(p),
+        p.slice(0, 1600));
+      assert('  and text in it is escaped, not run', p.includes('&lt;img') && !p.includes('<img src=x'));
+      assert('  and a fleet with no MPG shows dashes, not zero',
+        /<td>Fleet MPG<\/td><td class="n unk"/.test(p) && /<td>Odometer miles \(trucks with an MPG\)<\/td><td class="n unk"/.test(p));
+    }
+    {
+      const { html: e } = await runWith(current, 'fuel-admin.html',
+        { kind: 'fuel_admin', division: 'fuel_admin', error: true, unavailable: ['fill-ups'] });
+      assert('an unreadable fuel record renders as could not be read, with no number and no table of dashes',
+        />could not be read</.test(e) && /Unavailable, not zero/.test(e) && !/class="n">\d/.test(e)
+          && !/<td>Gallons<\/td>/.test(e),
+        e.slice(-500));
+      const { html: own } = await runWith(current, 'fuel.html',
+        { kind: 'own_fuel', division: 'fuel', error: true, unavailable: ['your fill-ups'] });
+      assert('  and so does an unreadable record of your own fill-ups',
+        />could not be read</.test(own) && /Unavailable, not zero/.test(own) && !/class="n">\d/.test(own),
+        own.slice(-500));
+      const partial = (await call({ message: 'fleet economy?', division: 'fuel_admin' },
+        { token: tokenFor({ divisionRoles: roles }), sqlOpts: { divisionRoles: roles, fuelStatementsThrow: true } })).body.digest;
+      const { html: pr } = await runWith(current, 'fuel-admin.html', partial);
+      assert('  a digest whose reconciliations could not be read says so, and still shows the fill-ups',
+        /<td>Statement reconciliations<\/td><td class="n unk"[^>]*>could not be read<\/td>/.test(pr)
+          && /Could not be read just now: statement reconciliations\. Unavailable, not zero/.test(pr)
+          && /<td>Fleet MPG<\/td><td class="n">5\.4<\/td>/.test(pr),
+        pr.slice(0, 1400));
+    }
   }
 }
 
@@ -4353,8 +5522,11 @@ console.log('\n══════════ deployment ═══════�
   const vercel = JSON.parse(fs.readFileSync(root('vercel.json'), 'utf8'));
   const fn = vercel.functions['api/ai/mathis.js'];
   assert('the endpoint has a function entry', !!fn);
+  // Eight model calls at medium effort with tool reads between them do not
+  // fit in 60 seconds; the per-question ceilings bound the cost, this bounds
+  // the wall clock.
   assert('  with a duration ceiling, since the default is far shorter',
-    fn && fn.maxDuration === 60, fn && String(fn.maxDuration));
+    fn && fn.maxDuration === 300, fn && String(fn.maxDuration));
 
   const env = fs.readFileSync(root('api/.env.example'), 'utf8');
   assert('ANTHROPIC_API_KEY is documented', /ANTHROPIC_API_KEY/.test(env));

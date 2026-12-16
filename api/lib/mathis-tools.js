@@ -31,6 +31,7 @@
 const ctx     = require('./mathis-context');
 const digests = require('./mathis-digests');
 const help    = require('./mathis-help');
+const data    = require('./mathis-data');
 
 // Divisions with a digest behind them. Anything else is answered by saying
 // what is missing, not by a tool that returns an apology as if it were data.
@@ -56,6 +57,40 @@ const HUMAN = {
 };
 
 const MAX_LIMIT = digests.MAX_JOB_ROWS;
+
+/* What the widget asking can draw, as it says in its request body.
+ *
+ * A tool whose answer is a kind of digest only the newer widget renders is
+ * offered only to a widget that says it renders that kind. Users keep tabs
+ * open for days, so for a while after a deploy older copies of mathis.js are
+ * still asking — and an older copy handed a digest it has no renderer for
+ * drops it without a word, while the reply refers to a table that never
+ * draws. Not offering the tool to that copy keeps its answers whole.
+ *
+ * A capability is a CLAIM about the screen, never a permission: the tool it
+ * unlocks still re-checks every level it reads. Adding one later (a document
+ * library, say) is a key here and an entry in RENDER_FOR_TOOL. */
+const RENDER_CAPS = ['query'];
+const RENDER_FOR_TOOL = { query_data: 'query' };
+const MAX_RENDERS = 8;
+
+/** The known capabilities in a request body's `renders`; anything else is ignored. */
+function rendersFrom(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const r of raw.slice(0, MAX_RENDERS)) {
+    if (typeof r !== 'string' || r.length > 24) continue;
+    const k = r.trim().toLowerCase();
+    if (RENDER_CAPS.includes(k) && !out.includes(k)) out.push(k);
+  }
+  return out;
+}
+
+/** True when `name` needs a capability the asking widget did not claim. */
+function needsUnclaimedRender(name, renders) {
+  const need = RENDER_FOR_TOOL[name];
+  return Boolean(need) && !(Array.isArray(renders) && renders.includes(need));
+}
 
 /** The divisions this caller may actually be given figures for. */
 function reachableDivisions(scope) {
@@ -83,6 +118,67 @@ const AREA_LABEL = {
 };
 
 /**
+ * query_data's definition, built from what THIS caller can reach: the dataset
+ * enum and every field list are theirs. The shape of a query is described
+ * once; the datasets are listed compactly, one line each.
+ */
+function queryDataTool(catalog) {
+  const lines = catalog.map(d =>
+    `- ${d.key}: ${d.about}.${d.dateField ? ` Dated by ${d.dateField}.` : ''} Fields: ${d.fields.join(', ')}.`);
+  return {
+    name: 'query_data',
+    description:
+      'Filter, group and total the company\'s own records — the tool for any question the division figures do not answer directly: "man-hours per ton by week", "which vendors did we spend most with", "every day this machine ran last month", "who worked on this job and how many hours", "what is booked on this job this week". You name a dataset and the fields; this server reads the rows this user is allowed to see and does the arithmetic. It never runs anything you write. '
+      + 'Shape: filters [{field, op, value}] (ops: eq, ne, in, not_in, contains, not_contains, starts_with, gt, gte, lt, lte, between, is_empty, not_empty; text matches ignore case); date_from / date_to (YYYY-MM-DD) on the dataset\'s date; group_by up to 3 fields, and a date field may be bucketed as "date:week", "date:month", "date:quarter", "date:year" or "date:day"; metrics [{fn, field}] with fn count, count_distinct, sum, avg, min, max, ratio (sum of field over sum of `per`, e.g. quantity per labor_hours) or per_day (sum of field over the number of distinct days); with no group_by and no metrics you get the matching rows themselves, `columns` choosing which fields. '
+      + 'Call it as many times as the question needs, e.g. once per dataset when following one job across several. Each result says which divisions it covers and which it left out and why — read that before stating a total. '
+      + 'Datasets available to this user:\n' + lines.join('\n'),
+    input_schema: {
+      type: 'object',
+      properties: {
+        dataset: { type: 'string', enum: catalog.map(d => d.key), description: 'Which dataset to read. Only the values listed are available to this user.' },
+        filters: {
+          type: 'array',
+          maxItems: 12,
+          items: {
+            type: 'object',
+            properties: {
+              field: { type: 'string' },
+              op: { type: 'string', enum: ['eq', 'ne', 'in', 'not_in', 'contains', 'not_contains', 'starts_with', 'gt', 'gte', 'lt', 'lte', 'between', 'is_empty', 'not_empty'] },
+              value: { description: 'A value; a list for in / not_in; [low, high] for between; omitted for is_empty / not_empty.' },
+            },
+            required: ['field', 'op'],
+          },
+        },
+        date_from: { type: 'string', description: 'YYYY-MM-DD, inclusive.' },
+        date_to: { type: 'string', description: 'YYYY-MM-DD, inclusive.' },
+        group_by: { type: 'array', maxItems: 3, items: { type: 'string' }, description: 'Fields to group by; a date field may carry a bucket, e.g. "date:month".' },
+        metrics: {
+          type: 'array',
+          maxItems: 8,
+          items: {
+            type: 'object',
+            properties: {
+              fn: { type: 'string', enum: ['count', 'count_distinct', 'sum', 'avg', 'min', 'max', 'ratio', 'per_day'] },
+              field: { type: 'string' },
+              per: { type: 'string', description: 'For ratio: the field to divide by.' },
+            },
+            required: ['fn'],
+          },
+        },
+        columns: { type: 'array', maxItems: 20, items: { type: 'string' }, description: 'For a plain list of rows: which fields to show.' },
+        sort: {
+          type: 'object',
+          properties: { by: { type: 'string' }, dir: { type: 'string', enum: ['asc', 'desc'] } },
+          required: ['by'],
+        },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Rows or groups to return. Totals still cover everything matched.' },
+      },
+      required: ['dataset'],
+    },
+  };
+}
+
+/**
  * The tool definitions for one request. `scope` must be the freshly computed
  * division scope, not anything the client sent.
  *
@@ -96,7 +192,14 @@ const AREA_LABEL = {
  * and nothing else, so a quarry foreman is not handed a tool that would
  * describe somebody else's screen to them as if it were theirs.
  */
-function toolsFor(scope, division) {
+/**
+ * `opts.renders` is what the asking widget can draw (rendersFrom of its
+ * request body). A tool whose digest needs a capability it did not claim is
+ * left out, so a widget that claims nothing gets the tool set it was built
+ * against.
+ */
+function toolsFor(scope, division, authz, opts) {
+  const renders = (opts && Array.isArray(opts.renders)) ? opts.renders : [];
   const reachable = reachableDivisions(scope);
   const tools = [];
 
@@ -196,6 +299,20 @@ function toolsFor(scope, division) {
     });
   }
 
+  // The data engine: any filter, grouping and total over the company's own
+  // records, tiered by level. Offered whenever the caller can read at least
+  // one dataset; its enum and field lists are built from what THEY can reach,
+  // for the same reason get_division_figures' enum is.
+  // `authz` must be this turn's, re-read like `scope`; without it the tool is
+  // simply not offered. Nor is it to a widget that cannot draw its table —
+  // see RENDER_CAPS.
+  if (!needsUnclaimedRender('query_data', renders)) {
+    const catalog = authz ? data.catalogFor(authz) : [];
+    if (catalog.length) {
+      tools.push(queryDataTool(catalog));
+    }
+  }
+
   const topics = help.topicsFor(division);
   if (topics.length) {
     tools.push({
@@ -228,6 +345,10 @@ const AREA_STEP = {
 };
 function stepLabel(name, input) {
   if (name === 'get_help') return 'Checking how this page works';
+  if (name === 'query_data') {
+    const ds = data.registry.get(String((input && input.dataset) || ''));
+    return ds ? `Querying ${ds.label.toLowerCase()}` : 'Querying company records';
+  }
   if (name === 'get_job_history') {
     const d = input && input.division;
     return d && HUMAN[d] ? `Reading how ${HUMAN[d]} has moved` : 'Reading how things have moved';
@@ -235,6 +356,32 @@ function stepLabel(name, input) {
   if (name === 'get_my_records') return AREA_STEP[input && input.area] || 'Reading your records';
   const d = input && input.division;
   return d && HUMAN[d] ? `Reading ${HUMAN[d]} figures` : 'Reading figures';
+}
+
+/**
+ * stepLabel for the asking user's screen.
+ *
+ * The model can put anything in a tool's input, enum or no enum, so the
+ * division, dataset or area it names is kept only when this caller can reach
+ * it — the scope and catalogue from roles re-read this turn — and otherwise
+ * the label is the generic one. A step reading "Querying quarry sales" to a
+ * login with no quarry would tell it the quarry exists, whatever the tool
+ * then refuses.
+ */
+function stepLabelFor(scope, authz, name, input) {
+  const i = (input && typeof input === 'object') ? input : {};
+  const held = {};
+  if (name === 'query_data') {
+    const key = typeof i.dataset === 'string' ? i.dataset : '';
+    let known = false;
+    try { known = Boolean(key) && data.catalogFor(authz).some(ds => ds.key === key); } catch { known = false; }
+    if (known) held.dataset = key;
+  } else if (name === 'get_my_records') {
+    if (typeof i.area === 'string' && personalAreas(scope || []).includes(i.area)) held.area = i.area;
+  } else if (typeof i.division === 'string' && reachableDivisions(scope || []).includes(i.division)) {
+    held.division = i.division;
+  }
+  return stepLabel(name, held);
 }
 
 /**
@@ -247,6 +394,13 @@ function stepLabel(name, input) {
  * turn and the question with it.
  */
 async function runTool(c, name, input) {
+  if (name === 'query_data') {
+    // The engine re-derives every level it uses from c.authz — the roles
+    // re-read this turn — and refuses what they do not cover. The enum the
+    // model was shown is a convenience, never the check.
+    return await data.runQuery(c, input || {});
+  }
+
   if (name === 'get_help') {
     // The page is c.division — what the server resolved for this request — and
     // never anything the model passed in. There is no division argument on
@@ -328,8 +482,13 @@ module.exports = {
   personalAreas,
   HUMAN,
   MAX_LIMIT,
+  RENDER_CAPS,
+  RENDER_FOR_TOOL,
+  rendersFrom,
+  needsUnclaimedRender,
   reachableDivisions,
   toolsFor,
   stepLabel,
+  stepLabelFor,
   runTool,
 };

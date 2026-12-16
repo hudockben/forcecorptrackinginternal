@@ -81,7 +81,10 @@ module.exports = async (req, res) => {
 
   // Normalised against the canonical list, so this column stays groupable
   // rather than collecting whatever a client felt like sending.
-  const division = normalizeDivision(body.division);
+  // 'all' is the Mathis page, kept as itself so feedback from it can be told
+  // apart from feedback with no division at all.
+  const division = String(body.division == null ? '' : body.division).trim().toLowerCase() === 'all'
+    ? 'all' : normalizeDivision(body.division);
 
   // Bounded before it is stored. A digest is already bounded, but a bounded
   // thing kept forever is not, and this table has no natural ceiling.
