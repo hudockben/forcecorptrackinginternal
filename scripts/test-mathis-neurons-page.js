@@ -1,0 +1,1123 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * The Mathis page's neuron map (mathis-neurons.js), in a real browser,
+ * mounted by the page itself (mathis.html) over the real widget (mathis.js).
+ *
+ * Run: node scripts/test-mathis-neurons-page.js
+ *      (skips cleanly when playwright is not installed: npm i --no-save playwright)
+ *
+ * What it holds the page to:
+ *   - one neuron per division THIS LOGIN HOLDS, from the catalogue, and no
+ *     other division named anywhere on the page; a field-only login gets no
+ *     division neurons, no Documents and no scope row, and asks for neither
+ *     the library nor the figures;
+ *   - a click on a division narrows the next question: a chip by the prompt,
+ *     and `focus` in the POST body; a fourth is refused with a sentence;
+ *     "New" keeps the focus; a chip's × and Everything clear it; a division
+ *     no dataset can narrow (Executive) is not a toggle;
+ *   - the figures: a figure the server did not give is not drawn, a failed
+ *     read (503) says "Figures could not be read" and never shows a 0, and
+ *     an older server with no figures shows none and promises none;
+ *   - degrading: without mathis-neurons.js the page is exactly as before;
+ *     an older cached widget (no setFocus) still works, with the map and no
+ *     choosing; an older server (no `narrows`) gets no chips either;
+ *   - a catalogue that could not be read says so, and is read again when the
+ *     page is shown again; hidden tabs read no figures; figures are read
+ *     again every five minutes;
+ *   - reduced motion is one still frame; the keyboard reaches the map, moves
+ *     with the arrows, toggles with Enter and dismisses with Escape; typing
+ *     stays responsive; no page or console errors;
+ *   - found by the verifier (section 8): resizing leaves no old picture in
+ *     the page; closing the sheet after a choice gives the focus back to
+ *     Change; a login with nothing to pick gets no row offering a choice; a
+ *     slow map file never holds the console back; a half-written question
+ *     is never replaced by a figure's; the row by the prompt is not printed;
+ *     no endless CSS animation runs (the loop sets the drift and breathing).
+ *
+ * Harness: a stub server (exported as startStub for the preview pictures and
+ * the frame-cost script) serving the repository's own page, widget and map,
+ * and answering the Mathis endpoints with invented, round figures. Nothing
+ * here is DataWatch data.
+ */
+const path = require('path');
+const http = require('http');
+const fs   = require('fs');
+const { execFileSync } = require('child_process');
+const ROOT = path.resolve(__dirname, '..');
+// MATHIS_SRC=<folder> serves the page, the widget and the map from another
+// folder: how each REGRESSION check below was seen to fail on the files as
+// they were before its fix.
+const SRC = process.env.MATHIS_SRC ? path.resolve(process.env.MATHIS_SRC) : ROOT;
+const src = f => fs.readFileSync(path.join(SRC, f));
+
+// ── Stand-in data ───────────────────────────────────────────────────────────
+// The catalogue's own words per level (api/ai/mathis-module.js TIER_WORDS).
+const MEANS = {
+  full: 'everything, including job cost and profit, pay rates and labor cost',
+  basic: 'the division\'s figures and production — no pay rates or labor cost',
+  sales: 'job names and details — no contract values, job cost or profit',
+};
+const DIVS = {
+  turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio', quarry: 'Quarry',
+  dust: 'Dust Control', trucking: 'Trucking', intercompany: 'Intercompany', payroll: 'Payroll', scheduler: 'Scheduler',
+  executive: 'Executive', fuel_admin: 'Fuel Administration', purchase_orders: 'Purchase Orders',
+};
+// In no dataset's divisions list (design 8.2): a focus there narrows nothing.
+const NO_NARROW = ['executive', 'payroll', 'scheduler', 'fuel_admin'];
+const PROFILES = {
+  admin: { turf: 'full', paving: 'basic', kiewit: 'basic', mansio: 'sales', quarry: 'basic', trucking: 'basic', executive: 'basic', purchase_orders: 'sales' },
+  sales: { kiewit: 'sales', mansio: 'sales' },
+  field: null,
+  // Divisions no focus narrows (design 8.2): nothing on the map to pick
+  // unless the library is there.
+  payonly: { payroll: 'full', scheduler: 'basic' },
+  execonly: { executive: 'full' },
+};
+const JOB = {
+  turf:   { jobs: 10, over: 3, budget: 60, behind: 2, missing: [2, 10], pos: 30 },
+  paving: { jobs: 8, over: 1, budget: 50, behind: 1, missing: [1, 8], pos: 10 },
+  kiewit: { jobs: 4, over: 0, budget: 70, behind: 0, missing: [0, 4], pos: 10 },
+  mansio: { jobs: 2, over: 0, budget: 30, behind: 0, missing: [0, 2], pos: 5 },
+};
+/* Figures per level, the owner's permission rule: level 1/2 in a job
+ * division gets no cost, budget, profit or variance; sales gets job counts
+ * and PO counts; Executive is its level only. */
+function figuresFor(key, level) {
+  const F = (k, label, short, value, extra) => Object.assign({ key: k, label, short, value }, extra || {});
+  const name = DIVS[key], J = JOB[key];
+  if (J) {
+    if (level === 'full') return [
+      F('overBudget', 'Jobs trending over budget', 'over budget', J.over, { prev: J.over + 1, ask: `Which ${name} jobs are trending over budget?` }),
+      F('costVsBudget', 'Cost to date vs budget', 'of budget', J.budget, { unit: '%' }),
+      F('behindBid', 'Jobs behind bid production', 'behind bid', J.behind),
+      F('dailiesMissing', 'Dailies missing today', 'dailies missing', J.missing[0], { of: J.missing[1] }),
+    ];
+    if (level === 'basic') return [
+      F('activeJobs', 'Active jobs', 'active jobs', J.jobs, { ask: `List the active ${name} jobs.` }),
+      F('behindBid', 'Jobs behind bid production', 'behind bid', J.behind),
+      F('dailiesMissing', 'Dailies missing today', 'dailies missing', J.missing[0], { of: J.missing[1] }),
+    ];
+    return [
+      F('activeJobs', 'Active jobs', 'active jobs', J.jobs),
+      F('posAwaiting', 'POs awaiting delivery', 'POs awaiting', J.pos),
+    ];
+  }
+  return ({
+    quarry: [F('loadsWeek', 'Loads sold this week', 'loads this week', 300, { prev: 250 })],
+    trucking: [F('haulsWeek', 'Hauls this week', 'hauls this week', 100)],
+    purchase_orders: [F('posAwaiting', 'POs awaiting delivery', 'POs awaiting', 50)],
+    executive: [],
+  })[key] || [];
+}
+const MIN = 60 * 1000;
+const ago = ms => new Date(Date.now() - ms).toISOString();
+const THREADS = [
+  { id: 41, title: 'Which jobs are projected to finish over budget?', questions: 3, updatedAt: ago(25 * MIN) },
+  { id: 40, title: 'Hours by job this week', questions: 2, updatedAt: ago(190 * MIN) },
+  { id: 38, title: '<img src=x onerror="window.__pwned=1"> crew sizes', questions: 4, updatedAt: ago(1600 * MIN) },
+];
+const DOCS = [
+  { id: 9, title: 'Sample — Equipment rental terms', status: 'ready', kind: 'pdf', sizeBytes: 20000, mine: true, visibility: 'private', createdAt: ago(50 * MIN) },
+  { id: 8, title: '<b>Sample</b> — Safety manual', status: 'ready', kind: 'pdf', sizeBytes: 90000, mine: true, visibility: 'private', createdAt: ago(1500 * MIN) },
+  { id: 4, title: 'Sample — Still being read', status: 'processing', kind: 'pdf', sizeBytes: 1000, mine: true, visibility: 'private', createdAt: ago(5 * MIN) },
+];
+
+// ── The stub server ─────────────────────────────────────────────────────────
+// Old copies, for the checks that hold the page to what it was before: the
+// page and widget as committed at 1108e4c (widget m3, no setFocus). A shallow
+// clone may not have that commit; the older widget is then made from today's
+// by taking its focus API away, and the "exactly as before" picture is skipped.
+function gitShow(spec) {
+  try { return execFileSync('git', ['show', spec], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
+  catch { return null; }
+}
+const BEFORE_SHA = '1108e4c';
+function olderWidget() {
+  const real = gitShow(BEFORE_SHA + ':mathis.js');
+  if (real && !/setFocus/.test(real)) return { src: real, real: true };
+  // Today's widget with no focus API: no setFocus/getFocus and no hooks, as m3.
+  const cur = fs.readFileSync(path.join(ROOT, 'mathis.js'), 'utf8');
+  const src = cur
+    .replace(/      onFocus: null,\n      onAsk: null,\n      onFigures: null,\n      onOpenScope: null,\n/, () => '')
+    .replace('      setFocus: function (f) {', () => '      _noSetFocus: function (f) {')
+    .replace('      getFocus: function () { return focusCopy(); },', () => '');
+  return { src, real: false };
+}
+
+function startStub() {
+  const S = {
+    profile: 'admin', oldServer: false, noMeans: false, fail: {}, widget: 'current', module: true,
+    posts: [], hits: { pulse: 0, catalog: 0, library: 0, list: 0 }, answerMs: 300,
+    neuronsDelay: 0, catalogDelay: 0,
+  };
+  const OLD = olderWidget();
+  const BEFORE_HTML = gitShow(BEFORE_SHA + ':mathis.html');
+  const BEFORE_JS = gitShow(BEFORE_SHA + ':mathis.js');
+  S.olderWidgetReal = OLD.real;
+  S.beforeAvailable = Boolean(BEFORE_HTML && BEFORE_JS);
+
+  function catalog() {
+    const p = PROFILES[S.profile];
+    if (!p) return { fieldOnly: true, divisions: [], datasets: [] };
+    return {
+      fieldOnly: false,
+      divisions: Object.entries(p).map(([k, level]) => Object.assign(
+        S.noMeans ? { division: k, name: DIVS[k], level } : { division: k, name: DIVS[k], level, means: MEANS[level] },
+        S.oldServer ? {} : { narrows: !NO_NARROW.includes(k) })),
+      datasets: [{ key: 'jobs', label: 'Jobs', bestTier: 'full' }, { key: 'daily_entries', label: 'Daily entries', bestTier: 'full' },
+        { key: 'purchase_orders', label: 'Purchase orders', bestTier: 'basic' }, { key: 'bid_lines', label: 'Bid lines', bestTier: 'full' },
+        { key: 'timesheets', label: 'Timesheets', bestTier: 'full' }],
+    };
+  }
+  function pulse() {
+    const p = PROFILES[S.profile] || {};
+    return {
+      asOf: new Date().toISOString(),
+      divisions: Object.entries(p).map(([k, level]) => {
+        const out = { division: k, level, figures: figuresFor(k, level), unreadable: [], attention: [] };
+        if (level !== 'sales' && k !== 'executive') {
+          out.activity = 0.5;
+          out.last = { what: 'Daily', where: 'Sample job ' + k, at: ago(20 * MIN) };
+        }
+        // One division shows the rule: a read that failed is named, never a 0.
+        if (k === 'paving') out.unreadable = ['POs awaiting delivery'];
+        if (k === 'turf' && level === 'full') out.attention = ['3 jobs trending over budget'];
+        return out;
+      }),
+    };
+  }
+  const JOB_DIVS = ['turf', 'paving', 'kiewit', 'mansio'];
+  function digestFor(focus) {
+    const p = PROFILES[S.profile] || {};
+    const asked = (focus && Array.isArray(focus.divisions) ? focus.divisions : []).filter(k => p[k]);
+    const injected = asked.filter(k => JOB_DIVS.includes(k));
+    const divs = injected.length ? injected : Object.keys(p).filter(k => JOB_DIVS.includes(k));
+    const rows = divs.map(k => ({ division: DIVS[k], count: JOB[k].jobs }));
+    return {
+      kind: 'query', dataset: 'jobs', label: 'Active jobs (stand-in figures, not DataWatch)',
+      query: { group_by: ['division'], metrics: ['count'], filters: injected.length ? [{ field: 'division', op: 'in', value: injected }] : [], limit: 50 },
+      divisions: divs.map(k => DIVS[k]), focus: injected.map(k => DIVS[k]), excludedDivisions: [], unreadable: [],
+      columns: [{ key: 'division', label: 'Division', type: 'text' }, { key: 'count', label: 'Active jobs', type: 'number' }],
+      rows, matchedRows: 24, groupCount: divs.length, totals: { count: rows.reduce((s, r) => s + r.count, 0) },
+      shown: divs.length, truncated: false, loadCapped: false, limits: [],
+    };
+  }
+
+  const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
+  const file = (res, body, type) => { res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const fail = key => S.fail[key] ? (json(res, S.fail[key], { error: 'stand-in failure ' + S.fail[key] }), true) : false;
+    if (u.pathname === '/api/ai/mathis-module') {
+      if (req.method === 'DELETE') return json(res, 200, { ok: true });
+      const sp = u.searchParams;
+      if (sp.get('catalog')) {
+        S.hits.catalog++;
+        if (S.catalogDelay) return setTimeout(() => fail('catalog') || json(res, 200, catalog()), S.catalogDelay);
+        return fail('catalog') || json(res, 200, catalog());
+      }
+      if (sp.get('pulse') && !S.oldServer) { S.hits.pulse++; return fail('pulse') || json(res, 200, PROFILES[S.profile] ? pulse() : { asOf: new Date().toISOString(), divisions: [] }); }
+      if (sp.get('pulse')) S.hits.pulse++;      // an older server reads ?pulse as the plain list
+      const id = Number(sp.get('id'));
+      if (id) {
+        const t = THREADS.find(x => x.id === id);
+        if (!t) return json(res, 404, { error: 'Conversation not found.' });
+        return json(res, 200, { thread: { id, division: 'all' }, messages: [
+          { role: 'user', content: t.title }, { role: 'assistant', content: 'Stand-in answer — not read from DataWatch.' }] });
+      }
+      S.hits.list++;
+      return fail('list') || json(res, 200, { threads: THREADS });
+    }
+    if (u.pathname === '/api/ai/mathis-library') {
+      if (u.searchParams.get('probe')) return PROFILES[S.profile] ? json(res, 200, { library: true, limits: {} }) : json(res, 403, { error: 'No library for this login.' });
+      S.hits.library++;
+      if (fail('library')) return;
+      if (!PROFILES[S.profile]) return json(res, 403, { error: 'Your login has no library.' });
+      return json(res, 200, { documents: DOCS, targets: [{ visibility: 'private', name: 'Only me' }], limits: {} });
+    }
+    if (u.pathname === '/api/ai/mathis' && req.method === 'POST') {
+      let raw = '';
+      req.on('data', c => { raw += c; });
+      req.on('end', () => {
+        let body = {};
+        try { body = JSON.parse(raw); } catch {}
+        S.posts.push(body);
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+        const send = (e, d) => res.write(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`);
+        const d = digestFor(body.focus);
+        send('step', { label: 'Reading ' + d.divisions.join(', ') });
+        setTimeout(() => send('figures', d), S.answerMs * 0.3);
+        setTimeout(() => send('text', { text: (d.focus.length ? 'Narrowed to ' + d.focus.join(', ') + '. ' : '') +
+          'These are stand-in figures — invented, not read from DataWatch.' }), S.answerMs * 0.7);
+        setTimeout(() => { send('done', { threadId: 42, turnsRemaining: null }); res.end(); }, S.answerMs);
+      });
+      return;
+    }
+    const p = u.pathname;
+    if (p === '/before/mathis.html' && BEFORE_HTML) return file(res, BEFORE_HTML, 'text/html; charset=utf-8');
+    if (p === '/before/mathis.js' && BEFORE_JS) return file(res, BEFORE_JS, 'text/javascript; charset=utf-8');
+    if (p === '/mathis.html') return file(res, src('mathis.html'), 'text/html; charset=utf-8');
+    // A division page as the job pages load the widget: plain mathis.js, no
+    // module slot, its own division.
+    if (p === '/division.html') return file(res, '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Paving</title>' +
+      '<script>const DIVISION = \'paving\';</script><script src="mathis.js" defer></script></head><body><h1>Paving</h1></body></html>',
+      'text/html; charset=utf-8');
+    if (p === '/mathis.js') return file(res, S.widget === 'older' ? OLD.src : src('mathis.js'), 'text/javascript; charset=utf-8');
+    if (p === '/mathis-neurons.js') {
+      if (!S.module) { res.writeHead(404); return res.end(); }
+      // A slow connection, or a stalled request for the map alone.
+      if (S.neuronsDelay) return setTimeout(() => file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8'), S.neuronsDelay);
+      return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
+    }
+    res.writeHead(404); res.end();
+  });
+  return new Promise(r => server.listen(0, '127.0.0.1', () => r({ server, S, base: 'http://127.0.0.1:' + server.address().port })));
+}
+module.exports = { startStub, DIVS, PROFILES };
+
+if (require.main === module) {
+  let chromium;
+  try { ({ chromium } = require('playwright')); }
+  catch { console.log('playwright not installed — skipping browser checks'); process.exit(0); }
+  main(chromium).catch(e => { console.error(e); process.exit(1); });
+}
+
+async function main(chromium) {
+  let passed = 0, failed = 0;
+  const ok = (l, c, d) => {
+    if (c) { passed++; console.log('  ✓ ' + l); }
+    else   { failed++; console.log('  ✗ ' + l + (d !== undefined && d !== '' ? '  — ' + d : '')); }
+  };
+  const { server, S, base } = await startStub();
+  const browser = await chromium.launch();
+
+  // Expected console noise: the stub's own refusals (a 503 on a read, the
+  // map's 404 when it is left out). Anything else is an error in the page.
+  const EXPECTED = /Failed to load resource: the server responded with a status of (404|503|403)/;
+  async function open(o = {}) {
+    S.profile = o.profile || 'admin';
+    S.oldServer = Boolean(o.oldServer);
+    S.noMeans = Boolean(o.noMeans);
+    S.fail = Object.assign({}, o.fail || {});
+    S.widget = o.widget || 'current';
+    S.module = o.module !== false;
+    S.posts = [];
+    S.hits = { pulse: 0, catalog: 0, library: 0, list: 0 };
+    S.answerMs = o.answerMs || 300;
+    S.neuronsDelay = o.neuronsDelay || 0;
+    S.catalogDelay = o.catalogDelay || 0;
+    const ctx = await browser.newContext({
+      viewport: o.viewport || { width: 1440, height: 900 }, deviceScaleFactor: 1,
+      isMobile: Boolean(o.mobile), hasTouch: Boolean(o.mobile), reducedMotion: o.reduced ? 'reduce' : 'no-preference',
+    });
+    const p = await ctx.newPage();
+    p.errors = [];
+    p.on('pageerror', e => p.errors.push('pageerror: ' + e.message));
+    p.on('console', m => { if (m.type() === 'error' && !EXPECTED.test(m.text())) p.errors.push('console: ' + m.text()); });
+    p.on('dialog', d => d.accept());
+    if (o.clock) await p.clock.install();
+    await p.addInitScript(hint => {
+      localStorage.setItem('fct_token', 't');
+      localStorage.setItem('fct_user', JSON.stringify({ username: 'preview' }));
+      localStorage.setItem('fct_mathis_scope_hint', hint);
+      // Headless Chromium never changes visibilityState; the tests drive it.
+      let hidden = false;
+      Object.defineProperty(Document.prototype, 'hidden', { configurable: true, get: () => hidden });
+      Object.defineProperty(Document.prototype, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+      window.__setHidden = h => { hidden = h; document.dispatchEvent(new Event('visibilitychange')); };
+    }, o.hint || 'done');
+    if (o.noWait) { await p.goto(base + (o.path || '/mathis.html'), { waitUntil: 'commit' }); return p; }
+    await p.goto(base + (o.path || '/mathis.html'));
+    if (o.module === false || o.path) await p.waitForTimeout(900);
+    else await p.waitForSelector('.mn-layer.mn-ready', { timeout: 6000 }).catch(() => {});
+    await p.waitForTimeout(o.settle || 500);
+    return p;
+  }
+  const close = p => p.context().close();
+  const node = (p, name) => p.locator(`.mn-node:not([hidden]):has(.mn-label span:text-is("${name}"))`).first();
+  const labels = p => p.$$eval('.mn-node:not([hidden]) .mn-label span', els => els.map(e => e.textContent));
+  const pressed = p => p.$$eval('.mn-node[aria-pressed=true] .mn-label span', els => els.map(e => e.textContent));
+  const chips = p => p.$$eval('#mathis-focus .mathis-chip:not(.all)', els => els.map(e => e.firstChild && e.childNodes[1] ? e.childNodes[1].textContent : e.textContent));
+  const rowShown = p => p.evaluate(() => { const r = document.getElementById('mathis-focus'); return Boolean(r && !r.hidden && r.offsetParent !== null); });
+  const away = async p => { const v = p.viewportSize(); await p.mouse.move(2, v.height - 2); await p.waitForTimeout(260); };
+  const click = async (p, name) => { await away(p); await node(p, name).click(); await p.waitForTimeout(120); };
+  const hover = async (p, name) => { await away(p); await node(p, name).hover(); await p.waitForTimeout(260); };
+  const cardText = p => p.evaluate(() => { const c = document.querySelector('.mn-card.on'); return c ? c.textContent : ''; });
+  const lastPost = () => S.posts[S.posts.length - 1] || {};
+  async function ask(p, q) {
+    const before = S.posts.length;
+    await p.click('#mathis-input');
+    await p.fill('#mathis-input', q);
+    await p.keyboard.press('Enter');
+    await p.waitForFunction(() => window.Mathis && !window.Mathis.busy(), null, { timeout: 8000 });
+    await p.waitForTimeout(150);
+    return S.posts.length > before;
+  }
+  // ONLY=keyboard,phone runs the sections whose names hold those words.
+  const ONLY = (process.env.ONLY || '').split(',').map(x => x.trim()).filter(Boolean);
+  async function section(name, fn) {
+    if (ONLY.length && !ONLY.some(o => name.includes(o))) return;
+    console.log('\n══════════ ' + name + ' ══════════');
+    try { await fn(); } catch (e) { ok(name + ' ran to the end', false, (e.stack || e.message).split('\n').slice(0, 6).join(' | ')); }
+  }
+
+  // ── 0. The page, as written ─────────────────────────────────────────────
+  await section('the page, as written', async () => {
+    const html = src('mathis.html').toString('utf8');
+    // REGRESSION (verify-page, 2026-12-16). The map was a deferred script
+    // ahead of the widget, so the console waited for all of it: a map file
+    // 6 s late held the prompt back 6 s. It is async now, mounted by the
+    // catalogue's answer or its own load event, whichever comes second
+    // (the timing is checked in "a slow map file" below).
+    const map = html.indexOf('<script src="mathis-neurons.js?v=n2" async id="mathis-neurons"></script>');
+    const widget = html.indexOf('<script src="mathis.js?v=m4" defer></script>');
+    ok('the map is loaded by its own versioned URL (n2), async, never ahead of the deferred widget (m4)',
+      map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
+    ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',
+      /body\.has-map \.bar, body\.has-map #mathis-module \{ position: relative; z-index: 1; \}/.test(html)
+        && !/^\s*\.bar, #mathis-module \{ position: relative/m.test(html));
+    ok('the map is mounted only where the module defines it, and its calls are guarded',
+      /typeof window\.MathisNeurons\.mount !== 'function'/.test(html) && /function toMap\(fn\)/.test(html));
+    ok('the page asks the library through the widget, never by a fetch of its own',
+      !/fetch\(\s*'\/api\/ai\/mathis-library/.test(html));
+    const mod = src('mathis-neurons.js').toString('utf8');
+    const code = mod.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    ok('the map writes names and titles as text: no markup written anywhere in it',
+      !/\.(innerHTML|outerHTML)\s*\+?=|insertAdjacentHTML\s*\(|document\.write\s*\(/.test(code));
+    ok('  and never tells a level "no dollar figures" (sales logins see purchase-order money)',
+      !/'[^'\n]*no dollar figures[^'\n]*'/.test(code));
+  });
+
+  // ── 1. An admin-like login on a desktop ─────────────────────────────────
+  await section('a login holding eight divisions, desktop 1440×900', async () => {
+    const p = await open();
+    const held = Object.keys(PROFILES.admin).map(k => DIVS[k]);
+    ok('Everything, Documents, History, then one neuron per division in the catalogue, in its order',
+      JSON.stringify(await labels(p)) === JSON.stringify(['Everything', 'Documents', 'History', ...held]), JSON.stringify(await labels(p)));
+    const others = Object.keys(DIVS).filter(k => !PROFILES.admin[k]).map(k => DIVS[k]);
+    const named = await p.evaluate(names => names.filter(n => document.body.textContent.includes(n)), others);
+    ok('no division this login does not hold is drawn or named anywhere on the page (descriptions included)', named.length === 0, named.join());
+    ok('the scope row says "Asking about Everything" and offers Change',
+      await rowShown(p) && /Asking about\s*Everything\s*Change/.test(await p.textContent('#mathis-focus')), await p.textContent('#mathis-focus'));
+    ok('the core is the Everything button, pressed while nothing is narrowed', JSON.stringify(await pressed(p)) === '["Everything"]');
+    ok('the map is behind the page: the stage is hidden from assistive tech and the bar paints over it',
+      await p.getAttribute('.mn-stage', 'aria-hidden') === 'true'
+        && await p.evaluate(() => getComputedStyle(document.querySelector('.bar')).zIndex === '1'));
+
+    // Figures, at this login's level, from the server's answer only.
+    await hover(p, 'Turf Management');
+    let t = await cardText(p);
+    ok('Turf\'s card says this login\'s access there, in the catalogue\'s words', t.includes('Your access: ' + MEANS.full), t);
+    ok('  shows the figures the server gave, with the change vs last week', /3\s*▼1 vs last wk\s*Jobs trending over budget/.test(t) && /60%/.test(t), t);
+    ok('  the attention line, the last entry and when the figures were read',
+      /3 jobs trending over budget/.test(t) && /Last daily: Sample job turf, 20 min ago/.test(t) && /Figures as of \d/.test(t), t);
+    await hover(p, 'Paving');
+    t = await cardText(p);
+    ok('Paving (level 1/2) shows only what its level reads: no budget or cost figure',
+      /Active jobs/.test(t) && !/budget|Cost to date/i.test(t), t);
+    ok('  and a figure whose read failed is named as unreadable, never drawn as 0',
+      /POs awaiting delivery could not be read just now/.test(t) && !/\b0\s*POs/.test(t), t);
+    // Every division's card, at 1440×900 home: shown on hover, and clear of
+    // the greeting's words and starting questions, the prompt, the scope row
+    // and the bar.
+    const covered = [];
+    for (const name of held) {
+      await hover(p, name);
+      const r = await p.evaluate(() => {
+        const c = document.querySelector('.mn-card.on');
+        if (!c) return null;
+        const a = c.getBoundingClientRect();
+        const boxes = [];
+        const hello = document.querySelector('#mathis-module .mathis-hello');
+        if (hello) [...hello.children].forEach(ch => {
+          if (ch.children.length) boxes.push(['starting questions', ch.getBoundingClientRect()]);
+          else { const rg = document.createRange(); rg.selectNodeContents(ch); boxes.push(['greeting', rg.getBoundingClientRect()]); }
+        });
+        [['prompt', '#mathis-module .mathis-foot'], ['scope row', '#mathis-focus'], ['bar', '.bar']]
+          .forEach(([k, sel]) => { const e = document.querySelector(sel); if (e) boxes.push([k, e.getBoundingClientRect()]); });
+        return boxes.filter(([, b]) => b.width && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top).map(([k]) => k);
+      });
+      if (r === null) covered.push(name + ': no card');
+      else if (r.length) covered.push(name + ': over ' + r.join(', '));
+    }
+    ok('every division\'s card shows on hover, covering none of the greeting\'s words, the prompt, the scope row or the bar',
+      covered.length === 0, covered.join('; '));
+
+    await hover(p, 'Executive');
+    t = await cardText(p);
+    ok('Executive shows its level only: no figure tiles', await p.locator('.mn-card.on .mn-fig').count() === 0
+      && /No figures for this division on the map/.test(t), t);
+    ok('  and is not a toggle (no dataset narrows to it)', await node(p, 'Executive').getAttribute('aria-pressed') === null);
+    await click(p, 'Executive');
+    ok('  so clicking it narrows nothing', (await chips(p)).length === 0 && JSON.stringify(await pressed(p)) === '["Everything"]');
+
+    // Narrowing.
+    await click(p, 'Turf Management');
+    ok('clicking a division presses it and puts its chip by the prompt',
+      JSON.stringify(await pressed(p)) === '["Turf Management"]' && JSON.stringify(await chips(p)) === '["Turf Management"]',
+      JSON.stringify([await pressed(p), await chips(p)]));
+    ok('  and the prompt says so', await p.getAttribute('#mathis-input', 'placeholder') === 'Ask about Turf Management…');
+    ok('the next question carries the focus in its body', await ask(p, 'How many active jobs?')
+      && JSON.stringify(lastPost().focus) === '{"divisions":["turf"]}' && lastPost().division === 'all', JSON.stringify(lastPost()));
+    ok('  the map stepped back for the conversation and finished its signal',
+      await p.evaluate(() => map.mode() === 'talk' && !map._debug.state.busy));
+    ok('  and the answer says what it was narrowed to', /Narrowed to Turf Management/.test(await p.textContent('#mathis-log')));
+
+    await p.click('#newThread');
+    await p.waitForTimeout(300);
+    ok('"New" starts a fresh conversation and the map comes home',
+      await p.locator('#mathis-module .mathis-hello').count() === 1 && await p.evaluate(() => map.mode() === 'home'));
+    ok('  but keeps the focus: the chip and the pressed neuron stay',
+      JSON.stringify(await chips(p)) === '["Turf Management"]' && JSON.stringify(await pressed(p)) === '["Turf Management"]');
+    await ask(p, 'And now?');
+    ok('  and the next question is still narrowed', JSON.stringify(lastPost().focus) === '{"divisions":["turf"]}', JSON.stringify(lastPost().focus));
+    await p.click('#newThread');
+    await p.waitForTimeout(300);
+
+    await click(p, 'Paving');
+    await click(p, 'Kiewit Pinetree');
+    ok('up to three divisions at once', (await chips(p)).length === 3);
+    await click(p, 'Kiewit Mansio');
+    ok('a fourth is refused, not swapped for the oldest',
+      JSON.stringify(await chips(p)) === '["Turf Management","Paving","Kiewit Pinetree"]'
+        && await node(p, 'Kiewit Mansio').getAttribute('aria-pressed') === 'false', JSON.stringify(await chips(p)));
+    ok('  with a sentence said aloud', /Up to 3 divisions at a time\. Clear one first\./.test(await p.evaluate(() =>
+      [...document.querySelectorAll('.mn-sr')].map(e => e.textContent).join(' '))));
+    await hover(p, 'Kiewit Mansio');
+    ok('  and on its card', /Up to 3 at a time — clear one first\./.test(await cardText(p)), await cardText(p));
+
+    await p.click('#mathis-focus .mathis-chip:has-text("Paving") button');      // Paving's ×
+    await p.waitForTimeout(200);
+    ok('a chip\'s × clears that division on the map too',
+      JSON.stringify(await chips(p)) === '["Turf Management","Kiewit Pinetree"]'
+        && await node(p, 'Paving').getAttribute('aria-pressed') === 'false', JSON.stringify(await chips(p)));
+    await ask(p, 'Two divisions');
+    ok('  and the question carries what is left', JSON.stringify(lastPost().focus) === '{"divisions":["turf","kiewit"]}', JSON.stringify(lastPost().focus));
+    await p.click('#newThread');
+    await p.waitForTimeout(300);
+
+    await click(p, 'Everything');
+    ok('Everything clears the focus', (await chips(p)).length === 0 && JSON.stringify(await pressed(p)) === '["Everything"]');
+    await ask(p, 'Everything again');
+    ok('  and the question goes with no focus at all', !('focus' in lastPost()), JSON.stringify(lastPost()));
+    await p.click('#newThread');
+    await p.waitForTimeout(300);
+
+    await click(p, 'Documents');
+    ok('Documents narrows to the library first', JSON.stringify(await chips(p)) === '["Documents"]');
+    await ask(p, 'What does the rental say?');
+    ok('  and says so in the question', JSON.stringify(lastPost().focus) === '{"library":true}', JSON.stringify(lastPost().focus));
+    await p.click('#newThread');
+    await p.waitForTimeout(300);
+    await click(p, 'Everything');
+
+    // Documents and History open the page's own drawers.
+    await hover(p, 'Documents');
+    t = await cardText(p);
+    ok('the Documents card lists only documents Mathis can read, titles as text',
+      /2 in the library you can read/.test(t) && t.includes('<b>Sample</b> — Safety manual') && !/Still being read/.test(t)
+        && await p.locator('.mn-card b').count() === 0, t);
+    await p.locator('.mn-card.on .mn-card-act', { hasText: 'Open the Library' }).click();
+    await p.waitForTimeout(300);
+    ok('  and "Open the Library" opens the existing Library drawer', await p.evaluate(() => document.body.classList.contains('library')));
+    await p.keyboard.press('Escape');
+    await p.waitForTimeout(250);
+    await click(p, 'History');
+    ok('History opens the conversations drawer', await p.evaluate(() => document.body.classList.contains('history')));
+    await p.keyboard.press('Escape');
+    await p.waitForTimeout(250);
+    ok('a conversation title with markup stays text on the map', !(await p.evaluate(() => window.__pwned)) && await p.locator('.mn-layer img, .mn-card img').count() === 0);
+    ok('no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  // ── 2. Keyboard ─────────────────────────────────────────────────────────
+  await section('the keyboard', async () => {
+    const p = await open();
+    await p.click('#mathis-input');
+    let reached = null;
+    for (let i = 0; i < 40 && !reached; i++) {
+      await p.keyboard.press('Tab');
+      reached = await p.evaluate(() => (document.activeElement && document.activeElement.classList.contains('mn-node') ? document.activeElement.textContent : null));
+    }
+    ok('Tab reaches the map from the prompt', Boolean(reached), String(reached));
+    ok('  as one tab stop', await p.locator('.mn-node[tabindex="0"]').count() === 1);
+    // A neuron's name, or the text of a pill such as "Library ›": both are
+    // stops in the map's one roving group.
+    const at = () => p.evaluate(() => {
+      const a = document.activeElement;
+      if (!a || !a.closest('.mn-layer')) return null;
+      const l = a.querySelector('.mn-label span');
+      return l ? l.textContent : a.textContent;
+    });
+    const start = await at();
+    await p.keyboard.press('ArrowDown');
+    await p.waitForTimeout(150);
+    const next = await at();
+    ok('an arrow moves to another neuron', next && next !== start, start + ' → ' + next);
+    // Walk to Turf Management with the arrows.
+    let name = next;
+    for (let i = 0; i < 24 && name !== 'Turf Management'; i++) {
+      await p.keyboard.press(i < 12 ? 'ArrowDown' : 'ArrowRight');
+      await p.waitForTimeout(80);
+      name = await at();
+      if (i === 11 && name !== 'Turf Management') { await p.keyboard.press('Home'); }
+    }
+    if (name !== 'Turf Management') await node(p, 'Turf Management').focus();
+    await p.waitForTimeout(250);
+    ok('keyboard focus on a division shows its card', /Your access:/.test(await cardText(p)));
+    await p.keyboard.press('Enter');
+    await p.waitForTimeout(200);
+    ok('Enter toggles it: pressed, and its chip by the prompt',
+      await node(p, 'Turf Management').getAttribute('aria-pressed') === 'true' && JSON.stringify(await chips(p)) === '["Turf Management"]');
+    await p.keyboard.press('Escape');
+    await p.waitForTimeout(200);
+    ok('Escape dismisses the card and leaves the focus where it was',
+      await p.locator('.mn-card.on').count() === 0 && (await at()) === 'Turf Management');
+    await p.keyboard.press('Enter');
+    await p.waitForTimeout(200);
+    ok('Enter again clears it', (await chips(p)).length === 0);
+    ok('every neuron is described for a screen reader', await p.$$eval('.mn-node:not([hidden])', els =>
+      els.every(e => { const d = document.getElementById(e.getAttribute('aria-describedby')); return d && d.textContent.trim().length > 4; })));
+    ok('no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  // ── 3. Field-only and sales logins ──────────────────────────────────────
+  await section('a field-only login', async () => {
+    const p = await open({ profile: 'field' });
+    ok('no division neurons and no Documents: History alone', JSON.stringify(await labels(p)) === '["History"]', JSON.stringify(await labels(p)));
+    ok('no scope row by the prompt', !(await rowShown(p)));
+    ok('the library and the figures are never asked for', S.hits.library === 0 && S.hits.pulse === 0, JSON.stringify(S.hits));
+    await ask(p, 'My hours this week');
+    ok('a question goes with no focus', !('focus' in lastPost()));
+    ok('no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+  await section('a sales login', async () => {
+    const p = await open({ profile: 'sales' });
+    ok('its two divisions only', JSON.stringify(await labels(p)) === '["Everything","Documents","History","Kiewit Pinetree","Kiewit Mansio"]', JSON.stringify(await labels(p)));
+    await hover(p, 'Kiewit Pinetree');
+    const t = await cardText(p);
+    ok('counts only, in the catalogue\'s words for sales', t.includes('Your access: ' + MEANS.sales) && /Active jobs/.test(t)
+      && !/budget|cost to date|Last daily/i.test(t), t);
+    ok('no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+    // A catalogue entry with no words of its own: the map's fallback is the
+    // server's words for that level, never "no dollar figures".
+    const q = await open({ profile: 'sales', noMeans: true });
+    await hover(q, 'Kiewit Pinetree');
+    const u = await cardText(q);
+    ok('with no words from the catalogue, the map says the server\'s words for sales, never "no dollar figures"',
+      u.includes('Your access: ' + MEANS.sales) && !/no dollar figures/.test(u), u);
+    await close(q);
+  });
+
+  // ── 4. Figures that could not be read, and a server with none ──────────
+  await section('the figures could not be read (503)', async () => {
+    const p = await open({ fail: { pulse: 503 } });
+    await hover(p, 'Turf Management');
+    const t = await cardText(p);
+    ok('a division\'s card says "Figures could not be read just now."', /Figures could not be read just now\./.test(t), t);
+    ok('  with no figure tile', await p.locator('.mn-card.on .mn-fig').count() === 0);
+    const lines = await p.$$eval('.mn-node.div .mn-line', els => els.map(e => e.textContent));
+    ok('no division shows a figure under its name — never a 0', lines.every(l => !/\d/.test(l)), JSON.stringify(lines));
+    const desc = await p.$$eval('.mn-node.div', els => els.map(e => document.getElementById(e.getAttribute('aria-describedby')).textContent));
+    ok('  and the screen-reader descriptions say it too', desc.every(d => /could not be read/.test(d) && !/\b0\b/.test(d)), desc[0]);
+    await click(p, 'Paving');
+    ok('choosing still works', JSON.stringify(await chips(p)) === '["Paving"]');
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+  await section('an older server: no narrows in the catalogue, ?pulse=1 read as the list', async () => {
+    const p = await open({ oldServer: true });
+    ok('the map shows this login\'s divisions', (await labels(p)).includes('Turf Management'));
+    ok('  but no division is a toggle and there is no scope row: the answer would ignore a focus',
+      await p.locator('.mn-node.div[aria-pressed]').count() === 0 && !(await rowShown(p)));
+    await hover(p, 'Turf Management');
+    const t = await cardText(p);
+    ok('  its card promises no figures and claims no failure', !/Reading this division|could not be read|Figures as of/.test(t) && /Your access:/.test(t), t);
+    await click(p, 'Turf Management');
+    await ask(p, 'Anything');
+    ok('  and a question carries no focus', !('focus' in lastPost()), JSON.stringify(lastPost()));
+    ok('no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+  await section('figures answered 404', async () => {
+    const p = await open({ fail: { pulse: 404 } });
+    await hover(p, 'Turf Management');
+    const t = await cardText(p);
+    ok('a server with no figures to give: none shown, none promised, no failure claimed',
+      !/Reading this division|could not be read|Figures as of/.test(t), t);
+    ok('  and choosing still works (the catalogue says what narrows)', await node(p, 'Turf Management').getAttribute('aria-pressed') === 'false');
+    await close(p);
+  });
+
+  // ── 5. Without the map, and with an older cached widget ─────────────────
+  await section('no mathis-neurons.js', async () => {
+    const p = await open({ module: false });
+    ok('no map, no scope row', await p.locator('.mn-stage, .mn-layer').count() === 0 && !(await rowShown(p)));
+    ok('  and none of the map\'s rules apply', await p.evaluate(() => !document.body.classList.contains('has-map')
+      && getComputedStyle(document.querySelector('.bar')).position === 'static'
+      && getComputedStyle(document.getElementById('mathis-module')).position === 'static'));
+    ok('the console works as before', await ask(p, 'Hello') && !('focus' in lastPost())
+      && /stand-in figures/.test(await p.textContent('#mathis-log')));
+    ok('no page errors (the missing file is the only console line)', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+    if (!S.beforeAvailable) {
+      console.log('  ~ the picture against the page before this change (skipped: ' + BEFORE_SHA + ' is not in this clone)');
+    } else {
+      // The same page before this change, and this one without the map,
+      // pixel for pixel: the greeting, the starting questions, the prompt.
+      // REGRESSION (verify-page, 2026-12-16): this compared the two PNG files
+      // byte for byte, a picture taken 400 ms after open. It failed about 1
+      // run in 3 with nothing wrong: the paperclip shows once the library's
+      // probe has answered, and the anti-aliased corners of the prompt's
+      // border come out one shade apart from run to run on the same page
+      // (15 pixels, each channel within 1). Both pages are now pictured once
+      // the paperclip has settled, and compared pixel by pixel, where a
+      // pixel counts as different when a channel is more than 2 apart.
+      const settled = q => q.waitForFunction(() => {
+        const c = document.getElementById('mathis-clip');
+        return document.readyState === 'complete' && c && !c.hidden && document.fonts.status === 'loaded';
+      }, null, { timeout: 5000 }).catch(() => {});
+      const shotOf = async (o) => {
+        const q = await open(o);
+        if (o.css) await q.addStyleTag({ content: o.css });
+        await settled(q);
+        await q.waitForTimeout(200);
+        const b = await q.screenshot({ animations: 'disabled', caret: 'hide' });
+        const e = q.errors.slice();
+        await close(q);
+        return { b, e };
+      };
+      const cmp = await browser.newPage();
+      const pixDiff = (a, b) => cmp.evaluate(async ([a, b]) => {
+        const load = s => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = 'data:image/png;base64,' + s; });
+        const [A, B] = await Promise.all([load(a), load(b)]);
+        if (A.width !== B.width || A.height !== B.height) return { size: A.width + 'x' + A.height + ' vs ' + B.width + 'x' + B.height, n: -1 };
+        const c = document.createElement('canvas'); c.width = A.width; c.height = A.height;
+        const x = c.getContext('2d', { willReadFrequently: true });
+        x.drawImage(A, 0, 0); const da = x.getImageData(0, 0, c.width, c.height).data;
+        x.clearRect(0, 0, c.width, c.height); x.drawImage(B, 0, 0); const db = x.getImageData(0, 0, c.width, c.height).data;
+        let n = 0, shade = 0, l = 1e9, t = 1e9, r = -1, bo = -1;
+        for (let i = 0; i < da.length; i += 4) {
+          const d = Math.max(Math.abs(da[i] - db[i]), Math.abs(da[i + 1] - db[i + 1]), Math.abs(da[i + 2] - db[i + 2]), Math.abs(da[i + 3] - db[i + 3]));
+          if (!d) continue;
+          if (d <= 2) { shade++; continue; }
+          const q = i / 4, X = q % c.width, Y = (q / c.width) | 0;
+          n++; l = Math.min(l, X); r = Math.max(r, X); t = Math.min(t, Y); bo = Math.max(bo, Y);
+        }
+        return { n, shade, box: n ? [l, t, r, bo].join(',') : '' };
+      }, [a.toString('base64'), b.toString('base64')]);
+      const now = await shotOf({ module: false });
+      const before = await shotOf({ module: false, path: '/before/mathis.html' });
+      const d1 = await pixDiff(now.b, before.b);
+      ok('without the map the page is exactly as it was before this change, pixel for pixel (1440×900)', d1.n === 0, JSON.stringify(d1));
+      const nowP = await shotOf({ module: false, viewport: { width: 390, height: 844 }, mobile: true });
+      const beforeP = await shotOf({ module: false, viewport: { width: 390, height: 844 }, mobile: true, path: '/before/mathis.html' });
+      const d2 = await pixDiff(nowP.b, beforeP.b);
+      ok('  and on a phone (390×844)', d2.n === 0, JSON.stringify(d2));
+      // The comparison itself: a real change on the page is caught.
+      const moved = await shotOf({ module: false, path: '/before/mathis.html', css: '#mathis-module .mathis-hello{position:relative;top:1px}' });
+      const d3 = await pixDiff(moved.b, before.b);
+      ok('  (the comparison does catch a real change: the greeting 1 px lower)', d3.n > 100, JSON.stringify(d3));
+      await cmp.close();
+    }
+  });
+  await section('an older cached widget (no setFocus) under the new page', async () => {
+    const p = await open({ widget: 'older' });
+    console.log('    (' + (S.olderWidgetReal ? 'the real m3 widget from ' + BEFORE_SHA : 'today\'s widget with its focus API removed') + ')');
+    ok('the map mounts with this login\'s divisions', (await labels(p)).includes('Turf Management') && await p.evaluate(() => document.body.classList.contains('has-map')));
+    ok('  but no division is a toggle and no scope row shows', await p.locator('.mn-node.div[aria-pressed]').count() === 0 && !(await rowShown(p)));
+    await click(p, 'Turf Management');
+    ok('  a click shows the division\'s card instead', /Your access:/.test(await cardText(p)));
+    await away(p);
+    S.answerMs = 900;
+    await p.click('#mathis-input');
+    await p.fill('#mathis-input', 'Old widget question');
+    await p.keyboard.press('Enter');
+    await p.waitForTimeout(250);
+    ok('a question still reaches the map through the log (its signal runs)', await p.evaluate(() => map._debug.state.busy === true && map.mode() === 'talk'));
+    await p.waitForFunction(() => !window.Mathis.busy(), null, { timeout: 8000 });
+    await p.waitForTimeout(200);
+    ok('  and ends when the answer has come', await p.evaluate(() => map._debug.state.busy === false));
+    ok('  the question carries no focus and is answered', !('focus' in lastPost()) && /stand-in figures/.test(await p.textContent('#mathis-log')));
+    ok('the Library drawer still opens from the map', await (async () => {
+      await p.click('#newThread'); await p.waitForTimeout(300);
+      await hover(p, 'Documents');
+      await p.locator('.mn-card.on .mn-card-act', { hasText: 'Open the Library' }).click();
+      await p.waitForTimeout(250);
+      return p.evaluate(() => document.body.classList.contains('library'));
+    })());
+    ok('no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  await section('a division page (plain mathis.js, no module slot)', async () => {
+    const p = await open({ path: '/division.html' });
+    ok('no scope row is built there', await p.locator('#mathis-focus').count() === 0);
+    ok('  and setFocus does nothing off the module page', await p.evaluate(() =>
+      window.Mathis.setFocus({ divisions: [{ key: 'turf', name: 'Turf Management' }] }) === false));
+    await p.click('#mathis-launch');
+    await p.waitForTimeout(200);
+    ok('the panel still answers there, with no focus in the question',
+      await ask(p, 'Paving question') && lastPost().division === 'paving' && !('focus' in lastPost()), JSON.stringify(lastPost()));
+    ok('no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  // ── 6. The catalogue read again; hidden tabs; the five-minute refresh ──
+  await section('a catalogue that could not be read', async () => {
+    const p = await open({ fail: { catalog: 503 } });
+    ok('the core says the divisions are unavailable; no division is drawn',
+      /divisions unavailable/.test(await p.textContent('.mn-node.core')) && await p.locator('.mn-node.div').count() === 0);
+    ok('  and there is nothing to choose: no scope row', !(await rowShown(p)));
+    S.fail = {};
+    await p.evaluate(() => { window.__setHidden(true); window.__setHidden(false); });
+    await p.waitForTimeout(1200);
+    ok('shown again, the page reads the catalogue again and the divisions appear', (await labels(p)).includes('Turf Management') && S.hits.catalog === 2, JSON.stringify(S.hits));
+    ok('  with choosing and the scope row now that the server says what narrows',
+      await rowShown(p) && await node(p, 'Turf Management').getAttribute('aria-pressed') === 'false');
+    await click(p, 'Turf Management');
+    await ask(p, 'After the retry');
+    ok('  and the next question carries the focus', JSON.stringify(lastPost().focus) === '{"divisions":["turf"]}', JSON.stringify(lastPost().focus));
+    ok('"What I can read" is filled in from the new answer', /Turf Management/.test(await p.textContent('#accessBody')));
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+  await section('hidden tabs and the five-minute refresh', async () => {
+    const p = await open({ clock: true });
+    const first = S.hits.pulse;
+    ok('the figures are read once at the start', first === 1, String(first));
+    await p.evaluate(() => window.__setHidden(true));
+    await p.clock.runFor(5 * 60 * 1000 + 1000);
+    await p.waitForTimeout(200);
+    ok('a hidden tab reads no figures', S.hits.pulse === first, String(S.hits.pulse));
+    await p.evaluate(() => window.__setHidden(false));
+    await p.waitForTimeout(300);
+    ok('shown again, it reads them at once', S.hits.pulse === first + 1, String(S.hits.pulse));
+    await p.clock.runFor(5 * 60 * 1000 + 1000);
+    await p.waitForTimeout(300);
+    ok('and again every five minutes while it is in view', S.hits.pulse === first + 2, String(S.hits.pulse));
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  // ── 7. Motion, typing, the phone ────────────────────────────────────────
+  await section('reduced motion', async () => {
+    const p = await open({ reduced: true, settle: 900 });
+    ok('the map shows', (await labels(p)).includes('Turf Management'));
+    const a = await p.evaluate(() => ({ s: map.stats(), motion: document.querySelector('.mn-stage').classList.contains('mn-motion') }));
+    for (let i = 0; i < 6; i++) { await p.mouse.move(100 + i * 20, 300); await p.waitForTimeout(200); }
+    const b = await p.evaluate(() => map.stats());
+    ok('one still frame: no drift or breathing, no drawing loop, nothing drawn as the pointer moves',
+      !a.motion && !a.s.running && !b.running && b.frames === a.s.frames, JSON.stringify([a, b.frames]));
+    await click(p, 'Turf Management');
+    ok('  and choosing still works', JSON.stringify(await chips(p)) === '["Turf Management"]');
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+  await section('typing beside the map', async () => {
+    const p = await open();
+    await p.evaluate(() => {
+      window.__ev = [];
+      new PerformanceObserver(l => l.getEntries().forEach(e => window.__ev.push({ n: e.name, d: e.duration })))
+        .observe({ type: 'event', buffered: false, durationThreshold: 16 });
+    });
+    await p.click('#mathis-input');
+    const text = 'which jobs are behind on production this week';
+    await p.keyboard.type(text, { delay: 40 });
+    const typingHeld = await p.evaluate(() => document.querySelector('.mn-stage').classList.contains('mn-typing'));
+    await p.waitForTimeout(200);
+    const ev = await p.evaluate(() => window.__ev.filter(e => /key|input/.test(e.n)).map(e => e.d).sort((a, b) => a - b));
+    ok('every character arrives', await p.inputValue('#mathis-input') === text);
+    ok('the map holds still while someone types', typingHeld);
+    ok('no key or input event takes longer than 200 ms', !ev.length || ev[ev.length - 1] <= 200, JSON.stringify(ev.slice(-5)));
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+  await section('typing on a phone until the prompt wraps', async () => {
+    const p = await open({ viewport: { width: 390, height: 844 }, mobile: true, settle: 1200 });
+    await p.click('#mathis-input');
+    await p.waitForTimeout(400);
+    const h0 = await p.evaluate(() => document.getElementById('mathis-input').offsetHeight);
+    const r0 = await p.evaluate(() => map.stats().renders);
+    await p.keyboard.type('which turf jobs are behind on production against the bid this week', { delay: 30 });
+    await p.waitForTimeout(300);
+    const h1 = await p.evaluate(() => document.getElementById('mathis-input').offsetHeight);
+    const r1 = await p.evaluate(() => map.stats().renders);
+    ok('the prompt grew by a line', h1 > h0, h0 + ' → ' + h1);
+    ok('  and the map drew no new scene while the typing went on', r1 === r0, r0 + ' → ' + r1);
+    await p.waitForTimeout(3200);
+    const after = await p.evaluate(() => {
+      const foot = document.querySelector('#mathis-module .mathis-foot').getBoundingClientRect();
+      const S = map._debug.state;
+      return { renders: map.stats().renders, footTop: Math.round(foot.top), planFoot: S.plan && S.plan.R ? Math.round(S.plan.R.footTop) : null };
+    });
+    ok('once it stops, the map lays itself out round the taller prompt', after.renders > r1 || after.planFoot === after.footTop, JSON.stringify(after));
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+  await section('a phone, 390×844', async () => {
+    const p = await open({ viewport: { width: 390, height: 844 }, mobile: true, settle: 900 });
+    ok('the map shows this login\'s divisions on a phone', (await labels(p)).length >= 4, JSON.stringify(await labels(p)));
+    const turf = node(p, 'Turf');
+    if (await turf.count()) {
+      await turf.tap();
+      await p.waitForTimeout(400);
+      ok('a tap shows the division\'s card without choosing it', /Your access:/.test(await p.textContent('.mn-card')) && (await chips(p)).length === 0);
+      const askOnly = p.locator('.mn-card .mn-card-act', { hasText: 'Ask only about' });
+      await askOnly.tap();
+      await p.waitForTimeout(300);
+      ok('  its "Ask only about" chooses it', JSON.stringify(await chips(p)) === '["Turf"]', JSON.stringify(await chips(p)));
+      const done = p.locator('.mn-sheet-head button');
+      if (await done.isVisible()) { await done.tap(); await p.waitForTimeout(300); }
+      await ask(p, 'On a phone');
+      ok('  and the question carries it', JSON.stringify(lastPost().focus) === '{"divisions":["turf"]}', JSON.stringify(lastPost().focus));
+    } else ok('Turf is on the phone map', false, JSON.stringify(await labels(p)));
+    ok('no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  // ── 8. Found by the verifier (verify-page, 2026-12-16) ─────────────────
+  await section('resizing leaves no earlier picture in the page', async () => {
+    // REGRESSION: show() kept one removal timer for every old picture, so a
+    // second picture within the fade dropped the first one's removal, and
+    // that canvas stayed in the page with all its pixels, hidden under the
+    // new one (81 MB after twelve resizes on a 2x screen).
+    const p = await open({ settle: 900 });
+    for (let i = 0; i < 8; i++) {
+      await p.setViewportSize(i % 2 ? { width: 1440, height: 900 } : { width: 1280, height: 800 });
+      await p.waitForTimeout(i % 3 === 2 ? 300 : 900);
+    }
+    for (let i = 0; i < 2; i++) { await ask(p, 'After resizing ' + i); await p.click('#newThread'); await p.waitForTimeout(300); }
+    await p.waitForTimeout(1500);
+    const r = await p.evaluate(() => {
+      const S = map._debug.state;
+      const cv = [...document.querySelectorAll('canvas.mn-base')];
+      const kept = new Set(Object.keys(S.scenes).map(k => S.scenes[k].cv));
+      const left = cv.filter(c => !(S.base && c === S.base.cv));
+      return { inPage: cv.length, shown: cv.length - left.length, leftMB: Math.round(left.reduce((n, c) => n + c.width * c.height * 4, 0) / 1048576),
+        leftKept: left.filter(c => kept.has(c)).length };
+    });
+    ok('after eight resizes and two questions, the only picture in the page is the one shown', r.inPage === 1 && r.shown === 1, JSON.stringify(r));
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  await section('the keyboard in the sheet (900×700, a compact map)', async () => {
+    // REGRESSION: choosing in the sheet redrew the row by the prompt, which
+    // replaced the Change button the sheet had opened from, so closing it
+    // dropped the keyboard focus on <body>.
+    const p = await open({ viewport: { width: 900, height: 700 }, settle: 1000 });
+    const active = () => p.evaluate(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body) return 'BODY';
+      return (a.classList.contains('mathis-scope') ? 'Change' : (a.className || a.tagName)) + (a.isConnected ? '' : ' (gone)');
+    });
+    const choose = async name => {
+      await p.focus('#mathis-focus .mathis-scope');
+      await p.keyboard.press('Enter');
+      await p.waitForTimeout(400);
+      let at = '';
+      for (let i = 0; i < 16 && at !== name; i++) {
+        await p.keyboard.press('ArrowRight');
+        await p.waitForTimeout(60);
+        at = await p.evaluate(() => { const a = document.activeElement; const l = a && a.querySelector && a.querySelector('.mn-label span'); return l ? l.textContent : ''; });
+      }
+      if (at !== name) await node(p, name).focus();
+      await p.waitForTimeout(200);
+      const act = p.locator('.mn-card .mn-card-act', { hasText: 'Ask only about ' + name });
+      await act.focus();
+      await p.keyboard.press('Enter');
+      await p.waitForTimeout(300);
+    };
+    ok('Change opens the sheet', await (async () => { await p.focus('#mathis-focus .mathis-scope'); await p.keyboard.press('Enter'); await p.waitForTimeout(400);
+      const open1 = await p.evaluate(() => map._debug.state.sheet === true); await p.keyboard.press('Escape'); await p.waitForTimeout(300); return open1; })());
+    ok('  and Escape with nothing chosen gives the focus back to Change', await active() === 'Change', await active());
+    await choose('Paving');
+    ok('"Ask only about Paving" from the keyboard chooses it', JSON.stringify(await chips(p)) === '["Paving"]', JSON.stringify(await chips(p)));
+    await p.keyboard.press('Escape');
+    await p.waitForTimeout(300);
+    ok('  and Escape gives the focus back to Change, not to the page', await active() === 'Change', await active());
+    await choose('Kiewit Pinetree');
+    await p.focus('.mn-sheet-head button');
+    await p.keyboard.press('Enter');
+    await p.waitForTimeout(300);
+    ok('Done after a choice gives the focus back to Change too',
+      await active() === 'Change' && JSON.stringify(await chips(p)) === '["Paving","Kiewit Pinetree"]', await active() + ' ' + JSON.stringify(await chips(p)));
+    // The row is drawn afresh on a resize as well.
+    await p.focus('#mathis-focus .mathis-scope');
+    await p.setViewportSize({ width: 960, height: 720 });
+    await p.waitForTimeout(500);
+    ok('a resize while on Change keeps the focus on it', await active() === 'Change', await active());
+    await p.focus('#mathis-focus .mathis-chip:has-text("Paving") button');
+    await p.setViewportSize({ width: 900, height: 700 });
+    await p.waitForTimeout(500);
+    ok('  and on a chip\'s ×, keeps it on that chip\'s ×', await p.evaluate(() => {
+      const a = document.activeElement;
+      return Boolean(a && a.closest('.mathis-chip') && /Paving/.test(a.closest('.mathis-chip').textContent));
+    }));
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  await section('a login with nothing on the map to pick', async () => {
+    // REGRESSION: the row by the prompt showed whenever the server said what
+    // narrows at all, so a login whose divisions none narrows (Payroll and
+    // Scheduler, Executive only) with no library was offered "Change · pick
+    // a division on the map", with nothing on the map to pick.
+    for (const prof of ['payonly', 'execonly']) {
+      const p = await open({ profile: prof, fail: { library: 403 }, hint: '0' });
+      ok(prof + ', no library: no row offering a choice by the prompt', !(await rowShown(p)), await p.textContent('#mathis-focus'));
+      ok('  and nothing on the map is a toggle', await p.locator('.mn-node:not([hidden])[aria-pressed]').count() === 0);
+      ok('  its divisions are still drawn', (await labels(p)).length >= 2, JSON.stringify(await labels(p)));
+      ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
+      await close(p);
+    }
+    const q = await open({ profile: 'payonly', hint: '0' });
+    const t = await q.textContent('#mathis-focus');
+    ok('with a library, the row offers what can be picked (Documents)', await rowShown(q) && /Asking about\s*Everything\s*Change/.test(t), t);
+    ok('  and never says to pick a division', !/pick a division|tap a neuron/.test(t), t);
+    await click(q, 'Documents');
+    ok('  Documents is the choice', JSON.stringify(await chips(q)) === '["Documents"]', JSON.stringify(await chips(q)));
+    await close(q);
+    const a = await open({ hint: '0' });
+    ok('a login with divisions to pick still gets the first-visit hint', /pick a division on the map/.test(await a.textContent('#mathis-focus')), await a.textContent('#mathis-focus'));
+    await close(a);
+  });
+
+  await section('a slow map file', async () => {
+    // REGRESSION: a deferred map ahead of the widget held the whole console
+    // until all of it had come (6 s late: the prompt after 6.4 s).
+    const p = await open({ neuronsDelay: 3000, noWait: true });
+    await p.waitForFunction(() => window.Mathis && document.querySelector('#mathis-module .mathis-hello .mathis-sug'), null, { timeout: 9000 });
+    const readyAt = await p.evaluate(() => Math.round(performance.now()));
+    ok('the console and its starting questions are there long before a map file 3 s late', readyAt < 1800, readyAt + ' ms');
+    ok('  with no map yet', await p.locator('.mn-stage').count() === 0);
+    await p.waitForSelector('.mn-layer.mn-ready', { timeout: 9000 });
+    await p.waitForTimeout(500);
+    ok('once it comes, the map mounts with this login\'s divisions and the row by the prompt',
+      (await labels(p)).includes('Turf Management') && await rowShown(p), JSON.stringify(await labels(p)));
+    await click(p, 'Turf Management');
+    await ask(p, 'After a slow map');
+    ok('  and choosing narrows the next question', JSON.stringify(lastPost().focus) === '{"divisions":["turf"]}', JSON.stringify(lastPost().focus));
+    ok('  one map only', await p.locator('.mn-stage').count() === 1);
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+    const q = await open({ catalogDelay: 1500, noWait: true });
+    await q.waitForSelector('.mn-layer.mn-ready', { timeout: 9000 });
+    await q.waitForTimeout(500);
+    ok('a map file here before the catalogue mounts once the catalogue answers, once',
+      (await labels(q)).includes('Turf Management') && await q.locator('.mn-stage').count() === 1 && await rowShown(q), JSON.stringify(await labels(q)));
+    ok('no page errors', q.errors.length === 0, q.errors.join(' | '));
+    await close(q);
+  });
+
+  await section('a figure on a card and a half-written question', async () => {
+    // REGRESSION: a figure's question replaced whatever was in the prompt,
+    // and Ctrl+Z could not bring a half-written question back.
+    const p = await open();
+    const tileOf = async (name, label) => { await hover(p, name); return p.locator('.mn-card.on button.mn-fig', { hasText: label }); };
+    await (await tileOf('Turf Management', 'Jobs trending over budget')).click();
+    await p.waitForTimeout(200);
+    ok('an empty prompt takes the figure\'s question', await p.inputValue('#mathis-input') === 'Which Turf Management jobs are trending over budget?', await p.inputValue('#mathis-input'));
+    ok('  and the question is narrowed to its division', JSON.stringify(await chips(p)) === '["Turf Management"]');
+    await (await tileOf('Paving', 'Active jobs')).click();
+    await p.waitForTimeout(200);
+    ok('another figure replaces a question a figure put there, untouched', await p.inputValue('#mathis-input') === 'List the active Paving jobs.', await p.inputValue('#mathis-input'));
+    await click(p, 'Everything');
+    const draft = 'my half-written question about crew sizes on the';
+    await p.fill('#mathis-input', '');
+    await p.click('#mathis-input');
+    await p.keyboard.type(draft);
+    await p.waitForTimeout(2700);       // past the map's typing hold
+    await (await tileOf('Turf Management', 'Jobs trending over budget')).click();
+    await p.waitForTimeout(200);
+    ok('a half-written question of the person\'s own is kept as it is', await p.inputValue('#mathis-input') === draft, await p.inputValue('#mathis-input'));
+    ok('  the click still narrows it to the division', JSON.stringify(await chips(p)) === '["Turf Management"]', JSON.stringify(await chips(p)));
+    ok('  and the prompt has the focus', await p.evaluate(() => document.activeElement && document.activeElement.id === 'mathis-input'));
+    await p.fill('#mathis-input', 'Which Turf Management jobs are trending over budget? and why');
+    await (await tileOf('Paving', 'Active jobs')).click();
+    await p.waitForTimeout(200);
+    ok('a figure\'s question the person went on to edit is theirs: kept too',
+      await p.inputValue('#mathis-input') === 'Which Turf Management jobs are trending over budget? and why', await p.inputValue('#mathis-input'));
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  await section('printing a conversation', async () => {
+    // REGRESSION: the print rule hid the prompt and the answer actions but
+    // not the row by the prompt, so a printed conversation ended with
+    // "Asking about Turf Management × Change".
+    const p = await open();
+    await click(p, 'Turf Management');
+    await ask(p, 'Something to print');
+    await p.emulateMedia({ media: 'print' });
+    const r = await p.evaluate(() => ({
+      row: getComputedStyle(document.getElementById('mathis-focus')).display,
+      foot: getComputedStyle(document.querySelector('#mathis-module .mathis-foot')).display,
+      map: getComputedStyle(document.querySelector('.mn-stage')).display,
+      log: getComputedStyle(document.getElementById('mathis-log')).display,
+    }));
+    ok('the row by the prompt is not printed', r.row === 'none', JSON.stringify(r));
+    ok('  nor the prompt or the map, while the conversation is', r.foot === 'none' && r.map === 'none' && r.log !== 'none', JSON.stringify(r));
+    await p.emulateMedia({ media: 'screen' });
+    ok('  and on screen the row is back', await rowShown(p));
+    await close(p);
+  });
+
+  await section('motion: the map\'s own loop, never an endless CSS animation', async () => {
+    // REGRESSION: the drift (the whole full-screen picture moved ±2 px over
+    // 46 s) and every glow's breathing were endless CSS animations, so the
+    // compositor redrew the whole screen at every frame while the map was
+    // awake or answering: 87-96% of a core where it composites in software
+    // (a blocklisted GPU, a VM, a remote desktop), against the 15 frames a
+    // second the map draws. Both are now set on the loop's own frames.
+    const p = await open({ settle: 900 });
+    const endless = () => p.evaluate(() => document.getAnimations().filter(a => {
+      const t = a.effect && a.effect.getTiming ? a.effect.getTiming() : {};
+      return a.playState === 'running' && t.iterations === Infinity;
+    }).map(a => a.animationName || a.id || 'animation'));
+    const light = () => p.evaluate(() => [...document.querySelectorAll('.mn-glow:not(.core)>i')].map(i => getComputedStyle(i).opacity).join(','));
+    const drift = () => p.evaluate(() => getComputedStyle(document.querySelector('.mn-drifter')).transform);
+    await p.mouse.move(700, 450);
+    await p.waitForTimeout(300);
+    const e0 = await endless();
+    ok('awake on the empty console, no endless animation runs', e0.length === 0, JSON.stringify(e0));
+    const l0 = await light(), d0 = await drift();
+    for (let i = 0; i < 6; i++) { await p.mouse.move(700 + i * 7, 450); await p.waitForTimeout(400); }
+    const l1 = await light(), d1 = await drift();
+    ok('  yet the glows still breathe', l0 !== '' && l0 !== l1, l0.slice(0, 60) + ' | ' + l1.slice(0, 60));
+    ok('  and the picture still drifts', d0 !== d1 && d1 !== 'none', d0 + ' → ' + d1);
+    ok('  within the design\'s ±2 px', await p.evaluate(() => { const m = new DOMMatrix(getComputedStyle(document.querySelector('.mn-drifter')).transform); return Math.abs(m.e) <= 2.01 && Math.abs(m.f) <= 2.01; }));
+    await p.click('#mathis-input');
+    await p.keyboard.type('held', { delay: 60 });
+    const t0 = await light();
+    await p.keyboard.type(' still', { delay: 200 });
+    ok('typing holds the glows where they are', await light() === t0);
+    await p.fill('#mathis-input', '');
+    S.answerMs = 1600;
+    await p.fill('#mathis-input', 'While it answers');
+    await p.keyboard.press('Enter');
+    await p.waitForTimeout(500);
+    const e1 = await endless();
+    const c0 = await p.evaluate(() => getComputedStyle(document.querySelector('.mn-glow.core>i')).opacity);
+    await p.waitForTimeout(400);
+    const c1 = await p.evaluate(() => getComputedStyle(document.querySelector('.mn-glow.core>i')).opacity);
+    ok('while an answer arrives, no endless animation either', e1.length === 0, JSON.stringify(e1));
+    ok('  and the core still pulses', c0 !== c1, c0 + ' → ' + c1);
+    await p.waitForFunction(() => !window.Mathis.busy(), null, { timeout: 8000 });
+    await p.waitForTimeout(400);
+    ok('  then rests', await p.evaluate(() => getComputedStyle(document.querySelector('.mn-glow.core>i')).opacity) === '1');
+    ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  await browser.close();
+  server.close();
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}

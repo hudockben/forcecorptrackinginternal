@@ -258,6 +258,26 @@
     '.mathis-sug:last-child{border-bottom:1px solid var(--border,#2a2a35)}',
     '.mathis-sug:hover,.mathis-sug:focus-visible{color:var(--text,#e0e0e0);outline:none}',
     '@media(prefers-reduced-motion:reduce){.mathis-embed .mathis-acts{transition:none}}',
+    // What the next question is about, right by the prompt because it travels
+    // with what is typed there. One line that never wraps (it scrolls), and
+    // its height is held from the start so nothing jumps when it changes.
+    '.mathis-focus{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;min-height:32px;padding:0 max(20px,calc((100% - 760px)/2)) 2px;',
+    'font-size:12px;color:var(--muted,#8b8b9a);white-space:nowrap;overflow-x:auto;scrollbar-width:none}',
+    '.mathis-focus::-webkit-scrollbar{display:none}',
+    '.mathis-focus[hidden]{display:none}',
+    '.mathis-focus .lbl,.mathis-focus .hint{flex:0 0 auto}',
+    '.mathis-focus .hint{color:#6f6f80}',
+    '.mathis-chip{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;min-height:26px;padding:0 1px 0 9px;border-radius:999px;',
+    'background:var(--surface2,#1a1a26);border:1px solid var(--border,#2a2a35);color:var(--text,#e0e0e0)}',
+    '.mathis-chip.all{padding:0 10px}',
+    '.mathis-chip i{width:7px;height:7px;border-radius:50%;flex:0 0 auto}',
+    '.mathis-chip button{min-width:24px;min-height:24px;background:none;border:none;color:var(--muted,#8b8b9a);font:15px/1 system-ui;cursor:pointer;padding:0;border-radius:999px}',
+    '.mathis-chip button:hover,.mathis-chip button:focus-visible{color:var(--text,#e0e0e0);background:rgba(255,255,255,.08);outline:2px solid transparent}',
+    '.mathis-scope{flex:0 0 auto;min-height:26px;padding:0 8px;background:none;border:1px solid transparent;border-radius:8px;color:var(--muted,#8b8b9a);',
+    'font:12px system-ui,-apple-system,sans-serif;text-decoration:underline;text-underline-offset:3px;cursor:pointer}',
+    '.mathis-scope:hover,.mathis-scope:focus-visible{color:var(--text,#e0e0e0);background:rgba(255,255,255,.05);outline:2px solid transparent}',
+    '@media(pointer:coarse){.mathis-chip button{min-width:32px;min-height:32px}.mathis-scope{min-height:32px}}',
+    '@media(forced-colors:active){.mathis-chip button:focus-visible,.mathis-scope:focus-visible{outline:2px solid CanvasText}}',
     // A query result: a caption, the table, and what it does not include.
     '.mathis-q-cap{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12px}',
     '.mathis-q-cap b{font-weight:600}',
@@ -320,7 +340,8 @@
     // overlays — the nudge came out as an empty card over the report's rows.
     // The module page IS the panel, so there it prints.
     '@media print{#mathis-launch,#mathis-nudge,#mathis-panel:not(.mathis-embed){display:none!important}',
-    '.mathis-embed .mathis-foot,.mathis-embed .mathis-acts{display:none}}'
+    // Nor the controls by the prompt: the scope row ("Asking about … Change").
+    '.mathis-embed .mathis-foot,.mathis-embed .mathis-acts,.mathis-embed .mathis-focus{display:none}}'
   ].join('');
 
   var log, input, sendBtn, panel, whereEl, attachEl, clipBtn, fileIn;
@@ -342,6 +363,10 @@
   var attachState = { items: [], uploading: false, line: '', lineErr: false };
   /* The ids going with the question being asked (both of its tries). */
   var turnAttach = [];
+  /* What that question is about (focusBody(), both of its tries): read once
+   * when it is sent, so a choice made on the map while it is being answered
+   * changes the NEXT question, never the second try of this one. */
+  var turnFocus;
   /* The largest file the library takes. Its own figure (limits.maxBytes, from
    * the probe) wins; this mirrors MAX_BYTES in api/lib/mathis-library.js for
    * a file chosen before the probe has answered. The server checks again. */
@@ -689,6 +714,7 @@
       '<button class="mathis-x" type="button" aria-label="Close">&times;</button></div>' +
       '<div class="mathis-log" id="mathis-log"></div>' +
       '<div class="mathis-attach" id="mathis-attach" hidden></div>' +
+      (host ? '<div class="mathis-focus" id="mathis-focus" role="group" aria-label="What your next question is about" hidden></div>' : '') +
       '<div class="mathis-foot">' +
       // A file chosen here goes to the library — private to this login — and
       // then with the next question. Not on a page about the person's own
@@ -805,6 +831,51 @@
         input.focus();
         return true;
       },
+      /* The module page's map, told what happens here: a chip's × by the
+       * prompt (onFocus), a question going out with what it is about (onAsk),
+       * an answer's figures arriving (onFigures), and "Change" by the prompt
+       * (onOpenScope). A page without a map leaves them null. */
+      onFocus: null,
+      onAsk: null,
+      onFigures: null,
+      onOpenScope: null,
+      /* What the next questions are about. Divisions are {key, name, short,
+       * color} from the page's catalogue; anything else is dropped. The first
+       * call also shows the row (the page has a map); null hides it again
+       * (a login with nothing to choose). o.hint === false: no first-visit
+       * hint ("pick a division"), for a login whose divisions none narrows.
+       * True when applied. Allowed mid-answer: it changes the NEXT request. */
+      setFocus: function (f, o) {
+        if (!state.embedded) return false;
+        if (f === null) { focus.divisions = []; focus.library = false; focus.shown = false; drawFocus(); return true; }
+        var seen = Object.create(null);
+        focus.divisions = (f && Array.isArray(f.divisions) ? f.divisions : []).filter(function (d) {
+          if (!d || typeof d.key !== 'string' || !/^[a-z_]{2,32}$/.test(d.key) || seen[d.key]) return false;
+          seen[d.key] = true;
+          return true;
+        }).slice(0, FOCUS_MAX).map(function (d) {
+          var name = String(d.name || d.key).slice(0, 60);
+          return { key: d.key, name: name, short: String(d.short || name).slice(0, 24), color: String(d.color || '') };
+        });
+        focus.library = Boolean(f && f.library);
+        var noHint = Boolean(o && o.hint === false);
+        if (!focus.shown) {
+          focus.shown = true;
+          focus.hint = !noHint && focusHintOnce();
+          if (!focus.onResize) {
+            focus.onResize = function () { clearTimeout(focus.t); focus.t = setTimeout(drawFocus, 150); };
+            window.addEventListener('resize', focus.onResize);
+          }
+        }
+        if (noHint) focus.hint = false;
+        if (focus.divisions.length || focus.library) {
+          focus.hint = false;
+          try { localStorage.setItem(HINT_KEY, 'done'); } catch (e) {}
+        }
+        drawFocus();
+        return true;
+      },
+      getFocus: function () { return focusCopy(); },
       /* The page deleted conversation `id`. It is never remembered again —
        * not even by an answer still arriving, whose done frame carries it —
        * and if it is the open one the panel lets go of it at once, even
@@ -1010,6 +1081,117 @@
     add('it', 'Ask me about ' + divisionName(d) +
               (SUBJECTS[d] ? ' — ' + SUBJECTS[d] + '.' : ' — I answer from this division\'s own figures.') +
               ' I answer from this division\'s own figures, at your access level, and say so when something is not tracked or not open to you.');
+  }
+
+  /* What the next questions are about, chosen on the page's map: divisions
+   * (keys and names as the catalogue gave them) and the library. A selector
+   * sent with each question, never a permission — the server re-reads this
+   * login's levels and drops a division it does not hold. */
+  var FOCUS_MAX = 3;
+  var HINT_KEY = 'fct_mathis_scope_hint';
+  var focus = { divisions: [], library: false, shown: false, hint: false };
+  function focusBody() {
+    if (!state.embedded) return undefined;
+    var f = {};
+    if (focus.divisions.length) f.divisions = focus.divisions.map(function (d) { return d.key; });
+    if (focus.library) f.library = true;
+    return (f.divisions || f.library) ? f : undefined;
+  }
+  function focusCopy() {
+    return { divisions: focus.divisions.map(function (d) { return { key: d.key, name: d.name, short: d.short, color: d.color }; }), library: focus.library };
+  }
+  function drawFocus() {
+    var row = panel && panel.querySelector('#mathis-focus');
+    if (!row) return;
+    // The row is drawn afresh, which would drop the keyboard focus of
+    // whoever is on one of its buttons (a resize redraws it; so does a choice
+    // made in the map's sheet, opened from Change). Change is kept as one
+    // element, and the focus is put back on the same button once drawn.
+    var had = document.activeElement && row.contains(document.activeElement) ? document.activeElement : null;
+    var hadKey = had ? (had === focus.change ? 'change' : had.getAttribute('data-k')) : null;
+    row.textContent = '';
+    row.hidden = !focus.shown;
+    var narrow = window.innerWidth < 600;
+    var items = focus.divisions.slice();
+    if (focus.library) items.unshift({ key: '', name: 'Documents', short: 'Docs', color: '#f3dfb8', library: true });
+    var names = items.map(function (d) { return d.name; }).join(', ');
+    var n = focus.divisions.length;
+    input.placeholder = !items.length
+      ? (isWholeCompany() ? 'Ask anything — jobs, production, crews, equipment…' : 'Ask about this division…')
+      : (!narrow && names.length <= 44) || items.length === 1 ? 'Ask about ' + (narrow ? items[0].short : names) + '…'
+      : n >= 2 ? 'Ask about these ' + n + ' divisions' + (focus.library ? ' and your documents' : '') + '…'
+      : 'Ask about ' + items.map(function (d) { return d.short; }).join(', ') + '…';
+    if (!focus.shown) { if (hadKey && input) input.focus(); return; }
+    // On a phone with chips the row's own label gives way, so Change stays
+    // in view; the group keeps its name for a screen reader.
+    if (!(narrow && items.length)) {
+      var lbl = document.createElement('span');
+      lbl.className = 'lbl';
+      lbl.textContent = 'Asking about';
+      row.appendChild(lbl);
+    }
+    if (!items.length) {
+      var all = document.createElement('span');
+      all.className = 'mathis-chip all';
+      all.textContent = 'Everything';
+      row.appendChild(all);
+    }
+    items.forEach(function (d) {
+      var chip = document.createElement('span');
+      chip.className = 'mathis-chip';
+      var dot = document.createElement('i');
+      if (/^#[0-9a-f]{6}$/i.test(d.color || '')) dot.style.background = d.color;
+      chip.appendChild(dot);
+      chip.appendChild(document.createTextNode(narrow ? d.short : d.name));     // a name: text, never markup
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.setAttribute('data-k', d.library ? ':library' : d.key);
+      x.textContent = '\u00d7';
+      x.setAttribute('aria-label', d.library ? 'Stop searching your documents first' : 'Stop asking only about ' + d.name);
+      x.onclick = function () {
+        if (d.library) focus.library = false;
+        else focus.divisions = focus.divisions.filter(function (o) { return o.key !== d.key; });
+        drawFocus();
+        input.focus();
+        if (api && typeof api.onFocus === 'function') { try { api.onFocus(focusCopy()); } catch (e) {} }
+      };
+      chip.appendChild(x);
+      row.appendChild(chip);
+    });
+    if (api && typeof api.onOpenScope === 'function') {
+      var ch = focus.change;
+      if (!ch) {
+        ch = focus.change = document.createElement('button');
+        ch.type = 'button';
+        ch.className = 'mathis-scope';
+        ch.textContent = 'Change';
+        ch.setAttribute('aria-label', 'Change what your questions are about');
+        ch.onclick = function () { try { api.onOpenScope(); } catch (e) {} };
+      }
+      row.appendChild(ch);
+    }
+    // The first few visits, until a focus has ever been chosen: say what it is for.
+    if (focus.hint && !items.length) {
+      var hint = document.createElement('span');
+      hint.className = 'hint';
+      hint.textContent = narrow ? '· tap a neuron' : '· pick a division on the map to narrow your question';
+      row.appendChild(hint);
+    }
+    if (hadKey) {
+      var back = hadKey === 'change' ? focus.change : row.querySelector('[data-k="' + hadKey.replace(/[^a-z_:]/g, '') + '"]');
+      back = (back && row.contains(back)) ? back : (focus.change && row.contains(focus.change) ? focus.change : input);
+      if (back && back !== document.activeElement) { try { back.focus(); } catch (e) {} }
+    }
+  }
+  function focusHintOnce() {
+    try {
+      var v = localStorage.getItem(HINT_KEY);
+      if (v === 'done') return false;
+      var k = Number(v) || 0;
+      if (k >= 3) return false;
+      localStorage.setItem(HINT_KEY, String(k + 1));
+      return true;
+    } catch (e) { return false; }
   }
 
   /* The module page's empty conversation. The starting questions are the
@@ -1238,6 +1420,7 @@
   /* Built from the server's digest, never from the reply text. */
   function renderFigures(digest) {
     if (!digest) return;
+    if (api && typeof api.onFigures === 'function') { try { api.onFigures(digest); } catch (e) {} }
     turn.digests.push(digest);
     var by = {
       jobs:         renderJobs,
@@ -2374,6 +2557,7 @@
     // sentence, so nothing is ever left out without a word.
     var atts = attachState.items.slice();
     turnAttach = atts.map(function (it) { return it.id; });
+    turnFocus = focusBody();
     if (atts.length) {
       var note = document.createElement('div');
       note.className = 'mathis-attached';
@@ -2390,6 +2574,7 @@
     status.classList.add('mathis-note');
     var shown = { any: false };
     turn = { asked: q, answer: '', digests: [] };
+    if (api && typeof api.onAsk === 'function') { try { api.onAsk(q, focusCopy()); } catch (e) {} }
 
     ask(q, status, shown, true)
       .catch(function (err) {
@@ -2476,7 +2661,9 @@
       division: division() || undefined,
       threadId: state.threadId,
       pageContext: pageContext(),
-      renders: RENDERS
+      renders: RENDERS,
+      // Absent (undefined, so not sent) unless the module page's map narrowed it.
+      focus: turnFocus
     };
     // Only when there are some, so an ordinary question is unchanged.
     if (turnAttach.length) o.attachments = turnAttach.slice();

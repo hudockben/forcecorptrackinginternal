@@ -73,6 +73,13 @@
     .btn:hover, .btn:focus-visible { color: var(--text); background: var(--surface); outline: none; }
 
     #mathis-module { flex: 1 1 auto; min-height: 0; }
+    /* Over the neuron map (mathis-neurons.js), which is fixed behind
+       everything at z-index 0. Only once a map is mounted: without one the
+       page lays out exactly as it always has. */
+    body.has-map .bar, body.has-map #mathis-module { position: relative; z-index: 1; }
+    /* On a narrow screen with room for a ring of neurons above the greeting,
+       the greeting sits at the foot of the column, under it. */
+    body.mn-has-ring #mathis-module .mathis-hello { margin: auto 0 0; padding-top: 8px; }
 
     /* ── History drawer ── */
     .scrim {
@@ -198,8 +205,16 @@
   <!-- Versioned, unlike the division pages' copy: every division page caches
        plain mathis.js for minutes after a deploy, and an older copy run here
        builds a floating launcher instead of this page's module. Bump v when
-       this page needs something newer of the widget. -->
-  <script src="mathis.js?v=m3" defer></script>
+       this page needs something newer of the widget (m4: the scope row by the
+       prompt and the focus sent with each question). -->
+  <script src="mathis.js?v=m4" defer></script>
+  <!-- The neuron map, async: the console never waits for it (a deferred map
+       ahead of the widget held the prompt back until all of it had arrived).
+       It only defines window.MathisNeurons; the page mounts it once both it
+       and the catalogue are in, whichever comes second. Without it (or with
+       an error in it) the console is exactly as it was. Bump n with every
+       change. -->
+  <script src="mathis-neurons.js?v=n2" async id="mathis-neurons"></script>
 </head>
 <body>
 
@@ -262,7 +277,11 @@
         headers: { Authorization: 'Bearer ' + (localStorage.getItem('fct_token') || '') },
       }, opts || {})).then(r => r.json().catch(() => ({})).then(j => {
         if (r.status === 401) { window.location.replace('index.html'); throw new Error('signed out'); }
-        if (!r.ok) throw new Error((j && j.error) || 'Request failed');
+        if (!r.ok) {
+          const err = new Error((j && j.error) || 'Request failed');
+          err.status = r.status;
+          throw err;
+        }
         return j;
       }));
     }
@@ -365,6 +384,7 @@
       failed.textContent = threadsRead !== 'failed' ? ''
         : threads.length ? 'Could not read your conversations just now, so this list may be out of date.'
         : 'Could not read your conversations just now.';
+      if (threadsRead) toMap(m => m.setThreads(threads, threadsRead === 'failed' ? { unreadable: true } : undefined));
     }
 
     function loadThreads() {
@@ -402,6 +422,229 @@
     // arriving: the panel cannot be cleared under a stream, so the fresh
     // conversation starts as soon as that answer has finished (M.onTurn).
     let freshAfterTurn = false;
+
+    // ── The neuron map ──
+    // A background behind the console (mathis-neurons.js): Mathis at the
+    // core, the library, earlier conversations, and one neuron per division
+    // in this login's catalogue — never one it does not hold. Clicking a
+    // division narrows the next question to it (the widget sends that as
+    // `focus`); the server re-reads this login's levels on every question,
+    // so a focus is a selector, never a permission. No map module, an error
+    // in it, or an older cached widget leaves the console as it was.
+    let map = null;
+    let mapCanFocus = false;
+    let catalogRetry = false;
+    let scopeOn = false;       // the row by the prompt offers a choice
+    let promptFill = '';       // the question a figure last put in the prompt
+    let mapWidget = null;      // the widget, once the catalogue has answered
+    const PULSE_EVERY = 5 * 60 * 1000;
+
+    // Every call into the map goes through here: an error in the map must
+    // never break the history list, the library or an answer around it. It
+    // is reported (thrown on its own) rather than swallowed.
+    function toMap(fn) {
+      if (!map) return;
+      try { fn(map); } catch (err) { setTimeout(() => { throw err; }); }
+    }
+
+    // Whether questions can be narrowed here: a widget that sends the focus
+    // (setFocus, m4 and later) and a server that says which divisions a focus
+    // can narrow (`narrows` in the catalogue). An older copy of either gets
+    // the map without choosing, rather than chips the answer would ignore.
+    function focusPossible(M) {
+      return typeof M.setFocus === 'function' && Boolean(catalog) && !catalog.fieldOnly
+        && Array.isArray(catalog.divisions) && catalog.divisions.some(d => d && typeof d.narrows === 'boolean');
+    }
+    // Whether anything on the map narrows a question: a division some dataset
+    // narrows, or the library (the Documents neuron) once it has answered. A
+    // login with neither (only divisions no dataset narrows, and no library)
+    // has nothing to pick, so it gets no row offering a choice.
+    function divisionsNarrow() {
+      return Boolean(catalog && Array.isArray(catalog.divisions) && catalog.divisions.some(d => d && d.narrows === true));
+    }
+    function somethingToPick() {
+      return divisionsNarrow() || libRead === 'ok' || libRead === 'failed';
+    }
+
+    // The library's searchable documents, as the drawer last read them; null
+    // when this login has no library (no Documents neuron then).
+    function mapDocuments() {
+      if (libRead === 'ok') toMap(m => m.setDocuments(libDocs.filter(d => d && d.status === 'ready')));
+      else if (libRead === 'none') toMap(m => m.setDocuments(null));
+      else if (libRead === 'failed') toMap(m => m.setDocuments(null, { unreadable: true }));
+      // The library's answer can be what makes something pickable (or not).
+      if (map && window.Mathis && scopeOn !== (mapCanFocus && somethingToPick())) showScope(window.Mathis);
+    }
+
+    // Home (the greeting) or a conversation, read from the widget's own log
+    // rather than kept in step by hand.
+    function inConversation() {
+      return !document.querySelector('#mathis-module .mathis-hello')
+        && Boolean(document.querySelector('#mathis-log .mathis-msg'));
+    }
+
+    function mountMap(M) {
+      if (!window.MathisNeurons || typeof window.MathisNeurons.mount !== 'function') return null;
+      const canFocus = focusPossible(M);
+      try {
+        const m = window.MathisNeurons.mount(document.body, {
+          mode: inConversation() ? 'talk' : 'home',
+          canFocus,
+          bar: () => document.querySelector('.bar'),
+          mark: () => document.querySelector('.bar .mark'),
+          hello: () => document.querySelector('#mathis-module .mathis-hello'),
+          foot: () => document.querySelector('#mathis-module .mathis-foot'),
+          scope: () => document.getElementById('mathis-focus'),
+          scroller: () => document.getElementById('mathis-log'),
+          onFocus: f => { if (mapCanFocus && typeof M.setFocus === 'function') M.setFocus(f); },
+          // A figure on a card fills the prompt with its question; the
+          // person still reads it and presses Ask. Only an empty prompt, or
+          // one still holding the last figure's question as it was put there:
+          // a half-written question of the person's own is never replaced
+          // (the click still narrows it to that division).
+          onPrompt: q => {
+            const input = document.getElementById('mathis-input');
+            if (!input || M.busy()) return;
+            if (!input.value.trim() || input.value === promptFill) {
+              input.value = promptFill = q;
+              input.dispatchEvent(new Event('input'));
+            }
+            input.focus();
+          },
+          onOpenThread: id => openThread(id),
+          onOpenHistory: () => setHistory(true),
+          // Documents opens the Library drawer, where the widget has one.
+          onOpenLibrary: M.library && typeof M.library.list === 'function' ? () => setLibrary(true) : null,
+          onOpenDocument: M.library && typeof M.library.list === 'function' ? () => setLibrary(true) : null,
+        });
+        mapCanFocus = canFocus;
+        document.body.classList.add('has-map');
+        return m;
+      } catch (err) {
+        setTimeout(() => { throw err; });
+        return null;
+      }
+    }
+
+    // Everything the map draws, from what the page has read: the catalogue
+    // (or that it could not be read), the conversations, the library.
+    function feedMap(M) {
+      toMap(m => m.setCatalog(catalog, catalog ? undefined : { unreadable: true }));
+      if (threadsRead) toMap(m => m.setThreads(threads, threadsRead === 'failed' ? { unreadable: true } : undefined));
+      if (!catalog || catalog.fieldOnly) return;
+      // No library asked for a field-only login. The drawer's own read hands
+      // the map its documents (drawLibrary → mapDocuments).
+      if (M.library && typeof M.library.list === 'function') loadLibrary();
+      else toMap(m => m.setDocuments(null));
+    }
+
+    // The row by the prompt: "Asking about Everything" and the chips, shown
+    // only where a question can be narrowed; hidden for a login with
+    // nothing to choose and for an older server.
+    function showScope(M) {
+      if (typeof M.setFocus !== 'function') return;
+      scopeOn = mapCanFocus && somethingToPick();
+      if (!scopeOn) { M.setFocus(null); return; }
+      const f = typeof M.getFocus === 'function' ? M.getFocus() : { divisions: [] };
+      // "Pick a division" only where a division can be picked.
+      M.setFocus(f, divisionsNarrow() ? undefined : { hint: false });
+      toMap(m => m.setFocus(f));
+    }
+
+    // The live figures on each division's card, at this login's level, read
+    // through the same data engine as a question. Read again every five
+    // minutes while the page is in view, and as soon as it is shown again. A
+    // failed read is told to the map, which says so ("could not be read",
+    // never a 0) and stops showing figures once they are too old; a server
+    // with no figures to give (an older one answers this with its list of
+    // conversations, or 404) shows none and promises none.
+    let pulseTimer = 0;
+    let pulseFor = null;      // the map a read is in flight for: one at a time each
+    function readPulse() {
+      if (!map || pulseFor === map || (catalog && catalog.fieldOnly)) return;
+      const asked = pulseFor = map;
+      moduleApi('?pulse=1').then(p => {
+        if (asked !== map) return;
+        if (p && Array.isArray(p.divisions)) toMap(m => m.setFigures(p));
+        else toMap(m => m.setFigures(null, { unavailable: true }));
+      }, err => {
+        if (asked !== map) return;
+        if (err && (err.status === 404 || err.status === 405 || err.status === 400)) toMap(m => m.setFigures(null, { unavailable: true }));
+        else toMap(m => m.setFigures(null, { unreadable: true }));
+      }).then(() => { if (pulseFor === asked) pulseFor = null; });
+    }
+    function loadPulse(M) {
+      clearTimeout(pulseTimer);
+      if (!map) return;
+      if (!document.hidden) {
+        if (catalogRetry) retryCatalog(M);
+        readPulse();
+      }
+      pulseTimer = setTimeout(() => loadPulse(M), PULSE_EVERY);
+    }
+
+    // A catalogue that could not be read is asked for again (with the
+    // figures, and when the page is shown again), not left as no divisions.
+    let catalogAsking = false;
+    function retryCatalog(M) {
+      if (catalogAsking) return;
+      catalogAsking = true;
+      moduleApi('?catalog=1').then(c => {
+        catalog = c;
+        catalogRetry = false;
+        drawAccess();
+        if (catalog && catalog.fieldOnly) document.getElementById('openLibrary').hidden = true;
+        M.suggest(startsFor(catalog), catalog && catalog.fieldOnly
+          ? 'Your login covers your own entries, so that is what I answer about here.' : '');
+        // Choosing became possible (or stopped being): the map is built
+        // again with it, since a neuron's buttons are made for one or the other.
+        if (focusPossible(M) !== mapCanFocus) {
+          toMap(m => m.destroy());
+          map = mountMap(M);
+          showScope(M);
+          readPulse();
+        }
+        feedMap(M);
+      }).catch(() => {}).then(() => { catalogAsking = false; });
+    }
+
+    // Once the catalogue has answered (or failed): the map knows which
+    // divisions are this login's, and whether a question can be narrowed.
+    function startMap(M) {
+      if (map) return;
+      map = mountMap(M);
+      if (!map) return;
+      // Read before any hook is set: an older cached widget has no onAsk of
+      // its own, and setting one here would hide that.
+      const oldWidget = !('onAsk' in M);
+      M.onFocus = f => toMap(m => m.setFocus(f));        // a chip's × by the prompt
+      M.onAsk = () => toMap(m => m.ask());
+      M.onFigures = d => toMap(m => m.figures(d));
+      M.onOpenScope = () => toMap(m => m.openScope());   // "Change" by the prompt
+      showScope(M);
+      const log = document.getElementById('mathis-log');
+      if (log && window.MutationObserver) {
+        new MutationObserver(recs => {
+          toMap(m => m.setMode(inConversation() ? 'talk' : 'home'));
+          // An older cached widget has no onAsk: a question is the person's
+          // own message appearing while an answer starts.
+          if (oldWidget && M.busy() && recs.some(r => Array.prototype.some.call(r.addedNodes,
+            n => n.nodeType === 1 && n.classList.contains('mathis-msg') && n.classList.contains('me')))) toMap(m => m.ask());
+        }).observe(log, { childList: true });
+      }
+      catalogRetry = !catalog;
+      feedMap(M);
+      readPulse();
+      pulseTimer = setTimeout(() => loadPulse(M), PULSE_EVERY);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && map) loadPulse(M); });
+    }
+    // The map's file is async: here before the catalogue has answered, that
+    // answer mounts it (startMap above); here after, its load event does.
+    const mapTag = document.getElementById('mathis-neurons');
+    if (mapTag) mapTag.addEventListener('load', () => {
+      if (!mapWidget || map) return;
+      try { startMap(mapWidget); } catch (err) { setTimeout(() => { throw err; }); }
+    });
 
     function deleteThread(id) {
       if (!confirm('Delete this conversation? This cannot be undone.')) return;
@@ -628,6 +871,7 @@
       failed.classList.toggle('err', libRead === 'failed');
       document.getElementById('libRetry').hidden = libRead !== 'failed';
       drawUpload();
+      mapDocuments();
     }
 
     function loadLibrary() {
@@ -724,6 +968,7 @@
       // After every answer. The open conversation deleted while that answer
       // was arriving gives way to a fresh one now that the panel is free.
       M.onTurn = () => {
+        toMap(m => m.done());
         if (freshAfterTurn && !M.busy()) {
           freshAfterTurn = false;
           M.newThread();
@@ -773,6 +1018,8 @@
         if (catalog && catalog.fieldOnly) document.getElementById('openLibrary').hidden = true;
         M.suggest(startsFor(catalog), catalog && catalog.fieldOnly
           ? 'Your login covers your own entries, so that is what I answer about here.' : '');
+        mapWidget = M;
+        try { startMap(M); } catch (err) { setTimeout(() => { throw err; }); }
       });
 
       // A reload carries on the conversation the panel remembers, shown as

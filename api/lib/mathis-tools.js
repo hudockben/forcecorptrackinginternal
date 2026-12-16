@@ -724,6 +724,136 @@ function stepLabelFor(scope, authz, name, input) {
   return stepLabel(name, held);
 }
 
+/* ── Focus: what the person narrowed a question to on the Mathis page ───────
+ *
+ * The neuron map on mathis.html lets a person pick up to three of their own
+ * divisions (and/or the document library) to ask about. The request carries
+ * that as `focus: { divisions: [keys], library: true }`. It is a SELECTOR,
+ * never a permission, exactly like the page's division: every key is checked
+ * against the scope re-derived from this turn's roles, and a key survives
+ * only where some dataset this login reads in that division can actually be
+ * narrowed to it. Focus can only take divisions away from a read — it never
+ * reaches anything the login could not ask about with no focus at all.
+ *
+ * Narrowing is done here, by the server, on query_data calls only: a dataset
+ * whose own divisions include a kept key gets `division in (kept keys)` put
+ * in front of the model's filters, and its digest says so (`focus`). A
+ * dataset with no division of the focus in it — or none at all (truck hauls,
+ * fuel, timesheets) — is read exactly as it would be without a focus. */
+
+const FOCUS_KEY = /^[a-z_]{2,32}$/;
+const MAX_FOCUS = 3;
+// The data engine's ceiling on one read's filters (MAX_FILTERS in
+// mathis-data/engine.js, which it does not export). The focus's own filter
+// counts against it, so focusQuery leaves the model one fewer.
+// scripts/test-mathis-neurons-server.js holds the two together.
+const ENGINE_MAX_FILTERS = 12;
+
+/**
+ * The datasets a focus on division `d` narrows for this login: those whose
+ * own divisions include d AND that this login reads in d. Empty means a
+ * focus there would filter nothing (payroll, scheduler, executive and fuel
+ * administration are in no dataset's divisions).
+ */
+function narrowingDatasets(authz, d) {
+  const out = [];
+  if (!authz || typeof d !== 'string') return out;
+  for (const ds of data.registry.values()) {
+    if (!Array.isArray(ds.divisions) || !ds.divisions.includes(d)) continue;
+    if (data.engine.reachOf(ds, authz).has(d)) out.push(ds.key);
+  }
+  return out;
+}
+
+/** True when a focus on `d` would narrow at least one read for this login. */
+function narrows(authz, d) {
+  return narrowingDatasets(authz, d).length > 0;
+}
+
+/**
+ * The focus in a request body, as kept for THIS login — or null for none.
+ *
+ *   raw       body.focus, a claim from the browser
+ *   scope     mathis-context divisionScope(authz), re-derived this turn
+ *   library   whether this request offers the library tools at all
+ *
+ * Each key must look like a division key (^[a-z_]{2,32}$); duplicates are
+ * folded and at most MAX_FOCUS are read. A key not in the scope, or with no
+ * dataset it narrows here, is dropped — never named back, since a key the
+ * login does not hold is not theirs to be told about. → { divisions, library }
+ */
+function focusFrom(raw, authz, scope, opts) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !authz) return null;
+  const asked = [];
+  for (const v of Array.isArray(raw.divisions) ? raw.divisions.slice(0, 32) : []) {
+    if (typeof v !== 'string' || !FOCUS_KEY.test(v) || asked.includes(v)) continue;
+    asked.push(v);
+    if (asked.length >= MAX_FOCUS) break;
+  }
+  const held = new Set(Array.isArray(scope) ? scope : []);
+  const divisions = asked.filter(k => held.has(k) && narrows(authz, k));
+  const library = raw.library === true && Boolean(opts && opts.library);
+  if (!divisions.length && !library) return null;
+  return { divisions, library };
+}
+
+const lcText = v => String(v == null ? '' : v).trim().toLowerCase();
+
+/**
+ * One query_data input with the focus applied. → { input, injected } where
+ * injected is the division keys the filter was put in for (empty: this
+ * dataset is not narrowed and the input is unchanged), or { error } when the
+ * model's own division filter asks only for divisions outside the focus —
+ * answered as that, never run as a read that would come back empty and be
+ * reported as none — or when the focus's filter would take the read past
+ * the engine's ceiling (the model's own division filters are folded into
+ * it, so only a read with ENGINE_MAX_FILTERS others is refused, and told
+ * how many of its own it may use).
+ */
+function focusQuery(focus, input) {
+  const i = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
+  const ds = data.registry.get(String(i.dataset || '').trim());
+  const keys = focus && Array.isArray(focus.divisions) && ds && Array.isArray(ds.divisions)
+    ? focus.divisions.filter(k => ds.divisions.includes(k)) : [];
+  if (!keys.length) return { input, injected: [] };
+  const label = k => (ds.divisionLabel ? ds.divisionLabel(k) : (HUMAN[k] || k));
+  // A division named by its key or its label, as the engine reads either.
+  const toKey = v => {
+    const s = lcText(v);
+    return ds.divisions.find(d => d === s || lcText(label(d)) === s) || s;
+  };
+  const filters = Array.isArray(i.filters) ? i.filters : [];
+  let pass = keys;
+  const kept = [];
+  for (const f of filters) {
+    const isDiv = f && typeof f === 'object' && String(f.field || '').trim() === 'division';
+    const op = isDiv ? String(f.op || 'eq').trim().toLowerCase() : '';
+    if (isDiv && ['eq', 'in', 'ne', 'not_in'].includes(op)) {
+      const vals = (Array.isArray(f.value) ? f.value : [f.value]).map(toKey);
+      pass = (op === 'eq' || op === 'in') ? pass.filter(k => vals.includes(k)) : pass.filter(k => !vals.includes(k));
+      // Folded into the one filter put in below, so the model's own choice
+      // of divisions still holds, inside the focus.
+      continue;
+    }
+    kept.push(f);
+  }
+  const names = keys.map(label);
+  const which = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  if (!pass.length) {
+    return { error: `The user narrowed this question to ${which} on the Mathis page, and this read asks only for divisions outside that, so it was not run. Answer within ${which}, or tell them to choose Everything on the map to ask about the rest. Never report it as none.` };
+  }
+  if (kept.length + 1 > ENGINE_MAX_FILTERS) {
+    // The engine would refuse it as "At most 12 filters." — of a read the
+    // model sent with 12, which it could not act on.
+    return { error: `The user narrowed this question to ${which} on the Mathis page, so this server adds a filter on division to every read of ${ds.key}, and one read takes at most ${ENGINE_MAX_FILTERS} filters in all: use at most ${ENGINE_MAX_FILTERS - 1} filters of its own (this read had ${kept.length} besides division). It was not run; ask again with fewer. Never report it as none.` };
+  }
+  return {
+    input: Object.assign({}, i, { filters: [{ field: 'division', op: 'in', value: pass }].concat(kept) }),
+    injected: pass,
+    names: pass.map(label),
+  };
+}
+
 /**
  * Run one tool call.
  *
@@ -758,6 +888,16 @@ async function runTool(c, name, input) {
     // The engine re-derives every level it uses from c.authz — the roles
     // re-read this turn — and refuses what they do not cover. The enum the
     // model was shown is a convenience, never the check.
+    // A focus (the Mathis page's map) only ever narrows: it is applied to
+    // datasets that cover a kept division, and said on the digest only where
+    // it was actually put into that read.
+    if (c.focus && Array.isArray(c.focus.divisions) && c.focus.divisions.length) {
+      const f = focusQuery(c.focus, input);
+      if (f.error) return { error: f.error };
+      const out = await data.runQuery(c, f.input || {});
+      if (out && out.digest && f.injected.length) out.digest.focus = f.names;
+      return out;
+    }
     return await data.runQuery(c, input || {});
   }
 
@@ -851,6 +991,12 @@ module.exports = {
   stepLabel,
   stepLabelFor,
   runTool,
+  // the Mathis page's focus
+  MAX_FOCUS,
+  narrowingDatasets,
+  narrows,
+  focusFrom,
+  focusQuery,
   // the document library
   LIBRARY_LIMITS,
   MAX_ATTACHMENTS,

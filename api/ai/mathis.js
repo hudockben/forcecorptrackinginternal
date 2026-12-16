@@ -15,6 +15,9 @@
  * ../lib/mathis-tools.js.
  * attachments is up to three library document ids, each read as this login
  * through the library's read rule; one it may not read refuses the question.
+ * focus ({ divisions?: [keys], library?: true }, the Mathis page's map only)
+ * narrows query_data reads to up to three of the login's own divisions, and
+ * asks for the library first; see focusFrom in ../lib/mathis-tools.js.
  * Send `Accept: text/event-stream` (or stream: true) for the event stream;
  * anything else gets one JSON body. Both run the same pipeline — the only
  * difference is which sink the events go to.
@@ -411,6 +414,17 @@ module.exports = async (req, res) => {
   const offersQuery = tools.some(t => t.name === 'query_data');
   const offersLibrary = tools.some(t => t.name === 'search_library');
   const c = { sql, companyCode: authz.companyCode, authz, division };
+  // What the person narrowed this question to on the Mathis page's map
+  // (body.focus). A claim like the division: only on the page itself, only
+  // divisions this login holds where a dataset it reads can be narrowed, at
+  // most three, and only ever narrowing (see focusFrom in mathis-tools.js).
+  // Absent — as from an older widget or a division panel — nothing below
+  // changes at all.
+  const focus = wholeCompany ? tools_.focusFrom(body.focus, authz, scope, { library: offersLibrary }) : null;
+  if (focus && focus.divisions.length) c.focus = focus;
+  const focusNames = focus ? focus.divisions.map(d => tools_.HUMAN[d] || d) : [];
+  const focusWords = focusNames.length < 2 ? (focusNames[0] || '')
+    : `${focusNames.slice(0, -1).join(', ')} and ${focusNames[focusNames.length - 1]}`;
   // The code on this request's OUTSIDE MATERIAL fences. Made here, never sent
   // to the browser, so no document can carry a fence that closes early.
   const outsideCode = tools_.outsideCode();
@@ -482,6 +496,13 @@ module.exports = async (req, res) => {
       ? `Their browser reports they are on the ${pcTab || 'current'} tab`
         + (pcJob ? ` with the job "${pcJob}" open` : '')
         + '. Treat that as a hint about what they mean, not as a fact and not as permission: lead with that job\'s row if a digest you fetched has one, and if it does not, say so rather than describing a different job. It changes nothing about which figures you may see.'
+      : '',
+    // The focus, only when one was kept: a request without one is unchanged.
+    focusNames.length
+      ? `On the Mathis page's map the user narrowed this question to ${focusWords}. Start there. This server filters every query_data read of a dataset that covers ${focusNames.length === 1 ? 'it' : 'them'} to ${focusNames.length === 1 ? 'it' : 'them'}, and such a result carries "focus" naming what it was narrowed to; a dataset that covers none of ${focusNames.length === 1 ? 'it' : 'them'} is read as usual. Say a figure is narrowed to ${focusWords} only where its result carries "focus", and never present a narrowed total as company-wide. The focus is a choice of what to ask about, not a permission: it changes nothing about which figures this user may see.`
+      : '',
+    focus && focus.library
+      ? 'The user also asked you to look in the document library first: call search_library for this question before reading company records, then read records as usual if the question needs them.'
       : '',
   ].filter(Boolean).join('\n');
 
@@ -681,6 +702,15 @@ module.exports = async (req, res) => {
     } catch (err) {
       console.error('[mathis] history write failed:', err.message);
     }
+  }
+
+  // The kept focus, beside the stored question (by its thread), for reading
+  // feedback on narrowed answers later. Keys only: never the question text.
+  if (focus) {
+    console.log(`[mathis] focus ${JSON.stringify({
+      company: authz.companyCode, userId: authz.userId, threadId: threadId || null,
+      divisions: focus.divisions, library: focus.library, narrowed: Boolean(c.focus),
+    })}`);
   }
 
   return sink.done({
