@@ -59,6 +59,11 @@ const DIVISION_LIST_KEYS = [
 
 const eqKey = s => String(s == null ? '' : s).trim().toLowerCase();
 
+/** Name the division lists as unread, into a caller's list when it gave one. */
+const noteFailed = failed => {
+  if (Array.isArray(failed) && !failed.includes('division equipment lists')) failed.push('division equipment lists');
+};
+
 // Blob lists hold either bare strings or {name, unit_cost} objects.
 function blobName(e) {
   return String((typeof e === 'string' ? e : (e && e.name)) || '').trim();
@@ -75,8 +80,13 @@ function blobCost(e) {
  * ({ id, name, unit_cost, sort_order }) plus `divisions`; a blob-only machine
  * has no row in the table, so its `id` is null and `sort_order` continues past
  * the table's.
+ *
+ * `failed`, when given, is told 'division equipment lists' when the blobs
+ * could not be read (or one holds something that is not a lists record). The
+ * pickers still get the table alone, as before; a count taken off the roster
+ * (the Scheduler digest's equipment count) must not pass that off as whole.
  */
-async function readEquipmentRoster(sql, companyCode) {
+async function readEquipmentRoster(sql, companyCode, failed) {
   const byName = new Map(); // lowercased name → row
 
   const tableRows = await sql`
@@ -111,6 +121,13 @@ async function readEquipmentRoster(sql, companyCode) {
 
     for (const [division, key] of DIVISION_LIST_KEYS) {
       const blob = byKey.get(`${companyCode}:${key}`);
+      // A record that is neither nothing nor an object could not be read —
+      // not a division with no machines. The other divisions still merge.
+      if (blob != null && (typeof blob !== 'object' || Array.isArray(blob))) {
+        console.error('[equipment] ' + key + ' is not a lists record (non-fatal)');
+        noteFailed(failed);
+        continue;
+      }
       const list = blob && Array.isArray(blob.equipment) ? blob.equipment : [];
       for (const e of list) {
         const name = blobName(e);
@@ -138,6 +155,7 @@ async function readEquipmentRoster(sql, companyCode) {
     }
   } catch (err) {
     console.error('[equipment] division list blobs read failed (non-fatal):', err.message);
+    noteFailed(failed);
   }
 
   return Array.from(byName.values());

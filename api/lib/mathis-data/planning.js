@@ -178,6 +178,9 @@ const scheduleTasks = {
   divisions: CS_DIVISIONS,
   divisionLabel,
   minTier: 'sales',
+  // The Construction Schedule tab (Turf's sales login; level 2 on Kiewit),
+  // and the Job Summary Report on the Project Dashboard (level 1 and up).
+  tabs: ['construction', 'info'],
   dateField: 'start_date',
   fields: {
     division:     { type: 'text', need: 'sales', label: 'Division' },
@@ -479,11 +482,12 @@ const CRM_DIVISIONS = Object.keys(CRM_KEYS);
 /**
  * Who sees the CRM tab: the division's sales login, level 3 and admin.
  * tracker.html and paving.html give level1 and level2 a visibleTabs set
- * without 'crm' and give sales one with it; level 3 and admin see every tab.
+ * without 'crm' and give sales one with it; level 3 and admin see every tab
+ * (mathis-context.js JOB_PAGE_TABS).
  */
 function crmTierIn(authz, division) {
   const t = engine.tierIn(authz, division);
-  return t === 'basic' ? null : t;
+  return t && ctx.tabVisible(authz, division, 'crm') ? t : null;
 }
 
 const LIST_NAMES = { people: 'contacts', companies: 'companies', opportunities: 'opportunities', fields: 'Fields list' };
@@ -518,6 +522,7 @@ const crmBase = {
   divisionLabel,
   tierIn: crmTierIn,
   minTier: 'sales',
+  tabs: ['crm'],
   // How a held division below crmTierIn is explained (engine heldBelow).
   needWords: 'the sales level, level 3 or admin (the CRM tab is hidden at level 1 and level 2)',
 };

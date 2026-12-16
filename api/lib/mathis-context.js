@@ -140,11 +140,15 @@ function resolveDivision(requested, authz) {
 /**
  * Whether this user may see what people are paid, and the hours behind it.
  *
- * Not a rule invented here. tracker.html shows employee rates in exactly one
- * place — the Manage Lists modal — and that modal hangs off the Admin
- * dropdown, which the page hides outright below level3. The Daily tab and
- * Labor Analytics, the only other views carrying per-person hours and labor
- * cost, are hidden for level1 and level2 by the same `visibleTabs` set.
+ * tracker.html shows employee rates in the Manage Lists modal, which hangs
+ * off the Admin dropdown, hidden outright below level3, and Turf's Labor
+ * Analytics is hidden for level1 and level2 by `visibleTabs`. Not every view
+ * holds that line today: Daily Tracking, opened from any level's Project
+ * Dashboard card, and the Daily Summary report show each entry's rate or
+ * labor cost, and Paving's and Kiewit's Analytics menu leaves Labor Analytics
+ * open below level 3. The owner's decision of 2026-12-16 (see JOB_PAGE_TABS)
+ * is that level 1 and 2 get no daily-entry costs, so Mathis keeps pay at
+ * level 3 and admin, tighter than those views.
  *
  * So a paving foreman cannot see what his crew earns on his own page, and an
  * assistant that answered it for him would be a permissions bypass wearing a
@@ -155,6 +159,150 @@ function resolveDivision(requested, authz) {
 function canSeePay(authz, division) {
   const level = levelFor(authz, division);
   return level === 'admin' || level === 'level3';
+}
+
+// ── What each level opens on the job pages ────────────────────────────────
+/*
+ * The owner's decision of 2026-12-16 ("Match the pages"): level 1 and level 2
+ * get what their job-page tabs show them — job info, purchase orders,
+ * Procurement, trucking, documents, and the schedule at level 2 — and NO
+ * projected cost or profit, bid budgets, unit costs or daily-entry costs.
+ * Level 3 and admin keep everything.
+ *
+ * JOB_PAGE_TABS is each job page's `perm.visibleTabs`, word for word:
+ * tracker.html (_levelHere / perm, ~5232-5262), paving.html (~4631-4657),
+ * kiewit-pinetree.html (~4451-4474), kiewit-mansio.html (~4452-4475). On
+ * top of that set, two things those pages open that visibleTabs does not
+ * list:
+ *   - 'mob-entry', Daily Entry: the phone stylesheet forces it on with
+ *     !important for every level but Turf's and Paving's sales login, which
+ *     the pages hide with an !important of their own.
+ *   - On Paving, Kiewit Pinetree and Kiewit Mansio the Analytics menu: those
+ *     pages hide only its Financials item below level 3 (and, on Paving, the
+ *     whole menu from sales), so level 1 and 2 can open Equipment
+ *     Utilization, Labor Analytics, Scale of Economy, Sub Code Performance
+ *     and Custom Reporting there. Turf hides every Analytics item that is not
+ *     in visibleTabs.
+ * Kiewit has no sales grant (api/company/users.js refuses one) and its pages
+ * read any level they do not know as level 1, so a 'sales' grant there opens
+ * level 1's tabs.
+ *
+ * Every dataset field and digest figure for these four divisions names the
+ * tab(s) whose page shows it, and is given to a level only if one of those
+ * is open to it (tabVisible). Job money — projected final cost and profit,
+ * margin, GP earned, percent complete, the bid budget and variance, unit
+ * costs, cost to date and what each daily entry cost — is tied to Cost
+ * Tracking and Financials alone, which no job page opens below level 3.
+ *
+ * Mathis is never looser than a page. Where a page today shows level 1 or 2
+ * money the owner's decision withholds, Mathis follows the decision, not the
+ * page, and is TIGHTER than it:
+ *   - every page's Project Dashboard card: Contract, Bid, Actual and a profit
+ *     badge, Total Bid Cost, the Job Summary Report (Bid Budget, GP Earned to
+ *     Date, unit costs) and Daily Tracking (each entry's rate and cost);
+ *   - every page's Daily Summary report (labor, equipment and material
+ *     dollars per entry, unit costs against the bid), open below level 3;
+ *   - level 2's Bid Items view (unit costs, budgets), reached from the card;
+ *   - Paving's and Kiewit's level 2 Home tab (contract, bid budget, cost,
+ *     projected profit, GP earned) and their open Analytics menu (Scale of
+ *     Economy, Sub Code Performance and Labor Analytics carry unit costs and
+ *     labor cost).
+ * The non-money parts of those places (a job's Construction Schedule in the
+ * Job Summary Report, machines' hours on Equipment Utilization) are followed.
+ */
+const JOB_PAGE_TABS = (() => {
+  const PAVING_KIEWIT_ANALYTICS = ['equip', 'labor', 'scale', 'subcode', 'customrpt'];
+  const kiewit = {
+    level1: ['info', 'po', 'trucking', 'docs', 'mob-entry', ...PAVING_KIEWIT_ANALYTICS],
+    level2: ['home', 'schedule', 'construction', 'info', 'po', 'trucking', 'docs', 'mob-entry', ...PAVING_KIEWIT_ANALYTICS],
+  };
+  kiewit.sales = kiewit.level1;
+  return {
+    turf: {
+      level1: ['info', 'po', 'procurement', 'trucking', 'docs', 'mob-entry'],
+      level2: ['info', 'schedule', 'po', 'procurement', 'trucking', 'docs', 'mob-entry'],
+      sales:  ['crm', 'schedule', 'construction', 'po', 'docs', 'trucking'],
+    },
+    paving: {
+      level1: ['info', 'po', 'trucking', 'docs', 'mob-entry', ...PAVING_KIEWIT_ANALYTICS],
+      level2: ['home', 'schedule', 'info', 'po', 'trucking', 'docs', 'mob-entry', ...PAVING_KIEWIT_ANALYTICS],
+      sales:  ['crm', 'schedule', 'po', 'docs', 'trucking'],
+    },
+    kiewit,
+    mansio: kiewit,
+  };
+})();
+
+// What each tab is called on the page, for a reason a user reads.
+const TAB_LABEL = {
+  home: 'Home', 'mob-entry': 'Daily Entry', cost: 'Cost Tracking', info: 'Project Dashboard',
+  schedule: 'Schedule', construction: 'Construction Schedule', po: 'Purchase Orders',
+  procurement: 'Procurement', docs: 'Documents', trucking: 'Trucking', inventory: 'Infill Inventory',
+  crm: 'CRM', financials: 'Financials', equip: 'Equipment Utilization', labor: 'Labor Analytics',
+  scale: 'Scale of Economy', subcode: 'Sub Code Performance', customrpt: 'Custom Reporting',
+  supplier: 'Suppliers (Admin)',
+};
+
+// The four job divisions by the name their page carries.
+const JOB_PAGE_NAME = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio' };
+const LEVEL_NAME = { sales: 'the sales level', level1: 'level 1', level2: 'level 2', level3: 'level 3', admin: 'admin' };
+
+const asTabList = tabs => (tabs == null ? [] : (Array.isArray(tabs) ? tabs : [tabs])).filter(Boolean);
+
+/** True for the four divisions whose job page sets the tab rule. */
+function isJobPage(division) {
+  return Object.prototype.hasOwnProperty.call(JOB_PAGE_TABS, division);
+}
+
+/**
+ * The tabs this caller's level opens on one job division's page: null for
+ * every tab (level 3, admin, a platform admin), a Set otherwise. undefined
+ * for a division with no job page — its own rules apply there.
+ */
+function jobTabsFor(authz, division) {
+  if (!isJobPage(division)) return undefined;
+  const level = levelFor(authz, division);
+  if (level === 'admin' || level === 'level3') return null;
+  const table = JOB_PAGE_TABS[division];
+  return new Set(table[level] || table.level1);
+}
+
+/**
+ * May this caller read a figure that the job page shows on `tabs` (one key or
+ * a list; any one of them open is enough) in this division?
+ *
+ * Re-derived from the roles read this turn, like everything here. False for a
+ * division they do not hold; true for one that is not a job division (no tab
+ * table: its own gate decides) and for a figure tied to no tab.
+ */
+function tabVisible(authz, division, tabs) {
+  if (!authz || !mayAskAbout(authz, division)) return false;
+  const open = jobTabsFor(authz, division);
+  if (open === undefined || open === null) return true;
+  const want = asTabList(tabs);
+  if (!want.length) return true;
+  return want.some(t => open.has(t));
+}
+
+/** "the Cost Tracking tab" / "the Cost Tracking and Financials tabs". */
+function tabWords(tabs) {
+  const names = asTabList(tabs).map(t => TAB_LABEL[t] || t);
+  if (names.length <= 1) return `the ${names[0] || 'page'} tab`;
+  return `the ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} tabs`;
+}
+
+/**
+ * Why a figure is not given in a division this caller holds, in the page's
+ * words: "Projected profit is on the Cost Tracking and Financials tabs, which
+ * level 1 does not open in Turf Management." Only ever called for a division
+ * the caller holds, so naming it tells them nothing they are not allowed.
+ */
+function tabReason(authz, division, what, tabs, plural) {
+  const level = LEVEL_NAME[levelFor(authz, division)] || 'this level';
+  const where = JOB_PAGE_NAME[division] || division;
+  const n = asTabList(tabs).length;
+  const which = n > 1 ? `none of which ${level} opens` : `which ${level} does not open`;
+  return `${what} ${plural ? 'are' : 'is'} on ${tabWords(tabs)}, ${which} in ${where}`;
 }
 
 /** True when the user holds nothing but field-side divisions. */
@@ -208,6 +356,9 @@ const PERSONAL_LIMITS = [
 // somewhere to look before falling back to a generic answer.
 const NOT_YET = {};
 
+// The tabs job money is tied to: no job page opens either below level 3.
+const JOB_MONEY_TABS = Object.freeze(['cost', 'financials']);
+
 
 module.exports = {
   FIELD_ONLY,
@@ -224,4 +375,14 @@ module.exports = {
   levelFor,
   isFieldOnly,
   readBlob,
+  JOB_PAGE_TABS,
+  JOB_PAGE_NAME,
+  JOB_MONEY_TABS,
+  TAB_LABEL,
+  LEVEL_NAME,
+  isJobPage,
+  jobTabsFor,
+  tabVisible,
+  tabWords,
+  tabReason,
 };

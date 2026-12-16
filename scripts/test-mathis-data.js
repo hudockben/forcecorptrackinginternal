@@ -182,7 +182,7 @@ console.log('\n══════════ the catalogue ══════�
   // floor is meant to keep out; the check refuses it at registration.
   let threw = false;
   try {
-    engine.checkDataset({ key: 'x', label: 'X', about: 'x', load() {}, divisions: ['turf'], minTier: 'basic',
+    engine.checkDataset({ key: 'x', label: 'X', about: 'x', load() {}, divisions: ['turf'], minTier: 'basic', tabs: 'any',
       fields: { division: { type: 'text' }, name: { type: 'text', need: 'sales' } } });
   } catch { threw = true; }
   assert('  a field that needs less than its dataset\'s floor is refused at registration', threw);
@@ -631,7 +631,7 @@ console.log('\n══════════ the tool ════════�
   // rows it should not have read, rather than answering with them.
   const careless = {
     key: 'careless', label: 'Careless', about: 'a loader that ignores its divisions',
-    divisions: ['turf', 'paving'], minTier: 'basic',
+    divisions: ['turf', 'paving'], minTier: 'basic', tabs: ['po'],
     fields: { division: { type: 'text' }, job: { type: 'text' }, amount: { type: 'money' } },
     async load() {
       return [
@@ -665,10 +665,15 @@ console.log('\n══════════ review fixes ═══════
   // but below a dataset's floor, is named in excludedDivisions with what it
   // needs and what they hold — and a filter that names it gets that reason,
   // not "none of the divisions that filter names are available".
-  const TP = authzOf({ turf: 'sales', paving: 'level1' });
+  // Paving at level 2: bid lines are on the Schedule tab, which Paving's
+  // level 1 does not open (the owner's "match the pages", 2026-12-16).
+  const TP = authzOf({ turf: 'sales', paving: 'level2' });
   for (const key of ['bid_lines', 'daily_entries']) {
     const label = data.registry.get(key).label;
-    const want = `${label} needs level 1 or above in this division; this login holds the sales level`;
+    // Bid lines are on the Schedule tab, which the job pages open from level 2,
+    // so that is what the reason names (not the dataset's level-1 floor).
+    const floor = key === 'bid_lines' ? 'level 2 or above' : 'level 1 or above';
+    const want = `${label} needs ${floor} in this division; this login holds the sales level`;
     const r = await q(TP, { dataset: key });
     const d = r.digest;
     assert(`${key}: a division held at the sales level is named as left out, with the level it holds`,
@@ -705,7 +710,7 @@ console.log('\n══════════ review fixes ═══════
   // could be read.
   const longName = 'Job \u0007' + 'x'.repeat(380);
   const mk = rows => ({
-    key: 'unread_t', label: 'Unread', about: 'x', divisions: ['turf', 'paving'], minTier: 'basic',
+    key: 'unread_t', label: 'Unread', about: 'x', divisions: ['turf', 'paving'], minTier: 'basic', tabs: 'any',
     fields: { division: { type: 'text' }, job: { type: 'text' } },
     async load() { return { rows, unreadable: [`turf — ${longName}`] }; },
   });
@@ -825,7 +830,7 @@ console.log('\n══════════ review fixes ═══════
   assert('  while avg (and min) of a unit cost is allowed', avgUnit.digest && avgUnit.digest.totals.avg_unit_cost != null, JSON.stringify(avgUnit).slice(0, 200));
   const okMargin = await q(ADMIN, { dataset: 'jobs', metrics: [{ fn: 'ratio', field: 'projected_profit', per: 'contract' }] });
   assert('  and the ratio the refusal names runs', okMargin.digest && okMargin.digest.totals.projected_profit_per_contract != null);
-  const base = { key: 'nt', label: 'NT', about: 'x', load() {}, divisions: ['turf'], minTier: 'basic' };
+  const base = { key: 'nt', label: 'NT', about: 'x', load() {}, divisions: ['turf'], minTier: 'basic', tabs: ['cost'] };
   const refuses = fields => { try { engine.checkDataset(Object.assign({}, base, { fields: Object.assign({ division: { type: 'text' } }, fields) })); return false; } catch { return true; } };
   assert('a dataset cannot register a reading, a rate or a percent without saying which totals make sense',
     refuses({ odometer: { type: 'number' } }) && refuses({ unit_cost: { type: 'money' } }) && refuses({ haul_rate: { type: 'money' } })
@@ -906,7 +911,7 @@ console.log('\n══════════ review fixes ═══════
     n.site_hours_per_quantity === null && z.sum_site_hours === 0 && z.quantity_per_site_hours === null, JSON.stringify([n, z]));
   assert('  and the total across both groups, whose site hours sum to −2, is null as well (140 / −2 is no rate)',
     neg.digest && neg.digest.totals.quantity_per_site_hours === null, JSON.stringify(neg.digest && neg.digest.totals));
-  const base2 = { key: 'np', label: 'NP', about: 'x', load() {}, divisions: ['turf'], minTier: 'basic' };
+  const base2 = { key: 'np', label: 'NP', about: 'x', load() {}, divisions: ['turf'], minTier: 'basic', tabs: ['cost'] };
   const refuses2 = fields => { try { engine.checkDataset(Object.assign({}, base2, { fields: Object.assign({ division: { type: 'text' } }, fields) })); return false; } catch { return true; } };
   assert('  a refused pairing must name a real field and say why; rateNeedsPositive must say why',
     refuses2({ q: { type: 'number', notPer: { nope: 'x' } } }) && refuses2({ q: { type: 'number', notPer: { h: '' } }, h: { type: 'number' } })
@@ -970,6 +975,132 @@ console.log('\n══════════ review fixes ═══════
   assert('  a plain day stays as it is, and a date-only value at midnight UTC keeps its date',
     engine.calendarDay('2026-12-16') === '2026-12-16' && engine.calendarDay('2026-12-17T00:00:00.000Z') === '2026-12-17'
       && engine.calendarDay('2026-12-17T01:30:00Z') === '2026-12-16');
+}
+
+// ── Match the pages (the owner's decision, 2026-12-16) ───────────────────
+// Level 1 and 2 get what their job-page tabs show — job info and contract,
+// purchase orders, Procurement, trucking, documents, the schedule at level 2
+// — and no projected cost or profit, bid budgets, unit costs or daily-entry
+// costs. Level 3 and admin keep everything; sales is as it was.
+console.log('\n══════════ match the pages: level 1 and 2 get no job money ══════════');
+{
+  const JOB_DIVS = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio' };
+  const LEVEL_SAYS = { level1: 'level 1', level2: 'level 2' };
+  for (const [d, name] of Object.entries(JOB_DIVS)) {
+    for (const lvl of ['level1', 'level2']) {
+      const who = authzOf({ [d]: lvl }, { role: lvl });
+      const tag = `${d} ${lvl}`;
+      const others = Object.values(JOB_DIVS).filter(n => n !== name);
+      const namesNoOther = r => !others.some(n => JSON.stringify(r).includes(n));
+      const tabWhy = new RegExp(`is on the Cost Tracking and Financials tabs, none of which ${LEVEL_SAYS[lvl]} opens in ${name}`);
+
+      const profit = await q(who, { dataset: 'jobs', columns: ['job', 'projected_profit'] });
+      assert(`${tag}: projected profit is refused, the exclusion named with the tab reason`,
+        !!profit.error && /Projected profit/.test(profit.error) && tabWhy.test(profit.error) && namesNoOther(profit),
+        JSON.stringify(profit).slice(0, 300));
+      assert(`${tag}:   and the financials were never built for it`, finAsked.length === 0, JSON.stringify(finAsked));
+      const budget = await q(who, { dataset: 'jobs', group_by: ['division'], metrics: [{ fn: 'sum', field: 'bid_budget' }] });
+      assert(`${tag}: a bid budget total is refused the same way`,
+        !!budget.error && /Bid budget/.test(budget.error) && tabWhy.test(budget.error), JSON.stringify(budget).slice(0, 300));
+      const margin = await q(who, { dataset: 'jobs', metrics: [{ fn: 'ratio', field: 'projected_profit', per: 'contract' }] });
+      assert(`${tag}: and so is profit hidden in a ratio`, !!margin.error && tabWhy.test(margin.error), JSON.stringify(margin).slice(0, 300));
+
+      const unit = await q(who, { dataset: 'bid_lines', columns: ['job', 'cost_code', 'unit_cost', 'budget'] });
+      const unitWhy = lvl === 'level1'
+        ? new RegExp(`Bid lines is on the Schedule and Cost Tracking tabs, none of which level 1 opens in ${name}`)
+        : new RegExp(`Unit cost and Budget are on the Cost Tracking and Financials tabs, none of which level 2 opens in ${name}`);
+      assert(`${tag}: a bid line's unit cost and budget are refused, with why`,
+        !!unit.error && unitWhy.test(unit.error) && !/2\.5|"3"|1066/.test(JSON.stringify(unit)), JSON.stringify(unit).slice(0, 300));
+
+      const daily = await q(who, { dataset: 'daily_entries', columns: ['date', 'total_cost', 'labor_cost'] });
+      assert(`${tag}: what a daily entry cost is refused`,
+        !!daily.error && /needs level 3 or admin/.test(daily.error) && !/1500|300/.test(JSON.stringify(daily).replace(/level 3/g, '')), JSON.stringify(daily).slice(0, 300));
+
+      // What they DO get: the job list with its contract, never a money column.
+      const list = await q(who, { dataset: 'jobs' });
+      const cols = list.digest ? list.digest.columns.map(c => c.key) : [];
+      assert(`${tag}: the job list still answers, with the contract and no other money column`,
+        !!list.digest && cols.includes('contract') && !cols.some(k => /cost|profit|budget|variance|percent|margin|gp_/.test(k))
+          && list.digest.rows.every(r => !('projected_profit' in r) && !('cost_to_date' in r)),
+        JSON.stringify(list.digest ? { cols, rows: list.digest.rows } : list).slice(0, 300));
+    }
+  }
+
+  // Level 2 opens the Schedule tab: a bid line's codes, quantities and dates.
+  const l2 = await q(authzOf({ turf: 'level2' }, { role: 'level2' }), { dataset: 'bid_lines', columns: ['job', 'cost_code', 'quantity', 'planned_rate', 'target_date'] });
+  assert('turf level 2 reads the schedule fields of its bid lines',
+    l2.digest && l2.digest.rows.some(r => r.cost_code === '100' && r.quantity === 1000), JSON.stringify(l2).slice(0, 300));
+  const l2p = await q(authzOf({ paving: 'level2' }, { role: 'level2' }), { dataset: 'bid_lines', columns: ['job', 'quantity', 'change_order_quantity'] });
+  assert('  and Paving level 2 too, change orders included',
+    l2p.digest && l2p.digest.rows.some(r => r.quantity === 5500 && r.change_order_quantity === 500), JSON.stringify(l2p).slice(0, 300));
+  const l1 = await q(authzOf({ turf: 'level1' }), { dataset: 'bid_lines' });
+  assert('  while level 1, with no Schedule tab, is refused bid lines and told why',
+    !!l1.error && /Schedule and Cost Tracking tabs, none of which level 1 opens in Turf Management/.test(l1.error), l1.error);
+
+  // Mixed: Turf level 1 and Paving level 3. Paving's money, Turf named.
+  const mixed = await q(authzOf({ turf: 'level1', paving: 'level3' }), { dataset: 'jobs', columns: ['job', 'projected_profit'] });
+  const mx = mixed.digest;
+  assert('turf level 1 + paving level 3: projected profit comes from Paving only',
+    mx && mx.divisions.join() === 'Paving' && mx.rows.length === 1 && mx.rows[0].projected_profit === 235000,
+    JSON.stringify(mx ? { d: mx.divisions, r: mx.rows } : mixed));
+  assert('  and Turf is named as left out, with the tab reason',
+    mx && mx.excludedDivisions.length === 1 && mx.excludedDivisions[0].division === 'Turf Management'
+      && /Projected profit is on the Cost Tracking and Financials tabs, none of which level 1 opens in Turf Management/.test(mx.excludedDivisions[0].reason),
+    JSON.stringify(mx && mx.excludedDivisions));
+  assert('  and no Turf figure reached the rows or the totals', !/97400|Field House/.test(JSON.stringify(mixed)), JSON.stringify(mixed).slice(0, 300));
+  const mixedList = await q(authzOf({ turf: 'level1', paving: 'level3' }), { dataset: 'jobs' });
+  assert('  a plain job list keeps both divisions, with only the columns open in both',
+    mixedList.digest && mixedList.digest.divisions.join() === 'Turf Management,Paving'
+      && !mixedList.digest.columns.some(c => /profit|cost_to_date/.test(c.key)),
+    JSON.stringify(mixedList.digest && { d: mixedList.digest.divisions, c: mixedList.digest.columns.map(c => c.key) }));
+  assert('  and the financials were built for Paving only — Turf\'s money is never computed for a level 1',
+    finAsked.length === 1 && finAsked[0].d === 'paving', JSON.stringify(finAsked));
+  const listRow = mixedList.digest && mixedList.digest.rows.find(r => r.job === 'Field House');
+  assert('  and Turf\'s row carries its contract, read off the job', listRow && listRow.contract === 100000, JSON.stringify(listRow));
+
+  // Level 3 and admin: unchanged.
+  const l3 = await q(authzOf({ turf: 'level3' }, { role: 'level3' }), { dataset: 'jobs', columns: ['job', 'projected_profit', 'bid_budget'] });
+  assert('level 3 still reads projected profit and the bid budget',
+    l3.digest && l3.digest.rows.some(r => r.job === 'Field House' && r.projected_profit === 97400 && r.bid_budget === 2500)
+      && !l3.digest.excludedDivisions.length, JSON.stringify(l3).slice(0, 300));
+  const adm = await q(ADMIN, { dataset: 'bid_lines', columns: ['job', 'unit_cost', 'budget'] });
+  assert('  and admin every division\'s unit costs, none left out',
+    adm.digest && adm.digest.rows.some(r => r.unit_cost === 2.5) && !adm.digest.excludedDivisions.length, JSON.stringify(adm).slice(0, 300));
+
+  // Sales: as it was — names only, the CRM and the schedule.
+  const s = await q(SALES, { dataset: 'jobs', columns: ['job', 'contract'] });
+  assert('sales is refused the contract as before, by level', !!s.error && /contract needs level 1 or above in this division; this login holds the sales level/.test(s.error), s.error);
+  const sp = await q(SALES, { dataset: 'jobs', columns: ['job', 'projected_profit'] });
+  assert('  and told projected profit needs level 3 or admin — not a level 1 or 2 that could not read it either',
+    !!sp.error && /projected_profit needs level 3 or admin in this division/.test(sp.error), sp.error);
+  const salesCat = data.catalogFor(authzOf({ turf: 'sales' }, { role: 'sales' })).map(e => e.key);
+  assert('  and still offered the CRM and the Construction Schedule',
+    ['crm_opportunities', 'schedule_tasks', 'jobs', 'purchase_orders'].every(k => salesCat.includes(k)), salesCat.join(', '));
+
+  // The catalogue matches: a level-1-only login reads jobs like sales, so a
+  // page never offers it "Which jobs are projected to finish over budget?".
+  const c1 = data.catalogFor(authzOf({ turf: 'level1' })).find(e => e.key === 'jobs');
+  assert('catalogue: jobs is at sales for a level-1-only login, and lists the contract but no other money',
+    c1 && c1.bestTier === 'sales' && c1.fields.some(f => /^contract/.test(f)) && !c1.fields.some(f => /profit|budget|cost_to_date/.test(f)),
+    JSON.stringify(c1));
+  const c2 = data.catalogFor(authzOf({ paving: 'level2' })).find(e => e.key === 'bid_lines');
+  assert('  bid lines are at sales for level 2 (quantities, no unit cost or budget)',
+    c2 && c2.bestTier === 'sales' && !c2.fields.some(f => /unit_cost|budget/.test(f)) && c2.fields.some(f => /^quantity/.test(f)),
+    JSON.stringify(c2));
+  const cm = data.catalogFor(authzOf({ turf: 'level1', paving: 'level3' })).find(e => e.key === 'jobs');
+  assert('  and full for Turf level 1 with Paving level 3', cm && cm.bestTier === 'full' && cm.fields.some(f => /projected_profit/.test(f)), JSON.stringify(cm));
+
+  // A new dataset cannot hand level 1 a dollar no tab of theirs carries: one
+  // that reaches a job division must say which tabs its rows are on, and a
+  // money field below level 3 there must name the tab that shows it.
+  const refusedAt = ds => { try { engine.checkDataset(ds); return null; } catch (e) { return e.message; } };
+  const base = { key: 't9', label: 'T9', about: 'x', load() {}, divisions: ['turf'], minTier: 'basic',
+    fields: { division: { type: 'text' }, amount: { type: 'money' } } };
+  assert('registration: a dataset reaching a job division with no tabs is refused', /needs tabs/.test(refusedAt(base) || ''), refusedAt(base));
+  assert('  so is a money field below level 3 tied to no tab there',
+    /must name the tab/.test(refusedAt(Object.assign({}, base, { tabs: 'any' })) || ''), refusedAt(Object.assign({}, base, { tabs: 'any' })));
+  assert('  and a tab no job page has', /tabs/.test(refusedAt(Object.assign({}, base, { tabs: ['nope'] })) || ''));
+  assert('  while one naming its tab registers', refusedAt(Object.assign({}, base, { tabs: ['po'] })) === null, refusedAt(Object.assign({}, base, { tabs: ['po'] })));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

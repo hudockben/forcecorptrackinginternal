@@ -5,6 +5,10 @@
  *
  *   GET                      the documents this login may read, newest first;
  *                            where it may file one (targets); the limits
+ *   GET    ?probe=1          { library: true, limits } — whether this login
+ *                            has a library at all (403 when it has none),
+ *                            reading no document: the widget asks before it
+ *                            offers its paperclip
  *   GET    ?id=N             one document's details
  *   GET    ?id=N&part=K      part K of a finished document's original, as
  *                            { part, partCount, data: base64 }
@@ -79,6 +83,8 @@ module.exports = async (req, res) => {
 
   try {
     if (req.method === 'GET') {
+      // The 403 above has already answered a login with no library.
+      if (has(q, 'probe')) return res.status(200).json({ library: true, limits: lib.limits() });
       if (has(q, 'id') && has(q, 'part')) {
         return res.status(200).json(await lib.readPart(sql, authz, q.id, q.part));
       }

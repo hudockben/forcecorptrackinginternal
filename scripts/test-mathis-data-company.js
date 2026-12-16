@@ -428,7 +428,8 @@ console.log('\nEquipment hours');
   assert('  total 40, no turf or quarry hours', r.digest && near(r.digest.totals.sum_hours, 40), JSON.stringify(r.digest && r.digest.totals));
 }
 {
-  const r = await run(who({ turf: 'level2' }), { dataset: 'equipment_hours', date_to: '2027-06-30', columns: ['month', 'machine', 'on_register', 'home_division', 'hours', 'days'] });
+  // Turf level 3: Turf's Equipment Utilization tab is not shown at level 1 or 2.
+  const r = await run(who({ turf: 'level3' }), { dataset: 'equipment_hours', date_to: '2027-06-30', columns: ['month', 'machine', 'on_register', 'home_division', 'hours', 'days'] });
   const q = r.log.find(x => x.kind === 'equip_hours');
   assert('a window ending after today is read to today', q && q.params[3] === TODAY, JSON.stringify(q && q.params));
   const pickup = rowsOf(r).find(x => x.machine === 'Pickup');
@@ -437,7 +438,7 @@ console.log('\nEquipment hours');
   assert('  March: Cat 315 (old turf name), 40 hours on 5 days', mar && mar.machine === 'Cat 315 Excavator - 1234' && near(mar.hours, 40) && mar.days === 5, JSON.stringify(mar));
 }
 {
-  const r = await run(who({ turf: 'level2' }), { dataset: 'equipment_hours', date_from: '2026-03-04', date_to: '2026-03-31' });
+  const r = await run(who({ turf: 'level3' }), { dataset: 'equipment_hours', date_from: '2026-03-04', date_to: '2026-03-31' });
   assert('a window starting mid-month dates its month row at the window start (kept by the window)',
     rowsOf(r).length === 1 && rowsOf(r)[0].month === '2026-03-04', JSON.stringify(rowsOf(r)));
 }
@@ -573,10 +574,23 @@ console.log('\nEmployee directory');
 {
   // REGRESSION (levels-engine-jobs-planning-1). A division held below an
   // equipment, deadline or board gate is named with what it needs.
+  // Turf hides its Equipment Utilization tab below level 3 (the owner's
+  // "match the pages", 2026-12-16), so Turf at the sales level is told it
+  // needs level 3 or admin, with why; Paving shows it at level 1 and 2, so
+  // Paving at the sales level is still told "level 1 or above".
   const r = await run(who({ turf: 'sales', paving: 'level1' }), { dataset: 'equipment_hours' });
   const ex = r.digest && r.digest.excludedDivisions.find(e => e.division === 'Turf Management');
   assert('equipment: a division held at the sales level is named as left out, with the level held',
-    ex && /level 1 or above/.test(ex.reason) && /this login holds the sales level/.test(ex.reason), JSON.stringify(r.digest ? r.digest.excludedDivisions : r));
+    ex && /level 3 or admin/.test(ex.reason) && /Equipment Utilization tab/.test(ex.reason) && /this login holds the sales level/.test(ex.reason), JSON.stringify(r.digest ? r.digest.excludedDivisions : r));
+  for (const lvl of ['level1', 'level2']) {
+    const t = await run(who({ turf: lvl }), { dataset: 'equipment_hours' });
+    assert(`  turf ${lvl} is refused equipment hours (Turf shows Equipment Utilization only at level 3), told why, no hours given`,
+      !!t.error && /Equipment Utilization tab/.test(t.error) && /level 3 or admin/.test(t.error) && !t.digest, t.error || JSON.stringify(t.digest && t.digest.rows));
+  }
+  const rp = await run(who({ paving: 'sales', turf: 'level3' }), { dataset: 'equipment_hours' });
+  const exP = rp.digest && rp.digest.excludedDivisions.find(e => e.division === 'Paving');
+  assert('  and Paving, whose Analytics shows equipment at level 1, held at the sales level, needs level 1 or above',
+    exP && /level 1 or above/.test(exP.reason) && /this login holds the sales level/.test(exP.reason), JSON.stringify(rp.digest ? rp.digest.excludedDivisions : rp));
   const d = await run(who({ turf: 'level1', paving: 'level2' }), { dataset: 'deadlines' });
   const exD = d.digest && d.digest.excludedDivisions.find(e => e.division === 'Turf Management');
   assert('deadlines: a division held at level 1 is named, with the level held',
@@ -595,7 +609,9 @@ console.log('\nEmployee directory');
   // that named "the Executive division", and so were the equipment limits,
   // to every login. The reason and the limits now say "company-wide
   // equipment access" instead.
-  const login = who({ turf: 'level1', dust: 'level3' });
+  // Paving level 1 (was Turf level 1): Turf no longer shows equipment below
+  // level 3, and the login needs one division that reads the register.
+  const login = who({ paving: 'level1', dust: 'level3' });
   const told = x => JSON.stringify(Object.assign({}, x.digest || x, { rows: undefined, log: undefined }));
   const r = await run(login, { dataset: 'equipment_register' });
   const ex = r.digest && r.digest.excludedDivisions.find(e => e.division === 'Dust Control');
@@ -618,15 +634,33 @@ console.log('\nSuppliers and contacts');
   assert('  and supplier contacts', !!r2.error);
 }
 {
-  const r = await run(who({ turf: 'level1' }), { dataset: 'suppliers' });
-  assert('turf level 1 reads turf\'s supplier list', !!r.digest, r.error);
+  // REGRESSION (match the pages, 2026-12-16). Admin → Suppliers is hidden
+  // below level 3 on every job page; Procurement (supplier contacts) is a
+  // Turf tab at level 1 and 2 and is on no other job page. Level 1 and 2
+  // once read the supplier list everywhere, and supplier contacts on Paving.
+  for (const lvl of ['level1', 'level2']) {
+    const r = await run(who({ turf: lvl }), { dataset: 'suppliers' });
+    assert(`turf ${lvl} is refused the supplier list, told it is on the Suppliers (Admin) tab their level does not open`,
+      !!r.error && /Suppliers \(Admin\) tab/.test(r.error) && !/Paving|Pinetree|Mansio/.test(r.error), r.error || JSON.stringify(r.digest && r.digest.rows));
+  }
+  const c = await run(who({ turf: 'level1', paving: 'level2' }), { dataset: 'supplier_contacts' });
+  const exP = c.digest && c.digest.excludedDivisions.find(e => e.division === 'Paving');
+  assert('  turf level 1 reads supplier contacts (its Procurement tab); Paving level 2, with no Procurement tab, is named as left out',
+    !!c.digest && c.digest.divisions.join() === 'Turf Management' && exP && /Procurement/.test(exP.reason),
+    JSON.stringify(c.digest ? { d: c.digest.divisions, x: c.digest.excludedDivisions } : c));
+}
+{
+  // Level 3 (was level 1): the supplier list is Admin → Suppliers, which every
+  // job page hides below level 3 (the owner's "match the pages", 2026-12-16).
+  const r = await run(who({ turf: 'level3' }), { dataset: 'suppliers' });
+  assert('turf level 3 reads turf\'s supplier list', !!r.digest, r.error);
   assert('  one Hanson, the respaced duplicate folded away', col(r, 'supplier').filter(s => /hanson/i.test(s)).length === 1, JSON.stringify(col(r, 'supplier')));
   const h = rowsOf(r).find(x => x.supplier === 'Hanson Aggregates');
   assert('  its contacts counted across spellings (3)', h && h.contacts === 3, JSON.stringify(h));
   assert('  a bare-string supplier is listed', col(r, 'supplier').includes('Ace Hardware'));
 }
 {
-  const r = await run(who({ turf: 'level1' }), { dataset: 'suppliers' }, ['contact_counts']);
+  const r = await run(who({ turf: 'level3' }), { dataset: 'suppliers' }, ['contact_counts']);
   assert('a failed contact count is an error, never 0 contacts', !!r.error && /could not be read/.test(r.error), r.error);
 }
 {

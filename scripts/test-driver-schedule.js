@@ -20,6 +20,8 @@
  *   - a POST against an id that is on no schedule at all is refused,
  *   - a POST from an unmapped login is refused,
  *   - numbers and times are validated rather than passed through,
+ *   - a board or login map stored as something that is not a record is
+ *     could-not-load (500), never an empty schedule or "not linked",
  *   - and a user with neither 'driver' nor 'trucking' is turned away.
  *
  * No DB or server required.
@@ -192,6 +194,40 @@ function seed() {
     seed();
     const missing = await call('POST', { body: { tons: '5' } });
     assert('a POST with no assignment_id is refused', missing.status === 400, 'status ' + missing.status);
+  }
+
+  console.log('\n── a board or login map that cannot be read ──');
+  {
+    // Something stored that is not a record is a read that failed. Read as
+    // nothing, it told the driver "nothing assigned" or "not linked" — and
+    // the page said so — when the board could not be read at all.
+    seed();
+    BLOBS['FCT:fct_trucking_schedule'] = 'not a board';
+    const g = await call('GET', { query: { from: D1, to: D2 } });
+    assert('a schedule stored as something that is not a board is could-not-load, not an empty day',
+      g.status === 500 && !(g.body && Array.isArray(g.body.days)), JSON.stringify(g));
+    const p = await call('POST', { body: { assignment_id: 'mine-1', tons: '5' } });
+    assert('  and a report against it is refused as could-not-load, not "not on your schedule"',
+      p.status === 500, 'status ' + p.status);
+    assert('  with nothing written', !CAPTURED.some(c => /INSERT INTO trucking_driver_reports/.test(c.q)));
+
+    seed();
+    BLOBS['FCT:fct_trucking_schedule'] = [{ id: 'mine-1', driver: 'Kirk, Dan' }];
+    const arr = await call('GET', { query: { from: D1, to: D2 } });
+    assert('a schedule stored as a bare list is could-not-load too', arr.status === 500, JSON.stringify(arr));
+
+    seed();
+    BLOBS['FCT:fct_trucking_driver_logins'] = ['kirkd'];
+    const m = await call('GET', { query: { from: D1, to: D2 } });
+    assert('a login map stored as a list is could-not-load, not "not linked"',
+      m.status === 500 && !(m.body && m.body.mapped === false), JSON.stringify(m));
+
+    seed();
+    delete BLOBS['FCT:fct_trucking_schedule'];
+    const none = await call('GET', { query: { from: D1, to: D2 } });
+    assert('while no board stored at all is a linked driver with nothing assigned',
+      none.status === 200 && none.body.mapped === true && none.body.days.every(d => !d.assignments.length),
+      JSON.stringify(none.body).slice(0, 200));
   }
 
   console.log('\n── access ──');

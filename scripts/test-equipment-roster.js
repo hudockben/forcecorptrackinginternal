@@ -394,9 +394,13 @@ function consumerTests() {
   const read = f => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8');
 
   const board = read('api/scheduler/board.js');
+  // The board may pass a third argument — the list readEquipmentRoster names
+  // its unread division lists in, so the Mathis scheduler digest can say part
+  // of the roster could not be read — but it must still read the company's
+  // own roster through the union.
   assert('the Scheduler staffs jobs off the same union',
     /require\('\.\.\/lib\/equipment'\)/.test(board) &&
-    /readEquipmentRoster\(sql, companyCode\)/.test(board));
+    /readEquipmentRoster\(sql, companyCode(, \w+)?\)/.test(board));
   assert('  so it can no longer read equipment_list behind the union’s back',
     !/FROM equipment_list/.test(board), 'board.js still queries equipment_list directly');
 

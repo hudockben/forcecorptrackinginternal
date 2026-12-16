@@ -19,6 +19,12 @@
 
 const report = require('../../executive/report');
 const jobFin = require('../job-financials');
+const ctx = require('../mathis-context');
+
+// Job money is Cost Tracking's and Financials', which no job page opens below
+// level 3 (mathis-context.js JOB_PAGE_TABS, the owner's decision of
+// 2026-12-16): level 1 and 2 get none of it, whatever their level's tier.
+const MONEY_TABS = ctx.JOB_MONEY_TABS;
 
 const JOB_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 const LABEL = { turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio' };
@@ -73,10 +79,12 @@ async function readJobLists(c, divisions) {
 const jobs = {
   key: 'jobs',
   label: 'Jobs',
-  about: 'every job on the job divisions\' job lists — identity, people and dates, and (above the sales level) contract, bid budget, cost to date, projected final cost, projected profit and margin, GP earned to date and percent complete, exactly as the division pages work them out',
+  about: 'every job on the job divisions\' job lists — identity, people and dates; at level 1 and above the contract, as the Project Dashboard shows it; and at level 3 and admin the bid budget, cost to date, projected final cost, projected profit and margin, GP earned to date and percent complete, exactly as the division pages work them out',
   divisions: JOB_DIVISIONS,
   divisionLabel,
   minTier: 'sales',
+  // Which job it is, and its people and dates, are on every tab of every level.
+  tabs: 'any',
   dateField: 'start_date',
   fields: {
     division:     { type: 'text', need: 'sales', label: 'Division' },
@@ -94,16 +102,18 @@ const jobs = {
     prevailing_wage: { type: 'bool', need: 'sales', label: 'Prevailing wage' },
     start_date:   { type: 'date', need: 'sales', label: 'Start' },
     end_date:     { type: 'date', need: 'sales', label: 'End' },
-    contract:     { type: 'money', need: 'basic', label: 'Contract' },
-    bid_budget:   { type: 'money', need: 'basic', label: 'Bid budget' },
-    cost_to_date: { type: 'money', need: 'basic', label: 'Cost to date' },
-    projected_final_cost: { type: 'money', need: 'basic', label: 'Projected final cost' },
-    variance:     { type: 'money', need: 'basic', label: 'Variance (budget − cost)' },
-    projected_profit: { type: 'money', need: 'basic', label: 'Projected profit' },
-    projected_margin_pct: { type: 'number', need: 'basic', label: 'Projected margin %',
+    // The Project Dashboard's Contract Value, which level 1 and 2 open.
+    contract:     { type: 'money', need: 'basic', label: 'Contract', tabs: ['info', 'cost', 'financials'] },
+    bid_budget:   { type: 'money', need: 'basic', label: 'Bid budget', tabs: MONEY_TABS },
+    cost_to_date: { type: 'money', need: 'basic', label: 'Cost to date', tabs: MONEY_TABS },
+    projected_final_cost: { type: 'money', need: 'basic', label: 'Projected final cost', tabs: MONEY_TABS },
+    variance:     { type: 'money', need: 'basic', label: 'Variance (budget − cost)', tabs: MONEY_TABS },
+    projected_profit: { type: 'money', need: 'basic', label: 'Projected profit', tabs: MONEY_TABS },
+    projected_margin_pct: { type: 'number', need: 'basic', label: 'Projected margin %', tabs: MONEY_TABS,
       noSum: 'a margin is a percent of each job\'s own contract, so margins of different jobs do not add. A group\'s margin is metric ratio projected_profit per contract (×100); avg is only the plain average of the jobs\' margins, a small job weighing as much as a big one.' },
-    gp_earned_to_date: { type: 'money', need: 'basic', label: 'GP earned to date' },
-    percent_complete: { type: 'number', need: 'basic', label: '% complete',
+    gp_earned_to_date: { type: 'money', need: 'basic', label: 'GP earned to date', tabs: MONEY_TABS },
+    // Cost to date over projected final cost: both are money it would give away.
+    percent_complete: { type: 'number', need: 'basic', label: '% complete', tabs: MONEY_TABS,
       noSum: 'percent_complete is each job\'s own cost-to-cost share done (cost to date over projected final cost), so percents of different jobs do not add. A group\'s % complete is metric ratio cost_to_date per projected_final_cost (×100); avg is only the plain average of the jobs\' percents.' },
   },
   defaultColumns: ['division', 'job', 'job_number', 'status', 'contract', 'cost_to_date', 'projected_final_cost', 'projected_profit', 'percent_complete'],
@@ -113,6 +123,7 @@ const jobs = {
     'GP earned to date is the profit the work in place has earned so far (the WIP-schedule figure the pages label GP Earned to Date); it is not contract minus cost to date.',
     'start_date is the date this dataset windows on, so date_from/date_to select jobs by when they START. To total cost booked in a period, query daily_entries for that period instead.',
     'These are today\'s figures. For how a job has moved over time, use get_job_history.',
+    'Level 1 and 2 get a job\'s contract (the Project Dashboard shows it) and none of its money beyond that: bid budget, cost to date, projected cost and profit, margin, GP earned and % complete are on Cost Tracking and Financials, which no job page opens below level 3. Where excludedDivisions says so, tell the user their level does not include those figures in that division — never that the job has none, and never estimate one.',
   ],
   async load(c, scope) {
     const { lists, unreadable } = await readJobLists(c, scope.divisions);
@@ -122,7 +133,11 @@ const jobs = {
       if (!projects) continue;
       const tier = scope.tiers.get(d);
       let fin = null;
-      if (tier !== 'sales' && projects.length) {
+      // The financials are built only where a figure past the contract could
+      // be given: the sales level reads none, and level 1 and 2 read only the
+      // contract, which is on the job itself.
+      const money = tier === 'full' || (tier === 'basic' && ctx.tabVisible(c.authz, d, MONEY_TABS));
+      if (money && projects.length) {
         // As buildTierDivision does: each job's Construction Schedule
         // completion first, then the financials with it. A schedule read
         // that fails fails the division there too (buildExecutiveTiers marks
@@ -142,6 +157,9 @@ const jobs = {
       const fins = fin ? jobFin.rowsFor(div, projects, fin, false) : null;
       projects.forEach((p, i) => {
         const r = fins ? fins[i] : null;
+        // Without the financials, the contract as rowsFor reads it
+        // (report.projContract); 0 is a contract not on file, so null.
+        const contractOnly = !r && tier !== 'sales' ? (jobFin.num(report.projContract(p)) || null) : null;
         const contract = r ? r.contract : null;
         rows.push({
           division: d,
@@ -159,6 +177,7 @@ const jobs = {
           prevailing_wage: p.prevailing_wage === true,
           start_date: str(p['start-date']) || null,
           end_date: str(p['end-date'] || p['target-completion']) || null,
+          ...(contractOnly != null ? { contract: contractOnly } : {}),
           ...(r ? {
             // A contract of 0 is a contract not on file, as rowsFor reads it.
             contract: contract || null,
@@ -237,10 +256,14 @@ function bidLinesOf(p) {
 const bidLines = {
   key: 'bid_lines',
   label: 'Bid lines',
-  about: 'every bid line on every listed job: cost code, sub code, description, unit, the bid quantity with change orders included, unit cost and budget, the planned quantity per working day (Plan / Day), status and target dates',
+  about: 'every bid line on every listed job: cost code, sub code, description, unit, the bid quantity with change orders included, the planned quantity per working day (Plan / Day), status and target dates — as the Schedule tab shows them, from level 2 — and at level 3 and admin its unit cost and budget',
   divisions: JOB_DIVISIONS,
   divisionLabel,
   minTier: 'basic',
+  // The Schedule tab (level 2 up; Turf's, Paving's and Kiewit's level 1 has
+  // none) shows each line's codes, quantities, plan, status and dates;
+  // Cost Tracking shows the rest.
+  tabs: ['schedule', 'cost'],
   dateField: 'target_date',
   fields: {
     division:    { type: 'text', label: 'Division' },
@@ -253,9 +276,9 @@ const bidLines = {
     original_quantity:     { type: 'number', label: 'Bid qty' },
     change_order_quantity: { type: 'number', label: 'CO qty' },
     quantity:    { type: 'number', label: 'Qty (with COs)' },
-    unit_cost:   { type: 'price', label: 'Unit cost',
+    unit_cost:   { type: 'price', label: 'Unit cost', tabs: MONEY_TABS,
       noSum: 'unit_cost is a price per unit of each line, and prices do not add. A group\'s budget is sum of budget; its average unit cost is metric ratio budget per quantity (within one unit); avg is only the plain average of the lines\' prices.' },
-    budget:      { type: 'money', label: 'Budget' },
+    budget:      { type: 'money', label: 'Budget', tabs: MONEY_TABS },
     planned_rate: { type: 'number', label: 'Plan / Day',
       noSum: 'planned_rate is one line\'s planned quantity per working day, in that line\'s own unit, so the plans of different lines do not add. Set it against daily_entries metric per_day of quantity for the same job, cost_code and sub_code.' },
     status:      { type: 'text', label: 'Status' },
@@ -269,6 +292,7 @@ const bidLines = {
     'To compare work done against a line, total daily_entries.quantity for the same job, cost_code and sub_code; the unit is the bid line\'s unit.',
     'planned_rate is the bid\'s "Plan / Day": what the line is planned to put down in a working day, in its own unit; null where none was typed (the line is planned from its Start and Target dates instead). Production against it is daily_entries metric per_day of quantity for the same job, cost_code and sub_code — units per day worked. Units per man-hour is a different figure: daily_entries metric ratio quantity per site_hours (hauling hours left out), never quantity per labor_hours. Custom Reporting\'s Planned vs Actual uses a planned_rate only above 0, on a line that has a quantity and is not lump sum (LS).',
     'complete is the Schedule tab\'s own flag on the line. The pages also count a line done when every Construction Schedule task on its sub code is Complete (schedule_tasks), which settles its projected cost in the jobs dataset; a line can be done that way with complete false here.',
+    'unit_cost and budget are level 3 and admin only, on Cost Tracking; level 2 reads a line\'s codes, quantities, plan and dates as the Schedule tab shows them, and level 1 opens neither tab. Where excludedDivisions says so, say the user\'s level does not include it there — never that the line is unpriced.',
   ],
   async load(c, scope) {
     const { lists, unreadable } = await readJobLists(c, scope.divisions);
@@ -293,6 +317,9 @@ const dailyEntries = {
   divisions: JOB_DIVISIONS,
   divisionLabel,
   minTier: 'basic',
+  // Daily Entry (every level but sales, on a phone) and the Schedule tab's
+  // production show these; what an entry cost is Cost Tracking's.
+  tabs: ['mob-entry', 'schedule', 'cost'],
   dateField: 'date',
   fields: {
     date:        { type: 'date', label: 'Date' },
@@ -315,14 +342,14 @@ const dailyEntries = {
     supplier:    { type: 'text', label: 'Supplier' },
     po_number:   { type: 'text', label: 'PO #' },
     units_purchased: { type: 'number', label: 'Units bought' },
-    employee:    { type: 'text', need: 'full', label: 'Employee' },
-    job_class:   { type: 'text', need: 'full', label: 'Job class' },
-    rate:        { type: 'price', need: 'full', label: 'Rate',
+    employee:    { type: 'text', need: 'full', label: 'Employee', tabs: MONEY_TABS },
+    job_class:   { type: 'text', need: 'full', label: 'Job class', tabs: MONEY_TABS },
+    rate:        { type: 'price', need: 'full', label: 'Rate', tabs: MONEY_TABS,
       noSum: 'rate is an hourly pay rate, and rates do not add. A rate weighted by hours is metric ratio labor_cost per labor_hours; avg is only the plain average of the entries\' rates.' },
-    labor_cost:  { type: 'money', need: 'full', label: 'Labor cost' },
-    equip_cost:  { type: 'money', need: 'full', label: 'Equipment cost' },
-    material_cost: { type: 'money', need: 'full', label: 'Material cost' },
-    total_cost:  { type: 'money', need: 'full', label: 'Total cost' },
+    labor_cost:  { type: 'money', need: 'full', label: 'Labor cost', tabs: MONEY_TABS },
+    equip_cost:  { type: 'money', need: 'full', label: 'Equipment cost', tabs: MONEY_TABS },
+    material_cost: { type: 'money', need: 'full', label: 'Material cost', tabs: MONEY_TABS },
+    total_cost:  { type: 'money', need: 'full', label: 'Total cost', tabs: MONEY_TABS },
   },
   defaultColumns: ['date', 'division', 'job', 'cost_code', 'sub_code', 'quantity', 'labor_hours', 'crew_size', 'equipment', 'equip_hours', 'employee', 'total_cost'],
   limits: [
@@ -331,7 +358,7 @@ const dailyEntries = {
     'quantity is what was put in place on that entry, in the unit of the bid line with the same cost and sub code. Many entries (equipment, material, other crew members) carry no quantity; that is normal, not missing work.',
     'total_cost is what the entry adds to the job\'s Actual Cost: an imported total where one was keyed in, else labor hours × rate, plus equipment (an imported equipment total, else hours × its rate), plus material. Labor, equipment and material cost add up to total_cost only on entries with no imported total.',
     'Cost booked in a period is the sum of total_cost over entries dated in it. That is NOT projected profit or projected cost — those come from get_division_figures or the jobs dataset, which apply the page\'s projection.',
-    'employee, job_class, rate and every cost field are level 3 and admin only, as the Daily tab is on the pages.',
+    'employee, job_class, rate and every cost field are level 3 and admin only: what a daily entry cost is not given below level 3 (the owner\'s decision for level 1 and 2).',
   ],
   async load(c, scope) {
     const { lists, unreadable } = await readJobLists(c, scope.divisions);

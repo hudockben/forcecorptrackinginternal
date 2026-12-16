@@ -99,8 +99,9 @@
       flex-direction: column;
       visibility: hidden;
     }
-    body.history .scrim { opacity: 1; pointer-events: auto; }
-    body.history .drawer { transform: none; visibility: visible; }
+    body.history .scrim, body.library .scrim { opacity: 1; pointer-events: auto; }
+    body.history #drawer, body.library #libDrawer { transform: none; visibility: visible; }
+    #libDrawer { width: min(400px, 92vw); }
     @media (prefers-reduced-motion: reduce) { .scrim, .drawer { transition: none; } }
 
     .drawer-head {
@@ -159,6 +160,32 @@
     .access dt { color: var(--text); }
     .access dd { margin-bottom: 0.45rem; }
 
+    /* ── Library drawer ── */
+    .lib-up { padding: 0 1.1rem 0.8rem; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 0.45rem; }
+    .lib-up[hidden] { display: none; }
+    .lib-row { display: flex; align-items: center; gap: 0.5rem; font-size: 0.78rem; color: var(--muted); }
+    .lib-row span { flex: 0 0 6.5rem; }
+    .lib-row[hidden] { display: none; }
+    .lib-sel {
+      flex: 1 1 auto; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; font: 0.8rem system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 0.3rem 0.4rem;
+    }
+    .lib-pick { align-self: flex-start; border: 1px solid var(--border); }
+    .lib-line { font-size: 0.76rem; line-height: 1.45; color: var(--muted); min-height: 0; }
+    .lib-line.err, .lib-i .err { color: var(--red); }
+    .lib-list { padding-top: 0.5rem; }
+    .lib-list li.lib-i { display: block; padding: 0.55rem 0.6rem; }
+    .lib-t { font-size: 0.84rem; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
+    .lib-m, .lib-s { font-size: 0.72rem; line-height: 1.45; color: var(--muted); margin-top: 0.15rem; overflow-wrap: anywhere; }
+    .lib-acts { display: flex; flex-wrap: wrap; gap: 0.15rem; margin-top: 0.3rem; }
+    .lib-acts .btn { font-size: 0.74rem; padding: 0.2rem 0.45rem; }
+    .lib-refile { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.4rem; }
+    .lib-refile[hidden] { display: none; }
+    .lib-failed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.6rem; }
+    .lib-failed.err { color: var(--red); }
+    .lib-failed[hidden], .lib-retry[hidden] { display: none; }
+    .lib-retry { font-size: 0.74rem; padding: 0.2rem 0.55rem; border: 1px solid var(--border); color: var(--text); }
+
     @media (max-width: 600px) {
       .bar { padding: 0.6rem 0.75rem; }
       .t-del { opacity: 1; }
@@ -172,13 +199,14 @@
        plain mathis.js for minutes after a deploy, and an older copy run here
        builds a floating launcher instead of this page's module. Bump v when
        this page needs something newer of the widget. -->
-  <script src="mathis.js?v=m2" defer></script>
+  <script src="mathis.js?v=m3" defer></script>
 </head>
 <body>
 
   <nav class="bar">
     <a class="mark" href="divisions.html" title="Back to divisions"><i aria-hidden="true"></i>Mathis</a>
     <button class="btn" id="newThread" type="button">New</button>
+    <button class="btn" id="openLibrary" type="button" aria-controls="libDrawer" aria-expanded="false" hidden>Library</button>
     <button class="btn" id="openHistory" type="button" aria-controls="drawer" aria-expanded="false">History</button>
     <a class="btn" href="divisions.html">Divisions</a>
   </nav>
@@ -198,6 +226,23 @@
       <summary>What I can read for you</summary>
       <div id="accessBody"><div>Checking your access…</div></div>
     </details>
+  </aside>
+  <aside class="drawer" id="libDrawer" aria-label="Library">
+    <div class="drawer-head">
+      <span>Library — documents Mathis can read</span>
+      <button class="btn" id="closeLibrary" type="button" aria-label="Close">&times;</button>
+    </div>
+    <div class="lib-up" id="libUp" hidden>
+      <label class="lib-row"><span>Who can read it</span><select class="lib-sel" id="libTarget"></select></label>
+      <label class="lib-row" id="libLevelRow"><span>From level</span><select class="lib-sel" id="libLevel"></select></label>
+      <button class="btn lib-pick" id="libPick" type="button">Upload a file…</button>
+      <input type="file" id="libFile" hidden accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.markdown,.jpg,.jpeg,.png,.webp,.gif">
+    </div>
+    <div class="lib-line" id="libLine" role="status" style="padding:0.5rem 1.1rem 0"></div>
+    <!-- Above the list, which grows to fill the drawer: a line under it sat at the foot of a tall empty panel. -->
+    <div class="empty lib-failed" id="libFailed" role="status" hidden><span id="libFailedText"></span><button class="btn lib-retry" id="libRetry" type="button" hidden>Try again</button></div>
+    <div class="empty" id="libEmpty" hidden>Nothing here yet. Upload a specification, a quote or a manual and Mathis can search it and quote it, citing the page.</div>
+    <ul class="threads lib-list" id="libList"></ul>
   </aside>
 
   <script>
@@ -337,6 +382,7 @@
     }
 
     function setHistory(open) {
+      if (open && document.body.classList.contains('library')) setLibrary(false);
       document.body.classList.toggle('history', open);
       document.getElementById('openHistory').setAttribute('aria-expanded', String(open));
       if (open) {
@@ -374,6 +420,266 @@
         }
         drawThreads();
       }).catch(err => alert(err.message || 'Could not delete that conversation.'));
+    }
+
+    // ── Library ──
+    // Every request goes through the widget's window.Mathis.library — the
+    // same upload (2 MB parts), download (parts put back together here) and
+    // refusals the paperclip uses. What this login may read, file, re-file or
+    // delete is the endpoint's decision; this only draws what it answered.
+    // The filing choices are built only from the targets it offers this login.
+    const LEVEL_WORDS = { sales: 'everyone there, sales included', basic: 'level 1 and up', full: 'level 3 and admins only' };
+    const LEVELS = ['sales', 'basic', 'full'];
+    let libDocs = [];
+    let libTargets = [];
+    // null until a read has answered, then 'ok', 'failed' or 'none' (no library).
+    let libRead = null;
+    let libError = '';
+
+    function libLine(text, isErr) {
+      const el = document.getElementById('libLine');
+      el.textContent = text || '';
+      el.className = 'lib-line' + (isErr ? ' err' : '');
+    }
+    function sizeOf(n) {
+      n = Number(n);
+      if (!isFinite(n) || n < 0) return '';
+      if (n < 1024) return n + ' B';
+      if (n < 1048576) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
+      return (n / 1048576).toFixed(1) + ' MB';
+    }
+    function whoReads(d) {
+      if (d.visibility === 'private') return d.mine ? 'Only you' : 'Private';
+      const lvl = LEVEL_WORDS[d.minLevel] || '';
+      if (d.visibility === 'division') return (d.divisionName || 'A division') + (lvl ? ' — ' + lvl : '');
+      if (d.visibility === 'company') return 'Everyone in the company' + (lvl ? ' — ' + lvl : '');
+      return '';
+    }
+    function statusLine(d) {
+      if (d.status === 'uploading') return { text: 'Upload not finished.', err: true };
+      if (d.status === 'processing') return { text: 'Still being read…', err: false };
+      if (d.status === 'failed') return { text: 'Could not be read: ' + (d.error || 'the file did not read.'), err: true };
+      if (d.status === 'no_text') return { text: d.error || 'No text was found in this file.', err: true };
+      return null;
+    }
+
+    // Options for "who can read it" from the endpoint's own targets, and for
+    // "from level" up to the level that target allows — nothing else.
+    function fillTargets(sel, allowPrivate, current) {
+      sel.textContent = '';
+      libTargets.forEach((t, i) => {
+        if (t.visibility === 'private' && !allowPrivate) return;
+        const o = document.createElement('option');
+        o.value = String(i);
+        o.textContent = t.name;
+        if (current && t.visibility === current.visibility && (t.division || null) === (current.division || null)) o.selected = true;
+        sel.appendChild(o);
+      });
+    }
+    function fillLevels(sel, target, current) {
+      sel.textContent = '';
+      const max = target && target.maxLevel ? LEVELS.indexOf(target.maxLevel) : -1;
+      LEVELS.forEach((l, i) => {
+        if (i > max) return;
+        const o = document.createElement('option');
+        o.value = l;
+        o.textContent = LEVEL_WORDS[l];
+        sel.appendChild(o);
+      });
+      const want = current && LEVELS.indexOf(current) <= max ? current : (max >= 1 ? 'basic' : LEVELS[Math.max(0, max)]);
+      sel.value = want;
+    }
+    function targetOf(sel) { return libTargets[Number(sel.value)] || null; }
+    function filingOf(targetSel, levelSel) {
+      const t = targetOf(targetSel);
+      if (!t) return null;
+      const out = { visibility: t.visibility };
+      if (t.visibility === 'division') out.division = t.division;
+      if (t.visibility !== 'private') out.minLevel = levelSel.value;
+      return out;
+    }
+
+    function drawUpload() {
+      const up = document.getElementById('libUp');
+      up.hidden = !(libRead === 'ok' || (libRead === 'failed' && libTargets.length));
+      if (up.hidden) return;
+      const tSel = document.getElementById('libTarget');
+      const lSel = document.getElementById('libLevel');
+      const keep = targetOf(tSel);
+      fillTargets(tSel, true, keep);
+      const t = targetOf(tSel);
+      fillLevels(lSel, t, lSel.value);
+      document.getElementById('libLevelRow').hidden = !t || t.visibility === 'private';
+    }
+
+    function drawLibrary() {
+      const M = window.Mathis;
+      const ul = document.getElementById('libList');
+      ul.textContent = '';
+      libDocs.forEach(d => {
+        const li = document.createElement('li');
+        li.className = 'lib-i';
+        const t = document.createElement('div');
+        t.className = 'lib-t';
+        t.textContent = d.title;                 // typed by whoever uploaded it: text, never markup
+        li.appendChild(t);
+        const meta = [String(d.kind || '').toUpperCase(), sizeOf(d.sizeBytes),
+          d.mine ? 'filed by you' : (d.ownerName ? 'filed by ' + d.ownerName : ''), whoReads(d)].filter(Boolean);
+        const m = document.createElement('div');
+        m.className = 'lib-m';
+        m.textContent = meta.join(' · ');
+        li.appendChild(m);
+        if (d.ocr) {
+          const o = document.createElement('div');
+          o.className = 'lib-s';
+          o.textContent = 'Text read from a scan — figures can be misread.';
+          li.appendChild(o);
+        }
+        const st = statusLine(d);
+        if (st) {
+          const s = document.createElement('div');
+          s.className = 'lib-s' + (st.err ? ' err' : '');
+          s.textContent = st.text;
+          li.appendChild(s);
+        }
+        const msg = document.createElement('div');
+        msg.className = 'lib-s err';
+        const acts = document.createElement('div');
+        acts.className = 'lib-acts';
+        const act = (label, fn) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'btn';
+          b.textContent = label;
+          b.onclick = () => fn(b);
+          acts.appendChild(b);
+          return b;
+        };
+        if (d.downloadable) {
+          act('Download', b => {
+            b.disabled = true;
+            msg.textContent = '';
+            M.library.download(d.id).catch(err => { msg.textContent = err.message || 'The download did not finish.'; })
+              .then(() => { b.disabled = false; });
+          });
+        }
+        if (M.library.attachable(d)) {
+          act('Attach to next question', () => {
+            msg.textContent = M.library.attach(d) ? '' : 'Up to three documents can go with one question.';
+            if (!msg.textContent) setLibrary(false);
+          });
+        }
+        let form = null;
+        if (d.canManage) {
+          act('Re-file', () => { if (form) form.hidden = !form.hidden; });
+          act('Delete', b => {
+            if (!confirm('Delete "' + d.title + '" from the library? Mathis will no longer be able to read it. This cannot be undone.')) return;
+            b.disabled = true;
+            M.library.remove(d.id).then(() => loadLibrary())
+              .catch(err => { msg.textContent = err.message || 'Could not delete that document.'; b.disabled = false; });
+          });
+          form = document.createElement('div');
+          form.className = 'lib-refile';
+          form.hidden = true;
+          const tSel = document.createElement('select');
+          tSel.className = 'lib-sel';
+          tSel.setAttribute('aria-label', 'Who can read it');
+          const lSel = document.createElement('select');
+          lSel.className = 'lib-sel';
+          lSel.setAttribute('aria-label', 'From level');
+          // Only whoever uploaded a document can make it private.
+          fillTargets(tSel, d.mine, d);
+          const sync = () => {
+            const tt = targetOf(tSel);
+            fillLevels(lSel, tt, d.minLevel);
+            lSel.hidden = !tt || tt.visibility === 'private';
+          };
+          tSel.onchange = sync;
+          sync();
+          const save = document.createElement('button');
+          save.type = 'button';
+          save.className = 'btn lib-pick';
+          save.textContent = 'Save';
+          save.onclick = () => {
+            const f = filingOf(tSel, lSel);
+            if (!f) return;
+            save.disabled = true;
+            M.library.refile(d.id, f).then(() => loadLibrary())
+              .catch(err => { msg.textContent = err.message || 'Could not re-file that document.'; save.disabled = false; });
+          };
+          form.appendChild(tSel);
+          form.appendChild(lSel);
+          form.appendChild(save);
+        }
+        if (acts.childNodes.length) li.appendChild(acts);
+        if (form) li.appendChild(form);
+        li.appendChild(msg);
+        ul.appendChild(li);
+      });
+      document.getElementById('libEmpty').hidden = !(libRead === 'ok' && libDocs.length === 0);
+      const failed = document.getElementById('libFailed');
+      const showFail = libRead === 'failed' || libRead === 'none';
+      failed.hidden = !showFail;
+      document.getElementById('libFailedText').textContent = !showFail ? ''
+        : libRead === 'none' ? libError
+        : libDocs.length ? 'Could not read the library just now, so this list may be out of date.'
+        : 'Could not read the library just now.' + (libError ? ' ' + libError : '');
+      // A read that failed can be tried again; a login with no library cannot.
+      failed.classList.toggle('err', libRead === 'failed');
+      document.getElementById('libRetry').hidden = libRead !== 'failed';
+      drawUpload();
+    }
+
+    function loadLibrary() {
+      const M = window.Mathis;
+      if (!M || !M.library) return Promise.resolve();
+      return M.library.list().then(j => {
+        if (!j || !Array.isArray(j.documents)) throw new Error('The library list did not come back.');
+        libDocs = j.documents;
+        libTargets = Array.isArray(j.targets) ? j.targets : [];
+        libRead = 'ok';
+        libError = '';
+        drawLibrary();
+      }).catch(err => {
+        // 403 is the endpoint saying this login has no library: its own
+        // sentence, and no upload. Anything else is a failed read — never
+        // shown as an empty library.
+        if (err && err.status === 403) { libRead = 'none'; libDocs = []; libTargets = []; }
+        else libRead = 'failed';
+        libError = (err && err.message) || '';
+        drawLibrary();
+      });
+    }
+
+    function setLibrary(open) {
+      if (open) setHistory(false);
+      document.body.classList.toggle('library', open);
+      document.getElementById('openLibrary').setAttribute('aria-expanded', String(open));
+      if (open) {
+        loadLibrary();
+        document.getElementById('closeLibrary').focus();
+      }
+    }
+
+    function uploadFromDrawer(file) {
+      const M = window.Mathis;
+      const f = filingOf(document.getElementById('libTarget'), document.getElementById('libLevel'));
+      if (!f) { libLine('Choose who can read it first.', true); return; }
+      const pick = document.getElementById('libPick');
+      pick.disabled = true;
+      M.library.upload(file, f, t => libLine(t, false)).then(doc => {
+        const st = statusLine(doc || {});
+        if (!(st && st.err)) { libLine('Added “' + ((doc && doc.title) || file.name) + '”.', false); return; }
+        // The library's sentence says what became of the file. A file whose
+        // bytes were not what its name said is not kept at all, and a scan's
+        // sentence already says its original is: the line adds that only
+        // where the document says it can be downloaded and the sentence
+        // does not say so already.
+        const kept = Boolean(doc && doc.downloadable === true) && !/original is kept/i.test(st.text);
+        libLine(st.text + (kept ? ' The original is kept in the library.' : ''), true);
+      }, err => {
+        libLine((err && err.message) || 'The upload did not finish.', true);
+      }).then(() => { pick.disabled = false; return loadLibrary(); });
     }
 
     // ── A widget that is not this page's ──
@@ -428,13 +734,43 @@
       document.getElementById('newThread').onclick = () => { if (M.newThread()) drawThreads(); };
       document.getElementById('openHistory').onclick = () => setHistory(true);
       document.getElementById('closeHistory').onclick = () => setHistory(false);
-      document.getElementById('scrim').onclick = () => setHistory(false);
+      document.getElementById('scrim').onclick = () => { setHistory(false); setLibrary(false); };
       document.addEventListener('keydown', e => {
         if (e.key === 'Escape' && document.body.classList.contains('history')) setHistory(false);
+        if (e.key === 'Escape' && document.body.classList.contains('library')) setLibrary(false);
       });
+
+      // The Library drawer, where the widget offers the library to drive.
+      if (M.library && typeof M.library.list === 'function') {
+        const open = document.getElementById('openLibrary');
+        open.hidden = false;
+        open.onclick = () => setLibrary(true);
+        document.getElementById('closeLibrary').onclick = () => setLibrary(false);
+        const retry = document.getElementById('libRetry');
+        retry.onclick = () => {
+          retry.disabled = true;
+          loadLibrary().then(() => { retry.disabled = false; });
+        };
+        const fileIn = document.getElementById('libFile');
+        document.getElementById('libPick').onclick = () => fileIn.click();
+        fileIn.addEventListener('change', () => {
+          const f = fileIn.files && fileIn.files[0];
+          try { fileIn.value = ''; } catch {}
+          if (f) uploadFromDrawer(f);
+        });
+        document.getElementById('libTarget').onchange = () => {
+          const t = targetOf(document.getElementById('libTarget'));
+          fillLevels(document.getElementById('libLevel'), t, document.getElementById('libLevel').value);
+          document.getElementById('libLevelRow').hidden = !t || t.visibility === 'private';
+        };
+        // A file the paperclip uploaded shows up here without a reload.
+        M.onLibrary = () => { if (document.body.classList.contains('library')) loadLibrary(); };
+      }
 
       moduleApi('?catalog=1').then(c => { catalog = c; }).catch(() => { catalog = null; }).then(() => {
         drawAccess();
+        // A login with only its own entries has no library to open.
+        if (catalog && catalog.fieldOnly) document.getElementById('openLibrary').hidden = true;
         M.suggest(startsFor(catalog), catalog && catalog.fieldOnly
           ? 'Your login covers your own entries, so that is what I answer about here.' : '');
       });

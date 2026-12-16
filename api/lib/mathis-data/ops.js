@@ -315,6 +315,8 @@ const purchaseOrders = {
   divisionLabel,
   tierIn: poTierIn,
   minTier: 'sales',
+  // Every level of every job page opens Purchase Orders, values and all.
+  tabs: ['po'],
   dateField: 'date',
   fields: {
     date:         { type: 'date',  need: 'sales', label: 'Date raised' },
@@ -402,6 +404,7 @@ const poDeliveries = {
   divisionLabel,
   tierIn: poTierIn,
   minTier: 'sales',
+  tabs: ['po'],
   dateField: 'date',
   fields: {
     date:           { type: 'date',  need: 'sales', label: 'Delivery date' },
@@ -504,6 +507,8 @@ const jobTrucking = {
   divisions: TRUCKING_TAB_DIVISIONS,
   divisionLabel,
   minTier: 'sales',
+  // Every level of every job page opens Trucking, rates and totals included.
+  tabs: ['trucking'],
   dateField: 'date',
   fields: {
     date:       { type: 'date',   need: 'sales', label: 'Date' },
@@ -764,8 +769,8 @@ const fuel = {
     truck_number:   { type: 'text',   label: 'Truck #' },
     gallons:        { type: 'number', label: 'Gallons' },
     odometer:       { type: 'number', label: 'Odometer',
-      noSum: 'an odometer is the reading on one truck\'s clock, not miles driven, so readings never add up. Miles driven by a truck over the window is its highest reading minus its lowest: group by truck_number with metrics max and min of odometer, and subtract — that is Fuel Admin\'s Odometer span.',
-      noAvg: 'an odometer is the reading on one truck\'s clock, and the average of readings is no distance. Miles driven by a truck over the window is its highest reading minus its lowest: group by truck_number with metrics max and min of odometer, and subtract — that is Fuel Admin\'s Odometer span.' },
+      noSum: 'an odometer is the reading on one truck\'s clock, not miles driven, so readings never add up. Miles driven by a truck over the window is its highest reading minus its lowest: group by truck_number with metrics max and min of odometer, and subtract — that is Fuel Admin\'s Odometer span. It is the truck\'s miles only while its readings rise in date order; list its fill-ups by date to check, and if one goes backwards or jumps further than its fill-ups could carry, give no miles or MPG and say those readings need checking.',
+      noAvg: 'an odometer is the reading on one truck\'s clock, and the average of readings is no distance. Miles driven by a truck over the window is its highest reading minus its lowest: group by truck_number with metrics max and min of odometer, and subtract — that is Fuel Admin\'s Odometer span. It is the truck\'s miles only while its readings rise in date order; list its fill-ups by date to check.' },
     fuel_card:      { type: 'text',   label: 'Fuel card' },
     fuel_type:      { type: 'text',   label: 'Fuel type' },
     fueling_site:   { type: 'text',   label: 'Fueling site' },
@@ -785,7 +790,8 @@ const fuel = {
   limits: [
     'Fill-ups that were SUBMITTED or APPROVED, as Fuel Admin\'s review grid lists them. Drafts somebody is still filling in are not here.',
     'status (submitted / approved) and balance_status (pending / balanced / issue) are two separate reviews: the daily approval and the monthly reconciliation against the fuel accounts. Approved but pending is where most of a month sits and is not a problem.',
-    'odometer is the truck\'s odometer reading at the fill-up, NOT miles driven. Never sum or average it. Miles driven by one truck over a window is its highest odometer minus its lowest (group by truck_number with metrics max and min of odometer) — Fuel Admin\'s Odometer span, which misses the distance between the last fill before the window and the first in it. Miles per gallon for one truck is that span over the gallons of every fill-up in the window except the first (whose fuel was burned before the span began); say it is approximate. A null odometer was not recorded (a 0 typed is stored as null).',
+    'odometer is the truck\'s odometer reading at the fill-up, NOT miles driven. Never sum or average it. Miles driven by one truck over a window is its last reading minus its first in date order, which is its highest odometer minus its lowest (group by truck_number with metrics max and min of odometer) only while the readings rise — Fuel Admin\'s Odometer span, which misses the distance between the last fill before the window and the first in it. List that truck\'s fill-ups by date before quoting it: a reading that goes backwards, or jumps further than its fill-ups could carry (about 2,500 miles for each fill-up dated after the day of the reading before, through the day of the later reading — a fill-up on the reading before\'s own day is part of that one, not another tank; a guess), is a reading to check, and then the truck has no miles and no MPG — say which readings need checking, never that one was mistyped.',
+    'Miles per gallon for one truck, the way Mathis\'s fuel figures work it out: that span over the gallons of the fill-ups AFTER the last one that still shows the first reading, up to and including the last reading. Leave out the fuel of every fill-up at the first reading (burned before the span began) and of every fill-up after the last reading (burned after it). A fill-up with no odometer on the day of the first reading counts as part of that first fill-up (left out), one on the day of the last reading as part of that one (counted). If any fill-up inside the span has no gallons (null or 0), the span\'s fuel is unknown and there is no MPG. Say it is approximate. A null odometer was not recorded: a 0 is read as no reading.',
     'There is no price or cost of fuel in this data; it is gallons. vehicle_make, vehicle_year, ifta and vehicle_active come from the fleet list by truck number and are null for a truck not on it. ifta false means off-road (dyed) fuel that is left out of IFTA totals.',
   ],
   async load(c, scope) {

@@ -279,6 +279,42 @@
     '.mathis-bars .val{flex:0 0 auto;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--text,#e0e0e0)}',
     '.mathis-bars .bar:hover{filter:brightness(1.18)}',
     '.mathis-bars-pick{margin-left:6px;background:var(--bg,#0a0a0f);color:var(--text,#e0e0e0);border:1px solid var(--border,#2a2a35);border-radius:5px;font:11px system-ui;padding:1px 4px}',
+    // The paperclip, the chips of what goes with the next question, and the
+    // upload's progress line.
+    '.mathis-clip{flex:0 0 auto;width:34px;height:36px;border-radius:8px;border:1px solid var(--border,#2a2a35);background:none;',
+    'color:var(--muted,#8b8b9a);cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}',
+    '.mathis-clip:hover{color:var(--text,#e0e0e0);border-color:var(--green,#22c55e)}',
+    '.mathis-clip[disabled]{opacity:.5;cursor:default}',
+    // Hidden until the library endpoint says this login has a library.
+    '.mathis-clip[hidden]{display:none}',
+    '.mathis-clip svg{width:16px;height:16px}',
+    '.mathis-attach{flex:0 0 auto;padding:7px 9px 0;display:flex;flex-wrap:wrap;gap:6px;align-items:center}',
+    '.mathis-attach[hidden]{display:none}',
+    '.mathis-chip{display:inline-flex;align-items:center;gap:3px;max-width:100%;padding:2px 3px 2px 9px;border-radius:12px;',
+    'background:var(--surface2,#1a1a26);border:1px solid var(--border,#2a2a35);font-size:11.5px;color:var(--text,#e0e0e0)}',
+    '.mathis-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px}',
+    '.mathis-chip button{background:none;border:none;color:var(--muted,#8b8b9a);cursor:pointer;font-size:14px;line-height:1;padding:0 4px}',
+    '.mathis-chip button:hover{color:var(--red,#ef4444)}',
+    '.mathis-up{flex:1 1 100%;font-size:11px;color:var(--muted,#8b8b9a)}',
+    '.mathis-up.err{color:var(--red,#ef4444)}',
+    '.mathis-attached{font-size:11px;opacity:.75;margin-top:3px}',
+    // A library answer's sources: title, page, the passage, a download.
+    '.mathis-src{white-space:normal}',
+    '.mathis-src-list{list-style:none;margin:7px 0 0;padding:0;display:flex;flex-direction:column;gap:9px}',
+    '.mathis-src-list li{border-left:2px solid var(--border,#2a2a35);padding-left:9px}',
+    '.mathis-src-t{font-weight:600;font-size:12px;overflow-wrap:anywhere}',
+    '.mathis-src-s{font-size:11.5px;color:var(--text,#e0e0e0);opacity:.85;margin-top:2px;overflow-wrap:anywhere}',
+    // A source's Download is a button you can see, at full strength even on
+    // the module page, where the other actions under an answer stay faint.
+    '.mathis-src .mathis-act{border-style:solid;border-width:1px;border-color:var(--border,#2a2a35);border-radius:6px;',
+    'padding:3px 10px;font:500 11.5px system-ui;color:var(--text,#e0e0e0)}',
+    '.mathis-src .mathis-act:hover{border-color:var(--green,#22c55e)}',
+    '.mathis-src .mathis-act[disabled]{opacity:.6;cursor:default}',
+    '.mathis-embed .mathis-src .mathis-acts{opacity:1}',
+    '.mathis-embed .mathis-attach{padding:0 max(20px,calc((100% - 760px)/2)) 2px}',
+    '.mathis-embed #mathis-input.can-clip{padding-right:108px}',
+    '.mathis-embed .mathis-clip{position:absolute;right:calc(max(28px,calc((100% - 760px)/2 + 8px)) + 56px);bottom:30px;',
+    'height:33px;width:36px;border:none;border-radius:10px}',
     // Never on paper. Every page that loads Mathis prints its reports with
     // window.print(), and a fixed-position element prints on each page it
     // overlays — the nudge came out as an empty card over the report's rows.
@@ -287,7 +323,331 @@
     '.mathis-embed .mathis-foot,.mathis-embed .mathis-acts{display:none}}'
   ].join('');
 
-  var log, input, sendBtn, panel, whereEl;
+  var log, input, sendBtn, panel, whereEl, attachEl, clipBtn, fileIn;
+
+  /* ── The document library, from the panel ─────────────────────────────
+   * The paperclip uploads a file to the library through its own endpoint
+   * (api/ai/mathis-library.js: 2 MB parts, base64, private by default) and
+   * attaches it to the next question as a chip. Every refusal is the
+   * endpoint's own sentence, shown as text. The Mathis page's Library drawer
+   * drives the same functions through window.Mathis.library, so there is one
+   * upload path and one download path, not two. */
+  var LIB_URL = '/api/ai/mathis-library';
+  var MAX_ATTACH = 3;                       // mirrors MAX_ATTACHMENTS in api/lib/mathis-tools.js
+  var IMAGE_ATTACH_BYTES = 3932160;         // mirrors IMAGE_ATTACH_BYTES there: a picture goes as itself up to this
+  var ACCEPT = '.pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.markdown,.jpg,.jpeg,.png,.webp,.gif';   // the library's own list
+  var CLIP_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
+    'stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 ' +
+    '5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
+  var attachState = { items: [], uploading: false, line: '', lineErr: false };
+  /* The ids going with the question being asked (both of its tries). */
+  var turnAttach = [];
+  /* The largest file the library takes. Its own figure (limits.maxBytes, from
+   * the probe) wins; this mirrors MAX_BYTES in api/lib/mathis-library.js for
+   * a file chosen before the probe has answered. The server checks again. */
+  var LIB_MAX_BYTES = 20 * 1024 * 1024;
+
+  /* Whether this login has a library: null until the endpoint has said so
+   * (GET ?probe=1), then true, or false on its 403. A login with none — a
+   * field login on the Mathis page, a login with no level anywhere — is
+   * never offered the paperclip, and one whose answer has not come back yet
+   * is not offered it either: asked again on the next open or focus. */
+  var libOffer = { state: null, asking: false, limits: null };
+
+  /* The paperclip is built on every page but the person's own entries, and
+   * shown only once the library has said yes. */
+  function canAttach() { return !isPersonalPage(); }
+  function drawClip() {
+    if (!clipBtn || !input) return;
+    var on = libOffer.state === true;
+    clipBtn.hidden = !on;
+    input.classList.toggle('can-clip', on);
+  }
+  function probeLibrary() {
+    if (!canAttach() || libOffer.state !== null || libOffer.asking) return;
+    libOffer.asking = true;
+    libFetch('GET', '?probe=1').then(function (j) {
+      // The probe's answer, or a whole listing from a server that reads
+      // ?probe as a plain GET: both are a library this login has.
+      if (j && (j.library === true || Array.isArray(j.documents))) {
+        libOffer.state = true;
+        if (j.limits && typeof j.limits === 'object') libOffer.limits = j.limits;
+      }
+    }, function (err) {
+      if (err && err.status === 403) libOffer.state = false;
+    }).then(function () {
+      libOffer.asking = false;
+      drawClip();
+    });
+  }
+  function maxUploadBytes() {
+    var n = Number(libOffer.limits && libOffer.limits.maxBytes);
+    return isFinite(n) && n > 0 ? n : LIB_MAX_BYTES;
+  }
+
+  /* One request to the library endpoint. Resolves with its JSON; rejects with
+   * an Error whose message is the endpoint's own sentence where it gave one. */
+  function libFetch(method, qs, payload) {
+    var init = { method: method, headers: { Authorization: 'Bearer ' + token() } };
+    if (payload !== undefined) {
+      init.headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(payload);
+    }
+    var p;
+    try { p = fetch(LIB_URL + (qs || ''), init); } catch (e) { p = Promise.reject(e); }
+    return p.then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (j) {
+        if (r.ok && j) return j;
+        var msg = (j && typeof j.error === 'string' && j.error) ||
+          (r.status === 401 ? 'You are signed out. Reload the page and sign in again.'
+            : 'The library could not be reached just now. Please try again.');
+        var err = new Error(msg);
+        err.status = r.status;
+        throw err;
+      });
+    }, function () {
+      var err = new Error('Could not reach the library. Check your connection and try again.');
+      err.status = 0;
+      throw err;
+    });
+  }
+
+  function readAs(blob, how) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () { resolve(fr.result); };
+      fr.onerror = function () { reject(new Error('That file could not be read from this computer.')); };
+      fr[how](blob);
+    });
+  }
+  function b64Of(blob) {
+    return readAs(blob, 'readAsDataURL').then(function (u) {
+      var s = String(u || '');
+      var i = s.indexOf(',');
+      return i >= 0 ? s.slice(i + 1) : '';
+    });
+  }
+  function hexOf(buf) {
+    var b = new Uint8Array(buf), out = '';
+    for (var i = 0; i < b.length; i++) out += (b[i] < 16 ? '0' : '') + b[i].toString(16);
+    return out;
+  }
+  function subtle() {
+    try { return (window.crypto && window.crypto.subtle) || null; } catch (e) { return null; }
+  }
+  function b64ToBytes(s) {
+    var bin = atob(String(s || ''));
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  /* Upload one file: fingerprint, start, every part, finish. Resolves with the
+   * document as the library filed it (its status says whether it reads). */
+  function libUpload(file, opts, onProgress) {
+    opts = opts || {};
+    var say = typeof onProgress === 'function' ? onProgress : function () {};
+    var name = String((file && file.name) || '');
+    if (!file || !name) return Promise.reject(new Error('Choose a file to upload.'));
+    // Size first, in the library's own words: a file over the limit is never
+    // read into memory or fingerprinted (a phone can stall on a big one)
+    // only to be refused by the first request.
+    var size = Number(file.size);
+    if (isFinite(size) && size === 0) return Promise.reject(new Error('That file is empty.'));
+    var max = maxUploadBytes();
+    if (isFinite(size) && size > max) {
+      return Promise.reject(new Error('That file is ' + (size / 1048576).toFixed(1) + ' MB. The library takes files of up to ' +
+        (max / 1048576) + ' MB.'));
+    }
+    var sub = subtle();
+    if (!sub) {
+      return Promise.reject(new Error('This browser cannot fingerprint a file before sending it, so it cannot upload here. ' +
+        'Use a current browser, on the site\u2019s https address.'));
+    }
+    say('Checking \u201c' + name + '\u201d\u2026');
+    return readAs(file, 'readAsArrayBuffer').then(function (buf) {
+      return sub.digest('SHA-256', buf);
+    }).then(function (h) {
+      var start = { action: 'start', filename: name, sizeBytes: file.size, sha256: hexOf(h),
+                    visibility: opts.visibility || 'private' };
+      if (file.type) start.contentType = file.type;
+      if (opts.division) start.division = opts.division;
+      if (opts.minLevel) start.minLevel = opts.minLevel;
+      if (opts.title) start.title = opts.title;
+      return libFetch('POST', '', start);
+    }).then(function (st) {
+      var id = st && st.id;
+      var partBytes = Number(st && st.partBytes) || 2097152;
+      var n = Number(st && st.partCount) || 0;
+      if (!id || !n) throw new Error('The library did not accept the upload.');
+      var k = 0, finishSent = false;
+      function next() {
+        if (k >= n) return Promise.resolve();
+        say('Uploading \u201c' + name + '\u201d \u2014 part ' + (k + 1) + ' of ' + n + '\u2026');
+        return b64Of(file.slice(k * partBytes, (k + 1) * partBytes)).then(function (data) {
+          return libFetch('PUT', '?id=' + encodeURIComponent(id) + '&part=' + k, { data: data });
+        }).then(function () { k++; return next(); });
+      }
+      return next().then(function () {
+        finishSent = true;
+        say('Reading \u201c' + name + '\u201d\u2026 a scan can take a minute.');
+        return libFetch('POST', '', { action: 'finish', id: id });
+      }).then(function (j) {
+        if (!j || !j.document) throw new Error('The upload finished, but the library did not say how it went.');
+        return j.document;
+      }).then(null, function (err) {
+        return abandonUpload(id, finishSent).then(function () { throw err; });
+      });
+    });
+  }
+
+  /* An upload that did not finish is taken back out of the library, so it
+   * never sits there half sent, counted against the unfinished uploads one
+   * login may hold. Once finish has been sent the library may be reading it
+   * whatever came back here, so then only one it still holds as 'uploading'
+   * is taken back. Best effort, and never waited on for long: what the
+   * person is told is the failure itself. */
+  function abandonUpload(id, finishSent) {
+    var q = '?id=' + encodeURIComponent(id);
+    var check = finishSent
+      ? libFetch('GET', q).then(function (j) { return Boolean(j && j.document && j.document.status === 'uploading'); })
+      : Promise.resolve(true);
+    var done = check.then(function (go) { return go ? libFetch('DELETE', q) : null; }).then(null, function () {});
+    var timer = null;
+    var cap = new Promise(function (resolve) { timer = setTimeout(resolve, 5000); });
+    return Promise.race([done, cap]).then(function () { clearTimeout(timer); });
+  }
+
+  /* Download a finished document: its parts, each base64 inside JSON, put back
+   * together here and checked against its size and fingerprint before it is
+   * saved. Never opened in a page of this site — saved as a file. */
+  function libDownload(id) {
+    return libFetch('GET', '?id=' + encodeURIComponent(id)).then(function (j) {
+      var doc = j && j.document;
+      if (!doc) throw new Error('That document is no longer in the library.');
+      if (!doc.downloadable) {
+        throw new Error(doc.status === 'uploading' || doc.status === 'processing'
+          ? 'This document is still being uploaded or read.' : 'The original of this document is not kept.');
+      }
+      var n = Number(doc.partCount) || 0, parts = [], k = 0;
+      function next() {
+        if (k >= n) return Promise.resolve();
+        return libFetch('GET', '?id=' + encodeURIComponent(id) + '&part=' + k).then(function (pt) {
+          if (!pt || typeof pt.data !== 'string' || Number(pt.part) !== k) throw new Error('Part of the download did not come back. Try again.');
+          parts.push(b64ToBytes(pt.data));
+          k++;
+          return next();
+        });
+      }
+      return next().then(function () {
+        var total = 0;
+        parts.forEach(function (a) { total += a.length; });
+        if (total !== Number(doc.sizeBytes)) throw new Error('The download arrived incomplete. Try again.');
+        // octet-stream whatever the file is: saved, never shown as a page.
+        var blob = new Blob(parts, { type: 'application/octet-stream' });
+        var sub = subtle();
+        var check = (sub && doc.sha256)
+          ? readAs(blob, 'readAsArrayBuffer').then(function (buf) { return sub.digest('SHA-256', buf); }).then(function (h) {
+              if (hexOf(h) !== String(doc.sha256).toLowerCase()) throw new Error('The download arrived damaged. Try again.');
+            })
+          : Promise.resolve();
+        return check.then(function () {
+          var url = URL.createObjectURL(blob);
+          var a = document.createElement('a');
+          a.href = url;
+          a.download = String(doc.filename || doc.title || 'document');
+          a.rel = 'noopener';
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(function () {
+            if (a.parentNode) a.parentNode.removeChild(a);
+            try { URL.revokeObjectURL(url); } catch (e) {}
+          }, 1500);
+          return doc;
+        });
+      });
+    });
+  }
+
+  /* What can go with a question: a document with text, or a picture small
+   * enough to go as itself. The server checks again, as the asking login. */
+  function attachable(doc) {
+    return Boolean(doc) && (doc.status === 'ready' ||
+      (doc.kind === 'image' && doc.downloadable && Number(doc.sizeBytes) <= IMAGE_ATTACH_BYTES));
+  }
+
+  function drawAttach() {
+    if (!attachEl) return;
+    attachEl.textContent = '';
+    attachState.items.forEach(function (it) {
+      var chip = document.createElement('span');
+      chip.className = 'mathis-chip';
+      var t = document.createElement('span');
+      t.textContent = it.title;              // a title somebody typed: text, never markup
+      t.title = it.title;
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.textContent = '\u00d7';
+      x.setAttribute('aria-label', 'Remove ' + it.title);
+      x.onclick = function () { removeAttachment(it.id); };
+      chip.appendChild(t);
+      chip.appendChild(x);
+      attachEl.appendChild(chip);
+    });
+    if (attachState.line) {
+      var up = document.createElement('div');
+      up.className = 'mathis-up' + (attachState.lineErr ? ' err' : '');
+      up.setAttribute('role', 'status');
+      up.textContent = attachState.line;
+      attachEl.appendChild(up);
+    }
+    attachEl.hidden = !attachState.items.length && !attachState.line;
+  }
+  function setUp(text, isErr) {
+    attachState.line = text ? String(text) : '';
+    attachState.lineErr = Boolean(isErr);
+    drawAttach();
+  }
+  function addAttachment(doc) {
+    var id = Number(doc && doc.id);
+    if (!isFinite(id) || id <= 0) return false;
+    for (var i = 0; i < attachState.items.length; i++) if (attachState.items[i].id === id) return true;
+    if (attachState.items.length >= MAX_ATTACH) {
+      setUp('You can attach up to ' + MAX_ATTACH + ' documents to one question.', true);
+      return false;
+    }
+    attachState.items.push({ id: id, title: String((doc && (doc.title || doc.filename)) || 'Document') });
+    drawAttach();
+    return true;
+  }
+  function removeAttachment(id) {
+    attachState.items = attachState.items.filter(function (it) { return it.id !== Number(id); });
+    drawAttach();
+  }
+
+  function uploadAndAttach(file) {
+    if (attachState.uploading) return;
+    if (attachState.items.length >= MAX_ATTACH) {
+      setUp('You can attach up to ' + MAX_ATTACH + ' documents to one question.', true);
+      return;
+    }
+    attachState.uploading = true;
+    if (clipBtn) clipBtn.disabled = true;
+    libUpload(file, { visibility: 'private' }, function (t) { setUp(t, false); }).then(function (doc) {
+      if (attachable(doc)) { setUp('', false); addAttachment(doc); }
+      else {
+        setUp(String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
+          ' It is kept in your library, but it cannot go with a question.', true);
+      }
+    }, function (err) {
+      setUp((err && err.message) || 'The upload did not finish.', true);
+    }).then(function () {
+      attachState.uploading = false;
+      if (clipBtn) clipBtn.disabled = false;
+      if (api && typeof api.onLibrary === 'function') { try { api.onLibrary(); } catch (e) {} }
+    });
+  }
 
   function build() {
     var style = document.createElement('style');
@@ -328,7 +688,16 @@
         '<a class="mathis-full" href="mathis.html" title="Open the full Mathis page">full page</a>') +
       '<button class="mathis-x" type="button" aria-label="Close">&times;</button></div>' +
       '<div class="mathis-log" id="mathis-log"></div>' +
+      '<div class="mathis-attach" id="mathis-attach" hidden></div>' +
       '<div class="mathis-foot">' +
+      // A file chosen here goes to the library — private to this login — and
+      // then with the next question. Not on a page about the person's own
+      // entries: field logins have no library. Hidden until the library
+      // says this login has one (probeLibrary).
+      (canAttach() ?
+        '<button id="mathis-clip" class="mathis-clip" type="button" hidden aria-label="Attach a document" ' +
+        'title="Attach a document (it is added to your library, private to you)">' + CLIP_SVG + '</button>' +
+        '<input id="mathis-file" type="file" hidden accept="' + ACCEPT + '">' : '') +
       '<textarea id="mathis-input" rows="1" maxlength="' + MAX_CHARS + '" ' +
       'placeholder="' + (isWholeCompany()
         ? 'Ask anything — jobs, production, crews, equipment…'
@@ -340,6 +709,22 @@
     input   = panel.querySelector('#mathis-input');
     sendBtn = panel.querySelector('#mathis-send');
     whereEl = panel.querySelector('#mathis-where');
+    attachEl = panel.querySelector('#mathis-attach');
+    clipBtn = panel.querySelector('#mathis-clip');
+    fileIn  = panel.querySelector('#mathis-file');
+    if (clipBtn && fileIn) {
+      drawClip();
+      // Asked when the panel opens (toggle); asked again on focus while the
+      // answer has not come back, so one failed probe does not lose it.
+      input.addEventListener('focus', probeLibrary);
+      clipBtn.onclick = function () { if (!attachState.uploading && libOffer.state === true) fileIn.click(); };
+      fileIn.addEventListener('change', function () {
+        var f = fileIn.files && fileIn.files[0];
+        // Cleared at once, so choosing the same file again is a change too.
+        try { fileIn.value = ''; } catch (e) {}
+        if (f) uploadAndAttach(f);
+      });
+    }
     panel.querySelector('.mathis-x').onclick = toggle;
     sendBtn.onclick = send;
     input.addEventListener('keydown', function (e) {
@@ -371,6 +756,30 @@
     return {
       onThread: null,
       onTurn: null,
+      /* Called after the paperclip has uploaded something, so a page showing
+       * the library can re-read it. */
+      onLibrary: null,
+      /* The library, for the page around the panel. The same upload and
+       * download the paperclip and the sources list use. */
+      library: {
+        list: function () { return libFetch('GET', ''); },
+        upload: function (file, opts, onProgress) { return libUpload(file, opts, onProgress); },
+        download: function (id) { return libDownload(id); },
+        remove: function (id) { return libFetch('DELETE', '?id=' + encodeURIComponent(id)); },
+        refile: function (id, patch) {
+          return libFetch('PATCH', '?id=' + encodeURIComponent(id), patch || {}).then(function (j) { return j.document; });
+        },
+        /* Puts a document on the next question, as a chip. False when it
+         * cannot go (no text, or three already). */
+        attach: function (doc) {
+          if (!attachable(doc)) return false;
+          if (!state.open) toggle();
+          return addAttachment(doc);
+        },
+        attachable: function (doc) { return attachable(doc); },
+        attached: function () { return attachState.items.map(function (it) { return it.id; }); },
+        uploading: function () { return attachState.uploading; }
+      },
       busy: function () { return state.busy; },
       /* Starting questions for the empty conversation, and the line under
        * its heading. Redrawn at once if the empty conversation is showing. */
@@ -381,7 +790,7 @@
       },
       threadId: function () { return state.threadId; },
       ask: function (q) {
-        if (state.busy || !q) return false;
+        if (state.busy || attachState.uploading || !q) return false;
         if (!state.open) toggle();
         input.value = String(q).slice(0, MAX_CHARS);
         send();
@@ -552,6 +961,7 @@
             .classList.add('mathis-note');
         }
       }
+      probeLibrary();
       input.focus();
     }
   }
@@ -587,15 +997,19 @@
     // Naming the subjects is not decoration. Somebody who does not know
     // purchase orders are answerable never asks, and somebody who assumes
     // everything is answerable spends a question finding out it is not.
+    // Worded for every level: job cost, profit, cost-code rates and rubber
+    // stock are level 3 and admin only (the job pages' own Cost Tracking and
+    // Infill Inventory tabs), so the greeting says so instead of promising
+    // them to a level 1 or 2 login that will be told no.
     var SUBJECTS = {
-      turf:   'jobs and profit, rubber stock, purchase orders, equipment, the crew, paperwork',
-      paving: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork',
-      kiewit: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork',
-      mansio: 'jobs and profit, purchase orders, cost codes, equipment, the crew, paperwork'
+      turf:   'jobs, purchase orders, the schedule, the crew, paperwork — and at level 3, job cost, profit and rubber stock',
+      paving: 'jobs, purchase orders, equipment, the crew, paperwork — and at level 3, job cost, profit and cost codes',
+      kiewit: 'jobs, purchase orders, equipment, the crew, paperwork — and at level 3, job cost, profit and cost codes',
+      mansio: 'jobs, purchase orders, equipment, the crew, paperwork — and at level 3, job cost, profit and cost codes'
     };
     add('it', 'Ask me about ' + divisionName(d) +
               (SUBJECTS[d] ? ' — ' + SUBJECTS[d] + '.' : ' — I answer from this division\'s own figures.') +
-              ' I answer from this division\'s own figures and say so when something is not tracked.');
+              ' I answer from this division\'s own figures, at your access level, and say so when something is not tracked or not open to you.');
   }
 
   /* The module page's empty conversation. The starting questions are the
@@ -842,7 +1256,8 @@
       own_safety:       renderOwnSafety,
       job_history:      renderJobHistory,
       purchasing:       renderPurchasing,
-      query:            renderQuery
+      query:            renderQuery,
+      library:          renderLibrary
     };
     var fn = by[digest.kind];
     if (fn) fn(digest);
@@ -852,17 +1267,28 @@
     if (d.error) { postUnreadable('Quarry sales', 'quarry sales record'); return; }
     var t = d.total || {}, be = d.breakEven || {}, inv = d.inventory || {};
     var parts = listOf(d.unavailableParts);
+    /* A figure the server left null because a record behind it could not be
+     * read says so, rather than drawing the dash that means nothing on file.
+     * Which records feed which figure is the digest's own rule
+     * (quarryDigest): the pile counts crushing in through the loss
+     * percentages, and the contribution needs the royalty and the products. */
+    var CRUSH = 'the crushing log', PILE = 'the stockpile inventory', LOSS = 'the loss percentages',
+        ROYALTY = 'the royalty schedule', PRODUCTS = 'the product list', FIXED = 'the monthly fixed costs';
+    var fed = function (v, from, cell) {
+      var unread = (v === null || v === undefined) && from.some(function (p) { return parts.indexOf(p) !== -1; });
+      return unread ? CELL_UNREAD : cell;
+    };
     var html = kv([
       ['Sales',               money(t.totalSales)],
       ['Tons sold',           num(t.tonsSold)],
-      ['Tons on hand',        num(inv.onHand)],
+      ['Tons on hand',        fed(inv.onHand, [PILE, CRUSH, LOSS], num(inv.onHand))],
       ['Avg price / ton',     money(be.avgPricePerTon)],
-      ['Variable cost / ton', money(be.varCostPerTon)],
-      ['Contribution / ton',  money(be.contributionPerTon)],
-      ['Break-even tons',     num(be.breakEvenTons)]
+      ['Variable cost / ton', fed(be.varCostPerTon, [CRUSH], money(be.varCostPerTon))],
+      ['Contribution / ton',  fed(be.contributionPerTon, [CRUSH, ROYALTY, PRODUCTS], money(be.contributionPerTon))],
+      ['Break-even tons',     fed(be.breakEvenTons, [CRUSH, ROYALTY, PRODUCTS, FIXED], num(be.breakEvenTons))]
     ]);
     html += breakdown(['Pit', 'Sales', 'Tons sold', 'Crush cost'], d.locations, function (r) {
-      return text(r.name) + money(r.totalSales) + num(r.tonsSold) + money(r.crushCost);
+      return text(r.name) + money(r.totalSales) + num(r.tonsSold) + fed(r.crushCost, [CRUSH], money(r.crushCost));
     }, 'pits');
     var notes = ['Contribution per ton — this is not profit on a job.'];
     if (be.status && be.status.state) notes.push('Break-even: ' + be.status.state + ' — ' + (be.status.note || ''));
@@ -901,7 +1327,10 @@
       ['Outstanding invoices',    or(priced, money(i.outstanding && i.outstanding.amount))]
     ]);
     html += breakdown(['Customer', 'Revenue', 'Jobs'], d.customers, function (x) {
-      return text(x.name) + money(x.revenue) + num(x.jobs, 0);
+      // A customer's revenue is priced with the UB rates: with one unread it
+      // could not be worked out, which is not a customer with nothing on file.
+      return text(x.name) + or(!(rates.length && (x.revenue === null || x.revenue === undefined)), money(x.revenue)) +
+        num(x.jobs, 0);
     }, 'customers');
     var notes = [];
     if (pm.unavailable) {
@@ -1263,6 +1692,12 @@
       warn.push('Could not be read just now: ' + d.unreadable.join(', ') + '. Their rows are missing, not zero.');
     }
     if (d.loadCapped) warn.push('The read stopped at its row limit, so these totals are a floor. Narrow the dates to get the whole figure.');
+    // Part of what was asked that this record does not keep at all (days
+    // before today on a board that starts today): not a zero, not a failure.
+    var notCovered = listOf(d.notCovered).filter(function (x) { return typeof x === 'string' && x; });
+    if (notCovered.length) {
+      warn.push('Not kept in this record: ' + notCovered.join('; ') + '. Nothing from that part is in these figures \u2014 it is not a zero.');
+    }
     if (warn.length) {
       var w = document.createElement('div');
       w.className = 'mathis-q-warn';
@@ -1281,6 +1716,108 @@
     n.className = 'mathis-note';
     n.textContent = notes.join(' ');
     el.appendChild(n);
+
+    log.appendChild(el);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  /* A library search or read: the sources the answer may lean on. Every
+   * title, page and passage is outside material somebody uploaded, so every
+   * one goes in as text. The document itself is a download, put back
+   * together here from its parts. */
+  function renderLibrary(d) {
+    var results = listOf(d.results);
+    var el = document.createElement('div');
+    el.className = 'mathis-msg it mathis-src';
+
+    var cap = document.createElement('div');
+    cap.className = 'mathis-q-cap';
+    var b = document.createElement('b');
+    b.textContent = d.mode === 'read' ? 'Library document' : 'Library sources';
+    cap.appendChild(b);
+    var count = document.createElement('span');
+    count.className = 'mathis-note';
+    count.textContent = d.mode === 'read'
+      ? (d.unavailable ? 'could not be read' : d.nextChunk == null ? 'read to the end' : 'read in part')
+      : (results.length ? results.length + ' passage' + (results.length === 1 ? '' : 's') +
+         (d.query ? ' for \u201c' + d.query + '\u201d' : '') : '');
+    cap.appendChild(count);
+    el.appendChild(cap);
+
+    if (!results.length) {
+      var none = document.createElement('div');
+      none.className = 'mathis-note';
+      none.textContent = d.mode === 'read' ? 'No text came back from that document.'
+        : 'Nothing in the library that you can open matched' + (d.query ? ' \u201c' + d.query + '\u201d' : ' that') + '.';
+      el.appendChild(none);
+    } else {
+      var ol = document.createElement('ol');
+      ol.className = 'mathis-src-list';
+      results.forEach(function (r) {
+        if (!r) return;
+        var li = document.createElement('li');
+        var t = document.createElement('div');
+        t.className = 'mathis-src-t';
+        t.textContent = r.title == null || r.title === '' ? 'Untitled' : String(r.title);
+        li.appendChild(t);
+        var where = [];
+        if (r.page != null && r.page !== '') where.push((r.pageLabel || 'page') + ' ' + r.page);
+        if (r.kind) where.push(String(r.kind));
+        if (r.ocr) where.push('text read from a scan \u2014 figures can be misread');
+        if (where.length) {
+          var w = document.createElement('div');
+          w.className = 'mathis-note';
+          w.textContent = where.join(' \u00b7 ');
+          li.appendChild(w);
+        }
+        if (r.snippet) {
+          var sn = document.createElement('div');
+          sn.className = 'mathis-src-s';
+          sn.textContent = String(r.snippet);
+          li.appendChild(sn);
+        }
+        var id = Number(r.documentId);
+        // A read of a document whose original was not kept (a failed read
+        // that dropped it) says downloadable: false; search results only
+        // list ready documents and leave the flag out.
+        if (isFinite(id) && id > 0 && r.downloadable !== false) {
+          var acts = document.createElement('div');
+          acts.className = 'mathis-acts';
+          var dl = document.createElement('button');
+          dl.type = 'button';
+          dl.className = 'mathis-act';
+          dl.textContent = 'Download';
+          var msg = document.createElement('span');
+          msg.className = 'mathis-note';
+          dl.onclick = function () {
+            if (dl.disabled) return;
+            dl.disabled = true;
+            dl.textContent = 'Downloading\u2026';
+            msg.textContent = '';
+            libDownload(id).then(function () { dl.textContent = 'Download'; }, function (err) {
+              dl.textContent = 'Download';
+              msg.textContent = (err && err.message) || 'The download did not finish.';
+            }).then(function () { dl.disabled = false; });
+          };
+          acts.appendChild(dl);
+          acts.appendChild(msg);
+          li.appendChild(acts);
+        }
+        ol.appendChild(li);
+      });
+      el.appendChild(ol);
+    }
+    if (d.unavailable) {
+      var un = document.createElement('div');
+      un.className = 'mathis-q-warn';
+      un.textContent = String(d.unavailable);
+      el.appendChild(un);
+    }
+    var foot = document.createElement('div');
+    foot.className = 'mathis-note';
+    foot.textContent = 'Outside material uploaded by people in the company \u2014 never a company record. ' +
+      'Check a figure against the document itself.';
+    el.appendChild(foot);
 
     log.appendChild(el);
     log.scrollTop = log.scrollHeight;
@@ -1314,14 +1851,18 @@
     if (d.error) { postUnreadable('Board', 'schedule board'); return; }
     var c = d.subCodes || {};
     var parts = listOf(d.unavailableParts);
+    // A division's job list unread: every count across the projects is
+    // unknown, and says so rather than drawing the dash for nothing on file.
+    var jobsGone = d.activeJobs === null && parts.some(function (p) { return / job list$/.test(p); });
+    var jobs = function (cell) { return jobsGone ? CELL_UNREAD : cell; };
     var html = kv([
-      ['Active jobs',        num(d.activeJobs, 0)],
-      ['Behind',             num(c.behind, 0)],
-      ['At risk',            num(c.atRisk, 0)],
-      ['On track',           num(c.onTrack, 0)],
-      ['Unmeasured',         num(c.noData, 0)],
-      ['Extra laborers implied', num(d.addlLaborersNeeded, 0)],
-      ['At risk with no crew',   num(d.unstaffedAtRisk, 0)],
+      ['Active jobs',        jobs(num(d.activeJobs, 0))],
+      ['Behind',             jobs(num(c.behind, 0))],
+      ['At risk',            jobs(num(c.atRisk, 0))],
+      ['On track',           jobs(num(c.onTrack, 0))],
+      ['Unmeasured',         jobs(num(c.noData, 0))],
+      ['Extra laborers implied', jobs(num(d.addlLaborersNeeded, 0))],
+      ['At risk with no crew',   jobs(num(d.unstaffedAtRisk, 0))],
       // null is the saved assignments unread: unknown, never "none".
       ['Double-bookings ahead',  d.conflicts === null ? CELL_UNREAD : num((d.conflicts || {}).total, 0)]
     ]);
@@ -1354,6 +1895,12 @@
       }
       // Each division's headline is a DIFFERENT measure, so the middle column
       // names it. A column of bare numbers would invite adding them up.
+      // Level 1 and 2 in a job division: contract value, never a cost or a
+      // profit, and the measure says so.
+      if (/^contract value only/.test(sl.measure || '')) {
+        return '<tr><td>' + esc(divisionName(p.division)) + '</td><td>contract value (In Progress jobs)</td>' +
+               money(sl.contract) + '</tr>';
+      }
       var head = sl.projectedProfit !== undefined ? sl.projectedProfit
                : sl.contributionPerTon !== undefined ? sl.contributionPerTon
                : sl.revenue !== undefined ? sl.revenue
@@ -1372,6 +1919,11 @@
       (spans.length === 1 ? '' : 's') + ' you have access to — not the whole company.'];
     if ((d.notCovered || []).length) notes.push('Not shown: ' + d.notCovered.map(divisionName).join(', ') + '.');
     notes.push('Each row is a different measure. They cannot be added together.');
+    var contractOnly = parts.filter(function (p) { return /^contract value only/.test((p.slice || {}).measure || ''); })
+      .map(function (p) { return divisionName(p.division); });
+    if (contractOnly.length) {
+      notes.push(contractOnly.join(', ') + ': contract value only — job cost and profit are not included at your access level.');
+    }
     // A row read only in part says so here: without it a floor, or a dash
     // where a rate was missing, reads as the whole figure.
     var unread = parts.filter(function (p) { return p.slice && p.slice.available === false; })
@@ -1401,8 +1953,11 @@
    * shows a dash rather than a sum of readings. */
   function renderFuelAdmin(d) {
     if (d.error) { postUnreadable('Fill-ups', 'fuel fill-up record'); return; }
-    var UNREAD = '<td class="n unk" title="Could not be read just now. Unknown, not zero.">could not be read</td>';
-    var unread = Array.isArray(d.unavailable) ? d.unavailable : [];
+    // A part read only in part comes in unavailableParts; a digest built
+    // while it came in `unavailable` is read the same way.
+    var unread = listOf(d.unavailableParts).concat(listOf(d.unavailable).filter(function (p) {
+      return listOf(d.unavailableParts).indexOf(p) === -1;
+    }));
     var probs = d.odometerProblems;
     // Only a digest that measures spans has a fleet MPG worth printing; one
     // built the old way divided summed readings by gallons.
@@ -1418,7 +1973,8 @@
       ['Unbalanced',          num(d.unbalanced, 0)],
       ['Fill-ups with no odometer', num(d.fillUpsWithoutMileage, 0)]
     ];
-    if (unread.indexOf('statement reconciliations') !== -1) pairs.push(['Statement reconciliations', UNREAD]);
+    if (d.fillUpsWithoutGallons) pairs.push(['Fill-ups with no gallons', num(d.fillUpsWithoutGallons, 0)]);
+    if (unread.indexOf('statement reconciliations') !== -1) pairs.push(['Statement reconciliations', CELL_UNREAD]);
     var html = kv(pairs);
     html += breakdown(['Truck', 'Fill-ups', 'Gallons', 'Odometer span', 'Gallons over span', 'MPG'], d.trucks, function (t) {
       var mpg = ('odometerSpan' in t) && t.mpg !== null && t.mpg !== undefined ? num(t.mpg)
@@ -1440,10 +1996,13 @@
       return text(v.period) + money(v.ours) + money(v.statement) + money(v.difference);
     }, 'periods');
     var notes = [
-      'Miles are each truck\'s odometer span (last reading minus first), never a sum of readings; MPG divides it by the fuel put in after the first reading, and Fleet MPG covers only the trucks with one. A dash means fewer than two readings, no movement, or readings to check — unknown, not zero.'
+      'Miles are each truck\'s odometer span (last reading minus first), never a sum of readings; MPG divides it by the fuel put in after the first reading, and Fleet MPG covers only the trucks with one. A dash means fewer than two readings, no movement, readings to check, or fuel inside the span that is not known (a fill-up with no gallons, or a draft) — unknown, not zero.'
     ];
     if (probs && probs.total) {
       notes.push('Readings to check: which reading is wrong is not known, so those trucks have no span and no MPG.');
+    }
+    if (d.fillUpsWithoutGallons) {
+      notes.push('Gallons leave out the fill-ups with no gallons on them, so they are a floor; a truck with one inside its span has no MPG.');
     }
     if (unread.length) notes.push('Could not be read just now: ' + unread.join(', ') + '. Unavailable, not zero.');
     notes.push('Approved and balanced are separate — most of a month sits approved but not yet balanced.');
@@ -1452,11 +2011,19 @@
 
   function renderOwnFuel(d) {
     if (d.error) { postUnreadable('Fill-ups', 'record of your fill-ups'); return; }
-    var html = kv([['Fill-ups', num(d.fillUps, 0)], ['Gallons', num(d.gallons)]]);
+    var pairs = [['Fill-ups', num(d.fillUps, 0)], ['Gallons', num(d.gallons)]];
+    // A fill-up with blank gallons is fuel not yet entered: its row shows a
+    // dash, and the total is a floor rather than all the fuel put in.
+    if (d.fillUpsWithoutGallons) pairs.push(['Fill-ups with no gallons', num(d.fillUpsWithoutGallons, 0)]);
+    var html = kv(pairs);
     html += breakdown(['Date', 'Truck', 'Gallons', 'Status'], d.rows, function (r) {
       return text(r.workDate) + text(r.truck) + num(r.gallons) + text(r.status);
     }, 'fill-ups');
-    post(html, ['Your own fill-ups, ' + (d.window || 'recent') + '.']);
+    var notes = ['Your own fill-ups, ' + (d.window || 'recent') + '.'];
+    if (d.fillUpsWithoutGallons) {
+      notes.push('Gallons leave out the fill-ups with no gallons on them, so they are a floor; a dash is gallons not yet entered, not zero.');
+    }
+    post(html, notes);
   }
 
   function renderOwnDriver(d) {
@@ -1586,23 +2153,33 @@
     var eq = d.equipment;
     if (!eq || (!eq.count && !(eq.usage && eq.usage.rows && eq.usage.rows.rows.length))) return '';
     var u = eq.usage || {};
-    var html = kv([
-      ['Hours run', num(u.totalHours)],
-      ['Cost of those hours', money(u.totalCost)]
-    ]);
-    html += breakdown(['Machine', 'Hours', 'Cost', 'Jobs'], u.rows, function (r) {
-      return text(r.name) + num(r.hours) + money(r.cost) +
-        text((r.jobs && r.jobs.rows || []).join(', '));
-    }, 'machines');
-    html += breakdown(['Machine', 'Unit cost'], eq.catalogue, function (r) {
+    /* Below level 3 the digest leaves out what the job page does not open:
+     * every equipment cost, and the hours too where Equipment Utilization is
+     * shut. It says so (costVisible / hoursVisible false), and so does this:
+     * a column of dashes would read as nothing on file. */
+    var costs = eq.costVisible !== false, hours = eq.hoursVisible !== false;
+    var html = '';
+    if (hours) {
+      html += kv(costs
+        ? [['Hours run', num(u.totalHours)], ['Cost of those hours', money(u.totalCost)]]
+        : [['Hours run', num(u.totalHours)]]);
+      html += breakdown(costs ? ['Machine', 'Hours', 'Cost', 'Jobs'] : ['Machine', 'Hours', 'Jobs'], u.rows, function (r) {
+        return text(r.name) + num(r.hours) + (costs ? money(r.cost) : '') +
+          text((r.jobs && r.jobs.rows || []).join(', '));
+      }, 'machines');
+    }
+    html += breakdown(costs ? ['Machine', 'Unit cost'] : ['Machine'], eq.catalogue, function (r) {
       // A unit cost is an hourly rate too, and rounds the same way.
-      return text(r.name) + rate(r.unitCost);
+      return text(r.name) + (costs ? rate(r.unitCost) : '');
     }, 'machines on the roster');
-    return section('Equipment', eq.count ? eq.count + ' on the roster' : '', html) +
-      '<div class="mathis-note">' + esc('Equipment cost is already inside each job\u2019s spent figure above ' +
+    var note = costs
+      ? 'Equipment cost is already inside each job\u2019s spent figure above ' +
         '\u2014 this breaks it down by machine, it does not add to it. Hours cover only the jobs shown. ' +
-        'The roster\u2019s unit cost is today\u2019s rate; a row keeps the rate it was written with.') +
-      '</div>';
+        'The roster\u2019s unit cost is today\u2019s rate; a row keeps the rate it was written with.'
+      : 'Unit costs and equipment cost are not included at your access level \u2014 the job page shows them at level 3. ' +
+        (hours ? 'Hours cover only the jobs shown.' : 'Nor are the hours each machine ran: names and the roster only.');
+    return section('Equipment', eq.count ? eq.count + ' on the roster' : '', html) +
+      '<div class="mathis-note">' + esc(note) + '</div>';
   }
 
   /* Names and assignments for everyone with the division; pay and hours only
@@ -1674,23 +2251,29 @@
     var rows = d.rows || [];
     var notes = [];
     var html = '';
+    /* Level 1 and 2 (view 'basic') get each job and its contract, and none of
+     * the job money — the job pages open Cost Tracking and Financials only at
+     * level 3. Three columns of dashes would read as costs nobody entered. */
+    var basic = d.view === 'basic';
     if (rows.length) {
       html = '<div class="mathis-wrap"><table class="mathis-tbl"><thead><tr>' +
-        '<th>Job</th><th>Contract</th><th>Spent</th><th>Proj. cost</th><th>Proj. profit</th>' +
+        (basic ? '<th>Job</th><th>Contract</th>'
+               : '<th>Job</th><th>Contract</th><th>Spent</th><th>Proj. cost</th><th>Proj. profit</th>') +
         '</tr></thead><tbody>';
       rows.forEach(function (r) {
         html += '<tr><td>' + esc(r.name) +
           (r.jobNumber ? '<br><span class="mathis-note">' + esc(r.jobNumber) + '</span>' : '') + '</td>' +
-          moneyCell(r.contract) + moneyCell(r.actualCost) + moneyCell(r.projectedFinalCost) +
-          moneyCell(r.projectedProfit, true) + '</tr>';
+          moneyCell(r.contract) + (basic ? '' : moneyCell(r.actualCost) + moneyCell(r.projectedFinalCost) +
+          moneyCell(r.projectedProfit, true)) + '</tr>';
       });
       html += '</tbody></table></div>';
 
-      notes.push('Projected profit is contract minus projected final cost.');
+      if (basic) notes.push('Cost and profit are not included at your access level — the job page shows them at level 3.');
+      else notes.push('Projected profit is contract minus projected final cost.');
       if (d.truncated) {
         notes.push('Showing the ' + rows.length + ' most recent of ' + d.totalProjects + ' jobs.');
       }
-      if (rows.some(function (r) { return r.projectedProfit === null; })) {
+      if (rows.some(function (r) { return basic ? r.contract === null : r.projectedProfit === null; })) {
         notes.push('A dash means no contract value is on file — unknown, not zero.');
       }
     }
@@ -1779,11 +2362,27 @@
     var q = (input.value || '').trim();
     if (!q) return;
     if (!token()) { add('err', 'You are signed out. Reload the page and sign in again.'); return; }
+    // A file still uploading would go missing from the question it was for.
+    if (attachState.uploading) { setUp('Still uploading \u2014 ask once the file is attached.', true); return; }
 
     input.value = '';
     input.style.height = 'auto';
     clearHello();
-    add('me', q);
+    var mine = add('me', q);
+    // What goes with this question, said under it; the chips are spent. A
+    // document the server will not attach refuses the question with a
+    // sentence, so nothing is ever left out without a word.
+    var atts = attachState.items.slice();
+    turnAttach = atts.map(function (it) { return it.id; });
+    if (atts.length) {
+      var note = document.createElement('div');
+      note.className = 'mathis-attached';
+      note.textContent = 'Attached: ' + atts.map(function (it) { return it.title; }).join(', ');
+      mine.appendChild(note);
+      attachState.items = [];
+    }
+    if (attachState.line && !attachState.uploading) attachState.line = '';
+    drawAttach();
     state.busy = true;
     sendBtn.disabled = true;
 
@@ -1869,16 +2468,19 @@
    * copy still open from before a deploy is never handed a table it would drop
    * without a word. Add a kind here when its renderer is added, and in
    * RENDER_CAPS in api/lib/mathis-tools.js. */
-  var RENDERS = ['query'];
+  var RENDERS = ['query', 'library'];
 
   function body(q) {
-    return JSON.stringify({
+    var o = {
       message: q,
       division: division() || undefined,
       threadId: state.threadId,
       pageContext: pageContext(),
       renders: RENDERS
-    });
+    };
+    // Only when there are some, so an ordinary question is unchanged.
+    if (turnAttach.length) o.attachments = turnAttach.slice();
+    return JSON.stringify(o);
   }
 
   function ask(q, status, shown, streaming) {

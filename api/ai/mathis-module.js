@@ -36,12 +36,52 @@ const LIST_LIMIT     = 60;    // conversations in the sidebar
 const MESSAGE_LIMIT  = 200;   // turns replayed when one is opened
 const TITLE_CHARS    = 90;
 
+// What a level gives, in words, for a division with no job page (and the
+// fallback for one). A job division's words are built from the tabs its page
+// opens to the level (jobMeans): since the owner's "match the pages"
+// (2026-12-16) level 1 and 2 there get no job money, which "job figures"
+// said they did, and sales sees purchase-order values, which "no dollar
+// figures" said it did not.
 const TIER_WORDS = {
-  sales: 'job names and details — no dollar figures',
-  basic: 'job figures and production — no pay rates or labor cost',
-  full:  'everything, including pay rates and labor cost',
+  sales: 'job names and details — no contract values, job cost or profit',
+  basic: 'the division\'s figures and production — no pay rates or labor cost',
+  full:  'everything, including job cost and profit, pay rates and labor cost',
 };
 const BEST_TIERS = Object.keys(TIER_WORDS);
+
+const listWords = a => (a.length < 2 ? (a[0] || '') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
+// The job divisions that keep a Construction Schedule (Paving keeps none).
+const CONSTRUCTION_DIVISIONS = new Set(['turf', 'kiewit', 'mansio']);
+
+/**
+ * What one level gives in a job division, from the tabs that division's page
+ * opens to it (mathis-context.js JOB_PAGE_TABS), so the panel says what the
+ * data engine will actually read. Never names another division.
+ */
+function jobMeans(authz, d, tier) {
+  const open = mathis.jobTabsFor(authz, d);
+  if (tier === 'full' || !open) return TIER_WORDS[tier];
+  const has = t => open.has(t);
+  if (tier === 'sales') {
+    const parts = ['job names and details'];
+    if (has('crm')) parts.push('the CRM');
+    if (has('schedule') || has('construction')) parts.push('the schedule');
+    if (has('po')) parts.push('purchase orders');
+    if (has('trucking')) parts.push('trucking');
+    if (has('docs')) parts.push('documents');
+    return `${listWords(parts)} — no contract values, job cost or profit`;
+  }
+  const parts = ['job details and contract values'];
+  if (has('schedule')) parts.push('the schedule');
+  else if (has('info') && CONSTRUCTION_DIVISIONS.has(d)) parts.push('the Construction Schedule');
+  if (has('po')) parts.push('purchase orders');
+  if (has('procurement')) parts.push('Procurement');
+  if (has('trucking')) parts.push('trucking');
+  if (has('docs')) parts.push('documents');
+  if (has('mob-entry')) parts.push('production (daily-entry quantities and hours)');
+  if (has('equip')) parts.push('equipment hours');
+  return `${listWords(parts)} — no projected cost or profit, bid budgets, unit costs, daily-entry costs or pay rates`;
+}
 
 function threadIdFrom(req) {
   const raw = req.query && req.query.id;
@@ -67,8 +107,11 @@ function levelsFor(authz, scope) {
     out.push({
       division: d,
       name: tools_.HUMAN[d] || d,
+      // The engine's tier, as before: a cached page ranks starting questions
+      // by it, and a level 1 or 2 job division is still 'basic' there — the
+      // per-dataset bestTier is what keeps a money question off its list.
       level: tier,
-      means: tier ? TIER_WORDS[tier] : null,
+      means: !tier ? null : mathis.isJobPage(d) ? jobMeans(authz, d, tier) : TIER_WORDS[tier],
     });
   }
   return out;
@@ -218,3 +261,5 @@ module.exports.LIST_LIMIT    = LIST_LIMIT;
 module.exports.MESSAGE_LIMIT = MESSAGE_LIMIT;
 module.exports.titleOf       = titleOf;
 module.exports.levelsFor     = levelsFor;
+module.exports.TIER_WORDS    = TIER_WORDS;
+module.exports.jobMeans      = jobMeans;

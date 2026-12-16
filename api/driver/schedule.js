@@ -53,10 +53,18 @@ function pad(n) { return String(n).padStart(2, '0'); }
 function dstr(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
 function addDays(ds, n) { const d = new Date(ds + 'T12:00:00'); d.setDate(d.getDate() + n); return dstr(d); }
 
+// null when nothing is stored: no board yet, nobody linked. Something stored
+// that is not a record is a read that failed, and throws: reading it as null
+// told a driver "nothing assigned" or "not linked" (and Mathis the same) when
+// the board or the login map could not be read at all. The page shows its
+// "could not load" line for it instead; Mathis says it could not be read.
 async function readBlob(sql, companyCode, key) {
   const rows = await sql`SELECT value FROM app_data WHERE key = ${companyCode + ':' + key}`;
-  const v = rows && rows[0] && rows[0].value;
-  return v && typeof v === 'object' ? v : null;
+  if (!Array.isArray(rows)) throw new Error(key + ' could not be read');
+  const v = rows[0] ? rows[0].value : null;
+  if (v == null) return null;
+  if (typeof v !== 'object' || Array.isArray(v)) throw new Error(key + ' is not a record');
+  return v;
 }
 
 /** The driver name this login is mapped to, or null. */

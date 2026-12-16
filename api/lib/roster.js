@@ -25,8 +25,17 @@
  * ahead of a bare blob entry.
  *
  * Every non-canonical source is read inside its own try/catch: a division blob
- * that has never been written must not take the roster down with it.
+ * that has never been written must not take the roster down with it. A source
+ * that could not be read is still named, though, to a caller that passes a
+ * `failed` list: the roster without it is a partial one, and a count taken
+ * off it (the Scheduler digest's crew size) must not pass for the whole.
  */
+
+/** Name a source that could not be read, into a caller's list when it gave one. */
+const noteFailed = (failed, what) => { if (Array.isArray(failed) && !failed.includes(what)) failed.push(what); };
+
+/** A stored record that is neither nothing nor an object is a failed read. */
+const isRecord = v => v == null || (typeof v === 'object' && !Array.isArray(v));
 
 function blankRow(name, source, jobClass) {
   return {
@@ -56,6 +65,9 @@ function addBlobList(byName, list, source) {
 
 async function readBlobEmployees(sql, key) {
   const rows = await sql`SELECT value FROM app_data WHERE key = ${key}`;
+  // Something stored that is not a lists record could not be read, which is
+  // not a division with nobody on its list.
+  if (rows.length && !isRecord(rows[0].value)) throw new Error('not a lists record');
   return (rows.length && rows[0].value && Array.isArray(rows[0].value.employees)) ? rows[0].value.employees : [];
 }
 
@@ -66,8 +78,12 @@ async function readBlobEmployees(sql, key) {
  * Scheduler board to anyone on the Scheduler, and neither page reads a rate.
  * The employees table carries each turf rate as a backup of the list, which is
  * no reason to send it to them.
+ *
+ * `failed`, when given, collects the sources that could not be read: 'paving
+ * list', 'kiewit list', 'mansio list', 'quarry list'. The roster still comes
+ * back without them, as it always has; the canonical table failing throws.
  */
-async function readEmployeeRoster(sql, companyCode) {
+async function readEmployeeRoster(sql, companyCode, failed) {
   const byName = new Map(); // lowercased name → row
 
   const tableRows = await sql`
@@ -99,13 +115,13 @@ async function readEmployeeRoster(sql, companyCode) {
   }
 
   try { addBlobList(byName, await readBlobEmployees(sql, companyCode + ':fct_paving_lists'), 'paving'); }
-  catch (err) { console.error('[roster] paving blob read failed (non-fatal):', err.message); }
+  catch (err) { console.error('[roster] paving blob read failed (non-fatal):', err.message); noteFailed(failed, 'paving list'); }
 
   try { addBlobList(byName, await readBlobEmployees(sql, companyCode + ':fct_kiewit_lists'), 'kiewit'); }
-  catch (err) { console.error('[roster] kiewit blob read failed (non-fatal):', err.message); }
+  catch (err) { console.error('[roster] kiewit blob read failed (non-fatal):', err.message); noteFailed(failed, 'kiewit list'); }
 
   try { addBlobList(byName, await readBlobEmployees(sql, companyCode + ':fct_mansio_lists'), 'mansio'); }
-  catch (err) { console.error('[roster] mansio blob read failed (non-fatal):', err.message); }
+  catch (err) { console.error('[roster] mansio blob read failed (non-fatal):', err.message); noteFailed(failed, 'mansio list'); }
 
   try {
     const qRows = await sql`SELECT name FROM quarry_employees WHERE company_code = ${companyCode}`;
@@ -116,7 +132,7 @@ async function readEmployeeRoster(sql, companyCode) {
       if (byName.has(key)) continue;
       byName.set(key, blankRow(name, 'quarry'));
     }
-  } catch (err) { console.error('[roster] quarry read failed (non-fatal):', err.message); }
+  } catch (err) { console.error('[roster] quarry read failed (non-fatal):', err.message); noteFailed(failed, 'quarry list'); }
 
   return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -268,9 +284,13 @@ function foldLoginRows(roster, usernames, links) {
 const LOGIN_LINKS_KEY = 'fct_login_links';
 function loginLinksKey(companyCode) { return companyCode + ':' + LOGIN_LINKS_KEY; }
 
-async function readLoginLinks(sql, companyCode) {
+// `failed`, when given, is told 'login links' when what is stored is not the
+// record this writes: the answer is still {} (the names decide), as before.
+async function readLoginLinks(sql, companyCode, failed) {
   const rows = await sql`SELECT value FROM app_data WHERE key = ${loginLinksKey(companyCode)}`;
-  const links = rows.length && rows[0].value && rows[0].value.links;
+  const v = rows.length ? rows[0].value : null;
+  const links = v && v.links;
+  if (!isRecord(v) || !isRecord(links)) noteFailed(failed, 'login links');
   return (links && typeof links === 'object' && !Array.isArray(links)) ? links : {};
 }
 
@@ -333,10 +353,14 @@ async function writeLoginLink(sql, companyCode, login, link) {
 const OFF_SCHEDULER_KEY = 'fct_off_scheduler';
 function offSchedulerKey(companyCode) { return companyCode + ':' + OFF_SCHEDULER_KEY; }
 
-/** Lowercased name → { at, by } for everybody kept off. */
-async function readOffScheduler(sql, companyCode) {
+/** Lowercased name → { at, by } for everybody kept off. Anything stored that
+ *  is not that record reads as nobody, and `failed`, when given, is told
+ *  'off-scheduler list': nobody kept off is then a guess, not a fact. */
+async function readOffScheduler(sql, companyCode, failed) {
   const rows = await sql`SELECT value FROM app_data WHERE key = ${offSchedulerKey(companyCode)}`;
-  const people = rows.length && rows[0].value && rows[0].value.people;
+  const v = rows.length ? rows[0].value : null;
+  const people = v && v.people;
+  if (!isRecord(v) || !isRecord(people)) noteFailed(failed, 'off-scheduler list');
   return (people && typeof people === 'object' && !Array.isArray(people)) ? people : {};
 }
 
@@ -388,24 +412,32 @@ function markOffScheduler(people, off) {
  * readEmployeeRoster, folded into people. A failed read of the logins folds
  * nothing, which is the list as it was, rather than an error; a failed read of
  * the admins' answers leaves the names to decide; a failed read of who is kept
- * off the Scheduler keeps nobody off.
+ * off the Scheduler keeps nobody off. The pages that draw the list want it
+ * that way.
+ *
+ * A count taken off it does not: with the off-scheduler list unread, the
+ * office staff and the crew away at school are counted as crew, and with the
+ * logins unread a login is counted beside its person. So `failed` names every
+ * source that could not be read — the four lists readEmployeeRoster reads,
+ * 'logins', 'login links' and 'off-scheduler list' — empty when all were read.
  *
  * Everything returned names only rows the roster already returns, so no login
  * the roster does not already show is handed out.
  */
 async function readPeopleRoster(sql, companyCode) {
-  const roster = await readEmployeeRoster(sql, companyCode);
+  const failed = [];
+  const roster = await readEmployeeRoster(sql, companyCode, failed);
   let usernames = [], links = {}, off = {};
   try {
     usernames = (await sql`SELECT username FROM users WHERE company_code = ${companyCode}`).map(r => r.username);
-  } catch (err) { console.error('[roster] users read failed (non-fatal):', err.message); }
-  try { links = await readLoginLinks(sql, companyCode); }
-  catch (err) { console.error('[roster] login links read failed (non-fatal):', err.message); }
-  try { off = await readOffScheduler(sql, companyCode); }
-  catch (err) { console.error('[roster] off-scheduler read failed (non-fatal):', err.message); }
+  } catch (err) { console.error('[roster] users read failed (non-fatal):', err.message); noteFailed(failed, 'logins'); }
+  try { links = await readLoginLinks(sql, companyCode, failed); }
+  catch (err) { console.error('[roster] login links read failed (non-fatal):', err.message); noteFailed(failed, 'login links'); }
+  try { off = await readOffScheduler(sql, companyCode, failed); }
+  catch (err) { console.error('[roster] off-scheduler read failed (non-fatal):', err.message); noteFailed(failed, 'off-scheduler list'); }
   const folded = foldLoginRows(roster, usernames, links);
   markOffScheduler(folded.people, off);
-  return folded;
+  return { ...folded, failed };
 }
 
 module.exports = { readEmployeeRoster, readPeopleRoster, foldLoginRows, loginKeysFor, loginKey,

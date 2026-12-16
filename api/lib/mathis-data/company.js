@@ -137,6 +137,12 @@ function canSeeEquipCosts(authz, focus) {
  * division, are only ever in the whole-company view. A sales login is held
  * below the dataset's floor: it has no equipment tab and is kept off
  * operating figures.
+ *
+ * On a job division's page the machines are the Equipment Utilization tab,
+ * which Turf hides below level 3 (and Paving and Kiewit leave open to level 1
+ * and 2): a division-level login reads them only where that tab is open to it
+ * (mathis-context.js JOB_PAGE_TABS). The Executive division's company-wide
+ * view is its own page, so it is not held to a job page's tabs.
  */
 function equipTierIn(authz, d) {
   if (!authz) return null;
@@ -144,6 +150,7 @@ function equipTierIn(authz, d) {
   if (!M.HOUR_DIVISIONS.includes(d)) return null;
   if (!auth.hasDivisionAccess(authz, d)) return null;
   if (auth.isSalesIn(authz, d)) return 'sales';
+  if (!ctx.tabVisible(authz, d, 'equip')) return null;
   return canSeeEquipCosts(authz, d) ? 'full' : 'basic';
 }
 
@@ -151,9 +158,16 @@ function equipTierIn(authz, d) {
 // (engine heldBelow): only a division they hold is ever named — and that
 // includes the division that opens the company-wide view, which a login
 // without it is told about only as "company-wide equipment access".
-const equipNeedWords = d => (M.HOUR_DIVISIONS.includes(d)
-  ? 'level 1 or above (the sales level has no equipment tab)'
-  : 'company-wide equipment access — the Equipment pages list these machines only in the company-wide view — rather than a level');
+const equipNeedWords = d => {
+  if (!M.HOUR_DIVISIONS.includes(d)) {
+    return 'company-wide equipment access — the Equipment pages list these machines only in the company-wide view — rather than a level';
+  }
+  const t = ctx.JOB_PAGE_TABS[d];
+  if (t && !t.level1.includes('equip')) {
+    return 'level 3 or admin (this division\'s Equipment Utilization tab is not shown at level 1, level 2 or the sales level)';
+  }
+  return 'level 1 or above (the sales level has no equipment tab)';
+};
 
 const equipmentRegister = {
   key: 'equipment_register',
@@ -164,6 +178,9 @@ const equipmentRegister = {
   tierIn: equipTierIn,
   needWords: equipNeedWords,
   minTier: 'basic',
+  // The job pages' tab is checked in equipTierIn, which the Executive
+  // division's company-wide view passes by its own page.
+  tabs: 'any',
   dateField: 'in_service_date',
   fields: {
     division:        { type: 'text', label: 'Home division' },
@@ -253,6 +270,9 @@ const equipmentUtilization = {
   tierIn: equipTierIn,
   needWords: equipNeedWords,
   minTier: 'basic',
+  // The job pages' tab is checked in equipTierIn, which the Executive
+  // division's company-wide view passes by its own page.
+  tabs: 'any',
   fields: {
     year:            { type: 'number', label: 'Year' },
     through:         { type: 'date', label: 'Figures through' },
@@ -352,6 +372,9 @@ const equipmentHours = {
   tierIn: equipTierIn,
   needWords: equipNeedWords,
   minTier: 'basic',
+  // The job pages' tab is checked in equipTierIn, which the Executive
+  // division's company-wide view passes by its own page.
+  tabs: 'any',
   dateField: 'month',
   fields: {
     month:         { type: 'date', label: 'Month' },
@@ -431,6 +454,9 @@ const employees = {
   divisions: ['turf', 'paving', 'kiewit', 'mansio', 'quarry'],
   divisionLabel,
   minTier: 'sales',
+  // Names are on the job card (Assigned Employees), the Schedule tab's crew
+  // and Daily Entry's picker; the rates are Manage Lists', below level 3 nowhere.
+  tabs: ['info', 'schedule', 'mob-entry'],
   fields: {
     division:            { type: 'text', need: 'sales', label: 'Division' },
     name:                { type: 'text', need: 'sales', label: 'Name' },
@@ -609,10 +635,13 @@ const SUPPLIER_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 const suppliers = {
   key: 'suppliers',
   label: 'Suppliers',
-  about: 'each job division\'s supplier list (Admin → Suppliers) — name, state, address, phone, website, and how many contacts are saved for the supplier',
+  about: 'each job division\'s supplier list (Admin → Suppliers, level 3 and admin) — name, state, address, phone, website, and how many contacts are saved for the supplier',
   divisions: SUPPLIER_DIVISIONS,
   divisionLabel,
   minTier: 'basic',
+  // Admin → Suppliers, which every job page hides below level 3. The names a
+  // level 1 or 2 sees are on purchase orders and Procurement lines.
+  tabs: ['supplier'],
   fields: {
     division: { type: 'text', label: 'Division' },
     supplier: { type: 'text', label: 'Supplier' },
@@ -670,6 +699,7 @@ const supplierContacts = {
   divisions: SUPPLIER_DIVISIONS,
   divisionLabel,
   minTier: 'basic',
+  tabs: ['procurement', 'supplier'],
   dateField: 'added',
   fields: {
     division: { type: 'text', label: 'Division' },
@@ -733,16 +763,18 @@ const BOARD_LEVELS = {
   mansio: ['admin', 'level3', 'level2'],
 };
 
+// Both read the job pages' own tab sets (mathis-context.js JOB_PAGE_TABS), so
+// this line and the pages' cannot drift; BOARD_LEVELS says the same thing in
+// levels, for the reason a refusal gives.
 function deadlineTierIn(authz, d) {
   const t = engine.tierIn(authz, d);
-  if (!t) return null;
-  return auth.levelFor(authz, d) === 'level1' ? null : t;
+  return t && ctx.tabVisible(authz, d, ['home', 'schedule']) ? t : null;
 }
 
 function boardTierIn(authz, d) {
   const t = engine.tierIn(authz, d);
   if (!t || t === 'sales') return null;
-  return (BOARD_LEVELS[d] || []).includes(auth.levelFor(authz, d)) ? t : null;
+  return ctx.tabVisible(authz, d, 'home') ? t : null;
 }
 
 const deadlines = {
@@ -752,8 +784,13 @@ const deadlines = {
   divisions: BOARD_DIVISIONS,
   divisionLabel,
   tierIn: deadlineTierIn,
-  needWords: 'any level but level 1 (the Home and Schedule tabs are not shown at level 1)',
+  // Turf and Paving show the Schedule tab to sales; Kiewit has no sales
+  // level, and its pages read a sales grant as level 1.
+  needWords: d => ((ctx.JOB_PAGE_TABS[d] && ctx.JOB_PAGE_TABS[d].sales || []).some(x => x === 'home' || x === 'schedule')
+    ? 'any level but level 1 (the Home and Schedule tabs are not shown at level 1)'
+    : 'level 2 or above (the Home and Schedule tabs are not shown at level 1, and this division reads a sales grant as level 1)'),
   minTier: 'sales',
+  tabs: ['home', 'schedule'],
   dateField: 'deadline_date',
   fields: {
     division:      { type: 'text', need: 'sales', label: 'Division' },
@@ -801,6 +838,7 @@ const companyBoard = {
     ? 'level 2 or above (the Home-tab board is not shown at level 1 or the sales level)'
     : 'level 3 or admin (this division shows its Home-tab board to those only)'),
   minTier: 'basic',
+  tabs: ['home'],
   dateField: 'posted',
   fields: {
     division:  { type: 'text', label: 'Division' },
@@ -851,6 +889,7 @@ const documents = {
   divisions: DOC_DIVISIONS,
   divisionLabel,
   minTier: 'sales',
+  tabs: ['docs'],
   dateField: 'uploaded',
   fields: {
     division:    { type: 'text', need: 'sales', label: 'Division' },
@@ -932,6 +971,9 @@ const procurement = {
   divisions: SUPPLIER_DIVISIONS,
   divisionLabel,
   minTier: 'basic',
+  // Turf's Procurement tab, open to its level 1 and 2. Paving's and Kiewit's
+  // pages have no Procurement tab, so below level 3 there it is not given.
+  tabs: ['procurement'],
   dateField: 'date_needed',
   fields: {
     division:       { type: 'text', label: 'Division' },
@@ -1029,6 +1071,8 @@ const labor = {
   divisionLabel,
   tierIn: laborTierIn,
   minTier: 'full',
+  // The Executive division's own Labor tab; no job page's tab is involved.
+  tabs: 'any',
   dateField: 'last_worked',
   fields: {
     division:     { type: 'text', need: 'full', label: 'Division' },

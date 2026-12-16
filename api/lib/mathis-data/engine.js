@@ -22,13 +22,22 @@
  *   TIERED THE WAY THE PAGES ARE. Every dataset says which divisions it covers
  *   and the lowest level that may read it; every field says the level it
  *   needs. A caller's level is worked out per division from roles re-read this
- *   turn: SALES (job identity only), BASIC (level 1 and 2: the figures the
- *   division pages show them) and FULL (level 3, admin and platform admins:
- *   pay rates, per-person hours, labor and row-level cost). A query is run
- *   only over the divisions where the caller holds the level every field it
- *   touches needs; the others are named back as left out, never mixed in as
- *   blanks. A total over some divisions' rows with others silently missing is
- *   exactly the confident wrong figure this whole feature exists to avoid.
+ *   turn: SALES (job identity only), BASIC (level 1 and 2) and FULL (level 3,
+ *   admin and platform admins: everything, pay rates and row-level cost
+ *   included). In the four job divisions a level is not enough on its own:
+ *   every field also names the job-page tab(s) that show it (`tabs`, on the
+ *   field or the dataset), and is read only where one of them is open to the
+ *   caller's level (mathis-context.js JOB_PAGE_TABS, the owner's decision of
+ *   2026-12-16). So level 1 and 2 get what their tabs show — job details and
+ *   contract, purchase orders, Procurement, trucking, documents, production
+ *   quantities, the schedule at level 2 — and no job money: projected cost
+ *   and profit, bid budgets, unit costs and daily-entry costs are Cost
+ *   Tracking's and Financials', which no job page opens below level 3. A query
+ *   is run only over the divisions where the caller holds the level, and the
+ *   tab, every field it touches needs; the others are named back as left out,
+ *   with the reason, never mixed in as blanks. A total over some divisions'
+ *   rows with others silently missing is exactly the confident wrong figure
+ *   this whole feature exists to avoid.
  *
  *   UNKNOWN IS NOT ZERO. A field with no value stays null. Totals skip nulls,
  *   and a total of nothing but nulls is null, not 0.
@@ -164,6 +173,122 @@ const LEVEL_WORDS = {
 const atLeast = (have, need) => Boolean(have) && TIER_RANK[have] >= TIER_RANK[need || 'basic'];
 const maxTier = list => list.reduce((m, t) => (TIER_RANK[t] > TIER_RANK[m] ? t : m), 'sales');
 
+// ── Job-page tabs ─────────────────────────────────────────────────────────
+
+/** The tab(s) a field's figures come from: its own `tabs`, else its dataset's; 'any' for none. */
+function tabsOf(ds, field) {
+  const f = ds.fields[field];
+  const t = f && f.tabs != null ? f.tabs : ds.tabs;
+  return t == null ? 'any' : t;
+}
+
+/**
+ * Is a figure on `tabs` open to this caller in division d?
+ *
+ * The job page's tab rule is what a HOLDER of the division sees on it. A
+ * division reached through another grant — central purchasing's orders, the
+ * Executive division's machines — is let in by the dataset's own gate, which
+ * is that other page's; the job page has no say there.
+ */
+function tabsOpen(authz, d, tabs) {
+  if (tabs === 'any' || tabs == null) return true;
+  if (!ctx.isJobPage(d)) return true;
+  if (ctx.resolveDivision(d, authz) !== d) return true;
+  return ctx.tabVisible(authz, d, tabs);
+}
+
+/** May this caller read this one field in division d, held at tier t? Level and tab both. */
+function fieldOpen(ds, authz, d, t, field) {
+  return atLeast(t, ds.fields[field].need) && tabsOpen(authz, d, tabsOf(ds, field));
+}
+
+const fieldLabel = (ds, f) => (ds.fields[f] && ds.fields[f].label) || f.replace(/_/g, ' ');
+
+/**
+ * Why `fields` (each open at this level) are shut in division d by their
+ * tabs, grouped by the tabs they share: "Projected profit and Bid budget are
+ * on the Cost Tracking and Financials tabs, none of which level 1 opens in
+ * Turf Management". Null when none is shut.
+ */
+function tabBlockReason(ds, authz, d, fields) {
+  const byTabs = new Map();
+  for (const f of fields) {
+    const tabs = tabsOf(ds, f);
+    if (tabsOpen(authz, d, tabs)) continue;
+    const k = JSON.stringify(tabs);
+    if (!byTabs.has(k)) byTabs.set(k, { tabs, fields: [] });
+    byTabs.get(k).fields.push(f);
+  }
+  if (!byTabs.size) return null;
+  return [...byTabs.values()].map(({ tabs, fields: fs }) => {
+    const names = fs.map(f => fieldLabel(ds, f));
+    const what = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+    return ctx.tabReason(authz, d, what, tabs, names.length > 1);
+  }).join('; ');
+}
+
+/**
+ * The best level at which this caller reads EVERY field of that level in
+ * division d: their tier, lowered while a field it would give them is shut
+ * by its tab. Level 1 holds 'basic' in Turf, but the job list's basic fields
+ * are its money, so on jobs it reads like 'sales' there.
+ */
+function effectiveTier(ds, authz, d, t) {
+  let have = t;
+  while (have) {
+    const shut = Object.keys(ds.fields).some(f => {
+      const need = ds.fields[f].need || 'basic';
+      return TIER_RANK[need] <= TIER_RANK[have] && !tabsOpen(authz, d, tabsOf(ds, f));
+    });
+    if (!shut) return have;
+    have = Object.keys(TIER_RANK).find(k => TIER_RANK[k] === TIER_RANK[have] - 1) || null;
+  }
+  return 'sales';
+}
+
+/**
+ * What a dataset's floor asks for in division d, in level names. In a job
+ * division the floor alone can say too little: Bid lines' floor is level 1,
+ * but its rows are on the Schedule tab, which the job pages open from level
+ * 2, so "level 1 or above" would send a sales login to a level that still
+ * cannot read it. There the words name the lowest level whose tabs show the
+ * dataset (mathis-context.js JOB_PAGE_TABS).
+ */
+const OPEN_RANK  = { sales: 0, level1: 1, level2: 2, full: 3 };
+const OPEN_WORDS = { sales: FLOOR_WORDS.sales, level1: FLOOR_WORDS.basic, level2: 'level 2 or above', full: FLOOR_WORDS.full };
+
+/** The lowest level ('sales' | 'level1' | 'level2' | 'full') whose tier meets
+ *  `need` and, in a job division, whose page opens one of `tabs`. */
+function lowestOpening(need, tabs, d) {
+  const page = ctx.isJobPage(d) && tabs != null && tabs !== 'any' ? ctx.JOB_PAGE_TABS[d] : null;
+  const want = Array.isArray(tabs) ? tabs : [tabs];
+  const opens = lvl => !page || (page[lvl] || []).some(t => want.includes(t));
+  if (atLeast('sales', need) && opens('sales')) return 'sales';
+  if (atLeast('basic', need) && opens('level1')) return 'level1';
+  if (atLeast('basic', need) && opens('level2')) return 'level2';
+  return 'full';
+}
+
+function floorWordsFor(ds, d) {
+  return OPEN_WORDS[lowestOpening(ds.minTier || 'basic', ds.tabs, d)];
+}
+
+/**
+ * What a query touching `fields` needs in division d, in level names: the
+ * highest of each field's lowest opening level. "Projected profit needs level
+ * 3 or admin" to a sales login, not "level 1 or level 2", which would send it
+ * to a level that cannot read it either.
+ */
+function needWordsFor(ds, authz, d, fields) {
+  const held = ctx.resolveDivision(d, authz) === d;
+  let worst = lowestOpening(ds.minTier || 'basic', held ? ds.tabs : 'any', d);
+  for (const f of fields) {
+    const o = lowestOpening(ds.fields[f].need || 'basic', held ? tabsOf(ds, f) : 'any', d);
+    if (OPEN_RANK[o] > OPEN_RANK[worst]) worst = o;
+  }
+  return OPEN_WORDS[worst];
+}
+
 /**
  * The divisions of one dataset this caller may read at all, each with their
  * level. A dataset with no divisions of its own (suppliers, the company
@@ -174,7 +299,9 @@ function reachOf(ds, authz) {
   if (Array.isArray(ds.divisions) && ds.divisions.length) {
     for (const d of ds.divisions) {
       const t = ds.tierIn ? ds.tierIn(authz, d) : tierIn(authz, d);
-      if (t && atLeast(t, ds.minTier)) out.set(d, t);
+      // In a job division the dataset's own tab must be open too: Bid lines
+      // are on the Schedule tab and Cost Tracking, neither open at Turf level 1.
+      if (t && atLeast(t, ds.minTier) && tabsOpen(authz, d, ds.tabs == null ? 'any' : ds.tabs)) out.set(d, t);
     }
   } else if (typeof ds.access === 'function') {
     const t = ds.access(authz);
@@ -185,23 +312,30 @@ function reachOf(ds, authz) {
 
 /**
  * The divisions of a dataset this caller HOLDS but may not read it in —
- * below its floor, or (for a dataset with its own gate) shut out by that gate
- * — each with the reason, so a query can name them as left out rather than
- * let them vanish. Only a division the caller holds is ever named: one they
- * do not hold is not theirs to be told about.
+ * below its floor, shut out by its own gate, or (in a job division) on a tab
+ * their level does not open — each with the reason, so a query can name them
+ * as left out rather than let them vanish. Only a division the caller holds
+ * is ever named: one they do not hold is not theirs to be told about.
  *
- * A dataset with its own tierIn names them only when it says, in
- * `needWords`, what its gate asks for; the engine cannot word another gate.
+ * A dataset with its own tierIn names its gate's refusals only when it says,
+ * in `needWords`, what that gate asks for; the engine cannot word another
+ * gate. A closed tab it can always word.
  */
 function heldBelow(ds, authz, reach) {
   const out = [];
   if (!Array.isArray(ds.divisions) || !authz) return out;
-  if (ds.tierIn && !ds.needWords) return out;
   for (const d of ds.divisions) {
     if (reach.has(d)) continue;
     if (ctx.resolveDivision(d, authz) !== d) continue;   // not theirs: never named
+    const t = ds.tierIn ? ds.tierIn(authz, d) : tierIn(authz, d);
+    if (t && atLeast(t, ds.minTier)) {
+      // Held at a level the floor lets in: shut by the dataset's tab.
+      out.push({ division: d, reason: ctx.tabReason(authz, d, ds.label, ds.tabs) });
+      continue;
+    }
+    if (ds.tierIn && !ds.needWords) continue;
     const words = typeof ds.needWords === 'function' ? ds.needWords(d)
-      : (ds.needWords || FLOOR_WORDS[ds.minTier || 'basic']);
+      : (ds.needWords || floorWordsFor(ds, d));
     if (!words) continue;
     const level = LEVEL_WORDS[auth.levelFor(authz, d)] || 'a level that does not include it';
     out.push({ division: d, reason: `${ds.label} needs ${words} in this division; this login holds ${level}` });
@@ -665,9 +799,9 @@ async function runQuery(c, registry, input) {
   }
 
   // What the caller could see in the most generous of their divisions bounds
-  // which field names they are even told about.
-  const best = maxTier([...reach.values()]);
-  const visibleFields = Object.keys(ds.fields).filter(f => atLeast(best, ds.fields[f].need));
+  // which field names they are even told about: a field open — level and
+  // tab — in at least one of them.
+  const visibleFields = Object.keys(ds.fields).filter(f => [...reach].some(([d, t]) => fieldOpen(ds, c.authz, d, t, f)));
 
   let plan;
   try { plan = normalise(ds, input, visibleFields); }
@@ -677,12 +811,11 @@ async function runQuery(c, registry, input) {
   }
 
   // A plain list with no columns named shows the dataset's usual columns that
-  // this caller may see in EVERY division they reach — so the default never
-  // costs them a division.
-  const worst = [...reach.values()].reduce((m, t) => (TIER_RANK[t] < TIER_RANK[m] ? t : m), 'full');
+  // this caller may see — level and tab — in EVERY division they reach, so
+  // the default never costs them a division.
   if (!plan.grouped && !plan.columns.length) {
     plan.columns = (ds.defaultColumns || Object.keys(ds.fields))
-      .filter(f => ds.fields[f] && atLeast(worst, ds.fields[f].need)).slice(0, MAX_COLUMNS);
+      .filter(f => ds.fields[f] && [...reach].every(([d, t]) => fieldOpen(ds, c.authz, d, t, f))).slice(0, MAX_COLUMNS);
     plan.columns.forEach(f => plan.touched.add(f));
   }
 
@@ -723,11 +856,21 @@ async function runQuery(c, registry, input) {
   const excluded = [];
   for (const [d, t] of reach) {
     if (divisionsWanted && !divisionsWanted.has(d)) continue;
-    if (atLeast(t, need)) allowed.push(d);
-    else excluded.push({
-      division: d,
-      reason: `${fieldsNeeding.join(', ') || 'this data'} needs ${TIER_WORDS[need]} in this division; the user holds ${TIER_WORDS[t]}`,
-    });
+    if (!atLeast(t, need)) {
+      excluded.push({
+        division: d,
+        reason: `${fieldsNeeding.join(', ') || 'this data'} needs ${needWordsFor(ds, c.authz, d, [...plan.touched])} in this division; `
+          + (ctx.resolveDivision(d, c.authz) === d
+            ? `this login holds ${LEVEL_WORDS[auth.levelFor(c.authz, d)] || TIER_WORDS[t]}`
+            : `the user holds ${TIER_WORDS[t]}`),
+      });
+      continue;
+    }
+    // The level is enough; a field it touches may still be on a tab this
+    // level does not open in a job division (job money, at level 1 and 2).
+    const shut = tabBlockReason(ds, c.authz, d, [...plan.touched]);
+    if (shut) excluded.push({ division: d, reason: shut });
+    else allowed.push(d);
   }
   // A division held below the dataset's floor is left out of every query on
   // it, and named — a filter naming it gets the reason, not "not available".
@@ -893,18 +1036,24 @@ async function runQuery(c, registry, input) {
  * with the fields they could use somewhere. A field above every level they
  * hold is not mentioned — asking for it could only ever be refused.
  *
- * `bestTier` is the highest level ('sales' | 'basic' | 'full') this login
- * holds in any division within the dataset's reach (for a dataset gated by
- * access(), the level access() gives), so a page can offer only questions the
- * login can actually ask.
+ * `bestTier` is the highest level ('sales' | 'basic' | 'full') at which this
+ * login reads every field of that level in some division within the
+ * dataset's reach — its level there, lowered in a job division while a field
+ * of that level is on a tab it does not open (for a dataset gated by
+ * access(), the level access() gives) — so a page can offer only questions
+ * the login can actually ask.
  */
 function describeFor(registry, authz) {
   const out = [];
   for (const ds of registry.values()) {
     const reach = reachOf(ds, authz);
     if (!reach.size) continue;
-    const best = maxTier([...reach.values()]);
-    const fields = Object.keys(ds.fields).filter(f => atLeast(best, ds.fields[f].need));
+    // In a job division the level is lowered to what the caller's tabs give
+    // them (effectiveTier): a level 1 whose job-list figures are all money
+    // reads it like sales, so a page never offers "which jobs will finish
+    // over budget" to a login that would only be refused it.
+    const best = maxTier([...reach].map(([d, t]) => effectiveTier(ds, authz, d, t)));
+    const fields = Object.keys(ds.fields).filter(f => [...reach].some(([d, t]) => fieldOpen(ds, authz, d, t, f)));
     out.push({
       key: ds.key,
       label: ds.label,
@@ -962,6 +1111,24 @@ function checkDataset(ds) {
       throw new Error(`${where}: field ${name} looks like a reading, a price or rate, or a percent — say noSum (and the right method) or additive (and why)`);
     }
   }
+  // Tabs: 'any', or a list of the job pages' own tab keys.
+  const goodTabs = t => t === 'any' || (Array.isArray(t) && t.length > 0 && t.every(k => Object.prototype.hasOwnProperty.call(ctx.TAB_LABEL, k)));
+  if (ds.tabs != null && !goodTabs(ds.tabs)) throw new Error(`${where}: tabs must be 'any' or a list of job-page tabs`);
+  for (const [name, f] of Object.entries(ds.fields)) {
+    if (f.tabs != null && !goodTabs(f.tabs)) throw new Error(`${where}: field ${name} has bad tabs`);
+  }
+  // A dataset that reaches a job division says which tab its rows are on, and
+  // every money figure in it below level 3 says which tab shows it: a new
+  // one cannot hand level 1 a dollar no tab of theirs carries.
+  if (Array.isArray(ds.divisions) && ds.divisions.some(d => ctx.isJobPage(d))) {
+    if (ds.tabs == null) throw new Error(`${where}: reaches a job division, so it needs tabs ('any' or the job-page tabs its rows are on)`);
+    for (const [name, f] of Object.entries(ds.fields)) {
+      const t = f.tabs != null ? f.tabs : ds.tabs;
+      if ((f.type === 'money' || f.type === 'price') && (f.need || 'basic') !== 'full' && t === 'any') {
+        throw new Error(`${where}: field ${name} is money below level 3 in a job division, so it must name the tab that shows it`);
+      }
+    }
+  }
   if (ds.dateField && (!ds.fields[ds.dateField] || ds.fields[ds.dateField].type !== 'date')) {
     throw new Error(`${where}: dateField must be a date field`);
   }
@@ -987,6 +1154,11 @@ module.exports = {
   atLeast,
   reachOf,
   heldBelow,
+  tabsOf,
+  tabsOpen,
+  floorWordsFor,
+  fieldOpen,
+  effectiveTier,
   officeToday,
   officeDayOf,
   calendarDay,

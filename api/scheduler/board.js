@@ -151,15 +151,21 @@ function schedStatus(pct, gap, daysLeft, bidQty) {
 }
 
 // ── Blob readers (mirror api/executive/report.js & timesheet-jobs.js) ───────
-async function readIndexIds(sql, companyCode, indexKey) {
+// `onUnread` is called when the index holds something that is not a list of
+// ids. The board still draws that division with no jobs, as it always has,
+// but that is a record it could not read, not a division with nothing on —
+// the Mathis digest's job counts must not take it for none (jobDigest reads
+// the same case as unread).
+async function readIndexIds(sql, companyCode, indexKey, onUnread) {
   const rows = await sql`SELECT value FROM app_data WHERE key = ${companyCode + ':' + indexKey}`;
   const v = rows.length ? rows[0].value : null;
   if (Array.isArray(v)) return v.filter(Boolean);
   if (v && Array.isArray(v.ids)) return v.ids.filter(Boolean);
+  if (v != null && typeof onUnread === 'function') onUnread();
   return [];
 }
-async function readProjects(sql, companyCode, prefix, indexKey) {
-  const ids = await readIndexIds(sql, companyCode, indexKey);
+async function readProjects(sql, companyCode, prefix, indexKey, onUnread) {
+  const ids = await readIndexIds(sql, companyCode, indexKey, onUnread);
   if (!ids.length) return [];
   const keys = ids.map(id => companyCode + ':' + prefix + id);
   const rows = await sql`SELECT key, value FROM app_data WHERE key = ANY(${keys})`;
@@ -313,7 +319,14 @@ const noteUnreadable = (list, what) => { if (Array.isArray(list) && !list.includ
 
 async function readEmployees(sql, companyCode, unreadable) {
   try {
-    const { people, matched, unmatched, manual, offCrew, guesses, loginPeople } = await readPeopleRoster(sql, companyCode);
+    const { people, matched, unmatched, manual, offCrew, guesses, loginPeople, failed } = await readPeopleRoster(sql, companyCode);
+    // A roster read only in part still draws — the page has always shown
+    // what it could — but a count taken off it is not the crew: with the
+    // off-scheduler list unread the office staff count as crew, and with a
+    // division's list unread its people are missing.
+    for (const what of Array.isArray(failed) ? failed : []) {
+      noteUnreadable(unreadable, what === 'off-scheduler list' ? 'the off-scheduler list' : 'part of the crew roster');
+    }
     const asCrew = r => ({
       name: (r.name || '').trim(),
       jobClass: r.job_class || '',
@@ -521,7 +534,11 @@ async function readTruckingBoards(sql, companyCode, todayStr, unreadable) {
 // the paver it runs on.
 async function readEquipment(sql, companyCode, unreadable) {
   try {
-    const rows = await readEquipmentRoster(sql, companyCode);
+    // The division lists unread still leave the table's machines to draw, but
+    // not the whole roster.
+    const failed = [];
+    const rows = await readEquipmentRoster(sql, companyCode, failed);
+    if (failed.length) noteUnreadable(unreadable, 'part of the equipment roster');
     return rows.map(r => (r.name || '').trim()).filter(Boolean);
   } catch (err) {
     console.warn('[scheduler/board] equipment read failed:', err.message);
@@ -617,7 +634,8 @@ async function buildBoard(sql, companyCode, todayStr) {
     readTimeOff(sql, companyCode, todayStr, unreadable),
     readDustAndEes(sql, companyCode, unreadable),
     readTruckingBoards(sql, companyCode, todayStr, unreadable),
-    ...SOURCE_DIVISIONS.map(s => readProjects(sql, companyCode, s.prefix, s.index)),
+    ...SOURCE_DIVISIONS.map(s => readProjects(sql, companyCode, s.prefix, s.index,
+      () => noteUnreadable(unreadable, s.division + ' job list'))),
   ]);
 
   const jobs = [];
@@ -725,11 +743,13 @@ async function buildBoard(sql, companyCode, todayStr) {
     // without it, adding the rest of the company turned a customer list into a
     // project count.)
     projectDivisions: SOURCE_DIVISIONS.map(s => s.division),
-    // What could not be read this time: 'crew roster', 'equipment roster',
-    // 'time off', 'dust and EES jobs', 'Trucking board', 'Trucking labor
-    // board', 'trucking customers'. Each of those parts is drawn empty above
-    // so the page still works; this says the emptiness is a failed read, not
-    // a fact (api/lib/mathis-digests.js turns the counts it feeds to unknown).
+    // What could not be read this time: 'crew roster', 'part of the crew
+    // roster', 'the off-scheduler list', 'equipment roster', 'part of the
+    // equipment roster', 'time off', 'dust and EES jobs', 'Trucking board',
+    // 'Trucking labor board', 'trucking customers', '<division> job list'.
+    // Each of those parts is drawn empty (or as far as it was read) above so
+    // the page still works; this says the emptiness is a failed read, not a
+    // fact (api/lib/mathis-digests.js turns the counts it feeds to unknown).
     unreadable,
   };
 }

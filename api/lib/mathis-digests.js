@@ -225,6 +225,71 @@ const SALES_JOB_LIMITS = [
   'This user holds the SALES level in this division. Contract values, bid budgets, costs to date, projected cost, profit, variance, unit costs and equipment hours are deliberately absent from this digest. If asked for any of them, say their access level does not include job cost figures and that an administrator can change it. Never estimate one, and never describe the absence as the job having no cost or no contract on file.',
 ];
 
+// What level 1 and level 2 get for each job — the owner's "match the pages"
+// (2026-12-16; mathis-context.js JOB_PAGE_TABS): what their Project Dashboard
+// tab shows, which job it is, where it stands and its contract value, and
+// none of the job money on Cost Tracking and Financials, which no job page
+// opens below level 3. The withheld figures are ABSENT, not null: null means
+// "not on file", and a cached widget paints it as an unknown value with a note
+// that the contract is missing.
+function pickJobBasic(r) {
+  return {
+    ...pickJobIdentity(r),
+    // Read off the project as the Project Dashboard shows it; none on file is
+    // unknown, never a contract of $0.
+    contract: r.contract ? money(r.contract) : null,
+  };
+}
+
+const BASIC_JOB_COVERS = ['each job by name, number, status and contract value — its bid budget, cost to date, projected cost, projected profit, GP earned, percent complete and variance are NOT here, because this user\'s access level does not include them'];
+const BASIC_JOB_LIMITS = [
+  'This user holds level 1 or level 2 in this division, which gets what their job page\'s tabs show them: job details and contract value, purchase orders, trucking, documents, who and what is assigned to each job, and the schedule at level 2. Bid budgets, costs to date, projected cost, projected profit and margin, GP earned, percent complete, variance, unit costs, the cost-code catalogue, equipment cost, pay and what each daily entry cost are deliberately absent from this digest: they are on the Cost Tracking and Financials tabs, which the job pages open only at level 3 and admin. If asked for any of them, say their access level does not include job cost figures and that an administrator can change it. Never estimate one — not from the contract, a purchase order or anything else — and never describe the absence as the job having no cost, no budget or no profit.',
+];
+
+// Level 1 and 2's division totals: how many jobs, and the contract on the
+// ones In Progress. Not jobFin.summarise: with no financials read it would
+// report every job's cost as 0 and its profit as its whole contract. A
+// contract total over jobs that carry none is unknown (null), never $0.
+function basicSummary(rows) {
+  const live = rows.filter(r => r.inProgress);
+  const withContract = live.filter(r => r.contract);
+  return {
+    activeProjects: live.length,
+    totalProjects:  rows.length,
+    contract: withContract.length ? money(withContract.reduce((t, r) => t + r.contract, 0)) : null,
+    contractJobs: withContract.length,
+  };
+}
+
+/**
+ * How much of one job division's money this caller's level opens, re-read
+ * from this turn's roles: 'sales' (job identity), 'basic' (level 1 and 2:
+ * identity and contract — job money is on Cost Tracking and Financials, which
+ * no job page opens below level 3) or 'full' (level 3 and admin: everything).
+ */
+function jobView(c, division) {
+  if (auth.isSalesIn(c.authz, division)) return 'sales';
+  return ctx.tabVisible(c.authz, division, ctx.JOB_MONEY_TABS) ? 'full' : 'basic';
+}
+
+/**
+ * jobView for the executive rollup. The rollup's page is the Executive
+ * Report, not a job page: api/executive/report.js gives every division's
+ * contract, cost, projected profit and GP earned to anyone who holds the
+ * Executive division, whatever their level in that division. So a login with
+ * Executive and level 1 or 2 in a job division sees that division's profit on
+ * its Executive page, and the rollup gives it the same — as equipTierIn and
+ * laborTierIn (mathis-data/company.js) already give an Executive holder
+ * equipment and labor cost. Matching the pages, the owner's rule of
+ * 2026-12-16, means matching that page here. Re-read from this turn's roles
+ * like jobView. Sales keeps none, as the rollup has never added up a sales
+ * login's job money; the division's own digest (jobView) is untouched.
+ */
+function rollupView(c, division) {
+  const view = jobView(c, division);
+  return view === 'basic' && auth.hasDivisionAccess(c.authz, 'executive') ? 'full' : view;
+}
+
 function pickJobRow(r) {
   return {
     name:       safeText(r.name),
@@ -411,7 +476,7 @@ const LISTS_KEYS = {
  * it: daily rows are what actual cost is made of. Saying so is the limit
  * below, and it is the same trap purchase orders set from the other side.
  */
-async function equipment(c, division, projects, unread) {
+async function equipment(c, division, projects, unread, see = { cost: true, hours: true }) {
   const key = LISTS_KEYS[division];
   if (!key) return null;
   const r = await readBlob(c, key);
@@ -426,10 +491,13 @@ async function equipment(c, division, projects, unread) {
   const lists   = r.value && typeof r.value === 'object' ? r.value : {};
   const roster  = asArray(lists.equipment).length ? asArray(lists.equipment)
                                                   : asArray(lists.equipmentList);
+  // Below level 3 a unit cost is absent (not null: null is "not on file"),
+  // and so is every dollar below; hours only where the division's Equipment
+  // Utilization tab is open to the caller's level.
   const catalogue = roster.map(e => (typeof e === 'string'
-    ? { name: safeText(e, 80), unitCost: null }
+    ? { name: safeText(e, 80), ...(see.cost ? { unitCost: null } : {}) }
     : { name: safeText(e && e.name, 80),
-        unitCost: money(e && (e.unit_cost != null ? e.unit_cost : e.unitCost)) }
+        ...(see.cost ? { unitCost: money(e && (e.unit_cost != null ? e.unit_cost : e.unitCost)) } : {}) }
   )).filter(e => e.name);
 
   const usage = dailyM.equipmentUsage(projects, report.projName);
@@ -442,27 +510,33 @@ async function equipment(c, division, projects, unread) {
       .map(n => safeText(n, 80)).filter(Boolean);
     const job = report.projName(proj);
     const ran = usage.rows.filter(u => u.jobs.includes(job));
-    if (!assigned.length && !ran.length) continue;
+    if (!assigned.length && !(see.hours && ran.length)) continue;
     byJob.push({
       job,
       assigned: capList(assigned),
-      piecesRun: ran.length,
-      hours: round2(ran.reduce((t, u) => t + u.hours, 0)),
-      cost:  money(ran.reduce((t, u) => t + u.cost, 0)),
+      ...(see.hours ? {
+        piecesRun: ran.length,
+        hours: round2(ran.reduce((t, u) => t + u.hours, 0)),
+      } : {}),
+      ...(see.cost ? { cost: money(ran.reduce((t, u) => t + u.cost, 0)) } : {}),
     });
   }
 
   return {
     count: catalogue.length,
     catalogue: capList(catalogue),
-    usage: {
-      totalHours: usage.totalHours,
-      totalCost:  money(usage.totalCost),
-      rows: capList(usage.rows.map(u => ({
-        name: u.name, hours: u.hours, cost: money(u.cost),
-        jobs: capList(u.jobs),
-      }))),
-    },
+    // Said, so a missing figure reads as access and not as "none on file".
+    ...(see.cost && see.hours ? {} : { costVisible: !!see.cost, hoursVisible: !!see.hours }),
+    ...(see.hours ? {
+      usage: {
+        totalHours: usage.totalHours,
+        ...(see.cost ? { totalCost: money(usage.totalCost) } : {}),
+        rows: capList(usage.rows.map(u => ({
+          name: u.name, hours: u.hours, ...(see.cost ? { cost: money(u.cost) } : {}),
+          jobs: capList(u.jobs),
+        }))),
+      },
+    } : {}),
     byJob: capList(byJob),
   };
 }
@@ -572,6 +646,16 @@ async function jobHistory(c, division, opts = {}) {
       division, divisionName: div.name, kind: 'restricted',
       reason: 'Job history is contract, cost and profit over time, and this user\'s access level (sales) does not include job cost figures.',
       limits: SALES_JOB_LIMITS,
+    };
+  }
+  // Level 1 and 2: cost and profit are Cost Tracking's and Financials', which
+  // no job page opens below level 3, and a series of contract values alone is
+  // not what this history is for.
+  if (jobView(c, division) !== 'full') {
+    return {
+      division, divisionName: div.name, kind: 'restricted',
+      reason: 'Job history is contract, cost and profit over time. Cost and profit are on the Cost Tracking and Financials tabs, which this user\'s access level does not open in this division, so none of it is given.',
+      limits: BASIC_JOB_LIMITS,
     };
   }
 
@@ -820,7 +904,12 @@ async function jobDigest(c, division, opts = {}) {
   // Read before the empty-projects branch: rubber stock, purchase orders and
   // the cost-code catalogue all exist whether or not a single job is open, and
   // returning early skipped them entirely.
-  const inventory = division === 'turf' ? await rubberInventory(c, unread) : null;
+  //
+  // Rubber stock is Turf's Infill Inventory tab, which only level 3 and admin
+  // open (mathis-context.js JOB_PAGE_TABS); nobody below is given it.
+  const view = jobView(c, division);
+  const inventory = division === 'turf' && ctx.tabVisible(c.authz, division, 'inventory')
+    ? await rubberInventory(c, unread) : null;
 
   // A job the user NAMED is searched for across the whole division, not hoped
   // for inside the window. This is what somebody asking "financials for
@@ -857,23 +946,32 @@ async function jobDigest(c, division, opts = {}) {
   // Sales sees purchase orders, documents and the crew on its own screen; the
   // cost-code catalogue (unit costs) and equipment (unit costs and hours) are
   // Cost Tracking and Analytics, which it does not. Pay is already withheld by
-  // canSeePay, which sales does not pass.
-  const sales = auth.isSalesIn(c.authz, division);
+  // canSeePay, which sales does not pass. Level 1 and 2 get no unit cost and
+  // no equipment cost either (the owner's "match the pages", 2026-12-16): the
+  // roster by name and what is assigned to each job, and the hours each
+  // machine ran only where their Equipment Utilization tab is open.
+  const sales = view === 'sales';
+  const full  = view === 'full';
+  const equipSee = full ? { cost: true, hours: true }
+    : { cost: false, hours: ctx.tabVisible(c.authz, division, 'equip') };
   const [pos, codes, equip, docs, crew] = await Promise.all([
     purchaseOrders(c, division, projectNames, unread),
-    sales ? null : costCodes(c, division, unread),
-    sales ? null : equipment(c, division, projects, unread),
+    full ? costCodes(c, division, unread) : null,
+    sales ? null : equipment(c, division, projects, unread, equipSee),
     documents(c, division, projects, unread),
     employees(c, division, projects, unread),
   ]);
-  const covers = sales ? SALES_JOB_COVERS : COVERS.jobs;
-  const limits = sales ? SALES_JOB_LIMITS.concat(JOB_LIMITS) : JOB_LIMITS;
+  const covers = sales ? SALES_JOB_COVERS : full ? COVERS.jobs : BASIC_JOB_COVERS;
+  const limits = sales ? SALES_JOB_LIMITS.concat(JOB_LIMITS)
+    : full ? JOB_LIMITS : BASIC_JOB_LIMITS.concat(JOB_LIMITS);
 
   const extraCovers = [];
   if (inventory) extraCovers.push('rubber inventory by type: bags produced, used and in stock');
   if (pos)   extraCovers.push('purchase orders: value, supplier, status and which job each is against');
   if (codes) extraCovers.push('the cost-code catalogue: which codes this division uses, their quantities and unit costs');
-  if (equip) extraCovers.push('equipment: the roster and its unit costs, what is assigned to each job, and the hours each machine ran');
+  if (equip) extraCovers.push(full
+    ? 'equipment: the roster and its unit costs, what is assigned to each job, and the hours each machine ran'
+    : `equipment: the roster by name${equipSee.hours ? ', the hours each machine ran' : ''} and what is assigned to each job — unit costs, equipment cost${equipSee.hours ? '' : ' and hours run'} are NOT here, because this user's access level does not include them`);
   if (docs)  extraCovers.push('the document vault: how many files each job has, who uploaded them and when — file names only, never their contents');
   if (crew)  extraCovers.push(crew.payVisible
     ? 'employees: the roster with job classes and pay rates, who is assigned to each job, and the hours each person worked with the labor cost of those hours'
@@ -895,6 +993,7 @@ async function jobDigest(c, division, opts = {}) {
       unavailableParts: unread,
       ...(searched || {}),
       totalProjects, includedProjects: 0, rows: [], summary: null,
+      ...(view === 'basic' ? { view } : {}),
       ordering: searched
         ? `No job in this division matches "${searched.searchedFor}". Every one of its${jobsCount} jobs was checked by name and job number, so this is a real absence rather than a window.`
         : totalProjects === null
@@ -904,7 +1003,8 @@ async function jobDigest(c, division, opts = {}) {
     };
   }
 
-  const fin  = await report.buildFinancials(c.sql, c.companyCode, division, projects, null);
+  // Job money is read only for a caller who is given it.
+  const fin  = full ? await report.buildFinancials(c.sql, c.companyCode, division, projects, null) : null;
   const rows = jobFin.rowsFor(div, projects, fin, false);
 
   return {
@@ -922,8 +1022,9 @@ async function jobDigest(c, division, opts = {}) {
     ordering: searched
       ? `The jobs matching "${searched.searchedFor}" by name or job number, out of all${jobsCount || ' its jobs'} in this division. Nothing was filtered by recency.`
       : 'The most recently created jobs, newest first, with any pinned ones among them moved to the front — the same order the division page shows. Projects carry no created-at date, so position in the index is the only notion of recency there is; say which ordering you used.',
-    rows: rows.map(sales ? pickJobIdentity : pickJobRow),
-    summary: sales ? null : jobFin.summarise(rows),
+    rows: rows.map(sales ? pickJobIdentity : full ? pickJobRow : pickJobBasic),
+    summary: sales ? null : full ? jobFin.summarise(rows) : basicSummary(rows),
+    ...(view === 'basic' ? { view } : {}),
     limits,
   };
 }
@@ -950,9 +1051,16 @@ async function jobTotals(c, division) {
   const idx = await readBlob(c, report.PROJECT_KEYS[division].index);
   if (idx.status === 'denied') return { division, kind: 'denied' };
   // Sales sees no job's money on its own page, so none is added up for it here.
-  if (auth.isSalesIn(c.authz, division)) return { division, kind: 'jobs', summary: null };
+  const view = rollupView(c, division);
+  if (view === 'sales') return { division, kind: 'jobs', summary: null };
 
   const projects = (await div.read(c.sql, c.companyCode)).filter(Boolean);
+  // Level 1 and 2 without the Executive division: how many jobs and their
+  // contract, and no cost or profit — none is read (the owner's "match the
+  // pages", 2026-12-16).
+  if (view === 'basic') {
+    return { division, kind: 'jobs', view, summary: basicSummary(jobFin.rowsFor(div, projects, null, false)) };
+  }
   const fin  = projects.length
     ? await report.buildFinancials(c.sql, c.companyCode, division, projects, null)
     : null;
@@ -1109,7 +1217,7 @@ const DUST_LIMITS = [
   'It is only as good as the batch entered on the Product Cost page. When productMargin.ready is false and productMargin.unavailable is not true, marginPct and profitPerGal are null — that is unknown, not break-even. Say the batch has not been entered.',
   'When productMargin.unavailable is true, something the margin needs could not be read just now: the Product Cost batch (unavailableParts names it), or, on an invoice or UB charge basis, what Tracking charged (the Tracking book or a UB rate could not be read). Its figures are null. Say it could not be read — never that the batch has not been entered.',
   'Always state which charge basis it used. "invoice" is invoice total over gallons, "ub" is UB revenue over gallons, "custom" is a figure somebody typed in. The three give different margins on the same product and the division picks one.',
-  'A book shown as unavailable could not be read. Its own figures are null — unknown, not zero — and its revenue is missing from the totals, so revenueYtd, the revenue total, activeCustomers and each customer\'s revenue are a floor, not the division\'s earnings. Say so rather than reporting the smaller figure as if it were complete. Tracking is the only book behind jobs, gallons, hours, the average per job and the invoice buckets, so when it is unavailable those are null too, and so is the customer list. invoices.untracked is null when Other Billing or EES Other is unavailable.',
+  'A book shown as unavailable could not be read. Its own figures are null — unknown, not zero — and its revenue is missing from the totals, so revenueYtd, the revenue total, activeCustomers and each customer\'s revenue are a floor, not the division\'s earnings. Say so rather than reporting the smaller figure as if it were complete. Tracking is the only book behind jobs, gallons, hours, the average per job and the invoice buckets, so when it is unavailable those are null too, and so is the customer list. When Other Billing or EES Other is unavailable, invoices.untracked.amount and invoices.untracked.count are null — unknown, not zero — and untracked.byBook keeps the figure of the book that was read (the unread one is null).',
   'When unavailableRates names a UB rate, it could not be read just now, and every dollar figure priced from Tracking — Tracking revenue, the revenue total and revenueYtd, the average per job, the invoice buckets (their counts too, since which jobs are invoiced at all depends on the price), each customer\'s revenue, and an invoice- or UB-based margin — is null: unknown, not priced at a default. Other Billing, EES Other and invoices.untracked use no UB rate and stand, as do jobs, gallons and hours.',
   'Revenue spans three books: pad Tracking, Other Billing and EES Other. "Jobs" counts pad visits only, so job counts and revenue are not two views of the same rows.',
 ];
@@ -1388,7 +1496,10 @@ async function icDigest(c) {
     c.sql`SELECT ub_rate::float AS v FROM dust_settings WHERE company_code = ${c.companyCode}`
       .then(r => (r[0] && r[0].v) || 0)
       .catch(err => { console.error('[mathis] dust UB rate read failed:', err.message); return null; }),
+    // A result that is not a list is no read at all, not a company with no
+    // customer rates — dustDigest's guard.
     c.sql`SELECT name, ub_rate::float AS ub_rate FROM dust_companies WHERE company_code = ${c.companyCode}`
+      .then(r => (Array.isArray(r) ? r : null))
       .catch(err => { console.error('[mathis] dust customer UB rates read failed:', err.message); return null; }),
   ]);
 
@@ -1626,7 +1737,7 @@ const SCHEDULER_LIMITS = [
   'addlLaborersNeeded is arithmetic — the extra bodies the pace implies — not a decision about who is available. Never present it as a staffing instruction.',
   'These figures are the plan as it stands today. There is no history here, so nothing about how the schedule has moved over time can be answered.',
   'crewSize counts the people the Scheduler can book. keptOffScheduler counts people still on the roster whom an admin has kept off the Scheduler\'s crew list in Manage System (office staff, crew away at school): they are not idle and not spare capacity, so never count them as either.',
-  'When unavailableParts names part of the board, that part could not be read just now. conflicts null means double-bookings are UNKNOWN, never that there are none; timeOff null means nobody\'s days off could be read, never that nobody is off; crewSize, keptOffScheduler, equipmentCount or otherWorkRows null is unknown, not zero. Say which part could not be read.',
+  'When unavailableParts names part of the board, that part could not be read just now. conflicts null means double-bookings are UNKNOWN, never that there are none; timeOff null means nobody\'s days off could be read, never that nobody is off; crewSize, keptOffScheduler, equipmentCount or otherWorkRows null is unknown, not zero. "part of the crew roster" or "the off-scheduler list" leaves crewSize and keptOffScheduler null (a count off a partial roster would miss people, or count office staff as crew); "part of the equipment roster" leaves equipmentCount null. A "<division> job list" named there could not be read, so activeJobs, subCodes, addlLaborersNeeded and unstaffedAtRisk are null — unknown, not zero — and problems lists only the jobs that were read. Say which part could not be read.',
   'timeOff is one row per person per DAY, and two fields on it decide what may be said. status is "approved" or "requested" — a requested day is a form a supervisor has not answered yet, so never report it as time the person is taking. partial is true when the day off leaves part of the day standing (hours says how much): that person IS working that day and IS schedulable, so never describe a partial day as being out. Only an approved, non-partial row means away for the whole day. Zero hours is an unpaid day off — away all day, and a payroll fact, not an extra kind of absence.',
 ];
 
@@ -1652,8 +1763,14 @@ async function schedulerDigest(c, opts = {}) {
   // board.unreadable names each, and the figures built from it are unknown.
   const boardUnread = Array.isArray(board.unreadable) ? board.unreadable.map(String) : [];
   const boardGone = what => boardUnread.includes(what);
-  const rosterUnread  = boardGone('crew roster');
-  const equipUnread   = boardGone('equipment roster');
+  // A roster read only in part counts as unread here: the page draws what it
+  // could, but a crew size off it misses people or counts the office.
+  const rosterUnread  = boardGone('crew roster') || boardGone('part of the crew roster')
+    || boardGone('the off-scheduler list');
+  const equipUnread   = boardGone('equipment roster') || boardGone('part of the equipment roster');
+  // A division's job list unread: the board drew it with no jobs, and every
+  // count across the projects would be a count over the rest.
+  const jobsUnread    = boardUnread.some(w => / job list$/.test(w));
   const timeOffUnread = boardGone('time off');
   const otherUnread   = boardGone('dust and EES jobs') || boardGone('trucking customers')
     || boardUnread.some(w => / board$/.test(w));
@@ -1773,11 +1890,11 @@ async function schedulerDigest(c, opts = {}) {
     // here would report a customer list as a project count, and they are
     // counted apart instead.
     unavailableParts: (assignmentsUnread ? ['the saved assignments'] : []).concat(boardUnread),
-    activeJobs: jobsPaced.length,
+    activeJobs: jobsUnread ? null : jobsPaced.length,
     otherWorkRows: otherUnread ? null : (board.jobs || []).length - jobsPaced.length,
-    subCodes: counts,
-    addlLaborersNeeded,
-    unstaffedAtRisk: unstaffed,
+    subCodes: jobsUnread ? null : counts,
+    addlLaborersNeeded: jobsUnread ? null : addlLaborersNeeded,
+    unstaffedAtRisk: jobsUnread ? null : unstaffed,
     crewSize: rosterUnread ? null : (board.employees || []).length,
     keptOffScheduler: rosterUnread ? null : (board.offScheduler || []).length,
     equipmentCount: equipUnread ? null : (board.equipment || []).length,
@@ -1793,12 +1910,14 @@ async function schedulerDigest(c, opts = {}) {
 
 const FUEL_ADMIN_LIMITS = [
   'The Mileage box is the truck\'s odometer reading at the fill-up, not miles driven; readings are never added or averaged. A truck\'s miles over the window are its odometerSpan — last reading minus first in date order — taken off the fill-ups, so it misses the distance between the last fill-up before the window and the first in it (the same as Fuel Admin\'s Odometer Span). A blank or 0 is no reading.',
-  'mpg is odometerSpan over gallonsOverSpan, the fuel put in after the first reading up to the last; the first fill-up\'s fuel was burned before the span began. It assumes each fill replaces what was burned since the one before, so it is approximate. null is unknown, not zero; noMpgReason says why.',
-  'odometerProblems lists trucks whose readings go backwards or jump further than one tank can carry (a mistyped reading, or a fill-up that was never entered); which reading is wrong is not known, so those trucks have no span and no mpg — say the readings need checking on the dates given.',
+  'mpg is odometerSpan over gallonsOverSpan: the gallons of the fill-ups after the last one that still shows the first reading, up to and including the last reading. Fuel put in at the first reading was burned before the span began, and fuel put in after the last reading is burned after it. A fill-up with no reading on the day of the first reading counts as a split of that fill-up (left out), and one on the day of the last reading as a split of that one (counted). It assumes each fill replaces what was burned since the one before, so it is approximate. null is unknown, not zero; noMpgReason says why.',
+  'A fill-up inside a truck\'s span with no gallons (blank or 0) is fuel nobody recorded, not no fuel: that truck has no gallonsOverSpan and no mpg (noMpgReason "a fill-up inside the span has no gallons") and is left out of the fleet figure. gallons adds up only the fill-ups that have gallons; fillUpsWithoutGallons counts the rest, and while it is above 0 the gallons are a floor, not the window\'s fuel.',
+  'A draft dated after the day of a truck\'s first reading, up to and including the day of its last, is fuel put in over the span whose gallons nobody has checked, and drafts are never counted: that truck has no gallonsOverSpan and no mpg (noMpgReason "a draft fill-up inside the span") and is left out of the fleet figure. Say a draft is waiting to be sent, not that the truck used no fuel.',
+  'odometerProblems lists trucks whose readings go backwards or jump further than the allowance: 2,500 miles for each fill-up dated after the day of the reading before, up to and including the day of this one, drafts included. One on the day of the reading before is taken as part of that fill-up, not another tank. That allowance is a guess (about one tank and a missed fill), not a figure anyone set. A step beyond it may be a mistyped reading or fill-ups that were never entered, but neither is known — say the readings need checking on the dates given, never that a reading was mistyped. A fill-up that was never entered inside the allowance is not caught at all, and makes that truck\'s mpg too high. Which reading is wrong is not known, so a flagged truck has no span and no mpg.',
   'fleetMpg is fleetOdometerSpan over fleetGallonsOverSpan across only the trucks with an mpg (trucksInFleetMpg); it is not computed from the window\'s total gallons. Drafts are left out of miles and mpg.',
   'Approval and balancing are two separate axes and must not be merged. A fill-up is approved or not (the daily review), and separately balanced or not (the monthly reconciliation against the fuel account). "Approved but not yet balanced" is where most of a month sits and is not a problem.',
   'Statement variance is what a reconciliation recorded at the time. It is not recomputed here, so a period nobody reconciled has no variance rather than a variance of zero.',
-  'A digest with error, or a part named in unavailable, could not be read — say so, never zero. When unavailable names the statement reconciliations, statementPeriods is null: that is not a month with no variance and not one nobody reconciled.',
+  'A digest with error could not be read (unavailable names what), and a part named in unavailableParts could not be read — say so, never zero. Without error, unavailable only repeats unavailableParts for older screens: the figures that were read stand. When unavailableParts names the statement reconciliations, statementPeriods is null: that is not a month with no variance and not one nobody reconciled.',
 ];
 
 // Put first, and only into a digest whose fill-ups could not be read — see
@@ -1817,19 +1936,34 @@ const FUEL_UNREADABLE_LIMITS = [
 // blank are both "no reading".
 const odometerOf = v => (v == null || !(Number(v) > 0) ? null : Number(v));
 
+// Gallons as stored: a blank is null, never 0. Submit and import both refuse a
+// fill-up with no gallons, so one whose gallons nobody knew was given a typed
+// 0 or an import's default 0 — the same reason a 0 reading is no reading.
+// Kept apart from a real figure here; truckEconomy refuses an mpg across one.
+const gallonsOf = v => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+
 // The furthest one step between a truck's consecutive readings can honestly
-// be. Further than any tank carries: the largest fill in about 4,000 on file
-// was 197 gal (fuel.html's MAX_METER_FILL note), and this leaves room for one
-// missed fill. A step beyond it is a mistyped reading — a digit dropped or
-// added — or fill-ups that were never entered, and either way the span would
-// have miles in it with no fuel against them.
+// be, PER FILL-UP made over that step. Further than any tank carries: the
+// largest fill in about 4,000 on file was 197 gal (fuel.html's MAX_METER_FILL
+// note), and this leaves room for one missed fill. It is a guess nobody has
+// confirmed, and FUEL_ADMIN_LIMITS says so. A step beyond it, with that many
+// fill-ups, is a mistyped reading — a digit dropped or added — or fill-ups
+// that were never entered, and either way the span would have miles in it with
+// no fuel against them. Fill-ups made with no reading, drafts among them, each
+// carried a tank's worth of miles, so each widens the step (three unread fills
+// between 100,000 and 103,000 are four tanks, not one mistyped reading) — those
+// dated after the reading before's day only, and a draft that widens a step
+// leaves its truck no mpg, since its gallons are never counted.
 const MAX_ODOMETER_STEP = 2500;
 
 /**
  * One truck's economy over the window, from its odometer readings.
  *
  * `fills` are its non-draft fill-ups: { id, workDate, odometer, gallons }.
- * They are put in order here — by date, then by reading with the unread last
+ * `drafts` are its drafts' { workDate }: a draft is unchecked, so its reading
+ * and gallons are never used, but it was a fill-up and widens the jump check;
+ * one inside the span leaves the truck no mpg, its fuel being unknown.
+ * Fills are put in order here — by date, then by reading with the unread last
  * within a day, then by id — so the order the database answers in does not
  * matter. Two fills on one day are ordered by their readings, so a split
  * transaction or a second fill that day can never look like a reading going
@@ -1839,20 +1973,42 @@ const MAX_ODOMETER_STEP = 2500;
  * so a truck with one has no span and no mpg at all, rather than one guessed
  * around the reading that looks odd. Its first such step is reported instead.
  */
-function truckEconomy(fills) {
-  const sorted = fills.slice().sort((a, b) =>
+function truckEconomy(fills, drafts = []) {
+  const order = place => (a, b) =>
     String(a.workDate || '').localeCompare(String(b.workDate || ''))
-    || ((a.odometer === null) - (b.odometer === null))
-    || ((a.odometer || 0) - (b.odometer || 0))
-    || ((Number(a.id) || 0) - (Number(b.id) || 0)));
+    || ((place(a) === null) - (place(b) === null))
+    || ((place(a) || 0) - (place(b) || 0))
+    || ((Number(a.id) || 0) - (Number(b.id) || 0));
+  const sorted = fills.slice().sort(order(f => f.odometer));
   const readIdx = [];
   sorted.forEach((f, i) => { if (f.odometer !== null) readIdx.push(i); });
+
+  // Fill-ups with no reading to go by — the unread and every draft — counted
+  // on each day, for the allowance of each step between two readings.
+  //
+  // Only those dated AFTER the reading before's day widen its step. One on
+  // that very day is taken as a split of the fill that has the reading (the
+  // rule the span's fuel follows below): at the first reading its fuel is left
+  // out, so it carried no tank across the step, and a draft there is as
+  // likely the same fill-up saved twice. Counted, it let a 4,999-mile step
+  // through on 50 gallons. Every fill-up that does widen a step has its fuel
+  // inside the span — counted, or, for a draft, refused below.
+  const unreadOn = new Map();
+  const countUnread = d => unreadOn.set(String(d || ''), (unreadOn.get(String(d || '')) || 0) + 1);
+  sorted.forEach(f => { if (f.odometer === null) countUnread(f.workDate); });
+  (drafts || []).forEach(f => countUnread(f && f.workDate));
+  const unreadBetween = (fromDay, toDay) => {
+    let n = 0;
+    for (const [d, k] of unreadOn) if (d > String(fromDay || '') && d <= String(toDay || '')) n += k;
+    return n;
+  };
 
   let problem = null;
   for (let k = 1; k < readIdx.length && !problem; k++) {
     const p = sorted[readIdx[k - 1]], f = sorted[readIdx[k]];
+    const allowed = MAX_ODOMETER_STEP * (1 + unreadBetween(p.workDate, f.workDate));
     const kind = f.odometer < p.odometer ? 'backwards'
-               : f.odometer - p.odometer > MAX_ODOMETER_STEP ? 'jump' : null;
+               : f.odometer - p.odometer > allowed ? 'jump' : null;
     if (kind) {
       problem = { kind, date: f.workDate, reading: f.odometer,
                   previousDate: p.workDate, previousReading: p.odometer };
@@ -1872,22 +2028,64 @@ function truckEconomy(fills) {
   }
   if (readIdx.length < 2) { out.noMpgReason = 'fewer than two readings'; return out; }
 
-  // With nothing flagged the readings only rise or hold along this order. The
-  // span starts at the LAST fill that still read the first reading: fuel put
-  // in up to there was burned before the first mile of the span. It ends at the last
-  // reading; fuel put in after that is burned after the span. A fill with no
-  // reading between the two is counted — its fuel was burned inside the span.
   const first = out.firstOdometer, last = out.lastOdometer;
-  let start = readIdx[0];
-  for (const i of readIdx) if (sorted[i].odometer === first) start = i;
-  const end = readIdx[readIdx.length - 1];
-  let gal = 0;
-  for (let i = start + 1; i <= end; i++) gal += Number(sorted[i].gallons) || 0;
-
   out.odometerSpan = last - first;
+  if (!(out.odometerSpan > 0)) { out.noMpgReason = 'no movement'; out.gallonsOverSpan = 0; return out; }
+
+  // A fill with no reading on the day of the first reading is taken as a
+  // split of the fill that has it, and one on the day of the last reading as
+  // a split of that one — the rule equal readings already follow, at both
+  // ends alike. Sorted last within its day, it used to be counted inside the
+  // span on the first day and left out of it on the last, so the same split
+  // gave very different mpg depending on which end of the window it fell.
+  // On a day holding both the first and the last reading it could be either
+  // side of the span, and the span's fuel is unknown.
+  const firstDay = String(sorted[readIdx[0]].workDate || '');
+  const lastDay  = String(sorted[readIdx[readIdx.length - 1]].workDate || '');
+  let unplaceable = false;
+  const placeOf = f => {
+    if (f.odometer !== null) return f.odometer;
+    const d = String(f.workDate || '');
+    if (d === firstDay && d === lastDay) { unplaceable = true; return null; }
+    if (d === firstDay) return first;
+    if (d === lastDay) return last;
+    return null;
+  };
+  const placed = sorted.map(f => ({ ...f, place: placeOf(f) })).sort(order(f => f.place));
+  if (unplaceable) { out.noMpgReason = 'a fill-up with no reading on the day of both readings'; return out; }
+
+  // A draft inside the span — after the first reading's day, up to and
+  // including the last's — was fuel put in over these miles whose gallons
+  // nobody has checked, and they are never counted. Left out, the miles stood
+  // over too little fuel: a draft between two readings gave 60 mpg where the
+  // same fill submitted gave 30. Its fuel is unknown, as a fill with no
+  // gallons is. One on the first reading's day is a split or a copy of that
+  // fill (left out either way), and one after the last is burned after it.
+  const draftInside = (drafts || []).some(f => {
+    const d = String((f && f.workDate) || '');
+    return d > firstDay && d <= lastDay;
+  });
+  if (draftInside) { out.noMpgReason = 'a draft fill-up inside the span'; return out; }
+
+  // With nothing flagged the readings only rise or hold along this order. The
+  // span starts at the LAST fill that still shows the first reading: fuel put
+  // in up to there was burned before the first mile of the span. It ends at
+  // the last fill showing the last reading; fuel put in after that is burned
+  // after the span. A fill with no reading between the two is counted — its
+  // fuel was burned inside the span.
+  let start = -1, end = -1;
+  placed.forEach((f, i) => { if (f.place === first) start = i; if (f.place === last) end = i; });
+  let gal = 0, unknownFuel = false;
+  for (let i = start + 1; i <= end; i++) {
+    const g = placed[i].gallons;
+    // Fuel nobody recorded is not no fuel: a 0 here made the truck's mpg and
+    // the fleet's too high, with nothing to say so.
+    if (!(g > 0)) unknownFuel = true; else gal += g;
+  }
+  if (unknownFuel) { out.noMpgReason = 'a fill-up inside the span has no gallons'; return out; }
+
   out.gallonsOverSpan = gal;
-  if (!(out.odometerSpan > 0)) out.noMpgReason = 'no movement';
-  else if (!(gal > 0)) out.noMpgReason = 'no fuel after the first reading';
+  if (!(gal > 0)) out.noMpgReason = 'no fuel after the first reading';
   else out.mpg = out.odometerSpan / gal;
   return out;
 }
@@ -1898,13 +2096,14 @@ async function fuelAdminDigest(c, opts = {}) {
   // failed. A failed reconciliation read used to throw the fill-ups away with
   // it, and neither failure said what could not be read.
   //
-  // mileage is selected as it is stored: COALESCE(mileage, 0) made a blank
-  // reading look like a reading of 0. The alias stays `mileage`, and id comes
-  // along to order two fills on one day.
+  // mileage and gallons are selected as they are stored: COALESCE(.., 0) made
+  // a blank reading look like a reading of 0, and a blank gallons like a fill
+  // of no fuel. The alias stays `mileage`, and id comes along to order two
+  // fills on one day.
   const [subs, stmts] = await Promise.allSettled([
     Promise.resolve().then(() => c.sql`
         SELECT id, status, balance_status, truck_number,
-               COALESCE(gallons, 0)::float AS gallons,
+               gallons::float AS gallons,
                mileage::float AS mileage,
                work_date::text AS work_date
           FROM fuel_submissions
@@ -1937,34 +2136,45 @@ async function fuelAdminDigest(c, opts = {}) {
              limits: FUEL_UNREADABLE_LIMITS.concat(FUEL_ADMIN_LIMITS) };
   }
   const rows = subs.value;
-  const unavailable = [];
+  // A part read only in part is named in unavailableParts, as every other
+  // digest names one. The error digest above, which carries no figures at all,
+  // names what failed in `unavailable` with error: true; a digest read in part
+  // repeats its parts there too, for panels loaded before the rename (below).
+  const unavailableParts = [];
   let variance = null;
   if (stmts.status === 'rejected' || !Array.isArray(stmts.value)) {
     console.error('[mathis] fuel statement reconciliations read failed:',
       stmts.status === 'rejected' ? stmts.reason && stmts.reason.message : 'not a list');
-    unavailable.push('statement reconciliations');
+    unavailableParts.push('statement reconciliations');
   } else {
     variance = stmts.value;
   }
 
   const byStatus = {}, byBalance = {};
   const perTruck = new Map();
-  let gallons = 0, noMileage = 0;
+  let gallons = 0, noMileage = 0, noGallons = 0;
   for (const r of rows) {
     byStatus[r.status || 'draft'] = (byStatus[r.status || 'draft'] || 0) + 1;
     byBalance[r.balance_status || 'pending'] = (byBalance[r.balance_status || 'pending'] || 0) + 1;
-    const g = Number(r.gallons) || 0, odo = odometerOf(r.mileage);
-    gallons += g;
+    const g = gallonsOf(r.gallons), odo = odometerOf(r.mileage);
+    // Gallons add up only where there are some; a fill-up with none is
+    // counted apart, so the total says it is a floor rather than passing a
+    // blank off as no fuel.
+    if (g > 0) gallons += g; else noGallons++;
     if (g > 0 && odo === null) noMileage++;
     const t = r.truck_number == null ? null : String(r.truck_number);
     if (!t) continue;
-    if (!perTruck.has(t)) perTruck.set(t, { truck: t, gallons: 0, fillUps: 0, fills: [] });
+    if (!perTruck.has(t)) perTruck.set(t, { truck: t, gallons: 0, fillUps: 0, fills: [], drafts: [] });
     const e = perTruck.get(t);
-    e.gallons += g; e.fillUps += 1;
+    if (g > 0) e.gallons += g;
+    e.fillUps += 1;
     // A draft is unchecked and may hold half a reading; the review grid
-    // leaves drafts out, and so do miles and mpg.
+    // leaves drafts out, and so do miles and mpg. It was still a fill-up, so
+    // it widens the jump check between the readings either side of it.
     if ((r.status || 'draft') !== 'draft') {
       e.fills.push({ id: r.id, workDate: r.work_date, odometer: odo, gallons: g });
+    } else {
+      e.drafts.push({ workDate: r.work_date });
     }
   }
 
@@ -1972,7 +2182,7 @@ async function fuelAdminDigest(c, opts = {}) {
   let fleetSpan = 0, fleetGal = 0, inFleet = 0;
   const trucks = [...perTruck.values()]
     .map(e => {
-      const eco = truckEconomy(e.fills);
+      const eco = truckEconomy(e.fills, e.drafts);
       const truck = safeText(e.truck, 20);
       if (eco.mpg !== null) { fleetSpan += eco.odometerSpan; fleetGal += eco.gallonsOverSpan; inFleet++; }
       if (eco.odometerProblem) problems.push({ truck, ...eco.odometerProblem });
@@ -2008,6 +2218,7 @@ async function fuelAdminDigest(c, opts = {}) {
     trucksInFleetMpg: inFleet,
     trucksWithoutMpg: trucks.length - inFleet,
     fillUpsWithoutMileage: noMileage,
+    fillUpsWithoutGallons: noGallons,
     byStatus,
     byBalanceStatus: byBalance,
     unbalanced: (byBalance.pending || 0) + (byBalance.issue || 0),
@@ -2025,7 +2236,14 @@ async function fuelAdminDigest(c, opts = {}) {
       missingFromOurs: v.not_in_ours_count,
       missingFromStatement: v.not_on_statement_count,
     }))),
-    unavailable,
+    unavailableParts,
+    // The same names again under `unavailable`, which is where a panel loaded
+    // at ea462b9 looks for them (its renderFuelAdmin reads nothing else): without
+    // it that panel dropped the "could not be read" row and note and showed
+    // the statements section as simply not there. No `error` comes with it,
+    // so no panel takes the digest for one with no figures; the current panel
+    // reads both lists and names each part once.
+    ...(unavailableParts.length ? { unavailable: unavailableParts.slice() } : {}),
     limits: FUEL_ADMIN_LIMITS,
   };
 }
@@ -2036,6 +2254,8 @@ const EXEC_LIMITS = [
   'This rollup covers ONLY the divisions this user can reach. It is not every division the company runs, so never describe it as a company-wide total — say which divisions it covers.',
   'These are the same figures each division page shows. The Executive Report leaves out jobs set to Hide from rollup on their job cards, which this does NOT, and whoever reads it can narrow it to a year, quarter or month, so its totals are legitimately different. If the user cites a figure from that report, both can be right — say which one you are quoting.',
   'A job division\'s figures are taken from every job on its job list, not only the most recent: totalJobs is how many. activeProjects, contract, actualCost and projectedProfit are the jobs among them that are In Progress; gpEarnedToDate adds up every job with a contract and spend, whatever its status — gpEarnedJobs of them, completedJobs of those complete.',
+  'A job division\'s cost, projected profit and GP earned are here for anyone who holds the Executive division, as the Executive Report page gives them, even where this user holds only level 1 or level 2 in that division and its own figures (whose job pages open cost only at level 3 and admin) leave them out. Quote them as the executive rollup\'s totals; they do not open that division\'s job-by-job cost.',
+  'A job division whose measure says "contract value only" is one where this user\'s level does not include job cost: its cost, projected profit and GP earned are deliberately absent. Never estimate them and never call them zero or unknown — say this user\'s access level does not include them.',
   'Each division means something different by its headline figure: job divisions report profit, quarry a per-ton contribution, dust and trucking revenue only, payroll hours. They cannot be added together, and a total across them would be meaningless.',
   'Every division\'s own limits still apply inside its section. Trucking in particular has no cost and therefore no profit at all.',
   'A division marked available: false could not be read this time. Say that it could not be read; never describe it as zero, as a quiet period or as having no activity.',
@@ -2055,6 +2275,14 @@ function execSlice(d) {
   if (!d || d.error) return { available: false };
   if (d.kind === 'jobs') {
     const s = d.summary || {};
+    // Level 1 and 2: projected profit, cost and GP earned are absent — not
+    // null, which a cached widget would read as "not on file" — and the
+    // measure says why. Its headline cell is a dash, never $0.
+    if (d.view === 'basic') return {
+      measure: 'contract value only — cost and projected profit are on the Cost Tracking and Financials tabs, which this login\'s level does not open in this division',
+      totalJobs: s.totalProjects, activeProjects: s.activeProjects,
+      contract: s.contract == null ? null : money(s.contract),
+    };
     return {
       measure: 'projected profit', totalJobs: s.totalProjects, activeProjects: s.activeProjects,
       contract: money(s.contract), actualCost: money(s.actual),
@@ -2147,10 +2375,12 @@ const OWN_LIMITS = [
 async function fuelOwnDigest(c) {
   let rows = [];
   try {
-    // mileage as stored: a blank is no reading, not a reading of 0.
+    // mileage and gallons as stored: a blank reading is no reading, not a
+    // reading of 0, and blank gallons (a draft half filled in, typically) are
+    // fuel nobody has entered yet, not a fill of none.
     rows = await c.sql`
       SELECT work_date::text AS work_date, status, balance_status, truck_number,
-             COALESCE(gallons, 0)::float AS gallons,
+             gallons::float AS gallons,
              mileage::float AS mileage,
              fueling_site, state
         FROM fuel_submissions
@@ -2169,24 +2399,30 @@ async function fuelOwnDigest(c) {
              ].concat(OWN_LIMITS) };
   }
   const byStatus = {};
-  let gallons = 0;
+  // Gallons add up only where there are some, as fuelAdminDigest's do; a
+  // fill-up with none is counted apart, so the total is said to be a floor.
+  let gallons = 0, noGallons = 0;
   for (const r of rows) {
     byStatus[r.status || 'draft'] = (byStatus[r.status || 'draft'] || 0) + 1;
-    gallons += Number(r.gallons) || 0;
+    const g = gallonsOf(r.gallons);
+    if (g > 0) gallons += g; else noGallons++;
   }
   return {
     division: 'fuel', kind: 'own_fuel', window: 'the last 90 days',
     covers: COVERS.own_fuel,
-    fillUps: rows.length, gallons: round2(gallons), byStatus,
+    fillUps: rows.length, gallons: round2(gallons), fillUpsWithoutGallons: noGallons, byStatus,
     rows: capList(rows.map(r => ({
       workDate: r.work_date, status: safeText(r.status, 20),
       balanceStatus: safeText(r.balance_status, 20),
       truck: r.truck_number == null ? null : String(r.truck_number),
-      gallons: round2(r.gallons), odometer: odometerOf(r.mileage),
+      // A blank stays null — round2 would make it 0 — and a panel draws it
+      // as unknown, never as a fill of no fuel.
+      gallons: gallonsOf(r.gallons) === null ? null : round2(r.gallons), odometer: odometerOf(r.mileage),
       site: safeText(r.fueling_site, 60), state: safeText(r.state, 8),
     }))),
     limits: OWN_LIMITS.concat([
       'A draft is a fill-up the user has not sent yet. Saying how many are still in draft is useful; describing one as missing or late is not — it may simply be today\'s.',
+      'gallons on a row is null when none were entered (a draft half filled in, typically): that is fuel not yet entered, never 0 gallons. The gallons total adds up only the fill-ups that have some; fillUpsWithoutGallons counts the rest, and while it is above 0 the total is a floor, not all the fuel the user put in.',
       'odometer on a row is the truck\'s odometer reading at that fill-up (the form\'s Mileage box), not miles driven; null means none was entered — never add readings up or call one a distance.',
     ]),
   };
@@ -2402,7 +2638,7 @@ const PURCHASING_LIMITS = [
   'Quarry orders never carry a job — the quarry has no jobs to charge — so every one of them counts toward generalCount by design. They are still filed under Quarry (byDivision.quarry), not general no-division purchases, and they are not part of the quarry\'s own cost-per-ton or break-even figures, which never read purchase orders.',
   'byDivision counts where each order is FILED, which is the division whose books it lands in. It is not who raised it.',
   'Only the divisions this user can reach are here. A total described as company-wide would be wrong whenever their access is partial — say which divisions it covers.',
-  'When unavailableParts names a division\'s purchase orders, that list could not be read just now. The cross-division totals — count, totalValue, pending, generalCount, byStatus and bySupplier — are null rather than totals over the rest, and that division\'s byDivision entry is null; byDivision gives each division that was read, and rows lists only their orders. Never describe the unread division as having no orders.',
+  'When unavailableParts names a division\'s purchase orders, that list could not be read just now. The cross-division totals — count, totalValue, pending, generalCount, byStatus and bySupplier — are null rather than totals over the rest, and that division\'s byDivision count and value are null — unknown, not zero; byDivision gives figures for each division that was read, and rows lists only their orders. Never describe the unread division as having no orders.',
 ];
 
 // Put first, and only into a digest none of whose lists could be read — see
@@ -2599,6 +2835,9 @@ module.exports = {
   buildDigest,
   jobDigest,
   jobTotals,
+  jobView,
+  execSlice,
+  BASIC_JOB_LIMITS,
   personalDigest,
   rubberInventory,
   purchaseOrders,
