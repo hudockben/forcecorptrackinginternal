@@ -6395,7 +6395,8 @@ console.log('\n══════════ match the pages: job digests ═�
   // Executive (api/executive/report.js gates on that alone). A login with
   // Executive and level 1 or 2 in a job division lost that division's profit
   // in the rollup — tighter than its own Executive page, and than
-  // equipTierIn and laborTierIn, which give an Executive holder full cost.
+  // equipTierIn, which gives an Executive holder full cost in the divisions
+  // it holds (per-person pay stays level 3 and admin: laborTierIn).
   for (const d of DIVS) {
     for (const lvl of ['level1', 'level2']) {
       const roles = { executive: 'level1', [d]: lvl };

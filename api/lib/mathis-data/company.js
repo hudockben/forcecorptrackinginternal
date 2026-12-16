@@ -1078,7 +1078,11 @@ const procurement = {
 // that division at level 3 or admin.
 const laborTierIn = (authz, d) => (auth.hasDivisionAccess(authz, 'executive')
   && ctx.resolveDivision(d, authz) === d && ctx.canSeePay(authz, d) ? 'full' : null);
-const laborNeedWords = () => 'the Executive division and level 3 or admin (every row carries what people are paid)';
+// Only a login that holds Executive is told what labor needs: to any other,
+// the Executive division is not theirs to be told about, and the refusal
+// names nothing (heldBelow skips a division with no words).
+const laborNeedWords = (d, authz) => (auth.hasDivisionAccess(authz, 'executive')
+  ? 'level 3 or admin (every row carries what people are paid)' : null);
 
 const labor = {
   key: 'labor',

@@ -979,7 +979,8 @@ console.log('\n══════════ review fixes ═══════
 
 // ── Match the pages (the owner's decision, 2026-12-16) ───────────────────
 // Level 1 and 2 get what their job-page tabs show — job info and contract,
-// purchase orders, Procurement, trucking, documents, the schedule at level 2
+// purchase orders, Procurement, trucking, documents, the schedule (level 1
+// too, as the Job Summary Report prints it)
 // — and no projected cost or profit, bid budgets, unit costs or daily-entry
 // costs. Level 3 and admin keep everything; sales is as it was.
 console.log('\n══════════ match the pages: level 1 and 2 get no job money ══════════');

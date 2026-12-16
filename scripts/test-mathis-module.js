@@ -393,6 +393,18 @@ console.log('\n══════════ what this login can read ═══
   // no money question is offered on it.
   assert('  but is offered the bid lines\' schedule, with no money in it',
     tierOf(c1, 'bid_lines') === 'sales', JSON.stringify((c1.datasets || []).find(d => d.key === 'bid_lines')));
+  // REGRESSION (fix review). The panel promised an Executive holder "pay
+  // rates and labor cost" where Mathis now gives pay only from divisions it
+  // holds at level 3 or admin.
+  const meansOf = (c, k) => ((c.divisions || []).find(x => x.division === k) || {}).means || '';
+  const e1 = await cat({ executive: 'admin' });
+  assert('  an Executive holder with no division at level 3 is not promised pay rates',
+    !!meansOf(e1, 'executive') && /no pay rates/.test(meansOf(e1, 'executive')) && !(e1.datasets || []).some(d => d.key === 'labor'),
+    JSON.stringify(e1.divisions));
+  const e3 = await cat({ executive: 'admin', turf: 'level3' });
+  assert('  and one with Turf at level 3 is told pay comes where it holds level 3 or admin',
+    /pay rates and labor cost where you also hold level 3/.test(meansOf(e3, 'executive')) && (e3.datasets || []).some(d => d.key === 'labor'),
+    JSON.stringify(e3.divisions));
   const p1 = await cat({ paving: 'level1' });
   assert('  and Paving level 1, which keeps no Construction Schedule, is told it can ask about the schedule',
     /the schedule/.test(((p1.divisions || [])[0] || {}).means || '') && tierOf(p1, 'bid_lines') === 'sales',

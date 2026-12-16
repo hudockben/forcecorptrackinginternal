@@ -334,7 +334,7 @@ function heldBelow(ds, authz, reach) {
       continue;
     }
     if (ds.tierIn && !ds.needWords) continue;
-    const words = typeof ds.needWords === 'function' ? ds.needWords(d)
+    const words = typeof ds.needWords === 'function' ? ds.needWords(d, authz)
       : (ds.needWords || floorWordsFor(ds, d));
     if (!words) continue;
     const level = LEVEL_WORDS[auth.levelFor(authz, d)] || 'a level that does not include it';

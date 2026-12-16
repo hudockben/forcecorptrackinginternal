@@ -818,6 +818,16 @@ console.log('\nExecutive is not a key');
 {
   const r = await run(who({ executive: 'level1', turf: 'level1' }), { dataset: 'labor' });
   assert('Executive + Turf level 1 reads no pay', !r.digest || rowsOf(r).length === 0, JSON.stringify(r.digest && r.digest.rows));
+  assert('  and is told Turf needs level 3 or admin for it', /Turf Management/.test(r.error || '') && /level 3 or admin/.test(r.error || ''), r.error);
+}
+{
+  // REGRESSION (fix review). The pay reason named the Executive division to
+  // logins that do not hold it; to them the refusal names nothing, as before.
+  for (const roles of [{ turf: 'level3' }, { paving: 'level1' }, { turf: 'admin', paving: 'level3' }]) {
+    const r = await run(who(roles), { dataset: 'labor' });
+    assert(`labor refused to ${JSON.stringify(roles)} (no Executive) names no division and not the Executive division`,
+      !r.digest && !!r.error && !/Turf|Paving|Kiewit|Mansio|Executive/i.test(r.error), r.error);
+  }
 }
 {
   const r = await run(who({ executive: 'level3', paving: 'sales', turf: 'level3' }), { dataset: 'labor' });

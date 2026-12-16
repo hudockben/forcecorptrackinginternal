@@ -83,6 +83,21 @@ function jobMeans(authz, d, tier) {
   return `${listWords(parts)} — no projected cost or profit, bid budgets, unit costs, daily-entry costs or pay rates`;
 }
 
+/**
+ * The Executive division's words. Its level opens the roll-up and the
+ * company-wide equipment view over the divisions this login holds; per-person
+ * pay comes only from divisions it holds at level 3 or admin (laborTierIn),
+ * so pay is promised only where the labor dataset will give it.
+ */
+function execMeans(authz, tier) {
+  if (tier !== 'full') return TIER_WORDS[tier];
+  const labor = data.registry.get('labor');
+  const pay = !!labor && labor.divisions.some(d => labor.tierIn(authz, d));
+  return pay
+    ? 'everything, including job cost and profit; pay rates and labor cost where you also hold level 3 or admin in the division'
+    : 'the roll-up and equipment, job cost and profit included — no pay rates or labor cost, which need level 3 or admin in the division';
+}
+
 function threadIdFrom(req) {
   const raw = req.query && req.query.id;
   const n = Number(raw);
@@ -111,7 +126,8 @@ function levelsFor(authz, scope) {
       // by it, and a level 1 or 2 job division is still 'basic' there — the
       // per-dataset bestTier is what keeps a money question off its list.
       level: tier,
-      means: !tier ? null : mathis.isJobPage(d) ? jobMeans(authz, d, tier) : TIER_WORDS[tier],
+      means: !tier ? null : mathis.isJobPage(d) ? jobMeans(authz, d, tier)
+        : d === 'executive' ? execMeans(authz, tier) : TIER_WORDS[tier],
     });
   }
   return out;
