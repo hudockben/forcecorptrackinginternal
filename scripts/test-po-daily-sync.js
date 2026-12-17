@@ -33,8 +33,10 @@ const { requireFn, sliceSource, evalSlice } = require('./lib/fn-source');
 // "One order, several jobs" (api/lib/po-sync.js): the helpers the division
 // tabs' PO functions lean on to find which job a delivery is on. Lifted with
 // whatever calls them.
-const PO_SPLIT_FNS = ['_poSplits', '_poSplitById', '_poLineJob', '_poProjectIds', '_poHasProject', '_poSplitForProject',
-  '_poIsSplit', '_poLinesOnJob', '_poJobTotals', '_poProjectTotals', '_poProjName', '_poCodeLabel', '_poRenderProjects',
+const PO_SPLIT_FNS = ['_poSplits', '_poSplitById', '_poLineJob', '_poProjectIds', '_poHasProject', '_poCodeKey',
+  '_poSameJobCodes', '_poJobEntries', '_poKeysForProject', '_poJobHasCodes', '_poCodesTaken', '_poLinesOnProject',
+  '_poIsSplit', '_poLinesOnJob', '_poJobTotals', '_poProjectTotals', '_poProjName', '_poCodeLabel', '_poEntryLabel',
+  '_poLineJobHead', '_poRenderProjects',
   '_poPaintJobTotals', '_poMergeSplits'];
 
 const read = f => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8');

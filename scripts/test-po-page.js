@@ -27,10 +27,14 @@ const { requireFn, sliceSource } = require('./lib/fn-source');
 // whatever calls them.
 // ...and the central page's own ("ONE ORDER, SEVERAL JOBS" in purchase-orders.html).
 const PAGE_SPLIT_FNS = ['poSplitsOf', 'splitOf', 'lineJobOf', 'poProjectIdsOf', 'isSplitPO', 'jobTotalsOf', 'jobNameOf',
-  'jobCodeLabel', 'matchCodesOn', 'siteJobsToAdd', 'splitChipHTML', 'updateJobTotalsInPlace'];
-const PO_SPLIT_FNS = ['_poSplits', '_poSplitById', '_poLineJob', '_poProjectIds', '_poHasProject', '_poSplitForProject',
-  '_poIsSplit', '_poLinesOnJob', '_poJobTotals', '_poProjectTotals', '_poProjName', '_poCodeLabel', '_poRenderProjects',
-  '_poPaintJobTotals', '_poMergeSplits'];
+  'jobCodeLabel', 'matchCodesOn', 'siteJobsToAdd', 'splitChipHTML', 'updateJobTotalsInPlace',
+  'codeKeyOf', 'sameJobCodesOf', 'jobEntriesOf', 'jobHasCodes', 'codesTakenOn', 'entryLabelOf', 'moreJobsText', 'lineJobHeadOf',
+  'lineEntryLabelOf', 'updateLineJobLabelsInPlace'];
+const PO_SPLIT_FNS = ['_poSplits', '_poSplitById', '_poLineJob', '_poProjectIds', '_poHasProject', '_poCodeKey',
+  '_poSameJobCodes', '_poJobEntries', '_poKeysForProject', '_poJobHasCodes', '_poCodesTaken', '_poLinesOnProject',
+  '_poIsSplit', '_poLinesOnJob', '_poJobTotals', '_poProjectTotals', '_poProjName', '_poCodeLabel', '_poEntryLabel',
+  '_poLineJobHead', '_poLineEntryLabel', '_poRenderProjects',
+  '_poPaintJobTotals', '_poPaintLineJobLabels', '_poMergeSplits'];
 
 const read = f => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8');
 
@@ -3733,9 +3737,10 @@ console.log('\n[the division tabs: a paperclip on every delivery]');
       (rp.match(/_poLineClipHTML\(/g) || []).length === 1 && !/perm\.\w+ \? [^:]*_poLineClipHTML/.test(rp));
     const subHead = sliceSource(rp, '<thead><tr style="font-size:0.63rem', '</tr></thead>', `${f} deliveries header`, 'Employee');
     // Ten: the tenth is the Job column, drawn only on an order split between
-    // jobs ("One order, several jobs").
+    // jobs, or between a job's sub codes ("One order, several jobs"), and
+    // headed by what its picker chooses between (_poLineJobHead).
     assert(`${f}:   and adds no column to the deliveries table`, (subHead.match(/<th /g) || []).length === 10
-        && /\$\{isSplit \? '<th [^']*>Job<\/th>' : ''\}/.test(subHead),
+        && /\$\{isSplit \? `<th [^`]*>\$\{_poLineJobHead\(po\)\}<\/th>` : ''\}/.test(subHead),
       String((subHead.match(/<th /g) || []).length));
     assert(`${f}: the delivery counts are asked for with the order counts, division-wide, when the tab first draws`,
       /_poDocCountsLoaded = true;\s*\n\s*_docsEnsureConfigured\(\);\s*\n\s*FCTDocuments\.refreshPoCounts\(\)\.then\(\(\) => _poDocClipsRepaint\(\)\);\s*\n\s*_poLineCountsRefresh\(\);/.test(rp));

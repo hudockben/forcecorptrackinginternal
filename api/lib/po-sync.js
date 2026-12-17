@@ -208,16 +208,54 @@ function poHasProject(po, projectId) {
   return Boolean(want) && poProjectIds(po).includes(want);
 }
 
+/** A code as two codes are compared: case and the spaces round it aside. */
+const _codeKey = v => _txt(v).trim().toLowerCase();
+
+/**
+ * Do two of an order's jobs name the same job under the same codes? An order
+ * can book to one job under several sub codes — the concrete supplier's one
+ * invoice shared out to Flatwork, Curb and Walls on the same job — but never
+ * twice under the same pair.
+ */
+function sameJobCodes(a, b) {
+  return Boolean(a && b) && _txt(a.project_id) === _txt(b.project_id) && _txt(a.project_id) !== ''
+    && _codeKey(a.cost_code) === _codeKey(b.cost_code) && _codeKey(a.sub_code) === _codeKey(b.sub_code);
+}
+
+/**
+ * The order's jobs on `projectId` — the order's own (id '') first, then its
+ * splits there, in order — each with its codes. Several when the order books
+ * that job under several sub codes.
+ */
+function jobEntriesOn(po, projectId) {
+  const want = _txt(projectId);
+  if (!want || !po) return [];
+  const out = [];
+  if (_txt(po.project_id) === want) out.push({ id: '', project_id: want, cost_code: _txt(po.cost_code), sub_code: _txt(po.sub_code) });
+  poSplits(po).forEach(s => { if (s.project_id === want) out.push(s); });
+  return out;
+}
+
 /**
  * Which of the order's jobs a job row on `projectId` is under: '' for the
  * order's own, a split's id, or null when the order does not book there.
+ * Where the order books that job under several sub codes, the one under the
+ * row's codes (`codes`), else `prefer` (the one a line is already on) while it
+ * is still on that job, else the first — the order's own first.
  */
-function splitForProject(po, projectId) {
-  const want = _txt(projectId);
-  if (!want || !po) return null;
-  if (_txt(po.project_id) === want) return '';
-  const s = poSplits(po).find(x => x.project_id === want);
-  return s ? s.id : null;
+function splitForProject(po, projectId, codes, prefer) {
+  const on = jobEntriesOn(po, projectId);
+  if (!on.length) return null;
+  if (on.length > 1 && codes) {
+    const cc = _codeKey(codes.cost_code), sc = _codeKey(codes.sub_code);
+    const hit = on.find(x => _codeKey(x.cost_code) === cc && _codeKey(x.sub_code) === sc);
+    if (hit) return hit.id;
+  }
+  if (prefer != null) {
+    const kept = on.find(x => x.id === _txt(prefer).trim());
+    if (kept) return kept.id;
+  }
+  return on[0].id;
 }
 
 /** Set a delivery's split, leaving no empty key behind. Returns true when it changed. */
@@ -314,6 +352,39 @@ function movedLineIds(po, was) {
     if (!l || l.id == null) continue;
     const b = before.get(String(l.id));
     if (b && lineJob(was, b).project_id !== lineJob(po, l).project_id) out.add(String(l.id));
+  }
+  return out;
+}
+
+/**
+ * The deliveries a page moved to another of the SAME job's rows — another of
+ * the sub codes the order books that job under — by deleting their cost row
+ * and raising a new one. A page from before an order could book one job under
+ * several sub codes does that for any change of a delivery's Job (its
+ * _poMoveLine), and such tabs stay open for days. movedLineIds sees no move
+ * (the job is the same), so the new row read as one minted from a stale copy:
+ * the stored link was put back, the page's row removed — and the page's own
+ * DELETE of the old row, a moment later, left the delivery on no row at all,
+ * the job silently under-charged. Only a delivery the page says it moved
+ * ('split' among its edits) and whose row it replaced: a current page keeps
+ * the row on such a move, and its link is unchanged.
+ */
+function remintedLineIds(po, was, edits) {
+  const out = new Set();
+  if (!po || !was || !edits || typeof edits.get !== 'function'
+      || !Array.isArray(po.lines) || !Array.isArray(was.lines)) return out;
+  const before = new Map(was.lines.filter(l => l && l.id != null).map(l => [String(l.id), l]));
+  for (const l of po.lines) {
+    if (!l || l.id == null || isDailyLine(l)) continue;
+    const keys = edits.get(String(l.id));
+    if (!keys || !keys.has('split')) continue;
+    const b = before.get(String(l.id));
+    if (!b || isDailyLine(b)) continue;
+    const from = lineJob(was, b), to = lineJob(po, l);
+    // A move to another job is movedLineIds'.
+    if (from.project_id !== to.project_id || from.split === to.split) continue;
+    if (!l.po_row_id || !b.po_row_id || String(l.po_row_id) === String(b.po_row_id)) continue;
+    out.add(String(l.id));
   }
   return out;
 }
@@ -563,10 +634,13 @@ function orderForRow(list, row, aliases) {
 
 /**
  * A Daily Tracking delivery is on the job its row is on: the order's own, or
- * the split for that job. Returns true when the line changed.
+ * the split for that job — and, where the order books that job under several
+ * sub codes, the one under the row's codes (else where the line already was).
+ * Returns true when the line changed.
  */
 function placeDailyLine(po, line, row) {
-  const split = splitForProject(po, row && row.project_id);
+  const split = splitForProject(po, row && row.project_id,
+    row ? { cost_code: row.cost_code, sub_code: row.sub_code } : null, line ? _txt(line.split) : '');
   return setLineSplit(line, split == null ? '' : split);
 }
 
@@ -1223,26 +1297,36 @@ function settleSplits(po, stored, edited) {
     out.push(next);
   }
   const have = new Set(out.map(s => s.id));
-  // A job the order already books to — its own, or another of its jobs as
-  // stored — is not taken a second time. Each page checks its own copy, and
-  // two pages adding the site's other jobs a moment apart both marked theirs:
-  // the order listed each job twice, and a job's own views read only the first
-  // entry's deliveries. A page's job a delivery of that page is already on
-  // stays (taking it away would leave the delivery on no split).
+  // A job the order already books to under the same codes — its own, or
+  // another of its jobs as stored — is not taken a second time. Each page
+  // checks its own copy, and two pages adding the site's other jobs a moment
+  // apart both marked theirs: the order listed each job twice, and the job's
+  // cost was split between two entries nobody could tell apart. The same job
+  // under OTHER codes is a job and sub code of its own (one invoice shared out
+  // to a job's Flatwork and Curb) and stays. A page's job a delivery of that
+  // page is already on stays (taking it away would leave the delivery on no
+  // split).
   const onIt = id => (Array.isArray(po.lines) ? po.lines : []).some(l => l && _txt(l.split).trim() === id);
-  const taken = (projectId, exceptId) => Boolean(projectId) && (projectId === _txt(po.project_id)
-    || out.some(x => x.id !== exceptId && _txt(x.project_id) === projectId));
+  const own = { project_id: _txt(po.project_id), cost_code: _txt(po.cost_code), sub_code: _txt(po.sub_code) };
+  const taken = (s, exceptId) => sameJobCodes(s, own) || out.some(x => x.id !== exceptId && sameJobCodes(x, s));
   for (const s of poSplits(po)) {
     if (have.has(s.id) || !marked(s.id, 'add') || marked(s.id, 'remove')) continue;
-    if (taken(_txt(s.project_id), s.id) && !onIt(s.id)) continue;
+    if (taken(s, s.id) && !onIt(s.id)) continue;
     out.push({ ...s });
     have.add(s.id);
   }
-  // ...nor pointed at one: a re-point onto a job the order already has keeps
-  // the job the split had.
+  // ...nor pointed at one: a re-point onto a job and codes the order already
+  // has keeps the job and codes the split had. A re-CODE is taken as sent,
+  // even onto codes another row has: the page has already re-coded its copy
+  // of the job's rows, and a tab from before one job could have several codes
+  // on an order does not check. Refused here, the tab's next edit of those
+  // rows wrote the refused code back to the job while the order kept the old
+  // one — the order and the job's cost apart, and nobody had chosen that. Two
+  // rows under the same codes book to the same code and cost nothing wrong;
+  // the pages refuse it before it is sent.
   for (const s of out) {
     if (!marked(s.id, 'job')) continue;
-    if (!taken(_txt(s.project_id), s.id)) continue;
+    if (!taken(s, s.id)) continue;
     const was = poSplits(stored).find(x => x.id === s.id);
     if (was) { s.project_id = was.project_id; s.cost_code = was.cost_code; s.sub_code = was.sub_code; }
   }
@@ -2486,10 +2570,13 @@ module.exports = {
   poProjectIds,
   poHasProject,
   splitForProject,
+  jobEntriesOn,
+  sameJobCodes,
   setLineSplit,
   sanitizeSplits,
   keepSplitsInUse,
   movedLineIds,
+  remintedLineIds,
   supersededRowIds,
   deleteOrderRows,
   splitsJson,

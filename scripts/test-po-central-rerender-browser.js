@@ -19,7 +19,7 @@
  *  - A split order's job code taken with Tab under "Jobs on this PO": the
  *    table was rebuilt inside the keystroke, before the browser moved the
  *    cursor on, so it landed at the top of the page instead of on the row's
- *    ✕ (or, with Shift+Tab, its Job), and the page jumped there. A code typed
+ *    next control (or, with Shift+Tab, its Job), and the page jumped there. A code typed
  *    in full and left by a click into a delivery's Received By did the same
  *    to Received By a moment later.
  *  - The save's answer to that code re-rendered too, one round trip later.
@@ -42,8 +42,9 @@
  * Checked, every step with real mouse, keyboard and touch input:
  *  - a laptop window (1280x800), the split order at the foot of the list and
  *    the page wheeled down to its jobs: Tab out of a job's code box with a
- *    new code puts the cursor on that job's ✕, keeps it there after the
- *    save has answered, and the page stays where it was; Shift+Tab puts it
+ *    new code puts the cursor on that job's next control (its + Sub code),
+ *    keeps it there after the save has answered, and the page stays where
+ *    it was; Shift+Tab puts it
  *    on that job's Job select, and keeps it there. The save is held 400 ms
  *    on its way, so the keystroke's own re-render and the answer's are told
  *    apart;
@@ -535,15 +536,19 @@ async function openSplit(page, focusOn, y) {
         const box = JOBCODE(S.hs);
         const at = await openSplit(page, box, 430);
         const y0 = await scrollYOf(page);
-        // Its ✕ is the next control along its row.
-        await page.evaluate(sel => { window.__x = document.querySelector(sel).closest('tr').querySelector('button.del-btn'); }, box);
+        // The next control along its row: its "+ Sub code" (another of the
+        // job's codes on the same order), then its ✕.
+        await page.evaluate(sel => {
+          const tr = document.querySelector(sel).closest('tr');
+          window.__x = tr.querySelector('button[onclick^="addSplitCode"]') || tr.querySelector('button.del-btn');
+        }, box);
 
         // Control: Tab through the box with nothing changed.
         await press(page, box);
         await sleep(200);
         await page.keyboard.press('Tab');
         await sleep(300);
-        ok('(control) Tab through a job\'s code box with no change lands on that job\'s ✕',
+        ok('(control) Tab through a job\'s code box with no change lands on that job\'s next control, its + Sub code',
           await activeIs(page, '__x'), { active: await activeNow(page), box: at, scrollY: y0 });
 
         // A new code, highlighted by what is typed, taken with Tab.
@@ -562,7 +567,7 @@ async function openSplit(page, focusOn, y) {
         await sleep(Math.max(300, 1500 - (Date.now() - tab)));
         const later = await activeIs(page, '__x');
         const after = { scrollY: await scrollYOf(page), active: await activeNow(page), saveAnswered: st.answered > before.answered };
-        ok('Tab takes a new code and the cursor lands on that job\'s ✕, the next control',
+        ok('Tab takes a new code and the cursor lands on that job\'s + Sub code, the next control',
           /^Landscaping \/ Topsoil/.test(hi || '') && right, { highlighted: hi, active: rightNow });
         ok('  and is still there 1.5 s later, after the save has answered', later && after.saveAnswered, after);
         ok('  and the page has not jumped: it is scrolled where it was', after.scrollY === before.scrollY,

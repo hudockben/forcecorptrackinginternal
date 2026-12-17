@@ -211,7 +211,7 @@ const JOB_LIMITS = ctx.JOB_LIMITS.concat([
 // describe division-wide lists say so in its words instead.
 const PO_WHOLE_DIVISION = 'Purchase orders are listed for the whole division.';
 const SEARCHED_JOB_LIMITS = JOB_LIMITS.map(l => (l.startsWith(PO_WHOLE_DIVISION)
-  ? 'Purchase orders here are only those against the jobs this search found — an order split between several jobs is here when any of its jobs is one of them, with its whole value and each job\'s share in `jobs`. A PO\'s `job` is its own job when that is one of them; `job: null` means its own job is another one, NOT that the PO is unassigned. Orders on other jobs are not here: never describe this as the division\'s purchasing.'
+  ? 'Purchase orders here are only those against the jobs this search found — an order split between several jobs (or one job under several sub codes) is here when any of its jobs is one of them, with its whole value and each job and sub code\'s share in `jobs` — a job can appear there more than once, once per sub code. A PO\'s `job` is its own job when that is one of them; `job: null` means its own job is another one, NOT that the PO is unassigned. Orders on other jobs are not here: never describe this as the division\'s purchasing.'
   : l)).concat([
   'This digest answers a search for named jobs, so it carries only what is about those jobs: their purchase orders, the machines and people on them and the hours they ran, and their files. The division\'s cost-code catalogue, its equipment and crew rosters and its rubber stock are left out on purpose, not missing: ask without `job` for those.',
 ]);
