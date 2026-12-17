@@ -34,9 +34,20 @@
  *     server could not read counted after filing too;
  *   - Stop goes away once the sheets are being filed (the server files them
  *     whatever the page does); Merge back refused keeps the focus;
- *   - a set left half sent: the row names how it was filed, and "Add a plan
- *     set" opens set to that filing, so the same files carry it on after a
+ *   - a set left half sent: the row names how it was filed; "Add a plan set"
+ *     never changes the choice above by itself (what is added next, a
+ *     different set or an ordinary file, goes as the person chose), but
+ *     lists each set left half sent here (sheets, size, when started, how
+ *     filed) with "Use this filing", so the same files carry it on after a
  *     reload;
+ *   - while a part waits on the server's check, the step says so; a set
+ *     going into another folder than the one open says where, and offers
+ *     the way there once filed; the line above the list never describes an
+ *     earlier action meanwhile; leaving the page mid-upload asks first;
+ *   - a sheet not read names its file and says what to do in a set's terms;
+ *     a set none of whose text was read is never "text only";
+ *   - a zip inside the zip, and a name a zip held twice, said after filing;
+ *   - a division where the login is sales says to choose another;
  *   - the warning under a document uploaded the ordinary way that looks like
  *     a drawing;
  *   - names (set titles, sheet titles, file names) as text, never markup;
@@ -92,10 +103,10 @@ async function main(chromium) {
   const ZIP3 = T.makeZip(entries);
   const ONE = await T.sheetPdf({ number: 'C1.0' });
   const SHEET_INFO = [
-    { seq: 1, page: 1, number: 'C0.0', title: 'SAMPLE COVER SHEET', revision: '3', revisionDate: '2026-10-02', project: 'Sample Ballfield', words: 410, sizeBytes: 900000, scan: false, textOnly: true, problem: null },
-    { seq: 2, page: 2, number: 'C2.1', title: HOSTILE, revision: 'Rev B', revisionDate: '', project: 'Sample Ballfield', words: 980, sizeBytes: 1200000, scan: false, textOnly: true, problem: null },
-    { seq: 3, page: 3, number: null, title: null, revision: null, revisionDate: null, project: null, words: 0, sizeBytes: 2400000, scan: true, textOnly: true, problem: null },
-    { seq: 4, page: 4, number: 'C4.3', title: 'SAMPLE DETAILS', revision: '1', revisionDate: '2026-09-14', project: 'Sample Ballfield', words: 0, sizeBytes: 800000, scan: false, textOnly: true, problem: 'Its text could not be read: the sheet is damaged.' },
+    { seq: 1, page: 1, number: 'C0.0', title: 'SAMPLE COVER SHEET', revision: '3', revisionDate: '2026-10-02', project: 'Sample Ballfield', words: 410, sizeBytes: 900000, scan: false, textOnly: true, problem: null, name: 'Sample Ballfield - Page_1.pdf' },
+    { seq: 2, page: 2, number: 'C2.1', title: HOSTILE, revision: 'Rev B', revisionDate: '', project: 'Sample Ballfield', words: 980, sizeBytes: 1200000, scan: false, textOnly: true, problem: null, name: 'Sample Ballfield - Page_2.pdf' },
+    { seq: 3, page: 3, number: null, title: null, revision: null, revisionDate: null, project: null, words: 0, sizeBytes: 2400000, scan: true, textOnly: true, problem: null, name: HOSTILE + '.pdf' },
+    { seq: 4, page: 4, number: 'C4.3', title: 'SAMPLE DETAILS', revision: '1', revisionDate: '2026-09-14', project: 'Sample Ballfield', words: 0, sizeBytes: 800000, scan: false, textOnly: true, problem: 'This file can’t be read as a PDF — it may be damaged or only partly downloaded. Open it on your computer, save a fresh copy, and upload that.', name: 'Sample Ballfield - Page_4.pdf' },
   ];
 
   async function open(o = {}) {
@@ -110,7 +121,8 @@ async function main(chromium) {
     p.dialogs = [];
     p.on('pageerror', e => p.errors.push('pageerror: ' + e.message));
     p.on('console', m => { if (m.type() === 'error' && !EXPECTED.test(m.text())) p.errors.push('console: ' + m.text()); });
-    p.on('dialog', d => { p.dialogs.push(d.message()); d.accept().catch(() => {}); });
+    p.dialogTypes = [];
+    p.on('dialog', d => { p.dialogs.push(d.message()); p.dialogTypes.push(d.type()); d.accept().catch(() => {}); });
     await p.addInitScript(() => {
       localStorage.setItem('fct_token', 't');
       localStorage.setItem('fct_user', JSON.stringify({ username: 'sample.user' }));
@@ -278,6 +290,9 @@ async function main(chromium) {
     await p.click(row(id) + ' [data-part="merge"]');
     await p.waitForFunction(r => /re-filed or moved/.test((document.querySelector(r + ' .lib-s.err') || {}).textContent || ''), row(id));
     ok('refused: the server\'s sentence under that row', (await text(p, row(id) + ' .lib-s.err')).startsWith('One of these plan sets was re-filed or moved since the split'));
+    await p.waitForFunction(r => document.activeElement && document.activeElement.closest(r), row(id), { timeout: 3000 }).catch(() => {});
+    ok('  the focus back on that row\'s Merge back once the list is drawn again (not its first button)', await p.evaluate(r => document.activeElement === document.querySelector(r + ' [data-part="merge"]'), row(id)),
+      await p.evaluate(() => document.activeElement && (document.activeElement.textContent || document.activeElement.tagName)));
     S.mergeRefuse = null;
     const sid = S.lib.docs.find(d => d.title === 'Sample Charlie Fields').id;
     await p.click(row(sid) + ' [data-part="merge"]');
@@ -348,7 +363,13 @@ async function main(chromium) {
       const d = T.freshLibrary().docs.find(x => x.id === 403);
       S.lib.docs.push(Object.assign({}, d, { id: 404, title: 'Sample half-sent set', status: 'uploading',
         plan: { stage: 'uploading', sheetCount: 12, scans: 0, splitFrom: null, splitSiblings: [], textOnly: true } }));
+      S.lib.docs.push(Object.assign({}, d, { id: 405, title: 'Sample unreadable set',
+        plan: { stage: 'ready', sheetCount: 3, scans: 0, unread: 3, splitFrom: null, splitSiblings: [], textOnly: true } }));
+      S.lib.docs.push(Object.assign({}, d, { id: 406, title: 'Sample scanned set',
+        plan: { stage: 'ready', sheetCount: 2, scans: 2, unread: 0, splitFrom: null, splitSiblings: [], textOnly: true } }));
     } });
+    ok('a set none of whose sheets could be read: "none read", never "text only"', (await text(p, row(405) + ' .lib-m')).startsWith('PLANS · 3 sheets · none read · filed by you'), await text(p, row(405) + ' .lib-m'));
+    ok('  a set of scans only: not "text only" either', (await text(p, row(406) + ' .lib-m')).startsWith('PLANS · 2 sheets · 2 scans · filed by you'), await text(p, row(406) + ' .lib-m'));
     ok('"PLANS · 68 sheets · text only · 2 scans · 3 not read": the sheets the server could not read are counted', (await text(p, row(403) + ' .lib-m')).startsWith('PLANS · 68 sheets · text only · 2 scans · 3 not read · filed by you'), await text(p, row(403) + ' .lib-m'));
     const acts = await p.evaluate(r => [...document.querySelectorAll(r + ' .lib-acts .btn')].map(b => b.textContent), row(403));
     ok('  no Download; Sheets, Attach, Re-file, Move… and Delete', !acts.includes('Download') && acts[0] === 'Sheets' && acts.includes('Attach to next question') && acts.includes('Re-file') && acts.includes('Delete'),
@@ -365,10 +386,15 @@ async function main(chromium) {
     }, row(403));
     ok('Sheets (keyboard): the list opens, the focus on its heading, aria-expanded true', list.focus && list.exp === 'true', JSON.stringify(list));
     ok('  the heading says what has been read: the text layer only, and counts the scan and the sheet not read', list.head === '4 sheets (1 scan, 1 not read). Read from each sheet’s text layer only: notes drawn as lines haven’t been read yet.', list.head);
-    ok('  number, title, revision and date, "text only"', list.items[0] === 'C0.0SAMPLE COVER SHEETRev 3 · 2026-10-02 · text only', list.items[0]);
+    ok('  number, title, revision and date, "text only" (and no file name: its number and title find it)', list.items[0] === 'C0.0SAMPLE COVER SHEETRev 3 · 2026-10-02 · text only', list.items[0]);
     ok('  a revision already written "Rev B" is not doubled; a title with markup in it shows as text', list.items[1] === 'C2.1' + HOSTILE + 'Rev B · text only' && list.imgs === 0, list.items[1]);
-    ok('  a scan: "Page 3", "scan, not read yet"', list.items[2] === 'Page 3Title not read yetscan, not read yet', list.items[2]);
-    ok('  a sheet the server could not read: "not read" (never "text only"), and its problem in its words', list.items[3] === 'C4.3SAMPLE DETAILSRev 1 · 2026-09-14 · not readIts text could not be read: the sheet is damaged.', list.items[3]);
+    ok('  a scan: "Page 3", the file it came from (as text), "scan, not read yet"', list.items[2] === 'Page 3Title not read yet' + HOSTILE + '.pdf · scan, not read yet' && list.imgs === 0, list.items[2]);
+    // The server's sentence was written for an ordinary upload ("…and
+    // upload that"): its diagnosis stays, its instruction gives way to the
+    // set's, so the sheet never carries two different things to do.
+    ok('  a sheet the server could not read: its file named, "not read" (never "text only"), the server\'s diagnosis without its "upload that", and what to do in a set\'s terms',
+      list.items[3] === 'C4.3SAMPLE DETAILSSample Ballfield - Page_4.pdf · Rev 1 · 2026-09-14 · not readThis file can’t be read as a PDF — it may be damaged or only partly downloaded.'
+        + 'To have it read, save a fresh copy of “Sample Ballfield - Page_4.pdf”, add the set again with it, then delete this one.', list.items[3]);
     ok('  "not read" in the amber of "scan, not read yet", not the green of "text only"', await p.evaluate(r => {
       const tags = [...document.querySelectorAll(r + ' .lib-sheets .lib-tag')].map(t => getComputedStyle(t).color);
       return tags[3] === tags[2] && tags[3] !== tags[0];
@@ -521,17 +547,23 @@ async function main(chromium) {
     ok('opened again, the choice above reads "Only me" (its default at the top)', await p.evaluate(() => { const t = document.getElementById('libTarget'); return t.options[t.selectedIndex].textContent === 'Only me'; }));
     ok('  the half-sent set\'s row names how it was filed', (await text(p, row(half) + ' .lib-s.err')) === 'Upload not finished. To carry on, add the same files as a plan set again, filed as “Turf Management — level 1 and up”.', await text(p, row(half) + ' .lib-s.err'));
     await p.click('#libPlanAdd');
-    const opened = await p.evaluate(() => {
+    const picked = () => p.evaluate(() => {
       const t = document.getElementById('libTarget'), l = document.getElementById('libLevel');
-      return { target: t.options[t.selectedIndex].textContent, level: l.value, carry: document.getElementById('libPlanCarry').textContent,
-        shown: !document.getElementById('libPlanCarry').hidden, focus: document.activeElement && document.activeElement.id };
+      return { target: t.options[t.selectedIndex].textContent, level: document.getElementById('libLevelRow').hidden ? '' : l.value,
+        carry: document.getElementById('libPlanCarry').textContent, shown: !document.getElementById('libPlanCarry').hidden,
+        focus: document.activeElement && (document.activeElement.id || document.activeElement.textContent) };
     });
-    ok('"Add a plan set" opens set to that filing (Turf Management, level 1 and up), and says why', opened.target === 'Turf Management' && opened.level === 'basic' && opened.shown
-      && opened.carry === 'Set to how “Plan set” was filed: adding the same files again carries that upload on.' && opened.focus === 'libPlanPick', JSON.stringify(opened));
-    await p.selectOption('#libTarget', { label: 'Only me' });
-    ok('  chosen otherwise, it says what to choose to carry on', (await text(p, '#libPlanCarry')) === 'To carry on “Plan set”, choose “Turf Management — level 1 and up” above, then add the same files again.', await text(p, '#libPlanCarry'));
-    await p.selectOption('#libTarget', { label: 'Turf Management' });
-    await p.selectOption('#libLevel', 'basic');
+    const opened = await picked();
+    ok('"Add a plan set" opens without touching the choice above: still "Only me"', opened.target === 'Only me' && opened.level === '' && opened.focus === 'libPlanPick', JSON.stringify(opened));
+    ok('  it lists the set left half sent: its sheets, size, when it was started, how it was filed, and "Use this filing"', opened.shown
+      && /^A plan set you started here wasn’t finished\. To carry it on, add the same files again, filed as it was:6 sheets, [\d.]+ KB, started \d{1,2}:\d\d [AP]M, filed as “Turf Management — level 1 and up” · Use this filing$/.test(opened.carry),
+      opened.carry);
+    await p.focus('#libPlanCarry button');
+    await p.keyboard.press('Enter');
+    const used = await picked();
+    ok('"Use this filing" (keyboard) sets the choice above to it (Turf Management, level 1 and up), and the focus goes to "Choose files…"',
+      used.target === 'Turf Management' && used.level === 'basic' && used.focus === 'libPlanPick', JSON.stringify(used));
+    ok('  the list says it is filed as chosen now', /filed as “Turf Management — level 1 and up” — as chosen above, so adding the same files again carries it on\.$/.test(used.carry), used.carry);
     await p.setInputFiles('#libPlanFile', { name: 'Sample three projects.zip', mimeType: 'application/zip', buffer: ZIP3 });
     await p.waitForFunction(() => !document.getElementById('libPlanDone').hidden, null, { timeout: 15000 });
     const total = S.sets.get(half).sheets.reduce((n, x) => n + x.partCount, 0);
@@ -539,6 +571,183 @@ async function main(chromium) {
       S.sets.size === 1 && S.starts.length === 2 && S.puts.length - sent1 < total && (await text(p, '#libPlanDone')).startsWith('Filed as 3 plan sets'),
       JSON.stringify({ sets: S.sets.size, starts: S.starts.map(x => [x.visibility, x.division, x.minLevel]), again: S.puts.length - sent1, total }));
     ok('  and the carry-on line is gone (nothing is half sent now)', await p.evaluate(() => document.getElementById('libPlanCarry').hidden));
+    ok('no script errors', p.errors.length === 0, p.errors.join(' | '));
+    await done(p);
+  });
+
+  await section('opening "Add a plan set" never changes who can read what is added next', async () => {
+    const today = new Date(); today.setHours(10, 42, 0, 0);
+    const half = (id, o) => Object.assign({}, T.freshLibrary().docs.find(x => x.id === 403), { title: 'Plan set', status: 'uploading', sizeBytes: 14 * 1048576,
+      plan: { stage: 'uploading', sheetCount: 12, scans: 0, splitFrom: null, splitSiblings: [], textOnly: true }, createdAt: today.toISOString() }, { id }, o);
+    const p = await open({ setup: S => { S.lib.docs.unshift(half(404, { visibility: 'division', division: 'turf', minLevel: 'basic' })); } });
+    const choice = () => p.evaluate(() => {
+      const t = document.getElementById('libTarget');
+      return t.options[t.selectedIndex].textContent + (document.getElementById('libLevelRow').hidden ? '' : ' / ' + document.getElementById('libLevel').value);
+    });
+    ok('at the top the choice reads "Only me"', (await choice()) === 'Only me');
+    await p.click('#libPlanAdd');
+    ok('opened with a Turf set left half sent here: the choice still reads "Only me"', (await choice()) === 'Only me', await choice());
+    ok('  the half-sent set is listed with what tells it apart, and how it was filed', /^A plan set you started here wasn’t finished\. .*:12 sheets, 14\.0 MB, started 10:42 AM, filed as “Turf Management — level 1 and up” · Use this filing$/.test(await text(p, '#libPlanCarry')),
+      await text(p, '#libPlanCarry'));
+    await p.setInputFiles('#libPlanFile', { name: 'Sample other set.pdf', mimeType: 'application/pdf', buffer: ONE });
+    await p.waitForFunction(() => !document.getElementById('libPlanDone').hidden, null, { timeout: 15000 });
+    const st = S.starts[0] || {};
+    ok('an unrelated set added then is filed as chosen: Only me (not the half-sent set\'s Turf, level 1 and up)', st.visibility === 'private' && st.division === undefined && st.minLevel === undefined,
+      JSON.stringify({ v: st.visibility, d: st.division, m: st.minLevel }));
+    // Opened and closed again, then an ordinary upload: filed as chosen.
+    await p.click('#libPlanAdd');
+    await p.click('#libPlanAdd');
+    ok('opened and closed again: still "Only me"', (await choice()) === 'Only me', await choice());
+    await p.setInputFiles('#libFile', { name: 'Sample letter spec.pdf', mimeType: 'application/pdf', buffer: ONE });
+    await p.waitForFunction(() => /Unknown action/.test(document.getElementById('libLine').textContent), null, { timeout: 15000 });
+    const up = S.calls.find(c => c.body && c.body.action === 'start') || {};
+    ok('  an ordinary "Upload a file…" then is filed as chosen: Only me', up.body && up.body.visibility === 'private' && up.body.division == null, JSON.stringify(up.body && { v: up.body.visibility, d: up.body.division }));
+    // The line above the list said what that upload did; a plan set added next clears it.
+    await p.click('#libPlanAdd');
+    await p.setInputFiles('#libPlanFile', { name: 'Sample third set.pdf', mimeType: 'application/pdf', buffer: ONE });
+    for (let i = 0; i < 300 && S.finishes.length < 2; i++) await p.waitForTimeout(25);
+    await p.waitForFunction(() => !document.getElementById('libPlanDone').hidden && document.getElementById('libPlanProg').hidden, null, { timeout: 15000 });
+    ok('the line above the list no longer describes the earlier upload once a plan set goes in', (await text(p, '#libLine')) === '', await text(p, '#libLine'));
+    ok('no script errors', p.errors.length === 0, p.errors.join(' | '));
+    await done(p);
+
+    // Two sets left half sent, both "Plan set": told apart, newest first, each with its own filing.
+    const yesterday = new Date(today.getTime() - 86400000);
+    const q = await open({ setup: S => {
+      S.lib.docs.unshift(half(404, { visibility: 'division', division: 'turf', minLevel: 'basic', sizeBytes: 6 * 1048576, createdAt: yesterday.toISOString(),
+        plan: { stage: 'uploading', sheetCount: 6, scans: 0, splitFrom: null, splitSiblings: [], textOnly: true } }));
+      S.lib.docs.unshift(half(405, { visibility: 'division', division: 'paving', minLevel: 'full', sizeBytes: 9 * 1048576,
+        plan: { stage: 'uploading', sheetCount: 6, scans: 0, splitFrom: null, splitSiblings: [], textOnly: true } }));
+    } });
+    await q.click('#libPlanAdd');
+    const items = await q.evaluate(() => [...document.querySelectorAll('#libPlanCarry li')].map(li => li.textContent));
+    const day = yesterday.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    ok('two sets left half sent: both listed, newest first, each by its size, start and filing', JSON.stringify(items) === JSON.stringify([
+      '6 sheets, 9.0 MB, started 10:42 AM, filed as “Paving — level 3 and admins only” · Use this filing',
+      '6 sheets, 6.0 MB, started ' + day + ', 10:42 AM, filed as “Turf Management — level 1 and up” · Use this filing']), JSON.stringify(items));
+    ok('  still "Only me"', await q.evaluate(() => { const t = document.getElementById('libTarget'); return t.options[t.selectedIndex].textContent === 'Only me'; }));
+    await q.click('#libPlanCarry li:nth-child(2) button');
+    const after = await q.evaluate(() => ({ items: [...document.querySelectorAll('#libPlanCarry li')].map(li => li.textContent),
+      t: document.getElementById('libTarget').options[document.getElementById('libTarget').selectedIndex].textContent, l: document.getElementById('libLevel').value }));
+    ok('"Use this filing" on the older one sets the choice to Turf Management, level 1 and up; the other keeps its button',
+      after.t === 'Turf Management' && after.l === 'basic' && /· Use this filing$/.test(after.items[0]) && /— as chosen above, so adding the same files again carries it on\.$/.test(after.items[1]),
+      JSON.stringify(after));
+    ok('no script errors', q.errors.length === 0, q.errors.join(' | '));
+    await done(q);
+  });
+
+  await section('a part waiting on the server\'s check says so', async () => {
+    const p = await open();
+    await p.addScriptTag({ url: '/plan-upload.js?v=p1' });
+    await p.evaluate(() => { Object.assign(window.MathisPlanUpload.config, { checkingDelayMs: 500, retryDelays: [20, 40] }); });
+    await p.click('#libPlanAdd');
+    // Every announcement, in order.
+    await p.evaluate(() => {
+      window.__live = [];
+      const el = document.getElementById('libPlanLive');
+      new MutationObserver(() => window.__live.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true });
+    });
+    // Both sheets wait, in turn, three times each (sent side by side, so the waits interleave).
+    S.failNext = [1, 2, 1, 2, 1, 2].map(seq => ({ kind: 'put', checking: true, seq }));
+    await p.setInputFiles('#libPlanFile', [{ name: 'Sample one.pdf', mimeType: 'application/pdf', buffer: ONE }, { name: 'Sample two.pdf', mimeType: 'application/pdf', buffer: ONE }]);
+    await p.waitForFunction(() => /still being read on the server/.test(document.getElementById('libPlanStep').textContent), null, { timeout: 15000 });
+    const w = await p.evaluate(() => ({ step: document.getElementById('libPlanStep').textContent, live: document.getElementById('libPlanLive').textContent,
+      vt: document.getElementById('libPlanBar').getAttribute('aria-valuetext') }));
+    ok('the step says the sheet is still being read on the server, and that it waits', /^Sheet [12] is still being read on the server — waiting for it…$/.test(w.step) && w.vt === w.step, JSON.stringify(w));
+    ok('  said to a screen reader too', /^Sheet [12] is still being read on the server — waiting for it…$/.test(w.live), w.live);
+    await p.waitForFunction(() => !document.getElementById('libPlanDone').hidden, null, { timeout: 15000 });
+    ok('  then filed as usual', (await text(p, '#libPlanDone')).startsWith('Filed as one plan set') && S.failNext.length === 0, await text(p, '#libPlanDone'));
+    const live = await p.evaluate(() => window.__live);
+    const waits = live.filter(t => /still being read/.test(t));
+    // Each sheet's first part: refused three times, then taken.
+    const tries = [1, 2].map(seq => S.calls.filter(c => c.method === 'PUT' && c.seq === seq && c.part === 0).length);
+    ok('  each sheet\'s wait is announced once, not again every time the two take turns', waits.length === 2 && new Set(waits).size === 2 && tries.join() === '4,4'
+      && live.filter(t => /^Uploading \d+ sheets…$/.test(t)).length <= 1, JSON.stringify(live) + ' tries ' + tries);
+    ok('no script errors', p.errors.length === 0, p.errors.join(' | '));
+    await done(p);
+  });
+
+  await section('a set going into another folder than the one open', async () => {
+    const p = await open();
+    await openFolder7(p);
+    await p.click('#libPlanAdd');
+    S.partBytes = 600;
+    S.holdAfter = 3;
+    await p.setInputFiles('#libPlanFile', { name: 'Sample three projects.zip', mimeType: 'application/zip', buffer: ZIP3 });
+    await p.waitForFunction(() => /^Uploading sheet/.test(document.getElementById('libPlanStep').textContent), null, { timeout: 15000 });
+    ok('in its own folder: no "going into" line', !(await visible(p, '#libPlanWhere')));
+    await p.click('#libCrumbs button.lib-crumb');
+    await p.waitForFunction(() => document.getElementById('libCrumbs').hidden || !document.querySelector('#libCrumbs .lib-here'));
+    ok('the drawer at the top meanwhile: "This plan set is going into “Sample projects”."', (await visible(p, '#libPlanWhere')) && (await text(p, '#libPlanWhere')) === 'This plan set is going into “Sample projects”.',
+      await text(p, '#libPlanWhere'));
+    releaseHeld();
+    await p.waitForFunction(() => !document.getElementById('libPlanDone').hidden, null, { timeout: 15000 });
+    const d = await p.evaluate(() => ({ where: (document.querySelector('#libPlanDone .lib-where') || {}).textContent,
+      here: [...document.querySelectorAll('#libList .lib-t')].map(t => t.textContent).filter(t => /Fields$/.test(t)) }));
+    ok('filed: the line says where, with the way there; the sets are not in the list open', d.where === 'Filed in “Sample projects”. Open that folder' && d.here.length === 0, JSON.stringify(d));
+    await p.click('#libPlanGo');
+    await p.waitForFunction(() => document.querySelector('#libCrumbs:not([hidden]) .lib-here'));
+    const there = await p.evaluate(() => ({ here: document.querySelector('#libCrumbs .lib-here').textContent,
+      sets: [...document.querySelectorAll('#libList .lib-t')].map(t => t.textContent).filter(t => /Fields$/.test(t)).length,
+      where: Boolean(document.querySelector('#libPlanDone .lib-where')), focusRow: Boolean(document.activeElement && document.activeElement.closest('#libList > li')) }));
+    ok('"Open that folder": the folder, its three sets, the focus on one of them, and the line gone', there.here === 'Sample projects' && there.sets === 3 && !there.where && there.focusRow, JSON.stringify(there));
+    ok('no script errors', p.errors.length === 0, p.errors.join(' | '));
+    await done(p);
+  });
+
+  await section('a division where this login is sales', async () => {
+    const p = await open({ setup: S => { S.targets = [
+      { visibility: 'private', division: null, name: 'Only me', maxLevel: null },
+      { visibility: 'division', division: 'turf', name: 'Turf Management', maxLevel: 'sales' },
+      { visibility: 'division', division: 'paving', name: 'Paving', maxLevel: 'full' }]; } });
+    await p.selectOption('#libTarget', { label: 'Turf Management' });
+    await p.click('#libPlanAdd');
+    const w = await p.evaluate(() => ({ levels: [...document.getElementById('libLevel').options].map(o => o.value), warn: document.getElementById('libPlanWarn').textContent,
+      off: document.getElementById('libPlanPick').disabled }));
+    ok('only "everyone there, sales included" is offered there: the panel says to choose another, not a level it can\'t offer',
+      JSON.stringify(w.levels) === '["sales"]' && w.off && w.warn === 'Your login is sales in Turf Management, and plan sets can’t be filed for sales. Choose “Only me” or another division above.', JSON.stringify(w));
+    await p.selectOption('#libTarget', { label: 'Paving' });
+    ok('  Paving with sales still chosen, where levels above are offered: the usual sentence', (await text(p, '#libPlanWarn')) === PLAN_SALES, await text(p, '#libPlanWarn'));
+    await p.selectOption('#libLevel', 'basic');
+    ok('  Paving, level 1 and up: offered again', (await text(p, '#libPlanWarn')) === '' && await p.evaluate(() => !document.getElementById('libPlanPick').disabled));
+    ok('no script errors', p.errors.length === 0, p.errors.join(' | '));
+    await done(p);
+  });
+
+  await section('leaving the page while a set is uploading asks first', async () => {
+    const p = await open();
+    await p.click('#libPlanAdd');
+    S.partBytes = 600;
+    S.holdAfter = 2;
+    await p.setInputFiles('#libPlanFile', { name: 'Sample three projects.zip', mimeType: 'application/zip', buffer: ZIP3 });
+    await p.waitForFunction(() => /^Uploading sheet/.test(document.getElementById('libPlanStep').textContent), null, { timeout: 15000 });
+    await p.close({ runBeforeUnload: true });
+    for (let i = 0; i < 40 && !p.dialogTypes.length; i++) await new Promise(r => setTimeout(r, 50));
+    ok('closing the tab mid-upload: the browser asks first (beforeunload)', p.dialogTypes.includes('beforeunload'), JSON.stringify(p.dialogTypes));
+    releaseHeld();
+    await done(p);
+    const q = await open();
+    await q.click('#libPlanAdd');
+    await q.setInputFiles('#libPlanFile', { name: 'Sample one.pdf', mimeType: 'application/pdf', buffer: ONE });
+    await q.waitForFunction(() => !document.getElementById('libPlanDone').hidden, null, { timeout: 15000 });
+    await q.close({ runBeforeUnload: true });
+    await new Promise(r => setTimeout(r, 500));
+    ok('  once filed, it does not', !q.dialogTypes.includes('beforeunload'), JSON.stringify(q.dialogTypes));
+    await done(q);
+  });
+
+  await section('a zip inside the zip, and a name the zip holds twice, said once filed', async () => {
+    const p = await open();
+    await p.click('#libPlanAdd');
+    const inner = T.makeZip([{ name: 'Inner - Page_1.pdf', data: ONE }]);
+    const zip = T.makeZip([{ name: 'Sample ALPHA - Page_1.pdf', data: ONE }, { name: 'Sample ALPHA - Page_1.pdf', data: await T.sheetPdf({ number: 'C9.9' }) },
+      { name: 'Sample ALPHA - Page_2.pdf', data: ONE }, { name: 'inner.zip', data: inner, method: 0 }]);
+    await p.setInputFiles('#libPlanFile', { name: 'Sample odd zip.zip', mimeType: 'application/zip', buffer: zip });
+    await p.waitForFunction(() => !document.getElementById('libPlanDone').hidden, null, { timeout: 15000 });
+    const lines = await p.evaluate(() => [...document.querySelectorAll('#libPlanDone .lib-s')].map(x => x.textContent));
+    ok('the zip inside the zip: named, with what to do', lines.includes('“inner.zip” is a zip inside the zip: unzip it and add its sheets.'), JSON.stringify(lines));
+    ok('  the name held twice: named, saying only the first went in', lines.includes('The zip holds “Sample ALPHA - Page_1.pdf” more than once: only the first was added.'), JSON.stringify(lines));
+    ok('  neither is called "not a PDF"', !lines.some(l => /not a PDF/.test(l)), JSON.stringify(lines));
     ok('no script errors', p.errors.length === 0, p.errors.join(' | '));
     await done(p);
   });

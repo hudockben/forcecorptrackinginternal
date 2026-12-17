@@ -3522,6 +3522,22 @@ CREATE TABLE IF NOT EXISTS mathis_plan_sheet_parts (
   PRIMARY KEY (sheet_id, part_no)
 );
 
+-- Merging split sets back: the merged set's chunks, written here in batches
+-- before the one statement that swaps them in, so no request to the database
+-- carries every chunk of a big set. Rows live only while a merge runs; any a
+-- request that died left behind are cleared by the next merge of that set,
+-- or go with the document.
+CREATE TABLE IF NOT EXISTS mathis_plan_merge_chunks (
+  doc_id        BIGINT      NOT NULL REFERENCES mathis_library_docs(id) ON DELETE CASCADE,
+  company_code  TEXT        NOT NULL,
+  merge_token   TEXT        NOT NULL,
+  chunk_no      INTEGER     NOT NULL,
+  page          INTEGER,
+  body          TEXT        NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (doc_id, merge_token, chunk_no)
+);
+
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY FOLDERS — a folder tree over the library's documents
 -- (api/lib/mathis-library.js, api/ai/mathis-library.js)

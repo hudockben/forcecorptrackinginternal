@@ -21,7 +21,9 @@
  *   - a zip of sheets: stored and deflated entries (and ones written with a
  *     data descriptor, as the owner's zip is) unpacked in the browser, each
  *     checked; entries that are not PDFs skipped and listed (the Mac's own
- *     __MACOSX extras and folders skipped without a word);
+ *     __MACOSX extras and folders skipped without a word); a PDF told by its
+ *     bytes, not its name; a zip inside the zip and a name held twice named
+ *     apart, never dropped without a word;
  *   - several PDFs at once, and one multi-page PDF split by pdf-lib into
  *     one-page PDFs, in page order; the order is the natural sort of the
  *     names ("Page_2" before "Page_10"), then page order;
@@ -44,7 +46,10 @@
  *     sends only the sheets the server does not hold (pdf-lib's split comes
  *     out byte for byte the same both times);
  *   - a 422 (the sheet did not arrive intact) re-sends that sheet once, a
- *     second 422 stops with the server's sentence; 429 and 5xx are retried;
+ *     second 422 stops with the server's sentence; 429 and 5xx are retried,
+ *     but not the library's own 429 (too many unfinished uploads), which
+ *     says what to delete; a part waiting on the server's check says so in
+ *     the progress; plan_finish unanswered never says "try again";
  *     the server's other refusals come back in its own words;
  *   - Stop (an AbortSignal) stops it, and nothing more is sent.
  *
@@ -216,7 +221,7 @@ function startStub() {
     served: {}, partBytes: 512, putDelay: 0, inflight: 0, maxInflight: 0, sameSheetOverlap: 0, outOfOrder: [],
     dropAfter: null, putCount: 0, failNext: [], corrupt: {}, holdPuts: false, held: [], planLimits: null, canAdd: true,
     noPlansLimits: false, refuseStart: null, mergeRefuse: null, widget: 'current', titles: null, sheetInfo: null, holdAfter: null,
-    holdFinish: false, unread: null,
+    holdFinish: false, unread: null, targets: null,
   };
   const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
   const file = (res, body, type) => {
@@ -236,8 +241,9 @@ function startStub() {
   const sheetDoneInfo = st => st.sheets.map(x => ({ seq: x.seq, partCount: x.partCount, done: x.done }));
   // A failure planned for the next matching call: { kind: 'put'|'start'|'finish', code } or { kind, drop: true },
   // or { kind: 'put', checking: true }: 409 with code 'checking' (that sheet is being checked just now).
-  function planned(kind) {
-    const i = S.failNext.findIndex(f => f.kind === kind);
+  // A put entry with a seq is kept for that sheet's parts only.
+  function planned(kind, seq) {
+    const i = S.failNext.findIndex(f => f.kind === kind && (f.seq == null || f.seq === seq));
     if (i < 0) return null;
     return S.failNext.splice(i, 1)[0];
   }
@@ -274,14 +280,15 @@ function startStub() {
       const id = Number(u.searchParams.get('id'));
       if (req.method === 'PUT') {
         S.putCount++;
-        const f = planned('put');
+        const seq = Number(u.searchParams.get('sheet'));
+        const f = planned('put', seq);
         if ((S.dropAfter != null && S.putCount > S.dropAfter) || (f && f.drop)) { req.socket.destroy(); return; }
         const body = await readBody(req);
-        const seq = Number(u.searchParams.get('sheet'));
         const k = Number(u.searchParams.get('part'));
         const call = { method: 'PUT', id, seq, part: k, t0: Date.now() };
         S.calls.push(call);
         if (f && f.checking) return json(res, 409, { error: 'Sheet ' + seq + ' is being checked just now. Send this part again in a moment.', code: 'checking' });
+        if (f && f.code === 429 && !f.json) { res.writeHead(429, { 'Content-Type': 'text/plain' }); res.end('Too Many Requests'); return; }
         if (f && f.code) return json(res, f.code, { error: f.code === 429 ? 'Too many requests just now. Please wait a moment.' : 'The library could not be reached just now. Please try again.' });
         const st = S.sets.get(id);
         if (!st || st.login !== login) return json(res, 404, { error: 'No such upload.' });
@@ -337,7 +344,7 @@ function startStub() {
           return json(res, 200, { sheets: info });
         }
         if (id) { const d = L.docs.find(x => x.id === id); return d ? json(res, 200, { document: docOut(d) }) : json(res, 404, { error: 'No such document.' }); }
-        return json(res, 200, { documents: L.docs.map(docOut), targets: TARGETS, limits: limits(), folders: L.folders });
+        return json(res, 200, { documents: L.docs.map(docOut), targets: S.targets || TARGETS, limits: limits(), folders: L.folders });
       }
       if (req.method === 'DELETE') { L.docs = L.docs.filter(x => x.id !== id); return json(res, 200, { ok: true, id }); }
       if (!body) return json(res, 400, { error: 'The request body must be a JSON object.' });
@@ -351,8 +358,12 @@ function startStub() {
       if (body.action === 'plan_start') {
         S.starts.push(body);
         const f = planned('start');
-        if (f) { if (f.drop) { req.socket.destroy(); return; } return json(res, f.code, { error: 'The library could not be reached just now. Please try again.' }); }
-        if (S.refuseStart) return json(res, S.refuseStart.code, { error: S.refuseStart.error });
+        if (f) {
+          if (f.drop) { req.socket.destroy(); return; }
+          if (f.code === 429 && !f.json) { res.writeHead(429, { 'Content-Type': 'text/plain' }); res.end('Too Many Requests'); return; }
+          return json(res, f.code, { error: 'The library could not be reached just now. Please try again.' });
+        }
+        if (S.refuseStart) return json(res, S.refuseStart.code, Object.assign({ error: S.refuseStart.error }, S.refuseStart.code2 ? { code: S.refuseStart.code2 } : {}));
         const l = lim();
         const sheets = Array.isArray(body.sheets) ? body.sheets : [];
         if (!sheets.length || sheets.length > l.maxSheets) return json(res, 413, { error: 'A plan set can have up to ' + l.maxSheets + ' sheets.' });
@@ -382,7 +393,8 @@ function startStub() {
         L.docs.unshift({ id: sid, folderId: body.folderId == null ? null : Number(body.folderId), title: body.title || 'Plan set', filename: '',
           kind: 'plans', contentType: 'application/x-plan-set', sizeBytes: total, status: 'uploading', visibility: body.visibility,
           division: body.division || null, minLevel: body.minLevel || 'basic', ownerName: 'sample.user', mine: true, canManage: true,
-          downloadable: false, partCount: 0, plan: { stage: 'uploading', sheetCount: sheets.length, scans: 0, splitFrom: null, splitSiblings: [], textOnly: true } });
+          downloadable: false, partCount: 0, plan: { stage: 'uploading', sheetCount: sheets.length, scans: 0, splitFrom: null, splitSiblings: [], textOnly: true },
+          createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
         return json(res, 200, { id: sid, partBytes: S.partBytes, resumed: false, sheets: sheetDoneInfo(st) });
       }
       if (body.action === 'plan_finish') {
@@ -457,7 +469,7 @@ function resetStub(S) {
   S.partBytes = 512; S.putDelay = 0; S.inflight = 0; S.maxInflight = 0; S.sameSheetOverlap = 0; S.outOfOrder = [];
   S.dropAfter = null; S.putCount = 0; S.failNext = []; S.corrupt = {}; S.holdPuts = false; S.held = []; S.planLimits = null;
   S.canAdd = true; S.noPlansLimits = false; S.refuseStart = null; S.mergeRefuse = null; S.widget = 'current'; S.titles = null; S.sheetInfo = null;
-  S.holdAfter = null; S.holdFinish = false; S.unread = null;
+  S.holdAfter = null; S.holdFinish = false; S.unread = null; S.targets = null;
 }
 
 /** In the page: File objects from { name, b64, type?, padTo? } (padTo: zero bytes appended up to that size). */
@@ -631,6 +643,14 @@ async function main(chromium) {
     ok('ten sheets filed', r.ok, r.error);
     ok('never more than three parts in flight (three sheets), and more than one at a time', S.maxInflight === 3, 'max ' + S.maxInflight);
     ok('still one part at a time per sheet, in order', S.outOfOrder.length === 0 && S.sameSheetOverlap === 0, S.outOfOrder.join(', '));
+    // A small set: as many at once as it has sheets, up to three (not fewer).
+    for (const n of [2, 3, 4]) {
+      reset();
+      S.partBytes = 400;
+      S.putDelay = 40;
+      const r2 = await upload(p, SHEETS.slice(0, n).map((b, i) => asFile('Small_' + (i + 1) + '.pdf', b)), FILING);
+      ok('  ' + n + ' sheets: ' + Math.min(n, 3) + ' at once', r2.ok && S.maxInflight === Math.min(n, 3), r2.error || 'max ' + S.maxInflight);
+    }
   });
 
   await section('limits and refusals, before anything is sent', async () => {
@@ -673,7 +693,9 @@ async function main(chromium) {
     // A locked multi-page PDF: the first that may have several pages, so
     // the first to fetch pdf-lib.
     r = await upload(p, [asFile('Sample locked set.pdf', await lockedPdf(3))], FILING);
-    ok('a locked (encrypted) multi-page PDF asks for a Print to PDF copy', !r.ok && /locked \(encrypted\)/.test(r.error) && /print it to a new PDF/i.test(r.error), r.error);
+    ok('an encrypted multi-page PDF asks for a Print to PDF copy, without calling a file that opens freely "locked"',
+      !r.ok && /^“Sample locked set\.pdf” is encrypted \(password-protected, or restricted from editing\), so the browser can’t split it into sheets\./.test(r.error)
+      && /print it to a new PDF/i.test(r.error) && !/is locked/.test(r.error), r.error);
     ok('  pdf-lib is fetched for it (the first PDF that may have several pages), once', S.served['/vendor/pdf-lib.min.js'] === 1, String(S.served['/vendor/pdf-lib.min.js']));
     // A split page that balloons past the sheet limit.
     S.planLimits = { maxSheetBytes: 3000 };
@@ -717,6 +739,58 @@ async function main(chromium) {
     r = await upload(p, [asFile('z-last.pdf', SHEETS[4]), asFile('Sample big set.pdf', await multiPdf(2))], FILING);
     const n2 = ((S.starts[0] || {}).sheets || []).map(x => x.name);
     ok('names first, then page order', r.ok && JSON.stringify(n2) === '["Sample big set.pdf, page 1","Sample big set.pdf, page 2","z-last.pdf"]', JSON.stringify(n2));
+  });
+
+  await section('zip edge cases: a PDF with no ".pdf", a zip inside the zip, one name twice', async () => {
+    reset();
+    S.partBytes = 4096;
+    // Two entries named the same, holding different sheets: the first goes in, and it is said.
+    let r = await upload(p, [asFile('Sample dupes.zip', makeZip([
+      { name: 'Sample sheet.pdf', data: SHEETS[0] }, { name: 'Sample sheet.pdf', data: SHEETS[1] }, { name: 'Sample other.pdf', data: SHEETS[2] },
+    ]))], FILING);
+    const n1 = ((S.starts[0] || {}).sheets || []).map(x => x.name);
+    ok('a name the zip holds twice: the first is added, and the name comes back as repeated',
+      r.ok && JSON.stringify(n1) === '["Sample other.pdf","Sample sheet.pdf"]' && S.starts[0].sheets[1].sha256 === sha(SHEETS[0])
+        && JSON.stringify(r.out.repeated) === '["Sample sheet.pdf"]', r.error || JSON.stringify({ n1, repeated: r.out && r.out.repeated }));
+    // A PDF saved with no extension, stored and deflated; a zip inside the zip; a document that is not a PDF.
+    reset();
+    S.partBytes = 4096;
+    const inner = makeZip([{ name: 'Inner - Page_1.pdf', data: SHEETS[5] }]);
+    r = await upload(p, [asFile('Sample mixed.zip', makeZip([
+      { name: 'Sample C-101.pdf', data: SHEETS[3] },
+      { name: 'Sample C-201', data: SHEETS[4], method: 8 },
+      { name: 'Sample C-301', data: SHEETS[6], method: 0 },
+      { name: 'inner.zip', data: inner, method: 0 },
+      { name: 'Sample notes.docx', data: Buffer.from('PK\u0003\u0004 stand-in, not a sheet'), method: 8 },
+      { name: 'Sample readme', data: Buffer.from('stand-in text, not a sheet'), method: 8 },
+    ]))], FILING);
+    const n2 = ((S.starts[0] || {}).sheets || []).map(x => x.name);
+    ok('a PDF entry with no ".pdf" (deflated or stored) is a sheet, told by its bytes',
+      r.ok && JSON.stringify(n2) === '["Sample C-101.pdf","Sample C-201","Sample C-301"]'
+        && S.starts[0].sheets[1].sha256 === sha(SHEETS[4]) && S.starts[0].sheets[2].sha256 === sha(SHEETS[6]), r.error || JSON.stringify(n2));
+    ok('a zip inside the zip is named as such (nested), not listed as "not a PDF"',
+      r.ok && JSON.stringify(r.out.nested) === '["inner.zip"]' && !r.out.skipped.includes('inner.zip'), JSON.stringify(r.out && { n: r.out.nested, s: r.out.skipped }));
+    ok('  what is not a PDF is still skipped and listed (a .docx, a text file with no extension)',
+      r.ok && JSON.stringify(r.out.skipped) === '["Sample notes.docx","Sample readme"]' && JSON.stringify(r.out.repeated) === '[]', JSON.stringify(r.out && r.out.skipped));
+    // A zip inside whose PDF is stored (not compressed): "%PDF-" shows within
+    // its first bytes, but it is a zip all the same, and so is a .docx.
+    reset();
+    S.partBytes = 4096;
+    const innerStored = makeZip([{ name: 'Inner - Page_1.pdf', data: SHEETS[5], method: 0 }]);
+    r = await upload(p, [asFile('Sample stored.zip', makeZip([
+      { name: 'Sample C-101.pdf', data: SHEETS[3] },
+      { name: 'inner.zip', data: innerStored, method: 8 },
+      { name: 'Sample report.docx', data: makeZip([{ name: 'word/sheet.pdf', data: SHEETS[6], method: 0 }]), method: 0 },
+    ]))], FILING);
+    const n3 = ((S.starts[0] || {}).sheets || []).map(x => x.name);
+    ok('  a zip inside holding a stored PDF (its first bytes show "%PDF-") is still a zip inside, never sent as a sheet; a .docx likewise',
+      r.ok && JSON.stringify(n3) === '["Sample C-101.pdf"]' && JSON.stringify(r.out.nested) === '["inner.zip"]' && JSON.stringify(r.out.skipped) === '["Sample report.docx"]',
+      r.error || JSON.stringify({ n3, n: r.out && r.out.nested, s: r.out && r.out.skipped }));
+    // Only a zip inside: nothing to send, and the sentence says to unzip it.
+    reset();
+    r = await upload(p, [asFile('Sample wrapper.zip', makeZip([{ name: 'Set A/inner.zip', data: inner, method: 8 }]))], FILING);
+    ok('a zip holding only a zip: refused, saying to unzip the inner one', !r.ok && /^No PDF sheets were found in what you picked\. “Set A\/inner\.zip” is a zip inside the zip: unzip it and add the sheets\.$/.test(r.error)
+      && S.starts.length === 0, r.error);
   });
 
   await section('a dropped connection, then the same files picked again', async () => {
@@ -777,6 +851,34 @@ async function main(chromium) {
     S.failNext = [{ kind: 'put', drop: true }, { kind: 'put', drop: true }];
     r = await upload(p, files, FILING);
     ok('two dropped connections in a row are ridden out', r.ok, r.error);
+    // The platform's own 429 (no sentence of the library's) at plan_start: tried again.
+    reset();
+    S.partBytes = 400;
+    S.failNext = [{ kind: 'start', code: 429 }];
+    r = await upload(p, files, FILING);
+    ok('a bare 429 at plan_start (the platform\'s, no JSON sentence) is tried again, and it finishes', r.ok && S.starts.length === 2, r.error || String(S.starts.length));
+  });
+
+  await section('the library\'s own 429: too many unfinished uploads', async () => {
+    reset();
+    await setConfig(p, { retryDelays: [200, 400, 600, 800, 1000] });
+    S.partBytes = 400;
+    const files = [asFile('Four.zip', makeZip(SHEETS.slice(0, 4).map((b, i) => ({ name: 'S_' + (i + 1) + '.pdf', data: b }))))];
+    S.refuseStart = { code: 429, error: 'You have 8 uploads still unfinished. Let them finish (or wait a day for them to clear) and try again.' };
+    const t0 = Date.now();
+    let r = await upload(p, files, FILING);
+    const ms = Date.now() - t0;
+    ok('plan_start is sent once, not tried again (waiting does not clear it)', !r.ok && S.starts.length === 1 && S.puts.length === 0, S.starts.length + ' starts, ' + ms + ' ms');
+    ok('  said at once, with what to do: delete the ones marked "Upload not finished", or wait a day',
+      r.error === 'You have 8 uploads still unfinished. Delete the ones marked “Upload not finished” in the library (or wait a day for them to clear), then add the set again.' && ms < 1500, r.error);
+    // The same limit sent with a code (a later server): the same.
+    reset();
+    S.partBytes = 400;
+    S.refuseStart = { code: 429, error: 'You have 8 uploads still unfinished. Let them finish (or wait a day for them to clear) and try again.', code2: 'open_uploads' };
+    r = await upload(p, files, FILING);
+    ok('  with code "open_uploads" too', !r.ok && S.starts.length === 1 && /^You have 8 uploads still unfinished\. Delete the ones marked/.test(r.error), r.error);
+    S.refuseStart = null;
+    await setConfig(p, { retryDelays: [20, 40, 60] });
   });
 
   await section('a sheet the server is still checking (409, code "checking")', async () => {
@@ -790,6 +892,14 @@ async function main(chromium) {
     let r = await upload(p, files, FILING);
     ok('"being checked just now": the part waits and is sent again, and the set is filed', r.ok && S.failNext.length === 0 && S.finishes.length === 1, r.error);
     ok('  it is sent again, not given up on: more PUTs than parts', S.putCount === S.puts.length + 2, S.putCount + ' requests, ' + S.puts.length + ' parts');
+    const waits = r.events.filter(e => e.waiting);
+    ok('  while it waits the progress says so: "Sheet N is still being read on the server — waiting for it…", waiting: N',
+      waits.length >= 2 && waits.every(e => e.phase === 'uploading' && /^Sheet (\d+) is still being read on the server — waiting for it…$/.test(e.message)
+        && Number(/^Sheet (\d+)/.exec(e.message)[1]) === e.waiting), JSON.stringify(waits.slice(0, 2)));
+    const after = r.events.slice(r.events.indexOf(waits[waits.length - 1]) + 1);
+    ok('  and the steps after it are not waiting (waiting: null), back to "Uploading sheet N of 4"',
+      after.length > 0 && after.every(e => e.waiting === null) && after.some(e => /^Uploading sheet \d of 4$|^All 4 sheets sent$/.test(e.message)),
+      JSON.stringify(after.slice(0, 2)));
     // Still being checked after the wait: a sentence that says what to do.
     reset();
     await setConfig(p, { checkingDelayMs: 30, checkingWaitMs: 250 });
@@ -829,8 +939,18 @@ async function main(chromium) {
     // reused connection that dropped, which takes one more.)
     S.failNext = Array.from({ length: 12 }, () => ({ kind: 'finish', drop: true }));
     const r2 = await upload(p, files, FILING);
-    ok('plan_finish never answered: it may already be filed, so the sentence says to check the list before adding it again',
-      !r2.ok && /It may already be filed: check the list before adding it again\. If it says “Upload not finished”, pick the same files again to carry on\./.test(r2.error), r2.error);
+    ok('plan_finish never answered: it may already be filed, so the sentence says to check the list before adding them again',
+      !r2.ok && r2.error === 'The connection dropped while the sheets were being filed. They may already be filed: check the list before adding them again ' +
+        '(if it could not be read, press Try again there). If it says “Upload not finished”, pick the same files again to carry on.', r2.error);
+    ok('  and never opens with the fetch\'s "check your connection and try again" (adding them again is what files them twice)',
+      !r2.ok && !/try again\./i.test(r2.error.split('. They may')[0]) && !/^Could not reach the library/.test(r2.error), r2.error);
+    // The server's trouble (5xx) while filing, every time: the same, never "Please try again".
+    reset();
+    S.partBytes = 400;
+    S.failNext = Array.from({ length: 8 }, () => ({ kind: 'finish', code: 503 }));
+    const r3 = await upload(p, files, FILING);
+    ok('plan_finish answered 503 every time: "may already be filed", and no "Please try again"',
+      !r3.ok && /^The library ran into trouble while the sheets were being filed\. They may already be filed/.test(r3.error) && !/Please try again/.test(r3.error), r3.error);
   });
 
   await section('Stop', async () => {

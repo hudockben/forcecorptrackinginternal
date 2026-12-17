@@ -359,9 +359,13 @@
     .lib-done li { font-size: 0.74rem; color: var(--muted); }
     .lib-done .lib-s { margin-top: 0.25rem; }
     .lib-done .lib-warn { margin-top: 0.25rem; }
-    /* A plan set left half sent: how to carry it on, above the drop zone. */
+    /* Plan sets left half sent here: each with what tells it apart, and a
+       way to set the choice above to its filing. Above the drop zone. */
     #libPlanCarry { margin: 0; color: var(--text); }
     #libPlanCarry[hidden] { display: none; }
+    #libPlanCarry ul { list-style: none; margin-top: 0.2rem; }
+    #libPlanCarry li { margin-top: 0.15rem; color: var(--muted); }
+    #libPlanWhere[hidden], .lib-done .lib-where[hidden] { display: none; }
     .lib-linkbtn {
       background: none; border: none; padding: 0.05rem 0.15rem; margin: -0.05rem -0.15rem; font: inherit; font-weight: 500;
       color: var(--link); cursor: pointer; border-radius: 4px;
@@ -582,6 +586,7 @@
         <div class="lib-prog" id="libPlanProg" hidden>
           <div class="lib-bar" id="libPlanBar" role="progressbar" tabindex="-1" aria-label="Plan set upload" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
           <div class="lib-prog-t"><span id="libPlanStep"></span><span id="libPlanBytes"></span></div>
+          <div class="lib-s" id="libPlanWhere" hidden></div>
           <button class="btn lib-stop" id="libPlanStop" type="button">Stop</button>
         </div>
         <div class="lib-s err" id="libPlanMsg"></div>
@@ -1179,8 +1184,11 @@
     // Plan sets (m8). libPlans: the listing's limits.plans ({ maxSheets,
     // maxSheetBytes, maxSetBytes, canAdd }), null from an older server.
     // libPlan: the set being added ({ busy, ctrl, p: the last progress,
-    // error }); libPlanDone: how the last one was filed ({ sets, split,
-    // skipped, merged, error, busy }). Both kept over a redraw of the list.
+    // to: the folder it goes into ({ id, name }, id null at the top),
+    // saidWait: the sheets whose wait on the server was announced, error });
+    // libPlanDone: how the last one was filed ({ sets, split, skipped,
+    // nested, repeated, merged, to, error, busy }). Both kept over a redraw
+    // of the list.
     let libPlans = null;
     let libPlan = null;
     let libPlanDone = null;
@@ -1569,20 +1577,39 @@
       if (el.textContent !== text) el.textContent = text;
     }
     function planFiling() {
-      const f = filingOf(document.getElementById('libTarget'), document.getElementById('libLevel'));
+      const tSel = document.getElementById('libTarget');
+      const f = filingOf(tSel, document.getElementById('libLevel'));
       if (!f) return { error: 'Choose who can read it first.' };
-      if (f.minLevel === 'sales') return { error: PLAN_SALES, sales: true };
+      if (f.minLevel === 'sales') {
+        // Where sales is all this login may choose (its own level there), a
+        // level above can't be picked: the way out is another choice above.
+        const t = targetOf(tSel);
+        const only = Boolean(t) && levelsFor(t, hereLimit()).every(l => l === 'sales');
+        return { error: only ? 'Your login is sales in ' + t.name + ', and plan sets can’t be filed for sales. Choose “Only me” or another division above.' : PLAN_SALES, sales: true };
+      }
       const here = hereFolder();
       if (here) f.folderId = Number(here.id);
       return { filing: f };
     }
-    // A plan set this login left half sent in the folder open (the newest).
-    // Picking the same files again carries it on only when they are filed as
-    // it was (plan_start resumes the same sheets, the same filing, the same
-    // folder), so the panel opens set to that filing and says so.
+    // The plan sets this login left half sent in the folder open, newest
+    // first. Picking the same files again carries one on only when they are
+    // filed as it was (plan_start resumes the same sheets, the same filing,
+    // the same folder). The choice above is never changed for that unasked:
+    // it is the person's, and whatever is added next (another set, an
+    // ordinary file, a folder) goes as it says. The panel lists each set
+    // with what tells it apart, and "Use this filing" sets the choice to it.
     function halfSentHere() {
-      return libDocs.find(d => d && (d.kind === 'plans' || d.plan) && d.status === 'uploading' && d.mine
-        && (!libFoldersOn || folderOfDoc(d) === libAt)) || null;
+      return libDocs.filter(d => d && (d.kind === 'plans' || d.plan) && d.status === 'uploading' && d.mine
+        && (!libFoldersOn || folderOfDoc(d) === libAt))
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || Number(b.id) - Number(a.id));
+    }
+    // "10:42 AM" today, "Dec 16, 10:42 AM" another day.
+    function startedAt(iso) {
+      const t = new Date(iso || '');
+      if (!iso || isNaN(t.getTime())) return '';
+      const time = t.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+      return t.toDateString() === new Date().toDateString() ? time
+        : t.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ', ' + time;
     }
     // How a set was filed, as the choice above names it ({ ti, level, words }),
     // or null when that choice is not offered here.
@@ -1612,21 +1639,51 @@
     }
     function drawPlanCarry() {
       const el = document.getElementById('libPlanCarry');
-      const half = !(libPlan && libPlan.busy) ? halfSentHere() : null;
-      const c = half ? filingChoice(half) : null;
-      el.textContent = !c ? ''
-        : filedAs(half) ? 'Set to how ' + quoted(half.title) + ' was filed: adding the same files again carries that upload on.'
-        : 'To carry on ' + quoted(half.title) + ', choose ' + quoted(c.words) + ' above, then add the same files again.';
-      el.hidden = !el.textContent;
+      el.textContent = '';
+      const halves = !(libPlan && libPlan.busy) ? halfSentHere() : [];
+      el.hidden = !halves.length;
+      if (!halves.length) return;
+      const one = halves.length === 1;
+      const lead = document.createElement('div');
+      lead.textContent = (one ? 'A plan set you started here wasn’t finished.' : halves.length + ' plan sets you started here weren’t finished.')
+        + ' To carry ' + (one ? 'it' : 'one') + ' on, add the same files again, filed as it was:';
+      el.appendChild(lead);
+      const ul = document.createElement('ul');
+      halves.forEach(d => {
+        const li = document.createElement('li');
+        const c = filingChoice(d);
+        const n = d.plan && Number(d.plan.sheetCount) > 0 ? plural(d.plan.sheetCount, 'sheet') : '';
+        const at = startedAt(d.createdAt);
+        li.append([n, sizeOf(d.sizeBytes), at ? 'started ' + at : ''].filter(Boolean).join(', ')
+          + ', filed as ' + quoted(c ? c.words : (whoReads(d) || 'it was')));
+        if (!c) li.append(', which can’t be chosen here now. Delete it in the list below.');
+        else if (filedAs(d)) li.append(' — as chosen above, so adding the same files again carries it on.');
+        else {
+          li.append(' · ');
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'lib-linkbtn';
+          b.textContent = 'Use this filing';
+          b.dataset.id = String(d.id);
+          // Only on this press does the choice above change, and it says so
+          // there: what is added next goes as it now reads.
+          b.onclick = () => {
+            presetFiling(d);
+            drawPlan();
+            const pick = document.getElementById('libPlanPick');
+            (pick.disabled ? document.getElementById('libTarget') : pick).focus();
+          };
+          li.appendChild(b);
+        }
+        ul.appendChild(li);
+      });
+      el.appendChild(ul);
     }
     function openPlan() {
       closeNewFolder();
       const form = document.getElementById('libPlanF');
-      const opening = form.hidden;
       form.hidden = false;
       document.getElementById('libPlanAdd').setAttribute('aria-expanded', 'true');
-      const half = opening && !(libPlan && libPlan.busy) ? halfSentHere() : null;
-      if (half) presetFiling(half);
       drawPlan();
       const pick = document.getElementById('libPlanPick');
       (pick.disabled ? document.getElementById(libPlan && libPlan.busy ? 'libPlanStop' : 'libPlanAdd') : pick).focus();
@@ -1653,7 +1710,7 @@
       drop.classList.toggle('off', off);
       document.getElementById('libPlanPick').disabled = off;
       document.getElementById('libPlanLimits').textContent = planLimitWords();
-      document.getElementById('libPlanWarn').textContent = !busy && pf.sales ? PLAN_SALES : '';
+      document.getElementById('libPlanWarn').textContent = !busy && pf.sales ? pf.error : '';
       document.getElementById('libPlanMsg').textContent = (libPlan && !busy && libPlan.error) || '';
       drawPlanCarry();
       drawPlanProgress();
@@ -1686,7 +1743,31 @@
         ? sizeOf(sent) + ' of ' + sizeOf(total) : '';
       const said = { reading: 'Reading the files…', splitting: 'Splitting the PDF into sheets…', hashing: 'Checking the sheets…',
         uploading: 'Uploading ' + (p.sheets ? plural(p.sheets, 'sheet') : 'the sheets') + '…', finishing: 'Filing the plan set…' }[p.phase];
-      if (said) planLive(said);
+      // A part waiting on the server's check of its sheet: said once for
+      // that sheet (the step above says it for as long as it lasts, each
+      // sheet waiting in turn), and the upload is not announced again over it.
+      const saidWait = libPlan.saidWait || (libPlan.saidWait = []);
+      if (p.waiting) {
+        if (!saidWait.includes(p.waiting)) { saidWait.push(p.waiting); planLive(p.message); }
+      } else if (said && !(p.phase === 'uploading' && saidWait.length)) planLive(said);
+      // The drawer opened somewhere else meanwhile: where this set is going.
+      const where = document.getElementById('libPlanWhere');
+      const to = planAway(libPlan.to);
+      where.hidden = !to;
+      where.textContent = !to ? '' : to.id == null ? 'This plan set is going to the top of the library.' : 'This plan set is going into ' + quoted(to.name) + '.';
+    }
+    // The folder a set went (or is going) into, when the drawer is open
+    // somewhere else; null when it is open there.
+    function planAway(to) {
+      if (!to || !libFoldersOn) return null;
+      return (to.id == null ? null : Number(to.id)) === (libAt == null ? null : Number(libAt)) ? null : to;
+    }
+    // “a”, “a” and “b”, “a”, “b” and 3 more.
+    function quotedNames(names, most) {
+      const shown = names.slice(0, most || 6).map(n => quoted(String(n)));
+      const more = names.length - shown.length;
+      if (more > 0) return shown.join(', ') + ' and ' + more + ' more';
+      return shown.length > 1 ? shown.slice(0, -1).join(', ') + ' and ' + shown[shown.length - 1] : (shown[0] || '');
     }
     // Sheets of a set whose text could not be read (not scans), as the list
     // last read says: 0 when it does not say.
@@ -1758,6 +1839,39 @@
         sk.textContent = 'Skipped ' + plural(D.skipped.length, 'file') + ' that ' + (D.skipped.length === 1 ? 'is' : 'are') + ' not a PDF: ' + names + '.';
         box.appendChild(sk);
       }
+      // A zip inside the zip (its sheets were not unpacked), and a name the
+      // zip held twice (only the first went in): each said, never dropped.
+      if (D.nested && D.nested.length) {
+        const nz = document.createElement('div');
+        nz.className = 'lib-s';
+        const one = D.nested.length === 1;
+        nz.textContent = quotedNames(D.nested) + (one ? ' is a zip' : ' are zips') + ' inside the zip: unzip ' + (one ? 'it' : 'them') +
+          ' and add ' + (one ? 'its' : 'their') + ' sheets.';
+        box.appendChild(nz);
+      }
+      if (D.repeated && D.repeated.length) {
+        const rp = document.createElement('div');
+        rp.className = 'lib-s';
+        const one = D.repeated.length === 1;
+        rp.textContent = 'The zip holds ' + quotedNames(D.repeated) + ' more than once' + (one ? '' : ' each') + ': only the first ' + (one ? 'was' : 'of each was') + ' added.';
+        box.appendChild(rp);
+      }
+      // Filed into a folder the drawer is not open on: where, and the way there.
+      const to = planAway(D.to);
+      if (to && !D.error) {
+        const wl = document.createElement('div');
+        wl.className = 'lib-s lib-where';
+        wl.append(to.id == null ? 'Filed at the top of the library. ' : 'Filed in ' + quoted(to.name) + '. ');
+        const go = document.createElement('button');
+        go.type = 'button';
+        go.className = 'lib-linkbtn';
+        go.id = 'libPlanGo';
+        go.textContent = to.id == null ? 'Go there' : 'Open that folder';
+        const first = D.merged && D.merged.id != null ? D.merged.id : (D.sets[0] && D.sets[0].id);
+        go.onclick = () => openFolder(to.id, first != null ? 'd:' + Number(first) : null);
+        wl.appendChild(go);
+        box.appendChild(wl);
+      }
       if (D.error) {
         const e = document.createElement('div');
         e.className = 'lib-s err';
@@ -1784,7 +1898,15 @@
       if (pf.error) { libPlan = { busy: false, error: pf.error }; drawPlan(); return; }
       const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       libPlanDone = null;
-      libPlan = { busy: true, ctrl, p: { phase: 'reading', message: 'Reading ' + (list.length === 1 ? quoted(list[0].name) : plural(list.length, 'file')) + '…' }, error: '' };
+      // The line above the list said what an earlier action did: not this.
+      libLine('');
+      // Where it goes: the folder open now, whatever the drawer opens later.
+      const here = hereFolder();
+      const to = { id: here ? Number(here.id) : null, name: here ? String(here.name || '') : '' };
+      libPlan = { busy: true, ctrl, to, saidWait: [], p: { phase: 'reading', message: 'Reading ' + (list.length === 1 ? quoted(list[0].name) : plural(list.length, 'file')) + '…' }, error: '' };
+      // Leaving the page before the sheets are filed stops the upload
+      // (picking the same files again carries it on): the browser asks first.
+      window.addEventListener('beforeunload', planUnload);
       drawPlan();
       document.getElementById('libPlanStop').focus();
       const mine = libPlan;
@@ -1792,15 +1914,24 @@
         signal: ctrl ? ctrl.signal : undefined,
         onProgress: p => { if (libPlan === mine) { mine.p = p || {}; drawPlanProgress(); } },
       }).then(out => {
+        window.removeEventListener('beforeunload', planUnload);
         libPlan = null;
         const sets = Array.isArray(out && out.sets) ? out.sets : [];
-        libPlanDone = { sets, split: Boolean(out && out.split) && sets.length > 1, skipped: (out && out.skipped) || [] };
+        libPlanDone = { sets, split: Boolean(out && out.split) && sets.length > 1, skipped: (out && out.skipped) || [],
+          nested: (out && out.nested) || [], repeated: (out && out.repeated) || [], to };
         planLive(libPlanDone.split ? 'Filed as ' + sets.length + ' plan sets.' : 'Filed as one plan set.');
       }, err => {
+        window.removeEventListener('beforeunload', planUnload);
         const text = (err && err.message) || 'The plan set did not finish.';
         libPlan = { busy: false, error: text };
         planLive(text);
       }).then(() => loadLibrary()).then(() => { drawPlan(); planFocusAfter(); });
+    }
+    function planUnload(e) {
+      if (!(libPlan && libPlan.busy) || (libPlan.p && libPlan.p.phase === 'finishing')) return undefined;
+      e.preventDefault();
+      e.returnValue = '';
+      return '';
     }
     function mergeBack(D) {
       const M = window.Mathis;
@@ -1809,7 +1940,8 @@
       D.error = '';
       drawPlanDone();
       M.library.planMerge(D.sets[0].id).then(doc => {
-        libPlanDone = { sets: [], merged: doc || { title: 'Plan set' }, skipped: [] };
+        libPlanDone = { sets: [], merged: doc || { title: 'Plan set' }, skipped: [], to: D.to };
+        libLine('');
         planLive('Merged back into one plan set.');
         return loadLibrary().then(() => { const box = document.getElementById('libPlanDone'); if (!box.hidden) box.focus(); });
       }, err => {
@@ -1933,12 +2065,13 @@
     // A refusal for one row: its sentence there. One that says the thing has
     // gone or was changed meanwhile also reads the list again; the sentence
     // stays with the row (or above the list, when the row has gone).
-    function rowFailed(key, msg, err, fallback) {
+    // `part`: the row's button (data-part) the focus goes back to.
+    function rowFailed(key, msg, err, fallback, part) {
       const text = (err && err.message) || fallback;
       msg.textContent = text;
       if (err && (err.status === 404 || err.status === 409)) {
         libNote = { key, text };
-        libFocus = key;
+        libFocus = part ? key + '|' + part : key;
         return loadLibrary();
       }
     }
@@ -2252,9 +2385,12 @@
       // Sheets whose text could not be read are counted too: "text only"
       // must not read as every sheet read.
       const unreadN = plan ? Number(plan.unread) || 0 : 0;
+      // No sheet's text read at all (every one a scan or not read): never
+      // "text only", and "none read" where none could be read.
+      const noText = sheetN > 0 && unreadN + scanN >= sheetN;
       const what = isPlan && plan
-        ? [sheetN ? plural(sheetN, 'sheet') : '', d.status === 'ready' ? 'text only' : '', scanN ? plural(scanN, 'scan') : '',
-          unreadN ? unreadN.toLocaleString('en-US') + ' not read' : '']
+        ? [sheetN ? plural(sheetN, 'sheet') : '', d.status === 'ready' && !noText ? 'text only' : '', scanN ? plural(scanN, 'scan') : '',
+          sheetN > 0 && unreadN >= sheetN ? 'none read' : unreadN ? unreadN.toLocaleString('en-US') + ' not read' : '']
         : [sizeOf(d.sizeBytes)];
       const meta = [String(d.kind || '').toUpperCase()].concat(what,
         [d.mine ? 'filed by you' : (d.ownerName ? 'filed by ' + d.ownerName : ''), accessIn(d, at)]).filter(Boolean);
@@ -2351,7 +2487,7 @@
               libPlanDone = null;
               libFocus = doc && doc.id != null ? 'd:' + Number(doc.id) : neighbourKey(key);
               return loadLibrary();
-            }, err => { b.disabled = false; return rowFailed(key, msg, err, 'Could not merge them back.'); });
+            }, err => { b.disabled = false; return rowFailed(key, msg, err, 'Could not merge them back.', 'merge'); });
           });
           mb.dataset.part = 'merge';
         }
@@ -2440,7 +2576,11 @@
           const m = document.createElement('div');
           m.className = 'lib-sh-m';
           const rev = x.revision ? String(x.revision) : '';
-          const bits = [rev ? (/^rev/i.test(rev) ? rev : 'Rev ' + rev) : '', x.revisionDate ? String(x.revisionDate) : ''].filter(Boolean);
+          // The file the sheet came from (where the server says), for a sheet
+          // with no number or title read and one not read at all: "Page 3"
+          // alone can't be found among 68 files.
+          const file = typeof x.name === 'string' && x.name && (!x.number || !x.title || notRead(x)) ? x.name : '';
+          const bits = [file, rev ? (/^rev/i.test(rev) ? rev : 'Rev ' + rev) : '', x.revisionDate ? String(x.revisionDate) : ''].filter(Boolean);
           if (bits.length) m.append(bits.join(' · ') + ' · ');
           const tag = document.createElement('span');
           tag.className = 'lib-tag' + (x.scan ? ' scan' : notRead(x) ? ' unread' : '');
@@ -2450,8 +2590,21 @@
           if (x.problem) {
             const pr = document.createElement('div');
             pr.className = 'lib-sh-p';
-            pr.textContent = String(x.problem);
+            // The server's sentence was written for an ordinary upload ("Open
+            // it…, save a fresh copy, and upload that"): on a sheet not read
+            // its diagnosis stays and the set's own advice below replaces
+            // that instruction, so the sheet never says two things to do.
+            const said = String(x.problem);
+            pr.textContent = notRead(x) ? said.replace(/^(.+?[.!?])\s+(?:Open|Save|Try|Upload|Re-?upload)\b[\s\S]*$/, '$1') : said;
             li.appendChild(pr);
+          }
+          // A sheet of a set can't be sent again on its own: what to do, in
+          // a set's terms.
+          if (notRead(x)) {
+            const fx = document.createElement('div');
+            fx.className = 'lib-sh-p';
+            fx.textContent = 'To have it read, save a fresh copy of ' + (file ? quoted(file) : 'that sheet’s file') + ', add the set again with it, then delete this one.';
+            li.appendChild(fx);
           }
           ol.appendChild(li);
         });

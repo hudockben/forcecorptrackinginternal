@@ -35,7 +35,12 @@ const CONTACT = '[contact removed]';
 
 // ── Contact scrub ─────────────────────────────────────────────────────────
 
-const EMAIL_RE = /[A-Z0-9._%+'-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}/gi;
+// Every part bounded (an address's own limits: 64 before the @, 63 a label,
+// a handful of labels): unbounded, a long run with no spaces made the
+// pattern backtrack in time that grows with the square of the run — 70,000
+// characters took seconds, and the process ran nothing else meanwhile. Only
+// tried on a line with an @ in it.
+const EMAIL_RE = /[A-Z0-9._%+'-]{1,64}@[A-Z0-9-]{1,63}(?:\.[A-Z0-9-]{1,63}){0,8}\.[A-Z]{2,24}/gi;
 // North American numbers: an area code and an exchange that can be one
 // (neither starts 0 or 1), with or without +1, and an extension. Never inside
 // a longer run of digits (a ZIP+4 such as 15601-1234 is not a phone number,
@@ -47,40 +52,68 @@ const EMAIL_RE = /[A-Z0-9._%+'-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}/gi;
 const AREA = '[2-9]\\d{2}';
 const EXCH = '[2-9]\\d{2}';
 const EXT = '(?:\\s*(?:x|ext\\.?|extension)\\s*\\d{1,6})?';
+// A separator may have a space either side of it: (412) 555 - 0100.
+const SEP = '(?:[ \\t]?[./-][ \\t]?|\\s)';
+const DASH = '[ \\t]?[./-][ \\t]?';
 const PHONE_RE = new RegExp('(?<![\\d-])(?:'
-  + `(?:\\+?1[\\s.-]?)?\\(${AREA}\\)[\\s.-]?${EXCH}[\\s.-]?\\d{4}`         // (412) 555-0100, (412)-555-0100
-  + `|(?:\\+?1[.-])?${AREA}(?:[./-]\\s?${EXCH}[\\s.-]|\\s${EXCH}[.-])\\d{4}`   // 412.555.0100, 412/555-0100, 412 555-0100
+  + `(?:\\+?1[\\s.-]?)?\\(${AREA}\\)${SEP}?${EXCH}${SEP}?\\d{4}`            // (412) 555-0100, (412)-555-0100, (412) 555 - 0100
+  + `|(?:\\+?1[.-])?${AREA}(?:${DASH}${EXCH}${SEP}|\\s${EXCH}${DASH})\\d{4}`     // 412.555.0100, 412/555-0100, 412 555-0100, 412 - 555 - 0100
   + `|\\+1[\\s.-]?${AREA}[\\s.-]?${EXCH}[\\s.-]?\\d{4}`                     // +1 412 555 0100
   + `)${EXT}(?![\\d-])`, 'gi');
 // Spaces alone between the groups (412 555 0100) only where it can be
 // nothing but a phone number: on a line of its own (an address block's last
 // line), after a phone label (T: Tel Office Cell ...), or after a state and
 // ZIP (PITTSBURGH, PA 15222 412 555 0100). Elsewhere it is a row of figures.
+// The spaces each look-behind takes are bounded: unbounded, two runs of \s*
+// side by side made a long run of blanks cost time that grows with its cube
+// (a 2,000-blank line took 9 s), and a scrub runs on every line kept.
 const SPACED = `${AREA}\\s${EXCH}\\s\\d{4}${EXT}(?![\\d.,-])`;
 const SPACED_PHONE_RE = new RegExp('(?:'
-  + `^\\s*[(\\[]?${SPACED}[)\\].,;]?\\s*$`
-  + `|(?<=(?:\\b[tpomcf]\\s*[.:]|\\b(?:ph|tel|phone|telephone|office|cell|mobile|fax|main|direct|voice)\\.?\\s*[:.]?)\\s*)${SPACED}`
-  + `|(?<=\\b[A-Z]{2}\\.?,?\\s+\\d{5}(?:-\\d{4})?,?\\s+)${SPACED}`
+  + `^\\s*(?:\\+?1\\s+)?[(\\[]?${SPACED}[)\\].,;]?\\s*$`                  // on its own line (1 412 555 0100 too)
+  + `|(?<=^\\s{0,8}[A-Z][.:]?\\s{1,8})[(\\[]?${SPACED}[)\\].,;]?(?=\\s*$)`             // …or after a one-letter label alone (M 412 555 0100)
+  + `|(?<=(?:\\b[tpomcf]\\s{0,3}[.:]|\\b(?:ph|tel|phone|telephone|office|cell|mobile|fax|main|direct|voice)\\.?\\s{0,3}[:.]?)\\s{0,6})${SPACED}`
+  + `|(?<=\\b[A-Z]{2}\\.?,?\\s{1,6}\\d{5}(?:-\\d{4})?,?\\s{1,6})${SPACED}`
   + ')', 'gi');
 // A labelled number without an area code (Phone: 555-0142).
-const SHORT_PHONE_RE = /\b(?:phone|tel|telephone|cell|mobile|fax|ph|p|f|t|c|m)\s*[.:]\s*\d{3}[\s.-]\d{4}\b/gi;
+// A one-letter label only with a colon (T: 555-0142): with a dot it is as
+// likely an elevation's (T.C. 812.4500, F.F. 125.5000, C. 125-1500).
+const SHORT_PHONE_RE = /(?:\b(?:phone|tel|telephone|cell|mobile|fax|ph)\s*[.:]|\b[pftcmo]\s*:)\s*\d{3}[\s.-]\d{4}\b/gi;
 // License, registration and seal numbers. A labelled number in any form; a
 // bare professional designation only with five to seven digits after it, so
 // a pipe resin code (HDPE PE 3408, PE4710) is never taken for a license.
 // Pennsylvania's own form ends in a letter (PE012345E, SU075123E,
 // LA001234E, PE-012345-E), so every pattern takes one after the digits.
+// A label is a whole word (SEALANT, SEALER, LICENSED are not labels), and a
+// number with a unit after it is a quantity, never a license (CRACK SEAL
+// 500 LF, SEAL 1500 SY): this is a paving company's takeoff as much as a seal.
 const LIC_END = '(?:-?[A-Z])?\\b';
-const LICENSE_LABELLED_RE = new RegExp(`\\b(?:licen[cs]e|lic\\.?|registration|reg\\.|seal|certificate|cert\\.)\\s*(?:no\\.?|number|#)?\\s*[:#]?\\s*[A-Z]{0,3}[-\\s]?\\d{3,10}${LIC_END}`, 'gi');
-const LICENSE_DESIGNATION_RE = new RegExp(`\\b(?:P\\.?\\s?E|P\\.?\\s?L\\.?\\s?S|R\\.?\\s?L\\.?\\s?A|S\\.?\\s?E|R\\.?\\s?A)\\.?\\s*(?:no\\.?|number|#|lic(?:ense)?\\.?)\\s*[:#]?\\s*[A-Z]{0,2}-?\\d{3,8}${LIC_END}`, 'gi');
-const LICENSE_BARE_RE = new RegExp(`\\b(?:P\\.?\\s?E|P\\.?\\s?L\\.?\\s?S|R\\.?\\s?L\\.?\\s?A)\\.?\\s*[-#]?\\s*[A-Z]{0,2}\\d{5,7}${LIC_END}`, 'g');
+const NOT_QTY = '(?![ \\t]*(?:LF|SF|SY|CY|CF|EA|TONS?|GAL|LS|LBS?|AC|FT|SQ|HRS?)\\b|[ \\t]*(?:L\\.F|S\\.F|S\\.Y|C\\.Y|L\\.S)\\.)';
+const MARK = '(?:[Nn][Oo]\\b\\.?|[Nn](?:umber|UMBER)\\b|#)';    // No. / NO / Number / #, in either case where a pattern minds case
+// "License" and "Lic." label a number on their own ("LICENSE 012345").
+const LICENSE_LABELLED_RE = new RegExp(`\\b(?:licen[cs]e|lic)\\b\\.?\\s*${MARK}?\\s*[:#]?\\s*[A-Z]{0,3}[-\\s]?\\d{3,10}${LIC_END}${NOT_QTY}`, 'gi');
+// A seal, certificate or registration number only with No., # or a colon:
+// "SEAL 1500" is as likely a quantity of crack seal.
+const SEAL_LABELLED_RE = new RegExp(`\\b(?:seal|certificate|cert|registration|reg)\\b\\.?\\s*(?:${MARK}|:)\\s*[:#]?\\s*[A-Z]{0,3}[-\\s]?\\d{3,10}${LIC_END}${NOT_QTY}`, 'gi');
+const LICENSE_DESIGNATION_RE = new RegExp(`\\b(?:P\\.?\\s?E|P\\.?\\s?L\\.?\\s?S|R\\.?\\s?L\\.?\\s?A|S\\.?\\s?E|R\\.?\\s?A)\\.?\\s*(?:${MARK}|lic(?:ense)?\\b\\.?)\\s*[:#]?\\s*[A-Z]{0,2}-?\\d{3,8}${LIC_END}${NOT_QTY}`, 'gi');
+const LICENSE_BARE_RE = new RegExp(`\\b(?:P\\.?\\s?E|P\\.?\\s?L\\.?\\s?S|R\\.?\\s?L\\.?\\s?A)\\.?\\s*[-#]?\\s*[A-Z]{0,2}\\d{5,7}${LIC_END}${NOT_QTY}`, 'g');
+// A land surveyor's (PLS, RLS) or a California civil engineer's (RCE)
+// number has four digits or more; PLS is no resin code. Not "L.S." alone,
+// which is as often a lump sum (MOBILIZATION 1 L.S. 4500): LS only with
+// No. or # (LS No. 4567).
+const LICENSE_SURVEYOR_RE = new RegExp(`\\b(?:P\\.?\\s?L\\.?\\s?S|R\\.?\\s?L\\.?\\s?S|R\\.?\\s?C\\.?\\s?E)\\.?\\s*${MARK}?\\s*[:#]?\\s*[A-Z]{0,2}-?\\d{4,8}${LIC_END}${NOT_QTY}`
+  + `|\\bL\\.?\\s?S\\.?\\s*${MARK}\\s*[:#]?\\s*\\d{4,8}${LIC_END}${NOT_QTY}`, 'g');
+// California's seal ("No. C54321", "C 54321 EXP. 12-31-27") and New
+// Jersey's license numbers (24GE04567800, 24GS…, 24GA…).
+const LICENSE_STATE_RE = /\bNo\.\s*C\s?-?\d{5,6}\b|\bC\s?-?\d{5,6}(?=\s+EXP\b)|\b\d{2}G[A-Z]\d{6,8}\b/gi;
 // Pennsylvania's prefixes on their own, capitals only: PE012345E, SU075123E,
-// LA001234E. Five digits only with the letter after them, so a Louisiana
-// address (NEW ORLEANS, LA 70112) keeps its ZIP.
-const LICENSE_PA_RE = /\b(?:PE|PLS|SU|LA|RA|PG)[-\s]?(?:\d{6,7}(?:[-\s]?[A-Z])?|\d{5}[-\s]?[A-Z])\b/g;
+// LA001234E (and Arizona's AR-012345). Five digits only with the letter
+// after them, so a Louisiana address (NEW ORLEANS, LA 70112) keeps its ZIP.
+const LICENSE_PA_RE = /\b(?:PE|PLS|SU|LA|RA|PG|AR)[-\s]?(?:\d{6,7}(?:[-\s]?[A-Z])?|\d{5}[-\s]?[A-Z])\b/g;
 // A seal's wording: "PROFESSIONAL ENGINEER No. 080123", "LAND SURVEYOR
 // SU075123E". The number goes, the role stays. Without "No." the number
-// needs letters before it or five digits, so "CITY ENGINEER 2026" stays.
-const LICENSE_SEAL_RE = new RegExp(`(?<=\\b(?:engineer|surveyor|architect|geologist)\\s+)(?:(?:no\\.?|number|#)\\s*[:#]?\\s*[A-Z]{0,3}-?\\d{4,8}|[A-Z]{1,3}-?\\d{4,8}|\\d{5,8})${LIC_END}`, 'gi');
+// needs five digits, after letters or not, so "CITY ENGINEER 2026" and a
+// sheet reference ("SEE ARCHITECT A-1001") stay.
+const LICENSE_SEAL_RE = new RegExp(`(?<=\\b(?:engineer|surveyor|architect|geologist)\\s+)(?:${MARK}\\s*[:#]?\\s*[A-Z]{0,3}-?\\d{4,8}|[A-Z]{1,3}-?\\d{5,8}|\\d{5,8})${LIC_END}${NOT_QTY}`, 'gi');
 // A line that is a contact line: one of these labels with a colon (or a dot
 // after an abbreviation) — "Phone: …", "E-mail: …", "Contact: …".
 const CONTACT_LINE_RE = /(?:^|[\s,;|(])(?:phone|telephone|tel|cell|mobile|fax|e-?mail|contact)\s*[:]|(?:^|[\s,;|(])(?:tel|ph|fax)\.\s*[\d(+]/i;
@@ -95,10 +128,13 @@ function scrubContacts(text) {
     if (CONTACT_LINE_RE.test(line)) { count++; return CONTACT; }
     let s = line;
     const sub = re => { s = s.replace(re, () => { count++; return CONTACT; }); };
-    sub(EMAIL_RE);
+    if (s.includes('@')) sub(EMAIL_RE);
     sub(LICENSE_LABELLED_RE);
+    sub(SEAL_LABELLED_RE);
     sub(LICENSE_DESIGNATION_RE);
     sub(LICENSE_BARE_RE);
+    sub(LICENSE_SURVEYOR_RE);
+    sub(LICENSE_STATE_RE);
     sub(LICENSE_PA_RE);
     sub(LICENSE_SEAL_RE);
     sub(SHORT_PHONE_RE);
@@ -140,6 +176,29 @@ function frameOf(it, W, H) {
   return null;
 }
 
+// A line of the text layer is at most this long (a run, as the reader caps
+// it, at most RUN_MAX): runs that keep joining on one baseline start another
+// line past it, so no line handed to the scrub or the title block is long.
+const RUN_MAX = 2000;
+const LINE_MAX = 2000;
+// The title block is read from at most this many lines of its strips and
+// runs of its region, the ones nearest the sheet's bottom right-hand corner
+// (where a title block sits): some of its steps compare every line with
+// every other, and a crafted sheet can fill the strips (20,000 one-run lines
+// took 20 s, the request's process doing nothing else). Real title blocks
+// hold a few hundred.
+const TB_MAX_LINES = 1500;
+const TB_MAX_RUNS = 4000;
+const TB_LINE_RUNS = 40;   // a line of more runs than this is a note, not one of the title block's: its runs are not looked at one by one
+
+/** At most `max` of `list` (lines or runs, with cx/cy or fx/fy), those nearest the bottom right-hand corner, in their own order. */
+function nearestCorner(list, max) {
+  if (list.length <= max) return list;
+  const at = x => (x.cx != null ? x.cx + x.cy : x.fx + x.fy);
+  const keep = new Set(list.slice().sort((a, b) => at(b) - at(a)).slice(0, max));
+  return list.filter(x => keep.has(x));
+}
+
 /** Runs of a laid-out page, cleaned and placed: [{ str, x, y, w, h, d, u, v, fx, fy }]. */
 function runsOf(page) {
   const W = Number(page && page.width) || 0;
@@ -147,7 +206,7 @@ function runsOf(page) {
   const out = [];
   if (!(W > 0) || !(H > 0)) return out;
   for (const it of (page.items || [])) {
-    const str = String(it.str || '').replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ');
+    const str = String(it.str || '').slice(0, RUN_MAX).replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ');
     if (!str.trim()) continue;
     const f = frameOf(it, W, H);
     const h = Number(it.h) > 0 ? Number(it.h) : 1;
@@ -188,7 +247,7 @@ function linesOf(runs, { gap = 2.2 } = {}) {
       let cur = null;
       for (const r of row.runs) {
         const end = cur ? cur.u1 : 0;
-        if (cur && r.u - end <= gap * Math.max(cur.h, r.h)) {
+        if (cur && r.u - end <= gap * Math.max(cur.h, r.h) && cur.text.length + 1 + r.str.length <= LINE_MAX) {
           const space = r.u - end > 0.12 * r.h && !/\s$/.test(cur.text) && !/^\s/.test(r.str);
           cur.text += (space ? ' ' : '') + r.str;
           cur.u1 = Math.max(cur.u1, r.u + r.w);
@@ -434,8 +493,9 @@ function titleBlock(page) {
   const runs = runsOf(page);
   if (!runs.length) return empty;
   const lines = linesOf(runs);
-  const strip = lines.filter(inStrip);
+  const strip = nearestCorner(lines.filter(inStrip), TB_MAX_LINES);
   const region = r => r.fx >= RIGHT_STRIP || r.fy >= BOTTOM_STRIP;
+  const regionRuns = nearestCorner(runs.filter(r => region(r) && r.d != null), TB_MAX_RUNS);
 
   // Sheet number: the largest sheet-number-shaped text in the strips, nudged
   // up when a SHEET / DWG NO label sits beside it, and toward the corner.
@@ -452,7 +512,7 @@ function titleBlock(page) {
   };
   for (const l of strip) {
     consider(l.text, l, l.h);
-    for (const r of l.runs) if (l.runs.length > 1) consider(r.str, { cx: r.fx, cy: r.fy }, r.h);
+    if (l.runs.length > 1 && l.runs.length <= TB_LINE_RUNS) for (const r of l.runs) consider(r.str, { cx: r.fx, cy: r.fy }, r.h);
   }
   // A bare number counts only beside a sheet label ("SHEET NO." then "3").
   for (const l of strip) {
@@ -480,11 +540,11 @@ function titleBlock(page) {
   }
 
   // Revision rows and the sheet's own date.
-  const revisions = revisionRows(runs, region);
+  const revisions = revisionRows(regionRuns, region);
+  const revDates = [...new Set(revisions.slice(0, 200).map(rv => rv.date))];
   const revisionRuns = new Set();
-  for (const r of runs) {
-    if (!region(r) || r.d == null) continue;
-    if (revisions.some(rv => r.str.includes(rv.date))) revisionRuns.add(r);
+  for (const r of regionRuns) {
+    if (revDates.some(d => r.str.includes(d))) revisionRuns.add(r);
   }
   let date = null;
   const dateLines = strip.filter(l => inBlock(l) && DATE_RE.test(l.text) && !l.runs.some(r => revisionRuns.has(r)));

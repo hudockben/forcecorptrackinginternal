@@ -83,6 +83,12 @@ const PDF_MAX_PAGES = 20000;
 const PDF_HEAP_MB = 384;
 // How often the readers' memory is looked at.
 const PDF_WATCH_MS = 20;
+// A reader stopped for memory while others ran beside it (it fitted alone)
+// is tried once more on its own: it waits at most this long for the others
+// to finish, and reads started meanwhile wait for it as long.
+const PDF_RETRY_WAIT_MS = 30000;
+// …and only with at least this much of its time left.
+const PDF_RETRY_MIN_MS = 5000;
 // Columns laid out in place in a spreadsheet row; cells past it are named.
 const MAX_ROW_COLUMNS = 512;
 
@@ -1049,6 +1055,9 @@ function pdfError(err) {
 // .memory: the reader was stopped for memory (the plan first pass tries once
 // more when the allowance was shared, ./mathis-plans.js).
 const pdfTooBig = () => Object.assign(userError(`This PDF is too large to read: its contents unpack to more than ${Math.round(_deps.pdfMemoryBytes / 1048576)} MB. Split it into smaller files (or print it to a new PDF) and upload those.`), { memory: true });
+// A reader stopped twice beside others, or with no time left to try alone:
+// the file is not too big, the server was busy (never "split it").
+const pdfBusy = () => Object.assign(userError('This PDF could not be read just now: the server was busy reading other large files at the same time. Try it again in a minute.'), { memory: true, shared: true });
 const pdfTooSlow = () => userError('This PDF takes too long to read — it may be damaged or unusually complex. Open it, print it to a new PDF, and upload that.');
 const pdfTooManyPages = n => userError(`This PDF has ${fmtInt(n)} pages, more than the library reads (${fmtInt(PDF_MAX_PAGES)}). Split it into smaller files and upload those.`);
 
@@ -1094,8 +1103,11 @@ const DRAWING_SAMPLE = 3;
 // with a curve or a slanted line in it: lettering drawn as lines, arcs,
 // contours, hatching. Lines straight across or down never count, so a
 // spreadsheet's grid, a schedule's bars and boxed tables are not drawings
-// however many of them a page has. Real drawing sheets paint thousands.
-const DRAWING_MIN_STROKES = 100;
+// however many of them a page has. Real drawing sheets paint thousands (the
+// fewest on any of 68 real sheets: about 4,900), while a chart paints one a
+// marker and a schedule or an org chart one a rounded bar, box or arrowhead —
+// a few hundred at 11 × 17 — so the line sits well above those.
+const DRAWING_MIN_STROKES = 1000;
 const DRAWING_MAX_CHARS_PER_SQIN = 12;
 // A line is slanted when it leaves both axes by more than half a degree, so a
 // ruled line an export ends a hair off true (rounding) still counts as
@@ -1363,7 +1375,9 @@ function watchPdfReaders() {
     total += n;
     if (n > most) { most = n; biggest = r; }
   }
-  if (biggest && total > _deps.pdfMemoryBytes) biggest.stop('memory');
+  // Shared: other readers ran beside it and it fits the allowance by itself,
+  // so it may well read alone (readPdf tries it once more).
+  if (biggest && total > _deps.pdfMemoryBytes) biggest.stop('memory', pdfReaders.size > 1 && most <= _deps.pdfMemoryBytes);
 }
 
 /**
@@ -1411,15 +1425,20 @@ function runPdfReader(buf, { countOnly = false, layout = null, timeMs = null } =
       const inHand = layout ? layouts.length > 0 : textsDone;
       if (o.err && !(o.soft && inHand)) return reject(o.err);
       const stoppedEarly = Boolean(o.err);
+      // Stopped while counting beside other readers: the counts may come alone.
+      const stopShared = Boolean(o.err && o.err.shared);
       if (countOnly) return pageCount ? resolve({ pageCount }) : reject(o.timedOut ? pdfTooSlow() : new Error('The PDF reader gave no page count.'));
       if (layout) {
         if (!layouts.length) return reject(o.timedOut ? pdfTooSlow() : new Error('The PDF reader gave no pages.'));
-        return resolve({ pageCount, pages: layouts, timedOut: !!o.timedOut, stoppedEarly });
+        return resolve({ pageCount, pages: layouts, timedOut: !!o.timedOut, stoppedEarly, stopShared });
       }
       if (!read) return reject(o.timedOut ? pdfTooSlow() : new Error('The PDF reader gave no pages.'));
-      resolve({ pageCount, texts, failed, read, timedOut: !!o.timedOut, sizes, drawing: drawing.length ? drawing : null, stoppedEarly });
+      resolve({ pageCount, texts, failed, read, timedOut: !!o.timedOut, sizes, drawing: drawing.length ? drawing : null, stoppedEarly, stopShared });
     };
-    const reader = { pid: child.pid, stop: why => finish(why === 'memory' ? { err: pdfTooBig(), soft: true } : { timedOut: true }) };
+    const reader = {
+      pid: child.pid,
+      stop: (why, shared) => finish(why === 'memory' ? { err: Object.assign(pdfTooBig(), { shared: Boolean(shared) }), soft: true } : { timedOut: true }),
+    };
     const limitMs = Number.isFinite(Number(timeMs)) && Number(timeMs) > 0 ? Math.min(Number(timeMs), _deps.pdfReadMs) : _deps.pdfReadMs;
     const timer = setTimeout(() => reader.stop('time'), limitMs);
     pdfReaders.add(reader);
@@ -1484,6 +1503,65 @@ function runPdfReader(buf, { countOnly = false, layout = null, timeMs = null } =
   });
 }
 
+// ── Readers sharing one allowance ───────────────────────────────────────────
+// The readers of one process share PDF_MEMORY_BYTES, and past it the biggest
+// is stopped. Stopped while other readers ran beside it — a plan sheet's read
+// beside an ordinary upload's, two uploads at once — it may well fit alone:
+// it is read once more, alone, once the others are done (at most
+// PDF_RETRY_WAIT_MS), and reads started meanwhile wait for it as long. So a
+// file is called too large to read only when it was read alone; one stopped
+// again beside others is turned away as the server being busy.
+const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+let soloTail = Promise.resolve();
+let soloPending = 0;
+
+/** Wait while `busy()` holds, at most `ms`. */
+async function waitWhile(busy, ms) {
+  const t0 = Date.now();
+  while (busy() && Date.now() - t0 < ms) await sleepMs(25);
+}
+
+/**
+ * runPdfReader, with the read retried alone when it was stopped for memory
+ * beside others (an error with .shared, or a result stoppedEarly with
+ * stopShared). Every step — waiting for a read being retried alone, the
+ * read, waiting for the others, the read alone — fits in one time limit
+ * (timeMs, at most PDF_READ_MS). Resolves as runPdfReader does; rejects with
+ * pdfBusy where the read stopped beside others and could not be tried alone.
+ */
+async function readPdf(buf, opts = {}) {
+  const t = Number(opts.timeMs);
+  const limit = Number.isFinite(t) && t > 0 ? Math.min(t, _deps.pdfReadMs) : _deps.pdfReadMs;
+  const started = Date.now();
+  const left = () => limit - (Date.now() - started);
+  // A read being retried alone goes first.
+  await waitWhile(() => soloPending > 0, Math.min(_deps.pdfRetryWaitMs, limit / 4));
+  let first = null;
+  try {
+    first = await runPdfReader(buf, { ...opts, timeMs: Math.max(1, left()) });
+    if (!(first.stoppedEarly && first.stopShared)) return first;
+  } catch (err) {
+    if (!(err && err.memory && err.shared)) throw err;
+  }
+  // Once more, alone: after the reads now running (and any other read
+  // waiting to be retried alone) are done.
+  soloPending++;
+  const turn = soloTail.then(async () => {
+    await waitWhile(() => pdfReaders.size > 0, Math.min(_deps.pdfRetryWaitMs, left() - PDF_RETRY_MIN_MS));
+    if (left() < PDF_RETRY_MIN_MS) return { late: true };
+    try { return { r: await runPdfReader(buf, { ...opts, timeMs: left() }) }; }
+    catch (err) { return { err }; }
+  });
+  soloTail = turn.then(() => {}, () => {});
+  let again;
+  try { again = await turn; } finally { soloPending--; }
+  if (again.r && !(again.r.stoppedEarly && first)) return again.r;
+  // The text the first read had in hand stands (only its counts are missing).
+  if (first) return first;
+  if (again.late || (again.err && again.err.memory && again.err.shared)) throw pdfBusy();
+  throw again.err;
+}
+
 /**
  * One { type: 'layout' } message from the reader, checked and copied: the
  * page `want`, its box and its runs ([str, x, y, w, h, angle], finite
@@ -1528,17 +1606,17 @@ function countsFrom(c) {
 async function extractLayout(buffer, { maxPages = 1, timeMs = null } = {}) {
   const buf = toBuffer(buffer);
   if (!buf || !buf.length) throw userError('There is no file to read.');
-  return runPdfReader(buf, { layout: { maxPages }, timeMs });
+  return readPdf(buf, { layout: { maxPages }, timeMs });
 }
 
 /** The number of pages in a PDF (doc-ocr.js uses this when it is not told). */
 async function pdfPageCount(buffer) {
   const buf = toBuffer(buffer);
-  return (await runPdfReader(buf, { countOnly: true })).pageCount;
+  return (await readPdf(buf, { countOnly: true })).pageCount;
 }
 
 async function extractPdf(buf, warnings) {
-  const { pageCount: count, texts, failed, read, timedOut, sizes, drawing } = await runPdfReader(buf);
+  const { pageCount: count, texts, failed, read, timedOut, sizes, drawing } = await readPdf(buf);
   if (failed.length) {
     if (failed.length >= read) throw userError('None of this PDF’s pages could be read — it may be damaged. Open it, save or print a fresh copy as PDF, and upload that.');
     warnings.push(`${failed.length === 1 ? 'Page' : 'Pages'} ${listPages(failed)} could not be read.`);
@@ -1734,6 +1812,7 @@ const _deps = {
   unpdfModule: null,
   pdfReadMs: PDF_READ_MS,
   pdfMemoryBytes: PDF_MEMORY_BYTES,
+  pdfRetryWaitMs: PDF_RETRY_WAIT_MS,
 };
 
 module.exports = {

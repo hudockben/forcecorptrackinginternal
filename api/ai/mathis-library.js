@@ -60,10 +60,12 @@
  *                            when that is clear. Safe to call twice.
  *   POST   { action: 'plan_merge', id }
  *                            → { document }: the sets split from one upload
- *                            back into one, for a login who can change them all.
+ *                            back into one, for a login who can change them all
+ *                            (a set it cannot read is left out, as if gone).
  *   GET    ?id=N&sheets=1    → { sheets: [{ seq, page, number, title,
  *                            revision, revisionDate, project, words,
- *                            sizeBytes, scan, textOnly, problem }] }
+ *                            sizeBytes, scan, textOnly, problem, name }] }
+ *                            (name: the file the sheet came from)
  *
  *   POST   { action: 'folder_create', name, parentId, visibility, division, minLevel }
  *                            → 201 { folder }

@@ -458,6 +458,10 @@
             : 'The library could not be reached just now. Please try again.');
         var err = new Error(msg);
         err.status = r.status;
+        // The endpoint's own sentence (its JSON), not a page from whatever
+        // stands in front of it: the plan uploader tries the endpoint's 429
+        // (too many unfinished uploads) only once.
+        if (j && typeof j.error === 'string' && j.error) err.endpoint = true;
         // A machine-readable word beside the sentence, where the endpoint
         // sends one (a plan sheet being checked: 'checking').
         if (j && typeof j.code === 'string') err.code = j.code;
@@ -927,15 +931,16 @@
          * are here (and the listing's limits.plans.canAdd says this login
          * may): an older cached copy has none.
          *   uploadPlanSet(files, filing, opts) → Promise<{ sets, split, id,
-         *     resumed, skipped, sheets }>; filing { visibility, division,
-         *     minLevel, folderId, title?, note? }; opts { onProgress(p),
-         *     signal }, p = { phase: 'reading' | 'splitting' | 'hashing' |
-         *     'uploading' | 'finishing', sheet, sheets, bytesSent,
-         *     bytesTotal, message }. Picking the same files again after a
-         *     failure carries on where it stopped.
+         *     resumed, skipped, nested, repeated, sheets }>; filing
+         *     { visibility, division, minLevel, folderId, title?, note? };
+         *     opts { onProgress(p), signal }, p = { phase: 'reading' |
+         *     'splitting' | 'hashing' | 'uploading' | 'finishing', sheet,
+         *     sheets, bytesSent, bytesTotal, message, waiting }. Picking the
+         *     same files again after a failure carries on where it stopped.
          *   planSheets(id) → Promise<[{ seq, page, number, title, revision,
          *     revisionDate, project, words, sizeBytes, scan, textOnly,
-         *     problem }]>.
+         *     problem, name? }]> (name: the file the sheet came from, where
+         *     the server sends it).
          *   planMerge(id) → Promise<document>: the sets split from one
          *     upload, back into one (any one of them names the group). */
         uploadPlanSet: function (files, filing, opts) { return planUpload(files, filing, opts); },

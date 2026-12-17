@@ -10,12 +10,14 @@
  *     zip at once); stored and deflated entries, deflated through
  *     DecompressionStream('deflate-raw'), each checked against its size and
  *     CRC; zip64, encrypted and spanned zips are refused in a sentence, and
- *     entries that are not PDFs are skipped and listed;
+ *     entries that are not PDFs are skipped and listed (whether an entry is
+ *     a PDF is told by its first bytes, not its name; a zip inside the zip
+ *     and a name the zip holds twice are each named apart);
  *   - several PDFs at once;
  *   - a multi-page PDF, split into one-page PDFs by pdf-lib (vendor/
  *     pdf-lib.min.js, MIT), which is loaded only for a PDF that may have more
  *     than one page. pdf-lib holds the whole file in memory, hence the page's
- *     "use a desktop or laptop" note. A locked (encrypted) PDF asks for a
+ *     "use a desktop or laptop" note. An encrypted PDF asks for a
  *     Print to PDF copy; a page that comes out over the sheet limit stops it.
  *
  * Order: the natural sort of the names ("Page_2" before "Page_10"), then page
@@ -25,8 +27,10 @@
  * with backoff on a dropped connection, 5xx and 429, a sheet the server says
  * did not arrive intact (422) sent again once, a part the server says it is
  * still checking that sheet for (409, code 'checking') sent again until the
- * check is done, and plan_finish, which Stop does not interrupt (the server
- * files the sheets once it has it, whatever the page does).
+ * check is done (said in the progress while it waits), and plan_finish,
+ * which Stop does not interrupt (the server files the sheets once it has it,
+ * whatever the page does). The library's own 429 (this login holds too many
+ * unfinished uploads) is not tried again: waiting does not clear it.
  *
  * Resume: nothing is taken back on a failure. Picking the same files again
  * sends the same sheets (pdf-lib's split is byte-for-byte repeatable), and
@@ -57,7 +61,12 @@
   const CARRY_ON = 'Pick the same files again to carry on — the sheets already sent are kept for a day.';
   // After plan_finish was sent and no answer came back, the server may have
   // filed the sheets all the same: picking them again would file them twice.
-  const MAYBE_FILED = 'It may already be filed: check the list before adding it again. If it says \u201cUpload not finished\u201d, pick the same files again to carry on.';
+  // So the sentence never opens with "try again".
+  const MAYBE_FILED = 'They may already be filed: check the list before adding them again (if it could not be read, press Try again there). ' +
+    'If it says \u201cUpload not finished\u201d, pick the same files again to carry on.';
+  // This login already holds as many unfinished uploads as it may (the
+  // library's 429): they are listed, and can be deleted.
+  const OPEN_UPLOADS = 'uploads still unfinished. Delete the ones marked \u201cUpload not finished\u201d in the library (or wait a day for them to clear), then add the set again.';
 
   function fail(message, extra) {
     const e = new Error(message);
@@ -172,6 +181,7 @@
     try { latin = new TextDecoder('windows-1252'); } catch (e) { latin = utf8; }
     const entries = [];
     const seen = new Set();
+    const repeated = [];       // names the zip holds more than once (each said once)
     let p = 0;
     for (let n = 0; n < count; n++) {
       if (p + 46 > cd.length || cv.getUint32(p, true) !== 0x02014b50) throw zipDamaged(name);
@@ -191,14 +201,50 @@
         throw fail(q(name) + ' is a zip64 zip (the format for very large zips), which can\u2019t be unpacked here. ' +
           'Unzip it on your computer and pick the PDF files themselves.', { code: 'zip64' });
       }
-      // The first of two entries with one name wins, as on the server.
+      // The first of two entries with one name wins, as on the server; the
+      // others are named in the line after it (a folder's own entry aside).
       if (!seen.has(ename)) {
         seen.add(ename);
         entries.push({ name: ename, flags, method, crc, compSize, size: usize, localOff });
+      } else if (!/\/$/.test(ename) && !repeated.includes(ename)) {
+        repeated.push(ename);
       }
       p += 46 + nameLen + extraLen + commentLen;
     }
-    return entries;
+    return { entries, repeated };
+  }
+  // The first bytes of an entry (up to n), to tell a PDF or a zip by what it
+  // holds rather than by its name: a stored entry's slice, or a deflated
+  // one's first output, the rest never unpacked. Empty when it can't be read.
+  async function zipEntryHead(file, e, n) {
+    try {
+      if (e.flags & 0x1) return new Uint8Array(0);
+      const lh = await bytesOf(file.slice(e.localOff, e.localOff + 30));
+      const lv = new DataView(lh.buffer, lh.byteOffset, lh.byteLength);
+      if (lh.length < 30 || lv.getUint32(0, true) !== 0x04034b50) return new Uint8Array(0);
+      const start = e.localOff + 30 + lv.getUint16(26, true) + lv.getUint16(28, true);
+      if (e.method === 0) return await bytesOf(file.slice(start, start + Math.min(n, e.compSize)));
+      if (e.method !== 8) return new Uint8Array(0);
+      const reader = file.slice(start, start + e.compSize).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+      const chunks = [];
+      let total = 0;
+      try {
+        while (total < n) {
+          const r = await reader.read();
+          if (r.done) break;
+          chunks.push(r.value);
+          total += r.value.length;
+        }
+      } finally {
+        try { reader.cancel(); } catch (x) { /* already closed */ }
+      }
+      const out = new Uint8Array(Math.min(total, n));
+      let o = 0;
+      for (const c of chunks) { if (o >= out.length) break; out.set(c.subarray(0, out.length - o), o); o += c.length; }
+      return out;
+    } catch (err) {
+      return new Uint8Array(0);
+    }
   }
   async function zipEntryBytes(file, e) {
     const lh = await bytesOf(file.slice(e.localOff, e.localOff + 30));
@@ -335,7 +381,9 @@
     }
     return pdfLibP;
   }
-  const lockedPdf = name => fail(q(name) + ' is locked (encrypted), so it can\u2019t be split into sheets here. ' +
+  // Encrypted: often only "editing restricted" (it opens without a
+  // password), which is still more than the split here can undo.
+  const lockedPdf = name => fail(q(name) + ' is encrypted (password-protected, or restricted from editing), so the browser can\u2019t split it into sheets. ' +
     'Open it, print it to a new PDF (Print, then Save as PDF or Microsoft Print to PDF), and add that copy.', { code: 'encrypted' });
 
   // One PDF → its sheets: itself when it has one page, else one one-page PDF
@@ -381,25 +429,37 @@
   }
 
   // ── What was picked → sheets ──────────────────────────────────────────────
-  // Resolves with { sheets: [{ name, blob, size }], skipped: [names] }.
+  // Resolves with { sheets: [{ name, blob, size }], skipped: [names],
+  // nested: [names of zips inside a zip], repeated: [names a zip held twice] }.
   async function collect(files, lim, say) {
     const list = Array.prototype.slice.call(files || []).filter(Boolean);
     if (!list.length) throw fail('Choose a zip of sheets or the PDF files to add.');
     const sources = [];      // { name, bytes() }: every PDF, from a zip or picked
     const skipped = [];
+    const nested = [];
+    const repeated = [];
     let order = 0;
     for (const file of list) {
       const fname = String(file.name || 'file');
       say({ phase: 'reading', message: 'Reading ' + q(fname) + '\u2026' });
       const head = await bytesOf(file.slice(0, 1024));
       if (isZip(head) || (/\.zip$/i.test(fname) && !isPdf(head))) {
-        const entries = await readZip(file);
-        for (const e of entries) {
+        const zip = await readZip(file);
+        zip.repeated.forEach(n => { if (!repeated.includes(n)) repeated.push(n); });
+        for (const e of zip.entries) {
           const base = e.name.split('/').pop();
           // Folders, and the Mac's own extras (__MACOSX/, ._name): not the
           // person's files, so not listed either.
           if (!base || /\/$/.test(e.name) || /(^|\/)__MACOSX\//.test(e.name) || /^\._/.test(base) || base === '.DS_Store' || base === 'Thumbs.db') continue;
-          if (!/\.pdf$/i.test(base)) { skipped.push(e.name); continue; }
+          // A PDF is told by its first bytes (a sheet saved without ".pdf"
+          // is still a sheet); a zip inside the zip is named apart, since its
+          // sheets are not unpacked here (by its name: a .docx or .xlsx is a
+          // zip inside too, and is simply not a PDF). A zip is never a PDF,
+          // even when a PDF stored in it shows "%PDF-" within its first bytes.
+          if (!/\.pdf$/i.test(base)) {
+            const eh = e.size > 0 ? await zipEntryHead(file, e, 1024) : new Uint8Array(0);
+            if (isZip(eh) || !isPdf(eh)) { (/\.zip$/i.test(base) ? nested : skipped).push(e.name); continue; }
+          }
           if (e.flags & 0x1) {
             throw fail(q(fname) + ' is password-protected. Unzip it on your computer and pick the PDF files themselves.', { code: 'zip_encrypted' });
           }
@@ -443,13 +503,23 @@
           'Split it into smaller sets and add each.', { code: 'too_many' });
       }
     }
-    return { sheets, skipped };
+    return { sheets, skipped, nested, repeated };
   }
 
-  function checkLimits(sheets, skipped, lim) {
+  // "a.zip", "a.zip and b.zip", "a.zip, b.zip and 3 more".
+  function someNames(names, most) {
+    const shown = names.slice(0, most || 5).map(q);
+    const more = names.length - shown.length;
+    if (more > 0) return shown.join(', ') + ' and ' + more + ' more';
+    return shown.length > 1 ? shown.slice(0, -1).join(', ') + ' and ' + shown[shown.length - 1] : (shown[0] || '');
+  }
+  function checkLimits(sheets, skipped, lim, nested) {
     if (!sheets.length) {
+      const inner = nested && nested.length
+        ? ' ' + someNames(nested) + (nested.length === 1 ? ' is a zip' : ' are zips') + ' inside the zip: unzip ' + (nested.length === 1 ? 'it' : 'them') + ' and add the sheets.'
+        : '';
       throw fail('No PDF sheets were found in what you picked' + (skipped.length ? ' (' + skipped.slice(0, 5).join(', ') +
-        (skipped.length > 5 ? ' and ' + (skipped.length - 5) + ' more' : '') + ' are not PDFs)' : '') + '.', { code: 'none' });
+        (skipped.length > 5 ? ' and ' + (skipped.length - 5) + ' more' : '') + ' are not PDFs)' : '') + '.' + inner, { code: 'none' });
     }
     if (sheets.length > lim.maxSheets) {
       throw fail('That comes to ' + plural(sheets.length, 'sheet') + ', more than a plan set can hold (' + lim.maxSheets + '). ' +
@@ -472,7 +542,11 @@
   }
 
   // ── Sending ───────────────────────────────────────────────────────────────
-  const retryable = err => !err || err.status === 0 || err.status === 429 || err.status >= 500 || err.status == null;
+  // The library's own 429 (its sentence in JSON: this login holds too many
+  // unfinished uploads) is not cleared by waiting, so it is not tried again;
+  // a bare 429 from the platform in front of it is.
+  const openLimit = err => Boolean(err) && (err.code === 'open_uploads' || (err.status === 429 && err.endpoint === true));
+  const retryable = err => !err || err.status === 0 || (err.status === 429 && !openLimit(err)) || err.status >= 500 || err.status == null;
   function sleep(ms, signal) {
     return new Promise((resolve, reject) => {
       const t = setTimeout(done, ms);
@@ -488,7 +562,9 @@
   /**
    * upload(files, filing, opts, deps) → Promise<{ id, sets, split, resumed, skipped, sheets }>
    *   filing: { visibility, division, minLevel, folderId, title?, note? }
-   *   opts:   { onProgress(p), signal }, p = { phase, sheet, sheets, bytesSent, bytesTotal, message }
+   *   opts:   { onProgress(p), signal }, p = { phase, sheet, sheets, bytesSent, bytesTotal, message,
+   *             waiting: the sheet the server is still checking while a part waits for it, else null }
+   *   → also { nested: [zips inside a zip], repeated: [names a zip held twice] } beside skipped
    *   deps:   { request(method, qs, payload, signal) → Promise<json> (mathis.js's libFetch:
    *             rejects with an Error carrying the endpoint's sentence and .status, 0 when
    *             the connection failed), limits: the listing's limits.plans }
@@ -506,12 +582,14 @@
       maxSheetBytes: Number(L.maxSheetBytes) > 0 ? Number(L.maxSheetBytes) : DEFAULTS.maxSheetBytes,
       maxSetBytes: Number(L.maxSetBytes) > 0 ? Number(L.maxSetBytes) : DEFAULTS.maxSetBytes,
     };
-    const state = { phase: 'reading', sheet: 0, sheets: 0, bytesSent: 0, bytesTotal: 0, message: '' };
+    const state = { phase: 'reading', sheet: 0, sheets: 0, bytesSent: 0, bytesTotal: 0, message: '', waiting: null };
+    // Every step says whether a part is waiting on the server's check; one
+    // that does not say so is not.
     const say = patch => {
-      Object.assign(state, patch || {});
+      Object.assign(state, { waiting: null }, patch || {});
       if (typeof opts.onProgress === 'function') {
         try { opts.onProgress({ phase: state.phase, sheet: state.sheet, sheets: state.sheets, bytesSent: state.bytesSent,
-          bytesTotal: state.bytesTotal, message: state.message }); } catch (e) { /* the page's own trouble */ }
+          bytesTotal: state.bytesTotal, message: state.message, waiting: state.waiting }); } catch (e) { /* the page's own trouble */ }
       }
     };
     let started = false;
@@ -534,7 +612,7 @@
       const got = await collect(files, lim, p => { checkStop(); say(p); });
       checkStop();
       const sheets = got.sheets;
-      const total = checkLimits(sheets, got.skipped, lim);
+      const total = checkLimits(sheets, got.skipped, lim, got.nested);
       say({ sheets: sheets.length, bytesTotal: total });
 
       // 2. A fingerprint per sheet.
@@ -575,6 +653,10 @@
       try { st = await call('POST', '', start); }
       catch (err) {
         if (err && err.aborted) throw err;
+        if (openLimit(err)) {
+          const n = /(\d+) uploads still unfinished/.exec(String(err.message || ''));
+          throw fail('You have ' + (n ? n[1] : 'too many') + ' ' + OPEN_UPLOADS, { status: err.status, code: 'open_uploads' });
+        }
         throw fail((err && err.message) || 'The library did not accept the plan set.', { status: err && err.status });
       }
       const id = st && st.id;
@@ -604,6 +686,8 @@
       // part sent again; or a sheet picked again while its check runs): the
       // part goes again every checkingDelayMs until the check is done, for
       // up to checkingWaitMs.
+      // While it waits, the progress says so (waiting: that sheet), so a
+      // minute of nothing moving never looks like a hung upload.
       async function sendPart(s, k, data) {
         const t0 = Date.now();
         for (;;) {
@@ -615,6 +699,8 @@
               throw fail('Sheet ' + s.seq + ' is still being read on the server. Pick the same files again in a few minutes to carry on \u2014 the sheets already sent are kept for a day.',
                 { status: 409, code: 'checking' });
             }
+            say({ phase: 'uploading', sheet: Math.min(sheets.length, done + 1), bytesSent: sent, waiting: s.seq,
+              message: 'Sheet ' + s.seq + ' is still being read on the server \u2014 waiting for it\u2026' });
             try { await sleep(config.checkingDelayMs, signal); } catch (e) { throw stoppedError(); }
           }
         }
@@ -648,7 +734,10 @@
       }
       const queue = todo.slice();
       const workers = [];
-      for (let w = 0; w < Math.min(config.parallel, queue.length); w++) {
+      // Counted once: each worker takes its first sheet off the queue as it
+      // starts, so a bound read from the queue each time would start fewer.
+      const nWorkers = Math.min(config.parallel, queue.length);
+      for (let w = 0; w < nWorkers; w++) {
         workers.push((async () => {
           while (!stop && queue.length) {
             const s = queue.shift();
@@ -679,11 +768,19 @@
       let fin;
       try { fin = await call('POST', '', { action: 'plan_finish', id }, false); }
       catch (err) {
-        throw fail(((err && err.message) || 'The plan set could not be filed.') + (retryable(err) ? ' ' + MAYBE_FILED : ''), { status: err && err.status, id });
+        // No answer (or the server's trouble): it may have filed them. The
+        // fetch's own "check your connection and try again" is left out,
+        // since adding them again is what would file them twice.
+        if (retryable(err)) {
+          throw fail((err && err.status === 0 ? 'The connection dropped while the sheets were being filed.'
+            : 'The library ran into trouble while the sheets were being filed.') + ' ' + MAYBE_FILED, { status: err && err.status, id, maybeFiled: true });
+        }
+        throw fail((err && err.message) || 'The plan set could not be filed.', { status: err && err.status, id });
       }
-      if (!fin || !Array.isArray(fin.sets) || !fin.sets.length) throw fail('The sheets arrived, but the library did not say how it filed them. ' + MAYBE_FILED, { id });
+      if (!fin || !Array.isArray(fin.sets) || !fin.sets.length) throw fail('The sheets arrived, but the library did not say how it filed them. ' + MAYBE_FILED, { id, maybeFiled: true });
       say({ phase: 'finishing', message: fin.split ? 'Filed as ' + fin.sets.length + ' plan sets' : 'Filed' });
-      return { id, sets: fin.sets, split: fin.split === true, resumed, skipped: got.skipped, sheets: sheets.length };
+      return { id, sets: fin.sets, split: fin.split === true, resumed, skipped: got.skipped, nested: got.nested,
+        repeated: got.repeated, sheets: sheets.length };
     } catch (err) {
       if (signal && signal.aborted && !finishSent && !(err && err.aborted)) throw stoppedError();
       throw err;

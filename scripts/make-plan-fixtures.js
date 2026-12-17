@@ -160,6 +160,20 @@ function drawSheet(doc, fonts, o) {
       line(gx, H * 0.2, gx + 30 * k, H * 0.75, 0.5);
     }
     line(m + 80 * k, H * 0.2, tb - 80 * k, H * 0.2); line(m + 80 * k, H * 0.75, tb - 80 * k, H * 0.75);
+    // A hatched area (a paved surface): short slanted strokes, as a real
+    // sheet paints thousands of, so the sheet reads as a drawing by its
+    // counts (doc-text's DRAWING_MIN_STROKES) as a real one does.
+    const hatch = o.hatch == null ? 1200 : o.hatch;
+    if (hatch > 0) {
+      const ops = [pushGraphicsState(), setLineWidth(0.3)];
+      const cols = 60, step = 7 * k, hx = m + 120 * k, hy = H * 0.3;
+      for (let i = 0; i < hatch; i++) {
+        const x = hx + (i % cols) * step, y = hy + Math.floor(i / cols) * step;
+        ops.push(moveTo(x, y), lineTo(x + 5 * k, y + 5 * k));
+      }
+      ops.push(stroke(), popGraphicsState());
+      page.pushOperators(...ops);
+    }
   }
   const nx = m + 60 * k;
   let ny = H - m - 60 * k;

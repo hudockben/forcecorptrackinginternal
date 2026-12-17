@@ -1152,12 +1152,12 @@ async function dbSection() {
         .split(';').map(s => s.trim()).filter(Boolean);
       const all = [...statementsIn('auth-schema.sql'), ...statementsIn('neon-schema.sql')];
       const mine = all.filter(s => /mathis_library_|mathis_plan_/.test(s));
-      // 7 for the documents, 7 for plan sets (three tables, four indexes:
+      // 7 for the documents, 8 for plan sets (four tables, four indexes:
       // scripts/test-mathis-plans-sql.js), then 4 for folders (the folders
       // table, its index, the documents' folder_id, its index):
       // scripts/test-mathis-library-folders.js.
-      assert('the library section: 18 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
-        mine.length === 18 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 19
+      assert('the library section: 19 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
+        mine.length === 19 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 20
           && all.slice(all.indexOf(mine[0])).every(s => mine.includes(s)), mine.map(s => s.slice(0, 45)).join(' | '));
       assert('…and it survives the semicolon splitter: no DO block, no $$, no comment inside a statement, no DROP',
         mine.every(s => !/\$\$/.test(s) && !/--/.test(s) && !/^\s*DO\b/i.test(s) && !/\bDROP\b/i.test(s)));

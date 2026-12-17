@@ -55,7 +55,10 @@ const FINISH_WAIT_MS   = 90000;            // how long a second finish waits for
 const FINISH_POLL_MS   = 1500;
 const CHECK_STALE      = '5 minutes';      // a sheet's check claimed this long ago and never finished is taken over
 const READ_QUEUE_MS    = 120000;           // a sheet that waited longer than this for its turn to be read gives way (503, sent again)
-const READ_RETRY_WAIT_MS = 30000;          // after a stop for memory, how long the read waits for other readers to finish
+const PUT_BUDGET_MS    = 270000;           // a sheet's PUT, from its start (the function has 300 s): its read fits inside
+const READ_MIN_MS      = 15000;            // a read is started only with at least this much of the PUT's time left
+const TEXT_BATCH_BYTES = 2 * 1048576;      // sheets' text layers read back at most about this much at a time
+const MERGE_STAGE_AGE  = '15 minutes';     // a merge's staged chunks this old were left by a request that died
 const FINISHING        = 'This plan set is being finished just now. Try again in a minute.';
 const CHECKING         = 'checking';       // the machine-readable code of "being checked just now" (the page waits and sends again)
 const READ_BUSY        = 'The library is busy reading other sheets just now. Please try again.';
@@ -70,11 +73,17 @@ const MAYBE_SEVERAL = 'This upload may hold more than one project; it was kept a
 
 const PLAN_KIND = lib.PLAN_KIND;
 
-/** Seams for the tests: the clock between finish polls, and the read queue's limits. */
+/**
+ * Seams for the tests: the clock between finish polls, the read queue's
+ * limit, a PUT's time, and the batches text is read back and merge chunks
+ * are written in.
+ */
 const _deps = {
   sleep: ms => new Promise(r => setTimeout(r, ms)),
   readQueueMs: READ_QUEUE_MS,
-  readRetryWaitMs: READ_RETRY_WAIT_MS,
+  putBudgetMs: PUT_BUDGET_MS,
+  textBatchBytes: TEXT_BATCH_BYTES,
+  mergeBatchChunks: P.CHUNK_BATCH,
 };
 
 // ── Small helpers ─────────────────────────────────────────────────────────
@@ -284,28 +293,21 @@ async function planStart(c, authz, body) {
 // ── Parts, the check and the first pass ───────────────────────────────────
 
 /**
- * One sheet's page read by the PDF reader (./doc-text.js extractLayout). The
- * readers running in one process share one memory allowance, and past it the
- * biggest is stopped (err.memory): when that happens the read is tried once
- * more, after the other readers in this process (an ordinary upload's) are
- * done or READ_RETRY_WAIT_MS has passed. A sheet stopped twice throws
- * SHEET_MEMORY — never "split it into smaller files", which a one-page sheet
- * cannot be.
+ * One sheet's page read by the PDF reader (./doc-text.js extractLayout), in
+ * at most `timeMs`. The readers running in one process share one memory
+ * allowance, and past it the biggest is stopped (err.memory). doc-text.js
+ * itself reads a sheet stopped beside other readers once more, alone; what
+ * reaches here is either stopped beside others still (err.shared: the server
+ * is busy, so 503 and the page sends the part again — the sheet was not too
+ * big) or stopped reading alone, which throws SHEET_MEMORY — never "split it
+ * into smaller files", which a one-page sheet cannot be.
  */
-async function readSheetPage(buf) {
+async function readSheetPage(buf, timeMs) {
   const dt = lib._deps.docText();
-  const read = () => dt.extractLayout(buf, { maxPages: 1, timeMs: FIRST_PASS_MS });
   try {
-    return await read();
+    return await dt.extractLayout(buf, { maxPages: 1, timeMs });
   } catch (err) {
-    if (!(err && err.memory)) throw err;
-  }
-  const others = () => (dt._internal && dt._internal.pdfReaders ? dt._internal.pdfReaders.size : 0);
-  const t0 = Date.now();
-  while (others() > 0 && Date.now() - t0 < _deps.readRetryWaitMs) await _deps.sleep(250);
-  try {
-    return await read();
-  } catch (err) {
+    if (err && err.memory && err.shared) throw new LibraryError(503, READ_BUSY);
     if (err && err.memory) throw Object.assign(new Error(SHEET_MEMORY), { userFacing: true });
     throw err;
   }
@@ -313,10 +315,12 @@ async function readSheetPage(buf) {
 
 /**
  * The free first pass over one sheet's bytes: its size, its text layer (with
- * contacts removed, at most SHEET_TEXT_MAX characters) and its title block.
- * Never throws: a sheet that will not read comes back with a plain problem.
+ * contacts removed, at most SHEET_TEXT_MAX characters) and its title block,
+ * the read given at most `timeMs`. A sheet that will not read comes back with
+ * a plain problem; it throws only the 503 of a server too busy to read it
+ * now (the page sends the part again).
  */
-async function firstPass(buf) {
+async function firstPass(buf, timeMs = FIRST_PASS_MS) {
   const t0 = Date.now();
   const out = {
     width: null, height: null, rotation: null, pageCount: null, text: null, words: 0, cut: false,
@@ -327,7 +331,7 @@ async function firstPass(buf) {
       out.problem = 'This sheet is not a PDF, so nothing on it was read.';
       return out;
     }
-    const r = await readSheetPage(buf);
+    const r = await readSheetPage(buf, timeMs);
     const pg = r && Array.isArray(r.pages) ? r.pages[0] : null;
     out.pageCount = Number.isSafeInteger(r && r.pageCount) ? r.pageCount : null;
     if (!pg || pg.failed) {
@@ -338,7 +342,16 @@ async function firstPass(buf) {
     out.height = pg.height;
     out.rotation = pg.rotate || 0;
     const layer = sheets.textLayer(pg);
-    const scrubbed = sheets.scrubContacts(layer.text);
+    // Only what can be kept is scrubbed: whole lines up to the first line
+    // end past SHEET_TEXT_MAX (a line is at most 2,000 characters), so no
+    // contact is cut in two before the scrub sees it — and a crafted sheet's
+    // 700,000 characters are never run through it in this process.
+    let raw = layer.text;
+    if (raw.length > SHEET_TEXT_MAX) {
+      const end = raw.indexOf('\n', SHEET_TEXT_MAX);
+      if (end >= 0) { raw = raw.slice(0, end); out.cut = true; }
+    }
+    const scrubbed = sheets.scrubContacts(raw);
     let text = scrubbed.text;
     if (text.length > SHEET_TEXT_MAX) {
       text = text.slice(0, SHEET_TEXT_MAX).replace(/[\ud800-\udbff]$/, '');
@@ -358,6 +371,7 @@ async function firstPass(buf) {
       out.problem = `This sheet's file has ${out.pageCount} pages; only the first was read.`;
     }
   } catch (err) {
+    if (err instanceof LibraryError) throw err;
     out.problem = P.readError(err);
   } finally {
     out.ms = Date.now() - t0;
@@ -371,20 +385,35 @@ async function firstPass(buf) {
  * PDF_MEMORY_BYTES): the page sends three sheets at once, and requests can
  * share an instance, so three reads at once had the biggest stopped and good
  * sheets stored unread. Queued, a sheet waits for the one before it; one
- * that waited past READ_QUEUE_MS gives way instead (503, which the page sends
- * again), so a request never runs out of time behind a long queue: at worst
- * 120 s waiting + a 60 s read + 30 s for other readers + a 60 s second read,
- * inside the function's 300 s.
+ * that has waited READ_QUEUE_MS gives way then (503, which the page sends
+ * again) — on its own clock, not when its turn finally comes — and sooner if
+ * waiting longer would leave its request too little time for a whole read
+ * (`deadline`, the PUT's own end). The read is given what is left of the
+ * PUT's time, FIRST_PASS_MS at most, retries for memory included, so a PUT
+ * ends inside the function's 300 s: at worst 120 s waiting + a 60 s read.
  */
 let firstPassTail = Promise.resolve();
-function queuedFirstPass(buf) {
-  const queued = Date.now();
+function queuedFirstPass(buf, deadline = Date.now() + _deps.putBudgetMs) {
+  let started = false, gaveUp = false, timer = null;
   const mine = firstPassTail.then(() => {
-    if (Date.now() - queued > _deps.readQueueMs) throw new LibraryError(503, READ_BUSY);
-    return firstPass(buf);
+    if (gaveUp) return null;
+    started = true;
+    clearTimeout(timer);
+    const timeMs = Math.min(FIRST_PASS_MS, deadline - Date.now());
+    if (timeMs < READ_MIN_MS) throw new LibraryError(503, READ_BUSY);
+    return firstPass(buf, timeMs);
   });
   firstPassTail = mine.then(() => {}, () => {});
-  return mine;
+  const waitMs = Math.max(0, Math.min(_deps.readQueueMs, deadline - Date.now() - FIRST_PASS_MS));
+  const giveUp = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      if (started) return;
+      gaveUp = true;
+      reject(new LibraryError(503, READ_BUSY));
+    }, waitMs);
+  });
+  giveUp.catch(() => {});
+  return Promise.race([mine, giveUp]);
 }
 
 /**
@@ -394,6 +423,7 @@ function queuedFirstPass(buf) {
  * pass runs. → { ok, sheet, part, sheetDone, sheetsDone, sheetCount }.
  */
 async function putSheetPart(c, authz, id, sheet, part, data) {
+  const deadline = Date.now() + _deps.putBudgetMs;
   const s = P.requireScope(authz);
   const sql = sqlOf(c);
   const docId = P.toId(id);
@@ -460,7 +490,7 @@ async function putSheetPart(c, authz, id, sheet, part, data) {
     throw new LibraryError(409, 'This upload has already been finished.');
   }
 
-  const sheetDone = await checkSheet(sql, s, docId, sh);
+  const sheetDone = await checkSheet(sql, s, docId, sh, deadline);
   const done = await sql`SELECT count(*) FILTER (WHERE status = 'stored')::int AS done, count(*)::int AS n
     FROM mathis_plan_sheets WHERE doc_id = ${docId} AND company_code = ${s.companyCode}`;
   return {
@@ -474,7 +504,7 @@ async function putSheetPart(c, authz, id, sheet, part, data) {
  * run the first pass. → whether the sheet is stored. Throws the 422 when the
  * bytes do not match (its parts are cleared, so it is simply sent again).
  */
-async function checkSheet(sql, s, docId, sh) {
+async function checkSheet(sql, s, docId, sh, deadline) {
   const count = Number(sh.part_count);
   const info = await sql`SELECT count(*)::int AS n, coalesce(sum(octet_length(bytes)), 0)::bigint AS bytes
     FROM mathis_plan_sheet_parts WHERE sheet_id = ${sh.id} AND company_code = ${s.companyCode}`;
@@ -490,7 +520,7 @@ async function checkSheet(sql, s, docId, sh) {
     return Boolean(now && now.status === 'stored');
   }
   try {
-    return await checkClaimed(sql, s, sh, tok);
+    return await checkClaimed(sql, s, sh, tok, deadline);
   } catch (err) {
     // Whatever went wrong (the database out of reach for a moment, the
     // function stopped), the sheet must not stay claimed: back to
@@ -504,7 +534,7 @@ async function checkSheet(sql, s, docId, sh) {
 }
 
 /** The claimed sheet's bytes checked and its first pass stored. → whether it is stored; throws the 422. */
-async function checkClaimed(sql, s, sh, tok) {
+async function checkClaimed(sql, s, sh, tok, deadline) {
   const count = Number(sh.part_count);
   const size = Number(sh.size_bytes);
   const pieces = [];
@@ -517,13 +547,26 @@ async function checkClaimed(sql, s, sh, tok) {
   const buf = Buffer.concat(pieces);
   const sha = crypto.createHash('sha256').update(buf).digest('hex');
   if (!pieces.length || buf.length !== size || sha !== String(sh.sha256).toLowerCase()) {
-    await sql`DELETE FROM mathis_plan_sheet_parts WHERE sheet_id = ${sh.id} AND company_code = ${s.companyCode}`;
-    await sql`UPDATE mathis_plan_sheets SET status = 'uploading', claim_token = NULL, claimed_at = NULL, updated_at = NOW()
-      WHERE id = ${sh.id} AND company_code = ${s.companyCode} AND claim_token = ${tok}`;
+    // Cleared only while the claim is still this request's, in one statement:
+    // a claim taken over meanwhile (it went stale while this read) belongs to
+    // a newer check, reading parts that may have been sent again since.
+    const mine = await sql`WITH mine AS (
+        UPDATE mathis_plan_sheets SET status = 'uploading', claim_token = NULL, claimed_at = NULL, updated_at = NOW()
+        WHERE id = ${sh.id} AND company_code = ${s.companyCode} AND claim_token = ${tok}
+        RETURNING id),
+      gone AS (
+        DELETE FROM mathis_plan_sheet_parts
+        WHERE sheet_id IN (SELECT id FROM mine) AND company_code = ${s.companyCode}
+        RETURNING 1)
+      SELECT (SELECT count(*) FROM mine)::int AS mine`;
+    if (!Number(mine[0] && mine[0].mine)) {
+      const now = (await sql`SELECT status FROM mathis_plan_sheets WHERE id = ${sh.id} AND company_code = ${s.companyCode}`)[0];
+      return Boolean(now && now.status === 'stored');
+    }
     throw new LibraryError(422, `Sheet ${Number(sh.seq)} didn't arrive intact. Send it again.`);
   }
 
-  const fp = await queuedFirstPass(buf);
+  const fp = await queuedFirstPass(buf, deadline);
   const b = fp.block || {};
   const stored = await sql`UPDATE mathis_plan_sheets SET
       status = 'stored', claim_token = NULL, claimed_at = NULL,
@@ -541,14 +584,36 @@ async function checkClaimed(sql, s, sh, tok) {
 
 // ── Finishing: group, split, chunks ───────────────────────────────────────
 
+// A sheet's row without its text layer (up to SHEET_TEXT_MAX characters
+// each, 200 sheets to a set): that is read only to make chunks, a batch at a
+// time (withTexts), so no answer from the database holds every sheet's text.
 const SHEET_COLS = F`sh.id, sh.doc_id, sh.seq, sh.source_name, sh.size_bytes, sh.status, sh.scan, sh.problem,
-  sh.text_layer, sh.text_cut, sh.text_words, sh.title_block, sh.sheet_number, sh.sheet_title, sh.project_title,
-  sh.revision, sh.revision_date`;
+  coalesce(octet_length(sh.text_layer), 0) AS text_bytes, sh.text_cut, sh.text_words, sh.title_block,
+  sh.sheet_number, sh.sheet_title, sh.project_title, sh.revision, sh.revision_date`;
 
 async function sheetsOf(sql, s, docIds) {
   return run(sql, F`SELECT ${SHEET_COLS} FROM mathis_plan_sheets sh
     WHERE sh.company_code = ${s.companyCode} AND sh.doc_id = ANY(${docIds}::bigint[])
     ORDER BY sh.seq`);
+}
+
+/** The rows (from sheetsOf) with their text layers, read about _deps.textBatchBytes at a time. → new rows, same order. */
+async function withTexts(sql, s, rows) {
+  const text = new Map();
+  const want = rows.filter(r => Number(r.text_bytes) > 0);
+  for (let i = 0; i < want.length;) {
+    const ids = [];
+    let bytes = 0;
+    while (i < want.length && (!ids.length || bytes + Number(want[i].text_bytes) <= _deps.textBatchBytes)) {
+      bytes += Number(want[i].text_bytes);
+      ids.push(Number(want[i].id));
+      i++;
+    }
+    const got = await sql`SELECT id, text_layer FROM mathis_plan_sheets
+      WHERE company_code = ${s.companyCode} AND id = ANY(${ids}::bigint[])`;
+    for (const g of got) text.set(Number(g.id), g.text_layer);
+  }
+  return rows.map(r => ({ ...r, text_layer: text.get(Number(r.id)) || null }));
 }
 
 /** How a sheet names itself in a header or the index. */
@@ -565,7 +630,7 @@ function indexLines(rows) {
     if (sh.revision) bits.push(`revision ${sh.revision}`);
     if (sh.revision_date) bits.push(`dated ${sh.revision_date}`);
     if (sh.scan) bits.push('scan, not read yet');
-    else if (sh.problem && !sh.text_layer) bits.push('text not read');
+    else if (sh.problem && !(sh.text_layer || Number(sh.text_bytes) > 0)) bits.push('text not read');
     return bits.join(', ');
   });
 }
@@ -833,7 +898,7 @@ async function finishClaimed(sql, s, doc, ps, tok) {
   }
   const made = [];
   for (const x of sets) {
-    const chunks = chunksFor(x.title, x.rows);
+    const chunks = chunksFor(x.title, await withTexts(sql, s, x.rows));
     await writeSetChunks(sql, s, x.id, chunks);
     made.push({ id: x.id, title: x.title, pages: x.rows.length, chars: chunks.reduce((n, ch) => n + ch.body.length, 0) });
   }
@@ -870,8 +935,10 @@ async function finishClaimed(sql, s, doc, ps, tok) {
 
 /**
  * The sets split from one upload, back into one (any of them names the
- * group). The login must be able to change every one, and none may have been
- * re-filed or moved since the split. → { document }.
+ * group). The login must be able to change every one it can read (one it
+ * cannot read is left out, untouched, as if gone), and none may have been
+ * re-filed or moved since the split. Titled as the upload was, if it was
+ * given a title, else from the merged sets' titles. → { document }.
  */
 async function planMerge(c, authz, id) {
   const s0 = P.requireScope(authz);
@@ -886,12 +953,17 @@ async function planMerge(c, authz, id) {
   if (!ps || ps.split_from == null) throw new LibraryError(409, 'This plan set was not split, so there is nothing to merge back.');
   const from = Number(ps.split_from);
 
-  const all = await run(sql, F`SELECT ${P.DOC_COLS}, ${P.DOC_CHAIN}, p.split_index, p.split_filing, p.stage
+  const split = await run(sql, F`SELECT ${P.DOC_COLS}, ${P.DOC_CHAIN}, p.split_index, p.split_filing, p.stage
     FROM mathis_plan_sets p
     JOIN mathis_library_docs d ON d.id = p.doc_id AND d.company_code = p.company_code
     WHERE p.company_code = ${s.companyCode} AND p.split_from = ${from}
     ORDER BY p.split_index, d.id`);
-  if (all.some(r => !(P.readableBy(s, r) && P.readableNow(s, r) && P.manageableBy(s, r)))) {
+  // A set this login cannot read is treated as not there (as the plan meta
+  // treats it): it is left out of the merge and kept as it is, so whether
+  // it exists changes nothing in the answer (nor does the statement below
+  // look at it).
+  const all = split.filter(r => P.readableBy(s, r) && P.readableNow(s, r));
+  if (all.some(r => !P.manageableBy(s, r))) {
     throw new LibraryError(403, 'You can merge these plan sets back only if you can change every one of them.');
   }
   if (all.length < 2) throw new LibraryError(409, 'The other sets split from this upload are gone, so there is nothing to merge back.');
@@ -910,19 +982,36 @@ async function planMerge(c, authz, id) {
   const targetId = Number(target.id);
   const others = all.slice(1).map(r => Number(r.id));
   const filing = parseJson(target.split_filing) || {};
-  const title = titleOf(filing.title) || titleOf(target.title) || DEFAULT_TITLE;
+  // The title the upload was given, or else the merged sets' own titles as
+  // they stand now (a set deleted or left out names nothing in it).
+  const own = [];
+  for (const r of all) { const t = titleOf(r.title); if (t && !own.includes(t)) own.push(t); }
+  const title = (filing.titleGiven && titleOf(filing.title)) || titleOf(own.join(' / ')) || DEFAULT_TITLE;
   const rows = await sheetsOf(sql, s, all.map(r => Number(r.id)));
-  const chunks = chunksFor(title, rows);
+  const chunks = chunksFor(title, await withTexts(sql, s, rows));
   const chars = chunks.reduce((n, ch) => n + ch.body.length, 0);
   const bytes = rows.reduce((n, r) => n + Number(r.size_bytes), 0);
   const result = { sets: [{ id: targetId, title, sheetCount: rows.length }], split: false };
   const pin = [];
   for (const r of all) for (const f of P.chainOf(s, r.folder_id)) if (!pin.includes(f)) pin.push(f);
 
-  // One statement: every set still as read (filing, folder, its chain), the
-  // sheets moved to the first, the others deleted, its chunks replaced.
+  // The merged chunks staged first, a batch at a time, under this merge's
+  // token (what a merge that died left behind is cleared on the way). Then
+  // one statement: every set still as read (filing, folder, its chain), the
+  // sheets moved to the first, the others deleted, its chunks replaced by the
+  // staged ones (every one of them, or nothing happens); the staged rows
+  // cleared either way.
+  const tok = token();
   let done;
   try {
+    await sql`DELETE FROM mathis_plan_merge_chunks WHERE doc_id = ${targetId} AND company_code = ${s.companyCode}
+      AND created_at < NOW() - ${MERGE_STAGE_AGE}::interval`;
+    for (let i = 0; i < chunks.length; i += _deps.mergeBatchChunks) {
+      const batch = chunks.slice(i, i + _deps.mergeBatchChunks);
+      await sql`INSERT INTO mathis_plan_merge_chunks (doc_id, company_code, merge_token, chunk_no, page, body)
+        SELECT ${targetId}, ${s.companyCode}, ${tok}, t.n, t.p, t.b
+        FROM unnest(${batch.map(x => x.chunkNo)}::int[], ${batch.map(x => x.page)}::int[], ${batch.map(x => x.body)}::text[]) AS t(n, p, b)`;
+    }
     done = await run(sql, F`WITH e AS (
         SELECT * FROM unnest(${all.map(r => Number(r.id))}::bigint[], ${all.map(r => r.visibility)}::text[],
                              ${all.map(r => r.division || null)}::text[], ${all.map(r => r.min_level)}::text[],
@@ -934,7 +1023,8 @@ async function planMerge(c, authz, id) {
                       WHERE d.company_code = ${s.companyCode} AND d.status = 'ready' AND p.split_from = ${from}
                         AND d.visibility = e.visibility AND d.division IS NOT DISTINCT FROM e.division
                         AND d.min_level = e.min_level AND d.folder_id IS NOT DISTINCT FROM e.folder_id) = ${all.length}
-                AND (SELECT count(*) FROM mathis_plan_sets p WHERE p.company_code = ${s.companyCode} AND p.split_from = ${from}) = ${all.length}
+                AND (SELECT count(*) FROM mathis_plan_merge_chunks t
+                      WHERE t.doc_id = ${targetId} AND t.company_code = ${s.companyCode} AND t.merge_token = ${tok}) = ${chunks.length}
                 AND ${P.pinned(s, pin)} AS go),
       mv AS (UPDATE mathis_plan_sheets sh SET doc_id = ${targetId}, updated_at = NOW()
              WHERE sh.company_code = ${s.companyCode} AND sh.doc_id = ANY(${others}::bigint[]) AND (SELECT go FROM ok)
@@ -944,10 +1034,14 @@ async function planMerge(c, authz, id) {
       deld AS (DELETE FROM mathis_library_docs d WHERE d.company_code = ${s.companyCode} AND d.id = ANY(${others}::bigint[])
                AND (SELECT go FROM ok) AND (SELECT count(*) FROM mv) >= 0 RETURNING d.id),
       ins AS (INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body)
-              SELECT ${targetId}, ${s.companyCode}, t.n, t.p, t.b
-              FROM unnest(${chunks.map(x => x.chunkNo)}::int[], ${chunks.map(x => x.page)}::int[], ${chunks.map(x => x.body)}::text[]) AS t(n, p, b)
-              WHERE (SELECT go FROM ok) AND (SELECT count(*) FROM delc) >= 0 AND (SELECT count(*) FROM deld) >= 0
+              SELECT ${targetId}, ${s.companyCode}, t.chunk_no, t.page, t.body
+              FROM mathis_plan_merge_chunks t
+              WHERE t.doc_id = ${targetId} AND t.company_code = ${s.companyCode} AND t.merge_token = ${tok}
+                AND (SELECT go FROM ok) AND (SELECT count(*) FROM delc) >= 0 AND (SELECT count(*) FROM deld) >= 0
               RETURNING 1),
+      dels AS (DELETE FROM mathis_plan_merge_chunks t
+               WHERE t.doc_id = ${targetId} AND t.company_code = ${s.companyCode} AND t.merge_token = ${tok}
+               RETURNING 1),
       ups AS (UPDATE mathis_plan_sets p SET split_from = NULL, split_index = NULL, split_filing = NULL,
                   sheet_count = ${rows.length}, total_bytes = ${bytes}, title_given = ${Boolean(filing.titleGiven)},
                   finish_result = ${JSON.stringify(result)}::jsonb, updated_at = NOW()
@@ -959,7 +1053,10 @@ async function planMerge(c, authz, id) {
         AND (SELECT count(*) FROM ins) = ${chunks.length} AND (SELECT count(*) FROM ups) = 1
       RETURNING d.id`);
   } catch (err) {
-    if (P.isConflictError(err)) throw new LibraryError(409, P.DOC_CHANGED);
+    await sql`DELETE FROM mathis_plan_merge_chunks WHERE doc_id = ${targetId} AND company_code = ${s.companyCode}
+      AND merge_token = ${tok}`.catch(() => {});
+    // Crossed with another write, or the set deleted while its chunks were staged.
+    if (P.isConflictError(err) || P.isForeignKeyError(err)) throw new LibraryError(409, P.DOC_CHANGED);
     throw err;
   }
   if (!done.length) throw new LibraryError(409, P.DOC_CHANGED);
@@ -996,6 +1093,10 @@ async function planSheets(c, authz, id) {
       scan: Boolean(r.scan),
       textOnly: true,
       problem: r.problem || (r.status === 'stored' ? null : 'This sheet has not arrived yet.'),
+      // The file the sheet came from, as the upload named it (the page shows
+      // it where no number or title was read: "Page 3" alone can't be found
+      // among 68 files).
+      name: r.source_name || null,
     })),
   };
 }

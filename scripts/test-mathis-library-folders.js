@@ -308,7 +308,7 @@ async function dbSection() {
   // Every statement the library sends, checked for its company.
   const EXPECT = { company: null, violations: [], count: 0 };
   function scopeCheck(text, params) {
-    if (!/mathis_library_/.test(text) || !EXPECT.company) return;
+    if (!/mathis_library_|mathis_plan_merge_chunks/.test(text) || !EXPECT.company) return;
     EXPECT.count++;
     const t = text.replace(/\s+/g, ' ').trim();
     const hits = [...t.matchAll(/company_code\s*=\s*\$(\d+)/g)].map(m => params[Number(m[1]) - 1]);
@@ -321,6 +321,10 @@ async function dbSection() {
       ok = ok && cols[0] === 'company_code' && params[0] === EXPECT.company;
     } else if (/^INSERT INTO mathis_library_chunks/.test(t)) {
       const m = /SELECT \$\d+, \$(\d+), t\.n/.exec(t);
+      ok = ok && Boolean(m) && params[Number(m[1]) - 1] === EXPECT.company;
+    } else if (/^INSERT INTO mathis_plan_merge_chunks/.test(t)) {
+      // A merge's staged chunks: the company second, after the set's id.
+      const m = /SELECT \$\d+, \$(\d+), \$\d+, t\.n/.exec(t);
       ok = ok && Boolean(m) && params[Number(m[1]) - 1] === EXPECT.company;
     } else {
       ok = ok && hits.length > 0;
@@ -1355,6 +1359,37 @@ async function dbSection() {
         assert('moved back: merged into one set, still in the folder, holding every sheet',
           back === 200 && r.statusCode === 200 && merged && merged.folderId === PF && merged.plan && merged.plan.sheetCount === files.length
             && left.length === 1 && Number(left[0].folder_id) === PF, show(r));
+
+        // One of the sets now in a private folder this login cannot read
+        // (another login's): it is left out of Merge back, untouched, and
+        // the answer is the same as if it were gone — never a 403 that
+        // gives away a set the login cannot see.
+        const APF = await putFolder({ owner: U.coAdm.id, name: 'zqplans someone else', visibility: 'private' });
+        r = await post(U.l3.token, { action: 'plan_start', visibility: 'division', division: 'turf', minLevel: 'basic', folderId: PF,
+          sheets: files.map((b, i) => ({ seq: i + 1, name: path.basename(fx.threeProject[i]), sizeBytes: b.length, sha256: sha256(b) })) });
+        const up2 = r.body.id;
+        for (const [i, b] of files.entries()) {
+          for (let k = 0; k * PB < b.length; k++) {
+            r = await call({ method: 'PUT', token: U.l3.token, query: { id: String(up2), sheet: String(i + 1), part: String(k) }, body: { data: b.subarray(k * PB, (k + 1) * PB).toString('base64') } });
+            if (r.statusCode !== 200) break;
+          }
+        }
+        r = await post(U.l3.token, { action: 'plan_finish', id: up2 });
+        const ids2 = ((r.body && r.body.sets) || []).map(x => x.id);
+        const sheets2 = async id => (await q('SELECT count(*)::int AS n FROM mathis_plan_sheets WHERE doc_id = $1', [id]))[0].n;
+        const hiddenSheets = ids2.length === 3 ? await sheets2(ids2[1]) : -1;
+        await q('UPDATE mathis_library_docs SET folder_id = $1 WHERE id = $2', [APF, ids2[1]]);
+        const unseen = await sheetsOf(U.l3, ids2[1]);
+        r = await post(U.l3.token, { action: 'plan_merge', id: ids2[0] });
+        const merged2 = r.body && r.body.document;
+        const kept = (await q('SELECT d.folder_id, p.split_from FROM mathis_library_docs d JOIN mathis_plan_sets p ON p.doc_id = d.id WHERE d.id = $1', [ids2[1] || 0]))[0];
+        assert('a set moved into a private folder this login cannot read: Merge back merges the two it can (200, in the folder, titled from those two), the hidden one left as it was',
+          ids2.length === 3 && same(unseen, missing) && r.statusCode === 200 && merged2 && merged2.folderId === PF && merged2.plan
+            && /NORTH FIELD/.test(String(merged2.title)) && !/EAST TENNIS/.test(String(merged2.title))
+            && merged2.plan.sheetCount === files.length - hiddenSheets && kept && Number(kept.folder_id) === APF && kept.split_from != null
+            && (await sheets2(ids2[1])) === hiddenSheets, JSON.stringify([ids2, show(unseen), show(r), kept]));
+        await q('DELETE FROM mathis_library_docs WHERE id = ANY($1::bigint[])', [ids2]);
+        await q('DELETE FROM mathis_library_folders WHERE id = $1', [APF]);
 
         // Into a private folder: its owner's alone, whatever else asks.
         const PP = await putFolder({ owner: U.l3.id, name: 'zqplans mine', visibility: 'private' });

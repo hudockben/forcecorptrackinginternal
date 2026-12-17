@@ -609,10 +609,13 @@ async function testLayout() {
     assert('isBigPage: 11 × 17 and up, either way round; not letter, not legal',
       docText.isBigPage(1224, 792) && docText.isBigPage(792, 1224) && docText.isBigPage(2592, 1728) && !docText.isBigPage(612, 792) && !docText.isBigPage(612, 1008) && !docText.isBigPage(0, 0));
     assert('looksLikeDrawing: many drawn strokes and few characters on big pages, by the operator counts',
-      docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(1200)], [{ page: 1, paths: 400, drawn: 400 }])
+      docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(1200)], [{ page: 1, paths: 1400, drawn: 1400 }])
         && !docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(1200)], [{ page: 1, paths: 400, drawn: 20 }])
-        && !docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(5000)], [{ page: 1, paths: 400, drawn: 400 }])
+        && !docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(5000)], [{ page: 1, paths: 1400, drawn: 1400 }])
         && !docText.looksLikeDrawing([[612, 792]], [''], [{ page: 1, paths: 4000, drawn: 4000 }]));
+    assert('…a few hundred drawn strokes (a chart\'s markers, a schedule\'s rounded bars) are not enough: the line is 1,000',
+      docText.DRAWING_MIN_STROKES === 1000 && !docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(1200)], [{ page: 1, paths: 400, drawn: 400 }])
+        && !docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(100)], [{ page: 1, paths: 999, drawn: 999 }]));
     assert('…paths that are all straight across or down (a grid, boxes, bars) are not drawn strokes, however many',
       !docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(1200)], [{ page: 1, paths: 4000, drawn: 0 }]));
     assert('…and without drawn-stroke counts only a page bare of text is a drawing',
@@ -653,6 +656,51 @@ async function testLayout() {
       const btl = (await docText.extractLayout(Buffer.from(await bt.save()))).pages[0];
       assert('…their paths are counted, and none of them is a drawn stroke', btl.counts && btl.counts.paths >= 297 && btl.counts.drawn === 0, JSON.stringify(btl.counts));
     }
+    {
+      // Big pages of curves and slants that are still not drawings
+      // (invented content): a schedule with rounded bars, milestone diamonds
+      // and arrowheads; a chart of 250 circle markers; an org chart of 110
+      // rounded boxes.
+      const T = [17 * 72, 11 * 72], { rgb } = PDFLib;
+      const mk = async draw => {
+        const d = await PDFLib.PDFDocument.create();
+        const f = await d.embedFont(PDFLib.StandardFonts.Helvetica);
+        draw(d.addPage(T), f);
+        return Buffer.from(await d.save());
+      };
+      const schedule = await mk((p, f) => {
+        p.drawText('PROJECT SCHEDULE - SAMPLE FIELD WORK', { x: 30, y: 760, size: 14, font: f });
+        for (let i = 0; i < 45; i++) {
+          const y = 730 - i * 15, x0 = 320 + (i * 17) % 700, w = 40 + (i * 13) % 160;
+          p.drawText(`${i + 1} Task ${i + 1} sample work`, { x: 30, y, size: 7, font: f });
+          p.drawText(`${(i % 12) + 1}/0${(i % 9) + 1}/27`, { x: 230, y, size: 7, font: f });
+          p.drawSvgPath(`M ${x0 + 3} 0 L ${x0 + w - 3} 0 Q ${x0 + w} 0 ${x0 + w} 3 L ${x0 + w} 7 Q ${x0 + w} 10 ${x0 + w - 3} 10 L ${x0 + 3} 10 Q ${x0} 10 ${x0} 7 L ${x0} 3 Q ${x0} 0 ${x0 + 3} 0 Z`, { x: 0, y: y + 8, color: rgb(0.3, 0.5, 0.8) });
+          if (i % 3 === 0) p.drawSvgPath(`M ${x0 + w + 6} 5 L ${x0 + w + 11} 0 L ${x0 + w + 16} 5 L ${x0 + w + 11} 10 Z`, { x: 0, y: y + 8, color: rgb(0, 0, 0) });
+          p.drawSvgPath(`M ${x0 + w} 5 L ${x0 + w + 4} 5 L ${x0 + w + 4} 18 M ${x0 + w + 1} 15 L ${x0 + w + 4} 19 L ${x0 + w + 7} 15`, { x: 0, y: y + 8, borderColor: rgb(0, 0, 0), borderWidth: 0.5 });
+        }
+      });
+      const chart = await mk((p, f) => {
+        p.drawText('COMPACTION TEST RESULTS (SAMPLE)', { x: 40, y: 750, size: 16, font: f });
+        for (let i = 0; i < 250; i++) p.drawCircle({ x: 100 + (i * 37) % 1000, y: 100 + (i * 53) % 580, size: 2.5, borderColor: rgb(0, 0, 0), borderWidth: 0.5 });
+        for (let k = 0; k <= 10; k++) { p.drawText(String(90 + k * 3), { x: 70, y: 100 + k * 58, size: 7, font: f }); p.drawText(String(k * 2), { x: 100 + k * 100, y: 85, size: 7, font: f }); }
+      });
+      const org = await mk((p, f) => {
+        for (let i = 0; i < 110; i++) {
+          const x = 20 + (i % 11) * 108, y = 60 + Math.floor(i / 11) * 70;
+          p.drawSvgPath('M 4 0 L 96 0 Q 100 0 100 4 L 100 36 Q 100 40 96 40 L 4 40 Q 0 40 0 36 L 0 4 Q 0 0 4 0 Z', { x, y: y + 40, borderColor: rgb(0, 0, 0), borderWidth: 0.6 });
+          p.drawText(`Role ${i + 1}`, { x: x + 6, y: y + 24, size: 7, font: f });
+          p.drawText('Sample Dept', { x: x + 6, y: y + 12, size: 6, font: f });
+        }
+      });
+      const seen = [];
+      for (const [name, buf] of [['schedule', schedule], ['chart', chart], ['org chart', org]]) {
+        const t = await extractText(buf, { kind: 'pdf' });
+        const l = (await docText.extractLayout(buf)).pages[0];
+        seen.push({ name, drawing: t.drawing, drawn: l.counts && l.counts.drawn });
+      }
+      assert('an 11 × 17 schedule of rounded bars, diamonds and arrows, a chart of 250 circle markers and an org chart of 110 rounded boxes are not drawings',
+        seen.every(x => x.drawing === false && x.drawn > 0 && x.drawn < docText.DRAWING_MIN_STROKES), JSON.stringify(seen));
+    }
 
     section('PDF layout: every text run with its place, size and direction');
     const one = await docText.extractLayout(PDF2, { maxPages: 1 });
@@ -668,7 +716,7 @@ async function testLayout() {
     assert('a turned sheet comes out as shown: 2592 × 1728, its sheet number upright in the bottom right corner',
       Math.round(rl.width) === 2592 && Math.round(rl.height) === 1728 && rl.rotate === 90 && no && no.angle === 0 && no.x > 0.8 * rl.width && no.y > 0.8 * rl.height, JSON.stringify({ w: rl.width, h: rl.height, no }));
     const tl = (await docText.extractLayout(fs.readFileSync(fx.tabloid))).pages[0];
-    assert('an 11 × 17 drawing: hundreds of paths and drawn strokes counted, few runs', tl.counts.paths >= docText.DRAWING_MIN_STROKES && tl.counts.drawn >= docText.DRAWING_MIN_STROKES && tl.items.length < 100, JSON.stringify(tl.counts));
+    assert('an 11 × 17 drawing: hundreds of paths and more than a thousand drawn strokes counted, few runs', tl.counts.paths >= 100 && tl.counts.drawn >= docText.DRAWING_MIN_STROKES && tl.items.length < 100, JSON.stringify(tl.counts));
     const sc = (await docText.extractLayout(fs.readFileSync(fx.scan))).pages[0];
     assert('a scan: one picture, no text at all', sc.counts.images >= 1 && sc.items.length === 0 && sc.counts.texts === 0, JSON.stringify(sc.counts));
     // Text that reads up the page, and down it.
@@ -820,6 +868,73 @@ export async function extractText() { const keep = []; for (;;) keep.push({ n: k
     } else {
       console.log('  (no /proc here: the readers’ shared memory allowance is not checked)');
     }
+  }
+
+  if (guardOn('shared') && fs.existsSync(`/proc/${process.pid}/status`)) {
+    // Two readers that each fit the allowance alone but not together (a plan
+    // sheet's read beside an ordinary upload's, two uploads at once): the
+    // biggest was stopped and its file refused as "too large to read… Split
+    // it", a sentence false for a file that reads fine alone; or, stopped
+    // while counting, it lost its drawing flag. Now it is read again, alone,
+    // once the other is done.
+    section('Two PDFs that fit the allowance one at a time but not together');
+    const hog = (name, mb, holdMs, where) => fakeUnpdf(name, `
+const page = {
+  rotate: 0,
+  getViewport: () => ({ width: 1224, height: 792, transform: [1, 0, 0, -1, 0, 792] }),
+  getTextContent: async () => ({ items: [{ str: 'INVENTED ${name.toUpperCase()} NOTES', transform: [10, 0, 0, 10, 100, 700], width: 130, height: 10 }] }),
+  getOperatorList: async () => {
+    ${where === 'count' ? `globalThis.keep = Buffer.alloc(${mb} * 1024 * 1024, 1); await new Promise(r => setTimeout(r, ${holdMs}));` : ''}
+    const fnArray = [], argsArray = [];
+    for (let i = 0; i < 1200; i++) { fnArray.push(91); argsArray.push([20, [[0, i, 10, 1, i + 3, 14]], null]); }
+    return { fnArray, argsArray };
+  },
+  cleanup: () => {},
+};
+export async function getDocumentProxy() { return { numPages: 1, getPage: async () => page, destroy: async () => {} }; }
+export async function extractText() {
+  ${where === 'text' ? `globalThis.keep = Buffer.alloc(${mb} * 1024 * 1024, 1); await new Promise(r => setTimeout(r, ${holdMs}));` : ''}
+  return { text: ['INVENTED ${name.toUpperCase()} NOTES ' + 'for the north field, a sheet of words. '.repeat(30)] };
+}
+export async function getResolvedPDFJS() { return { OPS: { constructPath: 91, showText: 44, setTextRenderingMode: 20, paintImageXObject: 85 } }; }
+`);
+    const textA = hog('text-a', 110, 1500, 'text'), textB = hog('text-b', 110, 1500, 'text');
+    const pair = await withPdfDeps({ pdfMemoryBytes: 240 * 1024 * 1024 }, () => Promise.allSettled([
+      withPdfDeps({ unpdfModule: textA }, () => extractText(Buffer.from('%PDF-1.4\n'), { kind: 'pdf' })),
+      new Promise(r => setTimeout(r, 100)).then(() => withPdfDeps({ unpdfModule: textB }, () => extractText(Buffer.from('%PDF-1.4\n'), { kind: 'pdf' }))),
+    ]));
+    assert('two PDFs that each fit alone, read at once: both are read, neither refused as "too large to read… split it"',
+      pair.every(x => x.status === 'fulfilled' && /INVENTED TEXT-[AB] NOTES/.test(x.value.pages[0].text)),
+      JSON.stringify(pair.map(x => (x.status === 'fulfilled' ? 'ok' : x.reason.message))));
+    const countA = hog('count-a', 110, 1500, 'count'), countB = hog('count-b', 110, 1500, 'count');
+    const counted = await withPdfDeps({ pdfMemoryBytes: 240 * 1024 * 1024 }, () => Promise.allSettled([
+      withPdfDeps({ unpdfModule: countA }, () => extractText(Buffer.from('%PDF-1.4\n'), { kind: 'pdf' })),
+      new Promise(r => setTimeout(r, 100)).then(() => withPdfDeps({ unpdfModule: countB }, () => extractText(Buffer.from('%PDF-1.4\n'), { kind: 'pdf' }))),
+    ]));
+    assert('…and two 11 × 17 drawings counted at once both keep their drawing flag (the one stopped while counting is counted again, alone)',
+      counted.every(x => x.status === 'fulfilled' && x.value.drawing === true),
+      JSON.stringify(counted.map(x => (x.status === 'fulfilled' ? { drawing: x.value.drawing } : x.reason.message))));
+    const lay = await withPdfDeps({ pdfMemoryBytes: 240 * 1024 * 1024 }, () => Promise.allSettled([
+      withPdfDeps({ unpdfModule: countA }, () => docText.extractLayout(Buffer.from('%PDF-1.4\n'))),
+      new Promise(r => setTimeout(r, 100)).then(() => withPdfDeps({ unpdfModule: countB }, () => docText.extractLayout(Buffer.from('%PDF-1.4\n')))),
+    ]));
+    assert('…and two sheets laid out at once both come back with their runs and their counts',
+      lay.every(x => x.status === 'fulfilled' && x.value.pages[0].items.length === 1 && x.value.pages[0].counts && x.value.pages[0].counts.drawn === 1200 && !x.value.stoppedEarly),
+      JSON.stringify(lay.map(x => (x.status === 'fulfilled' ? { s: x.value.stoppedEarly, c: x.value.pages[0].counts } : x.reason.message))));
+    // When the other read is still going after the wait, the second try
+    // shares the allowance again: the sentence says the server was busy,
+    // never "split it" (a file that reads fine alone).
+    // (The second is much the bigger, so it is the one the watch stops.)
+    const steady = hog('steady', 30, 6000, 'text'), greedy = hog('greedy', 180, 1500, 'text');
+    const busy = await withPdfDeps({ pdfMemoryBytes: 260 * 1024 * 1024, pdfRetryWaitMs: 300 }, () => Promise.allSettled([
+      withPdfDeps({ unpdfModule: steady }, () => extractText(Buffer.from('%PDF-1.4\n'), { kind: 'pdf' })),
+      new Promise(r => setTimeout(r, 300)).then(() => withPdfDeps({ unpdfModule: greedy }, () => extractText(Buffer.from('%PDF-1.4\n'), { kind: 'pdf' }))),
+    ]));
+    assert('…and one that still shares the allowance on its second try is turned away as busy, never told to split the file',
+      busy[0].status === 'fulfilled' && busy[1].status === 'rejected' && busy[1].reason.userFacing && /busy/i.test(busy[1].reason.message) && !/split/i.test(busy[1].reason.message)
+        && busy[1].reason.memory === true && busy[1].reason.shared === true,
+      JSON.stringify(busy.map(x => (x.status === 'fulfilled' ? 'ok' : x.reason.message))));
+    assert('…and no reader is left running', docText._internal.pdfReaders.size === 0);
   }
 
   if (guardOn('clock')) {

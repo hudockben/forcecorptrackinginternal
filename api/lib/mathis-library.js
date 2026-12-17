@@ -1209,10 +1209,15 @@ function underOpenLimit(s) {
  * answers) said no.
  */
 async function insertUnderLimit(sql, s, insert, refused) {
+  // READ COMMITTED asked for, not left to the database's default: each
+  // statement then reads afresh, so the insert's count of open uploads is
+  // taken after the lock is held. Under REPEATABLE READ or SERIALIZABLE the
+  // whole transaction would read as of its first statement, before the
+  // lock, and starts sent at once could all pass the limit.
   const [, rows] = await sql.transaction([
     sql`SELECT pg_advisory_xact_lock(hashtext(${`mathis-library-uploads:${s.companyCode}:${s.userId}`})) IS NULL AS n`,
     run(sql, insert),
-  ]);
+  ], { isolationLevel: 'ReadCommitted' });
   if (rows && rows.length) return rows;
   if ((await openUploads(sql, s)) >= MAX_OPEN_UPLOADS) throw tooManyOpen();
   throw refused();
