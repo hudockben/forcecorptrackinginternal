@@ -331,7 +331,32 @@ async function dbSection() {
   // The bridge. HOOK.before may hold or race a statement before it runs.
   const HOOK = { before: null };
   realNeon.neonConfig.fetchFunction = async (url, init) => {
-    const { query, params } = JSON.parse(init.body);
+    const batch = JSON.parse(init.body);
+    // sql.transaction: the driver sends { queries }, run in one transaction
+    // on a connection of its own (READ COMMITTED, as Neon runs it).
+    if (Array.isArray(batch.queries)) {
+      for (const x of batch.queries) {
+        scopeCheck(x.query, x.params || []);
+        if (HOOK.before) await HOOK.before(x.query, x.params || []);
+      }
+      const tx = await pool.connect();
+      let out, st = 200;
+      try {
+        await tx.query('BEGIN');
+        const results = [];
+        for (const x of batch.queries) {
+          const r = await tx.query({ text: x.query, values: x.params, rowMode: 'array', types: { getTypeParser: () => v => v } });
+          results.push({ command: r.command, rowCount: r.rowCount, rowAsArray: true, fields: (r.fields || []).map(f => ({ name: f.name, dataTypeID: f.dataTypeID })), rows: r.rows || [] });
+        }
+        await tx.query('COMMIT');
+        out = JSON.stringify({ results });
+      } catch (e) {
+        await tx.query('ROLLBACK').catch(() => {});
+        st = 400; out = JSON.stringify({ message: e.message, code: e.code });
+      } finally { tx.release(); }
+      return new Response(out, { status: st, headers: { 'Content-Type': 'application/json' } });
+    }
+    const { query, params } = batch;
     scopeCheck(query, params || []);
     if (HOOK.before) await HOOK.before(query, params || []);
     let body, status = 200;
@@ -1257,6 +1282,98 @@ async function dbSection() {
       r = await post(U.plat.token, { action: 'folder_update', id: OPEN, minLevel: 'sales' });
       s = await tools_.runTool(cOf(t1), 'search_library', { query: 'zqmtokopen' });
       assert('…widened again: found again, by its own filing', r.statusCode === 200 && s.digest.results.some(x => x.documentId === OD));
+    });
+
+    // A plan set goes into a folder exactly as a document does, and the sets
+    // split from one upload stay in it: the folder decides who reads every
+    // one of them, through every plan path (the list, the sheet list,
+    // search), and a set moved out of it cannot be merged back.
+    section('Plan sets in folders');
+    await part('plan sets', async () => {
+      const { makePlanFixtures } = require('./make-plan-fixtures');
+      const fx = await makePlanFixtures();
+      let ocrCalls = 0;
+      const savedOcr = lib._deps.docOcr;
+      lib._deps.docOcr = () => ({ ocrDocument: async () => { ocrCalls++; throw new Error('the scan reader must never be reached for a plan set'); } });
+      const realInfo = console.info;
+      console.info = () => {};
+      try {
+        const PB = lib.limits().partBytes;
+        const files = fx.threeProject.map(f => fs.readFileSync(f));
+        const PF = await putFolder({ owner: U.l3.id, name: 'zqplans turf drawings', visibility: 'division', division: 'turf', min_level: 'basic' });
+        const PF2 = await putFolder({ owner: U.l3.id, name: 'zqplans elsewhere', visibility: 'division', division: 'turf', min_level: 'basic' });
+        let r = await post(U.l3.token, { action: 'plan_start', visibility: 'division', division: 'turf', minLevel: 'basic', folderId: PF,
+          sheets: files.map((b, i) => ({ seq: i + 1, name: path.basename(fx.threeProject[i]), sizeBytes: b.length, sha256: sha256(b) })) });
+        assert('plan_start into a folder: 200, the set in that folder', r.statusCode === 200
+          && Number((await q('SELECT folder_id FROM mathis_library_docs WHERE id = $1', [r.body.id]))[0].folder_id) === PF, show(r));
+        const upId = r.body.id;
+        for (const [i, b] of files.entries()) {
+          for (let k = 0; k * PB < b.length; k++) {
+            r = await call({ method: 'PUT', token: U.l3.token, query: { id: String(upId), sheet: String(i + 1), part: String(k) }, body: { data: b.subarray(k * PB, (k + 1) * PB).toString('base64') } });
+            if (r.statusCode !== 200) break;
+          }
+        }
+        r = await post(U.l3.token, { action: 'plan_finish', id: upId });
+        const sets = (r.body && r.body.sets) || [];
+        const ids = sets.map(x => x.id);
+        const rows = await q('SELECT id, folder_id, status FROM mathis_library_docs WHERE id = ANY($1::bigint[]) ORDER BY id', [ids]);
+        assert('finished, it is split into three sets, every one ready in the folder the upload went to',
+          r.statusCode === 200 && r.body.split === true && sets.length === 3 && rows.length === 3 && rows.every(x => Number(x.folder_id) === PF && x.status === 'ready'), show(r));
+        const sheetsOf = (u, id) => call({ method: 'GET', token: u.token, query: { id: String(id), sheets: '1' } });
+        const missing = await sheetsOf(U.l1, 2147483000);
+        const found = async a => (await lib.searchLibrary(as(a), a, 'grading drainage', { limit: 25 })).results.filter(x => ids.includes(x.documentId));
+        let listed = (await call({ method: 'GET', token: U.l1.token })).body.documents.filter(d => ids.includes(d.id));
+        let sh = await Promise.all(ids.map(id => sheetsOf(U.l1, id)));
+        assert('turf level 1, who reads the folder: all three listed with folderId and plan meta (siblings each other), every sheet list 200, and search finds them',
+          listed.length === 3 && listed.every(d => d.folderId === PF && d.plan && d.plan.splitSiblings.length === 2 && d.downloadable === false)
+            && sh.every(x => x.statusCode === 200 && x.body.sheets.length > 0) && (await found(U.l1.authz)).length > 0, JSON.stringify(listed.map(d => [d.id, d.folderId, d.plan])));
+
+        // The folder narrowed past turf level 1: every set in it goes from every plan path at once.
+        r = await post(U.plat.token, { action: 'folder_update', id: PF, minLevel: 'full' });
+        listed = (await call({ method: 'GET', token: U.l1.token })).body.documents.filter(d => ids.includes(d.id));
+        sh = await Promise.all(ids.map(id => sheetsOf(U.l1, id)));
+        const hidden = await found(U.l1.authz);
+        assert('the folder narrowed: turf level 1 lists none of the three, each sheet list answers exactly as a missing id, search finds nothing',
+          r.statusCode === 200 && listed.length === 0 && sh.every(x => same(x, missing) && x.statusCode === 404) && hidden.length === 0, JSON.stringify([show(r), sh.map(show), hidden.length]));
+        const l3sees = (await call({ method: 'GET', token: U.l3.token })).body.documents.filter(d => ids.includes(d.id));
+        assert('…while turf level 3, whom it still admits, keeps all three', l3sees.length === 3 && (await found(U.l3.authz)).length > 0);
+        r = await call({ method: 'PATCH', token: U.l3.token, query: { id: String(ids[1]) }, body: { minLevel: 'basic', folderId: PF } });
+        assert('…and a set in it cannot be re-filed wider than the folder (400, as for any document)', r.statusCode === 400, show(r));
+        r = await post(U.plat.token, { action: 'folder_update', id: PF, minLevel: 'basic' });
+        assert('widened again: turf level 1 reads them again', r.statusCode === 200 && (await sheetsOf(U.l1, ids[2])).statusCode === 200);
+
+        // A set moved out of the folder: the sets cannot be merged back until it returns.
+        r = await call({ method: 'PATCH', token: U.l3.token, query: { id: String(ids[1]) }, body: { folderId: PF2 } });
+        const mv = r.statusCode;
+        r = await post(U.l3.token, { action: 'plan_merge', id: ids[0] });
+        assert('one set moved to another folder: Merge back is refused (409) in a sentence', mv === 200 && r.statusCode === 409 && /moved after the upload was split/.test(r.body.error), show(r));
+        r = await call({ method: 'PATCH', token: U.l3.token, query: { id: String(ids[1]) }, body: { folderId: PF } });
+        const back = r.statusCode;
+        r = await post(U.l3.token, { action: 'plan_merge', id: ids[2] });
+        const merged = r.body && r.body.document;
+        const left = await q('SELECT id, folder_id FROM mathis_library_docs WHERE id = ANY($1::bigint[])', [ids]);
+        assert('moved back: merged into one set, still in the folder, holding every sheet',
+          back === 200 && r.statusCode === 200 && merged && merged.folderId === PF && merged.plan && merged.plan.sheetCount === files.length
+            && left.length === 1 && Number(left[0].folder_id) === PF, show(r));
+
+        // Into a private folder: its owner's alone, whatever else asks.
+        const PP = await putFolder({ owner: U.l3.id, name: 'zqplans mine', visibility: 'private' });
+        const one = files[0];
+        r = await post(U.l3.token, { action: 'plan_start', visibility: 'private', folderId: PP, sheets: [{ seq: 1, name: 'one.pdf', sizeBytes: one.length, sha256: sha256(one) }] });
+        const pid = r.body.id;
+        await call({ method: 'PUT', token: U.l3.token, query: { id: String(pid), sheet: '1', part: '0' }, body: { data: one.toString('base64') } });
+        r = await post(U.l3.token, { action: 'plan_finish', id: pid });
+        const others = await Promise.all([U.l1, U.coAdm, U.plat, U.dual].map(u => sheetsOf(u, pid)));
+        assert('a plan set in its owner\'s private folder: nobody else reads its sheet list (404 as missing), its owner does',
+          r.statusCode === 200 && others.every(x => same(x, missing)) && (await sheetsOf(U.l3, pid)).statusCode === 200, others.map(show).join(' | '));
+        assert('…and the scan reader was never reached for any of it', ocrCalls === 0);
+        await q('DELETE FROM mathis_library_docs WHERE id = ANY($1::bigint[])', [[...ids, pid]]);
+        await q('DELETE FROM mathis_library_folders WHERE id = ANY($1::bigint[])', [[PF, PF2, PP]]);
+      } finally {
+        console.info = realInfo;
+        lib._deps.docOcr = savedOcr;
+        fx.cleanup();
+      }
     });
 
     section('Clearing out a folder: a company admin, after a confirm');

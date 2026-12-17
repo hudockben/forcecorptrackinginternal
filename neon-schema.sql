@@ -3403,6 +3403,126 @@ CREATE INDEX IF NOT EXISTS idx_mathis_library_chunks_company
   ON mathis_library_chunks (company_code);
 
 -- ─────────────────────────────────────────────────
+-- MATHIS PLAN SETS — drawing sheets uploaded together as one library document
+-- (api/lib/mathis-plans.js, api/ai/mathis-library.js)
+-- ─────────────────────────────────────────────────
+-- A plan set is a mathis_library_docs row of kind 'plans' (content type
+-- application/x-plan-set) with no parts of its own: its sheets are kept one
+-- by one, each in parts of 2 MB, below. Splitting an upload into one set per
+-- project only re-points mathis_plan_sheets.doc_id, so a sheet's id never
+-- changes. Who may read a set is the library's rule on its document row;
+-- every row here carries company_code, and every statement in the code says
+-- company_code = the caller's company, as for the library's own tables.
+--
+-- Every key cascades from mathis_library_docs(id): deleting a set, or the
+-- 24-hour sweep of unfinished uploads, takes its sheets and their bytes with
+-- it in the same statement.
+--
+-- Columns for the sheet reader that comes later (attempts, claim_token,
+-- record, tokens, cost) are created now so it needs no ALTER. There are no
+-- CHECKs: stage, status and mode are values the code owns and will grow.
+--
+-- Additive only, so a deploy can apply it to the live database as often as
+-- it likes: CREATE ... IF NOT EXISTS and ADD COLUMN IF NOT EXISTS.
+CREATE TABLE IF NOT EXISTS mathis_plan_sets (
+  doc_id            BIGINT      PRIMARY KEY REFERENCES mathis_library_docs(id) ON DELETE CASCADE,
+  company_code      TEXT        NOT NULL,
+  stage             TEXT        NOT NULL DEFAULT 'uploading',
+  sheet_count       INTEGER     NOT NULL DEFAULT 0,
+  total_bytes       BIGINT      NOT NULL DEFAULT 0,
+  upload_key        TEXT,
+  title_given       BOOLEAN     NOT NULL DEFAULT FALSE,
+  split_from        BIGINT,
+  split_index       INTEGER,
+  split_filing      JSONB,
+  job_division      TEXT,
+  job_id            TEXT,
+  replaces_doc_id   BIGINT,
+  read_mode         TEXT        NOT NULL DEFAULT 'direct',
+  estimate_cents    INTEGER,
+  cap_cents         INTEGER,
+  reserved_cents    INTEGER     NOT NULL DEFAULT 0,
+  spent_cents       INTEGER     NOT NULL DEFAULT 0,
+  started_by        INTEGER,
+  started_at        TIMESTAMPTZ,
+  paused_reason     TEXT,
+  finish_token      TEXT,
+  finish_claimed_at TIMESTAMPTZ,
+  finish_result     JSONB,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- The sets split from one upload, found together to show and to merge back;
+-- and an owner's unfinished set with the same sheets, to resume an upload.
+CREATE INDEX IF NOT EXISTS idx_mathis_plan_sets_split
+  ON mathis_plan_sets (company_code, split_from);
+CREATE INDEX IF NOT EXISTS idx_mathis_plan_sets_upload_key
+  ON mathis_plan_sets (company_code, upload_key);
+
+-- One sheet: its file as declared (seq is its place in the upload, 1..n),
+-- what the free first pass read from its text layer (contacts already
+-- removed), and the reader's columns.
+CREATE TABLE IF NOT EXISTS mathis_plan_sheets (
+  id              BIGSERIAL   PRIMARY KEY,
+  doc_id          BIGINT      NOT NULL REFERENCES mathis_library_docs(id) ON DELETE CASCADE,
+  company_code    TEXT        NOT NULL,
+  seq             INTEGER     NOT NULL,
+  source_name     TEXT,
+  size_bytes      BIGINT      NOT NULL,
+  sha256          TEXT        NOT NULL,
+  part_count      INTEGER     NOT NULL,
+  width_pt        REAL,
+  height_pt       REAL,
+  rotation        INTEGER,
+  page_count      INTEGER,
+  text_words      INTEGER,
+  text_layer      TEXT,
+  text_cut        BOOLEAN     NOT NULL DEFAULT FALSE,
+  scan            BOOLEAN     NOT NULL DEFAULT FALSE,
+  problem         TEXT,
+  scrubbed        INTEGER     NOT NULL DEFAULT 0,
+  first_pass_ms   INTEGER,
+  title_block     JSONB,
+  sheet_number    TEXT,
+  sheet_title     TEXT,
+  project_title   TEXT,
+  revision        TEXT,
+  revision_date   TEXT,
+  status          TEXT        NOT NULL DEFAULT 'uploading',
+  attempts        INTEGER     NOT NULL DEFAULT 0,
+  next_try_at     TIMESTAMPTZ,
+  claimed_at      TIMESTAMPTZ,
+  claim_token     TEXT,
+  mode            TEXT,
+  record          JSONB,
+  record_version  INTEGER,
+  density         INTEGER,
+  tokens_in       INTEGER,
+  tokens_out      INTEGER,
+  cost_cents      INTEGER,
+  error           TEXT,
+  read_at         TIMESTAMPTZ,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (doc_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_mathis_plan_sheets_queue
+  ON mathis_plan_sheets (status, next_try_at);
+CREATE INDEX IF NOT EXISTS idx_mathis_plan_sheets_sha
+  ON mathis_plan_sheets (company_code, sha256);
+
+-- A sheet's file in parts of 2 MB (the last one shorter), written with
+-- decode(..., 'base64'), so no request passes the platform's body limit.
+CREATE TABLE IF NOT EXISTS mathis_plan_sheet_parts (
+  sheet_id      BIGINT      NOT NULL REFERENCES mathis_plan_sheets(id) ON DELETE CASCADE,
+  company_code  TEXT        NOT NULL,
+  part_no       INTEGER     NOT NULL,
+  bytes         BYTEA       NOT NULL,
+  PRIMARY KEY (sheet_id, part_no)
+);
+
+-- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY FOLDERS — a folder tree over the library's documents
 -- (api/lib/mathis-library.js, api/ai/mathis-library.js)
 -- ─────────────────────────────────────────────────

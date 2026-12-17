@@ -5,7 +5,16 @@
  *   detectType(buffer, filename) → { kind, contentType } | { error }
  *   extractText(buffer, { kind, filename })
  *       → Promise<{ pages: [{ page, text }], thin, warnings, pageCount }>
- *         or throws an Error whose message is plain English, fit to show
+ *         or throws an Error whose message is plain English, fit to show.
+ *         A PDF's also carries pageSizes ([[width, height] in points, as
+ *         shown] per page read) and drawing: true when its pages are 11 × 17
+ *         in or larger and look like a drawing (many paths, little text)
+ *         rather than a big-page text document (looksLikeDrawing)
+ *   extractLayout(buffer, { maxPages, timeMs })
+ *       → Promise<{ pageCount, pages: [{ page, width, height, rotate,
+ *         items: [{ str, x, y, w, h, angle }], counts }], timedOut }>:
+ *         every text run of a PDF's first pages with its position and size,
+ *         for the plan reader's first pass (./mathis-plan-sheet.js)
  *   chunkPages(pages, { size }) → [{ chunkNo, page, body }]
  *
  * Kinds: 'pdf', 'docx', 'xlsx', 'pptx', 'csv', 'txt', 'md', 'image'. An image's
@@ -1037,26 +1046,234 @@ function pdfError(err) {
   return userError('This PDF could not be read — it may be damaged or use a format the library doesn’t know. Open it, save or print a fresh copy as PDF, and upload that.', err);
 }
 
-const pdfTooBig = () => userError(`This PDF is too large to read: its contents unpack to more than ${Math.round(_deps.pdfMemoryBytes / 1048576)} MB. Split it into smaller files (or print it to a new PDF) and upload those.`);
+// .memory: the reader was stopped for memory (the plan first pass tries once
+// more when the allowance was shared, ./mathis-plans.js).
+const pdfTooBig = () => Object.assign(userError(`This PDF is too large to read: its contents unpack to more than ${Math.round(_deps.pdfMemoryBytes / 1048576)} MB. Split it into smaller files (or print it to a new PDF) and upload those.`), { memory: true });
 const pdfTooSlow = () => userError('This PDF takes too long to read — it may be damaged or unusually complex. Open it, print it to a new PDF, and upload that.');
 const pdfTooManyPages = n => userError(`This PDF has ${fmtInt(n)} pages, more than the library reads (${fmtInt(PDF_MAX_PAGES)}). Split it into smaller files and upload those.`);
+
+// No picture is ever unpacked here: the text needs none, and counting what a
+// page paints (paintCounts) would otherwise unpack every one — a 36 × 24 in
+// scan at 300 ppi is 10,800 × 7,200 pixels, over 300 MB as pdf.js holds it.
+// maxImageSize 0 makes pdf.js leave every picture out, unread, with a warning
+// (warnings on, verbosity 1); the reader process counts those warnings
+// (notePdfWarning) to know how many pictures a page paints, and shows none.
+const PDF_OPEN_OPTIONS = { verbosity: 1, maxImageSize: 0, stopAtErrors: false };
+const SKIPPED_IMAGE_RE = /Image exceeded maximum allowed size/;
+let skippedImages = 0;
+/** pdf.js's warnings in the reader process: counted when one is a picture left out, never shown. */
+function notePdfWarning(msg) {
+  if (SKIPPED_IMAGE_RE.test(String(msg))) skippedImages++;
+}
 
 async function openPdf(unpdf, buf) {
   try {
     // A fresh copy: pdf.js takes ownership of what it is given.
-    return await unpdf.getDocumentProxy(new Uint8Array(buf), { verbosity: 0 });
+    return await unpdf.getDocumentProxy(new Uint8Array(buf), { ...PDF_OPEN_OPTIONS });
   } catch (err) {
     throw pdfError(err);
   }
 }
 
+// ── Page boxes, drawings and layout ─────────────────────────────────────────
+// A page's size is its box as shown — /Rotate applied — in points (1/72 in).
+// A page of 11 × 17 in or larger (short side at least BIG_SHORT_PT and area at
+// least BIG_AREA_SQIN, so A3 counts too) may be a drawing, and a drawing's
+// notes are often lines, not text: the text layer misses them. Up to
+// DRAWING_SAMPLE such pages are looked at more closely (their operator lists:
+// how many paths, drawn strokes and pictures they paint, no picture unpacked)
+// so the library can say so.
+const PT_PER_IN = 72;
+const BIG_SHORT_PT = 10.5 * PT_PER_IN;
+const BIG_AREA_SQIN = 180;
+const DRAWING_SAMPLE = 3;
+// A big page reads as a drawing when it paints at least this many drawn
+// strokes and carries fewer than this many characters of text per square inch
+// (a page of prose or a printed spreadsheet at 11 × 17 carries several times
+// more). A drawn stroke is one piece of a path (from one move to the next)
+// with a curve or a slanted line in it: lettering drawn as lines, arcs,
+// contours, hatching. Lines straight across or down never count, so a
+// spreadsheet's grid, a schedule's bars and boxed tables are not drawings
+// however many of them a page has. Real drawing sheets paint thousands.
+const DRAWING_MIN_STROKES = 100;
+const DRAWING_MAX_CHARS_PER_SQIN = 12;
+// A line is slanted when it leaves both axes by more than half a degree, so a
+// ruled line an export ends a hair off true (rounding) still counts as
+// straight.
+const SLANT = Math.tan(0.5 * Math.PI / 180);
+// Without the closer look (the clock or the memory ran out while counting, or
+// pdf.js built its paths in a shape drawnStrokes does not know), only a page
+// this bare of text is called a drawing.
+const DRAWING_BARE_CHARS_PER_SQIN = 4;
+// The layout read (plan sheets): text runs kept per page, and their length.
+const LAYOUT_MAX_ITEMS = 40000;
+const LAYOUT_MAX_STR = 2000;
+
+const r1 = n => Math.round(Number(n) * 10) / 10;
+
+function isBigPage(w, h) {
+  const a = Number(w), b = Number(h);
+  if (!(a > 0) || !(b > 0)) return false;
+  return Math.min(a, b) >= BIG_SHORT_PT && (a * b) / (PT_PER_IN * PT_PER_IN) >= BIG_AREA_SQIN;
+}
+
+/** A page's box as shown, [width, height] in points, or null when the reader cannot say. */
+async function pageBox(doc, p) {
+  if (!doc || typeof doc.getPage !== 'function') return null;
+  try {
+    const page = await doc.getPage(p);
+    const vp = page.getViewport({ scale: 1 });
+    return [r1(vp.width), r1(vp.height)];
+  } catch (_) { return null; }
+}
+
+/** pdf.js's operator codes, or null (a stand-in reader has none). */
+async function opsOf(unpdf) {
+  try {
+    const pdfjs = typeof unpdf.getResolvedPDFJS === 'function' ? await unpdf.getResolvedPDFJS() : null;
+    return pdfjs && pdfjs.OPS ? pdfjs.OPS : null;
+  } catch (_) { return null; }
+}
+
+/**
+ * Drawn strokes in one path as pdf.js builds it (constructPath's path data:
+ * moveTo 0 x y, lineTo 1 x y, curveTo 2 + six numbers, quadraticCurveTo 3 +
+ * four, closePath 4): the pieces, from one move to the next, holding a curve
+ * or a slanted line. Null for data it does not know.
+ */
+function drawnStrokes(d) {
+  if (!d || typeof d.length !== 'number') return null;
+  let i = 0, n = 0, cur = false, x = 0, y = 0, sx = 0, sy = 0;
+  const line = (nx, ny) => {
+    const dx = Math.abs(nx - x), dy = Math.abs(ny - y);
+    if (Math.min(dx, dy) > SLANT * Math.max(dx, dy)) cur = true;
+    x = nx; y = ny;
+  };
+  while (i < d.length) {
+    const op = d[i++];
+    if (op === 0) { if (cur) n++; cur = false; x = sx = d[i]; y = sy = d[i + 1]; i += 2; }
+    else if (op === 1) { line(d[i], d[i + 1]); i += 2; }
+    else if (op === 2) { cur = true; x = d[i + 4]; y = d[i + 5]; i += 6; }
+    else if (op === 3) { cur = true; x = d[i + 2]; y = d[i + 3]; i += 4; }
+    else if (op === 4) line(sx, sy);
+    else return null;
+  }
+  return cur ? n + 1 : n;
+}
+
+/**
+ * What a page paints, counted from its operator list: { paths, drawn,
+ * images, texts, invisible } — paths built, drawn strokes among them (pieces
+ * with a curve or a slanted line: drawnStrokes; null when pdf.js builds paths
+ * in a shape this does not know), pictures painted, text shown, and text set
+ * to render invisibly (mode 3 or 7: a scanner's own recognised words laid
+ * under the picture). Pictures are never unpacked for this (PDF_OPEN_OPTIONS):
+ * pdf.js leaves each one out with a warning, and those are counted. Null when
+ * the reader cannot say.
+ */
+async function paintCounts(page, OPS) {
+  if (!OPS || !page || typeof page.getOperatorList !== 'function') return null;
+  try {
+    const skipped0 = skippedImages;
+    const ol = await page.getOperatorList();
+    const fn = ol.fnArray || [];
+    const args = ol.argsArray || [];
+    const IMG = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject,
+      OPS.paintImageXObjectRepeat, OPS.paintImageMaskXObjectRepeat, OPS.paintInlineImageXObjectGroup].filter(x => x != null));
+    const TXT = new Set([OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText].filter(x => x != null));
+    let paths = 0, drawn = 0, images = skippedImages - skipped0, texts = 0, invisible = 0;
+    for (let i = 0; i < fn.length; i++) {
+      const f = fn[i];
+      if (f === OPS.constructPath) {
+        paths++;
+        // [paint op, [path data], min/max]
+        const a = args[i];
+        const n = drawn == null ? null : drawnStrokes(Array.isArray(a) && Array.isArray(a[1]) ? a[1][0] : null);
+        drawn = n == null ? null : drawn + n;
+      } else if (IMG.has(f)) images++;
+      else if (TXT.has(f)) texts++;
+      else if (f === OPS.setTextRenderingMode) {
+        const m = args[i] && args[i][0];
+        if (m === 3 || m === 7) invisible++;
+      }
+    }
+    return { paths, drawn, images, texts, invisible };
+  } catch (_) { return null; }
+}
+
+/**
+ * Whether a PDF reads as a drawing: at least one page of 11 × 17 in or
+ * larger, and the big pages looked at paint many drawn strokes (curves and
+ * slanted lines, not a grid of straight ones) and carry little text for their
+ * size (not a big-page text document or a printed spreadsheet). `sizes` is
+ * [[w, h]] per page (null where unknown), `texts` the pages' text, `stats`
+ * the closer look at up to DRAWING_SAMPLE big pages ([{ page, drawn }]) or
+ * null; without it only a page bare of text is called a drawing.
+ */
+function looksLikeDrawing(sizes, texts, stats) {
+  const big = [];
+  (sizes || []).forEach((s, i) => { if (s && isBigPage(s[0], s[1])) big.push(i + 1); });
+  if (!big.length) return false;
+  const density = p => {
+    const s = sizes[p - 1];
+    const sqin = (s[0] * s[1]) / (PT_PER_IN * PT_PER_IN);
+    return nonSpace(String((texts && texts[p - 1]) || '')) / sqin;
+  };
+  const looked = (stats || []).filter(x => x && big.includes(x.page) && Number.isFinite(x.drawn));
+  if (looked.length) {
+    const drawn = looked.filter(x => x.drawn >= DRAWING_MIN_STROKES && density(x.page) < DRAWING_MAX_CHARS_PER_SQIN);
+    return drawn.length * 2 >= looked.length;
+  }
+  const sample = big.slice(0, DRAWING_SAMPLE);
+  return sample.filter(p => density(p) < DRAWING_BARE_CHARS_PER_SQIN).length * 2 >= sample.length;
+}
+
+/**
+ * The layout of a page for the plan reader: its box as shown and every text
+ * run on it, in the shown page's own frame — origin top left, y down, in
+ * points — as [str, x, y, w, h, angle]: (x, y) the start of the run's
+ * baseline, w its length along the text, h the font size, angle the
+ * direction it reads in degrees (0 left to right, -90 bottom to top, 90 top
+ * to bottom). Rotated pages (/Rotate) come out as shown, so a reader working
+ * from fractions of the box never needs to know. Its paint counts come after,
+ * on their own (readPdfPages).
+ */
+async function pageLayout(page, p) {
+  const vp = page.getViewport({ scale: 1 });
+  const m = vp.transform;
+  const tc = await page.getTextContent();
+  const items = [];
+  for (const it of tc.items || []) {
+    if (!it || typeof it.str !== 'string' || !it.str || !Array.isArray(it.transform)) continue;
+    if (items.length >= LAYOUT_MAX_ITEMS) break;
+    const t = it.transform;
+    const a = m[0] * t[0] + m[2] * t[1];
+    const b = m[1] * t[0] + m[3] * t[1];
+    const c = m[0] * t[2] + m[2] * t[3];
+    const d = m[1] * t[2] + m[3] * t[3];
+    const x = m[0] * t[4] + m[2] * t[5] + m[4];
+    const y = m[1] * t[4] + m[3] * t[5] + m[5];
+    const h = Math.hypot(c, d) || Math.abs(Number(it.height)) || 0;
+    const angle = Math.round(Math.atan2(b, a) * 180 / Math.PI);
+    const w = Math.abs(Number(it.width)) || 0;
+    items.push([it.str.slice(0, LAYOUT_MAX_STR), r1(x), r1(y), r1(w), r1(h), angle]);
+  }
+  return { page: p, width: r1(vp.width), height: r1(vp.height), rotate: Number(page.rotate) || 0, items };
+}
+
 /**
  * The read itself — what the child process runs. Posts { type: 'open',
- * pageCount }, then { type: 'pages', from, texts, failed } a batch at a time
- * until every page is read or the text in hand passes MAX_TEXT_CHARS. Throws
- * a userError for a file that won't open or has too many pages.
+ * pageCount }, then { type: 'pages', from, texts, failed, sizes } a batch at
+ * a time until every page is read or the text in hand passes MAX_TEXT_CHARS,
+ * then { type: 'texts-done' }, then (for up to DRAWING_SAMPLE pages of 11 × 17
+ * in or larger) { type: 'counted', page, paths, drawn, images } one page at a
+ * time. With layout, instead, for each of the first layout.maxPages pages:
+ * { type: 'layout', ...pageLayout }, then { type: 'counts', page, counts }.
+ * The text always goes first, so a count that runs out of memory or time
+ * costs only the count (runPdfReader). Throws a userError for a file that
+ * won't open or has too many pages.
  */
-async function readPdfPages(buf, { countOnly = false, unpdfModule = null } = {}, post) {
+async function readPdfPages(buf, { countOnly = false, unpdfModule = null, layout = null } = {}, post) {
   let unpdf;
   try { unpdf = await loadUnpdf(unpdfModule); } catch (err) { throw userError(PDF_UNAVAILABLE, err); }
   const doc = await openPdf(unpdf, buf);
@@ -1066,7 +1283,27 @@ async function readPdfPages(buf, { countOnly = false, unpdfModule = null } = {},
     if (!countOnly && count > PDF_MAX_PAGES) throw pdfTooManyPages(count);
     post({ type: 'open', pageCount: count });
     if (countOnly) return;
+    if (layout) {
+      const OPS = await opsOf(unpdf);
+      const upTo = Math.min(count, Math.max(1, Math.floor(Number(layout.maxPages)) || 1));
+      for (let p = 1; p <= upTo; p++) {
+        let page;
+        try {
+          page = await doc.getPage(p);
+          post({ type: 'layout', ...(await pageLayout(page, p)) });
+        } catch (err) {
+          if ((err && err.name) === 'PasswordException') throw pdfError(err);
+          post({ type: 'layout', page: p, failed: true });
+          continue;
+        }
+        const counts = await paintCounts(page, OPS);
+        if (counts) post({ type: 'counts', page: p, counts });
+        try { page.cleanup(); } catch (_) { /* fine */ }
+      }
+      return;
+    }
     let kept = 0;
+    const big = [];
     for (let start = 1; start <= count && kept <= MAX_TEXT_CHARS; start += PDF_BATCH) {
       const nos = [];
       for (let p = start; p < start + PDF_BATCH && p <= count; p++) nos.push(p);
@@ -1083,8 +1320,23 @@ async function readPdfPages(buf, { countOnly = false, unpdfModule = null } = {},
           catch (_) { failed.push(nos[i]); }
         }
       }
+      const sizes = [];
+      for (const p of nos) {
+        const s = await pageBox(doc, p);
+        sizes.push(s);
+        if (s && isBigPage(s[0], s[1]) && big.length < DRAWING_SAMPLE) big.push(p);
+      }
       for (const t of texts) kept += t.length;
-      post({ type: 'pages', from: start, texts, failed });
+      post({ type: 'pages', from: start, texts, failed, sizes });
+    }
+    post({ type: 'texts-done' });
+    if (big.length) {
+      const OPS = await opsOf(unpdf);
+      for (const p of big) {
+        let counts = null;
+        try { counts = await paintCounts(await doc.getPage(p), OPS); } catch (_) { counts = null; }
+        if (counts) post({ type: 'counted', page: p, paths: counts.paths, drawn: counts.drawn, images: counts.images });
+      }
     }
   } finally {
     try { await doc.destroy(); } catch (_) { /* gone */ }
@@ -1116,13 +1368,18 @@ function watchPdfReaders() {
 
 /**
  * Read a PDF in a child process: readPdfPages there, gathered here. Resolves
- * to { pageCount, texts, failed, read, timedOut } — `read` how many pages came
- * back (in order, from page 1; texts has every page, '' past `read`), and
- * `timedOut` when PDF_READ_MS ran out first. With countOnly, to { pageCount }.
+ * to { pageCount, texts, failed, read, timedOut, sizes, drawing,
+ * stoppedEarly } — `read` how many pages came back (in order, from page 1;
+ * texts has every page, '' past `read`), `timedOut` when PDF_READ_MS ran out
+ * first, `drawing` the big pages counted ([{ page, paths, drawn, images }]
+ * or null) and `stoppedEarly` when the reader ran out of memory or died
+ * while counting, after the text was all in (the text is kept). With
+ * countOnly, to { pageCount }; with layout, to extractLayout's answer.
  * Rejects with a userError for a file that won't open, that needs more memory
- * than the readers may have, or that gave nothing in the time.
+ * than the readers may have before its text is in, or that gave nothing in
+ * the time.
  */
-function runPdfReader(buf, { countOnly = false } = {}) {
+function runPdfReader(buf, { countOnly = false, layout = null, timeMs = null } = {}) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -1136,8 +1393,11 @@ function runPdfReader(buf, { countOnly = false } = {}) {
       reject(userError(PDF_UNAVAILABLE, err));
       return;
     }
-    let pageCount = null, texts = null, read = 0, settled = false;
+    let pageCount = null, texts = null, read = 0, settled = false, textsDone = false;
     const failed = [];
+    const sizes = [];
+    const layouts = [];
+    const drawing = [];
     const finish = o => {
       if (settled) return;
       settled = true;
@@ -1145,13 +1405,23 @@ function runPdfReader(buf, { countOnly = false } = {}) {
       pdfReaders.delete(reader);
       if (!pdfReaders.size && pdfWatch) { clearInterval(pdfWatch); pdfWatch = null; }
       try { child.kill('SIGKILL'); } catch (_) { /* gone */ }
-      if (o.err) return reject(o.err);
+      // The text is read first and the paint counts after it, so a reader
+      // that runs out of memory (or dies) while counting costs only the
+      // counts: the text in hand is kept, the counts it never sent are null.
+      const inHand = layout ? layouts.length > 0 : textsDone;
+      if (o.err && !(o.soft && inHand)) return reject(o.err);
+      const stoppedEarly = Boolean(o.err);
       if (countOnly) return pageCount ? resolve({ pageCount }) : reject(o.timedOut ? pdfTooSlow() : new Error('The PDF reader gave no page count.'));
+      if (layout) {
+        if (!layouts.length) return reject(o.timedOut ? pdfTooSlow() : new Error('The PDF reader gave no pages.'));
+        return resolve({ pageCount, pages: layouts, timedOut: !!o.timedOut, stoppedEarly });
+      }
       if (!read) return reject(o.timedOut ? pdfTooSlow() : new Error('The PDF reader gave no pages.'));
-      resolve({ pageCount, texts, failed, read, timedOut: !!o.timedOut });
+      resolve({ pageCount, texts, failed, read, timedOut: !!o.timedOut, sizes, drawing: drawing.length ? drawing : null, stoppedEarly });
     };
-    const reader = { pid: child.pid, stop: why => finish(why === 'memory' ? { err: pdfTooBig() } : { timedOut: true }) };
-    const timer = setTimeout(() => reader.stop('time'), _deps.pdfReadMs);
+    const reader = { pid: child.pid, stop: why => finish(why === 'memory' ? { err: pdfTooBig(), soft: true } : { timedOut: true }) };
+    const limitMs = Number.isFinite(Number(timeMs)) && Number(timeMs) > 0 ? Math.min(Number(timeMs), _deps.pdfReadMs) : _deps.pdfReadMs;
+    const timer = setTimeout(() => reader.stop('time'), limitMs);
     pdfReaders.add(reader);
     if (!pdfWatch) { pdfWatch = setInterval(watchPdfReaders, PDF_WATCH_MS); pdfWatch.unref(); }
     const bad = () => finish({ err: new Error('The PDF reader sent something unexpected.') });
@@ -1162,14 +1432,38 @@ function runPdfReader(buf, { countOnly = false } = {}) {
         if (pageCount != null || !Number.isSafeInteger(n) || n < 1) return bad();
         if (!countOnly && n > PDF_MAX_PAGES) return finish({ err: pdfTooManyPages(n) });
         pageCount = n;
-        if (!countOnly) texts = new Array(n).fill('');
+        if (!countOnly && !layout) texts = new Array(n).fill('');
       } else if (m.type === 'pages') {
         const t = m.texts;
-        if (!texts || m.from !== read + 1 || !Array.isArray(t) || !t.length || t.length > PDF_BATCH || read + t.length > pageCount
+        if (layout || !texts || m.from !== read + 1 || !Array.isArray(t) || !t.length || t.length > PDF_BATCH || read + t.length > pageCount
           || !t.every(x => typeof x === 'string') || !Array.isArray(m.failed)) return bad();
         t.forEach((x, i) => { texts[read + i] = x; });
         for (const p of m.failed) if (Number.isSafeInteger(p) && p > read && p <= read + t.length) failed.push(p);
+        // Each page's box as shown, where the reader could say (an older one
+        // sends none): [w, h] in points, or null.
+        t.forEach((_, i) => {
+          const sz = Array.isArray(m.sizes) ? m.sizes[i] : null;
+          sizes[read + i] = Array.isArray(sz) && sz.length === 2 && sz.every(v => Number.isFinite(v) && v > 0 && v < 1e6) ? [sz[0], sz[1]] : null;
+        });
         read += t.length;
+      } else if (m.type === 'texts-done') {
+        if (layout || !texts || !read) return bad();
+        textsDone = true;
+      } else if (m.type === 'counted') {
+        // One big page looked at closely: what it paints.
+        if (layout || !textsDone || drawing.length >= DRAWING_SAMPLE || !Number.isSafeInteger(m.page) || m.page < 1 || m.page > read
+          || drawing.some(x => x.page === m.page)) return bad();
+        const n = v => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+        drawing.push({ page: m.page, paths: n(m.paths), drawn: n(m.drawn), images: n(m.images) });
+      } else if (m.type === 'layout') {
+        const pg = layoutFrom(m, pageCount, layouts.length + 1);
+        if (!layout || !pg) return bad();
+        layouts.push(pg);
+      } else if (m.type === 'counts') {
+        // The paint counts of the page just laid out.
+        const pg = layout ? layouts[layouts.length - 1] : null;
+        if (!pg || pg.failed || m.page !== pg.page || pg.counts) return bad();
+        pg.counts = countsFrom(m.counts);
       } else if (m.type === 'done') {
         finish({});
       } else if (m.type === 'error') {
@@ -1183,11 +1477,58 @@ function runPdfReader(buf, { countOnly = false } = {}) {
       // process didn't send is the system's out-of-memory killer; anything
       // else is a crash.
       const memory = signal === 'SIGABRT' || signal === 'SIGKILL' || code === 134;
-      finish({ err: memory ? pdfTooBig() : new Error(`The PDF reader stopped (${signal || code}).`) });
+      finish({ err: memory ? pdfTooBig() : new Error(`The PDF reader stopped (${signal || code}).`), soft: true });
     });
-    child.send({ buf: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength), countOnly, unpdfModule: _deps.unpdfModule || null },
+    child.send({ buf: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength), countOnly, layout: layout || null, unpdfModule: _deps.unpdfModule || null },
       err => { if (err) finish({ err: userError(PDF_UNAVAILABLE, err) }); });
   });
+}
+
+/**
+ * One { type: 'layout' } message from the reader, checked and copied: the
+ * page `want`, its box and its runs ([str, x, y, w, h, angle], finite
+ * numbers, strings capped), its paint counts still to come (null until a
+ * { type: 'counts' } message fills them in) — or { page, failed: true } for a
+ * page the reader could not lay out. Null for anything else.
+ */
+function layoutFrom(m, pageCount, want) {
+  if (!m || m.page !== want || !Number.isSafeInteger(pageCount) || want > pageCount) return null;
+  if (m.failed === true) return { page: want, failed: true };
+  const fin = v => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e7;
+  if (!fin(m.width) || !fin(m.height) || m.width <= 0 || m.height <= 0 || !Array.isArray(m.items) || m.items.length > LAYOUT_MAX_ITEMS) return null;
+  const items = [];
+  for (const it of m.items) {
+    if (!Array.isArray(it) || it.length !== 6 || typeof it[0] !== 'string' || !it.slice(1).every(fin)) return null;
+    items.push({ str: it[0].slice(0, LAYOUT_MAX_STR), x: it[1], y: it[2], w: Math.max(0, it[3]), h: Math.max(0, it[4]), angle: it[5] });
+  }
+  const rotate = Number.isSafeInteger(m.rotate) ? ((m.rotate % 360) + 360) % 360 : 0;
+  return { page: want, width: m.width, height: m.height, rotate, items, counts: null };
+}
+
+/** A page's paint counts from the reader, checked: { paths, drawn, images, texts, invisible } (drawn may be null), or null. */
+function countsFrom(c) {
+  if (!c || !['paths', 'images', 'texts', 'invisible'].every(k => Number.isSafeInteger(c[k]) && c[k] >= 0)) return null;
+  const drawn = Number.isSafeInteger(c.drawn) && c.drawn >= 0 ? c.drawn : null;
+  return { paths: c.paths, drawn, images: c.images, texts: c.texts, invisible: c.invisible };
+}
+
+/**
+ * The layout of a PDF's first pages, for the plan reader: { pageCount,
+ * pages: [{ page, width, height, rotate, items: [{ str, x, y, w, h, angle }],
+ * counts: { paths, drawn, images, texts, invisible } | null } | { page,
+ * failed }], timedOut, stoppedEarly }. counts is null where the reader ran
+ * out of memory or time while counting (stoppedEarly: the text is kept all
+ * the same). Coordinates are points in the page as shown (rotation applied),
+ * origin top left, y down; (x, y) starts a run's baseline, w is its length
+ * along the text, h its font size, angle the direction it reads (0 left to
+ * right, -90 bottom to top). Read in the same contained child process as the
+ * text, stopped at `timeMs` (at most PDF_READ_MS). Throws a userError for a
+ * file that won't open.
+ */
+async function extractLayout(buffer, { maxPages = 1, timeMs = null } = {}) {
+  const buf = toBuffer(buffer);
+  if (!buf || !buf.length) throw userError('There is no file to read.');
+  return runPdfReader(buf, { layout: { maxPages }, timeMs });
 }
 
 /** The number of pages in a PDF (doc-ocr.js uses this when it is not told). */
@@ -1197,7 +1538,7 @@ async function pdfPageCount(buffer) {
 }
 
 async function extractPdf(buf, warnings) {
-  const { pageCount: count, texts, failed, read, timedOut } = await runPdfReader(buf);
+  const { pageCount: count, texts, failed, read, timedOut, sizes, drawing } = await runPdfReader(buf);
   if (failed.length) {
     if (failed.length >= read) throw userError('None of this PDF’s pages could be read — it may be damaged. Open it, save or print a fresh copy as PDF, and upload that.');
     warnings.push(`${failed.length === 1 ? 'Page' : 'Pages'} ${listPages(failed)} could not be read.`);
@@ -1213,7 +1554,11 @@ async function extractPdf(buf, warnings) {
   let shown = 0;
   for (let i = 0; i < read; i++) shown += nonSpace(texts[i]);
   const thin = !capped && shown / read < THIN_CHARS_PER_PAGE;
-  return { pages: texts.map((text, i) => ({ page: i + 1, text })), pageCount: count, thin, unreadFrom: capped ? read + 1 : null };
+  const pageSizes = texts.map((_, i) => (sizes && sizes[i]) || null);
+  return {
+    pages: texts.map((text, i) => ({ page: i + 1, text })), pageCount: count, thin, unreadFrom: capped ? read + 1 : null,
+    pageSizes, drawing: looksLikeDrawing(pageSizes, texts, drawing),
+  };
 }
 
 function listPages(nums) {
@@ -1289,7 +1634,15 @@ async function extractText(buffer, { kind, filename } = {}) {
   if (!cut && result.unreadFrom) {
     warnings.push(`Only pages 1–${result.unreadFrom - 1} were read; the text kept reached the library’s limit, so pages ${result.unreadFrom}–${result.pageCount} are not searchable.`);
   }
-  return { pages, thin: !!result.thin, warnings, pageCount: result.pageCount == null ? null : result.pageCount };
+  const out = { pages, thin: !!result.thin, warnings, pageCount: result.pageCount == null ? null : result.pageCount };
+  // A PDF's page boxes as shown ([w, h] in points, null where unknown), and
+  // whether it reads as a drawing: pages of 11 × 17 in or larger that paint
+  // many paths and carry little text (so notes drawn as lines go unread).
+  if (kind === 'pdf') {
+    out.pageSizes = result.pageSizes || [];
+    out.drawing = Boolean(result.drawing);
+  }
+  return out;
 }
 
 // ── Chunking ────────────────────────────────────────────────────────────────
@@ -1386,6 +1739,9 @@ const _deps = {
 module.exports = {
   detectType,
   extractText,
+  extractLayout,
+  isBigPage,
+  looksLikeDrawing,
   chunkPages,
   typeFromName,
   cleanText,
@@ -1400,6 +1756,10 @@ module.exports = {
   PDF_MEMORY_BYTES,
   PDF_READ_MS,
   PDF_MAX_PAGES,
+  BIG_SHORT_PT,
+  BIG_AREA_SQIN,
+  DRAWING_MIN_STROKES,
+  DRAWING_MAX_CHARS_PER_SQIN,
   _deps,
   _internal: { Zip, scanXml, decodeXml, ooxmlText, sniff, formatKind, excelDate, pieces, pdfReaders },
 };
@@ -1410,6 +1770,14 @@ module.exports = {
 // so does the read.
 if (require.main === module && process.argv[2] === PDF_READER_ARG && typeof process.send === 'function') {
   let started = false;
+  // pdf.js's warnings (PDF_OPEN_OPTIONS turns them on) are counted where one
+  // is a picture left out unread, and never shown; anything else still is.
+  const warn0 = console.warn;
+  console.warn = (...args) => {
+    const first = String(args[0] == null ? '' : args[0]);
+    if (first.startsWith('Warning: ')) { notePdfWarning(first); return; }
+    warn0.apply(console, args);
+  };
   process.on('disconnect', () => process.exit(0));
   process.on('message', m => {
     if (started) return;

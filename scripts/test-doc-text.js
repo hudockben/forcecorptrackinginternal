@@ -589,6 +589,172 @@ export async function extractText(_doc, { pages }) { return { text: pages.map(()
   assert('an empty buffer → "empty"', e && /empty/.test(e.message), e && e.message);
 }
 
+// ── PDF page sizes, drawings and word positions (the plan reader's first pass) ──
+async function testLayout() {
+  section('PDF page sizes and the drawing test');
+  const { makePlanFixtures } = require('./make-plan-fixtures');
+  const PDFLib = require(path.join(__dirname, '..', 'vendor', 'pdf-lib.min.js'));
+  const fx = await makePlanFixtures();
+  try {
+    const t = await extractText(PDF2, { kind: 'pdf' });
+    assert('every PDF read says each page\'s size as shown, in points', JSON.stringify(t.pageSizes) === '[[612,792],[612,792]]' && t.drawing === false, JSON.stringify(t.pageSizes));
+    const tab = await extractText(fs.readFileSync(fx.tabloid), { kind: 'pdf' });
+    assert('an 11 × 17 sheet of paths and little text is a drawing', tab.drawing === true && JSON.stringify(tab.pageSizes) === '[[1224,792]]', JSON.stringify({ d: tab.drawing, s: tab.pageSizes }));
+    const big = await extractText(fs.readFileSync(fx.bigText), { kind: 'pdf' });
+    assert('a 24 × 36 page that is a text document is not', big.drawing === false && JSON.stringify(big.pageSizes) === '[[1728,2592]]', JSON.stringify({ d: big.drawing, s: big.pageSizes }));
+    const let_ = await extractText(fs.readFileSync(fx.letter), { kind: 'pdf' });
+    assert('…nor is a letter-size PDF', let_.drawing === false);
+    const rot = await extractText(fs.readFileSync(fx.rotated), { kind: 'pdf' });
+    assert('a sheet stored turned (/Rotate 90) has its size as shown: 2592 × 1728', JSON.stringify(rot.pageSizes) === '[[2592,1728]]' && rot.drawing === true, JSON.stringify(rot.pageSizes));
+    assert('isBigPage: 11 × 17 and up, either way round; not letter, not legal',
+      docText.isBigPage(1224, 792) && docText.isBigPage(792, 1224) && docText.isBigPage(2592, 1728) && !docText.isBigPage(612, 792) && !docText.isBigPage(612, 1008) && !docText.isBigPage(0, 0));
+    assert('looksLikeDrawing: many drawn strokes and few characters on big pages, by the operator counts',
+      docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(1200)], [{ page: 1, paths: 400, drawn: 400 }])
+        && !docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(1200)], [{ page: 1, paths: 400, drawn: 20 }])
+        && !docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(5000)], [{ page: 1, paths: 400, drawn: 400 }])
+        && !docText.looksLikeDrawing([[612, 792]], [''], [{ page: 1, paths: 4000, drawn: 4000 }]));
+    assert('…paths that are all straight across or down (a grid, boxes, bars) are not drawn strokes, however many',
+      !docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(1200)], [{ page: 1, paths: 4000, drawn: 0 }]));
+    assert('…and without drawn-stroke counts only a page bare of text is a drawing',
+      docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(300)], [{ page: 1, paths: 400, drawn: null }])
+        && !docText.looksLikeDrawing([[1224, 792]], ['x'.repeat(1200)], [{ page: 1, paths: 4000, drawn: null }]));
+
+    section('Big-page documents that are not drawings: a printed spreadsheet, a schedule');
+    {
+      // An 11 × 17 bid tabulation printed from a spreadsheet: 33 rows × 9
+      // columns of bordered cells (invented figures).
+      const bt = await PDFLib.PDFDocument.create();
+      const btFont = await bt.embedFont(PDFLib.StandardFonts.Helvetica);
+      const btPage = bt.addPage([17 * 72, 11 * 72]);
+      const cols = ['Item', 'Description', 'Unit', 'Qty', 'Unit Price', 'Bidder A', 'Bidder B', 'Bidder C', 'Low'];
+      const cw = (17 * 72 - 72) / cols.length;
+      for (let r = 0; r < 33; r++) {
+        for (let c = 0; c < cols.length; c++) {
+          const x = 36 + c * cw, y = 11 * 72 - 60 - r * 20;
+          btPage.drawRectangle({ x, y, width: cw, height: 20, borderWidth: 0.5, borderColor: PDFLib.rgb(0, 0, 0) });
+          btPage.drawText(r === 0 ? cols[c] : c === 0 ? String(r) : c === 1 ? `Line ${r}` : c === 2 ? 'LF' : String(100 + r * 7), { x: x + 3, y: y + 6, size: 8, font: btFont });
+        }
+      }
+      const bidTab = await extractText(Buffer.from(await bt.save()), { kind: 'pdf' });
+      // An 11 × 17 schedule: 40 tasks, a bar each, and ruled columns.
+      const gt = await PDFLib.PDFDocument.create();
+      const gtFont = await gt.embedFont(PDFLib.StandardFonts.Helvetica);
+      const gtPage = gt.addPage([17 * 72, 11 * 72]);
+      for (let i = 0; i < 40; i++) {
+        const y = 11 * 72 - 70 - i * 17;
+        gtPage.drawText(`${i + 1}  Task ${i + 1}: field work item`, { x: 36, y, size: 8, font: gtFont });
+        gtPage.drawText(`12/${(i % 28) + 1}/26`, { x: 260, y, size: 8, font: gtFont });
+        gtPage.drawRectangle({ x: 330 + i * 15, y: y - 2, width: 60, height: 10, color: PDFLib.rgb(0.2, 0.5, 0.3) });
+        for (let k = 0; k < 4; k++) gtPage.drawLine({ start: { x: 330 + k * 200, y: y - 4 }, end: { x: 330 + k * 200, y: y + 12 }, thickness: 0.3 });
+      }
+      const gantt = await extractText(Buffer.from(await gt.save()), { kind: 'pdf' });
+      assert('an 11 × 17 bid tabulation printed from a spreadsheet (hundreds of bordered cells) is not a drawing', bidTab.drawing === false && !bidTab.thin, JSON.stringify({ d: bidTab.drawing }));
+      assert('…nor is an 11 × 17 schedule of bars and ruled columns', gantt.drawing === false && !gantt.thin, JSON.stringify({ d: gantt.drawing }));
+      const btl = (await docText.extractLayout(Buffer.from(await bt.save()))).pages[0];
+      assert('…their paths are counted, and none of them is a drawn stroke', btl.counts && btl.counts.paths >= 297 && btl.counts.drawn === 0, JSON.stringify(btl.counts));
+    }
+
+    section('PDF layout: every text run with its place, size and direction');
+    const one = await docText.extractLayout(PDF2, { maxPages: 1 });
+    const p1 = one.pages[0];
+    const head = p1.items.find(x => x.str.startsWith('Page one heading'));
+    assert('a page\'s box and its runs: origin top left, y down, in points', one.pageCount === 2 && one.pages.length === 1 && p1.width === 612 && p1.height === 792 && p1.rotate === 0
+      && head && Math.round(head.x) === 20 && Math.round(head.y) === 32 && Math.round(head.h) === 12 && head.w > 50 && head.angle === 0, JSON.stringify(head));
+    assert('…with the page\'s paint counts', p1.counts && Number.isInteger(p1.counts.paths) && p1.counts.texts > 0 && p1.counts.images === 0, JSON.stringify(p1.counts));
+    const two = await docText.extractLayout(PDF2, { maxPages: 5 });
+    assert('maxPages reads at most that many (and no more than there are)', two.pages.length === 2 && two.pages[1].page === 2 && two.pages[1].items.some(x => /Second page text/.test(x.str)));
+    const rl = (await docText.extractLayout(fs.readFileSync(fx.rotated))).pages[0];
+    const no = rl.items.find(x => x.str === 'C-301');
+    assert('a turned sheet comes out as shown: 2592 × 1728, its sheet number upright in the bottom right corner',
+      Math.round(rl.width) === 2592 && Math.round(rl.height) === 1728 && rl.rotate === 90 && no && no.angle === 0 && no.x > 0.8 * rl.width && no.y > 0.8 * rl.height, JSON.stringify({ w: rl.width, h: rl.height, no }));
+    const tl = (await docText.extractLayout(fs.readFileSync(fx.tabloid))).pages[0];
+    assert('an 11 × 17 drawing: hundreds of paths and drawn strokes counted, few runs', tl.counts.paths >= docText.DRAWING_MIN_STROKES && tl.counts.drawn >= docText.DRAWING_MIN_STROKES && tl.items.length < 100, JSON.stringify(tl.counts));
+    const sc = (await docText.extractLayout(fs.readFileSync(fx.scan))).pages[0];
+    assert('a scan: one picture, no text at all', sc.counts.images >= 1 && sc.items.length === 0 && sc.counts.texts === 0, JSON.stringify(sc.counts));
+    // Text that reads up the page, and down it.
+    const d = await PDFLib.PDFDocument.create();
+    const font = await d.embedFont(PDFLib.StandardFonts.Helvetica);
+    const pg = d.addPage([1224, 792]);
+    pg.drawText('READS UP', { x: 100, y: 100, size: 10, font, rotate: PDFLib.degrees(90) });
+    pg.drawText('READS DOWN', { x: 300, y: 700, size: 10, font, rotate: PDFLib.degrees(-90) });
+    const turned = (await docText.extractLayout(Buffer.from(await d.save()))).pages[0];
+    const up = turned.items.find(x => x.str === 'READS UP'), down = turned.items.find(x => x.str === 'READS DOWN');
+    assert('a run that reads bottom to top has angle -90, top to bottom +90, each at its baseline start',
+      up && down && Math.round(up.angle) === -90 && Math.round(down.angle) === 90 && Math.round(up.x) === 100 && Math.round(up.y) === 692 && Math.round(down.y) === 92 && Math.round(up.h) === 10, JSON.stringify({ up, down }));
+    const e = await caught(docText.extractLayout(Buffer.from('%PDF-1.4\nthis is not a pdf at all')));
+    assert('a damaged file: a plain-English error, as for extractText', e && e.userFacing && !/Exception|undefined/.test(e.message), e && e.message);
+
+    // A 36 × 24 sheet scanned at 300 ppi grey is one 10,800 × 7,200 picture:
+    // over 300 MB once unpacked the way pdf.js holds it. Counting what a page
+    // paints must never unpack it (the readers share 400 MB between them).
+    section('Big scans: counted, never unpacked');
+    const { bigScanPdf } = require('./make-plan-fixtures');
+    const bigScan = await bigScanPdf();
+    const ocrScan = await bigScanPdf({ ocrText: 'INVENTED FIELD HOUSE SCHEDULE\nROOM 101 STORAGE CLOSET NORTH\nROOM 102 OFFICE AND FIRST AID' });
+    let bs = null, bsErr = null;
+    try { bs = await extractText(bigScan, { kind: 'pdf', filename: 'scan.pdf' }); } catch (err) { bsErr = err; }
+    assert('a 36 × 24 sheet scanned at 300 ppi grey reads as a scan (thin), not "too large to read"',
+      bs && bs.thin === true && bs.drawing === false && JSON.stringify(bs.pageSizes) === '[[2592,1728]]', bsErr ? bsErr.message : JSON.stringify({ thin: bs.thin, d: bs.drawing }));
+    let bl = null, blErr = null;
+    try { bl = (await docText.extractLayout(bigScan)).pages[0]; } catch (err) { blErr = err; }
+    assert('…its layout: no runs, one picture counted, no paths', bl && bl.items.length === 0 && bl.counts && bl.counts.images === 1 && bl.counts.paths === 0, blErr ? blErr.message : JSON.stringify(bl && bl.counts));
+    let ol = null, olErr = null;
+    try { ol = (await docText.extractLayout(ocrScan)).pages[0]; } catch (err) { olErr = err; }
+    assert('…and a scanner-read copy (its words laid invisibly over the picture): the words, the picture and the invisible text counted',
+      ol && ol.items.some(x => x.str.startsWith('ROOM 101')) && ol.counts && ol.counts.images === 1 && ol.counts.invisible >= 1, olErr ? olErr.message : JSON.stringify(ol && ol.counts));
+    const many = await Promise.allSettled([
+      docText.extractLayout(bigScan), docText.extractLayout(Buffer.from(ocrScan)), docText.extractLayout(Buffer.from(bigScan)),
+      extractText(Buffer.from(bigScan), { kind: 'pdf' }),
+    ]);
+    assert('three scans laid out at once and one read beside them all finish, every picture counted',
+      many.every(x => x.status === 'fulfilled') && many.slice(0, 3).every(x => x.value.pages[0].counts && x.value.pages[0].counts.images === 1) && many[3].value.thin === true,
+      JSON.stringify(many.map(x => (x.status === 'fulfilled' ? 'ok' : x.reason.message))));
+
+    // Running out of memory (or dying) while counting costs only the counts.
+    section('A reader that dies while counting keeps the text it read');
+    const countKill = fakeUnpdf('count-kill', `
+const page = {
+  rotate: 0,
+  getViewport: () => ({ width: 2592, height: 1728, transform: [1, 0, 0, -1, 0, 1728] }),
+  getTextContent: async () => ({ items: [{ str: 'INVENTED GRADING NOTES', transform: [10, 0, 0, 10, 100, 1600], width: 130, height: 10 }] }),
+  getOperatorList: async () => { process.kill(process.pid, 'SIGKILL'); await new Promise(() => {}); },
+  cleanup: () => {},
+};
+export async function getDocumentProxy() { return { numPages: 1, getPage: async () => page, destroy: async () => {} }; }
+export async function extractText() { return { text: ['INVENTED GRADING NOTES for the north field, enough words on the sheet to count as text.'] }; }
+export async function getResolvedPDFJS() { return { OPS: { constructPath: 91, showText: 44, setTextRenderingMode: 20, paintImageXObject: 85 } }; }
+`);
+    let ck = null, ckErr = null;
+    try { ck = await withPdfDeps({ unpdfModule: countKill }, () => extractText(Buffer.from('%PDF-1.4\n'), { kind: 'pdf' })); } catch (err) { ckErr = err; }
+    assert('the text of a big page whose count killed the reader is kept, not refused', ck && /INVENTED GRADING NOTES/.test(ck.pages[0].text) && !ck.warnings.length, ckErr ? ckErr.message : JSON.stringify(ck && ck.warnings));
+    let cl = null, clErr = null;
+    try { cl = await withPdfDeps({ unpdfModule: countKill }, () => docText.extractLayout(Buffer.from('%PDF-1.4\n'))); } catch (err) { clErr = err; }
+    assert('…and its layout keeps the runs, the counts left null and the stop said', cl && cl.stoppedEarly === true && cl.pages[0].items[0].str === 'INVENTED GRADING NOTES' && cl.pages[0].counts === null,
+      clErr ? clErr.message : JSON.stringify(cl && { s: cl.stoppedEarly, c: cl.pages[0].counts }));
+    const countHog = fakeUnpdf('count-hog', `
+const page = {
+  rotate: 0,
+  getViewport: () => ({ width: 2592, height: 1728, transform: [1, 0, 0, -1, 0, 1728] }),
+  getTextContent: async () => ({ items: [{ str: 'INVENTED UTILITY NOTES', transform: [10, 0, 0, 10, 100, 1600], width: 130, height: 10 }] }),
+  getOperatorList: async () => { globalThis.keep = Buffer.alloc(320 * 1024 * 1024, 1); await new Promise(() => {}); },
+  cleanup: () => {},
+};
+export async function getDocumentProxy() { return { numPages: 1, getPage: async () => page, destroy: async () => {} }; }
+export async function extractText() { return { text: ['INVENTED UTILITY NOTES for the east field, enough words on the sheet to count as text.'] }; }
+export async function getResolvedPDFJS() { return { OPS: { constructPath: 91, showText: 44, setTextRenderingMode: 20, paintImageXObject: 85 } }; }
+`);
+    if (fs.existsSync(`/proc/${process.pid}/status`)) {
+      let ch = null, chErr = null;
+      try { ch = await withPdfDeps({ unpdfModule: countHog, pdfMemoryBytes: 200 * 1024 * 1024 }, () => docText.extractLayout(Buffer.from('%PDF-1.4\n'))); } catch (err) { chErr = err; }
+      assert('…as when the readers\' memory runs out while counting: the runs kept, the counts null', ch && ch.stoppedEarly === true && ch.pages[0].items[0].str === 'INVENTED UTILITY NOTES' && ch.pages[0].counts === null,
+        chErr ? chErr.message : JSON.stringify(ch && { s: ch.stoppedEarly, c: ch.pages[0].counts }));
+    }
+    assert('no reader is left running', docText._internal.pdfReaders.size === 0);
+  } finally {
+    fx.cleanup();
+  }
+}
+
 // ── PDF guards: memory, time, page count ─────────────────────────────────────
 // PDF_GUARDS=memory,heap,together,clock,spin,claim,reader runs only those parts
 // (each part that fails without its guard takes the process down or hangs it
@@ -1159,6 +1325,7 @@ async function testOcr() {
   const t0 = Date.now();
   await testTypes();
   await testPdf();
+  await testLayout();
   await testPdfGuards();
   await testOffice();
   await testZipGuards();

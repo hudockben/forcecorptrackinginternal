@@ -60,6 +60,14 @@
  *      told how many of the items going with it they cannot see (clearCheck,
  *      clearFolder). A count, never a name, owner or id.
  *
+ * PLAN SETS (./mathis-plans.js) are documents of kind 'plans': drawing sheets
+ * uploaded together and kept a sheet at a time in the mathis_plan_* tables,
+ * never as one original, so they offer no download. They are read by the plan
+ * reader, never by finishUpload or rereadDocument (both refuse them), are
+ * never filed for sales, and follow every rule above. metaFor gives each
+ * document `plan` (null unless it is a plan set) and `drawing` (an ordinary
+ * PDF that looked like a drawing, whose notes drawn as lines were not read).
+ *
  * Reading text out of a file is ./doc-text.js and reading a scan is
  * ./doc-ocr.js. Both are required lazily through _deps, so a test can stand
  * in for either and a deployment missing one fails the upload, not the module.
@@ -103,6 +111,22 @@ const READ_DEFAULT   = 12000;
 const READ_MIN       = 2000;            // always more than one chunk, so a read always moves on
 const READ_MAX       = 60000;
 const LEVELS = ['sales', 'basic', 'full'];
+
+// Plan sets (./mathis-plans.js): a set of drawing sheets uploaded together,
+// stored a sheet at a time (mathis_plan_sheet_parts), never as one file. Its
+// own limits, so the ordinary 20 MB limit stays as it is for old tabs.
+const PLAN_KIND         = 'plans';
+const PLAN_CONTENT_TYPE = 'application/x-plan-set';
+const PLAN_MAX_SHEETS   = 200;
+const PLAN_MAX_SHEET_BYTES = 20 * 1024 * 1024;
+const PLAN_MAX_SET_BYTES   = 300 * 1024 * 1024;
+const PLANS_READ_ELSEWHERE = 'Plan sets are read by the plan reader.';
+const PLAN_NOT_SALES    = 'A plan set can\'t be filed for sales.';
+const SALES_NO_PLANS    = 'Sales logins can\'t add plan sets.';
+// The line an ordinary upload gets when it looks like a drawing (pages of
+// 11 × 17 in or larger that paint many paths and carry little text): its
+// notes drawn as lines were not read, and nothing else would say so.
+const DRAWING_NOTE = 'This looks like a drawing. Text drawn as lines on it was not read. Add it as a plan set to have every sheet read.';
 
 // Folders. A company may make FOLDER_MAX; every request reads them all, and
 // refuses rather than read past FOLDER_LOAD_MAX. The cap on making one is a
@@ -236,10 +260,13 @@ const REFUSED = {
 };
 
 class LibraryError extends Error {
-  constructor(status, message) {
+  // code: an optional machine-readable word the endpoint sends beside the
+  // sentence ({ error, code }), for a page that acts on it (plan sets: 'checking').
+  constructor(status, message, code) {
     super(message);
     this.name = 'LibraryError';
     this.status = status;
+    if (code) this.code = code;
   }
 }
 
@@ -553,6 +580,10 @@ function folderManageable(s, f) {
 const canRead   = (authz, doc) => readableBy(libraryScope(authz), doc);
 const canManage = (authz, doc) => manageableBy(libraryScope(authz), doc);
 
+/** Whether this login may add a plan set at all: level 1 or above somewhere (sales logins cannot). */
+const planCanAdd = s => Boolean(s) && atLeast(s.best, 'basic');
+const isPlanRow = row => Boolean(row) && row.kind === PLAN_KIND;
+
 function targetsFor(s) {
   if (!s) return [];
   const out = [{ visibility: 'private', division: null, name: 'Only me', maxLevel: null }];
@@ -854,6 +885,7 @@ const bareType    = ct => String(ct || '').split(';')[0].trim().toLowerCase();
 const PAGED_TYPES = new Set([MIME.pdf, MIME.pptx, MIME.xlsx]);
 
 function pageLabel(contentType) {
+  if (String(contentType || '').toLowerCase() === PLAN_CONTENT_TYPE) return 'sheet';
   const ct = familyOf(contentType);
   if (ct === MIME.pptx) return 'slide';
   if (ct === MIME.xlsx) return 'sheet';
@@ -862,13 +894,69 @@ function pageLabel(contentType) {
 
 // ── Rows out ──────────────────────────────────────────────────────────────
 
+// plan_info: for a plan set only, its stage, sheet count, scans, sheets whose
+// text could not be read (not scans: the first pass failed on them), the
+// upload it was split from and the filing of each set split from that same
+// upload (so metaFor can name only those this login may read), as JSON text.
 const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility, d.division, d.min_level, d.folder_id,
   d.title, d.filename, d.content_type, d.kind, d.size_bytes, d.sha256, d.part_count, d.status, d.pages,
   d.text_chars, d.ocr, d.note, d.error, d.created_at, d.updated_at,
   EXISTS (SELECT 1 FROM mathis_library_parts p
-          WHERE p.doc_id = d.id AND p.company_code = d.company_code AND p.part_no = 0) AS has_original`;
+          WHERE p.doc_id = d.id AND p.company_code = d.company_code AND p.part_no = 0) AS has_original,
+  CASE WHEN d.kind = 'plans' THEN (
+    SELECT json_build_object(
+        'stage', ps.stage, 'sheetCount', ps.sheet_count, 'splitFrom', ps.split_from,
+        'scans', (SELECT count(*) FROM mathis_plan_sheets sh
+                   WHERE sh.doc_id = d.id AND sh.company_code = d.company_code AND sh.scan),
+        'unread', (SELECT count(*) FROM mathis_plan_sheets sh
+                    WHERE sh.doc_id = d.id AND sh.company_code = d.company_code AND NOT sh.scan
+                      AND sh.problem IS NOT NULL AND coalesce(sh.text_words, 0) = 0),
+        'siblings', CASE WHEN ps.split_from IS NULL THEN '[]'::json ELSE (
+          SELECT coalesce(json_agg(json_build_array(o.id, o.owner_id, o.status, o.visibility, o.division, o.min_level, o.folder_id) ORDER BY op.split_index, o.id), '[]'::json)
+            FROM mathis_plan_sets op
+            JOIN mathis_library_docs o ON o.id = op.doc_id AND o.company_code = op.company_code
+           WHERE op.company_code = d.company_code AND op.split_from = ps.split_from AND op.doc_id <> d.id) END
+      )::text
+      FROM mathis_plan_sets ps WHERE ps.doc_id = d.id AND ps.company_code = d.company_code)
+  END AS plan_info`;
 
 const FINISHED = new Set(['ready', 'no_text', 'failed']);
+
+/**
+ * A plan set's own facts for the page: { stage, sheetCount, scans, unread,
+ * splitFrom, splitSiblings, textOnly } — unread the sheets (not scans) whose
+ * text could not be read, splitSiblings only the other sets split from
+ * the same upload that this login may read, and splitFrom only when this
+ * login may read that set too (null otherwise). Null for any other document.
+ */
+function planMetaFor(row, s) {
+  if (!isPlanRow(row)) return null;
+  let info = null;
+  try { info = typeof row.plan_info === 'string' ? JSON.parse(row.plan_info) : row.plan_info; } catch { info = null; }
+  const o = info && typeof info === 'object' ? info : {};
+  const siblings = (Array.isArray(o.siblings) ? o.siblings : [])
+    .filter(x => Array.isArray(x) && x.length >= 7 && readableBy(s, {
+      id: x[0], company_code: row.company_code, owner_id: x[1], status: x[2], visibility: x[3],
+      division: x[4], min_level: x[5], folder_id: x[6],
+    }))
+    .map(x => Number(x[0]));
+  // The upload it was split from is the first set split from it: named only
+  // when that is this set or one this login may read (it is then among the
+  // siblings), so a set re-filed out of reach is not given away by its id.
+  const from = o.splitFrom == null ? null : Number(o.splitFrom);
+  return {
+    stage: o.stage || null,
+    sheetCount: Number(o.sheetCount) || 0,
+    scans: Number(o.scans) || 0,
+    unread: Number(o.unread) || 0,
+    splitFrom: from != null && (from === Number(row.id) || siblings.includes(from)) ? from : null,
+    splitSiblings: siblings,
+    textOnly: true,
+  };
+}
+
+/** Whether a note carries the library's own drawing warning. */
+const noteSaysDrawing = note => String(note || '').split('\n').includes(SYSTEM_NOTE + DRAWING_NOTE);
 
 /** One document as the page and Mathis see it. BIGINTs arrive as strings. */
 function metaFor(row, s) {
@@ -898,7 +986,9 @@ function metaFor(row, s) {
     ownerName:    row.owner_name || null,
     mine:         Boolean(s) && Number(row.owner_id) === s.userId,
     canManage:    manageableBy(s, row),
-    downloadable: FINISHED.has(status) && Boolean(row.has_original),
+    downloadable: FINISHED.has(status) && Boolean(row.has_original) && !isPlanRow(row),
+    drawing:      noteSaysDrawing(row.note),
+    plan:         planMetaFor(row, s),
     note:         row.note || null,
     error:        row.error || null,
     createdAt:    iso(row.created_at),
@@ -1042,7 +1132,8 @@ async function foldersFor(sql, s) {
     .map(r => folderMetaFor(r, s));
 }
 
-function limits() {
+/** The library's limits; `s` (this login's scope, or none) says whether they may add a plan set. */
+function limits(s) {
   return {
     maxBytes: MAX_BYTES,
     partBytes: PART_BYTES,
@@ -1051,6 +1142,10 @@ function limits() {
     accept: TYPE_LIST.map(t => '.' + t.ext).join(','),
     ocrMaxPages: OCR_MAX_PAGES,
     folders: { maxDepth: FOLDER_MAX_DEPTH, nameMax: FOLDER_NAME_MAX },
+    plans: {
+      maxSheets: PLAN_MAX_SHEETS, maxSheetBytes: PLAN_MAX_SHEET_BYTES, maxSetBytes: PLAN_MAX_SET_BYTES,
+      canAdd: planCanAdd(s || null),
+    },
   };
 }
 
@@ -1062,7 +1157,7 @@ async function listing(c, authz) {
   const out = {
     documents: await docsFor(sql, s, cut),
     targets: targetsFor(s),
-    limits: limits(),
+    limits: limits(s),
     folders: await foldersFor(sql, s),
   };
   // Only when older files were left out, so the usual answer keeps its shape.
@@ -1082,6 +1177,46 @@ async function getDocument(c, authz, id) {
 }
 
 // ── Uploading ─────────────────────────────────────────────────────────────
+
+// ── The open-uploads limit ────────────────────────────────────────────────
+// A login may hold MAX_OPEN_UPLOADS unfinished uploads (a plan set is one).
+// A count followed by an insert lets starts sent at once all pass the count,
+// so the insert runs in one transaction behind a lock on this login's
+// uploads, and only while the login holds fewer than the limit: under READ
+// COMMITTED the insert's statement looks after the lock is held, so it sees
+// every start that went before it. The count before (tooManyOpen) only
+// spares the work of a start that is plainly over.
+
+const tooManyOpen = () => new LibraryError(429, `You have ${MAX_OPEN_UPLOADS} uploads still unfinished. Let them finish (or wait a day for them to clear) and try again.`);
+
+/** How many unfinished uploads this login holds. */
+async function openUploads(sql, s) {
+  const open = await sql`SELECT count(*)::int AS n FROM mathis_library_docs
+    WHERE company_code = ${s.companyCode} AND owner_id = ${s.userId} AND status = 'uploading'`;
+  return Number(open[0] && open[0].n) || 0;
+}
+
+/** The condition an upload's insert carries: this login is under the limit. */
+function underOpenLimit(s) {
+  return F`(SELECT count(*) FROM mathis_library_docs
+      WHERE company_code = ${s.companyCode} AND owner_id = ${s.userId} AND status = 'uploading') < ${MAX_OPEN_UPLOADS}`;
+}
+
+/**
+ * Run `insert` (a statement whose WHERE includes underOpenLimit(s)) behind
+ * the lock on this login's uploads, in one transaction. → its rows. None
+ * back: the limit (429) or the statement's own condition (whatever `refused`
+ * answers) said no.
+ */
+async function insertUnderLimit(sql, s, insert, refused) {
+  const [, rows] = await sql.transaction([
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`mathis-library-uploads:${s.companyCode}:${s.userId}`})) IS NULL AS n`,
+    run(sql, insert),
+  ]);
+  if (rows && rows.length) return rows;
+  if ((await openUploads(sql, s)) >= MAX_OPEN_UPLOADS) throw tooManyOpen();
+  throw refused();
+}
 
 /**
  * Begin an upload. Everything is checked before a row exists: where it may be
@@ -1136,31 +1271,28 @@ async function startUpload(c, authz, body) {
   await sql`DELETE FROM mathis_library_docs
     WHERE company_code = ${s.companyCode} AND owner_id = ${s.userId}
       AND status = 'uploading' AND created_at < NOW() - INTERVAL '24 hours'`;
-  const open = await sql`SELECT count(*)::int AS n FROM mathis_library_docs
-    WHERE company_code = ${s.companyCode} AND owner_id = ${s.userId} AND status = 'uploading'`;
-  if (Number(open[0] && open[0].n) >= MAX_OPEN_UPLOADS) {
-    throw new LibraryError(429, `You have ${MAX_OPEN_UPLOADS} uploads still unfinished. Let them finish (or wait a day for them to clear) and try again.`);
-  }
+  if ((await openUploads(sql, s)) >= MAX_OPEN_UPLOADS) throw tooManyOpen();
 
   // The folder's chain is pinned in the same statement: re-filed or moved
   // since it was read, and nothing is written (409); deleted, and the
-  // foreign key refuses it (404, as for a folder that is not there).
+  // foreign key refuses it (404, as for a folder that is not there). The
+  // open-uploads limit is held in it too (insertUnderLimit).
   let rows;
   try {
-    rows = await run(sql, F`INSERT INTO mathis_library_docs
+    rows = await insertUnderLimit(sql, s, F`INSERT INTO mathis_library_docs
         (company_code, owner_id, owner_name, visibility, division, min_level, title, filename,
          content_type, kind, size_bytes, sha256, part_count, note, folder_id)
       SELECT ${s.companyCode}, ${s.userId}, ${safeText(authz.username, 60) || null}, ${target.visibility},
              ${target.division}, ${target.minLevel}, ${title}, ${filename}, ${type.contentType}, ${type.kind},
              ${size}, ${sha}, ${partCount}, ${note || null}, ${folderId}
-      WHERE ${pinned(s, pin)}
-      RETURNING id`);
+      WHERE ${pinned(s, pin)} AND ${underOpenLimit(s)}
+      RETURNING id`, () => new LibraryError(409, FOLDER_CHANGED));
   } catch (err) {
+    if (err instanceof LibraryError) throw err;
     if (folderId != null && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER);
     if (isConflictError(err)) throw new LibraryError(409, FOLDER_CHANGED);
     throw err;
   }
-  if (!rows[0]) throw new LibraryError(409, FOLDER_CHANGED);
   return { id: Number(rows[0].id), partBytes: PART_BYTES, partCount };
 }
 
@@ -1191,6 +1323,9 @@ async function putPart(c, authz, id, partNo, data) {
 
   const doc = await ownRow(sql, s, docId);
   if (!doc) throw new LibraryError(404, 'No such upload.');
+  if (isPlanRow(doc) && doc.status === 'uploading') {
+    throw new LibraryError(400, 'This upload is a plan set: each part goes with its sheet number (&sheet=).');
+  }
   if (doc.status !== 'uploading') {
     // Finished, it is the owner's only as long as they may read it: once a
     // folder hides it from them it answers exactly as an id with no upload.
@@ -1435,6 +1570,11 @@ async function processClaimed(sql, s, doc, started = Date.now()) {
     }
   }
 
+  // Big pages that paint many paths and carry little text: a drawing. Its
+  // notes drawn as lines are not in the text layer, and OCR did not run.
+  const drawing = Boolean(extracted && extracted.drawing) && !ocr;
+  if (drawing) notes.unshift(DRAWING_NOTE);
+
   let chunks = [];
   let textChars = 0;
   if (!noText) {
@@ -1444,6 +1584,9 @@ async function processClaimed(sql, s, doc, started = Date.now()) {
     }
     textChars = capped.pages.reduce((n, p) => n + p.text.length, 0);
     chunks = normaliseChunks(docText.chunkPages(capped.pages, { size: CHUNK_CHARS }));
+    // A drawing read from its text layer alone: say so where Mathis will see
+    // it (the first chunk) as well as on the document.
+    if (drawing && chunks.length) chunks[0] = { ...chunks[0], body: `${SYSTEM_NOTE}${DRAWING_NOTE}\n\n${chunks[0].body}` };
     await writeChunks(sql, s, docId, chunks);
   }
 
@@ -1474,9 +1617,12 @@ async function finishUpload(c, authz, id) {
   // only so the answer says rightly what they may do with it now.
   const s = await withFolders(sql, s0);
 
+  // A plan set is never claimed here: its sheets are read by the plan
+  // reader (./mathis-plans.js), and this read would find no parts.
   const claimed = await run(sql, F`UPDATE mathis_library_docs d
     SET status = 'processing', error = NULL, updated_at = NOW()
     WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId}
+      AND d.kind IS DISTINCT FROM ${PLAN_KIND}
       AND (d.status = 'uploading'
            OR (d.status = 'processing' AND d.updated_at < NOW() - INTERVAL '10 minutes'))
     RETURNING ${DOC_COLS}`);
@@ -1488,6 +1634,7 @@ async function finishUpload(c, authz, id) {
     if (!row || (FINISHED.has(row.status) && !(await ownRowReadable(sql, s, row)))) {
       throw new LibraryError(404, 'No such upload.');
     }
+    if (isPlanRow(row)) throw new LibraryError(409, PLANS_READ_ELSEWHERE);
     return metaFor(row, s);
   }
   return readClaimed(sql, s, claimed[0], started);
@@ -1525,6 +1672,7 @@ async function rereadDocument(c, authz, id) {
   const row = await readableRow(sql, s, docId);
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!manageableBy(s, row)) throw new LibraryError(403, 'You can read this document but not have it read again.');
+  if (isPlanRow(row)) throw new LibraryError(409, PLANS_READ_ELSEWHERE);
   if (row.status !== 'no_text' && row.status !== 'failed') {
     throw new LibraryError(409, 'Only a document whose text could not be read can be read again.');
   }
@@ -1533,6 +1681,7 @@ async function rereadDocument(c, authz, id) {
   const claimed = await run(sql, F`UPDATE mathis_library_docs d
     SET status = 'processing', error = NULL, updated_at = NOW()
     WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.status = ${row.status}
+      AND d.kind IS DISTINCT FROM ${PLAN_KIND}
     RETURNING ${DOC_COLS}`);
   if (!claimed.length) {
     const now = await readableRow(sql, s, docId);
@@ -1559,6 +1708,7 @@ async function readPart(c, authz, id, partNo) {
   const row = await readableRow(sql, s, docId);
   if (!row) throw new LibraryError(404, 'No such document.');
   if (!FINISHED.has(row.status)) throw new LibraryError(409, 'This document is still being uploaded or read.');
+  if (isPlanRow(row)) throw new LibraryError(409, 'A plan set has no single original to download; its sheets are kept one by one.');
   const count = Number(row.part_count);
   if (k >= count) throw new LibraryError(400, `part must be 0 to ${count - 1} for this document.`);
   const rows = await run(sql, F`SELECT translate(encode(p.bytes, 'base64'), chr(10), '') AS data
@@ -1611,10 +1761,15 @@ async function updateDoc(c, authz, id, patch) {
     const vis = p.visibility !== undefined ? p.visibility : row.visibility;
     const division = p.division !== undefined ? p.division : row.division;
     const minLevel = p.minLevel !== undefined ? p.minLevel : row.min_level;
+    // A plan set is never filed for sales (the plan filing rule), whoever asks.
+    if (isPlanRow(row) && String(minLevel == null ? '' : minLevel).toLowerCase().trim() === 'sales') {
+      throw new LibraryError(400, PLAN_NOT_SALES);
+    }
     if (String(vis).toLowerCase().trim() === 'private' && Number(row.owner_id) !== s.userId) {
       throw new LibraryError(403, 'Only the person who uploaded a document can make it private.');
     }
-    target = resolveTarget(s, { visibility: vis, division, minLevel });
+    target = resolveTarget(s, { visibility: vis, division, minLevel }, isPlanRow(row) ? 'plan set' : 'document');
+    if (isPlanRow(row) && target.minLevel === 'sales') throw new LibraryError(400, PLAN_NOT_SALES);
     refiled = true;
   }
 
@@ -2194,7 +2349,7 @@ function snippetOf(v) {
 }
 
 function resultOf(r, snippet) {
-  return {
+  const out = {
     documentId: Number(r.doc_id),
     title:      safeText(r.title, TITLE_MAX),
     page:       num(r.page),
@@ -2206,7 +2361,15 @@ function resultOf(r, snippet) {
     division:   r.division || null,
     visibility: r.visibility,
   };
+  // A plan set has no single original to fetch; every other result is as it was.
+  if (r.kind === PLAN_KIND) out.downloadable = false;
+  return out;
 }
+
+// Plan sets: at most this many results from one set, and from one sheet of
+// it, in one search — a set of sixty sheets must not crowd out everything else.
+const PLAN_SEARCH_PER_SET   = 4;
+const PLAN_SEARCH_PER_SHEET = 2;
 
 /**
  * Search the text of every document this caller may read. Ranked full-text
@@ -2235,19 +2398,23 @@ async function searchLibrary(c, authz, query, { limit } = {}) {
            ts_headline('english', r.body, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) AS snippet,
            ${folderChainOf('r.folder_id', 'r.company_code')} AS folder_chain
     FROM (
-      SELECT c.doc_id, c.chunk_no, c.page, c.body, d.title, d.kind, d.content_type, d.ocr, d.division,
-             d.visibility, d.company_code, d.owner_id, d.status, d.min_level, d.folder_id,
-             d.created_at, ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) AS rank,
-             row_number() OVER (PARTITION BY c.doc_id
-                                ORDER BY ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) DESC, c.chunk_no) AS nth
-      FROM mathis_library_chunks c
-      JOIN mathis_library_docs d ON d.id = c.doc_id AND d.company_code = c.company_code
-      WHERE c.company_code = ${s.companyCode}
-        AND c.tsv @@ websearch_to_tsquery('english', ${q})
-        AND d.status = 'ready'
-        AND ${readableFilter(s)}
+      SELECT p.*, row_number() OVER (PARTITION BY p.doc_id ORDER BY p.rank DESC, p.chunk_no) AS nth
+      FROM (
+        SELECT c.doc_id, c.chunk_no, c.page, c.body, d.title, d.kind, d.content_type, d.ocr, d.division,
+               d.visibility, d.company_code, d.owner_id, d.status, d.min_level, d.folder_id,
+               d.created_at, ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) AS rank,
+               row_number() OVER (PARTITION BY c.doc_id, c.page
+                                  ORDER BY ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) DESC, c.chunk_no) AS nth_sheet
+        FROM mathis_library_chunks c
+        JOIN mathis_library_docs d ON d.id = c.doc_id AND d.company_code = c.company_code
+        WHERE c.company_code = ${s.companyCode}
+          AND c.tsv @@ websearch_to_tsquery('english', ${q})
+          AND d.status = 'ready'
+          AND ${readableFilter(s)}
+      ) p
+      WHERE p.kind IS DISTINCT FROM ${PLAN_KIND} OR p.nth_sheet <= ${PLAN_SEARCH_PER_SHEET}::int
     ) r
-    WHERE r.nth <= ${SEARCH_PER_DOC}
+    WHERE r.nth <= CASE WHEN r.kind = ${PLAN_KIND} THEN ${PLAN_SEARCH_PER_SET}::int ELSE ${SEARCH_PER_DOC}::int END
     ORDER BY r.rank DESC, r.created_at DESC, r.doc_id DESC, r.chunk_no
     LIMIT ${n}`));
   if (ranked.length) {
@@ -2272,10 +2439,17 @@ async function searchLibrary(c, authz, query, { limit } = {}) {
   });
   scored.sort((a, b) => b.hits - a.hits || a.i - b.i);
   const perDoc = new Map();
+  const perSheet = new Map();
   const results = [];
   for (const { r } of scored) {
     const k = String(r.doc_id);
-    if ((perDoc.get(k) || 0) >= SEARCH_PER_DOC) continue;
+    const plan = r.kind === PLAN_KIND;
+    if ((perDoc.get(k) || 0) >= (plan ? PLAN_SEARCH_PER_SET : SEARCH_PER_DOC)) continue;
+    if (plan) {
+      const ks = `${k}:${r.page == null ? '' : r.page}`;
+      if ((perSheet.get(ks) || 0) >= PLAN_SEARCH_PER_SHEET) continue;
+      perSheet.set(ks, (perSheet.get(ks) || 0) + 1);
+    }
     perDoc.set(k, (perDoc.get(k) || 0) + 1);
     results.push(resultOf(r, windowAround(r.body, words)));
     if (results.length >= n) break;
@@ -2358,7 +2532,18 @@ module.exports = {
   withFolders, folderScope, folderReadable, folderManageable,
   // Mathis
   documentsFor, searchLibrary, readDocument, textForAttachment,
+  // plan sets (./mathis-plans.js reads and writes them through these)
+  PLAN_KIND, PLAN_CONTENT_TYPE, PLAN_MAX_SHEETS, PLAN_MAX_SHEET_BYTES, PLAN_MAX_SET_BYTES,
+  PLANS_READ_ELSEWHERE, PLAN_NOT_SALES, SALES_NO_PLANS, DRAWING_NOTE, planCanAdd,
   _deps,
+  _plans: {
+    F, run, sqlOf, requireScope, withFolders, folderReadable, within, notWithin, chainOf, pinned, resolveTarget,
+    folderIdFrom, cleanTitle, cleanNote, cleanText, cleanFilename, userNoteOf, readError, toId, isStrictBase64, base64Bytes, isForeignKeyError,
+    isConflictError, DOC_COLS, DOC_CHAIN, metaFor, readableRow, ownRow, ownRowReadable, readableBy, readableNow,
+    manageableBy, readableFilter, recheck, confirmNow, canFileAt, isPlanRow,
+    SYSTEM_NOTE, NOTE_MAX, TITLE_MAX, PART_BYTES, MAX_OPEN_UPLOADS, CHUNK_CHARS, CHUNK_BATCH, NO_FOLDER, FOLDER_CHANGED,
+    DOC_CHANGED, openUploads, underOpenLimit, insertUnderLimit, tooManyOpen,
+  },
   _test: {
     F, run, typeFromName, familyOf, isStrictBase64, base64Bytes, capPages, normaliseChunks, normalisePages,
     cleanText, cleanFilename, fallbackWords, likeEscape, partsProblem, resolveTarget, ocrError, readError,

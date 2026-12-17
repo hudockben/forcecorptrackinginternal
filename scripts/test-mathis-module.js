@@ -872,11 +872,15 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // drawer's folder controls need; m5 is still cached under its old URL.
   // m7: a company admin's clear-out (folderClearCheck, folderClear), which
   // the drawer's "Clear out…" needs; m6 is still cached under its old URL.
-  assert('the page loads the widget that has the library, its folders, the clear-out and the scope row in it, by its own URL (v=m7)',
-    /<script src="mathis\.js\?v=m7" defer><\/script>/.test(pageHtml)
+  // m8: plan sets (uploadPlanSet, planSheets, planMerge), which "Add a plan
+  // set", a set's Sheets and Merge back need; m7 is still cached under its
+  // old URL.
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets and the scope row in it, by its own URL (v=m8)',
+    /<script src="mathis\.js\?v=m8" defer><\/script>/.test(pageHtml)
       && /library: \{/.test(widget) && /setFocus: function/.test(widget)
       && /folderCreate: function/.test(widget) && /move: function/.test(widget)
-      && /folderClearCheck: function/.test(widget) && /folderClear: function/.test(widget));
+      && /folderClearCheck: function/.test(widget) && /folderClear: function/.test(widget)
+      && /uploadPlanSet: function/.test(widget) && /planSheets: function/.test(widget) && /planMerge: function/.test(widget));
   // REGRESSION (verify-page, 2026-12-17). The clear sent back the files and
   // folders counted and the token, not how many the admin could not see, so
   // a file made private between the confirm and the click was deleted

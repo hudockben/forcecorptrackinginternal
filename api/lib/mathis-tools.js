@@ -357,16 +357,21 @@ function searchDigest(r) {
     notice: library.NOTICE,
     query: ctx.safeText(r.query, 300),
     matchedBy: r.matchedBy || null,
-    results: (r.results || []).map(x => ({
-      documentId: Number(x.documentId),
-      title: ctx.safeText(x.title, 200),
-      page: x.page == null ? null : Number(x.page),
-      pageLabel: x.pageLabel || 'page',
-      chunkNo: Number(x.chunkNo),
-      kind: x.kind || null,
-      ocr: Boolean(x.ocr),
-      snippet: ctx.safeText(x.snippet, LIBRARY_SNIPPET),
-    })),
+    results: (r.results || []).map(x => {
+      const o = {
+        documentId: Number(x.documentId),
+        title: ctx.safeText(x.title, 200),
+        page: x.page == null ? null : Number(x.page),
+        pageLabel: x.pageLabel || 'page',
+        chunkNo: Number(x.chunkNo),
+        kind: x.kind || null,
+        ocr: Boolean(x.ocr),
+        snippet: ctx.safeText(x.snippet, LIBRARY_SNIPPET),
+      };
+      // A plan set has no one original to download; other results are as they were.
+      if (x.downloadable === false) o.downloadable = false;
+      return o;
+    }),
     covers: ['passages from the library documents this user may read that match the search, with each document\'s title and page'],
     limits: LIBRARY_LIMITS,
   };
