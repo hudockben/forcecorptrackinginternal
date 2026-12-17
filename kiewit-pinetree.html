@@ -13280,13 +13280,18 @@ function openPOLineDocs(poId, lineId) {
     },
     // A Daily Tracking delivery carries its row's codes; the server files
     // under the delivery's own cost code when it has one, else the order's.
+    // On another of the order's sub codes, with no code of its own: that
+    // row's cost code, which the server files it under (lineCostCode in
+    // api/lib/po-line-docs.js).
     line: {
       id: line.id, invoice_num: line.invoice_num, date: line.date,
-      cost_code: line.cost_code, sub_code: line.sub_code,
+      cost_code: (typeof line.cost_code === 'string' && line.cost_code.trim()) ? line.cost_code : _poLineJob(po, line).cost_code,
+      sub_code: line.sub_code,
       source: line.source,
       // On one of a split order's other jobs: filed under the order only, in
-      // no cost-code folder (api/documents.js fileLineUnderCostCode).
-      on_other_job: Boolean(_poLineJob(po, line).split),
+      // no cost-code folder (api/documents.js fileLineUnderCostCode). Another
+      // of the order's own job's sub codes is not another job.
+      on_other_job: String(_poLineJob(po, line).project_id || '') !== String(po.project_id || ''),
     },
     // The dialog's name for it: the invoice / ticket #, else documents.js
     // names it by its date.
@@ -13765,7 +13770,7 @@ function _poJobTotals(po, splitId) { return _poTotals({ lines: _poLinesOnJob(po,
 /** The deliveries on job `projId`, under every sub code the order books it under. */
 function _poLinesOnProject(po, projId) {
   const want = projId == null ? '' : String(projId);
-  return want && po ? (po.lines || []).filter(l => l && _poLineJob(po, l).project_id === want) : [];
+  return want && po ? (po.lines || []).filter(l => l && String(_poLineJob(po, l).project_id || '') === want) : [];
 }
 /** ...what they come to, for the job's own views. Nothing when the order does not book there. */
 function _poProjectTotals(po, projId) { return _poTotals({ lines: _poLinesOnProject(po, projId) }); }
@@ -13794,12 +13799,30 @@ function _poEntryLabel(po, key) {
   const name = _poProjName(e.project_id) || (k ? 'Job' : '— this PO\'s job —');
   if (!e.project_id || !_poJobHasCodes(po, e.project_id)) return name;
   const code = _poCodeLabel(e.project_id, e.cost_code, e.sub_code) || 'no sub code yet';
-  return _poProjectIds(po).length > 1 ? name + ' · ' + code : code;
+  return _poLineJobHead(po) === 'Sub Code' ? code : name + ' · ' + code;
 }
-/** The heading over a split order's Job column: what its picker chooses between. */
+/**
+ * What a delivery's Job cell says. A Daily Tracking row under a sub code the
+ * order doesn't book its job under sits in one of that job's rows, but is
+ * charged under its own codes — so the cell names those, not the row's.
+ */
+function _poLineEntryLabel(po, line) {
+  const job = _poLineJob(po, line);
+  const label = _poEntryLabel(po, job.split);
+  if (!_poLineFromDaily(line) || !job.project_id || !_poJobHasCodes(po, job.project_id)) return label;
+  if (_poSameJobCodes(job, { project_id: job.project_id, cost_code: line.cost_code, sub_code: line.sub_code })) return label;
+  const code = (_poCodeLabel(job.project_id, line.cost_code, line.sub_code) || 'no sub code') + ' (not one of this PO\'s sub codes)';
+  return _poLineJobHead(po) === 'Sub Code' ? code : (_poProjName(job.project_id) || 'Job') + ' · ' + code;
+}
+/**
+ * The heading over a split order's Job column: what its picker chooses
+ * between. Sub Code only where every row is on the order's own job — an order
+ * with no job of its own and one other job is still a choice of jobs.
+ */
 function _poLineJobHead(po) {
   const ids = _poProjectIds(po);
-  if (ids.length <= 1) return 'Sub Code';
+  const own = String((po && po.project_id) || '');
+  if (own && ids.length === 1 && !_poSplits(po).some(s => !s.project_id)) return 'Sub Code';
   return ids.some(id => _poJobHasCodes(po, id)) ? 'Job / Sub Code' : 'Job';
 }
 
@@ -15487,6 +15510,7 @@ function _handlePOSplitEvent(el, po) {
     // save writes them on the server).
     _syncPOHeaderToLines(po, String(s.id)).catch(err =>
       console.warn('[po] could not sync a job\'s codes to its cost rows:', err.message));
+    _poPaintLineJobLabels(po);
     _poRenderProjects(po);
   }
 }
@@ -15582,7 +15606,7 @@ function _poLineJobCellHTML(po, line) {
   const job = _poLineJob(po, line);
   const cell = 'padding:0.3rem 0.5rem;min-width:185px';
   if (_poLineFromDaily(line) || !perm.canEdit) {
-    return `<td style="${cell};font-size:0.78rem;color:var(--text)"${_poLineFromDaily(line) ? ' title="On the job of its Daily Tracking row"' : ''}>${escT(_poEntryLabel(po, job.split) || '—')}</td>`;
+    return `<td style="${cell};font-size:0.78rem;color:var(--text)" data-po-jobcell="${esc(po.id)}" data-line-id="${esc(line.id)}"${_poLineFromDaily(line) ? ' title="On the job of its Daily Tracking row"' : ''}>${escT(_poLineEntryLabel(po, line) || '—')}</td>`;
   }
   // Each of the order's rows: a job, or one of a job's sub codes.
   const opts = _poJobEntries(po).filter(e => !e.key || e.project_id).map(e => [e.key, _poEntryLabel(po, e.key)]);
@@ -15594,6 +15618,24 @@ function _poLineJobCellHTML(po, line) {
       title="Split this delivery across the PO's jobs and sub codes — a delivery per row, each with its own quantity"
       style="background:none;border:1px solid var(--border);border-radius:4px;color:#93c5fd;cursor:pointer;font-size:0.72rem;padding:0.05rem 0.35rem;flex:0 0 auto">&#8644;</button>`;
   return `<td style="${cell}"><div style="display:flex;align-items:center;gap:0.3rem"><div style="flex:1 1 auto;min-width:0">${sel}</div>${splitBtn}</div></td>`;
+}
+
+/**
+ * The deliveries' Job cells name each row by its sub code, so a code changed
+ * in place renames them too: the pickers' options and the read-only cells. A
+ * picker being used is left alone; the next draw catches it up.
+ */
+function _poPaintLineJobLabels(po) {
+  const want = String(po.id);
+  document.querySelectorAll('select[data-line-field="split"][data-po-id]').forEach(el => {
+    if (el.dataset.poId !== want || el === document.activeElement) return;
+    Array.from(el.options).forEach(o => { const t = _poEntryLabel(po, o.value); if (t) o.textContent = t; });
+  });
+  document.querySelectorAll('td[data-po-jobcell]').forEach(el => {
+    if (el.dataset.poJobcell !== want) return;
+    const line = (po.lines || []).find(l => l && String(l.id) === el.dataset.lineId);
+    if (line) el.textContent = _poLineEntryLabel(po, line) || '—';
+  });
 }
 
 /** Repaint the jobs list's totals in place (a delivery's figures typed). */
@@ -15917,6 +15959,7 @@ function _handlePOEvent(e) {
     // this depends on its result.
     _syncPOHeaderToLines(po, true).catch(err =>
       console.warn('[po] could not sync the order header to its cost rows:', err.message));
+    _poPaintLineJobLabels(po);
     _poRenderProjects(po);
     return;
   }

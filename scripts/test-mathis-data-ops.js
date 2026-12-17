@@ -407,6 +407,33 @@ console.log('\npo_deliveries');
     show(r.digest || r));
 }
 
+{
+  // One order, one job, several of its sub codes: each delivery books to its
+  // row's codes — and a Daily Tracking delivery to its own row's, which can be
+  // a code the order lacks (it sits in the order's own row until then).
+  const blobs = defaultBlobs();
+  blobs['fct_purchase_orders:turf'] = [{ id: 'po3', po_number: 'PO-0300', supplier: 'Three Rivers Concrete', project_id: 't1',
+    cost_code: 'Concrete', sub_code: 'Flatwork',
+    splits: [{ id: 's-curb', project_id: 't1', cost_code: 'Concrete', sub_code: 'Curb' }],
+    lines: [
+      { id: 'f1', date: '2026-12-05', qty: 1, unit_cost: 16000 },
+      { id: 'c1', date: '2026-12-05', qty: 1, unit_cost: 37000, split: 's-curb' },
+      { id: 'daily-r9', source: 'daily', po_row_id: 'r9', date: '2026-12-06', qty: 1, unit_cost: 500, cost_code: 'Concrete', sub_code: 'Steps' },
+    ] }];
+  const r = await run(PLATFORM, { dataset: 'po_deliveries', filters: [{ field: 'po_number', op: 'eq', value: 'PO-0300' }],
+    group_by: ['sub_code'], metrics: [{ fn: 'sum', field: 'total' }] }, { blobs });
+  const g = r.digest && r.digest.rows;
+  assert('one order under several sub codes: each delivery books to its code (Flatwork 16,000, Curb 37,000)',
+    near(rowBy(g, 'sub_code', 'Flatwork') && rowBy(g, 'sub_code', 'Flatwork').sum_total, 16000)
+    && near(rowBy(g, 'sub_code', 'Curb') && rowBy(g, 'sub_code', 'Curb').sum_total, 37000), show(g));
+  assert('  and a Daily Tracking delivery to its own row\'s code (Steps 500), not the order\'s',
+    near(rowBy(g, 'sub_code', 'Steps') && rowBy(g, 'sub_code', 'Steps').sum_total, 500), show(g));
+  const o = await run(PLATFORM, { dataset: 'purchase_orders', filters: [{ field: 'po_number', op: 'eq', value: 'PO-0300' }],
+    columns: ['po_number', 'split'] }, { blobs });
+  const row = o.digest && o.digest.rows[0];
+  assert('  the order reads as split', row && row.split === true, show(o.digest && o.digest.rows));
+}
+
 // ── Purchase orders: failed reads ──────────────────────────────────────────
 console.log('\npurchase orders — a failed read');
 {

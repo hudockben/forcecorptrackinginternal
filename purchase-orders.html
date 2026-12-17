@@ -1023,7 +1023,21 @@ function entryLabelOf(po, key, nameOf) {
   const name = (nameOf || (id => jobNameOf(po, id)))(e.project_id) || (k ? 'Job' : 'This order\'s job');
   if (!e.project_id || !jobHasCodes(po, e.project_id)) return name;
   const code = jobCodeLabel(po, e.project_id, e.cost_code, e.sub_code) || 'no sub code yet';
-  return poProjectIdsOf(po).length > 1 ? name + ' · ' + code : code;
+  return lineJobHeadOf(po) === 'Sub Code' ? code : name + ' · ' + code;
+}
+/**
+ * What a delivery's Job cell says. A Daily Tracking row under a sub code the
+ * order doesn't book its job under sits in one of that job's rows, but is
+ * charged under its own codes — so the cell names those, not the row's.
+ */
+function lineEntryLabelOf(po, l) {
+  const job = lineJobOf(po, l);
+  const label = entryLabelOf(po, job.split);
+  if (!isDailyLine(l) || !job.project_id || !jobHasCodes(po, job.project_id)) return label;
+  if (sameJobCodesOf(job, { project_id: job.project_id, cost_code: l.cost_code, sub_code: l.sub_code })) return label;
+  const hit = codesFor(po._division, job.project_id).find(c => codeValue(c) === (l.cost_code || '') + '||' + (l.sub_code || ''));
+  const code = (hit ? codeLabel(hit) : [l.cost_code, l.sub_code].filter(Boolean).join(' / ') || 'no sub code') + ' (not one of this PO\'s sub codes)';
+  return lineJobHeadOf(po) === 'Sub Code' ? code : (jobNameOf(po, job.project_id) || 'Job') + ' · ' + code;
 }
 /** "+ 2 more jobs, 1 more sub code": what the order books to past its own row. */
 function moreJobsText(po) {
@@ -1034,10 +1048,15 @@ function moreJobsText(po) {
   return [jobs ? jobs + ' more job' + (jobs === 1 ? '' : 's') : '',
     codes ? codes + ' more sub code' + (codes === 1 ? '' : 's') : ''].filter(Boolean).join(', ');
 }
-/** The deliveries' Job column head: Sub Code on one job, Job / Sub Code where a job has several. */
+/**
+ * The deliveries' Job column head: Sub Code where every row is on the order's
+ * own job, Job / Sub Code where a job has several, else Job. An order with no
+ * job of its own and one other job is still a choice of jobs.
+ */
 function lineJobHeadOf(po) {
   const ids = poProjectIdsOf(po);
-  if (ids.length <= 1) return 'Sub Code';
+  const own = String((po && po.project_id) || '');
+  if (own && ids.length === 1 && !poSplitsOf(po).some(s => !s.project_id)) return 'Sub Code';
   return ids.some(id => jobHasCodes(po, id)) ? 'Job / Sub Code' : 'Job';
 }
 /** Is the order split — another job, or another of its job's sub codes, under "Jobs on this PO"? */
@@ -2377,6 +2396,25 @@ function updateSplitCodeInPlace(po, splitId) {
     input.value = label;
     if (value) input.dataset.cbValue = value; else delete input.dataset.cbValue;
   });
+  updateLineJobLabelsInPlace(po);
+}
+
+/**
+ * The deliveries' Job cells name each row by its sub code — both surfaces'
+ * pickers and the read-only cells — so a code changed in place renames them
+ * too. A picker being used is left alone; the next render catches it up.
+ */
+function updateLineJobLabelsInPlace(po) {
+  const short = id => { const p = projectFor(po._division, id); return p ? p.name : String(id || ''); };
+  document.querySelectorAll('[data-line-job="' + CSS.escape(po.id) + '"]').forEach(el => {
+    if (el.tagName === 'SELECT') {
+      if (el === document.activeElement) return;
+      Array.from(el.options).forEach(o => { const t = entryLabelOf(po, o.value, short); if (t) o.textContent = t; });
+      return;
+    }
+    const l = (po.lines || []).find(x => x && x.id === el.dataset.lineId);
+    if (l) el.textContent = lineEntryLabelOf(po, l) || '—';
+  });
 }
 
 /** Which of the order's jobs a delivery is for. Its row follows on the server. */
@@ -2479,14 +2517,14 @@ function jobsPanelHTML(po) {
 function lineJobCellHTML(po, l) {
   const job = lineJobOf(po, l);
   if (isDailyLine(l) || !capsFor(po._division).canEdit) {
-    return '<td style="min-width:140px;font-size:0.78rem">' + esc(entryLabelOf(po, job.split) || '—') + '</td>';
+    return '<td style="min-width:140px;font-size:0.78rem" data-line-job="' + esc(po.id) + '" data-line-id="' + esc(l.id) + '">' + esc(lineEntryLabelOf(po, l) || '—') + '</td>';
   }
   // The name alone: the job number is on the jobs list above, and the cell is
   // narrow. Each of the order's rows: a job, or one of a job's sub codes.
   const short = id => { const p = projectFor(po._division, id); return p ? p.name : String(id || ''); };
   const opts = jobEntriesOf(po).filter(e => !e.key || e.project_id).map(e => [e.key, entryLabelOf(po, e.key, short)]);
   return '<td style="min-width:190px"><div style="display:flex;align-items:center;gap:0.3rem">' +
-    '<select aria-label="Job" title="The job this delivery is charged to" onchange="setLineJob(\'' + jsAttr(po.id) + '\',\'' + jsAttr(l.id) + '\', this.value)">' +
+    '<select aria-label="Job" data-line-job="' + esc(po.id) + '" title="The job this delivery is charged to" onchange="setLineJob(\'' + jsAttr(po.id) + '\',\'' + jsAttr(l.id) + '\', this.value)">' +
       opts.map(([v, t]) => '<option value="' + esc(v) + '"' + (v === job.split ? ' selected' : '') + '>' + esc(t) + '</option>').join('') +
     '</select>' +
     '<button class="btn" style="font-size:0.72rem;padding:0.1rem 0.4rem" data-split-po="' + esc(po.id) + '" data-split-line="' + esc(l.id) + '" onclick="openSplitDelivery(\'' + jsAttr(po.id) + '\',\'' + jsAttr(l.id) + '\')"' +
@@ -3422,10 +3460,12 @@ function lineLabel(l) {
 function lineCostCodeFor(po, l) {
   if (!po.project_id) return '';
   // On one of a split order's other jobs: filed under the order only
-  // (api/documents.js fileLineUnderCostCode).
-  if (lineJobOf(po, l).split) return '';
+  // (api/documents.js fileLineUnderCostCode). Another of the order's own
+  // job's sub codes is not another job: filed under that row's cost code.
+  const job = lineJobOf(po, l);
+  if (String(job.project_id || '') !== String(po.project_id)) return '';
   const own = l && typeof l.cost_code === 'string' ? l.cost_code.trim() : '';
-  return own || String(po.cost_code == null ? '' : po.cost_code).trim();
+  return own || String(job.cost_code == null ? '' : job.cost_code).trim();
 }
 
 /**
@@ -3720,6 +3760,7 @@ function updateCodeInPlace(po) {
   });
   const line = document.getElementById('card-job-' + po.id);
   if (line) line.innerHTML = cardJobLineHTML(po);
+  updateLineJobLabelsInPlace(po);
 }
 
 /* ═══════════════════════════════════════════

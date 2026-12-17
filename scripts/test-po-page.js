@@ -28,12 +28,13 @@ const { requireFn, sliceSource } = require('./lib/fn-source');
 // ...and the central page's own ("ONE ORDER, SEVERAL JOBS" in purchase-orders.html).
 const PAGE_SPLIT_FNS = ['poSplitsOf', 'splitOf', 'lineJobOf', 'poProjectIdsOf', 'isSplitPO', 'jobTotalsOf', 'jobNameOf',
   'jobCodeLabel', 'matchCodesOn', 'siteJobsToAdd', 'splitChipHTML', 'updateJobTotalsInPlace',
-  'codeKeyOf', 'sameJobCodesOf', 'jobEntriesOf', 'jobHasCodes', 'codesTakenOn', 'entryLabelOf', 'moreJobsText', 'lineJobHeadOf'];
+  'codeKeyOf', 'sameJobCodesOf', 'jobEntriesOf', 'jobHasCodes', 'codesTakenOn', 'entryLabelOf', 'moreJobsText', 'lineJobHeadOf',
+  'lineEntryLabelOf', 'updateLineJobLabelsInPlace'];
 const PO_SPLIT_FNS = ['_poSplits', '_poSplitById', '_poLineJob', '_poProjectIds', '_poHasProject', '_poCodeKey',
   '_poSameJobCodes', '_poJobEntries', '_poKeysForProject', '_poJobHasCodes', '_poCodesTaken', '_poLinesOnProject',
   '_poIsSplit', '_poLinesOnJob', '_poJobTotals', '_poProjectTotals', '_poProjName', '_poCodeLabel', '_poEntryLabel',
-  '_poLineJobHead', '_poRenderProjects',
-  '_poPaintJobTotals', '_poMergeSplits'];
+  '_poLineJobHead', '_poLineEntryLabel', '_poRenderProjects',
+  '_poPaintJobTotals', '_poPaintLineJobLabels', '_poMergeSplits'];
 
 const read = f => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8');
 

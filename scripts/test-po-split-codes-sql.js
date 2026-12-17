@@ -25,13 +25,19 @@
  *  - a code row re-coded: its rows follow, in place.
  *  - the server never takes the same job twice under the same codes: a split
  *    added under the order's own codes, or under a code another row has, is
- *    not kept; a second page adding the same code a moment later is dropped;
- *    a stale re-code onto another row's code keeps the code it had. Each
- *    against the code before (which refused any second row on a job, so a
- *    second CODE was dropped too).
+ *    not kept; a second page adding the same code a moment later is dropped.
+ *    Each against the code before (which refused any second row on a job, so
+ *    a second CODE was dropped too). A re-code onto another row's code from a
+ *    tab that had not seen it is taken as sent, and its delivery's row follows:
+ *    the page has already re-coded its rows, and refusing it set the order and
+ *    the job's cost apart.
  *  - Daily Tracking: a row on the job naming the PO is recorded under the
  *    order's row for that row's code; re-coded, it follows; under a code the
  *    order does not have, it stays where it was.
+ *  - a tab from before this change moves a delivery to another of the job's
+ *    codes the old way (its row deleted, a new one raised, the DELETE landing
+ *    just after the save): the delivery keeps the new row, and the job carries
+ *    the invoice once.
  *  - deleting the order removes every code's row.
  */
 
@@ -60,6 +66,7 @@ Module._load = function (request) {
 const jwt     = require('jsonwebtoken');
 const poSync  = require(path.join(ROOT, 'api/lib/po-sync.js'));
 const handler = require(path.join(ROOT, 'api/purchase-orders.js'));
+const drHandler = require(path.join(ROOT, 'api/daily-rows.js'));
 const { MIN_PAGE_REV } = require(path.join(ROOT, 'api/lib/page-rev.js'));
 
 let passed = 0, failed = 0;
@@ -90,14 +97,16 @@ async function setUp() {
   TOKEN = jwt.sign({ userId: id, username: 'pocodes_admin', name: 'Ada', companyCode: CO, role: 'admin', divisionRoles: roles }, process.env.JWT_SECRET);
 }
 
-async function api(method, url, body) {
+async function callOn(h, method, url, body) {
   const u = new URL(url, 'http://x');
   const res = { statusCode: 200, body: null, setHeader() {}, status(c) { this.statusCode = c; return this; },
     json(o) { this.body = o; return this; }, end() { return this; } };
-  await handler({ method, query: Object.fromEntries(u.searchParams), body: body == null ? {} : body,
+  await h({ method, query: Object.fromEntries(u.searchParams), body: body == null ? {} : body,
     headers: { authorization: 'Bearer ' + TOKEN, 'x-fct-page-rev': String(MIN_PAGE_REV) } }, res);
   return res;
 }
+const api = (method, url, body) => callOn(handler, method, url, body);
+const dr  = (method, url, body) => callOn(drHandler, method, url, body);
 const post = (body, division = 'turf') => api('POST', `/api/purchase-orders?division=${division}`, body);
 const put  = body => api('PUT', '/api/purchase-orders?division=turf',
   { editedFields: {}, editedLineFields: {}, deletedLineIds: {}, deletedOrderIds: [], ...body });
@@ -218,22 +227,47 @@ const ORDER = () => ({
       ok('a row under the order\'s own codes is not kept', r.body.ok && !po.splits.some(s => s.id === 'c-flat2'), po.splits);
       ok('  the same codes compared with case and spaces aside', poSync.sameJobCodes(
         { project_id: 'wh', cost_code: 'Concrete', sub_code: 'Flatwork' }, { project_id: 'wh', cost_code: ' concrete', sub_code: 'FLATWORK ' }));
-      // A stale page re-codes Steps onto Curb, which another row has.
+      // A tab that has not seen Curb taken (a page from before this change, or
+      // one a moment behind another) re-codes Steps, with a delivery on it,
+      // onto Curb. The page has already re-coded its copy of the delivery's
+      // row; refusing the code here left the order on Steps while that tab's
+      // next Daily Tracking edit wrote Curb to the row. Taken as sent: the
+      // order and the job agree, both under Curb.
       po = await stored();
-      po.splits = po.splits.map(s => (s.id === 'c-steps' ? { ...s, sub_code: 'Curb' } : s));
-      r = await post({ purchaseOrder: po, editedFields: ['split:c-steps:codes'], editedLineFields: {} });
+      po.lines = po.lines.concat([{ id: 's9', invoice_num: 'TR-9001', date: '2026-12-05', qty: '1', unit_cost: '9000', tax_pct: '', tax: '', employee: '', split: 'c-steps' }]);
+      r = await post({ purchaseOrder: po, editedFields: [], editedLineFields: { s9: ['qty', 'unit_cost', 'split'] } });
       po = await stored();
-      ok('a re-code onto another row\'s code keeps the code it had', r.body.ok
-        && po.splits.find(s => s.id === 'c-steps').sub_code === 'Steps' && po.splits.filter(s => s.sub_code === 'Curb').length === 1, po.splits);
+      const s9row = lineOf(po, 's9') && lineOf(po, 's9').po_row_id;
+      ok('(a $9,000 delivery under Steps, with its row)', r.body.ok && s9row && (await rowOf(s9row)).sub_code === 'Steps', lineOf(po, 's9'));
+      {
+        const tab = await tabRead();
+        const mine = tab.list.find(p => p.id === 'tr1');
+        mine.splits = mine.splits.map(s => (s.id === 'c-steps' ? { ...s, sub_code: 'Curb' } : s));
+        r = await put({ purchaseOrders: tab.list, baseUpdatedAt: tab.base, editedFields: { tr1: ['split:c-steps:codes'] } });
+      }
+      po = await stored();
+      ok('a re-code onto another row\'s code is taken as sent', r.body.ok && po.splits.find(s => s.id === 'c-steps').sub_code === 'Curb', po.splits);
+      ok('  and the delivery\'s row follows it: the order and the job agree', (await rowOf(s9row)).sub_code === 'Curb'
+        && money((await rowOf(s9row)).material_cost) === 9000, await rowOf(s9row));
+      {
+        const tab = await tabRead();
+        const mine = tab.list.find(p => p.id === 'tr1');
+        mine.lines = mine.lines.filter(l => l.id !== 's9');
+        mine.splits = mine.splits.filter(s => s.id !== 'c-steps');
+        r = await put({ purchaseOrders: tab.list, baseUpdatedAt: tab.base, editedFields: { tr1: ['split:c-steps:remove'] }, deletedLineIds: { tr1: ['s9'] } });
+      }
+      po = await stored();
+      ok('(that delivery and row taken off again)', r.body.ok && !lineOf(po, 's9') && !po.splits.some(s => s.id === 'c-steps') && !(await rowOf(s9row)),
+        [po.splits, await rowOf(s9row)]);
       // The same code on ANOTHER job is no twin.
       po = await stored();
       po.splits = po.splits.concat([{ id: 'c-curb-ox', project_id: 'ox', cost_code: 'Concrete', sub_code: 'Curb' }]);
       r = await post({ purchaseOrder: po, editedFields: ['split:c-curb-ox:add'], editedLineFields: {} });
       po = await stored();
       ok('the same code on another job is kept', r.body.ok && po.splits.some(s => s.id === 'c-curb-ox' && s.project_id === 'ox'), po.splits);
-      po.splits = po.splits.filter(s => s.id !== 'c-curb-ox' && s.id !== 'c-steps');
-      r = await post({ purchaseOrder: po, editedFields: ['split:c-curb-ox:remove', 'split:c-steps:remove'], editedLineFields: {} });
-      ok('(both taken off again)', r.body.ok && (await stored()).splits.length === 2, (await stored()).splits);
+      po.splits = po.splits.filter(s => s.id !== 'c-curb-ox');
+      r = await post({ purchaseOrder: po, editedFields: ['split:c-curb-ox:remove'], editedLineFields: {} });
+      ok('(taken off again)', r.body.ok && (await stored()).splits.length === 2, (await stored()).splits);
     }
 
     console.log('\n[Daily Tracking: a row on the job naming the PO goes under its own code]');
@@ -269,6 +303,55 @@ const ORDER = () => ({
       po = await stored();
       ok('Curb stays on the order while its delivery is on it', r.body.ok && po.splits.some(s => s.id === 'c-curb' && s.sub_code === 'Curb'), po.splits);
       ok('  and its row keeps Curb', (await rowOf(c1.po_row_id)).sub_code === 'Curb');
+    }
+
+    console.log('\n[a tab from before this change moves a delivery to another code of the job: it replaces the row]');
+    {
+      // A page from before an order could book one job under several codes
+      // takes any change of a delivery's Job for a move to another job: it
+      // deletes the delivery's row and raises a new one (its _poMoveLine). Its
+      // DELETE is held while a save is out and lands just after the PUT, and
+      // the new row's own sync has moved the stored list on, so the PUT reads
+      // as a stale copy. The server took the new row for a stale mint, put the
+      // old link back, removed the new row — and the late DELETE then left the
+      // delivery on no row at all: on the order, charged to nothing.
+      await q('INSERT INTO app_data (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING',
+        [CO + ':fct_project_wh', JSON.stringify({ id: 'wh', 'project-name': 'Woodland Hills' })]);
+      const two = {
+        id: 'tr2', po_number: 'PO-0301', title: 'Ready-mix', supplier: 'Three Rivers Concrete', status: 'approved', notes: '',
+        date_created: '2026-12-02', project_id: 'wh', cost_code: 'Concrete', sub_code: 'Flatwork',
+        splits: [{ id: 'k-curb', project_id: 'wh', cost_code: 'Concrete', sub_code: 'Curb' }],
+        lines: [
+          { id: 'a1', invoice_num: 'TR-9002', date: '2026-12-06', qty: '1', unit_cost: '16000', tax_pct: '', tax: '', employee: '' },
+          { id: 'b1', invoice_num: 'TR-9002', date: '2026-12-06', qty: '1', unit_cost: '37000', tax_pct: '', tax: '', employee: '', split: 'k-curb' },
+        ],
+      };
+      r = await post({ purchaseOrder: two });
+      let o2 = await stored('tr2');
+      const R1 = lineOf(o2, 'b1').po_row_id;
+      ok('(an order on one job under Flatwork and Curb, each delivery with its row)', r.body.ok && R1 && lineOf(o2, 'a1').po_row_id);
+      const tab = await tabRead();
+      const mine = tab.list.find(p => p.id === 'tr2');
+      const b1 = lineOf(mine, 'b1');
+      delete b1.split;                       // to the order's own row, Flatwork
+      b1.po_row_id = 'oldtab-r2';            // the row the old page raised for it
+      const raised = await dr('POST', '/api/daily-rows?division=turf', { projectId: 'wh', row: {
+        id: 'oldtab-r2', date: '2026-12-06', field_type: 'Material', employee: '', cost_code: 'Concrete', sub_code: 'Flatwork',
+        material: 'concrete', supplier: 'Three Rivers Concrete', po_num: 'PO-0301', units_purchased: '1', unit_cost: '37000', material_cost: '37000' } });
+      ok('(the old page raises its new row)', raised.statusCode === 200 && raised.body && raised.body.ok, raised.body);
+      r = await put({ purchaseOrders: tab.list, baseUpdatedAt: tab.base, editedLineFields: { tr2: { b1: ['split'] } } });
+      ok('its save is taken', r.statusCode === 200 && r.body.ok, r.body);
+      const gone = await dr('DELETE', `/api/daily-rows?division=turf&id=${encodeURIComponent(R1)}`);
+      ok('(its held DELETE of the old row lands after it)', gone.statusCode === 200, gone.body);
+      o2 = await stored('tr2');
+      const rowsNow = (await rowsOn('wh')).filter(x => x.po_num === 'PO-0301');
+      ok('the delivery keeps the row the page raised, under Flatwork', lineOf(o2, 'b1').po_row_id === 'oldtab-r2' && !lineOf(o2, 'b1').split
+        && rowsNow.some(x => x.row_id === 'oldtab-r2' && x.sub_code === 'Flatwork' && money(x.material_cost) === 37000), [lineOf(o2, 'b1'), rowsNow]);
+      ok('  the old row is gone, and the job carries the invoice once: $53,000',
+        !rowsNow.some(x => x.row_id === R1) && rowsNow.length === 2 && money(rowsNow.reduce((t, x) => t + Number(x.material_cost), 0)) === 53000,
+        rowsNow.map(x => [x.row_id, x.sub_code, x.material_cost]));
+      r = await api('DELETE', '/api/purchase-orders?division=turf&id=tr2');
+      ok('(that order deleted again)', r.statusCode === 200 && !(await rowsOn('wh')).some(x => x.po_num === 'PO-0301'));
     }
 
     console.log('\n[deleting the order]');

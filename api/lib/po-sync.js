@@ -357,6 +357,39 @@ function movedLineIds(po, was) {
 }
 
 /**
+ * The deliveries a page moved to another of the SAME job's rows — another of
+ * the sub codes the order books that job under — by deleting their cost row
+ * and raising a new one. A page from before an order could book one job under
+ * several sub codes does that for any change of a delivery's Job (its
+ * _poMoveLine), and such tabs stay open for days. movedLineIds sees no move
+ * (the job is the same), so the new row read as one minted from a stale copy:
+ * the stored link was put back, the page's row removed — and the page's own
+ * DELETE of the old row, a moment later, left the delivery on no row at all,
+ * the job silently under-charged. Only a delivery the page says it moved
+ * ('split' among its edits) and whose row it replaced: a current page keeps
+ * the row on such a move, and its link is unchanged.
+ */
+function remintedLineIds(po, was, edits) {
+  const out = new Set();
+  if (!po || !was || !edits || typeof edits.get !== 'function'
+      || !Array.isArray(po.lines) || !Array.isArray(was.lines)) return out;
+  const before = new Map(was.lines.filter(l => l && l.id != null).map(l => [String(l.id), l]));
+  for (const l of po.lines) {
+    if (!l || l.id == null || isDailyLine(l)) continue;
+    const keys = edits.get(String(l.id));
+    if (!keys || !keys.has('split')) continue;
+    const b = before.get(String(l.id));
+    if (!b || isDailyLine(b)) continue;
+    const from = lineJob(was, b), to = lineJob(po, l);
+    // A move to another job is movedLineIds'.
+    if (from.project_id !== to.project_id || from.split === to.split) continue;
+    if (!l.po_row_id || !b.po_row_id || String(l.po_row_id) === String(b.po_row_id)) continue;
+    out.add(String(l.id));
+  }
+  return out;
+}
+
+/**
  * The cost rows the copy of an order about to be written over names for its
  * own deliveries, that the copy replacing it does not — rows nothing will name
  * once it is stored. A save writes its rows from the order as it read it, and
@@ -1282,10 +1315,17 @@ function settleSplits(po, stored, edited) {
     out.push({ ...s });
     have.add(s.id);
   }
-  // ...nor pointed at one: a re-point or re-code onto a job and codes the order
-  // already has keeps the job and codes the split had.
+  // ...nor pointed at one: a re-point onto a job and codes the order already
+  // has keeps the job and codes the split had. A re-CODE is taken as sent,
+  // even onto codes another row has: the page has already re-coded its copy
+  // of the job's rows, and a tab from before one job could have several codes
+  // on an order does not check. Refused here, the tab's next edit of those
+  // rows wrote the refused code back to the job while the order kept the old
+  // one — the order and the job's cost apart, and nobody had chosen that. Two
+  // rows under the same codes book to the same code and cost nothing wrong;
+  // the pages refuse it before it is sent.
   for (const s of out) {
-    if (!marked(s.id, 'job') && !marked(s.id, 'codes')) continue;
+    if (!marked(s.id, 'job')) continue;
     if (!taken(s, s.id)) continue;
     const was = poSplits(stored).find(x => x.id === s.id);
     if (was) { s.project_id = was.project_id; s.cost_code = was.cost_code; s.sub_code = was.sub_code; }
@@ -2536,6 +2576,7 @@ module.exports = {
   sanitizeSplits,
   keepSplitsInUse,
   movedLineIds,
+  remintedLineIds,
   supersededRowIds,
   deleteOrderRows,
   splitsJson,

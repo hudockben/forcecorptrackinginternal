@@ -58,6 +58,7 @@ Module._load = function (request) {
   return origLoad.apply(this, arguments);
 };
 const jwt = require('jsonwebtoken');
+const { MIN_PAGE_REV } = require(path.join(ROOT, 'api/lib/page-rev.js'));
 const HANDLERS = {
   '/api/purchase-orders': require(path.join(ROOT, 'api/purchase-orders.js')),
   '/api/daily-rows':      require(path.join(ROOT, 'api/daily-rows.js')),
@@ -96,7 +97,7 @@ async function callApi(method, url, body) {
   const res = { statusCode: 200, body: null, setHeader() {}, status(c) { this.statusCode = c; return this; },
     json(o) { this.body = o; return this; }, end() { return this; } };
   await handler({ method, query: Object.fromEntries(u.searchParams), body: body == null ? {} : body,
-    headers: { authorization: 'Bearer ' + TOKEN } }, res);
+    headers: { authorization: 'Bearer ' + TOKEN, 'x-fct-page-rev': String(MIN_PAGE_REV) } }, res);
   return res;
 }
 
@@ -257,6 +258,9 @@ const optValues = (page, key) => page.evaluate(k => cbOptionsFor(k).map(o => o.v
     await settled(page);
     po = await stored();
     ok('Walls is stored on it', po.splits.find(s => s.id === walls.id).sub_code === 'Walls', po.splits);
+    const relabelled = await page.$$eval('select[data-line-id="c1"][data-line-field="split"] option', os => os.map(o => o.textContent.trim()));
+    ok('  and the deliveries\' pickers call that row Walls at once, with no redraw', relabelled.some(t => /Walls/.test(t))
+      && !relabelled.some(t => /no sub code yet/.test(t)), relabelled);
     const ownOffers = await optValues(page, 'po_subcodes:tr1');
     ok('the order\'s own Sub Code no longer offers Curb or Walls', !ownOffers.includes('Concrete||Curb') && !ownOffers.includes('Concrete||Walls')
       && ownOffers.includes('Concrete||Flatwork'), ownOffers);
@@ -317,6 +321,31 @@ const optValues = (page, key) => page.evaluate(k => cbOptionsFor(k).map(o => o.v
       await page.keyboard.press('Escape');
       await page.evaluate(() => { const d = document.getElementById('po-split-dlg'); if (d) d.remove(); });
       await sleep(150);
+    }
+
+    console.log('\n[what the Job column says]');
+    {
+      const said = await page.evaluate(() => {
+        const po = purchaseOrders.find(p => p.id === 'tr1');
+        const daily = (cc, sc) => _poLineEntryLabel(po, { id: 'x', source: PO_DAILY_SOURCE, cost_code: cc, sub_code: sc });
+        return {
+          steps: daily('Concrete', 'Steps'),
+          flat: daily('Concrete', 'Flatwork'),
+          typed: _poLineEntryLabel(po, { id: 'y', cost_code: '', sub_code: '' }),
+          noOwn: _poLineJobHead({ id: 'n', project_id: '', splits: [{ id: 's1', project_id: 'ox' }] }),
+          noOwnLabel: _poEntryLabel({ id: 'n', project_id: '', splits: [{ id: 's1', project_id: 'ox' }] }, 's1'),
+          oneJob: _poLineJobHead(po),
+          twoJobs: _poLineJobHead({ id: 'm', project_id: 'wh', cost_code: 'Concrete', sub_code: 'Flatwork',
+            splits: [{ id: 's1', project_id: 'wh', cost_code: 'Concrete', sub_code: 'Curb' }, { id: 's2', project_id: 'ox' }] }),
+        };
+      });
+      ok('a Daily Tracking delivery under a code the order lacks is labelled with its own code', said.steps === 'Concrete / Steps (not one of this PO\'s sub codes)', said.steps);
+      ok('  one under the order\'s code reads as that row', said.flat === 'Concrete / Flatwork — 4" flatwork', said.flat);
+      ok('  and a typed delivery reads as its row', /Flatwork/.test(said.typed) && !/not one of/.test(said.typed), said.typed);
+      ok('an order with no job of its own and one other job is headed Job, its row named by job', said.noOwn === 'Job'
+        && said.noOwnLabel === 'Penn Cambria Field', said);
+      ok('  one job under several codes: Sub Code; two jobs, one with several codes: Job / Sub Code', said.oneJob === 'Sub Code'
+        && said.twoJobs === 'Job / Sub Code', said);
     }
 
     console.log('\n[the job\'s own views]');
@@ -382,6 +411,17 @@ const optValues = (page, key) => page.evaluate(k => cbOptionsFor(k).map(o => o.v
         if (p === '/api/documents') return send(200, m === 'GET' ? { counts: {}, documents: [] } : {});
         return send(200, {});
       });
+      // A crew logs concrete for Steps on the job's Daily Tracking, under this
+      // PO # — before the order has a Steps row. (The job's record, which a
+      // daily entry needs on the server; the tab's are served by the route.)
+      await q('INSERT INTO app_data (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING',
+        [CO + ':fct_project_wh', JSON.stringify(PROJECTS.wh)]);
+      const logged = await callApi('POST', '/api/daily-rows?division=turf', { projectId: 'wh', row: {
+        id: 'dr-steps', date: '2026-12-07', field_type: 'Material', employee: '', cost_code: 'Concrete', sub_code: 'Steps',
+        material: 'concrete', supplier: 'Three Rivers Concrete', po_num: 'PO-0300', units_purchased: '1', unit_cost: '500', material_cost: '500' } });
+      const dailyLine = await until(async () => ((await stored()).lines || []).find(l => l.po_row_id === 'dr-steps'));
+      ok('(a Daily Tracking row under Steps, a code the order lacks, is on it as a delivery)', logged.statusCode === 200 && !!dailyLine,
+        [logged.body, dailyLine]);
       await cp.goto((await BASE) + '/purchase-orders.html');
       await until(() => cp.evaluate(() => typeof purchaseOrders !== 'undefined' && purchaseOrders.some(p => p.id === 'tr1')));
       await cp.evaluate(() => toggleLines('tr1'));
@@ -395,10 +435,21 @@ const optValues = (page, key) => page.evaluate(k => cbOptionsFor(k).map(o => o.v
         return { job: sel ? sel.options[sel.selectedIndex].textContent : tds[0].textContent,
           code: box ? box.value : tds[1].textContent, amt: tds[3] ? tds[3].textContent.trim() : '' };
       }));
+      // The Steps delivery sits in the order's own row until Steps is one of
+      // its rows, so that row's figure has it: $16,000 + $500.
       ok('the order\'s three codes are listed on its one job, with their figures', panel.length === 3
         && panel.every(r => /Woodland Hills/.test(r.job))
-        && /Flatwork/.test(panel[0].code) && panel[0].amt === '$16,000.00'
+        && /Flatwork/.test(panel[0].code) && panel[0].amt === '$16,500.00'
         && panel.some(r => /Curb/.test(r.code) && r.amt === '$37,000.00') && panel.some(r => /Walls/.test(r.code) && r.amt === '$247,000.00'), panel);
+      const dailyCell = await cp.$$eval(`.lines-wrap td[data-line-job="tr1"][data-line-id="${dailyLine && dailyLine.id}"]`, tds => tds.map(t => t.textContent.trim()));
+      ok('  its Sub Code cell names its own code, not the row it sits in', dailyCell.length > 0
+        && dailyCell.every(t => t === 'Concrete / Steps (not one of this PO\'s sub codes)'), dailyCell);
+      const filedUnder = await cp.evaluate(() => {
+        const po = purchaseOrders.find(p => p.id === 'tr1');
+        const c1 = po.lines.find(l => l.id === 'c1');
+        return lineCostCodeFor(po, Object.assign({}, c1, { cost_code: '' }));
+      });
+      ok('  a delivery on another of the job\'s sub codes files under the job\'s cost code', filedUnder === 'Concrete', filedUnder);
       const cHead = await cp.$$eval('.lines-wrap table', ts => ts.map(t => [...t.querySelectorAll('thead th')].map(h => h.textContent.trim())));
       ok('its deliveries\' column is headed Sub Code here too', cHead.some(h => h[0] === 'Sub Code' && h[1] === 'Invoice / Ticket #'), cHead);
       const cChip = await cp.$eval('tr.po-head td:nth-child(5)', el => el.textContent.replace(/\s+/g, ' ')).catch(() => '');
@@ -418,6 +469,14 @@ const optValues = (page, key) => page.evaluate(k => cbOptionsFor(k).map(o => o.v
       await cp.keyboard.press('Enter');
       const steps = await until(async () => { const x = await stored(); return (x.splits || []).find(s => s.id === blank.id && s.sub_code === 'Steps'); });
       ok('Steps is stored on it', !!steps, (await stored()).splits);
+      const placed = await until(async () => { const x = await stored(); const d = (x.lines || []).find(l => l.po_row_id === 'dr-steps'); return d && d.split === blank.id ? d : null; });
+      const drNow = await rowOf('dr-steps');
+      ok('  the Daily Tracking delivery under Steps moves to that row, its job row as it was', !!placed
+        && drNow && drNow.project_id === 'wh' && drNow.sub_code === 'Steps' && money(drNow.material_cost) === 500,
+        [((await stored()).lines || []).find(l => l.po_row_id === 'dr-steps'), drNow]);
+      const cLabels = await cp.$$eval(`.lines-wrap select[onchange*="setLineJob('tr1','w1'"] option`, os => os.map(o => o.textContent.trim()));
+      ok('  and the deliveries\' pickers call that row Steps at once', cLabels.some(t => /Steps/.test(t))
+        && !cLabels.some(t => /no sub code yet/.test(t)), cLabels);
 
       await sleep(300);
       await cp.selectOption(`.lines-wrap select[onchange*="setLineJob('tr1','w1'"]`, blank.id);
