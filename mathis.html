@@ -292,7 +292,7 @@
     /* The panels under a row (Rename, Who can read, Move…, Re-file) and New
        folder: a faint card, the save button in the accent. */
     .lib-form { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.5rem; }
-    .lib-list .lib-form, .lib-list .lib-refile, #libNewF {
+    .lib-list .lib-form, .lib-list .lib-refile, #libNewF, #libPlanF {
       padding: 0.6rem 0.65rem; background: #f8f8fb; border: 1px solid #ecebf3; border-radius: 10px;
     }
     .lib-form[hidden] { display: none; }
@@ -325,6 +325,70 @@
     .btn.lib-danger { background: #b91c1c; color: #fff; font-weight: 600; border: 1px solid #b91c1c; }
     .btn.lib-danger:hover { background: #991b1b; border-color: #991b1b; color: #fff; }
     .btn[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+    /* Plan sets (m8): "Add a plan set", its drop zone, the progress, the line
+       after it, a set's sheet list, and the warning under a drawing uploaded
+       as an ordinary file. The same white card and green accents. */
+    #libPlanF { gap: 0.55rem; }
+    .lib-drop {
+      display: flex; flex-direction: column; align-items: center; gap: 0.45rem; text-align: center;
+      padding: 0.95rem 0.8rem 0.85rem; border: 1.5px dashed #b6dcc3; border-radius: 10px; background: #fff;
+      font-size: 0.8rem; line-height: 1.45; color: var(--text); transition: border-color 0.12s, background-color 0.12s;
+    }
+    .lib-drop.over { border-color: var(--accent); background: #f0fdf4; }
+    .lib-drop.off { opacity: 0.55; }
+    .lib-drop strong { font-weight: 600; }
+    .lib-drop .lib-s { margin: 0; }
+    /* Stacked sheets, as a background (no element a name could be mistaken for). */
+    .lib-drop-ico {
+      width: 26px; height: 26px; background: no-repeat center / 26px 26px
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2315803d' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7.5 12 3l8 4.5-8 4.5-8-4.5Z'/%3E%3Cpath d='m4 12 8 4.5 8-4.5'/%3E%3Cpath d='m4 16.5 8 4.5 8-4.5'/%3E%3C/svg%3E");
+    }
+    .lib-drop .lib-pick { align-self: center; }
+    .lib-prog { display: flex; flex-direction: column; gap: 0.4rem; }
+    .lib-prog[hidden] { display: none; }
+    .lib-bar { height: 6px; border-radius: 999px; background: #e6e5ee; overflow: hidden; }
+    .lib-bar span { display: block; height: 100%; width: 0; background: var(--accent); border-radius: inherit; transition: width 0.25s ease; }
+    .lib-prog-t { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.1rem 0.6rem; font-size: 0.78rem; line-height: 1.4; color: var(--text); }
+    .lib-prog-t span { min-width: 0; overflow-wrap: anywhere; }
+    .lib-prog-t span + span { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .lib-stop { align-self: flex-start; border: 1px solid var(--border); color: var(--text); font-size: 0.76rem; padding: 0.25rem 0.6rem; }
+    .lib-done { font-size: 0.8rem; line-height: 1.5; color: var(--text); padding: 0.55rem 0.7rem; background: #f0fdf4; border: 1px solid #c6e9d1; border-radius: 8px; overflow-wrap: anywhere; }
+    .lib-done[hidden] { display: none; }
+    .lib-done strong { font-weight: 600; color: #14532d; }
+    .lib-done ul { list-style: none; margin-top: 0.25rem; }
+    .lib-done li { font-size: 0.74rem; color: var(--muted); }
+    .lib-done .lib-s { margin-top: 0.25rem; }
+    .lib-done .lib-warn { margin-top: 0.25rem; }
+    /* Plan sets left half sent here: each with what tells it apart, and a
+       way to set the choice above to its filing. Above the drop zone. */
+    #libPlanCarry { margin: 0; color: var(--text); }
+    #libPlanCarry[hidden] { display: none; }
+    #libPlanCarry ul { list-style: none; margin-top: 0.2rem; }
+    #libPlanCarry li { margin-top: 0.15rem; color: var(--muted); }
+    #libPlanWhere[hidden], .lib-done .lib-where[hidden] { display: none; }
+    .lib-linkbtn {
+      background: none; border: none; padding: 0.05rem 0.15rem; margin: -0.05rem -0.15rem; font: inherit; font-weight: 500;
+      color: var(--link); cursor: pointer; border-radius: 4px;
+    }
+    .lib-linkbtn:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 3px; }
+    .lib-linkbtn:disabled { opacity: 0.5; cursor: default; text-decoration: none; }
+    .lib-sheetsf { gap: 0.35rem; }
+    .lib-sheets-h { font-size: 0.74rem; line-height: 1.45; color: var(--muted); border-radius: 4px; }
+    .lib-sheets { list-style: none; }
+    .lib-list .lib-sheets li {
+      display: grid; grid-template-columns: minmax(3.6rem, max-content) minmax(0, 1fr); column-gap: 0.65rem; align-items: baseline;
+      padding: 0.4rem 0; border-radius: 0; border-top: 1px solid #ecebf3;
+    }
+    .lib-list .lib-sheets li:first-child { border-top: none; }
+    .lib-list .lib-sheets li:hover { background: none; }
+    .lib-sh-no { font: 600 0.74rem/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text); overflow-wrap: anywhere; }
+    .lib-sh-t { font-size: 0.78rem; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
+    .lib-sh-m, .lib-sh-p { grid-column: 2; font-size: 0.7rem; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+    .lib-sh-p { color: var(--red); }
+    .lib-tag { display: inline-block; padding: 0 0.35rem; border-radius: 4px; background: #e9f6ee; color: #166534; font-size: 0.68rem; line-height: 1.5; white-space: nowrap; }
+    .lib-tag.scan, .lib-tag.unread { background: #fff4e5; color: #9a3412; }
+    .lib-drawing { margin-top: 0.3rem; }
+    .lib-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
     /* ── The conversation, on white ──
        mathis.js is the division pages' widget too, and they are dark: what it
@@ -446,16 +510,19 @@
        folders — upload into a folder, move, and the folder actions, which the
        Library drawer shows only where the widget has them; m7: a company
        admin's "Clear out…" of a folder that is not empty, offered only where
-       the widget has folderClear). -->
-  <script src="mathis.js?v=m7" defer></script>
+       the widget has folderClear; m8: plan sets — uploadPlanSet, planSheets
+       and planMerge, which "Add a plan set", a set's Sheets and Merge back
+       need). -->
+  <script src="mathis.js?v=m8" defer></script>
   <!-- The neuron map, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
        and the catalogue are in, whichever comes second. Without it (or with
        an error in it) the console is exactly as it was. Bump n with every
        change (n3: the white page's line art; n4: its small grey words at AA,
-       and a full 2x scene up to a 2560x1440 window). -->
-  <script src="mathis-neurons.js?v=n4" async id="mathis-neurons"></script>
+       and a full 2x scene up to a 2560x1440 window; n5: the core drawn as a
+       brain). -->
+  <script src="mathis-neurons.js?v=n5" async id="mathis-neurons"></script>
 </head>
 <body>
 
@@ -499,7 +566,33 @@
       <label class="lib-row" id="libLevelRow"><span>From level</span><select class="lib-sel" id="libLevel"></select></label>
       <div class="lib-btns">
         <button class="btn lib-pick" id="libPick" type="button">Upload a file…</button>
+        <button class="btn lib-pick" id="libPlanAdd" type="button" aria-controls="libPlanF" aria-expanded="false" hidden>Add a plan set</button>
         <button class="btn lib-pick" id="libNewFolder" type="button" aria-controls="libNewF" aria-expanded="false" hidden>New folder</button>
+      </div>
+      <!-- A plan set (m8): a zip of sheets, several PDFs, or one big PDF,
+           filed with the choice above, into the folder open. Offered only
+           where the listing says this login may (limits.plans.canAdd) and
+           the widget has uploadPlanSet. -->
+      <div class="lib-form" id="libPlanF" role="group" aria-label="Add a plan set" hidden>
+        <div class="lib-s" id="libPlanCarry" hidden></div>
+        <div class="lib-drop" id="libPlanDrop">
+          <span class="lib-drop-ico" aria-hidden="true"></span>
+          <strong>Drop a zip of sheets or the PDFs here</strong>
+          <button class="btn lib-pick" id="libPlanPick" type="button">Choose files…</button>
+          <div class="lib-s" id="libPlanLimits">Up to 200 sheets, 20 MB a sheet, 300 MB a set.</div>
+        </div>
+        <div class="lib-s">For one big PDF, use a desktop or laptop.</div>
+        <div class="lib-warn" id="libPlanWarn"></div>
+        <div class="lib-prog" id="libPlanProg" hidden>
+          <div class="lib-bar" id="libPlanBar" role="progressbar" tabindex="-1" aria-label="Plan set upload" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+          <div class="lib-prog-t"><span id="libPlanStep"></span><span id="libPlanBytes"></span></div>
+          <div class="lib-s" id="libPlanWhere" hidden></div>
+          <button class="btn lib-stop" id="libPlanStop" type="button">Stop</button>
+        </div>
+        <div class="lib-s err" id="libPlanMsg"></div>
+        <div class="lib-done" id="libPlanDone" tabindex="-1" hidden></div>
+        <div class="lib-sr" id="libPlanLive" role="status" aria-live="polite"></div>
+        <input type="file" id="libPlanFile" hidden multiple accept=".zip,.pdf,application/zip,application/pdf">
       </div>
       <div class="lib-form" id="libNewF" hidden>
         <label class="lib-row"><span>Folder name</span><input class="lib-sel lib-name" id="libNewName" type="text" maxlength="120" autocomplete="off" spellcheck="false"></label>
@@ -1088,6 +1181,19 @@
     // Kept over a redraw of the list; dropped on leaving the folder.
     let libClear = null;
     let libClearSeq = 0;
+    // Plan sets (m8). libPlans: the listing's limits.plans ({ maxSheets,
+    // maxSheetBytes, maxSetBytes, canAdd }), null from an older server.
+    // libPlan: the set being added ({ busy, ctrl, p: the last progress,
+    // to: the folder it goes into ({ id, name }, id null at the top),
+    // saidWait: the sheets whose wait on the server was announced, error });
+    // libPlanDone: how the last one was filed ({ sets, split, skipped,
+    // nested, repeated, merged, to, error, busy }). Both kept over a redraw
+    // of the list.
+    let libPlans = null;
+    let libPlan = null;
+    let libPlanDone = null;
+    const PLAN_SALES = 'A plan set can’t be filed for sales. Choose “level 1 and up” or “level 3 and admins only” above.';
+    const DRAWING_LINE = 'This looks like a drawing. Text drawn as lines on it was not read. Add it as a plan set to have every sheet read.';
 
     function libLine(text, isErr) {
       const el = document.getElementById('libLine');
@@ -1433,6 +1539,11 @@
       const nf = document.getElementById('libNewFolder');
       nf.hidden = up.hidden || !libFoldersOn || depthOf(libAt) >= libLimits.maxDepth;
       if (nf.hidden) closeNewFolder();
+      // "Add a plan set": only where the listing says this login may and the
+      // widget can. A set being sent keeps its panel whatever the list says.
+      const pa = document.getElementById('libPlanAdd');
+      pa.hidden = up.hidden || !planOffer();
+      if (pa.hidden && !(libPlan && libPlan.busy)) closePlan();
       if (up.hidden) return;
       const tSel = document.getElementById('libTarget');
       const lSel = document.getElementById('libLevel');
@@ -1446,9 +1557,412 @@
       const t = targetOf(tSel);
       fillLevels(lSel, t, fresh ? (here ? here.minLevel : undefined) : lSel.value, limit);
       document.getElementById('libLevelRow').hidden = !t || t.visibility === 'private';
+      drawPlan();
+    }
+
+    // ── Plan sets ──
+    // A zip of sheets, several PDFs or one big PDF, sent by the widget's
+    // uploadPlanSet (plan-upload.js) into the folder open, filed with the
+    // choice above. The server groups the sheets into projects and may file
+    // them as several sets; "Merge back" puts them together again.
+    function planOffer() {
+      const L = window.Mathis && window.Mathis.library;
+      return Boolean(libPlans && libPlans.canAdd === true && L && typeof L.uploadPlanSet === 'function');
+    }
+    const plural = (n, one, many) => Number(n).toLocaleString('en-US') + ' ' + (Number(n) === 1 ? one : (many || one + 's'));
+    const quoted = t => '“' + t + '”';
+    function planLive(text) {
+      // Said once per step, not for every part sent.
+      const el = document.getElementById('libPlanLive');
+      if (el.textContent !== text) el.textContent = text;
+    }
+    function planFiling() {
+      const tSel = document.getElementById('libTarget');
+      const f = filingOf(tSel, document.getElementById('libLevel'));
+      if (!f) return { error: 'Choose who can read it first.' };
+      if (f.minLevel === 'sales') {
+        // Where sales is all this login may choose (its own level there), a
+        // level above can't be picked: the way out is another choice above.
+        const t = targetOf(tSel);
+        const only = Boolean(t) && levelsFor(t, hereLimit()).every(l => l === 'sales');
+        return { error: only ? 'Your login is sales in ' + t.name + ', and plan sets can’t be filed for sales. Choose “Only me” or another division above.' : PLAN_SALES, sales: true };
+      }
+      const here = hereFolder();
+      if (here) f.folderId = Number(here.id);
+      return { filing: f };
+    }
+    // The plan sets this login left half sent in the folder open, newest
+    // first. Picking the same files again carries one on only when they are
+    // filed as it was (plan_start resumes the same sheets, the same filing,
+    // the same folder). The choice above is never changed for that unasked:
+    // it is the person's, and whatever is added next (another set, an
+    // ordinary file, a folder) goes as it says. The panel lists each set
+    // with what tells it apart, and "Use this filing" sets the choice to it.
+    function halfSentHere() {
+      return libDocs.filter(d => d && (d.kind === 'plans' || d.plan) && d.status === 'uploading' && d.mine
+        && (!libFoldersOn || folderOfDoc(d) === libAt))
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || Number(b.id) - Number(a.id));
+    }
+    // "10:42 AM" today, "Dec 16, 10:42 AM" another day.
+    function startedAt(iso) {
+      const t = new Date(iso || '');
+      if (!iso || isNaN(t.getTime())) return '';
+      const time = t.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+      return t.toDateString() === new Date().toDateString() ? time
+        : t.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ', ' + time;
+    }
+    // How a set was filed, as the choice above names it ({ ti, level, words }),
+    // or null when that choice is not offered here.
+    function filingChoice(d) {
+      const ti = libTargets.findIndex(t => t && t.visibility === d.visibility && (t.visibility !== 'division' || t.division === d.division));
+      const t = libTargets[ti];
+      if (!t) return null;
+      if (t.visibility === 'private') return { ti, level: null, words: t.name };
+      if (!levelsFor(t, hereLimit()).includes(d.minLevel)) return null;
+      return { ti, level: d.minLevel, words: t.name + ' — ' + LEVEL_WORDS[d.minLevel] };
+    }
+    function presetFiling(d) {
+      const c = filingChoice(d);
+      if (!c) return;
+      const tSel = document.getElementById('libTarget');
+      const lSel = document.getElementById('libLevel');
+      const limit = hereLimit();
+      fillTargets(tSel, true, d, limit);
+      if (Number(tSel.value) !== c.ti) return;
+      fillLevels(lSel, libTargets[c.ti], c.level, limit);
+      document.getElementById('libLevelRow').hidden = !c.level;
+    }
+    function filedAs(d) {
+      const f = filingOf(document.getElementById('libTarget'), document.getElementById('libLevel'));
+      return Boolean(f) && f.visibility === d.visibility && (f.division || null) === (d.visibility === 'division' ? d.division : null)
+        && (d.visibility === 'private' || f.minLevel === d.minLevel);
+    }
+    function drawPlanCarry() {
+      const el = document.getElementById('libPlanCarry');
+      el.textContent = '';
+      const halves = !(libPlan && libPlan.busy) ? halfSentHere() : [];
+      el.hidden = !halves.length;
+      if (!halves.length) return;
+      const one = halves.length === 1;
+      const lead = document.createElement('div');
+      lead.textContent = (one ? 'A plan set you started here wasn’t finished.' : halves.length + ' plan sets you started here weren’t finished.')
+        + ' To carry ' + (one ? 'it' : 'one') + ' on, add the same files again, filed as it was:';
+      el.appendChild(lead);
+      const ul = document.createElement('ul');
+      halves.forEach(d => {
+        const li = document.createElement('li');
+        const c = filingChoice(d);
+        const n = d.plan && Number(d.plan.sheetCount) > 0 ? plural(d.plan.sheetCount, 'sheet') : '';
+        const at = startedAt(d.createdAt);
+        li.append([n, sizeOf(d.sizeBytes), at ? 'started ' + at : ''].filter(Boolean).join(', ')
+          + ', filed as ' + quoted(c ? c.words : (whoReads(d) || 'it was')));
+        if (!c) li.append(', which can’t be chosen here now. Delete it in the list below.');
+        else if (filedAs(d)) li.append(' — as chosen above, so adding the same files again carries it on.');
+        else {
+          li.append(' · ');
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'lib-linkbtn';
+          b.textContent = 'Use this filing';
+          b.dataset.id = String(d.id);
+          // Only on this press does the choice above change, and it says so
+          // there: what is added next goes as it now reads.
+          b.onclick = () => {
+            presetFiling(d);
+            drawPlan();
+            const pick = document.getElementById('libPlanPick');
+            (pick.disabled ? document.getElementById('libTarget') : pick).focus();
+          };
+          li.appendChild(b);
+        }
+        ul.appendChild(li);
+      });
+      el.appendChild(ul);
+    }
+    function openPlan() {
+      closeNewFolder();
+      const form = document.getElementById('libPlanF');
+      form.hidden = false;
+      document.getElementById('libPlanAdd').setAttribute('aria-expanded', 'true');
+      drawPlan();
+      const pick = document.getElementById('libPlanPick');
+      (pick.disabled ? document.getElementById(libPlan && libPlan.busy ? 'libPlanStop' : 'libPlanAdd') : pick).focus();
+    }
+    function closePlan() {
+      const form = document.getElementById('libPlanF');
+      if (form.hidden) return;
+      form.hidden = true;
+      document.getElementById('libPlanAdd').setAttribute('aria-expanded', 'false');
+      document.getElementById('libPlanDrop').classList.remove('over');
+    }
+    function planLimitWords() {
+      const L = libPlans || {};
+      const n = Number(L.maxSheets) > 0 ? Number(L.maxSheets) : 200;
+      const sheetMb = Math.round((Number(L.maxSheetBytes) > 0 ? Number(L.maxSheetBytes) : 20971520) / 1048576);
+      const setMb = Math.round((Number(L.maxSetBytes) > 0 ? Number(L.maxSetBytes) : 314572800) / 1048576);
+      return 'Up to ' + n + ' sheets, ' + sheetMb + ' MB a sheet, ' + setMb + ' MB a set.';
+    }
+    function drawPlan() {
+      const busy = Boolean(libPlan && libPlan.busy);
+      const pf = planFiling();
+      const off = busy || Boolean(pf.error);
+      const drop = document.getElementById('libPlanDrop');
+      drop.classList.toggle('off', off);
+      document.getElementById('libPlanPick').disabled = off;
+      document.getElementById('libPlanLimits').textContent = planLimitWords();
+      document.getElementById('libPlanWarn').textContent = !busy && pf.sales ? pf.error : '';
+      document.getElementById('libPlanMsg').textContent = (libPlan && !busy && libPlan.error) || '';
+      drawPlanCarry();
+      drawPlanProgress();
+      drawPlanDone();
+    }
+    function drawPlanProgress() {
+      const busy = Boolean(libPlan && libPlan.busy);
+      const box = document.getElementById('libPlanProg');
+      box.hidden = !busy;
+      if (!busy) return;
+      const p = libPlan.p || {};
+      const bar = document.getElementById('libPlanBar');
+      // Once the sheets are being filed the server goes on whatever this page
+      // does, so Stop goes away (pressed then, it would say "stopped" while
+      // the sets were filed all the same). The focus it had moves to the bar.
+      const stop = document.getElementById('libPlanStop');
+      const filing = p.phase === 'finishing';
+      if (filing && !stop.hidden && document.activeElement === stop) bar.focus();
+      stop.hidden = filing;
+      const total = Number(p.bytesTotal) || 0;
+      const sent = Number(p.bytesSent) || 0;
+      // Reading and splitting come before the bytes are known: a sliver.
+      const pct = p.phase === 'finishing' ? 100 : total > 0 ? Math.max(2, Math.min(99, Math.round(sent * 100 / total))) : 2;
+      bar.firstElementChild.style.width = pct + '%';
+      bar.setAttribute('aria-valuenow', String(pct));
+      const step = p.message || 'Getting the sheets ready…';
+      bar.setAttribute('aria-valuetext', step);
+      document.getElementById('libPlanStep').textContent = step;
+      document.getElementById('libPlanBytes').textContent = total > 0 && (p.phase === 'uploading' || p.phase === 'finishing')
+        ? sizeOf(sent) + ' of ' + sizeOf(total) : '';
+      const said = { reading: 'Reading the files…', splitting: 'Splitting the PDF into sheets…', hashing: 'Checking the sheets…',
+        uploading: 'Uploading ' + (p.sheets ? plural(p.sheets, 'sheet') : 'the sheets') + '…', finishing: 'Filing the plan set…' }[p.phase];
+      // A part waiting on the server's check of its sheet: said once for
+      // that sheet (the step above says it for as long as it lasts, each
+      // sheet waiting in turn), and the upload is not announced again over it.
+      const saidWait = libPlan.saidWait || (libPlan.saidWait = []);
+      if (p.waiting) {
+        if (!saidWait.includes(p.waiting)) { saidWait.push(p.waiting); planLive(p.message); }
+      } else if (said && !(p.phase === 'uploading' && saidWait.length)) planLive(said);
+      // The drawer opened somewhere else meanwhile: where this set is going.
+      const where = document.getElementById('libPlanWhere');
+      const to = planAway(libPlan.to);
+      where.hidden = !to;
+      where.textContent = !to ? '' : to.id == null ? 'This plan set is going to the top of the library.' : 'This plan set is going into ' + quoted(to.name) + '.';
+    }
+    // The folder a set went (or is going) into, when the drawer is open
+    // somewhere else; null when it is open there.
+    function planAway(to) {
+      if (!to || !libFoldersOn) return null;
+      return (to.id == null ? null : Number(to.id)) === (libAt == null ? null : Number(libAt)) ? null : to;
+    }
+    // “a”, “a” and “b”, “a”, “b” and 3 more.
+    function quotedNames(names, most) {
+      const shown = names.slice(0, most || 6).map(n => quoted(String(n)));
+      const more = names.length - shown.length;
+      if (more > 0) return shown.join(', ') + ' and ' + more + ' more';
+      return shown.length > 1 ? shown.slice(0, -1).join(', ') + ' and ' + shown[shown.length - 1] : (shown[0] || '');
+    }
+    // Sheets of a set whose text could not be read (not scans), as the list
+    // last read says: 0 when it does not say.
+    function unreadOf(id) {
+      const d = libDocs.find(x => x && Number(x.id) === Number(id));
+      return d && d.plan ? Number(d.plan.unread) || 0 : 0;
+    }
+    const unreadWords = n => (n ? ', ' + Number(n).toLocaleString('en-US') + ' not read' : '');
+    function drawPlanDone() {
+      const box = document.getElementById('libPlanDone');
+      const D = libPlanDone;
+      box.textContent = '';
+      box.hidden = !D;
+      if (!D) return;
+      const M = window.Mathis;
+      const lead = document.createElement('div');
+      if (D.merged) {
+        lead.append('Merged back into one plan set: ');
+        const b = document.createElement('strong');
+        b.textContent = quoted(D.merged.title || 'Plan set');      // a title: text, never markup
+        lead.append(b, '.');
+      } else if (D.split && D.sets.length > 1) {
+        const b = document.createElement('strong');
+        b.textContent = 'Filed as ' + D.sets.length + ' plan sets';
+        lead.append(b);
+        if (M.library && typeof M.library.planMerge === 'function') {
+          lead.append(' · ');
+          const mb = document.createElement('button');
+          mb.type = 'button';
+          mb.className = 'lib-linkbtn';
+          mb.id = 'libPlanMerge';
+          mb.textContent = 'Merge back';
+          mb.disabled = Boolean(D.busy);
+          mb.onclick = () => mergeBack(D);
+          lead.append(mb);
+        }
+      } else {
+        const one = D.sets[0] || {};
+        lead.append('Filed as one plan set: ');
+        const b = document.createElement('strong');
+        b.textContent = quoted(one.title || 'Plan set');
+        lead.append(b);
+        if (one.sheetCount) lead.append(' — ' + plural(one.sheetCount, 'sheet') + unreadWords(unreadOf(one.id)));
+        lead.append('.');
+      }
+      box.appendChild(lead);
+      if (!D.merged && D.split && D.sets.length > 1) {
+        const ul = document.createElement('ul');
+        D.sets.forEach(x => {
+          const li = document.createElement('li');
+          li.textContent = quoted(x.title || 'Plan set') + (x.sheetCount ? ' — ' + plural(x.sheetCount, 'sheet') : '') + unreadWords(unreadOf(x.id));
+          ul.appendChild(li);
+        });
+        box.appendChild(ul);
+      }
+      // Sheets the server could not read: said, never left to look read.
+      const unread = D.merged ? 0 : D.sets.reduce((n, x) => n + unreadOf(x.id), 0);
+      if (unread) {
+        const w = document.createElement('div');
+        w.className = 'lib-warn';
+        w.textContent = plural(unread, 'sheet') + (unread === 1 ? ' was' : ' were') + ' not read, so Mathis can’t search ' +
+          (unread === 1 ? 'its' : 'their') + ' text yet. Open Sheets on a set to see which.';
+        box.appendChild(w);
+      }
+      if (D.skipped && D.skipped.length) {
+        const sk = document.createElement('div');
+        sk.className = 'lib-s';
+        const names = D.skipped.slice(0, 6).join(', ') + (D.skipped.length > 6 ? ' and ' + (D.skipped.length - 6) + ' more' : '');
+        sk.textContent = 'Skipped ' + plural(D.skipped.length, 'file') + ' that ' + (D.skipped.length === 1 ? 'is' : 'are') + ' not a PDF: ' + names + '.';
+        box.appendChild(sk);
+      }
+      // A zip inside the zip (its sheets were not unpacked), and a name the
+      // zip held twice (only the first went in): each said, never dropped.
+      if (D.nested && D.nested.length) {
+        const nz = document.createElement('div');
+        nz.className = 'lib-s';
+        const one = D.nested.length === 1;
+        nz.textContent = quotedNames(D.nested) + (one ? ' is a zip' : ' are zips') + ' inside the zip: unzip ' + (one ? 'it' : 'them') +
+          ' and add ' + (one ? 'its' : 'their') + ' sheets.';
+        box.appendChild(nz);
+      }
+      if (D.repeated && D.repeated.length) {
+        const rp = document.createElement('div');
+        rp.className = 'lib-s';
+        const one = D.repeated.length === 1;
+        rp.textContent = 'The zip holds ' + quotedNames(D.repeated) + ' more than once' + (one ? '' : ' each') + ': only the first ' + (one ? 'was' : 'of each was') + ' added.';
+        box.appendChild(rp);
+      }
+      // Filed into a folder the drawer is not open on: where, and the way there.
+      const to = planAway(D.to);
+      if (to && !D.error) {
+        const wl = document.createElement('div');
+        wl.className = 'lib-s lib-where';
+        wl.append(to.id == null ? 'Filed at the top of the library. ' : 'Filed in ' + quoted(to.name) + '. ');
+        const go = document.createElement('button');
+        go.type = 'button';
+        go.className = 'lib-linkbtn';
+        go.id = 'libPlanGo';
+        go.textContent = to.id == null ? 'Go there' : 'Open that folder';
+        const first = D.merged && D.merged.id != null ? D.merged.id : (D.sets[0] && D.sets[0].id);
+        go.onclick = () => openFolder(to.id, first != null ? 'd:' + Number(first) : null);
+        wl.appendChild(go);
+        box.appendChild(wl);
+      }
+      if (D.error) {
+        const e = document.createElement('div');
+        e.className = 'lib-s err';
+        e.textContent = D.error;
+        box.appendChild(e);
+      }
+    }
+    // Where the focus goes once a set has gone in (or failed): only when it
+    // was in the panel, whose Stop button has just gone away.
+    function planFocusAfter() {
+      const form = document.getElementById('libPlanF');
+      const a = document.activeElement;
+      if (form.hidden || !(a === document.body || a === null || form.contains(a)) || !document.body.classList.contains('library')) return;
+      const merge = document.getElementById('libPlanMerge');
+      const done = document.getElementById('libPlanDone');
+      const pick = document.getElementById('libPlanPick');
+      (merge && !merge.disabled ? merge : !done.hidden ? done : pick.disabled ? document.getElementById('libPlanAdd') : pick).focus();
+    }
+    function startPlan(files) {
+      const M = window.Mathis;
+      const list = Array.prototype.slice.call(files || []).filter(Boolean);
+      if (!list.length || (libPlan && libPlan.busy) || !planOffer()) return;
+      const pf = planFiling();
+      if (pf.error) { libPlan = { busy: false, error: pf.error }; drawPlan(); return; }
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      libPlanDone = null;
+      // The line above the list said what an earlier action did: not this.
+      libLine('');
+      // Where it goes: the folder open now, whatever the drawer opens later.
+      const here = hereFolder();
+      const to = { id: here ? Number(here.id) : null, name: here ? String(here.name || '') : '' };
+      libPlan = { busy: true, ctrl, to, saidWait: [], p: { phase: 'reading', message: 'Reading ' + (list.length === 1 ? quoted(list[0].name) : plural(list.length, 'file')) + '…' }, error: '' };
+      // Leaving the page before the sheets are filed stops the upload
+      // (picking the same files again carries it on): the browser asks first.
+      window.addEventListener('beforeunload', planUnload);
+      drawPlan();
+      document.getElementById('libPlanStop').focus();
+      const mine = libPlan;
+      M.library.uploadPlanSet(list, pf.filing, {
+        signal: ctrl ? ctrl.signal : undefined,
+        onProgress: p => { if (libPlan === mine) { mine.p = p || {}; drawPlanProgress(); } },
+      }).then(out => {
+        window.removeEventListener('beforeunload', planUnload);
+        libPlan = null;
+        const sets = Array.isArray(out && out.sets) ? out.sets : [];
+        libPlanDone = { sets, split: Boolean(out && out.split) && sets.length > 1, skipped: (out && out.skipped) || [],
+          nested: (out && out.nested) || [], repeated: (out && out.repeated) || [], to };
+        planLive(libPlanDone.split ? 'Filed as ' + sets.length + ' plan sets.' : 'Filed as one plan set.');
+      }, err => {
+        window.removeEventListener('beforeunload', planUnload);
+        const text = (err && err.message) || 'The plan set did not finish.';
+        libPlan = { busy: false, error: text };
+        planLive(text);
+      }).then(() => loadLibrary()).then(() => { drawPlan(); planFocusAfter(); });
+    }
+    function planUnload(e) {
+      if (!(libPlan && libPlan.busy) || (libPlan.p && libPlan.p.phase === 'finishing')) return undefined;
+      e.preventDefault();
+      e.returnValue = '';
+      return '';
+    }
+    function mergeBack(D) {
+      const M = window.Mathis;
+      if (!D || D.busy || !D.sets.length) return;
+      D.busy = true;
+      D.error = '';
+      drawPlanDone();
+      M.library.planMerge(D.sets[0].id).then(doc => {
+        libPlanDone = { sets: [], merged: doc || { title: 'Plan set' }, skipped: [], to: D.to };
+        libLine('');
+        planLive('Merged back into one plan set.');
+        return loadLibrary().then(() => { const box = document.getElementById('libPlanDone'); if (!box.hidden) box.focus(); });
+      }, err => {
+        D.busy = false;
+        D.error = (err && err.message) || 'Could not merge them back.';
+        planLive(D.error);
+        drawPlanDone();
+        // Back on Merge back, or on the line if it has gone, once the list
+        // (and with it this line) has been drawn again too.
+        const refocus = () => {
+          const mb = document.getElementById('libPlanMerge');
+          const box = document.getElementById('libPlanDone');
+          if (mb) mb.focus(); else if (!box.hidden) box.focus();
+        };
+        refocus();
+        if (err && (err.status === 404 || err.status === 409)) return loadLibrary().then(refocus);
+      });
     }
 
     function openNewFolder() {
+      closePlan();
       const form = document.getElementById('libNewF');
       form.hidden = false;
       document.getElementById('libNewFolder').setAttribute('aria-expanded', 'true');
@@ -1551,12 +2065,13 @@
     // A refusal for one row: its sentence there. One that says the thing has
     // gone or was changed meanwhile also reads the list again; the sentence
     // stays with the row (or above the list, when the row has gone).
-    function rowFailed(key, msg, err, fallback) {
+    // `part`: the row's button (data-part) the focus goes back to.
+    function rowFailed(key, msg, err, fallback, part) {
       const text = (err && err.message) || fallback;
       msg.textContent = text;
       if (err && (err.status === 404 || err.status === 409)) {
         libNote = { key, text };
-        libFocus = key;
+        libFocus = part ? key + '|' + part : key;
         return loadLibrary();
       }
     }
@@ -1861,8 +2376,24 @@
       t.className = 'lib-t';
       t.textContent = d.title;                 // typed by whoever uploaded it: text, never markup
       li.appendChild(t);
-      const meta = [String(d.kind || '').toUpperCase(), sizeOf(d.sizeBytes),
-        d.mine ? 'filed by you' : (d.ownerName ? 'filed by ' + d.ownerName : ''), accessIn(d, at)].filter(Boolean);
+      // A plan set (m8): its sheets in place of a size, "text only" (what
+      // has been read of it so far), scans counted.
+      const isPlan = d.kind === 'plans' || Boolean(d.plan);
+      const plan = d.plan && typeof d.plan === 'object' ? d.plan : null;
+      const sheetN = plan ? Number(plan.sheetCount) || 0 : 0;
+      const scanN = plan ? Number(plan.scans) || 0 : 0;
+      // Sheets whose text could not be read are counted too: "text only"
+      // must not read as every sheet read.
+      const unreadN = plan ? Number(plan.unread) || 0 : 0;
+      // No sheet's text read at all (every one a scan or not read): never
+      // "text only", and "none read" where none could be read.
+      const noText = sheetN > 0 && unreadN + scanN >= sheetN;
+      const what = isPlan && plan
+        ? [sheetN ? plural(sheetN, 'sheet') : '', d.status === 'ready' && !noText ? 'text only' : '', scanN ? plural(scanN, 'scan') : '',
+          sheetN > 0 && unreadN >= sheetN ? 'none read' : unreadN ? unreadN.toLocaleString('en-US') + ' not read' : '']
+        : [sizeOf(d.sizeBytes)];
+      const meta = [String(d.kind || '').toUpperCase()].concat(what,
+        [d.mine ? 'filed by you' : (d.ownerName ? 'filed by ' + d.ownerName : ''), accessIn(d, at)]).filter(Boolean);
       const m = document.createElement('div');
       m.className = 'lib-m';
       m.textContent = meta.join(' · ');
@@ -1878,15 +2409,46 @@
       if (st) {
         const s = document.createElement('div');
         s.className = 'lib-s' + (st.err ? ' err' : '');
-        s.textContent = st.text;
+        // A plan set left half sent carries on from where it stopped, when
+        // the same files are filed as it was: said, naming that choice.
+        let carry = '';
+        if (isPlan && d.status === 'uploading' && d.mine && planOffer() && !(libPlan && libPlan.busy)) {
+          const c = filingChoice(d);
+          carry = c ? ' To carry on, add the same files as a plan set again, filed as ' + quoted(c.words) + '.'
+            : ' Add the same files as a plan set again to carry on.';
+        }
+        s.textContent = st.text + carry;
         li.appendChild(s);
+      }
+      // A drawing uploaded as an ordinary file: what was not read, said.
+      if (d.drawing === true && !isPlan) {
+        const w = document.createElement('div');
+        w.className = 'lib-warn lib-drawing';
+        w.textContent = DRAWING_LINE;
+        li.appendChild(w);
       }
       const msg = document.createElement('div');
       msg.className = 'lib-s err';
       if (libNote && libNote.key === key) { msg.textContent = libNote.text; libNote.shown = true; }
       const acts = rowActs();
       const act = acts.add;
-      if (d.downloadable) {
+      // A plan set's sheet list, under its row (where the widget can ask).
+      let sheetsForm = null;
+      if (isPlan && d.status === 'ready' && typeof M.library.planSheets === 'function') {
+        const sforms = rowForms();
+        sheetsForm = sforms.form('lib-form lib-sheetsf');
+        const b = act('Sheets', btn => {
+          sforms.toggle(sheetsForm, btn, null);
+          if (!sheetsForm.hidden) {
+            if (!sheetsForm.dataset.state) loadSheets(d, sheetsForm, msg, key);
+            const h = sheetsForm.querySelector('.lib-sheets-h');
+            if (h) h.focus();
+          }
+        });
+        b.dataset.part = 'sheets';
+        b.setAttribute('aria-expanded', 'false');
+      }
+      if (d.downloadable && !isPlan) {
         act('Download', b => {
           b.disabled = true;
           msg.textContent = '';
@@ -1912,6 +2474,22 @@
         if (libFoldersOn) {
           mv = moveForm(forms, d, false, msg, key);
           act('Move…', b => mv.open(b));
+        }
+        // Sets split from one upload: back into one (the server refuses, in
+        // its own sentence, if any was re-filed or moved since).
+        const sib = plan && Array.isArray(plan.splitSiblings) ? plan.splitSiblings : [];
+        if (isPlan && sib.length && d.status === 'ready' && typeof M.library.planMerge === 'function') {
+          const mb = act('Merge back', b => {
+            b.disabled = true;
+            msg.textContent = '';
+            M.library.planMerge(d.id).then(doc => {
+              libLine('Merged back into one plan set: ' + quoted((doc && doc.title) || d.title) + '.', false);
+              libPlanDone = null;
+              libFocus = doc && doc.id != null ? 'd:' + Number(doc.id) : neighbourKey(key);
+              return loadLibrary();
+            }, err => { b.disabled = false; return rowFailed(key, msg, err, 'Could not merge them back.', 'merge'); });
+          });
+          mb.dataset.part = 'merge';
         }
         act('Delete', b => {
           if (!confirm('Delete "' + d.title + '" from the library? Mathis will no longer be able to read it. This cannot be undone.')) return;
@@ -1954,10 +2532,88 @@
         form.appendChild(save);
       }
       if (acts.childNodes.length) li.appendChild(acts);
+      if (sheetsForm) li.appendChild(sheetsForm);
       if (form) li.appendChild(form);
       if (mv) li.appendChild(mv.form);
       li.appendChild(msg);
       return li;
+    }
+
+    // A plan set's sheets: number, title, revision, and how much of each has
+    // been read (its text layer, or nothing yet for a scan). Every value was
+    // read off a sheet somebody drew: text, never markup.
+    function loadSheets(d, box, msg, key) {
+      const M = window.Mathis;
+      box.dataset.state = 'loading';
+      box.textContent = '';
+      const h = document.createElement('div');
+      h.className = 'lib-sheets-h';
+      h.tabIndex = -1;
+      h.textContent = 'Reading the sheet list…';
+      box.appendChild(h);
+      M.library.planSheets(d.id).then(sheets => {
+        box.dataset.state = 'shown';
+        const list = Array.isArray(sheets) ? sheets.slice().sort((a, b) => Number(a.seq) - Number(b.seq)) : [];
+        // Not read: the server could not read the sheet at all (no words, a
+        // problem), so it is not "text only" either.
+        const notRead = x => Boolean(x) && !x.scan && Boolean(x.problem) && !(Number(x.words) > 0);
+        const scans = list.filter(x => x && x.scan).length;
+        const unread = list.filter(notRead).length;
+        const counts = [scans ? plural(scans, 'scan') : '', unread ? unread.toLocaleString('en-US') + ' not read' : ''].filter(Boolean);
+        h.textContent = plural(list.length, 'sheet') + (counts.length ? ' (' + counts.join(', ') + ')' : '') +
+          '. Read from each sheet’s text layer only: notes drawn as lines haven’t been read yet.';
+        const ol = document.createElement('ol');
+        ol.className = 'lib-sheets';
+        ol.setAttribute('aria-label', 'Sheets in ' + d.title);
+        list.forEach(x => {
+          const li = document.createElement('li');
+          const no = document.createElement('span');
+          no.className = 'lib-sh-no';
+          no.textContent = x.number ? String(x.number) : 'Page ' + (Number(x.page) || Number(x.seq) || '?');
+          const t = document.createElement('span');
+          t.className = 'lib-sh-t';
+          t.textContent = x.title ? String(x.title) : (x.scan ? 'Title not read yet' : 'No title found');
+          const m = document.createElement('div');
+          m.className = 'lib-sh-m';
+          const rev = x.revision ? String(x.revision) : '';
+          // The file the sheet came from (where the server says), for a sheet
+          // with no number or title read and one not read at all: "Page 3"
+          // alone can't be found among 68 files.
+          const file = typeof x.name === 'string' && x.name && (!x.number || !x.title || notRead(x)) ? x.name : '';
+          const bits = [file, rev ? (/^rev/i.test(rev) ? rev : 'Rev ' + rev) : '', x.revisionDate ? String(x.revisionDate) : ''].filter(Boolean);
+          if (bits.length) m.append(bits.join(' · ') + ' · ');
+          const tag = document.createElement('span');
+          tag.className = 'lib-tag' + (x.scan ? ' scan' : notRead(x) ? ' unread' : '');
+          tag.textContent = x.scan ? 'scan, not read yet' : notRead(x) ? 'not read' : 'text only';
+          m.append(tag);
+          li.append(no, t, m);
+          if (x.problem) {
+            const pr = document.createElement('div');
+            pr.className = 'lib-sh-p';
+            // The server's sentence was written for an ordinary upload ("Open
+            // it…, save a fresh copy, and upload that"): on a sheet not read
+            // its diagnosis stays and the set's own advice below replaces
+            // that instruction, so the sheet never says two things to do.
+            const said = String(x.problem);
+            pr.textContent = notRead(x) ? said.replace(/^(.+?[.!?])\s+(?:Open|Save|Try|Upload|Re-?upload)\b[\s\S]*$/, '$1') : said;
+            li.appendChild(pr);
+          }
+          // A sheet of a set can't be sent again on its own: what to do, in
+          // a set's terms.
+          if (notRead(x)) {
+            const fx = document.createElement('div');
+            fx.className = 'lib-sh-p';
+            fx.textContent = 'To have it read, save a fresh copy of ' + (file ? quoted(file) : 'that sheet’s file') + ', add the set again with it, then delete this one.';
+            li.appendChild(fx);
+          }
+          ol.appendChild(li);
+        });
+        box.appendChild(ol);
+      }, err => {
+        delete box.dataset.state;               // asked again on the next open
+        h.textContent = 'The sheet list could not be read.';
+        return rowFailed(key, msg, err, 'Could not read the sheet list. Try again.');
+      });
     }
 
     function drawLibrary() {
@@ -2044,6 +2700,8 @@
           if (d) libAt = folderOfDoc(d);
           libShow = null;
         }
+        const lp = j.limits && j.limits.plans;
+        libPlans = lp && typeof lp === 'object' ? lp : null;
         const lf = j.limits && j.limits.folders;
         libLimits = {
           maxDepth: Number(lf && lf.maxDepth) > 0 ? Number(lf.maxDepth) : 8,
@@ -2057,7 +2715,7 @@
         // 403 is the endpoint saying this login has no library: its own
         // sentence, and no upload. Anything else is a failed read — never
         // shown as an empty library.
-        if (err && err.status === 403) { libRead = 'none'; libDocs = []; libTargets = []; libFoldersOn = false; libTree = null; libCut = false; }
+        if (err && err.status === 403) { libRead = 'none'; libDocs = []; libTargets = []; libFoldersOn = false; libTree = null; libCut = false; libPlans = null; }
         else libRead = 'failed';
         libShow = null;
         libError = (err && err.message) || '';
@@ -2081,8 +2739,13 @@
 
     function setLibrary(open) {
       if (open) setHistory(false);
-      // A confirm left open is never there waiting when the drawer opens again.
-      if (!open) libClear = null;
+      // A confirm left open is never there waiting when the drawer opens again,
+      // nor the line under the last plan set added (one being sent stays).
+      if (!open) {
+        libClear = null;
+        libPlanDone = null;
+        if (libPlan && !libPlan.busy) libPlan = null;
+      }
       document.body.classList.toggle('library', open);
       document.getElementById('openLibrary').setAttribute('aria-expanded', String(open));
       if (open) {
@@ -2201,7 +2864,44 @@
           const t = targetOf(document.getElementById('libTarget'));
           fillLevels(document.getElementById('libLevel'), t, document.getElementById('libLevel').value, hereLimit());
           document.getElementById('libLevelRow').hidden = !t || t.visibility === 'private';
+          drawPlan();
         };
+        document.getElementById('libLevel').addEventListener('change', drawPlan);
+        // Add a plan set: the panel, its file picker and its drop zone.
+        const planBtn = document.getElementById('libPlanAdd');
+        planBtn.onclick = () => { if (document.getElementById('libPlanF').hidden) openPlan(); else closePlan(); };
+        const planIn = document.getElementById('libPlanFile');
+        document.getElementById('libPlanPick').onclick = () => planIn.click();
+        planIn.addEventListener('change', () => {
+          const files = planIn.files ? Array.prototype.slice.call(planIn.files) : [];
+          try { planIn.value = ''; } catch {}
+          if (files.length) startPlan(files);
+        });
+        document.getElementById('libPlanStop').onclick = () => {
+          if (libPlan && libPlan.busy && libPlan.ctrl) libPlan.ctrl.abort();
+        };
+        const drop = document.getElementById('libPlanDrop');
+        const hasFiles = e => Boolean(e.dataTransfer) && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0;
+        drop.addEventListener('dragover', e => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          const off = drop.classList.contains('off');
+          e.dataTransfer.dropEffect = off ? 'none' : 'copy';
+          drop.classList.toggle('over', !off);
+        });
+        drop.addEventListener('dragleave', e => { if (!drop.contains(e.relatedTarget)) drop.classList.remove('over'); });
+        drop.addEventListener('drop', e => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          drop.classList.remove('over');
+          if (drop.classList.contains('off')) return;
+          startPlan(e.dataTransfer.files);
+        });
+        // A file dropped beside the zone, anywhere in the drawer, is not
+        // opened by the browser in place of the page.
+        const libDrawer = document.getElementById('libDrawer');
+        libDrawer.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+        libDrawer.addEventListener('drop', e => { if (hasFiles(e)) e.preventDefault(); });
         // A new folder, in the folder open now, filed with the choice above.
         const newBtn = document.getElementById('libNewFolder');
         newBtn.onclick = () => { if (document.getElementById('libNewF').hidden) openNewFolder(); else closeNewFolder(); };
@@ -2213,10 +2913,18 @@
         // Escape closes an open New folder form before the drawer — from its
         // name field, and from the who-can-read pickers above it that it uses.
         document.getElementById('libUp').addEventListener('keydown', e => {
-          if (e.key !== 'Escape' || document.getElementById('libNewF').hidden) return;
-          e.stopPropagation();
-          closeNewFolder();
-          newBtn.focus();
+          if (e.key !== 'Escape') return;
+          if (!document.getElementById('libNewF').hidden) {
+            e.stopPropagation();
+            closeNewFolder();
+            newBtn.focus();
+          } else if (!document.getElementById('libPlanF').hidden) {
+            // The panel closes; a set being sent carries on, and shows again
+            // when it is opened.
+            e.stopPropagation();
+            closePlan();
+            planBtn.focus();
+          }
         });
         // A file the paperclip uploaded shows up here without a reload.
         M.onLibrary = () => { if (document.body.classList.contains('library')) loadLibrary(); };

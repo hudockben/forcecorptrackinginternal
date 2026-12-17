@@ -33,7 +33,18 @@
  *     Change; a login with nothing to pick gets no row offering a choice; a
  *     slow map file never holds the console back; a half-written question
  *     is never replaced by a figure's; the row by the prompt is not printed;
- *     no endless CSS animation runs (the loop sets the drift and breathing).
+ *     no endless CSS animation runs (the loop sets the drift and breathing);
+ *   - the core drawn as a brain (section 9; the owner: "where the everything
+ *     neuron on, make that a brain"), read from the page's own pixels: on
+ *     home at 2x and 1x and on the ring (a phone at 2x, 700 px), a filled
+ *     outline far wider than a cell, folds inside it in both halves, crisp
+ *     at 2x, in the map's violets only, no wire under its name; a click or a
+ *     hover on it well off its middle is Everything, Enter on it clears the
+ *     focus; still in reduced motion; in a conversation the core is still
+ *     the Mathis mark's dot; while an answer comes its flare covers the
+ *     whole brain, then rests with nothing endless running; on a short
+ *     phone's faded backdrop (and one on its side) the brain sits clear of
+ *     the greeting's heading.
  *
  * Harness: a stub server (exported as startStub for the preview pictures and
  * the frame-cost script) serving the repository's own page, widget and map,
@@ -290,6 +301,84 @@ if (require.main === module) {
   main(chromium).catch(e => { console.error(e); process.exit(1); });
 }
 
+/* The core's picture, read from a screenshot (a PNG, base64, at k device px
+ * per CSS px), in the page. Its silhouette is, row by row, the longest run of
+ * pixels painted 2 px all round (inside a shape, never on a line) at least
+ * half of them the pale fill: w its widest, h the rows at least half that.
+ * Folds are runs of ink inside a row's silhouette with fill on both sides.
+ * sharp: the share of edges, on the middle rows, with full ink within 1.5 px.
+ * off: painted pixels in the silhouette in no shade of the map's violet.
+ * box: round the silhouette's rows, its outline (2 px) included. Sizes in
+ * CSS px. */
+async function brainPixels([b64, k]) {
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = 'data:image/png;base64,' + b64; });
+  const W = img.width, H = img.height;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(img, 0, 0);
+  const d = x.getImageData(0, 0, W, H).data;
+  const px = (i, j) => { const o = (j * W + i) * 4; return [d[o], d[o + 1], d[o + 2]]; };
+  const white = q => Math.min(q[0], q[1], q[2]) >= 250;
+  const pale = q => !white(q) && q[0] >= 215 && q[1] >= 215 && q[2] >= 240 && q[2] - q[0] >= 4;
+  const ink = q => q[2] >= 150 && q[0] <= 150 && q[2] - q[0] >= 50;
+  const full = q => Math.abs(q[0] - 91) + Math.abs(q[1] - 84) + Math.abs(q[2] - 214) <= 36;   // #5b54d6
+  const at = (i, j) => i >= 0 && j >= 0 && i < W && j < H && !white(px(i, j));
+  const solid = (i, j) => at(i, j) && at(i - 2 * k, j) && at(i + 2 * k, j) && at(i, j - 2 * k) && at(i, j + 2 * k);
+  const span = [];
+  let area = 0;
+  for (let j = 0; j < H; j++) {
+    let best = null;
+    for (let i = 0; i < W; i++) {
+      if (!solid(i, j)) continue;
+      let e = i, n = 0;
+      while (e < W && solid(e, j)) { if (pale(px(e, j))) n++; e++; }
+      area += n;
+      if (n * 2 >= e - i && (!best || e - i > best[1] - best[0])) best = [i, e - 1];
+      i = e - 1;
+    }
+    span.push(best);
+  }
+  const len = s => (s ? s[1] - s[0] + 1 : 0);
+  const wMax = Math.max(0, ...span.map(len));
+  if (!wMax) return { w: 0, h: 0, area: 0, foldRows: 0, foldL: 0, foldR: 0, inkL: 0, inkR: 0, sharp: 0, off: 0, offs: [] };
+  const rows = [];
+  span.forEach((s, j) => { if (len(s) >= wMax * 0.5) rows.push(j); });
+  const widest = span.findIndex(s => len(s) === wMax), mid = (span[widest][0] + span[widest][1]) / 2;
+  let inkL = 0, inkR = 0, foldRows = 0, foldL = 0, foldR = 0, sharp = 0, edges = 0, off = 0;
+  const offs = [];
+  rows.forEach((j, n) => {
+    const [s, e] = span[j];
+    let folds = 0;
+    for (let i = s + k; i <= e - k; i++) {
+      if (!ink(px(i, j))) continue;
+      let f = i;
+      while (f + 1 <= e && ink(px(f + 1, j))) f++;
+      let before = false, after = false;
+      for (let t = 1; t <= 3 * k && !before; t++) if (pale(px(i - t, j))) before = true;
+      for (let t = 1; t <= 3 * k && !after; t++) if (f + t <= e && pale(px(f + t, j))) after = true;
+      if (before && after) { folds++; if ((i + f) / 2 < mid) foldL++; else foldR++; }
+      i = f;
+    }
+    if (folds >= 2) foldRows++;
+    for (let i = s; i <= e; i++) {
+      const q = px(i, j), mx = Math.max(...q), mn = Math.min(...q);
+      if (ink(q)) { if (i < mid) inkL++; else inkR++; }
+      if (mx - mn <= 14 ? mn < 235 : (q[2] !== mx || q[2] - q[0] < 4)) { off++; if (offs.length < 4) offs.push(q.join()); }
+    }
+    if (n > rows.length * 0.25 && n < rows.length * 0.75) {
+      for (const [i0, dir] of [[s, -1], [e, 1]]) {
+        edges++;
+        for (let t = 0; t <= 3 * k; t++) if (full(px(i0 + t * dir, j))) { sharp++; break; }
+      }
+    }
+  });
+  const bl = Math.min(...rows.map(j => span[j][0])) - 2 * k, br = Math.max(...rows.map(j => span[j][1])) + 1 + 2 * k;
+  const box = { l: bl / k, r: br / k, t: (rows[0] - 2 * k) / k, b: (rows[rows.length - 1] + 1 + 2 * k) / k };
+  return { w: wMax / k, h: rows.length / k, area: Math.round(area / k / k), foldRows: +(foldRows / rows.length).toFixed(2), foldL, foldR,
+    inkL: Math.round(inkL / k / k), inkR: Math.round(inkR / k / k), sharp: +(sharp / Math.max(1, edges)).toFixed(2), off, offs,
+    row: { y: (widest + 0.5) / k, l: span[widest][0] / k, r: (span[widest][1] + 1) / k }, box };
+}
+
 async function main(chromium) {
   let passed = 0, failed = 0;
   const ok = (l, c, d) => {
@@ -315,7 +404,7 @@ async function main(chromium) {
     S.neuronsDelay = o.neuronsDelay || 0;
     S.catalogDelay = o.catalogDelay || 0;
     const ctx = await browser.newContext({
-      viewport: o.viewport || { width: 1440, height: 900 }, deviceScaleFactor: 1,
+      viewport: o.viewport || { width: 1440, height: 900 }, deviceScaleFactor: o.dsf || 1,
       isMobile: Boolean(o.mobile), hasTouch: Boolean(o.mobile), reducedMotion: o.reduced ? 'reduce' : 'no-preference',
     });
     const p = await ctx.newPage();
@@ -378,12 +467,13 @@ async function main(chromium) {
     // catalogue's answer or its own load event, whichever comes second
     // (the timing is checked in "a slow map file" below).
     // n3 (the white page's line art) since 2026-12-16: a browser holding the
-    // dark n2 map must fetch the new one; n4 (its small grey words at AA).
-    const map = html.indexOf('<script src="mathis-neurons.js?v=n4" async id="mathis-neurons"></script>');
-    // m6 (library folders), m7 (a folder's clear-out) since 2026-12-16: the
-    // pin follows the widget's version.
-    const widget = html.indexOf('<script src="mathis.js?v=m7" defer></script>');
-    ok('the map is loaded by its own versioned URL (n4), async, never ahead of the deferred widget (m7)',
+    // dark n2 map must fetch the new one; n4 (its small grey words at AA);
+    // n5 (the core drawn as a brain) since 2026-12-17.
+    const map = html.indexOf('<script src="mathis-neurons.js?v=n5" async id="mathis-neurons"></script>');
+    // m6 (library folders), m7 (a folder's clear-out) since 2026-12-16, m8
+    // (plan sets) since 2026-12-17: the pin follows the widget's version.
+    const widget = html.indexOf('<script src="mathis.js?v=m8" defer></script>');
+    ok('the map is loaded by its own versioned URL (n5), async, never ahead of the deferred widget (m8)',
       map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
     ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',
       /body\.has-map \.bar, body\.has-map #mathis-module \{ position: relative; z-index: 1; \}/.test(html)
@@ -1153,6 +1243,194 @@ async function main(chromium) {
     ok('  then rests', await p.evaluate(() => getComputedStyle(document.querySelector('.mn-glow.core>i')).opacity) === '1');
     ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
     await close(p);
+  });
+
+  // ── 9. The core drawn as a brain (2026-12-17) ──────────────────────────
+  // The owner, circling the Everything neuron on the home screen: "where the
+  // everything neuron on, make that a brain". Held in the page's own pixels,
+  // in a screenshot of the core's place above its name (brainPixels): the
+  // cell it was is a body 30-45 px across, nothing drawn in it but its
+  // nucleus, with branches.
+  await section('the core drawn as a brain', async () => {
+    const dec = await browser.newPage();
+    const nameAt = p => p.evaluate(() => {
+      const e = document.querySelector('.mn-node.core:not([hidden]) .mn-label');
+      if (!e) return null;
+      const r = e.getBoundingClientRect();
+      return { x: r.left + r.width / 2, t: r.top };
+    });
+    // Measured over `up` px above the name and `reach` px either side of it.
+    const brainAt = async (p, k, reach, up) => {
+      const name = await nameAt(p);
+      if (!name) return { w: 0, h: 0, area: 0, name: null };
+      const clip = { x: Math.round(name.x - reach), y: Math.round(name.t - up), width: 2 * reach, height: up - 2 };
+      const m = await dec.evaluate(brainPixels, [(await p.screenshot({ clip })).toString('base64'), k]);
+      if (m.row) { m.row.y += clip.y; m.row.l += clip.x; m.row.r += clip.x; }
+      if (m.box) { m.box.l += clip.x; m.box.r += clip.x; m.box.t += clip.y; m.box.b += clip.y; }
+      m.name = name;
+      return m;
+    };
+    const say = m => JSON.stringify({ w: m.w, h: m.h, area: m.area, folds: m.foldRows, inL: m.foldL, inR: m.foldR, inkL: m.inkL, inkR: m.inkR, sharp: m.sharp, off: m.off, offs: m.offs });
+    // Every wire that ends on the core, against the name's box (2 px round it).
+    const underName = p => p.evaluate(() => {
+      const P = map._debug.state.plan, st = document.querySelector('.mn-stage').getBoundingClientRect();
+      const e = document.querySelector('.mn-node.core:not([hidden]) .mn-label').getBoundingClientRect();
+      const l = e.left - st.left - 2, r = e.right - st.left + 2, t = e.top - st.top - 2, b = e.bottom - st.top + 2;
+      return P.links.filter(L => L.b === 'core' && P.paths[L.a] && P.paths[L.a].pts.some(q => q.x > l && q.x < r && q.y > t && q.y < b)).map(L => L.a);
+    });
+    const LAYOUTS = [
+      { name: 'home on a wide desk at 2x (1834×860)', viewport: { width: 1834, height: 860 }, dsf: 2, reach: 110, up: 190, w: 100, h: 45, area: 3000, click: true },
+      { name: 'home on a desk at 1x (1440×900)', viewport: { width: 1440, height: 900 }, dsf: 1, reach: 95, up: 160, w: 100, h: 45, area: 3000 },
+      { name: 'the ring on a phone at 2x (390×844)', viewport: { width: 390, height: 844 }, mobile: true, dsf: 2, reach: 55, up: 80, w: 46, h: 24, area: 900 },
+      { name: 'the ring at 700×900', viewport: { width: 700, height: 900 }, dsf: 1, reach: 60, up: 95, w: 46, h: 24, area: 900 },
+    ];
+    for (const L of LAYOUTS) {
+      const p = await open({ viewport: L.viewport, dsf: L.dsf, mobile: L.mobile, settle: 900 });
+      await away(p);
+      const m = await brainAt(p, L.dsf, L.reach, L.up);
+      ok(L.name + ': Everything is drawn as a brain, not a cell: a filled outline ' + L.w + '+ px across, ' + L.h + '+ deep, over its name',
+        m.w >= L.w && m.h >= L.h && m.area >= L.area, say(m));
+      ok('  its folds drawn inside the outline, in the front half and the back (a cell holds only its nucleus)',
+        m.foldRows >= 0.5 && m.foldL >= 8 && m.foldR >= 8, say(m));
+      ok('  its ink in both halves', Math.min(m.inkL, m.inkR) >= 0.3 * (m.inkL + m.inkR) && m.inkL + m.inkR > 0, say(m));
+      if (L.dsf === 2) ok('  crisp at 2x: its outline is full ink within 1.5 px of its edge, not a blur', m.sharp >= 0.8, say(m));
+      ok('  in the map\'s violets only (ink, wires and a pale fill of the same hue; no new colour)', m.off === 0 && m.w > 0, say(m));
+      const under = await underName(p);
+      ok('  no wire runs under its name: the wires end on the brain', under.length === 0, JSON.stringify(under));
+      ok('  no halo at rest', await p.evaluate(() => Number(getComputedStyle(document.querySelector('.mn-glow.core')).opacity) < 0.02));
+      if (L.click && m.row) {
+        const turf = async () => { if (JSON.stringify(await chips(p)) !== '["Turf Management"]') await click(p, 'Turf Management'); };
+        // Points on the brain well off its middle (60 px), on its frontal lobe
+        // and on its back: past the cell's button, which reached only as far
+        // as its name (40 px either side).
+        for (const [where, dx] of [['its frontal lobe', -1], ['its back', 1]]) {
+          await turf();
+          const before = JSON.stringify(await chips(p));
+          await away(p);
+          await p.mouse.click(m.name.x + dx * 0.6 * L.w, m.row.y);
+          await p.waitForTimeout(150);
+          ok('  a click on ' + where + ' (' + Math.round(dx * 0.6 * L.w) + ' px from its middle) is a click on Everything: the focus clears',
+            before === '["Turf Management"]' && (await chips(p)).length === 0 && JSON.stringify(await pressed(p)) === '["Everything"]',
+            before + ' → ' + JSON.stringify(await chips(p)));
+        }
+        await p.evaluate(() => document.activeElement && document.activeElement.blur());
+        await away(p);
+        await p.waitForTimeout(300);
+        await p.mouse.move(m.name.x + 0.6 * L.w - 6, m.row.y);
+        await p.mouse.move(m.name.x + 0.6 * L.w, m.row.y);
+        await p.waitForTimeout(300);
+        ok('  hovering its back shows Everything\'s card', /^Everything/.test(await cardText(p)), (await cardText(p)).slice(0, 60));
+        await turf();
+        const held = JSON.stringify(await chips(p));
+        await node(p, 'Everything').focus();
+        await p.keyboard.press('Enter');
+        await p.waitForTimeout(150);
+        ok('  Enter on it clears the focus too', held === '["Turf Management"]' && (await chips(p)).length === 0 && JSON.stringify(await pressed(p)) === '["Everything"]',
+          held + ' → ' + JSON.stringify(await chips(p)));
+        await away(p);
+        const again = await brainAt(p, L.dsf, L.reach, L.up);
+        ok('  and the brain is still drawn after choosing and clearing', again.w >= L.w && again.foldRows >= 0.5, say(again));
+        const endless = await p.evaluate(() => document.getAnimations().filter(a => a.playState === 'running' && a.effect && a.effect.getTiming().iterations === Infinity).length);
+        ok('  nothing animates at rest: no endless animation, no halo', endless === 0
+          && await p.evaluate(() => Number(getComputedStyle(document.querySelector('.mn-glow.core')).opacity) < 0.02), String(endless));
+      }
+      ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+      await close(p);
+    }
+
+    // REGRESSION (found by the verifier, 2026-12-17): a short phone or one on
+    // its side gets the faded backdrop (no ring, no names), centred on the
+    // room above the greeting. The brain, deeper than the cell it replaced,
+    // sat 3 px into the heading at 390×664, 11-18 px on smaller phones and
+    // wholly under it on its side (49 px). It now rises clear of the
+    // heading's words, under the bar, the neurons kept clear of it.
+    for (const vp of [{ width: 390, height: 664 }, { width: 375, height: 667 }, { width: 360, height: 640 }, { width: 844, height: 390 }]) {
+      const q = await open({ viewport: vp, mobile: true, settle: 900 });
+      await away(q);
+      const g = await q.evaluate(() => {
+        const P = map._debug.state.plan, st = document.querySelector('.mn-stage').getBoundingClientRect();
+        const b = P.geo.core && P.geo.core.brain;
+        const h2 = document.querySelector('#mathis-module .mathis-hello h2'), rg = document.createRange();
+        rg.selectNodeContents(h2);
+        const ink = rg.getClientRects()[0], bar = document.querySelector('.bar').getBoundingClientRect();
+        // Every other neuron's cell against the brain's box.
+        const hits = !b ? [] : P.shown.filter(id => id !== 'core' && P.pos[id]).filter(id => {
+          const p = P.pos[id];
+          return p.x + p.r > b.cx - b.s && p.x - p.r < b.cx + b.s && p.y + p.r > b.cy - b.h / 2 && p.y - p.r < b.cy + b.h / 2;
+        });
+        return { backdrop: P.compact && !P.ring && !P.sheet, brain: Boolean(b), top: b ? st.top + b.cy - b.h / 2 : null, bottom: b ? st.top + b.cy + b.h / 2 : null,
+          ink: ink.top, bar: bar.bottom, wires: P.links.filter(L => L.b === 'core').length, hits };
+      });
+      const gap = g.bottom == null ? null : +(g.ink - g.bottom).toFixed(1);
+      ok('the faded backdrop on a phone (' + vp.width + '×' + vp.height + '): the brain clear of the heading\'s words, under the bar, wired, no neuron on it',
+        g.backdrop && g.brain && gap >= 3 && g.top >= g.bar + 4 && g.wires >= 1 && g.hits.length === 0, JSON.stringify(Object.assign({ gap }, g)));
+      ok('  no page or console errors', q.errors.length === 0, q.errors.join(' | '));
+      await close(q);
+    }
+
+    // Reduced motion: the same brain, in the one still frame.
+    const r = await open({ reduced: true, settle: 900 });
+    await away(r);
+    const rm = await brainAt(r, 1, 95, 160);
+    ok('reduced motion: the brain is drawn in the still frame', rm.w >= 100 && rm.foldRows >= 0.5 && rm.off === 0, say(rm));
+    await close(r);
+
+    // A conversation: the core is the dot of the "● Mathis" mark, as before,
+    // and no brain is drawn anywhere (only the map's own canvases shown).
+    const t = await open({ settle: 900 });
+    await ask(t, 'How many active jobs?');
+    await t.waitForTimeout(900);
+    const dot = await t.evaluate(() => {
+      const P = map._debug.state.plan, c = P.pos.core, st = document.querySelector('.mn-stage').getBoundingClientRect();
+      const m = document.querySelector('.bar .mark').getBoundingClientRect();
+      return { mode: P.mode, x: c.x + st.left, y: c.y + st.top, r: c.r, mark: { l: m.left, r: m.right, t: m.top, b: m.bottom } };
+    });
+    ok('in a conversation the core is the dot of the "● Mathis" mark, still a dot',
+      dot.mode === 'talk' && dot.x >= dot.mark.l && dot.x <= dot.mark.l + 12 && dot.y >= dot.mark.t && dot.y <= dot.mark.b && dot.r <= 6, JSON.stringify(dot));
+    await t.addStyleTag({ content: 'body.__map-only *{visibility:hidden!important}body.__map-only .mn-stage,body.__map-only .mn-stage *{visibility:visible!important}' });
+    await t.evaluate(() => document.body.classList.add('__map-only'));
+    await t.waitForTimeout(100);
+    const whole = await dec.evaluate(brainPixels, [(await t.screenshot()).toString('base64'), 1]);
+    ok('  and no brain is drawn anywhere on the map: nothing filled wider than a cell\'s body', whole.w > 0 && whole.w < 46, say(whole));
+    ok('  no page or console errors', t.errors.length === 0, t.errors.join(' | '));
+    await close(t);
+
+    // While an answer comes, in the sheet over the conversation (900×700):
+    // the core's flare spreads over the whole brain, then rests.
+    const b = await open({ viewport: { width: 900, height: 700 }, answerMs: 3200, settle: 900 });
+    await b.click('#mathis-input');
+    await b.fill('#mathis-input', 'While it answers');
+    await b.keyboard.press('Enter');
+    await b.waitForTimeout(500);
+    await b.evaluate(() => map.openSheet());
+    await b.waitForTimeout(700);
+    await b.evaluate(() => document.activeElement && document.activeElement.blur());
+    await away(b);
+    const glow = () => b.evaluate(() => {
+      const g = document.querySelector('.mn-glow.core'), r = g.getBoundingClientRect();
+      return { busy: g.classList.contains('busy'), o: Number(getComputedStyle(g).opacity), i: getComputedStyle(g.firstElementChild).opacity,
+        l: r.left, r: r.right, t: r.top, b: r.bottom, answering: map._debug.state.busy === true };
+    });
+    const g0 = await glow();
+    // The brain under the flare: read with the halos hidden for the shot.
+    const veil = await b.addStyleTag({ content: '.mn-glows{visibility:hidden!important}' });
+    const bm = await brainAt(b, 1, 60, 90);
+    await veil.evaluate(e => e.remove());
+    await b.waitForTimeout(350);
+    const g1 = await glow();
+    ok('while an answer comes, the brain is drawn in the sheet and flares',
+      g0.answering && g0.busy && g0.o > 0.3 && bm.w >= 46 && bm.h >= 24 && bm.foldRows >= 0.5 && bm.off === 0, JSON.stringify(g0) + ' ' + say(bm));
+    ok('  the flare spreads over the whole brain (its outline inside the flare)', Boolean(bm.box) && g0.l <= bm.box.l && g0.r >= bm.box.r && g0.t <= bm.box.t && g0.b >= bm.box.b,
+      JSON.stringify([g0.l, g0.r, g0.t, g0.b].map(Math.round)) + ' vs ' + JSON.stringify(bm.box));
+    ok('  and pulses', g0.i !== g1.i, g0.i + ' → ' + g1.i);
+    await b.waitForFunction(() => !window.Mathis.busy(), null, { timeout: 8000 });
+    await b.waitForTimeout(600);
+    const g2 = await glow();
+    const endless = await b.evaluate(() => document.getAnimations().filter(a => a.playState === 'running' && a.effect && a.effect.getTiming().iterations === Infinity).length);
+    ok('  then rests: the flare stops, nothing endless runs', !g2.answering && !g2.busy && g2.i === '1' && endless === 0, JSON.stringify(g2) + ' endless ' + endless);
+    ok('  no page or console errors', b.errors.length === 0, b.errors.join(' | '));
+    await close(b);
+    await dec.close();
   });
 
   await browser.close();

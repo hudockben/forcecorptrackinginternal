@@ -367,6 +367,9 @@ function fakeAnswer(t, v) {
   // the real Postgres section runs those.
   if (/d\.visibility = 'private' AND d\.owner_id/.test(t) || /d\.visibility = 'company' AND/.test(t)) return (FAKE.filterRows || []).slice();
 
+  // The lock on one login's uploads, taken before an upload's insert.
+  if (/^SELECT pg_advisory_xact_lock\(hashtext\(\$1\)\) IS NULL AS n$/.test(t)) return [{ n: false }];
+
   const eq = eqConds(t, v);
   // The company's folders, read whole by most requests since folders came in
   // (scripts/test-mathis-library-folders.js tests them against the real Postgres).
@@ -461,6 +464,9 @@ function fakeSql(strings, ...values) {
   if (FAKE.fail && FAKE.fail.test(t)) return Promise.reject(new Error('connection lost'));
   return Promise.resolve().then(() => fakeAnswer(t, values));
 }
+// sql.transaction: the stand-in runs the statements in order (they are
+// already under way, as the driver's are once handed over).
+fakeSql.transaction = async queries => { const out = []; for (const q of queries) out.push(await q); return out; };
 const libStatements = () => FAKE.log.filter(s => /mathis_library_/.test(s.text));
 
 /** Upload a whole file, part by part, as `a`. */
@@ -1077,7 +1083,7 @@ async function dbSection() {
   // Every statement the library sends through the driver, for the scoping check.
   const EXPECT = { company: null, violations: [], count: 0 };
   function scopeCheck(text, params) {
-    if (!/mathis_library_/.test(text) || !EXPECT.company) return;
+    if (!/mathis_library_|mathis_plan_/.test(text) || !EXPECT.company) return;
     EXPECT.count++;
     const t = text.replace(/\s+/g, ' ');
     let ok;
@@ -1098,7 +1104,32 @@ async function dbSection() {
   // Neon's raw-text format (so BIGINT is a string, bytea is \x hex, etc.).
   const SIZES = [];
   realNeon.neonConfig.fetchFunction = async (url, init) => {
-    const { query, params } = JSON.parse(init.body);
+    const batch = JSON.parse(init.body);
+    // sql.transaction: the driver sends { queries }, run in one transaction
+    // on a connection of its own (READ COMMITTED, as Neon runs it).
+    if (Array.isArray(batch.queries)) {
+      SIZES.push(Buffer.byteLength(init.body));
+      for (const x of batch.queries) scopeCheck(x.query, x.params || []);
+      const tx = new Client({ connectionString: URL });
+      await tx.connect();
+      let out, st = 200;
+      try {
+        await tx.query('BEGIN');
+        const results = [];
+        for (const x of batch.queries) {
+          const r = await tx.query({ text: x.query, values: x.params, rowMode: 'array', types: { getTypeParser: () => v => v } });
+          results.push({ command: r.command, rowCount: r.rowCount, rowAsArray: true, fields: (r.fields || []).map(f => ({ name: f.name, dataTypeID: f.dataTypeID })), rows: r.rows || [] });
+        }
+        await tx.query('COMMIT');
+        out = JSON.stringify({ results });
+      } catch (e) {
+        await tx.query('ROLLBACK').catch(() => {});
+        st = 400; out = JSON.stringify({ message: e.message, code: e.code });
+      } finally { await tx.end().catch(() => {}); }
+      SIZES.push(Buffer.byteLength(out));
+      return new Response(out, { status: st, headers: { 'Content-Type': 'application/json' } });
+    }
+    const { query, params } = batch;
     scopeCheck(query, params || []);
     SIZES.push(Buffer.byteLength(init.body));
     let body, status = 200;
@@ -1120,11 +1151,13 @@ async function dbSection() {
         .split('\n').filter(l => !l.trim().startsWith('--')).join('\n')
         .split(';').map(s => s.trim()).filter(Boolean);
       const all = [...statementsIn('auth-schema.sql'), ...statementsIn('neon-schema.sql')];
-      const mine = all.filter(s => /mathis_library_/.test(s));
-      // 7 for the documents, then 4 for folders (the folders table, its index,
-      // the documents' folder_id, its index): scripts/test-mathis-library-folders.js.
-      assert('the library section: 11 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
-        mine.length === 11 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 12
+      const mine = all.filter(s => /mathis_library_|mathis_plan_/.test(s));
+      // 7 for the documents, 8 for plan sets (four tables, four indexes:
+      // scripts/test-mathis-plans-sql.js), then 4 for folders (the folders
+      // table, its index, the documents' folder_id, its index):
+      // scripts/test-mathis-library-folders.js.
+      assert('the library section: 19 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
+        mine.length === 19 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 20
           && all.slice(all.indexOf(mine[0])).every(s => mine.includes(s)), mine.map(s => s.slice(0, 45)).join(' | '));
       assert('…and it survives the semicolon splitter: no DO block, no $$, no comment inside a statement, no DROP',
         mine.every(s => !/\$\$/.test(s) && !/--/.test(s) && !/^\s*DO\b/i.test(s) && !/\bDROP\b/i.test(s)));
@@ -1905,6 +1938,180 @@ async function dbSection() {
           n(read.join('\n')) === 2 && n(search.join('\n')) === 2 && n(att.join('\n')) === 2 && n(replay) === 2,
           [read, search, att, [replay]].map(x => n(x.join('\n'))).join(','));
       });
+    }
+
+    // ── Plan sets through the library's own paths ────────────────────────
+    {
+      const plans = require(root('api/lib/mathis-plans.js'));
+      const { makePlanFixtures } = require('./make-plan-fixtures');
+      const fx = await makePlanFixtures();
+      const PLAN_CT = 'application/x-plan-set';
+      try {
+        // Search results for documents that are not plan sets, before any plan set exists.
+        const QUERIES = ['grid document bituminous', 'bituminous paving tolerances'];
+        const beforeSearch = new Map();
+        for (const [name, a] of Object.entries(L)) {
+          for (const qq of QUERIES) beforeSearch.set(`${name}|${qq}`, JSON.stringify((await lib.searchLibrary(as(a), a, qq, { limit: 25 })).results));
+        }
+
+        // The grid again, as plan sets: every filing, both owners, ready and unfinished, both companies.
+        const pdocs = gridDocs();
+        for (const d of pdocs) {
+          const r = await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename, content_type, kind, size_bytes, sha256, part_count, status, pages)
+            VALUES ($1, $2, 'grid', $3, $4, $5, $6, 'plans', $7, 'plans', 100, NULL, 0, $8, 1) RETURNING id`,
+            [d.company_code, d.owner_id, d.visibility, d.division, d.min_level, 'Plans ' + docName(d), PLAN_CT, d.status]);
+          d.id = Number(r[0].id);
+          d.token = 'pq' + crypto.createHash('md5').update('p' + d.id).digest('hex').replace(/[0-9]/g, '').slice(0, 10);
+          await q("INSERT INTO mathis_plan_sets (doc_id, company_code, stage, sheet_count, total_bytes) VALUES ($1, $2, $3, 1, 100)", [d.id, d.company_code, d.status === 'ready' ? 'ready' : 'uploading']);
+          await q("INSERT INTO mathis_plan_sheets (doc_id, company_code, seq, size_bytes, sha256, part_count, status, sheet_number, sheet_title) VALUES ($1, $2, 1, 100, $3, 1, 'stored', 'C-101', 'GRID PLAN')", [d.id, d.company_code, 'b'.repeat(64)]);
+          await q('INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body) VALUES ($1, $2, 1, NULL, $3), ($1, $2, 2, 1, $4)',
+            [d.id, d.company_code, `Sheet index of the plan set ${d.token}.`, `Drawing sheet ${d.token} about bituminous paving tolerances.`]);
+        }
+        const pIds = new Set(pdocs.map(d => d.id));
+        let wrong = { filter: [], list: [], meta: [], sheets: [], read: [], search: [] };
+        for (const [name, a] of Object.entries(L)) {
+          const sc = lib.libraryScope(a);
+          const passedIds = new Set(!sc ? [] : (await lib._test.run(as(a), lib._test.F`SELECT d.id FROM mathis_library_docs d WHERE ${lib.readableFilter(sc)}`)).map(r => Number(r.id)).filter(i => pIds.has(i)));
+          const listed = new Map((await lib.documentsFor(as(a), a)).filter(x => pIds.has(x.id)).map(x => [x.id, x]));
+          for (const d of pdocs) {
+            const want = lib.canRead(a, d);
+            if (passedIds.has(d.id) !== want) wrong.filter.push(`${name} × ${docName(d)}`);
+            if (listed.has(d.id) !== want) wrong.list.push(`${name} × ${docName(d)}`);
+            const m = listed.get(d.id);
+            if (m && !(m.kind === 'plans' && m.plan && m.plan.textOnly === true && m.plan.stage === (d.status === 'ready' ? 'ready' : 'uploading') && m.downloadable === false)) wrong.meta.push(`${name} × ${docName(d)}`);
+            const sheets = await refusal(plans.planSheets(as(a), a, d.id));
+            if ((sheets === null) !== want) wrong.sheets.push(`${name} × ${docName(d)} ${st(sheets)}`);
+            if (sheets && sheets.status !== 404 && sheets.status !== 403) wrong.sheets.push(`${name} × ${docName(d)} answered ${st(sheets)}`);
+            if (Boolean(await lib.readDocument(as(a), a, d.id)) !== want) wrong.read.push(`${name} × ${docName(d)}`);
+            if (d.status === 'ready') {
+              const hits = (await lib.searchLibrary(as(a), a, d.token, { limit: 25 })).results.filter(x => x.documentId === d.id);
+              if ((hits.length > 0) !== want || hits.some(x => x.downloadable !== false)) wrong.search.push(`${name} × ${docName(d)} found=${hits.length}`);
+            }
+          }
+        }
+        const pp = Object.keys(L).length * pdocs.length;
+        assert(`plan sets: the SQL filter on its own agrees with canRead on all ${pp} login × plan set pairs`, wrong.filter.length === 0, wrong.filter.slice(0, 5).join('; '));
+        assert('…so does the list, every plan set in it with plan meta and no download', wrong.list.length === 0 && wrong.meta.length === 0, wrong.list.concat(wrong.meta).slice(0, 5).join('; '));
+        assert('…so does the sheet list (GET ?id&sheets=1): unreadable is 404, exactly as missing', wrong.sheets.length === 0, wrong.sheets.slice(0, 5).join('; '));
+        assert('…so does reading a set', wrong.read.length === 0, wrong.read.slice(0, 5).join('; '));
+        assert('…so does searching for a word only it holds, every hit downloadable: false', wrong.search.length === 0, wrong.search.slice(0, 5).join('; '));
+
+        // The siblings a set names are only those this login may read.
+        const grp = [];
+        for (const [vis, div, lvl] of [['division', 'turf', 'basic'], ['division', 'paving', 'full'], ['private', null, 'basic']]) {
+          const r = await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename, content_type, kind, size_bytes, part_count, status)
+            VALUES ($1, 101, 'grid', $2, $3, $4, 'Split part', 'Split part', $5, 'plans', 10, 0, 'ready') RETURNING id`, [CO, vis, div, lvl, PLAN_CT]);
+          grp.push({ id: Number(r[0].id), company_code: CO, owner_id: 101, status: 'ready', visibility: vis, division: div, min_level: lvl });
+        }
+        for (const [i, g] of grp.entries()) {
+          await q("INSERT INTO mathis_plan_sets (doc_id, company_code, stage, sheet_count, split_from, split_index) VALUES ($1, $2, 'ready', 1, $3, $4)", [g.id, CO, grp[0].id, i]);
+        }
+        const sibWrong = [];
+        for (const [name, a] of Object.entries(L)) {
+          const listed = new Map((await lib.documentsFor(as(a), a)).map(x => [x.id, x]));
+          for (const g of grp) {
+            const m = listed.get(g.id);
+            if (!m) continue;
+            const want = grp.filter(o => o.id !== g.id && lib.canRead(a, o)).map(o => o.id).join(',');
+            // splitFrom is the first set's id: only where this login may read it.
+            const from = g === grp[0] || lib.canRead(a, grp[0]) ? grp[0].id : null;
+            if (m.plan.splitSiblings.join(',') !== want || m.plan.splitFrom !== from) sibWrong.push(`${name} × ${g.id}: ${m.plan.splitSiblings} want ${want}; splitFrom ${m.plan.splitFrom} want ${from}`);
+          }
+        }
+        assert('a split set names as its siblings, and as the set it was split from, only those the login may read', sibWrong.length === 0, sibWrong.slice(0, 4).join('; '));
+
+        // Search results for every other document are as they were.
+        let changed = [];
+        for (const [name, a] of Object.entries(L)) {
+          for (const qq of QUERIES) {
+            const was = JSON.parse(beforeSearch.get(`${name}|${qq}`));
+            const now = (await lib.searchLibrary(as(a), a, qq, { limit: 25 })).results;
+            const others = now.filter(x => x.kind !== 'plans');
+            const same = qq === QUERIES[0] ? JSON.stringify(now) === JSON.stringify(was)
+              : JSON.stringify(others) === JSON.stringify(was.slice(0, others.length));
+            if (!same || others.some(x => 'downloadable' in x)) changed.push(`${name} "${qq}"`);
+          }
+        }
+        assert('search results for documents that are not plan sets are unchanged (a query no plan set matches: identical; one they match: the same results in the same order, crowded down only)', changed.length === 0, changed.slice(0, 4).join('; '));
+
+        // One big set: at most 4 results from it, 2 from any one sheet.
+        const big = await q(`INSERT INTO mathis_library_docs (company_code, owner_id, owner_name, visibility, division, min_level, title, filename, content_type, kind, size_bytes, part_count, status)
+          VALUES ($1, 101, 'grid', 'company', NULL, 'basic', 'Big set', 'Big set', $2, 'plans', 10, 0, 'ready') RETURNING id`, [CO, PLAN_CT]);
+        const bigId = Number(big[0].id);
+        await q("INSERT INTO mathis_plan_sets (doc_id, company_code, stage, sheet_count) VALUES ($1, $2, 'ready', 6)", [bigId, CO]);
+        let n = 1;
+        for (let page = 1; page <= 6; page++) {
+          for (let k = 0; k < 3; k++) {
+            await q('INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body) VALUES ($1, $2, $3, $4, $5)', [bigId, CO, n++, page, `Sheet ${page} part ${k}: manhole frame adjustment rings, manhole frame adjustment detail.`]);
+          }
+        }
+        const capped = (await lib.searchLibrary(as(L.OWNER), L.OWNER, 'manhole frame adjustment', { limit: 25 })).results.filter(x => x.documentId === bigId);
+        const perPage = new Map();
+        for (const x of capped) perPage.set(x.page, (perPage.get(x.page) || 0) + 1);
+        assert('one plan set gives at most 4 results to a search, at most 2 from one sheet, each downloadable: false',
+          capped.length === 4 && [...perPage.values()].every(v => v <= 2) && capped.every(x => x.downloadable === false && x.pageLabel === 'sheet'), JSON.stringify(capped.map(x => [x.page, x.chunkNo])));
+        const cappedWords = (await lib.searchLibrary(as(L.OWNER), L.OWNER, 'zzqqx manhole', { limit: 25 })).results.filter(x => x.documentId === bigId);
+        const perPageW = new Map();
+        for (const x of cappedWords) perPageW.set(x.page, (perPageW.get(x.page) || 0) + 1);
+        assert('…the fallback word match too', cappedWords.length === 4 && [...perPageW.values()].every(v => v <= 2), JSON.stringify(cappedWords.map(x => [x.page, x.chunkNo])));
+
+        // The ordinary paths refuse a plan set; the plan filing rule holds at start and on re-filing.
+        lib._deps.docText = () => realText || require(root('api/lib/doc-text.js'));
+        const sales = await mkUser(CO, 'lib-plan-sales', { turf: 'sales' });
+        const one = fs.readFileSync(fx.threeProject[1]);
+        const sheetsOf = [{ seq: 1, name: 'c-101.pdf', sizeBytes: one.length, sha256: sha256(one) }];
+        let r = await call({ method: 'POST', token: sales.token, body: { action: 'plan_start', visibility: 'private', sheets: sheetsOf } });
+        assert('plan_start: a sales login is refused (403)', r.statusCode === 403 && r.body.error === "Sales logins can't add plan sets.", JSON.stringify(r.body));
+        r = await call({ method: 'POST', token: U.turfL3.token, body: { action: 'plan_start', visibility: 'division', division: 'turf', minLevel: 'sales', sheets: sheetsOf } });
+        assert('plan_start: filed for sales is refused (400), even by a level 3', r.statusCode === 400 && r.body.error === "A plan set can't be filed for sales.", JSON.stringify(r.body));
+        r = await call({ method: 'POST', token: U.turfL3.token, body: { action: 'plan_start', visibility: 'division', division: 'turf', minLevel: 'basic', sheets: sheetsOf } });
+        const pid = r.body.id;
+        r = await call({ method: 'POST', token: U.turfL3.token, body: { action: 'finish', id: pid } });
+        assert('the ordinary finish refuses an unfinished plan set: 409 "Plan sets are read by the plan reader."', r.statusCode === 409 && r.body.error === 'Plan sets are read by the plan reader.', JSON.stringify(r.body));
+        await call({ method: 'PUT', token: U.turfL3.token, query: { id: String(pid), sheet: '1', part: '0' }, body: { data: one.toString('base64') } });
+        r = await call({ method: 'POST', token: U.turfL3.token, body: { action: 'plan_finish', id: pid } });
+        assert('plan_finish: ready', r.statusCode === 200 && r.body.sets.length === 1, JSON.stringify(r.body));
+        r = await call({ method: 'POST', token: U.turfL3.token, body: { action: 'finish', id: pid } });
+        assert('…and once ready, still 409 from the ordinary finish', r.statusCode === 409 && r.body.error === 'Plan sets are read by the plan reader.', JSON.stringify(r.body));
+        r = await call({ method: 'POST', token: U.turfL3.token, body: { action: 'reread', id: pid } });
+        assert('reread refuses a plan set: the same 409', r.statusCode === 409 && r.body.error === 'Plan sets are read by the plan reader.', JSON.stringify(r.body));
+        r = await call({ method: 'PATCH', token: U.turfL3.token, query: { id: String(pid) }, body: { minLevel: 'sales' } });
+        assert('re-filing a plan set for sales: 400', r.statusCode === 400 && r.body.error === "A plan set can't be filed for sales.", JSON.stringify(r.body));
+        r = await call({ method: 'PATCH', token: U.turfL3.token, query: { id: String(pid) }, body: { minLevel: 'full' } });
+        assert('…re-filing it otherwise goes through the usual checks (200)', r.statusCode === 200 && r.body.document.minLevel === 'full', JSON.stringify(r.body));
+        r = await call({ method: 'GET', token: U.turfL3.token, query: { id: String(pid), part: '0' } });
+        assert('…and it offers no download (409)', r.statusCode === 409, JSON.stringify(r.body));
+        r = await call({ method: 'DELETE', token: U.turfL3.token, query: { id: String(pid) } });
+        const gone = await q('SELECT (SELECT count(*)::int FROM mathis_plan_sets WHERE doc_id = $1) + (SELECT count(*)::int FROM mathis_plan_sheets WHERE doc_id = $1) AS n', [pid]);
+        assert('…delete takes it with its sheets', r.statusCode === 200 && gone[0].n === 0, JSON.stringify(gone));
+
+        // The drawing warning on ordinary uploads.
+        if (!realText) {
+          console.log('  (api/lib/doc-text.js is not present: the drawing warning was not checked)');
+        } else {
+          const a = U.owner.authz;
+          const LINE = '(Library) This looks like a drawing. Text drawn as lines on it was not read. Add it as a plan set to have every sheet read.';
+          const finishPdf = async file => {
+            const bytes = fs.readFileSync(file);
+            const s0 = await uploadAll(as(a), a, bytes, { filename: path.basename(file), visibility: 'private' });
+            const d = await quiet(() => lib.finishUpload(as(a), a, s0.id));
+            const first = (await q('SELECT body FROM mathis_library_chunks WHERE doc_id = $1 ORDER BY chunk_no LIMIT 1', [d.id]))[0];
+            return { d, first: first ? first.body : '' };
+          };
+          let w = await finishPdf(fx.tabloid);
+          assert('an 11 × 17 drawing uploaded the ordinary way: ready, the warning in its note and atop its first chunk, drawing: true',
+            w.d.status === 'ready' && w.d.drawing === true && String(w.d.note || '').split('\n').includes(LINE) && w.first.startsWith(LINE), JSON.stringify({ s: w.d.status, n: w.d.note, f: w.first.slice(0, 140) }));
+          w = await finishPdf(fx.bigText);
+          assert('a 24 × 36 page that is a text document: no warning', w.d.status === 'ready' && w.d.drawing === false && !String(w.d.note || '').includes('drawing') && !w.first.includes(LINE), JSON.stringify({ s: w.d.status, n: w.d.note }));
+          w = await finishPdf(fx.letter);
+          assert('a letter-size PDF: no warning', w.d.status === 'ready' && w.d.drawing === false && !w.first.includes(LINE), JSON.stringify({ s: w.d.status, n: w.d.note }));
+          const ordinary = (await lib.documentsFor(as(a), a)).filter(x => x.kind !== 'plans');
+          assert('every document that is not a plan set carries plan: null, and drawing only when warned', ordinary.every(x => x.plan === null && typeof x.drawing === 'boolean'));
+        }
+        assert('…and every statement on a library or plan table, here too, carried the caller\'s company and no other', EXPECT.violations.length === 0, EXPECT.violations.slice(0, 3).join(' | '));
+      } finally {
+        fx.cleanup();
+      }
     }
 
     // ── Last: a company deleted takes its library with it ───────────────

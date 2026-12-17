@@ -32,7 +32,40 @@
  *                            no_text or failed document, by whoever may manage it.
  *   PATCH  ?id=N  { title?, visibility?, division?, minLevel?, folderId? }
  *                            folderId present is a move (null: to the top)
- *   DELETE ?id=N
+ *   DELETE ?id=N             a plan set goes with every sheet under it
+ *
+ *   Plan sets (api/lib/mathis-plans.js): drawing sheets uploaded together as
+ *   one document of kind 'plans', kept a sheet at a time. Never for sales
+ *   logins, never filed for sales; no download (they have no one original).
+ *   POST   { action: 'plan_start', title?, note?, visibility, division, minLevel,
+ *            folderId?, sheets: [{ seq, name, sizeBytes, sha256 }] }
+ *                            → { id, partBytes, resumed, sheets: [{ seq,
+ *                            partCount, done }] }. seq 1..n in upload order;
+ *                            up to 200 sheets of up to 20 MB, 300 MB in all
+ *                            (413 past any). The same login starting the same
+ *                            sheets, filed the same way, within a day resumes
+ *                            it (resumed: true, done: true for sheets in).
+ *   PUT    ?id=N&sheet=S&part=K  { data: base64 }
+ *                            → { ok, sheet, part, sheetDone, sheetsDone,
+ *                            sheetCount }. A sheet's last part in: its size
+ *                            and SHA-256 are checked (422 and its parts
+ *                            cleared when they do not match), then its text
+ *                            layer and title block are read. 409 { error,
+ *                            code: 'checking' } while that sheet is being
+ *                            checked: the same part is sent again shortly.
+ *   POST   { action: 'plan_finish', id }
+ *                            → { sets: [{ id, title, sheetCount }], split }.
+ *                            409 while a sheet has not arrived. Splits an
+ *                            upload of several projects into one set each
+ *                            when that is clear. Safe to call twice.
+ *   POST   { action: 'plan_merge', id }
+ *                            → { document }: the sets split from one upload
+ *                            back into one, for a login who can change them all
+ *                            (a set it cannot read is left out, as if gone).
+ *   GET    ?id=N&sheets=1    → { sheets: [{ seq, page, number, title,
+ *                            revision, revisionDate, project, words,
+ *                            sizeBytes, scan, textOnly, problem, name }] }
+ *                            (name: the file the sheet came from)
  *
  *   POST   { action: 'folder_create', name, parentId, visibility, division, minLevel }
  *                            → 201 { folder }
@@ -78,6 +111,7 @@ const { neon } = require('@neondatabase/serverless');
 const { requireAuth } = require('../lib/auth');
 const mathis = require('../lib/mathis-context');
 const lib = require('../lib/mathis-library');
+const plans = require('../lib/mathis-plans');
 
 function bodyOf(req) {
   let b = req.body;
@@ -121,7 +155,10 @@ module.exports = async (req, res) => {
   try {
     if (req.method === 'GET') {
       // The 403 above has already answered a login with no library.
-      if (has(q, 'probe')) return res.status(200).json({ library: true, limits: lib.limits() });
+      if (has(q, 'probe')) return res.status(200).json({ library: true, limits: lib.limits(lib.libraryScope(authz)) });
+      if (has(q, 'id') && has(q, 'sheets')) {
+        return res.status(200).json(await plans.planSheets(sql, authz, q.id));
+      }
       if (has(q, 'id') && has(q, 'part')) {
         return res.status(200).json(await lib.readPart(sql, authz, q.id, q.part));
       }
@@ -150,6 +187,15 @@ module.exports = async (req, res) => {
         if (!document) return res.status(404).json({ error: 'No such document.' });
         return res.status(200).json({ document });
       }
+      if (body.action === 'plan_start') {
+        return res.status(200).json(await plans.planStart(sql, authz, body));
+      }
+      if (body.action === 'plan_finish') {
+        return res.status(200).json(await plans.planFinish(sql, authz, body.id));
+      }
+      if (body.action === 'plan_merge') {
+        return res.status(200).json(await plans.planMerge(sql, authz, body.id));
+      }
       if (body.action === 'folder_create') {
         return res.status(201).json({ folder: await lib.createFolder(sql, authz, body) });
       }
@@ -165,11 +211,12 @@ module.exports = async (req, res) => {
       if (body.action === 'folder_clear') {
         return res.status(200).json(await lib.clearFolder(sql, authz, body));
       }
-      return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'folder_create', 'folder_update', "
-        + "'folder_delete', 'folder_clear_check' or 'folder_clear'." });
+      return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'plan_start', 'plan_finish', 'plan_merge', "
+        + "'folder_create', 'folder_update', 'folder_delete', 'folder_clear_check' or 'folder_clear'." });
     }
 
     if (req.method === 'PUT') {
+      if (has(q, 'sheet')) return res.status(200).json(await plans.putSheetPart(sql, authz, q.id, q.sheet, q.part, body.data));
       return res.status(200).json(await lib.putPart(sql, authz, q.id, q.part, body.data));
     }
 
@@ -180,7 +227,7 @@ module.exports = async (req, res) => {
     // DELETE
     return res.status(200).json(await lib.deleteDoc(sql, authz, q.id));
   } catch (err) {
-    if (err instanceof lib.LibraryError) return res.status(err.status).json({ error: err.message });
+    if (err instanceof lib.LibraryError) return res.status(err.status).json(err.code ? { error: err.message, code: err.code } : { error: err.message });
     console.error(`[mathis-library] ${req.method} failed:`, err && err.message);
     if (unavailable(err)) {
       return res.status(503).json({ error: 'The library could not be reached just now. Please try again.' });

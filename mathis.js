@@ -439,9 +439,11 @@
   }
 
   /* One request to the library endpoint. Resolves with its JSON; rejects with
-   * an Error whose message is the endpoint's own sentence where it gave one. */
-  function libFetch(method, qs, payload) {
+   * an Error whose message is the endpoint's own sentence where it gave one.
+   * `signal` (an AbortSignal) is for the plan-set uploader's Stop. */
+  function libFetch(method, qs, payload, signal) {
     var init = { method: method, headers: { Authorization: 'Bearer ' + token() } };
+    if (signal) init.signal = signal;
     if (payload !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(payload);
@@ -456,6 +458,13 @@
             : 'The library could not be reached just now. Please try again.');
         var err = new Error(msg);
         err.status = r.status;
+        // The endpoint's own sentence (its JSON), not a page from whatever
+        // stands in front of it: the plan uploader tries the endpoint's 429
+        // (too many unfinished uploads) only once.
+        if (j && typeof j.error === 'string' && j.error) err.endpoint = true;
+        // A machine-readable word beside the sentence, where the endpoint
+        // sends one (a plan sheet being checked: 'checking').
+        if (j && typeof j.code === 'string') err.code = j.code;
         throw err;
       });
     }, function () {
@@ -554,6 +563,59 @@
       }).then(null, function (err) {
         return abandonUpload(id, finishSent).then(function () { throw err; });
       });
+    });
+  }
+
+  /* ── Plan sets (m8) ──
+   * A plan set (a zip of sheets, several PDFs, or one multi-page PDF) is
+   * split into one-page sheets and sent sheet by sheet by plan-upload.js,
+   * fetched the first time it is needed (never on the division pages); it
+   * fetches pdf-lib only for a PDF that may have more than one page. The
+   * limits are the listing's own (limits.plans), last seen here; the server
+   * checks them all again. */
+  var PLAN_JS = '/plan-upload.js?v=p1';
+  var PLAN_LIMITS = { maxSheets: 200, maxSheetBytes: 20971520, maxSetBytes: 314572800 };
+  var planLimitsSeen = null;
+  var planJs = null;
+  function rememberPlanLimits(j) {
+    var p = j && j.limits && j.limits.plans;
+    if (p && typeof p === 'object') planLimitsSeen = p;
+    return j;
+  }
+  function planLimits() {
+    var out = {}, k;
+    var from = planLimitsSeen || (libOffer.limits && libOffer.limits.plans) || {};
+    for (k in PLAN_LIMITS) {
+      if (!Object.prototype.hasOwnProperty.call(PLAN_LIMITS, k)) continue;
+      var n = Number(from[k]);
+      out[k] = isFinite(n) && n > 0 ? n : PLAN_LIMITS[k];
+    }
+    return out;
+  }
+  function loadPlanUploader() {
+    var m = window.MathisPlanUpload;
+    if (m && typeof m.upload === 'function') return Promise.resolve(m);
+    if (!planJs) {
+      planJs = new Promise(function (resolve, reject) {
+        var s = document.createElement('script');
+        s.src = PLAN_JS;
+        s.async = true;
+        s.onload = function () {
+          var got = window.MathisPlanUpload;
+          if (got && typeof got.upload === 'function') resolve(got); else reject(new Error('no uploader'));
+        };
+        s.onerror = function () { reject(new Error('not loaded')); };
+        (document.head || document.documentElement).appendChild(s);
+      }).then(null, function () {
+        planJs = null;              // asked again next time, not stuck on a failed load
+        throw new Error('The plan set uploader could not be loaded. Check your connection and try again.');
+      });
+    }
+    return planJs;
+  }
+  function planUpload(files, filing, opts) {
+    return loadPlanUploader().then(function (m) {
+      return m.upload(files, filing || {}, opts || {}, { request: libFetch, limits: planLimits() });
     });
   }
 
@@ -819,7 +881,7 @@
       /* The library, for the page around the panel. The same upload and
        * download the paperclip and the sources list use. */
       library: {
-        list: function () { return libFetch('GET', ''); },
+        list: function () { return libFetch('GET', '').then(rememberPlanLimits); },
         upload: function (file, opts, onProgress) { return libUpload(file, opts, onProgress); },
         download: function (id) { return libDownload(id); },
         remove: function (id) { return libFetch('DELETE', '?id=' + encodeURIComponent(id)); },
@@ -864,6 +926,32 @@
           var c = counts || {};
           return libFetch('POST', '', { action: 'folder_clear', id: Number(id), files: Number(c.files), folders: Number(c.folders),
             hidden: Number(c.hidden), token: typeof c.token === 'string' ? c.token : '' });
+        },
+        /* Plan sets (m8). The page offers "Add a plan set" only where these
+         * are here (and the listing's limits.plans.canAdd says this login
+         * may): an older cached copy has none.
+         *   uploadPlanSet(files, filing, opts) → Promise<{ sets, split, id,
+         *     resumed, skipped, nested, repeated, sheets }>; filing
+         *     { visibility, division, minLevel, folderId, title?, note? };
+         *     opts { onProgress(p), signal }, p = { phase: 'reading' |
+         *     'splitting' | 'hashing' | 'uploading' | 'finishing', sheet,
+         *     sheets, bytesSent, bytesTotal, message, waiting }. Picking the
+         *     same files again after a failure carries on where it stopped.
+         *   planSheets(id) → Promise<[{ seq, page, number, title, revision,
+         *     revisionDate, project, words, sizeBytes, scan, textOnly,
+         *     problem, name? }]> (name: the file the sheet came from, where
+         *     the server sends it).
+         *   planMerge(id) → Promise<document>: the sets split from one
+         *     upload, back into one (any one of them names the group). */
+        uploadPlanSet: function (files, filing, opts) { return planUpload(files, filing, opts); },
+        planSheets: function (id) {
+          return libFetch('GET', '?id=' + encodeURIComponent(id) + '&sheets=1').then(function (j) {
+            if (!j || !Array.isArray(j.sheets)) throw new Error('The sheet list did not come back. Try again.');
+            return j.sheets;
+          });
+        },
+        planMerge: function (id) {
+          return libFetch('POST', '', { action: 'plan_merge', id: Number(id) }).then(function (j) { return j.document; });
         },
         /* Puts a document on the next question, as a chip. False when it
          * cannot go (no text, or three already). */
