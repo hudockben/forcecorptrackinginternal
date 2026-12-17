@@ -4,8 +4,10 @@
  *   var map = window.MathisNeurons.mount(document.body, options);
  *
  * A network of neurons fills the page behind the conversation. Mathis is the
- * core ("Everything"); Documents, History and one neuron per division THIS
- * LOGIN HOLDS are wired to it. Choosing a division (or Documents) narrows the
+ * core ("Everything"), drawn as a brain (drawBrain) wherever the map shows
+ * it, and the Mathis mark's dot in a conversation; Documents, History and
+ * one neuron per division THIS LOGIN HOLDS are wired to it, their wires
+ * ending on its outline. Choosing a division (or Documents) narrows the
  * next questions to it. The focus is a selector, never a permission: the
  * server re-reads the login's levels on every request and narrows inside them.
  *
@@ -222,6 +224,9 @@
     'opacity:0;will-change:opacity;transition:opacity .3s,transform .6s cubic-bezier(.2,.7,.2,1)}',
     '.mn-glow>i{position:absolute;left:0;top:0;width:100%;height:100%;border-radius:50%;opacity:1;',
     'background:radial-gradient(closest-side,rgba(var(--g),.24),rgba(var(--g),.1) 55%,rgba(var(--g),0))}',
+    // Round the brain the halo's strongest part would lie under the brain
+    // itself (it is opaque), so its light starts at the brain's edge.
+    '.mn-glow.brain>i{background:radial-gradient(closest-side,rgba(var(--g),.3) 58%,rgba(var(--g),.15) 76%,rgba(var(--g),0))}',
     '.mn-glow.hot{opacity:.9}',
     '.mn-glow.on{opacity:1}',
     '.mn-glow.core.flare{opacity:.5}',
@@ -239,7 +244,10 @@
     'color:#1f1d33;font:500 12.5px/1.2 ' + F + ';-webkit-tap-highlight-color:transparent;transition:transform .6s cubic-bezier(.2,.7,.2,1)}',
     '.mn-node:focus{outline:2px solid transparent;outline-offset:2px}',
     '.mn-in{display:flex;flex-direction:column;align-items:center}',
-    '.mn-hit{display:block;width:var(--hit,40px);height:var(--hit,40px);border-radius:50%}',
+    // A round target on a cell; an oval over the whole brain (--hitw/--hith),
+    // its name 5 px under it (BRAIN_NAME_GAP), clear of the focus ring.
+    '.mn-hit{display:block;width:var(--hitw,var(--hit,40px));height:var(--hith,var(--hit,40px));border-radius:50%}',
+    '.mn-node.brain .mn-label{margin-top:5px}',
     '.mn-node:focus-visible .mn-hit{box-shadow:0 0 0 2px ' + BG + ',0 0 0 4px ' + ACCENT + '}',
     // Dark words on a white chip, so a wire passing behind never cuts a letter.
     // Nothing is drawn under a name (the picture keeps KEEP px clear of it);
@@ -537,6 +545,196 @@
     var nx = x + geo.nucleus.x * scale * 0.6, ny = y + geo.nucleus.y * scale * 0.6;
     c.fillStyle = css(n.hue, 1);
     c.beginPath(); c.arc(nx, ny, Math.max(1.2, r * 0.34), 0, Math.PI * 2); c.fill();
+  }
+  /* ── The brain ── Mathis's own cell, "Everything", is drawn as a brain in
+   * profile (the left side, facing left), in the neurons' line art (the
+   * owner, 2026-12-17: "where the everything neuron on, make that a
+   * brain"): the cerebrum with its lateral fissure, central sulcus and a
+   * few long, rounded sulci, the cerebellum with its parallel folia, and
+   * the brain stem. One fixed drawing (nothing random: it is a portrait,
+   * not a cell grown from a seed), in units of half its width, centred on
+   * its box. */
+  function spline(ctrl, closed, step) {
+    var out = [], n = ctrl.length, segs = closed ? n : n - 1;
+    for (var i = 0; i < segs; i++) {
+      var p0 = ctrl[closed ? (i - 1 + n) % n : Math.max(0, i - 1)], p1 = ctrl[i], p2 = ctrl[(i + 1) % n];
+      var p3 = ctrl[closed ? (i + 2) % n : Math.min(n - 1, i + 2)];
+      var m = Math.max(3, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / step));
+      for (var j = 0; j < m; j++) {
+        var t = j / m, t2 = t * t, t3 = t2 * t;
+        out.push({
+          x: 0.5 * (2 * p1[0] + (p2[0] - p0[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (3 * p1[0] - p0[0] - 3 * p2[0] + p3[0]) * t3),
+          y: 0.5 * (2 * p1[1] + (p2[1] - p0[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (3 * p1[1] - p0[1] - 3 * p2[1] + p3[1]) * t3)
+        });
+      }
+    }
+    if (!closed) out.push({ x: ctrl[n - 1][0], y: ctrl[n - 1][1] });
+    return out;
+  }
+  // Below this half-width (CSS px) a brain keeps its deep sulci and three
+  // folia only: the fine creases crowd a brain of 100 px or less (a short
+  // window, a phone's ring).
+  var BRAIN_FINE = 60;
+  // The button's target round the brain, in half widths: an oval that holds
+  // all of it, the cerebellum and the stem included. Its name sits
+  // BRAIN_NAME_GAP px under that oval, clear of the 4 px focus ring round
+  // it (a cell's name sits 1 px under its small round target; under the
+  // brain's wide oval the ring's whole lower edge would be behind the
+  // name). BRAIN_NAME: that gap and the name's 20 px chip.
+  var BRAIN_HIT_W = 2.3, BRAIN_HIT_H = 1.76, BRAIN_NAME_GAP = 5, BRAIN_NAME = BRAIN_NAME_GAP + 20;
+  // On a phone's faded backdrop: how far over the greeting's heading the
+  // brain keeps its lowest line, where the room under the bar allows.
+  var BACKDROP_CLEAR = 8;
+  var BRAIN = (function () {
+    var DY = 0.052;            // centres the drawing's box (top -0.83, stem's end 0.725) on 0
+    function at(list) { return list.map(function (q) { return [q[0], q[1] + DY]; }); }
+    var cerebrum = at([[-0.985, -0.10], [-0.93, -0.36], [-0.80, -0.56], [-0.60, -0.715], [-0.34, -0.805], [-0.05, -0.83],
+      [0.25, -0.79], [0.52, -0.68], [0.75, -0.51], [0.91, -0.30], [0.99, -0.08], [0.985, 0.08], [0.92, 0.165], [0.78, 0.20],
+      [0.60, 0.245], [0.42, 0.295], [0.22, 0.375], [0.0, 0.43], [-0.20, 0.445], [-0.36, 0.405], [-0.455, 0.315],
+      [-0.48, 0.225], [-0.52, 0.165], [-0.64, 0.16], [-0.80, 0.135], [-0.92, 0.075], [-0.975, 0.0]]);
+    var cerebellum = at([[0.28, 0.26], [0.46, 0.18], [0.68, 0.15], [0.88, 0.19], [0.98, 0.30], [0.95, 0.43], [0.83, 0.53],
+      [0.64, 0.57], [0.46, 0.54], [0.33, 0.46], [0.27, 0.36]]);
+    var stem = at([[0.14, 0.34], [0.11, 0.47], [0.14, 0.57], [0.20, 0.645], [0.23, 0.71], [0.285, 0.725], [0.335, 0.71],
+      [0.33, 0.62], [0.35, 0.48], [0.35, 0.34]]);
+    // Sulci: ink for the deep ones, the wires' paler violet for the long
+    // creases of the gyri. w: width in CSS px on a 150 px brain; tail: thick
+    // at its mouth; wob, fr: how far and how often it meanders (local units),
+    // gently, as a drawn sulcus does: never ruled, never a zigzag.
+    function S(kind, w, pts, o) { o = o || {}; return { kind: kind, w: w, pts: at(pts), tail: Boolean(o.tail), wob: o.wob == null ? (kind === 'ink' ? 0.015 : 0.01) : o.wob, fr: o.fr || 2, ph: o.ph || 0 }; }
+    var sulci = [
+      // The lateral (Sylvian) fissure, from its notch back and up.
+      S('ink', 2.1, [[-0.505, 0.165], [-0.30, 0.10], [-0.06, 0.035], [0.17, -0.03], [0.33, -0.095], [0.42, -0.18], [0.45, -0.28]], { tail: true, wob: 0.009 }),
+      // The central sulcus, top to the fissure, with its double bend.
+      S('ink', 1.75, [[0.06, -0.82], [0.03, -0.68], [-0.04, -0.57], [-0.05, -0.45], [-0.11, -0.33], [-0.14, -0.21], [-0.20, -0.07]], { wob: 0.012, fr: 2.5 }),
+      // The precentral sulcus, running with it in front, and the superior
+      // and inferior frontal sulci leaving it for the front of the brain.
+      S('ink', 1.35, [[-0.21, -0.785], [-0.255, -0.64], [-0.30, -0.49], [-0.345, -0.33], [-0.40, -0.12]], { ph: 1 }),
+      S('ink', 1.35, [[-0.29, -0.55], [-0.45, -0.575], [-0.61, -0.52], [-0.78, -0.43]], { ph: 1 }),
+      S('ink', 1.35, [[-0.35, -0.29], [-0.53, -0.29], [-0.69, -0.235], [-0.88, -0.15]], { ph: 2 }),
+      // Postcentral, turning back into the intraparietal sulcus, and its
+      // lower half down toward the fissure.
+      S('ink', 1.45, [[0.25, -0.76], [0.20, -0.61], [0.16, -0.48], [0.27, -0.43], [0.45, -0.41], [0.62, -0.34], [0.78, -0.23]], { fr: 2.5 }),
+      S('ink', 1.25, [[0.13, -0.37], [0.09, -0.23], [0.04, -0.10]]),
+      // Superior temporal, rising into the angular gyrus.
+      S('ink', 1.45, [[-0.43, 0.25], [-0.17, 0.205], [0.10, 0.15], [0.34, 0.075], [0.50, -0.03], [0.56, -0.16]], { fr: 2.5, ph: 0.5 }),
+      // The finer creases: the ascending ramus of the fissure, the inferior
+      // temporal sulcus, a crease along each frontal gyrus, the superior
+      // parietal lobule's, the occipital pole's and the orbital surface's.
+      S('fine', 1.0, [[-0.37, 0.11], [-0.395, 0.02], [-0.44, -0.08]]),
+      S('fine', 1.1, [[-0.33, 0.35], [-0.06, 0.33], [0.22, 0.27], [0.47, 0.20], [0.66, 0.16]]),
+      S('fine', 1.0, [[-0.37, -0.705], [-0.53, -0.69], [-0.67, -0.625], [-0.79, -0.54]]),
+      S('fine', 1.0, [[-0.43, -0.43], [-0.57, -0.405], [-0.71, -0.37], [-0.84, -0.30]]),
+      S('fine', 1.0, [[0.33, -0.63], [0.47, -0.585], [0.62, -0.52]]),
+      S('fine', 1.0, [[0.64, -0.12], [0.77, -0.065], [0.92, -0.07]]),
+      S('fine', 1.0, [[-0.58, 0.05], [-0.73, 0.075], [-0.88, 0.035]])
+    ];
+    // Folia: the cerebellum's lower contour drawn again higher and higher,
+    // parallel lines from edge to edge (clipped to it), as a cerebellum's
+    // folia run; the deeper horizontal fissure in ink. A small brain keeps
+    // that and the two either side of it a little apart (keep).
+    var lower = [[0.25, 0.40], [0.33, 0.495], [0.47, 0.56], [0.64, 0.58], [0.82, 0.54], [0.94, 0.445], [0.99, 0.33]];
+    var folia = [];
+    for (var i = 1; i <= 7; i++) {
+      folia.push({ kind: i === 3 ? 'ink' : 'fine', w: i === 3 ? 1.25 : 0.9, wob: 0.004, fr: 3, ph: i, tail: false, keep: i === 1 || i === 5,
+        pts: at(lower.map(function (q) { return [0.64 + (q[0] - 0.64) * (1 - 0.025 * i), q[1] - 0.05 * i]; })) });
+    }
+    var ponsLine = at([[0.115, 0.55], [0.20, 0.575], [0.30, 0.57]]);
+    var STEP = 0.02;
+    function line(s) {
+      var pts = spline(s.pts, false, STEP), n = pts.length - 1;
+      var tot = 0;
+      for (var j = 1; j <= n; j++) tot += Math.hypot(pts[j].x - pts[j - 1].x, pts[j].y - pts[j - 1].y);
+      var out = pts.map(function (q, i) {
+        var f = i / (n || 1);
+        var a = pts[Math.max(0, i - 1)], b = pts[Math.min(n, i + 1)], dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1;
+        var wv = (s.wob || 0) * Math.sin(s.ph + f * tot * s.fr * 6.283) * Math.sin(Math.PI * f);
+        return { x: q.x - dy / l * wv, y: q.y + dx / l * wv,
+          k: s.tail ? Math.max(0.25, Math.pow(1 - f, 0.7)) : Math.max(0.2, Math.pow(Math.sin(Math.PI * f), 0.55)) };
+      });
+      return { kind: s.kind, w: s.w, keep: Boolean(s.keep), pts: out };
+    }
+    var model = {
+      cerebrum: spline(cerebrum, true, STEP), cerebellum: spline(cerebellum, true, STEP), stem: spline(stem, true, STEP),
+      sulci: sulci.map(line), folia: folia.map(line), pons: line({ kind: 'fine', w: 0.9, pts: ponsLine, wob: 0, fr: 1, ph: 0 }),
+      top: -0.83 + DY, bottom: 0.725 + DY
+    };
+    model.aspect = (model.bottom - model.top) / 2;
+    return model;
+  })();
+  /* The outline point a wire arriving from direction `a` (radians, from the
+   * brain's centre) ends on: the cerebrum, the cerebellum or the stem,
+   * whichever reaches furthest that way, with the outline's outward normal
+   * there. Local units. */
+  function brainPort(a) {
+    var best = null, bd = -1, ca = Math.cos(a), sa = Math.sin(a);
+    [BRAIN.cerebrum, BRAIN.cerebellum, BRAIN.stem].forEach(function (shape) {
+      shape.forEach(function (q, i) {
+        var off = Math.abs(Math.atan2(q.y * ca - q.x * sa, q.x * ca + q.y * sa));
+        if (off > 0.12) return;
+        var d = q.x * ca + q.y * sa;
+        if (d > bd) { bd = d; best = { x: q.x, y: q.y, i: i, shape: shape }; }
+      });
+    });
+    if (!best) return { x: ca, y: sa * BRAIN.aspect, nx: ca, ny: sa };
+    var sh = best.shape, n = sh.length, A = sh[(best.i - 1 + n) % n], B = sh[(best.i + 1) % n];
+    var tx = B.x - A.x, ty = B.y - A.y, tl = Math.hypot(tx, ty) || 1;
+    // Clockwise outline on screen: the outward normal is (ty, -tx).
+    return { x: best.x, y: best.y, nx: ty / tl, ny: -tx / tl };
+  }
+  /* Draws the brain centred at (x, y), `s` CSS px to half its width. */
+  function drawBrain(c, x, y, s, hue) {
+    var k = s / 75;                              // 1 on a 150 px brain
+    var lk = clamp(Math.sqrt(k), 0.72, 1.15);    // line weights scale more gently
+    var fill = css(mix(WHITE_RGB, hue, 0.1), 1);
+    var ink = css(VIOLET, 1);
+    function shape(pts) {
+      c.beginPath();
+      pts.forEach(function (q, i) { if (i) c.lineTo(x + q.x * s, y + q.y * s); else c.moveTo(x + q.x * s, y + q.y * s); });
+      c.closePath();
+    }
+    function outline(pts, w) {
+      shape(pts);
+      c.fillStyle = fill; c.fill();
+      c.lineJoin = 'round';
+      c.lineWidth = Math.max(LINE_MIN, w * lk);
+      c.strokeStyle = ink; c.stroke();
+    }
+    function fold(l) {
+      if (s < BRAIN_FINE && l.kind === 'fine' && !l.keep) return;
+      var pts = l.pts.map(function (q) { return { x: x + q.x * s, y: y + q.y * s, w: Math.max(0.35, l.w * (l.kind === 'ink' ? 1.1 : 1) * lk * q.k) }; });
+      if (l.kind === 'ink') tube(c, pts, 0, 0, VIOLET, DENDRITE_A, 1 / LINE_W);
+      else tube(c, pts, 0, 0, WIRE, 0.95, 1 / LINE_W);
+    }
+    // Back to front: the stem, the cerebellum (its top under the cerebrum),
+    // then the cerebrum.
+    outline(BRAIN.stem, 1.35);
+    c.save(); shape(BRAIN.stem); c.clip(); fold(BRAIN.pons); c.restore();
+    outline(BRAIN.cerebellum, 1.35);
+    c.save(); shape(BRAIN.cerebellum); c.clip(); BRAIN.folia.forEach(fold); c.restore();
+    outline(BRAIN.cerebrum, 1.75);
+    c.save(); shape(BRAIN.cerebrum); c.clip(); BRAIN.sulci.forEach(fold); c.restore();
+    // The outline again over the folds' ends, so every fold meets a clean edge.
+    shape(BRAIN.cerebrum);
+    c.lineWidth = Math.max(LINE_MIN, 1.75 * lk); c.strokeStyle = ink; c.stroke();
+  }
+  /* Where the brain sits for a core position p carrying its width (p.bw):
+   * centred on p, on whole CSS pixels (its outline lands on the same device
+   * pixels every time), s: half its width, h: its height, and its button's
+   * target round it (hitW x hitH). A position without bw (the Mathis mark's
+   * dot in a conversation) is no brain. */
+  function brainBox(p) {
+    if (!p || !p.bw) return null;
+    var s = p.bw / 2;
+    return { s: s, w: p.bw, h: p.bw * BRAIN.aspect, cx: Math.round(p.x), cy: Math.round(p.y),
+      hitW: Math.round(s * BRAIN_HIT_W), hitH: Math.round(s * BRAIN_HIT_H) };
+  }
+  /* The brain's deep sulci, in CSS px from the core's position: the paths a
+   * question's signals ride while an answer comes (a brain has no
+   * dendrites to carry them). */
+  function brainFolds(bb, p) {
+    return BRAIN.sulci.filter(function (l) { return l.kind === 'ink'; }).map(function (l) {
+      return l.pts.map(function (q) { return { x: bb.cx + q.x * bb.s - p.x, y: bb.cy + q.y * bb.s - p.y, w: 1 }; });
+    });
   }
   /* A signal: a crisp dot of deep colour with a short, faint halo of its own
    * hue around it, drawn with normal compositing (additive light vanishes on
@@ -1358,9 +1556,19 @@
         pos: Object.create(null), label: Object.create(null), shown: [], more: 0, links: [], routes: Object.create(null), tips: Object.create(null), geo: Object.create(null) };
       var helloTop = R.hello ? R.hello.top : h * 0.38;
       // With a conversation open the core is the dot of the Mathis mark.
-      var core = talk
-        ? (R.mark ? { x: R.mark.left + 4, y: R.mark.top + R.mark.height / 2, r: 5 } : { x: 18, y: R.top / 2, r: 5 })
-        : { x: w / 2, y: clamp(R.top + (helloTop - R.top) * 0.46, R.top + 62, Math.max(R.top + 62, helloTop - 78)), r: 21 };
+      // On the empty console it is the brain, top centre: about 8.4 % of the
+      // window's width (121 px at 1440, 154 at 1834), never taller than the
+      // room between the bar and the greeting leaves for it and its name
+      // (14 px under the bar, its name under it, 40 px clear of the greeting).
+      var core;
+      if (talk) core = R.mark ? { x: R.mark.left + 4, y: R.mark.top + R.mark.height / 2, r: 5 } : { x: 18, y: R.top / 2, r: 5 };
+      else {
+        var bw = clamp(Math.round(w * 0.084), 108, 156);
+        var fitH = helloTop - R.top - 14 - BRAIN_NAME - 40;
+        bw = Math.max(64, Math.min(bw, Math.floor(fitH * 2 / BRAIN_HIT_H)));
+        var bh = brainBox({ x: 0, y: 0, bw: bw }).hitH / 2;
+        core = { x: Math.round(w / 2), y: Math.round(clamp(R.top + (helloTop - R.top) * 0.5, R.top + 14 + bh, Math.max(R.top + 14 + bh, helloTop - bh - BRAIN_NAME - 40))), r: 21, bw: bw };
+      }
       P.pos.core = core;
       var y0 = R.top + 52, y1 = R.footTop - 50;
       var cap = Math.max(2, Math.floor((y1 - y0) / STEP_MIN) + 1);
@@ -1435,7 +1643,7 @@
         region = { x0: 10, y0: R.top + 4, x1: w - 10, y1: P.ring ? y1 : Math.max(y1, R.top + 4 + h * 0.4) };
       }
       P.region = region;
-      var core = { x: (region.x0 + region.x1) / 2, y: region.y0 + (region.y1 - region.y0) * 0.5, r: sheet ? 17 : 14 };
+      var core = { x: Math.round((region.x0 + region.x1) / 2), y: Math.round(region.y0 + (region.y1 - region.y0) * 0.5), r: sheet ? 17 : 14 };
       P.pos.core = core;
       var divs = S.nodes.filter(function (n) { return n.kind === 'div'; });
       var hubs = [];
@@ -1445,27 +1653,52 @@
       var order = hubs.concat(pick.shown);
       if (pick.more) { order.push(S.byId.more); P.more = pick.more; }
       var rx = Math.min((region.x1 - region.x0) / 2 - 44, 360), ry = Math.min((region.y1 - region.y0) / 2 - 34, 300);
+      // The brain at the ring's centre, sized to the ring (about 60 px on a phone).
+      core.bw = clamp(Math.round(Math.min(rx, ry * 1.3) * 0.42), 52, 76);
+      // The backdrop (a short phone, a phone on its side: no ring, no sheet,
+      // the map a faded picture behind the greeting): the region's centre
+      // can put the brain behind the heading's words, or wholly under them
+      // on its side. The brain alone rises, as far as the region's top
+      // allows, to keep BACKDROP_CLEAR px over them; the neurons keep their
+      // places round the region's centre (cy) and stay clear of it (relax).
+      var cy = core.y;
+      if (!sheet && !P.ring && mode === 'home') {
+        var ink = helloInk();
+        if (ink) {
+          var half = core.bw * BRAIN.aspect / 2;
+          core.y = Math.max(Math.ceil(region.y0 + 4 + half), Math.floor(Math.min(core.y, ink.top - BACKDROP_CLEAR - half)));
+        }
+      }
       var n = order.length, tree = n >= 5;
       order.forEach(function (m, i) {
         var a = -Math.PI * 0.72 + (i / n) * Math.PI * 2;
         var f = tree ? (i % 2 ? 1 : 0.62) : 0.92;
         if (n > 10) f = i % 2 ? 1 : 0.55;
-        P.pos[m.id] = { x: core.x + Math.cos(a) * rx * f, y: core.y + Math.sin(a) * ry * f, r: m.kind === 'more' ? 7 : sheet ? 10 : 8.5, a: a, inner: !tree || i % 2 === 0 };
+        P.pos[m.id] = { x: core.x + Math.cos(a) * rx * f, y: cy + Math.sin(a) * ry * f, r: m.kind === 'more' ? 7 : sheet ? 10 : 8.5, a: a, inner: !tree || i % 2 === 0 };
         P.label[m.id] = P.tiles ? 'name' : sheet && w >= 640 ? labelFor(m, 170, 12.5) : 'short';
         P.shown.push(m.id);
       });
       relax(P, order, region);
       // A tree, not a star: the inner neurons wire to the core, each outer one
-      // to its nearest inner neighbour.
+      // to its nearest inner neighbour. So does an inner one right under the
+      // brain's name with no way up beside the name (a phone's crowded ring):
+      // its wire to the brain would run behind the name.
+      var cl = coreButton(P) ? labelBox(P, 'core') : null;
+      var under = Object.create(null);
+      if (cl) order.forEach(function (m) {
+        var p = P.pos[m.id];
+        if (p.inner && p.y > cl.b && Math.abs(p.x - core.x) < (cl.r - cl.l) / 2 + 24 &&
+          besideName(P, cl, -1, m.id) == null && besideName(P, cl, 1, m.id) == null) under[m.id] = true;
+      });
       order.forEach(function (m) {
         if (m.kind === 'more') return;
         var p = P.pos[m.id];
         var to = 'core';
-        if (!p.inner) {
+        if (!p.inner || under[m.id]) {
           var best = 1e9;
           order.forEach(function (o) {
             var q = P.pos[o.id];
-            if (!q.inner || o === m) return;
+            if (!q.inner || o === m || under[o.id]) return;
             var d = Math.hypot(q.x - p.x, q.y - p.y);
             if (d < best) { best = d; to = o.id; }
           });
@@ -1489,6 +1722,12 @@
      * core's own "Everything": no branch or wire touches a word. */
     var KEEP = 6;
     function hitOf(p) { return Math.max(36, Math.round(p.r * 2 + 12)); }
+    // The button's target: a circle on a cell, an oval over the brain; and
+    // how far under it the name begins.
+    function hitDims(p) {
+      var b = brainBox(p);
+      return b ? { w: b.hitW, h: b.hitH, gap: BRAIN_NAME_GAP } : { w: hitOf(p), h: hitOf(p), gap: 1 };
+    }
     function coreButton(P) {
       return Boolean(P.pos.core) && ((canFocus && S.nodes.some(focusable)) || S.catalogError) &&
         (P.sheet || (P.mode === 'home' && (!P.compact || P.ring)));
@@ -1496,10 +1735,31 @@
     function labelBox(P, id) {
       var p = P.pos[id], m = S.byId[id];
       if (!p || !m) return null;
-      var small = P.compact && !P.sheet, top = p.y + hitOf(p) / 2 + 1;
+      var dims = hitDims(p), small = P.compact && !P.sheet, top = p.y + dims.h / 2 + dims.gap;
       var line = restingLine(m).t;
       var w = id === 'core' ? Math.max(textW('Everything', small ? 11.5 : 12.5) + 18, line ? textW(line, 11, 400) + 14 : 0) : (p.lw || 90);
       return { l: p.x - w / 2, r: p.x + w / 2, t: top, b: top + (small ? 19 : 20) + (line ? 16 : 0) };
+    }
+    /* The way up beside the brain's name (its box cl) for a wire from below
+     * it, on side sd (-1 left, 1 right): the x it climbs at, or null where
+     * the screen's edge or another neuron's name (not the wire's own, `id`)
+     * is in the way. */
+    function besideName(P, cl, sd, id) {
+      var x = sd < 0 ? cl.l - KEEP - 10 : cl.r + KEEP + 10;
+      if (x < 8 || x > S.w - 8) return null;
+      for (var i = 0; i < P.shown.length; i++) {
+        var o = P.shown[i], b = o !== 'core' && o !== id && labelBox(P, o);
+        if (b && x > b.l - KEEP - 3 && x < b.r + KEEP + 3 && b.b > cl.t - KEEP * 2 && b.t < cl.b + KEEP * 2) return null;
+      }
+      return x;
+    }
+    // Whether the straight way from a to b passes over box (its KEEP margin included).
+    function crosses(a, b, box) {
+      for (var i = 0; i <= 16; i++) {
+        var x = a.x + (b.x - a.x) * i / 16, y = a.y + (b.y - a.y) * i / 16;
+        if (x > box.l - KEEP && x < box.r + KEEP && y > box.t - KEEP && y < box.b + KEEP) return true;
+      }
+      return false;
     }
     function subBox(P, id) {
       var p = P.pos[id], n = S.byId[id];
@@ -1511,10 +1771,12 @@
     }
     function keepouts(P) {
       var out = [];
-      function add(b) { if (b) out.push({ l: b.l - KEEP, r: b.r + KEEP, t: b.t - KEEP, b: b.b + KEEP }); }
+      function add(b, w) { if (b) out.push({ l: b.l - KEEP, r: b.r + KEEP, t: b.t - KEEP, b: b.b + KEEP, w: w || 1 }); }
       P.shown.forEach(function (id) {
         if (id === 'core' && !coreButton(P)) return;
-        add(labelBox(P, id));
+        // A wire behind the brain's own name weighs three times another
+        // name's (a ring's short wires may pass behind a neuron's plate).
+        add(labelBox(P, id), id === 'core' ? 3 : 1);
         add(subBox(P, id));
       });
       return out;
@@ -1527,7 +1789,9 @@
 
     /* Push apart neurons whose names would overlap, inside the region. */
     function relax(P, order, reg) {
-      var core = P.pos.core;
+      var core = P.pos.core, near = Math.max(70, (core.bw || 0) / 2 + 40);
+      var cb = brainBox(core), cl = cb && labelBox(P, 'core');
+      var bbx = cb && { l: cb.cx - cb.s - 6, r: cb.cx + cb.s + 6, t: cb.cy - cb.h / 2 - 6, b: Math.max(cb.cy + cb.h / 2, cl ? cl.b : 0) + 6 };
       order.forEach(function (m) { P.pos[m.id].lw = lw(m, P); });
       for (var it = 0; it < 90; it++) {
         var moved = false;
@@ -1544,7 +1808,15 @@
         order.forEach(function (m) {
           var p = P.pos[m.id];
           var d = Math.hypot(p.x - core.x, p.y - core.y);
-          if (d < 70) { var k = 70 / (d || 1); p.x = core.x + (p.x - core.x) * k; p.y = core.y + (p.y - core.y) * k; moved = true; }
+          if (d < near) { var k = near / (d || 1); p.x = core.x + (p.x - core.x) * k; p.y = core.y + (p.y - core.y) * k; moved = true; }
+          // Nor may a cell, its name or its figure line touch the brain or
+          // the brain's own name: out from the core until clear.
+          else if (bbx) {
+            var lb = labelBox(P, m.id), l = Math.min(p.x - p.r, lb ? lb.l : p.x), r = Math.max(p.x + p.r, lb ? lb.r : p.x);
+            if (l < bbx.r && r > bbx.l && p.y - p.r - 4 < bbx.b && (lb ? lb.b : p.y + p.r) > bbx.t) {
+              var u = 5 / (d || 1); p.x += (p.x - core.x) * u; p.y += (p.y - core.y) * u; moved = true;
+            }
+          }
           p.x = clamp(p.x, reg.x0 + p.lw / 2, reg.x1 - p.lw / 2);
           p.y = clamp(p.y, reg.y0 + 24, reg.y1 - 40);
         });
@@ -1588,7 +1860,11 @@
       var paths = Object.create(null);
       var obstacles = [];
       P.keep = keepouts(P);
-      P.shown.forEach(function (id) { if (P.pos[id] && drawn(P, id)) obstacles.push({ id: id, p: P.pos[id] }); });
+      P.shown.forEach(function (id) {
+        if (!P.pos[id] || !drawn(P, id)) return;
+        // The brain is an obstacle as big as it is drawn, not a cell's 40 px.
+        obstacles.push({ id: id, p: P.pos[id], brain: id === 'core' ? brainBox(P.pos[id]) : null });
+      });
       P.links.forEach(function (L) {
         var a = P.pos[L.a], b = P.pos[L.b];
         if (!a || !b) return;
@@ -1623,10 +1899,34 @@
             // name (and the Library chip), then the wander.
             var out = !P.compact && L.b === 'core' ? leave(P, L.a, b, k) : [];
             var s0 = out.length ? out[out.length - 1] : a;
-            var edx = b.x - s0.x, edy = b.y - s0.y;
-            way = [a].concat(out, [
+            // Into the brain: the wire ends ON its outline, at the point
+            // facing where it comes from, arriving square to the outline.
+            var cb = L.b === 'core' ? brainBox(b) : null, end = b, lead = [], past = null;
+            if (cb) {
+              var cl = coreButton(P) ? labelBox(P, 'core') : null, li = Math.min(18, cb.s * 0.35);
+              var dock = function (from) {
+                var port = brainPort(from);
+                end = { x: cb.cx + port.x * cb.s, y: cb.cy + port.y * cb.s };
+                lead = [{ x: end.x + port.nx * li, y: end.y + port.ny * li }];
+              };
+              dock(Math.atan2(s0.y - cb.cy, s0.x - cb.cx));
+              // From below the brain's name (a ring's lower neurons), where
+              // the way in would pass behind the name: in at the brain's
+              // lower side instead, left or right, up beside the name (a
+              // late try takes the other side).
+              if (cl && s0.y > cl.t && crosses(s0, lead[0], cl)) {
+                var sd = s0.x < cb.cx - 4 ? -1 : s0.x > cb.cx + 4 ? 1 : (k % 2 ? 1 : -1);
+                if ((besideName(P, cl, sd, L.a) == null && besideName(P, cl, -sd, L.a) != null) !== (k >= 4)) sd = -sd;
+                dock(Math.PI / 2 - sd * (Math.PI / 2 - 0.75));
+                var bx = sd < 0 ? cl.l - KEEP - 10 : cl.r + KEEP + 10;
+                past = (sd < 0 ? s0.x > bx - 12 : s0.x < bx + 12) ? [{ x: bx, y: cl.b + KEEP }] : [];
+                past.push({ x: bx, y: cl.t - KEEP });
+              }
+            }
+            var edx = end.x - s0.x, edy = end.y - s0.y;
+            way = past ? [a].concat(out, past, lead, [end]) : [a].concat(out, [
               { x: s0.x + edx * 0.33 + px * bend + (R() - 0.5) * 10, y: s0.y + edy * 0.33 + py * bend + (R() - 0.5) * 10 },
-              { x: s0.x + edx * 0.68 + px * bend * 0.6 + (R() - 0.5) * 10, y: s0.y + edy * 0.68 + py * bend * 0.6 + (R() - 0.5) * 10 }, b]);
+              { x: s0.x + edx * 0.68 + px * bend * 0.6 + (R() - 0.5) * 10, y: s0.y + edy * 0.68 + py * bend * 0.6 + (R() - 0.5) * 10 }], lead, [end]);
           }
           var path = through(seed + k, way, w0, w1, 2.4);
           var bad = clearance(path, L, P, obstacles);
@@ -1681,10 +1981,11 @@
         for (var o = 0; o < obstacles.length; o++) {
           var ob = obstacles[o];
           if (ob.id === L.a || ob.id === L.b) continue;
-          if (Math.hypot(q.x - ob.p.x, q.y - ob.p.y) < 40) bad++;
+          if (ob.brain) { var ex = (q.x - ob.brain.cx) / (ob.brain.s + 12), ey = (q.y - ob.brain.cy) / (ob.brain.h / 2 + 12); if (ex * ex + ey * ey < 1) bad += 2; }
+          else if (Math.hypot(q.x - ob.p.x, q.y - ob.p.y) < 40) bad++;
         }
         // Under a name, a figure line or the Library chip: never.
-        for (var j = 0; j < keep.length; j++) { var K = keep[j]; if (q.x > K.l && q.x < K.r && q.y > K.t && q.y < K.b) bad += 4; }
+        for (var j = 0; j < keep.length; j++) { var K = keep[j]; if (q.x > K.l && q.x < K.r && q.y > K.t && q.y < K.b) bad += 4 * K.w; }
         // Clear of the bar: not hugging its rule.
         if (!P.sheet && q.y < R.top + (P.compact ? 6 : 22)) bad += 4;
         if (hello && q.x > hello.left && q.x < hello.right && q.y > hello.top && q.y < hello.bottom) bad += 3;
@@ -1744,6 +2045,7 @@
       var colRect = !P.compact && talk ? { l: P.margin + 4, r: S.w - P.margin - 4, t: R.top } : null;
       var hello = !talk && R.hello && !P.sheet ? grow1(R.hello, 8) : null;
       var keep = P.keep || keepouts(P), top = R.top + 4;
+      var brain = drawn(P, 'core') ? brainBox(P.pos.core) : null;
       function avoid(x, y) {
         if (x < -2 || y < -2 || x > S.w + 2 || y > S.h + 2) return true;
         // Nothing enters the top bar.
@@ -1752,6 +2054,8 @@
         if (hello && x > hello.left && x < hello.right && y > hello.top && y < hello.bottom) return true;
         if (!P.sheet && R.footTop && y > R.footTop - 4 && !P.compact) return true;
         for (var i = 0; i < keep.length; i++) { var K = keep[i]; if (x > K.l && x < K.r && y > K.t && y < K.b) return true; }
+        // No dendrite grows over the brain (much bigger than the cell it replaced).
+        if (brain) { var bx = (x - brain.cx) / (brain.s + 10), by = (y - brain.cy) / (brain.h / 2 + 10); if (bx * bx + by * by < 1) return true; }
         return false;
       }
       // Wires: one pale family with the dendrites, a hairline at the far end.
@@ -1764,6 +2068,9 @@
       P.shown.forEach(function (id) {
         var n = S.byId[id], p = P.pos[id];
         if (!n || !p || !drawn(P, id)) return;
+        // The core is the brain: no dendrites. Its deep sulci stand for its
+        // branches (an answer's signals run along them).
+        if (n.kind === 'core' && brain) { P.geo[id] = { branches: brainFolds(brain, p), blob: [], nucleus: { x: 0, y: 0 }, brain: brain }; return; }
         var reach = n.kind === 'core' ? (P.compact ? 84 : 150) : (P.compact ? 40 : talk ? 52 : n.kind === 'div' ? 78 : 60);
         var targets = (P.tips[id] || []).map(function (t) { return { x: t.x, y: t.y }; });
         var geo = P.geo[id] = grow(hash(n.id) ^ (P.compact ? 0x55 : 0) ^ (talk ? 0x77 : 0), {
@@ -1777,8 +2084,23 @@
       P.shown.forEach(function (id) {
         var n = S.byId[id], p = P.pos[id];
         if (!n || !p || !P.geo[id]) return;
-        drawSoma(c, { r: p.r, hue: n.hue, wash: n.wash }, P.geo[id], p.x, p.y, 1);
+        if (P.geo[id].brain) drawBrain(c, brain.cx, brain.cy, brain.s, n.hue);
+        else drawSoma(c, { r: p.r, hue: n.hue, wash: n.wash }, P.geo[id], p.x, p.y, 1);
       });
+      // Where a wire meets the brain it ends in a small bulb on the outline,
+      // as an axon ends at the cell it feeds: the chains read as wired into
+      // it. Each at its drawn wire's own last point, so none sits off it.
+      if (brain) {
+        var bk = clamp(brain.s / 75, 0.7, 1);
+        P.links.forEach(function (L) {
+          var path = P.paths[L.a];
+          if (L.b !== 'core' || !path || !S.byId[L.a]) return;
+          var e = path.pts[path.pts.length - 1];
+          c.beginPath(); c.arc(e.x, e.y, Math.max(LINE_MIN, 2.3 * bk), 0, Math.PI * 2);
+          c.fillStyle = css(WIRE, 1); c.fill();
+          c.lineWidth = Math.max(LINE_MIN, 1.1 * bk); c.strokeStyle = css(VIOLET, 1); c.stroke();
+        });
+      }
       presentBase(cv, scratch);
       S.renders++;
     }
@@ -1867,14 +2189,18 @@
         if (n.kind === 'more') { n.name = n.short = '+' + P.more + ' more'; }
         if (p) { n.x = p.x; n.y = p.y; n.r = p.r; }
         n.tips = P.tips[n.id] || [];
+        var bb = n.kind === 'core' ? brainBox(p) : null;
         if (n.glowEl) {
           var g = n.glowEl;
           // Only a hovered, chosen or (the core) busy cell has a halo, and a
           // tight one: it ends above the name, so no label box cuts it.
           var size = Math.round((p ? p.r : 10) * (n.kind === 'core' ? (P.mode === 'talk' && !P.sheet ? 7 : 3.6) : 3.4));
           g.style.display = p && (n.kind !== 'more') && !P.tiles && !P.list ? '' : 'none';
-          g.style.width = g.style.height = size + 'px';
-          if (p) g.style.transform = 'translate(' + Math.round(p.x - size / 2) + 'px,' + Math.round(p.y - size / 2) + 'px)';
+          // The brain's halo: an oval a little wider and taller than it.
+          var gw = bb ? Math.round(bb.w * 1.55) : size, gh = bb ? Math.round(bb.h * 1.4) : size;
+          g.style.width = gw + 'px'; g.style.height = gh + 'px';
+          g.classList.toggle('brain', Boolean(bb));
+          if (p) g.style.transform = 'translate(' + Math.round((bb ? bb.cx : p.x) - gw / 2) + 'px,' + Math.round((bb ? bb.cy : p.y) - gh / 2) + 'px)';
         }
         if (!n.el) return;
         n.el.hidden = !n.shown;
@@ -1882,9 +2208,14 @@
         var useShort = P.label[n.id] === 'short';
         n.nameEl.textContent = useShort ? n.short : n.name;
         if (useShort && n.short !== n.name) n.el.setAttribute('aria-label', n.name); else n.el.removeAttribute('aria-label');
-        var hitSize = Math.max(36, Math.round(p.r * 2 + 12));
+        var hitSize = Math.max(36, Math.round(p.r * 2 + 12)), dims = hitDims(p);
         n.el.style.setProperty('--hit', hitSize + 'px');
-        if (!P.list && !P.tiles) n.el.style.transform = 'translate(calc(' + Math.round(p.x) + 'px - 50%),' + Math.round(p.y - hitSize / 2) + 'px)';
+        if (bb) { n.el.style.setProperty('--hitw', dims.w + 'px'); n.el.style.setProperty('--hith', dims.h + 'px'); }
+        else { n.el.style.removeProperty('--hitw'); n.el.style.removeProperty('--hith'); }
+        // Its name clear of the oval's focus ring; not in a list or tiles,
+        // which draw no target.
+        n.el.classList.toggle('brain', Boolean(bb) && !P.list && !P.tiles);
+        if (!P.list && !P.tiles) n.el.style.transform = 'translate(calc(' + Math.round(p.x) + 'px - 50%),' + Math.round(p.y - dims.h / 2) + 'px)';
         if (n.subEl) {
           // Beside the name, on the side away from the edge, when there is room.
           var lwid = p.lw || 90, sx = p.x + lwid / 2 + 8;
@@ -1965,7 +2296,7 @@
     }
     function sceneKey(P) {
       var parts = [P.mode, P.sheet ? 's' : '', P.compact ? 'c' : '', P.ring ? 'r' : '', P.list ? 'l' : '', P.tiles ? 't' : '', S.w, S.h, S.dpr, S.nodeSig];
-      P.shown.forEach(function (id) { var p = P.pos[id]; parts.push(id + '@' + Math.round(p.x) + ',' + Math.round(p.y) + ',' + p.r); });
+      P.shown.forEach(function (id) { var p = P.pos[id]; parts.push(id + '@' + Math.round(p.x) + ',' + Math.round(p.y) + ',' + p.r + (p.bw ? 'b' + p.bw : '')); });
       Object.keys(P.tips).forEach(function (id) { parts.push(id + ':' + P.tips[id].map(function (t) { return t.item.id; }).join(',')); });
       if (P.R.hello && P.mode === 'home') parts.push('h' + Math.round(P.R.hello.top) + ',' + Math.round(P.R.hello.height));
       return parts.join('|');
@@ -1981,7 +2312,7 @@
       if (!P || !Q || structKey(P) !== structKey(Q)) return false;
       for (var i = 0; i < P.shown.length; i++) {
         var a = P.pos[P.shown[i]], b = Q.pos[P.shown[i]];
-        if (!a || !b || Math.abs(a.x - b.x) > 3 || Math.abs(a.y - b.y) > 3 || a.r !== b.r) return false;
+        if (!a || !b || Math.abs(a.x - b.x) > 3 || Math.abs(a.y - b.y) > 3 || a.r !== b.r || (a.bw || 0) !== (b.bw || 0)) return false;
       }
       var h1 = P.mode === 'home' && P.R.hello, h2 = Q.mode === 'home' && Q.R.hello;
       if (Boolean(h1) !== Boolean(h2)) return false;
@@ -2236,12 +2567,14 @@
       S.rings = S.rings.filter(function (r) {
         var f = (now - r.t0) / 1400;
         if (f >= 1 || !S.core) return false;
-        var rad = (S.core.r || 8) + 8 + f * 60;
+        // Round a cell; an oval round the brain, from its outline out.
+        var bb = brainBox(P.pos.core), cx = bb ? bb.cx : S.core.x, cy = bb ? bb.cy : S.core.y;
+        var rad = (bb ? bb.s : S.core.r || 8) + 8 + f * 60, radY = bb ? bb.h / 2 + 8 + f * 60 : rad;
         c.globalAlpha = 0.55 * (1 - f);
         c.strokeStyle = css(S.core.hue, 1);
         c.lineWidth = 1.25;
-        c.beginPath(); c.arc(S.core.x, S.core.y, rad, 0, Math.PI * 2); c.stroke();
-        S.dirty.push([S.core.x - rad - 2, S.core.y - rad - 2, rad * 2 + 4, rad * 2 + 4]);
+        c.beginPath(); c.ellipse(cx, cy, rad, radY, 0, 0, Math.PI * 2); c.stroke();
+        S.dirty.push([cx - rad - 2, cy - radY - 2, rad * 2 + 4, radY * 2 + 4]);
         return true;
       });
       if (clipped) c.restore();
