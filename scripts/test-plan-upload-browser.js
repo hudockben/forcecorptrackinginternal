@@ -2,7 +2,7 @@
 'use strict';
 /**
  * Adding a plan set, in a real browser: plan-upload.js (p1) driven through
- * window.Mathis.library.uploadPlanSet (mathis.js, widget m8) on the Mathis
+ * window.Mathis.library.uploadPlanSet (mathis.js, widget m8, kept in m9) on the Mathis
  * page, against a stub of /api/ai/mathis-library that implements the plan-set
  * contract (plan_start, PUT ?id&sheet&part, plan_finish, plan_merge,
  * GET ?id&sheets=1, limits.plans in the listing).
@@ -587,7 +587,8 @@ async function main(chromium) {
   await section('nothing is fetched for plan sets until one is added', async () => {
     ok('the widget has uploadPlanSet, planSheets and planMerge (m8)',
       await p.evaluate(() => ['uploadPlanSet', 'planSheets', 'planMerge'].every(k => typeof window.Mathis.library[k] === 'function')));
-    ok('the page loads widget m8', /<script src="mathis\.js\?v=m8" defer><\/script>/.test(String(srcOr('mathis.html'))));
+    // m9 (2026-12-17, reading a set's sheets as pictures) keeps m8's plan sets.
+    ok('the page loads widget m9, which keeps m8\'s plan sets', /<script src="mathis\.js\?v=m9" defer><\/script>/.test(String(srcOr('mathis.html'))));
     ok('plan-upload.js and pdf-lib are not fetched with the page', !S.served['/plan-upload.js'] && !S.served['/vendor/pdf-lib.min.js'],
       JSON.stringify(S.served));
     ok('and neither is defined', await p.evaluate(() => typeof window.MathisPlanUpload === 'undefined' && typeof window.PDFLib === 'undefined'));

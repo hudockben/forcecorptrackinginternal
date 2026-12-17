@@ -361,10 +361,20 @@ async function hostileSheetSection() {
         .split(';').map(s => s.trim()).filter(Boolean);
       const all = [...statementsIn('auth-schema.sql'), ...statementsIn('neon-schema.sql')];
       const mine = all.filter(s => /mathis_plan_/.test(s));
-      assert('the plan section: 8 statements, every one CREATE … IF NOT EXISTS',
-        mine.length === 8 && mine.every(s => /^CREATE (TABLE|INDEX) IF NOT EXISTS/.test(s)), mine.map(s => s.slice(0, 50)).join(' | '));
-      assert('…no CHECK, no DO block, no $$, no DROP, no ALTER, no comment inside a statement',
-        mine.every(s => !/\bCHECK\b|\$\$|^\s*DO\b|\bDROP\b|\bALTER\b|--/i.test(s)));
+      // Step 1's 8 statements, then the reader's (step 2): 2 ALTER TABLE …
+      // ADD COLUMN IF NOT EXISTS (nothing else an ALTER may do) and 3 tables.
+      const addOnly = s => /^ALTER TABLE mathis_plan_\w+\s+ADD COLUMN IF NOT EXISTS /.test(s)
+        && s.replace(/^ALTER TABLE mathis_plan_\w+\s+/, '').split(/,\s*(?=ADD\b)/).every(p => /^ADD COLUMN IF NOT EXISTS \w+\s+[A-Z]/.test(p.trim()));
+      const alters = mine.filter(s => /^ALTER\b/.test(s));
+      assert('the plan section: 13 statements, every one CREATE … IF NOT EXISTS or ALTER TABLE … ADD COLUMN IF NOT EXISTS',
+        mine.length === 13 && alters.length === 2 && alters.every(addOnly)
+          && mine.filter(s => !/^ALTER\b/.test(s)).every(s => /^CREATE (TABLE|INDEX) IF NOT EXISTS/.test(s)), mine.map(s => s.slice(0, 50)).join(' | '));
+      assert('…no CHECK, no DO block, no $$, no DROP, no ALTER but adding a column, no RENAME, no comment inside a statement',
+        mine.every(s => !/\bCHECK\b|\$\$|^\s*DO\b|\bDROP\b|\bRENAME\b|\bTYPE\b|--/i.test(s) && (!/\bALTER\b/i.test(s) || addOnly(s))));
+      assert('…the reader\'s new tables cascade: previews from their sheet, the spend and reader rows from their company',
+        /sheet_id\s+BIGINT\s+PRIMARY KEY REFERENCES mathis_plan_sheets\(id\) ON DELETE CASCADE/.test(mine.find(s => /TABLE IF NOT EXISTS mathis_plan_previews /.test(s)) || '')
+        && /company_code\s+TEXT\s+NOT NULL REFERENCES companies\(code\) ON DELETE CASCADE/.test(mine.find(s => /TABLE IF NOT EXISTS mathis_plan_spend /.test(s)) || '')
+        && /company_code\s+TEXT\s+PRIMARY KEY REFERENCES companies\(code\) ON DELETE CASCADE/.test(mine.find(s => /TABLE IF NOT EXISTS mathis_plan_reader /.test(s)) || ''));
       assert('…every key cascades from the documents (sets, sheets) and sheets cascade to their parts',
         /doc_id\s+BIGINT\s+PRIMARY KEY REFERENCES mathis_library_docs\(id\) ON DELETE CASCADE/.test(mine[0])
         && /doc_id\s+BIGINT\s+NOT NULL REFERENCES mathis_library_docs\(id\) ON DELETE CASCADE/.test(mine.find(s => /TABLE IF NOT EXISTS mathis_plan_sheets /.test(s)) || '')
@@ -948,8 +958,21 @@ async function hostileSheetSection() {
     const postMerge = await counts();
     assert('…the other two documents are gone, the sheets kept', postMerge.docs === preMerge.docs - 2 && postMerge.sets === preMerge.sets - 2 && postMerge.sheets === preMerge.sheets, JSON.stringify({ preMerge, postMerge }));
     const cm = await q('SELECT chunk_no, page, body FROM mathis_library_chunks WHERE doc_id = $1 ORDER BY chunk_no', [id3]);
-    assert('…its chunks rebuilt: one index of twelve, pages 1 to 12, numbered from 1 with no gap',
-      cm[0].chunk_no === 1 && /\(12 sheets\)/.test(cm[0].body) && Math.max(...cm.map(x => x.page || 0)) === 12 && cm.every((x, i) => x.chunk_no === i + 1), cm.slice(0, 2).map(x => x.body.slice(0, 80)).join(' / '));
+    // The reader's numbering (step 2): the index at 1.. with no page, sheet
+    // seq k at k*1000 + 0, 1, 2 … with no gap, every page 1 to 12 in order.
+    const seqOfPage = new Map((await q('SELECT seq, row_number() OVER (ORDER BY seq)::int AS page FROM mathis_plan_sheets WHERE doc_id = $1', [id3])).map(x => [Number(x.page), Number(x.seq)]));
+    const idx = cm.filter(x => x.page === null), body = cm.filter(x => x.page !== null);
+    const numberedBySheet = body.every(x => {
+      const k = seqOfPage.get(Number(x.page));
+      const mine = body.filter(y => y.page === x.page);
+      return k != null && x.chunk_no >= k * 1000 && x.chunk_no < (k + 1) * 1000 && mine.every((y, j) => y.chunk_no === k * 1000 + j);
+    });
+    assert('…its chunks rebuilt: one index of twelve, pages 1 to 12, the index numbered from 1 with no gap and each sheet from its seq × 1000 with no gap',
+      cm[0].chunk_no === 1 && /\(12 sheets\)/.test(cm[0].body) && Math.max(...cm.map(x => x.page || 0)) === 12
+        && idx.length > 0 && idx.every((x, i) => x.chunk_no === i + 1) && cm.slice(0, idx.length).every(x => x.page === null)
+        && numberedBySheet && new Set(body.map(x => x.page)).size === 12
+        && body.every((x, i) => i === 0 || x.page >= body[i - 1].page),
+      cm.slice(0, 2).map(x => x.body.slice(0, 80)).join(' / ') + ' ' + JSON.stringify(cm.map(x => [x.chunk_no, x.page])));
     Object.assign(WATCH, { on: true, sent: 0, read: 0, texts: 0 });
     try {
       r = await call({ method: 'GET', token: U.owner.token, query: { id: String(id3), sheets: '1' } });

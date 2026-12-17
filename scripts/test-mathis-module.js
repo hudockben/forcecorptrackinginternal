@@ -874,13 +874,21 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // the drawer's "Clear out…" needs; m6 is still cached under its old URL.
   // m8: plan sets (uploadPlanSet, planSheets, planMerge), which "Add a plan
   // set", a set's Sheets and Merge back need; m7 is still cached under its
-  // old URL.
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets and the scope row in it, by its own URL (v=m8)',
-    /<script src="mathis\.js\?v=m8" defer><\/script>/.test(pageHtml)
+  // old URL. m9: reading a set's sheets as pictures (get, planRead,
+  // planPause, planContinue, planRereadSheet, planSheetRecord,
+  // planSheetPreview), which "Read every sheet", the progress poll, Pause,
+  // Continue, "Read again", the previews and "View what was read" need; m8
+  // is still cached under its old URL.
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them and the scope row in it, by its own URL (v=m9)',
+    /<script src="mathis\.js\?v=m9" defer><\/script>/.test(pageHtml)
+      && !/mathis\.js\?v=m8/.test(pageHtml)
       && /library: \{/.test(widget) && /setFocus: function/.test(widget)
       && /folderCreate: function/.test(widget) && /move: function/.test(widget)
       && /folderClearCheck: function/.test(widget) && /folderClear: function/.test(widget)
-      && /uploadPlanSet: function/.test(widget) && /planSheets: function/.test(widget) && /planMerge: function/.test(widget));
+      && /uploadPlanSet: function/.test(widget) && /planSheets: function/.test(widget) && /planMerge: function/.test(widget)
+      && /\bget: function/.test(widget) && /planRead: function/.test(widget) && /planPause: function/.test(widget)
+      && /planContinue: function/.test(widget) && /planRereadSheet: function/.test(widget)
+      && /planSheetRecord: function/.test(widget) && /planSheetPreview: function/.test(widget));
   // REGRESSION (verify-page, 2026-12-17). The clear sent back the files and
   // folders counted and the token, not how many the admin could not see, so
   // a file made private between the confirm and the click was deleted

@@ -474,6 +474,30 @@
     });
   }
 
+  /* A picture the library drew (m9: a plan sheet's preview): fetched with
+   * this login's Authorization header, never put in an <img src> that would
+   * go without it. Resolves with the JPEG as a Blob, or null where there is
+   * none (404); anything that is not a JPEG is not handed on. */
+  function libPicture(qs) {
+    var p;
+    try { p = fetch(LIB_URL + (qs || ''), { headers: { Authorization: 'Bearer ' + token() } }); } catch (e) { p = Promise.reject(e); }
+    return p.then(function (r) {
+      if (r.status === 404) return null;
+      var type = String(r.headers.get('Content-Type') || '').toLowerCase();
+      if (!r.ok || type.indexOf('image/jpeg') !== 0) {
+        var err = new Error(r.status === 401 ? 'You are signed out. Reload the page and sign in again.'
+          : 'The picture could not be fetched just now.');
+        err.status = r.status;
+        throw err;
+      }
+      return r.blob().then(function (b) { return b && b.size ? new Blob([b], { type: 'image/jpeg' }) : null; });
+    }, function () {
+      var err = new Error('Could not reach the library. Check your connection and try again.');
+      err.status = 0;
+      throw err;
+    });
+  }
+
   function readAs(blob, how) {
     return new Promise(function (resolve, reject) {
       var fr = new FileReader();
@@ -939,8 +963,11 @@
          *     same files again after a failure carries on where it stopped.
          *   planSheets(id) → Promise<[{ seq, page, number, title, revision,
          *     revisionDate, project, words, sizeBytes, scan, textOnly,
-         *     problem, name? }]> (name: the file the sheet came from, where
-         *     the server sends it).
+         *     problem, name?, reading? }]> (name: the file the sheet came
+         *     from, where the server sends it; reading, from a server that
+         *     reads sheets as pictures: { state: 'text' | 'queued' |
+         *     'reading' | 'read' | 'failed', zoom, hasRecord, reason,
+         *     verbatim, preview, readAt }).
          *   planMerge(id) → Promise<document>: the sets split from one
          *     upload, back into one (any one of them names the group). */
         uploadPlanSet: function (files, filing, opts) { return planUpload(files, filing, opts); },
@@ -952,6 +979,54 @@
         },
         planMerge: function (id) {
           return libFetch('POST', '', { action: 'plan_merge', id: Number(id) }).then(function (j) { return j.document; });
+        },
+        /* Reading a plan set's sheets as pictures (m9). The page offers "Read
+         * every sheet", Pause, Continue, a sheet's "Read again", its preview
+         * and "View what was read" only where these are here: an older cached
+         * copy has none. No answer here ever holds an amount of money; a
+         * refusal's err.code is the endpoint's word ('reader_off': reading
+         * is not turned on).
+         *   get(id) → Promise<document>: one document as the library has it
+         *     now (GET ?id=N), for the page's progress while a set is read.
+         *   planRead(id) → Promise<{ ok, queued, reused, minutes: { low,
+         *     high } | null, document }>: every sheet not read yet, queued.
+         *   planPause(id), planContinue(id) → Promise<document>.
+         *   planRereadSheet(id, seq, { verbatim }) → Promise<{ ok, sheet:
+         *     { seq, state, verbatim }, minutes, document }>: one sheet read
+         *     again (verbatim: word for word); its old reading stays until
+         *     the new one is in.
+         *   planSheetRecord(id, seq) → Promise<{ notice, sheet: { seq, page,
+         *     number, title }, read, text, verbatim, cut, readAt }>: what was
+         *     read from the sheet, as plain text.
+         *   planSheetPreview(id, seq) → Promise<Blob | null>: the sheet's
+         *     preview (a JPEG this server drew), null where it has none. */
+        get: function (id) {
+          return libFetch('GET', '?id=' + encodeURIComponent(id)).then(function (j) {
+            if (!j || !j.document) throw new Error('That document did not come back. Try again.');
+            return j.document;
+          });
+        },
+        planRead: function (id) {
+          return libFetch('POST', '', { action: 'plan_read', id: Number(id) });
+        },
+        planPause: function (id) {
+          return libFetch('POST', '', { action: 'plan_pause', id: Number(id) }).then(function (j) { return j.document; });
+        },
+        planContinue: function (id) {
+          return libFetch('POST', '', { action: 'plan_continue', id: Number(id) }).then(function (j) { return j.document; });
+        },
+        planRereadSheet: function (id, seq, opts) {
+          return libFetch('POST', '', { action: 'plan_reread_sheet', id: Number(id), seq: Number(seq),
+            verbatim: Boolean(opts && opts.verbatim === true) });
+        },
+        planSheetRecord: function (id, seq) {
+          return libFetch('GET', '?id=' + encodeURIComponent(id) + '&sheet=' + encodeURIComponent(seq)).then(function (j) {
+            if (!j || typeof j !== 'object' || !('read' in j)) throw new Error('What was read did not come back. Try again.');
+            return j;
+          });
+        },
+        planSheetPreview: function (id, seq) {
+          return libPicture('?id=' + encodeURIComponent(id) + '&sheet=' + encodeURIComponent(seq) + '&preview=1');
         },
         /* Puts a document on the next question, as a chip. False when it
          * cannot go (no text, or three already). */
