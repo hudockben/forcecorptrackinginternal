@@ -4185,8 +4185,15 @@ function _drPutNow(rowId, row) {
       // memory instead and let the table redraw without it.
       if (r.status === 409) {
         _drDropRowLocally(rowId);
-        _drSaveFail('Row un-approved in payroll — removed');
-        return;
+        // A cost row removed with its purchase order or delivery says so
+        // (removedWith 'po', "This cost row was removed with PO-0120"): shown
+        // as the server words it, never as a payroll un-approve.
+        const said = typeof r.json === 'function' ? r.json().catch(() => null) : Promise.resolve(null);
+        return said.then(j => {
+          _drSaveFail(j && j.removedWith === 'po' && j.error
+            ? String(j.error).slice(0, 120)
+            : 'Row un-approved in payroll — removed');
+        });
       }
       _drSaveFail('Update failed');
     } else {
@@ -7762,6 +7769,70 @@ function _poAdoptOrDefer(orders, links, updatedAt) {
   _poDeferredAdopt.push({ orders, links, updatedAt });
   _poApplyDeferred();
 }
+/**
+ * What a save's answer says it dropped (`dropped`): orders somebody deleted,
+ * or moved to another division, and deliveries somebody deleted, since this
+ * tab read them — from the Mathis console, central purchasing or another tab.
+ * Nothing of them was stored (the server keeps what was sent, for a restore).
+ * They come off this tab now, with whatever it still owed for them, and the
+ * user is told their change was not kept: left to the poll, the order stayed
+ * on screen for up to a minute with no word, its edit looking saved, and every
+ * edit made meanwhile was dropped the same way. The redraw waits for the focus
+ * to leave a box, as a save's answer does (_poApplyDeferred).
+ */
+function _poTakeDropped(dropped) {
+  if (!dropped || typeof dropped !== 'object') return;
+  const orders = (Array.isArray(dropped.orders) ? dropped.orders : []).filter(o => o && o.id != null);
+  const lines = (Array.isArray(dropped.lines) ? dropped.lines : []).filter(l => l && l.orderId != null && l.lineId != null);
+  if (!orders.length && !lines.length) return;
+  const said = [];
+  const jobs = new Set();
+  const day = d => { const m = /^\d{4}-(\d{2})-(\d{2})/.exec(String(d || '')); return m ? Number(m[1]) + '/' + Number(m[2]) : ''; };
+  orders.forEach(o => {
+    const id = String(o.id);
+    const po = purchaseOrders.find(p => p && String(p.id) === id);
+    if (po) {
+      _poProjectIds(po).forEach(p => jobs.add(p));
+      (po.lines || []).forEach(l => { if (l && l.id != null) _poLinkChanges.delete(String(l.id)); });
+    }
+    delete _poEditedFields[id];
+    delete _poEditedLines[id];
+    delete _poDeletedLines[id];
+    _poExpanded.delete(id);
+    purchaseOrders = purchaseOrders.filter(p => !p || String(p.id) !== id);
+    const num = String(o.po_number || (po && po.po_number) || 'An order');
+    said.push(o.moved ? num + ' was moved to another division' : num + ' was deleted' + (o.deletedBy ? ' by ' + o.deletedBy : ''));
+  });
+  lines.forEach(l => {
+    const lineId = String(l.lineId);
+    const po = purchaseOrders.find(p => p && String(p.id) === String(l.orderId));
+    const line = po && (po.lines || []).find(x => x && String(x.id) === lineId);
+    if (po) {
+      po.lines = (po.lines || []).filter(x => !x || String(x.id) !== lineId);
+      const m = _poEditedLines[String(po.id)];
+      if (m) [...m.keys()].forEach(k => { if (k.slice(k.indexOf(':') + 1) === lineId) m.delete(k); });
+      _poLinkChanges.delete(lineId);
+      _poProjectIds(po).forEach(p => jobs.add(p));
+    }
+    const when = day(l.date || (line && line.date));
+    said.push('The ' + (when ? when + ' ' : '') + 'delivery on ' + String(l.po_number || (po && po.po_number) || 'an order') +
+      ' was deleted' + (l.deletedBy ? ' by ' + l.deletedBy : ''));
+  });
+  _showSaveError(false, said.join('. ') + ' — your change to ' + (said.length === 1 ? 'it' : 'them') + ' was not kept.', false);
+  const draw = () => {
+    try {
+      renderPOTab();
+      jobs.forEach(p => renderProjectPOs(p));
+      if (typeof _poAfterAdopt === 'function') _poAfterAdopt(1);
+    } catch (err) { console.warn('[po] could not redraw after a dropped save:', err && err.message); }
+  };
+  const el = document.activeElement;
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')) {
+    document.addEventListener('focusout', () => setTimeout(draw, 0), { once: true });
+  } else {
+    draw();
+  }
+}
 window.addEventListener('online', () => { if (_poSaveFailed && !_poSaving) savePurchaseOrders(); });
 if (typeof document !== 'undefined' && document.addEventListener) {
   document.addEventListener('focusout', () => setTimeout(_poApplyDeferred, 0));
@@ -8036,6 +8107,9 @@ function savePurchaseOrders(held) {
           // The server's merge, taken on wherever this tab has nothing newer —
           // after which this tab holds the stored list, and its version.
           _poAdoptOrDefer(j.orders, sent.links, j.updatedAt || null);
+          // What it carried that somebody deleted (or moved) since this tab
+          // read it: let go now, and the user told (_poTakeDropped).
+          if (j.dropped && typeof _poTakeDropped === 'function') _poTakeDropped(j.dropped);
         } else {
           // A server from before this: it wrote no cost rows, so they go from
           // here, and the version is handled as it always was. Not after a

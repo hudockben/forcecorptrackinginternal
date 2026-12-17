@@ -1,0 +1,66 @@
+'use strict';
+/**
+ * Run a page's own handler in-process (PLAN 1.6).
+ *
+ * The request carries the CONFIRMING request's own Authorization header, so
+ * requireAuth re-reads the users row now and every check the page's request
+ * passes through runs unchanged: the division guard, the level check, the
+ * shape checks, the compare-and-set. `req.mathis` is set on the request
+ * object itself — no header, body or query field can carry it over HTTP —
+ * and every knob it holds only makes a write stricter or names ids.
+ *
+ * The handler's status and JSON body are the outcome. None of the handlers
+ * called here streams.
+ */
+
+const { MIN_PAGE_REV } = require('../page-rev');
+
+// Required lazily: the handlers pull in the database driver, and a unit test
+// of the action layer swaps it before they load.
+const HANDLERS = {
+  'purchase-orders': () => require('../../purchase-orders'),
+  'po-catalog':      () => require('../../po-catalog'),
+};
+
+function fakeRes() {
+  const res = {
+    statusCode: 200,
+    headers: {},
+    body: undefined,
+    ended: false,
+    status(c) { this.statusCode = c; return this; },
+    json(b) { this.body = b; this.ended = true; return this; },
+    setHeader(k, v) { this.headers[String(k).toLowerCase()] = v; },
+    end() { this.ended = true; return this; },
+    writeHead(c) { this.statusCode = c; return this; },
+    write() { return true; },
+  };
+  return res;
+}
+
+/**
+ * invoke('purchase-orders', { method, query, body, authorization, mathis })
+ *   -> { status, body }
+ */
+async function invoke(name, { method, query, body, authorization, mathis }) {
+  const load = HANDLERS[name];
+  if (!load) throw new Error(`No handler ${name}`);
+  const handler = load();
+  const req = {
+    method: String(method || 'GET').toUpperCase(),
+    url: `/api/${name}`,
+    query: Object.assign({}, query || {}),
+    body: body === undefined ? {} : body,
+    headers: {
+      authorization: String(authorization || ''),
+      'x-fct-page-rev': String(MIN_PAGE_REV),
+      'content-type': 'application/json',
+    },
+  };
+  if (mathis) req.mathis = mathis;   // own property: see mathisKnobs in api/purchase-orders.js
+  const res = fakeRes();
+  await handler(req, res);
+  return { status: res.statusCode, body: res.body };
+}
+
+module.exports = { invoke, fakeRes, HANDLERS };

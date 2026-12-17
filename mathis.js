@@ -363,6 +363,95 @@
     '.mathis-embed #mathis-input.can-clip{padding-right:108px}',
     '.mathis-embed .mathis-clip{position:absolute;right:calc(max(28px,calc((100% - 760px)/2 + 8px)) + 56px);bottom:30px;',
     'height:33px;width:36px;border:none;border-radius:10px}',
+    // A change card (m10), drawn only in the console, which is white: the
+    // colours are the console's own, written out so a card reads the same
+    // under any copy of the page. Deletes: the same white card in red ink,
+    // the red Delete button; never purple.
+    '.mathis-card{white-space:normal;line-height:1.45;background:#fff;border:1px solid #e5e4ee;border-radius:14px;padding:16px 18px;',
+    'color:#17161f;box-shadow:0 1px 2px rgba(23,22,60,.03)}',
+    '.mathis-card.off{opacity:.72}',
+    '.mathis-card-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}',
+    '.mathis-card-title{font-size:15px;min-width:0;overflow-wrap:anywhere}',
+    '.mathis-card-title b{font-weight:600}',
+    '.mathis-card-title span{color:#63627a}',
+    '.mathis-card-meta{margin-left:auto;display:inline-flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;font-size:12.5px;color:#63627a}',
+    '.mathis-card-badge{font:600 11.5px/1.5 system-ui,-apple-system,sans-serif;padding:1px 8px;border-radius:6px;background:#e8f7ee;color:#15803d;white-space:nowrap}',
+    '.mathis-card-badge.warn{background:#fef3c7;color:#92400e}.mathis-card-badge.bad{background:#fee2e2;color:#991b1b}',
+    '.mathis-card-badge.dim{background:#f1f0f5;color:#4b4a62}',
+    '.mathis-card-req{margin:10px 0 0;padding:1px 0 1px 12px;border-left:3px solid #e5e4ee;color:#4b4a62;font-size:13.5px;overflow-wrap:anywhere}',
+    '.mathis-card-block{margin-top:12px;background:#f8f8fb;border:1px solid #ecebf3;border-radius:10px;padding:2px 14px}',
+    '.mathis-card-bh{padding:9px 0;font-size:14px;overflow-wrap:anywhere}',
+    '.mathis-card-bh b{font-weight:600}.mathis-card-bh span{color:#63627a}',
+    '.mathis-card-bh+.mathis-card-row{border-top:1px solid #ecebf3}',
+    '.mathis-card-row{display:grid;grid-template-columns:minmax(7.5em,28%) minmax(0,1fr);gap:2px 14px;padding:9px 0}',
+    '.mathis-card-row+.mathis-card-row{border-top:1px solid #ecebf3}',
+    '.mathis-card-k{color:#63627a;font-size:13px}',
+    '.mathis-card-v{font-size:14px;overflow-wrap:anywhere;min-width:0}',
+    '.mathis-card-v s{color:#7c7b90}.mathis-card-v .arr{color:#7c7b90;margin:0 6px}.mathis-card-v .chg{font-weight:600}',
+    '.mathis-card-new{margin-left:6px;font:600 11.5px/1.5 system-ui,-apple-system,sans-serif;padding:1px 6px;border-radius:5px;background:#e8f7ee;color:#15803d}',
+    '.mathis-card-src{margin-top:2px;font-size:11.5px;color:#63627a}',
+    '.mathis-card-sec{margin-top:12px}',
+    '.mathis-card-sec .h{font:600 13px/1.4 system-ui,-apple-system,sans-serif;color:#3f3e55}',
+    '.mathis-card-sec ul{list-style:none;margin:4px 0 0;padding:0}',
+    '.mathis-card-sec li{position:relative;padding:2px 0 2px 15px;font-size:13.5px;overflow-wrap:anywhere}',
+    '.mathis-card-sec li:before{content:"";position:absolute;left:2px;top:.72em;width:5px;height:5px;border-radius:50%;background:#a3a2b5}',
+    '.mathis-card-sec[data-key=deleted] li:before{background:#dc2626}',
+    '.mathis-card-note{margin-top:10px;font-size:13px;color:#63627a;overflow-wrap:anywhere}',
+    '.mathis-card-warn{margin-top:10px;font-size:13px;color:#78350f;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:6px 10px;overflow-wrap:anywhere}',
+    '.mathis-card-go{margin-top:14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}',
+    '.mathis-cbtn{min-height:36px;padding:0 16px;border-radius:9px;border:1px solid #dad9e6;background:#fff;color:#17161f;',
+    'font:500 14px system-ui,-apple-system,sans-serif;cursor:pointer}',
+    '.mathis-cbtn:hover:not([disabled]){border-color:#b9b8c9;background:#fafafd}',
+    '.mathis-cbtn.pri{background:#15803d;border-color:#15803d;color:#fff;font-weight:600}',
+    '.mathis-cbtn.pri:hover:not([disabled]){background:#166534;border-color:#166534}',
+    '.mathis-cbtn.red{background:#b91c1c;border-color:#b91c1c;color:#fff;font-weight:600}',
+    '.mathis-cbtn.red:hover:not([disabled]){background:#991b1b;border-color:#991b1b}',
+    '.mathis-cbtn[disabled]{opacity:.5;cursor:default}',
+    '.mathis-cbtn:focus-visible{outline:none;box-shadow:0 0 0 2px #fff,0 0 0 4px #15803d}',
+    '.mathis-cbtn.red:focus-visible{box-shadow:0 0 0 2px #fff,0 0 0 4px #b91c1c}',
+    '.mathis-card-tl{display:block;margin-top:14px;font:600 13.5px/1.4 system-ui,-apple-system,sans-serif;color:#7f1d1d}',
+    '.mathis-card-tl+.mathis-card-go{margin-top:6px}',
+    '.mathis-card-ti{flex:1 1 12em;max-width:18em;min-width:0;height:36px;padding:0 10px;border:1px solid #e3b4b4;border-radius:9px;',
+    'background:#fff;color:#17161f;font:14px system-ui,-apple-system,sans-serif}',
+    '.mathis-card-ti:focus{outline:none;border-color:#b91c1c;box-shadow:0 0 0 3px rgba(185,28,28,.14)}',
+    '.mathis-card-res{margin-top:14px;padding:12px 14px;border-radius:10px;background:#f0fdf4;border:1px solid #bbf7d0;color:#14532d;font-size:14px;overflow-wrap:anywhere}',
+    '.mathis-card-res:focus{outline:none}',
+    '.mathis-card-res:focus-visible{box-shadow:0 0 0 2px #fff,0 0 0 4px #15803d}',
+    '.mathis-card-res.neutral{background:#f8f8fb;border-color:#e5e4ee;color:#3f3e55}',
+    '.mathis-card-res.warn{background:#fffbeb;border-color:#fde68a;color:#78350f}',
+    '.mathis-card-res.bad{background:#fef2f2;border-color:#fecaca;color:#7f1d1d}',
+    '.mathis-card-msg{font-weight:600}',
+    '.mathis-card-msg a{font-weight:500;color:#15803d;text-decoration:underline;text-underline-offset:3px}',
+    '.mathis-card-msg a:hover{color:#166534}',
+    '.mathis-card-msg a:focus-visible{outline:2px solid #15803d;outline-offset:2px;border-radius:2px}',
+    '.mathis-card-line{margin-top:4px;color:#17161f}',
+    '.mathis-card-undo{margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}',
+    '.mathis-card-un{font-size:12.5px;color:#4b5563}',
+    '.mathis-card-res .mathis-card-go{margin-top:10px}',
+    '.mathis-card-err{margin-top:8px;font-size:13px;color:#b91c1c;overflow-wrap:anywhere}',
+    // A delete: the same card in red ink.
+    '.mathis-card.danger{background:#fdf2f2;border-color:#f5c2c2}',
+    '.mathis-card.danger .mathis-card-title b{color:#991b1b}.mathis-card.danger .mathis-card-title span{color:#b45454}',
+    '.mathis-card.danger .mathis-card-meta{color:#9b5c5c}',
+    '.mathis-card.danger .mathis-card-req{border-left-color:#f0b8b8;color:#7f1d1d}',
+    '.mathis-card.danger .mathis-card-block{background:#fff;border-color:#f3d4d4}',
+    '.mathis-card.danger .mathis-card-secs{margin-top:12px;background:#fff;border:1px solid #f3d4d4;border-radius:10px;padding:0 14px 10px}',
+    '.mathis-card.danger .mathis-card-secs .mathis-card-sec{margin-top:10px}',
+    '.mathis-card.danger .mathis-card-sec .h{color:#991b1b}',
+    // A question before the card: the choices, as buttons.
+    '.mathis-needs{white-space:normal}',
+    '.mathis-needs-q{font-size:13px;color:#63627a}',
+    '.mathis-needs-c{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}',
+    '.mathis-needs-c .mathis-cbtn{min-height:40px;border-radius:10px;font-size:14.5px;font-weight:400;max-width:100%;text-align:left;overflow-wrap:anywhere}',
+    '.mathis-needs-c .mathis-cbtn:hover:not([disabled]){border-color:#16a34a}',
+    '.mathis-needs-c .mathis-cbtn[aria-pressed=true]{border-color:#15803d;background:#f0fdf4;opacity:1}',
+    '.mathis-needs-k{margin-top:8px;font-size:13px;color:#63627a;overflow-wrap:anywhere}',
+    '@media(max-width:600px){.mathis-card{padding:14px}',
+    '.mathis-card-row{grid-template-columns:minmax(0,1fr);gap:0}',
+    '.mathis-card-meta{margin-left:0;flex-basis:100%}',
+    '.mathis-card.danger .mathis-card-ti{flex:1 1 100%;max-width:none;height:40px}',
+    '.mathis-card.danger .mathis-card-go .mathis-cbtn{flex:1 1 0;min-height:40px}}',
+    '@media(forced-colors:active){.mathis-cbtn:focus-visible,.mathis-card-res:focus-visible{outline:2px solid CanvasText}}',
     // Never on paper. Every page that loads Mathis prints its reports with
     // window.print(), and a fixed-position element prints on each page it
     // overlays — the nudge came out as an empty card over the report's rows.
@@ -1040,6 +1129,16 @@
         uploading: function () { return attachState.uploading; }
       },
       busy: function () { return state.busy; },
+      /* The division change log, for the Mathis page's Changes drawer (m10):
+       * GET ?log=division on the change cards' endpoint, which decides who
+       * may read it (a division's admins, platform admins). Resolves
+       * { status, body }. The console only, like the cards themselves. */
+      changes: {
+        log: function (division) {
+          if (!canAct()) return Promise.resolve({ status: 403, body: { error: 'The change log is read on the Mathis page.' } });
+          return actFetch('GET', '?log=division&division=' + encodeURIComponent(String(division || '')));
+        }
+      },
       /* Starting questions for the empty conversation, and the line under
        * its heading. Redrawn at once if the empty conversation is showing. */
       suggest: function (list, note) {
@@ -1059,6 +1158,7 @@
         if (state.busy) return false;
         if (!state.open) toggle();
         forgetThread();
+        dropCards();
         log.innerHTML = '';
         greet();
         input.focus();
@@ -1131,16 +1231,20 @@
         id = Number(id);
         if (state.busy || !isFinite(id) || id <= 0 || droppedThreads.indexOf(id) >= 0) return false;
         if (!state.open) toggle();
+        dropCards();
         log.innerHTML = '';
         rememberThread(id);
+        var replayed = [];
         (messages || []).forEach(function (m) {
           if (!m || typeof m.content !== 'string') return;
-          add(m.role === 'user' ? 'me' : 'it', m.content);
+          replayed.push({ el: add(m.role === 'user' ? 'me' : 'it', m.content), role: m.role, at: Date.parse(m.createdAt || '') });
         });
         // Tables are not stored: yesterday's figures shown as today's would
         // be wrong ones.
-        add('it', 'Tables from earlier answers aren\u2019t kept \u2014 ask again for current figures.')
-          .classList.add('mathis-note');
+        var tablesNote = add('it', 'Tables from earlier answers aren\u2019t kept \u2014 ask again for current figures.');
+        tablesNote.classList.add('mathis-note');
+        // Change cards are kept, and drawn as they stand now.
+        loadThreadCards(id, replayed, tablesNote);
         input.focus();
         return true;
       }
@@ -3006,6 +3110,700 @@
     post(html, ['Your own entries, ' + (d.window || 'recent') + '. Hours only — this data carries no pay rate.']);
   }
 
+  /* ── Change cards (m10) ────────────────────────────────────────────────
+   * PLAN-actions 1.11 and the card contract (api/ai/mathis-actions.js). In
+   * the Mathis console, and only there, a change Mathis proposes arrives as
+   * a card the server built and filtered for this login: what will be
+   * created, changed or deleted, field by field, and everything else that
+   * changes with it. Nothing is written until Confirm is pressed on the
+   * card; a delete needs the record's number typed first (the server checks
+   * it again). The result says what happened, with Undo while the server
+   * offers it.
+   *
+   * Every string on a card is drawn with textContent: the card carries what
+   * colleagues typed into records, and none of it is ever markup. The card
+   * id is sent back on confirm, cancel and undo and is never shown.
+   *
+   * The floating panel never claims 'action', so it is never offered the
+   * tools that make a card: its host pages hold whole-list copies that must
+   * re-read the moment a change lands (PLAN 1.9, 1.11). */
+  var ACT_URL = '/api/ai/mathis-actions';
+  var CARD_POLL_EVERY = 2000;              // while a confirm is still running elsewhere
+  var CARD_POLL_FOR = 60000;
+  var cards = Object.create(null);        // action id -> { card, el, busy, err, typed, ... }
+  var cardGen = 0;                         // bumped whenever the log is cleared
+  var cardTick = null;
+  /* This question's turn id: made once when it is sent and sent again on
+   * its JSON retry, so a retry gets the card the first try made, never a
+   * second one. */
+  var turnKey = null;
+  var recordsChannel = null;
+
+  /* The console, and nothing else, draws cards. */
+  function canAct() { return Boolean(state.embedded && embedHost()); }
+  function rendersNow() { return canAct() ? RENDERS.concat(['action']) : RENDERS; }
+  function newTurnId() {
+    var s = '';
+    try {
+      var a = new Uint8Array(8);
+      (window.crypto || window.msCrypto).getRandomValues(a);
+      for (var i = 0; i < a.length; i++) s += (a[i] % 36).toString(36);
+    } catch (e) { s = ''; }
+    while (s.length < 8) s += Math.floor(Math.random() * 36).toString(36);
+    return Date.now().toString(36) + '-' + s;
+  }
+  /* "Today" as this device has it, for "today", "yesterday" and "12/21". */
+  function localDay() {
+    var d = new Date();
+    return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+  }
+  function str(v) { return v == null ? '' : String(v); }
+  function node(tag, cls, text) {
+    var x = document.createElement(tag);
+    if (cls) x.className = cls;
+    if (text != null) x.textContent = String(text);
+    return x;
+  }
+  function cardOk(c) { return Boolean(c && typeof c === 'object' && typeof c.id === 'string' && /^[0-9a-f]{32}$/.test(c.id)); }
+  function inLog(el) { return Boolean(el && log && log.contains(el)); }
+  function actFetch(method, qs, payload) {
+    var opts = { method: method, headers: { Authorization: 'Bearer ' + token() } };
+    if (payload) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(payload);
+    }
+    return fetch(ACT_URL + (qs || ''), opts).then(function (r) {
+      noteServerClock(r);
+      return r.json().catch(function () { return null; }).then(function (j) {
+        return { status: r.status, body: j && typeof j === 'object' ? j : {} };
+      });
+    });
+  }
+
+  /* Only a page of this app, never another site or a script URL. */
+  function safeHref(h) {
+    return typeof h === 'string' && /^[a-z0-9][a-z0-9-]*\.html(\?[A-Za-z0-9_.~%=&+-]*)?$/i.test(h);
+  }
+  function whenText(iso) {
+    var d = new Date(iso);
+    if (isNaN(d)) return '';
+    var t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + t;
+  }
+  /* A card's times (expiresAt, the end of Undo) are the server's clock. This
+   * device's can be off by minutes: one 35 minutes fast read every fresh card
+   * as run out and never sent a confirm. So they are read against the
+   * server's time, from the Date header of its last answer (the change-card
+   * endpoint's and the question's): its clock less this device's, in ms.
+   * The header is in whole seconds and comes after a trip, so a difference
+   * under a minute is that, not a clock that is off: taken as none (a fresh
+   * card then reads "30 min", not "31"). The header's second is read at its
+   * middle. */
+  var clockSkew = 0;
+  function noteServerClock(r) {
+    try {
+      var t = Date.parse((r && r.headers && r.headers.get && r.headers.get('Date')) || '');
+      if (isNaN(t)) return;
+      var d = t + 500 - Date.now();
+      clockSkew = Math.abs(d) < 60000 ? 0 : d;
+    } catch (e) {}
+  }
+  function serverNow() { return Date.now() + clockSkew; }
+  function minsLeft(iso) {
+    var ms = Date.parse(iso) - serverNow();
+    return isNaN(ms) ? null : Math.ceil(ms / 60000);
+  }
+  function expiryText(iso) {
+    var m = minsLeft(iso);
+    if (m == null) return '';
+    return m <= 1 ? 'Expires in under a minute' : 'Expires in ' + m + ' min';
+  }
+  function isPast(iso) { var t = Date.parse(iso); return !isNaN(t) && t <= serverNow(); }
+  function normTyped(s) { return str(s).trim().replace(/\s+/g, ' ').toUpperCase(); }
+  function typedWant(c) { return str((c.confirm && c.confirm.typed) || c.record); }
+  function typedOk(c, typed) { var w = typedWant(c); return !w || normTyped(typed) === normTyped(w); }
+  function undoLive(e) {
+    var u = e.card.result && e.card.result.undo;
+    return Boolean(u && u.offered && !e.undone && !e.noUndo && !(u.until && isPast(u.until)));
+  }
+
+  var CARD_BADGE = {
+    executing: ['Working\u2026', 'dim'], interrupted: ['Not finished', 'warn'], stale: ['Not done', 'warn'],
+    refused: ['Refused', 'bad'], expired: ['Expired', 'dim'], cancelled: ['Cancelled', 'dim'], superseded: ['Replaced', 'dim']
+  };
+  var CARD_OFF = { expired: true, cancelled: true, superseded: true, gone: true };
+
+  /* The card's state as drawn: an unconfirmed card past its time reads as
+   * expired here at once (the server refuses it anyway). */
+  function shownStatus(e) {
+    if (e.gone) return 'gone';
+    var st = str(e.card.status);
+    if (e.localExpired && (st === 'proposed' || st === 'needs')) return 'expired';
+    return st;
+  }
+
+  function cbtn(label, cls, key, onClick) {
+    var b = node('button', 'mathis-cbtn' + (cls ? ' ' + cls : ''), label);
+    b.type = 'button';
+    b.setAttribute('data-k', key);
+    b.onclick = onClick;
+    return b;
+  }
+
+  /* Drawn again, whole, on every change of state, in its own element; the
+   * focus stays on the same control (or moves to the result) when it was in
+   * the card. */
+  function paintCard(e) {
+    var box = e.el;
+    if (!box) return;
+    var ae = document.activeElement;
+    var focusKey = ae && ae !== box && box.contains(ae) ? (ae.getAttribute('data-k') || 'card') : (ae === box ? 'card' : null);
+    while (box.firstChild) box.removeChild(box.firstChild);
+    box.removeAttribute('aria-labelledby');
+    var c = e.card;
+    var st = shownStatus(e);
+    if (c.needs && typeof c.needs === 'object' && !listOf(c.blocks).length) paintNeeds(e, box, st);
+    else paintChange(e, box, st);
+    if (!focusKey) return;
+    var target = focusKey !== 'card' ? box.querySelector('[data-k="' + focusKey + '"]') : null;
+    if (target && !target.disabled) { target.focus(); return; }
+    var res = box.querySelector('.mathis-card-res');
+    if (res) { res.focus(); return; }
+    var first = box.querySelector('button:not([disabled]),input:not([disabled]),a[href]');
+    if (first) first.focus();
+    else { box.tabIndex = -1; box.focus(); }
+  }
+
+  function paintChange(e, box, st) {
+    var c = e.card;
+    var busy = Boolean(e.busy);
+    box.className = 'mathis-msg it mathis-card' + (c.danger ? ' danger' : '') + (CARD_OFF[st] ? ' off' : '');
+    box.setAttribute('data-status', st);
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', str(c.title) || 'Change card');
+
+    // The title, with the division in a quieter ink, and where the card stands.
+    var head = node('div', 'mathis-card-head');
+    var title = node('div', 'mathis-card-title');
+    var t = str(c.title), dl = str(c.divisionLabel), tail = ' \u00b7 ' + dl;
+    if (dl && t.length > tail.length && t.slice(-tail.length) === tail) {
+      title.appendChild(node('b', null, t.slice(0, -tail.length)));
+      title.appendChild(node('span', null, tail));
+    } else {
+      title.appendChild(node('b', null, t || 'Change'));
+    }
+    head.appendChild(title);
+    var meta = node('div', 'mathis-card-meta');
+    if (st === 'proposed') {
+      meta.appendChild(node('span', 'mathis-card-exp', expiryText(c.expiresAt)));
+    } else if (st === 'done') {
+      if (c.confirmedBy) {
+        var at = whenText(c.confirmedAt);
+        meta.appendChild(node('span', null, 'Confirmed by ' + str(c.confirmedBy) + (at ? ' at ' + at : '')));
+      }
+      var noop = Boolean(c.result && c.result.noop);
+      meta.appendChild(node('span', 'mathis-card-badge' + (noop ? ' dim' : ''), noop ? 'Nothing to do' : 'Done'));
+    } else if (CARD_BADGE[st]) {
+      meta.appendChild(node('span', 'mathis-card-badge ' + CARD_BADGE[st][1], CARD_BADGE[st][0]));
+    }
+    if (meta.firstChild) head.appendChild(meta);
+    box.appendChild(head);
+
+    if (c.request) box.appendChild(node('div', 'mathis-card-req', '\u201c' + str(c.request) + '\u201d'));
+
+    // One block per record: a line naming it, then field by field.
+    var blocks = listOf(c.blocks);
+    blocks.forEach(function (bl) {
+      if (!bl || typeof bl !== 'object') return;
+      var b = node('div', 'mathis-card-block');
+      var rows = listOf(bl.rows);
+      if (bl.summary || blocks.length > 1) {
+        var bh = node('div', 'mathis-card-bh');
+        bh.appendChild(node('b', null, str(bl.heading)));
+        if (bl.summary) bh.appendChild(node('span', null, ' \u00b7 ' + str(bl.summary)));
+        b.appendChild(bh);
+      }
+      rows.forEach(function (r) {
+        if (!r || typeof r !== 'object') return;
+        var row = node('div', 'mathis-card-row');
+        row.appendChild(node('div', 'mathis-card-k', str(r.label)));
+        var v = node('div', 'mathis-card-v');
+        if (Object.prototype.hasOwnProperty.call(r, 'before')) {
+          v.appendChild(node('s', null, str(r.before)));
+          v.appendChild(node('span', 'arr', '\u2192'));
+          v.appendChild(node('span', 'chg', str(r.after)));
+        } else {
+          v.appendChild(node('span', null, str(r.after)));
+          if (r.badge) v.appendChild(node('span', 'mathis-card-new', str(r.badge)));
+        }
+        if (r.source) v.appendChild(node('div', 'mathis-card-src', str(r.source)));
+        row.appendChild(v);
+        b.appendChild(row);
+      });
+      if (b.firstChild) box.appendChild(b);
+    });
+
+    // What goes with it, what stays, what happens afterwards, what else changes.
+    var secs = listOf(c.sections).filter(function (s) { return s && listOf(s.items).length; });
+    if (secs.length) {
+      var holder = node('div', 'mathis-card-secs');
+      secs.forEach(function (s) {
+        var sec = node('div', 'mathis-card-sec');
+        sec.setAttribute('data-key', str(s.key));
+        sec.appendChild(node('div', 'h', str(s.heading)));
+        var ul = node('ul');
+        listOf(s.items).forEach(function (it) { ul.appendChild(node('li', null, str(it))); });
+        sec.appendChild(ul);
+        holder.appendChild(sec);
+      });
+      box.appendChild(holder);
+    }
+    listOf(c.warnings).forEach(function (w) { box.appendChild(node('div', 'mathis-card-warn', str(w))); });
+    listOf(c.notes).forEach(function (n) { box.appendChild(node('div', 'mathis-card-note', str(n))); });
+
+    var r = c.result && typeof c.result === 'object' ? c.result : null;
+    if (st === 'proposed') {
+      var label = str(c.confirm && c.confirm.label) || (c.danger ? 'Delete' : 'Confirm');
+      var go = node('div', 'mathis-card-go');
+      var yes = cbtn(e.busy === 'confirm' ? 'Working\u2026' : label, c.danger ? 'red' : 'pri', 'confirm', function () { confirmCard(e); });
+      var no = cbtn('Cancel', '', 'cancel', function () { cancelCard(e); });
+      no.disabled = busy;
+      if (c.danger && typedWant(c)) {
+        // The record's number, typed, before Delete does anything.
+        var fid = 'mathis-typed-' + c.id;
+        var tl = node('label', 'mathis-card-tl', str(c.confirm && c.confirm.prompt) || ('Type ' + typedWant(c) + ' to confirm'));
+        tl.htmlFor = fid;
+        box.appendChild(tl);
+        var ti = node('input', 'mathis-card-ti');
+        ti.type = 'text';
+        ti.id = fid;
+        ti.autocomplete = 'off';
+        ti.spellcheck = false;
+        ti.setAttribute('autocapitalize', 'characters');
+        ti.setAttribute('data-k', 'typed');
+        ti.value = e.typed || '';
+        ti.disabled = busy;
+        ti.oninput = function () {
+          e.typed = ti.value;
+          yes.disabled = Boolean(e.busy) || !typedOk(c, e.typed);
+        };
+        ti.onkeydown = function (ev) {
+          if (ev.key === 'Enter') { ev.preventDefault(); if (!yes.disabled) confirmCard(e); }
+        };
+        go.appendChild(ti);
+      }
+      yes.disabled = busy || (c.danger && !typedOk(c, e.typed));
+      if (busy) yes.setAttribute('aria-busy', 'true');
+      go.appendChild(yes);
+      go.appendChild(no);
+      box.appendChild(go);
+    } else {
+      var res = null;
+      if (st === 'done' && r) {
+        res = node('div', 'mathis-card-res' + (r.noop ? ' neutral' : r.ok ? '' : ' bad'));
+        var msg = node('div', 'mathis-card-msg', str(r.message) || (r.noop ? 'Nothing needed doing.' : 'Done.'));
+        if (r.link && safeHref(r.link.href)) {
+          msg.appendChild(document.createTextNode(' '));
+          var a = node('a', null, str(r.link.label) || 'Open');
+          a.href = r.link.href;
+          a.target = '_blank';
+          a.rel = 'noopener';
+          a.setAttribute('data-k', 'link');
+          msg.appendChild(a);
+        }
+        res.appendChild(msg);
+        listOf(r.lines).forEach(function (l) { res.appendChild(node('div', 'mathis-card-line', str(l))); });
+        var u = r.undo && typeof r.undo === 'object' ? r.undo : null;
+        if (undoLive(e)) {
+          var urow = node('div', 'mathis-card-undo');
+          var ub = cbtn(e.busy === 'undo' ? 'Working\u2026' : 'Undo', '', 'undo', function () { undoCard(e); });
+          ub.disabled = busy;
+          urow.appendChild(ub);
+          if (u.note) urow.appendChild(node('span', 'mathis-card-un', str(u.note)));
+          res.appendChild(urow);
+        } else if (e.undone) {
+          res.appendChild(node('div', 'mathis-card-un', 'Undone: see the card below.'));
+        } else if (u && u.offered && !e.noUndo) {
+          res.appendChild(node('div', 'mathis-card-un', 'Undo was offered for 24 hours, and that time is up.'));
+        } else if (u && u.note && !e.noUndo) {
+          res.appendChild(node('div', 'mathis-card-un', str(u.note)));
+        }
+      } else if (st === 'executing') {
+        res = node('div', 'mathis-card-res neutral');
+        res.appendChild(node('div', 'mathis-card-msg', 'Working\u2026'));
+        if (e.slow) {
+          res.appendChild(node('div', 'mathis-card-line', 'This is taking longer than usual. Nothing more is needed from you.'));
+          var cg = node('div', 'mathis-card-go');
+          cg.appendChild(cbtn('Check again', '', 'check', function () { e.slow = false; e.pollFrom = Date.now(); paintCard(e); pollOnce(e); }));
+          res.appendChild(cg);
+        }
+      } else if (st === 'interrupted') {
+        res = node('div', 'mathis-card-res warn');
+        res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || 'The last attempt did not finish. Confirm again, or cancel.'));
+        var ig = node('div', 'mathis-card-go');
+        var again = cbtn(e.busy === 'confirm' ? 'Working\u2026' : 'Confirm again', c.danger ? 'red' : 'pri', 'again', function () { confirmCard(e); });
+        var stop = cbtn('Cancel', '', 'cancel', function () { cancelCard(e); });
+        again.disabled = stop.disabled = busy;
+        ig.appendChild(again);
+        ig.appendChild(stop);
+        res.appendChild(ig);
+      } else if (st === 'stale') {
+        res = node('div', 'mathis-card-res warn');
+        res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || 'The record changed since this card was made. Nothing was changed.'));
+      } else if (st === 'refused') {
+        res = node('div', 'mathis-card-res bad');
+        res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || 'This change was refused. Nothing was changed.'));
+      } else if (st === 'expired') {
+        res = node('div', 'mathis-card-res neutral');
+        res.appendChild(node('div', 'mathis-card-msg', 'This card expired. Ask again to get a fresh one.'));
+      } else if (st === 'cancelled') {
+        res = node('div', 'mathis-card-res neutral');
+        res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || 'Cancelled.'));
+      } else if (st === 'superseded') {
+        res = node('div', 'mathis-card-res neutral');
+        res.appendChild(node('div', 'mathis-card-msg', 'Replaced by a newer card.'));
+      }
+      if (res) {
+        res.tabIndex = -1;
+        res.setAttribute('data-k', 'res');
+        box.appendChild(res);
+      }
+    }
+    if (e.err) {
+      var er = node('div', 'mathis-card-err', e.err);
+      er.setAttribute('role', 'alert');
+      box.appendChild(er);
+    }
+  }
+
+  /* A question before the card (PLAN 1.4): one button per choice, which is
+   * sent as the next message exactly as if typed. */
+  function paintNeeds(e, box, st) {
+    var c = e.card, n = c.needs && typeof c.needs === 'object' ? c.needs : {};
+    var over = st !== 'needs';
+    box.className = 'mathis-msg it mathis-needs';
+    box.setAttribute('data-status', st);
+    box.setAttribute('role', 'group');
+    var qid = 'mathis-needs-' + c.id;
+    var q = node('div', 'mathis-needs-q', str(n.question) || 'Which one?');
+    q.id = qid;
+    box.setAttribute('aria-labelledby', qid);
+    box.appendChild(q);
+    var row = node('div', 'mathis-needs-c');
+    listOf(n.choices).forEach(function (ch, i) {
+      if (!ch || typeof ch !== 'object') return;
+      var b = cbtn(str(ch.label) || str(ch.value), '', 'choice-' + i, function () { chooseNeed(e, i); });
+      b.setAttribute('aria-pressed', String(e.chosen === i));
+      b.disabled = over || e.chosen != null;
+      row.appendChild(b);
+    });
+    if (row.firstChild) box.appendChild(row);
+    var m = over ? null : minsLeft(n.expiresAt || c.expiresAt);
+    var kept = over ? (st === 'expired' ? 'This question expired. Ask again to start over.' : 'This question is closed.')
+      : (row.firstChild ? 'Or type your answer.' : 'Type your answer.') +
+        (n.kept ? ' Kept' + (m && m > 0 ? ' for ' + m + ' min' : '') + ': ' + str(n.kept) + '.' : '');
+    box.appendChild(node('div', 'mathis-needs-k', kept));
+    if (e.err) {
+      var er = node('div', 'mathis-card-err', e.err);
+      er.setAttribute('role', 'alert');
+      box.appendChild(er);
+    }
+  }
+
+  function chooseNeed(e, i) {
+    var ch = listOf(e.card.needs && e.card.needs.choices)[i];
+    if (!ch || e.chosen != null) return;
+    if (state.busy || attachState.uploading) {
+      e.err = 'Wait for the answer to finish, then choose.';
+      paintCard(e);
+      return;
+    }
+    e.err = '';
+    e.chosen = i;
+    paintCard(e);
+    // Sent as the next message, as if typed; a half-written question in the
+    // prompt is put back afterwards rather than lost.
+    var draft = input.value;
+    input.value = str(ch.value || ch.label).slice(0, MAX_CHARS);
+    send();
+    if (draft && !input.value) input.value = draft;
+  }
+
+  /* After a change lands, open pages of this browser re-read at once
+   * (purchase-orders.html listens for exactly this shape). */
+  function announce(card) {
+    var t = card && card.result && card.result.touched;
+    if (!t || !Array.isArray(t.divisions) || !t.divisions.length) return;
+    try {
+      if (typeof BroadcastChannel !== 'function') return;
+      if (!recordsChannel) recordsChannel = new BroadcastChannel('fct-records');
+      var ids = listOf(t.ids).map(String);
+      t.divisions.forEach(function (d) {
+        recordsChannel.postMessage({ kind: typeof t.kind === 'string' && t.kind ? t.kind : 'po', division: String(d), ids: ids });
+      });
+    } catch (err) {}
+  }
+
+  /* A card's new state, from the server. `landed`: the answer to this tab's
+   * own confirm, or a poll after one — a change that lands now is announced
+   * to the other tabs; one read back from the list is not. */
+  function applyCard(e, card, landed) {
+    e.card = card;
+    e.localExpired = false;
+    var st = str(card.status);
+    if (st === 'done' && landed && !e.announced) {
+      e.announced = true;
+      announce(card);
+    }
+    if (st === 'done' && card.undoOf && cards[card.undoOf] && !(card.result && card.result.noop)) {
+      var orig = cards[card.undoOf];
+      if (!orig.undone) { orig.undone = true; paintCard(orig); }
+    }
+    if (st === 'executing') startPoll(e);
+    else stopPoll(e);
+    paintCard(e);
+    armTick();
+  }
+
+  function entryFor(card) {
+    var e = cards[card.id];
+    if (!e) e = cards[card.id] = { id: card.id, card: card, el: null, busy: false, err: '', typed: '', chosen: null };
+    return e;
+  }
+
+  /* A card from this turn's answer: under the answer's words. A retry of
+   * the turn that brings the same card back redraws it in place. */
+  function drawLive(card) {
+    if (!canAct() || !cardOk(card)) return false;
+    var e = cards[card.id];
+    if (e && inLog(e.el)) { applyCard(e, card); return true; }
+    e = entryFor(card);
+    e.el = document.createElement('div');
+    place(e.el);
+    turn.cards = (turn.cards || 0) + 1;
+    applyCard(e, card);
+    return true;
+  }
+
+  /* A card that follows another (the fresh card after a stale confirm, an
+   * undo card): right under it. */
+  function drawAfter(prev, card) {
+    if (!cardOk(card)) return null;
+    var ex = cards[card.id];
+    if (ex && inLog(ex.el)) { applyCard(ex, card); return ex; }
+    if (!inLog(prev.el)) return null;
+    var e = entryFor(card);
+    e.el = document.createElement('div');
+    var anchor = inLog(prev.tail) ? prev.tail : prev.el;
+    anchor.parentNode.insertBefore(e.el, anchor.nextSibling);
+    prev.tail = e.el;
+    applyCard(e, card);
+    try { e.el.scrollIntoView({ block: 'nearest' }); } catch (err) {}
+    return e;
+  }
+
+  function confirmCard(e) {
+    var c = e.card;
+    if (e.busy || !c) return;
+    var st = shownStatus(e);
+    if (st !== 'proposed' && st !== 'interrupted') return;
+    if (st === 'proposed' && isPast(c.expiresAt)) { e.localExpired = true; paintCard(e); return; }
+    if (st === 'proposed' && c.danger && !typedOk(c, e.typed)) return;
+    e.busy = 'confirm';
+    e.err = '';
+    paintCard(e);
+    var payload = { op: 'confirm', id: c.id, thread: c.thread };
+    if (c.danger) payload.confirmText = e.typed || '';
+    actFetch('POST', '', payload).then(function (r) {
+      e.busy = false;
+      var b = r.body;
+      var card = cardOk(b.card) && b.card.id === e.id ? b.card : null;
+      if ((r.status === 200 || r.status === 202) && card) { applyCard(e, card, true); return; }
+      if (r.status === 409 && card) {
+        applyCard(e, card, card.status === 'done');
+        if (b.next) drawAfter(e, b.next);
+        return;
+      }
+      if (r.status === 404) {
+        e.err = str(b.error) || 'No such change card.';
+        e.gone = true;
+        paintCard(e);
+        return;
+      }
+      var said = card && card.result && card.result.message;
+      e.err = r.status === 503 && !b.error ? 'Try again.' : (str(b.error) && str(b.error) !== said ? str(b.error) : '');
+      if (!e.err && !card) e.err = 'That did not go through. Try again.';
+      if (card) applyCard(e, card); else paintCard(e);
+    }, function () {
+      e.busy = false;
+      e.err = 'Could not reach Mathis. Check your connection and try again.';
+      paintCard(e);
+    });
+  }
+
+  function cancelCard(e) {
+    var c = e.card;
+    if (e.busy || !c) return;
+    e.busy = 'cancel';
+    e.err = '';
+    paintCard(e);
+    actFetch('POST', '', { op: 'cancel', id: c.id, thread: c.thread }).then(function (r) {
+      e.busy = false;
+      var b = r.body;
+      var card = cardOk(b.card) && b.card.id === e.id ? b.card : null;
+      if (r.status !== 200) e.err = str(b.error) || (r.status === 404 ? 'No such change card.' : 'The cancel did not go through. Try again.');
+      // A cancel of an interrupted create can find it landed after all.
+      if (card) applyCard(e, card, r.status === 409 && card.status === 'done'); else paintCard(e);
+    }, function () {
+      e.busy = false;
+      e.err = 'Could not reach Mathis. Check your connection and try again.';
+      paintCard(e);
+    });
+  }
+
+  /* Undo is a change of its own: a new card, under this one, with its own
+   * Confirm (and the typed number when it deletes). */
+  function undoCard(e) {
+    var c = e.card;
+    if (e.busy || !c) return;
+    e.busy = 'undo';
+    e.err = '';
+    paintCard(e);
+    actFetch('POST', '', { op: 'undo', id: c.id, thread: c.thread, today: localDay() }).then(function (r) {
+      e.busy = false;
+      var b = r.body;
+      if (r.status === 200 && cardOk(b.card) && b.card.id !== e.id) {
+        paintCard(e);
+        drawAfter(e, b.card);
+        syncCards();
+        return;
+      }
+      e.err = str(b.error) || 'Undo did not go through. Try again.';
+      if (r.status === 403 || r.status === 409) e.noUndo = true;
+      paintCard(e);
+    }, function () {
+      e.busy = false;
+      e.err = 'Could not reach Mathis. Check your connection and try again.';
+      paintCard(e);
+    });
+  }
+
+  /* While a confirm is still running (another tab's, or one that took
+   * longer than its request): read the card every 2 s for up to a minute. */
+  function startPoll(e) {
+    if (e.pollT) return;
+    if (!e.pollFrom) e.pollFrom = Date.now();
+    e.pollT = setTimeout(function () { e.pollT = null; pollOnce(e); }, CARD_POLL_EVERY);
+  }
+  function stopPoll(e) {
+    clearTimeout(e.pollT);
+    e.pollT = null;
+    e.pollFrom = 0;
+    e.slow = false;
+  }
+  function pollOnce(e) {
+    if (!inLog(e.el) || str(e.card.status) !== 'executing') return;
+    if (e.pollFrom && Date.now() - e.pollFrom > CARD_POLL_FOR) { e.slow = true; paintCard(e); return; }
+    actFetch('GET', '?id=' + encodeURIComponent(e.id) + '&thread=' + encodeURIComponent(str(e.card.thread))).then(function (r) {
+      if (!inLog(e.el)) return;
+      var card = cardOk(r.body.card) && r.body.card.id === e.id ? r.body.card : null;
+      if (r.status === 200 && card) {
+        if (card.status === 'executing') { e.card = card; startPoll(e); }
+        else applyCard(e, card, true);
+        return;
+      }
+      if (r.status === 404) { stopPoll(e); e.gone = true; e.err = 'This card is no longer available.'; paintCard(e); return; }
+      startPoll(e);
+    }, function () { if (inLog(e.el)) startPoll(e); });
+  }
+
+  /* Every 15 s while a card on screen can still change by the clock: the
+   * time left, a card that runs out, an Undo whose 24 hours end. */
+  function armTick() {
+    if (cardTick) return;
+    cardTick = setInterval(function () {
+      var live = 0;
+      Object.keys(cards).forEach(function (id) {
+        var e = cards[id];
+        if (!inLog(e.el) || e.busy) return;
+        var st = shownStatus(e);
+        if (st === 'needs' && e.chosen != null) return;
+        if (st === 'proposed' || st === 'needs') {
+          live++;
+          var exp = st === 'needs' ? ((e.card.needs && e.card.needs.expiresAt) || e.card.expiresAt) : e.card.expiresAt;
+          if (isPast(exp)) { e.localExpired = true; paintCard(e); return; }
+          var x = e.el.querySelector('.mathis-card-exp');
+          if (x) x.textContent = expiryText(e.card.expiresAt);
+        } else if (st === 'done' && e.card.result && e.card.result.undo && e.card.result.undo.offered) {
+          if (e.el.querySelector('[data-k="undo"]') && !undoLive(e)) paintCard(e);
+          else if (undoLive(e)) live++;
+        }
+      });
+      if (!live) { clearInterval(cardTick); cardTick = null; }
+    }, 15000);
+  }
+
+  /* The thread's cards as the server has them now: a card a newer one
+   * replaced, or one that ran out, is redrawn as such. Only cards already on
+   * screen; never one this tab did not draw. */
+  function syncCards() {
+    if (!canAct() || !state.threadId) return;
+    var id = state.threadId, gen = cardGen;
+    actFetch('GET', '?thread=' + encodeURIComponent(id)).then(function (r) {
+      if (gen !== cardGen || state.threadId !== id || r.status !== 200 || !Array.isArray(r.body.cards)) return;
+      r.body.cards.forEach(function (card) {
+        var e = cardOk(card) ? cards[card.id] : null;
+        if (!e || !inLog(e.el) || e.busy) return;
+        if (str(card.status) !== str(e.card.status)) applyCard(e, card);
+      });
+    }, function () {});
+  }
+
+  /* A conversation opened again: its cards, as they stand now, each after
+   * the answer of the turn that made it (a card is made during its turn,
+   * whose words are kept when it ends), an undo card under the card it
+   * undoes. `replayed`: [{ el, role, at }] in order. */
+  function loadThreadCards(id, replayed, before) {
+    if (!canAct()) return;
+    var gen = cardGen;
+    actFetch('GET', '?thread=' + encodeURIComponent(id)).then(function (r) {
+      if (gen !== cardGen || state.threadId !== id || r.status !== 200 || !Array.isArray(r.body.cards)) return;
+      r.body.cards.forEach(function (card) {
+        if (!cardOk(card)) return;
+        var ex = cards[card.id];
+        if (ex && inLog(ex.el)) { applyCard(ex, card); return; }
+        // An undo card under the card it undoes; the card a stale confirm
+        // made again (`follows`) under the stale one, as it was drawn live.
+        var orig = card.undoOf ? cards[card.undoOf] : (card.follows ? cards[card.follows] : null);
+        if (orig && inLog(orig.el)) { drawAfter(orig, card); return; }
+        var e = entryFor(card);
+        e.el = document.createElement('div');
+        var at = Date.parse(card.createdAt), host = null;
+        for (var i = 0; i < replayed.length; i++) {
+          if (replayed[i].role === 'assistant' && replayed[i].at >= at) { host = replayed[i]; break; }
+        }
+        if (host && inLog(host.el)) {
+          var anchor = inLog(host.tail) ? host.tail : host.el;
+          anchor.parentNode.insertBefore(e.el, anchor.nextSibling);
+          host.tail = e.el;
+        } else if (inLog(before)) {
+          log.insertBefore(e.el, before);
+        } else {
+          log.appendChild(e.el);
+        }
+        applyCard(e, card);
+      });
+    }, function () {});
+  }
+
+  /* The log is being cleared: no card keeps polling or ticking for it. */
+  function dropCards() {
+    cardGen++;
+    Object.keys(cards).forEach(function (id) { stopPoll(cards[id]); });
+    cards = Object.create(null);
+    if (cardTick) { clearInterval(cardTick); cardTick = null; }
+  }
+
   /* One question, over the event stream.
    *
    * The stream exists because a tool loop is two or three model calls, and a
@@ -3051,7 +3849,9 @@
     var status = add('it', 'Thinking…');
     status.classList.add('mathis-note');
     var shown = { any: false };
-    turn = { asked: q, answer: '', digests: [], lookups: [], answerEl: null, figsEl: null };
+    turn = { asked: q, answer: '', digests: [], lookups: [], answerEl: null, figsEl: null, cards: 0 };
+    // New for every question sent, kept for its retry (see body()).
+    turnKey = canAct() ? newTurnId() : null;
     if (api && typeof api.onAsk === 'function') { try { api.onAsk(q, focusCopy()); } catch (e) {} }
 
     ask(q, status, shown, true)
@@ -3069,6 +3869,8 @@
         state.busy = false;
         sendBtn.disabled = false;
         input.focus();
+        // A card made now may have replaced an older one on screen.
+        if (turn.cards) syncCards();
         // The module page re-reads its conversation list after each answer.
         if (api && typeof api.onTurn === 'function') {
           try { api.onTurn(state.threadId); } catch (e) {}
@@ -3142,12 +3944,19 @@
       division: division() || undefined,
       threadId: state.threadId,
       pageContext: pageContext(),
-      renders: RENDERS,
+      // 'action' (change cards) in the console only: see rendersNow.
+      renders: rendersNow(),
       // Absent (undefined, so not sent) unless the module page's map narrowed it.
       focus: turnFocus
     };
     // Only when there are some, so an ordinary question is unchanged.
     if (turnAttach.length) o.attachments = turnAttach.slice();
+    // The console's turn id, the same on this question's JSON retry, and
+    // the device's day for "today" on a card. Not sent by the floating panel.
+    if (canAct() && turnKey) {
+      o.turnId = turnKey;
+      o.today = localDay();
+    }
     return JSON.stringify(o);
   }
 
@@ -3164,6 +3973,7 @@
       },
       body: body(q)
     }).then(function (r) {
+      noteServerClock(r);
       var ct = (r.headers && r.headers.get && r.headers.get('content-type')) || '';
       var canStream = streaming && r.ok && ct.indexOf('text/event-stream') >= 0
         && r.body && typeof r.body.getReader === 'function'
@@ -3215,6 +4025,10 @@
       } else if (ev === 'figures' && data) {
         shown.any = true;
         renderFigures(data);
+      } else if (ev === 'proposal' && data) {
+        // A change card (console only): drawn under the answer's words. It
+        // is on screen, so a failed stream after it is not retried.
+        if (drawLive(data)) shown.any = true;
       } else if (ev === 'lookup' && data) {
         // Read only to work the answer out: kept with the turn, never drawn,
         // and not a figure on the map. Nothing is on screen for it, so it
@@ -3278,6 +4092,10 @@
     }
     // What was only read to check (lookups): kept, never drawn.
     if (answer !== null && Array.isArray(payload.lookups)) payload.lookups.forEach(keepLookup);
+    // The JSON path's change cards (the stream drew each as it came).
+    if (answer !== null && Array.isArray(payload.proposals)) {
+      payload.proposals.forEach(function (c) { if (drawLive(c)) shown.any = true; });
+    }
     // The server could not find the conversation this tab asked in — deleted
     // elsewhere — and answered with no history. Let go of the stale id and
     // say so, under the answer, rather than leave the earlier words on screen

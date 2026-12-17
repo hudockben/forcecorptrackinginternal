@@ -83,13 +83,22 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
  * before send ['query', 'library'] and draw those names as plain text, so the
  * model is told a file opens from its name only where 'open' was claimed
  * (queryDataTool's `opens`, and the per-question context in api/ai/mathis.js)
- * — never told a link is there on a screen that has none. */
-const RENDER_CAPS = ['query', 'library', 'open'];
+ * — never told a link is there on a screen that has none.
+ *
+ * 'action' is the change card (api/lib/mathis-actions): the widget draws a
+ * card with Confirm and Cancel and calls /api/ai/mathis-actions. Only the
+ * console claims it; every older widget, and the floating panel until its
+ * host pages listen for changes, never does, so it is never offered the
+ * propose_* tools (api/ai/mathis.js adds them, and this map refuses them to
+ * a widget that did not claim it). */
+const RENDER_CAPS = ['query', 'library', 'open', 'action'];
 const RENDER_FOR_TOOL = {
   query_data: 'query', search_library: 'library', read_library_document: 'library',
   // A job file's text comes back as a 'library' read digest (mathis-vault.js),
   // drawn by the same renderer as a library document's.
   [vault.TOOL_NAME]: 'library',
+  // Every change-card tool.
+  ...Object.fromEntries(require('./mathis-actions/registry').TOOLS.map(t => [t.name, 'action'])),
 };
 const MAX_RENDERS = 8;
 

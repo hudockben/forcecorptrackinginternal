@@ -216,6 +216,36 @@
     .t-del:hover { color: var(--red); }
     .empty { color: var(--muted); font-size: 0.8rem; line-height: 1.5; padding: 0.4rem 1.1rem; }
     .empty[hidden] { display: none; }
+    /* The conversations' sections (Pinned, then Yours) scroll together; a
+       list inside them is just a list. Without pins there is one list and no
+       heading, as before. */
+    .t-lists { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 0.5rem; }
+    .t-lists .threads { overflow: visible; flex: none; padding: 0; }
+    .t-lists .threads[hidden], .t-sec[hidden], .t-note[hidden] { display: none; }
+    .t-sec { font: 600 0.72rem/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--muted); letter-spacing: 0.01em; padding: 0.75rem 0.6rem 0.3rem; }
+    .t-lists > .t-sec:first-child { padding-top: 0.2rem; }
+    /* A refused pin, in the drawer's own words: the 20-pin limit, or a
+       conversation no longer there. */
+    .t-note { color: var(--amber); font-size: 0.78rem; line-height: 1.45; padding: 0 1.1rem 0.5rem; }
+    /* The pin: nothing at rest, an outline under the pointer or the keyboard,
+       filled in the page's green once pinned. 28 px square; 32 px where
+       there is no hover to show it (always shown there). */
+    .t-pin {
+      flex: 0 0 auto; width: 28px; height: 28px; padding: 0; border: none; border-radius: 6px; background: none;
+      display: inline-flex; align-items: center; justify-content: center;
+      color: var(--muted); cursor: pointer; opacity: 0;
+    }
+    .t-pin svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+    .threads li:hover .t-pin, .threads li:focus-within .t-pin, .t-pin:focus-visible { opacity: 1; }
+    .t-pin:hover { color: var(--text); background: rgba(23,22,40,0.07); }
+    .t-pin.on { opacity: 1; color: var(--accent); }
+    .t-pin.on svg { fill: currentColor; }
+    .t-pin:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+    .t-pin[aria-disabled="true"] { cursor: progress; }
+    @media (hover: none), (max-width: 600px) {
+      .t-pin { opacity: 1; width: 32px; height: 32px; }
+      .t-pin svg { width: 16px; height: 16px; }
+    }
 
     .access {
       border-top: 1px solid var(--border);
@@ -563,6 +593,45 @@
       .synced { order: 1; gap: 0; margin: 0 -0.2rem 0 0; padding: 0.2rem 0.4rem; min-width: 26px; justify-content: center; }
       .synced .s-short { display: none; }
     }
+    /* ── The division change log ──
+       The same drawer as History and Library: white, the app's green, a
+       red word for what was refused. */
+    body.changes .scrim { opacity: 1; pointer-events: auto; }
+    body.changes #logDrawer { transform: none; visibility: visible; transition-property: transform; }
+    body.changes .synced { visibility: hidden; }
+    body.changes .mn-stage.mn-ready, body.changes .mn-layer.mn-ready { opacity: 0.22; transition-duration: 0.2s; }
+    #logDrawer { width: min(420px, 92vw); }
+    #logDrawer :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+    .log-top { padding: 0 1.1rem 0.8rem; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 0.45rem; }
+    .log-lists { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0.25rem 0.5rem 1rem; }
+    .log-list { list-style: none; }
+    .log-list[hidden], .log-lists .t-sec[hidden] { display: none; }
+    .log-list li { padding: 0.75rem 0.75rem; border-bottom: 1px solid #f0eff5; font-size: 0.8rem; line-height: 1.45; overflow-wrap: anywhere; }
+    .log-list li:last-child { border-bottom: none; }
+    .log-t { display: flex; align-items: baseline; gap: 0.5rem; }
+    .log-t b { font-weight: 600; font-size: 0.86rem; color: var(--text); min-width: 0; }
+    .log-st { margin-left: auto; flex: 0 0 auto; font: 600 0.7rem/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 0 0.45rem;
+      border-radius: 5px; background: #f1f0f5; color: #4b4a62; white-space: nowrap; }
+    .log-st.ok { background: #e8f7ee; color: #15803d; }
+    .log-st.bad { background: #fee2e2; color: #991b1b; }
+    .log-st.warn { background: #fef3c7; color: #92400e; }
+    .log-m { color: var(--text); margin-top: 0.15rem; }
+    .log-w { color: var(--muted); margin-top: 0.15rem; }
+    .log-q { color: var(--muted); margin-top: 0.2rem; padding-left: 0.55rem; border-left: 2px solid var(--border); }
+    #logState.err { color: var(--red); }
+    @media (max-width: 600px) {
+      /* Room for "Changes" in the bar beside the rest, for the logins that have it. */
+      body.can-log .bar .btn { padding-left: 0.45rem; padding-right: 0.45rem; }
+    }
+    /* A phone: an admin's bar (New, Library, History, Changes, Divisions)
+       still fits a 375 px screen, a little tighter. Other logins' bar is
+       as it was. */
+    @media (max-width: 480px) {
+      body.can-log .bar { gap: 0.1rem; padding-left: 0.6rem; padding-right: 0.6rem; }
+      body.can-log .bar .btn { padding-left: 0.3rem; padding-right: 0.3rem; font-size: 0.78rem; }
+      body.can-log .mark { gap: 0.4rem; }
+    }
+
     @media print {
       .bar, .scrim, .drawer { display: none !important; }
       body { height: auto; }
@@ -584,8 +653,11 @@
        planPause, planContinue, planRereadSheet, planSheetRecord and
        planSheetPreview, which "Read every sheet", the progress poll, Pause,
        Continue, "Read again", the sheet previews and "View what was read"
-       need). -->
-  <script src="mathis.js?v=m9" defer></script>
+       need; m10: change cards — this page's widget claims 'action', sends a
+       turn id and its day with each question, and draws the cards Mathis
+       proposes: Confirm, the typed number for a delete, Cancel, Undo, a
+       question's choice buttons, and the result). -->
+  <script src="mathis.js?v=m10" defer></script>
   <!-- The neuron map, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -605,18 +677,28 @@
     <button class="btn" id="newThread" type="button">New</button>
     <button class="btn" id="openLibrary" type="button" aria-controls="libDrawer" aria-expanded="false" hidden>Library</button>
     <button class="btn" id="openHistory" type="button" aria-controls="drawer" aria-expanded="false">History</button>
+    <!-- A division's change log: its administrators and platform admins only (the server decides). -->
+    <button class="btn" id="openLog" type="button" aria-controls="logDrawer" aria-expanded="false" hidden>Changes</button>
     <a class="btn" href="divisions.html">Divisions</a>
   </nav>
 
   <div id="mathis-module"></div>
 
   <div class="scrim" id="scrim"></div>
-  <aside class="drawer" id="drawer" aria-label="Earlier conversations">
+  <aside class="drawer" id="drawer" aria-label="Conversations">
     <div class="drawer-head">
-      <span>Earlier conversations</span>
+      <span>Conversations</span>
       <button class="btn" id="closeHistory" type="button" aria-label="Close">&times;</button>
     </div>
-    <ul class="threads" id="threads"></ul>
+    <div class="t-note" id="threadsNote" role="status" hidden></div>
+    <!-- Pinned on top, then Yours. The headings show only once something is
+         pinned; a server without pins gets the one list, as before. -->
+    <div class="t-lists" id="threadLists">
+      <h3 class="t-sec" id="threadsPinnedHead" hidden>Pinned</h3>
+      <ul class="threads" id="threadsPinned" aria-labelledby="threadsPinnedHead" hidden></ul>
+      <h3 class="t-sec" id="threadsHead" hidden>Yours</h3>
+      <ul class="threads" id="threads"></ul>
+    </div>
     <div class="empty" id="threadsEmpty" hidden>Nothing yet. Questions you ask here are kept so you can come back to them — only you can see them.</div>
     <div class="empty" id="threadsFailed" role="status" hidden></div>
     <details class="access" id="access">
@@ -684,6 +766,26 @@
     <div class="empty lib-failed" id="libFailed" role="status" hidden><span id="libFailedText"></span><button class="btn lib-retry" id="libRetry" type="button" hidden>Try again</button></div>
     <div class="empty" id="libEmpty" hidden>Nothing here yet. Upload a specification, a quote or a manual and Mathis can search it and quote it, citing the page.</div>
     <ul class="threads lib-list" id="libList"></ul>
+  </aside>
+  <!-- The division change log (PLAN-actions 1.16): every change made through
+       a Mathis card in one division — who asked, who confirmed, what changed,
+       when — and the saves from open tabs turned away after a delete or a
+       move. For that division's administrators and platform admins. -->
+  <aside class="drawer" id="logDrawer" aria-label="Change log">
+    <div class="drawer-head">
+      <span>Change log</span>
+      <button class="btn" id="closeLog" type="button" aria-label="Close">&times;</button>
+    </div>
+    <div class="log-top">
+      <label class="lib-row"><span>Division</span><select class="lib-sel" id="logDivision"></select></label>
+      <div class="lib-s">Changes made from Mathis cards: who asked, who confirmed, what changed and when.</div>
+    </div>
+    <div class="empty" id="logState" role="status" hidden></div>
+    <div class="log-lists">
+      <ul class="log-list" id="logList" aria-label="Changes"></ul>
+      <h3 class="t-sec" id="logRejHead" hidden>Saves from open tabs turned away</h3>
+      <ul class="log-list" id="logRejects" aria-labelledby="logRejHead" hidden></ul>
+    </div>
   </aside>
 
   <script>
@@ -779,34 +881,105 @@
         : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
     }
 
+    // Pins (one person's marks, kept by the server): shown only where the
+    // server keeps them, which its list says by giving every conversation a
+    // `pinned`. An older server's list has none, and the drawer stays as it
+    // was: one list, no pin buttons, no headings.
+    let pinsOn = false;
+    // Conversations whose pin or unpin is on its way: another press on the
+    // same one is ignored until the first is answered, so a double click
+    // sends one request.
+    const pinBusy = new Set();
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    function pinIcon() {
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.setAttribute('focusable', 'false');
+      ['M12 17v5', 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z']
+        .forEach(d => { const path = document.createElementNS(SVG_NS, 'path'); path.setAttribute('d', d); svg.appendChild(path); });
+      return svg;
+    }
+
+    // A line above the lists for a pin the server refused, in its own words.
+    function pinNote(text) {
+      const note = document.getElementById('threadsNote');
+      note.textContent = text || '';
+      note.hidden = !text;
+    }
+
+    function threadRow(t, active) {
+      const li = document.createElement('li');
+      li.dataset.id = String(t.id);
+      if (t.id === active) li.className = 'on';
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 't-open';
+      open.textContent = t.title;            // a question somebody typed: text, never markup
+      open.title = t.title;
+      open.onclick = () => openThread(t.id);
+      const at = document.createElement('span');
+      at.className = 't-when';
+      at.textContent = when(t.updatedAt);
+      li.appendChild(open);
+      li.appendChild(at);
+      if (pinsOn) {
+        const pinned = t.pinned === true;
+        const pin = document.createElement('button');
+        pin.type = 'button';
+        pin.className = 't-pin' + (pinned ? ' on' : '');
+        pin.setAttribute('aria-label', 'Pin');
+        pin.setAttribute('aria-pressed', String(pinned));
+        pin.title = pinned ? 'Unpin' : 'Pin';
+        if (pinBusy.has(t.id)) pin.setAttribute('aria-disabled', 'true');
+        pin.appendChild(pinIcon());
+        pin.onclick = ev => { ev.stopPropagation(); setPinned(t.id, !pinned); };
+        li.appendChild(pin);
+      }
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 't-del';
+      del.setAttribute('aria-label', 'Delete this conversation');
+      del.title = 'Delete';
+      del.textContent = '×';
+      del.onclick = ev => { ev.stopPropagation(); deleteThread(t.id); };
+      li.appendChild(del);
+      return li;
+    }
+
+    // The drawer's sections, top to bottom, each a list sorted out of the
+    // server's one list (its order kept within each). `threads` itself is
+    // never re-sorted: the neuron map is handed it as the server sent it.
+    // Conversations shared with this person will be one more section here.
+    const SECTIONS = [
+      { ul: 'threadsPinned', head: 'threadsPinnedHead', rows: () => pinsOn ? threads.filter(t => t.pinned === true) : [] },
+      { ul: 'threads',       head: 'threadsHead',       rows: () => pinsOn ? threads.filter(t => t.pinned !== true) : threads },
+    ];
+
     function drawThreads() {
-      const ul = document.getElementById('threads');
       const active = window.Mathis ? window.Mathis.threadId() : null;
-      ul.textContent = '';
-      threads.forEach(t => {
-        const li = document.createElement('li');
-        if (t.id === active) li.className = 'on';
-        const open = document.createElement('button');
-        open.type = 'button';
-        open.className = 't-open';
-        open.textContent = t.title;            // a question somebody typed: text, never markup
-        open.title = t.title;
-        open.onclick = () => openThread(t.id);
-        const at = document.createElement('span');
-        at.className = 't-when';
-        at.textContent = when(t.updatedAt);
-        const del = document.createElement('button');
-        del.type = 'button';
-        del.className = 't-del';
-        del.setAttribute('aria-label', 'Delete this conversation');
-        del.title = 'Delete';
-        del.textContent = '×';
-        del.onclick = ev => { ev.stopPropagation(); deleteThread(t.id); };
-        li.appendChild(open);
-        li.appendChild(at);
-        li.appendChild(del);
-        ul.appendChild(li);
+      // The focus inside a row comes back to the same button of the same
+      // conversation, wherever its row is drawn now (a pin moves it).
+      const had = document.activeElement && document.activeElement.closest
+        ? document.activeElement.closest('#threadLists li[data-id]') : null;
+      const focusAt = had ? { id: had.dataset.id, cls: (String(document.activeElement.getAttribute('class') || '').match(/\bt-(open|pin|del)\b/) || [])[0] } : null;
+      const drawn = SECTIONS.map(s => ({ s, rows: s.rows() }));
+      // Headings once there is more than one kind of row to tell apart.
+      const headed = drawn.some(d => d.s.ul !== 'threads' && d.rows.length);
+      drawn.forEach(({ s, rows }) => {
+        const ul = document.getElementById(s.ul);
+        ul.textContent = '';
+        rows.forEach(t => ul.appendChild(threadRow(t, active)));
+        if (s.ul !== 'threads') ul.hidden = !rows.length;
+        document.getElementById(s.head).hidden = !(headed && rows.length);
       });
+      const yours = document.getElementById('threads');
+      if (headed) yours.setAttribute('aria-labelledby', 'threadsHead');
+      else yours.removeAttribute('aria-labelledby');
+      if (focusAt && focusAt.cls) {
+        const back = document.querySelector('#threadLists li[data-id="' + focusAt.id + '"] .' + focusAt.cls);
+        if (back) back.focus();
+      }
       document.getElementById('threadsEmpty').hidden = !(threadsRead === 'ok' && threads.length === 0);
       const failed = document.getElementById('threadsFailed');
       failed.hidden = threadsRead !== 'failed';
@@ -816,10 +989,24 @@
       if (threadsRead) toMap(m => m.setThreads(threads, threadsRead === 'failed' ? { unreadable: true } : undefined));
     }
 
+    // Each read of the list is numbered as it is sent. A pin that lands
+    // while a read sent before it is still on its way wins over what that
+    // read says, which may be from before the pin was written; the first
+    // read sent after it lands is the server's word again.
+    let listSent = 0;
+    const pinLanded = new Map();   // id → { pinned, sent }: a pin's answer, and the last read sent by then
+
     function loadThreads() {
+      const sent = ++listSent;
       return moduleApi('').then(j => {
         if (!j || !Array.isArray(j.threads)) throw new Error('The list of conversations did not come back.');
         threads = j.threads;
+        pinLanded.forEach((o, id) => {
+          if (sent > o.sent) { pinLanded.delete(id); return; }
+          const t = threads.find(x => x && x.id === id);
+          if (t && typeof t.pinned === 'boolean') t.pinned = o.pinned;
+        });
+        pinsOn = threads.some(t => t && typeof t.pinned === 'boolean');
         threadsRead = 'ok';
         drawThreads();
         return threads;
@@ -830,11 +1017,41 @@
       });
     }
 
+    // Pins or unpins one conversation, then moves its row. The server checks
+    // it is this person's to pin and keeps the limit; a refusal is said in
+    // its words above the lists, and one no longer there is read again.
+    function setPinned(id, on) {
+      if (pinBusy.has(id)) return;
+      pinBusy.add(id);
+      pinNote('');
+      drawThreads();
+      moduleApi('', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + (localStorage.getItem('fct_token') || ''), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: on ? 'pin' : 'unpin', id }),
+      }).then(j => {
+        pinBusy.delete(id);
+        const pinned = j && typeof j.pinned === 'boolean' ? j.pinned : on;
+        pinLanded.set(id, { pinned, sent: listSent });
+        const t = threads.find(x => x.id === id);
+        if (t) t.pinned = pinned;
+        drawThreads();
+      }).catch(err => {
+        pinBusy.delete(id);
+        if (err && err.message === 'signed out') return;
+        pinNote((err && err.message) || (on ? 'Could not pin that just now.' : 'Could not unpin that just now.'));
+        drawThreads();
+        if (err && err.status === 404) loadThreads().catch(() => {});
+      });
+    }
+
     function setHistory(open) {
       if (open && document.body.classList.contains('library')) setLibrary(false);
+      if (open && document.body.classList.contains('changes')) setChangeLog(false);
       document.body.classList.toggle('history', open);
       document.getElementById('openHistory').setAttribute('aria-expanded', String(open));
       if (open) {
+        pinNote('');
         loadThreads().catch(() => {});
         document.getElementById('closeHistory').focus();
       }
@@ -3719,6 +3936,7 @@
 
     function setLibrary(open) {
       if (open) setHistory(false);
+      if (open && document.body.classList.contains('changes')) setChangeLog(false);
       // A confirm left open is never there waiting when the drawer opens again,
       // nor the line under the last plan set added (one being sent stays).
       if (!open) {
@@ -3764,6 +3982,174 @@
         libLine(here && err && err.status === 404 ? '“' + file.name + '” was not uploaded. ' + why : why, true);
       }).then(() => { pick.disabled = false; return loadLibrary(); });
     }
+
+    // ── The division change log ──
+    // Every change made through a Mathis card in one division, newest
+    // first: who asked, who confirmed, what changed, when; and the saves from
+    // open tabs that a delete or a move turned away. Offered to a division's
+    // administrators and platform admins, as this login's stored levels
+    // have it; the server decides from the levels it re-reads (a 403 is shown
+    // in its own words). Everything from the log is drawn as text.
+    const LOG_DIVISIONS = [
+      ['turf', 'Turf Management'], ['paving', 'Paving'], ['kiewit', 'Kiewit Pinetree'],
+      ['mansio', 'Kiewit Mansio'], ['quarry', 'Quarry'], ['purchase_orders', 'General purchasing'],
+    ];
+    function logDivisions() {
+      const u = user || {};
+      if (u.isPlatformAdmin) return LOG_DIVISIONS;
+      const dr = u.divisionRoles && typeof u.divisionRoles === 'object' ? u.divisionRoles : null;
+      if (dr) return LOG_DIVISIONS.filter(([d]) => dr[d] === 'admin');
+      const allowed = Array.isArray(u.allowedDivisions) ? u.allowedDivisions : [];
+      return u.role === 'admin' ? LOG_DIVISIONS.filter(([d]) => allowed.includes(d)) : [];
+    }
+    let logSeq = 0;
+    function logWhen(ts) {
+      const d = new Date(ts);
+      if (isNaN(d)) return '';
+      const t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      return d.toDateString() === new Date().toDateString() ? 'today ' + t : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + t;
+    }
+    const LOG_STATUS = {
+      proposed: ['Waiting', ''], needs: ['Question', ''], executing: ['Saving', ''], done: ['Done', 'ok'],
+      interrupted: ['Not finished', 'warn'], stale: ['Not done', 'warn'], refused: ['Refused', 'bad'],
+      expired: ['Expired', ''], cancelled: ['Cancelled', ''], superseded: ['Replaced', ''],
+    };
+    const LOG_WHAT = {
+      proposed: 'Waiting for a confirm. Nothing changed yet.', executing: 'Being saved.',
+      interrupted: 'The last attempt did not finish.', expired: 'Expired unconfirmed. Nothing changed.',
+      cancelled: 'Cancelled. Nothing changed.', superseded: 'Replaced by a newer card. Nothing changed.',
+    };
+    function logState(text, isErr) {
+      const el = document.getElementById('logState');
+      el.textContent = text || '';
+      el.hidden = !text;
+      el.classList.toggle('err', Boolean(isErr));
+    }
+    function logItem(a, confirmers) {
+      const card = a.card && typeof a.card === 'object' ? a.card : {};
+      const li = document.createElement('li');
+      const top = document.createElement('div');
+      top.className = 'log-t';
+      const b = document.createElement('b');
+      b.textContent = String(card.title || a.kind || 'Change');
+      top.appendChild(b);
+      const st = LOG_STATUS[a.status] || [String(a.status || ''), ''];
+      const noop = Boolean(card.result && card.result.noop);
+      const badge = document.createElement('span');
+      badge.className = 'log-st ' + (noop ? '' : st[1]);
+      badge.textContent = noop ? 'Nothing to do' : st[0];
+      top.appendChild(badge);
+      li.appendChild(top);
+      const res = card.result && typeof card.result === 'object' ? card.result : null;
+      const what = res && res.message ? String(res.message) : (LOG_WHAT[a.status] || '');
+      if (what) {
+        const m = document.createElement('div');
+        m.className = 'log-m';
+        m.textContent = what;
+        li.appendChild(m);
+      }
+      const who = document.createElement('div');
+      who.className = 'log-w';
+      const asked = 'Asked by ' + String(a.username || 'someone') + (a.createdAt ? ', ' + logWhen(a.createdAt) : '');
+      const by = card.confirmedBy || confirmers.get(a.id) || '';
+      const conf = a.confirmedAt ? ' · Confirmed by ' + String(by || a.username || 'someone') + ', ' + logWhen(a.confirmedAt) : '';
+      who.textContent = asked + conf;
+      li.appendChild(who);
+      if (card.request) {
+        const q = document.createElement('div');
+        q.className = 'log-q';
+        q.textContent = '\u201c' + String(card.request) + '\u201d';
+        li.appendChild(q);
+      }
+      return li;
+    }
+    function rejectItem(r) {
+      const li = document.createElement('li');
+      const what = r.kind === 'po_line' ? 'the delivery' : 'the order';
+      const why = r.answer === 'moved' ? 'had been moved to another division' : 'had been deleted';
+      const m = document.createElement('div');
+      m.className = 'log-m';
+      m.textContent = 'A save from an open tab by ' + String(r.username || 'someone') + ' was turned away: ' + what + ' ' + why + '.';
+      li.appendChild(m);
+      const w = document.createElement('div');
+      w.className = 'log-w';
+      w.textContent = logWhen(r.at);
+      li.appendChild(w);
+      return li;
+    }
+    function loadChangeLog() {
+      const sel = document.getElementById('logDivision');
+      const d = sel.value;
+      const list = document.getElementById('logList');
+      const rej = document.getElementById('logRejects');
+      const rejHead = document.getElementById('logRejHead');
+      const seq = ++logSeq;
+      list.textContent = '';
+      rej.textContent = '';
+      rej.hidden = rejHead.hidden = true;
+      if (!d) { logState('No division to show.'); return Promise.resolve(); }
+      logState('Reading the change log\u2026');
+      // Read through the widget (window.Mathis.changes, m10): this page's
+      // own requests go to its own endpoint only.
+      return window.Mathis.changes.log(d).then(r => ({ status: r.status, j: (r && r.body) || {} })).then(({ status, j }) => {
+        if (seq !== logSeq) return;
+        if (status === 401) { window.location.replace('index.html'); return; }
+        if (status !== 200 || !Array.isArray(j.actions)) {
+          logState(String((j && j.error) || 'The change log could not be read just now. Try again in a moment.'), true);
+          return;
+        }
+        const confirmers = new Map();
+        (Array.isArray(j.events) ? j.events : []).forEach(ev => {
+          if (ev && ev.event === 'confirmed' && ev.actionId && !confirmers.has(ev.actionId)) confirmers.set(ev.actionId, String(ev.username || ''));
+        });
+        j.actions.forEach(a => { if (a && typeof a === 'object') list.appendChild(logItem(a, confirmers)); });
+        const rejects = Array.isArray(j.rejects) ? j.rejects : [];
+        rejects.forEach(r => { if (r && typeof r === 'object') rej.appendChild(rejectItem(r)); });
+        rej.hidden = rejHead.hidden = !rejects.length;
+        const name = (LOG_DIVISIONS.find(x => x[0] === d) || [d, d])[1];
+        logState(j.actions.length || rejects.length ? '' : 'No changes from Mathis cards in ' + name + ' yet.');
+      }).catch(() => {
+        if (seq === logSeq) logState('The change log could not be read just now. Try again in a moment.', true);
+      });
+    }
+    function setChangeLog(open) {
+      if (open) { setHistory(false); setLibrary(false); }
+      document.body.classList.toggle('changes', open);
+      document.getElementById('openLog').setAttribute('aria-expanded', String(open));
+      if (open) {
+        loadChangeLog();
+        document.getElementById('closeLog').focus();
+      } else if (document.getElementById('logDrawer').contains(document.activeElement)) {
+        document.getElementById('openLog').focus();
+      }
+    }
+    document.addEventListener('DOMContentLoaded', () => {
+      if (!token || !user) return;
+      // A widget without the log call (an older cached copy): no Changes.
+      const M = window.Mathis;
+      if (!M || !M.changes || typeof M.changes.log !== 'function') return;
+      const divs = logDivisions();
+      if (!divs.length) return;
+      const sel = document.getElementById('logDivision');
+      divs.forEach(([d, name]) => {
+        const o = document.createElement('option');
+        o.value = d;
+        o.textContent = name;
+        sel.appendChild(o);
+      });
+      sel.addEventListener('change', () => loadChangeLog());
+      const btn = document.getElementById('openLog');
+      btn.hidden = false;
+      document.body.classList.add('can-log');
+      btn.addEventListener('click', () => setChangeLog(!document.body.classList.contains('changes')));
+      document.getElementById('closeLog').addEventListener('click', () => setChangeLog(false));
+      document.getElementById('scrim').addEventListener('click', () => {
+        if (document.body.classList.contains('changes')) setChangeLog(false);
+      });
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && document.body.classList.contains('changes')) setChangeLog(false);
+      });
+    });
 
     // ── A widget that is not this page's ──
     // mathis.js is the division pages' file too, and a browser can hold an

@@ -60,6 +60,14 @@ function makeSql() {
         company_code: COMPANY, allowed_divisions: null,
       }]);
     }
+    // Pins (mathis_thread_marks): the lock, the pin, the unpin.
+    if (/pg_advisory_xact_lock/.test(text)) return Promise.resolve([{ n: false }]);
+    if (/INSERT INTO mathis_thread_marks/.test(text)) {
+      return Promise.resolve([{ found: o.pinOpenable ? 1 : 0, pinned: o.pinOpenable && !o.pinsFull ? 1 : 0 }]);
+    }
+    if (/UPDATE mathis_thread_marks/.test(text)) {
+      return Promise.resolve([{ found: o.pinOpenable ? 1 : 0, unpinned: o.pinOpenable ? 1 : 0 }]);
+    }
     if (/DELETE FROM mathis_threads/.test(text)) {
       return Promise.resolve(o.deleteHits ? [{ id: values[0] }] : []);
     }
@@ -88,7 +96,15 @@ function makeSql() {
 const neonPath = require.resolve('@neondatabase/serverless');
 require.cache[neonPath] = {
   id: neonPath, filename: neonPath, loaded: true,
-  exports: { neon: () => (...args) => makeSql()(...args) },
+  exports: { neon: () => {
+    const sql = (...args) => makeSql()(...args);
+    // As the driver's: the statements, then all their answers at once.
+    sql.transaction = (queries, opts) => {
+      statements.push({ text: 'TRANSACTION', values: [opts && opts.isolationLevel] });
+      return Promise.all(queries);
+    };
+    return sql;
+  } },
 };
 
 // ── The stubbed model, for the question endpoint ─────────────────────────
@@ -174,10 +190,23 @@ const scopedToCaller = s => /company_code/.test(s.text) && /user_id/.test(s.text
 // ── 1. The endpoint: who may ask, and how ─────────────────────────────────
 console.log('\n══════════ the endpoint: who may ask ══════════');
 {
-  const post = await call(handler, { method: 'POST' });
-  assert('anything but GET and DELETE is refused', post.statusCode === 405, String(post.statusCode));
+  // Pins (PLAN-share §8.1) made POST one of the endpoint's methods; every
+  // other method is still refused, before any sign-in is read.
+  for (const m of ['PUT', 'PATCH']) {
+    const r = await call(handler, { method: m, db: { pinOpenable: true } });
+    assert(`anything but GET, POST and DELETE is refused (${m})`, r.statusCode === 405 && !statements.length, String(r.statusCode));
+  }
+  // POST is the pin and unpin only: the catalog and the neuron map stay GET
+  // reads, even with a pin body beside them.
+  for (const q of [{ catalog: '1' }, { pulse: '1' }]) {
+    const r = await call(handler, { method: 'POST', query: q, body: { action: 'pin', id: 5 }, db: { pinOpenable: true } });
+    assert(`  a POST of a read (?${Object.keys(q)[0]}) is refused too, before anything is read`, r.statusCode === 405 && !statements.length,
+      String(r.statusCode));
+  }
   const opt = await call(handler, { method: 'OPTIONS' });
   assert('  while a preflight is answered', opt.statusCode === 200);
+  assert('  and the preflight allows exactly GET, POST and DELETE',
+    opt.headers['Access-Control-Allow-Methods'] === 'GET, POST, DELETE, OPTIONS', opt.headers['Access-Control-Allow-Methods']);
   const anon = await call(handler, { token: null });
   assert('no token is 401', anon.statusCode === 401, String(anon.statusCode));
   const forged = await call(handler, { token: jwt.sign({ userId: USER_ID, companyCode: COMPANY }, 'not-the-secret') });
@@ -213,6 +242,21 @@ console.log('\n══════════ the list of conversations ══�
   assert('  newest first, and bounded',
     st[0] && /ORDER BY t\.updated_at DESC/.test(st[0].text) && st[0].values.includes(handler.LIST_LIMIT));
   assert('titleOf names an empty conversation rather than showing nothing', handler.titleOf('   ') === 'New conversation');
+  assert('every conversation says whether it is pinned, always as a boolean (a row from before pins: false)',
+    t.length === 2 && t.every(x => x.pinned === false), JSON.stringify(t));
+  assert('  and the fields an older page reads are exactly as they were',
+    t.every(x => Object.keys(x).sort().join() === 'id,pinned,questions,title,updatedAt'), JSON.stringify(t[0]));
+  assert('  the pinned ones are read in the same statement, the caller\'s own marks only, bounded by the pin limit',
+    st[0] && /mathis_thread_marks k/.test(st[0].text) && /k\.user_id/.test(st[0].text) && /k\.company_code/.test(st[0].text)
+      && /pinned_at IS NOT NULL/.test(st[0].text) && st[0].values.includes(handler.PIN_LIMIT)
+      && /OR p\.id IS NOT NULL/.test(st[0].text), st[0] && st[0].text);
+  const pinnedRows = await call(handler, { db: { threads: [
+    { id: '12', updated_at: '2026-12-10T15:00:00Z', first_question: 'Newer', questions: '1', pinned: false },
+    { id: '3', updated_at: '2026-10-01T15:00:00Z', first_question: 'Older, pinned', questions: '2', pinned: true },
+  ] } });
+  const pt = (pinnedRows.body && pinnedRows.body.threads) || [];
+  assert('a pinned row is pinned: true, in the order the statement gave (today\'s: newest first)',
+    pt.map(x => x.id + ':' + x.pinned).join() === '12:false,3:true', JSON.stringify(pt));
 
   const broken = await call(handler, { db: { fail: /FROM mathis_threads t/ } });
   assert('a list that cannot be read is an error, never an empty list',
@@ -281,6 +325,68 @@ console.log('\n══════════ deleting one ═══════
     statements.filter(s => /DELETE/.test(s.text)).every(s => /DELETE FROM mathis_threads/.test(s.text)));
   const broken = await call(handler, { method: 'DELETE', query: { id: '12' }, db: { fail: /DELETE FROM mathis_threads/ } });
   assert('a delete that fails says so rather than reporting success', broken.statusCode === 503);
+}
+
+// ── 4b. Pinning one ───────────────────────────────────────────────────────
+console.log('\n══════════ pinning one ══════════');
+{
+  const NOT_AVAILABLE = JSON.stringify({ error: 'This conversation isn\'t available.' });
+  assert('the one "not available" answer is the plan\'s sentence', handler.NOT_AVAILABLE === 'This conversation isn\'t available.');
+  assert('the limit is 20, and its refusal the plan\'s sentence',
+    handler.PIN_LIMIT === 20 && handler.PIN_FULL === 'You can pin up to 20 conversations. Unpin one first.', handler.PIN_FULL);
+
+  const ok = await call(handler, { method: 'POST', body: { action: 'pin', id: 12 }, db: { pinOpenable: true } });
+  assert('pinning one of the caller\'s own: 200 { ok, id, pinned: true }',
+    ok.statusCode === 200 && JSON.stringify(ok.body) === JSON.stringify({ ok: true, id: 12, pinned: true }), JSON.stringify(ok.body));
+  const tx = statements.findIndex(s => s.text === 'TRANSACTION');
+  const lock = statements.findIndex(s => /pg_advisory_xact_lock/.test(s.text));
+  const put = statements.find(s => /INSERT INTO mathis_thread_marks/.test(s.text));
+  // The stub records a transaction after the statements handed to it (they
+  // are built first): the lock, then the pin, then the transaction itself.
+  assert('  in one READ COMMITTED transaction, behind a lock on this person\'s pins',
+    tx >= 0 && statements[tx].values[0] === 'ReadCommitted' && lock === tx - 2 && statements.indexOf(put) === tx - 1
+      && statements[lock].values.some(v => v === `mathis-pins:${COMPANY}:${USER_ID}`), JSON.stringify(statements.map(s => s.text.slice(0, 40))));
+  assert('  the pin itself checks the conversation is the caller\'s own, from this page, in the same statement',
+    put && scopedToCaller(put) && /division = 'all'/.test(put.text) && /FROM mathis_threads\s+WHERE id = \?/.test(put.text) && put.values.includes(12));
+  assert('  counts only the caller\'s other pins they can open, against the limit',
+    put && /k\.thread_id <> \?/.test(put.text) && /o\.user_id = \?/.test(put.text) && /n\.pins < \?/.test(put.text) && put.values.includes(handler.PIN_LIMIT));
+  assert('  and pinning one already pinned keeps it (ON CONFLICT keeps the first pinned time)',
+    put && /ON CONFLICT \(user_id, thread_id\)\s+DO UPDATE SET pinned_at = COALESCE\(mathis_thread_marks\.pinned_at/.test(put.text));
+  const asStr = await call(handler, { method: 'POST', body: JSON.stringify({ action: 'pin', id: '12' }), db: { pinOpenable: true } });
+  assert('  a body sent as text, with the id as digits, is the same pin', asStr.statusCode === 200 && asStr.body.id === 12);
+
+  const full = await call(handler, { method: 'POST', body: { action: 'pin', id: 12 }, db: { pinOpenable: true, pinsFull: true } });
+  assert('the 21st pin is refused with the plan\'s sentence (409)',
+    full.statusCode === 409 && JSON.stringify(full.body) === JSON.stringify({ error: 'You can pin up to 20 conversations. Unpin one first.' }), JSON.stringify(full.body));
+
+  const offOk = await call(handler, { method: 'POST', body: { action: 'unpin', id: 12 }, db: { pinOpenable: true } });
+  const off = statements.find(s => /UPDATE mathis_thread_marks/.test(s.text));
+  assert('unpinning: 200 { ok, id, pinned: false }', offOk.statusCode === 200 && JSON.stringify(offOk.body) === JSON.stringify({ ok: true, id: 12, pinned: false }));
+  assert('  clears the pin in one statement that checks the conversation is the caller\'s own, and deletes nothing',
+    off && scopedToCaller(off) && /division = 'all'/.test(off.text) && /SET pinned_at = NULL/.test(off.text) && !statements.some(s => /DELETE/.test(s.text)));
+
+  const bodies = new Set();
+  for (const action of ['pin', 'unpin']) {
+    const r = await call(handler, { method: 'POST', body: { action, id: 13 }, db: { pinOpenable: false } });
+    bodies.add(JSON.stringify(r.body));
+    assert(`${action} on a conversation the caller cannot open: 404, the one body`, r.statusCode === 404 && JSON.stringify(r.body) === NOT_AVAILABLE, JSON.stringify(r.body));
+  }
+  assert('  byte for byte the same for both', bodies.size === 1);
+
+  for (const [label, body] of [['no action', { id: 12 }], ['an unknown action', { action: 'share', id: 12 }], ['a body that is not JSON', '{pin'], ['a list', [1]]]) {
+    const r = await call(handler, { method: 'POST', body, db: { pinOpenable: true } });
+    assert(`${label} is 400, and nothing is read or written`, r.statusCode === 400 && !threadStatements().length && !statements.some(s => /mathis_thread_marks/.test(s.text)), JSON.stringify(r.body));
+  }
+  for (const id of [undefined, null, 0, -1, 1.5, '1 OR 1=1', '12abc', true, [12]]) {
+    const r = await call(handler, { method: 'POST', body: { action: 'pin', id }, db: { pinOpenable: true } });
+    assert(`an id of ${JSON.stringify(id)} is 400`, r.statusCode === 400 && !statements.some(s => /mathis_thread_marks/.test(s.text)), JSON.stringify(r.body));
+  }
+  const anon = await call(handler, { method: 'POST', body: { action: 'pin', id: 12 }, token: null });
+  assert('a pin with no sign-in is 401', anon.statusCode === 401);
+  const broken = await call(handler, { method: 'POST', body: { action: 'pin', id: 12 }, db: { pinOpenable: true, fail: /mathis_thread_marks/ } });
+  assert('a pin that could not be written says so (503), never that it was', broken.statusCode === 503 && !(broken.body && broken.body.ok), JSON.stringify(broken.body));
+  const broken2 = await call(handler, { method: 'POST', body: { action: 'unpin', id: 12 }, db: { pinOpenable: true, fail: /mathis_thread_marks/ } });
+  assert('  and so does an unpin', broken2.statusCode === 503 && !(broken2.body && broken2.body.ok));
 }
 
 // ── 5. What this login can read ───────────────────────────────────────────
@@ -878,10 +984,13 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // planPause, planContinue, planRereadSheet, planSheetRecord,
   // planSheetPreview), which "Read every sheet", the progress poll, Pause,
   // Continue, "Read again", the previews and "View what was read" need; m8
-  // is still cached under its old URL.
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them and the scope row in it, by its own URL (v=m9)',
-    /<script src="mathis\.js\?v=m9" defer><\/script>/.test(pageHtml)
-      && !/mathis\.js\?v=m8/.test(pageHtml)
+  // is still cached under its old URL. m10: change cards (the console claims
+  // 'action', sends a turn id and its day, and draws the cards); m9 is still
+  // cached under its old URL and claims nothing.
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards and the scope row in it, by its own URL (v=m10)',
+    /<script src="mathis\.js\?v=m10" defer><\/script>/.test(pageHtml)
+      && !/mathis\.js\?v=m[0-9]"/.test(pageHtml)
+      && /renders: rendersNow\(\)/.test(widget) && /function confirmCard/.test(widget)
       && /library: \{/.test(widget) && /setFocus: function/.test(widget)
       && /folderCreate: function/.test(widget) && /move: function/.test(widget)
       && /folderClearCheck: function/.test(widget) && /folderClear: function/.test(widget)
@@ -1056,6 +1165,7 @@ if (!JSDOM) {
           if (!m) return reply(404, { error: 'unexpected ' + url });
           const qs = new URLSearchParams((m[1] || '').slice(1));
           if (qs.get('catalog')) return opts.catalog === null ? reply(503, { error: 'down' }) : reply(200, opts.catalog || CATALOG);
+          if (method === 'POST') return opts.post ? opts.post(body, reply) : reply(405, { error: 'Method not allowed' });
           if (method === 'DELETE') return reply(200, { ok: true, id: Number(qs.get('id')) });
           if (qs.get('id')) {
             const id = Number(qs.get('id'));
@@ -1545,6 +1655,96 @@ if (!JSDOM) {
     await settle();
     const s4 = shownIn(some.doc);
     assert('  and a read that works again clears the warning', !s4.failed && !s4.empty, JSON.stringify(s4));
+  }
+
+  // ── pins in the drawer
+  {
+    const ids = (d, sel) => [...d.querySelectorAll(sel + ' > li')].map(li => Number(li.dataset.id));
+    const shown = (d, id) => { const e = d.getElementById(id); return Boolean(e && !e.hidden); };
+    // An older server: no `pinned` on any conversation. The drawer is as it was.
+    const old = await boot({ threads: THREADS });
+    old.doc.getElementById('openHistory').click();
+    await settle();
+    assert('against a server without pins: no pin buttons, no headings, one list as before',
+      !old.doc.querySelector('.t-pin') && !shown(old.doc, 'threadsPinnedHead') && !shown(old.doc, 'threadsHead')
+        && !shown(old.doc, 'threadsPinned') && ids(old.doc, '#threads').join() === '41,42', ids(old.doc, '#threads').join());
+
+    // The server's order is newest first; 52 is an older pinned one at the end.
+    const PINS = [
+      { id: 50, title: 'Newest, not pinned', questions: 1, updatedAt: '2026-12-03T10:00:00Z', pinned: false },
+      { id: 51, title: HOSTILE, questions: 1, updatedAt: '2026-12-02T10:00:00Z', pinned: true },
+      { id: 53, title: 'Middle, not pinned', questions: 1, updatedAt: '2026-12-01T10:00:00Z', pinned: false },
+      { id: 52, title: 'Old pinned', questions: 1, updatedAt: '2026-10-01T10:00:00Z', pinned: true },
+    ];
+    let answer = null;
+    const posts = [];
+    const pp = await boot({ threads: PINS.map(t => Object.assign({}, t)), post: (body, reply) => {
+      posts.push(body);
+      return answer ? answer(body, reply) : reply(200, { ok: true, id: body.id, pinned: body.action === 'pin' });
+    } });
+    const d = pp.doc;
+    d.getElementById('openHistory').click();
+    await settle();
+    const text = sel => (d.querySelector(sel) || {}).textContent;
+    assert('the drawer is headed "Conversations"', /^\s*Conversations\s*$/.test(text('#drawer .drawer-head span') || '')
+      && d.getElementById('drawer').getAttribute('aria-label') === 'Conversations');
+    assert('with pins: a Pinned section on top, then Yours, each in the server\'s order',
+      shown(d, 'threadsPinnedHead') && text('#threadsPinnedHead') === 'Pinned'
+        && shown(d, 'threadsHead') && text('#threadsHead') === 'Yours'
+        && ids(d, '#threadsPinned').join() === '51,52' && ids(d, '#threads').join() === '50,53'
+        && (d.getElementById('threadsPinnedHead').compareDocumentPosition(d.getElementById('threads')) & 4),
+      ids(d, '#threadsPinned').join() + ' / ' + ids(d, '#threads').join());
+    const pinOf = id => d.querySelector('#threadLists li[data-id="' + id + '"] .t-pin');
+    assert('  every row has a pin button; pressed (and filled) on the pinned ones only',
+      [50, 51, 52, 53].every(id => pinOf(id)) && [51, 52].every(id => pinOf(id).getAttribute('aria-pressed') === 'true' && pinOf(id).classList.contains('on'))
+        && [50, 53].every(id => pinOf(id).getAttribute('aria-pressed') === 'false' && !pinOf(id).classList.contains('on')));
+    assert('  a pinned title is text, never markup', text('#threadsPinned li[data-id="51"] .t-open') === HOSTILE
+      && !d.querySelector('#threadLists img') && !pp.win.__pwned);
+    assert('  the page\'s own list is untouched by the sections (still the server\'s order)',
+      pp.win.eval('threads').map(t => t.id).join() === '50,51,53,52');
+
+    if (!pinOf(53)) {
+      assert('the drawer has pin buttons to press', false);
+    } else {
+    pinOf(53).focus();
+    pinOf(53).click();
+    await settle();
+    assert('pressing a pin sends { action: "pin", id } with the sign-in',
+      posts.length === 1 && JSON.stringify(posts[0]) === JSON.stringify({ action: 'pin', id: 53 })
+        && pp.calls.some(c => c.method === 'POST' && c.url === '/api/ai/mathis-module' && c.auth === 'Bearer test-token'), JSON.stringify(posts));
+    assert('  and its row moves into Pinned, in the server\'s order', ids(d, '#threadsPinned').join() === '51,53,52' && ids(d, '#threads').join() === '50',
+      ids(d, '#threadsPinned').join() + ' / ' + ids(d, '#threads').join());
+    assert('  the focus stays on that conversation\'s pin, now pressed',
+      d.activeElement === pinOf(53) && pinOf(53).getAttribute('aria-pressed') === 'true', d.activeElement && d.activeElement.outerHTML.slice(0, 80));
+    pinOf(51).click();
+    await settle();
+    assert('pressing a pinned one unpins it and it goes back to Yours',
+      JSON.stringify(posts[1]) === JSON.stringify({ action: 'unpin', id: 51 }) && ids(d, '#threadsPinned').join() === '53,52' && ids(d, '#threads').join() === '50,51');
+
+    answer = (body, reply) => reply(409, { error: 'You can pin up to 20 conversations. Unpin one first.' });
+    pinOf(50).click();
+    await settle();
+    const note = d.getElementById('threadsNote');
+    assert('the 21st pin: the server\'s sentence shows above the lists, and the row stays where it was',
+      !note.hidden && note.textContent === 'You can pin up to 20 conversations. Unpin one first.' && note.getAttribute('role') === 'status'
+        && ids(d, '#threads').join() === '50,51' && pinOf(50).getAttribute('aria-pressed') === 'false', note.textContent);
+    answer = (body, reply) => reply(404, { error: 'This conversation isn\'t available.' });
+    const reads = () => pp.calls.filter(c => c.method === 'GET' && c.url === '/api/ai/mathis-module').length;
+    const before = reads();
+    pinOf(50).click();
+    await settle();
+    assert('one no longer there: "This conversation isn\'t available.", and the list is read again',
+      note.textContent === 'This conversation isn\'t available.' && reads() === before + 1, note.textContent);
+    answer = null;
+    pinOf(50).click();
+    await settle();
+    assert('  a pin that works clears the line', note.hidden && ids(d, '#threadsPinned').join().split(',').includes('50'));
+
+    // All unpinned: no headings, one list again (with its pin buttons).
+    for (const id of ids(d, '#threadsPinned')) { pinOf(id).click(); await settle(); }
+    assert('with nothing pinned the headings go, and every row is under one list',
+      !shown(d, 'threadsPinnedHead') && !shown(d, 'threadsHead') && !shown(d, 'threadsPinned') && ids(d, '#threads').length === 4 && d.querySelectorAll('.t-pin').length === 4);
+    }
   }
 
   // ── logins with less

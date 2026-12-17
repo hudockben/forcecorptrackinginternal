@@ -36,6 +36,77 @@ async function syncOrders(sql, companyCode, division, rowIds, deletedIds) {
 
 const namesPO = v => String(v == null ? '' : v).trim() !== '';
 
+// ── Deleted stays deleted ──────────────────────────────────────────────────
+// A cost row removed with its purchase order or delivery — or deleted here
+// while it named one — is tombstoned (record_tombstones, kind daily_row,
+// scope its division: "Deleted stays deleted" in api/lib/po-sync.js). A job
+// page replays its own queued writes for a week, and a tab opened before the
+// delete still holds the row: either would otherwise put it back, the job
+// charged for a delivery its order no longer has. Answered 409 { removed },
+// which every job page build answers by dropping the row.
+
+/** The tombstones standing among `ids` in this division: Map id → row. */
+async function rowTombstones(sql, companyCode, division, ids) {
+  const want = [...new Set((ids || []).map(String).filter(Boolean))];
+  if (!want.length) return new Map();
+  try {
+    const found = await sql`
+      SELECT record_id, po_number, deleted_by, deleted_at FROM record_tombstones
+      WHERE company_code = ${companyCode} AND kind = 'daily_row' AND scope = ${division}
+        AND record_id = ANY(${want})
+    `;
+    return new Map((Array.isArray(found) ? found : []).map(t => [String(t.record_id), t]));
+  } catch (err) {
+    if (tombTableMissing(err)) return new Map();
+    throw err;
+  }
+}
+
+/**
+ * Delete, again, every row of `ids` in this division whose tombstone stands:
+ * run straight after a write, it closes the moment between the check above and
+ * a delete with its order committing. Never a payroll row. Answers the ids it
+ * removed; never fails the write it follows.
+ */
+async function sweepRemoved(sql, companyCode, division, ids) {
+  const want = [...new Set((ids || []).map(String).filter(id => id && !isInjectedRowId(id)))];
+  if (!want.length) return new Set();
+  try {
+    const gone = await sql`
+      DELETE FROM daily_tracking d
+      WHERE  d.company_code = ${companyCode} AND d.division = ${division} AND d.row_id = ANY(${want})
+        AND  d.timesheet_entry_id IS NULL
+        AND  EXISTS (SELECT 1 FROM record_tombstones t
+                     WHERE t.company_code = d.company_code AND t.kind = 'daily_row'
+                       AND t.scope = d.division AND t.record_id = d.row_id)
+      RETURNING d.row_id
+    `;
+    return new Set((Array.isArray(gone) ? gone : []).map(r => String(r.row_id)));
+  } catch (err) {
+    if (!tombTableMissing(err)) console.error('[daily-rows] could not sweep removed cost rows:', err.message);
+    return new Set();
+  }
+}
+
+/** The 409 a write of a tombstoned row gets. */
+function removedAnswer(res, t) {
+  const num = t && t.po_number ? String(t.po_number).trim() : '';
+  return res.status(409).json({
+    error: num ? `This cost row was removed with ${num}` : 'This cost row was removed',
+    removed: true,
+    // Removed with its purchase order or delivery, not by a payroll
+    // un-approve (whose 409 also says removed): the job pages show `error`
+    // for this one, and their payroll wording for that one.
+    removedWith: 'po',
+  });
+}
+
+/** Missing tombstone tables (a schema not applied yet): the delete as it always was. */
+function tombTableMissing(err) {
+  const msg = String((err && err.message) || '');
+  return Boolean(err) && (err.code === '42P01' || /relation "record_tombstone/i.test(msg));
+}
+
 // The start of a job record's key, its id to follow, for a division that
 // keeps job records; null for one that keeps none. A bulk delete by code
 // leaves an archived job's rows (tracker.html's archive): the job is off the
@@ -401,18 +472,33 @@ module.exports = async (req, res) => {
       // Payroll owns injected rows — see isInjectedRowId. Skip rather than
       // reject so a legitimate batch (CSV import, offline WAL replay) still
       // lands the rows it is allowed to write.
-      const clean   = await renameRecords(sql, companyCode, division,
+      const named   = await renameRecords(sql, companyCode, division,
         toInsert.filter(r => r && !isInjectedRowId(r.id)), 'equipment', String(projectId));
-      const skipped = toInsert.length - clean.length;
-      if (skipped) {
-        console.warn(`[daily-rows] refused ${skipped} payroll-injected row(s) on POST — approve/un-approve owns these`);
+      const injected = toInsert.length - named.length;
+      if (injected) {
+        console.warn(`[daily-rows] refused ${injected} payroll-injected row(s) on POST — approve/un-approve owns these`);
+      }
+      // ...nor a cost row removed with its purchase order or delivery: skipped
+      // the same way, so the rest of a replayed batch still lands.
+      const tombs = await rowTombstones(sql, companyCode, division, named.map(r => r && r.id));
+      const clean = named.filter(r => !(r && r.id != null && tombs.has(String(r.id))));
+      const removedIds = named.filter(r => r && r.id != null && tombs.has(String(r.id))).map(r => String(r.id));
+      if (removedIds.length) {
+        console.warn(`[daily-rows] skipped ${removedIds.length} cost row(s) removed with their purchase order on POST`);
       }
       if (clean.length) await insertRows(sql, projectId, companyCode, division, clean);
+      // A row deleted with its order between the check above and the insert
+      // is deleted again (sweepTombstonedRows), and counted as skipped.
+      const swept = clean.length ? await sweepRemoved(sql, companyCode, division, clean.map(r => String(r.id))) : new Set();
+      const landed = swept.size ? clean.filter(r => !swept.has(String(r.id))) : clean;
+      swept.forEach(id => removedIds.push(id));
+      const skipped = toInsert.length - landed.length;
       // An imported or copied row that names one of its job's orders is a
       // delivery on it from the moment it lands.
       const po = await syncOrders(sql, companyCode, division,
-        clean.filter(r => namesPO(r.po_num)).map(r => String(r.id)));
-      return res.json({ ok: true, inserted: clean.length, skipped, ...(po ? { po } : {}) });
+        landed.filter(r => namesPO(r.po_num)).map(r => String(r.id)));
+      return res.json({ ok: true, inserted: landed.length, skipped,
+        ...(removedIds.length ? { removedIds } : {}), ...(po ? { po } : {}) });
     }
 
     // ── PUT — upsert a single row (insert if missing, update if exists) ──────
@@ -466,6 +552,13 @@ module.exports = async (req, res) => {
           error: 'This row was removed when its timesheet entry was un-approved in payroll, so it can no longer be edited here.',
           removed: true,
         });
+      }
+
+      // Nor a cost row removed with its purchase order or delivery since this
+      // tab read it (see "Deleted stays deleted" above): 409, the row dropped.
+      if (!existingDt) {
+        const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
+        if (t) return removedAnswer(res, t);
       }
 
       // Nor is a row added here for a job with no record, by a page that is
@@ -543,6 +636,17 @@ module.exports = async (req, res) => {
             AND division = ${division}
         `;
       }
+      // A delete with its order landing between the check above and this
+      // write: the row is deleted again, and the tab told it is gone. Only a
+      // row that can be one of an order's: new here, or naming a PO, or a
+      // material row.
+      if (!existingDt || namesPO(existingDt.po_num) || namesPO(row.po_num) || row.field_type === 'Material') {
+        const swept = await sweepRemoved(sql, companyCode, division, [String(id)]);
+        if (swept.has(String(id))) {
+          const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
+          return removedAnswer(res, t || null);
+        }
+      }
       // A row that named an order before this write, or does now, may have
       // moved, changed or stopped being a delivery. A row that never named one
       // cannot be on an order as a Daily Tracking line, and a row a line raised
@@ -583,10 +687,39 @@ module.exports = async (req, res) => {
             timesheet_entry_id: String(existingDt.timesheet_entry_id),
           });
         }
-        await sql`
-          DELETE FROM daily_tracking
-          WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
-        `;
+        // A row that named a purchase order is tombstoned in the statement
+        // that deletes it: it was a delivery on that order (raised by it, or
+        // recorded from Daily Tracking), and a write of it still queued in
+        // another tab must not put it back on the job and the order.
+        let deleted = false;
+        try {
+          await sql`
+            WITH d AS (
+              DELETE FROM daily_tracking
+              WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
+              RETURNING row_id, division, po_num, to_jsonb(daily_tracking.*) AS snap
+            ), t AS (
+              INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, reason,
+                                             po_number, snapshot, deleted_by, via)
+              SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, 'deleted',
+                     d.po_num, d.snap, ${payload.username || null}::text, 'daily-delete'
+              FROM d
+              WHERE COALESCE(TRIM(d.po_num), '') <> ''
+              ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+              RETURNING record_tombstones.record_id
+            )
+            SELECT row_id FROM d
+          `;
+          deleted = true;
+        } catch (err) {
+          if (!tombTableMissing(err)) throw err;
+        }
+        if (!deleted) {
+          await sql`
+            DELETE FROM daily_tracking
+            WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
+          `;
+        }
         // The order it was a delivery on loses it: a Daily Tracking line goes,
         // a line raised on the order is detached (its delivery still happened).
         const po = await syncOrders(sql, companyCode, division, [], [String(id)]);

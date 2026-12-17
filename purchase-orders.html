@@ -547,9 +547,23 @@ const API_BASE = '/api';
 if (!fctToken || !fctUser) {
   window.location.replace('index.html');
 }
+// What this page was opened to show: ?po=<order id>&division=<the list it is
+// stored in> — the "Open in Purchase Orders" link on a Mathis change card.
+const _openAsked = (() => {
+  try {
+    const q = new URLSearchParams(location.search);
+    const po = String(q.get('po') || '').trim();
+    return po ? { po: po.slice(0, 200), division: String(q.get('division') || '').trim().slice(0, 40) } : null;
+  } catch { return null; }
+})();
 // Arrived through the division selector for this system, same guard the other
-// division pages apply.
-if (fctDivision !== DIVISION) {
+// division pages apply — or by a link to one of its orders, from a login that
+// holds this system, whichever division the selector chose last (the console
+// is often opened from Turf). That arrival writes nothing: fct_division stays
+// what the user's other tabs were opened under, and they reload into it.
+const _poSystemHeld = Boolean(fctUser && (fctUser.isPlatformAdmin ||
+  (Array.isArray(fctUser.allowedDivisions) && fctUser.allowedDivisions.includes(DIVISION))));
+if (fctDivision !== DIVISION && !(_openAsked && _poSystemHeld)) {
   window.location.replace('divisions.html');
 }
 
@@ -1054,6 +1068,21 @@ const lineDocCounts = Object.create(null);
 // treating it as one numbers new orders from PO-0001 straight into a division
 // that already has a PO-0001.
 let loadedLists   = new Set();
+// divKey → the PO numbers that division must not hand out again: its deleted
+// and moved-out orders', and the ones its Daily Tracking rows carry (the
+// server's retiredNumbers). A row still naming PO-0043 on a job would be taken
+// by a new order given that number. Read with the lists at load, and again
+// every five minutes (refreshRetired); a division not read yet numbers off its
+// list alone, as before.
+const _retiredByDiv = Object.create(null);
+// divKey → a number every number up to which is taken (the server's
+// retiredThrough: a run of retired numbers longer than one read). Numbering
+// starts past it.
+const _retiredThroughByDiv = Object.create(null);
+// The poll (and the retired numbers), for what wants the lists re-read now
+// rather than at the next tick: a save answered "deleted" or "moved", a change
+// made from a Mathis card in another tab.
+let _pollNow = null;
 let expanded      = new Set();
 let page          = 0;
 const PER_PAGE    = 12;
@@ -1143,7 +1172,18 @@ function nextPONumber(divKey, excludeId) {
   const nums = purchaseOrders
     .filter(po => po._division === divKey && po.id !== excludeId)
     .map(po => { const m = (po.po_number || '').match(/^PO-(\d+)$/); return m ? parseInt(m[1], 10) : 0; });
-  const next = nums.length ? Math.max.apply(null, nums) + 1 : 1;
+  // ...skipping every number the division has retired: a deleted order's, or
+  // one its job rows still carry. Skipped, not jumped past: one mistyped
+  // number on a job row (PO-00430) must not move all later numbering.
+  const retired = new Set(((typeof _retiredByDiv !== 'undefined' && _retiredByDiv[divKey]) || []).map(n => {
+    const m = String(n == null ? '' : n).trim().match(/^PO-(\d+)$/i);
+    return m ? parseInt(m[1], 10) : 0;
+  }));
+  // A run of retired numbers longer than the server reads at once comes as
+  // the number it runs through: start past it.
+  const through = (typeof _retiredThroughByDiv !== 'undefined' && Number(_retiredThroughByDiv[divKey])) || 0;
+  let next = Math.max(nums.length ? Math.max.apply(null, nums) : 0, through) + 1;
+  while (retired.has(next)) next++;
   return 'PO-' + String(next).padStart(4, '0');
 }
 
@@ -1213,8 +1253,12 @@ function listKeys() {
 async function loadPurchaseOrders() {
   const results = await Promise.all(listKeys().map(async key => {
     try {
-      const data = await api('GET', '/purchase-orders?division=' + encodeURIComponent(key));
+      const data = await api('GET', '/purchase-orders?division=' + encodeURIComponent(key) + '&retired=1');
       const list = Array.isArray(data.purchaseOrders) ? data.purchaseOrders : [];
+      if (Array.isArray(data.retiredNumbers)) {
+        _retiredByDiv[key] = data.retiredNumbers;
+        _retiredThroughByDiv[key] = Number(data.retiredThrough) || 0;
+      }
       // _division is where the order is STORED, which is what makes it visible
       // in that division's own tab. It is stripped before every save so it
       // never reaches the blob the division tabs round-trip.
@@ -1237,6 +1281,36 @@ async function loadPurchaseOrders() {
     }
   }));
   purchaseOrders = [].concat.apply([], results);
+}
+
+/** The highest PO-#### on a division's list as this page holds it (0 for none). */
+function _listHighest(divKey) {
+  let max = 0;
+  purchaseOrders.forEach(po => {
+    if (po._division !== divKey) return;
+    const m = (po.po_number || '').match(/^PO-(\d+)$/);
+    if (m && parseInt(m[1], 10) > max) max = parseInt(m[1], 10);
+  });
+  return max;
+}
+
+/**
+ * The numbers each loaded division has retired, read again (_retiredByDiv).
+ * Advisory. The server answers only those above a list's highest number (the
+ * ones nextPONumber can reach); this page's copy of the list can be a poll
+ * behind the server's, so it says where its own ends.
+ */
+async function refreshRetired() {
+  if (document.visibilityState === 'hidden') return;
+  await Promise.all([...loadedLists].map(async key => {
+    try {
+      const data = await api('GET', '/purchase-orders?division=' + encodeURIComponent(key) + '&retired=1&above=' + _listHighest(key));
+      if (data && Array.isArray(data.retiredNumbers)) {
+        _retiredByDiv[key] = data.retiredNumbers;
+        _retiredThroughByDiv[key] = Number(data.retiredThrough) || 0;
+      }
+    } catch (_) { /* the numbers read before stand */ }
+  }));
 }
 
 /**
@@ -1667,7 +1741,67 @@ function _savePONow(po) {
   return next;
 }
 
+/**
+ * Orders this page let go of because a save was answered "deleted" or
+ * "moved": the very copies it held, so a save already queued behind that one
+ * (or a keystroke's timer) sends nothing more. A moved order comes back from
+ * the poll as a new copy, in its new division, and saves as any other.
+ */
+const _letGo = new WeakSet();
+/**
+ * Let go of an order somebody deleted, or moved to another division, since
+ * this page read it: off the list and the screen now, with everything still
+ * owed for it, instead of staying there editable — every keystroke another
+ * request and another red toast — until the minute's poll, which waits while
+ * the cursor is in a box. A box in the order itself goes with it.
+ */
+function _letOrderGo(po) {
+  _letGo.add(po);
+  clearTimeout(_saveTimers[po.id]);
+  delete _saveTimers[po.id];
+  delete _deletedLines[po.id];
+  delete _editedLines[po.id];
+  delete _editedFields[po.id];
+  _deferredSaves.delete(po.id);
+  expanded.delete(po.id);
+  // This copy, and any other of the same order in the same list.
+  const gone = p => p === po || (p && p.id === po.id && p._division === po._division);
+  const had = purchaseOrders.filter(gone);
+  had.forEach(p => _letGo.add(p));
+  purchaseOrders = purchaseOrders.filter(p => !gone(p));
+  if (had.length) dropOrderRows(po.id);
+}
+/**
+ * Deliveries of `po` somebody deleted since this page read them, as a save's
+ * answer named them (`dropped.lines`): taken off, with the edits still owed
+ * for them, and the user told the change was not kept.
+ */
+function _dropDeletedLines(po, dropped) {
+  const ids = new Set(dropped.map(l => String(l.lineId)));
+  const day = d => { const m = /^\d{4}-(\d{2})-(\d{2})/.exec(String(d || '')); return m ? Number(m[1]) + '/' + Number(m[2]) : ''; };
+  const said = dropped.map(l => {
+    const line = (po.lines || []).find(x => x && String(x.id) === String(l.lineId));
+    const when = day(l.date || (line && line.date));
+    return 'The ' + (when ? when + ' ' : '') + 'delivery on ' + (po.po_number || l.po_number || 'this order') +
+      ' was deleted' + (l.deletedBy ? ' by ' + l.deletedBy : '');
+  });
+  po.lines = (po.lines || []).filter(x => !(x && ids.has(String(x.id))));
+  const edits = _editedLines[po.id];
+  if (edits) [...edits.keys()].forEach(k => { if (ids.has(lineEditSplit(k).lineId)) edits.delete(k); });
+  if (_deletedLines[po.id]) ids.forEach(id => _deletedLines[po.id].delete(id));
+  toast(said.join('. ') + ' — your change ' + (said.length === 1 ? 'to it ' : 'to them ') + 'was not kept.', 'err');
+  // Redrawn now, unless the cursor is in a box of another order: then once
+  // it leaves, so the typing there is not torn away (a box in this order
+  // goes now — what it shows is gone).
+  const el = document.activeElement;
+  const inIt = el && [...document.querySelectorAll('[data-po-row]')].some(r => r.dataset.poRow === String(po.id) && r.contains(el));
+  if (!isTyping() || inIt) render();
+  else document.addEventListener('focusout', () => setTimeout(() => { if (!isTyping()) render(); }, 0), { once: true });
+}
+
 async function _savePOWrite(po) {
+  // Let go of (deleted or moved meanwhile): nothing more is sent for it.
+  if (_letGo.has(po)) { delete _saveTimers[po.id]; return po; }
   delete _saveTimers[po.id];
   _inflight++;
   showSave('saving', 'Saving…');
@@ -1695,6 +1829,33 @@ async function _savePOWrite(po) {
     }
     clearSentEdits(_editedLines, po.id, sentEdits);
     clearSentEdits(_editedFields, po.id, sentFields);
+
+    // Somebody deleted this order, or moved it to another division, since this
+    // page read it. Nothing was stored — what this save carried is kept on the
+    // server for a restore — so the order is let go here: nothing more is owed
+    // for it, and the lists are read again now, which takes it off this page
+    // (or shows it in the division it went to).
+    if (res && (res.deleted || res.moved)) {
+      const num = po.po_number || res.poNumber || 'This order';
+      toast(res.moved
+        ? num + ' was moved to ' + divLabel(res.division) + '.'
+        : num + ' was deleted' + (res.deletedBy ? ' by ' + res.deletedBy : '') + ' — your change to it was not kept.', 'err');
+      _unsaved.delete(po.id);
+      delete _savedDivision[po.id];
+      _letOrderGo(po);
+      _saveEpoch++;
+      _inflight = Math.max(0, _inflight - 1);
+      if (_inflight === 0) showSave('saved', 'Saved');
+      if (typeof _pollNow === 'function') setTimeout(() => { _pollNow(); }, 0);
+      return po;
+    }
+
+    // Deliveries this save carried that somebody deleted since this copy was
+    // read (`dropped.lines`): not stored, so they come off here — said, not
+    // just gone — with the edits still owed for them.
+    const droppedLines = res && res.dropped && Array.isArray(res.dropped.lines)
+      ? res.dropped.lines.filter(l => l && String(l.orderId) === String(po.id) && l.lineId != null) : [];
+    if (droppedLines.length) _dropDeletedLines(po, droppedLines);
 
     // Fields this page had not changed came back as stored, which is newer than
     // this copy wherever someone else edited the order since it loaded. Not
@@ -5220,13 +5381,63 @@ document.addEventListener('keydown', e => {
   }
 
   setInterval(poll, POLL_MS);
+  // The retired numbers are read again every few minutes, not every tick: the
+  // server reads them off the division's job rows.
+  setInterval(refreshRetired, POLL_MS * 5);
+  _pollNow = () => { refreshRetired(); return poll(); };
   // Coming back to a tab that has been in the background is exactly when the
   // list is most out of date, and waiting out the rest of the interval to find
   // out is the wrong behaviour.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') poll();
   });
+  // A change confirmed from a Mathis card in another tab of this browser says
+  // what it touched on the 'fct-records' channel ({ kind, division, ids }). A
+  // purchase-order one is read now, not at the next tick. The same poll as
+  // the minute's, so it keeps everything this page still owes.
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      const records = new BroadcastChannel('fct-records');
+      records.onmessage = e => {
+        const d = e && e.data;
+        const kind = d && typeof d === 'object' ? String(d.kind || '') : '';
+        if (kind === 'po' || kind.indexOf('po.') === 0) _pollNow();
+      };
+    }
+  } catch (_) { /* no channel: the minute's poll still comes */ }
 })();
+
+/**
+ * Show the order a link asked for (?po=<id>&division=<list>, a Mathis change
+ * card's "Open in Purchase Orders"): its division's orders, on the page of
+ * the list it falls on, its deliveries open, scrolled to the middle of the
+ * screen. An order no list here holds (deleted since, or not this login's to
+ * read) is said, and the list is left as it is.
+ */
+function openAskedOrder(ask) {
+  const po = purchaseOrders.find(p => p && String(p.id) === ask.po && (!ask.division || p._division === ask.division))
+    || purchaseOrders.find(p => p && String(p.id) === ask.po);
+  if (!po) {
+    toast('That order is not on any list you can see here. It may have been deleted since the link was made.', 'err');
+    return;
+  }
+  filters = { division: po._division || '', status: '', job: '', vendor: '' };
+  search = '';
+  ['f-division', 'f-status', 'f-job', 'f-vendor'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = id === 'f-division' ? filters.division : '';
+  });
+  const box = document.getElementById('po-search');
+  if (box) box.value = '';
+  const at = _poNewestFirst(visiblePOs()).findIndex(p => p.id === po.id);
+  page = at >= 0 ? Math.floor(at / PER_PAGE) : 0;
+  expanded.add(po.id);
+  render();
+  loadLineDocCounts(po);
+  const shown = [...document.querySelectorAll('tr.po-head[data-po-row], .po-card[data-po-row]')]
+    .find(r => r.dataset.poRow === String(po.id) && r.getClientRects().length);
+  if (shown) { try { shown.scrollIntoView({ block: 'center' }); } catch (_) { shown.scrollIntoView(); } }
+}
 
 /* ═══════════════════════════════════════════
    BOOT
@@ -5250,6 +5461,8 @@ document.addEventListener('keydown', e => {
     toast('Could not load purchase orders: ' + err.message, 'err');
   }
   render();
+  // Opened to show one order (?po=): that order, opened and scrolled to.
+  if (_openAsked) openAskedOrder(_openAsked);
 
   // Counts feed the paperclip badges, and are slow enough (one request per
   // division) that the table should not wait on them. They arrive a second or

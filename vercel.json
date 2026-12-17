@@ -22,6 +22,16 @@
       "memory": 1024,
       "maxDuration": 30
     },
+    "api/ai/mathis-actions.js": {
+      "includeFiles": "api/**",
+      "memory": 1024,
+      "maxDuration": 60
+    },
+    "api/cron/mathis-actions-sweep.js": {
+      "includeFiles": "api/**",
+      "memory": 1024,
+      "maxDuration": 60
+    },
     "api/ai/mathis-library.js": {
       "includeFiles": "api/**",
       "memory": 1024,
@@ -129,6 +139,10 @@
     {
       "path": "/api/cron/plan-reader",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cron/mathis-actions-sweep",
+      "schedule": "*/15 * * * *"
     }
   ],
   "headers": [

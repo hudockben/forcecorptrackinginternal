@@ -237,6 +237,19 @@ async function authenticate(req) {
 }
 
 /**
+ * The request's own Authorization header, passed on unchecked to a page's
+ * handler run in-process (Mathis's change cards run the Purchase Orders
+ * handler itself). Nothing here trusts it: the handler it is passed to runs
+ * requireAuth on it again, so the account behind it is read afresh and every
+ * check the page's own request meets runs again. It lives here so the only
+ * code that takes a sign-in out of a request header is the code that checks
+ * one.
+ */
+function forwardedAuthorization(req) {
+  return String((req && req.headers && req.headers.authorization) || '');
+}
+
+/**
  * Validates the Bearer JWT, reads the account behind it, and returns the
  * token's identity with the account's CURRENT access laid over it. If either
  * fails, sends the answer and returns null so the caller can `return`.
@@ -571,6 +584,7 @@ module.exports = {
   accessFromRow,
   currentAccess,
   authenticate,
+  forwardedAuthorization,
   PO_SOURCE_DIVISIONS,
   PO_JOB_DIVISIONS,
   PO_GENERAL_DIVISION,

@@ -23,7 +23,7 @@
  */
 
 const crypto = require('crypto');
-const { PO_GENERAL_DIVISION, PO_JOB_DIVISIONS } = require('./auth');
+const { PO_GENERAL_DIVISION, PO_JOB_DIVISIONS, PO_SOURCE_DIVISIONS } = require('./auth');
 const { numeric } = require('./numeric');
 
 // How many times a losing writer re-reads and retries before giving up. Each
@@ -1419,9 +1419,26 @@ function versionText(v) {
  * clock_timestamp() rather than NOW(): NOW() is the transaction's start time,
  * so two writes could in principle stamp the same value and leave a third
  * writer's base indistinguishable from the version before it.
+ *
+ * `marks` ({ companyCode, put, lift } — see withTombstones) are tombstones
+ * written, and lifted, in the SAME statement as the list: there is never a
+ * moment with the order gone from the list and no tombstone saying so, or a
+ * restored order back with its tombstone still standing. A lost
+ * compare-and-set writes neither.
  */
-async function casWritePOBlob(sql, blobKey, list, base) {
+async function casWritePOBlob(sql, blobKey, list, base, marks) {
   const json = JSON.stringify(list);
+  const m = _marksFor(marks);
+  if (m) {
+    try {
+      const rows = await _writeListMarked(sql, blobKey, json, base, m);
+      return rows.length > 0 ? versionText(rows[0].updated_at) : null;
+    } catch (err) {
+      // The tombstone tables not there yet (a schema that did not apply):
+      // the save goes ahead without them, as every save did before them.
+      if (!_tombTableMissing(err)) throw err;
+    }
+  }
   if (base.exists) {
     const updated = await sql`
       UPDATE app_data
@@ -1451,18 +1468,700 @@ async function casWritePOBlob(sql, blobKey, list, base) {
  * when a delete finds nothing to delete). It may be called more than once, so
  * it has to derive everything from the list it is handed. It may be async —
  * reconcileDailyLines reads the job rows for the list it is handed.
+ *
+ * It may also return withTombstones(list, marks) — the new list and the
+ * tombstones that go with it, written in the same statement — or
+ * abort(reason): a REFUSAL. null cannot say that: it reads as "nothing to
+ * write", and upsertPO then went on to delete superseded rows, mirror the
+ * order and write its Daily Tracking rows as if the save had landed. An abort
+ * writes nothing and answers { ok: false, aborted: true, reason }, and the
+ * caller undoes what it wrote before the compare-and-set (see upsertPO).
  */
 async function mutatePOBlob(sql, blobKey, mutate) {
   for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt++) {
     const base = await readPOBlob(sql, blobKey);
-    const next = await mutate(base.list);
+    let next = await mutate(base.list);
     if (next === null) return { ok: true, changed: false, list: base.list };
-    const at = await casWritePOBlob(sql, blobKey, next, base);
+    if (isAbort(next)) {
+      return { ok: false, aborted: true, reason: next.reason, detail: next.detail || null, changed: false, list: base.list };
+    }
+    let marks = null;
+    if (next && next[MARKED]) { marks = next.marks; next = next.list; }
+    const at = await casWritePOBlob(sql, blobKey, next, base, marks);
     if (at !== null) {
       return { ok: true, changed: true, list: next, updatedAt: at || null };
     }
   }
   return { ok: false, changed: false, list: null };
+}
+
+// ── Deleted stays deleted: tombstones ───────────────────────────────────────
+// A delete, or a move to another division, used to last only until the next
+// save from a tab opened before it. The PO page re-sends an order it still
+// holds (and retries a failed save every poll), the job pages re-send their
+// whole list, and the job pages replay a week of their own cost-row writes —
+// so a deleted order, delivery or cost row came back, and a moved order was
+// stored in the old division again with its job charged twice.
+//
+// record_tombstones (neon-schema.sql) remembers what went, keyed by
+// (company, kind, scope, record id):
+//   po        an order, scope = the division whose list it left. A half-landed
+//             move leaves the order in two lists on purpose (removePO), and
+//             deleting the leftover must not touch the live copy.
+//   po_line   a delivery, scope '', id '<orderId>:<lineId>'. Never a Daily
+//             Tracking line ('dr-<row>'): those are re-derived from their rows,
+//             so a tombstone on one would do nothing while its row stands.
+//   daily_row a job cost row, scope = its division.
+//
+// Each is written in the SAME statement as the removal — beside the list's
+// compare-and-set (casWritePOBlob), or on the row DELETE ... RETURNING — and
+// every write that could bring the record back reads it inside its own
+// compare-and-set attempt, after that attempt's read. A save that read the
+// list before the delete and writes after it loses its compare-and-set, since
+// the delete moved the version in the same statement that wrote the
+// tombstone; its retry reads the tombstone. Only an order (or delivery) no
+// stored copy carries can be one that was deleted, so only those are looked
+// up: a save that brings nothing new reads nothing more.
+//
+// A save that brings one back is answered as having landed — 200
+// { deleted: true } or { moved: true, division } — and writes nothing, and
+// what it carried is kept in record_tombstone_rejects for the restore card and
+// the division's change log. A refusal would be worse for the tabs it reaches:
+// the PO page retries a failed save on every poll, with an error each time,
+// and a job page gives up on everything it still owed.
+
+const TOMB_PO = 'po';
+const TOMB_LINE = 'po_line';
+const TOMB_ROW = 'daily_row';
+const TOMB_REASONS = ['deleted', 'moved'];
+const REJECT_PAYLOAD_MAX = 65536;
+
+/** The record id of a delivery's tombstone. */
+function lineTombId(orderId, lineId) {
+  return `${orderId}:${lineId}`;
+}
+const tombKey = (kind, scope, id) => `${kind}\u0000${scope == null ? '' : scope}\u0000${id}`;
+
+const MARKED = Symbol('po-sync tombstones');
+const ABORTED = Symbol('po-sync abort');
+
+/**
+ * What a mutator returns to write `list` and, in the same statement, the
+ * tombstones in `marks`: { companyCode, put: [tombstone, ...], lift: [{ kind,
+ * scope, record_id }, ...] }. `put` ones are written (a later one for the same
+ * record replaces the earlier); `lift` ones removed.
+ */
+function withTombstones(list, marks) {
+  return { [MARKED]: true, list, marks };
+}
+
+/** What a mutator returns to REFUSE: nothing is written. See mutatePOBlob. */
+function abort(reason, detail) {
+  return { [ABORTED]: true, reason: String(reason || 'aborted'), ...(detail ? { detail } : {}) };
+}
+function isAbort(v) {
+  return Boolean(v && typeof v === 'object' && v[ABORTED]);
+}
+
+// The tombstone tables are new. A database the schema has not reached yet
+// answers "relation does not exist": reads then find nothing, and writes go
+// ahead without them, as every save did before — once, in the log.
+let _tombMissingSaid = false;
+function _tombTableMissing(err) {
+  const msg = String((err && err.message) || '');
+  const missing = Boolean(err) && (err.code === '42P01' || /relation "record_tombstone/i.test(msg));
+  if (missing && !_tombMissingSaid) {
+    _tombMissingSaid = true;
+    console.error('[po-sync] record_tombstones is not in this database yet — deletes are not remembered until the schema is applied');
+  }
+  return missing;
+}
+
+function _tombRow(t) {
+  const txt = v => (v == null || v === '' ? null : String(v));
+  return {
+    kind: String(t.kind),
+    scope: t.scope == null ? '' : String(t.scope),
+    record_id: String(t.record_id),
+    division: txt(t.division),
+    parent_id: txt(t.parent_id),
+    reason: TOMB_REASONS.includes(t.reason) ? t.reason : 'deleted',
+    moved_to: txt(t.moved_to),
+    po_number: txt(t.po_number),
+    snapshot: t.snapshot === undefined ? null : t.snapshot,
+    deleted_by: txt(t.deleted_by),
+    via: txt(t.via),
+  };
+}
+
+/** The marks as the statement takes them, or null when there are none. */
+function _marksFor(marks) {
+  if (!marks || !marks.companyCode) return null;
+  const put = new Map();
+  for (const t of (Array.isArray(marks.put) ? marks.put : [])) {
+    if (!t || !t.kind || t.record_id == null || t.record_id === '') continue;
+    const row = _tombRow(t);
+    put.set(tombKey(row.kind, row.scope, row.record_id), row);
+  }
+  const lift = new Map();
+  for (const t of (Array.isArray(marks.lift) ? marks.lift : [])) {
+    if (!t || !t.kind || t.record_id == null || t.record_id === '') continue;
+    const k = tombKey(t.kind, t.scope, t.record_id);
+    // One statement may not both write and remove the same row.
+    if (put.has(k)) continue;
+    lift.set(k, { kind: String(t.kind), scope: t.scope == null ? '' : String(t.scope), record_id: String(t.record_id) });
+  }
+  if (!put.size && !lift.size) return null;
+  return { companyCode: String(marks.companyCode), put: [...put.values()], lift: [...lift.values()] };
+}
+
+/**
+ * The list write with its tombstones, as one statement: the list's write (a
+ * compare-and-set on `base`, or — base null — the plain upsert the full-list
+ * PUT makes under ?force=1), and beside it the tombstones it puts and lifts,
+ * which select FROM the write — so a write that does not land writes none.
+ * Returns the write's rows ([{ key, updated_at }] or []).
+ */
+async function _writeListMarked(sql, blobKey, json, base, m) {
+  const co = m.companyCode;
+  const put = JSON.stringify(m.put);
+  const lift = JSON.stringify(m.lift);
+  if (base === null) {
+    return sql`
+      WITH w AS (
+        INSERT INTO app_data (key, value, updated_at)
+        VALUES (${blobKey}, ${json}::jsonb, NOW())
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+        RETURNING key, updated_at
+      ), l AS (
+        DELETE FROM record_tombstones r
+        USING w, jsonb_to_recordset(${lift}::jsonb) AS y(kind text, scope text, record_id text)
+        WHERE r.company_code = ${co}::text AND r.kind = y.kind AND r.scope = y.scope AND r.record_id = y.record_id
+        RETURNING r.record_id
+      ), t AS (
+        INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, parent_id, reason,
+                                       moved_to, po_number, snapshot, deleted_by, via)
+        SELECT ${co}::text, x.kind, x.scope, x.record_id, x.division, x.parent_id, x.reason,
+               x.moved_to, x.po_number, x.snapshot, x.deleted_by, x.via
+        FROM w, jsonb_to_recordset(${put}::jsonb) AS x(kind text, scope text, record_id text, division text,
+               parent_id text, reason text, moved_to text, po_number text, snapshot jsonb, deleted_by text, via text)
+        ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+          division = EXCLUDED.division, parent_id = EXCLUDED.parent_id, reason = EXCLUDED.reason,
+          moved_to = EXCLUDED.moved_to, po_number = EXCLUDED.po_number, snapshot = EXCLUDED.snapshot,
+          deleted_at = NOW(), deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+        RETURNING record_tombstones.record_id
+      )
+      SELECT key, updated_at, (SELECT COUNT(*) FROM t) AS tombstoned, (SELECT COUNT(*) FROM l) AS lifted FROM w
+    `;
+  }
+  if (base.exists) {
+    return sql`
+      WITH w AS (
+        UPDATE app_data
+        SET    value = ${json}::jsonb, updated_at = clock_timestamp()
+        WHERE  key = ${blobKey} AND updated_at = ${base.updatedAt}::timestamptz
+        RETURNING key, updated_at
+      ), l AS (
+        DELETE FROM record_tombstones r
+        USING w, jsonb_to_recordset(${lift}::jsonb) AS y(kind text, scope text, record_id text)
+        WHERE r.company_code = ${co}::text AND r.kind = y.kind AND r.scope = y.scope AND r.record_id = y.record_id
+        RETURNING r.record_id
+      ), t AS (
+        INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, parent_id, reason,
+                                       moved_to, po_number, snapshot, deleted_by, via)
+        SELECT ${co}::text, x.kind, x.scope, x.record_id, x.division, x.parent_id, x.reason,
+               x.moved_to, x.po_number, x.snapshot, x.deleted_by, x.via
+        FROM w, jsonb_to_recordset(${put}::jsonb) AS x(kind text, scope text, record_id text, division text,
+               parent_id text, reason text, moved_to text, po_number text, snapshot jsonb, deleted_by text, via text)
+        ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+          division = EXCLUDED.division, parent_id = EXCLUDED.parent_id, reason = EXCLUDED.reason,
+          moved_to = EXCLUDED.moved_to, po_number = EXCLUDED.po_number, snapshot = EXCLUDED.snapshot,
+          deleted_at = NOW(), deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+        RETURNING record_tombstones.record_id
+      )
+      SELECT key, updated_at, (SELECT COUNT(*) FROM t) AS tombstoned, (SELECT COUNT(*) FROM l) AS lifted FROM w
+    `;
+  }
+  return sql`
+    WITH w AS (
+      INSERT INTO app_data (key, value, updated_at)
+      VALUES (${blobKey}, ${json}::jsonb, clock_timestamp())
+      ON CONFLICT (key) DO NOTHING
+      RETURNING key, updated_at
+    ), l AS (
+      DELETE FROM record_tombstones r
+      USING w, jsonb_to_recordset(${lift}::jsonb) AS y(kind text, scope text, record_id text)
+      WHERE r.company_code = ${co}::text AND r.kind = y.kind AND r.scope = y.scope AND r.record_id = y.record_id
+      RETURNING r.record_id
+    ), t AS (
+      INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, parent_id, reason,
+                                     moved_to, po_number, snapshot, deleted_by, via)
+      SELECT ${co}::text, x.kind, x.scope, x.record_id, x.division, x.parent_id, x.reason,
+             x.moved_to, x.po_number, x.snapshot, x.deleted_by, x.via
+      FROM w, jsonb_to_recordset(${put}::jsonb) AS x(kind text, scope text, record_id text, division text,
+             parent_id text, reason text, moved_to text, po_number text, snapshot jsonb, deleted_by text, via text)
+      ON CONFLICT (company_code, kind, scope, record_id) DO UPDATE SET
+        division = EXCLUDED.division, parent_id = EXCLUDED.parent_id, reason = EXCLUDED.reason,
+        moved_to = EXCLUDED.moved_to, po_number = EXCLUDED.po_number, snapshot = EXCLUDED.snapshot,
+        deleted_at = NOW(), deleted_by = EXCLUDED.deleted_by, via = EXCLUDED.via
+      RETURNING record_tombstones.record_id
+    )
+    SELECT key, updated_at, (SELECT COUNT(*) FROM t) AS tombstoned, (SELECT COUNT(*) FROM l) AS lifted FROM w
+  `;
+}
+
+/**
+ * The full-list PUT's write of its list: a compare-and-set on `base`
+ * ({ exists, updatedAt } as text), or the plain upsert when `base` is null
+ * (?force=1), with `marks` written in the same statement. Answers the write's
+ * rows, as the PUT's own statements do: [{ updated_at }], or [] when the
+ * compare-and-set lost.
+ */
+async function writePOList(sql, { blobKey, json, base, marks }) {
+  const m = _marksFor(marks);
+  if (!m) return null;
+  try {
+    return await _writeListMarked(sql, blobKey, json, base, m);
+  } catch (err) {
+    if (!_tombTableMissing(err)) throw err;
+    return null;   // the caller writes it the way it always did
+  }
+}
+
+/**
+ * The tombstones standing for `keys` ([{ kind, scope, record_id }]), as a Map
+ * from tombKey to the row. Empty when the table is not there yet.
+ */
+async function readTombstones(sql, companyCode, keys) {
+  const seen = new Map();
+  for (const k of (keys || [])) {
+    if (!k || !k.kind || k.record_id == null || k.record_id === '') continue;
+    const scope = k.scope == null ? '' : String(k.scope);
+    seen.set(tombKey(k.kind, scope, k.record_id), [String(k.kind), scope, String(k.record_id)]);
+  }
+  if (!seen.size) return new Map();
+  const all = [...seen.values()];
+  try {
+    const rows = await sql`
+      SELECT t.kind, t.scope, t.record_id, t.division, t.parent_id, t.reason, t.moved_to,
+             t.po_number, t.deleted_at, t.deleted_by, t.via
+      FROM   record_tombstones t
+      JOIN   unnest(${all.map(a => a[0])}::text[], ${all.map(a => a[1])}::text[], ${all.map(a => a[2])}::text[])
+               AS k(kind, scope, record_id)
+        ON   t.kind = k.kind AND t.scope = k.scope AND t.record_id = k.record_id
+      WHERE  t.company_code = ${companyCode}
+    `;
+    return new Map((Array.isArray(rows) ? rows : []).map(r => [tombKey(r.kind, r.scope, r.record_id), r]));
+  } catch (err) {
+    if (_tombTableMissing(err)) return new Map();
+    throw err;
+  }
+}
+
+/**
+ * The PO numbers a division must not hand out again, as the minters read them
+ * (PO-####): the numbers of its deleted and moved-out orders, and the numbers
+ * its Daily Tracking rows carry (a row naming PO-0043 on its job is recorded on
+ * whichever order carries that number — a new order given it would take the
+ * old one's deliveries). A minter (purchase-orders.html nextPONumber, Mathis's
+ * mintNumber) takes the lowest number above the highest of its list that is
+ * not among these, so one mistyped number on a job row ("PO-00430") is skipped
+ * rather than moving all later numbering past it — and the only numbers it can
+ * reach lie above that highest. So only those are answered: above `above` (the
+ * highest number on the list the caller holds), lowest first, at most
+ * RETIRED_CAP from each source.
+ *
+ * { numbers, through }: `through`, when set, says every number from `above`
+ * up to it is taken — a run longer than one read (job rows carrying thousands
+ * of numbers from before the list, say). A minter starts past it; `numbers`
+ * are then the ones above it. Advisory: a failed read answers what it has.
+ */
+const RETIRED_CAP = 5000;
+async function retiredNumbers(sql, companyCode, division, opts) {
+  const numOf = n => { const m = /^PO-(\d+)$/i.exec(String(n == null ? '' : n).trim()); return m ? Number(m[1]) : null; };
+  let from = Math.max(0, Math.floor(Number(opts && opts.above) || 0));
+  let through = null;
+  // Each round reads the lowest numbers above `from`. A source that filled
+  // its read is only known up to the last number it gave (`top`). A walk
+  // from `from` that stops at or below `top` is answered; one that runs past
+  // it found every number up to `top` taken, and the next round starts there.
+  for (let round = 0; round < 20; round++) {
+    const out = new Map();
+    let top = Infinity;
+    const take = (list, field) => {
+      const got = (Array.isArray(list) ? list : []).map(r => String(r[field] == null ? '' : r[field]).trim())
+        .filter(t => { const v = numOf(t); return v != null && v > from; });
+      got.forEach(t => out.set(t, numOf(t)));
+      if (got.length >= RETIRED_CAP) top = Math.min(top, Math.max(...got.map(numOf)));
+    };
+    try {
+      take(await sql`
+        SELECT n.po_number FROM (
+          SELECT DISTINCT TRIM(po_number) AS po_number FROM record_tombstones
+          WHERE company_code = ${companyCode} AND kind = 'po' AND division = ${division}
+            AND TRIM(po_number) ~* '^PO-[0-9]+$'
+        ) n
+        WHERE SUBSTRING(n.po_number FROM '[0-9]+$')::numeric > ${from}
+        ORDER BY SUBSTRING(n.po_number FROM '[0-9]+$')::numeric, n.po_number
+        LIMIT ${RETIRED_CAP}
+      `, 'po_number');
+    } catch (err) {
+      if (!_tombTableMissing(err)) console.error('[po-sync] could not read retired PO numbers:', err.message);
+    }
+    if (PO_JOB_DIVISIONS.includes(division)) {
+      try {
+        take(await sql`
+          SELECT n.po_num FROM (
+            SELECT DISTINCT TRIM(po_num) AS po_num FROM daily_tracking
+            WHERE company_code = ${companyCode} AND division = ${division}
+              AND TRIM(po_num) ~* '^PO-[0-9]+$'
+          ) n
+          WHERE SUBSTRING(n.po_num FROM '[0-9]+$')::numeric > ${from}
+          ORDER BY SUBSTRING(n.po_num FROM '[0-9]+$')::numeric, n.po_num
+          LIMIT ${RETIRED_CAP}
+        `, 'po_num');
+      } catch (err) {
+        console.error('[po-sync] could not read the PO numbers on job rows:', err.message);
+      }
+    }
+    const taken = new Set(out.values());
+    let next = from + 1;
+    while (taken.has(next)) next++;
+    if (next <= top) {
+      const numbers = [...out].filter(e => e[1] <= top)
+        .sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(e => e[0]);
+      return { numbers, through };
+    }
+    through = top;
+    from = top;
+  }
+  return { numbers: [], through };
+}
+
+/** The highest PO-#### number on a list of orders, as the minters read it (0 for none). */
+function highestPONumber(list) {
+  let max = 0;
+  (Array.isArray(list) ? list : []).forEach(po => {
+    const m = /^PO-(\d+)$/i.exec(String(po && po.po_number != null ? po.po_number : '').trim());
+    if (m && Number(m[1]) > max) max = Number(m[1]);
+  });
+  return max;
+}
+
+/** What a save that would bring back a tombstoned order is answered. */
+function tombstoneAnswer(t) {
+  if (!t) return null;
+  if (t.reason === 'moved' && t.moved_to) {
+    return { moved: true, division: String(t.moved_to), poNumber: t.po_number || null };
+  }
+  return {
+    deleted: true,
+    poNumber: t.po_number || null,
+    deletedBy: t.deleted_by || null,
+    deletedAt: t.deleted_at ? new Date(t.deleted_at).toISOString() : null,
+  };
+}
+
+/**
+ * Where an order lives on outside `division`, or null: another division's list
+ * holding its id, or its mirror row filed under another division. A restore
+ * of a copy deleted here — the cleared leftover of a half-landed move — must
+ * not put it back while it lives on there: it would sit in two lists, with its
+ * deliveries charged on both divisions' jobs (the double charge the moved
+ * marker exists to stop). { division, poNumber }.
+ */
+async function livesElsewhere(sql, companyCode, division, orderId) {
+  const id = String(orderId);
+  const others = PO_SOURCE_DIVISIONS.concat([PO_GENERAL_DIVISION]).filter(d => d !== division);
+  const keys = others.map(d => blobKeyFor(companyCode, d));
+  const hit = await sql`
+    SELECT a.key, o->>'po_number' AS po_number
+    FROM app_data a,
+         jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) o
+    WHERE a.key = ANY(${keys}) AND o->>'id' = ${id}
+    LIMIT 1
+  `;
+  if (hit.length) {
+    const d = others.find(x => blobKeyFor(companyCode, x) === hit[0].key) || '';
+    return { division: d, poNumber: hit[0].po_number || null };
+  }
+  const m = await sql`SELECT division, po_num FROM purchase_orders WHERE company_code = ${companyCode} AND id = ${id}`;
+  const at = m.length ? String(m[0].division || '') : '';
+  if (at && at !== String(division)) return { division: at, poNumber: m[0].po_num || null };
+  return null;
+}
+
+/**
+ * May an order absent from `division`'s list be saved there? Null when it
+ * may; otherwise the answer (tombstoneAnswer) for a save of one somebody
+ * deleted or moved out of it.
+ *
+ *  - its tombstone in this division, unless the save is a deliberate move
+ *    back (`sourceHolds`: `from` names a list still holding the order — the
+ *    move's own statement lifts it);
+ *  - for a move (`prevDivision`) whose source no longer holds it: the source's
+ *    tombstone — a delete there, or a move to somewhere other than here (a
+ *    move TO here is this same move finishing);
+ *  - an order moved before there were tombstones has no marker: when its
+ *    mirror row says it lives in a third division, the save is answered as a
+ *    move there (`mirror`).
+ */
+async function orderGate(sql, { companyCode, division, prevDivision, orderId, sourceHolds, mirror }) {
+  const keys = [{ kind: TOMB_PO, scope: division, record_id: orderId }];
+  const askSource = Boolean(prevDivision) && !sourceHolds;
+  if (askSource) keys.push({ kind: TOMB_PO, scope: prevDivision, record_id: orderId });
+  const found = await readTombstones(sql, companyCode, keys);
+  const here = found.get(tombKey(TOMB_PO, division, orderId)) || null;
+  const there = askSource ? (found.get(tombKey(TOMB_PO, prevDivision, orderId)) || null) : null;
+  // Where the order lives now, by its mirror row — '' when nowhere else.
+  const elsewhere = async () => {
+    try {
+      const m = await sql`
+        SELECT division, po_num FROM purchase_orders WHERE company_code = ${companyCode} AND id = ${orderId}
+      `;
+      const at = m && m.length ? String(m[0].division || '') : '';
+      if (at && at !== String(division) && at !== String(prevDivision || '')) {
+        return { moved: true, division: at, poNumber: m[0].po_num || null };
+      }
+    } catch (err) {
+      console.error('[po-sync] could not read where an order\'s mirror row is:', err.message);
+    }
+    return null;
+  };
+  let answer = null;
+  if (here && !sourceHolds) answer = tombstoneAnswer(here);
+  else if (there && !(there.reason === 'moved' && String(there.moved_to || '') === String(division))) answer = tombstoneAnswer(there);
+  // A copy deleted here that lives on in another division — the leftover of a
+  // half-landed move, cleared — is answered with where it lives.
+  if (answer && answer.deleted && mirror) return (await elsewhere()) || answer;
+  if (answer) return answer;
+  if (mirror && !here && (!prevDivision || !sourceHolds)) return elsewhere();
+  return null;
+}
+
+/**
+ * The deliveries of `lines` that were deleted from order `orderId`: ids of
+ * those no copy in `storedCopies` carries whose tombstone stands. Never a
+ * Daily Tracking line (see above), nor one being restored.
+ */
+async function goneLineIds(sql, companyCode, orderId, lines, storedCopies, restoring) {
+  const copies = (storedCopies || []).filter(Boolean);
+  if (!copies.length) return new Set();
+  const have = new Set();
+  copies.forEach(c => ((Array.isArray(c.lines) ? c.lines : [])).forEach(l => {
+    if (l && l.id != null) have.add(String(l.id));
+  }));
+  const ask = (Array.isArray(lines) ? lines : []).filter(l => l && l.id != null && !isDailyLine(l)
+    && !have.has(String(l.id)) && !(restoring && restoring.has(String(l.id))));
+  if (!ask.length) return new Set();
+  const found = await readTombstones(sql, companyCode,
+    ask.map(l => ({ kind: TOMB_LINE, scope: '', record_id: lineTombId(orderId, l.id) })));
+  const hit = ask.filter(l => found.has(tombKey(TOMB_LINE, '', lineTombId(orderId, l.id))));
+  const out = new Set(hit.map(l => String(l.id)));
+  // Each one's tombstone (who deleted it, when), for the save's answer.
+  out.tombs = new Map(hit.map(l => [String(l.id), found.get(tombKey(TOMB_LINE, '', lineTombId(orderId, l.id)))]));
+  return out;
+}
+
+/**
+ * A delivery a save carried that somebody deleted since that copy was read,
+ * as the save's answer names it (`dropped.lines`, as the whole-list PUT's): so
+ * the page that sent it can say the change was not kept, rather than the
+ * delivery just vanishing from it.
+ */
+function droppedLineOf(po, line, tomb) {
+  return {
+    orderId: String(po.id), lineId: String(line.id), po_number: po.po_number || null,
+    date: line.date || null, deleted: true, deletedBy: (tomb && tomb.deleted_by) || null,
+  };
+}
+
+/**
+ * The deliveries tombstones for what a save takes off an order: every raised
+ * delivery `before` carries that `after` does not. Daily Tracking lines never.
+ */
+function removedLineTombs(before, after, { division, by, via } = {}) {
+  if (!before || !Array.isArray(before.lines)) return [];
+  const kept = new Set(((after && Array.isArray(after.lines)) ? after.lines : [])
+    .filter(l => l && l.id != null).map(l => String(l.id)));
+  return before.lines
+    .filter(l => l && l.id != null && !isDailyLine(l) && !kept.has(String(l.id)))
+    .map(l => ({
+      kind: TOMB_LINE, scope: '', record_id: lineTombId(before.id, l.id), division: division || null,
+      parent_id: String(before.id), reason: 'deleted', po_number: before.po_number || null,
+      snapshot: l, deleted_by: by || null, via: via || null,
+    }));
+}
+
+/** An order's own tombstone, for a delete (or a move: reason 'moved'). */
+function orderTomb(order, { division, by, via, reason, movedTo, snapshot } = {}) {
+  return {
+    kind: TOMB_PO, scope: division, record_id: String(order.id), division,
+    reason: reason || 'deleted', moved_to: movedTo || null, po_number: order.po_number || null,
+    snapshot: snapshot === undefined ? order : snapshot, deleted_by: by || null, via: via || null,
+  };
+}
+
+function _capPayload(p) {
+  const v = p === undefined ? null : p;
+  let text;
+  try { text = JSON.stringify(v); } catch { return { unreadable: true }; }
+  if (text === undefined) return null;
+  if (text.length <= REJECT_PAYLOAD_MAX) return v;
+  return { truncated: true, size: text.length, head: text.slice(0, REJECT_PAYLOAD_MAX - 4096) };
+}
+
+/**
+ * Keep what a save from an open tab carried for a record somebody deleted or
+ * moved — answered as landed, but not stored. One row per distinct payload per
+ * person and record: a tab re-sends its whole list on every save. Never throws:
+ * the save it describes has already been answered.
+ */
+async function logRejects(sql, companyCode, rejects) {
+  const seen = new Set();
+  const rows = [];
+  for (const r of (rejects || [])) {
+    if (!r || !r.kind || r.record_id == null || r.record_id === '') continue;
+    const userId = Number.isInteger(Number(r.userId)) && r.userId !== null && r.userId !== '' ? Number(r.userId) : null;
+    const row = {
+      kind: String(r.kind), scope: r.scope == null ? '' : String(r.scope), record_id: String(r.record_id),
+      division: r.division == null ? null : String(r.division),
+      answer: r.answer === 'moved' ? 'moved' : 'deleted',
+      user_id: userId, username: r.username == null ? null : String(r.username),
+      via: r.via == null ? null : String(r.via), payload: _capPayload(r.payload),
+    };
+    const k = JSON.stringify([row.kind, row.scope, row.record_id, row.user_id, row.payload]);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    rows.push(row);
+  }
+  if (!rows.length) return 0;
+  try {
+    const out = await sql`
+      INSERT INTO record_tombstone_rejects (company_code, kind, scope, record_id, division, answer,
+                                            user_id, username, via, payload)
+      SELECT ${companyCode}::text, x.kind, x.scope, x.record_id, x.division, x.answer,
+             x.user_id, x.username, x.via, x.payload
+      FROM   jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS x(kind text, scope text, record_id text,
+               division text, answer text, user_id integer, username text, via text, payload jsonb)
+      WHERE  NOT EXISTS (
+        SELECT 1 FROM record_tombstone_rejects r
+        WHERE  r.company_code = ${companyCode}::text AND r.kind = x.kind AND r.scope = x.scope
+          AND  r.record_id = x.record_id AND r.user_id IS NOT DISTINCT FROM x.user_id
+          AND  r.payload IS NOT DISTINCT FROM x.payload)
+      RETURNING id
+    `;
+    return Array.isArray(out) ? out.length : 0;
+  } catch (err) {
+    if (!_tombTableMissing(err)) console.error('[po-sync] could not keep what an open tab sent for a deleted record:', err.message);
+    return 0;
+  }
+}
+
+/**
+ * Delete, again, every row of `rowIds` whose daily_row tombstone stands — the
+ * sweep a writer runs straight after writing rows by id, which closes the
+ * moment between its own check and a delete committing. Returns the ids it
+ * removed.
+ */
+async function sweepTombstonedRows(sql, companyCode, rowIds) {
+  const ids = [...new Set((rowIds || []).map(String).filter(id => id && !isInjectedRowId(id)))];
+  if (!ids.length) return new Set();
+  try {
+    const gone = await sql`
+      DELETE FROM daily_tracking d
+      WHERE  d.company_code = ${companyCode} AND d.row_id = ANY(${ids}) AND d.timesheet_entry_id IS NULL
+        AND  EXISTS (SELECT 1 FROM record_tombstones t
+                     WHERE t.company_code = d.company_code AND t.kind = 'daily_row'
+                       AND t.scope = d.division AND t.record_id = d.row_id)
+      RETURNING d.row_id
+    `;
+    return new Set((Array.isArray(gone) ? gone : []).map(r => String(r.row_id)));
+  } catch (err) {
+    if (_tombTableMissing(err)) return new Set();
+    console.error('[po-sync] could not sweep removed cost rows:', err.message);
+    return new Set();
+  }
+}
+
+// ── Fingerprints, for a change made from a card (Mathis) ────────────────────
+// A card shows a record as it was read; the confirm must not write over a
+// record that changed since. orderFingerprint is what the card stores and
+// what the write compares (req.mathis.expectOrder): a hash of the projection
+// of the order onto what the card shows and what decides which cost rows
+// move — never a time stamp, so a row sync that only re-derives a Daily
+// Tracking line does not stale a card about the order's header.
+
+const FP_HEADER = ['po_number', 'date_created', 'project_id', 'cost_code', 'sub_code', 'title', 'supplier', 'status', 'notes'];
+
+function _canonical(v) {
+  if (Array.isArray(v)) return '[' + v.map(_canonical).join(',') + ']';
+  if (v && typeof v === 'object') {
+    return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + _canonical(v[k])).join(',') + '}';
+  }
+  return JSON.stringify(v === undefined ? null : v);
+}
+
+/**
+ * SHA-256 (hex) of `order` projected onto `projection`:
+ *   fields     header keys (default: the order's own fields, FP_HEADER)
+ *   splits     false to leave out the order's other jobs (default: in)
+ *   lines      'raised' (every delivery not from Daily Tracking), or an array
+ *              of delivery ids (those, Daily Tracking ones included, and which
+ *              of them are missing); default: none
+ *   lineKeys   the keys of each delivery (default: LINE_KEYS and po_row_id)
+ *   dailyCount true to count the Daily Tracking deliveries
+ * A missing order (null) has a fingerprint of its own — the base of a create,
+ * "must not exist".
+ */
+function orderFingerprint(order, projection) {
+  const p = projection || {};
+  let view;
+  if (!order || typeof order !== 'object') {
+    view = { absent: true };
+  } else {
+    view = { fields: {} };
+    (Array.isArray(p.fields) ? p.fields : FP_HEADER).forEach(k => { view.fields[String(k)] = _txt(order[k]); });
+    if (p.splits !== false) {
+      view.splits = poSplits(order).map(s => ({
+        id: _txt(s.id), project_id: _txt(s.project_id), cost_code: _txt(s.cost_code), sub_code: _txt(s.sub_code),
+      })).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    }
+    const lines = (Array.isArray(order.lines) ? order.lines : []).filter(l => l && l.id != null);
+    let pick = null;
+    if (p.lines === 'raised' || p.lines === true) pick = lines.filter(l => !isDailyLine(l));
+    else if (Array.isArray(p.lines)) {
+      const want = new Set(p.lines.map(String));
+      pick = lines.filter(l => want.has(String(l.id)));
+      view.missing = [...want].filter(id => !pick.some(l => String(l.id) === id)).sort();
+    }
+    if (pick) {
+      const keys = Array.isArray(p.lineKeys) ? p.lineKeys : LINE_KEYS.concat(['po_row_id']);
+      view.lines = pick.map(l => {
+        const o = { id: _txt(l.id), source: isDailyLine(l) ? DAILY_SOURCE : '' };
+        keys.forEach(k => { o[String(k)] = _txt(l[k]); });
+        return o;
+      }).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    }
+    if (p.dailyCount) view.dailyCount = lines.filter(isDailyLine).length;
+  }
+  return crypto.createHash('sha256').update(_canonical(view)).digest('hex');
+}
+
+/**
+ * The id of the cost row a change made from a card raises for delivery
+ * `lineId` of order `orderId`: a UUID derived from the action's own id
+ * (`seed`, req.mathis.rowSeed), so running the same change twice — the confirm
+ * re-run after an interrupted attempt — writes the same rows instead of a
+ * second set. The seed is the action's random id, so nobody can aim one at a
+ * row that already exists.
+ */
+function derivedRowId(seed, orderId, lineId) {
+  const h = crypto.createHash('sha256').update(`fct-po-row\u0000${seed}\u0000${orderId}\u0000${lineId}`).digest();
+  h[6] = (h[6] & 0x0f) | 0x80;   // version 8: custom
+  h[8] = (h[8] & 0x3f) | 0x80;   // RFC 4122 variant
+  const x = h.subarray(0, 16).toString('hex');
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20, 32)}`;
 }
 
 // ── Normalized mirror ───────────────────────────────────────────────────────
@@ -1557,6 +2256,35 @@ async function mirrorOnePO(sql, companyCode, division, po) {
       )
     `;
   }
+  // A delete landing between the save's list write and this mirror write has
+  // removed the order, its mirror row and its tombstone already: the row just
+  // written goes again, or the GET fallback (read when the list is empty)
+  // would list the deleted order to every tab.
+  await sweepTombstonedMirror(sql, companyCode, division, po.id);
+}
+
+/**
+ * Remove this division's mirror row of an order (and its delivery rows) when
+ * the order's tombstone stands in that division, in one statement. A restore
+ * or a deliberate move back lifts the tombstone in the statement that stores
+ * the order, so a live order's row is never taken.
+ */
+async function sweepTombstonedMirror(sql, companyCode, division, poId) {
+  try {
+    await sql`
+      WITH gone AS (
+        DELETE FROM purchase_orders p
+        WHERE p.company_code = ${companyCode} AND p.id = ${String(poId)} AND p.division = ${division}
+          AND EXISTS (SELECT 1 FROM record_tombstones t
+                      WHERE t.company_code = ${companyCode} AND t.kind = 'po' AND t.scope = ${division}
+                        AND t.record_id = ${String(poId)})
+        RETURNING p.id
+      )
+      DELETE FROM po_deliveries d USING gone WHERE d.po_id = gone.id AND d.company_code = ${companyCode}
+    `;
+  } catch (err) {
+    if (!_tombTableMissing(err)) console.error('[po-sync] could not sweep a deleted order\'s mirror row:', err.message);
+  }
 }
 
 async function unmirrorPO(sql, companyCode, poId) {
@@ -1572,7 +2300,15 @@ async function unmirrorPO(sql, companyCode, poId) {
 // whole order instead. Same end state, and idempotent: re-saving an unchanged
 // order rewrites the same values.
 
-async function deletePORows(sql, companyCode, rowIds, divisions) {
+/**
+ * Delete the cost rows `rowIds` (never a payroll row) where the order's rows
+ * can be. With `tomb` ({ by, via, parentId }) each row actually deleted gets
+ * its daily_row tombstone in the same statement, so a job page's queued write
+ * of it cannot put it back (api/daily-rows.js). Without — a rollback of rows
+ * the same call just created, which a re-run may write again under the same
+ * ids — none.
+ */
+async function deletePORows(sql, companyCode, rowIds, divisions, tomb) {
   const ids = (rowIds || []).map(String).filter(id => id && !isInjectedRowId(id));
   if (!ids.length) return 0;
   // Only where the order's rows can be: its division (and, for a move, the one
@@ -1580,6 +2316,30 @@ async function deletePORows(sql, companyCode, rowIds, divisions) {
   // gone stale — must not reach another division's rows, or a timesheet's.
   const divs = (Array.isArray(divisions) ? divisions : [divisions]).filter(Boolean).map(String);
   if (!divs.length) return 0;
+  if (tomb) {
+    try {
+      const gone = await sql`
+        WITH d AS (
+          DELETE FROM daily_tracking
+          WHERE company_code = ${companyCode} AND row_id = ANY(${ids})
+            AND division = ANY(${divs}) AND timesheet_entry_id IS NULL
+          RETURNING row_id, division, po_num, to_jsonb(daily_tracking.*) AS snap
+        ), t AS (
+          INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, parent_id, reason,
+                                         po_number, snapshot, deleted_by, via)
+          SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, ${tomb.parentId || null}::text,
+                 'deleted', d.po_num, d.snap, ${tomb.by || null}::text, ${tomb.via || null}::text
+          FROM d
+          ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+          RETURNING record_tombstones.record_id
+        )
+        SELECT row_id FROM d
+      `;
+      return gone.length;
+    } catch (err) {
+      if (!_tombTableMissing(err)) throw err;
+    }
+  }
   const gone = await sql`
     DELETE FROM daily_tracking
     WHERE company_code = ${companyCode} AND row_id = ANY(${ids})
@@ -1594,13 +2354,39 @@ async function deletePORows(sql, companyCode, rowIds, divisions) {
  * proved to be this order's: this division, on one of `jobs`, carrying one of
  * the order's numbers, a material row with no timesheet behind it — the
  * predicate the full-list PUT holds its superseded rows to. Anything else is
- * not this order's to delete, whatever a stored link called it.
+ * not this order's to delete, whatever a stored link called it. Each row
+ * removed is tombstoned (`tomb`, as deletePORows).
  */
-async function deleteOrderRows(sql, { companyCode, division, rowIds, jobs, poNums }) {
+async function deleteOrderRows(sql, { companyCode, division, rowIds, jobs, poNums, tomb }) {
   const ids = [...new Set((rowIds || []).map(String).filter(id => id && !isInjectedRowId(id)))];
   const js = [...new Set((jobs || []).filter(Boolean).map(String))];
   const nums = [...new Set((poNums || []).map(n => _txt(n)))];
   if (!ids.length || !js.length || !nums.length) return 0;
+  if (tomb) {
+    try {
+      const gone = await sql`
+        WITH d AS (
+          DELETE FROM daily_tracking
+          WHERE company_code = ${companyCode} AND division = ${division} AND row_id = ANY(${ids})
+            AND project_id = ANY(${js}) AND COALESCE(po_num, '') = ANY(${nums})
+            AND field_type = 'Material' AND timesheet_entry_id IS NULL
+          RETURNING row_id, division, po_num, to_jsonb(daily_tracking.*) AS snap
+        ), t AS (
+          INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, parent_id, reason,
+                                         po_number, snapshot, deleted_by, via)
+          SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, ${tomb.parentId || null}::text,
+                 'deleted', d.po_num, d.snap, ${tomb.by || null}::text, ${tomb.via || null}::text
+          FROM d
+          ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+          RETURNING record_tombstones.record_id
+        )
+        SELECT row_id FROM d
+      `;
+      return gone.length;
+    } catch (err) {
+      if (!_tombTableMissing(err)) throw err;
+    }
+  }
   const gone = await sql`
     DELETE FROM daily_tracking
     WHERE company_code = ${companyCode} AND division = ${division} AND row_id = ANY(${ids})
@@ -1609,6 +2395,64 @@ async function deleteOrderRows(sql, { companyCode, division, rowIds, jobs, poNum
     RETURNING row_id
   `;
   return gone.length;
+}
+
+/**
+ * Let go of the cost rows a change made from a card (Mathis) raised for an
+ * order that never got stored — an attempt that died between writing its rows
+ * and writing the order, then cancelled or left an hour (the action sweep).
+ * Only rows of `rowIds` (the ids derivedRowId gives for that action) in this
+ * division, material rows with no timesheet, that NO order in the division's
+ * list names — checked in the DELETE itself — and each is tombstoned.
+ * req.mathis.release on the PO handler, and the sweep, call this.
+ */
+async function releaseActionRows(sql, { companyCode, division, orderId, rowIds, username, via }) {
+  const ids = [...new Set((rowIds || []).map(String).filter(id => id && !isInjectedRowId(id)))];
+  if (!ids.length || !PO_JOB_DIVISIONS.includes(division)) return { ok: true, released: 0 };
+  const key = blobKeyFor(companyCode, division);
+  const run = withTomb => (withTomb
+    ? sql`
+        WITH d AS (
+          DELETE FROM daily_tracking dt
+          WHERE dt.company_code = ${companyCode} AND dt.division = ${division} AND dt.row_id = ANY(${ids})
+            AND dt.field_type = 'Material' AND dt.timesheet_entry_id IS NULL
+            AND NOT EXISTS (
+              SELECT 1
+              FROM app_data a,
+                   jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) o,
+                   jsonb_array_elements(CASE WHEN jsonb_typeof(o->'lines') = 'array' THEN o->'lines' ELSE '[]'::jsonb END) l
+              WHERE a.key = ${key} AND l->>'po_row_id' = dt.row_id)
+          RETURNING dt.row_id, dt.division, dt.po_num, to_jsonb(dt.*) AS snap
+        ), t AS (
+          INSERT INTO record_tombstones (company_code, kind, scope, record_id, division, parent_id, reason,
+                                         po_number, snapshot, deleted_by, via)
+          SELECT ${companyCode}::text, 'daily_row', d.division, d.row_id, d.division, ${orderId || null}::text,
+                 'deleted', d.po_num, d.snap, ${username || null}::text, ${via || 'mathis-release'}::text
+          FROM d
+          ON CONFLICT (company_code, kind, scope, record_id) DO NOTHING
+          RETURNING record_tombstones.record_id
+        )
+        SELECT row_id FROM d
+      `
+    : sql`
+        DELETE FROM daily_tracking dt
+        WHERE dt.company_code = ${companyCode} AND dt.division = ${division} AND dt.row_id = ANY(${ids})
+          AND dt.field_type = 'Material' AND dt.timesheet_entry_id IS NULL
+          AND NOT EXISTS (
+            SELECT 1
+            FROM app_data a,
+                 jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) o,
+                 jsonb_array_elements(CASE WHEN jsonb_typeof(o->'lines') = 'array' THEN o->'lines' ELSE '[]'::jsonb END) l
+            WHERE a.key = ${key} AND l->>'po_row_id' = dt.row_id)
+        RETURNING dt.row_id
+      `);
+  let gone;
+  try { gone = await run(true); }
+  catch (err) {
+    if (!_tombTableMissing(err)) throw err;
+    gone = await run(false);
+  }
+  return { ok: true, released: gone.length, rowIds: gone.map(r => String(r.row_id)) };
 }
 
 /**
@@ -1621,8 +2465,17 @@ async function deleteOrderRows(sql, { companyCode, division, rowIds, jobs, poNum
  * `prevPO` is the order as it was stored before this save, and is what lets a
  * re-tied order clean up after itself: when the project or the division moves,
  * every row the old project carried is removed before the new ones are written.
+ *
+ * `rowSeed` (req.mathis.rowSeed, a change made from a card) makes each row it
+ * raises take the id derivedRowId gives, rather than a random one, so the same
+ * change run twice writes the same rows. Never reachable from a request body.
+ *
+ * Straight after its writes it sweeps any row it wrote whose daily_row
+ * tombstone stands (sweepTombstonedRows): a delete that committed between the
+ * stored copy this was handed and its write. That delivery's link is let go
+ * with it.
  */
-async function syncPOCostRows(sql, { companyCode, division, po, prevPO, prevDivision, priorCopies, figureLineIds }) {
+async function syncPOCostRows(sql, { companyCode, division, po, prevPO, prevDivision, priorCopies, figureLineIds, rowSeed }) {
   const lines = Array.isArray(po.lines) ? po.lines : [];
   // Only turf, paving, kiewit and mansio keep a job ledger a purchase order can charge.
   // An order filed anywhere else carries no job: the general list by design,
@@ -1873,9 +2726,12 @@ async function syncPOCostRows(sql, { companyCode, division, po, prevPO, prevDivi
     // that does not say which deliveries it changed: as before, all of them.
     const withFigures = !figureLineIds || isMoved(line) || figureLineIds.has(String(line.id));
     const codesChanged = codesChangedFor(line, job);
-    let rowId = linked || crypto.randomUUID();
+    const minted = linked ? null : (rowSeed ? derivedRowId(rowSeed, po.id, line.id) : crypto.randomUUID());
+    let rowId = linked || minted;
     let ok = await writeRow(rowId, line, withFigures, job, codesChanged);
-    if (!ok && linked) {
+    // A derived id that names a row this write may not touch — the conflict
+    // arm is scoped as for any id — falls back to a random one the same way.
+    if (!ok && (linked || rowSeed)) {
       // The id named a row this caller has no claim to — another tenant's, or
       // one payroll owns. Give the delivery a row of its own rather than
       // dropping it: a fresh uuid cannot collide, so this write always lands,
@@ -1890,6 +2746,26 @@ async function syncPOCostRows(sql, { companyCode, division, po, prevPO, prevDivi
     if (rowId !== linked) createdIds.push(rowId);
     if (withFigures || rowId !== linked) figuresWritten.add(String(line.id));
     written++;
+  }
+
+  // A row deleted — and tombstoned — between the read this was handed and the
+  // write above came back with it. It goes again, and the delivery lets go of
+  // it: the order is about to be stored, and must not name a row that is gone.
+  if (writtenIds.length) {
+    const swept = await sweepTombstonedRows(sql, companyCode, writtenIds);
+    if (swept.size) {
+      for (const line of lines) {
+        if (line && line.po_row_id && swept.has(String(line.po_row_id))) {
+          line.po_row_id = null;
+          figuresWritten.delete(String(line.id));
+        }
+      }
+      const keep = id => !swept.has(String(id));
+      const w = writtenIds.filter(keep), c = createdIds.filter(keep);
+      written -= writtenIds.length - w.length;
+      writtenIds.length = 0; writtenIds.push(...w);
+      createdIds.length = 0; createdIds.push(...c);
+    }
   }
 
   return { staleIds, written, writtenIds, createdIds, figuresWritten };
@@ -1937,9 +2813,37 @@ function unseenLines(po, priorCopies, deletedLineIds) {
  *
  * `from` names the division the order was stored under before this save, when
  * purchasing re-tied it to a different one. The order is removed from that list
- * in the same call, so it can never exist in two divisions at once.
+ * in the same call, so it can never exist in two divisions at once — and the
+ * statement that removes it there writes a 'moved' tombstone, so a tab still
+ * showing it there cannot store it again.
+ *
+ * Deleted stays deleted (see "Deleted stays deleted: tombstones"): a save of an
+ * order deleted from this list, or moved out of it, is answered
+ * { ok: true, deleted: true } / { ok: true, moved: true, division } and writes
+ * nothing — checked at the top, and again inside the compare-and-set on every
+ * attempt — and what it carried goes to the reject log. A delivery deleted
+ * from the order is dropped from what is written the same way. Deliveries this
+ * save takes off the order are tombstoned in the statement that stores it.
+ *
+ * The rest is for a change made from a card (req.mathis on the handler, never
+ * a request body):
+ *   expectOrder         { projection, print }: the order (in the list it is
+ *                       leaving, for a move) must still have this
+ *                       orderFingerprint — checked at the top, before any row
+ *                       is written, and again inside the compare-and-set.
+ *                       Refused: { ok: false, aborted: true, reason: 'stale' }.
+ *   requireUniqueNumber true: no other order in the list carries the number;
+ *                       'retired': nor any deleted one of this division.
+ *                       Refused: reason 'number-taken'.
+ *   rowSeed             the action's id: rows raised take derivedRowId ids.
+ *   restore             { order: true } and/or { lineIds: [...] }: the order
+ *                       (or those deliveries) come back from their snapshot,
+ *                       their tombstones lifted in the statement that stores
+ *                       them, their cost rows raised again as new rows.
+ * A refusal after the rows were written undoes them (see the abort below).
  */
-async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, editedLineIds, editedFields, editedLineFields, username }) {
+async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, editedLineIds, editedFields, editedLineFields, username,
+                               userId, via, expectOrder, requireUniqueNumber, rowSeed, restore }) {
   const prevDivision = from && from !== division ? from : null;
   // What the page says it changed: the order's own fields, and — per key — its
   // deliveries'. Null where it did not say (a page from before), which keeps
@@ -1956,13 +2860,95 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
   let prevPO = targetCopy;
   const priorCopies = [];
   if (targetCopy) priorCopies.push(targetCopy);
+  let sourceCopy = null;
   if (prevDivision) {
     const old = await readPOBlob(sql, blobKeyFor(companyCode, prevDivision));
-    const sourceCopy = old.list.find(p => p && p.id === po.id) || null;
+    sourceCopy = old.list.find(p => p && p.id === po.id) || null;
     // `prevPO` is what this order looked like BEFORE the save, which after a
     // move is the copy in the list it is leaving.
     prevPO = sourceCopy;
     if (sourceCopy) priorCopies.push(sourceCopy);
+  }
+
+  // ── Deleted stays deleted ─────────────────────────────────────────────
+  // Who is saving, for the tombstones this save writes and the reject log.
+  const tombVia = via || 'po-save';
+  const restoreOrder = Boolean(restore && restore.order);
+  const restoreLines = new Set(restore && Array.isArray(restore.lineIds) ? restore.lineIds.map(String) : []);
+  // A deliberate move back: `from` names a list still holding the order. Its
+  // write lifts this division's marker (a move out, or the delete of a
+  // half-landed move's leftover) in the same statement.
+  const sourceHolds = Boolean(prevDivision && sourceCopy);
+  // The order as the page sent it, for the reject log.
+  const sent = JSON.parse(JSON.stringify(po));
+  const rejects = [];
+  // The deliveries it carried that were deleted since (droppedLineOf).
+  const droppedLines = [];
+  const reject = (kind, recordId, answer, payload, scope) => rejects.push({
+    kind, scope: scope === undefined ? (kind === TOMB_PO ? division : '') : scope, record_id: recordId,
+    division, answer, userId, username, via: tombVia, payload,
+  });
+  // Checked here first, so a save of a deleted order writes no rows at all;
+  // and again inside the compare-and-set below, after each attempt's read.
+  if (!targetCopy && !restoreOrder) {
+    const gate = await orderGate(sql, { companyCode, division, prevDivision, orderId: po.id, sourceHolds, mirror: true });
+    if (gate) {
+      reject(TOMB_PO, String(po.id), gate.moved ? 'moved' : 'deleted', sent);
+      await logRejects(sql, companyCode, rejects);
+      return { ok: true, ...gate };
+    }
+  }
+  // A restore skips that gate (it is what lifts the tombstone), but never
+  // puts back a copy of an order that lives on in another division: the
+  // cleared leftover of a half-landed move. Checked again inside the write.
+  if (!targetCopy && restoreOrder) {
+    const away = await livesElsewhere(sql, companyCode, division, po.id);
+    if (away) return { ok: false, aborted: true, reason: 'elsewhere', division: away.division, poNumber: away.poNumber };
+  }
+  // ...and the deliveries deleted from it since this copy was read.
+  {
+    const gone = await goneLineIds(sql, companyCode, po.id, po.lines, priorCopies, restoreLines);
+    if (gone.size && Array.isArray(po.lines)) {
+      po.lines.filter(l => l && gone.has(String(l.id))).forEach(l => {
+        reject(TOMB_LINE, lineTombId(po.id, l.id), 'deleted', { order: { id: po.id, po_number: po.po_number }, line: l }, '');
+        droppedLines.push(droppedLineOf(po, l, gone.tombs && gone.tombs.get(String(l.id))));
+      });
+      po.lines = po.lines.filter(l => !(l && gone.has(String(l.id))));
+    }
+  }
+  // A restored delivery's row was deleted with it: it is raised again as a
+  // new row, never pointed back at the old id.
+  if ((restoreOrder || restoreLines.size) && Array.isArray(po.lines)) {
+    po.lines.forEach(l => {
+      if (l && !isDailyLine(l) && (restoreOrder || restoreLines.has(String(l.id)))) l.po_row_id = null;
+    });
+  }
+  // A change made from a card: the order must be as the card showed it, and
+  // its number free — before any row is written.
+  const numberTaken = list => {
+    const n = normPONum(po.po_number);
+    return Boolean(n) && list.some(p => p && p.id !== po.id && normPONum(p.po_number) === n);
+  };
+  const retiredTaken = async () => {
+    if (requireUniqueNumber !== 'retired' || !normPONum(po.po_number)) return false;
+    try {
+      const r = await sql`
+        SELECT 1 AS hit FROM record_tombstones
+        WHERE company_code = ${companyCode} AND kind = 'po' AND division = ${division}
+          AND LOWER(TRIM(COALESCE(po_number, ''))) = ${normPONum(po.po_number)} AND record_id <> ${String(po.id)}
+        LIMIT 1
+      `;
+      return r.length > 0;
+    } catch (err) {
+      if (_tombTableMissing(err)) return false;
+      throw err;
+    }
+  };
+  if (expectOrder && orderFingerprint(prevDivision ? (sourceCopy || targetCopy) : targetCopy, expectOrder.projection) !== expectOrder.print) {
+    return { ok: false, aborted: true, reason: 'stale' };
+  }
+  if (requireUniqueNumber && (numberTaken(targetList) || await retiredTaken())) {
+    return { ok: false, aborted: true, reason: 'number-taken' };
   }
 
   // Who raised it and when, from whichever copy is already stored — a move
@@ -2067,7 +3053,7 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
   const figureLineIds = lineEdits ? rowEditedLineIds(lineEdits) : null;
   const rows = await syncPOCostRows(sql, {
     companyCode, division, po: raisedView, prevPO: raisedOnly(prevPO), prevDivision,
-    priorCopies: priorCopies.map(raisedOnly), figureLineIds,
+    priorCopies: priorCopies.map(raisedOnly), figureLineIds, rowSeed: rowSeed || null,
   });
   po.project_id = raisedView.project_id;
   if (Array.isArray(raisedView.splits)) po.splits = raisedView.splits; else delete po.splits;
@@ -2117,10 +3103,55 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
   // a delivery of theirs on it — below), and a retry over another winner
   // decides that afresh.
   const ownSplits = 'splits' in po ? JSON.parse(JSON.stringify(po.splits)) : undefined;
-  const saved = await mutatePOBlob(sql, blobKeyFor(companyCode, division), list => {
+  // What the checks inside the compare-and-set decided: the answer for an
+  // order gone from this list since the top (deleted, or moved out), or the
+  // stored copy a card's check refused against.
+  let gateAnswer = null;
+  let abortCopy = null;
+  // Where a restored order turned out to live on (livesElsewhere), if it did.
+  let elsewhereAnswer = null;
+  // Deliveries found deleted inside the compare-and-set, and the rows this
+  // call wrote for them — those go once the order is stored.
+  const lateGoneIds = new Set();
+  const lateGoneRows = new Set();
+  // Tombstones this save lifts, in the statement that stores it: a restore's,
+  // and this division's marker on a deliberate move back.
+  const lifts = [];
+  if (restoreOrder || sourceHolds) lifts.push({ kind: TOMB_PO, scope: division, record_id: String(po.id) });
+  restoreLines.forEach(id => lifts.push({ kind: TOMB_LINE, scope: '', record_id: lineTombId(po.id, id) }));
+  const withMarks = (next, put) => withTombstones(next, { companyCode, put: put || [], lift: lifts });
+  const saved = await mutatePOBlob(sql, blobKeyFor(companyCode, division), async list => {
     if (ownSplits === undefined) delete po.splits; else po.splits = JSON.parse(JSON.stringify(ownSplits));
     const idx = list.findIndex(p => p && p.id === po.id);
-    if (idx === -1) return [...list, po];
+    // Deleted from this list, or moved out of it, since the read at the top —
+    // or by a delete landing between this attempt's read and its write, which
+    // then loses the compare-and-set: the next attempt reads its tombstone here.
+    if (idx === -1 && !restoreOrder) {
+      const gate = await orderGate(sql, { companyCode, division, prevDivision, orderId: po.id, sourceHolds, mirror: true });
+      if (gate) { gateAnswer = gate; return abort(gate.moved ? 'moved' : 'deleted'); }
+    }
+    if (idx === -1 && restoreOrder) {
+      const away = await livesElsewhere(sql, companyCode, division, po.id);
+      if (away) { elsewhereAnswer = away; return abort('elsewhere'); }
+    }
+    // A change made from a card: the order still as the card showed it (in the
+    // list it is leaving, for a move), and its number still free.
+    if (expectOrder) {
+      let subject = idx === -1 ? null : list[idx];
+      if (prevDivision) {
+        const src = (await readPOBlob(sql, blobKeyFor(companyCode, prevDivision))).list.find(p => p && p.id === po.id) || null;
+        subject = src || subject;
+      }
+      if (orderFingerprint(subject, expectOrder.projection) !== expectOrder.print) {
+        abortCopy = idx === -1 ? null : list[idx];
+        return abort('stale');
+      }
+    }
+    if (requireUniqueNumber && (numberTaken(list) || await retiredTaken())) {
+      abortCopy = idx === -1 ? null : list[idx];
+      return abort('number-taken');
+    }
+    if (idx === -1) return withMarks([...list, po]);
 
     // Stored since the read at the top — the same new order's first save, from
     // another request, landing first. The stamp it was stored with stands.
@@ -2190,6 +3221,22 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
       dropShadowedDailyLines(po);
     }
 
+    // A delivery deleted from the order since the read at the top: not stored
+    // again, and the row this call wrote for it goes once the order is.
+    const goneNow = await goneLineIds(sql, companyCode, po.id, po.lines, [list[idx]], restoreLines);
+    if (goneNow.size) {
+      po.lines.filter(l => l && goneNow.has(String(l.id))).forEach(l => {
+        if (!lateGoneIds.has(String(l.id))) {
+          lateGoneIds.add(String(l.id));
+          reject(TOMB_LINE, lineTombId(po.id, l.id), 'deleted', { order: { id: po.id, po_number: po.po_number }, line: l }, '');
+          droppedLines.push(droppedLineOf(po, l, goneNow.tombs && goneNow.tombs.get(String(l.id))));
+        }
+        const own = ownLinks.get(String(l.id));
+        if (own && own.po_row_id && rows.writtenIds.map(String).includes(String(own.po_row_id))) lateGoneRows.add(String(own.po_row_id));
+      });
+      po.lines = po.lines.filter(l => !(l && goneNow.has(String(l.id))));
+    }
+
     // A delivery whose link somebody else changed while this call was writing
     // its rows from the earlier read — its first row raised as its quantity
     // was typed, or a move to another of the order's jobs — keeps THEIR link
@@ -2252,8 +3299,31 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
     // poll comparison for nothing.
     const next = list.slice();
     next[idx] = po;
-    return next;
+    // The deliveries this save takes off the order, tombstoned in the same
+    // statement: a tab still holding one cannot store it again.
+    return withMarks(next, removedLineTombs(list[idx], po, { division, by: username, via: tombVia }));
   });
+  if (saved.aborted) {
+    if (gateAnswer) {
+      // The order went — deleted, or moved out of this list — between the read
+      // at the top and the write. Every row this call wrote belongs to an
+      // order that is not here: rows it raised, and old ids it put back after
+      // the delete had removed them.
+      try {
+        await deletePORows(sql, companyCode, rows.writtenIds, [division],
+          { by: username || null, via: 'po-cascade', parentId: String(po.id) });
+      } catch (err) { console.error('[po-sync] could not remove the rows of a save that lost to a delete:', err.message); }
+      reject(TOMB_PO, String(po.id), gateAnswer.moved ? 'moved' : 'deleted', sent);
+      await logRejects(sql, companyCode, rejects);
+      return { ok: true, ...gateAnswer };
+    }
+    // A card's check refused it after the rows were written: the rows this
+    // call created go, and those it only updated are written back as the
+    // stored order has them.
+    await _undoRowWrites(sql, { companyCode, division, rows, po, stored: abortCopy });
+    return { ok: false, aborted: true, reason: saved.reason,
+      ...(elsewhereAnswer ? { division: elsewhereAnswer.division, poNumber: elsewhereAnswer.poNumber } : {}) };
+  }
   if (!saved.ok) {
     // The cost rows were reconciled before this, because reconciling is what
     // mints the po_row_id links the order has to be stored WITH. With the order
@@ -2272,8 +3342,10 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
   }
 
   // The order is stored, so the rows its old deliveries left behind can go.
+  // Each tombstoned, so a job page's queued write cannot put one back.
+  const rowTomb = { by: username || null, via: tombVia, parentId: String(po.id) };
   let removed = 0;
-  try { removed = await deletePORows(sql, companyCode, (rows.staleIds || []).concat(lateStale), [division, prevDivision]); }
+  try { removed = await deletePORows(sql, companyCode, (rows.staleIds || []).concat(lateStale, [...lateGoneRows]), [division, prevDivision], rowTomb); }
   catch (err) { console.error('[po-sync] could not clear replaced cost rows:', err.message); }
   // A row adopted from another writer carries the order's fields as THEY had
   // them: this save's title, supplier and number reach it, and its job's
@@ -2300,7 +3372,7 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
   // stored copy, so held to being this order's rows before they go.
   try {
     removed += await deleteOrderRows(sql, { companyCode, division, rowIds: superseded.concat(ceded),
-      jobs: poProjectIds(po).concat(supersededJobs), poNums: [po.po_number].concat(supersededNums) });
+      jobs: poProjectIds(po).concat(supersededJobs), poNums: [po.po_number].concat(supersededNums), tomb: rowTomb });
   } catch (err) { console.error('[po-sync] could not clear superseded cost rows:', err.message); }
 
   await mirrorOnePO(sql, companyCode, division, po);
@@ -2338,7 +3410,13 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
       // leaves them behind on purpose, so they are never "unaccounted".
       const unaccounted = unseenLines(po, [hit], deletedLineIds).filter(l => !isDailyLine(l));
       if (unaccounted.length) { leftBehind = unaccounted.length; return null; }
-      return list.filter(p => !p || p.id !== po.id);
+      // Moved stays moved: the statement that takes it out of this list says
+      // where it went, so a tab still showing it here cannot store it again.
+      return withTombstones(list.filter(p => !p || p.id !== po.id), {
+        companyCode,
+        put: [orderTomb(hit, { division: prevDivision, by: username, via: via ? `${via}-move` : 'po-move',
+          reason: 'moved', movedTo: division, snapshot: null })],
+      });
     });
     // Saved, but the old division still shows a copy. The caller is told so it
     // can leave its "this order was last stored under X" note alone — the next
@@ -2351,8 +3429,11 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
     }
   }
 
+  await logRejects(sql, companyCode, rejects);
+
   return {
     ok: true, purchaseOrder: po, staleCopy,
+    ...(droppedLines.length ? { dropped: { lines: droppedLines } } : {}),
     // So the caller can show what it had not heard about, instead of silently
     // carrying on with a list it now knows is short.
     mergedLines: recovered.length + lateMerged,
@@ -2360,8 +3441,60 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
   };
 }
 
-/** Remove one purchase order, its deliveries, and the cost rows it created. */
-async function removePO(sql, { companyCode, division, poId }) {
+/**
+ * Undo the row writes of a save a card's check refused (expectOrder,
+ * requireUniqueNumber) after syncPOCostRows had run: the rows it CREATED go,
+ * as on a lost compare-and-set; the rows it only UPDATED are written back from
+ * `stored`, the copy the refusing attempt read (figures, codes and the order's
+ * fields), so the job's rows match the stored order again. A row it updated
+ * that the stored order no longer names went with whatever changed the order,
+ * and goes again.
+ */
+async function _undoRowWrites(sql, { companyCode, division, rows, po, stored }) {
+  const created = new Set((rows.createdIds || []).map(String));
+  const updated = new Set((rows.writtenIds || []).map(String).filter(id => !created.has(id)));
+  if (created.size) {
+    try { await deletePORows(sql, companyCode, [...created], [division]); }
+    catch (err) { console.error('[po-sync] could not roll back cost rows:', err.message); }
+  }
+  if (!updated.size) return;
+  const named = new Set();
+  ((stored && Array.isArray(stored.lines)) ? stored.lines : []).forEach(l => {
+    if (l && !isDailyLine(l) && l.po_row_id) named.add(String(l.po_row_id));
+  });
+  const orphaned = [...updated].filter(id => !named.has(id));
+  if (orphaned.length) {
+    try { await deletePORows(sql, companyCode, orphaned, [division]); }
+    catch (err) { console.error('[po-sync] could not remove rows a refused save put back:', err.message); }
+  }
+  if (!stored) return;
+  const pick = o => JSON.parse(JSON.stringify({ ...o, lines: (Array.isArray(o.lines) ? o.lines : [])
+    .filter(l => l && !isDailyLine(l) && l.po_row_id && updated.has(String(l.po_row_id)) && named.has(String(l.po_row_id))) }));
+  const back = pick(stored);
+  if (!back.lines.length) return;
+  try {
+    await syncPOCostRows(sql, {
+      companyCode, division, po: back, prevPO: pick(po), priorCopies: [stored],
+      figureLineIds: new Set(back.lines.map(l => String(l.id))),
+    });
+  } catch (err) {
+    console.error('[po-sync] could not write refused rows back:', err.message);
+  }
+}
+
+/**
+ * Remove one purchase order, its deliveries, and the cost rows it created.
+ *
+ * The statement that takes it out of the list writes its tombstone — keyed by
+ * THIS division, with the order as it was removed (the restore's snapshot) —
+ * and each cost row deleted gets its own, so neither a tab still holding the
+ * order nor a job page's queued row write can put them back.
+ *
+ * `expectOrder` (req.mathis, a delete confirmed from a card): the order must
+ * still have that fingerprint, or nothing is written —
+ * { ok: false, aborted: true, reason: 'stale' }.
+ */
+async function removePO(sql, { companyCode, division, poId, username, via, expectOrder }) {
   // The copy the compare-and-set actually removed, captured inside the mutator.
   // Reading it from a snapshot taken beforehand meant a delivery recorded in
   // between — mutatePOBlob re-reads on every attempt, so the window is at least
@@ -2370,12 +3503,20 @@ async function removePO(sql, { companyCode, division, poId }) {
   // named it, charging the job with nothing anywhere pointing at it: the exact
   // orphan this function exists to prevent.
   let existing = null;
+  const tombVia = via || 'po-delete';
   const removed = await mutatePOBlob(sql, blobKeyFor(companyCode, division), list => {
     const hit = list.find(p => p && p.id === poId) || null;
     if (!hit) { existing = null; return null; }
+    if (expectOrder && orderFingerprint(hit, expectOrder.projection) !== expectOrder.print) {
+      existing = null;
+      return abort('stale');
+    }
     existing = hit;
-    return list.filter(p => !p || p.id !== poId);
+    return withTombstones(list.filter(p => !p || p.id !== poId), {
+      companyCode, put: [orderTomb(hit, { division, by: username, via: tombVia })],
+    });
   });
+  if (removed.aborted) return { ok: false, aborted: true, reason: removed.reason };
   if (!removed.ok) return { ok: false, reason: 'conflict' };
 
   // Nothing was in this division's list, so there is nothing of this
@@ -2392,7 +3533,8 @@ async function removePO(sql, { companyCode, division, poId }) {
   const rowIds = existing.lines && Array.isArray(existing.lines)
     ? existing.lines.filter(l => l && l.po_row_id && !isDailyLine(l)).map(l => l.po_row_id)
     : [];
-  const gone = await deletePORows(sql, companyCode, rowIds, [division]);
+  const gone = await deletePORows(sql, companyCode, rowIds, [division],
+    { by: username || null, via: tombVia, parentId: String(poId) });
 
   // ...and the mirror only when it is THIS division's copy being removed. A
   // half-landed move leaves the order in both lists on purpose, so `existing`
@@ -2515,4 +3657,29 @@ module.exports = {
   unmirrorPO,
   upsertPO,
   removePO,
+  // Deleted stays deleted (see the section of that name).
+  TOMB_PO,
+  TOMB_LINE,
+  TOMB_ROW,
+  lineTombId,
+  tombKey,
+  abort,
+  isAbort,
+  withTombstones,
+  writePOList,
+  readTombstones,
+  tombstoneAnswer,
+  orderGate,
+  livesElsewhere,
+  goneLineIds,
+  removedLineTombs,
+  orderTomb,
+  logRejects,
+  sweepTombstonedRows,
+  releaseActionRows,
+  retiredNumbers,
+  highestPONumber,
+  // A change made from a card.
+  orderFingerprint,
+  derivedRowId,
 };
