@@ -3538,6 +3538,71 @@ CREATE TABLE IF NOT EXISTS mathis_plan_merge_chunks (
   PRIMARY KEY (doc_id, merge_token, chunk_no)
 );
 
+-- The plan reader (api/lib/plan-queue.js, api/cron/plan-reader.js): every
+-- sheet read as pictures by the model, a queue of sheets worked by the cron.
+--
+-- A sheet's reading state, beside the columns made in the first step:
+--   step            'read' (the sheet itself) or 'zoom' (a small second read
+--                   of the spots the first one was unsure of), queued alone
+--   verbatim        read word for word (a person asked, re-reading it)
+--   zoomed          its zoom read is done, so it is never asked for twice
+--   record_cut      what was read ran past the per-sheet text cap
+--   reserved_cents  money held for the call in flight, and the New York day
+--   reserve_day     it was held on (settled to what the call really cost)
+--   reserved_day_cents  what the company's day row holds for that call (the
+--                   most it could cost, while the day has room for that)
+--   handbacks       times the clock sent it back unread (no attempt used)
+-- A set's chunk_layout: 1 is the first step's numbering (1..n across every
+-- sheet), 2 the reader's (the index at 1..999, sheet seq k at k*1000 on), so
+-- one sheet's chunks can be replaced alone. paused_day is the New York day a
+-- daily-limit pause was made on (it lifts the next day).
+ALTER TABLE mathis_plan_sheets
+  ADD COLUMN IF NOT EXISTS step           TEXT        NOT NULL DEFAULT 'read',
+  ADD COLUMN IF NOT EXISTS verbatim       BOOLEAN     NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS zoomed         BOOLEAN     NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS record_cut     BOOLEAN     NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS reserved_cents INTEGER     NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS reserve_day    DATE,
+  ADD COLUMN IF NOT EXISTS handbacks      INTEGER     NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS reserved_day_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE mathis_plan_sets
+  ADD COLUMN IF NOT EXISTS chunk_layout   INTEGER     NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS paused_day     DATE;
+
+-- A sheet's preview picture (a JPEG about 1,200 px wide) for the sheet list.
+-- Made when the sheet is drawn for reading, and goes with its sheet.
+CREATE TABLE IF NOT EXISTS mathis_plan_previews (
+  sheet_id      BIGINT      PRIMARY KEY REFERENCES mathis_plan_sheets(id) ON DELETE CASCADE,
+  company_code  TEXT        NOT NULL,
+  bytes         BYTEA       NOT NULL,
+  width         INTEGER,
+  height        INTEGER,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- What a company's plan reading has used on one New York day, in cents:
+-- money held for calls in flight plus what finished calls really cost. A
+-- call is held here only while the day stays within the company's daily cap
+-- (one statement). Never shown on any page.
+CREATE TABLE IF NOT EXISTS mathis_plan_spend (
+  company_code  TEXT        NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+  day           DATE        NOT NULL,
+  cents         INTEGER     NOT NULL DEFAULT 0,
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (company_code, day)
+);
+
+-- Whether a company's sheets may be read at all (off unless a platform admin
+-- turns it on, and only while PLAN_READER_ENABLED is set too), and its daily
+-- cap in cents.
+CREATE TABLE IF NOT EXISTS mathis_plan_reader (
+  company_code    TEXT        PRIMARY KEY REFERENCES companies(code) ON DELETE CASCADE,
+  enabled         BOOLEAN     NOT NULL DEFAULT FALSE,
+  daily_cap_cents INTEGER     NOT NULL DEFAULT 10000,
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_by      INTEGER
+);
+
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY FOLDERS — a folder tree over the library's documents
 -- (api/lib/mathis-library.js, api/ai/mathis-library.js)

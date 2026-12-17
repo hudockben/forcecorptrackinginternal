@@ -64,8 +64,53 @@
  *                            (a set it cannot read is left out, as if gone).
  *   GET    ?id=N&sheets=1    → { sheets: [{ seq, page, number, title,
  *                            revision, revisionDate, project, words,
- *                            sizeBytes, scan, textOnly, problem, name }] }
- *                            (name: the file the sheet came from)
+ *                            sizeBytes, scan, textOnly, problem, name,
+ *                            reading: { state: 'text'|'queued'|'reading'|
+ *                            'read'|'failed', zoom, hasRecord, reason,
+ *                            verbatim, preview, readAt } }] }
+ *                            (name: the file the sheet came from; textOnly:
+ *                            nothing read from its pictures yet)
+ *
+ *   Reading a set's sheets as pictures (api/lib/mathis-plans.js, the queue
+ *   api/lib/plan-queue.js, the cron api/cron/plan-reader.js). Who may start,
+ *   pause, carry on or read a sheet again: a level 3, division admin or
+ *   platform admin in the division the set is filed to; a company admin for a
+ *   company-wide set; for a private set its owner, if level 3 somewhere —
+ *   anyone else who can read the set gets 403 with the level 3 line. Off
+ *   unless PLAN_READER_ENABLED is '1' or 'true' AND the company's reader row
+ *   is on: 409 { code: 'reader_off' } "Reading sheets as pictures isn't turned
+ *   on yet." No answer here ever holds an amount of money.
+ *   POST   { action: 'plan_read', id }
+ *                            "Read every sheet": each sheet not read yet (a
+ *                            failed one again) queued; an identical sheet
+ *                            already read is taken from it at no cost →
+ *                            { ok, queued, reused, minutes: { low, high } |
+ *                            null, document }. Safe to call twice.
+ *   POST   { action: 'plan_pause', id }
+ *                            stop taking new sheets (409 when none waits)
+ *                            → { ok, document }
+ *   POST   { action: 'plan_continue', id }
+ *                            carry on after a pause or the set's limit
+ *                            (409 while today's limit holds) → { ok, document }
+ *   POST   { action: 'plan_reread_sheet', id, seq, verbatim? }
+ *                            read one sheet again (verbatim: word for word);
+ *                            its old reading stays until the new one is in;
+ *                            409 while it is being read → { ok, sheet:
+ *                            { seq, state, verbatim }, minutes, document }
+ *   POST   { action: 'plan_reader_set', enabled, companyCode?, dailyCapCents? }
+ *                            a platform admin only (403 for anyone else):
+ *                            turn a company's reader on or off → { ok,
+ *                            companyCode, enabled }
+ *   GET    ?id=N&sheet=S     what was read from sheet S's pictures, as Mathis
+ *                            reads it → { notice, sheet: { seq, page, number,
+ *                            title }, read, text, verbatim, cut, readAt }
+ *   GET    ?id=N&sheet=S&preview=1
+ *                            the sheet's preview picture: image/jpeg drawn
+ *                            by this server (404 until it has one). Fetched
+ *                            with the Authorization header, shown from a blob.
+ *   A document's plan meta gains reading: { state: 'idle'|'queued'|'reading'|
+ *   'paused'|'done', read, failed, queued, reading, zoom, toRead, minutes,
+ *   pausedReason, readerOn, canStart, canManageReading } and textOnly.
  *
  *   POST   { action: 'folder_create', name, parentId, visibility, division, minLevel }
  *                            → 201 { folder }
@@ -159,6 +204,20 @@ module.exports = async (req, res) => {
       if (has(q, 'id') && has(q, 'sheets')) {
         return res.status(200).json(await plans.planSheets(sql, authz, q.id));
       }
+      if (has(q, 'id') && has(q, 'sheet') && has(q, 'preview')) {
+        // A picture this server drew of the sheet (a JPEG, checked), never a
+        // file someone uploaded; it may be kept a few minutes by this browser.
+        const jpeg = await plans.sheetPreview(sql, authz, q.id, q.sheet);
+        res.setHeader('Content-Type', 'image/jpeg');
+        res.setHeader('Content-Length', String(jpeg.length));
+        res.setHeader('Content-Disposition', 'inline; filename="sheet.jpg"');
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        return res.status(200).end(jpeg);
+      }
+      if (has(q, 'id') && has(q, 'sheet')) {
+        return res.status(200).json(await plans.sheetRecord(sql, authz, q.id, q.sheet));
+      }
       if (has(q, 'id') && has(q, 'part')) {
         return res.status(200).json(await lib.readPart(sql, authz, q.id, q.part));
       }
@@ -196,6 +255,21 @@ module.exports = async (req, res) => {
       if (body.action === 'plan_merge') {
         return res.status(200).json(await plans.planMerge(sql, authz, body.id));
       }
+      if (body.action === 'plan_read') {
+        return res.status(200).json(await plans.startRead(sql, authz, body.id));
+      }
+      if (body.action === 'plan_pause') {
+        return res.status(200).json(await plans.pauseRead(sql, authz, body.id));
+      }
+      if (body.action === 'plan_continue') {
+        return res.status(200).json(await plans.continueRead(sql, authz, body.id));
+      }
+      if (body.action === 'plan_reread_sheet') {
+        return res.status(200).json(await plans.rereadSheet(sql, authz, body));
+      }
+      if (body.action === 'plan_reader_set') {
+        return res.status(200).json(await plans.readerSet(sql, authz, body));
+      }
       if (body.action === 'folder_create') {
         return res.status(201).json({ folder: await lib.createFolder(sql, authz, body) });
       }
@@ -212,6 +286,7 @@ module.exports = async (req, res) => {
         return res.status(200).json(await lib.clearFolder(sql, authz, body));
       }
       return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'plan_start', 'plan_finish', 'plan_merge', "
+        + "'plan_read', 'plan_pause', 'plan_continue', 'plan_reread_sheet', 'plan_reader_set', "
         + "'folder_create', 'folder_update', 'folder_delete', 'folder_clear_check' or 'folder_clear'." });
     }
 

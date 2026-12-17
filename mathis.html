@@ -387,7 +387,75 @@
     .lib-sh-p { color: var(--red); }
     .lib-tag { display: inline-block; padding: 0 0.35rem; border-radius: 4px; background: #e9f6ee; color: #166534; font-size: 0.68rem; line-height: 1.5; white-space: nowrap; }
     .lib-tag.scan, .lib-tag.unread { background: #fff4e5; color: #9a3412; }
+    /* m9: "read" (from the sheet's pictures) keeps the green; "text only"
+       turns a quiet grey beside it; waiting or being read, a cool grey. */
+    .lib-tag.text { background: #f1f1f6; color: #4b4a62; }
+    .lib-tag.wait { background: #eef2f8; color: #334155; }
     .lib-drawing { margin-top: 0.3rem; }
+    /* Reading a set's sheets as pictures (m9): under the set's row, the
+       progress, why it paused, its buttons and the sheets that could not be
+       read; in the sheet list, each sheet's preview, "View what was read" and
+       "Read again". Counts and minutes only: never an amount of money. */
+    .lib-read { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.5rem; min-width: 0; }
+    .lib-read[hidden] { display: none; }
+    .lib-read > .lib-s, .lib-read > .lib-warn { margin-top: 0; }
+    .lib-read-h { font-size: 0.78rem; line-height: 1.4; color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; border-radius: 4px; overflow-wrap: anywhere; }
+    .lib-read .lib-bar { height: 5px; }
+    .lib-read-acts, .lib-sh-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.55rem; }
+    .lib-read-acts .btn, .lib-sh-again .btn, .lib-rec .btn {
+      font-size: 0.76rem; padding: 0.25rem 0.65rem; border: 1px solid var(--border); background: #fff; color: var(--text); border-radius: 6px;
+    }
+    .lib-read-acts .btn.lib-go, .lib-sh-again .btn.lib-go {
+      background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600;
+    }
+    .lib-read-acts .btn.lib-go:hover:not([aria-disabled="true"]), .lib-sh-again .btn.lib-go:hover:not([aria-disabled="true"]) {
+      background: var(--accent-hover); border-color: var(--accent-hover); color: #fff;
+    }
+    .lib-read-failed { display: flex; flex-direction: column; gap: 0.15rem; }
+    .lib-read-failed ul { list-style: none; }
+    .lib-list .lib-read-failed li {
+      display: grid; grid-template-columns: minmax(3.2rem, max-content) minmax(0, 1fr); column-gap: 0.55rem; align-items: baseline;
+      padding: 0.3rem 0; border-radius: 0; border-top: 1px solid #f0eff5;
+    }
+    .lib-list .lib-read-failed li:hover { background: none; }
+    .lib-read-failed .lib-sh-p, .lib-read-failed .lib-sh-acts { grid-column: 2; }
+    .lib-sh-acts { margin-top: 0.15rem; gap: 0.15rem 0.9rem; }
+    .lib-sh-acts .btn, .lib-read-failed .lib-sh-acts .btn { font-size: 0.72rem; padding: 0.05rem 0; border-radius: 4px; color: var(--link); background: none; border: none; font-weight: 500; }
+    .lib-sh-acts .btn:hover { background: none; color: var(--accent-hover); text-decoration: underline; text-underline-offset: 3px; }
+    .lib-sh-acts .btn[aria-disabled="true"] { text-decoration: none; }
+    /* A phone (or a touch screen): the small links are still a finger's
+       target, 24 px tall. */
+    @media (max-width: 600px), (pointer: coarse) {
+      .lib-sh-acts .btn, .lib-read-failed .lib-sh-acts .btn { min-height: 24px; padding: 0.25rem 0; }
+    }
+    .lib-sh-acts, .lib-sh-again, .lib-rec { grid-column: 2; }
+    /* A sheet with a preview: the picture in a column of its own on the left. */
+    .lib-list .lib-sheets li.pv { grid-template-columns: 4.4rem minmax(3.2rem, max-content) minmax(0, 1fr); }
+    .lib-sheets li.pv > .lib-sh-img { grid-column: 1; grid-row: 1 / span 3; align-self: start; }
+    .lib-sheets li.pv > .lib-sh-m, .lib-sheets li.pv > .lib-sh-p, .lib-sheets li.pv > .lib-sh-acts, .lib-sheets li.pv > .lib-sh-again { grid-column: 2 / -1; }
+    .lib-sh-img {
+      display: block; width: 4.4rem; aspect-ratio: 3 / 2; border-radius: 4px; overflow: hidden;
+      background: #f3f3f7; box-shadow: inset 0 0 0 1px #e4e3ee; margin-top: 0.1rem;
+    }
+    .lib-sh-img img { display: block; width: 100%; height: 100%; object-fit: contain; background: #fff; }
+    .lib-sh-st { border-radius: 4px; }
+    .lib-sh-again { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.35rem; padding: 0.5rem 0.55rem; background: #fff; border: 1px solid #ecebf3; border-radius: 8px; }
+    .lib-sh-again[hidden] { display: none; }
+    .lib-check { display: flex; align-items: flex-start; gap: 0.45rem; font-size: 0.74rem; line-height: 1.4; color: var(--text); cursor: pointer; }
+    .lib-check input { margin-top: 0.15rem; accent-color: var(--accent); flex: 0 0 auto; }
+    .lib-sh-again .lib-btns { gap: 0.4rem; }
+    /* What was read from a sheet: its own words as plain text, in a box that
+       scrolls (the keyboard too) rather than a page-long row. */
+    .lib-list .lib-sheets li > .lib-rec { grid-column: 1 / -1; }
+    .lib-rec { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.45rem; min-width: 0; }
+    .lib-rec[hidden] { display: none; }
+    .lib-rec-h { font-size: 0.76rem; font-weight: 600; line-height: 1.4; color: var(--text); border-radius: 4px; overflow-wrap: anywhere; }
+    .lib-rec-t {
+      margin: 0; max-height: min(22rem, 55vh); overflow: auto; padding: 0.55rem 0.65rem; background: #fff; border: 1px solid #e4e3ee;
+      border-radius: 8px; font: 0.74rem/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--text);
+      white-space: pre-wrap; overflow-wrap: anywhere; overscroll-behavior: contain;
+    }
+    .lib-rec .btn { align-self: flex-start; }
     .lib-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
     /* ── The conversation, on white ──
@@ -512,8 +580,12 @@
        admin's "Clear out…" of a folder that is not empty, offered only where
        the widget has folderClear; m8: plan sets — uploadPlanSet, planSheets
        and planMerge, which "Add a plan set", a set's Sheets and Merge back
+       need; m9: reading a set's sheets as pictures — get, planRead,
+       planPause, planContinue, planRereadSheet, planSheetRecord and
+       planSheetPreview, which "Read every sheet", the progress poll, Pause,
+       Continue, "Read again", the sheet previews and "View what was read"
        need). -->
-  <script src="mathis.js?v=m8" defer></script>
+  <script src="mathis.js?v=m9" defer></script>
   <!-- The neuron map, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -605,6 +677,9 @@
       <input type="file" id="libFile" hidden accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.markdown,.jpg,.jpeg,.png,.webp,.gif">
     </div>
     <div class="lib-line" id="libLine" role="status" style="padding:0.5rem 1.1rem 0"></div>
+    <!-- What happens to a set's reading as pictures (m9): said once when it
+         changes (started, paused, carried on, done), never at every poll. -->
+    <div class="lib-sr" id="libReadLive" role="status" aria-live="polite"></div>
     <!-- Above the list, which grows to fill the drawer: a line under it sat at the foot of a tall empty panel. -->
     <div class="empty lib-failed" id="libFailed" role="status" hidden><span id="libFailedText"></span><button class="btn lib-retry" id="libRetry" type="button" hidden>Try again</button></div>
     <div class="empty" id="libEmpty" hidden>Nothing here yet. Upload a specification, a quote or a manual and Mathis can search it and quote it, citing the page.</div>
@@ -2376,33 +2451,17 @@
       t.className = 'lib-t';
       t.textContent = d.title;                 // typed by whoever uploaded it: text, never markup
       li.appendChild(t);
-      // A plan set (m8): its sheets in place of a size, "text only" (what
-      // has been read of it so far), scans counted.
       const isPlan = d.kind === 'plans' || Boolean(d.plan);
       const plan = d.plan && typeof d.plan === 'object' ? d.plan : null;
-      const sheetN = plan ? Number(plan.sheetCount) || 0 : 0;
-      const scanN = plan ? Number(plan.scans) || 0 : 0;
-      // Sheets whose text could not be read are counted too: "text only"
-      // must not read as every sheet read.
-      const unreadN = plan ? Number(plan.unread) || 0 : 0;
-      // No sheet's text read at all (every one a scan or not read): never
-      // "text only", and "none read" where none could be read.
-      const noText = sheetN > 0 && unreadN + scanN >= sheetN;
-      const what = isPlan && plan
-        ? [sheetN ? plural(sheetN, 'sheet') : '', d.status === 'ready' && !noText ? 'text only' : '', scanN ? plural(scanN, 'scan') : '',
-          sheetN > 0 && unreadN >= sheetN ? 'none read' : unreadN ? unreadN.toLocaleString('en-US') + ' not read' : '']
-        : [sizeOf(d.sizeBytes)];
-      const meta = [String(d.kind || '').toUpperCase()].concat(what,
-        [d.mine ? 'filed by you' : (d.ownerName ? 'filed by ' + d.ownerName : ''), accessIn(d, at)]).filter(Boolean);
       const m = document.createElement('div');
       m.className = 'lib-m';
-      m.textContent = meta.join(' · ');
+      m.textContent = docMetaText(d, at);
       m.title = m.textContent;                  // one line on screen; the whole of it here
       li.appendChild(m);
       if (d.ocr) {
         const o = document.createElement('div');
-        o.className = 'lib-s';
-        o.textContent = 'Text read from a scan — figures can be misread.';
+        o.className = 'lib-s lib-ocr';
+        o.textContent = ocrWords(d);
         li.appendChild(o);
       }
       const st = statusLine(d);
@@ -2440,7 +2499,7 @@
         const b = act('Sheets', btn => {
           sforms.toggle(sheetsForm, btn, null);
           if (!sheetsForm.hidden) {
-            if (!sheetsForm.dataset.state) loadSheets(d, sheetsForm, msg, key);
+            if (!sheetsForm.dataset.state) loadSheets(docById(d.id) || d, sheetsForm, msg, key);
             const h = sheetsForm.querySelector('.lib-sheets-h');
             if (h) h.focus();
           }
@@ -2531,89 +2590,1008 @@
         form.appendChild(lSel);
         form.appendChild(save);
       }
+      // Reading its sheets as pictures (m9): progress, pause, the sheets
+      // that could not be read, and "Read every sheet" where this login may.
+      if (isPlan && plan && planReading(d)) li.appendChild(readingBlock(d));
       if (acts.childNodes.length) li.appendChild(acts);
       if (sheetsForm) li.appendChild(sheetsForm);
       if (form) li.appendChild(form);
       if (mv) li.appendChild(mv.form);
       li.appendChild(msg);
+      // What a redraw in place (the progress poll, a reading action) needs.
+      li._lib = { msg, key, sheetsForm };
       return li;
     }
 
+    // A document's details on one line. A plan set (m8): its sheets in place
+    // of a size, then how much has been read of it — "text only" (the text
+    // layer), or once read as pictures (m9) "23 read" / "all read" — scans
+    // counted. `at`: the folder it is in (libTree).
+    function docMetaText(d, at) {
+      if (at === undefined) at = libTree ? folderOfDoc(d) : null;
+      const isPlan = d.kind === 'plans' || Boolean(d.plan);
+      const plan = d.plan && typeof d.plan === 'object' ? d.plan : null;
+      const sheetN = plan ? Number(plan.sheetCount) || 0 : 0;
+      const scanN = plan ? Number(plan.scans) || 0 : 0;
+      // Sheets whose text could not be read are counted too: "text only"
+      // must not read as every sheet read.
+      const unreadN = plan ? Number(plan.unread) || 0 : 0;
+      // No sheet's text read at all (every one a scan or not read): never
+      // "text only", and "none read" where none could be read.
+      const noText = sheetN > 0 && unreadN + scanN >= sheetN;
+      const r = plan ? planReading(d) : null;
+      const readN = r ? numOf(r.read) : 0;
+      const how = readN > 0 ? (sheetN > 0 && readN >= sheetN ? 'all read' : readN.toLocaleString('en-US') + ' read')
+        : !noText ? 'text only' : '';
+      const what = isPlan && plan
+        ? [sheetN ? plural(sheetN, 'sheet') : '', d.status === 'ready' ? how : '', scanN ? plural(scanN, 'scan') : '',
+          sheetN > 0 && unreadN >= sheetN ? 'none read' : unreadN ? unreadN.toLocaleString('en-US') + ' not read' : '']
+        : [sizeOf(d.sizeBytes)];
+      return [String(d.kind || '').toUpperCase()].concat(what,
+        [d.mine ? 'filed by you' : (d.ownerName ? 'filed by ' + d.ownerName : ''), accessIn(d, at)]).filter(Boolean).join(' · ');
+    }
+    // The warning under a document whose text was read from pictures: a
+    // plan set's sheets (m9) or a scan.
+    function ocrWords(d) {
+      return (d.kind === 'plans' || Boolean(d.plan)) ? 'Notes read from the sheets’ pictures — figures can be misread.'
+        : 'Text read from a scan — figures can be misread.';
+    }
+
     // A plan set's sheets: number, title, revision, and how much of each has
-    // been read (its text layer, or nothing yet for a scan). Every value was
-    // read off a sheet somebody drew: text, never markup.
-    function loadSheets(d, box, msg, key) {
-      const M = window.Mathis;
-      box.dataset.state = 'loading';
-      box.textContent = '';
-      const h = document.createElement('div');
-      h.className = 'lib-sheets-h';
-      h.tabIndex = -1;
-      h.textContent = 'Reading the sheet list…';
-      box.appendChild(h);
-      M.library.planSheets(d.id).then(sheets => {
+    // been read — its text layer only, nothing yet for a scan, or (m9) read
+    // from its pictures, waiting, being read or could not be read — with its
+    // preview, "View what was read" and "Read again" where the server and
+    // the widget have them. Every value was read off a sheet somebody drew:
+    // text, never markup. opts.keep: the list on screen is drawn again in
+    // place (the progress poll, a reading action), and what is open in it
+    // and the focus stay; opts.fresh: read from the server, not the copy
+    // just read for the row; opts.focusSeq: the sheet whose state the focus
+    // goes to once drawn.
+    function loadSheets(d, box, msg, key, opts) {
+      const o = opts || {};
+      const keep = Boolean(o.keep) && box.dataset.state === 'shown' && Boolean(box.querySelector('.lib-sheets'));
+      let h = box.querySelector('.lib-sheets-h');
+      if (!keep) {
+        box.dataset.state = 'loading';
+        box.textContent = '';
+        h = document.createElement('div');
+        h.className = 'lib-sheets-h';
+        h.tabIndex = -1;
+        h.textContent = 'Reading the sheet list…';
+        box.appendChild(h);
+      }
+      const asked = box._asked = (box._asked || 0) + 1;
+      return sheetsFor(d, !keep || o.fresh).then(sheets => {
+        if (asked !== box._asked) return;      // a later read of this list answers instead
         box.dataset.state = 'shown';
-        const list = Array.isArray(sheets) ? sheets.slice().sort((a, b) => Number(a.seq) - Number(b.seq)) : [];
-        // Not read: the server could not read the sheet at all (no words, a
-        // problem), so it is not "text only" either.
-        const notRead = x => Boolean(x) && !x.scan && Boolean(x.problem) && !(Number(x.words) > 0);
-        const scans = list.filter(x => x && x.scan).length;
-        const unread = list.filter(notRead).length;
-        const counts = [scans ? plural(scans, 'scan') : '', unread ? unread.toLocaleString('en-US') + ' not read' : ''].filter(Boolean);
-        h.textContent = plural(list.length, 'sheet') + (counts.length ? ' (' + counts.join(', ') + ')' : '') +
-          '. Read from each sheet’s text layer only: notes drawn as lines haven’t been read yet.';
-        const ol = document.createElement('ol');
-        ol.className = 'lib-sheets';
-        ol.setAttribute('aria-label', 'Sheets in ' + d.title);
-        list.forEach(x => {
-          const li = document.createElement('li');
-          const no = document.createElement('span');
-          no.className = 'lib-sh-no';
-          no.textContent = x.number ? String(x.number) : 'Page ' + (Number(x.page) || Number(x.seq) || '?');
-          const t = document.createElement('span');
-          t.className = 'lib-sh-t';
-          t.textContent = x.title ? String(x.title) : (x.scan ? 'Title not read yet' : 'No title found');
-          const m = document.createElement('div');
-          m.className = 'lib-sh-m';
-          const rev = x.revision ? String(x.revision) : '';
-          // The file the sheet came from (where the server says), for a sheet
-          // with no number or title read and one not read at all: "Page 3"
-          // alone can't be found among 68 files.
-          const file = typeof x.name === 'string' && x.name && (!x.number || !x.title || notRead(x)) ? x.name : '';
-          const bits = [file, rev ? (/^rev/i.test(rev) ? rev : 'Rev ' + rev) : '', x.revisionDate ? String(x.revisionDate) : ''].filter(Boolean);
-          if (bits.length) m.append(bits.join(' · ') + ' · ');
-          const tag = document.createElement('span');
-          tag.className = 'lib-tag' + (x.scan ? ' scan' : notRead(x) ? ' unread' : '');
-          tag.textContent = x.scan ? 'scan, not read yet' : notRead(x) ? 'not read' : 'text only';
-          m.append(tag);
-          li.append(no, t, m);
-          if (x.problem) {
-            const pr = document.createElement('div');
-            pr.className = 'lib-sh-p';
-            // The server's sentence was written for an ordinary upload ("Open
-            // it…, save a fresh copy, and upload that"): on a sheet not read
-            // its diagnosis stays and the set's own advice below replaces
-            // that instruction, so the sheet never says two things to do.
-            const said = String(x.problem);
-            pr.textContent = notRead(x) ? said.replace(/^(.+?[.!?])\s+(?:Open|Save|Try|Upload|Re-?upload)\b[\s\S]*$/, '$1') : said;
-            li.appendChild(pr);
-          }
-          // A sheet of a set can't be sent again on its own: what to do, in
-          // a set's terms.
-          if (notRead(x)) {
-            const fx = document.createElement('div');
-            fx.className = 'lib-sh-p';
-            fx.textContent = 'To have it read, save a fresh copy of ' + (file ? quoted(file) : 'that sheet’s file') + ', add the set again with it, then delete this one.';
-            li.appendChild(fx);
-          }
-          ol.appendChild(li);
-        });
-        box.appendChild(ol);
+        drawSheets(docById(d.id) || d, box, Array.isArray(sheets) ? sheets : [], o);
       }, err => {
+        if (asked !== box._asked || keep) return;   // a list on screen stays as it was
         delete box.dataset.state;               // asked again on the next open
         h.textContent = 'The sheet list could not be read.';
         return rowFailed(key, msg, err, 'Could not read the sheet list. Try again.');
       });
+    }
+
+    // Read from its pictures (m9): what was read is kept (even while the
+    // sheet is read again).
+    const sheetRead = x => Boolean(x && x.reading && typeof x.reading === 'object' && x.reading.hasRecord);
+    // Not read: the server could not read the sheet's text at all (no words,
+    // a problem), and nothing has been read from its pictures either, so it
+    // is not "text only".
+    const sheetNotRead = x => Boolean(x) && !x.scan && Boolean(x.problem) && !(Number(x.words) > 0) && !sheetRead(x);
+    // "sheet C2.1", or "page 3" for a sheet whose number was not read.
+    const sheetName = x => x && x.number ? 'sheet ' + String(x.number) : 'page ' + (Number(x && x.page) || Number(x && x.seq) || '?');
+    const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+    const bySeq = (a, b) => Number(a.seq) - Number(b.seq);
+
+    function sheetTag(x) {
+      const rd = x.reading && typeof x.reading === 'object' ? x.reading : null;
+      if (rd) {
+        const again = rd.hasRecord ? 'read, ' : '';
+        if (rd.state === 'read') return { text: 'read', cls: 'read' };
+        if (rd.state === 'queued') return { text: again ? again + 'waiting to be read again' : 'waiting to be read', cls: 'wait' };
+        if (rd.state === 'reading') return { text: again ? again + 'being read again' : 'being read', cls: 'wait' };
+        if (rd.state === 'failed') return { text: again ? again + 'could not be read again' : 'could not be read', cls: 'unread' };
+      }
+      return x.scan ? { text: 'scan, not read yet', cls: 'scan' } : sheetNotRead(x) ? { text: 'not read', cls: 'unread' } : { text: 'text only', cls: 'text' };
+    }
+
+    function drawSheets(d, box, sheets, o) {
+      const list = sheets.filter(x => x && typeof x === 'object').sort(bySeq);
+      const r = planReading(d);
+      const scans = list.filter(x => x.scan).length;
+      const unread = list.filter(sheetNotRead).length;
+      // Counted as the set's progress counts them (a sheet waiting to be
+      // read again, or that could not be, says so on its own line below).
+      const readN = list.filter(x => x.reading && typeof x.reading === 'object' && x.reading.state === 'read').length;
+      const textN = list.filter(x => !x.scan && !sheetNotRead(x) && !(x.reading && typeof x.reading === 'object' && x.reading.state !== 'text')).length;
+      const counts = [scans ? plural(scans, 'scan') : '', unread ? unread.toLocaleString('en-US') + ' not read' : ''].filter(Boolean);
+      const h = box.querySelector('.lib-sheets-h');
+      h.textContent = plural(list.length, 'sheet') + (counts.length ? ' (' + counts.join(', ') + ')' : '') + '. ' + (
+        !readN ? 'Read from each sheet’s text layer only: notes drawn as lines haven’t been read yet.'
+          : readN >= list.length ? 'Every one read from its pictures and its text layer.'
+          : readN.toLocaleString('en-US') + ' read from their pictures' + (textN ? '; ' + textN.toLocaleString('en-US')
+            + ' from their text layer only, so notes drawn as lines on ' + (textN === 1 ? 'it haven’t' : 'those haven’t') + ' been read yet' : '') + '.');
+      let ol = box.querySelector('.lib-sheets');
+      if (!ol) {
+        ol = document.createElement('ol');
+        ol.className = 'lib-sheets';
+        box.appendChild(ol);
+      }
+      ol.setAttribute('aria-label', 'Sheets in ' + d.title);
+      // Each sheet's item is kept (by its seq) and filled again: what is
+      // open in it and the focus stay over a redraw in place.
+      const old = new Map(Array.from(ol.children).map(li => [li.dataset.seq, li]));
+      let prev = null;
+      list.forEach(x => {
+        const k = String(Number(x.seq));
+        let li = old.get(k);
+        if (li) old.delete(k);
+        else { li = document.createElement('li'); li.dataset.seq = k; }
+        sheetItem(d, x, li, r);
+        const want = prev ? prev.nextSibling : ol.firstChild;
+        if (want !== li) ol.insertBefore(li, want);
+        prev = li;
+      });
+      old.forEach(li => li.remove());
+      watchPreviews(box);
+      if (o && o.focusSeq != null) {
+        const li = ol.querySelector('li[data-seq="' + Number(o.focusSeq) + '"]');
+        const st = li && li.querySelector('[data-spart="state"]');
+        if (st && document.body.classList.contains('library')) st.focus();
+      }
+    }
+
+    function sheetItem(d, x, li, r) {
+      const L = window.Mathis.library;
+      const id = Number(d.id);
+      const rd = x.reading && typeof x.reading === 'object' ? x.reading : null;
+      const name = sheetName(x);
+      // What stays over a redraw: an open "what was read" (while the sheet
+      // still has one), an open "Read again" choice (while it can still be
+      // read again), a preview already shown, and the focus.
+      const may = Boolean(r) && r.canManageReading === true && r.readerOn === true && libHas(L, 'planRereadSheet');
+      const canAgain = Boolean(rd) && may && (rd.state === 'read' || rd.state === 'failed');
+      const rec = li._rec && rd && rd.hasRecord ? li._rec : null;
+      const again = li._again && !li._again.hidden && canAgain ? li._again : null;
+      const pvOld = li.querySelector(':scope > .lib-sh-img');
+      const fa = document.activeElement;
+      const focusPart = fa && fa !== li && li.contains(fa) && !(rec && rec.contains(fa)) && !(again && again.contains(fa))
+        ? (fa.dataset.spart || 'state') : '';
+      // What is open stays in the page (taken out, it would lose the focus
+      // in it and how far it was scrolled); the rest is made anew before it.
+      Array.from(li.children).forEach(el => { if (el !== again && el !== rec) el.remove(); });
+      if (li._again && li._again !== again) li._again.remove();
+      li.className = '';
+      li._rec = rec;
+      li._again = again;
+      const tail = li.firstChild;               // the open form or panel, or nothing
+      const put = el => li.insertBefore(el, tail);
+      const no = document.createElement('span');
+      no.className = 'lib-sh-no';
+      no.textContent = x.number ? String(x.number) : 'Page ' + (Number(x.page) || Number(x.seq) || '?');
+      const t = document.createElement('span');
+      t.className = 'lib-sh-t';
+      t.textContent = x.title ? String(x.title) : (x.scan && !sheetRead(x) ? 'Title not read yet' : 'No title found');
+      const m = document.createElement('div');
+      m.className = 'lib-sh-m';
+      const nr = sheetNotRead(x);
+      const rev = x.revision ? String(x.revision) : '';
+      // The file the sheet came from (where the server says), for a sheet
+      // with no number or title read and one not read at all: "Page 3"
+      // alone can't be found among 68 files.
+      const file = typeof x.name === 'string' && x.name && (!x.number || !x.title || nr) ? x.name : '';
+      const bits = [file, rev ? (/^rev/i.test(rev) ? rev : 'Rev ' + rev) : '', x.revisionDate ? String(x.revisionDate) : ''].filter(Boolean);
+      if (bits.length) m.append(bits.join(' · ') + ' · ');
+      const tg = sheetTag(x);
+      const tag = document.createElement('span');
+      tag.className = 'lib-tag ' + tg.cls;
+      tag.textContent = tg.text;
+      if (rd) {
+        // Where the focus goes after "Read again": what the sheet is now.
+        tag.classList.add('lib-sh-st');
+        tag.dataset.spart = 'state';
+        tag.tabIndex = -1;
+      }
+      m.append(tag);
+      put(no); put(t); put(m);
+      if (x.problem && !sheetRead(x)) {
+        const pr = document.createElement('div');
+        pr.className = 'lib-sh-p';
+        // The server's sentence was written for an ordinary upload ("Open
+        // it…, save a fresh copy, and upload that"): on a sheet not read
+        // its diagnosis stays and the set's own advice below replaces
+        // that instruction, so the sheet never says two things to do.
+        const said = String(x.problem);
+        pr.textContent = nr ? said.replace(/^(.+?[.!?])\s+(?:Open|Save|Try|Upload|Re-?upload)\b[\s\S]*$/, '$1') : said;
+        put(pr);
+      }
+      // A sheet of a set can't be sent again on its own: what to do, in
+      // a set's terms.
+      if (nr) {
+        const fx = document.createElement('div');
+        fx.className = 'lib-sh-p';
+        fx.textContent = 'To have it read, save a fresh copy of ' + (file ? quoted(file) : 'that sheet’s file') + ', add the set again with it, then delete this one.';
+        put(fx);
+      }
+      if (!rd) return;
+      if (rd.state === 'failed' && rd.reason) {
+        const why = document.createElement('div');
+        why.className = 'lib-sh-p';
+        why.textContent = String(rd.reason);       // the server's plain sentence
+        put(why);
+      }
+      // Why "Read again" was refused (the sheet being read just now, the
+      // reader turned off, this login's level lowered): said here while
+      // "Read again" is not offered, so the sentence stays on screen when
+      // the redraw takes the form away; gone once the sheet can be read
+      // again. A form still open shows the sentence itself.
+      const nk = id + ':' + Number(x.seq);
+      const sn = libSheetNote.get(nk);
+      if (sn && canAgain) {
+        if (sn.seen) libSheetNote.delete(nk);
+      } else if (sn && !again) {
+        sn.seen = true;
+        const nt = document.createElement('div');
+        nt.className = 'lib-sh-p';
+        nt.dataset.spart = 'note';
+        nt.tabIndex = -1;
+        nt.textContent = sn.text;
+        put(nt);
+      }
+      if (rd.preview && libHas(L, 'planSheetPreview')) previewInto(li, id, x, pvOld);
+      const acts = document.createElement('div');
+      acts.className = 'lib-sh-acts';
+      if (rd.hasRecord && libHas(L, 'planSheetRecord')) {
+        const v = smallBtn('View what was read', 'btn');
+        v.dataset.spart = 'view';
+        v.setAttribute('aria-expanded', rec ? 'true' : 'false');
+        v.onclick = () => toggleRecord(id, x, li, v);
+        acts.appendChild(v);
+      }
+      if (canAgain) {
+        const a = smallBtn('Read again', 'btn');
+        a.dataset.spart = 'again';
+        a.setAttribute('aria-expanded', again ? 'true' : 'false');
+        a.onclick = () => toggleAgain(id, x, li, a);
+        acts.appendChild(a);
+      }
+      if (acts.childNodes.length) put(acts);
+      if (rec) {
+        const v = li.querySelector('[data-spart="view"]');
+        if (v) v.setAttribute('aria-controls', rec.id);
+      }
+      if (focusPart && document.body.classList.contains('library')) {
+        const el = li.querySelector('[data-spart="' + focusPart + '"]') || li.querySelector('[data-spart="state"]');
+        if (el) el.focus();
+      }
+    }
+
+    // "Read again" on one sheet: word for word or not, then queued. Its old
+    // reading stays until the new one is in; nothing about cost is said.
+    function toggleAgain(id, x, li, btn) {
+      let f = li._again;
+      if (!f) {
+        f = againForm(id, x, li);
+        li._again = f;
+        const acts = li.querySelector(':scope > .lib-sh-acts');
+        li.insertBefore(f, acts ? acts.nextSibling : null);
+      }
+      const show = f.hidden;
+      f.hidden = !show;
+      btn.setAttribute('aria-expanded', String(show));
+      if (show) f.querySelector('input').focus();
+      else btn.focus();
+    }
+    function againForm(id, x, li) {
+      const L = window.Mathis.library;
+      const name = sheetName(x);
+      const f = document.createElement('div');
+      f.className = 'lib-sh-again';
+      f.hidden = true;
+      f.setAttribute('role', 'group');
+      f.setAttribute('aria-label', 'Read ' + name + ' again');
+      const lab = document.createElement('label');
+      lab.className = 'lib-check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.dataset.spart = 'verbatim';
+      const words = document.createElement('span');
+      words.textContent = 'Word for word: every note copied exactly as written, standard notes too';
+      lab.append(cb, words);
+      const row = document.createElement('div');
+      row.className = 'lib-btns';
+      const go = smallBtn('Read this sheet again', 'btn lib-go');
+      go.dataset.spart = 'again-go';
+      const no = smallBtn('Cancel', 'btn');
+      no.dataset.spart = 'again-cancel';
+      row.append(go, no);
+      const err = document.createElement('div');
+      err.className = 'lib-s err';
+      f.append(lab, row, err);
+      const close = () => {
+        f.hidden = true;
+        const a = li.querySelector('[data-spart="again"]');
+        if (a) { a.setAttribute('aria-expanded', 'false'); a.focus(); }
+      };
+      no.onclick = close;
+      f.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();                    // the form closes, not the sheet list or the drawer
+        close();
+      });
+      go.onclick = () => {
+        if (go.getAttribute('aria-disabled') === 'true') return;
+        const verbatim = cb.checked;
+        const nk = Number(id) + ':' + Number(x.seq);
+        go.setAttribute('aria-disabled', 'true');
+        err.textContent = '';
+        libSheetNote.delete(nk);
+        readBegin(id);
+        L.planRereadSheet(id, x.seq, { verbatim }).then(j => {
+          readEnd(id);
+          readSay(cap(name) + ' will be read again' + (verbatim ? ', word for word' : '') + '.');
+          f.hidden = true;                      // done with: the sheet is waiting now
+          refreshPlan(id, j && j.document, { fresh: true, focusSeq: x.seq });
+        }, e => {
+          readEnd(id);
+          go.removeAttribute('aria-disabled');
+          err.textContent = (e && e.message) || 'This sheet could not be read again just now. Try again.';
+          readSay(err.textContent);
+          if (e && e.status === 404) { libFocus = 'd:' + Number(id); return loadLibrary(); }
+          // Refused for how the sheet stands now (being read, the reader
+          // turned off, no longer this login's to read again): the list
+          // shows it as it is, and where that takes the form away, the
+          // sentence stays at the sheet.
+          if (e && (e.status === 409 || e.status === 403)) {
+            libSheetNote.set(nk, { text: err.textContent, seen: false });
+            if (libHas(L, 'get')) L.get(id).then(doc => refreshPlan(id, doc, { fresh: true }), () => {});
+          }
+        });
+      };
+      return f;
+    }
+
+    // "View what was read": the sheet's reading as Mathis reads it, plain
+    // text in a box that scrolls (with the keyboard too). Read afresh each
+    // time it is opened.
+    function toggleRecord(id, x, li, btn) {
+      const L = window.Mathis.library;
+      if (li._rec) { closeRecord(li); return; }
+      const seq = Number(x.seq);
+      const name = sheetName(x);
+      const panel = document.createElement('div');
+      panel.className = 'lib-rec';
+      panel.id = 'libRec-' + id + '-' + seq;
+      const h = document.createElement('div');
+      h.className = 'lib-rec-h';
+      h.id = panel.id + '-h';
+      h.tabIndex = -1;
+      h.textContent = 'What was read from ' + name;
+      const note = document.createElement('div');
+      note.className = 'lib-s';
+      const body = document.createElement('div');
+      body.className = 'lib-rec-t';
+      body.tabIndex = 0;                        // scrolls with the keyboard
+      body.setAttribute('role', 'region');
+      body.setAttribute('aria-labelledby', h.id);
+      body.textContent = 'Fetching what was read…';
+      const close = smallBtn('Close', 'btn');
+      close.dataset.spart = 'rec-close';
+      close.onclick = () => closeRecord(li);
+      panel.append(h, note, body, close);
+      panel.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();                    // the panel closes, not the sheet list or the drawer
+        closeRecord(li);
+      });
+      li._rec = panel;
+      li.appendChild(panel);
+      btn.setAttribute('aria-expanded', 'true');
+      btn.setAttribute('aria-controls', panel.id);
+      h.focus();
+      L.planSheetRecord(id, seq).then(j => {
+        if (li._rec !== panel) return;
+        if (!j || j.read !== true || typeof j.text !== 'string') {
+          body.textContent = 'Nothing has been read from this sheet’s pictures yet.';
+          return;
+        }
+        note.textContent = [j.verbatim ? 'Read word for word.' : '', whenRead(j.readAt),
+          j.cut ? 'It was too long to keep whole: the end was left out.' : ''].filter(Boolean).join(' ');
+        body.textContent = j.text;              // read off a drawing: text, never markup
+      }, err => {
+        if (li._rec !== panel) return;
+        body.textContent = (err && err.message) || 'What was read could not be fetched. Try again.';
+      });
+    }
+    function closeRecord(li) {
+      const panel = li._rec;
+      li._rec = null;
+      if (panel) panel.remove();
+      const v = li.querySelector('[data-spart="view"]');
+      if (v) { v.setAttribute('aria-expanded', 'false'); v.removeAttribute('aria-controls'); v.focus(); }
+    }
+    function whenRead(iso) {
+      const t = Date.parse(iso || '');
+      if (!isFinite(t)) return '';
+      return 'Read ' + new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) + '.';
+    }
+
+    // A sheet's preview: a small picture the server drew, fetched with this
+    // login's header once it scrolls into view, at most three at a time,
+    // kept while the drawer is open. Nothing where there is none.
+    function previewInto(li, id, x, old) {
+      const k = id + ':' + Number(x.seq) + ':' + String(x.reading.readAt || '');
+      if (libPreviews.has(k) && libPreviews.get(k) === null) return;      // asked before: it has none
+      li.classList.add('pv');
+      if (old && old.dataset.k === k) { li.insertBefore(old, li.firstChild); return; }
+      const wrap = document.createElement('span');
+      wrap.className = 'lib-sh-img';
+      wrap.dataset.k = k;
+      wrap.dataset.alt = 'Preview of ' + sheetName(x) + (x.title ? ', ' + String(x.title) : '');
+      li.insertBefore(wrap, li.firstChild);
+      const url = libPreviews.get(k);
+      if (url) showPreview(wrap, url);
+      else {
+        wrap.setAttribute('aria-hidden', 'true');     // an empty frame until the picture is in
+        wrap.dataset.pv = '1';
+        wrap.dataset.id = String(id);
+        wrap.dataset.seq = String(Number(x.seq));
+      }
+    }
+    function watchPreviews(box) {
+      const waiting = Array.from(box.querySelectorAll('.lib-sh-img[data-pv]')).filter(el => !el._watched);
+      if (!waiting.length) return;
+      if (typeof IntersectionObserver !== 'function') { waiting.forEach(askPreview); return; }
+      if (!box._io) {
+        box._io = new IntersectionObserver(entries => entries.forEach(e => {
+          if (!e.isIntersecting) return;
+          box._io.unobserve(e.target);
+          askPreview(e.target);
+        }), { rootMargin: '160px 0px' });
+      }
+      waiting.forEach(el => { el._watched = true; box._io.observe(el); });
+    }
+    function askPreview(el) {
+      if (el._asked) return;
+      el._asked = true;
+      libPvQueue.push(el);
+      pumpPreviews();
+    }
+    function pumpPreviews() {
+      while (libPvLive < 3 && libPvQueue.length) {
+        const el = libPvQueue.shift();
+        const k = el.dataset.k;
+        if (libPreviews.has(k)) { showPreview(el, libPreviews.get(k)); continue; }
+        if (!el.isConnected) { el._asked = false; el._watched = false; continue; }
+        libPvLive++;
+        const gen = libPvGen;
+        window.Mathis.library.planSheetPreview(Number(el.dataset.id), Number(el.dataset.seq)).then(blob => {
+          if (gen !== libPvGen) return;
+          const url = blob ? URL.createObjectURL(blob) : null;
+          libPreviews.set(k, url);
+          showPreview(el, url);
+        }, () => {
+          // Not kept: asked again the next time the list is drawn.
+          if (gen === libPvGen) showPreview(el, null);
+        }).then(() => { libPvLive--; pumpPreviews(); });
+      }
+    }
+    function showPreview(el, url) {
+      const li = el.parentNode;
+      if (!url) {
+        el.remove();
+        if (li && !li.querySelector(':scope > .lib-sh-img')) li.classList.remove('pv');
+        return;
+      }
+      delete el.dataset.pv;
+      el.removeAttribute('aria-hidden');
+      let img = el.querySelector('img');
+      if (!img) {
+        img = document.createElement('img');
+        img.decoding = 'async';
+        el.appendChild(img);
+      }
+      img.alt = el.dataset.alt || 'Preview of the sheet';
+      // Bytes that do not draw as a picture: no broken image, the frame
+      // goes as for a sheet with none (and it is not asked for again).
+      img.onerror = () => {
+        if (img.getAttribute('src') !== url) return;
+        const k = el.dataset.k;
+        if (k && libPreviews.get(k) === url) { libPreviews.set(k, null); URL.revokeObjectURL(url); }
+        showPreview(el, null);
+      };
+      img.src = url;                            // a blob this page made from the server's JPEG
+    }
+
+    // ── Reading a set's sheets as pictures (m9) ──
+    // A set's reading is document.plan.reading, from the server: its state
+    // (idle, queued, reading, paused, done), its counts, the sentence a pause
+    // gave, whether the reader is on and whether this login may start or
+    // manage it. Counts, minutes and sentences only: never an amount of
+    // money, and nothing here ever shows one. While a set shown in the
+    // drawer is queued or being read and the tab is visible, its document is
+    // read again every 20 s and its row drawn again in place: an open sheet
+    // list, a form, what was read and the focus all stay.
+    const READ_POLL_MS = 20000;
+    const READ_POLL_GAP_MS = 5000;  // back on the tab: read at once, unless the last read was answered this recently
+    const READER_OFF = 'Reading sheets as pictures isn’t turned on yet.';
+    const FAILED_SHOWN = 5;
+    let libPoll = null;             // the timer of the next progress read
+    let libPolling = false;         // a progress read is under way
+    const libReadSeen = new Map();  // set id → its reading state as last drawn (said only when it changes)
+    const libReadBusy = new Set();  // 'id:part': a reading action waiting on the server
+    const libReadNote = new Map();  // set id → { text, code, status }: the server's last refusal for it, shown in its row
+    const libSheetNote = new Map(); // 'id:seq' → { text, seen }: why "Read again" on that sheet was refused, shown at the sheet
+    // A progress read asked before a reading action on the set was sent or
+    // answered is older than that action's answer: not drawn over it.
+    const libReadTurn = new Map();  // set id → bumped when a reading action on it is sent and when it is answered
+    const libReadOut = new Map();   // set id → its reading actions waiting on the server
+    let libPolledAt = 0;            // when the last progress read was answered (Date.now())
+    const libSheetsAsk = new Map(); // set id → { sig, p }: its sheet list as last asked, for this reading
+    const libPreviews = new Map();  // 'id:seq:readAt' → an object URL, or null (none): freed when the drawer closes
+    const libPvQueue = [];
+    let libPvLive = 0;
+    let libPvGen = 0;
+
+    const numOf = v => Math.max(0, Math.floor(Number(v)) || 0);
+    const fmt = n => numOf(n).toLocaleString('en-US');
+    const libHas = (L, name) => Boolean(L) && typeof L[name] === 'function';
+    function planReading(d) {
+      const p = d && d.plan && typeof d.plan === 'object' ? d.plan : null;
+      return p && p.reading && typeof p.reading === 'object' ? p.reading : null;
+    }
+    const docById = id => libDocs.find(x => x && Number(x.id) === Number(id)) || null;
+    const libRow = key => Array.prototype.find.call(document.getElementById('libList').children, li => li.dataset.key === key) || null;
+    const moving = r => Boolean(r) && (r.state === 'queued' || r.state === 'reading');
+    const readActive = r => moving(r) || (Boolean(r) && r.state === 'paused');
+    const readCounts = r => ({ read: numOf(r.read), failed: numOf(r.failed), queued: numOf(r.queued), reading: numOf(r.reading),
+      zoom: numOf(r.zoom), toRead: numOf(r.toRead) });
+    function readSay(text) {
+      const el = document.getElementById('libReadLive');
+      if (el && text) el.textContent = text;
+    }
+    function minutesWords(m) {
+      const lo = numOf(m && m.low), hi = numOf(m && m.high);
+      if (!lo) return '';
+      return 'It takes about ' + (hi > lo ? lo + '–' + hi : lo) + ' minutes.';
+    }
+    // Who may start it (the owner's rule): a level 3 in the set's division,
+    // a company admin for a set filed for the whole company.
+    function needsLevel3(d) {
+      if (d.visibility === 'company') return 'Reading the drawn notes of a set filed for the whole company needs a company admin.';
+      if (d.visibility === 'division' && d.divisionName) return 'Reading the drawn notes needs a level 3 in ' + d.divisionName + '.';
+      return 'Reading the drawn notes needs a level 3.';
+    }
+    // Today's limit lifts by itself tomorrow; Continue would be refused
+    // until then, so it is not offered.
+    function dayLimitPause(r) {
+      if (typeof r.pausedCode === 'string') return r.pausedCode === 'daily_limit';
+      return /\btomorrow\b/i.test(String(r.pausedReason || ''));
+    }
+    function readSummary(c, sheetN) {
+      if (!c.read && !c.failed) return '';
+      const of = sheetN > 0 ? sheetN : c.read + c.failed + c.toRead;
+      if (c.read >= of && !c.failed) return of === 1 ? 'The sheet has been read from its pictures.' : 'All ' + fmt(of) + ' sheets read from their pictures.';
+      return fmt(c.read) + ' of ' + fmt(of) + ' sheets read from their pictures' + (c.failed ? '; ' + fmt(c.failed) + ' could not be read' : '') + '.';
+    }
+
+    function readingBlock(d) {
+      const box = document.createElement('div');
+      box.className = 'lib-read';
+      box.dataset.id = String(Number(d.id));
+      drawReading(box, d);
+      return box;
+    }
+
+    // The block under a set's row, drawn from its reading. Each part (the
+    // progress, a line, a button) is kept and updated in place, so a poll
+    // that only moves the count leaves the focus where it was.
+    function drawReading(box, d, focus) {
+      const L = window.Mathis && window.Mathis.library;
+      const r = planReading(d);
+      const id = Number(d.id);
+      const items = [];
+      if (r && d.status === 'ready') {
+        const c = readCounts(r);
+        const on = r.readerOn === true;
+        const may = r.canManageReading === true;
+        const sheetN = numOf(d.plan.sheetCount);
+        const btns = [];
+        if (readActive(r)) {
+          const total = c.read + c.failed + c.queued + c.reading;
+          items.push({ part: 'progress', kind: 'head', text: 'Reading sheets: ' + fmt(c.read) + ' of ' + fmt(total) });
+          items.push({ part: 'bar', kind: 'bar', value: total ? c.read / total : 0 });
+          const now = [c.reading ? fmt(c.reading) + ' being read now' : '', c.queued ? fmt(c.queued) + ' waiting' : '',
+            c.zoom ? 'a closer look at ' + fmt(c.zoom) + (c.zoom === 1 ? ' read sheet' : ' read sheets') : '', c.failed ? fmt(c.failed) + ' could not be read' : ''].filter(Boolean).join(' · ');
+          if (now) items.push({ part: 'now', kind: 'line', text: now });
+          if (r.state === 'paused' && r.pausedReason) items.push({ part: 'paused', kind: 'warn', text: String(r.pausedReason) });
+          if (!on) items.push({ part: 'off', kind: 'line', text: READER_OFF });
+          if (may && moving(r) && libHas(L, 'planPause')) btns.push({ part: 'pause', label: 'Pause', act: b => pauseReading(id, b) });
+          if (may && on && r.state === 'paused' && !dayLimitPause(r) && libHas(L, 'planContinue')) {
+            btns.push({ part: 'continue', label: 'Continue', go: true, act: b => continueReading(id, b) });
+          }
+        } else {
+          const sum = readSummary(c, sheetN);
+          if (sum) items.push({ part: 'sum', kind: 'head', text: sum });
+          if (c.toRead > 0) {
+            if (!on) items.push({ part: 'off', kind: 'line', text: READER_OFF });
+            else if (r.canStart === true && libHas(L, 'planRead')) {
+              const label = c.read + c.failed === 0 ? 'Read every sheet' : c.toRead === 1 ? 'Read the sheet left' : 'Read the ' + fmt(c.toRead) + ' sheets left';
+              btns.push({ part: 'start', label, go: true, act: b => startReading(id, b) });
+            } else if (!may) items.push({ part: 'need', kind: 'line', text: needsLevel3(d) });
+          }
+        }
+        if (c.failed > 0 && libHas(L, 'planSheets')) items.push({ part: 'failed', kind: 'failed' });
+        // The server's refusal, unless the row drawn again already says the
+        // same (the reader turned off: the muted line; no longer this
+        // login's to start: the level 3 line).
+        const note = libReadNote.get(id);
+        const has = part => items.some(it => it.part === part);
+        if (note && !((note.code === 'reader_off' && has('off')) || (note.status === 403 && has('need')))) {
+          items.push({ part: 'note', kind: 'err', text: note.text });
+        }
+        if (btns.length) items.push({ part: 'acts', kind: 'acts', btns });
+      }
+      const had = box.contains(document.activeElement);
+      syncParts(box, items, (it, el) => readPart(it, el, id));
+      box.hidden = !items.length;
+      libReadSeen.set(id, r ? r.state : null);
+      // The focus where an action said, or (the part it was on gone) on what
+      // the set's reading is now — never dropped to the page.
+      const want = (focus || []).concat(had && !box.contains(document.activeElement) ? ['progress', 'sum', 'start', 'need', 'off'] : []);
+      const el = want.map(p => box.querySelector('[data-rpart="' + p + '"]')).find(Boolean);
+      if (el && document.body.classList.contains('library')) el.focus();
+    }
+    function syncParts(parent, items, build) {
+      const old = new Map();
+      Array.from(parent.children).forEach(el => { if (el.dataset.rpart) old.set(el.dataset.rpart, el); });
+      let prev = null;
+      items.forEach(it => {
+        let el = old.get(it.part) || null;
+        if (el && el.dataset.rkind !== it.kind) el = null;      // another kind of part: made anew
+        else if (el) old.delete(it.part);
+        el = build(it, el);
+        el.dataset.rpart = it.part;
+        el.dataset.rkind = it.kind;
+        const want = prev ? prev.nextSibling : parent.firstChild;
+        if (want !== el) parent.insertBefore(el, want);
+        prev = el;
+      });
+      old.forEach(el => el.remove());
+    }
+    function readPart(it, el, id) {
+      if (it.kind === 'bar') {
+        if (!el) {
+          el = document.createElement('div');
+          el.className = 'lib-bar';
+          el.setAttribute('aria-hidden', 'true');       // the words above say the same
+          el.appendChild(document.createElement('span'));
+        }
+        el.firstChild.style.width = (Math.round(Math.min(1, Math.max(0, it.value)) * 1000) / 10) + '%';
+        return el;
+      }
+      if (it.kind === 'acts') {
+        if (!el) { el = document.createElement('div'); el.className = 'lib-read-acts'; }
+        syncParts(el, it.btns.map(b => Object.assign({ kind: 'btn' }, b)), (b, bel) => {
+          if (!bel) { bel = document.createElement('button'); bel.type = 'button'; }
+          bel.className = 'btn' + (b.go ? ' lib-go' : '');
+          if (bel.textContent !== b.label) bel.textContent = b.label;
+          bel.onclick = () => b.act(bel);
+          // Waiting on the server: shown, and kept in the tab order (a
+          // disabled button would drop the focus to the page).
+          if (libReadBusy.has(id + ':' + b.part)) bel.setAttribute('aria-disabled', 'true');
+          else bel.removeAttribute('aria-disabled');
+          return bel;
+        });
+        return el;
+      }
+      if (it.kind === 'failed') {
+        if (!el) { el = document.createElement('div'); el.className = 'lib-read-failed'; }
+        fillFailed(el, id);
+        return el;
+      }
+      if (!el) {
+        el = document.createElement('div');
+        el.tabIndex = -1;                       // where the focus can go when the button it was on has gone
+      }
+      el.className = it.kind === 'head' ? 'lib-read-h' : it.kind === 'warn' ? 'lib-warn' : it.kind === 'err' ? 'lib-s err' : 'lib-s';
+      if (el.textContent !== it.text) el.textContent = it.text;
+      return el;
+    }
+
+    // The sheets that could not be read, each with its reason and (for
+    // whoever may) "Read again": read from the set's sheet list when the
+    // set's reading moves on.
+    function fillFailed(el, id) {
+      const d = docById(id);
+      if (!d) return;
+      const sig = sheetsSig(d);
+      if (el._sig === sig) return;
+      el._sig = sig;
+      sheetsFor(d, false).then(list => {
+        if (el._sig !== sig || !el.isConnected) return;
+        drawFailed(el, id, (Array.isArray(list) ? list : []).filter(x => x && x.reading && x.reading.state === 'failed').sort(bySeq));
+      }, () => { if (el._sig === sig) el._sig = null; });   // the count above stands; asked again next time
+    }
+    function drawFailed(el, id, failed) {
+      const L = window.Mathis.library;
+      const r = planReading(docById(id));
+      const may = Boolean(r) && r.canManageReading === true && r.readerOn === true && libHas(L, 'planRereadSheet');
+      const fa = document.activeElement;
+      const hadSeq = fa && el.contains(fa) ? fa.dataset.seq : null;
+      el.textContent = '';
+      if (!failed.length) return;
+      const ul = document.createElement('ul');
+      ul.setAttribute('aria-label', 'Sheets that could not be read');
+      failed.slice(0, FAILED_SHOWN).forEach(x => {
+        const li = document.createElement('li');
+        const no = document.createElement('span');
+        no.className = 'lib-sh-no';
+        no.textContent = x.number ? String(x.number) : 'Page ' + (Number(x.page) || Number(x.seq) || '?');
+        const t = document.createElement('span');
+        t.className = 'lib-sh-t';
+        t.textContent = x.title ? String(x.title) : '';
+        const why = document.createElement('div');
+        why.className = 'lib-sh-p';
+        why.textContent = String((x.reading && x.reading.reason) || 'This sheet could not be read.');
+        li.append(no, t, why);
+        if (may) {
+          const acts = document.createElement('div');
+          acts.className = 'lib-sh-acts';
+          const b = smallBtn('Read again', 'btn');
+          b.dataset.seq = String(Number(x.seq));
+          b.setAttribute('aria-label', 'Read ' + sheetName(x) + ' again');
+          b.onclick = () => rereadFailed(id, x, b);
+          acts.appendChild(b);
+          li.appendChild(acts);
+        }
+        ul.appendChild(li);
+      });
+      el.appendChild(ul);
+      if (failed.length > FAILED_SHOWN) {
+        const more = document.createElement('div');
+        more.className = 'lib-s';
+        more.textContent = 'And ' + fmt(failed.length - FAILED_SHOWN) + ' more: open Sheets to see them all.';
+        el.appendChild(more);
+      }
+      if (hadSeq) {
+        const b = el.querySelector('button[data-seq="' + hadSeq + '"]');
+        if (b && document.body.classList.contains('library')) b.focus();
+      }
+    }
+
+    // A set's sheet list, read once for all that show it at the same time
+    // (its open list, its row's sheets that could not be read), and again
+    // when its reading moves on, or `fresh`.
+    function sheetsSig(d) {
+      const r = planReading(d);
+      return (r ? [r.state, r.read, r.failed, r.queued, r.reading, r.zoom, r.toRead].join('|') : '-') + '|' + String(d.updatedAt || '');
+    }
+    function sheetsFor(d, fresh) {
+      const id = Number(d.id);
+      const sig = sheetsSig(d);
+      const had = libSheetsAsk.get(id);
+      if (had && !fresh && had.sig === sig) return had.p;
+      const p = window.Mathis.library.planSheets(id);
+      libSheetsAsk.set(id, { sig, p });
+      p.catch(() => { const x = libSheetsAsk.get(id); if (x && x.p === p) libSheetsAsk.delete(id); });
+      return p;
+    }
+
+    // ── The reading actions: each answer carries the set as it is now, so
+    // the row is drawn again in place (no reload of the list).
+    function readAction(id, part, call, done, fallback) {
+      const n = Number(id);
+      const key = n + ':' + part;
+      if (libReadBusy.has(key)) return;
+      libReadBusy.add(key);
+      libReadNote.delete(n);
+      readBegin(n);
+      redrawReading(n);
+      call().then(j => { libReadBusy.delete(key); readEnd(n); done(j); }, err => {
+        libReadBusy.delete(key);
+        readEnd(n);
+        readRefused(n, err, fallback, [part]);
+      });
+    }
+    // An action on a set's reading sent, and answered: a progress read asked
+    // before either is not drawn (see pollNow).
+    function readBegin(id) {
+      const n = Number(id);
+      libReadTurn.set(n, (libReadTurn.get(n) || 0) + 1);
+      libReadOut.set(n, (libReadOut.get(n) || 0) + 1);
+    }
+    function readEnd(id) {
+      const n = Number(id);
+      libReadTurn.set(n, (libReadTurn.get(n) || 0) + 1);
+      const k = (libReadOut.get(n) || 0) - 1;
+      if (k > 0) libReadOut.set(n, k);
+      else libReadOut.delete(n);
+    }
+    function startReading(id, b) {
+      const L = window.Mathis.library;
+      const d = docById(id);
+      const r = planReading(d);
+      if (!d || !r || libReadBusy.has(Number(id) + ':start')) return;
+      const n = numOf(r.toRead);
+      const first = numOf(r.read) + numOf(r.failed) === 0;
+      // In sheets and time, never money (the owner's call, 2026-12-17).
+      const ask = first ? (n === 1 ? 'Read the sheet?' : 'Read all ' + fmt(n) + ' sheets?')
+        : (n === 1 ? 'Read the sheet not read yet?' : 'Read the ' + fmt(n) + ' sheets not read yet?');
+      const time = minutesWords(r.minutes);
+      if (!window.confirm(time ? ask + ' ' + time : ask)) { b.focus(); return; }
+      readAction(id, 'start', () => L.planRead(id), j => {
+        const queued = numOf(j && j.queued), reused = numOf(j && j.reused);
+        const said = [];
+        if (queued) said.push('Reading started: ' + plural(queued, 'sheet') + ' waiting to be read.', minutesWords(j && j.minutes));
+        if (reused) said.push(plural(reused, 'sheet') + (reused === 1 ? ' was' : ' were') + ' taken from identical sheets already read.');
+        if (!queued && !reused) said.push('There was nothing left to read.');
+        readSay(said.filter(Boolean).join(' '));
+        refreshPlan(id, j && j.document, { fresh: true, focus: ['pause', 'progress', 'sum'] });
+      }, 'Reading could not be started just now. Try again.');
+    }
+    function pauseReading(id) {
+      const L = window.Mathis.library;
+      readAction(id, 'pause', () => L.planPause(id), doc => {
+        readSay('Reading paused. A sheet being read now still finishes.');
+        refreshPlan(id, doc, { fresh: true, focus: ['continue', 'progress', 'sum'] });
+      }, 'Reading could not be paused just now. Try again.');
+    }
+    function continueReading(id) {
+      const L = window.Mathis.library;
+      readAction(id, 'continue', () => L.planContinue(id), doc => {
+        readSay('Reading carries on.');
+        refreshPlan(id, doc, { fresh: true, focus: ['pause', 'progress', 'sum'] });
+      }, 'Reading could not carry on just now. Try again.');
+    }
+    function rereadFailed(id, x, b) {
+      const L = window.Mathis.library;
+      if (b.getAttribute('aria-disabled') === 'true') return;
+      b.setAttribute('aria-disabled', 'true');
+      libReadNote.delete(Number(id));
+      readBegin(id);
+      L.planRereadSheet(id, x.seq, { verbatim: false }).then(j => {
+        readEnd(id);
+        readSay(cap(sheetName(x)) + ' will be read again.');
+        refreshPlan(id, j && j.document, { fresh: true, focus: ['progress', 'sum'] });
+      }, err => {
+        readEnd(id);
+        b.removeAttribute('aria-disabled');
+        readRefused(Number(id), err, 'That sheet could not be read again just now. Try again.', []);
+      });
+    }
+    // A refusal: the server's sentence in the set's row (and said). Refused
+    // for how the set stands now (the reader turned off, nothing left to
+    // pause, today's limit, a sheet being read), the row is drawn as it
+    // stands; a set gone or out of reach, the list is read again.
+    function readRefused(id, err, fallback, focus) {
+      const text = (err && err.message) || fallback;
+      readSay(text);
+      if (err && err.status === 404) {
+        libNote = { key: 'd:' + id, text };
+        libFocus = 'd:' + id;
+        return loadLibrary();
+      }
+      libReadNote.set(id, { text, code: err && typeof err.code === 'string' ? err.code : '', status: err ? Number(err.status) || 0 : 0 });
+      const L = window.Mathis.library;
+      if (err && (err.status === 409 || err.status === 403) && libHas(L, 'get')) {
+        return L.get(id).then(doc => refreshPlan(id, doc, { focus }), () => refreshPlan(id, null, { focus }));
+      }
+      refreshPlan(id, null, { focus });
+    }
+    function redrawReading(id) {
+      const li = libRow('d:' + Number(id));
+      const box = li && li.querySelector(':scope > .lib-read');
+      const d = docById(id);
+      if (box && d) drawReading(box, d);
+    }
+
+    // A set as the server has it now (from an action's answer or the poll),
+    // drawn in place: its line of details, the warning about pictures, the
+    // reading block, and its sheet list where that is open.
+    function refreshPlan(id, doc, opts) {
+      const o = opts || {};
+      const n = Number(id);
+      if (doc && typeof doc === 'object' && Number(doc.id) === n) {
+        const i = libDocs.findIndex(x => x && Number(x.id) === n);
+        if (i >= 0) libDocs[i] = doc;
+      }
+      const d = docById(n);
+      const prev = libReadSeen.get(n);
+      const li = libRow('d:' + n);
+      if (d && li) {
+        const m = li.querySelector(':scope > .lib-m');
+        if (m) { m.textContent = docMetaText(d); m.title = m.textContent; }
+        let oc = li.querySelector(':scope > .lib-ocr');
+        if (d.ocr && !oc && m) {
+          oc = document.createElement('div');
+          oc.className = 'lib-s lib-ocr';
+          li.insertBefore(oc, m.nextSibling);
+        }
+        if (oc) { if (d.ocr) oc.textContent = ocrWords(d); else oc.remove(); }
+        const box = li.querySelector(':scope > .lib-read');
+        if (box) drawReading(box, d, o.focus);
+        const sf = li._lib && li._lib.sheetsForm;
+        if (sf && sf.dataset.state === 'shown') {
+          if (!sf.hidden) loadSheets(d, sf, li._lib.msg, li._lib.key, { keep: true, fresh: o.fresh, focusSeq: o.focusSeq });
+          else delete sf.dataset.state;         // closed: read afresh when it is opened again
+        }
+      }
+      const r = d ? planReading(d) : null;
+      const now = r ? r.state : null;
+      if (d) libReadSeen.set(n, now);
+      // Said once, when the poll finds it changed: paused, or done.
+      if (o.poll && d && prev && now && prev !== now) {
+        libReadNote.delete(n);
+        if (li) redrawReading(n);
+        if (now === 'paused') readSay(quoted(d.title) + ': ' + String(r.pausedReason || 'reading paused.'));
+        else if (now === 'done') readSay('Reading ' + quoted(d.title) + ' is done. ' + readSummary(readCounts(r), numOf(d.plan.sheetCount)));
+      }
+      schedulePoll();
+    }
+
+    // ── The progress poll: GET ?id=N for each set shown that is queued or
+    // being read, every 20 s while the drawer is open and the tab visible;
+    // none once every set shown is done, paused or idle.
+    function shownMoving() {
+      const out = [];
+      Array.prototype.forEach.call(document.getElementById('libList').children, li => {
+        const k = /^d:(\d+)$/.exec(li.dataset.key || '');
+        const d = k ? docById(k[1]) : null;
+        if (d && moving(planReading(d))) out.push(Number(d.id));
+      });
+      return out;
+    }
+    function schedulePoll() {
+      const L = window.Mathis && window.Mathis.library;
+      const want = document.body.classList.contains('library') && document.visibilityState !== 'hidden' && libHas(L, 'get')
+        && shownMoving().length > 0;
+      if (!want) { clearTimeout(libPoll); libPoll = null; return; }
+      if (libPoll || libPolling) return;
+      libPoll = setTimeout(pollNow, READ_POLL_MS);
+    }
+    function pollNow() {
+      clearTimeout(libPoll);
+      libPoll = null;
+      const L = window.Mathis && window.Mathis.library;
+      if (libPolling || !document.body.classList.contains('library') || document.visibilityState === 'hidden' || !libHas(L, 'get')) return;
+      const ids = shownMoving();
+      if (!ids.length) return;
+      libPolling = true;
+      // What was asked when: an action on a set (Pause, Continue, Read
+      // again) sent or answered after this, or still waiting, or the whole
+      // list read again since, has the set as it is newer than this answer.
+      const turns = new Map(ids.map(id => [id, libReadTurn.get(id) || 0]));
+      const asked = libAsked;
+      Promise.all(ids.map(id => L.get(id).then(doc => ({ id, doc }), err => ({ id, err })))).then(out => {
+        libPolling = false;
+        libPolledAt = Date.now();
+        if (!document.body.classList.contains('library')) return;
+        // A set deleted meanwhile, or no longer this login's to read: the
+        // list is read again (it goes from the drawer).
+        if (out.some(x => x.err && x.err.status === 404)) return loadLibrary();
+        if (asked === libAsked) {
+          out.forEach(x => {
+            if (!x.doc || libReadOut.has(x.id) || (libReadTurn.get(x.id) || 0) !== turns.get(x.id)) return;
+            refreshPlan(x.id, x.doc, { poll: true });
+          });
+        }
+        schedulePoll();
+      });
+    }
+    function stopReadingViews() {
+      clearTimeout(libPoll);
+      libPoll = null;
+      libReadSeen.clear();
+      libReadNote.clear();
+      libSheetNote.clear();
+      libSheetsAsk.clear();
+      libPvGen++;
+      libPvQueue.length = 0;
+      libPreviews.forEach(url => { if (url) URL.revokeObjectURL(url); });
+      libPreviews.clear();
     }
 
     function drawLibrary() {
@@ -2674,6 +3652,8 @@
           || document.getElementById('closeLibrary');
         if (el && document.body.classList.contains('library')) el.focus();
       }
+      // A set shown that is being read: its progress is read again in 20 s.
+      schedulePoll();
     }
 
     function loadLibrary() {
@@ -2746,6 +3726,8 @@
         libPlanDone = null;
         if (libPlan && !libPlan.busy) libPlan = null;
       }
+      // Closed: no more progress reads, and the sheet previews are let go.
+      if (!open) stopReadingViews();
       document.body.classList.toggle('library', open);
       document.getElementById('openLibrary').setAttribute('aria-expanded', String(open));
       if (open) {
@@ -2928,6 +3910,16 @@
         });
         // A file the paperclip uploaded shows up here without a reload.
         M.onLibrary = () => { if (document.body.classList.contains('library')) loadLibrary(); };
+        // A set being read: no progress reads while the tab is hidden; back
+        // on it, read at once, then every 20 s again.
+        // Switching quickly between tabs asks once: within 5 s of the last
+        // answer, the next read is 20 s on as usual.
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'hidden') { clearTimeout(libPoll); libPoll = null; return; }
+          if (!document.body.classList.contains('library') || !shownMoving().length) return;
+          if (Date.now() - libPolledAt >= READ_POLL_GAP_MS) pollNow();
+          else schedulePoll();
+        });
       }
 
       moduleApi('?catalog=1').then(c => { catalog = c; }).catch(() => { catalog = null; }).then(() => {
