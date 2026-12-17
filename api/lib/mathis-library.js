@@ -67,6 +67,13 @@
  * never filed for sales, and follow every rule above. metaFor gives each
  * document `plan` (null unless it is a plan set) and `drawing` (an ordinary
  * PDF that looked like a drawing, whose notes drawn as lines were not read).
+ * A plan set's sheets are read as pictures only when someone allowed to
+ * (canReadPlans: a level 3 in the set's division, a company admin for a
+ * company-wide set, a private set's own level 3 owner) presses "Read every
+ * sheet" and the reader is on (PLAN_READER_ENABLED and the company's
+ * mathis_plan_reader row). `plan.reading` says how far that has got, in
+ * sheets and minutes: no amount of money is ever in it, nor anywhere a page
+ * is shown — what reading costs is held and settled on the server only.
  *
  * Reading text out of a file is ./doc-text.js and reading a scan is
  * ./doc-ocr.js. Both are required lazily through _deps, so a test can stand
@@ -895,9 +902,12 @@ function pageLabel(contentType) {
 // ── Rows out ──────────────────────────────────────────────────────────────
 
 // plan_info: for a plan set only, its stage, sheet count, scans, sheets whose
-// text could not be read (not scans: the first pass failed on them), the
-// upload it was split from and the filing of each set split from that same
-// upload (so metaFor can name only those this login may read), as JSON text.
+// text could not be read (not scans: the first pass failed on them, and no
+// picture read has landed since), the upload it was split from and the
+// filing of each set split from that same upload (so metaFor can name only
+// those this login may read), and its reading (the plan reader's counts, a
+// pause's reason code and day, and whether the company's reader is on), as
+// JSON text. No money: what reading costs is kept on the server alone.
 const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility, d.division, d.min_level, d.folder_id,
   d.title, d.filename, d.content_type, d.kind, d.size_bytes, d.sha256, d.part_count, d.status, d.pages,
   d.text_chars, d.ocr, d.note, d.error, d.created_at, d.updated_at,
@@ -910,7 +920,17 @@ const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility,
                    WHERE sh.doc_id = d.id AND sh.company_code = d.company_code AND sh.scan),
         'unread', (SELECT count(*) FROM mathis_plan_sheets sh
                     WHERE sh.doc_id = d.id AND sh.company_code = d.company_code AND NOT sh.scan
-                      AND sh.problem IS NOT NULL AND coalesce(sh.text_words, 0) = 0),
+                      AND sh.problem IS NOT NULL AND coalesce(sh.text_words, 0) = 0 AND sh.record IS NULL),
+        'reading', (SELECT json_build_array(
+              count(*) FILTER (WHERE sh.status = 'read' OR (sh.step = 'zoom' AND sh.status IN ('queued', 'reading'))),
+              count(*) FILTER (WHERE sh.status = 'failed'),
+              count(*) FILTER (WHERE sh.status = 'queued' AND sh.step IS DISTINCT FROM 'zoom'),
+              count(*) FILTER (WHERE sh.status = 'reading' AND sh.step IS DISTINCT FROM 'zoom'),
+              count(*) FILTER (WHERE sh.step = 'zoom' AND sh.status IN ('queued', 'reading')),
+              count(*) FILTER (WHERE sh.status IN ('stored', 'failed')),
+              ps.paused_reason, ps.paused_day::text, ps.started_at IS NOT NULL,
+              coalesce((SELECT r.enabled FROM mathis_plan_reader r WHERE r.company_code = d.company_code), FALSE))
+            FROM mathis_plan_sheets sh WHERE sh.doc_id = d.id AND sh.company_code = d.company_code),
         'siblings', CASE WHEN ps.split_from IS NULL THEN '[]'::json ELSE (
           SELECT coalesce(json_agg(json_build_array(o.id, o.owner_id, o.status, o.visibility, o.division, o.min_level, o.folder_id) ORDER BY op.split_index, o.id), '[]'::json)
             FROM mathis_plan_sets op
@@ -922,12 +942,100 @@ const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility,
 
 const FINISHED = new Set(['ready', 'no_text', 'failed']);
 
+// ── The plan reader: who may start it, and what a set's reading looks like ──
+
+/** Whether the plan reader may run on this deployment at all: PLAN_READER_ENABLED exactly '1' or 'true'. */
+const planReaderEnvOn = () => ['1', 'true'].includes(String(process.env.PLAN_READER_ENABLED == null ? '' : process.env.PLAN_READER_ENABLED));
+
+/**
+ * Who may start the paid reading of a plan set, read one of its sheets again,
+ * pause it or let it continue (the owner's rule, 2026-12-17): somebody who can
+ * read the set AND holds full level (level 3, division admin, platform admin)
+ * in the division it is filed to; for a set filed to the whole company, a
+ * company admin; for a private set only its owner, and only while they hold
+ * full level somewhere. Level 1 and 2 see the reading, never start it.
+ */
+function canReadPlans(s, row) {
+  if (!s || !isPlanRow(row) || !readableBy(s, row)) return false;
+  switch (row.visibility) {
+    case 'division': return Boolean(row.division) && s.tiers[row.division] === 'full';
+    case 'company':  return Boolean(s.companyAdmin);
+    case 'private':  return Number(row.owner_id) === s.userId && s.best === 'full';
+    default:         return false;
+  }
+}
+
+/** Today's date in New York, YYYY-MM-DD: the day a company's daily reading limit counts. */
+function nyDay(at = new Date()) {
+  const p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(at).reduce((o, x) => { o[x.type] = x.value; return o; }, {});
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+/**
+ * About how long reading n sheets takes once it starts: { low, high } in
+ * minutes, rounded to five (about 113 s a sheet, six at a time, plus the
+ * five minutes between runs). 68 sheets: 20–30.
+ */
+function readMinutes(n) {
+  const k = Math.max(0, Math.floor(Number(n)) || 0);
+  if (!k) return null;
+  const five = x => Math.max(5, Math.round(x / 5) * 5);
+  const low = five(k * 0.3);
+  return { low, high: Math.max(low + 5, five(k * 0.45)) };
+}
+
+// Why a set's reading stopped, in the owner's words. No amounts, ever.
+const PLAN_PAUSED = {
+  daily_limit: 'Reading paused: today\'s reading limit is reached. It picks up again tomorrow.',
+  set_limit:   'Reading paused at this set\'s limit. A level 3 can let it continue.',
+  paused:      'Reading paused. A level 3 can let it continue.',
+};
+const PLAN_READER_OFF = 'Reading sheets as pictures isn\'t turned on yet.';
+const PLAN_NEEDS_LEVEL3 = 'Reading the drawn notes needs a level 3 in the division this set is filed to.';
+
+/**
+ * A set's reading for the page, from plan_info's reading array: { state
+ * (idle | queued | reading | paused | done), read (zoom included), failed,
+ * queued, reading, zoom, toRead, minutes, pausedReason (a sentence or null),
+ * readerOn, canStart, canManageReading }. Counts, times and sentences only:
+ * never a cent.
+ */
+function planReadingFor(row, s, o) {
+  const a = Array.isArray(o.reading) ? o.reading : [];
+  const n = i => Math.max(0, Number(a[i]) || 0);
+  const read = n(0), failed = n(1), queued = n(2), reading = n(3), zoom = n(4), toRead = n(5);
+  const code = typeof a[6] === 'string' ? a[6] : null;
+  const pausedDay = typeof a[7] === 'string' ? a[7].slice(0, 10) : null;
+  const started = Boolean(a[8]);
+  const readerOn = planReaderEnvOn() && Boolean(a[9]);
+  // A daily-limit pause lifts on the next New York day: the reader takes the
+  // set up again then, so it no longer reads as paused.
+  const pausedNow = code && !(code === 'daily_limit' && pausedDay && pausedDay < nyDay());
+  const pausedReason = pausedNow ? (PLAN_PAUSED[code] || PLAN_PAUSED.paused) : null;
+  const active = queued + reading + zoom;
+  let state;
+  if (active > 0) state = pausedReason ? 'paused' : (reading > 0 || zoom > 0 ? 'reading' : 'queued');
+  else state = started || read > 0 || failed > 0 ? 'done' : 'idle';
+  const canManageReading = canReadPlans(s, row);
+  return {
+    state, read, failed, queued, reading, zoom, toRead,
+    minutes: readMinutes(toRead),
+    pausedReason,
+    readerOn,
+    canStart: canManageReading && readerOn && o.stage === 'ready' && row.status === 'ready' && toRead > 0 && active === 0,
+    canManageReading,
+  };
+}
+
 /**
  * A plan set's own facts for the page: { stage, sheetCount, scans, unread,
- * splitFrom, splitSiblings, textOnly } — unread the sheets (not scans) whose
- * text could not be read, splitSiblings only the other sets split from
- * the same upload that this login may read, and splitFrom only when this
- * login may read that set too (null otherwise). Null for any other document.
+ * splitFrom, splitSiblings, textOnly, reading } — unread the sheets (not
+ * scans) whose text could not be read, splitSiblings only the other sets
+ * split from the same upload that this login may read, and splitFrom only
+ * when this login may read that set too (null otherwise); textOnly until a
+ * sheet has been read from its pictures; reading as planReadingFor. Null for
+ * any other document.
  */
 function planMetaFor(row, s) {
   if (!isPlanRow(row)) return null;
@@ -944,6 +1052,7 @@ function planMetaFor(row, s) {
   // when that is this set or one this login may read (it is then among the
   // siblings), so a set re-filed out of reach is not given away by its id.
   const from = o.splitFrom == null ? null : Number(o.splitFrom);
+  const reading = planReadingFor(row, s, o);
   return {
     stage: o.stage || null,
     sheetCount: Number(o.sheetCount) || 0,
@@ -951,7 +1060,8 @@ function planMetaFor(row, s) {
     unread: Number(o.unread) || 0,
     splitFrom: from != null && (from === Number(row.id) || siblings.includes(from)) ? from : null,
     splitSiblings: siblings,
-    textOnly: true,
+    textOnly: reading.read === 0,
+    reading,
   };
 }
 
@@ -2540,6 +2650,8 @@ module.exports = {
   // plan sets (./mathis-plans.js reads and writes them through these)
   PLAN_KIND, PLAN_CONTENT_TYPE, PLAN_MAX_SHEETS, PLAN_MAX_SHEET_BYTES, PLAN_MAX_SET_BYTES,
   PLANS_READ_ELSEWHERE, PLAN_NOT_SALES, SALES_NO_PLANS, DRAWING_NOTE, planCanAdd,
+  // the plan reader (./mathis-plans.js, ./plan-queue.js)
+  canReadPlans, planReaderEnvOn, nyDay, readMinutes, PLAN_PAUSED, PLAN_READER_OFF, PLAN_NEEDS_LEVEL3,
   _deps,
   _plans: {
     F, run, sqlOf, requireScope, withFolders, folderReadable, within, notWithin, chainOf, pinned, resolveTarget,

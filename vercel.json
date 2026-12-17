@@ -92,6 +92,11 @@
       "memory": 1024,
       "maxDuration": 300
     },
+    "api/cron/plan-reader.js": {
+      "includeFiles": "{api/**,node_modules/unpdf/package.json,node_modules/unpdf/dist/*.mjs}",
+      "memory": 2048,
+      "maxDuration": 300
+    },
     "api/**/*.js": {
       "includeFiles": "api/**"
     }
@@ -119,6 +124,10 @@
     },
     {
       "path": "/api/cron/report-schedules",
+      "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cron/plan-reader",
       "schedule": "*/5 * * * *"
     }
   ],

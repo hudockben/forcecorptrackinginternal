@@ -26,13 +26,47 @@
  *                 each set's chunks (a sheet index, then each sheet's text
  *                 layer under an honest header) and mark the sets ready.
  *                 Safe to call twice; a crash leaves nothing half split.
- *   planMerge     the sets split from one upload, back into one.
- *   planSheets    a set's sheet list, under the read rule.
+ *   planMerge     the sets split from one upload, back into one (never while
+ *                 any of them is being read).
+ *   planSheets    a set's sheet list, under the read rule, with each sheet's
+ *                 reading state.
  *
- * Nothing here calls a model, renders a sheet, or reaches the scan reader
- * (./doc-ocr.js): a sheet with no text layer is marked a scan and left for
- * the plan reader. Emails, phone numbers and license or seal numbers are
- * replaced by "[contact removed]" before any sheet text is stored or chunked.
+ * The plan reader's side (the reading itself is ./plan-queue.js and the cron
+ * api/cron/plan-reader.js; the model is reached only through ./plan-read.js):
+ *
+ *   startRead     queue every sheet not yet read (the person's "Read every
+ *                 sheet"): the estimate and the set's cap (1.5 × it, never
+ *                 less than it plus the most one sheet's read may hold) are
+ *                 worked out here and kept on the server; the answer says
+ *                 how many sheets and about how long, never what it costs.
+ *                 A sheet identical (SHA-256) to one already read at the
+ *                 current record version, in a set the starter can read, is
+ *                 taken from it at no cost. Safe to call twice.
+ *   pauseRead / continueRead   stop taking new sheets / carry on (continue
+ *                 makes room under the set's cap by a step chosen here).
+ *   rereadSheet   one sheet again, optionally word for word; its old record
+ *                 and chunks stay until the new record lands.
+ *   readerSet     a platform admin turns a company's reader on or off.
+ *   sheetPreview / sheetRecord   a sheet's preview picture, and what was read
+ *                 from it as text, under the read rule.
+ *   landRecord    (for the queue) a sheet's record and its chunks replaced
+ *                 in one statement, by the claim that read it.
+ *
+ * Who may start, pause, continue or re-read is the library's canReadPlans
+ * (level 3 in the set's division; a company admin for a company-wide set;
+ * only its owner, at full level somewhere, for a private one). Off unless
+ * PLAN_READER_ENABLED is set and the company's mathis_plan_reader row is on.
+ *
+ * Chunk numbers: a set's sheet index is chunks 1..999 (no page), and sheet
+ * seq k is chunks k*1000 .. k*1000+999 with page = its place in the set, so
+ * one sheet's chunks are replaced alone and reading a set from chunk 0 still
+ * gives the index, then the sheets in order. A set written by the first step
+ * (1..n across every sheet, chunk_layout 1) is renumbered in one statement
+ * before its first read.
+ *
+ * Nothing here calls a model or renders a sheet. Emails, phone numbers and
+ * license or seal numbers are replaced by "[contact removed]" before any
+ * sheet text is stored or chunked.
  */
 
 const crypto = require('crypto');
@@ -75,8 +109,9 @@ const PLAN_KIND = lib.PLAN_KIND;
 
 /**
  * Seams for the tests: the clock between finish polls, the read queue's
- * limit, a PUT's time, and the batches text is read back and merge chunks
- * are written in.
+ * limit, a PUT's time, the batches text is read back and merge chunks are
+ * written in, the sheet reader (./plan-read.js: its estimate, its record
+ * version and its record → text; required only when used) and the clock.
  */
 const _deps = {
   sleep: ms => new Promise(r => setTimeout(r, ms)),
@@ -84,7 +119,26 @@ const _deps = {
   putBudgetMs: PUT_BUDGET_MS,
   textBatchBytes: TEXT_BATCH_BYTES,
   mergeBatchChunks: P.CHUNK_BATCH,
+  planRead: () => require('./plan-read'),
+  now: () => new Date(),
 };
+
+// ── The reader's limits and words ─────────────────────────────────────────
+
+const SHEET_SPAN       = 1000;             // sheet seq k: chunks k*1000 .. k*1000+999; the index 1..999
+const RECORD_TEXT_MAX  = 60000;            // characters of one sheet's record kept as text (PLAN 11)
+const CAP_FACTOR       = 1.5;              // a set's cap: 1.5 × its estimate
+const CONTINUE_FACTOR  = 0.5;              // continue makes room for another half of the estimate
+const CONTINUE_MIN     = 50;               // …and never less than this (cents, about two sheets)
+const NO_SHEET         = 'No such sheet.';
+const NOT_FINISHED     = 'This plan set has not finished uploading yet.';
+const SHEET_BUSY       = 'This sheet is being read just now. Try again once it is done.';
+const MERGE_READING    = 'These plan sets are being read just now. Merge them back once reading is done.';
+const DAY_LIMIT_NOW    = 'Today\'s reading limit is reached. Reading picks up again tomorrow.';
+const NOT_READING      = 'This plan set isn\'t being read just now.';
+const PLATFORM_ONLY    = 'Only a platform admin can turn the plan reader on or off.';
+const PICTURES = 'read from the sheet\'s pictures and text layer. Quantities are as written on the sheet; none are measured.';
+const PICTURES_SHORT = 'read from the sheet\'s pictures and text layer.';
 
 // ── Small helpers ─────────────────────────────────────────────────────────
 
@@ -587,9 +641,14 @@ async function checkClaimed(sql, s, sh, tok, deadline) {
 // A sheet's row without its text layer (up to SHEET_TEXT_MAX characters
 // each, 200 sheets to a set): that is read only to make chunks, a batch at a
 // time (withTexts), so no answer from the database holds every sheet's text.
+// A sheet read from its pictures carries its record instead (read the same
+// way, a batch at a time): its chunks are made from that, never from the
+// text layer again.
 const SHEET_COLS = F`sh.id, sh.doc_id, sh.seq, sh.source_name, sh.size_bytes, sh.status, sh.scan, sh.problem,
   coalesce(octet_length(sh.text_layer), 0) AS text_bytes, sh.text_cut, sh.text_words, sh.title_block,
-  sh.sheet_number, sh.sheet_title, sh.project_title, sh.revision, sh.revision_date`;
+  sh.sheet_number, sh.sheet_title, sh.project_title, sh.revision, sh.revision_date,
+  coalesce(octet_length(sh.record::text), 0) AS record_bytes, sh.step, sh.verbatim, sh.record_cut, sh.error,
+  sh.read_at, EXISTS (SELECT 1 FROM mathis_plan_previews pv WHERE pv.sheet_id = sh.id) AS has_preview`;
 
 async function sheetsOf(sql, s, docIds) {
   return run(sql, F`SELECT ${SHEET_COLS} FROM mathis_plan_sheets sh
@@ -597,23 +656,38 @@ async function sheetsOf(sql, s, docIds) {
     ORDER BY sh.seq`);
 }
 
-/** The rows (from sheetsOf) with their text layers, read about _deps.textBatchBytes at a time. → new rows, same order. */
+/**
+ * The rows (from sheetsOf) with their text layers — or, for a sheet read from
+ * its pictures, its record instead — read about _deps.textBatchBytes at a
+ * time. → new rows, same order.
+ */
 async function withTexts(sql, s, rows) {
   const text = new Map();
-  const want = rows.filter(r => Number(r.text_bytes) > 0);
+  const recs = new Map();
+  const size = r => (Number(r.record_bytes) > 0 ? Number(r.record_bytes) : Number(r.text_bytes));
+  const want = rows.filter(r => size(r) > 0);
   for (let i = 0; i < want.length;) {
     const ids = [];
     let bytes = 0;
-    while (i < want.length && (!ids.length || bytes + Number(want[i].text_bytes) <= _deps.textBatchBytes)) {
-      bytes += Number(want[i].text_bytes);
+    while (i < want.length && (!ids.length || bytes + size(want[i]) <= _deps.textBatchBytes)) {
+      bytes += size(want[i]);
       ids.push(Number(want[i].id));
       i++;
     }
-    const got = await sql`SELECT id, text_layer FROM mathis_plan_sheets
-      WHERE company_code = ${s.companyCode} AND id = ANY(${ids}::bigint[])`;
-    for (const g of got) text.set(Number(g.id), g.text_layer);
+    const recIds = ids.filter(id => Number((want.find(r => Number(r.id) === id) || {}).record_bytes) > 0);
+    const textIds = ids.filter(id => !recIds.includes(id));
+    if (textIds.length) {
+      const got = await sql`SELECT id, text_layer FROM mathis_plan_sheets
+        WHERE company_code = ${s.companyCode} AND id = ANY(${textIds}::bigint[])`;
+      for (const g of got) text.set(Number(g.id), g.text_layer);
+    }
+    if (recIds.length) {
+      const got = await sql`SELECT id, record::text AS record_json FROM mathis_plan_sheets
+        WHERE company_code = ${s.companyCode} AND id = ANY(${recIds}::bigint[])`;
+      for (const g of got) recs.set(Number(g.id), parseJson(g.record_json));
+    }
   }
-  return rows.map(r => ({ ...r, text_layer: text.get(Number(r.id)) || null }));
+  return rows.map(r => ({ ...r, text_layer: text.get(Number(r.id)) || null, record: recs.get(Number(r.id)) || null }));
 }
 
 /** How a sheet names itself in a header or the index. */
@@ -623,28 +697,37 @@ function sheetLabel(sh) {
   return title ? `${no} — ${title}` : no;
 }
 
+const hasRecord = sh => Boolean(sh && (sh.record || Number(sh.record_bytes) > 0));
+
 /** The index lines of a set: one a sheet, in order. */
 function indexLines(rows) {
   return rows.map((sh, i) => {
     const bits = [`Page ${i + 1}: ${sh.sheet_number || '(no number)'} — ${sh.sheet_title || '(no title read)'}`];
     if (sh.revision) bits.push(`revision ${sh.revision}`);
     if (sh.revision_date) bits.push(`dated ${sh.revision_date}`);
-    if (sh.scan) bits.push('scan, not read yet');
+    if (hasRecord(sh)) bits.push('read from its pictures');
+    else if (sh.scan) bits.push('scan, not read yet');
     else if (sh.problem && !(sh.text_layer || Number(sh.text_bytes) > 0)) bits.push('text not read');
     return bits.join(', ');
   });
 }
 
-/**
- * A set's chunks: the sheet index first (chunk 1, no page), then each sheet's
- * text layer under a header naming the set, the sheet and its 1-based page,
- * in every chunk of it. → [{ chunkNo, page, body }].
- */
-function chunksFor(title, rows) {
+/** A set's sheet index, as chunks of no page (numbered 1.. by the caller). */
+function indexChunks(title, rows) {
   const out = [];
   const max = P.CHUNK_CHARS;
-  const head = `Sheet index of the plan set "${title}" (${rows.length} sheet${rows.length === 1 ? '' : 's'}). `
-    + 'Read from each sheet\'s title block and text layer only: notes and callouts drawn as lines have not been read yet.';
+  const read = rows.filter(hasRecord).length;
+  const n = `${rows.length} sheet${rows.length === 1 ? '' : 's'}`;
+  let head;
+  if (!read) {
+    head = `Sheet index of the plan set "${title}" (${n}). `
+      + 'Read from each sheet\'s title block and text layer only: notes and callouts drawn as lines have not been read yet.';
+  } else if (read === rows.length) {
+    head = `Sheet index of the plan set "${title}" (${n}). Every sheet was ${PICTURES}`;
+  } else {
+    head = `Sheet index of the plan set "${title}" (${n}). The sheets marked "read from its pictures" were ${PICTURES_SHORT} `
+      + 'The others were read from their title block and text layer only: notes and callouts drawn as lines on them have not been read yet.';
+  }
   let cur = head;
   for (const line of indexLines(rows)) {
     if (cur.length + 1 + line.length > max) {
@@ -654,25 +737,112 @@ function chunksFor(title, rows) {
     cur += '\n' + line;
   }
   out.push({ page: null, body: cur });
+  return out;
+}
 
+/** A string out of a record's title block, whichever shape the value has ({ value } or plain). */
+function tbValue(record, key) {
+  const tb = record && typeof record === 'object' && record.title_block && typeof record.title_block === 'object' ? record.title_block : null;
+  const v = tb ? tb[key] : null;
+  const out = v && typeof v === 'object' ? (v.value != null ? v.value : v.text) : v;
+  return typeof out === 'string' && out.trim() ? safeText(out.trim(), 200) : null;
+}
+
+/**
+ * Whether a record was read word for word: what the record says of itself
+ * (its _meta, written by ./plan-read.js), else the sheet row's flag. The row's
+ * flag is the mode of the NEXT read while a word-for-word re-read waits, so
+ * the record already stored is described by its own.
+ */
+function recordVerbatim(record, sh) {
+  const m = record && typeof record === 'object' && record._meta && typeof record._meta === 'object' ? record._meta : null;
+  return m && typeof m.verbatim === 'boolean' ? m.verbatim : Boolean(sh && sh.verbatim);
+}
+
+/** The latest revision a record names, as { mark, date } (or nulls). */
+function lastRevision(record) {
+  const list = record && Array.isArray(record.revisions) ? record.revisions : [];
+  const r = list.length ? list[list.length - 1] : null;
+  const str = v => (typeof v === 'string' && v.trim() ? safeText(v.trim(), 60) : null);
+  return { mark: r ? str(r.mark) : null, date: r ? str(r.date) : null };
+}
+
+/**
+ * One sheet read from its pictures, as text: the header (the set, the sheet's
+ * number and title and page, its project and revision, how it was read and
+ * that no quantity is measured) and then the record as ./plan-read.js renders
+ * it, kept to RECORD_TEXT_MAX characters (a cut is said in the header and
+ * again at the end). → { text, continued, cut }.
+ */
+function recordText(title, sh, page, record) {
+  const pr = _deps.planRead();
+  const row = {
+    ...sh,
+    sheet_number: sh.sheet_number || tbValue(record, 'sheet_number'),
+    sheet_title: sh.sheet_title || tbValue(record, 'sheet_title'),
+  };
+  const where = `Plan set "${title}", ${sheetLabel(row)} (page ${page})`;
+  const project = sh.project_title || tbValue(record, 'project');
+  const rev = lastRevision(record);
+  const revision = sh.revision || rev.mark;
+  const revDate = sh.revision_date || rev.date;
+  const bits = [where];
+  if (project) bits.push(safeText(project, 200));
+  if (revision && revDate) bits.push(`rev ${revision}, ${revDate}`);
+  else if (revision) bits.push(`rev ${revision}`);
+  else if (revDate) bits.push(`dated ${revDate}`);
+  const base = `${bits.join(' — ')} — ${PICTURES}${recordVerbatim(record, sh) ? ' Copied word for word.' : ''}`;
+  const continued = `${where}, continued — ${PICTURES_SHORT}`;
+  const body = String(pr.recordToText(record, { header: base }) || '');
+  if (body.length <= RECORD_TEXT_MAX) return { text: body, continued, cut: false };
+  const cutNote = ` Only the first ${RECORD_TEXT_MAX.toLocaleString('en-US')} characters of what was read from this sheet are kept here.`;
+  const tail = '\nCould not read: the rest of what was read from this sheet, past the first '
+    + `${RECORD_TEXT_MAX.toLocaleString('en-US')} characters, is not kept here.`;
+  const full = String(pr.recordToText(record, { header: base + cutNote }) || '');
+  let kept = full.slice(0, RECORD_TEXT_MAX - tail.length);
+  const nl = kept.lastIndexOf('\n');
+  if (nl > kept.length / 2) kept = kept.slice(0, nl);
+  return { text: kept.replace(/[\ud800-\udbff]$/, '') + tail, continued, cut: true };
+}
+
+/** One sheet's chunk bodies: from its record when it has one, else its text layer as the first step wrote it. */
+function sheetPieces(title, sh, page) {
   const docText = lib._deps.docText();
+  const max = P.CHUNK_CHARS;
+  if (sh.record) {
+    const r = recordText(title, sh, page, sh.record);
+    const pieces = docText.chunkPages([{ page, text: r.text, continued: r.continued }], { size: max });
+    return { bodies: pieces.map(p => p.body), cut: r.cut };
+  }
+  const where = `Plan set "${title}", ${sheetLabel(sh)} (page ${page})`;
+  const text = sh.scan ? '' : P.cleanText(sh.text_layer || '').trim();
+  let header;
+  if (sh.scan) header = `${where} — ${SCAN_ONLY}.`;
+  else if (!text) {
+    header = `${where} — ${sh.problem ? `its text could not be read (${safeText(sh.problem, 200)})` : 'it has no text layer'}; nothing on this sheet has been read yet.`;
+  } else {
+    header = `${where} — ${TEXT_ONLY}.`;
+    if (sh.text_cut) header += ` Only the first ${SHEET_TEXT_MAX.toLocaleString('en-US')} characters of its text layer were kept.`;
+  }
+  if (!text) return { bodies: [header], cut: false };
+  const pieces = docText.chunkPages([{ page, text: `${header}\n${text}`, continued: `${where}, continued — ${TEXT_ONLY}.` }], { size: max });
+  return { bodies: pieces.map(p => p.body), cut: false };
+}
+
+/**
+ * A set's chunks: the sheet index first (chunks 1.., no page), then each
+ * sheet under a header naming the set, the sheet and its 1-based page, in
+ * every chunk of it — sheet seq k at chunks k*1000 on, page its place in the
+ * set — from its record when it was read from its pictures, else from its
+ * text layer. → [{ chunkNo, page, body }].
+ */
+function chunksFor(title, rows) {
+  const out = indexChunks(title, rows).map((ch, i) => ({ chunkNo: i + 1, page: null, body: ch.body }));
   rows.forEach((sh, i) => {
     const page = i + 1;
-    const where = `Plan set "${title}", ${sheetLabel(sh)} (page ${page})`;
-    const text = sh.scan ? '' : P.cleanText(sh.text_layer || '').trim();
-    let header;
-    if (sh.scan) header = `${where} — ${SCAN_ONLY}.`;
-    else if (!text) {
-      header = `${where} — ${sh.problem ? `its text could not be read (${safeText(sh.problem, 200)})` : 'it has no text layer'}; nothing on this sheet has been read yet.`;
-    } else {
-      header = `${where} — ${TEXT_ONLY}.`;
-      if (sh.text_cut) header += ` Only the first ${SHEET_TEXT_MAX.toLocaleString('en-US')} characters of its text layer were kept.`;
-    }
-    if (!text) { out.push({ page, body: header }); return; }
-    const pieces = docText.chunkPages([{ page, text: `${header}\n${text}`, continued: `${where}, continued — ${TEXT_ONLY}.` }], { size: max });
-    for (const p of pieces) out.push({ page, body: p.body });
+    sheetPieces(title, sh, page).bodies.forEach((body, j) => out.push({ chunkNo: Number(sh.seq) * SHEET_SPAN + j, page, body }));
   });
-  return out.map((ch, i) => ({ chunkNo: i + 1, page: ch.page, body: ch.body }));
+  return out;
 }
 
 /** Replace a set's chunks (it is still 'uploading', so nobody searches them yet). */
@@ -917,7 +1087,7 @@ async function finishClaimed(sql, s, doc, ps, tok) {
               AND (SELECT count(*) FROM mathis_library_docs d
                     WHERE d.company_code = ${s.companyCode} AND d.id = ANY(${ids}::bigint[]) AND d.status = 'uploading') = ${ids.length} AS go),
     ps AS (UPDATE mathis_plan_sets p SET stage = 'ready', finish_token = NULL, finish_claimed_at = NULL,
-              finish_result = ${JSON.stringify(result)}::jsonb, updated_at = NOW()
+              finish_result = ${JSON.stringify(result)}::jsonb, chunk_layout = 2, updated_at = NOW()
            FROM r WHERE p.doc_id = r.id AND p.company_code = ${s.companyCode} AND (SELECT go FROM ok)
            RETURNING p.doc_id)
     UPDATE mathis_library_docs d SET status = 'ready', title = r.title, filename = r.title, text_chars = r.chars,
@@ -968,6 +1138,16 @@ async function planMerge(c, authz, id) {
   }
   if (all.length < 2) throw new LibraryError(409, 'The other sets split from this upload are gone, so there is nothing to merge back.');
   if (all.some(r => r.status !== 'ready' || r.stage !== 'ready')) throw new LibraryError(409, FINISHING);
+  // Never while any of them is being read: a sheet's record lands on the set
+  // it was read for. What has been read so far is stamped, so a record that
+  // lands while the merged chunks are staged stops the merge (409) rather
+  // than being written over by the older one.
+  const allIds = all.map(r => Number(r.id));
+  const busy = (await sql`SELECT count(*) FILTER (WHERE status IN ('queued', 'reading'))::int AS n,
+      coalesce(max(read_at)::text, '') AS stamp
+    FROM mathis_plan_sheets WHERE company_code = ${s.companyCode} AND doc_id = ANY(${allIds}::bigint[])`)[0] || {};
+  if (Number(busy.n) > 0) throw new LibraryError(409, MERGE_READING);
+  const readStamp = String(busy.stamp || '');
   for (const r of all) {
     const f = parseJson(r.split_filing) || {};
     const same = r.visibility === f.visibility && (r.division || null) === (f.division || null) && r.min_level === f.minLevel
@@ -1025,6 +1205,11 @@ async function planMerge(c, authz, id) {
                         AND d.min_level = e.min_level AND d.folder_id IS NOT DISTINCT FROM e.folder_id) = ${all.length}
                 AND (SELECT count(*) FROM mathis_plan_merge_chunks t
                       WHERE t.doc_id = ${targetId} AND t.company_code = ${s.companyCode} AND t.merge_token = ${tok}) = ${chunks.length}
+                AND NOT EXISTS (SELECT 1 FROM mathis_plan_sheets q
+                                 WHERE q.company_code = ${s.companyCode} AND q.doc_id = ANY(${allIds}::bigint[])
+                                   AND q.status IN ('queued', 'reading'))
+                AND (SELECT coalesce(max(q.read_at)::text, '') FROM mathis_plan_sheets q
+                      WHERE q.company_code = ${s.companyCode} AND q.doc_id = ANY(${allIds}::bigint[])) = ${readStamp}
                 AND ${P.pinned(s, pin)} AS go),
       mv AS (UPDATE mathis_plan_sheets sh SET doc_id = ${targetId}, updated_at = NOW()
              WHERE sh.company_code = ${s.companyCode} AND sh.doc_id = ANY(${others}::bigint[]) AND (SELECT go FROM ok)
@@ -1044,11 +1229,11 @@ async function planMerge(c, authz, id) {
                RETURNING 1),
       ups AS (UPDATE mathis_plan_sets p SET split_from = NULL, split_index = NULL, split_filing = NULL,
                   sheet_count = ${rows.length}, total_bytes = ${bytes}, title_given = ${Boolean(filing.titleGiven)},
-                  finish_result = ${JSON.stringify(result)}::jsonb, updated_at = NOW()
+                  finish_result = ${JSON.stringify(result)}::jsonb, chunk_layout = 2, updated_at = NOW()
               WHERE p.doc_id = ${targetId} AND p.company_code = ${s.companyCode} AND (SELECT go FROM ok)
               RETURNING 1)
       UPDATE mathis_library_docs d SET title = ${title}, filename = ${title}, pages = ${rows.length},
-          text_chars = ${chars}, size_bytes = ${bytes}, updated_at = NOW()
+          text_chars = ${chars}, size_bytes = ${bytes}, ocr = (d.ocr OR ${rows.some(hasRecord)}), updated_at = NOW()
       WHERE d.id = ${targetId} AND d.company_code = ${s.companyCode} AND (SELECT go FROM ok)
         AND (SELECT count(*) FROM ins) = ${chunks.length} AND (SELECT count(*) FROM ups) = 1
       RETURNING d.id`);
@@ -1079,6 +1264,7 @@ async function planSheets(c, authz, id) {
   if (!row) throw new LibraryError(404, NO_DOC);
   if (!P.isPlanRow(row)) throw new LibraryError(400, 'This document is not a plan set.');
   const rows = await sheetsOf(sql, s, [docId]);
+  const arrived = new Set(['stored', 'queued', 'reading', 'read', 'failed']);
   return {
     sheets: rows.map((r, i) => ({
       seq: Number(r.seq),
@@ -1091,19 +1277,556 @@ async function planSheets(c, authz, id) {
       words: Number(r.text_words) || 0,
       sizeBytes: Number(r.size_bytes),
       scan: Boolean(r.scan),
-      textOnly: true,
-      problem: r.problem || (r.status === 'stored' ? null : 'This sheet has not arrived yet.'),
+      textOnly: !hasRecord(r),
+      problem: r.problem || (arrived.has(r.status) ? null : 'This sheet has not arrived yet.'),
       // The file the sheet came from, as the upload named it (the page shows
       // it where no number or title was read: "Page 3" alone can't be found
       // among 68 files).
       name: r.source_name || null,
+      reading: sheetReading(r),
     })),
   };
 }
 
+// ── Reading sheets as pictures ────────────────────────────────────────────
+
+/**
+ * One sheet's reading for the page: { state: 'text' (not read from its
+ * pictures, nor queued) | 'queued' | 'reading' | 'read' | 'failed', zoom (a
+ * small second read of unsure spots is still to come), hasRecord (what was
+ * read is kept, even while it is read again), reason (why it failed, a plain
+ * sentence), verbatim, preview (a picture can be fetched), readAt }.
+ */
+function sheetReading(r) {
+  const zoom = r.step === 'zoom' && (r.status === 'queued' || r.status === 'reading');
+  let state = 'text';
+  if (r.status === 'read' || zoom) state = 'read';
+  else if (r.status === 'failed') state = 'failed';
+  else if (r.status === 'queued' || r.status === 'reading') state = r.status;
+  return {
+    state,
+    zoom,
+    hasRecord: hasRecord(r),
+    reason: r.status === 'failed' ? safeText(r.error || 'This sheet could not be read. You can try it again.', 300) : null,
+    verbatim: Boolean(r.verbatim),
+    preview: Boolean(r.has_preview),
+    readAt: r.read_at == null ? null : new Date(r.read_at).toISOString(),
+  };
+}
+
+/** Whether the company's reader is on: the deployment's switch and the company's own row. */
+async function readerOn(sql, companyCode) {
+  if (!lib.planReaderEnvOn()) return false;
+  const r = await sql`SELECT enabled FROM mathis_plan_reader WHERE company_code = ${companyCode}`;
+  return Boolean(r[0] && r[0].enabled);
+}
+
+/**
+ * What reading one sheet is expected to cost, in cents, and how it would be
+ * read (./plan-read.js estimateSheet, which picks whole or tile from the
+ * sheet's words and drawn density; kept on the server). tile: as if read a
+ * quarter at a time whatever its density (a whole read that ran out of
+ * tokens is read that way next). → { cents, mode: 'whole'|'tile'|null }.
+ */
+function estimateFull(pr, r, { tile = false } = {}) {
+  let e = null;
+  const density = r.density == null ? null : Number(r.density);
+  try {
+    e = pr.estimateSheet({
+      widthPt: Number(r.width_pt) || 2592, heightPt: Number(r.height_pt) || 1728,
+      words: Number(r.text_words) || 0,
+      estWords: tile ? Math.max(Number(density) || 0, (Number(pr.TILE_MODE_WORDS) || 2500) + 1) : density,
+      scan: Boolean(r.scan),
+    });
+  } catch { e = null; }
+  const c = Math.ceil(Number(e && e.cents));
+  return { cents: Number.isFinite(c) && c > 0 ? c : FALLBACK_SHEET_CENTS, mode: e && (e.mode === 'whole' || e.mode === 'tile') ? e.mode : null };
+}
+const estimateOf = (pr, r, o) => estimateFull(pr, r, o).cents;
+/** The most reading one sheet may hold at once: its estimate read whole or a quarter at a time, whichever is more. */
+const holdOf = (pr, r) => Math.max(estimateOf(pr, r), estimateOf(pr, r, { tile: true }));
+/**
+ * The room a set's cap makes for `est` cents of reading: 1.5 × the
+ * estimate, and never less than the estimate plus the largest hold one of
+ * its sheets may need (so one dense sheet read alone is never stopped by its
+ * own cap).
+ */
+const capRoom = (est, maxHold) => Math.max(Math.ceil(est * CAP_FACTOR), est + (Number(maxHold) || 0));
+const FALLBACK_SHEET_CENTS = 35;   // the densest sample sheet, should the estimate give nothing
+
+/**
+ * A set written by the first step (its chunks 1..n across every sheet) put
+ * into the reader's numbering — the index at 1..999, sheet seq k at k*1000
+ * on — in ONE statement, the text unchanged, so a read never sees it half
+ * done. Nothing happens to a set already in it. → whether it was converted.
+ */
+async function convertLayout(sql, companyCode, docId) {
+  const r = await sql`WITH st AS (
+      SELECT ps.doc_id FROM mathis_plan_sets ps
+      WHERE ps.doc_id = ${docId} AND ps.company_code = ${companyCode} AND ps.chunk_layout = 1
+      FOR UPDATE),
+    map AS (
+      SELECT sh.seq, row_number() OVER (ORDER BY sh.seq) AS page FROM mathis_plan_sheets sh
+      WHERE sh.doc_id = ${docId} AND sh.company_code = ${companyCode}),
+    old AS (
+      DELETE FROM mathis_library_chunks c
+      WHERE c.doc_id = ${docId} AND c.company_code = ${companyCode} AND EXISTS (SELECT 1 FROM st)
+      RETURNING c.chunk_no, c.page, c.body),
+    num AS (SELECT o.page, o.body, row_number() OVER (PARTITION BY o.page ORDER BY o.chunk_no) AS j FROM old o),
+    ins AS (
+      INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body)
+      SELECT ${docId}, ${companyCode},
+             CASE WHEN n.page IS NULL THEN n.j ELSE m.seq * ${SHEET_SPAN} + n.j - 1 END, n.page, n.body
+      FROM num n LEFT JOIN map m ON m.page = n.page
+      RETURNING 1)
+    UPDATE mathis_plan_sets ps SET chunk_layout = 2, updated_at = NOW()
+    WHERE ps.doc_id = ${docId} AND ps.company_code = ${companyCode} AND ps.chunk_layout = 1
+      AND EXISTS (SELECT 1 FROM st) AND (SELECT count(*) FROM ins) >= 0
+    RETURNING ps.doc_id`;
+  return r.length > 0;
+}
+
+/**
+ * The set behind a reader action, for this caller: readable (else 404, as a
+ * missing one answers), a plan set (400), allowed to start reading it (403,
+ * with the level 3 line), finished (409) and — unless `needReader` is false —
+ * with the reader on (409 { code: 'reader_off' }).
+ */
+async function readerTarget(c, authz, id, { needReader = true } = {}) {
+  const s0 = P.requireScope(authz);
+  const sql = sqlOf(c);
+  const docId = P.toId(id);
+  if (!docId) throw new LibraryError(400, 'id is required.');
+  const s = await P.withFolders(sql, s0);
+  const row = await P.readableRow(sql, s, docId);
+  if (!row) throw new LibraryError(404, NO_DOC);
+  if (!P.isPlanRow(row)) throw new LibraryError(400, 'This document is not a plan set.');
+  if (!lib.canReadPlans(s, row)) throw new LibraryError(403, lib.PLAN_NEEDS_LEVEL3);
+  const ps = (await sql`SELECT stage, chunk_layout, paused_reason, paused_day::text AS paused_day, estimate_cents
+    FROM mathis_plan_sets WHERE doc_id = ${docId} AND company_code = ${s.companyCode}`)[0];
+  if (!ps || ps.stage !== 'ready' || row.status !== 'ready') throw new LibraryError(409, NOT_FINISHED);
+  if (needReader && !(await readerOn(sql, s.companyCode))) throw new LibraryError(409, lib.PLAN_READER_OFF, 'reader_off');
+  return { s, sql, docId, row, ps };
+}
+
+/** A readable plan set and one of its sheets by seq (404 for either missing or unreadable). */
+async function readableSheet(c, authz, id, seq) {
+  const s0 = P.requireScope(authz);
+  const sql = sqlOf(c);
+  const docId = P.toId(id);
+  if (!docId) throw new LibraryError(400, 'id is required.');
+  const k = sheetNo(seq);
+  if (k == null) throw new LibraryError(400, 'sheet must be a sheet number (1, 2, 3 …).');
+  const s = await P.withFolders(sql, s0);
+  const row = await P.readableRow(sql, s, docId);
+  if (!row) throw new LibraryError(404, NO_DOC);
+  if (!P.isPlanRow(row)) throw new LibraryError(400, 'This document is not a plan set.');
+  return { s, sql, docId, row, seq: k };
+}
+
+const metaNow = async (sql, s, docId) => {
+  const fresh = await P.readableRow(sql, s, docId);
+  return fresh ? P.metaFor(fresh, s) : null;
+};
+
+/**
+ * Take each sheet that has an identical twin (same SHA-256) already read at
+ * the current record version, in a set this login can read, from that twin:
+ * its record, its chunks under this set's header and its preview, at no
+ * cost. → the ids of the sheets taken.
+ */
+async function reuseRead(sql, s, rows, version) {
+  const taken = new Set();
+  if (!rows.length || version == null) return taken;
+  const shas = [...new Set(rows.map(r => String(r.sha256)))];
+  const found = P.confirmNow(s, P.recheck(s, await run(sql, F`SELECT d.id, d.company_code, d.owner_id, d.status, d.visibility,
+        d.division, d.min_level, d.folder_id, ${P.DOC_CHAIN}, x.id AS src_id, x.sha256 AS src_sha
+      FROM mathis_plan_sheets x
+      JOIN mathis_library_docs d ON d.id = x.doc_id AND d.company_code = x.company_code
+      WHERE x.company_code = ${s.companyCode} AND x.sha256 = ANY(${shas}::text[]) AND x.status = 'read'
+        AND x.record IS NOT NULL AND x.record_version = ${version} AND d.status = 'ready' AND d.kind = ${PLAN_KIND}
+        AND ${P.readableFilter(s)}
+      ORDER BY x.read_at DESC NULLS LAST, x.id DESC`)));
+  const bySha = new Map();
+  for (const f of found) if (!bySha.has(f.src_sha)) bySha.set(f.src_sha, Number(f.src_id));
+  for (const r of rows) {
+    const src = bySha.get(String(r.sha256));
+    if (src == null || src === Number(r.id)) continue;
+    const got = (await sql`SELECT record::text AS record_json, record_version, mode, density, verbatim FROM mathis_plan_sheets
+      WHERE id = ${src} AND company_code = ${s.companyCode} AND status = 'read' AND record IS NOT NULL`)[0];
+    const record = got ? parseJson(got.record_json) : null;
+    if (!record) continue;
+    const out = await landRecord(sql, s.companyCode, {
+      sheetId: Number(r.id), statuses: ['stored', 'failed'], record, version: Number(got.record_version),
+      mode: got.mode || null, density: got.density == null ? null : Number(got.density), verbatim: Boolean(got.verbatim),
+      zoomNext: false, copyPreviewFrom: src,
+    });
+    if (out.landed) taken.add(Number(r.id));
+  }
+  return taken;
+}
+
+/**
+ * "Read every sheet": queue each sheet of the set not read yet (a failed one
+ * again), after taking any identical sheet already read from its twin. The
+ * estimate and the set's cap (capRoom: 1.5 × the estimate, at least the
+ * estimate plus the largest hold one sheet may need, on top of what is spent
+ * and held) are set here and stay on the server. Safe to call twice: a sheet
+ * already queued, being read or read is left as it is. → { ok, queued,
+ * reused, minutes: { low, high } | null, document } — never an amount.
+ */
+async function startRead(c, authz, id) {
+  const { s, sql, docId } = await readerTarget(c, authz, id);
+  const co = s.companyCode;
+  const pr = _deps.planRead();
+  await convertLayout(sql, co, docId);
+  const rows = await sql`SELECT id, seq, sha256, width_pt, height_pt, text_words, scan, density FROM mathis_plan_sheets
+    WHERE doc_id = ${docId} AND company_code = ${co} AND status IN ('stored', 'failed') ORDER BY seq`;
+  const taken = await reuseRead(sql, s, rows, pr.RECORD_VERSION);
+  const left = rows.filter(r => !taken.has(Number(r.id)));
+  let queued = 0, est = 0;
+  if (left.length) {
+    est = left.reduce((n, r) => n + estimateOf(pr, r), 0);
+    const room = capRoom(est, Math.max(...left.map(r => holdOf(pr, r))));
+    const ids = left.map(r => Number(r.id));
+    const q = await sql`WITH q AS (
+        UPDATE mathis_plan_sheets SET status = 'queued', step = 'read', attempts = 0, handbacks = 0, next_try_at = NOW(),
+            claim_token = NULL, claimed_at = NULL, error = NULL, mode = NULL, verbatim = FALSE, zoomed = FALSE, updated_at = NOW()
+        WHERE company_code = ${co} AND doc_id = ${docId} AND id = ANY(${ids}::bigint[]) AND status IN ('stored', 'failed')
+        RETURNING id),
+      st AS (
+        UPDATE mathis_plan_sets SET estimate_cents = coalesce(estimate_cents, 0) + ${est},
+            cap_cents = greatest(coalesce(cap_cents, 0), spent_cents + reserved_cents + ${room}),
+            started_by = ${s.userId}, started_at = coalesce(started_at, NOW()), paused_reason = NULL, paused_day = NULL,
+            updated_at = NOW()
+        WHERE doc_id = ${docId} AND company_code = ${co} AND (SELECT count(*) FROM q) > 0
+        RETURNING doc_id)
+      SELECT (SELECT count(*) FROM q)::int AS queued, (SELECT count(*) FROM st)::int AS st`;
+    queued = Number(q[0] && q[0].queued) || 0;
+  }
+  // Sheets taken from identical ones already read are in the index at once.
+  if (taken.size) await refreshIndex(sql, co, docId).catch(() => false);
+  if (queued || taken.size) {
+    console.info(`[mathis-library] company ${co}: user ${s.userId} started reading plan set ${docId}: `
+      + `${queued} sheet(s) queued, ${taken.size} taken from identical sheets already read (estimate ${est} cents).`);
+  }
+  return { ok: true, queued, reused: taken.size, minutes: lib.readMinutes(queued), document: await metaNow(sql, s, docId) };
+}
+
+/** Stop taking new sheets of the set (a sheet being read finishes). → { ok, document }; 409 when nothing is being read. */
+async function pauseRead(c, authz, id) {
+  const { s, sql, docId } = await readerTarget(c, authz, id, { needReader: false });
+  const r = await sql`UPDATE mathis_plan_sets ps SET paused_reason = 'paused', paused_day = NULL, updated_at = NOW()
+    WHERE ps.doc_id = ${docId} AND ps.company_code = ${s.companyCode}
+      AND EXISTS (SELECT 1 FROM mathis_plan_sheets sh WHERE sh.doc_id = ps.doc_id AND sh.company_code = ps.company_code
+                    AND sh.status IN ('queued', 'reading'))
+    RETURNING ps.doc_id`;
+  if (!r.length) throw new LibraryError(409, NOT_READING);
+  console.info(`[mathis-library] company ${s.companyCode}: user ${s.userId} paused reading plan set ${docId}.`);
+  return { ok: true, document: await metaNow(sql, s, docId) };
+}
+
+/**
+ * Carry on reading a paused set: the pause lifted, and room made under the
+ * set's cap for another step of reading (half its estimate, at least
+ * CONTINUE_MIN cents) — a step chosen here and never shown. Not past
+ * today's company limit (409, it picks up tomorrow). → { ok, document }.
+ */
+async function continueRead(c, authz, id) {
+  const { s, sql, docId, ps } = await readerTarget(c, authz, id);
+  const today = lib.nyDay(_deps.now());
+  if (ps.paused_reason === 'daily_limit' && ps.paused_day && String(ps.paused_day).slice(0, 10) >= today) {
+    throw new LibraryError(409, DAY_LIMIT_NOW);
+  }
+  const waiting = await sql`SELECT width_pt, height_pt, text_words, scan, density FROM mathis_plan_sheets
+    WHERE doc_id = ${docId} AND company_code = ${s.companyCode} AND status IN ('queued', 'reading')`;
+  const pr = _deps.planRead();
+  // Room for another half of the estimate, and always for the largest hold
+  // a sheet still waiting may need (or carrying on could not read it).
+  const step = Math.max(CONTINUE_MIN, Math.ceil((Number(ps.estimate_cents) || 0) * CONTINUE_FACTOR), ...waiting.map(r => holdOf(pr, r)));
+  const r = await sql`UPDATE mathis_plan_sets ps SET paused_reason = NULL, paused_day = NULL,
+      cap_cents = greatest(coalesce(ps.cap_cents, 0), ps.spent_cents + ps.reserved_cents + ${step}), updated_at = NOW()
+    WHERE ps.doc_id = ${docId} AND ps.company_code = ${s.companyCode}
+      AND EXISTS (SELECT 1 FROM mathis_plan_sheets sh WHERE sh.doc_id = ps.doc_id AND sh.company_code = ps.company_code
+                    AND sh.status IN ('queued', 'reading'))
+    RETURNING ps.doc_id`;
+  if (!r.length) throw new LibraryError(409, NOT_READING);
+  console.info(`[mathis-library] company ${s.companyCode}: user ${s.userId} let plan set ${docId} carry on reading (room ${step} cents).`);
+  return { ok: true, document: await metaNow(sql, s, docId) };
+}
+
+/**
+ * Read one sheet again (verbatim: word for word). It is queued; its old
+ * record and chunks stay until the new record lands (landRecord). Room is
+ * made under the set's cap for it. A sheet already waiting just takes the
+ * word-for-word choice; one being read answers 409. → { ok, sheet: { seq,
+ * state }, minutes, document }.
+ */
+async function rereadSheet(c, authz, body) {
+  const b = body && typeof body === 'object' ? body : {};
+  const { s, sql, docId } = await readerTarget(c, authz, b.id);
+  const co = s.companyCode;
+  const seq = sheetNo(b.seq != null ? b.seq : b.sheet);
+  if (seq == null) throw new LibraryError(400, 'seq must be a sheet number (1, 2, 3 …).');
+  const verbatim = b.verbatim === true;
+  await convertLayout(sql, co, docId);
+  const sh = (await sql`SELECT id, seq, status, step, width_pt, height_pt, text_words, scan, density FROM mathis_plan_sheets
+    WHERE doc_id = ${docId} AND company_code = ${co} AND seq = ${seq}`)[0];
+  if (!sh) throw new LibraryError(404, NO_SHEET);
+  if (sh.status === 'reading') throw new LibraryError(409, SHEET_BUSY);
+  if (sh.status === 'queued' && sh.step !== 'zoom') {
+    const r = await sql`UPDATE mathis_plan_sheets SET verbatim = ${verbatim}, updated_at = NOW()
+      WHERE id = ${sh.id} AND company_code = ${co} AND status = 'queued' AND step = 'read' RETURNING id`;
+    if (!r.length) throw new LibraryError(409, SHEET_BUSY);
+  } else {
+    if (!['stored', 'read', 'failed', 'queued'].includes(sh.status)) throw new LibraryError(409, SHEET_BUSY);
+    const pr = _deps.planRead();
+    const est = estimateOf(pr, sh);
+    const q = await sql`WITH q AS (
+        UPDATE mathis_plan_sheets SET status = 'queued', step = 'read', verbatim = ${verbatim}, attempts = 0, handbacks = 0,
+            zoomed = FALSE, mode = NULL, error = NULL, next_try_at = NOW(), claim_token = NULL, claimed_at = NULL, updated_at = NOW()
+        WHERE id = ${sh.id} AND company_code = ${co} AND doc_id = ${docId} AND status IN ('stored', 'read', 'failed', 'queued')
+        RETURNING id),
+      st AS (
+        UPDATE mathis_plan_sets SET estimate_cents = coalesce(estimate_cents, 0) + ${est},
+            cap_cents = greatest(coalesce(cap_cents, 0), spent_cents + reserved_cents + ${capRoom(est, holdOf(pr, sh))}),
+            started_by = coalesce(started_by, ${s.userId}), started_at = coalesce(started_at, NOW()),
+            paused_day = CASE WHEN paused_reason = 'set_limit' THEN NULL ELSE paused_day END,
+            paused_reason = CASE WHEN paused_reason = 'set_limit' THEN NULL ELSE paused_reason END, updated_at = NOW()
+        WHERE doc_id = ${docId} AND company_code = ${co} AND (SELECT count(*) FROM q) > 0
+        RETURNING doc_id)
+      SELECT (SELECT count(*) FROM q)::int AS q`;
+    if (!Number(q[0] && q[0].q)) throw new LibraryError(409, SHEET_BUSY);
+    console.info(`[mathis-library] company ${co}: user ${s.userId} queued sheet ${seq} of plan set ${docId} to be read again`
+      + `${verbatim ? ' word for word' : ''} (estimate ${est} cents).`);
+  }
+  return { ok: true, sheet: { seq, state: 'queued', verbatim }, minutes: lib.readMinutes(1), document: await metaNow(sql, s, docId) };
+}
+
+/**
+ * Turn a company's plan reader on or off (a platform admin only; no page
+ * offers it). companyCode: another company's code (default: their own);
+ * dailyCapCents: that company's daily cap. → { ok, companyCode, enabled }.
+ */
+async function readerSet(c, authz, body) {
+  const s = P.requireScope(authz);
+  if (!authz || !authz.isPlatformAdmin) throw new LibraryError(403, PLATFORM_ONLY);
+  const sql = sqlOf(c);
+  const b = body && typeof body === 'object' ? body : {};
+  if (typeof b.enabled !== 'boolean') throw new LibraryError(400, 'enabled must be true or false.');
+  const co = b.companyCode == null || b.companyCode === '' ? s.companyCode : String(b.companyCode).trim().toUpperCase();
+  if (!/^[A-Z0-9_-]{1,40}$/.test(co)) throw new LibraryError(400, 'companyCode is not a company code.');
+  let cap = null;
+  if (b.dailyCapCents != null) {
+    cap = Number(b.dailyCapCents);
+    if (!Number.isSafeInteger(cap) || cap < 0 || cap > 10000000) throw new LibraryError(400, 'dailyCapCents must be a whole number of cents from 0 to 10,000,000.');
+  }
+  const r = await sql`INSERT INTO mathis_plan_reader (company_code, enabled, daily_cap_cents, updated_at, updated_by)
+    SELECT c.code, ${b.enabled}, coalesce(${cap}::int, 10000), NOW(), ${s.userId} FROM companies c WHERE upper(c.code) = ${co}
+    ON CONFLICT (company_code) DO UPDATE SET enabled = EXCLUDED.enabled,
+      daily_cap_cents = coalesce(${cap}::int, mathis_plan_reader.daily_cap_cents), updated_at = NOW(), updated_by = EXCLUDED.updated_by
+    RETURNING company_code, enabled`;
+  if (!r.length) throw new LibraryError(404, 'No such company.');
+  console.info(`[mathis-library] platform admin ${s.userId} turned the plan reader ${b.enabled ? 'on' : 'off'} for company ${co}`
+    + `${cap != null ? ` (daily cap ${cap} cents)` : ''}.`);
+  return { ok: true, companyCode: String(r[0].company_code), enabled: Boolean(r[0].enabled) };
+}
+
+/** A sheet's preview picture (JPEG bytes), under the read rule. 404 when the set or sheet is not there or not readable, or it has none yet. */
+async function sheetPreview(c, authz, id, seq) {
+  const { s, sql, docId, seq: k } = await readableSheet(c, authz, id, seq);
+  const r = (await sql`SELECT sh.id, translate(encode(p.bytes, 'base64'), chr(10), '') AS data
+    FROM mathis_plan_sheets sh
+    LEFT JOIN mathis_plan_previews p ON p.sheet_id = sh.id AND p.company_code = sh.company_code
+    WHERE sh.doc_id = ${docId} AND sh.company_code = ${s.companyCode} AND sh.seq = ${k}`)[0];
+  if (!r) throw new LibraryError(404, NO_SHEET);
+  const buf = r.data ? Buffer.from(String(r.data).replace(/\s+/g, ''), 'base64') : null;
+  // Only ever a JPEG this server made: anything else is not served.
+  if (!buf || buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
+    throw new LibraryError(404, 'This sheet has no preview yet.');
+  }
+  return buf;
+}
+
+/**
+ * What was read from one sheet's pictures, as the text Mathis searches (the
+ * header and the record, as in its chunks), under the read rule: { notice,
+ * sheet: { seq, page, number, title }, read, text, verbatim, cut, readAt }.
+ * read false (text null) for a sheet not read from its pictures yet.
+ */
+async function sheetRecord(c, authz, id, seq) {
+  const { s, sql, docId, row, seq: k } = await readableSheet(c, authz, id, seq);
+  const sh = (await sql`SELECT sh.id, sh.seq, sh.source_name, sh.scan, sh.problem, sh.sheet_number, sh.sheet_title, sh.project_title,
+      sh.revision, sh.revision_date, sh.verbatim, sh.record_cut, sh.read_at, sh.record::text AS record_json,
+      (SELECT count(*) FROM mathis_plan_sheets o WHERE o.doc_id = sh.doc_id AND o.company_code = sh.company_code AND o.seq <= sh.seq)::int AS page
+    FROM mathis_plan_sheets sh WHERE sh.doc_id = ${docId} AND sh.company_code = ${s.companyCode} AND sh.seq = ${k}`)[0];
+  if (!sh) throw new LibraryError(404, NO_SHEET);
+  const record = parseJson(sh.record_json);
+  const sheet = { seq: k, page: Number(sh.page), number: sh.sheet_number || tbValue(record, 'sheet_number'), title: sh.sheet_title || tbValue(record, 'sheet_title') };
+  if (!record) return { notice: lib.NOTICE, sheet, read: false, text: null, verbatim: false, cut: false, readAt: null };
+  const r = recordText(titleOf(row.title) || DEFAULT_TITLE, sh, Number(sh.page), record);
+  return {
+    notice: lib.NOTICE, sheet, read: true, text: P.cleanText(r.text), verbatim: recordVerbatim(record, sh), cut: r.cut,
+    readAt: sh.read_at == null ? null : new Date(sh.read_at).toISOString(),
+  };
+}
+
+/**
+ * A sheet's record and its chunks replaced in ONE statement — and only while
+ * the guard holds: the claim that read it ({ token }), or, taking an
+ * identical sheet's record, the sheet's status ({ statuses }). The old record
+ * and chunks stay until then, and a claim taken over meanwhile writes
+ * nothing. zoomNext queues the small second read of its unsure spots. The
+ * set's document is marked ocr (read from pictures). copyPreviewFrom: a
+ * sheet whose preview comes with it. → { landed, docId }.
+ */
+async function landRecord(sql, co, o) {
+  // Every string of the record (and every key) made safe for the database
+  // first: a NUL or a half of a surrogate pair, which jsonb and text refuse,
+  // would make the write fail after the read was paid for.
+  o = { ...o, record: cleanDeep(o.record) };
+  const ctx = (await sql`SELECT sh.id, sh.doc_id, sh.seq, sh.source_name, sh.scan, sh.problem, sh.sheet_number, sh.sheet_title,
+      sh.project_title, sh.revision, sh.revision_date, d.title, ps.chunk_layout,
+      nullif(btrim(sh.title_block->>'number'), '') IS NOT NULL AS own_number,
+      nullif(btrim(sh.title_block->>'title'), '') IS NOT NULL AS own_title,
+      (SELECT count(*) FROM mathis_plan_sheets x WHERE x.doc_id = sh.doc_id AND x.company_code = sh.company_code AND x.seq <= sh.seq)::int AS page
+    FROM mathis_plan_sheets sh
+    JOIN mathis_library_docs d ON d.id = sh.doc_id AND d.company_code = sh.company_code
+    JOIN mathis_plan_sets ps ON ps.doc_id = sh.doc_id AND ps.company_code = sh.company_code
+    WHERE sh.id = ${o.sheetId} AND sh.company_code = ${co}`)[0];
+  if (!ctx) return { landed: false, docId: null };
+  const docId = Number(ctx.doc_id);
+  if (Number(ctx.chunk_layout) !== 2) await convertLayout(sql, co, docId);
+  const page = Number(ctx.page);
+  const title = titleOf(ctx.title) || DEFAULT_TITLE;
+  // A number or title the first pass read from the text layer stays; one
+  // that only a record gave is taken from each new record (a zoom's
+  // correction of a number read unsure from the picture, a re-read).
+  const num = ctx.own_number ? null : tbValue(o.record, 'sheet_number');
+  const ttl = ctx.own_title ? null : tbValue(o.record, 'sheet_title');
+  const named = { ...ctx, sheet_number: num || ctx.sheet_number, sheet_title: ttl || ctx.sheet_title };
+  const r = recordText(title, { ...named, verbatim: Boolean(o.verbatim) }, page, o.record);
+  const pieces = lib._deps.docText().chunkPages([{ page, text: r.text, continued: r.continued }], { size: P.CHUNK_CHARS });
+  const bodies = pieces.map(p => p.body).slice(0, SHEET_SPAN);
+  const nos = bodies.map((_, j) => j);
+  const zoomNext = Boolean(o.zoomNext);
+  const guard = o.token != null ? F`sh.claim_token = ${String(o.token)}` : F`sh.status = ANY(${o.statuses || []}::text[])`;
+  const out = await run(sql, F`WITH me AS (
+      UPDATE mathis_plan_sheets sh SET
+          status = ${zoomNext ? 'queued' : 'read'}, step = ${zoomNext ? 'zoom' : 'read'},
+          attempts = CASE WHEN ${zoomNext} THEN 0 ELSE sh.attempts END, handbacks = 0,
+          record = ${JSON.stringify(o.record)}::jsonb, record_version = ${o.version == null ? null : Number(o.version)},
+          mode = ${o.mode || null}, density = ${o.density == null ? null : Math.round(Number(o.density))},
+          verbatim = ${Boolean(o.verbatim)}, zoomed = ${!zoomNext}, record_cut = ${r.cut},
+          read_at = NOW(), error = NULL, next_try_at = NOW(), claim_token = NULL, claimed_at = NULL,
+          sheet_number = CASE WHEN nullif(btrim(sh.title_block->>'number'), '') IS NOT NULL THEN sh.sheet_number
+                              ELSE coalesce(${num}, sh.sheet_number) END,
+          sheet_title = CASE WHEN nullif(btrim(sh.title_block->>'title'), '') IS NOT NULL THEN sh.sheet_title
+                             ELSE coalesce(${ttl}, sh.sheet_title) END,
+          updated_at = NOW()
+      WHERE sh.id = ${o.sheetId} AND sh.company_code = ${co} AND sh.doc_id = ${docId} AND ${guard}
+        AND EXISTS (SELECT 1 FROM mathis_plan_sets ps WHERE ps.doc_id = sh.doc_id AND ps.company_code = sh.company_code
+                      AND ps.chunk_layout = 2)
+      RETURNING sh.id, sh.doc_id, sh.seq),
+    del AS (
+      DELETE FROM mathis_library_chunks c USING me
+      WHERE c.doc_id = me.doc_id AND c.company_code = ${co}
+        AND c.chunk_no >= me.seq * ${SHEET_SPAN} AND c.chunk_no < (me.seq + 1) * ${SHEET_SPAN}
+      RETURNING length(c.body) AS n),
+    ins AS (
+      INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body)
+      SELECT me.doc_id, ${co}, me.seq * ${SHEET_SPAN} + t.j, ${page}, t.b
+      FROM me, unnest(${nos}::int[], ${bodies}::text[]) AS t(j, b)
+      WHERE (SELECT count(*) FROM del) >= 0
+      RETURNING length(body) AS n),
+    pv AS (
+      INSERT INTO mathis_plan_previews (sheet_id, company_code, bytes, width, height)
+      SELECT me.id, ${co}, p.bytes, p.width, p.height
+      FROM me JOIN mathis_plan_previews p ON p.sheet_id = ${o.copyPreviewFrom == null ? null : Number(o.copyPreviewFrom)}::bigint
+                                          AND p.company_code = ${co}
+      ON CONFLICT (sheet_id) DO UPDATE SET bytes = EXCLUDED.bytes, width = EXCLUDED.width, height = EXCLUDED.height, created_at = NOW()
+      RETURNING 1),
+    doc AS (
+      UPDATE mathis_library_docs d SET ocr = TRUE,
+          text_chars = greatest(0, d.text_chars - (SELECT coalesce(sum(n), 0) FROM del) + (SELECT coalesce(sum(n), 0) FROM ins))::int,
+          updated_at = NOW()
+      FROM me WHERE d.id = me.doc_id AND d.company_code = ${co}
+      RETURNING d.id)
+    SELECT (SELECT count(*) FROM me)::int AS me, (SELECT count(*) FROM ins)::int AS ins,
+           (SELECT count(*) FROM pv)::int AS pv, (SELECT count(*) FROM doc)::int AS doc`);
+  return { landed: Number(out[0] && out[0].me) === 1, docId };
+}
+
+/** Every string in v (keys too) through cleanText: no NUL, no control characters, no lone surrogate. */
+function cleanDeep(v) {
+  if (typeof v === 'string') return P.cleanText(v);
+  if (Array.isArray(v)) return v.map(cleanDeep);
+  if (v && typeof v === 'object') {
+    const o = {};
+    for (const [k, y] of Object.entries(v)) o[P.cleanText(k)] = cleanDeep(y);
+    return o;
+  }
+  return v;
+}
+
+/**
+ * A set's sheet index rewritten from its sheets as they stand (which were
+ * read from their pictures), in one statement. The reader writes it again
+ * after each record lands (and after a sheet fails or its zoom is given
+ * up), so it never says a sheet is unread once it has been read — nor
+ * waits for the whole set. → whether it was written.
+ */
+async function refreshIndex(sql, co, docId) {
+  const t = (await sql`SELECT d.title, ps.chunk_layout FROM mathis_library_docs d
+    JOIN mathis_plan_sets ps ON ps.doc_id = d.id AND ps.company_code = d.company_code
+    WHERE d.id = ${docId} AND d.company_code = ${co} AND d.status = 'ready'`)[0];
+  if (!t || Number(t.chunk_layout) !== 2) return false;
+  // Only what the index shows (it is written after every record lands, so
+  // no record is read back whole here).
+  const rows = await sql`SELECT sh.seq, sh.sheet_number, sh.sheet_title, sh.revision, sh.revision_date, sh.scan, sh.problem,
+      coalesce(octet_length(sh.text_layer), 0) AS text_bytes, CASE WHEN sh.record IS NULL THEN 0 ELSE 1 END AS record_bytes
+    FROM mathis_plan_sheets sh WHERE sh.company_code = ${co} AND sh.doc_id = ${docId} ORDER BY sh.seq`;
+  const chunks = indexChunks(titleOf(t.title) || DEFAULT_TITLE, rows).slice(0, SHEET_SPAN - 1);
+  // Two writers at once (a run's reader and a person's "Read every sheet"
+  // taking identical sheets, or two runs): the second statement cannot see
+  // the first's new rows, so its insert clashes on the chunk number. Written
+  // again then, with a fresh look, which removes what the first wrote.
+  for (let tries = 1; ; tries++) {
+    try { return await writeIndex(sql, co, docId, chunks); }
+    catch (err) {
+      if (!(err && String(err.code) === '23505') || tries >= INDEX_TRIES) throw err;
+      await _deps.sleep(25 * tries);
+    }
+  }
+}
+const INDEX_TRIES = 4;
+
+/** The index chunks (1..999) replaced by `chunks`, in one statement. → whether it was written. */
+async function writeIndex(sql, co, docId, chunks) {
+  const r = await sql`WITH ok AS (
+      SELECT 1 AS go FROM mathis_plan_sets WHERE doc_id = ${docId} AND company_code = ${co} AND chunk_layout = 2),
+    del AS (
+      DELETE FROM mathis_library_chunks
+      WHERE doc_id = ${docId} AND company_code = ${co} AND chunk_no >= 1 AND chunk_no < ${SHEET_SPAN} AND EXISTS (SELECT 1 FROM ok)
+      RETURNING length(body) AS n),
+    ins AS (
+      INSERT INTO mathis_library_chunks (doc_id, company_code, chunk_no, page, body)
+      SELECT ${docId}, ${co}, t.n, NULL, t.b
+      FROM unnest(${chunks.map((_, i) => i + 1)}::int[], ${chunks.map(x => x.body)}::text[]) AS t(n, b)
+      WHERE EXISTS (SELECT 1 FROM ok) AND (SELECT count(*) FROM del) >= 0
+      RETURNING length(body) AS n)
+    UPDATE mathis_library_docs d
+    SET text_chars = greatest(0, d.text_chars - (SELECT coalesce(sum(n), 0) FROM del) + (SELECT coalesce(sum(n), 0) FROM ins))::int
+    WHERE d.id = ${docId} AND d.company_code = ${co} AND EXISTS (SELECT 1 FROM ok)
+    RETURNING d.id`;
+  return r.length > 0;
+}
+
 module.exports = {
   planStart, putSheetPart, planFinish, planMerge, planSheets,
-  SHEET_TEXT_MAX, TEXT_ONLY, SCAN_ONLY,
+  startRead, pauseRead, continueRead, rereadSheet, readerSet, sheetPreview, sheetRecord,
+  landRecord, refreshIndex, convertLayout, readerOn, estimateOf, estimateFull, holdOf, capRoom,
+  SHEET_TEXT_MAX, TEXT_ONLY, SCAN_ONLY, SHEET_SPAN, RECORD_TEXT_MAX, CAP_FACTOR,
   _deps,
-  _test: { firstPass, chunksFor, indexLines, sheetsFrom, scrubDeep, isPdf, SHEET_MEMORY },
+  _test: { firstPass, chunksFor, indexLines, indexChunks, recordText, sheetPieces, tbValue, sheetsFrom, scrubDeep, cleanDeep, isPdf, SHEET_MEMORY },
 };

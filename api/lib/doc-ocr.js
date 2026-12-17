@@ -33,6 +33,7 @@
  */
 
 const Anthropic = require('@anthropic-ai/sdk');
+const modelCall = require('./model-call');
 
 // One place to change the model. claude-opus-5-5 is the current Opus — the
 // same request shape as receipt-scan's claude-opus-5, at a lower price — and
@@ -50,7 +51,6 @@ const OCR_MAX_TOKENS = 64000;
 // finish step runs in a 300 s function and also reassembles the file, extracts
 // and writes chunks, so this leaves it a minute.
 const OCR_BUDGET_MS = 230000;
-const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 
 // Limits of the API, so a file past them gets a sentence, not a 400.
 const MAX_OCR_PAGES = 10;
@@ -89,37 +89,24 @@ function ocrError(reason, message, cause) {
 const KEPT = 'The original is kept and can still be downloaded.';
 const mb = n => `${(n / 1048576).toFixed(1)} MB`;
 
-class BudgetError extends Error {
-  constructor() { super('The scan read ran past its time budget.'); this.name = 'BudgetError'; this.budgetExceeded = true; }
-}
+// The client, the budget, the refusal fallback and the SDK's errors are
+// ./model-call.js's, shared with the plan reader; the sentences are this
+// reader's own.
+const OCR_TEXT = {
+  timeout: `Reading this scan took too long and was stopped. Try again later, or split it into smaller files. ${KEPT}`,
+  not_configured: `The scan reader is not set up correctly on this server — its key was refused. ${KEPT}`,
+  unavailable: `The scan reader is busy or could not be reached just now. Try again in a few minutes. ${KEPT}`,
+  bad_request: `The scan reader could not open this file — it may be damaged, too large, or in an unusual format. ${KEPT}`,
+  failed: `This scan could not be read. ${KEPT}`,
+};
 
 /** The SDK's error as a sentence for the person, with a reason for the caller. */
 function mapApiError(err) {
-  // Logged in full, never echoed: the SDK's text names internals.
-  console.error('[doc-ocr] error:', err && err.message);
-  const A = _deps.Anthropic || {};
-  const is = name => typeof A[name] === 'function' && err instanceof A[name];
-  const status = err && err.status;
-  if ((err && err.budgetExceeded) || is('APIConnectionTimeoutError')) {
-    return ocrError('timeout', `Reading this scan took too long and was stopped. Try again later, or split it into smaller files. ${KEPT}`, err);
-  }
-  if (is('AuthenticationError') || is('PermissionDeniedError') || status === 401 || status === 403) {
-    return ocrError('not_configured', `The scan reader is not set up correctly on this server — its key was refused. ${KEPT}`, err);
-  }
-  if (is('RateLimitError') || is('InternalServerError') || is('APIConnectionError') || [429, 500, 502, 503, 504, 529].includes(status)) {
-    return ocrError('unavailable', `The scan reader is busy or could not be reached just now. Try again in a few minutes. ${KEPT}`, err);
-  }
-  if (is('BadRequestError') || status === 400 || status === 413) {
-    return ocrError('bad_request', `The scan reader could not open this file — it may be damaged, too large, or in an unusual format. ${KEPT}`, err);
-  }
-  const text = String((err && err.message) || '');
-  if (/timeout|timed out|ETIMEDOUT/i.test(text)) {
-    return ocrError('timeout', `Reading this scan took too long and was stopped. Try again later, or split it into smaller files. ${KEPT}`, err);
-  }
-  if (/ECONNRESET|socket|network|fetch failed|overloaded|rate.?limit|\b429\b|\b50\d\b/i.test(text)) {
-    return ocrError('unavailable', `The scan reader is busy or could not be reached just now. Try again in a few minutes. ${KEPT}`, err);
-  }
-  return ocrError('failed', `This scan could not be read. ${KEPT}`, err);
+  // Logged in full (by model-call), never echoed: the SDK's text names internals.
+  const mapped = modelCall.mapApiError(err, { Anthropic: _deps.Anthropic, label: 'doc-ocr' });
+  // A rate limit is "busy" to the person reading a scan, as before.
+  const reason = mapped.reason === 'rate_limited' ? 'unavailable' : (OCR_TEXT[mapped.reason] ? mapped.reason : 'failed');
+  return ocrError(reason, OCR_TEXT[reason], err);
 }
 
 // ── Pictures ────────────────────────────────────────────────────────────────
@@ -232,46 +219,25 @@ function splitPages(text, kind, pageCount) {
 // ── The read ────────────────────────────────────────────────────────────────
 async function transcribe(block, budgetMs) {
   const budget = Number.isFinite(budgetMs) && budgetMs > 0 ? Math.min(budgetMs, OCR_BUDGET_MS) : OCR_BUDGET_MS;
-  const started = Date.now();
-  const left = () => Math.max(1, budget - (Date.now() - started));
-  const client = new _deps.Anthropic({
-    apiKey: _deps.env.ANTHROPIC_API_KEY,
-    timeout: budget,   // milliseconds in this SDK
-    maxRetries: 0,
-  });
   const body = {
     model: OCR_MODEL,
     max_tokens: OCR_MAX_TOKENS,
     output_config: { effort: OCR_EFFORT },
     messages: [{ role: 'user', content: [block, { type: 'text', text: OCR_PROMPT }] }],
   };
-  const once = async (b, headers) => {
-    const ms = left();
-    const stream = client.messages.stream(b, { ...(headers ? { headers } : {}), timeout: ms, maxRetries: 0 });
-    // The budget is settled before the stream is aborted, and remembered: the
-    // abort's own rejection must not be what the caller hears.
-    let timer, timedOut = false;
-    const limit = new Promise((_, reject) => {
-      timer = setTimeout(() => {
-        timedOut = true;
-        reject(new BudgetError());
-        try { if (stream && typeof stream.abort === 'function') stream.abort(); } catch (_) { /* gone */ }
-      }, ms);
-    });
-    try { return await Promise.race([stream.finalMessage(), limit]); }
-    catch (err) { throw timedOut ? new BudgetError() : err; }
-    finally { clearTimeout(timer); }
-  };
   let message;
   try {
-    try {
-      message = await once({ ...body, fallbacks: 'default' }, { 'anthropic-beta': FALLBACK_BETA });
-    } catch (err) {
-      // An API surface that does not know the fallback beta answers 400; the
-      // request goes again without it. A genuine 400 fails the second time.
-      if (err && err.status === 400 && !err.budgetExceeded) message = await once(body);
-      else throw err;
-    }
+    // Streamed, the whole stream on one clock, the SDK's retries off, the
+    // refusal fallback asked for and dropped on a 400 that may be about it.
+    ({ message } = await modelCall.streamCall({
+      params: body,
+      budgetMs: budget,
+      maxBudgetMs: OCR_BUDGET_MS,
+      fallback: true,
+      Anthropic: _deps.Anthropic,
+      apiKey: _deps.env.ANTHROPIC_API_KEY,
+      label: 'doc-ocr',
+    }));
   } catch (err) {
     throw mapApiError(err);
   }
