@@ -257,6 +257,13 @@ function startStub() {
     const p = u.pathname;
     if (p === '/before/mathis.html' && BEFORE_HTML) return file(res, BEFORE_HTML, 'text/html; charset=utf-8');
     if (p === '/before/mathis.js' && BEFORE_JS) return file(res, BEFORE_JS, 'text/javascript; charset=utf-8');
+    // The same page before the map, dressed in today's style sheet (the
+    // white page): its own markup and script, only the <style> swapped.
+    if (p === '/before-white/mathis.html' && BEFORE_HTML) {
+      const now = (src('mathis.html').toString('utf8').match(/<style>[\s\S]*?<\/style>/) || [''])[0];
+      return file(res, BEFORE_HTML.replace(/<style>[\s\S]*?<\/style>/, () => now), 'text/html; charset=utf-8');
+    }
+    if (p === '/before-white/mathis.js' && BEFORE_JS) return file(res, BEFORE_JS, 'text/javascript; charset=utf-8');
     if (p === '/mathis.html') return file(res, src('mathis.html'), 'text/html; charset=utf-8');
     // A division page as the job pages load the widget: plain mathis.js, no
     // module slot, its own division.
@@ -370,10 +377,13 @@ async function main(chromium) {
     // 6 s late held the prompt back 6 s. It is async now, mounted by the
     // catalogue's answer or its own load event, whichever comes second
     // (the timing is checked in "a slow map file" below).
-    const map = html.indexOf('<script src="mathis-neurons.js?v=n2" async id="mathis-neurons"></script>');
-    // m6 (library folders) since 2026-12-16: the pin follows the widget's version.
-    const widget = html.indexOf('<script src="mathis.js?v=m6" defer></script>');
-    ok('the map is loaded by its own versioned URL (n2), async, never ahead of the deferred widget (m6)',
+    // n3 (the white page's line art) since 2026-12-16: a browser holding the
+    // dark n2 map must fetch the new one; n4 (its small grey words at AA).
+    const map = html.indexOf('<script src="mathis-neurons.js?v=n4" async id="mathis-neurons"></script>');
+    // m6 (library folders), m7 (a folder's clear-out) since 2026-12-16: the
+    // pin follows the widget's version.
+    const widget = html.indexOf('<script src="mathis.js?v=m7" defer></script>');
+    ok('the map is loaded by its own versioned URL (n4), async, never ahead of the deferred widget (m7)',
       map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
     ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',
       /body\.has-map \.bar, body\.has-map #mathis-module \{ position: relative; z-index: 1; \}/.test(html)
@@ -671,6 +681,12 @@ async function main(chromium) {
     } else {
       // The same page before this change, and this one without the map,
       // pixel for pixel: the greeting, the starting questions, the prompt.
+      // Since the white page (2026-12-16) the page before the map is pictured
+      // in today's style sheet (/before-white/: its own markup and script, the
+      // <style> swapped), so what is compared is still everything the page's
+      // script does without a map. The phone's placeholder is left out of
+      // both pictures: the white page shortens it to "Ask anything…" under
+      // 600 px on purpose (checked in test-mathis-white-page.js).
       // REGRESSION (verify-page, 2026-12-16): this compared the two PNG files
       // byte for byte, a picture taken 400 ms after open. It failed about 1
       // run in 3 with nothing wrong: the paperclip shows once the library's
@@ -713,15 +729,22 @@ async function main(chromium) {
         return { n, shade, box: n ? [l, t, r, bo].join(',') : '' };
       }, [a.toString('base64'), b.toString('base64')]);
       const now = await shotOf({ module: false });
-      const before = await shotOf({ module: false, path: '/before/mathis.html' });
+      const before = await shotOf({ module: false, path: '/before-white/mathis.html' });
       const d1 = await pixDiff(now.b, before.b);
-      ok('without the map the page is exactly as it was before this change, pixel for pixel (1440×900)', d1.n === 0, JSON.stringify(d1));
-      const nowP = await shotOf({ module: false, viewport: { width: 390, height: 844 }, mobile: true });
-      const beforeP = await shotOf({ module: false, viewport: { width: 390, height: 844 }, mobile: true, path: '/before/mathis.html' });
+      ok('without the map the page is exactly as it was before this change (in today\'s white style sheet), pixel for pixel (1440×900)', d1.n === 0, JSON.stringify(d1));
+      ok('  (and it is the white page: the background is white)', await (async () => {
+        const q = await open({ module: false });
+        const bg = await q.evaluate(() => getComputedStyle(document.body).backgroundColor);
+        await close(q);
+        return bg === 'rgb(255, 255, 255)';
+      })());
+      const PH = '#mathis-module #mathis-input::placeholder{color:transparent!important}';
+      const nowP = await shotOf({ module: false, viewport: { width: 390, height: 844 }, mobile: true, css: PH });
+      const beforeP = await shotOf({ module: false, viewport: { width: 390, height: 844 }, mobile: true, path: '/before-white/mathis.html', css: PH });
       const d2 = await pixDiff(nowP.b, beforeP.b);
       ok('  and on a phone (390×844)', d2.n === 0, JSON.stringify(d2));
       // The comparison itself: a real change on the page is caught.
-      const moved = await shotOf({ module: false, path: '/before/mathis.html', css: '#mathis-module .mathis-hello{position:relative;top:1px}' });
+      const moved = await shotOf({ module: false, path: '/before-white/mathis.html', css: '#mathis-module .mathis-hello{position:relative;top:1px}' });
       const d3 = await pixDiff(moved.b, before.b);
       ok('  (the comparison does catch a real change: the greeting 1 px lower)', d3.n > 100, JSON.stringify(d3));
       await cmp.close();
@@ -1083,16 +1106,31 @@ async function main(chromium) {
       return a.playState === 'running' && t.iterations === Infinity;
     }).map(a => a.animationName || a.id || 'animation'));
     const light = () => p.evaluate(() => [...document.querySelectorAll('.mn-glow:not(.core)>i')].map(i => getComputedStyle(i).opacity).join(','));
+    // A cell's halo: none at rest on the white page (only a hovered or chosen
+    // cell, and the core while an answer comes, has one).
+    const halos = () => p.evaluate(() => [...document.querySelectorAll('.mn-glow:not(.core)')].map(g => getComputedStyle(g).opacity).join(','));
     const drift = () => p.evaluate(() => getComputedStyle(document.querySelector('.mn-drifter')).transform);
     await p.mouse.move(700, 450);
     await p.waitForTimeout(300);
     const e0 = await endless();
     ok('awake on the empty console, no endless animation runs', e0.length === 0, JSON.stringify(e0));
-    const l0 = await light(), d0 = await drift();
-    for (let i = 0; i < 6; i++) { await p.mouse.move(700 + i * 7, 450); await p.waitForTimeout(400); }
-    const l1 = await light(), d1 = await drift();
-    ok('  yet the glows still breathe', l0 !== '' && l0 !== l1, l0.slice(0, 60) + ' | ' + l1.slice(0, 60));
+    const l0 = await light(), d0 = await drift(), h0 = await halos();
+    // REGRESSION (white page, 2026-12-16): sampled 2.4 s apart, before the
+    // drift (in whole device pixels since the white page) had crossed one
+    // pixel; it crosses its first about 6 s after the page opens. Sampled
+    // over 6.8 s now, the pointer kept moving so the map stays awake.
+    for (let i = 0; i < 8; i++) { await p.mouse.move(700 + i * 7, 450); await p.waitForTimeout(850); }
+    const l1 = await light(), d1 = await drift(), h1 = await halos();
+    // The white page has no halo at rest (round 2 of its design): none shows,
+    // and none breathes. The core's pulse while an answer comes is below.
+    ok('  and no glow at rest shows or breathes', l0 !== '' && l0 === l1 && /^0(,0)*$/.test(h0) && h0 === h1,
+      h0.slice(0, 40) + ' | ' + l0.slice(0, 40) + ' | ' + l1.slice(0, 40));
     ok('  and the picture still drifts', d0 !== d1 && d1 !== 'none', d0 + ' → ' + d1);
+    ok('  in whole device pixels only (never a fraction that resamples the picture)', await p.evaluate(() => {
+      const m = new DOMMatrix(getComputedStyle(document.querySelector('.mn-drifter')).transform);
+      const k = window.devicePixelRatio || 1;
+      return Number.isInteger(Math.round(m.e * k * 1000) / 1000) && Number.isInteger(Math.round(m.f * k * 1000) / 1000);
+    }));
     ok('  within the design\'s ±2 px', await p.evaluate(() => { const m = new DOMMatrix(getComputedStyle(document.querySelector('.mn-drifter')).transform); return Math.abs(m.e) <= 2.01 && Math.abs(m.f) <= 2.01; }));
     await p.click('#mathis-input');
     await p.keyboard.type('held', { delay: 60 });

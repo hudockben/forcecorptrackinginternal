@@ -36,6 +36,14 @@
  *      moved out or deleted by a login who could not read it.
  *   5. Fail closed: a scope without folders loaded reads nothing in a folder.
  *   6. Mathis (search, read, attachments) never reaches a document a folder hides.
+ *   7. A company admin who can read a folder may clear it out — the folder and
+ *      everything under it, hidden items too — after a check that says how
+ *      many files and folders will go and how many of those they cannot see
+ *      (counts only, never a name, owner or id); the clear-out deletes exactly
+ *      that subtree in one statement, or nothing (409) if it changed since the
+ *      check or changes while it runs — the very rows counted, so one item
+ *      swapped for another (equal counts) is refused too, through the check's
+ *      sealed token, which tells the admin nothing (never the same twice).
  *
  * Every statement runs through the real @neondatabase/serverless driver with
  * only its HTTP hop bridged to the local Postgres, on a pool of connections
@@ -1251,6 +1259,520 @@ async function dbSection() {
       assert('…widened again: found again, by its own filing', r.statusCode === 200 && s.digest.results.some(x => x.documentId === OD));
     });
 
+    section('Clearing out a folder: a company admin, after a confirm');
+    const realInfo = console.info;
+    const logged = [];                          // the clear-out's log lines, kept off the test's own output
+    console.info = (...a) => logged.push(a.join(' '));
+    await part('clear out', async () => {
+      const sleep = ms => new Promise(res => setTimeout(res, ms));
+      const CLEAR_ADMIN_ONLY = 'Only a company admin can clear out a folder.';
+      const CHANGED = 'This folder changed since you checked. Check again before clearing it out.';
+      const GHOST = 987654321;
+      const GONE = U.l1.id + 500000;            // somebody who has left: no users row at all
+      const answers = [];                       // every answer below, for the leak checks at the end
+      const keep = r => { answers.push(r); return r; };
+      const check = (u, id) => post(u.token, { action: 'folder_clear_check', id }).then(keep);
+      const clear = (u, id, files, folders, more) => post(u.token, { action: 'folder_clear', id, files, folders, ...(more || {}) }).then(keep);
+      // A check's answer without its token, and whether the token is an opaque one.
+      const TOKEN = /^[A-Za-z0-9_-]{60,400}$/;
+      const counted = r => { const b = { ...(r.body || {}) }; delete b.token; return JSON.stringify(b); };
+      const tokenOf = async (u, id) => String((await check(u, id)).body.token || '');
+      // The library's own sealing, for forged tokens (a missing helper fails its own line, not the rest).
+      const helpers = typeof lib._test.sealClear === 'function' && typeof lib._test.openClear === 'function';
+      const seal = o => (helpers ? lib._test.sealClear(o) : 'no-sealClear');
+      const digestOf = t => (helpers && lib._test.openClear(t) ? lib._test.openClear(t).h : 'no-openClear');
+      const checkOk = (r, want) => r.statusCode === 200 && TOKEN.test(r.body.token) && counted(r) === JSON.stringify(want)
+        && JSON.stringify(Object.keys(r.body)) === JSON.stringify(['folder', 'files', 'folders', 'hidden', 'token']);
+      const COS = [CO, CO2, CO3];
+
+      // Everything of the three companies, as rows, so a clear-out can be
+      // shown to touch exactly its subtree and nothing else.
+      const world = async () => ({
+        f: await q('SELECT id, company_code, parent_id, owner_id, name, visibility, division, min_level FROM mathis_library_folders WHERE company_code = ANY($1) ORDER BY id', [COS]),
+        d: await q('SELECT id, company_code, folder_id, owner_id, title, status, visibility, division, min_level FROM mathis_library_docs WHERE company_code = ANY($1) ORDER BY id', [COS]),
+        p: await q('SELECT doc_id, part_no, company_code, length(bytes) AS n FROM mathis_library_parts WHERE company_code = ANY($1) ORDER BY doc_id, part_no', [COS]),
+        c: await q('SELECT doc_id, chunk_no, company_code, body FROM mathis_library_chunks WHERE company_code = ANY($1) ORDER BY doc_id, chunk_no', [COS]),
+      });
+      const without = (w, folderIds, docIds) => {
+        const fs = new Set(folderIds.map(String)), ds = new Set(docIds.map(String));
+        return JSON.stringify({ f: w.f.filter(r => !fs.has(String(r.id))), d: w.d.filter(r => !ds.has(String(r.id))),
+          p: w.p.filter(r => !ds.has(String(r.doc_id))), c: w.c.filter(r => !ds.has(String(r.doc_id))) });
+      };
+      const sameWorld = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+      // The tree every case starts from (coAdm: company admin, paving level 1, best level basic):
+      //   R  company, level 1            seen
+      //   ├ D1 company, level 1          seen        (a part and a text chunk)
+      //   ├ D2 private of someone gone   HIDDEN
+      //   ├ D3 an unfinished upload of l2's (turf)   HIDDEN
+      //   ├ S1 company, level 1          seen
+      //   │ ├ D4 turf, level 1           HIDDEN (coAdm holds no turf; the platform admin reads it)
+      //   │ └ S2 private of someone gone HIDDEN
+      //   │   ├ D5 company, sales        HIDDEN (its own filing is open; its folder is not)
+      //   │   └ S3 company, sales        HIDDEN (under S2)
+      //   │     └ D6 company, level 1    HIDDEN      (a text chunk)
+      //   └ S4 paving, level 1           seen
+      const tree = async (tag, company = CO, owner = U.l3.id) => {
+        const t = { tag };
+        t.R  = await putFolder({ company, owner, name: `${tag} root`, visibility: 'company', min_level: 'basic' });
+        t.S1 = await putFolder({ company, owner, parent: t.R, name: `${tag} shared`, visibility: 'company', min_level: 'basic' });
+        t.S2 = await putFolder({ company, owner: GONE, ownerName: 'zqclrsecretowner', parent: t.S1, name: 'zqclrsecret folder', visibility: 'private' });
+        t.S3 = await putFolder({ company, owner, parent: t.S2, name: 'zqclrsecret inner', visibility: 'company', min_level: 'sales' });
+        t.S4 = await putFolder({ company, owner: company === CO ? U.pavAdm.id : owner, parent: t.R, name: `${tag} paving`, visibility: 'division', division: 'paving', min_level: 'basic' });
+        t.D1 = await putDoc({ company, owner, folder: t.R, visibility: 'company', min_level: 'basic', title: `${tag} visible`, body: `${tag} visible text` });
+        t.D2 = await putDoc({ company, owner: GONE, folder: t.R, visibility: 'private', title: 'zqclrsecret private' });
+        t.D3 = await putDoc({ company, owner: company === CO ? U.l2.id : owner, folder: t.R, visibility: 'division', division: 'turf', min_level: 'basic', status: 'uploading', title: 'zqclrsecret upload' });
+        t.D4 = await putDoc({ company, owner, folder: t.S1, visibility: 'division', division: 'turf', min_level: 'basic', title: 'zqclrsecret turf' });
+        t.D5 = await putDoc({ company, owner, folder: t.S2, visibility: 'company', min_level: 'sales', title: 'zqclrsecret in private' });
+        t.D6 = await putDoc({ company, owner, folder: t.S3, visibility: 'company', min_level: 'basic', title: 'zqclrsecret deep', body: 'zqclrsecret deep text' });
+        t.folders = [t.R, t.S1, t.S2, t.S3, t.S4];
+        t.docs = [t.D1, t.D2, t.D3, t.D4, t.D5, t.D6];
+        return t;
+      };
+      // How much of a tree is still there: folders, documents, parts, text chunks.
+      const alive = async t => {
+        const [r] = await q(`SELECT (SELECT count(*)::int FROM mathis_library_folders WHERE id = ANY($1)) AS f,
+          (SELECT count(*)::int FROM mathis_library_docs WHERE id = ANY($2)) AS d,
+          (SELECT count(*)::int FROM mathis_library_parts WHERE doc_id = ANY($2)) AS p,
+          (SELECT count(*)::int FROM mathis_library_chunks WHERE doc_id = ANY($2)) AS c`, [t.folders, t.docs]);
+        return `${r.f}/${r.d}/${r.p}/${r.c}`;
+      };
+      const WHOLE = '5/6/6/2', NONE = '0/0/0/0';
+
+      // ── Who may ──────────────────────────────────────────────────────────
+      const A = await tree('Clear A');
+      let r = await check(U.coAdm, A.R);
+      assert('folder_clear_check: 200 { folder: { id, name }, files, folders, hidden, token } — everything under it, of any owner and state, how much of it this admin cannot see, and an opaque token',
+        checkOk(r, { folder: { id: A.R, name: 'Clear A root' }, files: 6, folders: 4, hidden: 7 }), show(r));
+      r = await check(U.plat, A.R);
+      assert('…a platform admin is a company admin too, and sees more of it (the turf file): hidden 6',
+        checkOk(r, { folder: { id: A.R, name: 'Clear A root' }, files: 6, folders: 4, hidden: 6 }), show(r));
+      r = await check(U.coAdm, A.S1);
+      assert('…a subfolder counts only what is under it',
+        checkOk(r, { folder: { id: A.S1, name: 'Clear A shared' }, files: 3, folders: 2, hidden: 5 }), show(r));
+      r = await check(U.coAdm, A.S4);
+      assert('…an empty one: nothing under it', checkOk(r, { folder: { id: A.S4, name: 'Clear A paving' }, files: 0, folders: 0, hidden: 0 }), show(r));
+      r = await post(U.coAdm.token, { action: 'folder_clear_check', id: String(A.R) });
+      assert('…the id may come as text, as the page may send it', r.statusCode === 200 && r.body.files === 6, show(r));
+
+      for (const k of ['l1', 'l3', 'dual', 'pavAdm', 'exAdm']) {
+        const a = await check(U[k], A.R), b = await clear(U[k], A.R, 6, 4);
+        assert(`${k} reads the folder but is no company admin: 403 "${CLEAR_ADMIN_ONLY}" for the check and the clear-out`,
+          a.statusCode === 403 && a.body.error === CLEAR_ADMIN_ONLY && b.statusCode === 403 && b.body.error === CLEAR_ADMIN_ONLY, `${show(a)} ${show(b)}`);
+      }
+      // Unreadable, or not there: exactly the same answer.
+      const HID = await putFolder({ owner: U.l3.id, ownerName: 'zqclrsecretowner', name: 'zqclrsecret hid', visibility: 'private' });
+      const UNDER = await putFolder({ owner: U.l3.id, parent: HID, name: 'zqclrsecret under', visibility: 'company', min_level: 'sales' });
+      await putDoc({ owner: U.l3.id, folder: UNDER, visibility: 'company', min_level: 'sales', title: 'zqclrsecret under doc' });
+      const B2 = await tree('Clear other company', CO2, U.other.id);
+      const ghostCheck = u => check(u, GHOST), ghostClear = u => clear(u, GHOST, 0, 0);
+      const missingPairs = [
+        ['sales (cannot read it, not an admin)', U.sales, A.R],
+        ['a company admin, somebody else\'s private folder', U.coAdm, HID],
+        ['a company admin, a folder open to all inside somebody else\'s private one', U.coAdm, UNDER],
+        ['a platform admin, somebody else\'s private folder', U.plat, HID],
+        ['another company\'s admin, this company\'s folder', U.other, A.R],
+        ['this company\'s admin, another company\'s folder', U.coAdm, B2.R],
+      ];
+      for (const [who, u, id] of missingPairs) {
+        const a = await check(u, id), b = await ghostCheck(u);
+        const c = await clear(u, id, 0, 0), d = await ghostClear(u);
+        assert(`${who}: the check and the clear-out answer exactly as for a folder that does not exist (404)`,
+          a.statusCode === 404 && same(a, b) && a.body.error === 'No such folder.' && c.statusCode === 404 && same(c, d), `${show(a)} vs ${show(b)}; ${show(c)} vs ${show(d)}`);
+      }
+      r = await post(U.field.token, { action: 'folder_clear_check', id: A.R });
+      assert('a field login has no library: 403, as for every library action', r.statusCode === 403 && r.body.error === lib.NO_LIBRARY, show(r));
+      assert('…and after all those refusals nothing of either tree, or of the hidden folder, is gone',
+        await alive(A) === WHOLE && await alive(B2) === WHOLE && (await q('SELECT count(*)::int AS n FROM mathis_library_folders WHERE id = ANY($1)', [[HID, UNDER]]))[0].n === 2);
+
+      // ── What is sent ─────────────────────────────────────────────────────
+      const bad = [
+        [{ action: 'folder_clear', files: 6, folders: 4 }, 'id is required.'],
+        [{ action: 'folder_clear_check' }, 'id is required.'],
+        [{ action: 'folder_clear', id: A.R, folders: 4 }, 'files must be the count the check answered (a whole number).'],
+        [{ action: 'folder_clear', id: A.R, files: 6 }, 'folders must be the count the check answered (a whole number).'],
+        [{ action: 'folder_clear', id: A.R, files: -1, folders: 4 }, 'files must be the count the check answered (a whole number).'],
+        [{ action: 'folder_clear', id: A.R, files: 6.5, folders: 4 }, 'files must be the count the check answered (a whole number).'],
+        [{ action: 'folder_clear', id: A.R, files: 6, folders: 'four' }, 'folders must be the count the check answered (a whole number).'],
+        [{ action: 'folder_clear', id: A.R, files: 6, folders: 4, hidden: 'x' }, 'hidden must be the count the check answered (a whole number).'],
+      ];
+      // The token: required, and only one this server sealed (after the who-may answers above).
+      const tA = await tokenOf(U.coAdm, A.R);
+      assert('the library seals and opens the token itself (sealClear, openClear), and opens its own', helpers && /^[0-9a-f]{64}$/.test(digestOf(tA)));
+      const flip = t => t.slice(0, 40) + (t[40] === 'A' ? 'B' : 'A') + t.slice(41);
+      const secretWas = process.env.JWT_SECRET;
+      let otherServer;
+      process.env.JWT_SECRET = 'some other server';
+      try { otherServer = seal({ c: CO, u: U.coAdm.id, f: A.R, h: 'a'.repeat(64) }); } finally { process.env.JWT_SECRET = secretWas; }
+      const NO_TOKEN = 'token must be the one the check answered.';
+      for (const [token, what] of [[undefined, 'no token'], [null, 'a null token'], ['', 'an empty token'], [12345, 'a number'], [{ h: 'x' }, 'an object'],
+        ['not a token', 'not base64url'], ['QUJD', 'too short to be one'], [flip(tA), 'a real token with one character changed'],
+        [tA + 'AA', 'a real token with more on the end'], [otherServer, 'a token sealed under another server\'s secret'], ['A'.repeat(2000), 'far too long']]) {
+        bad.push([{ action: 'folder_clear', id: A.R, files: 6, folders: 4, ...(token === undefined ? {} : { token }) }, NO_TOKEN, what]);
+      }
+      for (const [body, msg, what] of bad) {
+        r = keep(await post(U.coAdm.token, body));
+        assert(`${what || JSON.stringify(body)}: 400 "${msg}"`, r.statusCode === 400 && r.body.error === msg, show(r));
+      }
+      assert('…and after all those, nothing of the tree is gone', await alive(A) === WHOLE);
+      for (const [files, folders, more, what] of [[7, 4, null, 'one file too many'], [5, 4, null, 'one file too few'], [6, 5, null, 'one folder too many'],
+        [6, 3, null, 'one folder too few'], [0, 0, null, 'nothing'], [6, 4, { hidden: 6 }, 'the right counts but the wrong hidden']]) {
+        r = await clear(U.coAdm, A.R, files, folders, { ...(more || {}), token: tA });
+        assert(`counts that are not what is there (${what}): 409 "${CHANGED}", nothing deleted`, r.statusCode === 409 && r.body.error === CHANGED && await alive(A) === WHOLE, show(r));
+      }
+      // A token is this login's, for this folder, in this company, of exactly these rows.
+      const tA2 = await tokenOf(U.coAdm, A.R);
+      assert('two checks of a folder that has not changed: the same counts, never the same token (it tells the admin nothing more)',
+        TOKEN.test(tA) && TOKEN.test(tA2) && tA !== tA2 && tA.length === tA2.length);
+      const sealedAs = o => seal({ c: CO, u: U.coAdm.id, f: A.R, h: digestOf(tA), ...o });
+      for (const [who, u, token] of [
+        ['another company admin sending this admin\'s token', U.plat, tA],
+        ['this admin sending the token of a folder inside it', U.coAdm, await tokenOf(U.coAdm, A.S1)],
+        ['a token sealed for another company (same login, folder and rows)', U.coAdm, sealedAs({ c: CO2 })],
+        ['a token sealed for another login', U.coAdm, sealedAs({ u: U.plat.id })],
+        ['a token of other rows (same login, folder, company)', U.coAdm, sealedAs({ h: '0'.repeat(64) })],
+      ]) {
+        r = await clear(u, A.R, 6, 4, { token });
+        assert(`${who}: 409 "${CHANGED}", nothing deleted`, r.statusCode === 409 && r.body.error === CHANGED && await alive(A) === WHOLE, show(r));
+      }
+
+      // ── Clearing out ─────────────────────────────────────────────────────
+      const before = await world();
+      const loggedBefore = logged.length;
+      r = await clear(U.coAdm, A.R, '6', 4, { hidden: 7, token: tA });
+      const infos = logged.slice(loggedBefore);
+      const after = await world();
+      assert('folder_clear with the counts the check answered: 200 { ok: true, id, files, folders }', r.statusCode === 200
+        && JSON.stringify(r.body) === JSON.stringify({ ok: true, id: A.R, files: 6, folders: 4 }), show(r));
+      assert('…the folder, every folder under it, every document in any of them, their parts and their text are gone — the hidden ones too',
+        await alive(A) === NONE);
+      assert('…and nothing else of any company changed: not its parent level, not the other company\'s tree of the same shape',
+        without(before, A.folders, A.docs) === JSON.stringify(after) && before.d.length - after.d.length === 6 && before.f.length - after.f.length === 5
+          && await alive(B2) === WHOLE);
+      const line = infos.find(l => l.includes('[mathis-library]'));
+      assert('…one log line says who cleared out what: company, user id, folder id and the counts',
+        infos.length === 1 && Boolean(line) && line.includes(`company ${CO}`) && line.includes(`user ${U.coAdm.id}`) && line.includes(`folder ${A.R}`)
+          && /6 file\(s\)/.test(line) && /4 subfolder\(s\)/.test(line) && /7 of those were hidden/.test(line), infos.join(' | '));
+      assert('…and no name of anything in it, hidden or not, nor any owner', !/zqclr|Clear A|lf-|doc owner|folder owner/.test(line || ''), line);
+      r = await check(U.coAdm, A.R);
+      const l = await call({ token: U.coAdm.token });
+      assert('…then it is no folder at all (404), and the listing has none of it', r.statusCode === 404 && r.body.error === 'No such folder.'
+        && !l.body.folders.some(f => A.folders.includes(f.id)) && !l.body.documents.some(d => A.docs.includes(d.id)), show(r));
+      r = await clear(U.coAdm, A.R, 6, 4, { token: tA2 });
+      assert('…and clearing it out again is 404, not a second delete', r.statusCode === 404, show(r));
+
+      // A subfolder: its parent and the rest of the parent stay.
+      const C = await tree('Clear sub');
+      const w0 = await world();
+      r = await clear(U.plat, C.S1, 3, 2, { token: await tokenOf(U.plat, C.S1) });
+      const w1 = await world();
+      assert('a platform admin clears out a subfolder: only it and what is under it go; its parent and the parent\'s other contents stay',
+        r.statusCode === 200 && JSON.stringify(r.body) === JSON.stringify({ ok: true, id: C.S1, files: 3, folders: 2 })
+          && without(w0, [C.S1, C.S2, C.S3], [C.D4, C.D5, C.D6]) === JSON.stringify(w1), show(r));
+
+      // ── Between the check and the clear-out ──────────────────────────────
+      // Each case: a fresh tree, the check, a change by somebody else, then
+      // the clear-out with the counts the check answered.
+      const between = async (what, change, { more, admin = U.coAdm } = {}) => {
+        const t = await tree(`Between ${what}`);
+        const c0 = await check(admin, t.R);
+        const info = await change(t);
+        const w = await world();
+        const res = await clear(admin, t.R, c0.body.files, c0.body.folders, { token: c0.body.token, ...(typeof more === 'function' ? more(c0) : more) });
+        const w2 = await world();
+        return { t, c0, res, unchanged: sameWorld(w, w2), info, w, w2 };
+      };
+      const outside = async () => ({
+        doc: await putDoc({ owner: U.l3.id, visibility: 'company', min_level: 'basic', title: 'Clear outsider doc', body: 'outsider text' }),
+        folder: await putFolder({ owner: U.l3.id, name: 'Clear outsider folder', visibility: 'company', min_level: 'basic' }),
+      });
+      let o = await outside();
+      let x = await between('doc moved in', t => call({ method: 'PATCH', token: U.l3.token, query: { id: String(o.doc) }, body: { folderId: t.S1 } }));
+      assert('a document moved into it (by somebody who may): 409, nothing deleted — the moved document least of all',
+        x.info.statusCode === 200 && x.res.statusCode === 409 && x.res.body.error === CHANGED && x.unchanged && await alive(x.t) === WHOLE, `${show(x.info)} ${show(x.res)}`);
+      x = await between('upload', async t => {
+        const bytes = Buffer.from('fresh upload into the paving folder');
+        const s = await post(U.coAdm.token, { action: 'start', filename: 'fresh.txt', sizeBytes: bytes.length, sha256: sha256(bytes), visibility: 'division', division: 'paving', minLevel: 'basic', folderId: t.S4 });
+        await call({ method: 'PUT', token: U.coAdm.token, query: { id: String(s.body.id), part: '0' }, body: { data: bytes.toString('base64') } });
+        return post(U.coAdm.token, { action: 'finish', id: s.body.id });
+      });
+      assert('a file uploaded and finished into it: 409, nothing deleted', x.info.statusCode === 200 && x.info.body.document.status === 'ready'
+        && x.res.statusCode === 409 && x.res.body.error === CHANGED && x.unchanged && await alive(x.t) === WHOLE, `${show(x.info)} ${show(x.res)}`);
+      x = await between('subfolder made', t => post(U.l3.token, { action: 'folder_create', name: 'Made meanwhile', parentId: t.S1, visibility: 'private' }));
+      assert('a subfolder made in it: 409, nothing deleted', x.info.statusCode === 201 && x.res.statusCode === 409 && x.unchanged && await alive(x.t) === WHOLE, `${show(x.info)} ${show(x.res)}`);
+      o = await outside();
+      await putDoc({ owner: U.l3.id, folder: o.folder, visibility: 'company', min_level: 'basic', title: 'in the outsider folder' });
+      x = await between('folder moved in', t => post(U.l3.token, { action: 'folder_update', id: o.folder, parentId: t.S1 }));
+      assert('a folder (with a file in it) moved into it: 409, nothing deleted', x.info.statusCode === 200 && x.res.statusCode === 409 && x.unchanged && await alive(x.t) === WHOLE, `${show(x.info)} ${show(x.res)}`);
+      x = await between('doc moved out', t => call({ method: 'PATCH', token: U.plat.token, query: { id: String(t.D1) }, body: { folderId: null } }));
+      assert('a document moved out of it: 409, nothing deleted (the counts are the confirm)', x.info.statusCode === 200 && x.res.statusCode === 409 && x.unchanged, `${show(x.info)} ${show(x.res)}`);
+      x = await between('doc deleted', t => call({ method: 'DELETE', token: U.l3.token, query: { id: String(t.D1) } }));
+      assert('a document deleted from it: 409, nothing more deleted', x.info.statusCode === 200 && x.res.statusCode === 409 && x.unchanged, `${show(x.info)} ${show(x.res)}`);
+      x = await between('narrowed out of reach', t => q("UPDATE mathis_library_folders SET min_level = 'full' WHERE id = $1", [t.R]));
+      assert('the folder narrowed past the admin: 404 "No such folder.", nothing deleted', x.res.statusCode === 404 && x.res.body.error === 'No such folder.' && x.unchanged && await alive(x.t) === WHOLE, show(x.res));
+      x = await between('subfolder narrowed, hidden sent', t => q("UPDATE mathis_library_folders SET visibility = 'private' WHERE id = $1", [t.S1]), { more: c0 => ({ hidden: c0.body.hidden }) });
+      assert('a subfolder narrowed so that more of it is hidden, the check\'s hidden sent back: 409, nothing deleted',
+        x.c0.body.hidden === 7 && x.res.statusCode === 409 && x.res.body.error === CHANGED && x.unchanged && await alive(x.t) === WHOLE, show(x.res));
+      x = await between('hidden upload finished, hidden sent', t => q("UPDATE mathis_library_docs SET status = 'ready' WHERE id = $1", [t.D3]),
+        { admin: U.plat, more: c0 => ({ hidden: c0.body.hidden }) });
+      assert('somebody else\'s unfinished upload in it finished (so no longer hidden from a platform admin), hidden sent back: 409, nothing deleted',
+        x.c0.body.hidden === 6 && x.res.statusCode === 409 && x.unchanged && await alive(x.t) === WHOLE, show(x.res));
+      x = await between('subfolder narrowed, counts only', t => q("UPDATE mathis_library_folders SET visibility = 'private' WHERE id = $1", [t.S1]));
+      assert('…the same narrowing with only the counts sent (the contract: files and folders are the confirm): cleared, exactly the subtree',
+        x.res.statusCode === 200 && await alive(x.t) === NONE && without(x.w, x.t.folders, x.t.docs) === JSON.stringify(x.w2), show(x.res));
+
+      // One item swapped for another: the counts, hidden too, are what the
+      // check said, yet what would go is not what was confirmed.
+      const swapped = async (what, change, more) => {
+        let fresh = null, added = null;
+        const y = await between(what, async t => {
+          added = await change(t);
+          fresh = await check(U.coAdm, t.R);
+          return added;
+        }, { more });
+        const kept = (await q('SELECT count(*)::int AS n FROM mathis_library_docs WHERE id = ANY($1)', [added.docs || []]))[0].n
+          + (await q('SELECT count(*)::int AS n FROM mathis_library_folders WHERE id = ANY($1)', [added.folders || []]))[0].n;
+        return { ...y, fresh, kept, added };
+      };
+      const sameCounts = y => y.fresh.statusCode === 200 && counted(y.fresh) === counted(y.c0) && y.fresh.body.token !== y.c0.body.token;
+      x = await swapped('hidden for hidden', async t => {
+        // l2 drops their unfinished upload; l3 files a new private file into the folder, through the endpoint.
+        const del = await call({ method: 'DELETE', token: U.l2.token, query: { id: String(t.D3) } });
+        const bytes = Buffer.from('l3 private, filed after the confirm');
+        const s0 = await post(U.l3.token, { action: 'start', filename: 'after-confirm.txt', sizeBytes: bytes.length, sha256: sha256(bytes), visibility: 'private', folderId: t.R });
+        await call({ method: 'PUT', token: U.l3.token, query: { id: String(s0.body.id), part: '0' }, body: { data: bytes.toString('base64') } });
+        const fin = await post(U.l3.token, { action: 'finish', id: s0.body.id });
+        if (del.statusCode !== 200 || s0.statusCode !== 201 || fin.statusCode !== 200) throw new Error(`swap setup: ${show(del)} ${show(s0)} ${show(fin)}`);
+        return { docs: [Number(s0.body.id)] };
+      }, c0 => ({ hidden: c0.body.hidden }));
+      assert('a hidden file swapped for another hidden one (an unfinished upload dropped, somebody\'s new private file filed in): a fresh check says exactly what the first did, yet the clear with the first check is 409, nothing deleted, the new file kept',
+        sameCounts(x) && x.res.statusCode === 409 && x.res.body.error === CHANGED && x.unchanged && x.kept === 1, `${show(x.c0)} | ${show(x.fresh)} | ${show(x.res)}`);
+      x = await swapped('seen for hidden', async t => {
+        await q('DELETE FROM mathis_library_docs WHERE id = $1', [t.D1]);
+        return { docs: [await putDoc({ owner: U.l3.id, folder: t.R, visibility: 'private', title: 'zqclrsecret swapped in' })] };
+      });
+      assert('a file the admin sees swapped for one they cannot (only the counts sent, as the contract allows): 409, nothing deleted, the new file kept',
+        x.fresh.body.files === x.c0.body.files && x.fresh.body.folders === x.c0.body.folders && x.res.statusCode === 409 && x.unchanged && x.kept === 1,
+        `${show(x.c0)} | ${show(x.fresh)} | ${show(x.res)}`);
+      x = await swapped('folder for folder', async t => {
+        await q('DELETE FROM mathis_library_folders WHERE id = $1', [t.S4]);
+        return { folders: [await putFolder({ owner: U.l3.id, parent: t.R, name: 'zqclrsecret swapped folder', visibility: 'private' })] };
+      });
+      assert('an empty subfolder swapped for somebody\'s private one: 409, nothing deleted, the new folder kept',
+        x.fresh.body.files === x.c0.body.files && x.fresh.body.folders === x.c0.body.folders && x.res.statusCode === 409 && x.unchanged && x.kept === 1,
+        `${show(x.c0)} | ${show(x.fresh)} | ${show(x.res)}`);
+      x = await swapped('moved within', async t => {
+        await q('UPDATE mathis_library_docs SET folder_id = $1 WHERE id = $2', [t.S1, t.D1]);
+        return {};
+      }, c0 => ({ hidden: c0.body.hidden }));
+      assert('…but a file moved from one folder to another inside it is the same rows: cleared (200), exactly the subtree',
+        sameCounts(x) && x.res.statusCode === 200 && await alive(x.t) === NONE && without(x.w, x.t.folders, x.t.docs) === JSON.stringify(x.w2), show(x.res));
+
+      // ── Within the clear-out's own request ───────────────────────────────
+      // Held just before its delete statement, while somebody else changes the tree.
+      const isDelete = text => /DELETE FROM mathis_library_docs d/.test(text) && /gone_folders/.test(text);
+      const heldBefore = async (what, change) => {
+        const t = await tree(`Held ${what}`);
+        const c0 = await check(U.coAdm, t.R);
+        let fired = false;
+        HOOK.before = async text => { if (!fired && isDelete(text)) { fired = true; await change(t); } };
+        let res;
+        try { res = await clear(U.coAdm, t.R, c0.body.files, c0.body.folders, { token: c0.body.token, hidden: c0.body.hidden }); } finally { HOOK.before = null; }
+        return { t, res, fired };
+      };
+      o = await outside();
+      x = await heldBefore('doc in', t => q('UPDATE mathis_library_docs SET folder_id = $1 WHERE id = $2', [t.S3, o.doc]));
+      assert('a document moved in between the clear-out\'s count and its delete: 409, nothing deleted, the document where it was put',
+        x.fired && x.res.statusCode === 409 && await alive(x.t) === WHOLE && (await q('SELECT folder_id FROM mathis_library_docs WHERE id = $1', [o.doc]))[0].folder_id === String(x.t.S3), show(x.res));
+      x = await heldBefore('narrowed', t => q("UPDATE mathis_library_folders SET min_level = 'full' WHERE id = $1", [t.R]));
+      assert('the folder re-filed between the clear-out\'s count and its delete (its chain is pinned): 409, nothing deleted', x.fired && x.res.statusCode === 409 && await alive(x.t) === WHOLE, show(x.res));
+      const P = await putFolder({ owner: U.l3.id, name: 'Clear parent', visibility: 'company', min_level: 'basic' });
+      x = await heldBefore('parent', async t => {
+        await q('UPDATE mathis_library_folders SET parent_id = $1 WHERE id = $2', [P, t.R]);
+      });
+      assert('the folder moved between the clear-out\'s count and its delete: 409, nothing deleted', x.fired && x.res.statusCode === 409 && await alive(x.t) === WHOLE, show(x.res));
+      x = await heldBefore('sub out', t => q('UPDATE mathis_library_folders SET parent_id = NULL WHERE id = $1', [t.S1]));
+      assert('a subfolder moved out between the clear-out\'s count and its delete: 409, nothing deleted', x.fired && x.res.statusCode === 409 && await alive(x.t) === WHOLE, show(x.res));
+      let swapIn = null;
+      x = await heldBefore('swap', async t => {
+        await q('DELETE FROM mathis_library_docs WHERE id = $1', [t.D3]);
+        swapIn = await putDoc({ owner: U.l3.id, folder: t.R, visibility: 'private', title: 'zqclrsecret swapped in meanwhile' });
+      });
+      assert('a hidden file swapped for another between the clear-out\'s count and its delete (the counts unchanged): its own statement sees the swap — 409, nothing deleted, the new file kept',
+        x.fired && x.res.statusCode === 409 && x.res.body.error === CHANGED && await alive(x.t) === '5/5/5/2'
+          && (await q('SELECT count(*)::int AS n FROM mathis_library_docs WHERE id = $1', [swapIn]))[0].n === 1, show(x.res));
+
+      // Narrowed past the admin between the request's tree read and its count:
+      // the count reads the folder's chain itself, so it never counts a folder
+      // the admin can no longer read.
+      for (const action of ['folder_clear_check', 'folder_clear']) {
+        const t = await tree(`Narrowed before the count ${action}`);
+        const token = action === 'folder_clear' ? await tokenOf(U.coAdm, t.R) : undefined;
+        let fired = false;
+        HOOK.before = async text => {
+          if (!fired && /'root' AS kind/.test(text)) { fired = true; await q("UPDATE mathis_library_folders SET min_level = 'full' WHERE id = $1", [t.R]); }
+        };
+        try { r = keep(await post(U.coAdm.token, { action, id: t.R, files: 6, folders: 4, token })); } finally { HOOK.before = null; }
+        assert(`${action}: the folder narrowed past the admin between the request's tree read and its count: 404 "No such folder.", no counts, nothing deleted`,
+          fired && r.statusCode === 404 && JSON.stringify(r.body) === JSON.stringify({ error: 'No such folder.' }) && await alive(t) === WHOLE, show(r));
+      }
+
+      // Truly at once: somebody else's change holds its row locks while the
+      // delete statement runs, and lands after that statement's snapshot.
+      const atOnce = async (what, change) => {
+        const t = await tree(`At once ${what}`);
+        const c0 = await check(U.coAdm, t.R);
+        const raw = new Client({ connectionString: URL });
+        await raw.connect();
+        try {
+          await raw.query('BEGIN');
+          await change(raw, t);
+          let sent = false, settled = false;
+          HOOK.before = async text => { if (isDelete(text)) sent = true; };
+          const p = clear(U.coAdm, t.R, c0.body.files, c0.body.folders, { token: c0.body.token });
+          p.then(() => { settled = true; }, () => { settled = true; });
+          for (let i = 0; i < 400 && !sent; i++) await sleep(5);
+          await sleep(350);
+          const waited = sent && !settled;
+          await raw.query('COMMIT');
+          const res = await p;
+          HOOK.before = null;
+          return { t, res, waited };
+        } finally { HOOK.before = null; await raw.query('ROLLBACK').catch(() => {}); await raw.end().catch(() => {}); }
+      };
+      o = await outside();
+      x = await atOnce('doc in', (raw, t) => raw.query('UPDATE mathis_library_docs SET folder_id = $1 WHERE id = $2', [t.S1, o.doc]));
+      assert('a document moved in at the same moment: the delete waits on it, then the foreign key refuses — 409, nothing deleted, the document kept in the folder',
+        x.waited && x.res.statusCode === 409 && x.res.body.error === CHANGED && await alive(x.t) === WHOLE
+          && (await q('SELECT folder_id FROM mathis_library_docs WHERE id = $1', [o.doc]))[0].folder_id === String(x.t.S1), show(x.res));
+      x = await atOnce('upload in', (raw, t) => raw.query(`INSERT INTO mathis_library_docs (company_code, owner_id, visibility, division, min_level, title, filename, size_bytes, part_count, folder_id)
+        VALUES ($1, $2, 'division', 'paving', 'basic', 'Clear racing upload', 'r.txt', 1, 1, $3)`, [CO, U.pavAdm.id, t.S4]));
+      assert('an upload started into it at the same moment: 409, nothing deleted, the upload kept',
+        x.waited && x.res.statusCode === 409 && await alive(x.t) === WHOLE
+          && (await q("SELECT count(*)::int AS n FROM mathis_library_docs WHERE folder_id = $1 AND title = 'Clear racing upload'", [x.t.S4]))[0].n === 1, show(x.res));
+      x = await atOnce('sub made', (raw, t) => raw.query(`INSERT INTO mathis_library_folders (company_code, parent_id, owner_id, name, visibility) VALUES ($1, $2, $3, 'Clear racing sub', 'private')`, [CO, t.S3, U.l3.id]));
+      assert('a subfolder made in it at the same moment: 409, nothing deleted, the subfolder kept', x.waited && x.res.statusCode === 409 && await alive(x.t) === WHOLE
+        && (await q("SELECT count(*)::int AS n FROM mathis_library_folders WHERE parent_id = $1 AND name = 'Clear racing sub'", [x.t.S3]))[0].n === 1, show(x.res));
+      o = await outside();
+      x = await atOnce('folder in', (raw, t) => raw.query('UPDATE mathis_library_folders SET parent_id = $1 WHERE id = $2', [t.S2, o.folder]));
+      assert('a folder moved in at the same moment: 409, nothing deleted, the folder kept where it was put', x.waited && x.res.statusCode === 409 && await alive(x.t) === WHOLE
+        && (await q('SELECT parent_id FROM mathis_library_folders WHERE id = $1', [o.folder]))[0].parent_id === String(x.t.S2), show(x.res));
+      x = await atOnce('sub out', (raw, t) => raw.query('UPDATE mathis_library_folders SET parent_id = NULL WHERE id = $1', [t.S1]));
+      assert('a subfolder moved OUT at the same moment (the delete already counted it): 409, and neither it nor anything under it — now outside — is deleted, nor the rest',
+        x.waited && x.res.statusCode === 409 && x.res.body.error === CHANGED && await alive(x.t) === WHOLE
+          && (await q('SELECT parent_id FROM mathis_library_folders WHERE id = $1', [x.t.S1]))[0].parent_id === null, show(x.res));
+      x = await atOnce('doc out', (raw, t) => raw.query('UPDATE mathis_library_docs SET folder_id = NULL WHERE id = $1', [t.D6]));
+      assert('a document moved OUT at the same moment: 409, it is not deleted at its new place, nor anything else', x.waited && x.res.statusCode === 409 && await alive(x.t) === WHOLE
+        && (await q('SELECT folder_id FROM mathis_library_docs WHERE id = $1', [x.t.D6]))[0].folder_id === null, show(x.res));
+      o = await outside();
+      x = await atOnce('doc across', (raw, t) => raw.query('UPDATE mathis_library_docs SET folder_id = $1 WHERE id = $2', [o.folder, t.D4]));
+      assert('…or moved to a folder outside it: the same, 409 and nothing deleted', x.waited && x.res.statusCode === 409 && await alive(x.t) === WHOLE, show(x.res));
+      x = await atOnce('upload done', (raw, t) => raw.query("UPDATE mathis_library_docs SET status = 'ready' WHERE id = $1", [t.D3]));
+      assert('an upload already in it (and counted) finishing at the same moment: it was counted, so it goes with the rest (200)',
+        x.waited && x.res.statusCode === 200 && await alive(x.t) === NONE, show(x.res));
+
+      // Two admins at once, one clearing out the folder and the other a folder
+      // inside it: both held just before their delete statements, then let go
+      // together. Exactly one wins; the other deletes nothing.
+      for (let round = 0; round < 3; round++) {
+        const t = await tree(`Two at once ${round}`);
+        const cR = await check(U.coAdm, t.R), cS = await check(U.plat, t.S1);
+        const w = await world();
+        let arrived = 0, release;
+        const gate = new Promise(res => { release = res; });
+        HOOK.before = async text => { if (isDelete(text)) { if (++arrived === 2) release(); await gate; } };
+        const clearS = () => clear(U.plat, t.S1, cS.body.files, cS.body.folders, { token: cS.body.token });
+        const clearR = () => clear(U.coAdm, t.R, cR.body.files, cR.body.folders, { token: cR.body.token });
+        const order = round % 2 ? [clearS, clearR] : [clearR, clearS];
+        const timer = setTimeout(() => release(), 3000);
+        let both;
+        try { both = await Promise.all(order.map(f => f())); } finally { clearTimeout(timer); HOOK.before = null; }
+        const [rR, rS] = round % 2 ? [both[1], both[0]] : both;
+        const w2 = await world();
+        const okR = rR.statusCode === 200, okS = rS.statusCode === 200;
+        const wantWorld = okR ? without(w, t.folders, t.docs) : without(w, [t.S1, t.S2, t.S3], [t.D4, t.D5, t.D6]);
+        assert(`two clear-outs at once, a folder and a folder inside it (round ${round + 1}): exactly one goes through, the other is 409 and deletes nothing — never part of either`,
+          arrived === 2 && okR !== okS && [rR, rS].every(x => x.statusCode === 200 || (x.statusCode === 409 && x.body.error === CHANGED)) && wantWorld === JSON.stringify(w2),
+          `${show(rR)} | ${show(rS)} | arrived ${arrived}`);
+      }
+
+      // Another company's rows linked into the tree by hand (the library never
+      // makes such a link): they are not this company's, so they are never
+      // deleted — and the folder they hang from cannot be, so nothing is.
+      const X = await tree('Cross-company link');
+      const cx = await check(U.coAdm, X.R);
+      const strayF = await putFolder({ company: CO2, owner: U.other.id, parent: X.S1, name: 'zqclrsecret stray folder', visibility: 'company', min_level: 'sales' });
+      const strayD = await putDoc({ company: CO2, owner: U.other.id, folder: X.S3, visibility: 'company', min_level: 'sales', title: 'zqclrsecret stray doc' });
+      const wx = await world();
+      r = await clear(U.coAdm, X.R, cx.body.files, cx.body.folders, { token: cx.body.token });
+      const wx2 = await world();
+      assert('another company\'s folder and document linked into it by hand: not counted, never deleted — and so nothing is (409)',
+        cx.body.files === 6 && cx.body.folders === 4 && r.statusCode === 409 && sameWorld(wx, wx2) && await alive(X) === WHOLE
+          && wx2.f.some(f => String(f.id) === String(strayF)) && wx2.d.some(d => String(d.id) === String(strayD)), show(r));
+      await q('DELETE FROM mathis_library_docs WHERE id = $1', [strayD]);
+      await q('DELETE FROM mathis_library_folders WHERE id = $1', [strayF]);
+
+      // ── Random trees: the counts against the oracle, then exactly those rows go ──
+      const ADMINS = ['coAdm', 'plat'];
+      const owners = [U.l1.id, U.l2.id, U.l3.id, U.coAdm.id, U.plat.id, U.pavAdm.id, GONE];
+      const statuses = ['ready', 'ready', 'ready', 'uploading', 'processing', 'no_text', 'failed'];
+      let randomChecks = 0;
+      for (let round = 0; round < 3; round++) {
+        const root = await putFolder({ owner: U.l3.id, name: `Clear random ${round}`, visibility: 'company', min_level: pick(['sales', 'basic']) });
+        const ids = [root], depthOf2 = new Map([[root, 0]]);
+        for (let i = 0; i < 30; i++) {
+          const parent = pick(ids.filter(id => depthOf2.get(id) < 6));
+          const id = await putFolder({ owner: pick(owners), parent, name: 'zqclrsecret random', ...pick(FILINGS) });
+          ids.push(id); depthOf2.set(id, depthOf2.get(parent) + 1);
+        }
+        const docIds = [];
+        for (let i = 0; i < 60; i++) {
+          docIds.push(await putDoc({ owner: pick(owners), folder: pick(ids), status: pick(statuses), title: 'zqclrsecret random doc', ...pick(FILINGS) }));
+        }
+        const all = new Map((await q('SELECT id, parent_id, owner_id, visibility, division, min_level, company_code FROM mathis_library_folders WHERE company_code = $1', [CO]))
+          .map(f => [Number(f.id), { ...f, id: Number(f.id), parent_id: f.parent_id == null ? null : Number(f.parent_id) }]));
+        const docs = (await q('SELECT id, folder_id, owner_id, status, visibility, division, min_level, company_code FROM mathis_library_docs WHERE id = ANY($1)', [docIds]))
+          .map(d => ({ ...d, folder_id: Number(d.folder_id) }));
+        for (const k of ADMINS) {
+          const a = U[k].authz;
+          const want = { files: docs.length, folders: ids.length - 1,
+            hidden: ids.slice(1).filter(id => !oracleFolder(a, id, all)).length + docs.filter(d => !oracleDoc(a, d, all)).length };
+          r = await check(U[k], root);
+          randomChecks++;
+          assert(`random tree ${round + 1} (31 folders up to 7 deep, 60 files of every filing and state), ${k}: the counts are the oracle's (${want.files} files, ${want.folders} folders, ${want.hidden} hidden)`,
+            r.statusCode === 200 && r.body.files === want.files && r.body.folders === want.folders && r.body.hidden === want.hidden, `${show(r)} want ${JSON.stringify(want)}`);
+        }
+        const k = ADMINS[round % 2];
+        const c0 = await check(U[k], root);
+        const wb = await world();
+        r = await clear(U[k], root, c0.body.files, c0.body.folders, { hidden: c0.body.hidden, token: c0.body.token });
+        const wa = await world();
+        assert(`…cleared out by ${k}: exactly those ${ids.length} folders and ${docIds.length} files go, with their parts, and nothing else`,
+          r.statusCode === 200 && without(wb, ids, docIds) === JSON.stringify(wa), show(r));
+      }
+
+      // ── What the answers carry ───────────────────────────────────────────
+      const KNOWN = new Set([CLEAR_ADMIN_ONLY, CHANGED, 'No such folder.', lib.NO_LIBRARY, 'id is required.', ...bad.map(b => b[1])]);
+      const tokens = answers.filter(a => a.statusCode === 200 && 'hidden' in (a.body || {})).map(a => a.body.token);
+      const shapes = answers.filter(a => {
+        const b = a.body || {};
+        if (a.statusCode === 200 && 'hidden' in b) {
+          return JSON.stringify(Object.keys(b)) === JSON.stringify(['folder', 'files', 'folders', 'hidden', 'token']) && JSON.stringify(Object.keys(b.folder)) === JSON.stringify(['id', 'name'])
+            && TOKEN.test(b.token);
+        }
+        if (a.statusCode === 200) return JSON.stringify(Object.keys(b)) === JSON.stringify(['ok', 'id', 'files', 'folders']);
+        return JSON.stringify(Object.keys(b)) === JSON.stringify(['error']) && KNOWN.has(b.error);
+      });
+      assert(`every one of the ${answers.length} clear-out answers carries only the contract's fields — counts, the folder's own id and name, or a known refusal — and so no id, owner or name of anything hidden`,
+        answers.length > 60 && shapes.length === answers.length && !answers.some(a => /zqclrsecret/.test(JSON.stringify(a.body))) && randomChecks === 6,
+        answers.filter(a => !shapes.includes(a)).slice(0, 3).map(show).join(' | '));
+      assert(`…and each of the ${tokens.length} checks' tokens is its own: none ever repeats`, tokens.length > 20 && new Set(tokens).size === tokens.length);
+      assert(`each of the ${logged.length} clear-outs that went through logged one line, and none named anything hidden`,
+        logged.length === 11 && logged.every(l => /^\[mathis-library\] company LFA: user \d+ cleared out folder \d+, deleting \d+ file\(s\) and \d+ subfolder\(s\) under it; \d+ of those were hidden from them\.$/.test(l)),
+        logged.join(' | '));
+    });
+    console.info = realInfo;
+
     section('Fail closed, against the real tables');
     await part('fail closed (db)', async () => {
       const a = U.plat.authz;
@@ -1288,6 +1810,20 @@ async function dbSection() {
       const [{ n: gone }] = await q('SELECT count(*)::int AS n FROM mathis_library_folders WHERE id = $1', [spare]);
       assert(`…but deleting an empty folder still works there, so a library pushed past ${lib.FOLDER_LOAD_MAX} can always get back under it`,
         r.statusCode === 200 && r.body.ok === true && gone === 0, show(r));
+      // (c3's turf role stands in for its users.role, as everywhere: c3 is no company admin.)
+      const c3adm = await mkUser('c3adm', CO3, { division_roles: { paving: 'level1' }, role: 'admin' });
+      const [{ id: spare2 }] = await q("INSERT INTO mathis_library_folders (company_code, owner_id, name, visibility, min_level) VALUES ($1, $2, 'overflow to clear', 'company', 'sales') RETURNING id", [CO3, U.c3.id]);
+      await putDoc({ company: CO3, owner: U.c3.id + 100000, folder: Number(spare2), visibility: 'private', title: 'zqclrsecret overflow' });
+      const ck = await post(c3adm.token, { action: 'folder_clear_check', id: Number(spare2) });
+      const infoWas = console.info;
+      console.info = () => {};
+      const cl = await post(c3adm.token, { action: 'folder_clear', id: Number(spare2), files: ck.body.files, folders: ck.body.folders, token: ck.body.token }).finally(() => { console.info = infoWas; });
+      const [{ n: gone2 }] = await q('SELECT count(*)::int AS n FROM mathis_library_folders WHERE id = $1', [spare2]);
+      assert(`…and so does clearing one out (it reads the whole tree too): a company admin's check and clear-out work past ${lib.FOLDER_LOAD_MAX} folders`,
+        ck.statusCode === 200 && JSON.stringify({ ...ck.body, token: undefined }) === JSON.stringify({ folder: { id: Number(spare2), name: 'overflow to clear' }, files: 1, folders: 0, hidden: 1 })
+          && typeof ck.body.token === 'string'
+          && cl.statusCode === 200 && cl.body.ok === true && gone2 === 0, `${show(ck)} ${show(cl)}`);
+      await q('DELETE FROM mathis_library_docs WHERE folder_id = $1', [spare2]);   // left only if that failed
       assert('…and the margin between the cap on making folders and the limit on reading them is wide (makes landing together overshoot the cap only by how many are in flight)',
         lib.FOLDER_LOAD_MAX - lib.FOLDER_MAX >= 10000, `${lib.FOLDER_MAX} / ${lib.FOLDER_LOAD_MAX}`);
       await q("DELETE FROM mathis_library_folders WHERE company_code = $1 AND name LIKE 'overflow %'", [CO3]);

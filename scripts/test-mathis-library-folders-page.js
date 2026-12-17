@@ -47,7 +47,22 @@
  *     hands it to the row beside it, a form closed hands it to its button;
  *   - lines name a folder as the endpoint saved it; an upload into a folder
  *     that has gone says the file was not uploaded; a listing cut off at its
- *     cap never calls a folder empty.
+ *     cap never calls a folder empty;
+ *   - the drawer on the white page (2026-12-16): white, its links, focus
+ *     rings and save buttons in the app's green at AA contrast, Delete red,
+ *     warnings amber, nothing left in the old indigo or blue;
+ *   - a company admin's clear-out (the owner, 2026-12-16: "let company admins
+ *     clear them out after a confirm"): when Delete is refused because the
+ *     folder is not empty, a company admin (and only one, under a widget
+ *     that has the calls, m7) gets "Clear out…"; it counts what is inside
+ *     (folder_clear_check) and asks "Delete “…” and everything in it — N
+ *     files and M folders, H of them you can't see. This can't be undone."
+ *     with a red Clear out and Cancel, never a name of what is inside; the
+ *     clear sends the counts checked (hidden too) and the check's token
+ *     (folder_clear) and lands on the folder that held it; a 409 (changed
+ *     since the check, one file swapped for another or made private
+ *     included) asks for a new check;
+ *     the keyboard reaches all of it and the focus is never dropped.
  *
  * Harness: a stub server serving the repository's own page, widget and map,
  * answering /api/ai/mathis-library per the folders contract with invented
@@ -104,6 +119,11 @@ function within(inner, outer) {
   return outer.visibility === 'company';
 }
 const NOT_EMPTY = 'This folder isn\'t empty. Move or delete what\'s in it first.';
+// A company admin's targets: the endpoint offers "Everyone in the company"
+// to a company admin only (targetsFor in api/lib/mathis-library.js).
+const ADMIN_TARGETS = TARGETS.concat([{ visibility: 'company', division: null, name: 'Everyone in the company', maxLevel: 'full' }]);
+const CLEAR_ADMIN_ONLY = 'Only a company admin can clear out a folder.';
+const CLEAR_CHANGED = 'This folder changed since you checked. Check again before clearing it out.';
 const MOVE_OUT = 'You can\'t move this out of its folder: it would become visible to more people than you can share with.';
 
 function freshLibrary() {
@@ -136,9 +156,23 @@ function freshLibrary() {
   return { folders, docs, hidden, seq: 300 };
 }
 
+// WCAG contrast of two computed colours (rgb()/rgba() strings, opaque).
+const lum = c => {
+  const m = String(c).match(/[\d.]+/g).map(Number);
+  const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f(m[0]) + 0.7152 * f(m[1]) + 0.0722 * f(m[2]);
+};
+const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+const WHITE = 'rgb(255, 255, 255)';
+const GREEN = 'rgb(21, 128, 61)';      // #15803d, the page's --accent / --ring / --link
+// The old accents: indigo (#4f46e5, #4338ca), the drawer's blue ring
+// (#8ab4ff) and the old link blue (#2563eb). None may be left in the drawer.
+const OLD_ACCENTS = ['rgb(79, 70, 229)', 'rgb(67, 56, 202)', 'rgb(138, 180, 255)', 'rgb(37, 99, 235)'];
+
 // ── The stub server ─────────────────────────────────────────────────────────
 function startStub() {
-  const S = { lib: freshLibrary(), calls: [], starts: [], oldServer: false, widget: 'current', failNextList: 0, holdNext: false, held: [] };
+  const S = { lib: freshLibrary(), calls: [], starts: [], oldServer: false, widget: 'current', failNextList: 0, holdNext: false, held: [],
+    admin: false, clearFail: null, clearTokens: {}, tokenSeq: 0, lastToken: null };
   const OLD = olderWidget();
   S.olderWidgetReal = OLD.real;
   // The page as committed at 58e6b3c (before folders), for an open tab that
@@ -195,9 +229,11 @@ function startStub() {
       const id = Number(u.searchParams.get('id'));
       if (req.method === 'GET') {
         if (u.searchParams.get('probe')) return json(res, 200, { library: true, limits: limits() });
-        if (id) { const d = L.docs.find(x => x.id === id); return d ? json(res, 200, { document: docOut(d) }) : json(res, 404, { error: 'No such document.' }); }
+        if (id) { const d = L.docs.find(x => x.id === id && !x.unseen); return d ? json(res, 200, { document: docOut(d) }) : json(res, 404, { error: 'No such document.' }); }
         if (S.failNextList > 0) { S.failNextList--; return json(res, 503, { error: 'The library could not be reached just now. Please try again.' }); }
-        const out = { documents: L.docs.map(docOut), targets: TARGETS, limits: limits() };
+        // A file marked unseen (its owner made it private since) is no longer
+        // this login's to list, though it is still a row in its folder.
+        const out = { documents: L.docs.filter(d => !d.unseen).map(docOut), targets: S.admin ? ADMIN_TARGETS : TARGETS, limits: limits() };
         if (!S.oldServer) out.folders = L.folders.map(folderOut);
         else delete out.limits.folders;
         // A listing cut off at its cap (the endpoint lists its newest 1,000).
@@ -276,13 +312,52 @@ function startStub() {
         L.folders = L.folders.filter(x => x !== f);
         return json(res, 200, { ok: true, id: f.id });
       }
+      // A company admin's clear-out, per the contract: everything under the
+      // folder, recursively; hidden = what this login cannot read (here the
+      // stand-in L.hidden files, never listed, and any file marked unseen).
+      if (body.action === 'folder_clear_check' || body.action === 'folder_clear') {
+        if (S.clearFail && S.clearFail.action === body.action) { const f = S.clearFail; S.clearFail = null; return json(res, f.code, { error: f.error }); }
+        if (!S.admin) return json(res, 403, { error: CLEAR_ADMIN_ONLY });
+        const f = folder(body.id);
+        if (!f) return json(res, 404, { error: 'No such folder.' });
+        const subtree = L.folders.filter(x => x.id !== f.id && under(x.id, f.id));
+        const ids = new Set([f.id].concat(subtree.map(x => x.id)));
+        const docs = L.docs.filter(d => d.folderId != null && ids.has(d.folderId));
+        const anon = [...ids].reduce((n, id) => n + (L.hidden[id] || 0), 0);
+        const hidden = anon + docs.filter(d => d.unseen).length;
+        const counts = { files: docs.length + anon, folders: subtree.length, hidden };
+        // The token stands for exactly the rows counted (here: their ids, and
+        // the unseen counts per folder), as the endpoint's does: not for who
+        // can see them, so a file made private since the check leaves it as
+        // it was, and only the hidden count sent back can tell.
+        const members = JSON.stringify([docs.map(d => d.id).sort(), subtree.map(x => x.id).sort(), [...ids].sort().map(id => L.hidden[id] || 0)]);
+        if (body.action === 'folder_clear_check') {
+          const token = 'stand-in-token-' + (++S.tokenSeq);
+          S.clearTokens[token] = { id: f.id, members };
+          S.lastToken = token;
+          return json(res, 200, Object.assign({ folder: { id: f.id, name: f.name } }, counts, { token }));
+        }
+        const sealed = typeof body.token === 'string' ? S.clearTokens[body.token] : null;
+        if (!sealed) return json(res, 400, { error: 'token must be the one the check answered.' });
+        if (sealed.id !== f.id || sealed.members !== members || body.files !== counts.files || body.folders !== counts.folders
+            || (body.hidden != null && body.hidden !== counts.hidden)) return json(res, 409, { error: CLEAR_CHANGED });
+        L.docs = L.docs.filter(d => !docs.includes(d));
+        L.folders = L.folders.filter(x => !ids.has(x.id));
+        ids.forEach(id => { delete L.hidden[id]; });
+        return json(res, 200, { ok: true, id: f.id, files: counts.files, folders: counts.folders });
+      }
       return json(res, 400, { error: 'Unknown action.' });
     }
     if (p === '/mathis.html') return file(res, src('mathis.html'), 'text/html; charset=utf-8');
     if (p === '/old/mathis.html' && S.oldPageAvailable) return file(res, OLD_PAGE, 'text/html; charset=utf-8');
     if (p === '/old/mathis.js') return file(res, src('mathis.js'), 'text/javascript; charset=utf-8');
     if (p === '/old/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
-    if (p === '/mathis.js') return file(res, S.widget === 'older' ? OLD.src : src('mathis.js'), 'text/javascript; charset=utf-8');
+    if (p === '/mathis.js') {
+      // 'm6': today's widget with the clear-out calls taken away, as a copy
+      // cached from before them (folders, no folderClear).
+      if (S.widget === 'm6') return file(res, src('mathis.js').toString('utf8').replace(/\b(folderClearCheck|folderClear): function/g, (m, k) => '_no_' + k + ': function'), 'text/javascript; charset=utf-8');
+      return file(res, S.widget === 'older' ? OLD.src : src('mathis.js'), 'text/javascript; charset=utf-8');
+    }
     if (p === '/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
     res.writeHead(404); res.end();
   });
@@ -309,16 +384,20 @@ async function main(chromium) {
   const browser = await chromium.launch(launch);
   const SHOTS = process.env.SHOTS ? path.resolve(process.env.SHOTS) : null;
   if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
-  const EXPECTED = /Failed to load resource: the server responded with a status of (400|403|404|409|503)/;
+  const EXPECTED = /Failed to load resource: the server responded with a status of (400|403|404|405|409|503)/;
   console.log(S.olderWidgetReal ? '(older widget: mathis.js as committed at 58e6b3c, m5)'
     : '(older widget: today\'s with its folder calls taken away — 58e6b3c is not in this clone)');
 
   async function open(o = {}) {
     S.lib = freshLibrary();
+    if (o.setup) o.setup(S.lib);
     S.calls = []; S.starts = [];
     S.oldServer = Boolean(o.oldServer);
     S.truncated = Boolean(o.truncated);
     S.widget = o.widget || 'current';
+    S.admin = Boolean(o.admin);
+    S.clearFail = null;
+    S.clearTokens = {}; S.lastToken = null;
     const ctx = await browser.newContext(Object.assign({ viewport: o.viewport || { width: 1280, height: 900 }, deviceScaleFactor: 1 },
       o.phone ? { isMobile: true, hasTouch: true } : {}));
     const p = await ctx.newPage();
@@ -953,6 +1032,297 @@ async function main(chromium) {
       o = await over();
       ok('inside a folder with the forms open', o.bad.length === 0 && o.list && o.page, JSON.stringify(o));
       if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `preview-folders-in-folder-${vp.tag}-stand-in-data.png`) });
+      ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
+      await close(p);
+    });
+  }
+
+  // ── 8b. On the white page ────────────────────────────────────────────────
+  await section('the drawer on the white page: the app\'s green at AA contrast, Delete red, nothing left in indigo', async () => {
+    const p = await open();
+    const css = (sel, prop) => p.$eval(sel, (el, pr) => getComputedStyle(el)[pr], prop);
+    ok('the drawer is white', (await css('#libDrawer', 'backgroundColor')) === WHITE);
+    const dl = await css('#libList > li[data-key="d:201"] .lib-acts > button.lib-dl', 'color');
+    ok('  Download is in the green, legible on white (AA)', dl === GREEN && contrast(dl, WHITE) >= 4.5, dl);
+    const del = await row(p, 'f:101').locator('.lib-acts > button', { hasText: 'Delete' }).evaluate(b => getComputedStyle(b).color);
+    ok('  a folder\'s Delete is red, legible on white (AA)', del === 'rgb(185, 28, 28)' && contrast(del, WHITE) >= 4.5, del);
+    ok('  "Upload a file…" and "New folder" are white buttons with a fine border',
+      (await css('#libPick', 'backgroundColor')) === WHITE && (await css('#libNewFolder', 'backgroundColor')) === WHITE
+        && (await css('#libPick', 'borderTopStyle')) === 'solid');
+    const name = await row(p, 'f:101').locator('.lib-fopen').evaluate(b => ({ w: getComputedStyle(b).fontWeight, c: getComputedStyle(b).color }));
+    ok('  a folder\'s name is dark and medium weight, like a file\'s title', name.w === '500' && contrast(name.c, WHITE) >= 7, JSON.stringify(name));
+    await openF(p, 101);
+    const crumb = await css('#libCrumbs button.lib-crumb', 'color');
+    ok('inside a folder the way back is a green link (AA)', crumb === GREEN && contrast(crumb, WHITE) >= 4.5, crumb);
+    ok('  and the folder you are in is dark text', contrast(await css('#libCrumbs .lib-here', 'color'), WHITE) >= 7);
+    await act(p, 'f:102', 'Who can read');
+    const panel = '#libList > li[data-key="f:102"] .lib-form:not([hidden])';
+    const pbg = await css(panel, 'backgroundColor');
+    ok('the Who can read panel is a faint card on white', lum(pbg) > 0.85 && pbg !== WHITE, pbg);
+    const save = await p.$eval(panel + ' button.lib-pick', b => ({ bg: getComputedStyle(b).backgroundColor, fg: getComputedStyle(b).color, t: b.textContent }));
+    ok('  its Save is a solid green button, its white words AA', save.t === 'Save' && save.bg === GREEN && save.fg === WHITE && contrast(save.bg, save.fg) >= 4.5, JSON.stringify(save));
+    await p.selectOption(panel + ' select[aria-label="Who can read it"]', { label: 'Only me' });
+    const warn = await p.$eval(panel + ' .lib-warn', w => ({ t: w.textContent, c: getComputedStyle(w).color }));
+    ok('  a narrowing\'s warning is amber, legible on the card (AA)', /^Everything in this folder will be visible only to you\./.test(warn.t)
+      && contrast(warn.c, pbg) >= 4.5, JSON.stringify(warn));
+    await act(p, 'd:202', 'Move…');
+    const all = await p.evaluate(() => [...document.querySelectorAll('#libDrawer, #libDrawer *')].filter(el => el.getClientRects().length)
+      .map(el => { const st = getComputedStyle(el); return [st.color, st.backgroundColor, st.borderTopColor, st.outlineColor].join(';'); }).join('|'));
+    const left = OLD_ACCENTS.filter(c => all.includes(c));
+    ok('  nothing in the drawer is in the old indigo or blue (forms open)', left.length === 0, left.join(' '));
+    // The focus ring, from the keyboard.
+    await p.focus('#closeLibrary');
+    let found = false;
+    for (let k = 0; k < 40 && !found; k++) {
+      await p.keyboard.press('Tab');
+      found = await p.evaluate(() => Boolean(document.activeElement && document.activeElement.classList.contains('lib-fopen')));
+    }
+    const ring = await p.evaluate(() => { const st = getComputedStyle(document.activeElement); return { s: st.outlineStyle, w: st.outlineWidth, c: st.outlineColor }; });
+    ok('the keyboard\'s focus ring is the green, 2 px, at least 3:1 against white', found && ring.s === 'solid' && ring.w === '2px'
+      && ring.c === GREEN && contrast(ring.c, WHITE) >= 3, JSON.stringify(ring));
+    ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
+    if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'preview-folders-white-1280-stand-in-data.png') });
+    await close(p);
+  });
+
+  // ── 8c. A company admin's clear-out ──────────────────────────────────────
+  const clearBtn = (p, key) => row(p, key).locator('button:text-is("Clear out…")');
+  const confirmOf = (p, key) => p.evaluate(k => {
+    const box = document.querySelector('#libList > li[data-key="' + k + '"] .lib-confirm');
+    if (!box) return null;
+    const q = box.querySelector('p');
+    const go = box.querySelector('[data-part="clear-go"]');
+    return { text: q.textContent, role: box.getAttribute('role'), named: box.getAttribute('aria-labelledby') === q.id,
+      btns: [...box.querySelectorAll('button')].map(b => b.textContent), focus: document.activeElement && document.activeElement.textContent,
+      inBox: box.contains(document.activeElement), bg: getComputedStyle(go).backgroundColor, fg: getComputedStyle(go).color };
+  }, key);
+  const focusedKey = p => p.evaluate(() => { const li = document.activeElement && document.activeElement.closest('#libList > li'); return li ? li.dataset.key : null; });
+  const clearCalls = () => S.calls.filter(c => c.body && /^folder_clear/.test(c.body.action || ''));
+
+  await section('a company admin clears out a folder that is not empty, after a confirm', async () => {
+    const p = await open({ admin: true });
+    // "Looks empty": nothing this login can see in it, one file it cannot.
+    await andReload(p, () => act(p, 'f:106', 'Delete'));
+    let r = (await rows(p)).find(x => x.key === 'f:106') || {};
+    ok('Delete refused because it is not empty: the endpoint\'s sentence, and "Clear out…" under it',
+      r.msg === NOT_EMPTY && await clearBtn(p, 'f:106').count() === 1, JSON.stringify(r));
+    ok('  the focus on "Clear out…"', await p.evaluate(() => Boolean(document.activeElement) && document.activeElement.textContent === 'Clear out…'
+      && Boolean(document.activeElement.closest('li[data-key="f:106"]'))));
+    ok('  nothing counted, nothing named, until it is asked for', clearCalls().length === 0);
+    await p.keyboard.press('Enter');
+    await p.waitForSelector('#libList > li[data-key="f:106"] .lib-confirm');
+    ok('Clear out… (Enter) asks the endpoint to count what is inside', same(bodyOf('folder_clear_check'), { action: 'folder_clear_check', id: 106 }));
+    let c = await confirmOf(p, 'f:106');
+    ok('  "Delete “Looks empty” and everything in it — 1 file, which you can’t see. This can’t be undone."',
+      c && c.text === 'Delete “Looks empty” and everything in it — 1 file, which you can’t see. This can’t be undone.', c && c.text);
+    ok('  a red "Clear out" and "Cancel", the focus on Cancel (the safe one)', c && c.btns.join('|') === 'Clear out|Cancel'
+      && c.focus === 'Cancel' && c.inBox && c.bg === 'rgb(185, 28, 28)', JSON.stringify(c));
+    ok('  the red button\'s white words pass AA', c && contrast(c.bg, c.fg) >= 4.5, c && c.bg + ' / ' + c.fg);
+    ok('  a group named by its sentence', c && c.role === 'group' && c.named);
+    ok('  nothing deleted yet', S.lib.folders.some(f => f.id === 106) && !clearCalls().some(x => x.body.action === 'folder_clear'));
+    await p.keyboard.press('Escape');
+    ok('Escape cancels: the confirm closes (not the drawer), the focus back on Delete, nothing deleted',
+      !(await confirmOf(p, 'f:106')) && await p.evaluate(() => document.body.classList.contains('library')
+        && document.activeElement.textContent === 'Delete' && Boolean(document.activeElement.closest('li[data-key="f:106"]')))
+        && S.lib.folders.some(f => f.id === 106));
+    await andReload(p, () => act(p, 'f:106', 'Delete'));
+    await clearBtn(p, 'f:106').click();
+    await p.waitForSelector('#libList > li[data-key="f:106"] .lib-confirm');
+    await p.keyboard.press('Shift+Tab');
+    ok('  Shift+Tab from Cancel reaches Clear out', await p.evaluate(() => document.activeElement.textContent === 'Clear out'));
+    const keys = (await rows(p)).map(x => x.key);
+    const want = keys[keys.indexOf('f:106') + 1] || keys[keys.indexOf('f:106') - 1];
+    await andReload(p, () => p.keyboard.press('Enter'));
+    ok('Clear out (Enter) sends the counts the check gave, and its token', S.lastToken
+      && same(bodyOf('folder_clear'), { action: 'folder_clear', id: 106, files: 1, folders: 0, hidden: 1, token: S.lastToken }),
+      JSON.stringify(bodyOf('folder_clear')));
+    ok('  the folder has gone, "Cleared out “Looks empty”." said', !(await rows(p)).some(x => x.key === 'f:106') && (await line(p)) === 'Cleared out “Looks empty”.',
+      await line(p));
+    ok('  still in the folder that held it (the top), the focus on the row beside it', (await crumbs(p)) === null && (await focusedKey(p)) === want,
+      JSON.stringify([want, await focusedKey(p)]));
+
+    // A folder with things in it, some of them unseen, changed between the
+    // check and the clear.
+    S.lib.hidden[102] = 2;
+    await andReload(p, () => act(p, 'f:101', 'Delete'));
+    await clearBtn(p, 'f:101').click();
+    await p.waitForSelector('#libList > li[data-key="f:101"] .lib-confirm');
+    c = await confirmOf(p, 'f:101');
+    ok('the counts, recursively: "— 4 files and 1 folder, 2 of them you can’t see."',
+      c && c.text === 'Delete “Sample quotes” and everything in it — 4 files and 1 folder, 2 of them you can’t see. This can’t be undone.', c && c.text);
+    const shown = await p.evaluate(() => document.getElementById('libDrawer').innerText);
+    ok('  never a name of anything inside, seen or not', !/Sample quote 14|handbook|\b2026\b/.test(shown), shown.slice(0, 200));
+    S.lib.docs.push({ id: 260, folderId: 102, title: 'Sample late quote.pdf', filename: 'late.pdf', kind: 'pdf', sizeBytes: 100, status: 'ready',
+      visibility: 'division', division: 'paving', minLevel: 'full', ownerName: 'A. Sample', mine: false, canManage: false, downloadable: true });
+    await andReload(p, () => row(p, 'f:101').locator('[data-part="clear-go"]').click());
+    r = (await rows(p)).find(x => x.key === 'f:101') || {};
+    ok('changed since the check: refused in the endpoint\'s words, nothing deleted, "Clear out…" offered again',
+      r.msg === CLEAR_CHANGED && S.lib.folders.some(f => f.id === 101) && S.lib.docs.some(d => d.id === 202)
+        && await clearBtn(p, 'f:101').count() === 1 && !(await confirmOf(p, 'f:101')), JSON.stringify(r));
+    ok('  the focus on "Clear out…"', await p.evaluate(() => document.activeElement && document.activeElement.textContent === 'Clear out…'));
+    await clearBtn(p, 'f:101').click();
+    await p.waitForSelector('#libList > li[data-key="f:101"] .lib-confirm');
+    c = await confirmOf(p, 'f:101');
+    ok('  checked again: the new count', c && /— 5 files and 1 folder, 2 of them you can’t see\./.test(c.text), c && c.text);
+    // One file swapped for another since that check: the counts are the
+    // same, so only the token the page sends back can tell.
+    const tokenSeen = S.lastToken;
+    S.lib.docs = S.lib.docs.filter(d => d.id !== 260);
+    S.lib.docs.push({ id: 261, folderId: 102, title: 'Sample swapped quote.pdf', filename: 'swapped.pdf', kind: 'pdf', sizeBytes: 100, status: 'ready',
+      visibility: 'division', division: 'paving', minLevel: 'full', ownerName: 'A. Sample', mine: false, canManage: false, downloadable: true });
+    await andReload(p, () => row(p, 'f:101').locator('[data-part="clear-go"]').click());
+    r = (await rows(p)).find(x => x.key === 'f:101') || {};
+    ok('one file swapped for another since the check (the same counts): the check\'s token sent back, refused, nothing deleted, the new file kept, "Clear out…" offered again',
+      (bodyOf('folder_clear') || {}).token === tokenSeen && r.msg === CLEAR_CHANGED && S.lib.folders.some(f => f.id === 101)
+        && S.lib.docs.some(d => d.id === 261) && await clearBtn(p, 'f:101').count() === 1 && !(await confirmOf(p, 'f:101')), JSON.stringify(r));
+    await clearBtn(p, 'f:101').click();
+    await p.waitForSelector('#libList > li[data-key="f:101"] .lib-confirm');
+    c = await confirmOf(p, 'f:101');
+    ok('  checked again: the same sentence, a new token', c && /— 5 files and 1 folder, 2 of them you can’t see\./.test(c.text) && S.lastToken !== tokenSeen, c && c.text);
+    await andReload(p, () => row(p, 'f:101').locator('[data-part="clear-go"]').click());
+    ok('  and cleared: the folder and everything under it, seen and unseen, gone',
+      !S.lib.folders.some(f => f.id === 101 || f.id === 102) && !S.lib.docs.some(d => [202, 203, 260, 261].includes(d.id)) && !S.lib.hidden[102]
+        && (await line(p)) === 'Cleared out “Sample quotes”.', await line(p));
+
+    // From inside a folder: the clear lands back in that folder.
+    await openF(p, 104);
+    await andReload(p, () => act(p, 'f:120', 'Delete'));
+    await clearBtn(p, 'f:120').click();
+    await p.waitForSelector('#libList > li[data-key="f:120"] .lib-confirm');
+    c = await confirmOf(p, 'f:120');
+    ok('inside "My drafts", its "Level 2" (six folders deep below it, nothing hidden): "— 6 folders."',
+      c && c.text === 'Delete “Level 2” and everything in it — 6 folders. This can’t be undone.', c && c.text);
+    await andReload(p, () => row(p, 'f:120').locator('[data-part="clear-go"]').click());
+    ok('  cleared, the drawer is still in "My drafts", the folder that held it',
+      JSON.stringify(await crumbs(p)) === JSON.stringify(['Library', 'My drafts']) && !(await rows(p)).some(x => x.key === 'f:120')
+        && !S.lib.folders.some(f => f.id >= 120 && f.id <= 126), JSON.stringify(await crumbs(p)));
+    ok('  the focus stays in the drawer', await p.evaluate(() => Boolean(document.activeElement && document.activeElement.closest('#libDrawer'))));
+    ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
+    if (SHOTS) {
+      await andReload(p, () => p.click('#libCrumbs button.lib-crumb:text-is("Library")'));
+      await andReload(p, () => act(p, 'f:105', 'Delete'));
+      await clearBtn(p, 'f:105').click();
+      await p.waitForSelector('.lib-confirm');
+      await p.screenshot({ path: path.join(SHOTS, 'preview-folders-clear-confirm-1280-stand-in-data.png') });
+    }
+    await close(p);
+  });
+
+  await section('a clear-out only for a company admin, under a widget that has it; names as text; refusals said', async () => {
+    let p = await open();
+    await andReload(p, () => act(p, 'f:106', 'Delete'));
+    ok('not a company admin (no "Everyone in the company" target): the refusal, and no "Clear out…"',
+      ((await rows(p)).find(x => x.key === 'f:106') || {}).msg === NOT_EMPTY && await p.locator('#libDrawer button:text-is("Clear out…")').count() === 0);
+    await close(p);
+    p = await open({ admin: true, widget: 'm6' });
+    ok('an older cached widget (m6, folders but no clear-out calls)', await p.evaluate(() => typeof window.Mathis.library.folderDelete === 'function'
+      && typeof window.Mathis.library.folderClear !== 'function'));
+    await andReload(p, () => act(p, 'f:106', 'Delete'));
+    ok('  under it a company admin gets the refusal and no "Clear out…"',
+      ((await rows(p)).find(x => x.key === 'f:106') || {}).msg === NOT_EMPTY && await p.locator('#libDrawer button:text-is("Clear out…")').count() === 0);
+    await close(p);
+    p = await open({ admin: true });
+    await andReload(p, () => act(p, 'f:105', 'Delete'));
+    await clearBtn(p, 'f:105').click();
+    await p.waitForSelector('#libList > li[data-key="f:105"] .lib-confirm');
+    const c = await confirmOf(p, 'f:105');
+    ok('a folder named with markup: the confirm says its name as typed, as text',
+      c && c.text === 'Delete “' + HOSTILE + '” and everything in it — 1 file. This can’t be undone.'
+        && await p.evaluate(() => !document.querySelector('#libDrawer .lib-confirm img, #libDrawer .lib-confirm b') && window.__pwned === undefined), c && c.text);
+    await p.click('#closeLibrary');
+    await openDrawer(p);
+    ok('closing the drawer drops the confirm: reopened, none is waiting', !(await confirmOf(p, 'f:105'))
+      && await p.locator('#libDrawer button:text-is("Clear out…")').count() === 0 && S.lib.folders.some(f => f.id === 105));
+    // The check refused: not a company admin after all (levels changed).
+    await andReload(p, () => act(p, 'f:106', 'Delete'));
+    S.clearFail = { action: 'folder_clear_check', code: 403, error: CLEAR_ADMIN_ONLY };
+    await clearBtn(p, 'f:106').click();
+    await p.waitForFunction(() => !document.querySelector('#libList > li[data-key="f:106"] [data-part="clear"]'), null, { timeout: 4000 });
+    ok('a check refused (403) says why in the row, offers no clear-out, keeps the focus on the row',
+      ((await rows(p)).find(x => x.key === 'f:106') || {}).msg === CLEAR_ADMIN_ONLY && !(await confirmOf(p, 'f:106'))
+        && (await focusedKey(p)) === 'f:106', JSON.stringify((await rows(p)).find(x => x.key === 'f:106')));
+    // The clear itself not reached: the same question stays, with why.
+    await andReload(p, () => act(p, 'f:106', 'Delete'));
+    await clearBtn(p, 'f:106').click();
+    await p.waitForSelector('#libList > li[data-key="f:106"] .lib-confirm');
+    S.clearFail = { action: 'folder_clear', code: 503, error: 'The library could not be reached just now. Please try again.' };
+    await row(p, 'f:106').locator('[data-part="clear-go"]').click();
+    await p.waitForFunction(() => /could not be reached/.test((document.querySelector('#libList > li[data-key="f:106"] .lib-confirm') || {}).textContent || ''), null, { timeout: 4000 });
+    ok('a clear that fails (503) keeps the confirm, says why, the focus on Clear out; nothing deleted',
+      await p.evaluate(() => document.activeElement && document.activeElement.textContent === 'Clear out'
+        && Boolean(document.activeElement.closest('li[data-key="f:106"]'))) && S.lib.folders.some(f => f.id === 106));
+    await andReload(p, () => row(p, 'f:106').locator('[data-part="clear-go"]').click());
+    ok('  pressed again, it clears', !S.lib.folders.some(f => f.id === 106) && (await line(p)) === 'Cleared out “Looks empty”.');
+    ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  // REGRESSION (verify-page, 2026-12-17). The clear sent back the files and
+  // folders counted and the check's token, but not how many of them the
+  // admin could not see. The token stands for the rows, not for who can see
+  // them, so a file its owner made private between the confirm ("— 2 files.",
+  // nothing hidden) and the click went unnoticed, and was deleted although
+  // the confirm had said the admin could see everything in the folder.
+  await section('a file made private between the confirm and the click: the clear is refused, the new check says so', async () => {
+    const p = await open({ admin: true, setup: L => {
+      L.folders.push({ id: 140, parentId: null, name: 'Sample pair', visibility: 'company', division: null, minLevel: 'basic',
+        ownerName: 'sample.user', mine: true, canManage: true, canAdd: true });
+      for (const [id, title] of [[270, 'Sample pair one.pdf'], [271, 'Sample pair two.pdf']]) {
+        L.docs.push({ id, folderId: 140, title, filename: title, kind: 'pdf', sizeBytes: 100, status: 'ready', visibility: 'company', division: null,
+          minLevel: 'basic', ownerName: 'A. Sample', mine: false, canManage: false, downloadable: true });
+      }
+    } });
+    await andReload(p, () => act(p, 'f:140', 'Delete'));
+    await clearBtn(p, 'f:140').click();
+    await p.waitForSelector('#libList > li[data-key="f:140"] .lib-confirm');
+    let c = await confirmOf(p, 'f:140');
+    ok('the confirm: "— 2 files." (both seen, so nothing said about unseen ones)',
+      c && c.text === 'Delete “Sample pair” and everything in it — 2 files. This can’t be undone.', c && c.text);
+    // Its owner makes one of them private: still a row in the folder, the
+    // same rows, the same counts of files and folders; only hidden moved.
+    S.lib.docs.find(d => d.id === 271).unseen = true;
+    await andReload(p, () => row(p, 'f:140').locator('[data-part="clear-go"]').click());
+    ok('the clear sends back the hidden count the confirm showed (0)', (bodyOf('folder_clear') || {}).hidden === 0, JSON.stringify(bodyOf('folder_clear')));
+    const r = (await rows(p)).find(x => x.key === 'f:140') || {};
+    ok('  refused in the endpoint\'s words, nothing deleted, "Clear out…" offered again',
+      r.msg === CLEAR_CHANGED && S.lib.folders.some(f => f.id === 140) && S.lib.docs.some(d => d.id === 270) && S.lib.docs.some(d => d.id === 271)
+        && await clearBtn(p, 'f:140').count() === 1 && !(await confirmOf(p, 'f:140')), JSON.stringify(r));
+    await clearBtn(p, 'f:140').click();
+    await p.waitForSelector('#libList > li[data-key="f:140"] .lib-confirm');
+    c = await confirmOf(p, 'f:140');
+    ok('  checked again: "— 2 files, 1 of them you can’t see." (never its name)',
+      c && c.text === 'Delete “Sample pair” and everything in it — 2 files, 1 of them you can’t see. This can’t be undone.'
+        && !/Sample pair two/.test(await p.evaluate(() => document.getElementById('libDrawer').innerText)), c && c.text);
+    await andReload(p, () => row(p, 'f:140').locator('[data-part="clear-go"]').click());
+    ok('  and that confirm, pressed, clears it all', !S.lib.folders.some(f => f.id === 140) && !S.lib.docs.some(d => d.id === 270 || d.id === 271)
+      && (await line(p)) === 'Cleared out “Sample pair”.', await line(p));
+    ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  // REGRESSION (verify-page, 2026-12-17). Against a server without the
+  // clear-out (rolled back, this page still open in a tab), the check is
+  // answered 400 with the endpoint's developer sentence ("action must be
+  // 'start', …"), which the row showed, and "Clear out…" stayed on offer,
+  // giving the same answer at every try.
+  const OLD_ACTIONS = "action must be 'start', 'finish', 'reread', 'folder_create', 'folder_update' or 'folder_delete'.";
+  const CLEAR_MISSING = 'Clearing out folders isn’t available yet. Reload the page and try again.';
+  for (const code of [400, 405]) {
+    await section('a server without the clear-out (' + code + '): a plain sentence, and no more offers until a reload', async () => {
+      const p = await open({ admin: true });
+      await andReload(p, () => act(p, 'f:106', 'Delete'));
+      S.clearFail = { action: 'folder_clear_check', code, error: code === 400 ? OLD_ACTIONS : 'Method not allowed' };
+      await clearBtn(p, 'f:106').click();
+      await p.waitForFunction(() => !document.querySelector('#libList > li[data-key="f:106"] [data-part="clear"]'), null, { timeout: 4000 }).catch(() => {});
+      const r = (await rows(p)).find(x => x.key === 'f:106') || {};
+      ok('the row says clearing out isn’t available yet, never the endpoint\'s sentence', r.msg === CLEAR_MISSING, JSON.stringify(r));
+      ok('  no confirm, no "Clear out…", the focus on the row', !(await confirmOf(p, 'f:106'))
+        && await p.locator('#libDrawer button:text-is("Clear out…")').count() === 0 && (await focusedKey(p)) === 'f:106');
+      await andReload(p, () => act(p, 'f:106', 'Delete'));
+      const r2 = (await rows(p)).find(x => x.key === 'f:106') || {};
+      ok('Delete again: the refusal, and still no "Clear out…" (the server has none to give)',
+        r2.msg === NOT_EMPTY && await p.locator('#libDrawer button:text-is("Clear out…")').count() === 0, JSON.stringify(r2));
+      ok('  nothing deleted', S.lib.folders.some(f => f.id === 106));
       ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
       await close(p);
     });

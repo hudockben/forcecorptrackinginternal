@@ -854,6 +854,17 @@
           return libFetch('POST', '', body).then(function (j) { return j.folder; });
         },
         folderDelete: function (id) { return libFetch('POST', '', { action: 'folder_delete', id: Number(id) }); },
+        /* Clearing out a folder (m7), a company admin's: the check counts
+         * everything under it → { folder, files, folders, hidden, token }; the
+         * clear sends all of that back and deletes it all, refused (409)
+         * unless what is there is still exactly what the check counted (the
+         * opaque token says which rows). Only the Mathis page calls these. */
+        folderClearCheck: function (id) { return libFetch('POST', '', { action: 'folder_clear_check', id: Number(id) }); },
+        folderClear: function (id, counts) {
+          var c = counts || {};
+          return libFetch('POST', '', { action: 'folder_clear', id: Number(id), files: Number(c.files), folders: Number(c.folders),
+            hidden: Number(c.hidden), token: typeof c.token === 'string' ? c.token : '' });
+        },
         /* Puts a document on the next question, as a chip. False when it
          * cannot go (no text, or three already). */
         attach: function (doc) {
