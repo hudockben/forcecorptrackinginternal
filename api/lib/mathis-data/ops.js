@@ -345,7 +345,7 @@ const purchaseOrders = {
     sub_code:     { type: 'text',  need: 'sales', label: 'Sub code' },
     raised_by:    { type: 'text',  need: 'sales', label: 'Raised from' },
     created_by:   { type: 'text',  need: 'sales', label: 'Raised by' },
-    split:        { type: 'bool',  need: 'sales', label: 'Split between jobs' },
+    split:        { type: 'bool',  need: 'sales', label: 'Split between jobs or sub codes' },
     deliveries:   { type: 'number', need: 'sales', label: 'Deliveries' },
     last_delivery: { type: 'date', need: 'sales', label: 'Last delivery' },
     running_qty:  { type: 'number', need: 'sales', label: 'Running qty' },
@@ -358,7 +358,7 @@ const purchaseOrders = {
     'running_total is the tab\'s Running Total: every delivery or invoice line logged against the order so far, quantity × unit cost plus tax. It grows as deliveries are logged; it is not a budget or a ceiling for the order. An order with deliveries 0 has nothing logged yet — its running_total of 0 means nothing delivered or invoiced, not a free order.',
     'running_qty adds every delivery\'s quantity, as the tab\'s Running Qty does, so it only means something for an order of one material in one unit.',
     'date is the date the order was raised (its Date on the tab), which is what date_from/date_to select on. To total what was delivered in a period, query po_deliveries for that period instead.',
-    'A split order (split true) books to several jobs; job, cost_code and sub_code here are the order\'s OWN job only. For money by job, use po_deliveries, where each delivery carries the job it books to.',
+    'A split order (split true) books to several jobs, or to one job under several sub codes; job, cost_code and sub_code here are the order\'s OWN job and codes only. For money by job or by code, use po_deliveries, where each delivery carries the job and codes it books to.',
   ]),
   async load(c, scope) {
     const [{ lists, unreadable, capped }, names] = await Promise.all([
@@ -443,7 +443,7 @@ const poDeliveries = {
   defaultColumns: ['date', 'division', 'po_number', 'supplier', 'job', 'cost_code', 'sub_code', 'invoice_number', 'quantity', 'unit_cost', 'total'],
   limits: PO_COMMON_LIMITS.concat([
     'One row per delivery/invoice line. total is amount (quantity × unit_cost) plus tax, as the tab totals a line, and the totals of an order\'s lines add up to its running_total in purchase_orders. A line with no quantity or no unit cost typed has a null amount (not recorded), though its tax may still be there.',
-    'job, cost_code and sub_code are the job THIS delivery books to: on an order split between jobs each delivery names its own, so money by job is a sum of total grouped by job here, never purchase_orders\' running_total.',
+    'job, cost_code and sub_code are the job and codes THIS delivery books to: on an order split between jobs or sub codes each delivery names its own, so money by job or code is a sum of total grouped by them here, never purchase_orders\' running_total.',
     'Different materials come in different units: total quantity, or average unit_cost, only within one supplier and one order or material (group by po_number or title), never across them.',
   ]),
   async load(c, scope) {
@@ -459,6 +459,9 @@ const poDeliveries = {
           const date = isoDay(l.date);
           if (!inWindow(scope, date)) continue;
           const j = poSync.lineJob(po, l);
+          // A Daily Tracking delivery is charged on its row, under the row's
+          // codes — which need not be any of the order's own.
+          const codes = poSync.isDailyLine(l) ? { cost_code: l.cost_code, sub_code: l.sub_code } : j;
           const f = lineFigures(l);
           rows.push({
             date,
@@ -468,8 +471,8 @@ const poDeliveries = {
             supplier: strOrNull(po.supplier),
             order_status: strOrNull(po.status),
             ...jobOf(names, d, j.project_id),
-            cost_code: strOrNull(j.cost_code),
-            sub_code: strOrNull(j.sub_code),
+            cost_code: strOrNull(codes.cost_code),
+            sub_code: strOrNull(codes.sub_code),
             invoice_number: strOrNull(l.invoice_num),
             employee: strOrNull(l.employee),
             quantity: f.qty,

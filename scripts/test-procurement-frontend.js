@@ -485,6 +485,44 @@ function makeEnv({ perm = { canView: true, canEdit: true }, rows = [], serverCan
     assert('a PO with no splits is its own job\'s only', es.kind === 'none', es.kind);
   }
 
+  // ── One job under several sub codes on one PO ─────────────────────────
+  // Three Rivers' one concrete invoice: the job's Flatwork, Curb and Walls
+  // under one PO number — the order's own codes, and a split on the SAME job
+  // for each other code. It is that job's order under each of them.
+  console.log('\n[effectivePO — one job, several sub codes on one PO]');
+  {
+    const multi = { id: 'pom', po_number: 'PO-0030', project_id: 'p1', cost_code: 'Concrete', sub_code: 'Flatwork',
+      supplier: 'Three Rivers', date_created: '2026-03-05', status: 'pending',
+      splits: [{ id: 'c2', project_id: 'p1', cost_code: 'Concrete', sub_code: 'Curb' },
+               { id: 'c3', project_id: 'p1', cost_code: 'Concrete', sub_code: 'Walls' }] };
+    const others = POS.filter(p => p.id !== 'po3');
+    const ctxM = o => C({ purchaseOrders: others.concat(multi), ...(o || {}) });
+    const codeRow = (id, sc) => row({ id, project_id: 'p1', cost_code: 'Concrete', sub_code: sc, vendor: 'Three Rivers' });
+    let em = T.effectivePO(codeRow('m1', 'Flatwork'), ctxM());
+    assert('a row under the order\'s own codes -> auto', em.kind === 'auto' && em.po.id === 'pom', em.kind);
+    em = T.effectivePO(codeRow('m2', 'Curb'), ctxM());
+    assert('a row under another of the job\'s codes on the PO -> auto, the same PO', em.kind === 'auto' && em.po.id === 'pom', em.kind);
+    em = T.effectivePO(codeRow('m3', 'Walls'), ctxM());
+    assert('  and the third code too', em.kind === 'auto' && em.po.id === 'pom', em.kind);
+    em = T.effectivePO(codeRow('m4', 'Footings'), ctxM());
+    assert('a code the PO does not book the job under -> none', em.kind === 'none', em.kind);
+    assert('the job\'s list holds the PO once, not once per code',
+      T.ctxIndex(ctxM()).poByJob.get('p1').filter(p => p.id === 'pom').length === 1);
+    // A row linked to it is that row's under ITS code: the job's rows under
+    // the order's other codes still match it, each code being a row of the
+    // order of its own.
+    const linkedCtx = C({ purchaseOrders: others.concat(multi), rows: [{ ...codeRow('m1', 'Flatwork'), po_id: 'pom' }] });
+    em = T.effectivePO(codeRow('m2', 'Curb'), linkedCtx);
+    assert('a Flatwork row linked to it leaves the Curb rows matching it', em.kind === 'auto' && em.po.id === 'pom', em.kind);
+    em = T.effectivePO(codeRow('m5', 'Flatwork'), linkedCtx);
+    assert('  but not another Flatwork row: the order is the linked row\'s there', em.kind === 'none', em.kind);
+    const strayCtx = C({ purchaseOrders: others.concat(multi), rows: [{ ...codeRow('m6', 'Footings'), po_id: 'pom' }] });
+    em = T.effectivePO(codeRow('m2', 'Curb'), strayCtx);
+    assert('a row under none of its codes linked to it takes it from the whole job, as before', em.kind === 'none', em.kind);
+    em = T.effectivePO({ ...codeRow('m6', 'Footings'), po_id: 'pom' }, strayCtx);
+    assert('  (that row itself reads linked)', em.kind === 'linked', em.kind);
+  }
+
   // ── effectiveDateOrdered ──────────────────────────────────────────────
   console.log('\n[effectiveDateOrdered]');
   assert('the row\'s own date wins', T.effectiveDateOrdered({ ...r1, date_ordered: '2026-02-01' }, C()) === '2026-02-01');
@@ -1290,9 +1328,13 @@ function makeEnv({ perm = { canView: true, canEdit: true }, rows = [], serverCan
   onPo[1].click();
   await sleep(30);
   const choice = env.$$('.fctproc-modal [data-choice]');
-  assert('several sub codes -> asked: one per sub code / one for all / cancel', choice.length === 3
-    && /One PO per sub code \(recommended/.test(choice[0].textContent) && /One PO for all, coded to/.test(choice[1].textContent));
-  choice[0].click();
+  // One PO with a row for each sub code first: a job can be on a PO under
+  // several codes, each delivery charged to its own ("One order, several jobs").
+  assert('several sub codes -> asked: one PO a row per code / one per sub code / one for all / cancel', choice.length === 4
+    && /One PO, each sub code charged separately \(recommended\)/.test(choice[0].textContent)
+    && /One PO per sub code — 2 POs/.test(choice[1].textContent) && /One PO for all, coded to/.test(choice[2].textContent),
+    choice.map(c => c.textContent));
+  choice[1].click();
   await sleep(80);
   const seeds = env.created.filter(c => c[0] === 'po').map(c => c[1]);
   assert('"one per sub code" makes one PO per code', seeds.length === 3 && seeds[1].sub_code !== seeds[2].sub_code, seeds.slice(1));
@@ -3409,7 +3451,8 @@ function makeEnv({ perm = { canView: true, canEdit: true }, rows = [], serverCan
     assert('rows on two jobs -> asked, saying each job keeps its own cost', ch.length === 4
       && /are on <b>2<\/b> jobs/.test(e.$('.fctproc-modal [data-body]').innerHTML)
       && /each job's cost stays on that job/.test(e.$('.fctproc-modal [data-body]').textContent)
-      && /One PO per job and sub code/.test(ch[0].textContent) && /One PO split across the 2 jobs — one PO number to LB Water/.test(ch[1].textContent)
+      && /One PO split across the 2 jobs and 3 sub codes — one PO number to LB Water, each job charged under its own sub codes \(recommended\)/.test(ch[0].textContent)
+      && /One PO per job and sub code — 3 POs/.test(ch[1].textContent)
       && /One PO per job, each coded/.test(ch[2].textContent),
       e.$('.fctproc-modal') && e.$('.fctproc-modal').textContent.replace(/\s+/g, ' '));
     ch[2].click();
@@ -3425,8 +3468,9 @@ function makeEnv({ perm = { canView: true, canEdit: true }, rows = [], serverCan
     assert('  said in the toast', e.$$('.fctproc-toast').some(t => /Created 2 POs, each on its own job/.test(t.textContent)));
 
     // ...or ONE PO split across the jobs: one number to the supplier, the job
-    // with the most rows as its own and the other as its split, each under
-    // its own codes.
+    // with the most rows as its own (under its main code) and every other job
+    // and sub code as a split of its own — the other job, and the main job's
+    // other code too, so nothing is charged under a code it is not for.
     const createdBefore = e.created.length;
     sel2('a2'); sel2('b1'); sel2('b2');
     e.$('[data-act="bulk-po"]').click();
@@ -3443,9 +3487,12 @@ function makeEnv({ perm = { canView: true, canEdit: true }, rows = [], serverCan
     await sleep(80);
     const madeSplit = e.created.slice(createdBefore).filter(c => c[0] === 'po').map(c => c[1]);
     assert('  one PO, on the job with the most rows, split to the other under that job\'s codes', madeSplit.length === 1
-      && madeSplit[0].project_id === 'h2' && Array.isArray(madeSplit[0].splits) && madeSplit[0].splits.length === 1
+      && madeSplit[0].project_id === 'h2' && Array.isArray(madeSplit[0].splits) && madeSplit[0].splits.length === 2
       && madeSplit[0].splits[0].project_id === 'h1' && madeSplit[0].splits[0].cost_code === 'Storm Water'
       && madeSplit[0].splits[0].sub_code === '15" Elbows' && madeSplit[0].supplier === 'LB Water', madeSplit);
+    assert('  and its own job\'s other sub code on a row of its own, not folded into the main one', madeSplit.length === 1
+      && madeSplit[0].sub_code === 'Geofabric' && madeSplit[0].splits.length === 2
+      && madeSplit[0].splits[1].project_id === 'h2' && madeSplit[0].splits[1].sub_code === '15" Elbows', madeSplit);
     const splitId = 'npo' + (createdBefore + 1);
     assert('  every selected row, on both jobs, is linked to it',
       ['a2', 'b1', 'b2'].every(id => e.db.rows.find(r => r.id === id).po_id === splitId),

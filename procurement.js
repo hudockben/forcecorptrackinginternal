@@ -259,7 +259,7 @@
   function ctxIndex(ctx) {
     let m = _ctxIndex.get(ctx);
     if (!m) {
-      m = { lineById: new Map(), poById: new Map(), poByJob: new Map(), poByCode: new Map(), lineByJob: null, costKeysByJob: new Map(), linkedPO: new Set() };
+      m = { lineById: new Map(), poById: new Map(), poByJob: new Map(), poByCode: new Map(), lineByJob: null, costKeysByJob: new Map(), linkedPO: new Set(), linkedRows: new Map() };
       (ctx.bidLines || []).forEach(l => { if (l && l.id != null) m.lineById.set(String(l.id), l); });
       // The orders by job (and, once a row of the job asks, by codes —
       // posUnder), so each row looks up the few under its own codes: read
@@ -269,9 +269,10 @@
         if (!p) return;
         if (p.id != null) m.poById.set(String(p.id), p);
         // Under every job it books to: a split order is each of its jobs' order.
-        poJobs(p).forEach(j => {
-          if (!m.poByJob.has(j.project_id)) m.poByJob.set(j.project_id, []);
-          m.poByJob.get(j.project_id).push(p);
+        // Once per job, however many of its sub codes the order books there.
+        poJobIds(p).concat(str(p.project_id) ? [] : ['']).forEach(pid => {
+          if (!m.poByJob.has(pid)) m.poByJob.set(pid, []);
+          m.poByJob.get(pid).push(p);
         });
       });
       // A link that holds: its PO is listed and on the row's own job. One
@@ -283,7 +284,14 @@
         if (!r || !r.po_id || r.deleted_at) return;
         const po = m.poById.get(String(r.po_id));
         const pid = r.project_id || ctx.projectId;
-        if (po && (!pid || poOnJob(po, pid))) m.linkedPO.add(linkKey(r.po_id, pid));
+        if (po && (!pid || poOnJob(po, pid))) {
+          const key = linkKey(r.po_id, pid);
+          m.linkedPO.add(key);
+          // Which rows: an order on a job under several sub codes is each
+          // code's (linkedUnder).
+          if (!m.linkedRows.has(key)) m.linkedRows.set(key, []);
+          m.linkedRows.get(key).push(r);
+        }
       });
       if (ctx.bidLinesByProject) {
         m.lineByJob = new Map();
@@ -367,31 +375,38 @@
   // One order can book to several jobs: its own (project_id, cost_code,
   // sub_code) and, when it is split, each of its `splits` ({ id, project_id,
   // cost_code, sub_code }) — the silt sock for every field of a site on one
-  // PO. It is each of those jobs' order, under that job's codes. See "One
-  // order, several jobs" in api/lib/po-sync.js.
-  /** The jobs an order books to — its own first — each once, with its codes there. */
+  // PO. It is each of those jobs' order, under that job's codes. A job can
+  // be on it more than once, under other codes each time (one invoice shared
+  // out to a job's Flatwork and Curb): it is that job's order under each of
+  // them. See "One order, several jobs" in api/lib/po-sync.js.
+  /** The order's rows — its own first — each a job under its codes; a job once per pair of codes. */
   function poJobs(po) {
     if (!po) return [];
     const own = { project_id: str(po.project_id), cost_code: str(po.cost_code), sub_code: str(po.sub_code) };
     const out = [own];
-    const seen = new Set([own.project_id]);
+    const same = (a, b) => a.project_id === b.project_id && lc(a.cost_code) === lc(b.cost_code) && lc(a.sub_code) === lc(b.sub_code);
     (Array.isArray(po.splits) ? po.splits : []).forEach(x => {
       const pid = x && x.project_id != null ? String(x.project_id) : '';
-      if (!pid || seen.has(pid)) return;
-      seen.add(pid);
-      out.push({ project_id: pid, cost_code: str(x.cost_code), sub_code: str(x.sub_code) });
+      if (!pid) return;
+      const e = { project_id: pid, cost_code: str(x.cost_code), sub_code: str(x.sub_code) };
+      if (out.some(o => same(o, e))) return;
+      out.push(e);
     });
     return out;
+  }
+  /** The jobs an order books to, each once. */
+  function poJobIds(po) {
+    return [...new Set(poJobs(po).map(j => j.project_id).filter(Boolean))];
   }
   /** Does the order book to job `pid` — its own, or one of its splits? */
   function poOnJob(po, pid) {
     const want = str(pid);
     return poJobs(po).some(j => j.project_id === want);
   }
-  /** The order's codes on job `pid` (its split's there), or null when it does not book there. */
+  /** Every code the order books job `pid` under (its own row's first); [] when it does not book there. */
   function poCodesOn(po, pid) {
     const want = str(pid);
-    return poJobs(po).find(j => j.project_id === want) || null;
+    return poJobs(po).filter(j => j.project_id === want);
   }
 
   // Blank on either side matches: a row with no vendor yet takes any PO, and a
@@ -472,7 +487,29 @@
     // the PO raised for the stone or the chambers beside them. A row of ANOTHER
     // of a split order's jobs still matches it, on its own codes there.
     return posUnder(ctx, String(pid || ''), codes.cc, codes.sc)
-      .filter(po => !m.linkedPO.has(linkKey(po.id, pid)) && vendorCompatible(row.vendor, po.supplier));
+      .filter(po => !linkedUnder(ctx, m, po, pid, codes) && vendorCompatible(row.vendor, po.supplier));
+  }
+  /**
+   * Is the order linked from a row of job `pid` under these (keyed) codes —
+   * and so that row's, not the other rows' under them? An order that books
+   * the job under several sub codes (one invoice, the job's Flatwork and
+   * Curb) is each code's: a row of one code linking it leaves it matching the
+   * other codes' rows. A linking row under none of the order's codes there
+   * takes it from the whole job, as a link always did.
+   */
+  function linkedUnder(ctx, m, po, pid, codes) {
+    const key = linkKey(po.id, pid);
+    if (!m.linkedPO.has(key)) return false;
+    const on = poCodesOn(po, pid);
+    if (on.length <= 1) return true;
+    const k = keyFn(ctx);
+    const keyOf = c => ck(k, c.cost_code) + '\u0000' + ck(k, c.sub_code);
+    const theirs = new Set(on.map(keyOf));
+    const mine = codes.cc + '\u0000' + codes.sc;
+    return (m.linkedRows.get(key) || []).some(r => {
+      const rk = keyOf(liveCodes(r, ctx));
+      return rk === mine || !theirs.has(rk);
+    });
   }
   /** A job's orders with these (keyed) codes, in list order. */
   function posUnder(ctx, job, cc, sc) {
@@ -482,11 +519,14 @@
       byCode = new Map();
       const k = keyFn(ctx);
       (m.poByJob.get(job) || []).forEach(p => {
-        // A split order under the codes it has on THIS job.
-        const c = poCodesOn(p, job) || p;
-        const key = ck(k, c.cost_code) + '\u0000' + ck(k, c.sub_code);
-        if (!byCode.has(key)) byCode.set(key, []);
-        byCode.get(key).push(p);
+        // A split order under the codes it has on THIS job — each of them,
+        // where it books the job under several sub codes.
+        const on = poCodesOn(p, job);
+        const keys = new Set((on.length ? on : [p]).map(c => ck(k, c.cost_code) + '\u0000' + ck(k, c.sub_code)));
+        keys.forEach(key => {
+          if (!byCode.has(key)) byCode.set(key, []);
+          byCode.get(key).push(p);
+        });
       });
       m.poByCode.set(job, byCode);
     }
@@ -1950,7 +1990,8 @@
         value: String(p.id),
         label: str(p.po_number) || '(no number)',
         meta: [str(p.supplier) || 'no supplier',
-          (pids ? `split between ${poJobs(p).filter(j => j.project_id).length} jobs` : codes(poCodesOn(p, pid || '') || p) || 'no code')].join(' — '),
+          (pids ? `split between ${poJobIds(p).length} jobs`
+            : (poCodesOn(p, pid || '').length ? poCodesOn(p, pid || '') : [p]).map(codes).filter(Boolean).join(', ') || 'no code')].join(' — '),
       }));
     return opts;
   }
@@ -6655,7 +6696,9 @@
     // time) make one PO per job, or ONE PO split across the jobs — each job
     // still charged for its own deliveries under its own sub code (see "One
     // order, several jobs" in api/lib/po-sync.js). Either way each field
-    // carries its own cost.
+    // carries its own cost. Rows under several sub codes of a job are the
+    // same: one PO per code, or ONE PO with a row for each code, each delivery
+    // charged to its own — one supplier invoice under one PO number.
     const jobs = [...new Set(rows.map(r => String(r.project_id || st.projectId)))];
     const byCode = new Map();
     rows.forEach(r => {
@@ -6676,15 +6719,16 @@
         return { project_id: pid, cost_code: top.cost_code, sub_code: top.sub_code, rows: [].concat(...mine.map(g => g.rows)) };
       });
       // One PO for the whole site: one number to the supplier, the job with
-      // the most rows as its own job and the rest as its splits, each under
-      // its main sub code. Recommended when every job's rows are under one
-      // sub code, which is when nothing is lost by it.
-      const splitOpt = { value: 'split', label: `One PO split across the ${jobs.length} jobs — one PO number${vendor ? ` to ${vendor}` : ''}, each job charged under ${plan.length > jobs.length ? 'its main' : 'its own'} sub code` };
-      const opts = plan.length > jobs.length
-        ? [{ value: 'per', cls: 'btn-green', label: `One PO per job and sub code (recommended — a PO books its cost to one sub code per job) — ${plan.length} POs` },
-           splitOpt,
+      // the most rows as its own job (under its main sub code) and every other
+      // job and sub code as its splits — nothing is lost by it, since a job
+      // can be on the PO under each of its codes.
+      const codesToo = plan.length > jobs.length;
+      const splitOpt = { value: 'split', cls: 'btn-green', label: `One PO split across the ${jobs.length} jobs${codesToo ? ` and ${plan.length} sub codes` : ''} — one PO number${vendor ? ` to ${vendor}` : ''}, each job charged under its own sub code${codesToo ? 's' : ''} (recommended)` };
+      const opts = codesToo
+        ? [splitOpt,
+           { value: 'per', label: `One PO per job and sub code — ${plan.length} POs` },
            { value: 'one', label: `One PO per job, each coded to that job's main sub code — ${jobs.length} POs` }]
-        : [{ ...splitOpt, cls: 'btn-green' },
+        : [splitOpt,
            { value: 'per', label: `Create ${jobs.length} POs, one per job` }];
       opts.push({ value: null, label: 'Cancel' });
       const pick = await choose('Create purchase orders',
@@ -6694,20 +6738,30 @@
       if (pick === 'one') plan = perJob;
       if (pick === 'split') {
         const main = perJob.slice().sort((a, b) => b.rows.length - a.rows.length)[0];
-        plan = [{ ...main, rows: [].concat(...perJob.map(g => g.rows)),
-          splits: perJob.filter(g => g !== main).map(g => ({ project_id: g.project_id, cost_code: g.cost_code, sub_code: g.sub_code })) }];
+        // The main job's main code is the order's own; every other job and
+        // code is a split of its own.
+        const own = plan.find(g => g.project_id === main.project_id && g.cost_code === main.cost_code && g.sub_code === main.sub_code);
+        plan = [{ project_id: main.project_id, cost_code: main.cost_code, sub_code: main.sub_code, rows: [].concat(...perJob.map(g => g.rows)),
+          splits: plan.filter(g => g !== own).map(g => ({ project_id: g.project_id, cost_code: g.cost_code, sub_code: g.sub_code })) }];
       }
     } else if (plan.length > 1) {
       const top = plan.slice().sort((a, b) => b.rows.length - a.rows.length)[0];
       const name = [top.cost_code, top.sub_code].filter(Boolean).join(' / ') || 'no code';
       const pick = await choose('Create purchase order',
         `<p style="margin:0;line-height:1.5">The ${rows.length} selected rows span <b>${plan.length}</b> sub codes.</p>`, [
-          { value: 'per', cls: 'btn-green', label: `One PO per sub code (recommended — a PO books its cost to one sub code) — ${plan.length} POs` },
+          { value: 'split', cls: 'btn-green', label: `One PO, each sub code charged separately (recommended) — one PO number${vendor ? ` to ${vendor}` : ''}, a row for each of the ${plan.length} sub codes` },
+          { value: 'per', label: `One PO per sub code — ${plan.length} POs` },
           { value: 'one', label: `One PO for all, coded to ${name}` },
           { value: null, label: 'Cancel' },
         ]);
       if (!pick) return;
       if (pick === 'one') plan = [{ project_id: top.project_id, cost_code: top.cost_code, sub_code: top.sub_code, rows }];
+      // The code with the most rows is the order's own; each other code is a
+      // row of its own on the same job.
+      if (pick === 'split') {
+        plan = [{ project_id: top.project_id, cost_code: top.cost_code, sub_code: top.sub_code, rows,
+          splits: plan.filter(g => g !== top).map(g => ({ project_id: g.project_id, cost_code: g.cost_code, sub_code: g.sub_code })) }];
+      }
     }
     const made = [], leftOff = [], reached = [];
     for (const g of plan) {
@@ -6754,8 +6808,11 @@
       // row was, beside the banner saying the next PO was never raised.
       const linked = reached.reduce((a, g) => a + g.rows.length, 0) - leftOff.reduce((a, x) => a + x.n, 0);
       const left = keep.size;
-      const across = made.length === 1 && Array.isArray(made[0].splits) && made[0].splits.length
-        ? `, split across ${made[0].splits.length + 1} jobs,` : '';
+      const sp = made.length === 1 && Array.isArray(made[0].splits) ? made[0].splits : [];
+      const nJobs = new Set([str(made[0].project_id)].concat(sp.map(x => str(x.project_id))).filter(Boolean)).size;
+      const across = !sp.length ? ''
+        : nJobs > 1 ? `, split across ${nJobs} jobs${sp.length + 1 > nJobs ? ` and ${sp.length + 1} sub codes` : ''},`
+        : `, split across ${sp.length + 1} sub codes,`;
       toast((made.length === 1 ? `Created ${str(made[0].po_number) || 'the PO'}${across} and linked ${linked} row${linked === 1 ? '' : 's'}`
         : `Created ${made.length} POs${jobs.length > 1 ? `, each on its own job` : ''} (${made.map(p => str(p.po_number)).join(', ')})`)
         + (left ? ` — ${left} row${left === 1 ? ' is' : 's are'} still ticked, on no new PO yet` : ''));
@@ -7626,6 +7683,7 @@
       chipMatch, fieldValue, vendorCompatible, normRow, ymdOf, fmtDate, fmtQty, esc, uid, looksLikePhone,
       exportMatrix, buildCsv, xlsxParts, buildXlsx, buildPrintHtml, defaultCodeKey, makeCtx, openIds, viewSig,
       materialOf, materialOptions, loadLibrary, poTitle, lineLabel, hasPastList, addMaterial,
+      ctxIndex, poJobs, poCodesOn,
       recent: () => recent, setRecentMs: ms => { RECENT_MS = ms; }, bases: () => ({ bases: new Map(bases), flyBases: new Map(flyBases) }),
       held: () => new Map(held),
       library: () => lib,

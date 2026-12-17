@@ -635,7 +635,12 @@ module.exports = async (req, res) => {
             // the stored one, or the one the tab's copy had (a job somebody else
             // took off the order after the tab put a delivery on it).
             if (PO_JOB_DIVISIONS.includes(division)) poSync.keepSplitsInUse(copy, [was, sentOrder(po.id)]);
+            // ...and a delivery the tab moved to another of the same job's sub
+            // codes by replacing its row (a page from before one job could be
+            // on an order under several codes): its new row is the tab's on
+            // purpose too, the old one goes (remintedLineIds).
             const movedLines = poSync.movedLineIds(copy, was);
+            poSync.remintedLineIds(copy, was, edits).forEach(id => movedLines.add(id));
             if (movedLines.size) movedById.set(String(po.id), movedLines);
             if (String(po.project_id || '') !== String(was.project_id || '')) jobMovedIds.add(String(po.id));
             const kept = poSync.settleLineFigures(copy, was, edits, { skip: movedLines });
