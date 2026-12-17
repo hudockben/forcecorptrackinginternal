@@ -73,6 +73,13 @@
     .btn:hover, .btn:focus-visible { color: var(--text); background: var(--surface); outline: none; }
 
     #mathis-module { flex: 1 1 auto; min-height: 0; }
+    /* Over the neuron map (mathis-neurons.js), which is fixed behind
+       everything at z-index 0. Only once a map is mounted: without one the
+       page lays out exactly as it always has. */
+    body.has-map .bar, body.has-map #mathis-module { position: relative; z-index: 1; }
+    /* On a narrow screen with room for a ring of neurons above the greeting,
+       the greeting sits at the foot of the column, under it. */
+    body.mn-has-ring #mathis-module .mathis-hello { margin: auto 0 0; padding-top: 8px; }
 
     /* ── History drawer ── */
     .scrim {
@@ -100,7 +107,10 @@
       visibility: hidden;
     }
     body.history .scrim, body.library .scrim { opacity: 1; pointer-events: auto; }
-    body.history #drawer, body.library #libDrawer { transform: none; visibility: visible; }
+    /* Opening, it is visible at once (only the slide is animated), so the
+       focus can go into it on the same click; closing, it stays visible while
+       it slides away (the rule above). */
+    body.history #drawer, body.library #libDrawer { transform: none; visibility: visible; transition-property: transform; }
     #libDrawer { width: min(400px, 92vw); }
     @media (prefers-reduced-motion: reduce) { .scrim, .drawer { transition: none; } }
 
@@ -185,6 +195,34 @@
     .lib-failed.err { color: var(--red); }
     .lib-failed[hidden], .lib-retry[hidden] { display: none; }
     .lib-retry { font-size: 0.74rem; padding: 0.2rem 0.55rem; border: 1px solid var(--border); color: var(--text); }
+    /* Folders: the way back above, each folder's subfolders, then its files. */
+    .lib-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+    .lib-btns[hidden], .lib-pick[hidden] { display: none; }
+    .lib-crumbs { padding: 0 1.1rem 0.55rem; font-size: 0.78rem; color: var(--muted); }
+    .lib-crumbs[hidden] { display: none; }
+    .lib-crumbs ol { list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.1rem 0.2rem; }
+    .lib-crumbs li { display: flex; align-items: baseline; gap: 0.2rem; min-width: 0; max-width: 100%; }
+    .lib-crumbs li + li::before { content: '›'; color: var(--muted); }
+    .lib-crumb, .lib-here { font: inherit; padding: 0.15rem 0.25rem; border-radius: 5px; overflow-wrap: anywhere; min-width: 0; text-align: left; }
+    .lib-crumb { background: none; border: none; color: var(--muted); cursor: pointer; }
+    .lib-crumb:hover { color: var(--text); text-decoration: underline; }
+    .lib-here { color: var(--text); }
+    .lib-fopen {
+      display: flex; align-items: flex-start; gap: 0.5rem; width: 100%; min-width: 0; background: none; border: none; padding: 0.1rem 0;
+      color: var(--text); font: 0.84rem/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif; text-align: left; cursor: pointer; border-radius: 5px;
+    }
+    .lib-fopen:hover .lib-fname { text-decoration: underline; }
+    .lib-fname { min-width: 0; overflow-wrap: anywhere; }
+    .lib-ficon { position: relative; flex: 0 0 auto; width: 1.05rem; height: 0.78rem; margin-top: 0.26rem; border-radius: 2px; background: #c9a75f; }
+    .lib-ficon::before { content: ''; position: absolute; left: 0; top: -0.2rem; width: 0.45rem; height: 0.26rem; border-radius: 2px 2px 0 0; background: #c9a75f; }
+    .lib-form { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.4rem; }
+    .lib-form[hidden] { display: none; }
+    .lib-form .err, .lib-up .err { color: var(--red); }
+    .lib-warn { font-size: 0.74rem; line-height: 1.45; color: var(--amber); overflow-wrap: anywhere; }
+    .lib-warn:empty { display: none; }
+    .lib-name { width: 100%; }
+    #libDrawer :focus-visible { outline: 2px solid #8ab4ff; outline-offset: 1px; }
+    #libDrawer .btn:disabled { opacity: 0.5; cursor: default; }
 
     @media (max-width: 600px) {
       .bar { padding: 0.6rem 0.75rem; }
@@ -198,8 +236,20 @@
   <!-- Versioned, unlike the division pages' copy: every division page caches
        plain mathis.js for minutes after a deploy, and an older copy run here
        builds a floating launcher instead of this page's module. Bump v when
-       this page needs something newer of the widget. -->
-  <script src="mathis.js?v=m3" defer></script>
+       this page needs something newer of the widget (m4: the scope row by the
+       prompt and the focus sent with each question; m5: only what was asked
+       on screen — figures under the answer, lookups kept but not drawn,
+       file names that open the file, notes and the chart folded; m6: library
+       folders — upload into a folder, move, and the folder actions, which the
+       Library drawer shows only where the widget has them). -->
+  <script src="mathis.js?v=m6" defer></script>
+  <!-- The neuron map, async: the console never waits for it (a deferred map
+       ahead of the widget held the prompt back until all of it had arrived).
+       It only defines window.MathisNeurons; the page mounts it once both it
+       and the catalogue are in, whichever comes second. Without it (or with
+       an error in it) the console is exactly as it was. Bump n with every
+       change. -->
+  <script src="mathis-neurons.js?v=n2" async id="mathis-neurons"></script>
 </head>
 <body>
 
@@ -232,10 +282,25 @@
       <span>Library — documents Mathis can read</span>
       <button class="btn" id="closeLibrary" type="button" aria-label="Close">&times;</button>
     </div>
+    <!-- Where the drawer is, inside a folder: each folder above is a way back. -->
+    <nav class="lib-crumbs" id="libCrumbs" aria-label="Where you are in the library" hidden><ol></ol></nav>
+    <!-- Who can read what is added here: a file, or a new folder. Inside a
+         folder the choices go no wider than the folder. -->
     <div class="lib-up" id="libUp" hidden>
       <label class="lib-row"><span>Who can read it</span><select class="lib-sel" id="libTarget"></select></label>
       <label class="lib-row" id="libLevelRow"><span>From level</span><select class="lib-sel" id="libLevel"></select></label>
-      <button class="btn lib-pick" id="libPick" type="button">Upload a file…</button>
+      <div class="lib-btns">
+        <button class="btn lib-pick" id="libPick" type="button">Upload a file…</button>
+        <button class="btn lib-pick" id="libNewFolder" type="button" aria-controls="libNewF" aria-expanded="false" hidden>New folder</button>
+      </div>
+      <div class="lib-form" id="libNewF" hidden>
+        <label class="lib-row"><span>Folder name</span><input class="lib-sel lib-name" id="libNewName" type="text" maxlength="120" autocomplete="off" spellcheck="false"></label>
+        <div class="lib-btns">
+          <button class="btn lib-pick" id="libNewSave" type="button">Create folder</button>
+          <button class="btn" id="libNewCancel" type="button">Cancel</button>
+        </div>
+        <div class="lib-s err" id="libNewMsg" role="status"></div>
+      </div>
       <input type="file" id="libFile" hidden accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.markdown,.jpg,.jpeg,.png,.webp,.gif">
     </div>
     <div class="lib-line" id="libLine" role="status" style="padding:0.5rem 1.1rem 0"></div>
@@ -262,7 +327,11 @@
         headers: { Authorization: 'Bearer ' + (localStorage.getItem('fct_token') || '') },
       }, opts || {})).then(r => r.json().catch(() => ({})).then(j => {
         if (r.status === 401) { window.location.replace('index.html'); throw new Error('signed out'); }
-        if (!r.ok) throw new Error((j && j.error) || 'Request failed');
+        if (!r.ok) {
+          const err = new Error((j && j.error) || 'Request failed');
+          err.status = r.status;
+          throw err;
+        }
         return j;
       }));
     }
@@ -365,6 +434,7 @@
       failed.textContent = threadsRead !== 'failed' ? ''
         : threads.length ? 'Could not read your conversations just now, so this list may be out of date.'
         : 'Could not read your conversations just now.';
+      if (threadsRead) toMap(m => m.setThreads(threads, threadsRead === 'failed' ? { unreadable: true } : undefined));
     }
 
     function loadThreads() {
@@ -403,6 +473,230 @@
     // conversation starts as soon as that answer has finished (M.onTurn).
     let freshAfterTurn = false;
 
+    // ── The neuron map ──
+    // A background behind the console (mathis-neurons.js): Mathis at the
+    // core, the library, earlier conversations, and one neuron per division
+    // in this login's catalogue — never one it does not hold. Clicking a
+    // division narrows the next question to it (the widget sends that as
+    // `focus`); the server re-reads this login's levels on every question,
+    // so a focus is a selector, never a permission. No map module, an error
+    // in it, or an older cached widget leaves the console as it was.
+    let map = null;
+    let mapCanFocus = false;
+    let catalogRetry = false;
+    let scopeOn = false;       // the row by the prompt offers a choice
+    let promptFill = '';       // the question a figure last put in the prompt
+    let mapWidget = null;      // the widget, once the catalogue has answered
+    const PULSE_EVERY = 5 * 60 * 1000;
+
+    // Every call into the map goes through here: an error in the map must
+    // never break the history list, the library or an answer around it. It
+    // is reported (thrown on its own) rather than swallowed.
+    function toMap(fn) {
+      if (!map) return;
+      try { fn(map); } catch (err) { setTimeout(() => { throw err; }); }
+    }
+
+    // Whether questions can be narrowed here: a widget that sends the focus
+    // (setFocus, m4 and later) and a server that says which divisions a focus
+    // can narrow (`narrows` in the catalogue). An older copy of either gets
+    // the map without choosing, rather than chips the answer would ignore.
+    function focusPossible(M) {
+      return typeof M.setFocus === 'function' && Boolean(catalog) && !catalog.fieldOnly
+        && Array.isArray(catalog.divisions) && catalog.divisions.some(d => d && typeof d.narrows === 'boolean');
+    }
+    // Whether anything on the map narrows a question: a division some dataset
+    // narrows, or the library (the Documents neuron) once it has answered. A
+    // login with neither (only divisions no dataset narrows, and no library)
+    // has nothing to pick, so it gets no row offering a choice.
+    function divisionsNarrow() {
+      return Boolean(catalog && Array.isArray(catalog.divisions) && catalog.divisions.some(d => d && d.narrows === true));
+    }
+    function somethingToPick() {
+      return divisionsNarrow() || libRead === 'ok' || libRead === 'failed';
+    }
+
+    // The library's searchable documents, as the drawer last read them; null
+    // when this login has no library (no Documents neuron then).
+    function mapDocuments() {
+      if (libRead === 'ok') toMap(m => m.setDocuments(libDocs.filter(d => d && d.status === 'ready')));
+      else if (libRead === 'none') toMap(m => m.setDocuments(null));
+      else if (libRead === 'failed') toMap(m => m.setDocuments(null, { unreadable: true }));
+      // The library's answer can be what makes something pickable (or not).
+      if (map && window.Mathis && scopeOn !== (mapCanFocus && somethingToPick())) showScope(window.Mathis);
+    }
+
+    // Home (the greeting) or a conversation, read from the widget's own log
+    // rather than kept in step by hand.
+    function inConversation() {
+      return !document.querySelector('#mathis-module .mathis-hello')
+        && Boolean(document.querySelector('#mathis-log .mathis-msg'));
+    }
+
+    function mountMap(M) {
+      if (!window.MathisNeurons || typeof window.MathisNeurons.mount !== 'function') return null;
+      const canFocus = focusPossible(M);
+      try {
+        const m = window.MathisNeurons.mount(document.body, {
+          mode: inConversation() ? 'talk' : 'home',
+          canFocus,
+          bar: () => document.querySelector('.bar'),
+          mark: () => document.querySelector('.bar .mark'),
+          hello: () => document.querySelector('#mathis-module .mathis-hello'),
+          foot: () => document.querySelector('#mathis-module .mathis-foot'),
+          scope: () => document.getElementById('mathis-focus'),
+          scroller: () => document.getElementById('mathis-log'),
+          onFocus: f => { if (mapCanFocus && typeof M.setFocus === 'function') M.setFocus(f); },
+          // A figure on a card fills the prompt with its question; the
+          // person still reads it and presses Ask. Only an empty prompt, or
+          // one still holding the last figure's question as it was put there:
+          // a half-written question of the person's own is never replaced
+          // (the click still narrows it to that division).
+          onPrompt: q => {
+            const input = document.getElementById('mathis-input');
+            if (!input || M.busy()) return;
+            if (!input.value.trim() || input.value === promptFill) {
+              input.value = promptFill = q;
+              input.dispatchEvent(new Event('input'));
+            }
+            input.focus();
+          },
+          onOpenThread: id => openThread(id),
+          onOpenHistory: () => setHistory(true),
+          // Documents opens the Library drawer, where the widget has one.
+          onOpenLibrary: M.library && typeof M.library.list === 'function' ? () => setLibrary(true) : null,
+          // A document on its card opens the drawer on the folder that holds it.
+          onOpenDocument: M.library && typeof M.library.list === 'function' ? id => showDocument(id) : null,
+        });
+        mapCanFocus = canFocus;
+        document.body.classList.add('has-map');
+        return m;
+      } catch (err) {
+        setTimeout(() => { throw err; });
+        return null;
+      }
+    }
+
+    // Everything the map draws, from what the page has read: the catalogue
+    // (or that it could not be read), the conversations, the library.
+    function feedMap(M) {
+      toMap(m => m.setCatalog(catalog, catalog ? undefined : { unreadable: true }));
+      if (threadsRead) toMap(m => m.setThreads(threads, threadsRead === 'failed' ? { unreadable: true } : undefined));
+      if (!catalog || catalog.fieldOnly) return;
+      // No library asked for a field-only login. The drawer's own read hands
+      // the map its documents (drawLibrary → mapDocuments).
+      if (M.library && typeof M.library.list === 'function') loadLibrary();
+      else toMap(m => m.setDocuments(null));
+    }
+
+    // The row by the prompt: "Asking about Everything" and the chips, shown
+    // only where a question can be narrowed; hidden for a login with
+    // nothing to choose and for an older server.
+    function showScope(M) {
+      if (typeof M.setFocus !== 'function') return;
+      scopeOn = mapCanFocus && somethingToPick();
+      if (!scopeOn) { M.setFocus(null); return; }
+      const f = typeof M.getFocus === 'function' ? M.getFocus() : { divisions: [] };
+      // "Pick a division" only where a division can be picked.
+      M.setFocus(f, divisionsNarrow() ? undefined : { hint: false });
+      toMap(m => m.setFocus(f));
+    }
+
+    // The live figures on each division's card, at this login's level, read
+    // through the same data engine as a question. Read again every five
+    // minutes while the page is in view, and as soon as it is shown again. A
+    // failed read is told to the map, which says so ("could not be read",
+    // never a 0) and stops showing figures once they are too old; a server
+    // with no figures to give (an older one answers this with its list of
+    // conversations, or 404) shows none and promises none.
+    let pulseTimer = 0;
+    let pulseFor = null;      // the map a read is in flight for: one at a time each
+    function readPulse() {
+      if (!map || pulseFor === map || (catalog && catalog.fieldOnly)) return;
+      const asked = pulseFor = map;
+      moduleApi('?pulse=1').then(p => {
+        if (asked !== map) return;
+        if (p && Array.isArray(p.divisions)) toMap(m => m.setFigures(p));
+        else toMap(m => m.setFigures(null, { unavailable: true }));
+      }, err => {
+        if (asked !== map) return;
+        if (err && (err.status === 404 || err.status === 405 || err.status === 400)) toMap(m => m.setFigures(null, { unavailable: true }));
+        else toMap(m => m.setFigures(null, { unreadable: true }));
+      }).then(() => { if (pulseFor === asked) pulseFor = null; });
+    }
+    function loadPulse(M) {
+      clearTimeout(pulseTimer);
+      if (!map) return;
+      if (!document.hidden) {
+        if (catalogRetry) retryCatalog(M);
+        readPulse();
+      }
+      pulseTimer = setTimeout(() => loadPulse(M), PULSE_EVERY);
+    }
+
+    // A catalogue that could not be read is asked for again (with the
+    // figures, and when the page is shown again), not left as no divisions.
+    let catalogAsking = false;
+    function retryCatalog(M) {
+      if (catalogAsking) return;
+      catalogAsking = true;
+      moduleApi('?catalog=1').then(c => {
+        catalog = c;
+        catalogRetry = false;
+        drawAccess();
+        if (catalog && catalog.fieldOnly) document.getElementById('openLibrary').hidden = true;
+        M.suggest(startsFor(catalog), catalog && catalog.fieldOnly
+          ? 'Your login covers your own entries, so that is what I answer about here.' : '');
+        // Choosing became possible (or stopped being): the map is built
+        // again with it, since a neuron's buttons are made for one or the other.
+        if (focusPossible(M) !== mapCanFocus) {
+          toMap(m => m.destroy());
+          map = mountMap(M);
+          showScope(M);
+          readPulse();
+        }
+        feedMap(M);
+      }).catch(() => {}).then(() => { catalogAsking = false; });
+    }
+
+    // Once the catalogue has answered (or failed): the map knows which
+    // divisions are this login's, and whether a question can be narrowed.
+    function startMap(M) {
+      if (map) return;
+      map = mountMap(M);
+      if (!map) return;
+      // Read before any hook is set: an older cached widget has no onAsk of
+      // its own, and setting one here would hide that.
+      const oldWidget = !('onAsk' in M);
+      M.onFocus = f => toMap(m => m.setFocus(f));        // a chip's × by the prompt
+      M.onAsk = () => toMap(m => m.ask());
+      M.onFigures = d => toMap(m => m.figures(d));
+      M.onOpenScope = () => toMap(m => m.openScope());   // "Change" by the prompt
+      showScope(M);
+      const log = document.getElementById('mathis-log');
+      if (log && window.MutationObserver) {
+        new MutationObserver(recs => {
+          toMap(m => m.setMode(inConversation() ? 'talk' : 'home'));
+          // An older cached widget has no onAsk: a question is the person's
+          // own message appearing while an answer starts.
+          if (oldWidget && M.busy() && recs.some(r => Array.prototype.some.call(r.addedNodes,
+            n => n.nodeType === 1 && n.classList.contains('mathis-msg') && n.classList.contains('me')))) toMap(m => m.ask());
+        }).observe(log, { childList: true });
+      }
+      catalogRetry = !catalog;
+      feedMap(M);
+      readPulse();
+      pulseTimer = setTimeout(() => loadPulse(M), PULSE_EVERY);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && map) loadPulse(M); });
+    }
+    // The map's file is async: here before the catalogue has answered, that
+    // answer mounts it (startMap above); here after, its load event does.
+    const mapTag = document.getElementById('mathis-neurons');
+    if (mapTag) mapTag.addEventListener('load', () => {
+      if (!mapWidget || map) return;
+      try { startMap(mapWidget); } catch (err) { setTimeout(() => { throw err; }); }
+    });
+
     function deleteThread(id) {
       if (!confirm('Delete this conversation? This cannot be undone.')) return;
       moduleApi('?id=' + encodeURIComponent(id), { method: 'DELETE' }).then(() => {
@@ -428,13 +722,34 @@
     // refusals the paperclip uses. What this login may read, file, re-file or
     // delete is the endpoint's decision; this only draws what it answered.
     // The filing choices are built only from the targets it offers this login.
+    //
+    // Folders, where the endpoint lists them AND the widget can file into them
+    // (m6: an older cached copy would send every upload to the top whatever
+    // folder was open): the drawer shows one folder at a time, its subfolders
+    // first, then its files, with the way back above. A folder's who-can-read
+    // covers everything in it, so nothing offered inside one is more open than
+    // it; the endpoint checks again. Without either half the drawer is the one
+    // flat list it always was. Folder and file names are typed by people:
+    // text, never markup.
     const LEVEL_WORDS = { sales: 'everyone there, sales included', basic: 'level 1 and up', full: 'level 3 and admins only' };
     const LEVELS = ['sales', 'basic', 'full'];
+    const LIB_EMPTY_TOP = 'Nothing here yet. Upload a specification, a quote or a manual and Mathis can search it and quote it, citing the page.';
     let libDocs = [];
     let libTargets = [];
     // null until a read has answered, then 'ok', 'failed' or 'none' (no library).
     let libRead = null;
     let libError = '';
+    let libFoldersOn = false;   // the folder controls are shown
+    let libTree = null;         // the readable folders, by id, parent and children
+    let libAt = null;           // the folder open in the drawer; null is the top
+    let libTrail = [];          // the folder ids from the top down to it, as last drawn
+    let libUpFor;               // the folder the upload choices were last set for
+    let libNote = null;         // { key, text }: one row's sentence, kept over a redraw
+    let libFocus = null;        // what to focus after the next draw: a row's key, or 'here'
+    let libLimits = { maxDepth: 8, nameMax: 120 };
+    let libAsked = 0;           // the latest list read: an older one answering late is not drawn
+    let libShow = null;         // a document picked on the map: the next read opens its folder
+    let libCut = false;         // the listing stopped at its cap: older files are not in libDocs
 
     function libLine(text, isErr) {
       const el = document.getElementById('libLine');
@@ -463,12 +778,127 @@
       return null;
     }
 
+    // ── Folders: the tree, as this login can read it ──
+    function widgetFolders(M) {
+      const L = M && M.library;
+      return Boolean(L) && ['move', 'folderCreate', 'folderUpdate', 'folderDelete'].every(k => typeof L[k] === 'function');
+    }
+    function buildTree(folders) {
+      const byId = new Map();
+      folders.forEach(f => {
+        const id = Number(f && f.id);
+        if (Number.isFinite(id) && id > 0 && !byId.has(id)) byId.set(id, f);
+      });
+      // A folder's parent is one this login can read (the read rule makes it
+      // so); one that is not here, or a loop, puts the folder at the top
+      // rather than out of reach.
+      const up = new Map();
+      byId.forEach((f, id) => {
+        const p = f.parentId == null ? null : Number(f.parentId);
+        up.set(id, p !== id && byId.has(p) ? p : null);
+      });
+      byId.forEach((f, id) => {
+        const seen = new Set([id]);
+        let prev = id;
+        for (let p = up.get(id); p != null; prev = p, p = up.get(p)) {
+          if (seen.has(p)) { up.set(prev, null); break; }
+          seen.add(p);
+        }
+      });
+      const kids = new Map();
+      byId.forEach((f, id) => {
+        const p = up.get(id);
+        if (!kids.has(p)) kids.set(p, []);
+        kids.get(p).push(f);
+      });
+      kids.forEach(list => list.sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true, sensitivity: 'base' })
+        || Number(a.id) - Number(b.id)));
+      return { byId, up, kids };
+    }
+    const libFolder = id => (libTree && id != null && libTree.byId.get(Number(id))) || null;
+    const parentIdOf = f => (libTree && libTree.up.get(Number(f.id))) ?? null;
+    const folderOfDoc = d => { const f = libFolder(d.folderId); return f ? Number(f.id) : null; };
+    const hereFolder = () => (libFoldersOn ? libFolder(libAt) : null);
+    // The folders from the top down to `id` ([] for the top).
+    function trailTo(id) {
+      const out = [];
+      for (let f = libFolder(id); f; f = libFolder(parentIdOf(f))) out.unshift(f);
+      return out;
+    }
+    const depthOf = id => trailTo(id).length;
+    // 1 for a folder with no subfolder this login can read.
+    function heightOf(f) {
+      const kids = (libTree && libTree.kids.get(Number(f.id))) || [];
+      return 1 + kids.reduce((m, k) => Math.max(m, heightOf(k)), 0);
+    }
+
+    // ── Who can read: a filing is { visibility, division, minLevel } ──
+    const filingOfItem = x => ({ visibility: x.visibility, division: x.division || null, minLevel: x.minLevel || 'basic' });
+    // Whether everybody who can read `inner` can read `outer` too: nothing
+    // in a folder may be more open than the folder.
+    function within(inner, outer) {
+      if (!outer) return true;
+      if (!inner) return false;
+      if (inner.visibility === 'private') return true;
+      const m = RANK[inner.minLevel] || 0, l = RANK[outer.minLevel] || 0;
+      if (!m || !l || m < l) return false;
+      if (inner.visibility === 'division') {
+        return outer.visibility === 'company'
+          || (outer.visibility === 'division' && Boolean(inner.division) && inner.division === outer.division);
+      }
+      return inner.visibility === 'company' && outer.visibility === 'company';
+    }
+    const folderWords = f => whoReads(f) || String(f.access || '');
+    function filingWords(f) {
+      const t = libTargets.find(x => x.visibility === f.visibility && (x.division || null) === (f.division || null));
+      return whoReads({ visibility: f.visibility, division: f.division, divisionName: t ? t.name : f.division, minLevel: f.minLevel, mine: true });
+    }
+    // The folder (from `folderId` up) that keeps an item narrower than its
+    // own filing — the narrowest of them where one is — or null.
+    function limitingFolder(item, folderId) {
+      const own = filingOfItem(item);
+      const chain = trailTo(folderId).reverse();
+      const tighter = chain.filter(f => !within(own, filingOfItem(f)));
+      if (!tighter.length) return null;
+      return tighter.find(f => chain.every(g => within(filingOfItem(f), filingOfItem(g)))) || tighter[0];
+    }
+    // Who can read an item where it sits: its own filing, unless a folder
+    // above it is narrower ("follows the folder"). Under an older widget the
+    // list is flat, but the folders still narrow what is in them, so this
+    // reads the tree whenever the server sent one.
+    function accessIn(item, folderId) {
+      const own = whoReads(item) || String(item.access || '');
+      const lim = libTree ? limitingFolder(item, folderId) : null;
+      if (!lim) return own;
+      if (within(filingOfItem(lim), filingOfItem(item))) return folderWords(lim) + ' (limited by its folder)';
+      return own + ', and only those who can open its folder';
+    }
+    function moveWarning(item, from, to) {
+      if (accessIn(item, from) === accessIn(item, to)) return '';
+      const lim = limitingFolder(item, to);
+      if (lim) return 'Moving it here limits who can see it to ' + folderWords(lim) + '.';
+      return 'Moved here, it can be seen by ' + (whoReads(item) || 'whoever it is filed for') + ', as it is filed itself.';
+    }
+    function folderName(raw) {
+      const s = String(raw == null ? '' : raw).trim();
+      if (!s) return { error: 'Give the folder a name.' };
+      if (/\p{Cc}/u.test(s)) return { error: 'A folder name can’t have line breaks or other control characters in it.' };
+      if (Array.from(s).length > libLimits.nameMax) return { error: 'A folder name can be up to ' + libLimits.nameMax + ' characters.' };
+      return { name: s };
+    }
+
     // Options for "who can read it" from the endpoint's own targets, and for
-    // "from level" up to the level that target allows — nothing else.
-    function fillTargets(sel, allowPrivate, current) {
+    // "from level" up to the level that target allows — nothing else. Inside
+    // a folder (`limit`, its filing) nothing more open than the folder.
+    function levelsFor(t, limit) {
+      if (!t || t.visibility === 'private') return [];
+      const max = t.maxLevel ? LEVELS.indexOf(t.maxLevel) : -1;
+      return LEVELS.filter((l, i) => i <= max && within({ visibility: t.visibility, division: t.division || null, minLevel: l }, limit));
+    }
+    function fillTargets(sel, allowPrivate, current, limit) {
       sel.textContent = '';
       libTargets.forEach((t, i) => {
-        if (t.visibility === 'private' && !allowPrivate) return;
+        if (t.visibility === 'private' ? !allowPrivate : (limit && !levelsFor(t, limit).length)) return;
         const o = document.createElement('option');
         o.value = String(i);
         o.textContent = t.name;
@@ -476,18 +906,16 @@
         sel.appendChild(o);
       });
     }
-    function fillLevels(sel, target, current) {
+    function fillLevels(sel, target, current, limit) {
       sel.textContent = '';
-      const max = target && target.maxLevel ? LEVELS.indexOf(target.maxLevel) : -1;
-      LEVELS.forEach((l, i) => {
-        if (i > max) return;
+      const offered = levelsFor(target, limit || null);
+      offered.forEach(l => {
         const o = document.createElement('option');
         o.value = l;
         o.textContent = LEVEL_WORDS[l];
         sel.appendChild(o);
       });
-      const want = current && LEVELS.indexOf(current) <= max ? current : (max >= 1 ? 'basic' : LEVELS[Math.max(0, max)]);
-      sel.value = want;
+      sel.value = offered.includes(current) ? current : offered.includes('basic') ? 'basic' : (offered[0] || '');
     }
     function targetOf(sel) { return libTargets[Number(sel.value)] || null; }
     function filingOf(targetSel, levelSel) {
@@ -498,125 +926,557 @@
       if (t.visibility !== 'private') out.minLevel = levelSel.value;
       return out;
     }
+    const hereLimit = () => { const h = hereFolder(); return h ? filingOfItem(h) : null; };
 
     function drawUpload() {
       const up = document.getElementById('libUp');
-      up.hidden = !(libRead === 'ok' || (libRead === 'failed' && libTargets.length));
+      const here = hereFolder();
+      up.hidden = !(libRead === 'ok' || (libRead === 'failed' && libTargets.length)) || Boolean(here && here.canAdd === false);
+      const nf = document.getElementById('libNewFolder');
+      nf.hidden = up.hidden || !libFoldersOn || depthOf(libAt) >= libLimits.maxDepth;
+      if (nf.hidden) closeNewFolder();
       if (up.hidden) return;
       const tSel = document.getElementById('libTarget');
       const lSel = document.getElementById('libLevel');
-      const keep = targetOf(tSel);
-      fillTargets(tSel, true, keep);
+      // In a folder the choice starts as the folder's own (at the top, Only
+      // me), and is kept from one read to the next while the place is the same.
+      const at = here ? Number(here.id) : null;
+      const fresh = libUpFor !== at;
+      libUpFor = at;
+      const limit = here ? filingOfItem(here) : null;
+      fillTargets(tSel, true, fresh ? limit : targetOf(tSel), limit);
       const t = targetOf(tSel);
-      fillLevels(lSel, t, lSel.value);
+      fillLevels(lSel, t, fresh ? (here ? here.minLevel : undefined) : lSel.value, limit);
       document.getElementById('libLevelRow').hidden = !t || t.visibility === 'private';
     }
 
-    function drawLibrary() {
+    function openNewFolder() {
+      const form = document.getElementById('libNewF');
+      form.hidden = false;
+      document.getElementById('libNewFolder').setAttribute('aria-expanded', 'true');
+      document.getElementById('libNewMsg').textContent = '';
+      const name = document.getElementById('libNewName');
+      name.maxLength = libLimits.nameMax;
+      name.value = '';
+      name.focus();
+    }
+    function closeNewFolder() {
+      const form = document.getElementById('libNewF');
+      if (form.hidden) return;
+      form.hidden = true;
+      document.getElementById('libNewFolder').setAttribute('aria-expanded', 'false');
+      document.getElementById('libNewMsg').textContent = '';
+    }
+    function createFolder() {
       const M = window.Mathis;
-      const ul = document.getElementById('libList');
-      ul.textContent = '';
-      libDocs.forEach(d => {
+      const msg = document.getElementById('libNewMsg');
+      const save = document.getElementById('libNewSave');
+      const input = document.getElementById('libNewName');
+      if (save.disabled) return;
+      const n = folderName(input.value);
+      if (n.error) { msg.textContent = n.error; input.focus(); return; }
+      const f = filingOf(document.getElementById('libTarget'), document.getElementById('libLevel'));
+      if (!f) { msg.textContent = 'Choose who can read it first.'; return; }
+      msg.textContent = '';
+      save.disabled = true;
+      M.library.folderCreate(Object.assign({ name: n.name, parentId: libFoldersOn ? libAt : null }, f)).then(folder => {
+        closeNewFolder();
+        // The name as it was saved: the endpoint takes out what it does not
+        // keep (marks that reverse text, among others).
+        libLine('Made the folder “' + ((folder && folder.name) || n.name) + '”.', false);
+        if (folder && folder.id != null) libFocus = 'f:' + Number(folder.id);
+        return loadLibrary();
+      }, err => {
+        msg.textContent = (err && err.message) || 'Could not make that folder.';
+        if (err && (err.status === 404 || err.status === 409)) return loadLibrary();
+      }).then(() => { save.disabled = false; });
+    }
+
+    // Opens a folder (null: the top). The focus goes to where the drawer now
+    // is, or to the row named, so the keyboard is never left on nothing.
+    function openFolder(id, focusKey) {
+      libAt = id == null ? null : Number(id);
+      libShow = null;
+      libNote = null;
+      closeNewFolder();
+      libFocus = focusKey || 'here';
+      drawLibrary();
+    }
+
+    function drawCrumbs() {
+      const nav = document.getElementById('libCrumbs');
+      const ol = nav.querySelector('ol');
+      ol.textContent = '';
+      nav.hidden = !libFoldersOn || libAt == null;
+      if (nav.hidden) return;
+      const trail = trailTo(libAt);
+      const add = (label, i) => {
         const li = document.createElement('li');
-        li.className = 'lib-i';
-        const t = document.createElement('div');
-        t.className = 'lib-t';
-        t.textContent = d.title;                 // typed by whoever uploaded it: text, never markup
-        li.appendChild(t);
-        const meta = [String(d.kind || '').toUpperCase(), sizeOf(d.sizeBytes),
-          d.mine ? 'filed by you' : (d.ownerName ? 'filed by ' + d.ownerName : ''), whoReads(d)].filter(Boolean);
-        const m = document.createElement('div');
-        m.className = 'lib-m';
-        m.textContent = meta.join(' · ');
-        li.appendChild(m);
-        if (d.ocr) {
-          const o = document.createElement('div');
-          o.className = 'lib-s';
-          o.textContent = 'Text read from a scan — figures can be misread.';
-          li.appendChild(o);
+        const current = i === trail.length - 1;
+        const el = document.createElement(current ? 'span' : 'button');
+        if (current) {
+          el.className = 'lib-here';
+          el.tabIndex = -1;
+          el.setAttribute('aria-current', 'location');
+        } else {
+          el.type = 'button';
+          el.className = 'lib-crumb';
+          // Back up to it, the focus on the folder just come out of.
+          el.onclick = () => openFolder(i < 0 ? null : Number(trail[i].id), 'f:' + Number(trail[i + 1].id));
         }
-        const st = statusLine(d);
-        if (st) {
-          const s = document.createElement('div');
-          s.className = 'lib-s' + (st.err ? ' err' : '');
-          s.textContent = st.text;
-          li.appendChild(s);
-        }
-        const msg = document.createElement('div');
-        msg.className = 'lib-s err';
-        const acts = document.createElement('div');
-        acts.className = 'lib-acts';
-        const act = (label, fn) => {
-          const b = document.createElement('button');
-          b.type = 'button';
-          b.className = 'btn';
-          b.textContent = label;
-          b.onclick = () => fn(b);
-          acts.appendChild(b);
-          return b;
-        };
-        if (d.downloadable) {
-          act('Download', b => {
-            b.disabled = true;
-            msg.textContent = '';
-            M.library.download(d.id).catch(err => { msg.textContent = err.message || 'The download did not finish.'; })
-              .then(() => { b.disabled = false; });
-          });
-        }
-        if (M.library.attachable(d)) {
-          act('Attach to next question', () => {
-            msg.textContent = M.library.attach(d) ? '' : 'Up to three documents can go with one question.';
-            if (!msg.textContent) setLibrary(false);
-          });
-        }
-        let form = null;
-        if (d.canManage) {
-          act('Re-file', () => { if (form) form.hidden = !form.hidden; });
-          act('Delete', b => {
-            if (!confirm('Delete "' + d.title + '" from the library? Mathis will no longer be able to read it. This cannot be undone.')) return;
-            b.disabled = true;
-            M.library.remove(d.id).then(() => loadLibrary())
-              .catch(err => { msg.textContent = err.message || 'Could not delete that document.'; b.disabled = false; });
-          });
-          form = document.createElement('div');
-          form.className = 'lib-refile';
+        el.textContent = label;                 // a name somebody typed: text, never markup
+        li.appendChild(el);
+        ol.appendChild(li);
+      };
+      add('Library', -1);
+      trail.forEach((f, i) => add(f.name, i));
+    }
+
+    // A row's own sentence: a refusal, or one kept over the redraw that a
+    // refusal asked for (libNote).
+    function rowMsg(key) {
+      const msg = document.createElement('div');
+      msg.className = 'lib-s err';
+      msg.setAttribute('role', 'status');
+      if (libNote && libNote.key === key) { msg.textContent = libNote.text; libNote.shown = true; }
+      return msg;
+    }
+    // The row beside `key` (after it, else before it), or 'here': where the
+    // focus goes when that row leaves the list (deleted, moved away).
+    function neighbourKey(key) {
+      const lis = Array.from(document.querySelectorAll('#libList > li'));
+      const i = lis.findIndex(li => li.dataset.key === key);
+      const n = i < 0 ? null : (lis[i + 1] || lis[i - 1]);
+      return n ? n.dataset.key : 'here';
+    }
+    // A refusal for one row: its sentence there. One that says the thing has
+    // gone or was changed meanwhile also reads the list again; the sentence
+    // stays with the row (or above the list, when the row has gone).
+    function rowFailed(key, msg, err, fallback) {
+      const text = (err && err.message) || fallback;
+      msg.textContent = text;
+      if (err && (err.status === 404 || err.status === 409)) {
+        libNote = { key, text };
+        libFocus = key;
+        return loadLibrary();
+      }
+    }
+    function rowActs() {
+      const acts = document.createElement('div');
+      acts.className = 'lib-acts';
+      acts.add = (label, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn';
+        b.textContent = label;
+        b.onclick = () => fn(b);
+        acts.appendChild(b);
+        return b;
+      };
+      return acts;
+    }
+    function smallBtn(label, cls) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = cls || 'btn lib-pick';
+      b.textContent = label;
+      return b;
+    }
+    function pickers(label) {
+      const tSel = document.createElement('select');
+      tSel.className = 'lib-sel';
+      tSel.setAttribute('aria-label', label || 'Who can read it');
+      const lSel = document.createElement('select');
+      lSel.className = 'lib-sel';
+      lSel.setAttribute('aria-label', 'From level');
+      return { tSel, lSel };
+    }
+    // The forms under one row: one open at a time, Escape closes the one open
+    // (not the drawer) and gives the focus back to the button that opened it.
+    function rowForms() {
+      const all = [];
+      return {
+        form(cls) {
+          const form = document.createElement('div');
+          form.className = cls || 'lib-form';
           form.hidden = true;
-          const tSel = document.createElement('select');
-          tSel.className = 'lib-sel';
-          tSel.setAttribute('aria-label', 'Who can read it');
-          const lSel = document.createElement('select');
-          lSel.className = 'lib-sel';
-          lSel.setAttribute('aria-label', 'From level');
-          // Only whoever uploaded a document can make it private.
-          fillTargets(tSel, d.mine, d);
-          const sync = () => {
-            const tt = targetOf(tSel);
-            fillLevels(lSel, tt, d.minLevel);
-            lSel.hidden = !tt || tt.visibility === 'private';
-          };
-          tSel.onchange = sync;
-          sync();
-          const save = document.createElement('button');
-          save.type = 'button';
-          save.className = 'btn lib-pick';
-          save.textContent = 'Save';
-          save.onclick = () => {
-            const f = filingOf(tSel, lSel);
-            if (!f) return;
-            save.disabled = true;
-            M.library.refile(d.id, f).then(() => loadLibrary())
-              .catch(err => { msg.textContent = err.message || 'Could not re-file that document.'; save.disabled = false; });
-          };
-          form.appendChild(tSel);
-          form.appendChild(lSel);
-          form.appendChild(save);
+          all.push(form);
+          return form;
+        },
+        toggle(form, opener, first) {
+          const show = form.hidden;
+          all.forEach(x => { x.hidden = true; if (x.opener) x.opener.setAttribute('aria-expanded', 'false'); });
+          form.hidden = !show;
+          form.opener = opener;
+          if (opener) opener.setAttribute('aria-expanded', String(show));
+          if (show && first) first.focus();
+          if (!form.escapes) {
+            form.escapes = true;
+            form.addEventListener('keydown', e => {
+              if (e.key !== 'Escape') return;
+              e.stopPropagation();
+              form.hidden = true;
+              if (form.opener) { form.opener.setAttribute('aria-expanded', 'false'); form.opener.focus(); }
+            });
+          }
+        },
+      };
+    }
+
+    // "Move…": the folders this login can add to, and the top of the library.
+    // Never where it is already; a folder never into itself or anything under
+    // it, nor so deep that what is in it would pass the deepest level. The
+    // choices are built when it is first opened, not for every row drawn.
+    function moveForm(forms, item, isFolder, msg, key) {
+      const M = window.Mathis;
+      const form = forms.form();
+      const id = Number(item.id);
+      const from = isFolder ? parentIdOf(item) : folderOfDoc(item);
+      let first = null;
+      let built = false;
+      function build() {
+        built = true;
+        const sel = document.createElement('select');
+        sel.className = 'lib-sel';
+        sel.setAttribute('aria-label', 'Move to');
+        const opt = (value, label) => {
+          const o = document.createElement('option');
+          o.value = value;
+          o.textContent = label;                // folder names: text, never markup
+          sel.appendChild(o);
+          return o;
+        };
+        const ph = opt('', 'Choose where to move it…');
+        ph.disabled = true;
+        ph.selected = true;
+        if (from != null) opt('top', 'Library (top)');
+        const h = isFolder ? heightOf(item) : 0;
+        const walk = (pid, trail) => (libTree.kids.get(pid) || []).forEach(f => {
+          const fid = Number(f.id);
+          if (isFolder && fid === id) return;
+          const here = trail.concat(String(f.name));
+          if (fid !== from && f.canAdd !== false && (!isFolder || here.length + h <= libLimits.maxDepth)) opt(String(fid), here.join(' › '));
+          walk(fid, here);
+        });
+        walk(null, []);
+        if (sel.options.length < 2) {
+          const none = document.createElement('div');
+          none.className = 'lib-s';
+          none.textContent = 'There is no other folder you can move it to.';
+          form.appendChild(none);
+          return;
         }
-        if (acts.childNodes.length) li.appendChild(acts);
-        if (form) li.appendChild(form);
-        li.appendChild(msg);
-        ul.appendChild(li);
-      });
-      document.getElementById('libEmpty').hidden = !(libRead === 'ok' && libDocs.length === 0);
+        const warn = document.createElement('div');
+        warn.className = 'lib-warn';
+        warn.setAttribute('role', 'status');
+        const go = smallBtn('Move here');
+        go.disabled = true;
+        const dest = () => (sel.value === 'top' ? null : Number(sel.value));
+        sel.onchange = () => {
+          go.disabled = !sel.value;
+          warn.textContent = sel.value ? moveWarning(item, from, dest()) : '';
+        };
+        go.onclick = () => {
+          if (!sel.value || go.disabled) return;
+          const to = dest();
+          const where = to == null ? 'the top of the library' : '“' + ((libFolder(to) || {}).name || 'the folder') + '”';
+          const name = isFolder ? item.name : item.title;
+          go.disabled = true;
+          msg.textContent = '';
+          (isFolder ? M.library.folderUpdate(id, { parentId: to }) : M.library.move(id, to)).then(() => {
+            libLine('Moved “' + name + '” to ' + where + '.', false);
+            libFocus = neighbourKey(key);       // it has left this list
+            return loadLibrary();
+          }, err => {
+            go.disabled = false;
+            return rowFailed(key, msg, err, 'Could not move that.');
+          });
+        };
+        form.appendChild(sel);
+        form.appendChild(warn);
+        form.appendChild(go);
+        first = sel;
+      }
+      return { form, open(b) { if (!built) build(); forms.toggle(form, b, first); } };
+    }
+
+    function folderRow(f) {
+      const M = window.Mathis;
+      const id = Number(f.id);
+      const key = 'f:' + id;
+      const li = document.createElement('li');
+      li.className = 'lib-i lib-f';
+      li.dataset.key = key;
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'lib-fopen lib-main';
+      const icon = document.createElement('span');
+      icon.className = 'lib-ficon';
+      icon.setAttribute('aria-hidden', 'true');
+      const name = document.createElement('span');
+      name.className = 'lib-fname';
+      name.textContent = f.name;                // typed by whoever made it: text, never markup
+      open.appendChild(icon);
+      open.appendChild(name);
+      open.setAttribute('aria-label', 'Open the folder ' + f.name);
+      open.onclick = () => openFolder(id);
+      li.appendChild(open);
+      const m = document.createElement('div');
+      m.className = 'lib-m';
+      m.textContent = ['Folder', f.mine ? 'made by you' : (f.ownerName ? 'made by ' + f.ownerName : ''), accessIn(f, parentIdOf(f))]
+        .filter(Boolean).join(' · ');
+      li.appendChild(m);
+      const msg = rowMsg(key);
+      if (f.canManage) {
+        const acts = rowActs();
+        const forms = rowForms();
+        const parent = libFolder(parentIdOf(f));
+        const limit = parent ? filingOfItem(parent) : null;
+
+        // Rename.
+        const rn = forms.form();
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'lib-sel lib-name';
+        input.maxLength = libLimits.nameMax;
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.setAttribute('aria-label', 'Folder name');
+        const rnSave = smallBtn('Save name');
+        rnSave.onclick = () => {
+          const n = folderName(input.value);
+          if (n.error) { msg.textContent = n.error; input.focus(); return; }
+          if (n.name === f.name) {
+            // Nothing to save: closed as Escape closes it.
+            rn.hidden = true;
+            if (rn.opener) { rn.opener.setAttribute('aria-expanded', 'false'); rn.opener.focus(); }
+            return;
+          }
+          rnSave.disabled = true;
+          msg.textContent = '';
+          M.library.folderUpdate(id, { name: n.name }).then(saved => {
+            libLine('Renamed the folder to “' + ((saved && saved.name) || n.name) + '”.', false);
+            libFocus = key;
+            return loadLibrary();
+          }, err => { rnSave.disabled = false; return rowFailed(key, msg, err, 'Could not rename that folder.'); });
+        };
+        input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); rnSave.click(); } });
+        rn.appendChild(input);
+        rn.appendChild(rnSave);
+        acts.add('Rename', b => { input.value = f.name; forms.toggle(rn, b, input); });
+
+        // Who can read: within its own folder; narrowing it narrows all in it.
+        const who = forms.form();
+        const { tSel, lSel } = pickers();
+        // Only whoever made a folder can make it private.
+        fillTargets(tSel, f.mine, f, limit);
+        const warn = document.createElement('div');
+        warn.className = 'lib-warn';
+        warn.setAttribute('role', 'status');
+        const warnFor = () => {
+          const nf = filingOf(tSel, lSel);
+          const old = filingOfItem(f);
+          warn.textContent = !nf ? ''
+            : !within(old, nf) ? 'Everything in this folder will be visible only to '
+              + (nf.visibility === 'private' ? 'you' : filingWords(nf)) + '.'
+            : !within(nf, old) ? 'Each file and folder inside stays limited to its own who-can-read.'
+            : '';
+        };
+        const sync = want => {
+          const tt = targetOf(tSel);
+          fillLevels(lSel, tt, want, limit);
+          lSel.hidden = !tt || tt.visibility === 'private';
+          warnFor();
+        };
+        tSel.onchange = () => sync(lSel.value);
+        lSel.onchange = warnFor;
+        sync(f.minLevel);
+        const whoSave = smallBtn('Save');
+        whoSave.disabled = !tSel.options.length;
+        whoSave.onclick = () => {
+          const nf = filingOf(tSel, lSel);
+          if (!nf) return;
+          whoSave.disabled = true;
+          msg.textContent = '';
+          M.library.folderUpdate(id, nf).then(() => {
+            libLine('“' + f.name + '” can now be read by ' + filingWords(nf) + '.', false);
+            libFocus = key;
+            return loadLibrary();
+          }, err => { whoSave.disabled = false; return rowFailed(key, msg, err, 'Could not change who can read that folder.'); });
+        };
+        who.appendChild(tSel);
+        who.appendChild(lSel);
+        who.appendChild(warn);
+        who.appendChild(whoSave);
+        acts.add('Who can read', b => { forms.toggle(who, b, tSel); });
+
+        const mv = moveForm(forms, f, true, msg, key);
+        acts.add('Move…', b => mv.open(b));
+
+        acts.add('Delete', b => {
+          if (!confirm('Delete the folder “' + f.name + '”? This cannot be undone.')) return;
+          b.disabled = true;
+          msg.textContent = '';
+          M.library.folderDelete(id).then(() => {
+            libLine('Deleted the folder “' + f.name + '”.', false);
+            libFocus = neighbourKey(key);
+            return loadLibrary();
+          }, err => { b.disabled = false; return rowFailed(key, msg, err, 'Could not delete that folder.'); });
+        });
+        li.appendChild(acts);
+        li.appendChild(rn);
+        li.appendChild(who);
+        li.appendChild(mv.form);
+      }
+      li.appendChild(msg);
+      return li;
+    }
+
+    function docRow(d) {
+      const M = window.Mathis;
+      const key = 'd:' + Number(d.id);
+      // Its folder, also under an older widget's flat list: who can read it
+      // and what it may be re-filed as follow that folder all the same.
+      const at = libTree ? folderOfDoc(d) : null;
+      const li = document.createElement('li');
+      li.className = 'lib-i';
+      li.dataset.key = key;
+      const t = document.createElement('div');
+      t.className = 'lib-t';
+      t.textContent = d.title;                 // typed by whoever uploaded it: text, never markup
+      li.appendChild(t);
+      const meta = [String(d.kind || '').toUpperCase(), sizeOf(d.sizeBytes),
+        d.mine ? 'filed by you' : (d.ownerName ? 'filed by ' + d.ownerName : ''), accessIn(d, at)].filter(Boolean);
+      const m = document.createElement('div');
+      m.className = 'lib-m';
+      m.textContent = meta.join(' · ');
+      li.appendChild(m);
+      if (d.ocr) {
+        const o = document.createElement('div');
+        o.className = 'lib-s';
+        o.textContent = 'Text read from a scan — figures can be misread.';
+        li.appendChild(o);
+      }
+      const st = statusLine(d);
+      if (st) {
+        const s = document.createElement('div');
+        s.className = 'lib-s' + (st.err ? ' err' : '');
+        s.textContent = st.text;
+        li.appendChild(s);
+      }
+      const msg = document.createElement('div');
+      msg.className = 'lib-s err';
+      if (libNote && libNote.key === key) { msg.textContent = libNote.text; libNote.shown = true; }
+      const acts = rowActs();
+      const act = acts.add;
+      if (d.downloadable) {
+        act('Download', b => {
+          b.disabled = true;
+          msg.textContent = '';
+          M.library.download(d.id).catch(err => { msg.textContent = err.message || 'The download did not finish.'; })
+            .then(() => { b.disabled = false; });
+        });
+      }
+      if (M.library.attachable(d)) {
+        act('Attach to next question', () => {
+          msg.textContent = M.library.attach(d) ? '' : 'Up to three documents can go with one question.';
+          if (!msg.textContent) setLibrary(false);
+        });
+      }
+      let form = null;
+      let mv = null;
+      if (d.canManage) {
+        const forms = libFoldersOn ? rowForms() : null;
+        act('Re-file', b => {
+          if (!form) return;
+          if (forms) forms.toggle(form, b, form.querySelector('select'));
+          else form.hidden = !form.hidden;
+        });
+        if (libFoldersOn) {
+          mv = moveForm(forms, d, false, msg, key);
+          act('Move…', b => mv.open(b));
+        }
+        act('Delete', b => {
+          if (!confirm('Delete "' + d.title + '" from the library? Mathis will no longer be able to read it. This cannot be undone.')) return;
+          b.disabled = true;
+          M.library.remove(d.id).then(() => { libFocus = neighbourKey(key); return loadLibrary(); })
+            .catch(err => { msg.textContent = err.message || 'Could not delete that document.'; b.disabled = false; });
+        });
+        form = forms ? forms.form('lib-refile') : document.createElement('div');
+        form.className = 'lib-refile';
+        form.hidden = true;
+        const { tSel, lSel } = pickers();
+        // Only whoever uploaded a document can make it private. In a folder,
+        // nothing more open than the folder.
+        const folder = libFolder(at);
+        const limit = folder ? filingOfItem(folder) : null;
+        fillTargets(tSel, d.mine, d, limit);
+        const sync = want => {
+          const tt = targetOf(tSel);
+          fillLevels(lSel, tt, want, limit);
+          lSel.hidden = !tt || tt.visibility === 'private';
+        };
+        tSel.onchange = () => sync(d.minLevel);
+        sync(d.minLevel);
+        const save = document.createElement('button');
+        save.type = 'button';
+        save.className = 'btn lib-pick';
+        save.textContent = 'Save';
+        // In a folder nothing this login may choose may fit (another's file
+        // in a private folder): nothing to save.
+        if (libTree && !tSel.options.length) save.disabled = true;
+        save.onclick = () => {
+          const f = filingOf(tSel, lSel);
+          if (!f) return;
+          save.disabled = true;
+          M.library.refile(d.id, f).then(() => { libFocus = key; return loadLibrary(); })
+            .catch(err => { msg.textContent = err.message || 'Could not re-file that document.'; save.disabled = false; });
+        };
+        form.appendChild(tSel);
+        form.appendChild(lSel);
+        form.appendChild(save);
+      }
+      if (acts.childNodes.length) li.appendChild(acts);
+      if (form) li.appendChild(form);
+      if (mv) li.appendChild(mv.form);
+      li.appendChild(msg);
+      return li;
+    }
+
+    function drawLibrary() {
+      const ul = document.getElementById('libList');
+      // A folder that has gone (deleted, moved out of reach, or no longer
+      // shared with this login) gives way to the nearest one above it still here.
+      if (!libFoldersOn) libAt = null;
+      else if (libAt != null && !libFolder(libAt)) {
+        const still = libTrail.slice().reverse().find(id => libFolder(id));
+        libAt = still == null ? null : still;
+        // A refusal already on the line (an upload into that folder, say)
+        // stays in front of this, still red: the person must not be left
+        // thinking it went through.
+        const lineEl = document.getElementById('libLine');
+        const kept = lineEl.classList.contains('err') && lineEl.textContent ? lineEl.textContent + ' ' : '';
+        libLine(kept + 'The folder you had open is no longer in your library.', Boolean(kept));
+        if (!libFocus) libFocus = 'here';
+      }
+      libTrail = trailTo(libAt).map(f => Number(f.id));
+      ul.textContent = '';
+      drawCrumbs();
+      const folders = libFoldersOn ? (libTree.kids.get(libAt) || []) : [];
+      const docs = libFoldersOn ? libDocs.filter(d => folderOfDoc(d) === libAt) : libDocs;
+      folders.forEach(f => ul.appendChild(folderRow(f)));
+      docs.forEach(d => ul.appendChild(docRow(d)));
+      if (libNote && !libNote.shown) libLine(libNote.text, true);
+      libNote = null;
+      const empty = document.getElementById('libEmpty');
+      const none = folders.length === 0 && docs.length === 0;
+      // A listing cut off at its cap leaves the older files out. That is said
+      // above the list, and a place with none listed is never called empty:
+      // older files may be there.
+      const newest = 'Only the newest ' + libDocs.length.toLocaleString('en-US') + ' files in the library are listed';
+      empty.textContent = libCut ? newest + (none ? ', and none of them is here. Older ones may be.' : '. Older ones are not shown.')
+        : libAt != null ? 'Nothing in this folder yet.' : LIB_EMPTY_TOP;
+      empty.hidden = !(libRead === 'ok' && (none || libCut));
       const failed = document.getElementById('libFailed');
       const showFail = libRead === 'failed' || libRead === 'none';
       failed.hidden = !showFail;
@@ -628,27 +1488,76 @@
       failed.classList.toggle('err', libRead === 'failed');
       document.getElementById('libRetry').hidden = libRead !== 'failed';
       drawUpload();
+      mapDocuments();
+      if (libFocus) {
+        const k = libFocus;
+        libFocus = null;
+        const row = Array.prototype.find.call(ul.children, li => li.dataset.key === k);
+        // Nothing left to put it on (the top has no "here", the last row
+        // went): the drawer's close button, never the page behind it.
+        const el = (k === 'here' ? document.querySelector('#libCrumbs:not([hidden]) .lib-here')
+          : row && (row.querySelector('.lib-main') || row.querySelector('button'))) || document.getElementById('closeLibrary');
+        if (el && document.body.classList.contains('library')) el.focus();
+      }
     }
 
     function loadLibrary() {
       const M = window.Mathis;
       if (!M || !M.library) return Promise.resolve();
+      const asked = ++libAsked;
       return M.library.list().then(j => {
+        if (asked !== libAsked) return;
         if (!j || !Array.isArray(j.documents)) throw new Error('The library list did not come back.');
         libDocs = j.documents;
         libTargets = Array.isArray(j.targets) ? j.targets : [];
+        // The folder controls only from a server that lists folders, under a
+        // widget that can file into them; otherwise the one flat list, as
+        // before folders. The tree itself is read whenever the server sends
+        // one: under an older widget the list stays flat, but who can read
+        // each file, and what it may be re-filed as, still follow its folder.
+        libTree = Array.isArray(j.folders) ? buildTree(j.folders) : null;
+        libFoldersOn = Boolean(libTree) && widgetFolders(M);
+        libCut = j.truncated === true;
+        // A document picked on the map: its folder as this read has it (it
+        // may have been moved since the list the map was drawn from).
+        if (libShow != null) {
+          const d = libFoldersOn ? libDocs.find(x => x && Number(x.id) === libShow) : null;
+          if (d) libAt = folderOfDoc(d);
+          libShow = null;
+        }
+        const lf = j.limits && j.limits.folders;
+        libLimits = {
+          maxDepth: Number(lf && lf.maxDepth) > 0 ? Number(lf.maxDepth) : 8,
+          nameMax: Number(lf && lf.nameMax) > 0 ? Number(lf.nameMax) : 120,
+        };
         libRead = 'ok';
         libError = '';
         drawLibrary();
       }).catch(err => {
+        if (asked !== libAsked) return;
         // 403 is the endpoint saying this login has no library: its own
         // sentence, and no upload. Anything else is a failed read — never
         // shown as an empty library.
-        if (err && err.status === 403) { libRead = 'none'; libDocs = []; libTargets = []; }
+        if (err && err.status === 403) { libRead = 'none'; libDocs = []; libTargets = []; libFoldersOn = false; libTree = null; libCut = false; }
         else libRead = 'failed';
+        libShow = null;
         libError = (err && err.message) || '';
         drawLibrary();
       });
+    }
+
+    // A document picked elsewhere (the map's Documents card): the drawer opens
+    // on the folder that holds it, the focus on its row. Drawn at once from
+    // the list the map was drawn from; the read that opening starts follows
+    // the document if it has moved since (libShow), and puts the focus on it.
+    function showDocument(id) {
+      const n = Number(id);
+      const d = libDocs.find(x => x && Number(x.id) === n);
+      if (libFoldersOn && d) { libAt = folderOfDoc(d); libNote = null; closeNewFolder(); }
+      libShow = Number.isFinite(n) ? n : null;
+      setLibrary(true);
+      drawLibrary();
+      libFocus = 'd:' + n;
     }
 
     function setLibrary(open) {
@@ -665,6 +1574,10 @@
       const M = window.Mathis;
       const f = filingOf(document.getElementById('libTarget'), document.getElementById('libLevel'));
       if (!f) { libLine('Choose who can read it first.', true); return; }
+      // Into the folder open now (the widget sends it as folderId); at the
+      // top, nothing is sent and the file goes where every upload always went.
+      const here = hereFolder();
+      if (here) f.folderId = Number(here.id);
       const pick = document.getElementById('libPick');
       pick.disabled = true;
       M.library.upload(file, f, t => libLine(t, false)).then(doc => {
@@ -678,7 +1591,11 @@
         const kept = Boolean(doc && doc.downloadable === true) && !/original is kept/i.test(st.text);
         libLine(st.text + (kept ? ' The original is kept in the library.' : ''), true);
       }, err => {
-        libLine((err && err.message) || 'The upload did not finish.', true);
+        // Refused because the folder open has gone (deleted, or no longer
+        // shared with this login): nothing was kept, and the line says so,
+        // since the read that follows moves the drawer out of that folder.
+        const why = (err && err.message) || 'The upload did not finish.';
+        libLine(here && err && err.status === 404 ? '“' + file.name + '” was not uploaded. ' + why : why, true);
       }).then(() => { pick.disabled = false; return loadLibrary(); });
     }
 
@@ -724,6 +1641,7 @@
       // After every answer. The open conversation deleted while that answer
       // was arriving gives way to a fresh one now that the panel is free.
       M.onTurn = () => {
+        toMap(m => m.done());
         if (freshAfterTurn && !M.busy()) {
           freshAfterTurn = false;
           M.newThread();
@@ -760,9 +1678,25 @@
         });
         document.getElementById('libTarget').onchange = () => {
           const t = targetOf(document.getElementById('libTarget'));
-          fillLevels(document.getElementById('libLevel'), t, document.getElementById('libLevel').value);
+          fillLevels(document.getElementById('libLevel'), t, document.getElementById('libLevel').value, hereLimit());
           document.getElementById('libLevelRow').hidden = !t || t.visibility === 'private';
         };
+        // A new folder, in the folder open now, filed with the choice above.
+        const newBtn = document.getElementById('libNewFolder');
+        newBtn.onclick = () => { if (document.getElementById('libNewF').hidden) openNewFolder(); else closeNewFolder(); };
+        document.getElementById('libNewSave').onclick = createFolder;
+        document.getElementById('libNewCancel').onclick = () => { closeNewFolder(); newBtn.focus(); };
+        document.getElementById('libNewName').addEventListener('keydown', e => {
+          if (e.key === 'Enter') { e.preventDefault(); createFolder(); }
+        });
+        // Escape closes an open New folder form before the drawer — from its
+        // name field, and from the who-can-read pickers above it that it uses.
+        document.getElementById('libUp').addEventListener('keydown', e => {
+          if (e.key !== 'Escape' || document.getElementById('libNewF').hidden) return;
+          e.stopPropagation();
+          closeNewFolder();
+          newBtn.focus();
+        });
         // A file the paperclip uploaded shows up here without a reload.
         M.onLibrary = () => { if (document.body.classList.contains('library')) loadLibrary(); };
       }
@@ -773,6 +1707,8 @@
         if (catalog && catalog.fieldOnly) document.getElementById('openLibrary').hidden = true;
         M.suggest(startsFor(catalog), catalog && catalog.fieldOnly
           ? 'Your login covers your own entries, so that is what I answer about here.' : '');
+        mapWidget = M;
+        try { startMap(M); } catch (err) { setTimeout(() => { throw err; }); }
       });
 
       // A reload carries on the conversation the panel remembers, shown as

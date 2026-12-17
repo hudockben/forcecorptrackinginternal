@@ -105,12 +105,16 @@ const BOARD = [
   { division: 'paving', message: 'Plant opens at 6', author_user: 'pboss', author_name: '', completed: true, posted: '2026-12-11' },
 ];
 
+// doc_id is the vault document's id as the read selects it (d.id AS doc_id).
 const DOCS = [
-  { division: 'turf', project_id: 'p1', filename: 'contract.pdf', content_type: 'application/pdf', size_bytes: 2097152, uploaded_by: 'jsmith', uploaded: '2026-11-02', folders: 'Contract', on_po: false },
-  { division: 'turf', project_id: 'p1', filename: 'photo1.jpg', content_type: 'image/jpeg', size_bytes: 1048576, uploaded_by: 'jsmith', uploaded: '2026-11-03', folders: 'Photos', on_po: false },
-  { division: 'turf', project_id: null, filename: 'receipt.jpg', content_type: 'image/jpeg', size_bytes: 524288, uploaded_by: 'buyer', uploaded: '2026-11-04', folders: 'Shop Supplies', on_po: true },
-  { division: 'turf', project_id: 'gone', filename: 'old.pdf', content_type: 'application/pdf', size_bytes: 1000, uploaded_by: 'jsmith', uploaded: '2025-02-01', folders: null, on_po: false },
-  { division: 'paving', project_id: 'p9', filename: 'permit.pdf', content_type: 'application/pdf', size_bytes: 3000, uploaded_by: 'pjones', uploaded: '2026-11-05', folders: 'Permits & Insurance', on_po: false },
+  { doc_id: '0b1c2d3e-0000-4000-8000-000000000001', division: 'turf', project_id: 'p1', filename: 'contract.pdf', content_type: 'application/pdf', size_bytes: 2097152, uploaded_by: 'jsmith', uploaded: '2026-11-02', folders: 'Contract', on_po: false },
+  { doc_id: '0b1c2d3e-0000-4000-8000-000000000002', division: 'turf', project_id: 'p1', filename: 'photo1.jpg', content_type: 'image/jpeg', size_bytes: 1048576, uploaded_by: 'jsmith', uploaded: '2026-11-03', folders: 'Photos', on_po: false },
+  { doc_id: '0b1c2d3e-0000-4000-8000-000000000003', division: 'turf', project_id: null, filename: 'receipt.jpg', content_type: 'image/jpeg', size_bytes: 524288, uploaded_by: 'buyer', uploaded: '2026-11-04', folders: 'Shop Supplies', on_po: true },
+  { doc_id: '0b1c2d3e-0000-4000-8000-000000000004', division: 'turf', project_id: 'gone', filename: 'old.pdf', content_type: 'application/pdf', size_bytes: 1000, uploaded_by: 'jsmith', uploaded: '2025-02-01', folders: null, on_po: false },
+  { doc_id: '0b1c2d3e-0000-4000-8000-000000000005', division: 'paving', project_id: 'p9', filename: 'permit.pdf', content_type: 'application/pdf', size_bytes: 3000, uploaded_by: 'pjones', uploaded: '2026-11-05', folders: 'Permits & Insurance', on_po: false },
+  // In the trash: the stub hands it back only to a read that does not leave
+  // deleted files out, as the database would.
+  { doc_id: '0b1c2d3e-0000-4000-8000-000000000006', division: 'turf', project_id: 'p1', filename: 'contract-old.pdf', content_type: 'application/pdf', size_bytes: 1000, uploaded_by: 'jsmith', uploaded: '2026-10-01', folders: 'Contract', on_po: false, deleted_at: '2026-12-01T00:00:00Z' },
 ];
 
 const PROC = [
@@ -233,7 +237,7 @@ function answer(kind, text, params) {
     case 'contacts': return inDivs(CONTACTS, params[1]);
     case 'deadlines': return inDivs(DEADLINES, params[1]);
     case 'board': return inDivs(BOARD, params[1]);
-    case 'documents': return inDivs(DOCS, params[1]);
+    case 'documents': return inDivs(DOCS, params[1]).filter(r => !r.deleted_at || !/deleted_at IS NULL/.test(text));
     case 'procurement': return inDivs(PROC, params[1]);
     case 'labor_index': {
       const bare = String(params[0]).slice(CO.length + 1);
@@ -750,6 +754,104 @@ console.log('\nDocuments');
 {
   const r = await run(who({ turf: 'level1' }), { dataset: 'documents' }, ['documents']);
   assert('a failed document read is an error, never "no documents"', !!r.error && /could not be read/.test(r.error), r.error);
+}
+{
+  // REGRESSION (verifier, data-vault lane): the file list once told the
+  // model that what a contract SAYS "cannot be answered from this" in the
+  // same turn as read_job_document was offered to read it — so the model
+  // could refuse instead of reading. The limit now points at that tool, and
+  // says contents cannot be read only where it is not offered.
+  const r = await run(who({ turf: 'level1' }), { dataset: 'documents', columns: ['job', 'filename'] });
+  const lim = ((r.digest && r.digest.limits) || []).join(' | ');
+  assert('REGRESSION: the file list never says a file\'s contents "cannot be answered" outright',
+    !!r.digest && !/cannot be answered from this/i.test(lim), lim.slice(0, 300));
+  assert('  it sends a "what does it say" question to read_job_document, by each row\'s document_id',
+    /read_job_document/.test(lim) && /document_id/.test(lim) && /never says what a file contains/.test(lim), lim.slice(0, 300));
+  assert('  and says contents cannot be read here only where that tool is not offered',
+    /where it is not, say the file's contents cannot be read here/.test(lim), lim.slice(0, 300));
+}
+
+// ── Document links ────────────────────────────────────────────────────────
+// "provide the contract files": the files themselves, each opening from its
+// name — the browser gets the vault document's division and id beside the
+// row, never as a column, and opens it through /api/document-download.
+console.log('\nDocument links');
+const idOf = name => (DOCS.find(d => d.filename === name) || {}).doc_id;
+{
+  const r = await run(who({ turf: 'sales' }), { dataset: 'documents',
+    filters: [{ field: 'job', op: 'eq', value: 'Atwood' }, { field: 'folders', op: 'contains', value: 'contract' }], columns: ['filename', 'folders'] });
+  const d = r.digest || {};
+  assert('REGRESSION: a plain list of files carries a link per row, on the file-name column',
+    Array.isArray(d.links) && d.links.length === (d.rows || []).length && d.linkColumn === 'filename', r.error || JSON.stringify({ links: d.links, linkColumn: d.linkColumn }));
+  assert('  each link is the vault document\'s own division and id',
+    JSON.stringify(d.links) === JSON.stringify([{ kind: 'vault', division: 'turf', id: idOf('contract.pdf') }]), JSON.stringify(d.links));
+  assert('  the rows are just the contract file asked for, in the columns asked for',
+    JSON.stringify(d.rows) === JSON.stringify([{ filename: 'contract.pdf', folders: 'Contract' }]), JSON.stringify(d.rows));
+  assert('  the id is never a column or a row value',
+    !(d.columns || []).some(c => /id/.test(c.key)) && !JSON.stringify(d.rows).includes('0b1c2d3e'), JSON.stringify(d.columns));
+  assert('  and a deleted file (in the trash) is neither listed nor linked',
+    !JSON.stringify(d).includes('contract-old.pdf') && !JSON.stringify(d).includes(idOf('contract-old.pdf')), JSON.stringify(d.rows));
+}
+{
+  const r = await run(who({ turf: 'level1', paving: 'level1' }), { dataset: 'documents', columns: ['job', 'filename'], sort: { by: 'filename', dir: 'asc' }, limit: 3 });
+  const d = r.digest || {};
+  const aligned = (d.rows || []).every((row, i) => d.links[i] && d.links[i].id === idOf(row.filename)
+    && d.links[i].division === DOCS.find(x => x.filename === row.filename).division);
+  assert('links stay parallel to the rows through a sort and a limit, each with its own division',
+    (d.rows || []).length === 3 && aligned, JSON.stringify({ rows: d.rows, links: d.links }));
+  const all = await run(who({ turf: 'level1', paving: 'level1' }), { dataset: 'documents', columns: ['job', 'filename'] });
+  const permit = (all.digest.rows || []).findIndex(x => x.filename === 'permit.pdf');
+  assert('  a file of another division the login holds links to that division',
+    permit >= 0 && all.digest.links[permit].division === 'paving', JSON.stringify(all.digest.links));
+  assert('  and every listed file (General area, off-list job) has its link',
+    all.digest.links.length === all.digest.rows.length && all.digest.links.every(Boolean), JSON.stringify(all.digest.links));
+}
+{
+  const g = await run(who({ turf: 'level1' }), { dataset: 'documents', group_by: ['job'], metrics: [{ fn: 'count' }] });
+  assert('a grouped result carries no links', !!g.digest && !('links' in g.digest) && !('linkColumn' in g.digest), JSON.stringify(g.digest && Object.keys(g.digest)));
+  const m = await run(who({ turf: 'level1' }), { dataset: 'documents', metrics: [{ fn: 'count' }] });
+  assert('  nor does a total with no grouping', !!m.digest && !('links' in m.digest), JSON.stringify(m.digest && Object.keys(m.digest)));
+  const n = await run(who({ turf: 'level1' }), { dataset: 'documents', columns: ['job', 'uploaded'] });
+  assert('  nor a list that does not show the file name', !!n.digest && !('links' in n.digest), JSON.stringify(n.digest && Object.keys(n.digest)));
+  const f = await run(who({ turf: 'level1' }), { dataset: 'documents', filters: [{ field: 'doc_id', op: 'eq', value: idOf('contract.pdf') }] });
+  assert('  and the id cannot be filtered, sorted or shown: it is not a field', !!f.error && /is not a field of documents/.test(f.error), f.error);
+  const t = engine.describeFor(registry, who({ turf: 'level3' })).find(x => x.key === 'documents');
+  assert('  nor is it in the catalogue the model is told', t && !t.fields.some(x => /id\b/.test(x)), JSON.stringify(t && t.fields));
+}
+{
+  // The engine checks every link it is handed: a known kind, the row's own
+  // division, an id of plain characters. Anything else is no link.
+  const bad = {
+    key: 'files', label: 'Files', about: 'test files', divisions: ['turf', 'paving'], minTier: 'basic', tabs: ['docs'],
+    fields: { division: { type: 'text' }, filename: { type: 'text' } },
+    link: { column: 'filename', of: r => r.link },
+    async load() {
+      return [
+        { division: 'turf', filename: 'a.pdf', link: { kind: 'vault', division: 'turf', id: 'ok-1' } },
+        { division: 'turf', filename: 'b.pdf', link: { kind: 'vault', division: 'paving', id: 'ok-2' } },
+        { division: 'turf', filename: 'c.pdf', link: { kind: 'vault', division: 'turf', id: 'x"><script>' } },
+        { division: 'turf', filename: 'd.pdf', link: { kind: 'url', division: 'turf', id: 'ok-4' } },
+        { division: 'turf', filename: 'e.pdf', link: null },
+      ];
+    },
+  };
+  const reg = new Map([['files', engine.checkDataset(bad)]]);
+  const out = await engine.runQuery({ sql: makeSql(), companyCode: CO, authz: who({ turf: 'level1' }) }, reg, { dataset: 'files', columns: ['filename'], sort: { by: 'filename', dir: 'asc' } });
+  assert('a link to another division, an odd id or an unknown kind is dropped, the row kept',
+    out.digest && JSON.stringify(out.digest.links) === JSON.stringify([{ kind: 'vault', division: 'turf', id: 'ok-1' }, null, null, null, null])
+      && out.digest.rows.length === 5, JSON.stringify(out.digest && out.digest.links));
+  let threw = null;
+  try { engine.checkDataset(Object.assign({}, bad, { link: { column: 'nope', of: () => null } })); } catch (e) { threw = e.message; }
+  assert('  and registration refuses a link on a column that is not a text field', /link must be/.test(threw || ''), threw);
+}
+{
+  // The job is matched by name, and a mistyped one is said, not guessed.
+  const r = await run(who({ turf: 'level1' }), { dataset: 'documents', filters: [{ field: 'job', op: 'eq', value: 'atwod' }], columns: ['filename'] });
+  assert('a mistyped job on the file list is an error naming the job it may mean',
+    !!r.error && /^No job matches "atwod"\. The closest job names this user can read: "Atwood"\./.test(r.error), r.error || JSON.stringify(r.digest && r.digest.rows));
+  const p = await run(who({ turf: 'level1' }), { dataset: 'documents', filters: [{ field: 'job', op: 'eq', value: 'route 2' }], columns: ['filename'] });
+  assert('  and a job of a division it does not hold is never offered (Route 22 is Paving\'s)',
+    !!p.digest && p.digest.rows.length === 0 && !/Route 22/.test(JSON.stringify(p)), p.error || JSON.stringify(p.digest && p.digest.rows));
 }
 
 // ── Procurement ───────────────────────────────────────────────────────────

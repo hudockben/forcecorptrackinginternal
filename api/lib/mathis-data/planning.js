@@ -184,7 +184,7 @@ const scheduleTasks = {
   dateField: 'start_date',
   fields: {
     division:     { type: 'text', need: 'sales', label: 'Division' },
-    job:          { type: 'text', need: 'sales', label: 'Job' },
+    job:          { type: 'text', need: 'sales', label: 'Job', jobName: true },
     job_number:   { type: 'text', need: 'sales', label: 'Job #' },
     job_status:   { type: 'text', need: 'sales', label: 'Job status' },
     section:      { type: 'text', need: 'sales', label: 'Section' },
@@ -226,7 +226,9 @@ const scheduleTasks = {
       if (!prefix) continue;
       for (const p of lists.get(d) || []) want.push({ d, p, key: `${prefix}${p.id}` });
     }
-    if (!want.length) return { rows: [], unreadable };
+    // Every listed job, for the engine's job-name check.
+    const jobNames = jobsData.listedNames(lists);
+    if (!want.length) return { rows: [], unreadable, jobNames };
 
     // One read for every job's schedule. A failure throws: the engine says the
     // schedules could not be read, never that there are none.
@@ -251,7 +253,7 @@ const scheduleTasks = {
         unreadable.push(`${divisionLabel(d)} — ${ctx.safeText(report.projName(p))}`);
       }
     }
-    return { rows, unreadable };
+    return { rows, unreadable, jobNames };
   },
 };
 
@@ -287,7 +289,7 @@ const schedulerAssignments = {
     operator:      { type: 'text', label: 'Operator' },
     division:      { type: 'text', label: 'Division of the work' },
     home_division: { type: 'text', label: 'Other work belongs to' },
-    job:           { type: 'text', label: 'Job' },
+    job:           { type: 'text', label: 'Job', jobName: true },
     cost_code:     { type: 'text', label: 'Cost code' },
     half_day:      { type: 'bool', label: 'Half day' },
     source:        { type: 'text', label: 'Booked on' },

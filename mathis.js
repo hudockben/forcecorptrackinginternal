@@ -126,8 +126,15 @@
 
   /* What the answer on screen was built from. Collected as the digests arrive
    * so the inspector and the feedback both describe THIS answer rather than
-   * whatever happened to be last. Reset at the start of each question. */
-  var turn = { asked: '', answer: '', digests: [] };
+   * whatever happened to be last. Reset at the start of each question.
+   *
+   * digests are the figures drawn: the answer's own rows. lookups are what
+   * Mathis read only to work the answer out (a tool called with show:
+   * 'check' — every job, to find the few over budget): kept here for what
+   * lists what was read (the inspector, the feedback), never drawn.
+   * answerEl and figsEl are where this answer's words and figures sit, so
+   * the figures go under the words however the two arrive. */
+  var turn = { asked: '', answer: '', digests: [], lookups: [], answerEl: null, figsEl: null };
 
   /* The thread id, kept per division for the life of the tab. A reload should
    * carry on the conversation rather than silently start a new one — the
@@ -209,6 +216,26 @@
     '.mathis-sec>summary::-webkit-details-marker{display:none}',
     '.mathis-sec>summary:before{content:"\\25B8 ";color:var(--muted,#8b8b9a)}',
     '.mathis-sec[open]>summary:before{content:"\\25BE "}',
+    // An answer's figures, together, under the words of the answer.
+    '.mathis-figs{display:flex;flex-direction:column;gap:12px}',
+    // What explains a table rather than answering anything: folded away,
+    // one click from the table it is about.
+    '.mathis-about{margin-top:6px}',
+    '.mathis-about>summary{cursor:pointer;font-size:11px;color:var(--muted,#8b8b9a);list-style:none;padding:1px 0;width:max-content;max-width:100%}',
+    '.mathis-about>summary::-webkit-details-marker{display:none}',
+    '.mathis-about>summary:before{content:"\\25B8";display:inline-block;margin-right:5px}',
+    '.mathis-about[open]>summary:before{content:"\\25BE"}',
+    '.mathis-about>summary:hover,.mathis-about>summary:focus-visible{color:var(--text,#e0e0e0)}',
+    // A file name that opens the file.
+    '.mathis-link{background:none;border:none;padding:0;margin:0;font:inherit;text-align:left;color:var(--blue,#60a5fa);',
+    'text-decoration:underline;text-underline-offset:2px;cursor:pointer;overflow-wrap:anywhere}',
+    '.mathis-link:hover{color:var(--text,#e0e0e0)}',
+    '.mathis-link:focus-visible{outline:2px solid var(--blue,#60a5fa);outline-offset:2px;border-radius:2px}',
+    '.mathis-link[aria-busy=true]{opacity:.6;cursor:progress}',
+    '.mathis-open-msg{margin-top:6px;font-size:11.5px;color:var(--muted,#8b8b9a);overflow-wrap:anywhere}',
+    '.mathis-open-msg[hidden]{display:none}',
+    '.mathis-open-msg.err{color:var(--red,#ef4444)}',
+    '.mathis-open-msg a{color:var(--blue,#60a5fa)}',
     '.mathis-foot{flex:0 0 auto;border-top:1px solid var(--border,#2a2a35);padding:9px;display:flex;gap:7px;align-items:flex-end}',
     '#mathis-input{flex:1;resize:none;min-height:36px;max-height:110px;padding:8px 9px;border-radius:8px;',
     'border:1px solid var(--border,#2a2a35);background:var(--bg,#0a0a0f);color:var(--text,#e0e0e0);font:13px/1.4 system-ui,-apple-system,sans-serif}',
@@ -234,6 +261,7 @@
     'height:100%;max-height:none;display:flex;box-shadow:none;border:none;border-radius:0;background:transparent;font-size:14.5px}',
     '.mathis-embed .mathis-head{display:none}',
     '.mathis-embed .mathis-log{padding:28px max(20px,calc((100% - 760px)/2)) 12px;gap:22px}',
+    '.mathis-embed .mathis-figs{gap:22px}',
     '.mathis-embed .mathis-msg.it{line-height:1.62}',
     '.mathis-embed .mathis-msg.me{max-width:78%;background:var(--surface2,#1a1a26);color:var(--text,#e0e0e0);',
     'padding:9px 14px;border-radius:14px}',
@@ -258,6 +286,26 @@
     '.mathis-sug:last-child{border-bottom:1px solid var(--border,#2a2a35)}',
     '.mathis-sug:hover,.mathis-sug:focus-visible{color:var(--text,#e0e0e0);outline:none}',
     '@media(prefers-reduced-motion:reduce){.mathis-embed .mathis-acts{transition:none}}',
+    // What the next question is about, right by the prompt because it travels
+    // with what is typed there. One line that never wraps (it scrolls), and
+    // its height is held from the start so nothing jumps when it changes.
+    '.mathis-focus{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;min-height:32px;padding:0 max(20px,calc((100% - 760px)/2)) 2px;',
+    'font-size:12px;color:var(--muted,#8b8b9a);white-space:nowrap;overflow-x:auto;scrollbar-width:none}',
+    '.mathis-focus::-webkit-scrollbar{display:none}',
+    '.mathis-focus[hidden]{display:none}',
+    '.mathis-focus .lbl,.mathis-focus .hint{flex:0 0 auto}',
+    '.mathis-focus .hint{color:#6f6f80}',
+    '.mathis-chip{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;min-height:26px;padding:0 1px 0 9px;border-radius:999px;',
+    'background:var(--surface2,#1a1a26);border:1px solid var(--border,#2a2a35);color:var(--text,#e0e0e0)}',
+    '.mathis-chip.all{padding:0 10px}',
+    '.mathis-chip i{width:7px;height:7px;border-radius:50%;flex:0 0 auto}',
+    '.mathis-chip button{min-width:24px;min-height:24px;background:none;border:none;color:var(--muted,#8b8b9a);font:15px/1 system-ui;cursor:pointer;padding:0;border-radius:999px}',
+    '.mathis-chip button:hover,.mathis-chip button:focus-visible{color:var(--text,#e0e0e0);background:rgba(255,255,255,.08);outline:2px solid transparent}',
+    '.mathis-scope{flex:0 0 auto;min-height:26px;padding:0 8px;background:none;border:1px solid transparent;border-radius:8px;color:var(--muted,#8b8b9a);',
+    'font:12px system-ui,-apple-system,sans-serif;text-decoration:underline;text-underline-offset:3px;cursor:pointer}',
+    '.mathis-scope:hover,.mathis-scope:focus-visible{color:var(--text,#e0e0e0);background:rgba(255,255,255,.05);outline:2px solid transparent}',
+    '@media(pointer:coarse){.mathis-chip button{min-width:32px;min-height:32px}.mathis-scope{min-height:32px}}',
+    '@media(forced-colors:active){.mathis-chip button:focus-visible,.mathis-scope:focus-visible{outline:2px solid CanvasText}}',
     // A query result: a caption, the table, and what it does not include.
     '.mathis-q-cap{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12px}',
     '.mathis-q-cap b{font-weight:600}',
@@ -320,7 +368,8 @@
     // overlays — the nudge came out as an empty card over the report's rows.
     // The module page IS the panel, so there it prints.
     '@media print{#mathis-launch,#mathis-nudge,#mathis-panel:not(.mathis-embed){display:none!important}',
-    '.mathis-embed .mathis-foot,.mathis-embed .mathis-acts{display:none}}'
+    // Nor the controls by the prompt: the scope row ("Asking about … Change").
+    '.mathis-embed .mathis-foot,.mathis-embed .mathis-acts,.mathis-embed .mathis-focus{display:none}}'
   ].join('');
 
   var log, input, sendBtn, panel, whereEl, attachEl, clipBtn, fileIn;
@@ -342,6 +391,10 @@
   var attachState = { items: [], uploading: false, line: '', lineErr: false };
   /* The ids going with the question being asked (both of its tries). */
   var turnAttach = [];
+  /* What that question is about (focusBody(), both of its tries): read once
+   * when it is sent, so a choice made on the map while it is being answered
+   * changes the NEXT question, never the second try of this one. */
+  var turnFocus;
   /* The largest file the library takes. Its own figure (limits.maxBytes, from
    * the probe) wins; this mirrors MAX_BYTES in api/lib/mathis-library.js for
    * a file chosen before the probe has answered. The server checks again. */
@@ -474,6 +527,9 @@
       if (opts.division) start.division = opts.division;
       if (opts.minLevel) start.minLevel = opts.minLevel;
       if (opts.title) start.title = opts.title;
+      // Into a folder (m6). Left out, the file goes to the top of the
+      // library, as every upload did before folders.
+      if (opts.folderId != null && opts.folderId !== '') start.folderId = Number(opts.folderId);
       return libFetch('POST', '', start);
     }).then(function (st) {
       var id = st && st.id;
@@ -689,6 +745,7 @@
       '<button class="mathis-x" type="button" aria-label="Close">&times;</button></div>' +
       '<div class="mathis-log" id="mathis-log"></div>' +
       '<div class="mathis-attach" id="mathis-attach" hidden></div>' +
+      (host ? '<div class="mathis-focus" id="mathis-focus" role="group" aria-label="What your next question is about" hidden></div>' : '') +
       '<div class="mathis-foot">' +
       // A file chosen here goes to the library — private to this login — and
       // then with the next question. Not on a page about the person's own
@@ -769,6 +826,34 @@
         refile: function (id, patch) {
           return libFetch('PATCH', '?id=' + encodeURIComponent(id), patch || {}).then(function (j) { return j.document; });
         },
+        /* Folders (m6). The page shows its folder controls only where these
+         * are here: an older cached copy of this file has none, and would
+         * send every upload to the top of the library whatever folder the
+         * page had open. A document's move is its folderId (null = the top). */
+        move: function (id, folderId) {
+          return libFetch('PATCH', '?id=' + encodeURIComponent(id),
+            { folderId: folderId == null ? null : Number(folderId) }).then(function (j) { return j.document; });
+        },
+        folderCreate: function (fields) {
+          var f = fields || {};
+          var body = { action: 'folder_create', name: f.name, parentId: f.parentId == null ? null : Number(f.parentId),
+                       visibility: f.visibility };
+          if (f.division) body.division = f.division;
+          if (f.minLevel) body.minLevel = f.minLevel;
+          return libFetch('POST', '', body).then(function (j) { return j.folder; });
+        },
+        /* { name?, visibility?, division?, minLevel?, parentId? }: parentId
+         * present is a move (null = to the top). */
+        folderUpdate: function (id, patch) {
+          var body = {};
+          var p = patch || {};
+          for (var k in p) if (Object.prototype.hasOwnProperty.call(p, k)) body[k] = p[k];
+          body.action = 'folder_update';
+          body.id = Number(id);
+          if ('parentId' in body) body.parentId = body.parentId == null ? null : Number(body.parentId);
+          return libFetch('POST', '', body).then(function (j) { return j.folder; });
+        },
+        folderDelete: function (id) { return libFetch('POST', '', { action: 'folder_delete', id: Number(id) }); },
         /* Puts a document on the next question, as a chip. False when it
          * cannot go (no text, or three already). */
         attach: function (doc) {
@@ -805,6 +890,51 @@
         input.focus();
         return true;
       },
+      /* The module page's map, told what happens here: a chip's × by the
+       * prompt (onFocus), a question going out with what it is about (onAsk),
+       * an answer's figures arriving (onFigures), and "Change" by the prompt
+       * (onOpenScope). A page without a map leaves them null. */
+      onFocus: null,
+      onAsk: null,
+      onFigures: null,
+      onOpenScope: null,
+      /* What the next questions are about. Divisions are {key, name, short,
+       * color} from the page's catalogue; anything else is dropped. The first
+       * call also shows the row (the page has a map); null hides it again
+       * (a login with nothing to choose). o.hint === false: no first-visit
+       * hint ("pick a division"), for a login whose divisions none narrows.
+       * True when applied. Allowed mid-answer: it changes the NEXT request. */
+      setFocus: function (f, o) {
+        if (!state.embedded) return false;
+        if (f === null) { focus.divisions = []; focus.library = false; focus.shown = false; drawFocus(); return true; }
+        var seen = Object.create(null);
+        focus.divisions = (f && Array.isArray(f.divisions) ? f.divisions : []).filter(function (d) {
+          if (!d || typeof d.key !== 'string' || !/^[a-z_]{2,32}$/.test(d.key) || seen[d.key]) return false;
+          seen[d.key] = true;
+          return true;
+        }).slice(0, FOCUS_MAX).map(function (d) {
+          var name = String(d.name || d.key).slice(0, 60);
+          return { key: d.key, name: name, short: String(d.short || name).slice(0, 24), color: String(d.color || '') };
+        });
+        focus.library = Boolean(f && f.library);
+        var noHint = Boolean(o && o.hint === false);
+        if (!focus.shown) {
+          focus.shown = true;
+          focus.hint = !noHint && focusHintOnce();
+          if (!focus.onResize) {
+            focus.onResize = function () { clearTimeout(focus.t); focus.t = setTimeout(drawFocus, 150); };
+            window.addEventListener('resize', focus.onResize);
+          }
+        }
+        if (noHint) focus.hint = false;
+        if (focus.divisions.length || focus.library) {
+          focus.hint = false;
+          try { localStorage.setItem(HINT_KEY, 'done'); } catch (e) {}
+        }
+        drawFocus();
+        return true;
+      },
+      getFocus: function () { return focusCopy(); },
       /* The page deleted conversation `id`. It is never remembered again —
        * not even by an answer still arriving, whose done frame carries it —
        * and if it is the open one the panel lets go of it at once, even
@@ -1012,6 +1142,117 @@
               ' I answer from this division\'s own figures, at your access level, and say so when something is not tracked or not open to you.');
   }
 
+  /* What the next questions are about, chosen on the page's map: divisions
+   * (keys and names as the catalogue gave them) and the library. A selector
+   * sent with each question, never a permission — the server re-reads this
+   * login's levels and drops a division it does not hold. */
+  var FOCUS_MAX = 3;
+  var HINT_KEY = 'fct_mathis_scope_hint';
+  var focus = { divisions: [], library: false, shown: false, hint: false };
+  function focusBody() {
+    if (!state.embedded) return undefined;
+    var f = {};
+    if (focus.divisions.length) f.divisions = focus.divisions.map(function (d) { return d.key; });
+    if (focus.library) f.library = true;
+    return (f.divisions || f.library) ? f : undefined;
+  }
+  function focusCopy() {
+    return { divisions: focus.divisions.map(function (d) { return { key: d.key, name: d.name, short: d.short, color: d.color }; }), library: focus.library };
+  }
+  function drawFocus() {
+    var row = panel && panel.querySelector('#mathis-focus');
+    if (!row) return;
+    // The row is drawn afresh, which would drop the keyboard focus of
+    // whoever is on one of its buttons (a resize redraws it; so does a choice
+    // made in the map's sheet, opened from Change). Change is kept as one
+    // element, and the focus is put back on the same button once drawn.
+    var had = document.activeElement && row.contains(document.activeElement) ? document.activeElement : null;
+    var hadKey = had ? (had === focus.change ? 'change' : had.getAttribute('data-k')) : null;
+    row.textContent = '';
+    row.hidden = !focus.shown;
+    var narrow = window.innerWidth < 600;
+    var items = focus.divisions.slice();
+    if (focus.library) items.unshift({ key: '', name: 'Documents', short: 'Docs', color: '#f3dfb8', library: true });
+    var names = items.map(function (d) { return d.name; }).join(', ');
+    var n = focus.divisions.length;
+    input.placeholder = !items.length
+      ? (isWholeCompany() ? 'Ask anything — jobs, production, crews, equipment…' : 'Ask about this division…')
+      : (!narrow && names.length <= 44) || items.length === 1 ? 'Ask about ' + (narrow ? items[0].short : names) + '…'
+      : n >= 2 ? 'Ask about these ' + n + ' divisions' + (focus.library ? ' and your documents' : '') + '…'
+      : 'Ask about ' + items.map(function (d) { return d.short; }).join(', ') + '…';
+    if (!focus.shown) { if (hadKey && input) input.focus(); return; }
+    // On a phone with chips the row's own label gives way, so Change stays
+    // in view; the group keeps its name for a screen reader.
+    if (!(narrow && items.length)) {
+      var lbl = document.createElement('span');
+      lbl.className = 'lbl';
+      lbl.textContent = 'Asking about';
+      row.appendChild(lbl);
+    }
+    if (!items.length) {
+      var all = document.createElement('span');
+      all.className = 'mathis-chip all';
+      all.textContent = 'Everything';
+      row.appendChild(all);
+    }
+    items.forEach(function (d) {
+      var chip = document.createElement('span');
+      chip.className = 'mathis-chip';
+      var dot = document.createElement('i');
+      if (/^#[0-9a-f]{6}$/i.test(d.color || '')) dot.style.background = d.color;
+      chip.appendChild(dot);
+      chip.appendChild(document.createTextNode(narrow ? d.short : d.name));     // a name: text, never markup
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.setAttribute('data-k', d.library ? ':library' : d.key);
+      x.textContent = '\u00d7';
+      x.setAttribute('aria-label', d.library ? 'Stop searching your documents first' : 'Stop asking only about ' + d.name);
+      x.onclick = function () {
+        if (d.library) focus.library = false;
+        else focus.divisions = focus.divisions.filter(function (o) { return o.key !== d.key; });
+        drawFocus();
+        input.focus();
+        if (api && typeof api.onFocus === 'function') { try { api.onFocus(focusCopy()); } catch (e) {} }
+      };
+      chip.appendChild(x);
+      row.appendChild(chip);
+    });
+    if (api && typeof api.onOpenScope === 'function') {
+      var ch = focus.change;
+      if (!ch) {
+        ch = focus.change = document.createElement('button');
+        ch.type = 'button';
+        ch.className = 'mathis-scope';
+        ch.textContent = 'Change';
+        ch.setAttribute('aria-label', 'Change what your questions are about');
+        ch.onclick = function () { try { api.onOpenScope(); } catch (e) {} };
+      }
+      row.appendChild(ch);
+    }
+    // The first few visits, until a focus has ever been chosen: say what it is for.
+    if (focus.hint && !items.length) {
+      var hint = document.createElement('span');
+      hint.className = 'hint';
+      hint.textContent = narrow ? '· tap a neuron' : '· pick a division on the map to narrow your question';
+      row.appendChild(hint);
+    }
+    if (hadKey) {
+      var back = hadKey === 'change' ? focus.change : row.querySelector('[data-k="' + hadKey.replace(/[^a-z_:]/g, '') + '"]');
+      back = (back && row.contains(back)) ? back : (focus.change && row.contains(focus.change) ? focus.change : input);
+      if (back && back !== document.activeElement) { try { back.focus(); } catch (e) {} }
+    }
+  }
+  function focusHintOnce() {
+    try {
+      var v = localStorage.getItem(HINT_KEY);
+      if (v === 'done') return false;
+      var k = Number(v) || 0;
+      if (k >= 3) return false;
+      localStorage.setItem(HINT_KEY, String(k + 1));
+      return true;
+    } catch (e) { return false; }
+  }
+
   /* The module page's empty conversation. The starting questions are the
    * page's to choose (it knows what this login can read); each one is asked
    * through send(), exactly as if it had been typed. */
@@ -1053,6 +1294,45 @@
     log.appendChild(el);
     log.scrollTop = log.scrollHeight;
     return el;
+  }
+
+  /* ── Where an answer's parts go ──────────────────────────────────────
+   * The words of an answer first, its figures under them. A tool's figures
+   * usually arrive BEFORE the words (the model reads, then writes), so they
+   * are collected in one box per answer (figsEl) and the words, whenever
+   * they start, go in above that box. The JSON path, which has the words
+   * first, lands the same way. */
+  function figsHost() {
+    if (!turn.figsEl || turn.figsEl.parentNode !== log) {
+      turn.figsEl = document.createElement('div');
+      turn.figsEl.className = 'mathis-figs';
+      log.appendChild(turn.figsEl);
+    }
+    return turn.figsEl;
+  }
+  /* A rendered figure, into this answer's box. */
+  function place(el) {
+    figsHost().appendChild(el);
+    follow();
+  }
+  /* The element the answer's words are written into: above the figures if
+   * any have arrived, else at the foot of the conversation. */
+  function answerSlot() {
+    var el = document.createElement('div');
+    el.className = 'mathis-msg it';
+    if (turn.figsEl && turn.figsEl.parentNode === log) log.insertBefore(el, turn.figsEl);
+    else log.appendChild(el);
+    turn.answerEl = el;
+    return el;
+  }
+  /* Scrolls with the answer. With figures under the words, the foot of the
+   * conversation is the foot of a table, so the words being written are kept
+   * in view instead; the reader scrolls on to the figures. */
+  function follow() {
+    var a = turn.answerEl, f = turn.figsEl;
+    if (!a || a.parentNode !== log || !f || f.parentNode !== log) { log.scrollTop = log.scrollHeight; return; }
+    var lr = log.getBoundingClientRect(), ar = a.getBoundingClientRect();
+    if (ar.bottom > lr.bottom - 8 || ar.bottom < lr.top + 40) log.scrollTop += ar.bottom - lr.bottom + 24;
   }
 
   /* ── Rendering ────────────────────────────────────────────────────────
@@ -1137,14 +1417,26 @@
       '</summary>' + html + '</details>';
   }
 
-  function post(html, notes) {
+  /* What explains a table without answering anything — how a figure is
+   * worked out, what it leaves out by design, why a column is missing at
+   * this level — folded under "About these figures". What changes what a
+   * figure MEANS here and now (a read that failed, a dash, a total that is a
+   * floor) is not explanation and stays in view. */
+  function aboutHtml(notes) {
+    var list = (notes || []).filter(Boolean);
+    if (!list.length) return '';
+    return '<details class="mathis-about"><summary>About these figures</summary>' +
+      '<div class="mathis-note">' + esc(list.join(' ')) + '</div></details>';
+  }
+
+  /* notes stay in view; about is folded (aboutHtml). */
+  function post(html, notes, about) {
     if (!html) return;
     var el = document.createElement('div');
     el.className = 'mathis-msg it';
     el.innerHTML = html + (notes && notes.length
-      ? '<div class="mathis-note">' + esc(notes.join(' ')) + '</div>' : '');
-    log.appendChild(el);
-    log.scrollTop = log.scrollHeight;
+      ? '<div class="mathis-note">' + esc(notes.join(' ')) + '</div>' : '') + aboutHtml(about);
+    place(el);
   }
 
   /* The two things that make a bad answer fixable.
@@ -1160,14 +1452,20 @@
    * digests go with it, because that is what says whether the FIGURES were
    * wrong or the words describing them were. */
   function addActions() {
-    if (!turn.digests.length && !turn.answer) return;
+    if (!turn.digests.length && !turn.lookups.length && !turn.answer) return;
     var wrap = document.createElement('div');
     wrap.className = 'mathis-msg it';
 
     var acts = document.createElement('div');
     acts.className = 'mathis-acts';
 
-    if (turn.digests.length) {
+    // This answer's, kept with its buttons: a later question starts a new
+    // turn, and these still describe the one they sit under.
+    var snap = { asked: turn.asked, answer: turn.answer, digests: turn.digests.slice(), lookups: turn.lookups.slice() };
+
+    // Everything read lists here, what was only read to check included: the
+    // answer may rest on rows it does not show.
+    if (turn.digests.length || turn.lookups.length) {
       var showing = false, raw = null;
       var inspect = document.createElement('button');
       inspect.type = 'button';
@@ -1182,8 +1480,9 @@
           // textContent, not innerHTML: this is a dump of data written by
           // colleagues, and it is being shown precisely because nobody has
           // vetted it.
-          raw.textContent = JSON.stringify(
-            turn.digests.length === 1 ? turn.digests[0] : turn.digests, null, 2);
+          raw.textContent = JSON.stringify(snap.lookups.length
+            ? { shown: snap.digests, checked: snap.lookups }
+            : snap.digests.length === 1 ? snap.digests[0] : snap.digests, null, 2);
           wrap.appendChild(raw);
         }
         raw.hidden = !showing;
@@ -1192,7 +1491,6 @@
       acts.appendChild(inspect);
     }
 
-    var snap = { asked: turn.asked, answer: turn.answer, digests: turn.digests.slice() };
     var up = document.createElement('button');
     var down = document.createElement('button');
     var done = false;
@@ -1217,7 +1515,7 @@
 
     wrap.appendChild(acts);
     log.appendChild(wrap);
-    log.scrollTop = log.scrollHeight;
+    follow();
   }
 
   function sendVerdict(v, snap) {
@@ -1229,15 +1527,25 @@
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token() },
         body: JSON.stringify({
           verdict: v, threadId: state.threadId, division: division() || undefined,
-          asked: snap.asked, answered: snap.answer, digests: snap.digests
+          asked: snap.asked, answered: snap.answer, digests: snap.digests,
+          // What was only read to check, when there was any. A server that
+          // keeps only digests ignores it.
+          lookups: snap.lookups && snap.lookups.length ? snap.lookups : undefined
         })
       }).catch(function () {});
     } catch (e) {}
   }
 
+  /* A digest read only to work the answer out (show: 'check'). Kept on the
+   * turn for what lists what was read; no table, no map figure. */
+  function keepLookup(digest) {
+    if (digest && typeof digest === 'object') turn.lookups.push(digest);
+  }
+
   /* Built from the server's digest, never from the reply text. */
   function renderFigures(digest) {
     if (!digest) return;
+    if (api && typeof api.onFigures === 'function') { try { api.onFigures(digest); } catch (e) {} }
     turn.digests.push(digest);
     var by = {
       jobs:         renderJobs,
@@ -1448,7 +1756,9 @@
 
   function qCell(type, v) {
     if (v === null || v === undefined || v === '') {
-      return type === 'text' || type === 'date' ? text(null) : CELL_UNKNOWN;
+      // Marked unk like a blank figure, so the note on what a dash means is
+      // shown when, and only when, the table draws one.
+      return type === 'text' || type === 'date' ? '<td class="unk">—</td>' : CELL_UNKNOWN;
     }
     if (Q_NUMERIC[type] === true && !qIsFigure(v)) return CELL_UNKNOWN;
     if (type === 'money') {
@@ -1567,10 +1877,108 @@
     return html;
   }
 
+  /* A file a digest says can be opened: { kind: 'vault', division, id }, a
+   * job document (project_documents), opened through the same endpoint and
+   * the same check as the job page's own Documents tab. Anything else is no
+   * link: the cell stays text. */
+  var LINK_DIVISION = /^[a-z_]{2,32}$/;
+  var LINK_ID = /^[A-Za-z0-9_.:-]{1,128}$/;     // mirrors LINK_ID in api/lib/mathis-data/engine.js
+  function vaultLink(l) {
+    if (!l || typeof l !== 'object' || l.kind !== 'vault') return null;
+    var dv = String(l.division == null ? '' : l.division);
+    var id = String(l.id == null ? '' : l.id);
+    if (!LINK_DIVISION.test(dv) || !LINK_ID.test(id)) return null;
+    return { kind: 'vault', division: dv, id: id };
+  }
+
+  /* An inline line under a table or a source, for what opening a file says:
+   * an error, or the link to use when the browser blocked the new tab. */
+  function openLine() {
+    var m = document.createElement('div');
+    m.className = 'mathis-open-msg';
+    m.setAttribute('role', 'status');
+    m.hidden = true;
+    return m;
+  }
+  function sayOpen(line, text, isErr) {
+    line.textContent = text || '';
+    line.classList.toggle('err', Boolean(isErr));
+    line.hidden = !text;
+  }
+
+  /* Opens a job document in a new tab: GET /api/document-download with this
+   * login's token (that endpoint decides whether this login may open it),
+   * then the signed address it hands back.
+   *
+   * The tab is opened at once, inside the click: opened after the round trip
+   * it would no longer count as the person's own and a popup blocker would
+   * stop it. Not 'noopener' (window.open would return null and the tab could
+   * not be pointed anywhere); its opener is cleared instead, so the file
+   * cannot reach back into this page. A tab the browser blocked gets a link
+   * to click; a refusal closes the tab and says why, here. */
+  var VAULT_URL = '/api/document-download';
+  function openVault(link, name, line, btn) {
+    if (!link || (btn && btn.getAttribute('aria-busy') === 'true')) return;
+    var label = name ? '“' + name + '”' : 'the file';
+    var tab = null;
+    try { tab = window.open('', '_blank'); } catch (e) { tab = null; }
+    if (tab) { try { tab.opener = null; } catch (e) {} }
+    // Busy without disabled: disabling the focused button would drop the
+    // keyboard focus to the page.
+    if (btn) btn.setAttribute('aria-busy', 'true');
+    sayOpen(line, 'Opening ' + label + '…', false);
+    var p;
+    try {
+      p = fetch(VAULT_URL + '?division=' + encodeURIComponent(link.division) + '&id=' + encodeURIComponent(link.id) +
+        '&inline=1', { headers: { Authorization: 'Bearer ' + token() } });
+    } catch (e) { p = Promise.reject(e); }
+    return p.then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (j) {
+        var url = j && typeof j.url === 'string' ? j.url : '';
+        if (r.ok && /^https?:\/\//i.test(url)) return url;
+        throw new Error((j && typeof j.error === 'string' && j.error) ||
+          (r.status === 401 ? 'You are signed out. Reload the page and sign in again.'
+            : 'The file could not be opened just now. Please try again.'));
+      });
+    }, function () {
+      throw new Error('Could not reach the server. Check your connection and try again.');
+    }).then(function (url) {
+      var sent = false;
+      if (tab && !tab.closed) {
+        try { tab.location.href = url; sent = true; } catch (e) { sent = false; }
+      }
+      if (sent) {
+        sayOpen(line, '', false);
+        return;
+      }
+      // The popup blocker won: a link is a fresh click of the person's own.
+      sayOpen(line, 'Your browser blocked the new tab. ', false);
+      var a = document.createElement('a');
+      a.href = url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = 'Open ' + label;
+      line.appendChild(a);
+    }, function (err) {
+      if (tab && !tab.closed) { try { tab.close(); } catch (e) {} }
+      sayOpen(line, 'Could not open ' + label + ': ' + ((err && err.message) || 'it could not be opened.'), true);
+    }).then(function () {
+      if (btn) btn.removeAttribute('aria-busy');
+    });
+  }
+
   function renderQuery(d) {
     var cols = d.columns || [];
     var rows = (d.rows || []).slice();
     var grouped = Boolean(d.query && d.query.group_by);
+
+    // Files that open: a list parallel to the rows, on one column, only on a
+    // plain list. Anything that does not line up is ignored, never guessed at.
+    var linkCol = !grouped && typeof d.linkColumn === 'string' &&
+      cols.some(function (c) { return c.key === d.linkColumn; }) ? d.linkColumn : null;
+    var links = linkCol && Array.isArray(d.links) && d.links.length === rows.length
+      ? d.links.map(vaultLink) : null;
+    if (!links || !links.some(Boolean)) { links = null; linkCol = null; }
 
     var el = document.createElement('div');
     el.className = 'mathis-msg it';
@@ -1597,52 +2005,23 @@
     cap.appendChild(tools);
     el.appendChild(cap);
 
-    // Chart first on the module page, folded away in the small panel.
-    var chartable = grouped ? qChartable(d) : [];
-    var chartHost = null;
-    if (chartable.length) {
-      var labelCol = cols.filter(function (c) { return c.key === d.query.group_by[0]; })[0] || cols[0];
-      chartHost = document.createElement('div');
-      var draw = function (key) {
-        var col = chartable.filter(function (c) { return c.key === key; })[0] || chartable[0];
-        var pick = '';
-        if (chartable.length > 1) {
-          pick = '<select class="mathis-bars-pick" aria-label="Measure to chart">' +
-            chartable.map(function (c) {
-              return '<option value="' + esc(c.key) + '"' + (c.key === col.key ? ' selected' : '') + '>' +
-                esc(c.label) + '</option>';
-            }).join('') + '</select>';
-        }
-        var body = '<div class="mathis-note">' + esc(col.label) + pick + '</div>' + qBars(d, labelCol, col);
-        // Picking a measure redraws the chart, and in the small panel the
-        // chart sits in a <details> that section() builds closed. Carry its
-        // open state across, and the focus on the picker, or every pick folds
-        // the chart away from under the person choosing.
-        var was = chartHost.querySelector('details');
-        var wasOpen = Boolean(was && was.open);
-        var hadFocus = Boolean(document.activeElement && chartHost.contains(document.activeElement));
-        chartHost.innerHTML = state.embedded ? body : section('Chart', col.label, body);
-        var det = chartHost.querySelector('details');
-        if (det && wasOpen) det.open = true;
-        var sel = chartHost.querySelector('select');
-        if (sel) sel.onchange = function () { draw(sel.value); };
-        if (sel && hadFocus) { try { sel.focus(); } catch (e) {} }
-      };
-      draw(chartable[0].key);
-      el.appendChild(chartHost);
-    }
-
-    // The table. Headers sort the rows on screen; the server's own order is
-    // the first one shown.
+    // The table: the answer, never folded or cut. Headers sort the rows on
+    // screen; the server's own order is the first one shown.
     var wrap = document.createElement('div');
     wrap.className = 'mathis-wrap';
     el.appendChild(wrap);
+    var opened = openLine();
     var sortKey = null, sortDir = 1;
+    var linkCell = function (name, i) {
+      var label = name == null || name === '' ? 'Open the file' : String(name);
+      return '<td><button type="button" class="mathis-link" data-i="' + i + '" title="Open this file">' +
+        esc(label) + '</button></td>';
+    };
     var paint = function () {
-      var shownRows = rows;
+      var order = rows.map(function (r, i) { return i; });
       if (sortKey) {
-        shownRows = rows.slice().sort(function (a, b) {
-          var x = a[sortKey], y = b[sortKey];
+        order.sort(function (ia, ib) {
+          var x = rows[ia][sortKey], y = rows[ib][sortKey];
           if (x == null && y == null) return 0;
           if (x == null) return 1;               // blanks last either way
           if (y == null) return -1;
@@ -1656,8 +2035,11 @@
         return '<th class="sort" data-k="' + esc(c.key) + '" aria-sort="' + aria + '"' +
           (right ? ' style="text-align:right"' : '') + ' title="Sort">' + esc(c.label || c.key) + '</th>';
       }).join('');
-      var body = shownRows.map(function (r) {
-        return '<tr>' + cols.map(function (c) { return qCell(c.type, r[c.key]); }).join('') + '</tr>';
+      var body = order.map(function (i) {
+        var r = rows[i];
+        return '<tr>' + cols.map(function (c) {
+          return links && c.key === linkCol && links[i] ? linkCell(r[c.key], i) : qCell(c.type, r[c.key]);
+        }).join('') + '</tr>';
       }).join('');
       var foot = '';
       if (grouped && d.totals && rows.length > 1) {
@@ -1669,6 +2051,10 @@
           return i === 0 ? '<td>' + esc(d.truncated ? 'All ' + d.groupCount + ' groups' : 'All') + '</td>' : '<td></td>';
         }).join('') + '</tr></tfoot>';
       }
+      // Sorting redraws the table under a keyboard user on a file's link:
+      // the focus goes back to the same file.
+      var had = document.activeElement && wrap.contains(document.activeElement) &&
+        document.activeElement.classList.contains('mathis-link') ? document.activeElement.getAttribute('data-i') : null;
       wrap.innerHTML = rows.length
         ? '<table class="mathis-tbl"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody>' + foot + '</table>'
         : '<div class="mathis-note">No records match.</div>';
@@ -1679,8 +2065,14 @@
           paint();
         };
       });
+      Array.prototype.forEach.call(wrap.querySelectorAll('button.mathis-link'), function (b) {
+        var i = Number(b.getAttribute('data-i'));
+        b.onclick = function () { openVault(links[i], rows[i][linkCol] == null ? '' : String(rows[i][linkCol]), opened, b); };
+        if (had !== null && b.getAttribute('data-i') === had) { try { b.focus(); } catch (e) {} }
+      });
     };
     paint();
+    el.appendChild(opened);
 
     // What these figures do not include. Said in the panel, from the digest,
     // so it holds whatever the reply says.
@@ -1696,7 +2088,7 @@
     // before today on a board that starts today): not a zero, not a failure.
     var notCovered = listOf(d.notCovered).filter(function (x) { return typeof x === 'string' && x; });
     if (notCovered.length) {
-      warn.push('Not kept in this record: ' + notCovered.join('; ') + '. Nothing from that part is in these figures \u2014 it is not a zero.');
+      warn.push('Not kept in this record: ' + notCovered.join('; ') + '. Nothing from that part is in these figures — it is not a zero.');
     }
     if (warn.length) {
       var w = document.createElement('div');
@@ -1704,21 +2096,92 @@
       w.textContent = warn.join(' ');
       el.appendChild(w);
     }
-    var notes = [];
-    if (grouped && d.truncated) notes.push('The totals row covers all ' + d.groupCount + ' groups, not only the ones shown.');
-    if (!grouped && d.truncated) notes.push('Showing ' + d.shown + ' of ' + d.matchedRows + ' matching records.');
-    if (d.divisions && d.divisions.length) notes.push('Divisions: ' + d.divisions.join(', ') + '.');
-    if (d.query && (d.query.date_from || d.query.date_to)) {
-      notes.push('Dates: ' + (d.query.date_from || 'start') + ' to ' + (d.query.date_to || 'today') + '.');
-    }
-    notes.push('A dash is not recorded — unknown, not zero.');
-    var n = document.createElement('div');
-    n.className = 'mathis-note';
-    n.textContent = notes.join(' ');
-    el.appendChild(n);
 
-    log.appendChild(el);
-    log.scrollTop = log.scrollHeight;
+    // In view, and only when it says something: which divisions a figure
+    // mixes (more than one, or one left out), the dates, and what a dash
+    // means where one is drawn.
+    //
+    // d.divisions is every division the query READ (every one this login
+    // holds that the dataset covers), not the ones its rows come from: an
+    // owner's one-job file list read all nine. So, where the digest says
+    // which divisions its matched rows come from (rowDivisions, which no
+    // engine sends yet), the line is drawn when those are more than one;
+    // where it does not, a plain list never draws it for that alone — its
+    // rows carry no total that mixes divisions — and a grouped one, whose
+    // totals may, still does when more than one was read and the groups are
+    // not themselves the divisions. A division left out or unreadable always
+    // draws it.
+    var line = [];
+    var divs = listOf(d.divisions);
+    var leftOut = listOf(d.excludedDivisions).length > 0 || listOf(d.unreadable).length > 0;
+    var mixed;
+    if (Array.isArray(d.rowDivisions)) {
+      mixed = listOf(d.rowDivisions).length > 1;
+    } else if (grouped) {
+      mixed = divs.length > 1 && listOf(d.query.group_by).indexOf('division') < 0;
+    } else {
+      mixed = false;
+    }
+    if (divs.length && (mixed || leftOut)) {
+      line.push('Divisions: ' + divs.join(', ') + '.');
+    }
+    if (d.query && (d.query.date_from || d.query.date_to)) {
+      line.push('Dates: ' + (d.query.date_from || 'start') + ' to ' + (d.query.date_to || 'today') + '.');
+    }
+    if (wrap.querySelector('td.unk')) line.push('A dash is not recorded — unknown, not zero.');
+    if (line.length) {
+      var n = document.createElement('div');
+      n.className = 'mathis-note';
+      n.textContent = line.join(' ');
+      el.appendChild(n);
+    }
+
+    // The bar chart beside a grouped result, folded away under the table:
+    // the table is the answer, the chart another way of looking at it.
+    var chartable = grouped ? qChartable(d) : [];
+    if (chartable.length) {
+      var labelCol = cols.filter(function (c) { return c.key === d.query.group_by[0]; })[0] || cols[0];
+      var chartHost = document.createElement('div');
+      var draw = function (key) {
+        var col = chartable.filter(function (c) { return c.key === key; })[0] || chartable[0];
+        var pick = '';
+        if (chartable.length > 1) {
+          pick = '<select class="mathis-bars-pick" aria-label="Measure to chart">' +
+            chartable.map(function (c) {
+              return '<option value="' + esc(c.key) + '"' + (c.key === col.key ? ' selected' : '') + '>' +
+                esc(c.label) + '</option>';
+            }).join('') + '</select>';
+        }
+        var body = '<div class="mathis-note">' + esc(col.label) + pick + '</div>' + qBars(d, labelCol, col);
+        // Picking a measure redraws the chart, which sits in a <details>
+        // that section() builds closed. Carry its open state across, and the
+        // focus on the picker, or every pick folds the chart away from under
+        // the person choosing.
+        var was = chartHost.querySelector('details');
+        var wasOpen = Boolean(was && was.open);
+        var hadFocus = Boolean(document.activeElement && chartHost.contains(document.activeElement));
+        chartHost.innerHTML = section('Chart', col.label, body);
+        var det = chartHost.querySelector('details');
+        if (det && wasOpen) det.open = true;
+        var sel = chartHost.querySelector('select');
+        if (sel) sel.onchange = function () { draw(sel.value); };
+        if (sel && hadFocus) { try { sel.focus(); } catch (e) {} }
+      };
+      draw(chartable[0].key);
+      el.appendChild(chartHost);
+    }
+
+    // How to read the table, folded.
+    var about = [];
+    if (grouped && d.truncated) about.push('The totals row covers all ' + d.groupCount + ' groups, not only the ones shown.');
+    if (!grouped && d.truncated) about.push('Showing ' + d.shown + ' of ' + d.matchedRows + ' matching records.');
+    if (about.length) {
+      var ab = document.createElement('div');
+      ab.innerHTML = aboutHtml(about);
+      el.appendChild(ab.firstChild);
+    }
+
+    place(el);
   }
 
   /* A library search or read: the sources the answer may lean on. Every
@@ -1727,13 +2190,17 @@
    * together here from its parts. */
   function renderLibrary(d) {
     var results = listOf(d.results);
+    // A job document read for this answer (read_job_document): the same
+    // digest as a library read, plus where the file opens. It is not in the
+    // library, so it is opened, never downloaded from there.
+    var open = vaultLink(d.open);
     var el = document.createElement('div');
     el.className = 'mathis-msg it mathis-src';
 
     var cap = document.createElement('div');
     cap.className = 'mathis-q-cap';
     var b = document.createElement('b');
-    b.textContent = d.mode === 'read' ? 'Library document' : 'Library sources';
+    b.textContent = open ? 'Job document' : d.mode === 'read' ? 'Library document' : 'Library sources';
     cap.appendChild(b);
     var count = document.createElement('span');
     count.className = 'mathis-note';
@@ -1780,7 +2247,7 @@
         // A read of a document whose original was not kept (a failed read
         // that dropped it) says downloadable: false; search results only
         // list ready documents and leave the flag out.
-        if (isFinite(id) && id > 0 && r.downloadable !== false) {
+        if (!open && isFinite(id) && id > 0 && r.downloadable !== false) {
           var acts = document.createElement('div');
           acts.className = 'mathis-acts';
           var dl = document.createElement('button');
@@ -1807,6 +2274,22 @@
       });
       el.appendChild(ol);
     }
+    if (open) {
+      // One file, so one Open, under what was read of it.
+      var name = String((d.document && d.document.title) || (results[0] && results[0].title) || '');
+      var oacts = document.createElement('div');
+      oacts.className = 'mathis-acts';
+      var ob = document.createElement('button');
+      ob.type = 'button';
+      ob.className = 'mathis-act';
+      ob.textContent = 'Open';
+      ob.setAttribute('aria-label', name ? 'Open ' + name : 'Open the file');
+      var oline = openLine();
+      ob.onclick = function () { openVault(open, name, oline, ob); };
+      oacts.appendChild(ob);
+      el.appendChild(oacts);
+      el.appendChild(oline);
+    }
     if (d.unavailable) {
       var un = document.createElement('div');
       un.className = 'mathis-q-warn';
@@ -1815,12 +2298,13 @@
     }
     var foot = document.createElement('div');
     foot.className = 'mathis-note';
-    foot.textContent = 'Outside material uploaded by people in the company \u2014 never a company record. ' +
-      'Check a figure against the document itself.';
+    foot.textContent = open
+      ? 'Read from a file on the job, as it was written \u2014 check a figure against the file itself.'
+      : 'Outside material uploaded by people in the company \u2014 never a company record. ' +
+        'Check a figure against the document itself.';
     el.appendChild(foot);
 
-    log.appendChild(el);
-    log.scrollTop = log.scrollHeight;
+    place(el);
   }
 
   function renderIc(d) {
@@ -2126,11 +2610,10 @@
     html += breakdown(['Supplier', 'Value ordered'], po.bySupplier, function (r) {
       return text(r.supplier) + money(r.value);
     }, 'suppliers');
-    return section('Purchase orders', st, html) +
-      '<div class="mathis-note">' + esc('Value ordered is quantity \u00d7 unit cost plus tax. ' +
+    // How to read it, folded inside the section it explains.
+    return section('Purchase orders', st, html + aboutHtml(['Value ordered is quantity \u00d7 unit cost plus tax. ' +
         'It is not spend — the jobs table already counts delivered material. ' +
-        'A blank job means the job is outside the window above, not that the PO is unassigned.') +
-      '</div>';
+        'A blank job means the job is outside the window above, not that the PO is unassigned.']));
   }
 
   /* The catalogue of codes, not what has been spent against them. */
@@ -2178,8 +2661,7 @@
         'The roster\u2019s unit cost is today\u2019s rate; a row keeps the rate it was written with.'
       : 'Unit costs and equipment cost are not included at your access level \u2014 the job page shows them at level 3. ' +
         (hours ? 'Hours cover only the jobs shown.' : 'Nor are the hours each machine ran: names and the roster only.');
-    return section('Equipment', eq.count ? eq.count + ' on the roster' : '', html) +
-      '<div class="mathis-note">' + esc(note) + '</div>';
+    return section('Equipment', eq.count ? eq.count + ' on the roster' : '', html + aboutHtml([note]));
   }
 
   /* Names and assignments for everyone with the division; pay and hours only
@@ -2216,8 +2698,7 @@
         'Assigned is who was put on the job; hours are who actually worked.'
       : 'Pay rates and worked hours are not available at your access level \u2014 the division page does not show them either. ' +
         'Names and job assignments only.';
-    return section('Employees', em.count ? em.count + ' on the roster' : '', html) +
-      '<div class="mathis-note">' + esc(note) + '</div>';
+    return section('Employees', em.count ? em.count + ' on the roster' : '', html + aboutHtml([note]));
   }
 
   /* Counted, never read. There is no file content anywhere in this digest, and
@@ -2241,10 +2722,11 @@
         dv.jobsWithNoDocuments.rows.join(', ') +
         (dv.jobsWithNoDocuments.truncated ? ' and others' : '') + '.') + '</div>';
     }
-    return section('Documents', dv.count + ' files', html) +
-      '<div class="mathis-note">' + esc('File names and counts only \u2014 nothing here is the contents of a file. ' +
-        'Deleted files are excluded.' +
-        (dv.truncated ? ' The read stopped at 500 files, so these counts are a floor.' : '')) + '</div>';
+    // A read that stopped at its ceiling changes what the counts mean, so
+    // that stays in view; what the list is, is folded.
+    if (dv.truncated) html += '<div class="mathis-note">The read stopped at 500 files, so these counts are a floor.</div>';
+    return section('Documents', dv.count + ' files', html + aboutHtml(['File names and counts only \u2014 nothing here is ' +
+      'the contents of a file. Deleted files are excluded.']));
   }
 
   function renderJobs(d) {
@@ -2268,14 +2750,19 @@
       });
       html += '</tbody></table></div>';
 
-      if (basic) notes.push('Cost and profit are not included at your access level — the job page shows them at level 3.');
-      else notes.push('Projected profit is contract minus projected final cost.');
+      // Under the table, in view: rows left out, and what a dash means where
+      // one is drawn. How to read it is folded under that.
+      var tableNotes = [];
       if (d.truncated) {
-        notes.push('Showing the ' + rows.length + ' most recent of ' + d.totalProjects + ' jobs.');
+        tableNotes.push('Showing the ' + rows.length + ' most recent of ' + d.totalProjects + ' jobs.');
       }
       if (rows.some(function (r) { return basic ? r.contract === null : r.projectedProfit === null; })) {
-        notes.push('A dash means no contract value is on file — unknown, not zero.');
+        tableNotes.push('A dash means no contract value is on file — unknown, not zero.');
       }
+      if (tableNotes.length) html += '<div class="mathis-note">' + esc(tableNotes.join(' ')) + '</div>';
+      html += aboutHtml([basic
+        ? 'Cost and profit are not included at your access level — the job page shows them at level 3.'
+        : 'Projected profit is contract minus projected final cost.']);
     }
 
     if (d.totalProjects === null) notes.push('How many jobs this division has could not be read just now.');
@@ -2374,6 +2861,7 @@
     // sentence, so nothing is ever left out without a word.
     var atts = attachState.items.slice();
     turnAttach = atts.map(function (it) { return it.id; });
+    turnFocus = focusBody();
     if (atts.length) {
       var note = document.createElement('div');
       note.className = 'mathis-attached';
@@ -2389,7 +2877,8 @@
     var status = add('it', 'Thinking…');
     status.classList.add('mathis-note');
     var shown = { any: false };
-    turn = { asked: q, answer: '', digests: [] };
+    turn = { asked: q, answer: '', digests: [], lookups: [], answerEl: null, figsEl: null };
+    if (api && typeof api.onAsk === 'function') { try { api.onAsk(q, focusCopy()); } catch (e) {} }
 
     ask(q, status, shown, true)
       .catch(function (err) {
@@ -2467,8 +2956,11 @@
    * server offers a tool only to a widget that can draw what it returns, so a
    * copy still open from before a deploy is never handed a table it would drop
    * without a word. Add a kind here when its renderer is added, and in
-   * RENDER_CAPS in api/lib/mathis-tools.js. */
-  var RENDERS = ['query', 'library'];
+   * RENDER_CAPS in api/lib/mathis-tools.js. 'open': a file name in a
+   * documents table opens the file (renderQuery's links), so the server may
+   * tell the model so; a copy without it is told to point at the job's
+   * Documents tab instead. */
+  var RENDERS = ['query', 'library', 'open'];
 
   function body(q) {
     var o = {
@@ -2476,7 +2968,9 @@
       division: division() || undefined,
       threadId: state.threadId,
       pageContext: pageContext(),
-      renders: RENDERS
+      renders: RENDERS,
+      // Absent (undefined, so not sent) unless the module page's map narrowed it.
+      focus: turnFocus
     };
     // Only when there are some, so an ordinary question is unchanged.
     if (turnAttach.length) o.attachments = turnAttach.slice();
@@ -2484,6 +2978,9 @@
   }
 
   function ask(q, status, shown, streaming) {
+    // A retry starts from nothing on screen, so nothing kept from the try
+    // before it either: the JSON answer lists all it read again.
+    if (!shown.any) turn.lookups = [];
     return fetch('/api/ai/mathis', {
       method: 'POST',
       headers: {
@@ -2536,13 +3033,19 @@
         status.textContent = data.label + '…';
       } else if (ev === 'text' && data && data.text) {
         shown.any = true;
-        if (!answerEl) { answerEl = add('it', ''); }
+        // Above this answer's figures, whichever came first.
+        if (!answerEl) { answerEl = answerSlot(); }
         answerEl.textContent += data.text;
         turn.answer += data.text;
-        log.scrollTop = log.scrollHeight;
+        follow();
       } else if (ev === 'figures' && data) {
         shown.any = true;
         renderFigures(data);
+      } else if (ev === 'lookup' && data) {
+        // Read only to work the answer out: kept with the turn, never drawn,
+        // and not a figure on the map. Nothing is on screen for it, so it
+        // does not stop a retry either.
+        keepLookup(data);
       } else if (ev === 'error' && data) {
         shown.any = true;
         add('err', data.error || 'Something went wrong.');
@@ -2586,7 +3089,12 @@
     }
     state.turnsRemaining = payload.turnsRemaining;
 
-    if (answer) { shown.any = true; turn.answer = answer; add('it', answer); }
+    if (answer) {
+      shown.any = true;
+      turn.answer = answer;
+      answerSlot().textContent = answer;
+      follow();
+    }
     // The JSON path carries every digest at once; the stream has already
     // rendered each as it arrived, so this runs for the JSON path only —
     // keyed on which path called, not on whether the answer text was empty.
@@ -2594,6 +3102,8 @@
       shown.any = true;
       payload.digests.forEach(renderFigures);
     }
+    // What was only read to check (lookups): kept, never drawn.
+    if (answer !== null && Array.isArray(payload.lookups)) payload.lookups.forEach(keepLookup);
     // The server could not find the conversation this tab asked in — deleted
     // elsewhere — and answered with no history. Let go of the stale id and
     // say so, under the answer, rather than leave the earlier words on screen

@@ -7,6 +7,9 @@
  *   DELETE ?id=N        forget one of them
  *   GET    ?catalog=1   what this login can ask about, and at which level
  *                       (per division, and per dataset as bestTier)
+ *   GET    ?pulse=1     a few live figures per division this login holds, at
+ *                       its own level there, for the page's neuron map — every
+ *                       one read through the data engine as this login
  *
  * The questions themselves still go to /api/ai/mathis with division 'all'.
  *
@@ -24,10 +27,16 @@
  * so what the page says Mathis can read and what Mathis can actually read
  * cannot drift apart. Levels are re-read from the account on this request,
  * like every other Mathis path: a token is 30 days old at worst.
+ *
+ * The pulse is held to the same engine, for the same reason: every figure is
+ * a query_data read made with this login's authz, so a level can never see
+ * more on the map than it could ask Mathis for. A figure this level cannot
+ * read is left out (it is not this login's figure); one that could not be
+ * read is named in `unreadable`, never shown as 0.
  */
 
 const { neon } = require('@neondatabase/serverless');
-const { requireAuth } = require('../lib/auth');
+const { requireAuth, payrollAccess } = require('../lib/auth');
 const mathis = require('../lib/mathis-context');
 const tools_ = require('../lib/mathis-tools');
 const data   = require('../lib/mathis-data');
@@ -111,9 +120,22 @@ function titleOf(first) {
   return s.length > TITLE_CHARS ? s.slice(0, TITLE_CHARS - 1) + '…' : s;
 }
 
+// A short name for the neuron map's labels (the map has its own table too,
+// for a catalogue from before this field).
+const SHORT = {
+  turf: 'Turf', paving: 'Paving', kiewit: 'Pinetree', mansio: 'Mansio', quarry: 'Quarry',
+  dust: 'Dust', trucking: 'Trucking', intercompany: 'Intercompany', payroll: 'Payroll',
+  scheduler: 'Scheduler', executive: 'Executive', fuel_admin: 'Fuel', purchase_orders: 'POs',
+};
+
 /**
  * Per-division level, for the page's "what I can read" panel. Only divisions
  * this caller holds are named; one they do not hold is never mentioned.
+ *
+ * `narrows` says whether choosing the division on the neuron map narrows a
+ * question at all for this login: true only where a dataset it reads in that
+ * division can be filtered to it (mathis-tools narrows — the same test the
+ * question endpoint applies to a focus, so the two cannot disagree).
  */
 function levelsFor(authz, scope) {
   const out = [];
@@ -122,6 +144,8 @@ function levelsFor(authz, scope) {
     out.push({
       division: d,
       name: tools_.HUMAN[d] || d,
+      ...(SHORT[d] ? { short: SHORT[d] } : {}),
+      narrows: tools_.narrows(authz, d),
       // The engine's tier, as before: a cached page ranks starting questions
       // by it, and a level 1 or 2 job division is still 'basic' there — the
       // per-dataset bestTier is what keeps a money question off its list.
@@ -131,6 +155,564 @@ function levelsFor(authz, scope) {
     });
   }
   return out;
+}
+
+/* ── The pulse: figures for the neuron map (GET ?pulse=1) ──────────────────
+ *
+ * A few figures per division this login holds, each read through the data
+ * engine (data.runQuery) with THIS login's authz — the very path a question
+ * takes — so the map can never show more than Mathis would answer.
+ *
+ *   job divisions  full:  jobs trending over budget (projected final cost over
+ *                         bid budget, as the pages' Active Jobs ticker reads
+ *                         it), cost to date vs bid budget %, jobs behind bid
+ *                         production, jobs in progress with no daily today
+ *                  basic: behind bid, dailies missing, active jobs — counts
+ *                         only, none of them built from job money
+ *                  sales: active jobs, and POs awaiting delivery where the
+ *                         login reads purchase orders there
+ *   departments    a count or two of their own records (this week's, with
+ *                  last week's to the same weekday as `prev`), counted with
+ *                  NO division filter where the dataset has none: in the job
+ *                  datasets `division` is the job's, so "division eq
+ *                  payroll" would count nothing.
+ *   executive      its level only.
+ *
+ * Rules, in the order they bite:
+ *   - a figure is attempted only where the engine says this login reads every
+ *     field it touches there (readable, from reachOf and fieldOpen); one it
+ *     cannot read is left out — not 0, and never named;
+ *   - a read that fails, times out, is cut at its row ceiling or comes back
+ *     with any part unreadable puts the figure's label in `unreadable`;
+ *   - every figure failing is a 503, never a map of empty divisions;
+ *   - at most PULSE.MAX_CALLS engine calls per answer, all in parallel, each
+ *     held to PULSE.CALL_MS and the whole to PULSE.DEADLINE_MS (the
+ *     function has 30 s): a call past either is a failed read;
+ *   - the answer is kept PULSE.TTL_MS, keyed by the company and EVERYTHING
+ *     the engine's reach is worked out from (role, divisionRoles,
+ *     allowedDivisions, isPlatformAdmin, the payroll grant) and the office's
+ *     day — two logins share one only when they would read exactly the same.
+ */
+
+const PULSE = {
+  TTL_MS: 60 * 1000,
+  MAX_CALLS: 40,
+  CALL_MS: 8000,
+  DEADLINE_MS: 20000,
+  CACHE_MAX: 200,
+  WINDOW_DAYS: 14,        // behind-bid pace, activity and the last entry look this far back
+  GROUP_LIMIT: 200,       // the engine's grouped-row ceiling
+  IN_VALUES: 50,          // the engine's ceiling on one `in` filter
+};
+// The day the pulse counts by. Tests replace now; nothing else should.
+const pulseClock = { now: () => Date.now() };
+
+// The job pages' Active Jobs ticker (TICKER_STATUSES on all four pages).
+const ACTIVE_STATUSES = ['In Progress', 'Awarded'];
+const IN_PROGRESS = 'in progress';
+
+// An engine answer that refuses for access, as opposed to one that failed.
+const REFUSED = /not available at this user's access level|Not at this user's access level|not available to this user|None of the divisions that filter names|no dataset called/i;
+const TIMED_OUT = Symbol('timed out');
+
+const lcv = v => String(v == null ? '' : v).trim().toLowerCase();
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function addDays(iso, n) {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Does this login read every one of `fields` of a dataset — in division d,
+ * or (d null) in at least one division it reaches? The engine's own reach
+ * and field tests, so this answers exactly as a query would.
+ */
+function readable(authz, key, d, fields) {
+  const ds = data.registry.get(key);
+  if (!ds) return false;
+  const reach = data.engine.reachOf(ds, authz);
+  const where = d == null ? [...reach.keys()] : (reach.has(d) ? [d] : []);
+  return where.some(x => fields.every(f => ds.fields[f] && data.engine.fieldOpen(ds, authz, x, reach.get(x), f)));
+}
+
+/** Did a division-scoped read actually cover division d (not left out)? */
+function covered(digest, key, d) {
+  const ds = data.registry.get(key);
+  const label = ds && ds.divisionLabel ? ds.divisionLabel(d) : d;
+  return Array.isArray(digest.divisions) && digest.divisions.includes(label)
+    && !(digest.excludedDivisions || []).some(e => e && e.division === label);
+}
+
+/**
+ * One engine call, bounded. → { digest } | { refused: true } | { failed: true }.
+ * A digest with anything unreadable, or cut at its row ceiling, is a failed
+ * read here: a part-count is not the count.
+ */
+function pulseRunner(c, deadline) {
+  let calls = 0;
+  const run = async input => {
+    const left = deadline - Date.now();
+    if (calls >= PULSE.MAX_CALLS || left <= 0) return { failed: true };
+    calls++;
+    let timer = null;
+    try {
+      const out = await Promise.race([
+        Promise.resolve().then(() => data.runQuery(c, input)),
+        new Promise(resolve => { timer = setTimeout(() => resolve(TIMED_OUT), Math.min(PULSE.CALL_MS, left)); }),
+      ]);
+      if (out === TIMED_OUT) {
+        console.error(`[mathis-module] pulse read of ${input.dataset} timed out`);
+        return { failed: true };
+      }
+      if (!out || out.error) return out && REFUSED.test(out.error) ? { refused: true } : { failed: true };
+      const g = out.digest;
+      if (!g || (Array.isArray(g.unreadable) && g.unreadable.length) || g.loadCapped) return { failed: true };
+      return { digest: g };
+    } catch (err) {
+      console.error(`[mathis-module] pulse read of ${input.dataset} failed:`, err.message);
+      return { failed: true };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  run.calls = () => calls;
+  return run;
+}
+
+/**
+ * A grouped read over a list of jobs, all of it: `job in` chunks of the
+ * engine's ceiling, and a chunk whose groups run past the row ceiling split
+ * in two until each fits. → { rows } | { refused } | { failed }.
+ */
+async function groupedOverJobs(run, base, jobs) {
+  const rows = [];
+  const one = async list => {
+    const r = await run(Object.assign({}, base, { filters: base.filters.concat([{ field: 'job', op: 'in', value: list }]) }));
+    if (!r.digest) return r;
+    if (!r.digest.truncated) { rows.push(...r.digest.rows); return { ok: true }; }
+    if (list.length < 2) return { failed: true };
+    const mid = Math.ceil(list.length / 2);
+    const a = await one(list.slice(0, mid));
+    return a.ok ? one(list.slice(mid)) : a;
+  };
+  for (let i = 0; i < jobs.length; i += PULSE.IN_VALUES) {
+    const r = await one(jobs.slice(i, i + PULSE.IN_VALUES));
+    if (!r.ok) return r;
+  }
+  return { rows };
+}
+
+/** A dated dataset's rows counted per day over [from, to]. → { days: Map } | { refused } | { failed }. */
+async function countByDay(run, key, from, to, filters) {
+  const ds = data.registry.get(key);
+  const f = ds.dateField;
+  const r = await run({ dataset: key, filters: filters || [], date_from: from, date_to: to,
+    group_by: [`${f}:day`], metrics: [{ fn: 'count' }], limit: PULSE.GROUP_LIMIT });
+  if (!r.digest) return r;
+  if (r.digest.truncated) return { failed: true };
+  const days = new Map();
+  for (const row of r.digest.rows) {
+    const day = row[`${f}_day`];
+    if (day) days.set(day, (days.get(day) || 0) + (Number(row.count) || 0));
+  }
+  return { days };
+}
+const sumDays = (days, a, b) => { let n = 0; for (const [k, v] of days) if (k >= a && k <= b) n += v; return n; };
+const countDays = (days, a, b) => { let n = 0; for (const [k, v] of days) if (k >= a && k <= b && v > 0) n++; return n; };
+const lastDay = (days, to) => { let m = null; for (const [k, v] of days) if (v > 0 && k <= to && (!m || k > m)) m = k; return m; };
+
+/** One division's answer, and what became of each figure it tried. */
+function pulseEntry(d, level) {
+  const e = { division: d, level, figures: [], unreadable: [], attention: [] };
+  e.tally = { ok: 0, failed: 0 };
+  e.add = f => { e.figures.push(f); e.tally.ok++; };
+  e.fail = label => { if (!e.unreadable.includes(label)) e.unreadable.push(label); e.tally.failed++; };
+  e.warn = s => { if (e.attention.length < 3) e.attention.push(s); };
+  return e;
+}
+
+const JOB_FIGURES = {
+  full:  ['overBudget', 'costVsBudget', 'behindBid', 'dailiesMissing'],
+  basic: ['behindBid', 'dailiesMissing', 'activeJobs'],
+  sales: ['activeJobs', 'posAwaiting'],
+};
+const LABEL = {
+  overBudget:     ['Jobs trending over budget', 'over budget'],
+  costVsBudget:   ['Cost to date vs bid budget', 'of budget'],
+  behindBid:      ['Jobs behind bid production', 'behind bid'],
+  dailiesMissing: ['Dailies missing today', 'dailies missing'],
+  activeJobs:     ['Active jobs', 'active jobs'],
+  posAwaiting:    ['POs awaiting delivery', 'POs awaiting'],
+};
+const figure = (key, value, extra) => Object.assign({ key, label: LABEL[key][0], short: LABEL[key][1], value }, extra || {});
+
+/** A job division's figures at this login's level there. */
+async function jobPulse(run, authz, d, level, days) {
+  const e = pulseEntry(d, level);
+  const name = tools_.HUMAN[d] || d;
+  const div = { field: 'division', op: 'eq', value: d };
+  const can = {
+    jobs:  readable(authz, 'jobs', d, ['division', 'status', 'job', 'job_number']),
+    money: readable(authz, 'jobs', d, ['division', 'status', 'job', 'job_number', 'projected_final_cost', 'bid_budget', 'cost_to_date']),
+    daily: readable(authz, 'daily_entries', d, ['division', 'date', 'job', 'job_number', 'cost_code', 'sub_code', 'quantity']),
+    plan:  readable(authz, 'bid_lines', d, ['division', 'job', 'cost_code', 'sub_code', 'planned_rate', 'complete']),
+    pos:   readable(authz, 'purchase_orders', d, ['division', 'status', 'deliveries']),
+  };
+  const opens = {
+    overBudget: can.money, costVsBudget: can.money,
+    behindBid: can.daily && can.plan, dailiesMissing: can.jobs && can.daily,
+    activeJobs: can.jobs, posAwaiting: can.pos,
+  };
+  // A figure this login cannot read is not attempted and not named.
+  const want = (JOB_FIGURES[level] || []).filter(k => opens[k]);
+  const wants = k => want.includes(k);
+  const money = wants('overBudget') || wants('costVsBudget');
+
+  const jobsP = (wants('overBudget') || wants('costVsBudget') || wants('dailiesMissing') || wants('activeJobs'))
+    ? run({ dataset: 'jobs', filters: [div, { field: 'status', op: 'in', value: ACTIVE_STATUSES }],
+      group_by: ['job_number', 'job', 'status'],
+      metrics: [{ fn: 'count' }].concat(money ? [
+        { fn: 'sum', field: 'projected_final_cost' }, { fn: 'sum', field: 'bid_budget' }, { fn: 'sum', field: 'cost_to_date' },
+      ] : []),
+      limit: PULSE.GROUP_LIMIT })
+    : null;
+  // The last fortnight's daily entries by job: who booked today, the newest
+  // entry, how busy the division is, and which jobs to look at for pace.
+  const dailyP = level !== 'sales' && can.daily
+    ? run({ dataset: 'daily_entries', filters: [div], date_from: days.from, date_to: days.today,
+      group_by: ['job_number', 'job'], metrics: [{ fn: 'count' }, { fn: 'max', field: 'date' }],
+      sort: { by: 'max_date', dir: 'desc' }, limit: PULSE.GROUP_LIMIT })
+    : null;
+  const postP = wants('posAwaiting')
+    ? run({ dataset: 'purchase_orders', filters: [div, { field: 'status', op: 'ne', value: 'closed' }, { field: 'deliveries', op: 'eq', value: 0 }],
+      metrics: [{ fn: 'count' }] })
+    : null;
+
+  const [J, D, P] = await Promise.all([jobsP, dailyP, postP]);
+  const jOk = J && J.digest && covered(J.digest, 'jobs', d) ? J.digest : null;
+  const dOk = D && D.digest && covered(D.digest, 'daily_entries', d) ? D.digest : null;
+  const jFailed = J && !jOk && !J.refused;
+  const dFailed = D && !dOk && !D.refused;
+
+  // Behind bid: units per day over the fortnight, per job, cost code and sub
+  // code, against the bid's Plan / Day for the same line (open lines with a
+  // plan), as Cost Tracking sets them side by side.
+  let behind = null, behindFailed = false;
+  if (wants('behindBid')) {
+    if (!dOk || dOk.truncated) behindFailed = dFailed || Boolean(dOk && dOk.truncated);
+    else {
+      const jobs = [...new Set(dOk.rows.map(r => r.job).filter(Boolean))];
+      if (!jobs.length) behind = 0;
+      else {
+        const line = { group_by: ['job', 'cost_code', 'sub_code'], limit: PULSE.GROUP_LIMIT };
+        const [pace, plan] = await Promise.all([
+          groupedOverJobs(run, Object.assign({ dataset: 'daily_entries', filters: [div], date_from: days.from, date_to: days.today,
+            metrics: [{ fn: 'per_day', field: 'quantity' }] }, line), jobs),
+          groupedOverJobs(run, Object.assign({ dataset: 'bid_lines',
+            filters: [div, { field: 'complete', op: 'eq', value: false }, { field: 'planned_rate', op: 'gt', value: 0 }],
+            metrics: [{ fn: 'min', field: 'planned_rate' }] }, line), jobs),
+        ]);
+        if (pace.rows && plan.rows) {
+          const k = r => [r.job, r.cost_code, r.sub_code].map(lcv).join('\u0001');
+          const planned = new Map(plan.rows.filter(r => r.min_planned_rate > 0).map(r => [k(r), r.min_planned_rate]));
+          const late = new Set();
+          for (const r of pace.rows) {
+            const p = planned.get(k(r));
+            if (p != null && r.quantity_per_day != null && r.quantity_per_day < p) late.add(lcv(r.job));
+          }
+          behind = late.size;
+        } else behindFailed = !(pace.refused || plan.refused);
+      }
+    }
+  }
+
+  const groups = jOk ? jOk.rows : [];
+  const jobKey = r => `${lcv(r.job_number)}\u0001${lcv(r.job)}`;
+  for (const k of want) {
+    if (k === 'activeJobs') {
+      if (jOk) e.add(figure(k, jOk.matchedRows, { ask: `List the ${name} jobs that are in progress or awarded.` }));
+      else if (jFailed) e.fail(LABEL[k][0]);
+    } else if (k === 'overBudget') {
+      if (jOk && !jOk.truncated) {
+        let n = 0;
+        for (const g of groups) {
+          const bid = g.sum_bid_budget, proj = g.sum_projected_final_cost;
+          if (bid != null && bid > 0 && proj != null && proj > bid) n += Number(g.count) || 1;
+        }
+        e.add(figure(k, n, { ask: `Which ${name} jobs in progress or awarded are projected to finish over their bid budget?` }));
+        if (n) e.warn(`${plural(n, 'job', 'jobs')} trending over budget`);
+      } else if (jFailed || (jOk && jOk.truncated)) e.fail(LABEL[k][0]);
+    } else if (k === 'costVsBudget') {
+      if (jOk && !jOk.truncated) {
+        let cost = 0, bid = 0;
+        for (const g of groups) {
+          if (lcv(g.status) !== IN_PROGRESS) continue;
+          if (g.sum_bid_budget == null || !(g.sum_bid_budget > 0) || g.sum_cost_to_date == null) continue;
+          cost += g.sum_cost_to_date; bid += g.sum_bid_budget;
+        }
+        // No job in progress with a budget on file: nothing to set cost against.
+        if (bid > 0) e.add(figure(k, Math.round((cost / bid) * 100), { unit: '%',
+          ask: `How does cost to date compare with bid budget on each ${name} job in progress?` }));
+      } else if (jFailed || (jOk && jOk.truncated)) e.fail(LABEL[k][0]);
+    } else if (k === 'behindBid') {
+      if (behind != null) {
+        e.add(figure(k, behind, { ask: `Which ${name} jobs are producing below their bid's Plan / Day over the last two weeks, by cost code and sub code?` }));
+        if (behind) e.warn(`${plural(behind, 'job', 'jobs')} behind bid production`);
+      } else if (behindFailed) e.fail(LABEL[k][0]);
+    } else if (k === 'dailiesMissing') {
+      if (jOk && !jOk.truncated && dOk && !dOk.truncated) {
+        const booked = new Set(dOk.rows.filter(r => r.max_date === days.today).map(jobKey));
+        let of = 0, missing = 0;
+        for (const g of groups) {
+          if (lcv(g.status) !== IN_PROGRESS) continue;
+          const n = Number(g.count) || 1;
+          of += n;
+          if (!booked.has(jobKey(g))) missing += n;
+        }
+        // No job in progress: there is no daily to miss.
+        if (of) e.add(figure(k, missing, { of, ask: `Which ${name} jobs in progress have no daily entry today?` }));
+      } else if (jFailed || dFailed || (jOk && jOk.truncated) || (dOk && dOk.truncated)) e.fail(LABEL[k][0]);
+    } else if (k === 'posAwaiting') {
+      if (P && P.digest && covered(P.digest, 'purchase_orders', d)) {
+        e.add(figure(k, Number(P.digest.totals && P.digest.totals.count) || 0,
+          { ask: `Which ${name} purchase orders have no delivery logged yet?` }));
+      } else if (P && !P.refused) e.fail(LABEL[k][0]);
+    }
+  }
+
+  // How busy, and the newest entry — from the daily entries this level reads.
+  if (dOk) {
+    e.n14 = Number(dOk.totals && dOk.totals.count) || 0;
+    const top = dOk.rows[0];
+    if (top && top.max_date) e.last = { what: 'Daily', ...(top.job ? { where: top.job } : {}), on: top.max_date };
+  }
+  return e;
+}
+
+/** A department's figures: its own records, counted with no division filter. */
+async function departmentPulse(run, authz, d, level, days) {
+  const e = pulseEntry(d, level);
+  if (d === 'executive') return e;   // its level only, for now (the owner's call)
+  const sales = level === 'sales';
+  const week = { from: days.monday, to: days.today, prevFrom: days.lastMonday, prevTo: addDays(days.today, -7) };
+  const fig = (key, label, short, value, extra) => Object.assign({ key, label, short, value }, extra || {});
+
+  // A count of this week's records, last week's to the same weekday as prev,
+  // and the fortnight's count and newest day for the map's pace and card.
+  const weekly = async (key, f, what, filters) => {
+    if (!readable(authz, key, null, [data.registry.get(key).dateField])) return;
+    const r = await countByDay(run, key, days.from, days.today, filters);
+    if (!r.days) { if (!r.refused) e.fail(f.label); return; }
+    e.add(fig(f.key, f.label, f.short, sumDays(r.days, week.from, week.to),
+      Object.assign({ prev: sumDays(r.days, week.prevFrom, week.prevTo) }, f.ask ? { ask: f.ask } : {})));
+    if (e.n14 == null) {
+      e.n14 = sumDays(r.days, days.from, days.today);
+      const on = lastDay(r.days, days.today);
+      if (on && what) e.last = { what, on };
+    }
+  };
+  const total = async (key, fields, input, f) => {
+    if (!readable(authz, key, null, fields)) return null;
+    const r = await run(Object.assign({ dataset: key }, input));
+    if (!r.digest) { if (!r.refused) e.fail(f.label); return null; }
+    return r.digest;
+  };
+
+  if (d === 'quarry' && !sales) {
+    await Promise.all([
+      weekly('quarry_sales', { key: 'loadsWeek', label: 'Loads sold this week', short: 'loads this week',
+        ask: 'How many quarry loads were sold each day this week, by product?' }, 'Load sold'),
+      (async () => {
+        if (!readable(authz, 'quarry_production', null, ['date'])) return;
+        const r = await countByDay(run, 'quarry_production', days.from, days.today);
+        if (!r.days) { if (!r.refused) e.fail('Production days this week'); return; }
+        e.add(fig('prodDays', 'Production days this week', 'production days', countDays(r.days, week.from, week.to),
+          { prev: countDays(r.days, week.prevFrom, week.prevTo), ask: 'What did the quarry produce each day this week?' }));
+      })(),
+    ]);
+  } else if (d === 'dust' && !sales) {
+    if (readable(authz, 'dust_billing', null, ['date'])) {
+      const month = days.today.slice(0, 8) + '01';
+      const r = await countByDay(run, 'dust_billing', month < days.from ? month : days.from, days.today);
+      if (!r.days) { if (!r.refused) e.fail('Billing entries this month'); }
+      else {
+        e.add(fig('billingMonth', 'Billing entries this month', 'billing entries', sumDays(r.days, month, days.today),
+          { ask: 'What has Dust Control billed this month, by customer?' }));
+        e.n14 = sumDays(r.days, days.from, days.today);
+        const on = lastDay(r.days, days.today);
+        if (on) e.last = { what: 'Billing entry', on };
+      }
+    }
+  } else if (d === 'intercompany' && !sales) {
+    // The pace and the card's last line only: a failed read here names no figure.
+    const recent = async () => {
+      if (!readable(authz, 'intercompany_billing', null, ['date'])) return;
+      const r = await countByDay(run, 'intercompany_billing', days.from, days.today);
+      if (!r.days) return;
+      e.n14 = sumDays(r.days, days.from, days.today);
+      const on = lastDay(r.days, days.today);
+      if (on) e.last = { what: 'Billing entry', on };
+    };
+    const [open] = await Promise.all([
+      total('intercompany_billing', ['ic_status', 'aged'], { group_by: ['ic_status', 'aged'], metrics: [{ fn: 'count' }], limit: PULSE.GROUP_LIMIT },
+        { label: 'Open intercompany billing' }),
+      recent(),
+    ]);
+    if (open) {
+      if (open.truncated) e.fail('Open intercompany billing');
+      else {
+        let n = 0, aged = 0;
+        for (const r of open.rows) {
+          const s = lcv(r.ic_status);
+          if (s === 'not invoiced' || s === 'awaiting payment') n += Number(r.count) || 0;
+          if (s === 'awaiting payment' && r.aged === true) aged += Number(r.count) || 0;
+        }
+        e.add(fig('openBilling', 'Open intercompany billing', 'open billing', n,
+          { ask: 'Which intercompany billing is not invoiced yet or awaiting payment?' }));
+        if (aged) e.warn(`${plural(aged, 'intercompany invoice', 'intercompany invoices')} unpaid over 30 days`);
+      }
+    }
+  } else if (d === 'trucking' && !sales) {
+    const [, trucks] = await Promise.all([
+      weekly('truck_hauls', { key: 'haulsWeek', label: 'Hauls this week', short: 'hauls this week',
+        ask: 'How many hauls has Trucking logged each day this week, by customer?' }, 'Haul'),
+      total('job_trucks', ['date', 'truck'], { date_from: days.today, date_to: days.today, metrics: [{ fn: 'count_distinct', field: 'truck' }] },
+        { label: 'Trucks on jobs today' }),
+    ]);
+    if (trucks) {
+      e.add(fig('trucksOnJobs', 'Trucks on jobs today', 'trucks on jobs', Number(trucks.totals && trucks.totals.count_distinct_truck) || 0,
+        { ask: 'Which trucks are logged on jobs today?' }));
+    }
+  } else if (d === 'purchase_orders') {
+    const [awaiting] = await Promise.all([
+      total('purchase_orders', ['status', 'deliveries'],
+        { filters: [{ field: 'status', op: 'ne', value: 'closed' }, { field: 'deliveries', op: 'eq', value: 0 }], metrics: [{ fn: 'count' }] },
+        { label: 'POs awaiting delivery' }),
+      sales ? null : weekly('po_deliveries', { key: 'deliveriesWeek', label: 'Deliveries this week', short: 'deliveries',
+        ask: 'What deliveries were logged on purchase orders this week?' }, 'Delivery'),
+    ]);
+    if (awaiting) {
+      e.add(fig('posAwaiting', 'POs awaiting delivery', 'POs awaiting', Number(awaiting.totals && awaiting.totals.count) || 0,
+        { ask: 'Which purchase orders have no delivery logged yet?' }));
+      // The orders still to come first: the map's resting line is the first figure.
+      e.figures.sort((a, b) => (a.key === 'posAwaiting' ? -1 : b.key === 'posAwaiting' ? 1 : 0));
+    }
+  } else if (d === 'payroll' && !sales) {
+    await weekly('timesheets', { key: 'sheetsWeek', label: 'Timesheet entries this week', short: 'timesheet entries',
+      ask: 'How many hours were filed on timesheets this week, by job?' }, 'Timesheet');
+  } else if (d === 'scheduler' && !sales) {
+    const sunday = addDays(days.monday, 6);
+    await Promise.all([
+      (async () => {
+        if (!readable(authz, 'scheduler_assignments', null, ['date'])) return;
+        const r = await countByDay(run, 'scheduler_assignments', days.from, sunday);
+        if (!r.days) { if (!r.refused) e.fail('Bookings this week'); return; }
+        e.add(fig('bookingsWeek', 'Bookings this week', 'bookings this week', sumDays(r.days, days.monday, sunday),
+          { ask: 'Who and what is booked on the Scheduler this week, by job?' }));
+        e.n14 = sumDays(r.days, days.from, days.today);
+      })(),
+      (async () => {
+        const t = await total('schedule_tasks', ['row_type', 'complete', 'end_date', 'job_status'], {
+          filters: [{ field: 'row_type', op: 'eq', value: 'task' }, { field: 'complete', op: 'eq', value: false },
+            { field: 'end_date', op: 'lt', value: days.today }, { field: 'job_status', op: 'in', value: ACTIVE_STATUSES }],
+          metrics: [{ fn: 'count' }] }, { label: 'Schedule tasks past their end date' });
+        if (!t) return;
+        const n = Number(t.totals && t.totals.count) || 0;
+        e.add(fig('tasksLate', 'Schedule tasks past their end date', 'tasks past due', n,
+          { ask: 'Which Construction Schedule tasks on jobs in progress are past their end date and not complete?' }));
+        if (n) e.warn(`${plural(n, 'schedule task', 'schedule tasks')} past ${n === 1 ? 'its' : 'their'} end date`);
+      })(),
+    ]);
+    // The board's own count first: it is the Scheduler's.
+    e.figures.sort((a, b) => (a.key === 'bookingsWeek' ? -1 : b.key === 'bookingsWeek' ? 1 : 0));
+  } else if (d === 'fuel_admin' && !sales) {
+    await weekly('fuel', { key: 'fillsWeek', label: 'Fill-ups this week', short: 'fill-ups',
+      ask: 'How many gallons were fueled this week, by truck?' }, 'Fill-up');
+  }
+  return e;
+}
+
+class PulseUnreadable extends Error {}
+
+/** Every held division's figures, as one answer. Throws PulseUnreadable when every figure failed. */
+async function buildPulse(c, authz, scope, today) {
+  const run = pulseRunner(c, Date.now() + PULSE.DEADLINE_MS);
+  const monday = data.engine.bucketDate(today, 'week');
+  const days = { today, from: addDays(today, -(PULSE.WINDOW_DAYS - 1)), monday, lastMonday: addDays(monday, -7) };
+  const held = levelsFor(authz, scope);
+  const entries = await Promise.all(held.map(h => {
+    if (!h.level) return pulseEntry(h.division, null);
+    return mathis.isJobPage(h.division)
+      ? jobPulse(run, authz, h.division, h.level, days)
+      : departmentPulse(run, authz, h.division, h.level, days);
+  }));
+  const ok = entries.reduce((n, e) => n + e.tally.ok, 0);
+  const failed = entries.reduce((n, e) => n + e.tally.failed, 0);
+  if (failed && !ok) throw new PulseUnreadable('every figure failed');
+  // Pace on the map: each division's records over the fortnight against the
+  // busiest one's — only where this level reads them, never at sales level,
+  // never for Executive.
+  const paced = entries.filter(e => e.n14 != null && (e.level === 'basic' || e.level === 'full') && e.division !== 'executive');
+  const most = paced.reduce((m, e) => Math.max(m, e.n14), 0);
+  return {
+    asOf: new Date(pulseClock.now()).toISOString(),
+    // The office day the figures were counted by. `last.on` is a day (no
+    // dataset records a time of day), and the map says "today"/"yesterday"
+    // against this, not the browser's own date.
+    today,
+    divisions: entries.map(e => {
+      const out = { division: e.division, level: e.level, figures: e.figures, unreadable: e.unreadable, attention: e.attention };
+      if (paced.includes(e)) out.activity = most > 0 ? Math.round((e.n14 / most) * 100) / 100 : 0;
+      if (e.last && e.level !== 'sales' && e.division !== 'executive') out.last = e.last;
+      return out;
+    }),
+    partial: failed > 0,
+  };
+}
+
+// The answers kept, by everything the engine's reach depends on.
+const pulseCache = new Map();
+
+/**
+ * The cache key: the company, the office's day, and every input the engine's
+ * reach is worked out from — never the user alone, so two logins share an
+ * answer only when they would read exactly the same figures.
+ */
+function pulseKey(authz, today) {
+  const dr = authz.divisionRoles && typeof authz.divisionRoles === 'object'
+    ? Object.keys(authz.divisionRoles).sort().map(k => [k, String(authz.divisionRoles[k])])
+    : null;
+  const pay = payrollAccess(authz);
+  return JSON.stringify([
+    String(authz.companyCode), today, String(authz.role || ''), Boolean(authz.isPlatformAdmin), dr,
+    (Array.isArray(authz.allowedDivisions) ? authz.allowedDivisions.map(String) : []).sort(),
+    [pay.canCode, pay.canApprove, pay.isCoder],
+  ]);
+}
+
+function prunePulseCache(now) {
+  for (const [k, v] of pulseCache) if (v.body && now - v.at >= PULSE.TTL_MS) pulseCache.delete(k);
+  while (pulseCache.size > PULSE.CACHE_MAX) pulseCache.delete(pulseCache.keys().next().value);
+}
+
+/** This login's pulse: a kept one while it is fresh, else read now (one read per key at a time). */
+function pulseFor(c, authz, scope) {
+  const now = pulseClock.now();
+  const today = data.engine.officeToday(new Date(now));
+  const key = pulseKey(authz, today);
+  const hit = pulseCache.get(key);
+  if (hit && hit.body && now - hit.at < PULSE.TTL_MS) return Promise.resolve(hit.body);
+  if (hit && hit.pending) return hit.pending;
+  const pending = buildPulse(c, authz, scope, today).then(body => {
+    const { partial, ...answer } = body;
+    // A part that failed is asked again next time rather than kept.
+    if (partial) pulseCache.delete(key);
+    else { pulseCache.set(key, { at: pulseClock.now(), body: answer }); prunePulseCache(pulseClock.now()); }
+    return answer;
+  }, err => { pulseCache.delete(key); throw err; });
+  pulseCache.set(key, { pending });
+  return pending;
 }
 
 module.exports = async (req, res) => {
@@ -176,6 +758,22 @@ module.exports = async (req, res) => {
       divisions: fieldOnly ? [] : levelsFor(authz, scope),
       datasets,
     });
+  }
+
+  // ── The neuron map's figures ──────────────────────────────────────────────
+  // Recomputed from this login's levels (re-read above), never from anything
+  // the request says; a field-only login holds no division to show.
+  if (req.method === 'GET' && req.query && req.query.pulse) {
+    if (!scope.length || mathis.isFieldOnly(scope)) {
+      return res.status(200).json({ asOf: new Date(pulseClock.now()).toISOString(), divisions: [] });
+    }
+    try {
+      const c = { sql: neon(process.env.DATABASE_URL), companyCode: authz.companyCode, authz, division: null };
+      return res.status(200).json(await pulseFor(c, authz, scope));
+    } catch (err) {
+      if (!(err instanceof PulseUnreadable)) console.error('[mathis-module] pulse failed:', err.message);
+      return res.status(503).json({ error: 'The figures could not be read just now.' });
+    }
   }
 
   const sql = neon(process.env.DATABASE_URL);
@@ -279,3 +877,6 @@ module.exports.titleOf       = titleOf;
 module.exports.levelsFor     = levelsFor;
 module.exports.TIER_WORDS    = TIER_WORDS;
 module.exports.jobMeans      = jobMeans;
+module.exports.SHORT         = SHORT;
+// The pulse's limits, clock and kept answers. Tests change them; nothing else should.
+module.exports.pulse = { PULSE, clock: pulseClock, cache: pulseCache, keyFor: pulseKey, readable, ACTIVE_STATUSES };

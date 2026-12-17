@@ -17,6 +17,15 @@
  *   The sinks let the handler run one pipeline and decide at the end whether
  *   it was an event stream or a JSON body. Without them the tool loop would
  *   exist twice, and the second copy would be the one with the bug.
+ *
+ *   Two kinds of digest go out. `figures` is a read the model made to answer
+ *   with (show 'answer'): the widget draws it under the reply. `lookup` is a
+ *   read it made only to find something (show 'check'; a job search that
+ *   matched nothing): the same payload, sent as its own event (SSE) or in its
+ *   own list (JSON `lookups`), never as `figures` or in `digests`. A widget
+ *   written before lookups existed handles step, text, figures, error and
+ *   done and reads payload.digests, so it ignores a lookup without a word —
+ *   which is the point: what it draws is only the answer.
  */
 
 /**
@@ -134,6 +143,7 @@ function sseSink(res) {
     step:    label  => send('step', { label }),
     text:    chunk  => send('text', { text: chunk }),
     figures: digest => send('figures', digest),
+    lookup:  digest => send('lookup', digest),
     error:   msg    => { send('error', { error: msg }); open = false; try { res.end(); } catch {} },
     done:    payload => { send('done', payload); open = false; try { res.end(); } catch {} },
   };
@@ -141,13 +151,14 @@ function sseSink(res) {
 
 /** The same pipeline, buffered into one JSON body. */
 function jsonSink(res) {
-  const steps = [], digests = [];
+  const steps = [], digests = [], lookups = [];
   let text = '';
   return {
     sse: false,
     step:    label  => { steps.push(label); },
     text:    chunk  => { text += chunk; },
     figures: digest => { digests.push(digest); },
+    lookup:  digest => { lookups.push(digest); },
     error:   (msg, status) => res.status(status || 502).json({ error: msg }),
     done:    payload => res.status(200).json({
       ok: true,
@@ -155,8 +166,11 @@ function jsonSink(res) {
       steps,
       digests,
       // The first digest under its old name, so a client written against the
-      // single-digest response keeps working.
+      // single-digest response keeps working. An answer's, never a lookup's.
       digest: digests[0] || null,
+      // Reads made only to find something: not drawn by any widget that
+      // knows the difference, and invisible to one that does not.
+      lookups,
       ...payload,
     }),
   };

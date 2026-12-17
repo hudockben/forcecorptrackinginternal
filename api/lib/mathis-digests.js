@@ -38,6 +38,12 @@ const dailyM   = require('./daily-cost-metrics');
 const truckM   = require('./trucking-metrics');
 const icM      = require('./ic-metrics');
 const officeTime = require('./report-schedule-time');
+// Close job names, for a job search that matched nothing — over names this
+// caller can already read, never anything else (./mathis-data/fuzzy.js).
+const fuzzy    = require('./mathis-data/fuzzy');
+// A job's contract as its own page quotes it (contractOf), on every rowsFor
+// row read here — see pageRows.
+const jobsData = require('./mathis-data/jobs');
 const payrollM = require('./payroll-metrics');
 const schedBoard = require('../scheduler/board');
 const driverSched = require('../driver/schedule');
@@ -192,13 +198,28 @@ const JOB_LIMITS = ctx.JOB_LIMITS.concat([
   'Labor cost is the rate stored ON EACH DAILY ROW times its hours — not the roster rate today, because a prevailing-wage job is costed at a different rate and a closed job keeps what it was written with. Like equipment, it is ALREADY part of that job\'s actualCost and must never be added to it.',
   'Employees assigned to a job are a plan, not a record, exactly as with equipment. `byJob.assigned` is who somebody put on the job; `worked` is who actually logged hours.',
   'When `employees.payVisible` is false there are no pay rates and no worked hours in this digest, because the asking user\'s access level does not include them — the division page hides them too. Say they are not available at this access level. Do NOT estimate a rate, do not derive one from any other figure, and do not describe the absence as "no rates on file".',
-  'The document vault is counted, never read. There is no file content here of any kind: a question about what a contract, permit or change order SAYS cannot be answered from this, only how many such files exist and when they were uploaded.',
+  'The document vault is counted, never read. There is no file content here of any kind: a question about what a contract, permit or change order SAYS cannot be answered from this digest, only how many such files exist and when they were uploaded. Where read_job_document is offered, find the file with query_data on documents (each row carries its document_id) and read it with that; where it is not, say a file\'s contents cannot be read here.',
   'Deleted documents are excluded, including any still inside the 30-day trash window. "No documents" for a job means none on file now.',
   'The document read stops at 500 files. When `documents.truncated` is true the counts are a floor, not a total — say so rather than reporting them as the whole vault.',
   'The cost-code catalogue is the list of codes this division uses with the quantity and unit cost carried against each. It is a catalogue, not spend: actual spend per job is each job\'s actualCost.',
   'When unavailableParts names a subject (purchase orders, the cost-code catalogue, the equipment roster, the crew roster, the document vault, rubber inventory), it could not be read just now. It is missing from this digest because of the failed read, not because the division does not track it: never say there are none, and never say it is not covered. Say it could not be read and to ask again in a moment.',
   'totalProjects null means the job list\'s index could not be read just now: the rows are real, but how many jobs the division has is unknown. Never call the count zero, and never present these rows as every job.',
 ]);
+
+// A digest of a job search is about the jobs it found, and nothing of the
+// rest of the division comes with it (jobDigest, opts.job). The limits that
+// describe division-wide lists say so in its words instead.
+const PO_WHOLE_DIVISION = 'Purchase orders are listed for the whole division.';
+const SEARCHED_JOB_LIMITS = JOB_LIMITS.map(l => (l.startsWith(PO_WHOLE_DIVISION)
+  ? 'Purchase orders here are only those against the jobs this search found — an order split between several jobs is here when any of its jobs is one of them, with its whole value and each job\'s share in `jobs`. A PO\'s `job` is its own job when that is one of them; `job: null` means its own job is another one, NOT that the PO is unassigned. Orders on other jobs are not here: never describe this as the division\'s purchasing.'
+  : l)).concat([
+  'This digest answers a search for named jobs, so it carries only what is about those jobs: their purchase orders, the machines and people on them and the hours they ran, and their files. The division\'s cost-code catalogue, its equipment and crew rosters and its rubber stock are left out on purpose, not missing: ask without `job` for those.',
+]);
+
+// The whole of what a job search that matched no job can be misread as.
+const NO_MATCH_LIMITS = [
+  'This digest is a job search that matched no job. It holds no figures: never quote one from it, and never say the job does not exist — a name can be spelt another way, or be a job filed in a division this user does not hold. `closest` holds the job names this user can read that come close to what was asked: ask again with `job` set to the one meant and say in your answer which job you used, or, when `closest` is empty, ask the user which job they mean.',
+];
 
 const countIds = v => {
   if (Array.isArray(v)) return v.length;
@@ -291,7 +312,29 @@ function rollupView(c, division) {
   return view === 'basic' && auth.hasDivisionAccess(c.authz, 'executive') ? 'full' : view;
 }
 
+/**
+ * jobFin.rowsFor's rows with each job's contract as its own page quotes it
+ * (mathis-data/jobs.js contractOf, withContract): for Paving the original
+ * contract plus its contract change orders, not the cached revised amount,
+ * which can fall behind them. The jobs dataset (query_data) reads it so, and
+ * one answer must never carry two contracts for one job. Profit and GP earned
+ * are worked again from it, as rowsFor works them; every other division's
+ * contract is rowsFor's own. (The nightly snapshot get_job_history reads is
+ * written by rowsFor as it stands.)
+ */
+function pageRows(div, projects, fin) {
+  return jobFin.rowsFor(div, projects, fin, false)
+    .map((r, i) => jobsData.withContract(r, jobsData.contractOf(div.key, projects[i])));
+}
+
+// A job with no priced bid lines has a bid budget of 0 on its page's total:
+// no budget at all, so it is neither over nor under one. Its budget and its
+// variance are unknown (null), never a $0 budget it overran by its whole cost
+// — the jobs dataset's bid_budget reads it the same way.
+const hasBudget = r => Number.isFinite(Number(r && r.bid)) && Number(r.bid) !== 0;
+
 function pickJobRow(r) {
+  const budgeted = hasBudget(r);
   return {
     name:       safeText(r.name),
     jobNumber:  safeText(r.jobNumber, 40),
@@ -299,10 +342,10 @@ function pickJobRow(r) {
     complete:   !!r.complete,
     inProgress: !!r.inProgress,
     contract:   money(r.contract),
-    bid:        money(r.bid),
+    bid:        budgeted ? money(r.bid) : null,
     actualCost: money(r.actual),
     projectedFinalCost: money(r.projected),
-    variance:   money(r.variance),
+    variance:   budgeted ? money(r.variance) : null,
     projectedProfit: r.profit    === null ? null : money(r.profit),
     // What the pages label GP Earned to Date; percentComplete is the share of
     // the projected cost spent, which is how much of the contract it has earned.
@@ -310,6 +353,31 @@ function pickJobRow(r) {
     percentComplete: r.pctDone  == null ? null : Math.round(r.pctDone * 1000) / 10,
   };
 }
+
+/**
+ * The division totals of a full (level 3, admin) job digest: jobFin.summarise,
+ * the pages' own sums, with the bid budget and variance taken over the jobs
+ * that HAVE a budget. Summed over every live job, a job with no priced bid
+ * lines added its whole cost to the variance as if it had overrun a $0
+ * budget. `bid` and `variance` are null when no live job has a budget;
+ * `budgetedJobs` says how many they cover, and `actualBudgeted` is those
+ * jobs' cost, so bid - actualBudgeted = variance. `actual` stays every live
+ * job's cost (the pages' figure), so bid - actual is NOT the variance when a
+ * live job has no budget: SUMMARY_BUDGET_LIMIT says so to the model.
+ */
+function jobSummary(rows) {
+  const s = jobFin.summarise(rows);
+  const budgeted = rows.filter(r => r.inProgress && hasBudget(r));
+  const sum = k => budgeted.reduce((t, r) => t + (Number(r[k]) || 0), 0);
+  return {
+    ...s,
+    bid:      budgeted.length ? sum('bid') : null,
+    actualBudgeted: budgeted.length ? sum('actual') : null,
+    variance: budgeted.length ? sum('bid') - sum('actual') : null,
+    budgetedJobs: budgeted.length,
+  };
+}
+const SUMMARY_BUDGET_LIMIT = 'summary.bid and summary.variance cover only the summary.budgetedJobs in-progress jobs that have a bid budget (priced bid lines); summary.actualBudgeted is those jobs\' cost, so summary.variance = summary.bid - summary.actualBudgeted. summary.actual is the cost of EVERY in-progress job, budget or not, so summary.bid minus summary.actual is not the variance whenever a job has no budget. A job with no budget has bid and variance null: unknown, neither over nor under.';
 
 // Where each job division keeps its cost-code catalogue. Turf's is unprefixed,
 // which divisionForKey correctly reads as turf.
@@ -364,7 +432,7 @@ function poJobBreakdown(po, nameOf) {
  * answers no question anybody asks about a PO, and every field like it that
  * reaches the model is surface for no benefit.
  */
-async function purchaseOrders(c, division, projectNames, unread) {
+async function purchaseOrders(c, division, projectNames, unread, onlyJobs = null) {
   // 'empty' is a fact, not an absence: every job division raises purchase
   // orders, so a missing blob means none have been raised yet. Returning null
   // for it would drop the subject out of `covers`, and "I don't have purchase
@@ -380,7 +448,11 @@ async function purchaseOrders(c, division, projectNames, unread) {
     noteUnread(unread, 'purchase orders');
     return null;
   }
-  const list = asArray(r.value);
+  // A searched digest (onlyJobs, the ids of the jobs it found) keeps only
+  // the orders on those jobs: an order's own job, or any job it is split to.
+  const onJobs = po => onlyJobs.has(String(po.project_id || ''))
+    || poSync.poSplits(po).some(sp => sp && onlyJobs.has(String(sp.project_id || '')));
+  const list = asArray(r.value).filter(po => !onlyJobs || (po && typeof po === 'object' && onJobs(po)));
   if (!list.length) return { count: 0, totalValue: 0, byStatus: {}, bySupplier: capList([]), rows: capList([]) };
 
   const byStatus = {}, bySupplier = new Map();
@@ -477,7 +549,7 @@ const LISTS_KEYS = {
  * it: daily rows are what actual cost is made of. Saying so is the limit
  * below, and it is the same trap purchase orders set from the other side.
  */
-async function equipment(c, division, projects, unread, see = { cost: true, hours: true }) {
+async function equipment(c, division, projects, unread, see = { cost: true, hours: true }, narrow = false) {
   const key = LISTS_KEYS[division];
   if (!key) return null;
   const r = await readBlob(c, key);
@@ -524,8 +596,9 @@ async function equipment(c, division, projects, unread, see = { cost: true, hour
   }
 
   return {
-    count: catalogue.length,
-    catalogue: capList(catalogue),
+    // The division's roster, except in a searched digest (narrow): that is
+    // about the jobs it found, and the roster is every machine there is.
+    ...(narrow ? {} : { count: catalogue.length, catalogue: capList(catalogue) }),
     // Said, so a missing figure reads as access and not as "none on file".
     ...(see.cost && see.hours ? {} : { costVisible: !!see.cost, hoursVisible: !!see.hours }),
     ...(see.hours ? {
@@ -558,7 +631,7 @@ async function equipment(c, division, projects, unread, see = { cost: true, hour
  * missing. Without it the absence looks like no data, and "we have no rates on
  * file" is a wrong answer to a question that was really about permission.
  */
-async function employees(c, division, projects, unread) {
+async function employees(c, division, projects, unread, narrow = false) {
   const key = LISTS_KEYS[division];
   if (!key) return null;
   const r = await readBlob(c, key);
@@ -610,6 +683,9 @@ async function employees(c, division, projects, unread) {
     };
   }
 
+  // A searched digest (narrow) leaves the division's roster out: it is about
+  // the jobs it found, so who is on them and who worked on them.
+  if (narrow) return { payVisible, byJob: capList(byJob), worked };
   return { count: roster.length, payVisible, roster: capList(roster), byJob: capList(byJob), worked };
 }
 
@@ -634,9 +710,11 @@ const HISTORY_LIMITS = [
  * "how has profit trended" previously had no answer that was not invented.
  *
  * The figures are not recomputed and not re-derived: api/cron/job-snapshot.js
- * wrote them through the same rowsFor path the live digest uses, so a point on
- * this series and the number on the page today came from one piece of
- * arithmetic.
+ * wrote them through the same rowsFor path the live digest starts from, so a
+ * point on this series and the number on the page today came from one piece
+ * of arithmetic — but for a Paving contract whose cached revised amount has
+ * fallen behind its contract change orders, which the live digest quotes as
+ * the page does (pageRows) and the snapshot as it was cached.
  */
 async function jobHistory(c, division, opts = {}) {
   const div = jobFin.jobDivision(division);
@@ -799,10 +877,27 @@ async function jobHistory(c, division, opts = {}) {
  * an administrator can see through the documents page, and a digest that
  * counted them would answer a question the asker cannot verify.
  */
-async function documents(c, division, projects, unread) {
+async function documents(c, division, projects, unread, narrow = false) {
+  // A searched digest (narrow) reads only the files of the jobs it found:
+  // never the division's General area, never another job's.
+  const ids = narrow ? projects.map(p => String(p.id || '')).filter(Boolean) : null;
   let rows;
   try {
-    rows = await c.sql`
+    rows = narrow
+      ? await c.sql`
+      SELECT project_id, filename, content_type,
+             size_bytes::float          AS size_bytes,
+             uploaded_by,
+             uploaded_at::text          AS uploaded_at
+        FROM project_documents
+       WHERE company_code = ${c.companyCode}
+         AND division     = ${division}
+         AND project_id   = ANY(${ids}::text[])
+         AND deleted_at IS NULL
+       ORDER BY uploaded_at DESC
+       LIMIT 500
+    `
+      : await c.sql`
       SELECT project_id, filename, content_type,
              size_bytes::float          AS size_bytes,
              uploaded_by,
@@ -820,7 +915,9 @@ async function documents(c, division, projects, unread) {
     return null;
   }
 
-  const list = Array.isArray(rows) ? rows : [];
+  const wantedIds = ids ? new Set(ids) : null;
+  const list = (Array.isArray(rows) ? rows : [])
+    .filter(d => !wantedIds || wantedIds.has(String((d && d.project_id) || '')));
   const names = new Map(projects.map(p => [String(p.id || ''), report.projName(p)]));
 
   const byJob = new Map();
@@ -902,25 +999,30 @@ async function jobDigest(c, division, opts = {}) {
   // here, so "could not be read" is not taken for "not tracked".
   const unread = [];
 
-  // Read before the empty-projects branch: rubber stock, purchase orders and
-  // the cost-code catalogue all exist whether or not a single job is open, and
-  // returning early skipped them entirely.
-  //
-  // Rubber stock is Turf's Infill Inventory tab, which only level 3 and admin
-  // open (mathis-context.js JOB_PAGE_TABS); nobody below is given it.
   const view = jobView(c, division);
-  const inventory = division === 'turf' && ctx.tabVisible(c.authz, division, 'inventory')
-    ? await rubberInventory(c, unread) : null;
-
+  const sales = view === 'sales';
+  const full  = view === 'full';
   // A job the user NAMED is searched for across the whole division, not hoped
   // for inside the window. This is what somebody asking "financials for
   // Franklin Regional Multi" means, and answering it out of a twelve-row slice
   // told them a real job was not a job.
   const wanted = safeText(opts.job, 80).trim();
+  // Read before the empty-projects branch: rubber stock, purchase orders and
+  // the cost-code catalogue all exist whether or not a single job is open, and
+  // returning early skipped them entirely.
+  //
+  // Rubber stock is Turf's Infill Inventory tab, which only level 3 and admin
+  // open (mathis-context.js JOB_PAGE_TABS); nobody below is given it. It is
+  // the division's, not a job's: a search for named jobs leaves it out with
+  // the rest of the division-wide lists.
+  const inventory = !wanted && division === 'turf' && ctx.tabVisible(c.authz, division, 'inventory')
+    ? await rubberInventory(c, unread) : null;
+
   let searched = null;
   let projects;
+  let all = null;
   if (wanted) {
-    const all = (await div.read(c.sql, c.companyCode)).filter(Boolean);
+    all = (await div.read(c.sql, c.companyCode)).filter(Boolean);
     const needle = wanted.toLowerCase();
     const hits = all.filter(p => {
       const name = String(report.projName(p) || '').toLowerCase();
@@ -944,6 +1046,34 @@ async function jobDigest(c, division, opts = {}) {
   // Named so a PO can say which job it is against instead of an opaque id.
   const projectNames = new Map(projects.map(p => [String(p.id || ''), report.projName(p)]));
 
+  // A search that found no job holds no answer, only a way to ask again: no
+  // purchase orders, machines, crew or files of anyone else's jobs, and the
+  // job names this caller can read that come close to what was typed. Never
+  // "that job does not exist": the name may be spelt another way, or be a
+  // job in a division this login does not hold.
+  if (searched && !projects.length) {
+    const names = all.map(p => report.projName(p)).filter(Boolean);
+    const closest = fuzzy.closestNames(wanted, names, 3).map(n => safeText(n));
+    const quoted = closest.map(n => `"${n}"`).join(', ');
+    const jobsCount = totalProjects === null ? '' : ` ${totalProjects}`;
+    return {
+      division, divisionName: div.name, kind: 'jobs',
+      covers: [`no job in this division matched "${searched.searchedFor}" by name or job number${closest.length ? '; the closest job names this user can read are listed in `closest`' : ''}`],
+      unavailableParts: unread,
+      ...searched,
+      closest,
+      totalProjects, includedProjects: 0, rows: [], summary: null,
+      ...(view === 'basic' ? { view } : {}),
+      ordering: (closest.length
+        ? `No job's name or number in this division is an exact match for "${searched.searchedFor}" (all${jobsCount} of its jobs were checked). The closest: ${quoted}. Ask again with \`job\` set to ${closest.length === 1 ? 'that name' : 'the one meant'}, and say in your answer which job you used.`
+        : `No job's name or number in this division matches "${searched.searchedFor}" (all${jobsCount} of its jobs were checked), and no name is close to it. Ask the user which job they mean.`)
+        + ' Never say the job does not exist: it may be spelt another way, or filed in another division.',
+      limits: NO_MATCH_LIMITS,
+    };
+  }
+  const narrow = Boolean(searched);
+  const jobIds = narrow ? new Set(projectNames.keys()) : null;
+
   // Sales sees purchase orders, documents and the crew on its own screen; the
   // cost-code catalogue (unit costs) and equipment (unit costs and hours) are
   // Cost Tracking and Analytics, which it does not. Pay is already withheld by
@@ -951,32 +1081,46 @@ async function jobDigest(c, division, opts = {}) {
   // no equipment cost either (the owner's "match the pages", 2026-12-16): the
   // roster by name and what is assigned to each job, and the hours each
   // machine ran only where their Equipment Utilization tab is open.
-  const sales = view === 'sales';
-  const full  = view === 'full';
   const equipSee = full ? { cost: true, hours: true }
     : { cost: false, hours: ctx.tabVisible(c.authz, division, 'equip') };
+  // A searched digest (narrow) carries only what is about the jobs it found:
+  // their orders, machines, crew and files. The cost-code catalogue and the
+  // two rosters are the whole division's, so they stay out of it.
   const [pos, codes, equip, docs, crew] = await Promise.all([
-    purchaseOrders(c, division, projectNames, unread),
-    full ? costCodes(c, division, unread) : null,
-    sales ? null : equipment(c, division, projects, unread, equipSee),
-    documents(c, division, projects, unread),
-    employees(c, division, projects, unread),
+    purchaseOrders(c, division, projectNames, unread, jobIds),
+    full && !narrow ? costCodes(c, division, unread) : null,
+    sales ? null : equipment(c, division, projects, unread, equipSee, narrow),
+    documents(c, division, projects, unread, narrow),
+    employees(c, division, projects, unread, narrow),
   ]);
   const covers = sales ? SALES_JOB_COVERS : full ? COVERS.jobs : BASIC_JOB_COVERS;
-  const limits = sales ? SALES_JOB_LIMITS.concat(JOB_LIMITS)
-    : full ? JOB_LIMITS : BASIC_JOB_LIMITS.concat(JOB_LIMITS);
+  const jobLimits = narrow ? SEARCHED_JOB_LIMITS : JOB_LIMITS;
+  const limits = sales ? SALES_JOB_LIMITS.concat(jobLimits)
+    : full ? jobLimits.concat([SUMMARY_BUDGET_LIMIT]) : BASIC_JOB_LIMITS.concat(jobLimits);
 
   const extraCovers = [];
   if (inventory) extraCovers.push('rubber inventory by type: bags produced, used and in stock');
-  if (pos)   extraCovers.push('purchase orders: value, supplier, status and which job each is against');
+  if (pos)   extraCovers.push(narrow
+    ? 'purchase orders against the jobs found: value, supplier, status and which job each is against'
+    : 'purchase orders: value, supplier, status and which job each is against');
   if (codes) extraCovers.push('the cost-code catalogue: which codes this division uses, their quantities and unit costs');
-  if (equip) extraCovers.push(full
-    ? 'equipment: the roster and its unit costs, what is assigned to each job, and the hours each machine ran'
-    : `equipment: the roster by name${equipSee.hours ? ', the hours each machine ran' : ''} and what is assigned to each job — unit costs, equipment cost${equipSee.hours ? '' : ' and hours run'} are NOT here, because this user's access level does not include them`);
-  if (docs)  extraCovers.push('the document vault: how many files each job has, who uploaded them and when — file names only, never their contents');
-  if (crew)  extraCovers.push(crew.payVisible
-    ? 'employees: the roster with job classes and pay rates, who is assigned to each job, and the hours each person worked with the labor cost of those hours'
-    : 'employees: the roster by NAME and who is assigned to each job — pay rates and worked hours are NOT here, because this user\'s access level does not include them');
+  if (equip) extraCovers.push(narrow
+    ? (full
+      ? 'equipment on the jobs found: what is assigned to each and the hours each machine ran on them, with their cost'
+      : `equipment on the jobs found: what is assigned to each${equipSee.hours ? ' and the hours each machine ran on them' : ''} — unit costs, equipment cost${equipSee.hours ? '' : ' and hours run'} are NOT here, because this user's access level does not include them`)
+    : full
+      ? 'equipment: the roster and its unit costs, what is assigned to each job, and the hours each machine ran'
+      : `equipment: the roster by name${equipSee.hours ? ', the hours each machine ran' : ''} and what is assigned to each job — unit costs, equipment cost${equipSee.hours ? '' : ' and hours run'} are NOT here, because this user's access level does not include them`);
+  if (docs)  extraCovers.push(narrow
+    ? 'the files of the jobs found: how many each has, their names, who uploaded them and when — never their contents'
+    : 'the document vault: how many files each job has, who uploaded them and when — file names only, never their contents');
+  if (crew)  extraCovers.push(narrow
+    ? (crew.payVisible
+      ? 'employees on the jobs found: who is assigned to each, and the hours each person worked on them with the labor cost of those hours'
+      : 'employees on the jobs found: who is assigned to each by NAME — pay rates and worked hours are NOT here, because this user\'s access level does not include them')
+    : crew.payVisible
+      ? 'employees: the roster with job classes and pay rates, who is assigned to each job, and the hours each person worked with the labor cost of those hours'
+      : 'employees: the roster by NAME and who is assigned to each job — pay rates and worked hours are NOT here, because this user\'s access level does not include them');
   const extras = {
     ...(inventory ? { rubberInventory: inventory } : {}),
     ...(pos   ? { purchaseOrders: pos } : {}),
@@ -987,17 +1131,15 @@ async function jobDigest(c, division, opts = {}) {
   };
   const jobsCount = totalProjects === null ? '' : ` ${totalProjects}`;
   if (!projects.length) {
+    // (A search that found nothing has already answered, above.)
     return {
       division, divisionName: div.name, kind: 'jobs',
       covers: covers.concat(extraCovers),
       ...extras,
       unavailableParts: unread,
-      ...(searched || {}),
       totalProjects, includedProjects: 0, rows: [], summary: null,
       ...(view === 'basic' ? { view } : {}),
-      ordering: searched
-        ? `No job in this division matches "${searched.searchedFor}". Every one of its${jobsCount} jobs was checked by name and job number, so this is a real absence rather than a window.`
-        : totalProjects === null
+      ordering: totalProjects === null
           ? 'none read — the job list\'s index could not be read just now, so whether this division has jobs is unknown'
           : 'none — this division has no projects on file',
       limits,
@@ -1006,7 +1148,7 @@ async function jobDigest(c, division, opts = {}) {
 
   // Job money is read only for a caller who is given it.
   const fin  = full ? await report.buildFinancials(c.sql, c.companyCode, division, projects, null) : null;
-  const rows = jobFin.rowsFor(div, projects, fin, false);
+  const rows = pageRows(div, projects, fin);
 
   return {
     division,
@@ -1024,7 +1166,7 @@ async function jobDigest(c, division, opts = {}) {
       ? `The jobs matching "${searched.searchedFor}" by name or job number, out of all${jobsCount || ' its jobs'} in this division. Nothing was filtered by recency.`
       : 'The most recently created jobs, newest first, with any pinned ones among them moved to the front — the same order the division page shows. Projects carry no created-at date, so position in the index is the only notion of recency there is; say which ordering you used.',
     rows: rows.map(sales ? pickJobIdentity : full ? pickJobRow : pickJobBasic),
-    summary: sales ? null : full ? jobFin.summarise(rows) : basicSummary(rows),
+    summary: sales ? null : full ? jobSummary(rows) : basicSummary(rows),
     ...(view === 'basic' ? { view } : {}),
     limits,
   };
@@ -1060,12 +1202,12 @@ async function jobTotals(c, division) {
   // contract, and no cost or profit — none is read (the owner's "match the
   // pages", 2026-12-16).
   if (view === 'basic') {
-    return { division, kind: 'jobs', view, summary: basicSummary(jobFin.rowsFor(div, projects, null, false)) };
+    return { division, kind: 'jobs', view, summary: basicSummary(pageRows(div, projects, null)) };
   }
   const fin  = projects.length
     ? await report.buildFinancials(c.sql, c.companyCode, division, projects, null)
     : null;
-  const rows = jobFin.rowsFor(div, projects, fin, false);
+  const rows = pageRows(div, projects, fin);
   return { division, kind: 'jobs', summary: jobFin.summarise(rows) };
 }
 

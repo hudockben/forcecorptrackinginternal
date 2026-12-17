@@ -1118,6 +1118,187 @@ console.log('\n══════════ match the pages: level 1 and 2 get
   assert('  while one naming its tab registers', refusedAt(Object.assign({}, base, { tabs: ['po'] })) === null, refusedAt(Object.assign({}, base, { tabs: ['po'] })));
 }
 
+// ── 10. Over budget: only jobs that have a budget ─────────────────────────
+// The owner's screenshot (2026-12-16): "Which jobs are projected to finish
+// over budget?" must answer with the jobs over, and a job with no priced bid
+// lines has no budget to be over — its $0 budget once made every such job
+// "over budget" by its whole cost.
+console.log('\n══════════ over budget ══════════');
+{
+  const UNBUDGETED = { id: 't3', 'project-name': 'Unbudgeted Repair', 'job-number': 'T-103', status: 'In Progress',
+    'contract-value': 20000, 'start-date': '2026-10-01',
+    // A line with a quantity and no unit cost: not a priced line.
+    bidItems: [{ cost_code: '400', sub_code: '', description: 'Patch', unit: 'SF', quantity: 10 }] };
+  const savedFin = jobsMod._deps.buildFinancials;
+  PROJECTS.turf.push(UNBUDGETED);
+  jobsMod._deps.buildFinancials = async (s, co, d, projects, x, o) => {
+    const f = await savedFin(s, co, d, projects, x, o);
+    // No budget (the page's total of no priced lines is 0), $5,000 spent.
+    if (projects.some(p => p.id === 't3')) f.perProject.set('t3', { bid: 0, actual: 5000, projected: 5000 });
+    return f;
+  };
+  try {
+    const over = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'projected_overrun', op: 'gt', value: 0 }],
+      columns: ['job', 'bid_budget', 'projected_final_cost', 'projected_overrun'], sort: { by: 'job', dir: 'asc' } });
+    const names = over.digest ? over.digest.rows.map(r => r.job) : [];
+    assert('REGRESSION: "projected to finish over budget" (projected_overrun gt 0) returns the budgeted jobs projected over',
+      names.join() === 'Field House,Pinetree Yard', over.error || JSON.stringify(over.digest && over.digest.rows));
+    assert('  a job with no priced bid lines is NOT returned by projected_overrun gt 0',
+      !names.includes('Unbudgeted Repair') && !names.includes('No Contract Yet'), names.join());
+    const fh = over.digest && over.digest.rows.find(r => r.job === 'Field House');
+    assert('  and the overrun is projected final cost minus bid budget (2600 − 2500)',
+      fh && fh.projected_overrun === 100 && fh.bid_budget === 2500, JSON.stringify(fh));
+    assert('  labelled as the user reads it',
+      over.digest && (over.digest.columns.find(c => c.key === 'projected_overrun') || {}).label === 'Projected over budget by',
+      JSON.stringify(over.digest && over.digest.columns));
+
+    const nb = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'job', op: 'eq', value: 'Unbudgeted Repair' }],
+      columns: ['job', 'bid_budget', 'variance', 'projected_overrun', 'cost_to_date', 'projected_final_cost'] });
+    const nbr = (nb.digest && nb.digest.rows[0]) || {};
+    assert('REGRESSION: a job with no priced bid lines has a null bid budget, variance and overrun — not $0 and not −cost',
+      nb.digest && nbr.bid_budget === null && nbr.variance === null && nbr.projected_overrun === null,
+      nb.error || JSON.stringify(nbr));
+    assert('  while its cost is still there', nbr.cost_to_date === 5000 && nbr.projected_final_cost === 5000, JSON.stringify(nbr));
+    const under = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'variance', op: 'lt', value: 0 }], columns: ['job', 'variance'] });
+    assert('  and "over budget to date" (variance lt 0) does not sweep it in either',
+      under.digest && !under.digest.rows.some(r => r.job === 'Unbudgeted Repair'), JSON.stringify(under.digest && under.digest.rows));
+    const below = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'projected_overrun', op: 'lt', value: 0 }], columns: ['job'] });
+    assert('  nor does "projected under budget": only Route 9 is (15000 against 16500)',
+      below.digest && below.digest.rows.map(r => r.job).join() === 'Route 9', JSON.stringify(below.digest && below.digest.rows));
+    const sum = await q(ADMIN, { dataset: 'jobs', metrics: [{ fn: 'sum', field: 'bid_budget' }, { fn: 'count' }] });
+    assert('  and a total of bid budgets is the budgeted jobs\' only (2500 + 16500 + 800000)',
+      sum.digest && sum.digest.totals.sum_bid_budget === 819000, JSON.stringify(sum.digest && sum.digest.totals));
+
+    // The overrun is job money: Cost Tracking's and Financials', not level 1 or 2's.
+    const l2 = await q(BASIC, { dataset: 'jobs', filters: [{ field: 'projected_overrun', op: 'gt', value: 0 }], columns: ['job'] });
+    assert('  level 2 asking for it is refused by its tabs, not answered with blanks',
+      !!l2.error && /Cost Tracking and Financials/.test(l2.error), l2.error || JSON.stringify(l2.digest && l2.digest.rows));
+    const salesCat = data.catalogFor(SALES).find(e => e.key === 'jobs');
+    assert('  and a sales login is not even told it exists', salesCat && !salesCat.fields.some(f => /overrun/.test(f)), JSON.stringify(salesCat));
+    const lim = (over.digest && over.digest.limits) || [];
+    assert('  the limits say what "over budget" means and that a job with no budget is neither',
+      lim.some(l => /projected_overrun gt 0/.test(l)) && lim.some(l => /neither over nor under budget/.test(l)), lim.join(' | ').slice(0, 300));
+  } finally {
+    PROJECTS.turf.pop();
+    jobsMod._deps.buildFinancials = savedFin;
+  }
+}
+
+// ── 11. A mistyped job name ───────────────────────────────────────────────
+// "whats the info under change order #10 in haymker project": an exact
+// filter on "haymker" finds nothing. The model is told the names that come
+// close — only from rows this query read for this login — and asks again.
+console.log('\n══════════ a mistyped job name ══════════');
+{
+  const extra = {
+    turf: { id: 't5', 'project-name': 'Haymaker Park Fields', 'job-number': 'T-105', status: 'In Progress', 'contract-value': 1, bidItems: [] },
+    kiewit: { id: 'k5', 'project-name': 'Haymaker Yard', 'job-number': 'K-5', status: 'In Progress', 'contract-value': 1, bidItems: [] },
+    // The closest of all, in a division MIXED does not hold.
+    mansio: { id: 'm5', 'project-name': 'Haymaker', status: 'In Progress', 'contract-value': 1, bidItems: [] },
+  };
+  // A real job with nothing booked to it, whose name sits inside one that has.
+  const FIELD = { id: 't6', 'project-name': 'Field', 'job-number': 'T-106', status: 'Awarded', bidItems: [] };
+  for (const [d, p] of Object.entries(extra)) PROJECTS[d].push(p);
+  PROJECTS.turf.push(FIELD);
+  try {
+    const WANT = 'No job matches "haymker". The closest job names this user can read: "Haymaker Yard", "Haymaker Park Fields". '
+      + 'Ask again with job eq the name you mean, and say in your answer which job you used.';
+    const a = await q(MIXED, { dataset: 'jobs', filters: [{ field: 'job', op: 'eq', value: 'haymker' }], columns: ['job', 'status'] });
+    assert('REGRESSION: a job name that matches nothing is an error naming the close jobs, in the agreed words',
+      a.error === WANT && !a.digest, a.error || JSON.stringify(a.digest && a.digest.rows));
+    assert('  a job in a division the login does not hold is never suggested, though it is the closest',
+      !!a.error && !/"Haymaker"/.test(a.error) && !/mansio/i.test(a.error), a.error);
+    const adm = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'job', op: 'eq', value: 'haymker' }], columns: ['job'] });
+    assert('  (control: a login that holds it is offered it first)',
+      !!adm.error && /closest job names this user can read: "Haymaker", /.test(adm.error), adm.error);
+
+    // Pinetree is held at the sales level (and Paving at level 2, whose tabs
+    // do not open profit): a money query leaves both out and reads none of
+    // their jobs. The job asked for may be one of theirs, so no correction is
+    // made at all: the answer is the empty digest naming them as left out,
+    // with the reason — never one of the read division's names.
+    const m = await q(MIXED, { dataset: 'jobs', filters: [{ field: 'job', op: 'eq', value: 'haymker' }], columns: ['job', 'projected_profit'] });
+    const mx = (m.digest && m.digest.excludedDivisions) || [];
+    assert('  a query that left out a division the login holds is never corrected: the empty answer names what was left out',
+      !m.error && !!m.digest && m.digest.rows.length === 0 && mx.some(e => e.division === 'Kiewit Pinetree')
+        && !/Haymaker Park Fields|Yard/.test(JSON.stringify(m.digest)),
+      m.error || JSON.stringify(m.digest && { rows: m.digest.rows, excludedDivisions: m.digest.excludedDivisions }));
+
+    for (const [op, value] of [['contains', 'haymker'], ['starts_with', 'haymker'], ['in', ['haymker']]]) {
+      const r = await q(MIXED, { dataset: 'jobs', filters: [{ field: 'job', op, value }], columns: ['job'] });
+      assert(`  ${op} on the job name is corrected the same way`, r.error === WANT, r.error || JSON.stringify(r.digest && r.digest.rows));
+    }
+    const ne = await q(MIXED, { dataset: 'jobs', filters: [{ field: 'job', op: 'not_contains', value: 'haymker' },
+      { field: 'job', op: 'ne', value: 'haymker' }, { field: 'status', op: 'eq', value: 'Nope' }], columns: ['job'] });
+    assert('  a negative filter (ne, not_contains) is never "corrected"',
+      !!ne.digest && ne.digest.rows.length === 0 && !ne.error, ne.error || JSON.stringify(ne.digest && ne.digest.rows));
+
+    const none = await q(MIXED, { dataset: 'jobs', filters: [{ field: 'job', op: 'eq', value: 'Zebra Stadium' }], columns: ['job'] });
+    assert('nothing close: the normal empty result stands', !!none.digest && none.digest.rows.length === 0 && !none.error, none.error);
+    const numeric = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'contract', op: 'gt', value: 999999999 }], columns: ['job'] });
+    assert('a numeric filter that leaves nothing is untouched', !!numeric.digest && numeric.digest.rows.length === 0 && !numeric.error, numeric.error);
+    const jobNo = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'job_number', op: 'eq', value: 'T-1O5' }], columns: ['job'] });
+    assert('  and so is a text filter on a field that is not a job name', !!jobNo.digest && jobNo.digest.rows.length === 0, jobNo.error);
+    const real = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'job', op: 'eq', value: 'Field House' }, { field: 'status', op: 'eq', value: 'Complete' }], columns: ['job'] });
+    assert('  and a job that exists, with nothing matching the rest, is an empty answer, not a correction',
+      !!real.digest && real.digest.rows.length === 0 && !real.error, real.error);
+
+    // Any dataset with a job name: daily entries carry the jobs that booked them.
+    const de = await q(ADMIN, { dataset: 'daily_entries', filters: [{ field: 'job', op: 'eq', value: 'feild house' }], metrics: [{ fn: 'sum', field: 'quantity' }] });
+    assert('  daily entries, grouped or not, are corrected from the jobs they read',
+      !!de.error && /No job matches "feild house"\. The closest job names this user can read: "Field House"\./.test(de.error), de.error);
+
+    // A read that failed in part, or stopped at its ceiling, could hold the job.
+    const part = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'job', op: 'eq', value: 'haymker' }], columns: ['job'] }, { readThrows: ['kiewit'] });
+    assert('  not when part of the read failed — the digest names what could not be read instead',
+      !!part.digest && part.digest.unreadable.includes('Kiewit Pinetree') && !part.error, part.error);
+
+    // Candidates are the rows already read: the correction reads nothing more.
+    await q(ADMIN, { dataset: 'daily_entries', filters: [{ field: 'job', op: 'eq', value: 'Field House' }] });
+    const hit = statements.map(s => s.text).join('\n');
+    await q(ADMIN, { dataset: 'daily_entries', filters: [{ field: 'job', op: 'eq', value: 'feild house' }] });
+    assert('  and it makes no read of its own', statements.map(s => s.text).join('\n') === hit);
+
+    // It reaches the model as a correction: query_data hands it back as an
+    // error (api/ai/mathis.js sends every { error } as an is_error result).
+    const viaTool = await tools_.runTool(ctx(MIXED), 'query_data', { dataset: 'jobs', filters: [{ field: 'job', op: 'eq', value: 'haymker' }], columns: ['job'] });
+    assert('  through the query_data tool it is an error, not a digest', viaTool.error === WANT && !viaTool.digest, JSON.stringify(viaTool).slice(0, 200));
+    assert('  built as a QueryError by the engine',
+      engine.jobNameCorrection(data.registry.get('jobs'), { filters: [{ field: 'job', op: 'eq', value: 'haymker', type: 'text' }] },
+        [{ job: 'Haymaker Yard' }]) instanceof engine.QueryError);
+
+    // Every dataset with a job column marks it, so none is left exact-only.
+    const unmarked = [...data.registry.values()].filter(ds => ds.fields.job && ds.fields.job.jobName !== true).map(ds => ds.key);
+    assert('every dataset with a job column marks it as a job name', unmarked.length === 0, unmarked.join(', '));
+    let threw = null;
+    try { engine.checkDataset({ key: 'jn', label: 'JN', about: 'x', load() {}, access: () => 'full', fields: { n: { type: 'number', jobName: true } } }); }
+    catch (e) { threw = e.message; }
+    assert('  and registration refuses jobName on a field that is not text', /jobName/.test(threw || ''), threw);
+
+    // REGRESSION (found in this lane's own review). Daily entries' rows hold
+    // only the jobs with entries, so a listed job with none ("Field") once
+    // read as a misspelling of "Field House", which has some. The loader's
+    // job list says it is a real job: the empty answer stands.
+    const real0 = await q(ADMIN, { dataset: 'daily_entries', filters: [{ field: 'job', op: 'eq', value: 'Field' }] });
+    assert('a listed job with no rows here is an empty answer, never "no job matches" and another job\'s name',
+      !!real0.digest && real0.digest.rows.length === 0 && !real0.error, real0.error);
+    const typo0 = await q(ADMIN, { dataset: 'bid_lines', filters: [{ field: 'job', op: 'eq', value: 'haymker park fields' }] });
+    assert('  and a job with no rows here is still offered for a misspelling of it, from the list the loader read',
+      !!typo0.error && /closest job names this user can read: "Haymaker Park Fields"/.test(typo0.error), typo0.error || JSON.stringify(typo0.digest && typo0.digest.rows));
+    let threwOn = null;
+    const free = { key: 'free', label: 'Free', about: 'job typed as text, no job list', divisions: ['turf'], minTier: 'basic', tabs: ['po'],
+      fields: { division: { type: 'text' }, job: { type: 'text', jobName: true } },
+      async load() { return { rows: [{ division: 'turf', job: 'Haymaker Park' }] }; } };
+    try { engine.checkDataset(free); } catch (e) { threwOn = e.message; }
+    const fr = await engine.runQuery(ctx(MIXED), new Map([['free', free]]), { dataset: 'free', filters: [{ field: 'job', op: 'eq', value: 'haymker' }] });
+    assert('  a dataset whose loader reads no job list is never corrected (a real job with no rows cannot be told from a typo)',
+      threwOn === null && !!fr.digest && fr.digest.rows.length === 0 && !fr.error, threwOn || fr.error);
+  } finally {
+    for (const d of Object.keys(extra)) PROJECTS[d].pop();
+    PROJECTS.turf.pop();
+  }
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
 })().catch(err => { console.error(err); process.exit(1); });

@@ -340,6 +340,22 @@ assert('a job list that could not be read is named unreadable, the rest still an
     r.digest && rowsOf(r).length === 0 && r.digest.unreadable.length === 0, J(r));
 }
 
+// A mistyped job is said, not guessed — and a job that exists but has no
+// schedule is an empty answer, never "no job matches".
+r = await run(U.turfL3, { dataset: 'schedule_tasks', filters: [{ field: 'job', op: 'eq', value: 'fort chery stadium' }] });
+assert('schedule_tasks: a mistyped job is a correction naming the closest job, not an empty answer',
+  r.error && r.error.includes('No job matches "fort chery stadium"') && r.error.includes('"Fort Cherry Stadium"')
+  && r.error.includes('Ask again with job eq the name you mean') && !r.digest, J(r));
+r = await run(U.turfL3, { dataset: 'schedule_tasks', filters: [{ field: 'job', op: 'eq', value: 'No Schedule Field' }] });
+assert('  a listed job with no schedule is an empty answer, not a correction to another job',
+  r.digest && rowsOf(r).length === 0 && !r.error, J(r));
+r = await run(U.kiewitL1, { dataset: 'schedule_tasks', filters: [{ field: 'job', op: 'eq', value: 'fort chery stadium' }] });
+assert('  a kiewit-only login is never offered a Turf job',
+  !J(r).includes('Fort Cherry') && !J(r).includes('Hempfield'), J(r));
+r = await run(U.schedL1, { dataset: 'scheduler_assignments', filters: [{ field: 'job', op: 'eq', value: 'fort chery stadium' }] });
+assert('  scheduler_assignments (free-text job names, no job list) is never corrected',
+  r.digest && rowsOf(r).length === 0 && !r.error, J(r));
+
 // ── scheduler_assignments ──────────────────────────────────────────────────
 console.log('\nscheduler_assignments');
 r = await run(U.schedL1, { dataset: 'scheduler_assignments', limit: 100, columns: ['date', 'resource', 'resource_type', 'operator', 'division', 'home_division', 'job', 'cost_code', 'half_day', 'source', 'double_booked'] });

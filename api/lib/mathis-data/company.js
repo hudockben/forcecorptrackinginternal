@@ -17,7 +17,9 @@
  *     suppliers are its lists blob's entries, which is what is read here.
  *   - equipment_list, cost_items, dust_company_locations: company_code is a
  *     late nullable column on the first two and absent from the third.
- *   - document contents, notes, storage keys and URLs; the trash.
+ *   - document contents, notes, storage keys and URLs; the trash. A listed
+ *     document's id is read only to hand the browser a link that opens it
+ *     through /api/document-download (engine `link`); it is never a field.
  *   - anything from the users table.
  */
 
@@ -806,7 +808,7 @@ const deadlines = {
     division:      { type: 'text', need: 'sales', label: 'Division' },
     deadline_date: { type: 'date', need: 'sales', label: 'Due' },
     message:       { type: 'text', need: 'sales', label: 'Deadline' },
-    job:           { type: 'text', need: 'sales', label: 'Job' },
+    job:           { type: 'text', need: 'sales', label: 'Job', jobName: true },
     posted_by:     { type: 'text', need: 'sales', label: 'Posted by' },
     posted:        { type: 'date', need: 'sales', label: 'Posted' },
   },
@@ -903,7 +905,7 @@ const documents = {
   dateField: 'uploaded',
   fields: {
     division:    { type: 'text', need: 'sales', label: 'Division' },
-    job:         { type: 'text', need: 'sales', label: 'Job' },
+    job:         { type: 'text', need: 'sales', label: 'Job', jobName: true },
     job_number:  { type: 'text', need: 'sales', label: 'Job #' },
     folders:     { type: 'text', need: 'sales', label: 'Folders' },
     filename:    { type: 'text', need: 'sales', label: 'File' },
@@ -914,8 +916,17 @@ const documents = {
     on_purchase_order: { type: 'bool', need: 'sales', label: 'On a PO' },
   },
   defaultColumns: ['division', 'job', 'folders', 'filename', 'uploaded_by', 'uploaded'],
+  // A listed file opens from its name: the browser is handed the vault
+  // document's division and id beside the row (engine `link`), never as a
+  // column, and opens it through /api/document-download, whose own division
+  // gate decides again. The model's copy carries no link.
+  link: {
+    column: 'filename',
+    of: r => (r.doc_id ? { kind: 'vault', division: r.division, id: String(r.doc_id) } : null),
+  },
   limits: [
-    'File NAMES and their filing only. Nothing here says what a file contains: a question about what a contract, permit or change order SAYS cannot be answered from this.',
+    'File NAMES and their filing only — this list never says what a file contains. Where read_job_document is offered, read a file\'s text with it (each row\'s document_id) when the user asks what a file says; where it is not, say the file\'s contents cannot be read here.',
+    'To give someone files, list just those files — filter on the job, and on the folder or the file name — as a plain list (no group_by, no metrics) with filename among the columns, and nothing else. No storage path or web address of a file is in this record: never write one out.',
     'Deleted files are left out, including those still in the 30-day trash. "No documents" for a job means none on file now.',
     'job "General (no job)" is the division\'s General / Non-Job area. A null job is a job that is not on the division\'s job list now (archived or deleted), or a file in a division with no job list.',
     'folders lists every folder the file is filed in; one file can sit in several (a delivery ticket in its cost-code folder and under its PO) and is still one row.',
@@ -927,7 +938,7 @@ const documents = {
     const [jn, raw] = await Promise.all([
       jobNames(c, scope.divisions),
       c.sql`
-        SELECT d.division, d.project_id, d.filename, d.content_type,
+        SELECT d.id AS doc_id, d.division, d.project_id, d.filename, d.content_type,
                d.size_bytes::float8 AS size_bytes, d.uploaded_by,
                (d.uploaded_at AT TIME ZONE 'America/New_York')::date::text AS uploaded,
                (SELECT string_agg(DISTINCT f.name, ', ')
@@ -956,6 +967,8 @@ const documents = {
       const pid = str(r.project_id);
       const j = pid ? (jn.names.get(`${r.division}|${pid}`) || null) : null;
       rows.push({
+        // The vault document's id: read only by the dataset's link, never a field.
+        doc_id: r.doc_id == null ? null : String(r.doc_id),
         division: r.division,
         job: pid ? (j ? j.job : null) : 'General (no job)',
         job_number: j ? j.job_number : null,
@@ -968,7 +981,7 @@ const documents = {
         on_purchase_order: r.on_po === true,
       });
     }
-    return { rows, capped, unreadable: jn.unreadable };
+    return { rows, capped, unreadable: jn.unreadable, jobNames: [...jn.names.values()].map(v => v.job) };
   },
 };
 
@@ -987,7 +1000,7 @@ const procurement = {
   dateField: 'date_needed',
   fields: {
     division:       { type: 'text', label: 'Division' },
-    job:            { type: 'text', label: 'Job' },
+    job:            { type: 'text', label: 'Job', jobName: true },
     job_number:     { type: 'text', label: 'Job #' },
     source:         { type: 'text', label: 'From' },
     cost_code:      { type: 'text', label: 'Cost code' },
@@ -1062,7 +1075,7 @@ const procurement = {
         has_po: r.has_po === true,
       });
     }
-    return { rows, capped, unreadable: jn.unreadable };
+    return { rows, capped, unreadable: jn.unreadable, jobNames: [...jn.names.values()].map(v => v.job) };
   },
 };
 
@@ -1099,7 +1112,7 @@ const labor = {
   fields: {
     division:     { type: 'text', need: 'full', label: 'Division' },
     employee:     { type: 'text', need: 'full', label: 'Employee' },
-    job:          { type: 'text', need: 'full', label: 'Job' },
+    job:          { type: 'text', need: 'full', label: 'Job', jobName: true },
     job_number:   { type: 'text', need: 'full', label: 'Job #' },
     hours:        { type: 'number', need: 'full', label: 'Hours' },
     labor_cost:   { type: 'money', need: 'full', label: 'Labor cost' },
@@ -1127,6 +1140,9 @@ const labor = {
     const ok = new Map([...jobs].filter(([d]) => !unreadable.includes(d)));
     const figures = await L.readFigures(c.sql, c.companyCode, ok, { from: scope.from || null, to: scope.to || null });
     const rep = L.buildReport(figures, ok, failed);
+    // Every job the Labor tab lists, for the engine's job-name check.
+    const jobNames = [];
+    for (const [d, m] of ok) if (scope.divisions.includes(d)) for (const j of m.values()) jobNames.push(j.name);
     const rows = [];
     for (const div of rep.divisions) {
       if (!scope.divisions.includes(div.key) || unreadable.includes(div.key)) continue;
@@ -1140,7 +1156,7 @@ const labor = {
         }
       }
     }
-    return { rows, unreadable };
+    return { rows, unreadable, jobNames };
   },
 };
 
