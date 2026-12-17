@@ -3505,6 +3505,64 @@ async function siteOrderedMaterials(browser) {
   }
 }
 
+// One supplier, one job, several of its sub codes: Create PO offers one PO
+// with a row for each code (Three Rivers' one invoice, the job's Flatwork,
+// Curb and Walls), made through the page's own fctCreatePurchaseOrder, and
+// every row reads Ordered on it.
+async function oneJobSeveralCodes(browser) {
+  console.log('\n[one job, three sub codes, one supplier: Create PO, one PO split across the codes]');
+  const t = i => new Date(Date.UTC(2026, 9, 6) + i * 1000).toISOString();
+  const bid = [
+    { id: 'c1', cost_code: 'Concrete', sub_code: 'Flatwork', unit: 'CY', quantity: '120' },
+    { id: 'c2', cost_code: 'Concrete', sub_code: 'Curb', unit: 'LF', quantity: '900' },
+    { id: 'c3', cost_code: 'Concrete', sub_code: 'Walls', unit: 'CY', quantity: '300' },
+  ];
+  PROJECTS.wh = { id: 'wh', 'project-name': 'Woodland Hills Stadium', 'job-number': '26201', status: 'In Progress', bidItems: bid };
+  try {
+    const W = makeWorld();
+    let n = 0;
+    for (const b of bid) {
+      n++;
+      W.rows.push({ ...BLANK_ROW, id: `wh${b.id}`, project_id: 'wh', source: 'bid', bid_item_id: b.id, cost_code: b.cost_code, sub_code: b.sub_code,
+        quantity: Number(b.quantity), unit: b.unit, date_needed: plusDays(20), lead_time_days: 7, vendor: 'New Enterprise', created_at: t(n), updated_at: t(n) });
+    }
+    // The flatwork's mesh too, under its line: Flatwork has the most rows.
+    W.rows.push({ ...BLANK_ROW, id: 'whmesh', project_id: 'wh', source: 'manual', bid_item_id: 'c1', cost_code: 'Concrete', sub_code: 'Flatwork',
+      description: 'Wire mesh', quantity: 40, unit: 'SHT', date_needed: plusDays(20), lead_time_days: 7, vendor: 'New Enterprise', created_at: t(9), updated_at: t(9) });
+    const { page, ctx, errors } = await openPage(browser, W, 'admin', { viewport: { width: 1600, height: 900 },
+      storage: { fct_proc_project_turf: 'wh', fct_proc_group_turf: 'none' } });
+    await page.click('.tab-btn[data-tab="procurement"]');
+    await until(() => page.locator('#procurement-root tr.fctproc-row').count().then(c => c === 4), 8000);
+    await sleep(300);
+    for (const id of ['whc1', 'whc2', 'whc3', 'whmesh']) await rowTr(page, id).locator('[data-sel]').check();
+    await page.click('[data-act="bulk-po"]');
+    await page.waitForSelector('.fctproc-modal [data-choice]');
+    const choices = await page.locator('.fctproc-modal [data-choice]').allTextContents();
+    ok('Create PO offers one PO with a row per sub code, first', /^One PO, each sub code charged separately \(recommended\)/.test(choices[0].trim())
+      && /a row for each of the 3 sub codes/.test(choices[0]), choices);
+    await page.locator('.fctproc-modal [data-choice]', { hasText: 'each sub code charged separately' }).click();
+    const made = await until(() => W.pos.find(p => p.project_id === 'wh'), 5000);
+    ok('…one PO, to New Enterprise, its own code the one with the most rows (Flatwork)', !!made && W.pos.filter(p => p.project_id === 'wh').length === 1
+      && made.supplier === 'New Enterprise' && made.cost_code === 'Concrete' && made.sub_code === 'Flatwork', made);
+    const splits = (made && made.splits) || [];
+    ok('…with Curb and Walls as rows on the same job', splits.length === 2 && splits.every(x => x.project_id === 'wh' && x.cost_code === 'Concrete')
+      && eq(splits.map(x => x.sub_code).sort(), ['Curb', 'Walls']), splits);
+    await until(() => W.rows.filter(r => r.id.startsWith('wh')).every(r => made && r.po_id === made.id), 4000);
+    ok('…every row is linked to it', W.rows.filter(r => r.id.startsWith('wh')).every(r => r.po_id === made.id),
+      W.rows.filter(r => r.id.startsWith('wh')).map(r => [r.id, r.po_id]));
+    await sleep(400);
+    const reads = [];
+    for (const id of ['whc1', 'whc2', 'whc3', 'whmesh']) {
+      reads.push(await rowTr(page, id).evaluate(tr => ({ pill: tr.querySelector('.c-status .fctproc-pill').textContent, po: tr.querySelector('td.c-po input').value })));
+    }
+    ok('…and each reads Ordered on that PO, under its own code', reads.every(r => r.pill === 'Ordered' && r.po === made.po_number), reads);
+    ok('no page errors', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+  } finally {
+    delete PROJECTS.wh;
+  }
+}
+
 // The fourth review's fixes only a real browser shows: a section's
 // "+ Add Row" with the sheet scrolled right puts the new row's Material box
 // clear of the pinned columns, and a bid rename whose save is already out when
@@ -3745,6 +3803,7 @@ async function openPoTwice(browser) {
     await reviewThreeUI(browser);
     await reviewThreePO(browser);
     await siteOrderedMaterials(browser);
+    await oneJobSeveralCodes(browser);
     await reviewFour(browser);
     await openPoTwice(browser);
   } finally {

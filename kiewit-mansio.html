@@ -4877,10 +4877,13 @@ function cbOptionsFor(listKey) {
     if (!po || !po.project_id) return [];
     const proj = getProj(po.project_id);
     if (!proj || !Array.isArray(proj.bidItems)) return [];
-    return proj.bidItems.filter(b => b.cost_code || b.sub_code).sort((a,b) => ((a.cost_code||'')+(a.sub_code||'')).localeCompare((b.cost_code||'')+(b.sub_code||''))).map(b => ({ value: (b.cost_code||'') + '||' + (b.sub_code||''), label: [b.cost_code, b.sub_code].filter(Boolean).join(' / ') + (b.description ? ' — ' + b.description : '') }));
+    // Not a code a split on the order's own job already books it under: that
+    // row is the code's (one job, several sub codes).
+    return proj.bidItems.filter(b => (b.cost_code || b.sub_code) && !_poCodesTaken(po, po.project_id, b.cost_code, b.sub_code, '')).sort((a,b) => ((a.cost_code||'')+(a.sub_code||'')).localeCompare((b.cost_code||'')+(b.sub_code||''))).map(b => ({ value: (b.cost_code||'') + '||' + (b.sub_code||''), label: [b.cost_code, b.sub_code].filter(Boolean).join(' / ') + (b.description ? ' — ' + b.description : '') }));
   }
   // A split order's other jobs ("Jobs on this PO"): any job not already on
-  // the order for its Job, and that job's own bid lines for its Sub Code.
+  // the order for its Job, and that job's own bid lines for its Sub Code —
+  // less those another of the order's rows already books that job under.
   if (listKey.startsWith('po_split_projects:') || listKey.startsWith('po_split_subcodes:')) {
     const rest = listKey.slice(listKey.indexOf(':') + 1);
     const bar = rest.indexOf('|');
@@ -4897,7 +4900,7 @@ function cbOptionsFor(listKey) {
     }
     const proj = s && s.project_id ? getProj(s.project_id) : null;
     if (!proj || !Array.isArray(proj.bidItems)) return [];
-    return proj.bidItems.filter(b => b.cost_code || b.sub_code).sort((a,b) => ((a.cost_code||'')+(a.sub_code||'')).localeCompare((b.cost_code||'')+(b.sub_code||''))).map(b => ({ value: (b.cost_code||'') + '||' + (b.sub_code||''), label: [b.cost_code, b.sub_code].filter(Boolean).join(' / ') + (b.description ? ' — ' + b.description : '') }));
+    return proj.bidItems.filter(b => (b.cost_code || b.sub_code) && !_poCodesTaken(po, s.project_id, b.cost_code, b.sub_code, s.id)).sort((a,b) => ((a.cost_code||'')+(a.sub_code||'')).localeCompare((b.cost_code||'')+(b.sub_code||''))).map(b => ({ value: (b.cost_code||'') + '||' + (b.sub_code||''), label: [b.cost_code, b.sub_code].filter(Boolean).join(' / ') + (b.description ? ' — ' + b.description : '') }));
   }
   // Construction-schedule Code column: the picked job's cost codes (from its
   // bid items), same source the daily-tracking cost-code dropdown uses.
@@ -13647,6 +13650,11 @@ function _poTotals(po) {
    codes. An invoice that covers several jobs is a delivery per job, each with
    that job's own quantity, so every field's running quantity and unit cost
    stay true. Mirrors "One order, several jobs" in api/lib/po-sync.js.
+   A job can be on the order more than once, under a different sub code each
+   time: Three Rivers' one concrete invoice is $16k of the job's Flatwork and
+   $37k of its Curb, under one PO number. Each of those codes is a split on
+   the same job (the order's own codes are the first), and each delivery is
+   charged to its own. Never the same job twice under the same codes.
    Keep identical in tracker.html, paving.html and kiewit-pinetree.html. */
 function _poSplits(po) {
   if (!po || !Array.isArray(po.splits)) return [];
@@ -13704,15 +13712,49 @@ function _poProjectIds(po) {
   return out;
 }
 function _poHasProject(po, projId) { return !!projId && _poProjectIds(po).includes(String(projId)); }
-/** '' for the order's own job, a split's id, or null when the order does not book to `projId`. */
-function _poSplitForProject(po, projId) {
-  const want = projId == null ? '' : String(projId);
-  if (!want || !po) return null;
-  if (String(po.project_id || '') === want) return '';
-  const s = _poSplits(po).find(x => String(x.project_id || '') === want);
-  return s ? String(s.id) : null;
+/** A code as two of them are compared: case and the spaces round it aside. */
+function _poCodeKey(v) { return (v == null ? '' : String(v)).trim().toLowerCase(); }
+/**
+ * Two of the order's jobs on the same job under the same codes — what an
+ * order never carries. The same job under other codes is a row of its own
+ * (one invoice shared out to the job's Flatwork and Curb). Mirrors
+ * sameJobCodes in api/lib/po-sync.js.
+ */
+function _poSameJobCodes(a, b) {
+  return Boolean(a && b && a.project_id) && String(a.project_id) === String(b.project_id || '')
+    && _poCodeKey(a.cost_code) === _poCodeKey(b.cost_code) && _poCodeKey(a.sub_code) === _poCodeKey(b.sub_code);
 }
-/** Is the order split between jobs — another job picked under "Jobs on this PO"? */
+/**
+ * The order's jobs, each under its codes: [{ key, project_id, cost_code,
+ * sub_code }], key '' for the order's own and a split's id for the rest. The
+ * order's own first, then each job's rows together, in the order the jobs
+ * were added — so a job's sub codes read one under the other.
+ */
+function _poJobEntries(po) {
+  if (!po) return [];
+  const own = { key: '', project_id: String(po.project_id || ''), cost_code: po.cost_code || '', sub_code: po.sub_code || '' };
+  const rest = _poSplits(po).map(s => ({ key: String(s.id), project_id: String(s.project_id || ''), cost_code: s.cost_code || '', sub_code: s.sub_code || '' }));
+  const jobs = [own.project_id];
+  rest.forEach(e => { if (e.project_id && !jobs.includes(e.project_id)) jobs.push(e.project_id); });
+  // A row with no job picked yet goes last. Array sort is stable.
+  const rank = e => (e.project_id ? jobs.indexOf(e.project_id) : jobs.length);
+  return [own].concat(rest.sort((a, b) => rank(a) - rank(b)));
+}
+/** The keys of the order's rows on job `projId` ('' = its own), its own first. Several where it books the job under several sub codes. */
+function _poKeysForProject(po, projId) {
+  const want = projId == null ? '' : String(projId);
+  if (!want || !po) return [];
+  return _poJobEntries(po).filter(e => e.project_id === want).map(e => e.key);
+}
+/** Does the order book job `projId` under more than one sub code? */
+function _poJobHasCodes(po, projId) { return _poKeysForProject(po, projId).length > 1; }
+/** The order's row — not `exceptKey` ('' = its own) — already on `projId` under these codes, or null. */
+function _poCodesTaken(po, projId, cc, sc, exceptKey) {
+  const probe = { project_id: projId == null ? '' : String(projId), cost_code: cc, sub_code: sc };
+  const except = exceptKey == null ? null : String(exceptKey);
+  return _poJobEntries(po).find(e => e.key !== except && _poSameJobCodes(e, probe)) || null;
+}
+/** Is the order split — another job, or another of its job's sub codes, under "Jobs on this PO"? */
 function _poIsSplit(po) { return _poSplits(po).some(s => s.project_id); }
 /** The deliveries on one of the order's jobs ('' = its own). */
 function _poLinesOnJob(po, splitId) {
@@ -13721,11 +13763,13 @@ function _poLinesOnJob(po, splitId) {
 }
 /** What the deliveries on one job come to — that job's share of the order. */
 function _poJobTotals(po, splitId) { return _poTotals({ lines: _poLinesOnJob(po, splitId) }); }
-/** ...by project, for the job's own views. Nothing when the order does not book there. */
-function _poProjectTotals(po, projId) {
-  const k = _poSplitForProject(po, projId);
-  return k == null ? _poTotals({ lines: [] }) : _poJobTotals(po, k);
+/** The deliveries on job `projId`, under every sub code the order books it under. */
+function _poLinesOnProject(po, projId) {
+  const want = projId == null ? '' : String(projId);
+  return want && po ? (po.lines || []).filter(l => l && _poLineJob(po, l).project_id === want) : [];
 }
+/** ...what they come to, for the job's own views. Nothing when the order does not book there. */
+function _poProjectTotals(po, projId) { return _poTotals({ lines: _poLinesOnProject(po, projId) }); }
 function _poProjName(id) {
   const p = id ? getProj(id) : null;
   return p ? (p['project-name'] || 'Untitled') : '';
@@ -13737,6 +13781,27 @@ function _poCodeLabel(projId, cc, sc) {
   const bi = ((proj && proj.bidItems) || []).find(b => (b.cost_code||'') === (cc||'') && (b.sub_code||'') === (sc||''));
   const base = [cc, sc].filter(Boolean).join(' / ');
   return bi && bi.description ? base + ' — ' + bi.description : base;
+}
+/**
+ * What a delivery's Job picker and the split dialog call one of the order's
+ * rows ('' = its own): its job's name, and its sub code where the order books
+ * that job under several — Flatwork and Curb on one job have to read apart.
+ * On an order of one job alone the sub code is all that tells them apart.
+ */
+function _poEntryLabel(po, key) {
+  const k = key == null ? '' : String(key);
+  const e = _poJobEntries(po).find(x => x.key === k);
+  if (!e) return '';
+  const name = _poProjName(e.project_id) || (k ? 'Job' : '— this PO\'s job —');
+  if (!e.project_id || !_poJobHasCodes(po, e.project_id)) return name;
+  const code = _poCodeLabel(e.project_id, e.cost_code, e.sub_code) || 'no sub code yet';
+  return _poProjectIds(po).length > 1 ? name + ' · ' + code : code;
+}
+/** The heading over a split order's Job column: what its picker chooses between. */
+function _poLineJobHead(po) {
+  const ids = _poProjectIds(po);
+  if (ids.length <= 1) return 'Sub Code';
+  return ids.some(id => _poJobHasCodes(po, id)) ? 'Job / Sub Code' : 'Job';
 }
 
 // The date and time a purchase-order byline shows. Two share the status
@@ -14779,12 +14844,19 @@ function renderPOTab() {
           const base = [po.cost_code, po.sub_code].filter(Boolean).join(' / ');
           return bi && bi.description ? base + ' — ' + bi.description : base;
         })();
-        // A split order says so under its job, and opens on its jobs list.
+        // A split order says so under its job, and opens on its jobs list:
+        // its other jobs, and the other sub codes it books a job under.
         const splitJobs = _poSplits(po).filter(s => s.project_id);
-        const splitChip = splitJobs.length
-          ? `<div onclick="_poShowJobs('${escJs(po.id)}')" title="${esc('Split between jobs: ' + _poProjectIds(po).map(id => _poProjName(id) || 'Job').join(', '))}"
-               style="font-size:0.62rem;color:#93c5fd;margin-top:0.15rem;cursor:pointer;white-space:nowrap">+ ${splitJobs.length} more job${splitJobs.length === 1 ? '' : 's'} &middot; split PO</div>`
-          : '';
+        const splitChip = splitJobs.length ? (() => {
+          const jobs = _poProjectIds(po).filter(id => id !== String(po.project_id || '')).length;
+          const codes = splitJobs.length - jobs;
+          const said = [jobs ? `${jobs} more job${jobs === 1 ? '' : 's'}` : '',
+            codes ? `${codes} more sub code${codes === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ');
+          const all = _poJobEntries(po).filter(e => e.project_id).map(e => (_poProjName(e.project_id) || 'Job')
+            + (_poJobHasCodes(po, e.project_id) ? ' — ' + ([e.cost_code, e.sub_code].filter(Boolean).join(' / ') || 'no sub code') : ''));
+          return `<div onclick="_poShowJobs('${escJs(po.id)}')" title="${esc((codes ? 'Split between jobs and sub codes: ' : 'Split between jobs: ') + all.join(', '))}"
+               style="font-size:0.62rem;color:#93c5fd;margin-top:0.15rem;cursor:pointer;white-space:nowrap">+ ${escT(said)} &middot; split PO</div>`;
+        })() : '';
         const isSplit = splitJobs.length > 0;
         const statusOpts = [['pending','Pending'],['approved','Approved'],['closed','Closed']];
 
@@ -14887,7 +14959,7 @@ function renderPOTab() {
               <div style="overflow-x:auto">
                 <table style="width:100%;border-collapse:collapse;font-size:0.8rem">
                   <thead><tr style="font-size:0.63rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em">
-                    ${isSplit ? '<th style="padding:0.25rem 0.5rem;text-align:left;font-weight:600">Job</th>' : ''}<th style="padding:0.25rem 0.5rem;text-align:left;font-weight:600">Invoice / Ticket #</th>
+                    ${isSplit ? `<th style="padding:0.25rem 0.5rem;text-align:left;font-weight:600">${_poLineJobHead(po)}</th>` : ''}<th style="padding:0.25rem 0.5rem;text-align:left;font-weight:600">Invoice / Ticket #</th>
                     <th style="padding:0.25rem 0.5rem;text-align:left;font-weight:600">Delivery Date</th>
                     <th style="padding:0.25rem 0.5rem;text-align:left;font-weight:600">Qty</th>
                     <th style="padding:0.25rem 0.5rem;text-align:left;font-weight:600">Unit Cost</th>
@@ -14996,7 +15068,7 @@ function exportProjectPOsCSV(projId) {
   const linked = purchaseOrders.filter(po => _poHasProject(po, projId));
   const rows = [['PO #', 'Title', 'Invoice #', 'Delivery Date', 'Qty', 'Unit Cost', 'Amount', 'Tax %', 'Tax', 'Total', 'Employee', 'Status']];
   linked.forEach(po => {
-    const lines = _poIsSplit(po) ? _poLinesOnJob(po, _poSplitForProject(po, projId)) : (po.lines || []);
+    const lines = _poIsSplit(po) ? _poLinesOnProject(po, projId) : (po.lines || []);
     if (lines.length === 0) {
       rows.push([po.po_number||'', po.title||'', '', '', '', '', '', '', '', '', '', po.status||'']);
     } else {
@@ -15037,12 +15109,15 @@ function renderProjectPOs(projId, bodyIdOverride) {
   body.innerHTML = linked.map(po => {
     const split = _poIsSplit(po);
     const tot  = split ? _poProjectTotals(po, projId) : _poTotals(po);
-    const lCount = split ? _poLinesOnJob(po, _poSplitForProject(po, projId)).length : (po.lines||[]).length;
+    const lCount = split ? _poLinesOnProject(po, projId).length : (po.lines||[]).length;
+    // Split between jobs: this job's share. Split between this job's sub
+    // codes alone: the whole order, under each of them.
+    const nJobs = _poProjectIds(po).length, nCodes = _poKeysForProject(po, projId).length;
     const sc = po.status === 'approved' ? 'color:#86efac' : po.status === 'closed' ? 'color:var(--muted)' : 'color:var(--yellow)';
     const delivNote = lCount > 1 ? `<span style="font-size:0.68rem;color:var(--muted);margin-left:0.35rem">(${lCount} deliveries)</span>` : '';
     return `<tr>
       <td style="padding:0.35rem 0.6rem;font-family:monospace;font-size:0.78rem;color:var(--muted)">${escT(po.po_number)}</td>
-      <td style="padding:0.35rem 0.6rem;font-size:0.82rem">${escT(po.title || '—')}${delivNote}${split ? `<span title="This PO is split between ${_poProjectIds(po).length} jobs; the figures are this job's deliveries" style="font-size:0.64rem;color:#93c5fd;margin-left:0.35rem">split PO &middot; this job's share</span>` : ''}</td>
+      <td style="padding:0.35rem 0.6rem;font-size:0.82rem">${escT(po.title || '—')}${delivNote}${split ? `<span title="${nJobs > 1 ? `This PO is split between ${nJobs} jobs; the figures are this job's deliveries` : `This PO's deliveries are charged to ${nCodes} of this job's sub codes`}" style="font-size:0.64rem;color:#93c5fd;margin-left:0.35rem">split PO${nJobs > 1 ? ' &middot; this job\'s share' : ''}${nCodes > 1 ? ` &middot; ${nCodes} sub codes` : ''}</span>` : ''}</td>
       <td style="padding:0.35rem 0.6rem;text-align:right;font-size:0.82rem;color:var(--muted)">${tot.qty > 0 ? fmt(tot.qty) : '—'}</td>
       <td style="padding:0.35rem 0.6rem;text-align:right;font-size:0.82rem;color:var(--yellow);font-weight:600">$${fmt(tot.total)}</td>
       <td style="padding:0.35rem 0.6rem;font-size:0.78rem;text-transform:capitalize;${sc}">${escT(po.status || '')}</td>
@@ -15206,6 +15281,43 @@ function addPOSiteSplits(poId) {
   _poRenderProjects(po);
 }
 
+/**
+ * Another sub code on one of the order's jobs ('' = its own): a row on the
+ * same job, whose Sub Code is then picked. Three Rivers' one invoice is the
+ * job's Flatwork, Curb and Walls under one PO number, each delivery charged
+ * to its own code. A row of that job still waiting for its code is used
+ * rather than a second one added.
+ */
+function addPOSplitCode(poId, key) {
+  if (!perm.canEdit) return;
+  const po = purchaseOrders.find(p => p.id === poId);
+  if (!po || !po.project_id) return;
+  const at = _poJobEntries(po).find(e => e.key === (key == null ? '' : String(key)));
+  const projId = at ? at.project_id : '';
+  if (!projId) return;
+  // The order's own row with no code yet would be the new row's twin.
+  if (String(po.project_id) === projId && !po.cost_code && !po.sub_code) {
+    alert(`Pick this PO's own sub code first (the Sub Code beside its Project). Each row on the PO is charged to its own sub code.`);
+    const cell = document.getElementById('po-subcode-cell-' + po.id);
+    const own = cell && cell.querySelector('.cb-input');
+    if (own) own.focus();
+    return;
+  }
+  let split = _poSplits(po).find(s => String(s.project_id || '') === projId && !s.cost_code && !s.sub_code) || null;
+  if (!split) {
+    split = { id: uid(), project_id: projId, cost_code: '', sub_code: '' };
+    po.splits = _poSplits(po).concat([split]);
+    // Marked per row, as a job added is (settleSplits in api/lib/po-sync.js).
+    _poNoteEdit(po.id, 'split:' + split.id + ':add');
+    savePurchaseOrders();
+  }
+  _poExpanded.add(po.id);
+  renderPOTab();
+  _poRenderProjects(po);
+  const box = document.querySelector(`#po-split-sub-${split.id} .cb-input`);
+  if (box) box.focus();
+}
+
 /** Take a job off the order — only once no delivery is on it. */
 function removePOSplit(poId, splitId) {
   if (!perm.canEdit) return;
@@ -15239,6 +15351,30 @@ function _poMoveLine(po, line, toSplit) {
   const want = to && to.project_id ? String(to.id) : '';
   const from = _poLineJob(po, line);
   if (from.split === want) return;
+  // Another of the same job's sub codes: the row stays where it is, on its
+  // job, and takes the new codes — here on screen, and from the order's save
+  // on the server (writeTabRows: a delivery put on a row is re-coded).
+  const toProj = String((to && to.project_id) || po.project_id || '');
+  const sameJob = Boolean(from.project_id) && toProj === String(from.project_id);
+  if (sameJob) {
+    if (want) line.split = want; else delete line.split;
+    _poNoteLineEdit(po.id, line.id, 'split');
+    const job = _poLineJob(po, line);
+    const proj = line.po_row_id ? getProj(job.project_id) : null;
+    const r = proj ? proj.dailyRows.find(x => String(x.id) === String(line.po_row_id)) : null;
+    if (r) {
+      r.cost_code = job.cost_code || '';
+      r.sub_code  = job.sub_code  || '';
+      _aggCacheRowCount = -1;
+      _projSubAggCacheRowCount = -1;
+      renderDailyTable(job.project_id);
+    }
+    if (line.qty || line.unit_cost) _ensurePOLineRow(po, line);
+    savePurchaseOrders();
+    renderPOTab();
+    _poRenderProjects(po);
+    return;
+  }
   if (line.po_row_id && !_poLineFromDaily(line)) {
     const oldP = from.project_id ? getProj(from.project_id) : null;
     if (oldP) oldP.dailyRows = oldP.dailyRows.filter(r => String(r.id) !== String(line.po_row_id));
@@ -15337,6 +15473,14 @@ function _handlePOSplitEvent(el, po) {
     }
     const [cc, sc] = mapped.split('||');
     if ((cc || '') === (s.cost_code || '') && (sc || '') === (s.sub_code || '')) return;
+    // Another row of the order already books this job under that code: the
+    // delivery goes on that row.
+    if (_poCodesTaken(po, s.project_id, cc, sc, s.id)) {
+      _restoreSubCodeCell(cellId, s.project_id, s.cost_code, s.sub_code);
+      alert(`${[cc, sc].filter(Boolean).join(' / ') || 'No sub code'} is already on this PO for ${_poProjName(s.project_id) || 'this job'}. `
+        + 'Put the delivery on that row instead.');
+      return;
+    }
     po.splits = _poSplits(po).map(x => String(x.id) === String(s.id) ? { ...x, cost_code: cc || '', sub_code: sc || '' } : x);
     _poNoteEdit(po.id, 'split:' + s.id + ':codes');
     savePurchaseOrders();
@@ -15358,6 +15502,7 @@ function _poJobsHTML(po) {
     ? `<button onclick="addPOSiteSplits('${escJs(po.id)}')" style="${btn}"
         title="${esc('Add ' + site.jobs.map(p => p['project-name'] || 'Untitled').join(', ') + ' — each coded like this PO where its bid has the same sub code')}">+ Add the other ${escT(site.name)} job${site.jobs.length === 1 ? '' : 's'} (${site.jobs.length})</button>` : '';
   const label = '<span style="font-size:0.62rem;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted)">Jobs on this PO</span>';
+  const codeBtn = (text, title) => `<button onclick="addPOSplitCode('${escJs(po.id)}','')" style="${btn}" title="${esc(title)}">${text}</button>`;
   if (!splits.length) {
     if (!edit || !po.project_id) return '';
     return `<div id="po-jobs-${esc(po.id)}" style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin:0.4rem 0 0.2rem">
@@ -15365,6 +15510,7 @@ function _poJobsHTML(po) {
       <span style="font-size:0.75rem;color:var(--text)">${escT(_poProjName(po.project_id))}</span>
       <button onclick="addPOSplit('${escJs(po.id)}')" style="${btn}"
         title="Book part of this order to another job — one supplier and one PO number, each job charged for its own deliveries under its own sub code">+ Split across jobs</button>
+      ${codeBtn('+ Split across sub codes', 'Charge this order to more than one of this job\'s sub codes — one invoice, one PO number, each delivery charged to its own sub code (Flatwork, Curb, ...)')}
       ${siteBtn}
     </div>`;
   }
@@ -15379,13 +15525,19 @@ function _poJobsHTML(po) {
   };
   const addDel = (key) => edit
     ? `<button onclick="addPOLine('${escJs(po.id)}','${escJs(key)}')" title="Add a delivery on this job" style="background:none;border:1px solid rgba(74,222,128,0.35);color:#4ade80;border-radius:4px;cursor:pointer;font-size:0.68rem;padding:0.05rem 0.4rem">+ Delivery</button>` : '';
+  // Another row on the same job, for another of its sub codes.
+  const addCode = (key) => edit
+    ? `<button onclick="addPOSplitCode('${escJs(po.id)}','${escJs(key)}')" title="Charge part of this order to another of this job's sub codes — another row on the same job" style="background:none;border:1px solid rgba(96,165,250,0.4);color:#93c5fd;border-radius:4px;cursor:pointer;font-size:0.68rem;padding:0.05rem 0.4rem">+ Sub code</button>` : '';
   const own = `<tr style="border-bottom:1px solid rgba(255,255,255,0.04)">
       <td style="${cell};color:var(--text)">${escT(_poProjName(po.project_id) || '— no job —')} <span style="font-size:0.6rem;color:var(--muted)">(this PO's job)</span></td>
       <td style="${cell};color:var(--text)">${escT(_poCodeLabel(po.project_id, po.cost_code, po.sub_code) || '—')}</td>
       ${totals('')}
-      <td style="${cell};text-align:right;white-space:nowrap">${addDel('')}</td>
+      <td style="${cell};text-align:right;white-space:nowrap">${addDel('')} ${addCode('')}</td>
     </tr>`;
-  const rows = splits.map(s => {
+  // Each job's rows together, under the order's own: a job's sub codes read
+  // one under the other.
+  const byJob = new Map(splits.map(s => [String(s.id), s]));
+  const rows = _poJobEntries(po).filter(e => e.key).map(e => byJob.get(e.key)).filter(Boolean).map(s => {
     const n = (po.lines || []).filter(l => l && String(l.split || '') === String(s.id)).length;
     const projCell = edit
       ? `<div id="po-split-proj-${esc(s.id)}">${cbHtml('po_split_projects:' + po.id + '|' + s.id, _poProjName(s.project_id), '— pick a job —',
@@ -15403,14 +15555,14 @@ function _poJobsHTML(po) {
       <td style="${cell};min-width:170px">${projCell}</td>
       <td style="${cell};min-width:200px">${subCell}</td>
       ${totals(s.id)}
-      <td style="${cell};text-align:right;white-space:nowrap">${s.project_id ? addDel(s.id) : ''} ${del}</td>
+      <td style="${cell};text-align:right;white-space:nowrap">${s.project_id ? addDel(s.id) + ' ' + addCode(s.id) : ''} ${del}</td>
     </tr>`;
   }).join('');
   const th = (t, right) => `<th style="${cell};text-align:${right ? 'right' : 'left'};font-weight:600">${t}</th>`;
   return `<div id="po-jobs-${esc(po.id)}" style="margin:0.4rem 0 0.6rem">
     <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.3rem">
       ${label}
-      <span style="font-size:0.68rem;color:var(--muted)">Each delivery is charged to the job it is on, under that job's sub code.</span>
+      <span style="font-size:0.68rem;color:var(--muted)">Each delivery is charged to the job it is on, under that row's sub code. A job can have a row for each of its sub codes.</span>
     </div>
     <div style="overflow-x:auto">
       <table style="width:100%;border-collapse:collapse;font-size:0.8rem">
@@ -15421,7 +15573,7 @@ function _poJobsHTML(po) {
       </table>
     </div>
     ${edit ? `<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.4rem">
-      <button onclick="addPOSplit('${escJs(po.id)}')" style="${btn}">+ Add job</button>${siteBtn}
+      <button onclick="addPOSplit('${escJs(po.id)}')" style="${btn}">+ Add job</button>${po.project_id ? codeBtn('+ Add sub code', 'Another of this PO\'s job\'s sub codes — another row on the same job, its deliveries charged to that code') : ''}${siteBtn}
     </div>` : ''}
   </div>`;
 }
@@ -15431,16 +15583,16 @@ function _poLineJobCellHTML(po, line) {
   const job = _poLineJob(po, line);
   const cell = 'padding:0.3rem 0.5rem;min-width:185px';
   if (_poLineFromDaily(line) || !perm.canEdit) {
-    return `<td style="${cell};font-size:0.78rem;color:var(--text)"${_poLineFromDaily(line) ? ' title="On the job of its Daily Tracking row"' : ''}>${escT(_poProjName(job.project_id) || '—')}</td>`;
+    return `<td style="${cell};font-size:0.78rem;color:var(--text)"${_poLineFromDaily(line) ? ' title="On the job of its Daily Tracking row"' : ''}>${escT(_poEntryLabel(po, job.split) || '—')}</td>`;
   }
-  const opts = [['', _poProjName(po.project_id) || '— this PO\'s job —']]
-    .concat(_poSplits(po).filter(s => s.project_id).map(s => [String(s.id), _poProjName(s.project_id) || 'Job']));
+  // Each of the order's rows: a job, or one of a job's sub codes.
+  const opts = _poJobEntries(po).filter(e => !e.key || e.project_id).map(e => [e.key, _poEntryLabel(po, e.key)]);
   const sel = `<select data-po-id="${esc(po.id)}" data-line-id="${esc(line.id)}" data-line-field="split"
       title="The job this delivery is charged to"
       style="background:var(--surface);border:1px solid var(--border);border-radius:3px;color:var(--text);font-size:0.8rem;outline:none;width:100%;padding:0.1rem 0.2rem">${
       opts.map(([v, l]) => `<option value="${esc(v)}" ${v === job.split ? 'selected' : ''}>${escT(l)}</option>`).join('')}</select>`;
   const splitBtn = `<button data-split-po="${esc(po.id)}" data-split-line="${esc(line.id)}" onclick="openPOSplitDelivery('${escJs(po.id)}','${escJs(line.id)}')"
-      title="Split this delivery across the PO's jobs — a delivery per job, each with its own quantity"
+      title="Split this delivery across the PO's jobs and sub codes — a delivery per row, each with its own quantity"
       style="background:none;border:1px solid var(--border);border-radius:4px;color:#93c5fd;cursor:pointer;font-size:0.72rem;padding:0.05rem 0.35rem;flex:0 0 auto">&#8644;</button>`;
   return `<td style="${cell}"><div style="display:flex;align-items:center;gap:0.3rem"><div style="flex:1 1 auto;min-width:0">${sel}</div>${splitBtn}</div></td>`;
 }
@@ -15470,11 +15622,14 @@ function openPOSplitDelivery(poId, lineId) {
   const po = purchaseOrders.find(p => p.id === poId);
   const line = po && (po.lines || []).find(l => l && l.id === lineId);
   if (!line || _poLineFromDaily(line)) return;
-  const jobs = [{ key: '', projId: po.project_id }].concat(_poSplits(po).filter(s => s.project_id)
-    .map(s => ({ key: String(s.id), projId: s.project_id })));
+  // The order's rows: its jobs, and each of a job's sub codes.
+  const jobs = _poJobEntries(po).filter(e => !e.key || e.project_id)
+    .map(e => ({ key: e.key, projId: e.project_id, label: _poEntryLabel(po, e.key) }));
   if (jobs.length < 2) return;
+  // What the rows are: sub codes of one job, jobs, or both.
+  const across = { 'Sub Code': 'sub codes', 'Job / Sub Code': 'jobs and sub codes' }[_poLineJobHead(po)] || 'jobs';
   const qty = _poNum0(line.qty);
-  if (!(qty > 0)) { alert('Enter the delivery\'s quantity first, then split it across the jobs.'); return; }
+  if (!(qty > 0)) { alert(`Enter the delivery's quantity first, then split it across the ${across}.`); return; }
   const uc = _poNum0(line.unit_cost);
   const own = _poLineJob(po, line).split;
   const from = document.activeElement;
@@ -15485,13 +15640,13 @@ function openPOSplitDelivery(poId, lineId) {
   dlg.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:1rem';
   const what = [String(line.invoice_num || '').trim(), `${fmt(qty)} @ $${fmt(uc)}`].filter(Boolean).join(' · ');
   dlg.innerHTML = `<div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:1rem 1.2rem;width:min(30rem,100%);box-shadow:0 10px 30px rgba(0,0,0,0.5)">
-    <div style="font-weight:700;color:var(--text);margin-bottom:0.25rem">Split this delivery across jobs</div>
-    <div style="font-size:0.75rem;color:var(--muted);margin-bottom:0.7rem;line-height:1.45">${escT(what)}. Each job gets its own delivery with the same invoice #, date, unit cost and tax %, so each is charged for its own quantity.</div>
+    <div style="font-weight:700;color:var(--text);margin-bottom:0.25rem">Split this delivery across ${across}</div>
+    <div style="font-size:0.75rem;color:var(--muted);margin-bottom:0.7rem;line-height:1.45">${escT(what)}. Each row gets its own delivery with the same invoice #, date, unit cost and tax %, so each is charged for its own quantity.</div>
     <table style="width:100%;border-collapse:collapse;font-size:0.82rem">
       <thead><tr style="font-size:0.62rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em">
-        <th style="text-align:left;padding:0.2rem 0.3rem">Job</th><th style="text-align:right;padding:0.2rem 0.3rem">Qty</th><th style="text-align:right;padding:0.2rem 0.3rem">Amount</th></tr></thead>
+        <th style="text-align:left;padding:0.2rem 0.3rem">${_poLineJobHead(po)}</th><th style="text-align:right;padding:0.2rem 0.3rem">Qty</th><th style="text-align:right;padding:0.2rem 0.3rem">Amount</th></tr></thead>
       <tbody>${jobs.map(j => `<tr>
-        <td style="padding:0.25rem 0.3rem;color:var(--text)">${escT(_poProjName(j.projId) || 'Job')}</td>
+        <td style="padding:0.25rem 0.3rem;color:var(--text)">${escT(j.label || _poProjName(j.projId) || 'Job')}</td>
         <td style="padding:0.25rem 0.3rem;text-align:right"><input type="number" step="any" min="0" data-split-key="${esc(j.key)}" value="${j.key === own ? esc(String(qty)) : ''}"
           style="width:7rem;background:var(--bg);border:1px solid var(--border);border-radius:3px;color:var(--text);font-size:0.82rem;padding:0.2rem 0.35rem;text-align:right"></td>
         <td style="padding:0.25rem 0.3rem;text-align:right;color:var(--green);white-space:nowrap" data-split-amt="${esc(j.key)}"></td>
@@ -15746,6 +15901,14 @@ function _handlePOEvent(e) {
     // No-op commit (focus+blur, or re-picking the same item): the combobox still
     // fires a change, but re-applying the same value would needlessly re-sync.
     if ((cc || '') === (po.cost_code || '') && (sc || '') === (po.sub_code || '')) return;
+    // A split on the order's own job already books it under that code (one
+    // job, several sub codes): the order keeps the code it had.
+    if (_poCodesTaken(po, po.project_id, cc, sc, '')) {
+      _restoreSubCodeCell('po-subcode-cell-' + po.id, po.project_id, po.cost_code, po.sub_code);
+      alert(`${[cc, sc].filter(Boolean).join(' / ') || 'No sub code'} is already on this PO for ${_poProjName(po.project_id) || 'this job'}, `
+        + 'under "Jobs on this PO". Put the delivery on that row instead.');
+      return;
+    }
     po.cost_code = cc || '';
     po.sub_code  = sc || '';
     _poNoteEdit(po.id, 'cost_code', 'sub_code');
@@ -22768,13 +22931,15 @@ async function exportJobSummary(projId, opts = {}) {
   let purchTotal = 0;
 
   projPOs.forEach(po => {
-    // A split order: only the deliveries on this job, under this job's codes.
-    const split = _poIsSplit(po);
-    const t = split ? _poProjectTotals(po, projId) : _poTotals(po);
-    const onJob = split ? _poSplitById(po, _poSplitForProject(po, projId)) : null;
-    const codeLbl = [(onJob || po).cost_code, (onJob || po).sub_code].filter(Boolean).join(' / ');
-    purchTotal += t.total;
-    purchRowsHTML += `<tr>
+    // A split order: only the deliveries on this job, under this job's codes —
+    // a line for each sub code the order books this job under.
+    const parts = _poIsSplit(po)
+      ? _poJobEntries(po).filter(e => e.project_id && e.project_id === String(projId)).map(e => ({ codes: e, t: _poJobTotals(po, e.key) }))
+      : [{ codes: po, t: _poTotals(po) }];
+    parts.forEach(({ codes, t }) => {
+      const codeLbl = [codes.cost_code, codes.sub_code].filter(Boolean).join(' / ');
+      purchTotal += t.total;
+      purchRowsHTML += `<tr>
       <td class="src">${escT(po.po_number) || dash}</td>
       <td>${escT(po.supplier) || dash}</td>
       <td>${esc(codeLbl) || dash}</td>
@@ -22782,6 +22947,7 @@ async function exportJobSummary(projId, opts = {}) {
       <td class="num">${t.qty ? qfmt(t.qty) : dash}</td>
       <td class="num">${t.total ? '$' + fmt(t.total) : dash}</td>
     </tr>`;
+    });
   });
 
   // Material typed straight onto a job row that is NOT synced from a PO

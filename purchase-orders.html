@@ -927,6 +927,11 @@ function poTotals(po) {
    server raises each delivery's cost row on its job, under that job's codes
    ("One order, several jobs" in api/lib/po-sync.js). An invoice covering
    several jobs is a delivery per job, each with that job's own quantity.
+   A job can be on the order more than once, under a different sub code each
+   time — Three Rivers' one concrete invoice is $16k of the job's Flatwork
+   and $37k of its Curb, under one PO number: a split on the same job for
+   each code past the order's own. Never the same job twice under the same
+   codes.
 ═══════════════════════════════════════════ */
 /**
  * A split with its keys in one order. The server answers a save with them in
@@ -969,7 +974,73 @@ function poProjectIdsOf(po) {
   poSplitsOf(po).forEach(s => add(s.project_id));
   return out;
 }
-/** Is the order split between jobs — another job picked under "Jobs on this PO"? */
+/** A code as two of them are compared: case and the spaces round it aside. */
+function codeKeyOf(v) { return (v == null ? '' : String(v)).trim().toLowerCase(); }
+/**
+ * Two of the order's rows on the same job under the same codes — what an
+ * order never carries (sameJobCodes in api/lib/po-sync.js). The same job
+ * under other codes is a row of its own.
+ */
+function sameJobCodesOf(a, b) {
+  return Boolean(a && b && a.project_id) && String(a.project_id) === String(b.project_id || '')
+    && codeKeyOf(a.cost_code) === codeKeyOf(b.cost_code) && codeKeyOf(a.sub_code) === codeKeyOf(b.sub_code);
+}
+/**
+ * The order's rows, each a job under its codes: [{ key, project_id,
+ * cost_code, sub_code }], key '' for the order's own. Its own first, then
+ * each job's rows together in the order the jobs were added, so a job's sub
+ * codes read one under the other.
+ */
+function jobEntriesOf(po) {
+  if (!po) return [];
+  const own = { key: '', project_id: String(po.project_id || ''), cost_code: po.cost_code || '', sub_code: po.sub_code || '' };
+  const rest = poSplitsOf(po).map(s => ({ key: String(s.id), project_id: String(s.project_id || ''), cost_code: s.cost_code || '', sub_code: s.sub_code || '' }));
+  const jobs = [own.project_id];
+  rest.forEach(e => { if (e.project_id && !jobs.includes(e.project_id)) jobs.push(e.project_id); });
+  const rank = e => (e.project_id ? jobs.indexOf(e.project_id) : jobs.length);
+  return [own].concat(rest.sort((a, b) => rank(a) - rank(b)));
+}
+/** Does the order book job `projId` under more than one sub code? */
+function jobHasCodes(po, projId) {
+  const want = projId == null ? '' : String(projId);
+  return Boolean(want) && jobEntriesOf(po).filter(e => e.project_id === want).length > 1;
+}
+/** The order's row — not `exceptKey` ('' = its own) — already on `projId` under these codes, or null. */
+function codesTakenOn(po, projId, cc, sc, exceptKey) {
+  const probe = { project_id: projId == null ? '' : String(projId), cost_code: cc, sub_code: sc };
+  const except = exceptKey == null ? null : String(exceptKey);
+  return jobEntriesOf(po).find(e => e.key !== except && sameJobCodesOf(e, probe)) || null;
+}
+/**
+ * What a delivery's Job picker and the split dialog call one of the order's
+ * rows: its job's name (`nameOf`), and its sub code where the order books
+ * that job under several. On an order of one job alone, the sub code alone.
+ */
+function entryLabelOf(po, key, nameOf) {
+  const k = key == null ? '' : String(key);
+  const e = jobEntriesOf(po).find(x => x.key === k);
+  if (!e) return '';
+  const name = (nameOf || (id => jobNameOf(po, id)))(e.project_id) || (k ? 'Job' : 'This order\'s job');
+  if (!e.project_id || !jobHasCodes(po, e.project_id)) return name;
+  const code = jobCodeLabel(po, e.project_id, e.cost_code, e.sub_code) || 'no sub code yet';
+  return poProjectIdsOf(po).length > 1 ? name + ' · ' + code : code;
+}
+/** "+ 2 more jobs, 1 more sub code": what the order books to past its own row. */
+function moreJobsText(po) {
+  const more = poSplitsOf(po).filter(s => s.project_id);
+  if (!more.length) return '';
+  const jobs = poProjectIdsOf(po).filter(id => id !== String(po.project_id || '')).length;
+  const codes = more.length - jobs;
+  return [jobs ? jobs + ' more job' + (jobs === 1 ? '' : 's') : '',
+    codes ? codes + ' more sub code' + (codes === 1 ? '' : 's') : ''].filter(Boolean).join(', ');
+}
+/** The deliveries' Job column head: Sub Code on one job, Job / Sub Code where a job has several. */
+function lineJobHeadOf(po) {
+  const ids = poProjectIdsOf(po);
+  if (ids.length <= 1) return 'Sub Code';
+  return ids.some(id => jobHasCodes(po, id)) ? 'Job / Sub Code' : 'Job';
+}
+/** Is the order split — another job, or another of its job's sub codes, under "Jobs on this PO"? */
 function isSplitPO(po) { return poSplitsOf(po).some(s => s.project_id); }
 /** What the deliveries on one of the order's jobs come to ('' = its own). */
 function jobTotalsOf(po, key) {
@@ -2066,6 +2137,13 @@ function setSubCode(poId, value) {
   const po = purchaseOrders.find(p => p.id === poId);
   if (!po || !capsFor(po._division).canEdit) return;
   const parts = String(value || '').split('||');
+  // A split on the order's own job already books it under that code.
+  if (codesTakenOn(po, po.project_id, parts[0] || '', parts[1] || '', '')) {
+    toast((parts.filter(Boolean).join(' / ') || 'No code') + ' is already on this order for ' + (jobNameOf(po, po.project_id) || 'its job') +
+      ', under "Jobs on this PO". Put the delivery on that row instead.', 'err');
+    render();
+    return;
+  }
   po.cost_code = parts[0] || '';
   po.sub_code  = parts[1] || '';
   noteEdit(_editedFields, poId, 'cost_code');
@@ -2174,6 +2252,34 @@ function addSiteSplits(poId) {
   render();
 }
 
+/**
+ * Another sub code on one of the order's jobs ('' = its own): a row on the
+ * same job, its code then picked — one invoice shared out to the job's
+ * Flatwork, Curb and Walls under one PO number, each delivery charged to its
+ * own. A row of that job still waiting for its code is used instead.
+ */
+function addSplitCode(poId, key) {
+  const po = purchaseOrders.find(p => p.id === poId);
+  if (!po || !capsFor(po._division).canEdit || !po.project_id) return;
+  const at = jobEntriesOf(po).find(e => e.key === (key == null ? '' : String(key)));
+  const projId = at ? at.project_id : '';
+  if (!projId) return;
+  // The order's own row with no code yet would be the new row's twin.
+  if (String(po.project_id) === projId && !po.cost_code && !po.sub_code) {
+    toast('Pick this order\'s own Cost / Sub Code first. Each row on the order is charged to its own sub code.', 'err');
+    return;
+  }
+  const blank = poSplitsOf(po).find(s => String(s.project_id || '') === projId && !s.cost_code && !s.sub_code);
+  expanded.add(poId);
+  if (!blank) {
+    const split = { id: uid(), project_id: projId, cost_code: '', sub_code: '' };
+    po.splits = poSplitsOf(po).concat([split]);
+    noteEdit(_editedFields, poId, 'split:' + split.id + ':add');
+    savePO(po, { immediate: true });
+  }
+  render();
+}
+
 /** Take a job off the order — only once no delivery is on it. */
 function removeSplit(poId, splitId) {
   const po = purchaseOrders.find(p => p.id === poId);
@@ -2238,6 +2344,13 @@ function setSplitCodes(poId, splitId, value) {
   const s = splitOf(po, splitId);
   if (!s) return;
   const parts = String(value || '').split('||');
+  // Another row of the order already books this job under that code.
+  if (codesTakenOn(po, s.project_id, parts[0] || '', parts[1] || '', s.id)) {
+    toast((parts.filter(Boolean).join(' / ') || 'No code') + ' is already on this order for ' + (jobNameOf(po, s.project_id) || 'this job') +
+      '. Put the delivery on that row instead.', 'err');
+    render();
+    return;
+  }
   po.splits = poSplitsOf(po).map(x => String(x.id) === String(s.id)
     ? Object.assign({}, x, { cost_code: parts[0] || '', sub_code: parts[1] || '' }) : x);
   noteEdit(_editedFields, poId, 'split:' + s.id + ':codes');
@@ -2297,12 +2410,14 @@ function jobsPanelHTML(po) {
         esc('Add ' + site.jobs.map(p => p.name).join(', ') + ' — each coded like this order where its bid has the same sub code') + '">+ Add the other ' +
         esc(site.name) + ' job' + (site.jobs.length === 1 ? '' : 's') + ' (' + site.jobs.length + ')</button>'
     : '';
+  const codeBtn = (key, text, title) => '<button class="btn" style="' + btnStyle + '" onclick="addSplitCode(\'' + jsAttr(po.id) + '\',\'' + jsAttr(key) + '\')" title="' + esc(title) + '">' + text + '</button>';
   if (!splits.length) {
     if (!edit) return '';
     return '<div class="jobs-panel" style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.6rem">' +
       '<span class="section-label" style="margin:0">Jobs on this PO</span>' +
       '<span style="font-size:0.76rem">' + esc(jobNameOf(po, po.project_id)) + '</span>' +
       '<button class="btn" style="' + btnStyle + '" onclick="addSplit(\'' + jsAttr(po.id) + '\')" title="Book part of this order to another job — one vendor and one PO number, each job charged for its own deliveries under its own sub code">+ Split across jobs</button>' +
+      codeBtn('', '+ Split across sub codes', 'Charge this order to more than one of its job\'s sub codes — one invoice, one PO number, each delivery charged to its own sub code (Flatwork, Curb, ...)') +
       siteBtn + '</div>';
   }
   const money = v => v !== 0 ? '$' + fmt(v) : '—';
@@ -2317,8 +2432,12 @@ function jobsPanelHTML(po) {
   };
   const own = '<tr><td>' + (po.project_id ? esc(jobNameOf(po, po.project_id))
       : '<span style="color:var(--muted)">— no job —</span>') + ' <span style="font-size:0.62rem;color:var(--muted)">(this order\'s job)</span></td>' +
-    '<td>' + esc(orderCodeLabel(po) || '—') + '</td>' + totalsCells('') + '<td></td></tr>';
-  const rows = splits.map(s => {
+    '<td>' + esc(orderCodeLabel(po) || '—') + '</td>' + totalsCells('') +
+    '<td style="text-align:center;white-space:nowrap">' + (edit && po.project_id ? codeBtn('', '+ Sub code', 'Another of this job\'s sub codes — another row on the same job') : '') + '</td></tr>';
+  // Each job's rows together, under the order's own: a job's sub codes read
+  // one under the other.
+  const byKey = new Map(splits.map(s => [String(s.id), s]));
+  const rows = jobEntriesOf(po).filter(e => e.key).map(e => byKey.get(e.key)).filter(Boolean).map(s => {
     const n = (po.lines || []).filter(l => l && String(l.split || '') === String(s.id)).length;
     const taken = new Set(poProjectIdsOf(po));
     const projOpts = ['<option value=""' + (!s.project_id ? ' selected' : '') + '>— pick a job —</option>']
@@ -2340,17 +2459,19 @@ function jobsPanelHTML(po) {
       ? '<button class="del-btn" style="opacity:' + (n ? 0.35 : 1) + '" onclick="removeSplit(\'' + jsAttr(po.id) + '\',\'' + jsAttr(s.id) + '\')" title="' +
           esc(n ? 'Move or delete its ' + n + ' deliver' + (n === 1 ? 'y' : 'ies') + ' first' : 'Take this job off the order') + '">&#10005;</button>'
       : '';
+    const more = edit && s.project_id && po.project_id ? codeBtn(s.id, '+ Sub code', 'Another of this job\'s sub codes — another row on the same job') + ' ' : '';
     return '<tr><td style="min-width:170px">' + projCell + '</td><td style="min-width:190px">' + codeCell + '</td>' +
-      totalsCells(s.id) + '<td style="text-align:center">' + del + '</td></tr>';
+      totalsCells(s.id) + '<td style="text-align:center;white-space:nowrap">' + more + del + '</td></tr>';
   }).join('');
   return '<div class="jobs-panel" style="margin-bottom:0.7rem">' +
-    '<div class="section-label">Jobs on this PO <span style="text-transform:none;letter-spacing:0;font-weight:400">— each delivery is charged to the job it is on, under that job\'s sub code</span></div>' +
+    '<div class="section-label">Jobs on this PO <span style="text-transform:none;letter-spacing:0;font-weight:400">— each delivery is charged to the job it is on, under that row\'s sub code; a job can have a row for each of its sub codes</span></div>' +
     '<div style="overflow-x:auto"><table>' +
       '<thead><tr><th>Job</th><th>Cost / Sub Code</th><th style="text-align:right">Qty</th><th style="text-align:right">Amount</th><th style="text-align:right">Total</th><th></th></tr></thead>' +
       '<tbody>' + own + rows + '</tbody></table></div>' +
     // Adding a job needs the order's own job (addSplit says so); taking one off does not.
     (edit && po.project_id ? '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.45rem">' +
-      '<button class="btn" style="' + btnStyle + '" onclick="addSplit(\'' + jsAttr(po.id) + '\')">+ Add job</button>' + siteBtn + '</div>' : '') +
+      '<button class="btn" style="' + btnStyle + '" onclick="addSplit(\'' + jsAttr(po.id) + '\')">+ Add job</button>' +
+      codeBtn('', '+ Add sub code', 'Another of this order\'s job\'s sub codes — another row on the same job, its deliveries charged to that code') + siteBtn + '</div>' : '') +
   '</div>';
 }
 
@@ -2358,18 +2479,18 @@ function jobsPanelHTML(po) {
 function lineJobCellHTML(po, l) {
   const job = lineJobOf(po, l);
   if (isDailyLine(l) || !capsFor(po._division).canEdit) {
-    return '<td style="min-width:140px;font-size:0.78rem">' + esc(jobNameOf(po, job.project_id) || '—') + '</td>';
+    return '<td style="min-width:140px;font-size:0.78rem">' + esc(entryLabelOf(po, job.split) || '—') + '</td>';
   }
-  // The name alone: the job number is on the jobs list above, and the cell is narrow.
+  // The name alone: the job number is on the jobs list above, and the cell is
+  // narrow. Each of the order's rows: a job, or one of a job's sub codes.
   const short = id => { const p = projectFor(po._division, id); return p ? p.name : String(id || ''); };
-  const opts = [['', short(po.project_id) || 'This order\'s job']]
-    .concat(poSplitsOf(po).filter(s => s.project_id).map(s => [String(s.id), short(s.project_id)]));
+  const opts = jobEntriesOf(po).filter(e => !e.key || e.project_id).map(e => [e.key, entryLabelOf(po, e.key, short)]);
   return '<td style="min-width:190px"><div style="display:flex;align-items:center;gap:0.3rem">' +
     '<select aria-label="Job" title="The job this delivery is charged to" onchange="setLineJob(\'' + jsAttr(po.id) + '\',\'' + jsAttr(l.id) + '\', this.value)">' +
       opts.map(([v, t]) => '<option value="' + esc(v) + '"' + (v === job.split ? ' selected' : '') + '>' + esc(t) + '</option>').join('') +
     '</select>' +
     '<button class="btn" style="font-size:0.72rem;padding:0.1rem 0.4rem" data-split-po="' + esc(po.id) + '" data-split-line="' + esc(l.id) + '" onclick="openSplitDelivery(\'' + jsAttr(po.id) + '\',\'' + jsAttr(l.id) + '\')"' +
-      ' title="Split this delivery across the order\'s jobs — a delivery per job, each with its own quantity">&#8644;</button>' +
+      ' title="Split this delivery across the order\'s jobs and sub codes — a delivery per row, each with its own quantity">&#8644;</button>' +
   '</div></td>';
 }
 
@@ -2396,11 +2517,14 @@ function openSplitDelivery(poId, lineId) {
   const po = purchaseOrders.find(p => p.id === poId);
   const l = po && (po.lines || []).find(x => x && x.id === lineId);
   if (!l || isDailyLine(l) || !capsFor(po._division).canEdit) return;
-  const jobs = [{ key: '', projId: po.project_id }].concat(poSplitsOf(po).filter(s => s.project_id)
-    .map(s => ({ key: String(s.id), projId: s.project_id })));
+  // The order's rows: its jobs, and each of a job's sub codes.
+  const jobs = jobEntriesOf(po).filter(e => !e.key || e.project_id)
+    .map(e => ({ key: e.key, projId: e.project_id, label: entryLabelOf(po, e.key) }));
   if (jobs.length < 2) return;
+  // What the rows are: sub codes of one job, jobs, or both.
+  const across = { 'Sub Code': 'sub codes', 'Job / Sub Code': 'jobs and sub codes' }[lineJobHeadOf(po)] || 'jobs';
   const qty = num0(l.qty);
-  if (!(qty > 0)) { toast('Enter the delivery\'s quantity first, then split it across the jobs.', 'err'); return; }
+  if (!(qty > 0)) { toast('Enter the delivery\'s quantity first, then split it across the ' + across + '.', 'err'); return; }
   const uc = num0(l.unit_cost);
   const own = lineJobOf(po, l).split;
   const old = document.getElementById('split-dlg');
@@ -2410,11 +2534,11 @@ function openSplitDelivery(poId, lineId) {
   dlg.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:1rem';
   const what = [String(l.invoice_num || '').trim(), qfmt(qty) + ' @ $' + fmt(uc)].filter(Boolean).join(' · ');
   dlg.innerHTML = '<div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:1rem 1.2rem;width:min(30rem,100%)">' +
-    '<div style="font-weight:700;margin-bottom:0.25rem">Split this delivery across jobs</div>' +
+    '<div style="font-weight:700;margin-bottom:0.25rem">Split this delivery across ' + across + '</div>' +
     '<div style="font-size:0.75rem;color:var(--muted);margin-bottom:0.7rem;line-height:1.45">' + esc(what) +
-      '. Each job gets its own delivery with the same invoice #, date, unit cost and tax %, so each is charged for its own quantity.</div>' +
-    '<table style="width:100%"><thead><tr><th>Job</th><th style="text-align:right">Qty</th><th style="text-align:right">Amount</th></tr></thead><tbody>' +
-    jobs.map(j => '<tr><td>' + esc(jobNameOf(po, j.projId) || 'Job') + '</td>' +
+      '. Each row gets its own delivery with the same invoice #, date, unit cost and tax %, so each is charged for its own quantity.</div>' +
+    '<table style="width:100%"><thead><tr><th>' + esc(lineJobHeadOf(po)) + '</th><th style="text-align:right">Qty</th><th style="text-align:right">Amount</th></tr></thead><tbody>' +
+    jobs.map(j => '<tr><td>' + esc(j.label || jobNameOf(po, j.projId) || 'Job') + '</td>' +
       '<td style="text-align:right"><input type="number" class="boxed" step="any" min="0" style="width:7rem;text-align:right" data-split-key="' + esc(j.key) + '" value="' + (j.key === own ? esc(String(qty)) : '') + '"></td>' +
       '<td class="r" style="color:var(--ok)" data-split-amt="' + esc(j.key) + '"></td></tr>').join('') +
     '</tbody></table>' +
@@ -2676,14 +2800,18 @@ function cbOptionsFor(cb) {
   const list = cb.dataset.list;
   if (list === 'vendors')   return names(catalog.vendors);
   if (list === 'employees') return names(catalog.employees);
+  // Neither offers a code another of the order's rows already books that
+  // job under: that row is the code's (one job, several sub codes).
   if (list === 'codes') {
     const po = purchaseOrders.find(p => p.id === cb.dataset.po);
-    return po ? codeOptions(codesFor(po._division, po.project_id)) : [];
+    return po ? codeOptions(codesFor(po._division, po.project_id)
+      .filter(c => !codesTakenOn(po, po.project_id, c.cost_code, c.sub_code, ''))) : [];
   }
   if (list === 'split-codes') {
     const po = purchaseOrders.find(p => p.id === cb.dataset.po);
     const sp = po ? splitOf(po, cb.dataset.split) : null;
-    return sp && sp.project_id ? codeOptions(codesFor(po._division, sp.project_id)) : [];
+    return sp && sp.project_id ? codeOptions(codesFor(po._division, sp.project_id)
+      .filter(c => !codesTakenOn(po, sp.project_id, c.cost_code, c.sub_code, sp.id))) : [];
   }
   if (list === 'scan-codes') {
     const div  = document.getElementById('sc-division');
@@ -3332,7 +3460,7 @@ function linesPanelHTML(po, colspan) {
       jobsPanelHTML(po) +
       '<div class="section-label">Deliveries / Invoices</div>' +
       '<div style="overflow-x:auto"><table>' +
-        '<thead><tr>' + (isSplitPO(po) ? '<th>Job</th>' : '') + '<th>Invoice / Ticket #</th><th>Delivery Date</th><th>Qty</th><th>Unit Cost</th>' +
+        '<thead><tr>' + (isSplitPO(po) ? '<th>' + esc(lineJobHeadOf(po)) + '</th>' : '') + '<th>Invoice / Ticket #</th><th>Delivery Date</th><th>Qty</th><th>Unit Cost</th>' +
         '<th style="text-align:right">Amount</th><th>Tax %</th><th style="text-align:right">Total</th>' +
         '<th>Received By</th><th></th></tr></thead>' +
         '<tbody>' + lineRowsHTML(po, 'tbl') + '</tbody>' + totalRow +
@@ -3443,20 +3571,22 @@ function cardJobLineHTML(po) {
     ? (proj ? proj.name + (proj.jobNumber ? ' · #' + proj.jobNumber : '') : po.project_id)
     : 'General — no job';
   const codes = [po.cost_code, po.sub_code].filter(Boolean).join(' / ');
-  const more = poSplitsOf(po).filter(s => s.project_id).length;
+  const more = moreJobsText(po);
   return divChipHTML(po._division) + ' ' + esc(jobLine) + (codes ? ' · ' + esc(codes) : '') +
-    (more ? ' <span style="color:#93c5fd">+ ' + more + ' more job' + (more === 1 ? '' : 's') + '</span>' : '');
+    (more ? ' <span style="color:#93c5fd">+ ' + esc(more) + '</span>' : '');
 }
 
 /** Under the Job picker: "+ N more jobs · split PO", opening the order's jobs list. */
 function splitChipHTML(po) {
-  const more = poSplitsOf(po).filter(s => s.project_id);
-  if (!more.length) return '';
+  const more = moreJobsText(po);
+  if (!more) return '';
+  const all = jobEntriesOf(po).filter(e => e.project_id).map(e => jobNameOf(po, e.project_id)
+    + (jobHasCodes(po, e.project_id) ? ' — ' + ([e.cost_code, e.sub_code].filter(Boolean).join(' / ') || 'no sub code') : ''));
+  const byCode = /sub code/.test(more);
   // Opened the way the row's arrow opens it, which also counts each delivery's
   // attachments; left alone if it is already open.
   return '<div onclick="if (!expanded.has(\'' + jsAttr(po.id) + '\')) toggleLines(\'' + jsAttr(po.id) + '\')" style="font-size:0.62rem;color:#93c5fd;margin-top:0.15rem;cursor:pointer;white-space:nowrap"' +
-    ' title="' + esc('Split between jobs: ' + poProjectIdsOf(po).map(id => jobNameOf(po, id)).join(', ')) + '">+ ' + more.length +
-    ' more job' + (more.length === 1 ? '' : 's') + ' &middot; split PO</div>';
+    ' title="' + esc((byCode ? 'Split between jobs and sub codes: ' : 'Split between jobs: ') + all.join(', ')) + '">+ ' + esc(more) + ' &middot; split PO</div>';
 }
 
 /** The full editor for one order on a phone — the table's columns, stacked. */
@@ -3475,7 +3605,7 @@ function cardEditorHTML(po) {
     jobsPanelHTML(po) +
     '<div class="section-label">Deliveries</div>' +
     '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:0.8rem;min-width:700px">' +
-      '<thead><tr>' + (isSplitPO(po) ? '<th style="text-align:left;font-size:0.62rem;color:var(--muted)">Job</th>' : '') +
+      '<thead><tr>' + (isSplitPO(po) ? '<th style="text-align:left;font-size:0.62rem;color:var(--muted)">' + esc(lineJobHeadOf(po)) + '</th>' : '') +
       '<th style="text-align:left;font-size:0.62rem;color:var(--muted)">Invoice</th>' +
       '<th style="text-align:left;font-size:0.62rem;color:var(--muted)">Date</th>' +
       '<th style="text-align:left;font-size:0.62rem;color:var(--muted)">Qty</th>' +
