@@ -40,6 +40,25 @@
  *                            → { folder }; parentId present is a move (null: to the top)
  *   POST   { action: 'folder_delete', id }
  *                            → { ok: true, id }; only an empty folder
+ *   POST   { action: 'folder_clear_check', id }
+ *                            → { folder: { id, name }, files, folders, hidden, token }:
+ *                            what clearing it out would delete — every
+ *                            document and folder under it, whoever's, in
+ *                            any state (the folder itself not counted) —
+ *                            and how many of those this login cannot see.
+ *                            Counts only, never a name, owner or id; token
+ *                            is opaque (sealed, different on every check).
+ *   POST   { action: 'folder_clear', id, files, folders, token, hidden? }
+ *                            → { ok: true, id, files, folders }: deletes the
+ *                            folder and everything under it in one statement,
+ *                            only if what is there is still exactly the rows
+ *                            the check counted (the token says which), with
+ *                            the counts sent (hidden too, if sent); else 409
+ *                            and nothing. No token, or not one the check
+ *                            answered: 400.
+ *                            Both clear-out actions: a company admin (role
+ *                            admin, or platform admin) who can read the
+ *                            folder; 403 for anyone else who can read it.
  *
  * A folder's filing follows into everything in it: nothing inside is more
  * open than the folder. A folder this login may not read answers 404 "No such
@@ -140,7 +159,14 @@ module.exports = async (req, res) => {
       if (body.action === 'folder_delete') {
         return res.status(200).json(await lib.deleteFolder(sql, authz, body.id));
       }
-      return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'folder_create', 'folder_update' or 'folder_delete'." });
+      if (body.action === 'folder_clear_check') {
+        return res.status(200).json(await lib.clearCheck(sql, authz, body.id));
+      }
+      if (body.action === 'folder_clear') {
+        return res.status(200).json(await lib.clearFolder(sql, authz, body));
+      }
+      return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'folder_create', 'folder_update', "
+        + "'folder_delete', 'folder_clear_check' or 'folder_clear'." });
     }
 
     if (req.method === 'PUT') {

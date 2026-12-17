@@ -1,5 +1,5 @@
 /*
- * mathis-neurons.js — the neuron map behind the Mathis console (v2).
+ * mathis-neurons.js — the neuron map behind the Mathis console (v3, white).
  *
  *   var map = window.MathisNeurons.mount(document.body, options);
  *
@@ -26,20 +26,34 @@
  *                        screens, the map's own buttons on wide ones.
  *   openSheet() / closeSheet() / relayout() / stats() / destroy()
  *
+ * The look (v3, the white page): crisp line art on white, like a scientific
+ * illustration. Dendrites and axons are solid indigo ink that tapers to a
+ * hairline, somas are pale division-tinted cells with an ink outline and a
+ * nucleus in the division's colour. Normal compositing throughout ('lighter'
+ * vanishes on white); the only soft light is a tight halo UNDER each soma
+ * (the glow elements sit below a transparent scene, so no glow ever lies over
+ * a line). No depth layer: the reading column is plain white.
+ *
+ * Sharpness. The scene is drawn at the device's own pixel ratio, up to 2
+ * (MAX_PX bounds it on very large screens), so every line maps 1:1 onto
+ * device pixels; the drift moves it in whole device pixels only, never a
+ * fraction that would resample it. The signals (moving dots) are drawn at
+ * CSS-pixel resolution (FX_SCALE).
+ *
  * Frame cost. Nothing static is drawn per frame. The scene is rendered once per
  * layout off screen and handed to an on-screen canvas as ONE finished bitmap
  * (bitmaprenderer; a single drawImage where that is missing), which drifts by
  * a transform the loop sets once a second; a layout that only drifted by a
- * pixel or so reuses it. The veil is a small static canvas scaled by CSS; the
+ * pixel or so reuses it. The veil is a static canvas scaled by CSS; the
  * somas breathe through the opacity of glow elements, set by the loop on the
  * frames it draws anyway — never an endless CSS animation, which would have
  * the compositor redraw the whole screen 60 times a second. Only event
  * signals (a question's pulses, the finish ring, a focused path's slow flow,
- * ambient sparks on the empty console) are drawn, on a transparent canvas at
- * half resolution, clearing only what the last frame touched; with none of
- * those in flight there is no animation frame at all. While someone types,
- * the sparks, the drift and the breathing hold still; after a minute with no
- * input everything pauses. The budget is measured on the achieved interval.
+ * ambient sparks on the empty console) are drawn, on a transparent canvas,
+ * clearing only what the last frame touched; with none of those in flight
+ * there is no animation frame at all. While someone types, the sparks, the
+ * drift and the breathing hold still; after a minute with no input
+ * everything pauses. The budget is measured on the achieved interval.
  *
  * Everything a colleague typed (titles, names) reaches the screen with
  * textContent, never innerHTML. The interactive parts are real buttons in one
@@ -53,42 +67,63 @@
   var COLUMN = 760;        // the widget's reading column
   var SIDE_MIN = 120;      // narrower side margins cannot hold a neuron and its label
   var FPS = 30, FPS_AMBIENT = 15;
-  // The effects canvas (sparks, signals, rings) is soft glow: drawn at half
-  // resolution and scaled up, it costs a quarter of the pixels to composite.
-  var FX_SCALE = 0.5;
+  // The effects canvas (sparks, signals, rings): the most device pixels per
+  // CSS pixel it is drawn at. 1, twice the dark page's 0.5: a moving dot is
+  // sharp at it, and at 2 the canvas (6.3 Mpx at 1834x860) doubled the
+  // compositing of the home screen's ambient sparks (70 % of a core against
+  // 40 % where the page is composited in software). The budget steps it down
+  // to 0.5 under load.
+  var FX_SCALE = 1;
   // While someone types, the ambient life holds still (signals still run).
   var TYPING_MS = 2500;
-  var DPR_CAP = 1.5, MAX_PX = 4.2e6;
+  // The scene at the device's own ratio, up to 2x. MAX_PX (device pixels of
+  // one scene) lets a 2560x1440 window draw at a full 2x (14.7 Mpx, 59 MB a
+  // scene, two kept), so an iMac's or a 5K screen's lines stay sharp; at
+  // 8.4e6 a 2240x1150 window drew at 1.81x and 2560x1300 at 1.59x, scaled
+  // up and soft. A larger one steps down just enough to stay inside it.
+  var DPR_CAP = 2, MAX_PX = 1.5e7;
   var DRIFT_PAD = 4;       // CSS px around the base, so its drift never shows an edge
-  var VEIL_SCALE = 0.5;    // the veil is all soft gradients: half resolution, scaled by CSS
-  var FAR_SCALE = 0.2;     // the depth layer is drawn small and upscaled: that IS its blur
+  var VEIL_SCALE = 1;      // the veil only lightens what is under it: CSS pixels are plenty
   var IDLE_MS = 60000;
   var FOCUS_MAX = 3;
   var TIPS_MAX = 4;
   var STEP_MIN = 84;       // vertical room a neuron, its name and its figure line need
   var RING_MIN = 230;      // the free band a narrow screen needs above the greeting for a ring
   var STALE_MS = 15 * 60 * 1000;
-  var BG = '#0a0a0f';
+  var BG = '#ffffff';
 
-  /* Division hues. They light only the nucleus, the dot by the name, a focused
-   * or hovered neuron's glow and a question's pulse; dendrites and axons are
-   * the network's violet, so the picture is one family as in the reference.
-   * The name is always written, so a colour never identifies a division alone. */
+  /* Division hues. They colour only the nucleus, the dot by the name, a
+   * focused or hovered neuron's halo and a question's pulse; dendrites and
+   * axons are the network's indigo ink, so the picture is one family. Deep
+   * enough to read on white (the dark page's lime, cream and near-white
+   * vanished there). The name is always written, so a colour never
+   * identifies a division alone. */
   var TINTS = {
-    turf: '#22c55e', paving: '#60a5fa', kiewit: '#fdb913', mansio: '#f97316',
-    quarry: '#a78bfa', dust: '#e24d8b', trucking: '#2dd4bf', intercompany: '#bef264',
-    payroll: '#fb7185', scheduler: '#38bdf8', executive: '#e2e8f0', fuel_admin: '#ff9e64',
-    purchase_orders: '#818cf8'
+    turf: '#16a34a', paving: '#2563eb', kiewit: '#d89b00', mansio: '#ea580c',
+    quarry: '#7c3aed', dust: '#db2777', trucking: '#0d9488', intercompany: '#65a30d',
+    payroll: '#e11d48', scheduler: '#0284c7', executive: '#475569', fuel_admin: '#c2410c',
+    purchase_orders: '#4f46e5'
   };
-  var OTHER_TINTS = ['#93c5fd', '#c4b5fd', '#99f6e4', '#fda4af'];
+  var OTHER_TINTS = ['#3b82f6', '#8b5cf6', '#14b8a6', '#f43f5e'];
   var SHORT = {
     turf: 'Turf', paving: 'Paving', kiewit: 'Pinetree', mansio: 'Mansio', quarry: 'Quarry',
     dust: 'Dust', trucking: 'Trucking', intercompany: 'Intercompany', payroll: 'Payroll',
     scheduler: 'Scheduler', executive: 'Executive', fuel_admin: 'Fuel', purchase_orders: 'POs'
   };
-  var CORE_TINT = '#8f8cff', DOCS_TINT = '#f3dfb8', CHATS_TINT = '#b9c4ff';
-  var VIOLET = [143, 140, 255];
-  var FAR_TINTS = ['#6f7dff', '#9b7cff', '#5f8dff', '#8a6cf0', '#7aa2ff'];
+  // History is drawn like Executive: a slate cell, filled, never hollow.
+  var CORE_TINT = '#5b4fe0', DOCS_TINT = '#b7791f', CHATS_TINT = '#64748b';
+  /* The interface's own accent: the app's green, in the shades that read on
+   * white (ACCENT 5.0:1 against white, with white text on it 5.0:1). Every
+   * focus ring, the card's primary button, the sheet's Done and the Library
+   * chip; the neurons keep their violet ink and division colours. */
+  var ACCENT = '#15803d', ACCENT_HOVER = '#166534', ACCENT_SOFT = '#16a34a';
+  /* The ink, one family of lines (round 2): every dendrite is #5b54d6 at
+   * .85, every wire between cells #9a95e6 at .7, both laid down as SOLID
+   * colours (the ink mixed toward white), both tapering to a hairline. A
+   * cell's outline is its own division's colour, darkened. */
+  var VIOLET = [91, 84, 214], DENDRITE_A = 0.85;
+  var WIRE = [154, 149, 230], WIRE_A = 0.7;
+  var INK_DEEP = [34, 28, 92];      // the head of a moving signal
   /* Used only when the catalogue gives no `means`: the server's own words
    * for each level (TIER_WORDS in api/ai/mathis-module.js), so the map never
    * promises more or less than Mathis reads. Sales logins do see purchase-
@@ -180,110 +215,139 @@
     '.mn-drifter{position:absolute;left:0;top:0;will-change:transform}',
     '.mn-stage:not(.mn-motion) .mn-drifter{transform:none!important}',
     '.mn-base{transition:opacity .6s ease}',
-    '.mn-glow{position:absolute;left:0;top:0;border-radius:50%;--g:var(--rest);',
-    'opacity:.62;will-change:opacity;transition:opacity .45s,transform .6s cubic-bezier(.2,.7,.2,1)}',
-    // The glow's light; its own opacity is the breath (.42 to .78 at rest).
-    '.mn-glow>i{position:absolute;left:0;top:0;width:100%;height:100%;border-radius:50%;opacity:.8;',
-    'background:radial-gradient(closest-side,rgba(var(--g),.42),rgba(var(--g),.13) 46%,rgba(var(--g),0))}',
-    '.mn-motion .mn-glow{opacity:.78}',
-    '.mn-glow.on,.mn-glow.hot{--g:var(--h)}',
-    '.mn-glow.on{opacity:.95}',
-    '.mn-focusing .mn-glow:not(.on):not(.core){opacity:.16}',
-    '.mn-glow.core{opacity:.26}',
-    '.mn-glow.core.flare{opacity:.62}',
-    '.mn-glow.core.busy{opacity:.7}',
+    // A halo under a cell, BELOW the scene (a transparent canvas), so the
+    // light never lies over a line. On white a cell at rest has none (round
+    // 2): only a hovered or chosen one, and the core while an answer comes.
+    '.mn-glow{position:absolute;left:0;top:0;border-radius:50%;--g:var(--h);',
+    'opacity:0;will-change:opacity;transition:opacity .3s,transform .6s cubic-bezier(.2,.7,.2,1)}',
+    '.mn-glow>i{position:absolute;left:0;top:0;width:100%;height:100%;border-radius:50%;opacity:1;',
+    'background:radial-gradient(closest-side,rgba(var(--g),.24),rgba(var(--g),.1) 55%,rgba(var(--g),0))}',
+    '.mn-glow.hot{opacity:.9}',
+    '.mn-glow.on{opacity:1}',
+    '.mn-glow.core.flare{opacity:.5}',
+    '.mn-glow.core.busy{opacity:.75}',
     '.mn-motion .mn-glow.core.busy{opacity:.9}',
-    // Held, not breathing: a still map, a lit or dimmed glow, the core at rest.
-    '.mn-stage:not(.mn-motion) .mn-glow>i,.mn-glow.on>i,.mn-focusing .mn-glow:not(.on):not(.core)>i,.mn-glow.core:not(.busy)>i{opacity:1!important}',
+    // Held, not breathing: a still map, the core at rest.
+    '.mn-stage:not(.mn-motion) .mn-glow>i,.mn-glow.core:not(.busy)>i{opacity:1!important}',
     '.mn-glows,.mn-fx{transition:opacity .6s}',
     '.mn-hush .mn-glows,.mn-hush .mn-fx{opacity:0}',
+    '.mn-blank .mn-drifter{visibility:hidden}',
     '.mn-layer{position:fixed;inset:0;z-index:5;pointer-events:none;opacity:0;transition:opacity .6s ease}',
     '.mn-layer.mn-ready{opacity:1}',
     '.mn-layer.mn-quiet .mn-node,.mn-layer.mn-quiet .mn-tip,.mn-layer.mn-quiet .mn-sub{visibility:hidden}',
     '.mn-node{position:absolute;left:0;top:0;pointer-events:auto;background:none;border:0;padding:0;margin:0;cursor:pointer;',
-    'color:#e4e4e7;font:500 12.5px/1.2 ' + F + ';-webkit-tap-highlight-color:transparent;transition:transform .6s cubic-bezier(.2,.7,.2,1)}',
+    'color:#1f1d33;font:500 12.5px/1.2 ' + F + ';-webkit-tap-highlight-color:transparent;transition:transform .6s cubic-bezier(.2,.7,.2,1)}',
     '.mn-node:focus{outline:2px solid transparent;outline-offset:2px}',
     '.mn-in{display:flex;flex-direction:column;align-items:center}',
     '.mn-hit{display:block;width:var(--hit,40px);height:var(--hit,40px);border-radius:50%}',
-    '.mn-node:focus-visible .mn-hit{box-shadow:0 0 0 2px ' + BG + ',0 0 0 4px rgba(228,228,231,.9)}',
+    '.mn-node:focus-visible .mn-hit{box-shadow:0 0 0 2px ' + BG + ',0 0 0 4px ' + ACCENT + '}',
+    // Dark words on a white chip, so a wire passing behind never cuts a letter.
+    // Nothing is drawn under a name (the picture keeps KEEP px clear of it);
+    // the chip is white all the same, so nothing could ever cross a letter.
     '.mn-label{display:inline-flex;align-items:center;gap:6px;margin-top:1px;padding:2px 8px 3px;border-radius:8px;white-space:nowrap;',
-    'background:rgba(10,10,15,.74);opacity:.88}',
-    '.mn-label i{width:6px;height:6px;border-radius:50%;flex:0 0 auto;background:rgb(var(--h))}',
-    '.mn-label b{width:6px;height:6px;border-radius:50%;flex:0 0 auto;background:#fbbf24;box-shadow:0 0 0 2px rgba(251,191,36,.25)}',
-    '.mn-node:hover .mn-label,.mn-node:focus-visible .mn-label,.mn-node[aria-pressed=true] .mn-label{opacity:1}',
-    '.mn-node[aria-pressed=true] .mn-label{background:rgba(var(--h),.2);box-shadow:inset 0 0 0 1px rgba(var(--h),.75)}',
-    '.mn-node.core[aria-pressed=true] .mn-label{background:rgba(10,10,15,.74);box-shadow:inset 0 0 0 1px rgba(143,140,255,.55)}',
-    '.mn-line{margin-top:2px;padding:0 6px;border-radius:6px;background:rgba(10,10,15,.8);font:400 11px/1.35 ' + F + ';color:#9b9bab;',
+    'background:#fff;letter-spacing:-.005em}',
+    '.mn-label i{width:7px;height:7px;border-radius:50%;flex:0 0 auto;background:rgb(var(--h));box-shadow:0 0 0 1px rgba(255,255,255,.9),0 0 0 2px rgba(var(--h),.28)}',
+    '.mn-label b{width:6px;height:6px;border-radius:50%;flex:0 0 auto;background:#f59e0b;box-shadow:0 0 0 2px rgba(245,158,11,.22)}',
+    '.mn-node:hover .mn-label,.mn-node:focus-visible .mn-label{color:#0b0a1a;background:#fff;box-shadow:0 1px 2px rgba(20,18,60,.06),0 0 0 1px rgba(30,27,75,.08)}',
+    '.mn-node[aria-pressed=true] .mn-label{color:#0b0a1a;background:rgba(var(--h),.1);box-shadow:inset 0 0 0 1px rgba(var(--h),.7)}',
+    '.mn-node.core[aria-pressed=true] .mn-label{background:rgba(255,255,255,.92);box-shadow:inset 0 0 0 1px rgba(91,79,224,.45)}',
+    '.mn-line{margin-top:1px;padding:0 6px;border-radius:6px;background:#fff;box-shadow:0 -2px 0 #fff;font:400 11px/1.35 ' + F + ';color:#5d5b72;',
     'white-space:nowrap;font-variant-numeric:tabular-nums}',
     '.mn-line:empty{display:none}',
-    '.mn-line.warn{color:#fbbf24}',
-    '.mn-node.more .mn-label{background:none;box-shadow:inset 0 0 0 1px #34344a;color:#b8b8c6}',
+    '.mn-line.warn{color:#b45309}',
+    '.mn-node.more .mn-label{background:#fff;box-shadow:inset 0 0 0 1px #d9d8e6;color:#4a4860}',
     '.mn-compact .mn-node{font-size:11.5px}',
     '.mn-shake .mn-in{animation:mn-shake .34s}',
     '@keyframes mn-shake{20%{transform:translateX(-4px)}40%{transform:translateX(4px)}60%{transform:translateX(-3px)}80%{transform:translateX(2px)}}',
-    '.mn-sub{position:absolute;left:0;top:0;pointer-events:auto;background:rgba(17,17,24,.86);border:1px solid #2a2a38;border-radius:999px;',
-    'color:#b8b8c6;font:500 11px/1 ' + F + ';padding:5px 10px;cursor:pointer;white-space:nowrap;transition:transform .6s cubic-bezier(.2,.7,.2,1)}',
-    '.mn-sub:hover,.mn-sub:focus-visible{color:#e4e4e7;border-color:#4a4a5e;outline:2px solid transparent}',
-    '.mn-sub:focus-visible{box-shadow:0 0 0 2px ' + BG + ',0 0 0 4px rgba(228,228,231,.9)}',
+    '.mn-sub{position:absolute;left:0;top:0;pointer-events:auto;background:#fff;border:1px solid #cfe5d6;border-radius:999px;',
+    'color:' + ACCENT + ';font:500 11px/1 ' + F + ';padding:5px 10px;cursor:pointer;white-space:nowrap;transition:transform .6s cubic-bezier(.2,.7,.2,1)}',
+    '.mn-sub:hover,.mn-sub:focus-visible{color:' + ACCENT_HOVER + ';border-color:' + ACCENT_SOFT + ';background:#f3faf5;outline:2px solid transparent}',
+    '.mn-sub:focus-visible{box-shadow:0 0 0 2px ' + BG + ',0 0 0 4px ' + ACCENT + '}',
     '.mn-tip{position:absolute;left:0;top:0;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;pointer-events:auto;',
     'background:none;border:0;padding:0;cursor:pointer}',
     '@media (pointer:coarse){.mn-tip{pointer-events:none}}',
-    '.mn-card{position:fixed;left:0;top:0;z-index:6;width:236px;background:#0f0f16;border:1px solid #262633;border-radius:12px;',
-    'padding:12px 13px 11px;color:#e4e4e7;font:12px/1.4 ' + F + ';box-shadow:0 14px 44px rgba(0,0,0,.55);',
+    '.mn-card{position:fixed;left:0;top:0;z-index:6;width:280px;box-sizing:border-box;background:#fff;border:1px solid #e4e3ee;border-radius:14px;',
+    'padding:14px 15px 13px;color:#1f1d33;font:12px/1.4 ' + F + ';box-shadow:0 1px 2px rgba(20,18,60,.05),0 16px 40px -8px rgba(20,18,60,.18);',
     'opacity:0;visibility:hidden;pointer-events:none;transition:opacity .14s,visibility .14s}',
     '.mn-card.on{opacity:1;visibility:visible;pointer-events:auto}',
     '.mn-card.dock{z-index:17;width:auto;max-width:520px;transform:none!important;left:12px;right:12px;bottom:12px;top:auto;margin:0 auto;overflow:auto;overscroll-behavior:contain}',
     '.mn-card.dock.side{left:auto;right:12px;top:58px;bottom:12px;width:300px;overflow:auto}',
-    '.mn-card-h{display:flex;align-items:center;gap:7px;font-weight:600;font-size:13px}',
+    '.mn-card-h{display:flex;align-items:center;gap:7px;font-weight:600;font-size:13px;color:#0b0a1a}',
     '.mn-card-h i{width:8px;height:8px;border-radius:50%;flex:0 0 auto}',
-    '.mn-card-acc{margin-top:3px;font-size:11px;line-height:1.35;color:#8b8b9a}',
+    '.mn-card-acc{margin-top:3px;font-size:11px;line-height:1.35;color:#6a6880}',
     '.mn-figs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:10px}',
-    '.mn-fig{display:block;text-align:left;background:#14141d;border:1px solid #22222d;border-radius:9px;padding:7px 9px 6px;color:inherit;font:inherit;min-width:0}',
+    '.mn-fig{display:block;text-align:left;background:#f8f8fc;border:1px solid #ebeaf3;border-radius:9px;padding:7px 9px 6px;color:inherit;font:inherit;min-width:0}',
     'button.mn-fig{cursor:pointer}',
-    'button.mn-fig:hover,button.mn-fig:focus-visible{border-color:#454560;outline:2px solid transparent}',
-    '.mn-fig b{display:block;font:600 17px/1.15 ' + F + ';font-variant-numeric:tabular-nums;color:#f4f4f5}',
-    '.mn-fig b small{display:block;margin:1px 0 1px;font-size:10.5px;line-height:1.25;font-weight:500;color:#8b8b9a;white-space:nowrap}',
-    '.mn-fig span{display:block;margin-top:2px;font-size:10.5px;line-height:1.25;color:#8b8b9a}',
-    '.mn-card-note{margin-top:8px;font-size:11px;color:#8b8b9a}',
-    '.mn-card-warn{margin-top:8px;font-size:11px;color:#fbbf24}',
+    'button.mn-fig:hover,button.mn-fig:focus-visible{border-color:' + ACCENT_SOFT + ';background:#fff;outline:2px solid transparent}',
+    'button.mn-fig:focus-visible{box-shadow:0 0 0 2px #fff,0 0 0 4px ' + ACCENT + '}',
+    '.mn-fig b{display:block;font:600 17px/1.15 ' + F + ';font-variant-numeric:tabular-nums;color:#0b0a1a}',
+    '.mn-fig b small{display:block;margin:1px 0 1px;font-size:10.5px;line-height:1.25;font-weight:500;color:#6a6880;white-space:nowrap}',
+    '.mn-fig span{display:block;margin-top:2px;font-size:10.5px;line-height:1.25;color:#6a6880}',
+    '.mn-card-note{margin-top:8px;font-size:11px;color:#6a6880}',
+    '.mn-card-warn{margin-top:8px;font-size:11px;color:#b45309}',
     '.mn-card-list{list-style:none;margin:8px 0 0;padding:0}',
     '.mn-card-list button{display:flex;width:100%;gap:8px;align-items:center;min-height:30px;padding:4px 2px;background:none;border:0;',
-    'border-top:1px solid rgba(255,255,255,.05);color:#e4e4e7;font:12px/1.3 ' + F + ';text-align:left;cursor:pointer}',
-    '.mn-card-list button:hover,.mn-card-list button:focus-visible{background:rgba(255,255,255,.04);outline:2px solid transparent}',
+    'border-top:1px solid #efeef5;color:#1f1d33;font:12px/1.3 ' + F + ';text-align:left;cursor:pointer}',
+    '.mn-card-list button:hover,.mn-card-list button:focus-visible{background:#f6f6fb;outline:2px solid transparent}',
+    '.mn-card-list button:focus-visible{box-shadow:inset 0 0 0 2px ' + ACCENT + '}',
     '.mn-card-list span{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-    '.mn-card-list em{flex:0 0 auto;font-style:normal;color:#8b8b9a;font-size:10.5px}',
-    '.mn-card-act{display:block;width:100%;margin-top:10px;padding:8px 10px;border-radius:9px;background:#1a1a26;border:1px solid #2a2a38;',
-    'color:#e4e4e7;font:500 12px/1.3 ' + F + ';cursor:pointer;text-align:center}',
-    '.mn-card-act:hover,.mn-card-act:focus-visible{border-color:#4a4a5e;outline:2px solid transparent}',
-    '.mn-card-act[aria-pressed=true]{background:rgba(var(--h),.15);border-color:rgba(var(--h),.65)}',
-    '.mn-card-act.quiet{background:none}',
-    '.mn-card-foot{margin-top:8px;font-size:10.5px;color:#6f6f80}',
-    '.mn-card-foot.warn{color:#fbbf24}',
-    '@media (pointer:coarse){.mn-card-act,.mn-card-list button{min-height:44px}button.mn-fig{min-height:52px}}',
-    '.mn-tipcard{position:fixed;left:0;top:0;z-index:6;pointer-events:none;max-width:260px;background:#0f0f16;',
-    'border:1px solid #262633;border-radius:8px;padding:6px 9px;color:#e4e4e7;font:12px/1.35 ' + F + ';',
+    '.mn-card-list em{flex:0 0 auto;font-style:normal;color:#6a6880;font-size:10.5px}',
+    // The card's action: the primary button, one line (an over-long name
+    // ends in an ellipsis rather than wrapping), 38 px tall.
+    '.mn-card-act{display:block;width:100%;min-height:38px;margin-top:12px;padding:9px 12px;border-radius:10px;background:' + ACCENT + ';border:1px solid ' + ACCENT + ';',
+    'color:#fff;font:600 12.5px/1.3 ' + F + ';cursor:pointer;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '.mn-card-act:hover{background:' + ACCENT_HOVER + ';border-color:' + ACCENT_HOVER + '}',
+    '.mn-card-act:focus-visible{outline:2px solid transparent;box-shadow:0 0 0 2px #fff,0 0 0 4px ' + ACCENT + '}',
+    '.mn-card-act[aria-pressed=true]{background:#fff;color:' + ACCENT_HOVER + ';border-color:rgba(22,163,74,.55)}',
+    '.mn-card-act[aria-pressed=true]:hover{background:#f3faf5}',
+    '.mn-card-act.quiet{background:#fff;color:#1f1d33;border-color:#e4e3ee;font-weight:500;min-height:34px;margin-top:6px}',
+    '.mn-card-act.quiet:hover{background:#f6f6fb;border-color:#d4d2e4}',
+    '.mn-card-foot{margin-top:8px;font-size:10.5px;color:#6a6880}',
+    '.mn-card-foot.warn{color:#b45309}',
+    '@media (pointer:coarse){.mn-card-act,.mn-card-act.quiet,.mn-card-list button{min-height:44px}button.mn-fig{min-height:52px}}',
+    '.mn-tipcard{position:fixed;left:0;top:0;z-index:6;pointer-events:none;max-width:260px;background:#fff;',
+    'border:1px solid #e4e3ee;border-radius:8px;padding:6px 9px;color:#1f1d33;font:12px/1.35 ' + F + ';box-shadow:0 8px 24px -6px rgba(20,18,60,.16);',
     'opacity:0;visibility:hidden;transition:opacity .12s,visibility .12s}',
     '.mn-tipcard.on{opacity:1;visibility:visible}',
-    '.mn-tipcard em{display:block;font-style:normal;color:#8b8b9a;font-size:10.5px;margin-top:1px}',
+    '.mn-tipcard em{display:block;font-style:normal;color:#6a6880;font-size:10.5px;margin-top:1px}',
     '.mn-sr{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;margin:-1px;padding:0;border:0}',
     '.mn-sheet-head{position:absolute;left:0;right:0;top:0;display:none;align-items:center;gap:8px;padding:12px 14px;pointer-events:auto;',
-    'color:#a1a1b0;font:13px ' + F + ';background:linear-gradient(' + BG + ' 70%,rgba(10,10,15,0))}',
+    'color:#4a4860;font:13px ' + F + ';background:linear-gradient(' + BG + ' 70%,rgba(255,255,255,0))}',
     '.mn-sheet .mn-sheet-head{display:flex}',
     '.mn-sheet-head span{margin-right:auto}',
-    '.mn-sheet-head button{background:#1a1a26;border:1px solid #2a2a38;color:#e4e4e7;border-radius:8px;padding:8px 16px;font:500 13px ' + F + ';cursor:pointer;min-height:36px}',
-    '.mn-sheet-head button:focus-visible{outline:2px solid transparent;box-shadow:0 0 0 2px ' + BG + ',0 0 0 4px rgba(228,228,231,.9)}',
+    '.mn-sheet-head button{background:' + ACCENT + ';border:1px solid ' + ACCENT + ';color:#fff;border-radius:8px;padding:8px 16px;font:500 13px ' + F + ';cursor:pointer;min-height:36px}',
+    '.mn-sheet-head button:hover{background:' + ACCENT_HOVER + ';border-color:' + ACCENT_HOVER + '}',
+    '.mn-sheet-head button:focus-visible{outline:2px solid transparent;box-shadow:0 0 0 2px ' + BG + ',0 0 0 4px ' + ACCENT + '}',
     '.mn-layer.mn-sheet{z-index:16}',
     /* Too small for a map (a short landscape phone, 400% zoom): a plain list
-     * over a dark sheet, one row per choice, each row the toggle itself. */
-    '.mn-layer.mn-list{pointer-events:auto;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:60px 12px 12px;background:rgba(10,10,15,.96)}',
+     * over a white sheet, one row per choice, each row the toggle itself. */
+    '.mn-layer.mn-list{pointer-events:auto;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:60px 12px 12px;background:rgba(255,255,255,.97)}',
     '.mn-list .mn-node{position:static;transform:none!important;transition:none;width:100%;flex:0 0 auto}',
-    '.mn-list .mn-in{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:44px;padding:0 12px;box-sizing:border-box;border:1px solid #2a2a38;border-radius:10px}',
+    '.mn-list .mn-in{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:44px;padding:0 12px;box-sizing:border-box;border:1px solid #e4e3ee;border-radius:10px;background:#fff}',
     '.mn-list .mn-hit{display:none}',
-    '.mn-list .mn-label{padding:0;background:none;box-shadow:none;opacity:1}',
+    '.mn-list .mn-label{padding:0;background:none;box-shadow:none}',
     '.mn-list .mn-line{background:none;margin:0;text-align:right;white-space:normal}',
-    '.mn-list .mn-node[aria-pressed=true] .mn-in{border-color:rgba(var(--h),.8);background:rgba(var(--h),.14)}',
-    '.mn-list .mn-node:focus-visible .mn-in{box-shadow:0 0 0 2px #e4e4e7}',
+    '.mn-list .mn-node[aria-pressed=true] .mn-in{border-color:rgba(var(--h),.8);background:rgba(var(--h),.08)}',
+    '.mn-list .mn-node:focus-visible .mn-in{box-shadow:0 0 0 2px ' + ACCENT + '}',
     '.mn-list .mn-sub,.mn-list .mn-tip{display:none}',
+    /* A phone's chooser: tiles, two across (dot and name, the figure under
+     * them). The tile whose card is shown carries its colour's edge. */
+    '.mn-layer.mn-tiles{pointer-events:auto;overflow:auto;overscroll-behavior:contain;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));',
+    'align-content:start;gap:8px;padding:64px 14px 16px;background:#fff}',
+    '.mn-tiles .mn-sheet-head{position:fixed}',
+    '.mn-tiles .mn-node{position:static;transform:none!important;transition:none;min-width:0}',
+    '.mn-tiles .mn-in{align-items:flex-start;justify-content:center;width:100%;min-height:50px;padding:8px 11px;box-sizing:border-box;',
+    'border:1px solid #e9e8f1;border-radius:12px;background:#fff;text-align:left}',
+    '.mn-tiles .mn-hit{display:none}',
+    '.mn-tiles .mn-label{max-width:100%;padding:0;margin:0;background:none;box-shadow:none!important;font-size:13px}',
+    '.mn-tiles .mn-label span{overflow:hidden;text-overflow:ellipsis}',
+    '.mn-tiles .mn-line{max-width:100%;padding:0;margin-top:2px;background:none;overflow:hidden;text-overflow:ellipsis}',
+    '.mn-tiles .mn-node:not(.div) .mn-label{padding-left:0}',
+    '.mn-tiles .mn-node.mn-docked .mn-in{border-color:rgba(var(--h),.75);box-shadow:inset 0 0 0 1px rgba(var(--h),.75)}',
+    '.mn-tiles .mn-node[aria-pressed=true] .mn-in{background:rgba(var(--h),.07);border-color:rgba(var(--h),.6)}',
+    '.mn-tiles .mn-node[aria-pressed=true] .mn-label{background:none}',
+    '.mn-tiles .mn-node:focus-visible .mn-in{box-shadow:0 0 0 2px #fff,0 0 0 4px ' + ACCENT + '}',
+    '.mn-tiles .mn-sub,.mn-tiles .mn-tip{display:none}',
     '@media (forced-colors:active){.mn-node:focus-visible,.mn-sub:focus-visible,.mn-card button:focus-visible,.mn-sheet-head button:focus-visible{outline:2px solid CanvasText}',
     '.mn-node[aria-pressed=true] .mn-label{outline:2px solid Highlight}.mn-label i,.mn-label b{forced-color-adjust:none}}',
     '@media (prefers-reduced-motion:reduce){.mn-node,.mn-sub,.mn-glow,.mn-base,.mn-stage,.mn-layer,.mn-card,.mn-tipcard{transition:none}.mn-shake .mn-in{animation:none}}',
@@ -316,6 +380,7 @@
       var d = 0, step = 4.5, curl = (R() - 0.5) * 0.06, phase = R() * 6.28;
       var forkAt = depth < o.depth ? [0.3 + R() * 0.2, 0.58 + R() * 0.2] : [];
       var total = target ? Math.hypot(target.x - x, target.y - y) * 1.08 : len;
+      var cut = false, mark = out.length;      // forks of this branch land after mark
       while (d < total) {
         if (target) {
           var want = Math.atan2(target.y - y, target.x - x);
@@ -326,7 +391,7 @@
           ang += curl + Math.sin(phase + d * 0.05) * 0.06 + (R() - 0.5) * 0.08;
         }
         var nx = x + Math.cos(ang) * step, ny = y + Math.sin(ang) * step;
-        if (!target && avoid && avoid(nx + ox, ny + oy)) break;
+        if (!target && avoid && avoid(nx + ox, ny + oy)) { cut = true; break; }
         x = nx; y = ny; d += step;
         var f = clamp(d / total, 0, 1);
         pts.push({ x: x, y: y, w: Math.max(0.35, w0 * Math.pow(1 - f, 0.8) + (target ? 0.5 : 0.2)) });
@@ -336,6 +401,20 @@
           var cur = pts[pts.length - 1].w;
           branch(x, y, offCone(ang + side * (0.4 + R() * 0.5)), (total - d) * (0.6 + R() * 0.35), cur * 0.7, depth + 1, null);
           if (!target) ang -= side * (0.1 + R() * 0.15);
+        }
+      }
+      // A branch the keep-out stopped short still tapers to a point, as a
+      // drawn dendrite does; one stopped almost at once is left out (in ink
+      // it read as a blunt stub under the cell).
+      if (cut) {
+        if (pts.length < 7) { out.length = mark; return; }   // and its forks with it: none floats free
+        // Tapered over the length it got, not just at the tip, and thinner
+        // when none of its forks survived: a primary stopped early otherwise
+        // reads as a thick bare wedge.
+        var n1 = pts.length - 1, wb = out.length > mark ? w0 : w0 * 0.5;
+        for (var j = 0; j <= n1; j++) {
+          var q = pts[j];
+          q.w = Math.min(q.w, Math.max(0.35, wb * Math.pow(1 - j / n1, 0.8) + 0.2));
         }
       }
       if (pts.length > 2) out.push(pts);
@@ -352,6 +431,9 @@
       if (used.some(function (u) { return Math.abs(Math.atan2(Math.sin(a - u), Math.cos(a - u))) < 0.35; })) continue;
       if (o.clearBelow) a = offCone(a);
       var len = reach * (0.5 + R() * 0.6);
+      // A primary heading for the top bar is grown only as long as the room
+      // up to it, so it ends in its own taper, not cut flat at the bar.
+      if (o.room) len = Math.min(len, o.room(a));
       branch(Math.cos(a) * r * 0.85, Math.sin(a) * r * 0.85, a, len, Math.min(4.6, r * 0.3) * (0.75 + R() * 0.4), 0, null);
     }
     var blob = [], k = 28, ph = R() * 6.28, ph2 = R() * 6.28;
@@ -409,17 +491,20 @@
     return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
   }
 
-  /* A translucent, rim-lit tube: one filled outline at low alpha and a thin
-   * brighter rim, plus one wide faint halo stroke. A single path per pass, so
-   * nothing inside a branch is drawn twice (the old string-of-pearls beads). */
+  /* An ink line: one filled outline that tapers with the points' widths, in
+   * one SOLID colour (the ink mixed toward white by `alpha`), so where two
+   * branches meet or cross nothing is drawn twice as dark — a pen line, not a
+   * stack of translucent ones. Never thinner than LINE_MIN (set per render
+   * from the pixel ratio), so a hairline still reads as a line. */
+  var LINE_MIN = 0.8, LINE_W = 0.9;
   function tube(c, pts, ox, oy, rgb, alpha, scale) {
     if (pts.length < 2) return;
     scale = scale || 1;
-    var L = [], Rr = [];
+    var L = [], Rr = [], hmin = LINE_MIN / 2;
     for (var i = 0; i < pts.length; i++) {
       var a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
       var dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1;
-      var hw = Math.max(0.3, pts[i].w * scale / 2);
+      var hw = Math.max(hmin, pts[i].w * LINE_W * scale / 2);
       var nx = -dy / l * hw, ny = dx / l * hw;
       L.push(pts[i].x + ox + nx, pts[i].y + oy + ny);
       Rr.push(pts[i].x + ox - nx, pts[i].y + oy - ny);
@@ -429,59 +514,49 @@
     for (i = 2; i < L.length; i += 2) c.lineTo(L[i], L[i + 1]);
     for (i = Rr.length - 2; i >= 0; i -= 2) c.lineTo(Rr[i], Rr[i + 1]);
     c.closePath();
-    c.lineJoin = 'round';
-    c.lineWidth = 5 * scale;
-    c.strokeStyle = css(rgb, 0.022 * alpha);
-    c.stroke();
-    c.fillStyle = css(rgb, 0.3 * alpha);
+    c.fillStyle = css(mix(WHITE_RGB, rgb, alpha), 1);
     c.fill();
-    c.lineWidth = 0.75 * scale;
-    c.strokeStyle = css(mix(rgb, [255, 255, 255], 0.4), 0.42 * alpha);
-    c.stroke();
   }
-  function drawSoma(c, n, geo, x, y, alpha, scale, hollow) {
+  /* A cell as a textbook draws one: a pale wash of its colour (opaque, so the
+   * roots of its dendrites end cleanly under it), a fine outline in its own
+   * colour darkened by about a third, and one solid nucleus in that colour.
+   * `wash` overrides the fill (History: the slate wash Executive has). */
+  var BLACK_RGB = [0, 0, 0];
+  function drawSoma(c, n, geo, x, y, scale) {
     scale = scale || 1;
     var r = n.r * scale;
-    var halo = c.createRadialGradient(x, y, 0, x, y, r * 2.4);
-    halo.addColorStop(0, css(n.body, 0.16 * alpha));
-    halo.addColorStop(1, css(n.body, 0));
-    c.fillStyle = halo;
-    c.fillRect(x - r * 2.4, y - r * 2.4, r * 4.8, r * 4.8);
     c.beginPath();
     geo.blob.forEach(function (p, i) { if (i) c.lineTo(x + p.x * scale, y + p.y * scale); else c.moveTo(x + p.x * scale, y + p.y * scale); });
     c.closePath();
-    var body = c.createRadialGradient(x - r * 0.25, y - r * 0.3, r * 0.1, x, y, r * 1.1);
-    body.addColorStop(0, css(mix(n.body, [255, 255, 255], 0.3), (hollow ? 0.12 : 0.5) * alpha));
-    body.addColorStop(0.6, css(n.body, (hollow ? 0.08 : 0.3) * alpha));
-    body.addColorStop(1, css(n.body, (hollow ? 0.05 : 0.16) * alpha));
-    c.fillStyle = body;
+    c.fillStyle = n.wash ? css(n.wash, 1) : css(mix(WHITE_RGB, n.hue, 0.17), 1);
     c.fill();
-    c.lineWidth = (hollow ? 1.6 : 1.1) * scale;
-    c.strokeStyle = css(mix(n.body, [255, 255, 255], 0.5), (hollow ? 0.75 : 0.55) * alpha);
+    c.lineJoin = 'round';
+    c.lineWidth = Math.max(LINE_MIN, 1.25 * scale);
+    c.strokeStyle = css(mix(n.hue, BLACK_RGB, 0.3), 1);
     c.stroke();
-    if (hollow) return;
-    // The nucleus carries the division's own hue.
-    var nx = x + geo.nucleus.x * scale, ny = y + geo.nucleus.y * scale, nr = r * 0.4;
-    var nuc = c.createRadialGradient(nx - nr * 0.3, ny - nr * 0.3, 0, nx, ny, nr);
-    nuc.addColorStop(0, css(mix(n.hue, [255, 255, 255], 0.35), 0.75 * alpha));
-    nuc.addColorStop(0.7, css(n.hue, 0.45 * alpha));
-    nuc.addColorStop(1, css(n.hue, 0));
-    c.fillStyle = nuc;
-    c.beginPath(); c.arc(nx, ny, nr, 0, Math.PI * 2); c.fill();
+    var nx = x + geo.nucleus.x * scale * 0.6, ny = y + geo.nucleus.y * scale * 0.6;
+    c.fillStyle = css(n.hue, 1);
+    c.beginPath(); c.arc(nx, ny, Math.max(1.2, r * 0.34), 0, Math.PI * 2); c.fill();
   }
+  /* A signal: a crisp dot of deep colour with a short, faint halo of its own
+   * hue around it, drawn with normal compositing (additive light vanishes on
+   * white). */
   function sprite(rgb, size) {
     var s = document.createElement('canvas');
     s.width = s.height = size;
     var c = s.getContext('2d'), h = size / 2;
+    var deep = mix(rgb, INK_DEEP, 0.2);
     var g = c.createRadialGradient(h, h, 0, h, h, h);
-    g.addColorStop(0, 'rgba(255,255,255,1)');
-    g.addColorStop(0.14, css(mix(rgb, [255, 255, 255], 0.5), 0.9));
-    g.addColorStop(0.38, css(rgb, 0.32));
+    g.addColorStop(0, css(deep, 1));
+    g.addColorStop(0.17, css(deep, 0.96));
+    g.addColorStop(0.25, css(rgb, 0.42));
+    g.addColorStop(0.55, css(rgb, 0.1));
     g.addColorStop(1, css(rgb, 0));
     c.fillStyle = g;
     c.fillRect(0, 0, size, size);
     return s;
   }
+  var WHITE_RGB = [255, 255, 255];
 
   var measureCtx = null;
   function textW(s, px, weight) {
@@ -506,7 +581,8 @@
     var veil = el('canvas', 'mn-veil'), veilCtx = veil.getContext('2d');
     var glows = el('div', 'mn-glows');
     var fx = el('canvas', 'mn-fx'), fxCtx = fx.getContext('2d');
-    stage.appendChild(drifter); stage.appendChild(veil); stage.appendChild(glows); stage.appendChild(fx);
+    // The halos under the scene, the scene (transparent), the veil, the signals.
+    stage.appendChild(glows); stage.appendChild(drifter); stage.appendChild(veil); stage.appendChild(fx);
 
     // Interactive parts.
     var layer = el('div', 'mn-layer');
@@ -532,7 +608,6 @@
     host.appendChild(live);
     var own = [stage, layer, card, tipCard, descBox, live];
 
-    var far = doc.createElement('canvas'), farCtx = far.getContext('2d');
     var reducedQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
     var coarseQ = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
     var S = {
@@ -549,7 +624,7 @@
       lastInput: performance.now(), running: false, raf: 0, lastFrame: 0, intervals: [],
       frameCap: 1000 / FPS, dprCap: DPR_CAP, fxCap: FX_SCALE, noAmbient: false, budgetAt: 0, typingAt: -1e9,
       reduced: Boolean(reducedQ && reducedQ.matches), ready: false, destroyed: false,
-      scenes: {}, base: null, fading: [], driftAt: -1e9, breathAt: -1e9, rebuilds: 0, renders: 0, frames: [], lastPtr: '', lastPtrAt: 0
+      scenes: {}, base: null, fading: [], driftAt: -1e9, rebuilds: 0, renders: 0, frames: [], lastPtr: '', lastPtrAt: 0
     };
     var canFocus = opts.canFocus !== false;
     var spriteCache = {};
@@ -583,8 +658,10 @@
       list.push({ id: 'more', kind: 'more', name: 'More', short: 'More', tint: CORE_TINT });
       list.forEach(function (n) {
         n.hue = rgbOf(n.tint);
-        n.body = n.kind === 'core' ? mix(n.hue, WHITE, 0.08) : mix(n.hue, VIOLET, 0.8);
+        // The dendrites: the one ink, the faintest trace of the cell's hue.
+        n.body = mix(n.hue, VIOLET, 0.92);
         n.rest = n.kind === 'core' ? n.hue : mix(n.hue, VIOLET, 0.55);
+        if (n.kind === 'chats') n.wash = [238, 240, 246];
       });
       return list;
     }
@@ -607,8 +684,6 @@
         g.style.setProperty('--rest', n.rest.join(','));
         g.style.setProperty('--h', n.hue.join(','));
         g.appendChild(el('i'));
-        n.breathT = 6 + (hash(n.id) % 30) / 10;          // seconds each way
-        n.breathD = (hash(n.id + 'd') % 70) / 10;        // its own phase
         n.breathV = null;
         glows.appendChild(g);
         n.glowEl = g;
@@ -678,7 +753,7 @@
     function centreOf(e) {
       var n = S.nodes.filter(function (m) { return m.el === e || m.subEl === e; })[0];
       if (!n) return null;
-      if (e === n.subEl) { var r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
+      if (e === n.subEl || (S.plan && S.plan.tiles)) { var r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
       return { x: n.x, y: n.y };
     }
     /* Arrows move to the nearest neuron in that direction (columns, rings
@@ -1077,7 +1152,11 @@
       if (!n.shown) return false;
       fillCard(n);
       card.classList.remove('dock', 'side');
+      card.style.top = card.style.bottom = card.style.width = '';
+      // 280 px, so its action reads on one line; 236 where a margin is too
+      // narrow for that.
       var spot = placeFor(n, card);
+      if (!spot) { card.style.width = '236px'; spot = placeFor(n, card); }
       if (!spot) { hideCard(); return false; }
       card.style.transform = 'translate(' + Math.round(spot.left) + 'px,' + Math.round(spot.top) + 'px)';
       card.classList.add('on');
@@ -1094,6 +1173,20 @@
       card.classList.add('dock', 'on');
       card.classList.toggle('side', S.plan && S.plan.dock === 'side');
       card.style.maxHeight = S.plan && S.plan.dock === 'bottom' && S.plan.dockH ? S.plan.dockH + 'px' : '';
+      card.style.top = card.style.bottom = card.style.width = '';
+      S.nodes.forEach(function (m) { if (m.el) m.el.classList.toggle('mn-docked', m === n && Boolean(S.plan && S.plan.tiles)); });
+      if (S.plan && S.plan.tiles) {
+        // Right under the tiles, not at the foot of the screen with a gap
+        // above it; it scrolls inside when it is longer than the room left.
+        var bottom = 0;
+        S.nodes.forEach(function (m) { if (m.el && !m.el.hidden) bottom = Math.max(bottom, m.el.getBoundingClientRect().bottom); });
+        var top = Math.round(bottom + 12);
+        if (bottom && S.h - top - 12 >= 180) {
+          card.style.top = top + 'px'; card.style.bottom = 'auto';
+          card.style.maxHeight = (S.h - top - 12) + 'px';
+          layer.style.paddingBottom = '';
+        } else layer.style.paddingBottom = ((S.plan.dockH || 300) + 24) + 'px';   // the tiles scroll clear of it
+      }
       card.setAttribute('role', 'region');
       card.setAttribute('aria-label', n.kind === 'core' ? 'Everything' : n.name);
       setHot(n);
@@ -1128,6 +1221,9 @@
     function hideCard() {
       card.classList.remove('on', 'dock', 'side');
       card.style.maxHeight = '';
+      card.style.top = card.style.bottom = card.style.width = '';
+      layer.style.paddingBottom = '';
+      S.nodes.forEach(function (m) { if (m.el) m.el.classList.remove('mn-docked'); });
       S.hover = null; S.pinned = null; S.cardNode = null; S.docked = null;
       setHot(null);
     }
@@ -1293,7 +1389,12 @@
         });
         // A column is a chain: each neuron wired to the one above it, the top
         // one to the core. Pulses ride the chain.
-        col.forEach(function (m, i) { P.links.push({ a: m.id, b: i ? col[i - 1].id : 'core', side: side, talk: talk, top: i === 0 }); });
+        // With a conversation open the chains stop at their top neuron: no
+        // wire runs into the bar or along the top edge to the Mathis mark.
+        col.forEach(function (m, i) {
+          if (m.kind === 'more' || (talk && !i)) return;
+          P.links.push({ a: m.id, b: i ? col[i - 1].id : 'core', side: side, talk: talk, top: i === 0 });
+        });
       });
       P.shown.push('core');
       P.cols = [left.map(function (m) { return m.id; }), right.map(function (m) { return m.id; })];
@@ -1315,6 +1416,12 @@
         P.dockH = dockH;
         region = { x0: 12, y0: 58, x1: side ? w - 330 : w - 12, y1: h - dockH - 22 };
         P.list = region.y1 - region.y0 < 230 || region.x1 - region.x0 < 280;
+        /* A phone: the chooser is a sheet of tiles (dot, name, figure), two
+         * across, with the card of the one tapped right under them. Sixteen
+         * neurons with their names and figures do not fit legibly in a
+         * phone's width (round 2: labels sat on each other's cells). A tap
+         * still shows the card first, as on the map. */
+        P.tiles = !P.list && !side && w < 600;
       } else {
         // Room above the greeting once it sits at the foot of the column.
         var helloH = R.hello ? R.hello.height : 0;
@@ -1344,13 +1451,14 @@
         var f = tree ? (i % 2 ? 1 : 0.62) : 0.92;
         if (n > 10) f = i % 2 ? 1 : 0.55;
         P.pos[m.id] = { x: core.x + Math.cos(a) * rx * f, y: core.y + Math.sin(a) * ry * f, r: m.kind === 'more' ? 7 : sheet ? 10 : 8.5, a: a, inner: !tree || i % 2 === 0 };
-        P.label[m.id] = sheet && w >= 640 ? labelFor(m, 170, 12.5) : 'short';
+        P.label[m.id] = P.tiles ? 'name' : sheet && w >= 640 ? labelFor(m, 170, 12.5) : 'short';
         P.shown.push(m.id);
       });
       relax(P, order, region);
       // A tree, not a star: the inner neurons wire to the core, each outer one
       // to its nearest inner neighbour.
       order.forEach(function (m) {
+        if (m.kind === 'more') return;
         var p = P.pos[m.id];
         var to = 'core';
         if (!p.inner) {
@@ -1375,6 +1483,48 @@
       var line = restingLine(m).t;
       return Math.max(textW(t, px) + (m.kind === 'div' ? 30 : 18), line ? textW(line, 11, 400) + 14 : 0);
     }
+    /* Where a neuron's name and figure line sit (what placeDom puts there:
+     * the hit circle, then the name chip, then the line), in CSS px. The
+     * picture keeps KEEP px clear of these, of the Library chip and of the
+     * core's own "Everything": no branch or wire touches a word. */
+    var KEEP = 6;
+    function hitOf(p) { return Math.max(36, Math.round(p.r * 2 + 12)); }
+    function coreButton(P) {
+      return Boolean(P.pos.core) && ((canFocus && S.nodes.some(focusable)) || S.catalogError) &&
+        (P.sheet || (P.mode === 'home' && (!P.compact || P.ring)));
+    }
+    function labelBox(P, id) {
+      var p = P.pos[id], m = S.byId[id];
+      if (!p || !m) return null;
+      var small = P.compact && !P.sheet, top = p.y + hitOf(p) / 2 + 1;
+      var line = restingLine(m).t;
+      var w = id === 'core' ? Math.max(textW('Everything', small ? 11.5 : 12.5) + 18, line ? textW(line, 11, 400) + 14 : 0) : (p.lw || 90);
+      return { l: p.x - w / 2, r: p.x + w / 2, t: top, b: top + (small ? 19 : 20) + (line ? 16 : 0) };
+    }
+    function subBox(P, id) {
+      var p = P.pos[id], n = S.byId[id];
+      if (!p || !n || n.kind !== 'docs' || typeof opts.onOpenLibrary !== 'function' || P.compact) return null;
+      var sx = p.x + (p.lw || 90) / 2 + 8;
+      if ((P.mode === 'talk' ? P.margin : S.w / 2 - 60) - sx < 80) return null;
+      var top = p.y + hitOf(p) / 2 + 1;
+      return { l: sx, r: sx + textW('Library \u203a', 11, 500) + 22, t: top, b: top + 23 };
+    }
+    function keepouts(P) {
+      var out = [];
+      function add(b) { if (b) out.push({ l: b.l - KEEP, r: b.r + KEEP, t: b.t - KEEP, b: b.b + KEEP }); }
+      P.shown.forEach(function (id) {
+        if (id === 'core' && !coreButton(P)) return;
+        add(labelBox(P, id));
+        add(subBox(P, id));
+      });
+      return out;
+    }
+    function drawn(P, id) {
+      // No cell for "+n more" (a chip, not a neuron), and none at the Mathis
+      // mark with a conversation open: nothing is drawn in the top bar.
+      return id !== 'more' && !(id === 'core' && P.mode === 'talk' && !P.compact);
+    }
+
     /* Push apart neurons whose names would overlap, inside the region. */
     function relax(P, order, reg) {
       var core = P.pos.core;
@@ -1437,22 +1587,15 @@
     function routesInto(P) {
       var paths = Object.create(null);
       var obstacles = [];
-      P.shown.forEach(function (id) { if (P.pos[id]) obstacles.push({ id: id, p: P.pos[id] }); });
+      P.keep = keepouts(P);
+      P.shown.forEach(function (id) { if (P.pos[id] && drawn(P, id)) obstacles.push({ id: id, p: P.pos[id] }); });
       P.links.forEach(function (L) {
         var a = P.pos[L.a], b = P.pos[L.b];
         if (!a || !b) return;
         var seed = hash(L.a + '>' + L.b + (P.compact ? 'c' : '') + P.mode), way;
-        var w0 = P.compact ? 2.2 : 3.2, w1 = L.b === 'core' ? 1.4 : 2.2;
-        if (!P.compact && L.talk && L.top) {
-          if (L.side === 0) way = [a, { x: Math.max(8, a.x - 30), y: (a.y + b.y) / 2 + 10 }, b];
-          else {
-            var ex = S.w - 6, ty = 6;
-            way = [a, { x: Math.min(ex - 8, a.x + (ex - a.x) * 0.7), y: a.y - 22 }, { x: ex, y: Math.max(ty + 30, a.y - 70) }, { x: ex - 4, y: ty + 4 },
-              { x: S.w * 0.5, y: ty }, { x: 14, y: ty + 2 }, { x: Math.max(8, b.x - 8), y: b.y - 10 }, b];
-          }
-          paths[L.a] = through(seed, way, w0 * 0.8, 1.1, 1.2);
-          return;
-        }
+        // An axon: 1.5 px where it leaves its cell, a hairline where it
+        // arrives, in the dendrites' own family.
+        var w0 = 1.5, w1 = 0.85;
         // Wander between the two ends; re-rolled when it passes too close to
         // another soma or the greeting, or (with a conversation open) leaves
         // the margin.
@@ -1466,11 +1609,25 @@
           var bend = side * d * (0.06 + R() * 0.12) * (1 + k * 0.25);
           // A wire climbing to a neuron goes round that neuron's name, not
           // through it, and comes into the cell from the side.
+          // (A phone's ring keeps its short direct wires: there, routed round
+          // the names, they looped about the small map; they pass behind the
+          // opaque name plates instead.)
           var into = !P.compact && L.b !== 'core' ? beside(P, L.b, L.side, k) : null;
-          var end = into ? into[0] : b, edx = end.x - a.x, edy = end.y - a.y;
-          way = [a,
-            { x: a.x + edx * 0.33 + px * bend + (R() - 0.5) * 10, y: a.y + edy * 0.33 + py * bend + (R() - 0.5) * 10 },
-            { x: a.x + edx * 0.68 + px * bend * 0.6 + (R() - 0.5) * 10, y: a.y + edy * 0.68 + py * bend * 0.6 + (R() - 0.5) * 10 }].concat(into || [], [b]);
+          if (into) {
+            // One arc up to the outside of the name, then straight past it:
+            // a bowed approach doubled back on itself just under the name.
+            var J = { x: into[0].x, y: Math.max(into[0].y, (a.y + into[0].y) / 2) };
+            way = [a, J].concat(into.slice(1), [b]);
+          } else {
+            // Out of a column's top neuron toward the core: away above its
+            // name (and the Library chip), then the wander.
+            var out = !P.compact && L.b === 'core' ? leave(P, L.a, b, k) : [];
+            var s0 = out.length ? out[out.length - 1] : a;
+            var edx = b.x - s0.x, edy = b.y - s0.y;
+            way = [a].concat(out, [
+              { x: s0.x + edx * 0.33 + px * bend + (R() - 0.5) * 10, y: s0.y + edy * 0.33 + py * bend + (R() - 0.5) * 10 },
+              { x: s0.x + edx * 0.68 + px * bend * 0.6 + (R() - 0.5) * 10, y: s0.y + edy * 0.68 + py * bend * 0.6 + (R() - 0.5) * 10 }, b]);
+          }
           var path = through(seed + k, way, w0, w1, 2.4);
           var bad = clearance(path, L, P, obstacles);
           if (!best || bad < best.bad) best = { path: path, bad: bad };
@@ -1489,8 +1646,11 @@
         if (chain.length) P.routes[id] = joinPaths(chain);
       });
     }
+    /* A wire climbing to a neuron passes its name on the outside, clear of
+     * the name's box, and turns in to the cell above the name. */
     function beside(P, id, colSide, k) {
-      var b = P.pos[id], half = (b.lw || 90) / 2 + 12, talk = P.mode === 'talk';
+      var b = P.pos[id], lb = labelBox(P, id), talk = P.mode === 'talk';
+      var half = (lb ? Math.max(b.x - lb.l, lb.r - b.x) : (b.lw || 90) / 2) + KEEP + 8;
       var outer = colSide === 0 ? -1 : 1;
       var lo = 10, hi = S.w - 10;
       if (talk) { if (colSide === 0) hi = P.margin - 8; else lo = S.w - P.margin + 8; }
@@ -1498,10 +1658,23 @@
       if (b.x + s * half < lo || b.x + s * half > hi) s = -s;
       if (k >= 4 && b.x - s * half >= lo && b.x - s * half <= hi) s = -s;
       var x = clamp(b.x + s * half, lo, hi);
-      return [{ x: x, y: b.y + b.r + 30 }, { x: clamp(b.x + s * (b.r + 14), lo, hi), y: b.y + b.r * 0.2 }];
+      var below = lb ? lb.b + 4 : b.y + b.r + 40;
+      var yIn = Math.min(b.y + 3, (lb ? lb.t : b.y + b.r + 8) - KEEP - 6);
+      return [{ x: x, y: below }, { x: x, y: yIn + 5 }, { x: clamp(b.x + s * (b.r + 12), lo, hi), y: yIn }];
+    }
+    function leave(P, id, to, k) {
+      var p = P.pos[id], s = to.x >= p.x ? 1 : -1, lb = labelBox(P, id), sb = subBox(P, id);
+      function farOn(s) {
+        return (s > 0 ? Math.max(lb ? lb.r : p.x, sb ? sb.r : p.x) : Math.min(lb ? lb.l : p.x, sb ? sb.l : p.x)) + s * (KEEP + 12);
+      }
+      // The far side when the near one runs off the screen, or on a late try.
+      var fits = function (s) { var f = farOn(s); return f > 6 && f < S.w - 6; };
+      if (!fits(s) || (k >= 4 && fits(-s))) s = -s;
+      var far = clamp(farOn(s), 6, S.w - 6);
+      return [{ x: p.x + s * (p.r + 12), y: p.y - 2 }, { x: far, y: p.y - 6 }];
     }
     function clearance(path, L, P, obstacles) {
-      var bad = 0, R = P.R;
+      var bad = 0, R = P.R, keep = P.keep || [];
       var hello = P.mode === 'home' && R.hello ? grow1(R.hello, 16) : null;
       for (var i = 2; i < path.pts.length - 2; i += 2) {
         var q = path.pts[i];
@@ -1509,8 +1682,11 @@
           var ob = obstacles[o];
           if (ob.id === L.a || ob.id === L.b) continue;
           if (Math.hypot(q.x - ob.p.x, q.y - ob.p.y) < 40) bad++;
-          if (ob.id !== 'core' && !P.compact && ob.p.lw && Math.abs(q.x - ob.p.x) < ob.p.lw / 2 + 2 && q.y > ob.p.y + ob.p.r && q.y < ob.p.y + ob.p.r + 40) bad += 2;
         }
+        // Under a name, a figure line or the Library chip: never.
+        for (var j = 0; j < keep.length; j++) { var K = keep[j]; if (q.x > K.l && q.x < K.r && q.y > K.t && q.y < K.b) bad += 4; }
+        // Clear of the bar: not hugging its rule.
+        if (!P.sheet && q.y < R.top + (P.compact ? 6 : 22)) bad += 4;
         if (hello && q.x > hello.left && q.x < hello.right && q.y > hello.top && q.y < hello.bottom) bad += 3;
         if (!P.compact && P.mode === 'talk' && q.x > P.margin && q.x < S.w - P.margin && q.y > R.top) bad += 5;
       }
@@ -1518,44 +1694,12 @@
     }
 
     // ── Pre-rendered layers ──
-    function farKey() { return S.w + 'x' + S.h + ':' + Math.round((S.w - COLUMN) / 2) + (S.plan && S.plan.compact ? 'c' : ''); }
-    /* The depth layer: a few far neurons drawn small and upscaled, so they are
-     * out of focus. Only behind the column and in the corners, never in the
-     * margin slots where a division could be, and faint. */
-    function renderFar(compact) {
-      var w = Math.ceil(S.w * FAR_SCALE), h = Math.ceil(S.h * FAR_SCALE);
-      far.width = w + 6; far.height = h + 6;
-      var c = farCtx;
-      c.setTransform(1, 0, 0, 1, 3, 3);
-      c.fillStyle = BG; c.fillRect(-3, -3, far.width, far.height);
-      var g = c.createRadialGradient(w * 0.5, h * 0.34, 0, w * 0.5, h * 0.42, Math.max(w, h) * 0.75);
-      g.addColorStop(0, 'rgba(58,52,140,0.16)');
-      g.addColorStop(0.5, 'rgba(30,30,80,0.06)');
-      g.addColorStop(1, 'rgba(10,10,15,0)');
-      c.fillStyle = g; c.fillRect(-3, -3, far.width, far.height);
-      c.globalCompositeOperation = 'lighter';
-      var R = rng(0xfa7 ^ Math.round(S.w / 50) ^ (compact ? 7 : 0));
-      var margin = Math.max(0, (S.w - COLUMN) / 2) * FAR_SCALE;
-      var spots = compact
-        ? [[0.2, 0.15], [0.82, 0.3], [0.5, 0.62], [0.15, 0.88], [0.86, 0.9]]
-        : [[0.5, 0.18], [0.3, 0.52], [0.7, 0.62], [0.45, 0.9], [0.62, 0.36], [0.02, 0.98], [0.98, 0.97]];
-      spots.forEach(function (s, i) {
-        // Middle spots lie behind the column, never in the margin slots.
-        var fx = !compact && s[0] > 0.1 && s[0] < 0.9 ? margin + (w - 2 * margin) * s[0] : s[0] * w, fy = s[1] * h;
-        var rgb = mix(rgbOf(FAR_TINTS[i % FAR_TINTS.length]), [16, 16, 40], 0.4);
-        var big = R() < 0.3;
-        var n = { r: (big ? 2.4 : 1.7) + R() * 0.6, body: rgb, hue: rgb };
-        var geo = grow(hash('far' + i) ^ (S.w | 0), { r: n.r, reach: ((big ? 150 : 100) + R() * 50) * FAR_SCALE, depth: 2, primaries: 5 + Math.floor(R() * 3) });
-        geo.branches.forEach(function (b) { tube(c, b, fx, fy, rgb, (big ? 0.5 : 0.36), 0.5); });
-        drawSoma(c, n, geo, fx, fy, big ? 0.3 : 0.22, 1);
-      });
-      c.globalCompositeOperation = 'source-over';
-      S.farKey = farKey();
-    }
-
-    /* The base: depth layer, wires, dendrites, somas, at device resolution,
-     * padded for the drift. Rendered once per layout; then the compositor
-     * moves it. */
+    /* The base: wires, dendrites, somas, at the device's own resolution,
+     * padded for the drift, on a transparent canvas (the page's white and the
+     * halos under it show through). Rendered once per layout; then the
+     * compositor moves it, in whole device pixels. There is no depth layer:
+     * the dark page drew one small and scaled it up, a deliberate blur behind
+     * the reading column; this page keeps the column plain white. */
     /* The base is drawn off screen and handed to the on-screen canvas as one
      * finished bitmap. A canvas drawn into directly keeps its thousands of
      * strokes as a list Chromium may replay whenever it re-rasters; a bitmap
@@ -1568,12 +1712,18 @@
           if (br) { br.transferFromImageBitmap(src.transferToImageBitmap()); return; }
         } catch (e) { offOK = false; }
       }
-      var c2 = cv.__2d || (cv.__2d = cv.getContext('2d', { alpha: false }));
-      if (c2) { c2.setTransform(1, 0, 0, 1, 0, 0); c2.drawImage(src, 0, 0); }
+      var c2 = cv.__2d || (cv.__2d = cv.getContext('2d'));
+      if (c2) { c2.setTransform(1, 0, 0, 1, 0, 0); c2.clearRect(0, 0, cv.width, cv.height); c2.drawImage(src, 0, 0); }
     }
     var scratch = null;
     function renderBase(P, cv) {
-      if (S.farKey !== farKey()) renderFar(P.compact);
+      if (P.tiles) {
+        // The tiles sheet is plain white: no picture, no pixels held for one.
+        if (cv.__2d) offOK = false;
+        cv.width = cv.height = 1;
+        S.renders++;
+        return;
+      }
       var pad = DRIFT_PAD;
       var pw = Math.round((S.w + pad * 2) * S.dpr), ph = Math.round((S.h + pad * 2) * S.dpr);
       // A canvas holds one kind of context: an older browser that drew in 2D
@@ -1583,118 +1733,115 @@
       cv.style.width = (S.w + pad * 2) + 'px'; cv.style.height = (S.h + pad * 2) + 'px';
       if (!scratch || (offOK && !scratch.transferToImageBitmap)) scratch = offOK ? new OffscreenCanvas(pw, ph) : doc.createElement('canvas');
       scratch.width = pw; scratch.height = ph;
-      var c = scratch.getContext('2d', { alpha: false });
+      var c = scratch.getContext('2d');
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      c.clearRect(0, 0, pw, ph);
       c.setTransform(S.dpr, 0, 0, S.dpr, pad * S.dpr, pad * S.dpr);
       c.globalCompositeOperation = 'source-over';
-      c.fillStyle = BG; c.fillRect(-pad, -pad, S.w + pad * 2, S.h + pad * 2);
-      c.imageSmoothingQuality = 'high';
-      c.drawImage(far, 3, 3, far.width - 6, far.height - 6, -pad, -pad, S.w + pad * 2, S.h + pad * 2);
-      c.globalCompositeOperation = 'lighter';
+      // A hairline is never under ~1.6 device pixels at 2x, or 1.1 at 1x.
+      LINE_MIN = Math.max(0.8, 1.1 / S.dpr);
       var R = P.R, talk = P.mode === 'talk';
       var colRect = !P.compact && talk ? { l: P.margin + 4, r: S.w - P.margin - 4, t: R.top } : null;
       var hello = !talk && R.hello && !P.sheet ? grow1(R.hello, 8) : null;
-      var labels = [];
-      P.shown.forEach(function (id) { var p = P.pos[id]; if (p && id !== 'core') labels.push({ l: p.x - (p.lw || 90) / 2, r: p.x + (p.lw || 90) / 2, t: p.y + p.r + 2, b: p.y + p.r + 40 }); });
-      var words = talk && !P.compact && R.mark ? { l: R.mark.left + 10, r: R.mark.right + 4, t: R.mark.top - 6, b: R.mark.bottom + 6 } : null;
+      var keep = P.keep || keepouts(P), top = R.top + 4;
       function avoid(x, y) {
         if (x < -2 || y < -2 || x > S.w + 2 || y > S.h + 2) return true;
-        if (words && x > words.l && x < words.r && y > words.t && y < words.b) return true;
+        // Nothing enters the top bar.
+        if (!P.sheet && y < top) return true;
         if (colRect && x > colRect.l && x < colRect.r && y > colRect.t) return true;
         if (hello && x > hello.left && x < hello.right && y > hello.top && y < hello.bottom) return true;
         if (!P.sheet && R.footTop && y > R.footTop - 4 && !P.compact) return true;
-        for (var i = 0; i < labels.length; i++) { var L = labels[i]; if (x > L.l && x < L.r && y > L.t && y < L.b) return true; }
+        for (var i = 0; i < keep.length; i++) { var K = keep[i]; if (x > K.l && x < K.r && y > K.t && y < K.b) return true; }
         return false;
       }
-      // Wires.
+      // Wires: one pale family with the dendrites, a hairline at the far end.
       P.links.forEach(function (L) {
-        var a = S.byId[L.a], b = S.byId[L.b], path = P.paths[L.a];
-        if (!a || !b || !path) return;
-        tube(c, path.pts, 0, 0, mix(a.body, b.body, 0.5), L.talk && L.top && L.side === 1 ? 0.6 : 0.95);
+        var path = P.paths[L.a];
+        if (!S.byId[L.a] || !S.byId[L.b] || !path) return;
+        tube(c, path.pts, 0, 0, WIRE, WIRE_A, 1 / LINE_W);
       });
       // Dendrites, then somas.
       P.shown.forEach(function (id) {
         var n = S.byId[id], p = P.pos[id];
-        if (!n || !p) return;
-        var reach = n.kind === 'core' ? (P.compact ? 84 : talk ? 34 : 150) : n.kind === 'more' ? 26 : (P.compact ? 40 : talk ? 52 : n.kind === 'div' ? 78 : 60);
+        if (!n || !p || !drawn(P, id)) return;
+        var reach = n.kind === 'core' ? (P.compact ? 84 : 150) : (P.compact ? 40 : talk ? 52 : n.kind === 'div' ? 78 : 60);
         var targets = (P.tips[id] || []).map(function (t) { return { x: t.x, y: t.y }; });
         var geo = P.geo[id] = grow(hash(n.id) ^ (P.compact ? 0x55 : 0) ^ (talk ? 0x77 : 0), {
           r: p.r, reach: reach, depth: n.kind === 'core' ? 3 : 2, ox: p.x, oy: p.y, avoid: avoid,
-          primaries: n.kind === 'core' ? (talk ? 6 : 9) : n.kind === 'more' ? 3 : (P.compact ? 4 : 6), targets: targets, clearBelow: n.kind !== 'core'
+          room: P.sheet ? null : function (a) { var up = -Math.sin(a); return up > 0.15 ? Math.max(10, (p.y - top - p.r) / up - 6) : 1e9; },
+          primaries: n.kind === 'core' ? 9 : (P.compact ? 4 : 6), targets: targets,
+          clearBelow: n.kind !== 'core' || coreButton(P)
         });
-        var a = n.kind === 'core' ? (talk ? 0.55 : 0.8) : 0.85;
-        geo.branches.forEach(function (br) { tube(c, br, p.x, p.y, n.body, a); });
+        geo.branches.forEach(function (br) { tube(c, br, p.x, p.y, n.body, DENDRITE_A); });
       });
       P.shown.forEach(function (id) {
         var n = S.byId[id], p = P.pos[id];
         if (!n || !p || !P.geo[id]) return;
-        drawSoma(c, { r: p.r, body: n.body, hue: n.hue }, P.geo[id], p.x, p.y, n.kind === 'core' ? 0.9 : 1, 1, n.kind === 'chats' || n.kind === 'more');
+        drawSoma(c, { r: p.r, hue: n.hue, wash: n.wash }, P.geo[id], p.x, p.y, 1);
       });
-      c.globalCompositeOperation = 'source-over';
       presentBase(cv, scratch);
       S.renders++;
     }
 
-    /* What keeps the words readable, and what dims the neurons a focus leaves
-     * out. Half resolution: smooth gradients scaled up by CSS. */
+    /* The veil: white laid over the scene, so it only ever lightens a line,
+     * never softens one. On a wide screen the map already keeps out of the
+     * reading column, the greeting and the prompt, so the veil is drawn only
+     * to dim the neurons a focus leaves out; with no focus its canvas holds
+     * no pixels at all (round 2: it was a full canvas, and its soft edges
+     * showed as faint bands beside the column). A phone keeps it: its ring
+     * sits behind the greeting, and its sheet's dock fades. CSS-pixel
+     * resolution: smooth gradients, scaled by CSS. */
     function renderVeil(P) {
+      var c = veilCtx, bg = rgbOf(BG), R = P.R, talk = P.mode === 'talk';
+      var dims = anyFocus() && !(P.compact && talk && !P.sheet) && !P.tiles && !P.list;
+      var phone = P.compact && !P.tiles && !P.list && !(talk && !P.sheet);
+      if (!dims && !phone) {
+        if (veil.width) { veil.width = 0; veil.height = 0; }
+        return;
+      }
       var sc = VEIL_SCALE, w = Math.ceil(S.w * sc), h = Math.ceil(S.h * sc);
       if (veil.width !== w || veil.height !== h) { veil.width = w; veil.height = h; }
       veil.style.width = S.w + 'px'; veil.style.height = S.h + 'px';
-      var c = veilCtx, bg = rgbOf(BG), R = P.R, talk = P.mode === 'talk';
       c.setTransform(sc, 0, 0, sc, 0, 0);
       c.clearRect(0, 0, S.w, S.h);
-      if (!P.compact && talk && !P.sheet) {
-        var x0 = P.margin - 50, x3 = S.w - P.margin + 50;
-        var g = c.createLinearGradient(x0, 0, x3, 0), e = 80 / (x3 - x0);
-        g.addColorStop(0, css(bg, 0)); g.addColorStop(e, css(bg, 0.9));
-        g.addColorStop(1 - e, css(bg, 0.9)); g.addColorStop(1, css(bg, 0));
-        c.fillStyle = g;
-        c.fillRect(x0, R.top, x3 - x0, S.h - R.top);
-      } else if (P.compact && talk && !P.sheet) {
-        c.fillStyle = css(bg, 0.86); c.fillRect(0, 0, S.w, S.h);
-      } else if (P.compact && !P.ring && !P.sheet) {
-        c.fillStyle = css(bg, 0.7); c.fillRect(0, 0, S.w, S.h);
-      } else if (R.hello && !P.sheet) {
-        var hb = R.hello, cx = hb.left + hb.width / 2, cy = hb.top + hb.height / 2;
-        var rx = Math.min(hb.width, COLUMN) / 2 + 70, ry = hb.height / 2 + 50;
-        c.save(); c.translate(cx, cy); c.scale(rx / ry, 1);
-        var rg = c.createRadialGradient(0, 0, 0, 0, 0, ry);
-        rg.addColorStop(0, css(bg, 0.88)); rg.addColorStop(0.7, css(bg, 0.72)); rg.addColorStop(1, css(bg, 0));
-        c.fillStyle = rg; c.fillRect(-ry, -ry, ry * 2, ry * 2);
-        c.restore();
-      }
-      if (P.sheet && P.dock === 'bottom') {
-        var dy = P.region.y1 + 6;
-        var dg = c.createLinearGradient(0, dy - 20, 0, dy + 20);
-        dg.addColorStop(0, css(bg, 0)); dg.addColorStop(1, css(bg, 0.92));
-        c.fillStyle = dg; c.fillRect(0, dy - 20, S.w, S.h - dy + 20);
+      if (phone) {
+        if (!P.ring && !P.sheet) { c.fillStyle = css(bg, 0.82); c.fillRect(0, 0, S.w, S.h); }
+        else if (R.hello && !P.sheet) {
+          var hb = R.hello, cx = hb.left + hb.width / 2, cy = hb.top + hb.height / 2;
+          var rx = Math.min(hb.width, COLUMN) / 2 + 70, ry = hb.height / 2 + 50;
+          c.save(); c.translate(cx, cy); c.scale(rx / ry, 1);
+          var rg = c.createRadialGradient(0, 0, 0, 0, 0, ry);
+          rg.addColorStop(0, css(bg, 0.88)); rg.addColorStop(0.7, css(bg, 0.72)); rg.addColorStop(1, css(bg, 0));
+          c.fillStyle = rg; c.fillRect(-ry, -ry, ry * 2, ry * 2);
+          c.restore();
+        }
+        if (P.sheet && P.dock === 'bottom') {
+          var dy = P.region.y1 + 6;
+          var dg = c.createLinearGradient(0, dy - 20, 0, dy + 20);
+          dg.addColorStop(0, css(bg, 0)); dg.addColorStop(1, css(bg, 0.92));
+          c.fillStyle = dg; c.fillRect(0, dy - 20, S.w, S.h - dy + 20);
+        }
       }
       // A focus dims every neuron (and wire) it leaves out, so the narrowed
       // path reads from across the room.
-      if (anyFocus() && !(P.compact && talk && !P.sheet)) {
+      if (dims) {
         P.shown.forEach(function (id) {
           var n = S.byId[id], p = P.pos[id];
-          if (!n || !p || n.kind === 'core' || isFocused(n)) return;
+          if (!n || !p || n.kind === 'core' || n.kind === 'more' || isFocused(n)) return;
           var onRoute = S.nodes.some(function (m) { return isFocused(m) && P.routes[m.id] && routeHas(P, m.id, id); });
           if (onRoute) return;
           var rr = p.r * 6.5;
           var d = c.createRadialGradient(p.x, p.y, 0, p.x, p.y, rr);
-          d.addColorStop(0, css(bg, 0.68)); d.addColorStop(0.6, css(bg, 0.5)); d.addColorStop(1, css(bg, 0));
+          d.addColorStop(0, css(bg, 0.7)); d.addColorStop(0.6, css(bg, 0.55)); d.addColorStop(1, css(bg, 0));
           c.fillStyle = d; c.fillRect(p.x - rr, p.y - rr, rr * 2, rr * 2);
           var path = P.paths[id];
           if (path) {
             c.beginPath();
             path.pts.forEach(function (q, i) { if (i) c.lineTo(q.x, q.y); else c.moveTo(q.x, q.y); });
             c.lineWidth = 9; c.lineCap = 'round'; c.lineJoin = 'round';
-            c.strokeStyle = css(bg, 0.5); c.stroke();
+            c.strokeStyle = css(bg, 0.55); c.stroke();
           }
         });
-      }
-      // The prompt sits on its own box; the strip under it stays quiet.
-      if (!P.sheet) {
-        var fg = c.createLinearGradient(0, R.footTop - 30, 0, S.h);
-        fg.addColorStop(0, css(bg, 0)); fg.addColorStop(1, css(bg, 0.55));
-        c.fillStyle = fg; c.fillRect(0, R.footTop - 30, S.w, S.h - R.footTop + 30);
       }
     }
     function routeHas(P, from, id) {
@@ -1710,20 +1857,22 @@
       var compactLabels = P.compact;
       layer.classList.toggle('mn-compact', compactLabels);
       layer.classList.toggle('mn-list', Boolean(P.list));
+      layer.classList.toggle('mn-tiles', Boolean(P.tiles));
       S.nodes.forEach(function (n) {
         var p = P.pos[n.id];
         n.shown = Boolean(p);
         // The core is a button ("Everything") where there is something to
         // narrow, or to say the divisions could not be read; not on the mark.
-        if (n.kind === 'core') n.shown = Boolean(p) && ((canFocus && S.nodes.some(focusable)) || S.catalogError) &&
-          (P.sheet || (P.mode === 'home' && (!P.compact || P.ring)));
+        if (n.kind === 'core') n.shown = coreButton(P);
         if (n.kind === 'more') { n.name = n.short = '+' + P.more + ' more'; }
         if (p) { n.x = p.x; n.y = p.y; n.r = p.r; }
         n.tips = P.tips[n.id] || [];
         if (n.glowEl) {
           var g = n.glowEl;
-          var size = Math.round((p ? p.r : 10) * (n.kind === 'core' ? (P.mode === 'talk' && !P.sheet ? 12 : 7) : 6.5));
-          g.style.display = p ? '' : 'none';
+          // Only a hovered, chosen or (the core) busy cell has a halo, and a
+          // tight one: it ends above the name, so no label box cuts it.
+          var size = Math.round((p ? p.r : 10) * (n.kind === 'core' ? (P.mode === 'talk' && !P.sheet ? 7 : 3.6) : 3.4));
+          g.style.display = p && (n.kind !== 'more') && !P.tiles && !P.list ? '' : 'none';
           g.style.width = g.style.height = size + 'px';
           if (p) g.style.transform = 'translate(' + Math.round(p.x - size / 2) + 'px,' + Math.round(p.y - size / 2) + 'px)';
         }
@@ -1735,7 +1884,7 @@
         if (useShort && n.short !== n.name) n.el.setAttribute('aria-label', n.name); else n.el.removeAttribute('aria-label');
         var hitSize = Math.max(36, Math.round(p.r * 2 + 12));
         n.el.style.setProperty('--hit', hitSize + 'px');
-        if (!P.list) n.el.style.transform = 'translate(calc(' + Math.round(p.x) + 'px - 50%),' + Math.round(p.y - hitSize / 2) + 'px)';
+        if (!P.list && !P.tiles) n.el.style.transform = 'translate(calc(' + Math.round(p.x) + 'px - 50%),' + Math.round(p.y - hitSize / 2) + 'px)';
         if (n.subEl) {
           // Beside the name, on the side away from the edge, when there is room.
           var lwid = p.lw || 90, sx = p.x + lwid / 2 + 8;
@@ -1748,7 +1897,11 @@
       layer.classList.toggle('mn-quiet', P.compact && !P.sheet && !P.ring);
       // A phone conversation: the map steps right back. Its glows and
       // signals would sit on the answer, so they go too.
-      stage.classList.toggle('mn-hush', P.compact && !P.sheet && (P.mode === 'talk' || !P.ring));
+      stage.classList.toggle('mn-hush', Boolean(P.tiles) || (P.compact && !P.sheet && (P.mode === 'talk' || !P.ring)));
+      // ...and in a phone conversation the drawing too: the chat is white, with
+      // nothing behind the words (the dark page left it at 14 %). The phone's
+      // chooser is a sheet of tiles on white, with no drawing behind it.
+      stage.classList.toggle('mn-blank', Boolean(P.tiles) || (P.compact && !P.sheet && P.mode === 'talk'));
       rovingReset();
     }
 
@@ -1811,7 +1964,7 @@
       if (hadFocusId && S.byId[hadFocusId.id] && S.byId[hadFocusId.id].el) { S.keyId = hadFocusId.id; S.refocusId = hadFocusId.id; }
     }
     function sceneKey(P) {
-      var parts = [P.mode, P.sheet ? 's' : '', P.compact ? 'c' : '', P.ring ? 'r' : '', P.list ? 'l' : '', S.w, S.h, S.dpr, S.nodeSig];
+      var parts = [P.mode, P.sheet ? 's' : '', P.compact ? 'c' : '', P.ring ? 'r' : '', P.list ? 'l' : '', P.tiles ? 't' : '', S.w, S.h, S.dpr, S.nodeSig];
       P.shown.forEach(function (id) { var p = P.pos[id]; parts.push(id + '@' + Math.round(p.x) + ',' + Math.round(p.y) + ',' + p.r); });
       Object.keys(P.tips).forEach(function (id) { parts.push(id + ':' + P.tips[id].map(function (t) { return t.item.id; }).join(',')); });
       if (P.R.hello && P.mode === 'home') parts.push('h' + Math.round(P.R.hello.top) + ',' + Math.round(P.R.hello.height));
@@ -1821,7 +1974,7 @@
      * its height, a scrollbar) are the same picture: the scene drawn for
      * one serves the other, so typing never re-renders the background. */
     function structKey(P) {
-      return [P.mode, P.sheet ? 's' : '', P.compact ? 'c' : '', P.ring ? 'r' : '', P.list ? 'l' : '', S.w, S.h, S.dpr, S.nodeSig, P.shown.join(','),
+      return [P.mode, P.sheet ? 's' : '', P.compact ? 'c' : '', P.ring ? 'r' : '', P.list ? 'l' : '', P.tiles ? 't' : '', S.w, S.h, S.dpr, S.nodeSig, P.shown.join(','),
         Object.keys(P.tips).map(function (id) { return id + ':' + P.tips[id].map(function (t) { return t.item.id; }).join(','); }).join(';')].join('|');
     }
     function samePicture(P, Q) {
@@ -1945,7 +2098,6 @@
       var typing = doc.activeElement && /TEXTAREA|INPUT/.test(doc.activeElement.tagName);
       if (onlyH && typing && S.plan) { renderVeil(S.plan); return; }
       S.scenes = {};
-      S.farKey = '';
       schedule(false);
     }
 
@@ -1991,7 +2143,7 @@
       if (med <= 1.5) return;
       if (S.frameCap < 1000 / 20) S.frameCap = 1000 / 20;
       else if (S.frameCap < 1000 / 12) S.frameCap = 1000 / 12;
-      else if (S.fxCap > 0.35) { S.fxCap = 0.35; resizeFx(); }
+      else if (S.fxCap > 0.5) { S.fxCap = 0.5; resizeFx(); }
       else S.noAmbient = true;
       S.stepDowns = (S.stepDowns || 0) + 1;
     }
@@ -2031,7 +2183,7 @@
       if (!P) return;
       breathe(now);
       c.setTransform(S.fxDpr, 0, 0, S.fxDpr, 0, 0);
-      c.globalCompositeOperation = 'lighter';
+      c.globalCompositeOperation = 'source-over';
       var clipped = clipTalk(c);
       // Ambient sparks: faint, outward along a division's dendrites, at a
       // rate set by its activity (never its brightness).
@@ -2043,7 +2195,7 @@
           if (!n.lastSpark || now - n.lastSpark > every) {
             n.lastSpark = now + Math.random() * 900;
             var b = n.geo.branches[Math.floor(Math.random() * n.geo.branches.length)];
-            if (b && b.length > 4) S.sparks.push({ path: b.path || (b.path = pathOf(b)), ox: n.x, oy: n.y, t0: now, dur: 1700 + Math.random() * 1100, rgb: n.rest, out: true, a: 0.5, s: 9 });
+            if (b && b.length > 4) S.sparks.push({ path: b.path || (b.path = pathOf(b)), ox: n.x, oy: n.y, t0: now, dur: 1700 + Math.random() * 1100, rgb: n.rest, out: true, a: 0.6, s: 8 });
           }
         });
       }
@@ -2051,13 +2203,13 @@
       if (anyFocus() && (!S.flowAt || now - S.flowAt > 2200)) {
         S.flowAt = now;
         S.nodes.forEach(function (n) {
-          if (n.shown && isFocused(n) && P.routes[n.id]) S.sparks.push({ path: P.routes[n.id], ox: 0, oy: 0, t0: now, dur: 2600, rgb: mix(n.hue, WHITE, 0.25), out: true, a: 0.55, s: 12 });
+          if (n.shown && isFocused(n) && P.routes[n.id]) S.sparks.push({ path: P.routes[n.id], ox: 0, oy: 0, t0: now, dur: 2600, rgb: n.hue, out: true, a: 0.7, s: 12 });
         });
       }
       if (S.busy && S.core && S.core.geo && (!S.core.lastSpark || now - S.core.lastSpark > 300) && S.core.shown) {
         S.core.lastSpark = now;
         var cb = S.core.geo.branches[Math.floor(Math.random() * S.core.geo.branches.length)];
-        if (cb && cb.length > 4) S.sparks.push({ path: cb.path || (cb.path = pathOf(cb)), ox: S.core.x, oy: S.core.y, t0: now, dur: 1100, rgb: mix(S.core.hue, WHITE, 0.3), out: false, a: 0.6, s: 9 });
+        if (cb && cb.length > 4) S.sparks.push({ path: cb.path || (cb.path = pathOf(cb)), ox: S.core.x, oy: S.core.y, t0: now, dur: 1100, rgb: S.core.hue, out: false, a: 0.7, s: 9 });
       }
       S.sparks = S.sparks.filter(function (s) {
         var f = (now - s.t0) / s.dur;
@@ -2077,7 +2229,7 @@
           var q = pointAt(p.path, e - k * 0.012);
           stamp(c, p.rgb, q.x, q.y, (p.bright ? 22 : 12) * (1 - k * 0.15), (p.bright ? 0.95 : 0.55) * (1 - k * 0.2) * fade);
         }
-        if (p.bright) { var hq = pointAt(p.path, e); stamp(c, WHITE, hq.x, hq.y, 12, 0.9 * fade); }
+        if (p.bright) { var hq = pointAt(p.path, e); stamp(c, mix(p.rgb, INK_DEEP, 0.35), hq.x, hq.y, 11, 0.9 * fade); }
         return true;
       });
       // An answer finished: one soft ring from the core.
@@ -2085,16 +2237,15 @@
         var f = (now - r.t0) / 1400;
         if (f >= 1 || !S.core) return false;
         var rad = (S.core.r || 8) + 8 + f * 60;
-        c.globalAlpha = 0.45 * (1 - f);
-        c.strokeStyle = css(mix(S.core.hue, WHITE, 0.4), 1);
-        c.lineWidth = 1.5;
+        c.globalAlpha = 0.55 * (1 - f);
+        c.strokeStyle = css(S.core.hue, 1);
+        c.lineWidth = 1.25;
         c.beginPath(); c.arc(S.core.x, S.core.y, rad, 0, Math.PI * 2); c.stroke();
         S.dirty.push([S.core.x - rad - 2, S.core.y - rad - 2, rad * 2 + 4, rad * 2 + 4]);
         return true;
       });
       if (clipped) c.restore();
       c.globalAlpha = 1;
-      c.globalCompositeOperation = 'source-over';
       S.coreFlare *= 0.94;
       if (S.core && S.core.glowEl) S.core.glowEl.classList.toggle('flare', S.coreFlare > 0.15);
     }
@@ -2105,23 +2256,23 @@
     function breathe(now) {
       if (S.reduced) return;
       var t = now / 1000, amb = ambient();
-      // A breath moves so slowly that five steps a second are as smooth to
-      // the eye, and each step repaints every glow's area: no more often.
-      if (amb && now - S.breathAt < 190) amb = false;
-      else if (amb) S.breathAt = now;
-      S.nodes.forEach(function (n) {
-        var light = n.glowEl && n.glowEl.firstChild;
-        if (!light) return;
-        var v;
-        if (n.kind === 'core') { if (!S.busy) return; v = 0.38 / 0.9 + (1 - 0.38 / 0.9) * wave(t, 1.3, 0); }
-        else { if (!amb) return; v = 0.42 / 0.78 + (1 - 0.42 / 0.78) * wave(t, n.breathT, n.breathD); }
-        v = Math.round(v * 100) / 100;
-        if (n.breathV !== v) { n.breathV = v; light.style.opacity = String(v); }
-      });
+      // Only the core breathes, while an answer is coming: on white a cell at
+      // rest has no halo to breathe.
+      var light = S.busy && S.core && S.core.glowEl && S.core.glowEl.firstChild;
+      if (light) {
+        var v = Math.round((0.38 / 0.9 + (1 - 0.38 / 0.9) * wave(t, 1.3, 0)) * 100) / 100;
+        if (S.core.breathV !== v) { S.core.breathV = v; light.style.opacity = String(v); }
+      }
       if (amb && !(now - S.driftAt < 1000)) {
         S.driftAt = now;
-        var d = driftAt(t);
-        drifter.style.transform = 'translate(' + d[0].toFixed(2) + 'px,' + d[1].toFixed(2) + 'px)';
+        // Whole device pixels only: a fractional offset has the compositor
+        // resample the whole scene, which softens every line in it.
+        var d = driftAt(t), k = S.dpr || 1;
+        var dx = Math.round(d[0] * k) / k, dy = Math.round(d[1] * k) / k;
+        if (dx !== S.driftX || dy !== S.driftY) {
+          S.driftX = dx; S.driftY = dy;
+          drifter.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+        }
       }
     }
     /* 0 → 1 → 0 over twice `period` seconds, eased in and out at each end. */
@@ -2154,7 +2305,7 @@
       var P = S.plan;
       if (!n || !P || !P.routes[n.id] || S.reduced) return;
       S.pulses.push({ path: P.routes[n.id], t0: performance.now() + (delay || 0), dur: Math.min(2600, 900 + P.routes[n.id].total * 1.4) + Math.random() * 200,
-        rgb: mix(n.hue, WHITE, 0.35), bright: bright });
+        rgb: n.hue, bright: bright });
     }
     function ask() {
       var now = performance.now();
@@ -2401,7 +2552,7 @@
           canvas: (S.base ? S.base.cv.width + 'x' + S.base.cv.height : '-'), fx: fx.width + 'x' + fx.height, running: S.running, reduced: S.reduced,
           renders: S.renders, rebuilds: S.rebuilds, stepDowns: S.stepDowns || 0, noAmbient: S.noAmbient };
       },
-      _debug: { state: S, idleCheck: idleCheck, draw: function () { frame(performance.now()); }, resize: function () { S.scenes = {}; S.farKey = ''; want = null; paint(false); },
+      _debug: { state: S, idleCheck: idleCheck, draw: function () { frame(performance.now()); }, resize: function () { S.scenes = {}; want = null; paint(false); },
         resetFrames: function () { S.frames = []; },
         keepRunning: function (on) { S.forceRun = Boolean(on); S.lastInput = on ? 1e15 : performance.now(); kick(); } },
       destroy: function () {
@@ -2428,5 +2579,5 @@
     return ctl;
   }
 
-  window.MathisNeurons = { mount: mount, version: 2, tints: TINTS };
+  window.MathisNeurons = { mount: mount, version: 3, tints: TINTS };
 })();

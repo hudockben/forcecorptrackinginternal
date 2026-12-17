@@ -13,17 +13,32 @@
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
+    /* White: the page, the conversation, the drawers and the cards. The
+       widget (mathis.js) reads these variables, so it follows; the few
+       colours it fixes for the dark division pages are set again for this
+       page under "The conversation, on white" below, never in mathis.js.
+       Every accent is the app's own green (#22c55e family), in the shades
+       that read on white: --accent (the Ask button, white text 5.0:1),
+       --ring (focus rings, 5.0:1 against white), --link (text buttons and
+       links). The neurons keep their violet ink; Delete stays red. */
     :root {
-      --bg:       #0a0a0f;
-      --surface:  #111118;
-      --surface2: #1a1a26;
-      --card:     #111118;
-      --border:   #24242f;
-      --text:     #e4e4e7;
-      --muted:    #8b8b9a;
-      --green:    #22c55e;
-      --red:      #ef4444;
-      --amber:    #fbbf24;
+      color-scheme: light;
+      --bg:       #ffffff;
+      --surface:  #ffffff;
+      --surface2: #f2f1f8;
+      --card:     #ffffff;
+      --border:   #e5e4ee;
+      --text:     #17161f;
+      --muted:    #63627a;
+      --green:    #16a34a;
+      --red:      #dc2626;
+      --amber:    #b45309;
+      --accent:   #15803d;
+      --accent-hover: #166534;
+      --ring:     #15803d;
+      --link:     #15803d;
+      /* The widget draws its links in var(--blue): on this page, the green. */
+      --blue:     var(--link);
     }
 
     body {
@@ -42,6 +57,8 @@
       align-items: center;
       gap: 0.25rem;
       padding: 0.85rem 1.25rem;
+      /* A hairline under the bar; the map never crosses it. */
+      border-bottom: 1px solid #efeef5;
     }
     .mark {
       display: flex;
@@ -70,7 +87,36 @@
       cursor: pointer;
       text-decoration: none;
     }
-    .btn:hover, .btn:focus-visible { color: var(--text); background: var(--surface); outline: none; }
+    .btn:hover, .btn:focus-visible { color: var(--text); background: #f2f1f8; outline: none; }
+    .btn:focus-visible { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
+
+    /* When the figures behind the map were last caught up: a dot and a few
+       quiet words beside the nav, from the server's own time of the figures
+       (the pulse's asOf), the exact time in its tooltip. The words are
+       hidden from screen readers (they change every half minute); the
+       button's name, its title, says the time and changes only when the
+       figures do. */
+    .synced {
+      display: inline-flex; align-items: center; gap: 0.4rem; margin-right: 0.45rem; min-height: 28px;
+      padding: 0.2rem 0.55rem; border: none; border-radius: 999px; background: none; cursor: pointer;
+      color: var(--muted); font: 12px/1.2 system-ui, -apple-system, 'Segoe UI', sans-serif; white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .synced[hidden] { display: none; }
+    /* Never the nav's room: where the words don't fit, they give way (an
+       ellipsis, the whole in the tooltip) rather than push "Divisions" off
+       the screen. The 2px keep a descender inside the clip. */
+    .synced { flex: 0 1 auto; min-width: 26px; overflow: hidden; }
+    .synced span { min-width: 0; padding: 2px 0; overflow: hidden; text-overflow: ellipsis; }
+    .synced i { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--green); box-shadow: 0 0 0 3px rgba(22,163,74,0.14); }
+    .synced:hover { color: var(--text); background: #f4f4f8; }
+    .synced:focus-visible { outline: none; color: var(--text); box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
+    .synced.warn { color: var(--amber); }
+    .synced.warn i { background: #d97706; box-shadow: 0 0 0 3px rgba(217,119,6,0.16); }
+    .synced.busy i { background: #9a99ad; box-shadow: 0 0 0 3px rgba(154,153,173,0.16); }
+    .synced .s-short { display: none; }
+    /* Under an open drawer it would show only as a stray dot at its edge. */
+    body.history .synced, body.library .synced { visibility: hidden; }
 
     #mathis-module { flex: 1 1 auto; min-height: 0; }
     /* Over the neuron map (mathis-neurons.js), which is fixed behind
@@ -85,7 +131,7 @@
     .scrim {
       position: fixed;
       inset: 0;
-      background: rgba(0,0,0,0.45);
+      background: rgba(23,22,40,0.05);
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.18s;
@@ -97,8 +143,9 @@
       right: 0;
       bottom: 0;
       width: min(340px, 88vw);
-      background: var(--surface);
-      border-left: 1px solid var(--border);
+      background: #fff;
+      border-left: 1px solid #ecebf3;
+      box-shadow: -16px 0 48px rgba(23,22,40,0.14);
       transform: translateX(100%);
       transition: transform 0.2s ease, visibility 0.2s;
       z-index: 21;
@@ -112,19 +159,33 @@
        it slides away (the rule above). */
     body.history #drawer, body.library #libDrawer { transform: none; visibility: visible; transition-property: transform; }
     #libDrawer { width: min(400px, 92vw); }
+    /* With a drawer open the map steps back, so no name, dot or branch tip
+       shows half-cut at the drawer's edge. */
+    body.history .mn-stage.mn-ready, body.history .mn-layer.mn-ready,
+    body.library .mn-stage.mn-ready, body.library .mn-layer.mn-ready { opacity: 0.22; transition-duration: 0.2s; }
     @media (prefers-reduced-motion: reduce) { .scrim, .drawer { transition: none; } }
 
     .drawer-head {
       display: flex;
       align-items: center;
-      padding: 0.9rem 0.9rem 0.6rem 1.1rem;
-      font-size: 0.82rem;
-      color: var(--muted);
+      gap: 0.5rem;
+      padding: 0.85rem 0.75rem 0.7rem 1.25rem;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: #17161f;
     }
     .drawer-head span { margin-right: auto; }
+    .drawer-head .btn {
+      flex: 0 0 auto; width: 32px; height: 32px; padding: 0; border-radius: 8px;
+      display: inline-flex; align-items: center; justify-content: center;
+      font: 400 22px/1 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #63627a;
+    }
     .threads { list-style: none; overflow-y: auto; flex: 1 1 auto; padding: 0 0.5rem; }
     .threads li { display: flex; align-items: center; border-radius: 8px; }
-    .threads li:hover, .threads li.on { background: var(--surface2); }
+    .threads li:hover, .threads li.on { background: #f4f3f9; }
+    .t-open:focus-visible, .t-del:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: 8px; }
+    .access summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
     .t-open {
       flex: 1 1 auto;
       min-width: 0;
@@ -177,18 +238,28 @@
     .lib-row span { flex: 0 0 6.5rem; }
     .lib-row[hidden] { display: none; }
     .lib-sel {
-      flex: 1 1 auto; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      flex: 1 1 auto; min-width: 0; background: #fff; color: var(--text); border: 1px solid #dcdbe7;
       border-radius: 6px; font: 0.8rem system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 0.3rem 0.4rem;
     }
     .lib-pick { align-self: flex-start; border: 1px solid var(--border); }
     .lib-line { font-size: 0.76rem; line-height: 1.45; color: var(--muted); min-height: 0; }
     .lib-line.err, .lib-i .err { color: var(--red); }
-    .lib-list { padding-top: 0.5rem; }
-    .lib-list li.lib-i { display: block; padding: 0.55rem 0.6rem; }
-    .lib-t { font-size: 0.84rem; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
+    .lib-list { padding: 0.25rem 0.5rem 1rem; }
+    .lib-list li.lib-i { display: block; padding: 0.8rem 0.75rem; border-radius: 0; border-bottom: 1px solid #f0eff5; }
+    .lib-list li.lib-i:last-child { border-bottom: none; }
+    .lib-list li.lib-i:hover { background: none; }
+    .lib-t { font-size: 0.86rem; font-weight: 500; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
     .lib-m, .lib-s { font-size: 0.72rem; line-height: 1.45; color: var(--muted); margin-top: 0.15rem; overflow-wrap: anywhere; }
-    .lib-acts { display: flex; flex-wrap: wrap; gap: 0.15rem; margin-top: 0.3rem; }
-    .lib-acts .btn { font-size: 0.74rem; padding: 0.2rem 0.45rem; }
+    /* The file's details on one line; the whole of it is the line's title. */
+    .lib-m { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+    /* The actions line up with the title: text buttons, Download in the
+       accent colour, Delete in red. */
+    .lib-acts { display: flex; flex-wrap: wrap; gap: 0.2rem 1.1rem; margin-top: 0.5rem; }
+    .lib-acts .btn { font-size: 0.78rem; padding: 0.1rem 0; border-radius: 4px; color: #4b4a62; }
+    .lib-acts .btn:hover { background: none; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+    .lib-acts .btn.lib-dl { color: var(--link); font-weight: 500; }
+    .lib-acts .btn.lib-del { color: #b91c1c; }
+    .lib-acts .btn[disabled] { opacity: 0.5; cursor: default; text-decoration: none; }
     .lib-refile { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.4rem; }
     .lib-refile[hidden] { display: none; }
     .lib-failed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.6rem; }
@@ -204,29 +275,161 @@
     .lib-crumbs li { display: flex; align-items: baseline; gap: 0.2rem; min-width: 0; max-width: 100%; }
     .lib-crumbs li + li::before { content: '›'; color: var(--muted); }
     .lib-crumb, .lib-here { font: inherit; padding: 0.15rem 0.25rem; border-radius: 5px; overflow-wrap: anywhere; min-width: 0; text-align: left; }
-    .lib-crumb { background: none; border: none; color: var(--muted); cursor: pointer; }
-    .lib-crumb:hover { color: var(--text); text-decoration: underline; }
-    .lib-here { color: var(--text); }
+    .lib-crumb { background: none; border: none; color: var(--link); cursor: pointer; }
+    .lib-crumb:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 3px; }
+    .lib-here { color: var(--text); font-weight: 500; }
     .lib-fopen {
-      display: flex; align-items: flex-start; gap: 0.5rem; width: 100%; min-width: 0; background: none; border: none; padding: 0.1rem 0;
-      color: var(--text); font: 0.84rem/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif; text-align: left; cursor: pointer; border-radius: 5px;
+      display: flex; align-items: flex-start; gap: 0.55rem; width: 100%; min-width: 0; background: none; border: none; padding: 0.1rem 0;
+      color: var(--text); font: 500 0.86rem/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif; text-align: left; cursor: pointer; border-radius: 5px;
     }
-    .lib-fopen:hover .lib-fname { text-decoration: underline; }
+    .lib-fopen:hover .lib-fname { text-decoration: underline; text-underline-offset: 3px; }
     .lib-fname { min-width: 0; overflow-wrap: anywhere; }
-    .lib-ficon { position: relative; flex: 0 0 auto; width: 1.05rem; height: 0.78rem; margin-top: 0.26rem; border-radius: 2px; background: #c9a75f; }
-    .lib-ficon::before { content: ''; position: absolute; left: 0; top: -0.2rem; width: 0.45rem; height: 0.26rem; border-radius: 2px 2px 0 0; background: #c9a75f; }
-    .lib-form { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.4rem; }
+    /* A folder: a flat, crisp shape in a warm tone with a fine darker edge. */
+    .lib-ficon { position: relative; flex: 0 0 auto; width: 1.05rem; height: 0.78rem; margin-top: 0.26rem; border-radius: 2px;
+      background: #f2c45a; box-shadow: inset 0 0 0 1px #c9952a; }
+    .lib-ficon::before { content: ''; position: absolute; left: 0; top: -0.2rem; width: 0.45rem; height: 0.26rem; border-radius: 2px 2px 0 0;
+      background: #e2ad3e; box-shadow: inset 1px 1px 0 0 #c9952a, inset -1px 0 0 0 #c9952a; }
+    /* The panels under a row (Rename, Who can read, Move…, Re-file) and New
+       folder: a faint card, the save button in the accent. */
+    .lib-form { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.5rem; }
+    .lib-list .lib-form, .lib-list .lib-refile, #libNewF {
+      padding: 0.6rem 0.65rem; background: #f8f8fb; border: 1px solid #ecebf3; border-radius: 10px;
+    }
     .lib-form[hidden] { display: none; }
     .lib-form .err, .lib-up .err { color: var(--red); }
+    .lib-pick { background: #fff; color: var(--text); }
+    .lib-pick:hover { background: #f6f6fa; border-color: #d6d5e2; }
+    .lib-form .lib-pick, .lib-refile .lib-pick {
+      align-self: flex-start; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600;
+    }
+    .lib-form .lib-pick:hover:not(:disabled), .lib-refile .lib-pick:hover:not(:disabled) {
+      background: var(--accent-hover); border-color: var(--accent-hover); color: #fff;
+    }
     .lib-warn { font-size: 0.74rem; line-height: 1.45; color: var(--amber); overflow-wrap: anywhere; }
     .lib-warn:empty { display: none; }
     .lib-name { width: 100%; }
-    #libDrawer :focus-visible { outline: 2px solid #8ab4ff; outline-offset: 1px; }
+    #libDrawer :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
     #libDrawer .btn:disabled { opacity: 0.5; cursor: default; }
+    /* A company admin's clear-out: the offer under the refusal, then the
+       confirm with the counts, a red "Clear out" and Cancel. */
+    .lib-clear { margin-top: 0.35rem; }
+    .lib-acts .btn.lib-del, .lib-clear-go { color: #b91c1c; }
+    .lib-clear-go { font-size: 0.78rem; padding: 0.1rem 0; border-radius: 4px; }
+    .lib-clear-go:hover { background: none; color: #991b1b; text-decoration: underline; text-underline-offset: 3px; }
+    .lib-confirm {
+      margin-top: 0.5rem; padding: 0.7rem 0.75rem; border-radius: 10px;
+      background: #fef2f2; border: 1px solid #fbd0d0; display: flex; flex-direction: column; gap: 0.55rem;
+    }
+    .lib-confirm p { font-size: 0.8rem; line-height: 1.45; color: #3b0d0d; overflow-wrap: anywhere; }
+    .lib-confirm .lib-s { margin-top: 0; }
+    .btn.lib-danger { background: #b91c1c; color: #fff; font-weight: 600; border: 1px solid #b91c1c; }
+    .btn.lib-danger:hover { background: #991b1b; border-color: #991b1b; color: #fff; }
+    .btn[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+
+    /* ── The conversation, on white ──
+       mathis.js is the division pages' widget too, and they are dark: what it
+       fixes for them is set again here, for this page only (#mathis-module
+       outranks the widget's own rules, which are added after this sheet). */
+    #mathis-module .mathis-embed { color: var(--text); }
+    #mathis-module .mathis-msg.me { background: #f1f0fa; color: var(--text); }
+    #mathis-module .mathis-hello h2 { color: #121120; letter-spacing: -0.015em; }
+    #mathis-module .mathis-sug { color: #4b4a62; }
+    #mathis-module .mathis-sug:hover { color: #121120; background: #faf9fe; }
+    #mathis-module .mathis-sug:focus-visible { color: #121120; outline: 2px solid var(--ring); outline-offset: -2px; border-radius: 6px; }
+    /* The prompt: a white card with a fine border and a soft shadow. */
+    #mathis-module #mathis-input {
+      background: #fff; color: var(--text); border: 1px solid #dad9e6;
+      box-shadow: 0 1px 2px rgba(23,22,60,0.04), 0 10px 28px -12px rgba(23,22,60,0.16);
+    }
+    #mathis-module #mathis-input::placeholder { color: #6b6a80; }
+    /* Focused and empty (as the page opens): only a quieter border, so the
+       console does not open looking selected; the ring once there is text. */
+    #mathis-module #mathis-input:focus { border-color: #a9d8b8; outline: none; }
+    #mathis-module #mathis-input:focus:not(:placeholder-shown) {
+      border-color: #16a34a;
+      box-shadow: 0 0 0 3px rgba(22,163,74,0.16), 0 10px 28px -12px rgba(23,22,60,0.16);
+    }
+    /* Ask and the paperclip: the same height, the same 10 px corners. */
+    #mathis-module #mathis-send {
+      background: var(--accent); color: #fff; font-weight: 600;
+      height: 34px; padding: 0 14px; border-radius: 10px;
+    }
+    #mathis-module #mathis-send:hover:not([disabled]) { background: var(--accent-hover); }
+    #mathis-module #mathis-send:focus-visible { outline: none; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
+    #mathis-module #mathis-send[disabled] { opacity: 0.4; }
+    #mathis-module .mathis-clip { height: 34px; width: 34px; border-radius: 10px; }
+    #mathis-module .mathis-clip:hover { color: var(--text); background: #f2f1f8; }
+    #mathis-module .mathis-clip:focus-visible { outline: none; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
+    /* The actions under an answer: legible at rest (5.3:1), not faded. */
+    #mathis-module .mathis-acts { opacity: 1; flex-wrap: wrap; gap: 4px 16px; }
+    #mathis-module .mathis-act { color: #6b6a80; font-size: 13px; white-space: nowrap; text-align: left; }
+    #mathis-module .mathis-act:hover { color: #17161f; text-decoration: underline; text-underline-offset: 3px; }
+    #mathis-module .mathis-act.on { color: #15803d; }
+    #mathis-module .mathis-act.off { color: #b91c1c; }
+    #mathis-module .mathis-src .mathis-act { color: var(--text); font-size: 11.5px; border-color: #dcdbe7; text-decoration: none; }
+    #mathis-module .mathis-src .mathis-act:hover { border-color: #16a34a; }
+    /* The row by the prompt: "Asking about Everything · Change". */
+    #mathis-module .mathis-focus { color: var(--muted); }
+    #mathis-module .mathis-focus .hint { color: #6b6a80; }
+    #mathis-module .mathis-focus .mathis-chip { background: #f2f1f8; border-color: #e3e2ee; color: #1f1d33; }
+    #mathis-module .mathis-chip button:hover { color: var(--text); background: rgba(23,22,60,0.07); }
+    #mathis-module .mathis-scope { color: #4f4e66; }
+    #mathis-module .mathis-scope:hover { color: var(--text); background: rgba(23,22,60,0.05); }
+    #mathis-module .mathis-scope:focus-visible,
+    #mathis-module .mathis-chip button:focus-visible { color: var(--text); outline: 2px solid var(--ring); outline-offset: 2px; }
+    #mathis-module .mathis-act:focus-visible,
+    #mathis-module .mathis-about > summary:focus-visible,
+    #mathis-module .mathis-sec > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 3px; }
+    /* Tables: a light card, quiet rules, dark figures. */
+    #mathis-module .mathis-tbl { color: #1f1d33; }
+    #mathis-module .mathis-tbl th { color: #5c5b73; font-weight: 600; border-bottom: 1px solid #dddce8; padding-top: 2px; }
+    #mathis-module .mathis-tbl td { border-bottom: 1px solid #efeef5; padding-top: 8px; padding-bottom: 8px; }
+    #mathis-module .mathis-tbl th, #mathis-module .mathis-tbl td { padding-right: 12px; }
+    #mathis-module .mathis-tbl th:last-child, #mathis-module .mathis-tbl td:last-child { padding-right: 0; }
+    #mathis-module .mathis-tbl tbody tr:last-child td { border-bottom: none; }
+    #mathis-module .mathis-tbl tbody tr:hover td { background: #faf9fe; }
+    #mathis-module .mathis-tbl tfoot td { border-top: 1px solid #dddce8; }
+    #mathis-module .mathis-tbl .pos { color: #15803d; }
+    #mathis-module .mathis-tbl .neg { color: #b91c1c; }
+    #mathis-module .mathis-tbl .unk { color: #6b6a80; }
+    #mathis-module .mathis-tbl th.sort:hover { color: var(--text); }
+    #mathis-module .mathis-tbl th.sort:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+    #mathis-module .mathis-wrap {
+      margin-top: 10px; padding: 4px 16px 2px; background: #fff;
+      border: 1px solid #e7e6f0; border-radius: 12px;
+      box-shadow: 0 1px 2px rgba(23,22,60,0.03);
+    }
+    #mathis-module .mathis-wrap > .mathis-tbl { margin-top: 0; }
+    #mathis-module .mathis-raw { background: #f8f8fc; border-color: #e5e4ee; color: #2a2940; }
+    #mathis-module .mathis-bars-pick { background: #fff; border-color: #dcdbe7; }
+    #mathis-module .mathis-link { color: var(--link); }
+    #mathis-module .mathis-link:hover { color: var(--accent-hover); }
+    #mathis-module .mathis-link:focus-visible { outline-color: var(--ring); }
 
     @media (max-width: 600px) {
       .bar { padding: 0.6rem 0.75rem; }
+      /* On a phone the short words ("Synced 3m"), then just the dot. */
+      .synced { margin-right: 0.1rem; padding: 0.2rem 0.4rem; }
+      .synced .s-long { display: none; }
+      .synced .s-short { display: inline; }
+      #mathis-module .mathis-wrap { padding: 2px 12px 0; }
+      /* A long heading wraps over its own figures, so the names keep the
+         width: "Sample job A" on one line, not three. */
+      #mathis-module .mathis-tbl th { white-space: normal; vertical-align: bottom; }
+      #mathis-module .mathis-tbl td:first-child { white-space: nowrap; }
+      /* A figure's column takes only what its figures need. */
+      #mathis-module .mathis-tbl td.n { width: 1%; min-width: 8em; }
+      #mathis-module .mathis-tbl th { text-wrap: balance; }
+      /* One line of placeholder (the page also says "Ask anything…" here). */
+      #mathis-module #mathis-input::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .t-del { opacity: 1; }
+    }
+    /* Just the dot, at the bar's far end: beside the mark it read as a
+       second dot of the mark's own. Up to 480 px: the short words need
+       about 460 px beside the nav (the big phones, 428–440 px, have less). */
+    @media (max-width: 480px) {
+      .synced { order: 1; gap: 0; margin: 0 -0.2rem 0 0; padding: 0.2rem 0.4rem; min-width: 26px; justify-content: center; }
+      .synced .s-short { display: none; }
     }
     @media print {
       .bar, .scrim, .drawer { display: none !important; }
@@ -241,20 +444,25 @@
        on screen — figures under the answer, lookups kept but not drawn,
        file names that open the file, notes and the chart folded; m6: library
        folders — upload into a folder, move, and the folder actions, which the
-       Library drawer shows only where the widget has them). -->
-  <script src="mathis.js?v=m6" defer></script>
+       Library drawer shows only where the widget has them; m7: a company
+       admin's "Clear out…" of a folder that is not empty, offered only where
+       the widget has folderClear). -->
+  <script src="mathis.js?v=m7" defer></script>
   <!-- The neuron map, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
        and the catalogue are in, whichever comes second. Without it (or with
        an error in it) the console is exactly as it was. Bump n with every
-       change. -->
-  <script src="mathis-neurons.js?v=n2" async id="mathis-neurons"></script>
+       change (n3: the white page's line art; n4: its small grey words at AA,
+       and a full 2x scene up to a 2560x1440 window). -->
+  <script src="mathis-neurons.js?v=n4" async id="mathis-neurons"></script>
 </head>
 <body>
 
   <nav class="bar">
     <a class="mark" href="divisions.html" title="Back to divisions"><i aria-hidden="true"></i>Mathis</a>
+    <!-- Shown once the figures have answered; nothing before (never a made-up time). -->
+    <button class="synced" id="synced" type="button" hidden><i aria-hidden="true"></i><span class="s-long" aria-hidden="true"></span><span class="s-short" aria-hidden="true"></span></button>
     <button class="btn" id="newThread" type="button">New</button>
     <button class="btn" id="openLibrary" type="button" aria-controls="libDrawer" aria-expanded="false" hidden>Library</button>
     <button class="btn" id="openHistory" type="button" aria-controls="drawer" aria-expanded="false">History</button>
@@ -322,10 +530,13 @@
     // focus, every division this login holds.
     const DIVISION = 'all';
 
-    function moduleApi(path, opts) {
+    // `meta`, where given, gets the server's clock from the answer's Date
+    // header (meta.date, ms; NaN without one).
+    function moduleApi(path, opts, meta) {
       return fetch('/api/ai/mathis-module' + (path || ''), Object.assign({
         headers: { Authorization: 'Bearer ' + (localStorage.getItem('fct_token') || '') },
       }, opts || {})).then(r => r.json().catch(() => ({})).then(j => {
+        if (meta) meta.date = Date.parse(r.headers.get('Date') || '');
         if (r.status === 401) { window.location.replace('index.html'); throw new Error('signed out'); }
         if (!r.ok) {
           const err = new Error((j && j.error) || 'Request failed');
@@ -614,16 +825,137 @@
     function readPulse() {
       if (!map || pulseFor === map || (catalog && catalog.fieldOnly)) return;
       const asked = pulseFor = map;
-      moduleApi('?pulse=1').then(p => {
+      const meta = {};
+      synced.asked();
+      moduleApi('?pulse=1', undefined, meta).then(p => {
         if (asked !== map) return;
-        if (p && Array.isArray(p.divisions)) toMap(m => m.setFigures(p));
-        else toMap(m => m.setFigures(null, { unavailable: true }));
+        if (p && Array.isArray(p.divisions)) { toMap(m => m.setFigures(p)); synced.answer(p, meta.date); }
+        else { toMap(m => m.setFigures(null, { unavailable: true })); synced.none(); }
       }, err => {
         if (asked !== map) return;
-        if (err && (err.status === 404 || err.status === 405 || err.status === 400)) toMap(m => m.setFigures(null, { unavailable: true }));
-        else toMap(m => m.setFigures(null, { unreadable: true }));
+        if (err && (err.status === 404 || err.status === 405 || err.status === 400)) { toMap(m => m.setFigures(null, { unavailable: true })); synced.none(); }
+        else { toMap(m => m.setFigures(null, { unreadable: true })); synced.failed(); }
       }).then(() => { if (pulseFor === asked) pulseFor = null; });
     }
+
+    // ── "Synced 3 min ago", top right ──
+    // When the figures above were last caught up, from the pulse's asOf: the
+    // server's time of the figures (it keeps them up to a minute), never the
+    // browser's time of asking. The age is the server's own clock (its Date
+    // header) less asOf, plus the time since, so a browser clock set wrong
+    // moves nothing. Nothing is shown while the first read is out (if it
+    // fails: an amber "Couldn't sync", with no time), nor for a login with no
+    // figures, even when a later read of theirs fails; a read that fails
+    // keeps the last time and says so in amber; past STALE_MS it says the
+    // figures are out of date. The
+    // words are redrawn every half minute (a timer, no CSS animation); the
+    // button's name (its title) changes only when the figures do. A click
+    // reads them again, at most every SYNC_GAP (the server keeps an answer
+    // for a minute anyway). Only the page's own five-minute read feeds it.
+    const STALE_MS = 15 * 60 * 1000;
+    const SYNC_TICK = 30 * 1000;
+    const SYNC_GAP = 30 * 1000, SYNC_GAP_FAILED = 5 * 1000;
+    const synced = (() => {
+      // quiet: the last answer had nothing to show (no divisions, no time to
+      // tell, or no figures at all): a read that fails after it stays quiet too.
+      const S = { at: NaN, age0: 0, got: 0, failed: false, partial: false, shown: false, busy: false, quiet: false, askedAt: -Infinity, tick: 0, state: '' };
+      const el = () => document.getElementById('synced');
+      const age = () => Math.max(0, S.age0 + (Date.now() - S.got));
+      function agoWords(ms, short) {
+        const m = Math.floor(ms / 60000);
+        if (m < 1) return short ? 'now' : 'just now';
+        if (m < 60) return short ? m + 'm' : m + ' min ago';
+        const h = Math.floor(m / 60);
+        if (h < 24) return short ? h + 'h' : h + ' h ago';
+        const d = new Date(S.at);
+        return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+      }
+      function exact() {
+        const d = new Date(S.at);
+        if (isNaN(d)) return '';
+        const t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + t;
+      }
+      function draw() {
+        const b = el();
+        if (!b) return;
+        const has = isFinite(S.at);
+        b.hidden = !S.shown;
+        if (!S.shown) return;
+        const a = has ? age() : 0;
+        const stale = has && a > STALE_MS;
+        const state = S.busy ? 'busy' : S.failed ? 'failed' : stale ? 'stale' : 'fresh';
+        let long, short;
+        if (state === 'busy') long = short = 'Syncing…';
+        else if (state === 'failed') { long = has ? 'Couldn’t sync · last ' + agoWords(a) : 'Couldn’t sync'; short = 'Couldn’t sync'; }
+        else if (state === 'stale') { long = 'Out of date · synced ' + agoWords(a); short = 'Out of date'; }
+        else { long = 'Synced ' + agoWords(a); short = 'Synced ' + agoWords(a, true); }
+        const lt = b.querySelector('.s-long'), st = b.querySelector('.s-short');
+        if (lt.textContent !== long) lt.textContent = long;
+        if (st.textContent !== short) st.textContent = short;
+        b.classList.toggle('warn', state === 'failed' || state === 'stale');
+        b.classList.toggle('busy', state === 'busy');
+        // The name and the tooltip change with the figures, never with the clock.
+        if (state !== S.state || b.dataset.at !== String(S.at)) {
+          S.state = state;
+          b.dataset.at = String(S.at);
+          const when = has ? 'figures as of ' + exact() : '';
+          const part = S.partial && !S.failed ? ' Some figures couldn’t be read.' : '';
+          const lead = state === 'busy' ? 'Syncing the figures'
+            : state === 'failed' ? 'Couldn’t sync' + (when ? ' — ' + when : ' — the figures couldn’t be read just now')
+            : state === 'stale' ? 'Out of date — ' + when
+            : 'Synced — ' + when;
+          const act = state === 'busy' ? '' : state === 'failed' ? ' Click to try again.' : ' Click to sync now.';
+          // The tooltip is the name (its words are aria-hidden): with an
+          // aria-label as well, Chrome reads the title after the name as its
+          // description, even word for word, so the time was heard twice.
+          b.title = lead + '.' + part + act;
+        }
+      }
+      function ticking(on) {
+        clearInterval(S.tick);
+        S.tick = on ? setInterval(draw, SYNC_TICK) : 0;
+      }
+      return {
+        asked() { S.askedAt = Date.now(); },
+        answer(p, serverDate) {
+          S.busy = false;
+          const at = Date.parse(p && p.asOf);
+          // No divisions, or no time to tell: nothing shown, never a made-up time.
+          if (!p.divisions.length || !isFinite(at)) { S.quiet = true; S.shown = false; S.at = NaN; ticking(false); draw(); return; }
+          S.quiet = false;
+          S.at = at;
+          S.got = Date.now();
+          S.age0 = Math.max(0, (isFinite(serverDate) ? serverDate : S.got) - at);
+          S.failed = false;
+          S.partial = p.partial === true;
+          S.shown = true;
+          ticking(true);
+          draw();
+        },
+        failed() {
+          S.busy = false;
+          // A login with no figures (or a server without them) is never told
+          // it couldn't sync figures it doesn't have.
+          if (S.quiet) { draw(); return; }
+          S.failed = true;
+          S.shown = true;
+          ticking(isFinite(S.at));
+          draw();
+        },
+        none() { S.busy = false; S.quiet = true; S.shown = false; S.at = NaN; ticking(false); draw(); },
+        draw,
+        // A click: read again, unless a read is out or one has just been made.
+        click(M) {
+          if (!map || !M || pulseFor === map) return;
+          if (Date.now() - S.askedAt < (S.failed ? SYNC_GAP_FAILED : SYNC_GAP)) return;
+          S.busy = true;
+          draw();
+          loadPulse(M);
+          if (pulseFor !== map) { S.busy = false; draw(); }
+        },
+      };
+    })();
     function loadPulse(M) {
       clearTimeout(pulseTimer);
       if (!map) return;
@@ -687,7 +1019,8 @@
       feedMap(M);
       readPulse();
       pulseTimer = setTimeout(() => loadPulse(M), PULSE_EVERY);
-      document.addEventListener('visibilitychange', () => { if (!document.hidden && map) loadPulse(M); });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && map) { synced.draw(); loadPulse(M); } });
+      document.getElementById('synced').onclick = () => synced.click(M);
     }
     // The map's file is async: here before the catalogue has answered, that
     // answer mounts it (startMap above); here after, its load event does.
@@ -750,6 +1083,11 @@
     let libAsked = 0;           // the latest list read: an older one answering late is not drawn
     let libShow = null;         // a document picked on the map: the next read opens its folder
     let libCut = false;         // the listing stopped at its cap: older files are not in libDocs
+    // A company admin's clear-out of one folder that is not empty:
+    // { key, id, seq, stage: 'offer' | 'confirm', counts, name, note }.
+    // Kept over a redraw of the list; dropped on leaving the folder.
+    let libClear = null;
+    let libClearSeq = 0;
 
     function libLine(text, isErr) {
       const el = document.getElementById('libLine');
@@ -879,6 +1217,166 @@
       if (lim) return 'Moving it here limits who can see it to ' + folderWords(lim) + '.';
       return 'Moved here, it can be seen by ' + (whoReads(item) || 'whoever it is filed for') + ', as it is filed itself.';
     }
+    // ── Clearing out a folder (a company admin's) ──
+    // Deleting a folder is refused while anything is in it, including files
+    // nobody can see any more (a private file whose owner has left). A
+    // company admin — the endpoint offers "Everyone in the company" only to
+    // one — may then delete it with everything inside, after a confirm that
+    // says how many items go and how many of those they cannot see, never
+    // what they are. Offered only where the widget has the calls (m7).
+    const FOLDER_FULL = /\bempty\b/i;   // "This folder isn't empty. Move or delete what's in it first."
+    const companyAdmin = () => libTargets.some(t => t && t.visibility === 'company');
+    // A server without the clear-out (rolled back under a tab still open)
+    // answers its check 400 or 405: no offer again until the page is reloaded.
+    let clearMissing = false;
+    const CLEAR_MISSING = 'Clearing out folders isn’t available yet. Reload the page and try again.';
+    function canClear() {
+      const L = window.Mathis && window.Mathis.library;
+      return !clearMissing && Boolean(L) && typeof L.folderClearCheck === 'function' && typeof L.folderClear === 'function' && companyAdmin();
+    }
+    const countOf = v => (Number.isInteger(v) && v >= 0 ? v : null);
+    function clearSentence(name, c) {
+      const n = (k, one, many) => k.toLocaleString('en-US') + ' ' + (k === 1 ? one : many);
+      const parts = [];
+      if (c.files) parts.push(n(c.files, 'file', 'files'));
+      if (c.folders) parts.push(n(c.folders, 'folder', 'folders'));
+      const total = c.files + c.folders;
+      if (!total) return 'Delete “' + name + '”? There is nothing in it now. This can’t be undone.';
+      const hidden = Math.min(c.hidden, total);
+      const unseen = !hidden ? '' : total === 1 ? ', which you can’t see' : ', ' + hidden.toLocaleString('en-US') + ' of them you can’t see';
+      return 'Delete “' + name + '” and everything in it — ' + parts.join(' and ') + unseen + '. This can’t be undone.';
+    }
+    // "Clear out…": count what is in the folder, then ask.
+    function checkClear(f, key, btn) {
+      const M = window.Mathis;
+      const st = libClear;
+      if (!st || st.key !== key || st.stage !== 'offer' || btn.getAttribute('aria-disabled') === 'true') return;
+      // Not disabled (that would drop the focus to the page): marked, and ignored.
+      btn.setAttribute('aria-disabled', 'true');
+      btn.textContent = 'Checking…';
+      M.library.folderClearCheck(st.id).then(j => {
+        if (libClear !== st) return;           // left, or asked again, meanwhile
+        // The token goes back with the clear, so it deletes only the very rows counted here.
+        const counts = { files: countOf(j && j.files), folders: countOf(j && j.folders), hidden: countOf(j && j.hidden),
+          token: j && typeof j.token === 'string' ? j.token : '' };
+        if (counts.files == null || counts.folders == null || counts.hidden == null || !counts.token) {
+          throw Object.assign(new Error('The check did not come back. Try again.'), { status: 0 });
+        }
+        const name = j.folder && typeof j.folder.name === 'string' && j.folder.name ? j.folder.name : f.name;
+        libClear = { key, id: st.id, seq: st.seq, stage: 'confirm', counts, name };
+        libFocus = key + '|clear-cancel';      // the safe choice first
+        drawLibrary();
+      }).catch(err => {
+        if (libClear !== st) return;
+        const text = (err && err.message) || 'Could not check that folder.';
+        if (err && (err.status === 403 || err.status === 404)) {
+          // Not this login's to clear, or gone: the sentence, and no offer.
+          libClear = null;
+          libNote = { key, text };
+          libFocus = key;
+          return err.status === 404 ? loadLibrary() : drawLibrary();
+        }
+        if (err && (err.status === 400 || err.status === 405)) {
+          // The page never sends a bad id, so this is a server that doesn't
+          // know the action: say so plainly, not its developer's sentence.
+          clearMissing = true;
+          libClear = null;
+          libNote = { key, text: CLEAR_MISSING };
+          libFocus = key;
+          return drawLibrary();
+        }
+        libClear = Object.assign({}, st, { note: text });
+        libFocus = key + '|clear';
+        drawLibrary();
+      });
+    }
+    function runClear(key, btn) {
+      const M = window.Mathis;
+      const st = libClear;
+      if (!st || st.key !== key || st.stage !== 'confirm' || st.busy) return;
+      st.busy = true;
+      btn.setAttribute('aria-disabled', 'true');
+      btn.textContent = 'Clearing out…';
+      M.library.folderClear(st.id, st.counts).then(() => {
+        if (libClear === st) libClear = null;
+        libLine('Cleared out “' + st.name + '”.', false);
+        // Back in the folder that held it, the focus on the row beside it.
+        const f = libFolder(st.id);
+        if (f && libFoldersOn) libAt = parentIdOf(f);
+        libFocus = neighbourKey(key);
+        return loadLibrary();
+      }, err => {
+        if (libClear !== st) return;
+        const text = (err && err.message) || 'Could not clear out that folder.';
+        if (err && err.status === 409) {
+          // Something was added or taken away since the check: check again.
+          libClear = { key, id: st.id, seq: st.seq, stage: 'offer', note: text };
+          libFocus = key + '|clear';
+          return loadLibrary();
+        }
+        if (err && (err.status === 403 || err.status === 404)) {
+          libClear = null;
+          libNote = { key, text };
+          libFocus = key;
+          return err.status === 404 ? loadLibrary() : drawLibrary();
+        }
+        // Not reached, or failed: still the same question, with why.
+        libClear = Object.assign({}, st, { busy: false, note: text });
+        libFocus = key + '|clear-go';
+        drawLibrary();
+      });
+    }
+    function cancelClear(key) {
+      if (!libClear || libClear.key !== key || libClear.busy) return;
+      libClear = null;
+      libFocus = key + '|delete';
+      drawLibrary();
+    }
+    // Under the row: the offer, or the confirm. Names are text, never markup.
+    function clearBlock(f, key) {
+      const st = libClear;
+      const box = document.createElement('div');
+      if (st.stage === 'offer') {
+        box.className = 'lib-clear';
+        const b = smallBtn('Clear out…', 'btn lib-clear-go');
+        b.dataset.part = 'clear';
+        b.onclick = () => checkClear(f, key, b);
+        box.appendChild(b);
+        return box;
+      }
+      box.className = 'lib-clear lib-confirm';
+      box.setAttribute('role', 'group');
+      const q = document.createElement('p');
+      q.id = 'libClearQ-' + st.seq;
+      q.textContent = clearSentence(st.name, st.counts);
+      box.setAttribute('aria-labelledby', q.id);
+      box.appendChild(q);
+      if (st.note) {
+        const e = document.createElement('div');
+        e.className = 'lib-s err';
+        e.setAttribute('role', 'status');
+        e.textContent = st.note;
+        box.appendChild(e);
+      }
+      const row = document.createElement('div');
+      row.className = 'lib-btns';
+      const go = smallBtn('Clear out', 'btn lib-danger');
+      go.dataset.part = 'clear-go';
+      go.onclick = () => runClear(key, go);
+      const no = smallBtn('Cancel', 'btn lib-pick');
+      no.dataset.part = 'clear-cancel';
+      no.onclick = () => cancelClear(key);
+      row.appendChild(go);
+      row.appendChild(no);
+      box.appendChild(row);
+      box.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();                   // the confirm, not the drawer
+        cancelClear(key);
+      });
+      return box;
+    }
+
     function folderName(raw) {
       const s = String(raw == null ? '' : raw).trim();
       if (!s) return { error: 'Give the folder a name.' };
@@ -998,6 +1496,7 @@
       libAt = id == null ? null : Number(id);
       libShow = null;
       libNote = null;
+      libClear = null;
       closeNewFolder();
       libFocus = focusKey || 'here';
       drawLibrary();
@@ -1064,10 +1563,12 @@
     function rowActs() {
       const acts = document.createElement('div');
       acts.className = 'lib-acts';
-      acts.add = (label, fn) => {
+      // Text buttons; cls 'lib-dl' (Download, in the link colour) or
+      // 'lib-del' (Delete, in red).
+      acts.add = (label, fn, cls) => {
         const b = document.createElement('button');
         b.type = 'button';
-        b.className = 'btn';
+        b.className = 'btn' + (cls ? ' ' + cls : '');
         b.textContent = label;
         b.onclick = () => fn(b);
         acts.appendChild(b);
@@ -1225,6 +1726,7 @@
       m.className = 'lib-m';
       m.textContent = ['Folder', f.mine ? 'made by you' : (f.ownerName ? 'made by ' + f.ownerName : ''), accessIn(f, parentIdOf(f))]
         .filter(Boolean).join(' · ');
+      m.title = m.textContent;                  // one line on screen; the whole of it here
       li.appendChild(m);
       const msg = rowMsg(key);
       if (f.canManage) {
@@ -1313,22 +1815,36 @@
         const mv = moveForm(forms, f, true, msg, key);
         acts.add('Move…', b => mv.open(b));
 
-        acts.add('Delete', b => {
+        const del = acts.add('Delete', b => {
           if (!confirm('Delete the folder “' + f.name + '”? This cannot be undone.')) return;
           b.disabled = true;
           msg.textContent = '';
+          if (libClear && libClear.key === key) libClear = null;
           M.library.folderDelete(id).then(() => {
             libLine('Deleted the folder “' + f.name + '”.', false);
             libFocus = neighbourKey(key);
             return loadLibrary();
-          }, err => { b.disabled = false; return rowFailed(key, msg, err, 'Could not delete that folder.'); });
-        });
+          }, err => {
+            b.disabled = false;
+            // Refused for what is in it: a company admin may clear it out.
+            if (err && err.status === 409 && FOLDER_FULL.test(String(err.message || '')) && canClear()) {
+              libClear = { key, id, seq: ++libClearSeq, stage: 'offer', note: err.message };
+              libFocus = key + '|clear';
+              return loadLibrary();
+            }
+            return rowFailed(key, msg, err, 'Could not delete that folder.');
+          });
+        }, 'lib-del');
+        del.dataset.part = 'delete';
         li.appendChild(acts);
         li.appendChild(rn);
         li.appendChild(who);
         li.appendChild(mv.form);
       }
+      const clearing = f.canManage && libClear && libClear.key === key && canClear();
+      if (clearing && libClear.stage === 'offer' && libClear.note && !msg.textContent) msg.textContent = libClear.note;
       li.appendChild(msg);
+      if (clearing) li.appendChild(clearBlock(f, key));
       return li;
     }
 
@@ -1350,6 +1866,7 @@
       const m = document.createElement('div');
       m.className = 'lib-m';
       m.textContent = meta.join(' · ');
+      m.title = m.textContent;                  // one line on screen; the whole of it here
       li.appendChild(m);
       if (d.ocr) {
         const o = document.createElement('div');
@@ -1375,7 +1892,7 @@
           msg.textContent = '';
           M.library.download(d.id).catch(err => { msg.textContent = err.message || 'The download did not finish.'; })
             .then(() => { b.disabled = false; });
-        });
+        }, 'lib-dl');
       }
       if (M.library.attachable(d)) {
         act('Attach to next question', () => {
@@ -1401,7 +1918,7 @@
           b.disabled = true;
           M.library.remove(d.id).then(() => { libFocus = neighbourKey(key); return loadLibrary(); })
             .catch(err => { msg.textContent = err.message || 'Could not delete that document.'; b.disabled = false; });
-        });
+        }, 'lib-del');
         form = forms ? forms.form('lib-refile') : document.createElement('div');
         form.className = 'lib-refile';
         form.hidden = true;
@@ -1490,13 +2007,15 @@
       drawUpload();
       mapDocuments();
       if (libFocus) {
-        const k = libFocus;
+        // A row's key, with '|part' for one of its buttons (data-part).
+        const [k, part] = String(libFocus).split('|');
         libFocus = null;
         const row = Array.prototype.find.call(ul.children, li => li.dataset.key === k);
         // Nothing left to put it on (the top has no "here", the last row
         // went): the drawer's close button, never the page behind it.
         const el = (k === 'here' ? document.querySelector('#libCrumbs:not([hidden]) .lib-here')
-          : row && (row.querySelector('.lib-main') || row.querySelector('button'))) || document.getElementById('closeLibrary');
+          : row && ((part && row.querySelector('[data-part="' + part + '"]')) || row.querySelector('.lib-main') || row.querySelector('button')))
+          || document.getElementById('closeLibrary');
         if (el && document.body.classList.contains('library')) el.focus();
       }
     }
@@ -1562,6 +2081,8 @@
 
     function setLibrary(open) {
       if (open) setHistory(false);
+      // A confirm left open is never there waiting when the drawer opens again.
+      if (!open) libClear = null;
       document.body.classList.toggle('library', open);
       document.getElementById('openLibrary').setAttribute('aria-expanded', String(open));
       if (open) {
@@ -1719,7 +2240,27 @@
         if (list.some(t => t.id === id)) openThread(id);
         else M.newThread();
       }).catch(() => {});
+      shortPrompt();
     });
+
+    // A phone's prompt says "Ask anything…": the long whole-company
+    // placeholder was cut off at the paperclip. Only that one: what the
+    // widget writes for a chosen division is already short on a phone.
+    function shortPrompt() {
+      const input = document.getElementById('mathis-input');
+      if (!input) return;
+      const SHORT = 'Ask anything…';
+      let long = '';
+      const fit = () => {
+        if (/^Ask anything — /.test(input.placeholder)) long = input.placeholder;
+        const narrow = window.innerWidth < 600;
+        if (narrow && long && input.placeholder === long) input.placeholder = SHORT;
+        else if (!narrow && long && input.placeholder === SHORT) input.placeholder = long;
+      };
+      new MutationObserver(fit).observe(input, { attributes: true, attributeFilter: ['placeholder'] });
+      window.addEventListener('resize', fit);
+      fit();
+    }
   </script>
 </body>
 </html>

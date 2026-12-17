@@ -870,10 +870,34 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // what was asked on screen) keeps both. m6: the library's folder calls
   // (move, folderCreate/Update/Delete, upload into a folder), which the
   // drawer's folder controls need; m5 is still cached under its old URL.
-  assert('the page loads the widget that has the library, its folders and the scope row in it, by its own URL (v=m6)',
-    /<script src="mathis\.js\?v=m6" defer><\/script>/.test(pageHtml)
+  // m7: a company admin's clear-out (folderClearCheck, folderClear), which
+  // the drawer's "Clear out…" needs; m6 is still cached under its old URL.
+  assert('the page loads the widget that has the library, its folders, the clear-out and the scope row in it, by its own URL (v=m7)',
+    /<script src="mathis\.js\?v=m7" defer><\/script>/.test(pageHtml)
       && /library: \{/.test(widget) && /setFocus: function/.test(widget)
-      && /folderCreate: function/.test(widget) && /move: function/.test(widget));
+      && /folderCreate: function/.test(widget) && /move: function/.test(widget)
+      && /folderClearCheck: function/.test(widget) && /folderClear: function/.test(widget));
+  // REGRESSION (verify-page, 2026-12-17). The clear sent back the files and
+  // folders counted and the token, not how many the admin could not see, so
+  // a file made private between the confirm and the click was deleted
+  // although the confirm had said the admin could see all of it. The
+  // endpoint answers 409 when the hidden sent no longer matches.
+  assert('  and its clear sends back every count the check gave, the hidden one too',
+    /folderClear: function \(id, counts\) \{[\s\S]{0,200}?action: 'folder_clear',[\s\S]{0,80}?files: Number\(c\.files\),\s*folders: Number\(c\.folders\),\s*hidden: Number\(c\.hidden\),\s*token:/.test(widget));
+  // The page knows a Delete was refused for what is in the folder (and so
+  // offers a company admin "Clear out…") by the endpoint's own sentence: if
+  // that sentence were reworded without the page, the offer would quietly
+  // never show. The two are held together here.
+  {
+    const libSrc = fs.readFileSync(root('api/lib/mathis-library.js'), 'utf8');
+    const said = (libSrc.match(/const FOLDER_NOT_EMPTY\s*=\s*'((?:[^'\\]|\\.)*)';/) || [])[1];
+    const full = pageScript.match(/const FOLDER_FULL = \/((?:[^/\\]|\\.)+)\/([a-z]*);/);
+    const sentence = said == null ? null : said.replace(/\\'/g, '\'');
+    assert('  the page tells a folder refused for not being empty by the endpoint\'s own sentence',
+      Boolean(sentence && full) && new RegExp(full[1], full[2]).test(sentence)
+        && !new RegExp(full[1], full[2]).test('This folder changed since you checked. Check again before clearing it out.'),
+      JSON.stringify([sentence, full && full[0]]));
+  }
   assert('the page script never writes markup: every name and title goes in as text',
     !/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(pageScript));
   assert('  and its only server is its own endpoint',

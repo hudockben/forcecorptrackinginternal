@@ -55,7 +55,10 @@
  *      folders loaded reads no document that sits in a folder, in both
  *      readableBy and readableFilter. A folder this login cannot read answers
  *      exactly like one that does not exist, and no name, owner or count of
- *      one ever leaves this file.
+ *      one ever leaves this file — with one exception the owner approved
+ *      (2026-12-16): a company admin clearing out a folder they CAN read is
+ *      told how many of the items going with it they cannot see (clearCheck,
+ *      clearFolder). A count, never a name, owner or id.
  *
  * Reading text out of a file is ./doc-text.js and reading a scan is
  * ./doc-ocr.js. Both are required lazily through _deps, so a test can stand
@@ -125,6 +128,14 @@ const INTO_ITSELF      = 'A folder can\'t be moved into itself or into a folder 
 const TOO_DEEP         = `Folders go at most ${FOLDER_MAX_DEPTH} levels deep.`;
 const TOO_MANY_FOLDERS = 'The library can\'t hold any more folders. Delete folders nobody needs any more first.';
 const FOLDERS_UNREADABLE = 'The library has more folders than it can read at once, so it cannot be shown just now.';
+const CLEAR_ADMIN_ONLY = 'Only a company admin can clear out a folder.';
+const CLEAR_CHANGED    = 'This folder changed since you checked. Check again before clearing it out.';
+const CLEAR_NO_TOKEN   = 'token must be the one the check answered.';
+const CLEAR_UNAVAILABLE = 'Folders can\'t be cleared out just now.';
+// Raised inside the clear-out's own statement (as a failed cast, the way
+// api/lib/equipment-rename.js refuses) when what it deleted is not exactly
+// what it counted: the whole statement, every delete in it, is undone.
+const CLEAR_REFUSAL    = 'mathis-library: a folder changed while it was being cleared out';
 
 // Who can read something, in the words the Mathis page uses for a document's.
 const LEVEL_WORDS = { sales: 'everyone there, sales included', basic: 'level 1 and up', full: 'level 3 and admins only' };
@@ -1862,6 +1873,282 @@ async function deleteFolder(c, authz, id) {
   return { ok: true, id: folderId };
 }
 
+// ── Folders: a company admin clears one out ───────────────────────────────
+//
+// The owner's call (2026-12-16): "let company admins clear them out after a
+// confirm". A folder that holds something its manager cannot see — a private
+// file whose owner has left, an upload never finished — can never be emptied,
+// so never deleted. A company admin who can read the folder may delete it and
+// EVERYTHING under it, readable by them or not: first clearCheck says how much
+// will go and how much of that they cannot see (counts only, never a name,
+// owner or id), then clearFolder deletes exactly that, or nothing (409).
+//
+// "Exactly that" is the very rows counted, not just as many of them: equal
+// counts can hide a swap (an unfinished upload abandoned and somebody's new
+// private file put in its place, between the check and the clear, or inside
+// the clear's own request). So the check also answers a token, sealed here,
+// that holds a digest of the ids of everything it counted (membersDigest);
+// the clear must send it back, and deletes nothing unless the digest of what
+// is there now, read again in its delete statement's own snapshot, is that
+// one. The token is AES-256-GCM with a fresh random IV on every check, under
+// a key only the server holds, so it tells the admin nothing beyond the
+// counts: two checks of a folder that has not changed never look alike.
+
+/** A count sent back from the check: a whole number. Throws a 400. */
+function countFrom(v, field) {
+  const t = typeof v === 'number' ? String(v) : typeof v === 'string' ? v.trim() : '';
+  if (!/^[0-9]{1,9}$/.test(t)) {
+    throw new LibraryError(400, `${field} must be the count the check answered (a whole number).`);
+  }
+  return Number(t);
+}
+
+/** A row of the tally as the rule functions read it. */
+const tallyFolder = r => ({
+  id: Number(r.id),
+  parent_id: r.up == null ? null : Number(r.up),
+  owner_id: Number(r.owner_id),
+  visibility: r.visibility,
+  division: r.division || null,
+  min_level: r.min_level,
+});
+
+/**
+ * Everything under folder `folderId`, of any owner and any state, read in ONE
+ * statement with the folder's own chain: { folder: { id, name }, files,
+ * folders, hidden }. files: the documents in it or in any folder under it;
+ * folders: the folders under it (itself not counted); hidden: how many of
+ * those this login could not read under the read rule as that statement saw
+ * it (an unfinished upload of somebody else's, a private item of somebody
+ * else's, anything whose own filing shuts them out, anything inside a folder
+ * that does). 404 if the folder is not readable as that statement saw it.
+ * Also members: the digest of exactly which rows those are (membersDigest),
+ * as that same statement saw them — for the token only, never answered.
+ *
+ * Documents come back grouped by folder and filing, never one by one, so a
+ * folder of thousands of files is a few rows; none of them leaves this file.
+ */
+async function clearTally(sql, s, folderId) {
+  const rows = await run(sql, F`WITH RECURSIVE tree(id, parent_id, owner_id, visibility, division, min_level) AS (
+        SELECT f.id, f.parent_id, f.owner_id, f.visibility, f.division, f.min_level
+          FROM mathis_library_folders f WHERE f.id = ${folderId} AND f.company_code = ${s.companyCode}
+      UNION
+        SELECT k.id, k.parent_id, k.owner_id, k.visibility, k.division, k.min_level
+          FROM mathis_library_folders k JOIN tree t ON k.parent_id = t.id
+         WHERE k.company_code = ${s.companyCode})
+    SELECT 'root' AS kind, f.id, f.parent_id AS up, f.owner_id, 0 AS mine, NULL::text AS status,
+           f.visibility, f.division, f.min_level, f.name, ${folderChainOf('f.id', 'f.company_code')} AS chain, 1::bigint AS n,
+           ${membersDigest(s, folderId)} AS members
+      FROM mathis_library_folders f WHERE f.id = ${folderId} AND f.company_code = ${s.companyCode}
+    UNION ALL
+    SELECT 'folder', t.id, t.parent_id, t.owner_id, 0, NULL, t.visibility, t.division, t.min_level, NULL, NULL, 1, NULL
+      FROM tree t WHERE t.id <> ${folderId}
+    UNION ALL
+    SELECT 'docs', NULL, x.folder_id, NULL, x.mine, x.status, x.visibility, x.division, x.min_level, NULL, NULL, count(*), NULL
+      FROM (SELECT d.folder_id, CASE WHEN d.owner_id = ${s.userId} THEN 1 ELSE 0 END AS mine, d.status,
+                   d.visibility, d.division, d.min_level
+              FROM mathis_library_docs d
+             WHERE d.company_code = ${s.companyCode} AND d.folder_id IN (SELECT id FROM tree)) x
+     GROUP BY x.folder_id, x.mine, x.status, x.visibility, x.division, x.min_level`);
+  const root = (rows || []).find(r => r.kind === 'root');
+  if (!root || !chainReadable(s, root.chain, folderId)) throw new LibraryError(404, NO_FOLDER);
+  // The folder itself is readable (its chain, just checked), so the tree
+  // starts at it; everything under it is readable when every folder between
+  // is: the library's own rule (readableFolderSet, readableBy) decides.
+  const byId = new Map([[folderId, { ...tallyFolder(root), parent_id: null }]]);
+  for (const r of rows) if (r.kind === 'folder') byId.set(Number(r.id), tallyFolder(r));
+  const sv = { ...s, folders: { byId, readable: readableFolderSet(s, byId) } };
+  let files = 0, folders = 0, hidden = 0;
+  for (const r of rows) {
+    if (r.kind === 'folder') {
+      folders++;
+      if (!sv.folders.readable.has(Number(r.id))) hidden++;
+    } else if (r.kind === 'docs') {
+      const n = Number(r.n);
+      files += n;
+      const doc = {
+        company_code: s.companyCode, owner_id: Number(r.mine) === 1 ? s.userId : 0, status: r.status,
+        visibility: r.visibility, division: r.division || null, min_level: r.min_level, folder_id: Number(r.up),
+      };
+      if (!readableBy(sv, doc)) hidden += n;
+    }
+  }
+  return { folder: { id: folderId, name: root.name }, files, folders, hidden, members: String(root.members) };
+}
+
+/**
+ * The digest of exactly which rows a clear-out of folder `folderId` takes:
+ * the ids of every folder under it (itself not) and of every document of the
+ * company in it or in any of them, in a fixed order, through sha-256. An SQL
+ * fragment, read in the statement it sits in over that statement's own
+ * `tree` (the folder and every folder under it), so in its snapshot. Ids are
+ * never reused, so an equal digest is the same rows, never a swap.
+ */
+function membersDigest(s, folderId) {
+  return F`(SELECT encode(sha256(convert_to(coalesce(string_agg(m.k || m.id::text, ',' ORDER BY m.k, m.id), ''), 'UTF8')), 'hex')
+      FROM (SELECT 'f'::text AS k, t.id FROM tree t WHERE t.id <> ${folderId}
+            UNION ALL
+            SELECT 'd'::text, d.id FROM mathis_library_docs d
+             WHERE d.company_code = ${s.companyCode} AND d.folder_id IN (SELECT id FROM tree)) m)`;
+}
+
+// The clear-out token: { v, c: company, u: user id, f: folder id, h: the
+// digest }, sealed with AES-256-GCM under a key derived from the server's
+// JWT_SECRET (never a guessable one: without it, no token is made or opened),
+// a fresh random IV every time. base64url of IV | tag | ciphertext.
+const CLEAR_TOKEN_V   = 1;
+const CLEAR_TOKEN_MAX = 1000;          // characters; a real one is about 170
+function clearKey() {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) throw new LibraryError(503, CLEAR_UNAVAILABLE);
+  return crypto.createHmac('sha256', String(secret)).update('mathis-library: folder clear-out token').digest();
+}
+function sealClear(o) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', clearKey(), iv);
+  const body = Buffer.concat([c.update(JSON.stringify({ v: CLEAR_TOKEN_V, ...o }), 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), body]).toString('base64url');
+}
+/** The token opened, or null for anything that is not one this server sealed. */
+function openClear(t) {
+  if (typeof t !== 'string' || !t || t.length > CLEAR_TOKEN_MAX || !/^[A-Za-z0-9_-]+$/.test(t)) return null;
+  const key = clearKey();
+  try {
+    const b = Buffer.from(t, 'base64url');
+    if (b.length < 12 + 16 + 2) return null;
+    const d = crypto.createDecipheriv('aes-256-gcm', key, b.subarray(0, 12));
+    d.setAuthTag(b.subarray(12, 28));
+    const o = JSON.parse(Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'));
+    if (!o || o.v !== CLEAR_TOKEN_V || typeof o.c !== 'string' || !Number.isSafeInteger(o.u) || !Number.isSafeInteger(o.f)
+        || typeof o.h !== 'string' || !/^[0-9a-f]{64}$/.test(o.h)) return null;
+    return o;
+  } catch {
+    return null;
+  }
+}
+
+/** The scope of a clear-out: the tree (uncapped, as for any delete), a folder this login reads, a company admin. */
+async function clearScope(sql, s0, folderId) {
+  const s = await withFolders(sql, s0, { uncapped: true });
+  if (!folderReadable(s, folderId)) throw new LibraryError(404, NO_FOLDER);
+  if (!s.companyAdmin) throw new LibraryError(403, CLEAR_ADMIN_ONLY);
+  return s;
+}
+
+/**
+ * What clearing out a folder would delete: { folder: { id, name }, files,
+ * folders, hidden, token } (clearTally), token the sealed digest of exactly
+ * those rows, for this login and this folder, to send back with the clear.
+ * For a company admin who can read the folder; 403 for anyone else who can;
+ * 404, as for no folder, for anyone who cannot. Reads only.
+ */
+async function clearCheck(c, authz, id) {
+  const s0 = requireScope(authz);
+  const sql = sqlOf(c);
+  const folderId = toId(id);
+  if (!folderId) throw new LibraryError(400, 'id is required.');
+  const s = await clearScope(sql, s0, folderId);
+  const t = await clearTally(sql, s, folderId);
+  const token = sealClear({ c: s.companyCode, u: s.userId, f: folderId, h: t.members });
+  return { folder: t.folder, files: t.files, folders: t.folders, hidden: t.hidden, token };
+}
+
+const isClearRefusal = err => Boolean(err) && String(err.message || '').includes(CLEAR_REFUSAL);
+
+/**
+ * Clear out a folder: { id, files, folders, token } — the counts and the
+ * token clearCheck answered (and, if sent, its hidden too) → { ok, id,
+ * files, folders }. Deletes the folder, every folder under it and every
+ * document in any of them (their parts and text go with them), whoever's and
+ * in whatever state, in ONE statement — or, if what is there now is not
+ * exactly the rows that were counted, nothing at all (409). A token missing
+ * or not one this server sealed is 400; one sealed for another login, folder
+ * or company is 409 (check again), after the who-may answers (404, 403).
+ *
+ * How the statement keeps to exactly the folder's subtree, as it was counted:
+ *   - it reads the subtree, its counts and the digest of its rows in its own
+ *     snapshot, deletes nothing unless they are the counts sent and the
+ *     token's digest (so not a swap of one item for another, which leaves
+ *     the counts alone), and pins the folder's chain (itself and every
+ *     folder above) as this request read it (pinned);
+ *   - something put in the subtree after that snapshot — a document moved in
+ *     or uploaded, a folder made or moved in — is not deleted, so the folder
+ *     it sits in cannot be: the foreign key refuses, and the statement is
+ *     undone (409);
+ *   - something moved OUT after that snapshot is deleted at its new place,
+ *     and DELETE … RETURNING says where; unless every document deleted sat
+ *     in a folder deleted, every folder deleted but this one sat in another,
+ *     this one still where it was read, and the numbers are exactly the
+ *     counts, the statement raises an error and is undone (409). So nothing
+ *     outside the subtree is ever deleted, and never another company's: the
+ *     company is on every row it reads or deletes.
+ */
+async function clearFolder(c, authz, body) {
+  const s0 = requireScope(authz);
+  const sql = sqlOf(c);
+  const b = body && typeof body === 'object' ? body : {};
+  const folderId = toId(b.id);
+  if (!folderId) throw new LibraryError(400, 'id is required.');
+  const files = countFrom(b.files, 'files');
+  const folders = countFrom(b.folders, 'folders');
+  const hiddenSent = b.hidden === undefined || b.hidden === null ? null : countFrom(b.hidden, 'hidden');
+  const s = await clearScope(sql, s0, folderId);
+  const sealed = openClear(b.token);
+  if (!sealed) throw new LibraryError(400, CLEAR_NO_TOKEN);
+  if (sealed.c !== s.companyCode || sealed.u !== s.userId || sealed.f !== folderId) throw new LibraryError(409, CLEAR_CHANGED);
+  const now = await clearTally(sql, s, folderId);
+  if (now.files !== files || now.folders !== folders || (hiddenSent != null && now.hidden !== hiddenSent)
+      || now.members !== sealed.h) {
+    throw new LibraryError(409, CLEAR_CHANGED);
+  }
+  const top = s.folders.byId.get(folderId);
+  let rows;
+  try {
+    rows = await run(sql, F`WITH RECURSIVE tree(id) AS (
+          SELECT f.id FROM mathis_library_folders f WHERE f.id = ${folderId} AND f.company_code = ${s.companyCode}
+        UNION
+          SELECT k.id FROM mathis_library_folders k JOIN tree t ON k.parent_id = t.id
+           WHERE k.company_code = ${s.companyCode}),
+      held AS (
+        SELECT ((SELECT count(*) FROM tree) = ${folders + 1}
+            AND (SELECT count(*) FROM mathis_library_docs d
+                  WHERE d.company_code = ${s.companyCode} AND d.folder_id IN (SELECT id FROM tree)) = ${files}
+            AND ${membersDigest(s, folderId)} = ${sealed.h}
+            AND ${pinned(s, chainOf(s, folderId))}) AS ok),
+      gone_docs AS (
+        DELETE FROM mathis_library_docs d
+         WHERE d.company_code = ${s.companyCode} AND d.folder_id IN (SELECT id FROM tree) AND (SELECT ok FROM held)
+        RETURNING d.id, d.folder_id),
+      gone_folders AS (
+        DELETE FROM mathis_library_folders f
+         WHERE f.company_code = ${s.companyCode} AND f.id IN (SELECT id FROM tree) AND (SELECT ok FROM held)
+        RETURNING f.id, f.parent_id)
+      SELECT CASE
+        WHEN NOT (SELECT ok FROM held) THEN 0
+        WHEN (SELECT count(*) FROM gone_docs) = ${files}
+         AND (SELECT count(*) FROM gone_folders) = ${folders + 1}
+         AND NOT EXISTS (SELECT 1 FROM gone_docs g
+                          WHERE g.folder_id IS NULL OR NOT EXISTS (SELECT 1 FROM gone_folders k WHERE k.id = g.folder_id))
+         AND NOT EXISTS (SELECT 1 FROM gone_folders g WHERE g.id <> ${folderId}
+                            AND (g.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM gone_folders k WHERE k.id = g.parent_id)))
+         AND EXISTS (SELECT 1 FROM gone_folders g WHERE g.id = ${folderId} AND g.parent_id IS NOT DISTINCT FROM ${top.parent_id})
+        THEN 1
+        ELSE CAST((${CLEAR_REFUSAL + ' at '} || clock_timestamp()::text) AS int)
+      END AS n`);
+  } catch (err) {
+    // Something put in it at the same moment (the foreign key), something
+    // moved out of it (the refusal), or two writes that crossed: undone.
+    if (isForeignKeyError(err) || isClearRefusal(err) || isConflictError(err)) throw new LibraryError(409, CLEAR_CHANGED);
+    throw err;
+  }
+  if (!rows[0] || Number(rows[0].n) !== 1) throw new LibraryError(409, CLEAR_CHANGED);
+  // There is no audit table for the library; the log says who cleared out
+  // what — counts and ids of the folder and the person, never a name.
+  console.info(`[mathis-library] company ${s.companyCode}: user ${s.userId} cleared out folder ${folderId}, `
+    + `deleting ${files} file(s) and ${folders} subfolder(s) under it; ${now.hidden} of those were hidden from them.`);
+  return { ok: true, id: folderId, files, folders };
+}
+
 // ── What Mathis reads ─────────────────────────────────────────────────────
 
 function cleanQuery(q) {
@@ -2065,7 +2352,7 @@ module.exports = {
   libraryScope, hasLibrary, canRead, canManage, uploadTargets, readableFilter, readableBy, manageableBy,
   // the endpoint
   listing, getDocument, startUpload, putPart, finishUpload, rereadDocument, readPart, updateDoc, deleteDoc, limits,
-  createFolder, updateFolder, deleteFolder,
+  createFolder, updateFolder, deleteFolder, clearCheck, clearFolder,
   // folders: the rule
   FOLDER_MAX_DEPTH, FOLDER_NAME_MAX, FOLDER_MAX, FOLDER_LOAD_MAX,
   withFolders, folderScope, folderReadable, folderManageable,
@@ -2076,6 +2363,6 @@ module.exports = {
     F, run, typeFromName, familyOf, isStrictBase64, base64Bytes, capPages, normaliseChunks, normalisePages,
     cleanText, cleanFilename, fallbackWords, likeEscape, partsProblem, resolveTarget, ocrError, readError,
     filingReadable, readableFolderSet, within, accessWords, cleanFolderName, chainOf, heightOf, depthOf, canFileAt,
-    chainReadable, readableNow, isConflictError, folderChainOf,
+    chainReadable, readableNow, isConflictError, folderChainOf, clearTally, countFrom, sealClear, openClear,
   },
 };
