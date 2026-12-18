@@ -54,7 +54,8 @@ const origLoad = Module._load;
 Module._load = function (request) {
   if (request === '@neondatabase/serverless') return { neon: () => makeSql(client) };
   if (request === './lib/auth') {
-    return { requireDivision: () => ({ payload: { companyCode: CO }, division: DIVISION }) };
+    // A caller who may set job money (level 3): the rows' money as sent.
+    return { requireDivision: () => ({ payload: { companyCode: CO }, division: DIVISION }), mayPriceBid: () => true };
   }
   return origLoad.apply(this, arguments);
 };

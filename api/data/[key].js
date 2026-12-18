@@ -29,7 +29,7 @@ const {
   mayPriceBid,
 } = require('../lib/auth');
 // Job money a save below level 3 does not change (api/lib/job-money-keep.js).
-const { keepBid, keepCostRows, changesBeyondStatus, refuseMoney } = require('../lib/job-money-keep');
+const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, refuseMoney } = require('../lib/job-money-keep');
 // How many times a save that keeps job money reads again and retries after
 // another save landed between its read and its write (the purchase-order
 // lists' compare-and-set, api/lib/po-sync.js).
@@ -79,6 +79,14 @@ const COST_ROWS_RE = /^fct_(?:paving_|kiewit_|mansio_)?cost_rows$/;
 // apiece. Nothing deletes that old list, and nothing current saves it.
 const JOB_INDEX_KEYS = new Set(['fct_projects_index', 'fct_paving_projects_index', 'fct_kiewit_projects_index', 'fct_mansio_projects_index']);
 const OLD_JOB_LIST_KEYS = new Set(['fct_projects', 'fct_paving_projects', 'fct_kiewit_projects', 'fct_mansio_projects']);
+// That old list saved below level 3 in its division: refused, in the shape of
+// the job-money refusals (api/lib/job-money-keep.js REFUSALS).
+function refuseOldJobList(res) {
+  return res.status(403).json({
+    error: 'Refused',
+    detail: 'The old job list is saved by level 3 and admin only, so this was not saved.',
+  });
+}
 const isArchivedRecord = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v) && v.archived === true;
 
 function isAllowedKey(k) {
@@ -353,6 +361,13 @@ module.exports = async (req, res) => {
     if (OLD_JOB_LIST_KEYS.has(key) && !isCurrentPage(req)) {
       return refuseOldPage(res, req, payload, `a save of the old job list ${key}`);
     }
+    // Nor, below level 3 in its division, by anyone: its jobs carry their bid
+    // prices and the Daily Tracking rows they still hold, whose money is
+    // taken when the row is moved out (api/lib/daily-money.js). No page saves
+    // it at any level.
+    if (OLD_JOB_LIST_KEYS.has(key) && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      return refuseOldJobList(res);
+    }
 
     // Machines renamed from the equipment register (api/equipment-rename.js).
     // A tab that loaded before a rename still holds the old names, and its
@@ -587,25 +602,30 @@ module.exports = async (req, res) => {
       for (let attempt = 0; attempt < CAS_ATTEMPTS && !written; attempt++) {
         const cur = await readNow();
         if (!cur.length) {
-          // No record: made as sent, unless below level 3 with prices.
+          // No record: made as sent, unless below level 3 with prices. No
+          // Daily Tracking rows carried in (keepCarriedRows).
           const kept = keepBid(stored, null, opts);
           if (kept.refuse) return refuseMoney(res, kept.refuse, payload, `a save of ${key}`);
+          const fresh = keepCarriedRows(kept.value, null);
           const made = await sql`
             INSERT INTO app_data (key, value, updated_at)
-            VALUES (${scopedKey}, ${JSON.stringify(kept.value)}, NOW())
+            VALUES (${scopedKey}, ${JSON.stringify(fresh)}, NOW())
             ON CONFLICT (key) DO NOTHING
             RETURNING 1 AS ok
           `;
-          if (made.length) { stored = kept.value; written = true; }
+          if (made.length) { stored = fresh; written = true; }
           continue;
         }
         const was = cur[0].value;
         if (was === null || was === undefined) return jobDeleted();
         const kept = keepBid(stored, was, opts);
         if (kept.refuse) return refuseMoney(res, kept.refuse, payload, `a save of ${key}`);
+        // The Daily Tracking rows the record carries: the stored ones it
+        // still lists, none added (keepCarriedRows).
+        const next = keepCarriedRows(kept.value, was);
         // The archive conditions of the write below, word for word.
         const wrote = await sql`
-          UPDATE app_data SET value = ${JSON.stringify(kept.value)}, updated_at = NOW()
+          UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
           WHERE key = ${scopedKey}
             AND updated_at::text IS NOT DISTINCT FROM ${cur[0].t}::text
             AND app_data.value <> 'null'::jsonb
@@ -619,7 +639,7 @@ module.exports = async (req, res) => {
           RETURNING 1 AS ok
         `;
         if (wrote.length) {
-          stored = kept.value;
+          stored = next;
           bidBefore = was && typeof was === 'object' && !Array.isArray(was) ? was.bidItems : null;
           written = true;
           continue;
@@ -790,6 +810,18 @@ module.exports = async (req, res) => {
     if (isJob && Object.prototype.hasOwnProperty.call(fields, 'bidItems')
         && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
       return res.status(403).json({ error: 'Your level in this division cannot replace a job\'s bid.' });
+    }
+    // Nor the Daily Tracking rows its record still carries, whose money is
+    // taken when such a row is moved out (api/lib/daily-money.js): a whole
+    // save below level 3 keeps the stored ones (keepCarriedRows). No page
+    // merges them in at any level.
+    if (isJob && Object.prototype.hasOwnProperty.call(fields, 'dailyRows')
+        && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      return res.status(403).json({ error: 'Your level in this division cannot replace the daily entries a job\'s record carries.' });
+    }
+    // Nor the old single job list, below level 3 (see the PUT handler).
+    if (OLD_JOB_LIST_KEYS.has(key) && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      return refuseOldJobList(res);
     }
     // Nor its contract by year, whose bid figures are worked out from the
     // prices: a whole save below level 3 changes it only from a copy whose

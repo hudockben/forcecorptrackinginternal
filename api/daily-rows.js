@@ -1,7 +1,7 @@
 'use strict';
 
 const { neon }            = require('@neondatabase/serverless');
-const { requireDivision, PO_JOB_DIVISIONS } = require('./lib/auth');
+const { requireDivision, mayPriceBid, PO_JOB_DIVISIONS } = require('./lib/auth');
 const poSync              = require('./lib/po-sync');
 const { PROJECT_KEY_PREFIX } = require('./lib/procurement-docs');
 // What a job page left open since before the current build may still do.
@@ -10,6 +10,9 @@ const { isCurrentPage, refuseOldPage, refuseOldEntry } = require('./lib/page-rev
 // name (a tab loaded before the rename, an offline entry replayed) is saved
 // under the new one (api/lib/equipment-rename.js).
 const { renameRecords } = require('./lib/equipment-rename');
+// Daily-row money below level 3 is the server's: a keeper's row is priced
+// from the division's lists, its stored money kept (api/lib/daily-money.js).
+const dailyMoney = require('./lib/daily-money');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -165,13 +168,18 @@ function removedAnswer(res, t, line) {
 const ROW_CMP_TEXT = ['field_type', 'employee', 'job_class', 'equipment', 'material', 'supplier', 'po_num'];
 const ROW_CMP_NUM  = ['rate', 'labor_hours', 'equip_unit_cost', 'equip_hours', 'units_purchased', 'unit_cost', 'material_cost', 'quantity'];
 const codeKey = v => String(v == null ? '' : v).trim().toLowerCase();
-/** Does the write `row` change anything on `stored` besides its codes? */
-function changesMoreThanCodes(row, stored) {
+/**
+ * Does the write `row` change anything on `stored` besides its codes? Money
+ * the write does not set is no change: a money key the row leaves out, and
+ * any money a keeper sends (`keep`: the server keeps or prices it).
+ */
+function changesMoreThanCodes(row, stored, keep) {
   if (String(dateOrToday(row.date)).slice(0, 10) !== _isoDate(stored.date)) return true;
   if (ROW_CMP_TEXT.some(k => String(row[k] == null ? '' : row[k]).trim() !== String(stored[k] == null ? '' : stored[k]).trim())) return true;
-  return ROW_CMP_NUM.some(k => Math.abs(parseFloatOrZero(row[k]) - parseFloatOrZero(stored[k])) > 0.00005);
+  return ROW_CMP_NUM.some(k => !(dailyMoney.MONEY_KEYS.includes(k) && (keep || !(k in row)))
+    && Math.abs(parseFloatOrZero(row[k]) - parseFloatOrZero(stored[k])) > 0.00005);
 }
-async function staleRowCodes(sql, companyCode, division, rowId, poJob, row) {
+async function staleRowCodes(sql, companyCode, division, rowId, poJob, row, keep) {
   try {
     if (!row || !(PO_JOB_DIVISIONS || []).includes(division)) return null;
     const told = poJob && typeof poJob === 'object' && !Array.isArray(poJob) && poJob.orderId != null && poJob.lineId != null;
@@ -186,7 +194,7 @@ async function staleRowCodes(sql, companyCode, division, rowId, poJob, row) {
     `;
     if (!stored || stored.timesheet_entry_id != null) return null;
     if (codeKey(row.cost_code) === codeKey(stored.cost_code) && codeKey(row.sub_code) === codeKey(stored.sub_code)) return null;
-    if (!told && (!namesPO(stored.po_num) || !changesMoreThanCodes(row, stored))) return null;
+    if (!told && (!namesPO(stored.po_num) || !changesMoreThanCodes(row, stored, keep))) return null;
     const { list } = await poSync.readPOBlob(sql, poSync.blobKeyFor(companyCode, division));
     const orders = Array.isArray(list) ? list : [];
     const isRow = l => l && !poSync.isDailyLine(l) && String(l.po_row_id == null ? '' : l.po_row_id) === String(rowId);
@@ -450,6 +458,74 @@ async function insertRows(sql, projectId, companyCode, division, rows) {
   }
 }
 
+// ── Daily-row money below level 3 ─────────────────────────────────────────
+// A keeper's row (a caller below level 3 in the division, or a row that says
+// its page draws no job money: dailyMoney.isKeeper) is priced here, not taken
+// as sent: new rows by dailyMoney.priceNewRow, stored rows kept unless an
+// input that sets a price changed (the PUT below). Admin and level 3 write as
+// before, except that a money key a PUT leaves out keeps what is stored.
+
+/** Is this write a keeper's? Per row: a level 3 tab may send a row a level 1 or 2 tab left unsent. */
+const keeperRow = (mayPrice, row, body) =>
+  dailyMoney.isKeeper(mayPrice, row) || Boolean(body && body.costFree === true);
+
+/**
+ * New truck's rows `ids` (api/lib/trucking-keep.js isTruckRow, as stored)
+ * given the rate of the trucking entry of their job that links each, read in
+ * this one statement: from the stored list, else the table. A trucking save
+ * that links a row as it is being added finds no row to give its rate to,
+ * and the row was priced from what was read before that save landed: of the
+ * two, the write landing last leaves the row at the entry's rate. Logged,
+ * never fatal: the row is stored, at the rate read before.
+ */
+async function settleTruckRows(sql, companyCode, division, ids) {
+  const { SQL_TRUCK_CLASS_RE: TRUCK_RE, SQL_RATE_LEAD_RE: RATE_RE } = dailyMoney;
+  try {
+    await sql`
+      UPDATE daily_tracking d
+         SET equip_unit_cost = x.rate, updated_at = NOW()
+        FROM (
+          SELECT DISTINCT ON (l.row_id, l.project_id) l.row_id, l.project_id, l.rate
+            FROM (
+              SELECT e->>'tr_row_id' AS row_id, e->>'project_id' AS project_id, 0 AS pref,
+                     round(COALESCE(substring(e->>'rate' from ${RATE_RE}::text)::numeric, 0), 4) AS rate
+                FROM app_data a,
+                     jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) e
+               WHERE a.key = ${companyCode + ':fct_trucking:' + division} AND jsonb_typeof(e) = 'object'
+                 AND e->>'tr_row_id' = ANY(${ids})
+              UNION ALL
+              SELECT t.tr_row_id, t.project_id, 1 AS pref, round(COALESCE(t.rate, 0), 4)
+                FROM trucking_entries t
+               WHERE t.company_code = ${companyCode} AND t.division = ${division} AND t.tr_row_id = ANY(${ids})
+            ) l
+           ORDER BY l.row_id, l.project_id, l.pref
+        ) x
+       WHERE d.company_code = ${companyCode} AND d.division = ${division}
+         AND d.row_id = x.row_id AND d.project_id = x.project_id
+         AND d.timesheet_entry_id IS NULL
+         AND COALESCE(d.job_class, '') ~* ${TRUCK_RE}::text
+         AND COALESCE(d.labor_hours, 0) = 0
+         AND abs(x.rate) < 10000000000
+         AND d.equip_unit_cost IS DISTINCT FROM x.rate
+    `;
+  } catch (err) {
+    console.error('[daily-rows] a truck\'s row not given its entry\'s rate:', err.message);
+  }
+}
+
+/**
+ * What a keeper's row is priced from could not be read: nothing is saved,
+ * rather than a row priced from nothing (stored as $0). A 503, which every
+ * job page build keeps in its write-ahead log and sends again.
+ */
+function refusePriceRead(res, err) {
+  console.error('[daily-rows] could not read the lists a row is priced from; refused:', err && err.message);
+  return res.status(503).json({
+    error: 'Unavailable',
+    detail: 'The server could not read the prices this entry is worked out from, so nothing was saved. Try again in a moment.',
+  });
+}
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
@@ -600,7 +676,24 @@ module.exports = async (req, res) => {
       if (removedIds.length) {
         console.warn(`[daily-rows] skipped ${removedIds.length} cost row(s) removed with their purchase order on POST`);
       }
-      if (clean.length) await insertRows(sql, projectId, companyCode, division, clean);
+      // A keeper's rows: their money is the server's (dailyMoney.priceNewRow).
+      let toWrite = clean;
+      const mayPrice = mayPriceBid(payload, division);
+      const keepers = clean.filter(r => keeperRow(mayPrice, r, req.body));
+      if (keepers.length) {
+        let ctx;
+        try {
+          ctx = await dailyMoney.readKeeperContext(sql, { companyCode, division, projectId: String(projectId), rows: keepers, newRows: true });
+        } catch (err) { return refusePriceRead(res, err); }
+        const kept = new Set(keepers);
+        toWrite = clean.map(r => (kept.has(r) ? Object.assign({}, r, dailyMoney.priceNewRow(r, ctx)) : r));
+      }
+      if (toWrite.length) await insertRows(sql, projectId, companyCode, division, toWrite);
+      // A keeper's truck's row takes its entry's rate, read again now the
+      // row is in: a trucking save linking it may have landed after the read
+      // above, and found no row to give its rate to (settleTruckRows).
+      const followers = keepers.filter(r => dailyMoney.isTruckRow(r)).map(r => String(r.id));
+      if (followers.length) await settleTruckRows(sql, companyCode, division, followers);
       // A row deleted with its order between the check above and the insert
       // is deleted again (sweepTombstonedRows), and counted as skipped.
       const swept = clean.length ? await sweepRemoved(sql, companyCode, division, clean.map(r => String(r.id))) : new Set();
@@ -681,34 +774,101 @@ module.exports = async (req, res) => {
         return refuseOldEntry(res, req, payload, `a daily entry for job ${projectId}, which has no record`);
       }
 
+      // Below level 3 the money is the server's (dailyMoney): a keeper's row
+      // keeps what is stored, or is priced where an input that sets a price
+      // changed; a row not stored yet is priced as a new one.
+      const keep = keeperRow(mayPriceBid(payload, division), row, req.body);
+
       // A row an order raised, written whole from a copy of the order that
       // missed a re-code of its delivery (staleRowCodes): the codes it
       // carries are that copy's, and the row keeps its own.
       const codesKept = existingDt && existingDt.timesheet_entry_id == null && namesPO(existingDt.po_num)
-        ? await staleRowCodes(sql, companyCode, division, id, req.body.poJob, row) : null;
+        ? await staleRowCodes(sql, companyCode, division, id, req.body.poJob, row, keep) : null;
       if (codesKept) {
         row.cost_code = codesKept.cost_code;
         row.sub_code  = codesKept.sub_code;
       }
 
+      // The money each branch below writes. As sent for admin and level 3
+      // (a key the row leaves out keeps what is stored, `has`); for a keeper
+      // the new row's prices (`fresh`, stored only by an insert) and what a
+      // change may re-price the stored row to (`cand`).
+      const has = k => Object.prototype.hasOwnProperty.call(row, k) && row[k] !== undefined;
+      let fresh = {
+        rate: parseFloatOrZero(row.rate), equip_unit_cost: parseFloatOrZero(row.equip_unit_cost),
+        unit_cost: parseFloatOrZero(row.unit_cost), material_cost: parseFloatOrZero(row.material_cost),
+        equip_total_override: null, total_cost: null,
+      };
+      let cand = { candRate: null, empOnList: false, eqOnList: false, eqPrice: 0 };
+      if (keep) {
+        try {
+          // The job a stored row is stored under (the write does not move it),
+          // else the one sent.
+          let job = projectId != null && projectId !== '' ? String(projectId) : '';
+          if (existingDt) {
+            const [at] = await sql`
+              SELECT project_id FROM daily_tracking
+              WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
+            `;
+            if (at && at.project_id != null) job = String(at.project_id);
+          }
+          const asNew = Object.assign({}, row, { id });
+          const ctx = await dailyMoney.readKeeperContext(sql, { companyCode, division, projectId: job, rows: [asNew], newRows: !existingDt });
+          fresh = dailyMoney.priceNewRow(asNew, ctx);
+          cand = dailyMoney.putCandidates(row, ctx);
+        } catch (err) { return refusePriceRead(res, err); }
+      }
+      const truckKey = `${companyCode}:fct_trucking:${division}`;
+      const { SQL_HAUL_RE: HAUL_RE, SQL_TRAVEL_RE: TRAVEL_RE, SQL_TRUCK_CLASS_RE: TRUCK_RE, SQL_RATE_LEAD_RE: RATE_RE } = dailyMoney;
+      // A truck's own row (job class Trucking, no labour hours) that an entry
+      // of its job links (tr_row_id) is a truck's row: its machine price is
+      // the entry's rate. Each write below reads that link itself (`link`:
+      // the entries naming this row, from the stored list, else the table, by
+      // job), so of this write and a trucking save racing it, whichever lands
+      // last leaves the row at the entry's rate. A keeper's write of such a
+      // row takes that rate whatever it sent; a row an entry names that is
+      // not a truck's own is priced as any other.
+      const followsEntry = keep;
+      const sentTruck = dailyMoney.isTruckRow(row);
+
+      // The keeper's test of "changed" is made in the write itself, against
+      // the row as stored then: a stale copy cannot put back a price a level 3
+      // set meanwhile. A truck's row is never re-priced here.
       if (projectId) {
         await sql`
+          WITH link AS (
+            SELECT te->>'project_id' AS project_id, 0 AS pref,
+                   round(COALESCE(substring(te->>'rate' from ${RATE_RE}::text)::numeric, 0), 4) AS rate
+              FROM app_data ta,
+                   jsonb_array_elements(CASE WHEN jsonb_typeof(ta.value) = 'array' THEN ta.value ELSE '[]'::jsonb END) te
+             WHERE ta.key = ${truckKey} AND jsonb_typeof(te) = 'object' AND te->>'tr_row_id' = ${id}
+            UNION ALL
+            SELECT t.project_id, 1 AS pref, round(COALESCE(t.rate, 0), 4) AS rate
+              FROM trucking_entries t
+             WHERE t.company_code = ${companyCode} AND t.division = ${division} AND t.tr_row_id = ${id}
+          )
           INSERT INTO daily_tracking (
             row_id, project_id, company_code, division,
             date, field_type, employee, cost_code, sub_code, job_class,
             rate, labor_hours, equipment, equip_unit_cost, equip_hours,
             material, supplier, po_num, units_purchased, unit_cost,
-            material_cost, quantity, updated_at
+            material_cost, quantity, equip_total_override, total_cost_override, updated_at
           ) VALUES (
             ${id}, ${projectId}, ${companyCode}, ${division},
             ${dateOrToday(row.date)}, ${row.field_type || null}, ${row.employee || null},
             ${row.cost_code || null}, ${row.sub_code || null}, ${row.job_class || null},
-            ${parseFloatOrZero(row.rate)}, ${parseFloatOrZero(row.labor_hours)},
-            ${row.equipment || null}, ${parseFloatOrZero(row.equip_unit_cost)},
+            ${fresh.rate}, ${parseFloatOrZero(row.labor_hours)},
+            ${row.equipment || null},
+            COALESCE(CASE WHEN ${followsEntry && sentTruck}::boolean
+                          THEN (SELECT link.rate FROM link
+                                 WHERE link.project_id = ${String(projectId)}::text AND abs(link.rate) < 10000000000
+                                 ORDER BY link.pref LIMIT 1) END,
+                     ${fresh.equip_unit_cost}::numeric),
             ${parseFloatOrZero(row.equip_hours)}, ${row.material || null},
             ${row.supplier || null}, ${row.po_num || null},
-            ${parseFloatOrZero(row.units_purchased)}, ${parseFloatOrZero(row.unit_cost)},
-            ${parseFloatOrZero(row.material_cost)}, ${parseFloatOrZero(row.quantity)},
+            ${parseFloatOrZero(row.units_purchased)}, ${fresh.unit_cost},
+            ${fresh.material_cost}, ${parseFloatOrZero(row.quantity)},
+            ${fresh.equip_total_override}, ${fresh.total_cost},
             NOW()
           )
           ON CONFLICT (row_id) DO UPDATE SET
@@ -718,24 +878,72 @@ module.exports = async (req, res) => {
             cost_code       = EXCLUDED.cost_code,
             sub_code        = EXCLUDED.sub_code,
             job_class       = EXCLUDED.job_class,
-            rate            = EXCLUDED.rate,
+            rate            = CASE
+              WHEN NOT ${keep}::boolean THEN
+                CASE WHEN ${has('rate')}::boolean THEN EXCLUDED.rate ELSE daily_tracking.rate END
+              WHEN ${cand.candRate}::numeric IS NOT NULL
+                AND (   (daily_tracking.employee IS DISTINCT FROM EXCLUDED.employee AND ${cand.empOnList}::boolean)
+                     OR ((COALESCE(daily_tracking.field_type, '') ~* ${HAUL_RE}::text) <> (COALESCE(EXCLUDED.field_type, '') ~* ${HAUL_RE}::text))
+                     OR ((COALESCE(daily_tracking.sub_code, '') ~* ${TRAVEL_RE}::text) <> (COALESCE(EXCLUDED.sub_code, '') ~* ${TRAVEL_RE}::text)))
+                AND NOT (EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
+                         AND COALESCE(daily_tracking.job_class, '') ~* ${TRUCK_RE}::text
+                         AND COALESCE(daily_tracking.labor_hours, 0) = 0)
+                THEN ${cand.candRate}::numeric
+              ELSE daily_tracking.rate END,
             labor_hours     = EXCLUDED.labor_hours,
             equipment       = EXCLUDED.equipment,
-            equip_unit_cost = EXCLUDED.equip_unit_cost,
+            equip_unit_cost = CASE
+              WHEN ${followsEntry}::boolean
+                AND COALESCE(daily_tracking.job_class, '') ~* ${TRUCK_RE}::text
+                AND COALESCE(daily_tracking.labor_hours, 0) = 0
+                AND EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
+                THEN COALESCE((SELECT link.rate FROM link
+                                WHERE link.project_id = daily_tracking.project_id AND abs(link.rate) < 10000000000
+                                ORDER BY link.pref LIMIT 1), daily_tracking.equip_unit_cost)
+              WHEN NOT ${keep}::boolean THEN
+                CASE WHEN ${has('equip_unit_cost')}::boolean THEN EXCLUDED.equip_unit_cost ELSE daily_tracking.equip_unit_cost END
+              WHEN ${cand.eqOnList}::boolean
+                AND daily_tracking.equipment IS DISTINCT FROM EXCLUDED.equipment
+                AND NOT (EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
+                         AND COALESCE(daily_tracking.job_class, '') ~* ${TRUCK_RE}::text
+                         AND COALESCE(daily_tracking.labor_hours, 0) = 0)
+                THEN ${cand.eqPrice}::numeric
+              ELSE daily_tracking.equip_unit_cost END,
             equip_hours     = EXCLUDED.equip_hours,
             material        = EXCLUDED.material,
             supplier        = EXCLUDED.supplier,
             po_num          = EXCLUDED.po_num,
             units_purchased = EXCLUDED.units_purchased,
-            unit_cost       = EXCLUDED.unit_cost,
-            material_cost   = EXCLUDED.material_cost,
+            unit_cost       = CASE WHEN NOT ${keep}::boolean AND ${has('unit_cost')}::boolean
+                                   THEN EXCLUDED.unit_cost ELSE daily_tracking.unit_cost END,
+            material_cost   = CASE
+              WHEN NOT ${keep}::boolean THEN
+                CASE WHEN ${has('material_cost')}::boolean THEN EXCLUDED.material_cost ELSE daily_tracking.material_cost END
+              WHEN daily_tracking.units_purchased IS DISTINCT FROM EXCLUDED.units_purchased
+                THEN round(EXCLUDED.units_purchased * daily_tracking.unit_cost, 4)
+              ELSE daily_tracking.material_cost END,
             quantity        = EXCLUDED.quantity,
             updated_at      = NOW()
           WHERE daily_tracking.company_code = ${companyCode}
             AND daily_tracking.division     = ${division}
         `;
       } else {
+        // No job sent (a row added on the phone form, edited before a reload):
+        // only a stored row changes. The same money rules, the new values
+        // as sent here, the stored ones as the row has them.
+        const units = parseFloatOrZero(row.units_purchased);
         await sql`
+          WITH link AS (
+            SELECT te->>'project_id' AS project_id, 0 AS pref,
+                   round(COALESCE(substring(te->>'rate' from ${RATE_RE}::text)::numeric, 0), 4) AS rate
+              FROM app_data ta,
+                   jsonb_array_elements(CASE WHEN jsonb_typeof(ta.value) = 'array' THEN ta.value ELSE '[]'::jsonb END) te
+             WHERE ta.key = ${truckKey} AND jsonb_typeof(te) = 'object' AND te->>'tr_row_id' = ${id}
+            UNION ALL
+            SELECT t.project_id, 1 AS pref, round(COALESCE(t.rate, 0), 4) AS rate
+              FROM trucking_entries t
+             WHERE t.company_code = ${companyCode} AND t.division = ${division} AND t.tr_row_id = ${id}
+          )
           UPDATE daily_tracking SET
             date            = ${dateOrToday(row.date)},
             field_type      = ${row.field_type || null},
@@ -743,17 +951,50 @@ module.exports = async (req, res) => {
             cost_code       = ${row.cost_code || null},
             sub_code        = ${row.sub_code || null},
             job_class       = ${row.job_class || null},
-            rate            = ${parseFloatOrZero(row.rate)},
+            rate            = CASE
+              WHEN NOT ${keep}::boolean THEN
+                CASE WHEN ${has('rate')}::boolean THEN ${parseFloatOrZero(row.rate)}::numeric ELSE rate END
+              WHEN ${cand.candRate}::numeric IS NOT NULL
+                AND (   (employee IS DISTINCT FROM ${row.employee || null}::text AND ${cand.empOnList}::boolean)
+                     OR ((COALESCE(field_type, '') ~* ${HAUL_RE}::text) <> (COALESCE(${row.field_type || null}::text, '') ~* ${HAUL_RE}::text))
+                     OR ((COALESCE(sub_code, '') ~* ${TRAVEL_RE}::text) <> (COALESCE(${row.sub_code || null}::text, '') ~* ${TRAVEL_RE}::text)))
+                AND NOT (EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
+                         AND COALESCE(job_class, '') ~* ${TRUCK_RE}::text
+                         AND COALESCE(labor_hours, 0) = 0)
+                THEN ${cand.candRate}::numeric
+              ELSE rate END,
             labor_hours     = ${parseFloatOrZero(row.labor_hours)},
             equipment       = ${row.equipment || null},
-            equip_unit_cost = ${parseFloatOrZero(row.equip_unit_cost)},
+            equip_unit_cost = CASE
+              WHEN ${followsEntry}::boolean
+                AND COALESCE(job_class, '') ~* ${TRUCK_RE}::text
+                AND COALESCE(labor_hours, 0) = 0
+                AND EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
+                THEN COALESCE((SELECT link.rate FROM link
+                                WHERE link.project_id = daily_tracking.project_id AND abs(link.rate) < 10000000000
+                                ORDER BY link.pref LIMIT 1), equip_unit_cost)
+              WHEN NOT ${keep}::boolean THEN
+                CASE WHEN ${has('equip_unit_cost')}::boolean THEN ${parseFloatOrZero(row.equip_unit_cost)}::numeric ELSE equip_unit_cost END
+              WHEN ${cand.eqOnList}::boolean
+                AND equipment IS DISTINCT FROM ${row.equipment || null}::text
+                AND NOT (EXISTS (SELECT 1 FROM link WHERE link.project_id = daily_tracking.project_id)
+                         AND COALESCE(job_class, '') ~* ${TRUCK_RE}::text
+                         AND COALESCE(labor_hours, 0) = 0)
+                THEN ${cand.eqPrice}::numeric
+              ELSE equip_unit_cost END,
             equip_hours     = ${parseFloatOrZero(row.equip_hours)},
             material        = ${row.material || null},
             supplier        = ${row.supplier || null},
             po_num          = ${row.po_num || null},
-            units_purchased = ${parseFloatOrZero(row.units_purchased)},
-            unit_cost       = ${parseFloatOrZero(row.unit_cost)},
-            material_cost   = ${parseFloatOrZero(row.material_cost)},
+            units_purchased = ${units},
+            unit_cost       = CASE WHEN NOT ${keep}::boolean AND ${has('unit_cost')}::boolean
+                                   THEN ${parseFloatOrZero(row.unit_cost)}::numeric ELSE unit_cost END,
+            material_cost   = CASE
+              WHEN NOT ${keep}::boolean THEN
+                CASE WHEN ${has('material_cost')}::boolean THEN ${parseFloatOrZero(row.material_cost)}::numeric ELSE material_cost END
+              WHEN units_purchased IS DISTINCT FROM ${units}::numeric(14,4)
+                THEN round(${units}::numeric(14,4) * unit_cost, 4)
+              ELSE material_cost END,
             quantity        = ${parseFloatOrZero(row.quantity)},
             updated_at      = NOW()
           WHERE row_id = ${id} AND company_code = ${companyCode}

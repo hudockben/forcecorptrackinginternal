@@ -410,12 +410,14 @@ async function testLinkedRows() {
   console.log('\n[the linked Daily Tracking row takes the rate]');
   await put('fct_project_' + JOB, { id: JOB, 'project-name': 'Trucking job' });
   await fresh();
-  // Row first: the page posts the row, then saves the entry.
+  // Row first: the page posts the row, then saves the entry. Below level 3
+  // the row's money is the server's (api/daily-rows.js): no entry links it
+  // yet, so it is priced from the list.
   let r = await postRow(U.T_L2, 'R15ROW1', '100');
-  assert('(control) the row posted: 200, at 100', r.statusCode === 200 && (await rowRate('R15ROW1')) === 100, show(r));
+  assert('the row posted before its entry: 200, at the list\'s 88 (a level 2\'s figure is not taken)', r.statusCode === 200 && (await rowRate('R15ROW1')) === 88, show(r));
   let list = [...BASE(), E('e5', { project_id: JOB, tr_row_id: 'R15ROW1' })];
   r = await save(U.T_L2, list);
-  assert('the entry saved with its new link: the row keeps 100 (the same)', r.statusCode === 200 && (await rowRate('R15ROW1')) === 100, await rowRate('R15ROW1'));
+  assert('the entry saved with its new link: the row takes its 100', r.statusCode === 200 && (await rowRate('R15ROW1')) === 100, await rowRate('R15ROW1'));
   list = edit(list, 'e5', { truck_type: 'Tri-Axle 12' });
   r = await save(U.T_L2, list);
   assert('row first: Tri-Axle 12 picked, the entry filled 95, the row 95', (await entryOf('turf', 'e5')).rate === '95' && (await rowRate('R15ROW1')) === 95, `${JSON.stringify(await entryOf('turf', 'e5'))} row ${await rowRate('R15ROW1')}`);
@@ -428,7 +430,7 @@ async function testLinkedRows() {
   r = await save(U.T_L2, list);
   assert('entry first: the save with a link to a row not there yet: 200, the entry filled 140.50', r.statusCode === 200 && (await entryOf('turf', 'e6')).rate === '140.50', show(r));
   r = await postRow(U.T_L2, 'R15ROW2', '0', { equipment: 'Lowboy 3' });
-  assert('(control) the row lands after, with what the page posted (0)', r.statusCode === 200 && (await rowRate('R15ROW2')) === 0, show(r));
+  assert('the row lands after: its entry\'s 140.50, not the 0 the page posted', r.statusCode === 200 && (await rowRate('R15ROW2')) === 140.5, show(r));
   r = await save(U.T_L2, edit(list, 'e6', { rate: '150' }));
   assert('…the next rate typed on the entry moves the row: 150', (await rowRate('R15ROW2')) === 150, await rowRate('R15ROW2'));
   r = await save(U.T_L3, edit(list, 'e6', { rate: '155.25' }));
@@ -441,7 +443,9 @@ async function testLinkedRows() {
   await postRow(U.T_L3, 'R15ROW3', '100');
   // An old sales tab types 999: the page writes it onto the row, then saves the list.
   r = await putRow(U.T_SALES, 'R15ROW3', { date: '2026-12-10', employee: 'Dale', job_class: 'Trucking', equipment: 'Dump Truck 7', equip_unit_cost: '999', equip_hours: '8', quantity: '3' });
-  assert('(control) the page\'s row write landed first: 999', r.statusCode === 200 && (await rowRate('R15ROW3')) === 999, show(r));
+  assert('the page\'s row write, first: 200, the row keeps 100 (no rate taken from sales)', r.statusCode === 200 && (await rowRate('R15ROW3')) === 100, show(r));
+  // As a row write from before the server kept daily-row money left it.
+  await q(`UPDATE daily_tracking SET equip_unit_cost = 999 WHERE row_id = 'R15ROW3'`);
   r = await save(U.T_SALES, [...BASE(), E('e7', { project_id: JOB, tr_row_id: 'R15ROW3', rate: '999' })]);
   assert('the save keeps 100 on the entry, and the row is put back to 100', (await entryOf('turf', 'e7')).rate === '100' && (await rowRate('R15ROW3')) === 100, `row ${await rowRate('R15ROW3')}`);
   // A rate that was taken, or none sent, moves no row: a level 3's own figure on it stays.

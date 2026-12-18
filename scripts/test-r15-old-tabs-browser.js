@@ -25,6 +25,19 @@
  *     hours typed afterwards are saved, and the page shows no error;
  *   - build 3, level 2, a Rate emptied: the stored rate stays.
  *
+ * Checked (daily-row money kept on the server below level 3, api/daily-rows.js):
+ *   - build 3, level 2, Daily Tracking opened from the job card, the lists
+ *     re-priced since the tab loaded: a row added, an employee, hours and a
+ *     machine picked: the row stores the lists' prices now, not the tab's
+ *     old copy;
+ *   - build 3, level 1, Daily Entry, the lists re-priced since the tab
+ *     loaded: the row stores the list's rate and machine price now; a travel
+ *     row stores the travel rate (the form sends the employee's);
+ *   - build 2, level 2, 999 typed into a row's Rate and Equip Unit Cost: the
+ *     stored prices stay, the hours typed afterwards are saved;
+ *   - build 2, level 2, a job picked on a new trucking entry before its truck
+ *     type: the entry's Daily Tracking row carries the entry's rate (as before).
+ *
  * The pages are read from git: a shallow clone missing either commit prints
  * SKIP and exits non-zero (a skip is not a pass; `git fetch --deepen=300`).
  * Only this test's company (R15OLDTAB) is written, and it is taken off.
@@ -106,7 +119,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(cond, ms = 10000) { const end = Date.now() + ms; while (Date.now() < end) { if (await cond()) return true; await sleep(100); } return false; }
 const q = (t, v = []) => pool.query(t, v).then(r => r.rows);
 
-const PEOPLE = { sales: { turf: 'sales' }, l2: { turf: 'level2' } };
+const PEOPLE = { sales: { turf: 'sales' }, l2: { turf: 'level2' }, l1: { turf: 'level1' } };
 const U = {};
 async function teardown() {
   await q('DELETE FROM daily_tracking WHERE company_code = $1', [CO]);
@@ -136,10 +149,16 @@ const putKey = (key, value) => q(
 const getKey = async key => { const r = await q('SELECT value FROM app_data WHERE key = $1', [CO + ':' + key]); return r.length ? r[0].value : undefined; };
 const entry = async id => ((await getKey('fct_trucking:turf')) || []).find(e => e && e.id === id) || {};
 const rowOf = async id => (await q(`SELECT equip_unit_cost::float8 AS rate, equip_hours::float8 AS hours, equipment FROM daily_tracking WHERE company_code = $1 AND row_id = $2`, [CO, String(id)]))[0];
+const dailyRow = async id => (await q(`SELECT employee, rate::float8 AS rate, labor_hours::float8 AS labor_hours, equipment,
+    equip_unit_cost::float8 AS equip, equip_hours::float8 AS equip_hours, sub_code
+  FROM daily_tracking WHERE company_code = $1 AND row_id = $2`, [CO, String(id)]))[0];
+const dailyIds = async () => new Set((await q('SELECT row_id FROM daily_tracking WHERE company_code = $1', [CO])).map(r => r.row_id));
 
 const JOB = 'r15oldjob';
-const LISTS = (triAxle = 95) => ({ equipment: [{ name: 'Tri-Axle 12', unit_cost: triAxle }, { name: 'Dump Truck 7', unit_cost: 88 }],
-  employees: [{ name: 'Dale', non_prevailing_rate: 30, prevailing_rate: 45, job_class: 'Trucking' }], suppliers: [] });
+const LISTS = (triAxle = 95, ann = 31, excavator = 85) => ({
+  equipment: [{ name: 'Tri-Axle 12', unit_cost: triAxle }, { name: 'Dump Truck 7', unit_cost: 88 }, { name: 'Excavator 320', unit_cost: excavator }],
+  employees: [{ name: 'Dale', non_prevailing_rate: 30, prevailing_rate: 45, job_class: 'Trucking' },
+              { name: 'Ann', non_prevailing_rate: ann, prevailing_rate: 52.5, job_class: 'Laborer' }], suppliers: [] });
 const TR = (id, extra) => Object.assign({ id, tr_number: 'TR-' + id, driver: 'Dale', truck_type: 'Dump Truck 7', project_id: '',
   date: '2026-12-10', material_hauled: 'Stone', loads: '3', rate: '100', hours: '8', status: 'pending', notes: '', cost_code: '', sub_code: '' }, extra || {});
 async function seed(lists = LISTS()) {
@@ -147,7 +166,8 @@ async function seed(lists = LISTS()) {
   await q('DELETE FROM trucking_entries WHERE company_code = $1', [CO]);
   await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);
   await putKey('fct_project_' + JOB, { id: JOB, 'project-name': 'Hauling Job', status: 'In Progress', 'contract-amount': '50000',
-    bidItems: [{ id: 'b1', cost_code: 'Haul', sub_code: 'Stone', unit: 'TN', quantity: '100', unit_cost: '5', change_orders: [] }] });
+    bidItems: [{ id: 'b1', cost_code: 'Haul', sub_code: 'Stone', unit: 'TN', quantity: '100', unit_cost: '5', change_orders: [] },
+               { id: 'b2', cost_code: 'General', sub_code: 'Travel', unit: 'HR', quantity: '10', unit_cost: '45', change_orders: [] }] });
   await putKey('fct_projects_index', { ids: [JOB], _ts: 1000 });
   await putKey('fct_lists', lists);
   await putKey('fct_trucking:turf', [TR('t1'), TR('t2', { rate: '88' })]);
@@ -184,7 +204,13 @@ function viaHandler(handler, route, query) {
 }
 
 let browser = null;
-async function openTab(build, who) {
+// `where`: the tab the test starts on (its button clicked, as a person does).
+const READY = {
+  trucking:    () => document.querySelectorAll('#trucking-root input[data-tr-field="hours"]').length > 0,
+  info:        job => !!document.getElementById('pcard-' + job),
+  'mob-entry': () => !!document.getElementById('mob-project') && !!document.querySelector('.mob-hrs-inp[data-block="0"]'),
+};
+async function openTab(build, who, where = 'trucking') {
   const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 }, locale: 'en-US' });
   const page = await ctx.newPage();
   const errors = [], log = [];
@@ -216,8 +242,9 @@ async function openTab(build, who) {
   await page.goto(`${BASE}/b${build}/tracker.html`);
   await page.waitForFunction(() => typeof _projectsLoaded !== 'undefined' && _projectsLoaded, null, { timeout: 30000 });
   await quiet(log);
-  await page.click('.tab-btn[data-tab="trucking"]');
-  await page.waitForFunction(() => document.querySelectorAll('#trucking-root input[data-tr-field="hours"]').length > 0, null, { timeout: 15000 });
+  // Daily Entry's button is shown by the phone stylesheet only: clicked from script.
+  await page.evaluate(w => document.querySelector(`.tab-btn[data-tab="${w}"]`).click(), where);
+  await page.waitForFunction(READY[where], JOB, { timeout: 15000 });
   return { ctx, page, errors, log };
 }
 // No request for 1.5 s, and none still being answered.
@@ -241,6 +268,21 @@ const pick = (page, id, field, value, cbValue) => page.evaluate(({ id, field, va
   if (cbValue !== undefined) el.dataset.cbValue = cbValue;
   el.dispatchEvent(new Event('change', { bubbles: true }));
 }, { id, field, value, cbValue });
+// A Daily Tracking cell edited as the page takes it: a picker commits its
+// value (input, then change); a typed box sends input, then change on blur.
+const dailySet = (page, job, i, f, value) => page.evaluate(({ job, i, f, value }) => {
+  const el = document.querySelector(`#daily-tbody-${job} [data-f="${f}"][data-i="${i}"]`);
+  if (!el) throw new Error('no ' + f + ' cell on row ' + i);
+  el.value = value;
+  if (el.classList.contains('cb-input')) return cbCommitInput(el);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}, { job, i, f, value });
+async function openDaily(tab) {
+  await tab.page.click(`#pcard-${JOB} button:has-text("Daily Tracking")`);
+  await tab.page.waitForFunction(job => !!document.getElementById('daily-tbody-' + job), JOB, { timeout: 15000 });
+  await quiet(tab.log);
+}
 const type = async (page, id, field, value) => {
   const sel = `#trucking-root input[data-tr-id="${id}"][data-tr-field="${field}"]`;
   await page.fill(sel, '');
@@ -310,6 +352,116 @@ const type = async (page, id, field, value) => {
     await quiet(tab.log);
     assert('(control) the tab sent it blank', await tab.page.evaluate(() => truckingEntries.find(t => t.id === 't2').rate === ''));
     assert('the stored rate stays 88', (await entry('t2')).rate === '88', JSON.stringify(await entry('t2')));
+    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+    await tab.ctx.close();
+
+    // ── Daily-row money ────────────────────────────────────────────────────
+    console.log('\n[build 3, level 2: Daily Tracking from the job card, the lists re-priced since the tab loaded]');
+    await seed();
+    tab = await openTab(3, 'l2', 'info');
+    await openDaily(tab);
+    await putKey('fct_lists', LISTS(95, 34, 90));                           // an office edit: Ann 31 → 34, Excavator 320 85 → 90
+    await tab.page.click('#daily-fs-add');
+    await quiet(tab.log);
+    let di = await tab.page.evaluate(job => getProj(job).dailyRows.length - 1, JOB);
+    const dId = await tab.page.evaluate(({ job, i }) => String(getProj(job).dailyRows[i].id), { job: JOB, i: di });
+    assert('(control) the added row is stored', !!(await dailyRow(dId)));
+    await dailySet(tab.page, JOB, di, 'employee', 'Ann');
+    await quiet(tab.log);
+    await dailySet(tab.page, JOB, di, 'labor_hours', '8');
+    await quiet(tab.log);
+    await dailySet(tab.page, JOB, di, 'equipment', 'Excavator 320');
+    await quiet(tab.log);
+    await dailySet(tab.page, JOB, di, 'equip_hours', '4');
+    await quiet(tab.log);
+    let mine = await tab.page.evaluate(({ job, i }) => { const r = getProj(job).dailyRows[i]; return { rate: r.rate, equip: r.equip_unit_cost }; }, { job: JOB, i: di });
+    assert('(control) the tab worked out its own figures from the lists it read: 31 and 85', parseFloat(mine.rate) === 31 && parseFloat(mine.equip) === 85, JSON.stringify(mine));
+    let dr = await dailyRow(dId);
+    assert('stored: Ann at the list\'s 34 now, 8 hours; Excavator 320 at 90, 4 hours',
+      dr && dr.employee === 'Ann' && dr.rate === 34 && dr.labor_hours === 8 && dr.equipment === 'Excavator 320' && dr.equip === 90 && dr.equip_hours === 4, JSON.stringify(dr));
+    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+    await tab.ctx.close();
+
+    console.log('\n[build 3, level 1: Daily Entry, the lists re-priced since the tab loaded]');
+    await seed();
+    tab = await openTab(3, 'l1', 'mob-entry');
+    await putKey('fct_lists', LISTS(95, 34, 90));
+    let had = await dailyIds();
+    await tab.page.evaluate(job => {
+      document.getElementById('mob-project').value = job;
+      document.getElementById('mob-emp-Ann').checked = true;
+      document.querySelector('.mob-hrs-inp[data-block="0"]').value = '8';
+      const eq = document.querySelector('#mob-equip-blocks .mob-eq-sel');
+      eq.value = 'Excavator 320';
+      eq.dispatchEvent(new Event('change', { bubbles: true }));
+      document.querySelector('#mob-equip-blocks .mob-eq-hrs').value = '3';
+      document.querySelector('#mob-equip-blocks .mob-eq-op').value = 'Ann';
+      return submitMobileEntry();
+    }, JOB);
+    await quiet(tab.log);
+    let added = [...(await dailyIds())].filter(id => !had.has(id));
+    mine = await tab.page.evaluate(job => { const r = getProj(job).dailyRows.slice(-1)[0] || {}; return { rate: r.rate, equip: r.equip_unit_cost }; }, JOB);
+    assert('(control) one row sent, with the form\'s own figures 31 and 85', added.length === 1 && mine.rate === 31 && mine.equip === 85, JSON.stringify({ added, mine }));
+    dr = added.length === 1 ? await dailyRow(added[0]) : null;
+    assert('stored: Ann at the list\'s 34 now, 8 hours; Excavator 320 at 90, 3 hours',
+      dr && dr.employee === 'Ann' && dr.rate === 34 && dr.labor_hours === 8 && dr.equipment === 'Excavator 320' && dr.equip === 90 && dr.equip_hours === 3, JSON.stringify(dr));
+    had = await dailyIds();
+    await tab.page.evaluate(job => {
+      document.getElementById('mob-project').value = job;
+      document.getElementById('mob-emp-Ann').checked = true;
+      const cc = document.querySelector('.mob-cc-sel[data-block="0"]');
+      cc.value = 'General';
+      mobUpdateSubCodesFor(cc);
+      document.querySelector('.mob-sc-sel[data-block="0"]').value = 'Travel';
+      document.querySelector('.mob-hrs-inp[data-block="0"]').value = '2';
+      return submitMobileEntry();
+    }, JOB);
+    await quiet(tab.log);
+    added = [...(await dailyIds())].filter(id => !had.has(id));
+    dr = added.length === 1 ? await dailyRow(added[0]) : null;
+    assert('a travel row: the travel rate 45 (the form sent Ann\'s rate)', dr && dr.sub_code === 'Travel' && dr.rate === 45 && dr.labor_hours === 2, JSON.stringify({ added, dr }));
+    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+    await tab.ctx.close();
+
+    console.log('\n[build 2, level 2: 999 typed into a Daily Tracking row\'s Rate and Equip Unit Cost]');
+    await seed();
+    await q(`INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, employee, job_class, rate, labor_hours, equipment, equip_unit_cost, equip_hours)
+             VALUES ('d1', $1, $2, 'turf', '2026-12-10', 'Ann', 'Laborer', 31, 8, 'Excavator 320', 85, 4)`, [JOB, CO]);
+    tab = await openTab(2, 'l2', 'info');
+    await openDaily(tab);
+    di = await tab.page.evaluate(job => (getProj(job).dailyRows || []).findIndex(r => String(r.id) === 'd1'), JOB);
+    assert('(control) the build 2 tab draws the row with a Rate and an Equip Unit Cost box', di >= 0 && await tab.page.evaluate(({ job, i }) =>
+      !!document.querySelector(`#daily-tbody-${job} input[data-f="rate"][data-i="${i}"]`) && !!document.querySelector(`#daily-tbody-${job} input[data-f="equip_unit_cost"][data-i="${i}"]`), { job: JOB, i: di }));
+    await dailySet(tab.page, JOB, di, 'rate', '999');
+    await quiet(tab.log);
+    await dailySet(tab.page, JOB, di, 'equip_unit_cost', '999');
+    await quiet(tab.log);
+    dr = await dailyRow('d1');
+    assert('the stored prices stay: 31 and 85', dr && dr.rate === 31 && dr.equip === 85, JSON.stringify(dr));
+    await dailySet(tab.page, JOB, di, 'labor_hours', '9');
+    await quiet(tab.log);
+    dr = await dailyRow('d1');
+    assert('the hours typed after them are saved (9), the prices still 31 and 85', dr && dr.labor_hours === 9 && dr.rate === 31 && dr.equip === 85, JSON.stringify(dr));
+    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+    await tab.ctx.close();
+
+    console.log('\n[build 2, level 2: a job picked on a new trucking entry before its truck type]');
+    await seed();
+    tab = await openTab(2, 'l2');
+    const nId = await tab.page.evaluate(() => { addTR(); return truckingEntries[truckingEntries.length - 1].id; });
+    await quiet(tab.log);
+    await pick(tab.page, nId, 'project_id', 'Hauling Job', JOB);
+    await quiet(tab.log);
+    await pick(tab.page, nId, 'truck_type', 'Tri-Axle 12');
+    await quiet(tab.log);
+    await type(tab.page, nId, 'hours', '5');
+    await quiet(tab.log);
+    e = await entry(nId);
+    row = e.tr_row_id ? await rowOf(e.tr_row_id) : null;
+    assert('the entry: Tri-Axle 12 at 95, the job', e.truck_type === 'Tri-Axle 12' && e.rate === '95' && e.project_id === JOB, JSON.stringify(e));
+    assert('its Daily Tracking row: Tri-Axle 12 at the entry\'s 95, 5 hours', row && row.equipment === 'Tri-Axle 12' && row.rate === 95 && row.hours === 5, JSON.stringify(row));
+    const lr = e.tr_row_id ? await dailyRow(e.tr_row_id) : null;
+    assert('…and no labour rate on it (the driver\'s hours are the truck\'s)', lr && lr.rate === 0, JSON.stringify(lr));
     assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
     await tab.ctx.close();
   } catch (err) {

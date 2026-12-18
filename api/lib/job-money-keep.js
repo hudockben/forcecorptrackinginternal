@@ -253,6 +253,27 @@ function keepBid(sent, stored, opts) {
   return { value: Object.assign({}, sent, { bidItems: out }), refuse: null, stalePrices: moneyDiffers };
 }
 
+// ── Daily Tracking rows a job record still carries ───────────────────────
+// Before each Daily Tracking row was stored as a row of its own, a job's rows
+// lived in its record (`dailyRows`). A page moves them out when it loads the
+// job: it posts them, and saves the record without them. The server prices
+// such a row from the record it is in (api/lib/daily-money.js, rule 1), so
+// those rows carry the money they were entered with, which below level 3 is
+// not the caller's to set. A save below level 3 keeps the rows the stored
+// record carries, exactly as stored, where the record it sends still lists
+// them (by id), and adds none: a record sent without them lets them go, as
+// the move does.
+
+/** The record `sent` with `dailyRows` as kept from `stored` (null where there is none). */
+function keepCarriedRows(sent, stored) {
+  if (!isObj(sent) || !has(sent, 'dailyRows')) return sent;
+  const listed = new Set((Array.isArray(sent.dailyRows) ? sent.dailyRows : [])
+    .map(r => (isObj(r) && r.id !== undefined && r.id !== null ? String(r.id) : null)).filter(id => id !== null));
+  const was = isObj(stored) && Array.isArray(stored.dailyRows) ? stored.dailyRows : [];
+  const kept = was.filter(r => isObj(r) && r.id !== undefined && r.id !== null && listed.has(String(r.id)));
+  return Object.assign({}, sent, { dailyRows: kept });
+}
+
 // ── Cost Tracking's rows (fct_*cost_rows) ───────────────────────────────
 // Below level 3 a save of them changes only a row's `status` (a job set
 // Complete completes its rows): every other field, every row the save leaves
@@ -377,6 +398,6 @@ function refuseMoney(res, kind, who, what) {
 module.exports = {
   PRICE_KEYS, priceOf, pricesOf, hasPrice, samePrice,
   PRICED_LINE_KEYS, LINE_KEYS_KEPT, movesPricedLine,
-  keepBid, keepCostRows, changesBeyondStatus,
+  keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus,
   REFUSALS, refuseMoney,
 };

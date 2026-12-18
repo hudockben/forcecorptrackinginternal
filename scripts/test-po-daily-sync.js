@@ -63,7 +63,8 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
     const orig = Module._load;
     Module._load = function (request) {
       if (request === '@neondatabase/serverless') return { neon: () => SQL };
-      if (request === './lib/auth') return { requireDivision: () => ({ payload: { companyCode: 'FCT' }, division: 'turf' }) };
+      // A caller who may set job money (level 3): the rows' money as sent.
+      if (request === './lib/auth') return { requireDivision: () => ({ payload: { companyCode: 'FCT' }, division: 'turf' }), mayPriceBid: () => true };
       if (request === './lib/po-sync') {
         return { syncRowsToOrders: async (sql, args) => { syncCalls.push(args); return syncImpl ? syncImpl(args) : { ok: true, orders: [] }; } };
       }
