@@ -549,6 +549,57 @@
     .lib-rec .btn { align-self: flex-start; }
     .lib-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
+    /* ── The search box (m15) ──
+       A white field under the drawer's head, 40 px tall, its own × to clear
+       it (the browser's own is hidden). While it shows results, the way back
+       and the upload controls step aside (#libDrawer.finding); nothing in
+       them is closed or lost, and clearing the search brings them back. */
+    .lib-find { position: relative; display: flex; align-items: center; margin: 0 1.1rem 0.65rem; }
+    .lib-find[hidden] { display: none; }
+    .lib-q {
+      flex: 1 1 auto; min-width: 0; height: 40px; padding: 0 2.6rem 0 0.75rem; border: 1px solid #d5dbe3; border-radius: 9px;
+      background: #fff; color: var(--text); font: 0.86rem system-ui, -apple-system, 'Segoe UI', sans-serif;
+    }
+    .lib-q::placeholder { color: #646c79; }
+    .lib-q::-webkit-search-cancel-button, .lib-q::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+    #libDrawer .lib-q:focus-visible, .lib-q:focus { outline: none; border-color: #16a34a; box-shadow: 0 0 0 3px rgba(22,163,74,0.18); }
+    .lib-q-x {
+      position: absolute; right: 0; top: 0; width: 40px; height: 40px; padding: 0; border-radius: 9px;
+      display: inline-flex; align-items: center; justify-content: center; font: 400 20px/1 system-ui, -apple-system, 'Segoe UI', sans-serif;
+    }
+    .lib-q-x[hidden] { display: none; }
+    #libDrawer.finding #libCrumbs, #libDrawer.finding #libEmpty, #libDrawer.finding #libFailed { display: none; }
+    /* The upload controls step aside too, but not a plan set being sent, how
+       it was filed or why it failed (#libUp.lib-plan-on): only those stay. */
+    #libDrawer.finding #libUp:not(.lib-plan-on),
+    #libDrawer.finding #libUp.lib-plan-on > :not(#libPlanF),
+    #libDrawer.finding #libPlanF > :not(#libPlanProg):not(#libPlanMsg):not(#libPlanDone) { display: none; }
+    .lib-find-state { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.6rem; }
+    .lib-find-state[hidden], .lib-find-state .lib-retry[hidden] { display: none; }
+    .lib-find-state.err { color: var(--red); }
+    /* Results in sections: Folders, Files, Inside files. */
+    .lib-list li.lib-sec { display: block; padding: 0.85rem 0.75rem 0.2rem; border-radius: 0; }
+    .lib-list li.lib-sec:hover, .lib-list li.lib-more:hover { background: none; }
+    .lib-sec h3 { font: 600 0.72rem/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--muted); letter-spacing: 0.01em; }
+    .lib-list li.lib-more { display: block; padding: 0.4rem 0.75rem 0.6rem; border-radius: 0; font-size: 0.74rem; line-height: 1.45; color: var(--muted); }
+    .lib-list li.lib-sec + li.lib-i { padding-top: 0.45rem; }
+    /* Where a result is: "in Jobs 2026 › Receipts", the folder a way there. */
+    .lib-place { font-size: 0.74rem; line-height: 1.45; color: var(--muted); margin-top: 0.15rem; overflow-wrap: anywhere; }
+    .lib-place .lib-crumb { padding: 0.1rem 0.2rem; margin: -0.1rem -0.2rem; }
+    /* The passage that matched, as plain text, with its page or sheet. */
+    .lib-snip {
+      margin-top: 0.35rem; padding: 0.35rem 0.55rem; border-left: 2px solid #bfe3cb; background: #f7faf8; border-radius: 0 6px 6px 0;
+      font-size: 0.75rem; line-height: 1.5; color: #39424e; overflow-wrap: anywhere;
+    }
+    .lib-snip-at { font-weight: 600; color: var(--text); margin-right: 0.35rem; }
+    /* On a touch screen every control in the drawer is at least 40 px to tap. */
+    @media (pointer: coarse) {
+      #libDrawer .lib-acts .btn, .lib-place .lib-crumb, .lib-find-state .lib-retry, #libDrawer .lib-form .lib-name, #libDrawer .lib-form .lib-pick {
+        min-height: 40px;
+      }
+      .lib-place .lib-crumb { display: inline-flex; align-items: center; margin: 0; }
+    }
+
     /* ── The conversation, on white ──
        mathis.js is the division pages' widget too, and they are dark: what it
        fixes for them is set again here, for this page only (#mathis-module
@@ -727,8 +778,10 @@
        delivery or a job's Documents folder: the file rows, the box to tick,
        and each filed file's Open, Undo and Take off the order; m14: a
        "file only" chip follows its document, so Read again that makes it
-       readable takes "file only" off with no reload). -->
-  <script src="mathis.js?v=m14" defer></script>
+       readable takes "file only" off with no reload; m15: the Library
+       drawer's search box (library.search) and Rename for a file
+       (library.rename), and a chip follows its document's new name). -->
+  <script src="mathis.js?v=m15" defer></script>
   <!-- The neuron map, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -784,6 +837,17 @@
       <span>Library — documents Mathis can read</span>
       <button class="btn" id="closeLibrary" type="button" aria-label="Close">&times;</button>
     </div>
+    <!-- Search (m15): every file and folder this login can read, in every
+         folder, by name and by what is in the files. While it shows
+         results the way back and the upload controls step aside; clearing it
+         (×, or Escape in the box) goes back to the folder that was open.
+         Shown only where the widget can ask (library.search). -->
+    <div class="lib-find" id="libFind" role="search" aria-label="Search the library" hidden>
+      <label class="lib-sr" for="libQ">Search files and folders</label>
+      <input class="lib-q" id="libQ" type="search" placeholder="Search files and folders" autocomplete="off" spellcheck="false" maxlength="300" aria-controls="libList">
+      <button class="btn lib-q-x" id="libQClear" type="button" aria-label="Clear the search" hidden>&times;</button>
+    </div>
+    <div class="lib-sr" id="libFindLive" role="status" aria-live="polite"></div>
     <!-- Where the drawer is, inside a folder: each folder above is a way back. -->
     <nav class="lib-crumbs" id="libCrumbs" aria-label="Where you are in the library" hidden><ol></ol></nav>
     <!-- Who can read what is added here: a file, or a new folder. Inside a
@@ -819,7 +883,6 @@
         </div>
         <div class="lib-s err" id="libPlanMsg"></div>
         <div class="lib-done" id="libPlanDone" tabindex="-1" hidden></div>
-        <div class="lib-sr" id="libPlanLive" role="status" aria-live="polite"></div>
         <input type="file" id="libPlanFile" hidden multiple accept=".zip,.pdf,application/zip,application/pdf">
       </div>
       <!-- A folder (f1): picked, dragged in, zipped, or several files, into
@@ -864,6 +927,9 @@
       </div>
       <input type="file" id="libFile" hidden accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.markdown,.jpg,.jpeg,.png,.webp,.gif">
     </div>
+    <!-- A plan set's steps, said once each: outside #libUp, so a search
+         showing results (or a closed panel) never silences the end of one. -->
+    <div class="lib-sr" id="libPlanLive" role="status" aria-live="polite"></div>
     <!-- A folder upload's progress and its summary (f1): outside #libUp, so
          they stay while the drawer shows a folder this login can't add to,
          or a listing that failed to read. -->
@@ -886,6 +952,8 @@
     <!-- Above the list, which grows to fill the drawer: a line under it sat at the foot of a tall empty panel. -->
     <div class="empty lib-failed" id="libFailed" role="status" hidden><span id="libFailedText"></span><button class="btn lib-retry" id="libRetry" type="button" hidden>Try again</button></div>
     <div class="empty" id="libEmpty" hidden>Nothing here yet. Upload a specification, a quote or a manual and Mathis can search it and quote it, citing the page.</div>
+    <!-- A search's own line: searching, nothing found, or why it failed. -->
+    <div class="empty lib-find-state" id="libFindState" hidden><span id="libFindText"></span><button class="btn lib-retry" id="libFindRetry" type="button" hidden>Try again</button></div>
     <ul class="threads lib-list" id="libList"></ul>
   </aside>
   <!-- The division change log (PLAN-actions 1.16): every change made through
@@ -1589,6 +1657,15 @@
     let libAsked = 0;           // the latest list read: an older one answering late is not drawn
     let libShow = null;         // a document picked on the map: the next read opens its folder
     let libCut = false;         // the listing stopped at its cap: older files are not in libDocs
+    // The search box (m15): null while the drawer shows a folder; else
+    // { q, seq, state: 'loading' | 'ok' | 'failed', res: the answer drawn
+    // (kept while the next one loads), resQ: its query, err, ctrl }.
+    let libFind = null;
+    let libFindSeq = 0;
+    let libFindTimer = null;
+    const FIND_WAIT_MS = 250;   // typing settles this long before a search is sent
+    const FIND_MIN = 2;         // the endpoint answers nothing below this many characters
+    const TITLE_MAX = 200;      // a document's title, as the endpoint keeps it (TITLE_MAX)
     // A company admin's clear-out of one folder that is not empty:
     // { key, id, seq, stage: 'offer' | 'confirm', counts, name, note }.
     // Kept over a redraw of the list; dropped on leaving the folder.
@@ -2114,6 +2191,14 @@
       form.hidden = true;
       document.getElementById('libPlanAdd').setAttribute('aria-expanded', 'false');
       document.getElementById('libPlanDrop').classList.remove('over');
+      drawPlanOn();
+    }
+    // Whether the plan panel holds a set being sent, how the last was filed
+    // or why it failed: what stays in view over a search's results.
+    function drawPlanOn() {
+      const on = !document.getElementById('libPlanF').hidden
+        && Boolean((libPlan && (libPlan.busy || libPlan.error)) || libPlanDone);
+      document.getElementById('libUp').classList.toggle('lib-plan-on', on);
     }
     function planLimitWords() {
       const L = libPlans || {};
@@ -2135,11 +2220,13 @@
       drawPlanCarry();
       drawPlanProgress();
       drawPlanDone();
+      drawPlanOn();
     }
     function drawPlanProgress() {
       const busy = Boolean(libPlan && libPlan.busy);
       const box = document.getElementById('libPlanProg');
       box.hidden = !busy;
+      drawPlanOn();
       if (!busy) return;
       const p = libPlan.p || {};
       const bar = document.getElementById('libPlanBar');
@@ -2201,6 +2288,7 @@
       const D = libPlanDone;
       box.textContent = '';
       box.hidden = !D;
+      drawPlanOn();
       if (!D) return;
       const M = window.Mathis;
       const lead = document.createElement('div');
@@ -2894,7 +2982,8 @@
         if (!j || typeof j !== 'object' || !('folder' in j) || !Array.isArray(j.documents)
           || (j.folder == null ? null : Number(j.folder)) !== want) { libPer = null; return; }
         libPer = { at, docs: j.documents.filter(d => d && folderOfDoc(d) === at), truncated: j.truncated === true };
-        drawLibrary();
+        // Kept for when the search is cleared; results showing stay as they are.
+        if (!libFind) drawLibrary();
       }, () => { if (asked === libPerAsked) libPer = null; });
     }
     const perHere = () => (libPer && libPer.at === libAt && perFolderOn() ? libPer : null);
@@ -2946,6 +3035,8 @@
     // Opens a folder (null: the top). The focus goes to where the drawer now
     // is, or to the row named, so the keyboard is never left on nothing.
     function openFolder(id, focusKey) {
+      // From a search's results: the search gives way to the folder.
+      if (libFind) endFind(false);
       libAt = id == null ? null : Number(id);
       libShow = null;
       libNote = null;
@@ -2999,7 +3090,8 @@
     // The row beside `key` (after it, else before it), or 'here': where the
     // focus goes when that row leaves the list (deleted, moved away).
     function neighbourKey(key) {
-      const lis = Array.from(document.querySelectorAll('#libList > li'));
+      // Rows only: a search's section headings and notes have no key.
+      const lis = Array.from(document.querySelectorAll('#libList > li[data-key]'));
       const i = lis.findIndex(li => li.dataset.key === key);
       const n = i < 0 ? null : (lis[i + 1] || lis[i - 1]);
       return n ? n.dataset.key : 'here';
@@ -3143,7 +3235,8 @@
           msg.textContent = '';
           (isFolder ? M.library.folderUpdate(id, { parentId: to }) : M.library.move(id, to)).then(() => {
             libLine('Moved “' + name + '” to ' + where + '.', false);
-            libFocus = neighbourKey(key);       // it has left this list
+            // It has left this list; a search's results still show it (in its new place).
+            libFocus = libFind ? key : neighbourKey(key);
             return loadLibrary();
           }, err => {
             go.disabled = false;
@@ -3156,6 +3249,52 @@
         first = sel;
       }
       return { form, open(b) { if (!built) build(); forms.toggle(form, b, first); } };
+    }
+
+    // "Rename" for a file (m15), as a folder's: its name in a box, "Save
+    // name", Enter saves, Escape closes. The endpoint keeps the name as one
+    // line of up to TITLE_MAX characters and says so in its own words when
+    // it refuses; that sentence is shown in the row.
+    function renameForm(forms, d, msg, key) {
+      const M = window.Mathis;
+      const form = forms.form();
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'lib-sel lib-name';
+      input.maxLength = TITLE_MAX;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      input.setAttribute('aria-label', 'Name');
+      const save = smallBtn('Save name');
+      const shut = () => {
+        form.hidden = true;
+        if (form.opener) { form.opener.setAttribute('aria-expanded', 'false'); form.opener.focus(); }
+      };
+      save.onclick = () => {
+        if (save.disabled) return;
+        const name = String(input.value || '').replace(/\s+/g, ' ').trim();
+        if (!name) { msg.textContent = 'A name is required.'; input.focus(); return; }
+        if (name === d.title) { msg.textContent = ''; shut(); return; }   // nothing to save: closed as Escape closes it
+        save.disabled = true;
+        msg.textContent = '';
+        M.library.rename(d.id, name).then(doc => {
+          // The name as it was saved: the endpoint takes out what it does not keep.
+          libLine('Renamed to ' + quoted((doc && doc.title) || name) + '.', false);
+          libFocus = key + '|rename';
+          return loadLibrary();
+        }, err => { save.disabled = false; return rowFailed(key, msg, err, 'Could not rename that file.', 'rename'); });
+      };
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save.click(); } });
+      form.appendChild(input);
+      form.appendChild(save);
+      return {
+        form,
+        open(b) {
+          if (form.hidden) { input.value = d.title; msg.textContent = ''; }
+          forms.toggle(form, b, input);
+          if (!form.hidden) input.select();
+        },
+      };
     }
 
     function folderRow(f) {
@@ -3404,8 +3543,17 @@
       }
       let form = null;
       let mv = null;
+      let rn = null;
       if (d.canManage) {
-        const forms = libFoldersOn ? rowForms() : null;
+        // Rename (m15): where the widget can, from a server that lists
+        // folders (an older one gets the drawer exactly as before), and not
+        // for a plan set still being sent (its finish names it).
+        const canRename = Boolean(libTree) && typeof M.library.rename === 'function' && !(isPlan && d.status === 'uploading');
+        const forms = libFoldersOn || canRename ? rowForms() : null;
+        if (canRename) {
+          rn = renameForm(forms, d, msg, key);
+          act('Rename', b => rn.open(b)).dataset.part = 'rename';
+        }
         act('Re-file', b => {
           if (!form) return;
           if (forms) forms.toggle(form, b, form.querySelector('select'));
@@ -3476,6 +3624,7 @@
       if (isPlan && plan && planReading(d)) li.appendChild(readingBlock(d));
       if (acts.childNodes.length) li.appendChild(acts);
       if (sheetsForm) li.appendChild(sheetsForm);
+      if (rn) li.appendChild(rn.form);
       if (form) li.appendChild(form);
       if (mv) li.appendChild(mv.form);
       li.appendChild(msg);
@@ -4023,8 +4172,11 @@
       const p = d && d.plan && typeof d.plan === 'object' ? d.plan : null;
       return p && p.reading && typeof p.reading === 'object' ? p.reading : null;
     }
+    // A search's results (m15) hold files the listing may not (older than its newest 1,000).
+    const foundDocs = () => (libFind && libFind.res ? libFind.res.documents.concat(libFind.res.inside) : []);
     const docById = id => libDocs.find(x => x && Number(x.id) === Number(id))
-      || (libPer && libPer.docs.find(x => x && Number(x.id) === Number(id))) || null;
+      || (libPer && libPer.docs.find(x => x && Number(x.id) === Number(id)))
+      || foundDocs().find(x => x && Number(x.id) === Number(id)) || null;
     const libRow = key => Array.prototype.find.call(document.getElementById('libList').children, li => li.dataset.key === key) || null;
     const moving = r => Boolean(r) && (r.state === 'queued' || r.state === 'reading');
     const readActive = r => moving(r) || (Boolean(r) && r.state === 'paused');
@@ -4379,6 +4531,14 @@
       if (doc && typeof doc === 'object' && Number(doc.id) === n) {
         const i = libDocs.findIndex(x => x && Number(x.id) === n);
         if (i >= 0) libDocs[i] = doc;
+        // In a search's results too, keeping where it is and what matched.
+        if (libFind && libFind.res) {
+          ['documents', 'inside'].forEach(k => {
+            const list = libFind.res[k];
+            const j = list.findIndex(x => x && Number(x.id) === n);
+            if (j >= 0) list[j] = Object.assign({}, doc, { path: list[j].path, match: list[j].match });
+          });
+        }
       }
       const d = docById(n);
       const prev = libReadSeen.get(n);
@@ -4476,6 +4636,206 @@
       libPreviews.clear();
     }
 
+    // ── The search box (m15) ──
+    // Typing settles for FIND_WAIT_MS, then GET ?q= through the widget
+    // (library.search); a newer search stops the one before it, and an
+    // answer that is not the latest one asked for is never drawn. The
+    // results replace the list in sections — Folders, Files (by name),
+    // Inside files (by what is in them, the passage as plain text) — each
+    // row the drawer's own folder or file row with its actions, and where it
+    // is. Opening a folder from the results clears the search; Escape in the
+    // box or its × clears it too, back to the folder that was open, the
+    // focus in the box. Every name and passage is text, never markup.
+    const findOn = () => libHas(window.Mathis && window.Mathis.library, 'search');
+    const findText = v => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    function findSay(text) {
+      const el = document.getElementById('libFindLive');
+      if (el) el.textContent = text || '';
+    }
+    function cancelFind() {
+      clearTimeout(libFindTimer);
+      libFindTimer = null;
+      if (libFind && libFind.ctrl) { try { libFind.ctrl.abort(); } catch {} libFind.ctrl = null; }
+    }
+    // The box was typed in (or Enter pressed: now, not after the wait).
+    function findTyped(now) {
+      // Back in the box: a row's focus held for an earlier action (its
+      // results being read again) is dropped, so the keys typed next are
+      // never taken from the box by that read's answer.
+      libFocus = null;
+      const input = document.getElementById('libQ');
+      const q = findText(input.value);
+      document.getElementById('libQClear').hidden = !input.value;
+      clearTimeout(libFindTimer);
+      libFindTimer = null;
+      if (Array.from(q).length < FIND_MIN) {
+        // Too short to search: back to the folder (nothing is asked).
+        if (libFind) { cancelFind(); libFind = null; findSay(''); drawLibrary(); }
+        return;
+      }
+      // The same words again (a space typed, say): nothing new to ask.
+      if (libFind && libFind.q === q && libFind.state !== 'failed' && !now) return;
+      if (now) runFind(q);
+      else libFindTimer = setTimeout(() => runFind(q), FIND_WAIT_MS);
+    }
+    // quiet: read again after an action on a result; what is shown stays
+    // as it is until the answer is in, so the focus is not lost meanwhile.
+    function runFind(q, quiet) {
+      const L = window.Mathis && window.Mathis.library;
+      if (!libHas(L, 'search')) return;
+      cancelFind();
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      const seq = ++libFindSeq;
+      if (!quiet) libFocus = null;      // a new search: no row's focus is waiting for it
+      const prev = libFind;
+      libFind = { q, seq, state: 'loading', res: prev ? prev.res : null, resQ: prev ? prev.resQ : null, err: '', ctrl };
+      if (!quiet) drawLibrary();
+      let asked;
+      try { asked = L.search(q, ctrl ? { signal: ctrl.signal } : {}); } catch (e) { asked = Promise.reject(e); }
+      return Promise.resolve(asked).then(j => {
+        if (!libFind || libFind.seq !== seq) return;          // a newer one was asked for, or the search was cleared
+        libFind.state = 'ok';
+        libFind.res = j;
+        libFind.resQ = q;
+        libFind.ctrl = null;
+        drawLibrary();
+        const n = j.folders.length + j.documents.length + j.inside.length;
+        const t = j.truncated || {};
+        findSay(!n ? 'Nothing in the library matches ' + quoted(q) + '.'
+          : plural(n, 'result') + ' for ' + quoted(q) + '.' + (t.folders || t.documents || t.inside ? ' More match than are shown.' : ''));
+      }, err => {
+        if (!libFind || libFind.seq !== seq || (err && err.aborted)) return;
+        libFind.state = 'failed';
+        libFind.err = (err && err.message) || 'The search did not finish.';
+        libFind.ctrl = null;
+        // Results for another query are not left under this one's failure.
+        if (libFind.resQ !== q) { libFind.res = null; libFind.resQ = null; }
+        drawLibrary();
+        findSay('The search did not finish. ' + libFind.err);
+      });
+    }
+    // Cleared: back to the folder open before. back: drawn now, the focus in
+    // the box (otherwise the caller draws, as opening a folder does).
+    function endFind(back) {
+      cancelFind();
+      const was = Boolean(libFind);
+      libFind = null;
+      const input = document.getElementById('libQ');
+      if (input) input.value = '';
+      document.getElementById('libQClear').hidden = true;
+      findSay('');
+      if (!back) return;
+      if (was) drawLibrary();
+      if (input && document.body.classList.contains('library')) input.focus();
+    }
+    function drawFindState() {
+      const box = document.getElementById('libFindState');
+      const F = libFind;
+      const text = !F ? ''
+        : F.state === 'loading' ? (F.res ? '' : 'Searching…')
+        : F.state === 'failed' ? 'The search did not finish. ' + F.err
+        : F.res && !(F.res.folders.length + F.res.documents.length + F.res.inside.length) ? 'Nothing in the library matches ' + quoted(F.resQ) + '.'
+        : '';
+      box.hidden = !text;
+      box.classList.toggle('err', Boolean(F) && F.state === 'failed');
+      document.getElementById('libFindText').textContent = text;   // the query as typed: text, never markup
+      document.getElementById('libFindRetry').hidden = !(F && F.state === 'failed');
+      document.getElementById('libList').setAttribute('aria-busy', String(Boolean(F) && F.state === 'loading'));
+    }
+    // Where a result is: "in Jobs 2026 › Receipts" (its folders from the
+    // top, as the endpoint named them) or "at the top". For a file, the
+    // folder is a way there (the search clears), the focus on the file.
+    function placeLine(path, folderId, docId) {
+      const el = document.createElement('div');
+      el.className = 'lib-place';
+      if (Array.isArray(path) && !path.length) { el.textContent = 'at the top'; return el; }
+      const names = Array.isArray(path) ? path.map(String).join(' › ') : '';
+      if (!names) { el.textContent = 'in a folder'; return el; }
+      const f = folderId != null && docId != null && libFoldersOn ? libFolder(folderId) : null;
+      el.appendChild(document.createTextNode('in '));
+      if (!f) { el.appendChild(document.createTextNode(names)); return el; }
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'lib-crumb lib-place-go';
+      go.textContent = names;                  // names somebody typed: text, never markup
+      go.setAttribute('aria-label', 'Open the folder ' + f.name + ' (' + names + ')');
+      go.onclick = () => {
+        const id = Number(f.id);
+        const listed = libDocs.some(x => x && Number(x.id) === Number(docId) && folderOfDoc(x) === id);
+        openFolder(id, listed ? 'd:' + Number(docId) : 'here');
+      };
+      el.appendChild(go);
+      return el;
+    }
+    function addAfterMeta(li, el) {
+      const m = li.querySelector(':scope > .lib-m');
+      li.insertBefore(el, m ? m.nextSibling : li.firstChild.nextSibling);
+    }
+    function drawFound(ul) {
+      const F = libFind;
+      const R = F && F.res;
+      if (!R) return;
+      const t = R.truncated || {};
+      // A section's heading with how many it shows ("50+" where more were left out).
+      const head = (text, n, cut) => {
+        const li = document.createElement('li');
+        li.className = 'lib-sec';
+        const h = document.createElement('h3');
+        h.textContent = text + ' (' + Number(n).toLocaleString('en-US') + (cut ? '+' : '') + ')';
+        li.appendChild(h);
+        ul.appendChild(li);
+      };
+      const more = text => {
+        const li = document.createElement('li');
+        li.className = 'lib-more';
+        li.textContent = text;
+        ul.appendChild(li);
+      };
+      if (R.folders.length) {
+        head('Folders', R.folders.length, t.folders);
+        R.folders.forEach(f => {
+          const li = folderRow(f);
+          addAfterMeta(li, placeLine(f.path, null, null));
+          ul.appendChild(li);
+        });
+        if (t.folders) more('Only the first ' + R.folders.length + ' folders that match are shown. Add a word to narrow it down.');
+      }
+      if (R.documents.length) {
+        head('Files', R.documents.length, t.documents);
+        R.documents.forEach(d => {
+          const li = docRow(d);
+          addAfterMeta(li, placeLine(d.path, d.folderId, d.id));
+          ul.appendChild(li);
+        });
+        if (t.documents) more('Only the first ' + R.documents.length + ' files whose names match are shown. Add a word to narrow it down.');
+      }
+      if (R.inside.length) {
+        head('Inside files', R.inside.length, t.inside);
+        R.inside.forEach(d => {
+          const li = docRow(d);
+          const place = placeLine(d.path, d.folderId, d.id);
+          addAfterMeta(li, place);
+          const m = d.match && typeof d.match === 'object' ? d.match : null;
+          if (m && m.snippet) {
+            const sn = document.createElement('div');
+            sn.className = 'lib-snip';
+            const page = Number(m.page);
+            if (Number.isFinite(page) && page > 0) {
+              const at = document.createElement('span');
+              at.className = 'lib-snip-at';
+              const label = String(m.pageLabel || 'page');
+              at.textContent = label.charAt(0).toUpperCase() + label.slice(1) + ' ' + page;
+              sn.appendChild(at);
+            }
+            sn.appendChild(document.createTextNode(String(m.snippet)));   // what was read off the file: text, never markup
+            li.insertBefore(sn, place.nextSibling);
+          }
+          ul.appendChild(li);
+        });
+        if (t.inside) more('Only the first ' + R.inside.length + ' files with matching text are shown. Add a word to narrow it down.');
+      }
+    }
+
     function drawLibrary() {
       const ul = document.getElementById('libList');
       // A folder that has gone (deleted, moved out of reach, or no longer
@@ -4495,9 +4855,18 @@
       libTrail = trailTo(libAt).map(f => Number(f.id));
       ul.textContent = '';
       drawCrumbs();
-      const folders = libFoldersOn ? (libTree.kids.get(libAt) || []) : [];
+      // A search showing (m15): its results in place of the folder, which
+      // is drawn again, as it is then, once the search is cleared.
+      document.getElementById('libDrawer').classList.toggle('finding', Boolean(libFind));
+      // The box once a read has said there is a library (a read that failed
+      // keeps it: the search may still work); none for a login with no
+      // library, nor before the first read has answered.
+      if (findOn()) document.getElementById('libFind').hidden = !(libRead === 'ok' || libRead === 'failed');
+      drawFindState();
+      const folders = libFind ? [] : libFoldersOn ? (libTree.kids.get(libAt) || []) : [];
       const per = perHere();
-      const docs = per ? per.docs : libFoldersOn ? libDocs.filter(d => folderOfDoc(d) === libAt) : libDocs;
+      const docs = libFind ? [] : per ? per.docs : libFoldersOn ? libDocs.filter(d => folderOfDoc(d) === libAt) : libDocs;
+      if (libFind) drawFound(ul);
       folders.forEach(f => ul.appendChild(folderRow(f)));
       docs.forEach(d => ul.appendChild(docRow(d)));
       if (libNote && !libNote.shown) libLine(libNote.text, true);
@@ -4527,16 +4896,26 @@
       drawUpload();
       drawRun();
       mapDocuments();
-      if (libFocus) {
+      // Somebody typing in the search box keeps the focus there: nothing
+      // held for a row (an earlier action's) takes it away.
+      const qBox = document.getElementById('libQ');
+      if (libFocus && document.activeElement === qBox && qBox.value) libFocus = null;
+      // While a search is being read again (after an action on a result),
+      // where the focus goes waits for its answer: the rows are drawn again then.
+      if (libFocus && !(libFind && libFind.state === 'loading')) {
         // A row's key, with '|part' for one of its buttons (data-part).
         const [k, part] = String(libFocus).split('|');
         libFocus = null;
         const row = Array.prototype.find.call(ul.children, li => li.dataset.key === k);
         // Nothing left to put it on (the top has no "here", the last row
-        // went): the drawer's close button, never the page behind it.
-        const el = (k === 'here' ? document.querySelector('#libCrumbs:not([hidden]) .lib-here')
-          : row && ((part && row.querySelector('[data-part="' + part + '"]')) || row.querySelector('.lib-main') || row.querySelector('button')))
-          || document.getElementById('closeLibrary');
+        // went): the drawer's close button, never the page behind it — or,
+        // over a search's results, the search box.
+        const el = libFind
+          ? (k !== 'here' && row && ((part && row.querySelector('[data-part="' + part + '"]')) || row.querySelector('.lib-main')
+              || row.querySelector('.lib-acts button') || row.querySelector('button'))) || document.getElementById('libQ')
+          : (k === 'here' ? document.querySelector('#libCrumbs:not([hidden]) .lib-here')
+            : row && ((part && row.querySelector('[data-part="' + part + '"]')) || row.querySelector('.lib-main') || row.querySelector('button')))
+            || document.getElementById('closeLibrary');
         if (el && document.body.classList.contains('library')) el.focus();
       }
       // A set shown that is being read: its progress is read again in 20 s.
@@ -4581,6 +4960,11 @@
         libRead = 'ok';
         libError = '';
         if (!perFolderOn() || (libPer && libPer.at !== libAt)) libPer = null;
+        // A search showing is read again (an action on a result changed
+        // something): its answer draws the drawer, and the focus waits for it.
+        // Words typed and not yet searched are left to their own search,
+        // which is about to run and draws what was just read.
+        if (libFind) { if (!libFindTimer) runFind(libFind.q, true); loadFolderDocs(); return; }
         drawLibrary();
         loadFolderDocs();
       }).catch(err => {
@@ -4588,7 +4972,7 @@
         // 403 is the endpoint saying this login has no library: its own
         // sentence, and no upload. Anything else is a failed read — never
         // shown as an empty library.
-        if (err && err.status === 403) { libRead = 'none'; libDocs = []; libTargets = []; libFoldersOn = false; libTree = null; libCut = false; libPlans = null; libHave = false; libPer = null; }
+        if (err && err.status === 403) { if (libFind) endFind(false); libRead = 'none'; libDocs = []; libTargets = []; libFoldersOn = false; libTree = null; libCut = false; libPlans = null; libHave = false; libPer = null; }
         else libRead = 'failed';
         libShow = null;
         libError = (err && err.message) || '';
@@ -4601,6 +4985,8 @@
     // the list the map was drawn from; the read that opening starts follows
     // the document if it has moved since (libShow), and puts the focus on it.
     function showDocument(id) {
+      // The folder that holds it, not a search's results.
+      if (libFind) endFind(false);
       const n = Number(id);
       const d = libDocs.find(x => x && Number(x.id) === n);
       if (libFoldersOn && d) { libAt = folderOfDoc(d); libNote = null; closeNewFolder(); }
@@ -4911,6 +5297,31 @@
           retry.disabled = true;
           loadLibrary().then(() => { retry.disabled = false; });
         };
+        // The search box (m15), only where the widget can search: an older
+        // cached widget has no library.search, and its drawer is as it was
+        // (a filter over only what it has loaded would miss the files past
+        // the newest 1,000 and everything inside the files, and call that
+        // nothing found).
+        if (findOn()) {
+          const q = document.getElementById('libQ');
+          q.addEventListener('input', () => findTyped(false));
+          q.addEventListener('keydown', e => {
+            if (e.key === 'Enter') { e.preventDefault(); findTyped(true); return; }
+            if (e.key !== 'Escape') return;
+            // Escape clears the search first; in an empty box it closes the drawer, as anywhere else.
+            if (!q.value && !libFind) return;
+            e.preventDefault();
+            e.stopPropagation();
+            endFind(true);
+          });
+          document.getElementById('libQClear').onclick = () => endFind(true);
+          const again = document.getElementById('libFindRetry');
+          again.onclick = () => {
+            if (!libFind) return;
+            runFind(libFind.q);
+            q.focus();
+          };
+        }
         const fileIn = document.getElementById('libFile');
         document.getElementById('libPick').onclick = () => fileIn.click();
         fileIn.addEventListener('change', () => {

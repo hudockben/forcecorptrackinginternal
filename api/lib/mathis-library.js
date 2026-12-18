@@ -1283,10 +1283,16 @@ async function foldersFor(sql, s) {
     FROM mathis_library_folders f
     WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${ids}::bigint[])
     ORDER BY lower(f.name), f.id`);
-  return (rows || []).filter(r => folderReadable(s, r.id) && sameAsLoaded(s, r) && filingReadable(s, r)
-      && chainReadable(s, r.folder_chain, r.id))
-    .map(r => folderMetaFor(r, s));
+  return (rows || []).filter(r => folderRowNow(s, r)).map(r => folderMetaFor(r, s));
 }
+
+/**
+ * A folder row (FOLDER_COLS with its folder_chain read in the same
+ * statement) that this login may read now: in the tree as read, unchanged
+ * since, its own filing readable, and its chain as this statement read it.
+ */
+const folderRowNow = (s, r) => folderReadable(s, r.id) && sameAsLoaded(s, r) && filingReadable(s, r)
+  && chainReadable(s, r.folder_chain, r.id);
 
 /** The library's limits; `s` (this login's scope, or none) says whether they may add a plan set. */
 function limits(s) {
@@ -3216,6 +3222,208 @@ async function searchLibrary(c, authz, query, { limit } = {}) {
   return { ...out, matchedBy: results.length ? 'words' : null, results };
 }
 
+// ── The drawer's search box (GET ?q=) ─────────────────────────────────────
+
+const FIND_MIN_CHARS  = 2;      // shorter answers nothing, and reads nothing
+const FIND_FOLDERS    = 50;     // folders whose name matches
+const FIND_DOCS       = 50;     // documents whose title or file name matches
+const FIND_INSIDE     = 30;     // documents whose text matches, one hit each
+const FIND_INSIDE_SCAN = FIND_INSIDE * 4;   // the fallback's newest documents with a passage holding a word
+const FIND_WORDS      = 8;      // words of a query matched against names
+const FIND_QUOTES = /^["'\u2018\u2019\u201c\u201d]+|["'\u2018\u2019\u201c\u201d]+$/g;
+
+/** A query's words for a name match: split on spaces, outer quotes off, each once (any case), at most FIND_WORDS. */
+function findWords(q) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of String(q).split(' ')) {
+    const w = raw.replace(FIND_QUOTES, '');
+    const k = w.toLowerCase();
+    if (!w || seen.has(k)) continue;
+    seen.add(k);
+    out.push(w);
+    if (out.length >= FIND_WORDS) break;
+  }
+  return out;
+}
+
+/**
+ * Everything this login may read that a query finds, in every folder — not
+ * only the folder open in the drawer, and not only the newest LIST_LIMIT
+ * documents the listing holds (GET ?q=):
+ *   folders    whose name holds every word of the query (any case; % and _
+ *              are matched as themselves), by name;
+ *   documents  whose title or file name holds every word, newest first;
+ *   inside     documents whose text matches, by searchLibrary's rules
+ *              (ranked full-text search, else its longest words), ONE hit
+ *              each — its best passage, as plain text, and its page or
+ *              sheet — so a plan set of many sheets is one result like any
+ *              other file. A document already among `documents` is not
+ *              repeated here. The longest-words fallback, which runs on
+ *              every pause in typing a word not yet whole, stops early: it
+ *              reads only the newest FIND_INSIDE_SCAN documents holding one.
+ * Each group holds at most FIND_FOLDERS, FIND_DOCS and FIND_INSIDE, and
+ * truncated says which groups left more out. Every folder and document is
+ * as the listing gives it (folderMetaFor, metaFor) with its place, `path`:
+ * the names of the folders it sits in, from the top ([] at the top; null if
+ * a name could not be read, so none is guessed). The read rule is the
+ * listing's, in all three: readableFilter, recheck and confirmNow for
+ * documents, the readable tree and each row's own chain for folders — the
+ * folders named on a path too, each read with its chain in the statement
+ * that reads its name. A folder or document this login cannot read is never
+ * matched, never named on a path and never counted.
+ *
+ * A query of fewer than FIND_MIN_CHARS characters answers nothing, without
+ * a statement.
+ */
+async function findInLibrary(c, authz, query) {
+  const s0 = requireScope(authz);
+  const q = cleanQuery(typeof query === 'string' ? query : '');
+  const out = { query: q, folders: [], documents: [], inside: [], truncated: { folders: false, documents: false, inside: false } };
+  if ([...q].length < FIND_MIN_CHARS) return out;
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  const pats = findWords(q).map(w => '%' + likeEscape(w) + '%');
+  const prefix = likeEscape(q) + '%';
+  const keep = (rows, max, group) => {
+    out.truncated[group] = rows.length > max;
+    return rows.slice(0, max);
+  };
+
+  // Folders, by name: only among the ids the tree says this login may read.
+  let folderRows = [];
+  const fids = [...s.folders.readable];
+  if (pats.length && fids.length) {
+    const rows = (await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain
+      FROM mathis_library_folders f
+      WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${fids}::bigint[])
+        AND f.name ILIKE ALL(${pats}::text[])
+      ORDER BY (f.name ILIKE ${prefix}) DESC, lower(f.name), f.id
+      LIMIT ${FIND_FOLDERS + 1}`)) || [];
+    folderRows = keep(rows.filter(r => folderRowNow(s, r)), FIND_FOLDERS, 'folders');
+  }
+
+  // Documents, by title or file name (each word in one or the other).
+  let docRows = [];
+  if (pats.length) {
+    const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+      WHERE ${readableFilter(s)}
+        AND (d.title || ' ' || d.filename) ILIKE ALL(${pats}::text[])
+      ORDER BY (d.title ILIKE ${prefix}) DESC, d.created_at DESC, d.id DESC
+      LIMIT ${FIND_DOCS + 1}`)) || [];
+    docRows = keep(confirmNow(s, recheck(s, rows)), FIND_DOCS, 'documents');
+  }
+  const named = docRows.map(r => Number(r.id));
+
+  // Documents, by their text: the best passage of each, ranked. A document
+  // already found by name is not repeated here, but it still counts as the
+  // text search having matched, so the fallback below is not run for
+  // nothing; it is read last, so it never takes another's place, and no
+  // passage is made for it.
+  const ranked = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, b.page AS hit_page, b.named AS hit_named,
+         CASE WHEN b.named THEN NULL
+              ELSE ts_headline('english', b.body, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) END AS hit_text
+    FROM (
+      SELECT x.doc_id, x.page, x.body, x.rank, x.created_at, x.named
+      FROM (
+        SELECT c.doc_id, c.chunk_no, c.page, c.body, d.created_at, (d.id = ANY(${named}::bigint[])) AS named,
+               ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) AS rank,
+               row_number() OVER (PARTITION BY c.doc_id
+                                  ORDER BY ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) DESC, c.chunk_no) AS nth
+        FROM mathis_library_chunks c
+        JOIN mathis_library_docs d ON d.id = c.doc_id AND d.company_code = c.company_code
+        WHERE c.company_code = ${s.companyCode}
+          AND c.tsv @@ websearch_to_tsquery('english', ${q})
+          AND d.status = 'ready'
+          AND ${readableFilter(s)}
+      ) x
+      WHERE x.nth = 1
+      ORDER BY x.named, x.rank DESC, x.created_at DESC, x.doc_id DESC
+      LIMIT ${FIND_INSIDE + 1}
+    ) b
+    JOIN mathis_library_docs d ON d.id = b.doc_id AND d.company_code = ${s.companyCode}
+    WHERE ${readableFilter(s)}
+    ORDER BY b.named, b.rank DESC, b.created_at DESC, b.doc_id DESC`)) || [];
+  let insideRows = confirmNow(s, recheck(s, ranked)).filter(r => !truthy(r.hit_named));
+  let snippet = r => snippetOf(r.hit_text);
+  const words = ranked.length ? [] : fallbackWords(q);
+  if (words.length) {
+    // Nothing ranked (stop words, a part number, a misspelling the stemmer
+    // keeps whole, a word still being typed): the passage holding most of
+    // the query's longest words. Bounded as Mathis's own fallback is: only
+    // the newest FIND_INSIDE_SCAN documents with a passage holding one, each
+    // with its best passage, so the statement stops early instead of
+    // reading and sorting every passage in the library; of those, the ones
+    // holding the most words first.
+    const wpats = words.map(w => '%' + likeEscape(w) + '%');
+    // The documents are put in order on their own first (OFFSET 0 keeps
+    // that step whole), so the passages are read one document at a time,
+    // newest first, only until enough are found, whatever the planner
+    // thinks of a small library.
+    const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, b.page AS hit_page, b.body AS hit_text, b.hits AS hit_count
+      FROM (
+        SELECT k.id, k.created_at, p.page, p.body, p.hits
+        FROM (
+          SELECT d.id, d.company_code, d.created_at FROM mathis_library_docs d
+          WHERE ${readableFilter(s)}
+            AND d.status = 'ready'
+            AND NOT (d.id = ANY(${named}::bigint[]))
+          ORDER BY d.created_at DESC, d.id DESC
+          OFFSET 0
+        ) k
+        CROSS JOIN LATERAL (
+          SELECT c.page, c.body, h.hits
+          FROM mathis_library_chunks c
+          CROSS JOIN LATERAL (SELECT count(*)::int AS hits FROM unnest(${wpats}::text[]) AS w(p) WHERE c.body ILIKE w.p) h
+          WHERE c.doc_id = k.id AND c.company_code = k.company_code
+            AND c.body ILIKE ANY(${wpats}::text[])
+          ORDER BY h.hits DESC, c.chunk_no
+          LIMIT 1
+        ) p
+        ORDER BY k.created_at DESC, k.id DESC
+        LIMIT ${FIND_INSIDE_SCAN}
+      ) b
+      JOIN mathis_library_docs d ON d.id = b.id AND d.company_code = ${s.companyCode}
+      WHERE ${readableFilter(s)}
+      ORDER BY b.created_at DESC, b.id DESC`)) || [];
+    // Most words first; newest first among equals (the sort is stable).
+    insideRows = confirmNow(s, recheck(s, rows)).sort((x, y) => Number(y.hit_count) - Number(x.hit_count));
+    snippet = r => windowAround(r.hit_text, words);
+  }
+  insideRows = keep(insideRows, FIND_INSIDE, 'inside');
+
+  // Places: every folder on every path named in one statement, and only
+  // folders this login may read (pathFrom). Each is read with its chain in
+  // that statement and named only where it passes the rule now
+  // (folderRowNow), as the listing's folders are: a folder narrowed, moved
+  // or re-filed since the tree was read is not named, even with a new name
+  // given meanwhile; the path is then null ("in a folder").
+  const folderOf = r => (r.folder_id != null && folderReadable(s, r.folder_id) ? Number(r.folder_id) : null);
+  const places = new Set();
+  folderRows.forEach(r => { if (r.parent_id != null) places.add(Number(r.parent_id)); });
+  docRows.concat(insideRows).forEach(r => { const f = folderOf(r); if (f != null) places.add(f); });
+  const chainIds = new Set();
+  places.forEach(id => chainOf(s, id).forEach(f => chainIds.add(f.id)));
+  const nameIds = [...chainIds].filter(id => folderReadable(s, id));
+  const names = new Map();
+  if (nameIds.length) {
+    const rows = (await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain
+      FROM mathis_library_folders f
+      WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${nameIds}::bigint[])`)) || [];
+    rows.filter(r => folderRowNow(s, r)).forEach(r => names.set(Number(r.id), r.name));
+  }
+  const pathOf = id => (id == null ? [] : pathFrom(s, id, names));
+
+  out.folders = folderRows.map(r => ({ ...folderMetaFor(r, s), path: pathOf(r.parent_id == null ? null : Number(r.parent_id)) }));
+  out.documents = docRows.map(r => ({ ...metaFor(r, s), path: pathOf(folderOf(r)) }));
+  out.inside = insideRows.map(r => ({
+    ...metaFor(r, s),
+    path: pathOf(folderOf(r)),
+    match: { snippet: snippet(r), page: num(r.hit_page), pageLabel: pageLabel(r.content_type) },
+  }));
+  return out;
+}
+
 /**
  * Read a document's text from a chunk on, up to maxChars, with a marker at
  * each new page ("[page 3]", "[slide 3]", "[sheet 3]"). nextChunk is where to
@@ -3293,6 +3501,8 @@ module.exports = {
   withFolders, folderScope, folderReadable, folderManageable,
   // Mathis
   documentsFor, searchLibrary, readDocument, textForAttachment,
+  // the drawer's search box
+  findInLibrary, FIND_MIN_CHARS, FIND_FOLDERS, FIND_DOCS, FIND_INSIDE, TITLE_MAX,
   // Mathis files what it is given (PR 1F)
   fileSource, findSources, folderSources, headText, HEAD_CHARS,
   // plan sets (./mathis-plans.js reads and writes them through these)
@@ -3315,5 +3525,6 @@ module.exports = {
     filingReadable, readableFolderSet, within, accessWords, cleanFolderName, chainOf, heightOf, depthOf, canFileAt,
     chainReadable, readableNow, isConflictError, folderChainOf, clearTally, countFrom, sealClear, openClear,
     cleanTitle, readErrorCode, ocrErrorCode, chainCovers, haveVerdict, rereadable, uploadRefFrom, isUniqueError,
+    findWords,
   },
 };

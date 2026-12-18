@@ -581,6 +581,9 @@
     }, function () {
       var err = new Error('Could not reach the library. Check your connection and try again.');
       err.status = 0;
+      // Stopped on purpose (a newer search, the plan uploader's Stop): said
+      // so, for a caller that shows nothing for it.
+      if (signal && signal.aborted) err.aborted = true;
       throw err;
     });
   }
@@ -974,8 +977,15 @@
     var changed = false;
     (Array.isArray(docs) ? docs : [docs]).forEach(function (doc) {
       var id = Number(doc && doc.id);
+      if (!isFinite(id) || id <= 0) return;
+      // A chip says its document's name as it is now: renamed (m15) since it was added.
+      if (typeof doc.title === 'string' && doc.title) {
+        attachState.items.forEach(function (it) {
+          if (it.id === id && it.title !== doc.title) { it.title = doc.title; changed = true; }
+        });
+      }
       // Only a finished reading settles it: one still being read keeps the chip as it was.
-      if (!isFinite(id) || id <= 0 || !FINISHED_DOC[doc.status]) return;
+      if (!FINISHED_DOC[doc.status]) return;
       attachState.items.forEach(function (it) {
         if (it.id !== id) return;
         // "file only" says Mathis cannot read it: so whenever it cannot.
@@ -1148,6 +1158,35 @@
         remove: function (id) { return libFetch('DELETE', '?id=' + encodeURIComponent(id)); },
         refile: function (id, patch) {
           return libFetch('PATCH', '?id=' + encodeURIComponent(id), patch || {}).then(function (j) { return j.document; });
+        },
+        /* Rename a document, a plan set too (m15): PATCH ?id=N { title } →
+         * Promise<document> as the library saved it; a refusal rejects with
+         * the endpoint's own sentence. The page offers Rename only where
+         * this is here. */
+        rename: function (id, title) {
+          return libFetch('PATCH', '?id=' + encodeURIComponent(id), { title: String(title == null ? '' : title) }).then(function (j) {
+            if (!j || !j.document) throw new Error('The library did not say how the rename went.');
+            return noteOne(j.document);
+          });
+        },
+        /* Search everything this login may read, in every folder (m15): GET
+         * ?q= → Promise<{ query, folders, documents, inside, truncated }>
+         * (api/ai/mathis-library.js). opts.signal (an AbortSignal) stops it:
+         * the page aborts an older search when a newer one starts, and the
+         * rejection then carries aborted: true. A library that answers
+         * without the search (an older server answers ?q= with its whole
+         * listing) is refused here, never shown as results. The page offers
+         * its search box only where this is here. */
+        search: function (q, opts) {
+          var signal = opts && opts.signal;
+          return libFetch('GET', '?q=' + encodeURIComponent(String(q == null ? '' : q)), undefined, signal).then(function (j) {
+            if (!j || !Array.isArray(j.folders) || !Array.isArray(j.documents) || !Array.isArray(j.inside)) {
+              var err = new Error('Searching the library isn\u2019t available just now.');
+              err.status = 0;
+              throw err;
+            }
+            return j;
+          });
         },
         /* Folders (m6). The page shows its folder controls only where these
          * are here: an older cached copy of this file has none, and would

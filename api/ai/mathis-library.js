@@ -14,6 +14,21 @@
  *                            has a library at all (403 when it has none),
  *                            reading no document: the widget asks before it
  *                            offers its paperclip
+ *   GET    ?q=<text>         search everything this login may read, in every
+ *                            folder (not only the newest 1,000 listed) →
+ *                            { query, folders, documents, inside, truncated:
+ *                            { folders, documents, inside } }: folders whose
+ *                            name holds every word of the query (any case),
+ *                            documents whose title or file name does, and
+ *                            documents whose text matches (Mathis's own
+ *                            search rules, one hit each, with match:
+ *                            { snippet (plain text), page, pageLabel }).
+ *                            Each is as the listing gives it, with path: the
+ *                            names of the folders it sits in, from the top
+ *                            ([] at the top). At most 50, 50 and 30; truncated
+ *                            says which left more out. The read rule is the
+ *                            listing's. Under 2 characters: all empty, and
+ *                            nothing is read.
  *   GET    ?id=N             one document's details
  *   GET    ?id=N&part=K      part K of a finished document's original, as
  *                            { part, partCount, data: base64 }
@@ -31,7 +46,9 @@
  *                            could not get to, say) → { document }. For a
  *                            no_text or failed document, by whoever may manage it.
  *   PATCH  ?id=N  { title?, visibility?, division?, minLevel?, folderId? }
- *                            folderId present is a move (null: to the top)
+ *                            folderId present is a move (null: to the top);
+ *                            { title } alone is a rename (the drawer's Rename,
+ *                            plan sets too), for whoever may manage it
  *   DELETE ?id=N             a plan set goes with every sheet under it
  *
  *   The folder upload (folder-upload.js on the page; limits carry have:
@@ -266,6 +283,10 @@ module.exports = async (req, res) => {
         const document = await lib.getDocument(sql, authz, q.id);
         if (!document) return res.status(404).json({ error: 'No such document.' });
         return res.status(200).json({ document });
+      }
+      // ?q= is a search even when empty (it then answers nothing), never the listing.
+      if (Object.prototype.hasOwnProperty.call(q, 'q')) {
+        return res.status(200).json(await lib.findInLibrary(sql, authz, Array.isArray(q.q) ? q.q[0] : q.q));
       }
       if (has(q, 'folder')) return res.status(200).json(await lib.folderListing(sql, authz, q.folder));
       if (has(q, 'unfinished')) return res.status(200).json(await lib.unfinishedUploads(sql, authz));

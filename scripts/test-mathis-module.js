@@ -990,9 +990,11 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // change cards' greys in the slate family, never violet. m12: uploading a
   // folder (folderScan, uploadFolder, listFolder, unfinished, reread). m13:
   // file cards (Mathis files what it is given). m14: a "file only" chip
-  // follows its document (Read again, a reload of the drawer).
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards and the scope row in it, by its own URL (v=m14)',
-    /<script src="mathis\.js\?v=m14" defer><\/script>/.test(pageHtml)
+  // follows its document (Read again, a reload of the drawer). m15: the
+  // drawer's search box (search) and Rename for a file (rename); m14 is
+  // still cached under its old URL and its drawer has neither.
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename and the scope row in it, by its own URL (v=m15)',
+    /<script src="mathis\.js\?v=m15" defer><\/script>/.test(pageHtml)
       && !/mathis\.js\?v=m[0-9]"/.test(pageHtml)
       && /renders: rendersNow\(\)/.test(widget) && /function confirmCard/.test(widget)
       && /library: \{/.test(widget) && /setFocus: function/.test(widget)
@@ -1001,7 +1003,8 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
       && /uploadPlanSet: function/.test(widget) && /planSheets: function/.test(widget) && /planMerge: function/.test(widget)
       && /\bget: function/.test(widget) && /planRead: function/.test(widget) && /planPause: function/.test(widget)
       && /planContinue: function/.test(widget) && /planRereadSheet: function/.test(widget)
-      && /planSheetRecord: function/.test(widget) && /planSheetPreview: function/.test(widget));
+      && /planSheetRecord: function/.test(widget) && /planSheetPreview: function/.test(widget)
+      && /\bsearch: function/.test(widget) && /\brename: function/.test(widget));
   // REGRESSION (verify-page, 2026-12-17). The clear sent back the files and
   // folders counted and the token, not how many the admin could not see, so
   // a file made private between the confirm and the click was deleted
