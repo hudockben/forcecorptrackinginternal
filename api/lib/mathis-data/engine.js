@@ -270,11 +270,11 @@ function effectiveTier(ds, authz, d, t) {
 
 /**
  * What a dataset's floor asks for in division d, in level names. In a job
- * division the floor alone can say too little: Bid lines' floor is level 1,
- * but its rows are on the Schedule tab, which the job pages open from level
- * 2, so "level 1 or above" would send a sales login to a level that still
- * cannot read it. There the words name the lowest level whose tabs show the
- * dataset (mathis-context.js JOB_PAGE_TABS).
+ * division the floor alone can say too little: a dataset whose floor is
+ * level 1 but whose rows sit only on a tab level 1 does not open (Paving's
+ * and Kiewit's Home, shown from level 2) would send a login with "level 1 or
+ * above" to a level that still cannot read it. There the words name the
+ * lowest level whose tabs show the dataset (mathis-context.js JOB_PAGE_TABS).
  */
 const OPEN_RANK  = { sales: 0, level1: 1, level2: 2, full: 3 };
 const OPEN_WORDS = { sales: FLOOR_WORDS.sales, level1: FLOOR_WORDS.basic, level2: 'level 2 or above', full: FLOOR_WORDS.full };
@@ -321,8 +321,9 @@ function reachOf(ds, authz) {
   if (Array.isArray(ds.divisions) && ds.divisions.length) {
     for (const d of ds.divisions) {
       const t = ds.tierIn ? ds.tierIn(authz, d) : tierIn(authz, d);
-      // In a job division the dataset's own tab must be open too: Bid lines
-      // are on the Schedule tab and Cost Tracking, neither open at Turf level 1.
+      // In a job division the dataset's own tab must be open too: the CRM's
+      // rows are on the CRM tab, which Turf and Paving do not open at level 1
+      // or 2.
       if (t && atLeast(t, ds.minTier) && tabsOpen(authz, d, ds.tabs == null ? 'any' : ds.tabs)) out.set(d, t);
     }
   } else if (typeof ds.access === 'function') {

@@ -17,6 +17,15 @@ const { MIN_PAGE_REV } = require('../page-rev');
 
 // Required lazily: the handlers pull in the database driver, and a unit test
 // of the action layer swaps it before they load.
+//
+// A change Mathis makes to a job record, a bid line or a job's cost rows, if
+// one is ever added, goes through the page's own handler here
+// (api/data/[key].js, api/bid-items.js), never a second write path. And it
+// never sends `costFree`: that flag says the sending page drew no job money,
+// so the server keeps the stored prices as they are. Mathis is not such a
+// page. Without the flag, a level 2's change to a price through Mathis is
+// refused with "Reload", as an old page's is, and level 3 and admin price a
+// line as they do on the page.
 const HANDLERS = {
   'purchase-orders': () => require('../../purchase-orders'),
   'po-catalog':      () => require('../../po-catalog'),

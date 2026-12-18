@@ -523,7 +523,8 @@ const jobTrucking = {
   divisions: TRUCKING_TAB_DIVISIONS,
   divisionLabel,
   minTier: 'sales',
-  // Every level of every job page opens Trucking, rates and totals included.
+  // Every level of every job page opens Trucking; rates and totals from
+  // level 1 up (the fields below).
   tabs: ['trucking'],
   dateField: 'date',
   fields: {
@@ -541,11 +542,12 @@ const jobTrucking = {
     loads:      { type: 'number', need: 'sales', label: 'Loads' },
     hours:      { type: 'number', need: 'sales', label: 'Hours' },
     status:     { type: 'text',   need: 'sales', label: 'Status' },
-    // The tab shows these to every level that has it, sales included. They
+    // The tab shows these from level 1 up and not to the sales level. They
     // are the hourly cost of the truck to the job — the same figure the
     // linked Daily Tracking row carries as equipment cost — and a sales grant
-    // is job identity, not job cost (SALES in api/lib/auth.js), so they are
-    // held at the stricter level here.
+    // is job identity, not job cost (SALES in api/lib/auth.js). Level 1 and
+    // 2 keep them: the owner counts them as trucking money, which their
+    // Trucking tab shows.
     rate:       { type: 'price',  need: 'basic', label: 'Rate',
       noSum: 'rate is a truck\'s hourly rate, and rates do not add. What the trucks cost is sum of total; a rate weighted by hours is metric ratio total per hours; avg is only the plain average of the entries\' rates.' },
     total:      { type: 'money',  need: 'basic', label: 'Total' },

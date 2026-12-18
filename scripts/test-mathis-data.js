@@ -665,8 +665,8 @@ console.log('\n══════════ review fixes ═══════
   // but below a dataset's floor, is named in excludedDivisions with what it
   // needs and what they hold — and a filter that names it gets that reason,
   // not "none of the divisions that filter names are available".
-  // Paving at level 2: bid lines are on the Schedule tab, which Paving's
-  // level 1 does not open (the owner's "match the pages", 2026-12-16).
+  // Paving at level 2 reads bid lines; Turf, held at the sales level, is
+  // below the dataset's level-1 floor.
   const TP = authzOf({ turf: 'sales', paving: 'level2' });
   for (const key of ['bid_lines', 'daily_entries']) {
     const label = data.registry.get(key).label;

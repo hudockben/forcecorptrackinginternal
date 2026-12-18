@@ -726,7 +726,13 @@ async function testMathis() {
   const kinds = [...registry.KINDS, ...registry.FILE_KINDS];
   assert('every Mathis action kind is a purchase order or a document one', kinds.length > 0 && kinds.every(k => /^(po|docs)\./.test(k)), JSON.stringify(kinds));
   const src = ['api/lib/mathis-actions', 'api/ai'].flatMap(d => fs.readdirSync(path.join(ROOT, d)).filter(f => f.endsWith('.js')).map(f => path.join(ROOT, d, f)));
-  assert('Mathis never sends costFree', src.every(f => !/costFree/.test(fs.readFileSync(f, 'utf8'))));
+  // Its code, that is: a comment may name the flag (invoke.js says why it is
+  // never sent), so comments are taken out first, as test-job-page-tabs-sync does.
+  const strip = text => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');
+  assert('Mathis never sends costFree', src.every(f => !/costFree/.test(strip(fs.readFileSync(f, 'utf8')))),
+    src.filter(f => /costFree/.test(strip(fs.readFileSync(f, 'utf8')))).map(f => path.relative(ROOT, f)).join(', '));
+  assert('  (control) what is left after the strip still shows a body that sends it, and no comment that names it',
+    /costFree/.test(strip("body: JSON.stringify({ value, costFree: true }), // costFree")) && !/costFree/.test(strip('// never sends `costFree`\n/* costFree */ const a = 1;')));
   // Were one to save a bid line or a job: run through invoke as Mathis runs a
   // handler (the confirming login's token, the current build, the body as
   // built), a level 2's price change is refused with the sentence, and a

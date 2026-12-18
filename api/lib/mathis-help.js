@@ -72,26 +72,50 @@ const JOB_TOPICS = {
     claims: ['Daily Tracking &#8594;', '+ Add Row', 'Bid Items &#8594;'],
     text:
       'Daily rows are entered per job, not from a top-level tab. Find the job on the Project Dashboard ' +
-      'and use its "Daily Tracking →" button; "Bid Items →" beside it opens the same job\'s bid. ' +
+      'and use its "Daily Tracking →" button; "Bid Items →" beside it, where your level has it, opens the same ' +
+      'job\'s bid. ' +
       'Inside, "+ Add Row" adds one row, and the box next to it adds several at once. ' +
       'A row carries a date, a cost code and sub-code, an employee with their hours, a machine with its hours, ' +
       'and material — one row can carry both a person and a machine. ' +
       'These rows are what a job\'s actual cost is made of, which is why equipment and labor figures are a ' +
       'breakdown of that cost rather than something to add to it. ' +
-      'Entering rows needs level2 or above; the Daily Tracking view itself needs level3.',
+      'Every level that sees the job\'s card can open its Daily Tracking; entering rows needs level2 or above. ' +
+      'Pay rates, unit costs and what each row cost are shown at level3 and admin only: below that the view ' +
+      'shows the dates, hours, quantities, machines and material without them, and its export leaves them out.',
+    perDivision: {
+      turf: {
+        claims: ['Bid Items &#8594;', 'Plan / Day'],
+        text: 'On this page "Bid Items →" is there from level2. Below level3 it shows no prices, budgets or cost ' +
+          'totals, and level2 can still change quantities, start and target dates, Plan / Day and change orders ' +
+          'and add lines; pricing a line, and removing a line that has a price, is level3 and admin only.',
+      },
+      paving: {
+        claims: ['Bid Items &#8594;', 'Daily Production Rate &#8594;'],
+        text: 'On this page "Bid Items →" and "Daily Production Rate →" are shown at level3 and admin only.',
+      },
+      kiewit: {
+        claims: ['Bid Items &#8594;', 'Daily Production Rate &#8594;'],
+        text: 'On this page "Bid Items →" and "Daily Production Rate →" are shown at level3 and admin only.',
+      },
+      mansio: {
+        claims: ['Bid Items &#8594;', 'Daily Production Rate &#8594;'],
+        text: 'On this page "Bid Items →" and "Daily Production Rate →" are shown at level3 and admin only.',
+      },
+    },
   },
 
   lists_and_rates: {
     summary: 'where employees, their pay rates, equipment and job classes are edited',
     claims: ['Manage Lists', 'id="items-employees"', 'data-key="employees"'],
     text:
-      'Employees, equipment, job classes, field types and the other dropdown lists are all edited in one place: ' +
-      'the Admin ▾ menu in the tab bar, then "Manage Lists". ' +
+      'Employees, equipment, job classes, field types and the other dropdown lists are all edited in one place, ' +
+      '"Manage Lists": from the Admin ▾ menu in the tab bar, or its button in a job\'s Daily Tracking. ' +
       'The Employees tab there is where a person\'s job class and their two pay rates live — ' +
       'Non-PW and PW — and which of the two applies is the job\'s prevailing-wage flag, not the person\'s. ' +
       'The Equipment tab holds each machine\'s hourly unit cost. ' +
       'Suppliers have their own entry in the same Admin menu. ' +
-      'The Admin menu is hidden below level3, so a level1 or level2 user cannot reach this modal or see pay rates at all.',
+      'Manage Lists needs level3 or admin: below level3 the Admin menu and the Daily Tracking button are both ' +
+      'hidden, so a level1 or level2 user cannot open it, and sees no pay rate anywhere on the page.',
   },
 
   access_levels: {

@@ -94,9 +94,10 @@ function jobMeans(authz, d, tier) {
     return `${listWords(parts)} — no contract values, job cost or profit`;
   }
   const parts = ['job details and contract values'];
-  // The Schedule tab, or at level 1 the Job Summary Report on the Project
-  // Dashboard: the bid lines' dates, plan and status, and the Construction
-  // Schedule's tasks where the division keeps one.
+  // The Schedule tab, open to level 1 too since the job pages changed, and
+  // the Job Summary Report on the Project Dashboard: the bid lines' dates,
+  // plan and status, and the Construction Schedule's tasks where the
+  // division keeps one.
   if (has('schedule') || has('info')) parts.push('the schedule');
   if (has('po')) parts.push('purchase orders');
   if (has('procurement')) parts.push('Procurement');

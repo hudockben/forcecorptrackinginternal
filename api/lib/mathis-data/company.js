@@ -797,11 +797,22 @@ const deadlines = {
   divisions: BOARD_DIVISIONS,
   divisionLabel,
   tierIn: deadlineTierIn,
-  // Turf and Paving show the Schedule tab to sales; Kiewit has no sales
-  // level, and its pages read a sales grant as level 1.
-  needWords: d => ((ctx.JOB_PAGE_TABS[d] && ctx.JOB_PAGE_TABS[d].sales || []).some(x => x === 'home' || x === 'schedule')
-    ? 'any level but level 1 (the Home and Schedule tabs are not shown at level 1)'
-    : 'level 2 or above (the Home and Schedule tabs are not shown at level 1, and this division reads a sales grant as level 1)'),
+  // The Schedule tab shows deadlines, and every level of the four job pages
+  // opens it: level 1 (to look at) since the job pages changed, sales on Turf
+  // and Paving, and Kiewit reads a sales grant as level 1. So nobody holding
+  // one of these divisions is shut out, and this answers null (heldBelow
+  // names nothing). It is worked out from the pages' tab sets, so it can
+  // never tell a level it lacks a tab its page shows it.
+  needWords: d => {
+    const t = ctx.JOB_PAGE_TABS[d] || {};
+    const shut = l => !(t[l] || []).some(x => x === 'home' || x === 'schedule');
+    if (shut('level1') && shut('sales')) {
+      return 'level 2 or above (the Home and Schedule tabs are not shown at level 1 or the sales level)';
+    }
+    if (shut('level1')) return 'any level but level 1 (the Home and Schedule tabs are not shown at level 1)';
+    if (shut('sales')) return 'level 1 or above (the Home and Schedule tabs are not shown at the sales level)';
+    return null;
+  },
   minTier: 'sales',
   tabs: ['home', 'schedule'],
   dateField: 'deadline_date',
