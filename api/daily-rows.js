@@ -1,7 +1,7 @@
 'use strict';
 
 const { neon }            = require('@neondatabase/serverless');
-const { requireDivision } = require('./lib/auth');
+const { requireDivision, PO_JOB_DIVISIONS } = require('./lib/auth');
 const poSync              = require('./lib/po-sync');
 const { PROJECT_KEY_PREFIX } = require('./lib/procurement-docs');
 // What a job page left open since before the current build may still do.
@@ -88,17 +88,131 @@ async function sweepRemoved(sql, companyCode, division, ids) {
   }
 }
 
-/** The 409 a write of a tombstoned row gets. */
-function removedAnswer(res, t) {
+/**
+ * The delivery a tombstoned cost row went with, where it went with one rather
+ * than with its whole order: the po_line tombstone, on the same order number
+ * in the same division, whose delivery named the row. Its date and invoice,
+ * or null — a whole-order delete, or a row deleted here. Never fails the 409
+ * it words.
+ */
+async function rowsDelivery(sql, companyCode, division, rowId, t) {
   const num = t && t.po_number ? String(t.po_number).trim() : '';
+  if (!num || rowId == null) return null;
+  try {
+    const hit = await sql`
+      SELECT snapshot->>'date' AS date, snapshot->>'invoice_num' AS invoice_num
+      FROM   record_tombstones
+      WHERE  company_code = ${companyCode} AND kind = 'po_line' AND division = ${division}
+        AND  po_number = ${num} AND snapshot->>'po_row_id' = ${String(rowId)}
+      ORDER  BY deleted_at DESC
+      LIMIT  1
+    `;
+    return Array.isArray(hit) && hit.length ? hit[0] : null;
+  } catch (err) {
+    if (!tombTableMissing(err)) console.error('[daily-rows] could not read the delivery a removed row went with:', err.message);
+    return null;
+  }
+}
+
+/**
+ * The 409 a write of a tombstoned row gets: "removed with PO-0301" for a row
+ * that went with its order, "removed with the 12/8 delivery (KC-200) on
+ * PO-0301" for one that went with a delivery (`line`, rowsDelivery) — the
+ * order itself is still there.
+ */
+function removedAnswer(res, t, line) {
+  const num = t && t.po_number ? String(t.po_number).trim() : '';
+  const m = line ? /^\d{4}-(\d{2})-(\d{2})/.exec(String(line.date || '')) : null;
+  const what = line
+    ? 'the ' + (m ? Number(m[1]) + '/' + Number(m[2]) + ' ' : '') + 'delivery'
+      + (line.invoice_num ? ` (${String(line.invoice_num).trim()})` : '') + ` on ${num}`
+    : num;
   return res.status(409).json({
-    error: num ? `This cost row was removed with ${num}` : 'This cost row was removed',
+    error: what ? `This cost row was removed with ${what}` : 'This cost row was removed',
     removed: true,
     // Removed with its purchase order or delivery, not by a payroll
     // un-approve (whose 409 also says removed): the job pages show `error`
     // for this one, and their payroll wording for that one.
     removedWith: 'po',
   });
+}
+
+/**
+ * A cost row an order raised is coded as its delivery's row on the order is:
+ * moving the delivery between its job's sub codes, or changing the order's
+ * own codes, re-codes the row in place (codesChangedFor in po-sync.js). A job
+ * page writes a row whole, from its copy — and a copy that has not taken that
+ * order since put the old codes back, the job charged under a sub code the
+ * order no longer has it on. Answers the codes the row keeps, as stored
+ * ({ cost_code, sub_code }, for the answer's codesKept), or null — the codes
+ * the page sent stand. Never fails the write it guards.
+ *
+ *   - A page that says which delivery the row is of, and its codes as its
+ *     copy of the order has them (`poJob`: { orderId, lineId, cost_code,
+ *     sub_code }): where the order as stored gives that delivery other
+ *     codes, that copy is behind, and the row keeps its own. A current copy's
+ *     codes stand — a supervisor's re-code of the row among them.
+ *   - A page that says nothing of it — a tab still running a build from
+ *     before poJob, which nobody can be asked to reload, or one without the
+ *     order in hand: the row keeps its codes only where (1) it is the row of
+ *     one of the stored orders' deliveries, (2) it follows that delivery's
+ *     row on the order (nobody has re-coded it away from the order's codes),
+ *     (3) the write would change its codes, and (4) it changes something else
+ *     on the row too — a quantity, a date, a note: what a stale copy sends
+ *     with the edit it was opened for. A write that changes the codes alone
+ *     is a re-code, and stands.
+ */
+const ROW_CMP_TEXT = ['field_type', 'employee', 'job_class', 'equipment', 'material', 'supplier', 'po_num'];
+const ROW_CMP_NUM  = ['rate', 'labor_hours', 'equip_unit_cost', 'equip_hours', 'units_purchased', 'unit_cost', 'material_cost', 'quantity'];
+const codeKey = v => String(v == null ? '' : v).trim().toLowerCase();
+/** Does the write `row` change anything on `stored` besides its codes? */
+function changesMoreThanCodes(row, stored) {
+  if (String(dateOrToday(row.date)).slice(0, 10) !== _isoDate(stored.date)) return true;
+  if (ROW_CMP_TEXT.some(k => String(row[k] == null ? '' : row[k]).trim() !== String(stored[k] == null ? '' : stored[k]).trim())) return true;
+  return ROW_CMP_NUM.some(k => Math.abs(parseFloatOrZero(row[k]) - parseFloatOrZero(stored[k])) > 0.00005);
+}
+async function staleRowCodes(sql, companyCode, division, rowId, poJob, row) {
+  try {
+    if (!row || !(PO_JOB_DIVISIONS || []).includes(division)) return null;
+    const told = poJob && typeof poJob === 'object' && !Array.isArray(poJob) && poJob.orderId != null && poJob.lineId != null;
+    // The row as stored: only a row that names an order is read (the caller
+    // asks for no other), and only here.
+    const [stored] = await sql`
+      SELECT timesheet_entry_id, po_num, cost_code, sub_code,
+             date, field_type, employee, job_class, rate, labor_hours, equipment, equip_unit_cost, equip_hours,
+             material, supplier, units_purchased, unit_cost, material_cost, quantity
+      FROM daily_tracking
+      WHERE row_id = ${rowId} AND company_code = ${companyCode} AND division = ${division}
+    `;
+    if (!stored || stored.timesheet_entry_id != null) return null;
+    if (codeKey(row.cost_code) === codeKey(stored.cost_code) && codeKey(row.sub_code) === codeKey(stored.sub_code)) return null;
+    if (!told && (!namesPO(stored.po_num) || !changesMoreThanCodes(row, stored))) return null;
+    const { list } = await poSync.readPOBlob(sql, poSync.blobKeyFor(companyCode, division));
+    const orders = Array.isArray(list) ? list : [];
+    const isRow = l => l && !poSync.isDailyLine(l) && String(l.po_row_id == null ? '' : l.po_row_id) === String(rowId);
+    if (told) {
+      const po = orders.find(p => p && String(p.id) === String(poJob.orderId));
+      const line = po && (Array.isArray(po.lines) ? po.lines : []).find(l => l && String(l.id) === String(poJob.lineId));
+      if (!isRow(line)) return null;
+      const now = poSync.lineJob(po, line);
+      if ((now.cost_code || '') === String(poJob.cost_code || '') && (now.sub_code || '') === String(poJob.sub_code || '')) return null;
+      return { cost_code: stored.cost_code || '', sub_code: stored.sub_code || '' };
+    }
+    let po = null, line = null;
+    for (const p of orders) {
+      const l = p && Array.isArray(p.lines) ? p.lines.find(isRow) : null;
+      if (l) { po = p; line = l; break; }
+    }
+    if (!line) return null;
+    const now = poSync.lineJob(po, line);
+    if (codeKey(now.cost_code) !== codeKey(stored.cost_code) || codeKey(now.sub_code) !== codeKey(stored.sub_code)) return null;
+    console.warn(`[daily-rows] kept the codes of ${po.po_number || 'an order'}'s cost row ${rowId} (${stored.cost_code || ''}/${stored.sub_code || ''})`
+      + ` against a whole-row write carrying ${row.cost_code || ''}/${row.sub_code || ''} from a page that did not say which delivery it is of`);
+    return { cost_code: stored.cost_code || '', sub_code: stored.sub_code || '' };
+  } catch (err) {
+    console.error('[daily-rows] could not check a raised row\'s codes against its order:', err.message);
+    return null;
+  }
 }
 
 /** Missing tombstone tables (a schema not applied yet): the delete as it always was. */
@@ -558,13 +672,23 @@ module.exports = async (req, res) => {
       // tab read it (see "Deleted stays deleted" above): 409, the row dropped.
       if (!existingDt) {
         const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
-        if (t) return removedAnswer(res, t);
+        if (t) return removedAnswer(res, t, await rowsDelivery(sql, companyCode, division, id, t));
       }
 
       // Nor is a row added here for a job with no record, by a page that is
       // out of date (see POST). A row that is there it still changes.
       if (projectId && !existingDt && !isCurrentPage(req) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
         return refuseOldEntry(res, req, payload, `a daily entry for job ${projectId}, which has no record`);
+      }
+
+      // A row an order raised, written whole from a copy of the order that
+      // missed a re-code of its delivery (staleRowCodes): the codes it
+      // carries are that copy's, and the row keeps its own.
+      const codesKept = existingDt && existingDt.timesheet_entry_id == null && namesPO(existingDt.po_num)
+        ? await staleRowCodes(sql, companyCode, division, id, req.body.poJob, row) : null;
+      if (codesKept) {
+        row.cost_code = codesKept.cost_code;
+        row.sub_code  = codesKept.sub_code;
       }
 
       if (projectId) {
@@ -644,7 +768,7 @@ module.exports = async (req, res) => {
         const swept = await sweepRemoved(sql, companyCode, division, [String(id)]);
         if (swept.has(String(id))) {
           const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
-          return removedAnswer(res, t || null);
+          return removedAnswer(res, t || null, t ? await rowsDelivery(sql, companyCode, division, id, t) : null);
         }
       }
       // A row that named an order before this write, or does now, may have
@@ -655,7 +779,7 @@ module.exports = async (req, res) => {
       const po = (namesPO(existingDt && existingDt.po_num) || namesPO(row.po_num))
         ? await syncOrders(sql, companyCode, division, [String(id)])
         : undefined;
-      return res.json({ ok: true, ...(po ? { po } : {}) });
+      return res.json({ ok: true, ...(po ? { po } : {}), ...(codesKept ? { codesKept } : {}) });
     }
 
     // ── DELETE — by row id, by project, or by cost/sub code ───────────────

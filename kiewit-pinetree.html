@@ -3869,7 +3869,7 @@ async function _walReplay() {
           : `${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(entry.rowId)}`;
         const body = entry.method === 'POST'
           ? JSON.stringify({ projectId: entry.projectId, row: entry.row })
-          : JSON.stringify({ row: entry.row, projectId: entry.projectId });
+          : JSON.stringify({ row: entry.row, projectId: entry.projectId, ...(entry.poJob ? { poJob: entry.poJob } : {}) });
         const r = await _fetchRetry(url, {
           method: entry.method,
           headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
@@ -4160,6 +4160,49 @@ function drPutNow(rowId, row) {
   _drPutNow(rowId, row);
 }
 
+/**
+ * The delivery a cost row is the row of, as this page's copy of the orders
+ * has it: { orderId, lineId, project_id, cost_code, sub_code } for a row an
+ * order raised, else null (a Daily Tracking delivery's codes are the row's
+ * own). Sent with the row's write: where the order as stored has re-coded
+ * that delivery since, the server keeps the row's codes (codesKept).
+ */
+function _drPoJobOf(rowId) {
+  try {
+    const want = String(rowId);
+    for (const po of (Array.isArray(purchaseOrders) ? purchaseOrders : [])) {
+      for (const l of ((po && po.lines) || [])) {
+        if (!l || l.po_row_id == null || String(l.po_row_id) !== want || _poLineFromDaily(l)) continue;
+        const j = _poLineJob(po, l);
+        return { orderId: String(po.id), lineId: String(l.id), project_id: String(j.project_id || ''),
+                 cost_code: j.cost_code || '', sub_code: j.sub_code || '' };
+      }
+    }
+  } catch { /* no orders in hand */ }
+  return null;
+}
+/**
+ * A row write the server answered with the codes it kept (codesKept: this
+ * page's copy of the order had missed a re-code of the row's delivery): this
+ * copy of the row takes them, redrawn once the cursor is out of a box.
+ */
+function _drTakeKeptCodes(response, rowId, projectId) {
+  if (!response || typeof response.clone !== 'function') return;
+  response.clone().json().then(j => {
+    const k = j && j.codesKept;
+    const proj = k && projectId ? getProj(projectId) : null;
+    const r = proj && (proj.dailyRows || []).find(x => String(x.id) === String(rowId));
+    if (!r) return;
+    r.cost_code = k.cost_code || '';
+    r.sub_code  = k.sub_code  || '';
+    _aggCacheRowCount = -1;
+    _projSubAggCacheRowCount = -1;
+    const el = document.activeElement;
+    if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) {
+      document.addEventListener('focusout', () => setTimeout(() => renderDailyTable(projectId), 0), { once: true });
+    } else renderDailyTable(projectId);
+  }).catch(() => {});
+}
 function _drPutNow(rowId, row) {
   if (_deletedRowIds.has(String(rowId))) return;   // deleted here since — see drDelete
   // An in-place row value edit (quantity, loads→quantity, rate, hours, …) does
@@ -4169,12 +4212,16 @@ function _drPutNow(rowId, row) {
   _aggCacheRowCount = -1;
   _projSubAggCacheRowCount = -1;
   const walId = 'put_' + rowId;
-  _walAdd(walId, { method: 'PUT', rowId, row, projectId: row._projectId || null });
+  // A row an order raised: the job and codes this page's copy of the order
+  // gives it (_drPoJobOf), so a copy that missed a re-code of the delivery
+  // does not write the old codes back (api/daily-rows.js, poJob).
+  const poJob = _drPoJobOf(rowId);
+  _walAdd(walId, { method: 'PUT', rowId, row, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) });
   _drSaveStart();
   _drTrackWrite(rowId, _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(rowId)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-    body: JSON.stringify({ row, projectId: row._projectId || null })
+    body: JSON.stringify({ row, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) })
   }).then(r => {
     if (!r.ok) {
       console.warn('[daily-rows] PUT failed:', r.status);
@@ -4200,6 +4247,7 @@ function _drPutNow(rowId, row) {
       _walRemove(walId);
       _drSaveOk();
       _drAdoptPO(r);   // the orders this row is a delivery on
+      _drTakeKeptCodes(r, rowId, row._projectId || null);
     }
   }).catch(err => {
     console.warn('[daily-rows] PUT error:', err.message);
@@ -4216,8 +4264,11 @@ function _drFlushPending() {
     delete _drSaveTimers[rowId];
     _walRemove('put_' + rowId);
     try {
-      // As keepalive while it fits beside what is out (_keepaliveTake).
-      const body = JSON.stringify({ row, projectId: row._projectId || null });
+      // As keepalive while it fits beside what is out (_keepaliveTake). A row
+      // an order raised goes with its delivery's codes as this page has them
+      // (_drPoJobOf), as _drPutNow sends it.
+      const poJob = _drPoJobOf(rowId);
+      const body = JSON.stringify({ row, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) });
       const release = _keepaliveTake(body);
       const sent = fetch(`${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(rowId)}`, {
         method: 'PUT',
@@ -7778,10 +7829,15 @@ function _poAdoptOrDefer(orders, links, updatedAt) {
  * tab read them — from the Mathis console, central purchasing or another tab.
  * Nothing of them was stored (the server keeps what was sent, for a restore).
  * They come off this tab now, with whatever it still owed for them, and the
- * user is told their change was not kept: left to the poll, the order stayed
- * on screen for up to a minute with no word, its edit looking saved, and every
- * edit made meanwhile was dropped the same way. The redraw waits for the focus
- * to leave a box, as a save's answer does (_poApplyDeferred).
+ * user is told who deleted which: left to the poll, the order stayed on screen
+ * for up to a minute with no word, its edit looking saved, and every edit made
+ * meanwhile was dropped the same way. That their change to it was not kept
+ * only where this save carried one (`edited`; an answer from before that field
+ * is taken to mean it did) — a whole-list save carries every order, edited or
+ * not. A delivery is named by the answer's date, invoice and row, since this
+ * save's adopt has already let the tab's copy go (_poDroppedLineText). The
+ * redraw waits for the focus to leave a box, as a save's answer does
+ * (_poApplyDeferred).
  */
 function _poTakeDropped(dropped) {
   if (!dropped || typeof dropped !== 'object') return;
@@ -7790,7 +7846,6 @@ function _poTakeDropped(dropped) {
   if (!orders.length && !lines.length) return;
   const said = [];
   const jobs = new Set();
-  const day = d => { const m = /^\d{4}-(\d{2})-(\d{2})/.exec(String(d || '')); return m ? Number(m[1]) + '/' + Number(m[2]) : ''; };
   orders.forEach(o => {
     const id = String(o.id);
     const po = purchaseOrders.find(p => p && String(p.id) === id);
@@ -7804,7 +7859,8 @@ function _poTakeDropped(dropped) {
     _poExpanded.delete(id);
     purchaseOrders = purchaseOrders.filter(p => !p || String(p.id) !== id);
     const num = String(o.po_number || (po && po.po_number) || 'An order');
-    said.push(o.moved ? num + ' was moved to another division' : num + ' was deleted' + (o.deletedBy ? ' by ' + o.deletedBy : ''));
+    said.push(o.moved ? num + ' was moved to another division' : num + ' was deleted' + (o.deletedBy ? ' by ' + o.deletedBy : '')
+      + (o.edited !== false ? ' — your change to it was not kept' : ''));
   });
   lines.forEach(l => {
     const lineId = String(l.lineId);
@@ -7817,11 +7873,9 @@ function _poTakeDropped(dropped) {
       _poLinkChanges.delete(lineId);
       _poProjectIds(po).forEach(p => jobs.add(p));
     }
-    const when = day(l.date || (line && line.date));
-    said.push('The ' + (when ? when + ' ' : '') + 'delivery on ' + String(l.po_number || (po && po.po_number) || 'an order') +
-      ' was deleted' + (l.deletedBy ? ' by ' + l.deletedBy : ''));
+    said.push(_poDroppedLineText(po, l, line) + (l.edited !== false ? ' — your change to it was not kept' : ''));
   });
-  _showSaveError(false, said.join('. ') + ' — your change to ' + (said.length === 1 ? 'it' : 'them') + ' was not kept.', false);
+  _showSaveError(false, said.join('. ') + '.', false);
   const draw = () => {
     try {
       renderPOTab();
@@ -7835,6 +7889,39 @@ function _poTakeDropped(dropped) {
   } else {
     draw();
   }
+}
+/**
+ * "alex.r deleted the 12/8 Curb delivery (KC-200) on PO-0301": a delivery a
+ * save's answer says was deleted (`d`, from dropped.lines), named from what the
+ * answer carries, else the tab's copy (`line`) where it still has it. `po` is
+ * the order as the tab now holds it, or null.
+ */
+function _poDroppedLineText(po, d, line) {
+  const m = /^\d{4}-(\d{2})-(\d{2})/.exec(String(d.date || (line && line.date) || ''));
+  const when = m ? Number(m[1]) + '/' + Number(m[2]) + ' ' : '';
+  const inv = d.invoice_num || (line && line.invoice_num) || '';
+  const job = po && line ? _poLineJob(po, line)
+    : (d.project_id ? { project_id: String(d.project_id), cost_code: d.cost_code || '', sub_code: d.sub_code || '' } : null);
+  const row = po && job ? _poDroppedRowName(po, job) : '';
+  const what = 'the ' + when + (row ? row + ' ' : '') + 'delivery' + (inv ? ' (' + inv + ')' : '') +
+    ' on ' + String(d.po_number || (po && po.po_number) || 'an order');
+  return d.deletedBy ? d.deletedBy + ' deleted ' + what : what.charAt(0).toUpperCase() + what.slice(1) + ' was deleted';
+}
+/**
+ * The order's row a deleted delivery was on, as short as tells it apart: ''
+ * on an order of one row; its job's name where the order books several jobs;
+ * its sub code's name (or the codes) where it books the job under several.
+ */
+function _poDroppedRowName(po, job) {
+  if (!_poIsSplit(po)) return '';
+  const pid = String(job.project_id || '');
+  const name = _poProjectIds(po).length > 1 ? (_poProjName(pid) || 'another job') : '';
+  if (!pid || !_poJobHasCodes(po, pid)) return name;
+  const proj = getProj(pid);
+  const bi = ((proj && proj.bidItems) || []).find(b => (b.cost_code || '') === (job.cost_code || '') && (b.sub_code || '') === (job.sub_code || ''));
+  const code = bi && bi.description ? bi.description
+    : ([job.cost_code, job.sub_code].filter(Boolean).join(' / ') || 'no sub code');
+  return name ? name + ' · ' + code : code;
 }
 window.addEventListener('online', () => { if (_poSaveFailed && !_poSaving) savePurchaseOrders(); });
 if (typeof document !== 'undefined' && document.addEventListener) {
@@ -14408,7 +14495,7 @@ function _poAdoptSaved(orders, sentLinks, at) {
     if (JSON.stringify(local) !== before) {
       n++;
       _poProjectIds(local).forEach(p => projects.add(p));
-      _poRowsFollowOrder(local);
+      _poRowsFollowOrder(local, JSON.parse(before));
     }
   });
   if (n) {
@@ -14425,8 +14512,14 @@ function _poAdoptSaved(orders, sentLinks, at) {
  * stored — on screen only; the server holds them already. Without it a row
  * kept the figures this page loaded, and editing anything else on it in Daily
  * Tracking sends the row whole, old figures and all.
+ *
+ * `was`, the order as this page held it before: a delivery whose job's codes
+ * changed since (moved between its job's sub codes, or the order's own codes
+ * changed) had its row re-coded in place on the server (codesChangedFor in
+ * api/lib/po-sync.js), and this copy follows. Only then — a supervisor's own
+ * re-code of the row in Daily Tracking stays, as the server keeps it.
  */
-function _poRowsFollowOrder(po) {
+function _poRowsFollowOrder(po, was) {
   if (!po) return;
   // Each delivery's row is on its own job: the order's, or a split's.
   _poProjectIds(po).forEach(projId => {
@@ -14449,6 +14542,15 @@ function _poRowsFollowOrder(po) {
       if (!_poLineFromDaily(line)) {
         want.material = po.title || '';
         want.supplier = po.supplier || '';
+        const wl = was && (was.lines || []).find(x => x && String(x.id) === String(line.id));
+        if (wl && String(wl.po_row_id || '') === String(line.po_row_id)) {
+          const a = _poLineJob(was, wl), b = _poLineJob(po, line);
+          if (String(a.project_id || '') === String(b.project_id || '')
+              && ((a.cost_code || '') !== (b.cost_code || '') || (a.sub_code || '') !== (b.sub_code || ''))) {
+            want.cost_code = b.cost_code || '';
+            want.sub_code  = b.sub_code  || '';
+          }
+        }
       }
       Object.keys(want).forEach(k => {
         if (String(r[k] == null ? '' : r[k]) !== String(want[k] == null ? '' : want[k])) { r[k] = want[k]; n++; }
@@ -28109,7 +28211,7 @@ const _bootReady = (async () => {
     // edit to one in Daily Tracking sends it whole, old figures and all.
     incoming.forEach(po => {
       const was = po && _poBefore.find(p => p && p.id === po.id);
-      if (po && (!was || JSON.stringify(was) !== JSON.stringify(po))) _poRowsFollowOrder(po);
+      if (po && (!was || JSON.stringify(was) !== JSON.stringify(po))) _poRowsFollowOrder(po, was);
     });
     if (activeTab === 'po') renderPOTab();
     _bidMatListChanged(_poBefore, incoming);   // an open bid's material tags

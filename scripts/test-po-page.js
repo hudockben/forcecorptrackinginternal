@@ -70,7 +70,7 @@ const EDIT_BOOKKEEPING = [
       'poSplitsOf', 'splitInOrder',
       // An order a save was answered "deleted" or "moved" for is let go of:
       // nothing more is sent for it (_savePOWrite asks first).
-      '_letOrderGo', '_dropDeletedLines']
+      '_letOrderGo', '_dropDeletedLines', 'droppedLineText', 'droppedRowName']
     .map(n => requireFn(PAGE, n, 'purchase-orders.html')),
   (PAGE.match(/const _letGo = new WeakSet\(\);/) || [''])[0],
 ].join('\n');

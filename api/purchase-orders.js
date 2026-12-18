@@ -192,6 +192,15 @@ function mathisKnobs(req) {
   }
   if (m.release && typeof m.release === 'object' && m.release.orderId && Array.isArray(m.release.rowIds)) {
     out.release = { orderId: String(m.release.orderId), rowIds: m.release.rowIds.map(String).filter(Boolean).slice(0, 500) };
+    // The order the interrupted attempt sent, so the rows it changed in place
+    // are set back as the stored order has them (poSync.restoreActionRows).
+    const r = m.release.restore;
+    if (r && typeof r === 'object' && r.sent && typeof r.sent === 'object' && !Array.isArray(r.sent)) {
+      out.release.restore = {
+        sent: r.sent,
+        figureLineIds: Array.isArray(r.figureLineIds) ? r.figureLineIds.map(String).filter(Boolean).slice(0, 500) : [],
+      };
+    }
   }
   return out;
 }
@@ -519,7 +528,7 @@ module.exports = async (req, res) => {
           if (!goneLines.has(k)) goneLines.set(k, new Set());
           goneLines.get(k).add(String(a.line.id));
           out.lines.push({ orderId: k, lineId: String(a.line.id), po_number: a.po.po_number || '', line: a.line,
-                           deletedBy: t.deleted_by || null });
+                           job: poSync.lineJob(a.po, a.line), deletedBy: t.deleted_by || null });
           rowsOf(a.po, [a.line]);
         }
         if (!dropIds.size && !goneLines.size) return out;
@@ -1310,9 +1319,20 @@ module.exports = async (req, res) => {
         mergedOrders, mergedLines, mergedLinks, mergedFields, mergedLineFigures,
         ...(droppedOrders || droppedLines ? { dropped: {
           orders: gated.orders.map(o => ({ id: o.id, po_number: o.po_number,
+            // A whole-list save carries every order: whether it carried an
+            // edit of this one (only then was a change of the user's lost).
+            edited: headerEditsFor(o.id).size > 0 || lineEditsFor(o.id).size > 0 || deletedLinesFor(o.id).size > 0,
             ...(o.moved ? { moved: true, division: o.division } : { deleted: true, deletedBy: o.deletedBy || null }) })),
-          lines: gated.lines.map(l => ({ orderId: l.orderId, lineId: l.lineId, po_number: l.po_number, deleted: true,
-            deletedBy: l.deletedBy || null })),
+          // As the purchasing POST names one (droppedLineOf): its date,
+          // invoice and job row, so the page can name it without the copy
+          // its adopt has just let go; and whether this save carried an edit
+          // of it — only then was a change of the user's not kept.
+          lines: gated.lines.map(l => ({ orderId: l.orderId, lineId: l.lineId, po_number: l.po_number,
+            date: (l.line && l.line.date) || null, invoice_num: (l.line && l.line.invoice_num) || null,
+            project_id: (l.job && l.job.project_id) || null, cost_code: (l.job && l.job.cost_code) || '',
+            sub_code: (l.job && l.job.sub_code) || '',
+            edited: lineEditsFor(l.orderId).has(String(l.lineId)),
+            deleted: true, deletedBy: l.deletedBy || null })),
         } } : {}),
         // Orders whose Daily Tracking lines the job rows changed from what the
         // tab sent: its copy is behind, and it re-reads the list.
@@ -1362,15 +1382,23 @@ module.exports = async (req, res) => {
       // ── req.mathis.release — the clean-up of an interrupted card ─────────
       // The cost rows a create confirmed from a card raised under its own
       // derived ids (rowSeed) and never stored an order for: deleted in this
-      // division when no stored order names them, each tombstoned. Only ever
-      // in-process (mathisKnobs); a page cannot ask for it.
+      // division when no stored order names them, each tombstoned. And the
+      // rows the stored order owns that the attempt changed in place (an edit
+      // re-coded or re-figured them before its list write died): set back as
+      // the stored order has them. Only ever in-process (mathisKnobs); a page
+      // cannot ask for it.
       const knobs = mathisKnobs(req);
       if (knobs && knobs.release) {
-        const out = await poSync.releaseActionRows(sql, {
+        const out = knobs.release.rowIds.length ? await poSync.releaseActionRows(sql, {
           companyCode, division, orderId: knobs.release.orderId, rowIds: knobs.release.rowIds,
           username: payload.username, via: 'mathis-release',
-        });
-        return res.json({ ok: true, released: out.released || 0, rowIds: out.rowIds || [] });
+        }) : { released: 0, rowIds: [] };
+        const back = knobs.release.restore ? await poSync.restoreActionRows(sql, {
+          companyCode, division, orderId: knobs.release.orderId,
+          sent: knobs.release.restore.sent, figureLineIds: knobs.release.restore.figureLineIds,
+        }) : { restored: 0, rowIds: [] };
+        return res.json({ ok: true, released: out.released || 0, rowIds: out.rowIds || [],
+          restored: back.restored || 0, restoredIds: back.rowIds || [] });
       }
 
       const po = (req.body || {}).purchaseOrder;

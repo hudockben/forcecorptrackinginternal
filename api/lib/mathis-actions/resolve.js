@@ -50,6 +50,44 @@ function anchoredWords(value, texts) {
   });
 }
 
+/**
+ * Is a cost or sub code typed AS A CODE in one of `texts`? A code picks which
+ * of a job's rows is charged, so a number the user typed for something else —
+ * "20 yards", "$3", "12/3" — must not pick it: anchoredWords alone would take
+ * sub code "20" from "20 yards", and "03-400" from "400 yards at $3".
+ *   - A code that is a word (a description: "Curb", "Stone Base"): every word
+ *     typed, as anchoredWords.
+ *   - A code of several parts ("03-300"): typed in that form, its parts joined
+ *     by - . or / (leading zeros as typed or not).
+ *   - A code of one short part ("20", "A"): only beside a code word ("sub 20",
+ *     "sub code 20", "code 20") or after one of `costCodes` ("03-300 / 20").
+ */
+const CODE_WORD = '(?:sub\\s*-?\\s*codes?|cost\\s*-?\\s*codes?|codes?|subs?|cc|sc)';
+const CODE_SEP = '\\s*[-./]\\s*';
+function codeParts(value) {
+  return String(value == null ? '' : value).toLowerCase().match(/[a-z0-9]+/g) || [];
+}
+function codePartRe(p) {
+  return /^\d+$/.test(p) ? `0*${p.replace(/^0+(?=\d)/, '')}` : p.replace(/[^a-z0-9]/g, '');
+}
+function codeTyped(value, texts, costCodes) {
+  const parts = codeParts(value);
+  if (!parts.length) return true;
+  if (parts.some(p => /[a-z]{3,}/.test(p))) return anchoredWords(value, texts);
+  const body = parts.map(codePartRe).join(CODE_SEP);
+  const lead = '(?<![a-z0-9$.,/-])';
+  const tail = '(?![a-z0-9]|[.,]\\d)';
+  const pats = [];
+  if (parts.length > 1) pats.push(new RegExp(`${lead}${body}${tail}`, 'i'));
+  pats.push(new RegExp(`\\b${CODE_WORD}\\s*[:#]?\\s*${body}${tail}`, 'i'));
+  for (const cc of (costCodes || [])) {
+    const cp = codeParts(cc);
+    if (!cp.length || cp.some(p => /[a-z]{3,}/.test(p))) continue;
+    pats.push(new RegExp(`${lead}${cp.map(codePartRe).join(CODE_SEP)}\\s*[-./]?\\s*${body}${tail}`, 'i'));
+  }
+  return (texts || []).some(t => pats.some(re => re.test(String(t == null ? '' : t))));
+}
+
 /** Numbers written in a text: "1,250.5", "$20", "100". */
 function numbersIn(text) {
   const out = [];
@@ -376,7 +414,7 @@ function matchName(names, text) {
 
 module.exports = {
   MAX_CHOICES,
-  norm, tokens, anchoredWords, numbersIn, anchoredNumber, datesIn, dateValue, anchoredDate, shiftIso,
+  norm, tokens, anchoredWords, codeTyped, numbersIn, anchoredNumber, datesIn, dateValue, anchoredDate, shiftIso,
   money, qtyText, shortDate, num,
   poNumberOf, poNumberNum, mintNumber,
   loadList, loadCatalog,

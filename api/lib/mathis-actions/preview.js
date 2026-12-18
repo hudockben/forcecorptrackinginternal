@@ -94,6 +94,8 @@ class Build {
     return hit && hit.description ? `${code} ${hit.description}` : code;
   }
   inTyped(value) { return R.anchoredWords(value, this.typed); }
+  /** A cost or sub code typed as a code, never a quantity, price or date that reads the same (R.codeTyped). */
+  codeInTyped(value, costCodes) { return R.codeTyped(value, this.typed, costCodes); }
   inTypedOrDocs(value) { return R.anchoredWords(value, this.typed.concat(this.docs.map(d => d.text))); }
   numTypedOrDocs(n) { return R.anchoredNumber(n, this.typed.concat(this.docs.map(d => d.text))); }
   dateTypedOrDocs(iso) { return R.anchoredDate(iso, this.typed.concat(this.docs.map(d => d.text)), this.today); }
@@ -128,10 +130,27 @@ function lineDay(l) {
   return R.shortDate(l && l.date) || 'undated';
 }
 
+/**
+ * Where a delivery is charged, as its card text says it: nothing on the
+ * order's own job when that is the job's only row on the order, the job's name
+ * on another job, and the job with its codes where the order books that job
+ * under several sub codes (one invoice charged to a job's Flatwork and Curb):
+ * there the job alone does not say which. A Daily Tracking delivery is charged
+ * on its row, under the row's own codes (the page's _poLineEntryLabel).
+ */
 async function lineJobText(b, division, order, line) {
   const j = poSync.lineJob(order, line);
-  if (!j.split) return '';
-  return b.jobName(division, j.project_id);
+  if (!j.project_id) return '';
+  if (poSync.jobEntriesOn(order, j.project_id).length < 2) return j.split ? b.jobName(division, j.project_id) : '';
+  const codes = poSync.isDailyLine(line) ? { cost_code: txt(line.cost_code), sub_code: txt(line.sub_code) } : j;
+  const text = await b.codesText(division, j.project_id, codes.cost_code, codes.sub_code);
+  return `${await b.jobName(division, j.project_id)} \u00b7 ${text || 'no sub code'}`;
+}
+
+/** One of the order's rows ({ project_id, cost_code, sub_code }) named by its job and codes. */
+async function entryText(b, division, e) {
+  if (!e || !e.project_id) return 'the order\'s own job';
+  return `${await b.jobName(division, e.project_id)} \u00b7 ${await b.codesText(division, e.project_id, e.cost_code, e.sub_code) || 'no sub code'}`;
 }
 
 async function summaryOf(b, division, o) {
@@ -342,7 +361,8 @@ async function resolveJob(b, division, text, { question } = {}) {
 function resolveCodes(b, job, cost, sub) {
   const m = R.matchCodes(job, cost, sub);
   if (m.code) {
-    const typed = (!cost || b.inTyped(cost)) && (!sub || b.inTyped(sub));
+    // Each part as the user typed it as a code: "20 yards" types no sub code 20.
+    const typed = (!cost || b.codeInTyped(cost)) && (!sub || b.codeInTyped(sub, [cost, m.code.cost_code].filter(Boolean)));
     const descTyped = m.code.description && b.inTyped(m.code.description);
     if (typed || descTyped) return { code: m.code };
     return needs('codes', `Which cost code on ${R.jobLabel(job)}?`, codeChoices([m.code]));
@@ -400,9 +420,10 @@ function sourceLabel(b, sources, path, value) {
 
 /**
  * One delivery the user gave: { line } | needs | error.
- * jobs: [{ id: splitId|'', project, label }] the order's jobs, its own first.
+ * jobs: the order's rows (orderJobs), its own first. defaultProject: the job a
+ * delivery with no job named goes on (the order's own).
  */
-async function resolveDelivery(b, division, d, { jobs, sources, path, needJob }) {
+async function resolveDelivery(b, division, d, { jobs, sources, path, needJob, defaultProject }) {
   const iso = R.dateValue(d.date, b.today);
   if (!iso) return needs('date', 'What date is the delivery?', []);
   if (!b.dateTypedOrDocs(iso)) return needs('date', `What date is the delivery? ${R.shortDate(iso)} is not in what you typed or attached.`, []);
@@ -426,15 +447,15 @@ async function resolveDelivery(b, division, d, { jobs, sources, path, needJob })
     if (!e.value && (e.needs || e.error)) return e;
     employee = e.value;
   }
+  // Which of the order's rows: its job, and its sub code where the order
+  // books that job under several (resolveEntry) — the user's words only.
   let split = '';
-  if (d.job) {
-    if (!b.inTyped(d.job)) return needs('job', 'Which of the order\'s jobs is this delivery for?', (jobs || []).map(j => ({ label: j.label, value: j.label })));
-    const m = R.matchJob((jobs || []).map(j => Object.assign({}, j.project, { _split: j.id })), d.job);
-    if (!m.job) return needs('job', 'Which of the order\'s jobs is this delivery for?', (jobs || []).map(j => ({ label: j.label, value: j.label })));
-    split = m.job._split || '';
-  } else if (needJob && (jobs || []).length > 1) {
+  if (!d.job && !d.cost_code && !d.sub_code && needJob && (jobs || []).length > 1) {
     return needs('job', 'Which of the order\'s jobs is this delivery for?', (jobs || []).map(j => ({ label: j.label, value: j.label })));
   }
+  const at = await resolveEntry(b, jobs || [], { job: d.job, cost_code: d.cost_code, sub_code: d.sub_code }, { defaultProject });
+  if (at.needs || at.error) return at;
+  if (at.entry) split = at.entry.id || '';
   const line = {
     id: store.newRecordId(),
     invoice_num: inv,
@@ -456,18 +477,105 @@ async function resolveDelivery(b, division, d, { jobs, sources, path, needJob })
   return { line, labels };
 }
 
-/** The order's jobs, its own first, for delivery job names. */
+/**
+ * The order's rows a delivery can be on, its own first: one per job, and one
+ * per sub code where the order books a job under several (PR 652: a job once
+ * under each of its codes, never twice under the same). Each
+ * { id: '' | split id, project, project_id, cost_code, sub_code, label }. The
+ * label is the job's name, and — where the job has several rows here — the
+ * row's codes as well, so Flatwork and Curb on one job read apart (the
+ * page's _poEntryLabel). A split with no job picked yet is not a row a
+ * delivery can be put on (lineJob books one there to the order's own job).
+ */
 async function orderJobs(b, division, order) {
-  const out = [];
-  if (order.project_id) {
-    const p = await b.job(division, order.project_id);
-    out.push({ id: '', project: p || { id: order.project_id, name: 'the order\'s job' }, label: p ? R.jobLabel(p) : 'the order\'s job' });
-  }
+  const raw = [];
+  if (order.project_id) raw.push({ id: '', project_id: txt(order.project_id), cost_code: txt(order.cost_code), sub_code: txt(order.sub_code) });
   for (const s of poSync.poSplits(order)) {
-    const p = await b.job(division, s.project_id);
-    out.push({ id: s.id, project: p || { id: s.project_id, name: 'a split job' }, label: p ? R.jobLabel(p) : 'a split job' });
+    if (s.project_id) raw.push({ id: s.id, project_id: s.project_id, cost_code: s.cost_code, sub_code: s.sub_code });
+  }
+  const out = [];
+  for (const e of raw) {
+    const p = await b.job(division, e.project_id);
+    const name = p ? R.jobLabel(p) : (e.id ? 'a split job' : 'the order\'s job');
+    const several = raw.filter(x => x.project_id === e.project_id).length > 1;
+    const codes = several ? (await b.codesText(division, e.project_id, e.cost_code, e.sub_code) || 'no sub code') : '';
+    out.push(Object.assign({}, e, {
+      project: p || { id: e.project_id, name },
+      label: several ? `${name} \u00b7 ${codes}` : name,
+      several,
+    }));
   }
   return out;
+}
+
+/**
+ * Which of the order's rows (orderJobs) the user named, by its job and — where
+ * the order books that job under several sub codes — its code:
+ *   { entry }            the row
+ *   { none: true }       nothing named, and no row to default to
+ *   needs                a question, its choices naming job and code
+ *   { error }            a correction for the model
+ * `ref` is { job, cost_code, sub_code } as the model gave them. A row is a
+ * record pick, so each part must be in what the user typed — never taken from
+ * an attachment (PLAN 1.10). With no job named, the row is on `defaultProject`
+ * (the order's own job for a new delivery, the delivery's own for an edit).
+ * A job with one row here is that row; with several, the typed code picks
+ * one, and without one the user is asked — never the first taken for them.
+ */
+async function resolveEntry(b, jobs, ref, { question, defaultProject, field } = {}) {
+  const r = ref || {};
+  const jobText = r.job == null ? '' : String(r.job).trim();
+  const cc = r.cost_code == null ? '' : String(r.cost_code).trim();
+  const sc = r.sub_code == null ? '' : String(r.sub_code).trim();
+  const ask = (pool, q) => needs(field || 'job', q || question || 'Which of the order\'s jobs is this delivery for?',
+    (pool && pool.length ? pool : jobs).map(j => ({ label: j.label, value: j.label })));
+  let cands;
+  if (jobText) {
+    if (!b.inTyped(jobText)) return ask(jobs);
+    // A choice of an earlier question, sent back as it was labelled.
+    const byLabel = jobs.filter(j => R.norm(j.label) === R.norm(jobText));
+    if (byLabel.length === 1) cands = byLabel;
+    else {
+      const projects = [];
+      for (const j of jobs) if (!projects.some(p => String(p.id) === j.project_id)) projects.push(Object.assign({}, j.project, { id: j.project_id }));
+      const m = R.matchJob(projects, jobText);
+      if (m.job) cands = jobs.filter(j => j.project_id === String(m.job.id));
+      else {
+        // The job and its code in one ("Riverside Complex curb"): the rows
+        // whose label holds every word typed.
+        const words = R.tokens(jobText);
+        const hit = jobs.filter(j => { const have = new Set(R.tokens(j.label)); return words.length && words.every(w => have.has(w)); });
+        if (hit.length !== 1) return ask(hit);
+        cands = hit;
+      }
+    }
+  } else {
+    cands = defaultProject ? jobs.filter(j => j.project_id === String(defaultProject)) : [];
+    if (!cands.length) return (cc || sc) ? ask(jobs) : { none: true };
+  }
+  const name = (cands[0].project && R.jobLabel(cands[0].project)) || 'That job';
+  if (cc || sc) {
+    const codeRows = cands.map(e => {
+      const hit = ((e.project && e.project.codes) || []).find(c => txt(c.cost_code) === e.cost_code && txt(c.sub_code) === e.sub_code);
+      return { cost_code: e.cost_code, sub_code: e.sub_code, description: hit ? txt(hit.description) : '', _entry: e };
+    });
+    const m = R.matchCodes({ codes: codeRows }, cc, sc);
+    // Typed as a code, not a number the user typed for something else (a
+    // quantity, a price, a date): "20 yards" picks no row under sub code 20.
+    // Or the row's own description typed ("Curb"), as resolveCodes takes it.
+    const asCode = (!cc || b.codeInTyped(cc)) && (!sc || b.codeInTyped(sc, [cc].concat(cands.map(e => e.cost_code)).filter(Boolean)));
+    const byDesc = Boolean(m.code && m.code.description && b.inTyped(m.code.description));
+    if (!asCode && !byDesc) {
+      return ask(cands, cands.length > 1 ? `Which of ${name}'s sub codes on this order?` : null);
+    }
+    if (m.code) return { entry: m.code._entry };
+    if (cands.length === 1) {
+      return { error: `${name} is on this order only under ${R.codeLabel(codeRows[0]) || 'no sub code'}. To charge it under another of its sub codes, add that sub code to the order first.` };
+    }
+    return ask(cands, `${name} is on this order under ${cands.length} sub codes, and none is "${[cc, sc].filter(Boolean).join(' ').slice(0, 60)}". Which one?`);
+  }
+  if (cands.length === 1) return { entry: cands[0] };
+  return ask(cands, `${name} is on this order under ${cands.length} sub codes. Which one?`);
 }
 
 /** Rows of `division` raised for these deliveries (counts by job and codes), as statements. */
@@ -634,18 +742,28 @@ async function buildCreate(b, input) {
   const notes = String(input.notes || '').trim();
   if (notes && !b.inTyped(notes)) return { error: 'Notes must be the user\'s own words. Leave them out or ask.' };
 
-  // Other jobs on the same order.
+  // Other jobs on the same order — or other sub codes of a job already on
+  // it (one invoice charged to a job's Flatwork and Curb): a job once under
+  // each of its codes, never twice under the same (sameJobCodes, as the pages
+  // and the server hold it). A second row on the order's own job needs the
+  // order's own code first, as the page's "+ Sub code" asks.
   const splits = [];
+  const ownRow = () => ({ project_id: job ? String(job.id) : '', cost_code: code ? txt(code.cost_code) : '', sub_code: code ? txt(code.sub_code) : '' });
   for (const s of (Array.isArray(input.splits) ? input.splits : [])) {
     if (!job) return withKept(needs('job', 'Which job is the order itself for, before it is split?', []));
     const j = await resolveJob(b, division, s.job, { question: 'Which other job should the order also book to?' });
     if (!j.job) return withKept(j);
-    if (String(j.job.id) === String(job.id) || splits.some(x => x.project_id === String(j.job.id))) {
-      return { error: `${R.jobLabel(j.job)} is already on this order.` };
-    }
     const c = resolveCodes(b, j.job, s.cost_code, s.sub_code);
     if (!c.code) return withKept(c);
-    splits.push({ id: store.newRecordId(), project_id: String(j.job.id), cost_code: txt(c.code.cost_code), sub_code: txt(c.code.sub_code) });
+    const probe = { project_id: String(j.job.id), cost_code: txt(c.code.cost_code), sub_code: txt(c.code.sub_code) };
+    if (poSync.sameJobCodes(probe, ownRow()) || splits.some(x => poSync.sameJobCodes(x, probe))) {
+      return { error: `${R.jobLabel(j.job)} under ${R.codeLabel(c.code)} is already on this order. A job can be on an order once under each of its sub codes.` };
+    }
+    if (probe.project_id === String(job.id) && !code) {
+      return withKept(needs('codes', `Which cost code on ${R.jobLabel(job)} is the order's own? It books ${R.jobLabel(job)} under more than one sub code, each its own.`,
+        codeChoices((job.codes || []).filter(x => !poSync.sameJobCodes({ project_id: probe.project_id, cost_code: x.cost_code, sub_code: x.sub_code }, probe)).slice(0, R.MAX_CHOICES))));
+    }
+    splits.push(Object.assign({ id: store.newRecordId() }, probe));
   }
 
   const order = {
@@ -669,7 +787,8 @@ async function buildCreate(b, input) {
   const jobs = await orderJobs(b, division, order);
   const labels = [];
   for (let i = 0; i < deliveriesIn.length; i++) {
-    const d = await resolveDelivery(b, division, deliveriesIn[i], { jobs, sources: input.sources, path: `deliveries.${i}`, needJob: false });
+    const d = await resolveDelivery(b, division, deliveriesIn[i], { jobs, sources: input.sources, path: `deliveries.${i}`, needJob: false,
+      defaultProject: order.project_id });
     if (!d.line) return withKept(d);
     order.lines.push(d.line);
     labels.push(d.labels || {});
@@ -845,12 +964,18 @@ async function buildFromDaily(b, input) {
   ];
   card.blocks.push({ heading: 'Purchase order', rows: rowsOut });
   const deliveries = named.filter(r => poSync.rowIsDelivery(r));
+  // Each row stays charged under its own codes, whatever the order's own are
+  // (the order takes the first row's): where they differ, each says its own.
+  const mixed = deliveries.some(r => !poSync.sameJobCodes({ project_id: String(job.id), cost_code: r.cost_code, sub_code: r.sub_code }, order));
+  const listed = [];
+  for (const r of deliveries.slice(0, 25)) {
+    const d = r.date instanceof Date ? r.date.toISOString().slice(0, 10) : String(r.date || '').slice(0, 10);
+    const codes = mixed ? (await b.codesText(division, job.id, txt(r.cost_code), txt(r.sub_code)) || 'no sub code') : '';
+    listed.push(`${R.shortDate(d)}: ${R.qtyText(R.num(r.units_purchased) || 0)} × ${R.money(R.num(r.unit_cost) || 0)}${codes ? ` under ${codes}` : ''}`);
+  }
   section(card, 'also', 'Also changes', [
-    `Records ${deliveries.length} Daily Tracking ${deliveries.length === 1 ? 'row' : 'rows'} on ${R.jobLabel(job)} that ${deliveries.length === 1 ? 'names' : 'name'} ${number} as ${deliveries.length === 1 ? 'its delivery' : 'its deliveries'}:`,
-    ...deliveries.slice(0, 25).map(r => {
-      const d = r.date instanceof Date ? r.date.toISOString().slice(0, 10) : String(r.date || '').slice(0, 10);
-      return `${R.shortDate(d)}: ${R.qtyText(R.num(r.units_purchased) || 0)} × ${R.money(R.num(r.unit_cost) || 0)}`;
-    }),
+    `Records ${deliveries.length} Daily Tracking ${deliveries.length === 1 ? 'row' : 'rows'} on ${R.jobLabel(job)} that ${deliveries.length === 1 ? 'names' : 'name'} ${number} as ${deliveries.length === 1 ? 'its delivery' : 'its deliveries'}${mixed ? ', each charged under its own row\'s codes' : ''}:`,
+    ...listed,
     named.length > deliveries.length ? `${named.length - deliveries.length} other ${named.length - deliveries.length === 1 ? 'row names' : 'rows name'} it with no purchase on ${named.length - deliveries.length === 1 ? 'it' : 'them'}` : '',
   ]);
   if (gone && gone[0]) {
@@ -981,10 +1106,13 @@ async function buildChange(b, input) {
     if (set.job !== undefined) {
       const j = await resolveJob(b, division, set.job);
       if (!j.job) return Object.assign(j, { kind, division });
-      if (poSync.poSplits(order).some(s => String(s.project_id) === String(j.job.id))) {
+      jobChanged = String(j.job.id) !== txt(order.project_id);
+      // Another job moved onto a job already on a split is refused, as the
+      // page refuses it. The order's own job named again is no change of job,
+      // though its other sub codes are splits on that same job (PR 652).
+      if (jobChanged && poSync.poSplits(order).some(s => String(s.project_id) === String(j.job.id))) {
         return { error: `${R.jobLabel(j.job)} is already on this order as one of its other jobs. Take it off there first.` };
       }
-      jobChanged = String(j.job.id) !== txt(order.project_id);
       job = j.job;
     }
     if (!job) return needs('job', 'Which job is the order for?', [], { kind, division });
@@ -995,6 +1123,12 @@ async function buildChange(b, input) {
       code = c.code;
     } else if (jobChanged) {
       return Object.assign(needs('codes', `Which cost code on ${R.jobLabel(job)}?`, codeChoices((job.codes || []).slice(0, R.MAX_CHOICES))), { kind, division });
+    }
+    // Another row of the order already books its job under those codes (one
+    // job, several sub codes): refused, as the page refuses it.
+    if (code && poSync.poSplits(order).some(s => poSync.sameJobCodes(s,
+      { project_id: String(job.id), cost_code: txt(code.cost_code), sub_code: txt(code.sub_code) }))) {
+      return { error: `${R.codeLabel(code)} is already on this order for ${R.jobLabel(job)}, as one of its other rows. Put the deliveries on that row instead.` };
     }
     if (jobChanged) {
       after.project_id = String(job.id); editedFields.push('project_id');
@@ -1019,9 +1153,6 @@ async function buildChange(b, input) {
         also.push(`Re-codes ${own.length} Material cost ${own.length === 1 ? 'row' : 'rows'} on ${R.jobLabel(job)} to ${R.codeLabel(code)}`);
       }
     }
-    if (jobChanged && (order.lines || []).some(poSync.isDailyLine)) {
-      notes.push(`Its Daily Tracking deliveries stay on ${await b.jobName(division, order.project_id)} and come off the order: only rows on its new job that name ${order.po_number} are recorded on it.`);
-    }
   }
 
   // Splits.
@@ -1032,29 +1163,48 @@ async function buildChange(b, input) {
     if (!after.project_id) return { error: 'Give the order its own job before splitting it.' };
     const j = await resolveJob(b, division, s.job, { question: 'Which other job should the order also book to?' });
     if (!j.job) return Object.assign(j, { kind, division });
-    if (String(j.job.id) === txt(after.project_id) || splitsNow.some(x => String(x.project_id) === String(j.job.id))) {
-      return { error: `${R.jobLabel(j.job)} is already on this order.` };
-    }
     const c = resolveCodes(b, j.job, s.cost_code, s.sub_code);
     if (!c.code) return Object.assign(c, { kind, division });
-    const split = { id: store.newRecordId(), project_id: String(j.job.id), cost_code: txt(c.code.cost_code), sub_code: txt(c.code.sub_code) };
+    // Another job, or another sub code of a job already on the order (the
+    // page's "+ Sub code"): a job once under each of its codes, never twice
+    // under the same.
+    const probe = { project_id: String(j.job.id), cost_code: txt(c.code.cost_code), sub_code: txt(c.code.sub_code) };
+    const own = { project_id: txt(after.project_id), cost_code: txt(after.cost_code), sub_code: txt(after.sub_code) };
+    if (poSync.sameJobCodes(probe, own) || splitsNow.some(x => poSync.sameJobCodes(x, probe))) {
+      return { error: `${R.jobLabel(j.job)} under ${R.codeLabel(c.code)} is already on this order. A job can be on an order once under each of its sub codes.` };
+    }
+    if (probe.project_id === own.project_id && !own.cost_code && !own.sub_code) {
+      return { error: `${R.jobLabel(j.job)} is this order's own job, with no sub code yet. Give the order its own sub code first; then another of the job's sub codes can be added.` };
+    }
+    // A row of that job still waiting for its code takes this one, as the
+    // page's "+ Sub code" uses it rather than adding a second.
+    const waiting = splitsNow.find(x => x.project_id === probe.project_id && !x.cost_code && !x.sub_code);
+    if (waiting) {
+      waiting.cost_code = probe.cost_code; waiting.sub_code = probe.sub_code;
+      editedFields.push(`split:${waiting.id}:codes`);
+      rows.push(row('split', 'Also books to', `${R.jobLabel(j.job)} under ${R.codeLabel(c.code)}`, { before: `${R.jobLabel(j.job)}, no sub code yet` }));
+      // The deliveries already on that row take its code: their cost rows are
+      // re-coded with it (the server's codesChangedFor), as for a re-code.
+      const on = (order.lines || []).filter(l => !poSync.isDailyLine(l) && l.po_row_id && txt(l.split).trim() === waiting.id);
+      if (on.length) also.push(`Re-codes ${on.length} Material cost ${on.length === 1 ? 'row' : 'rows'} on ${R.jobLabel(j.job)} to ${R.codeLabel(c.code)}`);
+      continue;
+    }
+    const split = Object.assign({ id: store.newRecordId() }, probe);
     splitsNow = splitsNow.concat([split]);
     editedFields.push(`split:${split.id}:add`);
     rows.push(row('split', 'Also books to', `${R.jobLabel(j.job)} under ${R.codeLabel(c.code)}`, { before: '', badge: 'new' }));
   }
-  const findSplit = async text => {
-    const pool = [];
-    for (const s of splitsNow) {
-      const p = await b.job(division, s.project_id);
-      pool.push(Object.assign({}, p || { id: s.project_id, name: s.project_id }, { _split: s.id }));
-    }
-    if (!b.inTyped(text)) return { needs: true, pool };
-    const m = R.matchJob(pool, text);
-    return m.job ? { split: splitsNow.find(s => s.id === m.job._split), job: m.job } : { needs: true, pool };
+  // One of the order's other rows, by its job and — where the order books that
+  // job under several sub codes — its code as it is now (resolveEntry).
+  const findSplit = async (ref, question) => {
+    const pool = (await orderJobs(b, division, Object.assign({}, after, { splits: splitsNow }))).filter(j => j.id);
+    const f = await resolveEntry(b, pool, ref, { question, field: 'split' });
+    if (!f.entry) return f.none ? needs('split', question, pool.map(j => ({ label: j.label, value: j.label }))) : f;
+    return { split: splitsNow.find(x => x.id === f.entry.id), entry: f.entry, job: f.entry.project };
   };
   for (const s of (sp.change || [])) {
-    const f = await findSplit(s.job);
-    if (!f.split) return needs('split', 'Which of the order\'s other jobs?', jobChoices(f.pool), { kind, division });
+    const f = await findSplit({ job: s.job, cost_code: s.current_cost_code, sub_code: s.current_sub_code }, 'Which of the order\'s other jobs?');
+    if (!f.split) return Object.assign(f, { kind, division });
     const was = Object.assign({}, f.split);
     let target = f.job;
     if (s.to_job) {
@@ -1062,6 +1212,11 @@ async function buildChange(b, input) {
       if (!j.job) return Object.assign(j, { kind, division });
       target = j.job;
       if (String(target.id) !== String(was.project_id)) {
+        // A job already on the order is not pointed at again: the page refuses
+        // it ("already on this PO"); another of its codes is added instead.
+        if (txt(after.project_id) === String(target.id) || splitsNow.some(x => x.id !== was.id && x.project_id === String(target.id))) {
+          return { error: `${R.jobLabel(target)} is already on this order. To charge part of it to another of that job's sub codes, add the sub code instead.` };
+        }
         f.split.project_id = String(target.id);
         editedFields.push(`split:${was.id}:job`);
         if (!s.cost_code && !s.sub_code) {
@@ -1072,7 +1227,14 @@ async function buildChange(b, input) {
     if (s.cost_code || s.sub_code) {
       const c = resolveCodes(b, target, s.cost_code, s.sub_code);
       if (!c.code) return Object.assign(c, { kind, division });
-      f.split.cost_code = txt(c.code.cost_code); f.split.sub_code = txt(c.code.sub_code);
+      // Codes another row of the order already books that job under: refused,
+      // as the page refuses them (the server takes a re-code as sent).
+      const probe = { project_id: String(target.id), cost_code: txt(c.code.cost_code), sub_code: txt(c.code.sub_code) };
+      if (poSync.sameJobCodes(probe, { project_id: txt(after.project_id), cost_code: txt(after.cost_code), sub_code: txt(after.sub_code) })
+        || splitsNow.some(x => x.id !== was.id && poSync.sameJobCodes(x, probe))) {
+        return { error: `${R.jobLabel(target)} under ${R.codeLabel(c.code)} is already on this order. Put the deliveries on that row instead.` };
+      }
+      f.split.cost_code = probe.cost_code; f.split.sub_code = probe.sub_code;
       editedFields.push(`split:${was.id}:codes`);
     }
     rows.push(row('split', 'Also books to', `${R.jobLabel(target)} under ${await b.codesText(division, f.split.project_id, f.split.cost_code, f.split.sub_code)}`,
@@ -1081,23 +1243,45 @@ async function buildChange(b, input) {
     if (on.length) also.push(`${on.length} Material cost ${on.length === 1 ? 'row' : 'rows'} of that job's deliveries ${on.length === 1 ? 'follows' : 'follow'} the change`);
   }
   for (const s of (sp.remove || [])) {
-    const f = await findSplit(s.job);
-    if (!f.split) return needs('split', 'Which of the order\'s other jobs should come off?', jobChoices(f.pool), { kind, division });
+    const f = await findSplit({ job: s.job, cost_code: s.cost_code, sub_code: s.sub_code }, 'Which of the order\'s other jobs should come off?');
+    if (!f.split) return Object.assign(f, { kind, division });
     if ((after.lines || []).some(l => txt(l.split) === f.split.id)) {
-      return { error: `${R.jobLabel(f.job)} still has deliveries on this order. Move or delete them first.` };
+      return { error: `${f.entry.label} still has deliveries on this order. Move or delete them first.` };
     }
     splitsNow = splitsNow.filter(x => x.id !== f.split.id);
     editedFields.push(`split:${f.split.id}:remove`);
-    rows.push(row('split', 'Also books to', 'Taken off', { before: R.jobLabel(f.job) }));
+    rows.push(row('split', 'Also books to', 'Taken off', { before: f.entry.label }));
   }
   if (splitsNow.length) after.splits = splitsNow; else delete after.splits;
+
+  // The order's Daily Tracking deliveries, where its rows changed: each is
+  // listed under the order's row for its job and its row's codes (#652), so
+  // a row added, re-coded or re-pointed, or the order's own job moved, can
+  // take one onto another of the order's rows — or off the order, where its
+  // job is on it no longer. Its row in Daily Tracking is not changed.
+  if (isJobDiv && editedFields.some(k => k === 'project_id' || k === 'cost_code' || /^split:/.test(k))) {
+    const off = [];
+    for (const l of (order.lines || []).filter(poSync.isDailyLine)) {
+      const was = poSync.lineJob(order, l);
+      if (!was.project_id) continue;
+      const to = poSync.splitForProject(after, was.project_id, { cost_code: l.cost_code, sub_code: l.sub_code }, txt(l.split));
+      if (to == null) { off.push(l); continue; }
+      if (txt(to) === txt(was.split)) continue;
+      const entry = poSync.jobEntriesOn(after, was.project_id).find(e => txt(e.id) === txt(to));
+      also.push(`The ${lineDay(l)} Daily Tracking delivery (${R.qtyText(R.num(l.qty) || 0)}) is listed under ${await entryText(b, division, entry)} instead of ${await entryText(b, division, was)}; its row in Daily Tracking stays as it is`);
+    }
+    if (off.length) {
+      notes.push(`${off.length === 1 ? `Its ${lineDay(off[0])} Daily Tracking delivery stays` : `${off.length} of its Daily Tracking deliveries stay`} on ${await b.jobName(division, poSync.lineJob(order, off[0]).project_id)} and ${off.length === 1 ? 'comes' : 'come'} off the order: only rows on its new job that name ${order.po_number} are recorded on it.`);
+    }
+  }
 
   // Deliveries.
   const dl = input.deliveries || {};
   const jobs = await orderJobs(b, division, after);
   const existingEdited = [];
   for (let i = 0; i < (dl.add || []).length; i++) {
-    const d = await resolveDelivery(b, division, dl.add[i], { jobs, sources: input.sources, path: `deliveries.add.${i}`, needJob: false });
+    const d = await resolveDelivery(b, division, dl.add[i], { jobs, sources: input.sources, path: `deliveries.add.${i}`, needJob: false,
+      defaultProject: after.project_id });
     if (!d.line) return Object.assign(d, { kind, division });
     after.lines = (after.lines || []).concat([d.line]);
     editedLineIds.push(d.line.id);
@@ -1115,16 +1299,16 @@ async function buildChange(b, input) {
     if (!b.inTyped(e.delivery) && !R.datesIn(e.delivery, b.today).some(x => b.typed.some(t => R.datesIn(t, b.today).some(y => y.m === x.m && y.d === x.d)))) {
       return { error: 'Name the delivery as the user did (its invoice number, or its date).' };
     }
-    const m = R.matchDelivery(after.lines || [], e.delivery, b.today);
-    if (!m.line) {
-      return needs('delivery', 'Which delivery?', (m.choices || []).map(l => ({ label: R.lineLabel(l), value: `the ${R.lineLabel(l)} delivery` })), { kind, division });
-    }
+    const m = await findDelivery(b, division, after, after.lines || [], e.delivery,
+      { cost_code: e.current_cost_code, sub_code: e.current_sub_code }, { question: 'Which delivery?' });
+    if (!m.line) return Object.assign(m, { kind, division });
     const line = m.line;
     const was = clone(line);
     const daily = poSync.isDailyLine(line);
     const keys = [];
-    if (e.job !== undefined || e.divide) {
-      if (daily) return { error: 'A Daily Tracking delivery stays on the job its row is on. Change the row on the job page.' };
+    const movesRow = e.job !== undefined || e.cost_code !== undefined || e.sub_code !== undefined;
+    if (movesRow || e.divide) {
+      if (daily) return { error: 'A Daily Tracking delivery stays on the job and codes its row is on. Change the row on the job page.' };
     }
     if (e.date !== undefined) {
       const iso = R.dateValue(e.date, b.today);
@@ -1151,12 +1335,14 @@ async function buildChange(b, input) {
       if (!r.value && (r.needs || r.error)) return Object.assign(r, { kind, division });
       if (r.value !== txt(line.employee)) { line.employee = r.value; keys.push('employee'); }
     }
-    if (e.job !== undefined) {
-      if (!b.inTyped(e.job)) return needs('job', 'Which of the order\'s jobs is this delivery for?', jobs.map(j => ({ label: j.label, value: j.label })), { kind, division });
-      const mj = R.matchJob(jobs.map(j => Object.assign({}, j.project, { _split: j.id })), e.job);
-      if (!mj.job) return needs('job', 'Which of the order\'s jobs is this delivery for?', jobs.map(j => ({ label: j.label, value: j.label })), { kind, division });
-      if (txt(mj.job._split) !== txt(line.split)) {
-        if (mj.job._split) line.split = mj.job._split; else delete line.split;
+    if (movesRow) {
+      // Another of the order's rows: another job, or another of the same
+      // job's sub codes (named by its code alone, it stays on its job).
+      const at = await resolveEntry(b, jobs, { job: e.job, cost_code: e.cost_code, sub_code: e.sub_code },
+        { defaultProject: poSync.lineJob(after, line).project_id });
+      if (at.needs || at.error) return Object.assign(at, { kind, division });
+      if (at.entry && txt(at.entry.id) !== txt(line.split).trim()) {
+        if (at.entry.id) line.split = at.entry.id; else delete line.split;
         keys.push('split');
       }
     }
@@ -1167,10 +1353,9 @@ async function buildChange(b, input) {
       for (const p of e.divide) {
         const q = R.num(p.qty);
         if (q == null || q <= 0 || !b.numTypedOrDocs(q)) return needs('qty', 'How much of the delivery goes to each job?', [], { kind, division });
-        if (!b.inTyped(p.job)) return needs('job', 'Which of the order\'s jobs?', jobs.map(j => ({ label: j.label, value: j.label })), { kind, division });
-        const mj = R.matchJob(jobs.map(j => Object.assign({}, j.project, { _split: j.id })), p.job);
-        if (!mj.job) return needs('job', 'Which of the order\'s jobs?', jobs.map(j => ({ label: j.label, value: j.label })), { kind, division });
-        pieces.push({ qty: q, split: mj.job._split || '', label: R.jobLabel(mj.job) });
+        const at = await resolveEntry(b, jobs, { job: p.job, cost_code: p.cost_code, sub_code: p.sub_code }, { question: 'Which of the order\'s jobs?' });
+        if (!at.entry) return Object.assign(at.none ? needs('job', 'Which of the order\'s jobs?', jobs.map(j => ({ label: j.label, value: j.label }))) : at, { kind, division });
+        pieces.push({ qty: q, split: at.entry.id || '', label: at.entry.label });
       }
       const sum = pieces.reduce((s, p) => s + p.qty, 0);
       // The page-only rule (office map po.delivery.split-across-jobs): the
@@ -1178,7 +1363,7 @@ async function buildChange(b, input) {
       if (total == null || Math.abs(sum - total) > 1e-6) {
         return { error: `The parts add up to ${R.qtyText(sum)}, but the delivery is ${R.qtyText(total || 0)}. They must add up to the delivery's quantity.` };
       }
-      if (uniq(pieces.map(p => p.split)).length !== pieces.length) return { error: 'Each part must be on a different job.' };
+      if (uniq(pieces.map(p => p.split)).length !== pieces.length) return { error: 'Each part must be on a different job, or a different sub code of a job.' };
       parts = pieces;
       line.qty = String(pieces[0].qty);
       if (pieces[0].split) line.split = pieces[0].split; else delete line.split;
@@ -1201,8 +1386,13 @@ async function buildChange(b, input) {
       also.push(`Edits the job's Daily Tracking entry for the ${lineDay(was)} delivery (${R.qtyText(R.num(was.qty) || 0)} → ${R.qtyText(R.num(line.qty) || 0)})`);
     } else if (line.po_row_id) {
       const j = poSync.lineJob(after, line);
-      if (keys.includes('split') && txt(was.split) !== txt(line.split)) {
-        also.push(`Moves the ${lineDay(was)} delivery's Material cost row to ${await b.jobName(division, j.project_id)}`);
+      const jWas = poSync.lineJob(order, was);
+      if (keys.includes('split') && txt(was.split) !== txt(line.split) && jWas.project_id === j.project_id) {
+        // Another of the same job's sub codes: the row stays on its job and
+        // takes the new codes (the page's _poMoveLine; the server re-codes it).
+        also.push(`Re-codes the ${lineDay(was)} delivery's Material cost row on ${await b.jobName(division, j.project_id)} to ${await b.codesText(division, j.project_id, j.cost_code, j.sub_code) || 'no sub code'}`);
+      } else if (keys.includes('split') && txt(was.split) !== txt(line.split)) {
+        also.push(`Moves the ${lineDay(was)} delivery's Material cost row to ${await lineJobText(b, division, after, line) || await b.jobName(division, j.project_id)}`);
       } else if (keys.some(k => k !== 'invoice_num')) {
         also.push(`Updates the ${lineDay(was)} delivery's Material cost row in Daily Tracking on ${await b.jobName(division, j.project_id)}`);
       }
@@ -1216,7 +1406,7 @@ async function buildChange(b, input) {
         editedLineIds.push(nl.id);
         editedLineFields[nl.id] = LINE_KEYS.slice();
         expectLines[nl.id] = { present: true };
-        rows.push(row('delivery', `${lineDay(nl)} delivery, part for ${p.label}`, deliveryText(nl, p.split ? p.label : ''), { before: '', badge: 'new' }));
+        rows.push(row('delivery', `${lineDay(nl)} delivery, part for ${p.label}`, deliveryText(nl, await lineJobText(b, division, after, nl)), { before: '', badge: 'new' }));
         also.push(...await costRowStatements(b, division, after, [nl], 'add'));
       }
     }
@@ -1230,6 +1420,8 @@ async function buildChange(b, input) {
     fields: uniq(SUMMARY_FIELDS.concat(editedFields.filter(k => HEADER_KEYS.includes(k)))),
     lines: existingEdited,
   };
+  const jobChanged = editedFields.includes('project_id') || editedFields.some(k => /^split:/.test(k));
+  const rowsChanged = jobChanged || editedFields.includes('cost_code') || editedFields.includes('sub_code');
   const print = poSync.orderFingerprint(order, projection);
   const card = baseCard(b, {
     kind, division,
@@ -1253,9 +1445,13 @@ async function buildChange(b, input) {
         },
         knobs: { expectOrder: { projection, print }, rowSeed: b.ctx.actionId },
         projection,
-        undoProjection: projection,
+        // A card that changes the order's rows (its job, a split) is undone
+        // only while every delivery still reads as it left them: a delivery
+        // added to or moved onto a row since — raised, or from Daily Tracking —
+        // would otherwise be taken off with it, or moved to another code or job.
+        undoProjection: rowsChanged ? { fields: projection.fields, lines: 'raised', dailyCount: true } : projection,
         expect: { present: true, fields: expectFields, lines: expectLines },
-        jobChanged: editedFields.includes('project_id') || editedFields.some(k => /^split:/.test(k)),
+        jobChanged,
       },
     }],
   };
@@ -1319,11 +1515,23 @@ async function buildMove(b, input) {
     rows.push(row('codes', 'Cost / Sub Code', code ? R.codeLabel(code) : 'None',
       { before: await b.codesText(division, order.project_id, order.cost_code, order.sub_code) || 'None' }));
   }
-  for (const s of splits) rows.push(row('split', 'Also books to', 'Dropped', { before: await b.jobName(division, s.project_id) }));
+  // Each row named as the order's jobs list names it: the job, and its code
+  // where the order books that job under several.
+  const entries = await orderJobs(b, division, order);
+  for (const s of splits) {
+    const e = entries.find(x => x.id === s.id);
+    rows.push(row('split', 'Also books to', 'Dropped', { before: e ? e.label : await b.jobName(division, s.project_id) }));
+  }
   card.blocks.push({ heading: order.po_number || 'Purchase order', summary: card.summary, rows });
   const raised = (order.lines || []).filter(l => !poSync.isDailyLine(l) && l.po_row_id);
   const daily = (order.lines || []).filter(poSync.isDailyLine);
-  const also = [`Renumbered ${number} in ${toLabel}${job ? '' : ', with no job or codes, as the Purchase Orders page does'}${splits.length ? `; its ${splits.length} other ${splits.length === 1 ? 'job is' : 'jobs are'} dropped` : ''}`];
+  // What is dropped: its other jobs, and the other sub codes it books a job
+  // under (the page's "+ 1 more job, 1 more sub code").
+  const otherJobs = poSync.poProjectIds(order).filter(id => id !== txt(order.project_id)).length + splits.filter(s => !s.project_id).length;
+  const otherCodes = splits.length - otherJobs;
+  const dropped = [otherJobs ? `${otherJobs} other ${otherJobs === 1 ? 'job' : 'jobs'}` : '',
+    otherCodes > 0 ? `${otherCodes} other ${otherCodes === 1 ? 'sub code' : 'sub codes'}` : ''].filter(Boolean).join(' and ');
+  const also = [`Renumbered ${number} in ${toLabel}${job ? '' : ', with no job or codes, as the Purchase Orders page does'}${splits.length ? `; its ${dropped} ${splits.length === 1 ? 'is' : 'are'} dropped` : ''}`];
   if (raised.length) {
     if (auth.PO_JOB_DIVISIONS.includes(target) && job) {
       also.push(`Its ${raised.length} Material cost ${raised.length === 1 ? 'row' : 'rows'} in ${fromLabel} ${raised.length === 1 ? 'is' : 'are'} deleted and raised again on ${R.jobLabel(job)} as new rows`);
@@ -1424,16 +1632,93 @@ async function buildDelete(b, input, preset) {
 
 // ── Delete one delivery ─────────────────────────────────────────────────────
 
-async function locateDelivery(b, input, kind, order) {
+async function locateDelivery(b, input, kind, order, division, jobOf) {
   const ref = String(input.delivery || '').trim();
   const typedDates = b.typed.flatMap(t => R.datesIn(t, b.today));
   const refDates = R.datesIn(ref, b.today);
   const anchored = b.inTyped(ref) || (refDates.length && refDates.every(x => typedDates.some(y => y.m === x.m && y.d === x.d)));
   if (!ref || !anchored) return { error: 'Name the delivery as the user did (its invoice number, or its date).' };
-  const m = R.matchDelivery(order.lines || [], ref, b.today);
+  const m = await findDelivery(b, division, order, order.lines || [], ref, { cost_code: input.cost_code, sub_code: input.sub_code },
+    { question: `Which delivery on ${order.po_number || 'the order'}?`, jobOf });
+  return m.line ? m : Object.assign(m, { kind });
+}
+
+/**
+ * A delivery choice as the question shows it: its date, figures and invoice,
+ * and — where the order books its job under several sub codes, or it is on
+ * another of the order's jobs — the row it is charged to. Two deliveries of
+ * one invoice on a job's Flatwork and Curb read apart only by that.
+ */
+async function deliveryChoiceText(b, division, order, l, where) {
+  const base = R.lineLabel(l);
+  if (!where || !where.project_id) return base;
+  const n = poSync.jobEntriesOn(order, where.project_id).length;
+  if (n === 1 && txt(order.project_id) === where.project_id && !txt(where.split)) return base;
+  if (n === 1) return `${base} \u00b7 ${await b.jobName(division, where.project_id)}`;
+  return `${base} \u00b7 ${await entryText(b, division, where)}`;
+}
+
+/**
+ * Which of `lines` the user named (`ref`, already checked to be their words):
+ *   { line } | needs (its choices naming each delivery's row) | { error }.
+ * A choice of an earlier question sent back is taken whole, by its text. Then
+ * the invoice number, date and quantity (R.matchDelivery); where that leaves
+ * several, what else the user typed tells them apart: the unit cost or the
+ * amount, and the row's sub code — its description ("curb") or the code as a
+ * code — from `ref` or from `codes` ({ cost_code, sub_code } as the model gave
+ * them). Only what the user typed narrows: a delivery is a record pick.
+ * `jobOf(line)` is where a delivery is charged (default: its row on `order`).
+ */
+async function findDelivery(b, division, order, lines, ref, codes, { question, jobOf } = {}) {
+  const all = (lines || []).filter(l => l && l.id != null);
+  const where = l => (jobOf ? jobOf(l) : null) || poSync.lineJob(order, l);
+  const labelled = [];
+  for (const l of all) labelled.push({ l, label: await deliveryChoiceText(b, division, order, l, where(l)) });
+  const ask = pool => needs('delivery', question || 'Which delivery?',
+    pool.slice(0, R.MAX_CHOICES).map(x => ({ label: x.label, value: `the ${x.label} delivery` })));
+  // A choice sent back: "the <label> delivery", or the label alone — taken
+  // whole only where the user's own words carry all of it (the choice they
+  // picked comes back as their message). A reference anchored by its date
+  // alone may not pick a row by the rest of a label the user never sent.
+  const bare = R.norm(String(ref || '').replace(/^\s*the\s+/i, '').replace(/\s+delivery\s*$/i, ''));
+  const byLabel = b.inTyped(ref) ? labelled.filter(x => R.norm(x.label) === bare) : [];
+  if (byLabel.length === 1) return { line: byLabel[0].l };
+  const m = R.matchDelivery(all, ref, b.today);
   if (m.line) return { line: m.line };
-  return needs('delivery', `Which delivery on ${order.po_number || 'the order'}?`,
-    (m.choices || []).map(l => ({ label: R.lineLabel(l), value: `the ${R.lineLabel(l)} delivery` })), { kind });
+  let pool = labelled.filter(x => (m.choices || []).includes(x.l));
+  if (pool.length < 2) return ask(pool.length ? pool : labelled);
+  // The amount or the unit cost, typed.
+  const nums = R.numbersIn(String(ref).replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, ' ').replace(/\b\d{4}-\d{1,2}-\d{1,2}\b/g, ' '))
+    .filter(n => R.anchoredNumber(n, b.typed));
+  if (nums.length) {
+    const near = (x, n) => x != null && Math.abs(x - n) < 0.005;
+    const hit = pool.filter(x => nums.some(n => near(R.num(x.l.unit_cost), n) || near(poSync.lineAmt(x.l), n)));
+    if (hit.length) pool = hit;
+  }
+  // The row's sub code: its description in the user's words, or the code
+  // typed as a code.
+  if (pool.length > 1) {
+    const rows = [];
+    for (const x of pool) {
+      const w = where(x.l);
+      const p = await b.job(division, w.project_id);
+      const hit = p && (p.codes || []).find(c => txt(c.cost_code) === txt(w.cost_code) && txt(c.sub_code) === txt(w.sub_code));
+      rows.push({ x, cost_code: txt(w.cost_code), sub_code: txt(w.sub_code), description: hit ? txt(hit.description) : '' });
+    }
+    const words = new Set(R.tokens(ref));
+    const byDesc = rows.filter(r => r.description && R.tokens(r.description).every(w => words.has(w)) && b.inTyped(r.description));
+    if (byDesc.length && byDesc.length < rows.length) pool = byDesc.map(r => r.x);
+    else {
+      const cc = txt(codes && codes.cost_code).trim(), sc = txt(codes && codes.sub_code).trim();
+      if ((cc || sc) && (!cc || b.codeInTyped(cc)) && (!sc || b.codeInTyped(sc, [cc].concat(rows.map(r => r.cost_code)).filter(Boolean)))) {
+        const mc = R.matchCodes({ codes: rows }, cc, sc);
+        const picked = mc.code ? [mc.code] : (mc.choices && !mc.none ? mc.choices : []);
+        if (picked.length && picked.length < rows.length) pool = picked.map(r => r.x);
+      }
+    }
+  }
+  if (pool.length === 1) return { line: pool[0].l };
+  return ask(pool);
 }
 
 async function buildDeliveryDelete(b, input, preset) {
@@ -1443,7 +1728,7 @@ async function buildDeliveryDelete(b, input, preset) {
   const { division, order } = loc;
   const ok = policy.allowed(b.authz, kind, division);
   if (!ok.ok) return { refused: ok.reason, kind, division };
-  const found = preset && preset.line ? { line: preset.line } : await locateDelivery(b, input, kind, order);
+  const found = preset && preset.line ? { line: preset.line } : await locateDelivery(b, input, kind, order, division);
   if (!found.line) return Object.assign(found, { division });
   const line = found.line;
   if (poSync.isDailyLine(line)) {
@@ -1640,13 +1925,53 @@ async function buildDeliveryRestore(b, input, preset) {
   let line;
   if (preset && preset.lineId) line = lines.find(x => String(x.id) === String(preset.lineId));
   else {
-    const f = await locateDelivery(b, input, kind, { lines, po_number: order.po_number });
+    // Each named by the row it was charged to when it went (its tombstone).
+    const f = await locateDelivery(b, input, kind, Object.assign({}, order, { lines }), division,
+      l => (l.charged_to && l.charged_to.project_id ? { project_id: txt(l.charged_to.project_id), cost_code: txt(l.charged_to.cost_code),
+        sub_code: txt(l.charged_to.sub_code), split: txt(l.split) } : null));
     if (!f.line) return Object.assign(f, { division });
     line = f.line;
   }
   if (!line) return { error: 'That delivery cannot be brought back.' };
   const restored = Object.assign({}, line, { po_row_id: null });
   delete restored._tomb;
+  delete restored.charged_to;
+  // Where it comes back: on the row of the order it was on, charged as its
+  // deleted cost row was. That row may have changed since — come off the
+  // order, been re-coded (Curb to Walls) or pointed at another job — and put
+  // back as it is, the delivery would land under codes or on a job nobody
+  // chose. Its deleted cost row says where it was charged: the row of the
+  // order now under that job and those codes takes it, and with none there it
+  // is not restored.
+  const wasOn = txt(restored.split).trim();
+  let charged = null;
+  if (line.po_row_id) {
+    try {
+      const t = await b.sql`
+        SELECT snapshot FROM record_tombstones
+        WHERE company_code = ${b.co} AND kind = 'daily_row' AND record_id = ${String(line.po_row_id)}
+        LIMIT 1
+      `;
+      const snap = t[0] && t[0].snapshot;
+      if (snap && snap.project_id) charged = { project_id: txt(snap.project_id), cost_code: txt(snap.cost_code), sub_code: txt(snap.sub_code) };
+    } catch { charged = null; }
+  }
+  // The order's row it was on, as it was when the delivery went (its
+  // tombstone says, since this was added; before, its cost row's codes stand
+  // in). A re-code made on the job's cost tab is not brought back.
+  const ct = line.charged_to && typeof line.charged_to === 'object' && line.charged_to.project_id
+    ? { project_id: txt(line.charged_to.project_id), cost_code: txt(line.charged_to.cost_code), sub_code: txt(line.charged_to.sub_code) } : null;
+  if (ct) charged = ct;
+  const lands = poSync.lineJob(order, restored);
+  const rowGone = wasOn && !poSync.poSplits(order).some(s => s.id === wasOn && s.project_id);
+  if (charged ? !poSync.sameJobCodes(lands, charged) || rowGone : rowGone) {
+    const back = charged && poSync.jobEntriesOn(order, charged.project_id).find(e => poSync.sameJobCodes(e, charged));
+    if (!back) {
+      if (!charged) return { error: `The job row that delivery was on is no longer on ${order.po_number || 'the order'}. Add it back to the order first, then restore the delivery.` };
+      return { error: `That delivery was charged to ${await b.jobName(division, charged.project_id)} under ${await b.codesText(division, charged.project_id, charged.cost_code, charged.sub_code) || 'no sub code'}, and that row is no longer on ${order.po_number || 'the order'}. Add it back to the order first, then restore the delivery.` };
+    }
+    if (back.id) restored.split = back.id; else delete restored.split;
+  }
   const after = stripOrder(order);
   after.lines = (after.lines || []).concat([restored]);
   const number = txt(order.po_number) || txt(order.title);
@@ -1695,5 +2020,6 @@ const BUILDERS = {
 module.exports = {
   Build, BUILDERS, SUMMARY_FIELDS,
   buildCreate, buildFromDaily, buildChange, buildMove, buildDelete, buildDeliveryDelete, buildRestore, buildDeliveryRestore,
-  filterCard, modelView, baseCard, section, row, deliveryText, summaryOf, locateOrder, divisionTyped, stripOrder,
+  filterCard, modelView, baseCard, section, row, deliveryText, lineJobText, entryText, orderJobs, resolveEntry, summaryOf, locateOrder,
+  divisionTyped, stripOrder,
 };

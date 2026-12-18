@@ -44,6 +44,8 @@ const DELIVERY_PROPS = {
   tax_pct:     N('Tax as a percentage, if given.'),
   employee:    S(80, 'Who received it, if the user named them.'),
   job:         S(120, 'Which of the order\'s jobs it is for, when the order is split across jobs, as the user named it.'),
+  cost_code:   S(60, 'Which of that job\'s cost codes it is charged to, as the user said it, when the order books the job under several sub codes.'),
+  sub_code:    S(60, 'Which of that job\'s sub codes it is charged to, as the user said it, when the order books the job under several sub codes.'),
 };
 const SOURCES_PROP = {
   type: 'object',
@@ -88,7 +90,7 @@ const TOOLS = [
         title:      S(200, 'What is being ordered (the PO description).'),
         supplier:   S(120, 'The supplier, as the user said it.'),
         notes:      S(2000, 'Notes, only if the user gave some.'),
-        splits:     { type: 'array', maxItems: 10, items: JOB_REF, description: 'Other jobs this one order also books to.' },
+        splits:     { type: 'array', maxItems: 10, items: JOB_REF, description: 'Other jobs this one order also books to, or other sub codes of its own job (one invoice charged to several of a job\'s sub codes): each job with its codes.' },
         deliveries: {
           type: 'array', maxItems: 25,
           items: { type: 'object', additionalProperties: false, properties: DELIVERY_PROPS, required: ['date', 'qty', 'unit_cost'] },
@@ -122,7 +124,7 @@ const TOOLS = [
     verb: 'edit',
     danger: false,
     ledger: 'only:owner',
-    description: 'Prepare a change to an existing purchase order for the user to confirm: its fields or status, its jobs, its deliveries (add, edit, divide one across jobs), or a move to another division (a move is a card of its own). Give only what the user asked to change.',
+    description: 'Prepare a change to an existing purchase order for the user to confirm: its fields or status, its jobs and the sub codes it books a job under, its deliveries (add, edit, divide one across jobs or sub codes), or a move to another division (a move is a card of its own). Give only what the user asked to change.',
     schema: divs => ({
       type: 'object',
       additionalProperties: false,
@@ -147,13 +149,26 @@ const TOOLS = [
               type: 'array', maxItems: 10,
               items: {
                 type: 'object', additionalProperties: false,
-                properties: { job: S(120, 'The split job as it is now.'), to_job: S(120, 'Its new job.'), cost_code: S(60, ''), sub_code: S(60, '') },
+                properties: {
+                  job: S(120, 'The split job as it is now.'),
+                  current_cost_code: S(60, 'Its cost code as it is now, as the user said it, when the order books that job under several sub codes.'),
+                  current_sub_code: S(60, 'Its sub code as it is now, as the user said it, when the order books that job under several sub codes.'),
+                  to_job: S(120, 'Its new job.'), cost_code: S(60, 'Its new cost code.'), sub_code: S(60, 'Its new sub code.'),
+                },
                 required: ['job'],
               },
             },
             remove: {
               type: 'array', maxItems: 10,
-              items: { type: 'object', additionalProperties: false, properties: { job: S(120, 'The split job.') }, required: ['job'] },
+              items: {
+                type: 'object', additionalProperties: false,
+                properties: {
+                  job: S(120, 'The split job.'),
+                  cost_code: S(60, 'Its cost code, as the user said it, when the order books that job under several sub codes.'),
+                  sub_code: S(60, 'Its sub code, as the user said it, when the order books that job under several sub codes.'),
+                },
+                required: ['job'],
+              },
             },
           },
         },
@@ -170,12 +185,19 @@ const TOOLS = [
                 type: 'object', additionalProperties: false,
                 properties: Object.assign({
                   delivery: S(120, 'Which delivery: its invoice number, or its date (and quantity), as the user said it.'),
+                  current_cost_code: S(60, 'The cost code the delivery is charged to now, as the user said it, to tell apart deliveries of one date on several of a job\'s sub codes.'),
+                  current_sub_code: S(60, 'The sub code the delivery is charged to now, as the user said it, to tell apart deliveries of one date on several of a job\'s sub codes.'),
                   divide: {
                     type: 'array', minItems: 2, maxItems: 10,
-                    description: 'Divide this delivery across the order\'s jobs: each part\'s job and quantity. The parts must add up to the delivery\'s quantity.',
+                    description: 'Divide this delivery across the order\'s jobs and sub codes: each part\'s job (and sub code, where the order books the job under several) and quantity. The parts must add up to the delivery\'s quantity.',
                     items: {
                       type: 'object', additionalProperties: false,
-                      properties: { job: S(120, 'One of the order\'s jobs.'), qty: N('Its quantity.') },
+                      properties: {
+                        job: S(120, 'One of the order\'s jobs.'),
+                        cost_code: S(60, 'Its cost code, as the user said it, when the order books that job under several sub codes.'),
+                        sub_code: S(60, 'Its sub code, as the user said it, when the order books that job under several sub codes.'),
+                        qty: N('Its quantity.'),
+                      },
                       required: ['job', 'qty'],
                     },
                   },
@@ -218,6 +240,8 @@ const TOOLS = [
         division: divisionProp(divs),
         po:       S(120, 'The order: its PO number or title as the user said it.'),
         delivery: S(120, 'Which delivery: its invoice number, or its date (and quantity), as the user said it.'),
+        cost_code: S(60, 'The cost code the delivery is charged to, as the user said it, to tell apart deliveries of one date on several of a job\'s sub codes.'),
+        sub_code:  S(60, 'The sub code the delivery is charged to, as the user said it, to tell apart deliveries of one date on several of a job\'s sub codes.'),
       },
       required: ['division', 'po', 'delivery'],
     }),
@@ -250,6 +274,8 @@ const TOOLS = [
         division: divisionProp(divs),
         po:       S(120, 'The order: its PO number or title as the user said it.'),
         delivery: S(120, 'Which delivery: its invoice number, or its date (and quantity), as the user said it.'),
+        cost_code: S(60, 'The cost code the delivery is charged to, as the user said it, to tell apart deliveries of one date on several of a job\'s sub codes.'),
+        sub_code:  S(60, 'The sub code the delivery is charged to, as the user said it, to tell apart deliveries of one date on several of a job\'s sub codes.'),
       },
       required: ['division', 'po', 'delivery'],
     }),

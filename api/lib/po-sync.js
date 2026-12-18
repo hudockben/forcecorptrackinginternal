@@ -2050,19 +2050,31 @@ async function goneLineIds(sql, companyCode, orderId, lines, storedCopies, resto
 /**
  * A delivery a save carried that somebody deleted since that copy was read,
  * as the save's answer names it (`dropped.lines`, as the whole-list PUT's): so
- * the page that sent it can say the change was not kept, rather than the
- * delivery just vanishing from it.
+ * the page that sent it can say who deleted which delivery — and, where the
+ * save carried an edit of it (`edited`), that the change was not kept —
+ * rather than the delivery just vanishing from it.
  */
-function droppedLineOf(po, line, tomb) {
+function droppedLineOf(po, line, tomb, edited) {
+  const j = lineJob(po, line);
   return {
     orderId: String(po.id), lineId: String(line.id), po_number: po.po_number || null,
-    date: line.date || null, deleted: true, deletedBy: (tomb && tomb.deleted_by) || null,
+    date: line.date || null, invoice_num: line.invoice_num || null,
+    // The job row it was on in the copy the page sent, so the page can name
+    // it (two 12/8 deliveries of one invoice, on Flatwork and on Curb), and
+    // whether this save carried an edit of it: only then was a change of the
+    // user's not kept.
+    project_id: j.project_id || null, cost_code: j.cost_code || '', sub_code: j.sub_code || '',
+    edited: Boolean(edited),
+    deleted: true, deletedBy: (tomb && tomb.deleted_by) || null,
   };
 }
 
 /**
  * The deliveries tombstones for what a save takes off an order: every raised
  * delivery `before` carries that `after` does not. Daily Tracking lines never.
+ * Each snapshot is the delivery as it was, with `charged_to`: the job and
+ * codes of the order's row it was on then — where a restore puts it back,
+ * whatever that row has become since (re-coded, pointed at another job).
  */
 function removedLineTombs(before, after, { division, by, via } = {}) {
   if (!before || !Array.isArray(before.lines)) return [];
@@ -2070,11 +2082,15 @@ function removedLineTombs(before, after, { division, by, via } = {}) {
     .filter(l => l && l.id != null).map(l => String(l.id)));
   return before.lines
     .filter(l => l && l.id != null && !isDailyLine(l) && !kept.has(String(l.id)))
-    .map(l => ({
-      kind: TOMB_LINE, scope: '', record_id: lineTombId(before.id, l.id), division: division || null,
-      parent_id: String(before.id), reason: 'deleted', po_number: before.po_number || null,
-      snapshot: l, deleted_by: by || null, via: via || null,
-    }));
+    .map(l => {
+      const j = lineJob(before, l);
+      return {
+        kind: TOMB_LINE, scope: '', record_id: lineTombId(before.id, l.id), division: division || null,
+        parent_id: String(before.id), reason: 'deleted', po_number: before.po_number || null,
+        snapshot: Object.assign({}, l, { charged_to: { project_id: j.project_id, cost_code: j.cost_code, sub_code: j.sub_code } }),
+        deleted_by: by || null, via: via || null,
+      };
+    });
 }
 
 /** An order's own tombstone, for a delete (or a move: reason 'moved'). */
@@ -2540,6 +2556,115 @@ async function releaseActionRows(sql, { companyCode, division, orderId, rowIds, 
 }
 
 /**
+ * Put back what an interrupted card's attempt wrote onto cost rows the stored
+ * order already owns — the rows releaseActionRows leaves alone, because the
+ * order names them. Before its list write died, the attempt may have re-coded
+ * such a row (a delivery moved to another of its job's sub codes, a split's or
+ * the order's own codes changed), cut its figures (a delivery divided, a
+ * figure changed) or written the order's new fields onto it. The stored order
+ * still says what it said, and no later save writes those back (each compares
+ * the stored copy with itself), so the job stayed charged the attempt's way.
+ *
+ * Each row is written back to what the order as stored NOW says, aspect by
+ * aspect — codes, figures, the order's fields — and only where the row still
+ * shows exactly what the attempt wrote: a supervisor's re-code or re-figure on
+ * the job's cost tab since stands. Only rows the stored order names, on the
+ * job it books them to; a delivery the attempt moved to another job got a new
+ * row there (releaseActionRows takes it) and its old row was never touched.
+ *
+ * `sent` is the order the card's attempt sent, `figureLineIds` the deliveries
+ * whose figures it changed. The cancel (req.mathis.release) and the action
+ * sweep call this beside releaseActionRows.
+ */
+async function restoreActionRows(sql, { companyCode, division, orderId, sent, figureLineIds }) {
+  const none = { restored: 0, rowIds: [] };
+  if (!PO_JOB_DIVISIONS.includes(division) || !sent || typeof sent !== 'object' || !orderId) return none;
+  const { list } = await readPOBlob(sql, blobKeyFor(companyCode, division));
+  const stored = list.find(p => p && String(p.id) === String(orderId)) || null;
+  if (!stored || !Array.isArray(stored.lines)) return none;
+  const sentById = new Map((Array.isArray(sent.lines) ? sent.lines : []).filter(l => l && l.id != null).map(l => [String(l.id), l]));
+  const figs = new Set((figureLineIds || []).map(String));
+  const cands = [];
+  for (const l of stored.lines) {
+    if (!l || l.id == null || isDailyLine(l) || !l.po_row_id || isInjectedRowId(l.po_row_id) || !lineHasCost(l)) continue;
+    // A delivery the card did not send was merged into the attempt as stored.
+    const a = sentById.get(String(l.id)) || l;
+    const now = lineJob(stored, l), att = lineJob(sent, a);
+    if (!now.project_id || now.project_id !== att.project_id) continue;
+    cands.push({ l, a, now, att });
+  }
+  if (!cands.length) return none;
+  const rows = await sql`
+    SELECT row_id, project_id, cost_code, sub_code, units_purchased, unit_cost, material_cost, material, supplier, po_num
+    FROM daily_tracking
+    WHERE company_code = ${companyCode} AND division = ${division} AND row_id = ANY(${cands.map(c => String(c.l.po_row_id))})
+      AND field_type = 'Material' AND timesheet_entry_id IS NULL
+  `;
+  const byId = new Map(rows.map(r => [String(r.row_id), r]));
+  const near = (x, y) => Math.abs(floatOrZero(x) - floatOrZero(y)) < 0.00006;
+  const figuresOf = l => ({ qty: floatOrZero(l.qty), uc: lineUnitCostWithTax(l), cost: lineAmt(l) + lineTax(l) });
+  const restored = new Set();
+  for (const { l, a, now, att } of cands) {
+    const rowId = String(l.po_row_id);
+    const r = byId.get(rowId);
+    if (!r || _txt(r.project_id) !== now.project_id) continue;
+    // Its codes: where the attempt's differ from the order's, and the row
+    // still carries the attempt's.
+    if ((_codeKey(att.cost_code) !== _codeKey(now.cost_code) || _codeKey(att.sub_code) !== _codeKey(now.sub_code))
+        && _codeKey(r.cost_code) === _codeKey(att.cost_code) && _codeKey(r.sub_code) === _codeKey(att.sub_code)) {
+      const out = await sql`
+        UPDATE daily_tracking SET cost_code = ${now.cost_code || null}, sub_code = ${now.sub_code || null}, updated_at = NOW()
+        WHERE company_code = ${companyCode} AND division = ${division} AND row_id = ${rowId}
+          AND project_id = ${now.project_id} AND timesheet_entry_id IS NULL
+          AND LOWER(TRIM(COALESCE(cost_code, ''))) = ${_codeKey(att.cost_code)}
+          AND LOWER(TRIM(COALESCE(sub_code, ''))) = ${_codeKey(att.sub_code)}
+        RETURNING row_id
+      `;
+      if (out.length) restored.add(rowId);
+    }
+    // Its figures — quantity, unit cost, cost, and the date and receiver the
+    // same write sets: a delivery whose figures the card changed, where the
+    // row still carries the attempt's.
+    const fa = figuresOf(a), fn = figuresOf(l);
+    const dateA = safeDate(a.date) || safeDate(sent.date_created);
+    const dateN = safeDate(l.date) || safeDate(stored.date_created);
+    const sameFigures = near(fa.qty, fn.qty) && near(fa.uc, fn.uc) && near(fa.cost, fn.cost)
+      && (dateA || '') === (dateN || '') && _txt(a.employee) === _txt(l.employee);
+    if (figs.has(String(l.id)) && !sameFigures
+        && near(r.units_purchased, fa.qty) && near(r.unit_cost, fa.uc) && near(r.material_cost, fa.cost)) {
+      const out = await sql`
+        UPDATE daily_tracking
+           SET units_purchased = ${fn.qty}, unit_cost = ${fn.uc}, material_cost = ${fn.cost},
+               date = COALESCE(${dateN}::date, date), employee = ${l.employee || null}, updated_at = NOW()
+        WHERE company_code = ${companyCode} AND division = ${division} AND row_id = ${rowId}
+          AND project_id = ${now.project_id} AND timesheet_entry_id IS NULL
+          AND ABS(units_purchased - ${fa.qty}) < 0.00006 AND ABS(unit_cost - ${fa.uc}) < 0.00006
+          AND ABS(material_cost - ${fa.cost}) < 0.00006
+          AND date = COALESCE(${dateA}::date, date) AND COALESCE(employee, '') = ${_txt(a.employee)}
+        RETURNING row_id
+      `;
+      if (out.length) restored.add(rowId);
+    }
+    // The order's own fields, as every save writes them onto its rows.
+    const fieldsNow = [_txt(stored.title), _txt(stored.supplier), _txt(stored.po_number)];
+    const fieldsAtt = [_txt(sent.title), _txt(sent.supplier), _txt(sent.po_number)];
+    if (fieldsNow.join('\u0000') !== fieldsAtt.join('\u0000')
+        && [_txt(r.material), _txt(r.supplier), _txt(r.po_num)].join('\u0000') === fieldsAtt.join('\u0000')) {
+      const out = await sql`
+        UPDATE daily_tracking SET material = ${stored.title || null}, supplier = ${stored.supplier || null},
+               po_num = ${stored.po_number || null}, updated_at = NOW()
+        WHERE company_code = ${companyCode} AND division = ${division} AND row_id = ${rowId}
+          AND project_id = ${now.project_id} AND timesheet_entry_id IS NULL
+          AND COALESCE(material, '') = ${fieldsAtt[0]} AND COALESCE(supplier, '') = ${fieldsAtt[1]} AND COALESCE(po_num, '') = ${fieldsAtt[2]}
+        RETURNING row_id
+      `;
+      if (out.length) restored.add(rowId);
+    }
+  }
+  return { restored: restored.size, rowIds: [...restored] };
+}
+
+/**
  * Bring the cost rows for one purchase order into line with its deliveries.
  *
  * Mutates `po` in place, filling in `po_row_id` on any line that did not have
@@ -2968,6 +3093,10 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
   const rejects = [];
   // The deliveries it carried that were deleted since (droppedLineOf).
   const droppedLines = [];
+  // Did this save carry an edit of that delivery? Per field where the page
+  // says (editedLineFields), else whole (editedLineIds).
+  const savedLineEdit = id => (lineEdits ? lineEdits.has(String(id))
+    : (Array.isArray(editedLineIds) && editedLineIds.map(String).includes(String(id))));
   const reject = (kind, recordId, answer, payload, scope) => rejects.push({
     kind, scope: scope === undefined ? (kind === TOMB_PO ? division : '') : scope, record_id: recordId,
     division, answer, userId, username, via: tombVia, payload,
@@ -2995,7 +3124,7 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
     if (gone.size && Array.isArray(po.lines)) {
       po.lines.filter(l => l && gone.has(String(l.id))).forEach(l => {
         reject(TOMB_LINE, lineTombId(po.id, l.id), 'deleted', { order: { id: po.id, po_number: po.po_number }, line: l }, '');
-        droppedLines.push(droppedLineOf(po, l, gone.tombs && gone.tombs.get(String(l.id))));
+        droppedLines.push(droppedLineOf(po, l, gone.tombs && gone.tombs.get(String(l.id)), savedLineEdit(l.id)));
       });
       po.lines = po.lines.filter(l => !(l && gone.has(String(l.id))));
     }
@@ -3313,7 +3442,7 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
         if (!lateGoneIds.has(String(l.id))) {
           lateGoneIds.add(String(l.id));
           reject(TOMB_LINE, lineTombId(po.id, l.id), 'deleted', { order: { id: po.id, po_number: po.po_number }, line: l }, '');
-          droppedLines.push(droppedLineOf(po, l, goneNow.tombs && goneNow.tombs.get(String(l.id))));
+          droppedLines.push(droppedLineOf(po, l, goneNow.tombs && goneNow.tombs.get(String(l.id)), savedLineEdit(l.id)));
         }
         const own = ownLinks.get(String(l.id));
         if (own && own.po_row_id && rows.writtenIds.map(String).includes(String(own.po_row_id))) lateGoneRows.add(String(own.po_row_id));
@@ -3415,10 +3544,17 @@ async function upsertPO(sql, { companyCode, division, po, from, deletedLineIds, 
     // save, no project change and not even deleting the order would find them,
     // and the retry would write a second set on top. So those go back.
     //
-    // Only those. A row this call merely updated is one the stored order still
-    // names and the job still needs; deleting it turned a failed save into a
-    // job quietly losing its material cost, every time.
-    if (rows.createdIds && rows.createdIds.length) {
+    // Only those go. A row this call merely updated is one the stored order
+    // still names and the job still needs; deleting it turned a failed save
+    // into a job quietly losing its material cost, every time. But it is
+    // written back as the stored order has it (_undoRowWrites, as for a card's
+    // refusal): this call may have re-coded it or cut its figures, and no later
+    // save puts that right — each compares the stored copy with itself.
+    let storedNow = null;
+    try { storedNow = (await readPOBlob(sql, blobKeyFor(companyCode, division))).list.find(p => p && p.id === po.id) || null; }
+    catch (err) { console.error('[po-sync] could not re-read the order after a lost save:', err.message); }
+    if (storedNow) await _undoRowWrites(sql, { companyCode, division, rows, po, stored: storedNow });
+    else if (rows.createdIds && rows.createdIds.length) {
       try { await deletePORows(sql, companyCode, rows.createdIds, [division]); }
       catch (err) { console.error('[po-sync] could not roll back cost rows:', err.message); }
     }
@@ -3764,6 +3900,7 @@ module.exports = {
   logRejects,
   sweepTombstonedRows,
   releaseActionRows,
+  restoreActionRows,
   retiredNumbers,
   highestPONumber,
   // A change made from a card.

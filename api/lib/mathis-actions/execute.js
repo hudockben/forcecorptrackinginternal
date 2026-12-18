@@ -406,8 +406,29 @@ function releasePlan(row, item) {
   if (po && Array.isArray(po.lines)) {
     for (const l of po.lines) if (l && l.id != null && !poSync.isDailyLine(l) && poSync.lineHasCost(l)) lines.add(String(l.id));
   }
-  if (!auth.PO_JOB_DIVISIONS.includes(division) || !lines.size) return { division, orderId: String(item.record_id), rowIds: [] };
-  return { division, orderId: String(item.record_id), rowIds: [...lines].map(lid => poSync.derivedRowId(row.id, item.record_id, lid)) };
+  const orderId = String(item.record_id);
+  if (!auth.PO_JOB_DIVISIONS.includes(division)) return { division, orderId, rowIds: [], restore: null };
+  // The rows the stored order already owned, which the attempt may have
+  // updated in place (re-coded, re-figured): written back as the stored order
+  // has them (poSync.restoreActionRows). Not for a move: it raises every row
+  // anew in the division it moves to, and touches none in place.
+  const restore = po && typeof po === 'object' && !(call.query && call.query.from) ? {
+    sent: po,
+    figureLineIds: [...poSync.rowEditedLineIds(poSync.editedLineFieldMap((call.body && call.body.editedLineFields) || {}) || new Map())],
+  } : null;
+  return { division, orderId, rowIds: [...lines].map(lid => poSync.derivedRowId(row.id, item.record_id, lid)), restore };
+}
+
+/**
+ * What a clean-up did, for its card: the cost rows the interrupted attempt
+ * raised that came off, and those of the order's it had changed in place that
+ * were set back as the order has them. Empty when it did neither.
+ */
+function releasedText(released, restored) {
+  const bits = [];
+  if (released) bits.push(`${released} cost ${released === 1 ? 'row' : 'rows'} the interrupted attempt had raised came off`);
+  if (restored) bits.push(`${restored} cost ${restored === 1 ? 'row' : 'rows'} it had changed ${restored === 1 ? 'was' : 'were'} set back as the order has ${restored === 1 ? 'it' : 'them'}`);
+  return bits.length ? `: ${bits.join('; ')}` : '';
 }
 
 /** Put a card the clean-up claimed back to interrupted (it could not finish). */
@@ -436,7 +457,7 @@ async function cancel({ sql, authz, authorization }, { id, thread }) {
       if (st === 'cancelled') return { status: 200, body: { ok: true, card: now.body.card } };
       return { status: 409, body: { ok: false, error: st === 'done' ? 'That change had landed: it is done.' : 'This card can no longer be cancelled.', card: now.body.card } };
     }
-    let released = 0;
+    let released = 0, restored = 0;
     try {
       const items = await store.getItems(sql, claimed.id);
       const item = items[0];
@@ -447,16 +468,18 @@ async function cancel({ sql, authz, authorization }, { id, thread }) {
           return { status: 409, body: { ok: false, error: 'That change had landed: it is done.', card: clientCard(settled, authz) } };
         }
         const plan = releasePlan(claimed, item);
-        if (plan && plan.rowIds.length) {
+        if (plan && (plan.rowIds.length || plan.restore)) {
           const rel = await invoke('purchase-orders', { method: 'POST', query: { division: plan.division }, body: {}, authorization,
-            mathis: { release: { orderId: plan.orderId, rowIds: plan.rowIds } } });
+            mathis: { release: { orderId: plan.orderId, rowIds: plan.rowIds, restore: plan.restore } } });
           if (rel.status !== 200) {
             await unclaimRelease(sql, claimed);
             return { status: 503, body: { ok: false, error: 'The cancel did not finish. Try again.', card: clientCard(row, authz) } };
           }
           released = Number(rel.body && rel.body.released) || 0;
+          restored = Number(rel.body && rel.body.restored) || 0;
           await store.log(sql, { companyCode: co, actionId: row.id, event: 'released', userId: authz.userId, username: authz.username,
-            division: plan.division, detail: { released: rel.body && rel.body.released, rowIds: rel.body && rel.body.rowIds } });
+            division: plan.division, detail: { released: rel.body && rel.body.released, rowIds: rel.body && rel.body.rowIds,
+              restored: rel.body && rel.body.restored, restoredIds: rel.body && rel.body.restoredIds } });
         }
       }
     } catch (err) {
@@ -465,7 +488,7 @@ async function cancel({ sql, authz, authorization }, { id, thread }) {
       return { status: 503, body: { ok: false, error: 'The cancel did not finish. Try again.', card: clientCard(row, authz) } };
     }
     const card = Object.assign({}, claimed.card, { status: 'cancelled' });
-    card.result = { ok: false, message: `Cancelled${released ? `: ${released} cost ${released === 1 ? 'row' : 'rows'} the interrupted attempt had raised came off` : ''}. Nothing was saved.`,
+    card.result = { ok: false, message: `Cancelled${releasedText(released, restored)}. Nothing was saved.`,
       lines: [], undo: { offered: false, note: '' } };
     const r = await store.setState(sql, row.id, { status: 'cancelled', card, finished: true, fromStatus: 'releasing' });
     await store.log(sql, { companyCode: co, actionId: row.id, event: 'cancelled', userId: authz.userId, username: authz.username, division: row.division });
@@ -578,20 +601,51 @@ async function buildRevert(b, row, item, current) {
     }
   }
   const splitMarks = (body.editedFields || []).filter(k => /^split:/.test(k));
+  // Each of the order's rows the revert changes, named by its job and codes
+  // before and after (as the change card named them), and the deliveries'
+  // cost rows that follow it.
+  const also = [];
+  const rowsOn = id => (current.lines || []).filter(l => !poSync.isDailyLine(l) && l.po_row_id && String(l.split || '').trim() === id);
   if (splitMarks.length) {
     const was = poSync.poSplits(before);
     const now = poSync.poSplits(after);
-    for (const s of now) if (!was.some(x => x.id === s.id)) editedFields.push(`split:${s.id}:remove`);
+    for (const s of now) {
+      if (was.some(x => x.id === s.id)) continue;
+      // A row the change added is taken off only with nothing on it: a
+      // delivery put on it since — raised, or a Daily Tracking one listed
+      // under its codes — would keep it on the order, or go with it.
+      const on = (current.lines || []).filter(l => l && String(l.split || '').trim() === s.id);
+      if (on.length) {
+        const daily = on.filter(poSync.isDailyLine).length;
+        const what = on.length === 1 ? (daily ? 'a Daily Tracking delivery' : 'a delivery') : `${on.length} deliveries`;
+        return { error: `${await preview.entryText(b, division, s)} has ${what} on it now, so Undo cannot take it off the order.`
+          + (daily === on.length ? ' A Daily Tracking delivery is listed under the row for its own codes; it comes off only when its row on the job page changes.'
+            : ` Move or delete ${on.length === 1 ? 'it' : 'them'} first.`) };
+      }
+      editedFields.push(`split:${s.id}:remove`);
+      rows.push(preview.row('split', 'Also books to', 'Taken off', { before: await preview.entryText(b, division, s) }));
+    }
     for (const s of was) {
       const n = now.find(x => x.id === s.id);
-      if (!n) editedFields.push(`split:${s.id}:add`);
-      else {
-        if (n.project_id !== s.project_id) editedFields.push(`split:${s.id}:job`);
-        if (n.cost_code !== s.cost_code || n.sub_code !== s.sub_code) editedFields.push(`split:${s.id}:codes`);
+      if (!n) {
+        editedFields.push(`split:${s.id}:add`);
+        rows.push(preview.row('split', 'Also books to', await preview.entryText(b, division, s), { before: '', badge: 'new' }));
+        continue;
+      }
+      const jobBack = n.project_id !== s.project_id;
+      const codesBack = n.cost_code !== s.cost_code || n.sub_code !== s.sub_code;
+      if (jobBack) editedFields.push(`split:${s.id}:job`);
+      if (codesBack) editedFields.push(`split:${s.id}:codes`);
+      if (!jobBack && !codesBack) continue;
+      rows.push(preview.row('split', 'Also books to', await preview.entryText(b, division, s), { before: await preview.entryText(b, division, n) }));
+      const on = rowsOn(s.id);
+      if (on.length) {
+        also.push(jobBack
+          ? `Moves ${on.length} Material cost ${on.length === 1 ? 'row' : 'rows'} from ${await b.jobName(division, n.project_id)} to ${await b.jobName(division, s.project_id)} (raised again there as new rows)`
+          : `Re-codes ${on.length} Material cost ${on.length === 1 ? 'row' : 'rows'} on ${await b.jobName(division, s.project_id)} to ${await b.codesText(division, s.project_id, s.cost_code, s.sub_code) || 'no sub code'}`);
       }
     }
     if (was.length) after.splits = was; else delete after.splits;
-    rows.push(preview.row('split', 'Other jobs', `${was.length} as before`, { before: `${now.length}` }));
   }
   const beforeLines = new Map((before.lines || []).map(l => [String(l.id), l]));
   for (const lid of (body.editedLineIds || [])) {
@@ -602,7 +656,8 @@ async function buildRevert(b, row, item, current) {
         const gone = after.lines[nowIdx];
         after.lines.splice(nowIdx, 1);
         deletedLineIds.push(String(lid));
-        rows.push(preview.row('delivery', `Delivery ${R.shortDate(gone.date)}`, 'Taken off', { before: preview.deliveryText(gone, '') }));
+        rows.push(preview.row('delivery', `Delivery ${R.shortDate(gone.date)}`, 'Taken off',
+          { before: preview.deliveryText(gone, await preview.lineJobText(b, division, current, gone)) }));
       }
       continue;
     }
@@ -613,20 +668,33 @@ async function buildRevert(b, row, item, current) {
     keys.forEach(k => { if (k in was) line[k] = was[k]; else delete line[k]; });
     editedLineIds.push(String(lid));
     editedLineFields[lid] = keys;
-    rows.push(preview.row('delivery', `Delivery ${R.shortDate(was.date)}`, preview.deliveryText(line, ''), { before: preview.deliveryText(prev, '') }));
+    // Named with where each is charged: a delivery moved between two of a
+    // job's sub codes reads the same otherwise, before and after.
+    rows.push(preview.row('delivery', `Delivery ${R.shortDate(was.date)}`, preview.deliveryText(line, await preview.lineJobText(b, division, after, line)),
+      { before: preview.deliveryText(prev, await preview.lineJobText(b, division, current, prev)) }));
   }
   if (!rows.length) return { error: 'Nothing would change.' };
   const card = preview.baseCard(b, { kind, division, title: `Edit purchase order ${current.po_number || ''} · ${policy.divisionLabel(division)}`,
     record: current.po_number || null, summary: await preview.summaryOf(b, division, current) });
   card.blocks.push({ heading: current.po_number || 'Purchase order', summary: card.summary, rows });
   card.notes.push('Sets back what the earlier change set. Nothing else on the order changes.');
-  if (item.request && item.request.jobChanged && (current.lines || []).some(l => !poSync.isDailyLine(l) && l.po_row_id)) {
+  preview.section(card, 'also', 'Also changes', also);
+  // Only where a delivery's row goes back to another job: raised there anew.
+  if ((current.lines || []).some(l => !poSync.isDailyLine(l) && l.po_row_id
+      && poSync.lineJob(current, l).project_id !== poSync.lineJob(after, l).project_id)) {
     preview.section(card, 'not_returning', 'Does not come back', [
       'The cost rows are raised again on the old job as new rows: re-coding done on the job\'s cost tab since is not restored',
     ]);
   }
   const existing = editedLineIds.filter(id => beforeLines.has(String(id)));
-  const projection = { fields: [...new Set(preview.SUMMARY_FIELDS.concat(editedFields.filter(k => poSync.HEADER_KEYS.includes(k))))], lines: existing.concat(deletedLineIds) };
+  const fields = [...new Set(preview.SUMMARY_FIELDS.concat(editedFields.filter(k => poSync.HEADER_KEYS.includes(k))))];
+  // A revert that puts the order's rows back (a split, its job or codes, the
+  // order's own job or codes) is confirmed only while every delivery still
+  // reads as it did when the card was made: one put on a row since — raised,
+  // or from Daily Tracking — would be taken off with it, or moved to another
+  // code or job, by a card that never named it.
+  const rowsBack = splitMarks.length || editedFields.some(k => ['project_id', 'cost_code', 'sub_code'].includes(k));
+  const projection = rowsBack ? { fields, lines: 'raised', dailyCount: true } : { fields, lines: existing.concat(deletedLineIds) };
   const print = poSync.orderFingerprint(current, projection);
   const expectFields = {};
   editedFields.filter(k => poSync.HEADER_KEYS.includes(k)).forEach(k => { expectFields[k] = String(after[k] == null ? '' : after[k]); });
@@ -745,10 +813,17 @@ async function sweep(sql) {
     if (l.landed) { await settleRow(sql, row, null); continue; }
     const plan = item ? releasePlan(row, item) : null;
     let out = { released: 0, rowIds: [] };
-    if (plan && plan.rowIds.length) {
+    let back = { restored: 0, rowIds: [] };
+    if (plan && (plan.rowIds.length || plan.restore)) {
       try {
-        out = await poSync.releaseActionRows(sql, { companyCode: row.company_code, division: plan.division, orderId: plan.orderId,
-          rowIds: plan.rowIds, username: row.username, via: 'mathis-release' });
+        if (plan.rowIds.length) {
+          out = await poSync.releaseActionRows(sql, { companyCode: row.company_code, division: plan.division, orderId: plan.orderId,
+            rowIds: plan.rowIds, username: row.username, via: 'mathis-release' });
+        }
+        if (plan.restore) {
+          back = await poSync.restoreActionRows(sql, { companyCode: row.company_code, division: plan.division, orderId: plan.orderId,
+            sent: plan.restore.sent, figureLineIds: plan.restore.figureLineIds });
+        }
       } catch (err) {
         console.error('[mathis-actions] sweep release failed:', err.message);
         await unclaimRelease(sql, row).catch(() => {});
@@ -757,10 +832,11 @@ async function sweep(sql) {
     }
     released += out.released || 0;
     const card = Object.assign({}, row.card, { status: 'cancelled' });
-    card.result = { ok: false, message: `The interrupted change was cleaned up after an hour with no answer${out.released ? `: ${out.released} cost ${out.released === 1 ? 'row' : 'rows'} it had raised came off` : ''}. Nothing was saved.`, lines: [], undo: { offered: false, note: '' } };
+    card.result = { ok: false, message: `The interrupted change was cleaned up after an hour with no answer${releasedText(out.released || 0, back.restored || 0)}. Nothing was saved.`, lines: [], undo: { offered: false, note: '' } };
     await store.setState(sql, row.id, { status: 'cancelled', card, finished: true, fromStatus: 'releasing' });
     await store.log(sql, { companyCode: row.company_code, actionId: row.id, event: 'released', userId: null, username: 'mathis-sweep',
-      division: plan ? plan.division : row.division, detail: { released: out.released || 0, rowIds: out.rowIds || [] } });
+      division: plan ? plan.division : row.division, detail: { released: out.released || 0, rowIds: out.rowIds || [],
+        restored: back.restored || 0, restoredIds: back.rowIds || [] } });
   }
   return { expired: expired.length, stuck: stuck.length, released };
 }

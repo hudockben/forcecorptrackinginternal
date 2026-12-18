@@ -28,6 +28,17 @@
  *  5. A device whose clock runs 35 minutes fast can confirm a fresh card.
  *  6. A conversation opened again draws the card a stale confirm made right
  *     under the stale card, as it was drawn live.
+ *  7. An order booking one job under two sub codes, one invoice shared out on
+ *     one day: the console deletes one code's delivery while a Purchase
+ *     Orders tab types in the other's — the cursor stays, the keystroke
+ *     lands, and the toast names who deleted which delivery without saying a
+ *     kept change was lost.
+ *  8. The same on tracker.html: the message names the delivery's date,
+ *     invoice and sub code, from the save's answer.
+ *  9. A delivery the console moves between the job's codes (its cost row
+ *     re-coded in place): a job page's copy of the row follows once it reads
+ *     the orders, and a Daily Tracking edit from a copy that has not keeps the
+ *     row's codes (the server keeps them, and the page takes them).
  *
  * Harness (as scripts/test-mathis-actions-browser.js): a local server serving
  * the repository's own pages and running the handlers in-process, with a
@@ -458,6 +469,16 @@ function standIn(words) {
   if ((m = /change the title of (PO-\d+) to ([^\n]+?)\s*$/i.exec(words))) {
     return { tool: 'propose_purchase_order_change', input: { division: 'turf', po: m[1].toUpperCase(), set: { title: m[2] } } };
   }
+  if ((m = /delete the (\d\d\/\d\d \d+) delivery from (PO-\d+)/i.exec(words))) {
+    return { tool: 'propose_delivery_delete', input: { division: 'turf', po: m[2].toUpperCase(), delivery: m[1] } };
+  }
+  if ((m = /delete the (\d\d\/\d\d [A-Za-z]+) delivery from (PO-\d+)/i.exec(words))) {
+    return { tool: 'propose_delivery_delete', input: { division: 'turf', po: m[2].toUpperCase(), delivery: m[1] } };
+  }
+  if ((m = /move the (\d\d\/\d\d [A-Za-z]+) delivery on (PO-\d+) to (Stone Base|Drainage)/i.exec(words))) {
+    return { tool: 'propose_purchase_order_change', input: { division: 'turf', po: m[2].toUpperCase(),
+      deliveries: { edit: [{ delivery: m[1], cost_code: m[3] }] } } };
+  }
   if ((m = /delete the (\d\d\/\d\d) delivery from (PO-\d+)/i.exec(words))) {
     return { tool: 'propose_delivery_delete', input: { division: 'turf', po: m[2].toUpperCase(), delivery: m[1] } };
   }
@@ -657,8 +678,8 @@ async function deliveryDropped() {
   const sent = poCalls('/purchase-orders.html', 'POST').filter(c => c.at >= t0);
   ok('its save is answered with the delivery named as dropped', sent.length === 1 && sent[0].out && sent[0].out.dropped
     && sent[0].out.dropped.lines.some(l => l.lineId === 'tl116a' && l.deletedBy === 'alex.r'), sent.map(c => [c.status, c.out && c.out.dropped]));
-  ok('  the tab says the 12/5 delivery was deleted, by whom, and that the change was not kept',
-    toasts.some(t => /The 12\/5 delivery on PO-0116 was deleted by alex\.r/.test(t) && /not kept/.test(t)), toasts);
+  ok('  the tab says who deleted the 12/5 delivery, and that the change to it was not kept',
+    toasts.some(t => /alex\.r deleted the 12\/5 delivery on PO-0116/.test(t) && /your change to it was not kept/.test(t)), toasts);
   ok('  the delivery is off the tab', await po.evaluate(() => !(purchaseOrders.find(o => o.id === 'tb116') || { lines: [] }).lines.some(l => l.id === 'tl116a')));
   ok('  and not back on the server', !((await list('turf')).find(o => o.id === 'tb116') || { lines: [] }).lines.some(l => l.id === 'tl116a'));
   await noErrors(po, 'Purchase Orders tab, other device');
@@ -731,6 +752,159 @@ function jobPagesAlike() {
     take.every(Boolean) && take.every(t => t === take[0]), pages.filter((f, i) => !take[i]));
   ok('  each page\'s save reads `dropped` from its answer', srcs.every(s => /if \(j\.dropped && typeof _poTakeDropped === 'function'\) _poTakeDropped\(j\.dropped\);/.test(s)));
   ok('  each page shows a removed cost row\'s own reason (removedWith po)', srcs.every(s => /j && j\.removedWith === 'po' && j\.error/.test(s)));
+  for (const name of ['_poDroppedLineText', '_poDroppedRowName', '_poRowsFollowOrder', '_drPoJobOf', '_drTakeKeptCodes']) {
+    const got = srcs.map(s => grab(s, name));
+    ok(`  ${name} is the same on all four`, got.every(Boolean) && got.every(t => t === got[0]), pages.filter((f, i) => !got[i]));
+  }
+  ok('  each page sends its copy of the order\'s codes with a raised row\'s write, and replays it so (poJob)',
+    srcs.every(s => /const poJob = _drPoJobOf\(rowId\);/.test(s) && /entry\.poJob \? \{ poJob: entry\.poJob \} : \{\}/.test(s)));
+  ok('  and its write flushed as the page closes carries it too',
+    srcs.every(s => { const f = grab(s, '_drFlushPending'); return Boolean(f) && /const poJob = _drPoJobOf\(rowId\);/.test(f) && /\.\.\.\(poJob \? \{ poJob \} : \{\}\)/.test(f); }));
+}
+
+// ── 7–9. An order booking one job under two sub codes ──────────────────────
+// Northfield Park – Field 1 under Stone Base (the order's own code) and
+// Drainage (a second row): one invoice, KC-200, shared out on 12/8.
+async function seedTwoCodes(id, num, lines) {
+  const L = (lid, qty, split) => Object.assign({ id: lid, invoice_num: 'KC-200', date: '2026-12-08', qty: String(qty), unit_cost: '31', tax_pct: '', tax: '', employee: '' },
+    split ? { split } : {});
+  const po = order({ id, po_number: num, title: 'Drain stone', status: 'approved', project_id: 'nf1', cost_code: '02-200', sub_code: '10',
+    splits: [{ id: id + 'd', project_id: 'nf1', cost_code: '03-100', sub_code: '' }],
+    lines: lines.map(([lid, qty, onDrain]) => L(lid, qty, onDrain ? id + 'd' : '')) });
+  const r = await callApi('POST', '/api/purchase-orders?division=turf', { purchaseOrder: po });
+  if (r.statusCode !== 200) throw new Error('seed ' + num + ' failed: ' + r.statusCode + ' ' + JSON.stringify(r.body));
+  return r.body.purchaseOrder;
+}
+async function consoleDo(words, number) {
+  const { ctx, page } = await openConsole('alex.r');
+  await ask(page, words);
+  const c = await waitCard(page, -1, x => x.status === 'proposed' || x.status === 'needs');
+  let d = null;
+  if (c && c.status === 'proposed') {
+    if (c.typed) d = await confirmTyped(page, number);
+    else { await click(page, 'confirm'); d = await waitCard(page, -1, x => x.status === 'done' || x.status === 'refused' || x.status === 'stale'); }
+  }
+  await ctx.close();
+  return d;
+}
+async function openTrackerOn(ctx, num) {
+  // As openTracker, waiting for this order (section 4 deletes PO-0120 and PO-0121).
+  const tr = await newPage(ctx, 'alex.r', { division: 'turf' });
+  await tr.addInitScript(() => { ['turf', 'paving', 'kiewit', 'personal'].forEach(d => sessionStorage.setItem('fct_mathis_nudge_' + d, '1')); });
+  await tr.goto((await BASE) + '/tracker.html');
+  await tr.waitForFunction(n => typeof projectsList !== 'undefined' && projectsList.some(p => p.id === 'nf1')
+    && typeof _poLoadOk !== 'undefined' && _poLoadOk && purchaseOrders.some(o => o.po_number === n), num, { timeout: 45000 });
+  await sleep(1500);
+  await tr.evaluate(() => { const b = document.querySelector('.tab-btn[data-tab="po"]'); if (b) b.click(); });
+  await sleep(400);
+  return tr;
+}
+const bannerOf = tr => until(() => tr.evaluate(() => { const b = document.getElementById('save-error-banner');
+  return b && b.style.display !== 'none' ? (document.getElementById('save-error-msg') || b).textContent.trim() : ''; }), 8000);
+
+async function poTabTwoCodes() {
+  await seedTwoCodes('tb400', 'PO-0400', [['f400', 20, false], ['c400', 12, true]]);
+  const ctx = await browser.newContext({ viewport: { width: 1400, height: 950 } });
+  const po = await openPoTab(ctx, 'alex.r');
+  const toasts = await watchToasts(po);
+  await po.waitForFunction(() => purchaseOrders.some(o => o.id === 'tb400'), null, { timeout: 15000 });
+  await po.evaluate(() => { if (!expanded.has('tb400')) toggleLines('tb400'); });
+  await sleep(500);
+  const dd = await consoleDo('delete the 12/08 12 delivery from PO-0400', 'PO-0400');
+  ok('(setup) the Drainage delivery deleted from the console; Stone Base stays', dd && dd.status === 'done'
+    && (await byNumber('PO-0400'))[0].lines.map(l => l.id).join() === 'f400', dd && [dd.status, dd.res]);
+  // The user types in the Stone Base delivery's quantity; the save goes and is answered with Drainage dropped.
+  const sel = `#po-body input[oninput*="'f400','qty'"]`;
+  await po.click(sel, { clickCount: 3 });
+  await po.keyboard.type('2');
+  await until(() => toasts.some(t => /PO-0400/.test(t)), 6000);
+  await sleep(300);
+  const mid = await po.evaluate(s => { const a = document.activeElement; return Boolean(a && a.matches && a.matches(s)); }, sel);
+  await po.keyboard.type('5');
+  await sleep(2000);
+  const box = await po.evaluate(s => { const i = document.querySelector(s); return i ? i.value : null; }, sel);
+  const f = ((await byNumber('PO-0400'))[0].lines || []).find(l => l.id === 'f400');
+  const t = toasts.find(x => /PO-0400/.test(x)) || '';
+  ok('the cursor stays in the Stone Base quantity box when the Drainage delivery is let go', mid, toasts);
+  ok('  the next keystroke lands: the box reads 25, and 25 is stored', box === '25' && f && String(f.qty) === '25', { box, stored: f && f.qty });
+  ok('  the Drainage delivery is off the screen', await po.evaluate(() => !document.querySelector('[data-po-line="c400"]')
+    && !(purchaseOrders.find(o => o.id === 'tb400') || { lines: [] }).lines.some(l => l.id === 'c400')));
+  ok('the toast names who deleted which delivery: "alex.r deleted the 12/8 Drainage delivery (KC-200) on PO-0400"',
+    /alex\.r deleted the 12\/8 Drainage delivery \(KC-200\) on PO-0400/.test(t), toasts);
+  ok('  and does not say the user\'s change was not kept (it was to Stone Base, and it was kept)', t && !/not kept/.test(t), toasts);
+  await po.evaluate(() => document.activeElement && document.activeElement.blur());
+  await sleep(300);
+  await noErrors(po, 'Purchase Orders tab, two codes');
+  await ctx.close();
+}
+
+async function trackerTwoCodes() {
+  await seedTwoCodes('tb410', 'PO-0410', [['f410', 20, false], ['c410', 12, true]]);
+  const ctx = await browser.newContext({ viewport: { width: 1400, height: 950 } });
+  const tr = await openTrackerOn(ctx, 'PO-0410');
+  const dd = await consoleDo('delete the 12/08 12 delivery from PO-0410', 'PO-0410');
+  ok('(setup) the Drainage delivery of PO-0410 deleted from the console', dd && dd.status === 'done', dd && [dd.status, dd.res]);
+  const t1 = Date.now();
+  await tr.evaluate(() => { const p = purchaseOrders.find(o => o.id === 'tb410'); p.lines.find(x => x.id === 'f410').qty = '22';
+    _poNoteLineEdit(p.id, 'f410', 'qty'); savePurchaseOrders(); });
+  const told = await bannerOf(tr);
+  const puts = st.calls.filter(c => c.path === '/api/purchase-orders' && c.method === 'PUT' && c.at >= t1);
+  const dl = puts.map(c => c.out && c.out.dropped && c.out.dropped.lines).filter(Boolean)[0] || [];
+  ok('(setup) the save is answered with the Drainage delivery dropped, its date, invoice and row named',
+    dl.length === 1 && dl[0].lineId === 'c410' && dl[0].date === '2026-12-08' && dl[0].invoice_num === 'KC-200' && dl[0].cost_code === '03-100' && dl[0].edited === false,
+    puts.map(c => [c.status, c.out && c.out.dropped]));
+  ok('the job page names who deleted which delivery: "alex.r deleted the 12/8 Drainage delivery (KC-200) on PO-0410"',
+    /alex\.r deleted the 12\/8 Drainage delivery \(KC-200\) on PO-0410/.test(told), told);
+  ok('  and does not say the user\'s change was not kept (their change to Stone Base was kept)', told && !/not kept/.test(told), told);
+  ok('  their change was kept', String(((await byNumber('PO-0410'))[0].lines.find(l => l.id === 'f410') || {}).qty) === '22');
+  await noErrors(tr, 'tracker, two codes');
+  await ctx.close();
+}
+
+async function trackerRecode() {
+  // Moved from the console between the job's two codes: its cost row is
+  // re-coded in place. A job page that held the row as it was then edits it
+  // in Daily Tracking.
+  await seedTwoCodes('tb420', 'PO-0420', [['c420', 12, true]]);
+  await seedTwoCodes('tb421', 'PO-0421', [['c421', 9, true]]);
+  const rowOf = async (num, lid) => ((await byNumber(num))[0].lines.find(l => l.id === lid) || {}).po_row_id;
+  const r420 = await rowOf('PO-0420', 'c420'), r421 = await rowOf('PO-0421', 'c421');
+  const codes = async id => { const r = (await q('SELECT cost_code, sub_code, quantity FROM daily_tracking WHERE company_code = $1 AND row_id = $2', [CO, id]))[0];
+    return r ? [r.cost_code || '', r.sub_code || '', Number(r.quantity)] : null; };
+  const ctx = await browser.newContext({ viewport: { width: 1400, height: 950 } });
+  const tr = await openTrackerOn(ctx, 'PO-0421');
+  await tr.waitForFunction(ids => ids.every(id => (getProj('nf1').dailyRows || []).some(x => String(x.id) === String(id))), [r420, r421], { timeout: 20000 });
+  for (const num of ['PO-0420', 'PO-0421']) {
+    const d = await consoleDo(`move the 12/08 Drainage delivery on ${num} to Stone Base`, num);
+    ok(`(setup) ${num}'s delivery moved to Stone Base from the console`, d && d.status === 'done', d && [d.status, d.res]);
+  }
+  ok('(setup) their rows are re-coded to 02-200 / 10 on the server', JSON.stringify((await codes(r420)).slice(0, 2)) === '["02-200","10"]'
+    && JSON.stringify((await codes(r421)).slice(0, 2)) === '["02-200","10"]', [await codes(r420), await codes(r421)]);
+  // PO-0421: the edit before any read of the orders — the server keeps the codes, and says so.
+  const t0 = Date.now();
+  await tr.evaluate(r => { const row = getProj('nf1').dailyRows.find(x => String(x.id) === String(r)); row.quantity = 8;
+    _drPutNow(row.id, Object.assign({}, row, { _projectId: 'nf1' })); }, r421);
+  await until(async () => (await codes(r421))[2] === 8, 6000);
+  await sleep(500);
+  const put = st.calls.filter(c => c.path === '/api/daily-rows' && c.method === 'PUT' && c.at >= t0)[0];
+  ok('an edit from a copy that has not read the move: the row keeps Stone Base', JSON.stringify(await codes(r421)) === '["02-200","10",8]',
+    [await codes(r421), put && put.body && put.body.poJob]);
+  ok('  the page sent its copy of the order\'s codes for the row, and was told which were kept', put && put.body.poJob && put.body.poJob.cost_code === '03-100'
+    && put.out && put.out.codesKept && put.out.codesKept.cost_code === '02-200', put && [put.body.poJob, put.out]);
+  const local2 = await until(() => tr.evaluate(r => { const x = getProj('nf1').dailyRows.find(y => String(y.id) === String(r));
+    return x && x.cost_code === '02-200' ? [x.cost_code, x.sub_code] : null; }, r421), 4000);
+  ok('  and its copy of the row takes them', JSON.stringify(local2) === '["02-200","10"]', local2);
+  // PO-0420: the page reads the list again (as its poll does), then the edit.
+  await tr.evaluate(() => _poReread());
+  await sleep(1500);
+  const local = await tr.evaluate(r => { const x = getProj('nf1').dailyRows.find(y => String(y.id) === String(r)); return x && [x.cost_code || '', x.sub_code || '']; }, r420);
+  ok('after reading the orders again, the page\'s copy of the row follows the re-code', JSON.stringify(local) === '["02-200","10"]', local);
+  await tr.evaluate(r => { const row = getProj('nf1').dailyRows.find(x => String(x.id) === String(r)); row.quantity = 11;
+    _drPutNow(row.id, Object.assign({}, row, { _projectId: 'nf1' })); }, r420);
+  await until(async () => (await codes(r420))[2] === 11, 6000);
+  ok('  a Daily Tracking edit of it keeps the row under Stone Base', JSON.stringify(await codes(r420)) === '["02-200","10",11]', await codes(r420));
+  await noErrors(tr, 'tracker, re-coded rows');
+  await ctx.close();
 }
 
 // ── 5. A device whose clock runs 35 minutes fast ──────────────────────────
@@ -807,6 +981,9 @@ async function reopenAfterStale() {
     await section('4b. The job pages share it', async () => jobPagesAlike());
     await section('5. A device whose clock runs fast', clockFast);
     await section('6. A conversation opened again after a stale confirm', reopenAfterStale);
+    await section('7. A two-code order: the Purchase Orders tab typing while a delivery is let go', poTabTwoCodes);
+    await section('8. A two-code order: the job page told which delivery went', trackerTwoCodes);
+    await section('9. A delivery moved between a job\'s codes: the job page\'s rows', trackerRecode);
   } catch (err) {
     failed++;
     console.log('  ✗ threw: ' + (err && err.stack || err));

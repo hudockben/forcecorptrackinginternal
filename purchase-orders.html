@@ -1864,29 +1864,72 @@ function _letOrderGo(po) {
 /**
  * Deliveries of `po` somebody deleted since this page read them, as a save's
  * answer named them (`dropped.lines`): taken off, with the edits still owed
- * for them, and the user told the change was not kept.
+ * for them, and the user told who deleted which — by date, invoice and, on
+ * an order of several rows, the row it was on (two 12/8 deliveries of one
+ * invoice, on Flatwork and on Curb) — and that their change to it was not
+ * kept only where this save carried one (`edited`; a server from before
+ * that field is taken to mean it did).
  */
 function _dropDeletedLines(po, dropped) {
   const ids = new Set(dropped.map(l => String(l.lineId)));
-  const day = d => { const m = /^\d{4}-(\d{2})-(\d{2})/.exec(String(d || '')); return m ? Number(m[1]) + '/' + Number(m[2]) : ''; };
   const said = dropped.map(l => {
     const line = (po.lines || []).find(x => x && String(x.id) === String(l.lineId));
-    const when = day(l.date || (line && line.date));
-    return 'The ' + (when ? when + ' ' : '') + 'delivery on ' + (po.po_number || l.po_number || 'this order') +
-      ' was deleted' + (l.deletedBy ? ' by ' + l.deletedBy : '');
+    return droppedLineText(po, l, line) + (l.edited !== false ? ' — your change to it was not kept' : '');
   });
+  const kept = dropped.every(l => l.edited === false);
   po.lines = (po.lines || []).filter(x => !(x && ids.has(String(x.id))));
   const edits = _editedLines[po.id];
   if (edits) [...edits.keys()].forEach(k => { if (ids.has(lineEditSplit(k).lineId)) edits.delete(k); });
   if (_deletedLines[po.id]) ids.forEach(id => _deletedLines[po.id].delete(id));
-  toast(said.join('. ') + ' — your change ' + (said.length === 1 ? 'to it ' : 'to them ') + 'was not kept.', 'err');
-  // Redrawn now, unless the cursor is in a box of another order: then once
-  // it leaves, so the typing there is not torn away (a box in this order
-  // goes now — what it shows is gone).
+  toast(said.join('. ') + '.', kept ? 'info' : 'err');
+  // Redrawn now, unless the cursor is in a box the user is typing in that is
+  // not one of the deliveries let go — of another order, or another delivery
+  // of this one: a redraw would tear that box away, and the next keystroke
+  // with it. Then the let-go deliveries' rows go where they stand, the
+  // order's totals with them, and the rest once the cursor leaves. (A box in
+  // a let-go delivery goes now — what it shows is gone.)
   const el = document.activeElement;
-  const inIt = el && [...document.querySelectorAll('[data-po-row]')].some(r => r.dataset.poRow === String(po.id) && r.contains(el));
-  if (!isTyping() || inIt) render();
-  else document.addEventListener('focusout', () => setTimeout(() => { if (!isTyping()) render(); }, 0), { once: true });
+  const row = el && el.closest ? el.closest('[data-po-line]') : null;
+  const inGone = Boolean(row && String(row.dataset.poLineOrder) === String(po.id) && ids.has(String(row.dataset.poLine)));
+  if (!isTyping() || inGone) { render(); return; }
+  document.querySelectorAll('[data-po-line]').forEach(r => {
+    if (String(r.dataset.poLineOrder) === String(po.id) && ids.has(String(r.dataset.poLine))) r.remove();
+  });
+  updateTotalsInPlace(po);
+  document.addEventListener('focusout', () => setTimeout(() => { if (!isTyping()) render(); }, 0), { once: true });
+}
+/**
+ * "alex.r deleted the 12/8 Curb delivery (KC-200) on PO-0301": a delivery a
+ * save's answer says was deleted (`d`, from dropped.lines), named from what
+ * the answer carries, else this page's copy (`line`) while it still has it.
+ */
+function droppedLineText(po, d, line) {
+  const m = /^\d{4}-(\d{2})-(\d{2})/.exec(String(d.date || (line && line.date) || ''));
+  const when = m ? Number(m[1]) + '/' + Number(m[2]) + ' ' : '';
+  const inv = d.invoice_num || (line && line.invoice_num) || '';
+  const job = line ? lineJobOf(po, line)
+    : (d.project_id ? { project_id: String(d.project_id), cost_code: d.cost_code || '', sub_code: d.sub_code || '' } : null);
+  const row = job ? droppedRowName(po, job) : '';
+  const what = 'the ' + when + (row ? row + ' ' : '') + 'delivery' + (inv ? ' (' + inv + ')' : '') +
+    ' on ' + (po.po_number || d.po_number || 'this order');
+  return d.deletedBy ? d.deletedBy + ' deleted ' + what : what.charAt(0).toUpperCase() + what.slice(1) + ' was deleted';
+}
+/**
+ * The order's row a deleted delivery was on, as short as tells it apart: ''
+ * on an order of one row; its job's name where the order books several jobs;
+ * its sub code's name (or the codes) where it books the job under several.
+ */
+function droppedRowName(po, job) {
+  if (!isSplitPO(po)) return '';
+  const pid = String(job.project_id || '');
+  const several = poProjectIdsOf(po).length > 1;
+  const name = several ? (jobNameOf(po, pid) || 'another job') : '';
+  if (!pid || !jobHasCodes(po, pid)) return name;
+  const value = (job.cost_code || '') + '||' + (job.sub_code || '');
+  const hit = codesFor(po._division, pid).find(c => codeValue(c) === value);
+  const code = hit && hit.description ? hit.description
+    : ([job.cost_code, job.sub_code].filter(Boolean).join(' / ') || 'no sub code');
+  return name ? name + ' · ' + code : code;
 }
 
 async function _savePOWrite(po) {
@@ -3533,7 +3576,10 @@ function lineRowsHTML(po, surface) {
       '<input type="' + type + '" class="boxed" value="' + esc(val == null ? '' : val) + '" ' +
       (capsFor(po._division).canEdit ? '' : 'disabled ') + (extra || '') +
       ' oninput="setLineField(\'' + jsAttr(po.id) + '\',\'' + jsAttr(l.id) + '\',\'' + field + '\', this.value)">';
-    return '<tr>' + (isSplitPO(po) ? lineJobCellHTML(po, l) : '') +
+    // Marked with its delivery, so a delivery deleted elsewhere can be taken
+    // off the screen alone while the user types in another (_dropDeletedLines).
+    return '<tr data-po-line="' + esc(l.id) + '" data-po-line-order="' + esc(po.id) + '">' +
+      (isSplitPO(po) ? lineJobCellHTML(po, l) : '') +
       '<td style="min-width:150px"><div class="line-inv">' +
         inp('invoice_num','text', l.invoice_num, 'placeholder="Invoice / Ticket #"') + lineClipHTML(po, l) + '</div>' +
         dailyLineTagHTML(l) + '</td>' +
