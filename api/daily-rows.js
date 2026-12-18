@@ -1,7 +1,7 @@
 'use strict';
 
 const { neon }            = require('@neondatabase/serverless');
-const { requireDivision, mayPriceBid, PO_JOB_DIVISIONS } = require('./lib/auth');
+const { requireDivision, mayPriceBid, isSalesIn, PO_JOB_DIVISIONS } = require('./lib/auth');
 const poSync              = require('./lib/po-sync');
 const { PROJECT_KEY_PREFIX } = require('./lib/procurement-docs');
 // What a job page left open since before the current build may still do.
@@ -13,6 +13,8 @@ const { renameRecords } = require('./lib/equipment-rename');
 // Daily-row money below level 3 is the server's: a keeper's row is priced
 // from the division's lists, its stored money kept (api/lib/daily-money.js).
 const dailyMoney = require('./lib/daily-money');
+// The sales level is sent no row's money (api/lib/money-redact.js).
+const { dailyRowWithoutMoney, noStore } = require('./lib/money-redact');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -476,7 +478,7 @@ const keeperRow = (mayPrice, row, body) =>
  * that links a row as it is being added finds no row to give its rate to,
  * and the row was priced from what was read before that save landed: of the
  * two, the write landing last leaves the row at the entry's rate. Logged,
- * never fatal: the row is stored, at the rate read before.
+ * never fatal: the row is stored, at the rate it was priced or sent at.
  */
 async function settleTruckRows(sql, companyCode, division, ids) {
   const { SQL_TRUCK_CLASS_RE: TRUCK_RE, SQL_RATE_LEAD_RE: RATE_RE } = dailyMoney;
@@ -545,6 +547,17 @@ module.exports = async (req, res) => {
       const { projectId, since, limit: qLimit, offset: qOffset, trucking } = req.query;
       const limitVal  = Math.min(Math.max(parseInt(qLimit)  || 10000, 1), 50000);
       const offsetVal = Math.max(parseInt(qOffset) || 0, 0);
+      // The sales level follows its jobs, not what they cost: its rows come
+      // without their money keys (rate, the machine's price, a material's
+      // unit cost and cost, the import totals), and the answer says
+      // `moneyHidden`. A save of such a row keeps the stored money (PUT: a
+      // money key a row does not carry is kept). What is sent depends on who
+      // asks, so the browser keeps no copy.
+      noStore(res);
+      const hideMoney = isSalesIn(payload, division);
+      const sendRows = (rows, hasMore) => res.json(hideMoney
+        ? { rows: rows.map(dailyRowWithoutMoney), hasMore, moneyHidden: true }
+        : { rows, hasMore });
 
       // Payroll trucking for the division's Trucking tab — see
       // isPayrollTruckingRow, which the WHERE clause restates and which still
@@ -580,10 +593,7 @@ module.exports = async (req, res) => {
           ORDER BY dt.date DESC NULLS LAST, dt.created_at DESC
           LIMIT ${TRUCKING_ROW_LIMIT}
         `;
-        return res.json({
-          rows:    found.filter(isPayrollTruckingRow).map(dbRowToFrontend),
-          hasMore: found.length === TRUCKING_ROW_LIMIT,
-        });
+        return sendRows(found.filter(isPayrollTruckingRow).map(dbRowToFrontend), found.length === TRUCKING_ROW_LIMIT);
       }
 
       let rows;
@@ -639,7 +649,7 @@ module.exports = async (req, res) => {
           LIMIT ${limitVal} OFFSET ${offsetVal}
         `;
       }
-      return res.json({ rows: rows.map(dbRowToFrontend), hasMore: rows.length === limitVal });
+      return sendRows(rows.map(dbRowToFrontend), rows.length === limitVal);
     }
 
     // ── POST — insert one or many rows ────────────────────────────────────
@@ -691,8 +701,12 @@ module.exports = async (req, res) => {
       if (toWrite.length) await insertRows(sql, projectId, companyCode, division, toWrite);
       // A keeper's truck's row takes its entry's rate, read again now the
       // row is in: a trucking save linking it may have landed after the read
-      // above, and found no row to give its rate to (settleTruckRows).
-      const followers = keepers.filter(r => dailyMoney.isTruckRow(r)).map(r => String(r.id));
+      // above, and found no row to give its rate to (settleTruckRows). So
+      // does anyone's truck's row sent with its price 0 or blank: the row a
+      // tab sent no trucking rates (the sales level) adds for a job picked on
+      // an entry, sent again from the write-ahead log under another login.
+      const followers = clean.filter(r => r && dailyMoney.isTruckRow(r)
+        && (keepers.includes(r) || parseFloatOrZero(r.equip_unit_cost) === 0)).map(r => String(r.id));
       if (followers.length) await settleTruckRows(sql, companyCode, division, followers);
       // A row deleted with its order between the check above and the insert
       // is deleted again (sweepTombstonedRows), and counted as skipped.
@@ -828,7 +842,13 @@ module.exports = async (req, res) => {
       // last leaves the row at the entry's rate. A keeper's write of such a
       // row takes that rate whatever it sent; a row an entry names that is
       // not a truck's own is priced as any other.
-      const followsEntry = keep;
+      // So does anyone's write that sends the row's price as 0 or blank: a
+      // tab that is sent no trucking rates (the sales level) sends a linked
+      // row's price as 0 on an hours edit, and a write it could not send is
+      // sent again later from the browser's write-ahead log, under whoever
+      // signs in there next — a level 3 too.
+      const sentNoPrice = parseFloatOrZero(row.equip_unit_cost) === 0;
+      const followsEntry = keep || (has('equip_unit_cost') && sentNoPrice);
       const sentTruck = dailyMoney.isTruckRow(row);
 
       // The keeper's test of "changed" is made in the write itself, against
@@ -859,7 +879,7 @@ module.exports = async (req, res) => {
             ${row.cost_code || null}, ${row.sub_code || null}, ${row.job_class || null},
             ${fresh.rate}, ${parseFloatOrZero(row.labor_hours)},
             ${row.equipment || null},
-            COALESCE(CASE WHEN ${followsEntry && sentTruck}::boolean
+            COALESCE(CASE WHEN ${(keep || sentNoPrice) && sentTruck}::boolean
                           THEN (SELECT link.rate FROM link
                                  WHERE link.project_id = ${String(projectId)}::text AND abs(link.rate) < 10000000000
                                  ORDER BY link.pref LIMIT 1) END,

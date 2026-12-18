@@ -1,6 +1,7 @@
 'use strict';
 /**
  * GET /api/trucking?division=turf  — all trucking entries for a division
+ *                                    (to the sales level without rates)
  * PUT /api/trucking?division=turf  — full sync: { truckingEntries: [...] };
  *                                    below level 3 the rates are kept on the
  *                                    server (api/lib/trucking-keep.js)
@@ -21,6 +22,8 @@ const {
   keepTruckingRates, listNeeded, movedFrom, rateTier, newLinks, withLinksKept, SQL_TRUCK_CLASS_RE, SQL_RATE_LEAD_RE,
 } = require('./lib/trucking-keep');
 const { readDivisionLists } = require('./lib/division-lists');
+// The sales level is sent no rate (api/lib/money-redact.js).
+const { truckingEntryWithoutMoney, noStore } = require('./lib/money-redact');
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -74,6 +77,17 @@ module.exports = async (req, res) => {
   try {
     // ── GET ──────────────────────────────────────────────────────────────
     if (req.method === 'GET') {
+      // A truck's rate is trucking money: level 1 and up see it, the sales
+      // level does not (it follows its jobs' trucking, not their cost). Its
+      // entries come without `rate` (nor the server's `rate_was`), and the
+      // answer says so; a save of them keeps the stored rates (PUT, below).
+      // What is sent depends on who asks, so the browser keeps no copy.
+      noStore(res);
+      const hideRates = isSalesIn(payload, division);
+      const send = list => res.json(hideRates
+        ? { truckingEntries: list.map(truckingEntryWithoutMoney), moneyHidden: true }
+        : { truckingEntries: list });
+
       // JSON blob is the source of truth — PUT always awaits a write to it.
       const blobRows = await sql`
         SELECT value FROM app_data WHERE key = ${blobKey}
@@ -82,7 +96,7 @@ module.exports = async (req, res) => {
       const list = Array.isArray(blob) ? blob : [];
 
       if (list.length > 0) {
-        return res.json({ truckingEntries: list });
+        return send(list);
       }
 
       // ── Fallback: normalized table filtered by division ──
@@ -92,7 +106,7 @@ module.exports = async (req, res) => {
         ORDER  BY created_at ASC
       `;
 
-      return res.json({ truckingEntries: rows.map(dbToTR) });
+      return send(rows.map(dbToTR));
     }
 
     // ── PUT (full sync) ───────────────────────────────────────────────────

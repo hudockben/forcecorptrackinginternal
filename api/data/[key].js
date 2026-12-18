@@ -27,7 +27,10 @@ const {
   // money — a line's price, Cost Tracking's bid figures — admin and level 3.
   mayEditBid,
   mayPriceBid,
+  isSalesIn,
 } = require('../lib/auth');
+// Trucking and daily-row money the sales level is not sent (api/lib/money-redact.js).
+const { truckingEntryWithoutMoney, dailyRowWithoutMoney, noStore } = require('../lib/money-redact');
 // Job money a save below level 3 does not change (api/lib/job-money-keep.js).
 const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, refuseMoney } = require('../lib/job-money-keep');
 // How many times a save that keeps job money reads again and retries after
@@ -88,6 +91,37 @@ function refuseOldJobList(res) {
   });
 }
 const isArchivedRecord = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v) && v.archived === true;
+// Turf's trucking entries as they were kept before each division had its own
+// list (api/trucking.js). Nothing current reads or saves it here, but it is
+// still readable, under the Trucking division's grant (auth.js). Its rates are
+// trucking money, which the sales level is not sent: read by a caller who is
+// sales in Turf, whose entries these are, or in Trucking, its entries come
+// without `rate`, as from /api/trucking. Each division checked for access
+// first: levelFor falls back to the account's role in any other division.
+const OLD_TRUCKING_KEY = 'fct_trucking';
+function oldTruckingForCaller(value, payload) {
+  if (!Array.isArray(value)) return value;
+  const sales = ['turf', 'trucking'].some(d => hasDivisionAccess(payload, d) && isSalesIn(payload, d));
+  return sales ? value.map(truckingEntryWithoutMoney) : value;
+}
+// The Daily Tracking rows a job's record still carries (`dailyRows`, from
+// before each row was stored on its own), and those of each job in the old
+// single job lists: daily-row money, which the sales level is not sent from
+// /api/daily-rows either. Read by a caller who is sales in the key's
+// division (its access checked first), each such row comes without its
+// money keys. A page moving them out posts them as read: the server takes
+// a carried row's money from the record (api/lib/daily-money.js), and a
+// save of the record below level 3 keeps the stored rows as they are
+// (api/lib/job-money-keep.js keepCarriedRows).
+const carriesJobRows = k => PROJECT_BLOB_RE.test(k) || OLD_JOB_LIST_KEYS.has(k);
+function jobRowsForCaller(key, value, payload) {
+  const division = divisionForKey(key) || 'turf';
+  if (!(hasDivisionAccess(payload, division) && isSalesIn(payload, division))) return value;
+  const job = j => (j && typeof j === 'object' && !Array.isArray(j) && Array.isArray(j.dailyRows)
+    ? Object.assign({}, j, { dailyRows: j.dailyRows.map(dailyRowWithoutMoney) }) : j);
+  if (OLD_JOB_LIST_KEYS.has(key)) return Array.isArray(value) ? value.map(job) : value;
+  return job(value);
+}
 
 function isAllowedKey(k) {
   return ALLOWED_KEYS.includes(k)
@@ -202,6 +236,20 @@ module.exports = async (req, res) => {
       const k = r.key.replace(prefix, '');
       result[k] = fromOldJobPage && PROJECT_BLOB_RE.test(k) && isArchivedRecord(r.value) ? null : r.value;
     });
+    // What is sent of the old trucking list depends on who asks (above): no
+    // copy kept by the browser for whoever signs in next.
+    if (keys.includes(OLD_TRUCKING_KEY)) {
+      noStore(res);
+      if (Object.prototype.hasOwnProperty.call(result, OLD_TRUCKING_KEY)) {
+        result[OLD_TRUCKING_KEY] = oldTruckingForCaller(result[OLD_TRUCKING_KEY], payload);
+      }
+    }
+    // Nor of the rows a job carries (above).
+    if (keys.some(carriesJobRows)) {
+      noStore(res);
+      keys.filter(k => carriesJobRows(k) && Object.prototype.hasOwnProperty.call(result, k))
+        .forEach(k => { result[k] = jobRowsForCaller(k, result[k], payload); });
+    }
     return res.json({ values: result });
   }
 
@@ -304,6 +352,17 @@ module.exports = async (req, res) => {
       } catch (err) {
         console.error('[dust-ob-injected] GET sweep failed:', err.message);
       }
+    }
+
+    // The old trucking list: without rates to the sales level (above).
+    if (key === OLD_TRUCKING_KEY) {
+      noStore(res);
+      value = oldTruckingForCaller(value, payload);
+    }
+    // A job's carried rows: without their money to the sales level (above).
+    if (carriesJobRows(key)) {
+      noStore(res);
+      value = jobRowsForCaller(key, value, payload);
     }
 
     return res.json({

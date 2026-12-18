@@ -38,6 +38,19 @@
  *   - build 2, level 2, a job picked on a new trucking entry before its truck
  *     type: the entry's Daily Tracking row carries the entry's rate (as before).
  *
+ * Checked (the sales level is sent no trucking or daily-row money):
+ *   - build 3, sales: the tab holds no rate (nor its copy in the browser's
+ *     storage, nor its payroll hauls' prices); an hours edit on an entry
+ *     linked to a job: the entry keeps its stored rate, its Daily Tracking
+ *     row its price, both take the hours; nothing drawn reads "undefined" or
+ *     "NaN";
+ *   - build 2, sales: the Rate box is drawn empty; an hours edit keeps the
+ *     stored rate and the row's price the same way.
+ *   - builds 3 and 2, sales: an hours edit whose row write the server does
+ *     not take (503) is held in the browser's write-ahead log, its price
+ *     sent as 0; a level 3 who signs in next on that browser sends it: the
+ *     row takes the hours and keeps its entry's price.
+ *
  * The pages are read from git: a shallow clone missing either commit prints
  * SKIP and exits non-zero (a skip is not a pass; `git fetch --deepen=300`).
  * Only this test's company (R15OLDTAB) is written, and it is taken off.
@@ -119,7 +132,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(cond, ms = 10000) { const end = Date.now() + ms; while (Date.now() < end) { if (await cond()) return true; await sleep(100); } return false; }
 const q = (t, v = []) => pool.query(t, v).then(r => r.rows);
 
-const PEOPLE = { sales: { turf: 'sales' }, l2: { turf: 'level2' }, l1: { turf: 'level1' } };
+const PEOPLE = { sales: { turf: 'sales' }, l2: { turf: 'level2' }, l1: { turf: 'level1' }, l3: { turf: 'level3' } };
 const U = {};
 async function teardown() {
   await q('DELETE FROM daily_tracking WHERE company_code = $1', [CO]);
@@ -173,6 +186,19 @@ async function seed(lists = LISTS()) {
   await putKey('fct_trucking:turf', [TR('t1'), TR('t2', { rate: '88' })]);
 }
 
+// t1 drives a truck to the job, linked to its Daily Tracking row lk1; a
+// payroll haul on the same job.
+async function seedLinked() {
+  await seed();
+  await putKey('fct_trucking:turf', [TR('t1', { project_id: JOB, tr_row_id: 'lk1', cost_code: 'Haul', sub_code: 'Stone' }), TR('t2', { rate: '88' })]);
+  await q(`INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, field_type, employee, job_class, cost_code, sub_code,
+             rate, labor_hours, equipment, equip_unit_cost, equip_hours, material, quantity)
+           VALUES ('lk1', $1, $2, 'turf', '2026-12-10', 'Trucking', 'Dale', 'Trucking', 'Haul', 'Stone', 0, 0, 'Dump Truck 7', 100, 8, 'Stone', 3)`, [JOB, CO]);
+  await q(`INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, field_type, employee, job_class, cost_code, sub_code,
+             rate, labor_hours, equipment, equip_unit_cost, equip_hours, equip_total_override)
+           VALUES ('ts7001-1-0-1', $1, $2, 'turf', '2026-12-11', 'Trucking', 'Dale', 'Trucking', 'Haul', 'Stone', 30, 8, 'Tri-Axle 12', 95, 8, 760)`, [JOB, CO]);
+}
+
 // ── The pages ────────────────────────────────────────────────────────────
 let BASE = '';
 const server = http.createServer((rq, res) => {
@@ -210,8 +236,12 @@ const READY = {
   info:        job => !!document.getElementById('pcard-' + job),
   'mob-entry': () => !!document.getElementById('mob-project') && !!document.querySelector('.mob-hrs-inp[data-block="0"]'),
 };
-async function openTab(build, who, where = 'trucking') {
-  const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 }, locale: 'en-US' });
+// Set: each Daily Tracking write is answered 503 (the server out of reach),
+// so the page keeps it in its write-ahead log.
+let failRowWrites = false;
+// `reuse`: a browser (context) already open, whose storage the page finds.
+async function openTab(build, who, where = 'trucking', reuse = null) {
+  const ctx = reuse || await browser.newContext({ viewport: { width: 1500, height: 1000 }, locale: 'en-US' });
   const page = await ctx.newPage();
   const errors = [], log = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -231,7 +261,11 @@ async function openTab(build, who, where = 'trucking') {
     const note = key => { const e = { m, key }; log.push(e); return e; };
     if (p.startsWith('/api/data/')) { const key = decodeURIComponent(p.slice('/api/data/'.length)); const e = note(key); e.status = await viaHandler(H.data, route, { ...qy, key }); return; }
     if (p === '/api/bid-items') { const e = note('bid-items'); e.status = await viaHandler(H.bid, route, qy); return; }
-    if (p === '/api/daily-rows') { const e = note('daily-rows'); e.status = await viaHandler(H.rows, route, qy); return; }
+    if (p === '/api/daily-rows') {
+      const e = note('daily-rows');
+      if (failRowWrites && m !== 'GET') { e.status = 503; return json({ error: 'Unavailable', detail: 'Try again in a moment.' }, 503); }
+      e.status = await viaHandler(H.rows, route, qy); return;
+    }
     if (p === '/api/trucking') { const e = note('trucking'); e.status = await viaHandler(H.trucking, route, qy); return; }
     if (p === '/api/purchase-orders') return json(m === 'GET' ? { purchaseOrders: [], updatedAt: null } : { ok: true });
     if (p === '/api/deadlines') return json(m === 'GET' ? { deadlines: [] } : { ok: true });
@@ -464,6 +498,75 @@ const type = async (page, id, field, value) => {
     assert('…and no labour rate on it (the driver\'s hours are the truck\'s)', lr && lr.rate === 0, JSON.stringify(lr));
     assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
     await tab.ctx.close();
+
+    // ── Sales: no trucking or daily-row money sent ─────────────────────────
+    for (const build of [3, 2]) {
+      console.log(`\n[build ${build}, sales, sent no rates: an hours edit on an entry linked to a job]`);
+      await seedLinked();
+      tab = await openTab(build, 'sales');
+      const held = await tab.page.evaluate(() => {
+        let copy = [];
+        try { copy = JSON.parse(localStorage.getItem('fct_trucking') || '[]'); } catch { copy = null; }
+        const payroll = typeof _trPayrollRows !== 'undefined' ? _trPayrollRows : null;
+        return { mem: truckingEntries.map(t => Object.keys(t)), copy: Array.isArray(copy) ? copy.map(t => Object.keys(t)) : copy,
+          payroll: payroll && payroll.map(r => Object.keys(r)), n: truckingEntries.length };
+      });
+      const money = /^(rate|rate_was|equip_unit_cost|unit_cost|material_cost|equip_total_override|total_cost)$/;
+      assert('the tab holds its 2 entries, none with a rate', held.n === 2 && held.mem.every(ks => !ks.includes('rate') && !ks.includes('rate_was')), JSON.stringify(held.mem));
+      assert('…nor does its copy in the browser\'s storage', Array.isArray(held.copy) && held.copy.length === 2 && held.copy.every(ks => !ks.includes('rate')), JSON.stringify(held.copy));
+      if (held.payroll) {
+        assert('…its payroll haul came without its price or total', held.payroll.length === 1 && held.payroll.every(ks => !ks.some(k => money.test(k))), JSON.stringify(held.payroll));
+      }
+      if (build === 2) {
+        const box = await tab.page.evaluate(() => { const el = document.querySelector('#trucking-root input[data-tr-id="t1"][data-tr-field="rate"]'); return el ? el.value : null; });
+        assert('(build 2) the Rate box is drawn empty', box === '', JSON.stringify(box));
+      }
+      await type(tab.page, 't1', 'hours', '9');
+      await quiet(tab.log);
+      e = await entry('t1');
+      row = await rowOf('lk1');
+      assert('the entry: 9 hours, its stored rate 100 kept', e.hours === '9' && e.rate === '100', JSON.stringify(e));
+      assert('its Daily Tracking row: 9 hours, its price 100 kept', row && row.hours === 9 && row.rate === 100, JSON.stringify(row));
+      assert('the entry it did not touch keeps 88', (await entry('t2')).rate === '88');
+      const drawn = await tab.page.evaluate(() => {
+        const root = document.getElementById('trucking-root');
+        return root.innerText + ' ' + [...root.querySelectorAll('input')].map(i => i.value).join(' ');
+      });
+      assert('nothing on the Trucking tab reads "undefined" or "NaN"', !/undefined|NaN/.test(drawn), (drawn.match(/.{0,40}(undefined|NaN).{0,40}/) || [''])[0]);
+      assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      await tab.ctx.close();
+    }
+
+    // ── Sales: the row's write held in the browser, sent under a level 3 ──
+    const WAL_KEY = 'fct_dr_wal_turf@' + CO;
+    for (const build of [3, 2]) {
+      console.log(`\n[build ${build}, sales: an hours edit whose row write fails, then a level 3 signs in on the same browser]`);
+      await seedLinked();
+      tab = await openTab(build, 'sales');
+      failRowWrites = true;
+      const before = tab.log.length;
+      await type(tab.page, 't1', 'hours', '9');
+      // The write, and the page's three tries again (1 s, 2 s, 4 s apart).
+      await until(() => tab.log.slice(before).filter(x => x.key === 'daily-rows' && x.m === 'PUT').length >= 4, 30000);
+      await quiet(tab.log);
+      const wal = await tab.page.evaluate(k => { try { return JSON.parse(localStorage.getItem(k) || '{}'); } catch { return null; } }, WAL_KEY);
+      const held = wal && Object.values(wal).find(x => x && String(x.rowId) === 'lk1');
+      assert('(control) the row\'s write is held in the browser: 9 hours, its price sent as "0"',
+        held && held.method === 'PUT' && held.row && held.row.equip_hours === '9' && String(held.row.equip_unit_cost) === '0', JSON.stringify(wal));
+      assert('(control) the entry took the hours, the row not yet', (await entry('t1')).hours === '9' && (await rowOf('lk1')).hours === 8, JSON.stringify(await rowOf('lk1')));
+      failRowWrites = false;
+      await tab.page.close();
+      const l3 = await openTab(build, 'l3', 'trucking', tab.ctx);
+      const sent = await until(() => l3.page.evaluate(k => { try { return Object.keys(JSON.parse(localStorage.getItem(k) || '{}')).length === 0; } catch { return false; } }, WAL_KEY), 30000);
+      await quiet(l3.log);
+      assert('(control) the level 3 page sent it (its log emptied, a row write answered 200)',
+        sent && l3.log.some(x => x.key === 'daily-rows' && x.m === 'PUT' && x.status === 200), JSON.stringify(l3.log.filter(x => x.key === 'daily-rows')));
+      row = await rowOf('lk1');
+      assert('the row: 9 hours, its entry\'s price 100 kept (not $0)', row && row.hours === 9 && row.rate === 100, JSON.stringify(row));
+      assert('the entry keeps its rate 100', (await entry('t1')).rate === '100', JSON.stringify(await entry('t1')));
+      assert('no page error', l3.errors.length === 0, l3.errors.join(' | '));
+      await tab.ctx.close();
+    }
   } catch (err) {
     failed++;
     console.error('  ✗ crashed:', err && err.stack || err);

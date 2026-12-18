@@ -71,6 +71,9 @@ Module._load = function (req, parent) {
       // A platform admin sets bid prices in every division: its job saves are
       // written as sent, as before (api/lib/job-money-keep.js is not reached).
       mayPriceBid: () => true,
+      // …and is not the sales level anywhere (the job's carried rows come
+      // with their money, api/data/[key].js jobRowsForCaller).
+      isSalesIn: () => false,
       isSharedKey: () => true, isCrossDivisionKey: () => false, CROSS_DIVISION_CONTRIBUTORS: [],
     };
   }
