@@ -244,7 +244,38 @@ function statusValue(v) {
 }
 
 function divisionLabel(d) {
+  if (d === 'company') return 'the company';
   return DIVISION_LABEL[d] || String(d || '');
+}
+
+// ── Row kinds (PR 3, ./kinds) ────────────────────────────────────────────────
+// Beside the PO helpers above, which stay as they are.
+
+/** A company admin: api/lib/company-admin.js isCompanyAdmin (users.role admin, or a platform admin). */
+function companyAdmin(authz) {
+  return Boolean(authz) && (authz.role === 'admin' || Boolean(authz.isPlatformAdmin));
+}
+
+/**
+ * This login's level in a division, or null when it holds no role there.
+ * levelFor falls back to users.role, so every row-kind policy reads the level
+ * only through this: hasDivisionAccess first.
+ */
+function levelIn(authz, division) {
+  if (!authz || !division) return null;
+  if (!auth.hasDivisionAccess(authz, division)) return null;
+  return auth.levelFor(authz, division);
+}
+
+const ROW_TIERS = ['sales', 'level1', 'level2', 'level3', 'admin'];
+
+/** A row kind's card tier: 'platform', the level (sales, level1, level2, level3, admin), or 'none'. */
+function rowTier(authz, division) {
+  if (!authz) return 'none';
+  if (authz.isPlatformAdmin) return 'platform';
+  if (division === 'company') return companyAdmin(authz) ? 'admin' : 'none';
+  const l = levelIn(authz, division);
+  return ROW_TIERS.includes(l) ? l : 'none';
 }
 
 module.exports = {
@@ -252,4 +283,5 @@ module.exports = {
   caps, tierFor, writableDivisions, readableDivisions, seesVendors, seesProcurement,
   allowed, statusValue, divisionLabel,
   DOCS_DIVISIONS, FIELD_NO_LIBRARY, FILE_KINDS, ownUpload, carveUpload, attachDivisions, docsDivisions, canTrashOwn, fileAllowed,
+  companyAdmin, levelIn, rowTier,
 };

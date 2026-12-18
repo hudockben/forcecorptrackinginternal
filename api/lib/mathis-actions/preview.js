@@ -30,6 +30,7 @@ const policy = require('./policy');
 const registry = require('./registry');
 const R = require('./resolve');
 const store = require('./store');
+const rowKinds = require('./kinds');
 
 const HEADER_KEYS = poSync.HEADER_KEYS;
 const LINE_KEYS = poSync.LINE_KEYS;
@@ -216,11 +217,63 @@ function blockSummary(bl) {
  * where the tier sees the tag, and nothing internal (keys starting "_").
  * Every string stays a string; items come out as plain strings.
  */
+function cardAllow(card, authz) {
+  const division = card.division;
+  // A row kind's tier is the reader's level in the card's division (kinds/);
+  // a purchase-order or file card's is the PO tier, as before.
+  const tier = rowKinds.isRowKind(card.kind) ? rowKinds.tierFor(card.kind, authz, division) : policy.tierFor(authz, division);
+  return { tier, allow: (registry.CARD_FIELDS[card.kind] || {})[tier] || { rows: [], sections: [], tags: [] } };
+}
+
+/**
+ * Does this reader's level see nothing of a row kind's card now? Cards are
+ * their owner's alone, so this is the owner after a role change (moved to
+ * sales, or off the division): every text on the card names the record (the
+ * material, vendor, contact, its typed name), so none of it is shown.
+ */
+function cardHidden(card, authz) {
+  if (!card || typeof card !== 'object' || !rowKinds.isRowKind(card.kind)) return false;
+  const { allow } = cardAllow(card, authz);
+  return !allow.rows.length && !allow.sections.length;
+}
+
+/** A hidden card (cardHidden): its state and its division, and no text of the record. */
+function hiddenCard(card) {
+  const label = txt(card.divisionLabel) || policy.divisionLabel(card.division);
+  const out = {
+    v: card.v, id: card.id, thread: card.thread, status: card.status, kind: card.kind, verb: card.verb, danger: Boolean(card.danger),
+    title: `A change card you made in ${label}`, record: null, division: card.division, divisionLabel: label, request: '',
+    createdAt: card.createdAt || null, expiresAt: card.expiresAt || null, summary: null,
+    blocks: [], sections: [], notes: [], warnings: [],
+    confirm: { label: txt(card.confirm && card.confirm.label) || 'Confirm', typed: null, prompt: null },
+    result: null, needs: null, undoOf: card.undoOf || null, follows: card.follows || null,
+  };
+  if (card.needs) {
+    out.needs = { question: 'This question is not available at your level now.', field: txt(card.needs.field), choices: [], kept: '',
+      expiresAt: card.needs.expiresAt || card.expiresAt || null };
+  }
+  if (card.result) {
+    out.result = { ok: Boolean(card.result.ok), message: card.result.ok ? 'Done.' : 'Not done.', lines: [], undo: { offered: false, note: '' } };
+  }
+  return out;
+}
+
+// The text a delete card asks for, set apart from the words around it on
+// every console and panel, old or new, desktop or phone: "Type
+// “PO-0118” to delete", not "Type PO-0118 to delete". The stored card
+// keeps the plain prompt; what is typed is matched as before.
+function typedPrompt(confirm) {
+  const p = txt(confirm.prompt);
+  const t = txt(confirm.typed);
+  if (!p || !t || !(p === `Type ${t}` || p.startsWith(`Type ${t} `))) return confirm.prompt;
+  return `Type \u201c${t}\u201d${p.slice(5 + t.length)}`;
+}
+
 function filterCard(card, authz) {
   if (!card || typeof card !== 'object') return null;
   const division = card.division;
-  const tier = policy.tierFor(authz, division);
-  const allow = (registry.CARD_FIELDS[card.kind] || {})[tier] || { rows: [], sections: [], tags: [] };
+  const { tier, allow } = cardAllow(card, authz);
+  if (rowKinds.isRowKind(card.kind) && !allow.rows.length && !allow.sections.length) return hiddenCard(card);
   const sees = tag => registry.tierSeesTag(authz, division, tier, tag);
   const itemOut = it => {
     if (it && typeof it === 'object') return sees(it.need) ? txt(it.text) : null;
@@ -279,6 +332,7 @@ function filterCard(card, authz) {
         : { offered: false, note: '' },
     };
   }
+  if (card.confirm && typeof card.confirm === 'object' && card.confirm.prompt) out.confirm = Object.assign({}, card.confirm, { prompt: typedPrompt(card.confirm) });
   return out;
 }
 
@@ -288,11 +342,16 @@ function filterCard(card, authz) {
  * for a filed file (PR 1F) { kind:'doc', divisions, ids (the orders it is on),
  * poIds, poLineIds, projectIds, documentIds }.
  */
+const ROW_RECORDS = [...new Set(Object.values(rowKinds.KINDS).map(k => k.records).filter(k => k && k !== 'po' && k !== 'doc'))];
 function touchedOut(t) {
   const list = v => (Array.isArray(v) ? v : []).map(txt).filter(Boolean);
   if (t && t.kind === 'doc') {
     return { kind: 'doc', divisions: list(t.divisions), ids: list(t.ids), poIds: list(t.poIds), poLineIds: list(t.poLineIds),
       projectIds: list(t.projectIds), documentIds: list(t.documentIds) };
+  }
+  // A row kind's records message (PR 3): the kind open pages listen for.
+  if (t && typeof t.kind === 'string' && ROW_RECORDS.includes(t.kind)) {
+    return { kind: t.kind, divisions: list(t.divisions), ids: list(t.ids) };
   }
   return { kind: 'po', divisions: list(t && t.divisions), ids: list(t && t.ids) };
 }
@@ -2050,10 +2109,12 @@ const BUILDERS = {
   propose_attach_to_purchase_order: (b, input) => require('./files').buildAttach(b, input),
   propose_file_to_documents:        (b, input) => require('./files').buildDocs(b, input),
 };
+// The row kinds' builders (PR 3, ./kinds): built with this module's pieces.
+Object.assign(BUILDERS, rowKinds.BUILDERS);
 
 module.exports = {
   Build, BUILDERS, SUMMARY_FIELDS,
   buildCreate, buildFromDaily, buildChange, buildMove, buildDelete, buildDeliveryDelete, buildRestore, buildDeliveryRestore,
-  filterCard, modelView, baseCard, section, row, deliveryText, lineJobText, entryText, orderJobs, resolveEntry, summaryOf, locateOrder,
-  divisionTyped, stripOrder, needs, divisionChoices, jobChoices, touchedOut,
+  filterCard, cardHidden, modelView, baseCard, section, row, deliveryText, lineJobText, entryText, orderJobs, resolveEntry, summaryOf, locateOrder,
+  divisionTyped, stripOrder, needs, divisionChoices, jobChoices, touchedOut, resolveJob, resolveCodes,
 };

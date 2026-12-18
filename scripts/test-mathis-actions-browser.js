@@ -45,13 +45,16 @@
  *     result;
  *   - the division change log (mathis.html "Changes"): a division admin sees
  *     who asked, who confirmed, what changed and when, and saves from open
- *     tabs turned away; text as text; a level 2 login has no Changes button.
+ *     tabs turned away; text as text; a level 2 login has no Changes button;
+ *   - a Procurement row's change card and a supplier contact's, and their
+ *     Undo cards, say which row or person they change in what is drawn (a
+ *     card of one block is drawn without its heading).
  *
  * Harness: a local server serving the repository's own pages and running
  * api/ai/mathis.js (with a stand-in model: the SDK is replaced in-process and
  * nothing reaches the network), api/ai/mathis-actions.js,
- * api/ai/mathis-module.js, api/purchase-orders.js and api/po-catalog.js
- * in-process on this Postgres. The library and documents endpoints are
+ * api/ai/mathis-module.js, api/purchase-orders.js, api/po-catalog.js,
+ * api/procurement.js and api/supplier-contacts.js in-process on this Postgres. The library and documents endpoints are
  * stubbed. The test runs against whatever files sit beside it: copied into a
  * worktree of an older commit, it runs against that commit's page and widget.
  *
@@ -167,6 +170,10 @@ const HANDLERS = {
   '/api/purchase-orders':   require(path.join(ROOT, 'api/purchase-orders.js')),
   '/api/po-catalog':        require(path.join(ROOT, 'api/po-catalog.js')),
 };
+// The row kinds' pages (PR 3), where this tree has them.
+for (const [p, f] of [['/api/procurement', 'api/procurement.js'], ['/api/supplier-contacts', 'api/supplier-contacts.js']]) {
+  if (fs.existsSync(path.join(ROOT, f))) HANDLERS[p] = require(path.join(ROOT, f));
+}
 
 let passed = 0, failed = 0;
 const ok = (l, c, d) => {
@@ -194,6 +201,7 @@ async function cleanUp() {
   await q('DELETE FROM record_tombstones WHERE company_code = $1', [CO]);
   await q('DELETE FROM record_tombstone_rejects WHERE company_code = $1', [CO]);
   await q('DELETE FROM procurement_items WHERE company_code = $1', [CO]).catch(() => {});
+  await q('DELETE FROM supplier_contacts WHERE company_code = $1', [CO]).catch(() => {});
   await q('DELETE FROM mathis_action_items WHERE action_id IN (SELECT id FROM mathis_actions WHERE company_code = $1)', [CO]);
   await q('DELETE FROM mathis_action_log WHERE company_code = $1', [CO]);
   await q('DELETE FROM mathis_actions WHERE company_code = $1', [CO]);
@@ -674,7 +682,7 @@ async function deleteAndUndo() {
   ok('  a pale red card, a dark red title, a red Delete', look.bg === 'rgb(253, 242, 242)' && look.title === 'rgb(153, 27, 27)' && look.del === 'rgb(185, 28, 28)', look);
   ok('  what goes with it, and what happens afterwards', c && c.secs.some(s => s.key === 'deleted' && /Deleted with it/.test(s.h) && s.items.length)
     && c.secs.some(s => s.key === 'afterwards' && s.items.some(i => /PO-0118 is retired/.test(i))), c && c.secs);
-  ok('  a typed-number box, labelled "Type PO-0118 to delete"', c && c.typed && c.typed.label === 'Type PO-0118 to delete' && c.typed.labelFor === c.typed.id, c && c.typed);
+  ok('  a typed-number box, labelled "Type \u201cPO-0118\u201d to delete" (the number set apart)', c && c.typed && c.typed.label === 'Type \u201cPO-0118\u201d to delete' && c.typed.labelFor === c.typed.id, c && c.typed);
   ok('  Delete starts disabled; Cancel does not', c && btn(c, 'confirm').text === 'Delete' && btn(c, 'confirm').disabled && !btn(c, 'cancel').disabled, c && c.buttons);
   await shot(page, 'a4-delete-card', cardLoc(page));
   const box = page.locator(SEL).last().locator('[data-k="typed"]');
@@ -691,7 +699,7 @@ async function deleteAndUndo() {
       Authorization: 'Bearer ' + localStorage.getItem('fct_token') }, body: JSON.stringify({ op: 'confirm', id, thread, confirmText: 'PO-0117' }) });
     return { status: r.status, body: await r.json() };
   }, [row.id, String(row.thread_id)]);
-  ok('the server refuses a confirm with the wrong number: "Type PO-0118 to delete."', wrong.status === 400 && wrong.body.error === 'Type PO-0118 to delete.'
+  ok('the server refuses a confirm with the wrong number: "Type \u201cPO-0118\u201d to delete."', wrong.status === 400 && wrong.body.error === 'Type \u201cPO-0118\u201d to delete.'
     && (await byNumber('PO-0118')).length === 1, wrong);
   await box.press('Enter');
   const d = await waitCard(page, -1, x => x.status === 'done');
@@ -949,8 +957,9 @@ async function phone() {
     const yes = el.querySelector('[data-k="confirm"]'), no = el.querySelector('[data-k="cancel"]');
     const over = [...el.querySelectorAll('*')].filter(x => r(x).right > r(el).right + 1 || r(x).left < r(el).left - 1).map(x => x.className || x.tagName);
     return { card: r(el), w: innerWidth, sw: document.documentElement.scrollWidth, over, metaBelow: r(meta).top >= r(title).bottom - 1,
-      ti: r(ti), go: r(go), yes: r(yes), no: r(no) };
+      ti: r(ti), go: r(go), yes: r(yes), no: r(no), label: (el.querySelector('.mathis-card-tl') || {}).textContent };
   });
+  ok('  the number to type is set apart on the phone too: "Type \u201cPO-0114\u201d to delete"', m.label === 'Type \u201cPO-0114\u201d to delete', m.label);
   ok('  nothing runs past the card or the screen', m.over.length === 0 && m.card.right <= m.w && m.sw <= m.w, [m.over, m.card.right, m.sw]);
   ok('  the time left goes under the title', m.metaBelow);
   ok('  the typed box is the card\'s full width', m.ti.width >= m.go.width - 2, [m.ti.width, m.go.width]);
@@ -992,6 +1001,56 @@ async function keyboard() {
   ok('  from which Tab reaches the link or Undo', await page.evaluate(() => ['link', 'undo'].includes(document.activeElement && document.activeElement.dataset.k)));
   await noErrors(page, 'console');
   await ctx.close();
+}
+
+// A Procurement row's change card, and a supplier contact's, name what they
+// change in what the console draws, and so do their Undo cards.
+const G1_JOB = 'Northfield Park – Field 1';
+function g1Model(words) {
+  if (/lead time on the Valley Sand row/i.test(words)) return { tool: 'propose_procurement_row_change', input: { job: G1_JOB, row: 'Valley Sand', set: { lead_time_days: 21 } } };
+  if (/phone of the dana@northwind/i.test(words)) return { tool: 'propose_supplier_contact_change', input: { supplier: 'Northwind Rebar', contact: 'dana@northwind.example', set: { phone: '555-0101' } } };
+  return { text: 'Noted.' };
+}
+async function rowCardsSayWhich() {
+  if (!HANDLERS['/api/procurement'] || !HANDLERS['/api/supplier-contacts']) { ok('(no Procurement in this tree)', true); return; }
+  for (const item of [{ id: 'pi-rebar4', description: 'Rebar #4', quantity: 200, unit: 'EA', vendor: 'Northwind Rebar', cost_code: '02-200', sub_code: '10' },
+    { id: 'pi-geo', description: 'Geo Fabric', quantity: 10, unit: 'ROLL', vendor: 'Valley Sand Co', cost_code: '02-200', sub_code: '10' }]) {
+    const r = await callApi('POST', '/api/procurement?division=turf', { item: Object.assign({ project_id: 'nf1' }, item) });
+    ok(`(setup) the ${item.description} row`, r.statusCode < 300, r.body);
+  }
+  const c = await callApi('POST', '/api/supplier-contacts?division=turf', { supplier_name: 'Northwind Rebar', name: 'Dana Lee', email: 'dana@northwind.example' });
+  ok('(setup) the Dana Lee contact', c.statusCode < 300, c.body);
+  const was = model;
+  model = g1Model;
+  try {
+    const { ctx, page } = await openConsole('alex.r');
+    await ask(page, `set the lead time on the Valley Sand row on ${G1_JOB} to 21`);
+    const e = await waitCard(page, -1, x => x.status === 'proposed');
+    ok('a Procurement change card picked by its vendor names the row it changes (Geo Fabric) in what is drawn', e && /Geo Fabric/.test(e.text)
+      && e.rows.some(r => r.k === 'Material' && r.v === 'Geo Fabric'), e && e.text);
+    await click(page, 'confirm');
+    const d = await waitCard(page, -1, x => x.status === 'done');
+    ok('(setup) confirmed', d && d.status === 'done', d && d.res);
+    await click(page, 'undo');
+    const u = await waitCard(page, -1, x => x.status === 'proposed' && x.count >= 2);
+    ok('  and its Undo card does too', u && /Geo Fabric/.test(u.text) && u.rows.some(r => r.k === 'Material' && r.v === 'Geo Fabric'), u && u.text);
+    await click(page, 'cancel');
+    await waitCard(page, -1, x => x.status === 'cancelled');
+    await fresh(page);
+    await ask(page, 'change the phone of the dana@northwind.example contact at Northwind Rebar to 555-0101');
+    const k = await waitCard(page, -1, x => x.status === 'proposed');
+    ok('a supplier contact\'s change card names the person in what is drawn', k && /Dana Lee/.test(k.text) && k.rows.some(r => r.k === 'Name' && r.v === 'Dana Lee'), k && k.text);
+    await click(page, 'confirm');
+    await waitCard(page, -1, x => x.status === 'done');
+    await click(page, 'undo');
+    const ku = await waitCard(page, -1, x => x.status === 'proposed' && x.count >= 2);
+    ok('  and its Undo card does too, with the email', ku && /Dana Lee/.test(ku.text) && /dana@northwind\.example/.test(ku.text), ku && ku.text);
+    await click(page, 'cancel');
+    await noErrors(page, 'console');
+    await ctx.close();
+  } finally {
+    model = was;
+  }
 }
 
 async function changeLog() {
@@ -1080,6 +1139,7 @@ async function changeLog() {
     await section('A phone', phone);
     await section('The keyboard', keyboard);
     await section('The division change log', changeLog);
+    await section('Procurement and supplier contact cards say which', rowCardsSayWhich);
   } catch (err) {
     failed++;
     console.log('  ✗ threw: ' + (err && err.stack || err));

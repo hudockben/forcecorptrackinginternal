@@ -8371,7 +8371,7 @@ let _poLoadOk = false;
 
 async function loadPurchaseOrders() {
   try {
-    const r = await fetch(`${API_BASE}/purchase-orders?division=kiewit`, {
+    const r = await fetch(`${API_BASE}/purchase-orders?division=kiewit&retired=1`, {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
     if (r.status === 401) { logout(); return; }
@@ -8380,6 +8380,7 @@ async function loadPurchaseOrders() {
       purchaseOrders = Array.isArray(data.purchaseOrders) ? data.purchaseOrders : [];
       _poBaseUpdatedAt = data.updatedAt || null;
       _poLoadOk = true;
+      _poTakeRetired(data);
     } else {
       purchaseOrders = [];
     }
@@ -8580,12 +8581,39 @@ function savePurchaseOrders(held) {
     });
 }
 
+// The numbers this division must not hand out again: its deleted and
+// moved-out orders', and the ones its Daily Tracking rows carry (the server's
+// retiredNumbers). A row still naming PO-0043 on a job would be taken by a new
+// order given that number, and a deleted order's number would come back on
+// another. With them, the number every one up to which is taken (the server's
+// retiredThrough: a run longer than one read). Read with the list at load
+// (?retired=1), and again every five minutes and when a change confirmed from
+// a Mathis card names an order of this division (_poRefreshRetired). Until a
+// read answers them, the list alone numbers, as before.
+let _poRetired = new Set();
+let _poRetiredThrough = 0;
+function _poTakeRetired(data) {
+  if (!data || typeof data !== 'object' || !Array.isArray(data.retiredNumbers)) return;
+  _poRetired = new Set(data.retiredNumbers.map(n => {
+    const m = String(n == null ? '' : n).trim().match(/^PO-(\d+)$/i);
+    return m ? parseInt(m[1], 10) : 0;
+  }).filter(n => n > 0));
+  _poRetiredThrough = Number(data.retiredThrough) || 0;
+}
+// The Purchase Orders page's rule (purchase-orders.html nextPONumber): one past
+// the highest on the list, or past the retired run, then past every retired
+// number. Skipped, not jumped past: one mistyped number on a job row
+// (PO-00430) must not move all later numbering. Numbers handed to orders still
+// being saved (_poNumbersOut, where the page raises orders that way) count as
+// on the list.
 function nextPONumber() {
-  const nums = purchaseOrders.map(po => {
-    const m = (po.po_number || '').match(/^PO-(\d+)$/);
+  const out = typeof _poNumbersOut !== 'undefined' ? [..._poNumbersOut] : [];
+  const nums = (Array.isArray(purchaseOrders) ? purchaseOrders : []).map(po => (po && po.po_number) || '').concat(out).map(n => {
+    const m = String(n).match(/^PO-(\d+)$/);
     return m ? parseInt(m[1], 10) : 0;
   });
-  const next = nums.length ? Math.max(...nums) + 1 : 1;
+  let next = Math.max(nums.length ? Math.max(...nums) : 0, _poRetiredThrough) + 1;
+  while (_poRetired.has(next)) next++;
   return 'PO-' + String(next).padStart(4, '0');
 }
 
@@ -15093,6 +15121,21 @@ function _dailyPONumbersWithoutOrder() {
 }
 
 /**
+ * A single-order POST (createPOFromDaily, and the order Procurement's "Create
+ * PO from selected" raises) answered "deleted" or "moved": an order with this
+ * id was deleted, or moved to another division, since — and nothing was
+ * stored. Said in the words of _poTakeDropped, and the order is not put on
+ * the list. True when it was such an answer.
+ */
+function _poSingleSaveDropped(j, po) {
+  if (!j || typeof j !== 'object' || !(j.deleted || j.moved)) return false;
+  const num = String(j.poNumber || (po && po.po_number) || 'The order');
+  _showSaveError(false, (j.moved ? num + ' was moved to another division'
+    : num + ' was deleted' + (j.deletedBy ? ' by ' + j.deletedBy : '')) + '.', false);
+  return true;
+}
+
+/**
  * Raise the purchase order a job's rows already name. Saved on its own — never
  * as a whole-list save, which from a page whose list failed to load would
  * replace every order in the division with this one — and the server records
@@ -15138,6 +15181,7 @@ async function createPOFromDaily(projId, poNum) {
       return;
     }
     const j = await r.json();
+    if (_poSingleSaveDropped(j, po)) return null;
     const saved = (j && j.purchaseOrder) || po;
     if (!purchaseOrders.some(x => x && x.id === saved.id)) purchaseOrders.push(saved);
     _poExpanded.add(saved.id);
@@ -28904,11 +28948,97 @@ const _bootReady = (async () => {
     }
   }
 
+  // The retired PO numbers (nextPONumber) read again, as the Purchase Orders
+  // page does: only those above the highest number on this page's list (the
+  // ones nextPONumber can reach), since the server's list can be a poll ahead.
+  // A failed read keeps the numbers read before.
+  let _poRetiredBusy = false;
+  async function _poRefreshRetired() {
+    if (_poRetiredBusy || !_poLoadOk || document.visibilityState === 'hidden' || _fctPollsSuspended()) return;
+    let highest = 0;
+    (Array.isArray(purchaseOrders) ? purchaseOrders : []).forEach(po => {
+      const m = String((po && po.po_number) || '').match(/^PO-(\d+)$/);
+      if (m && parseInt(m[1], 10) > highest) highest = parseInt(m[1], 10);
+    });
+    _poRetiredBusy = true;
+    try {
+      const r = await fetch(`${API_BASE}/purchase-orders?division=${DIVISION}&retired=1&above=${highest}`, {
+        headers: { 'Authorization': `Bearer ${fctToken}` }
+      });
+      if (r.ok) _poTakeRetired(await r.json());
+    } catch (_) {
+      /* the numbers read before stand */
+    } finally {
+      _poRetiredBusy = false;
+    }
+  }
+
+  // A change confirmed from a Mathis card, in this tab or another of this
+  // browser: mathis.js posts { kind, division, ids } on the 'fct-records'
+  // channel. An order of this division ('po') is read now, with the retired
+  // numbers, rather than at the next tick; so is the Procurement sheet, which
+  // shows the orders its rows are on. A Procurement row ('procurement') reads
+  // the sheet again if it is showing. A supplier contact ('supplier-contact')
+  // reads the contacts again for the pickers, and for the Suppliers tab if it
+  // is showing. Each through the read the page already polls with, so its own
+  // guards hold: nothing is taken over edits not saved yet. Nothing is read
+  // under the cursor either: while a box has the focus it waits for the focus
+  // to leave, and while the tab is hidden for it to be shown. Another
+  // division's message, or a kind this page does not show, is ignored.
+  //
+  // What this page reads again on such a message: a panel on it is offered
+  // changes of these kinds only. Procurement and supplier contacts are on the
+  // Turf page alone.
+  const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : []);
+  window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
+  const _recordsOwed = new Set();
+  function _fctRecordsRead(kind) {
+    if (kind === 'po') {
+      // The orders first: the retired numbers are then asked for above the
+      // list as it now stands.
+      Promise.resolve(_pollPurchaseOrders()).catch(() => {}).then(() => _poRefreshRetired());
+      if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
+    } else if (kind === 'procurement') {
+      if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
+    } else if (kind === 'supplier-contact') {
+      if (typeof _supContactsChanged === 'function') _supContactsChanged();
+    }
+  }
+  function _fctRecordsGo() {
+    if (!_recordsOwed.size) return;
+    if (document.visibilityState === 'hidden') {
+      document.addEventListener('visibilitychange', _fctRecordsGo, { once: true });
+      return;
+    }
+    if (_isEditing()) {
+      document.addEventListener('focusout', () => setTimeout(_fctRecordsGo, 0), { once: true });
+      return;
+    }
+    const kinds = [..._recordsOwed];
+    _recordsOwed.clear();
+    if (_AUTO_REPORT || _fctPollsSuspended()) return;
+    kinds.forEach(_fctRecordsRead);
+  }
+  function _fctRecordsChanged(d) {
+    if (!d || typeof d !== 'object' || d.division !== DIVISION) return;
+    const kind = String(d.kind || '');
+    if (!_RECORDS_KINDS.includes(kind)) return;
+    const waiting = _recordsOwed.size > 0;
+    _recordsOwed.add(kind);
+    if (!waiting) _fctRecordsGo();
+  }
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      new BroadcastChannel('fct-records').addEventListener('message', ev => _fctRecordsChanged(ev && ev.data));
+    }
+  } catch (_) { /* no channel in this browser: the polls still come */ }
+
   // Not on the report robot's page: a run can outlast a poll, and a poll
   // there would load the CRM it skips, reload every job when anyone saves
   // one, and draw the home tab — the memory the lean boot exists to save.
   if (!_AUTO_REPORT) {
     setInterval(_pollAll,      POLL_MS);
+    setInterval(_poRefreshRetired, POLL_MS * 5);
     setInterval(_pollHomeFeeds, BOARD_MS);
   }
 

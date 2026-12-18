@@ -16,7 +16,13 @@
  *   - the card filter: rows and sections off the allow-list dropped, tagged
  *     items by tier, underscore keys never out, the model's copy carrying no
  *     action id;
- *   - anchoring: numbers, dates and names must be in what the user typed.
+ *   - anchoring: numbers, dates and names must be in what the user typed;
+ *   - the row kinds (PR 3, G1: Turf Procurement rows, "Create PO from
+ *     selected", Turf supplier contacts): each kind complete in kinds/, its
+ *     tools offered only by its own intent family (delete only with a delete
+ *     word, never to a question or an older widget), the PO tools exactly as
+ *     before for every PO phrase, the policy at every level (levelFor read
+ *     only behind hasDivisionAccess), and the card filter's row-kind tier.
  *
  * Run: node scripts/test-mathis-actions.js
  */
@@ -312,6 +318,355 @@ ok('"make a PO for sand on Riverside Complex": change tools as before, no file t
 ok('the file tools are not PR 1 change tools: registry.toolsFor never lists them',
   !registry.toolsFor(authzOf({ turf: 'admin' }), { del: true }).some(t => /attach_to_purchase_order|file_to_documents/.test(t.name)));
 ok('…and a file card is told apart from a PO card', registry.isFileCard('po.attach', []) && !registry.isFileCard('po.create', []));
+
+// ── PR 3, G1: the row kinds ─────────────────────────────────────────────────
+section('The row kinds (G1): each one complete');
+const rowKinds = require(path.join(ROOT, 'api/lib/mathis-actions/kinds'));
+const common = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/common.js'));
+const G1_KINDS = ['procurement.row.create', 'procurement.row.edit', 'procurement.delete', 'procurement.restore',
+  'po.create.from-procurement', 'po.from-procurement.undo',
+  'supplier-contacts.create', 'supplier-contacts.edit', 'supplier-contacts.delete', 'supplier-contacts.restore'];
+ok('kinds/index.js holds the G1 kinds', G1_KINDS.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === G1_KINDS.length,
+  Object.keys(rowKinds.KINDS));
+ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
+  JSON.stringify(registry.ROW_KINDS.slice().sort()) === JSON.stringify(G1_KINDS.slice().sort()) && registry.KINDS.every(k => !rowKinds.isRowKind(k)),
+  { ROW_KINDS: registry.ROW_KINDS, KINDS: registry.KINDS });
+for (const k of G1_KINDS) {
+  const K = rowKinds.spec(k);
+  ok(`${k}: a policy, and a cardFields entry for every tier (${common.TIERS.join(', ')})`, typeof K.policy === 'function'
+    && common.TIERS.every(t => K.cardFields[t] && Array.isArray(K.cardFields[t].rows) && Array.isArray(K.cardFields[t].sections))
+    && registry.CARD_FIELDS[k] === K.cardFields, Object.keys(K.cardFields || {}));
+  ok(`${k}: confirmText when danger, none otherwise`, K.danger ? typeof K.confirmText === 'function' : K.confirmText === null);
+  ok(`${k}: an inverse (null allowed) naming a row kind`, typeof K.inverse === 'function'
+    && (K.inverse({ request: {}, after: {} }) === null || rowKinds.isRowKind(K.inverse({ request: {}, after: {} }))));
+  ok(`${k}: preflight, run, landed, touched, undoCheck and buildUndo`, ['preflight', 'run', 'landed', 'touched', 'undoCheck', 'buildUndo', 'noUndoAtLevel']
+    .every(f => typeof K[f] === 'function'));
+  ok(`${k}: the registry knows its verb and danger`, registry.VERB[k] === K.verb && registry.DANGER.has(k) === K.danger, [registry.VERB[k], registry.DANGER.has(k)]);
+  ok(`${k}: sales sees nothing of it`, K.cardFields.sales.sections.length === 0
+    && K.cardFields.sales.rows.every(r => ['po_number', 'job'].includes(r)), K.cardFields.sales);
+}
+for (const t of registry.ROW_TOOLS) {
+  ok(`${t.name}: ledger 'only:owner', a kind that names it`, t.ledger === 'only:owner' && rowKinds.spec(t.kind) && rowKinds.spec(t.kind).tool === t.name);
+  ok(`${t.name}: refused to a widget without "action", allowed with it`,
+    tools_.needsUnclaimedRender(t.name, OLD) === true && tools_.needsUnclaimedRender(t.name, CONSOLE) === false);
+  const s = t.schema();
+  const strict = (function walk(x) {
+    if (!x || typeof x !== 'object') return true;
+    if ((x.type === 'object' || (Array.isArray(x.type) && x.type.includes('object'))) && x.properties && x.additionalProperties !== false) return false;
+    if (x.type === 'string' && !x.maxLength && !x.enum) return false;
+    return Object.values(x.properties || {}).every(walk) && walk(x.items) && (typeof x.additionalProperties !== 'object' || walk(x.additionalProperties));
+  })(s);
+  ok(`${t.name}: strict schema, every string capped`, strict);
+  ok(`${t.name}: is a delete tool exactly when its kind is red`, registry.DELETE_TOOLS.includes(t.name) === Boolean(t.danger));
+}
+ok('checkInput refuses the PO link smuggled into a Procurement row', /unknown field "po_id"/.test(registry.checkInput('propose_procurement_row_change',
+  { job: 'Northfield', row: 'Rebar', set: { po_id: 'o42' } }) || ''));
+
+section('The row kinds (G1): which messages open them');
+const FAMILY_OPENS = [
+  ['add a procurement row for 40 EA sand bags on Northfield Park – Field 1', 'procurement'],
+  ['set the SCA status on the rebar line to Executed', 'procurement'],
+  ['change the lead time on the rebar row to 21 days', 'procurement'],
+  ['update the date needed on the materials list for the drain pipe to 1/15', 'procurement'],
+  ['add Dana Lee as a contact for Northwind Rebar', 'supplier-contact'],
+  ['change the email of the Dana Lee contact to dlee@northwind.example', 'supplier-contact'],
+  ['update the supplier contact for Copperline Supply: phone 555-0100', 'supplier-contact'],
+  ['create a PO from the selected procurement rows on Riverside Complex', 'po-from-procurement'],
+  ['make a PO for these rows', 'po-from-procurement'],
+  // Asked about named rows, not only "from selected" (review G1-card-9).
+  ['make a PO for the Rebar #4 row on the procurement sheet', 'po-from-procurement'],
+  ['raise one PO for the rebar rows on Riverside procurement', 'po-from-procurement'],
+];
+for (const [m, fam] of FAMILY_OPENS) {
+  const r = g(m);
+  ok(`"${m}": opens ${fam}, with no delete`, r.offer && r.families.includes(fam) && !r.delFamilies.length, { offer: r.offer, families: r.families, delFamilies: r.delFamilies });
+}
+const FAMILY_SHUT = [
+  'how does procurement work?',
+  'what is on the procurement sheet for Northfield?',
+  'when is the rebar needed?',
+  'show me the materials list',
+  'who is the contact for Northwind Rebar?',
+  'how do I add a contact?',
+  'can I create a PO from procurement?',
+  'what deadlines are coming up?',
+  'which supplier contacts were deleted last week?',
+  'was the Dana Lee contact deleted?',
+  // Questions with other openers, and nouns that read like verbs (review G1-card-8).
+  'Do we have a lead time set for the rebar?',
+  'Any updates on the lead times for Riverside?',
+  'Is the rebar row on procurement ordered?',
+  'tell me the lead time for the rebar on procurement',
+  'What lead time did we set for the turf nails?',
+];
+for (const m of FAMILY_SHUT) {
+  const r = g(m);
+  ok(`"${m}": no tools`, !r.offer && !(r.families || []).length && !(r.delFamilies || []).length, { offer: r.offer, families: r.families });
+}
+ok('an older widget: none, even for a change', !g('add Dana Lee as a contact for Northwind Rebar', { renders: OLD }).offer);
+ok('"delete the Dana Lee contact": the contact delete opens', (() => {
+  const r = g('delete the Dana Lee contact'); return r.offer && r.delFamilies.includes('supplier-contact');
+})());
+ok('"remove the rebar row from procurement": the row delete opens', g('remove the rebar row from procurement').delFamilies.includes('procurement'));
+ok('"change the rebar row on procurement": no delete', !g('change the rebar row on procurement').delFamilies.length);
+ok('"how do I delete a contact?": nothing', !g('how do I delete a contact?').offer && !g('how do I delete a contact?').delFamilies.length);
+// A delete word opens the delete tool of the family whose record it deletes, never a field's clearing (review G1-card-7).
+for (const [m, fams, dels] of [
+  ['delete the Rebar #4 row from procurement and add Dana Lee as a contact for Northwind Rebar', ['procurement', 'supplier-contact'], ['procurement']],
+  ['remove the lead time from the Rebar #4 row on procurement', ['procurement'], []],
+  ['remove the phone number from the Dana Lee contact', ['supplier-contact'], []],
+  ['remove the contact from the Rebar #4 row on procurement', null, []],
+  ['delete Rebar #4 from the materials list', ['procurement'], ['procurement']],
+  ['remove Chris Park from the supplier contacts', ['supplier-contact'], ['supplier-contact']],
+  ['get rid of the Dana Lee contact', ['supplier-contact'], ['supplier-contact']],
+  ['delete the contact Dana Lee at Northwind Rebar', ['supplier-contact'], ['supplier-contact']],
+]) {
+  const r = g(m);
+  ok(`"${m}": delete tools for ${dels.join(', ') || 'no family'}`, r.offer && (!fams || fams.every(f => r.families.includes(f)))
+    && JSON.stringify(r.delFamilies) === JSON.stringify(dels), { families: r.families, delFamilies: r.delFamilies });
+}
+// A row's name is one name, quoted or not: a preposition in it never makes
+// the row a field's place, and an order's word in it is no order (P1, P2).
+for (const [m, dels, po, poDel] of [
+  ['delete the Order nets for the backstop row from procurement', ['procurement'], false, false],
+  ['delete the "Order nets for the backstop" row from procurement', ['procurement'], false, false],
+  ['remove the \u201cSend RFI 12 to the architect\u201d line from procurement', ['procurement'], false, false],
+  ['remove the Send RFI 12 to the architect line from procurement', ['procurement'], false, false],
+  ["delete the 'Submit pay app to owner' row from procurement", ['procurement'], false, false],
+  // A field stays a field, an order stays an order, another family's record stays its own.
+  ['remove the lead time for the Rebar #4 row on procurement', [], false, false],
+  ['delete the order for the Rebar #4 row on procurement', [], true, true],
+  ['delete the contact for the Rebar #4 row in procurement', [], false, false],
+  ['delete the Rebar #4 row from procurement and PO-0043', ['procurement'], true, true],
+  // A quoted order number is the order; a delete word inside a quoted title deletes nothing.
+  ['delete "PO-0043"', [], true, true],
+  ['"delete PO-0043"', [], true, true],
+  ['change the title of PO-0118 to "Delete me later"', [], true, false],
+]) {
+  const r = g(m);
+  ok(`"${m}": ${dels.join(', ') || 'no row'} delete, ${po ? (poDel ? 'the order tools with their delete' : 'the order tools, no delete') : 'no order tool'}`,
+    r.offer && JSON.stringify(r.delFamilies) === JSON.stringify(dels) && r.po === po && r.del === poDel, { po: r.po, del: r.del, families: r.families, delFamilies: r.delFamilies });
+}
+// …and such a name followed by the family's own words before its record
+// noun ("…backstop procurement row", "…mower supplier contact"): the name ends
+// before them, so the family asked for stays asked for (F1-P1).
+for (const [m, fam, tool] of [
+  ['delete the Nets for the backstop procurement row', 'procurement', 'propose_procurement_row_delete'],
+  ['now delete the Order nets for the backstop procurement row', 'procurement', 'propose_procurement_row_delete'],
+  ['delete the Order nets procurement row', 'procurement', 'propose_procurement_row_delete'],
+  ['delete the Parts for the mower supplier contact', 'supplier-contact', 'propose_supplier_contact_delete'],
+]) {
+  const r = g(m);
+  const tools = r.offer ? registry.toolsFor(authzOf({ turf: 'admin' }), { del: r.del, kinds: r.kinds, families: r.families, delFamilies: r.delFamilies, delKinds: r.delKinds, po: r.po })
+    .map(t => t.name) : [];
+  ok(`"${m}": the ${fam} delete, no other`, JSON.stringify(r.families) === JSON.stringify([fam]) && JSON.stringify(r.delFamilies) === JSON.stringify([fam]) && !r.po
+    && tools.includes(tool) && !tools.some(t => /_delete$/.test(t) && t !== tool), { families: r.families, delFamilies: r.delFamilies, po: r.po, tools });
+}
+ok('"Any chance you could add Dana Lee as a contact for Northwind Rebar?" is still a request', g('Any chance you could add Dana Lee as a contact for Northwind Rebar?').families.includes('supplier-contact'));
+ok('"Do you mind adding…" is still a request', g('Do you mind adding Dana Lee as a contact for Northwind Rebar?').families.includes('supplier-contact'));
+ok('"Is it possible to add…" is still a request', g('Is it possible to add a Rebar #5 row to procurement on Riverside?').families.includes('procurement'));
+ok('the plain PO tool steers rows of a Procurement sheet to "Create PO from selected"',
+  /propose_purchase_order_from_procurement/.test(registry.TOOLS.find(t => t.name === 'propose_purchase_order').description));
+ok('a family-only change opens no PO tool', (() => {
+  const r = g('add Dana Lee as a contact for Northwind Rebar'); return r.offer && r.po === false && Array.isArray(r.kinds) && !r.kinds.length;
+})());
+
+const admin = authzOf({ turf: 'admin', paving: 'admin' });
+const names = (authz, o) => registry.toolsFor(authz, o).map(t => t.name);
+const ROWT = registry.ROW_TOOLS.map(t => t.name);
+ok('no family matched: no row tool, even with delete', !names(admin, { del: true }).some(n => ROWT.includes(n)));
+ok('procurement matched: add and change only', (() => {
+  const n = names(admin, { families: ['procurement'], delFamilies: [], po: false });
+  return n.includes('propose_procurement_row') && n.includes('propose_procurement_row_change') && !n.includes('propose_procurement_row_delete')
+    && !n.some(x => /supplier_contact|from_procurement|^propose_purchase_order$/.test(x));
+})(), names(admin, { families: ['procurement'], delFamilies: [], po: false }));
+ok('  and the delete only with a delete word', names(admin, { families: ['procurement'], delFamilies: ['procurement'], po: false }).includes('propose_procurement_row_delete'));
+for (const [who, roles, want] of [
+  ['Turf level 1', { turf: 'level1' }, []],
+  ['Turf sales', { turf: 'sales' }, []],
+  ['a Paving admin', { paving: 'admin', kiewit: 'admin' }, []],
+  ['Turf level 2', { turf: 'level2' }, ['propose_supplier_contact']],
+  ['Turf level 3', { turf: 'level3' }, ['propose_supplier_contact', 'propose_supplier_contact_change', 'propose_supplier_contact_delete']],
+]) {
+  const n = names(authzOf(roles), { families: ['supplier-contact'], delFamilies: ['supplier-contact'], po: false }).filter(x => ROWT.includes(x));
+  ok(`${who}: supplier-contact tools ${want.join(', ') || 'none'}`, n.join() === want.join(), n);
+}
+ok('a paving admin is offered no Procurement tool', !names(authzOf({ paving: 'admin' }), { families: ['procurement', 'po-from-procurement'], delFamilies: ['procurement'] }).some(n => ROWT.includes(n)));
+
+section('The row kinds (G1): the PO tools exactly as before, for every PO phrase');
+// Taken from the code before G1 (scripts/test-mathis-actions.js run there with
+// the same phrases, logins and open questions): the purchase-order tool names
+// each gets. The legend's index per phrase, in PO_PHRASES order.
+const PO_PHRASES = ['make a PO to Acme Aggregates for 100 tons of #57 stone', 'create a purchase order for Northfield Park – Field 2',
+  'add a delivery to PO-0043: 40 tons on 12/21', 'mark PO-0043 approved', 'change the vendor on po 43 to Acme Aggregates',
+  'record the invoice for PO-0043', 'move PO-0043 to paving', 'set the status of the order for sand to closed', 'get rid of po 43',
+  'delete PO-0043', 'remove the 12/21 delivery from PO-0043', 'cancel PO-0043', 'please delete PO-0043', 'can you close PO-0043?',
+  'how do I delete a PO?', 'what is PO-0043?', 'show me the open POs', 'Northfield Park – Field 2', 'the first one',
+  'make PO-0120 from the rows on Riverside Complex', 'create a PO from the selected procurement rows on Riverside Complex',
+  'make a PO for the rebar on the procurement sheet', 'delete the rebar row from procurement and PO-0043',
+  'add Dana Lee as a contact for Acme Aggregates and make a PO to Acme for sand'];
+const PO_LEGEND = [
+  'propose_purchase_order,propose_purchase_order_from_daily,propose_purchase_order_change,propose_purchase_order_restore,propose_delivery_restore',
+  'propose_purchase_order,propose_purchase_order_from_daily,propose_purchase_order_change,propose_purchase_order_delete,propose_delivery_delete,propose_purchase_order_restore,propose_delivery_restore',
+  '',
+  'propose_purchase_order',
+  'propose_purchase_order_change,propose_purchase_order_delete',
+];
+const PO_AT_BASE = { none: '000000001110102222200010', create: '000000001110103333300010', cancel: '111111111111114444411111' };
+const PO_NEEDS = { none: null, create: { kind: 'po.create', card: { needs: { field: 'job' } } },
+  cancel: { kind: 'po.edit', card: { needs: { field: 'cancel', allowDelete: true } } } };
+const PO_LOGINS = { 'Turf admin': { turf: 'admin', paving: 'admin' }, 'Turf level 2': { turf: 'level2' },
+  'Turf level 3': { turf: 'level3', paving: 'level1' }, 'purchasing level 3': { purchase_orders: 'level3' } };
+const PO_NAMES = new Set(registry.TOOLS.map(t => t.name));
+for (const [need, open] of Object.entries(PO_NEEDS)) {
+  for (const [who, roles] of Object.entries(PO_LOGINS)) {
+    const authz = authzOf(roles);
+    const off = [];
+    PO_PHRASES.forEach((m, i) => {
+      const r = g(m, { needs: open });
+      const got = (r.offer ? registry.toolsFor(authz, { del: r.del, kinds: r.kinds, families: r.families, delFamilies: r.delFamilies, po: r.po }) : [])
+        .map(t => t.name).filter(n => PO_NAMES.has(n)).join(',');
+      if (got !== PO_LEGEND[Number(PO_AT_BASE[need][i])]) off.push({ m, got, was: PO_LEGEND[Number(PO_AT_BASE[need][i])] });
+    });
+    ok(`${who}, ${need === 'none' ? 'no open question' : `an open ${need} question`}: the PO tools of all ${PO_PHRASES.length} phrases as before`, !off.length, off);
+  }
+}
+
+section('The row kinds (G1): who may, at every level');
+const procK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/procurement.js'));
+const scK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/supplier-contacts.js'));
+const LEVELS = [
+  // who, roles, extra, procurement edit, raise a PO, its Undo, contact add, contact change/delete
+  ['admin', { turf: 'admin' }, null, true, true, true, true, true],
+  ['level 3', { turf: 'level3' }, null, true, true, true, true, true],
+  ['level 2', { turf: 'level2' }, null, true, true, false, true, false],
+  ['level 1', { turf: 'level1' }, null, false, false, false, false, false],
+  ['sales', { turf: 'sales' }, null, false, false, false, false, false],
+  ['no Turf', { paving: 'level3' }, null, false, false, false, false, false],
+  ['no Turf, users.role admin (levelFor would say admin)', { paving: 'admin' }, { role: 'admin' }, false, false, false, false, false],
+  ['platform admin', null, { isPlatformAdmin: true, role: 'admin' }, true, true, true, true, true],
+];
+for (const [who, roles, extra, edit, raise, raiseUndo, add, manage] of LEVELS) {
+  const a = authzOf(roles, extra);
+  const got = [procK.editPolicy(a, 'turf').ok, procK.fromProcurementPolicy(a, 'turf').ok, procK.fromProcurementUndoPolicy(a, 'turf').ok,
+    scK.createPolicy(a, 'turf').ok, scK.managePolicy(a, 'turf').ok];
+  ok(`Turf ${who}: Procurement ${edit}, raise a PO ${raise}, its Undo ${raiseUndo}, add a contact ${add}, change one ${manage}`,
+    JSON.stringify(got) === JSON.stringify([edit, raise, raiseUndo, add, manage]), got);
+}
+const pAdmin = authzOf({ turf: 'admin', paving: 'admin', kiewit: 'admin' });
+for (const d of ['paving', 'kiewit', 'mansio']) {
+  const r = procK.editPolicy(pAdmin, d);
+  ok(`an admin in ${d}: refused, Procurement is on the Turf page only`, !r.ok && /Turf job page only/.test(r.reason), r);
+  ok(`  and supplier contacts too`, !scK.createPolicy(pAdmin, d).ok && !scK.managePolicy(pAdmin, d).ok);
+}
+ok('policy.levelIn never reads a level where the login has no access', policy.levelIn(authzOf({ paving: 'admin' }, { role: 'admin' }), 'turf') === null
+  && policy.levelIn(authzOf({ turf: 'level2' }), 'turf') === 'level2');
+ok('the card tier of a row kind is the level in its division', rowKinds.tierFor('procurement.row.edit', authzOf({ turf: 'level1' }), 'turf') === 'level1'
+  && rowKinds.tierFor('procurement.row.edit', authzOf({ paving: 'admin' }, { role: 'admin' }), 'turf') === 'none'
+  && rowKinds.tierFor('procurement.row.edit', authzOf(null, { isPlatformAdmin: true }), 'turf') === 'platform');
+
+section('The row kinds (G1): "already on an order", the sheet\'s way (review G1-card-2, G1-card-6)');
+{
+  const lines = [{ id: 'b-curb', cost_code: '04-300', sub_code: '' }, { id: 'b-tile', cost_code: '06-100', sub_code: '30' }];
+  const po = (id, o) => Object.assign({ id, po_number: id.toUpperCase(), supplier: 'Valley Sand Co', project_id: 'nf1', cost_code: '', sub_code: '' }, o);
+  const curb = { id: 'r1', project_id: 'nf1', bid_item_id: 'b-curb', cost_code: '04-300', sub_code: '', vendor: 'Valley Sand Co', po_auto: true };
+  const o50 = po('po-0050', { cost_code: '04-300', sub_code: '' });
+  ok('a row tied to a bid line with a cost code and no sub code is on the order under that code', procK._test.onOrder(curb, [o50], { lines, rows: [curb] }).kind === 'auto');
+  ok('  matched with the sheet\'s code key (an en dash is a dash)', procK._test.onOrder(curb, [po('po-0051', { cost_code: '04\u2013300 ' })], { lines, rows: [curb] }).kind === 'auto');
+  const hand = { id: 'r2', project_id: 'nf1', bid_item_id: null, cost_code: '04-300', sub_code: '', vendor: '', po_auto: true };
+  ok('  a hand-added row with a cost code alone matches no order', procK._test.onOrder(hand, [o50], { lines, rows: [hand] }).kind === 'none');
+  const tile = { id: 'r3', project_id: 'nf1', bid_item_id: 'b-tile', cost_code: '06-100', sub_code: '25', vendor: '', po_auto: true };
+  ok('a row\'s codes are its bid line\'s now, not its stored copy', JSON.stringify(procK._test.liveCodes(tile, lines)) === JSON.stringify({ cost_code: '06-100', sub_code: '30', line: lines[1] })
+    && procK._test.onOrder(tile, [po('p30', { cost_code: '06-100', sub_code: '30' })], { lines, rows: [tile] }).kind === 'auto'
+    && procK._test.onOrder(tile, [po('p25', { cost_code: '06-100', sub_code: '25' })], { lines, rows: [tile] }).kind === 'none');
+  const moved = { id: 'r4', project_id: 'nf1', po_id: 'p-rv', po_auto: true };
+  ok('a row linked to an order now on another job is not on an order (the sheet shows it red)',
+    procK._test.onOrder(moved, [po('p-rv', { project_id: 'rv' })], { lines, rows: [moved] }).kind === 'moved');
+  // One order booking the job under two sub codes: a row of one code linking it leaves it matching the other code's rows.
+  const two = po('p-two', { cost_code: '05-100', sub_code: '10', splits: [{ id: 's1', project_id: 'nf1', cost_code: '05-100', sub_code: '20' }] });
+  const a = { id: 'ra', project_id: 'nf1', cost_code: '05-100', sub_code: '10', po_id: 'p-two', po_auto: true, vendor: '' };
+  const b2 = { id: 'rb', project_id: 'nf1', cost_code: '05-100', sub_code: '20', po_auto: true, vendor: '' };
+  const c2 = { id: 'rc', project_id: 'nf1', cost_code: '05-100', sub_code: '10', po_auto: true, vendor: '' };
+  ok('an order on several sub codes is each code\'s: linked under one, it still matches the other code\'s rows',
+    procK._test.onOrder(b2, [two], { lines: [], rows: [a, b2, c2] }).kind === 'auto' && procK._test.onOrder(c2, [two], { lines: [], rows: [a, b2, c2] }).kind === 'none');
+}
+
+section('The row kinds (G1): a contact saved again meanwhile (review G1-S1)');
+ok('a new contact that landed on one saved meanwhile has no Undo', scK._test.inverse('supplier-contacts.create', { request: { existed: false }, after: { existed: true } }) === null);
+ok('  nor does a deleted contact saved again that did', scK._test.inverse('supplier-contacts.restore', { request: { existed: false }, after: { existed: true } }) === null);
+ok('  a fill-in card that filled is undone by a change back, a new contact by a delete',
+  scK._test.inverse('supplier-contacts.create', { request: { existed: true, fills: ['phone'] }, after: { existed: true } }) === 'supplier-contacts.edit'
+  && scK._test.inverse('supplier-contacts.create', { request: { existed: false }, after: { existed: false } }) === 'supplier-contacts.delete');
+
+section('The row kinds (G1): what their cards may carry');
+const procCard = {
+  v: 1, id: 'b'.repeat(32), kind: 'procurement.row.edit', division: 'turf', status: 'proposed', title: 'Edit a Procurement row', record: 'Rebar #4',
+  blocks: [{ heading: 'Rebar #4', rows: [
+    { key: 'job', label: 'Job', after: 'Northfield Park – Field 1 (24-101)' },
+    { key: 'quantity', label: 'Quantity', after: '250 EA', before: '200 EA' },
+    { key: 'bid_unit_cost', label: 'Bid unit cost', after: '$31.25' },
+  ] }],
+  sections: [{ key: 'afterwards', heading: 'Afterwards', items: ['Undo for 24 hours'] }, { key: 'bid_budget', heading: 'Budget', items: ['$28,125.00'] }],
+  warnings: [], notes: [],
+};
+const asT1 = preview.filterCard(procCard, authzOf({ turf: 'level1' }));
+const asT2 = preview.filterCard(procCard, authzOf({ turf: 'level2' }));
+const asTA = preview.filterCard(procCard, authzOf({ turf: 'admin' }));
+const asTS = preview.filterCard(procCard, authzOf({ turf: 'sales' }));
+const asPA = preview.filterCard(procCard, authzOf({ paving: 'admin' }, { role: 'admin' }));
+ok('Turf level 1 and level 2 see what an admin sees', JSON.stringify(asT1) === JSON.stringify(asTA) && JSON.stringify(asT2) === JSON.stringify(asTA)
+  && /250 EA/.test(JSON.stringify(asT2)), asT2);
+ok('  and no tier sees a row or section off the list (bid money)', [asT1, asT2, asTA, asTS, asPA].every(c => !/31\.25|28,125|Budget|Bid unit cost/.test(JSON.stringify(c))));
+ok('a sales login or a login without Turf sees none of it', [asTS, asPA].every(c => !c.blocks.length && !c.sections.length), [asTS.blocks, asPA.blocks]);
+{
+  // Review G1-S2: nor its title, summary, record, typed name, notes, question or result.
+  const full = Object.assign({}, procCard, { title: 'Delete a Procurement row · Northfield Park – Field 1 (24-101)', summary: 'Northfield Park – Field 1 (24-101) · Rebar #4',
+    request: 'delete the Rebar #4 row', danger: true, confirm: { label: 'Delete', typed: 'Rebar #4', prompt: 'Type Rebar #4 to delete' },
+    notes: ['Rebar #4 goes'], warnings: ['Rebar #4'], status: 'done',
+    result: { ok: true, message: 'Deleted Rebar #4 from the sheet.', lines: ['Rebar #4'], undo: { offered: true, note: 'while no one changes Rebar #4' },
+      touched: { kind: 'procurement', divisions: ['turf'], ids: ['pi-1'] } } });
+  const needsCard = Object.assign({}, procCard, { status: 'needs', needs: { question: 'Which row: Rebar #4 · Northwind Rebar?', field: 'row',
+    choices: [{ label: 'Rebar #4 · Northwind Rebar', value: 'Rebar #4 · Northwind Rebar' }] } });
+  const contactCard = { v: 1, id: 'c'.repeat(32), kind: 'supplier-contacts.create', division: 'turf', status: 'proposed', title: 'Add a supplier contact · Northwind Rebar',
+    record: 'Dana Lee', summary: 'Northwind Rebar · Dana Lee · dana@northwind.example', blocks: [], sections: [], notes: [], warnings: [] };
+  for (const [who, a] of [['Turf sales', authzOf({ turf: 'sales' })], ['a login without Turf', authzOf({ paving: 'admin' }, { role: 'admin' })]]) {
+    const seen = [full, needsCard, contactCard].map(c => preview.filterCard(c, a));
+    ok(`${who}: no material, vendor or contact text anywhere on the card`, seen.every(c => !/Rebar|Northwind|Dana|dana@/.test(JSON.stringify(c))), seen);
+    ok('  only its state, kind and division, a generic title and result', seen[0].status === 'done' && seen[0].kind === 'procurement.row.edit'
+      && /^A change card you made in Turf Management$/.test(seen[0].title) && seen[0].result.message === 'Done.' && !seen[0].result.undo.offered
+      && !seen[0].confirm.typed && !seen[1].needs.choices.length, seen[0]);
+  }
+  ok('a level 1 reader still sees the whole card', /Rebar #4/.test(JSON.stringify(preview.filterCard(full, authzOf({ turf: 'level1' })))));
+  // P4: the text to type set apart from the words around it, on the card
+  // every console and panel draws; the stored card and the match unchanged.
+  const seenFull = preview.filterCard(full, authzOf({ turf: 'level1' }));
+  ok('the card shows the text to type set apart: Type \u201cRebar #4\u201d to delete', seenFull.confirm.prompt === 'Type \u201cRebar #4\u201d to delete'
+    && seenFull.confirm.typed === 'Rebar #4' && full.confirm.prompt === 'Type Rebar #4 to delete'
+    && preview.filterCard(seenFull, authzOf({ turf: 'level1' })).confirm.prompt === seenFull.confirm.prompt, seenFull.confirm);
+  // …which every typed confirm's prompt allows: it starts with the text to type.
+  const fs = require('fs');
+  const dir = path.join(ROOT, 'api/lib/mathis-actions');
+  const srcs = ['preview.js', 'files.js'].map(f => path.join(dir, f)).concat(fs.readdirSync(path.join(dir, 'kinds')).filter(f => /\.js$/.test(f)).map(f => path.join(dir, 'kinds', f)));
+  const bad = [];
+  let n = 0;
+  for (const f of srcs) {
+    const src = fs.readFileSync(f, 'utf8');
+    for (const m of src.matchAll(/confirm = \{ label: '[^']+', typed(?:: (\w+))?, prompt: `([^`]*)`/g)) {
+      n++;
+      if (!m[2].startsWith(`Type \${${m[1] || 'typed'}} `)) bad.push(`${path.basename(f)}: ${m[0]}`);
+    }
+  }
+  ok(`every typed confirm's prompt starts with its text to type (${n} prompts)`, n > 0 && !bad.length, bad);
+  ok('a "Create PO from selected" card is hidden from sales too (no Procurement)', preview.cardHidden({ kind: 'po.create.from-procurement', division: 'turf' }, authzOf({ turf: 'sales' }))
+    && !preview.cardHidden({ kind: 'po.create.from-procurement', division: 'turf' }, authzOf({ turf: 'level1' })));
+  ok('  and a purchase-order card is filtered as before (never hidden)', !preview.cardHidden({ kind: 'po.create', division: 'turf' }, authzOf({ turf: 'sales' })));
+}
+ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify(preview.touchedOut({ kind: 'procurement', divisions: ['turf'], ids: ['pi-1'] }))
+  === JSON.stringify({ kind: 'procurement', divisions: ['turf'], ids: ['pi-1'] })
+  && preview.touchedOut({ kind: 'supplier-contact', divisions: ['turf'], ids: ['sc1'] }).kind === 'supplier-contact'
+  && preview.touchedOut({ kind: 'po', divisions: ['turf'], ids: ['o1'] }).kind === 'po'
+  && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
+ok('every row kind\'s records kind is one the job pages listen for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po'].includes(K.records)));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

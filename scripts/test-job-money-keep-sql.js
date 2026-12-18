@@ -721,11 +721,12 @@ async function testMathis() {
   // bid line or cost rows. A kind that ever does must go through
   // api/bid-items.js or api/data/[key].js, so the money rule holds for it.
   const handlers = Object.keys(invoke.HANDLERS).sort();
-  assert('the handlers Mathis runs are the purchase orders\', the catalogue\'s and the documents\' alone',
-    JSON.stringify(handlers) === JSON.stringify(['document-upload-url', 'documents', 'po-catalog', 'purchase-orders']), JSON.stringify(handlers));
-  const kinds = [...registry.KINDS, ...registry.FILE_KINDS];
-  assert('every Mathis action kind is a purchase order or a document one', kinds.length > 0 && kinds.every(k => /^(po|docs)\./.test(k)), JSON.stringify(kinds));
-  const src = ['api/lib/mathis-actions', 'api/ai'].flatMap(d => fs.readdirSync(path.join(ROOT, d)).filter(f => f.endsWith('.js')).map(f => path.join(ROOT, d, f)));
+  assert('the handlers Mathis runs are the purchase orders\', the catalogue\'s, the documents\', Procurement\'s and the supplier contacts\' alone',
+    JSON.stringify(handlers) === JSON.stringify(['document-upload-url', 'documents', 'po-catalog', 'procurement', 'purchase-orders', 'supplier-contacts']), JSON.stringify(handlers));
+  const kinds = [...registry.KINDS, ...registry.FILE_KINDS, ...(registry.ROW_KINDS || [])];
+  assert('every Mathis action kind is a purchase order, document, Procurement row or supplier contact one',
+    kinds.length > 0 && kinds.every(k => /^(po|docs|procurement|supplier-contacts)\./.test(k)), JSON.stringify(kinds));
+  const src = ['api/lib/mathis-actions', 'api/lib/mathis-actions/kinds', 'api/ai'].flatMap(d => fs.readdirSync(path.join(ROOT, d)).filter(f => f.endsWith('.js')).map(f => path.join(ROOT, d, f)));
   // Its code, that is: a comment may name the flag (invoke.js says why it is
   // never sent), so comments are taken out first, as test-job-page-tabs-sync does.
   const strip = text => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');

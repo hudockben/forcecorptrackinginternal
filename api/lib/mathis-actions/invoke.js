@@ -34,6 +34,11 @@ const HANDLERS = {
   // division role, the purchasing carve-out and the folder rules all apply.
   documents:             () => require('../../documents'),
   'document-upload-url': () => require('../../document-upload-url'),
+  // Turf Procurement and its supplier contacts (PR 3): the sheet's own row
+  // POST, PATCH, DELETE and restore (action=send), and the contact picker's
+  // remember, the Suppliers tab's edit and delete.
+  procurement:           () => require('../../procurement'),
+  'supplier-contacts':   () => require('../../supplier-contacts'),
 };
 
 function fakeRes() {

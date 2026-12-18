@@ -41,8 +41,12 @@ function assert(label, cond, detail) {
 console.log('\n[tracker.html — wiring]');
 {
   const scripts = [...SRC.matchAll(/<script src="([^"]+)"([^>]*)><\/script>/g)].map(m => ({ src: m[1], attrs: m[2] }));
-  const at = scripts.findIndex(s => s.src === 'procurement.js');
+  const at = scripts.findIndex(s => s.src.split('?')[0] === 'procurement.js');
   assert('procurement.js is loaded, deferred', at >= 0 && /\bdefer\b/.test(scripts[at].attrs));
+  // Pinned past the copy before contactsChanged (PR 3, G1): a browser still
+  // holding that copy fetches this one, so 'supplier-contact' in
+  // FCT_RECORDS_LISTENS always has its hook.
+  assert('  pinned at procurement.js?v=2', at >= 0 && scripts[at].src === 'procurement.js?v=2', at >= 0 && scripts[at].src);
   assert('  next to documents.js, the module it is modelled on',
     at > 0 && scripts[at - 1].src === 'documents.js', scripts.map(s => s.src).join(', '));
 

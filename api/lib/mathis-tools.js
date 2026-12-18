@@ -109,8 +109,9 @@ const RENDER_FOR_TOOL = {
   // A job file's text comes back as a 'library' read digest (mathis-vault.js),
   // drawn by the same renderer as a library document's.
   [vault.TOOL_NAME]: 'library',
-  // Every change-card tool.
+  // Every change-card tool: the purchase-order ones, and the row kinds' (PR 3).
   ...Object.fromEntries(require('./mathis-actions/registry').TOOLS.map(t => [t.name, 'action'])),
+  ...Object.fromEntries(require('./mathis-actions/registry').ROW_TOOLS.map(t => [t.name, 'action'])),
   // The filing tools (PR 1F) draw a file card: only a console that claims
   // 'files' can show its file rows, "Not included" and the audience tick box.
   ...Object.fromEntries(require('./mathis-actions/registry').FILE_TOOLS.map(t => [t.name, 'files'])),

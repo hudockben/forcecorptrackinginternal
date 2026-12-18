@@ -18,7 +18,10 @@
  * Delete tools also need a delete word (delete, remove, void, erase, get rid
  * of). "Cancel" alone opens the change tool, whose resolver asks "Delete it,
  * or mark it Closed?" and records that question as a needs row that may open
- * the delete tool on the answer.
+ * the delete tool on the answer. A row family's delete tool needs a delete
+ * word whose object is that family's record ("delete the Rebar #4 row",
+ * "remove Chris Park from Copperline's contacts"), never one of its fields
+ * ("remove the lead time from the Rebar #4 row") or another family's record.
  *
  * An open needs row (server-written, same user, same thread, unexpired) opens
  * that kind's tools on the next turn whatever the answer says ("the
@@ -42,12 +45,112 @@ const NOT_OURS_RE = /\bchange[\s-]+orders?\b/gi;
 // ("who", "which", "did", "show", "how many"...). A request phrased as a
 // question to Mathis ("can you", "could you", "would you", "please") is not
 // one of these and still counts.
-const HELP_RE = /^\s*(?:how\s+do|how\s+can|how\s+to|how\s+does|how\s+many|how\s+much|where\s+do|where\s+can|where\s+is|what\s+is|what's|whats|what\s+are|why|can\s+i|could\s+i|should\s+i|is\s+there|are\s+there|who|who's|whose|which|when|did|does|was|were|has|have|had|show|list)\b/i;
+// "Do we have…", "Any updates on…", "Is the…", "Tell me…" and "What…" are
+// questions too ("Any chance you could…", "Do you mind…" and "Is it possible
+// to…" are requests).
+const HELP_RE = /^\s*(?:how\s+do|how\s+can|how\s+to|how\s+does|how\s+many|how\s+much|where\s+do|where\s+can|where\s+is|what|what's|whats|why|can\s+i|could\s+i|should\s+i|is\s+there|are\s+there|is\s+(?:the|this|that|there)|do\s+(?:we|i|they)|do\s+you\s+(?:have|know|see)|any(?!\s+chance\b)|tell\s+me|who|who's|whose|which|when|did|does|was|were|has|have|had|show|list)\b/i;
+// "set", "update(s)" and "record(s)" right after a determiner are nouns ("a
+// set of", "any updates on", "the records for"), not a change asked for.
+const NOUN_USE_RE = /\b(the|a|an|any|some|no|this|that|these|those|my|our|your|their|its|each|every|new|latest|last|recent)\s+(?:sets?|updates?|records?)\b/gi;
 const DELETE_RE = /\b(?:deletes?|deleting|removes?|removing|void(?:s|ing)?|erases?|erasing)\b|\bget\s+rid\s+of\b/i;
 const CANCEL_RE = /\bcancel(?:s|l?ing)?\b/i;
 const CLOSE_RE = /\b(?:close[sd]?|closing)\b/i;
 
-const DELETE_KINDS = ['po.delete', 'po.delivery.delete'];
+const PO_DELETE_KINDS = ['po.delete', 'po.delivery.delete'];
+
+// ── Row families (PR 3) ──────────────────────────────────────────────────────
+// NOUN_RE stays the purchase-order family's. Each row family has its own
+// nouns: a change verb and a family's noun, typed now and not as a help
+// question, offers that family's tools (registry.rowToolsFor), and its delete
+// tools only with a delete word. Nothing else about the turn opens a family.
+const FAMILY_NOUNS = {
+  // Turf Procurement: the sheet and its columns.
+  procurement: /\bprocurement\b|\bmaterials?\s+list\b|\bsca\b|\bsub-?contractor\s+agreements?\b|\bquote\s*(?:#|no\b\.?|numbers?\b)|\blead[\s-]+times?\b|\bdates?\s+(?:needed|ordered|delivered)\b/i,
+  // Turf supplier contacts: "the Dana Lee contact", "as a contact for", "Northwind's contacts".
+  'supplier-contact': /\b(?:supplier|vendor)(?:'s|s'|s)?\s+contacts?\b|\bcontacts?\s+(?:for|at|from|with|of)\s+\S|\bas\s+(?:a|the|their|our|an?\s+new)\s+contact\b|\b(?:the|this|that|a|new)\s+(?:[\w.@'-]+\s+){0,4}contact\b/i,
+  // "Create PO from selected": an order raised for Procurement rows.
+  'po-from-procurement': /\b(?:create|creating|raise|raising|make|making)\s+(?:a\s+|an\s+|one\s+)?(?:new\s+)?(?:p\.?o\.?|purchase\s+order)\s+(?:for|from)\s+(?:the\s+)?(?:selected|these|those|procurement)\b/i,
+};
+// …and any message that asks for an order to be raised (a create verb and a
+// PO noun) and names Procurement or rows: "make a PO for the Rebar #4 row on
+// the procurement sheet", "raise one PO for the rebar rows". The plain
+// purchase-order tools are offered beside it, as before.
+const PO_CREATE_RE = /\b(?:create|creates|creating|raise|raises|raising|make|makes|making)\b/i;
+const PO_WORD_RE = /\bp\.?o\.?s?\b|\bpurchase[\s-]+orders?\b/i;
+const ROWS_WORD_RE = /\bprocurement\b|\brows?\b|\blines?\b/i;
+function familyNamed(f, g) {
+  if (FAMILY_NOUNS[f].test(g)) return true;
+  return f === 'po-from-procurement' && PO_CREATE_RE.test(g) && PO_WORD_RE.test(g) && ROWS_WORD_RE.test(g);
+}
+
+// What a delete word is about, per row family. The delete word's object runs
+// to the first preposition of its clause; its last word is the head noun.
+const RECORD_NOUNS = {
+  procurement: new Set(['row', 'rows', 'line', 'lines', 'item', 'items', 'material', 'materials', 'entry', 'entries']),
+  'supplier-contact': new Set(['contact', 'contacts']),
+};
+// "…from Copperline Supply's contacts", "…from procurement": a list the record is taken off.
+const CONTAINER_RE = {
+  procurement: /\bprocurement\b|\bmaterials?\s+list\b|\bsheet\b/,
+  'supplier-contact': /\bcontacts?\b/,
+};
+// One record named after the preposition ("from the Rebar #4 row", "from the
+// Dana Lee contact"): what is removed is a field of it, not the record.
+const ONE_RECORD = new Set(['row', 'line', 'item', 'entry', 'contact', 'material']);
+// A field's name as the head of the object: "the lead time", "the phone number".
+const FIELD_WORDS = new Set(['time', 'times', 'date', 'dates', 'number', 'numbers', 'no', '#', 'quote', 'quotes', 'status', 'quantity',
+  'quantities', 'qty', 'unit', 'units', 'vendor', 'vendors', 'supplier', 'suppliers', 'email', 'emails', 'e-mail', 'phone', 'phones',
+  'name', 'names', 'code', 'codes', 'link', 'sca', 'agreement', 'cell', 'cells', 'field', 'fields', 'value', 'values', 'po', 'address',
+  'note', 'notes', 'days']);
+const PREPS = new Set(['from', 'on', 'in', 'at', 'of', 'for', 'off', 'to', 'under', 'with', 'about', 'by']);
+const DELETE_WORD = /^(?:deletes?|deleting|removes?|removing|void(?:s|ing)?|erases?|erasing)$/;
+const CLAUSE_SPLIT = /[,;:!?]|\.(?=\s|$)|\s(?:and|then|also|but|plus)\s/i;
+
+function clauseWords(c) {
+  return c.toLowerCase().replace(/[\u2018\u2019]/g, "'").split(/\s+/)
+    .map(w => w.replace(/^[^a-z0-9#@]+|[^a-z0-9#@]+$/g, '').replace(/'s$/, '')).filter(Boolean);
+}
+
+/** The row families a delete word in the typed text is about (see RECORD_NOUNS). */
+function deleteFamilies(text, families) {
+  const out = new Set();
+  if (!families.length) return [];
+  for (const clause of text.split(CLAUSE_SPLIT)) {
+    const w = clauseWords(clause || '');
+    for (let i = 0; i < w.length; i++) {
+      let start = -1;
+      if (DELETE_WORD.test(w[i])) start = i + 1;
+      else if (w[i] === 'get' && w[i + 1] === 'rid' && w[i + 2] === 'of') start = i + 3;
+      if (start < 0) continue;
+      let p = start;
+      while (p < w.length && !PREPS.has(w[p])) p++;
+      const obj = w.slice(start, p);
+      if (!obj.length) continue;
+      let q = p + 1;
+      while (q < w.length && !PREPS.has(w[q])) q++;
+      const container = w.slice(p + 1, q);
+      const containerHead = container[container.length - 1] || '';
+      // "remove the contact from the Rebar #4 row": a field of that row.
+      if (ONE_RECORD.has(containerHead)) continue;
+      const head = obj[obj.length - 1];
+      const rest = w.slice(p).join(' ');
+      for (const f of families) {
+        const nouns = RECORD_NOUNS[f];
+        if (!nouns) continue;
+        if (nouns.has(head)) { out.add(f); continue; }
+        if (FIELD_WORDS.has(head)) continue;
+        if (obj.some(x => nouns.has(x)) || (CONTAINER_RE[f] && CONTAINER_RE[f].test(rest))) out.add(f);
+      }
+    }
+  }
+  return families.filter(f => out.has(f));
+}
+const FAMILY_KINDS = {
+  procurement: ['procurement.delete'],
+  'supplier-contact': ['supplier-contacts.delete'],
+  'po-from-procurement': ['po.from-procurement.undo'],
+};
+const DELETE_KINDS = PO_DELETE_KINDS.concat(...Object.values(FAMILY_KINDS));
 
 // ── The filing gate (PR 1F) ──────────────────────────────────────────────────
 // Deterministic, like the change gate: only the typed words and the number of
@@ -119,22 +222,185 @@ function textOf(message) {
 
 /** The text the verb and noun tests read: without the phrases that name other records. */
 function gateText(message) {
-  return textOf(message).replace(NOT_OURS_RE, ' ');
+  return textOf(message).replace(NOT_OURS_RE, ' ').replace(NOUN_USE_RE, '$1 _');
 }
 
-/** What the typed words alone say. */
+// ── A record's name, read as one ─────────────────────────────────────────────
+// A name typed in quotes ("delete the "Order nets for the backstop"
+// deadline") is one word to the gate: none of its words is a verb, a record
+// noun or a preposition of the request. A quoted order number stays itself,
+// and a quoted file name keeps its type (a file is named by it). A message
+// that is one quotation is the message, not a name in it.
+const QUOTED_RE = /"([^"\n]{1,160})"|\u201c([^\u201d\n]{1,160})\u201d|\u2018([^\u2019\n]{1,160})\u2019(?=\s|[.,;:!?]|$)|(?<=^|\s)'([^'\n]{1,160})'(?=\s|[.,;:!?]|$)/g;
+const QUOTED_WORD = 'quotedname';
+const QUOTED_FILE_RE = /\.(pdf|docx?|xlsx?|csv|pptx?|png|jpe?g|heic|gif|tiff?|txt|dwg|zip)$/i;
+function unquoted(t) {
+  let n = 0;
+  const out = t.replace(QUOTED_RE, (m, a, b, c, d) => {
+    const name = (a || b || c || d || '').trim();
+    if (!name) return m;
+    n++;
+    if (/^p\.?\s?o\.?[\s#-]*\d+$/i.test(name)) return name;
+    const ext = QUOTED_FILE_RE.exec(name);
+    return ext ? `${QUOTED_WORD}.${ext[1].toLowerCase()}` : QUOTED_WORD;
+  });
+  if (!n || !out.replace(/\bquotedname(?:\.\w+)?\b/g, '').replace(/[\s.,;:!?]+/g, '')) return t;
+  return out;
+}
+
+// …and unquoted, a record named with a preposition inside its name ("delete
+// the Shop drawings to the architect deadline", "remove the Order nets for
+// the backstop row"): the delete word's object reads on through the name's
+// own prepositions (to, for, with...) to a record noun of a family the
+// message names, and the name is then one word, as if quoted. Never through
+// one that takes a part off or out of a record (from, off, out, of), never
+// when the object's head is a field ("the date on the submittals deadline")
+// or an order's word ("the order for the rebar row"); and for a record that
+// holds others never through "on", "in" or "at" ("the supervisor on my
+// timesheet"), nor from another family's record ("the contact for the rebar
+// row"). A deadline holds nothing, so only a field stops it. An order's word
+// in such a record's name ("delete the PO-0043 receipt file") is part of the
+// name, not an order.
+// The clause split, keeping the separators (joinNames puts the message back together).
+const CLAUSE_SPLIT_KEEP = new RegExp(`(${CLAUSE_SPLIT.source})`, 'i');
+const NAME_PREPS = new Set(['to', 'for', 'with', 'about', 'by', 'between', 'into', 'under']);
+const PLACE_PREPS = new Set(['on', 'in', 'at']);
+const HOLDS_NOTHING = new Set(['deadline']);
+const NAME_DETS = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'their', 'his', 'her']);
+const ORDER_HEAD = /^(?:p\.?o\.?s?|orders?|purchase|deliver(?:y|ies)|invoices?|tickets?|po[#-]?\d+)$/;
+const nameFieldHead = (f, x) => FIELD_WORDS.has(x);
+function deleteStart(w, i) {
+  if (DELETE_WORD.test(w[i])) return i + 1;
+  if (w[i] === 'get' && w[i + 1] === 'rid' && w[i + 2] === 'of') return i + 3;
+  return -1;
+}
+/** One clause's delete objects' names: [first, last] word spans to read as one word. */
+function nameSpans(w, fams) {
+  const famOf = x => fams.filter(f => RECORD_NOUNS[f].has(x));
+  const anyRecord = x => Object.values(RECORD_NOUNS).some(n => n.has(x));
+  const spans = [];
+  for (let i = 0; i < w.length; i++) {
+    const start = deleteStart(w, i);
+    if (start < 0) continue;
+    let p = start;
+    while (p < w.length && !PREPS.has(w[p])) p++;
+    if (p === start) continue;
+    const head = w[p - 1];
+    let s = start;
+    while (s < p - 1 && NAME_DETS.has(w[s])) s++;
+    if (famOf(head).length && p - 1 > s && w.slice(s, p - 1).some(x => NOUN_RE.test(x))) {
+      const e = nameEnd(w, s, p - 2, famOf(head));
+      if (e >= s) spans.push([s, e]);
+      continue;
+    }
+    if (ORDER_HEAD.test(head)) continue;
+    let q0 = p;
+    let place = false;
+    for (let hops = 0; hops < 3 && q0 < w.length && (NAME_PREPS.has(w[q0]) || PLACE_PREPS.has(w[q0])); hops++) {
+      place = place || PLACE_PREPS.has(w[q0]);
+      let q = q0 + 1;
+      while (q < w.length && !PREPS.has(w[q])) q++;
+      if (q === q0 + 1) break;
+      const ok = famOf(w[q - 1]).filter(f => (HOLDS_NOTHING.has(f) || (!place && !anyRecord(head))) && !nameFieldHead(f, head));
+      if (ok.length) {
+        const e = nameEnd(w, s, q - 2, ok);
+        if (e >= s) spans.push([s, e]);
+        break;
+      }
+      q0 = q;
+    }
+  }
+  return spans;
+}
+// The words in front of a record noun that name its family ("procurement
+// row", "fuel entry", "quarry sale draft", "safety document", "supplier
+// contact"): at most this many, never a determiner.
+const NAME_FAMILY_WORDS = 3;
+/**
+ * Where a name that runs to a family's record noun (at e + 1) ends: before
+ * the words that name the family ("delete the Nets for the backstop
+ * procurement row" names "Nets for the backstop"), so that reading the name
+ * as one word never takes away the family the message asked for. A record
+ * noun that names its family alone ("deadline", "file") ends nothing early.
+ */
+function nameEnd(w, s, e, fams) {
+  const h = e + 1;
+  const lo = Math.max(s + 1, h - NAME_FAMILY_WORDS);
+  let end = e;
+  for (const f of fams) {
+    const re = FAMILY_NOUNS[f];
+    if (!re || re.test(w[h])) continue;
+    const names = k => !NAME_DETS.has(w[k]) && re.test(w.slice(k, h + 1).join(' '));
+    let k = h - 1;
+    while (k >= lo && !names(k)) k--;
+    if (k < lo) continue;
+    // …and the rest of the family's own words ("quarry" in "quarry sale draft").
+    while (k - 1 >= lo && !NAME_DETS.has(w[k - 1]) && re instanceof RegExp && (re.exec(w.slice(k - 1, h + 1).join(' ')) || {}).index === 0) k--;
+    end = Math.min(end, k - 1);
+  }
+  return end;
+}
+/** The typed text with each delete object's name (see nameSpans) one word. */
+function joinNames(t, families) {
+  const fams = (families || []).filter(f => RECORD_NOUNS[f]);
+  if (!fams.length) return t;
+  const pieces = String(t).split(CLAUSE_SPLIT_KEEP);
+  let changed = false;
+  for (let ci = 0; ci < pieces.length; ci += 2) {
+    const toks = String(pieces[ci] || '').split(/(\s+)/);
+    const w = [];
+    const at = [];
+    toks.forEach((tk, k) => {
+      if (k % 2) return;
+      const cw = clauseWords(tk);
+      if (cw.length) { w.push(cw[0]); at.push(k); }
+    });
+    let last = -1;
+    for (const [a, b] of nameSpans(w, fams)) {
+      if (a <= last || b < a) continue;
+      toks[at[a]] = `name_${w.slice(a, b + 1).join('_').replace(/[^a-z0-9_]+/g, '_')}`;
+      for (let k = at[a] + 1; k <= at[b]; k++) toks[k] = '';
+      last = b;
+      changed = true;
+    }
+    pieces[ci] = toks.join('');
+  }
+  return changed ? pieces.join('') : t;
+}
+
+/**
+ * What the typed words alone say, a record's name read as one word (see
+ * joinNames).
+ */
 function readIntent(message) {
+  const t = unquoted(textOf(message));
+  const first = readTyped(t);
+  const joined = first.families.length ? joinNames(t, first.families) : t;
+  return joined === t ? first : readTyped(joined);
+}
+function readTyped(message) {
   const t = textOf(message);
   const g = gateText(message);
   const help = HELP_RE.test(t);
   const verb = VERB_RE.test(g) || DELETE_RE.test(g);
   const noun = NOUN_RE.test(g);
-  const change = Boolean(t) && verb && noun && !help;
-  const del = change && DELETE_RE.test(t);
+  // The purchase-order family, exactly as before the row families.
+  const poChange = Boolean(t) && verb && noun && !help;
+  const del = poChange && DELETE_RE.test(t);
   // "cancel PO-0043" with no delete or close word: a change tool is offered,
   // and its resolver asks which of the two was meant.
-  const cancelOnly = change && CANCEL_RE.test(t) && !DELETE_RE.test(t) && !CLOSE_RE.test(t);
-  return { change, del, cancelOnly, help };
+  const cancelOnly = poChange && CANCEL_RE.test(t) && !DELETE_RE.test(t) && !CLOSE_RE.test(t);
+  // The row families whose nouns were typed with a change verb, not as a question.
+  const families = Boolean(t) && verb && !help ? Object.keys(FAMILY_NOUNS).filter(f => familyNamed(f, g)) : [];
+  // A family's delete tool only for a delete of that family's record.
+  const delFamilies = DELETE_RE.test(t) ? deleteFamilies(g, families) : [];
+  return { change: poChange || families.length > 0, poChange, del, cancelOnly, help, families, delFamilies };
+}
+
+/** Is this an open question about a purchase-order kind (not a row family's)? */
+function isPOKind(kind) {
+  return typeof kind === 'string' && /^po\./.test(kind) && !Object.values(FAMILY_KINDS).some(l => l.includes(kind))
+    && !['po.create.from-procurement'].includes(kind);
 }
 
 /**
@@ -164,7 +430,7 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount }) {
 }
 
 function gatePO({ message, renders, threadOwned, shared, needs }) {
-  const none = { offer: false, del: false, kinds: null, intent: readIntent(message) };
+  const none = { offer: false, del: false, kinds: null, families: [], delFamilies: [], po: false, intent: readIntent(message) };
   if (!Array.isArray(renders) || !renders.includes('action')) return none;
   if (!threadOwned || shared) return none;
   const open = needs && typeof needs === 'object' && needs.kind && !FILE_KINDS.includes(needs.kind) ? needs : null;
@@ -172,15 +438,21 @@ function gatePO({ message, renders, threadOwned, shared, needs }) {
   // order's title, a person's name), sent as if typed: it answers the open
   // question and is never read for change or delete words of its own.
   const answer = Boolean(open && isChoiceAnswer(message, open));
-  const intent = answer ? Object.assign({}, none.intent, { change: false, del: false, cancelOnly: false, choice: true }) : none.intent;
-  if (intent.change) {
-    return { offer: true, del: intent.del || Boolean(open && openAllowsDelete(open)), kinds: null, intent };
+  const intent = answer
+    ? Object.assign({}, none.intent, { change: false, poChange: false, del: false, cancelOnly: false, choice: true, families: [], delFamilies: [] })
+    : none.intent;
+  const fam = { families: intent.families || [], delFamilies: intent.delFamilies || [] };
+  if (intent.poChange) {
+    return Object.assign({ offer: true, del: intent.del || Boolean(open && openAllowsDelete(open)), kinds: null, po: true, intent }, fam);
   }
   if (open) {
     const kinds = [open.kind];
-    if (openAllowsDelete(open) && !DELETE_KINDS.includes(open.kind)) kinds.push('po.delete');
-    return { offer: true, del: openAllowsDelete(open), kinds, intent };
+    const po = isPOKind(open.kind);
+    if (po && openAllowsDelete(open) && !DELETE_KINDS.includes(open.kind)) kinds.push('po.delete');
+    return Object.assign({ offer: true, del: openAllowsDelete(open), kinds, po, intent }, fam);
   }
+  // A row family's words alone: its tools, and no purchase-order tool.
+  if (intent.change) return Object.assign({ offer: true, del: false, kinds: [], po: false, intent }, fam);
   return Object.assign({}, none, { intent });
 }
 
@@ -205,4 +477,4 @@ function openAllowsDelete(open) {
   return Boolean(n && n.allowDelete === true);
 }
 
-module.exports = { CHANGE_VERBS, DELETE_KINDS, FILE_KINDS, readIntent, readFiling, gate, openAllowsDelete, isChoiceAnswer };
+module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind };

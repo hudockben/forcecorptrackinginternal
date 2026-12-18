@@ -1238,12 +1238,33 @@ module.exports = async (req, res) => {
     const ids = single ? readRowIds([q.id], 'id') : readRowIds(Array.isArray(q.ids) ? q.ids.join(',') : q.ids, 'ids');
     if (ids.error) return fail(res, 400, ids.code || 'invalid', ids.error);
     if (!ids.value.length) return fail(res, 400, 'id_required', 'Say which rows to delete.');
+    // ?expect_version=N (one row only): delete it only while it is still at
+    // the version the caller read, in the same statement. Mathis's confirm
+    // sends it (api/lib/mathis-actions/kinds/procurement.js); no page does.
+    let ev = null;
+    if (q.expect_version !== undefined && q.expect_version !== '') {
+      if (!single) return fail(res, 400, 'invalid', 'expect_version goes with one id', { field: 'expect_version' });
+      if (!/^\d{1,9}$/.test(String(q.expect_version))) return fail(res, 400, 'invalid', 'expect_version must be a whole number', { field: 'expect_version' });
+      ev = Number(q.expect_version);
+    }
     const rows = await sql`
       UPDATE procurement_items
          SET deleted_at = NOW(), deleted_by = ${who}, version = version + 1, updated_at = NOW(), updated_by = ${who}
        WHERE company_code = ${company} AND division = ${division} AND deleted_at IS NULL
          AND id = ANY(${ids.value}::text[])
+         AND (${ev}::int IS NULL OR version = ${ev}::int)
        RETURNING id`;
+    if (single && !rows.length && ev !== null) {
+      const live = await sql`
+        SELECT * FROM procurement_items
+         WHERE company_code = ${company} AND division = ${division} AND deleted_at IS NULL AND id = ${ids.value[0]}`;
+      if (live[0]) {
+        const who2 = live[0].updated_by ? ` (last by ${live[0].updated_by})` : '';
+        return fail(res, 409, 'conflict', `This row was changed since it was read${who2}, so it was not deleted.`, {
+          item: shape(live[0]), changed_by: live[0].updated_by ?? null, changed_at: iso(live[0].updated_at),
+        });
+      }
+    }
     if (single && !rows.length) return fail(res, 404, 'not_found', 'That row does not exist any more.');
     return res.json({ ok: true, deleted: rows.length });
   } catch (err) {

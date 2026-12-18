@@ -32,6 +32,10 @@
  */
 
 const policy = require('./policy');
+// The row kinds (PR 3): Procurement, supplier contacts, and each later
+// group's families. Their tools, kinds and card lists join the ones below
+// without changing a purchase-order entry.
+const rowKinds = require('./kinds');
 
 const S = (max, description) => ({ type: 'string', maxLength: max, description });
 const N = description => ({ type: ['number', 'string'], description });
@@ -78,7 +82,7 @@ const TOOLS = [
     verb: 'create',
     danger: false,
     ledger: 'only:owner',
-    description: 'Prepare a NEW purchase order for the user to confirm. Nothing is saved until they press Confirm on the card. Give only what the user asked for, in their words; the server resolves the job, codes and number and may ask a question back.',
+    description: 'Prepare a NEW purchase order for the user to confirm. Nothing is saved until they press Confirm on the card. Give only what the user asked for, in their words; the server resolves the job, codes and number and may ask a question back. For rows of a Turf job\'s Procurement sheet, use propose_purchase_order_from_procurement when it is offered: it links the rows and asks about rows already on an order.',
     schema: divs => ({
       type: 'object',
       additionalProperties: false,
@@ -373,8 +377,9 @@ function isFileCard(kind, items) {
   return Boolean(first && first.request && Array.isArray(first.request.attach) && first.request.attach.length);
 }
 
-const BY_NAME = new Map(TOOLS.concat(FILE_TOOLS).map(t => [t.name, t]));
-const DELETE_TOOLS = TOOLS.filter(t => t.danger).map(t => t.name);
+const ROW_TOOLS = rowKinds.TOOLS;
+const BY_NAME = new Map(TOOLS.concat(FILE_TOOLS, ROW_TOOLS).map(t => [t.name, t]));
+const DELETE_TOOLS = TOOLS.concat(ROW_TOOLS).filter(t => t.danger).map(t => t.name);
 // Which tool a needs row for a kind reopens.
 const TOOL_FOR_KIND = {
   'po.create': 'propose_purchase_order',
@@ -388,7 +393,7 @@ const TOOL_FOR_KIND = {
   'po.delivery.restore': 'propose_delivery_restore',
 };
 
-const KINDS = Object.keys(TOOL_FOR_KIND);
+const KINDS = Object.keys(TOOL_FOR_KIND);   // the purchase-order kinds (taken before the row kinds join TOOL_FOR_KIND)
 const VERB = {
   'po.create': 'create', 'po.create.from_daily': 'create', 'po.edit': 'edit', 'po.delivery': 'edit',
   'po.move': 'move', 'po.delete': 'delete', 'po.delivery.delete': 'delete', 'po.restore': 'restore',
@@ -398,6 +403,16 @@ const VERB = {
 // docs.trash is a delete card: the user types the file name (owner's rule: a
 // typed record for every delete).
 const DANGER = new Set(['po.delete', 'po.delivery.delete', 'docs.trash']);
+
+// The row kinds: each one's verb and danger, and the tool an open question
+// about it reopens. KINDS stays the purchase-order list; ROW_KINDS is theirs.
+const ROW_KINDS = Object.keys(rowKinds.KINDS);
+for (const k of ROW_KINDS) {
+  const spec = rowKinds.KINDS[k];
+  VERB[k] = spec.verb;
+  if (spec.danger) DANGER.add(k);
+  if (spec.tool) TOOL_FOR_KIND[k] = spec.tool;
+}
 
 // ── The card allow-list ─────────────────────────────────────────────────────
 const TIERS = ['sales', 'level1', 'level2', 'level3', 'admin', 'platform'];
@@ -425,6 +440,10 @@ for (const k of FILE_KINDS) {
   for (const t of TIERS) CARD_FIELDS[k][t] = { rows: FILE_ROWS.slice(), sections: FILE_SECTIONS.slice(), tags: [] };
 }
 
+// A row kind's list is its own (kinds/*.js cardFields): per tier, the rows
+// and sections it may carry; a tier not listed sees an empty card.
+for (const k of ROW_KINDS) CARD_FIELDS[k] = rowKinds.KINDS[k].cardFields;
+
 /**
  * Does this tier see items tagged `tag` in `division`? 'procurement' follows
  * the page tabs (Turf level 1 and level 2 open Procurement); everything else
@@ -441,14 +460,38 @@ function tierSeesTag(authz, division, tier, tag) {
  * may write, only the kinds the gate allows, delete tools only when allowed.
  * The `ledger` key stays here; the API gets name, description, input_schema.
  */
-function toolsFor(authz, { del, kinds } = {}) {
-  const divs = policy.writableDivisions(authz);
-  if (!divs.length) return [];
+function toolsFor(authz, { del, kinds, families, delFamilies, po } = {}) {
   const want = Array.isArray(kinds) ? new Set(kinds.map(k => TOOL_FOR_KIND[k]).filter(Boolean)) : null;
-  return TOOLS
+  const divs = policy.writableDivisions(authz);
+  // The purchase-order tools, exactly as before the row kinds: unless the
+  // gate matched only a row family (po === false).
+  const out = po === false || !divs.length ? [] : TOOLS
     .filter(t => !t.danger || del)
     .filter(t => !want || want.has(t.name))
     .map(t => ({ name: t.name, description: t.description, input_schema: t.schema(divs) }));
+  return out.concat(rowToolsFor(authz, { del, want, families, delFamilies }));
+}
+
+/**
+ * The row-kind tools this turn offers: a tool only when its family's words
+ * were typed now (intent.js families) or an open question about its kind is
+ * answered (kinds), a delete tool only with a delete word for its family (or
+ * a question about a delete), and only where the kind's policy lets this
+ * login make that change now.
+ */
+function rowToolsFor(authz, { del, want, families, delFamilies }) {
+  const fam = new Set(Array.isArray(families) ? families : []);
+  const delFam = new Set(Array.isArray(delFamilies) ? delFamilies : []);
+  const out = [];
+  for (const t of ROW_TOOLS) {
+    const byFamily = fam.has(t.family) && (!t.danger || delFam.has(t.family));
+    const byQuestion = Boolean(want && want.has(t.name)) && (!t.danger || del);
+    if (!byFamily && !byQuestion) continue;
+    const spec = rowKinds.KINDS[t.kind];
+    if (!spec || !spec.policy(authz, t.home).ok) continue;
+    out.push({ name: t.name, description: t.description, input_schema: t.schema() });
+  }
+  return out;
 }
 
 /**
@@ -471,6 +514,10 @@ function fileToolsFor(authz, { kinds } = {}) {
 
 function isActionTool(name) {
   return BY_NAME.has(name);
+}
+
+function isRowTool(name) {
+  return ROW_TOOLS.some(t => t.name === name);
 }
 
 /** Strict input check: unknown fields refused, strings capped. Returns an error sentence or null. */
@@ -531,4 +578,5 @@ module.exports = {
   TIERS, PO_ROWS, PO_SECTIONS, TAGS, CARD_FIELDS, tierSeesTag,
   toolsFor, isActionTool, checkInput,
   FILE_TOOLS, FILE_KINDS, FILING_KINDS, TAKEBACK_KINDS, FILE_TOOL_FOR_KIND, isFileCard, fileToolsFor,
+  ROW_TOOLS, ROW_KINDS, isRowTool, rowToolsFor,
 };

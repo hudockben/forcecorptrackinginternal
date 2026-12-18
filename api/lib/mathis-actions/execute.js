@@ -30,6 +30,8 @@ const { afterNewCard } = require('./propose');
 // The file cards' runner (PR 1F): po.attach, po.delivery.attach, docs.file
 // and their take-back cards. Dispatched before anything PO-specific here.
 const files = require('./files');
+// The row kinds (PR 3): their own preflight, run, landed and undo (./kinds).
+const rowKinds = require('./kinds');
 
 const NOT_FOUND = { status: 404, body: { error: 'No such change card.' } };
 const POLL_MS = 500;
@@ -92,6 +94,7 @@ const INVERSE = {
 };
 
 function undoOffer(authz, row, item, resultOk, noop) {
+  if (rowKinds.isRowKind(row.kind)) return rowUndoOffer(authz, row, item, resultOk, noop);
   const inv = INVERSE[row.kind];
   if (!resultOk || noop) return { offered: false, note: '' };
   if (!inv) return { offered: false, note: 'No Undo for a move. Moving it back is a new move.' };
@@ -152,14 +155,37 @@ function uniqDivs(list) {
   return [...new Set(list.filter(d => typeof d === 'string' && d))];
 }
 
+/**
+ * The Undo a done row-kind card offers this reader now (owner: 24 hours,
+ * only while the record is as the change left it, at the inverse's own tier).
+ */
+function rowUndoOffer(authz, row, item, resultOk, noop) {
+  const K = rowKinds.spec(row.kind);
+  if (!resultOk || noop || !K || !item) return { offered: false, note: '' };
+  const inv = K.inverse(item);
+  if (!inv) return { offered: false, note: 'No Undo for this change.' };
+  const IK = rowKinds.spec(inv);
+  if (!IK || !IK.policy(authz, row.division).ok) return { offered: false, note: K.noUndoAtLevel(item) };
+  const until = new Date(Date.now() + store.UNDO_MS).toISOString();
+  const record = row.card && row.card.record ? row.card.record : 'it';
+  const what = IK.danger ? 'a delete card' : /restore/.test(inv) ? 'a card that brings it back' : 'a change card';
+  return { offered: true, until, note: `Offered for 24 hours, while no one changes ${record}. Undo opens ${what} to confirm.` };
+}
+
 async function finish(sql, row, authz, { status, ok, message, item, after, afterPrint, noop, answer, lines, event, detail, link }) {
   const card = Object.assign({}, row.card, { status });
-  const undo = status === 'done' ? undoOffer(authz, row, item, ok, noop) : { offered: false, note: '' };
+  const K = rowKinds.spec(row.kind);
+  // A row kind's Undo reads what the change left (its after), not the card's guess.
+  const undoItem = K && item ? Object.assign({}, item, after !== undefined ? { after } : {}) : item;
+  const undo = status === 'done' ? undoOffer(authz, row, undoItem, ok, noop) : { offered: false, note: '' };
   // What a done change touched, for the console's 'fct-records' message
-  // ({ kind, division, ids }), which open Purchase Orders tabs listen for.
-  const touched = status === 'done' && !noop && item && item.record_id
-    ? { kind: 'po', divisions: uniqDivs([row.division, item.request && item.request.target]), ids: [String(item.record_id)] }
-    : null;
+  // ({ kind, division, ids }), which open Purchase Orders tabs listen for —
+  // and, for a row kind, the job pages (procurement, supplier-contact).
+  let touched = null;
+  if (status === 'done' && !noop && item && K) touched = K.touched(row, undoItem, after);
+  else if (status === 'done' && !noop && item && item.record_id) {
+    touched = { kind: 'po', divisions: uniqDivs([row.division, item.request && item.request.target]), ids: [String(item.record_id)] };
+  }
   card.result = { ok: Boolean(ok), message, lines: lines || (status === 'done' && !noop ? resultLines(row.card) : []),
     ...(noop ? { noop: true } : {}), ...(link ? { link } : {}), ...(touched ? { touched } : {}), undo };
   if (status === 'done') {
@@ -234,7 +260,9 @@ async function confirm({ sql, authz, authorization }, { id, thread, confirmText,
   if (row.status === 'proposed' && item && registry.DANGER.has(row.kind)) {
     const want = (item.request && item.request.confirmText) || (row.card && row.card.record) || '';
     if (normTyped(confirmText) !== normTyped(want)) {
-      return { status: 400, body: { ok: false, error: `Type ${want} to ${row.kind === 'docs.trash' ? 'move it to the trash' : 'delete'}.`, card: clientCard(row, authz) } };
+      // A reader whose level sees nothing of the card now is not told its name.
+      const said = preview.cardHidden(row.card, authz) ? 'the name the card asked for' : `\u201c${want}\u201d`;
+      return { status: 400, body: { ok: false, error: `Type ${said} to ${row.kind === 'docs.trash' ? 'move it to the trash' : 'delete'}.`, card: clientCard(row, authz) } };
     }
   }
   // A file card whose library file reaches more people in the vault than in
@@ -292,6 +320,8 @@ async function execute(sql, authz, authorization, row, item) {
   // A file card is the file runner's, before the policy line, landed() and
   // currentOrder() (PR 1F, 3.5).
   if (registry.isFileCard(row.kind, [item])) return files.run(sql, authz, authorization, row, await store.getItems(sql, row.id), {});
+  // A row kind is its own module's (PR 3): never the PO path below.
+  if (rowKinds.isRowKind(row.kind)) return executeRow(sql, authz, authorization, row, item);
   const req = item.request || {};
   // The policy again, on the roles re-read for this request.
   const pol = policy.allowed(authz, row.kind, row.division, { target: req.target });
@@ -414,6 +444,85 @@ async function execute(sql, authz, authorization, row, item) {
   return { status: 200, body: { ok: true, card: clientCard(r, authz) } };
 }
 
+/**
+ * A row kind's confirm (PR 3): the kind's policy again on the roles re-read
+ * now; an interrupted attempt that landed after all is done; the record
+ * re-read through the page's own GET and its fingerprint compared (stale:
+ * nothing written, a new card from the state now); then the page's own
+ * handler as the user, with the handler's own compare where it has one; the
+ * answer stored with before, after and the after-print Undo reads.
+ */
+async function executeRow(sql, authz, authorization, row, item) {
+  const K = rowKinds.spec(row.kind);
+  const ctx = { sql, authz, authorization };
+  const pol = K.policy(authz, row.division);
+  if (!pol.ok) {
+    const r = await finish(sql, row, authz, { status: 'refused', ok: false, message: pol.reason, item, event: 'refused', detail: { reason: pol.reason, stage: 'policy' } });
+    return { status: 403, body: { ok: false, error: pol.reason, card: clientCard(r, authz) } };
+  }
+  if (Number(row.attempts) > 1) {
+    const l = await K.landed(sql, row, item).catch(() => ({ landed: false }));
+    if (l.landed) {
+      const settled = await settleRow(sql, row, authz);
+      return { status: 200, body: { ok: true, card: clientCard(settled, authz) } };
+    }
+  }
+  let pre;
+  try { pre = await K.preflight(ctx, row, item); } catch (err) {
+    console.error('[mathis-actions] row preflight failed:', err.message);
+    pre = { error: 'The record could not be read.', status: 500 };
+  }
+  if (pre.error) {
+    if (pre.status === 401 || pre.status === 403) {
+      const r = await finish(sql, row, authz, { status: 'refused', ok: false, message: pre.error, item, event: 'refused', detail: { reason: pre.error, stage: 'read' } });
+      return { status: 403, body: { ok: false, error: pre.error, card: clientCard(r, authz) } };
+    }
+    const r = await finish(sql, row, authz, { status: 'interrupted', ok: false, message: `${pre.error} Nothing was changed. Confirm again, or cancel.`, item, event: 'interrupted' });
+    return { status: 503, body: { ok: false, card: clientCard(r, authz) } };
+  }
+  if (pre.gone) return rowAlreadyGone(sql, authz, row, item, K, { stage: 'preflight' });
+  if (pre.stale) return staleAnswer(sql, authz, authorization, row, item, pre.why || null, { stage: 'preflight' });
+
+  let out;
+  try { out = await K.run(ctx, row, item, pre.current); } catch (err) {
+    console.error('[mathis-actions] row handler threw:', err.message);
+    out = { outcome: 'error', answer: { status: 500, body: { error: 'The change did not finish.' } } };
+  }
+  const a = out.answer || {};
+  const call = (item.request && item.request.call) || {};
+  const detail = {
+    before: capJson(item.before), source_text: row.source_text, confirmer: authz.username,
+    handler: call.handler || null, method: call.method || null, query: call.query || null, body: capJson(call.body),
+    answer: a.status ? { status: a.status, body: capJson(a.body) } : null,
+  };
+  if (out.outcome === 'landed' || out.outcome === 'noop') {
+    const r = await finish(sql, row, authz, {
+      status: 'done', ok: true, noop: out.outcome === 'noop', message: out.message || 'Done.', item, after: out.after === undefined ? null : out.after,
+      afterPrint: out.afterPrint || null, event: 'executed', lines: out.lines || [], link: out.link || null,
+      detail: Object.assign(detail, { after: capJson(out.after === undefined ? null : out.after) }),
+    });
+    return { status: 200, body: { ok: true, card: clientCard(r, authz) } };
+  }
+  if (out.outcome === 'gone') return rowAlreadyGone(sql, authz, row, item, K, Object.assign(detail, { stage: 'write' }));
+  if (out.outcome === 'stale') return staleAnswer(sql, authz, authorization, row, item, out.why || null, Object.assign(detail, { stage: 'write' }));
+  if (out.outcome === 'refused') {
+    const msg = String(out.message || 'The change was refused.');
+    const r = await finish(sql, row, authz, { status: 'refused', ok: false, message: msg, item, event: 'refused', detail });
+    return { status: a.status === 400 ? 400 : a.status === 409 ? 409 : 403, body: { ok: false, error: msg, card: clientCard(r, authz) } };
+  }
+  const msg = out.message || 'The change did not finish. Confirm again, or cancel.';
+  const r = await finish(sql, row, authz, { status: 'interrupted', ok: false, message: msg, item, event: 'interrupted', detail });
+  return { status: 503, body: { ok: false, card: clientCard(r, authz) } };
+}
+
+async function rowAlreadyGone(sql, authz, row, item, K, detail) {
+  const rec = (row.card && row.card.record) || 'It';
+  const msg = K.goneMessage ? K.goneMessage(row, item) : `${rec} was already gone. Nothing more was changed.`;
+  const r = await finish(sql, row, authz, { status: 'done', ok: true, noop: true, message: msg, item, after: null, event: 'executed',
+    detail: Object.assign(detail || {}, { noop: true }), lines: [] });
+  return { status: 200, body: { ok: true, noop: true, card: clientCard(r, authz) } };
+}
+
 async function alreadyGone(sql, authz, row, item, detail) {
   const t = await poSync.readTombstones(sql, row.company_code, [{ kind: poSync.TOMB_PO, scope: row.division, record_id: item.record_id }]);
   const tomb = [...t.values()][0];
@@ -513,7 +622,23 @@ async function cancel({ sql, authz, authorization }, { id, thread, caps }) {
     try {
       const items = await store.getItems(sql, claimed.id);
       const item = items[0];
-      if (item) {
+      const K = rowKinds.spec(claimed.kind);
+      if (item && K) {
+        const l = await K.landed(sql, claimed, item);
+        if (l.landed) {
+          const settled = await settleRow(sql, claimed, authz);
+          return { status: 409, body: { ok: false, error: 'That change had landed: it is done.', card: clientCard(settled, authz) } };
+        }
+        // Nothing is held back for a row kind; what an ordered card did make stays, and the card says so.
+        const said = K.cancelMessage ? await K.cancelMessage(sql, claimed, item) : null;
+        if (said) {
+          const card = Object.assign({}, claimed.card, { status: 'cancelled' });
+          card.result = { ok: false, message: said, lines: [], undo: { offered: false, note: '' } };
+          const r = await store.setState(sql, row.id, { status: 'cancelled', card, finished: true, fromStatus: 'releasing' });
+          await store.log(sql, { companyCode: co, actionId: row.id, event: 'cancelled', userId: authz.userId, username: authz.username, division: row.division });
+          return { status: 200, body: { ok: true, card: clientCard(r || Object.assign({}, claimed, { status: 'cancelled', card }), authz) } };
+        }
+      } else if (item) {
         const l = await landed(sql, claimed, item);
         if (l.landed) {
           const settled = await settleRow(sql, claimed, authz);
@@ -572,6 +697,7 @@ async function undo({ sql, authz, authorization }, { id, thread, today, seq, mod
   }
   const refuse = (status, error) => ({ status, body: { ok: false, error, card: clientCard(row, authz) } });
   if (row.status !== 'done' || !row.result || !row.result.ok || row.result.noop) return refuse(409, 'There is nothing to undo on this card.');
+  if (rowKinds.isRowKind(row.kind)) return undoRow({ sql, authz, authorization }, row, { threadId, today, refuse });
   const inv = INVERSE[row.kind];
   if (!inv) return refuse(409, 'No Undo for a move. Moving it back is a new move.');
   if (!row.finished_at || Date.now() - Date.parse(row.finished_at) > store.UNDO_MS) return refuse(409, 'Undo was offered for 24 hours, and that time is up.');
@@ -618,6 +744,46 @@ async function undo({ sql, authz, authorization }, { id, thread, today, seq, mod
   out.card.title = `Undo: ${out.card.title}`;
   const saved = await store.saveForTurn(sql, {
     id: actionId, companyCode: co, userId: authz.userId, username: authz.username, threadId, turnId: null,
+    sourceText: `Undo of ${row.id}`, kind: out.kind, verb: out.verb, division: out.division, status: 'proposed', card: out.card,
+    undoOf: row.id,
+  }, out.items);
+  if (!saved.row) return refuse(503, 'The undo card could not be saved.');
+  await afterNewCard(sql, authz, saved.row, out);
+  return { status: 200, body: { ok: true, card: clientCard(saved.row, authz) } };
+}
+
+/**
+ * A row kind's Undo (PR 3): a new card of the inverse kind, offered for 24
+ * hours, only while the record still has the after-print the change left,
+ * and only where the reader's level allows the inverse now.
+ */
+async function undoRow({ sql, authz, authorization }, row, { threadId, today, refuse }) {
+  const K = rowKinds.spec(row.kind);
+  const items = await store.getItems(sql, row.id);
+  const item = items[0];
+  if (!item) return refuse(409, 'There is nothing to undo on this card.');
+  const inv = K.inverse(item);
+  if (!inv) return refuse(409, 'No Undo for this change.');
+  if (!row.finished_at || Date.now() - Date.parse(row.finished_at) > store.UNDO_MS) return refuse(409, 'Undo was offered for 24 hours, and that time is up.');
+  const IK = rowKinds.spec(inv);
+  const ok = IK ? IK.policy(authz, row.division) : { ok: false };
+  if (!ok.ok) return refuse(403, K.noUndoAtLevel(item));
+  const ctx = { sql, authz, authorization };
+  const check = await K.undoCheck(ctx, row, item);
+  if (!check.ok) return refuse(check.status || 409, check.reason);
+  const actionId = store.newActionId();
+  const b = new preview.Build({ sql, authz, authorization, threadId, turnId: null, actionId,
+    message: `Undo: ${row.card && row.card.title}`, chain: [], today: today || new Date().toISOString().slice(0, 10), attachments: [] });
+  let out;
+  try { out = await K.buildUndo(b, row, item, check); } catch (err) {
+    console.error('[mathis-actions] row undo card failed:', err.message);
+    out = null;
+  }
+  if (!out || !out.card) return refuse(409, (out && (out.error || out.refused)) || 'An undo card could not be made.');
+  out.card.undoOf = row.id;
+  out.card.title = `Undo: ${out.card.title}`;
+  const saved = await store.saveForTurn(sql, {
+    id: actionId, companyCode: authz.companyCode, userId: authz.userId, username: authz.username, threadId, turnId: null,
     sourceText: `Undo of ${row.id}`, kind: out.kind, verb: out.verb, division: out.division, status: 'proposed', card: out.card,
     undoOf: row.id,
   }, out.items);
@@ -808,6 +974,7 @@ async function settleRow(sql, row, actor) {
   // Kind-aware: a file card is done only when every file landed with its
   // links; the PO-only landed() would call any card on an existing order done.
   if (registry.FILE_KINDS.has(row.kind)) return files.settleFileRow(sql, row, actor);
+  if (rowKinds.isRowKind(row.kind)) return settleRowKind(sql, row, actor);
   const items = await store.getItems(sql, row.id);
   const item = items[0];
   if (!item) return row;
@@ -831,6 +998,42 @@ async function settleRow(sql, row, actor) {
     };
     const saved = await store.setState(sql, row.id, { status: 'done', card, result: { ok: true, message: card.result.message, settled: true }, finished: true, fromStatus: from });
     await store.setItem(sql, row.id, item.seq, { status: 'done', after, afterPrint });
+    await store.log(sql, { companyCode: row.company_code, actionId: row.id, event: 'settled_done', userId: who.userId, username: who.username, division: row.division });
+    return saved || row;
+  }
+  if (from !== 'executing') return row;
+  const card = Object.assign({}, row.card, { status: 'interrupted' });
+  card.result = { ok: false, message: 'The last attempt did not finish. Confirm again, or cancel.', lines: [], undo: { offered: false, note: '' } };
+  const saved = await store.setState(sql, row.id, { status: 'interrupted', card, fromStatus: 'executing' });
+  await store.log(sql, { companyCode: row.company_code, actionId: row.id, event: 'interrupted', userId: who.userId, username: who.username, division: row.division });
+  return saved || row;
+}
+
+/** settleRow for a row kind: done when its own landed() reads the change in the store, else interrupted. */
+async function settleRowKind(sql, row, actor) {
+  const K = rowKinds.spec(row.kind);
+  const items = await store.getItems(sql, row.id);
+  const item = items[0];
+  if (!item) return row;
+  let l;
+  try { l = await K.landed(sql, row, item); } catch (err) {
+    console.error('[mathis-actions] stuck check failed:', err.message);
+    return row;
+  }
+  const who = actor || { userId: null, username: 'mathis-sweep' };
+  const from = row.status;
+  if (l.landed) {
+    const ownerAuthz = actor && actor.companyCode ? actor : null;
+    const after = l.after === undefined ? null : l.after;
+    const card = Object.assign({}, row.card, { status: 'done' });
+    const undoItem = Object.assign({}, item, { after });
+    card.result = {
+      ok: true, message: l.message || 'Done.', lines: l.lines || [], ...(l.link ? { link: l.link } : {}),
+      touched: K.touched(row, undoItem, after),
+      undo: ownerAuthz ? rowUndoOffer(ownerAuthz, row, undoItem, true, false) : { offered: false, note: 'Undo is offered from the card once it is opened again.' },
+    };
+    const saved = await store.setState(sql, row.id, { status: 'done', card, result: { ok: true, message: card.result.message, settled: true }, finished: true, fromStatus: from });
+    await store.setItem(sql, row.id, item.seq, { status: 'done', after, afterPrint: l.afterPrint || null });
     await store.log(sql, { companyCode: row.company_code, actionId: row.id, event: 'settled_done', userId: who.userId, username: who.username, division: row.division });
     return saved || row;
   }
@@ -938,12 +1141,18 @@ async function readThread({ sql, authz }, { thread }) {
 function mayReadLog(authz, division) {
   if (!authz || !division) return false;
   if (authz.isPlatformAdmin) return true;
+  // Company-wide row kinds (PR 3) are filed under 'company': its company admins.
+  if (division === 'company') return policy.companyAdmin(authz);
   return auth.hasDivisionAccess(authz, division) && auth.levelFor(authz, division) === 'admin';
 }
 
+// The divisions a change card can be filed under: the PO lists, and 'company'
+// for the company-wide row kinds later groups add.
+const LOG_DIVISIONS = policy.PO_STORABLE.concat(['company']);
+
 async function divisionLog({ sql, authz }, { division }) {
   const d = String(division || '').trim().toLowerCase();
-  if (!policy.PO_STORABLE.includes(d) || !mayReadLog(authz, d)) {
+  if (!LOG_DIVISIONS.includes(d) || !mayReadLog(authz, d)) {
     return { status: 403, body: { error: 'The change log of a division is for its administrators.' } };
   }
   const actions = await sql`

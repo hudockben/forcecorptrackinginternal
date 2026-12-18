@@ -25,7 +25,9 @@
  *      a page loaded before the deploy) gets the model call byte for byte as
  *      the landed m15 server (537020c) made it: same tools, same system
  *      prompt, same context. Read from git; it fails loudly if the commit is
- *      missing.
+ *      missing. The system prompt's CHANGES section alone is taken as it
+ *      reads today: the change cards that came after m15 rewrite it for every
+ *      widget, older ones included, and the preview never touched it.
  *   6. A documents table's links carry the file's size (sizeBytes) for the
  *      widget's "small enough to show without a tap"; the model's copy has no
  *      link at all.
@@ -173,6 +175,12 @@ function compileAs(source, asFile, swap) {
   m._compile(source, asFile);
   return m.exports;
 }
+// The system prompt's CHANGES section: the change cards' own words. Every
+// change card kind added after m15 (Procurement rows, supplier contacts and
+// the rest) rewrites it for every widget, older ones included, and the
+// preview never touched it, so the m15 server is compiled with it as it
+// reads today. Every other byte is m15's.
+const CHANGES_RE = /\nCHANGES\n[\s\S]*?\n\nHOW TO ANSWER\n/;
 let oldApi = null, oldTools = null;
 {
   const toolsSrc = gitShow(M15, 'api/lib/mathis-tools.js');
@@ -181,9 +189,14 @@ let oldApi = null, oldTools = null;
     console.error(`\nThe landed m15 (${M15}) is not in this repository's history: fetch the branch that holds it (claude/eager-wright-heoo1x).`);
     process.exit(1);
   }
+  const nowChanges = (require('fs').readFileSync(root('api/ai/mathis.js'), 'utf8').match(CHANGES_RE) || [])[0];
+  if (!CHANGES_RE.test(apiSrc) || !nowChanges || /`|\$\{/.test(nowChanges)) {
+    console.error('\nThe CHANGES section of the system prompt was not found as plain text in m15\'s and today\'s api/ai/mathis.js.');
+    process.exit(1);
+  }
   oldTools = compileAs(toolsSrc, root('api/lib/mathis-tools.m15.js'));
   oldTools.outsideCode = () => 'f1f2f3f4f5f6f7f8';
-  oldApi = compileAs(apiSrc, root('api/ai/mathis.m15.js'), { '../lib/mathis-tools': oldTools });
+  oldApi = compileAs(apiSrc.replace(CHANGES_RE, () => nowChanges), root('api/ai/mathis.m15.js'), { '../lib/mathis-tools': oldTools });
 }
 
 // ── Calling the endpoint ──────────────────────────────────────────────────

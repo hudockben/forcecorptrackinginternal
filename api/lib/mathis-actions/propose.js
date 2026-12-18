@@ -117,7 +117,9 @@ async function propose(ctx, toolName, input) {
 /** Supersede, close answered questions, log. Shared with the stale rebuild and undo. */
 async function afterNewCard(sql, authz, row, out) {
   const co = authz.companyCode;
-  const isCreate = ['po.create', 'po.create.from_daily'].includes(out.kind);
+  // A create card replaces the thread's earlier unconfirmed card of its kind
+  // (the purchase-order creates, and a row kind's create, PR 3).
+  const isCreate = ['po.create', 'po.create.from_daily'].includes(out.kind) || (registry.ROW_KINDS.includes(out.kind) && registry.VERB[out.kind] === 'create');
   const gone = await store.supersede(sql, {
     companyCode: co, userId: authz.userId, threadId: row.thread_id, kind: out.kind,
     recordId: out.items[0] && out.items[0].recordId, isCreate, exceptId: row.id,
