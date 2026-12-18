@@ -512,11 +512,12 @@ const employees = {
 };
 
 /**
- * The Team Directory: GET /api/employees (api/employees.js:107, requireAuth
- * only; api/lib/roster.js readEmployeeRoster) and divisions.html's Team
- * Directory, open to every login. Held here to callers with a division that is
- * not field-side only: Mathis answers a field-only user about their own rows
- * (mathis-context.js FIELD_ONLY), and a colleague's cell number is not one.
+ * The Team Directory: GET /api/employees (the GET branch of api/employees.js,
+ * requireAuth only; api/lib/roster.js readEmployeeRoster) and divisions.html's
+ * Team Directory, open to every login. Held here to callers with a division
+ * that is not field-side only: Mathis answers a field-only user about their
+ * own rows (mathis-context.js FIELD_ONLY), and a colleague's cell number is
+ * not one.
  */
 function directoryAccess(authz) {
   if (!authz || !authz.userId || !authz.companyCode) return null;

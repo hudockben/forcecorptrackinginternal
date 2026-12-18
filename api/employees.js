@@ -28,9 +28,13 @@
  *                                         list, or put them back (admins):
  *                                         { on: false } or { on: true }
  * DELETE /api/employees?id=N            — hard-delete one employee by id
+ *
+ * The reads are open to every login (they carry no pay); every write is a
+ * company admin's (see below).
  */
 const { neon }        = require('@neondatabase/serverless');
 const { requireAuth } = require('./lib/auth');
+const { refuseUnlessCompanyAdmin } = require('./lib/company-admin');
 const { readEmployeeRoster, readPeopleRoster, writeLoginLink, writeOffScheduler } = require('./lib/roster');
 
 // ── Contact card normalisation ──────────────────────────────────────────────
@@ -95,6 +99,20 @@ function normalizeContact(body, ownName) {
 module.exports = async (req, res) => {
   const payload = await requireAuth(req, res);
   if (!payload) return;
+
+  // Every write is a company admin's. The PATCHes were already (Manage Users
+  // and the Team Directory on divisions.html, the Scheduler's login names);
+  // the PUT, POST and DELETE are sent by no page: each division saves its
+  // roster in its own lists record (/api/data), which fills this table. They
+  // write pay rates and the Supervisor flag, which puts a login on the
+  // Timesheet's Supervisor list (api/timesheet-supervisors.js), so before
+  // this check any login, a field hand on the Timesheet among them, could set
+  // his own rate, put himself on that list, or delete people from the
+  // roster. The reads stay open: the Team Directory on divisions.html is
+  // offered to every login that opens it, Custom Reporting on the job pages
+  // reads it too, and the roster has no pay in it (api/lib/roster.js).
+  // Checked before anything touches the database.
+  if (req.method !== 'GET' && refuseUnlessCompanyAdmin(payload, res)) return;
 
   const { companyCode } = payload;
   const sql = neon(process.env.DATABASE_URL);

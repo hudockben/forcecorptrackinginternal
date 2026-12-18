@@ -7,14 +7,45 @@
  * PUT    /api/equipment         — full replace: sync entire equipment array
  * POST   /api/equipment         — create a single equipment item
  * DELETE /api/equipment?id=N    — hard-delete one item by id
+ *
+ * The read is open to every login; a machine's rate (unit_cost) only to a
+ * company admin or a platform admin. The writes are company admins'.
  */
 const { neon }        = require('@neondatabase/serverless');
 const { requireAuth } = require('./lib/auth');
 const { readEquipmentRoster } = require('./lib/equipment');
+const { isCompanyAdmin, refuseUnlessCompanyAdmin } = require('./lib/company-admin');
+
+// Who reads a machine's rate here: a company admin and a platform admin. The
+// pages that read this list (the Timesheet's equipment picker, payroll's
+// split modal and coding.html's picker) use each machine's name and
+// divisions and nothing else, and they are opened by field hands, payroll
+// and coders. The rate prices every machine hour payroll approves. A job page
+// shows its own division's rate in its equipment list (Manage Lists), to
+// admin and level 3 of that division, but the rate here is not any one
+// division's: it is one merged figure, Turf's table first, with a missing or
+// zero price filled from whichever division's list has one
+// (api/lib/equipment.js). So a level 3 of one division would be handed
+// another division's price for a machine both keep, a figure no page shows
+// him. No page reads unit_cost from here, so it goes to company admins only.
+function withoutRate(row) {
+  const { unit_cost, ...rest } = row; // eslint-disable-line no-unused-vars
+  return rest;
+}
 
 module.exports = async (req, res) => {
   const payload = await requireAuth(req, res);
   if (!payload) return;
+
+  // The writes are company admins'. No page sends one: Turf's equipment list
+  // is saved in its lists record (fct_lists, through /api/data), which fills
+  // this table, and the company's register is applied from
+  // equipment-rename.html, which is for company admins too
+  // (api/equipment-rename.js). The rate here prices the machine hours payroll
+  // approves (api/timesheet-entries.js reads this list), and before this
+  // check any login could change it, delete a machine, or empty the list but
+  // one. Checked before anything touches the database.
+  if (req.method !== 'GET' && refuseUnlessCompanyAdmin(payload, res)) return;
 
   const { companyCode } = payload;
   const sql = neon(process.env.DATABASE_URL);
@@ -28,7 +59,7 @@ module.exports = async (req, res) => {
       // paving or kiewit machine was never in it and never reached the
       // Timesheet picker that asks which one he ran.
       const merged = await readEquipmentRoster(sql, companyCode);
-      return res.json({ equipment: merged });
+      return res.json({ equipment: isCompanyAdmin(payload) ? merged : merged.map(withoutRate) });
     }
 
     // ── PUT (full replace) ────────────────────────────────────────────────
