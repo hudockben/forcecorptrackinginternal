@@ -20,7 +20,7 @@
        Every accent is the app's own green (#22c55e family), in the shades
        that read on white: --accent (the Ask button, white text 5.0:1),
        --ring (focus rings, 5.0:1 against white), --link (text buttons and
-       links). The neurons are drawn in the same green; the greys are the
+       links). The site plan's accents are the same green; the greys are the
        slate family (no violet, lavender or indigo anywhere, the map's
        division colours included: accents are green, never purple, the
        owner, 2026-12-18); Delete stays red. */
@@ -80,6 +80,35 @@
       border-radius: 50%;
       background: var(--green);
     }
+    /* The bar's mark is a hard hat in the app's green, side on (dome, centre
+       ridge, brim), the site plan's mark for Mathis (mathis-neurons.js n8),
+       in place of the dot: a CSS mask over the dot's own background, so it
+       takes var(--green) as the dot did. Every straight edge of the 16 x 12
+       mask is on a whole pixel (the dome ends at y 8, the ridge is x 7-9,
+       one clear row, the brim y 9-11), so it is crisp at 1x and doubles
+       cleanly at 2x. Its footprint in the bar is 11 px: the dot's 8 px
+       and 3 px more before the word, so the map's frame round the hat
+       while an answer comes (3 px clear of the hat's box) stays more than
+       4 px clear of "Mathis" (a hat in the dot's 8 px had its frame touch
+       the M; on a page still cached with the dot itself the frame sits
+       round the dot, clear of the word). */
+    .bar .mark i {
+      width: 16px;
+      height: 12px;
+      margin: 0 -1px 0 -4px;
+      flex: 0 0 auto;
+      border-radius: 0;
+      background: var(--green);
+      -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 12'%3E%3Cpath fill-rule='evenodd' d='M3 8C3 4.2 5.2 2 8 2s5 2.2 5 6zM7 2h2v6H7z'/%3E%3Crect x='1' y='9' width='14' height='2' rx='1'/%3E%3C/svg%3E") center / 16px 12px no-repeat;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 12'%3E%3Cpath fill-rule='evenodd' d='M3 8C3 4.2 5.2 2 8 2s5 2.2 5 6zM7 2h2v6H7z'/%3E%3Crect x='1' y='9' width='14' height='2' rx='1'/%3E%3C/svg%3E") center / 16px 12px no-repeat;
+    }
+    /* Windows high contrast (forced colours) paints every background in
+       the system's Canvas colour, so the masked hat vanished (and the map's
+       busy frame was an empty box beside the word): it keeps the system's
+       text colour instead. */
+    @media (forced-colors: active) {
+      .bar .mark i { forced-color-adjust: none; background: CanvasText; }
+    }
     .btn {
       background: none;
       border: none;
@@ -122,11 +151,11 @@
     body.history .synced, body.library .synced { visibility: hidden; }
 
     #mathis-module { flex: 1 1 auto; min-height: 0; }
-    /* Over the neuron map (mathis-neurons.js), which is fixed behind
+    /* Over the site plan (mathis-neurons.js), which is fixed behind
        everything at z-index 0. Only once a map is mounted: without one the
        page lays out exactly as it always has. */
     body.has-map .bar, body.has-map #mathis-module { position: relative; z-index: 1; }
-    /* On a narrow screen with room for a ring of neurons above the greeting,
+    /* On a narrow screen with room for a ring of work areas above the greeting,
        the greeting sits at the foot of the column, under it. */
     body.mn-has-ring #mathis-module .mathis-hello { margin: auto 0 0; padding-top: 8px; }
 
@@ -784,19 +813,23 @@
        Preview — a file read right here, in the chat and from the drawer
        (library.preview, library.previewable), keeping Download; the widget
        fetches the reader itself the first time a file is previewed, never
-       with this page). -->
-  <script src="mathis.js?v=m16" defer></script>
-  <!-- The neuron map, async: the console never waits for it (a deferred map
+       with this page; m17: the scope hint by the prompt says "tap a work
+       area" or, beside Change, "to pick a division", and follows the site
+       plan's layout). -->
+  <script src="mathis.js?v=m17" defer></script>
+  <!-- The site plan, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
        and the catalogue are in, whichever comes second. Without it (or with
        an error in it) the console is exactly as it was. Bump n with every
        change (n3: the white page's line art; n4: its small grey words at AA,
-       and a full 2x scene up to a 2560x1440 window; n5: the core drawn as a
-       brain; n6: green ink, slate greys, and the column's white band, so
+       and a full 2x scene up to a 2560x1440 window; n5: a drawn core mark
+       for Everything; n6: green ink, slate greys, and the column's white band, so
        the map never shows over a conversation; n7: a window resized shows
-       one picture, drawn for its new size, never the old one under it). -->
-  <script src="mathis-neurons.js?v=n7" async id="mathis-neurons"></script>
+       one picture, drawn for its new size, never the old one under it; n8:
+       the construction site plan: the site office for Everything, haul
+       roads, and a plan of each division's work). -->
+  <script src="mathis-neurons.js?v=n8" async id="mathis-neurons"></script>
 </head>
 <body>
 
@@ -1142,7 +1175,7 @@
 
     // The drawer's sections, top to bottom, each a list sorted out of the
     // server's one list (its order kept within each). `threads` itself is
-    // never re-sorted: the neuron map is handed it as the server sent it.
+    // never re-sorted: the site plan is handed it as the server sent it.
     // Conversations shared with this person will be one more section here.
     const SECTIONS = [
       { ul: 'threadsPinned', head: 'threadsPinnedHead', rows: () => pinsOn ? threads.filter(t => t.pinned === true) : [] },
@@ -1262,10 +1295,10 @@
     // conversation starts as soon as that answer has finished (M.onTurn).
     let freshAfterTurn = false;
 
-    // ── The neuron map ──
+    // ── The site plan ──
     // A background behind the console (mathis-neurons.js): Mathis at the
-    // core, the library, earlier conversations, and one neuron per division
-    // in this login's catalogue — never one it does not hold. Clicking a
+    // core (the site office), the library, earlier conversations, and one
+    // work area per division in this login's catalogue — never one it does not hold. Clicking a
     // division narrows the next question to it (the widget sends that as
     // `focus`); the server re-reads this login's levels on every question,
     // so a focus is a selector, never a permission. No map module, an error
@@ -1295,7 +1328,7 @@
         && Array.isArray(catalog.divisions) && catalog.divisions.some(d => d && typeof d.narrows === 'boolean');
     }
     // Whether anything on the map narrows a question: a division some dataset
-    // narrows, or the library (the Documents neuron) once it has answered. A
+    // narrows, or the library (the Documents work area) once it has answered. A
     // login with neither (only divisions no dataset narrows, and no library)
     // has nothing to pick, so it gets no row offering a choice.
     function divisionsNarrow() {
@@ -1306,7 +1339,7 @@
     }
 
     // The library's searchable documents, as the drawer last read them; null
-    // when this login has no library (no Documents neuron then).
+    // when this login has no library (no Documents work area then).
     function mapDocuments() {
       if (libRead === 'ok') toMap(m => m.setDocuments(libDocs.filter(d => d && d.status === 'ready')));
       else if (libRead === 'none') toMap(m => m.setDocuments(null));
@@ -1558,7 +1591,7 @@
         M.suggest(startsFor(catalog), catalog && catalog.fieldOnly
           ? 'Your login covers your own entries, so that is what I answer about here.' : '');
         // Choosing became possible (or stopped being): the map is built
-        // again with it, since a neuron's buttons are made for one or the other.
+        // again with it, since a work area's buttons are made for one or the other.
         if (focusPossible(M) !== mapCanFocus) {
           toMap(m => m.destroy());
           map = mountMap(M);

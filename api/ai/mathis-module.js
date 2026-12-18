@@ -13,7 +13,7 @@
  *   GET    ?catalog=1   what this login can ask about, and at which level
  *                       (per division, and per dataset as bestTier)
  *   GET    ?pulse=1     a few live figures per division this login holds, at
- *                       its own level there, for the page's neuron map — every
+ *                       its own level there, for the page's site plan — every
  *                       one read through the data engine as this login
  *
  * The questions themselves still go to /api/ai/mathis with division 'all'.
@@ -235,7 +235,7 @@ async function unpinThread(sql, authz, id) {
   return Number(((rows && rows[0]) || {}).found) ? 'unpinned' : 'gone';
 }
 
-// A short name for the neuron map's labels (the map has its own table too,
+// A short name for the site plan's labels (the map has its own table too,
 // for a catalogue from before this field).
 const SHORT = {
   turf: 'Turf', paving: 'Paving', kiewit: 'Pinetree', mansio: 'Mansio', quarry: 'Quarry',
@@ -247,7 +247,7 @@ const SHORT = {
  * Per-division level, for the page's "what I can read" panel. Only divisions
  * this caller holds are named; one they do not hold is never mentioned.
  *
- * `narrows` says whether choosing the division on the neuron map narrows a
+ * `narrows` says whether choosing the division on the site plan narrows a
  * question at all for this login: true only where a dataset it reads in that
  * division can be filtered to it (mathis-tools narrows — the same test the
  * question endpoint applies to a focus, so the two cannot disagree).
@@ -272,7 +272,7 @@ function levelsFor(authz, scope) {
   return out;
 }
 
-/* ── The pulse: figures for the neuron map (GET ?pulse=1) ──────────────────
+/* ── The pulse: figures for the site plan (GET ?pulse=1) ───────────────────
  *
  * A few figures per division this login holds, each read through the data
  * engine (data.runQuery) with THIS login's authz — the very path a question
@@ -839,7 +839,7 @@ module.exports = async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'DELETE') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
-  // POST is the pin and unpin only. The catalog and the neuron map's figures
+  // POST is the pin and unpin only. The catalog and the site plan's figures
   // are reads, GET only, as they were before pins made POST a method here.
   if (req.method === 'POST' && req.query && (req.query.pulse || req.query.catalog)) {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -880,7 +880,7 @@ module.exports = async (req, res) => {
     });
   }
 
-  // ── The neuron map's figures ──────────────────────────────────────────────
+  // ── The site plan's figures ───────────────────────────────────────────────
   // Recomputed from this login's levels (re-read above), never from anything
   // the request says; a field-only login holds no division to show.
   if (req.method === 'GET' && req.query && req.query.pulse) {
@@ -986,7 +986,7 @@ module.exports = async (req, res) => {
   // today's order, newest first. A pinned one older than the newest 60 lands
   // at the end, so a page from before pins (which ignores `pinned`) sees the
   // same list with those few added after it. The Pinned section is the page's
-  // own sort; the neuron map is handed this order unchanged.
+  // own sort; the site plan is handed this order unchanged.
   try {
     const rows = await sql`
       WITH newest AS (

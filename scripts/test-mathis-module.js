@@ -995,9 +995,11 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // still cached under its old URL and its drawer has neither. m16: the
   // file reader (preview, previewable; mathis-preview.js is fetched only
   // when a file is previewed); m15 is still cached under its old URL and
-  // claims no 'preview', so the server offers it no previews.
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader and the scope row in it, by its own URL (v=m16)',
-    /<script src="mathis\.js\?v=m16" defer><\/script>/.test(pageHtml)
+  // claims no 'preview', so the server offers it no previews. m17: the
+  // scope hint follows the site plan's layout (tap a work area / to pick a
+  // division).
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader and the scope row in it, by its own URL (v=m17)',
+    /<script src="mathis\.js\?v=m17" defer><\/script>/.test(pageHtml)
       && !/mathis\.js\?v=m[0-9]"/.test(pageHtml)
       && /renders: rendersNow\(\)/.test(widget) && /function confirmCard/.test(widget)
       && /library: \{/.test(widget) && /setFocus: function/.test(widget)

@@ -932,7 +932,7 @@ function stepLabelFor(scope, authz, name, input) {
 
 /* ── Focus: what the person narrowed a question to on the Mathis page ───────
  *
- * The neuron map on mathis.html lets a person pick up to three of their own
+ * The site plan on mathis.html lets a person pick up to three of their own
  * divisions (and/or the document library) to ask about. The request carries
  * that as `focus: { divisions: [keys], library: true }`. It is a SELECTOR,
  * never a permission, exactly like the page's division: every key is checked

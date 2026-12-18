@@ -1464,6 +1464,17 @@
           if (!focus.onResize) {
             focus.onResize = function () { clearTimeout(focus.t); focus.t = setTimeout(drawFocus, 150); };
             window.addEventListener('resize', focus.onResize);
+            // The hint's words follow the map's layout (a phone's ring, its
+            // faded backdrop), which the map marks on the body once it has
+            // laid out: after this row was first drawn.
+            if (window.MutationObserver && document.body) {
+              var layoutKey = function () { var b = document.body.classList; return b.contains('mn-has-ring') + ':' + b.contains('mn-backdrop'); };
+              focus.layout = layoutKey();
+              new MutationObserver(function () {
+                var k = layoutKey();
+                if (k !== focus.layout) { focus.layout = k; if (focus.hint) focus.onResize(); }
+              }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+            }
           }
         }
         if (noHint) focus.hint = false;
@@ -1777,7 +1788,13 @@
     if (focus.hint && !items.length) {
       var hint = document.createElement('span');
       hint.className = 'hint';
-      hint.textContent = narrow ? '· tap a neuron' : '· pick a division on the map to narrow your question';
+      // The map's work areas can be tapped on a phone's ring (the map sets
+      // body.mn-has-ring); on its faded backdrop (body.mn-backdrop, a short
+      // phone or one on its side) nothing can, so the hint says what the
+      // Change beside it is for (not "tap Change": it repeated the link).
+      var bc = document.body.classList;
+      hint.textContent = bc.contains('mn-has-ring') ? '· tap a work area'
+        : narrow || bc.contains('mn-backdrop') ? '· to pick a division' : '· pick a division on the map to narrow your question';
       row.appendChild(hint);
     }
     if (hadKey) {

@@ -7,7 +7,8 @@
  * Run: node scripts/test-mathis-white-page.js
  *      (skips cleanly when playwright is not installed: npm i --no-save playwright)
  *
- * The owner's words (2026-12-16):
+ * The owner's words (2026-12-16, of the map before the site plan, quoted
+ * as written; the same holds for the site plan's drawing):
  *   - "in the prompt chat can you make the background white & the make sure
  *     the neuron are sharp and not blurry, just want to this to be as
  *     visually appearing as possible" (shown two previews, they chose the
@@ -21,7 +22,7 @@
  *   - white: the page, the bar, the prompt, the drawers and the division
  *     card are light;
  *   - green: the Ask button is a solid green whose words pass AA, every
- *     focus ring (the bar, the prompt's buttons, the map's neurons) is the
+ *     focus ring (the bar, the prompt's buttons, the map's work areas) is the
  *     green at 3:1 or more against white, the prompt's ring once there is
  *     text is green, the card's "Ask only about…" button and the Library
  *     chip are green, links are green; no interface colour is left in the
@@ -340,7 +341,7 @@ async function main(chromium) {
     await p.keyboard.press('Tab');
     const nav = await p.evaluate(() => ({ id: document.activeElement.id, s: getComputedStyle(document.activeElement).boxShadow }));
     ok('  a bar button\'s ring too', nav.id === 'openHistory' && nav.s.includes(GREEN), JSON.stringify(nav));
-    // A neuron, from the keyboard: Tab from the prompt reaches the map's
+    // A work area, from the keyboard: Tab from the prompt reaches the map's
     // one stop, the arrows walk it to a division.
     await p.fill('#mathis-input', '');
     await p.click('#mathis-input');
@@ -359,7 +360,7 @@ async function main(chromium) {
       const hit = a && a.querySelector && a.querySelector('.mn-hit');
       return { node: Boolean(a && a.classList.contains('mn-node')), s: hit ? getComputedStyle(hit).boxShadow : '' };
     });
-    ok('  a neuron\'s focus ring too (Tab into the map)', reached && nr.node && nr.s.includes(GREEN), JSON.stringify(nr));
+    ok('  a work area\'s focus ring too (Tab into the map)', reached && nr.node && nr.s.includes(GREEN), JSON.stringify(nr));
     await p.keyboard.press('Escape');
     await p.evaluate(() => document.activeElement && document.activeElement.blur());
     await p.mouse.move(2, 880);
@@ -381,9 +382,9 @@ async function main(chromium) {
       return c;
     });
     ok('links in an answer are green, legible on white (AA)', link === GREEN && contrast(link, WHITE) >= 4.5, link);
-    // A division's own colour is the neurons' ink, not the interface's
+    // A division's own colour is the site plan's ink, not the interface's
     // (Paving is #2563eb): set on an element itself (the card's dot), or
-    // through the --h its neuron or card carries. Those values are left out.
+    // through the --h its work area or card carries. Those values are left out.
     const all = await p.evaluate(() => [...document.querySelectorAll('body, body *')].filter(el => el.getClientRects().length
       && !(el.style && (el.style.background || el.style.backgroundColor || el.style.color)))
       .map(el => {
@@ -394,7 +395,7 @@ async function main(chromium) {
       }).join('|'));
     const left = OLD_ACCENTS.filter(c => all.includes(c));
     ok('no interface colour on the page is the old indigo or blue (card open)', left.length === 0, left.join(' '));
-    ok('the neurons keep their own ink: the map is still drawn (a canvas with pixels)', await p.evaluate(() => {
+    ok('the work areas keep their own ink: the map is still drawn (a canvas with pixels)', await p.evaluate(() => {
       const c = document.querySelector('.mn-stage canvas.mn-base');
       return Boolean(c && c.width > 0 && c.height > 0);
     }));
@@ -420,7 +421,7 @@ async function main(chromium) {
     { name: 'an iMac 24" window at 2x (2240×1150)', viewport: { width: 2240, height: 1150 }, dsf: 2, want: 2 },
     { name: 'a 5K screen\'s window at 2x (2560×1300)', viewport: { width: 2560, height: 1300 }, dsf: 2, want: 2 },
   ]) {
-    await section('sharp neurons: ' + t.name, async () => {
+    await section('a sharp site plan: ' + t.name, async () => {
       const p = await open({ viewport: t.viewport, dsf: t.dsf, mobile: t.mobile, settle: 900 });
       const cs = await canvases(p);
       const base = cs.filter(c => /\bmn-base\b/.test(c.cls) && c.shown && c.w > 0);
@@ -437,7 +438,7 @@ async function main(chromium) {
       await close(p);
     });
   }
-  await section('sharp neurons: in a conversation, at 2x', async () => {
+  await section('a sharp site plan: in a conversation, at 2x', async () => {
     const p = await open({ dsf: 2 });
     await p.fill('#mathis-input', 'hello');
     await p.click('#mathis-send');

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Tests for the server side of the Mathis page's neuron map:
+ * Tests for the server side of the Mathis page's site plan (mathis-neurons.js):
  *
  *   GET  /api/ai/mathis-module?catalog=1   each division's `narrows` and `short`
  *   GET  /api/ai/mathis-module?pulse=1     the map's figures, per held division
@@ -922,7 +922,7 @@ console.log('\n══════════ the map renders the pulse\'s newes
         return q;
       };
       const t0 = await lineFor(body);
-      assert('the turf neuron names its newest entry, on the day the figures were counted: today',
+      assert('the turf work area names its newest entry, on the day the figures were counted: today',
         /Last daily: Field 3 renovation, today\./.test(String(t0)), t0);
       const t1 = await lineFor(shift(body, '2026-12-15', TODAY));
       assert('  the day before: yesterday', /Last daily: Field 3 renovation, yesterday\./.test(String(t1)), t1);
