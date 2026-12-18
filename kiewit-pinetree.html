@@ -3531,7 +3531,7 @@ const DIVISION    = 'kiewit';
 // older one is told it is out of date: reload. Raise the two together.
 // Added here, to every request, not at each save: one left out would be
 // refused, or read as an old page's and shown no archived job.
-const FCT_PAGE_REV = '2';
+const FCT_PAGE_REV = '3';
 (function () {
   const send = window.fetch;
   window.fetch = function (input, init) {
@@ -4540,7 +4540,10 @@ const perm = (() => {
     // purchase-order money stay where they are.
     canSeeJobCost:    ['admin', 'level3'].includes(r),
     // tabs visible to this role (null = all)
-    visibleTabs: (r === 'level1') ? new Set(['info', 'po', 'trucking', 'docs'])
+    // Level 1 reads the Schedule too, view only: Mark Complete and the
+    // Projection Planner are level 2 and up (perm.canEdit). The Construction
+    // Schedule stays level 2 and up.
+    visibleTabs: (r === 'level1') ? new Set(['info', 'schedule', 'po', 'trucking', 'docs'])
                : (r === 'level2') ? new Set(['home', 'schedule', 'construction', 'info', 'po', 'trucking', 'docs'])
                : null,
   };
@@ -4658,6 +4661,13 @@ async function apiGetChecked(key) {
     });
     if (r.status === 401) { logout(); return { ok: false, value: null }; }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    // The job index names the oldest build of this page the server takes job
+    // saves from (X-FCT-Min-Page-Rev). Newer than this one: the page says it
+    // is out of date before a save of its is refused. Blocks nothing.
+    try {
+      const min = r.headers && typeof r.headers.get === 'function' ? Number(r.headers.get('X-FCT-Min-Page-Rev')) : 0;
+      if (min > Number(FCT_PAGE_REV)) _showPageOutOfDate();
+    } catch { /* advisory only */ }
     const { value } = await r.json();
     return { ok: true, value };
   } catch (err) {
@@ -4688,6 +4698,18 @@ function _showSaveError(isAuth, customMsg, keptLocally = true) {
     if (link) link.hidden = true;
   }
   banner.style.display = '';
+}
+
+/**
+ * The server asks for a newer build of this page than this one (the job
+ * index's X-FCT-Min-Page-Rev, read by apiGetChecked): said once, in the save
+ * banner. Nothing was refused; the next job save from this page will be.
+ */
+let _pageOutOfDateShown = false;
+function _showPageOutOfDate() {
+  if (_pageOutOfDateShown) return;
+  _pageOutOfDateShown = true;
+  _showSaveError(false, 'This page is out of date. Reload the page before you make any more changes.', false);
 }
 
 /**
@@ -4807,13 +4829,19 @@ function apiPut(key, value, opts = {}) {
   // Pass { keepalive: true } when flushing on page unload so the browser
   // keeps the request alive after navigation — one that would not fit what
   // the browser carries so goes as an ordinary request (below).
+  // A job's record, or Cost Tracking's rows, saved by a page that draws no
+  // job money (below level 3) says so (costFree): the server then keeps the
+  // money they carry as it is stored (bid prices, the rows' bid figures),
+  // whatever this page's copy of them holds (api/lib/job-money-keep.js).
+  const costFree = typeof perm !== 'undefined' && Boolean(perm) && !perm.canSeeJobCost
+    && (String(key).indexOf('fct_kiewit_project_') === 0 || key === 'fct_kiewit_cost_rows');
   const init = {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${fctToken}`,
     },
-    body: JSON.stringify({ value })
+    body: JSON.stringify(costFree ? { value, costFree: true } : { value })
   };
   // As keepalive only while it fits beside what is out (_keepaliveTake); one
   // that would not goes as an ordinary request — it goes while the page stays
@@ -7582,12 +7610,17 @@ async function _loadAndMigrateDailyRows(opts) {
   for (const { p, rows } of toMigrate) {
     try {
       await drPostBulk(p.id, rows);
-      // Re-save the blob without the embedded rows
-      await fetch(`${API_BASE}/data/fct_kiewit_project_${p.id}`, {
+      // Re-save the blob without the embedded rows. Below level 3 it says
+      // costFree, as apiPut does, so the server keeps the stored money (and
+      // takes the save). One that did not land leaves the rows in the stored
+      // record, to be moved again at the next load: their POST adds no copy.
+      const costFree = typeof perm !== 'undefined' && Boolean(perm) && !perm.canSeeJobCost;
+      const saved = await fetch(`${API_BASE}/data/fct_kiewit_project_${p.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-        body: JSON.stringify({ value: _projBlob(p) })
+        body: JSON.stringify(costFree ? { value: _projBlob(p), costFree: true } : { value: _projBlob(p) })
       });
+      if (!saved.ok) throw new Error(`the job record was not saved (HTTP ${saved.status})`);
       console.log(`[migrate] moved ${rows.length} rows for project ${p.id} to DB`);
     } catch (err) {
       console.warn(`[migrate] project ${p.id} failed:`, err.message);
@@ -7844,7 +7877,12 @@ function _doBidItemPut(projId, biId, keepalive) {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${fctToken}`,
     },
-    body: JSON.stringify({ bidItem: item, ts }),
+    // costFree: this page draws no job money (below level 3), so the server
+    // keeps the line's price as stored (api/bid-items.js). The line goes
+    // whole all the same, its price as read: never left out, which a server
+    // from before took for no price.
+    body: JSON.stringify(typeof perm !== 'undefined' && perm && !perm.canSeeJobCost
+      ? { bidItem: item, ts, costFree: true } : { bidItem: item, ts }),
   };
   // As keepalive only while it fits beside what is out (_keepaliveTake).
   const release = keepalive ? _keepaliveTake(init.body) : null;
@@ -7856,7 +7894,24 @@ function _doBidItemPut(projId, biId, keepalive) {
   const sent = fetch(url, init);
   if (release) sent.then(release, release);
   _projSaveOut(sent.then(async r => {
-    if (r.ok) return;
+    if (r.ok) {
+      // Where the server kept the line's price as stored, it says so and
+      // hands back the stored price keys: this page's copy takes them, so
+      // what it works out from the price is the stored one's. A server from
+      // before says neither.
+      try {
+        const j = await r.json();
+        if (j && j.pricesKept === true && j.prices && typeof j.prices === 'object') {
+          const q = getProj(projId);
+          const line = q && (q.bidItems || []).find(b => b && b.id === biId);
+          if (line) {
+            ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'].forEach(k => { delete line[k]; });
+            Object.assign(line, j.prices);
+          }
+        }
+      } catch { /* the line is saved either way */ }
+      return;
+    }
     console.warn(`[bid-items] PUT ${biId} failed: HTTP ${r.status}`);
     if (r.status === 401) { _showSaveError(true); return; }
     // 404 = blob doesn't exist yet (newly created project hasn't been
@@ -9541,6 +9596,7 @@ async function loadScaleManualEntries() {
 }
 
 function saveScaleManualEntries() {
+  if (!perm.canSeeJobCost) return;   // Scale of Economy: level 3 and admin
   apiPut('fct_kiewit_scale_manual', scaleManualEntries);
   _projSubAggCache = null; // invalidate so next render picks up the change
 }
@@ -9556,6 +9612,7 @@ async function loadSoeUnitOverrides() {
 }
 
 function saveSoeUnitOverrides() {
+  if (!perm.canSeeJobCost) return;   // Scale of Economy: level 3 and admin
   apiPut('fct_kiewit_soe_units', soeUnitOverrides);
 }
 
@@ -10113,9 +10170,28 @@ function addBidItem(projId) {
   renderBidTable(projId);
 }
 
+// Whether a bid line has a price, under any name one has been kept by — as
+// the server reads it (api/lib/job-money-keep.js): blank, 0 and junk are no
+// price. Below level 3 a priced line is not removed (it takes money off the
+// bid budget), and the cost-free view says so only by offering no ✕.
+function _bidLinePriced(b) {
+  if (!b || typeof b !== 'object') return false;
+  return ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'].some(k => {
+    const v = b[k];
+    if (v === undefined || v === null || v === '' || typeof v === 'boolean' || typeof v === 'object') return false;
+    const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/[^0-9.\-]/g, ''));
+    return Number.isFinite(n) && Math.abs(n) > 1e-9;
+  });
+}
+
 function removeBidItem(projId, itemId) {
   const p = getProj(projId); if (!p) return;
   const item = p.bidItems.find(b => b.id === itemId);
+  // Removing a priced line is level 3 and admin.
+  if (!perm.canSeeJobCost && p.bidItems.some(b => b.id === itemId && _bidLinePriced(b))) {
+    alert('This line has a price, so only level 3 or admin can remove it.');
+    return;
+  }
   const label = item ? (item.sub_code || 'this line') : 'this line';
   if (!confirm(`Are you sure you want to delete "${label}"?`)) return;
   p.bidItems = p.bidItems.filter(b => b.id !== itemId);
@@ -10217,6 +10293,8 @@ function _removeCO(projId, biId, coId) {
   renderBidTable(projId);
 }
 function toggleBidItemComplete(projId, biId) {
+  // Level 2 and up: level 1 and sales read the Schedule, view only.
+  if (!perm.canEdit) return;
   const p = getProj(projId); if (!p) return;
   const bi = (p.bidItems || []).find(b => b.id === biId); if (!bi) return;
   bi.is_complete = !bi.is_complete;
@@ -11483,6 +11561,11 @@ function renderBidFooter(projId, opts = {}) {
 
 function removeBidGroup(projId, costCode) {
   const p = getProj(projId); if (!p) return;
+  // Removing priced lines is level 3 and admin (removeBidItem).
+  if (!perm.canSeeJobCost && (p.bidItems || []).some(b => b.cost_code === costCode && _bidLinePriced(b))) {
+    alert('Lines under this cost code have prices, so only level 3 or admin can remove them.');
+    return;
+  }
   p.bidItems = (p.bidItems || []).filter(b => b.cost_code !== costCode);
   const ms = p['bid-group-measures'];
   if (ms && Object.prototype.hasOwnProperty.call(ms, costCode)) delete ms[costCode];
@@ -11492,6 +11575,12 @@ function removeBidGroup(projId, costCode) {
 
 function updateBidGroupCode(projId, oldCode, newCode) {
   const p = getProj(projId); if (!p) return;
+  // A section with priced lines keeps its cost code below level 3: their
+  // prices would go with a new one (api/lib/job-money-keep.js).
+  if (!perm.canSeeJobCost && (p.bidItems || []).some(b => b.cost_code === oldCode && _bidLinePriced(b))) {
+    alert('This section has a priced line, so only level 3 or admin can change its cost code.');
+    return;
+  }
   (p.bidItems || []).forEach(b => { if (b.cost_code === oldCode) b.cost_code = newCode; });
   // The section's measured quantity is keyed by its cost code, so it follows
   // the rename. Renaming onto a code that already has one merges the two
@@ -21072,6 +21161,9 @@ function exportLaborCSV() {
 // ── Scale of Economy — sent-entries helpers ──────────────────────────────────
 
 function _soeDeleteManual(id) {
+  // Scale of Economy is level 3 and admin (job costs): below that the page
+  // neither shows it nor saves it.
+  if (!perm.canSeeJobCost) return;
   if (!confirm('Remove this entry from Scale of Economy?')) return;
   scaleManualEntries = scaleManualEntries.filter(e => e.id !== id);
   saveScaleManualEntries();
@@ -21156,6 +21248,7 @@ function _soeSendFromCT(btn, costCode, subCode, runQty, totalCost, laborHrs, equ
 }
 
 function _soeSendConfirm() {
+  if (!perm.canSeeJobCost) return;   // level 3 and admin, as _soeDeleteManual
   const pop = document.getElementById('soe-send-pop');
   if (!pop) return;
   const labelEl = document.getElementById('soe-send-label');
@@ -22151,6 +22244,7 @@ function _soeEditUnit(costCode, subCode, el) {
 }
 
 function _soeSetUnit(costCode, subCode, newUnit) {
+  if (!perm.canSeeJobCost) return;   // level 3 and admin, as _soeDeleteManual
   // Always persist in the dedicated unit-override store so units stick even
   // when no bidItems exist for this cost code / sub code combination.
   const key = costCode + '||' + subCode;
@@ -29638,9 +29732,10 @@ function renderScheduleProjectDetail(proj) {
         ${targetDateFmt ? `<div style="font-size:0.68rem;color:var(--blue);margin-top:0.1rem${schedDates.autoTarget ? ';opacity:0.6;font-style:italic' : ''}" title="${schedDates.autoTarget ? 'No target date entered — this is the latest day the crew booked work to this sub code. Days left, required pace and projected finish are still measured against the project deadline, never against this date.' : 'Target date entered on the bid line — days left and projected finish are measured against it.'}">◼ ${schedDates.autoTarget ? 'Last worked' : 'Target'}: ${targetDateFmt}</div>` : ''}
         <div style="font-size:0.7rem;color:var(--muted);margin-top:0.1rem">${esc(employees)}</div>
         ${equipment !== '—' ? `<div style="font-size:0.7rem;color:var(--muted)">${esc(equipment)}</div>` : ''}
-        <button onclick="toggleBidItemComplete('${projId}','${bi.id}')"
+        ${perm.canEdit ? `<button onclick="toggleBidItemComplete('${projId}','${bi.id}')"
           style="margin-top:0.3rem;font-size:0.62rem;padding:0.1rem 0.35rem;border-radius:3px;cursor:pointer;border:1px solid ${forcedComplete?'var(--green)':'var(--border)'};background:${forcedComplete?'rgba(34,197,94,0.12)':'var(--surface2)'};color:${forcedComplete?'var(--green)':'var(--muted)'}"
-          title="${forcedComplete?'Unmark complete':'Mark as complete'}">${forcedComplete ? '✓ Marked Complete' : '○ Mark Complete'}</button>
+          title="${forcedComplete?'Unmark complete':'Mark as complete'}">${forcedComplete ? '✓ Marked Complete' : '○ Mark Complete'}</button>`
+          : forcedComplete ? `<div class="sched-marked-done" style="margin-top:0.3rem;font-size:0.62rem;color:var(--green)">✓ Marked Complete</div>` : ''}
       </td>
       <td class="num">${bidQty > 0
         ? fmt(bidQty, 1) + (uLabel ? `<span style="font-size:0.65rem;color:var(--muted)">${uLabel}</span>` : '')
@@ -29937,7 +30032,7 @@ async function renderScheduleTab() {
       // so the chart is offered for a job that has never been dated by hand.
       const hasGanttData = hasBidItems && (proj.bidItems || []).some(bi => _schedBidDates(bi, proj.id).start);
       if (aiBtn)    aiBtn.style.display    = hasBidItems  ? '' : 'none';
-      if (ppBtn)    ppBtn.style.display    = hasBidItems  ? '' : 'none';
+      if (ppBtn)    ppBtn.style.display    = hasBidItems && perm.canEdit ? '' : 'none';
       if (pmBtn)    pmBtn.style.display    = hasBidItems  ? '' : 'none';
       if (pdfBtn)   pdfBtn.style.display   = hasBidItems  ? '' : 'none';
       if (ganttBtn) ganttBtn.style.display = hasGanttData ? '' : 'none';
@@ -31541,6 +31636,8 @@ function _ppAutoFill(proj, biKey) {
 
 /** Persist the current PP schedule into the project blob and save to DB. */
 function _ppSave() {
+  // Level 2 and up: below that the Schedule is view only.
+  if (!perm.canEdit) return;
   const proj = getProj(_pp.projId);
   if (!proj) return;
   proj.ppSchedule = JSON.parse(JSON.stringify(_pp.schedule));

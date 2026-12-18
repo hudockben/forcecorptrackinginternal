@@ -294,6 +294,54 @@ async function cleanUp() {
         && Number((await stored('fct_project_j1')).bidItems.find(b => b.id === 'b1-j1').quantity) === 1200, JSON.stringify(next));
     }
 
+    // REGRESSION (job money, C3): the pages drew job money at every level up
+    // to build 2. Build 3 draws it at level 3 and admin only, and sends
+    // costFree below that, so the server takes job saves from build 3 on: a
+    // Turf level 2 tab of build 2 still has a Unit Cost box, and its line
+    // saves are refused with the Reload message rather than taken. The job
+    // index's reads name the build (X-FCT-Min-Page-Rev), so a page of this
+    // build or later can say it is out of date before a save is refused.
+    console.log('\n[build 3: a page of build 2 is out of date, and the job index says which build is taken]');
+    {
+      assert('the server takes job saves from build 3 on', pageRev.MIN_PAGE_REV === 3, pageRev.MIN_PAGE_REV);
+      await cleanUp();
+      const job = JOB('j1', 'Job one');
+      await seed('fct_project_j1', job);
+      await seed('fct_projects_index', { ids: ['j1'], _ts: 1000 });
+      const LINE = { id: 'b1-j1', cost_code: 'Turf', sub_code: 'Install', quantity: '1500', unit: 'SF', unit_cost: '7' };
+      const two = await bid('fct_project_j1', 'j1', LINE, { referer: SITE + '/tracker.html', 'x-fct-page-rev': '2' });
+      assert('a bid line from a Turf page of build 2 is refused 409 Reload, the bid as it was',
+        isReload(two) && same(await stored('fct_project_j1'), job), JSON.stringify(two));
+      const twoJob = await put('fct_project_j1', Object.assign({}, job, { 'contract-amount': '1' }), { referer: SITE + '/tracker.html', 'x-fct-page-rev': '2' });
+      assert('  and so is its save of the whole job', isReload(twoJob) && same(await stored('fct_project_j1'), job), JSON.stringify(twoJob));
+      const three = await bid('fct_project_j1', 'j1', LINE, { referer: SITE + '/tracker.html', 'x-fct-page-rev': '3' });
+      assert('(control) a page of build 3 saves the line', three.code === 200
+        && Number((await stored('fct_project_j1')).bidItems.find(b => b.id === 'b1-j1').quantity) === 1500, JSON.stringify(three));
+      // What a read answers in its headers.
+      const getH = (key, from) => new Promise((resolve, reject) => {
+        const headers = {};
+        const req = { method: 'GET', query: { key }, headers: Object.assign({ authorization: 'Bearer t' }, from || {}), body: {} };
+        const res = {
+          setHeader(k, v) { headers[String(k).toLowerCase()] = String(v); }, status(c) { this._c = c; return this; },
+          json(o) { resolve({ code: this._c || 200, body: o, headers }); return this; },
+          end() { resolve({ code: this._c || 200, body: null, headers }); return this; },
+        };
+        Promise.resolve(dataHandler(req, res)).catch(reject);
+      });
+      for (const key of ['fct_projects_index', 'fct_paving_projects_index', 'fct_kiewit_projects_index', 'fct_mansio_projects_index']) {
+        const r = await getH(key, CURRENT);
+        assert(`a read of ${key} names build 3 (X-FCT-Min-Page-Rev), and the browser may read it`,
+          r.code === 200 && r.headers['x-fct-min-page-rev'] === '3' && /X-FCT-Min-Page-Rev/.test(r.headers['access-control-expose-headers'] || ''),
+          JSON.stringify(r.headers));
+      }
+      const old = await getH('fct_projects_index', OLD_TURF);
+      assert('  a page that names no build reads it as before, the header with it', old.code === 200 && old.body && old.body.value
+        && old.headers['x-fct-min-page-rev'] === '3', JSON.stringify(old));
+      const other = await getH('fct_project_j1', CURRENT);
+      assert('(control) a read of a job record does not name it', other.code === 200 && other.headers['x-fct-min-page-rev'] === undefined,
+        JSON.stringify(other.headers));
+    }
+
     console.log('\n[an out-of-date page\'s save of the job index moves the stamp alone]');
     for (const [div, prefix, indexKey, page] of DIVS) {
       await cleanUp();

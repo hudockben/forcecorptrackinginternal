@@ -1112,24 +1112,40 @@ function checkPlanMarkup(page, src) {
   assert('bid table header: Plan / Day right after Target Date, with the tooltip',
     head.includes(`<th>Start Date</th><th>Target Date</th>\n        <th class="num" title="${TIP}">Plan / Day</th>`));
   const render = requireFn(src, 'renderBidTable', page.file);
-  const cols = /const COLS\s+= readonly \? (\d+) : (\d+);/.exec(render);
+  // Turf has a third layout below level 3 (costFree: no money columns).
+  const cols = /const COLS\s+= readonly \? (\d+) : (?:costFree \? (\d+) : )?(\d+);/.exec(render);
   const editable = render.slice(render.indexOf(': `<td class="bid-del"'), render.indexOf('tbody.appendChild(childTr)'));
   const tdsIn = s => (s.match(/<td[ >]/g) || []).length;
   const block = name => { const a = render.indexOf(`const ${name} = \``); return render.slice(a, render.indexOf('`;', a)); };
   const rowCells = tdsIn(editable) + tdsIn(block('calcCellsA')) + tdsIn(block('calcCellsB'))
     + (editable.match(/\$\{_bidDateCellHTML\(/g) || []).length + (editable.match(/\$\{_bidPlanRateCellHTML\(/g) || []).length;
   assert('editable row: one cell per header, and the group header spans exactly that',
-    ths.length === 19 && rowCells === 19 && !!cols && Number(cols[2]) === 19 && Number(cols[1]) === 14,
-    `${ths.length} th / ${rowCells} td / COLS ${cols && cols[2]}`);
+    ths.length === 19 && rowCells === 19 && !!cols && Number(cols[3]) === 19 && Number(cols[1]) === 14,
+    `${ths.length} th / ${rowCells} td / COLS ${cols && cols[3]}`);
+  if (cols && cols[2]) {
+    // The cost-free row trades the Unit Cost box and the eight cells after
+    // Qty Completed for Cum. Hours and # Laborers: seven money headers go.
+    const cfCells = rowCells - 1 - tdsIn(block('calcCellsB')) + tdsIn(block('calcCellsHrs'));
+    const money = (head.match(/<th[^>]*bid-money-th/g) || []).length;
+    assert('cost-free row: one cell per header left once the seven money headers go, and COLS says so',
+      Number(cols[2]) === 12 && cfCells === 12 && money === 7 && ths.length - money === 12,
+      `COLS ${cols[2]} / ${cfCells} td / ${money} money th`);
+  }
   assert('…the Plan / Day cell sits straight after the Target Date cell',
     /\$\{_bidDateCellHTML\(projId, b, 'target_date', _auto\.target\)\}\s*\$\{_bidPlanRateCellHTML\(projId, b\)\}/.test(editable));
   assert('…and only in the editable table (the dashboard keeps its 14 columns)',
     (render.match(/_bidPlanRateCellHTML/g) || []).length === 1);
   assert('group total row: a blank under Plan / Day', /<td><\/td><td><\/td><td><\/td><td class="bid-calc" title="Distinct days worked across this cost code/.test(render));
   const foot = requireFn(src, 'renderBidFooter', page.file);
-  const footRow = /footEl\.innerHTML = readonly \? cells : `([^`]*)`/.exec(foot);
-  const footCells = footRow ? tdsIn(footRow[1]) + tdsIn(foot.slice(foot.indexOf('const cells = `'), foot.indexOf('`;', foot.indexOf('const cells = `')))) : 0;
+  const footRow = /footEl\.innerHTML = readonly \? cells\s*: (?:costFree \? `([^`]*)`\s*: )?`([^`]*)`/.exec(foot);
+  // The Days Worked cell may be its own const (daysCell), shared by both layouts.
+  const dayRefs = t => (t.match(/\$\{daysCell\}/g) || []).length;
+  const footCells = footRow ? tdsIn(footRow[2]) + dayRefs(footRow[2]) + tdsIn(foot.slice(foot.indexOf('const cells = `'), foot.indexOf('`;', foot.indexOf('const cells = `')))) : 0;
   assert('footer: one cell per column', footCells === 19, footCells);
+  if (footRow && footRow[1] !== undefined) {
+    const cf = tdsIn(footRow[1]) + dayRefs(footRow[1]);
+    assert('cost-free footer: one cell per column, and no dollar figure', cf === 12 && !/\$'|'\$/.test(footRow[1]), cf);
+  }
 }
 
 function planDom(page, src, role) {

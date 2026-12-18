@@ -26,7 +26,14 @@
  *   - Turf's Production Rate: the cost card and unit costs at level 3 only;
  *   - Paving and Kiewit: the level 2 Home, and the Analytics menu, with a
  *     direct call for Labor Analytics;
- *   - Trucking as sales: no truck rate or total, on screen or in the CSV.
+ *   - Trucking as sales: no truck rate or total, on screen or in the CSV;
+ *   - the Schedule: level 1 has the tab, view only, as sales is (no Mark
+ *     Complete, no Projection Planner); at level 2 a Mark Complete saves the
+ *     job with costFree, at level 3 without it;
+ *   - Turf level 2's Bid Items: twelve columns and no dollar figure but the
+ *     contract value;
+ *   - the out-of-date banner: none while the job index names this build, and
+ *     shown at boot when it names a newer one (X-FCT-Min-Page-Rev).
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -109,10 +116,10 @@ const server = http.createServer((rq, res) => {
 });
 
 let browser = null, BASE = '';
-async function openPage(page0, level, viewport) {
+async function openPage(page0, level, viewport, opts = {}) {
   const ctx = await browser.newContext({ viewport, locale: 'en-US', acceptDownloads: true });
   const page = await ctx.newPage();
-  const errors = [];
+  const errors = [], puts = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.dismiss().catch(() => {}));
   const fx = fixture();
@@ -130,7 +137,11 @@ async function openPage(page0, level, viewport) {
   await page.route('**/api/**', async route => {
     const rq = route.request(), url = new URL(rq.url()), p = url.pathname, m = rq.method();
     const json = (b, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
-    if (m !== 'GET') return json({ ok: true });
+    if (m !== 'GET') {
+      let body = null; try { body = JSON.parse(rq.postData() || 'null'); } catch {}
+      puts.push({ path: p + url.search, method: m, body });
+      return json({ ok: true });
+    }
     if (p === '/api/data/_batch') {
       const keys = String(url.searchParams.get('keys') || '').split(',');
       const values = {};
@@ -139,7 +150,11 @@ async function openPage(page0, level, viewport) {
     }
     if (p.startsWith('/api/data/')) {
       const key = decodeURIComponent(p.slice('/api/data/'.length));
-      if (key === page0.prefix + 'projects_index') return json({ value: { ids: ['jm0', 'jm1'], _ts: 1 } });
+      if (key === page0.prefix + 'projects_index') {
+        const headers = opts.minRev ? { 'X-FCT-Min-Page-Rev': String(opts.minRev) } : {};
+        return route.fulfill({ status: 200, contentType: 'application/json', headers,
+          body: JSON.stringify({ value: { ids: ['jm0', 'jm1'], _ts: 1 } }) }).catch(() => {});
+      }
       return json({ value: null });
     }
     if (p === '/api/daily-rows') return json({ rows: fx.rows, hasMore: false });
@@ -174,7 +189,7 @@ async function openPage(page0, level, viewport) {
     window.dwReportTab = () => ({ fill(h) { window.__reports.push(String(h)); }, fail() {}, progress() {}, close() {}, closed: false });
     window.openReportEmailModal = o => { window.__reports.push(String(o && o.getHTML ? o.getHTML() : '')); };
   });
-  return { ctx, page, errors };
+  return { ctx, page, errors, puts };
 }
 const textAndTitles = (page, sel) => page.evaluate(sel => {
   const el = document.querySelector(sel);
@@ -201,7 +216,7 @@ async function showTab(page, tab) {
         for (const level of pg.levels) {
           if (phone && pg.key === 'M') continue;
           console.log(`\n[${pg.file} — ${level} — ${phone ? 'phone' : 'desktop'}]`);
-          const { ctx, page, errors } = await openPage(pg, level, viewport);
+          const { ctx, page, errors, puts } = await openPage(pg, level, viewport);
           const money = level === 'level3';
           try {
             // ── Daily Tracking, from the card ──
@@ -391,12 +406,104 @@ async function showTab(page, tab) {
               const html = await page.evaluate(() => document.getElementById('trucking-root').innerHTML);
               assert('trucking: the truck rate and total stay at levels 1 and 2', norm(html).includes(S.truckRate) && norm(html).includes('155.42'));
             }
+            // ── The Schedule: level 1 reads it, level 2 and up mark lines complete ──
+            {
+              const canEdit = level === 'level2' || level === 'level3';
+              // Paving has a Schedule tab; Turf and Kiewit a Schedules menu
+              // holding the Schedule and the Construction Schedule.
+              const st = await page.evaluate(() => {
+                const shown = el => !!el && getComputedStyle(el).display !== 'none' && el.style.display !== 'none';
+                const b = document.querySelector('.tab-btn[data-tab="schedule"]');
+                const wrap = document.querySelector('.schedules-dropdown-wrap');
+                const item = id => document.getElementById('schedules-item-' + id);
+                return { schedule: b ? shown(b) : shown(wrap) && shown(item('schedule')),
+                         construction: !!item('construction') && shown(wrap) && shown(item('construction')) };
+              });
+              if (level === 'level1') {
+                assert('schedule (level 1): the tab is shown', st.schedule, JSON.stringify(st));
+                assert('  and no Construction Schedule', !st.construction, JSON.stringify(st));
+              }
+              await page.evaluate(() => {
+                if (typeof schedulesSwitchTab === 'function' && document.getElementById('schedules-item-schedule')) schedulesSwitchTab('schedule');
+                else { const b = document.querySelector('.tab-btn[data-tab="schedule"]'); if (b) b.click(); }
+              });
+              await sleep(250);
+              await page.evaluate(async () => {
+                const sel = document.getElementById('sched-proj-select');
+                sel.innerHTML = '<option value="jm1">job</option>'; sel.value = 'jm1';
+                await renderScheduleTab();
+              });
+              await sleep(250);
+              const sc = await page.evaluate(() => ({
+                marks: [...document.querySelectorAll('#sched-body button')].filter(b => /Mark Complete/.test(b.textContent)).length,
+                line: /Excavation|100/.test((document.getElementById('sched-body') || {}).textContent || ''),
+                pp: (() => { const b = document.getElementById('sched-pp-btn'); return !!b && getComputedStyle(b).display !== 'none'; })(),
+              }));
+              assert('schedule: the job\'s line is drawn', sc.line);
+              if (!canEdit) {
+                assert('schedule (view only): no Mark Complete and no Projection Planner', sc.marks === 0 && !sc.pp, JSON.stringify(sc));
+              } else {
+                assert('schedule: Mark Complete and the Projection Planner (control)', sc.marks > 0 && sc.pp, JSON.stringify(sc));
+                puts.length = 0;
+                await page.evaluate(() => [...document.querySelectorAll('#sched-body button')].find(b => /Mark Complete/.test(b.textContent)).click());
+                for (let i = 0; i < 30 && !puts.some(x => /project_jm1/.test(x.path)); i++) await sleep(100);
+                const put = puts.find(x => /project_jm1/.test(x.path));
+                assert(`schedule: Mark Complete saves the job${money ? ' (control: no costFree)' : ' with costFree'}`,
+                  put && put.body && put.body.value && (money ? put.body.costFree === undefined : put.body.costFree === true),
+                  JSON.stringify(puts.map(x => x.path + ' ' + JSON.stringify(x.body && x.body.costFree))));
+              }
+            }
+
+            // ── Turf level 2: the bid without its money ──
+            if (pg.key === 'T' && level === 'level2' && !phone) {
+              await showTab(page, 'info');
+              await page.evaluate(() => {
+                const b = [...document.querySelectorAll('button')].find(x => /openBidView\('jm1'\)/.test(x.getAttribute('onclick') || ''));
+                if (b) b.click(); else openBidView('jm1');
+              });
+              await page.waitForSelector('#bid-fullscreen', { state: 'visible', timeout: 10000 });
+              await sleep(400);
+              const bv = await page.evaluate(() => {
+                const fs = document.getElementById('bid-fullscreen');
+                const row = fs.querySelector('tbody tr.bid-group-child:not(.bid-group-total)');
+                return { th: fs.querySelectorAll('thead th').length, td: row ? row.children.length : 0,
+                         uc: !!fs.querySelector('td.bid-uc'), html: fs.innerHTML };
+              });
+              const t = await textAndTitles(page, '#bid-fullscreen');
+              assert('bid view (level 2): twelve columns, no Unit Cost box', bv.th === 12 && bv.td === 12 && !bv.uc, JSON.stringify([bv.th, bv.td, bv.uc]));
+              assert('bid view (level 2): no bid, cost or rate figure', hiddenIn(bv.html).length === 0, hiddenIn(bv.html));
+              assert('bid view (level 2): no dollar figure but the contract value', notAllowed(t, [S.contract]).length === 0, notAllowed(t, [S.contract]));
+              await page.evaluate(() => closeBidView());
+            }
+
             assert('no page error', errors.length === 0, errors.slice(0, 3).join(' | '));
           } catch (e) {
             assert('the walk-through finished', false, e.message);
           }
           await ctx.close();
         }
+      }
+    }
+
+    // ── The out-of-date banner (advisory: it blocks nothing) ──
+    for (const pg of PAGES) {
+      console.log(`\n[${pg.file} — the out-of-date banner]`);
+      const rev = Number((fs.readFileSync(path.join(ROOT, pg.file), 'utf8').match(/const FCT_PAGE_REV = '(\d+)'/) || [])[1]);
+      for (const [minRev, want] of [[rev, false], [rev + 1, true]]) {
+        const { ctx, page, errors } = await openPage(pg, 'level2', { width: 1400, height: 900 }, { minRev });
+        try {
+          const b = await page.evaluate(() => {
+            const el = document.getElementById('save-error-banner');
+            return { shown: !!el && getComputedStyle(el).display !== 'none', msg: (document.getElementById('save-error-msg') || {}).textContent || '' };
+          });
+          if (want) assert(`the job index names build ${minRev}: "out of date, reload" is shown`, b.shown && /This page is out of date\. Reload the page/.test(b.msg), JSON.stringify(b));
+          else assert(`the job index names build ${minRev} (this page's): no banner`, !b.shown, JSON.stringify(b));
+          assert('  and the jobs still load', await page.evaluate(() => projectsList.some(p => p.id === 'jm1')));
+          assert('  no page error', errors.length === 0, errors.slice(0, 3).join(' | '));
+        } catch (e) {
+          assert('the banner check finished', false, e.message);
+        }
+        await ctx.close();
       }
     }
   } finally {

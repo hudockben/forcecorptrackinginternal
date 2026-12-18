@@ -3956,9 +3956,10 @@ console.log('\n══════════ the help text is still true ══
   // likely to drift and most costly if they do.
   const perm = pages['tracker.html'];
   // Turf's level1 also reads Procurement, a tab only tracker.html has. The
-  // four the common access_levels text names are still exactly the rest.
-  assert('level1 really does see only those four tabs (plus turf\'s Procurement)',
-    /visibleTabs: \(r === 'level1'\) \? new Set\(\['info', 'po', 'procurement', 'trucking', 'docs'\]\)/.test(perm),
+  // five the common access_levels text names are still exactly the rest
+  // (the Schedule is view only there: Mark Complete is level2 and up).
+  assert('level1 really does see only those five tabs (plus turf\'s Procurement)',
+    /visibleTabs: \(r === 'level1'\) \? new Set\(\['info', 'schedule', 'po', 'procurement', 'trucking', 'docs'\]\)/.test(perm),
     'the access_levels topic lists exactly these');
   assert('  and the Admin menu really is hidden below level3',
     /anyAdminVisible = perm\.visibleTabs\.has\('equip'\) \|\| perm\.visibleTabs\.has\('supplier'\) \|\| perm\.isAdmin/.test(perm),

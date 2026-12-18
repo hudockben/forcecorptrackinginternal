@@ -35,7 +35,9 @@
  *   - daily entries are left alone: one made, changed or deleted on that tab
  *     is saved, and the page shows no error for it;
  *   - Delete Job on that tab takes nothing of the job: its record refused,
- *     and its daily entries with it — they went, and the job stayed.
+ *     and its daily entries with it — they went, and the job stayed;
+ *   - a tab of the build before this one (it names it): a bid line is
+ *     refused 409, the reason shown, and nothing saved.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -183,6 +185,8 @@ async function openPage(who, opts = {}) {
     const headers = Object.assign({}, rq.headers());
     const named = headers['x-fct-page-rev'];
     if (opts.outOfDate) delete headers['x-fct-page-rev'];
+    // A tab of an earlier build names that build.
+    if (opts.asBuild !== undefined) headers['x-fct-page-rev'] = opts.asBuild;
     const json = (b, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) }).catch(() => {});
     const note = (key, extra) => { const e = Object.assign({ m, key, named, referer: headers.referer || '' }, extra || {}); log.push(e); return e; };
     if (p.startsWith('/api/data/')) {
@@ -452,6 +456,26 @@ const banner = page => page.evaluate(() => {
     assert('  the page says why', /out of date/.test(await banner(old.page)), await banner(old.page));
     assert('no page errors', old.errors.length === 0, old.errors.join(' | '));
     await old.ctx.close();
+
+    // REGRESSION (job money, C3): build 3 is the first build whose Turf level
+    // 2 has no Unit Cost box and marks its saves cost-free. A tab of build 2
+    // left open names its build, so its bid line is refused 409 — not 404 as
+    // a tab that names none — and it shows the reason itself, saving nothing.
+    const prev = '2';
+    const two = await openPage('peer', { asBuild: prev });
+    two.log.length = 0;
+    await two.page.evaluate(() => { const p = getProj('j2'); p.bidItems[0].quantity = '3'; p.bidItems[0].unit_cost = '0.5'; patchBidItem('j2', 'b-j2'); });
+    await until(async () => two.log.some(l => /^bid-items:/.test(l.key) && l.status));
+    await until(async () => (await banner(two.page)) !== '', 4000);
+    await quiet(two.log, 1500);
+    assert(`a tab of build ${prev}: its bid line is refused 409, and no whole-job save follows`,
+      two.log.filter(l => /^bid-items:/.test(l.key)).map(l => l.status).join(' ') === '409' && jobPuts(two.log).length === 0,
+      JSON.stringify(two.log.filter(l => l.m !== 'GET').map(l => [l.m, l.key, l.named, l.status])));
+    assert('  the stored bid is as it was', same(await getKey('fct_project_j2'), before.j2), JSON.stringify((await getKey('fct_project_j2')).bidItems));
+    assert('  and the page says why: out of date, reload — not that the edit was kept', /out of date/.test(await banner(two.page))
+      && /Reload the page/.test(await banner(two.page)) && !/kept locally/i.test(await banner(two.page)), await banner(two.page));
+    assert('  no page errors', two.errors.length === 0, two.errors.join(' | '));
+    await two.ctx.close();
   } finally {
     await cleanUp().catch(() => {});
     await browser.close().catch(() => {});

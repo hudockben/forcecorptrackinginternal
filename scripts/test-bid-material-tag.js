@@ -179,7 +179,10 @@ function load(src) {
     function jumps() { const j = _jumps; _jumps = []; return j; }
     function bidCloses() { const n = _bidCloses; _bidCloses = 0; return n; }
 
-    // renderBidTable's other company, flattened.
+    // renderBidTable's other company, flattened. The tag is a level 3 and
+    // admin figure (perm.canSeeJobCost); below that the table draws none.
+    var perm = { canEdit: true, canSeeJobCost: true };
+    ${src.includes('function _bidLinePriced(') ? extractFunction(src, '_bidLinePriced') : ''}
     function _bidScrollParent() { return null; }
     function renderBidFooter() {}
     function _renderBidOffBidBadge() {}

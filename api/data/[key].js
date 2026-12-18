@@ -8,7 +8,7 @@ const { guardInjectedBlobWrite } = require('../lib/injected-blob-guard');
 // blob endpoint — so its read-time orphan sweep has to live here.
 const { sweepInjectedObRows } = require('../lib/dust-ob-injected');
 // What a job page left open since before the current build may still do.
-const { isCurrentPage, oldJobPage, refuseOldPage } = require('../lib/page-rev');
+const { MIN_PAGE_REV, isCurrentPage, oldJobPage, refuseOldPage } = require('../lib/page-rev');
 // A save that would wipe a list: refused (api/lib/wipe-guard.js).
 const { wipeSpecFor, checkWipe, refuseWipe, refuseUnchecked } = require('../lib/wipe-guard');
 // Machines renamed from the equipment register: old names saved by a stale tab
@@ -158,6 +158,7 @@ module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, PATCH, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-FCT-Page-Rev');
+  res.setHeader('Access-Control-Expose-Headers', 'X-FCT-Min-Page-Rev');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 
@@ -265,6 +266,10 @@ module.exports = async (req, res) => {
   const scopedKey = `${payload.companyCode}:${key}`;
 
   if (req.method === 'GET') {
+    // The job index says which build of the job pages this server takes job
+    // saves from (api/lib/page-rev.js): a page that finds itself older shows
+    // that it is out of date, before a save of its is refused. Advisory.
+    if (JOB_INDEX_KEYS.has(key)) res.setHeader('X-FCT-Min-Page-Rev', String(MIN_PAGE_REV));
     // updated_at is returned so a caller doing a read-modify-write can hand it
     // back as `baseUpdatedAt` on the PUT and have the write rejected if anyone
     // else changed the blob in between. Purely additive — callers that ignore

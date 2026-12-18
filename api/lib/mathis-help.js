@@ -99,24 +99,52 @@ const JOB_TOPICS = {
     claims: ['canDeleteProject', 'visibleTabs'],
     text:
       'Levels are set per division. ' +
-      'level1 sees the Project Dashboard, Purchase Orders, Trucking and Documents, and can change nothing. ' +
-      'level2 adds the Schedule and can enter and edit rows, purchase orders and uploads. ' +
-      'level3 sees every tab, including Daily Tracking, Cost Tracking, Analytics and the Admin menu — ' +
-      'which is where pay rates are — and can delete a project. ' +
+      'level1 sees the Project Dashboard, the Schedule, Purchase Orders, Trucking and Documents, and can change nothing. ' +
+      'level2 can also enter and edit rows, purchase orders and uploads, and mark schedule lines complete. ' +
+      'Below level3 no job page shows what a job costs: no bid budgets, unit costs, projected cost or profit, ' +
+      'pay rates, or what a daily entry cost. Contract value, invoices and retention stay visible to level1 and ' +
+      'level2, as do Trucking\'s rates and totals, and purchase-order prices are visible at every level that sees ' +
+      'Purchase Orders. ' +
+      'level3 sees every tab, including Cost Tracking, all of Analytics and the Admin menu — ' +
+      'which is where pay rates are — sees every cost figure and the Daily Summary, and can delete a project. ' +
       'An administrator adds deleting and restoring documents (anyone who may upload can move their own upload ' +
       'to the trash within 24 hours of uploading it). ' +
       'Turf and Paving also offer a sales level, for the people who sell the work: the Schedule, Purchase Orders, ' +
       'Documents and Trucking to look at and the CRM to work in — no Home, Cost Tracking, Project Dashboard, ' +
-      'Analytics or Daily Summary, and no job contract, cost or profit figures from Mathis either. ' +
+      'Analytics or Daily Summary, no truck rates or totals, and no job contract, cost or profit figures from ' +
+      'Mathis either. ' +
       'Mathis answers within whatever the asking person holds: the figures it will not show are the same ones ' +
       'their own screen will not show.',
     // Procurement is turf-only for now (procurement.js, switched on by
-    // tracker.html alone), so the sentence about who sees it is turf's.
+    // tracker.html alone), so the sentence about who sees it is turf's. The
+    // claim is the tail of the level1 and level2 sets, which holds whatever
+    // sits before 'po' in them.
     perDivision: {
       turf: {
-        claims: ['data-tab="procurement"', "new Set(['info', 'po', 'procurement', 'trucking', 'docs'])"],
+        claims: ['data-tab="procurement"', "'po', 'procurement', 'trucking', 'docs'])", 'Bid Items &#8594;'],
         text: 'On this page there is also a Procurement tab, each job\'s material buy-out sheet: level1 sees it ' +
-          'and can export it, level2 and up edit it and send bid lines to it, and the sales level does not see it.',
+          'and can export it, level2 and up edit it and send bid lines to it, and the sales level does not see it. ' +
+          'level2 also opens a job\'s Bid Items, without prices: quantities, dates, Plan / Day and change orders ' +
+          'can be changed there, and pricing lines is level3 and admin only. Home and Analytics are level3 and ' +
+          'admin only here.',
+      },
+      paving: {
+        claims: ['data-tab="home"', 'analytics-item-equip', 'analytics-item-customrpt'],
+        text: 'On this page level2 also gets the Home tab, without job costs, and level1 and level2 open ' +
+          'Analytics ▾ for Equipment Utilization, with machine hours but no costs, and Custom Reporting, with the ' +
+          'customer columns only.',
+      },
+      kiewit: {
+        claims: ['data-tab="home"', 'schedules-item-construction', 'analytics-item-equip', 'analytics-item-customrpt'],
+        text: 'On this page level2 also gets the Home tab, without job costs, and the Construction Schedule, which ' +
+          'level1 does not see; level1 and level2 open Analytics ▾ for Equipment Utilization, with machine hours ' +
+          'but no costs, and Custom Reporting, with the customer columns only.',
+      },
+      mansio: {
+        claims: ['data-tab="home"', 'schedules-item-construction', 'analytics-item-equip', 'analytics-item-customrpt'],
+        text: 'On this page level2 also gets the Home tab, without job costs, and the Construction Schedule, which ' +
+          'level1 does not see; level1 and level2 open Analytics ▾ for Equipment Utilization, with machine hours ' +
+          'but no costs, and Custom Reporting, with the customer columns only.',
       },
     },
   },

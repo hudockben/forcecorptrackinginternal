@@ -3521,10 +3521,10 @@
       <thead><tr>
         <th style="width:28px"></th>
         <th>Cost Code <button class="cfb bfb" data-bf="cost_code">▼</button> / Sub Code <button class="cfb bfb" data-bf="sub_code">▼</button></th>
-        <th>Unit</th><th class="num">Bid Qty</th><th class="num">Running Qty</th><th class="num">Qty Completed</th><th class="num">Unit Cost</th><th class="num">Running Unit Cost</th><th class="num">Past Avg UC</th>
-        <th class="num">Cost Total</th><th class="num">Actual Cost</th>
+        <th>Unit</th><th class="num">Bid Qty</th><th class="num">Running Qty</th><th class="num">Qty Completed</th><th class="num bid-money-th">Unit Cost</th><th class="num bid-money-th">Running Unit Cost</th><th class="num bid-money-th">Past Avg UC</th>
+        <th class="num bid-money-th">Cost Total</th><th class="num bid-money-th">Actual Cost</th>
         <th class="num">Cum. Hours</th><th class="num"># Laborers</th>
-        <th class="num">Variance</th><th class="num">Projected Cost</th>
+        <th class="num bid-money-th">Variance</th><th class="num bid-money-th">Projected Cost</th>
         <th>Start Date</th><th>Target Date</th>
         <th class="num" title="Planned production per working day (in the item&#39;s unit). Leave blank to plan from Start/Target dates.">Plan / Day</th>
         <th class="num" title="Distinct days this sub code has been worked. A date counts once however many crew or rows were booked to it, and the gaps between work days are not counted — worked the 1st and the 5th is 2 days, not 5.">Days Worked</th>
@@ -4295,7 +4295,7 @@ const DIVISION    = 'turf';
 // older one is told it is out of date: reload. Raise the two together.
 // Added here, to every request, not at each save: one left out would be
 // refused, or read as an old page's and shown no archived job.
-const FCT_PAGE_REV = '2';
+const FCT_PAGE_REV = '3';
 (function () {
   const send = window.fetch;
   window.fetch = function (input, init) {
@@ -5328,7 +5328,9 @@ const perm = (() => {
     // does not get it — buying out a job is not their work, and
     // api/procurement.js refuses them as well, so a hidden tab is not the
     // only thing standing in the way.
-    visibleTabs: (r === 'level1') ? new Set(['info', 'po', 'procurement', 'trucking', 'docs'])
+    // Level 1 reads the Schedule too, view only: Mark Complete and the
+    // Projection Planner are level 2 and up (perm.canEdit).
+    visibleTabs: (r === 'level1') ? new Set(['info', 'schedule', 'po', 'procurement', 'trucking', 'docs'])
                : (r === 'level2') ? new Set(['info', 'schedule', 'po', 'procurement', 'trucking', 'docs'])
                : isSales          ? new Set(['crm', 'schedule', 'construction', 'po', 'docs', 'trucking'])
                : null,
@@ -5449,6 +5451,13 @@ async function apiGetChecked(key) {
     });
     if (r.status === 401) { logout(); return { ok: false, value: null }; }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    // The job index names the oldest build of this page the server takes job
+    // saves from (X-FCT-Min-Page-Rev). Newer than this one: the page says it
+    // is out of date before a save of its is refused. Blocks nothing.
+    try {
+      const min = r.headers && typeof r.headers.get === 'function' ? Number(r.headers.get('X-FCT-Min-Page-Rev')) : 0;
+      if (min > Number(FCT_PAGE_REV)) _showPageOutOfDate();
+    } catch { /* advisory only */ }
     const { value } = await r.json();
     return { ok: true, value };
   } catch (err) {
@@ -5479,6 +5488,18 @@ function _showSaveError(isAuth, customMsg, keptLocally = true) {
     if (link) link.hidden = true;
   }
   banner.style.display = '';
+}
+
+/**
+ * The server asks for a newer build of this page than this one (the job
+ * index's X-FCT-Min-Page-Rev, read by apiGetChecked): said once, in the save
+ * banner. Nothing was refused; the next job save from this page will be.
+ */
+let _pageOutOfDateShown = false;
+function _showPageOutOfDate() {
+  if (_pageOutOfDateShown) return;
+  _pageOutOfDateShown = true;
+  _showSaveError(false, 'This page is out of date. Reload the page before you make any more changes.', false);
 }
 
 /**
@@ -5598,13 +5619,19 @@ function apiPut(key, value, opts = {}) {
   // Pass { keepalive: true } when flushing on page unload so the browser
   // keeps the request alive after navigation — one that would not fit what
   // the browser carries so goes as an ordinary request (below).
+  // A job's record, or Cost Tracking's rows, saved by a page that draws no
+  // job money (below level 3) says so (costFree): the server then keeps the
+  // money they carry as it is stored (bid prices, the rows' bid figures),
+  // whatever this page's copy of them holds (api/lib/job-money-keep.js).
+  const costFree = typeof perm !== 'undefined' && Boolean(perm) && !perm.canSeeJobCost
+    && (String(key).indexOf('fct_project_') === 0 || key === 'fct_cost_rows');
   const init = {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${fctToken}`,
     },
-    body: JSON.stringify({ value })
+    body: JSON.stringify(costFree ? { value, costFree: true } : { value })
   };
   // As keepalive only while it fits beside what is out (_keepaliveTake); one
   // that would not goes as an ordinary request — it goes while the page stays
@@ -10626,12 +10653,17 @@ async function _loadAndMigrateDailyRows(opts) {
   for (const { p, rows } of toMigrate) {
     try {
       await drPostBulk(p.id, rows);
-      // Re-save the blob without the embedded rows
-      await fetch(`${API_BASE}/data/fct_project_${p.id}`, {
+      // Re-save the blob without the embedded rows. Below level 3 it says
+      // costFree, as apiPut does, so the server keeps the stored money (and
+      // takes the save). One that did not land leaves the rows in the stored
+      // record, to be moved again at the next load: their POST adds no copy.
+      const costFree = typeof perm !== 'undefined' && Boolean(perm) && !perm.canSeeJobCost;
+      const saved = await fetch(`${API_BASE}/data/fct_project_${p.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-        body: JSON.stringify({ value: _projBlob(p) })
+        body: JSON.stringify(costFree ? { value: _projBlob(p), costFree: true } : { value: _projBlob(p) })
       });
+      if (!saved.ok) throw new Error(`the job record was not saved (HTTP ${saved.status})`);
       console.log(`[migrate] moved ${rows.length} rows for project ${p.id} to DB`);
     } catch (err) {
       console.warn(`[migrate] project ${p.id} failed:`, err.message);
@@ -10932,7 +10964,12 @@ function _doBidItemPut(projId, biId, keepalive) {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${fctToken}`,
     },
-    body: JSON.stringify({ bidItem: item, ts }),
+    // costFree: this page draws no job money (below level 3), so the server
+    // keeps the line's price as stored (api/bid-items.js). The line goes
+    // whole all the same, its price as read: never left out, which a server
+    // from before took for no price.
+    body: JSON.stringify(typeof perm !== 'undefined' && perm && !perm.canSeeJobCost
+      ? { bidItem: item, ts, costFree: true } : { bidItem: item, ts }),
   };
   // As keepalive only while it fits beside what is out (_keepaliveTake).
   const release = keepalive ? _keepaliveTake(init.body) : null;
@@ -10944,7 +10981,24 @@ function _doBidItemPut(projId, biId, keepalive) {
   const sent = fetch(url, init);
   if (release) sent.then(release, release);
   return _bidSaveOut(projId, sent.then(async r => {
-    if (r.ok) return;
+    if (r.ok) {
+      // Where the server kept the line's price as stored, it says so and
+      // hands back the stored price keys: this page's copy takes them, so
+      // what it works out from the price is the stored one's. A server from
+      // before says neither.
+      try {
+        const j = await r.json();
+        if (j && j.pricesKept === true && j.prices && typeof j.prices === 'object') {
+          const q = getProj(projId);
+          const line = q && (q.bidItems || []).find(b => b && b.id === biId);
+          if (line) {
+            ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'].forEach(k => { delete line[k]; });
+            Object.assign(line, j.prices);
+          }
+        }
+      } catch { /* the line is saved either way */ }
+      return;
+    }
     console.warn(`[bid-items] PUT ${biId} failed: HTTP ${r.status}`);
     if (r.status === 401) { _showSaveError(true); return; }
     // 404 = blob doesn't exist yet (newly created project hasn't been
@@ -18275,9 +18329,31 @@ function addBidItem(projId) {
   renderBidTable(projId);
 }
 
+// Whether a bid line has a price, under any name one has been kept by — as
+// the server reads it (api/lib/job-money-keep.js): blank, 0 and junk are no
+// price. Below level 3 a priced line is not removed (it takes money off the
+// bid budget), and the cost-free view says so only by offering no ✕.
+function _bidLinePriced(b) {
+  if (!b || typeof b !== 'object') return false;
+  return ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'].some(k => {
+    const v = b[k];
+    if (v === undefined || v === null || v === '' || typeof v === 'boolean' || typeof v === 'object') return false;
+    const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/[^0-9.\-]/g, ''));
+    return Number.isFinite(n) && Math.abs(n) > 1e-9;
+  });
+}
+
+// Said where a priced line's codes and unit are shown but not offered.
+const _BID_PRICED_CODES_TIP = 'This line has a price, so only level 3 or admin can change its cost code, sub code or unit.';
+
 function removeBidItem(projId, itemId) {
   const p = getProj(projId); if (!p) return;
   const item = p.bidItems.find(b => b.id === itemId);
+  // Removing a priced line is level 3 and admin.
+  if (!perm.canSeeJobCost && p.bidItems.some(b => b.id === itemId && _bidLinePriced(b))) {
+    alert('This line has a price, so only level 3 or admin can remove it.');
+    return;
+  }
   const label = item ? (item.sub_code || 'this line') : 'this line';
   if (!confirm(`Are you sure you want to delete "${label}"?`)) return;
   p.bidItems = p.bidItems.filter(b => b.id !== itemId);
@@ -18286,8 +18362,13 @@ function removeBidItem(projId, itemId) {
 }
 
 function updateBidItem(projId, itemId, field, value) {
+  // Pricing a line is level 3 and admin: below that the view has no price box.
+  if (field === 'unit_cost' && !perm.canSeeJobCost) return;
   const p = getProj(projId); if (!p) return;
   const item = p.bidItems.find(b => b.id === itemId); if (!item) return;
+  // Nor, on a priced line, what the price is for: its codes and unit (the
+  // server keeps them as stored, api/lib/job-money-keep.js).
+  if (!perm.canSeeJobCost && ['cost_code', 'sub_code', 'unit'].includes(field) && _bidLinePriced(item)) return;
   item[field] = value;
   // localStorage backup — saves regardless of which network path is used
   try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
@@ -18379,6 +18460,8 @@ function _removeCO(projId, biId, coId) {
   renderBidTable(projId);
 }
 function toggleBidItemComplete(projId, biId) {
+  // Level 2 and up: level 1 and sales read the Schedule, view only.
+  if (!perm.canEdit) return;
   const p = getProj(projId); if (!p) return;
   const bi = (p.bidItems || []).find(b => b.id === biId); if (!bi) return;
   bi.is_complete = !bi.is_complete;
@@ -19489,7 +19572,19 @@ function renderBidFooter(projId, opts = {}) {
     <td class="foot-label num">${totalLab || '—'}</td>
     <td class="${diffCls}">${diffTxt}</td>
     <td class="${totalBid ? projCls : 'foot-actual'}">${(totalBid || totalProj) ? '$'+fmt(totalProj) : '—'}</td>`;
-  footEl.innerHTML = readonly ? cells : `<td></td>${cells}<td></td><td></td><td></td><td class="foot-label num" title="Distinct days worked across every sub code on the bid. A day counts once however many sub codes were worked on it, so this is not the sum of the cost codes above.">${totalDays ? totalDays + ' day' + (totalDays !== 1 ? 's' : '') : '—'}</td>`;
+  const daysCell = `<td class="foot-label num" title="Distinct days worked across every sub code on the bid. A day counts once however many sub codes were worked on it, so this is not the sum of the cost codes above.">${totalDays ? totalDays + ' day' + (totalDays !== 1 ? 's' : '') : '—'}</td>`;
+  // Below level 3 (the cost-free view, renderBidTable): hours and days only.
+  const costFree = !readonly && !perm.canSeeJobCost;
+  footEl.innerHTML = readonly ? cells
+    : costFree ? `<td></td>
+    <td class="foot-label">Totals</td>
+    <td class="foot-label num">—</td>
+    <td class="foot-label num">—</td>
+    <td class="foot-label num">—</td>
+    <td class="foot-label num">—</td>
+    <td class="foot-label num">${totalCumHrs ? qfmt(totalCumHrs) : '—'}</td>
+    <td class="foot-label num">${totalLab || '—'}</td><td></td><td></td><td></td>${daysCell}`
+    : `<td></td>${cells}<td></td><td></td><td></td>${daysCell}`;
 
   // Update the summary bar in the fullscreen view (only when this project is open).
   // Always shows the financial roll-up (contract value, costs, profit); the
@@ -19540,6 +19635,17 @@ function renderBidFooter(projId, opts = {}) {
            <span style="font-size:0.6rem;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--muted)">${label}</span>
            <span style="font-weight:700;font-size:0.98rem;color:${col}">${val}</span>
          </div>`;
+      // Below level 3: the contract and how far along the job is, nothing
+      // of what it costs (no budget, cost, margin, profit or cost a foot).
+      if (costFree) {
+        sqftBar.style.display = 'block';
+        sqftBar.innerHTML =
+          `<div style="display:flex;gap:1.4rem;align-items:center;background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:0.55rem 1rem;flex-wrap:wrap;margin-bottom:0.25rem">
+             ${fmet('Contract Value', contractVal ? '$'+fmt(contractVal) : '—', 'var(--blue)')}
+             ${fmet('Project Complete', `<span title="${esc(gpctTip)}">${gpctDisp}</span>`, gpctCol)}
+           </div>`;
+        return;
+      }
       let barHTML =
         `<div style="display:flex;gap:1.4rem;align-items:center;background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:0.55rem 1rem;flex-wrap:wrap;margin-bottom:0.25rem">
            ${fmet('Contract Value', contractVal ? '$'+fmt(contractVal) : '—', 'var(--blue)')}
@@ -19582,6 +19688,11 @@ function renderBidFooter(projId, opts = {}) {
 
 function removeBidGroup(projId, costCode) {
   const p = getProj(projId); if (!p) return;
+  // Removing priced lines is level 3 and admin (removeBidItem).
+  if (!perm.canSeeJobCost && (p.bidItems || []).some(b => b.cost_code === costCode && _bidLinePriced(b))) {
+    alert('Lines under this cost code have prices, so only level 3 or admin can remove them.');
+    return;
+  }
   p.bidItems = (p.bidItems || []).filter(b => b.cost_code !== costCode);
   const ms = p['bid-group-measures'];
   if (ms && Object.prototype.hasOwnProperty.call(ms, costCode)) delete ms[costCode];
@@ -19591,6 +19702,12 @@ function removeBidGroup(projId, costCode) {
 
 function updateBidGroupCode(projId, oldCode, newCode) {
   const p = getProj(projId); if (!p) return;
+  // A section with priced lines keeps its cost code below level 3: their
+  // prices would go with a new one (api/lib/job-money-keep.js).
+  if (!perm.canSeeJobCost && (p.bidItems || []).some(b => b.cost_code === oldCode && _bidLinePriced(b))) {
+    alert('This section has a priced line, so only level 3 or admin can change its cost code.');
+    return;
+  }
   const renamed = [];
   (p.bidItems || []).forEach(b => { if (b.cost_code === oldCode) { b.cost_code = newCode; renamed.push(b.id); } });
   // The section's measured quantity is keyed by its cost code, so it follows
@@ -19950,6 +20067,8 @@ let _pcProjId = null;
 let _pcReadToken = 0;    // guards against a superseded file read publishing late
 
 function showProcoreImport(projId) {
+  // Level 3 and admin: an estimate prices the lines it fills in.
+  if (!perm.canSeeJobCost) return;
   const p = getProj(projId); if (!p) return;
   _pcProjId = projId;
   _pcParsed = null;
@@ -20199,6 +20318,7 @@ function _pcRenderPreview() {
 }
 
 function commitProcoreImport() {
+  if (!perm.canSeeJobCost) return;   // level 3 and admin, as showProcoreImport
   const projId = _pcProjId;
   const p = getProj(projId); if (!p || !_pcParsed) return;
   const rows = _pcVisibleRows();
@@ -20496,6 +20616,8 @@ function _bidSubCodeCommit(input, projId, biId) {
 let _bcpSrcId = null;
 
 function showBidCopy(projId) {
+  // Level 3 and admin: a copied bid carries its prices.
+  if (!perm.canSeeJobCost) return;
   const src = getProj(projId); if (!src) return;
   const items = src.bidItems || [];
   if (!items.length) { alert('This project has no bid items to copy yet.'); return; }
@@ -20665,6 +20787,7 @@ function _bcpRefresh() {
 }
 
 function commitBidCopy() {
+  if (!perm.canSeeJobCost) return;   // level 3 and admin, as showBidCopy
   const src = getProj(_bcpSrcId); if (!src) return;
   const rows = _bcpRows();
   if (!rows.length) return;
@@ -20780,10 +20903,21 @@ function _renderBidOffBidBadge(projId) {
     el.removeAttribute('title');
     return;
   }
+  // Below level 3: how many codes, and which, without what they cost.
+  const costFree = !perm.canSeeJobCost;
   const lines = info.codes.slice(0, 12)
-    .map(c => `  ${c.cost_code || '(blank)'}${c.sub_code ? ' / ' + c.sub_code : ''}: $${fmt(c.actual)}${_offBidElsewhere(projId, c)}`)
+    .map(c => `  ${c.cost_code || '(blank)'}${c.sub_code ? ' / ' + c.sub_code : ''}${costFree ? '' : ': $' + fmt(c.actual)}${_offBidElsewhere(projId, c)}`)
     .join('\n');
   const more = info.codes.length > 12 ? `\n  …and ${info.codes.length - 12} more` : '';
+  if (costFree) {
+    const n = info.codes.length;
+    el.textContent = `⚠ off-bid: ${n} cost code${n !== 1 ? 's' : ''}`;
+    el.title = `Daily entries are booked to ${n === 1 ? 'a cost code / sub code pair' : n + ' cost code / sub code pairs'} the bid doesn't have, so they don't show against a bid item above.\n`
+      + `Capitals, extra spaces and dash style are already ignored. `
+      + `Add ${n === 1 ? 'it' : 'them'} to the bid, or recode the daily rows to a bid line:\n${lines}${more}`;
+    el.style.display = '';
+    return;
+  }
   el.textContent = `⚠ $${fmt(info.total)} off-bid`;
   el.title = `$${fmt(info.total)} in daily costs aren't matching any bid line, so they don't show against a bid item above.\n`
     + `They are still counted in the project's actual and projected cost.\n`
@@ -20816,11 +20950,15 @@ function _bidScrollParent(el) {
 function renderBidTable(projId, opts = {}) {
   const tbodyId  = opts.tbodyId  || 'btbody-' + projId;
   const readonly = !!opts.readonly;
+  // Below level 3 (Turf level 2) the editable view is the bid without its
+  // money: no Unit Cost box, Running or Past Avg UC, Cost Total, Actual Cost,
+  // Variance or Projected Cost (openBidView takes their heads off).
+  const costFree = !readonly && !perm.canSeeJobCost;
   // Column count per layout — the readonly dashboard table drops the delete
-  // column, the two date columns, Plan / Day and Days Worked. Kept exact: an
-  // overshooting colspan on the group header forces a phantom trailing column
-  // onto every other row.
-  const COLS     = readonly ? 14 : 19;
+  // column, the two date columns, Plan / Day and Days Worked; the cost-free
+  // one the seven money columns. Kept exact: an overshooting colspan on the
+  // group header forces a phantom trailing column onto every other row.
+  const COLS     = readonly ? 14 : costFree ? 12 : 19;
   const p = getProj(projId); if (!p) return;
   const tbody = document.getElementById(tbodyId); if (!tbody) return;
 
@@ -20895,13 +21033,15 @@ function renderBidTable(projId, opts = {}) {
         </td>`
       : `<td colspan="${COLS}">
           <span class="bid-group-toggle" id="btog-${groupId}">▼</span>
-          <input class="bid-grp-input" value="${esc(costCode)}" placeholder="Cost Code"
+          ${costFree && groupItems.some(_bidLinePriced)
+            ? `<strong title="${esc(_BID_PRICED_CODES_TIP)}">${esc(costCode) || '(No Code)'}</strong>`
+            : `<input class="bid-grp-input" value="${esc(costCode)}" placeholder="Cost Code"
             onclick="event.stopPropagation()"
-            onchange="updateBidGroupCode('${projId}','${escJs(costCode)}',this.value)">
+            onchange="updateBidGroupCode('${projId}','${escJs(costCode)}',this.value)">`}
           <button class="bid-add-sub" onclick="event.stopPropagation();addBidSubCode('${projId}','${escJs(costCode)}')">+ Sub Code</button>
-          ${gPctHTML}${gDaysHTML}${gDocsHTML}<span class="bid-grp-uc-slot"></span>
-          <button class="del-btn" style="float:right;margin-top:0.1rem" title="Delete entire group"
-            onclick="event.stopPropagation();if(confirm('Delete all sub codes under \\'${escJs(costCode)}\\'?'))removeBidGroup('${projId}','${escJs(costCode)}')">✕</button>
+          ${gPctHTML}${gDaysHTML}${gDocsHTML}${costFree ? '' : '<span class="bid-grp-uc-slot"></span>'}
+          ${costFree && groupItems.some(_bidLinePriced) ? '' : `<button class="del-btn" style="float:right;margin-top:0.1rem" title="Delete entire group"
+            onclick="event.stopPropagation();if(confirm('Delete all sub codes under \\'${escJs(costCode)}\\'?'))removeBidGroup('${projId}','${escJs(costCode)}')">✕</button>`}
         </td>`;
 
     hdrTr.addEventListener('click', () => {
@@ -20974,8 +21114,12 @@ function renderBidTable(projId, opts = {}) {
       const _doneTag = _biDone
         ? `<span style="display:inline-block;font-size:0.56rem;font-weight:700;color:#4ade80;background:rgba(34,197,94,0.14);border:1px solid rgba(34,197,94,0.4);border-radius:3px;padding:0.06rem 0.34rem;white-space:nowrap;letter-spacing:0.02em" title="Marked complete in the schedule">✓ Complete</span>`
         : '';
-      const _matTag  = _bidMaterialTagHTML(materialForBidItem(b, projId, matSrc), projId, b.id);
+      // The material tag names what was bought, in dollars: not below level 3.
+      const _matTag  = costFree ? '' : _bidMaterialTagHTML(materialForBidItem(b, projId, matSrc), projId, b.id);
       const _subTags = (_doneTag || _matTag) ? `<div class="bid-sub-tags">${_doneTag}${_matTag}</div>` : '';
+      // Below level 3 a priced line is not removed, and its codes and unit
+      // are not changed: the cost-free view says so only by offering neither.
+      const _lockLine = costFree && _bidLinePriced(b);
       const calcCellsA = `
         <td class="bid-calc">${rqty ? qfmt(rqty) : '—'}</td>
         <td class="bid-calc">${pct}</td>`;
@@ -20988,6 +21132,10 @@ function renderBidTable(projId, opts = {}) {
         <td class="bid-calc">${numLab || '—'}</td>
         <td class="${bidTot ? diffCls : 'bid-actual'}">${diffTxt}</td>
         <td class="${bidTot ? projCls : 'bid-actual'}">${projTxt}</td>`;
+      // Hours and laborers, without the money between them.
+      const calcCellsHrs = `
+        <td class="bid-calc">${cumHrs ? qfmt(cumHrs) : '—'}</td>
+        <td class="bid-calc">${numLab || '—'}</td>`;
 
       childTr.innerHTML = readonly
         ? `<td style="padding:0.35rem 0.5rem 0.35rem 1.6rem">${esc(b.sub_code)||'—'}${_subTags}</td>
@@ -20995,17 +21143,17 @@ function renderBidTable(projId, opts = {}) {
            <td class="bid-calc">${bidQty ? qfmt(bidQty) : '—'}</td>
            <td class="bid-calc">${bidQty ? '$'+fmt(parseFloat(b.unit_cost)||0) : '—'}</td>
            ${calcCellsA}${calcCellsB}`
-        : `<td class="bid-del"><button class="del-btn" data-tab="bid-item" onclick="removeBidItem('${projId}','${b.id}')">✕</button></td>
-           <td>${cbHtml(`bid_subcodes:${projId}:${b.id}`, b.sub_code, 'Sub code',
+        : `<td class="bid-del">${_lockLine ? '' : `<button class="del-btn" data-tab="bid-item" onclick="removeBidItem('${projId}','${b.id}')">✕</button>`}</td>
+           <td ${_lockLine ? `title="${esc(_BID_PRICED_CODES_TIP)}">${esc(b.sub_code) || '—'}` : `>${cbHtml(`bid_subcodes:${projId}:${b.id}`, b.sub_code, 'Sub code',
              // _cbEsc, not esc: this attribute has to decode back to exactly
              // what the input's value decodes to. esc() leaves & alone, so a
              // name containing entity-looking text ("Erosion &amp; Sediment")
              // would come back different and a bare focus/blur would save the
              // altered version over the real one.
              `onchange="_bidSubCodeCommit(this,'${projId}','${b.id}')"${b.sub_code ? ` data-cb-value="${_cbEsc(b.sub_code)}"` : ''}`,
-             'data-cb-fixed="1"')}${_subTags}</td>
-           <td><select style="font-size:0.75rem;padding:0.15rem 0.3rem;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:4px;width:60px"
-             onchange="updateBidItem('${projId}','${b.id}','unit',this.value)">${UNIT_OPTS.map(u=>`<option value="${u}"${b.unit===u?' selected':''}>${u||'—'}</option>`).join('')}</select></td>
+             'data-cb-fixed="1"')}`}${_subTags}</td>
+           <td ${_lockLine ? `title="${esc(_BID_PRICED_CODES_TIP)}">${esc(b.unit) || '—'}` : `><select style="font-size:0.75rem;padding:0.15rem 0.3rem;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:4px;width:60px"
+             onchange="updateBidItem('${projId}','${b.id}','unit',this.value)">${UNIT_OPTS.map(u=>`<option value="${u}"${b.unit===u?' selected':''}>${u||'—'}</option>`).join('')}</select>`}</td>
            <td>
              <input type="number" class="num" value="${esc(b.quantity)}" placeholder="0"
                oninput="updateBidItem('${projId}','${b.id}','quantity',this.value)">
@@ -21013,9 +21161,9 @@ function renderBidTable(projId, opts = {}) {
              <button style="font-size:0.62rem;padding:0.1rem 0.3rem;margin-top:0.15rem;background:var(--surface2);border:1px solid var(--border);color:var(--muted);border-radius:3px;cursor:pointer" onclick="showCOModal('${projId}','${b.id}')">${(b.change_orders||[]).length ? `CO ×${(b.change_orders||[]).length}` : 'CO'}</button>
            </td>
            ${calcCellsA}
-           <td class="bid-uc"><div class="bid-curr-wrap"><span class="curr-sym">$</span><input type="number" class="num" value="${esc(b.unit_cost)}" placeholder="0.00"
+           ${costFree ? calcCellsHrs : `<td class="bid-uc"><div class="bid-curr-wrap"><span class="curr-sym">$</span><input type="number" class="num" value="${esc(b.unit_cost)}" placeholder="0.00"
              oninput="updateBidItem('${projId}','${b.id}','unit_cost',this.value)"></div></td>
-           ${calcCellsB}
+           ${calcCellsB}`}
            ${_bidDateCellHTML(projId, b, 'start_date',  _auto.start)}
            ${_bidDateCellHTML(projId, b, 'target_date', _auto.target)}
            ${_bidPlanRateCellHTML(projId, b)}
@@ -21032,7 +21180,7 @@ function renderBidTable(projId, opts = {}) {
     // only known once the rows above have been totalled — so the header was
     // drawn with an empty slot and is filled here, rather than walking the
     // daily rows a second time to reach the same total early.
-    const ucSlot = hdrTr.querySelector('.bid-grp-uc-slot');
+    const ucSlot = costFree ? null : hdrTr.querySelector('.bid-grp-uc-slot');
     if (ucSlot) ucSlot.outerHTML = _bidGroupUnitCostHTML(projId, costCode,
       { actual: gActual, bid: gBidTotal, proj: gProj, allDone: !!(gPct && gPct.allDone) }, readonly);
 
@@ -21053,7 +21201,11 @@ function renderBidTable(projId, opts = {}) {
         ? `All ${gPct.total} sub code${gPct.total !== 1 ? 's' : ''} marked complete.`
         : `${gPct.done} of ${gPct.total} sub codes marked complete; the rest count their qty completed, weighted by bid dollars.`)}"` : ''
     }>${gPct ? gPct.pct.toFixed(1) + '%' : '—'}</td>`;
-    const totalCells = `
+    const totalCells = costFree ? `
+      ${_dashCell.repeat(3)}${gPctCell}
+      <td class="bid-calc">${gCumHrs ? qfmt(gCumHrs) : '—'}</td>
+      <td class="bid-calc">—</td>
+      <td></td><td></td><td></td><td class="bid-calc" title="Distinct days worked across this cost code's sub codes. A day two sub codes were both worked on counts once, so this is not the sum of the days above it.">${gDaysWorked ? gDaysWorked + ' day' + (gDaysWorked !== 1 ? 's' : '') : '—'}</td>` : `
       ${_dashCell.repeat(readonly ? 4 : 3)}${gPctCell}${_dashCell.repeat(readonly ? 2 : 3)}
       <td class="bid-calc">${gBidTotal ? '$'+fmt(gBidTotal) : '—'}</td>
       <td class="bid-actual">${gActual ? '$'+fmt(gActual) : '—'}</td>
@@ -23549,14 +23701,14 @@ function _cyrBlockHTML(p) {
   }
   if (stage === 'aw') notes.push('An awarded job counts whole on Home until its work starts; the split counts once it is in progress.');
   if (withCost && Math.abs(other) >= 0.005) notes.push(`${_invMoney(other)} of cost is dated in other years, or on entries whose date cannot be read: it takes no part of the contract.`);
-  if (!loaded) notes.push(`Daily entries more than 90 days old are still loading${can ? ': Split by cost waits for them' : ''}.`);
+  if (!loaded) notes.push(`Daily entries more than 90 days old are still loading${can && withCost ? ': Split by cost waits for them' : ''}.`);
   return head + `
           <div class="inv-years-wrap"><table class="inv-years-table cyr-table">
             <thead><tr><th>Year</th><th>Contract</th><th>Share</th>${withCost ? '<th>Bid Budget</th><th>Cost</th><th>Contract &minus; Cost</th>' : ''}<th></th></tr></thead>
             <tbody>${rows.join('')}</tbody>
             <tfoot><tr><td>Total</td>${cell('*', 'amount', _invMoney(contract))}<td>${contract ? '100%' : '—'}</td>${withCost ? `${cell('*', 'bid', _invMoney(bid))}${cell('*', 'cost', _invMoney(costAll))}${cell('*', 'gp', diff(contract - costAll))}` : ''}<td></td></tr></tfoot>
           </table></div>
-          <div class="cyr-acts">${btn('Split by cost', `cyrByCost('${pid}')`, 'Each year before the last takes the share its dated cost is of the job\'s projected final cost; check it, then save it as it stands', !loaded)}`
+          <div class="cyr-acts">${withCost ? btn('Split by cost', `cyrByCost('${pid}')`, 'Each year before the last takes the share its dated cost is of the job\'s projected final cost; check it, then save it as it stands', !loaded) : ''}`
           + `${gaps.map(y => btn(`+ ${y}`, `cyrAddYearAt('${pid}','${y}')`, `Add ${y}, a year the job ran in, with nothing in it yet`)).join('')}`
           + `${btn('+ Earlier year', `cyrAddYear('${pid}',false)`)}${btn('+ Later year', `cyrAddYear('${pid}',true)`, 'The new year takes the rest; the year that had it keeps what it has now')}`
           + `${btn('All in one year', `cyrClear('${pid}')`)}</div>
@@ -23598,7 +23750,9 @@ function cyrSplit(id) {
   if (typeof _drHistoryIn === 'function' && !_drHistoryIn(p)) { _cyrRender(p); return; }
   const years = _cyrYears(p);
   const rest = years[years.length - 1], earlier = years.slice(0, -1);
-  const filled = _cyrByCost(p, earlier);
+  // Filled in by cost at level 3 and admin; below that, left to key (the
+  // shares would say what the job has cost).
+  const filled = perm.canSeeJobCost ? _cyrByCost(p, earlier) : null;
   p['contract-years'] = { rest, years: filled || earlier.map(y => ({ year: y, amount: '', bid: '' })) };
   saveProject(id);
   _cyrRender(p);
@@ -23606,7 +23760,8 @@ function cyrSplit(id) {
 
 /** Each year before the last filled in again by its share of the job's cost. */
 function cyrByCost(id) {
-  const p = getProj(id); if (!p || !perm.canEdit) return;
+  // Level 3 and admin: the shares say what the job has cost.
+  const p = getProj(id); if (!p || !perm.canEdit || !perm.canSeeJobCost) return;
   const s = _cyrOf(p); if (!s) return;
   if (typeof _drHistoryIn === 'function' && !_drHistoryIn(p)) { _cyrRender(p); return; }
   const filled = _cyrByCost(p, s.years.map(y => String(y.year).trim()));
@@ -34424,6 +34579,8 @@ let _bidPDFProjId = null;
 let _bidPDFMode   = 'pdf';
 
 function showBidPDFOptions(projId, mode = 'pdf') {
+  // The bid report is of what it costs: level 3 and admin.
+  if (!perm.canSeeJobCost) return;
   const p = getProj(projId); if (!p) return;
   _bidPDFProjId = projId;
   _bidPDFMode   = mode;
@@ -38120,13 +38277,24 @@ let bidViewProjId = null;
 function openBidView(projId) {
   const p = getProj(projId); if (!p) return;
   bidViewProjId = projId;
-  document.getElementById('bid-fs-title').innerHTML = _fsTitleHTML(p, 'Bid Line Items vs Actuals');
+  // Below level 3 (Turf level 2) the view is the bid without its money: no
+  // price, budget, cost or total, and none of what carries them out of it —
+  // the PDF, XLSX and email, Copy Bid, the Procore import (they price lines).
+  const costFree = !perm.canSeeJobCost;
+  if (costFree) {
+    document.querySelectorAll('#bid-fullscreen thead th.bid-money-th').forEach(th => th.remove());
+    ['bid-fs-xlsx', 'bid-fs-email', 'bid-fs-pdf', 'bid-fs-copy', 'bid-fs-procore'].forEach(id => {
+      const b = document.getElementById(id); if (b) b.remove();
+    });
+  }
+  document.getElementById('bid-fs-title').innerHTML = _fsTitleHTML(p, costFree ? 'Bid Line Items' : 'Bid Line Items vs Actuals');
   document.getElementById('bid-fs-add').onclick = () => { addBidItem(projId); };
-  document.getElementById('bid-fs-pdf').onclick = () => showBidPDFOptions(projId, 'pdf');
-  document.getElementById('bid-fs-xlsx').onclick = () => showBidPDFOptions(projId, 'xlsx');
-  document.getElementById('bid-fs-email').onclick = () => showBidPDFOptions(projId, 'email');
-  document.getElementById('bid-fs-procore').onclick = () => showProcoreImport(projId);
-  document.getElementById('bid-fs-copy').onclick = () => showBidCopy(projId);
+  const onBtn = (id, fn) => { const b = document.getElementById(id); if (b) b.onclick = fn; };
+  onBtn('bid-fs-pdf', () => showBidPDFOptions(projId, 'pdf'));
+  onBtn('bid-fs-xlsx', () => showBidPDFOptions(projId, 'xlsx'));
+  onBtn('bid-fs-email', () => showBidPDFOptions(projId, 'email'));
+  onBtn('bid-fs-procore', () => showProcoreImport(projId));
+  onBtn('bid-fs-copy', () => showBidCopy(projId));
   // Only for someone who can both edit and see Procurement — sending rows a
   // user could never open would be writing blind.
   document.getElementById('bid-fs-procurement').style.display = _procCanEdit() ? '' : 'none';
@@ -42764,9 +42932,10 @@ function renderScheduleProjectDetail(proj) {
         ${targetDateFmt ? `<div style="font-size:0.68rem;color:var(--blue);margin-top:0.1rem${schedDates.autoTarget ? ';opacity:0.6;font-style:italic' : ''}" title="${schedDates.autoTarget ? 'No target date entered — this is the latest day the crew booked work to this sub code. Days left, required pace and projected finish are still measured against the project deadline, never against this date.' : 'Target date entered on the bid line — days left and projected finish are measured against it.'}">◼ ${schedDates.autoTarget ? 'Last worked' : 'Target'}: ${targetDateFmt}</div>` : ''}
         <div style="font-size:0.7rem;color:var(--muted);margin-top:0.1rem">${esc(employees)}</div>
         ${equipment !== '—' ? `<div style="font-size:0.7rem;color:var(--muted)">${esc(equipment)}</div>` : ''}
-        <button onclick="toggleBidItemComplete('${projId}','${bi.id}')"
+        ${perm.canEdit ? `<button onclick="toggleBidItemComplete('${projId}','${bi.id}')"
           style="margin-top:0.3rem;font-size:0.62rem;padding:0.1rem 0.35rem;border-radius:3px;cursor:pointer;border:1px solid ${forcedComplete?'var(--green)':'var(--border)'};background:${forcedComplete?'rgba(34,197,94,0.12)':'var(--surface2)'};color:${forcedComplete?'var(--green)':'var(--muted)'}"
-          title="${forcedComplete?'Unmark complete':'Mark as complete'}">${forcedComplete ? '✓ Marked Complete' : '○ Mark Complete'}</button>
+          title="${forcedComplete?'Unmark complete':'Mark as complete'}">${forcedComplete ? '✓ Marked Complete' : '○ Mark Complete'}</button>`
+          : forcedComplete ? `<div class="sched-marked-done" style="margin-top:0.3rem;font-size:0.62rem;color:var(--green)">✓ Marked Complete</div>` : ''}
       </td>
       <td class="num">${bidQty > 0
         ? fmt(bidQty, 1) + (uLabel ? `<span style="font-size:0.65rem;color:var(--muted)">${uLabel}</span>` : '')
@@ -43063,7 +43232,7 @@ async function renderScheduleTab() {
       // so the chart is offered for a job that has never been dated by hand.
       const hasGanttData = hasBidItems && (proj.bidItems || []).some(bi => _schedBidDates(bi, proj.id).start);
       if (aiBtn)    aiBtn.style.display    = hasBidItems  ? '' : 'none';
-      if (ppBtn)    ppBtn.style.display    = hasBidItems  ? '' : 'none';
+      if (ppBtn)    ppBtn.style.display    = hasBidItems && perm.canEdit ? '' : 'none';
       if (pmBtn)    pmBtn.style.display    = hasBidItems  ? '' : 'none';
       if (pdfBtn)   pdfBtn.style.display   = hasBidItems  ? '' : 'none';
       if (ganttBtn) ganttBtn.style.display = hasGanttData ? '' : 'none';
@@ -44666,6 +44835,8 @@ function _ppAutoFill(proj, biKey) {
 
 /** Persist the current PP schedule into the project blob and save to DB. */
 function _ppSave() {
+  // Level 2 and up: below that the Schedule is view only.
+  if (!perm.canEdit) return;
   const proj = getProj(_pp.projId);
   if (!proj) return;
   proj.ppSchedule = JSON.parse(JSON.stringify(_pp.schedule));

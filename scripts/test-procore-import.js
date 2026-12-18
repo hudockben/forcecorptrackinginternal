@@ -67,7 +67,7 @@ console.log(`\n[structural — ${TARGET}]`);
 assert('bid view has the Import Procore button',
   /<button[^>]*id="bid-fs-procore"/.test(src));
 assert('openBidView wires the button to showProcoreImport',
-  /function openBidView[\s\S]+?getElementById\('bid-fs-procore'\)\.onclick = \(\) => showProcoreImport\(projId\)/.test(src));
+  /function openBidView[\s\S]+?(getElementById\('bid-fs-procore'\)\.onclick = |onBtn\('bid-fs-procore', )\(\) => showProcoreImport\(projId\)/.test(src));
 
 for (const fn of ['showProcoreImport', 'closeProcoreImport', 'previewProcoreImport',
                   'commitProcoreImport', '_pcParseEstimate', '_pcPlan', '_pcRowsFromFile',
