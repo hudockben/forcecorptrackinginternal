@@ -5213,10 +5213,16 @@ function discardAttach() {
    ATTACHMENTS SHEET
 ═══════════════════════════════════════════ */
 function closeDocs() {
+  _docsSheetAt = null;
   document.getElementById('docs-backdrop').classList.remove('open');
   overlayHidden(document.getElementById('docs-backdrop'));
   unlockBodyScroll();
 }
+
+// Which order (and delivery) the attachments sheet is open on, or null: a
+// file filed from a Mathis card in another tab of this browser lists it again
+// (the poll's 'doc' listener below).
+let _docsSheetAt = null;
 
 // Which opening of the sheet is current. A listing that comes back after the
 // sheet was opened again — another order, another delivery, or the same one
@@ -5239,6 +5245,7 @@ async function openDocs(poId, lineId) {
   }
   const line = lineId == null ? null : (po.lines || []).find(l => l && l.id === lineId);
   const seq = ++_docsSheetSeq;
+  _docsSheetAt = { poId: po.id, lineId: line ? line.id : null };
   const heading = '<h2>' + esc(po.po_number) + (line ? ' &middot; ' + esc(lineLabel(line)) : '') + ' — attachments</h2>';
   const sheet = document.getElementById('docs-sheet');
   sheet.innerHTML = heading + '<div class="scan-status"><span class="spinner"></span>Loading…</div>';
@@ -5602,16 +5609,56 @@ document.addEventListener('keydown', e => {
   // server reads them off the division's job rows.
   setInterval(refreshRetired, POLL_MS * 5);
   _pollNow = () => { refreshRetired(); return poll(); };
+
+  // The orders' paperclip counts, read again and painted where they stand
+  // (never a re-render: the cursor may be in a box). Every fifth tick, on
+  // coming back to the tab, and at once when a file is filed from a Mathis
+  // card in another tab of this browser. A file someone attached elsewhere
+  // shows on its paperclip without a reload; opening the paperclip always
+  // read the order's files afresh.
+  function refreshDocCounts() {
+    if (document.visibilityState === 'hidden') return Promise.resolve();
+    return loadDocCounts().then(paintOrderClips);
+  }
+  setInterval(refreshDocCounts, POLL_MS * 5);
+
   // Coming back to a tab that has been in the background is exactly when the
   // list is most out of date, and waiting out the rest of the interval to find
   // out is the wrong behaviour.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') poll();
+    if (document.visibilityState === 'visible') { poll(); refreshDocCounts(); }
   });
+
+  /**
+   * A file filed, or taken back, from a Mathis card in another tab of this
+   * browser: { kind: 'doc', division, ids (its orders), poLineIds,
+   * projectIds, documentIds }. The reads this page already makes, again: the
+   * orders' counts, the deliveries' counts of the orders it names and of
+   * those open, and the attachments sheet when it is open on one of them
+   * (not while a file of its own is going up). A tab from before this
+   * listener ignores the kind, and still shows the file the moment its
+   * paperclip is opened.
+   */
+  function docsFiled(d) {
+    const division = String(d.division || '');
+    if (!listKeys().includes(division)) return;
+    const ids = Array.isArray(d.ids) ? d.ids.map(String) : [];
+    refreshDocCounts();
+    purchaseOrders.forEach(po => {
+      if (po._division === division && (expanded.has(po.id) || ids.includes(String(po.id)))) loadLineDocCounts(po);
+    });
+    const at = _docsSheetAt;
+    const busy = document.getElementById('doc-add');
+    if (at && (!ids.length || ids.includes(String(at.poId))) && !(busy && busy.disabled) && !_docsRetryBusy
+        && document.getElementById('docs-backdrop').classList.contains('open')) {
+      openDocs(at.poId, at.lineId == null ? undefined : at.lineId);
+    }
+  }
   // A change confirmed from a Mathis card in another tab of this browser says
   // what it touched on the 'fct-records' channel ({ kind, division, ids }). A
   // purchase-order one is read now, not at the next tick. The same poll as
-  // the minute's, so it keeps everything this page still owes.
+  // the minute's, so it keeps everything this page still owes. A file one
+  // ('doc') re-reads the paperclips (docsFiled above).
   try {
     if (typeof BroadcastChannel === 'function') {
       const records = new BroadcastChannel('fct-records');
@@ -5619,6 +5666,7 @@ document.addEventListener('keydown', e => {
         const d = e && e.data;
         const kind = d && typeof d === 'object' ? String(d.kind || '') : '';
         if (kind === 'po' || kind.indexOf('po.') === 0) _pollNow();
+        else if (kind === 'doc') docsFiled(d);
       };
     }
   } catch (_) { /* no channel: the minute's poll still comes */ }

@@ -27,6 +27,9 @@ const store = require('./store');
 const R = require('./resolve');
 const { invoke } = require('./invoke');
 const { afterNewCard } = require('./propose');
+// The file cards' runner (PR 1F): po.attach, po.delivery.attach, docs.file
+// and their take-back cards. Dispatched before anything PO-specific here.
+const files = require('./files');
 
 const NOT_FOUND = { status: 404, body: { error: 'No such change card.' } };
 const POLL_MS = 500;
@@ -49,14 +52,33 @@ function capJson(v) {
  * milliseconds normally) reads as being saved: the console then polls until
  * it reads cancelled, and nothing on it can be pressed meanwhile.
  */
-function shownStatus(s) {
+function shownStatus(s, kind) {
+  // A file card's cancel takes stored copies back, which can take a while:
+  // its console (m13) says so and polls it ('releasing'); every other card
+  // reads as being saved.
+  if (s === 'releasing' && registry.FILE_KINDS.has(kind)) return 'releasing';
   return s === 'releasing' ? 'executing' : s;
+}
+
+/**
+ * Can the console that sent this request draw a file card (m13 sends caps:
+ * ['files'])? A tab opened before would confirm a card whose files it cannot
+ * show, and never show what a part-filed card filed: refused, here, for every
+ * open tab (no reload is relied on).
+ */
+const OLD_CONSOLE = 'This card files documents. This Mathis tab is out of date: reload the page, then confirm it again.';
+function oldConsoleFor(row, items, caps) {
+  return registry.isFileCard(row.kind, items) && !(Array.isArray(caps) && caps.includes('files'));
 }
 
 function clientCard(row, authz) {
   if (!row) return null;
-  return preview.filterCard(Object.assign({}, row.card, { status: shownStatus(row.status) }), authz);
+  let card = Object.assign({}, row.card, { status: shownStatus(row.status, row.kind) });
+  // A file card is redacted for every reader but its asker (PR 1F, 3.7).
+  if (registry.FILE_KINDS.has(row.kind)) card = files.viewFor(card, row, authz);
+  return preview.filterCard(card, authz);
 }
+files.__clientCard.clientCard = clientCard;
 
 function normTyped(s) {
   return String(s == null ? '' : s).trim().replace(/\s+/g, ' ').toUpperCase();
@@ -146,7 +168,9 @@ async function finish(sql, row, authz, { status, ok, message, item, after, after
   }
   const result = { ok: Boolean(ok), message, noop: Boolean(noop), answer: answer ? capJson(answer) : null };
   const saved = await store.setState(sql, row.id, { status, card, result, finished: true, fromStatus: 'executing' });
-  if (item) {
+  // A file item's per-file state is store.patchItem's alone: finish() would
+  // replace result.file with { ok, noop } (PR 1F, 3.5).
+  if (item && !registry.FILE_KINDS.has(item.kind)) {
     await store.setItem(sql, row.id, item.seq, { status, after: after === undefined ? null : after, afterPrint, result: { ok, noop: Boolean(noop) } });
   }
   await store.log(sql, {
@@ -200,7 +224,7 @@ async function staleAnswer(sql, authz, authorization, row, item, why, detail) {
 /**
  * POST op confirm.
  */
-async function confirm({ sql, authz, authorization }, { id, thread, confirmText }) {
+async function confirm({ sql, authz, authorization }, { id, thread, confirmText, acks, caps }) {
   const co = authz.companyCode;
   const threadId = store.threadNum(thread);
   const row = await store.getAction(sql, { id, companyCode: co, userId: authz.userId });
@@ -210,8 +234,20 @@ async function confirm({ sql, authz, authorization }, { id, thread, confirmText 
   if (row.status === 'proposed' && item && registry.DANGER.has(row.kind)) {
     const want = (item.request && item.request.confirmText) || (row.card && row.card.record) || '';
     if (normTyped(confirmText) !== normTyped(want)) {
-      return { status: 400, body: { ok: false, error: `Type ${want} to delete.`, card: clientCard(row, authz) } };
+      return { status: 400, body: { ok: false, error: `Type ${want} to ${row.kind === 'docs.trash' ? 'move it to the trash' : 'delete'}.`, card: clientCard(row, authz) } };
     }
+  }
+  // A file card whose library file reaches more people in the vault than in
+  // the library (rule D) needs its tick box: refused before the claim, with
+  // nothing written, so the card stays open to tick and confirm.
+  const fileCard = registry.isFileCard(row.kind, items);
+  if (fileCard && ['proposed', 'interrupted'].includes(row.status)) {
+    if (oldConsoleFor(row, items, caps)) return { status: 409, body: { ok: false, error: OLD_CONSOLE, card: clientCard(row, authz) } };
+    const ack = files.ackProblem(items, acks);
+    if (ack) return { status: 400, body: { ok: false, error: ack, card: clientCard(row, authz) } };
+    // The per-user file budget (D12), for the files this confirm would file.
+    const over = await files.budgetProblem(sql, authz, row, items);
+    if (over) return { status: 429, body: { ok: false, error: over, card: clientCard(row, authz) } };
   }
   if (['proposed', 'interrupted'].includes(row.status)) {
     const lim = store.confirmLimit(await store.usage(sql, { companyCode: co, userId: authz.userId }));
@@ -225,6 +261,9 @@ async function confirm({ sql, authz, authorization }, { id, thread, confirmText 
     const r = await finish(sql, claimed, authz, { status: 'refused', ok: false, message: 'This card has nothing to change.', event: 'refused' });
     return { status: 409, body: { ok: false, card: clientCard(r, authz) } };
   }
+  // Dispatch first: a file card never reaches the PO path (landed(),
+  // currentOrder()), and its runner gets every item, not the first.
+  if (fileCard) return files.run(sql, authz, authorization, claimed, items, { acks });
   return execute(sql, authz, authorization, claimed, item);
 }
 
@@ -250,6 +289,9 @@ async function answerFromState(sql, authz, row) {
 }
 
 async function execute(sql, authz, authorization, row, item) {
+  // A file card is the file runner's, before the policy line, landed() and
+  // currentOrder() (PR 1F, 3.5).
+  if (registry.isFileCard(row.kind, [item])) return files.run(sql, authz, authorization, row, await store.getItems(sql, row.id), {});
   const req = item.request || {};
   // The policy again, on the roles re-read for this request.
   const pol = policy.allowed(authz, row.kind, row.division, { target: req.target });
@@ -443,11 +485,21 @@ async function unclaimRelease(sql, row) {
  * change did land after all (then it is done), the cost rows its attempt
  * raised under the action's own ids are taken off (req.mathis.release).
  */
-async function cancel({ sql, authz, authorization }, { id, thread }) {
+async function cancel({ sql, authz, authorization }, { id, thread, caps }) {
   const co = authz.companyCode;
   const threadId = store.threadNum(thread);
   const row = await store.getAction(sql, { id, companyCode: co, userId: authz.userId });
   if (!row || !threadId || Number(row.thread_id) !== threadId) return NOT_FOUND;
+  if ((row.status === 'interrupted' || row.status === 'releasing') && registry.FILE_KINDS.has(row.kind)) {
+    if (oldConsoleFor(row, null, caps)) return { status: 409, body: { ok: false, error: OLD_CONSOLE, card: clientCard(row, authz) } };
+    if (registry.TAKEBACK_KINDS.includes(row.kind)) {
+      const r = await store.setState(sql, row.id, { status: 'cancelled', finished: true, fromStatus: 'interrupted' });
+      if (!r) return { status: 409, body: { ok: false, error: 'This card can no longer be cancelled.', card: clientCard(row, authz) } };
+      await store.log(sql, { companyCode: co, actionId: row.id, event: 'cancelled', userId: authz.userId, username: authz.username, division: row.division });
+      return { status: 200, body: { ok: true, card: clientCard(r, authz) } };
+    }
+    return files.cancelFiles({ sql, authz, authorization }, row, threadId);
+  }
   if (row.status === 'interrupted' || row.status === 'releasing') {
     const claimed = await store.claimRelease(sql, { id: row.id, companyCode: co, userId: authz.userId, threadId });
     if (!claimed) {
@@ -508,11 +560,16 @@ async function cancel({ sql, authz, authorization }, { id, thread }) {
  * (after_print), only where the reader's level allows the inverse, never for
  * a move. The undo is a change of its own, with its own confirm.
  */
-async function undo({ sql, authz, authorization }, { id, thread, today }) {
+async function undo({ sql, authz, authorization }, { id, thread, today, seq, mode, caps }) {
   const co = authz.companyCode;
   const threadId = store.threadNum(thread);
   const row = await store.getAction(sql, { id, companyCode: co, userId: authz.userId });
   if (!row || !threadId || Number(row.thread_id) !== threadId) return NOT_FOUND;
+  // A file card's take-back: Undo to the trash, or "Take off the order".
+  if (registry.FILE_KINDS.has(row.kind)) {
+    if (oldConsoleFor(row, null, caps)) return { status: 409, body: { ok: false, error: OLD_CONSOLE, card: clientCard(row, authz) } };
+    return files.takeBack({ sql, authz, authorization }, row, { threadId, seq, mode });
+  }
   const refuse = (status, error) => ({ status, body: { ok: false, error, card: clientCard(row, authz) } });
   if (row.status !== 'done' || !row.result || !row.result.ok || row.result.noop) return refuse(409, 'There is nothing to undo on this card.');
   const inv = INVERSE[row.kind];
@@ -748,6 +805,9 @@ async function landed(sql, row, item) {
  * written over). `actor` is who is looking (the owner, or the sweep).
  */
 async function settleRow(sql, row, actor) {
+  // Kind-aware: a file card is done only when every file landed with its
+  // links; the PO-only landed() would call any card on an existing order done.
+  if (registry.FILE_KINDS.has(row.kind)) return files.settleFileRow(sql, row, actor);
   const items = await store.getItems(sql, row.id);
   const item = items[0];
   if (!item) return row;
@@ -802,6 +862,13 @@ async function sweep(sql) {
     // Cancel) since. Nothing is touched unless this claim takes the card.
     const row = await store.claimRelease(sql, { id: snap.id, sweep: true });
     if (!row) continue;
+    if (registry.FILE_KINDS.has(row.kind)) {
+      try { await files.sweepFileRow(sql, row); released++; } catch (err) {
+        console.error('[mathis-actions] sweep of a file card failed:', err.message);
+        await unclaimRelease(sql, row).catch(() => {});
+      }
+      continue;
+    }
     const items = await store.getItems(sql, row.id);
     const item = items[0];
     let l;
@@ -902,7 +969,7 @@ async function divisionLog({ sql, authz }, { division }) {
     body: {
       ok: true, division: d,
       actions: actions.map(r => ({
-        id: r.id, username: r.username, kind: r.kind, verb: r.verb, status: shownStatus(r.status),
+        id: r.id, username: r.username, kind: r.kind, verb: r.verb, status: shownStatus(r.status, r.kind),
         createdAt: r.created_at, confirmedAt: r.confirmed_at, finishedAt: r.finished_at,
         card: clientCard(r, authz),
       })),
@@ -929,6 +996,7 @@ function statusLines(rows) {
     expired: 'expired unconfirmed (nothing changed)',
     cancelled: 'cancelled by the user (nothing changed)',
     superseded: 'replaced by a newer card (nothing changed)',
+    partial: 'partly done: some files were filed and some were not; the card lists which',
   };
   const out = [];
   const list = (rows || []).filter(r => r.status !== 'answered').slice(-10);
@@ -943,5 +1011,5 @@ function statusLines(rows) {
 
 module.exports = {
   confirm, cancel, undo, readOne, readThread, divisionLog, mayReadLog, sweep, settleRow, settleStuck, statusLines,
-  undoOffer, INVERSE, NOT_FOUND,
+  undoOffer, INVERSE, NOT_FOUND, clientCard, execute, finish,
 };

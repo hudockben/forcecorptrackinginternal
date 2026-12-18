@@ -20,6 +20,11 @@ const { MIN_PAGE_REV } = require('../page-rev');
 const HANDLERS = {
   'purchase-orders': () => require('../../purchase-orders'),
   'po-catalog':      () => require('../../po-catalog'),
+  // The vault's own three upload steps (PR 1F): the ticket, and the register,
+  // PATCH and DELETE of api/documents.js. Run as the confirming login, so the
+  // division role, the purchasing carve-out and the folder rules all apply.
+  documents:             () => require('../../documents'),
+  'document-upload-url': () => require('../../document-upload-url'),
 };
 
 function fakeRes() {

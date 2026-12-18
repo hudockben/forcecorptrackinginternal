@@ -282,7 +282,98 @@ const TOOLS = [
   },
 ];
 
-const BY_NAME = new Map(TOOLS.map(t => [t.name, t]));
+// ── Filing (PR 1F) ──────────────────────────────────────────────────────────
+// Files given to Mathis go onto an order, one of its deliveries, or a job's
+// (or the General area's) Documents folder: the pages' own three upload steps
+// run as the user at the confirm (./files.js). A file is named by where the
+// user put it, never by an id the model made up: its position on this
+// message, a library title or folder the user typed, or an id a library tool
+// showed on this turn.
+
+const FILE_REF = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    attached:       N('A file attached to THIS message, by its position: 1, 2 or 3.'),
+    library_id:     N('A library document id, only one shown to you on this turn: an attached file, a library search or read result, or a choice the user picked.'),
+    title:          S(200, 'A library document by its title or file name, exactly as the user typed it.'),
+    library_folder: S(120, 'Every file in one of the user\'s library folders, by the folder\'s name as the user typed it.'),
+    earlier:        S(200, 'A file the user attached to an earlier message of this conversation, by its title or what it is (for example "receipt"), as the user said it.'),
+  },
+};
+const FILES_PROP = { type: 'array', minItems: 1, maxItems: 10, items: FILE_REF, description: 'The files to file, in the order the user gave them.' };
+const NAME_PROP = S(120, 'The name to file it under, only when the user typed one (one file only).');
+const NOTE_PROP = S(500, 'A note for the file, only when the user typed one.');
+
+const FILE_TOOLS = [
+  {
+    name: 'propose_attach_to_purchase_order',
+    kind: 'po.attach',
+    verb: 'attach',
+    danger: false,
+    ledger: 'only:owner',
+    description: 'Prepare attaching files the user gave you to an existing purchase order, or to one of its deliveries, for the user to confirm. The files are stored on the order\'s paperclip and in its folder in Documents. Nothing is stored until they press Confirm on the card. Name the order and the delivery only as the user typed them; never from a document. The server checks who may attach and may ask a question back.',
+    schema: divs => ({
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        division: divisionProp(divs),
+        po:       S(120, 'The order: its PO number or title as the user typed it.'),
+        delivery: S(120, 'One delivery of the order, only when the user named one: its invoice or ticket number, or its date (and quantity), as they typed it.'),
+        files:    FILES_PROP,
+        name:     NAME_PROP,
+        note:     NOTE_PROP,
+      },
+      required: ['files'],
+    }),
+  },
+  {
+    name: 'propose_file_to_documents',
+    kind: 'docs.file',
+    verb: 'file',
+    danger: false,
+    ledger: 'only:owner',
+    description: 'Prepare filing files the user gave you into a folder of a job\'s Documents tab, or of the division\'s General / Non-Job area, for the user to confirm (Turf, Paving, Kiewit Pinetree and Kiewit Mansio only). Nothing is stored until they press Confirm. Name the job and the folder only as the user typed them; the server asks which folder when they did not say. Never pick a folder yourself.',
+    schema: divs => ({
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        division: {
+          type: 'string',
+          enum: divs.filter(d => policy.DOCS_DIVISIONS.includes(d)),
+          description: 'The division whose Documents tab the user named. Never from a document.',
+        },
+        job:     S(120, 'The job, by its name or number as the user typed it.'),
+        general: { type: 'boolean', description: 'True when the user asked for the General / Non-Job area (no job).' },
+        folder:  S(120, 'The folder, as the user typed it (for example Photos, Contract, Office).'),
+        files:   FILES_PROP,
+        name:    NAME_PROP,
+        note:    NOTE_PROP,
+      },
+      required: ['files'],
+    }),
+  },
+];
+
+const FILE_KINDS = new Set(['po.attach', 'po.delivery.attach', 'docs.file', 'po.attach.unlink', 'docs.trash']);
+// The kinds whose confirm stores files (the runner's), and the take-back kinds
+// a done file card offers (Undo to the trash, and "Take off the order").
+const FILING_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file'];
+const TAKEBACK_KINDS = ['po.attach.unlink', 'docs.trash'];
+const FILE_TOOL_FOR_KIND = {
+  'po.attach': 'propose_attach_to_purchase_order',
+  'po.delivery.attach': 'propose_attach_to_purchase_order',
+  'docs.file': 'propose_file_to_documents',
+};
+
+/** Is this card the file runner's (./files.js)? A filing kind, a take-back, or (later) a PO card carrying files. */
+function isFileCard(kind, items) {
+  if (FILE_KINDS.has(kind)) return true;
+  const first = Array.isArray(items) ? items[0] : items;
+  return Boolean(first && first.request && Array.isArray(first.request.attach) && first.request.attach.length);
+}
+
+const BY_NAME = new Map(TOOLS.concat(FILE_TOOLS).map(t => [t.name, t]));
 const DELETE_TOOLS = TOOLS.filter(t => t.danger).map(t => t.name);
 // Which tool a needs row for a kind reopens.
 const TOOL_FOR_KIND = {
@@ -302,8 +393,11 @@ const VERB = {
   'po.create': 'create', 'po.create.from_daily': 'create', 'po.edit': 'edit', 'po.delivery': 'edit',
   'po.move': 'move', 'po.delete': 'delete', 'po.delivery.delete': 'delete', 'po.restore': 'restore',
   'po.delivery.restore': 'restore',
+  'po.attach': 'attach', 'po.delivery.attach': 'attach', 'docs.file': 'file', 'po.attach.unlink': 'unlink', 'docs.trash': 'delete',
 };
-const DANGER = new Set(['po.delete', 'po.delivery.delete']);
+// docs.trash is a delete card: the user types the file name (owner's rule: a
+// typed record for every delete).
+const DANGER = new Set(['po.delete', 'po.delivery.delete', 'docs.trash']);
 
 // ── The card allow-list ─────────────────────────────────────────────────────
 const TIERS = ['sales', 'level1', 'level2', 'level3', 'admin', 'platform'];
@@ -320,6 +414,15 @@ const CARD_FIELDS = {};
 for (const k of KINDS) {
   CARD_FIELDS[k] = {};
   for (const t of TIERS) CARD_FIELDS[k][t] = { rows: PO_ROWS.slice(), sections: PO_SECTIONS.slice(), tags: TAGS[t].slice() };
+}
+// A file card carries no money and no supplier at any tier: the order's
+// number, title, job and status, the delivery's date, ticket and quantity, and
+// the folder. Nothing tagged.
+const FILE_ROWS = ['po_number', 'title', 'job', 'status', 'delivery', 'folder', 'file'];
+const FILE_SECTIONS = ['where', 'audience', 'afterwards', 'not_included'];
+for (const k of FILE_KINDS) {
+  CARD_FIELDS[k] = {};
+  for (const t of TIERS) CARD_FIELDS[k][t] = { rows: FILE_ROWS.slice(), sections: FILE_SECTIONS.slice(), tags: [] };
 }
 
 /**
@@ -346,6 +449,24 @@ function toolsFor(authz, { del, kinds } = {}) {
     .filter(t => !t.danger || del)
     .filter(t => !want || want.has(t.name))
     .map(t => ({ name: t.name, description: t.description, input_schema: t.schema(divs) }));
+}
+
+/**
+ * The filing tools this turn offers (PR 1F): the attach tool where this login
+ * may attach to some order (its own level 2 and up, or central purchasing's
+ * carve-out), the Documents tool where it may upload in a division with a
+ * Documents tab. `kinds` narrows to an open question's kind.
+ */
+function fileToolsFor(authz, { kinds } = {}) {
+  const want = Array.isArray(kinds) ? new Set(kinds.map(k => FILE_TOOL_FOR_KIND[k]).filter(Boolean)) : null;
+  const out = [];
+  for (const t of FILE_TOOLS) {
+    if (want && !want.has(t.name)) continue;
+    const divs = t.kind === 'docs.file' ? policy.docsDivisions(authz) : policy.attachDivisions(authz);
+    if (!divs.length) continue;
+    out.push({ name: t.name, description: t.description, input_schema: t.schema(divs) });
+  }
+  return out;
 }
 
 function isActionTool(name) {
@@ -401,6 +522,7 @@ function checkValue(schema, v, path) {
     return null;
   }
   if (types.includes('number') && typeof v === 'number' && Number.isFinite(v)) return null;
+  if (types.includes('boolean') && typeof v === 'boolean') return null;
   return `${path} has the wrong type.`;
 }
 
@@ -408,4 +530,5 @@ module.exports = {
   TOOLS, BY_NAME, DELETE_TOOLS, TOOL_FOR_KIND, KINDS, VERB, DANGER,
   TIERS, PO_ROWS, PO_SECTIONS, TAGS, CARD_FIELDS, tierSeesTag,
   toolsFor, isActionTool, checkInput,
+  FILE_TOOLS, FILE_KINDS, FILING_KINDS, TAKEBACK_KINDS, FILE_TOOL_FOR_KIND, isFileCard, fileToolsFor,
 };

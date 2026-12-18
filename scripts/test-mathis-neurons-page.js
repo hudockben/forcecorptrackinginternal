@@ -481,9 +481,9 @@ async function main(chromium) {
     // m6 (library folders), m7 (a folder's clear-out) since 2026-12-16, m8
     // (plan sets), m9 (reading a set's sheets as pictures), m10 (change
     // cards) since 2026-12-17, m11 (the cards' slate greys) since
-    // 2026-12-18, m12 (folder upload): the pin follows the widget's version.
-    const widget = html.indexOf('<script src="mathis.js?v=m12" defer></script>');
-    ok('the map is loaded by its own versioned URL (n6), async, never ahead of the deferred widget (m12)',
+    // 2026-12-18, m12 (folder upload), m13 (file cards): the pin follows the widget's version.
+    const widget = html.indexOf('<script src="mathis.js?v=m13" defer></script>');
+    ok('the map is loaded by its own versioned URL (n6), async, never ahead of the deferred widget (m13)',
       map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
     ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',
       /body\.has-map \.bar, body\.has-map #mathis-module \{ position: relative; z-index: 1; \}/.test(html)

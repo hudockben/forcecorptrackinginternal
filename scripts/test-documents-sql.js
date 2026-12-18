@@ -2172,6 +2172,70 @@ async function upload(folderId, filename, auth, extra = {}) {
       (await del(stale, ADMIN)).statusCode === 200);
   }
 
+  // ── Mathis's tag, and a register sent twice (PR 1F, S2a and S2b) ────────
+  console.log('\nMathis\'s tag, and a register sent twice');
+  {
+    // Mathis runs this handler in-process, with req.mathis as the request's
+    // own property (api/lib/mathis-actions/invoke.js); a browser cannot set it.
+    const tagCall = async (method, query, body, auth, mathis) => {
+      AUTH = auth;
+      const res = {
+        statusCode: 200, body: null,
+        setHeader() {}, status(c) { this.statusCode = c; return this; },
+        json(b) { this.body = b; return this; }, end() { return this; },
+      };
+      const req = { method, query: query || {}, body: body || {}, headers: { 'x-fct-page-rev': PAGE_REV } };
+      if (mathis) req.mathis = mathis;
+      await handler(req, res);
+      return res;
+    };
+    const uploads = id => client.query(`SELECT detail FROM document_audit_log WHERE document_id = $1 AND action = 'UPLOAD' ORDER BY id`, [id])
+      .then(r => r.rows.map(x => x.detail || {}));
+    const actionId = 'ab'.repeat(16);
+    const mk = (n, extra) => {
+      const documentId = `doc-mathis-${n}`;
+      const storageKey = `FCT/turf/${PROJ}/${documentId}/receipt-${n}.png`;
+      STORE.set(storageKey, 2048);
+      return Object.assign({ documentId, filename: `receipt-${n}.png`, storageKey, folderId: safety.id, sizeBytes: 2048, poId: 'po-1042' }, extra || {});
+    };
+    const q1 = { division: 'turf', projectId: PROJ };
+    const b1 = mk(1);
+    const first = await tagCall('POST', q1, b1, FOREMAN, { actionId });
+    assert('a register made for Mathis is filed (201)', first.statusCode === 201, JSON.stringify(first.body));
+    const a1 = await uploads(b1.documentId);
+    assert('its audit row says via mathis, with the action id', a1.length === 1 && a1[0].via === 'mathis' && a1[0].action_id === actionId, JSON.stringify(a1));
+    const b2 = mk(2, { mathis: { actionId } });
+    await call('POST', q1, b2, FOREMAN);
+    const a2 = await uploads(b2.documentId);
+    assert('a "mathis" sent in the body tags nothing', a2.length === 1 && !a2[0].via && !a2[0].action_id, JSON.stringify(a2));
+    const b3 = mk(3);
+    await tagCall('POST', q1, b3, FOREMAN, { actionId: 'not-an-action-id' });
+    const a3 = await uploads(b3.documentId);
+    assert('nor does an action id that is not one', a3.length === 1 && !a3[0].via, JSON.stringify(a3));
+    const del = await tagCall('PATCH', { division: 'turf', id: b3.documentId }, { filename: 'renamed-3.png' }, PM, { actionId });
+    const ren = await client.query(`SELECT detail FROM document_audit_log WHERE document_id = $1 AND action = 'RENAME'`, [b3.documentId]);
+    assert('a rename made for Mathis is tagged too', del.statusCode === 200 && ren.rows.some(r => r.detail && r.detail.via === 'mathis'), JSON.stringify(ren.rows));
+
+    const again = await tagCall('POST', q1, b1, FOREMAN, { actionId });
+    assert('the same register again by its uploader minutes later: 200, already, the same document', again.statusCode === 200
+      && again.body.already === true && again.body.document && again.body.document.id === b1.documentId, JSON.stringify(again.body));
+    assert('…and no second audit row, since no link was added', (await uploads(b1.documentId)).length === 1);
+    await client.query(`DELETE FROM document_links WHERE document_id = $1 AND link_type = 'po'`, [b1.documentId]);
+    const fix = await tagCall('POST', q1, b1, FOREMAN, { actionId });
+    const links = (await client.query(`SELECT link_type FROM document_links WHERE document_id = $1`, [b1.documentId])).rows.map(r => r.link_type);
+    const a4 = await uploads(b1.documentId);
+    assert('a register cut short (its order link missing) is completed by the replay', fix.statusCode === 200 && fix.body.already && links.includes('po'),
+      JSON.stringify([fix.statusCode, links]));
+    assert('…with an audit row saying which links it completed', a4.length === 2 && a4[1].completed_links, JSON.stringify(a4));
+    const other = await call('POST', q1, b1, PM);
+    assert('the same register by another login is still 409', other.statusCode === 409, JSON.stringify(other.body));
+    const elsewhere = await call('POST', { division: 'turf', projectId: 'proj-other' }, Object.assign({}, b1), FOREMAN);
+    assert('…and for another job, refused', elsewhere.statusCode === 400 || elsewhere.statusCode === 409, JSON.stringify(elsewhere.body));
+    await client.query(`UPDATE project_documents SET uploaded_at = NOW() - INTERVAL '25 hours' WHERE id = $1`, [b1.documentId]);
+    const late = await call('POST', q1, b1, FOREMAN);
+    assert('…and by its uploader a day later, 409', late.statusCode === 409, JSON.stringify(late.body));
+  }
+
   // ── Audit trail ─────────────────────────────────────────────────────────
   console.log('\nAudit trail');
   const log = await client.query(`SELECT action, actor, document_id FROM document_audit_log ORDER BY id`);

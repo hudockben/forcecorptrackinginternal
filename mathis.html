@@ -722,8 +722,11 @@
        greys in the slate family, never violet; m12: uploading a folder —
        folderScan, uploadFolder, listFolder, unfinished and reread, which
        "Upload a folder…", the ready step, the run strip, a folder's own
-       listing and "Read again" need; it loads /folder-upload.js?v=f1). -->
-  <script src="mathis.js?v=m12" defer></script>
+       listing and "Read again" need; it loads /folder-upload.js?v=f1; m13:
+       file cards — Mathis files what it is given onto a purchase order, a
+       delivery or a job's Documents folder: the file rows, the box to tick,
+       and each filed file's Open, Undo and Take off the order). -->
+  <script src="mathis.js?v=m13" defer></script>
   <!-- The neuron map, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -4684,11 +4687,13 @@
       proposed: ['Waiting', ''], needs: ['Question', ''], executing: ['Saving', ''], done: ['Done', 'ok'],
       interrupted: ['Not finished', 'warn'], stale: ['Not done', 'warn'], refused: ['Refused', 'bad'],
       expired: ['Expired', ''], cancelled: ['Cancelled', ''], superseded: ['Replaced', ''],
+      partial: ['Part filed', 'warn'], releasing: ['Cancelling', ''],
     };
     const LOG_WHAT = {
       proposed: 'Waiting for a confirm. Nothing changed yet.', executing: 'Being saved.',
       interrupted: 'The last attempt did not finish.', expired: 'Expired unconfirmed. Nothing changed.',
       cancelled: 'Cancelled. Nothing changed.', superseded: 'Replaced by a newer card. Nothing changed.',
+      releasing: 'Being cancelled: the copies stored so far are taken back.',
     };
     function logState(text, isErr) {
       const el = document.getElementById('logState');
@@ -4712,12 +4717,23 @@
       top.appendChild(badge);
       li.appendChild(top);
       const res = card.result && typeof card.result === 'object' ? card.result : null;
-      const what = res && res.message ? String(res.message) : (LOG_WHAT[a.status] || '');
+      // A card being cancelled still holds the words of its last attempt
+      // ("Confirm again to finish filing"): what is happening now is said instead.
+      const what = a.status !== 'releasing' && res && res.message ? String(res.message) : (LOG_WHAT[a.status] || '');
       if (what) {
         const m = document.createElement('div');
         m.className = 'log-m';
         m.textContent = what;
         li.appendChild(m);
+      }
+      // A file card's files (m13): a filed file by its name, any other only
+      // as "a file from <user>'s Mathis library" (the server redacts it).
+      const files = Array.isArray(card.files) ? card.files.filter(f => f && typeof f === 'object') : [];
+      if (files.length) {
+        const f = document.createElement('div');
+        f.className = 'log-m';
+        f.textContent = (files.length === 1 ? 'File: ' : 'Files: ') + files.map(x => String(x.filedName || 'a file')).join('; ');
+        li.appendChild(f);
       }
       const who = document.createElement('div');
       who.className = 'log-w';

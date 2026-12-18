@@ -24067,6 +24067,43 @@ function _poLineCountsRefresh() {
 }
 
 /**
+ * A file filed from a Mathis card, in this tab or another of this browser:
+ * mathis.js posts { kind: 'doc', division, poIds, poLineIds, projectIds,
+ * documentIds } on the 'fct-records' channel once the card is done or taken
+ * back. The paperclips on the orders and their deliveries are counted again
+ * and repainted in place, the folder chips on an open bid are refetched, the
+ * Procurement sheet's counts too where the page has one, and the Documents
+ * tab reads the job again if it is showing the one the file went to (never
+ * under the user's hand: documents.js waits while a dialog of it is open or
+ * the cursor is in one of its boxes). Nothing is redrawn and nothing needs a
+ * reload. Another division's file, or a message of another kind, is ignored.
+ */
+function _poDocsFiled(d) {
+  if (!d || typeof d !== 'object' || d.kind !== 'doc' || d.division !== DOCS_DIVISION) return;
+  if (!window.FCTDocuments) return;
+  _docsEnsureConfigured();
+  if (_poDocCountsLoaded) {
+    Promise.resolve()
+      .then(() => FCTDocuments.refreshPoCounts())
+      .catch(() => null)
+      .then(() => _poDocClipsRepaint());
+    _poLineCountsRefresh();
+  }
+  if (typeof _procDocCountsChanged === 'function' && typeof activeTab !== 'undefined' && activeTab === 'procurement') {
+    _procDocCountsChanged();
+  }
+  _bidDocCountsStale();
+  if (typeof FCTDocuments.refreshIfShowing === 'function') {
+    FCTDocuments.refreshIfShowing(DOCS_DIVISION, Array.isArray(d.projectIds) ? d.projectIds : null);
+  }
+}
+try {
+  if (typeof BroadcastChannel === 'function') {
+    new BroadcastChannel('fct-records').addEventListener('message', ev => _poDocsFiled(ev && ev.data));
+  }
+} catch (_) { /* no channel in this browser: the counts catch up on the next read */ }
+
+/**
  * The paperclip on a line of the Procurement sheet. procurement.js describes
  * the line — { id, project_id, cost_code, sub_code, label }, its codes the
  * live ones the sheet shows — and this opens its attached documents, with an

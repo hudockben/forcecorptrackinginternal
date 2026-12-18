@@ -1167,9 +1167,11 @@ async function dbSection() {
       // tables: also there), then 4 for folders (the folders table, its
       // index, the documents' folder_id, its index):
       // scripts/test-mathis-library-folders.js, then 2 for the folder
-      // upload's create_ref and its unique index (the have-sql suite).
-      assert('the library section: 30 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
-        mine.length === 30 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 31
+      // upload's create_ref and its unique index (the have-sql suite). PR 1F
+      // adds the documents' made_from_tier (ADD COLUMN IF NOT EXISTS) before
+      // the folders.
+      assert('the library section: 31 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
+        mine.length === 31 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 32
           && all.slice(all.indexOf(mine[0])).every(s => mine.includes(s)), mine.map(s => s.slice(0, 45)).join(' | '));
       assert('…and it survives the semicolon splitter: no DO block, no $$, no comment inside a statement, no DROP',
         mine.every(s => !/\$\$/.test(s) && !/--/.test(s) && !/^\s*DO\b/i.test(s) && !/\bDROP\b/i.test(s)));
@@ -1307,6 +1309,12 @@ async function dbSection() {
     const back = Buffer.concat(parts);
     assert('downloaded in parts and put back together, the file is byte-for-byte what was sent (every byte value included)', back.equals(file), `${back.length} vs ${file.length}`);
     assert('…each part strict base64 (no newlines from encode()), each answer under 4.5 MB', clean);
+    r = await call({ method: 'GET', token: U.turfL1.token, query: { id: String(id), head: '1' } });
+    assert('the first lines (?head=1, PR 1F): its stored text, at most 300 characters, and nothing else', r.statusCode === 200
+      && r.body.id === Number(id) && /^Manual for the Cat 315 excavator/.test(r.body.text) && r.body.text.length <= 300
+      && Object.keys(r.body).sort().join() === 'id,text', JSON.stringify(r.body).slice(0, 300));
+    r = await call({ method: 'GET', token: U.other.token, query: { id: String(id), head: '1' } });
+    assert('…another company\'s admin: 404, as for the document', r.statusCode === 404 && !/Cat 315/.test(JSON.stringify(r.body)));
     r = await call({ method: 'GET', token: U.other.token, query: { id: String(id) } });
     assert('another company\'s admin: 404 for the document', r.statusCode === 404);
     r = await call({ method: 'GET', token: U.other.token, query: { id: String(id), part: '0' } });

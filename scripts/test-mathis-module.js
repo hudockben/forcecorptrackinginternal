@@ -988,9 +988,10 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // 'action', sends a turn id and its day, and draws the cards); m9 is still
   // cached under its old URL and claims nothing. m11 (2026-12-18): the
   // change cards' greys in the slate family, never violet. m12: uploading a
-  // folder (folderScan, uploadFolder, listFolder, unfinished, reread).
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload and the scope row in it, by its own URL (v=m12)',
-    /<script src="mathis\.js\?v=m12" defer><\/script>/.test(pageHtml)
+  // folder (folderScan, uploadFolder, listFolder, unfinished, reread). m13:
+  // file cards (Mathis files what it is given).
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards and the scope row in it, by its own URL (v=m13)',
+    /<script src="mathis\.js\?v=m13" defer><\/script>/.test(pageHtml)
       && !/mathis\.js\?v=m[0-9]"/.test(pageHtml)
       && /renders: rendersNow\(\)/.test(widget) && /function confirmCard/.test(widget)
       && /library: \{/.test(widget) && /setFocus: function/.test(widget)
@@ -1973,7 +1974,12 @@ if (!JSDOM) {
       assert('  and no more than three go with one question',
         M.library.attach({ id: 45, title: 'd', status: 'ready' }) === false && M.library.attached().length === 3
           && /up to 3/.test((doc.querySelector('#mathis-attach .mathis-up.err') || {}).textContent || ''));
-      assert('  nor one with no text that is not a picture', M.library.attachable({ id: 46, kind: 'pdf', status: 'no_text', downloadable: true }) === false);
+      // m13: in the console a finished file Mathis cannot read goes as a
+      // "file only" chip, to be filed onto an order or into Documents; one
+      // whose original is not kept still cannot go.
+      assert('  one with no text goes in the console as a "file only" chip, if its original is kept',
+        M.library.attachable({ id: 46, kind: 'pdf', status: 'no_text', downloadable: true }) === true
+          && M.library.attachable({ id: 47, kind: 'pdf', status: 'no_text', downloadable: false }) === false);
     });
 
     // ── what the endpoint refuses is said in its own words
@@ -1989,10 +1995,14 @@ if (!JSDOM) {
           && !p.doc.querySelector('#mathis-attach .mathis-chip') && !st.calls.some(c => c.method === 'PUT'), line && line.textContent);
       st = mkLib({ finished: { status: 'no_text', error: 'No text was found in this file.', downloadable: true } });
       choose(p.win, p.doc.getElementById('mathis-file'), fileOf(p.win, Buffer.from('%PDF-1.4'), 'blank.pdf', 'application/pdf'));
-      await until(() => /cannot go with a question/.test((p.doc.querySelector('#mathis-attach .mathis-up.err') || {}).textContent || ''));
-      assert('  and one with no text says it is kept but cannot go with a question',
-        /No text was found in this file\. It is kept in your library, but it cannot go with a question\./
-          .test((p.doc.querySelector('#mathis-attach .mathis-up.err') || {}).textContent || '') && !p.doc.querySelector('#mathis-attach .mathis-chip'));
+      await until(() => p.doc.querySelector('#mathis-attach .mathis-chip'));
+      const chip = p.doc.querySelector('#mathis-attach .mathis-chip');
+      const said = p.doc.querySelector('#mathis-attach .mathis-up');
+      assert('  and one with no text goes as a "file only" chip, saying Mathis can file it but not read it (m13)',
+        chip && /Spec\.pdf/.test(chip.textContent) && chip.querySelector('.mathis-chip-fo') && chip.querySelector('.mathis-chip-fo').textContent === 'file only'
+          && said && !said.classList.contains('err')
+          && said.textContent === 'No text was found in this file. Mathis can file it onto an order or into Documents, but cannot read it.',
+        [chip && chip.textContent, said && said.textContent]);
     });
 
     // REGRESSION (lane L, L-3). The paperclip is offered only once the library

@@ -267,16 +267,46 @@ function filterCard(card, authz) {
       lines: (r.lines || []).map(itemOut).filter(Boolean),
       ...(r.noop ? { noop: true } : {}),
       ...(r.link ? { link: { href: txt(r.link.href), label: txt(r.link.label) } } : {}),
-      ...(r.touched && Array.isArray(r.touched.ids) ? { touched: {
-        kind: 'po',
-        divisions: (r.touched.divisions || []).map(txt).filter(Boolean),
-        ids: r.touched.ids.map(txt).filter(Boolean),
-      } } : {}),
+      ...(r.touched && Array.isArray(r.touched.ids) ? { touched: touchedOut(r.touched) } : {}),
+      // A file card's done result (PR 1F): one vault link per filed file, and
+      // per file what can be taken back now (./files.js).
+      ...(Array.isArray(r.links) ? { links: r.links.filter(l => l && l.id).map(l => ({
+        kind: 'vault', division: txt(l.division), id: txt(l.id), ...(l.poId ? { poId: txt(l.poId) } : {}),
+        ...(l.name ? { name: txt(l.name) } : {}),
+      })) } : {}),
+      ...(Array.isArray(r.files) ? { files: r.files.map(fileResultOut).filter(Boolean) } : {}),
       undo: r.undo ? { offered: Boolean(r.undo.offered), ...(r.undo.until ? { until: r.undo.until } : {}), note: txt(r.undo.note) }
         : { offered: false, note: '' },
     };
   }
   return out;
+}
+
+/**
+ * What a done change touched, for the console's 'fct-records' message. Kept
+ * an object for every widget: { kind:'po', divisions, ids } for an order, and
+ * for a filed file (PR 1F) { kind:'doc', divisions, ids (the orders it is on),
+ * poIds, poLineIds, projectIds, documentIds }.
+ */
+function touchedOut(t) {
+  const list = v => (Array.isArray(v) ? v : []).map(txt).filter(Boolean);
+  if (t && t.kind === 'doc') {
+    return { kind: 'doc', divisions: list(t.divisions), ids: list(t.ids), poIds: list(t.poIds), poLineIds: list(t.poLineIds),
+      projectIds: list(t.projectIds), documentIds: list(t.documentIds) };
+  }
+  return { kind: 'po', divisions: list(t && t.divisions), ids: list(t && t.ids) };
+}
+
+/** One file of a done file card, as the console draws it: its name, and what can be taken back. */
+function fileResultOut(f) {
+  if (!f || typeof f !== 'object') return null;
+  const offer = o => (o && typeof o === 'object'
+    ? { offered: Boolean(o.offered), ...(o.until ? { until: txt(o.until) } : {}), note: txt(o.note) } : { offered: false, note: '' });
+  return {
+    seq: Number(f.seq) || 0, name: txt(f.name), filed: Boolean(f.filed),
+    ...(f.documentId ? { documentId: txt(f.documentId) } : {}),
+    trash: offer(f.trash), unlink: offer(f.unlink),
+  };
 }
 
 /** What the model is told about a card: the filtered card as text. No action id. */
@@ -2015,11 +2045,15 @@ const BUILDERS = {
   propose_delivery_delete: buildDeliveryDelete,
   propose_purchase_order_restore: buildRestore,
   propose_delivery_restore: buildDeliveryRestore,
+  // The filing tools (PR 1F), in ./files.js. Required when called: files.js
+  // builds its cards with this module's pieces.
+  propose_attach_to_purchase_order: (b, input) => require('./files').buildAttach(b, input),
+  propose_file_to_documents:        (b, input) => require('./files').buildDocs(b, input),
 };
 
 module.exports = {
   Build, BUILDERS, SUMMARY_FIELDS,
   buildCreate, buildFromDaily, buildChange, buildMove, buildDelete, buildDeliveryDelete, buildRestore, buildDeliveryRestore,
   filterCard, modelView, baseCard, section, row, deliveryText, lineJobText, entryText, orderJobs, resolveEntry, summaryOf, locateOrder,
-  divisionTyped, stripOrder,
+  divisionTyped, stripOrder, needs, divisionChoices, jobChoices, touchedOut,
 };

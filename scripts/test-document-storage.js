@@ -157,4 +157,35 @@ function ok(label) { console.log(`  ok  ${label}`); passed++; }
   ok('missing credentials raise "not configured" rather than a bad signature');
 }
 
-console.log(`\n${passed} assertions passed.`);
+// ── 7. A HEAD or PUT that never answers is cut off at its timeout ─────────
+// Mathis's file runner (PR 1F) stores and checks a file inside a time budget:
+// a store that hangs must give up when asked to, not hold the function open.
+(async () => {
+  const realFetch = global.fetch;
+  const within = (p, ms, what) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} was not cut off`)), ms))]);
+  try {
+    let seenSignal = null;
+    global.fetch = (url, init = {}) => new Promise((resolve, reject) => {
+      seenSignal = init.signal || null;
+      if (init.signal) init.signal.addEventListener('abort', () => reject(Object.assign(new Error('The operation timed out'), { name: 'TimeoutError' })));
+    });
+    const h = await within(storage.headObject('FORCE/turf/p1/doc-1/x.pdf', { timeoutMs: 50 }), 3000, 'the HEAD');
+    assert.ok(seenSignal, 'the HEAD carried a signal');
+    assert.strictEqual(h.exists, false);
+    ok('a HEAD that never answers resolves as not there once its timeout passes');
+    const put = await within(storage.putObject('FORCE/turf/p1/doc-1/x.pdf', Buffer.from('x'), 'application/pdf', { timeoutMs: 50 }), 3000, 'the PUT');
+    assert.strictEqual(put.ok, false);
+    assert.strictEqual(put.status, 0);
+    assert.ok(/timed out/.test(put.detail));
+    ok('a PUT that never answers fails, with the reason, once its timeout passes');
+    let sig2 = 'unset';
+    global.fetch = async (url, init = {}) => { sig2 = init.signal; return { ok: true, status: 200, headers: { get: () => '5' } }; };
+    const plain = await storage.headObject('FORCE/turf/p1/doc-1/x.pdf');
+    assert.strictEqual(sig2, undefined);
+    assert.strictEqual(plain.size, 5);
+    ok('without a timeout the request is sent as before, with no signal');
+  } finally {
+    global.fetch = realFetch;
+  }
+  console.log(`\n${passed} assertions passed.`);
+})().catch(err => { console.error(err); process.exit(1); });

@@ -90,8 +90,13 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
  * console claims it; every older widget, and the floating panel until its
  * host pages listen for changes, never does, so it is never offered the
  * propose_* tools (api/ai/mathis.js adds them, and this map refuses them to
- * a widget that did not claim it). */
-const RENDER_CAPS = ['query', 'library', 'open', 'action'];
+ * a widget that did not claim it).
+ *
+ * 'files' is the file card of PR 1F (propose_attach_to_purchase_order,
+ * propose_file_to_documents): file rows, "Not included" and the audience tick
+ * box. A PR 1 console claims 'action' but not 'files', so it is never offered
+ * a card it cannot draw, and never sent a file-only attachment stub. */
+const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files'];
 const RENDER_FOR_TOOL = {
   query_data: 'query', search_library: 'library', read_library_document: 'library',
   // A job file's text comes back as a 'library' read digest (mathis-vault.js),
@@ -99,6 +104,9 @@ const RENDER_FOR_TOOL = {
   [vault.TOOL_NAME]: 'library',
   // Every change-card tool.
   ...Object.fromEntries(require('./mathis-actions/registry').TOOLS.map(t => [t.name, 'action'])),
+  // The filing tools (PR 1F) draw a file card: only a console that claims
+  // 'files' can show its file rows, "Not included" and the audience tick box.
+  ...Object.fromEntries(require('./mathis-actions/registry').FILE_TOOLS.map(t => [t.name, 'files'])),
 };
 const MAX_RENDERS = 8;
 
@@ -516,7 +524,19 @@ function attachmentIdsFrom(raw) {
  *
  * → [{ id, title, kind, pages, ocr, image?: { mediaType, data }, text?, truncated, nextChunk }]
  */
-async function loadAttachments(c, authz, ids) {
+/**
+ * A file-only attachment (PR 1F): a FINISHED library document Mathis can file
+ * but not read here — a scan with no text, or a picture too big to send. It
+ * reaches the model as its title and type only; its bytes are read at the
+ * confirm, as this login, by the file runner. Made only when the request
+ * claims 'files' (opts.files): every older widget gets the 409s it always did.
+ */
+function fileOnlyStub(base, meta) {
+  return { ...base, sizeBytes: Number(meta.sizeBytes) || 0, fileOnly: true, truncated: false, nextChunk: null };
+}
+
+async function loadAttachments(c, authz, ids, opts) {
+  const files = Boolean(opts && opts.files);
   const out = [];
   for (const id of ids) {
     const meta = await library.getDocument(c, authz, id);
@@ -526,7 +546,19 @@ async function loadAttachments(c, authz, ids) {
       throw new AttachmentError(409, `"${title}" is still being uploaded or read. Ask again once it is ready.`);
     }
     const base = { id: meta.id, title, kind: meta.kind || null, pages: meta.pages, ocr: Boolean(meta.ocr), contentType: meta.contentType };
-    if (IMAGE_TYPES.includes(String(meta.contentType || '').toLowerCase()) && meta.downloadable && meta.sizeBytes <= IMAGE_ATTACH_BYTES) {
+    const isImage = IMAGE_TYPES.includes(String(meta.contentType || '').toLowerCase());
+    if (files && isImage && meta.downloadable && meta.sizeBytes > IMAGE_ATTACH_BYTES) {
+      // A big picture: its OCR text when it has some, else a file-only stub.
+      const t = await library.textForAttachment(c, authz, id, ATTACH_TEXT_CHARS);
+      if (!t) throw new AttachmentError(404, ATTACH_NOT_READABLE);
+      if (String(t.text || '').trim()) {
+        out.push({ ...base, sizeBytes: Number(meta.sizeBytes) || 0, text: String(t.text), truncated: Boolean(t.truncated), nextChunk: t.nextChunk == null ? null : Number(t.nextChunk) });
+      } else {
+        out.push(fileOnlyStub(base, meta));
+      }
+      continue;
+    }
+    if (isImage && meta.downloadable && meta.sizeBytes <= IMAGE_ATTACH_BYTES) {
       const parts = [];
       for (let k = 0; k < meta.partCount; k++) {
         let p;
@@ -546,6 +578,7 @@ async function loadAttachments(c, authz, ids) {
     const t = await library.textForAttachment(c, authz, id, ATTACH_TEXT_CHARS);
     if (!t) throw new AttachmentError(404, ATTACH_NOT_READABLE);
     if (!String(t.text || '').trim()) {
+      if (files && meta.downloadable) { out.push(fileOnlyStub(base, meta)); continue; }
       const why = t.unavailable ? ` (${ctx.safeText(t.unavailable, 300).replace(/[.!]$/, '')})` : '';
       throw new AttachmentError(409, `No text could be read from "${title}"${why}, so it cannot be attached. It is still in your library.`);
     }
@@ -565,6 +598,12 @@ function attachmentContent(atts, code, { canReadOn = false } = {}) {
     const head = `Attached document ${i + 1} of ${atts.length} — document ${a.id}: "${a.title}"`
       + `${a.kind ? ` (${a.kind}${a.pages ? `, ${a.pages} ${pageLabelOf(a.contentType)}${a.pages === 1 ? '' : 's'}` : ''})` : ''}`
       + `${a.ocr ? ', text read from a scan' : ''}`;
+    if (a.fileOnly) {
+      // Nothing of the file is sent: it has no text to read here, or it is a
+      // picture too big to show. It can still be filed by its position.
+      blocks.push({ type: 'text', text: outsideBlock(code, `${head}\nThis file is attached to be filed only: its contents cannot be read here.`) });
+      return;
+    }
     if (a.image) {
       blocks.push({ type: 'text', text: `${outsideOpen(code)}\n\n${disarm(head, code)}\nThe picture follows.` });
       blocks.push({ type: 'image', source: { type: 'base64', media_type: a.image.mediaType, data: a.image.data } });

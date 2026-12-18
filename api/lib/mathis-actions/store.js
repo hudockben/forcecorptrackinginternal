@@ -32,8 +32,10 @@ const RELEASE_MS   = 60 * 60 * 1000;
 // 'releasing': an interrupted card claimed by Cancel or the sweep while the
 // cost rows its attempt raised are taken off. No confirm can claim it, so a
 // "Confirm again" can never write rows the clean-up is deleting.
+// 'partial' (PR 1F): a file card that filed some of its files and not the
+// rest; the card lists exactly which are filed where.
 const STATUSES = ['proposed', 'needs', 'answered', 'executing', 'releasing', 'done', 'interrupted', 'stale', 'refused',
-  'expired', 'cancelled', 'superseded'];
+  'expired', 'cancelled', 'superseded', 'partial'];
 const OPEN = ['proposed', 'needs'];
 
 // Every kind whose confirm raises cost rows under the action's own ids
@@ -42,7 +44,13 @@ const OPEN = ['proposed', 'needs'];
 const RELEASE_KINDS = ['po.create', 'po.create.from_daily', 'po.restore', 'po.edit', 'po.delivery', 'po.move',
   'po.delivery.delete', 'po.delivery.restore'];
 
+// The file kinds whose interrupted cards may hold stored bytes no document
+// claims yet (PR 1F): Cancel and the sweep drop them (./files.js).
+const FILE_RELEASE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file'];
+
 const LIMITS = {
+  // D12: files filed per user, on top of the card limits below.
+  filesHour: 100, fileBytesDay: 1024 * 1024 * 1024,
   proposalsHour: 60, proposalsDay: 300,
   confirmsHour: 60,
   deletesHour: 20, deletesDay: 100,
@@ -285,6 +293,42 @@ async function setItem(sql, actionId, seq, { status, after, afterPrint, result }
   `;
 }
 
+/**
+ * Merge into one item's per-file state, result.file (PR 1F). Never replaces:
+ * every other key of result, and every key of result.file not in `file`, is
+ * kept. `status`, when given, sets the item's status too.
+ */
+async function patchItem(sql, actionId, seq, { status, file } = {}) {
+  await sql`
+    UPDATE mathis_action_items
+       SET status = COALESCE(${status || null}, status),
+           result = COALESCE(result, '{}'::jsonb)
+                    || jsonb_build_object('file', COALESCE(result->'file', '{}'::jsonb) || ${JSON.stringify(file || {})}::jsonb)
+     WHERE action_id = ${actionId} AND seq = ${seq}
+  `;
+}
+
+/** D12: files and bytes this user filed through Mathis, counted from the log's 'filed' events. */
+async function fileUsage(sql, { companyCode, userId }) {
+  const r = await sql`
+    SELECT
+      COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '1 hour') AS files_hour,
+      COALESCE(SUM(COALESCE((detail->>'size')::bigint, 0)), 0)       AS bytes_day
+    FROM mathis_action_log
+    WHERE company_code = ${companyCode} AND user_id = ${userId} AND event = 'filed'
+      AND created_at > NOW() - INTERVAL '1 day'
+  `;
+  const x = rowsOf(r)[0] || {};
+  return { filesHour: Number(x.files_hour) || 0, bytesDay: Number(x.bytes_day) || 0 };
+}
+
+/** A sentence when filing `files` more files of `bytes` would go over D12, else null. */
+function fileLimit(u, files, bytes) {
+  if (u.filesHour + (files || 0) > LIMITS.filesHour) return `You have filed a lot of files in the last hour (the limit is ${LIMITS.filesHour}). Try again later.`;
+  if (u.bytesDay + (bytes || 0) > LIMITS.fileBytesDay) return 'You have filed a lot of data today (the limit is 1 GB a day). Try again tomorrow.';
+  return null;
+}
+
 /** Append one event. Never throws: the change it describes has been answered. */
 async function log(sql, { companyCode, actionId, seq, event, userId, username, division, detail }) {
   try {
@@ -391,7 +435,7 @@ async function stuckRows(sql, { companyCode, userId, threadId, id } = {}) {
 async function releasableRows(sql) {
   const r = await sql`
     SELECT * FROM mathis_actions
-    WHERE kind = ANY(${RELEASE_KINDS})
+    WHERE kind = ANY(${RELEASE_KINDS.concat(FILE_RELEASE_KINDS)})
       AND ((status = 'interrupted'
             AND COALESCE(confirmed_at, created_at) < NOW() - (${RELEASE_MS / 1000}::int * INTERVAL '1 second'))
         OR (status = 'releasing'
@@ -403,7 +447,8 @@ async function releasableRows(sql) {
 }
 
 module.exports = {
-  CARD_TTL_MS, NEEDS_TTL_MS, UNDO_MS, STUCK_MS, RELEASE_MS, STATUSES, OPEN, LIMITS, RELEASE_KINDS,
+  CARD_TTL_MS, NEEDS_TTL_MS, UNDO_MS, STUCK_MS, RELEASE_MS, STATUSES, OPEN, LIMITS, RELEASE_KINDS, FILE_RELEASE_KINDS,
+  patchItem, fileUsage, fileLimit,
   newActionId, newRecordId, isActionId, threadNum,
   findByTurn, getItems, writeItems, saveForTurn, openNeeds, closeNeeds, supersede,
   claimConfirm, claimRelease, claimCancel, getAction, setState, setItem, log, usage, proposalLimit, confirmLimit,

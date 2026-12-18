@@ -114,7 +114,32 @@ function isUniqueViolation(err) {
   return err && (err.code === '23505' || /duplicate key value/i.test(err.message || ''));
 }
 
+// A request Mathis runs on a user's behalf (api/lib/mathis-actions/invoke.js)
+// carries req.mathis as an OWN property of the request object: nothing a
+// browser sends over HTTP can set it. Its only use here is the audit row's
+// detail, `via:'mathis'` and the action id, so an administrator reading the
+// document history can tell a file Mathis filed from one the page filed. The
+// tag rides on a copy of the auth payload under a Symbol key, which no JSON
+// ever carries and no caller's object is changed for.
+const MATHIS_AUDIT = Symbol('mathisAudit');
+
+function mathisTag(req) {
+  if (!req || !Object.prototype.hasOwnProperty.call(req, 'mathis')) return null;
+  const m = req.mathis;
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+  const actionId = typeof m.actionId === 'string' && /^[0-9a-f]{32}$/.test(m.actionId) ? m.actionId : null;
+  return actionId ? { via: 'mathis', action_id: actionId } : null;
+}
+
+function withMathisTag(payload, req) {
+  const tag = payload ? mathisTag(req) : null;
+  if (!tag) return payload;
+  return Object.assign({}, payload, { [MATHIS_AUDIT]: tag });
+}
+
 async function audit(sql, { companyCode, division, documentId, folderId, projectId, action, payload, detail }) {
+  const via = payload && payload[MATHIS_AUDIT];
+  if (via) detail = Object.assign({}, detail || {}, via);
   try {
     await sql`
       INSERT INTO document_audit_log
@@ -506,7 +531,7 @@ module.exports = async (req, res) => {
   // order's own division or that division's tab shows an empty paperclip. So
   // the division check runs in two stages: the ordinary one first, and only if
   // that fails, a carve-out limited to one named purchase order.
-  const payload = await requireAuth(req, res);
+  const payload = withMathisTag(await requireAuth(req, res), req);
   if (!payload) return;
   const { companyCode } = payload;
   const division = normalizeDivision(req.query.division || (req.body && req.body.division)) || 'turf';
@@ -1243,6 +1268,15 @@ module.exports = async (req, res) => {
         }
       }
 
+      // A replay of the same register (S2b). A register cut off after its
+      // INSERT (a platform timeout, a dropped connection) leaves the row with
+      // some of its links or none, and every later attempt used to answer 409
+      // while the file sat half-filed. When the existing row is this same
+      // uploader's same ticket — same id, storage key, division and job, not
+      // in the trash, under 24 hours old — the link inserts below run again
+      // (each is ON CONFLICT DO NOTHING) and the answer is 200 {already:true}.
+      // Every other duplicate stays the 409 it always was.
+      let already = null;
       try {
         await sql`
           INSERT INTO project_documents
@@ -1254,15 +1288,34 @@ module.exports = async (req, res) => {
              ${payload.username || null})
         `;
       } catch (err) {
-        if (isUniqueViolation(err)) return res.status(409).json({ error: 'That document is already registered' });
-        throw err;
+        if (!isUniqueViolation(err)) throw err;
+        const prior = await sql`
+          SELECT id, project_id, filename, content_type, size_bytes, note, uploaded_by, uploaded_at
+            FROM project_documents
+           WHERE id = ${id} AND company_code = ${companyCode} AND division = ${division}
+             AND storage_key = ${storageKey}
+             AND deleted_at IS NULL
+             AND uploaded_at > NOW() - INTERVAL '24 hours'
+        `;
+        const p = prior[0];
+        const sameJob = p && String(p.project_id || '') === String(projectId || '');
+        const sameUploader = p && p.uploaded_by && payload.username && p.uploaded_by === payload.username;
+        if (!p || !sameJob || !sameUploader) {
+          return res.status(409).json({ error: 'That document is already registered' });
+        }
+        already = p;
       }
+      // Links this request actually added; on a replay the audit row is
+      // written only when one was.
+      let linksAdded = 0;
+      const added = rows => { linksAdded += (rows && rows.length) || 0; };
 
-      await sql`
+      added(await sql`
         INSERT INTO document_links (document_id, company_code, link_type, target_id, created_by)
         VALUES (${id}, ${companyCode}, 'folder', ${folderId}, ${payload.username || null})
         ON CONFLICT DO NOTHING
-      `;
+        RETURNING document_id
+      `);
       // A delivery's file goes on the delivery and on its order in ONE
       // statement, so it is on the order exactly when it is on the delivery.
       // Written as two, a register cut off between them (a platform timeout,
@@ -1273,18 +1326,20 @@ module.exports = async (req, res) => {
       const poLineTargetId = poLineId ? poLineDocs.poLineTarget(poId, poLineId) : null;
       if (poId) {
         if (poLineTargetId) {
-          await sql`
+          added(await sql`
             INSERT INTO document_links (document_id, company_code, link_type, target_id, created_by)
             VALUES (${id}, ${companyCode}, 'po',      ${poId},           ${payload.username || null}),
                    (${id}, ${companyCode}, 'po_line', ${poLineTargetId}, ${payload.username || null})
             ON CONFLICT DO NOTHING
-          `;
+            RETURNING document_id
+          `);
         } else {
-          await sql`
+          added(await sql`
             INSERT INTO document_links (document_id, company_code, link_type, target_id, created_by)
             VALUES (${id}, ${companyCode}, 'po', ${poId}, ${payload.username || null})
             ON CONFLICT DO NOTHING
-          `;
+            RETURNING document_id
+          `);
         }
         // ...and into that PO's own subfolder, which is the "own folder but
         // duplicated at the job level" behaviour the design calls for.
@@ -1299,11 +1354,12 @@ module.exports = async (req, res) => {
           username: payload.username,
         });
         if (poFolderId) {
-          await sql`
+          added(await sql`
             INSERT INTO document_links (document_id, company_code, link_type, target_id, created_by)
             VALUES (${id}, ${companyCode}, 'folder', ${poFolderId}, ${payload.username || null})
             ON CONFLICT DO NOTHING
-          `;
+            RETURNING document_id
+          `);
         }
       }
 
@@ -1314,15 +1370,17 @@ module.exports = async (req, res) => {
       let costCodeFolderId = null;
       const extraFolderIds = [];   // a second cost-code folder, when a line of each kind named one
       if (procurementId) {
-        await sql`
+        added(await sql`
           INSERT INTO document_links (document_id, company_code, link_type, target_id, created_by)
           VALUES (${id}, ${companyCode}, 'procurement', ${procurementId}, ${payload.username || null})
           ON CONFLICT DO NOTHING
-        `;
+          RETURNING document_id
+        `);
         const filed = await fileUnderCostCode(sql, {
           companyCode, division, projectId, documentId: id, procurementId, payload,
         });
         costCodeFolderId = filed ? filed.folderId : null;
+        if (filed && filed.linked) linksAdded++;
       }
 
       // Attached to a delivery line: the links to the line and its order are
@@ -1332,18 +1390,39 @@ module.exports = async (req, res) => {
         const filed = await fileLineUnderCostCode(sql, {
           companyCode, division, projectId, documentId: id, po: poLineOrder, line: poLine, payload,
         });
+        if (filed && filed.linked) linksAdded++;
         if (filed && !costCodeFolderId) costCodeFolderId = filed.folderId;
         else if (filed) extraFolderIds.push(filed.folderId);
       }
 
-      await audit(sql, {
-        companyCode, division, projectId, documentId: id, folderId,
-        action: 'UPLOAD', payload,
-        detail: {
-          filename, size_bytes: trueSize, declared_bytes: sizeBytes, po_id: poId,
-          procurement_id: procurementId, po_line_id: poLineTargetId, cost_code_folder_id: costCodeFolderId,
-        },
-      });
+      if (!already || linksAdded > 0) {
+        await audit(sql, {
+          companyCode, division, projectId, documentId: id, folderId,
+          action: 'UPLOAD', payload,
+          detail: {
+            filename, size_bytes: trueSize, declared_bytes: sizeBytes, po_id: poId,
+            procurement_id: procurementId, po_line_id: poLineTargetId, cost_code_folder_id: costCodeFolderId,
+            ...(already ? { completed_links: linksAdded } : {}),
+          },
+        });
+      }
+
+      if (already) {
+        return res.status(200).json({
+          already: true,
+          document: {
+            id, project_id: already.project_id || null, filename: already.filename,
+            content_type: already.content_type, size_bytes: Number(already.size_bytes) || trueSize,
+            note: already.note || null, uploaded_by: already.uploaded_by || null,
+            uploaded_at: already.uploaded_at instanceof Date ? already.uploaded_at.toISOString() : already.uploaded_at,
+            folder_ids: [...new Set([folderId, costCodeFolderId, ...extraFolderIds].filter(Boolean))],
+            po_ids: poId ? [poId] : [],
+            procurement_ids: procurementId ? [procurementId] : [],
+            po_line_ids: poLineTargetId ? [poLineTargetId] : [],
+          },
+          costCodeFolderId,
+        });
+      }
 
       return res.status(201).json({
         document: {

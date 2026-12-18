@@ -173,7 +173,7 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
     // The paperclip on each delivery (scripts/test-po-page.js runs it): one
     // copy of it, pasted into all three.
     ['openPODocs', 'openPOLineDocs', '_poSettleSaves', '_poDocsTip', '_poLineDocCount', '_poLineDocsTip',
-     '_poLineClipHTML', '_poDocClipsRepaint', '_poLineCountsRefresh'].forEach(fn => {
+     '_poLineClipHTML', '_poDocClipsRepaint', '_poLineCountsRefresh', '_poDocsFiled'].forEach(fn => {
       const srcs = PAGES.map(p => requireFn(read(p), fn, p));
       assert(`the delivery paperclip's ${fn} is the same in all three`, srcs.every(s => s === srcs[0]));
     });

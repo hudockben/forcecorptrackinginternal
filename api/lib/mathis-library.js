@@ -1367,6 +1367,140 @@ async function getDocument(c, authz, id) {
   return row ? metaFor(row, s) : null;
 }
 
+// ── Filing into the vault (PR 1F) ─────────────────────────────────────────
+// Mathis's file runner (api/lib/mathis-actions/files.js) reads library
+// documents ONLY through these, each as the asking login under the read rule
+// above: a document the login may not read answers exactly like one that
+// does not exist.
+
+const HEAD_CHARS = 300;
+
+/** A folder chain as one statement read it: [{id, parentId, ownerId, visibility, division, minLevel}], nearest first. */
+function chainRows(raw) {
+  let chain;
+  try { chain = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return []; }
+  if (!Array.isArray(chain)) return [];
+  return chain.filter(l => Array.isArray(l) && l.length >= 6).map(([id, parentId, ownerId, visibility, division, minLevel]) => ({
+    id: Number(id), parentId: parentId == null ? null : Number(parentId), ownerId: Number(ownerId),
+    visibility, division: division || null, minLevel,
+  }));
+}
+
+/** What the runner needs about one row: its metadata, its filing and its folders' filings, and made_from_tier. */
+async function sourceOf(sql, s, row) {
+  const extra = await run(sql, F`SELECT d.made_from_tier, f.name AS folder_name FROM mathis_library_docs d
+    LEFT JOIN mathis_library_folders f ON f.id = d.folder_id AND f.company_code = d.company_code
+    WHERE d.id = ${Number(row.id)} AND d.company_code = ${s.companyCode}`);
+  const tier = extra && extra[0] ? extra[0].made_from_tier : null;
+  const chain = chainRows(row.folder_chain);
+  const folder = row.folder_id != null && s.folders && s.folders.byId ? s.folders.byId.get(Number(row.folder_id)) : null;
+  const folderName = extra && extra[0] ? extra[0].folder_name : null;
+  return {
+    meta: metaFor(row, s),
+    ownerId: Number(row.owner_id),
+    visibility: row.visibility,
+    division: row.division || null,
+    minLevel: row.min_level,
+    madeFromTier: LEVELS.includes(tier) ? tier : (tier == null ? null : 'full'),
+    chain,
+    folderName: folder && folderReadable(s, folder.id) ? folderName : null,
+    plan: isPlanRow(row),
+    hasOriginal: Boolean(row.has_original),
+  };
+}
+
+/** One readable document as a filing source, or null. */
+async function fileSource(c, authz, id) {
+  const s0 = libraryScope(authz);
+  const docId = toId(id);
+  if (!s0 || !docId) return null;
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  const row = await readableRow(sql, s, docId);
+  return row ? sourceOf(sql, s, row) : null;
+}
+
+/** Folded for an exact match: lower case, single spaces, no outer quotes. */
+const foldName = v => String(v == null ? '' : v).normalize('NFC').toLowerCase().replace(/["'\u2018\u2019\u201c\u201d]/g, '')
+  .replace(/\s+/g, ' ').trim();
+
+/**
+ * Readable documents whose title or file name (with or without its
+ * extension) is exactly `text`, folded. Newest first, at most 20. Among
+ * `onlyIds` when given (a thread's earlier attachments).
+ */
+async function findSources(c, authz, text, { onlyIds } = {}) {
+  const s0 = libraryScope(authz);
+  const want = foldName(text).slice(0, 200);
+  if (!s0 || !want) return [];
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  const ids = Array.isArray(onlyIds) ? onlyIds.map(toId).filter(Boolean).slice(0, 200) : null;
+  if (ids && !ids.length) return [];
+  const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+    WHERE ${readableFilter(s)}
+      AND (${ids ? F`d.id = ANY(${ids}::bigint[])` : F`TRUE`})
+      AND (lower(regexp_replace(btrim(d.title), '[[:space:]]+', ' ', 'g')) = ${want}
+           OR lower(d.filename) = ${want}
+           OR lower(regexp_replace(d.filename, '[.][^.]*$', '')) = ${want})
+    ORDER BY d.created_at DESC, d.id DESC
+    LIMIT 20`)) || [];
+  const kept = confirmNow(s, recheck(s, rows));
+  const out = [];
+  for (const r of kept) out.push(await sourceOf(sql, s, r));
+  return out;
+}
+
+/**
+ * The readable folders named exactly `name` (folded), and for one match its
+ * FINISHED readable documents, oldest first, at most `max`. A folder this
+ * login may not read is never matched.
+ */
+async function folderSources(c, authz, name, { max = 10 } = {}) {
+  const s0 = libraryScope(authz);
+  const want = foldName(name).slice(0, 200);
+  if (!s0 || !want) return { folders: [], sources: [] };
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  const named = (await run(sql, F`SELECT id, name FROM mathis_library_folders WHERE company_code = ${s.companyCode}`)) || [];
+  const folders = [];
+  for (const f of named) {
+    if (folderReadable(s, Number(f.id)) && foldName(f.name) === want) folders.push({ id: Number(f.id), name: f.name });
+  }
+  if (folders.length !== 1) return { folders, sources: [] };
+  const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+    WHERE ${readableFilter(s)} AND d.folder_id = ${folders[0].id}
+      AND d.status IN ('ready', 'no_text', 'failed')
+    ORDER BY d.created_at ASC, d.id ASC
+    LIMIT ${Math.max(1, Math.min(50, Number(max) || 10)) + 1}`)) || [];
+  const kept = confirmNow(s, recheck(s, rows));
+  const sources = [];
+  for (const r of kept) sources.push(await sourceOf(sql, s, r));
+  return { folders, sources };
+}
+
+/**
+ * The first lines of a readable document's stored text (GET ?id=N&head=1):
+ * at most HEAD_CHARS characters, under the same read rule as GET ?id=N.
+ * null when it does not exist or is not readable; text '' when it has none.
+ */
+async function headText(c, authz, id) {
+  const s0 = libraryScope(authz);
+  const docId = toId(id);
+  if (!s0 || !docId) return null;
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  const row = await readableRow(sql, s, docId);
+  if (!row) return null;
+  if (isPlanRow(row) || !FINISHED.has(row.status)) return { id: docId, text: '' };
+  const rows = (await run(sql, F`SELECT left(c.body, ${HEAD_CHARS + 50}) AS body FROM mathis_library_chunks c
+    JOIN mathis_library_docs d ON d.id = c.doc_id AND d.company_code = c.company_code
+    WHERE c.doc_id = ${docId} AND c.company_code = ${s.companyCode} AND ${readableFilter(s)}
+    ORDER BY c.chunk_no ASC LIMIT 1`)) || [];
+  const text = rows[0] ? String(rows[0].body).replace(/\s+/g, ' ').trim().slice(0, HEAD_CHARS) : '';
+  return { id: docId, text };
+}
+
 // ── Uploading ─────────────────────────────────────────────────────────────
 
 // ── The open-uploads limit ────────────────────────────────────────────────
@@ -3066,6 +3200,8 @@ module.exports = {
   withFolders, folderScope, folderReadable, folderManageable,
   // Mathis
   documentsFor, searchLibrary, readDocument, textForAttachment,
+  // Mathis files what it is given (PR 1F)
+  fileSource, findSources, folderSources, headText, HEAD_CHARS,
   // plan sets (./mathis-plans.js reads and writes them through these)
   PLAN_KIND, PLAN_CONTENT_TYPE, PLAN_MAX_SHEETS, PLAN_MAX_SHEET_BYTES, PLAN_MAX_SET_BYTES,
   PLANS_READ_ELSEWHERE, PLAN_NOT_SALES, SALES_NO_PLANS, DRAWING_NOTE, planCanAdd,

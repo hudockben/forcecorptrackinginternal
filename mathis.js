@@ -409,7 +409,7 @@
     '.mathis-cbtn[disabled]{opacity:.5;cursor:default}',
     '.mathis-cbtn:focus-visible{outline:none;box-shadow:0 0 0 2px #fff,0 0 0 4px #15803d}',
     '.mathis-cbtn.red:focus-visible{box-shadow:0 0 0 2px #fff,0 0 0 4px #b91c1c}',
-    '.mathis-card-tl{display:block;margin-top:14px;font:600 13.5px/1.4 system-ui,-apple-system,sans-serif;color:#7f1d1d}',
+    '.mathis-card-tl{display:block;margin-top:14px;font:600 13.5px/1.4 system-ui,-apple-system,sans-serif;color:#7f1d1d;overflow-wrap:anywhere}',
     '.mathis-card-tl+.mathis-card-go{margin-top:6px}',
     '.mathis-card-ti{flex:1 1 12em;max-width:18em;min-width:0;height:36px;padding:0 10px;border:1px solid #e3b4b4;border-radius:9px;',
     'background:#fff;color:#14171c;font:14px system-ui,-apple-system,sans-serif}',
@@ -446,6 +446,28 @@
     '.mathis-needs-c .mathis-cbtn:hover:not([disabled]){border-color:#16a34a}',
     '.mathis-needs-c .mathis-cbtn[aria-pressed=true]{border-color:#15803d;background:#f0fdf4;opacity:1}',
     '.mathis-needs-k{margin-top:8px;font-size:13px;color:#5b6572;overflow-wrap:anywhere}',
+    // A file card (m13): its file rows, the box to tick, each filed file's
+    // Open / Undo / Take off the order. Colours are the card's own above.
+    '.mathis-card-fn{font-weight:600;overflow-wrap:anywhere}',
+    '.mathis-card-file .mathis-card-new.off,.mathis-card-new.off{background:#eef1f4;color:#444d5a}',
+    '.mathis-card-x:empty{display:none}',
+    '.mathis-card-fv{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-content:start}',
+    '.mathis-card-fv>*{grid-column:1}',
+    '.mathis-card-fv>.mathis-card-x.pic{grid-column:2;grid-row:1/span 6;margin-top:0}',
+    '.mathis-card-x{margin-top:6px;display:flex;gap:10px;align-items:flex-start;min-width:0}',
+    '.mathis-card-thumb{flex:0 0 auto;width:72px;height:72px;object-fit:cover;border-radius:8px;border:1px solid #e9edf2;background:#fff}',
+    '.mathis-card-head1{min-width:0;font-size:12.5px;color:#444d5a;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}',
+    '.mathis-card-from{font-weight:600}',
+    '.mathis-card-near{color:#92400e}',
+    '.mathis-card-ack{margin-top:14px;display:flex;gap:10px;align-items:flex-start;font-size:13.5px;overflow-wrap:anywhere}',
+    '.mathis-card-ack input{flex:0 0 auto;width:20px;height:20px;margin:1px 0 0}',
+    '.mathis-card-ack label{min-width:0;cursor:pointer}',
+    '.mathis-card-frs{margin-top:6px}',
+    '.mathis-card-fr{padding:6px 0}',
+    '.mathis-card-fr+.mathis-card-fr{border-top:1px solid rgba(0,0,0,.06)}',
+    '.mathis-card-fr .mathis-card-undo{margin-top:0}',
+    '.mathis-card-fr .mathis-card-un{margin-top:3px}',
+    '.mathis-chip-fo{flex:0 0 auto;font-style:normal;font-size:10.5px;opacity:.75}',
     '@media(max-width:600px){.mathis-card{padding:14px}',
     '.mathis-card-row{grid-template-columns:minmax(0,1fr);gap:0}',
     '.mathis-card-meta{margin-left:0;flex-basis:100%}',
@@ -872,10 +894,19 @@
 
   /* What can go with a question: a document with text, or a picture small
    * enough to go as itself. The server checks again, as the asking login. */
-  function attachable(doc) {
+  function readable(doc) {
     return Boolean(doc) && (doc.status === 'ready' ||
       (doc.kind === 'image' && doc.downloadable && Number(doc.sizeBytes) <= IMAGE_ATTACH_BYTES));
   }
+  /* In the console (m13) also a "file only" chip: any other finished file
+   * whose original is kept (a scan with no text, a picture too big to send).
+   * Mathis can file it onto an order or into Documents but cannot read it
+   * here. The server makes such a stub only for a console that claims
+   * 'files' (rendersNow), so no other copy of this widget ever sends one. */
+  function fileOnly(doc) {
+    return Boolean(doc) && canAct() && Boolean(doc.downloadable) && !readable(doc);
+  }
+  function attachable(doc) { return readable(doc) || fileOnly(doc); }
 
   function drawAttach() {
     if (!attachEl) return;
@@ -886,12 +917,19 @@
       var t = document.createElement('span');
       t.textContent = it.title;              // a title somebody typed: text, never markup
       t.title = it.title;
+      chip.appendChild(t);
+      if (it.fileOnly) {
+        var fo = document.createElement('em');
+        fo.className = 'mathis-chip-fo';
+        fo.textContent = 'file only';
+        fo.title = 'Mathis can file this but cannot read it';
+        chip.appendChild(fo);
+      }
       var x = document.createElement('button');
       x.type = 'button';
       x.textContent = '\u00d7';
       x.setAttribute('aria-label', 'Remove ' + it.title);
       x.onclick = function () { removeAttachment(it.id); };
-      chip.appendChild(t);
       chip.appendChild(x);
       attachEl.appendChild(chip);
     });
@@ -917,7 +955,7 @@
       setUp('You can attach up to ' + MAX_ATTACH + ' documents to one question.', true);
       return false;
     }
-    attachState.items.push({ id: id, title: String((doc && (doc.title || doc.filename)) || 'Document') });
+    attachState.items.push({ id: id, title: String((doc && (doc.title || doc.filename)) || 'Document'), fileOnly: fileOnly(doc) });
     drawAttach();
     return true;
   }
@@ -935,7 +973,12 @@
     attachState.uploading = true;
     if (clipBtn) clipBtn.disabled = true;
     libUpload(file, { visibility: 'private' }, function (t) { setUp(t, false); }).then(function (doc) {
-      if (attachable(doc)) { setUp('', false); addAttachment(doc); }
+      if (attachable(doc)) {
+        // A file Mathis cannot read goes as a "file only" chip (m13), and says why.
+        setUp(readable(doc) ? '' : String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
+          ' Mathis can file it onto an order or into Documents, but cannot read it.', false);
+        if (addAttachment(doc)) keepLocal(doc, file);
+      }
       else {
         setUp(String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
           ' It is kept in your library, but it cannot go with a question.', true);
@@ -2228,7 +2271,9 @@
   /* A file a digest says can be opened: { kind: 'vault', division, id }, a
    * job document (project_documents), opened through the same endpoint and
    * the same check as the job page's own Documents tab. Anything else is no
-   * link: the cell stays text. */
+   * link: the cell stays text. A file a card filed on an order also carries
+   * its order (poId): central purchasing opens it through that order, which
+   * is the only way its check lets them (api/document-download.js). */
   var LINK_DIVISION = /^[a-z_]{2,32}$/;
   var LINK_ID = /^[A-Za-z0-9_.:-]{1,128}$/;     // mirrors LINK_ID in api/lib/mathis-data/engine.js
   function vaultLink(l) {
@@ -2236,7 +2281,10 @@
     var dv = String(l.division == null ? '' : l.division);
     var id = String(l.id == null ? '' : l.id);
     if (!LINK_DIVISION.test(dv) || !LINK_ID.test(id)) return null;
-    return { kind: 'vault', division: dv, id: id };
+    var out = { kind: 'vault', division: dv, id: id };
+    var po = String(l.poId == null ? '' : l.poId);
+    if (po && LINK_ID.test(po)) out.poId = po;
+    return out;
   }
 
   /* An inline line under a table or a source, for what opening a file says:
@@ -2278,6 +2326,7 @@
     var p;
     try {
       p = fetch(VAULT_URL + '?division=' + encodeURIComponent(link.division) + '&id=' + encodeURIComponent(link.id) +
+        (link.poId ? '&poId=' + encodeURIComponent(link.poId) : '') +
         '&inline=1', { headers: { Authorization: 'Bearer ' + token() } });
     } catch (e) { p = Promise.reject(e); }
     return p.then(function (r) {
@@ -3209,9 +3258,12 @@
   var turnKey = null;
   var recordsChannel = null;
 
-  /* The console, and nothing else, draws cards. */
+  /* The console, and nothing else, draws cards: change cards ('action') and,
+   * from m13, file cards ('files': file rows, "Not included", the tick box
+   * that names who gains access). A console from before m13 claims 'action'
+   * alone, so it is never offered a file card it cannot draw. */
   function canAct() { return Boolean(state.embedded && embedHost()); }
-  function rendersNow() { return canAct() ? RENDERS.concat(['action']) : RENDERS; }
+  function rendersNow() { return canAct() ? RENDERS.concat(['action', 'files']) : RENDERS; }
   function newTurnId() {
     var s = '';
     try {
@@ -3239,6 +3291,9 @@
   function actFetch(method, qs, payload) {
     var opts = { method: method, headers: { Authorization: 'Bearer ' + token() } };
     if (payload) {
+      // This console draws file cards (m13): the server refuses a file card's
+      // confirm, cancel and undo from a tab that does not say so.
+      payload.caps = ['files'];
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(payload);
     }
@@ -3299,7 +3354,11 @@
 
   var CARD_BADGE = {
     executing: ['Working\u2026', 'dim'], interrupted: ['Not finished', 'warn'], stale: ['Not done', 'warn'],
-    refused: ['Refused', 'bad'], expired: ['Expired', 'dim'], cancelled: ['Cancelled', 'dim'], superseded: ['Replaced', 'dim']
+    refused: ['Refused', 'bad'], expired: ['Expired', 'dim'], cancelled: ['Cancelled', 'dim'], superseded: ['Replaced', 'dim'],
+    // A file card some of whose files were filed and some not (m13).
+    partial: ['Part filed', 'warn'],
+    // A file card's cancel taking its stored copies back (m13).
+    releasing: ['Cancelling\u2026', 'dim']
   };
   var CARD_OFF = { expired: true, cancelled: true, superseded: true, gone: true };
 
@@ -3309,6 +3368,9 @@
     if (e.gone) return 'gone';
     var st = str(e.card.status);
     if (e.localExpired && (st === 'proposed' || st === 'needs')) return 'expired';
+    // A cancel taking a file card's stored copies back is drawn as itself
+    // (and polled), never as "Storing the file" (m13).
+    if (st === 'releasing' && !isFiling(e.card)) return 'executing';
     return st;
   }
 
@@ -3412,6 +3474,8 @@
       });
       if (b.firstChild) box.appendChild(b);
     });
+    // A file card's files, one row each (m13).
+    if (isFiling(c)) paintFiles(e, box, st);
 
     // What goes with it, what stays, what happens afterwards, what else changes.
     var secs = listOf(c.sections).filter(function (s) { return s && listOf(s.items).length; });
@@ -3438,6 +3502,10 @@
       var yes = cbtn(e.busy === 'confirm' ? 'Working\u2026' : label, c.danger ? 'red' : 'pri', 'confirm', function () { confirmCard(e); });
       var no = cbtn('Cancel', '', 'cancel', function () { cancelCard(e); });
       no.disabled = busy;
+      // Who gains access, ticked before Confirm does anything (m13).
+      if (needsAck(c)) {
+        paintAck(e, box, busy, function () { yes.disabled = Boolean(e.busy) || !ackOk(e) || (c.danger && !typedOk(c, e.typed)); });
+      }
       if (c.danger && typedWant(c)) {
         // The record's number, typed, before Delete does anything.
         var fid = 'mathis-typed-' + c.id;
@@ -3449,20 +3517,20 @@
         ti.id = fid;
         ti.autocomplete = 'off';
         ti.spellcheck = false;
-        ti.setAttribute('autocapitalize', 'characters');
+        ti.setAttribute('autocapitalize', c.kind === 'docs.trash' ? 'off' : 'characters');
         ti.setAttribute('data-k', 'typed');
         ti.value = e.typed || '';
         ti.disabled = busy;
         ti.oninput = function () {
           e.typed = ti.value;
-          yes.disabled = Boolean(e.busy) || !typedOk(c, e.typed);
+          yes.disabled = Boolean(e.busy) || !typedOk(c, e.typed) || !ackOk(e);
         };
         ti.onkeydown = function (ev) {
           if (ev.key === 'Enter') { ev.preventDefault(); if (!yes.disabled) confirmCard(e); }
         };
         go.appendChild(ti);
       }
-      yes.disabled = busy || (c.danger && !typedOk(c, e.typed));
+      yes.disabled = busy || (c.danger && !typedOk(c, e.typed)) || !ackOk(e);
       if (busy) yes.setAttribute('aria-busy', 'true');
       go.appendChild(yes);
       go.appendChild(no);
@@ -3482,7 +3550,11 @@
           msg.appendChild(a);
         }
         res.appendChild(msg);
-        listOf(r.lines).forEach(function (l) { res.appendChild(node('div', 'mathis-card-line', str(l))); });
+        listOf(r.lines).forEach(function (l) {
+          if (!isFiling(c) || !saidAlready(r.message, l)) res.appendChild(node('div', 'mathis-card-line', str(l)));
+        });
+        // Each filed file: open it, and what can be taken back now (m13).
+        if (isFiling(c)) paintFileResult(e, res, busy);
         var u = r.undo && typeof r.undo === 'object' ? r.undo : null;
         if (undoLive(e)) {
           var urow = node('div', 'mathis-card-undo');
@@ -3501,28 +3573,52 @@
       } else if (st === 'executing') {
         res = node('div', 'mathis-card-res neutral');
         res.appendChild(node('div', 'mathis-card-msg', 'Working\u2026'));
+        if (isFiling(c)) res.appendChild(node('div', 'mathis-card-line', filingLine(c)));
         if (e.slow) {
           res.appendChild(node('div', 'mathis-card-line', 'This is taking longer than usual. Nothing more is needed from you.'));
           var cg = node('div', 'mathis-card-go');
           cg.appendChild(cbtn('Check again', '', 'check', function () { e.slow = false; e.pollFrom = Date.now(); paintCard(e); pollOnce(e); }));
           res.appendChild(cg);
         }
+      } else if (st === 'releasing') {
+        res = node('div', 'mathis-card-res neutral');
+        res.appendChild(node('div', 'mathis-card-msg', 'Cancelling\u2026'));
+        res.appendChild(node('div', 'mathis-card-line', 'Taking back the copies stored so far. Nothing more will be filed.'));
       } else if (st === 'interrupted') {
         res = node('div', 'mathis-card-res warn');
         res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || 'The last attempt did not finish. Confirm again, or cancel.'));
+        // Which files are already filed, with Open (m13).
+        if (isFiling(c) && r) {
+          listOf(r.lines).forEach(function (l) { res.appendChild(node('div', 'mathis-card-line', str(l))); });
+          paintFileResult(e, res, busy);
+        }
         var ig = node('div', 'mathis-card-go');
         var again = cbtn(e.busy === 'confirm' ? 'Working\u2026' : 'Confirm again', c.danger ? 'red' : 'pri', 'again', function () { confirmCard(e); });
         var stop = cbtn('Cancel', '', 'cancel', function () { cancelCard(e); });
         again.disabled = stop.disabled = busy;
+        // The server asks for the tick again on Confirm again (m13).
+        if (needsAck(c)) {
+          paintAck(e, res, busy, function () { again.disabled = Boolean(e.busy) || !ackOk(e); });
+          again.disabled = busy || !ackOk(e);
+        }
         ig.appendChild(again);
         ig.appendChild(stop);
         res.appendChild(ig);
+      } else if (st === 'partial') {
+        // Some files filed, some not (m13): which is which, and the take-backs.
+        res = node('div', 'mathis-card-res warn');
+        res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || 'Some of the files were filed and some were not.'));
+        listOf(r && r.lines).forEach(function (l) { res.appendChild(node('div', 'mathis-card-line', str(l))); });
+        if (isFiling(c) && r) paintFileResult(e, res, busy);
       } else if (st === 'stale') {
         res = node('div', 'mathis-card-res warn');
         res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || 'The record changed since this card was made. Nothing was changed.'));
+        if (isFiling(c) && r) listOf(r.lines).forEach(function (l) { res.appendChild(node('div', 'mathis-card-line', str(l))); });
       } else if (st === 'refused') {
         res = node('div', 'mathis-card-res bad');
         res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || 'This change was refused. Nothing was changed.'));
+        // A file filed and then moved to the trash (all or nothing) is said (m13).
+        if (isFiling(c) && r) listOf(r.lines).forEach(function (l) { res.appendChild(node('div', 'mathis-card-line', str(l))); });
       } else if (st === 'expired') {
         res = node('div', 'mathis-card-res neutral');
         res.appendChild(node('div', 'mathis-card-msg', 'This card expired. Ask again to get a fresh one.'));
@@ -3599,8 +3695,330 @@
     if (draft && !input.value) input.value = draft;
   }
 
+  /* ── File cards (m13) ──────────────────────────────────────────────────
+   * A card that files what the user gave Mathis (PR 1F): onto an order, onto
+   * one of its deliveries, or into a folder of a job's Documents tab (or the
+   * General / Non-Job area). The server built it for this login and checks
+   * everything again at Confirm. Drawn here: each file's name, type, size
+   * and where it came from; where it goes and who will be able to read it
+   * there (the card's sections); what can be taken back afterwards; the box
+   * to tick, when a library file would reach more people in Documents than in
+   * the library; and, once filed, each file's Open, Undo (to the trash, a card
+   * of its own on which the file name is typed) and "Take off the order".
+   *
+   * Every string is drawn with textContent. The first lines of a document
+   * and a picture's thumbnail are read now, from the library, as this login
+   * (the asker: the console shows only the asker's own cards), and are never
+   * part of the card. */
+  var FILING = { 'po.attach': true, 'po.delivery.attach': true, 'docs.file': true };
+  function isFiling(c) { return Boolean(c && FILING[c.kind] && Array.isArray(c.files)); }
+  function needsAck(c) { return Boolean(c && c.ack && typeof c.ack === 'object' && c.ack.key === 'audience'); }
+  function ackOk(e) { return !needsAck(e.card) || Boolean(e.acked); }
+  /* A done file card's line that only says again where the message says the
+   * files went ("receipt.png is on PO-0120" under "receipt.png is on
+   * PO-0120."): each file has its own row below, so it is left out. A line
+   * that says more (the delivery) stays. */
+  function saidAlready(message, line) {
+    var tail = function (t) { return str(t).replace(/[.\s]+$/, '').replace(/^.*?\s(?:is|are)\s/, ''); };
+    return Boolean(str(line)) && tail(line) === tail(message);
+  }
+  function filingLine(c) {
+    var n = listOf(c.files).length;
+    return n === 1 ? 'Storing the file, then filing it.'
+      : 'Storing ' + n + ' files. None is filed until all ' + n + ' are stored.';
+  }
+
+  /* The box that names who gains access. Confirm waits for it. */
+  function paintAck(e, holder, busy, onChange) {
+    var c = e.card;
+    var row = node('div', 'mathis-card-ack');
+    var cb = node('input');
+    cb.type = 'checkbox';
+    cb.id = 'mathis-ack-' + c.id;
+    cb.checked = Boolean(e.acked);
+    cb.disabled = busy;
+    cb.setAttribute('data-k', 'ack');
+    cb.onchange = function () { e.acked = cb.checked; onChange(); };
+    var lb = node('label', null, str(c.ack.label) || 'I understand who will be able to read it.');
+    lb.htmlFor = cb.id;
+    row.appendChild(cb);
+    row.appendChild(lb);
+    holder.appendChild(row);
+  }
+
+  function sizeOf(f) {
+    if (f.sizeText) return str(f.sizeText);
+    var n = Number(f.sizeBytes);
+    if (!isFinite(n) || n <= 0) return '';
+    return n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+  }
+
+  /* One row per file: what it is, where it came from, and (for the asker,
+   * while it can still be confirmed) a thumbnail or its first lines. */
+  function paintFiles(e, box, st) {
+    var c = e.card;
+    var list = listOf(c.files).filter(function (f) { return f && typeof f === 'object'; });
+    if (!list.length) return;
+    var wrap = node('div', 'mathis-card-block mathis-card-files');
+    var bh = node('div', 'mathis-card-bh');
+    bh.appendChild(node('b', null, list.length === 1 ? 'The file' : list.length + ' files'));
+    if (c.allOrNothing) bh.appendChild(node('span', null, ' \u00b7 all or nothing'));
+    wrap.appendChild(bh);
+    var live = st === 'proposed' || st === 'interrupted';
+    // An interrupted card that filed some files says which (m13).
+    var filedSome = listOf(c.result && c.result.files).some(function (x) { return x && x.filed; });
+    list.forEach(function (f, i) {
+      var row = node('div', 'mathis-card-row mathis-card-file');
+      row.setAttribute('data-seq', str(f.seq || i + 1));
+      var k = node('div', 'mathis-card-k', list.length > 1 ? 'File ' + (f.seq || i + 1) : 'File');
+      var v = node('div', 'mathis-card-v mathis-card-fv');
+      var nameLine = node('div', 'mathis-card-fl');
+      nameLine.appendChild(node('b', 'mathis-card-fn', str(f.filedName)));
+      if (st === 'done' || st === 'partial' || (st === 'interrupted' && filedSome)) {
+        nameLine.appendChild(node('span', 'mathis-card-new' + (f.filed ? '' : ' off'), f.filed ? 'filed' : 'not filed'));
+      }
+      v.appendChild(nameLine);
+      if (f.renamedFrom) v.appendChild(node('div', 'mathis-card-src', 'Renamed from ' + str(f.renamedFrom)));
+      var bits = [str(f.typeLabel), sizeOf(f)];
+      var pages = Number(f.pages);
+      if (f.pages != null && isFinite(pages) && pages > 0 && !/picture/i.test(str(f.typeLabel))) bits.push(pages + (pages === 1 ? ' page' : ' pages'));
+      bits = bits.filter(Boolean);
+      if (bits.length) v.appendChild(node('div', 'mathis-card-src', bits.join(' \u00b7 ')));
+      if (f.sourceLine) v.appendChild(node('div', 'mathis-card-src', str(f.sourceLine)));
+      else if (f.sourceKind) v.appendChild(node('div', 'mathis-card-src', 'From ' + str(f.sourceKind)));
+      if (f.nearCopy) v.appendChild(node('div', 'mathis-card-src mathis-card-near', 'A file of this name and size is already there'));
+      // The asker's own view carries the type; another reader's never does.
+      var id = Number(f.libraryId);
+      if (live && f.typeLabel && isFinite(id) && id > 0) {
+        var slot = node('div', 'mathis-card-x');
+        slot.setAttribute('data-lib', String(id));
+        v.appendChild(slot);
+        var x = extrasFor(f, e);
+        if (x && !x.loading) drawExtras(slot, x);
+      }
+      row.appendChild(k);
+      row.appendChild(v);
+      wrap.appendChild(row);
+    });
+    box.appendChild(wrap);
+  }
+
+  /* Live extras, by library id: { loading } then { head, thumb }. A picture
+   * chosen through the paperclip in this tab is drawn from the file itself;
+   * any other from the library's one-part read (pictures up to 2 MB). A
+   * document's first lines come from the library's head read (at most 300
+   * characters of its stored text, under its own read rule). */
+  var extras = Object.create(null);
+  var localFiles = Object.create(null);
+  var EXTRA_PIC_BYTES = 2 * 1024 * 1024;
+  var PIC_TYPE = /^image\/(png|jpeg|gif|webp)$/;
+  function keepLocal(doc, file) {
+    var id = Number(doc && doc.id);
+    if (isFinite(id) && id > 0 && file && PIC_TYPE.test(String(file.type || ''))) localFiles[id] = file;
+  }
+  function picType(b) {
+    if (b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+    if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+    if (b.length > 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return 'image/gif';
+    if (b.length > 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+        b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
+    return '';
+  }
+  function extrasFor(f, e) {
+    var id = Number(f.libraryId);
+    if (extras[id]) return extras[id];
+    var x = extras[id] = { loading: true, head: null, thumb: null };
+    var gen = cardGen;
+    var pic = /picture/i.test(str(f.typeLabel));
+    var p;
+    if (pic && localFiles[id]) {
+      p = Promise.resolve({ thumb: URL.createObjectURL(localFiles[id]) });
+    } else if (pic && Number(f.sizeBytes) > 0 && Number(f.sizeBytes) <= EXTRA_PIC_BYTES) {
+      p = libFetch('GET', '?id=' + id + '&part=0').then(function (j) {
+        // The whole picture or none: a part of a larger one is no picture.
+        if (!j || typeof j.data !== 'string' || Number(j.part) !== 0 || Number(j.partCount) !== 1) return {};
+        var bytes = b64ToBytes(j.data);
+        var t = picType(bytes);
+        return t ? { thumb: URL.createObjectURL(new Blob([bytes], { type: t })) } : {};
+      });
+    } else if (!pic) {
+      p = libFetch('GET', '?id=' + id + '&head=1').then(function (j) {
+        var t = j && typeof j.text === 'string' ? j.text.replace(/\s+/g, ' ').trim() : '';
+        return t ? { head: t.slice(0, 300) } : {};
+      });
+    } else {
+      p = Promise.resolve({});
+    }
+    p.then(null, function () { return {}; }).then(function (got) {
+      if (gen !== cardGen || extras[id] !== x) {
+        if (got && got.thumb) { try { URL.revokeObjectURL(got.thumb); } catch (err) {} }
+        return;
+      }
+      x.loading = false;
+      x.head = (got && got.head) || null;
+      x.thumb = (got && got.thumb) || null;
+      // Filled in where it stands: never a repaint of the card under the
+      // user's hand.
+      if (log) log.querySelectorAll('.mathis-card-x[data-lib="' + id + '"]').forEach(function (slot) { drawExtras(slot, x); });
+    });
+    return x;
+  }
+  function drawExtras(slot, x) {
+    while (slot.firstChild) slot.removeChild(slot.firstChild);
+    // A picture alone sits beside the file's lines, not under them.
+    slot.classList.toggle('pic', Boolean(x.thumb) && !x.head);
+    if (x.thumb) {
+      var img = document.createElement('img');
+      img.className = 'mathis-card-thumb';
+      img.alt = '';
+      img.src = x.thumb;
+      slot.appendChild(img);
+    }
+    if (x.head) {
+      var q = node('div', 'mathis-card-head1');
+      q.appendChild(node('span', 'mathis-card-from', 'From the file: '));
+      q.appendChild(node('span', null, x.head));
+      slot.appendChild(q);
+    }
+  }
+  function dropExtras() {
+    Object.keys(extras).forEach(function (id) {
+      var x = extras[id];
+      if (x && x.thumb) { try { URL.revokeObjectURL(x.thumb); } catch (err) {} }
+    });
+    extras = Object.create(null);
+  }
+
+  /* An offer still open: offered, and its time (the server's clock) not up. */
+  function offerLive(o) { return Boolean(o && o.offered && !(o.until && isPast(o.until))); }
+  function fileOffersLive(e) {
+    var r = e.card.result;
+    return listOf(r && r.files).some(function (f) {
+      return f && f.filed && !takeBackShown(e, f) && (offerLive(f.trash) || offerLive(f.unlink));
+    });
+  }
+  /* The take-back card made for one file of this card, if any: the one this
+   * tab asked for, else (a conversation opened again) one that undoes this
+   * card and names the file. */
+  function takeBackFor(e, f) {
+    var mine = e.takeBacks && e.takeBacks[f.seq];
+    if (mine && cards[mine]) return cards[mine];
+    var hit = null;
+    Object.keys(cards).forEach(function (id) {
+      var x = cards[id];
+      if (x.card && x.card.undoOf === e.id && str(x.card.record) === str(f.name)) {
+        if (!hit || str(x.card.createdAt) > str(hit.card.createdAt)) hit = x;
+      }
+    });
+    return hit;
+  }
+  /* What a file's take-back card stands at, when it stops the offers here:
+   * 'done' (moved to the trash, or taken off), 'open' (waiting below), else
+   * null (none, or one that ended without doing anything). */
+  function takeBackShown(e, f) {
+    var tb = takeBackFor(e, f);
+    if (!tb) return null;
+    var st = shownStatus(tb);
+    if (st === 'done' && !(tb.card.result && tb.card.result.noop)) return 'done';
+    if (st === 'proposed' || st === 'needs' || st === 'executing' || st === 'interrupted') return 'open';
+    return null;
+  }
+  function linkOf(c, f) {
+    var links = listOf(c.result && c.result.links);
+    for (var i = 0; i < links.length; i++) {
+      var l = vaultLink(links[i]);
+      if (l && f.documentId && l.id === String(f.documentId)) return l;
+    }
+    return null;
+  }
+
+  /* A done (or partly done) file card's files: Open, Undo (to the trash),
+   * "Take off the order", each as the server offers it to this login now. */
+  function paintFileResult(e, res, busy) {
+    var c = e.card;
+    var files = listOf(c.result && c.result.files).filter(function (f) { return f && typeof f === 'object' && f.filed; });
+    if (!files.length) return;
+    var holder = node('div', 'mathis-card-frs');
+    files.forEach(function (f) {
+      var row = node('div', 'mathis-card-fr');
+      row.setAttribute('data-seq', str(f.seq));
+      var shown = takeBackShown(e, f);
+      var tb = shown ? takeBackFor(e, f) : null;
+      var acts = node('div', 'mathis-card-undo');
+      acts.appendChild(node('b', 'mathis-card-fn', str(f.name)));
+      var link = linkOf(c, f);
+      var trashed = shown === 'done' && tb && tb.card.kind === 'docs.trash';
+      var line = null;
+      if (link && !trashed) {
+        line = openLine();
+        var ob = cbtn('Open', '', 'open-' + f.seq, function () { openVault(link, str(f.name), line, ob); });
+        acts.appendChild(ob);
+      }
+      var notes = [];
+      if (shown === 'done') {
+        notes.push(tb.card.kind === 'docs.trash' ? 'Moved to the trash: see the card below.' : 'Taken off the order: see the card below.');
+      } else if (shown === 'open') {
+        notes.push('See the card below.');
+      } else {
+        [['trash', 'Undo'], ['unlink', 'Take off the order']].forEach(function (m) {
+          var o = f[m[0]];
+          if (offerLive(o)) {
+            var key = m[0] + '-' + f.seq;
+            var b = cbtn(e.busy === key ? 'Working\u2026' : m[1], '', key, function () { fileTakeBack(e, f.seq, m[0]); });
+            b.disabled = busy;
+            acts.appendChild(b);
+            if (o.note) notes.push(str(o.note));
+          } else if (o && o.offered) {
+            notes.push(m[0] === 'trash' ? 'Undo was offered for 24 hours, and that time is up.' : '"Take off the order" was offered for 24 hours, and that time is up.');
+          } else if (o && o.note) {
+            notes.push(str(o.note));
+          }
+        });
+      }
+      row.appendChild(acts);
+      notes.filter(function (n, i) { return n && notes.indexOf(n) === i; }).forEach(function (n) {
+        row.appendChild(node('div', 'mathis-card-un', n));
+      });
+      if (line) row.appendChild(line);
+      holder.appendChild(row);
+    });
+    res.appendChild(holder);
+  }
+
+  /* Undo (mode 'trash') or "Take off the order" (mode 'unlink') for one file:
+   * a new card, under this one, with its own Confirm. */
+  function fileTakeBack(e, seq, mode) {
+    var c = e.card;
+    if (e.busy || !c) return;
+    e.busy = mode + '-' + seq;
+    e.err = '';
+    paintCard(e);
+    actFetch('POST', '', { op: 'undo', id: c.id, thread: c.thread, seq: Number(seq), mode: mode, today: localDay() }).then(function (r) {
+      e.busy = false;
+      var b = r.body;
+      if (r.status === 200 && cardOk(b.card) && b.card.id !== e.id) {
+        (e.takeBacks || (e.takeBacks = {}))[seq] = b.card.id;
+        paintCard(e);
+        drawAfter(e, b.card);
+        syncCards();
+        return;
+      }
+      e.err = str(b.error) || 'That did not go through. Try again.';
+      // The offers as the server has them now (a level lost, time up).
+      if (cardOk(b.card) && b.card.id === e.id) e.card = b.card;
+      paintCard(e);
+    }, function () {
+      e.busy = false;
+      e.err = 'Could not reach Mathis. Check your connection and try again.';
+      paintCard(e);
+    });
+  }
+
   /* After a change lands, open pages of this browser re-read at once
-   * (purchase-orders.html listens for exactly this shape). */
+   * (purchase-orders.html listens for exactly this shape). A file filed or
+   * taken back (m13) is { kind: 'doc', division, ids (its orders), poLineIds,
+   * projectIds, documentIds }: the PO page reads its paperclip counts again,
+   * and the job pages their paperclips and the Documents tab they show. */
   function announce(card) {
     var t = card && card.result && card.result.touched;
     if (!t || !Array.isArray(t.divisions) || !t.divisions.length) return;
@@ -3608,8 +4026,15 @@
       if (typeof BroadcastChannel !== 'function') return;
       if (!recordsChannel) recordsChannel = new BroadcastChannel('fct-records');
       var ids = listOf(t.ids).map(String);
+      var kind = typeof t.kind === 'string' && t.kind ? t.kind : 'po';
       t.divisions.forEach(function (d) {
-        recordsChannel.postMessage({ kind: typeof t.kind === 'string' && t.kind ? t.kind : 'po', division: String(d), ids: ids });
+        var m = { kind: kind, division: String(d), ids: ids };
+        if (kind === 'doc') {
+          m.poLineIds = listOf(t.poLineIds).map(String);
+          m.projectIds = listOf(t.projectIds).map(String);
+          m.documentIds = listOf(t.documentIds).map(String);
+        }
+        recordsChannel.postMessage(m);
       });
     } catch (err) {}
   }
@@ -3621,15 +4046,35 @@
     e.card = card;
     e.localExpired = false;
     var st = str(card.status);
-    if (st === 'done' && landed && !e.announced) {
+    if (landed && isFiling(card) && (st === 'done' || st === 'partial' || st === 'interrupted')) {
+      // A file card tells the open pages each time more of its files land
+      // (a part-filed or interrupted card names the ones filed so far, m13).
+      var t = card.result && card.result.touched;
+      var docs = listOf(t && t.documentIds).map(String);
+      var fresh = docs.filter(function (d) { return !(e.announcedDocs && e.announcedDocs[d]); });
+      if (fresh.length) {
+        e.announcedDocs = e.announcedDocs || {};
+        fresh.forEach(function (d) { e.announcedDocs[d] = true; });
+        e.announced = true;
+        announce(card);
+      } else if (!t && st === 'partial' && !e.announced) {
+        // A server that sends no touched list: the division re-reads.
+        e.announced = true;
+        announce({ result: { touched: { kind: 'doc', divisions: card.division ? [card.division] : [] } } });
+      }
+    } else if (st === 'done' && landed && !e.announced) {
       e.announced = true;
       announce(card);
     }
-    if (st === 'done' && card.undoOf && cards[card.undoOf] && !(card.result && card.result.noop)) {
+    if (card.undoOf && cards[card.undoOf] && isFiling(cards[card.undoOf].card)) {
+      // A file's take-back card: its file's row on the card above says how
+      // it stands, whatever this card's state (m13).
+      if (inLog(cards[card.undoOf].el)) paintCard(cards[card.undoOf]);
+    } else if (st === 'done' && card.undoOf && cards[card.undoOf] && !(card.result && card.result.noop)) {
       var orig = cards[card.undoOf];
       if (!orig.undone) { orig.undone = true; paintCard(orig); }
     }
-    if (st === 'executing') startPoll(e);
+    if (st === 'executing' || st === 'releasing') startPoll(e);
     else stopPoll(e);
     paintCard(e);
     armTick();
@@ -3679,18 +4124,21 @@
     if (st !== 'proposed' && st !== 'interrupted') return;
     if (st === 'proposed' && isPast(c.expiresAt)) { e.localExpired = true; paintCard(e); return; }
     if (st === 'proposed' && c.danger && !typedOk(c, e.typed)) return;
+    if (!ackOk(e)) return;
     e.busy = 'confirm';
     e.err = '';
     paintCard(e);
     var payload = { op: 'confirm', id: c.id, thread: c.thread };
     if (c.danger) payload.confirmText = e.typed || '';
+    if (needsAck(c)) payload.acks = ['audience'];
     actFetch('POST', '', payload).then(function (r) {
       e.busy = false;
       var b = r.body;
       var card = cardOk(b.card) && b.card.id === e.id ? b.card : null;
       if ((r.status === 200 || r.status === 202) && card) { applyCard(e, card, true); return; }
       if (r.status === 409 && card) {
-        applyCard(e, card, card.status === 'done');
+        // A part-filed card lands too: its files are on the order or in the folder.
+        applyCard(e, card, card.status === 'done' || card.status === 'partial');
         if (b.next) drawAfter(e, b.next);
         return;
       }
@@ -3703,7 +4151,8 @@
       var said = card && card.result && card.result.message;
       e.err = r.status === 503 && !b.error ? 'Try again.' : (str(b.error) && str(b.error) !== said ? str(b.error) : '');
       if (!e.err && !card) e.err = 'That did not go through. Try again.';
-      if (card) applyCard(e, card); else paintCard(e);
+      // An interrupted or refused file card can still have filed some files.
+      if (card) applyCard(e, card, isFiling(card)); else paintCard(e);
     }, function () {
       e.busy = false;
       e.err = 'Could not reach Mathis. Check your connection and try again.';
@@ -3772,14 +4221,19 @@
     e.slow = false;
   }
   function pollOnce(e) {
-    if (!inLog(e.el) || str(e.card.status) !== 'executing') return;
+    var was = str(e.card.status);
+    if (!inLog(e.el) || (was !== 'executing' && was !== 'releasing')) return;
     if (e.pollFrom && Date.now() - e.pollFrom > CARD_POLL_FOR) { e.slow = true; paintCard(e); return; }
     actFetch('GET', '?id=' + encodeURIComponent(e.id) + '&thread=' + encodeURIComponent(str(e.card.thread))).then(function (r) {
       if (!inLog(e.el)) return;
       var card = cardOk(r.body.card) && r.body.card.id === e.id ? r.body.card : null;
       if (r.status === 200 && card) {
-        if (card.status === 'executing') { e.card = card; startPoll(e); }
-        else applyCard(e, card, true);
+        if (card.status === 'executing' || card.status === 'releasing') {
+          var moved = card.status !== was;
+          e.card = card;
+          if (moved) paintCard(e);
+          startPoll(e);
+        } else applyCard(e, card, true);
         return;
       }
       if (r.status === 404) { stopPoll(e); e.gone = true; e.err = 'This card is no longer available.'; paintCard(e); return; }
@@ -3807,6 +4261,11 @@
         } else if (st === 'done' && e.card.result && e.card.result.undo && e.card.result.undo.offered) {
           if (e.el.querySelector('[data-k="undo"]') && !undoLive(e)) paintCard(e);
           else if (undoLive(e)) live++;
+        } else if ((st === 'done' || st === 'partial') && isFiling(e.card)) {
+          // A file's Undo and "Take off the order" go when their 24 hours end.
+          var offerNow = fileOffersLive(e);
+          if (!offerNow && e.el.querySelector('[data-k^="trash-"],[data-k^="unlink-"]')) paintCard(e);
+          else if (offerNow) live++;
         }
       });
       if (!live) { clearInterval(cardTick); cardTick = null; }
@@ -3871,6 +4330,7 @@
     cardGen++;
     Object.keys(cards).forEach(function (id) { stopPoll(cards[id]); });
     cards = Object.create(null);
+    dropExtras();
     if (cardTick) { clearInterval(cardTick); cardTick = null; }
   }
 
@@ -3907,7 +4367,7 @@
     if (atts.length) {
       var note = document.createElement('div');
       note.className = 'mathis-attached';
-      note.textContent = 'Attached: ' + atts.map(function (it) { return it.title; }).join(', ');
+      note.textContent = 'Attached: ' + atts.map(function (it) { return it.title + (it.fileOnly ? ' (file only)' : ''); }).join(', ');
       mine.appendChild(note);
       attachState.items = [];
     }

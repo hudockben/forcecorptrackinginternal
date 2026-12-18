@@ -49,6 +49,70 @@ const CLOSE_RE = /\b(?:close[sd]?|closing)\b/i;
 
 const DELETE_KINDS = ['po.delete', 'po.delivery.delete'];
 
+// ── The filing gate (PR 1F) ──────────────────────────────────────────────────
+// Deterministic, like the change gate: only the typed words and the number of
+// files on this turn, never a file's text. A turn is a filing request when it
+// is not a help question, has a filing verb, a destination word that is a
+// different word from the verb, and a file on this turn or a file word that is
+// a third word; and it does not name the library as the place without a vault
+// destination. "attach" or "upload" with a file on this turn needs no
+// destination: the tool asks where, with buttons.
+const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file'];
+// "file" is a verb only when no determiner or question word comes before it.
+const FILE_NOT_VERB_BEFORE = new Set(['this', 'that', 'the', 'a', 'an', 'my', 'your', 'which', 'what', 'these', 'those', 'any',
+  'each', 'every', 'one', 'our', 'their', 'his', 'her', 'its', 'whose', 'same', 'new', 'old', 'last', 'first', 'next']);
+const FILING_VERB_RE = /^(?:attach(?:es|ing)?|upload(?:s|ing)?|files?|filing|put(?:s|ting)?|save[s]?|saving|store[s]?|storing|add(?:s|ing)?)$/;
+const DEST_ONE = new Set(['po', 'pos', 'p.o', 'p.o.', 'order', 'orders', 'delivery', 'deliveries', 'ticket', 'tickets', 'invoice', 'invoices',
+  'documents', 'docs', 'folder', 'folders', 'contract', 'permits', 'insurance', 'submittals', 'safety', 'photos', 'repairs',
+  'closeout', 'office', 'general', 'nonjob']);
+const DEST_TWO = ['purchase order', 'purchase orders', 'change orders', 'shop supplies', 'unassigned pos', 'non job'];
+const FILE_WORDS = new Set(['file', 'files', 'document', 'documents', 'photo', 'photos', 'picture', 'pictures', 'pic', 'pics',
+  'receipt', 'receipts', 'quote', 'quotes', 'scan', 'scans', 'paperwork', 'attachment', 'attachments']);
+const LIBRARY_RE = /\blibrary\b|\bmy\s+files\b/i;
+
+function words(message) {
+  return textOf(message).toLowerCase().replace(/[\u2018\u2019]/g, "'")
+    .split(/[^a-z0-9.'#-]+/).map(w => w.replace(/^['.#-]+|['.,-]+$/g, '').replace(/'s$/, '')).filter(Boolean);
+}
+
+/** { filing, help } from the typed words and the number of files on this turn. */
+function readFiling(message, fileCount) {
+  const t = textOf(message);
+  const help = HELP_RE.test(t);
+  if (!t || help) return { filing: false, help };
+  const w = words(message);
+  const verbs = [];
+  w.forEach((x, i) => {
+    if (!FILING_VERB_RE.test(x)) return;
+    if (/^fil(e|es|ing)$/.test(x) && i > 0 && FILE_NOT_VERB_BEFORE.has(w[i - 1])) return;
+    verbs.push(i);
+  });
+  if (!verbs.length) return { filing: false, help };
+  const dests = [];
+  w.forEach((x, i) => { if (DEST_ONE.has(x) || /^po[#-]?\d+$/.test(x)) dests.push(i); });
+  for (let i = 0; i + 1 < w.length; i++) {
+    if (DEST_TWO.includes(`${w[i]} ${w[i + 1]}`)) dests.push(i, i + 1);
+    if (w[i] === 'po' && /^#?\d+$/.test(w[i + 1])) dests.push(i);
+  }
+  const fileWords = [];
+  w.forEach((x, i) => { if (FILE_WORDS.has(x)) fileWords.push(i); });
+  const files = Number(fileCount) || 0;
+  const attachVerb = verbs.some(i => /^(attach|upload)/.test(w[i]));
+  // The library as the place, with no vault destination but "folder".
+  const strongDest = dests.some(i => !['folder', 'folders'].includes(w[i]));
+  if (LIBRARY_RE.test(t) && !strongDest) return { filing: false, help };
+  let ok = false;
+  for (const v of verbs) {
+    for (const d of dests) {
+      if (d === v) continue;
+      if (files > 0 || fileWords.some(f => f !== v && f !== d)) { ok = true; break; }
+    }
+    if (ok) break;
+  }
+  if (!ok && attachVerb && files > 0) ok = true;
+  return { filing: ok, help };
+}
+
 function textOf(message) {
   return String(message == null ? '' : message).replace(/\s+/g, ' ').trim().slice(0, 4000);
 }
@@ -83,11 +147,27 @@ function readIntent(message) {
  * holds; an array means only those (an open needs row with no change words,
  * or one of its own choices sent back).
  */
-function gate({ message, renders, threadOwned, shared, needs }) {
+function gate({ message, renders, threadOwned, shared, needs, fileCount }) {
+  const out = gatePO({ message, renders, threadOwned, shared, needs });
+  // The filing tools (PR 1F): only for a console that claims 'files' as well,
+  // in the user's own conversation, on filing words or an open filing question.
+  out.files = false;
+  out.fileKinds = null;
+  if (!Array.isArray(renders) || !renders.includes('action') || !renders.includes('files') || !threadOwned || shared) return out;
+  const open = needs && typeof needs === 'object' && FILE_KINDS.includes(needs.kind) ? needs : null;
+  const answer = Boolean(open && isChoiceAnswer(message, open));
+  const f = readFiling(message, fileCount);
+  out.intent = Object.assign({}, out.intent, { filing: f.filing && !answer });
+  if (f.filing && !answer) { out.files = true; return out; }
+  if (open) { out.files = true; out.fileKinds = [open.kind]; }
+  return out;
+}
+
+function gatePO({ message, renders, threadOwned, shared, needs }) {
   const none = { offer: false, del: false, kinds: null, intent: readIntent(message) };
   if (!Array.isArray(renders) || !renders.includes('action')) return none;
   if (!threadOwned || shared) return none;
-  const open = needs && typeof needs === 'object' && needs.kind ? needs : null;
+  const open = needs && typeof needs === 'object' && needs.kind && !FILE_KINDS.includes(needs.kind) ? needs : null;
   // A choice button's text is the server's or a record's (a job's name, an
   // order's title, a person's name), sent as if typed: it answers the open
   // question and is never read for change or delete words of its own.
@@ -125,4 +205,4 @@ function openAllowsDelete(open) {
   return Boolean(n && n.allowDelete === true);
 }
 
-module.exports = { CHANGE_VERBS, DELETE_KINDS, readIntent, gate, openAllowsDelete, isChoiceAnswer };
+module.exports = { CHANGE_VERBS, DELETE_KINDS, FILE_KINDS, readIntent, readFiling, gate, openAllowsDelete, isChoiceAnswer };

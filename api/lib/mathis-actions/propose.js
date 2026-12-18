@@ -17,7 +17,9 @@ const store = require('./store');
 const MAX_CHAIN = 5;
 
 /**
- * ctx: { sql, authz, authorization, threadId, turnId, message, today, attachments, openNeeds }
+ * ctx: { sql, authz, authorization, threadId, turnId, message, today, attachments, openNeeds, seenLibraryIds }
+ *   seenLibraryIds  library document ids a library tool showed on this turn
+ *                   (a filing card may name only those, PR 1F)
  */
 async function propose(ctx, toolName, input) {
   const tool = registry.BY_NAME.get(toolName);
@@ -49,6 +51,11 @@ async function propose(ctx, toolName, input) {
   const b = new preview.Build({
     sql, authz, authorization: ctx.authorization, threadId: ctx.threadId, turnId: ctx.turnId, actionId,
     message: ctx.message, chain, today: ctx.today, attachments: ctx.attachments || [],
+    // A filing question's answer turn files what the question was asked about
+    // (the files on that turn, and the files it offered as choices).
+    seenLibraryIds: Array.isArray(ctx.seenLibraryIds) ? ctx.seenLibraryIds : [],
+    carriedAttached: open && Array.isArray(open.card._attached) ? open.card._attached : [],
+    carriedSeen: open && Array.isArray(open.card._seen) ? open.card._seen : [],
   });
   let out;
   try {
@@ -73,6 +80,8 @@ async function propose(ctx, toolName, input) {
     card.needs = Object.assign({}, out.needs, { expiresAt: card.expiresAt });
     card._chain = chain;
     card._tool = toolName;
+    // Server-only keys a builder keeps for the answer's turn (files.js: _attached, _seen).
+    for (const [k, v] of Object.entries(out.stash || {})) if (k.startsWith('_')) card[k] = v;
     const saved = await store.saveForTurn(sql, {
       id: actionId, companyCode: co, userId: authz.userId, username: authz.username, threadId: ctx.threadId,
       turnId: ctx.turnId, sourceText, kind, verb: registry.VERB[kind] || tool.verb, division: out.division || '',

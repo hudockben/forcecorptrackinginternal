@@ -29,6 +29,7 @@ const auth = require('../auth');
 const ctx = require('../mathis-context');
 
 const PO_STORABLE = auth.PO_SOURCE_DIVISIONS.concat([auth.PO_GENERAL_DIVISION]);
+const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file', 'po.attach.unlink', 'docs.trash'];
 const STATUSES = ['pending', 'approved', 'closed'];
 const MAX_EDIT_MARKS = 50;
 
@@ -52,6 +53,103 @@ const NEED = {
 
 function caps(authz, division) {
   return auth.poCapabilities(authz, division);
+}
+
+// ── Filing (PR 1F) ──────────────────────────────────────────────────────────
+// Exactly the vault handlers' gates (api/documents.js, api/document-upload-url.js):
+// a login's own role in the division at level 2 or up; or, for a file on an
+// order, central purchasing's carve-out — reached only when the own role
+// cannot upload, for an order really in the division's list (the resolver's
+// read), at purchasing's own upload level. The handlers check it all again at
+// the confirm, as the login.
+
+// The four divisions whose job pages have a Documents tab (D2 (a)).
+const DOCS_DIVISIONS = auth.PO_JOB_DIVISIONS.slice();
+const FIELD_NO_LIBRARY = 'Field accounts have no Mathis library, so there is nothing to file from here.';
+
+/** May this login upload in this division with its own role (level 2, level 3, admin)? */
+function ownUpload(authz, division) {
+  return Boolean(authz) && auth.hasDivisionAccess(authz, division) && auth.capabilities(authz, division).canUpload;
+}
+
+/** Would the purchasing carve-out let this login attach to an order of this division? */
+function carveUpload(authz, division) {
+  return Boolean(authz) && !ownUpload(authz, division) && auth.canAccessPODivision(authz, division)
+    && auth.poCapabilities(authz, division).canUpload;
+}
+
+/** The PO divisions this login may attach files in, by either gate. */
+function attachDivisions(authz) {
+  return PO_STORABLE.filter(d => ownUpload(authz, d) || carveUpload(authz, d));
+}
+
+/** The Documents divisions this login may file into (its own role only: the carve-out never reaches a job folder). */
+function docsDivisions(authz) {
+  return DOCS_DIVISIONS.filter(d => ownUpload(authz, d));
+}
+
+/**
+ * Can this login move a file it filed here to the trash itself? An
+ * administrator of the division, or (D1) the uploader within 24 hours — any
+ * login whose own role here uploads. Never purchasing through the carve-out.
+ */
+function canTrashOwn(authz, division) {
+  return ownUpload(authz, division);
+}
+
+/**
+ * The file kinds: { ok, reason, via } ('own' or 'purchasing').
+ *   opts.inList  false when the order was not found in the division's list
+ *   opts.own     for docs.trash and po.attach.unlink: the file is this login's upload
+ *   opts.recent  for docs.trash: uploaded under 24 hours ago
+ */
+function fileAllowed(authz, kind, division, opts) {
+  const o = opts || {};
+  if (!authz) return { ok: false, reason: 'Your access could not be verified.' };
+  const label = divisionLabel(division);
+  if (kind === 'docs.file') {
+    if (!DOCS_DIVISIONS.includes(division)) {
+      // General orders live with central purchasing, which has no Documents tab.
+      const place = division === auth.PO_GENERAL_DIVISION ? 'Central purchasing' : label;
+      return { ok: false, reason: PO_STORABLE.includes(division)
+        ? `${place} has no Documents tab. A file for a ${label} order can go on the order's paperclip: say which order.`
+        : 'That division has no Documents tab. Documents are kept for Turf, Paving, Kiewit Pinetree and Kiewit Mansio.' };
+    }
+    if (!auth.hasDivisionAccess(authz, division)) {
+      return { ok: false, reason: auth.canAccessPODivision(authz, division)
+        ? `Central purchasing can attach files to ${label} orders, not add them to ${label} Documents. Say which order it goes on.`
+        : 'You do not have access to that division.' };
+    }
+    if (!ownUpload(authz, division)) return { ok: false, reason: `Adding files to Documents takes level 2 or above in ${label}.` };
+    return { ok: true, via: 'own' };
+  }
+  if (kind === 'po.attach' || kind === 'po.delivery.attach') {
+    if (!PO_STORABLE.includes(division)) return { ok: false, reason: 'Purchase orders cannot be filed under that division.' };
+    if (ownUpload(authz, division)) return { ok: true, via: 'own' };
+    if (carveUpload(authz, division) && o.inList !== false) return { ok: true, via: 'purchasing' };
+    if (!auth.hasDivisionAccess(authz, division) && !auth.canAccessPODivision(authz, division)) {
+      return { ok: false, reason: 'You do not have access to that division\'s purchase orders.' };
+    }
+    return { ok: false, reason: `Attaching files takes level 2 or above in ${label}. You can open the order's files from its paperclip.` };
+  }
+  if (kind === 'po.attach.unlink') {
+    // The page's Remove (PATCH removePoId): the uploader at level 2 and up,
+    // or level 3 and up. Never the carve-out (it has no PATCH).
+    if (!auth.hasDivisionAccess(authz, division)) return { ok: false, reason: `Purchasing cannot remove files. A ${label} level 3 can take it off the order.` };
+    const c = auth.capabilities(authz, division);
+    if (c.canManage || (c.canUpload && o.own)) return { ok: true, via: 'own' };
+    return { ok: false, reason: `Taking a file off an order takes its uploader, or level 3 or above in ${label}.` };
+  }
+  if (kind === 'docs.trash') {
+    if (!auth.hasDivisionAccess(authz, division)) return { ok: false, reason: `Purchasing cannot remove files. A ${label} administrator can.` };
+    const c = auth.capabilities(authz, division);
+    if (c.canDelete) return { ok: true, via: 'own' };
+    if (c.canUpload && o.own && o.recent !== false) return { ok: true, via: 'own' };
+    return { ok: false, reason: o.own
+      ? 'Your own upload can be moved to the trash for 24 hours after it was filed, and that time is up. An administrator can still remove it.'
+      : 'Only an administrator, or its uploader within 24 hours, can move a file to the trash.' };
+  }
+  return { ok: false, reason: 'Mathis cannot make that kind of change.' };
 }
 
 /** The card tier of this login in this division, right now. */
@@ -98,6 +196,7 @@ function seesProcurement(authz, division) {
  * opts.target: the division a move goes to.
  */
 function allowed(authz, kind, division, opts) {
+  if (FILE_KINDS.includes(kind)) return fileAllowed(authz, kind, division, opts);
   const need = NEED[kind];
   if (!need) return { ok: false, reason: 'Mathis cannot make that kind of change.' };
   if (!authz) return { ok: false, reason: 'Your access could not be verified.' };
@@ -152,4 +251,5 @@ module.exports = {
   PO_STORABLE, STATUSES, MAX_EDIT_MARKS, NEED, DIVISION_LABEL,
   caps, tierFor, writableDivisions, readableDivisions, seesVendors, seesProcurement,
   allowed, statusValue, divisionLabel,
+  DOCS_DIVISIONS, FIELD_NO_LIBRARY, FILE_KINDS, ownUpload, carveUpload, attachDivisions, docsDivisions, canTrashOwn, fileAllowed,
 };

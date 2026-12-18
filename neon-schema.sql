@@ -2147,6 +2147,13 @@ CREATE TABLE IF NOT EXISTS mathis_messages (
 CREATE INDEX IF NOT EXISTS idx_mathis_messages_thread
     ON mathis_messages (thread_id, id);
 
+-- MATHIS FILES WHAT IT IS GIVEN (PR 1F): the library documents a chat
+-- question carried (a JSON array of ids), so a later turn can file "the
+-- receipt I sent earlier". NULL on every message written before this column
+-- and on every answer.
+ALTER TABLE mathis_messages
+  ADD COLUMN IF NOT EXISTS attachment_ids JSONB;
+
 -- ─────────────────────────────────────────────────
 -- MATHIS THREAD MARKS — one person's pins on conversations
 --
@@ -3826,6 +3833,15 @@ CREATE TABLE IF NOT EXISTS mathis_plan_reader (
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_by      INTEGER
 );
+
+-- MATHIS FILES WHAT IT IS GIVEN (PR 1F): made_from_tier. For a file Mathis
+-- made, the tier of the figures it was made from ('sales', 'basic' or 'full',
+-- checked in code). NULL means a person uploaded it. Mathis files a library
+-- document into Documents or onto a purchase order only when this is NULL or
+-- 'sales', because every login that holds the division reads those places,
+-- sales included. Kept before the folders section, which stays last.
+ALTER TABLE mathis_library_docs
+  ADD COLUMN IF NOT EXISTS made_from_tier TEXT;
 
 -- ─────────────────────────────────────────────────
 -- MATHIS LIBRARY FOLDERS — a folder tree over the library's documents

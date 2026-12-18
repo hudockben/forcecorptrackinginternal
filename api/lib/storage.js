@@ -217,6 +217,18 @@ function presignDownload(key, { filename, contentType, expiresIn = 300, inline =
 }
 
 /**
+ * An optional deadline on a store call (PR 1F). Mathis's file runner works
+ * inside the confirm function's 60 s, so it passes { timeoutMs } and a hung
+ * store answers like any other failure instead of eating the time the
+ * registers need. No page caller passes it, so nothing changes for them.
+ */
+function withTimeout(init, timeoutMs) {
+  const ms = Number(timeoutMs);
+  if (!Number.isFinite(ms) || ms <= 0) return init;
+  return Object.assign({}, init, { signal: AbortSignal.timeout(Math.ceil(ms)) });
+}
+
+/**
  * Ask the store what it actually holds at `key`.
  *
  * Returns { exists, size, contentType }. The upload flow declares a size twice
@@ -229,10 +241,10 @@ function presignDownload(key, { filename, contentType, expiresIn = 300, inline =
  * Resolves { exists: false } on any error, so a store hiccup fails the
  * registration rather than silently recording a fabricated size.
  */
-async function headObject(key) {
+async function headObject(key, { timeoutMs } = {}) {
   try {
     const url = presign('HEAD', key, { expiresIn: 60 });
-    const r = await fetch(url, { method: 'HEAD' });
+    const r = await fetch(url, withTimeout({ method: 'HEAD' }, timeoutMs));
     if (!r.ok) return { exists: false, size: 0, contentType: null };
     return {
       exists: true,
@@ -261,16 +273,16 @@ async function headObject(key) {
  * fetch"; whatever the store answers here — SignatureDoesNotMatch, NoSuchBucket,
  * a DNS failure on S3_ENDPOINT — is the first real diagnosis anyone gets.
  */
-async function putObject(key, body, contentType) {
+async function putObject(key, body, contentType, { timeoutMs } = {}) {
   try {
     const url = presign('PUT', key, { expiresIn: 60 });
-    const r = await fetch(url, {
+    const r = await fetch(url, withTimeout({
       method: 'PUT',
       body,
       // Unsigned, exactly as presignUpload leaves it for the browser: only
       // `host` is in SignedHeaders, so sending this cannot break the signature.
       headers: contentType ? { 'Content-Type': contentType } : {},
-    });
+    }, timeoutMs));
     if (r.ok) return { ok: true, status: r.status, detail: null };
     let detail = '';
     try { detail = (await r.text()).slice(0, 400); } catch { /* opaque body */ }

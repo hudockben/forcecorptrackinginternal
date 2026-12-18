@@ -300,5 +300,18 @@ ok('a job name is anchored by its words', R.anchoredWords('Northfield Park Field
 ok('...and not by a different one', !R.anchoredWords('Riverside Complex', ['on northfield park - field 2 please']));
 ok('the next number skips retired ones', R.mintNumber([{ po_number: 'PO-0118' }], ['PO-0119', 'PO-0120']) === 'PO-0121');
 
+// ── PR 1F: the filing tools sit beside these, behind their own claim ───────
+section('The filing tools (PR 1F) beside the change tools');
+const FILES_R = CONSOLE.concat(['files']);
+ok('RENDER_CAPS includes "files"', tools_.RENDER_CAPS.includes('files'));
+const fg = (message, n, renders) => intent.gate({ message, renders: renders || FILES_R, threadOwned: true, shared: false, needs: null, fileCount: n });
+ok('"attach this to PO-0043" with a file: file tools, and no change tools', fg('attach this to PO-0043', 1).files && !fg('attach this to PO-0043', 1).offer);
+ok('…from a console that does not claim "files": neither', !fg('attach this to PO-0043', 1, CONSOLE).files && !fg('attach this to PO-0043', 1, CONSOLE).offer);
+ok('"make a PO for sand on Riverside Complex": change tools as before, no file tools', fg('make a PO for sand on Riverside Complex', 0).offer
+  && !fg('make a PO for sand on Riverside Complex', 0).files);
+ok('the file tools are not PR 1 change tools: registry.toolsFor never lists them',
+  !registry.toolsFor(authzOf({ turf: 'admin' }), { del: true }).some(t => /attach_to_purchase_order|file_to_documents/.test(t.name)));
+ok('…and a file card is told apart from a PO card', registry.isFileCard('po.attach', []) && !registry.isFileCard('po.create', []));
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

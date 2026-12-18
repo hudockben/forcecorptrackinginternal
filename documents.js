@@ -156,6 +156,14 @@
   // The fingerprint the server sent with the copy in hand (the listing's
   // `version`), or null when it sent none.
   let scopeVersion = null;
+  // A refresh asked for from elsewhere (refreshIfShowing: a file filed from a
+  // Mathis card in another tab) that is waiting for the user: a dialog of
+  // this module open, or the cursor in a box of the tab. Run when the dialog
+  // closes or the cursor leaves the tab; { division, projectIds } or null.
+  let refreshWaiting = null;
+  // The mounts a focusout listener is already on (renderTab is called with
+  // the same element on every entry to the tab).
+  const watchedMounts = new WeakSet();
 
   // The uploader's own trash (api/documents.js trashOwnUpload): someone who is
   // not an administrator may move a file they uploaded to the trash for 24
@@ -1240,12 +1248,19 @@
         </div>
         <div style="padding:1rem;overflow:auto" data-body>${bodyHTML}</div>
       </div>`;
+    // Marked, so a refresh from elsewhere can tell a dialog is open and wait.
+    back.setAttribute('data-fctdoc-modal', '');
     document.body.appendChild(back);
 
     function onEsc(e) { if (e.key === 'Escape') close(); }
     // Removed by close(), so a dialog opened and shut fifty times does not
-    // leave fifty listeners behind waiting on a key.
-    const close = () => { document.removeEventListener('keydown', onEsc); back.remove(); };
+    // leave fifty listeners behind waiting on a key. A refresh that waited
+    // for the dialog runs once it is gone.
+    const close = () => {
+      document.removeEventListener('keydown', onEsc);
+      back.remove();
+      if (refreshWaiting) setTimeout(runWaitingRefresh, 0);
+    };
     document.addEventListener('keydown', onEsc);
     back.querySelector('[data-close]').addEventListener('click', close);
 
@@ -3030,6 +3045,68 @@
     draw(attached);
   }
 
+  // ── A file filed from elsewhere ────────────────────────────────────
+  // A dialog of this module is open, or the cursor is in a box of the tab:
+  // the user is in the middle of something a redraw would take away.
+  function busyInTab() {
+    if (document.querySelector('[data-fctdoc-modal]')) return true;
+    const a = document.activeElement;
+    return Boolean(mountEl && a && a !== document.body && mountEl.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+  }
+
+  /**
+   * The Documents tab, if it is showing the job (or the General area) a file
+   * was just filed into from elsewhere (a Mathis card in another tab of this
+   * browser), reads it again and redraws, keeping the open folder, the
+   * search and the open branches. `projectIds` are the jobs the file went
+   * to; an empty list is the General / Non-Job area; null is any.
+   *
+   * Never under the user's hand: while a dialog of this module is open or
+   * the cursor is in a box of the tab, the copy is marked behind
+   * (scopeBehind, so the next folder or attach dialog reads the job again)
+   * and the refresh waits for the dialog to close or the cursor to leave.
+   * A tab that is not on screen is only marked: entering it reads the job
+   * afresh anyway (renderTab). Resolves to what it did: 'done', 'waiting',
+   * 'later' or 'other'.
+   */
+  async function refreshIfShowing(division, projectIds) {
+    if (division != null && String(division) !== String(cfg.division)) return 'other';
+    if (!mountEl || loadedFor === undefined) return 'other';
+    const showing = String(cfg.getProjectId() || '');
+    const ids = Array.isArray(projectIds) ? projectIds.map(String) : null;
+    if (ids && !(ids.length ? ids.includes(showing) : showing === '')) return 'other';
+    if (!mountEl.isConnected || !mountEl.getClientRects().length) {
+      scopeBehind = true;
+      return 'later';
+    }
+    if (busyInTab()) {
+      scopeBehind = true;
+      refreshWaiting = { division, projectIds: ids };
+      return 'waiting';
+    }
+    refreshWaiting = null;
+    const projectId = cfg.getProjectId();
+    let landed = false;
+    try { landed = await load(projectId, { force: true }); } catch (err) {
+      scopeBehind = true;
+      console.warn('[documents] refresh after a file was filed failed:', err.message);
+      return 'later';
+    }
+    if (!landed || !mountEl || !mountEl.isConnected || loadedFor !== projectId) return 'other';
+    // The user may have opened a dialog or a box while it was read: the copy
+    // is current, and it is drawn once they are done.
+    if (busyInTab()) { refreshWaiting = { division, projectIds: ids }; return 'waiting'; }
+    render();
+    return 'done';
+  }
+
+  function runWaitingRefresh() {
+    const w = refreshWaiting;
+    if (!w || busyInTab()) return;
+    refreshWaiting = null;
+    refreshIfShowing(w.division, w.projectIds);
+  }
+
   // ── Public API ──────────────────────────────────────────────────────
   window.FCTDocuments = {
     configure(opts) {
@@ -3040,6 +3117,11 @@
     /** Render the Documents tab into `el` for the currently selected project. */
     async renderTab(el) {
       mountEl = el;
+      // The cursor leaving the tab runs a refresh that waited for it.
+      if (el && !watchedMounts.has(el)) {
+        watchedMounts.add(el);
+        el.addEventListener('focusout', () => { if (refreshWaiting) setTimeout(runWaitingRefresh, 0); });
+      }
       const projectId = cfg.getProjectId();
       mountEl.innerHTML = `<div style="${S.muted};padding:1.5rem">Loading documents…</div>`;
       try {
@@ -3058,6 +3140,7 @@
     openAttach,
     openTrash,
     refreshPoCounts,
+    refreshIfShowing,
     poCount(poId) { return poCounts[poId] || 0; },
     get counts() { return poCounts; },
 

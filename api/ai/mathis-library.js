@@ -254,6 +254,14 @@ module.exports = async (req, res) => {
       if (has(q, 'id') && has(q, 'part')) {
         return res.status(200).json(await lib.readPart(sql, authz, q.id, q.part));
       }
+      if (has(q, 'id') && has(q, 'head')) {
+        // The first lines of the stored text (at most lib.HEAD_CHARS), for a
+        // filing card's live preview. The same read rule as ?id: a document
+        // this login may not read is a 404 like one that does not exist.
+        const head = await lib.headText(sql, authz, q.id);
+        if (!head) return res.status(404).json({ error: 'No such document.' });
+        return res.status(200).json(head);
+      }
       if (has(q, 'id')) {
         const document = await lib.getDocument(sql, authz, q.id);
         if (!document) return res.status(404).json({ error: 'No such document.' });
