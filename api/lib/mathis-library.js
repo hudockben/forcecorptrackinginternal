@@ -1386,15 +1386,63 @@ function chainRows(raw) {
   }));
 }
 
+/**
+ * The names of the folders this login may read, id → name. A folder it may
+ * not read is never named, so nothing about it is in hand to leak.
+ */
+async function readableFolderNames(sql, s, ids) {
+  const want = (ids || []).map(Number).filter(id => folderReadable(s, id));
+  if (!want.length) return new Map();
+  const rows = (await run(sql, F`SELECT id, name FROM mathis_library_folders
+    WHERE company_code = ${s.companyCode} AND id = ANY(${want}::bigint[])`)) || [];
+  return new Map(rows.filter(r => folderReadable(s, Number(r.id))).map(r => [Number(r.id), r.name]));
+}
+
+/**
+ * A readable folder's place from the top of the library, by name: the top
+ * folder first, the folder itself last. Every folder above a readable one is
+ * readable too (readableFolderSet), so the whole path may be named; null if
+ * any name is missing (fail closed).
+ */
+function pathFrom(s, id, names) {
+  if (!folderReadable(s, id)) return null;
+  const chain = chainOf(s, id);
+  const out = [];
+  for (const f of chain) {
+    if (!folderReadable(s, f.id) || !names.has(f.id)) return null;
+    out.push(names.get(f.id));
+  }
+  return out.reverse();
+}
+
+/** Who made a readable folder, in words: "you", its owner's name, or '' when that is not on record. */
+function folderOwnerOf(s, row, ownerName) {
+  if (!row) return '';
+  if (Number(row.owner_id) === s.userId) return 'you';
+  return String(ownerName == null ? '' : ownerName).replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+/** folderPathOf, read once per folder for one request (its scope holds what was read). */
+async function folderPathOf(sql, s, id) {
+  const key = Number(id);
+  if (!s.folderPaths) s.folderPaths = new Map();
+  if (!s.folderPaths.has(key)) {
+    const names = await readableFolderNames(sql, s, chainOf(s, key).map(f => f.id));
+    s.folderPaths.set(key, pathFrom(s, key, names));
+  }
+  return s.folderPaths.get(key);
+}
+
 /** What the runner needs about one row: its metadata, its filing and its folders' filings, and made_from_tier. */
 async function sourceOf(sql, s, row) {
-  const extra = await run(sql, F`SELECT d.made_from_tier, f.name AS folder_name FROM mathis_library_docs d
+  const extra = await run(sql, F`SELECT d.made_from_tier, f.name AS folder_name, f.owner_name AS folder_owner FROM mathis_library_docs d
     LEFT JOIN mathis_library_folders f ON f.id = d.folder_id AND f.company_code = d.company_code
     WHERE d.id = ${Number(row.id)} AND d.company_code = ${s.companyCode}`);
   const tier = extra && extra[0] ? extra[0].made_from_tier : null;
   const chain = chainRows(row.folder_chain);
   const folder = row.folder_id != null && s.folders && s.folders.byId ? s.folders.byId.get(Number(row.folder_id)) : null;
   const folderName = extra && extra[0] ? extra[0].folder_name : null;
+  const folderPath = folder && folderReadable(s, folder.id) ? await folderPathOf(sql, s, folder.id) : null;
   return {
     meta: metaFor(row, s),
     ownerId: Number(row.owner_id),
@@ -1404,6 +1452,14 @@ async function sourceOf(sql, s, row) {
     madeFromTier: LEVELS.includes(tier) ? tier : (tier == null ? null : 'full'),
     chain,
     folderName: folder && folderReadable(s, folder.id) ? folderName : null,
+    // The folder's place from the top ("Jobs 2026", "Receipts"), so two
+    // files of one name in two folders of one name read apart.
+    folderPath: folderPath && folderPath.length ? folderPath : null,
+    // Who can read the folder and who made it, for two folders of one
+    // place (folder upload makes a second "Receipts" beside one shared
+    // more narrowly): only for a folder this login may read.
+    folderAccess: folder && folderReadable(s, folder.id) ? accessWords(folder, s) : null,
+    folderOwner: folder && folderReadable(s, folder.id) ? folderOwnerOf(s, folder, extra && extra[0] ? extra[0].folder_owner : null) : null,
     plan: isPlanRow(row),
     hasOriginal: Boolean(row.has_original),
   };
@@ -1451,22 +1507,59 @@ async function findSources(c, authz, text, { onlyIds } = {}) {
   return out;
 }
 
+/** A typed place ("Jobs 2026 › Receipts", "Jobs 2026/Receipts"), folded, top first; null for a plain name. */
+function placeParts(text) {
+  const parts = String(text == null ? '' : text).slice(0, 400).split(/\s*(?:\u203a|>|\/|\\)\s*/).map(foldName).filter(Boolean);
+  return parts.length >= 2 ? parts : null;
+}
+
 /**
- * The readable folders named exactly `name` (folded), and for one match its
- * FINISHED readable documents, oldest first, at most `max`. A folder this
- * login may not read is never matched.
+ * The readable folders `name` names, and for one match its FINISHED
+ * readable documents, oldest first, at most `max`. A folder is named by its
+ * own name (folded, exactly), or by its place: the last folders of its path,
+ * nearest last ("Jobs 2026 › Receipts"); with `folderId`, by that id alone.
+ * Each folder comes with its path from the top (names), so a question can
+ * tell two of one name apart. A folder this login may not read is never
+ * matched, and never named on another's path.
  */
-async function folderSources(c, authz, name, { max = 10 } = {}) {
+async function folderSources(c, authz, name, { max = 10, folderId = null } = {}) {
   const s0 = libraryScope(authz);
+  const byId = folderId != null ? toId(folderId) : null;
   const want = foldName(name).slice(0, 200);
-  if (!s0 || !want) return { folders: [], sources: [] };
+  if (!s0 || (folderId != null ? !byId : !want)) return { folders: [], sources: [] };
   const sql = sqlOf(c);
   const s = await withFolders(sql, s0);
-  const named = (await run(sql, F`SELECT id, name FROM mathis_library_folders WHERE company_code = ${s.companyCode}`)) || [];
-  const folders = [];
+  const named = (await run(sql, F`SELECT id, name, owner_name FROM mathis_library_folders WHERE company_code = ${s.companyCode}`)) || [];
+  const names = new Map();
+  const owners = new Map();
   for (const f of named) {
-    if (folderReadable(s, Number(f.id)) && foldName(f.name) === want) folders.push({ id: Number(f.id), name: f.name });
+    if (!folderReadable(s, Number(f.id))) continue;
+    names.set(Number(f.id), f.name);
+    owners.set(Number(f.id), f.owner_name);
   }
+  const place = byId ? null : placeParts(name);
+  const folders = [];
+  for (const [id, fname] of names) {
+    const path = pathFrom(s, id, names);
+    if (!path) continue;
+    let hit;
+    if (byId) hit = id === byId;
+    else {
+      hit = foldName(fname) === want;
+      if (!hit && place && place.length <= path.length) {
+        const tail = path.slice(path.length - place.length).map(foldName);
+        hit = place.every((p, i) => tail[i] === p);
+      }
+    }
+    // Who can read it and who made it: what tells apart two folders of one
+    // place (folder upload makes a second "Receipts" beside one shared more
+    // narrowly, and nothing forbids two siblings of one name).
+    if (hit) {
+      const row = s.folders.byId.get(id);
+      folders.push({ id, name: fname, path, access: accessWords(row, s), owner: folderOwnerOf(s, row, owners.get(id)) });
+    }
+  }
+  folders.sort((a, b) => a.path.join('\u0000').localeCompare(b.path.join('\u0000')) || a.id - b.id);
   if (folders.length !== 1) return { folders, sources: [] };
   const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
     WHERE ${readableFilter(s)} AND d.folder_id = ${folders[0].id}

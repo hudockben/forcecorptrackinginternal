@@ -499,7 +499,7 @@
   var CLIP_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
     'stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 ' +
     '5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
-  var attachState = { items: [], uploading: false, line: '', lineErr: false };
+  var attachState = { items: [], uploading: false, line: '', lineErr: false, lineFor: null };
   /* The ids going with the question being asked (both of its tries). */
   var turnAttach = [];
   /* What that question is about (focusBody(), both of its tries): read once
@@ -812,13 +812,13 @@
     /* One folder's own documents (an older library answers with its whole
      * listing, which has no `folder`: the page then keeps what it had). */
     lib.listFolder = function (id) {
-      return libFetch('GET', '?folder=' + (id == null ? 'top' : encodeURIComponent(id)));
+      return libFetch('GET', '?folder=' + (id == null ? 'top' : encodeURIComponent(id))).then(noteList);
     };
     lib.unfinished = function () { return libFetch('GET', '?unfinished=1'); };
     lib.reread = function (id) {
       return libFetch('POST', '', { action: 'reread', id: id }).then(function (j) {
         if (!j || !j.document) throw new Error('The library did not say how the reading went.');
-        return j.document;
+        return noteOne(j.document);
       });
     };
   }
@@ -945,6 +945,7 @@
   function setUp(text, isErr) {
     attachState.line = text ? String(text) : '';
     attachState.lineErr = Boolean(isErr);
+    attachState.lineFor = null;
     drawAttach();
   }
   function addAttachment(doc) {
@@ -963,6 +964,37 @@
     attachState.items = attachState.items.filter(function (it) { return it.id !== Number(id); });
     drawAttach();
   }
+  /* A document the library answered with again (Read again, a reload of
+   * the drawer, one read by id): a chip for it says what it is now (m14).
+   * "file only" was set once, when the chip was added, so a scan that Read
+   * again had made readable still said Mathis could not read it. */
+  var FINISHED_DOC = { ready: true, no_text: true, failed: true };
+  function noteDocs(docs) {
+    if (!attachState.items.length) return;
+    var changed = false;
+    (Array.isArray(docs) ? docs : [docs]).forEach(function (doc) {
+      var id = Number(doc && doc.id);
+      // Only a finished reading settles it: one still being read keeps the chip as it was.
+      if (!isFinite(id) || id <= 0 || !FINISHED_DOC[doc.status]) return;
+      attachState.items.forEach(function (it) {
+        if (it.id !== id) return;
+        // "file only" says Mathis cannot read it: so whenever it cannot.
+        var fo = !readable(doc);
+        if (it.fileOnly !== fo) { it.fileOnly = fo; changed = true; }
+        // The line saying why it went as "file only" goes with it.
+        if (!fo && attachState.lineFor === id) { attachState.line = ''; attachState.lineErr = false; attachState.lineFor = null; changed = true; }
+      });
+    });
+    if (changed) drawAttach();
+  }
+  function noteList(j) {
+    try { if (j && Array.isArray(j.documents)) noteDocs(j.documents); } catch (e) {}
+    return j;
+  }
+  function noteOne(doc) {
+    try { if (doc && typeof doc === 'object') noteDocs(doc); } catch (e) {}
+    return doc;
+  }
 
   function uploadAndAttach(file) {
     if (attachState.uploading) return;
@@ -977,7 +1009,10 @@
         // A file Mathis cannot read goes as a "file only" chip (m13), and says why.
         setUp(readable(doc) ? '' : String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
           ' Mathis can file it onto an order or into Documents, but cannot read it.', false);
-        if (addAttachment(doc)) keepLocal(doc, file);
+        if (addAttachment(doc)) {
+          keepLocal(doc, file);
+          if (!readable(doc)) attachState.lineFor = Number(doc.id);
+        }
       }
       else {
         setUp(String((doc && doc.error) || 'No text could be read from this file.').replace(/\s*$/, '') +
@@ -1107,7 +1142,7 @@
       /* The library, for the page around the panel. The same upload and
        * download the paperclip and the sources list use. */
       library: {
-        list: function () { return libFetch('GET', '').then(rememberPlanLimits); },
+        list: function () { return libFetch('GET', '').then(rememberPlanLimits).then(noteList); },
         upload: function (file, opts, onProgress) { return libUpload(file, opts, onProgress); },
         download: function (id) { return libDownload(id); },
         remove: function (id) { return libFetch('DELETE', '?id=' + encodeURIComponent(id)); },
@@ -1205,7 +1240,7 @@
         get: function (id) {
           return libFetch('GET', '?id=' + encodeURIComponent(id)).then(function (j) {
             if (!j || !j.document) throw new Error('That document did not come back. Try again.');
-            return j.document;
+            return noteOne(j.document);
           });
         },
         planRead: function (id) {

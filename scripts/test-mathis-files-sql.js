@@ -26,7 +26,9 @@
  * purchasing Cancel, a refusal after part of a card was filed (trash, or
  * partial), several files per card by level, the take-backs and their
  * fingerprint, refusals at confirm (demotion, the source made private, the
- * tick box), the time budget, the sweep, and the chat turn (the 'files'
+ * tick box), the time budget, the sweep, library folders and files of one
+ * name (a question by each folder's place, "folder #<id>" sent back, a typed
+ * place, choice labels that read apart), and the chat turn (the 'files'
  * claim, file-only stubs, the D11 ids).
  */
 
@@ -171,6 +173,7 @@ const auth      = require(path.join(ROOT, 'api/lib/auth.js'));
 const mctx      = require(path.join(ROOT, 'api/lib/mathis-context.js'));
 const actions   = require(path.join(ROOT, 'api/lib/mathis-actions'));
 const files     = require(path.join(ROOT, 'api/lib/mathis-actions/files.js'));
+const preview   = require(path.join(ROOT, 'api/lib/mathis-actions/preview.js'));
 const poHandler = require(path.join(ROOT, 'api/purchase-orders.js'));
 const docHandler = require(path.join(ROOT, 'api/documents.js'));
 const dlHandler = require(path.join(ROOT, 'api/document-download.js'));
@@ -933,6 +936,36 @@ async function multiFileFailures() {
   const fd = (await itemRows(pd.card.id)).map(i => i.result.file);
   ok('  demoted after the first register: the trash is refused too, so the card ends partial, listing what is filed',
     cd.body.card.status === 'partial' && /An administrator of Turf/.test(cd.body.card.result.lines.join(' ')) && fd[0].phase === 'registered', [cd.body.card.status, cd.body.card.result]);
+
+  // REGRESSION (file cards review, 2026-12-18): the vault's reason was put
+  // in brackets with its own full stop: "site-east.png could not be filed
+  // (You do not have access to that folder.). The files already filed could
+  // not all be moved to the trash."
+  const pf = await three('alex.r', 'PO-0122');
+  k = 0;
+  handlerHook = (name, req) => {
+    if (name === 'documents' && req.method === 'POST' && req.body && req.body.documentId) {
+      k++;
+      if (k === 2) return { status: 403, body: { error: 'You do not have access to that folder.' } };
+    }
+    if (name === 'documents' && req.method === 'DELETE') return { status: 500, body: { error: 'down' } };
+    return undefined;
+  };
+  const cf = await confirm('alex.r', ownCard(pf));
+  handlerHook = null;
+  const second = pf.card.files[1].filedName;
+  const msgF = cf.body.card && cf.body.card.result ? cf.body.card.result.message : '';
+  ok('a refusal whose trash fails too: the reason reads as its own sentence, every fact kept, no ".)." and no doubled full stop',
+    cf.body.card && cf.body.card.status === 'partial'
+      && msgF === `${second} could not be filed. You do not have access to that folder. The files already filed could not all be moved to the trash.`
+      && !/\.\)|\.\./.test(msgF), [cf.body.card && cf.body.card.status, msgF]);
+  const pr = await three('alex.r', 'PO-0122');
+  failSecond(400);
+  const cr = await confirm('alex.r', ownCard(pr));
+  handlerHook = null;
+  const msgR = cr.body.card && cr.body.card.result ? cr.body.card.result.message : '';
+  ok('  and a plain refusal: "Nothing is filed: … could not be filed. Refused for the test."',
+    cr.body.card && cr.body.card.status === 'refused' && msgR === `Nothing is filed: ${pr.card.files[1].filedName} could not be filed. Refused for the test.`, msgR);
 }
 
 async function takeBacks() {
@@ -1453,6 +1486,130 @@ async function reviewFindings() {
   await q("UPDATE mathis_actions SET status = 'cancelled' WHERE id = $1", [po.card.id]);
 }
 
+// REGRESSION (file cards review, 2026-12-18). Folder upload makes repeated
+// names routine: Jobs 2025/Receipts and Jobs 2026/Receipts. A file card
+// could not use a folder whose name two readable folders share (an error
+// nothing could answer), and two files of one name in them gave choice
+// buttons that read the same.
+async function sameNames() {
+  section('Library folders and files of one name');
+  await quietHour();
+  const folder = async (owner, name, parentId, o = {}) => Number((await q(`INSERT INTO mathis_library_folders
+      (company_code, parent_id, owner_id, owner_name, name, visibility, division, min_level)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+  [CO, parentId || null, IDS[owner], owner, name, o.visibility || 'private', o.division || null, o.minLevel || 'basic']))[0].id);
+  const j25 = await folder('jordan.m', 'Jobs 2025');
+  const j26 = await folder('jordan.m', 'Jobs 2026');
+  const r25 = await folder('jordan.m', 'Receipts', j25);
+  const r26 = await folder('jordan.m', 'Receipts', j26);
+  const hidTop = await folder('sam.t', 'Hidden jobs');
+  const hid = await folder('sam.t', 'Receipts', hidTop);
+  const a25 = await libDoc('jordan.m', { filename: 'receipt-scan.png', folderId: r25 });
+  const a26 = await libDoc('jordan.m', { filename: 'receipt-scan.png', folderId: r26 });
+  await libDoc('sam.t', { filename: 'receipt-scan.png', folderId: hid });
+  const where = { division: 'turf', job: 'Riverside Complex', folder: 'Photos' };
+
+  const th = await newThread('jordan.m');
+  const q1 = await propose('jordan.m', 'propose_file_to_documents', Object.assign({ files: [{ library_folder: 'Receipts' }] }, where),
+    { message: 'file my Receipts folder in turf Riverside Complex Photos', thread: th });
+  const n1 = q1.card && q1.card.needs;
+  const labels = n1 ? n1.choices.map(c => c.label) : [];
+  const values = n1 ? n1.choices.map(c => c.value) : [];
+  ok('two readable folders named "Receipts": a question, one choice per folder, each by its place in the library',
+    q1.card && q1.card.status === 'needs' && labels.join(' | ') === 'Jobs 2025 \u203a Receipts | Jobs 2026 \u203a Receipts'
+      && values.join() === `folder #${r25},folder #${r26}`, q1.error || (q1.card && q1.card.needs));
+  ok('  a folder this login cannot read is neither offered nor named', !values.includes(`folder #${hid}`)
+    && !/Hidden/.test(JSON.stringify(q1.card || q1.error || '')), n1);
+  const q2 = await propose('jordan.m', 'propose_file_to_documents', Object.assign({ files: [{ library_folder: `folder #${r26}` }] }, where),
+    { message: `folder #${r26}`, thread: th });
+  ok('  the button\'s answer ("folder #<id>") makes the card, with the 2026 file only', q2.card && q2.card.status === 'proposed'
+    && q2.card.files.length === 1 && q2.card.files[0].libraryId === a26.id, q2.error || (q2.card && [q2.card.status, q2.card.files]));
+  const q3 = await propose('jordan.m', 'propose_file_to_documents', Object.assign({ files: [{ library_folder: `folder #${r26}` }] }, where),
+    { message: 'file my Receipts folder in turf Riverside Complex Photos' });
+  ok('  a "folder #<id>" the user never sent (the model\'s own) picks nothing', !q3.card && /not a folder the user picked/.test(q3.error || ''), q3.error || q3.card);
+  const q4 = await propose('jordan.m', 'propose_file_to_documents', Object.assign({ files: [{ library_folder: `folder #${hid}` }] }, where),
+    { message: `folder #${hid}` });
+  ok('  one typed for a folder this login cannot read files nothing from it and names nothing',
+    !(q4.card && (q4.card.files || []).length) && !/Hidden|receipt-scan/.test(JSON.stringify(q4.card || q4.error || '')), q4.error || q4.card);
+  const q5 = await propose('jordan.m', 'propose_file_to_documents', Object.assign({ files: [{ library_folder: 'Jobs 2026/Receipts' }] }, where),
+    { message: 'file Jobs 2026/Receipts in turf Riverside Complex Photos' });
+  ok('  a place typed ("Jobs 2026/Receipts") picks that folder', q5.card && q5.card.status === 'proposed'
+    && q5.card.files.length === 1 && q5.card.files[0].libraryId === a26.id, q5.error || (q5.card && [q5.card.status, q5.card.needs]));
+  const q6 = await propose('jordan.m', 'propose_file_to_documents', Object.assign({ files: [{ library_folder: 'Jobs 2025 \u203a Receipts' }] }, where),
+    { message: 'file Jobs 2025 \u203a Receipts in turf Riverside Complex Photos' });
+  ok('  and "Jobs 2025 \u203a Receipts", as the question writes it, the 2025 one', q6.card && q6.card.status === 'proposed'
+    && q6.card.files[0].libraryId === a25.id, q6.error || (q6.card && [q6.card.status, q6.card.needs]));
+
+  await quietHour();
+  const f1 = await propose('jordan.m', 'propose_attach_to_purchase_order', { po: 'PO-0120', files: [{ title: 'receipt-scan.png' }] },
+    { message: 'attach receipt-scan.png from my library to PO-0120' });
+  const fl = f1.card && f1.card.needs ? f1.card.needs.choices.map(c => c.label) : [];
+  ok('two files of one name in two "Receipts" folders: the choices read apart, by the folder\'s full path and the upload time',
+    fl.length === 2 && new Set(fl).size === 2 && fl.some(l => /Jobs 2025 \u203a Receipts/.test(l)) && fl.some(l => /Jobs 2026 \u203a Receipts/.test(l))
+      && fl.every(l => /\d{1,2}\/\d{1,2} \d{1,2}:\d{2} [AP]M/.test(l)) && !fl.some(l => /Hidden/.test(l)), fl);
+  // Same folder, same minute: the size tells them apart.
+  const s1 = await libDoc('jordan.m', { filename: 'twin.png', folderId: r26, bytes: PNG(2000) });
+  const s2 = await libDoc('jordan.m', { filename: 'twin.png', folderId: r26, bytes: PNG(60000) });
+  await q("UPDATE mathis_library_docs SET created_at = '2026-12-17T14:05:00Z' WHERE id = ANY($1::bigint[])", [[s1.id, s2.id]]);
+  const f2 = await propose('jordan.m', 'propose_attach_to_purchase_order', { po: 'PO-0120', files: [{ title: 'twin.png' }] },
+    { message: 'attach twin.png from my library to PO-0120' });
+  const tl = f2.card && f2.card.needs ? f2.card.needs.choices.map(c => c.label) : [];
+  ok('  two in one folder uploaded the same minute: the size as well, so they still read apart',
+    tl.length === 2 && new Set(tl).size === 2 && tl.every(l => /12\/17 9:05 AM/.test(l) && /\d+ KB$/.test(l)), tl);
+  // More files of one name than the buttons show.
+  for (let i = 0; i < 7; i++) await libDoc('jordan.m', { filename: 'many.png', bytes: PNG(100 + i) });
+  const f3 = await propose('jordan.m', 'propose_attach_to_purchase_order', { po: 'PO-0120', files: [{ title: 'many.png' }] },
+    { message: 'attach many.png from my library to PO-0120' });
+  const n3 = f3.card && f3.card.needs;
+  ok('  seven of one name: five buttons, and the question says seven match and the five newest are shown',
+    n3 && n3.choices.length === 5 && /7 files match; the 5 newest are shown/.test(n3.question), n3 || f3.error);
+
+  // REGRESSION (file cards follow-ups F1/F2, 2026-12-18): two folders of
+  // one name side by side. Folder upload makes a second "Fuel slips" beside
+  // one shared more narrowly (folder-upload.js: "Made a second … because
+  // the one there is shared more narrowly"), and nothing forbids two
+  // siblings of one name. Both buttons read "Jobs 2027 › Fuel slips", the
+  // same question came back when the user typed that place, and the model,
+  // shown only the labels, could not tell them apart either; two files of
+  // one name, one in each, read apart only by "#id".
+  await quietHour();
+  const j27 = await folder('alex.r', 'Jobs 2027', null, { visibility: 'company', minLevel: 'basic' });
+  const mine1 = await folder('jordan.m', 'Fuel slips', j27);
+  const shared1 = await folder('sam.t', 'Fuel slips', j27, { visibility: 'company', minLevel: 'basic' });
+  const shared2 = await folder('casey.p', 'Fuel slips', j27, { visibility: 'company', minLevel: 'basic' });
+  const mine2 = await folder('jordan.m', 'Fuel slips', j27);
+  const fsWhere = { division: 'turf', job: 'Riverside Complex', folder: 'Photos' };
+  const tw1 = await propose('jordan.m', 'propose_file_to_documents', Object.assign({ files: [{ library_folder: 'Fuel slips' }] }, fsWhere),
+    { message: 'file my Fuel slips folder in turf Riverside Complex Photos' });
+  const tc = tw1.card && tw1.card.needs ? tw1.card.needs.choices : [];
+  const tl2 = tc.map(c => c.label);
+  const labelOf = id => (tc.find(c => c.value === `folder #${id}`) || {}).label || '';
+  ok('four sibling folders named "Fuel slips": one choice each, and no two labels the same',
+    tc.length === 4 && new Set(tl2).size === tl2.length, tl2);
+  ok('  told apart first by who can read each: "Only you" for the user\'s own, "Everyone in the company" for the shared',
+    /^Jobs 2027 \u203a Fuel slips \u00b7 Only you\b/.test(labelOf(mine1)) && /^Jobs 2027 \u203a Fuel slips \u00b7 Everyone in the company/.test(labelOf(shared1)), tl2);
+  ok('  then by who made it, where the reading is the same', /made by sam\.t$/.test(labelOf(shared1)) && /made by casey\.p$/.test(labelOf(shared2)), tl2);
+  ok('  and by "folder #<id>" only where even that ties (two of the user\'s own)',
+    labelOf(mine1).endsWith(`folder #${mine1}`) && labelOf(mine2).endsWith(`folder #${mine2}`) && !/folder #/.test(labelOf(shared1) + labelOf(shared2)), tl2);
+  const mv = tw1.card ? preview.modelView(tw1.card) : String(tw1.error || '');
+  const mvChoices = (/Choices: (.*)/.exec(mv) || [])[1] || '';
+  ok('  the model, shown only the labels, sees four different ones', new Set(mvChoices.split(' | ')).size === 4, mv);
+  const tw2 = await propose('jordan.m', 'propose_file_to_documents', Object.assign({ files: [{ library_folder: 'Jobs 2027 \u203a Fuel slips' }] }, fsWhere),
+    { message: 'file Jobs 2027 \u203a Fuel slips in turf Riverside Complex Photos' });
+  const tl3 = tw2.card && tw2.card.needs ? tw2.card.needs.choices.map(c => c.label) : [];
+  ok('  the place typed names all four again: its buttons read apart too', tl3.length === 4 && new Set(tl3).size === 4, tl3);
+  const sw1 = await libDoc('jordan.m', { filename: 'slip.png', folderId: mine1, bytes: PNG(5000) });
+  const sw2 = await libDoc('jordan.m', { filename: 'slip.png', folderId: shared1, bytes: PNG(5000) });
+  await q("UPDATE mathis_library_docs SET created_at = '2026-12-17T15:10:00Z' WHERE id = ANY($1::bigint[])", [[sw1.id, sw2.id]]);
+  const sf = await propose('jordan.m', 'propose_attach_to_purchase_order', { po: 'PO-0120', files: [{ title: 'slip.png' }] },
+    { message: 'attach slip.png from my library to PO-0120' });
+  const sc = sf.card && sf.card.needs ? sf.card.needs.choices : [];
+  const slOf = id => (sc.find(c => c.value === `file #${id}`) || {}).label || '';
+  ok('two files of one name and size, one in each twin folder, added the same minute: told apart by the folder, not by "#id"',
+    sc.length === 2 && new Set(sc.map(c => c.label)).size === 2 && /folder: Only you/.test(slOf(sw1.id)) && /folder: Everyone in the company/.test(slOf(sw2.id))
+      && !sc.some(c => /#\d+$/.test(c.label)), sc.map(c => c.label));
+}
+
 async function chatTurn() {
   section('The chat turn');
   await quietHour();
@@ -1507,6 +1664,7 @@ async function chatTurn() {
     await sweepFiles();
     await moreChecks();
     await reviewFindings();
+    await sameNames();
     await chatTurn();
   } catch (err) {
     failed++;

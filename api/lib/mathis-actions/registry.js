@@ -297,7 +297,7 @@ const FILE_REF = {
     attached:       N('A file attached to THIS message, by its position: 1, 2 or 3.'),
     library_id:     N('A library document id, only one shown to you on this turn: an attached file, a library search or read result, or a choice the user picked.'),
     title:          S(200, 'A library document by its title or file name, exactly as the user typed it.'),
-    library_folder: S(120, 'Every file in one of the user\'s library folders, by the folder\'s name as the user typed it.'),
+    library_folder: S(120, 'Every file in one of the user\'s library folders, by the folder\'s name or its place ("Jobs 2026 \u203a Receipts") as the user typed it, or "folder #<id>" exactly as the user sent it back from a question.'),
     earlier:        S(200, 'A file the user attached to an earlier message of this conversation, by its title or what it is (for example "receipt"), as the user said it.'),
   },
 };

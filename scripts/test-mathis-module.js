@@ -989,9 +989,10 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // cached under its old URL and claims nothing. m11 (2026-12-18): the
   // change cards' greys in the slate family, never violet. m12: uploading a
   // folder (folderScan, uploadFolder, listFolder, unfinished, reread). m13:
-  // file cards (Mathis files what it is given).
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards and the scope row in it, by its own URL (v=m13)',
-    /<script src="mathis\.js\?v=m13" defer><\/script>/.test(pageHtml)
+  // file cards (Mathis files what it is given). m14: a "file only" chip
+  // follows its document (Read again, a reload of the drawer).
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards and the scope row in it, by its own URL (v=m14)',
+    /<script src="mathis\.js\?v=m14" defer><\/script>/.test(pageHtml)
       && !/mathis\.js\?v=m[0-9]"/.test(pageHtml)
       && /renders: rendersNow\(\)/.test(widget) && /function confirmCard/.test(widget)
       && /library: \{/.test(widget) && /setFocus: function/.test(widget)
@@ -2003,6 +2004,42 @@ if (!JSDOM) {
           && said && !said.classList.contains('err')
           && said.textContent === 'No text was found in this file. Mathis can file it onto an order or into Documents, but cannot read it.',
         [chip && chip.textContent, said && said.textContent]);
+
+      // REGRESSION (m14): "file only" was set once, when the chip was added.
+      // The drawer's Read again that made the scan readable (and the reload
+      // of the library after it) left the chip saying Mathis could not read
+      // it, until the page was reloaded.
+      const M = p.win.Mathis;
+      const scanId = M.library.attached()[0];
+      const fo = () => Boolean(p.doc.querySelector('#mathis-attach .mathis-chip .mathis-chip-fo'));
+      let readNow = { status: 'ready' };
+      st = mkLib({ hook: (url, method, body, reply, qs) => {
+        const doc = Object.assign({ id: scanId, title: 'Spec.pdf', kind: 'pdf', sizeBytes: 9, downloadable: true }, readNow);
+        if (method === 'POST' && body && body.action === 'reread') return reply(200, { document: doc });
+        if (method === 'GET' && !qs.get('id') && !qs.get('probe')) return reply(200, { documents: [doc], targets: [], limits: {} });
+        if (method === 'GET' && qs.get('id')) return reply(200, { document: doc });
+        return null;
+      } });
+      readNow = { status: 'processing', downloadable: false };
+      await M.library.reread(scanId);
+      await settle();
+      assert('  a Read again still reading leaves the chip as it was ("file only")', fo() && M.library.attached().join() === String(scanId));
+      readNow = { status: 'ready' };
+      await M.library.reread(scanId);
+      await settle();
+      assert('  Read again that makes it readable takes "file only" off its chip, with no reload',
+        !fo() && p.doc.querySelector('#mathis-attach .mathis-chip') && M.library.attached().join() === String(scanId),
+        p.doc.querySelector('#mathis-attach') && p.doc.querySelector('#mathis-attach').textContent);
+      assert('  and the line that said it could not be read goes with it', !p.doc.querySelector('#mathis-attach .mathis-up'),
+        (p.doc.querySelector('#mathis-attach .mathis-up') || {}).textContent);
+      readNow = { status: 'no_text' };
+      await M.library.list();
+      await settle();
+      assert('  and a reload of the library that has it unreadable again puts "file only" back', fo());
+      readNow = { status: 'ready' };
+      await M.library.get(scanId);
+      await settle();
+      assert('  as does a read of it by id, the other way', !fo());
     });
 
     // REGRESSION (lane L, L-3). The paperclip is offered only once the library

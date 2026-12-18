@@ -55,6 +55,8 @@ const { afterNewCard } = require('./propose');
 // ── Limits (D7) and the time budget (3.5) ──────────────────────────────────
 
 const MAX_FILES = 10;
+// library.findSources answers at most this many files of one name.
+const LIBRARY_FIND_MAX = 20;
 const MAX_CARD_BYTES = 40 * 1024 * 1024;
 // The confirm function runs at most 60 s (vercel.json). The runner keeps its
 // work inside RUN_MS of its own start.
@@ -140,6 +142,15 @@ function attachedIds(b) {
   const now = (b.ctx.attachments || []).map(a => Number(a && a.id)).filter(n => Number.isSafeInteger(n) && n > 0);
   if (now.length) return now;
   return (Array.isArray(b.ctx.carriedAttached) ? b.ctx.carriedAttached : []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0);
+}
+
+// "folder #12", as a folder question's button sends it.
+const FOLDER_PICK = /^\s*folder\s*#\s*(\d{1,15})\s*$/i;
+
+/** Did the user's own words carry "folder #<id>" (typed, or a folder question's button)? */
+function folderIdTyped(b, id) {
+  const re = new RegExp(`(^|[^a-z0-9])folder\\s*#\\s*0*${Number(id)}(?![0-9])`, 'i');
+  return b.typed.some(t => re.test(txt(t)));
 }
 
 function seenIds(b) {
@@ -247,11 +258,94 @@ async function earlierIds(b) {
   return out.slice(0, 20);
 }
 
+// The office's clock (America/New_York), as the library counts its days.
+const WHEN = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+/** When a library file was uploaded, to the minute: "12/17 9:05 AM". */
+function uploadedText(iso) {
+  const t = Date.parse(txt(iso));
+  if (!Number.isFinite(t)) return '';
+  const p = {};
+  for (const x of WHEN.formatToParts(new Date(t))) p[x.type] = x.value;
+  return `${p.month}/${p.day} ${p.hour}:${p.minute} ${p.dayPeriod || ''}`.trim();
+}
+
+function sizeText(n) {
+  const b = Number(n) || 0;
+  return b >= 1048576 ? `${mb(b)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
+}
+
+/** Where a library file sits, from the top: "Jobs 2026 › Receipts". */
+function placeOf(src) {
+  if (Array.isArray(src.folderPath) && src.folderPath.length) return src.folderPath.join(' \u203a ');
+  return src.folderName || 'top of the library';
+}
+
 function choiceOf(src) {
   const m = src.meta;
-  const when = m.createdAt ? R.shortDate(m.createdAt.slice(0, 10)) : '';
-  const bits = [m.title || m.filename, src.folderName || 'top of the library', m.ownerName ? `added by ${m.ownerName}` : '', when];
+  const bits = [m.title || m.filename, placeOf(src), m.ownerName ? `added by ${m.ownerName}` : '', uploadedText(m.createdAt)];
   return { label: bits.filter(Boolean).join(' \u00b7 '), value: `file #${m.id}` };
+}
+
+/**
+ * Choices whose labels tie get the next thing that tells them apart, one
+ * step at a time: a step is added to a group of equal labels only where it
+ * differs within that group (words that read the same on both would tell
+ * nothing). The last step (an id) is added to whatever still ties.
+ */
+function breakTies(out, steps) {
+  steps.forEach((step, k) => {
+    const groups = new Map();
+    out.forEach((c, i) => { if (!groups.has(c.label)) groups.set(c.label, []); groups.get(c.label).push(i); });
+    for (const g of groups.values()) {
+      if (g.length < 2) continue;
+      const bits = g.map(i => txt(step(i)).trim());
+      if (k < steps.length - 1 && new Set(bits).size < 2) continue;
+      g.forEach((i, j) => { if (bits[j]) out[i].label += ` \u00b7 ${bits[j]}`; });
+    }
+  });
+  return out;
+}
+
+/** "made by you", "made by sam.t"; '' when the owner is not on record. */
+const madeBy = who => (who ? `made by ${who}` : '');
+
+/**
+ * One choice per file, each label its own: the name, the folder's full
+ * path, who added it and when (to the minute); where that still ties, who
+ * can read its folder and who made the folder (two folders of one place),
+ * then the size, and the id where even the size does.
+ */
+function fileChoices(pool) {
+  return breakTies(pool.map(choiceOf), [
+    i => (pool[i].folderAccess ? `folder: ${pool[i].folderAccess}` : ''),
+    i => (pool[i].folderOwner ? `folder ${madeBy(pool[i].folderOwner)}` : ''),
+    i => sizeText(pool[i].meta.sizeBytes),
+    i => `#${pool[i].meta.id}`,
+  ]);
+}
+
+/**
+ * One choice per folder, each label its own: its place from the top; where
+ * two share a place (folder upload makes a second "Receipts" beside one
+ * shared more narrowly), who can read each, then who made it, then
+ * "folder #<id>", which the user may type back.
+ */
+function folderChoices(pool) {
+  return breakTies(pool.map(x => ({ label: x.path.join(' \u203a '), value: `folder #${x.id}` })), [
+    i => pool[i].access,
+    i => madeBy(pool[i].owner),
+    i => `folder #${pool[i].id}`,
+  ]);
+}
+
+/** "Which …?" over a pool of files, saying so when more matched than the choices show. */
+function whichFile(question, found, total) {
+  const pool = found.slice(0, R.MAX_CHOICES);
+  const more = total > pool.length
+    ? ` ${total >= LIBRARY_FIND_MAX ? `At least ${LIBRARY_FIND_MAX}` : total} files match; the ${pool.length} newest are shown. For another, attach it from your library and ask again.`
+    : '';
+  return Object.assign(preview.needs('file', question + more, fileChoices(pool)), { seen: pool.map(s => s.meta.id) });
 }
 
 /**
@@ -309,19 +403,35 @@ async function resolveFiles(b, refs) {
       if (!b.inTyped(r.title)) return { error: `"${txt(r.title).slice(0, 60)}" is not how the user named the file. Use the name they typed, or ask them.` };
       const found = await library.findSources(b.sql, b.authz, r.title);
       if (!found.length) { notIncluded.push({ name: txt(r.title).slice(0, 120), reason: 'No file of that name is in the library you can read.' }); continue; }
-      if (found.length > 1) {
-        const pool = found.slice(0, R.MAX_CHOICES);
-        return Object.assign(preview.needs('file', `Which "${txt(r.title).slice(0, 60)}"? More than one file has that name.`, pool.map(choiceOf)),
-          { seen: pool.map(s => s.meta.id) });
-      }
+      if (found.length > 1) return whichFile(`Which "${txt(r.title).slice(0, 60)}"? More than one file has that name.`, found, found.length);
       add(found[0], found[0].meta.id);
       continue;
     }
     if (k === 'library_folder') {
-      if (!b.inTyped(r.library_folder)) return { error: `"${txt(r.library_folder).slice(0, 60)}" is not how the user named the folder. Use the name they typed, or ask them.` };
-      const f = await library.folderSources(b.sql, b.authz, r.library_folder, { max: MAX_FILES });
-      if (!f.folders.length) { notIncluded.push({ name: txt(r.library_folder).slice(0, 120), reason: 'No library folder of that name is one you can read.' }); continue; }
-      if (f.folders.length > 1) return { error: 'More than one of the library folders you can read has that name. Ask the user which one (its place in the library).' };
+      const named = txt(r.library_folder);
+      const pick = FOLDER_PICK.exec(named);
+      let f;
+      if (pick) {
+        // A folder a question offered, sent back as "folder #<id>": only an
+        // id the user's own words carry (the button sends it as typed),
+        // under the same read rule as a name.
+        const id = Number(pick[1]);
+        if (!folderIdTyped(b, id)) return { error: `"${named.slice(0, 60)}" is not a folder the user picked. Ask them which folder.` };
+        f = await library.folderSources(b.sql, b.authz, '', { max: MAX_FILES, folderId: id });
+        if (!f.folders.length) { notIncluded.push({ name: '', reason: 'That library folder is not one you can read.' }); continue; }
+      } else {
+        if (!b.inTyped(named)) return { error: `"${named.slice(0, 60)}" is not how the user named the folder. Use the name they typed, or ask them.` };
+        f = await library.folderSources(b.sql, b.authz, named, { max: MAX_FILES });
+        if (!f.folders.length) { notIncluded.push({ name: named.slice(0, 120), reason: 'No library folder of that name is one you can read.' }); continue; }
+      }
+      if (f.folders.length > 1) {
+        // Folder upload makes repeated names routine (Jobs 2025/Receipts,
+        // Jobs 2026/Receipts): ask which, each by its place in the library.
+        const pool = f.folders.slice(0, R.MAX_CHOICES);
+        const more = f.folders.length > pool.length ? ` ${f.folders.length} match; ${pool.length} are shown. Or type its place, as in "${pool[0].path.join(' \u203a ')}".` : '';
+        return preview.needs('folder', `Which "${named.slice(0, 60)}" folder in your library? More than one you can read has that name.${more}`,
+          folderChoices(pool));
+      }
       if (!f.sources.length) { notIncluded.push({ name: f.folders[0].name, reason: 'That library folder has no finished files.' }); continue; }
       if (f.sources.length > MAX_FILES) notes.push(SAYS.cardLimit);
       for (const src of f.sources.slice(0, MAX_FILES)) add(src, src.meta.id);
@@ -344,10 +454,7 @@ async function resolveFiles(b, refs) {
         })
         : (pool.length === 1 ? pool : []);
       if (!hits.length) { notIncluded.push({ name: txt(r.earlier).slice(0, 120), reason: 'No file sent earlier in this conversation matches that.' }); continue; }
-      if (hits.length > 1) {
-        const p2 = hits.slice(0, R.MAX_CHOICES);
-        return Object.assign(preview.needs('file', 'Which of the files you sent earlier?', p2.map(choiceOf)), { seen: p2.map(s => s.meta.id) });
-      }
+      if (hits.length > 1) return whichFile('Which of the files you sent earlier?', hits, hits.length);
       add(hits[0], hits[0].meta.id);
       continue;
     }
@@ -1253,8 +1360,22 @@ function interruptedCard(row, states, message) {
   return card;
 }
 
+/** Text as a sentence that ends once: trimmed, one full stop unless it ends in its own . ! or ?. */
+function endSentence(v) {
+  const t = txt(v).replace(/\s+/g, ' ').trim();
+  return !t || /[.!?]$/.test(t) ? t : `${t}.`;
+}
+
+/** A reason from elsewhere (the vault's words) as its own sentence, after another. */
+function reasonSentence(v) {
+  const t = endSentence(v);
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
+}
+
+// Its message always ends one sentence, so "${e.message} The files …" reads
+// cleanly whatever the reason was.
 class Stop extends Error {
-  constructor(kind, message, detail) { super(message); this.kind = kind; this.detail = detail || null; }
+  constructor(kind, message, detail) { super(endSentence(message)); this.kind = kind; this.detail = detail || null; }
 }
 
 /**
@@ -1486,7 +1607,8 @@ async function run(sql, authz, authorization, row, items, opts) {
       if (r.status >= 500) {
         throw new Stop('interrupted', filedSoFar(registered().length, states.length), { stage: 'register', status: r.status });
       }
-      throw new Stop('permanent', `${s.req.file.filedName} could not be filed (${err || `status ${r.status}`}).`, { stage: 'register', status: r.status, error: err, seq: s.it.seq });
+      throw new Stop('permanent', err ? `${s.req.file.filedName} could not be filed. ${reasonSentence(err)}` : `${s.req.file.filedName} could not be filed (status ${r.status}).`,
+        { stage: 'register', status: r.status, error: err, seq: s.it.seq });
     }
   } catch (e) {
     if (!(e instanceof Stop)) {

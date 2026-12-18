@@ -589,8 +589,9 @@ async function main(chromium) {
       await p.evaluate(() => ['uploadPlanSet', 'planSheets', 'planMerge'].every(k => typeof window.Mathis.library[k] === 'function')));
     // m9 (2026-12-17, reading a set's sheets as pictures), m10 (change
     // cards, the same day), m11 (2026-12-18, the cards' slate greys) m12
-    // (folder upload) and m13 (file cards) keep m8's plan sets.
-    ok('the page loads widget m13, which keeps m8\'s plan sets', /<script src="mathis\.js\?v=m13" defer><\/script>/.test(String(srcOr('mathis.html'))));
+    // (folder upload), m13 (file cards) and m14 (a "file only" chip follows
+    // its document) keep m8's plan sets.
+    ok('the page loads widget m14, which keeps m8\'s plan sets', /<script src="mathis\.js\?v=m14" defer><\/script>/.test(String(srcOr('mathis.html'))));
     ok('plan-upload.js and pdf-lib are not fetched with the page', !S.served['/plan-upload.js'] && !S.served['/vendor/pdf-lib.min.js'],
       JSON.stringify(S.served));
     ok('and neither is defined', await p.evaluate(() => typeof window.MathisPlanUpload === 'undefined' && typeof window.PDFLib === 'undefined'));

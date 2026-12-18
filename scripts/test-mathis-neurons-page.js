@@ -476,14 +476,16 @@ async function main(chromium) {
     // n3 (the white page's line art) since 2026-12-16: a browser holding the
     // dark n2 map must fetch the new one; n4 (its small grey words at AA);
     // n5 (the core drawn as a brain) since 2026-12-17; n6 (green ink, slate
-    // greys, the column's white band) since 2026-12-18.
-    const map = html.indexOf('<script src="mathis-neurons.js?v=n6" async id="mathis-neurons"></script>');
+    // greys, the column's white band) since 2026-12-18; n7 (a resized window
+    // shows one picture, for its new size).
+    const map = html.indexOf('<script src="mathis-neurons.js?v=n7" async id="mathis-neurons"></script>');
     // m6 (library folders), m7 (a folder's clear-out) since 2026-12-16, m8
     // (plan sets), m9 (reading a set's sheets as pictures), m10 (change
     // cards) since 2026-12-17, m11 (the cards' slate greys) since
-    // 2026-12-18, m12 (folder upload), m13 (file cards): the pin follows the widget's version.
-    const widget = html.indexOf('<script src="mathis.js?v=m13" defer></script>');
-    ok('the map is loaded by its own versioned URL (n6), async, never ahead of the deferred widget (m13)',
+    // 2026-12-18, m12 (folder upload), m13 (file cards), m14 (a "file only"
+    // chip follows its document): the pin follows the widget's version.
+    const widget = html.indexOf('<script src="mathis.js?v=m14" defer></script>');
+    ok('the map is loaded by its own versioned URL (n7), async, never ahead of the deferred widget (m14)',
       map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
     ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',
       /body\.has-map \.bar, body\.has-map #mathis-module \{ position: relative; z-index: 1; \}/.test(html)
@@ -1029,6 +1031,87 @@ async function main(chromium) {
     ok('after eight resizes and two questions, the only picture in the page is the one shown', r.inPage === 1 && r.shown === 1, JSON.stringify(r));
     ok('no page errors', p.errors.length === 0, p.errors.join(' | '));
     await close(p);
+  });
+
+  await section('a window resized mid-conversation shows one picture, for the new size', async () => {
+    // REGRESSION (n7, the file cards' preview pictures f8/f9, 2026-12-18):
+    // the page's ResizeObserver fired before the window's own pass had
+    // measured the new size, so a scene was drawn for the OLD window and
+    // faded in over the old picture: for about 0.7 s both were shown, the
+    // names already where the new one put them. With the prompt focused
+    // (as it is after every question) the height-only change was taken for
+    // an on-screen keyboard and that scene was kept: a desk window made
+    // taller showed a picture cut off at the old height, names under it on
+    // neurons that were never drawn.
+    const shown = p => p.evaluate(() => {
+      const S = map._debug.state;
+      const cv = [...document.querySelectorAll('canvas.mn-base')].filter(c => c.isConnected && c.width > 0 && getComputedStyle(c).opacity !== '0');
+      const pic = S.base && S.base.cv;
+      const H = pic ? parseFloat(pic.style.height) - 8 : 0, W = pic ? parseFloat(pic.style.width) - 8 : 0;
+      const off = S.nodes.filter(n => n.el && !n.el.hidden && n.kind !== 'core' && !(n.y <= H && n.x <= W)).map(n => n.id);
+      return { visible: cv.length, w: W, h: H, win: [innerWidth, innerHeight], off };
+    });
+    // REGRESSION (file cards follow-ups, 2026-12-18): two of the fix's three
+    // parts had no check that failed without them.
+    //  - A picture that no longer covers the window is drawn again even
+    //    while the prompt has the focus. In the first three cases the
+    //    page's ResizeObserver gets there first and redraws whatever
+    //    resize() keeps, but it waits while someone is typing (2.5 s after
+    //    the last key). Then the window's own pass, resize(), alone
+    //    decides, and without that test it kept the old picture, cut off at
+    //    the old height, until the typing stopped, then faded the new one
+    //    in over it.
+    //  - With no fade, the old picture leaves in the very step the new one
+    //    arrives. On a 0 ms timer both were in the page between two steps,
+    //    where a frame can show them; sampling from outside misses a gap
+    //    that short, so a MutationObserver in the page counts the pictures
+    //    after every change to the page.
+    for (const [what, from, to, o] of [
+      ['made taller, the prompt focused', { width: 1440, height: 700 }, { width: 1440, height: 1400 }, { focused: true }],
+      ['made taller, the focus elsewhere', { width: 1440, height: 700 }, { width: 1440, height: 1400 }, { focused: false }],
+      ['made wider and shorter, the prompt focused', { width: 1280, height: 1000 }, { width: 1600, height: 800 }, { focused: true }],
+      ['made taller while typing in the prompt', { width: 1440, height: 700 }, { width: 1440, height: 1400 }, { focused: true, typing: true }],
+    ]) {
+      const p = await open({ viewport: from, settle: 900 });
+      await ask(p, 'Before resizing');
+      // Past the typing hold (2.5 s), as for anyone reading the answer.
+      await p.waitForTimeout(3000);
+      if (o.focused) await p.focus('#mathis-input'); else await p.evaluate(() => document.activeElement && document.activeElement.blur());
+      // A letter typed: the typing hold (2.5 s) starts now.
+      if (o.typing) { await p.keyboard.type('a'); await p.waitForTimeout(50); }
+      await p.evaluate(() => {
+        const count = () => [...document.querySelectorAll('canvas.mn-base')]
+          .filter(c => c.isConnected && c.width > 0 && c.style.opacity !== '0').length;
+        window.__pics = { max: count(), at: [] };
+        window.__picsMO = new MutationObserver(() => {
+          const n = count();
+          if (n > window.__pics.max) window.__pics.at.push(Math.round(performance.now()));
+          window.__pics.max = Math.max(window.__pics.max, n);
+        });
+        window.__picsMO.observe(document.documentElement, { childList: true, subtree: true });
+      });
+      const t0 = Date.now();
+      await p.setViewportSize(to);
+      let two = null, mid = null;
+      while (Date.now() - t0 < 1400) {
+        const s = await shown(p);
+        if (s.visible > 1 && two == null) two = Date.now() - t0;
+        // Within the typing hold, and well past the window's own pass (150 ms).
+        if (mid == null && Date.now() - t0 >= 1000) mid = s;
+        await p.waitForTimeout(20);
+      }
+      await p.waitForTimeout(1500);
+      const end = await shown(p);
+      const pics = await p.evaluate(() => { window.__picsMO.disconnect(); return window.__pics; });
+      ok(`${what}: never two pictures at once`, two == null, two == null ? '' : `two shown ${two} ms after the resize`);
+      ok('  not even between two steps: after every change to the page, one picture in it', pics.max <= 1, JSON.stringify(pics));
+      ok(`  a second after the resize, the picture is drawn for the new window (${to.width}×${to.height})`,
+        mid && mid.visible === 1 && mid.w === to.width && mid.h === to.height, JSON.stringify(mid));
+      ok(`  then one picture, drawn for the new window (${to.width}×${to.height})`, end.visible === 1 && end.w === to.width && end.h === to.height, JSON.stringify(end));
+      ok('  and every name on the map is on a neuron in it', end.off.length === 0, JSON.stringify(end.off));
+      ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
+      await close(p);
+    }
   });
 
   await section('the keyboard in the sheet (900×700, a compact map)', async () => {

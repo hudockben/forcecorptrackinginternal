@@ -2396,7 +2396,7 @@
       if (!scene) {
         var cv = el('canvas', 'mn-base');
         renderBase(P, cv);
-        scene = { key: P.key, cv: cv, mode: P.mode, geo: P.geo, plan: P };
+        scene = { key: P.key, cv: cv, mode: P.mode, geo: P.geo, plan: P, h: S.h };
         // At most one scene per mode is kept: the other mode's is what makes
         // the first question of a conversation free.
         Object.keys(S.scenes).forEach(function (k) {
@@ -2439,14 +2439,22 @@
       // pictures came within the fade (a window being resized does that), and
       // each of those canvases stayed in the page with all its pixels.
       if (gone && gone !== cv) {
-        var t = setTimeout(function () {
-          S.fading = S.fading.filter(function (x) { return x !== t; });
+        var drop = function () {
           if (S.base && gone === S.base.cv) return;          // shown again since
           if (gone.parentNode) gone.parentNode.removeChild(gone);
           // Free a scene no longer cached.
           if (!Object.keys(S.scenes).some(function (k) { return S.scenes[k].cv === gone; })) gone.width = 0;
-        }, fade ? 680 : 0);
-        S.fading.push(t);
+        };
+        // With no fade, at once: a timer, even of 0, let a frame show the
+        // old picture under the new one.
+        if (!fade) drop();
+        else {
+          var t = setTimeout(function () {
+            S.fading = S.fading.filter(function (x) { return x !== t; });
+            drop();
+          }, 680);
+          S.fading.push(t);
+        }
       }
     }
     /* In idle time, render the other mode's scene so a mode change (the first
@@ -2468,7 +2476,7 @@
           var cv = el('canvas', 'mn-base');
           renderBase(P, cv);
           Object.keys(S.scenes).forEach(function (k) { var s = S.scenes[k]; if (s.mode === other && s !== S.base) { s.cv.width = 0; delete S.scenes[k]; } });
-          S.scenes[P.key] = { key: P.key, cv: cv, mode: other, geo: P.geo, plan: P };
+          S.scenes[P.key] = { key: P.key, cv: cv, mode: other, geo: P.geo, plan: P, h: S.h };
         }, { timeout: 6000 });
       }, 900);
     }
@@ -2484,9 +2492,13 @@
       fx.style.width = w + 'px'; fx.style.height = h + 'px';
       if (same) return;
       // The on-screen keyboard opening or closing while typing changes the
-      // height only: the picture stays, the buttons follow.
+      // height only: the picture stays, the buttons follow. Only while the
+      // picture still covers the window, though: one made taller than its
+      // picture (a desk window with the prompt focused, no keyboard at all)
+      // is drawn again.
       var typing = doc.activeElement && /TEXTAREA|INPUT/.test(doc.activeElement.tagName);
-      if (onlyH && typing && S.plan) { renderVeil(S.plan); return; }
+      var covers = S.base && S.base.h >= h;
+      if (onlyH && typing && S.plan && covers) { renderVeil(S.plan); return; }
       S.scenes = {};
       schedule(false);
     }
@@ -2887,8 +2899,25 @@
       // a new scene is the one thing that would cost a frame mid-word (a
       // phone's prompt wraps early, beside the paperclip).
       if (typing()) { clearTimeout(roT); roT = setTimeout(relayoutIfMoved, Math.max(60, TYPING_MS - (performance.now() - S.typingAt) + 60)); return; }
+      // A window resize moves what the layout avoids too, and this observer
+      // fires before the window's own pass (onResize, 150 ms) has measured
+      // the new size. That pass goes first, here: planned against the old
+      // size, the scene was drawn for the old window and faded in over the
+      // old picture (both shown for 0.7 s, names already moved), and with
+      // the prompt focused it was kept, so a window made taller showed a
+      // picture cut off at the old height, names on neurons not drawn.
+      var resized = window.innerWidth !== S.w || window.innerHeight !== S.h;
+      if (resized) {
+        clearTimeout(resizeT);
+        resize();
+        // A new picture for the new window is on its way, laid out from
+        // the page as it is now.
+        if (want) return;
+      }
       var P = plan(S.mode, false); P.key = sceneKey(P);
-      if (!samePicture(P, S.plan)) schedule(true); else if (S.plan) { S.plan.R = P.R; renderVeil(S.plan); }
+      // After a window resize the new picture replaces the old at once, as
+      // resize's own does: no fade with the old one still under it.
+      if (!samePicture(P, S.plan)) schedule(!resized); else if (S.plan) { S.plan.R = P.R; renderVeil(S.plan); }
     }
     if (window.ResizeObserver) {
       ro = new ResizeObserver(function () {
