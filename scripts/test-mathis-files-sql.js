@@ -189,6 +189,9 @@ const ok = (l, c, d) => {
 const q = (t, v = []) => pool.query(t, v).then(r => r.rows);
 const section = t => console.log('\n' + t);
 const flat = o => JSON.stringify(o);
+// The card as text, without its ids and times: a random id or a timestamp can hold any digits, so a money
+// check on the price (180) would fail by chance. \b also keeps 180 inside a longer number from counting.
+const moneyText = o => JSON.stringify(o, (k, v) => (/^id$|_id$|Id$|_at$|At$|^at$|hash|token/i.test(k) ? undefined : v));
 const pool_sql = makeSql(pool);
 
 const CO = 'MATHFILE';
@@ -432,7 +435,7 @@ async function basics() {
   ok('a level 2 gets a po.delivery.attach card', p2.card && p2.card.kind === 'po.delivery.attach', p2.error || p2.card);
   if (p2.card) {
     ok('  its delivery row is date, quantity and ticket, never money', p2.card.blocks[0].rows.some(r => r.key === 'delivery' && /12\/9/.test(r.after)
-      && /15 tons/.test(r.after) && /T-5530/.test(r.after)) && !/\$|unit_cost|180/.test(flat(p2.card)), p2.card.blocks);
+      && /15 tons/.test(r.after) && /T-5530/.test(r.after)) && !/\$|unit_cost|\b180\b/.test(moneyText(p2.card)), p2.card.blocks);
     const c2 = await confirm('jordan.m', ownCard(p2));
     ok('  confirmed: done', c2.statusCode === 200 && c2.body.card.status === 'done', c2.body);
     const all = await docsOf('turf');
