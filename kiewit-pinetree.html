@@ -2790,7 +2790,7 @@
   <script src="custom-reports.js?v=2" defer></script>
   <script src="custom-reports-ai.js?v=2" defer></script>
   <script src="mathis.js" defer></script>
-  <script src="equipment-cost.js" defer></script>
+  <script src="equipment-cost.js?v=2" defer></script>
 </head>
 <body>
 
@@ -13992,6 +13992,9 @@ function _poDocsFiled(d) {
     FCTDocuments.refreshIfShowing(DOCS_DIVISION, Array.isArray(d.projectIds) ? d.projectIds : null);
   }
 }
+// A panel on this page is offered changes to the Documents (a file's orders,
+// its delete, a new folder) because this listener reads them again.
+window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['doc']);
 try {
   if (typeof BroadcastChannel === 'function') {
     new BroadcastChannel('fct-records').addEventListener('message', ev => _poDocsFiled(ev && ev.data));
@@ -28986,10 +28989,19 @@ const _bootReady = (async () => {
   // to leave, and while the tab is hidden for it to be shown. Another
   // division's message, or a kind this page does not show, is ignored.
   //
+  // A deadline ('deadline') reads the Home tab's deadlines again if Home is
+  // showing (it reads them each time it opens), and the Schedule's (a job
+  // with no end date takes its deadline from them) if the Schedule is
+  // showing, else when it is next opened. The company's hours a work
+  // day ('equipment-hours', division 'company') drops the equipment figures
+  // read so far, and the Equipment Utilization panel reads them again when it
+  // is showing, else when it is next opened (equipment-cost.js invalidate).
+  //
   // What this page reads again on such a message: a panel on it is offered
   // changes of these kinds only. Procurement and supplier contacts are on the
   // Turf page alone.
-  const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : []);
+  const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : [],
+    ['deadline', 'equipment-hours']);
   window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
   const _recordsOwed = new Set();
   function _fctRecordsRead(kind) {
@@ -29002,6 +29014,19 @@ const _bootReady = (async () => {
       if (typeof _pollProcurementSoon === 'function') _pollProcurementSoon();
     } else if (kind === 'supplier-contact') {
       if (typeof _supContactsChanged === 'function') _supContactsChanged();
+    } else if (kind === 'deadline') {
+      if (typeof activeTab !== 'undefined' && activeTab === 'home' && typeof loadDeadlines === 'function') loadDeadlines();
+      // A job with no end date takes its Schedule deadline from these: the
+      // Schedule reads them again, as its Refresh does, if it is showing,
+      // else the next time it is opened.
+      if (typeof _schedDeadlinesLoaded !== 'undefined') {
+        _schedDeadlinesLoaded = false;
+        if (typeof activeTab !== 'undefined' && activeTab === 'schedule' && typeof renderScheduleTab === 'function') {
+          Promise.resolve(loadScheduleDeadlines()).then(renderScheduleTab).catch(() => {});
+        }
+      }
+    } else if (kind === 'equipment-hours') {
+      if (window.EquipCost && typeof window.EquipCost.invalidate === 'function') window.EquipCost.invalidate();
     }
   }
   function _fctRecordsGo() {
@@ -29020,9 +29045,11 @@ const _bootReady = (async () => {
     kinds.forEach(_fctRecordsRead);
   }
   function _fctRecordsChanged(d) {
-    if (!d || typeof d !== 'object' || d.division !== DIVISION) return;
+    if (!d || typeof d !== 'object') return;
     const kind = String(d.kind || '');
     if (!_RECORDS_KINDS.includes(kind)) return;
+    // The hours a work day is the company's: every page that shows it reads it.
+    if (d.division !== (kind === 'equipment-hours' ? 'company' : DIVISION)) return;
     const waiting = _recordsOwed.size > 0;
     _recordsOwed.add(kind);
     if (!waiting) _fctRecordsGo();

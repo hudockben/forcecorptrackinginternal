@@ -70,7 +70,32 @@ const FAMILY_NOUNS = {
   'supplier-contact': /\b(?:supplier|vendor)(?:'s|s'|s)?\s+contacts?\b|\bcontacts?\s+(?:for|at|from|with|of)\s+\S|\bas\s+(?:a|the|their|our|an?\s+new)\s+contact\b|\b(?:the|this|that|a|new)\s+(?:[\w.@'-]+\s+){0,4}contact\b/i,
   // "Create PO from selected": an order raised for Procurement rows.
   'po-from-procurement': /\b(?:create|creating|raise|raising|make|making)\s+(?:a\s+|an\s+|one\s+)?(?:new\s+)?(?:p\.?o\.?|purchase\s+order)\s+(?:for|from)\s+(?:the\s+)?(?:selected|these|those|procurement)\b/i,
+  // A job's Documents (G2): a file, its folder, or a file named with its type.
+  // A filing request (readFiling: a file put somewhere) is the filing tools',
+  // not these (gate).
+  doc: /\b(?:documents?|docs|files?|folders?|drawings?|photos?|pictures?)\b|\b[\w-]+\.(?:pdf|docx?|xlsx?|csv|pptx?|png|jpe?g|heic|gif|tiff?|txt|dwg|zip)\b/i,
+  // The Home tab's deadlines (G2); a "due date" only with a job word (an
+  // order's or a row's due date is theirs).
+  deadline: /\bdeadlines?\b|\bdue\s+dates?\b(?=.*\b(?:jobs?|projects?|home\s+tab)\b)|\b(?:jobs?|projects?|home\s+tab)\b.*\bdue\s+dates?\b/i,
+  // The company's hours a work day (G2), Equipment Utilization's: the
+  // setting itself, by its name ("hours a work day"), beside a setting word,
+  // or as what is set ("change the hours per day to 8.5"). A machine's hours
+  // logged ("log 8 hours a day on the excavator") are not it (EQUIP_NOT_SETTING).
+  'equipment-hours': /\bhours?\s+(?:a|an|per|each|every)\s+work(?:ing)?[\s-]*day\b|\bhours?\s+(?:a|an|per|each|every)\s+day\b(?=.*\b(?:settings?|company|utili[sz]ation|available)\b)|\b(?:settings?|company|utili[sz]ation|available)\b.*\bhours?\s+(?:a|an|per|each|every)\s+day\b|\b(?:set|sets|setting|change|changes|changing|update|updates|updating)\s+(?:the\s+)?hours?\s+(?:a|an|per|each|every)\s+day\b/i,
 };
+// A machine named, or hours logged or run: a machine's own hours, never the
+// company's setting.
+const EQUIP_NOT_SETTING = /\b(?:log|logs|logged|logging|record|records|recorded|recording|enter|enters|entered|entering|ran|run|runs|running|worked)\b|\b(?:excavators?|loaders?|dozers?|bulldozers?|trucks?|machines?|backhoes?|skid[\s-]*steers?|rollers?|pavers?|graders?|mowers?|tractors?|cranes?|forklifts?|cat\s*\d+|unit\s*#?\s*\d+)\b/i;
+// A family's own change verbs, beside CHANGE_VERBS: a file is linked to an
+// order, or taken off one ("unlink", "detach"). "Take ... off" only with an
+// order after it: "take a look ..., something seems off" asks for nothing.
+const FAMILY_VERBS = {
+  doc: /\b(?:link|links|linking|unlink|unlinks|unlinking|detach|detaches|detaching)\b|\btak(?:e|es|ing)\b[^.?!]*\boff\s+(?:of\s+)?(?:the\s+|that\s+|this\s+|its\s+)?(?:p\.?o\.?s?\b|purchase\s+orders?\b|orders?\b|po[\s#-]*\d+\b|(?:[\w#./'-]+\s+){0,4}(?:deliver(?:y|ies)|rows?)\b)/i,
+};
+// "the link", "a link", "send me the link": the noun, not the verb (as
+// NOUN_USE_RE reads "set", "update" and "record"). Only the family verb test
+// reads the text without them: a delete's object still sees "link" (FIELD_WORDS).
+const LINK_NOUN_RE = /\b(the|a|an|any|some|no|this|that|these|those|my|our|your|their|its|each|every|new|share|sharing|download|direct|web)\s+links?\b|\b(send|sends|sending|give|gives|giving|share|shares|sharing|copy|copies|copying|get|gets|getting|email|emails|text|texts|paste|post|need|want|have)\s+(?:(?:me|us|him|her|them|you)\s+)?links?\b/gi;
 // …and any message that asks for an order to be raised (a create verb and a
 // PO noun) and names Procurement or rows: "make a PO for the Rebar #4 row on
 // the procurement sheet", "raise one PO for the rebar rows". The plain
@@ -79,6 +104,7 @@ const PO_CREATE_RE = /\b(?:create|creates|creating|raise|raises|raising|make|mak
 const PO_WORD_RE = /\bp\.?o\.?s?\b|\bpurchase[\s-]+orders?\b/i;
 const ROWS_WORD_RE = /\bprocurement\b|\brows?\b|\blines?\b/i;
 function familyNamed(f, g) {
+  if (f === 'equipment-hours') return FAMILY_NOUNS[f].test(g) && !EQUIP_NOT_SETTING.test(g);
   if (FAMILY_NOUNS[f].test(g)) return true;
   return f === 'po-from-procurement' && PO_CREATE_RE.test(g) && PO_WORD_RE.test(g) && ROWS_WORD_RE.test(g);
 }
@@ -88,21 +114,31 @@ function familyNamed(f, g) {
 const RECORD_NOUNS = {
   procurement: new Set(['row', 'rows', 'line', 'lines', 'item', 'items', 'material', 'materials', 'entry', 'entries']),
   'supplier-contact': new Set(['contact', 'contacts']),
+  doc: new Set(['file', 'files', 'document', 'documents', 'doc', 'docs', 'photo', 'photos', 'drawing', 'drawings', 'picture', 'pictures']),
+  deadline: new Set(['deadline', 'deadlines']),
 };
 // "…from Copperline Supply's contacts", "…from procurement": a list the record is taken off.
 const CONTAINER_RE = {
   procurement: /\bprocurement\b|\bmaterials?\s+list\b|\bsheet\b/,
   'supplier-contact': /\bcontacts?\b/,
+  doc: /\bdocuments?\b|\bdocs\b/,
+  deadline: /\bdeadlines?\b|\bhome\s+tab\b/,
 };
+// A file named by its type ("Geotech Report.pdf") is a file.
+const FILE_NAME_RE = /\.(?:pdf|docx?|xlsx?|csv|pptx?|png|jpe?g|heic|gif|tiff?|txt|dwg|zip)$/;
+// "Remove the Geotech file from PO-0012": a file taken off an order (a
+// change), not deleted. Only "remove": "delete it from the order" still says
+// delete.
+const OFF_AN_ORDER = /^(?:p\.?o\.?s?|po[#-]?\d+|#?\d+|orders?|purchase|deliver(?:y|ies)|procurement|line|lines|row|rows)$/;
 // One record named after the preposition ("from the Rebar #4 row", "from the
 // Dana Lee contact"): what is removed is a field of it, not the record.
-const ONE_RECORD = new Set(['row', 'line', 'item', 'entry', 'contact', 'material']);
+const ONE_RECORD = new Set(['row', 'line', 'item', 'entry', 'contact', 'material', 'file', 'document', 'doc', 'photo', 'drawing', 'deadline']);
 // A field's name as the head of the object: "the lead time", "the phone number".
 const FIELD_WORDS = new Set(['time', 'times', 'date', 'dates', 'number', 'numbers', 'no', '#', 'quote', 'quotes', 'status', 'quantity',
   'quantities', 'qty', 'unit', 'units', 'vendor', 'vendors', 'supplier', 'suppliers', 'email', 'emails', 'e-mail', 'phone', 'phones',
   'name', 'names', 'code', 'codes', 'link', 'sca', 'agreement', 'cell', 'cells', 'field', 'fields', 'value', 'values', 'po', 'address',
   'note', 'notes', 'days']);
-const PREPS = new Set(['from', 'on', 'in', 'at', 'of', 'for', 'off', 'to', 'under', 'with', 'about', 'by']);
+const PREPS = new Set(['from', 'on', 'in', 'at', 'of', 'for', 'off', 'to', 'under', 'with', 'about', 'by', 'between', 'into']);
 const DELETE_WORD = /^(?:deletes?|deleting|removes?|removing|void(?:s|ing)?|erases?|erasing)$/;
 const CLAUSE_SPLIT = /[,;:!?]|\.(?=\s|$)|\s(?:and|then|also|but|plus)\s/i;
 
@@ -134,11 +170,19 @@ function deleteFamilies(text, families) {
       if (ONE_RECORD.has(containerHead)) continue;
       const head = obj[obj.length - 1];
       const rest = w.slice(p).join(' ');
+      const removing = /^remov/.test(w[i]);
+      // "remove the Geotech Report.pdf from the Submittals folder": out of a
+      // folder (the tab offers no such move), never the file's delete.
+      const outOfFolder = removing && ['from', 'off', 'out'].includes(w[p]) && w.slice(p + 1).some(x => /^folders?$/.test(x));
       for (const f of families) {
         const nouns = RECORD_NOUNS[f];
         if (!nouns) continue;
+        if (f === 'doc' && removing && ['from', 'off'].includes(w[p]) && container.some(x => OFF_AN_ORDER.test(x))) continue;
+        if (f === 'doc' && outOfFolder) continue;
         if (nouns.has(head)) { out.add(f); continue; }
-        if (FIELD_WORDS.has(head)) continue;
+        // "delete the link between the Geotech Report.pdf and PO-0042": the link, not the file.
+        if (FIELD_WORDS.has(head) || (f === 'doc' && obj.some(x => x === 'link' || x === 'links'))) continue;
+        if (f === 'doc' && obj.some(x => FILE_NAME_RE.test(x))) { out.add(f); continue; }
         if (obj.some(x => nouns.has(x)) || (CONTAINER_RE[f] && CONTAINER_RE[f].test(rest))) out.add(f);
       }
     }
@@ -149,6 +193,9 @@ const FAMILY_KINDS = {
   procurement: ['procurement.delete'],
   'supplier-contact': ['supplier-contacts.delete'],
   'po-from-procurement': ['po.from-procurement.undo'],
+  doc: ['docs.delete', 'docs.folder.delete'],
+  deadline: ['deadline.delete'],
+  'equipment-hours': [],
 };
 const DELETE_KINDS = PO_DELETE_KINDS.concat(...Object.values(FAMILY_KINDS));
 
@@ -165,6 +212,7 @@ const FILE_KINDS = ['po.attach', 'po.delivery.attach', 'docs.file'];
 const FILE_NOT_VERB_BEFORE = new Set(['this', 'that', 'the', 'a', 'an', 'my', 'your', 'which', 'what', 'these', 'those', 'any',
   'each', 'every', 'one', 'our', 'their', 'his', 'her', 'its', 'whose', 'same', 'new', 'old', 'last', 'first', 'next']);
 const FILING_VERB_RE = /^(?:attach(?:es|ing)?|upload(?:s|ing)?|files?|filing|put(?:s|ting)?|save[s]?|saving|store[s]?|storing|add(?:s|ing)?)$/;
+const LINK_VERB_RE = /^link(?:s|ing)?$/;
 const DEST_ONE = new Set(['po', 'pos', 'p.o', 'p.o.', 'order', 'orders', 'delivery', 'deliveries', 'ticket', 'tickets', 'invoice', 'invoices',
   'documents', 'docs', 'folder', 'folders', 'contract', 'permits', 'insurance', 'submittals', 'safety', 'photos', 'repairs',
   'closeout', 'office', 'general', 'nonjob']);
@@ -184,9 +232,12 @@ function readFiling(message, fileCount) {
   const help = HELP_RE.test(t);
   if (!t || help) return { filing: false, help };
   const w = words(message);
+  const files = Number(fileCount) || 0;
   const verbs = [];
   w.forEach((x, i) => {
-    if (!FILING_VERB_RE.test(x)) return;
+    // With a file on this turn, "link this file to PO-0042" files it (G2):
+    // the Documents family's link is for a file already in Documents.
+    if (!FILING_VERB_RE.test(x) && !(files > 0 && LINK_VERB_RE.test(x))) return;
     if (/^fil(e|es|ing)$/.test(x) && i > 0 && FILE_NOT_VERB_BEFORE.has(w[i - 1])) return;
     verbs.push(i);
   });
@@ -199,7 +250,6 @@ function readFiling(message, fileCount) {
   }
   const fileWords = [];
   w.forEach((x, i) => { if (FILE_WORDS.has(x)) fileWords.push(i); });
-  const files = Number(fileCount) || 0;
   const attachVerb = verbs.some(i => /^(attach|upload)/.test(w[i]));
   // The library as the place, with no vault destination but "folder".
   const strongDest = dests.some(i => !['folder', 'folders'].includes(w[i]));
@@ -390,8 +440,11 @@ function readTyped(message) {
   // "cancel PO-0043" with no delete or close word: a change tool is offered,
   // and its resolver asks which of the two was meant.
   const cancelOnly = poChange && CANCEL_RE.test(t) && !DELETE_RE.test(t) && !CLOSE_RE.test(t);
-  // The row families whose nouns were typed with a change verb, not as a question.
-  const families = Boolean(t) && verb && !help ? Object.keys(FAMILY_NOUNS).filter(f => familyNamed(f, g)) : [];
+  // The row families whose nouns were typed with a change verb (or one of
+  // the family's own), not as a question.
+  const fv = g.replace(LINK_NOUN_RE, (m, a, b) => `${a || b} _`);
+  const families = Boolean(t) && !help
+    ? Object.keys(FAMILY_NOUNS).filter(f => familyNamed(f, g) && (verb || Boolean(FAMILY_VERBS[f] && FAMILY_VERBS[f].test(fv)))) : [];
   // A family's delete tool only for a delete of that family's record.
   const delFamilies = DELETE_RE.test(t) ? deleteFamilies(g, families) : [];
   return { change: poChange || families.length > 0, poChange, del, cancelOnly, help, families, delFamilies };
@@ -415,6 +468,15 @@ function isPOKind(kind) {
  */
 function gate({ message, renders, threadOwned, shared, needs, fileCount }) {
   const out = gatePO({ message, renders, threadOwned, shared, needs });
+  // A file put somewhere ("file this in Permits", "attach the receipt to
+  // PO-0043") is a filing request: the filing tools', never the Documents
+  // family's (G2), whatever the console claims. A file's delete is never a
+  // filing request.
+  if (out.families && out.families.includes('doc') && !(out.delFamilies || []).includes('doc') && readFiling(message, fileCount).filing) {
+    out.families = out.families.filter(f => f !== 'doc');
+    out.delFamilies = (out.delFamilies || []).filter(f => f !== 'doc');
+    if (!out.families.length && !out.po && Array.isArray(out.kinds) && !out.kinds.length) out.offer = false;
+  }
   // The filing tools (PR 1F): only for a console that claims 'files' as well,
   // in the user's own conversation, on filing words or an open filing question.
   out.files = false;

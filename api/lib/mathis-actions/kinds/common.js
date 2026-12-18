@@ -57,4 +57,18 @@ function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
 
 const sameText = (a, b) => txt(a).replace(/\s+/g, ' ').trim().toLowerCase() === txt(b).replace(/\s+/g, ' ').trim().toLowerCase();
 
-module.exports = { TIERS, txt, clone, printOf, cardFields, preview, answerWords, plural, sameText };
+/**
+ * A name as a keyboard types it: dashes as "-", curly quotes as straight
+ * ones, an ellipsis as "...". A red card asks for this form to be typed
+ * (a file name copied from Word, "Northfield Park – Field 1"), and the
+ * confirm folds what is typed the same way (execute.js normTyped).
+ */
+function typeable(s) {
+  return txt(s).replace(/[\u2010-\u2015\u2212\u2E3A\u2E3B\uFE58\uFE63\uFF0D]/g, '-')
+    .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035\u00B4\u0060\uFF07]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F\u2033\u2036\u00AB\u00BB\uFF02]/g, '"')
+    .replace(/\u2026/g, '...')
+    .replace(/[\u00A0\u2007\u202F]/g, ' ');
+}
+
+module.exports = { TIERS, txt, clone, printOf, cardFields, preview, answerWords, plural, sameText, typeable };

@@ -28,7 +28,13 @@
  *     with costs for an admin or level3 and without them for level1; the
  *     table's own cost follows a row's pre-computed total; Quarry's
  *     Analytics has it too, over its own equipment table;
- *   - the tab fits a phone's width, and no page throws.
+ *   - the tab fits a phone's width, and no page throws;
+ *   - the hours a work day changed from a Mathis card (the 'fct-records'
+ *     message { kind: 'equipment-hours', division: 'company' }): Executive,
+ *     the division tabs and Quarry list it in FCT_RECORDS_LISTENS, read the
+ *     figures again when the panel is showing (when it is next opened
+ *     otherwise), never while the hours editor is open, and ignore the
+ *     message filed under any other division (equipment-cost.js invalidate).
  *
  * Only this test's rows (company TESTEQUB) are written, and they are taken off.
  */
@@ -271,6 +277,22 @@ async function signedInPage(browser, who, opts) {
   return page;
 }
 const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms || 20000 });
+// A change confirmed from a Mathis card, as mathis.js announces it.
+const hoursChanged = (page, division) => page.evaluate(d => new BroadcastChannel('fct-records').postMessage({ kind: 'equipment-hours', division: d, ids: [] }), division || 'company');
+// The browser tab sent to the background or brought back, as the browser does
+// when the user goes to another tab (the console's, to confirm a card).
+const hideTab = (page, hidden) => page.evaluate(h => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (h ? 'hidden' : 'visible') });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+  document.dispatchEvent(new Event('visibilitychange'));
+}, hidden);
+const setHours = h => q(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
+  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [`${CO}:${M.SETTINGS_KEY}`, JSON.stringify({ hoursPerDay: h, updatedBy: 'mathis-card', updatedAt: new Date().toISOString() })]);
+async function callsReach(n, ms) {
+  const end = Date.now() + (ms || 5000);
+  while (CALLS.length < n && Date.now() < end) await new Promise(r => setTimeout(r, 50));
+  return CALLS.length >= n;
+}
 const cellsOf = (page, sel) => page.$$eval(sel, trs => trs.map(tr => [...tr.children].map(td => td.innerText.trim())));
 // textContent: the headings are upper-cased by the style sheet only.
 const heads = (page, sel) => page.$$eval(sel, ths => ths.map(th => th.textContent.trim()));
@@ -429,6 +451,49 @@ const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: path.j
     await until(page, () => document.querySelector('#equipView .ec-hpd-msg').textContent.length > 8);
     ok('30 hours a day is refused with the reason, and nothing changes',
       /hours/i.test(await page.innerText('#equipView .ec-hpd-msg')) && (await q('SELECT value FROM app_data WHERE key = $1', [`${CO}:${M.SETTINGS_KEY}`]))[0].value.hoursPerDay === 10);
+
+    // ── The hours a work day changed from a Mathis card ──
+    ok('Executive lists the hours a work day in FCT_RECORDS_LISTENS', (await page.evaluate(() => window.FCT_RECORDS_LISTENS || [])).includes('equipment-hours'));
+    await setHours(9);
+    let n = CALLS.length;
+    await hoursChanged(page);
+    await page.waitForTimeout(900);
+    ok('with the hours editor open, nothing is read under the user\'s hand', CALLS.length === n
+      && await page.isVisible('#equipView .ec-hpd-in'), CALLS.slice(n));
+    await page.click('#equipView .ec-hpd-cancel');
+    await until(page, () => /9 hours a work day/.test(document.querySelector('#equipView .ec-period').innerText), null, 6000);
+    ok('  once it is closed, the figures are read again, at 9 hours a work day', CALLS.length === n + 1
+      && (await page.innerText('#equipView .ec-period')).includes(`= ${(W * 9).toLocaleString('en-US')} available hours`), CALLS.slice(n));
+    await setHours(11);
+    n = CALLS.length;
+    await hoursChanged(page, 'turf');
+    await page.waitForTimeout(700);
+    ok('a message filed under a division, not the company, reads nothing', CALLS.length === n, CALLS.slice(n));
+    await hoursChanged(page);
+    await until(page, () => /11 hours a work day/.test(document.querySelector('#equipView .ec-period').innerText), null, 6000);
+    ok('the company\'s message with the tab showing: read again at once, at 11 hours', CALLS.length === n + 1, CALLS.slice(n));
+    await page.click('#execTabs [data-view="report"]');
+    await setHours(12);
+    n = CALLS.length;
+    await hoursChanged(page);
+    await page.waitForTimeout(700);
+    ok('with the Report showing, nothing is read', CALLS.length === n, CALLS.slice(n));
+    await page.click('#execTabs [data-view="equipment"]');
+    await until(page, () => /12 hours a work day/.test(document.querySelector('#equipView .ec-period').innerText), null, 6000);
+    ok('  and opening Equipment again reads it, at 12 hours', CALLS.length === n + 1, CALLS.slice(n));
+    // The card is confirmed in the console's own browser tab, so this one is in
+    // the background when the message comes. Coming back to it reads it then.
+    await hideTab(page, true);
+    await setHours(13);
+    n = CALLS.length;
+    await hoursChanged(page);
+    await page.waitForTimeout(700);
+    ok('with this browser tab in the background, nothing is read yet', CALLS.length === n, CALLS.slice(n));
+    await hideTab(page, false);
+    await until(page, () => /13 hours a work day/.test(document.querySelector('#equipView .ec-period').innerText), null, 6000).catch(() => {});
+    await page.waitForTimeout(300);
+    ok('  back on it with Equipment showing, the figures are read again, at 13 hours', CALLS.length === n + 1
+      && /13 hours a work day/.test(await page.innerText('#equipView .ec-period')), CALLS.slice(n));
     await q('DELETE FROM app_data WHERE key = $1', [`${CO}:${M.SETTINGS_KEY}`]);
     await page.click('#execTabs [data-view="report"]');
     ok('Report brings the report back and takes #equipment off the address',
@@ -487,6 +552,15 @@ const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: path.j
     await until(page, () => document.querySelector('#equip-recovery .ec-card table'));
     await page.waitForTimeout(200);
     ok('↻ reads it again', CALLS.length === 2, CALLS);
+    ok('Turf lists the hours a work day in FCT_RECORDS_LISTENS', (await page.evaluate(() => window.FCT_RECORDS_LISTENS || [])).includes('equipment-hours'));
+    await hoursChanged(page);
+    ok('the hours a work day changed from a Mathis card: the showing panel is read again', await callsReach(3) && CALLS.length === 3, CALLS);
+    await page.evaluate(() => analyticsSwitchTab('labor'));
+    await hoursChanged(page);
+    await page.waitForTimeout(700);
+    ok('  with another Analytics tab showing, nothing is read', CALLS.length === 3, CALLS);
+    await page.evaluate(() => analyticsSwitchTab('equip'));
+    ok('  and opening Equipment Utilization again reads it', await callsReach(4) && CALLS.length === 4, CALLS);
     ok('Turf threw nothing', page.errors.length === 0, page.errors);
     await page.ctx.close();
 
@@ -525,6 +599,16 @@ const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: path.j
     ok('the quarry Loader\'s 9 hours from the daily entries, below break-even', rowFor(pr, QLOADER)
       && rowFor(pr, QLOADER).includes('9') && /Below break-even/.test(rowFor(pr, QLOADER).join(' ')), rowFor(pr, QLOADER));
     ok('the quarry\'s own equipment table is still drawn under it', (await page.innerText('#analyticsEquipmentTable')).includes(QLOADER));
+    ok('Quarry lists the hours a work day in FCT_RECORDS_LISTENS', (await page.evaluate(() => window.FCT_RECORDS_LISTENS || [])).includes('equipment-hours'));
+    await hoursChanged(page);
+    ok('the hours a work day changed from a Mathis card: Quarry\'s panel is read again', await callsReach(2) && CALLS.length === 2 && CALLS[1].includes('division=quarry'), CALLS);
+    await hideTab(page, true);
+    n = CALLS.length;
+    await hoursChanged(page);
+    await page.waitForTimeout(700);
+    ok('with Quarry\'s browser tab in the background, nothing is read yet', CALLS.length === n, CALLS.slice(n));
+    await hideTab(page, false);
+    ok('  back on it with Analytics showing, Quarry\'s panel is read again', await callsReach(n + 1) && CALLS.length === n + 1, CALLS.slice(n));
     ok('Quarry threw nothing', page.errors.length === 0, page.errors);
     await page.ctx.close();
   } catch (err) {

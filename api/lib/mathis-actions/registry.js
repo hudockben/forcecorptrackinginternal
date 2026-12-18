@@ -488,7 +488,10 @@ function rowToolsFor(authz, { del, want, families, delFamilies }) {
     const byQuestion = Boolean(want && want.has(t.name)) && (!t.danger || del);
     if (!byFamily && !byQuestion) continue;
     const spec = rowKinds.KINDS[t.kind];
-    if (!spec || !spec.policy(authz, t.home).ok) continue;
+    // A tool kept in several divisions (a job's Documents, the Home tab's
+    // deadlines) is offered where the login may make the change in one.
+    const homes = Array.isArray(t.homes) ? t.homes : [t.home];
+    if (!spec || !homes.some(d => spec.policy(authz, d).ok)) continue;
     out.push({ name: t.name, description: t.description, input_schema: t.schema() });
   }
   return out;

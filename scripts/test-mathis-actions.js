@@ -326,12 +326,17 @@ const common = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/common.js')
 const G1_KINDS = ['procurement.row.create', 'procurement.row.edit', 'procurement.delete', 'procurement.restore',
   'po.create.from-procurement', 'po.from-procurement.undo',
   'supplier-contacts.create', 'supplier-contacts.edit', 'supplier-contacts.delete', 'supplier-contacts.restore'];
-ok('kinds/index.js holds the G1 kinds', G1_KINDS.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === G1_KINDS.length,
+// G2: a job's Documents, the Home tab's deadlines, the company's hours a work day.
+const G2_KINDS = ['docs.edit', 'docs.delete', 'docs.restore', 'docs.folder.create', 'docs.folder.delete',
+  'deadline.create', 'deadline.delete', 'deadline.restore', 'equipment.hours-per-day'];
+const ROW_ALL = G1_KINDS.concat(G2_KINDS);
+ok('kinds/index.js holds the G1 and G2 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
-  JSON.stringify(registry.ROW_KINDS.slice().sort()) === JSON.stringify(G1_KINDS.slice().sort()) && registry.KINDS.every(k => !rowKinds.isRowKind(k)),
+  JSON.stringify(registry.ROW_KINDS.slice().sort()) === JSON.stringify(ROW_ALL.slice().sort()) && registry.KINDS.every(k => !rowKinds.isRowKind(k)),
   { ROW_KINDS: registry.ROW_KINDS, KINDS: registry.KINDS });
-for (const k of G1_KINDS) {
+ok('no G2 kind is a filing kind (docs.file and docs.trash stay PR 1F\'s)', G2_KINDS.every(k => !registry.FILE_KINDS.has(k) && !policy.FILE_KINDS.includes(k)));
+for (const k of ROW_ALL) {
   const K = rowKinds.spec(k);
   ok(`${k}: a policy, and a cardFields entry for every tier (${common.TIERS.join(', ')})`, typeof K.policy === 'function'
     && common.TIERS.every(t => K.cardFields[t] && Array.isArray(K.cardFields[t].rows) && Array.isArray(K.cardFields[t].sections))
@@ -666,7 +671,282 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
   && preview.touchedOut({ kind: 'supplier-contact', divisions: ['turf'], ids: ['sc1'] }).kind === 'supplier-contact'
   && preview.touchedOut({ kind: 'po', divisions: ['turf'], ids: ['o1'] }).kind === 'po'
   && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
-ok('every row kind\'s records kind is one the job pages listen for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po'].includes(K.records)));
+ok('every row kind\'s records kind is one the job pages listen for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours'].includes(K.records)));
+
+// ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
+section('The row kinds (G2): which messages open them');
+const docK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/documents.js'));
+const dlK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/deadlines.js'));
+const eqK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/equipment.js'));
+const G2_OPENS = [
+  // The spec's phrases (1.8) first.
+  ['rename the file Geotech Report to Geotech Report Rev B', 'doc'],
+  ['add a deadline for the Oak Street submittals on 1/15', 'deadline'],
+  ['set hours a work day to 9', 'equipment-hours'],
+  ['link the Geotech Report file to PO-0012', 'doc'],
+  ['take the Geotech Report file off PO-0012', 'doc'],
+  ['unlink the survey photo from PO-0012', 'doc'],
+  ['make a folder called Permits on the Oak Street job', 'doc'],
+  ['post a deadline on the Oak Street job: submittals due 1/15, please add it', 'deadline'],
+  ['change the hours per day to 8.5', 'equipment-hours'],
+  ['set the company hours per day to 9', 'equipment-hours'],
+  ['change the hours a working day to 10', 'equipment-hours'],
+];
+for (const [m, fam] of G2_OPENS) {
+  const r = g(m);
+  ok(`"${m}": opens ${fam}, with no delete`, r.offer && r.families.includes(fam) && !r.delFamilies.length, { offer: r.offer, families: r.families, delFamilies: r.delFamilies });
+  ok('  …and nothing from an older widget (no "action")', !g(m, { renders: OLD }).offer && !(g(m, { renders: OLD }).families || []).length);
+}
+const G2_SHUT = [
+  'which documents are on the Oak Street job?',
+  'what deadlines are coming up?',
+  'what is the hours per day setting?',
+  'how do I add a deadline?',
+  'show me the files on PO-0012',
+  'where is the Geotech Report file?',
+  'who deleted the Permits folder?',
+  'how many hours a day does the excavator work?',
+  'Is the Geotech Report in the Permits folder?',
+  // "link" as a noun, "take ... off" with no order after it: a read asked for.
+  'send me the link to the Geotech Report.pdf',
+  'give me a link to the site plan drawings',
+  'share the link to the drawings with Sam',
+  'take a look at the drawings for Riverside, something seems off',
+  'take a look at the Geotech Report.pdf and tell me if the soil numbers are off',
+  // A machine's hours logged, never the company's hours a work day.
+  'log 8 hours a day on the Cat 315 excavator this week',
+  'record 10 hours per day for the loader on Riverside',
+];
+for (const m of G2_SHUT) {
+  const r = g(m);
+  ok(`"${m}": no tools`, !r.offer && !(r.families || []).length && !(r.delFamilies || []).length, { offer: r.offer, families: r.families });
+}
+for (const [m, fams, dels] of [
+  ['delete the Geotech Report file from the Oak Street job', ['doc'], ['doc']],
+  ['delete Geotech Report.pdf', ['doc'], ['doc']],
+  ['get rid of the survey photo on the Oak Street job', ['doc'], ['doc']],
+  ['delete the photo from the Permits folder', ['doc'], ['doc']],
+  // Off an order is a change to the file, never its delete.
+  ['remove the Geotech Report file from PO-0012', ['doc'], []],
+  ['remove the PO from the Geotech Report file', ['doc'], []],
+  ['delete the submittals deadline on the Home tab', ['deadline'], ['deadline']],
+  ['remove the Oak Street submittals deadline', ['deadline'], ['deadline']],
+  ['remove the date from the submittals deadline', ['deadline'], []],
+  ['add a deadline for the Oak Street submittals and delete the Geotech Report file', ['deadline', 'doc'], ['doc']],
+  // The link deleted, not the file; out of a folder (the tab has no such move), not to the trash.
+  ['delete the link between the Geotech Report.pdf and PO-0042', ['doc'], []],
+  ['delete the Geotech Report.pdf link to PO-0042', ['doc'], []],
+  ['remove the Geotech Report.pdf from the Submittals folder', ['doc'], []],
+  ['delete the Geotech Report.pdf from the Submittals folder', ['doc'], ['doc']],
+]) {
+  const r = g(m);
+  ok(`"${m}": delete tools for ${dels.join(', ') || 'no family'}`, r.offer && fams.every(f => r.families.includes(f))
+    && JSON.stringify(r.delFamilies) === JSON.stringify(dels), { families: r.families, delFamilies: r.delFamilies });
+}
+// A deadline's name is one name, quoted or not (P1): its delete, and neither
+// a file's nor an order's for a word inside the name (P2).
+for (const name of ['Shop drawings to the architect', 'Submit pay app to owner', 'Order nets for the backstop', 'Send RFI 12 to the architect']) {
+  for (const typed of [name, `"${name}"`, `\u201c${name}\u201d`]) {
+    const m = `delete the ${typed} deadline on Maple Grove Park`;
+    const r = g(m);
+    const tools = r.offer ? registry.toolsFor(authzOf({ paving: 'admin' }), { del: r.del, kinds: r.kinds, families: r.families, delFamilies: r.delFamilies, po: r.po }).map(t => t.name) : [];
+    ok(`"${m}": the deadline delete alone`, JSON.stringify(r.families) === JSON.stringify(['deadline']) && JSON.stringify(r.delFamilies) === JSON.stringify(['deadline'])
+      && !r.po && !r.del && tools.includes('propose_deadline_delete') && !tools.some(t => /purchase_order|document/.test(t)), { families: r.families, delFamilies: r.delFamilies, po: r.po, tools });
+  }
+}
+for (const [m, dels, po] of [
+  ['delete the Order nets deadline on Maple Grove Park', ['deadline'], false],
+  ['delete the note on the Oak Street submittals deadline', [], false],
+  ['remove the date for the Oak Street submittals deadline', [], false],
+  ['delete the Shop drawings to the architect deadline and PO-0043', ['deadline'], true],
+]) {
+  const r = g(m);
+  ok(`"${m}": ${dels.join(', ') || 'no'} delete${po ? ', and the order tools' : ', no order tool'}`, JSON.stringify(r.delFamilies) === JSON.stringify(dels) && r.po === po && r.del === po,
+    { po: r.po, del: r.del, delFamilies: r.delFamilies });
+}
+ok('a filing request is the filing tools\', never the Documents family\'s', (() => {
+  const a = g('file this photo in the Permits folder on the Oak Street job', { fileCount: 1 });
+  const b = g('attach the receipt file to PO-0043', { fileCount: 1 });
+  return !(a.families || []).includes('doc') && !(b.families || []).includes('doc');
+})());
+ok('with a file on the turn, "link this file to PO-0042" files it (the filing tools), never the Documents family\'s', (() => {
+  const files = ['query', 'library', 'open', 'action', 'files'];
+  const a = g('link this file to PO-0042', { fileCount: 1, renders: files });
+  const b = g('link the attached receipt to PO-0042', { fileCount: 1, renders: files });
+  const c = g('link the Geotech Report file to PO-0012', { fileCount: 0, renders: files });
+  return !(a.families || []).includes('doc') && a.files === true && !a.offer && !(b.families || []).includes('doc') && b.files === true
+    && (c.families || []).includes('doc') && !c.files;
+})());
+ok('a due date with no job word is an order\'s, not a deadline', !g('set the due date on PO-0012 to 1/15').families.includes('deadline')
+  && g('add a deadline on the job for the due date 1/15').families.includes('deadline'));
+ok('the delete kinds of the G2 families need a delete word (intent.DELETE_KINDS)', ['docs.delete', 'docs.folder.delete', 'deadline.delete'].every(k => intent.DELETE_KINDS.includes(k))
+  && !['docs.edit', 'docs.folder.create', 'deadline.create', 'equipment.hours-per-day'].some(k => intent.DELETE_KINDS.includes(k)));
+
+section('The row kinds (G2): who may, at every level');
+const DOC_LEVELS = [
+  // who, roles, extra, link/folder (canUpload), folder delete (canManage), restore (canDelete)
+  ['admin', { paving: 'admin' }, null, true, true, true],
+  ['level 3', { paving: 'level3' }, null, true, true, false],
+  ['level 2', { paving: 'level2' }, null, true, false, false],
+  ['level 1', { paving: 'level1' }, null, false, false, false],
+  ['sales', { paving: 'sales' }, null, false, false, false],
+  ['no Paving, users.role admin (levelFor would say admin)', { turf: 'admin' }, { role: 'admin' }, false, false, false],
+  ['purchasing level 3 only (the carve-out is never a way in)', { purchase_orders: 'level3' }, { role: 'level3' }, false, false, false],
+  ['platform admin', null, { isPlatformAdmin: true, role: 'admin' }, true, true, true],
+];
+for (const [who, roles, extra, upload, manage, restore] of DOC_LEVELS) {
+  const a = authzOf(roles, extra);
+  const got = [docK.uploadPolicy(a, 'paving').ok, docK.managePolicy(a, 'paving').ok, docK.adminPolicy(a, 'paving').ok];
+  ok(`Paving Documents, ${who}: link and new folder ${upload}, folder delete ${manage}, restore ${restore}`,
+    JSON.stringify(got) === JSON.stringify([upload, manage, restore]), got);
+}
+ok('Documents outside Turf, Paving, Kiewit Pinetree and Kiewit Mansio: refused', !docK.uploadPolicy(authzOf({ quarry: 'admin' }), 'quarry').ok
+  && /Documents are kept for/.test(docK.uploadPolicy(authzOf({ quarry: 'admin' }), 'quarry').reason));
+const DL_LEVELS = [
+  // division, roles, post, delete
+  ['turf', { turf: 'level2' }, false, false],
+  ['turf', { turf: 'level3' }, true, false],
+  ['turf', { turf: 'admin' }, true, true],
+  ['turf', { turf: 'sales' }, false, false],
+  ['paving', { paving: 'level1' }, false, false],
+  ['paving', { paving: 'level2' }, true, false],
+  ['paving', { paving: 'level3' }, true, false],
+  ['paving', { paving: 'sales' }, false, false],
+  ['kiewit', { kiewit: 'level1' }, false, false],
+  ['kiewit', { kiewit: 'level2' }, true, false],
+  ['mansio', { mansio: 'level2' }, true, false],
+  ['mansio', { mansio: 'admin' }, true, true],
+  // A Turf admin who is not a Paving admin, and one with no Paving role whose users.role is admin.
+  ['paving', { turf: 'admin', paving: 'level3' }, true, false],
+  ['paving', { turf: 'admin' }, false, false],
+];
+for (const [d, roles, post, del] of DL_LEVELS) {
+  const a = authzOf(roles, roles.turf === 'admin' ? { role: 'admin' } : null);
+  const got = [dlK.createPolicy(a, d).ok, dlK.adminPolicy(a, d).ok];
+  ok(`deadlines in ${d}, ${JSON.stringify(roles)}: post ${post}, delete ${del}`, JSON.stringify(got) === JSON.stringify([post, del]), got);
+}
+ok('deadlines elsewhere (quarry): refused', !dlK.createPolicy(authzOf({ quarry: 'admin' }), 'quarry').ok);
+ok('the deadline policy is the handler\'s MAY_POST, level for level', (() => {
+  const src = fs.readFileSync(path.join(ROOT, 'api/deadlines.js'), 'utf8');
+  return ['turf', 'paving', 'kiewit', 'mansio'].every(d => ['sales', 'level1', 'level2', 'level3', 'admin'].every(l => {
+    const m = new Function(`${/const MAY_POST = \{[\s\S]*?\n\};/.exec(src)[0]} return MAY_POST;`)();
+    return m[d](l) === dlK.createPolicy(authzOf({ [d]: l }), d).ok;
+  }));
+})());
+const EQ_LEVELS = [
+  ['a Paving admin whose users.role (Turf) is level 3', { paving: 'admin', turf: 'level3', executive: 'level3' }, { role: 'level3' }, false],
+  ['a division admin of every job division, role level 2', { turf: 'admin', paving: 'admin', executive: 'admin' }, { role: 'level2' }, false],
+  ['role admin with the Executive division', { turf: 'admin', executive: 'level3' }, { role: 'admin' }, true],
+  ['role admin without the Executive division (the page\'s editor is there)', { turf: 'admin' }, { role: 'admin' }, false],
+  ['platform admin', null, { isPlatformAdmin: true, role: 'admin' }, true],
+];
+for (const [who, roles, extra, want] of EQ_LEVELS) {
+  ok(`hours a work day, ${who}: ${want ? 'allowed' : 'refused'}`, eqK.hoursPolicy(authzOf(roles, extra), 'company').ok === want);
+}
+ok('  and only as a company setting', !eqK.hoursPolicy(authzOf({ executive: 'admin' }, { role: 'admin' }), 'turf').ok);
+
+section('The row kinds (G2): which tools each login is offered');
+const ofG2 = (roles, extra, fams, dels) => registry.toolsFor(authzOf(roles, extra), { families: fams, delFamilies: dels || [], po: false })
+  .map(t => t.name).filter(n => registry.ROW_TOOLS.some(t => t.name === n));
+for (const [who, roles, extra, fams, dels, want] of [
+  ['Paving level 1', { paving: 'level1' }, null, ['doc', 'deadline'], ['doc', 'deadline'], []],
+  ['Paving level 2', { paving: 'level2' }, null, ['doc', 'deadline'], [], ['propose_document_po_link', 'propose_document_folder', 'propose_deadline']],
+  ['Paving level 2, a delete word', { paving: 'level2' }, null, ['doc', 'deadline'], ['doc', 'deadline'],
+    ['propose_document_po_link', 'propose_document_delete', 'propose_document_folder', 'propose_deadline']],
+  ['Turf level 2 (no Home tab)', { turf: 'level2' }, null, ['deadline'], ['deadline'], []],
+  ['Turf admin', { turf: 'admin' }, null, ['deadline'], ['deadline'], ['propose_deadline', 'propose_deadline_delete']],
+  ['Turf sales', { turf: 'sales' }, null, ['doc', 'deadline'], ['doc', 'deadline'], []],
+  ['role admin without Executive', { turf: 'admin' }, { role: 'admin' }, ['equipment-hours'], [], []],
+  ['role admin with Executive', { turf: 'admin', executive: 'level3' }, { role: 'admin' }, ['equipment-hours'], [], ['propose_hours_per_work_day']],
+  ['a Paving admin, role level 3', { paving: 'admin', executive: 'admin' }, { role: 'level3' }, ['equipment-hours'], [], []],
+]) {
+  const got = ofG2(roles, extra, fams, dels);
+  ok(`${who}: ${want.join(', ') || 'no tool'}`, got.join() === want.join(), got);
+}
+ok('a family not typed offers none of its tools', !ofG2({ paving: 'admin' }, null, ['procurement'], []).some(n => /document|deadline|hours_per/.test(n)));
+ok('an open question about a docs delete reopens that tool, its delete only for a delete', (() => {
+  const open = { kind: 'docs.delete', card: { needs: { field: 'file', choices: [{ label: 'Geotech Report.pdf · Oak Street', value: 'Geotech Report.pdf · Oak Street' }] } } };
+  const r = g('Geotech Report.pdf · Oak Street', { needs: open });
+  const n = registry.toolsFor(authzOf({ paving: 'admin' }), { del: r.del, kinds: r.kinds, families: r.families, delFamilies: r.delFamilies, po: r.po }).map(t => t.name);
+  return r.offer && n.includes('propose_document_delete');
+})());
+
+section('The row kinds (G2): what their cards may carry');
+const docCard = { v: 1, id: 'd'.repeat(32), kind: 'docs.delete', division: 'paving', status: 'proposed', title: 'Delete a file · Paving', record: 'Geotech Report.pdf',
+  summary: 'Geotech Report.pdf · Oak Street', blocks: [{ heading: 'Geotech Report.pdf', rows: [
+    { key: 'file', label: 'File', after: 'Geotech Report.pdf' }, { key: 'orders', label: 'Purchase orders', after: 'PO-0012' },
+    { key: 'unit_cost', label: 'Unit cost', after: '$41.00' }] }],
+  sections: [{ key: 'deleted', heading: 'Deleted', items: ['Moves to the trash. An admin can restore it for 30 days, then it is purged.'] },
+    { key: 'budget', heading: 'Budget', items: ['$9,900.00'] }], warnings: [], notes: [], danger: true };
+const d1 = preview.filterCard(docCard, authzOf({ paving: 'level1' }));
+const d2 = preview.filterCard(docCard, authzOf({ paving: 'level2' }));
+const dA = preview.filterCard(docCard, authzOf({ paving: 'admin' }));
+const dS = preview.filterCard(docCard, authzOf({ paving: 'sales' }));
+ok('a Documents card: level 1 and level 2 see what an admin sees', JSON.stringify(d1) === JSON.stringify(dA) && JSON.stringify(d2) === JSON.stringify(dA)
+  && /PO-0012/.test(JSON.stringify(d2)) && /purged/.test(JSON.stringify(d2)));
+ok('  no tier sees a row or section off the list', [d1, d2, dA, dS].every(c => !/41\.00|9,900|Budget|Unit cost/.test(JSON.stringify(c))));
+ok('  sales sees nothing of it', !dS.blocks.length && !dS.sections.length && !/Geotech/.test(JSON.stringify(dS)));
+const dlCard = { v: 1, id: 'e'.repeat(32), kind: 'deadline.create', division: 'turf', status: 'proposed', title: 'Add a deadline · Turf Management',
+  record: 'Oak Street submittals', summary: 'Oak Street submittals · Jan 15, 2027', blocks: [{ heading: 'New deadline', rows: [
+    { key: 'message', label: 'Deadline', after: 'Oak Street submittals' }, { key: 'date', label: 'Date', after: 'Jan 15, 2027' }] }],
+  sections: [], warnings: [], notes: [] };
+ok('a Turf deadline card: hidden from Turf level 2 and level 1 (no Home tab), whole for level 3',
+  preview.cardHidden(dlCard, authzOf({ turf: 'level2' })) && preview.cardHidden(dlCard, authzOf({ turf: 'level1' }))
+  && !/Oak Street/.test(JSON.stringify(preview.filterCard(dlCard, authzOf({ turf: 'level2' }))))
+  && /Oak Street/.test(JSON.stringify(preview.filterCard(dlCard, authzOf({ turf: 'level3' })))));
+ok('  a Paving deadline card is whole for Paving level 2, hidden from Paving level 1 and sales', (() => {
+  const c = Object.assign({}, dlCard, { division: 'paving' });
+  return !preview.cardHidden(c, authzOf({ paving: 'level2' })) && preview.cardHidden(c, authzOf({ paving: 'level1' })) && preview.cardHidden(c, authzOf({ paving: 'sales' }));
+})());
+ok('  its question before a division is known is shown to who may post one', !preview.cardHidden(Object.assign({}, dlCard, { division: '' }), authzOf({ paving: 'level2' }))
+  && preview.cardHidden(Object.assign({}, dlCard, { division: '' }), authzOf({ paving: 'level1' })));
+const hpdCard = { v: 1, id: 'f'.repeat(32), kind: 'equipment.hours-per-day', division: 'company', status: 'proposed', title: 'Change the hours a work day',
+  record: 'Hours a work day', blocks: [{ heading: 'Hours a work day', rows: [{ key: 'hours', label: 'Hours a work day', after: '9 hours', before: '8 hours' },
+    { key: 'rate', label: 'Rate', after: '$95.00' }] }], sections: [], warnings: [], notes: [] };
+ok('an hours-a-day card: a company admin sees the hours and nothing else; anyone else sees none of it',
+  /9 hours/.test(JSON.stringify(preview.filterCard(hpdCard, authzOf({ executive: 'admin' }, { role: 'admin' }))))
+  && !/95\.00/.test(JSON.stringify(preview.filterCard(hpdCard, authzOf({ executive: 'admin' }, { role: 'admin' }))))
+  && preview.cardHidden(hpdCard, authzOf({ paving: 'admin', executive: 'admin' }, { role: 'level3' })));
+ok('the records messages keep the G2 kinds', preview.touchedOut({ kind: 'deadline', divisions: ['paving'], ids: ['12'] }).kind === 'deadline'
+  && JSON.stringify(preview.touchedOut({ kind: 'equipment-hours', divisions: ['company'], ids: [] })) === JSON.stringify({ kind: 'equipment-hours', divisions: ['company'], ids: [] })
+  && preview.touchedOut({ kind: 'doc', divisions: ['paving'], ids: ['o1'], poIds: ['o1'], projectIds: ['p1'], documentIds: ['d1'] }).documentIds[0] === 'd1');
+ok('a G2 delete card asks for the record\'s name: a file\'s, a deadline\'s first 60 characters', (() => {
+  const long = 'Submit the Oak Street geotech, drainage and base course submittals to the engineer of record';
+  return rowKinds.spec('docs.delete').confirmText({ filename: 'Geotech Report.pdf' }) === 'Geotech Report.pdf'
+    && rowKinds.spec('deadline.delete').confirmText({ message: long }) === long.slice(0, 60).trim();
+})());
+ok('a file is found by its name with or without its type', docK._test.stem('Geotech Report.pdf') === 'Geotech Report' && docK._test.stem('notes') === 'notes'
+  && docK._test.fileMatches([{ id: 'a', filename: 'Geotech Report.pdf' }], 'geotech report').length === 1);
+ok('a file named nowhere offers only files sharing a word of their own with it (never "photo" or "pdf" alone)', (() => {
+  const pool = [{ id: 'a', filename: 'Survey Photo.jpg' }, { id: 'b', filename: 'Receipt 1186.pdf' }, { id: 'c', filename: 'Site Plan.pdf' }];
+  return JSON.stringify(docK._test.nearFiles(pool, 'Receipt 1187.pdf').map(d => d.id)) === '["b"]'
+    && !docK._test.nearFiles(pool, 'Warranty photo.pdf').length && !docK._test.nearFiles(pool, 'image.jpg').length;
+})());
+ok('a choice names one record by its id where two read alike, and the id is read back off it', docK._test.idOf('image.jpg \u00b7 Oak Street #d-img2') === 'd-img2'
+  && docK._test.withoutId('image.jpg \u00b7 Oak Street #d-img2') === 'image.jpg \u00b7 Oak Street' && docK._test.idOf('Receipt #4.pdf') === null
+  && dlK._test.idOf('Sod delivery \u00b7 Jan 20, 2027 #17') === '17' && (() => {
+    const two = [{ id: 1, message: 'Sod delivery', deadline_date: '2027-01-20', project_name: 'Oak Street', author_user: 'sam', created_at: '2026-12-01T15:00:00Z' },
+      { id: 2, message: 'Sod delivery', deadline_date: '2027-01-20', project_name: 'Oak Street', author_user: 'sam', created_at: '2026-12-01T15:00:00Z' },
+      { id: 3, message: 'Seed order', deadline_date: null, project_name: '', author_user: 'sam', created_at: '2026-12-01T15:00:00Z' }];
+    const l = dlK._test.choiceLabels(two);
+    return new Set([...l.values()]).size === 3 && /#1$/.test(l.get(1)) && /#2$/.test(l.get(2)) && l.get(3) === 'Seed order';
+  })());
+ok('no Undo for taking a file off an order that also takes it off deliveries', docK._test.inverse('docs.edit', { request: { lineLinks: 2 } }) === null
+  && docK._test.inverse('docs.edit', { request: { lineLinks: 0 } }) === 'docs.edit' && docK._test.inverse('docs.delete', {}) === 'docs.restore'
+  && docK._test.inverse('docs.folder.create', {}) === 'docs.folder.delete');
+ok('a deadline\'s date reads the same from the driver as a Date or text', dlK._test.isoDate(new Date(2027, 0, 15)) === '2027-01-15' && dlK._test.isoDate('2027-01-15') === '2027-01-15'
+  && dlK._test.isoDate(null) === null);
+ok('Documents offers no rename, note or folder move, so no tool takes one', (() => {
+  const t = registry.ROW_TOOLS.find(x => x.name === 'propose_document_po_link');
+  const props = Object.keys(t.schema().properties);
+  return !props.some(p => /name|note|folder|move/.test(p)) && props.includes('link_po') && props.includes('unlink_po');
+})());
+ok('a red card asks for a name as a keyboard types it (dashes and curly quotes folded), and the confirm folds what is typed the same way',
+  common.typeable('Survey \u2013 Rev B.pdf') === 'Survey - Rev B.pdf' && common.typeable('Owner\u2019s \u201cfinal\u201d copy') === 'Owner\'s "final" copy'
+  && common.typeable('Plain name.pdf') === 'Plain name.pdf'
+  && /return typeable\(/.test(/function normTyped\(s\) \{[^}]*\}/.exec(fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/execute.js'), 'utf8'))[0]));
+ok('  no other form is taken: a file\'s delete card holds no confirmAlso', !/confirmAlso/.test(fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/execute.js'), 'utf8'))
+  && !/confirmAlso/.test(fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/documents.js'), 'utf8')));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

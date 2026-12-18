@@ -346,8 +346,12 @@ const ROW_RECORDS = [...new Set(Object.values(rowKinds.KINDS).map(k => k.records
 function touchedOut(t) {
   const list = v => (Array.isArray(v) ? v : []).map(txt).filter(Boolean);
   if (t && t.kind === 'doc') {
+    // also: the other records the change touched (a row's Detach: the
+    // Procurement sheet), each its own message (m18 and later announce them).
+    const also = (Array.isArray(t.also) ? t.also : []).filter(x => x && ROW_RECORDS.includes(x.kind))
+      .map(x => ({ kind: x.kind, divisions: list(x.divisions), ids: list(x.ids) }));
     return { kind: 'doc', divisions: list(t.divisions), ids: list(t.ids), poIds: list(t.poIds), poLineIds: list(t.poLineIds),
-      projectIds: list(t.projectIds), documentIds: list(t.documentIds) };
+      projectIds: list(t.projectIds), documentIds: list(t.documentIds), ...(also.length ? { also } : {}) };
   }
   // A row kind's records message (PR 3): the kind open pages listen for.
   if (t && typeof t.kind === 'string' && ROW_RECORDS.includes(t.kind)) {

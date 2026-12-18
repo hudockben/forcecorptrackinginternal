@@ -32,6 +32,7 @@ const { afterNewCard } = require('./propose');
 const files = require('./files');
 // The row kinds (PR 3): their own preflight, run, landed and undo (./kinds).
 const rowKinds = require('./kinds');
+const { typeable } = require('./kinds/common');
 
 const NOT_FOUND = { status: 404, body: { error: 'No such change card.' } };
 const POLL_MS = 500;
@@ -82,8 +83,11 @@ function clientCard(row, authz) {
 }
 files.__clientCard.clientCard = clientCard;
 
+// What is typed on a red card, read as the card asks it: a keyboard's
+// hyphen and straight quotes for the name's dashes and curly quotes
+// (kinds/common.js typeable), any case and spacing.
 function normTyped(s) {
-  return String(s == null ? '' : s).trim().replace(/\s+/g, ' ').toUpperCase();
+  return typeable(String(s == null ? '' : s)).trim().replace(/\s+/g, ' ').toUpperCase();
 }
 
 /** The undo a done card offers, for this reader now. */
@@ -163,7 +167,7 @@ function rowUndoOffer(authz, row, item, resultOk, noop) {
   const K = rowKinds.spec(row.kind);
   if (!resultOk || noop || !K || !item) return { offered: false, note: '' };
   const inv = K.inverse(item);
-  if (!inv) return { offered: false, note: 'No Undo for this change.' };
+  if (!inv) return { offered: false, note: (typeof K.noUndoNote === 'function' && K.noUndoNote(item)) || 'No Undo for this change.' };
   const IK = rowKinds.spec(inv);
   if (!IK || !IK.policy(authz, row.division).ok) return { offered: false, note: K.noUndoAtLevel(item) };
   const until = new Date(Date.now() + store.UNDO_MS).toISOString();
@@ -257,12 +261,15 @@ async function confirm({ sql, authz, authorization }, { id, thread, confirmText,
   if (!row || !threadId || Number(row.thread_id) !== threadId) return NOT_FOUND;
   const items = await store.getItems(sql, row.id);
   const item = items[0] || null;
-  if (row.status === 'proposed' && item && registry.DANGER.has(row.kind)) {
+  // A red kind's card, or a red card of an edit kind (a file detached from a
+  // Procurement row or a delivery, G2: the page asks first): its name typed.
+  const typedCard = registry.DANGER.has(row.kind) || Boolean(row.card && row.card.danger === true && row.card.confirm && row.card.confirm.typed);
+  if (row.status === 'proposed' && item && typedCard) {
     const want = (item.request && item.request.confirmText) || (row.card && row.card.record) || '';
     if (normTyped(confirmText) !== normTyped(want)) {
       // A reader whose level sees nothing of the card now is not told its name.
       const said = preview.cardHidden(row.card, authz) ? 'the name the card asked for' : `\u201c${want}\u201d`;
-      return { status: 400, body: { ok: false, error: `Type ${said} to ${row.kind === 'docs.trash' ? 'move it to the trash' : 'delete'}.`, card: clientCard(row, authz) } };
+      return { status: 400, body: { ok: false, error: `Type ${said} to ${['docs.trash', 'docs.delete'].includes(row.kind) ? 'move it to the trash' : row.kind === 'docs.edit' ? 'detach it' : 'delete'}.`, card: clientCard(row, authz) } };
     }
   }
   // A file card whose library file reaches more people in the vault than in

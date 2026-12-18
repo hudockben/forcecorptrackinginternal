@@ -21,11 +21,19 @@
  *     'supplier-contact'. Another division's message is ignored, and nothing
  *     is read while a box has the focus: it waits for the focus to leave.
  *     FCT_RECORDS_LISTENS says which kinds each page reads again.
+ *   - PR 3, G2: a 'deadline' message of the page's division reads the Home
+ *     tab's deadlines again while Home is showing (and nothing otherwise),
+ *     and the Schedule's (a job with no end date takes its deadline from
+ *     them) while the Schedule is showing, else when it is next opened; an
+ *     'equipment-hours' message of the division 'company' drops the
+ *     equipment figures (EquipCost.invalidate); and the pages list 'doc',
+ *     'deadline' and 'equipment-hours' in FCT_RECORDS_LISTENS.
  *   - A page loaded new while the browser holds an older copy of a shared
  *     script (cached at the URL it was pinned at before its hook): the page
  *     asks for the script at its new pin, so each kind in its
  *     FCT_RECORDS_LISTENS has its hook (procurement.js?v=2 on tracker.html,
- *     PR 3, G1).
+ *     PR 3, G1; equipment-cost.js?v=2 on the job pages, executive.html and
+ *     quarry.html, G2).
  *
  * Run: node scripts/test-mathis-records-jobpages-browser.js
  *      (skips cleanly when playwright is not installed; PW_CHROMIUM picks the browser binary)
@@ -72,7 +80,7 @@ const order = (id, num) => ({ id, po_number: num, title: 'Stone', supplier: 'Gra
 
 async function openPage(browser, file, division, { storage = {} } = {}) {
   const W = { pos: [order('o41', 'PO-0041'), order('o42', 'PO-0042')], retired: ['PO-0043'], retiredThrough: 0,
-    poGets: [], posts: [], postAnswer: null, procGets: 0, scGets: 0 };
+    poGets: [], posts: [], postAnswer: null, procGets: 0, scGets: 0, dlGets: [] };
   const ctx = await browser.newContext({ viewport: { width: 1474, height: 900 } });
   const page = await ctx.newPage();
   const errors = [];
@@ -124,6 +132,10 @@ async function openPage(browser, file, division, { storage = {} } = {}) {
       return send(200, { ok: true, contacts: [{ id: 'sc1', supplier_name: 'Granite Ridge Supply', name: 'Robin Vale', email: 'robin@granite.example', phone: '', updated_at: '2026-12-01T00:00:00.000Z' }], canEdit: true });
     }
     if (p === '/api/daily-rows') return m === 'GET' ? send(200, { rows: [], hasMore: false }) : send(200, { ok: true });
+    if (p === '/api/deadlines') {
+      if (m === 'GET') W.dlGets.push(q.division);
+      return send(200, { deadlines: [{ id: 1, message: 'Seed walk', deadline_date: '2027-01-15', project_name: 'Hollow Creek Fields', author_user: 'ada', created_at: '2026-12-01T00:00:00.000Z' }].concat(W.dlExtra || []) });
+    }
     const value = k => {
       if (/_projects_index$/.test(k)) return ['p1'];
       if (/_project_p1$/.test(k)) return PROJECT;
@@ -166,7 +178,7 @@ async function pageChecks(browser, file, division) {
 
   // ── Records messages ──
   const listens = await page.evaluate(() => window.FCT_RECORDS_LISTENS || null);
-  const want = division === 'turf' ? ['po', 'procurement', 'supplier-contact'] : ['po'];
+  const want = division === 'turf' ? ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours'] : ['doc', 'po', 'deadline', 'equipment-hours'];
   ok(`FCT_RECORDS_LISTENS is ${JSON.stringify(want)}`, JSON.stringify(listens) === JSON.stringify(want), listens);
   let n = W.poGets.length;
   await post(page, { kind: 'po', division: division === 'turf' ? 'paving' : 'turf', ids: ['x'] });
@@ -195,6 +207,78 @@ async function pageChecks(browser, file, division) {
   await page.evaluate(() => document.getElementById('__records_probe').remove());
   W.retired = ['PO-0043'];
   W.retiredThrough = 0;
+
+  // ── PR 3, G2: deadlines and the hours a work day ──
+  const tab = t => page.evaluate(t => {
+    const b = t === 'home' ? document.querySelector('.tab-btn[data-tab="home"]')
+      : [...document.querySelectorAll('.tab-btn[data-tab]')].find(x => x.dataset.tab !== 'home' && x.offsetParent !== null);
+    if (b) b.click();
+    return typeof activeTab !== 'undefined' ? activeTab : null;
+  }, t);
+  ok('(setup) Home is showing', (await tab('home')) === 'home');
+  await until(() => W.dlGets.length > 0, 3000);
+  await sleep(300);
+  let d = W.dlGets.length;
+  await post(page, { kind: 'deadline', division, ids: ['1'] });
+  ok('a deadline message of this division, with Home showing: the deadlines are read again', await until(() => W.dlGets.length > d, 2500)
+    && W.dlGets.slice(d).every(x => x === division), W.dlGets.slice(d));
+  d = W.dlGets.length;
+  await post(page, { kind: 'deadline', division: division === 'paving' ? 'turf' : 'paving', ids: ['1'] });
+  await sleep(700);
+  ok('  another division\'s deadline message reads nothing', W.dlGets.length === d, W.dlGets.slice(d));
+  const away = await tab('other');
+  await sleep(200);
+  d = W.dlGets.length;
+  await post(page, { kind: 'deadline', division, ids: ['1'] });
+  await sleep(700);
+  ok('  with another tab showing (' + away + '), nothing is read: Home reads them when it opens', away && away !== 'home' && W.dlGets.length === d, W.dlGets.slice(d));
+  await tab('home');
+  ok('  and opening Home reads them', await until(() => W.dlGets.length > d, 2500));
+  // The Schedule: a job with no end date takes its deadline from these.
+  const toSchedule = () => page.evaluate(() => {
+    if (typeof schedulesSwitchTab === 'function' && document.getElementById('schedules-item-schedule')) schedulesSwitchTab('schedule');
+    else { const b = document.querySelector('.tab-btn[data-tab="schedule"]'); if (b) b.click(); }
+    return typeof activeTab !== 'undefined' ? activeTab : null;
+  });
+  ok('(setup) the Schedule is showing', (await toSchedule()) === 'schedule');
+  await until(() => page.evaluate(() => _schedDeadlinesLoaded === true), 3000);
+  await sleep(300);
+  await page.evaluate(() => {
+    window.__schedRenders = 0;
+    const was = window.renderScheduleTab;
+    window.renderScheduleTab = function () { window.__schedRenders++; return was.apply(this, arguments); };
+  });
+  W.dlExtra = [{ id: 2, message: 'Infill top-off', deadline_date: '2027-02-14', project_name: 'Hollow Creek Fields', author_user: 'ada', created_at: '2026-12-02T00:00:00.000Z' }];
+  d = W.dlGets.length;
+  await post(page, { kind: 'deadline', division, ids: ['2'] });
+  ok('a deadline message with the Schedule showing: its deadlines are read again', await until(() => W.dlGets.length > d, 2500)
+    && W.dlGets.slice(d).every(x => x === division), W.dlGets.slice(d));
+  ok('  and it is drawn again with the new one', await until(() => page.evaluate(() => window.__schedRenders > 0
+    && _schedDeadlines.some(x => x.id === 2)), 2500), await page.evaluate(() => [window.__schedRenders, _schedDeadlines.map(x => x.id)]));
+  await tab('other');
+  await sleep(200);
+  W.dlExtra = [];
+  d = W.dlGets.length;
+  await post(page, { kind: 'deadline', division, ids: ['2'] });
+  await sleep(700);
+  ok('  with another tab showing, nothing is read, and the Schedule\'s copy is marked old', W.dlGets.length === d
+    && await page.evaluate(() => _schedDeadlinesLoaded === false), [W.dlGets.slice(d), await page.evaluate(() => _schedDeadlinesLoaded)]);
+  await toSchedule();
+  ok('  and opening the Schedule reads them', await until(() => W.dlGets.length > d
+    && page.evaluate(() => !_schedDeadlines.some(x => x.id === 2)), 2500), W.dlGets.slice(d));
+  await tab('home');
+  await sleep(300);
+  await page.evaluate(() => {
+    window.__invalidated = 0;
+    const was = window.EquipCost.invalidate;
+    window.EquipCost.invalidate = function () { window.__invalidated++; return was.apply(this, arguments); };
+  });
+  await post(page, { kind: 'equipment-hours', division: 'company', ids: [] });
+  ok('the company\'s hours a work day changed: the equipment figures are dropped (EquipCost.invalidate)',
+    await until(() => page.evaluate(() => window.__invalidated === 1), 2500), await page.evaluate(() => window.__invalidated));
+  await post(page, { kind: 'equipment-hours', division, ids: [] });
+  await sleep(600);
+  ok('  an hours message filed under a division (not the company) is ignored', await page.evaluate(() => window.__invalidated === 1));
 
   // ── A single-order POST answered deleted or moved ──
   await page.evaluate(() => {
@@ -271,6 +355,8 @@ const OLD_COPIES = [
   // [the old URL, the file, the copy before the hook, the hook (in the page), the kinds that need it]
   ['/procurement.js', 'procurement.js', t => t.replace('    contactsChanged() {', '    contactsChangedNotYet() {'),
     'Boolean(window.FCTProcurement) && typeof FCTProcurement.contactsChanged === "function"', ['supplier-contact']],
+  ['/equipment-cost.js', 'equipment-cost.js', t => t.replace('window.EquipCost = { panel, executive, invalidate,', 'window.EquipCost = { panel, executive,'),
+    'Boolean(window.EquipCost) && typeof EquipCost.invalidate === "function"', ['equipment-hours']],
 ];
 const JOB_PAGES = [['tracker.html', 'turf'], ['paving.html', 'paving'], ['kiewit-pinetree.html', 'kiewit'], ['kiewit-mansio.html', 'mansio'],
   ['executive.html', 'executive'], ['quarry.html', 'quarry']];

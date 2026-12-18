@@ -39,6 +39,11 @@ const HANDLERS = {
   // remember, the Suppliers tab's edit and delete.
   procurement:           () => require('../../procurement'),
   'supplier-contacts':   () => require('../../supplier-contacts'),
+  // The Home tab's deadlines (post and delete), and the company's hours a
+  // work day on the Executive Equipment tab (PR 3, G2). The job Documents
+  // kinds use `documents` above: its PATCH, DELETE and folder POST.
+  deadlines:               () => require('../../deadlines'),
+  'equipment-utilization': () => require('../../equipment-utilization'),
 };
 
 function fakeRes() {
