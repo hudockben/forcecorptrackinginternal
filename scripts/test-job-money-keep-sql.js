@@ -1,0 +1,782 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * Job money a save below level 3 does not change, against a real Postgres:
+ * the real api/bid-items.js and api/data/[key].js, real sign-in tokens, the
+ * real requireAuth reading each users row (api/lib/job-money-keep.js has the
+ * merge rules; scripts/test-job-money-keep.js runs them case by case).
+ *
+ *   a bid line's price        kept as stored below level 3, or where the page
+ *                             says it draws no money (costFree); a page that
+ *                             does not say so is refused when it would change
+ *                             one (409 Reload); a priced line's codes and unit
+ *                             likewise; the bid mirror reads the line as stored
+ *   a job saved whole         the same, line by line; lines the save leaves
+ *                             out, lines with no id or a shared id, a record
+ *                             sent with no bid; two priced lines' codes
+ *                             swapped; the split by year from stale prices or
+ *                             with no bid; a new job with prices; under a
+ *                             compare-and-set, and 503 after six lost rounds
+ *   Cost Tracking's rows      below level 3 a save changes only their status,
+ *                             rows with no id included; 409 after six lost
+ *                             rounds
+ *   a partial update's bid    admin and level 3 only, and its contract by year
+ *   Mathis                    its writes run these handlers, and none of its
+ *                             actions writes a job, a bid line or cost rows
+ *
+ * Run: PG_TEST_URL=postgres://fct_test_user:test@localhost/fct_test node scripts/test-job-money-keep-sql.js
+ *      Set the database up first — auth-schema.sql THEN neon-schema.sql.
+ *      Refuses a database whose name does not look like a test database; it
+ *      creates and removes one company of its own.
+ */
+
+const fs     = require('fs');
+const path   = require('path');
+const Module = require('module');
+const { Pool, Client } = require('pg');
+
+const URL = process.env.PG_TEST_URL || 'postgres://fct_test_user:test@localhost/fct_test';
+const dbName = (URL.split('/').pop() || '').split('?')[0];
+if (!/test/i.test(dbName)) {
+  console.error(`Refusing to run: "${dbName}" does not look like a test database.`);
+  process.exit(1);
+}
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'job-money-keep-test-secret';
+
+const CO = 'JMKEEP';
+const pool = new Pool({ connectionString: URL, max: 10 });
+
+// The driver the handlers get: each statement as the neon driver sends it.
+// `hook` (when set) is told of each statement after it ran: the races below
+// land a colleague's save between a handler's read and its write.
+let hook = null;
+let statements = [];
+const origLoad = Module._load;
+Module._load = function (request) {
+  if (request === '@neondatabase/serverless') {
+    return { neon: () => async (strings, ...values) => {
+      let text = '';
+      strings.forEach((s, i) => { text += s + (i < values.length ? '$' + (i + 1) : ''); });
+      statements.push(text);
+      const rows = (await pool.query(text, values)).rows;
+      if (hook) await hook(text, values, rows);
+      return rows;
+    } };
+  }
+  return origLoad.apply(this, arguments);
+};
+
+const ROOT = path.resolve(__dirname, '..');
+const jwt = require('jsonwebtoken');
+const { MIN_PAGE_REV } = require(path.join(ROOT, 'api/lib/page-rev.js'));
+const H = {
+  bid:  require(path.join(ROOT, 'api/bid-items.js')),
+  data: require(path.join(ROOT, 'api/data/[key].js')),
+};
+
+let passed = 0, failed = 0;
+function assert(label, cond, detail) {
+  if (cond) { passed++; console.log(`  ✓ ${label}`); }
+  else      { failed++; console.error(`  ✗ ${label}${detail !== undefined ? '  — ' + String(detail).slice(0, 500) : ''}`); }
+}
+const show = r => `${r.statusCode} ${JSON.stringify(r.body)}`;
+const q = (text, values = []) => pool.query(text, values).then(r => r.rows);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const quiet = async fn => {
+  const w = console.warn, e = console.error;
+  console.warn = () => {}; console.error = () => {};
+  try { return await fn(); } finally { console.warn = w; console.error = e; }
+};
+
+function fakeRes() {
+  return {
+    statusCode: 200, body: null, headers: {},
+    setHeader(k, v) { this.headers[k] = v; }, status(c) { this.statusCode = c; return this; },
+    json(o) { this.body = o; return this; }, end() { return this; }, send(o) { this.body = o; return this; },
+  };
+}
+async function call(handler, method, query, body, user) {
+  const res = fakeRes();
+  const headers = { 'x-fct-page-rev': String(MIN_PAGE_REV) };
+  if (user) headers.authorization = 'Bearer ' + user.token;
+  try {
+    await quiet(() => handler({ method, query: query || {}, body: body === undefined ? {} : body, headers }, res));
+  } catch (err) {
+    res.statusCode = 'threw'; res.body = { error: err.message };
+  }
+  return res;
+}
+
+// ── People ───────────────────────────────────────────────────────────────
+const PEOPLE = {
+  T_ADMIN: { turf: 'admin' }, T_L3: { turf: 'level3' }, T_L2: { turf: 'level2' }, T_L1: { turf: 'level1' }, T_SALES: { turf: 'sales' },
+  P_L3: { paving: 'level3' }, P_L2: { paving: 'level2' }, P_SALES: { paving: 'sales' },
+  K_L3: { kiewit: 'level3' }, K_L2: { kiewit: 'level2' },
+  M_L3: { mansio: 'level3' }, M_L2: { mansio: 'level2' },
+  TL2_PA: { turf: 'level2', paving: 'admin' }, TL3_PL2: { turf: 'level3', paving: 'level2' },
+  PLAT: null,
+};
+const U = {};
+function legacyRole(roles) {
+  if (roles.turf === 'sales') return 'level1';
+  if (roles.turf && roles.turf !== 'no_access') return roles.turf;
+  return ['admin', 'level3', 'level2', 'level1'].find(r => Object.values(roles).includes(r)) || 'level1';
+}
+
+async function setup() {
+  await teardown();
+  await q(`INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Job Money Keep Test', $2)`,
+    [CO, ['turf', 'paving', 'kiewit', 'mansio']]);
+  for (const [name, roles] of Object.entries(PEOPLE)) {
+    const plat = roles === null;
+    const [row] = await q(
+      `INSERT INTO users (username, company_code, password_hash, role, is_platform_admin, division_roles)
+       VALUES ($1, $2, 'x', $3, $4, $5::jsonb) RETURNING id`,
+      [('jmk_' + name).toLowerCase(), CO, plat ? 'admin' : legacyRole(roles), plat, plat ? null : JSON.stringify(roles)]);
+    // A token claims whatever it was signed with; requireAuth re-reads the row.
+    const token = jwt.sign({ userId: row.id, username: ('jmk_' + name).toLowerCase(), companyCode: CO, role: 'admin' },
+      process.env.JWT_SECRET, { expiresIn: '1h' });
+    U[name] = { id: row.id, token };
+  }
+}
+async function teardown() {
+  try { await q(`DELETE FROM bid_items WHERE company_code = $1`, [CO]); } catch { /* ok */ }
+  try { await q(`DELETE FROM cost_items WHERE company_code = $1`, [CO]); } catch { /* ok */ }
+  try { await q(`DELETE FROM purchase_orders WHERE company_code = $1`, [CO]); } catch { /* ok */ }
+  try { await q(`DELETE FROM projects WHERE company_code = $1`, [CO]); } catch { /* ok */ }
+  await q(`DELETE FROM app_data WHERE key LIKE $1`, [CO + ':%']);
+  await q(`DELETE FROM users WHERE company_code = $1`, [CO]);
+  await q(`DELETE FROM companies WHERE code = $1`, [CO]);
+}
+
+// ── Jobs ─────────────────────────────────────────────────────────────────
+// Ids of this suite's own: projects.id and bid_items.id are keys across companies.
+let jobN = 0;
+const PREFIX = { turf: 'fct_project_', paving: 'fct_paving_project_', kiewit: 'fct_kiewit_project_', mansio: 'fct_mansio_project_' };
+const line = (id, uc, extra) => Object.assign({ id, cost_code: 'Sod', sub_code: 'S-' + id, description: 'Line ' + id,
+  quantity: 10, unit: 'SY', unit_cost: uc, start_date: '2027-03-01', target_date: '2027-03-20', planned_rate: 100, change_orders: [] }, extra || {});
+async function seed(division, record) {
+  const id = `jmk${++jobN}${division[0]}`;
+  const key = PREFIX[division] + id;
+  if (division === 'turf') await q(`INSERT INTO projects (id, company_code, name) VALUES ($1, $2, 'Job') ON CONFLICT (id) DO NOTHING`, [id, CO]);
+  const value = record === null ? null : Object.assign({ id, 'project-name': 'Job ' + id }, record);
+  await q(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())`, [CO + ':' + key, JSON.stringify(value)]);
+  return { id, key, division };
+}
+const rowOf = async key => (await q(`SELECT value, updated_at::text AS t FROM app_data WHERE key = $1`, [CO + ':' + key]))[0];
+const blob = async key => { const r = await rowOf(key); return r ? r.value : undefined; };
+const bidOf = async key => ((await blob(key)) || {}).bidItems || [];
+const lineOf = async (key, id) => (await bidOf(key)).find(b => b && b.id === id);
+// The same, as {} where the line is gone (a check of its fields then fails, rather than crash).
+const lineAt = async (key, id) => (await lineOf(key, id)) || {};
+const raw = async key => (await q(`SELECT value::text AS v, updated_at::text AS t FROM app_data WHERE key = $1`, [CO + ':' + key]))[0];
+const mirrorCost = async id => { const r = (await q(`SELECT unit_cost FROM bid_items WHERE id = $1`, [id]))[0]; return r ? Number(r.unit_cost) : undefined; };
+
+const putLine = (user, job, item, extra) => call(H.bid, 'PUT',
+  { id: item.id, projectId: job.id, projectKey: job.key }, Object.assign({ bidItem: item, ts: Date.now() }, extra || {}), user);
+const putJob = (user, key, value, extra) => call(H.data, 'PUT', { key }, Object.assign({ value }, extra || {}), user);
+const FREE = { costFree: true };
+
+// ── /api/bid-items ───────────────────────────────────────────────────────
+async function testBidLine() {
+  console.log('\n/api/bid-items — a line saved below level 3 keeps its stored price');
+  let job = await seed('turf', { bidItems: [line('a', 5)] });
+  const lineA = line('a', 99, { quantity: 12, start_date: '2027-04-01', target_date: '2027-04-30', planned_rate: 140,
+    change_orders: [{ id: 'co1', date: '2027-02-01', qty_delta: 2, note: 'more' }] });
+  let r = await putLine(U.T_L2, job, lineA, FREE);
+  let a = await lineAt(job.key, 'a');
+  assert('Turf level 2, costFree, sending 99 over 5: 200', r.statusCode === 200, show(r));
+  assert('…the stored price is still 5', a && a.unit_cost === 5, JSON.stringify(a));
+  assert('…its quantity, dates, Plan / Day and change orders are the request\'s', a && a.quantity === 12 && a.start_date === '2027-04-01'
+    && a.target_date === '2027-04-30' && a.planned_rate === 140 && a.change_orders.length === 1 && a.change_orders[0].qty_delta === 2, JSON.stringify(a));
+  assert('…the bid mirror holds 5', (await mirrorCost('a')) === 5, await mirrorCost('a'));
+  assert('…the answer says the price was kept, and what it is', r.body && r.body.ok === true && r.body.pricesKept === true
+    && JSON.stringify(r.body.prices) === JSON.stringify({ unit_cost: 5 }), show(r));
+
+  let before = await raw(job.key);
+  r = await putLine(U.T_L2, job, line('a', 99, { quantity: 13 }));
+  assert('the same without costFree (a page from before): 409 Reload, saying why', r.statusCode === 409 && r.body.error === 'Reload'
+    && /only level 3 and admin/.test(r.body.detail) && /Reload the page/.test(r.body.detail), show(r));
+  assert('…the job byte for byte as it was', JSON.stringify(await raw(job.key)) === JSON.stringify(before));
+  r = await putLine(U.T_L2, job, line('a', '5.00', { quantity: 14 }));
+  assert('…sending the stored price ("5.00"): 200, merged', r.statusCode === 200 && (await lineAt(job.key, 'a')).quantity === 14
+    && (await lineAt(job.key, 'a')).unit_cost === 5, show(r));
+
+  r = await putLine(U.T_L2, job, line('n', 7), FREE);
+  let n = await lineAt(job.key, 'n');
+  assert('Turf level 2, costFree, adding a line priced 7: 200, stored with no price ("")', r.statusCode === 200 && n && n.unit_cost === '', JSON.stringify(n));
+  assert('…the mirror holds 0', (await mirrorCost('n')) === 0, await mirrorCost('n'));
+  r = await putLine(U.T_L2, job, line('n2', 7));
+  assert('…without costFree: 409 Reload, nothing added', r.statusCode === 409 && r.body.error === 'Reload' && !(await lineOf(job.key, 'n2')), show(r));
+
+  job = await seed('turf', { bidItems: [{ id: 'q', cost_code: 'Old', quantity: 2, unitCost: 7 }] });
+  r = await putLine(U.T_L2, job, { id: 'q', cost_code: 'Old', quantity: 3, unitCost: 7 }, FREE);
+  let ql = await lineAt(job.key, 'q');
+  assert('a line priced only by unitCost keeps unitCost 7 after a Turf level 2 edit', r.statusCode === 200 && ql.unitCost === 7 && !('unit_cost' in ql)
+    && ql.quantity === 3, JSON.stringify(ql));
+  assert('…and the answer and the mirror name it', JSON.stringify(r.body.prices) === JSON.stringify({ unitCost: 7 }) && (await mirrorCost('q')) === 7, show(r));
+  r = await putLine(U.T_L2, job, { id: 'q', cost_code: 'Old', quantity: 4, unit_cost: 9, unitCost: 7 });
+  assert('…a price typed over it from a page from before: 409 Reload', r.statusCode === 409 && (await lineAt(job.key, 'q')).quantity === 3, show(r));
+
+  console.log('\n/api/bid-items — a priced line keeps its codes and unit below level 3');
+  job = await seed('turf', { bidItems: [line('pc', 5), line('np', '')] });
+  r = await putLine(U.T_L2, job, line('pc', 5, { cost_code: 'Seed', sub_code: 'S-moved', unit: 'AC', quantity: 11 }), FREE);
+  let pc = await lineAt(job.key, 'pc');
+  assert('Turf level 2, costFree, a priced line sent with other codes and unit: 200, its codes and unit as stored', r.statusCode === 200
+    && pc.cost_code === 'Sod' && pc.sub_code === 'S-pc' && pc.unit === 'SY' && pc.unit_cost === 5, `${show(r)} ${JSON.stringify(pc)}`);
+  assert('…its quantity the request\'s', pc.quantity === 11, JSON.stringify(pc));
+  const mrow = (await q(`SELECT cost_code, sub_code, unit, unit_cost::float AS uc, quantity::float AS qty FROM bid_items WHERE id = 'pc'`))[0] || {};
+  assert('…and the bid mirror holds the stored codes, unit and price', mrow.cost_code === 'Sod' && mrow.sub_code === 'S-pc' && mrow.unit === 'SY'
+    && mrow.uc === 5 && mrow.qty === 11, JSON.stringify(mrow));
+  r = await putLine(U.T_L2, job, line('np', '', { sub_code: 'S-named', unit: 'LF' }), FREE);
+  assert('…a line with no price renamed and re-measured: stored (Turf level 2 names the lines it adds)', r.statusCode === 200
+    && (await lineAt(job.key, 'np')).sub_code === 'S-named' && (await lineAt(job.key, 'np')).unit === 'LF', show(r));
+  before = await raw(job.key);
+  r = await putLine(U.T_L2, job, line('pc', 5, { sub_code: 'S-moved' }));
+  assert('…the priced line renamed from a page from before: 409 Reload, saying why', r.statusCode === 409 && r.body.error === 'Reload'
+    && /cost code, sub code or unit of a line that has a price/.test(r.body.detail), show(r));
+  assert('…the job byte for byte as it was', JSON.stringify(await raw(job.key)) === JSON.stringify(before));
+  r = await putLine(U.T_L3, job, line('pc', 5, { sub_code: 'S-moved' }));
+  assert('(control) level 3 renames it (200)', r.statusCode === 200 && (await lineAt(job.key, 'pc')).sub_code === 'S-moved', show(r));
+
+  // The statement reads a price as hasPrice does (api/lib/job-money-keep.js):
+  // each value on a line of its own, renamed by Turf level 2; the sub code is
+  // kept exactly where hasPrice says the line has a price.
+  const priceValues = [['unit_cost', 5], ['unit_cost', '5'], ['unit_cost', '$1,250.00'], ['unit_cost', '0'], ['unit_cost', '0.00'], ['unit_cost', ''],
+    ['unit_cost', null], ['unit_cost', 'abc'], ['unit_cost', '-3'], ['unit_cost', '.5'], ['unit_cost', '-'], ['unit_cost', '1.2.3'], ['unit_cost', '5.'],
+    ['unit_cost', true], ['unit_cost', { v: 1 }], ['unit_cost', 0], ['unitCost', 7], ['bid_item_cost', '0'], ['bidItemCost', '12-3'], ['unit_cost', '..5']];
+  const { hasPrice } = require(path.join(ROOT, 'api/lib/job-money-keep.js'));
+  job = await seed('turf', { bidItems: priceValues.map(([k, v], i) => ({ id: 'pv' + i, cost_code: 'Sod', sub_code: 'S' + i, quantity: 1, [k]: v })) });
+  const disagree = [];
+  for (let i = 0; i < priceValues.length; i++) {
+    const [k, v] = priceValues[i];
+    const stored = { id: 'pv' + i, cost_code: 'Sod', sub_code: 'S' + i, quantity: 1, [k]: v };
+    r = await putLine(U.T_L2, job, { id: 'pv' + i, cost_code: 'Sod', sub_code: 'S' + i + '-new', quantity: 2, [k]: v }, FREE);
+    const kept = (await lineAt(job.key, 'pv' + i)).sub_code === 'S' + i;
+    if (r.statusCode !== 200 || kept !== hasPrice(stored)) disagree.push(`${k}=${JSON.stringify(v)}: ${r.statusCode} kept=${kept} hasPrice=${hasPrice(stored)}`);
+  }
+  assert(`the statement tells a priced line as hasPrice does, over ${priceValues.length} kinds of value`, disagree.length === 0, disagree.join('; '));
+
+  // The mirror reads a line's price as a whole save's mirror does (syncForKey:
+  // unit_cost, else unitCost), whichever save ran last.
+  job = await seed('turf', { bidItems: [{ id: 'mo', cost_code: 'Sod', sub_code: 'S-mo', quantity: 2, unit_cost: '', unitCost: 7 }] });
+  r = await putLine(U.T_L2, job, { id: 'mo', cost_code: 'Sod', sub_code: 'S-mo', quantity: 3, unit_cost: '', unitCost: 7 }, FREE);
+  const afterLine = await mirrorCost('mo');
+  r = await putJob(U.T_L3, job.key, await blob(job.key));
+  const afterWhole = await mirrorCost('mo');
+  assert('a line stored with unit_cost "" and unitCost 7: the mirror reads the same after a level 2 line save as after a whole save',
+    r.statusCode === 200 && afterLine === afterWhole, `line save ${afterLine}, whole save ${afterWhole}`);
+
+  job = await seed('turf', { bidItems: [line('x', 5), line('x', 9)] });
+  r = await putLine(U.T_L2, job, line('x', 1, { quantity: 30 }), FREE);
+  let xs = (await bidOf(job.key)).filter(b => b.id === 'x');
+  assert('two lines sharing an id each keep their own price (5 and 9)', r.statusCode === 200 && xs.length === 2
+    && xs[0].unit_cost === 5 && xs[1].unit_cost === 9 && xs.every(b => b.quantity === 30), JSON.stringify(xs));
+
+  // A level 3 price lands while the level 2 line save waits on the row.
+  job = await seed('turf', { bidItems: [line('r', 5)] });
+  const tx = new Client({ connectionString: URL });
+  await tx.connect();
+  try {
+    await tx.query('BEGIN');
+    await tx.query(`UPDATE app_data SET value = jsonb_set(value, '{bidItems,0,unit_cost}', '6'), updated_at = NOW() WHERE key = $1`, [CO + ':' + job.key]);
+    const pending = putLine(U.T_L2, job, line('r', 5, { quantity: 50 }), FREE);
+    let waiting = false;
+    for (let i = 0; i < 50 && !waiting; i++) {
+      await sleep(40);
+      waiting = (await q(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`))[0].n > 0;
+    }
+    assert('race: the level 2 line save waits on the row a level 3 holds', waiting);
+    await tx.query('COMMIT');
+    r = await pending;
+    const rl = await lineAt(job.key, 'r');
+    assert('race: the level 2 save lands (200) with the level 3\'s price, 6, and its own quantity', r.statusCode === 200 && rl.unit_cost === 6
+      && rl.quantity === 50, `${show(r)} ${JSON.stringify(rl)}`);
+  } finally { try { await tx.query('ROLLBACK'); } catch { /* committed */ } await tx.end(); }
+
+  console.log('\n/api/bid-items — admin and level 3 set prices as before (control)');
+  for (const [who, division] of [['T_L3', 'turf'], ['T_ADMIN', 'turf'], ['PLAT', 'turf'], ['P_L3', 'paving'], ['TL2_PA', 'paving'], ['TL3_PL2', 'turf']]) {
+    job = await seed(division, { bidItems: [line('c', 5)] });
+    r = await putLine(U[who], job, line('c', 8.5));
+    assert(`${who} (${division}): 200 { ok: true }, the price 8.5 stored`, r.statusCode === 200 && JSON.stringify(r.body) === '{"ok":true}'
+      && (await lineAt(job.key, 'c')).unit_cost === 8.5, show(r));
+  }
+  job = await seed('paving', { bidItems: [line('c', 5)] });
+  r = await putLine(U.TL3_PL2, job, line('c', 8.5));
+  assert('TL3_PL2 on Paving (level 2 there): refused the line save, as before (403)', r.statusCode === 403 && (await lineAt(job.key, 'c')).unit_cost === 5, show(r));
+
+  console.log('\n/api/bid-items — a deleted or archived job is answered as before');
+  job = await seed('turf', null);
+  r = await putLine(U.T_L2, job, line('d', 9));
+  assert('a deleted job, from a page from before: 409 Deleted', r.statusCode === 409 && r.body.error === 'Deleted', show(r));
+  job = await seed('turf', { archived: true, archivedAt: '2027-01-01T00:00:00Z', bidItems: [line('d', 5)] });
+  r = await putLine(U.T_L2, job, line('d', 9));
+  assert('an archived job, from a page from before: 409 Archived', r.statusCode === 409 && r.body.error === 'Archived', show(r));
+  r = await putLine(U.T_L2, job, line('d', 9), FREE);
+  assert('…costFree: 409 Archived', r.statusCode === 409 && r.body.error === 'Archived', show(r));
+  r = await putLine(U.T_L2, { id: 'jmknone', key: 'fct_project_jmknone' }, line('d', 9));
+  assert('a job with no record: 404 as before (the page then saves the job whole)', r.statusCode === 404, show(r));
+}
+
+// ── /api/data job records ────────────────────────────────────────────────
+async function testWholeJob() {
+  console.log('\n/api/data job records — a job saved whole below level 3 keeps every stored price');
+  const prices = [5, 7.25, '12'];
+  const mk = () => ({ bidItems: [line('w1', prices[0]), line('w2', prices[1]), line('w3', prices[2])], 'contract-value': '913.29', pinned: false });
+  const cases = [
+    ['T_L1', 'turf', v => { v.pinned = true; }, v => v.pinned === true],
+    ['T_SALES', 'turf', v => { v.bidItems[0].is_complete = true; }, v => v.bidItems[0].is_complete === true],
+    ['T_L2', 'turf', v => { v.bidItems[1].quantity = 77; }, v => v.bidItems[1].quantity === 77],
+    ['P_L2', 'paving', v => { v.bidItems[1].is_complete = true; v.bidItems[1].target_date = '2027-04-15'; },
+      v => v.bidItems[1].is_complete === true && v.bidItems[1].target_date === '2027-04-15'],
+    ['P_SALES', 'paving', v => { v.bidItems[0].is_complete = true; }, v => v.bidItems[0].is_complete === true],
+    ['K_L2', 'kiewit', v => { v.pinned = true; }, v => v.pinned === true],
+    ['M_L2', 'mansio', v => { v['contract-value'] = '914.00'; }, v => v['contract-value'] === '914.00'],
+    ['TL3_PL2', 'paving', v => { v.bidItems[2].start_date = '2027-02-02'; }, v => v.bidItems[2].start_date === '2027-02-02'],
+    ['TL2_PA', 'turf', v => { v.bidItems[2].quantity = 4; }, v => v.bidItems[2].quantity === 4],
+  ];
+  for (const [who, division, edit, edited] of cases) {
+    const job = await seed(division, mk());
+    const sent = JSON.parse(JSON.stringify(await blob(job.key)));
+    edit(sent);
+    sent.bidItems.forEach(b => { b.unit_cost = 432.17; });
+    const r = await putJob(U[who], job.key, sent, FREE);
+    const now = await blob(job.key);
+    assert(`${who} (${division}), costFree, every price changed: 200, every price as stored`, r.statusCode === 200
+      && JSON.stringify(now.bidItems.map(b => b.unit_cost)) === JSON.stringify(prices), `${show(r)} ${JSON.stringify(now.bidItems.map(b => b.unit_cost))}`);
+    assert(`…and ${who}'s own edit stored`, edited(now), JSON.stringify(now));
+  }
+
+  console.log('\n/api/data job records — lines a stale copy leaves out');
+  let job = await seed('turf', { bidItems: [line('o1', 5), line('o2', '')] });
+  const staleCopy = JSON.parse(JSON.stringify(await blob(job.key)));
+  let r = await putLine(U.T_L3, job, line('o3', 21.5));
+  assert('a level 3 adds a priced line (200)', r.statusCode === 200 && (await lineAt(job.key, 'o3')).unit_cost === 21.5, show(r));
+  r = await putJob(U.T_L1, job.key, Object.assign({}, staleCopy, { pinned: true }), FREE);
+  assert('Turf level 1 pins the job from a copy read before it: the line and its price survive', r.statusCode === 200
+    && (await lineAt(job.key, 'o3')).unit_cost === 21.5 && (await blob(job.key)).pinned === true, show(r));
+  r = await putJob(U.T_L2, job.key, Object.assign({}, staleCopy, { pinned: true, client: 'Acme' }), FREE);
+  assert('Turf level 2 edits a card field from that copy: the line and its price survive', r.statusCode === 200
+    && (await lineAt(job.key, 'o3')).unit_cost === 21.5 && (await blob(job.key)).client === 'Acme', show(r));
+  r = await putJob(U.T_L1, job.key, Object.assign({}, staleCopy, { pinned: false }));
+  assert('…from a page that does not say it draws no money: 409 Reload (it would remove a priced line)', r.statusCode === 409
+    && r.body.error === 'Reload' && (await blob(job.key)).pinned === true, show(r));
+
+  job = await seed('turf', { bidItems: [line('u1', 5), line('u2', ''), line('u3', 8)] });
+  let cur = await blob(job.key);
+  r = await putJob(U.T_L2, job.key, Object.assign({}, cur, { bidItems: cur.bidItems.filter(b => b.id !== 'u2') }), FREE);
+  assert('Turf level 2 removes a line with no price: removed', r.statusCode === 200 && !(await lineOf(job.key, 'u2')), show(r));
+  cur = await blob(job.key);
+  r = await putJob(U.T_L2, job.key, Object.assign({}, cur, { bidItems: cur.bidItems.filter(b => b.id !== 'u3') }), FREE);
+  assert('Turf level 2 removes a priced line: kept, with its price', r.statusCode === 200 && (await lineAt(job.key, 'u3')).unit_cost === 8, show(r));
+  cur = await blob(job.key);
+  r = await putJob(U.T_L2, job.key, Object.assign({}, cur, { bidItems: cur.bidItems.concat([line('u4', 66)]) }), FREE);
+  assert('Turf level 2 adds a line with a price: added with no price ("")', r.statusCode === 200 && (await lineAt(job.key, 'u4')).unit_cost === '', show(r));
+
+  job = await seed('paving', { bidItems: [line('p1', 5), line('p2', 6)] });
+  const pavingCopy = JSON.parse(JSON.stringify(await blob(job.key)));
+  r = await putJob(U.P_L3, job.key, Object.assign({}, pavingCopy, { bidItems: [pavingCopy.bidItems[0]] }));
+  assert('a Paving level 3 deletes a line (200)', r.statusCode === 200 && !(await lineOf(job.key, 'p2')), show(r));
+  r = await putJob(U.P_L2, job.key, Object.assign({}, pavingCopy, { pinned: true }), FREE);
+  assert('a Paving level 2 saving a copy that still holds it: the line does not come back', r.statusCode === 200
+    && !(await lineOf(job.key, 'p2')) && (await blob(job.key)).pinned === true, show(r));
+
+  console.log('\n/api/data job records — lines kept whole, as stored');
+  job = await seed('turf', { bidItems: [line('i1', 5), { cost_code: 'NoId', quantity: 2, unit_cost: 9 }] });
+  cur = await blob(job.key);
+  cur.bidItems[1].unit_cost = 1; cur.pinned = true;
+  r = await putJob(U.T_L1, job.key, cur, FREE);
+  let bid = await bidOf(job.key);
+  assert('a stored line with no id, priced 9: still 9, in its place', r.statusCode === 200 && bid.length === 2 && bid[1].unit_cost === 9
+    && bid[1].cost_code === 'NoId', JSON.stringify(bid));
+  r = await putJob(U.T_L1, job.key, cur);
+  assert('…the same from a page from before: 409 Reload, nothing dropped unseen', r.statusCode === 409 && r.body.error === 'Reload', show(r));
+  job = await seed('turf', { bidItems: [line('x', 5), line('x', 9)] });
+  cur = await blob(job.key);
+  cur.bidItems.forEach(b => { b.unit_cost = 7; });
+  r = await putJob(U.T_L2, job.key, cur, FREE);
+  bid = await bidOf(job.key);
+  assert('two stored lines with id x, priced 5 and 9: still 5 and 9', r.statusCode === 200 && bid.map(b => b.unit_cost).join() === '5,9', JSON.stringify(bid));
+  job = await seed('turf', { bidItems: [line('b1', 5)] });
+  r = await putJob(U.T_L1, job.key, { id: job.id, 'project-name': 'Renamed', pinned: true }, FREE);
+  bid = await bidOf(job.key);
+  assert('a record saved with no bid by Turf level 1: the stored bid unchanged', r.statusCode === 200 && bid.length === 1 && bid[0].unit_cost === 5
+    && (await blob(job.key))['project-name'] === 'Renamed', show(r));
+  r = await putJob(U.T_L1, job.key, { id: job.id, 'project-name': 'Again' });
+  assert('…from a page from before too', r.statusCode === 200 && (await bidOf(job.key)).length === 1, show(r));
+
+  console.log('\n/api/data job records — stale prices');
+  job = await seed('turf', { bidItems: [line('s1', 6)] });
+  cur = await blob(job.key);
+  cur.bidItems[0].unit_cost = 5;
+  const before = await raw(job.key);
+  r = await putJob(U.T_L1, job.key, Object.assign({}, cur, { pinned: true }));
+  assert('Turf level 1, a page from before, a copy with a stale price: 409 Reload, nothing written', r.statusCode === 409 && r.body.error === 'Reload'
+    && JSON.stringify(await raw(job.key)) === JSON.stringify(before), show(r));
+  r = await putJob(U.T_L2, job.key, Object.assign({}, cur, { 'contract-years': { rest: '2028', years: [{ year: '2027', amount: '500', bid: '20' }] } }), FREE);
+  assert('Turf level 2, costFree, stale prices and a change to the split by year: 409 Reload, saying why', r.statusCode === 409 && r.body.error === 'Reload'
+    && /split by year/.test(r.body.detail) && JSON.stringify(await raw(job.key)) === JSON.stringify(before), show(r));
+  r = await putJob(U.T_L2, job.key, Object.assign({}, cur, { client: 'Acme' }), FREE);
+  assert('…without the change to the split: merged, the stored price kept', r.statusCode === 200 && (await lineAt(job.key, 's1')).unit_cost === 6
+    && (await blob(job.key)).client === 'Acme', show(r));
+  const years = { rest: '2028', years: [{ year: '2027', amount: '500', bid: '30' }] };
+  await q(`UPDATE app_data SET value = jsonb_set(value, '{contract-years}', $2::jsonb) WHERE key = $1`, [CO + ':' + job.key, JSON.stringify(years)]);
+  cur = await blob(job.key);
+  cur.bidItems[0].unit_cost = 5;
+  r = await putJob(U.T_L2, job.key, Object.assign({}, cur, { client: 'Acme 2', 'contract-years': { years: [{ bid: '30', amount: '500', year: '2027' }], rest: '2028' } }), FREE);
+  assert('stale prices, and the split as stored with its keys in the page\'s order (not Postgres\'): no change to the split, saved',
+    r.statusCode === 200 && (await blob(job.key)).client === 'Acme 2' && (await lineAt(job.key, 's1')).unit_cost === 6, show(r));
+
+  console.log('\n/api/data job records — two priced lines\' codes swapped');
+  // Stored: Sod / S-a priced 5 and Seed / S-b priced 500. Sent: the same ids
+  // and prices with the codes, units and descriptions swapped, and a's
+  // quantity 0 — each code then priced as the other was.
+  const swapRec = () => ({ bidItems: [
+    line('a', 5, { cost_code: 'Sod', sub_code: 'S-a', description: 'Sod laid', unit: 'SY' }),
+    line('b', 500, { cost_code: 'Seed', sub_code: 'S-b', description: 'Seed sown', unit: 'AC' }),
+  ] });
+  const swapped = v => {
+    const [a, b] = v.bidItems;
+    [a.cost_code, b.cost_code] = [b.cost_code, a.cost_code];
+    [a.sub_code, b.sub_code] = [b.sub_code, a.sub_code];
+    [a.unit, b.unit] = [b.unit, a.unit];
+    [a.description, b.description] = [b.description, a.description];
+    a.quantity = 0;
+    return v;
+  };
+  const codesOf = async key => (await bidOf(key)).map(b => `${b.cost_code}/${b.sub_code}/${b.unit}:${b.unit_cost}`).join(' ');
+  const asStored = 'Sod/S-a/SY:5 Seed/S-b/AC:500';
+  for (const [who, division, extra] of [['P_L2', 'paving', {}], ['K_L2', 'kiewit', {}], ['M_L2', 'mansio', FREE], ['T_L1', 'turf', FREE],
+    ['T_SALES', 'turf', FREE], ['P_SALES', 'paving', FREE], ['TL3_PL2', 'paving', {}]]) {
+    const job = await seed(division, swapRec());
+    const r = await putJob(U[who], job.key, swapped(await blob(job.key)), extra);
+    assert(`${who} (${division})${extra.costFree ? ', costFree' : ', a page from before'}: 200, and each price is still on its own codes and unit`,
+      r.statusCode === 200 && (await codesOf(job.key)) === asStored, `${show(r)} ${await codesOf(job.key)}`);
+    assert('…the quantity and description as stored too (a level that changes no bid line)', (await lineAt(job.key, 'a')).quantity === 10
+      && (await lineAt(job.key, 'a')).description === 'Sod laid', JSON.stringify(await lineAt(job.key, 'a')));
+  }
+  let sw = await seed('turf', swapRec());
+  r = await putJob(U.T_L2, sw.key, swapped(await blob(sw.key)), FREE);
+  assert('T_L2, costFree: 200, each price still on its own codes and unit', r.statusCode === 200 && (await codesOf(sw.key)) === asStored,
+    `${show(r)} ${await codesOf(sw.key)}`);
+  assert('…its quantity stored (Turf level 2 sets quantities)', (await lineAt(sw.key, 'a')).quantity === 0, JSON.stringify(await lineAt(sw.key, 'a')));
+  sw = await seed('turf', swapRec());
+  let swBefore = await raw(sw.key);
+  r = await putJob(U.T_L2, sw.key, swapped(await blob(sw.key)));
+  assert('T_L2, a page from before: 409 Reload, saying a priced line\'s codes or unit would change', r.statusCode === 409 && r.body.error === 'Reload'
+    && /cost code, sub code or unit of a line that has a price/.test(r.body.detail), show(r));
+  assert('…the job byte for byte as it was', JSON.stringify(await raw(sw.key)) === JSON.stringify(swBefore));
+  sw = await seed('turf', swapRec());
+  r = await putJob(U.T_L3, sw.key, swapped(await blob(sw.key)));
+  assert('(control) T_L3: the swap stored as sent', r.statusCode === 200 && (await codesOf(sw.key)) === 'Seed/S-b/AC:5 Sod/S-a/SY:500', await codesOf(sw.key));
+
+  console.log('\n/api/data job records — a record sent with no bid, and the split by year');
+  const yrs = n => ({ rest: '2028', years: [{ year: '2027', amount: '500', bid: String(n) }] });
+  let nb = await seed('turf', { bidItems: [line('nb', 5)], 'contract-years': yrs(50) });
+  let nbBefore = await raw(nb.key);
+  r = await putJob(U.T_L2, nb.key, { id: nb.id, 'contract-years': yrs(1) }, FREE);
+  assert('T_L2, costFree, no bid sent, the split changed over a priced bid: 409 Reload, nothing written', r.statusCode === 409
+    && r.body.error === 'Reload' && /split by year/.test(r.body.detail) && JSON.stringify(await raw(nb.key)) === JSON.stringify(nbBefore), show(r));
+  r = await putJob(U.T_L1, nb.key, { id: nb.id, 'contract-years': yrs(0), pinned: true });
+  assert('…T_L1 from a page from before: refused too', r.statusCode === 409 && JSON.stringify(await raw(nb.key)) === JSON.stringify(nbBefore), show(r));
+  r = await putJob(U.T_L2, nb.key, { id: nb.id, 'contract-years': yrs(50), client: 'Acme' }, FREE);
+  assert('…the split as stored: merged, the bid kept', r.statusCode === 200 && (await blob(nb.key)).client === 'Acme'
+    && (await lineAt(nb.key, 'nb')).unit_cost === 5 && (await blob(nb.key))['contract-years'].years[0].bid === '50', show(r));
+
+  console.log('\n/api/data job records — a job with no record yet');
+  let key = 'fct_project_jmknew1';
+  r = await putJob(U.T_L2, key, { id: 'jmknew1', bidItems: [line('nw', 5)] }, FREE);
+  assert('Turf level 2, a bid with prices: 409 Refused, saying why, and no record made', r.statusCode === 409 && r.body.error === 'Refused'
+    && /no record on the server yet/.test(r.body.detail) && (await rowOf(key)) === undefined, show(r));
+  r = await putJob(U.T_L2, key, { id: 'jmknew1', bidItems: [line('nw', '')] }, FREE);
+  assert('Turf level 2, a bid with no prices: stored', r.statusCode === 200 && (await bidOf(key)).length === 1, show(r));
+  key = 'fct_project_jmknew2';
+  r = await putJob(U.T_L3, key, { id: 'jmknew2', bidItems: [line('nw', 5)] });
+  assert('(control) level 3: stored as sent', r.statusCode === 200 && (await lineAt(key, 'nw')).unit_cost === 5, show(r));
+  key = 'fct_paving_project_jmknew3';
+  r = await putJob(U.P_L2, key, { id: 'jmknew3', bidItems: [line('nw', 5)] });
+  assert('Paving level 2, a page from before, a bid with prices: 409 Refused, no record', r.statusCode === 409 && r.body.error === 'Refused'
+    && (await rowOf(key)) === undefined, show(r));
+
+  console.log('\n/api/data job records — archived and deleted jobs, through the keep path too');
+  job = await seed('turf', { archived: true, archivedAt: '2027-01-02T00:00:00Z', bidItems: [line('ar', 5)] });
+  r = await putJob(U.T_L2, job.key, { id: job.id, bidItems: [line('ar', 5)] }, FREE);
+  assert('a copy from before the archive: 409 Archived, as before', r.statusCode === 409 && r.body.error === 'Archived'
+    && /archived, so it was not saved/.test(r.body.detail) && (await blob(job.key)).archived === true, show(r));
+  r = await putJob(U.T_L2, job.key, { id: job.id, archived: true, archivedAt: '2027-01-02T00:00:00Z', bidItems: [line('ar', 5, { quantity: 1 })] }, FREE);
+  assert('…a copy of the archive itself: saved, as before', r.statusCode === 200 && (await lineAt(job.key, 'ar')).quantity === 1, show(r));
+  job = await seed('turf', { restoredAt: '2027-01-03T00:00:00Z', archivedAt: '2027-01-02T00:00:00Z', bidItems: [line('rs', 5)] });
+  r = await putJob(U.T_L2, job.key, { id: job.id, bidItems: [line('rs', 5)] }, FREE);
+  assert('a copy from before a restore: 409 Archived ("restored"), as before', r.statusCode === 409 && r.body.error === 'Archived'
+    && /restored/.test(r.body.detail), show(r));
+  job = await seed('turf', null);
+  r = await putJob(U.T_L2, job.key, { id: job.id, bidItems: [line('dl', 5)] }, FREE);
+  assert('a deleted job: 409 Deleted, as before, and it stays deleted', r.statusCode === 409 && r.body.error === 'Deleted'
+    && (await blob(job.key)) === null, show(r));
+  r = await putJob(U.T_L3, job.key, { id: job.id, bidItems: [line('dl', 5)] });
+  assert('(control) level 3 too: 409 Deleted', r.statusCode === 409 && r.body.error === 'Deleted', show(r));
+
+  console.log('\n/api/data job records — admin and level 3 set prices as before (control)');
+  for (const [who, division] of [['T_L3', 'turf'], ['T_ADMIN', 'turf'], ['PLAT', 'kiewit'], ['P_L3', 'paving'], ['K_L3', 'kiewit'], ['M_L3', 'mansio'], ['TL3_PL2', 'turf'], ['TL2_PA', 'paving']]) {
+    job = await seed(division, { bidItems: [line('c1', 5), line('c2', 6)] });
+    cur = await blob(job.key);
+    cur.bidItems[0].unit_cost = 9.75;
+    cur.bidItems = [cur.bidItems[0]];
+    statements = [];
+    r = await putJob(U[who], job.key, cur);
+    bid = await bidOf(job.key);
+    assert(`${who} (${division}): 200, the new price stored and the line removed, in today's one statement`, r.statusCode === 200
+      && bid.length === 1 && bid[0].unit_cost === 9.75 && !statements.some(s => /updated_at::text AS t/.test(s)), show(r));
+  }
+
+  console.log('\n/api/data job records — the bid mirror and the purchase orders follow what was stored');
+  job = await seed('turf', { bidItems: [line('m1', 5)] });
+  cur = await blob(job.key);
+  cur.bidItems[0].unit_cost = 99;
+  r = await putJob(U.T_L2, job.key, cur, FREE);
+  assert('after a Turf level 2 whole save the bid mirror holds the stored price (5)', r.statusCode === 200 && (await mirrorCost('m1')) === 5, await mirrorCost('m1'));
+  const poKey = `${CO}:fct_purchase_orders:turf`;
+  await q(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+    [poKey, JSON.stringify([{ id: 'jmk-po1', po_number: 'JMK-1', project_id: job.id, cost_code: 'Sod', sub_code: 'S-m1', status: 'pending',
+      lines: [{ id: 'jmk-po1-l1', qty: '1', unit_cost: '222.33' }] }])]);
+  cur = await blob(job.key);
+  cur.bidItems[0].sub_code = 'S-m1 renamed';
+  r = await putJob(U.T_L2, job.key, cur, FREE);
+  let po = ((await q(`SELECT value FROM app_data WHERE key = $1`, [poKey]))[0].value || [])[0] || {};
+  assert('Turf level 2 renaming a priced line\'s sub code, costFree: 200, the sub code as stored', r.statusCode === 200
+    && (await lineAt(job.key, 'm1')).sub_code === 'S-m1', JSON.stringify(await lineAt(job.key, 'm1')));
+  assert('…and the job\'s purchase order keeps it too', po.sub_code === 'S-m1', JSON.stringify(po));
+  await q(`UPDATE app_data SET value = jsonb_set(value, '{bidItems}', (value->'bidItems') || $2::jsonb) WHERE key = $1`,
+    [CO + ':' + job.key, JSON.stringify([line('m2', '', { sub_code: 'S-m2' })])]);
+  await q(`UPDATE app_data SET value = jsonb_set(value, '{0,sub_code}', '"S-m2"') WHERE key = $1`, [poKey]);
+  cur = await blob(job.key);
+  cur.bidItems[1].sub_code = 'S-m2 renamed';
+  r = await putJob(U.T_L2, job.key, cur, FREE);
+  po = ((await q(`SELECT value FROM app_data WHERE key = $1`, [poKey]))[0].value || [])[0] || {};
+  assert('(control) a line with no price renamed by Turf level 2 still renames the job\'s purchase order', r.statusCode === 200
+    && (await lineAt(job.key, 'm2')).sub_code === 'S-m2 renamed' && po.sub_code === 'S-m2 renamed' && po.lines[0].unit_cost === '222.33', JSON.stringify(po));
+}
+
+// ── The compare-and-set ──────────────────────────────────────────────────
+async function testCompareAndSet() {
+  console.log('\n/api/data job records — a level 3 price lands between the read and the write');
+  let job = await seed('turf', { bidItems: [line('k1', 5)] });
+  const scoped = CO + ':' + job.key;
+  const sent = await blob(job.key);
+  sent.bidItems[0].quantity = 41;
+  let fired = 0, reads = 0;
+  hook = async (text, values) => {
+    if (!/SELECT value, updated_at::text AS t FROM app_data/.test(text) || values[0] !== scoped) return;
+    reads++;
+    if (fired++) return;
+    await q(`UPDATE app_data SET value = jsonb_set(value, '{bidItems,0,unit_cost}', '6'), updated_at = NOW() WHERE key = $1`, [scoped]);
+  };
+  let r;
+  try { r = await putJob(U.T_L2, job.key, sent, FREE); } finally { hook = null; }
+  const k1 = await lineAt(job.key, 'k1');
+  assert('the first write finds the record changed and writes nothing; read again, the save lands (200)', r.statusCode === 200 && fired >= 1 && reads >= 3, `${show(r)} reads=${reads}`);
+  assert('…with the level 3\'s price (6) and the level 2\'s quantity (41)', k1.unit_cost === 6 && k1.quantity === 41, JSON.stringify(k1));
+
+  console.log('\n/api/data job records — six lost rounds in a row');
+  job = await seed('turf', { bidItems: [line('k2', 5)] });
+  const scoped2 = CO + ':' + job.key;
+  const before = (await raw(job.key)).v;
+  const sent2 = await blob(job.key);
+  sent2.bidItems[0].quantity = 42;
+  let bumps = 0;
+  hook = async (text, values) => {
+    if (!/SELECT value, updated_at::text AS t FROM app_data/.test(text) || values[0] !== scoped2) return;
+    bumps++;
+    await q(`UPDATE app_data SET updated_at = clock_timestamp() WHERE key = $1`, [scoped2]);
+  };
+  try { r = await putJob(U.T_L2, job.key, sent2, FREE); } finally { hook = null; }
+  assert('503 Unavailable, saying the change goes with the next one', r.statusCode === 503 && r.body.error === 'Unavailable'
+    && /at the same moment/.test(r.body.detail), `${show(r)} bumps=${bumps}`);
+  assert('…nothing written', (await raw(job.key)).v === before);
+  assert('…after six rounds (no more)', bumps === 12, `reads=${bumps}`);
+
+  console.log('\n/api/data — time (control)');
+  job = await seed('turf', { bidItems: Array.from({ length: 400 }, (_, i) => line('big' + i, (i % 9) + 0.5)) });
+  const big = await blob(job.key);
+  big.bidItems.forEach((b, i) => { b.quantity = i + 1; b.unit_cost = 1; });
+  const t0 = Date.now();
+  r = await putJob(U.T_L2, job.key, big, FREE);
+  const ms = Date.now() - t0;
+  const bb = await bidOf(job.key);
+  assert(`a 400-line bid saved by Turf level 2 in under 2 s (${ms} ms), every price kept`, r.statusCode === 200 && ms < 2000
+    && bb.length === 400 && bb[399].quantity === 400 && bb[399].unit_cost === (399 % 9) + 0.5, show(r));
+}
+
+// ── Cost Tracking's rows ─────────────────────────────────────────────────
+async function testCostRows() {
+  console.log('\n/api/data cost rows — below level 3 a save changes only their status');
+  const rows = () => [
+    { id: 1001.25, cost_code: 'Sod', sub_code: 'S-1', quantity: '10', bid_item_cost: '432.17', status: 'Active' },
+    { id: 1002.5, cost_code: 'Sod', sub_code: 'S-2', quantity: '4', bid_item_cost: '61.29', status: 'Active' },
+    { id: 1003.75, cost_code: 'Seed', sub_code: 'S-3', quantity: '2', bid_item_cost: '8', status: 'Active' },
+  ];
+  for (const [who, key] of [['T_L2', 'fct_cost_rows'], ['P_L2', 'fct_paving_cost_rows'], ['T_L1', 'fct_cost_rows']]) {
+    const scoped = CO + ':' + key;
+    await q(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [scoped, JSON.stringify(rows())]);
+    const sent = rows().slice(0, 2);
+    sent[0].status = 'Complete';
+    sent[1].bid_item_cost = '1';
+    sent.push({ id: 1004, cost_code: 'New', quantity: '1', bid_item_cost: '50', status: 'Active' });
+    let r = await putJob(U[who], key, sent, FREE);
+    let now = (await q(`SELECT value FROM app_data WHERE key = $1`, [scoped]))[0].value;
+    assert(`${who} ${key}, costFree: 200, the status stored, the bid cost kept`, r.statusCode === 200 && now[0].status === 'Complete'
+      && now[1].bid_item_cost === '61.29', `${show(r)} ${JSON.stringify(now)}`);
+    assert('…a row the server does not hold is not added, a row left out is kept, in stored order', now.length === 3
+      && now.map(x => x.id).join() === '1001.25,1002.5,1003.75', JSON.stringify(now));
+    const before = JSON.stringify(now);
+    sent[0].status = 'On Hold';
+    r = await putJob(U[who], key, sent);
+    assert('…the same from a page from before: 409 Reload, saying why, nothing written', r.statusCode === 409 && r.body.error === 'Reload'
+      && /Cost Tracking/.test(r.body.detail) && JSON.stringify((await q(`SELECT value FROM app_data WHERE key = $1`, [scoped]))[0].value) === before, show(r));
+    const statusOnly = JSON.parse(before).map(x => Object.assign({}, x, { status: 'At Risk' }));
+    r = await putJob(U[who], key, statusOnly);
+    now = (await q(`SELECT value FROM app_data WHERE key = $1`, [scoped]))[0].value;
+    assert('…a status-only save from a page from before: 200, stored', r.statusCode === 200 && now.every(x => x.status === 'At Risk'), show(r));
+  }
+  const ci = await q(`SELECT bid_item_cost::float AS c, status FROM cost_items WHERE company_code = $1 ORDER BY id`, [CO]);
+  assert('Turf\'s cost_items mirror holds the stored bid costs', ci.length === 3 && ci[0].c === 432.17 && ci[1].c === 61.29, JSON.stringify(ci));
+  const r = await putJob(U.T_L3, 'fct_cost_rows', [{ id: 1, cost_code: 'Only', quantity: '1', bid_item_cost: '9', status: 'Active' }]);
+  const now = (await q(`SELECT value FROM app_data WHERE key = $1`, [CO + ':fct_cost_rows']))[0].value;
+  assert('(control) level 3: stored as sent', r.statusCode === 200 && now.length === 1 && now[0].bid_item_cost === '9', show(r));
+  await q(`DELETE FROM app_data WHERE key = $1`, [CO + ':fct_kiewit_cost_rows']);
+  const r2 = await putJob(U.K_L2, 'fct_kiewit_cost_rows', [{ id: 1, cost_code: 'Old', bid_item_cost: '3' }]);
+  assert('no rows stored yet (a page moving its old local copy up): stored as sent', r2.statusCode === 200
+    && (await q(`SELECT value FROM app_data WHERE key = $1`, [CO + ':fct_kiewit_cost_rows']))[0].value[0].bid_item_cost === '3', show(r2));
+
+  console.log('\n/api/data cost rows — rows no id names alone');
+  {
+    const scoped = CO + ':fct_cost_rows';
+    const odd = st => [{ cost_code: 'NoId', sub_code: 'N', quantity: '1', bid_item_cost: '3', status: st },
+      { id: 7, cost_code: 'Twin', sub_code: 'A', quantity: '1', bid_item_cost: '4', status: st },
+      { id: 7, cost_code: 'Twin', sub_code: 'B', quantity: '1', bid_item_cost: '5', status: st }];
+    for (const extra of [FREE, {}]) {
+      await q(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [scoped, JSON.stringify(odd('Active'))]);
+      const r = await putJob(U.T_L2, 'fct_cost_rows', odd('Complete'), extra);
+      const now = (await q(`SELECT value FROM app_data WHERE key = $1`, [scoped]))[0].value;
+      assert(`T_L2${extra.costFree ? ', costFree' : ', a page from before'}: a row with no id and two sharing an id set Complete: 200, each stored Complete`,
+        r.statusCode === 200 && now.map(x => x.status).join() === 'Complete,Complete,Complete', `${show(r)} ${JSON.stringify(now)}`);
+    }
+  }
+
+  console.log('\n/api/data cost rows — six lost rounds in a row');
+  {
+    const scoped = CO + ':fct_cost_rows';
+    await q(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [scoped, JSON.stringify(rows())]);
+    const before = (await q(`SELECT value::text AS v FROM app_data WHERE key = $1`, [scoped]))[0].v;
+    let reads = 0;
+    hook = async (text, values) => {
+      if (!/SELECT value, updated_at::text AS t FROM app_data/.test(text) || values[0] !== scoped) return;
+      reads++;
+      await q(`UPDATE app_data SET updated_at = clock_timestamp() WHERE key = $1`, [scoped]);
+    };
+    let r;
+    const sent = rows().map(x => Object.assign({}, x, { status: 'Complete' }));
+    try { r = await putJob(U.T_L2, 'fct_cost_rows', sent, FREE); } finally { hook = null; }
+    assert('409 Reload, saying to make the change again (nothing sends it again: the page holds its rows Complete)', r.statusCode === 409
+      && r.body.error === 'Reload' && /at the same moment/.test(r.body.detail) && /make the change again/.test(r.body.detail), `${show(r)} reads=${reads}`);
+    assert('…nothing written, after six rounds', (await q(`SELECT value::text AS v FROM app_data WHERE key = $1`, [scoped]))[0].v === before && reads === 6, `reads=${reads}`);
+  }
+}
+
+// ── PATCH ────────────────────────────────────────────────────────────────
+async function testPatch() {
+  console.log('\n/api/data PATCH — a bid merged in only by admin and level 3');
+  const job = await seed('turf', { bidItems: [line('pa', 5)] });
+  const before = await raw(job.key);
+  let r = await call(H.data, 'PATCH', { key: job.key }, { fields: { bidItems: [line('pa', 99)] } }, U.T_L2);
+  assert('Turf level 2: 403, saying why', r.statusCode === 403 && typeof r.body.error === 'string', show(r));
+  assert('…the job byte for byte as it was', JSON.stringify(await raw(job.key)) === JSON.stringify(before));
+  r = await call(H.data, 'PATCH', { key: job.key }, { fields: { bidItems: [line('pa', 99)] } }, U.T_L3);
+  assert('(control) level 3: 200, merged', r.statusCode === 200 && (await lineAt(job.key, 'pa')).unit_cost === 99, show(r));
+  r = await call(H.data, 'PATCH', { key: job.key }, { fields: { invoices: [{ id: 'i1', amount: '345.67' }] } }, U.T_L1);
+  assert('(control) an invoices merge from level 1, as before (200)', r.statusCode === 200, show(r));
+
+  console.log('\n/api/data PATCH — the contract by year merged in only by admin and level 3');
+  const yrs = n => ({ rest: '2028', years: [{ year: '2027', amount: '500', bid: String(n) }] });
+  await q(`UPDATE app_data SET value = jsonb_set(value, '{contract-years}', $2::jsonb) WHERE key = $1`, [CO + ':' + job.key, JSON.stringify(yrs(50))]);
+  for (const who of ['T_L1', 'T_L2', 'T_SALES']) {
+    const was = await raw(job.key);
+    r = await call(H.data, 'PATCH', { key: job.key }, { fields: { 'contract-years': yrs(0) } }, U[who]);
+    assert(`${who}: 403, saying why, the job byte for byte as it was`, r.statusCode === 403 && typeof r.body.error === 'string'
+      && JSON.stringify(await raw(job.key)) === JSON.stringify(was), show(r));
+  }
+  r = await call(H.data, 'PATCH', { key: job.key }, { fields: { 'contract-years': yrs(60) } }, U.T_L3);
+  assert('(control) level 3: 200, merged', r.statusCode === 200 && (await blob(job.key))['contract-years'].years[0].bid === '60', show(r));
+}
+
+// ── Mathis ───────────────────────────────────────────────────────────────
+async function testMathis() {
+  console.log('\nMathis — its writes run the pages\' own handlers');
+  const invoke = require(path.join(ROOT, 'api/lib/mathis-actions/invoke.js'));
+  const registry = require(path.join(ROOT, 'api/lib/mathis-actions/registry.js'));
+  // Every handler Mathis can run, and every action kind: none saves a job, a
+  // bid line or cost rows. A kind that ever does must go through
+  // api/bid-items.js or api/data/[key].js, so the money rule holds for it.
+  const handlers = Object.keys(invoke.HANDLERS).sort();
+  assert('the handlers Mathis runs are the purchase orders\', the catalogue\'s and the documents\' alone',
+    JSON.stringify(handlers) === JSON.stringify(['document-upload-url', 'documents', 'po-catalog', 'purchase-orders']), JSON.stringify(handlers));
+  const kinds = [...registry.KINDS, ...registry.FILE_KINDS];
+  assert('every Mathis action kind is a purchase order or a document one', kinds.length > 0 && kinds.every(k => /^(po|docs)\./.test(k)), JSON.stringify(kinds));
+  const src = ['api/lib/mathis-actions', 'api/ai'].flatMap(d => fs.readdirSync(path.join(ROOT, d)).filter(f => f.endsWith('.js')).map(f => path.join(ROOT, d, f)));
+  assert('Mathis never sends costFree', src.every(f => !/costFree/.test(fs.readFileSync(f, 'utf8'))));
+  // Were one to save a bid line or a job: run through invoke as Mathis runs a
+  // handler (the confirming login's token, the current build, the body as
+  // built), a level 2's price change is refused with the sentence, and a
+  // level 3's goes through.
+  invoke.HANDLERS['bid-items'] = () => H.bid;
+  invoke.HANDLERS['data'] = () => H.data;
+  try {
+    const job = await seed('turf', { bidItems: [line('mt', 5)] });
+    let r = await quiet(() => invoke.invoke('bid-items', { method: 'PUT', query: { id: 'mt', projectId: job.id, projectKey: job.key },
+      body: { bidItem: line('mt', 432.17), ts: Date.now() }, authorization: 'Bearer ' + U.T_L2.token }));
+    assert('a level 2\'s bid line with a new price, run as Mathis runs a handler: 409, with the sentence to show', r.status === 409
+      && r.body.error === 'Reload' && /only level 3 and admin/.test(r.body.detail) && (await lineAt(job.key, 'mt')).unit_cost === 5, JSON.stringify(r));
+    const cur = await blob(job.key);
+    cur.bidItems[0].unit_cost = 432.17;
+    r = await quiet(() => invoke.invoke('data', { method: 'PUT', query: { key: job.key }, body: { value: cur }, authorization: 'Bearer ' + U.T_L2.token }));
+    assert('…a level 2\'s job save with a new price: 409, nothing changed', r.status === 409 && r.body.error === 'Reload'
+      && (await lineAt(job.key, 'mt')).unit_cost === 5, JSON.stringify(r));
+    r = await quiet(() => invoke.invoke('bid-items', { method: 'PUT', query: { id: 'mt', projectId: job.id, projectKey: job.key },
+      body: { bidItem: line('mt', 432.17), ts: Date.now() }, authorization: 'Bearer ' + U.T_L3.token }));
+    assert('…a level 3\'s: 200, as before', r.status === 200 && (await lineAt(job.key, 'mt')).unit_cost === 432.17, JSON.stringify(r));
+  } finally {
+    delete invoke.HANDLERS['bid-items'];
+    delete invoke.HANDLERS['data'];
+  }
+}
+
+(async () => {
+  try {
+    await setup();
+    // Each section runs on whatever the one before left; one that crashes
+    // (as on code from before the keep) counts once, and the rest still run.
+    for (const section of [testBidLine, testWholeJob, testCompareAndSet, testCostRows, testPatch, testMathis]) {
+      try {
+        await section();
+      } catch (err) {
+        failed++;
+        console.error(`  ✗ ${section.name} crashed:`, err && err.stack || err);
+      } finally {
+        hook = null;
+      }
+    }
+  } catch (err) {
+    failed++;
+    console.error('  ✗ suite crashed:', err && err.stack || err);
+  } finally {
+    hook = null;
+    await sleep(200);
+    try { await teardown(); } catch (err) { console.error('teardown:', err.message); }
+    await pool.end();
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();

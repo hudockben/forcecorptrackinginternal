@@ -505,6 +505,27 @@ function mayEditBid(payload, division) {
 }
 
 /**
+ * Who may set job money, by division: a bid line's price, and Cost Tracking's
+ * bid figures. Admin and level 3. Turf level 2 edits a line's quantity,
+ * dates, Plan / Day and change orders, and the codes and unit of a line with
+ * no price (mayEditBid): not a price, nor what a price is for.
+ * A save from anyone else keeps the stored money (api/lib/job-money-keep.js).
+ * The division is checked first: levelFor falls back to the highest role the
+ * account holds anywhere, which says nothing about this division.
+ */
+const BID_PRICE_LEVELS = Object.freeze({
+  turf:   Object.freeze(['admin', 'level3']),
+  paving: Object.freeze(['admin', 'level3']),
+  kiewit: Object.freeze(['admin', 'level3']),
+  mansio: Object.freeze(['admin', 'level3']),
+});
+
+function mayPriceBid(payload, division) {
+  return hasDivisionAccess(payload, division)
+    && (BID_PRICE_LEVELS[division] || []).includes(levelFor(payload, division));
+}
+
+/**
  * What a caller may do in a division. Mirrors the `perm` object the division
  * pages build:
  *   sales   view only (turf and paving; see SALES_LEVEL)
@@ -624,6 +645,8 @@ module.exports = {
   capabilities,
   BID_EDIT_LEVELS,
   mayEditBid,
+  BID_PRICE_LEVELS,
+  mayPriceBid,
   CROSS_DIVISION_CONTRIBUTORS,
   IC_QUARRY_READONLY_KEYS,
   requireAuth,

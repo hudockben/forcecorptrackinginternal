@@ -23,10 +23,17 @@ const {
   isCrossDivisionKey,
   isIcQuarryReadOnlyGet,
   CROSS_DIVISION_CONTRIBUTORS,
-  // Who may change a job's bid lines (api/bid-items.js): a partial update of
-  // a job's bid is held to the same levels.
+  // Who may change a job's bid lines (api/bid-items.js), and who may set job
+  // money — a line's price, Cost Tracking's bid figures — admin and level 3.
   mayEditBid,
+  mayPriceBid,
 } = require('../lib/auth');
+// Job money a save below level 3 does not change (api/lib/job-money-keep.js).
+const { keepBid, keepCostRows, changesBeyondStatus, refuseMoney } = require('../lib/job-money-keep');
+// How many times a save that keeps job money reads again and retries after
+// another save landed between its read and its write (the purchase-order
+// lists' compare-and-set, api/lib/po-sync.js).
+const { CAS_ATTEMPTS } = require('../lib/po-sync');
 
 // fct_fin_settings: turf's Analytics ▸ Financials bonus percentages. Paving,
 // kiewit and mansio keep theirs under their own prefixes (fct_paving_fin_settings,
@@ -65,6 +72,8 @@ const KEY_SCAN_PREFIXES = ['fct_project_', 'fct_paving_project_', 'fct_kiewit_pr
 
 // A job's blob, whose bidItems is the job's bid (see the PUT handler).
 const PROJECT_BLOB_RE = /^fct_(?:paving_|kiewit_|mansio_)?project_[a-zA-Z0-9_-]+$/;
+// Each division's Cost Tracking rows: a bid quantity and bid cost per code.
+const COST_ROWS_RE = /^fct_(?:paving_|kiewit_|mansio_)?cost_rows$/;
 // Each division's job index ({ ids, _ts }; Turf's lists its archived jobs too),
 // and the single list each kept its jobs in before they were stored a record
 // apiece. Nothing deletes that old list, and nothing current saves it.
@@ -305,6 +314,14 @@ module.exports = async (req, res) => {
     if (PROJECT_BLOB_RE.test(key) && !isCurrentPage(req)) {
       return refuseOldPage(res, req, payload, `${value === null ? 'a delete' : 'a save'} of ${key}`);
     }
+    // A job is deleted (its record made null) only by whom the job pages let
+    // delete one: admin and level 3 in its division (perm.canDeleteProject;
+    // /api/projects holds the job's rows to the same). A delete takes the
+    // whole record, its bid and prices with it, so the money a save below
+    // level 3 keeps (below) would be kept from none.
+    if (PROJECT_BLOB_RE.test(key) && value === null && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      return res.status(403).json({ error: 'Your level in this division cannot delete a job.' });
+    }
     // Its save of the job index moves the stamp alone. Every daily entry
     // saves the index, so refusing it would tell a foreman on an open tab
     // that an entry which was saved was not; and the stamp is what has the
@@ -534,13 +551,114 @@ module.exports = async (req, res) => {
       });
     };
 
+    // Job money a save below level 3 does not change (api/lib/job-money-keep.js):
+    // a job's bid prices, and Cost Tracking's bid figures. Kept as stored
+    // where the caller may not set them in the key's division (mayPriceBid),
+    // or where the page says it draws no job money (`costFree`), whoever
+    // sends it. A caller below level 3 whose page does not say so — a tab
+    // opened before the pages drew no money, a login moved down since its
+    // page loaded, a script — is refused where its save would change stored
+    // money: it is told so, and nothing is dropped unseen. Worked out against
+    // the record it writes over: read, merged, and written only if nothing
+    // was saved in between (a compare-and-set on updated_at), else read again,
+    // CAS_ATTEMPTS times. Admin and level 3, on a page that draws the money,
+    // save as before.
+    const moneyDivision = divisionForKey(key) || 'turf';
+    const costFree = req.body.costFree === true;
+    const savesCostRows = COST_ROWS_RE.test(key);
+    const keepsMoney = (savesJob || savesCostRows) && (costFree || !mayPriceBid(payload, moneyDivision));
+    // The record as it stands, and the stamp the compare-and-set writes on.
+    const readNow = () => sql`SELECT value, updated_at::text AS t FROM app_data WHERE key = ${scopedKey}`;
+
     // A job's bid saved whole, as the bid page saves a section it renamed:
     // the same write, handing back the bid it replaced, read in the same
     // statement so it is the one this save overwrote. Its codes are what the
     // job's purchase orders still carry (below).
     const savesBid = PROJECT_BLOB_RE.test(key) && stored && typeof stored === 'object' && Array.isArray(stored.bidItems);
     let bidBefore = null;
-    if (savesBid) {
+    if (keepsMoney && savesJob) {
+      const opts = { mayPrice: mayPriceBid(payload, moneyDivision), mayEditBid: mayEditBid(payload, moneyDivision), costFree };
+      let written = false;
+      for (let attempt = 0; attempt < CAS_ATTEMPTS && !written; attempt++) {
+        const cur = await readNow();
+        if (!cur.length) {
+          // No record: made as sent, unless below level 3 with prices.
+          const kept = keepBid(stored, null, opts);
+          if (kept.refuse) return refuseMoney(res, kept.refuse, payload, `a save of ${key}`);
+          const made = await sql`
+            INSERT INTO app_data (key, value, updated_at)
+            VALUES (${scopedKey}, ${JSON.stringify(kept.value)}, NOW())
+            ON CONFLICT (key) DO NOTHING
+            RETURNING 1 AS ok
+          `;
+          if (made.length) { stored = kept.value; written = true; }
+          continue;
+        }
+        const was = cur[0].value;
+        if (was === null || was === undefined) return jobDeleted();
+        const kept = keepBid(stored, was, opts);
+        if (kept.refuse) return refuseMoney(res, kept.refuse, payload, `a save of ${key}`);
+        // The archive conditions of the write below, word for word.
+        const wrote = await sql`
+          UPDATE app_data SET value = ${JSON.stringify(kept.value)}, updated_at = NOW()
+          WHERE key = ${scopedKey}
+            AND updated_at::text IS NOT DISTINCT FROM ${cur[0].t}::text
+            AND app_data.value <> 'null'::jsonb
+            AND CASE WHEN ${savesArchived}::boolean
+                     THEN (COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
+                           AND app_data.value->'archived' = 'true'::jsonb)
+                       OR (COALESCE(app_data.value->>'archivedAt', '') <> ${savesArchiveName}
+                           AND COALESCE(app_data.value->>'restoredAt', '') = ${savesRestoreName})
+                     ELSE COALESCE(app_data.value->>'archivedAt', '') = ${savesArchiveName}
+                END
+          RETURNING 1 AS ok
+        `;
+        if (wrote.length) {
+          stored = kept.value;
+          bidBefore = was && typeof was === 'object' && !Array.isArray(was) ? was.bidItems : null;
+          written = true;
+          continue;
+        }
+        // Not written: deleted, refused by the archive conditions (the record
+        // as it was read), or saved by another in between (read again).
+        const now = await readNow();
+        if (now.length && (now[0].value === null || now[0].value === undefined)) return jobDeleted();
+        if (now.length && now[0].t === cur[0].t) return jobRefused();
+      }
+      if (!written) return refuseMoney(res, 'busy', payload, `a save of ${key}`);
+    } else if (keepsMoney && savesCostRows) {
+      const mayPrice = mayPriceBid(payload, moneyDivision);
+      let written = false;
+      for (let attempt = 0; attempt < CAS_ATTEMPTS && !written; attempt++) {
+        const cur = await readNow();
+        if (!cur.length) {
+          // No rows stored yet (a page moving its old local copy up): as sent.
+          const made = await sql`
+            INSERT INTO app_data (key, value, updated_at)
+            VALUES (${scopedKey}, ${JSON.stringify(stored)}, NOW())
+            ON CONFLICT (key) DO NOTHING
+            RETURNING 1 AS ok
+          `;
+          if (made.length) written = true;
+          continue;
+        }
+        const was = cur[0].value;
+        let next = stored;
+        if (Array.isArray(was)) {
+          if (!costFree && !mayPrice && changesBeyondStatus(stored, was)) {
+            return refuseMoney(res, 'cost-rows', payload, `a save of ${key}`);
+          }
+          next = keepCostRows(stored, was);
+        }
+        const wrote = await sql`
+          UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
+          WHERE key = ${scopedKey} AND updated_at::text IS NOT DISTINCT FROM ${cur[0].t}::text
+          RETURNING 1 AS ok
+        `;
+        if (wrote.length) { stored = next; written = true; }
+      }
+      if (!written) return refuseMoney(res, 'busy-rows', payload, `a save of ${key}`);
+    } else if (savesBid) {
       const was = await sql`
         WITH prev AS (SELECT value->'bidItems' AS bid FROM app_data WHERE key = ${scopedKey})
         INSERT INTO app_data (key, value, updated_at)
@@ -595,7 +713,9 @@ module.exports = async (req, res) => {
     // the codes, and an order left on the old ones read as no order at all —
     // the row Not Ordered and Late, and Create PO raising a second one
     // (api/lib/bid-po-codes.js). Non-fatal: the bid is saved either way.
-    if (savesBid && Array.isArray(bidBefore)) {
+    // From the bid as stored (where money was kept, the merged one).
+    const storedBid = PROJECT_BLOB_RE.test(key) && stored && typeof stored === 'object' && Array.isArray(stored.bidItems);
+    if (storedBid && Array.isArray(bidBefore)) {
       try {
         const poCodes = require('../lib/bid-po-codes');
         const job = poCodes.projectBlobOf(key);
@@ -657,13 +777,22 @@ module.exports = async (req, res) => {
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
       return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
     }
-    // Nor is a job's bid merged in by a level its page does not open the Bid
-    // Items view for (mayEditBid, as api/bid-items.js holds a line's save).
-    // No page merges a bid in at any level: they save a line through
-    // /api/bid-items, or the job whole.
+    // Nor is a job's bid merged in below level 3 (mayPriceBid): the merge
+    // replaces the bid with the caller's, prices and all, and a save below
+    // level 3 keeps the stored prices (see the PUT handler). No page merges a
+    // bid in at any level: they save a line through /api/bid-items, or the
+    // job whole.
     if (isJob && Object.prototype.hasOwnProperty.call(fields, 'bidItems')
-        && !mayEditBid(payload, divisionForKey(key) || 'turf')) {
-      return res.status(403).json({ error: 'Your level in this division cannot change bid lines.' });
+        && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      return res.status(403).json({ error: 'Your level in this division cannot replace a job\'s bid.' });
+    }
+    // Nor its contract by year, whose bid figures are worked out from the
+    // prices: a whole save below level 3 changes it only from a copy whose
+    // prices are as stored (api/lib/job-money-keep.js, 'stale-years'), and a
+    // merge carries no prices to check. No page merges it in at any level.
+    if (isJob && Object.prototype.hasOwnProperty.call(fields, 'contract-years')
+        && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
+      return res.status(403).json({ error: 'Your level in this division cannot replace a job\'s contract by year.' });
     }
     // A merge can wipe a list as a whole save can — `{ assignments: {} }`
     // into the scheduler's bookings — so the wipe check weighs what the merge

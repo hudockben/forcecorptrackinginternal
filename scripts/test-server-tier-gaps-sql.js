@@ -19,8 +19,8 @@
  *   /api/custom-reports     nothing written from Turf level 1 / level 2
  *   /api/data/fct_purchase_orders, fct_truck_division, fct_truck_division_lists
  *                           read, never written
- *   /api/data job records   a partial update of the bid only from the levels
- *                           of /api/bid-items
+ *   /api/data job records   a partial update of the bid only from admin and
+ *                           level 3 (it replaces the bid, prices and all)
  *   /api/projects           no save of the jobs table at all (its writes
  *                           crossed companies); a job deleted only by admin
  *                           or level 3 of a job division
@@ -517,6 +517,31 @@ async function testProjects() {
   }
   r = await call(H.projects, 'DELETE', { id: 'tgdel-t_l2' }, null, U.T_ADMIN, { 'x-fct-page-rev': '1' });
   assert('an out-of-date page\'s delete is still told to reload (409)', r.statusCode === 409 && r.body.error === 'Reload', show(r));
+
+  // The job's record made null — the page's own delete of it, beside the
+  // DELETE above — by the same rule, in the record's own division: it takes
+  // the bid and its prices with it.
+  console.log('\n/api/data job records — a job deleted (its record made null) only by admin / level 3 of its division');
+  const recordCases = {
+    turf:   { no: ['T_L2', 'T_L1', 'T_SALES', 'TL2_PA', 'DUST_A', 'TRUCK_A'], ok: ['T_L3', 'T_ADMIN', 'TL3_PL2', 'PLAT'] },
+    paving: { no: ['P_L2', 'P_L1', 'P_SALES', 'TL3_PL2'],                    ok: ['P_L3', 'TL2_PA'] },
+    kiewit: { no: ['K_L2', 'K_L1', 'K_SALES'],                               ok: ['K_ADMIN'] },
+    mansio: { no: ['M_L2', 'M_L1'],                                          ok: ['M_L3'] },
+  };
+  for (const [division, { no: refused, ok: allowed }] of Object.entries(recordCases)) {
+    for (const who of refused) {
+      await seedJob(division);
+      const before = JSON.stringify(await blobOf(JOB_KEY[division]));
+      r = await call(H.data, 'PUT', { key: JOB_KEY[division] }, { value: null }, U[who]);
+      assert(`${division}: ${who} cannot make the job's record null (plain 403)`, r.statusCode === 403 && typeof r.body.error === 'string', show(r));
+      assert(`${division}: ${who}: the record and its priced bid are as they were`, JSON.stringify(await blobOf(JOB_KEY[division])) === before);
+    }
+    for (const who of allowed) {
+      await seedJob(division);
+      r = await call(H.data, 'PUT', { key: JOB_KEY[division] }, { value: null }, U[who]);
+      assert(`${division}: ${who} deletes the job's record (200, null)`, r.statusCode === 200 && (await blobOf(JOB_KEY[division])) === null, show(r));
+    }
+  }
 }
 
 // ── /api/truck-division: lists without the rosters; /api/data of its keys ─
@@ -559,11 +584,13 @@ async function testTruckListsShape() {
 
 // ── /api/data job records: a partial update of the bid ───────────────────
 async function testDataBidPatch() {
-  console.log('\n/api/data job records — a partial update of the bid only from the Bid Items levels');
+  console.log('\n/api/data job records — a partial update of the bid only from admin and level 3');
   const patchBid = (user, division, qty) => call(H.data, 'PATCH', { key: JOB_KEY[division] },
     { fields: { bidItems: [{ id: LINE, cost_code: '100', description: 'Sod', quantity: qty, unit: 'SY', unit_cost: 5 }] } }, user);
   const cases = {
-    turf:   { ok: ['T_L2', 'TL2_PA', 'T_ADMIN', 'PLAT'], no: ['T_L1', 'T_SALES'] },
+    // Turf level 2 edits bid lines through /api/bid-items, with the stored
+    // prices kept; a partial update would replace them with its own.
+    turf:   { ok: ['T_L3', 'TL3_PL2', 'T_ADMIN', 'PLAT'], no: ['T_L2', 'TL2_PA', 'T_L1', 'T_SALES'] },
     paving: { ok: ['P_L3', 'TL2_PA', 'PLAT'],  no: ['P_L2', 'P_L1', 'P_SALES', 'TL3_PL2'] },
     kiewit: { ok: ['K_L3'],                    no: ['K_L2', 'K_L1'] },
     mansio: { ok: ['M_ADMIN'],                 no: ['M_L2', 'M_L1'] },
