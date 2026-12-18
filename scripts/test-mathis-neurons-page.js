@@ -38,7 +38,7 @@
  *     neuron on, make that a brain"), read from the page's own pixels: on
  *     home at 2x and 1x and on the ring (a phone at 2x, 700 px), a filled
  *     outline far wider than a cell, folds inside it in both halves, crisp
- *     at 2x, in the map's violets only, no wire under its name; a click or a
+ *     at 2x, in the map's greens only, no wire under its name; a click or a
  *     hover on it well off its middle is Everything, Enter on it clears the
  *     focus; still in reduced motion; in a conversation the core is still
  *     the Mathis mark's dot; while an answer comes its flare covers the
@@ -307,7 +307,8 @@ if (require.main === module) {
  * half of them the pale fill: w its widest, h the rows at least half that.
  * Folds are runs of ink inside a row's silhouette with fill on both sides.
  * sharp: the share of edges, on the middle rows, with full ink within 1.5 px.
- * off: painted pixels in the silhouette in no shade of the map's violet.
+ * off: painted pixels in the silhouette in no shade of the map's green ink
+ * (green since 2026-12-18, the owner: "Make them green"; it was violet).
  * box: round the silhouette's rows, its outline (2 px) included. Sizes in
  * CSS px. */
 async function brainPixels([b64, k]) {
@@ -319,9 +320,13 @@ async function brainPixels([b64, k]) {
   const d = x.getImageData(0, 0, W, H).data;
   const px = (i, j) => { const o = (j * W + i) * 4; return [d[o], d[o + 1], d[o + 2]]; };
   const white = q => Math.min(q[0], q[1], q[2]) >= 250;
-  const pale = q => !white(q) && q[0] >= 215 && q[1] >= 215 && q[2] >= 240 && q[2] - q[0] >= 4;
-  const ink = q => q[2] >= 150 && q[0] <= 150 && q[2] - q[0] >= 50;
-  const full = q => Math.abs(q[0] - 91) + Math.abs(q[1] - 84) + Math.abs(q[2] - 214) <= 36;   // #5b54d6
+  const pale = q => !white(q) && q[0] >= 215 && q[2] >= 215 && q[1] >= 235 && q[1] - q[0] >= 4;
+  // The dendrite green (#15803d at .9) and its edges, but not the wires'
+  // lighter green (#22c55e at .7, the fine creases at .95): at a given red
+  // the dendrite ink carries far less green, so a brain whose deep folds
+  // were drawn as fine creases fails the fold checks.
+  const ink = q => q[0] <= 150 && q[1] - 0.4 * q[0] <= 149;
+  const full = q => Math.abs(q[0] - 21) + Math.abs(q[1] - 128) + Math.abs(q[2] - 61) <= 36;   // #15803d
   const at = (i, j) => i >= 0 && j >= 0 && i < W && j < H && !white(px(i, j));
   const solid = (i, j) => at(i, j) && at(i - 2 * k, j) && at(i + 2 * k, j) && at(i, j - 2 * k) && at(i, j + 2 * k);
   const span = [];
@@ -363,7 +368,9 @@ async function brainPixels([b64, k]) {
     for (let i = s; i <= e; i++) {
       const q = px(i, j), mx = Math.max(...q), mn = Math.min(...q);
       if (ink(q)) { if (i < mid) inkL++; else inkR++; }
-      if (mx - mn <= 14 ? mn < 235 : (q[2] !== mx || q[2] - q[0] < 4)) { off++; if (offs.length < 4) offs.push(q.join()); }
+      // A near-neutral pixel must be near white; any other is a shade of the
+      // green (the pale green fill, [232,242,236], is only 10 apart).
+      if (mx - mn <= 6 ? mn < 235 : (q[1] !== mx || q[1] - q[0] < 4)) { off++; if (offs.length < 4) offs.push(q.join()); }
     }
     if (n > rows.length * 0.25 && n < rows.length * 0.75) {
       for (const [i0, dir] of [[s, -1], [e, 1]]) {
@@ -468,13 +475,15 @@ async function main(chromium) {
     // (the timing is checked in "a slow map file" below).
     // n3 (the white page's line art) since 2026-12-16: a browser holding the
     // dark n2 map must fetch the new one; n4 (its small grey words at AA);
-    // n5 (the core drawn as a brain) since 2026-12-17.
-    const map = html.indexOf('<script src="mathis-neurons.js?v=n5" async id="mathis-neurons"></script>');
+    // n5 (the core drawn as a brain) since 2026-12-17; n6 (green ink, slate
+    // greys, the column's white band) since 2026-12-18.
+    const map = html.indexOf('<script src="mathis-neurons.js?v=n6" async id="mathis-neurons"></script>');
     // m6 (library folders), m7 (a folder's clear-out) since 2026-12-16, m8
     // (plan sets), m9 (reading a set's sheets as pictures), m10 (change
-    // cards) since 2026-12-17: the pin follows the widget's version.
-    const widget = html.indexOf('<script src="mathis.js?v=m10" defer></script>');
-    ok('the map is loaded by its own versioned URL (n5), async, never ahead of the deferred widget (m10)',
+    // cards) since 2026-12-17, m11 (the cards' slate greys) since
+    // 2026-12-18: the pin follows the widget's version.
+    const widget = html.indexOf('<script src="mathis.js?v=m11" defer></script>');
+    ok('the map is loaded by its own versioned URL (n6), async, never ahead of the deferred widget (m11)',
       map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
     ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',
       /body\.has-map \.bar, body\.has-map #mathis-module \{ position: relative; z-index: 1; \}/.test(html)
@@ -1295,7 +1304,7 @@ async function main(chromium) {
         m.foldRows >= 0.5 && m.foldL >= 8 && m.foldR >= 8, say(m));
       ok('  its ink in both halves', Math.min(m.inkL, m.inkR) >= 0.3 * (m.inkL + m.inkR) && m.inkL + m.inkR > 0, say(m));
       if (L.dsf === 2) ok('  crisp at 2x: its outline is full ink within 1.5 px of its edge, not a blur', m.sharp >= 0.8, say(m));
-      ok('  in the map\'s violets only (ink, wires and a pale fill of the same hue; no new colour)', m.off === 0 && m.w > 0, say(m));
+      ok('  in the map\'s greens only (ink, wires and a pale fill of the same hue; no violet, no new colour)', m.off === 0 && m.w > 0, say(m));
       const under = await underName(p);
       ok('  no wire runs under its name: the wires end on the brain', under.length === 0, JSON.stringify(under));
       ok('  no halo at rest', await p.evaluate(() => Number(getComputedStyle(document.querySelector('.mn-glow.core')).opacity) < 0.02));
@@ -1432,6 +1441,298 @@ async function main(chromium) {
     ok('  no page or console errors', b.errors.length === 0, b.errors.join(' | '));
     await close(b);
     await dec.close();
+  });
+
+  // ── 10. Never over a conversation ─────────────────────────────────────
+  // REGRESSION (build 1's preview a1, 2026-12-17): with a change card on
+  // screen the empty console's brain and its wires lay over "Here is the
+  // change. Nothing is saved until you confirm." and across the card. The
+  // empty console's picture stayed under the conversation's while that one
+  // faded in (and while it was first drawn), and nothing kept it from the
+  // column. Since n6 the stage lays a white band over the column and its
+  // gutter the moment a conversation opens, the empty console's picture and
+  // "Everything" go at once, and the names over the page are cut off 4 px
+  // from the column while they glide to their new places.
+  // Read from the page's own pixels: the page's content hidden, what the map
+  // alone paints inside every message, card, table, the row by the prompt
+  // and the prompt must be white, at the moment of asking, while the answer
+  // arrives, after it, scrolled, and on opening a conversation from
+  // History; on 1280, 1440 and 1920 px desks and a 390 px phone. New brings
+  // the empty console, brain and all, back without a reload.
+  await section('the map never draws over a conversation', async () => {
+    const CHAT = '#mathis-log .mathis-msg, #mathis-log .mathis-card, #mathis-log .mathis-needs, #mathis-log .mathis-wrap, #mathis-focus, #mathis-input, #mathis-send';
+    // (Hidden at once: a drawer that is sliding shut has a visibility
+    // transition of its own, which would keep it, and its shadow, showing.)
+    const HIDE = 'body.__no-page > :not(.mn-stage):not(.mn-layer):not(.mn-card):not(.mn-tipcard),' +
+      'body.__no-page > :not(.mn-stage):not(.mn-layer):not(.mn-card):not(.mn-tipcard) *{visibility:hidden!important;transition:none!important}';
+    // What the map paints inside the chat's boxes, everything frozen for the
+    // moment of the shot (the canvases' fade is a CSS transition).
+    async function overChat(p, what) {
+      await p.evaluate(() => document.getAnimations().forEach(a => a.pause()));
+      const boxes = await p.evaluate(sel => {
+        const log = document.getElementById('mathis-log'), lr = log.getBoundingClientRect();
+        const W = innerWidth, H = innerHeight;
+        return [...document.querySelectorAll(sel)].map(e => {
+          const r = e.getBoundingClientRect(), inLog = log.contains(e);
+          const l = Math.max(0, r.left, inLog ? lr.left : 0), t = Math.max(0, r.top, inLog ? lr.top : 0);
+          const rr = Math.min(W, r.right, inLog ? lr.right : W), b = Math.min(H, r.bottom, inLog ? lr.bottom : H);
+          return rr - l >= 2 && b - t >= 2 && getComputedStyle(e).visibility !== 'hidden' ? { l, t, r: rr, b, c: e.className || e.id } : null;
+        }).filter(Boolean);
+      }, CHAT);
+      const tag = await p.addStyleTag({ content: HIDE });
+      await p.evaluate(() => document.body.classList.add('__no-page'));
+      const shot = (await p.screenshot()).toString('base64');
+      await p.evaluate(() => document.body.classList.remove('__no-page'));
+      await tag.evaluate(e => e.remove());
+      const res = await p.evaluate(async ([b64, boxes]) => {
+        const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = 'data:image/png;base64,' + b64; });
+        const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+        const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0);
+        const k = img.width / innerWidth, d = x.getImageData(0, 0, img.width, img.height).data;
+        let painted = 0, where = '';
+        boxes.forEach(bx => {
+          for (let j = Math.ceil(bx.t * k); j < Math.floor(bx.b * k); j++) for (let i = Math.ceil(bx.l * k); i < Math.floor(bx.r * k); i++) {
+            const o = (j * img.width + i) * 4;
+            if (Math.min(d[o], d[o + 1], d[o + 2]) < 245) { painted++; if (!where) where = bx.c + ' @' + Math.round(i / k) + ',' + Math.round(j / k) + ' ' + [d[o], d[o + 1], d[o + 2]].join(); }
+          }
+        });
+        return { painted, where, boxes: boxes.length };
+      }, [shot, boxes]);
+      await p.evaluate(() => document.getAnimations().forEach(a => a.play()));
+      return res;
+    }
+    const VIEWS = [
+      { name: '1280×900', viewport: { width: 1280, height: 900 } },
+      { name: '1440×900', viewport: { width: 1440, height: 900 } },
+      { name: '1920×1080', viewport: { width: 1920, height: 1080 } },
+      { name: 'a 390×844 phone', viewport: { width: 390, height: 844 }, mobile: true },
+    ];
+    const Q = 'Make a turf PO to Acme Aggregates for 40 tons of riprap on Riverside Complex under Stone Base, delivered 12/22 at $30 a ton';
+    for (const V of VIEWS) {
+      // Asked as soon as the console is up: the conversation's picture has
+      // not been drawn ahead yet, so it is drawn (a long task) and faded in.
+      const p = await open({ viewport: V.viewport, mobile: V.mobile, answerMs: 2600, settle: 150 });
+      await p.click('#mathis-input');
+      await p.fill('#mathis-input', Q);
+      await p.keyboard.press('Enter');
+      await p.waitForSelector('#mathis-log .mathis-msg.me');
+      const at = [];
+      at.push(['as it is asked', await overChat(p)]);
+      await p.waitForTimeout(250);
+      at.push(['a quarter second on', await overChat(p)]);
+      await p.waitForTimeout(450);
+      at.push(['while the answer arrives', await overChat(p)]);
+      await p.waitForFunction(() => window.Mathis && !window.Mathis.busy(), null, { timeout: 8000 });
+      await p.waitForTimeout(900);
+      at.push(['once it has come', await overChat(p)]);
+      S.answerMs = 300;
+      for (const q of ['Which jobs are over budget?', 'And the ones behind on production?', 'How many active jobs?']) await ask(p, q);
+      await p.waitForTimeout(700);
+      await p.evaluate(() => { const l = document.getElementById('mathis-log'); l.scrollTop = Math.round((l.scrollHeight - l.clientHeight) * 0.4); });
+      await p.waitForTimeout(150);
+      at.push(['a long conversation, scrolled', await overChat(p)]);
+      await p.mouse.move(V.viewport.width / 2, V.viewport.height / 2);
+      await p.mouse.wheel(0, 260);
+      await p.waitForTimeout(60);
+      at.push(['  and while it scrolls', await overChat(p)]);
+      for (const [when, r] of at) ok(V.name + ': nothing of the map over the chat ' + when, r.boxes > 0 && r.painted === 0, JSON.stringify(r));
+      const band = await p.evaluate(() => {
+        const b = document.querySelector('.mn-stage .mn-band'), r = b && b.getBoundingClientRect(), cs = b && getComputedStyle(b);
+        const col = document.getElementById('mathis-input').getBoundingClientRect();
+        return b ? { shown: cs.display !== 'none', bg: cs.backgroundColor, l: r.left, r: r.right, colL: col.left, colR: col.right, last: b === b.parentNode.lastElementChild } : null;
+      });
+      ok('  the column\'s white band is over the whole picture, the column and its gutter inside it', band && band.shown && band.bg === 'rgb(255, 255, 255)' && band.last
+        && band.l <= Math.max(0, band.colL - 10) && band.r >= Math.min(V.viewport.width, band.colR + 10), JSON.stringify(band));
+      // History: a conversation opened from the drawer.
+      await p.click('#mathis-input');
+      await p.evaluate(() => window.Mathis.newThread());
+      await p.waitForTimeout(900);
+      const home = await p.evaluate(() => ({ talk: document.querySelector('.mn-stage').classList.contains('mn-talk'),
+        band: getComputedStyle(document.querySelector('.mn-band')).display, mode: map.mode(), core: map._debug.state.plan && map._debug.state.plan.mode }));
+      ok('  New: the empty console again, no band, without a reload', !home.talk && home.band === 'none' && home.mode === 'home' && home.core === 'home', JSON.stringify(home));
+      if (!V.mobile) {
+        const brain = await p.evaluate(() => { const b = map._debug.state.plan.pos.core; return Boolean(b && b.bw); });
+        ok('  and the brain is back at its centre', brain);
+      }
+      await p.click('#openHistory');
+      await p.waitForSelector('.t-open');
+      await p.locator('.t-open').first().click();
+      await p.waitForSelector('#mathis-log .mathis-msg.me');
+      const opened = await overChat(p);
+      await p.waitForTimeout(900);
+      const settled = await overChat(p);
+      ok('  a conversation opened from History: nothing over it, at once and after', opened.boxes > 0 && opened.painted === 0 && settled.painted === 0,
+        JSON.stringify([opened, settled]));
+      ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+      await close(p);
+    }
+  });
+
+  // ── 11. Found by the verifier (console-green, 2026-12-18) ──────────────
+  // REGRESSION: the green console still drew two division cells in purple
+  // (Quarry #7c3aed and Purchase Orders #4f46e5: their nucleus, pale cell,
+  // outline, halo and the dot by the name). The owner's rule is "accents
+  // are green, never purple". Read from the map's own pixels (the page
+  // hidden) and from every colour its names carry, for a login that holds
+  // both, on the empty console and in a conversation.
+  const PURPLE = (r, g, b) => {
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    if (d < 24 || mn > 235) return false;
+    let h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h *= 60; if (h < 0) h += 360;
+    const l = (mx + mn) / 510, sat = d / 255 / (1 - Math.abs(2 * l - 1));
+    return h >= 235 && h <= 300 && sat >= 0.25;
+  };
+  await section('no purple anywhere on the map', async () => {
+    // (The effects canvas hidden too: a moving spark of one colour over a
+    // cell of another mixes, for a frame, into any hue at all.)
+    const mapOnly = 'body.__map-only *{visibility:hidden!important}' +
+      'body.__map-only .mn-stage,body.__map-only .mn-stage *,body.__map-only .mn-layer,body.__map-only .mn-layer *{visibility:visible!important}' +
+      'body.__map-only .mn-stage canvas.mn-fx{visibility:hidden!important}';
+    const purplePx = async p => {
+      const tag = await p.addStyleTag({ content: mapOnly });
+      await p.evaluate(() => document.body.classList.add('__map-only'));
+      const b64 = (await p.screenshot()).toString('base64');
+      await p.evaluate(() => document.body.classList.remove('__map-only'));
+      await tag.evaluate(e => e.remove());
+      return p.evaluate(async ([b64, fn]) => {
+        const isPurple = new Function('return ' + fn)();
+        const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = 'data:image/png;base64,' + b64; });
+        const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+        const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0);
+        const d = x.getImageData(0, 0, c.width, c.height).data;
+        let n = 0, at = '';
+        for (let o = 0; o < d.length; o += 4) if (isPurple(d[o], d[o + 1], d[o + 2])) { n++; if (!at) at = ((o / 4) % c.width) + ',' + Math.floor(o / 4 / c.width) + ' ' + [d[o], d[o + 1], d[o + 2]].join(); }
+        return { n, at };
+      }, [b64, PURPLE.toString()]);
+    };
+    const tints = p => p.evaluate(fn => {
+      const isPurple = new Function('return ' + fn)();
+      const out = [];
+      map._debug.state.nodes.forEach(n => { if (n.hue && isPurple(n.hue[0], n.hue[1], n.hue[2])) out.push(n.name + ' ' + n.hue.join()); });
+      document.querySelectorAll('.mn-label i').forEach(i => {
+        const m = getComputedStyle(i).backgroundColor.match(/\d+/g).map(Number);
+        if (isPurple(m[0], m[1], m[2])) out.push(i.parentNode.textContent + ' ' + m.join());
+      });
+      return out;
+    }, PURPLE.toString());
+    const p = await open({ viewport: { width: 1440, height: 900 }, settle: 900 });
+    await away(p);
+    const held = await labels(p);
+    ok('(the login holds Quarry and Purchase Orders, both on the map)', held.includes('Quarry') && held.includes('Purchase Orders'), JSON.stringify(held));
+    const homeT = await tints(p), homePx = await purplePx(p);
+    ok('the empty console: no division, hub or name dot is purple', homeT.length === 0, homeT.join(' | '));
+    ok('  and the map paints no purple pixel', homePx.n === 0, JSON.stringify(homePx));
+    await hover(p, 'Quarry');
+    const hovered = await purplePx(p);
+    ok('  nor with Quarry hovered (its halo and card)', hovered.n === 0 && (await cardText(p)).startsWith('Quarry'), JSON.stringify(hovered));
+    await ask(p, 'How many active jobs?');
+    await p.waitForTimeout(900);
+    await away(p);
+    const talkPx = await purplePx(p);
+    ok('in a conversation: no purple pixel either', talkPx.n === 0, JSON.stringify(talkPx));
+    ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  // REGRESSION: in a conversation on a 1000-1010 px desk a figure line wider
+  // than its margin was centred between its bounds, which put its left end
+  // 6-8 px into the column's strip, and the layer's clip cut "300 loads this
+  // week" through its first digit. Since then the layer is cut off 4 px from
+  // the column (LABEL_GAP), and a line wider than its margin goes to the
+  // screen's edge and into the gutter only as far as it must.
+  await section('names and figure lines beside a conversation on a narrow desk', async () => {
+    for (const w of [1000, 1008, 1024, 1100]) {
+      const p = await open({ viewport: { width: w, height: 800 }, settle: 700 });
+      await ask(p, 'How many active jobs?');
+      await p.waitForTimeout(1200);
+      const r = await p.evaluate(() => {
+        const band = document.querySelector('.mn-band').getBoundingClientRect();
+        // Where the layer is cut off, read from its own clip-path.
+        const cp = getComputedStyle(document.querySelector('.mn-layer')).clipPath, half = Number((cp.match(/50% - ([\d.]+)px/) || [])[1]);
+        const cut = { left: innerWidth / 2 - half, right: innerWidth / 2 + half };
+        const out = [], off = [], gutter = [];
+        let n = 0;
+        document.querySelectorAll('.mn-layer .mn-node:not([hidden]) .mn-label, .mn-layer .mn-node:not([hidden]) .mn-line').forEach(q => {
+          const node = q.closest('.mn-node');
+          if (getComputedStyle(node).visibility === 'hidden' || !q.textContent.trim()) return;
+          const b = q.getBoundingClientRect();
+          if (!b.width) return;
+          n++;
+          const into = Math.min(b.right, cut.right) - Math.max(b.left, cut.left);
+          if (into > 0.5) out.push(q.textContent.trim() + ' ' + into.toFixed(1) + ' px into the clipped strip');
+          // One that fits its margin beside the gutter stays out of it.
+          const fits = b.width <= band.left - 8 + 0.5;
+          if (fits && Math.min(b.right, band.right) - Math.max(b.left, band.left) > 0.5) gutter.push(q.textContent.trim());
+          // Its words (not its padding) on the screen.
+          const rg = document.createRange(); rg.selectNodeContents(q);
+          const t = rg.getBoundingClientRect();
+          if (t.left < -0.5 || t.right > innerWidth + 0.5) off.push(q.textContent.trim() + ' ' + Math.round(t.left) + '..' + Math.round(t.right));
+        });
+        return { mode: map._debug.state.plan.mode, compact: map._debug.state.plan.compact, n, band: [band.left, band.right], cut: [cut.left, cut.right], out, off, gutter };
+      });
+      ok(w + '×800, a conversation: no name or figure line reaches the strip the layer is cut at, so none is cut',
+        r.mode === 'talk' && !r.compact && r.n >= 8 && r.cut[0] > 0 && r.cut[0] >= r.band[0] - 0.5 && r.out.length === 0, JSON.stringify(r));
+      ok('  and every one\'s words are on the screen', r.off.length === 0, JSON.stringify(r.off));
+      ok('  one that fits beside the gutter stays out of it', r.gutter.length === 0, JSON.stringify(r.gutter));
+      ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+      await close(p);
+    }
+  });
+
+  // REGRESSION: the hover card was kept 12 px from the column (the band's
+  // gutter) instead of the 6 px it had kept, so at 1440 in a conversation
+  // Turf Management's card found no place and hovering it showed nothing.
+  // The card is not part of the picture: no band under it, not clipped.
+  await section('a division\'s card beside a conversation at 1440', async () => {
+    const p = await open({ viewport: { width: 1440, height: 820 }, settle: 800 });
+    await ask(p, 'How many active jobs?');
+    await p.waitForTimeout(1200);
+    await hover(p, 'Turf Management');
+    const r = await p.evaluate(() => {
+      const c = document.querySelector('.mn-card.on'), m = (innerWidth - 760) / 2;
+      if (!c) return null;
+      const b = c.getBoundingClientRect();
+      return { l: b.left, r: b.right, t: b.top, b: b.bottom, colL: m, colR: innerWidth - m, text: c.textContent.slice(0, 30) };
+    });
+    ok('hovering Turf Management shows its card', Boolean(r) && /^Turf Management/.test(r.text), JSON.stringify(r));
+    ok('  clear of the column', Boolean(r) && (r.r <= r.colL - 6 || r.l >= r.colR + 6) && r.l >= 6 && r.r <= 1434, JSON.stringify(r));
+    ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  // REGRESSION: on the first question the empty console's picture stayed
+  // up, at full strength, under the column's band until the conversation's
+  // picture had faded in over it, so for about 0.6 s its wires stopped
+  // sharp at the band's edge and its cells lay beside the new ones
+  // (after-6-asking). It now goes at once, with the band.
+  await section('the empty console\'s picture goes on the first question', async () => {
+    const p = await open({ viewport: { width: 1280, height: 900 }, settle: 900 });
+    await p.evaluate(() => { window.__homeCv = map._debug.state.base && map._debug.state.base.cv; });
+    await p.click('#mathis-input');
+    await p.fill('#mathis-input', 'How many active jobs?');
+    await p.keyboard.press('Enter');
+    await p.waitForSelector('#mathis-log .mathis-msg.me');
+    const r = await p.evaluate(() => {
+      const c = window.__homeCv;
+      return { had: Boolean(c), attached: Boolean(c && c.isConnected), opacity: c ? Number(getComputedStyle(c).opacity) : null, mode: map.mode(),
+        band: getComputedStyle(document.querySelector('.mn-band')).display };
+    });
+    ok('as the question appears, the empty console\'s picture is gone, with the band up', r.had && r.mode === 'talk' && r.band === 'block' && (!r.attached || r.opacity === 0), JSON.stringify(r));
+    await p.waitForFunction(() => window.Mathis && !window.Mathis.busy(), null, { timeout: 8000 });
+    await p.waitForTimeout(900);
+    const shown = await p.evaluate(() => { const c = map._debug.state.base.cv; return { o: Number(getComputedStyle(c).opacity), attached: c.isConnected, mode: map._debug.state.plan.mode }; });
+    ok('  and the conversation\'s picture is up, at full strength', shown.o === 1 && shown.attached && shown.mode === 'talk', JSON.stringify(shown));
+    // New, then a conversation and straight back before its picture is up:
+    // the empty console's picture, faded out, comes back.
+    await p.evaluate(() => window.Mathis.newThread());
+    await p.waitForTimeout(900);
+    await p.evaluate(() => { map.setMode('talk'); map.setMode('home'); });
+    await p.waitForTimeout(900);
+    const back = await p.evaluate(() => { const S = map._debug.state, c = S.base.cv; return { o: Number(getComputedStyle(c).opacity), attached: c.isConnected, mode: S.plan.mode, brain: Boolean(S.plan.pos.core && S.plan.pos.core.bw) }; });
+    ok('  to a conversation and straight back: the empty console\'s picture is shown again', back.o === 1 && back.attached && back.mode === 'home' && back.brain, JSON.stringify(back));
+    ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
   });
 
   await browser.close();

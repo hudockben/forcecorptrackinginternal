@@ -820,7 +820,7 @@ async function main(chromium) {
       w.remove();
       return c;
     });
-    ok('a table\'s dash for unknown, 4.5:1 or more (and on a hovered row\'s tint)', contrast(unk, WHITE) >= 4.5 && contrast(unk, 'rgb(250, 249, 254)') >= 4.5,
+    ok('a table\'s dash for unknown, 4.5:1 or more (and on a hovered row\'s tint)', contrast(unk, WHITE) >= 4.5 && contrast(unk, 'rgb(247, 250, 254)') >= 4.5,
       unk + ' ' + contrast(unk, WHITE).toFixed(2));
     await settled(p);
     let low = lowWords(await allWords(p));
@@ -859,8 +859,12 @@ async function main(chromium) {
     const shots = async (pathName) => {
       const p = await open({ path: pathName, viewport: { width: 1280, height: 800 }, settle: 900 });
       await p.waitForSelector('#mathis-launch', { timeout: 6000 });
+      // The launcher's greeting comes 1.1 s after the load (NUDGE_DELAY) and
+      // fades in: wait for it on both pages, or the shot races it (one shot
+      // with the bubble, the other without, about one run in three).
+      await p.waitForSelector('#mathis-nudge.on', { timeout: 4000 }).catch(() => {});
       await p.mouse.move(2, 2);
-      await p.waitForTimeout(200);
+      await p.waitForTimeout(500);
       const closed = await p.screenshot({ animations: 'disabled', caret: 'hide' });
       await p.click('#mathis-launch');
       await p.waitForSelector('#mathis-panel', { state: 'visible', timeout: 4000 }).catch(() => {});

@@ -20,16 +20,19 @@
        Every accent is the app's own green (#22c55e family), in the shades
        that read on white: --accent (the Ask button, white text 5.0:1),
        --ring (focus rings, 5.0:1 against white), --link (text buttons and
-       links). The neurons keep their violet ink; Delete stays red. */
+       links). The neurons are drawn in the same green; the greys are the
+       slate family (no violet, lavender or indigo anywhere, the map's
+       division colours included: accents are green, never purple, the
+       owner, 2026-12-18); Delete stays red. */
     :root {
       color-scheme: light;
       --bg:       #ffffff;
       --surface:  #ffffff;
-      --surface2: #f2f1f8;
+      --surface2: #eff2f7;
       --card:     #ffffff;
-      --border:   #e5e4ee;
-      --text:     #17161f;
-      --muted:    #63627a;
+      --border:   #e1e6ec;
+      --text:     #14171c;
+      --muted:    #5b6572;
       --green:    #16a34a;
       --red:      #dc2626;
       --amber:    #b45309;
@@ -58,7 +61,7 @@
       gap: 0.25rem;
       padding: 0.85rem 1.25rem;
       /* A hairline under the bar; the map never crosses it. */
-      border-bottom: 1px solid #efeef5;
+      border-bottom: 1px solid #eceff4;
     }
     .mark {
       display: flex;
@@ -87,7 +90,7 @@
       cursor: pointer;
       text-decoration: none;
     }
-    .btn:hover, .btn:focus-visible { color: var(--text); background: #f2f1f8; outline: none; }
+    .btn:hover, .btn:focus-visible { color: var(--text); background: #eff2f7; outline: none; }
     .btn:focus-visible { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
 
     /* When the figures behind the map were last caught up: a dot and a few
@@ -109,11 +112,11 @@
     .synced { flex: 0 1 auto; min-width: 26px; overflow: hidden; }
     .synced span { min-width: 0; padding: 2px 0; overflow: hidden; text-overflow: ellipsis; }
     .synced i { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--green); box-shadow: 0 0 0 3px rgba(22,163,74,0.14); }
-    .synced:hover { color: var(--text); background: #f4f4f8; }
+    .synced:hover { color: var(--text); background: #f3f5f7; }
     .synced:focus-visible { outline: none; color: var(--text); box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
     .synced.warn { color: var(--amber); }
     .synced.warn i { background: #d97706; box-shadow: 0 0 0 3px rgba(217,119,6,0.16); }
-    .synced.busy i { background: #9a99ad; box-shadow: 0 0 0 3px rgba(154,153,173,0.16); }
+    .synced.busy i { background: #939ba8; box-shadow: 0 0 0 3px rgba(147,155,168,0.16); }
     .synced .s-short { display: none; }
     /* Under an open drawer it would show only as a stray dot at its edge. */
     body.history .synced, body.library .synced { visibility: hidden; }
@@ -131,7 +134,7 @@
     .scrim {
       position: fixed;
       inset: 0;
-      background: rgba(23,22,40,0.05);
+      background: rgba(18,24,33,0.05);
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.18s;
@@ -144,8 +147,8 @@
       bottom: 0;
       width: min(340px, 88vw);
       background: #fff;
-      border-left: 1px solid #ecebf3;
-      box-shadow: -16px 0 48px rgba(23,22,40,0.14);
+      border-left: 1px solid #e9edf2;
+      box-shadow: -16px 0 48px rgba(18,24,33,0.14);
       transform: translateX(100%);
       transition: transform 0.2s ease, visibility 0.2s;
       z-index: 21;
@@ -173,17 +176,17 @@
       font-size: 15px;
       font-weight: 600;
       letter-spacing: -0.01em;
-      color: #17161f;
+      color: #14171c;
     }
     .drawer-head span { margin-right: auto; }
     .drawer-head .btn {
       flex: 0 0 auto; width: 32px; height: 32px; padding: 0; border-radius: 8px;
       display: inline-flex; align-items: center; justify-content: center;
-      font: 400 22px/1 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #63627a;
+      font: 400 22px/1 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #5b6572;
     }
     .threads { list-style: none; overflow-y: auto; flex: 1 1 auto; padding: 0 0.5rem; }
     .threads li { display: flex; align-items: center; border-radius: 8px; }
-    .threads li:hover, .threads li.on { background: #f4f3f9; }
+    .threads li:hover, .threads li.on { background: #f1f4f8; }
     .t-open:focus-visible, .t-del:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: 8px; }
     .access summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
     .t-open {
@@ -237,7 +240,7 @@
     }
     .t-pin svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
     .threads li:hover .t-pin, .threads li:focus-within .t-pin, .t-pin:focus-visible { opacity: 1; }
-    .t-pin:hover { color: var(--text); background: rgba(23,22,40,0.07); }
+    .t-pin:hover { color: var(--text); background: rgba(18,24,33,0.07); }
     .t-pin.on { opacity: 1; color: var(--accent); }
     .t-pin.on svg { fill: currentColor; }
     .t-pin:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
@@ -268,14 +271,14 @@
     .lib-row span { flex: 0 0 6.5rem; }
     .lib-row[hidden] { display: none; }
     .lib-sel {
-      flex: 1 1 auto; min-width: 0; background: #fff; color: var(--text); border: 1px solid #dcdbe7;
+      flex: 1 1 auto; min-width: 0; background: #fff; color: var(--text); border: 1px solid #d7dde4;
       border-radius: 6px; font: 0.8rem system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 0.3rem 0.4rem;
     }
     .lib-pick { align-self: flex-start; border: 1px solid var(--border); }
     .lib-line { font-size: 0.76rem; line-height: 1.45; color: var(--muted); min-height: 0; }
     .lib-line.err, .lib-i .err { color: var(--red); }
     .lib-list { padding: 0.25rem 0.5rem 1rem; }
-    .lib-list li.lib-i { display: block; padding: 0.8rem 0.75rem; border-radius: 0; border-bottom: 1px solid #f0eff5; }
+    .lib-list li.lib-i { display: block; padding: 0.8rem 0.75rem; border-radius: 0; border-bottom: 1px solid #edf0f4; }
     .lib-list li.lib-i:last-child { border-bottom: none; }
     .lib-list li.lib-i:hover { background: none; }
     .lib-t { font-size: 0.86rem; font-weight: 500; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
@@ -285,7 +288,7 @@
     /* The actions line up with the title: text buttons, Download in the
        accent colour, Delete in red. */
     .lib-acts { display: flex; flex-wrap: wrap; gap: 0.2rem 1.1rem; margin-top: 0.5rem; }
-    .lib-acts .btn { font-size: 0.78rem; padding: 0.1rem 0; border-radius: 4px; color: #4b4a62; }
+    .lib-acts .btn { font-size: 0.78rem; padding: 0.1rem 0; border-radius: 4px; color: #444d5a; }
     .lib-acts .btn:hover { background: none; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
     .lib-acts .btn.lib-dl { color: var(--link); font-weight: 500; }
     .lib-acts .btn.lib-del { color: #b91c1c; }
@@ -323,12 +326,12 @@
        folder: a faint card, the save button in the accent. */
     .lib-form { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.5rem; }
     .lib-list .lib-form, .lib-list .lib-refile, #libNewF, #libPlanF {
-      padding: 0.6rem 0.65rem; background: #f8f8fb; border: 1px solid #ecebf3; border-radius: 10px;
+      padding: 0.6rem 0.65rem; background: #f7f9fb; border: 1px solid #e9edf2; border-radius: 10px;
     }
     .lib-form[hidden] { display: none; }
     .lib-form .err, .lib-up .err { color: var(--red); }
     .lib-pick { background: #fff; color: var(--text); }
-    .lib-pick:hover { background: #f6f6fa; border-color: #d6d5e2; }
+    .lib-pick:hover { background: #f5f7f9; border-color: #d1d7df; }
     .lib-form .lib-pick, .lib-refile .lib-pick {
       align-self: flex-start; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600;
     }
@@ -376,7 +379,7 @@
     .lib-drop .lib-pick { align-self: center; }
     .lib-prog { display: flex; flex-direction: column; gap: 0.4rem; }
     .lib-prog[hidden] { display: none; }
-    .lib-bar { height: 6px; border-radius: 999px; background: #e6e5ee; overflow: hidden; }
+    .lib-bar { height: 6px; border-radius: 999px; background: #e3e7ec; overflow: hidden; }
     .lib-bar span { display: block; height: 100%; width: 0; background: var(--accent); border-radius: inherit; transition: width 0.25s ease; }
     .lib-prog-t { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.1rem 0.6rem; font-size: 0.78rem; line-height: 1.4; color: var(--text); }
     .lib-prog-t span { min-width: 0; overflow-wrap: anywhere; }
@@ -407,7 +410,7 @@
     .lib-sheets { list-style: none; }
     .lib-list .lib-sheets li {
       display: grid; grid-template-columns: minmax(3.6rem, max-content) minmax(0, 1fr); column-gap: 0.65rem; align-items: baseline;
-      padding: 0.4rem 0; border-radius: 0; border-top: 1px solid #ecebf3;
+      padding: 0.4rem 0; border-radius: 0; border-top: 1px solid #e9edf2;
     }
     .lib-list .lib-sheets li:first-child { border-top: none; }
     .lib-list .lib-sheets li:hover { background: none; }
@@ -419,7 +422,7 @@
     .lib-tag.scan, .lib-tag.unread { background: #fff4e5; color: #9a3412; }
     /* m9: "read" (from the sheet's pictures) keeps the green; "text only"
        turns a quiet grey beside it; waiting or being read, a cool grey. */
-    .lib-tag.text { background: #f1f1f6; color: #4b4a62; }
+    .lib-tag.text { background: #eff2f5; color: #444d5a; }
     .lib-tag.wait { background: #eef2f8; color: #334155; }
     .lib-drawing { margin-top: 0.3rem; }
     /* Reading a set's sheets as pictures (m9): under the set's row, the
@@ -445,7 +448,7 @@
     .lib-read-failed ul { list-style: none; }
     .lib-list .lib-read-failed li {
       display: grid; grid-template-columns: minmax(3.2rem, max-content) minmax(0, 1fr); column-gap: 0.55rem; align-items: baseline;
-      padding: 0.3rem 0; border-radius: 0; border-top: 1px solid #f0eff5;
+      padding: 0.3rem 0; border-radius: 0; border-top: 1px solid #edf0f4;
     }
     .lib-list .lib-read-failed li:hover { background: none; }
     .lib-read-failed .lib-sh-p, .lib-read-failed .lib-sh-acts { grid-column: 2; }
@@ -465,11 +468,11 @@
     .lib-sheets li.pv > .lib-sh-m, .lib-sheets li.pv > .lib-sh-p, .lib-sheets li.pv > .lib-sh-acts, .lib-sheets li.pv > .lib-sh-again { grid-column: 2 / -1; }
     .lib-sh-img {
       display: block; width: 4.4rem; aspect-ratio: 3 / 2; border-radius: 4px; overflow: hidden;
-      background: #f3f3f7; box-shadow: inset 0 0 0 1px #e4e3ee; margin-top: 0.1rem;
+      background: #f2f4f6; box-shadow: inset 0 0 0 1px #e0e5ec; margin-top: 0.1rem;
     }
     .lib-sh-img img { display: block; width: 100%; height: 100%; object-fit: contain; background: #fff; }
     .lib-sh-st { border-radius: 4px; }
-    .lib-sh-again { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.35rem; padding: 0.5rem 0.55rem; background: #fff; border: 1px solid #ecebf3; border-radius: 8px; }
+    .lib-sh-again { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.35rem; padding: 0.5rem 0.55rem; background: #fff; border: 1px solid #e9edf2; border-radius: 8px; }
     .lib-sh-again[hidden] { display: none; }
     .lib-check { display: flex; align-items: flex-start; gap: 0.45rem; font-size: 0.74rem; line-height: 1.4; color: var(--text); cursor: pointer; }
     .lib-check input { margin-top: 0.15rem; accent-color: var(--accent); flex: 0 0 auto; }
@@ -481,7 +484,7 @@
     .lib-rec[hidden] { display: none; }
     .lib-rec-h { font-size: 0.76rem; font-weight: 600; line-height: 1.4; color: var(--text); border-radius: 4px; overflow-wrap: anywhere; }
     .lib-rec-t {
-      margin: 0; max-height: min(22rem, 55vh); overflow: auto; padding: 0.55rem 0.65rem; background: #fff; border: 1px solid #e4e3ee;
+      margin: 0; max-height: min(22rem, 55vh); overflow: auto; padding: 0.55rem 0.65rem; background: #fff; border: 1px solid #e0e5ec;
       border-radius: 8px; font: 0.74rem/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--text);
       white-space: pre-wrap; overflow-wrap: anywhere; overscroll-behavior: contain;
     }
@@ -493,23 +496,24 @@
        fixes for them is set again here, for this page only (#mathis-module
        outranks the widget's own rules, which are added after this sheet). */
     #mathis-module .mathis-embed { color: var(--text); }
-    #mathis-module .mathis-msg.me { background: #f1f0fa; color: var(--text); }
-    #mathis-module .mathis-hello h2 { color: #121120; letter-spacing: -0.015em; }
-    #mathis-module .mathis-sug { color: #4b4a62; }
-    #mathis-module .mathis-sug:hover { color: #121120; background: #faf9fe; }
-    #mathis-module .mathis-sug:focus-visible { color: #121120; outline: 2px solid var(--ring); outline-offset: -2px; border-radius: 6px; }
+    /* Your own question: a pale green bubble (it was lavender). */
+    #mathis-module .mathis-msg.me { background: #e6f5eb; color: var(--text); }
+    #mathis-module .mathis-hello h2 { color: #0e131a; letter-spacing: -0.015em; }
+    #mathis-module .mathis-sug { color: #444d5a; }
+    #mathis-module .mathis-sug:hover { color: #0e131a; background: #f7fafe; }
+    #mathis-module .mathis-sug:focus-visible { color: #0e131a; outline: 2px solid var(--ring); outline-offset: -2px; border-radius: 6px; }
     /* The prompt: a white card with a fine border and a soft shadow. */
     #mathis-module #mathis-input {
-      background: #fff; color: var(--text); border: 1px solid #dad9e6;
-      box-shadow: 0 1px 2px rgba(23,22,60,0.04), 0 10px 28px -12px rgba(23,22,60,0.16);
+      background: #fff; color: var(--text); border: 1px solid #d5dbe3;
+      box-shadow: 0 1px 2px rgba(16,27,44,0.04), 0 10px 28px -12px rgba(16,27,44,0.16);
     }
-    #mathis-module #mathis-input::placeholder { color: #6b6a80; }
+    #mathis-module #mathis-input::placeholder { color: #646c79; }
     /* Focused and empty (as the page opens): only a quieter border, so the
        console does not open looking selected; the ring once there is text. */
     #mathis-module #mathis-input:focus { border-color: #a9d8b8; outline: none; }
     #mathis-module #mathis-input:focus:not(:placeholder-shown) {
       border-color: #16a34a;
-      box-shadow: 0 0 0 3px rgba(22,163,74,0.16), 0 10px 28px -12px rgba(23,22,60,0.16);
+      box-shadow: 0 0 0 3px rgba(22,163,74,0.16), 0 10px 28px -12px rgba(16,27,44,0.16);
     }
     /* Ask and the paperclip: the same height, the same 10 px corners. */
     #mathis-module #mathis-send {
@@ -520,50 +524,50 @@
     #mathis-module #mathis-send:focus-visible { outline: none; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
     #mathis-module #mathis-send[disabled] { opacity: 0.4; }
     #mathis-module .mathis-clip { height: 34px; width: 34px; border-radius: 10px; }
-    #mathis-module .mathis-clip:hover { color: var(--text); background: #f2f1f8; }
+    #mathis-module .mathis-clip:hover { color: var(--text); background: #eff2f7; }
     #mathis-module .mathis-clip:focus-visible { outline: none; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ring); }
     /* The actions under an answer: legible at rest (5.3:1), not faded. */
     #mathis-module .mathis-acts { opacity: 1; flex-wrap: wrap; gap: 4px 16px; }
-    #mathis-module .mathis-act { color: #6b6a80; font-size: 13px; white-space: nowrap; text-align: left; }
-    #mathis-module .mathis-act:hover { color: #17161f; text-decoration: underline; text-underline-offset: 3px; }
+    #mathis-module .mathis-act { color: #646c79; font-size: 13px; white-space: nowrap; text-align: left; }
+    #mathis-module .mathis-act:hover { color: #14171c; text-decoration: underline; text-underline-offset: 3px; }
     #mathis-module .mathis-act.on { color: #15803d; }
     #mathis-module .mathis-act.off { color: #b91c1c; }
-    #mathis-module .mathis-src .mathis-act { color: var(--text); font-size: 11.5px; border-color: #dcdbe7; text-decoration: none; }
+    #mathis-module .mathis-src .mathis-act { color: var(--text); font-size: 11.5px; border-color: #d7dde4; text-decoration: none; }
     #mathis-module .mathis-src .mathis-act:hover { border-color: #16a34a; }
     /* The row by the prompt: "Asking about Everything · Change". */
     #mathis-module .mathis-focus { color: var(--muted); }
-    #mathis-module .mathis-focus .hint { color: #6b6a80; }
-    #mathis-module .mathis-focus .mathis-chip { background: #f2f1f8; border-color: #e3e2ee; color: #1f1d33; }
-    #mathis-module .mathis-chip button:hover { color: var(--text); background: rgba(23,22,60,0.07); }
-    #mathis-module .mathis-scope { color: #4f4e66; }
-    #mathis-module .mathis-scope:hover { color: var(--text); background: rgba(23,22,60,0.05); }
+    #mathis-module .mathis-focus .hint { color: #646c79; }
+    #mathis-module .mathis-focus .mathis-chip { background: #eff2f7; border-color: #dee4ec; color: #18202b; }
+    #mathis-module .mathis-chip button:hover { color: var(--text); background: rgba(16,27,44,0.07); }
+    #mathis-module .mathis-scope { color: #47515d; }
+    #mathis-module .mathis-scope:hover { color: var(--text); background: rgba(16,27,44,0.05); }
     #mathis-module .mathis-scope:focus-visible,
     #mathis-module .mathis-chip button:focus-visible { color: var(--text); outline: 2px solid var(--ring); outline-offset: 2px; }
     #mathis-module .mathis-act:focus-visible,
     #mathis-module .mathis-about > summary:focus-visible,
     #mathis-module .mathis-sec > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 3px; }
     /* Tables: a light card, quiet rules, dark figures. */
-    #mathis-module .mathis-tbl { color: #1f1d33; }
-    #mathis-module .mathis-tbl th { color: #5c5b73; font-weight: 600; border-bottom: 1px solid #dddce8; padding-top: 2px; }
-    #mathis-module .mathis-tbl td { border-bottom: 1px solid #efeef5; padding-top: 8px; padding-bottom: 8px; }
+    #mathis-module .mathis-tbl { color: #18202b; }
+    #mathis-module .mathis-tbl th { color: #545e6b; font-weight: 600; border-bottom: 1px solid #d8dee6; padding-top: 2px; }
+    #mathis-module .mathis-tbl td { border-bottom: 1px solid #eceff4; padding-top: 8px; padding-bottom: 8px; }
     #mathis-module .mathis-tbl th, #mathis-module .mathis-tbl td { padding-right: 12px; }
     #mathis-module .mathis-tbl th:last-child, #mathis-module .mathis-tbl td:last-child { padding-right: 0; }
     #mathis-module .mathis-tbl tbody tr:last-child td { border-bottom: none; }
-    #mathis-module .mathis-tbl tbody tr:hover td { background: #faf9fe; }
-    #mathis-module .mathis-tbl tfoot td { border-top: 1px solid #dddce8; }
+    #mathis-module .mathis-tbl tbody tr:hover td { background: #f7fafe; }
+    #mathis-module .mathis-tbl tfoot td { border-top: 1px solid #d8dee6; }
     #mathis-module .mathis-tbl .pos { color: #15803d; }
     #mathis-module .mathis-tbl .neg { color: #b91c1c; }
-    #mathis-module .mathis-tbl .unk { color: #6b6a80; }
+    #mathis-module .mathis-tbl .unk { color: #646c79; }
     #mathis-module .mathis-tbl th.sort:hover { color: var(--text); }
     #mathis-module .mathis-tbl th.sort:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
     #mathis-module .mathis-wrap {
       margin-top: 10px; padding: 4px 16px 2px; background: #fff;
-      border: 1px solid #e7e6f0; border-radius: 12px;
-      box-shadow: 0 1px 2px rgba(23,22,60,0.03);
+      border: 1px solid #e3e8ee; border-radius: 12px;
+      box-shadow: 0 1px 2px rgba(16,27,44,0.03);
     }
     #mathis-module .mathis-wrap > .mathis-tbl { margin-top: 0; }
-    #mathis-module .mathis-raw { background: #f8f8fc; border-color: #e5e4ee; color: #2a2940; }
-    #mathis-module .mathis-bars-pick { background: #fff; border-color: #dcdbe7; }
+    #mathis-module .mathis-raw { background: #f7f9fb; border-color: #e1e6ec; color: #232c37; }
+    #mathis-module .mathis-bars-pick { background: #fff; border-color: #d7dde4; }
     #mathis-module .mathis-link { color: var(--link); }
     #mathis-module .mathis-link:hover { color: var(--accent-hover); }
     #mathis-module .mathis-link:focus-visible { outline-color: var(--ring); }
@@ -606,12 +610,12 @@
     .log-lists { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0.25rem 0.5rem 1rem; }
     .log-list { list-style: none; }
     .log-list[hidden], .log-lists .t-sec[hidden] { display: none; }
-    .log-list li { padding: 0.75rem 0.75rem; border-bottom: 1px solid #f0eff5; font-size: 0.8rem; line-height: 1.45; overflow-wrap: anywhere; }
+    .log-list li { padding: 0.75rem 0.75rem; border-bottom: 1px solid #edf0f4; font-size: 0.8rem; line-height: 1.45; overflow-wrap: anywhere; }
     .log-list li:last-child { border-bottom: none; }
     .log-t { display: flex; align-items: baseline; gap: 0.5rem; }
     .log-t b { font-weight: 600; font-size: 0.86rem; color: var(--text); min-width: 0; }
     .log-st { margin-left: auto; flex: 0 0 auto; font: 600 0.7rem/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 0 0.45rem;
-      border-radius: 5px; background: #f1f0f5; color: #4b4a62; white-space: nowrap; }
+      border-radius: 5px; background: #eef1f4; color: #444d5a; white-space: nowrap; }
     .log-st.ok { background: #e8f7ee; color: #15803d; }
     .log-st.bad { background: #fee2e2; color: #991b1b; }
     .log-st.warn { background: #fef3c7; color: #92400e; }
@@ -656,8 +660,9 @@
        need; m10: change cards — this page's widget claims 'action', sends a
        turn id and its day with each question, and draws the cards Mathis
        proposes: Confirm, the typed number for a delete, Cancel, Undo, a
-       question's choice buttons, and the result). -->
-  <script src="mathis.js?v=m10" defer></script>
+       question's choice buttons, and the result; m11: the change cards'
+       greys in the slate family, never violet). -->
+  <script src="mathis.js?v=m11" defer></script>
   <!-- The neuron map, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -665,8 +670,9 @@
        an error in it) the console is exactly as it was. Bump n with every
        change (n3: the white page's line art; n4: its small grey words at AA,
        and a full 2x scene up to a 2560x1440 window; n5: the core drawn as a
-       brain). -->
-  <script src="mathis-neurons.js?v=n5" async id="mathis-neurons"></script>
+       brain; n6: green ink, slate greys, and the column's white band, so
+       the map never shows over a conversation). -->
+  <script src="mathis-neurons.js?v=n6" async id="mathis-neurons"></script>
 </head>
 <body>
 
