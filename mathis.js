@@ -732,6 +732,75 @@
     });
   }
 
+  /* m12: the folder uploader (/folder-upload.js), fetched the first time a
+   * folder is uploaded from the Library drawer, never on the division pages.
+   * It sends each file through the same start, parts and finish as
+   * libUpload, a few at a time, after asking the library which are already
+   * there (have). Only added to window.Mathis.library here; nothing else in
+   * this file changes for it. */
+  var FOLDER_JS = '/folder-upload.js?v=f1';
+  var folderJs = null;
+  function loadFolderUploader() {
+    var m = window.MathisFolderUpload;
+    if (m && typeof m.upload === 'function') return Promise.resolve(m);
+    if (!folderJs) {
+      folderJs = new Promise(function (resolve, reject) {
+        var s = document.createElement('script');
+        s.src = FOLDER_JS;
+        s.async = true;
+        s.onload = function () {
+          var got = window.MathisFolderUpload;
+          if (got && typeof got.upload === 'function') resolve(got); else reject(new Error('no uploader'));
+        };
+        s.onerror = function () { reject(new Error('not loaded')); };
+        (document.head || document.documentElement).appendChild(s);
+      }).then(null, function () {
+        folderJs = null;            // asked again next time, not stuck on a failed load
+        throw new Error('The folder uploader could not be loaded. Check your connection and try again.');
+      });
+    }
+    return folderJs;
+  }
+  /* An unfinished upload taken back as the page goes away: keepalive, so it
+   * is sent after the page has gone, and ifUploading, so a row whose finish
+   * did get through is never deleted. Nothing waits on it. */
+  function libKeepDelete(id) {
+    try {
+      fetch(LIB_URL + '?id=' + encodeURIComponent(id) + '&ifUploading=1', {
+        method: 'DELETE', keepalive: true, headers: { Authorization: 'Bearer ' + token() }
+      }).then(null, function () {});
+    } catch (e) { /* best effort */ }
+  }
+  function addFolderUpload(lib) {
+    if (!lib) return;
+    lib.folderUploader = function () { return loadFolderUploader(); };
+    lib.folderScan = function (sources, opts) {
+      return loadFolderUploader().then(function (m) { return m.scan(sources, opts || {}); });
+    };
+    lib.uploadFolder = function (scan, filing, opts) {
+      return loadFolderUploader().then(function (m) {
+        return m.upload(scan, filing || {}, opts || {}, {
+          request: libFetch,
+          list: function () { return libFetch('GET', '').then(rememberPlanLimits); },
+          keepDelete: libKeepDelete,
+          limits: libOffer.limits || null
+        });
+      });
+    };
+    /* One folder's own documents (an older library answers with its whole
+     * listing, which has no `folder`: the page then keeps what it had). */
+    lib.listFolder = function (id) {
+      return libFetch('GET', '?folder=' + (id == null ? 'top' : encodeURIComponent(id)));
+    };
+    lib.unfinished = function () { return libFetch('GET', '?unfinished=1'); };
+    lib.reread = function (id) {
+      return libFetch('POST', '', { action: 'reread', id: id }).then(function (j) {
+        if (!j || !j.document) throw new Error('The library did not say how the reading went.');
+        return j.document;
+      });
+    };
+  }
+
   /* An upload that did not finish is taken back out of the library, so it
    * never sits there half sent, counted against the unfinished uploads one
    * login may hold. Once finish has been sent the library may be reading it
@@ -968,6 +1037,7 @@
     });
 
     api = buildApi();
+    addFolderUpload(api.library);
     window.Mathis = api;
 
     if (host) {

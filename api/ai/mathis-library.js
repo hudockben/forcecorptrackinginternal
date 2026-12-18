@@ -34,6 +34,37 @@
  *                            folderId present is a move (null: to the top)
  *   DELETE ?id=N             a plan set goes with every sheet under it
  *
+ *   The folder upload (folder-upload.js on the page; limits carry have:
+ *   { maxHashes } and byFolder: true where this server has these):
+ *   POST   { action: 'start', …, uploadRef }
+ *                            uploadRef (32 lowercase hex, optional) makes a
+ *                            start safe to send again: the same login's
+ *                            start with that ref answers with the upload it
+ *                            made (same file, size, SHA-256, folder, filing),
+ *                            even past the 8-unfinished limit; on anything
+ *                            else 409 code 'ref_conflict'
+ *   POST   { action: 'have', filing: { visibility, division, minLevel },
+ *            items: [{ sha256, name, folderId, fresh? }] }   (1 to 200)
+ *                            → { have: [{ sha256, name, folderId, fresh,
+ *                            verdict: 'present'|'present_unread'|'stuck_mine'|
+ *                            'refused_before'|'none', copy: Document|null,
+ *                            elsewhere: { id, title, folderId, status }|null }] }.
+ *                            Read-only: which files are already in the
+ *                            library, among the copies this login may read
+ *   GET    ?folder=N | ?folder=top
+ *                            → { folder: N|null, documents, truncated? }: one
+ *                            folder's documents (newest 1,000), 404 code
+ *                            'no_folder' for a folder this login may not read
+ *   GET    ?unfinished=1     → { unfinished: [{ id, title, filename, plan,
+ *                            folderId, createdAt, minutes }] }: this login's
+ *                            own unfinished uploads, oldest first
+ *   DELETE ?id=N&ifUploading=1
+ *                            only while it is still unfinished; else 409 code
+ *                            'not_uploading' and nothing is deleted
+ *   Refusals a page acts on carry a code beside the sentence: 429
+ *   'open_uploads', 400 'not_within', 400 'too_deep', 403 'filing', 404
+ *   'no_folder', 409 'changed', 409 'too_many_folders'.
+ *
  *   Plan sets (api/lib/mathis-plans.js): drawing sheets uploaded together as
  *   one document of kind 'plans', kept a sheet at a time. Never for sales
  *   logins, never filed for sales; no download (they have no one original).
@@ -112,8 +143,10 @@
  *   'paused'|'done', read, failed, queued, reading, zoom, toRead, minutes,
  *   pausedReason, readerOn, canStart, canManageReading } and textOnly.
  *
- *   POST   { action: 'folder_create', name, parentId, visibility, division, minLevel }
- *                            → 201 { folder }
+ *   POST   { action: 'folder_create', name, parentId, visibility, division, minLevel, createRef? }
+ *                            → 201 { folder }. createRef (32 lowercase hex,
+ *                            the folder upload's): sent again, the folder
+ *                            it made; on anything else 409 ref_conflict.
  *   POST   { action: 'folder_update', id, name?, visibility?, division?, minLevel?, parentId? }
  *                            → { folder }; parentId present is a move (null: to the top)
  *   POST   { action: 'folder_delete', id }
@@ -226,6 +259,8 @@ module.exports = async (req, res) => {
         if (!document) return res.status(404).json({ error: 'No such document.' });
         return res.status(200).json({ document });
       }
+      if (has(q, 'folder')) return res.status(200).json(await lib.folderListing(sql, authz, q.folder));
+      if (has(q, 'unfinished')) return res.status(200).json(await lib.unfinishedUploads(sql, authz));
       return res.status(200).json(await lib.listing(sql, authz));
     }
 
@@ -245,6 +280,9 @@ module.exports = async (req, res) => {
         const document = await lib.rereadDocument(sql, authz, body.id);
         if (!document) return res.status(404).json({ error: 'No such document.' });
         return res.status(200).json({ document });
+      }
+      if (body.action === 'have') {
+        return res.status(200).json(await lib.haveFiles(sql, authz, body));
       }
       if (body.action === 'plan_start') {
         return res.status(200).json(await plans.planStart(sql, authz, body));
@@ -285,7 +323,7 @@ module.exports = async (req, res) => {
       if (body.action === 'folder_clear') {
         return res.status(200).json(await lib.clearFolder(sql, authz, body));
       }
-      return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'plan_start', 'plan_finish', 'plan_merge', "
+      return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'have', 'plan_start', 'plan_finish', 'plan_merge', "
         + "'plan_read', 'plan_pause', 'plan_continue', 'plan_reread_sheet', 'plan_reader_set', "
         + "'folder_create', 'folder_update', 'folder_delete', 'folder_clear_check' or 'folder_clear'." });
     }
@@ -299,8 +337,12 @@ module.exports = async (req, res) => {
       return res.status(200).json({ document: await lib.updateDoc(sql, authz, q.id, body) });
     }
 
-    // DELETE
-    return res.status(200).json(await lib.deleteDoc(sql, authz, q.id));
+    // DELETE (ifUploading: only an upload still unfinished). Set whenever the
+    // name is there, in any letter case and even empty; only 0 or false turn
+    // it off — the flag that keeps finished documents safe fails safe.
+    const flagKey = Object.keys(q || {}).find(k => k.toLowerCase() === 'ifuploading');
+    const ifUploading = flagKey !== undefined && !['0', 'false'].includes(String(q[flagKey]).trim().toLowerCase());
+    return res.status(200).json(await lib.deleteDoc(sql, authz, q.id, { ifUploading }));
   } catch (err) {
     if (err instanceof lib.LibraryError) return res.status(err.status).json(err.code ? { error: err.message, code: err.code } : { error: err.message });
     console.error(`[mathis-library] ${req.method} failed:`, err && err.message);

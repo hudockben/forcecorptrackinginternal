@@ -405,6 +405,64 @@
     }
     .lib-linkbtn:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 3px; }
     .lib-linkbtn:disabled { opacity: 0.5; cursor: default; text-decoration: none; }
+    /* A folder upload (f1): its panel (drop zone, the ready step) inside
+       #libUp, and the run strip under it (progress, Stop, the summary). The
+       same white card, green accents and slate greys. */
+    #libDirF { gap: 0.55rem; padding: 0.6rem 0.65rem; background: #f7f9fb; border: 1px solid #e9edf2; border-radius: 10px; }
+    #libDirF[hidden], #libDirPhone[hidden], #libDirScan[hidden] { display: none; }
+    .lib-dir-ico {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2315803d' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2h9A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5Z'/%3E%3Cpath d='M12 11v5'/%3E%3Cpath d='m9.5 13.5 2.5-2.5 2.5 2.5'/%3E%3C/svg%3E");
+    }
+    .lib-dir-btns { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.4rem; }
+    .lib-drop .lib-dir-btns .lib-pick { align-self: center; }
+    .lib-form .lib-pick.lib-pick2 { background: #fff; border-color: #cbd5e1; color: var(--text); font-weight: 500; }
+    .lib-form .lib-pick.lib-pick2:hover:not(:disabled) { background: #f1f5f9; border-color: #94a3b8; color: var(--text); }
+    #libDirScan { color: var(--text); font-variant-numeric: tabular-nums; }
+    .lib-ready { display: flex; flex-direction: column; gap: 0.45rem; padding: 0.6rem 0.65rem; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; min-width: 0; }
+    .lib-ready[hidden] { display: none; }
+    .lib-ready:focus { outline: none; }
+    .lib-ready:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+    /* A long ready step or summary scrolls in itself, so its buttons stay
+       on screen in a drawer that does not scroll. */
+    #libDirLines, .lib-sum-lines { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; }
+    .lib-sum-lines { max-height: 42vh; }
+    #libDirDrop[hidden] { display: none; }
+    .lib-l { font-size: 0.76rem; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
+    .lib-l.lead { font-size: 0.8rem; color: var(--text); }
+    .lib-l.lead:first-child { font-weight: 600; color: #14532d; }
+    .lib-l.warn { color: var(--amber); }
+    .lib-l.err { color: var(--red); }
+    .lib-names { list-style: none; margin: 0.15rem 0 0; padding: 0 0 0 0.7rem; border-left: 2px solid #e2e8f0; }
+    .lib-names[hidden] { display: none; }
+    .lib-names li { font-size: 0.72rem; line-height: 1.45; color: #475569; overflow-wrap: anywhere; }
+    .lib-grp { margin-top: 0.2rem; }
+    .lib-grps[hidden] { display: none; }
+    .lib-grp .lib-tail { display: block; color: var(--muted); }
+    .lib-l .lib-linkbtn { margin-left: 0.15rem; }
+    .lib-run { display: flex; flex-direction: column; gap: 0.45rem; padding: 0.6rem 1.1rem 0; min-width: 0; }
+    .lib-run[hidden], .lib-run-box[hidden], #libRunRetry[hidden], .lib-offer[hidden] { display: none; }
+    .lib-run-box { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.6rem 0.65rem; background: #f7f9fb; border: 1px solid #e9edf2; border-radius: 10px; min-width: 0; }
+    #libRunCounts { margin-top: 0; font-variant-numeric: tabular-nums; }
+    #libRunRetry { margin-top: 0; color: var(--amber); }
+    .lib-offer { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.5rem 0.55rem; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; }
+    .lib-offer .lib-l { color: var(--text); }
+    .lib-offer .btn { align-self: flex-start; font-size: 0.76rem; padding: 0.25rem 0.65rem; border: 1px solid #b91c1c; color: #b91c1c; background: #fff; border-radius: 6px; }
+    .lib-offer .btn:hover:not(:disabled) { background: #fef2f2; }
+    .lib-sum { display: flex; flex-direction: column; gap: 0.35rem; min-width: 0; }
+    .lib-sum:focus { outline: none; }
+    .lib-sum:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+    .lib-sum .lib-l.lead:first-child { color: #14532d; }
+    .lib-sum .lib-l.err:first-child { color: var(--red); font-weight: 600; }
+    .lib-sum-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.6rem; margin-top: 0.15rem; }
+    .lib-sum-acts .btn, .lib-l .lib-act {
+      font-size: 0.76rem; padding: 0.25rem 0.65rem; border: 1px solid #cbd5e1; background: #fff; color: var(--text); border-radius: 6px;
+    }
+    .lib-l .lib-act { display: inline-block; margin-top: 0.3rem; color: var(--accent); border-color: #b6dcc3; font-weight: 500; }
+    .lib-sum-acts .btn:hover:not(:disabled), .lib-l .lib-act:hover:not(:disabled) { background: #f0fdf4; border-color: var(--accent); }
+    @media (max-width: 600px), (pointer: coarse) {
+      .lib-l .lib-linkbtn { min-height: 24px; }
+      .lib-dir-btns .btn, .lib-sum-acts .btn, .lib-l .lib-act, .lib-offer .btn { min-height: 32px; }
+    }
     .lib-sheetsf { gap: 0.35rem; }
     .lib-sheets-h { font-size: 0.74rem; line-height: 1.45; color: var(--muted); border-radius: 4px; }
     .lib-sheets { list-style: none; }
@@ -661,8 +719,11 @@
        turn id and its day with each question, and draws the cards Mathis
        proposes: Confirm, the typed number for a delete, Cancel, Undo, a
        question's choice buttons, and the result; m11: the change cards'
-       greys in the slate family, never violet). -->
-  <script src="mathis.js?v=m11" defer></script>
+       greys in the slate family, never violet; m12: uploading a folder —
+       folderScan, uploadFolder, listFolder, unfinished and reread, which
+       "Upload a folder…", the ready step, the run strip, a folder's own
+       listing and "Read again" need; it loads /folder-upload.js?v=f1). -->
+  <script src="mathis.js?v=m12" defer></script>
   <!-- The neuron map, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -728,6 +789,7 @@
         <button class="btn lib-pick" id="libPick" type="button">Upload a file…</button>
         <button class="btn lib-pick" id="libPlanAdd" type="button" aria-controls="libPlanF" aria-expanded="false" hidden>Add a plan set</button>
         <button class="btn lib-pick" id="libNewFolder" type="button" aria-controls="libNewF" aria-expanded="false" hidden>New folder</button>
+        <button class="btn lib-pick" id="libDirAdd" type="button" aria-controls="libDirF" aria-expanded="false" hidden>Upload a folder…</button>
       </div>
       <!-- A plan set (m8): a zip of sheets, several PDFs, or one big PDF,
            filed with the choice above, into the folder open. Offered only
@@ -754,6 +816,38 @@
         <div class="lib-sr" id="libPlanLive" role="status" aria-live="polite"></div>
         <input type="file" id="libPlanFile" hidden multiple accept=".zip,.pdf,application/zip,application/pdf">
       </div>
+      <!-- A folder (f1): picked, dragged in, zipped, or several files, into
+           the folder open, every file and subfolder filed with the choice
+           above. Nothing is sent before the ready step's Upload button.
+           Offered only where the listing says the library can check what is
+           already there (limits.have) and the widget has uploadFolder. -->
+      <div class="lib-form" id="libDirF" role="group" aria-label="Upload a folder" hidden>
+        <div class="lib-drop" id="libDirDrop">
+          <span class="lib-drop-ico lib-dir-ico" aria-hidden="true"></span>
+          <strong id="libDirDropT">Drop a folder, a zip of one, or files here</strong>
+          <div class="lib-dir-btns">
+            <button class="btn lib-pick" id="libDirPick" type="button">Choose a folder…</button>
+            <button class="btn lib-pick lib-pick2" id="libZipPick" type="button">Choose a zip…</button>
+            <button class="btn lib-pick lib-pick2" id="libDirFilesPick" type="button">Choose files…</button>
+          </div>
+          <div class="lib-s" id="libDirLimits">Up to 300 files and 1 GB at a time, 20 MB a file.</div>
+        </div>
+        <div class="lib-s" id="libDirPhone" hidden>Picking a folder needs a computer. On a phone or tablet, zip the folder first (many Files apps can: press and hold it, then Compress) and choose the zip, or choose several files.</div>
+        <div class="lib-s" id="libDirScan" hidden></div>
+        <div class="lib-s err" id="libDirMsg"></div>
+        <div class="lib-ready" id="libDirReady" tabindex="-1" hidden>
+          <div id="libDirLines"></div>
+          <label class="lib-check" id="libDirElseRow"><input type="checkbox" id="libDirElse"> <span>Also skip files that are already elsewhere in the library</span></label>
+          <div class="lib-btns">
+            <button class="btn lib-pick" id="libDirGo" type="button">Upload</button>
+            <button class="btn" id="libDirCancel" type="button">Cancel</button>
+          </div>
+        </div>
+        <div class="lib-sr" id="libDirLive" role="status" aria-live="polite"></div>
+        <input type="file" id="libDirFile" hidden webkitdirectory multiple>
+        <input type="file" id="libZipFile" hidden accept=".zip,application/zip">
+        <input type="file" id="libDirFiles" hidden multiple accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.markdown,.jpg,.jpeg,.png,.webp,.gif">
+      </div>
       <div class="lib-form" id="libNewF" hidden>
         <label class="lib-row"><span>Folder name</span><input class="lib-sel lib-name" id="libNewName" type="text" maxlength="120" autocomplete="off" spellcheck="false"></label>
         <div class="lib-btns">
@@ -763,6 +857,21 @@
         <div class="lib-s err" id="libNewMsg" role="status"></div>
       </div>
       <input type="file" id="libFile" hidden accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt,.md,.markdown,.jpg,.jpeg,.png,.webp,.gif">
+    </div>
+    <!-- A folder upload's progress and its summary (f1): outside #libUp, so
+         they stay while the drawer shows a folder this login can't add to,
+         or a listing that failed to read. -->
+    <div class="lib-run" id="libRun" hidden>
+      <div class="lib-run-box" id="libRunProg" hidden>
+        <div class="lib-bar" id="libRunBar" role="progressbar" tabindex="-1" aria-label="Folder upload" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+        <div class="lib-prog-t"><span id="libRunStep"></span><span id="libRunBytes"></span></div>
+        <div class="lib-s" id="libRunRetry" hidden></div>
+        <div class="lib-s" id="libRunCounts"></div>
+        <div class="lib-offer" id="libRunOffer" hidden></div>
+        <button class="btn lib-stop" id="libRunStop" type="button">Stop</button>
+      </div>
+      <div class="lib-done lib-sum" id="libRunDone" tabindex="-1" hidden></div>
+      <div class="lib-sr" id="libRunLive" role="status" aria-live="polite"></div>
     </div>
     <div class="lib-line" id="libLine" role="status" style="padding:0.5rem 1.1rem 0"></div>
     <!-- What happens to a set's reading as pictures (m9): said once when it
@@ -1842,6 +1951,11 @@
       const pa = document.getElementById('libPlanAdd');
       pa.hidden = up.hidden || !planOffer();
       if (pa.hidden && !(libPlan && libPlan.busy)) closePlan();
+      // "Upload a folder…" (f1): only where the library can check what is
+      // already there and the widget can send a folder.
+      const da = document.getElementById('libDirAdd');
+      da.hidden = up.hidden || !folderOffer();
+      if (da.hidden) closeDir();
       if (up.hidden) return;
       const tSel = document.getElementById('libTarget');
       const lSel = document.getElementById('libLevel');
@@ -1856,6 +1970,7 @@
       fillLevels(lSel, t, fresh ? (here ? here.minLevel : undefined) : lSel.value, limit);
       document.getElementById('libLevelRow').hidden = !t || t.visibility === 'private';
       drawPlan();
+      drawDir();
     }
 
     // ── Plan sets ──
@@ -1979,6 +2094,7 @@
     }
     function openPlan() {
       closeNewFolder();
+      closeDir();
       const form = document.getElementById('libPlanF');
       form.hidden = false;
       document.getElementById('libPlanAdd').setAttribute('aria-expanded', 'true');
@@ -2259,8 +2375,527 @@
       });
     }
 
+    // ── A folder upload (f1) ──
+    // A folder picked, dragged in or zipped (or several files), sent by the
+    // widget's uploadFolder (folder-upload.js) into the folder open, every
+    // file and subfolder filed with the choice above. The panel (drop zone
+    // and the ready step) is inside #libUp; the run's progress and its
+    // summary are in #libRun, outside it, so they stay whatever folder the
+    // drawer opens. Every name is drawn as text.
+    let libHave = false;          // the listing says the library can check what is already there (limits.have)
+    let libLimitsAll = null;      // the listing's limits, as they came (types, sizes, folders)
+    let libFoldersRaw = [];       // the listing's folders, as they came
+    let libDir = null;            // the panel: { scanning, ctrl, msg, scan, m, error, note, going }
+    let libRun = null;            // a run: { busy, ctrl, p, to, filing, scan, result, lines, error }
+    const DIR_PHONE = '(hover: none) and (pointer: coarse)';
+    const isPhone = () => { try { return window.matchMedia(DIR_PHONE).matches; } catch { return false; } };
+    function folderOffer() {
+      const L = window.Mathis && window.Mathis.library;
+      return Boolean(libHave && libFoldersOn && L && typeof L.uploadFolder === 'function' && typeof L.folderScan === 'function');
+    }
+    const runBusy = () => Boolean(libRun && libRun.busy);
+    function dirSay(text) {
+      const el = document.getElementById('libDirLive');
+      if (el.textContent !== text) el.textContent = text;
+    }
+    function runSay(text) {
+      const el = document.getElementById('libRunLive');
+      if (el.textContent !== text) el.textContent = text;
+    }
+    function openDir() {
+      closePlan();
+      closeNewFolder();
+      const form = document.getElementById('libDirF');
+      form.hidden = false;
+      document.getElementById('libDirAdd').setAttribute('aria-expanded', 'true');
+      drawDir();
+      const first = ['libDirPick', 'libZipPick'].map(id => document.getElementById(id)).find(b => !b.hidden && !b.disabled);
+      (first || document.getElementById('libDirAdd')).focus();
+    }
+    function closeDir() {
+      const form = document.getElementById('libDirF');
+      if (form.hidden) return;
+      form.hidden = true;
+      document.getElementById('libDirAdd').setAttribute('aria-expanded', 'false');
+      document.getElementById('libDirDrop').classList.remove('over');
+      dropScan();
+    }
+    // What was chosen is let go: a scan under way is stopped.
+    function dropScan() {
+      if (libDir && libDir.ctrl) { try { libDir.ctrl.abort(); } catch {} }
+      libDir = null;
+    }
+    function dirFiling() {
+      const f = filingOf(document.getElementById('libTarget'), document.getElementById('libLevel'));
+      if (!f) return { error: 'Choose who can read it first.' };
+      return { filing: f };
+    }
+    const dirDest = () => { const h = hereFolder(); return { id: h ? Number(h.id) : null, name: h ? String(h.name || '') : '' }; };
+    // A folder's place, from the top: "Specs › Old Fields".
+    function folderPath(id) {
+      if (id == null) return 'the top of the library';
+      const t = trailTo(id);
+      return t.length ? t.map(f => String(f.name || '')).join(' › ') : null;
+    }
+    // Names under a line: the first 10, then "Show all N" (or, folded,
+    // nothing until "Show").
+    function namesInto(line, names, folded) {
+      if (!Array.isArray(names) || !names.length) return;
+      const ul = document.createElement('ul');
+      ul.className = 'lib-names';
+      const fill = all => {
+        ul.textContent = '';
+        (all ? names : names.slice(0, 10)).forEach(n => {
+          const li = document.createElement('li');
+          li.textContent = String(n);
+          ul.appendChild(li);
+        });
+      };
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'lib-linkbtn';
+      if (folded) {
+        ul.hidden = true;
+        fill(true);
+        btn.textContent = 'Show';
+        btn.setAttribute('aria-expanded', 'false');
+        btn.onclick = () => {
+          ul.hidden = !ul.hidden;
+          btn.textContent = ul.hidden ? 'Show' : 'Hide';
+          btn.setAttribute('aria-expanded', String(!ul.hidden));
+        };
+        line.appendChild(document.createTextNode(' '));
+        line.appendChild(btn);
+        line.appendChild(ul);
+        return;
+      }
+      fill(false);
+      line.appendChild(ul);
+      if (names.length > 10) {
+        btn.textContent = 'Show all ' + Number(names.length).toLocaleString('en-US');
+        btn.onclick = () => { fill(true); btn.remove(); };
+        line.appendChild(btn);
+      }
+    }
+    function lineEl(b, folded) {
+      const div = document.createElement('div');
+      div.className = 'lib-l' + (b.cls && b.cls !== 's' ? ' ' + b.cls : '');
+      if (b.id) div.dataset.line = b.id;
+      div.appendChild(document.createTextNode(String(b.text || '')));
+      if (Array.isArray(b.groups)) {
+        // Folded (the ready step): the groups behind "Show".
+        let into = div;
+        if (folded) {
+          into = document.createElement('div');
+          into.className = 'lib-grps';
+          into.hidden = true;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'lib-linkbtn';
+          btn.textContent = 'Show';
+          btn.setAttribute('aria-expanded', 'false');
+          btn.onclick = () => {
+            into.hidden = !into.hidden;
+            btn.textContent = into.hidden ? 'Show' : 'Hide';
+            btn.setAttribute('aria-expanded', String(!into.hidden));
+          };
+          div.appendChild(document.createTextNode(' '));
+          div.appendChild(btn);
+          div.appendChild(into);
+        }
+        b.groups.forEach(g => {
+          const gd = document.createElement('div');
+          gd.className = 'lib-grp';
+          gd.dataset.reason = g.reason;
+          gd.appendChild(document.createTextNode(g.text + ':'));
+          namesInto(gd, g.names, false);
+          if (g.tail) {
+            const t = document.createElement('span');
+            t.className = 'lib-tail';
+            t.textContent = g.tail;
+            gd.appendChild(t);
+          }
+          into.appendChild(gd);
+        });
+      }
+      if (Array.isArray(b.names) && b.names.length) namesInto(div, b.names, folded || Boolean(b.fold));
+      return div;
+    }
+
+    // Choose / drop / zip → the scan, then the ready step.
+    function startScan(sources) {
+      const M = window.Mathis;
+      if (!folderOffer() || runBusy() || (libDir && libDir.scanning)) return;
+      dropScan();
+      libLine('');
+      // A new ready step starts with "also skip files elsewhere" off (D2).
+      document.getElementById('libDirElse').checked = false;
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      const mine = libDir = { scanning: true, ctrl, msg: 'Looking through what you chose…', scan: null, m: null, error: '', note: '' };
+      drawDir();
+      dirSay(mine.msg);
+      M.library.folderScan(sources, {
+        limits: libLimitsAll,
+        signal: ctrl ? ctrl.signal : undefined,
+        onProgress: m => { if (libDir === mine) { mine.msg = String(m || ''); drawDirScan(); } },
+      }).then(scan => M.library.folderUploader().then(m => {
+        if (libDir !== mine) return;
+        mine.scanning = false;
+        mine.scan = scan;
+        mine.m = m;
+        mine.ctrl = null;
+        drawDir();
+        const r = document.getElementById('libDirReady');
+        if (!r.hidden) { r.focus(); dirSay(r.textContent.slice(0, 300)); }
+      })).catch(err => {
+        if (libDir !== mine) return;
+        libDir = { scanning: false, error: (err && err.message) || 'What you chose could not be looked through.' };
+        drawDir();
+        dirSay(libDir.error);
+      });
+    }
+    function dirPlanNow(D, folders, limits, filing) {
+      const pf = filing ? { filing } : dirFiling();
+      const to = dirDest();
+      return D.m.plan(D.scan, { folders: folders || libFoldersRaw, destId: to.id, filing: pf.filing || {}, limits: limits || libLimitsAll });
+    }
+    const sameFilingAs = (a, b) => Boolean(a && b) && a.visibility === b.visibility && (a.division || null) === (b.division || null)
+      && (a.visibility === 'private' || (a.minLevel || null) === (b.minLevel || null));
+    function drawDirScan() {
+      const el = document.getElementById('libDirScan');
+      const on = Boolean(libDir && libDir.scanning);
+      el.hidden = !on;
+      el.textContent = on ? libDir.msg : '';
+    }
+    function drawDir() {
+      const form = document.getElementById('libDirF');
+      const add = document.getElementById('libDirAdd');
+      add.disabled = runBusy() && form.hidden;
+      if (form.hidden) return;
+      const phone = isPhone();
+      const busy = runBusy() || Boolean(libDir && (libDir.scanning || libDir.going));
+      const pf = dirFiling();
+      const off = busy || Boolean(pf.error);
+      document.getElementById('libDirDrop').classList.toggle('off', off);
+      const pick = document.getElementById('libDirPick');
+      pick.hidden = phone;
+      pick.disabled = off;
+      const zip = document.getElementById('libZipPick');
+      zip.disabled = off;
+      zip.classList.toggle('lib-pick2', !phone);
+      document.getElementById('libDirFilesPick').disabled = off;
+      document.getElementById('libDirPhone').hidden = !phone;
+      document.getElementById('libDirDropT').textContent = phone ? 'Choose a zip of a folder, or several files' : 'Drop a folder, a zip of one, or files here';
+      const accept = libLimitsAll && typeof libLimitsAll.accept === 'string' ? libLimitsAll.accept : '';
+      if (accept) document.getElementById('libDirFiles').setAttribute('accept', accept);
+      drawDirScan();
+      const msg = document.getElementById('libDirMsg');
+      msg.textContent = runBusy() ? '' : (libDir && libDir.error) || (pf.error && libDir && libDir.scan ? pf.error : '');
+      const ready = document.getElementById('libDirReady');
+      const D = libDir && libDir.scan && libDir.m ? libDir : null;
+      ready.hidden = !D;
+      // What was chosen is on screen: the drop zone gives it the room (Cancel brings it back).
+      document.getElementById('libDirDrop').hidden = Boolean(D);
+      if (!D) return;
+      const P = dirPlanNow(D);
+      D.plan = P;
+      const box = document.getElementById('libDirLines');
+      const words = pf.filing ? filingWords(pf.filing) : '';
+      const d = D.m.describe(D.scan, P, { filingWords: words });
+      // Drawn again only when something in it changed: a list opened with
+      // "Show" stays open over a redraw of the drawer.
+      const sig = JSON.stringify([D.note, P.problem, d.blocks.map(b => b.text)]);
+      if (box._sig !== sig || box._for !== D) {
+        box._sig = sig;
+        box._for = D;
+        box.textContent = '';
+        if (D.note) box.appendChild(lineEl({ id: 'note', cls: 'err', text: D.note }));
+        if (P.problem === 'gone') box.appendChild(lineEl({ id: 'gone', cls: 'err', text: 'The folder you had open is no longer in your library.' }));
+        if (P.problem === 'filing') box.appendChild(lineEl({ id: 'filing', cls: 'err', text: 'This folder is shared more narrowly than the Who can read it choice. Choose again above.' }));
+        d.blocks.forEach(b => box.appendChild(lineEl(b, b.id === 'skipped' || b.id === 'hidden' || b.id === 'heic' || b.id === 'odd')));
+      }
+      const go = document.getElementById('libDirGo');
+      go.hidden = !d.canSend;
+      go.textContent = d.button || 'Upload';
+      go.disabled = busy || Boolean(pf.error) || !d.canSend;
+      document.getElementById('libDirElseRow').hidden = !d.canSend;
+      document.getElementById('libDirCancel').disabled = Boolean(libDir.going);
+    }
+
+    // "Upload N files": the listing read once more, the plan worked out on
+    // it again; anything changed is said and nothing is sent.
+    async function goUpload() {
+      const M = window.Mathis;
+      const D = libDir;
+      if (!D || !D.scan || !D.m || D.going || runBusy()) return;
+      const pf = dirFiling();
+      if (pf.error) { D.note = pf.error; drawDir(); return; }
+      D.going = true;
+      D.note = '';
+      drawDir();
+      let j = null;
+      try { j = await M.library.list(); } catch (err) { j = null; }
+      if (libDir !== D) return;
+      D.going = false;
+      if (!j || !Array.isArray(j.folders)) {
+        D.note = 'The library could not be read just now, so nothing was sent. Try again.';
+        drawDir();
+        return;
+      }
+      // Who can read it changed while the listing was read: the run would go
+      // out with one choice while the screen shows another. Nothing is sent;
+      // the step is drawn again on what is chosen now.
+      const nowPf = dirFiling();
+      if (!sameFilingAs(nowPf.filing, pf.filing)) {
+        D.note = 'Who can read it changed just now, so nothing was sent. Check what is below and upload again.';
+        dirSay(D.note);
+        drawDir();
+        document.getElementById('libDirReady').focus();
+        return;
+      }
+      // The plan and the run, on the one choice.
+      const fresh = dirPlanNow(D, j.folders, j.limits || libLimitsAll, pf.filing);
+      const t = (Array.isArray(j.targets) ? j.targets : []).find(x => x && x.visibility === pf.filing.visibility
+        && (x.division || null) === (pf.filing.division || null));
+      const levelOk = !t || pf.filing.visibility === 'private' || levelsFor(t, null).includes(pf.filing.minLevel);
+      let note = '';
+      if (fresh.problem === 'gone') note = 'The folder you had open is no longer in your library, so nothing was sent.';
+      else if (fresh.problem === 'filing') note = 'This folder is now shared more narrowly than the Who can read it choice, so nothing was sent. Choose again above.';
+      else if (!t || !levelOk) note = 'You can no longer file at this level here, so nothing was sent. Choose again above.';
+      else if (!D.m.samePlan(D.plan, fresh)) note = 'The folders here changed just now, so nothing was sent. Check what is below and upload again.';
+      if (note) {
+        D.note = note;
+        dirSay(note);
+        // The drawer catches up with what changed; the step is drawn on it.
+        await loadLibrary();
+        if (libDir === D) { drawDir(); document.getElementById('libDirReady').focus(); }
+        return;
+      }
+      const to = dirDest();
+      const skipElse = document.getElementById('libDirElse').checked;
+      // Off again for the next folder (D2: chosen each time, never carried over).
+      document.getElementById('libDirElse').checked = false;
+      startRun({ scan: D.scan, m: D.m, plan: fresh, filing: pf.filing, to, skipElsewhere: skipElse });
+    }
+
+    function startRun(o) {
+      const M = window.Mathis;
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      const run = libRun = { busy: true, ctrl, p: { stage: 'check', message: 'Checking the files…' }, to: o.to, filing: o.filing, scan: o.scan,
+        m: o.m, skipElsewhere: o.skipElsewhere, result: null, lines: null, error: '', said: '', saidN: 0 };
+      // The ready step is done with: the panel closes, the strip takes over.
+      libDir = null;
+      closeDir();
+      libLine('');
+      drawRun();
+      document.getElementById('libRunStop').focus();
+      M.library.uploadFolder(o.scan, Object.assign({}, o.filing, { folderId: o.to.id }), {
+        plan: o.plan,
+        skipElsewhere: Boolean(o.skipElsewhere),
+        retryRefused: Boolean(o.retryRefused),
+        only: o.only || undefined,
+        touch: isPhone(),
+        signal: ctrl ? ctrl.signal : undefined,
+        onProgress: p => { if (libRun === run) { run.p = p || {}; drawRun(); } },
+      }).then(result => {
+        run.result = result;
+        run.lines = run.m.summary(result, { folderPath });
+      }, err => {
+        run.error = (err && err.message) || 'The folder upload did not finish.';
+      }).then(() => {
+        run.busy = false;
+        return loadLibrary();
+      }).then(() => {
+        if (libRun !== run) return;
+        // The summary is drawn on the fresh listing, so "also in …" names folders made meanwhile.
+        if (run.result) run.lines = run.m.summary(run.result, { folderPath });
+        drawRun();
+        drawDir();
+        const done = document.getElementById('libRunDone');
+        if (!done.hidden && document.body.classList.contains('library')) done.focus();
+        const first = run.lines && run.lines.length ? run.lines.slice(0, 2).map(l => l.text).join(' ') : run.error;
+        runSay(first || '');
+      });
+    }
+
+    function drawRun() {
+      const strip = document.getElementById('libRun');
+      strip.hidden = !libRun;
+      const prog = document.getElementById('libRunProg');
+      const done = document.getElementById('libRunDone');
+      if (!libRun) { prog.hidden = true; done.hidden = true; done.textContent = ''; done._run = null; return; }
+      prog.hidden = !libRun.busy;
+      done.hidden = libRun.busy;
+      if (libRun.busy) {
+        const p = libRun.p || {};
+        const bar = document.getElementById('libRunBar');
+        const total = Number(p.bytesTotal) || 0;
+        const sent = Number(p.bytesSent) || 0;
+        const pct = total > 0 ? Math.max(2, Math.min(99, Math.round(sent * 100 / total))) : 2;
+        bar.firstElementChild.style.width = pct + '%';
+        bar.setAttribute('aria-valuenow', String(pct));
+        const step = p.message || 'Checking the files…';
+        bar.setAttribute('aria-valuetext', step);
+        document.getElementById('libRunStep').textContent = step;
+        document.getElementById('libRunBytes').textContent = total > 0 && sent > 0 ? sizeOf(sent) + ' of ' + sizeOf(total) : '';
+        const retry = document.getElementById('libRunRetry');
+        retry.hidden = !p.retry;
+        retry.textContent = p.retry || '';
+        const c = p.counts || {};
+        document.getElementById('libRunCounts').textContent = 'Added ' + fmt(c.added) + ' · already here ' + fmt(c.already) + ' · skipped ' + fmt(c.skipped);
+        // Stop goes once only finishes are left (they finish whatever this
+        // page does); the focus it had moves to the bar.
+        const stop = document.getElementById('libRunStop');
+        if (p.stopHidden && !stop.hidden && document.activeElement === stop) bar.focus();
+        stop.hidden = Boolean(p.stopHidden);
+        drawOffer(p.offer);
+        // Said once a stage, and every 25 files added.
+        const n = Math.floor(numOf(c.added) / 25);
+        if (p.stage !== libRun.said) { libRun.said = p.stage; runSay(step); }
+        else if (n > libRun.saidN) { libRun.saidN = n; runSay('Added ' + fmt(c.added) + ' files.'); }
+        return;
+      }
+      // Drawn once for each summary: a redraw of the drawer keeps what was
+      // opened in it, the outcome of Read again, and the focus.
+      if (done._run === libRun && done._lines === libRun.lines) return;
+      done._run = libRun;
+      done._lines = libRun.lines;
+      done.textContent = '';
+      const lines = libRun.lines || [{ id: 'lead', cls: 'err', text: libRun.error || 'The folder upload did not finish.' }];
+      const box = document.createElement('div');
+      box.className = 'lib-sum-lines';
+      done.appendChild(box);
+      lines.forEach(b => {
+        const div = lineEl(b, false);
+        if (b.action === 'reread' && Array.isArray(b.ids) && b.ids.length && typeof window.Mathis.library.reread === 'function') {
+          div.appendChild(document.createElement('br'));
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn lib-act';
+          btn.textContent = 'Read again';
+          btn.onclick = () => rereadMany(b.ids, btn, div);
+          div.appendChild(btn);
+        }
+        if (b.action === 'retry' && Array.isArray(b.idx) && b.idx.length) {
+          div.appendChild(document.createElement('br'));
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn lib-act';
+          btn.textContent = 'Try these again';
+          btn.onclick = () => retryRefused(b.idx, btn);
+          div.appendChild(btn);
+        }
+        box.appendChild(div);
+      });
+      const acts = document.createElement('div');
+      acts.className = 'lib-sum-acts';
+      const ok = document.createElement('button');
+      ok.type = 'button';
+      ok.className = 'btn';
+      ok.id = 'libRunClose';
+      ok.textContent = 'Done';
+      ok.onclick = () => {
+        libRun = null;
+        drawRun();
+        drawDir();
+        const add = document.getElementById('libDirAdd');
+        (!add.hidden ? add : document.getElementById('closeLibrary')).focus();
+      };
+      acts.appendChild(ok);
+      done.appendChild(acts);
+    }
+    function drawOffer(o) {
+      const box = document.getElementById('libRunOffer');
+      if (!o || (!o.text && !o.plans)) { box.hidden = true; box.textContent = ''; box._o = null; return; }
+      if (box._o === o) return;           // drawn already: a click in it is not lost to a redraw
+      box._o = o;
+      box.hidden = false;
+      box.textContent = '';
+      if (o.text) box.appendChild(lineEl({ text: o.text, names: o.names }, false));
+      if (o.plans) box.appendChild(lineEl({ text: o.plans }, false));
+      if (typeof o.remove === 'function') {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn';
+        b.textContent = o.names && o.names.length === 1 ? 'Delete it' : 'Delete them';
+        b.onclick = () => { b.disabled = true; o.remove().then(null, () => {}).then(() => { b.disabled = false; }); };
+        box.appendChild(b);
+      }
+    }
+    // The summary's "Read again": each in turn, then what came of it.
+    async function rereadMany(ids, btn, line) {
+      const L = window.Mathis.library;
+      btn.disabled = true;
+      let read = 0, not = 0, refused = 0;
+      for (const id of ids) {
+        try {
+          const doc = await L.reread(id);
+          if (doc && (doc.status === 'ready' || doc.status === 'processing')) read++; else not++;
+        } catch { refused++; }
+      }
+      const parts = [];
+      if (read) parts.push(fmt(read) + ' read');
+      if (not) parts.push(fmt(not) + ' still not read');
+      if (refused) parts.push(fmt(refused) + ' could not be sent back to be read');
+      const said = document.createElement('div');
+      said.className = 'lib-l';
+      said.textContent = 'Read again: ' + parts.join(', ') + '.';
+      line.appendChild(said);
+      btn.remove();
+      runSay(said.textContent);
+      loadLibrary();
+    }
+    // "Try these again": the files refused before, sent this time.
+    async function retryRefused(idx, btn) {
+      const M = window.Mathis;
+      const R = libRun;
+      if (!R || runBusy()) return;
+      btn.disabled = true;
+      let j = null;
+      try { j = await M.library.list(); } catch { j = null; }
+      if (libRun !== R) return;
+      const P = j && Array.isArray(j.folders)
+        ? R.m.plan(R.scan, { folders: j.folders, destId: R.to.id, filing: R.filing, limits: j.limits || libLimitsAll, only: idx }) : null;
+      if (!P || P.problem) {
+        btn.disabled = false;
+        const said = document.createElement('div');
+        said.className = 'lib-l err';
+        said.textContent = !P ? 'The library could not be read just now. Try again.' : 'The folder they went into is no longer there as it was, so they were not sent.';
+        btn.parentNode.appendChild(said);
+        return;
+      }
+      startRun({ scan: R.scan, m: R.m, plan: P, filing: R.filing, to: R.to, only: idx, retryRefused: true, skipElsewhere: R.skipElsewhere });
+    }
+
+    // ── One folder's own documents (?folder=) ──
+    // Only while the main listing is cut at its cap, the server can answer
+    // it (limits.byFolder) and the widget can ask. An older server answers
+    // with its whole listing, which has no `folder`: then nothing changes.
+    let libByFolder = false;
+    let libPer = null;            // { at, docs, truncated }: the folder open, from its own listing
+    let libPerAsked = 0;
+    function perFolderOn() {
+      const L = window.Mathis && window.Mathis.library;
+      return Boolean(libCut && libByFolder && libFoldersOn && L && typeof L.listFolder === 'function');
+    }
+    function loadFolderDocs() {
+      if (!perFolderOn()) { libPer = null; return Promise.resolve(); }
+      const at = libAt;
+      const asked = ++libPerAsked;
+      return window.Mathis.library.listFolder(at).then(j => {
+        if (asked !== libPerAsked || at !== libAt) return;
+        const want = at == null ? null : Number(at);
+        if (!j || typeof j !== 'object' || !('folder' in j) || !Array.isArray(j.documents)
+          || (j.folder == null ? null : Number(j.folder)) !== want) { libPer = null; return; }
+        libPer = { at, docs: j.documents.filter(d => d && folderOfDoc(d) === at), truncated: j.truncated === true };
+        drawLibrary();
+      }, () => { if (asked === libPerAsked) libPer = null; });
+    }
+    const perHere = () => (libPer && libPer.at === libAt && perFolderOn() ? libPer : null);
+
     function openNewFolder() {
       closePlan();
+      closeDir();
       const form = document.getElementById('libNewF');
       form.hidden = false;
       document.getElementById('libNewFolder').setAttribute('aria-expanded', 'true');
@@ -2310,8 +2945,11 @@
       libNote = null;
       libClear = null;
       closeNewFolder();
+      // What was chosen for a folder upload was for the folder left.
+      if (libDir) { dropScan(); drawDir(); }
       libFocus = focusKey || 'here';
       drawLibrary();
+      loadFolderDocs();
     }
 
     function drawCrumbs() {
@@ -2737,6 +3375,20 @@
           M.library.download(d.id).catch(err => { msg.textContent = err.message || 'The download did not finish.'; })
             .then(() => { b.disabled = false; });
         }, 'lib-dl');
+      }
+      // Read again (f1): only where the library says this login may.
+      if (d.canReread === true && !isPlan && (d.status === 'no_text' || d.status === 'failed') && typeof M.library.reread === 'function') {
+        const rb = act('Read again', b => {
+          b.disabled = true;
+          msg.textContent = '';
+          M.library.reread(d.id).then(doc => {
+            const st = statusLine(doc || {});
+            libLine(st && st.err ? quoted(d.title) + ': ' + st.text : 'Read ' + quoted((doc && doc.title) || d.title) + ' again.', Boolean(st && st.err));
+            libFocus = key;
+            return loadLibrary();
+          }, err => { b.disabled = false; return rowFailed(key, msg, err, 'Could not read it again.', 'reread'); });
+        });
+        rb.dataset.part = 'reread';
       }
       if (M.library.attachable(d)) {
         act('Attach to next question', () => {
@@ -3365,7 +4017,8 @@
       const p = d && d.plan && typeof d.plan === 'object' ? d.plan : null;
       return p && p.reading && typeof p.reading === 'object' ? p.reading : null;
     }
-    const docById = id => libDocs.find(x => x && Number(x.id) === Number(id)) || null;
+    const docById = id => libDocs.find(x => x && Number(x.id) === Number(id))
+      || (libPer && libPer.docs.find(x => x && Number(x.id) === Number(id))) || null;
     const libRow = key => Array.prototype.find.call(document.getElementById('libList').children, li => li.dataset.key === key) || null;
     const moving = r => Boolean(r) && (r.state === 'queued' || r.state === 'reading');
     const readActive = r => moving(r) || (Boolean(r) && r.state === 'paused');
@@ -3837,7 +4490,8 @@
       ul.textContent = '';
       drawCrumbs();
       const folders = libFoldersOn ? (libTree.kids.get(libAt) || []) : [];
-      const docs = libFoldersOn ? libDocs.filter(d => folderOfDoc(d) === libAt) : libDocs;
+      const per = perHere();
+      const docs = per ? per.docs : libFoldersOn ? libDocs.filter(d => folderOfDoc(d) === libAt) : libDocs;
       folders.forEach(f => ul.appendChild(folderRow(f)));
       docs.forEach(d => ul.appendChild(docRow(d)));
       if (libNote && !libNote.shown) libLine(libNote.text, true);
@@ -3848,9 +4502,12 @@
       // above the list, and a place with none listed is never called empty:
       // older files may be there.
       const newest = 'Only the newest ' + libDocs.length.toLocaleString('en-US') + ' files in the library are listed';
-      empty.textContent = libCut ? newest + (none ? ', and none of them is here. Older ones may be.' : '. Older ones are not shown.')
+      // A folder drawn from its own listing (f1) is cut only where that listing is.
+      const cut = per ? per.truncated : libCut;
+      empty.textContent = per && per.truncated ? 'Only the newest ' + per.docs.length.toLocaleString('en-US') + ' files in this folder are listed. Older ones are not shown.'
+        : cut ? newest + (none ? ', and none of them is here. Older ones may be.' : '. Older ones are not shown.')
         : libAt != null ? 'Nothing in this folder yet.' : LIB_EMPTY_TOP;
-      empty.hidden = !(libRead === 'ok' && (none || libCut));
+      empty.hidden = !(libRead === 'ok' && (none || cut));
       const failed = document.getElementById('libFailed');
       const showFail = libRead === 'failed' || libRead === 'none';
       failed.hidden = !showFail;
@@ -3862,6 +4519,7 @@
       failed.classList.toggle('err', libRead === 'failed');
       document.getElementById('libRetry').hidden = libRead !== 'failed';
       drawUpload();
+      drawRun();
       mapDocuments();
       if (libFocus) {
         // A row's key, with '|part' for one of its buttons (data-part).
@@ -3905,6 +4563,10 @@
         }
         const lp = j.limits && j.limits.plans;
         libPlans = lp && typeof lp === 'object' ? lp : null;
+        libLimitsAll = j.limits && typeof j.limits === 'object' ? j.limits : null;
+        libHave = Boolean(libLimitsAll && libLimitsAll.have && typeof libLimitsAll.have === 'object');
+        libByFolder = Boolean(libLimitsAll && libLimitsAll.byFolder === true);
+        libFoldersRaw = Array.isArray(j.folders) ? j.folders : [];
         const lf = j.limits && j.limits.folders;
         libLimits = {
           maxDepth: Number(lf && lf.maxDepth) > 0 ? Number(lf.maxDepth) : 8,
@@ -3912,13 +4574,15 @@
         };
         libRead = 'ok';
         libError = '';
+        if (!perFolderOn() || (libPer && libPer.at !== libAt)) libPer = null;
         drawLibrary();
+        loadFolderDocs();
       }).catch(err => {
         if (asked !== libAsked) return;
         // 403 is the endpoint saying this login has no library: its own
         // sentence, and no upload. Anything else is a failed read — never
         // shown as an empty library.
-        if (err && err.status === 403) { libRead = 'none'; libDocs = []; libTargets = []; libFoldersOn = false; libTree = null; libCut = false; libPlans = null; }
+        if (err && err.status === 403) { libRead = 'none'; libDocs = []; libTargets = []; libFoldersOn = false; libTree = null; libCut = false; libPlans = null; libHave = false; libPer = null; }
         else libRead = 'failed';
         libShow = null;
         libError = (err && err.message) || '';
@@ -3949,6 +4613,7 @@
         libClear = null;
         libPlanDone = null;
         if (libPlan && !libPlan.busy) libPlan = null;
+        if (libDir) { closeDir(); dropScan(); }
       }
       // Closed: no more progress reads, and the sheet previews are let go.
       if (!open) stopReadingViews();
@@ -4239,8 +4904,9 @@
           fillLevels(document.getElementById('libLevel'), t, document.getElementById('libLevel').value, hereLimit());
           document.getElementById('libLevelRow').hidden = !t || t.visibility === 'private';
           drawPlan();
+          drawDir();
         };
-        document.getElementById('libLevel').addEventListener('change', drawPlan);
+        document.getElementById('libLevel').addEventListener('change', () => { drawPlan(); drawDir(); });
         // Add a plan set: the panel, its file picker and its drop zone.
         const planBtn = document.getElementById('libPlanAdd');
         planBtn.onclick = () => { if (document.getElementById('libPlanF').hidden) openPlan(); else closePlan(); };
@@ -4271,6 +4937,62 @@
           if (drop.classList.contains('off')) return;
           startPlan(e.dataTransfer.files);
         });
+        // Upload a folder… (f1): the panel, its three pickers and its drop zone.
+        const dirBtn = document.getElementById('libDirAdd');
+        dirBtn.onclick = () => { if (document.getElementById('libDirF').hidden) openDir(); else closeDir(); };
+        const dirIn = document.getElementById('libDirFile');
+        const zipIn = document.getElementById('libZipFile');
+        const filesIn = document.getElementById('libDirFiles');
+        document.getElementById('libDirPick').onclick = () => dirIn.click();
+        document.getElementById('libZipPick').onclick = () => zipIn.click();
+        document.getElementById('libDirFilesPick').onclick = () => filesIn.click();
+        dirIn.addEventListener('change', () => {
+          const files = dirIn.files ? Array.prototype.slice.call(dirIn.files) : [];
+          try { dirIn.value = ''; } catch {}
+          if (files.length) startScan([{ kind: 'picked', files }]);
+        });
+        zipIn.addEventListener('change', () => {
+          const f = zipIn.files && zipIn.files[0];
+          try { zipIn.value = ''; } catch {}
+          if (f) startScan([{ kind: 'zip', file: f }]);
+        });
+        filesIn.addEventListener('change', () => {
+          const files = filesIn.files ? Array.prototype.slice.call(filesIn.files) : [];
+          try { filesIn.value = ''; } catch {}
+          if (files.length) startScan([{ kind: 'files', files }]);
+        });
+        document.getElementById('libDirGo').onclick = () => { goUpload(); };
+        document.getElementById('libDirCancel').onclick = () => { dropScan(); drawDir(); dirBtn.focus(); };
+        document.getElementById('libRunStop').onclick = () => {
+          if (libRun && libRun.busy && libRun.ctrl) libRun.ctrl.abort();
+        };
+        const dirDrop = document.getElementById('libDirDrop');
+        dirDrop.addEventListener('dragover', e => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          const off = dirDrop.classList.contains('off');
+          e.dataTransfer.dropEffect = off ? 'none' : 'copy';
+          dirDrop.classList.toggle('over', !off);
+        });
+        dirDrop.addEventListener('dragleave', e => { if (!dirDrop.contains(e.relatedTarget)) dirDrop.classList.remove('over'); });
+        dirDrop.addEventListener('drop', e => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          dirDrop.classList.remove('over');
+          if (dirDrop.classList.contains('off')) return;
+          // Copied here, inside the drop event: the browser empties the
+          // list as soon as the event is over.
+          const dt = e.dataTransfer;
+          const items = [];
+          Array.prototype.forEach.call(dt.items || [], it => {
+            if (!it || it.kind !== 'file') return;
+            const entry = typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null;
+            const file = entry && entry.isDirectory ? null : (typeof it.getAsFile === 'function' ? it.getAsFile() : null);
+            if (entry || file) items.push({ entry, file });
+          });
+          if (!items.length) Array.prototype.forEach.call(dt.files || [], f => items.push({ entry: null, file: f }));
+          if (items.length) startScan([{ kind: 'drop', items }]);
+        });
         // A file dropped beside the zone, anywhere in the drawer, is not
         // opened by the browser in place of the page.
         const libDrawer = document.getElementById('libDrawer');
@@ -4298,6 +5020,10 @@
             e.stopPropagation();
             closePlan();
             planBtn.focus();
+          } else if (!document.getElementById('libDirF').hidden) {
+            e.stopPropagation();
+            closeDir();
+            dirBtn.focus();
           }
         });
         // A file the paperclip uploaded shows up here without a reload.

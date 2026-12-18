@@ -987,9 +987,10 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // is still cached under its old URL. m10: change cards (the console claims
   // 'action', sends a turn id and its day, and draws the cards); m9 is still
   // cached under its old URL and claims nothing. m11 (2026-12-18): the
-  // change cards' greys in the slate family, never violet.
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards and the scope row in it, by its own URL (v=m11)',
-    /<script src="mathis\.js\?v=m11" defer><\/script>/.test(pageHtml)
+  // change cards' greys in the slate family, never violet. m12: uploading a
+  // folder (folderScan, uploadFolder, listFolder, unfinished, reread).
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload and the scope row in it, by its own URL (v=m12)',
+    /<script src="mathis\.js\?v=m12" defer><\/script>/.test(pageHtml)
       && !/mathis\.js\?v=m[0-9]"/.test(pageHtml)
       && /renders: rendersNow\(\)/.test(widget) && /function confirmCard/.test(widget)
       && /library: \{/.test(widget) && /setFocus: function/.test(widget)

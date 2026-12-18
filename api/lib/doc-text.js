@@ -1031,6 +1031,9 @@ function extractPlain(buf, kind, warnings) {
 
 const PDF_READER_ARG = '--mathis-library-pdf-reader';
 const PDF_UNAVAILABLE = 'PDF reading is not available on this server right now. The file is kept; try again later.';
+// .unavailable: the reader itself could not run, nothing about the file (a
+// second try may pass; the library keeps that as 'busy').
+const pdfUnavailable = cause => Object.assign(userError(PDF_UNAVAILABLE, cause), { unavailable: true });
 
 let unpdfPromise = null;
 function loadUnpdf(spec) {
@@ -1287,7 +1290,7 @@ async function pageLayout(page, p) {
  */
 async function readPdfPages(buf, { countOnly = false, unpdfModule = null, layout = null } = {}, post) {
   let unpdf;
-  try { unpdf = await loadUnpdf(unpdfModule); } catch (err) { throw userError(PDF_UNAVAILABLE, err); }
+  try { unpdf = await loadUnpdf(unpdfModule); } catch (err) { throw pdfUnavailable(err); }
   const doc = await openPdf(unpdf, buf);
   try {
     const count = doc.numPages || 0;
@@ -1404,7 +1407,7 @@ function runPdfReader(buf, { countOnly = false, layout = null, timeMs = null } =
         stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
       });
     } catch (err) {
-      reject(userError(PDF_UNAVAILABLE, err));
+      reject(pdfUnavailable(err));
       return;
     }
     let pageCount = null, texts = null, read = 0, settled = false, textsDone = false;
@@ -1487,10 +1490,10 @@ function runPdfReader(buf, { countOnly = false, layout = null, timeMs = null } =
         finish({});
       } else if (m.type === 'error') {
         const msg = String(m.message || 'The PDF could not be read.').slice(0, 2000);
-        finish({ err: m.userFacing ? userError(msg) : new Error(msg) });
+        finish({ err: m.unavailable ? pdfUnavailable() : m.userFacing ? userError(msg) : new Error(msg) });
       }
     });
-    child.on('error', err => finish({ err: userError(PDF_UNAVAILABLE, err) }));
+    child.on('error', err => finish({ err: pdfUnavailable(err) }));
     child.on('exit', (code, signal) => {
       // Gone without an answer: a heap that ran out aborts, and a kill this
       // process didn't send is the system's out-of-memory killer; anything
@@ -1499,7 +1502,7 @@ function runPdfReader(buf, { countOnly = false, layout = null, timeMs = null } =
       finish({ err: memory ? pdfTooBig() : new Error(`The PDF reader stopped (${signal || code}).`), soft: true });
     });
     child.send({ buf: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength), countOnly, layout: layout || null, unpdfModule: _deps.unpdfModule || null },
-      err => { if (err) finish({ err: userError(PDF_UNAVAILABLE, err) }); });
+      err => { if (err) finish({ err: pdfUnavailable(err) }); });
   });
 }
 
@@ -1698,8 +1701,10 @@ async function extractText(buffer, { kind, filename } = {}) {
   } catch (err) {
     if (err && err.userFacing) throw err;
     // Anything unforeseen in a hostile or odd file still ends in a sentence.
+    // .unforeseen: why is not known (a reader that crashed, say), so a second
+    // try is not ruled out.
     const name = baseName(filename);
-    throw userError(`${name ? `“${name}”` : 'This file'} could not be read — it may be damaged. Open it, save a fresh copy, and upload that.`, err);
+    throw Object.assign(userError(`${name ? `“${name}”` : 'This file'} could not be read — it may be damaged. Open it, save a fresh copy, and upload that.`, err), { unforeseen: true });
   }
   const pages = result.pages.map(p => {
     const out = { page: Number.isInteger(p.page) ? p.page : null, text: cleanText(p.text) };
@@ -1865,7 +1870,7 @@ if (require.main === module && process.argv[2] === PDF_READER_ARG && typeof proc
     const bytes = m && m.buf instanceof Uint8Array ? Buffer.from(m.buf.buffer, m.buf.byteOffset, m.buf.byteLength) : Buffer.alloc(0);
     readPdfPages(bytes, m || {}, post).then(
       () => post({ type: 'done' }),
-      err => post({ type: 'error', userFacing: !!(err && err.userFacing), message: String((err && err.message) || err).slice(0, 2000) }),
+      err => post({ type: 'error', userFacing: !!(err && err.userFacing), unavailable: !!(err && err.unavailable), message: String((err && err.message) || err).slice(0, 2000) }),
     );
   });
 }

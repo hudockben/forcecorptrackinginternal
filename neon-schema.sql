@@ -3580,6 +3580,23 @@ CREATE INDEX IF NOT EXISTS idx_mathis_library_docs_list
 CREATE INDEX IF NOT EXISTS idx_mathis_library_docs_owner
   ON mathis_library_docs (company_code, owner_id, status);
 
+-- Why a document did not read, as a word the page can act on (busy,
+-- timeout, too_big_to_read, no_text_found, unreadable, damaged, wrong_type).
+-- NULL for documents settled before the word was kept.
+ALTER TABLE mathis_library_docs ADD COLUMN IF NOT EXISTS error_code TEXT;
+
+-- A start's own random reference, so a start sent again after its answer
+-- was lost gets the same upload back instead of a second one.
+ALTER TABLE mathis_library_docs ADD COLUMN IF NOT EXISTS upload_ref TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_library_docs_ref
+  ON mathis_library_docs (company_code, owner_id, upload_ref)
+  WHERE upload_ref IS NOT NULL;
+
+-- Whether a file is already in the library (folder upload's have action),
+-- by its fingerprint.
+CREATE INDEX IF NOT EXISTS idx_mathis_library_docs_sha
+  ON mathis_library_docs (company_code, sha256);
+
 -- The original file, in parts of 2 MB each (the last one shorter). Written
 -- with decode(..., 'base64') and read with encode(bytes, 'base64') a part at
 -- a time, so no request or answer passes the platform's 4.5 MB body limit.
@@ -3866,3 +3883,12 @@ ALTER TABLE mathis_library_docs
 -- One folder's documents (the empty check before a delete).
 CREATE INDEX IF NOT EXISTS idx_mathis_library_docs_folder
   ON mathis_library_docs (company_code, folder_id);
+
+-- A folder upload's own random reference for each folder it makes, so a
+-- create sent again after its answer was lost (by the page, or by the
+-- browser itself on a dropped connection) gets the same folder back
+-- instead of a second one of the same name. NULL for every other folder.
+ALTER TABLE mathis_library_folders ADD COLUMN IF NOT EXISTS create_ref TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mathis_library_folders_ref
+  ON mathis_library_folders (company_code, owner_id, create_ref)
+  WHERE create_ref IS NOT NULL;

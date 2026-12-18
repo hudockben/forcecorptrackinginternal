@@ -1007,6 +1007,9 @@ export async function extractText() { process.exit(3); }
 `);
     let e = await caught(withPdfDeps({ unpdfModule: dies }, () => extractText(Buffer.from('%PDF-1.4\n'), { kind: 'pdf', filename: 'odd.pdf' })));
     assert('a reader that dies without an answer ends in a plain sentence, not its exit code', e && e.userFacing && /“odd.pdf” could not be read — it may be damaged/.test(e.message) && !/stopped|\(3\)/.test(e.message), e && e.message);
+    // REGRESSION (folder upload verify, server 3): the library keeps why a
+    // read failed as a word; a crash is not a reason a second try cannot change.
+    assert('…marked unforeseen (why is not known), and not unavailable', e && e.unforeseen === true && !e.unavailable, e && JSON.stringify({ unforeseen: e.unforeseen, unavailable: e.unavailable }));
     const killed = fakeUnpdf('killed', `
 export async function getDocumentProxy() { return { numPages: 2, destroy: async () => {} }; }
 export async function extractText() { process.kill(process.pid, 'SIGKILL'); await new Promise(() => {}); }
@@ -1015,6 +1018,7 @@ export async function extractText() { process.kill(process.pid, 'SIGKILL'); awai
     assert('a reader killed by something else (the system, out of memory) is taken as a file too large to read', e && e.userFacing && /too large to read/.test(e.message), e && e.message);
     e = await caught(withPdfDeps({ unpdfModule: pathToFileURL(path.join(FAKE_DIR, 'not-there.mjs')).href }, () => extractText(Buffer.from('%PDF-1.4\n'), { kind: 'pdf' })));
     assert('when the PDF library can’t be loaded: "not available right now", the file kept', e && e.userFacing && /PDF reading is not available on this server right now\. The file is kept/.test(e.message), e && e.message);
+    assert('…marked unavailable (the reader could not run, nothing about the file), across the reader process, and not unforeseen', e && e.unavailable === true && !e.unforeseen, e && JSON.stringify({ unavailable: e.unavailable, unforeseen: e.unforeseen }));
     assert('no reader is left running, and nothing is left watching them', docText._internal.pdfReaders.size === 0);
   }
 }
