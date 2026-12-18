@@ -1542,6 +1542,9 @@ async function dbSection() {
       d = await finishFile(csv, 'quantities.csv');
       const rdCsv = await lib.readDocument(as(a), a, d.id);
       assert('real reader: a CSV with a byte-order mark is ready, the mark gone from its text', d.status === 'ready' && rdCsv.text.startsWith('Item') && !rdCsv.text.includes('\ufeff'), rdCsv && JSON.stringify(rdCsv.text.slice(0, 40)));
+      const hdCsv = await lib.headText(as(a), a, d.id);
+      assert('?head=1 keeps a CSV\'s line breaks, one a row (the preview under an answer draws its first rows as a table)',
+        hdCsv && hdCsv.text === 'Item,Qty,Unit\nHMA surface,1200,TON\nTack,300,GAL', hdCsv && JSON.stringify(hdCsv.text));
       d = await finishFile(makeDocx(['Change order 7: add 40 LF of 18 inch RCP.', 'Approved by the engineer.']), 'co-7.docx');
       res = await lib.searchLibrary(as(a), a, 'change order RCP');
       assert('real reader: a .docx is ready and searchable', d.status === 'ready' && res.results.some(x => x.documentId === d.id), JSON.stringify({ s: d.status, e: d.error }));

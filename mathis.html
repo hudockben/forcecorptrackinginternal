@@ -780,8 +780,12 @@
        "file only" chip follows its document, so Read again that makes it
        readable takes "file only" off with no reload; m15: the Library
        drawer's search box (library.search) and Rename for a file
-       (library.rename), and a chip follows its document's new name). -->
-  <script src="mathis.js?v=m15" defer></script>
+       (library.rename), and a chip follows its document's new name; m16:
+       Preview — a file read right here, in the chat and from the drawer
+       (library.preview, library.previewable), keeping Download; the widget
+       fetches the reader itself the first time a file is previewed, never
+       with this page). -->
+  <script src="mathis.js?v=m16" defer></script>
   <!-- The neuron map, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -1690,12 +1694,35 @@
       el.textContent = text || '';
       el.className = 'lib-line' + (isErr ? ' err' : '');
     }
+    // A file's size and kind, written as the widget writes them under an
+    // answer, on a card and in the reader (m16: library.sizeWords and
+    // kindWords). The copies here stand in only for an older cached widget
+    // that has none; the static preview test (section W) holds them to the
+    // widget's, size for size and kind for kind.
     function sizeOf(n) {
+      const L = window.Mathis && window.Mathis.library;
+      if (L && typeof L.sizeWords === 'function') return String(L.sizeWords(n) || '');
+      return ownSizeWords(n);
+    }
+    function ownSizeWords(n) {
       n = Number(n);
       if (!isFinite(n) || n < 0) return '';
-      if (n < 1024) return n + ' B';
-      if (n < 1048576) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
-      return (n / 1048576).toFixed(1) + ' MB';
+      if (n >= 1073741824) return (n / 1073741824).toFixed(1) + ' GB';
+      if (n >= 10 * 1048576) return Math.round(n / 1048576) + ' MB';
+      if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+      if (n >= 1024) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
+      return Math.round(n) + ' B';
+    }
+    function kindOf(kind) {
+      const L = window.Mathis && window.Mathis.library;
+      if (L && typeof L.kindWords === 'function') return String(L.kindWords(kind) || '');
+      return ownKindWords(kind);
+    }
+    function ownKindWords(kind) {
+      const words = { pdf: 'PDF', docx: 'Word document', xlsx: 'Excel workbook', pptx: 'PowerPoint', csv: 'CSV', txt: 'Text',
+        md: 'Markdown', image: 'Picture', plans: 'Plan set' };
+      const k = String(kind == null ? '' : kind).toLowerCase();
+      return Object.prototype.hasOwnProperty.call(words, k) ? words[k] : '';
     }
     function whoReads(d) {
       if (d.visibility === 'private') return d.mine ? 'Only you' : 'Private';
@@ -3513,6 +3540,22 @@
         b.dataset.part = 'sheets';
         b.setAttribute('aria-expanded', 'false');
       }
+      // Preview (m16): read it right here, keeping Download. Where the widget
+      // can (an older cached copy has no preview: the row is as before), for
+      // what the reader can show; a plan set once sheets have been read, after
+      // Sheets. A hit inside a file opens at the page it was found on (a plan
+      // set's page is its sheet's place in the set).
+      if (typeof M.library.preview === 'function' && typeof M.library.previewable === 'function' && M.library.previewable(d)) {
+        const mp = d.match && typeof d.match === 'object' ? Number(d.match.page) : NaN;
+        const pv = act('Preview', b => {
+          msg.textContent = '';
+          M.library.preview(d, { page: Number.isFinite(mp) && mp > 0 ? mp : undefined, from: b }).then(r => {
+            if (r && r.ok === false && r.error && r.error !== 'closed' && !document.querySelector('.mpv-root')) msg.textContent = r.error;
+          });
+        });
+        pv.dataset.part = 'preview';
+        pv.setAttribute('aria-label', 'Preview ' + d.title + (Number.isFinite(mp) && mp > 0 ? ', ' + String((d.match && d.match.pageLabel) || 'page') + ' ' + mp : ''));
+      }
       if (d.downloadable && !isPlan) {
         act('Download', b => {
           b.disabled = true;
@@ -3657,7 +3700,7 @@
         ? [sheetN ? plural(sheetN, 'sheet') : '', d.status === 'ready' ? how : '', scanN ? plural(scanN, 'scan') : '',
           sheetN > 0 && unreadN >= sheetN ? 'none read' : unreadN ? unreadN.toLocaleString('en-US') + ' not read' : '']
         : [sizeOf(d.sizeBytes)];
-      return [String(d.kind || '').toUpperCase()].concat(what,
+      return [kindOf(isPlan ? 'plans' : d.kind)].concat(what,
         [d.mine ? 'filed by you' : (d.ownerName ? 'filed by ' + d.ownerName : ''), accessIn(d, at)]).filter(Boolean).join(' · ');
     }
     // The warning under a document whose text was read from pictures: a
@@ -4060,6 +4103,8 @@
       wrap.className = 'lib-sh-img';
       wrap.dataset.k = k;
       wrap.dataset.alt = 'Preview of ' + sheetName(x) + (x.title ? ', ' + String(x.title) : '');
+      wrap.dataset.id = String(id);
+      wrap.dataset.seq = String(Number(x.seq));
       li.insertBefore(wrap, li.firstChild);
       const url = libPreviews.get(k);
       if (url) showPreview(wrap, url);
@@ -4124,6 +4169,19 @@
         el.appendChild(img);
       }
       img.alt = el.dataset.alt || 'Preview of the sheet';
+      // The picture opens that sheet in the reader (m16), where the widget has one.
+      const L = window.Mathis && window.Mathis.library;
+      if (L && typeof L.preview === 'function' && el.dataset.id && el.dataset.seq && !el._opens) {
+        el._opens = true;
+        el.setAttribute('role', 'button');
+        el.tabIndex = 0;
+        el.title = 'Open in the reader';
+        el.setAttribute('aria-label', (el.dataset.alt || 'The sheet') + ': open it in the reader');
+        el.style.cursor = 'zoom-in';
+        const go = () => L.preview(docById(Number(el.dataset.id)) || Number(el.dataset.id), { seq: Number(el.dataset.seq), from: el });
+        el.addEventListener('click', go);
+        el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      }
       // Bytes that do not draw as a picture: no broken image, the frame
       // goes as for a sheet with none (and it is not asked for again).
       img.onerror = () => {

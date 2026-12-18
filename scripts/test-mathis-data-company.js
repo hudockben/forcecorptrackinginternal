@@ -807,8 +807,10 @@ const idOf = name => (DOCS.find(d => d.filename === name) || {}).doc_id;
   const d = r.digest || {};
   assert('REGRESSION: a plain list of files carries a link per row, on the file-name column',
     Array.isArray(d.links) && d.links.length === (d.rows || []).length && d.linkColumn === 'filename', r.error || JSON.stringify({ links: d.links, linkColumn: d.linkColumn }));
-  assert('  each link is the vault document\'s own division and id',
-    JSON.stringify(d.links) === JSON.stringify([{ kind: 'vault', division: 'turf', id: idOf('contract.pdf') }]), JSON.stringify(d.links));
+  // Preview (m16): the link also carries the file's size in bytes, for the
+  // widget's "small enough to show under the answer" only.
+  assert('  each link is the vault document\'s own division and id, and its size in bytes',
+    JSON.stringify(d.links) === JSON.stringify([{ kind: 'vault', division: 'turf', id: idOf('contract.pdf'), sizeBytes: 2097152 }]), JSON.stringify(d.links));
   assert('  the rows are just the contract file asked for, in the columns asked for',
     JSON.stringify(d.rows) === JSON.stringify([{ filename: 'contract.pdf', folders: 'Contract' }]), JSON.stringify(d.rows));
   assert('  the id is never a column or a row value',
@@ -864,6 +866,23 @@ const idOf = name => (DOCS.find(d => d.filename === name) || {}).doc_id;
   assert('a link to another division, an odd id or an unknown kind is dropped, the row kept',
     out.digest && JSON.stringify(out.digest.links) === JSON.stringify([{ kind: 'vault', division: 'turf', id: 'ok-1' }, null, null, null, null])
       && out.digest.rows.length === 5, JSON.stringify(out.digest && out.digest.links));
+  // A size rides on a link only as a positive whole number of bytes (m16).
+  const sized = Object.assign({}, bad, { key: 'sized', async load() {
+    return [
+      { division: 'turf', filename: 'a.pdf', link: { kind: 'vault', division: 'turf', id: 's-1', sizeBytes: 4096 } },
+      { division: 'turf', filename: 'b.pdf', link: { kind: 'vault', division: 'turf', id: 's-2', sizeBytes: -5 } },
+      { division: 'turf', filename: 'c.pdf', link: { kind: 'vault', division: 'turf', id: 's-3', sizeBytes: '12<b>' } },
+      { division: 'turf', filename: 'd.pdf', link: { kind: 'vault', division: 'turf', id: 's-4', sizeBytes: 1.5 } },
+      { division: 'turf', filename: 'e.pdf', link: { kind: 'vault', division: 'turf', id: 's-5', sizeBytes: 1, poId: 'x', extra: 'no' } },
+    ];
+  } });
+  const reg2 = new Map([['sized', engine.checkDataset(sized)]]);
+  const out2 = await engine.runQuery({ sql: makeSql(), companyCode: CO, authz: who({ turf: 'level1' }) }, reg2, { dataset: 'sized', columns: ['filename'], sort: { by: 'filename', dir: 'asc' } });
+  assert('  a link carries sizeBytes only as a positive whole number, and nothing else a dataset adds',
+    out2.digest && JSON.stringify(out2.digest.links) === JSON.stringify([
+      { kind: 'vault', division: 'turf', id: 's-1', sizeBytes: 4096 }, { kind: 'vault', division: 'turf', id: 's-2' },
+      { kind: 'vault', division: 'turf', id: 's-3' }, { kind: 'vault', division: 'turf', id: 's-4' },
+      { kind: 'vault', division: 'turf', id: 's-5', sizeBytes: 1 }]), JSON.stringify(out2.digest && out2.digest.links));
   let threw = null;
   try { engine.checkDataset(Object.assign({}, bad, { link: { column: 'nope', of: () => null } })); } catch (e) { threw = e.message; }
   assert('  and registration refuses a link on a column that is not a text field', /link must be/.test(threw || ''), threw);

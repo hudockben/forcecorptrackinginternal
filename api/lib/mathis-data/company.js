@@ -934,7 +934,10 @@ const documents = {
   // gate decides again. The model's copy carries no link.
   link: {
     column: 'filename',
-    of: r => (r.doc_id ? { kind: 'vault', division: r.division, id: String(r.doc_id) } : null),
+    // sizeBytes: for the preview's "small enough to show without a tap"
+    // only; an unknown size is never shown without one.
+    of: r => (r.doc_id ? { kind: 'vault', division: r.division, id: String(r.doc_id),
+      ...(Number.isFinite(Number(r.size_bytes)) && Number(r.size_bytes) > 0 ? { sizeBytes: Math.round(Number(r.size_bytes)) } : {}) } : null),
   },
   limits: [
     'File NAMES and their filing only — this list never says what a file contains. Where read_job_document is offered, read a file\'s text with it (each row\'s document_id) when the user asks what a file says; where it is not, say the file\'s contents cannot be read here.',
@@ -981,6 +984,8 @@ const documents = {
       rows.push({
         // The vault document's id: read only by the dataset's link, never a field.
         doc_id: r.doc_id == null ? null : String(r.doc_id),
+        // Its size in bytes, likewise only for the link (the field is size_mb).
+        size_bytes: r.size_bytes == null ? null : Number(r.size_bytes),
         division: r.division,
         job: pid ? (j ? j.job : null) : 'General (no job)',
         job_number: j ? j.job_number : null,

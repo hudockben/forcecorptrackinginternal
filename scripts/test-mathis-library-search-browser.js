@@ -375,7 +375,7 @@ function startServer() {
       const plan = rowOf(rows, 'd:' + dPlan);
       ok('a plan set: one result, at its sheet ("Sheet 2")', secOf('d:' + dPlan) === 'Inside files' && /^Sheet 2/.test(plan.snip || '') && plan.place === 'in Jobs 2026'
         && rows.filter(r => r.key === 'd:' + dPlan).length === 1, plan);
-      ok('a file found is the drawer\u2019s own row, with its actions (Rename among them)', JSON.stringify(rowOf(rows, 'd:' + dFuel).acts) === JSON.stringify(['Download', 'Attach to next question', 'Rename', 'Re-file', 'Move\u2026', 'Delete']), rowOf(rows, 'd:' + dFuel).acts);
+      ok('a file found is the drawer\u2019s own row, with its actions (Rename among them, Preview first since m16)', JSON.stringify(rowOf(rows, 'd:' + dFuel).acts) === JSON.stringify(['Preview', 'Download', 'Attach to next question', 'Rename', 'Re-file', 'Move\u2026', 'Delete']), rowOf(rows, 'd:' + dFuel).acts);
       ok('a folder found has its own actions', JSON.stringify(rowOf(rows, 'f:' + fOld).acts) === JSON.stringify(['Rename', 'Who can read', 'Move\u2026', 'Delete']), rowOf(rows, 'f:' + fOld).acts);
       ok('nothing it may not read (another\u2019s private file) anywhere in the drawer', await p.evaluate(() => !document.getElementById('libDrawer').textContent.includes('zz9')));
       const n = rows.filter(r => r.key).length;

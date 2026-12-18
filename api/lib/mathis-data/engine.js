@@ -819,7 +819,12 @@ function cleanLink(ds, raw) {
   const id = String(l.id == null ? '' : l.id);
   if (!LINK_ID.test(id)) return null;
   if (ds.divisions && (!ds.divisions.includes(division) || division !== raw.division)) return null;
-  return { kind: l.kind, division, id };
+  // The file's size in bytes, where the dataset knows it (a positive whole
+  // number, else left out): the widget's preview uses it only to decide
+  // whether a file is small enough to show under an answer without a tap. It
+  // is the same figure the row's own size column carries.
+  const size = Number(l.sizeBytes);
+  return Number.isSafeInteger(size) && size > 0 ? { kind: l.kind, division, id, sizeBytes: size } : { kind: l.kind, division, id };
 }
 
 // ── A job name that matched nothing ───────────────────────────────────────

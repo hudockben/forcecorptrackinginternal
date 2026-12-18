@@ -992,9 +992,12 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // file cards (Mathis files what it is given). m14: a "file only" chip
   // follows its document (Read again, a reload of the drawer). m15: the
   // drawer's search box (search) and Rename for a file (rename); m14 is
-  // still cached under its old URL and its drawer has neither.
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename and the scope row in it, by its own URL (v=m15)',
-    /<script src="mathis\.js\?v=m15" defer><\/script>/.test(pageHtml)
+  // still cached under its old URL and its drawer has neither. m16: the
+  // file reader (preview, previewable; mathis-preview.js is fetched only
+  // when a file is previewed); m15 is still cached under its old URL and
+  // claims no 'preview', so the server offers it no previews.
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader and the scope row in it, by its own URL (v=m16)',
+    /<script src="mathis\.js\?v=m16" defer><\/script>/.test(pageHtml)
       && !/mathis\.js\?v=m[0-9]"/.test(pageHtml)
       && /renders: rendersNow\(\)/.test(widget) && /function confirmCard/.test(widget)
       && /library: \{/.test(widget) && /setFocus: function/.test(widget)
@@ -2212,6 +2215,18 @@ if (!JSDOM) {
       assert('  and says it is outside material, not a company record', /never a company record/.test(src.textContent));
       const dl = lis[0] && [...lis[0].querySelectorAll('button')].find(b => b.textContent === 'Download');
       assert('  each with a Download', !!dl);
+      // m16: a Preview on every passage the reader can show, ahead of
+      // Download, opened at the passage's page; the reader itself
+      // (mathis-preview.js) is not fetched until one is pressed.
+      const acts = li => [...li.querySelectorAll('.mathis-acts button')].map(x => x.textContent);
+      const pv0 = lis[0] && [...lis[0].querySelectorAll('button')].find(b => b.textContent === 'Preview');
+      assert('  each with a Preview, ahead of Download (m16)',
+        lis.length === 2 && JSON.stringify(acts(lis[0])) === '["Preview","Download"]' && JSON.stringify(acts(lis[1])) === '["Preview","Download"]',
+        JSON.stringify(lis.map(acts)));
+      assert('  a Preview that says which page it opens at', !!pv0 && /page 4$/.test(pv0.getAttribute('aria-label') || ''),
+        pv0 && pv0.getAttribute('aria-label'));
+      assert('  and the reader is not fetched with the answer',
+        ![...doc.querySelectorAll('script')].some(s => /mathis-preview\.js/.test(s.getAttribute('src') || '')) && typeof win.MathisPreview === 'undefined');
       // REGRESSION (lane L, L-6). It is a button you can see: outlined, at
       // full strength on the module page, where the actions under an answer
       // are faint until reached for.

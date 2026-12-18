@@ -32,6 +32,16 @@
  *   GET    ?id=N             one document's details
  *   GET    ?id=N&part=K      part K of a finished document's original, as
  *                            { part, partCount, data: base64 }
+ *   GET    ?id=N&text=1[&from=K]
+ *                            its stored text (what Mathis reads), a page at
+ *                            a time from chunk K (default 0), for the
+ *                            widget's Text view → { id, status, label:
+ *                            'page'|'slide'|'sheet', ocr, from, next, chunks:
+ *                            [{ no, page, text }] }; next: the chunk to ask
+ *                            for after, null at the end. Answered exactly
+ *                            where part 0 would be, with ?part's codes and
+ *                            sentences; no chunks for a document that did
+ *                            not read
  *   POST   { action: 'start', title, filename, contentType, sizeBytes,
  *            sha256, visibility, division, minLevel, note, folderId }
  *                            → { id, partBytes, partCount }. folderId: the
@@ -270,6 +280,11 @@ module.exports = async (req, res) => {
       }
       if (has(q, 'id') && has(q, 'part')) {
         return res.status(200).json(await lib.readPart(sql, authz, q.id, q.part));
+      }
+      if (has(q, 'id') && has(q, 'text')) {
+        // The stored text, a page of chunks at a time, for the widget's Text
+        // view: under ?part's rule, so no more than Download reaches.
+        return res.status(200).json(await lib.textPages(sql, authz, q.id, q.from));
       }
       if (has(q, 'id') && has(q, 'head')) {
         // The first lines of the stored text (at most lib.HEAD_CHARS), for a

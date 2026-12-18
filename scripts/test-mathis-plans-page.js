@@ -28,7 +28,7 @@
  *     Merge back merges them (and on a set's own row too, with the server's
  *     refusal in its words); a failure says what to do, and the half-sent set
  *     says how to carry on;
- *   - plan-set rows: "PLANS · 68 sheets · text only · 2 scans · 3 not read",
+ *   - plan-set rows: "Plan set · 68 sheets · text only · 2 scans · 3 not read",
  *     no Download, a "Sheets" list (number, title, revision; "text only",
  *     "scan, not read yet" or "not read"; a sheet's problem); sheets the
  *     server could not read counted after filing too;
@@ -208,7 +208,7 @@ async function main(chromium) {
     q = await open({ widget: 'm7' });
     ok('not under the m7 widget a browser may still hold (no uploadPlanSet)', await q.evaluate(() => typeof window.Mathis.library.uploadPlanSet !== 'function')
       && !(await visible(q, '#libPlanAdd')));
-    ok('  its plan-set rows still read "PLANS · 68 sheets", with no Download and no Sheets', (await text(q, row(403) + ' .lib-m')).startsWith('PLANS · 68 sheets · text only')
+    ok('  its plan-set rows still read "Plan set · 68 sheets", with no Download and no Sheets', (await text(q, row(403) + ' .lib-m')).startsWith('Plan set · 68 sheets · text only')
       && await q.evaluate(r => { const b = [...document.querySelectorAll(r + ' .lib-acts .btn')].map(x => x.textContent); return !b.includes('Download') && !b.includes('Sheets') && !b.includes('Merge back') && b.includes('Delete'); }, row(403)));
     ok('  and no script errors', q.errors.length === 0, q.errors.join(' | '));
     await done(q);
@@ -262,7 +262,7 @@ async function main(chromium) {
       t: li.querySelector('.lib-t') && li.querySelector('.lib-t').textContent, m: li.querySelector('.lib-m') && li.querySelector('.lib-m').textContent,
       acts: [...li.querySelectorAll('.lib-acts .btn')].map(b => b.textContent) })));
     const sets = rows.filter(r => /^Sample (Alpha|Bravo|Charlie) Fields$/.test(r.t));
-    ok('three plan-set rows in the folder, each "PLANS · N sheets · text only"', sets.length === 3 && sets.every(r => /^PLANS · \d sheets? · text only · filed by you · Turf Management — level 1 and up$/.test(r.m)),
+    ok('three plan-set rows in the folder, each "Plan set · N sheets · text only"', sets.length === 3 && sets.every(r => /^Plan set · \d sheets? · text only · filed by you · Turf Management — level 1 and up$/.test(r.m)),
       JSON.stringify(sets.map(r => r.m)));
     ok('  no Download on any; Sheets, Merge back and Delete on each', sets.every(r => !r.acts.includes('Download') && r.acts.includes('Sheets') && r.acts.includes('Merge back') && r.acts.includes('Delete')),
       JSON.stringify(sets.map(r => r.acts)));
@@ -368,9 +368,9 @@ async function main(chromium) {
       S.lib.docs.push(Object.assign({}, d, { id: 406, title: 'Sample scanned set',
         plan: { stage: 'ready', sheetCount: 2, scans: 2, unread: 0, splitFrom: null, splitSiblings: [], textOnly: true } }));
     } });
-    ok('a set none of whose sheets could be read: "none read", never "text only"', (await text(p, row(405) + ' .lib-m')).startsWith('PLANS · 3 sheets · none read · filed by you'), await text(p, row(405) + ' .lib-m'));
-    ok('  a set of scans only: not "text only" either', (await text(p, row(406) + ' .lib-m')).startsWith('PLANS · 2 sheets · 2 scans · filed by you'), await text(p, row(406) + ' .lib-m'));
-    ok('"PLANS · 68 sheets · text only · 2 scans · 3 not read": the sheets the server could not read are counted', (await text(p, row(403) + ' .lib-m')).startsWith('PLANS · 68 sheets · text only · 2 scans · 3 not read · filed by you'), await text(p, row(403) + ' .lib-m'));
+    ok('a set none of whose sheets could be read: "none read", never "text only"', (await text(p, row(405) + ' .lib-m')).startsWith('Plan set · 3 sheets · none read · filed by you'), await text(p, row(405) + ' .lib-m'));
+    ok('  a set of scans only: not "text only" either', (await text(p, row(406) + ' .lib-m')).startsWith('Plan set · 2 sheets · 2 scans · filed by you'), await text(p, row(406) + ' .lib-m'));
+    ok('"Plan set · 68 sheets · text only · 2 scans · 3 not read": the sheets the server could not read are counted', (await text(p, row(403) + ' .lib-m')).startsWith('Plan set · 68 sheets · text only · 2 scans · 3 not read · filed by you'), await text(p, row(403) + ' .lib-m'));
     const acts = await p.evaluate(r => [...document.querySelectorAll(r + ' .lib-acts .btn')].map(b => b.textContent), row(403));
     ok('  no Download; Sheets, Attach, Re-file, Move… and Delete', !acts.includes('Download') && acts[0] === 'Sheets' && acts.includes('Attach to next question') && acts.includes('Re-file') && acts.includes('Delete'),
       JSON.stringify(acts));
@@ -500,7 +500,7 @@ async function main(chromium) {
     ok('  each set counts its sheets not read', JSON.stringify(box.items) === JSON.stringify(['“Sample Alpha Fields” — 2 sheets, 1 not read', '“Sample Bravo Fields” — 3 sheets', '“Sample Charlie Fields” — 1 sheet, 1 not read']), JSON.stringify(box.items));
     ok('  and a warning says how many were not read, and where to look', box.warn === '2 sheets were not read, so Mathis can’t search their text yet. Open Sheets on a set to see which.', box.warn);
     const alpha = S.lib.docs.find(d => d.title === 'Sample Alpha Fields').id;
-    ok('  the set\'s row counts it too', (await text(p, row(alpha) + ' .lib-m')).startsWith('PLANS · 2 sheets · text only · 1 not read · filed by you'), await text(p, row(alpha) + ' .lib-m'));
+    ok('  the set\'s row counts it too', (await text(p, row(alpha) + ' .lib-m')).startsWith('Plan set · 2 sheets · text only · 1 not read · filed by you'), await text(p, row(alpha) + ' .lib-m'));
     ok('no script errors', p.errors.length === 0, p.errors.join(' | '));
     await done(p);
   });
@@ -587,7 +587,7 @@ async function main(chromium) {
     ok('at the top the choice reads "Only me"', (await choice()) === 'Only me');
     await p.click('#libPlanAdd');
     ok('opened with a Turf set left half sent here: the choice still reads "Only me"', (await choice()) === 'Only me', await choice());
-    ok('  the half-sent set is listed with what tells it apart, and how it was filed', /^A plan set you started here wasn’t finished\. .*:12 sheets, 14\.0 MB, started 10:42 AM, filed as “Turf Management — level 1 and up” · Use this filing$/.test(await text(p, '#libPlanCarry')),
+    ok('  the half-sent set is listed with what tells it apart, and how it was filed', /^A plan set you started here wasn’t finished\. .*:12 sheets, 14 MB, started 10:42 AM, filed as “Turf Management — level 1 and up” · Use this filing$/.test(await text(p, '#libPlanCarry')),
       await text(p, '#libPlanCarry'));
     await p.setInputFiles('#libPlanFile', { name: 'Sample other set.pdf', mimeType: 'application/pdf', buffer: ONE });
     await p.waitForFunction(() => !document.getElementById('libPlanDone').hidden, null, { timeout: 15000 });
@@ -820,6 +820,7 @@ async function main(chromium) {
     if (!has) { ok('(3bb7e5d is not in this clone: skipped)', true); if (p) await done(p); return; }
     await p.click('#openLibrary');
     await p.waitForFunction(() => document.querySelectorAll('#libList > li').length > 0);
+    // That page's own words (it predates the widget's): "PLANS".
     ok('plan-set rows read "PLANS · …" and offer no Download', (await text(p, row(403) + ' .lib-m')).startsWith('PLANS · ')
       && await p.evaluate(r => ![...document.querySelectorAll(r + ' .lib-acts .btn')].some(b => b.textContent === 'Download'), row(403)));
     await p.click(row(403) + ' .lib-acts .btn >> text=Re-file');

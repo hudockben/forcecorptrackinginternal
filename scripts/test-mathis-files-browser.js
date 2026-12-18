@@ -20,9 +20,15 @@
  *     its name, type and size and where it came from, a thumbnail (a
  *     picture) or its first lines (a document), Where / Who will be able to
  *     read it / Afterwards, never a dollar figure, every value text;
+ *   - before it is confirmed, Preview on the card opens the reader on the
+ *     library copy (Escape closes it, the card still confirms), only for a
+ *     file the reader shows: a Word file once its first lines are back, never
+ *     one the library could not read;
  *   - Confirm double-clicked files once; the done card lists each file with
  *     Open (the vault, with the order for the purchasing carve-out), Undo and
- *     Take off the order, each with its note;
+ *     Take off the order, each with its note; since widget m16 a picture or
+ *     PDF also has Preview, the reader asking the vault through the same
+ *     order;
  *   - an open purchase-orders.html tab shows the order's paperclip count go
  *     up, and back down after Undo, with no reload (S6, the 'doc' message);
  *   - an open tracker.html PO tab shows the delivery's paperclip count go up
@@ -304,7 +310,7 @@ function pngChunk(type, data) {
   return Buffer.concat([len, td, crc]);
 }
 // A small real picture (a stone pile under a sky, in the given tints), padded
-// with a comment to a round size so the card reads "0.5 MB".
+// with a comment to a round size so the card reads "512 KB".
 function png(tint, padTo) {
   const w = 160, h = 120;
   const raw = Buffer.alloc((w * 3 + 1) * h);
@@ -329,7 +335,7 @@ const PDF = (text, size) => {
   return Buffer.concat([base, Buffer.alloc(Math.max(0, size - base.length - 6), 0x30), Buffer.from('\n%%EOF')]);
 };
 const HALF_MB = 524288, ONE_MB = 1048576;
-const CT = { png: 'image/png', pdf: 'application/pdf' };
+const CT = { png: 'image/png', pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
 async function libDoc(owner, o) {
   const bytes = o.bytes;
   const ext = (/\.([a-z]+)$/i.exec(o.filename) || [])[1] || 'png';
@@ -337,7 +343,7 @@ async function libDoc(owner, o) {
                        content_type, kind, size_bytes, sha256, part_count, status, text_chars)
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14) RETURNING id`,
   [CO, IDS[owner], owner, o.visibility || 'private', o.division || null, o.minLevel || 'basic', o.title || o.filename, o.filename,
-    CT[ext.toLowerCase()] || 'image/png', ext === 'pdf' ? 'pdf' : 'image', bytes.length,
+    CT[ext.toLowerCase()] || 'image/png', ext === 'pdf' ? 'pdf' : ext === 'docx' ? 'docx' : 'image', bytes.length,
     crypto.createHash('sha256').update(bytes).digest('hex'), o.status || 'ready', o.text ? o.text.length : 0]);
   const id = Number(r[0].id);
   await q('INSERT INTO mathis_library_parts (doc_id, company_code, part_no, bytes) VALUES ($1, $2, 0, $3)', [id, CO, bytes]);
@@ -403,6 +409,10 @@ async function setUp() {
   LIB.long = await libDoc('alex.r', { filename: LONG_NAME, bytes: png([40, 0, 40], HALF_MB), text: 'site photo' });
   LIB.oldf = await libDoc('alex.r', { filename: 'gate-sketch.png', bytes: png([20, 20, 40], HALF_MB), text: 'sketch' });
   LIB.photo = await libDoc('alex.r', { filename: 'gate-photo.png', bytes: png([40, 20, 20], HALF_MB), text: 'site photo' });
+  // Word files (stand-in bytes): one whose text the library kept, one it could not read.
+  const DOCX = tag => Buffer.concat([Buffer.from('PK\x03\x04 stand-in ' + tag + ' '), Buffer.alloc(4000, 0x20)]);
+  LIB.scope = await libDoc('alex.r', { filename: 'scope-notes.docx', bytes: DOCX('scope'), text: 'Scope notes for the stand-in order.' });
+  LIB.blank = await libDoc('alex.r', { filename: 'scanned-form.docx', bytes: DOCX('scan'), status: 'no_text' });
 }
 
 // ── The server: the repository's pages, and the handlers in-process ────────
@@ -739,8 +749,10 @@ async function toAnOrder() {
   ok('a file card is drawn, proposed', c && c.status === 'proposed' && row && row.kind === 'po.attach', c ? [c.status, row && row.kind] : null);
   if (!c) return;
   ok('  its title names the order', /PO-0120/.test(c.title || '') && !/receipt/.test(c.titleB || ''), c.title);
-  ok('  one file row: the name, its type and size, where it comes from', c.filesHead === 'The file' && c.files.length === 1
-    && c.files[0].name === 'receipt.png' && c.files[0].src.some(s => s === 'PNG picture \u00b7 0.5 MB')
+  // Its kind as the drawer, the caption row under an answer and the reader write it (m16), not
+  // the server's 'PNG picture': the reader its Preview opens says 'Picture · 512 KB' too.
+  ok('  one file row: the name, its kind and size (written as everywhere), where it comes from', c.filesHead === 'The file' && c.files.length === 1
+    && c.files[0].name === 'receipt.png' && c.files[0].src.some(s => s === 'Picture \u00b7 512 KB')
     && c.files[0].src.some(s => /Your library copy stays private\./.test(s)), c.files);
   ok('  a thumbnail of the picture, drawn from the file, with no text of its own', c.files[0].thumb && c.files[0].thumb.w === 160
     && c.files[0].thumb.alt === '' && c.files[0].thumb.src === 'blob:', c.files[0].thumb);
@@ -748,6 +760,23 @@ async function toAnOrder() {
   ok('  no dollar figure anywhere on it', noMoney(c.text), c.text);
   ok('  no tick box (the asker\'s own private file), Confirm on', !c.ack && btn(c, 'confirm') && !btn(c, 'confirm').disabled, c.buttons);
   await shot(page, 'f1-attach-to-po-card', cardLoc(page));
+  // F3: Preview on the proposed card, for a file the reader shows: it opens the reader on the
+  // library copy, Escape closes it, and the card is still there to confirm.
+  const fpv = page.locator(SEL).last().locator('[data-k="fpv-1"]');
+  ok('F3: the proposed card offers Preview for a library picture', (await fpv.count()) === 1 && await fpv.isVisible(), await fpv.count());
+  const l0 = st.calls.length;
+  await fpv.click();
+  await page.waitForFunction(() => { const i = document.querySelector('.mpv-root .mpv-body img'); return Boolean(i && i.complete && i.naturalWidth > 0); }, null, { timeout: 10000 }).catch(() => {});
+  const shown = await page.evaluate(() => { const i = document.querySelector('.mpv-root .mpv-body img'); return i ? { w: i.naturalWidth, title: (document.querySelector('.mpv-root .mpv-title') || {}).textContent } : null; });
+  const libReads = st.calls.slice(l0).filter(x => x.path === '/api/ai/mathis-library' && String(x.query.id) === String(LIB.receipt.id));
+  ok('  it opens the reader on the library copy, before anything is filed', shown && shown.w === 160 && shown.title === 'receipt.png' && libReads.length > 0
+    && !st.calls.slice(l0).some(x => x.path === '/api/document-download'), [shown, libReads.map(x => x.query)]);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.mpv-root', { state: 'detached', timeout: 5000 }).catch(() => {});
+  const still = await cardInfo(page, -1);
+  ok('  Escape closes it; the card is still proposed, Confirm on, the focus back on Preview', !(await page.$('.mpv-root')) && still && still.status === 'proposed'
+    && btn(still, 'confirm') && !btn(still, 'confirm').disabled && await page.evaluate(() => document.activeElement && document.activeElement.dataset.k === 'fpv-1'),
+  still && [still.status, still.buttons]);
 
   const n0 = (await docsOn('po120')).length;
   const p0 = posts('confirm').length;
@@ -787,6 +816,22 @@ async function toAnOrder() {
     && dl.query.poId === 'po120' && dl.status === 200 && /^https:\/\/acct\.r2\.cloudflarestorage\.com\//.test(tab.url()), [dl && dl.query, dl && dl.status, tab.url()]);
   await tab.close().catch(() => {});
 
+  // Preview (m16): the reader, through the same order (poId) Open uses; the
+  // bucket gives no CORS here, so the picture is shown by its address.
+  const n2 = st.calls.length;
+  await page.locator(SEL).last().locator('[data-k="pv-1"]').click();
+  await page.waitForSelector('.mpv-root', { timeout: 8000 }).catch(() => {});
+  const pv = await until(() => st.calls.slice(n2).find(x => x.path === '/api/document-download' && x.status != null), 6000);
+  const pic = await until(() => page.evaluate(() => {
+    const i = document.querySelector('.mpv-root .mpv-body img');
+    return Boolean(i && i.complete && i.naturalWidth > 0);
+  }), 8000);
+  ok('Preview opens the reader on the file, asking the vault with its order, inline, and shows it', pv && pv.query.division === 'turf'
+    && pv.query.id === docId && pv.query.poId === 'po120' && pv.query.inline === '1' && pv.status === 200 && pic, [pv && pv.query, pv && pv.status, pic]);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.mpv-root', { state: 'detached', timeout: 5000 }).catch(() => {});
+  ok('  and Escape closes it', !(await page.$('.mpv-root')));
+
   // Undo: a red card under it that needs the file name typed.
   await page.locator(SEL).last().locator('[data-k="trash-1"]').click();
   const u = await waitCard(page, -1, x => x.status === 'proposed' && /danger/.test(x.cls));
@@ -820,6 +865,37 @@ async function toAnOrder() {
     && again.fr[0] && /Moved to the trash: see the card below\./.test(again.fr[0].text), again && [again.count, again.fr]);
   await noErrors(page, 'console');
   await noErrors(po, 'Purchase Orders tab');
+  await ctx.close();
+}
+
+// F3: a proposed card offers Preview only where the reader can show the file: a Word
+// file once its first lines say the library kept its text; a Word file it could not
+// read, never. The card is cancelled after.
+async function cardPreviewGate() {
+  const ctx = await newContext();
+  const { page } = await openConsole('alex.r', { ctx });
+  FILES_N = 2;
+  await attach(page, [LIB.scope, LIB.blank]);
+  await ask(page, 'attach these to PO-0121');
+  const c = await waitCard(page, -1, x => x.status === 'proposed' && x.files.length === 2 && x.files.every(f => f.head !== null || f.src.length));
+  ok('(setup) a card proposing two Word files', c && c.status === 'proposed' && c.files.map(f => f.name).join() === 'scope-notes.docx,scanned-form.docx', c && c.files);
+  if (!c) { await ctx.close(); return; }
+  const vis = k => page.locator(SEL).last().locator('[data-k="' + k + '"]').isVisible().catch(() => false);
+  const shownAt = await until(() => vis('fpv-1'), 8000);
+  await page.waitForTimeout(600);
+  ok('F3: the Word file whose text was kept: Preview, once its first lines are back', Boolean(shownAt) && await vis('fpv-1'));
+  ok('  the Word file the library could not read: no Preview (the reader would have nothing to show)', !(await vis('fpv-2')),
+    await page.locator(SEL).last().locator('[data-k="fpv-2"]').count());
+  await page.locator(SEL).last().locator('[data-k="fpv-1"]').click();
+  await page.waitForFunction(() => /Scope notes for the stand-in order\./.test((document.querySelector('.mpv-root .mpv-text') || {}).textContent || ''), null, { timeout: 10000 }).catch(() => {});
+  ok('  its Preview shows the kept text', await page.evaluate(() => /Scope notes for the stand-in order\./.test((document.querySelector('.mpv-root .mpv-text') || {}).textContent || '')));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.mpv-root', { state: 'detached', timeout: 5000 }).catch(() => {});
+  await click(page, 'cancel');
+  const x = await waitCard(page, -1, y => y.status === 'cancelled');
+  ok('  closed and cancelled, nothing filed', !(await page.$('.mpv-root')) && x && x.status === 'cancelled' && (await docsOn('po121')).length === 0, x && x.status);
+  await noErrors(page, 'console');
+  FILES_N = 1;
   await ctx.close();
 }
 
@@ -1326,6 +1402,7 @@ async function phone() {
     launched = true;
     model = standIn;
     await section('To an order, and an open Purchase Orders tab', toAnOrder);
+    await section('Preview on a proposed card, only for what the reader shows', cardPreviewGate);
     await section('To a delivery, and an open job page', toADelivery);
     await section('Into Documents, and an open Documents tab', intoDocuments);
     await section('The audience tick box', tickBox);

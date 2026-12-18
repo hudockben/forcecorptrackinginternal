@@ -134,7 +134,7 @@
    * lists what was read (the inspector, the feedback), never drawn.
    * answerEl and figsEl are where this answer's words and figures sit, so
    * the figures go under the words however the two arrive. */
-  var turn = { asked: '', answer: '', digests: [], lookups: [], answerEl: null, figsEl: null };
+  var turn = { asked: '', answer: '', digests: [], lookups: [], answerEl: null, figsEl: null, files: 0, shownDocs: {}, libActs: [] };
 
   /* The thread id, kept per division for the life of the tab. A reload should
    * carry on the conversation rather than silently start a new one — the
@@ -354,11 +354,20 @@
     '.mathis-src-s{font-size:11.5px;color:var(--text,#e0e0e0);opacity:.85;margin-top:2px;overflow-wrap:anywhere}',
     // A source's Download is a button you can see, at full strength even on
     // the module page, where the other actions under an answer stay faint.
-    '.mathis-src .mathis-act{border-style:solid;border-width:1px;border-color:var(--border,#2a2a35);border-radius:6px;',
+    '.mathis-src .mathis-act,.mathis-pv .mathis-act{border-style:solid;border-width:1px;border-color:var(--border,#2a2a35);border-radius:6px;',
     'padding:3px 10px;font:500 11.5px system-ui;color:var(--text,#e0e0e0)}',
-    '.mathis-src .mathis-act:hover{border-color:var(--green,#22c55e)}',
-    '.mathis-src .mathis-act[disabled]{opacity:.6;cursor:default}',
+    '.mathis-src .mathis-act:hover,.mathis-pv .mathis-act:hover{border-color:var(--green,#22c55e)}',
+    '.mathis-src .mathis-act[disabled],.mathis-pv .mathis-act[disabled]{opacity:.6;cursor:default}',
     '.mathis-embed .mathis-src .mathis-acts{opacity:1}',
+    // m16: a file shown right under the answer (mathis-preview.js draws into
+    // it), and its buttons at full strength; on a touch screen every button
+    // under a source or a preview is big enough for a thumb.
+    '.mathis-pv:empty{display:none}',
+    // The widget's own row (Data Saver, no reader): clear of the figure above it.
+    '.mathis-pv:not(.mpv-in){margin-top:9px}',
+    '.mathis-pv-t{font:500 12px system-ui;color:var(--text,#e0e0e0);overflow-wrap:anywhere}',
+    '.mathis-embed .mathis-pv .mathis-acts{opacity:1}',
+    '@media (pointer:coarse){.mathis-src .mathis-act,.mathis-pv button{min-height:40px;padding:0 12px}}',
     '.mathis-embed .mathis-attach{padding:0 max(20px,calc((100% - 760px)/2)) 2px}',
     '.mathis-embed #mathis-input.can-clip{padding-right:108px}',
     '.mathis-embed .mathis-clip{position:absolute;right:calc(max(28px,calc((100% - 760px)/2 + 8px)) + 56px);bottom:30px;',
@@ -455,6 +464,7 @@
     '.mathis-card-fv>*{grid-column:1}',
     '.mathis-card-fv>.mathis-card-x.pic{grid-column:2;grid-row:1/span 6;margin-top:0}',
     '.mathis-card-x{margin-top:6px;display:flex;gap:10px;align-items:flex-start;min-width:0}',
+    '.mathis-card-pvr{margin-top:8px}',
     '.mathis-card-thumb{flex:0 0 auto;width:72px;height:72px;object-fit:cover;border-radius:8px;border:1px solid #e9edf2;background:#fff}',
     '.mathis-card-head1{min-width:0;font-size:12.5px;color:#444d5a;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}',
     '.mathis-card-from{font-weight:600}',
@@ -786,6 +796,38 @@
     }
     return folderJs;
   }
+  /* m16: the reader (/mathis-preview.js), fetched the first time a file is
+   * previewed (a Preview button, a file name in a documents table, or a file
+   * shown under an answer), never on page load. It holds the reader and the
+   * small previews under an answer; everything it reads comes through the
+   * functions handed to it here (previewHost), the same requests Download
+   * and Open make, and it never sees the sign-in token. Accepted only at
+   * api 1 or later: a later copy keeps api 1's contract. */
+  var PREVIEW_JS = '/mathis-preview.js?v=v1';
+  var previewJs = null;
+  function loadPreview() {
+    var m = window.MathisPreview;
+    if (m && m.api >= 1 && typeof m.open === 'function') return Promise.resolve(m);
+    if (!previewJs) {
+      previewJs = new Promise(function (resolve, reject) {
+        var s = document.createElement('script');
+        s.src = PREVIEW_JS;
+        s.async = true;
+        s.onload = function () {
+          var got = window.MathisPreview;
+          if (got && got.api >= 1 && typeof got.open === 'function' && typeof got.inline === 'function') resolve(got);
+          else reject(new Error('no reader'));
+        };
+        s.onerror = function () { reject(new Error('not loaded')); };
+        (document.head || document.documentElement).appendChild(s);
+      }).then(null, function () {
+        previewJs = null;           // asked again next time, not stuck on a failed load
+        throw new Error('The preview could not be loaded. Check your connection and try again, or download the file.');
+      });
+    }
+    return previewJs;
+  }
+
   /* An unfinished upload taken back as the page goes away: keepalive, so it
    * is sent after the page has gone, and ifUploading, so a row whose finish
    * did get through is never deleted. Nothing waits on it. */
@@ -845,53 +887,72 @@
 
   /* Download a finished document: its parts, each base64 inside JSON, put back
    * together here and checked against its size and fingerprint before it is
-   * saved. Never opened in a page of this site — saved as a file. */
-  function libDownload(id) {
-    return libFetch('GET', '?id=' + encodeURIComponent(id)).then(function (j) {
+   * saved. Never opened in a page of this site — saved as a file.
+   *
+   * m16: in three pieces, so the reader can fetch only the parts a page needs
+   * (libDoc, libPart) and a Download after a preview reuses the parts it
+   * already holds (cache = { doc, parts: { k: Uint8Array } }), read, never
+   * changed. What is checked, and every sentence, is as before. */
+  function libDoc(id, signal) {
+    return libFetch('GET', '?id=' + encodeURIComponent(id), undefined, signal).then(function (j) {
       var doc = j && j.document;
       if (!doc) throw new Error('That document is no longer in the library.');
       if (!doc.downloadable) {
         throw new Error(doc.status === 'uploading' || doc.status === 'processing'
           ? 'This document is still being uploaded or read.' : 'The original of this document is not kept.');
       }
+      return doc;
+    });
+  }
+  function libPart(id, k, signal) {
+    return libFetch('GET', '?id=' + encodeURIComponent(id) + '&part=' + k, undefined, signal).then(function (pt) {
+      if (!pt || typeof pt.data !== 'string' || Number(pt.part) !== k) throw new Error('Part of the download did not come back. Try again.');
+      return b64ToBytes(pt.data);
+    });
+  }
+  function saveParts(parts, doc) {
+    var total = 0;
+    parts.forEach(function (a) { total += a.length; });
+    if (total !== Number(doc.sizeBytes)) return Promise.reject(new Error('The download arrived incomplete. Try again.'));
+    // octet-stream whatever the file is: saved, never shown as a page.
+    var blob = new Blob(parts, { type: 'application/octet-stream' });
+    var sub = subtle();
+    var check = (sub && doc.sha256)
+      ? readAs(blob, 'readAsArrayBuffer').then(function (buf) { return sub.digest('SHA-256', buf); }).then(function (h) {
+          if (hexOf(h) !== String(doc.sha256).toLowerCase()) throw new Error('The download arrived damaged. Try again.');
+        })
+      : Promise.resolve();
+    return check.then(function () {
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = String(doc.filename || doc.title || 'document');
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () {
+        if (a.parentNode) a.parentNode.removeChild(a);
+        try { URL.revokeObjectURL(url); } catch (e) {}
+      }, 1500);
+      return doc;
+    });
+  }
+  function libDownload(id, cache) {
+    return libDoc(id).then(function (doc) {
+      // Parts a preview already holds, only when they are of this same file
+      // (its fingerprint and size as the library says now); every one is
+      // still checked with the rest below.
+      var held = cache && cache.parts && cache.doc && doc.sha256 && cache.doc.sha256 === doc.sha256 &&
+        Number(cache.doc.sizeBytes) === Number(doc.sizeBytes) ? cache.parts : null;
       var n = Number(doc.partCount) || 0, parts = [], k = 0;
       function next() {
         if (k >= n) return Promise.resolve();
-        return libFetch('GET', '?id=' + encodeURIComponent(id) + '&part=' + k).then(function (pt) {
-          if (!pt || typeof pt.data !== 'string' || Number(pt.part) !== k) throw new Error('Part of the download did not come back. Try again.');
-          parts.push(b64ToBytes(pt.data));
-          k++;
-          return next();
-        });
+        var have = held && held[k];
+        if (have && have.length) { parts.push(have); k++; return next(); }
+        return libPart(id, k).then(function (b) { parts.push(b); k++; return next(); });
       }
-      return next().then(function () {
-        var total = 0;
-        parts.forEach(function (a) { total += a.length; });
-        if (total !== Number(doc.sizeBytes)) throw new Error('The download arrived incomplete. Try again.');
-        // octet-stream whatever the file is: saved, never shown as a page.
-        var blob = new Blob(parts, { type: 'application/octet-stream' });
-        var sub = subtle();
-        var check = (sub && doc.sha256)
-          ? readAs(blob, 'readAsArrayBuffer').then(function (buf) { return sub.digest('SHA-256', buf); }).then(function (h) {
-              if (hexOf(h) !== String(doc.sha256).toLowerCase()) throw new Error('The download arrived damaged. Try again.');
-            })
-          : Promise.resolve();
-        return check.then(function () {
-          var url = URL.createObjectURL(blob);
-          var a = document.createElement('a');
-          a.href = url;
-          a.download = String(doc.filename || doc.title || 'document');
-          a.rel = 'noopener';
-          a.style.display = 'none';
-          document.body.appendChild(a);
-          a.click();
-          setTimeout(function () {
-            if (a.parentNode) a.parentNode.removeChild(a);
-            try { URL.revokeObjectURL(url); } catch (e) {}
-          }, 1500);
-          return doc;
-        });
-      });
+      return next().then(function () { return saveParts(parts, doc); });
     });
   }
 
@@ -1247,12 +1308,7 @@
          *   planMerge(id) → Promise<document>: the sets split from one
          *     upload, back into one (any one of them names the group). */
         uploadPlanSet: function (files, filing, opts) { return planUpload(files, filing, opts); },
-        planSheets: function (id) {
-          return libFetch('GET', '?id=' + encodeURIComponent(id) + '&sheets=1').then(function (j) {
-            if (!j || !Array.isArray(j.sheets)) throw new Error('The sheet list did not come back. Try again.');
-            return j.sheets;
-          });
-        },
+        planSheets: function (id) { return planSheetsOf(id); },
         planMerge: function (id) {
           return libFetch('POST', '', { action: 'plan_merge', id: Number(id) }).then(function (j) { return j.document; });
         },
@@ -1295,14 +1351,37 @@
           return libFetch('POST', '', { action: 'plan_reread_sheet', id: Number(id), seq: Number(seq),
             verbatim: Boolean(opts && opts.verbatim === true) });
         },
-        planSheetRecord: function (id, seq) {
-          return libFetch('GET', '?id=' + encodeURIComponent(id) + '&sheet=' + encodeURIComponent(seq)).then(function (j) {
-            if (!j || typeof j !== 'object' || !('read' in j)) throw new Error('What was read did not come back. Try again.');
-            return j;
-          });
-        },
-        planSheetPreview: function (id, seq) {
-          return libPicture('?id=' + encodeURIComponent(id) + '&sheet=' + encodeURIComponent(seq) + '&preview=1');
+        planSheetRecord: function (id, seq) { return planSheetRecordOf(id, seq); },
+        planSheetPreview: function (id, seq) { return planSheetPreviewOf(id, seq); },
+        /* Preview (m16). The page offers Preview only where these are here:
+         * an older cached copy has none, and its drawer is as before.
+         *   previewable(doc) → true where the reader can show this document.
+         *   preview(docOrId, opts) → Promise<{ ok, error? }>: the reader,
+         *     opened at opts.page (a passage's page; a plan set's sheet by
+         *     its position) or opts.seq (a plan sheet); opts.from is the
+         *     button, where the focus goes back on close. Call it inside the
+         *     click: its history entry (Back closes it) is taken there. */
+        previewable: function (doc) { return previewable(doc); },
+        /* How a file's size and kind are written (m16), the same words under
+         * an answer, on a card, in the reader and in the drawer:
+         * sizeWords(bytes) → "534 B", "4.8 KB", "121 KB", "3.2 MB", "31 MB"
+         * ('' when unknown); kindWords(kind) → "PDF", "Picture", "Word
+         * document", "Plan set"… ('' for a kind it does not know). */
+        sizeWords: function (n) { return fileSizeWords(n); },
+        kindWords: function (kind) { return fileKindWords(kind); },
+        preview: function (docOrId, opts) {
+          var o = opts || {};
+          var doc = docOrId && typeof docOrId === 'object' ? docOrId : null;
+          var id = Number(doc ? doc.id : docOrId);
+          if (!isFinite(id) || id <= 0) return Promise.resolve({ ok: false, error: 'Nothing to show.' });
+          var spec = { from: 'library', id: id };
+          if (doc && typeof doc.title === 'string') spec.title = doc.title;
+          if (doc && typeof doc.kind === 'string') spec.kind = doc.kind;
+          if (o.page != null && isFinite(Number(o.page)) && Number(o.page) > 0) spec.page = Number(o.page);
+          if (o.seq != null && isFinite(Number(o.seq))) spec.seq = Number(o.seq);
+          if (o.view === 'text') spec.view = 'text';
+          var btn = o.from && o.from.nodeType === 1 ? o.from : null;
+          return openPreview(spec, btn, null, null);
         },
         /* Puts a document on the next question, as a chip. False when it
          * cannot go (no text, or three already). */
@@ -1346,7 +1425,7 @@
         if (!state.open) toggle();
         forgetThread();
         dropCards();
-        log.innerHTML = '';
+        clearLog();
         greet();
         input.focus();
         return true;
@@ -1419,7 +1498,7 @@
         if (state.busy || !isFinite(id) || id <= 0 || droppedThreads.indexOf(id) >= 0) return false;
         if (!state.open) toggle();
         dropCards();
-        log.innerHTML = '';
+        clearLog();
         rememberThread(id);
         var replayed = [];
         (messages || []).forEach(function (m) {
@@ -1545,7 +1624,7 @@
       if (state.division !== d) {
         state.division = d;
         state.threadId = loadThread(d);
-        log.innerHTML = '';
+        clearLog();
         greet();
         // The transcript is not restored — only the id — so say so rather than
         // let an empty panel imply Mathis has forgotten what was said.
@@ -2387,8 +2466,42 @@
    * cannot reach back into this page. A tab the browser blocked gets a link
    * to click; a refusal closes the tab and says why, here. */
   var VAULT_URL = '/api/document-download';
-  function openVault(link, name, line, btn) {
+  /* m16: the signed address alone, for Open and for the reader: GET
+   * /api/document-download with this login's token (that endpoint decides
+   * whether this login may open it) → { url, contentType, inline, filename }.
+   * inline false asks for it as an attachment (Download). Refusals carry the
+   * endpoint's own sentence. */
+  function vaultUrl(link, inline, signal) {
+    var p;
+    try {
+      var init = { headers: { Authorization: 'Bearer ' + token() } };
+      if (signal) init.signal = signal;
+      p = fetch(VAULT_URL + '?division=' + encodeURIComponent(link.division) + '&id=' + encodeURIComponent(link.id) +
+        (link.poId ? '&poId=' + encodeURIComponent(link.poId) : '') +
+        (inline === false ? '' : '&inline=1'), init);
+    } catch (e) { p = Promise.reject(e); }
+    return p.then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (j) {
+        var url = j && typeof j.url === 'string' ? j.url : '';
+        if (r.ok && /^https?:\/\//i.test(url)) {
+          return { url: url, contentType: j && typeof j.contentType === 'string' ? j.contentType : '',
+                   inline: Boolean(j && j.inline === true), filename: j && typeof j.filename === 'string' ? j.filename : '' };
+        }
+        throw new Error((j && typeof j.error === 'string' && j.error) ||
+          (r.status === 401 ? 'You are signed out. Reload the page and sign in again.'
+            : 'The file could not be opened just now. Please try again.'));
+      });
+    }, function (e) {
+      var err = new Error('Could not reach the server. Check your connection and try again.');
+      if (signal && signal.aborted) err.aborted = true;
+      throw err;
+    });
+  }
+  /* opts.download (m16, the reader's Download): the same tab, the file sent
+   * as an attachment (no inline), as the job page's own Download does. */
+  function openVault(link, name, line, btn, opts) {
     if (!link || (btn && btn.getAttribute('aria-busy') === 'true')) return;
+    var download = Boolean(opts && opts.download);
     var label = name ? '“' + name + '”' : 'the file';
     var tab = null;
     try { tab = window.open('', '_blank'); } catch (e) { tab = null; }
@@ -2396,28 +2509,14 @@
     // Busy without disabled: disabling the focused button would drop the
     // keyboard focus to the page.
     if (btn) btn.setAttribute('aria-busy', 'true');
-    sayOpen(line, 'Opening ' + label + '…', false);
-    var p;
-    try {
-      p = fetch(VAULT_URL + '?division=' + encodeURIComponent(link.division) + '&id=' + encodeURIComponent(link.id) +
-        (link.poId ? '&poId=' + encodeURIComponent(link.poId) : '') +
-        '&inline=1', { headers: { Authorization: 'Bearer ' + token() } });
-    } catch (e) { p = Promise.reject(e); }
-    return p.then(function (r) {
-      return r.json().catch(function () { return null; }).then(function (j) {
-        var url = j && typeof j.url === 'string' ? j.url : '';
-        if (r.ok && /^https?:\/\//i.test(url)) return url;
-        throw new Error((j && typeof j.error === 'string' && j.error) ||
-          (r.status === 401 ? 'You are signed out. Reload the page and sign in again.'
-            : 'The file could not be opened just now. Please try again.'));
-      });
-    }, function () {
-      throw new Error('Could not reach the server. Check your connection and try again.');
-    }).then(function (url) {
+    if (line) sayOpen(line, (download ? 'Downloading ' : 'Opening ') + label + '…', false);
+    return vaultUrl(link, !download).then(function (got) {
+      var url = got.url;
       var sent = false;
       if (tab && !tab.closed) {
         try { tab.location.href = url; sent = true; } catch (e) { sent = false; }
       }
+      if (!line) return;
       if (sent) {
         sayOpen(line, '', false);
         return;
@@ -2428,14 +2527,328 @@
       a.href = url;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
-      a.textContent = 'Open ' + label;
+      a.textContent = (download ? 'Download ' : 'Open ') + label;
       line.appendChild(a);
     }, function (err) {
       if (tab && !tab.closed) { try { tab.close(); } catch (e) {} }
-      sayOpen(line, 'Could not open ' + label + ': ' + ((err && err.message) || 'it could not be opened.'), true);
+      if (line) sayOpen(line, 'Could not ' + (download ? 'download ' : 'open ') + label + ': ' + ((err && err.message) || 'it could not be opened.'), true);
     }).then(function () {
       if (btn) btn.removeAttribute('aria-busy');
     });
+  }
+
+  /* ── Preview (m16) ────────────────────────────────────────────────────
+   * Reading a file right where Mathis shows it, keeping Download and Open.
+   * The reader and the small previews under an answer are mathis-preview.js,
+   * fetched the first time one is wanted (loadPreview). Everything they read
+   * comes through the requests Download and Open already make (previewHost):
+   * the library endpoint under its own read rule, and the signed address
+   * /api/document-download hands out under the job page's own gate. A
+   * Preview button is a claim about the screen, never a permission. */
+  var PV_KINDS = { pdf: true, image: true, txt: true, md: true, csv: true };
+  var PV_STORED = { docx: true, xlsx: true, pptx: true };
+  /* The one way a file's size and kind are written (m16): here, handed to
+   * the reader (previewHost) and to the page (library.sizeWords and
+   * kindWords), so a file reads the same under an answer, on a card, in the
+   * reader and in the drawer. Sizes as the folder uploader has always
+   * written them (folder-upload.js): one decimal under ten, whole above.
+   * mathis.html keeps a copy only for an older cached widget, and
+   * scripts/test-mathis-preview-static.js runs every copy over the same
+   * sizes and kinds. */
+  function fileSizeWords(n) {
+    var KB = 1024, MB = 1048576, GB = 1073741824;
+    n = Number(n);
+    if (!isFinite(n) || n < 0) return '';
+    if (n >= GB) return (n / GB).toFixed(1) + ' GB';
+    if (n >= 10 * MB) return Math.round(n / MB) + ' MB';
+    if (n >= MB) return (n / MB).toFixed(1) + ' MB';
+    if (n >= KB) return (n / KB).toFixed(n < 10 * KB ? 1 : 0) + ' KB';
+    return Math.round(n) + ' B';
+  }
+  function fileKindWords(kind) {
+    var words = {
+      pdf: 'PDF', docx: 'Word document', xlsx: 'Excel workbook', pptx: 'PowerPoint', csv: 'CSV', txt: 'Text',
+      md: 'Markdown', image: 'Picture', plans: 'Plan set'
+    };
+    var k = String(kind == null ? '' : kind).toLowerCase();
+    return Object.prototype.hasOwnProperty.call(words, k) ? words[k] : '';
+  }
+  /* A library document the reader can show: a plan set with sheets read, a
+   * kept original it draws (PDF, picture, text, CSV), or a Word, Excel or
+   * PowerPoint file whose text the library kept. */
+  function previewable(doc) {
+    if (!doc || typeof doc !== 'object') return false;
+    if (doc.kind === 'plans' || (doc.plan && typeof doc.plan === 'object')) {
+      var rd = doc.plan && doc.plan.reading;
+      return doc.status === 'ready' && Boolean(rd) && Number(rd.read) > 0;
+    }
+    if (!doc.downloadable) return false;
+    if (PV_KINDS[doc.kind]) return true;
+    return Boolean(PV_STORED[doc.kind]) && doc.status === 'ready';
+  }
+  /* A search result's document (N-7): the result says less than the document
+   * does, so the reader's own read of it (?id=N) decides the rest. A plan
+   * set's results are not downloadable: their sheets are looked up instead. */
+  function resultPreviewable(r) {
+    return Boolean(r) && r.downloadable !== false && (Boolean(PV_KINDS[r.kind]) || Boolean(PV_STORED[r.kind]));
+  }
+  /* A job file's kind, by its name, in the library's words (for how it is
+   * written: fileKindWords). */
+  function nameKind(name) {
+    var m = /\.([a-z0-9]{1,8})$/i.exec(String(name || ''));
+    var ext = m ? m[1].toLowerCase() : '';
+    if (/^(png|jpe?g|gif|webp)$/.test(ext)) return 'image';
+    if (ext === 'markdown') return 'md';
+    return ext;
+  }
+  /* A job file the reader can show, by its name: the types the download
+   * endpoint serves inline (and CSV, read as text). Anything else (Word,
+   * Excel, HEIC, zip, a drawing) still opens in a new tab, as before. */
+  function vaultPreviewable(name) {
+    var m = /\.([a-z0-9]{1,8})$/i.exec(String(name || ''));
+    return Boolean(m) && /^(pdf|png|jpe?g|gif|webp|txt|csv)$/i.test(m[1]);
+  }
+  /* A link's size in bytes (documents tables carry it, m16), read before
+   * vaultLink makes the link plain; null when unknown, which never shows a
+   * file without a tap. */
+  function linkSize(raw) {
+    var n = Number(raw && raw.sizeBytes);
+    return isFinite(n) && n > 0 && Math.floor(n) === n ? n : null;
+  }
+  function planSheetsOf(id) {
+    return libFetch('GET', '?id=' + encodeURIComponent(id) + '&sheets=1').then(function (j) {
+      if (!j || !Array.isArray(j.sheets)) throw new Error('The sheet list did not come back. Try again.');
+      return j.sheets;
+    });
+  }
+  function planSheetRecordOf(id, seq) {
+    return libFetch('GET', '?id=' + encodeURIComponent(id) + '&sheet=' + encodeURIComponent(seq)).then(function (j) {
+      if (!j || typeof j !== 'object' || !('read' in j)) throw new Error('What was read did not come back. Try again.');
+      return j;
+    });
+  }
+  function planSheetPreviewOf(id, seq) {
+    return libPicture('?id=' + encodeURIComponent(id) + '&sheet=' + encodeURIComponent(seq) + '&preview=1');
+  }
+  /* What the reader is handed: requests, never the token. `digest`, where
+   * given, is the answer's figure the preview came from: what the reader
+   * notes about how it went (the engine loaded, the bucket allowed the
+   * fetch) is kept on it, so "show the figures I used" and a thumbs-down
+   * carry it. */
+  function previewHost(digest) {
+    return {
+      request: libFetch,
+      b64: b64ToBytes,
+      picType: picType,
+      libDownload: libDownload,
+      vaultUrl: vaultUrl,
+      openVault: openVault,
+      planSheets: planSheetsOf,
+      planSheetPreview: planSheetPreviewOf,
+      planSheetRecord: planSheetRecordOf,
+      z: Z + 5,
+      embedded: Boolean(state.embedded),
+      divisionName: divisionName,
+      sizeWords: fileSizeWords,
+      kindWords: fileKindWords,
+      // Each note adds to what the answer's preview has said so far (the
+      // preview under it, then the reader opened from it): a later note of
+      // the engine leaves the bucket's word in place.
+      note: function (key, value) {
+        if (key !== 'preview' || !digest || typeof digest !== 'object' || !value || typeof value !== 'object') return;
+        var keep = digest.preview && typeof digest.preview === 'object' ? digest.preview : {};
+        if (typeof value.engine === 'string') keep.engine = value.engine.slice(0, 12);
+        if (typeof value.cors === 'string') keep.cors = value.cors.slice(0, 12);
+        if (typeof value.fetch === 'string') keep.fetch = value.fetch.slice(0, 12);
+        digest.preview = keep;
+      }
+    };
+  }
+  /* Opens the reader. Called inside the click: the history entry (so the
+   * phone's Back button closes it) is taken now, before the reader has
+   * loaded, so it counts as the person's own. Says why in `line` where it
+   * cannot open. Resolves with the reader's own { ok, error }. */
+  var pvEntry = Math.floor(Math.random() * 1e6) * 1000 + 500;
+  function openPreview(spec, btn, line, digest) {
+    var host = previewHost(digest);
+    var o = {};
+    for (var k in spec) if (Object.prototype.hasOwnProperty.call(spec, k)) o[k] = spec[k];
+    if (btn) o.opener = btn;
+    var failed = function (err) {
+      var text = (err && err.message) || 'The preview could not be opened just now.';
+      if (line) sayOpen(line, text, true);
+      return { ok: false, error: text };
+    };
+    var cur = window.MathisPreview;
+    if (cur && cur.api >= 1 && typeof cur.open === 'function') {
+      if (line) sayOpen(line, '', false);
+      try { return cur.open(o, host).then(null, failed); } catch (e) { return Promise.resolve(failed(e)); }
+    }
+    // Not here yet: the entry now, the reader once it has loaded. Back
+    // pressed while it loads means it is not opened at all.
+    var n = ++pvEntry;
+    var mine = false, gone = false;
+    try {
+      var st = history.state;
+      if (st && typeof st === 'object' && st.mathisPreview) history.replaceState({ mathisPreview: n }, '');
+      else history.pushState({ mathisPreview: n }, '');
+      mine = true;
+    } catch (e) { mine = false; }
+    var onPop = function () { gone = true; };
+    if (mine) { o.entry = n; window.addEventListener('popstate', onPop); }
+    if (btn) btn.setAttribute('aria-busy', 'true');
+    if (line) sayOpen(line, 'Opening the preview\u2026', false);
+    return loadPreview().then(function (m) {
+      window.removeEventListener('popstate', onPop);
+      if (btn) btn.removeAttribute('aria-busy');
+      if (gone) return { ok: false, error: 'closed' };
+      if (line) sayOpen(line, '', false);
+      return m.open(o, host);
+    }, function (err) {
+      window.removeEventListener('popstate', onPop);
+      if (btn) btn.removeAttribute('aria-busy');
+      if (mine && !gone && history.state && history.state.mathisPreview === n) { try { history.back(); } catch (e) {} }
+      throw err;
+    }).then(null, failed);
+  }
+  /* A file shown under an answer with no tap (rule 1.2): the caller has
+   * decided this answer is about one file the person asked to see.
+   * mathis-preview.js decides by type (Data Saver, size, PDFs drawn only
+   * here on the Mathis page, never a drawing); spec.auto === false is the
+   * caption row only. Each one is let go of when the conversation is. */
+  var pvInline = [];
+  function inlinePreview(spec, box, digest) {
+    var rec = { handle: null, dead: false };
+    pvInline.push(rec);
+    // Data Saver: the file's row with Preview and Download (and Open), drawn
+    // here, so not even the reader is fetched until a tap asks for it.
+    if (saveDataOn()) { saverRow(spec, box, digest); return rec; }
+    loadPreview().then(function (m) {
+      if (rec.dead || !box.isConnected) return;
+      rec.handle = m.inline(spec, box, previewHost(digest));
+    }, function () {
+      // No reader (it could not be fetched): the file's row drawn here, so
+      // the answer still offers it, its Download once; its Preview asks for
+      // the reader again.
+      if (rec.dead || !box.isConnected) return;
+      saverRow(spec, box, digest);
+    });
+    return rec;
+  }
+  function saveDataOn() {
+    try { return Boolean(navigator.connection && navigator.connection.saveData); } catch (e) { return false; }
+  }
+  /* The file's row, with no reader: what the reader's own caption row says
+   * (name, kind, size where known), with Preview, Download (where there is
+   * one original to download) and, for a job file, Open. Drawn with Data
+   * Saver, and where the reader could not be fetched, so the answer still
+   * offers the file once. */
+  function saverRow(spec, box, digest) {
+    var vault = spec.from === 'vault';
+    var name = String((vault ? spec.name : spec.title) || 'File');
+    var size = Number(spec.sizeBytes) > 0 ? fileSizeWords(spec.sizeBytes) : '';
+    var t = document.createElement('div');
+    t.className = 'mathis-pv-t';
+    t.textContent = [name, fileKindWords(vault ? nameKind(name) : spec.kind), size].filter(Boolean).join(' \u00b7 ');   // text, never markup
+    var acts = document.createElement('div');
+    acts.className = 'mathis-acts';
+    var line = document.createElement('span');
+    line.className = 'mathis-note';
+    line.hidden = true;
+    var act = function (label, aria, fn) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mathis-act';
+      b.textContent = label;
+      b.setAttribute('aria-label', aria + ' ' + name);
+      b.onclick = function () { fn(b); };
+      acts.appendChild(b);
+      return b;
+    };
+    var open = {};
+    for (var k in spec) if (Object.prototype.hasOwnProperty.call(spec, k) && k !== 'auto') open[k] = spec[k];
+    act('Preview', 'Preview', function (b) { openPreview(open, b, line, digest); });
+    if (vault) {
+      act('Download', 'Download', function (b) { openVault(spec.link, spec.name, line, b, { download: true }); });
+      act('Open', 'Open', function (b) { openVault(spec.link, spec.name, line, b); });
+    } else if (spec.kind !== 'plans' && spec.downloadable !== false) {
+      act('Download', 'Download', function (b) {
+        if (b.disabled) return;
+        b.disabled = true;
+        sayOpen(line, 'Downloading\u2026', false);
+        libDownload(Number(spec.id)).then(function () { sayOpen(line, '', false); }, function (err) {
+          sayOpen(line, (err && err.message) || 'The download did not finish.', true);
+        }).then(function () { b.disabled = false; });
+      });
+    }
+    acts.appendChild(line);
+    box.appendChild(t);
+    box.appendChild(acts);
+    // A library file's size and pages are in its details (?id=N: no part,
+    // no text), read for the row as the reader's own caption row reads them.
+    if (!vault && isFinite(Number(spec.id)) && Number(spec.id) > 0) {
+      libFetch('GET', '?id=' + encodeURIComponent(spec.id)).then(function (j) {
+        var doc = j && j.document;
+        if (!doc || typeof doc !== 'object' || !box.isConnected) return;
+        var pages = doc.kind === 'pdf' && Number(doc.pages) > 0 ? doc.pages + (Number(doc.pages) === 1 ? ' page' : ' pages') : '';
+        t.textContent = [String(doc.title || name), doc.drawing === true ? 'Drawing' : fileKindWords(doc.kind) || fileKindWords(spec.kind),
+          doc.kind === 'plans' || !(Number(doc.sizeBytes) > 0) ? '' : fileSizeWords(doc.sizeBytes), pages].filter(Boolean).join(' \u00b7 ');
+      }, function () {});
+    }
+  }
+  /* Whether the reader, once here, says this file would be shown in it: a
+   * job file it can only open in a new tab on this device (its bucket gave
+   * no CORS just now) opens in that tab inside the tap, as before the
+   * reader. An older reader has no canShow: the reader decides. */
+  function pvShows(spec) {
+    var m = window.MathisPreview;
+    if (!m || m.api < 1 || typeof m.canShow !== 'function') return true;
+    try { return m.canShow(spec) !== false; } catch (e) { return true; }
+  }
+  /* The conversation on screen goes (a new one, an earlier one opened, a
+   * new division): the reader closes with it and every preview under its
+   * answers lets go of its picture. */
+  var planSheetsSeen = Object.create(null);
+  function clearLog() {
+    pvInline.forEach(function (r) {
+      r.dead = true;
+      if (r.handle && typeof r.handle.drop === 'function') { try { r.handle.drop(); } catch (e) {} }
+    });
+    pvInline = [];
+    planSheetsSeen = Object.create(null);
+    var m = window.MathisPreview;
+    if (m && m.api >= 1 && typeof m.close === 'function') { try { m.close({ inline: true }); } catch (e) {} }
+    if (log) log.innerHTML = '';
+  }
+  /* The first file of this answer that Mathis was asked to show is drawn
+   * under it; a later one is its caption row (rule 1.2). */
+  function firstFileOfTurn() {
+    if (turn.files) return false;
+    turn.files = 1;
+    return true;
+  }
+  /* A library file shown under this answer (present 'file') is offered in
+   * its caption row only: the Preview and Download its passages got in a
+   * library figure already drawn for this answer go, and a figure drawn
+   * after it gives them none (renderLibrary). */
+  function shownInTurn(id) {
+    if (!turn.shownDocs) turn.shownDocs = {};
+    turn.shownDocs[id] = true;
+    (turn.libActs || []).forEach(function (rec) {
+      if (rec.id !== id) return;
+      rec.btns.forEach(function (b) { if (b.parentNode) b.parentNode.removeChild(b); });
+      rec.btns = [];
+      if (rec.acts && rec.acts.parentNode && !rec.acts.querySelector('button')) rec.acts.parentNode.removeChild(rec.acts);
+    });
+  }
+  /* One sheet list per plan set per conversation, for its hits' "Preview
+   * sheet" and "Sheet text" (D-7). */
+  function planSheetsOnce(id) {
+    var k = String(id);
+    if (!planSheetsSeen[k]) {
+      planSheetsSeen[k] = planSheetsOf(id).then(null, function () { return null; });
+    }
+    return planSheetsSeen[k];
   }
 
   function renderQuery(d) {
@@ -2450,6 +2863,10 @@
     var links = linkCol && Array.isArray(d.links) && d.links.length === rows.length
       ? d.links.map(vaultLink) : null;
     if (!links || !links.some(Boolean)) { links = null; linkCol = null; }
+    // Each file's size where the table says it (m16): only for whether it
+    // may be shown under the answer without a tap.
+    var sizes = links ? d.links.map(linkSize) : null;
+    var nameAt = function (i) { return rows[i][linkCol] == null ? '' : String(rows[i][linkCol]); };
 
     var el = document.createElement('div');
     el.className = 'mathis-msg it';
@@ -2485,7 +2902,9 @@
     var sortKey = null, sortDir = 1;
     var linkCell = function (name, i) {
       var label = name == null || name === '' ? 'Open the file' : String(name);
-      return '<td><button type="button" class="mathis-link" data-i="' + i + '" title="Open this file">' +
+      // A file the reader shows opens there (m16); any other opens in a new tab.
+      var title = vaultPreviewable(name) ? 'Preview this file' : 'Open this file';
+      return '<td><button type="button" class="mathis-link" data-i="' + i + '" title="' + title + '">' +
         esc(label) + '</button></td>';
     };
     var paint = function () {
@@ -2538,12 +2957,29 @@
       });
       Array.prototype.forEach.call(wrap.querySelectorAll('button.mathis-link'), function (b) {
         var i = Number(b.getAttribute('data-i'));
-        b.onclick = function () { openVault(links[i], rows[i][linkCol] == null ? '' : String(rows[i][linkCol]), opened, b); };
+        b.onclick = function () {
+          var name = nameAt(i);
+          var spec = { from: 'vault', link: links[i], name: name, sizeBytes: sizes[i] };
+          if (vaultPreviewable(name) && pvShows(spec)) openPreview(spec, b, opened, d);
+          else openVault(links[i], name, opened, b);
+        };
         if (had !== null && b.getAttribute('data-i') === had) { try { b.focus(); } catch (e) {} }
       });
     };
     paint();
     el.appendChild(opened);
+
+    // The one file Mathis was asked to show (rule 1.2): under the table,
+    // before the notes, with no tap. Only a file the server marks as asked
+    // for (present: 'file', for a widget that claims 'preview'), only when
+    // the answer is exactly that one file, and only the first such file of
+    // the answer; a later one is its caption row.
+    if (d.present === 'file' && links && rows.length === 1 && links[0] && vaultPreviewable(nameAt(0))) {
+      var pv = document.createElement('div');
+      pv.className = 'mathis-pv';
+      el.appendChild(pv);
+      inlinePreview({ from: 'vault', link: links[0], name: nameAt(0), sizeBytes: sizes[0], auto: firstFileOfTurn() }, pv, d);
+    }
 
     // What these figures do not include. Said in the panel, from the digest,
     // so it holds whatever the reply says.
@@ -2655,6 +3091,34 @@
     place(el);
   }
 
+  /* A plan set's search hit (m16, D-7): the sheet it was found on, by its
+   * position in the set (the hit's page), from the set's sheet list (one
+   * lookup per set per conversation). "Preview sheet" where the plan reader
+   * drew a picture of it, "Sheet text" where only what was read off it is
+   * kept, else nothing. Never Download: a plan set has no one original. */
+  function planHit(r, id, actsOf, msg, d) {
+    var page = Number(r.page);
+    if (!isFinite(page) || page <= 0) return;
+    planSheetsOnce(id).then(function (sheets) {
+      var s = null;
+      (Array.isArray(sheets) ? sheets : []).forEach(function (x) { if (!s && x && Number(x.page) === page) s = x; });
+      var rd = s && s.reading;
+      if (!s || !rd) return;
+      var pic = rd.preview === true, text = !pic && rd.hasRecord === true;
+      if (!pic && !text) return;
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mathis-act';
+      b.textContent = pic ? 'Preview sheet' : 'Sheet text';
+      b.setAttribute('aria-label', (pic ? 'Preview sheet ' : 'What was read from sheet ') + page + ' of ' + (r.title || 'the plan set'));
+      b.onclick = function () {
+        openPreview({ from: 'library', id: id, title: String(r.title || ''), kind: 'plans', seq: Number(s.seq) }, b, msg, d);
+      };
+      var a = actsOf();
+      if (msg.parentNode === a) a.insertBefore(b, msg); else { a.appendChild(b); a.appendChild(msg); }
+    });
+  }
+
   /* A library search or read: the sources the answer may lean on. Every
    * title, page and passage is outside material somebody uploaded, so every
    * one goes in as text. The document itself is a download, put back
@@ -2691,8 +3155,24 @@
     } else {
       var ol = document.createElement('ol');
       ol.className = 'mathis-src-list';
+      // The one document Mathis was asked to show (rule 1.2, m16): shown
+      // under the answer, with its name, kind and size, Preview and
+      // Download in the preview's own caption row. Its passages are left
+      // out (the file is the answer), and so is its entry here: its title,
+      // page and buttons would only say again what the caption row says.
+      // What the caption row does not say stays, above the preview: that
+      // its text was read from a scan.
+      var showDoc = !open && d.mode === 'read' && d.present === 'file' && d.document &&
+        isFinite(Number(d.document.id)) && Number(d.document.id) > 0 ? d.document : null;
+      // So in other library figures of the same answer (the search that
+      // found it, an earlier read of it): their passages stay, saying why
+      // it was found, but its Preview and Download are the caption row's.
+      if (showDoc) shownInTurn(Number(showDoc.id));
+      var shownScan = false;
+      var dlDone = Object.create(null);
       results.forEach(function (r) {
         if (!r) return;
+        if (showDoc && Number(r.documentId) === Number(showDoc.id)) { if (r.ocr) shownScan = true; return; }
         var li = document.createElement('li');
         var t = document.createElement('div');
         t.className = 'mathis-src-t';
@@ -2700,7 +3180,7 @@
         li.appendChild(t);
         var where = [];
         if (r.page != null && r.page !== '') where.push((r.pageLabel || 'page') + ' ' + r.page);
-        if (r.kind) where.push(String(r.kind));
+        if (r.kind) where.push(fileKindWords(r.kind) || String(r.kind));
         if (r.ocr) where.push('text read from a scan \u2014 figures can be misread');
         if (where.length) {
           var w = document.createElement('div');
@@ -2715,18 +3195,50 @@
           li.appendChild(sn);
         }
         var id = Number(r.documentId);
+        var msg = document.createElement('span');
+        msg.className = 'mathis-note';
+        var acts = null;
+        var actsOf = function () {
+          if (!acts) {
+            acts = document.createElement('div');
+            acts.className = 'mathis-acts';
+            li.appendChild(acts);
+          }
+          return acts;
+        };
+        // A file shown under this answer is offered there, once (L1).
+        var shownAlready = isFinite(id) && id > 0 && Boolean(turn.shownDocs && turn.shownDocs[id]);
+        var offered = [];
+        // Preview (m16) on every passage the reader can show, opened at its
+        // page; before Download.
+        if (!open && !shownAlready && isFinite(id) && id > 0 && resultPreviewable(r)) {
+          var pb = document.createElement('button');
+          pb.type = 'button';
+          pb.className = 'mathis-act';
+          pb.textContent = 'Preview';
+          var at = Number(r.page);
+          pb.setAttribute('aria-label', 'Preview ' + (r.title || 'the document') + (isFinite(at) && at > 0 ? ', ' + (r.pageLabel || 'page') + ' ' + at : ''));
+          pb.onclick = function () {
+            var spec = { from: 'library', id: id, title: String(r.title || ''), kind: r.kind || undefined };
+            if (isFinite(at) && at > 0) spec.page = at;
+            openPreview(spec, pb, msg, d);
+          };
+          actsOf().appendChild(pb);
+          offered.push(pb);
+        }
+        // A plan set's hit: its sheet's picture, or what was read off it,
+        // where the plan reader has drawn or read that sheet (D-7).
+        if (!open && isFinite(id) && id > 0 && r.kind === 'plans') planHit(r, id, actsOf, msg, d);
         // A read of a document whose original was not kept (a failed read
         // that dropped it) says downloadable: false; search results only
-        // list ready documents and leave the flag out.
-        if (!open && isFinite(id) && id > 0 && r.downloadable !== false) {
-          var acts = document.createElement('div');
-          acts.className = 'mathis-acts';
+        // list ready documents and leave the flag out. Once per document
+        // (m16): its first passage.
+        if (!open && !shownAlready && isFinite(id) && id > 0 && r.downloadable !== false && !dlDone[id]) {
+          dlDone[id] = true;
           var dl = document.createElement('button');
           dl.type = 'button';
           dl.className = 'mathis-act';
           dl.textContent = 'Download';
-          var msg = document.createElement('span');
-          msg.className = 'mathis-note';
           dl.onclick = function () {
             if (dl.disabled) return;
             dl.disabled = true;
@@ -2737,13 +3249,29 @@
               msg.textContent = (err && err.message) || 'The download did not finish.';
             }).then(function () { dl.disabled = false; });
           };
-          acts.appendChild(dl);
-          acts.appendChild(msg);
-          li.appendChild(acts);
+          actsOf().appendChild(dl);
+          offered.push(dl);
         }
+        if (acts) acts.appendChild(msg);
+        if (offered.length && turn.libActs) turn.libActs.push({ id: id, btns: offered, acts: acts });
         ol.appendChild(li);
       });
-      el.appendChild(ol);
+      if (ol.children.length) el.appendChild(ol);
+      if (showDoc) {
+        if (shownScan) {
+          var scan = document.createElement('div');
+          scan.className = 'mathis-note';
+          scan.textContent = 'Text read from a scan \u2014 figures can be misread.';
+          el.appendChild(scan);
+        }
+        var pv = document.createElement('div');
+        pv.className = 'mathis-pv';
+        el.appendChild(pv);
+        var shown = { from: 'library', id: Number(showDoc.id), title: String(showDoc.title || ''), kind: showDoc.kind || undefined,
+          auto: firstFileOfTurn() };
+        if (showDoc.downloadable === false) shown.downloadable = false;
+        inlinePreview(shown, pv, d);
+      }
     }
     if (open) {
       // One file, so one Open, under what was read of it.
@@ -2757,6 +3285,18 @@
       ob.setAttribute('aria-label', name ? 'Open ' + name : 'Open the file');
       var oline = openLine();
       ob.onclick = function () { openVault(open, name, oline, ob); };
+      // Preview first (m16), where the reader shows this kind of file;
+      // Download is inside the reader.
+      var okind = d.document && d.document.kind;
+      if (vaultPreviewable(name) || okind === 'pdf' || okind === 'image' || okind === 'txt' || okind === 'csv') {
+        var opb = document.createElement('button');
+        opb.type = 'button';
+        opb.className = 'mathis-act';
+        opb.textContent = 'Preview';
+        opb.setAttribute('aria-label', name ? 'Preview ' + name : 'Preview the file');
+        opb.onclick = function () { openPreview({ from: 'vault', link: open, name: name || 'File' }, opb, oline, d); };
+        oacts.appendChild(opb);
+      }
       oacts.appendChild(ob);
       el.appendChild(oacts);
       el.appendChild(oline);
@@ -3820,11 +4360,12 @@
     holder.appendChild(row);
   }
 
+  /* A card's file size, written as everywhere else (fileSizeWords); the
+   * server's own words only where it sent no size in bytes. */
   function sizeOf(f) {
-    if (f.sizeText) return str(f.sizeText);
     var n = Number(f.sizeBytes);
-    if (!isFinite(n) || n <= 0) return '';
-    return n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+    if (isFinite(n) && n > 0) return fileSizeWords(n);
+    return f.sizeText ? str(f.sizeText) : '';
   }
 
   /* One row per file: what it is, where it came from, and (for the asker,
@@ -3853,9 +4394,13 @@
       }
       v.appendChild(nameLine);
       if (f.renamedFrom) v.appendChild(node('div', 'mathis-card-src', 'Renamed from ' + str(f.renamedFrom)));
-      var bits = [str(f.typeLabel), sizeOf(f)];
+      // The kind as it is written under an answer, in the drawer and in
+      // the reader ('Picture', 'Word document'), from the server's type
+      // label; the label itself only for a kind the widget has no words for.
+      var ck = f.typeLabel ? cardKind(f) : '';
+      var bits = [(ck && fileKindWords(ck)) || str(f.typeLabel), sizeOf(f)];
       var pages = Number(f.pages);
-      if (f.pages != null && isFinite(pages) && pages > 0 && !/picture/i.test(str(f.typeLabel))) bits.push(pages + (pages === 1 ? ' page' : ' pages'));
+      if (f.pages != null && isFinite(pages) && pages > 0 && ck !== 'image' && !/picture/i.test(str(f.typeLabel))) bits.push(pages + (pages === 1 ? ' page' : ' pages'));
       bits = bits.filter(Boolean);
       if (bits.length) v.appendChild(node('div', 'mathis-card-src', bits.join(' \u00b7 ')));
       if (f.sourceLine) v.appendChild(node('div', 'mathis-card-src', str(f.sourceLine)));
@@ -3869,6 +4414,24 @@
         v.appendChild(slot);
         var x = extrasFor(f, e);
         if (x && !x.loading) drawExtras(slot, x);
+        // The whole file, in the reader (m16), before it is filed: only a
+        // file the reader can show (cardKind), as everywhere else.
+        var pk = cardKind(f);
+        if (pk) {
+          var pvRow = node('div', 'mathis-card-pvr');
+          pvRow.setAttribute('data-lib', String(id));
+          if (PV_STORED[pk]) {
+            pvRow.setAttribute('data-text', '1');
+            pvRow.hidden = !(x && !x.loading && x.head);
+          }
+          var pvLine = openLine();
+          var pvb = cbtn('Preview', '', 'fpv-' + str(f.seq || i + 1), function () {
+            openPreview({ from: 'library', id: id, title: str(f.filedName), kind: pk }, pvb, pvLine, null);
+          });
+          pvRow.appendChild(pvb);
+          v.appendChild(pvRow);
+          v.appendChild(pvLine);
+        }
       }
       row.appendChild(k);
       row.appendChild(v);
@@ -3934,8 +4497,25 @@
       // Filled in where it stands: never a repaint of the card under the
       // user's hand.
       if (log) log.querySelectorAll('.mathis-card-x[data-lib="' + id + '"]').forEach(function (slot) { drawExtras(slot, x); });
+      // A Word, Excel or PowerPoint file's Preview, once its first lines
+      // say the library kept its text (cardKind).
+      if (log) log.querySelectorAll('.mathis-card-pvr[data-text][data-lib="' + id + '"]').forEach(function (r) { r.hidden = !x.head; });
     });
     return x;
+  }
+  /* A proposed card's file the reader can show (m16), from what the card
+   * says of it: its type (the server's label, by the bytes' content type),
+   * else its name. A kept original the reader draws (PDF, picture, text,
+   * CSV) gets Preview at once; a Word, Excel or PowerPoint file once its
+   * first lines have come back (extrasFor), since without them the library
+   * kept no text and the reader would have nothing to show. Any other
+   * kind: no Preview. '' when not shown. */
+  function cardKind(f) {
+    var t = str(f.typeLabel);
+    var k = /^PDF\b/.test(t) ? 'pdf' : /\bpicture\b/i.test(t) ? 'image' : /^CSV\b/.test(t) ? 'csv' : /^Text\b/.test(t) ? 'txt'
+      : /^Markdown\b/.test(t) ? 'md' : /^Word\b/.test(t) ? 'docx' : /^Excel\b/.test(t) ? 'xlsx' : /^PowerPoint\b/.test(t) ? 'pptx'
+      : nameKind(str(f.filedName));
+    return PV_KINDS[k] || PV_STORED[k] ? k : '';
   }
   function drawExtras(slot, x) {
     while (slot.firstChild) slot.removeChild(slot.firstChild);
@@ -4025,6 +4605,11 @@
       var line = null;
       if (link && !trashed) {
         line = openLine();
+        // Preview first (m16), through the same order (poId) Open uses.
+        if (vaultPreviewable(str(f.name))) {
+          var pb = cbtn('Preview', '', 'pv-' + f.seq, function () { openPreview({ from: 'vault', link: link, name: str(f.name) }, pb, line, null); });
+          acts.appendChild(pb);
+        }
         var ob = cbtn('Open', '', 'open-' + f.seq, function () { openVault(link, str(f.name), line, ob); });
         acts.appendChild(ob);
       }
@@ -4453,7 +5038,7 @@
     var status = add('it', 'Thinking…');
     status.classList.add('mathis-note');
     var shown = { any: false };
-    turn = { asked: q, answer: '', digests: [], lookups: [], answerEl: null, figsEl: null, cards: 0 };
+    turn = { asked: q, answer: '', digests: [], lookups: [], answerEl: null, figsEl: null, cards: 0, files: 0, shownDocs: {}, libActs: [] };
     // New for every question sent, kept for its retry (see body()).
     turnKey = canAct() ? newTurnId() : null;
     if (api && typeof api.onAsk === 'function') { try { api.onAsk(q, focusCopy()); } catch (e) {} }
@@ -4539,8 +5124,11 @@
    * RENDER_CAPS in api/lib/mathis-tools.js. 'open': a file name in a
    * documents table opens the file (renderQuery's links), so the server may
    * tell the model so; a copy without it is told to point at the job's
-   * Documents tab instead. */
-  var RENDERS = ['query', 'library', 'open'];
+   * Documents tab instead. 'preview' (m16): a file the person asks to see is
+   * shown under the answer and in the reader (mathis-preview.js), so the
+   * server may offer show "file" and say so; a copy without it is told
+   * nothing of it. */
+  var RENDERS = ['query', 'library', 'open', 'preview'];
 
   function body(q) {
     var o = {

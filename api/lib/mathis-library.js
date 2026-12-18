@@ -1580,7 +1580,8 @@ async function folderSources(c, authz, name, { max = 10, folderId = null } = {})
 
 /**
  * The first lines of a readable document's stored text (GET ?id=N&head=1):
- * at most HEAD_CHARS characters, under the same read rule as GET ?id=N.
+ * at most HEAD_CHARS characters, one line break between lines, under the
+ * same read rule as GET ?id=N.
  * null when it does not exist or is not readable; text '' when it has none.
  */
 async function headText(c, authz, id) {
@@ -1592,12 +1593,82 @@ async function headText(c, authz, id) {
   const row = await readableRow(sql, s, docId);
   if (!row) return null;
   if (isPlanRow(row) || !FINISHED.has(row.status)) return { id: docId, text: '' };
-  const rows = (await run(sql, F`SELECT left(c.body, ${HEAD_CHARS + 50}) AS body FROM mathis_library_chunks c
+  // Read well past HEAD_CHARS, so a text shorter than it after spaces are made one is the
+  // whole chunk, and one of HEAD_CHARS was cut (the preview leaves its last line out).
+  const rows = (await run(sql, F`SELECT left(c.body, ${HEAD_CHARS * 4}) AS body FROM mathis_library_chunks c
     JOIN mathis_library_docs d ON d.id = c.doc_id AND d.company_code = c.company_code
     WHERE c.doc_id = ${docId} AND c.company_code = ${s.companyCode} AND ${readableFilter(s)}
     ORDER BY c.chunk_no ASC LIMIT 1`)) || [];
-  const text = rows[0] ? String(rows[0].body).replace(/\s+/g, ' ').trim().slice(0, HEAD_CHARS) : '';
+  // Its line breaks kept (blank lines and other runs of space made one): a CSV's or a
+  // workbook's first rows stay rows (the preview under an answer draws them as a table); a
+  // card's first lines make them one line itself.
+  const text = rows[0] ? String(rows[0].body).replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ')
+    .replace(/ ?\n[\s]*/g, '\n').trim().slice(0, HEAD_CHARS) : '';
   return { id: docId, text };
+}
+
+// At most this many chunks a page of ?text=1 (about 72,000 characters at
+// CHUNK_CHARS each, so READ_MAX nearly always stops a page first); one more
+// is read to know whether there is a next page.
+const TEXT_PAGE_CHUNKS = 40;
+
+/** A chunk number for ?text=1&from=K: absent is 0; else 0 to 99999, or null (refused). */
+function toChunkNo(v) {
+  if (v == null || v === '') return 0;
+  const s = String(v).trim();
+  if (!/^[0-9]{1,5}$/.test(s)) return null;
+  return Number(s);
+}
+
+/**
+ * A readable document's stored text, a page at a time (GET ?id=N&text=1
+ * [&from=K]), for the widget's Text view: the text read_library_document
+ * gives Mathis for this login, chunk by chunk with each chunk's page (slide,
+ * sheet). The guards are readPart's, in its order and with its codes and
+ * sentences, so the text is answered exactly where part 0 of the original
+ * would be: 404 for a document this login may not read (as if it did not
+ * exist); 409 while it is being uploaded or read, and for a plan set; 404
+ * when its original is not kept. A document that did not read (no_text,
+ * failed) answers no chunks. The chunks are read under the read rule in the
+ * same statement, so a document narrowed since its row was read answers
+ * none. Up to READ_MAX characters (at least one chunk) a page:
+ *   { id, status, label: 'page'|'slide'|'sheet', ocr, from, next, chunks:
+ *     [{ no, page, text }] }
+ * next is the chunk to ask for after these, null at the end.
+ */
+async function textPages(c, authz, id, from) {
+  const s0 = requireScope(authz);
+  const sql = sqlOf(c);
+  const docId = toId(id);
+  if (!docId) throw new LibraryError(400, 'id is required.');
+  const start = toChunkNo(from);
+  if (start == null) throw new LibraryError(400, 'from must be a chunk number.');
+  const s = await withFolders(sql, s0);
+  const row = await readableRow(sql, s, docId);
+  if (!row) throw new LibraryError(404, 'No such document.');
+  if (!FINISHED.has(row.status)) throw new LibraryError(409, 'This document is still being uploaded or read.');
+  if (isPlanRow(row)) throw new LibraryError(409, 'A plan set has no single original to download; its sheets are kept one by one.');
+  if (!row.has_original) throw new LibraryError(404, 'The original of this document is not kept.');
+  const base = { id: docId, status: row.status, label: pageLabel(row.content_type), ocr: Boolean(row.ocr), from: start };
+  if (row.status !== 'ready') return { ...base, next: null, chunks: [] };
+  const rows = (await run(sql, F`SELECT c.chunk_no, c.page, c.body FROM mathis_library_chunks c
+    JOIN mathis_library_docs d ON d.id = c.doc_id AND d.company_code = c.company_code
+    WHERE c.doc_id = ${docId} AND c.company_code = ${s.companyCode} AND c.chunk_no >= ${start}
+      AND d.status = 'ready' AND ${readableFilter(s)}
+    ORDER BY c.chunk_no ASC LIMIT ${TEXT_PAGE_CHUNKS + 1}`)) || [];
+  const chunks = [];
+  let chars = 0;
+  let next = null;
+  for (const r of rows) {
+    const text = cleanText(r.body);
+    if (chunks.length >= TEXT_PAGE_CHUNKS || (chunks.length && chars + text.length > READ_MAX)) {
+      next = Number(r.chunk_no);
+      break;
+    }
+    chunks.push({ no: Number(r.chunk_no), page: num(r.page), text });
+    chars += text.length;
+  }
+  return { ...base, next, chunks };
 }
 
 // ── Uploading ─────────────────────────────────────────────────────────────
@@ -3500,11 +3571,13 @@ module.exports = {
   FOLDER_MAX_DEPTH, FOLDER_NAME_MAX, FOLDER_MAX, FOLDER_LOAD_MAX,
   withFolders, folderScope, folderReadable, folderManageable,
   // Mathis
-  documentsFor, searchLibrary, readDocument, textForAttachment,
+  documentsFor, searchLibrary, readDocument, textForAttachment, READ_MIN,
   // the drawer's search box
   findInLibrary, FIND_MIN_CHARS, FIND_FOLDERS, FIND_DOCS, FIND_INSIDE, TITLE_MAX,
   // Mathis files what it is given (PR 1F)
   fileSource, findSources, folderSources, headText, HEAD_CHARS,
+  // the widget's Text view (a preview of a file's stored text)
+  textPages, TEXT_PAGE_CHUNKS,
   // plan sets (./mathis-plans.js reads and writes them through these)
   PLAN_KIND, PLAN_CONTENT_TYPE, PLAN_MAX_SHEETS, PLAN_MAX_SHEET_BYTES, PLAN_MAX_SET_BYTES,
   PLANS_READ_ELSEWHERE, PLAN_NOT_SALES, SALES_NO_PLANS, DRAWING_NOTE, planCanAdd,
