@@ -47,8 +47,10 @@ const NOT_OURS_RE = /\bchange[\s-]+orders?\b/gi;
 // one of these and still counts.
 // "Do we have…", "Any updates on…", "Is the…", "Tell me…" and "What…" are
 // questions too ("Any chance you could…", "Do you mind…" and "Is it possible
-// to…" are requests).
-const HELP_RE = /^\s*(?:how\s+do|how\s+can|how\s+to|how\s+does|how\s+many|how\s+much|where\s+do|where\s+can|where\s+is|what|what's|whats|why|can\s+i|could\s+i|should\s+i|is\s+there|are\s+there|is\s+(?:the|this|that|there)|do\s+(?:we|i|they)|do\s+you\s+(?:have|know|see)|any(?!\s+chance\b)|tell\s+me|who|who's|whose|which|when|did|does|was|were|has|have|had|show|list)\b/i;
+// to…" are requests). So are "Is my…", "Are my…", "Am I…" and "If I…", and
+// "Remind me…" asks for a reminder, not a change (G4: "Is my timesheet ready
+// to submit?", "Remind me to submit my timesheet on Friday").
+const HELP_RE = /^\s*(?:how\s+do|how\s+can|how\s+to|how\s+does|how\s+many|how\s+much|where\s+do|where\s+can|where\s+is|what|what's|whats|why|can\s+i|could\s+i|should\s+i|is\s+there|are\s+there|is\s+(?:the|this|that|there|my)|are\s+my|am\s+i|if\s+i|remind\s+(?:me|us)|do\s+(?:we|i|they)|do\s+you\s+(?:have|know|see)|any(?!\s+chance\b)|tell\s+me|who|who's|whose|which|when|did|does|was|were|has|have|had|show|list)\b/i;
 // "set", "update(s)" and "record(s)" right after a determiner are nouns ("a
 // set of", "any updates on", "the records for"), not a change asked for.
 const NOUN_USE_RE = /\b(the|a|an|any|some|no|this|that|these|those|my|our|your|their|its|each|every|new|latest|last|recent)\s+(?:sets?|updates?|records?)\b/gi;
@@ -98,7 +100,32 @@ const FAMILY_NOUNS = {
   safety: /\bsafety\s+(?:docs?|documents?|talks?|forms?|meetings?)\b|\btoolbox\s+talks?\b|\b(?:injury|sign(?:ing|ed)?|signature)\s+rate\b/i,
   // A job's row on the Scheduler's board (G3).
   'scheduler-board': /\b(?:on|off|onto|from)\s+(?:the\s+)?(?:scheduler(?:'s)?\s+)?board\b|\b(?:scheduler|board)\s+rows?\b|\bscheduler\s+board\b/i,
+  // One's own Timesheet (G4): the sheet, an entry, one's own hours or day,
+  // the lunch break, time off. Never paid time off (vacation's).
+  timesheet: /\btime\s*-?\s*sheets?\b|\btime\s+(?:entr(?:y|ies)|cards?)\b|\bmy\s+(?:(?!(?:procurement|materials?|fuel|po|orders?|rows?|lines?|vacation)\b)[\w:/-]+\s+){0,2}?(?:hours|entr(?:y|ies)|drafts?|shifts?)\b(?!\s+(?:a|an|per|each|every)\s+(?:work(?:ing)?[\s-]*)?day\b)|\blunch(?:\s+breaks?)?\b|(?<!\bpaid\s)\btime\s+off\b|\bdays?\s+off\b|\b(?:sick|personal)\s+days?\b|\bjury\s+duty\b|\bbereavement\b/i,
+  // Payroll's paths on everyone's entries (G4): a payroll entry, the
+  // coding, the rate refresh, the lunch holder, a day sent on for approval,
+  // or a named login's timesheet, entry, hours or day (payrollNamed).
+  payroll: { test: t => payrollNamed(t) },
 };
+// Payroll's own words, and someone's entry named by a possessive: "Alex's
+// Tuesday entry", "jordan.m's hours", never "today's hours", "the company's
+// hours a day" (equipment) or "jordan.m's 2027 vacation hours" (vacation).
+const PAYROLL_RE = /\bpayroll\s+entr(?:y|ies)\b|\bpre-?cod(?:e|es|ed|ing)\b|\bcoding\b|\b(?:refresh|re-?pull|re-?price|re-?run|update)(?:es|s|ing|ed)?\s+(?:the\s+)?(?:(?:pay|labor|equipment)\s+)?rates\b|\blunch\s+holder\b|\bsend(?:s|ing)?\s+(?:it|this|that|(?:the|this|that)\s+day|[\w.-]+'s\s+(?:[\w:/-]+\s+){0,2}?(?:\w*day|entry|time\s*-?\s*sheet|hours|\d{1,2}\/\d{1,2}))\s+(?:on\s+)?(?:to|for)\b/i;
+const OWNED_ENTRY_RE = /\b([a-z][\w.-]*)'s\s+((?:[\w:/-]+\s+){0,2}?)(?:time\s*-?\s*sheets?|time\s+entr(?:y|ies)|entr(?:y|ies)|hours|day|shifts?|(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{1,2}\/\d{1,2})\b(?!\s+(?:a|an|per|each|every)\s+(?:work(?:ing)?[\s-]*)?day\b)/gi;
+const NOT_A_PERSON = new Set(['it', 'that', 'what', 'there', 'here', 'who', 'let', 'he', 'she', 'today', 'yesterday', 'tomorrow', 'monday', 'tuesday',
+  'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'week', 'month', 'year', 'weekend', 'company', 'job', 'project', 'crew', 'division',
+  'truck', 'machine', 'equipment', 'excavator', 'loader', 'team', 'site', 'everyone', 'everybody', 'someone', 'somebody', 'nobody', 'one']);
+const NOT_PAYROLL_HOURS = /\b(?:vacation|pto|allowances?|bank|equipment|machines?|trucks?)\b/i;
+function payrollNamed(t) {
+  const text = String(t || '').replace(/[\u2018\u2019]/g, "'");
+  if (PAYROLL_RE.test(text)) return true;
+  for (const m of text.matchAll(OWNED_ENTRY_RE)) {
+    if (NOT_A_PERSON.has(m[1].toLowerCase()) || NOT_PAYROLL_HOURS.test(m[2])) continue;
+    return true;
+  }
+  return false;
+}
 // "report" alone (G3): the bare word, unless every use of it is a file's name
 // ("Geotech Report.pdf"), another record's ("daily report", "haul report",
 // "incident report") or the message is about a file.
@@ -183,6 +210,14 @@ const FAMILY_VERBS = {
   'report-contact': CONTACT_CLEAR,
   safety: /\b(?:archive|archives|archiving|unarchive|unarchives|unarchiving|exclude|excludes|excluding)\b|\bleav(?:e|es|ing)\b(?:[^.?!]|\.(?=\S))*?\bout\b|\b(?:count|counts|counting|include|includes|including)\b(?:[^.?!]|\.(?=\S))*?\b(?:in|into|toward|towards)\s+(?:the\s+)?(?:[\w'-]+\s+){0,2}rate\b|\b(?:count|counts|counting|include|includes|including)\b(?:[^.?!]|\.(?=\S))*?\bagain\b|\bbring\b(?:[^.?!]|\.(?=\S))*\bback\b/i,
   'scheduler-board': { test: t => verbObjectTail(t, BOARD_VERBS, BOARD_TAIL) },
+  // G4: an entry submitted or turned in, a lunch break taken off or put on a
+  // job, hours put on one's timesheet, its notes or drive cleared. Each tied
+  // to its object: "take a look at my timesheet" asks for nothing, and "I'm
+  // going to take lunch at noon" takes no lunch break off anything.
+  timesheet: /\bsubmit(?:s|ting)?\b|\b(?:turn|turns|turning|hand|hands|handing)\s+(?:(?:in\b)|(?:(?:my|the|this|that|today's|yesterday's)\s+(?:[\w'-]+\s+){0,2}?in\b))|\b(?:take|takes|taking)\s+(?:(?:the|my|a|his|her|their|that|this)\s+)?lunch(?:\s+breaks?)?\s+(?:off|out|away)\b|\b(?:put|puts|putting|drop|drops|dropping|skip|skips|skipping|clear|clears|clearing)\s+(?:(?:the|my|a|his|her|their|that|this)\s+)?lunch\b|\b(?:put|puts|putting)\s+(?:[\w'.:-]+\s+){0,8}?(?:on|in|into|onto)\s+my\s+time\s*-?\s*sheet\b|\bclear(?:s|ing)?\s+(?:the\s+|my\s+)?(?:notes|drive|travel)\b/i,
+  // Coding a day, sending it on to someone or for approval (never "send me
+  // drew.p's hours": a report asked for), refreshing the rates.
+  payroll: /\bpre-?cod(?:e|es|ing)\b|\bcod(?:e|es|ing)\s+(?:[\w.-]+'s|it|this|that|the)\b|\bsend(?:s|ing)?\b(?!\s+(?:me|us)\b)(?:[^.?!]|\.(?=\S)){0,80}?\b(?:to\s+(?!me\b|us\b)[\w@.'-]|for\s+(?:approval|review|sign[\s-]?off)\b)|\b(?:refresh|refreshes|refreshing|re-?pull(?:s|ing)?|re-?price[sd]?|re-?pricing|re-?run(?:s|ning)?)\b/i,
 };
 // The report family's field clears are changes too ("clear the report footer").
 const REPORT_VERBS = FAMILY_VERBS.report;
@@ -219,6 +254,8 @@ const ROWS_WORD_RE = /\bprocurement\b|\brows?\b|\blines?\b/i;
 function familyNamed(f, g, ctx) {
   if (f === 'equipment-hours') return FAMILY_NOUNS[f].test(g) && !EQUIP_NOT_SETTING.test(g);
   if (f === 'report') return reportNamed(g, ctx);
+  // Entries on Procurement's sheet are its rows, not one's timesheet's.
+  if (f === 'timesheet' && FAMILY_NOUNS.procurement.test(g) && !/\btime\s*-?\s*sheets?\b|\btime\s+entr|\blunch\b/i.test(g)) return false;
   if (f === 'report-contact' && !SUPPLIER_NAMED_RE.test(g) && FAMILY_NOUNS['supplier-contact'].test(g)) return true;
   // A report contact named as one is never a supplier's.
   if (f === 'supplier-contact' && !SUPPLIER_NAMED_RE.test(g) && FAMILY_NOUNS['report-contact'].test(g)) return false;
@@ -237,6 +274,7 @@ const RECORD_NOUNS = {
   report: new Set(['report', 'reports', 'template', 'templates', 'schedule', 'schedules']),
   'report-contact': new Set(['contact', 'contacts']),
   safety: new Set(['document', 'documents', 'doc', 'docs', 'talk', 'talks', 'form', 'forms']),
+  timesheet: new Set(['entry', 'entries', 'timesheet', 'timesheets', 'draft', 'drafts', 'day', 'days', 'hours', 'shift', 'shifts']),
 };
 // "…from Copperline Supply's contacts", "…from procurement": a list the record is taken off.
 const CONTAINER_RE = {
@@ -248,6 +286,8 @@ const CONTAINER_RE = {
   report: /\b(?:custom|auto|automatic|scheduled)\s+reports\b|\breport\s+schedules\b/,
   'report-contact': /\bcontacts\b/,
   safety: /\bsafety\s+(?:docs|documents)\b|\btoolbox\s+talks\b/,
+  // None for one's timesheet (G4): "remove the drive from my timesheet" takes
+  // a field off an entry. The entry itself is named (timesheetDeletes).
 };
 // A file named by its type ("Geotech Report.pdf") is a file.
 const FILE_NAME_RE = /\.(?:pdf|docx?|xlsx?|csv|pptx?|png|jpe?g|heic|gif|tiff?|txt|dwg|zip)$/;
@@ -261,7 +301,8 @@ const ONE_RECORD = new Set(['row', 'line', 'item', 'entry', 'contact', 'material
 // …and for the G3 families, a report, a schedule or a talk named after "from"
 // ("remove the logo from the Weekly report"): a part of it, not the record.
 const ONE_RECORD_G3 = new Set(['report', 'schedule', 'talk', 'branding']);
-const G3_DELETE_FAMILIES = new Set(['vacation', 'report', 'report-contact', 'safety']);
+// …and G4's own entries: "do not delete my Tuesday draft" deletes nothing.
+const G3_DELETE_FAMILIES = new Set(['vacation', 'report', 'report-contact', 'safety', 'timesheet']);
 // A field's name as the head of the object: "the lead time", "the phone number".
 const FIELD_WORDS = new Set(['time', 'times', 'date', 'dates', 'number', 'numbers', 'no', '#', 'quote', 'quotes', 'status', 'quantity',
   'quantities', 'qty', 'unit', 'units', 'vendor', 'vendors', 'supplier', 'suppliers', 'email', 'emails', 'e-mail', 'phone', 'phones',
@@ -337,6 +378,31 @@ function reportDeleteKinds(o) {
   return ['custom-report.delete'];
 }
 
+// G4: what a delete word names on one's timesheet. An entry is deleted ("my
+// Tuesday draft", "the Tuesday entry from my timesheet", "my hours for
+// Tuesday"); a field of one is changed: the drive, the machines, the
+// supervisor, a kind of hours ("the travel hours", "the overtime hours", "2
+// hours"), or anything taken off one entry ("…from my Tuesday draft").
+const TS_FIELD_HEADS = new Set(['drive', 'drives', 'driving', 'travel', 'mileage', 'equipment', 'machine', 'machines', 'excavator', 'excavators',
+  'loader', 'loaders', 'dozer', 'dozers', 'backhoe', 'roller', 'paver', 'truck', 'trucks', 'pickup', 'haul', 'unit', 'supervisor', 'foreman',
+  'note', 'notes', 'comment', 'comments', 'lunch', 'break', 'start', 'end', 'clock', 'job', 'jobs', 'overtime', 'ot']);
+const TS_HOURS_KINDS = new Set(['travel', 'drive', 'driving', 'home', 'shop', 'site', 'overtime', 'ot', 'extra', 'lunch', 'break', 'equipment',
+  'machine', 'excavator', 'truck', 'haul', 'regular', 'straight', 'double', 'prevailing', 'half']);
+const TS_ONE_ENTRY = new Set(['entry', 'draft', 'day', 'shift']);
+const TS_ENTRY_WORDS = new Set(['entry', 'entries', 'draft', 'drafts', 'timesheet', 'timesheets', 'shift', 'shifts']);
+function timesheetDeletes(o) {
+  const { obj, head, containerHead, w, p } = o;
+  if (TS_ONE_ENTRY.has(containerHead) && ['from', 'off', 'out', 'on', 'in', 'of'].includes(w[p])) return false;
+  if (TS_FIELD_HEADS.has(head)) return false;
+  if (head === 'hours' || head === 'hour') {
+    const q = obj.length > 1 ? obj[obj.length - 2] : '';
+    return !(TS_HOURS_KINDS.has(q) || /^\d/.test(q));
+  }
+  if (RECORD_NOUNS.timesheet.has(head)) return true;
+  if (FIELD_WORDS.has(head)) return false;
+  return obj.some(x => TS_ENTRY_WORDS.has(x));
+}
+
 /** The row families a delete word in the typed text is about (see RECORD_NOUNS), and for the report family which of its deletes. */
 function deleteTargets(text, families) {
   const out = new Set();
@@ -372,6 +438,7 @@ function deleteTargets(text, families) {
       // Vacation hours are named as the object's head, never only somewhere
       // in it ("clear up the vacation questions").
       if (f === 'vacation') { if (vacationObject(o)) add(f, o); continue; }
+      if (f === 'timesheet') { if (timesheetDeletes(o)) add(f, o); continue; }
       if (nouns.has(head)) { add(f, o); continue; }
       // "delete the link between the Geotech Report.pdf and PO-0042": the link, not the file.
       if (FIELD_WORDS.has(head) || (f === 'doc' && obj.some(x => x === 'link' || x === 'links'))) continue;
@@ -397,6 +464,8 @@ const FAMILY_KINDS = {
   'report-contact': ['report-contact.delete'],
   safety: ['safety.document.archive'],
   'scheduler-board': [],
+  timesheet: ['timesheet.delete-own-draft'],
+  payroll: [],
 };
 const DELETE_KINDS = PO_DELETE_KINDS.concat(...Object.values(FAMILY_KINDS));
 
@@ -539,7 +608,7 @@ const PLACE_PREPS = new Set(['on', 'in', 'at']);
 const HOLDS_NOTHING = new Set(['deadline']);
 const NAME_DETS = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'their', 'his', 'her']);
 const ORDER_HEAD = /^(?:p\.?o\.?s?|orders?|purchase|deliver(?:y|ies)|invoices?|tickets?|po[#-]?\d+)$/;
-const nameFieldHead = (f, x) => FIELD_WORDS.has(x);
+const nameFieldHead = (f, x) => FIELD_WORDS.has(x) || (f === 'timesheet' && TS_FIELD_HEADS.has(x));
 function deleteStart(w, i) {
   if (DELETE_WORD.test(w[i])) return i + 1;
   if (w[i] === 'get' && w[i + 1] === 'rid' && w[i + 2] === 'of') return i + 3;

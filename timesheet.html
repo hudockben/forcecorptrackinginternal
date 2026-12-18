@@ -1574,6 +1574,10 @@
     //           an entry he is only editing the hours of.
     let isDriver       = null;
     let editingIds     = {};        // block index → id of the draft row it last wrote
+    // Row id → its updated_at as this form last read or wrote it. Each PUT
+    // sends it as expectUpdatedAt, so a draft changed somewhere else since it
+    // was opened (a Mathis card, another tab) is refused, not saved over.
+    let editingAt      = {};
     let loadedTags     = {};        // block index → the split tag it was loaded with
     let currentGroupId = null;      // split_group_id every block on this form writes
 
@@ -2196,6 +2200,50 @@
         });
       }
     } catch (_) { /* no channel in this browser: the balances are read again on the next load */ }
+
+    // An entry changed from a Mathis card, in this tab or another of this
+    // browser (mathis.js posts { kind: 'timesheet', division: 'timesheet' or
+    // 'payroll', ids } on the 'fct-records' channel): the list is read again
+    // through loadEntries, when this tab is showing, no box has the focus and
+    // the form is not saving. The form itself is never touched; when it holds
+    // a draft the card changed, it says so (_tsOpenChanged), and its save is
+    // refused (expectUpdatedAt) until the draft is opened again.
+    window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['timesheet']);
+    let _tsRecordsOwed = false;
+    function _tsRecordsGo() {
+      if (!_tsRecordsOwed) return;
+      if (document.visibilityState === 'hidden') {
+        document.addEventListener('visibilitychange', _tsRecordsGo, { once: true });
+        return;
+      }
+      const a = document.activeElement;
+      if (a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) {
+        document.addEventListener('focusout', () => setTimeout(_tsRecordsGo, 0), { once: true });
+        return;
+      }
+      if (typeof formWriting !== 'undefined' && formWriting) { setTimeout(_tsRecordsGo, 1500); return; }
+      _tsRecordsOwed = false;
+      loadEntries();
+    }
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        new BroadcastChannel('fct-records').addEventListener('message', ev => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object' || d.kind !== 'timesheet' || (d.division !== 'timesheet' && d.division !== 'payroll')) return;
+          _tsOpenChanged(d.ids);
+          const waiting = _tsRecordsOwed;
+          _tsRecordsOwed = true;
+          if (!waiting) _tsRecordsGo();
+        });
+      }
+    } catch (_) { /* no channel in this browser: the list is read again on the next load */ }
+    function _tsOpenChanged(ids) {
+      const open = new Set(savedIds().map(String));
+      if (!Array.isArray(ids) || !ids.some(id => open.has(String(id)))) return;
+      const msg = document.getElementById('formMsg');
+      msg.className = 'msg error';
+      msg.textContent = 'This draft was changed from Mathis since you opened it. Open it again from the list before you save.';
+    }
 
     function renderVacationChip() {
       const el = document.getElementById('vacChip');
@@ -3276,6 +3324,7 @@
 
         // Block 0 takes the first job; every other job gets its own block.
         editingIds[0] = first.id;
+        editingAt[first.id] = first.updated_at;
         loadedTags[0] = splitTagOf(first);
         await fillBlockFromEntry(0, first);
         if (token !== editToken) return;
@@ -3283,6 +3332,7 @@
           const i = addJobBlock(false);
           if (i == null) break;
           editingIds[i] = g.id;
+          editingAt[g.id] = g.updated_at;
           loadedTags[i] = splitTagOf(g);
           await fillBlockFromEntry(i, g);
           if (token !== editToken) return;
@@ -3306,6 +3356,7 @@
         markAsDraft();
       } else {
         editingIds[0] = e.id;
+        editingAt[e.id] = e.updated_at;
         markAsDraft();
         offType = e.time_off_type || null;
         document.querySelectorAll('#off-pills .pill').forEach(p => {
@@ -3846,7 +3897,7 @@
       } catch (err) {
         // Say where the work went. "Submit failed" over a form that still
         // looks unsaved is what makes people press the button again.
-        msg.textContent = savedIds().length
+        msg.textContent = savedIds().length && !err.changed
           ? `${err.message} — what saved is in the drafts below; press Submit to try again.`
           : err.message;
         msg.classList.add('error');
@@ -3934,8 +3985,11 @@
       const rowId = editingIds[blockIdx];
       let res;
       if (rowId) {
+        // The row as this form read it: changed since (from Mathis, another
+        // tab), the server answers 409 'changed' and writes nothing.
+        const body = editingAt[rowId] ? Object.assign({}, data, { expectUpdatedAt: editingAt[rowId] }) : data;
         res = await fetch('/api/timesheet-entries?id=' + encodeURIComponent(rowId), {
-          method: 'PUT', headers: authHeaders(true), body: JSON.stringify(data),
+          method: 'PUT', headers: authHeaders(true), body: JSON.stringify(body),
         });
       } else {
         res = await fetch('/api/timesheet-entries', {
@@ -3943,10 +3997,22 @@
         });
       }
       const j = await res.json();
+      if (res.status === 409 && j && j.error === 'changed') {
+        const e = new Error('This draft was changed somewhere else (from Mathis or another tab) since you opened it. '
+          + 'Nothing more was saved. Open it again from the list to see it as it is now.');
+        e.changed = true;
+        throw e;
+      }
       if (!res.ok || !j.ok) throw new Error(j.error || 'Save failed');
       // Adopt the row immediately so a failure on the NEXT block leaves this
       // one pinned — a retry updates it instead of posting a duplicate.
       editingIds[blockIdx] = j.entry.id;
+      editingAt[j.entry.id] = j.entry.updated_at;
+      // Moving the break onto this job took it off another of the day's rows:
+      // that row is this form's too, changed by this save, not by anyone else.
+      for (const r of j.released || []) {
+        if (editingAt[r.id] && Date.parse(editingAt[r.id]) === Date.parse(r.was)) editingAt[r.id] = r.updated_at;
+      }
       return j.entry;
     }
 

@@ -248,6 +248,9 @@ function divisionLabel(d) {
   // The office records' own divisions (PR 3, G3).
   if (d === 'safety') return 'the Safety Center';
   if (d === 'scheduler') return 'the Scheduler';
+  // One's own timesheet entries, and payroll's paths on everyone's (G4).
+  if (d === 'timesheet') return 'the Timesheet';
+  if (d === 'payroll') return 'Payroll';
   return DIVISION_LABEL[d] || String(d || '');
 }
 

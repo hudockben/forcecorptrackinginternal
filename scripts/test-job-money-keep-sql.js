@@ -725,14 +725,18 @@ async function testMathis() {
   // Team Directory's, vacation's, Custom Reporting's, the Auto Reports', the
   // report branding's and the Safety Center's own tables; the data handler is
   // run for the Scheduler board's rows alone (checked below), and the board's
-  // own handler only to read it.
+  // own handler only to read it. The Timesheet's handler writes timesheet
+  // entries (its edit of an approved entry is refused while the entry has
+  // rows on a job); Payroll's rate refresh re-prices only the labor rows an
+  // approval put on a job, as the Payroll page's own button does, for a
+  // payroll approver. The Timesheet's job and supervisor lists are read only.
   const handlers = Object.keys(invoke.HANDLERS).sort();
-  assert('the handlers Mathis runs are the purchase orders\', the catalogue\'s, the documents\', Procurement\'s, the supplier contacts\', the deadlines\', the equipment setting\'s and the office records\' alone',
-    JSON.stringify(handlers) === JSON.stringify(['company/branding', 'custom-report-schedules', 'custom-reports', 'data/[key]', 'deadlines', 'document-upload-url', 'documents', 'email/report-schedules', 'employees', 'equipment-utilization', 'po-catalog', 'procurement', 'purchase-orders', 'report-contacts', 'safety-documents', 'scheduler/board', 'supplier-contacts', 'vacation']), JSON.stringify(handlers));
+  assert('the handlers Mathis runs are the purchase orders\', the catalogue\'s, the documents\', Procurement\'s, the supplier contacts\', the deadlines\', the equipment setting\'s, the office records\' and the timesheets\' alone',
+    JSON.stringify(handlers) === JSON.stringify(['company/branding', 'custom-report-schedules', 'custom-reports', 'data/[key]', 'deadlines', 'document-upload-url', 'documents', 'email/report-schedules', 'employees', 'equipment-utilization', 'po-catalog', 'procurement', 'purchase-orders', 'report-contacts', 'safety-documents', 'scheduler/board', 'supplier-contacts', 'timesheet-entries', 'timesheet-jobs', 'timesheet-supervisors', 'vacation']), JSON.stringify(handlers));
   const kinds = [...registry.KINDS, ...registry.FILE_KINDS, ...(registry.ROW_KINDS || [])];
-  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day or office record one',
-    kinds.length > 0 && kinds.every(k => /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched)\./.test(k) || k === 'equipment.hours-per-day'),
-    JSON.stringify(kinds.filter(k => !/^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched)\./.test(k) && k !== 'equipment.hours-per-day')));
+  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record or timesheet one',
+    kinds.length > 0 && kinds.every(k => /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding)\./.test(k) || k === 'equipment.hours-per-day'),
+    JSON.stringify(kinds.filter(k => !/^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding)\./.test(k) && k !== 'equipment.hours-per-day')));
   const src = ['api/lib/mathis-actions', 'api/lib/mathis-actions/kinds', 'api/ai'].flatMap(d => fs.readdirSync(path.join(ROOT, d)).filter(f => f.endsWith('.js')).map(f => path.join(ROOT, d, f)));
   // Its code, that is: a comment may name the flag (invoke.js says why it is
   // never sent), so comments are taken out first, as test-job-page-tabs-sync does.

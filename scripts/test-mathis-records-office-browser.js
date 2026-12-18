@@ -22,6 +22,22 @@
  *                   section's checklist or a booking is open.
  *   payroll.html,
  *   timesheet.html  'vacation' ('company'): the vacation balances.
+ *   timesheet.html  'timesheet' (G4, division 'timesheet' or 'payroll'): the
+ *                   list of entries, through loadEntries; not while the form
+ *                   is saving.
+ *   payroll.html    'timesheet' (G4, division 'payroll' or 'timesheet'): the
+ *                   grid, through applyFilters; not while an edit, split or
+ *                   bulk window is open.
+ *
+ *   coding.html     'timesheet' (G4, division 'payroll'): the crew's days,
+ *                   through load(); not while a day is open on the sheet.
+ *
+ * And the two pages' saves of an entry: the Timesheet's form, Payroll's Edit
+ * and its drive apply send the entry's updated_at as they read it
+ * (expectUpdatedAt), and say so when the server answers 409 'changed'; a card
+ * that changes the entry open in the form or the Edit window is said there.
+ * The Coding sheet's Save sends the day's updated_at too, and a day a card
+ * changed while it was open on the sheet is not saved over until reopened.
  *
  * Each page lists what it reads again in FCT_RECORDS_LISTENS. Another
  * division's message, or another kind, reads nothing; while a box has the
@@ -311,6 +327,381 @@ async function vacationPages(browser) {
   }
 }
 
+async function timesheetPages(browser) {
+  // G4: an entry changed from a card. Each page reads its own list again.
+  for (const [file, roles, loader] of [['timesheet.html', { timesheet: 'level1' }, 'loadEntries'],
+    ['payroll.html', { payroll: 'level3', timesheet: 'level1' }, 'applyFilters']]) {
+    console.log(`\n[${file}: timesheet entries]`);
+    const u = Object.assign({}, ADMIN, { role: 'level1', divisionRoles: roles, allowedDivisions: Object.keys(roles) });
+    const { page, ctx, errors } = await openPage(browser, file, u);
+    const listens = await page.evaluate(() => window.FCT_RECORDS_LISTENS || null);
+    ok('FCT_RECORDS_LISTENS includes "timesheet" (and still "vacation")', Array.isArray(listens) && listens.includes('timesheet') && listens.includes('vacation'), listens);
+    await count(page, [loader]);
+    const n = async () => ((await calls(page, loader)) || []).length;
+    await post(page, { kind: 'timesheet', division: file === 'payroll.html' ? 'payroll' : 'timesheet', ids: ['5'] });
+    ok(`an entry's message: ${loader} reads the list again`, await until(async () => (await n()) === 1), await calls(page, loader));
+    await post(page, { kind: 'timesheet', division: file === 'payroll.html' ? 'timesheet' : 'payroll', ids: ['5'] });
+    ok('  the other side\'s message too (one\'s own entry changed by payroll, or payroll\'s by its owner)', await until(async () => (await n()) === 2), await calls(page, loader));
+    await reset(page);
+    await post(page, { kind: 'timesheet', division: 'paving', ids: ['5'] });
+    await post(page, { kind: 'vacation', division: 'company', ids: ['5'] });
+    await post(page, { kind: 'people', division: 'company', ids: ['5'] });
+    await sleep(600);
+    ok('  another division or kind: the list is not read', (await n()) === 0, await calls(page, loader));
+    await probe(page);
+    await post(page, { kind: 'timesheet', division: 'payroll', ids: ['5'] });
+    await sleep(600);
+    ok('  with the focus in a box, nothing is read', (await n()) === 0, await calls(page, loader));
+    await unprobe(page);
+    ok('  and once it leaves, the list is read', await until(async () => (await n()) === 1), await calls(page, loader));
+    await reset(page);
+    if (file === 'timesheet.html') {
+      await page.evaluate('formWriting = true');
+      await post(page, { kind: 'timesheet', division: 'timesheet', ids: ['5'] });
+      await sleep(800);
+      ok('  while the form is saving, nothing is read', (await n()) === 0, await calls(page, loader));
+      await page.evaluate('formWriting = false');
+      ok('  and once it has saved, the list is read', await until(async () => (await n()) === 1, 4000), await calls(page, loader));
+    } else {
+      await page.evaluate(() => document.getElementById('editBackdrop').classList.add('open'));
+      await post(page, { kind: 'timesheet', division: 'payroll', ids: ['5'] });
+      await sleep(800);
+      ok('  while an edit window is open, nothing is read', (await n()) === 0, await calls(page, loader));
+      await page.evaluate(() => document.getElementById('editBackdrop').classList.remove('open'));
+      ok('  and once it closes, the grid is read', await until(async () => (await n()) === 1, 4000), await calls(page, loader));
+    }
+    ok('no page errors', !errors.length, errors);
+    await ctx.close();
+  }
+}
+
+// ── A form open while a card changes its entry ──────────────────────────────
+// The pages send the entry's updated_at as expectUpdatedAt on every save, so
+// the server refuses (409 'changed') a copy read before a change made
+// somewhere else instead of writing it back over the change; and when a card
+// changes the entry open in the form or the Edit window, the page says so.
+const READ_AT = '2026-12-15T14:00:00.123Z';
+async function openWith(browser, file, user, routes) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const errors = [];
+  const puts = [];
+  const dialogs = [];
+  page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  page.on('dialog', d => { dialogs.push(d.message()); (d.type() === 'confirm' ? d.accept() : d.dismiss()).catch(() => {}); });
+  await page.addInitScript(({ user }) => {
+    localStorage.setItem('fct_token', 'x.y.z');
+    localStorage.setItem('fct_user', JSON.stringify(user));
+    localStorage.setItem('fct_division', Object.keys(user.divisionRoles)[0]);
+  }, { user });
+  await page.route('**/api/**', async route => {
+    const req = route.request();
+    const u = new URL(req.url());
+    const q = Object.fromEntries(u.searchParams);
+    if (req.method() === 'PUT' && u.pathname === '/api/timesheet-entries') {
+      const body = JSON.parse(req.postData() || '{}');
+      puts.push({ id: q.id, body });
+      const saved = routes(u.pathname, q, 'PUT', body);
+      if (saved !== undefined) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(saved) });
+      return route.fulfill({ status: 409, contentType: 'application/json',
+        body: JSON.stringify({ error: 'changed', message: 'This entry changed since it was read. Nothing was saved.', entry: Object.assign({ id: q.id }, body) }) });
+    }
+    const own = routes(u.pathname, q, req.method());
+    const out = own !== undefined ? own : answer(u.pathname, q, req.method(), user);
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(out) });
+  });
+  await page.goto((await BASE) + '/' + file);
+  await page.waitForLoadState('domcontentloaded');
+  await sleep(1500);
+  return { page, ctx, errors, puts, dialogs };
+}
+const SUPS = { supervisors: [{ id: 7, name: 'lee.c' }] };
+
+async function staleSaves(browser) {
+  console.log('\n[timesheet.html: a draft open in the form]');
+  const draft = { id: '41', user_id: 1, username: 'alex.r', entry_type: 'time_off', status: 'draft', work_date: '2026-12-15',
+    time_off_type: 'sick', time_off_hours: 8, supervisor_id: 7, supervisor_name: 'lee.c', notes: '', updated_at: READ_AT };
+  const u = Object.assign({}, ADMIN, { role: 'level1', divisionRoles: { timesheet: 'level1' }, allowedDivisions: ['timesheet'] });
+  const t = await openWith(browser, 'timesheet.html', u, (p, q, m) => {
+    if (m === 'PUT') return undefined;
+    if (p === '/api/timesheet-entries') return { ok: true, entries: q.status === 'draft' ? [draft] : [] };
+    if (p === '/api/timesheet-supervisors') return SUPS;
+    return undefined;
+  });
+  await t.page.evaluate(() => editEntry('41'));
+  await sleep(300);
+  await t.page.evaluate(() => { document.getElementById('formMsg').textContent = ''; });
+  await post(t.page, { kind: 'timesheet', division: 'timesheet', ids: ['99'] });
+  await sleep(400);
+  ok('another entry\'s message: the form says nothing', !(await t.page.evaluate(() => document.getElementById('formMsg').textContent)));
+  await post(t.page, { kind: 'timesheet', division: 'timesheet', ids: ['41'] });
+  ok('a card changed the draft open in the form: the form says so', await until(() => t.page.evaluate(() =>
+    /changed from Mathis since you opened it/.test(document.getElementById('formMsg').textContent))), await t.page.evaluate(() => document.getElementById('formMsg').textContent));
+  await t.page.evaluate(() => saveDraft());
+  const put = t.puts[0];
+  ok('Save Draft sends the draft\'s updated_at as it was read (expectUpdatedAt)', put && put.id === '41' && put.body.expectUpdatedAt === READ_AT, t.puts);
+  const fm = await t.page.evaluate(() => document.getElementById('formMsg').textContent);
+  ok('  answered 409 "changed": the form says the draft changed elsewhere and nothing more was saved', /changed somewhere else/.test(fm) && /Nothing more was saved/.test(fm)
+    && !/Saved/.test(fm.replace('Nothing more was saved', '')), fm);
+  ok('no page errors', !t.errors.length, t.errors);
+  await t.ctx.close();
+
+  console.log('\n[timesheet.html: a split day saved, the break moving between its jobs]');
+  // Saving job 1 with the break takes it off job 2 (the handler's
+  // releaseSiblingLunch): the answer names job 2's row as released, with its
+  // updated_at before and after. The form's next PUT, job 2's, carries the new
+  // one, so the form's own save is never refused by its own first write; a
+  // row someone else changed first (its "before" is not what the form read)
+  // keeps the time the form read, and is refused.
+  const AT = { a1: '2026-12-15T14:00:00.100Z', a2: '2026-12-15T15:00:00.100Z', b1: '2026-12-15T14:00:00.200Z', b2: '2026-12-15T15:00:00.200Z' };
+  const s2 = await openWith(browser, 'timesheet.html', u, (pth, q, m) => {
+    if (m === 'PUT' && q.id === '61') return { ok: true, entry: { id: '61', updated_at: AT.a2 }, released: [{ id: '62', was: s2was, updated_at: AT.b2 }] };
+    if (m === 'PUT' && q.id === '62') return { ok: true, entry: { id: '62', updated_at: '2026-12-15T15:00:01.000Z' } };
+    if (pth === '/api/timesheet-entries') return { ok: true, entries: [] };
+    return undefined;
+  });
+  let s2was = AT.b1;
+  const twice = () => s2.page.evaluate(async ({ AT }) => {
+    editingIds = { 0: '61', 1: '62' };
+    editingAt = { 61: AT.a1, 62: AT.b1 };
+    await writeEntry({ entry_type: 'daily', lunch_break: true }, 0);
+    await writeEntry({ entry_type: 'daily', lunch_break: false }, 1);
+  }, { AT });
+  await twice();
+  ok('job 2\'s PUT carries the time job 1\'s write left it at', s2.puts.length === 2 && s2.puts[0].body.expectUpdatedAt === AT.a1
+    && s2.puts[1].id === '62' && s2.puts[1].body.expectUpdatedAt === AT.b2, s2.puts);
+  s2.puts.length = 0;
+  s2was = '2026-12-15T14:30:00.000Z';
+  await twice();
+  ok('  job 2 changed elsewhere before that: its PUT keeps the time the form read (and is refused)', s2.puts.length === 2
+    && s2.puts[1].body.expectUpdatedAt === AT.b1, s2.puts);
+  ok('no page errors', !s2.errors.length, s2.errors);
+  await s2.ctx.close();
+
+  console.log('\n[payroll.html: an entry open in Edit, and a drive applied]');
+  const filedOff = { id: '52', user_id: 3, username: 'casey.r', entry_type: 'time_off', status: 'submitted', work_date: '2026-12-14',
+    time_off_type: 'sick', time_off_hours: 8, supervisor_id: 7, supervisor_name: 'lee.c', notes: '', updated_at: READ_AT };
+  const coded = { id: '53', user_id: 3, username: 'casey.r', entry_type: 'daily', status: 'submitted', work_date: '2026-12-11', division: 'paving',
+    job_id: 'oak', job_label: 'Oak Street Resurface', start_time: '07:00', end_time: '15:30', lunch_break: true, operated_equipment: false,
+    computed_hours: 8, travel_hours: 0, travel_to_site_hours: 0, travel_to_shop_hours: 0, supervisor_id: 7, supervisor_name: 'lee.c', notes: '',
+    coded_source: 'precode', proposed_split: [{ cost_code: '02-100', sub_code: 'A', labor_hours: 9 }], proposed_travel_hours: 1, coded_for_hours: 9,
+    coded_by_name: 'lee.c', updated_at: READ_AT };
+  const pu = Object.assign({}, ADMIN, { role: 'level1', divisionRoles: { payroll: 'level3', timesheet: 'level1' }, allowedDivisions: ['payroll', 'timesheet'] });
+  const p = await openWith(browser, 'payroll.html', pu, pth => (pth === '/api/timesheet-supervisors' ? SUPS : undefined));
+  await p.page.evaluate(`allEntries = ${JSON.stringify([filedOff, coded])}; filtered = allEntries.slice();`);
+  await p.page.evaluate(() => openEdit('52'));
+  await sleep(400);
+  await p.page.evaluate(() => { document.getElementById('editMsg').textContent = ''; });
+  await post(p.page, { kind: 'timesheet', division: 'payroll', ids: ['99'] });
+  await sleep(400);
+  ok('another entry\'s message: the Edit window says nothing', !(await p.page.evaluate(() => document.getElementById('editMsg').textContent)));
+  await post(p.page, { kind: 'timesheet', division: 'payroll', ids: ['52'] });
+  ok('a card changed the entry open in Edit: the window says so', await until(() => p.page.evaluate(() =>
+    /changed from Mathis since this window opened/.test(document.getElementById('editMsg').textContent))), await p.page.evaluate(() => document.getElementById('editMsg').textContent));
+  await p.page.evaluate(() => saveEdit());
+  const ep = p.puts.find(x => x.id === '52');
+  ok('Edit\'s Save sends the entry\'s updated_at as it was read', ep && ep.body.expectUpdatedAt === READ_AT, p.puts);
+  const em = await p.page.evaluate(() => document.getElementById('editMsg').textContent);
+  ok('  answered 409 "changed": the window says so, nothing saved, and stays open', /changed somewhere else/.test(em) && /Nothing was saved/.test(em)
+    && await p.page.evaluate(() => document.getElementById('editBackdrop').classList.contains('open')), em);
+  await p.page.evaluate(() => closeEdit());
+  await sleep(300);
+  // (The 409 read the grid again; the stand-in API's grid is empty.)
+  await p.page.evaluate(`allEntries = ${JSON.stringify([filedOff, coded])}; filtered = allEntries.slice();`);
+  await p.page.evaluate(() => applyProposedTravel('53'));
+  const tp = p.puts.find(x => x.id === '53');
+  ok('applying a coder\'s drive (a PUT built from the grid\'s copy) sends that copy\'s updated_at', tp && tp.body.expectUpdatedAt === READ_AT
+    && Number(tp.body.travel_to_site_hours) === 1, p.puts);
+  ok('  answered 409 "changed": it says so, nothing applied', p.dialogs.some(m => /changed somewhere else/.test(m) && /Nothing was applied/.test(m)), p.dialogs);
+  ok('no page errors', !p.errors.length, p.errors);
+  await p.ctx.close();
+}
+
+// coding.html (G4): the coder's list of his crew's days, read again on a
+// 'timesheet' ('payroll') message when no day is open on the sheet and no box
+// has the focus; a day open on the sheet that a card changed says so and its
+// Save is refused until it is opened again; and the sheet's Save sends the
+// day's updated_at as it read it (expectUpdatedAt), so a day changed since is
+// answered 409 and keeps that change.
+async function codingSheet(browser) {
+  console.log('\n[coding.html: the crew\'s days, and a day open on the sheet]');
+  const day = { id: '71', user_id: 3, username: 'casey.r', entry_type: 'daily', status: 'submitted', work_date: '2026-12-15', division: 'paving',
+    job_id: 'oak', job_label: 'Oak Street Resurface', start_time: '07:00', end_time: '15:30', lunch_break: true, operated_equipment: false,
+    computed_hours: 8, travel_hours: 0, travel_to_site_hours: 0, travel_to_shop_hours: 0, supervisor_id: 7, supervisor_name: 'lee.c', notes: '',
+    coded_source: 'precode', proposed_split: [{ cost_code: '02-100', sub_code: 'A', labor_hours: 8 }], coded_for_hours: 8, coded_by_name: 'lee.c',
+    names_me: true, updated_at: READ_AT };
+  const u = Object.assign({}, ADMIN, { username: 'lee.c', name: 'lee.c', role: 'level1', divisionRoles: { payroll: 'level2' }, allowedDivisions: ['payroll'] });
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const errors = [];
+  const posts = [];
+  page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  page.on('dialog', d => d.dismiss().catch(() => {}));
+  await page.addInitScript(({ user }) => {
+    localStorage.setItem('fct_token', 'x.y.z');
+    localStorage.setItem('fct_user', JSON.stringify(user));
+  }, { user: u });
+  await page.route('**/api/**', async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const q = Object.fromEntries(url.searchParams);
+    const json = (status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (req.method() === 'POST' && url.pathname === '/api/timesheet-entries' && q.action === 'precode') {
+      posts.push({ id: q.id, body: JSON.parse(req.postData() || '{}') });
+      return json(409, { error: 'This day changed since you opened it. Your codes were not saved: close it and open it again.' });
+    }
+    if (url.pathname === '/api/timesheet-entries' && q.action === 'send_targets') return json(200, { targets: [{ id: 9, name: 'pat.a' }] });
+    if (url.pathname === '/api/timesheet-entries') return json(200, { entries: q.scope === 'crew' ? [day] : [] });
+    if (url.pathname === '/api/timesheet-job-costcodes') return json(200, { cost_codes: [{ cost_code: '02-100', sub_codes: ['A'] }] });
+    if (url.pathname === '/api/equipment') return json(200, { equipment: [] });
+    if (url.pathname === '/api/timesheet-supervisors') return json(200, SUPS);
+    return json(200, {});
+  });
+  await page.goto((await BASE) + '/coding.html');
+  await page.waitForLoadState('domcontentloaded');
+  await sleep(1500);
+  await count(page, ['load']);
+  const n = async () => (await calls(page, 'load') || []).length;
+  await post(page, { kind: 'timesheet', division: 'payroll', ids: ['71'] });
+  ok('a payroll timesheet message: the list is read again (load)', await until(async () => (await n()) === 1), await calls(page, 'load'));
+  await sleep(300);
+  await reset(page);
+  await post(page, { kind: 'timesheet', division: 'timesheet', ids: ['71'] });
+  await post(page, { kind: 'fuel', division: 'payroll', ids: ['71'] });
+  await sleep(600);
+  ok('  the Timesheet\'s own message, or another kind: nothing is read', (await n()) === 0, await calls(page, 'load'));
+  await probe(page);
+  await post(page, { kind: 'timesheet', division: 'payroll', ids: ['71'] });
+  await sleep(600);
+  ok('  with the focus in a box, nothing is read', (await n()) === 0, await calls(page, 'load'));
+  await unprobe(page);
+  ok('  and once it leaves, the list is read', await until(async () => (await n()) === 1), await calls(page, 'load'));
+  await sleep(300);
+
+  await page.evaluate(() => openSheet('71'));
+  await until(() => page.evaluate(() => Boolean(sheet && sheet.codesState !== 'loading')));
+  await reset(page);
+  await post(page, { kind: 'timesheet', division: 'payroll', ids: ['99'] });
+  await sleep(600);
+  const msgOf = () => page.evaluate(() => (document.getElementById('sheetMsg') || {}).textContent || '');
+  ok('a day open on the sheet: another day\'s message says nothing there, and nothing is read under it', !(await msgOf()) && (await n()) === 0,
+    [await msgOf(), await calls(page, 'load')]);
+  await post(page, { kind: 'timesheet', division: 'payroll', ids: ['71'] });
+  ok('a card changed the day open on the sheet: the sheet says so', await until(async () => /changed from Mathis since you opened it/.test(await msgOf())), await msgOf());
+  ok('  its Save is off', await page.evaluate(() => document.getElementById('saveBtn').disabled));
+  await page.evaluate(() => saveCoding());
+  await sleep(400);
+  ok('  and Save, called anyway, sends nothing and keeps saying why', posts.length === 0 && /changed from Mathis/.test(await msgOf()), [posts, await msgOf()]);
+  ok('  the list is not read while the sheet is open', (await n()) === 0, await calls(page, 'load'));
+  await page.evaluate(() => closeSheet());
+  ok('  closed: the list is read', await until(async () => (await n()) === 1, 4000), await calls(page, 'load'));
+  await sleep(300);
+
+  await page.evaluate(() => openSheet('71'));
+  await until(() => page.evaluate(() => Boolean(sheet && sheet.codesState !== 'loading')));
+  ok('opened again: not marked changed, Save on', !(await page.evaluate(() => sheet.stale)) && !(await page.evaluate(() => document.getElementById('saveBtn').disabled)),
+    [await page.evaluate(() => sheet.stale), await msgOf()]);
+  await page.evaluate(() => saveCoding());
+  await until(() => posts.length === 1);
+  ok('  Save sends the day\'s updated_at as the sheet read it (expectUpdatedAt)', posts.length === 1 && posts[0].id === '71' && posts[0].body.expectUpdatedAt === READ_AT
+    && Array.isArray(posts[0].body.split) && posts[0].body.split.length === 1, posts);
+  ok('  answered 409: the sheet says so and stays open', await until(async () => /changed since you opened it/.test(await msgOf()))
+    && await page.evaluate(() => Boolean(sheet)), await msgOf());
+  ok('no page errors', !errors.length, errors);
+  await ctx.close();
+}
+
+// A day changed where this browser heard nothing of it (a card confirmed on
+// another device, another coder, payroll): the sheet's Save is answered 409,
+// and closed and opened again the sheet is the day as it is now, its Save
+// sending that copy's updated_at, never the refused one again. The same when
+// a card's change is heard here and the day is closed and opened again at
+// once. The stand-in server compares expectUpdatedAt as the handler does.
+async function codingSheetReopened(browser) {
+  console.log('\n[coding.html: a day changed since the sheet opened, opened again]');
+  const AT2 = '2026-12-16T11:00:00.222Z';
+  const AT3 = '2026-12-16T12:00:00.333Z';
+  let cur = { id: '71', user_id: 3, username: 'casey.r', entry_type: 'daily', status: 'submitted', work_date: '2026-12-15', division: 'paving',
+    job_id: 'oak', job_label: 'Oak Street Resurface', start_time: '07:00', end_time: '15:30', lunch_break: true, operated_equipment: false,
+    computed_hours: 8, travel_hours: 0, travel_to_site_hours: 0, travel_to_shop_hours: 0, supervisor_id: 7, supervisor_name: 'lee.c', notes: '',
+    coded_source: 'precode', proposed_split: [{ cost_code: '02-100', sub_code: 'A', labor_hours: 8 }], coded_for_hours: 8, coded_by_name: 'lee.c',
+    names_me: true, updated_at: READ_AT };
+  const changeTo = (at, code, sub) => { cur = Object.assign({}, cur, { updated_at: at, proposed_split: [{ cost_code: code, sub_code: sub, labor_hours: 8 }] }); };
+  const u = Object.assign({}, ADMIN, { username: 'lee.c', name: 'lee.c', role: 'level1', divisionRoles: { payroll: 'level2' }, allowedDivisions: ['payroll'] });
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const errors = [];
+  const posts = [];
+  page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  page.on('dialog', d => d.dismiss().catch(() => {}));
+  await page.addInitScript(({ user }) => {
+    localStorage.setItem('fct_token', 'x.y.z');
+    localStorage.setItem('fct_user', JSON.stringify(user));
+  }, { user: u });
+  let n = 0;
+  await page.route('**/api/**', async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const q = Object.fromEntries(url.searchParams);
+    const json = (status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (req.method() === 'POST' && url.pathname === '/api/timesheet-entries' && q.action === 'precode') {
+      const body = JSON.parse(req.postData() || '{}');
+      posts.push({ id: q.id, body });
+      if (body.expectUpdatedAt && Date.parse(body.expectUpdatedAt) !== Date.parse(cur.updated_at)) {
+        return json(409, { error: 'This day changed since you opened it. Your codes were not saved: close it and open it again.' });
+      }
+      cur = Object.assign({}, cur, { proposed_split: body.split, updated_at: `2026-12-17T08:00:00.${String(++n).padStart(3, '0')}Z` });
+      return json(200, { ok: true, entry: cur });
+    }
+    if (url.pathname === '/api/timesheet-entries' && q.action === 'send_targets') return json(200, { targets: [{ id: 9, name: 'pat.a' }] });
+    if (url.pathname === '/api/timesheet-entries') return json(200, { entries: q.scope === 'crew' ? [cur] : [] });
+    if (url.pathname === '/api/timesheet-job-costcodes') return json(200, { cost_codes: ['02-100', '03-200', '04-300'].map(c => ({ cost_code: c, sub_codes: ['A', 'B', 'C'] })) });
+    if (url.pathname === '/api/equipment') return json(200, { equipment: [] });
+    if (url.pathname === '/api/timesheet-supervisors') return json(200, SUPS);
+    return json(200, {});
+  });
+  await page.goto((await BASE) + '/coding.html');
+  await page.waitForLoadState('domcontentloaded');
+  await sleep(1500);
+  const ready = () => until(() => page.evaluate(() => Boolean(sheet && sheet.codesState !== 'loading')), 4000);
+  const seen = () => page.evaluate(() => ({ at: sheet && sheet.entry.updated_at, rows: sheet ? sheet.rows.map(r => `${r.cost_code}/${r.sub_code}`) : null,
+    saveOff: Boolean((document.getElementById('saveBtn') || {}).disabled), stale: Boolean(sheet && sheet.stale) }));
+  const msgOf = () => page.evaluate(() => (document.getElementById('sheetMsg') || {}).textContent || '');
+
+  await page.evaluate(() => openSheet('71'));
+  await ready();
+  changeTo(AT2, '03-200', 'B');
+  await page.evaluate(() => saveCoding());
+  await until(() => posts.length === 1);
+  ok('changed on another device: Save is answered 409, and the sheet says so', posts.length === 1 && posts[0].body.expectUpdatedAt === READ_AT
+    && await until(async () => /changed since you opened it/.test(await msgOf())), [posts, await msgOf()]);
+  await page.evaluate(() => { closeSheet(); openSheet('71'); });
+  await ready();
+  const s1 = await seen();
+  ok('  closed and opened again at once: the day as it is now (its time and its codes)', s1.at === AT2 && JSON.stringify(s1.rows) === '["03-200/B"]' && !s1.saveOff, s1);
+  await page.evaluate(() => saveCoding());
+  await until(() => posts.length === 2);
+  ok('  its Save sends that copy\'s time, and lands', posts.length === 2 && posts[1].body.expectUpdatedAt === AT2
+    && await until(() => page.evaluate(() => !sheet)), posts[1] && posts[1].body);
+
+  await page.evaluate(() => openSheet('71'));
+  await ready();
+  changeTo(AT3, '04-300', 'C');
+  await post(page, { kind: 'timesheet', division: 'payroll', ids: ['71'] });
+  ok('a card\'s change heard while the day is open: the sheet says so', await until(async () => /changed from Mathis since you opened it/.test(await msgOf())), await msgOf());
+  await page.evaluate(() => { closeSheet(); openSheet('71'); });
+  await ready();
+  const s2 = await seen();
+  ok('  closed and opened again at once: the day as it is now, not marked changed, Save on', s2.at === AT3 && JSON.stringify(s2.rows) === '["04-300/C"]'
+    && !s2.saveOff && !s2.stale && !(await msgOf()), [s2, await msgOf()]);
+  await page.evaluate(() => saveCoding());
+  await until(() => posts.length === 3);
+  ok('  its Save sends that copy\'s time, and lands', posts.length === 3 && posts[2].body.expectUpdatedAt === AT3
+    && await until(() => page.evaluate(() => !sheet)), posts[2] && posts[2].body);
+  ok('no page errors', !errors.length, errors);
+  await ctx.close();
+}
+
 (async () => {
   const browser = await chromium.launch({ executablePath: CHROME });
   try {
@@ -318,6 +709,10 @@ async function vacationPages(browser) {
     await safety(browser);
     await scheduler(browser);
     await vacationPages(browser);
+    await timesheetPages(browser);
+    await staleSaves(browser);
+    await codingSheet(browser);
+    await codingSheetReopened(browser);
   } catch (err) {
     failed++;
     console.log('  ✗ threw: ' + (err && err.stack || err));

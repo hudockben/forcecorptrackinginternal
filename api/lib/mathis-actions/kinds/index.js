@@ -8,7 +8,10 @@
  * the Team Directory and the Scheduler's crew list, vacation hours (people),
  * Custom Reporting's reports, schedules and contacts, the Auto Reports and the
  * report branding (reports), the Safety Center's documents (safety) and the
- * Scheduler board's rows (scheduler). Each later group adds its own.
+ * Scheduler board's rows (scheduler). G4 one's own timesheet entries
+ * (timesheet) and payroll's paths on everyone's: an entry's edit, the lunch
+ * break, the rate refresh, and the coding (payroll). Each later group adds
+ * its own.
  *
  * Each module gives:
  *   TOOLS     the propose tools: { name, kind, family, verb, danger, ledger,
@@ -41,7 +44,8 @@
 
 const MODULES = [require('./procurement'), require('./supplier-contacts'),
   require('./documents'), require('./deadlines'), require('./equipment'),
-  require('./people'), require('./reports'), require('./safety'), require('./scheduler')];
+  require('./people'), require('./reports'), require('./safety'), require('./scheduler'),
+  require('./timesheet'), require('./payroll')];
 
 const KINDS = {};
 const TOOLS = [];

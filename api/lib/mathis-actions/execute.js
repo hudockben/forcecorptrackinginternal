@@ -1155,9 +1155,10 @@ function mayReadLog(authz, division) {
 }
 
 // The divisions a change card can be filed under: the PO lists, 'company'
-// for the company-wide row kinds, and the Safety Center's and the
-// Scheduler's own (PR 3, G3), read by their admins as any division's.
-const LOG_DIVISIONS = policy.PO_STORABLE.concat(['company', 'safety', 'scheduler']);
+// for the company-wide row kinds, the Safety Center's and the Scheduler's
+// own (PR 3, G3), and the Timesheet's and Payroll's (G4), read by their
+// admins as any division's.
+const LOG_DIVISIONS = policy.PO_STORABLE.concat(['company', 'safety', 'scheduler', 'timesheet', 'payroll']);
 
 async function divisionLog({ sql, authz }, { division }) {
   const d = String(division || '').trim().toLowerCase();

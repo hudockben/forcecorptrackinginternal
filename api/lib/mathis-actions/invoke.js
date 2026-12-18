@@ -59,6 +59,12 @@ const HANDLERS = {
   'safety-documents':        () => require('../../safety-documents'),
   'data/[key]':              () => require('../../data/[key]'),
   'scheduler/board':         () => require('../../scheduler/board'),
+  // Own timesheet entries and payroll's paths on them (PR 3, G4): the
+  // Timesheet's entries handler (create, PUT, submit, delete, lunch, coding
+  // and the rate refresh), and the form's own reads of jobs and supervisors.
+  'timesheet-entries':       () => require('../../timesheet-entries'),
+  'timesheet-jobs':          () => require('../../timesheet-jobs'),
+  'timesheet-supervisors':   () => require('../../timesheet-supervisors'),
 };
 
 function fakeRes() {

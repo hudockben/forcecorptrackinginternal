@@ -257,7 +257,7 @@
     const SEND_TO_KEY = 'fct_code_send_to';
     let state = { date: todayStr(), entries: [], loading: true, error: null, ownFiled: null, onSupList: null,
                   sendTo: rememberedSendTo(), sending: false };
-    let sheet = null;   // { entry, rows, codes, saving }
+    let sheet = null;   // { entry, rows, codes, saving, stale }
 
     const DIV_LABEL = { turf:'Turf', paving:'Paving', kiewit:'Pinetree', mansio:'Mansio' };
 
@@ -355,7 +355,18 @@
     }
 
     /* ═══════ Load ═══════ */
-    async function load() {
+    // The read in flight, if any: a day opened while the list is being read
+    // again waits for it (openSheet), so the sheet starts from the day as it
+    // is now.
+    let listRead = null;
+    function load() {
+      const p = readList();
+      listRead = p;
+      const done = () => { if (listRead === p) listRead = null; };
+      p.then(done, done);
+      return p;
+    }
+    async function readList() {
       state.loading = true; state.error = null; render();
       try {
         const qs = new URLSearchParams({
@@ -418,6 +429,61 @@
       state.loading = false;
       render();
     }
+
+    /* ═══════ A day changed from Mathis ═══════
+     *
+     * A change confirmed from a Mathis card (a day's codes, its send, or
+     * payroll's change to it), in this tab or another of this browser:
+     * the Mathis widget posts { kind: 'timesheet', division: 'payroll', ids }
+     * on the 'fct-records' channel. The list is read again through load(),
+     * when this tab is showing, no day is open on the sheet and no box has
+     * the focus.
+     *
+     * A day open on the sheet that the card changed is not read again under
+     * the coder's hand (it may hold his typing), but it says so, and its Save
+     * is refused until he opens it again: sent as it is, it would put these
+     * codes over the card's. A Save the server refused as changed since
+     * (409: a card on another device, another coder, payroll) owes the list
+     * a read the same way. The read held back while the sheet was open goes
+     * as it closes, and a day opened before that read is in waits for it. */
+    const SHEET_STALE = 'This day was changed from Mathis since you opened it. Close it and open it again before you save: your codes here would replace that change.';
+    let recordsOwed = false;
+    function recordsGo() {
+      if (!recordsOwed) return;
+      if (document.visibilityState === 'hidden') {
+        document.addEventListener('visibilitychange', recordsGo, { once: true });
+        return;
+      }
+      if (sheet) { setTimeout(recordsGo, 1500); return; }
+      const a = document.activeElement;
+      if (a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) {
+        document.addEventListener('focusout', () => setTimeout(recordsGo, 0), { once: true });
+        return;
+      }
+      recordsOwed = false;
+      load();
+    }
+    function sheetChanged(ids) {
+      if (!sheet || !Array.isArray(ids) || !ids.some(id => String(id) === String(sheet.entry.id))) return;
+      sheet.stale = true;
+      sheet.err = SHEET_STALE;
+      const el = document.getElementById('sheetMsg');
+      if (el) { el.className = 'msg err show'; el.textContent = SHEET_STALE; }
+      const btn = document.getElementById('saveBtn');
+      if (btn) btn.disabled = true;
+    }
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        new BroadcastChannel('fct-records').addEventListener('message', ev => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object' || d.kind !== 'timesheet' || d.division !== 'payroll') return;
+          sheetChanged(d.ids);
+          const waiting = recordsOwed;
+          recordsOwed = true;
+          if (!waiting) recordsGo();
+        });
+      }
+    } catch (_) { /* no channel in this browser: the list is read again on the next load */ }
 
     /* ═══════ Render ═══════ */
     function render() {
@@ -1012,6 +1078,11 @@
     }
 
     async function openSheet(id) {
+      // A change this page heard of and has not read yet (a Mathis card, a
+      // Save refused as changed since): the list is read first, so the sheet
+      // opens on the day as it is now and its Save sends that copy's time.
+      if (recordsOwed) { recordsOwed = false; await load(); }
+      else if (listRead) await listRead;
       const e = state.entries.find(x => String(x.id) === String(id));
       if (!e) return;
       if (isSent(e)) {
@@ -1193,6 +1264,8 @@
     function closeSheet() {
       sheet = null;
       document.getElementById('backdrop').classList.remove('open');
+      // A read the open sheet held back goes now, not on its timer's next tick.
+      if (recordsOwed) recordsGo();
     }
 
     function subsFor(cc) {
@@ -1521,7 +1594,7 @@
       el.innerHTML = `${esc(n2(got))} / ${esc(n2(need))} h`
         + `<span class="sub">${esc(n2(work))} h work${ok ? '' : ` · ${esc(n2(left))} left`}`
         + `${travel > 0 ? ` · ${esc(n2(travel))} h travel` : ''}</span>`;
-      document.getElementById('saveBtn').disabled = !ok || sheet.saving;
+      document.getElementById('saveBtn').disabled = !ok || sheet.saving || sheet.stale === true;
     }
 
     function setField(i, field, value) {
@@ -1626,6 +1699,9 @@
       const fail = m => {
         sheet.err = m; msg.textContent = m; msg.classList.add('show');
       };
+      // Changed from Mathis since it was opened (sheetChanged below): these
+      // codes would replace that change, so they are not sent at all.
+      if (sheet.stale) { fail(SHEET_STALE); return; }
 
       // An UNTOUCHED travel row is not an error, it is the answer "there was no
       // drive". A sheet only opens with one where travel was filed; one added
@@ -1703,6 +1779,7 @@
       // at all.
       const mySheet = sheet;
       const myId    = String(sheet.entry.id);
+      const myAt    = sheet.entry.updated_at || null;
       const who     = sheet.entry.username;
       const filedT  = filedTravel(sheet.entry);
       // The drive as the rows actually being SENT state it — an empty travel
@@ -1736,10 +1813,18 @@
           // The drive this breakdown is balanced against. The server stores it
           // beside the codes and changes nothing about the entry — his filed
           // hours stand until a supervisor applies the figure.
-          body: JSON.stringify({ split, travel_hours: askedT }),
+          //
+          // expectUpdatedAt: the day as this sheet read it. A day changed
+          // since (coded again from a Mathis card, or its hours edited by
+          // payroll) is answered 409 and keeps that change.
+          body: JSON.stringify({ split, travel_hours: askedT, expectUpdatedAt: myAt }),
         });
         const j = await r.json();
-        if (!r.ok) throw new Error((j && j.error) || `Could not save (${r.status})`);
+        if (!r.ok) {
+          const e = new Error((j && j.error) || `Could not save (${r.status})`);
+          e.status = r.status;
+          throw e;
+        }
         // The save landed, so the list is updated whether or not this sheet is
         // still the one on screen.
         if (j.entry) {
@@ -1756,6 +1841,14 @@
           : `${who}'s day is coded. Send it on when the crew is done.`);
       } catch (err) {
         mySheet.saving = false;
+        // Refused as changed since (or sent, or approved, meanwhile): the list
+        // is read again, as soon as no sheet is open, so the day opens again
+        // as it is now (recordsGo, openSheet).
+        if (err.status === 409) {
+          const waiting = recordsOwed;
+          recordsOwed = true;
+          if (!waiting) recordsGo();
+        }
         // Only touch the form if it is still this one, and re-resolve the
         // message node rather than reusing the reference taken before the
         // await — any interaction during the save re-renders the body and
@@ -1763,7 +1856,7 @@
         if (sheet === mySheet) {
           sheet.err = err.message;
           const btn = document.getElementById('saveBtn');
-          if (btn) btn.disabled = false;
+          if (btn) btn.disabled = sheet.stale === true;
           const el = document.getElementById('sheetMsg');
           if (el) { el.textContent = err.message; el.classList.add('show'); }
         } else {

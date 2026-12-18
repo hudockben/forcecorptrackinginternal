@@ -29,7 +29,11 @@
  *     branding, Safety Center documents, the Scheduler board's rows): which
  *     messages open them, who may at every level (never looser than the
  *     handler or the page), what each tool can never carry, and which pages
- *     read each kind again.
+ *     read each kind again;
+ *   - G4 (one's own timesheet entries; payroll's edit, lunch break, rate
+ *     refresh and coding): the same, with the policy checked against the
+ *     handler's own grants (canSubmit, payrollAccess), and no rate or labor
+ *     dollar on any tool or on a coder's card.
  *
  * Run: node scripts/test-mathis-actions.js
  */
@@ -344,8 +348,11 @@ const G3_KINDS = ['employees.patch.person', 'employees.patch.scheduler', 'vacati
 // Not from chat until the owner decides on email (F5): a saved report
 // contact is someone the reports are emailed to.
 const NOT_FROM_CHAT = ['report-contact.create', 'report-contact.edit', 'report-contact.restore'];
-const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS);
-ok('kinds/index.js holds the G1, G2 and G3 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
+// G4: one's own timesheet entries, and payroll's paths on everyone's.
+const G4_KINDS = ['timesheet.create', 'timesheet.edit-own-draft', 'timesheet.submit', 'timesheet.delete-own-draft',
+  'payroll.edit-entry', 'payroll.lunch-holder', 'payroll.refresh-rates', 'coding.precode', 'coding.send'];
+const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS);
+ok('kinds/index.js holds the G1 to G4 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
   JSON.stringify(registry.ROW_KINDS.slice().sort()) === JSON.stringify(ROW_ALL.slice().sort()) && registry.KINDS.every(k => !rowKinds.isRowKind(k)),
@@ -353,6 +360,7 @@ ok('the registry lists them as row kinds, and its PO kinds stay purchase-order k
 ok('no G2 kind is a filing kind (docs.file and docs.trash stay PR 1F\'s)', G2_KINDS.every(k => !registry.FILE_KINDS.has(k) && !policy.FILE_KINDS.includes(k)));
 for (const k of ROW_ALL) {
   const K = rowKinds.spec(k);
+  if (!K) { ok(`${k}: the kind exists`, false); continue; }
   ok(`${k}: a policy, and a cardFields entry for every tier (${common.TIERS.join(', ')})`, typeof K.policy === 'function'
     && common.TIERS.every(t => K.cardFields[t] && Array.isArray(K.cardFields[t].rows) && Array.isArray(K.cardFields[t].sections))
     && registry.CARD_FIELDS[k] === K.cardFields, Object.keys(K.cardFields || {}));
@@ -689,7 +697,7 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
   && preview.touchedOut({ kind: 'po', divisions: ['turf'], ids: ['o1'] }).kind === 'po'
   && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
 ok('every row kind\'s records kind is one a page listens for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours',
-  'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows'].includes(K.records)),
+  'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows', 'timesheet'].includes(K.records)),
   Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
@@ -1382,6 +1390,257 @@ for (const [f, kinds] of [
 ]) ok(`${f} listens for ${kinds.join(', ')}`, listens(f, kinds));
 ok('custom-reports.js offers recordsChanged, and the job pages call it', /recordsChanged,/.test(src('custom-reports.js'))
   && ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'].every(f => /FCTCustomReports\.recordsChanged\(kind\)/.test(src(f))));
+
+// ── G4: own timesheet entries and payroll's paths ───────────────────────────
+const tsK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/timesheet.js'));
+const payK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/payroll.js'));
+const tsHandler = require(path.join(ROOT, 'api/timesheet-entries.js'));
+
+section('The row kinds (G4): which messages open them');
+for (const [m, fam] of [
+  // The phrases of the build spec's table (1.8), then the other ways people ask.
+  ['add 8 hours on Oak Street for today to my timesheet', 'timesheet'],
+  ['pre-code Alex\'s Tuesday to Oak Street 6 hours and Pine Ridge 2', 'payroll'],
+  ['submit my timesheet for today', 'timesheet'],
+  ['turn in my timesheet', 'timesheet'],
+  ['change the end time on my Tuesday entry to 4:30', 'timesheet'],
+  ['take the lunch break off my Tuesday entry', 'timesheet'],
+  ['move the lunch break to the Pine Ridge job on Tuesday', 'timesheet'],
+  ['put 8 hours on Oak Street on my timesheet', 'timesheet'],
+  ['add a sick day for Monday to my timesheet', 'timesheet'],
+  ['send alex.r\'s Tuesday to Pat for approval', 'payroll'],
+  ['refresh the rates for approved days from 12/1 to 12/12', 'payroll'],
+  ['change alex.r\'s Tuesday entry to end at 4:30', 'payroll'],
+  // A field of an entry cleared or taken off: the change tool, never the entry's delete.
+  ['remove the travel hours from my Tuesday draft', 'timesheet'],
+  ['erase the drive hours on my 12/16 timesheet', 'timesheet'],
+  ['remove the overtime hours from my timesheet', 'timesheet'],
+  ['remove the drive from my timesheet for Tuesday', 'timesheet'],
+  ['remove the equipment from my timesheet on Tuesday', 'timesheet'],
+  ['remove the excavator from my Tuesday timesheet', 'timesheet'],
+  ['delete the supervisor on my timesheet', 'timesheet'],
+  ['clear the notes on my Tuesday draft', 'timesheet'],
+  ['send it on for approval', 'payroll'],
+]) {
+  const r = g(m);
+  ok(`"${m}": opens ${fam}, with no delete`, r.offer && r.families.includes(fam) && !r.delFamilies.length, { offer: r.offer, families: r.families, delFamilies: r.delFamilies });
+  ok('  …and nothing from an older widget (no "action")', !g(m, { renders: OLD }).offer && !(g(m, { renders: OLD }).families || []).length);
+}
+for (const m of [
+  'how many hours did I work this week?',
+  'what is waiting in payroll?',
+  'Take a look at my timesheet',
+  'show me my timesheet',
+  'did I submit my timesheet?',
+  'who has not turned in their timesheet?',
+  'how do I pre-code a day?',
+  'when is lunch?',
+  'which days are coded?',
+  'what are the rates on Oak Street?',
+  // Questions, reminders and reports asked for: no change tool.
+  'Is my timesheet ready to submit?',
+  'Am I supposed to submit my timesheet by Friday?',
+  'If I submit my timesheet late what happens?',
+  'Remind me to submit my timesheet on Friday',
+  'Send me drew.p\'s hours for last week',
+  'send me casey.r\'s timesheet for this week',
+  'I\'m going to take lunch at noon',
+]) {
+  const r = g(m);
+  ok(`"${m}": no tools`, !r.offer && !(r.families || []).length && !(r.delFamilies || []).length, { offer: r.offer, families: r.families });
+}
+for (const [m, notFam] of [
+  // Other families' own phrases open neither of the G4 families.
+  ['set the company\'s hours a work day to 9', ['timesheet', 'payroll']],
+  ['set jordan.m\'s 2027 vacation hours to 80', ['timesheet', 'payroll']],
+  ['Send the Weekly Owner Update report to pat.kim@ridge.example', ['timesheet', 'payroll']],
+  ['delete my two Rebar entries from procurement', ['timesheet']],
+  ['set Jordan\'s paid time off for 2027 to 80 hours', ['timesheet']],
+]) {
+  const r = g(m);
+  ok(`"${m}": not ${notFam.join(' or ')}`, !notFam.some(f => (r.families || []).includes(f) || (r.delFamilies || []).includes(f)), { families: r.families });
+}
+for (const [m, fams, dels] of [
+  ['delete my Tuesday draft', ['timesheet'], ['timesheet']],
+  ['delete my timesheet entry for Tuesday', ['timesheet'], ['timesheet']],
+  ['remove the Tuesday entry from my timesheet', ['timesheet'], ['timesheet']],
+  ['delete my hours for Tuesday', ['timesheet'], ['timesheet']],
+  // A field of the entry, or a delete asked not to be done: no delete.
+  ['remove the lunch from my Tuesday entry', ['timesheet'], []],
+  ['do not delete my Tuesday draft', ['timesheet'], []],
+  ['add 8 hours on Oak Street for today to my timesheet', ['timesheet'], []],
+]) {
+  const r = g(m);
+  ok(`"${m}": delete tools for ${dels.join(', ') || 'no family'}`, r.offer && fams.every(f => r.families.includes(f))
+    && JSON.stringify(r.delFamilies) === JSON.stringify(dels), { families: r.families, delFamilies: r.delFamilies });
+}
+ok('the delete kind of the G4 family needs a delete word (intent.DELETE_KINDS), and none is a purchase-order question',
+  intent.DELETE_KINDS.includes('timesheet.delete-own-draft') && G4_KINDS.every(k => !intent.isPOKind(k)));
+
+section('The row kinds (G4): who may, at every level, never looser than the handler');
+const G4_LEVELS = [
+  // who, roles, extra, [own Timesheet, payroll edit, refresh, coding, a filed day's lunch]
+  ['timesheet level 1', { timesheet: 'level1' }, null, [true, false, false, false, false]],
+  ['timesheet no_access', { timesheet: 'no_access' }, null, [false, false, false, false, false]],
+  ['no timesheet, users.role admin', { turf: 'admin' }, { role: 'admin' }, [false, false, false, false, false]],
+  ['a payroll coder (level 2) with a timesheet', { payroll: 'level2', timesheet: 'level1' }, null, [true, false, false, true, false]],
+  ['a payroll approver (level 3)', { payroll: 'level3' }, null, [false, true, true, true, true]],
+  ['payroll admin', { payroll: 'admin' }, null, [false, true, true, true, true]],
+  ['payroll no_access, users.role admin', { payroll: 'no_access', timesheet: 'level1' }, { role: 'admin' }, [true, false, false, false, false]],
+  ['platform admin', null, { isPlatformAdmin: true, role: 'level1' }, [true, true, true, true, true]],
+];
+for (const [who, roles, extra, want] of G4_LEVELS) {
+  const a = authzOf(roles, extra);
+  const got = [tsK.ownPolicy(a, 'timesheet').ok, payK.editPolicy(a, 'payroll').ok, payK.refreshPolicy(a, 'payroll').ok,
+    payK.coderPolicy(a, 'payroll').ok, payK.lunchPolicy(a, 'payroll').ok];
+  cmp(`${who}: own ${want[0]}, edit ${want[1]}, refresh ${want[2]}, coding ${want[3]}, a filed day's lunch ${want[4]}`, got, want);
+  // The handler's own grants: canSubmit (hasDivisionAccess timesheet), and payrollAccess.
+  const pa = auth.payrollAccess(a);
+  ok('  never looser than the handler', (!got[0] || auth.hasDivisionAccess(a, 'timesheet')) && (!got[1] || pa.canApprove)
+    && (!got[2] || pa.canApprove) && (!got[3] || pa.canCode) && (!got[4] || pa.canApprove), { got, pa });
+}
+ok('a coder is told the edit and the refresh are an approver\'s', /approver/.test(payK.editPolicy(authzOf({ payroll: 'level2' }), 'payroll').reason)
+  && /approver/.test(payK.refreshPolicy(authzOf({ payroll: 'level2' }), 'payroll').reason));
+ok('each kind keeps to its own division: an own entry is the Timesheet\'s, payroll\'s paths Payroll\'s',
+  !tsK.ownPolicy(authzOf({ timesheet: 'level1', payroll: 'admin' }), 'payroll').ok && !payK.editPolicy(authzOf({ payroll: 'admin' }), 'timesheet').ok
+  && !payK.coderPolicy(authzOf({ payroll: 'admin' }), 'timesheet').ok && payK.lunchPolicy(authzOf({ timesheet: 'level1' }), 'timesheet').ok);
+ok('the change log of the Timesheet and of Payroll is their admins\' only (levelFor behind hasDivisionAccess)', (() => {
+  const may = (roles, extra, d) => actions.execute.mayReadLog(authzOf(roles, extra), d);
+  return may({ payroll: 'admin' }, null, 'payroll') && !may({ payroll: 'level3' }, null, 'payroll') && !may({ turf: 'admin' }, { role: 'admin' }, 'payroll')
+    && may({ timesheet: 'admin' }, null, 'timesheet') && !may({ timesheet: 'level1' }, null, 'timesheet') && may(null, { isPlatformAdmin: true }, 'payroll');
+})());
+ok('the divisions are named as the pages are', policy.divisionLabel('timesheet') === 'the Timesheet' && policy.divisionLabel('payroll') === 'Payroll');
+
+section('The row kinds (G4): which tools each login is offered');
+const ofG4 = (roles, extra, fams, dels) => registry.toolsFor(authzOf(roles, extra), { families: fams, delFamilies: dels || [], po: false })
+  .map(t => t.name).filter(n => registry.ROW_TOOLS.some(t => t.name === n));
+const OWN_T = ['propose_timesheet_entry', 'propose_timesheet_entry_change', 'propose_timesheet_submit'];
+for (const [who, roles, extra, fams, dels, want] of [
+  ['timesheet level 1, own words', { timesheet: 'level1' }, null, ['timesheet'], [], OWN_T.concat('propose_lunch_break_move')],
+  ['  …with a delete word', { timesheet: 'level1' }, null, ['timesheet'], ['timesheet'], OWN_T.concat('propose_timesheet_entry_delete', 'propose_lunch_break_move')],
+  ['timesheet level 1, payroll words', { timesheet: 'level1' }, null, ['payroll'], [], []],
+  ['a payroll coder, payroll words', { payroll: 'level2' }, null, ['payroll'], [], ['propose_precode', 'propose_send_for_approval']],
+  ['a payroll approver, payroll and timesheet words', { payroll: 'level3' }, null, ['timesheet', 'payroll'], ['timesheet'],
+    ['propose_payroll_entry_change', 'propose_lunch_break_move', 'propose_rate_refresh', 'propose_precode', 'propose_send_for_approval']],
+  ['no timesheet, users.role admin', { turf: 'admin' }, { role: 'admin' }, ['timesheet', 'payroll'], ['timesheet'], []],
+]) {
+  const got = ofG4(roles, extra, fams, dels);
+  ok(`${who}: ${want.join(', ') || 'no tool'}`, got.join() === want.join(), got);
+}
+ok('a family not typed offers none of its tools', !ofG4({ timesheet: 'admin', payroll: 'admin' }, null, ['procurement'], [])
+  .some(n => /timesheet|payroll|lunch|rate_refresh|precode|send_for/.test(n)));
+
+section('The model\'s CHANGES paragraph names every row family with a tool (F3)');
+{
+  const src = require('fs').readFileSync(path.join(ROOT, 'api/ai/mathis.js'), 'utf8');
+  const para = (/\nCHANGES\n([^\n]+)/.exec(src) || [])[1] || '';
+  // Each family as the paragraph names it.
+  const NAMED = {
+    procurement: /a row of a job's Procurement sheet/, 'po-from-procurement': /raise one purchase order for some of its rows/,
+    'supplier-contact': /a supplier contact/, doc: /a file in a job's Documents/, deadline: /a deadline on a job division's Home tab/,
+    'equipment-hours': /hours a work day for equipment utilization/, people: /a person's card in the Team Directory/, vacation: /a login's vacation hours/,
+    report: /a saved custom report/, 'report-contact': /a saved report contact/, safety: /a Safety Center document/, 'scheduler-board': /the crew scheduling board/,
+    timesheet: /your own timesheet entries/, payroll: /the crew's timesheet entries \(a change to an entry, its lunch, a refresh of the pay rates, a pre-code, or sending entries for approval\)/,
+    fuel: /your own fuel entries/, 'fuel-admin': /Fuel Admin's work \(approve or un-approve an entry, mark its balance, change or delete one, its vehicles, and the statement matches\)/,
+    driver: /a driver's haul report/, 'quarry-sales': /your own sale drafts/,
+  };
+  const families = [...new Set(registry.ROW_TOOLS.map(t => t.family))];
+  const missing = families.filter(f => !NAMED[f] || !NAMED[f].test(para));
+  ok(`every row family with a tool is named (${families.length} families)`, para && !missing.length, missing);
+}
+
+section('The row kinds (G4): what a tool can never carry');
+const keysOf = function walk(x, out = []) {
+  if (!x || typeof x !== 'object') return out;
+  for (const [k, v] of Object.entries(x.properties || {})) { out.push(k); walk(v, out); }
+  if (x.items) walk(x.items, out);
+  return out;
+};
+const G4_TOOLS = registry.ROW_TOOLS.filter(t => G4_KINDS.includes(t.kind));
+ok('no G4 tool carries a pay rate, a labor dollar, a price or an amount', G4_TOOLS.length === 9
+  && G4_TOOLS.every(t => !keysOf(t.schema()).some(k => /(?:^|_)(?:rates?|pay|dollars?|wages?|amounts?|prices?|cost(?!_code)|labor_cost|prevailing)(?:_|$)/.test(k))), G4_TOOLS.map(t => [t.name, keysOf(t.schema())]));
+ok('no G4 tool carries a status, an approval, a login or a user id (the entry\'s owner is the token\'s)',
+  G4_TOOLS.every(t => !keysOf(t.schema()).some(k => /^(?:status|approved?|user_id|userid|login|password|role)$/.test(k))));
+ok('the own entry\'s tools never name another employee', ['propose_timesheet_entry', 'propose_timesheet_entry_change', 'propose_timesheet_submit',
+  'propose_timesheet_entry_delete'].every(n => !keysOf(registry.ROW_TOOLS.find(t => t.name === n).schema()).includes('employee')));
+ok('an approval is never a chat tool, nor an un-submit, a re-split or a bulk change', !registry.ROW_TOOLS.some(t => /_approve|unapprove|unsubmit|resplit|bulk/.test(t.name)));
+ok('checkInput refuses a rate smuggled into a pre-code row', /unknown field "rate"/.test(registry.checkInput('propose_precode',
+  { employee: 'alex.r', rows: [{ cost_code: '01-100', sub_code: '10', hours: '8', rate: '42' }] }) || ''));
+
+section('The row kinds (G4): confirm, Undo and the handler\'s own words');
+ok('the delete card asks for the entry\'s day and job as shown (an entry has no number)',
+  rowKinds.spec('timesheet.delete-own-draft').confirmText({ work_date: '2026-12-16', entry_type: 'daily', job_label: 'Oak Street \u00b7 26045' }) === '12/16 Oak Street'
+  && tsK._test.deleteTyped({ work_date: '2026-12-14', entry_type: 'time_off', time_off_type: 'sick' }) === '12/14 Sick',
+  [rowKinds.spec('timesheet.delete-own-draft').confirmText({ work_date: '2026-12-16', entry_type: 'daily', job_label: 'Oak Street \u00b7 26045' }),
+    tsK._test.deleteTyped({ work_date: '2026-12-14', entry_type: 'time_off', time_off_type: 'sick' })]);
+const inv4 = (k, item) => rowKinds.spec(k).inverse(item || { request: {}, after: {} });
+cmp('the inverses: a create backs out by a delete, a delete by a re-create, an edit or a lunch by its own kind; no Undo for a submit, a refresh or a send',
+  G4_KINDS.map(k => inv4(k, { before: { split: [{ cost_code: '01-100' }] }, request: {}, after: {} })),
+  ['timesheet.delete-own-draft', 'timesheet.edit-own-draft', null, 'timesheet.create', 'payroll.edit-entry', 'payroll.lunch-holder', null, 'coding.precode', null]);
+ok('  a pre-code with no codes before has no Undo, and each no-Undo card says so', inv4('coding.precode', { before: { split: null }, request: {}, after: {} }) === null
+  && /No Undo/.test(rowKinds.spec('coding.precode').noUndoNote({})) && /un-submit/.test(rowKinds.spec('timesheet.submit').noUndoNote({}))
+  && /No Undo/.test(rowKinds.spec('payroll.refresh-rates').noUndoNote({})) && /No Undo/.test(rowKinds.spec('coding.send').noUndoNote({})));
+ok('the handler exports what the kinds read: normalizeEntryBody, validateSplit, injectedRowCount',
+  typeof tsHandler._test.normalizeEntryBody === 'function' && typeof tsHandler._test.validateSplit === 'function' && typeof tsHandler.injectedRowCount === 'function');
+ok('a day named by a weekday must be typed (the most recent one, today included)', (() => {
+  const b = { today: '2026-12-18', typed: ['add 8 hours for tuesday'], inTyped: x => /tuesday/i.test(x) };
+  return tsK._test.dayOf(b, 'Tuesday').iso === '2026-12-15' && Boolean(tsK._test.dayOf(b, 'Wednesday').error);
+})(), [tsK._test.dayOf({ today: '2026-12-18', typed: ['add 8 hours for tuesday'], inTyped: x => /tuesday/i.test(x) }, 'Tuesday')]);
+ok('clock times read as the form does: "7" then "3:30" is 07:00 to 15:30', (() => {
+  const b = { today: '2026-12-18', typed: ['7 to 3:30'], inTyped: () => true };
+  const s = tsK._test.timeOf(b, '7', 'start'), e = tsK._test.timeOf(b, '3:30', 'end', s.value);
+  return s.value === '07:00' && e.value === '15:30';
+})());
+ok('a lunch moved works out each job\'s hours as the handler does', (() => {
+  const plan = payK._test.planOf([{ id: '1', start_time: '07:00', end_time: '11:00', lunch_break: true, computed_hours: 3.5 },
+    { id: '2', start_time: '11:00', end_time: '15:30', lunch_break: false, computed_hours: 4.5 }], '2');
+  return plan[0].hours === 4 && plan[0].moves && plan[1].hours === 4 && plan[1].holds && plan[1].moves;
+})());
+ok('the refresh card\'s fingerprint is its counts and the cost rows it would re-price, never a rate',
+  payK._test.refreshPrint({ updated: 2, reclassified: [5, 3], rowIds: ['9', '4'], rates: { a: 1 } }) === payK._test.refreshPrint({ updated: 2, reclassified: [3, 5], rowIds: ['4', '9'] })
+  && payK._test.refreshPrint({ updated: 2, reclassified: [], rowIds: ['4'] }) !== payK._test.refreshPrint({ updated: 2, reclassified: [], rowIds: ['5'] }));
+
+section('The row kinds (G4): what their cards may carry');
+const codeCard = { v: 1, id: 'e'.repeat(32), kind: 'coding.precode', division: 'payroll', status: 'proposed', title: 'Pre-code alex.r\'s day', record: 'alex.r 12/15 Oak Street 07:00-15:30',
+  blocks: [{ heading: 'The day', rows: [{ key: 'employee', label: 'Employee', after: 'alex.r' }, { key: 'hours', label: 'Hours to code', after: '8.00 h' },
+    { key: 'rate', label: 'Pay rate', after: '$34.00' }, { key: 'labor_cost', label: 'Labor dollars', after: '$272.00' }, { key: 'prevailing', label: 'Prevailing rate', after: '$51.00' }] }],
+  sections: [{ key: 'codes', heading: 'Codes', items: ['01-100 / 10 \u00b7 8.00 h'] }, { key: 'pay', heading: 'Pay', items: ['$272.00'] },
+    { key: 'labor', heading: 'Labor dollars', items: ['$272.00'] }], warnings: [], notes: [] };
+const coderSees = preview.filterCard(codeCard, authzOf({ payroll: 'level2' }));
+const keysIn = c => [].concat(...(c.blocks || []).map(b => (b.rows || []).map(r => r.key)), (c.sections || []).map(x => x.key));
+ok('T2: the coder\'s pre-code card has no rate or labor-dollar key, and no dollar figure', !keysIn(coderSees).some(k => /rate|pay|labor|cost|dollar|wage|prevailing/.test(k))
+  && !/\$/.test(JSON.stringify(coderSees)) && /01-100/.test(JSON.stringify(coderSees)) && /8\.00 h/.test(JSON.stringify(coderSees)), keysIn(coderSees));
+ok('  nor the approver\'s or the platform admin\'s: the codes and the hours only', [authzOf({ payroll: 'level3' }), authzOf(null, { isPlatformAdmin: true })]
+  .every(a => !/\$|Pay rate|Labor dollars/.test(JSON.stringify(preview.filterCard(codeCard, a))) && /01-100/.test(JSON.stringify(preview.filterCard(codeCard, a)))));
+ok('  and none of it to a login without payroll', preview.cardHidden(codeCard, authzOf({ timesheet: 'level1' })) && preview.cardHidden(codeCard, authzOf({ turf: 'admin' }, { role: 'admin' })));
+const ownCard = { v: 1, id: 'f'.repeat(32), kind: 'timesheet.create', division: 'timesheet', status: 'proposed', title: 'Add a timesheet entry', record: '12/18 Oak Street 07:00-15:30',
+  blocks: [{ heading: 'Timesheet entry', rows: [{ key: 'date', label: 'Date', after: 'Fri 12/18' }, { key: 'job', label: 'Job', after: 'Oak Street' },
+    { key: 'hours', label: 'Hours', after: '8.00 h' }, { key: 'rate', label: 'Rate', after: '$34.00' }] }],
+  sections: [{ key: 'afterwards', heading: 'Afterwards', items: ['Saved as a draft'] }, { key: 'pay', heading: 'Pay', items: ['$272.00'] }], warnings: [], notes: [] };
+const selfSees = preview.filterCard(ownCard, authzOf({ timesheet: 'level1' }));
+ok('an own entry\'s card: the entry, and no rate or pay', /Oak Street/.test(JSON.stringify(selfSees)) && /8\.00 h/.test(JSON.stringify(selfSees))
+  && !/\$|"Rate"|"Pay"/.test(JSON.stringify(selfSees)), selfSees);
+ok('  hidden from a login without the Timesheet', preview.cardHidden(ownCard, authzOf({ turf: 'admin' }, { role: 'admin' })));
+const refreshCard = { v: 1, id: '1'.repeat(32), kind: 'payroll.refresh-rates', division: 'payroll', status: 'proposed', title: 'Refresh rates', record: '12/1 - 12/12',
+  blocks: [{ heading: 'Refresh rates', rows: [{ key: 'scanned', label: 'Cost rows read', after: '40' }, { key: 'to_update', label: 'Cost rows re-priced', after: '6' },
+    { key: 'rates', label: 'Rates', after: '$51.00' }] }], sections: [], warnings: [], notes: [] };
+ok('a refresh card shows counts only, and only to an approver', !/\$/.test(JSON.stringify(preview.filterCard(refreshCard, authzOf({ payroll: 'level3' }))))
+  && /40/.test(JSON.stringify(preview.filterCard(refreshCard, authzOf({ payroll: 'level3' })))) && preview.cardHidden(refreshCard, authzOf({ payroll: 'level2' })));
+ok('the records messages keep the timesheet kind', preview.touchedOut({ kind: 'timesheet', divisions: ['payroll'], ids: ['4'] }).kind === 'timesheet');
+ok('a card in the change log: its owner, or a payroll approver, never another field login', (() => {
+  const row = { kind: 'timesheet.create', user_id: 7 };
+  return rowKinds.readerSees(row, authzOf({ timesheet: 'level1' })) && !rowKinds.readerSees(row, authzOf({ timesheet: 'admin' }, { userId: 9 }))
+    && rowKinds.readerSees(row, authzOf({ payroll: 'level3' }, { userId: 9 })) && !rowKinds.readerSees(row, authzOf({ payroll: 'level2' }, { userId: 9 }));
+})());
+
+section('The row kinds (G4): the pages that read them again');
+for (const [f, kinds] of [
+  ['payroll.html', ['vacation', 'timesheet']],
+  ['timesheet.html', ['vacation', 'timesheet']],
+]) ok(`${f} listens for ${kinds.join(', ')}`, listens(f, kinds));
+ok('timesheet.html reads its list again through loadEntries (not while the form saves); payroll.html its grid through applyFilters (not under an open window)',
+  /function _tsRecordsGo\(\)[\s\S]{0,900}?formWriting[\s\S]{0,200}?loadEntries\(\)/.test(src('timesheet.html'))
+  && /function _tsRecordsGo\(\)[\s\S]{0,500}?modal-backdrop\.open[\s\S]{0,600}?applyFilters\(\)/.test(src('payroll.html')));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

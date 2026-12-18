@@ -89,7 +89,9 @@
  *     Open to payroll:'level2' (a coder — see payrollAccess in lib/auth.js) as
  *     well as to payroll admins. A coder is additionally scoped to days on a
  *     job HE worked or that name him as supervisor, the same two paths
- *     ?scope=crew lists from.
+ *     ?scope=crew lists from. An optional `expectUpdatedAt` (the day's
+ *     updated_at as the caller read it) is a compare: a day changed since is
+ *     answered 409 and nothing is written. Left out, nothing is compared.
  *
  *   GET    /api/timesheet-entries?action=send_targets   — who a day can go to
  *     The Supervisor-list names whose accounts can approve payroll, less the
@@ -4665,7 +4667,10 @@ async function injectedRowCount(sql, companyCode, entry) {
  * trusts that the figure was deducted exactly once, which is the very thing
  * this exists because it cannot assume. The punches are the record.
  *
- * Returns the siblings it corrected, for the caller's audit trail.
+ * Returns the siblings it corrected, each { row, was: its updated_at before },
+ * so the write that moved the break can tell the page which of the day's other
+ * rows it changed (releasedOf): a form that sends expectUpdatedAt keeps
+ * saving those rows after its own write touched them.
  */
 async function releaseSiblingLunch(sql, companyCode, payload, holder, canApprove) {
   if (!holder || holder.entry_type !== 'daily') return [];
@@ -4734,9 +4739,15 @@ async function releaseSiblingLunch(sql, companyCode, payload, holder, canApprove
       },
       dbToEntry(row)
     );
-    freed.push(row);
+    freed.push({ row, was: other.updated_at });
   }
   return freed;
+}
+/** The response's note of the rows releaseSiblingLunch changed: none, no key. */
+function releasedOf(freed) {
+  return freed && freed.length
+    ? { released: freed.map(f => ({ id: String(f.row.id), was: f.was, updated_at: f.row.updated_at })) }
+    : undefined;
 }
 
 async function writeAudit(sql, companyCode, payload, entryId, action, changes, snapshot) {
@@ -5574,8 +5585,8 @@ module.exports = async (req, res) => {
       // A split day's blocks arrive one row at a time, so the group can hold
       // the break twice between the first write and the last. Settled here,
       // on every write, rather than trusted to arrive correct.
-      await releaseSiblingLunch(sql, companyCode, payload, row, canApprove);
-      return res.json(await entryJson(sql, companyCode, row));
+      const released = await releaseSiblingLunch(sql, companyCode, payload, row, canApprove);
+      return res.json(await entryJson(sql, companyCode, row, releasedOf(released)));
     }
 
     // ── POST ?action=submit — draft → submitted (field-user, own row) ─────
@@ -6241,6 +6252,22 @@ module.exports = async (req, res) => {
       const id = safeInt(req.query.id);
       if (!id) return res.status(400).json({ error: 'id is required' });
 
+      // The day's updated_at as the caller read it, when it sends one: the
+      // Coding page's sheet sends the time of the copy it opened, and Mathis's
+      // pre-code card the time of the copy it was built on, so codes typed
+      // over a day that changed since (re-coded from a card, its hours edited
+      // by payroll) never replace that change. Without it (an older open copy
+      // of the page) this writes exactly as it always has. Compared to the
+      // millisecond, as the entry PUT does.
+      const rawPreExpect = req.body && req.body.expectUpdatedAt;
+      let preExpectAt = null;
+      if (rawPreExpect != null && rawPreExpect !== '') {
+        const t = Date.parse(String(rawPreExpect));
+        if (!Number.isFinite(t)) return res.status(400).json({ error: 'expectUpdatedAt must be a timestamp' });
+        preExpectAt = new Date(t).toISOString();
+      }
+      const PRE_CHANGED = 'This day changed since you opened it — it was coded again or its hours were changed. Your codes were not saved: close it and open it again.';
+
       const [existing] = await sql`
         SELECT * FROM timesheet_entries
         WHERE id = ${id} AND company_code = ${companyCode}
@@ -6309,6 +6336,9 @@ module.exports = async (req, res) => {
             error: `This day was already sent to ${existing.supervisor_name || 'its supervisor'} — they can change the codes when they approve it.`,
           });
         }
+      }
+      if (preExpectAt && new Date(existing.updated_at).getTime() !== new Date(preExpectAt).getTime()) {
+        return res.status(409).json({ error: PRE_CHANGED });
       }
 
       // ── What a proposal may carry ────────────────────────────────────
@@ -6449,11 +6479,17 @@ module.exports = async (req, res) => {
           -- row before this write; a send landing in between would otherwise
           -- have its codes replaced under the approver it was just handed to.
           AND (${!isCoder}::boolean OR sent_at IS NULL)
+          -- And the caller's own compare, when it sent one (preExpectAt above):
+          -- a write landing between the read and this statement is not
+          -- coded over.
+          AND (${preExpectAt}::timestamptz IS NULL
+               OR date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', ${preExpectAt}::timestamptz))
         RETURNING *
       `;
       if (!preUpdated) {
         return res.status(409).json({
-          error: 'This day changed while you were coding it — it was approved, sent on, or payroll moved it to another job or date. Your codes were not saved.',
+          error: preExpectAt ? PRE_CHANGED
+            : 'This day changed while you were coding it — it was approved, sent on, or payroll moved it to another job or date. Your codes were not saved.',
         });
       }
 
@@ -7127,6 +7163,14 @@ module.exports = async (req, res) => {
         return res.status(403).json({ error: 'Payroll admin access is required' });
       }
       const unpricedOnly = req.query.unpriced === '1';
+      // ?dry=1: the same scan and the same reckoning, and nothing written —
+      // not the cost rows, not the entries' haul hours, not the audit row.
+      // The answer carries the same counts, plus the ids of the cost rows a
+      // real run would rewrite (rowIds), so a caller can show what a run will
+      // do and then tell whether it still would. Mathis's card is built from
+      // it; the pages never send it.
+      const dry = req.query.dry === '1';
+      const dryRowIds = [];
       const onlyDivision = AUTO_INJECT_DIVISIONS.includes(req.query.division)
         ? req.query.division : null;
       const from = safeDate(req.query.from);
@@ -7390,17 +7434,20 @@ module.exports = async (req, res) => {
             haulHoursMoved.set(key, seen);
           }
 
-          await sql`
-            UPDATE daily_tracking
-            SET employee        = ${emp.name},
-                job_class       = ${jobClass},
-                rate            = ${rate},
-                field_type      = ${fieldType},
-                equip_unit_cost = ${nextEqCost},
-                updated_at      = NOW()
-            WHERE row_id = ${r.row_id} AND company_code = ${companyCode}
-              AND timesheet_entry_id IS NOT NULL
-          `;
+          if (dry) dryRowIds.push(String(r.row_id));
+          else {
+            await sql`
+              UPDATE daily_tracking
+              SET employee        = ${emp.name},
+                  job_class       = ${jobClass},
+                  rate            = ${rate},
+                  field_type      = ${fieldType},
+                  equip_unit_cost = ${nextEqCost},
+                  updated_at      = NOW()
+              WHERE row_id = ${r.row_id} AND company_code = ${companyCode}
+                AND timesheet_entry_id IS NOT NULL
+            `;
+          }
           updated++;
         }
       }
@@ -7419,7 +7466,7 @@ module.exports = async (req, res) => {
       // from the site because the entry only ever held one kind of haul, and 0
       // on any other. Starting both from the same place would have written an
       // off-site figure onto an on-site day out of nothing.
-      if (haulHoursMoved.size) {
+      if (haulHoursMoved.size && !dry) {
         const movedIds    = [...haulHoursMoved.keys()].map(Number);
         const movedDeltas = movedIds.map(id => _r2(haulHoursMoved.get(String(id)).delta));
         const movedOffs   = movedIds.map(id => _r2(haulHoursMoved.get(String(id)).offDelta));
@@ -7452,7 +7499,7 @@ module.exports = async (req, res) => {
       const reclassified = [...haulHoursMoved.keys()].map(Number).sort((a, b) => a - b);
       // The blank fill runs every time a division tab closes Manage Lists, so
       // it is only recorded when it actually filled something.
-      if (!unpricedOnly || updated) {
+      if (!dry && (!unpricedOnly || updated)) {
         await writeAudit(
           sql, companyCode, payload, 0, 'ADMIN_EDIT',
           Object.assign({ refresh_rates: true, scanned: scanRows.length, updated },
@@ -7474,6 +7521,7 @@ module.exports = async (req, res) => {
           Object.entries(rosters).filter(([d]) =>
             [...unresolved.values()].some(u => u.division === d)),
         ),
+        ...(dry ? { dry: true, rowIds: dryRowIds.sort() } : {}),
       });
     }
 
@@ -7611,6 +7659,21 @@ module.exports = async (req, res) => {
       const id = safeInt(req.query.id);
       if (!id) return res.status(400).json({ error: 'id is required' });
 
+      // An optional compare-and-set: the entry's updated_at as the caller read
+      // it. Mathis's change cards send it (the card was built on that copy of
+      // the entry), and so do timesheet.html's form and payroll.html's Edit and
+      // drive apply, so a copy opened before a change elsewhere never saves
+      // over it. Without it (an older open copy of a page) this PUT writes
+      // exactly as it always has. Compared to the millisecond, because a
+      // timestamp read into JS keeps no microseconds.
+      const rawExpect = req.body && req.body.expectUpdatedAt;
+      let expectAt = null;
+      if (rawExpect != null && rawExpect !== '') {
+        const t = Date.parse(String(rawExpect));
+        if (!Number.isFinite(t)) return res.status(400).json({ error: 'expectUpdatedAt must be a timestamp' });
+        expectAt = new Date(t).toISOString();
+      }
+
       const [existing] = await sql`
         SELECT * FROM timesheet_entries
         WHERE id = ${id} AND company_code = ${companyCode}
@@ -7624,6 +7687,15 @@ module.exports = async (req, res) => {
       if (!isOwnDraft && !isAdminEditable) {
         return res.status(403).json({ error: 'This entry cannot be edited from your account' });
       }
+
+      // Changed since the caller read it: nothing is written, and the entry as
+      // it stands now comes back so the caller can show it.
+      const changedSince = () => res.status(409).json({
+        error: 'changed',
+        message: 'This entry changed since it was read. Nothing was saved.',
+        entry: dbToEntry(existing),
+      });
+      if (expectAt && new Date(existing.updated_at).getTime() !== Date.parse(expectAt)) return changedSince();
 
       // If this is an admin edit on an approved entry that already has
       // injected cost rows, refuse — otherwise the timesheet's hours and
@@ -7880,8 +7952,25 @@ module.exports = async (req, res) => {
           split_count        = ${split.split_count},
           updated_at         = NOW()
         WHERE id = ${id} AND company_code = ${companyCode}
+          -- The caller's compare-and-set, when it sent one (expectAt above):
+          -- a write landing between the read and this statement is not
+          -- overwritten.
+          AND (${expectAt}::timestamptz IS NULL
+               OR date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', ${expectAt}::timestamptz))
         RETURNING *
       `;
+      if (!updated) {
+        const [now] = await sql`
+          SELECT * FROM timesheet_entries
+          WHERE id = ${id} AND company_code = ${companyCode}
+        `;
+        if (!now) return res.status(404).json({ error: 'Entry not found' });
+        return res.status(409).json({
+          error: 'changed',
+          message: 'This entry changed since it was read. Nothing was saved.',
+          entry: dbToEntry(now),
+        });
+      }
       await writeAudit(
         sql, companyCode, payload, id,
         isAdminEditable ? 'ADMIN_EDIT' : 'UPDATE',
@@ -7890,8 +7979,8 @@ module.exports = async (req, res) => {
       // The approver moving the break onto this job is exactly a PUT that sets
       // lunch_break true, so this is what makes the move a move rather than a
       // second deduction.
-      await releaseSiblingLunch(sql, companyCode, payload, updated, canApprove);
-      return res.json(await entryJson(sql, companyCode, updated));
+      const released = await releaseSiblingLunch(sql, companyCode, payload, updated, canApprove);
+      return res.json(await entryJson(sql, companyCode, updated, releasedOf(released)));
     }
 
     // ── DELETE ────────────────────────────────────────────────────────────
@@ -8038,3 +8127,9 @@ module.exports._test = {
   buildQuarryRow,
   Q_MAX,
 };
+
+// How many cost-tracking rows an entry has posted (see injectedRowCount):
+// Mathis's delete card (api/lib/mathis-actions/kinds/timesheet.js) refuses a
+// draft that has any, because the delete would then rewrite the job blobs with
+// no compare-and-set of its own. Named here rather than read off _test.
+module.exports.injectedRowCount = injectedRowCount;
