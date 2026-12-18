@@ -583,3 +583,7 @@ module.exports = async (req, res) => {
     return res.status(500).json({ ok: false, error: 'Database error' });
   }
 };
+
+// For Mathis's report cards (api/lib/mathis-actions/kinds/reports.js): who a
+// shared template made private goes to, read as this handler reads it.
+module.exports._internals = { ownerCanStillOpen };

@@ -72,8 +72,9 @@ const FAMILY_NOUNS = {
   'po-from-procurement': /\b(?:create|creating|raise|raising|make|making)\s+(?:a\s+|an\s+|one\s+)?(?:new\s+)?(?:p\.?o\.?|purchase\s+order)\s+(?:for|from)\s+(?:the\s+)?(?:selected|these|those|procurement)\b/i,
   // A job's Documents (G2): a file, its folder, or a file named with its type.
   // A filing request (readFiling: a file put somewhere) is the filing tools',
-  // not these (gate).
-  doc: /\b(?:documents?|docs|files?|folders?|drawings?|photos?|pictures?)\b|\b[\w-]+\.(?:pdf|docx?|xlsx?|csv|pptx?|png|jpe?g|heic|gif|tiff?|txt|dwg|zip)\b/i,
+  // not these (gate). A Safety Center document ("the Rain gear safety
+  // document") is the Safety Center's (G3), not a job's.
+  doc: /(?<!\bsafety\s+)\b(?:documents?|docs)\b|\b(?:files?|folders?|drawings?|photos?|pictures?)\b|\b[\w-]+\.(?:pdf|docx?|xlsx?|csv|pptx?|png|jpe?g|heic|gif|tiff?|txt|dwg|zip)\b/i,
   // The Home tab's deadlines (G2); a "due date" only with a job word (an
   // order's or a row's due date is theirs).
   deadline: /\bdeadlines?\b|\bdue\s+dates?\b(?=.*\b(?:jobs?|projects?|home\s+tab)\b)|\b(?:jobs?|projects?|home\s+tab)\b.*\bdue\s+dates?\b/i,
@@ -82,16 +83,128 @@ const FAMILY_NOUNS = {
   // or as what is set ("change the hours per day to 8.5"). A machine's hours
   // logged ("log 8 hours a day on the excavator") are not it (EQUIP_NOT_SETTING).
   'equipment-hours': /\bhours?\s+(?:a|an|per|each|every)\s+work(?:ing)?[\s-]*day\b|\bhours?\s+(?:a|an|per|each|every)\s+day\b(?=.*\b(?:settings?|company|utili[sz]ation|available)\b)|\b(?:settings?|company|utili[sz]ation|available)\b.*\bhours?\s+(?:a|an|per|each|every)\s+day\b|\b(?:set|sets|setting|change|changes|changing|update|updates|updating)\s+(?:the\s+)?hours?\s+(?:a|an|per|each|every)\s+day\b/i,
+  // The Team Directory's contact card and the Scheduler's crew list (G3).
+  people: /\b(?:phone|cell)(?:\s+numbers?)?\b|\be-?mail(?:\s+address(?:es)?)?\b|\bteam\s+directory\b|\bsupervisor\b|\bcrew\s+list\b|\b(?:on|off|onto|from)\s+(?:the\s+)?scheduler\b(?!(?:'s)?\s+board)/i,
+  // A login's vacation hours for a year (G3).
+  vacation: /\bvacation\b|\bpto\b|\bpaid\s+time\s+off\b|\ballowances?\b/i,
+  // Custom reports, their schedules, the Auto Reports and the report branding
+  // (G3). A report by its bare word only when it is not a file's name, nor a
+  // daily, haul or incident report (reportNamed).
+  report: /\bcustom\s+reports?\b|\breport\s+(?:templates?|schedules?|footer)\b|\b(?:auto|automatic|automated|scheduled)\s+reports?\b|\bbranding\b|\bletterhead\b/i,
+  // A job's or client's report contacts (G3): by their name, or a contact
+  // named as the supplier contacts are when no supplier is named.
+  'report-contact': /\breport\s+contacts?\b|\b(?:job|client|customer|project|owner)(?:'s)?\s+contacts?\b|\bcontacts?\s+(?:list\s+)?(?:on|for)\s+(?:the\s+)?(?:[\w.'-]+\s+){0,4}(?:job|project|client)\b/i,
+  // The Safety Center's documents (G3).
+  safety: /\bsafety\s+(?:docs?|documents?|talks?|forms?|meetings?)\b|\btoolbox\s+talks?\b|\b(?:injury|sign(?:ing|ed)?|signature)\s+rate\b/i,
+  // A job's row on the Scheduler's board (G3).
+  'scheduler-board': /\b(?:on|off|onto|from)\s+(?:the\s+)?(?:scheduler(?:'s)?\s+)?board\b|\b(?:scheduler|board)\s+rows?\b|\bscheduler\s+board\b/i,
 };
+// "report" alone (G3): the bare word, unless every use of it is a file's name
+// ("Geotech Report.pdf"), another record's ("daily report", "haul report",
+// "incident report") or the message is about a file.
+const REPORT_WORD_RE = /\b(\w+)?(\s+)?reports?\b(?!\.\w)(?!\s+contacts?\b)/gi;
+const NOT_A_REPORT = new Set(['daily', 'haul', 'field', 'incident', 'injury', 'accident', 'expense', 'expenses', 'geotech', 'soil', 'soils',
+  'test', 'inspection', 'progress', 'delivery', 'fuel', 'time', 'safety', 'site', 'damage', 'police', 'compaction', 'lab', 'credit',
+  'my', 'i', 'to', 'and', 'will', 'please']);
+const FILE_TALK_RE = /\b(?:files?|documents?|docs|folders?|pdfs?|drawings?|photos?|attachments?)\b/i;
+// "Delete the Weekly Owner Update schedule": a schedule deleted by name is a
+// report schedule's (no other record Mathis changes is a schedule).
+const SCHEDULE_HEADS = new Set(['schedule', 'schedules']);
+function reportNamed(g, ctx) {
+  if (FAMILY_NOUNS.report.test(g)) return true;
+  if (FILE_TALK_RE.test(g)) return false;
+  // "my report" is one of the reader's saved reports only when they have one.
+  const mine = Boolean(ctx && ctx.ownsReport);
+  for (const m of g.matchAll(REPORT_WORD_RE)) {
+    const before = (m[1] || '').toLowerCase();
+    if (!NOT_A_REPORT.has(before) || (mine && before === 'my')) return true;
+  }
+  return deleteObjects(g).some(o => SCHEDULE_HEADS.has(o.head) && o.del);
+}
+// The generic contact phrases are the supplier contacts' and the report
+// contacts' both, unless a supplier is named.
+const SUPPLIER_NAMED_RE = /\b(?:suppliers?|vendors?|procurement)\b/i;
 // A machine named, or hours logged or run: a machine's own hours, never the
 // company's setting.
 const EQUIP_NOT_SETTING = /\b(?:log|logs|logged|logging|record|records|recorded|recording|enter|enters|entered|entering|ran|run|runs|running|worked)\b|\b(?:excavators?|loaders?|dozers?|bulldozers?|trucks?|machines?|backhoes?|skid[\s-]*steers?|rollers?|pavers?|graders?|mowers?|tractors?|cranes?|forklifts?|cat\s*\d+|unit\s*#?\s*\d+)\b/i;
 // A family's own change verbs, beside CHANGE_VERBS: a file is linked to an
 // order, or taken off one ("unlink", "detach"). "Take ... off" only with an
 // order after it: "take a look ..., something seems off" asks for nothing.
+//
+// G3: each family verb is tied to its object or particle, never read bare:
+// a person or a job put on or taken off the Scheduler or its board ("take
+// Hillview Lot off the board", not "take a look at the board" or "keep me
+// posted on the board"); vacation hours given ("give jordan.m 120 hours",
+// not "give me the balances"), copied into a year or cleared ("clear
+// jordan.m's vacation", not "clear up the vacation questions"); a report
+// schedule turned off or stopped, a report copied as a new one; a safety
+// document archived, left out of the rate or counted in it again; a field
+// of a card, a contact or the branding cleared. These open only their own
+// family: the purchase-order gate reads CHANGE_VERBS and DELETE_RE alone,
+// exactly as before.
+// Words that, right after a verb, say nothing is asked to change ("keep me
+// posted on", "put together a summary of what is on", "take a look at").
+const NOT_AN_OBJECT = new Set(['me', 'us', 'him', 'her', 'them', 'you', 'together', 'posted', 'informed', 'updated', 'eye', 'look', 'looking',
+  'what', "what's", 'which', 'who', 'whose', 'how', 'is', 'are', 'was', 'were', 'up', 'summary', 'list']);
+/**
+ * A verb whose object, at most `max` words and none of NOT_AN_OBJECT, comes
+ * before `tail` in the same sentence: "take <x> off the board".
+ */
+function verbObjectTail(text, verbs, tail, max = 6) {
+  const re = new RegExp(`\\b(?:${verbs})\\b`, 'gi');
+  for (const m of String(text).matchAll(re)) {
+    const rest = String(text).slice(m.index + m[0].length).split(/[?!;:]|\.(?=\s|$)/)[0];
+    const w = rest.trim().split(/\s+/).filter(Boolean);
+    for (let i = 0; i <= Math.min(max, w.length); i++) {
+      if (i > 0 && NOT_AN_OBJECT.has(w[i - 1].toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/^[^a-z']+|[^a-z']+$/g, ''))) break;
+      if (tail.test(w.slice(i).join(' '))) return true;
+    }
+  }
+  return false;
+}
+const BOARD_TAIL = /^(?:back\s+)?(?:on|off|onto|from)\s+(?:to\s+)?(?:the\s+)?(?:scheduler(?:'s)?\s+)?board\b/i;
+const CREW_TAIL = /^(?:back\s+)?(?:on|off|onto|from)\s+(?:to\s+)?(?:the\s+)?scheduler\b(?!(?:'s)?\s+board)/i;
+const MOVE_VERBS = 'take|takes|taking|put|puts|putting|bring|brings|bringing|drop|drops|dropping|pull|pulls|pulling|keep|keeps|keeping';
+const BOARD_VERBS = `${MOVE_VERBS}|hide|hides|hiding|show|shows|showing|unhide|unhides|unhiding`;
+// "clear" or "blank" a field, never "clear up", "clear my head", "clear the air".
+const CLEAR_FIELD = fields => new RegExp(`\\b(?:clear|clears|clearing|blank|blanks|blanking)\\b(?!\\s+(?:up|my|your|our|the\\s+air|out\\s+(?:my|your|our))\\b)`
+  + `(?:\\s+out)?(?:[^.?!]|\\.(?=\\S)){0,60}?\\b(?:${fields})\\b`, 'i');
+const PEOPLE_CLEAR = CLEAR_FIELD('phone|cell|e-?mail|supervisor');
+const REPORT_CLEAR = CLEAR_FIELD('footer|phone|e-?mail|website|address|description|display\\s+name');
+const CONTACT_CLEAR = CLEAR_FIELD('name|title|organi[sz]ation|e-?mail|phone|role');
 const FAMILY_VERBS = {
   doc: /\b(?:link|links|linking|unlink|unlinks|unlinking|detach|detaches|detaching)\b|\btak(?:e|es|ing)\b[^.?!]*\boff\s+(?:of\s+)?(?:the\s+|that\s+|this\s+|its\s+)?(?:p\.?o\.?s?\b|purchase\s+orders?\b|orders?\b|po[\s#-]*\d+\b|(?:[\w#./'-]+\s+){0,4}(?:deliver(?:y|ies)|rows?)\b)/i,
+  people: { test: t => verbObjectTail(t, MOVE_VERBS, CREW_TAIL) || PEOPLE_CLEAR.test(t) },
+  vacation: { test: t => /\bgiv(?:e|es|ing)\s+(?!me\b|us\b|you\b)(?:[^.?!]|\.(?=\S)){0,60}?\b\d+(?:\.\d+)?\s*(?:hours?|hrs?|days?)\b/i.test(t)
+    || /\bcop(?:y|ies|ying)\b(?:[^.?!]|\.(?=\S))*?\b(?:into|to|from|for)\s+(?:the\s+)?(?:19|20)\d{2}\b/i.test(t)
+    || /\bcarr(?:y|ies|ying)\b(?:[^.?!]|\.(?=\S))*?\b(?:over|forward)\b/i.test(t)
+    || vacationCleared(t) },
+  report: /\b(?:turn|turns|turning|switch|switches|switching)\b(?:[^.?!]|\.(?=\S))*?\boff\b|\b(?:stop|stops|stopping|pause|pauses|pausing)\s+(?!me\b|us\b)(?:sending\b|(?:[\w.'&-]+\s+){0,6}?(?:(?:auto(?:matic|mated)?|scheduled)\s+reports?|(?:report\s+)?schedules?|e-?mails?)\b)|\b(?:copy|copies|copying)\b(?:[^.?!]|\.(?=\S))*?\b(?:as|called|named)\b|\b(?:duplicate|duplicates|duplicating|clone|clones|cloning|undelete|undeletes|undeleting)\b|\bbring\b(?:[^.?!]|\.(?=\S))*\bback\b/i,
+  'report-contact': CONTACT_CLEAR,
+  safety: /\b(?:archive|archives|archiving|unarchive|unarchives|unarchiving|exclude|excludes|excluding)\b|\bleav(?:e|es|ing)\b(?:[^.?!]|\.(?=\S))*?\bout\b|\b(?:count|counts|counting|include|includes|including)\b(?:[^.?!]|\.(?=\S))*?\b(?:in|into|toward|towards)\s+(?:the\s+)?(?:[\w'-]+\s+){0,2}rate\b|\b(?:count|counts|counting|include|includes|including)\b(?:[^.?!]|\.(?=\S))*?\bagain\b|\bbring\b(?:[^.?!]|\.(?=\S))*\bback\b/i,
+  'scheduler-board': { test: t => verbObjectTail(t, BOARD_VERBS, BOARD_TAIL) },
 };
+// The report family's field clears are changes too ("clear the report footer").
+const REPORT_VERBS = FAMILY_VERBS.report;
+FAMILY_VERBS.report = { test: t => REPORT_VERBS.test(t) || REPORT_CLEAR.test(t) };
+// A family's own delete words (G3): a safety document is archived (its only
+// delete), vacation hours are cleared. They count for that family alone.
+const FAMILY_DELETE_RE = {
+  safety: /\barchiv(?:e|es|ing)\b/i,
+  vacation: /\bclear(?:s|ing)?\b/i,
+};
+const FAMILY_DELETE_WORD = {
+  safety: /^archiv(?:e|es|ing)$/,
+  vacation: /^clear(?:s|ing)?$/,
+};
+// "Show Hillview Lot on the scheduler board" asks for a row to be shown: not a
+// question, as "show me the board" is.
+const SHOW_NOT = new Set(['me', 'us', 'all', 'every', 'everything', 'everyone', 'what', 'who', 'which', 'how', 'where', 'when', 'jobs', 'my', 'our', 'any']);
+function showOnBoard(t) {
+  const m = /^\s*show\s+(\S+)/i.exec(t);
+  if (!m || SHOW_NOT.has(m[1].toLowerCase().replace(/[^a-z']/g, ''))) return false;
+  return verbObjectTail(t.replace(/^\s+/, ''), 'show', /^(?:on|onto)\s+(?:the\s+)?(?:scheduler(?:'s)?\s+)?board\b/i);
+}
 // "the link", "a link", "send me the link": the noun, not the verb (as
 // NOUN_USE_RE reads "set", "update" and "record"). Only the family verb test
 // reads the text without them: a delete's object still sees "link" (FIELD_WORDS).
@@ -103,8 +216,12 @@ const LINK_NOUN_RE = /\b(the|a|an|any|some|no|this|that|these|those|my|our|your|
 const PO_CREATE_RE = /\b(?:create|creates|creating|raise|raises|raising|make|makes|making)\b/i;
 const PO_WORD_RE = /\bp\.?o\.?s?\b|\bpurchase[\s-]+orders?\b/i;
 const ROWS_WORD_RE = /\bprocurement\b|\brows?\b|\blines?\b/i;
-function familyNamed(f, g) {
+function familyNamed(f, g, ctx) {
   if (f === 'equipment-hours') return FAMILY_NOUNS[f].test(g) && !EQUIP_NOT_SETTING.test(g);
+  if (f === 'report') return reportNamed(g, ctx);
+  if (f === 'report-contact' && !SUPPLIER_NAMED_RE.test(g) && FAMILY_NOUNS['supplier-contact'].test(g)) return true;
+  // A report contact named as one is never a supplier's.
+  if (f === 'supplier-contact' && !SUPPLIER_NAMED_RE.test(g) && FAMILY_NOUNS['report-contact'].test(g)) return false;
   if (FAMILY_NOUNS[f].test(g)) return true;
   return f === 'po-from-procurement' && PO_CREATE_RE.test(g) && PO_WORD_RE.test(g) && ROWS_WORD_RE.test(g);
 }
@@ -116,6 +233,10 @@ const RECORD_NOUNS = {
   'supplier-contact': new Set(['contact', 'contacts']),
   doc: new Set(['file', 'files', 'document', 'documents', 'doc', 'docs', 'photo', 'photos', 'drawing', 'drawings', 'picture', 'pictures']),
   deadline: new Set(['deadline', 'deadlines']),
+  vacation: new Set(['vacation', 'hours', 'allowance', 'allowances', 'bank', 'pto', 'figure', 'figures']),
+  report: new Set(['report', 'reports', 'template', 'templates', 'schedule', 'schedules']),
+  'report-contact': new Set(['contact', 'contacts']),
+  safety: new Set(['document', 'documents', 'doc', 'docs', 'talk', 'talks', 'form', 'forms']),
 };
 // "…from Copperline Supply's contacts", "…from procurement": a list the record is taken off.
 const CONTAINER_RE = {
@@ -123,6 +244,10 @@ const CONTAINER_RE = {
   'supplier-contact': /\bcontacts?\b/,
   doc: /\bdocuments?\b|\bdocs\b/,
   deadline: /\bdeadlines?\b|\bhome\s+tab\b/,
+  vacation: /\bvacation\b|\ballowances?\b/,
+  report: /\b(?:custom|auto|automatic|scheduled)\s+reports\b|\breport\s+schedules\b/,
+  'report-contact': /\bcontacts\b/,
+  safety: /\bsafety\s+(?:docs|documents)\b|\btoolbox\s+talks\b/,
 };
 // A file named by its type ("Geotech Report.pdf") is a file.
 const FILE_NAME_RE = /\.(?:pdf|docx?|xlsx?|csv|pptx?|png|jpe?g|heic|gif|tiff?|txt|dwg|zip)$/;
@@ -133,6 +258,10 @@ const OFF_AN_ORDER = /^(?:p\.?o\.?s?|po[#-]?\d+|#?\d+|orders?|purchase|deliver(?
 // One record named after the preposition ("from the Rebar #4 row", "from the
 // Dana Lee contact"): what is removed is a field of it, not the record.
 const ONE_RECORD = new Set(['row', 'line', 'item', 'entry', 'contact', 'material', 'file', 'document', 'doc', 'photo', 'drawing', 'deadline']);
+// …and for the G3 families, a report, a schedule or a talk named after "from"
+// ("remove the logo from the Weekly report"): a part of it, not the record.
+const ONE_RECORD_G3 = new Set(['report', 'schedule', 'talk', 'branding']);
+const G3_DELETE_FAMILIES = new Set(['vacation', 'report', 'report-contact', 'safety']);
 // A field's name as the head of the object: "the lead time", "the phone number".
 const FIELD_WORDS = new Set(['time', 'times', 'date', 'dates', 'number', 'numbers', 'no', '#', 'quote', 'quotes', 'status', 'quantity',
   'quantities', 'qty', 'unit', 'units', 'vendor', 'vendors', 'supplier', 'suppliers', 'email', 'emails', 'e-mail', 'phone', 'phones',
@@ -147,16 +276,27 @@ function clauseWords(c) {
     .map(w => w.replace(/^[^a-z0-9#@]+|[^a-z0-9#@]+$/g, '').replace(/'s$/, '')).filter(Boolean);
 }
 
-/** The row families a delete word in the typed text is about (see RECORD_NOUNS). */
-function deleteFamilies(text, families) {
-  const out = new Set();
-  if (!families.length) return [];
-  for (const clause of text.split(CLAUSE_SPLIT)) {
+/**
+ * Each delete word in the typed text, with its object: { i, w, obj, head, p,
+ * container, containerHead, only, del } per occurrence ("only": the family a
+ * family's own delete word is for; "del": a delete word of every family).
+ */
+// "Please do not archive the Ladder Safety document": the delete word negated.
+const NEGATION = /^(?:not|never|don't|dont|do'nt|doesn't|didn't|won't|shouldn't|cannot|can't)$/;
+function deleteObjects(text) {
+  const out = [];
+  for (const clause of String(text || '').split(CLAUSE_SPLIT)) {
     const w = clauseWords(clause || '');
     for (let i = 0; i < w.length; i++) {
       let start = -1;
+      // A family's own delete word ("archive", "clear") is that family's alone.
+      let only = null;
       if (DELETE_WORD.test(w[i])) start = i + 1;
       else if (w[i] === 'get' && w[i + 1] === 'rid' && w[i + 2] === 'of') start = i + 3;
+      else {
+        only = Object.keys(FAMILY_DELETE_WORD).find(f => FAMILY_DELETE_WORD[f].test(w[i])) || null;
+        if (only) start = i + 1;
+      }
       if (start < 0) continue;
       let p = start;
       while (p < w.length && !PREPS.has(w[p])) p++;
@@ -165,29 +305,84 @@ function deleteFamilies(text, families) {
       let q = p + 1;
       while (q < w.length && !PREPS.has(w[q])) q++;
       const container = w.slice(p + 1, q);
-      const containerHead = container[container.length - 1] || '';
-      // "remove the contact from the Rebar #4 row": a field of that row.
-      if (ONE_RECORD.has(containerHead)) continue;
-      const head = obj[obj.length - 1];
-      const rest = w.slice(p).join(' ');
-      const removing = /^remov/.test(w[i]);
-      // "remove the Geotech Report.pdf from the Submittals folder": out of a
-      // folder (the tab offers no such move), never the file's delete.
-      const outOfFolder = removing && ['from', 'off', 'out'].includes(w[p]) && w.slice(p + 1).some(x => /^folders?$/.test(x));
-      for (const f of families) {
-        const nouns = RECORD_NOUNS[f];
-        if (!nouns) continue;
-        if (f === 'doc' && removing && ['from', 'off'].includes(w[p]) && container.some(x => OFF_AN_ORDER.test(x))) continue;
-        if (f === 'doc' && outOfFolder) continue;
-        if (nouns.has(head)) { out.add(f); continue; }
-        // "delete the link between the Geotech Report.pdf and PO-0042": the link, not the file.
-        if (FIELD_WORDS.has(head) || (f === 'doc' && obj.some(x => x === 'link' || x === 'links'))) continue;
-        if (f === 'doc' && obj.some(x => FILE_NAME_RE.test(x))) { out.add(f); continue; }
-        if (obj.some(x => nouns.has(x)) || (CONTAINER_RE[f] && CONTAINER_RE[f].test(rest))) out.add(f);
-      }
+      out.push({ i, w, obj, head: obj[obj.length - 1], p, container, containerHead: container[container.length - 1] || '', only, del: !only,
+        neg: i > 0 && NEGATION.test(w[i - 1]) });
     }
   }
-  return families.filter(f => out.has(f));
+  return out;
+}
+
+// "Clear up the vacation questions", "clear my head", "clear the air": no
+// record cleared. A vacation record's delete names it as its object's head
+// ("clear jordan.m's vacation", "delete the 2027 hours").
+const NOT_CLEARED = new Set(['up', 'my', 'your', 'our', 'head', 'air', 'mind']);
+const vacationObject = o => RECORD_NOUNS.vacation.has(o.head) && !NOT_CLEARED.has(o.obj[0]) && !o.obj.includes('air') && !o.obj.includes('head');
+/** "clear <a login's> vacation (hours, PTO, allowance)": a vacation record cleared. */
+function vacationCleared(text) {
+  return deleteObjects(text).some(o => o.only === 'vacation' && vacationObject(o));
+}
+/** An object that ends on a Safety Center record named as one ("… safety document", "… toolbox talk"). */
+const safetyOwn = o => RECORD_NOUNS.safety.has(o.head) && FAMILY_NOUNS.safety.test(o.obj.slice(-2).join(' '));
+
+/**
+ * Which report delete the object names (G3): a schedule ("the … schedule",
+ * "the scheduled report", "the … emails") is a schedule's delete, Custom
+ * Reporting's or an Auto Report's; an auto report is an Auto Report's; else
+ * the saved report's own.
+ */
+function reportDeleteKinds(o) {
+  const words = o.obj;
+  if (words.some(x => /^auto(?:matic|mated)?$/.test(x))) return ['autoreport.schedule.delete'];
+  if (SCHEDULE_HEADS.has(o.head) || words.includes('scheduled') || /^e-?mails?$/.test(o.head)) return ['custom-schedule.delete', 'autoreport.schedule.delete'];
+  return ['custom-report.delete'];
+}
+
+/** The row families a delete word in the typed text is about (see RECORD_NOUNS), and for the report family which of its deletes. */
+function deleteTargets(text, families) {
+  const out = new Set();
+  const kinds = {};
+  if (!families.length) return { families: [], kinds };
+  const add = (f, o) => {
+    out.add(f);
+    if (f === 'report') kinds.report = [...new Set((kinds.report || []).concat(reportDeleteKinds(o)))];
+  };
+  for (const o of deleteObjects(text)) {
+    const { w, i, obj, head, p, container, containerHead, only } = o;
+    // "remove the contact from the Rebar #4 row": a field of that row.
+    if (ONE_RECORD.has(containerHead)) continue;
+    const rest = w.slice(p).join(' ');
+    const removing = /^remov/.test(w[i]);
+    // "remove the Geotech Report.pdf from the Submittals folder": out of a
+    // folder (the tab offers no such move), never the file's delete.
+    const outOfFolder = removing && ['from', 'off', 'out'].includes(w[p]) && w.slice(p + 1).some(x => /^folders?$/.test(x));
+    for (const f of families) {
+      const nouns = RECORD_NOUNS[f];
+      if (!nouns) continue;
+      if (only && only !== f) continue;
+      // A G3 record's delete asked not to be done is no delete of it.
+      if (G3_DELETE_FAMILIES.has(f) && o.neg) continue;
+      if (G3_DELETE_FAMILIES.has(f) && ONE_RECORD_G3.has(containerHead) && ['from', 'off', 'out', 'in'].includes(w[p])) continue;
+      // "remove the Ladder talk from the injury rate": left out of the rate, not archived.
+      if (f === 'safety' && ['from', 'off', 'out'].includes(w[p]) && container.includes('rate')) continue;
+      // "delete the Timesheet policy safety document": a Safety Center
+      // document named as one is the Safety Center's, whatever its name holds.
+      if (f !== 'safety' && safetyOwn(o)) continue;
+      if (f === 'doc' && removing && ['from', 'off'].includes(w[p]) && container.some(x => OFF_AN_ORDER.test(x))) continue;
+      if (f === 'doc' && outOfFolder) continue;
+      // Vacation hours are named as the object's head, never only somewhere
+      // in it ("clear up the vacation questions").
+      if (f === 'vacation') { if (vacationObject(o)) add(f, o); continue; }
+      if (nouns.has(head)) { add(f, o); continue; }
+      // "delete the link between the Geotech Report.pdf and PO-0042": the link, not the file.
+      if (FIELD_WORDS.has(head) || (f === 'doc' && obj.some(x => x === 'link' || x === 'links'))) continue;
+      if (f === 'doc' && obj.some(x => FILE_NAME_RE.test(x))) { add(f, o); continue; }
+      if (obj.some(x => nouns.has(x)) || (CONTAINER_RE[f] && CONTAINER_RE[f].test(rest))) add(f, o);
+    }
+  }
+  return { families: families.filter(f => out.has(f)), kinds };
+}
+function deleteFamilies(text, families) {
+  return deleteTargets(text, families).families;
 }
 const FAMILY_KINDS = {
   procurement: ['procurement.delete'],
@@ -196,6 +391,12 @@ const FAMILY_KINDS = {
   doc: ['docs.delete', 'docs.folder.delete'],
   deadline: ['deadline.delete'],
   'equipment-hours': [],
+  people: [],
+  vacation: ['vacation.clear-hours'],
+  report: ['custom-report.delete', 'custom-schedule.delete', 'autoreport.schedule.delete'],
+  'report-contact': ['report-contact.delete'],
+  safety: ['safety.document.archive'],
+  'scheduler-board': [],
 };
 const DELETE_KINDS = PO_DELETE_KINDS.concat(...Object.values(FAMILY_KINDS));
 
@@ -270,9 +471,29 @@ function textOf(message) {
   return String(message == null ? '' : message).replace(/\s+/g, ' ').trim().slice(0, 4000);
 }
 
+// "Update me on…", "update us": a report asked for, not a change.
+const UPDATE_ME_RE = /\b(updates?)\s+(me|us)\b/gi;
+
 /** The text the verb and noun tests read: without the phrases that name other records. */
 function gateText(message) {
-  return textOf(message).replace(NOT_OURS_RE, ' ').replace(NOUN_USE_RE, '$1 _');
+  return textOf(message).replace(NOT_OURS_RE, ' ').replace(NOUN_USE_RE, '$1 _').replace(UPDATE_ME_RE, '_ $2');
+}
+
+/**
+ * The text the verb tests read (G3): without the names of the reader's own
+ * saved reports that hold a change word ("Send the Weekly Owner Update report
+ * to Pat" asks for nothing to change). A name of two words or more, typed
+ * whole; taking it out can only take a verb away, never add one.
+ */
+function withoutNames(g, names) {
+  let out = g;
+  for (const n of Array.isArray(names) ? names : []) {
+    const name = textOf(n);
+    if (name.split(' ').length < 2 || !(VERB_RE.test(name) || DELETE_RE.test(name))) continue;
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+');
+    out = out.replace(new RegExp(`(^|[^\\w])${esc}(?=$|[^\\w])`, 'gi'), '$1 _ ');
+  }
+  return out;
 }
 
 // ── A record's name, read as one ─────────────────────────────────────────────
@@ -322,6 +543,7 @@ const nameFieldHead = (f, x) => FIELD_WORDS.has(x);
 function deleteStart(w, i) {
   if (DELETE_WORD.test(w[i])) return i + 1;
   if (w[i] === 'get' && w[i + 1] === 'rid' && w[i + 2] === 'of') return i + 3;
+  if (Object.values(FAMILY_DELETE_WORD).some(re => re.test(w[i]))) return i + 1;
   return -1;
 }
 /** One clause's delete objects' names: [first, last] word spans to read as one word. */
@@ -420,18 +642,21 @@ function joinNames(t, families) {
 
 /**
  * What the typed words alone say, a record's name read as one word (see
- * joinNames).
+ * joinNames). `ctx` (optional, the chat handler's):
+ * { names, ownsReport }, the reader's saved reports' names and whether one is
+ * theirs; they only ever take a change word away, or read "my report" as one.
  */
-function readIntent(message) {
+function readIntent(message, ctx) {
   const t = unquoted(textOf(message));
-  const first = readTyped(t);
+  const first = readTyped(t, ctx);
   const joined = first.families.length ? joinNames(t, first.families) : t;
-  return joined === t ? first : readTyped(joined);
+  return joined === t ? first : readTyped(joined, ctx);
 }
-function readTyped(message) {
+function readTyped(message, ctx) {
   const t = textOf(message);
-  const g = gateText(message);
-  const help = HELP_RE.test(t);
+  const g0 = gateText(message);
+  const g = withoutNames(g0, ctx && ctx.names);
+  const help = HELP_RE.test(t) && !showOnBoard(t);
   const verb = VERB_RE.test(g) || DELETE_RE.test(g);
   const noun = NOUN_RE.test(g);
   // The purchase-order family, exactly as before the row families.
@@ -444,10 +669,11 @@ function readTyped(message) {
   // the family's own), not as a question.
   const fv = g.replace(LINK_NOUN_RE, (m, a, b) => `${a || b} _`);
   const families = Boolean(t) && !help
-    ? Object.keys(FAMILY_NOUNS).filter(f => familyNamed(f, g) && (verb || Boolean(FAMILY_VERBS[f] && FAMILY_VERBS[f].test(fv)))) : [];
+    ? Object.keys(FAMILY_NOUNS).filter(f => familyNamed(f, g0, ctx) && (verb || Boolean(FAMILY_VERBS[f] && FAMILY_VERBS[f].test(fv)))) : [];
   // A family's delete tool only for a delete of that family's record.
-  const delFamilies = DELETE_RE.test(t) ? deleteFamilies(g, families) : [];
-  return { change: poChange || families.length > 0, poChange, del, cancelOnly, help, families, delFamilies };
+  const delWord = DELETE_RE.test(g) || families.some(f => FAMILY_DELETE_RE[f] && FAMILY_DELETE_RE[f].test(g));
+  const targets = delWord ? deleteTargets(g, families) : { families: [], kinds: {} };
+  return { change: poChange || families.length > 0, poChange, del, cancelOnly, help, families, delFamilies: targets.families, delKinds: targets.kinds };
 }
 
 /** Is this an open question about a purchase-order kind (not a row family's)? */
@@ -466,8 +692,8 @@ function isPOKind(kind) {
  * holds; an array means only those (an open needs row with no change words,
  * or one of its own choices sent back).
  */
-function gate({ message, renders, threadOwned, shared, needs, fileCount }) {
-  const out = gatePO({ message, renders, threadOwned, shared, needs });
+function gate({ message, renders, threadOwned, shared, needs, fileCount, records }) {
+  const out = gatePO({ message, renders, threadOwned, shared, needs, records });
   // A file put somewhere ("file this in Permits", "attach the receipt to
   // PO-0043") is a filing request: the filing tools', never the Documents
   // family's (G2), whatever the console claims. A file's delete is never a
@@ -491,8 +717,8 @@ function gate({ message, renders, threadOwned, shared, needs, fileCount }) {
   return out;
 }
 
-function gatePO({ message, renders, threadOwned, shared, needs }) {
-  const none = { offer: false, del: false, kinds: null, families: [], delFamilies: [], po: false, intent: readIntent(message) };
+function gatePO({ message, renders, threadOwned, shared, needs, records }) {
+  const none = { offer: false, del: false, kinds: null, families: [], delFamilies: [], delKinds: {}, po: false, intent: readIntent(message, records) };
   if (!Array.isArray(renders) || !renders.includes('action')) return none;
   if (!threadOwned || shared) return none;
   const open = needs && typeof needs === 'object' && needs.kind && !FILE_KINDS.includes(needs.kind) ? needs : null;
@@ -501,9 +727,9 @@ function gatePO({ message, renders, threadOwned, shared, needs }) {
   // question and is never read for change or delete words of its own.
   const answer = Boolean(open && isChoiceAnswer(message, open));
   const intent = answer
-    ? Object.assign({}, none.intent, { change: false, poChange: false, del: false, cancelOnly: false, choice: true, families: [], delFamilies: [] })
+    ? Object.assign({}, none.intent, { change: false, poChange: false, del: false, cancelOnly: false, choice: true, families: [], delFamilies: [], delKinds: {} })
     : none.intent;
-  const fam = { families: intent.families || [], delFamilies: intent.delFamilies || [] };
+  const fam = { families: intent.families || [], delFamilies: intent.delFamilies || [], delKinds: intent.delKinds || {} };
   if (intent.poChange) {
     return Object.assign({ offer: true, del: intent.del || Boolean(open && openAllowsDelete(open)), kinds: null, po: true, intent }, fam);
   }
@@ -539,4 +765,4 @@ function openAllowsDelete(open) {
   return Boolean(n && n.allowDelete === true);
 }
 
-module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind };
+module.exports = { CHANGE_VERBS, DELETE_KINDS, PO_DELETE_KINDS, FILE_KINDS, FAMILY_NOUNS, readIntent, deleteFamilies, deleteTargets, readFiling, gate, openAllowsDelete, isChoiceAnswer, isPOKind };

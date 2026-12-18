@@ -721,17 +721,33 @@ async function testMathis() {
   // bid line or cost rows. A kind that ever does must go through
   // api/bid-items.js or api/data/[key].js, so the money rule holds for it.
   // The Home tab's deadlines are their own table, and the hours a work day
-  // the company's equipment setting, not a job.
+  // the company's equipment setting, not a job. The office records are the
+  // Team Directory's, vacation's, Custom Reporting's, the Auto Reports', the
+  // report branding's and the Safety Center's own tables; the data handler is
+  // run for the Scheduler board's rows alone (checked below), and the board's
+  // own handler only to read it.
   const handlers = Object.keys(invoke.HANDLERS).sort();
-  assert('the handlers Mathis runs are the purchase orders\', the catalogue\'s, the documents\', Procurement\'s, the supplier contacts\', the deadlines\' and the equipment setting\'s alone',
-    JSON.stringify(handlers) === JSON.stringify(['deadlines', 'document-upload-url', 'documents', 'equipment-utilization', 'po-catalog', 'procurement', 'purchase-orders', 'supplier-contacts']), JSON.stringify(handlers));
+  assert('the handlers Mathis runs are the purchase orders\', the catalogue\'s, the documents\', Procurement\'s, the supplier contacts\', the deadlines\', the equipment setting\'s and the office records\' alone',
+    JSON.stringify(handlers) === JSON.stringify(['company/branding', 'custom-report-schedules', 'custom-reports', 'data/[key]', 'deadlines', 'document-upload-url', 'documents', 'email/report-schedules', 'employees', 'equipment-utilization', 'po-catalog', 'procurement', 'purchase-orders', 'report-contacts', 'safety-documents', 'scheduler/board', 'supplier-contacts', 'vacation']), JSON.stringify(handlers));
   const kinds = [...registry.KINDS, ...registry.FILE_KINDS, ...(registry.ROW_KINDS || [])];
-  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline or hours a work day one',
-    kinds.length > 0 && kinds.every(k => /^(po|docs|procurement|supplier-contacts|deadline)\./.test(k) || k === 'equipment.hours-per-day'), JSON.stringify(kinds));
+  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day or office record one',
+    kinds.length > 0 && kinds.every(k => /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched)\./.test(k) || k === 'equipment.hours-per-day'),
+    JSON.stringify(kinds.filter(k => !/^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched)\./.test(k) && k !== 'equipment.hours-per-day')));
   const src = ['api/lib/mathis-actions', 'api/lib/mathis-actions/kinds', 'api/ai'].flatMap(d => fs.readdirSync(path.join(ROOT, d)).filter(f => f.endsWith('.js')).map(f => path.join(ROOT, d, f)));
   // Its code, that is: a comment may name the flag (invoke.js says why it is
   // never sent), so comments are taken out first, as test-job-page-tabs-sync does.
   const strip = text => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');
+  // The data handler saves a job as well, so where Mathis runs it is pinned:
+  // the Scheduler board's rows, by that key's name, and nowhere else.
+  const dataUses = src.flatMap(f => (strip(fs.readFileSync(f, 'utf8')).match(/.*['"`]data\/\[key\]['"`].*/g) || [])
+    .map(l => path.relative(ROOT, f) + ': ' + l.trim()));
+  const schedSrc = fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/scheduler.js'), 'utf8');
+  assert('the data handler is run for the Scheduler board\'s rows (fct_scheduler_rows) alone, never a job\'s key',
+    dataUses.length === 2
+      && dataUses.some(u => /^api\/lib\/mathis-actions\/invoke\.js: 'data\/\[key\]':\s+\(\) => require\('\.\.\/\.\.\/data\/\[key\]'\),$/.test(u))
+      && dataUses.some(u => /^api\/lib\/mathis-actions\/kinds\/scheduler\.js: .*handler: 'data\/\[key\]', method: 'PATCH', query: \{ key: ROWS_KEY \}/.test(u))
+      && /\nconst ROWS_KEY = 'fct_scheduler_rows';\n/.test(schedSrc),
+    dataUses.join(' | '));
   assert('Mathis never sends costFree', src.every(f => !/costFree/.test(strip(fs.readFileSync(f, 'utf8')))),
     src.filter(f => /costFree/.test(strip(fs.readFileSync(f, 'utf8')))).map(f => path.relative(ROOT, f)).join(', '));
   assert('  (control) what is left after the strip still shows a body that sends it, and no comment that names it',

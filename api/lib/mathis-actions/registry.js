@@ -460,7 +460,7 @@ function tierSeesTag(authz, division, tier, tag) {
  * may write, only the kinds the gate allows, delete tools only when allowed.
  * The `ledger` key stays here; the API gets name, description, input_schema.
  */
-function toolsFor(authz, { del, kinds, families, delFamilies, po } = {}) {
+function toolsFor(authz, { del, kinds, families, delFamilies, delKinds, po } = {}) {
   const want = Array.isArray(kinds) ? new Set(kinds.map(k => TOOL_FOR_KIND[k]).filter(Boolean)) : null;
   const divs = policy.writableDivisions(authz);
   // The purchase-order tools, exactly as before the row kinds: unless the
@@ -469,7 +469,7 @@ function toolsFor(authz, { del, kinds, families, delFamilies, po } = {}) {
     .filter(t => !t.danger || del)
     .filter(t => !want || want.has(t.name))
     .map(t => ({ name: t.name, description: t.description, input_schema: t.schema(divs) }));
-  return out.concat(rowToolsFor(authz, { del, want, families, delFamilies }));
+  return out.concat(rowToolsFor(authz, { del, want, families, delFamilies, delKinds }));
 }
 
 /**
@@ -479,12 +479,17 @@ function toolsFor(authz, { del, kinds, families, delFamilies, po } = {}) {
  * a question about a delete), and only where the kind's policy lets this
  * login make that change now.
  */
-function rowToolsFor(authz, { del, want, families, delFamilies }) {
+function rowToolsFor(authz, { del, want, families, delFamilies, delKinds }) {
   const fam = new Set(Array.isArray(families) ? families : []);
   const delFam = new Set(Array.isArray(delFamilies) ? delFamilies : []);
+  // A family whose delete words named one kind of its records (G3: "delete
+  // the … schedule" is not "delete the … report") offers that kind's delete
+  // tool only.
+  const only = delKinds && typeof delKinds === 'object' ? delKinds : {};
   const out = [];
   for (const t of ROW_TOOLS) {
-    const byFamily = fam.has(t.family) && (!t.danger || delFam.has(t.family));
+    const kindOk = !Array.isArray(only[t.family]) || only[t.family].includes(t.kind);
+    const byFamily = fam.has(t.family) && (!t.danger || (delFam.has(t.family) && kindOk));
     const byQuestion = Boolean(want && want.has(t.name)) && (!t.danger || del);
     if (!byFamily && !byQuestion) continue;
     const spec = rowKinds.KINDS[t.kind];

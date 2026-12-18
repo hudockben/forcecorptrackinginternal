@@ -4402,6 +4402,56 @@ function seed(srv) {
   }
 
   // ════════════════════════════════════════════════════════════════════
+  section('A change confirmed from a Mathis card — recordsChanged reads it again, never under an edit');
+  {
+    const srv = seed(makeServer());
+    srv.contacts = [{ id: 1, project_id: 'p1', email: 'owner@acme.com', name: 'Olivia Owner', role: 'owner', auto_add: true }];
+    const h = boot({ server: srv });
+    const M = h.window.FCTCustomReports;
+    assert('the module offers recordsChanged', typeof M.recordsChanged === 'function');
+    await h.render();
+    await tick();
+    const lists = () => h.srv.calls('GET', e => !e.q.runs && !e.q.deleted && !e.q.run).length;
+    let n = lists();
+    let s = h.srv.callsTo('/api/custom-report-schedules', 'GET').length;
+    srv.add({ name: 'Made in chat', definition: { v: 1, sections: [{ type: 'notes', text: 'From a card' }] } });
+    M.recordsChanged('custom-report');
+    await tick(); await tick();
+    assert('a saved report: the list is read again, and shows it', lists() === n + 1 && h.S().reports.some(r => r.name === 'Made in chat'), lists() - n);
+    assert('…with the schedules (admin and level 3 see them)', h.srv.callsTo('/api/custom-report-schedules', 'GET').length === s + 1);
+    let c = h.srv.callsTo('/api/report-contacts', 'GET').length;
+    M.recordsChanged('report-contact');
+    await tick(); await tick();
+    assert('a saved contact: the contacts are read again', h.srv.callsTo('/api/report-contacts', 'GET').length === c + 1);
+    const b = h.srv.callsTo('/api/company/branding', 'GET').length;
+    M.recordsChanged('branding');
+    await tick(); await tick();
+    assert('the branding: read again at once, not after its five minutes', h.srv.callsTo('/api/company/branding', 'GET').length === b + 1);
+    h.click(h.$('.cr-card[data-starter="customer_progress"]'));
+    await tick();
+    n = lists();
+    M.recordsChanged('custom-report');
+    await tick(); await tick();
+    assert('with a report open in the builder: the list is not read under it', h.S().view === 'edit' && lists() === n, lists() - n);
+    h.click(h.act('contacts'));
+    await tick();
+    h.click(h.act('ct-add'));
+    await tick();
+    c = h.srv.callsTo('/api/report-contacts', 'GET').length;
+    M.recordsChanged('report-contact');
+    await tick(); await tick();
+    assert('with a contact\'s form open: the contacts are not read under it', !!h.S().contactEdit && h.srv.callsTo('/api/report-contacts', 'GET').length === c);
+    h.mount.remove();
+    const all = h.srv.log.length;
+    M.recordsChanged('custom-report');
+    M.recordsChanged('branding');
+    M.recordsChanged('report-contact');
+    await tick(); await tick();
+    assert('the tab off the page: nothing is read', h.srv.log.length === all, h.srv.log.slice(all).map(e => e.path).join());
+    h.close();
+  }
+
+  // ════════════════════════════════════════════════════════════════════
   section('Source rules');
   {
     const code = UI.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');

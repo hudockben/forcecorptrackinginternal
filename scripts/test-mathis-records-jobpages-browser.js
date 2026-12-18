@@ -28,12 +28,18 @@
  *     'equipment-hours' message of the division 'company' drops the
  *     equipment figures (EquipCost.invalidate); and the pages list 'doc',
  *     'deadline' and 'equipment-hours' in FCT_RECORDS_LISTENS.
+ *   - PR 3, G3: a saved custom report ('custom-report') or report contact
+ *     ('report-contact') of the page's division, and the company's report
+ *     branding ('branding', division 'company'), are handed to Custom
+ *     Reporting (FCTCustomReports.recordsChanged), which reads them again
+ *     where its tab is showing; the pages list the three.
+ *
  *   - A page loaded new while the browser holds an older copy of a shared
  *     script (cached at the URL it was pinned at before its hook): the page
  *     asks for the script at its new pin, so each kind in its
  *     FCT_RECORDS_LISTENS has its hook (procurement.js?v=2 on tracker.html,
  *     PR 3, G1; equipment-cost.js?v=2 on the job pages, executive.html and
- *     quarry.html, G2).
+ *     quarry.html, G2; custom-reports.js?v=3 on the job pages, G3).
  *
  * Run: node scripts/test-mathis-records-jobpages-browser.js
  *      (skips cleanly when playwright is not installed; PW_CHROMIUM picks the browser binary)
@@ -178,7 +184,8 @@ async function pageChecks(browser, file, division) {
 
   // ── Records messages ──
   const listens = await page.evaluate(() => window.FCT_RECORDS_LISTENS || null);
-  const want = division === 'turf' ? ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours'] : ['doc', 'po', 'deadline', 'equipment-hours'];
+  const G3 = ['custom-report', 'report-contact', 'branding'];
+  const want = (division === 'turf' ? ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours'] : ['doc', 'po', 'deadline', 'equipment-hours']).concat(G3);
   ok(`FCT_RECORDS_LISTENS is ${JSON.stringify(want)}`, JSON.stringify(listens) === JSON.stringify(want), listens);
   let n = W.poGets.length;
   await post(page, { kind: 'po', division: division === 'turf' ? 'paving' : 'turf', ids: ['x'] });
@@ -280,6 +287,28 @@ async function pageChecks(browser, file, division) {
   await sleep(600);
   ok('  an hours message filed under a division (not the company) is ignored', await page.evaluate(() => window.__invalidated === 1));
 
+  // ── PR 3, G3: Custom Reporting's saved reports, contacts and the branding ──
+  await page.evaluate(() => {
+    window.__crCalls = [];
+    window.FCTCustomReports = window.FCTCustomReports || {};
+    const was = window.FCTCustomReports.recordsChanged;
+    window.FCTCustomReports.recordsChanged = function (k) { window.__crCalls.push(k); return typeof was === 'function' ? was.apply(this, arguments) : undefined; };
+  });
+  const other = division === 'paving' ? 'turf' : 'paving';
+  await post(page, { kind: 'custom-report', division, ids: ['7'] });
+  await post(page, { kind: 'report-contact', division, ids: ['3'] });
+  await post(page, { kind: 'branding', division: 'company', ids: [] });
+  ok('a saved report, a saved contact (this division) and the branding (the company): Custom Reporting is told each',
+    await until(() => page.evaluate(() => JSON.stringify(window.__crCalls.slice().sort()) === '["branding","custom-report","report-contact"]'), 2500),
+    await page.evaluate(() => window.__crCalls));
+  await page.evaluate(() => { window.__crCalls.length = 0; });
+  await post(page, { kind: 'custom-report', division: other, ids: ['7'] });
+  await post(page, { kind: 'report-contact', division: 'company', ids: ['3'] });
+  await post(page, { kind: 'branding', division, ids: [] });
+  await sleep(700);
+  ok('  another division\'s report or contact, or branding filed under a division: ignored', await page.evaluate(() => window.__crCalls.length === 0),
+    await page.evaluate(() => window.__crCalls));
+
   // ── A single-order POST answered deleted or moved ──
   await page.evaluate(() => {
     const p = getProj('p1');
@@ -357,6 +386,8 @@ const OLD_COPIES = [
     'Boolean(window.FCTProcurement) && typeof FCTProcurement.contactsChanged === "function"', ['supplier-contact']],
   ['/equipment-cost.js', 'equipment-cost.js', t => t.replace('window.EquipCost = { panel, executive, invalidate,', 'window.EquipCost = { panel, executive,'),
     'Boolean(window.EquipCost) && typeof EquipCost.invalidate === "function"', ['equipment-hours']],
+  ['/custom-reports.js?v=2', 'custom-reports.js', t => t.replace('    renderTab,\n    recordsChanged,\n', '    renderTab,\n'),
+    'Boolean(window.FCTCustomReports) && typeof FCTCustomReports.recordsChanged === "function"', ['custom-report', 'report-contact', 'branding']],
 ];
 const JOB_PAGES = [['tracker.html', 'turf'], ['paving.html', 'paving'], ['kiewit-pinetree.html', 'kiewit'], ['kiewit-mansio.html', 'mansio'],
   ['executive.html', 'executive'], ['quarry.html', 'quarry']];

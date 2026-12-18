@@ -22,7 +22,14 @@
  *     tools offered only by its own intent family (delete only with a delete
  *     word, never to a question or an older widget), the PO tools exactly as
  *     before for every PO phrase, the policy at every level (levelFor read
- *     only behind hasDivisionAccess), and the card filter's row-kind tier.
+ *     only behind hasDivisionAccess), and the card filter's row-kind tier;
+ *   - G2 (a job's Documents, Home tab deadlines, the hours a work day) and G3
+ *     (the Team Directory, the Scheduler's crew list, vacation hours, custom
+ *     reports and their schedules, Auto Reports, report contacts, the report
+ *     branding, Safety Center documents, the Scheduler board's rows): which
+ *     messages open them, who may at every level (never looser than the
+ *     handler or the page), what each tool can never carry, and which pages
+ *     read each kind again.
  *
  * Run: node scripts/test-mathis-actions.js
  */
@@ -329,8 +336,16 @@ const G1_KINDS = ['procurement.row.create', 'procurement.row.edit', 'procurement
 // G2: a job's Documents, the Home tab's deadlines, the company's hours a work day.
 const G2_KINDS = ['docs.edit', 'docs.delete', 'docs.restore', 'docs.folder.create', 'docs.folder.delete',
   'deadline.create', 'deadline.delete', 'deadline.restore', 'equipment.hours-per-day'];
-const ROW_ALL = G1_KINDS.concat(G2_KINDS);
-ok('kinds/index.js holds the G1 and G2 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
+// G3: the office records (people and vacation, reports, safety documents, the Scheduler board).
+const G3_KINDS = ['employees.patch.person', 'employees.patch.scheduler', 'vacation.set-hours', 'vacation.clear-hours', 'vacation.copy-year',
+  'custom-report.create', 'custom-report.edit', 'custom-report.delete', 'custom-report.restore', 'custom-schedule.delete',
+  'autoreport.schedule.toggle', 'autoreport.schedule.delete', 'report-contact.delete',
+  'branding.edit', 'safety.document.exclude-rate', 'safety.document.archive', 'safety.document.restore', 'sched.board-rows'];
+// Not from chat until the owner decides on email (F5): a saved report
+// contact is someone the reports are emailed to.
+const NOT_FROM_CHAT = ['report-contact.create', 'report-contact.edit', 'report-contact.restore'];
+const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS);
+ok('kinds/index.js holds the G1, G2 and G3 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
   JSON.stringify(registry.ROW_KINDS.slice().sort()) === JSON.stringify(ROW_ALL.slice().sort()) && registry.KINDS.every(k => !rowKinds.isRowKind(k)),
@@ -423,8 +438,10 @@ for (const [m, fams, dels] of [
   ['remove the contact from the Rebar #4 row on procurement', null, []],
   ['delete Rebar #4 from the materials list', ['procurement'], ['procurement']],
   ['remove Chris Park from the supplier contacts', ['supplier-contact'], ['supplier-contact']],
-  ['get rid of the Dana Lee contact', ['supplier-contact'], ['supplier-contact']],
-  ['delete the contact Dana Lee at Northwind Rebar', ['supplier-contact'], ['supplier-contact']],
+  // A contact by name alone may be a supplier's or a report's (G3): both
+  // delete tools, each behind its own level.
+  ['get rid of the Dana Lee contact', ['supplier-contact', 'report-contact'], ['supplier-contact', 'report-contact']],
+  ['delete the contact Dana Lee at Northwind Rebar', ['supplier-contact', 'report-contact'], ['supplier-contact', 'report-contact']],
 ]) {
   const r = g(m);
   ok(`"${m}": delete tools for ${dels.join(', ') || 'no family'}`, r.offer && (!fams || fams.every(f => r.families.includes(f)))
@@ -671,7 +688,9 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
   && preview.touchedOut({ kind: 'supplier-contact', divisions: ['turf'], ids: ['sc1'] }).kind === 'supplier-contact'
   && preview.touchedOut({ kind: 'po', divisions: ['turf'], ids: ['o1'] }).kind === 'po'
   && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
-ok('every row kind\'s records kind is one the job pages listen for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours'].includes(K.records)));
+ok('every row kind\'s records kind is one a page listens for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours',
+  'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows'].includes(K.records)),
+  Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
 section('The row kinds (G2): which messages open them');
@@ -947,6 +966,422 @@ ok('a red card asks for a name as a keyboard types it (dashes and curly quotes f
   && /return typeable\(/.test(/function normTyped\(s\) \{[^}]*\}/.exec(fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/execute.js'), 'utf8'))[0]));
 ok('  no other form is taken: a file\'s delete card holds no confirmAlso', !/confirmAlso/.test(fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/execute.js'), 'utf8'))
   && !/confirmAlso/.test(fs.readFileSync(path.join(ROOT, 'api/lib/mathis-actions/kinds/documents.js'), 'utf8')));
+
+// ── PR 3, G3: the office records ────────────────────────────────────────────
+section('The row kinds (G3): which messages open them');
+const peopleK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/people.js'));
+const reportsK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/reports.js'));
+const safetyK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/safety.js'));
+const boardK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/scheduler.js'));
+const G3_OPENS = [
+  // The spec's phrases (1.8) first.
+  ['change Sam Ortiz\'s phone to 555-0142', 'people'],
+  ['set Jordan\'s vacation for 2027 to 80 hours', 'vacation'],
+  ['rename the Weekly Owner Update report to Weekly Owner Report', 'report'],
+  ['archive the Ladder Safety toolbox talk', 'safety'],
+  ['take Pine Ridge Paving off the board', 'scheduler-board'],
+  ['update Robin Hale\'s email address to robin@example.com', 'people'],
+  ['make Casey Lin report to Robin Hale in the team directory', 'people'],
+  ['take Sam Ortiz off the scheduler', 'people'],
+  ['put Sam Ortiz back on the scheduler', 'people'],
+  ['copy the 2026 vacation hours into 2027', 'vacation'],
+  ['clear Jordan\'s PTO for 2027', 'vacation'],
+  ['make a copy of the Weekly Owner Update report called Owner Update B', 'report'],
+  ['share the Weekly Owner Update custom report with the division and rename it', 'report'],
+  ['restore the Weekly Owner Update report', 'report'],
+  ['turn off the weekly paving auto report', 'report'],
+  ['stop the scheduled report for Pine Ridge', 'report'],
+  ['change the report footer to Thanks for choosing us', 'report'],
+  ['update the branding phone to 555-0100', 'report'],
+  ['add Pat Kim pat@example.com as a report contact on the Oak Street job', 'report-contact'],
+  ['change the email of the Pat Kim job contact to pk@example.com', 'report-contact'],
+  ['exclude the Ladder Safety toolbox talk from the injury rate', 'safety'],
+  ['unarchive the Ladder Safety toolbox talk', 'safety'],
+  ['put Oak Street on the board for paving', 'scheduler-board'],
+  ['hide the Pine Ridge job from the board', 'scheduler-board'],
+];
+for (const [m, fam] of G3_OPENS) {
+  const r = g(m);
+  ok(`"${m}": opens ${fam}`, r.offer && r.families.includes(fam), { offer: r.offer, families: r.families, delFamilies: r.delFamilies });
+  ok('  …and nothing from an older widget (no "action")', !g(m, { renders: OLD }).offer && !(g(m, { renders: OLD }).families || []).length);
+}
+const G3_SHUT = [
+  // The spec's phrases (1.8) first.
+  'what is Sam\'s phone number?',
+  'how much vacation does Jordan have left?',
+  'show me the scheduled reports',
+  'which safety documents need signing?',
+  'who is on the board tomorrow?',
+  'how do I add a report contact?',
+  'who is the contact for the Oak Street job?',
+  'what does the report footer say?',
+  'is Sam Ortiz on the scheduler?',
+  'when does the Weekly Owner Update report send?',
+  'how do I archive a toolbox talk?',
+  'which jobs are off the board this week?',
+  'tell me the PTO balance for Jordan',
+  // A daily, haul or incident report is another record, and a file named
+  // "… Report" is a file.
+  'add a daily report for today on Oak Street',
+  'rename the file Geotech Report to Geotech Report Rev B',
+];
+for (const m of G3_SHUT) {
+  const r = g(m);
+  const g3 = ['people', 'vacation', 'report', 'report-contact', 'safety', 'scheduler-board'];
+  ok(`"${m}": no office-record tools`, !(r.families || []).some(f => g3.includes(f)) && !(r.delFamilies || []).some(f => g3.includes(f)),
+    { offer: r.offer, families: r.families });
+}
+for (const [m, fams, dels] of [
+  ['clear Jordan\'s vacation for 2027', ['vacation'], ['vacation']],
+  ['delete Jordan\'s 2027 vacation hours', ['vacation'], ['vacation']],
+  ['set Jordan\'s vacation for 2027 to 80 hours', ['vacation'], []],
+  ['archive the Ladder Safety toolbox talk', ['safety'], ['safety']],
+  ['delete the Ladder Safety toolbox talk', ['safety'], ['safety']],
+  ['remove the Ladder Safety talk from the injury rate', ['safety'], []],
+  ['delete the Weekly Owner Update report', ['report'], ['report']],
+  ['delete the schedule for the Weekly Owner Update report', ['report'], ['report']],
+  ['delete the weekly paving auto report', ['report'], ['report']],
+  ['remove the logo from the Weekly Owner Update report', ['report'], []],
+  ['turn off the weekly paving auto report', ['report'], []],
+  ['delete the Pat Kim report contact', ['report-contact'], ['report-contact']],
+  ['remove the phone from the Pat Kim report contact', ['report-contact'], []],
+  ['delete the Dana Lee contact', ['supplier-contact', 'report-contact'], ['supplier-contact', 'report-contact']],
+  // A family's own delete word is that family's alone: a field cleared is a change.
+  ['clear the report footer', ['report'], []],
+  ['clear the phone on the Pat Kim report contact', ['report-contact'], []],
+  ['clear Sam Ortiz\'s phone number', ['people'], []],
+  ['take Pine Ridge Paving off the board', ['scheduler-board'], []],
+]) {
+  const r = g(m);
+  ok(`"${m}": delete tools for ${dels.join(', ') || 'no family'}`, r.offer && fams.every(f => r.families.includes(f))
+    && JSON.stringify(r.delFamilies) === JSON.stringify(dels), { families: r.families, delFamilies: r.delFamilies });
+}
+// Review G3-CARD-1: a family's own verb opens it only tied to its object; a
+// read request that uses one of those words is offered nothing. And a saved
+// report's name ("Weekly Owner Update") is not a change word.
+const G3_NAMES = { names: ['Weekly Owner Update', 'Crew Day Recap'], ownsReport: true };
+const G3_READS = [
+  'Count how many safety documents were signed this week',
+  'Include the toolbox talks in the weekly summary you write me',
+  'Leave the safety docs alone and tell me the sign rate',
+  'Take a look at the scheduler board for next week',
+  'Keep me posted on the scheduler board',
+  'Put together a summary of what is on the scheduler board',
+  'Bring up the scheduler board rows for paving',
+  'Copy the totals from the Pine Ridge custom report into your answer',
+  'Stop me if I am wrong, but the custom report for Pine Ridge looks short',
+  'Clear up which custom report I should send the owner',
+  'Give me the vacation balances for 2026',
+  'Update me on the custom reports',
+  'Send the Weekly Owner Update report to pat.kim@ridge.example',
+  // G3-CARD-2: "clear" idioms are not a vacation delete.
+  'Clear up the vacation questions for me',
+  'I need to clear my head about the vacation hours',
+  'Clear the air with me: are vacation hours tracked for 2027?',
+  'Clear out my vacation questions',
+];
+for (const m of G3_READS) {
+  const r = g(m, { records: G3_NAMES });
+  const g3 = ['people', 'vacation', 'report', 'report-contact', 'safety', 'scheduler-board'];
+  ok(`"${m}": a read, so no office-record tools`, !(r.families || []).some(f => g3.includes(f)) && !(r.delFamilies || []).some(f => g3.includes(f)),
+    { offer: r.offer, families: r.families, delFamilies: r.delFamilies });
+}
+ok('a saved report\'s name is a change word only when the reader has no such report: the name alone opens tools without it',
+  g('Send the Weekly Owner Update report to pat.kim@ridge.example').families.includes('report')
+  && !g('Send the Weekly Owner Update report to pat.kim@ridge.example', { records: G3_NAMES }).offer
+  && g('Rename the Weekly Owner Update report to Owner Update B', { records: G3_NAMES }).families.includes('report'));
+for (const [m, fam, del] of [
+  ['Take Hillview Lot off the scheduler board', 'scheduler-board', false],
+  ['Put Hillview Lot on the scheduler board', 'scheduler-board', false],
+  ['Show Hillview Lot on the scheduler board', 'scheduler-board', false],
+  ['Leave the Ladder Safety talk out of the sign rate', 'safety', false],
+  ['Count the Ladder Safety talk in the sign rate again', 'safety', false],
+  ['Turn off the paving daily summary auto report', 'report', false],
+  ['Copy the Crew Cost Detail report as Crew Cost Copy', 'report', false],
+  ['Give jordan.m 120 hours of vacation for 2027', 'vacation', false],
+  ['Copy the 2026 vacation hours into 2027', 'vacation', false],
+  ['Clear jordan.m\'s vacation for 2026', 'vacation', true],
+  ['Clear the 2026 vacation hours of jordan.m', 'vacation', true],
+]) {
+  const r = g(m, { records: G3_NAMES });
+  ok(`"${m}": opens ${fam}${del ? ' with its delete' : ''}`, r.offer && r.families.includes(fam) && r.delFamilies.includes(fam) === del,
+    { families: r.families, delFamilies: r.delFamilies });
+}
+// A Safety Center document named as one is the Safety Center's: never a job
+// Documents delete, nor another family's for a word in its name (F4); and a
+// name with a preposition in it keeps the safety words after it (F1-P1).
+for (const m of ['delete the Rain gear safety document', 'delete the Timesheet policy safety document', 'delete the "Timesheet policy" safety document',
+  'delete the Fuel policy safety document', 'archive the Rain gear for crews safety document']) {
+  const r = g(m);
+  const tools = r.offer ? registry.toolsFor(authzOf(null, { isPlatformAdmin: true, role: 'admin' }), { del: r.del, kinds: r.kinds, families: r.families,
+    delFamilies: r.delFamilies, delKinds: r.delKinds, po: r.po }).map(t => t.name) : [];
+  ok(`"${m}": the Safety Center document's archive, no other delete`, JSON.stringify(r.delFamilies) === JSON.stringify(['safety']) && !r.families.includes('doc')
+    && tools.includes('propose_safety_document_archive') && !tools.some(t => /_delete$/.test(t)), { families: r.families, delFamilies: r.delFamilies, tools });
+}
+// Review G3-CARD-6: a report's delete, its schedule's delete and an Auto
+// Report's delete are offered by the record named, never all three.
+section('The row kinds (G3): which delete a report request offers');
+const pavingAdmin = authzOf({ paving: 'admin' }, { role: 'admin' });
+const delTools = (m, o) => {
+  const r = g(m, Object.assign({ records: G3_NAMES }, o || {}));
+  return (r.offer ? registry.toolsFor(pavingAdmin, { del: r.del, kinds: r.kinds, families: r.families, delFamilies: r.delFamilies, delKinds: r.delKinds, po: r.po }) : [])
+    .map(t => t.name).filter(n => /^propose_(custom_report_delete|custom_schedule_delete|auto_report_delete)$/.test(n)).sort();
+};
+for (const [m, want] of [
+  ['Delete the Weekly Owner Update report', ['propose_custom_report_delete']],
+  ['Delete the paving Weekly Owner Update custom report', ['propose_custom_report_delete']],
+  ['Delete the Weekly Owner Update schedule', ['propose_auto_report_delete', 'propose_custom_schedule_delete']],
+  ['delete the schedule for the Weekly Owner Update report', ['propose_auto_report_delete', 'propose_custom_schedule_delete']],
+  ['Delete the paving daily summary auto report', ['propose_auto_report_delete']],
+  ['Delete my report', ['propose_custom_report_delete']],
+]) {
+  const got = delTools(m);
+  ok(`"${m}": ${want.join(', ')}`, JSON.stringify(got) === JSON.stringify(want), got);
+}
+ok('a G3 delete asked not to be done offers no delete ("Please do not archive …", "Don\'t delete …"); a purchase order\'s gate is as before',
+  !g('Please do not archive the Ladder Safety document').delFamilies.length && !g('Don\'t delete the Weekly Owner Update report', { records: G3_NAMES }).delFamilies.length
+  && !g('Never clear lee.k\'s vacation hours').delFamilies.length && g('archive the Ladder Safety document').delFamilies.includes('safety')
+  && g('Do not delete the Rebar #4 row from procurement').delFamilies.includes('procurement'));
+ok('"my report" is a saved report only for a reader who owns one', !g('Delete my report').offer && !g('Delete my report', { records: { names: [], ownsReport: false } }).offer);
+ok('"show <a job> on the board" is a change, not a help question; "show me the board" is still a question',
+  g('Show Hillview Lot on the scheduler board').families.includes('scheduler-board') && !g('Show me the scheduler board').offer
+  && !g('Show me which jobs are on the scheduler board').offer);
+ok('an older widget gets nothing for any of these', ['Delete the Weekly Owner Update schedule', 'Show Hillview Lot on the scheduler board', 'Delete my report']
+  .every(m => !g(m, { renders: OLD, records: G3_NAMES }).offer));
+ok('the chat handler hands the gate the reader\'s report names and its delete kinds to the registry',
+  /records: gateRecords/.test(fs.readFileSync(path.join(ROOT, 'api/ai/mathis.js'), 'utf8'))
+  && /delKinds: actionGate\.delKinds/.test(fs.readFileSync(path.join(ROOT, 'api/ai/mathis.js'), 'utf8')));
+ok('"archive" is a delete word for a safety document only: "archive the Pat Kim report contact" opens nothing', !g('archive the Pat Kim report contact').offer
+  && !g('archive the Weekly Owner Update report').delFamilies.length);
+ok('a report contact named as one is never a supplier contact', !g('delete the Pat Kim report contact').families.includes('supplier-contact')
+  && g('delete the Pat Kim supplier contact').families.includes('supplier-contact') && !g('delete the Pat Kim supplier contact').families.includes('report-contact'));
+ok('the purchase-order gate is as before: "archive", "clear", "stop", "turn off" open no PO tool',
+  ['archive PO-0043', 'clear the due date on PO-0043', 'stop the delivery on PO-0043', 'turn off PO-0043', 'copy PO-0043'].every(m => !g(m).po && !g(m).offer));
+ok('the delete kinds of the G3 families need a delete word (intent.DELETE_KINDS)',
+  ['vacation.clear-hours', 'custom-report.delete', 'custom-schedule.delete', 'autoreport.schedule.delete', 'report-contact.delete', 'safety.document.archive']
+    .every(k => intent.DELETE_KINDS.includes(k))
+  && !['vacation.set-hours', 'vacation.copy-year', 'custom-report.create', 'custom-report.restore', 'autoreport.schedule.toggle',
+    'branding.edit', 'safety.document.restore', 'safety.document.exclude-rate', 'sched.board-rows', 'employees.patch.person']
+    .some(k => intent.DELETE_KINDS.includes(k)));
+ok('an open question about a G3 kind is never a purchase-order question', G3_KINDS.every(k => !intent.isPOKind(k)));
+// F5: a new report contact, a change to one or one saved again is not offered from chat.
+ok('a report contact\'s add, change and save-again are no kind of the registry', NOT_FROM_CHAT.every(k => !rowKinds.spec(k) && !registry.ROW_KINDS.includes(k)), NOT_FROM_CHAT.filter(k => rowKinds.spec(k)));
+ok('  no tool adds or changes one, for any login, with or without a delete word', [{ paving: 'admin' }, { turf: 'admin' }, { paving: 'level2' }, { paving: 'level3' }]
+  .every(roles => [{ role: 'admin' }, null].every(extra => [[], ['report-contact']].every(dels => !registry.toolsFor(authzOf(roles, extra), { families: ['report-contact'], delFamilies: dels, po: false })
+    .some(t => /^propose_report_contact(?:_change)?$/.test(t.name))))));
+ok('  "add Morgan Price as a report contact on Pine Ridge Paving": no tool at all', (() => {
+  const r = g('add Morgan Price morgan@ridge.example as a report contact on the Pine Ridge Paving job');
+  return !registry.toolsFor(authzOf({ paving: 'admin' }, { role: 'admin' }), { del: r.del, kinds: r.kinds, families: r.families, delFamilies: r.delFamilies, po: r.po }).length;
+})());
+ok('  its delete stays, with no Undo (its Undo would save one)', rowKinds.spec('report-contact.delete') && rowKinds.spec('report-contact.delete').inverse({}) === null
+  && /^No Undo from chat/.test(rowKinds.spec('report-contact.delete').noUndoNote({})));
+
+section('The row kinds (G3): who may, at every level');
+const cmp = (label, got, want) => ok(label, JSON.stringify(got) === JSON.stringify(want), got);
+for (const [who, roles, extra, want] of [
+  // [who, roles, extra, company admin?]
+  ['users.role admin', { turf: 'admin' }, { role: 'admin' }, true],
+  ['a division admin whose users.role is level 3', { paving: 'admin', turf: 'admin' }, { role: 'level3' }, false],
+  ['level 1', { paving: 'level1' }, null, false],
+  ['platform admin', null, { isPlatformAdmin: true, role: 'level1' }, true],
+]) {
+  const a = authzOf(roles, extra);
+  const got = [peopleK.directoryPolicy(a, 'company').ok, peopleK.schedulerPolicy(a, 'company').ok, peopleK.vacationPolicy(a, 'company').ok,
+    reportsK.autoPolicy(a, 'company').ok, reportsK.brandingPolicy(a, 'company').ok];
+  cmp(`${who}: Team Directory, crew list, vacation, Auto Reports, branding: ${want}`, got, [want, want, want, want, want]);
+  // Never looser than the handler (vacation: company admin; branding and
+  // report schedules: an admin of any division).
+  const vh = require(path.join(ROOT, 'api/vacation.js'))._test.isCompanyAdmin(a);
+  const bh = require(path.join(ROOT, 'api/company/branding.js'))._internals.isCompanyAdmin(a);
+  const rh = require(path.join(ROOT, 'api/email/report-schedules.js')).isAdmin(a);
+  ok('  never looser than the handlers', (!got[2] || vh) && (!got[4] || bh) && (!got[3] || rh), { got, vh, bh, rh });
+}
+ok('the company records are the company\'s only', !peopleK.vacationPolicy(authzOf({ turf: 'admin' }, { role: 'admin' }), 'turf').ok
+  && !reportsK.brandingPolicy(authzOf({ turf: 'admin' }, { role: 'admin' }), 'paving').ok);
+const CR_LEVELS = [
+  // division, roles, extra, Custom Reporting, share, schedule delete, contacts
+  ['turf', { turf: 'level1' }, null, false, false, false, false],
+  ['turf', { turf: 'level2' }, null, false, false, false, false],
+  ['turf', { turf: 'level3' }, null, true, true, true, true],
+  ['turf', { turf: 'admin' }, null, true, true, true, true],
+  ['turf', { turf: 'sales' }, null, false, false, false, false],
+  ['paving', { paving: 'level1' }, null, true, false, false, false],
+  ['paving', { paving: 'level2' }, null, true, false, false, true],
+  ['paving', { paving: 'level3' }, null, true, true, true, true],
+  ['paving', { paving: 'admin' }, null, true, true, true, true],
+  ['paving', { paving: 'sales' }, null, false, false, false, false],
+  ['kiewit', { kiewit: 'level1' }, null, true, false, false, false],
+  ['mansio', { mansio: 'level2' }, null, true, false, false, true],
+  // levelFor falls back to users.role: never without the division itself.
+  ['paving', { turf: 'admin' }, { role: 'admin' }, false, false, false, false],
+  ['quarry', { quarry: 'admin' }, { role: 'admin' }, false, false, false, false],
+  ['paving', null, { isPlatformAdmin: true, role: 'level1' }, true, true, true, true],
+];
+for (const [d, roles, extra, open, share, sched, contacts] of CR_LEVELS) {
+  const a = authzOf(roles, extra);
+  cmp(`Custom Reporting in ${d}, ${JSON.stringify(roles)}${extra && extra.isPlatformAdmin ? ' (platform)' : ''}: open ${open}, share ${share}, schedule ${sched}, contacts ${contacts}`,
+    [reportsK.analyticsPolicy(a, d).ok, reportsK.canShare(a, d), reportsK.schedulePolicy(a, d).ok, reportsK.contactPolicy(a, d).ok], [open, share, sched, contacts]);
+}
+const SAFETY_LEVELS = [
+  ['safety admin', { safety: 'admin' }, null, true],
+  ['safety level 3', { safety: 'level3' }, null, true],
+  ['safety level 2', { safety: 'level2' }, null, false],
+  ['safety level 1 (crew)', { safety: 'level1' }, null, false],
+  ['no Safety Center, users.role admin', { turf: 'admin' }, { role: 'admin' }, false],
+  ['platform admin with a crew grant (the grant wins)', { safety: 'level1' }, { isPlatformAdmin: true, role: 'admin' }, false],
+  ['platform admin', null, { isPlatformAdmin: true, role: 'admin' }, true],
+];
+for (const [who, roles, extra, want] of SAFETY_LEVELS) {
+  const a = authzOf(roles, extra);
+  ok(`safety documents, ${who}: ${want ? 'allowed' : 'refused'}`, safetyK.supervisorPolicy(a, 'safety').ok === want
+    && require(path.join(ROOT, 'api/lib/safety.js')).safetyCapabilities(a).canManage === want);
+}
+const BOARD_LEVELS = [
+  ['scheduler level 1', { scheduler: 'level1' }, null, true],
+  ['scheduler admin', { scheduler: 'admin' }, null, true],
+  ['scheduler sales', { scheduler: 'sales' }, null, false],
+  ['no Scheduler, users.role admin', { turf: 'admin', paving: 'admin' }, { role: 'admin' }, false],
+  ['platform admin', null, { isPlatformAdmin: true, role: 'admin' }, true],
+];
+for (const [who, roles, extra, want] of BOARD_LEVELS) {
+  ok(`the Scheduler board, ${who}: ${want ? 'allowed' : 'refused'}`, boardK.boardPolicy(authzOf(roles, extra), 'scheduler').ok === want);
+}
+ok('  never looser than the data handler\'s key rule (hasDivisionAccess scheduler)', BOARD_LEVELS.every(([, roles, extra]) => {
+  const a = authzOf(roles, extra);
+  return !boardK.boardPolicy(a, 'scheduler').ok || auth.hasDivisionAccess(a, 'scheduler');
+}));
+
+section('The row kinds (G3): which tools each login is offered');
+const ofG3 = (roles, extra, fams, dels) => registry.toolsFor(authzOf(roles, extra), { families: fams, delFamilies: dels || [], po: false })
+  .map(t => t.name).filter(n => registry.ROW_TOOLS.some(t => t.name === n));
+for (const [who, roles, extra, fams, dels, want] of [
+  ['a company admin, people and vacation', { turf: 'admin' }, { role: 'admin' }, ['people', 'vacation'], [],
+    ['propose_person_contact_change', 'propose_scheduler_crew_change', 'propose_vacation_hours', 'propose_vacation_copy_year']],
+  ['  …with a delete word', { turf: 'admin' }, { role: 'admin' }, ['people', 'vacation'], ['vacation'],
+    ['propose_person_contact_change', 'propose_scheduler_crew_change', 'propose_vacation_hours', 'propose_vacation_clear', 'propose_vacation_copy_year']],
+  ['a Paving admin whose users.role is level 3', { paving: 'admin' }, { role: 'level3' }, ['people', 'vacation'], ['vacation'], []],
+  ['Paving level 1, reports', { paving: 'level1' }, null, ['report', 'report-contact'], ['report', 'report-contact'],
+    ['propose_custom_report_copy', 'propose_custom_report_change', 'propose_custom_report_delete', 'propose_custom_report_restore']],
+  // A new report contact or a change to one: not from chat (F5); the delete, with a delete word.
+  ['Paving level 2, report contacts', { paving: 'level2' }, null, ['report-contact'], [], []],
+  ['  …with a delete word', { paving: 'level2' }, null, ['report-contact'], ['report-contact'], ['propose_report_contact_delete']],
+  ['a company admin, report contacts', { paving: 'admin' }, { role: 'admin' }, ['report-contact'], ['report-contact'], ['propose_report_contact_delete']],
+  ['Turf level 2, reports', { turf: 'level2' }, null, ['report', 'report-contact'], ['report', 'report-contact'], []],
+  ['Paving sales, reports', { paving: 'sales' }, null, ['report', 'report-contact'], ['report', 'report-contact'], []],
+  ['Paving level 3, a delete', { paving: 'level3' }, null, ['report'], ['report'],
+    ['propose_custom_report_copy', 'propose_custom_report_change', 'propose_custom_report_delete', 'propose_custom_report_restore', 'propose_custom_schedule_delete']],
+  ['a company admin, reports (Auto Reports and branding too)', { paving: 'admin' }, { role: 'admin' }, ['report'], [],
+    ['propose_custom_report_copy', 'propose_custom_report_change', 'propose_custom_report_restore', 'propose_auto_report_off', 'propose_branding_change']],
+  ['safety level 3', { safety: 'level3' }, null, ['safety'], ['safety'],
+    ['propose_safety_document_rate', 'propose_safety_document_archive', 'propose_safety_document_restore']],
+  ['safety level 3, no delete word', { safety: 'level3' }, null, ['safety'], [], ['propose_safety_document_rate', 'propose_safety_document_restore']],
+  ['safety crew', { safety: 'level1' }, null, ['safety'], ['safety'], []],
+  ['scheduler level 1', { scheduler: 'level1' }, null, ['scheduler-board'], [], ['propose_board_row']],
+  ['scheduler sales', { scheduler: 'sales' }, null, ['scheduler-board'], [], []],
+]) {
+  const got = ofG3(roles, extra, fams, dels);
+  ok(`${who}: ${want.join(', ') || 'no tool'}`, got.join() === want.join(), got);
+}
+ok('a family not typed offers none of its tools', !ofG3({ turf: 'admin', safety: 'admin', scheduler: 'admin' }, { role: 'admin' }, ['procurement'], [])
+  .some(n => /person|scheduler_crew|vacation|custom_report|custom_schedule|auto_report|report_contact|branding|safety|board_row/.test(n)));
+
+section('The row kinds (G3): what a tool can never carry');
+const props = n => Object.keys(registry.ROW_TOOLS.find(t => t.name === n).schema().properties);
+ok('a person card never carries a login, role, password or the Supervisor and Driver flags',
+  !props('propose_person_contact_change').some(p => /login|role|password|grant|supervisor_flag|is_supervisor|is_driver|username/.test(p)));
+ok('a report copy never carries a definition of its own (only the source report\'s, read at confirm)',
+  !props('propose_custom_report_copy').some(p => /definition|section|include/i.test(p)) && !props('propose_custom_report_change').some(p => /definition|section/i.test(p))
+  && /unknown field "definition"/.test(registry.checkInput('propose_custom_report_copy', { source: 'Weekly', definition: { includeInternal: true } }) || ''));
+ok('an Auto Report is only ever turned off: no "on", and no recipients anywhere', !props('propose_auto_report_off').some(p => /enabled|on|recipient|email|group/.test(p))
+  && !props('propose_auto_report_delete').some(p => /recipient|email|group/.test(p)));
+ok('the branding never carries the logo', !props('propose_branding_change').includes('logo')
+  && !reportsK.TOOLS.find(t => t.name === 'propose_branding_change').schema().properties.clear.items.enum.includes('logo'));
+ok('no tool for a login, a recipient group, an import or sending email', !registry.ROW_TOOLS.some(t => /login|password|recipient_group|group_delete|import|csv|send_email|send_report/.test(t.name)));
+ok('a report copy is named "<name> (copy)" within the 120 characters', reportsK._test.copyName('Weekly') === 'Weekly (copy)'
+  && reportsK._test.copyName('x'.repeat(200)).length === 120 && /\(copy\)$/.test(reportsK._test.copyName('x'.repeat(200))));
+ok('an internal report is told by its definition', reportsK._test.internal({ definition: { includeInternal: true } })
+  && !reportsK._test.internal({ definition: { includeInternal: false } }) && !reportsK._test.internal({ definition: {} }));
+ok('a schedule\'s recipients are counted, never listed', (() => {
+  const t = reportsK._test.recipientsText({ group_ids: [1, 2], emails: ['a@x.example', 'b@x.example'], use_job_contacts: true },
+    [{ id: 1, count: 3 }, { id: 2, count: 4 }]);
+  return /2 groups \(7 addresses\)/.test(t) && /2 more addresses/.test(t) && !/@/.test(t);
+})());
+
+section('The row kinds (G3): confirm, Undo and the board\'s rules');
+ok('each G3 delete card asks for the record\'s own name', rowKinds.spec('vacation.clear-hours').confirmText({ username: 'jordan.m' }) === 'jordan.m'
+  && rowKinds.spec('custom-report.delete').confirmText({ name: 'Weekly Owner Update' }) === 'Weekly Owner Update'
+  && rowKinds.spec('custom-schedule.delete').confirmText({ report_name: 'Weekly Owner Update' }) === 'Weekly Owner Update schedule'
+  && rowKinds.spec('autoreport.schedule.delete').confirmText({ name: 'Daily Summary' }) === 'Daily Summary schedule'
+  && rowKinds.spec('report-contact.delete').confirmText({ name: 'Pat Kim', email: 'pat@x.example' }) === 'Pat Kim'
+  && rowKinds.spec('report-contact.delete').confirmText({ name: '', email: 'pat@x.example' }) === 'pat@x.example'
+  && rowKinds.spec('safety.document.archive').confirmText({ title: 'Ladder Safety' }) === 'Ladder Safety');
+ok('an Auto Report is named as Manage System lists it, and found and typed by its report type\'s label too (a custom one by its report\'s name)',
+  reportsK._test.autoName({ report_type: 'turf_job_summary' }) === 'Job Summary'
+  && reportsK._test.autoLabel({ report_type: 'turf_job_summary' }) === 'Job Summary \u2014 Turf'
+  && reportsK._test.autoLabel({ report_type: 'paving_custom_report', report_name: 'Weekly Owner Update' }) === 'Weekly Owner Update');
+const inv = (k, item) => rowKinds.spec(k).inverse(item || { request: {}, after: {} });
+cmp('the inverses: each change backs out by its own opposite, and no Undo where the owner said none',
+  ['vacation.set-hours', 'vacation.clear-hours', 'vacation.copy-year', 'custom-report.create', 'custom-report.edit', 'custom-report.delete',
+    'custom-report.restore', 'custom-schedule.delete', 'autoreport.schedule.toggle', 'autoreport.schedule.delete',
+    'report-contact.delete', 'branding.edit', 'safety.document.exclude-rate', 'safety.document.archive',
+    'safety.document.restore', 'sched.board-rows', 'employees.patch.person', 'employees.patch.scheduler'].map(k => inv(k, { before: { user_id: 3, hours: 40 }, request: {}, after: {} })),
+  ['vacation.set-hours', 'vacation.set-hours', null, 'custom-report.delete', 'custom-report.edit', 'custom-report.restore', 'custom-report.delete', null, null, null,
+    null, 'branding.edit', 'safety.document.exclude-rate', 'safety.document.restore',
+    'safety.document.archive', 'sched.board-rows', 'employees.patch.person', 'employees.patch.scheduler']);
+ok('  hours set where there were none back out by a clear', inv('vacation.set-hours', { before: { user_id: 3, hours: null }, request: {}, after: {} }) === 'vacation.clear-hours');
+ok('a board row with no pick reads as its section\'s default: shown, but Dust Control and Trucking only when picked',
+  boardK._test.effective({}, { division: 'paving', id: '1' }) === true && boardK._test.effective({}, { division: 'dust', id: '1' }) === false
+  && boardK._test.effective({ 'paving::1': 'hide' }, { division: 'paving', id: '1' }) === false
+  && boardK._test.effective({ 'trucking::4': 'show' }, { division: 'trucking', id: '4' }) === true);
+ok('crew booked from today on keeps a row on the board (past days do not)', JSON.stringify(boardK._test.bookedFrom('2026-12-18', { division: 'paving', id: '7' },
+  [{ '2026-12-17': [{ division: 'paving', jobId: '7' }], '2026-12-21': [{ division: 'paving', jobId: 7 }], '2026-12-22': [{ division: 'turf', jobId: '7' }] }]))
+  === '["2026-12-21"]');
+
+section('The row kinds (G3): what their cards may carry');
+const vacCard = { v: 1, id: 'a'.repeat(32), kind: 'vacation.set-hours', division: 'company', status: 'proposed', title: 'Set vacation hours · 2027', record: 'jordan.m',
+  blocks: [{ heading: 'Vacation', rows: [{ key: 'login', label: 'Login', after: 'jordan.m' }, { key: 'hours', label: 'Vacation hours', after: '80 hours', before: 'Not tracked' },
+    { key: 'rate', label: 'Pay rate', after: '$31.00' }] }], sections: [{ key: 'pay', heading: 'Pay', items: ['$2,480.00'] }], warnings: [], notes: [] };
+const vA = preview.filterCard(vacCard, authzOf({ turf: 'admin' }, { role: 'admin' }));
+ok('a vacation card: a company admin sees the hours, and no pay anywhere', /80 hours/.test(JSON.stringify(vA)) && !/31\.00|2,480|Pay rate/.test(JSON.stringify(vA)));
+ok('  anyone else is not shown it', preview.cardHidden(vacCard, authzOf({ paving: 'admin', turf: 'admin' }, { role: 'level3' }))
+  && !/jordan/.test(JSON.stringify(preview.filterCard(vacCard, authzOf({ paving: 'admin' }, { role: 'level3' })))));
+const crCard = { v: 1, id: 'b'.repeat(32), kind: 'custom-report.create', division: 'paving', status: 'proposed', title: 'Copy a report · Paving', record: 'Owner Update B',
+  blocks: [{ heading: 'New report', rows: [{ key: 'name', label: 'Report', after: 'Owner Update B' }, { key: 'safe', label: 'Customer-safe', after: 'Yes' },
+    { key: 'budget', label: 'Bid budget', after: '$90,000.00' }] }], sections: [{ key: 'afterwards', heading: 'Afterwards', items: ['It is listed'] }], warnings: [], notes: [] };
+const cr1 = preview.filterCard(crCard, authzOf({ paving: 'level1' }));
+ok('a report card: Paving level 1 sees it whole, and no budget at any level', /Owner Update B/.test(JSON.stringify(cr1))
+  && JSON.stringify(cr1) === JSON.stringify(preview.filterCard(crCard, authzOf({ paving: 'admin' }))) && !/90,000|Bid budget/.test(JSON.stringify(cr1)));
+ok('  hidden from Paving sales, and a Turf report card from Turf level 2', preview.cardHidden(crCard, authzOf({ paving: 'sales' }))
+  && preview.cardHidden(Object.assign({}, crCard, { division: 'turf' }), authzOf({ turf: 'level2' }))
+  && !preview.cardHidden(Object.assign({}, crCard, { division: 'turf' }), authzOf({ turf: 'level3' })));
+const sdCard = { v: 1, id: 'c'.repeat(32), kind: 'safety.document.archive', division: 'safety', status: 'proposed', title: 'Archive a safety document', record: 'Ladder Safety',
+  blocks: [{ heading: 'Safety document', rows: [{ key: 'title', label: 'Document', after: 'Ladder Safety' }] }], sections: [], warnings: [], notes: [] };
+ok('a safety card: shown to a safety supervisor, hidden from the crew', !preview.cardHidden(sdCard, authzOf({ safety: 'level3' }))
+  && preview.cardHidden(sdCard, authzOf({ safety: 'level1' })) && preview.cardHidden(sdCard, authzOf({ turf: 'admin' }, { role: 'admin' })));
+const bdCard = { v: 1, id: 'd'.repeat(32), kind: 'sched.board-rows', division: 'scheduler', status: 'proposed', title: 'Take a row off the Scheduler board', record: 'Pine Ridge',
+  blocks: [{ heading: 'Scheduler board', rows: [{ key: 'job', label: 'Job', after: 'Pine Ridge' }, { key: 'contract', label: 'Contract', after: '$120,000.00' }] }],
+  sections: [], warnings: [], notes: [] };
+ok('a board card: job identity only, at every scheduler level; hidden from sales', /Pine Ridge/.test(JSON.stringify(preview.filterCard(bdCard, authzOf({ scheduler: 'level1' }))))
+  && !/120,000/.test(JSON.stringify(preview.filterCard(bdCard, authzOf({ scheduler: 'admin' })))) && preview.cardHidden(bdCard, authzOf({ scheduler: 'sales' })));
+ok('the records messages keep the G3 kinds', ['people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows']
+  .every(k => preview.touchedOut({ kind: k, divisions: ['company'], ids: ['1'] }).kind === k));
+
+section('The row kinds (G3): the pages that read them again');
+const src = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
+const listens = (f, kinds) => kinds.every(k => new RegExp(`FCT_RECORDS_LISTENS[^\\n]*'${k}'|_RECORDS_KINDS = [^;]*'${k}'`).test(src(f)));
+for (const [f, kinds] of [
+  ['divisions.html', ['people', 'vacation', 'auto-report', 'branding']],
+  ['payroll.html', ['vacation']],
+  ['timesheet.html', ['vacation']],
+  ['safety.html', ['safety-doc']],
+  ['scheduler.html', ['sched-rows', 'people']],
+  ['tracker.html', ['custom-report', 'report-contact', 'branding']],
+  ['paving.html', ['custom-report', 'report-contact', 'branding']],
+  ['kiewit-pinetree.html', ['custom-report', 'report-contact', 'branding']],
+  ['kiewit-mansio.html', ['custom-report', 'report-contact', 'branding']],
+]) ok(`${f} listens for ${kinds.join(', ')}`, listens(f, kinds));
+ok('custom-reports.js offers recordsChanged, and the job pages call it', /recordsChanged,/.test(src('custom-reports.js'))
+  && ['tracker.html', 'paving.html', 'kiewit-pinetree.html', 'kiewit-mansio.html'].every(f => /FCTCustomReports\.recordsChanged\(kind\)/.test(src(f))));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

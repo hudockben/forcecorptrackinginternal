@@ -595,6 +595,41 @@ async function behaviourTests() {
       doc.getElementById('dir-save-btn').disabled === false);
   }
 
+  // ── only what was typed goes (review G3-CARD-7) ──
+  // A row left open while the card changed elsewhere (another screen, or a
+  // Mathis card) must not put the old values back: only the fields typed into
+  // are sent, to the person and to each of their logins.
+  {
+    const sent = [];
+    const LOGGED = ROSTER.map(e => (e.name === 'Dale Smith' ? Object.assign({}, e, { logins: ['dale.s'] }) : e));
+    const fetchImpl = async (url, opts) => {
+      if (opts && opts.method === 'PATCH') {
+        sent.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, json: async () => ({ ok: true, employee: {
+          name: 'Dale Smith', phone: '(814) 555-0199', email: 'dale@forcecorp.com', supervisor_name: 'Ben Hudock' } }) };
+      }
+      return { ok: true, json: async () => ({ employees: LOGGED }) };
+    };
+    const { w } = buildPanel({ admin: true, roster: LOGGED, fetchImpl });
+    await w.eval('openDirectory()');
+    const doc = w.document;
+    w.eval('dirEdit(document.querySelectorAll("#dirListBody .user-edit-btn")[1])');
+    doc.getElementById('dir-edit-email').value = 'dale@forcecorp.com';
+    await w.eval('dirSave(document.getElementById("dir-save-btn"))');
+    assert('a row with only the email typed into sends only the email',
+      sent.length === 2 && JSON.stringify(sent[0].body) === '{"email":"dale@forcecorp.com"}', JSON.stringify(sent));
+    assert('…and the same to the login, never the phone or supervisor it was filled with',
+      sent.length === 2 && /name=dale\.s$/.test(sent[1].url) && JSON.stringify(sent[1].body) === '{"email":"dale@forcecorp.com"}');
+    assert('…and the row shows what the server holds, the phone changed elsewhere included',
+      /\(814\) 555-0199/.test(Array.from(doc.querySelectorAll('#dirListBody tr'))[1].textContent));
+    sent.length = 0;
+    w.eval('dirEdit(document.querySelectorAll("#dirListBody .user-edit-btn")[1])');
+    await w.eval('dirSave(document.getElementById("dir-save-btn"))');
+    assert('a row saved with nothing typed sends nothing and closes',
+      sent.length === 0 && doc.querySelectorAll('#dirListBody tr.editing').length === 0
+      && /Nothing changed/.test(doc.getElementById('dir-status').textContent), JSON.stringify(sent));
+  }
+
   // ── the field crew ──
   {
     const { w } = buildPanel({ admin: false, roster: ROSTER });

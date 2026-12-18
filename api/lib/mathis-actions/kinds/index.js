@@ -4,8 +4,11 @@
  * one module per family. G1 holds Turf Procurement (with "Create PO from
  * selected") and Turf supplier contacts; G2 a job's Documents (a file put on
  * a purchase order or taken off one, its delete, a new folder), the Home
- * tab's deadlines, and the company's hours a work day. Each later group adds
- * its own.
+ * tab's deadlines, and the company's hours a work day. G3 the office records:
+ * the Team Directory and the Scheduler's crew list, vacation hours (people),
+ * Custom Reporting's reports, schedules and contacts, the Auto Reports and the
+ * report branding (reports), the Safety Center's documents (safety) and the
+ * Scheduler board's rows (scheduler). Each later group adds its own.
  *
  * Each module gives:
  *   TOOLS     the propose tools: { name, kind, family, verb, danger, ledger,
@@ -29,11 +32,16 @@
  *     landed(sql, row, item)  did an interrupted attempt land? (no sign-in)
  *     touched               { kind, divisions, ids } for the console's message
  *     inverse(item)         the kind its Undo runs, or null (no Undo)
+ *     noUndoNote(item)      optional: what a done card says when inverse is null
  *     undoCheck / buildUndo  Undo only while the record is as the change left it
+ *     readerSees(row, authz)  optional: may a reader other than the asker see
+ *                           this card in the change log (a private report's,
+ *                           an Auto Report of a division the reader cannot use)
  */
 
 const MODULES = [require('./procurement'), require('./supplier-contacts'),
-  require('./documents'), require('./deadlines'), require('./equipment')];
+  require('./documents'), require('./deadlines'), require('./equipment'),
+  require('./people'), require('./reports'), require('./safety'), require('./scheduler')];
 
 const KINDS = {};
 const TOOLS = [];
@@ -61,4 +69,11 @@ function tierFor(kind, authz, division) {
   return policy.rowTier(authz, division);
 }
 
-module.exports = { KINDS, TOOLS, BUILDERS, FAMILIES, spec, isRowKind, tierFor };
+/** May this reader see a row kind's card in the change log? (Its own readerSees, where it has one.) */
+function readerSees(row, authz) {
+  const K = row ? spec(row.kind) : null;
+  if (!K || typeof K.readerSees !== 'function') return true;
+  try { return Boolean(K.readerSees(row, authz)); } catch { return false; }
+}
+
+module.exports = { KINDS, TOOLS, BUILDERS, FAMILIES, spec, isRowKind, tierFor, readerSees };

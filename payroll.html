@@ -9312,6 +9312,38 @@
       if (currentTab === 'pending' || currentTab === 'approved') renderRows();
     }
 
+    // A login's vacation hours changed from a Mathis card, in this tab or
+    // another of this browser (mathis.js posts { kind: 'vacation', division:
+    // 'company', ids } on the 'fct-records' channel): the banks under each waiting vacation day are read again,
+    // through refreshVacation, when this tab is showing and no box has the focus.
+    window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['vacation']);
+    let _vacRecordsOwed = false;
+    function _vacRecordsGo() {
+      if (!_vacRecordsOwed) return;
+      if (document.visibilityState === 'hidden') {
+        document.addEventListener('visibilitychange', _vacRecordsGo, { once: true });
+        return;
+      }
+      const a = document.activeElement;
+      if (a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) {
+        document.addEventListener('focusout', () => setTimeout(_vacRecordsGo, 0), { once: true });
+        return;
+      }
+      _vacRecordsOwed = false;
+      refreshVacation();
+    }
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        new BroadcastChannel('fct-records').addEventListener('message', ev => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object' || d.kind !== 'vacation' || d.division !== 'company') return;
+          const waiting = _vacRecordsOwed;
+          _vacRecordsOwed = true;
+          if (!waiting) _vacRecordsGo();
+        });
+      }
+    } catch (_) { /* no channel in this browser: the balances are read again on the next load */ }
+
     /** { year, after, over, bank } for a waiting vacation request in a tracked bank, else null. */
     function vacationStanding(e) {
       if (!isVacationEntry(e) || e.status !== 'submitted') return null;

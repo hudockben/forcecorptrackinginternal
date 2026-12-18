@@ -71,4 +71,61 @@ function typeable(s) {
     .replace(/[\u00A0\u2007\u202F]/g, ' ');
 }
 
-module.exports = { TIERS, txt, clone, printOf, cardFields, preview, answerWords, plural, sameText, typeable };
+/**
+ * One record of `list` the user named (PR 3, G3): a record whose name (or one
+ * of its other names) is the text, else the one record whose names hold every
+ * typed word. The record must be in what the user typed, or be an earlier
+ * question's choice sent back (its label). Returns { hit }, or { question,
+ * choices } for a question card (the caller's P.needs).
+ *   names(x)   the record's names: the first is its own
+ *   label(x)   the choice text, unique among `list`
+ */
+function pickNamed(b, list, ref, { names, label, what, where }) {
+  const R = require('../resolve');
+  const text = txt(ref).replace(/\s+/g, ' ').trim();
+  const at = where ? ` ${where}` : '';
+  const namesOf = x => names(x).map(txt).filter(Boolean);
+  const isLabel = x => R.norm(label(x)) === R.norm(text);
+  if (!text) return { question: `Which ${what}?`, choices: list };
+  // A choice sent back names its record whatever else reads alike.
+  const chosen = list.filter(isLabel);
+  if (chosen.length === 1 && b.typed.some(t => R.norm(t) === R.norm(label(chosen[0])))) return { hit: chosen[0] };
+  const exact = list.filter(x => isLabel(x) || namesOf(x).some(n => R.norm(n) === R.norm(text)));
+  const typedIt = x => b.inTyped(text) || namesOf(x).some(n => b.inTyped(n)) || b.typed.some(t => R.norm(t) === R.norm(label(x)));
+  if (exact.length === 1) return typedIt(exact[0]) ? { hit: exact[0] } : { question: `Which ${what}?`, choices: exact };
+  const words = R.tokens(text);
+  const pool = exact.length ? exact : list.filter(x => {
+    const have = new Set(namesOf(x).concat(label(x)).flatMap(n => R.tokens(n)));
+    return words.length && words.every(w => have.has(w));
+  });
+  if (pool.length === 1 && b.inTyped(text)) return { hit: pool[0] };
+  return {
+    question: pool.length > 1 ? `More than one ${what}${at} fits "${text.slice(0, 60)}". Which one?`
+      : `No ${what}${at} matches "${text.slice(0, 60)}". Which ${what}?`,
+    choices: pool.length ? pool : list,
+  };
+}
+
+/** Each record's choice text, unique among `list`: its label, and its number where two read alike. */
+function uniqueLabels(list, base, idOf) {
+  const R = require('../resolve');
+  const n = new Map();
+  for (const x of list) n.set(R.norm(base(x)), (n.get(R.norm(base(x))) || 0) + 1);
+  return new Map(list.map(x => [idOf(x), n.get(R.norm(base(x))) === 1 ? base(x) : `${base(x)} #${idOf(x)}`]));
+}
+
+/** A handler's answer that is not a success: a server fault is retried, anything else refused in its words. */
+function failure(a, fallback) {
+  if (!a || a.status >= 500 || !a.status) return { outcome: 'error', answer: a };
+  return { outcome: 'refused', answer: a, message: answerWords(a.body, fallback) };
+}
+
+/** Run the page's own handler for an item's call, as the confirming login. */
+function runCall(ctx, call, over) {
+  const { invoke } = require('../invoke');
+  const c = Object.assign({}, call, over || {});
+  return invoke(c.handler, { method: c.method, query: c.query, body: c.body, authorization: ctx.authorization });
+}
+
+module.exports = { TIERS, txt, clone, printOf, cardFields, preview, answerWords, plural, sameText, typeable,
+  pickNamed, uniqueLabels, failure, runCall };

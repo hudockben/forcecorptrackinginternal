@@ -212,9 +212,11 @@ function checkMarkup(page, src, doc) {
   const at = name => scripts.findIndex(s => s.getAttribute('src') === name);
   const count = name => scripts.filter(s => s.getAttribute('src') === name).length;
   const bare = name => scripts.filter(s => (s.getAttribute('src') || '').split('?')[0] === name).length;
-  const ENG = 'custom-reports-engine.js?v=2', UI = 'custom-reports.js?v=2', AI = 'custom-reports-ai.js?v=2', MAIL = 'report-email.js?v=2';
+  // custom-reports.js at v=3 since recordsChanged (PR 3, G3): a page listing
+  // 'custom-report' in FCT_RECORDS_LISTENS never runs a copy without it.
+  const ENG = 'custom-reports-engine.js?v=2', UI = 'custom-reports.js?v=3', AI = 'custom-reports-ai.js?v=2', MAIL = 'report-email.js?v=2';
   const eng = at(ENG), ui = at(UI), ai = at(AI), mail = at(MAIL), docs = at('documents.js');
-  assert('loads custom-reports-engine.js?v=2, custom-reports.js?v=2 and custom-reports-ai.js?v=2 once each',
+  assert('loads custom-reports-engine.js?v=2, custom-reports.js?v=3 and custom-reports-ai.js?v=2 once each',
     count(ENG) === 1 && count(UI) === 1 && count(AI) === 1);
   assert('…and no unversioned copy of any of them',
     bare('custom-reports-engine.js') === 1 && bare('custom-reports.js') === 1 && bare('custom-reports-ai.js') === 1);
@@ -1462,13 +1464,14 @@ async function checkBrandingPanel() {
   const put = w.__calls.find(c => c.method === 'PUT');
   assert('Save sends one PUT to /api/company/branding, signed in, as JSON',
     !!put && put.url === '/api/company/branding' && put.headers.Authorization === 'Bearer test-token' && put.headers['Content-Type'] === 'application/json');
-  assert('…every field, trimmed — a cleared one sent empty so it is cleared',
-    !!put && put.body.display_name === 'Force Corp Sports' && put.body.phone === '' && put.body.email === 'office@example.com'
-      && put.body.website === 'https://example.com' && put.body.address === '1 Main St\nTown, PA' && put.body.report_footer === 'PA HIC #123');
+  assert('…the fields changed, trimmed — a cleared one sent empty so it is cleared',
+    !!put && put.body.display_name === 'Force Corp Sports' && put.body.phone === '');
+  assert('…and none left as the read filled them, so a change made elsewhere meanwhile is not put back (review G3-CARD-7)',
+    !!put && !['email', 'website', 'address', 'report_footer'].some(k => k in put.body), put && Object.keys(put.body));
   assert('…and the new logo, as the downscale made it', !!put && put.body.logo && put.body.logo.mime === 'image/jpeg'
     && put.body.logo.base64.startsWith('BBBB') && put.body.logo.width === 600 && put.body.logo.height === 200);
   assert('…nothing but those keys', !!put && JSON.stringify(Object.keys(put.body).sort())
-    === JSON.stringify(['address', 'display_name', 'email', 'logo', 'phone', 'report_footer', 'website']));
+    === JSON.stringify(['display_name', 'logo', 'phone']));
   assert('saved: says so, and the form shows what the server kept', /Saved/.test($('br-result').textContent) && $('br-name').value === 'Force Corp Sports');
   w.__calls.length = 0;
   $('br-save').click();
@@ -1500,6 +1503,27 @@ async function checkBrandingPanel() {
   assert('the server\'s refusal is shown as it said it', $('br-result').textContent === 'The logo is too large — keep it under 200 KB.');
   $('br-dir-link').click();
   assert('the Team Directory link opens the directory', w.__dirOpened === 1);
+
+  // ── a Branding tab left open while the branding changed elsewhere (review G3-CARD-7) ──
+  {
+    const server = Object.assign({}, SAVED);
+    const open = divsDom(c => {
+      if (c.url === '/api/company/branding' && c.method === 'GET') return { status: 200, body: { ok: true, branding: Object.assign({}, server), canEdit: true } };
+      if (c.url === '/api/company/branding' && c.method === 'PUT') { Object.assign(server, c.body); return { status: 200, body: { ok: true, branding: Object.assign({}, server), canEdit: true } }; }
+      return null;
+    });
+    open.$('muTabBtnBranding').click();
+    await waitUntil(() => open.$('br-name').value);
+    server.phone = '555-0109';   // changed on another screen, or by a Mathis card
+    open.$('br-footer').value = 'PA HIC #456';
+    open.w.__calls.length = 0;
+    open.$('br-save').click();
+    await waitUntil(() => open.$('br-result').textContent && open.$('br-result').textContent !== 'Saving…');
+    const p = open.w.__calls.find(c => c.method === 'PUT');
+    assert('an open tab that changed only the footer sends only the footer',
+      !!p && JSON.stringify(p.body) === '{"report_footer":"PA HIC #456"}', p && p.body);
+    assert('…so the phone changed meanwhile stays, and the form shows it', server.phone === '555-0109' && open.$('br-phone').value === '555-0109');
+  }
 
   // ── someone who cannot edit ──
   const ro = divsDom(c => (c.method === 'GET' ? { status: 200, body: { ok: true, branding: null, canEdit: false } } : null));

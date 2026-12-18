@@ -172,7 +172,8 @@ function rowUndoOffer(authz, row, item, resultOk, noop) {
   if (!IK || !IK.policy(authz, row.division).ok) return { offered: false, note: K.noUndoAtLevel(item) };
   const until = new Date(Date.now() + store.UNDO_MS).toISOString();
   const record = row.card && row.card.record ? row.card.record : 'it';
-  const what = IK.danger ? 'a delete card' : /restore/.test(inv) ? 'a card that brings it back' : 'a change card';
+  const what = IK.danger ? (IK.verb === 'archive' ? 'an archive card' : IK.verb === 'delete' && /clear/.test(inv) ? 'a card that clears it' : 'a delete card')
+    : /restore/.test(inv) ? 'a card that brings it back' : 'a change card';
   return { offered: true, until, note: `Offered for 24 hours, while no one changes ${record}. Undo opens ${what} to confirm.` };
 }
 
@@ -1153,9 +1154,10 @@ function mayReadLog(authz, division) {
   return auth.hasDivisionAccess(authz, division) && auth.levelFor(authz, division) === 'admin';
 }
 
-// The divisions a change card can be filed under: the PO lists, and 'company'
-// for the company-wide row kinds later groups add.
-const LOG_DIVISIONS = policy.PO_STORABLE.concat(['company']);
+// The divisions a change card can be filed under: the PO lists, 'company'
+// for the company-wide row kinds, and the Safety Center's and the
+// Scheduler's own (PR 3, G3), read by their admins as any division's.
+const LOG_DIVISIONS = policy.PO_STORABLE.concat(['company', 'safety', 'scheduler']);
 
 async function divisionLog({ sql, authz }, { division }) {
   const d = String(division || '').trim().toLowerCase();
@@ -1167,11 +1169,22 @@ async function divisionLog({ sql, authz }, { division }) {
     WHERE company_code = ${authz.companyCode} AND division = ${d} AND status NOT IN ('needs', 'answered')
     ORDER BY created_at DESC LIMIT 200
   `;
-  const events = await sql`
+  const eventRows = await sql`
     SELECT action_id, seq, event, username, created_at FROM mathis_action_log
     WHERE company_code = ${authz.companyCode} AND division = ${d}
     ORDER BY id DESC LIMIT 500
   `;
+  // A card this reader may not see (a private report's, an Auto Report of a
+  // division the reader cannot use: kinds' readerSees) is left out, with its
+  // events; so are the events of such a card older than the list above.
+  const hidden = new Set(actions.filter(r => !rowKinds.readerSees(r, authz)).map(r => String(r.id)));
+  const listed = new Set(actions.map(r => String(r.id)));
+  const older = [...new Set(eventRows.map(e => String(e.action_id)).filter(id => !listed.has(id)))];
+  if (older.length) {
+    const rows = await sql`SELECT id, kind, user_id, card FROM mathis_actions WHERE company_code = ${authz.companyCode} AND id::text = ANY(${older}::text[])`;
+    for (const r of rows) if (!rowKinds.readerSees(r, authz)) hidden.add(String(r.id));
+  }
+  const events = eventRows.filter(e => !hidden.has(String(e.action_id)));
   let rejects = [];
   try {
     rejects = await sql`
@@ -1184,7 +1197,7 @@ async function divisionLog({ sql, authz }, { division }) {
     status: 200,
     body: {
       ok: true, division: d,
-      actions: actions.map(r => ({
+      actions: actions.filter(r => !hidden.has(String(r.id))).map(r => ({
         id: r.id, username: r.username, kind: r.kind, verb: r.verb, status: shownStatus(r.status, r.kind),
         createdAt: r.created_at, confirmedAt: r.confirmed_at, finishedAt: r.finished_at,
         card: clientCard(r, authz),

@@ -13,6 +13,7 @@
  *   store.js     the rows, the confirm statement, the log, the limits
  *   invoke.js    the page's handler, in-process, as the user
  *   execute.js   confirm, cancel, undo, stuck rows, the sweep, the log view
+ *   gateRecords  the reader's saved reports' names, for intent.js (G3)
  */
 
 module.exports = {
@@ -25,4 +26,5 @@ module.exports = {
   invoke:   require('./invoke'),
   propose:  require('./propose').propose,
   execute:  require('./execute'),
+  gateRecords: require('./kinds/reports').gateRecords,
 };

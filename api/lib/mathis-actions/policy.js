@@ -245,6 +245,9 @@ function statusValue(v) {
 
 function divisionLabel(d) {
   if (d === 'company') return 'the company';
+  // The office records' own divisions (PR 3, G3).
+  if (d === 'safety') return 'the Safety Center';
+  if (d === 'scheduler') return 'the Scheduler';
   return DIVISION_LABEL[d] || String(d || '');
 }
 

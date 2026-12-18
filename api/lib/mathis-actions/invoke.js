@@ -44,6 +44,21 @@ const HANDLERS = {
   // kinds use `documents` above: its PATCH, DELETE and folder POST.
   deadlines:               () => require('../../deadlines'),
   'equipment-utilization': () => require('../../equipment-utilization'),
+  // The office records (PR 3, G3): the Team Directory and the Scheduler's
+  // crew list, vacation hours, Custom Reporting's reports, schedules and
+  // contacts, the Auto Reports, the report branding, the Safety Center's
+  // documents, and the Scheduler board's rows (the data handler's PATCH, and
+  // the board's own read for its jobs).
+  employees:                 () => require('../../employees'),
+  vacation:                  () => require('../../vacation'),
+  'custom-reports':          () => require('../../custom-reports'),
+  'custom-report-schedules': () => require('../../custom-report-schedules'),
+  'email/report-schedules':  () => require('../../email/report-schedules'),
+  'report-contacts':         () => require('../../report-contacts'),
+  'company/branding':        () => require('../../company/branding'),
+  'safety-documents':        () => require('../../safety-documents'),
+  'data/[key]':              () => require('../../data/[key]'),
+  'scheduler/board':         () => require('../../scheduler/board'),
 };
 
 function fakeRes() {

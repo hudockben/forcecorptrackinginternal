@@ -3312,7 +3312,7 @@
   <script src="documents.js" defer></script>
   <script src="procurement.js?v=2" defer></script>
   <script src="custom-reports-engine.js?v=2" defer></script>
-  <script src="custom-reports.js?v=2" defer></script>
+  <script src="custom-reports.js?v=3" defer></script>
   <script src="custom-reports-ai.js?v=2" defer></script>
   <script src="mathis.js" defer></script>
   <script src="equipment-cost.js?v=2" defer></script>
@@ -42212,11 +42212,19 @@ const _bootReady = (async () => {
   // read so far, and the Equipment Utilization panel reads them again when it
   // is showing, else when it is next opened (equipment-cost.js invalidate).
   //
+  // A saved custom report ('custom-report'), a saved report contact
+  // ('report-contact') and the company's report branding ('branding',
+  // division 'company') are Custom Reporting's: it reads them again if its
+  // tab is on the page and no report or contact is open for editing there
+  // (custom-reports.js recordsChanged), else when it is next opened.
+  //
   // What this page reads again on such a message: a panel on it is offered
   // changes of these kinds only. Procurement and supplier contacts are on the
   // Turf page alone.
   const _RECORDS_KINDS = ['po'].concat(typeof _pollProcurementSoon === 'function' ? ['procurement', 'supplier-contact'] : [],
-    ['deadline', 'equipment-hours']);
+    ['deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding']);
+  // The company's records, whichever division's page shows them.
+  const _RECORDS_COMPANY = ['equipment-hours', 'branding'];
   window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(_RECORDS_KINDS);
   const _recordsOwed = new Set();
   function _fctRecordsRead(kind) {
@@ -42242,6 +42250,8 @@ const _bootReady = (async () => {
       }
     } else if (kind === 'equipment-hours') {
       if (window.EquipCost && typeof window.EquipCost.invalidate === 'function') window.EquipCost.invalidate();
+    } else if (kind === 'custom-report' || kind === 'report-contact' || kind === 'branding') {
+      if (window.FCTCustomReports && typeof window.FCTCustomReports.recordsChanged === 'function') window.FCTCustomReports.recordsChanged(kind);
     }
   }
   function _fctRecordsGo() {
@@ -42263,8 +42273,9 @@ const _bootReady = (async () => {
     if (!d || typeof d !== 'object') return;
     const kind = String(d.kind || '');
     if (!_RECORDS_KINDS.includes(kind)) return;
-    // The hours a work day is the company's: every page that shows it reads it.
-    if (d.division !== (kind === 'equipment-hours' ? 'company' : DIVISION)) return;
+    // The hours a work day and the branding are the company's: every page
+    // that shows them reads them.
+    if (d.division !== (_RECORDS_COMPANY.includes(kind) ? 'company' : DIVISION)) return;
     const waiting = _recordsOwed.size > 0;
     _recordsOwed.add(kind);
     if (!waiting) _fctRecordsGo();

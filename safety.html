@@ -3556,6 +3556,47 @@
       document.getElementById('tabHours').style.display  = canManage ? '' : 'none';
     })();
 
+    // A document changed from a Mathis card, in this tab or another of this
+    // browser (mathis.js posts { kind: 'safety-doc', division: 'safety', ids }
+    // on the 'fct-records' channel): the Documents list is read again, and
+    // the sign rate if it was read (now if its tab is showing, else on its
+    // next visit). Not under the user's hand: while the tab is hidden it
+    // waits to be shown, while a box has the focus for it to leave, and while
+    // a document is open in the viewer (someone may be signing) for it to close.
+    window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['safety-doc']);
+    let _docsRecordsOwed = false;
+    function _docsRecordsGo() {
+      if (!_docsRecordsOwed) return;
+      if (document.visibilityState === 'hidden') {
+        document.addEventListener('visibilitychange', _docsRecordsGo, { once: true });
+        return;
+      }
+      const a = document.activeElement;
+      if (a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) {
+        document.addEventListener('focusout', () => setTimeout(_docsRecordsGo, 0), { once: true });
+        return;
+      }
+      if (document.getElementById('viewer').classList.contains('open') || state.signing) {
+        setTimeout(_docsRecordsGo, 1000);
+        return;
+      }
+      _docsRecordsOwed = false;
+      loadDocs();
+      if (state.tab === 'rate') { if (!state.rateLoading) loadRate(); }
+      else if (!state.rateLoading) state.rate = null;
+    }
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        new BroadcastChannel('fct-records').addEventListener('message', ev => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object' || d.kind !== 'safety-doc' || d.division !== 'safety') return;
+          const waiting = _docsRecordsOwed;
+          _docsRecordsOwed = true;
+          if (!waiting) _docsRecordsGo();
+        });
+      }
+    } catch (_) { /* no channel in this browser: the list is read on the next load */ }
+
     loadDocs();
   </script>
   <script src="report-branding.js" defer></script>
