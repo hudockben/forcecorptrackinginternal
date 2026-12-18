@@ -607,9 +607,9 @@ const jobTrucking = {
 /**
  * The trucking division's level, through the same check Mathis's trucking
  * digest gets (resolveDivision → hasDivisionAccess). api/trucking-driver-reports.js
- * requires exactly that role; api/truck-division.js today asks only for a
- * login, which is looser than its own page and than the digest, so the
- * digest's rule is the one mirrored.
+ * requires exactly that role, and so does api/truck-division.js for the haul
+ * log (its rosters alone, ?lists=1, also go to payroll and timesheet users,
+ * who fill a dropdown from them).
  */
 const truckingAccess = authz => engine.tierIn(authz, 'trucking');
 

@@ -19,12 +19,18 @@
  */
 
 const { neon }        = require('@neondatabase/serverless');
-const { requireAuth } = require('./lib/auth');
+const { requireAuth, hasDivisionAccess, hasAnyDivisionAccess } = require('./lib/auth');
 const {
   sweepInjectedTruckRows,
   backfillInjectedTaskNumbers,
 } = require('./lib/truck-injected');
 const { guardInjectedBlobWrite } = require('./lib/injected-blob-guard');
+
+// Who reads the dropdown rosters alone (GET ?lists=1): the trucking office,
+// and the two pages that ask for them besides trucking.html — payroll.html's
+// haul approve modal and timesheet.html's Unit box. Each of those pages lets
+// in only its own division's users, who need not hold trucking.
+const LIST_READERS = ['trucking', 'payroll', 'timesheet'];
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -84,6 +90,17 @@ module.exports = async (req, res) => {
 
   const payload = await requireAuth(req, res);
   if (!payload) return;
+
+  // The Trucking division's haul log and its rosters: only trucking.html reads
+  // the log or saves either, and it lets in only trucking users (as
+  // api/data/[key].js keeps the fct_truck_division blobs to them). The
+  // rosters alone go to the pages that fill a dropdown from them
+  // (LIST_READERS). Checked before anything touches the database: even a GET
+  // writes, since it sweeps payroll's stranded rows.
+  const listsOnly = req.method === 'GET' && req.query && req.query.lists === '1';
+  if (listsOnly ? !hasAnyDivisionAccess(payload, LIST_READERS) : !hasDivisionAccess(payload, 'trucking')) {
+    return res.status(403).json({ error: 'You do not have access to the Trucking division.' });
+  }
 
   const { companyCode } = payload;
   const sql = neon(process.env.DATABASE_URL);
@@ -280,7 +297,23 @@ module.exports = async (req, res) => {
       if (!Array.isArray(entries)) {
         return res.status(400).json({ error: 'entries array required' });
       }
-      const safeLists = lists && typeof lists === 'object'
+      // The save is a full sync of the lists too: the lists blob is stored as
+      // sent, whole. One that sends none — or an object without the rosters,
+      // `{}` — stored empty rosters over the office's drivers, customers,
+      // units, rates and the record of deleted names. trucking.html sends
+      // its lists in every build since April 2026, an object that always
+      // holds the three rosters as arrays (divTruckLists is made with them
+      // and only ever given arrays for them), so only a deliberate replace
+      // (?force=1) may leave them out.
+      const listsObject = Boolean(lists) && typeof lists === 'object' && !Array.isArray(lists);
+      const hasLists = listsObject && ['drivers', 'customers', 'units'].every(k => Array.isArray(lists[k]));
+      if (!hasLists && req.query.force !== '1') {
+        return res.status(409).json({
+          error: 'Refusing to wipe truck division lists',
+          detail: 'This save carried no drivers, customers or units, so it was not stored. Pass ?force=1 to override.',
+        });
+      }
+      const safeLists = listsObject
         ? lists
         : { drivers: [], customers: [], units: [] };
 

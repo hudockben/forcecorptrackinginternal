@@ -348,16 +348,19 @@ async function cleanUp() {
       assert(`${div}: (control)   and its save of the old single list`, curOld.code === 200 && same(await stored(oldKey), GHOST), JSON.stringify(curOld));
     }
     {
-      // The jobs table (/api/projects). Its whole-list form deletes every job
-      // the list leaves out.
+      // The jobs table (/api/projects). Its whole-list form deleted every job
+      // the list left out. No page of any build that names one saves it
+      // (scripts/test-server-tier-gaps-sql.js: a current page's PUT is 403),
+      // and an out-of-date page is still told to reload.
       await cleanUp();
       await db.query(`INSERT INTO companies (code, name) VALUES ($1, 'Old page test') ON CONFLICT (code) DO NOTHING`, [CO]);
+      for (const n of ['m1', 'm2']) {
+        await db.query(`INSERT INTO projects (id, company_code, name) VALUES ($1, $2, $3)`, [CO + '-' + n, CO, 'Job ' + n]);
+      }
       const P = n => ({ id: CO + '-' + n, 'project-name': 'Job ' + n, status: 'In Progress', bidItems: [] });
       const table = async () => (await db.query(`SELECT id FROM projects WHERE company_code = $1 ORDER BY id`, [CO])).rows.map(r => r.id.replace(CO + '-', '')).join(' ');
-      const both = await run(jobsHandler, 'PUT', {}, { projects: [P('m1'), P('m2')] }, CURRENT);
-      assert('(control) a current page\'s save of the jobs table (PUT /api/projects) goes as before', both.code === 200 && (await table()) === 'm1 m2', JSON.stringify(both) + ' ' + await table());
       const shorter = await run(jobsHandler, 'PUT', {}, { projects: [P('m1')] }, OLD_TURF);
-      assert('an out-of-date page\'s is refused (409 Reload): the job its list leaves out is still in the table', isReload(shorter) && (await table()) === 'm1 m2', JSON.stringify(shorter) + ' ' + await table());
+      assert('an out-of-date page\'s save of the jobs table is refused (409 Reload): the job its list leaves out is still in the table', isReload(shorter) && (await table()) === 'm1 m2', JSON.stringify(shorter) + ' ' + await table());
       const oneJob = await run(jobsHandler, 'PUT', { id: CO + '-m3' }, P('m3'), OLD_TURF);
       assert('  nor is one job saved to it', isReload(oneJob) && (await table()) === 'm1 m2', JSON.stringify(oneJob) + ' ' + await table());
       const noPage = await run(jobsHandler, 'PUT', {}, { projects: [] }, NO_PAGE);
@@ -366,7 +369,8 @@ async function cleanUp() {
       assert('  it still reads the table', read.code === 200 && Array.isArray(read.body.projects) && read.body.projects.length === 2, JSON.stringify(read).slice(0, 200));
       const curOne = await run(jobsHandler, 'PUT', { id: CO + '-m3' }, P('m3'), CURRENT);
       const curShort = await run(jobsHandler, 'PUT', {}, { projects: [P('m1')] }, CURRENT);
-      assert('(control)   and a current page saves one job to it, and a shorter list', curOne.code === 200 && curShort.code === 200 && (await table()) === 'm1', JSON.stringify(curShort) + ' ' + await table());
+      assert('(control)   a current page is not told to reload: it is refused outright (403), the table as it was', curOne.code === 403 && curShort.code === 403
+        && !isReload(curOne) && (await table()) === 'm1 m2', JSON.stringify(curShort) + ' ' + await table());
     }
 
     console.log('\n[what an out-of-date job page reads]');

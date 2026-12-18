@@ -23,6 +23,9 @@ const Module = require('module');
 // The build a current job page names on every request: the server takes a
 // job's save from no older one (api/lib/page-rev.js).
 const PAGE_REV = String(require('../api/lib/page-rev').MIN_PAGE_REV);
+// The real level rule, so the handler's level check is the real one (who may
+// change a bid line at all is scripts/test-server-tier-gaps-sql.js).
+const { mayEditBid: realMayEditBid } = require('../api/lib/auth');
 
 let passed = 0;
 let failed = 0;
@@ -121,6 +124,7 @@ function loadEndpoint({ sql, authPayload, divisionAllowed = true }) {
       },
       hasDivisionAccess: () => divisionAllowed,
       divisionForKey: (key) => key && key.startsWith('fct_paving_') ? 'paving' : null,
+      mayEditBid: realMayEditBid,
     },
   };
 
@@ -156,7 +160,9 @@ function makeRes() {
   return res;
 }
 
-const goodAuth = { companyCode: 'forcecorp', userId: 'u1' };
+// An admin in every division (an account with no per-division map is read by
+// its account-wide role).
+const goodAuth = { companyCode: 'forcecorp', userId: 'u1', role: 'admin' };
 
 // ─────────────────────────────────────────────────────────────────────
 // TESTS

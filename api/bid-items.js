@@ -18,6 +18,9 @@ const {
   requireAuth,
   hasDivisionAccess,
   divisionForKey,
+  // Who may change a bid line, by division: the levels each page opens the
+  // Bid Items view for (BID_EDIT_LEVELS in lib/auth.js).
+  mayEditBid,
 } = require('./lib/auth');
 // A renamed cost code moves the files attached to its Procurement rows (step 5).
 const procDocs = require('./lib/procurement-docs');
@@ -109,6 +112,13 @@ module.exports = async (req, res) => {
   // since came back on the bid. Answered as a job's own save is: reload —
   // in the way the page that sent it will show (refuseOldBidLine).
   if (!isCurrentPage(req)) return refuseOldBidLine(res, req, payload, `a bid line of ${projectKey}`);
+
+  // Nor from a level the page does not open the Bid Items view for
+  // (BID_EDIT_LEVELS): no page sends one, so a refusal costs no page's user
+  // an edit. Before anything touches the database.
+  if (!mayEditBid(payload, division)) {
+    return res.status(403).json({ error: 'Your level in this division cannot change bid lines.' });
+  }
 
   const { bidItem, ts: clientTs } = req.body || {};
   if (!bidItem || typeof bidItem !== 'object' || !bidItem.id) {

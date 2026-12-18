@@ -23,6 +23,9 @@ const {
   isCrossDivisionKey,
   isIcQuarryReadOnlyGet,
   CROSS_DIVISION_CONTRIBUTORS,
+  // Who may change a job's bid lines (api/bid-items.js): a partial update of
+  // a job's bid is held to the same levels.
+  mayEditBid,
 } = require('../lib/auth');
 
 // fct_fin_settings: turf's Analytics ▸ Financials bonus percentages. Paving,
@@ -30,6 +33,25 @@ const {
 // fct_kiewit_fin_settings, fct_mansio_fin_settings), which the patterns below
 // already admit.
 const ALLOWED_KEYS = ['fct_projects', 'fct_projects_index', 'fct_lists', 'fct_cost_rows', 'fct_purchase_orders', 'fct_presence', 'fct_trucking', 'fct_inventory', 'fct_scale_manual', 'fct_soe_units', 'fct_truck_division', 'fct_truck_division_lists', 'fct_trucking_schedule', 'fct_trucking_labor_schedule', 'fct_fin_settings'];
+// Keys this endpoint reads but does not write, each with what the caller is
+// told. No page has saved any of them here in a long while:
+//   fct_purchase_orders      the old single purchase-order list. Orders are
+//                            saved through /api/purchase-orders, into each
+//                            division's own list; a save of this rewrote the
+//                            purchase_orders mirror rows and their deliveries
+//                            by id (syncPurchaseOrders), asking nothing but
+//                            Turf access of the caller.
+//   fct_truck_division,      the Trucking division's haul log and rosters.
+//   fct_truck_division_lists trucking.html has saved them only through
+//                            /api/truck-division since April 2026; a save
+//                            here skipped its checks (no empty log, no save
+//                            without the drivers, customers and units), so
+//                            `{}` stored empty rosters over the office's.
+const NOT_WRITTEN_HERE = Object.freeze({
+  fct_purchase_orders: 'The old purchase order list cannot be saved here. Purchase orders are saved from the Purchase Orders tab.',
+  fct_truck_division: 'Truck Tracking is saved from the Trucking page, not here.',
+  fct_truck_division_lists: 'The Trucking rosters are saved from the Trucking page, not here.',
+});
 // The divisions' pick-list blobs: one object holding the employee roster, the
 // equipment list, suppliers, cost codes and the rest, each as an array. A PUT
 // may not empty any of those arrays that holds more than one entry — see the
@@ -221,6 +243,13 @@ module.exports = async (req, res) => {
     if (!isIcQuarryReadOnlyGet(key, payload, req.method)) {
       return res.status(403).json({ error: 'You do not have access to this division\'s data' });
     }
+  }
+
+  // Keys read here but never written here (NOT_WRITTEN_HERE): no page saves
+  // them through this endpoint, and a save of one skipped the checks of the
+  // endpoint that does write it.
+  if ((req.method === 'PUT' || req.method === 'PATCH') && Object.prototype.hasOwnProperty.call(NOT_WRITTEN_HERE, key)) {
+    return res.status(403).json({ error: NOT_WRITTEN_HERE[key] });
   }
 
   // Namespace the DB key by company so each company's data is isolated
@@ -627,6 +656,14 @@ module.exports = async (req, res) => {
     }
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {
       return res.status(400).json({ error: 'A job is archived or restored by saving it whole, not by a partial update.' });
+    }
+    // Nor is a job's bid merged in by a level its page does not open the Bid
+    // Items view for (mayEditBid, as api/bid-items.js holds a line's save).
+    // No page merges a bid in at any level: they save a line through
+    // /api/bid-items, or the job whole.
+    if (isJob && Object.prototype.hasOwnProperty.call(fields, 'bidItems')
+        && !mayEditBid(payload, divisionForKey(key) || 'turf')) {
+      return res.status(403).json({ error: 'Your level in this division cannot change bid lines.' });
     }
     // A merge can wipe a list as a whole save can — `{ assignments: {} }`
     // into the scheduler's bookings — so the wipe check weighs what the merge

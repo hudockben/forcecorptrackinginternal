@@ -484,6 +484,27 @@ function levelFor(payload, division) {
 }
 
 /**
+ * Who may change a job's bid lines, by division: whoever the division's page
+ * opens the Bid Items view for, the only place a line is edited from. Turf's
+ * job card offers it to level 2 and up (perm.canEdit, tracker.html); Paving's,
+ * Kiewit Pinetree's and Kiewit Mansio's only to level 3 and admin
+ * (perm.canDeleteProject). Read per division (levelFor), as the pages do: a
+ * Turf level 3 who is level 2 in Paving does not edit Paving's bid. A platform
+ * admin comes back from levelFor as admin. api/bid-items.js holds a line's
+ * save to it, and api/data/[key].js a partial update of a job's bid.
+ */
+const BID_EDIT_LEVELS = Object.freeze({
+  turf:   Object.freeze(['admin', 'level3', 'level2']),
+  paving: Object.freeze(['admin', 'level3']),
+  kiewit: Object.freeze(['admin', 'level3']),
+  mansio: Object.freeze(['admin', 'level3']),
+});
+
+function mayEditBid(payload, division) {
+  return (BID_EDIT_LEVELS[division] || []).includes(levelFor(payload, division));
+}
+
+/**
  * What a caller may do in a division. Mirrors the `perm` object the division
  * pages build:
  *   sales   view only (turf and paving; see SALES_LEVEL)
@@ -601,6 +622,8 @@ module.exports = {
   requirePODivision,
   levelFor,
   capabilities,
+  BID_EDIT_LEVELS,
+  mayEditBid,
   CROSS_DIVISION_CONTRIBUTORS,
   IC_QUARRY_READONLY_KEYS,
   requireAuth,
