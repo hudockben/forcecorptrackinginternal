@@ -51,6 +51,23 @@
  *     sent as 0; a level 3 who signs in next on that browser sends it: the
  *     row takes the hours and keeps its entry's price.
  *
+ * Checked (cost rows, inventory, scale entries and fin settings not sent
+ * below level 3, api/data/[key].js; inventory let go of a deleted row on the
+ * server, api/daily-rows.js):
+ *   - build 3, level 2: the tab holds the cost rows as id, codes and status;
+ *     a job set Complete on its card completes the job's rows (one with no
+ *     id among them), their bid figures as stored, another job's row as it
+ *     was;
+ *   - build 2, level 2: the same Complete is refused with the job's save (a
+ *     page that does not say it draws no money): the rows as stored, the
+ *     refusal shown, sent once;
+ *   - build 3, level 2: the tab was sent no inventory; a Daily Tracking row
+ *     an Inventory entry drew, deleted: the entry lets go of it, the rest of
+ *     it and the other entry as stored;
+ *   - build 2, Paving level 2 (whose Home still lists Items Needing
+ *     Attention; build 3's Home below level 3 does not): the list drawn from
+ *     the rows' codes and status, no bid figure held.
+ *
  * The pages are read from git: a shallow clone missing either commit prints
  * SKIP and exits non-zero (a skip is not a pass; `git fetch --deepen=300`).
  * Only this test's company (R15OLDTAB) is written, and it is taken off.
@@ -132,7 +149,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(cond, ms = 10000) { const end = Date.now() + ms; while (Date.now() < end) { if (await cond()) return true; await sleep(100); } return false; }
 const q = (t, v = []) => pool.query(t, v).then(r => r.rows);
 
-const PEOPLE = { sales: { turf: 'sales' }, l2: { turf: 'level2' }, l1: { turf: 'level1' }, l3: { turf: 'level3' } };
+const PEOPLE = { sales: { turf: 'sales' }, l2: { turf: 'level2' }, l1: { turf: 'level1' }, l3: { turf: 'level3' }, pl2: { paving: 'level2' } };
 const U = {};
 async function teardown() {
   await q('DELETE FROM daily_tracking WHERE company_code = $1', [CO]);
@@ -151,7 +168,7 @@ async function setup() {
     U[name] = {
       token: jwt.sign({ userId: row.id, username, companyCode: CO, role: 'admin' }, process.env.JWT_SECRET, { expiresIn: '1h' }),
       // What sign-in hands the page (login.js), for its own idea of the level.
-      user: { id: row.id, username, name: username, companyCode: CO, role: roles.turf, divisionRoles: roles,
+      user: { id: row.id, username, name: username, companyCode: CO, role: roles.turf || 'level1', divisionRoles: roles,
               allowedDivisions: Object.keys(roles), isPlatformAdmin: false },
     };
   }
@@ -199,6 +216,35 @@ async function seedLinked() {
            VALUES ('ts7001-1-0-1', $1, $2, 'turf', '2026-12-11', 'Trucking', 'Dale', 'Trucking', 'Haul', 'Stone', 30, 8, 'Tri-Axle 12', 95, 8, 760)`, [JOB, CO]);
 }
 
+// Cost Tracking's rows: two on the job's bid codes (one with no id), one on
+// codes the job does not bid; an Inventory entry that drew a Daily Tracking
+// row of the job (iv1), and one that drew none.
+const COST = () => [
+  { id: 301, cost_code: 'Haul', sub_code: 'Stone', quantity: '100', bid_item_cost: '5', status: 'Active' },
+  { cost_code: 'General', sub_code: 'Travel', quantity: '10', bid_item_cost: '45', status: 'Active' },
+  { id: 303, cost_code: 'Other', sub_code: 'X', quantity: '7', bid_item_cost: '9', status: 'At Risk' },
+];
+const INVENTORY = () => [
+  { id: 'n1', inv_number: 'INV-0001', project_id: JOB, inv_row_id: 'iv1', date: '2026-12-10', rubber_type: 'SBR', bags_produced: '20', unit_cost: '12.5' },
+  { id: 'n2', inv_number: 'INV-0002', project_id: '', inv_row_id: null, date: '2026-12-11', rubber_type: 'EPDM', bags_produced: '4', unit_cost: '30' },
+];
+async function seedLevel3Only() {
+  await seed();
+  await putKey('fct_cost_rows', COST());
+  await putKey('fct_inventory', INVENTORY());
+  await putKey('fct_scale_manual', [{ id: 's1', job: 'Old Field', total_cost: '45000' }]);
+  await q(`INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, field_type, employee, cost_code, sub_code,
+             material, units_purchased, unit_cost, material_cost)
+           VALUES ('iv1', $1, $2, 'turf', '2026-12-10', 'Material', '', 'Haul', 'Stone', 'SBR', 20, 12.5, 250)`, [JOB, CO]);
+}
+// The job card's Project Status, picked as a person does.
+const setStatus = (page, status) => page.evaluate(({ job, status }) => {
+  const sel = [...document.querySelectorAll('select')].find(s => (s.getAttribute('onchange') || '') === `updateProjectField('${job}','status',this.value)`);
+  if (!sel) throw new Error('no status box on the job card');
+  sel.value = status;
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+}, { job: JOB, status });
+
 // ── The pages ────────────────────────────────────────────────────────────
 let BASE = '';
 const server = http.createServer((rq, res) => {
@@ -235,25 +281,27 @@ const READY = {
   trucking:    () => document.querySelectorAll('#trucking-root input[data-tr-field="hours"]').length > 0,
   info:        job => !!document.getElementById('pcard-' + job),
   'mob-entry': () => !!document.getElementById('mob-project') && !!document.querySelector('.mob-hrs-inp[data-block="0"]'),
+  home:        () => !!document.querySelector('#home-content .home-section-title'),
 };
 // Set: each Daily Tracking write is answered 503 (the server out of reach),
 // so the page keeps it in its write-ahead log.
 let failRowWrites = false;
+// `page`: another division's page (file, division, the job it waits for).
 // `reuse`: a browser (context) already open, whose storage the page finds.
-async function openTab(build, who, where = 'trucking', reuse = null) {
+async function openTab(build, who, where = 'trucking', page0 = { file: 'tracker.html', division: 'turf', job: JOB }, reuse = null) {
   const ctx = reuse || await browser.newContext({ viewport: { width: 1500, height: 1000 }, locale: 'en-US' });
   const page = await ctx.newPage();
   const errors = [], log = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.dismiss().catch(() => {}));
-  await page.addInitScript(({ t, user }) => {
+  await page.addInitScript(({ t, user, division }) => {
     localStorage.setItem('fct_token', t);
     localStorage.setItem('fct_user', JSON.stringify(user));
-    localStorage.setItem('fct_division', 'turf');
+    localStorage.setItem('fct_division', division);
     ['turf', 'paving', 'kiewit', 'personal'].forEach(d => sessionStorage.setItem('fct_mathis_nudge_' + d, '1'));
     const every = window.setInterval;
     window.setInterval = (fn, ms, ...rest) => (ms >= 60000 ? 0 : every(fn, ms, ...rest));
-  }, { t: U[who].token, user: U[who].user });
+  }, { t: U[who].token, user: U[who].user, division: page0.division });
   await page.route('**/api/**', async route => {
     const rq = route.request(), url = new URL(rq.url()), p = url.pathname, m = rq.method();
     const qy = Object.fromEntries(url.searchParams);
@@ -273,12 +321,12 @@ async function openTab(build, who, where = 'trucking', reuse = null) {
     if (p === '/api/projects') return json(m === 'GET' ? { projects: [] } : { ok: true });
     return json({});
   });
-  await page.goto(`${BASE}/b${build}/tracker.html`);
+  await page.goto(`${BASE}/b${build}/${page0.file}`);
   await page.waitForFunction(() => typeof _projectsLoaded !== 'undefined' && _projectsLoaded, null, { timeout: 30000 });
   await quiet(log);
   // Daily Entry's button is shown by the phone stylesheet only: clicked from script.
   await page.evaluate(w => document.querySelector(`.tab-btn[data-tab="${w}"]`).click(), where);
-  await page.waitForFunction(READY[where], JOB, { timeout: 15000 });
+  await page.waitForFunction(READY[where], page0.job, { timeout: 15000 });
   return { ctx, page, errors, log };
 }
 // No request for 1.5 s, and none still being answered.
@@ -556,7 +604,7 @@ const type = async (page, id, field, value) => {
       assert('(control) the entry took the hours, the row not yet', (await entry('t1')).hours === '9' && (await rowOf('lk1')).hours === 8, JSON.stringify(await rowOf('lk1')));
       failRowWrites = false;
       await tab.page.close();
-      const l3 = await openTab(build, 'l3', 'trucking', tab.ctx);
+      const l3 = await openTab(build, 'l3', 'trucking', undefined, tab.ctx);
       const sent = await until(() => l3.page.evaluate(k => { try { return Object.keys(JSON.parse(localStorage.getItem(k) || '{}')).length === 0; } catch { return false; } }, WAL_KEY), 30000);
       await quiet(l3.log);
       assert('(control) the level 3 page sent it (its log emptied, a row write answered 200)',
@@ -567,6 +615,84 @@ const type = async (page, id, field, value) => {
       assert('no page error', l3.errors.length === 0, l3.errors.join(' | '));
       await tab.ctx.close();
     }
+
+    // ── Cost rows, inventory, scale entries, fin settings ──────────────────
+    console.log('\n[build 3, level 2: a job set Complete on its card]');
+    await seedLevel3Only();
+    tab = await openTab(3, 'l2', 'info');
+    let costHeld = await tab.page.evaluate(() => ({ n: costRows.length, keys: [...new Set(costRows.flatMap(r => Object.keys(r)))].sort() }));
+    assert('the tab holds the three cost rows as id, codes and status only',
+      costHeld.n === 3 && costHeld.keys.every(k => ['id', 'cost_code', 'sub_code', 'status'].includes(k)), JSON.stringify(costHeld));
+    await setStatus(tab.page, 'Complete');
+    await quiet(tab.log);
+    let cr = (await getKey('fct_cost_rows')) || [];
+    assert('the job is saved Complete', ((await getKey('fct_project_' + JOB)) || {}).status === 'Complete');
+    assert('its two rows Complete (the one with no id among them), the other job\'s row as it was',
+      cr.length === 3 && cr[0].status === 'Complete' && cr[1].status === 'Complete' && cr[2].status === 'At Risk', JSON.stringify(cr));
+    assert('every row\'s codes and bid figures as stored', cr.map(r => [r.id, r.cost_code, r.sub_code, r.quantity, r.bid_item_cost].join('|')).join(',')
+      === COST().map(r => [r.id, r.cost_code, r.sub_code, r.quantity, r.bid_item_cost].join('|')).join(','), JSON.stringify(cr));
+    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+    await tab.ctx.close();
+
+    console.log('\n[build 2, level 2: a job set Complete on its card]');
+    await seedLevel3Only();
+    tab = await openTab(2, 'l2', 'info');
+    await setStatus(tab.page, 'Complete');
+    await quiet(tab.log);
+    cr = (await getKey('fct_cost_rows')) || [];
+    assert('the job\'s save is refused (an out-of-date page): the job as stored', ((await getKey('fct_project_' + JOB)) || {}).status === 'In Progress');
+    assert('…and its cost rows\' with it: every row as stored', cr.map(r => [r.id, r.status, r.quantity, r.bid_item_cost].join('|')).join(',')
+      === COST().map(r => [r.id, r.status, r.quantity, r.bid_item_cost].join('|')).join(','), JSON.stringify(cr));
+    const crPuts = tab.log.filter(e => e.m === 'PUT' && e.key === 'fct_cost_rows');
+    assert('the cost rows\' save sent once, refused (409)', crPuts.length === 1 && crPuts[0].status === 409, JSON.stringify(crPuts));
+    assert('the refusal is shown, no page error', (await saveError(tab.page)) !== '' && tab.errors.length === 0, tab.errors.join(' | '));
+    await tab.ctx.close();
+
+    console.log('\n[build 3, level 2: a Daily Tracking row an Inventory entry drew, deleted]');
+    await seedLevel3Only();
+    tab = await openTab(3, 'l2', 'info');
+    const invHeld = await tab.page.evaluate(() => ({ loaded: _inventoryLoaded, n: inventoryEntries.length, scale: scaleManualEntries.length }));
+    assert('the tab was sent no inventory and no scale entries', invHeld.loaded === false && invHeld.n === 0 && invHeld.scale === 0, JSON.stringify(invHeld));
+    await openDaily(tab);
+    const ivAt = await tab.page.evaluate(job => getProj(job).dailyRows.findIndex(r => String(r.id) === 'iv1'), JOB);
+    assert('(control) the row is on the job', ivAt >= 0);
+    await tab.page.click(`#daily-tbody-${JOB} button.del-btn[data-i="${ivAt}"]`);
+    await tab.page.click('.dc-yes');
+    await quiet(tab.log);
+    assert('the row is deleted', !(await dailyIds()).has('iv1'));
+    const inv = (await getKey('fct_inventory')) || [];
+    const n1 = inv.find(x => x.id === 'n1') || {}, n2 = inv.find(x => x.id === 'n2') || {};
+    assert('the entry that drew it lets go of it, the rest of it as stored', inv.length === 2 && n1.inv_row_id === null
+      && n1.bags_produced === '20' && n1.unit_cost === '12.5' && n1.project_id === JOB && n1.inv_number === 'INV-0001', JSON.stringify(inv));
+    assert('the other entry as stored', n2.inv_row_id === null && n2.bags_produced === '4' && n2.unit_cost === '30', JSON.stringify(n2));
+    assert('no inventory save sent by the tab', !tab.log.some(e => e.m === 'PUT' && e.key === 'fct_inventory'), JSON.stringify(tab.log.filter(e => e.m !== 'GET')));
+    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+    await tab.ctx.close();
+
+    console.log('\n[build 2, Paving level 2: Home\'s Items Needing Attention]');
+    await seed();
+    const PJOB = 'r15oldpave';
+    await putKey('fct_paving_project_' + PJOB, { id: PJOB, 'project-name': 'Paving Lot', status: 'In Progress', 'contract-amount': '80000',
+      bidItems: [{ id: 'pb1', cost_code: 'Asphalt', sub_code: 'Base', unit: 'TN', quantity: '100', unit_cost: '61', change_orders: [] }] });
+    await putKey('fct_paving_projects_index', { ids: [PJOB], _ts: 1000 });
+    await putKey('fct_paving_cost_rows', [
+      { id: 401, cost_code: 'Asphalt', sub_code: 'Base', quantity: '100', bid_item_cost: '61.37', status: 'At Risk' },
+      { cost_code: 'Asphalt', sub_code: 'Top', quantity: '40', bid_item_cost: '72.19', status: 'On Hold' },
+      { id: 403, cost_code: 'Stone', sub_code: 'Sub', quantity: '9', bid_item_cost: '18.53', status: 'Active' }]);
+    tab = await openTab(2, 'pl2', 'home', { file: 'paving.html', division: 'paving', job: PJOB });
+    await tab.page.evaluate(() => { const b = document.querySelector('.tab-btn[data-tab="home"]'); if (b) b.click(); if (typeof renderHomeTab === 'function') renderHomeTab(); });
+    await quiet(tab.log);
+    const home = await tab.page.evaluate(() => {
+      const h = [...document.querySelectorAll('#home-content .home-section-title')].find(x => /Items Needing Attention/.test(x.textContent));
+      const t = h && h.nextElementSibling;
+      return { alerts: t ? [...t.querySelectorAll('tbody tr')].map(tr => [...tr.cells].map(c => c.textContent.trim())) : null,
+        keys: [...new Set(costRows.flatMap(r => Object.keys(r)))].sort(), text: document.getElementById('home-content').innerText };
+    });
+    assert('the tab holds the cost rows as id, codes and status only', home.keys.every(k => ['id', 'cost_code', 'sub_code', 'status'].includes(k)), JSON.stringify(home.keys));
+    assert('Items Needing Attention lists the row At Risk and the row On Hold', JSON.stringify(home.alerts) === JSON.stringify([['Asphalt', 'Base', 'At Risk'], ['Asphalt', 'Top', 'On Hold']]), JSON.stringify(home.alerts));
+    assert('no row\'s bid cost on Home, nothing reads "undefined" or "NaN"', !/61\.37|72\.19|18\.53|undefined|NaN/.test(home.text), (home.text.match(/.{0,40}(61\.37|72\.19|18\.53|undefined|NaN).{0,40}/) || [''])[0]);
+    assert('no page error', tab.errors.length === 0, tab.errors.join(' | '));
+    await tab.ctx.close();
   } catch (err) {
     failed++;
     console.error('  ✗ crashed:', err && err.stack || err);

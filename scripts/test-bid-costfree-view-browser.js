@@ -377,7 +377,13 @@ async function setField(page, sel, value) {
     assert('stored: the level 2\'s new line, with no price', D && get(D).id === D && !(Number(get(D).unit_cost) > 0), JSON.stringify(D && get(D)));
     assert('stored: the unpriced line is gone', !(s.bidItems || []).some(b => b.id === UNPRICED));
     assert('level 2: no page error', l2.errors.length === 0, l2.errors.slice(0, 3).join(' | '));
-    assert('level 2: nothing refused', ![...l2.log].some(e => e.status >= 400), JSON.stringify(l2.log.filter(e => e.status >= 400).map(e => [e.p, e.key, e.status, e.body])));
+    // Below level 3 the server sends no Inventory or Scale of Economy entries
+    // (what a job costs): the page's reads of them are refused, and nothing
+    // else is.
+    const level3OnlyRead = e => e.m === 'GET' && e.status === 403
+      && /^fct_(?:paving_|kiewit_|mansio_)?(?:inventory|scale_manual)$/.test(e.key);
+    assert('level 2: nothing refused', ![...l2.log].some(e => e.status >= 400 && !level3OnlyRead(e)),
+      JSON.stringify(l2.log.filter(e => e.status >= 400 && !level3OnlyRead(e)).map(e => [e.m, e.p, e.key, e.status, e.body])));
     assert('level 2: the page took A\'s stored price back from the answers', await l2.page.evaluate(([id, a, p]) =>
       String(getProj(id).bidItems.find(x => x.id === a).unit_cost) === p, [JOB, A, PRICE_A]));
 

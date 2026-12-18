@@ -229,6 +229,31 @@ ok('…a row whose content changed since: its status not placed, the row as stor
 cr = keepCostRows([{ cost_code: 'x', status: 'Complete' }], [{ cost_code: 'x', status: 'Active' }, { cost_code: 'x', status: 'Active' }]);
 ok('…two stored rows alike and one sent: not placed (which one is meant cannot be told)', J(cr.map(x => x.status)) === J(['Active', 'Active']), J(cr));
 
+console.log('\nCost rows as read below level 3 (id, codes and status), saved back');
+const { costRowShown } = require(path.join(ROOT, 'api/lib/money-redact.js'));
+const pickShown = r => { const o = {}; ['id', 'cost_code', 'sub_code', 'status'].forEach(k => { if (k in r) o[k] = r[k]; }); return o; };
+const storedRows = [
+  { id: 1, cost_code: 'A', sub_code: '1', quantity: '4', bid_item_cost: '12', status: 'Active' },
+  { cost_code: 'B', sub_code: '2', quantity: '9', bid_item_cost: '30', status: 'Active' },          // no id
+  { id: 7, cost_code: 'C', sub_code: '3', quantity: '1', bid_item_cost: '5', status: 'Active' },     // two share id 7
+  { id: 7, cost_code: 'D', sub_code: '4', quantity: '2', bid_item_cost: '6', status: 'Active' },
+  { cost_code: 'E', sub_code: '5', quantity: '3', bid_item_cost: '7', status: 'On Hold' },          // no id, left as it is
+];
+const shownRows = storedRows.map(pickShown);
+ok('what is read below level 3 (money-redact costRowShown): id, codes and status, no bid figure',
+  typeof costRowShown === 'function' && J(storedRows.map(costRowShown)) === J(shownRows), typeof costRowShown);
+const completed = shownRows.map(r => (r.cost_code === 'E' ? r : Object.assign({}, r, { status: 'Complete' })));
+cr = keepCostRows(completed, storedRows);
+ok('a job set Complete: every row it completes is Complete, the row with no id and the two sharing an id among them',
+  J(cr.map(x => x.status)) === J(['Complete', 'Complete', 'Complete', 'Complete', 'On Hold']), J(cr));
+ok('…each row\'s bid figures and order as stored', J(cr.map(x => [x.id, x.cost_code, x.quantity, x.bid_item_cost]))
+  === J(storedRows.map(x => [x.id, x.cost_code, x.quantity, x.bid_item_cost])), J(cr));
+cr = keepCostRows([{ cost_code: 'B', sub_code: '2', status: 'Complete' }],
+  [{ cost_code: 'B', sub_code: '2', quantity: '9', status: 'Active' }, { cost_code: 'B', sub_code: '2', quantity: '1', status: 'Active' }]);
+ok('two stored rows read alike and one sent: not placed (which one is meant cannot be told)', J(cr.map(x => x.status)) === J(['Active', 'Active']), J(cr));
+cr = keepCostRows([{ cost_code: 'B', sub_code: '9', status: 'Complete' }], [{ cost_code: 'B', sub_code: '2', quantity: '9', status: 'Active' }]);
+ok('a row read with other codes than stored: not placed', cr[0].status === 'Active', J(cr));
+
 console.log('\nWhat the caller is told');
 for (const [kind, error, status] of [['price', 'Reload', 409], ['priced-line', 'Reload', 409], ['stale-years', 'Reload', 409], ['cost-rows', 'Reload', 409], ['insert-priced', 'Refused', 409], ['busy', 'Unavailable', 503], ['busy-rows', 'Reload', 409]]) {
   const x = K.REFUSALS[kind];

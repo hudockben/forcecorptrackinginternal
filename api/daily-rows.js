@@ -15,6 +15,9 @@ const { renameRecords } = require('./lib/equipment-rename');
 const dailyMoney = require('./lib/daily-money');
 // The sales level is sent no row's money (api/lib/money-redact.js).
 const { dailyRowWithoutMoney, noStore } = require('./lib/money-redact');
+// An Inventory entry lets go of a Daily Tracking row deleted here
+// (api/lib/inventory-links.js).
+const { unlinkInventoryRows } = require('./lib/inventory-links');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -1047,6 +1050,18 @@ module.exports = async (req, res) => {
     if (req.method === 'DELETE') {
       const { id, projectId, costCode, subCode } = req.query;
 
+      // Every row deleted here, by any branch below: an Inventory entry
+      // linked to it lets go of it (api/lib/inventory-links.js), as the job
+      // pages did on their own copy of the inventory, which below level 3
+      // they no longer read. After the delete, and never in its way: a
+      // failure is logged.
+      const letGoOfRows = async gone => {
+        const ids = (Array.isArray(gone) ? gone : []).map(r => r && r.row_id).filter(v => v !== undefined && v !== null);
+        if (!ids.length) return;
+        try { await unlinkInventoryRows(sql, companyCode, division, ids); }
+        catch (err) { console.error('[inventory-links] daily-rows DELETE', division, err.message); }
+      };
+
       // One row at a time is all a job page that is out of date deletes
       // (api/lib/page-rev.js). A whole job's rows go with the job, and a sub
       // code's with its bid lines, and that page can save neither: the rows
@@ -1077,8 +1092,9 @@ module.exports = async (req, res) => {
         // recorded from Daily Tracking), and a write of it still queued in
         // another tab must not put it back on the job and the order.
         let deleted = false;
+        let gone = [];
         try {
-          await sql`
+          gone = await sql`
             WITH d AS (
               DELETE FROM daily_tracking
               WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
@@ -1100,11 +1116,13 @@ module.exports = async (req, res) => {
           if (!tombTableMissing(err)) throw err;
         }
         if (!deleted) {
-          await sql`
+          gone = await sql`
             DELETE FROM daily_tracking
             WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
+            RETURNING row_id
           `;
         }
+        await letGoOfRows(gone);
         // The order it was a delivery on loses it: a Daily Tracking line goes,
         // a line raised on the order is detached (its delivery still happened).
         const po = await syncOrders(sql, companyCode, division, [], [String(id)]);
@@ -1116,6 +1134,7 @@ module.exports = async (req, res) => {
             AND division = ${division}
           RETURNING row_id, po_num
         `;
+        await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
         return res.json({ ok: true, ...(po ? { po } : {}) });
@@ -1138,6 +1157,7 @@ module.exports = async (req, res) => {
                               AND a.value->'archived' = 'true'::jsonb)
           RETURNING dt.row_id, dt.po_num
         `;
+        await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
         return res.json({ ok: true, ...(po ? { po } : {}) });
@@ -1155,6 +1175,7 @@ module.exports = async (req, res) => {
                               AND a.value->'archived' = 'true'::jsonb)
           RETURNING dt.row_id, dt.po_num
         `;
+        await letGoOfRows(gone);
         const po = await syncOrders(sql, companyCode, division, [],
           gone.filter(r => namesPO(r.po_num)).map(r => String(r.row_id)));
         return res.json({ ok: true, ...(po ? { po } : {}) });

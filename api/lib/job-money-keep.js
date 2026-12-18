@@ -19,6 +19,8 @@
  */
 
 const { stable } = require('./wipe-guard');
+// The keys of a Cost Tracking row sent below level 3.
+const { COST_ROW_SHOWN_KEYS, costRowShown } = require('./money-redact');
 
 // A bid line's price, under every name the pages have kept it by: the pages
 // read and write `unit_cost`; Mathis (api/lib/mathis-data/jobs.js) and the
@@ -307,31 +309,49 @@ function changesBeyondStatus(sent, stored) {
   return rest(a.rest) !== rest(b.rest);
 }
 
+// A row as a caller below level 3 is sent it (api/lib/money-redact.js
+// costRowShown): its id, codes and status, and no other key. Saved back, it
+// is matched by those, since what it was bid at is not on it.
+const isShownRow = r => isObj(r) && Object.keys(r).every(k => COST_ROW_SHOWN_KEYS.includes(k));
+
 /**
  * The stored rows, in stored order, each with the status the save gives it:
  * the sent row of its id; or, for a row no id names alone (none, or one two
  * stored rows share), the sent row holding the same apart from its status,
  * where the save holds as many rows with that content as are stored (paired
  * in order). A level 1 or 2 who sets a job Complete completes those rows too.
+ * A sent row as below level 3 reads it (isShownRow) holds the same as a
+ * stored row whose id and codes it holds.
  */
 function keepCostRows(sent, stored) {
   if (!Array.isArray(stored)) return sent;
   const sentRows = Array.isArray(sent) ? sent : [];
   const a = indexRows(sentRows);
   const b = indexRows(stored);
-  const content = r => stable(withoutStatus(r) ?? null);
+  const content = r => 'all ' + stable(withoutStatus(r) ?? null);
+  const shown = r => 'shown ' + stable(withoutStatus(costRowShown(r)) ?? null);
   const byIdAlone = r => { const id = idOf(r); return id !== null && b.byId.has(id); };
-  // The rows left to match by content: the sent ones in order, the stored counted.
+  // The rows left to match by content: the sent ones in order, the stored
+  // counted, under both what they hold and what is shown of them.
   const sentLeft = new Map(), storedLeft = new Map(), taken = new Map();
-  sentRows.forEach(r => { if (byIdAlone(r)) return; const k = content(r); if (!sentLeft.has(k)) sentLeft.set(k, []); sentLeft.get(k).push(r); });
-  stored.forEach(t => { if (byIdAlone(t)) return; const k = content(t); storedLeft.set(k, (storedLeft.get(k) || 0) + 1); });
+  sentRows.forEach(r => {
+    if (byIdAlone(r)) return;
+    const k = isShownRow(r) ? shown(r) : content(r);
+    if (!sentLeft.has(k)) sentLeft.set(k, []);
+    sentLeft.get(k).push(r);
+  });
+  stored.forEach(t => {
+    if (byIdAlone(t)) return;
+    for (const k of new Set([content(t), shown(t)])) storedLeft.set(k, (storedLeft.get(k) || 0) + 1);
+  });
   return stored.map(t => {
     let s;
     if (byIdAlone(t)) s = a.byId.get(idOf(t));
     else {
-      const k = content(t);
-      const list = sentLeft.get(k);
-      if (list && list.length === storedLeft.get(k)) { const n = taken.get(k) || 0; s = list[n]; taken.set(k, n + 1); }
+      for (const k of [content(t), shown(t)]) {
+        const list = sentLeft.get(k);
+        if (list && list.length === storedLeft.get(k)) { const n = taken.get(k) || 0; s = list[n]; taken.set(k, n + 1); break; }
+      }
     }
     if (!isObj(t) || !isObj(s) || !has(s, 'status') || s.status === t.status) return t;
     return Object.assign({}, t, { status: s.status });

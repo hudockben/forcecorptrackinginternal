@@ -29,8 +29,12 @@ const {
   mayPriceBid,
   isSalesIn,
 } = require('../lib/auth');
-// Trucking and daily-row money the sales level is not sent (api/lib/money-redact.js).
-const { truckingEntryWithoutMoney, dailyRowWithoutMoney, noStore } = require('../lib/money-redact');
+// Trucking and daily-row money the sales level is not sent, and what is sent
+// below level 3 of Cost Tracking's rows (api/lib/money-redact.js).
+const { truckingEntryWithoutMoney, dailyRowWithoutMoney, costRowShown, noStore } = require('../lib/money-redact');
+// Inventory entries' links to the Daily Tracking rows they drew
+// (api/lib/inventory-links.js).
+const { unlinkInventoryRows, rowsLetGoBySave } = require('../lib/inventory-links');
 // Job money a save below level 3 does not change (api/lib/job-money-keep.js).
 const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, refuseMoney } = require('../lib/job-money-keep');
 // How many times a save that keeps job money reads again and retries after
@@ -76,7 +80,40 @@ const KEY_SCAN_PREFIXES = ['fct_project_', 'fct_paving_project_', 'fct_kiewit_pr
 // A job's blob, whose bidItems is the job's bid (see the PUT handler).
 const PROJECT_BLOB_RE = /^fct_(?:paving_|kiewit_|mansio_)?project_[a-zA-Z0-9_-]+$/;
 // Each division's Cost Tracking rows: a bid quantity and bid cost per code.
+// Below level 3 (mayPriceBid) each row is read as its id, codes and status
+// alone (costRowShown), and the answer says `moneyHidden`: Paving's and
+// Kiewit's Home list the rows At Risk or On Hold, and a job set Complete
+// completes its rows, saved back by id with the bid figures kept as stored.
 const COST_ROWS_RE = /^fct_(?:paving_|kiewit_|mansio_)?cost_rows$/;
+// Each division's records of what a job costs that the pages show only to
+// level 3 and admin: the Inventory tab's entries (each with its unit cost),
+// Scale of Economy's manual entries (each a job's cost), and the Financials
+// bonus settings. Below level 3 in the key's division they are neither read
+// nor saved here: a read is refused (403), and a batch read leaves them out
+// and names them under `refused`. A save of the scale entries or the
+// settings is refused. A save of the inventory keeps the stored entries
+// whole: the one change such a page makes to them is to let go of a deleted
+// Daily Tracking row (the row's delete does that here too, api/daily-rows.js),
+// and only that is taken (api/lib/inventory-links.js).
+const INVENTORY_RE = /^fct_(?:paving_|kiewit_|mansio_)?inventory$/;
+const LEVEL3_ONLY = Object.freeze([
+  { re: INVENTORY_RE, what: 'Inventory is' },
+  { re: /^fct_(?:paving_|kiewit_|mansio_)?scale_manual$/, what: 'Scale of Economy entries are' },
+  { re: /^fct_(?:paving_|kiewit_|mansio_)?fin_settings$/, what: 'The Financials settings are' },
+]);
+const level3OnlyKey = key => LEVEL3_ONLY.find(k => k.re.test(key)) || null;
+// Below level 3 in the key's division: mayPriceBid, which checks the
+// caller's access to the division before its level (levelFor falls back to
+// the account's role).
+const belowLevel3For = (key, payload) => !mayPriceBid(payload, divisionForKey(key) || 'turf');
+// What the caller is told, in the shape of the job-money refusals
+// (api/lib/job-money-keep.js REFUSALS).
+function refuseLevel3(res, spec, saving) {
+  return res.status(403).json({
+    error: 'Refused',
+    detail: `${spec.what} level 3 and admin only${saving ? ', so this was not saved.' : '.'}`,
+  });
+}
 // Each division's job index ({ ids, _ts }; Turf's lists its archived jobs too),
 // and the single list each kept its jobs in before they were stored a record
 // apiece. Nothing deletes that old list, and nothing current saves it.
@@ -122,6 +159,9 @@ function jobRowsForCaller(key, value, payload) {
   if (OLD_JOB_LIST_KEYS.has(key)) return Array.isArray(value) ? value.map(job) : value;
   return job(value);
 }
+
+// Cost Tracking's rows as sent below level 3 (COST_ROWS_RE above).
+const costRowsShown = value => (Array.isArray(value) ? value.map(costRowShown) : value);
 
 function isAllowedKey(k) {
   return ALLOWED_KEYS.includes(k)
@@ -224,10 +264,20 @@ module.exports = async (req, res) => {
     const keysParam = req.query.keys;
     if (!keysParam) return res.status(400).json({ error: 'keys query param required (comma-separated)' });
     // Filter to keys that are both syntactically allowed AND permitted for this user's divisions.
-    // Silently dropping keys the user can't access (rather than 403) keeps batch reads
+    // Leaving out keys the user can't access (rather than 403) keeps batch reads
     // resilient when a UI batch list happens to include cross-division keys.
-    const keys = keysParam.split(',').filter(k => isAllowedKey(k) && isKeyAllowedForUser(k, payload));
-    if (!keys.length) return res.json({ values: {} });
+    // Each key left out so is named under `refused` (only where there is
+    // one): those the caller has no access to, and those its level in the
+    // key's division does not read (LEVEL3_ONLY). A page that reads only
+    // `values` sees what it saw before; nothing is left out unsaid.
+    const asked = [...new Set(keysParam.split(',').filter(isAllowedKey))];
+    const refused = asked.filter(k => !isKeyAllowedForUser(k, payload) || (level3OnlyKey(k) && belowLevel3For(k, payload)));
+    const keys = asked.filter(k => !refused.includes(k));
+    // Who may read these, and what of them, depends on who asks: no copy
+    // kept by the browser for whoever signs in next.
+    if (asked.some(k => level3OnlyKey(k) || COST_ROWS_RE.test(k))) noStore(res);
+    const answer = values => Object.assign({ values }, refused.length ? { refused } : {});
+    if (!keys.length) return res.json(answer({}));
     const scopedKeys = keys.map(k => `${payload.companyCode}:${k}`);
     const rows = await sql`SELECT key, value FROM app_data WHERE key = ANY(${scopedKeys})`;
     const prefix = payload.companyCode + ':';
@@ -235,6 +285,12 @@ module.exports = async (req, res) => {
     rows.forEach(r => {
       const k = r.key.replace(prefix, '');
       result[k] = fromOldJobPage && PROJECT_BLOB_RE.test(k) && isArchivedRecord(r.value) ? null : r.value;
+    });
+    // Cost Tracking's rows below level 3: id, codes and status (above), and
+    // the keys so sent named under `moneyHidden`.
+    const moneyHidden = keys.filter(k => COST_ROWS_RE.test(k) && belowLevel3For(k, payload));
+    moneyHidden.forEach(k => {
+      if (Object.prototype.hasOwnProperty.call(result, k)) result[k] = costRowsShown(result[k]);
     });
     // What is sent of the old trucking list depends on who asks (above): no
     // copy kept by the browser for whoever signs in next.
@@ -250,7 +306,7 @@ module.exports = async (req, res) => {
       keys.filter(k => carriesJobRows(k) && Object.prototype.hasOwnProperty.call(result, k))
         .forEach(k => { result[k] = jobRowsForCaller(k, result[k], payload); });
     }
-    return res.json({ values: result });
+    return res.json(Object.assign(answer(result), moneyHidden.length ? { moneyHidden } : {}));
   }
 
   // GET /api/data/_keys?prefix=fct_paving_project_
@@ -318,6 +374,18 @@ module.exports = async (req, res) => {
     return res.status(403).json({ error: NOT_WRITTEN_HERE[key] });
   }
 
+  // Inventory, Scale of Economy entries and the Financials settings, below
+  // level 3 in the key's division (LEVEL3_ONLY): not read, merged into or
+  // saved. The inventory's whole save is taken in, its stored entries kept
+  // (the PUT handler). Who may read them depends on who asks: no copy kept
+  // by the browser for whoever signs in next.
+  const level3Only = level3OnlyKey(key);
+  if (level3Only && req.method === 'GET') noStore(res);
+  const keepsInventory = req.method === 'PUT' && INVENTORY_RE.test(key) && belowLevel3For(key, payload);
+  if (level3Only && !keepsInventory && ['GET', 'PUT', 'PATCH'].includes(req.method) && belowLevel3For(key, payload)) {
+    return refuseLevel3(res, level3Only, req.method !== 'GET');
+  }
+
   // Namespace the DB key by company so each company's data is isolated
   const scopedKey = `${payload.companyCode}:${key}`;
 
@@ -365,12 +433,20 @@ module.exports = async (req, res) => {
       value = jobRowsForCaller(key, value, payload);
     }
 
-    return res.json({
+    // Cost Tracking's rows: below level 3, each row's id, codes and status,
+    // and the answer says so (COST_ROWS_RE above). Not kept by the browser.
+    let moneyHidden = false;
+    if (COST_ROWS_RE.test(key)) {
+      noStore(res);
+      if (belowLevel3For(key, payload)) { value = costRowsShown(value); moneyHidden = true; }
+    }
+
+    return res.json(Object.assign({
       value,
       updated_at: rows.length && rows[0].updated_at
         ? new Date(rows[0].updated_at).toISOString()
         : null,
-    });
+    }, moneyHidden ? { moneyHidden: true } : {}));
   }
 
   if (req.method === 'PUT') {
@@ -501,6 +577,23 @@ module.exports = async (req, res) => {
         });
       }
       _baseMatched = true;
+    }
+
+    // The inventory, saved from below level 3 (LEVEL3_ONLY above): the
+    // stored entries are kept whole. Such a page holds a copy read before it
+    // stopped being sent one, or none at all, and the one change it makes to
+    // the entries is to let go of a Daily Tracking row it deleted
+    // (_detachLinkedRows): an entry it no longer links whose row is gone from
+    // Daily Tracking lets go of it here too, and nothing else is taken
+    // (api/lib/inventory-links.js). Answered ok, as nothing is for the page
+    // to send again: the row's delete lets go of it as well.
+    if (keepsInventory) {
+      const division = divisionForKey(key) || 'turf';
+      try {
+        const gone = await rowsLetGoBySave(sql, payload.companyCode, division, value);
+        if (gone.length) await unlinkInventoryRows(sql, payload.companyCode, division, gone);
+      } catch (err) { console.error('[inventory-links] PUT', key, err.message); }
+      return res.json({ ok: true, inventoryKept: true });
     }
 
     // Bulk-wipe protection: refuse to overwrite a non-trivial existing

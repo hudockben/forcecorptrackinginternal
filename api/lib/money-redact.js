@@ -38,6 +38,23 @@ const dailyRowWithoutMoney = without(DAILY_MONEY_KEYS);
 /** A trucking entry without its rate. */
 const truckingEntryWithoutMoney = without(TRUCKING_MONEY_KEYS);
 
+// What a caller below level 3 is sent of a Cost Tracking row
+// (fct_*cost_rows): which row it is and its status, nothing it is bid at.
+// Enough for what those levels do with the rows: Paving's and Kiewit's Home
+// lists the rows At Risk or On Hold, and a job set Complete completes its
+// rows, saved back by id (api/lib/job-money-keep.js keepCostRows).
+const COST_ROW_SHOWN_KEYS = Object.freeze(['id', 'cost_code', 'sub_code', 'status']);
+
+/** A Cost Tracking row as sent below level 3: the keys of COST_ROW_SHOWN_KEYS it has, nothing else. */
+function costRowShown(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+  const out = {};
+  for (const k of COST_ROW_SHOWN_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(row, k)) out[k] = row[k];
+  }
+  return out;
+}
+
 /** An answer that depends on who asks: not stored by the browser for whoever signs in next. */
 function noStore(res) {
   res.setHeader('Cache-Control', 'private, no-store');
@@ -46,7 +63,9 @@ function noStore(res) {
 module.exports = {
   DAILY_MONEY_KEYS,
   TRUCKING_MONEY_KEYS,
+  COST_ROW_SHOWN_KEYS,
   dailyRowWithoutMoney,
   truckingEntryWithoutMoney,
+  costRowShown,
   noStore,
 };
