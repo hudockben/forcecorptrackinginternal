@@ -1,19 +1,26 @@
 'use strict';
 /**
  * GET /api/trucking?division=turf  — all trucking entries for a division
- * PUT /api/trucking?division=turf  — full sync: { truckingEntries: [...] }
+ * PUT /api/trucking?division=turf  — full sync: { truckingEntries: [...] };
+ *                                    below level 3 the rates are kept on the
+ *                                    server (api/lib/trucking-keep.js)
  *
  * `division` defaults to 'turf' for backward compatibility.
  * Primary source: trucking_entries normalized table (filtered by division).
  * Fallback:       app_data JSON blob (fct_trucking:<division>) when table is empty.
  */
 const { neon }            = require('@neondatabase/serverless');
-const { requireDivision } = require('./lib/auth');
+const { requireDivision, mayPriceBid, isSalesIn } = require('./lib/auth');
 // A save that would wipe the list: refused (api/lib/wipe-guard.js).
 const { checkWipe, refuseWipe, refuseUnchecked } = require('./lib/wipe-guard');
 // A machine renamed from the equipment register, saved by its old name from a
 // tab loaded before the rename, is saved under the new one.
 const { renameRecords } = require('./lib/equipment-rename');
+// Rates below level 3 kept on the server (api/lib/trucking-keep.js).
+const {
+  keepTruckingRates, listNeeded, movedFrom, rateTier, newLinks, withLinksKept, SQL_TRUCK_CLASS_RE, SQL_RATE_LEAD_RE,
+} = require('./lib/trucking-keep');
+const { readDivisionLists } = require('./lib/division-lists');
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -93,23 +100,26 @@ module.exports = async (req, res) => {
       if (!Array.isArray((req.body || {}).truckingEntries)) {
         return res.status(400).json({ error: 'truckingEntries array required' });
       }
-      const truckingEntries = await renameRecords(sql, companyCode, division, req.body.truckingEntries, 'truck_type', { field: 'project_id' });
+      let truckingEntries = await renameRecords(sql, companyCode, division, req.body.truckingEntries, 'truck_type', { field: 'project_id' });
+
+      // What is stored, read whatever ?force says: the wipe checks below and
+      // the rates kept by entry id both start from it. A read that fails is
+      // not an empty list: nothing is saved rather than a save let through
+      // unchecked.
+      let existing;
+      try { existing = await sql`SELECT value FROM app_data WHERE key = ${blobKey}`; }
+      catch (err) {
+        console.error('[trucking] read before save failed:', err.message);
+        return refuseUnchecked(res, `fct_trucking:${division}`);
+      }
+      const stored = existing.length ? existing[0].value : null;
+      const existingArr = Array.isArray(stored) ? stored : null;
 
       // Bulk-wipe protection: an empty incoming list against an existing
       // non-trivial blob is almost always a client bug and would silently
       // destroy this division's trucking data. Single-row deletes still
       // work. Override with ?force=1 for genuine wipes.
       if (req.query.force !== '1') {
-        // Read once, for both checks. A read that fails is not an empty list:
-        // nothing is saved rather than a save let through unchecked.
-        let existing;
-        try { existing = await sql`SELECT value FROM app_data WHERE key = ${blobKey}`; }
-        catch (err) {
-          console.error('[trucking] read before save failed:', err.message);
-          return refuseUnchecked(res, `fct_trucking:${division}`);
-        }
-        const stored = existing.length ? existing[0].value : null;
-        const existingArr = Array.isArray(stored) ? stored : null;
         if (truckingEntries.length === 0 && existingArr && existingArr.length > 1) {
           console.warn(`[trucking] refused empty PUT: would have wiped ${existingArr.length} entries for ${blobKey}`);
           return res.status(409).json({
@@ -124,17 +134,92 @@ module.exports = async (req, res) => {
         if (refusal) return refuseWipe(res, req, payload, `fct_trucking:${division}`, refusal);
       }
 
-      // Always write to the division-specific JSON blob first — source of truth.
-      await sql`
+      // The rates. Admin and level 3 save them as sent; below that the
+      // stored ones are kept by entry id, and a truck type picked is priced
+      // from the division's equipment list (api/lib/trucking-keep.js). With
+      // no list stored the entries are kept by the table, as the GET reads
+      // them.
+      const tier = rateTier({ mayPrice: mayPriceBid(payload, division), isSales: isSalesIn(payload, division) });
+      let keepFrom = existingArr && existingArr.length ? existingArr : null;
+      if (!keepFrom) {
+        try {
+          const rows = await sql`
+            SELECT * FROM trucking_entries
+            WHERE  company_code = ${companyCode} AND division = ${division}
+            ORDER  BY created_at ASC
+          `;
+          keepFrom = rows.map(dbToTR);
+        } catch (err) {
+          console.error('[trucking] read before save failed:', err.message);
+          return refuseUnchecked(res, `fct_trucking:${division}`);
+        }
+      }
+      keepFrom = await renameRecords(sql, companyCode, division, keepFrom, 'truck_type', { field: 'project_id' });
+
+      // Below level 3 a link made with this save is taken only to a truck's
+      // own row, or to one not stored yet (the row the page posts with the
+      // job pick). One naming another row — a labour or machine row a level 3
+      // priced — would have that row's price follow the entry: set back to
+      // the link stored (api/lib/trucking-keep.js isTruckRow). A read that
+      // fails saves nothing, as above.
+      if (tier !== 'full') {
+        const linking = newLinks(truckingEntries, keepFrom);
+        if (linking.length) {
+          let others;
+          try {
+            others = await sql`
+              SELECT row_id FROM daily_tracking
+              WHERE company_code = ${companyCode} AND division = ${division} AND row_id = ANY(${linking})
+                AND NOT (timesheet_entry_id IS NULL
+                         AND COALESCE(job_class, '') ~* ${SQL_TRUCK_CLASS_RE}::text
+                         AND COALESCE(labor_hours, 0) = 0)
+            `;
+          } catch (err) {
+            console.error('[trucking] linked rows unread before save:', err.message);
+            return refuseUnchecked(res, `fct_trucking:${division}`);
+          }
+          if (others.length) {
+            console.warn(`[trucking] kept ${others.length} entry link(s) off rows that are not a truck's (${blobKey})`);
+            truckingEntries = withLinksKept(truckingEntries, keepFrom, new Set(others.map(r => String(r.row_id))));
+          }
+        }
+      }
+
+      let lists = null;
+      if (listNeeded(tier, truckingEntries, keepFrom)) {
+        // Unread, nothing is filled: each entry keeps the rate it would have.
+        try { lists = await readDivisionLists(sql, companyCode, division); }
+        catch (err) { console.error('[trucking] equipment list unread, no rate filled from it:', err.message); }
+      }
+      const kept = keepTruckingRates({ tier, sent: truckingEntries, stored: keepFrom, lists });
+
+      // Always write to the division-specific JSON blob first — source of
+      // truth. The list it replaced comes back with it.
+      const written = await sql`
+        WITH prev AS (SELECT value FROM app_data WHERE key = ${blobKey})
         INSERT INTO app_data (key, value, updated_at)
-        VALUES (${blobKey}, ${JSON.stringify(truckingEntries)}::jsonb, NOW())
+        VALUES (${blobKey}, ${JSON.stringify(kept.list)}::jsonb, NOW())
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+        RETURNING (SELECT value FROM prev) AS prev
       `;
 
       // Mirror to normalized table — awaited before response so serverless doesn't kill it.
-      try { await _syncTrucking(sql, companyCode, division, truckingEntries); }
+      try { await _syncTrucking(sql, companyCode, division, kept.list); }
       catch (err) { console.error('[trucking] normalize failed:', err.message); }
 
+      // Each entry's linked Daily Tracking row carries its rate as the
+      // equipment rate: the write the page makes when a rate is typed, made
+      // here for the rates this save moved, whoever sent it.
+      const prev = written.length && Array.isArray(written[0].prev) && written[0].prev.length ? written[0].prev : null;
+      const pushIds = [...new Set([...kept.pushIds, ...(prev ? movedFrom(kept.list, prev) : [])])];
+      if (pushIds.length) {
+        try { await _pushLinkedRates(sql, companyCode, division, blobKey, pushIds); }
+        catch (err) { console.error('[trucking] linked rows not given their rate:', err.message); }
+      }
+
+      // Level 1 and 2 are told the rates that are not what they sent; the
+      // sales level sees none.
+      if (tier === 'keeper' && Object.keys(kept.rates).length) return res.json({ ok: true, rates: kept.rates });
       return res.json({ ok: true });
     }
 
@@ -145,6 +230,38 @@ module.exports = async (req, res) => {
     return res.status(500).json({ error: 'Database error', detail: err.message });
   }
 };
+
+/**
+ * The equipment rate of the Daily Tracking rows that entries `ids` link
+ * (tr_row_id), set to each entry's rate, read as the page reads it
+ * (SQL_RATE_LEAD_RE, a parameter). One statement reading the list as stored
+ * at that moment, so of two saves racing, the one pushing last pushes the
+ * list as last written. Only a truck's own row of the entry's job takes it
+ * (api/lib/trucking-keep.js isTruckRow): a payroll row, or a labour or
+ * machine row an entry names, is not touched; nor is a rate too large for
+ * the column (the page could not write it either).
+ */
+async function _pushLinkedRates(sql, companyCode, division, blobKey, ids) {
+  await sql`
+    UPDATE daily_tracking d
+       SET equip_unit_cost = x.rate, updated_at = NOW()
+      FROM (
+        SELECT e->>'id' AS id, e->>'project_id' AS project_id, e->>'tr_row_id' AS tr_row_id,
+               round(COALESCE(substring(e->>'rate' from ${SQL_RATE_LEAD_RE}::text)::numeric, 0), 4) AS rate
+          FROM app_data a,
+               jsonb_array_elements(CASE WHEN jsonb_typeof(a.value) = 'array' THEN a.value ELSE '[]'::jsonb END) e
+         WHERE a.key = ${blobKey} AND jsonb_typeof(e) = 'object'
+      ) x
+     WHERE d.company_code = ${companyCode} AND d.division = ${division}
+       AND d.row_id = x.tr_row_id AND d.project_id = x.project_id
+       AND x.id = ANY(${ids})
+       AND abs(x.rate) < 10000000000
+       AND d.timesheet_entry_id IS NULL
+       AND COALESCE(d.job_class, '') ~* ${SQL_TRUCK_CLASS_RE}::text
+       AND COALESCE(d.labor_hours, 0) = 0
+       AND d.equip_unit_cost IS DISTINCT FROM x.rate
+  `;
+}
 
 async function _syncTrucking(sql, companyCode, division, list) {
   const ids = list.map(t => t && t.id).filter(Boolean);
