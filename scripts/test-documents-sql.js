@@ -56,11 +56,19 @@ process.env.S3_SECRET_ACCESS_KEY = 'test';
 
 const client = new Client({ connectionString: URL });
 
+// When set, run after each of the handler's statements, before the handler
+// sees its rows: how a test lands another request's write BETWEEN two of the
+// handler's own statements, as a real race would.
+let AFTER_QUERY = null;
+
 function makeSql(c) {
   return (strings, ...values) => {
     let text = '';
     strings.forEach((s, i) => { text += s + (i < values.length ? '$' + (i + 1) : ''); });
-    return c.query(text, values).then(r => r.rows);
+    return c.query(text, values).then(async r => {
+      if (AFTER_QUERY) await AFTER_QUERY(text, r.rows);
+      return r.rows;
+    });
   };
 }
 
@@ -388,10 +396,14 @@ async function upload(folderId, filename, auth, extra = {}) {
   assert('level1 can read', viewerRead.statusCode === 200 && viewerRead.body.documents.length > 0);
   assert('and is told what it may do', viewerRead.body.caps.canUpload === false && viewerRead.body.caps.canDelete === false);
 
-  const foremanDelete = await call('DELETE', { division: 'turf', id: docId }, null, FOREMAN);
-  assert('level2 cannot delete', foremanDelete.statusCode === 403);
+  // Since 2026-12-17 an uploader may move their OWN upload to the trash for
+  // 24 hours (the "Uploader's own trash" block below); anything else stays an
+  // administrator's. docId is the foreman's own, so it is refused to the
+  // level3 here and the foreman is refused the PM's upload.
+  const foremanDelete = await call('DELETE', { division: 'turf', id: later.body.document.id }, null, FOREMAN);
+  assert("level2 cannot delete someone else's upload", foremanDelete.statusCode === 403, JSON.stringify(foremanDelete.body));
   const pmDelete = await call('DELETE', { division: 'turf', id: docId }, null, PM);
-  assert('level3 cannot delete either', pmDelete.statusCode === 403);
+  assert("level3 cannot delete someone else's either", pmDelete.statusCode === 403, JSON.stringify(pmDelete.body));
 
   // level2 tidies its own upload but not someone else's.
   const own = await upload(safety.id, 'mine.pdf', FOREMAN);
@@ -1939,6 +1951,225 @@ async function upload(folderId, filename, auth, extra = {}) {
     await up((await listing(CJ2)).folders.find(x => x.cost_code === '420').id, 'other-job-2.pdf', CJ2);
     assert('but nothing on another job moves it', (await ver()) === vFolder);
     assert('…and a listing read now carries the fingerprint the counts give', (await listing(CJ)).version === vFolder);
+  }
+
+  // ── The uploader's own trash, for 24 hours ──────────────────────────────
+  // Owner's decision 2026-12-17: whoever uploaded a file may move THEIR OWN
+  // upload to the trash within 24 hours of uploading it; restore stays an
+  // administrator's. The server decides on the database's clock, so the
+  // fixtures back-date uploaded_at in SQL rather than moving any clock.
+  {
+    console.log("\nUploader's own trash (24 hours)");
+    const OJ = 'proj-own-trash';
+    const ojTree = await call('PUT', { division: 'turf', projectId: OJ }, { costCodes: [{ code: '420', label: 'Paving' }] }, PM);
+    const ojSafety = ojTree.body.folders.find(f => f.name === 'Safety');
+    const ojPaving = ojTree.body.folders.find(f => f.cost_code === '420');
+    const backdate = (id, ago) => client.query(
+      `UPDATE project_documents SET uploaded_at = NOW() - $2::interval WHERE id = $1`, [id, ago]);
+    const live = async id => (await client.query(
+      `SELECT deleted_at, deleted_by, purge_after FROM project_documents WHERE id = $1`, [id])).rows[0];
+    const ojList = async auth => (await call('GET', { division: 'turf', projectId: OJ }, null, auth)).body;
+    const del = (id, auth, division = 'turf') => call('DELETE', { division, id }, null, auth);
+
+    const fresh = (await upload(ojSafety.id, 'wrong-photo.jpg', FOREMAN, { projectId: OJ })).body.document.id;
+    const nearly = (await upload(ojSafety.id, 'nearly-a-day.pdf', FOREMAN, { projectId: OJ })).body.document.id;
+    const stale = (await upload(ojSafety.id, 'a-day-and-a-minute.pdf', FOREMAN, { projectId: OJ })).body.document.id;
+    const pmsOwn = (await upload(ojSafety.id, 'pm-fresh.pdf', PM, { projectId: OJ })).body.document.id;
+    const onPo = (await upload(ojPaving.id, 'ticket-on-po.pdf', FOREMAN, { projectId: OJ, poId: 'po-own-77' })).body.document.id;
+    const keepMe = (await upload(ojSafety.id, 'keep-me.pdf', FOREMAN, { projectId: OJ })).body.document.id;
+    const adminsOwn = (await upload(ojSafety.id, 'admin-fresh.pdf', ADMIN, { projectId: OJ })).body.document.id;
+    await backdate(nearly, '23 hours 59 minutes');
+    await backdate(stale, '24 hours 1 minute');
+
+    // The listing says which, and until when, from the database's clock.
+    const fl = await ojList(FOREMAN);
+    const fd = id => fl.documents.find(d => d.id === id) || {};
+    const dbUntil = (await client.query(
+      `SELECT (uploaded_at + interval '24 hours') AS until FROM project_documents WHERE id = $1`, [fresh])).rows[0].until;
+    assert('the uploader\'s listing marks their fresh upload as theirs to trash',
+      fd(fresh).canTrash === true && fd(nearly).canTrash === true, JSON.stringify([fd(fresh), fd(nearly)]));
+    assert('…until 24 hours after it was uploaded, on the database\'s clock',
+      fd(fresh).trashUntil === new Date(dbUntil).toISOString(), `${fd(fresh).trashUntil} vs ${new Date(dbUntil).toISOString()}`);
+    assert('…and carries the database\'s time of the read, for the page to count down from',
+      typeof fl.serverNow === 'string' && Math.abs(Date.parse(fd(fresh).trashUntil) - Date.parse(fl.serverNow) - 86400000) < 60000,
+      `${fl.serverNow} / ${fd(fresh).trashUntil}`);
+    assert('an upload of a day and a minute ago is no longer theirs to trash',
+      fd(stale).canTrash === false && fd(stale).trashUntil === null, JSON.stringify(fd(stale)));
+    assert("nor is someone else's upload, however fresh",
+      fd(pmsOwn).canTrash === false && fd(pmsOwn).trashUntil === null, JSON.stringify(fd(pmsOwn)));
+    const pl = await ojList(PM);
+    const pd = id => pl.documents.find(d => d.id === id) || {};
+    assert('a level3 is offered only its own fresh upload',
+      pd(pmsOwn).canTrash === true && Boolean(pd(pmsOwn).trashUntil) && pd(fresh).canTrash === false,
+      JSON.stringify([pd(pmsOwn), pd(fresh)]));
+    const al = await ojList(ADMIN);
+    assert('an administrator may trash every file, with no deadline',
+      al.documents.length >= 6 && al.documents.every(d => d.canTrash === true && d.trashUntil === null),
+      JSON.stringify(al.documents.map(d => [d.filename, d.canTrash, d.trashUntil])));
+    // Their own fresh upload included: an administrator deletes it like any
+    // other, through Delete, so it carries no uploader's deadline.
+    const ad = al.documents.find(d => d.id === adminsOwn) || {};
+    assert("…their own fresh upload included, which carries no uploader's deadline either",
+      ad.canTrash === true && ad.trashUntil === null && fd(adminsOwn).canTrash === false,
+      JSON.stringify([ad, fd(adminsOwn)]));
+    const vl = await ojList(VIEWER);
+    assert('a level1 viewer may trash none', vl.documents.every(d => d.canTrash === false && d.trashUntil === null));
+    const DEMOTED = { ...FOREMAN, role: 'level1', divisionRoles: { turf: 'level1' } };
+    const SALESMAN = { ...FOREMAN, role: 'sales', divisionRoles: { turf: 'sales' } };
+    const dl = await ojList(DEMOTED);
+    assert('the uploader demoted to level1 is offered nothing, own fresh upload included',
+      dl.documents.every(d => d.canTrash === false) && (dl.documents.find(d => d.id === fresh) || {}).canTrash === false);
+    assert('nor as sales', (await ojList(SALESMAN)).documents.every(d => d.canTrash === false));
+
+    // Refusals first, so the files they name are still there to refuse.
+    const pmTry = await del(fresh, PM);
+    assert("a level3 cannot trash someone else's fresh upload", pmTry.statusCode === 403 && pmTry.body.reason === 'not_own',
+      JSON.stringify(pmTry.body));
+    const otherL2 = { companyCode: 'FCT', userId: 12, username: 'foreman2', role: 'level2', divisionRoles: { turf: 'level2' } };
+    const l2Try = await del(fresh, otherL2);
+    assert('nor another level2', l2Try.statusCode === 403 && l2Try.body.reason === 'not_own', JSON.stringify(l2Try.body));
+    const demotedTry = await del(fresh, DEMOTED);
+    assert('the uploader demoted to level1 cannot trash their own fresh upload',
+      demotedTry.statusCode === 403 && demotedTry.body.reason === 'level', JSON.stringify(demotedTry.body));
+    const salesTry = await del(fresh, SALESMAN);
+    assert('nor as sales', salesTry.statusCode === 403 && salesTry.body.reason === 'level', JSON.stringify(salesTry.body));
+    const staleTry = await del(stale, FOREMAN);
+    assert('the uploader is refused at 24 hours and a minute, and the file stays',
+      staleTry.statusCode === 403 && staleTry.body.reason === 'too_old' && /24 hours/.test(staleTry.body.error)
+        && (await live(stale)).deleted_at === null,
+      JSON.stringify(staleTry.body));
+    // Another division the same login holds: the file is not in it.
+    const BOTH = { ...FOREMAN, divisionRoles: { turf: 'level2', paving: 'level2' } };
+    const wrongDiv = await del(fresh, BOTH, 'paving');
+    const noDiv = await del(fresh, FOREMAN, 'paving');
+    assert('naming another division the uploader holds finds no such file there; one they hold no role in is refused',
+      wrongDiv.statusCode === 404 && noDiv.statusCode === 403 && (await live(fresh)).deleted_at === null,
+      JSON.stringify([wrongDiv.body, noDiv.body]));
+    const rivalTry = await del(fresh, { ...OTHERCO, username: 'foreman', role: 'level2', divisionRoles: { turf: 'level2' } });
+    assert("another company's login of the same name finds nothing", rivalTry.statusCode === 404, JSON.stringify(rivalTry.body));
+    // Matched exactly as the PATCH rule for one's own uploads matches.
+    const caseDoc = (await upload(ojSafety.id, 'case.pdf', FOREMAN, { projectId: OJ })).body.document.id;
+    await client.query(`UPDATE project_documents SET uploaded_by = 'Foreman' WHERE id = $1`, [caseDoc]);
+    const caseTry = await del(caseDoc, FOREMAN);
+    const casePatch = await call('PATCH', { division: 'turf', id: caseDoc }, { note: 'x' }, FOREMAN);
+    assert('the uploader name is matched exactly, case and all, as the edit-your-own rule matches it',
+      caseTry.statusCode === 403 && caseTry.body.reason === 'not_own' && casePatch.statusCode === 403
+        && (await live(caseDoc)).deleted_at === null && (await live(fresh)).deleted_at === null,
+      `${caseTry.statusCode} ${JSON.stringify(caseTry.body)} / ${casePatch.statusCode}`);
+    assert('a missing id is not found', (await del('doc-no-such', FOREMAN)).statusCode === 404);
+
+    // Now the uploader, inside the window.
+    const auditBefore = (await client.query(`SELECT COUNT(*)::int AS n FROM document_audit_log WHERE document_id = $1`, [fresh])).rows[0].n;
+    const okFresh = await del(fresh, FOREMAN);
+    const rowFresh = await live(fresh);
+    assert('the uploader moves their own fresh upload to the trash', okFresh.statusCode === 200 && okFresh.body.ok === true,
+      JSON.stringify(okFresh.body));
+    assert('…as the soft delete an administrator\'s is: stamped with them, purged 30 days out',
+      rowFresh.deleted_at !== null && rowFresh.deleted_by === 'foreman'
+        && Math.round((new Date(rowFresh.purge_after) - new Date(rowFresh.deleted_at)) / 86400000) === 30,
+      JSON.stringify(rowFresh));
+    assert('…so it leaves the listing', !(await ojList(FOREMAN)).documents.some(d => d.id === fresh));
+    const okNearly = await del(nearly, FOREMAN);
+    assert('and at 23 hours 59 minutes too', okNearly.statusCode === 200 && (await live(nearly)).deleted_at !== null,
+      JSON.stringify(okNearly.body));
+    const audits = (await client.query(
+      `SELECT action, actor, detail FROM document_audit_log WHERE document_id = $1 ORDER BY id`, [fresh])).rows;
+    const own1 = audits[audits.length - 1] || {};
+    const det = typeof own1.detail === 'string' ? JSON.parse(own1.detail) : (own1.detail || {});
+    assert('an audit row records that it was the uploader\'s own trash within 24 hours',
+      audits.length === auditBefore + 1 && own1.action === 'DELETE' && own1.actor === 'foreman'
+        && det.own_upload === true && det.within_hours === 24 && det.filename === 'wrong-photo.jpg' && det.recoverable_days === 30,
+      JSON.stringify(audits));
+
+    // A second click, another tab: the file is already where it was sent.
+    const stamp = t => (t ? new Date(t).toISOString() : null);
+    const firstDeletedAt = stamp(rowFresh.deleted_at);
+    const again = await del(fresh, FOREMAN);
+    const rowAgain = await live(fresh);
+    const auditAfter = (await client.query(`SELECT COUNT(*)::int AS n FROM document_audit_log WHERE document_id = $1`, [fresh])).rows[0].n;
+    assert('trashing it again answers that it is already in the trash',
+      again.statusCode === 200 && again.body.alreadyDeleted === true, JSON.stringify(again.body));
+    assert('…and changes nothing: same dates, no second audit row',
+      firstDeletedAt !== null && stamp(rowAgain.deleted_at) === firstDeletedAt && auditAfter === auditBefore + 1,
+      `${stamp(rowAgain.deleted_at)} vs ${firstDeletedAt}, audits ${auditAfter}`);
+
+    // Someone else asking to trash it now: still not theirs, so refused, and
+    // not told it is in the trash — whose trash it is in is not theirs to know.
+    const otherAgain = await del(fresh, otherL2);
+    const pmAgain = await del(fresh, PM);
+    assert("someone else asking to trash it once it is in the trash is still refused as not theirs",
+      otherAgain.statusCode === 403 && otherAgain.body.reason === 'not_own' && !otherAgain.body.alreadyDeleted
+        && pmAgain.statusCode === 403 && pmAgain.body.reason === 'not_own',
+      JSON.stringify([otherAgain.body, pmAgain.body]));
+
+    // Restore and the bin stay an administrator's.
+    const restoreTry = await call('PATCH', { division: 'turf', id: fresh }, { restore: true }, FOREMAN);
+    const binTry = await call('GET', { division: 'turf', trash: '1' }, null, FOREMAN);
+    assert('the uploader can neither restore it nor read the bin, and it stays in the trash',
+      restoreTry.statusCode === 403 && binTry.statusCode === 403 && (await live(fresh)).deleted_at !== null,
+      JSON.stringify([restoreTry.body, binTry.body]));
+    const bin = await call('GET', { division: 'turf', trash: '1' }, null, ADMIN);
+    const inBin = bin.body.documents.some(d => d.id === fresh);
+    const adminRestore = await call('PATCH', { division: 'turf', id: fresh }, { restore: true }, ADMIN);
+    assert('an administrator finds it in the bin and can restore it',
+      inBin && adminRestore.statusCode === 200 && (await live(fresh)).deleted_at === null);
+
+    // An administrator restores the file between the uploader's write (which
+    // finds it in the trash and moves nothing) and the read that says why. By
+    // then it is live, theirs and recent: neither "already in the trash" nor a
+    // refusal is true. Answered 409, nothing written; asking again decides.
+    const raced = (await upload(ojSafety.id, 'raced.pdf', FOREMAN, { projectId: OJ })).body.document.id;
+    const racedFirst = await del(raced, FOREMAN);
+    let restoredBetween = null;
+    AFTER_QUERY = async (text, rows) => {
+      if (!/^\s*UPDATE\s+project_documents\b/.test(text) || rows.length !== 0) return;
+      AFTER_QUERY = null;
+      restoredBetween = await call('PATCH', { division: 'turf', id: raced }, { restore: true }, ADMIN);
+    };
+    let racedTry;
+    try { racedTry = await del(raced, FOREMAN); } finally { AFTER_QUERY = null; }
+    const racedDeletes = async () => (await client.query(
+      `SELECT COUNT(*)::int AS n FROM document_audit_log WHERE document_id = $1 AND action = 'DELETE'`, [raced])).rows[0].n;
+    assert('a restore landing between the uploader\'s write and the read that explains it is answered 409, the file left live',
+      racedFirst.statusCode === 200 && restoredBetween && restoredBetween.statusCode === 200
+        && racedTry.statusCode === 409 && /changed just now/.test(racedTry.body.error)
+        && (await live(raced)).deleted_at === null && (await racedDeletes()) === 1,
+      JSON.stringify([racedFirst.statusCode, restoredBetween && restoredBetween.statusCode, racedTry.statusCode, racedTry.body]));
+    const racedAgain = await del(raced, FOREMAN);
+    assert('…and asking again decides it afresh',
+      racedAgain.statusCode === 200 && !racedAgain.body.alreadyDeleted && (await live(raced)).deleted_at !== null
+        && (await racedDeletes()) === 2,
+      JSON.stringify(racedAgain.body));
+
+    // A file on a purchase order and in a cost-code folder: the uploader's
+    // trash does to its links what an administrator's does — nothing.
+    const linksOf = async id => (await client.query(
+      `SELECT link_type, target_id FROM document_links WHERE document_id = $1 ORDER BY link_type, target_id`, [id])).rows;
+    const poLinksBefore = await linksOf(onPo);
+    const poCountBefore = (await call('GET', { division: 'turf', poCounts: '1' }, null, PM)).body.counts['po-own-77'] || 0;
+    const okPo = await del(onPo, FOREMAN);
+    assert('the uploader trashes their file on a PO and in a cost-code folder',
+      okPo.statusCode === 200 && (await live(onPo)).deleted_at !== null, JSON.stringify(okPo.body));
+    assert('…its links and folders stay as they were, as on an administrator\'s delete',
+      (await live(onPo)).deleted_at !== null
+        && JSON.stringify(await linksOf(onPo)) === JSON.stringify(poLinksBefore)
+        && poLinksBefore.some(l => l.link_type === 'po') && poLinksBefore.some(l => l.target_id === ojPaving.id),
+      JSON.stringify(poLinksBefore));
+    const poCountAfter = (await call('GET', { division: 'turf', poCounts: '1' }, null, PM)).body.counts['po-own-77'] || 0;
+    assert('…and it stops counting on the order\'s paperclip', poCountBefore === 1 && poCountAfter === 0,
+      `${poCountBefore} -> ${poCountAfter}`);
+
+    // An administrator's delete is as it was: any file, any age.
+    await backdate(keepMe, '3 days');
+    const adminDel = await del(keepMe, ADMIN);
+    assert('an administrator still deletes anyone\'s file of any age', adminDel.statusCode === 200
+      && (await live(keepMe)).deleted_by === 'admin');
+    const adminAudit = (await client.query(
+      `SELECT detail FROM document_audit_log WHERE document_id = $1 AND action = 'DELETE' ORDER BY id DESC LIMIT 1`, [keepMe])).rows[0];
+    const adet = adminAudit && (typeof adminAudit.detail === 'string' ? JSON.parse(adminAudit.detail) : adminAudit.detail);
+    assert('…and its audit row is not marked as an uploader\'s own', adet && adet.own_upload === undefined, JSON.stringify(adet));
+    assert('and the old file the uploader was refused is still there for an administrator',
+      (await del(stale, ADMIN)).statusCode === 200);
   }
 
   // ── Audit trail ─────────────────────────────────────────────────────────

@@ -3973,6 +3973,20 @@ console.log('\n══════════ the help text is still true ══
   assert('  and a document really does get a 30-day trash window',
     /TRASH_WINDOW_DAYS = 30/.test(fs.readFileSync(root('api/documents.js'), 'utf8')),
     'telling somebody a delete is recoverable had better be true');
+  // Since 2026-12-17 whoever uploaded a file may move it to the trash for
+  // OWN_TRASH_HOURS (api/documents.js trashOwnUpload), with "Move to trash"
+  // on the Documents tab (documents.js). Help still saying deleting needs an
+  // administrator would talk a foreman out of fixing his own wrong upload.
+  {
+    const hours = (fs.readFileSync(root('api/documents.js'), 'utf8').match(/const OWN_TRASH_HOURS = (\d+);/) || [])[1];
+    const within = new RegExp(`trash[^.]*within ${hours} hours of uploading it`);
+    const docsText = help.JOB_TOPICS.documents.text;
+    assert('  and the uploader really may trash their own upload for the hours the help says, from a "Move to trash" the page draws',
+      Boolean(hours) && within.test(docsText) && within.test(help.JOB_TOPICS.access_levels.text)
+        && /"Move to trash"/.test(docsText) && fs.readFileSync(root('documents.js'), 'utf8').includes('Move to trash')
+        && /only an administrator can restore/.test(docsText) && !/Deleting needs an administrator/.test(docsText),
+      `OWN_TRASH_HOURS ${hours}; documents: ${docsText.slice(-330)}`);
+  }
 
   // Nothing is written about the other divisions' screens, and pretending
   // otherwise is exactly the failure this whole file exists to prevent.

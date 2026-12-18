@@ -61,8 +61,10 @@ const JOB_TOPICS = {
       'Each job gets the same set of folders — Contract, Change Orders, Permits & Insurance, Submittals, Safety, ' +
       'Photos, Repairs, Closeout — created automatically, plus a Purchase Orders folder with one subfolder per PO. ' +
       'You can add your own folders alongside them. ' +
-      'Uploading needs level2 or above. Deleting needs an administrator, and a deleted file sits in a 30-day ' +
-      'trash window before it is really gone, so an accidental delete is recoverable within the month.',
+      'Uploading needs level2 or above. Whoever uploaded a file can move it to the trash themselves within ' +
+      '24 hours of uploading it, with "Move to trash" on the file; deleting anything else needs an administrator. ' +
+      'A deleted file sits in a 30-day trash window before it is really gone, and only an administrator can ' +
+      'restore it, so an accidental delete is recoverable within the month.',
   },
 
   daily_tracking: {
@@ -101,7 +103,8 @@ const JOB_TOPICS = {
       'level2 adds the Schedule and can enter and edit rows, purchase orders and uploads. ' +
       'level3 sees every tab, including Daily Tracking, Cost Tracking, Analytics and the Admin menu — ' +
       'which is where pay rates are — and can delete a project. ' +
-      'An administrator adds deleting and restoring documents. ' +
+      'An administrator adds deleting and restoring documents (anyone who may upload can move their own upload ' +
+      'to the trash within 24 hours of uploading it). ' +
       'Turf and Paving also offer a sales level, for the people who sell the work: the Schedule, Purchase Orders, ' +
       'Documents and Trucking to look at and the CRM to work in — no Home, Cost Tracking, Project Dashboard, ' +
       'Analytics or Daily Summary, and no job contract, cost or profit figures from Mathis either. ' +

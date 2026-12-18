@@ -488,8 +488,10 @@ function levelFor(payload, division) {
  * pages build:
  *   sales   view only (turf and paving; see SALES_LEVEL)
  *   level1  view only
- *   level2  upload, and edit their own uploads
- *   level3  everything except destroying a file
+ *   level2  upload, and edit their own uploads (and move one to the trash
+ *           within 24 hours of uploading it: api/documents.js trashOwnUpload,
+ *           which is not a capability here, since it depends on the file)
+ *   level3  everything except destroying a file (bar that same own trash)
  *   admin   destroy and restore
  */
 function capabilities(payload, division) {
