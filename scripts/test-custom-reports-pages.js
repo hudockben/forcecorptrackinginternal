@@ -495,11 +495,13 @@ async function checkAdapter(page, src, roleVis) {
       c.perm.canSeeFinancials === vis.financials, `Financials item shown: ${vis.financials}`);
     assert(`${role}: canShare ${want.share}, role '${role}'`, c.perm.canShare === want.share && c.perm.role === role,
       JSON.stringify(c.perm));
-    // Kiewit's perm has no canSeeCosts at all; that reads as true.
+    // What a job costs is level 3 and admin only (perm.canSeeJobCost): below
+    // that a report is the customer-safe one.
     const pagePerm = r.run('perm');
-    assert(`${role}: canSeeCosts is a boolean the page's perm agrees with`,
-      typeof c.perm.canSeeCosts === 'boolean' && c.perm.canSeeCosts === (pagePerm.canSeeCosts !== false),
-      `${c.perm.canSeeCosts} vs perm.canSeeCosts ${pagePerm.canSeeCosts}`);
+    assert(`${role}: canSeeCosts is a boolean the page's perm.canSeeJobCost agrees with`,
+      typeof c.perm.canSeeCosts === 'boolean' && c.perm.canSeeCosts === (pagePerm.canSeeJobCost === true)
+        && c.perm.canSeeCosts === ['admin', 'level3'].includes(role),
+      `${c.perm.canSeeCosts} vs perm.canSeeJobCost ${pagePerm.canSeeJobCost}`);
   }
   // The restricted roles are the reason the financial gate exists.
   for (const role of ['level1', 'level2']) {

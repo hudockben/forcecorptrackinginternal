@@ -220,7 +220,7 @@ for (const file of DIVISION_PAGES) {
   };
   const ctx = vm.createContext({
     window: w, document: w.document, console, Map, Set,
-    getProj: () => proj, dailyFilters: {}, perm: { canEdit: true },
+    getProj: () => proj, dailyFilters: {}, perm: { canEdit: true, canSeeJobCost: true },
     lists: { field_types: [], employees: [], equipment: [], job_classes: [], suppliers: [] },
     HAUL_FIELD_TYPES: [], INJECTED_EDITABLE_FIELDS: new Set(['cost_code', 'sub_code', 'job_class', 'quantity']),
     renderDailyTotals() {}, _updateFilterButtons() {},

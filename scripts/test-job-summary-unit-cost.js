@@ -58,9 +58,33 @@ const slice = (s, a, b, from = 0) => {
 };
 const count = (s, re) => (s.match(re) || []).length;
 
-for (const app of APPS) {
-  console.log(`\n[structural — ${app}]`);
-  const js = jobSummary(fs.readFileSync(path.resolve(__dirname, '..', app), 'utf8'));
+/* The report as level 3 and admin print it (costs) or as levels 1 and 2 do:
+   below level 3 (perm.canSeeJobCost) the unit-cost, cost and variance
+   columns are not drawn. Each `${costs ? `…` : ''}` in the text is resolved
+   one way, and `${costs ? a : b}` and `${COLS}` with it, so the checks below
+   read the table each level gets. */
+function variant(js, costs) {
+  let out = js.replace(/\$\{COLS\}/g, costs ? '10' : '5')
+    .replace(/\$\{costs \? (\d+) : (\d+)\}/g, (_, a, b) => (costs ? a : b));
+  const open = '${costs ? `';
+  for (let i = out.indexOf(open); i >= 0; i = out.indexOf(open)) {
+    // The template's end, past any ${…} (and the templates inside them).
+    let j = i + open.length, depth = 0;
+    for (; j < out.length; j++) {
+      const c = out[j];
+      if (c === '$' && out[j + 1] === '{') { depth++; j++; continue; }
+      if (c === '}' && depth > 0) { depth--; continue; }
+      if (c === '`' && depth === 0) break;
+    }
+    const end = out.indexOf("}", j);           // past ` : ''}
+    out = out.slice(0, i) + (costs ? out.slice(i + open.length, j) : '') + out.slice(end + 1);
+  }
+  return out;
+}
+
+for (const app of APPS) for (const costs of [true, false]) {
+  console.log(`\n[structural — ${app} — ${costs ? 'level 3 and admin' : 'below level 3'}]`);
+  const js = variant(jobSummary(fs.readFileSync(path.resolve(__dirname, '..', app), 'utf8')), costs);
 
   // ── The table's declared width ─────────────────────────────────────
   const thead = slice(js, '<th>Sub Code</th>', '</tr></thead>');
@@ -68,21 +92,32 @@ for (const app of APPS) {
   assert('the cost table declares a header row', COLS > 0);
   // The two rates only compare if they are adjacent — a column between them
   // is the whole reason the bid rate was brought into the report.
-  assert('Bid Unit Cost and Running Unit Cost sit side by side, before Bid Cost',
-    /Running Qty<\/th>\s*<th[^>]*>Bid Unit Cost<\/th><th[^>]*>Running Unit Cost<\/th>\s*<th[^>]*>Bid Cost/.test(thead),
-    thead.replace(/\s+/g, ' '));
+  if (costs) {
+    assert('Bid Unit Cost and Running Unit Cost sit side by side, before Bid Cost',
+      /Running Qty<\/th>\s*<th[^>]*>Bid Unit Cost<\/th><th[^>]*>Running Unit Cost<\/th>\s*<th[^>]*>Bid Cost/.test(thead),
+      thead.replace(/\s+/g, ' '));
+  } else {
+    assert('no unit cost, cost or variance column: Sub Code, Unit, Bid Qty, Running Qty, Days Worked',
+      COLS === 5 && !/Unit Cost|Bid Cost|Actual Cost|Variance/.test(thead), thead.replace(/\s+/g, ' '));
+  }
 
   // ── Body row: one cell per header ──────────────────────────────────
   const bodyRow = slice(js, '<td class="sub">${esc(b.sub_code)', '</tr>`;');
   assert('one body cell per header', count(bodyRow, /<td[ >]/g) === COLS,
     `${count(bodyRow, /<td[ >]/g)} td / ${COLS} th`);
-  assert('the bid rate is the bid item\'s own unit cost',
-    /<td class="num">\$\{uc \? '\$' \+ fmt\(uc\) : dash\}<\/td>\s*<td class="num \$\{rucCls\}"/.test(bodyRow), bodyRow.replace(/\s+/g, ' '));
-  assert('the running rate is printed as money, blank when there is none',
-    /<td class="num \$\{rucCls\}">\$\{runUC \? '\$' \+ fmt\(runUC\) : dash\}<\/td>/.test(bodyRow), bodyRow.replace(/\s+/g, ' '));
+  if (costs) {
+    assert('the bid rate is the bid item\'s own unit cost',
+      /<td class="num">\$\{uc \? '\$' \+ fmt\(uc\) : dash\}<\/td>\s*<td class="num \$\{rucCls\}"/.test(bodyRow), bodyRow.replace(/\s+/g, ' '));
+    assert('the running rate is printed as money, blank when there is none',
+      /<td class="num \$\{rucCls\}">\$\{runUC \? '\$' \+ fmt\(runUC\) : dash\}<\/td>/.test(bodyRow), bodyRow.replace(/\s+/g, ' '));
+  } else {
+    assert('the row prints no rate and no money', !/uc|runUC|bidTot|actual|'\$'/.test(bodyRow), bodyRow.replace(/\s+/g, ' '));
+  }
 
   // ── Group headers span the full width ──────────────────────────────
   for (const m of js.matchAll(/<tr class="group-hdr"><td colspan="(\d+)"/g)) {
+    // The unmatched job rows' header is printed with the costs alone.
+    if (!costs && js.slice(m.index, m.index + 120).includes('Unmatched Job Rows')) continue;
     assert(`group header spans all ${COLS} columns`, +m[1] === COLS, `colspan ${m[1]}`);
   }
   assert('the empty-table row spans all columns',
@@ -91,9 +126,10 @@ for (const app of APPS) {
   // ── Subtotals and totals: label colspan + trailing cells = width ───
   // The label runs through both unit-cost columns — a cost code mixes
   // units, so there is no per-unit figure to total.
+  // The unmatched job rows are costs, and printed only with them.
   const rows = [
     ['cost-code subtotal', slice(js, '<tr class="subtotal">', '</tr>`;')],
-    ['unmatched subtotal', slice(js, '<tr class="subtotal">', '</tr>`;', js.indexOf('Unmatched Job Rows'))],
+    ...(costs ? [['unmatched subtotal', slice(js, '<tr class="subtotal">', '</tr>`;', js.indexOf('Unmatched Job Rows'))]] : []),
     ['project totals',     slice(js, '<tr class="totals">', '</tr></tbody>', js.indexOf('<tbody>${bidRowsHTML}'))],
   ];
   for (const [label, row] of rows) {
@@ -101,13 +137,21 @@ for (const app of APPS) {
     const trail = count(row, /<td[ >]/g) - (span ? 1 : 0);
     assert(`${label} covers all ${COLS} columns`, !!row && span + trail === COLS,
       `colspan ${span} + ${trail} cells`);
-    assert(`${label} keeps Bid / Actual / Variance / Days in the last four columns`, trail === 4, `${trail} trailing`);
+    if (costs) assert(`${label} keeps Bid / Actual / Variance / Days in the last four columns`, trail === 4, `${trail} trailing`);
+    else assert(`${label} keeps Days alone after its label`, trail === 1, `${trail} trailing`);
+  }
+  if (!costs) {
+    assert('the unmatched job rows are not printed', /if \(costs && unmatched > 0\.005\)/.test(js));
   }
 
   // ── The reader is told what the columns are ────────────────────────
-  assert('the report explains both rates under the table',
-    /Bid Unit Cost is the rate the sub code was bid at/.test(js) &&
-    /Running Unit Cost is actual cost &divide; running quantity/.test(js));
+  if (costs) {
+    assert('the report explains both rates under the table',
+      /Bid Unit Cost is the rate the sub code was bid at/.test(js) &&
+      /Running Unit Cost is actual cost &divide; running quantity/.test(js));
+  } else {
+    assert('no note on rates it does not print', !/Bid Unit Cost is the rate/.test(js));
+  }
   assert('the note\'s colour words are styled — td.under alone would not reach them',
     /td\.under, \.note \.under \{/.test(js) && /td\.over,\s+\.note \.over\s+\{/.test(js));
 }

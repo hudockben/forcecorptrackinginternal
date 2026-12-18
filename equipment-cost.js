@@ -2,10 +2,14 @@
  * Equipment cost recovery, drawn from /api/equipment-utilization
  * (api/lib/equipment-metrics.js holds the rules).
  *
- *   EquipCost.panel(el, division)   the panel at the top of a division's
+ *   EquipCost.panel(el, division, opts)
+ *                                   the panel at the top of a division's
  *                                   Equipment Utilization tab: its machines'
  *                                   hours, utilization, break-even and
- *                                   recovery for the year.
+ *                                   recovery for the year. With
+ *                                   opts.costs === false it draws hours and
+ *                                   utilization only, whatever the server
+ *                                   sent (the page's own level rule).
  *   EquipCost.executive(el)         the Executive division's Equipment tab:
  *                                   the whole company, by division and
  *                                   machine by machine.
@@ -181,7 +185,7 @@
 
   // ── The division panel ───────────────────────────────────────────────────
 
-  function panel(el, division) {
+  function panel(el, division, opts) {
     if (!el) return;
     style();
     if (el.getAttribute('data-ec') === division) return;      // drawn already; the ↻ reloads it
@@ -193,7 +197,11 @@
       if (!r) return;
       const here = m => (m.byDivision || {})[division] || 0;
       const reg = r.machines.filter(m => m.onRegister);
-      const costs = r.costs;
+      // The page can hold the costs back where the server would send them
+      // (opts.costs === false): a machine's state then reads as the server
+      // gives it without costs.
+      const costs = r.costs && !(opts && opts.costs === false);
+      const stateOf = m => (!costs && ['covering', 'short', 'no-cost'].includes(m.state) ? 'used' : m.state);
       if (!st.sort.key) st.sort.key = costs ? 'short' : 'here';
       const f = r.fleet;
       const tiles = [
@@ -218,7 +226,7 @@
         cols.push({ key: 'rec', label: 'Recovery', num: true, get: m => m.recovery, title: 'Hours ÷ break-even hours to date', cell: m => `${bar(m.recovery == null ? null : Math.min(1, m.recovery), recoveryCls(m.recovery))}${pct(m.recovery)}` });
         cols.push({ key: 'short', label: 'Short by', num: true, get: m => m.shortfall, cell: m => (m.shortfall ? `<span class="ec-warn">${money(m.shortfall)}</span>` : m.shortfall === 0 ? '—' : '') });
       }
-      cols.push({ key: 'state', label: 'Status', get: m => (STATE[m.state] || STATE.used).rank, cell: m => tag(m.state) });
+      cols.push({ key: 'state', label: 'Status', get: m => (STATE[stateOf(m)] || STATE.used).rank, cell: m => tag(stateOf(m)) });
       const LIMIT = 12;
       const sorted = r.machines;
       let html = table(sorted, cols, st.sort);
