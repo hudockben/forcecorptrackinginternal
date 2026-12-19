@@ -238,7 +238,8 @@ function schemaStatements() {
       assert(`${who} may edit (canEdit true)`, r.statusCode === 200 && r.body.canEdit === true, show(r));
     }
     r = await get(L2, { project_id: 'job-1' }, 'paving');
-    assert('…a level2 in turf who is level1 in paving may not edit paving\'s (levels are per division)', r.statusCode === 200 && r.body.canEdit === false, show(r));
+    assert('…a level2 in turf who is level1 in paving is refused paving\'s (levels are per division: 403 no_access)',
+      r.statusCode === 403 && r.body.error === 'no_access' && !r.body.items, show(r));
     r = await get(SALES, { project_id: 'job-1' });
     assert('a sales login is refused outright (403 no_access)', r.statusCode === 403 && r.body.error === 'no_access', show(r));
     r = await create(SALES, { id: uid(), project_id: 'job-1' });
@@ -279,7 +280,9 @@ function schemaStatements() {
     assert('…while a level3 in paving may add a paving row (201)', r.statusCode === 201 && r.body.item.project_id === 'p-1', show(r));
     r = await create(KIEW, { id: uid(), project_id: 'k-1', description: 'Kiewit stone' }, 'kiewit');
     assert('kiewit is served too (a level3 adds a row)', r.statusCode === 201, show(r));
-    // Outside Turf a level2 reads only: no page offers it a write there.
+    // Outside Turf no page shows Procurement (procurement.js is Turf's
+    // alone): a level1 or level2 there is refused outright, reads included
+    // (owner: outside Turf they lose Procurement and supplier contacts).
     const offTurf = uid();
     for (const [what, p] of [
       ['add a row', () => create(L1, { id: offTurf, project_id: 'p-1' }, 'paving')],
@@ -289,13 +292,31 @@ function schemaStatements() {
       ['delete a row', () => del(KIEW2, { id: offTurf }, 'kiewit')],
     ]) {
       r = await p();
-      assert(`outside Turf a level2 cannot ${what} (403 read_only)`, r.statusCode === 403 && r.body.error === 'read_only', show(r));
+      assert(`outside Turf a level2 cannot ${what} (403 no_access)`, r.statusCode === 403 && r.body.error === 'no_access', show(r));
     }
     assert('…and none of it was written', (await q('SELECT 1 FROM procurement_items WHERE id = $1', [offTurf])).length === 0);
-    r = await get(L1, { project_id: 'p-1' }, 'paving');
-    assert('…a paving level2 still reads paving\'s rows, told it cannot edit', r.statusCode === 200 && r.body.canEdit === false && r.body.items.length === 1, show(r));
+    r = await create(PAVE, { id: uid(), project_id: 'p-1', vendor: 'Paving Supply', contact: 'Pat', email: 'pat@paving.example', quote_number: 'Q-77' }, 'paving');
+    assert('(a paving level3 adds a row with a vendor, contact, email and quote)', r.statusCode === 201, show(r));
+    for (const [what, p] of [
+      ['a paving level2 reading paving\'s rows', () => get(L1, { project_id: 'p-1' }, 'paving')],
+      ['…with deleted ones', () => get(L1, { project_id: 'p-1', include_deleted: '1' }, 'paving')],
+      ['…the materials bought', () => get(L1, { action: 'materials' }, 'paving')],
+      ['…a sub code\'s breakdowns', () => get(L1, { action: 'breakdowns', sub_code: 'Y' }, 'paving')],
+      ['a paving level1 reading them', () => get(L2, { project_id: 'p-1' }, 'paving')],
+      ['a kiewit level2 reading kiewit\'s', () => get(KIEW2, { project_id: 'k-1' }, 'kiewit')],
+    ]) {
+      r = await p();
+      assert(`${what} is refused (403 no_access), with no row in the answer`, r.statusCode === 403 && r.body.error === 'no_access'
+        && !r.body.items && !r.body.materials && !r.body.breakdowns && !/Paving Supply|pat@paving|Q-77|Kiewit stone/.test(JSON.stringify(r.body)), show(r));
+    }
+    r = await get(PAVE, { project_id: 'p-1' }, 'paving');
+    assert('…a paving level3 reads paving\'s rows, told it can edit', r.statusCode === 200 && r.body.canEdit === true && r.body.items.length === 2, show(r));
     r = await get(KIEW, { project_id: 'k-1' }, 'kiewit');
     assert('…a kiewit level3 is told it can', r.statusCode === 200 && r.body.canEdit === true, show(r));
+    r = await get(PLAT, { project_id: 'p-1' }, 'paving');
+    assert('…a platform admin reads them', r.statusCode === 200 && r.body.items.length === 2, show(r));
+    r = await get(L2, { project_id: 'job-1' });
+    assert('…and in Turf a level2 still reads Turf\'s rows, told it can edit', r.statusCode === 200 && r.body.canEdit === true, show(r));
   }
 
   // ─────────────────────────────────────────────────────────────────────

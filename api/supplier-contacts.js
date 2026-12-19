@@ -32,11 +32,14 @@
 // PATCH  ?division=…&id=X  { name?, email?, phone? }  → { ok, contact } | 409 duplicate
 // DELETE ?division=…&id=X                        → { ok, id }   (soft)
 //
-// Same people as Procurement itself: every non-sales user in the division
-// reads, admin/level3/level2 write, level1 gets 403 read_only, sales is
-// refused. Outside Turf no page writes a contact at all (procurement.js,
-// whose Procurement tab and Suppliers tab are the only writers, is Turf's
-// alone), so there a level2 is read_only too and only admin/level3 write.
+// Same people as Procurement itself: in Turf every non-sales user in the
+// division reads, admin/level3/level2 write, level1 gets 403 read_only, sales
+// is refused. Outside Turf no page reads or writes a contact at all
+// (procurement.js, whose Procurement tab and Suppliers tab are the only
+// readers and writers, is Turf's alone), so there only admin/level3 read or
+// write, and level1/level2 are refused outright (403 no_access), reads
+// included (owner: outside Turf, levels 1 and 2 lose supplier contacts and
+// Procurement; in Turf they keep both).
 //
 // email is kept as typed and never checked for shape — the buy-out sheets
 // this replaces have phone numbers in that column, and refusing them would
@@ -50,7 +53,8 @@ const poSync = require('./lib/po-sync');
 
 const DIVISIONS    = ['turf', 'paving', 'kiewit', 'mansio'];
 const EDIT_LEVELS  = ['admin', 'level3', 'level2'];
-// Outside Turf (see above): no page offers level2 a write.
+// Outside Turf (see above): no page shows level 1 or 2 a contact, so only
+// these read or write there.
 const EDIT_LEVELS_OFF_TURF = ['admin', 'level3'];
 const MAX_SUPPLIER = 120;
 const MAX_NAME     = 120;
@@ -342,6 +346,12 @@ module.exports = async (req, res) => {
   }
   if (isSalesIn(payload, division)) {
     return fail(res, 403, 'no_access', 'Supplier contacts are not available to a sales login.');
+  }
+  // Outside Turf, level 1 and 2 are refused every read and write (see above).
+  // requireDivision checked the caller's access to the division first, so
+  // levelFor reads their own level there (it falls back to users.role).
+  if (division !== 'turf' && !EDIT_LEVELS_OFF_TURF.includes(levelFor(payload, division))) {
+    return fail(res, 403, 'no_access', 'Supplier contacts outside Turf are for admin and level 3 users only.');
   }
 
   const company = payload.companyCode;

@@ -103,6 +103,19 @@
  *   - build 3, level 2, Procurement adding a supplier (it reads the lists
  *     first and sends the stamp it read): added, as before.
  *
+ * Checked (pay rates, machine rates and supplier details not sent below
+ * level 3, api/data/[key].js; the cases above read the lists so too):
+ *   - build 3, level 1, a truck type picked on an entry linked to a job, then
+ *     its hours typed: the tab holds no machine rate and fills none; the
+ *     entry and its Daily Tracking row take the list's rate, and keep it
+ *     when the hours edit sends the tab's old rate again;
+ *   - build 3, level 2, Daily Tracking, and level 1, Daily Entry: the tab
+ *     works out no price of its own (the form's machines carry none); the
+ *     rows store the lists' prices;
+ *   - build 3, sales, the CRM: the tab holds no rate; build 3, level 2,
+ *     Procurement: the tab holds each supplier by its name alone; build 2,
+ *     level 2, Manage Lists: every rate box drawn empty.
+ *
  * The pages are read from git: a shallow clone missing either commit prints
  * SKIP and exits non-zero (a skip is not a pass; `git fetch --deepen=300`).
  * Only this test's company (R15OLDTAB) is written, and it is taken off.
@@ -444,11 +457,14 @@ const type = async (page, id, field, value) => {
     await quiet(tab.log);
     e = await entry('t1');
     assert('Tri-Axle 12 picked on t1: the list\'s rate now, 99 (not the tab\'s old 95, nor t1\'s 100)', e.truck_type === 'Tri-Axle 12' && e.rate === '99', JSON.stringify(e));
-    assert('(control) the tab itself still holds 95', await tab.page.evaluate(() => truckingEntries.find(t => t.id === 't1').rate === '95'));
+    // Below level 3 the lists come without machine rates: the tab fills none
+    // (and sales is sent no trucking rate either).
+    assert('(control) the tab, sent no machine rate, filled none: it holds no rate for t1',
+      await tab.page.evaluate(() => truckingEntries.find(t => t.id === 't1').rate === undefined));
     await type(tab.page, 't1', 'hours', '7');
     await quiet(tab.log);
     e = await entry('t1');
-    assert('the hours typed next (the tab sending its 95): 7 hours, the rate 99', e.hours === '7' && e.rate === '99', JSON.stringify(e));
+    assert('the hours typed next (the tab sending no rate): 7 hours, the rate 99', e.hours === '7' && e.rate === '99', JSON.stringify(e));
     await tab.ctx.close();
 
     console.log(`\n[build 2 (${BUILDS[2].slice(0, 7)}), sales: 999 typed into a Rate]`);
@@ -476,6 +492,31 @@ const type = async (page, id, field, value) => {
     assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
     await tab.ctx.close();
 
+    console.log('\n[build 3, level 1: a truck type picked on an entry linked to a job, then its hours typed]');
+    await seedLinked();
+    tab = await openTab(3, 'l1');
+    assert('the tab holds no machine rate (it was sent none)', await tab.page.evaluate(() => lists.equipment.length === 3 && lists.equipment.every(x => !('unit_cost' in x))),
+      await tab.page.evaluate(() => JSON.stringify(lists.equipment)));
+    await pick(tab.page, 't1', 'truck_type', 'Tri-Axle 12');
+    await quiet(tab.log);
+    assert('(control) the tab filled no rate: it still holds and shows t1\'s 100', await tab.page.evaluate(() =>
+      truckingEntries.find(t => t.id === 't1').rate === '100' && document.querySelector('#trucking-root input[data-tr-id="t1"][data-tr-field="rate"]').value === '100'));
+    e = await entry('t1');
+    row = await rowOf('lk1');
+    assert('the entry: Tri-Axle 12 at the list\'s 95', e.truck_type === 'Tri-Axle 12' && e.rate === '95', JSON.stringify(e));
+    assert('its Daily Tracking row: Tri-Axle 12 at 95', row && row.equipment === 'Tri-Axle 12' && row.rate === 95, JSON.stringify(row));
+    await type(tab.page, 't1', 'hours', '9');
+    await quiet(tab.log);
+    e = await entry('t1');
+    row = await rowOf('lk1');
+    assert('(control) the hours edit sent the tab\'s old 100 again', tab.log.some(x => x.key === 'trucking' && x.m === 'PUT')
+      && await tab.page.evaluate(() => truckingEntries.find(t => t.id === 't1').rate === '100'));
+    assert('the entry after the hours edit: 9 hours, still 95 (the old rate sent again is not taken)', e.hours === '9' && e.rate === '95', JSON.stringify(e));
+    assert('its row: 9 hours, still 95', row && row.hours === 9 && row.rate === 95, JSON.stringify(row));
+    assert('the entry it did not touch keeps 88', (await entry('t2')).rate === '88');
+    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+    await tab.ctx.close();
+
     // ── Daily-row money ────────────────────────────────────────────────────
     console.log('\n[build 3, level 2: Daily Tracking from the job card, the lists re-priced since the tab loaded]');
     await seed();
@@ -496,7 +537,11 @@ const type = async (page, id, field, value) => {
     await dailySet(tab.page, JOB, di, 'equip_hours', '4');
     await quiet(tab.log);
     let mine = await tab.page.evaluate(({ job, i }) => { const r = getProj(job).dailyRows[i]; return { rate: r.rate, equip: r.equip_unit_cost }; }, { job: JOB, i: di });
-    assert('(control) the tab worked out its own figures from the lists it read: 31 and 85', parseFloat(mine.rate) === 31 && parseFloat(mine.equip) === 85, JSON.stringify(mine));
+    // Below level 3 the lists come without rates: the tab works out no price.
+    assert('(control) the tab, sent no rates, worked out no price of its own (not 31 and 85)',
+      !(parseFloat(mine.rate) > 0) && !(parseFloat(mine.equip) > 0), JSON.stringify(mine));
+    assert('…it holds no man\'s or machine\'s rate', await tab.page.evaluate(() => lists.employees.every(e => !('non_prevailing_rate' in e) && !('prevailing_rate' in e))
+      && lists.equipment.every(e => !('unit_cost' in e))), await tab.page.evaluate(() => JSON.stringify([lists.employees, lists.equipment])));
     let dr = await dailyRow(dId);
     assert('stored: Ann at the list\'s 34 now, 8 hours; Excavator 320 at 90, 4 hours',
       dr && dr.employee === 'Ann' && dr.rate === 34 && dr.labor_hours === 8 && dr.equipment === 'Excavator 320' && dr.equip === 90 && dr.equip_hours === 4, JSON.stringify(dr));
@@ -507,6 +552,8 @@ const type = async (page, id, field, value) => {
     await seed();
     tab = await openTab(3, 'l1', 'mob-entry');
     await putKey('fct_lists', LISTS(95, 34, 90));
+    const ucs = await tab.page.evaluate(() => [...document.querySelectorAll('#mob-entry-root option[data-uc]')].map(o => o.dataset.uc));
+    assert('the form\'s machines carry no rate (each 0): the tab was sent none', ucs.length >= 3 && ucs.every(u => u === '0'), JSON.stringify(ucs));
     let had = await dailyIds();
     await tab.page.evaluate(job => {
       document.getElementById('mob-project').value = job;
@@ -522,7 +569,8 @@ const type = async (page, id, field, value) => {
     await quiet(tab.log);
     let added = [...(await dailyIds())].filter(id => !had.has(id));
     mine = await tab.page.evaluate(job => { const r = getProj(job).dailyRows.slice(-1)[0] || {}; return { rate: r.rate, equip: r.equip_unit_cost }; }, JOB);
-    assert('(control) one row sent, with the form\'s own figures 31 and 85', added.length === 1 && mine.rate === 31 && mine.equip === 85, JSON.stringify({ added, mine }));
+    assert('(control) one row sent, with no price of the form\'s own (not 31 and 85)', added.length === 1 && !(parseFloat(mine.rate) > 0) && !(parseFloat(mine.equip) > 0),
+      JSON.stringify({ added, mine }));
     dr = added.length === 1 ? await dailyRow(added[0]) : null;
     assert('stored: Ann at the list\'s 34 now, 8 hours; Excavator 320 at 90, 3 hours',
       dr && dr.employee === 'Ann' && dr.rate === 34 && dr.labor_hours === 8 && dr.equipment === 'Excavator 320' && dr.equip === 90 && dr.equip_hours === 3, JSON.stringify(dr));
@@ -870,8 +918,8 @@ const type = async (page, id, field, value) => {
     await quiet(tab.log);
     let lists = (await getKey('fct_lists')) || {};
     let listPuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'fct_lists');
-    assert('(control) the tab still holds its old copy: Ann at 31, Excavator 320 at 85',
-      await tab.page.evaluate(() => lists.employees.find(e => e.name === 'Ann').non_prevailing_rate === 31 && lists.equipment.find(e => e.name === 'Excavator 320').unit_cost === 85));
+    assert('(control) the tab holds no rate (it was sent none): Ann and Excavator 320 by name alone',
+      await tab.page.evaluate(() => lists.employees.find(e => e.name === 'Ann').non_prevailing_rate === undefined && lists.equipment.find(e => e.name === 'Excavator 320').unit_cost === undefined));
     assert('the lists\' save is taken (200)', listPuts.length === 1 && listPuts[0].status === 200, JSON.stringify(listPuts));
     assert('the CRM value is stored', JSON.stringify(lists.crm_sources) === JSON.stringify(['Referral', 'Website', 'Walk-in']), JSON.stringify(lists.crm_sources));
     assert('Ann\'s rate as the level 3 set it (40), not the tab\'s 31; Dale\'s as stored',
@@ -886,6 +934,8 @@ const type = async (page, id, field, value) => {
     await openDaily(tab);
     await tab.page.click('#daily-fullscreen button:has-text("Manage Lists")');
     await tab.page.click('#modal-tabs .modal-tab-btn[data-list="employees"]');
+    const boxes = await tab.page.evaluate(() => [...document.querySelectorAll('#items-employees input[data-field$="prevailing_rate"], #items-equipment input[data-field="unit_cost"]')].map(i => i.value));
+    assert('every rate box drawn empty (the tab was sent no rate)', boxes.length === 7 && boxes.every(v => v === ''), JSON.stringify(boxes));
     await tab.page.fill('#new-employees', 'Zed');
     await tab.page.fill('#new-emp-np-rate', '99');
     await tab.page.fill('#new-emp-pw-rate', '120');
@@ -911,6 +961,8 @@ const type = async (page, id, field, value) => {
     await seed(Object.assign(LISTS(), { suppliers: [{ name: 'Acme Supply', state: 'PA', address: '1 Mill Rd', phone: '555-0100', website: 'acme.test' }] }));
     tab = await openTab(3, 'l2', 'info');
     await putKey('fct_lists', Object.assign(LISTS(95, 40), { suppliers: [{ name: 'Acme Supply', state: 'PA', address: '1 Mill Rd', phone: '555-0100', website: 'acme.test' }] }));
+    const sups = await tab.page.evaluate(() => JSON.stringify(lists.suppliers));
+    assert('the tab holds Acme Supply by its name alone (no state, address, phone or website)', /Acme Supply/.test(sups) && !/PA|1 Mill Rd|555-0100|acme\.test/.test(sups), sups);
     const addedAs = await tab.page.evaluate(() => fctAddSupplier('mulch  mart').then(n => n, e => 'threw: ' + e.message));
     await quiet(tab.log);
     lists = (await getKey('fct_lists')) || {};

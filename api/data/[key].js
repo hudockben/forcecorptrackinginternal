@@ -30,9 +30,9 @@ const {
   isSalesIn,
 } = require('../lib/auth');
 // Trucking and daily-row money the sales level is not sent, and what is sent
-// below level 3 of Cost Tracking's rows and of a job's record
-// (api/lib/money-redact.js).
-const { truckingEntryWithoutMoney, costRowShown, redactJob, bidWeightsById, noStore } = require('../lib/money-redact');
+// below level 3 of Cost Tracking's rows, of a job's record and of a
+// division's lists (api/lib/money-redact.js).
+const { truckingEntryWithoutMoney, costRowShown, redactJob, bidWeightsById, redactLists, noStore } = require('../lib/money-redact');
 // Inventory entries' links to the Daily Tracking rows they drew
 // (api/lib/inventory-links.js).
 const { unlinkInventoryRows, rowsLetGoBySave } = require('../lib/inventory-links');
@@ -79,7 +79,9 @@ const NOT_WRITTEN_HERE = Object.freeze({
 // may not empty any of those arrays that holds more than one entry — see the
 // list-wipe check in the PUT handler. Below level 3 in the key's division the
 // employee and equipment lists, which carry the pay and machine rates, are
-// kept as stored, and so is every stored supplier (api/lib/lists-keep.js).
+// kept as stored, and so is every stored supplier (api/lib/lists-keep.js);
+// and they are read without the rates, each supplier as its name alone
+// (listsForCaller below).
 const LIST_BLOB_KEYS = new Set(['fct_lists', 'fct_paving_lists', 'fct_kiewit_lists', 'fct_mansio_lists']);
 // The lists a whole save of such a blob would empty or drop: each that
 // holds more than one entry in `prev` and none in `next`, named with its
@@ -196,6 +198,21 @@ function jobForCaller(key, value, payload) {
 // Cost Tracking's rows as sent below level 3 (COST_ROWS_RE above).
 const costRowsShown = value => (Array.isArray(value) ? value.map(costRowShown) : value);
 
+// A division's lists, read below level 3 in the key's division (mayPriceBid,
+// which checks the caller's access to the division first: levelFor falls back
+// to the account's role): each man without his pay rates, each machine
+// without its rate, each supplier as its name alone, the rest as stored
+// (api/lib/money-redact.js redactLists). Pay and machine rates are level 3
+// and admin money, and a supplier's state, address, phone and website are
+// drawn on Admin → Suppliers alone, which is theirs. The names stay: the
+// pickers, Procurement and the purchase orders read them. A page below level
+// 3 prices nothing from the rates: the server prices its Daily Tracking rows
+// and trucking entries from the lists as stored (api/lib/daily-money.js,
+// api/lib/trucking-keep.js), and a save of what it read keeps the stored
+// rates and details (api/lib/lists-keep.js). Admin and level 3 read the
+// record as stored.
+const listsForCaller = (key, value, payload) => (belowLevel3For(key, payload) ? redactLists(value) : value);
+
 function isAllowedKey(k) {
   return ALLOWED_KEYS.includes(k)
     || /^fct_project_[a-zA-Z0-9_-]+$/.test(k)
@@ -308,7 +325,7 @@ module.exports = async (req, res) => {
     const keys = asked.filter(k => !refused.includes(k));
     // Who may read these, and what of them, depends on who asks: no copy
     // kept by the browser for whoever signs in next.
-    if (asked.some(k => level3OnlyKey(k) || COST_ROWS_RE.test(k))) noStore(res);
+    if (asked.some(k => level3OnlyKey(k) || COST_ROWS_RE.test(k) || LIST_BLOB_KEYS.has(k))) noStore(res);
     const answer = values => Object.assign({ values }, refused.length ? { refused } : {});
     if (!keys.length) return res.json(answer({}));
     const scopedKeys = keys.map(k => `${payload.companyCode}:${k}`);
@@ -325,6 +342,10 @@ module.exports = async (req, res) => {
     moneyHidden.forEach(k => {
       if (Object.prototype.hasOwnProperty.call(result, k)) result[k] = costRowsShown(result[k]);
     });
+    // A division's lists below level 3: without rates or supplier details
+    // (listsForCaller above).
+    keys.filter(k => LIST_BLOB_KEYS.has(k) && Object.prototype.hasOwnProperty.call(result, k))
+      .forEach(k => { result[k] = listsForCaller(k, result[k], payload); });
     // What is sent of the old trucking list depends on who asks (above): no
     // copy kept by the browser for whoever signs in next.
     if (keys.includes(OLD_TRUCKING_KEY)) {
@@ -466,6 +487,14 @@ module.exports = async (req, res) => {
     if (carriesJobMoney(key)) {
       noStore(res);
       value = jobForCaller(key, value, payload);
+    }
+
+    // A division's lists: below level 3, without rates or supplier details
+    // (listsForCaller above). Its updated_at as stored. Not kept by the
+    // browser.
+    if (LIST_BLOB_KEYS.has(key)) {
+      noStore(res);
+      value = listsForCaller(key, value, payload);
     }
 
     // Cost Tracking's rows: below level 3, each row's id, codes and status,

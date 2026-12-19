@@ -17,7 +17,9 @@
  *
  * Below level 3 (level 1, level 2 and sales) a job's record is read the same
  * way: without what its bid is priced at (redactJob below). A save of such a
- * copy keeps the stored prices (api/lib/job-money-keep.js keepBid).
+ * copy keeps the stored prices (api/lib/job-money-keep.js keepBid). So is a
+ * division's lists record: without pay rates, machine rates or supplier
+ * details (redactLists below).
  */
 
 // A Daily Tracking row's money, as api/daily-rows.js sends a row
@@ -224,6 +226,50 @@ function redactJob(record) {
   return out;
 }
 
+// ── A division's lists below level 3 ────────────────────────────────────
+// Each job division keeps its pick lists in one record (fct_lists,
+// fct_paving_lists, fct_kiewit_lists, fct_mansio_lists): the employee roster
+// with each man's pay rates, the equipment list with each machine's rate, the
+// suppliers with their details, and the plain lists. Pay and machine rates
+// are level 3 and admin money, and a supplier's details are drawn only on
+// Admin → Suppliers, which is theirs too. Below level 3 the lists are read
+// (api/data/[key].js) with:
+//   employees            each man without his rates (the names the pages and
+//                        the server have read them under, older ones too);
+//   equipment            each machine without its rate (Turf's oldest list,
+//   (and equipmentList)  equipmentList, the same);
+//   suppliers            each one as its name alone;
+//   the rest             as stored.
+// A name stored as a bare string stays one. The pages read a missing rate as
+// 0 and price nothing from it below level 3: the server prices those rows
+// (api/lib/daily-money.js) and trucking entries (api/lib/trucking-keep.js)
+// from the lists as stored, and a save of what was read keeps the stored
+// rates and details (api/lib/lists-keep.js).
+const EMPLOYEE_RATE_KEYS = Object.freeze(['non_prevailing_rate', 'prevailing_rate', 'rate', 'pw_rate', 'non_pw_rate', 'pwRate', 'nonPwRate']);
+const EQUIPMENT_RATE_KEYS = Object.freeze(['unit_cost', 'unitCost']);
+const LIST_RATE_KEYS = Object.freeze({ employees: EMPLOYEE_RATE_KEYS, equipment: EQUIPMENT_RATE_KEYS, equipmentList: EQUIPMENT_RATE_KEYS });
+
+/** A supplier as sent below level 3: its name alone (a bare string as it is). */
+function supplierShown(s) {
+  if (!isObj(s)) return s;
+  return Object.prototype.hasOwnProperty.call(s, 'name') ? { name: s.name } : {};
+}
+
+/**
+ * A division's lists record as sent below level 3 (above). Anything that is
+ * not a record (null where none is stored) as it is: a page reads an
+ * answered null as "no lists yet", so a record is never made one.
+ */
+function redactLists(value) {
+  if (!isObj(value)) return value;
+  const out = Object.assign({}, value);
+  for (const [list, keys] of Object.entries(LIST_RATE_KEYS)) {
+    if (Array.isArray(value[list])) out[list] = value[list].map(without(keys));
+  }
+  if (Array.isArray(value.suppliers)) out.suppliers = value.suppliers.map(supplierShown);
+  return out;
+}
+
 /** An answer that depends on who asks: not stored by the browser for whoever signs in next. */
 function noStore(res) {
   res.setHeader('Cache-Control', 'private, no-store');
@@ -239,5 +285,9 @@ module.exports = {
   bidWeights,
   bidWeightsById,
   redactJob,
+  EMPLOYEE_RATE_KEYS,
+  EQUIPMENT_RATE_KEYS,
+  supplierShown,
+  redactLists,
   noStore,
 };

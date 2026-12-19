@@ -71,16 +71,19 @@
 // code's folder again (refileAfter below); that never changes the answer to
 // the write.
 //
-// Who: every non-sales user with the division reads; admin, level3 and level2
-// write; level1 gets 403 read_only on every write; sales is refused outright
-// (the tab carries cost codes, and a sales login is kept away from job costs —
-// api/lib/auth.js SALES_LEVEL). Deleting a whole job's rows, which only
-// happens when the job itself is deleted, takes admin or level3, the same as
-// deleting the job. Outside Turf a level2 is read_only too, and only admin and
-// level3 write: the Procurement tab (procurement.js) is on tracker.html
-// alone, which keeps Turf's rows (PROC_DIVISION), and no Paving or Kiewit page
-// has ever loaded it or sent a row here, so no page offers a level2 there a
-// write (as with supplier contacts, api/supplier-contacts.js).
+// Who: in Turf every non-sales user with the division reads; admin, level3
+// and level2 write; level1 gets 403 read_only on every write; sales is
+// refused outright (the tab carries cost codes, and a sales login is kept
+// away from job costs — api/lib/auth.js SALES_LEVEL). Deleting a whole job's
+// rows, which only happens when the job itself is deleted, takes admin or
+// level3, the same as deleting the job. Outside Turf only admin and level3
+// read or write: level1 and level2 are refused outright (403 no_access), reads
+// included. The Procurement tab (procurement.js) is on tracker.html alone,
+// which keeps Turf's rows (PROC_DIVISION), and no Paving or Kiewit page has
+// ever loaded it, so no page shows a level 1 or 2 there a row, its vendor,
+// contact or quote (owner: outside Turf, levels 1 and 2 lose Procurement and
+// supplier contacts; in Turf they keep both). The same as supplier contacts,
+// api/supplier-contacts.js.
 //
 // Errors are { ok:false, error:'<code>' } with a `message` for people, and a
 // `field` when one value was refused. Values are refused, never cut short or
@@ -99,7 +102,8 @@ const { isCurrentPage, refuseOldPage } = require('./lib/page-rev');
 
 const DIVISIONS             = ['turf', 'paving', 'kiewit', 'mansio'];
 const EDIT_LEVELS           = ['admin', 'level3', 'level2'];
-// Outside Turf (see "Who" above): no page offers level2 a write.
+// Outside Turf (see "Who" above): no page shows level 1 or 2 the tab, so
+// only these read or write there.
 const EDIT_LEVELS_OFF_TURF  = ['admin', 'level3'];
 const PROJECT_DELETE_LEVELS = ['admin', 'level3'];
 const SCA_STATUSES          = ['Pending', 'Needed', 'Not Needed', 'Executed'];
@@ -722,7 +726,13 @@ module.exports = async (req, res) => {
   }
 
   const company  = payload.companyCode;
+  // requireDivision checked the caller's access to the division first, so
+  // levelFor reads their own level there (it falls back to users.role).
   const level    = levelFor(payload, division);
+  // Outside Turf, level 1 and 2 are refused every read and write (see "Who").
+  if (division !== 'turf' && !EDIT_LEVELS_OFF_TURF.includes(level)) {
+    return fail(res, 403, 'no_access', 'Procurement outside Turf is for admin and level 3 users only.');
+  }
   const canEdit  = (division === 'turf' ? EDIT_LEVELS : EDIT_LEVELS_OFF_TURF).includes(level);
   const who      = String(payload.name || payload.username || '').slice(0, 120) || null;
   const scope    = { company, division, who };

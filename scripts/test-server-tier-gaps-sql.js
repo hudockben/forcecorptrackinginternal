@@ -14,8 +14,8 @@
  *   /api/truck-division     trucking users; ?lists=1 also payroll/timesheet;
  *                           a PUT that carries no lists, or lists without
  *                           the three rosters, is not stored
- *   /api/supplier-contacts  outside Turf, level 2 is read only
- *   /api/procurement        outside Turf, level 2 is read only
+ *   /api/supplier-contacts  outside Turf, level 1 and 2 are refused, reads too
+ *   /api/procurement        outside Turf, level 1 and 2 are refused, reads too
  *   /api/custom-reports     nothing written from Turf level 1 / level 2
  *   /api/data/fct_purchase_orders, fct_truck_division, fct_truck_division_lists
  *                           read, never written
@@ -369,11 +369,15 @@ async function testSupplierContacts() {
   for (const [division, who] of noCases) {
     const before = (await q(`SELECT COUNT(*)::int AS n FROM supplier_contacts WHERE company_code = $1`, [CO]))[0].n;
     const r = await save(U[who], division, `Supply ${who}`);
-    assert(`${division}: ${who} cannot save a contact (403 read_only)`, r.statusCode === 403 && r.body && r.body.error, show(r));
+    const turf = division === 'turf';
+    assert(`${division}: ${who} cannot save a contact (403 ${turf ? 'read_only' : 'no_access'})`,
+      r.statusCode === 403 && r.body && r.body.error === (turf ? 'read_only' : 'no_access'), show(r));
     const after = (await q(`SELECT COUNT(*)::int AS n FROM supplier_contacts WHERE company_code = $1`, [CO]))[0].n;
     assert(`${division}: nothing stored for ${who}`, after === before);
     const g = await call(H.contacts, 'GET', { division }, null, U[who]);
-    assert(`${division}: ${who} still reads the contacts, told it cannot edit`, g.statusCode === 200 && g.body.canEdit === false, show(g));
+    // Turf's level 1 keeps reading them; outside Turf level 1 and 2 lose them.
+    if (turf) assert(`${division}: ${who} still reads the contacts, told it cannot edit`, g.statusCode === 200 && g.body.canEdit === false, show(g));
+    else assert(`${division}: ${who} is refused the contacts (403 no_access)`, g.statusCode === 403 && g.body.error === 'no_access' && !g.body.contacts, show(g));
   }
   const g = await call(H.contacts, 'GET', { division: 'turf' }, null, U.T_L2);
   assert('turf: a level 2 is still told it can edit', g.statusCode === 200 && g.body.canEdit === true, show(g));
@@ -628,14 +632,15 @@ async function testProcurementOffTurf() {
   for (const [division, who] of [['paving', 'P_L2'], ['paving', 'TL3_PL2'], ['kiewit', 'K_L2'], ['mansio', 'M_L2'], ['paving', 'P_L1']]) {
     const before = await count();
     let r = await add(U[who], division);
-    assert(`${division}: ${who} cannot add a Procurement row (403 read_only)`, r.statusCode === 403 && r.body.error === 'read_only', show(r));
+    assert(`${division}: ${who} cannot add a Procurement row (403 no_access)`, r.statusCode === 403 && r.body.error === 'no_access', show(r));
     r = await call(H.proc, 'PATCH', { division, id: 'tgpr-none' }, { fields: { vendor: 'X' } }, U[who]);
-    assert(`${division}: ${who} cannot change one (403 read_only)`, r.statusCode === 403 && r.body.error === 'read_only', show(r));
+    assert(`${division}: ${who} cannot change one (403 no_access)`, r.statusCode === 403 && r.body.error === 'no_access', show(r));
     r = await call(H.proc, 'DELETE', { division, id: 'tgpr-none' }, null, U[who]);
-    assert(`${division}: ${who} cannot delete one (403 read_only)`, r.statusCode === 403 && r.body.error === 'read_only', show(r));
+    assert(`${division}: ${who} cannot delete one (403 no_access)`, r.statusCode === 403 && r.body.error === 'no_access', show(r));
     assert(`${division}: nothing stored for ${who}`, (await count()) === before);
+    // Outside Turf level 1 and 2 lose Procurement: no read either.
     r = await call(H.proc, 'GET', { division, project_id: 'tgpj' }, null, U[who]);
-    assert(`${division}: ${who} still reads the rows, told it cannot edit`, r.statusCode === 200 && r.body.canEdit === false, show(r));
+    assert(`${division}: ${who} is refused the rows (403 no_access)`, r.statusCode === 403 && r.body.error === 'no_access' && !r.body.items, show(r));
   }
   for (const [division, who] of [['turf', 'T_L2'], ['turf', 'T_L3'], ['paving', 'P_L3'], ['paving', 'TL2_PA'], ['kiewit', 'K_L3'], ['mansio', 'M_ADMIN'], ['paving', 'PLAT']]) {
     const r = await add(U[who], division);

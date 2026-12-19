@@ -640,9 +640,10 @@ const employeeDirectory = {
 // The page's supplier key (api/supplier-contacts.js supKey): spacing folded, case ignored.
 const supKey = v => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase();
 
-// api/supplier-contacts.js:332-341 and api/procurement.js:707-716: the
-// division's own role, any level but sales, in the four job divisions. The
-// engine's tierIn gives a sales login 'sales', below these datasets' floor.
+// api/supplier-contacts.js and api/procurement.js: the division's own role,
+// any level but sales, in the four job divisions (outside Turf, level 3 and
+// up only; each dataset's tabs ask the same). The engine's tierIn gives a
+// sales login 'sales', below these datasets' floor.
 const SUPPLIER_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 
 const suppliers = {
