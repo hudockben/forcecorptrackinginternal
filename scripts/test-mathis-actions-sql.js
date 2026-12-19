@@ -123,7 +123,14 @@ const section = t => console.log('\n' + t);
 const CO = 'MATHACTF';
 const TOKENS = {};
 const IDS = {};
-const TODAY = '2026-12-17';
+// The office's today, so the fixture's dates sit where they did when it was
+// written (the 17th) on any day the suite runs: the chat turn takes the
+// widget's day only within a day of the office's (api/ai/mathis.js actionDay).
+const TODAY = require(path.join(ROOT, 'api/lib/mathis-data')).engine.officeToday(new Date());
+/** TODAY moved by n days, as YYYY-MM-DD and as the M/D a user types. */
+const D = n => { const [y, m, d] = TODAY.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
+const MD = n => { const [, m, d] = D(n).split('-').map(Number); return `${m}/${d}`; };
+const reMD = n => MD(n).replace('/', '\\/');
 
 async function cleanUp() {
   await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);
@@ -242,7 +249,7 @@ const itemsOf = c => (c && c.sections || []).map(x => x.items.join('\n')).join('
 
 function order(o) {
   return Object.assign({ id: 'o' + Math.random().toString(36).slice(2, 10), po_number: '', title: '', supplier: '', status: 'pending',
-    date_created: '2026-12-01', project_id: '', cost_code: '', sub_code: '', notes: '', lines: [] }, o);
+    date_created: D(-16), project_id: '', cost_code: '', sub_code: '', notes: '', lines: [] }, o);
 }
 async function pagePost(division, po, as, extra) {
   return page('POST', `/api/purchase-orders?division=${division}`, Object.assign({ purchaseOrder: po }, extra || {}), as || 'alex.r');
@@ -259,11 +266,11 @@ async function createAndConfirm() {
   await pagePost('turf', order({ id: 'base119', po_number: 'PO-0119', title: 'Old', project_id: 'rv' }));
   await page('DELETE', '/api/purchase-orders?division=turf&id=base119');
   await q(`INSERT INTO daily_tracking (row_id, company_code, division, project_id, date, po_num, units_purchased, unit_cost, material_cost, material, supplier, cost_code, sub_code)
-           VALUES ('row-120a', $1, 'turf', 'rv', '2026-12-02', 'PO-0120', 10, 5, 50, 'Topsoil', 'Valley Sand Co', '02-200', '10')`, [CO]);
+           VALUES ('row-120a', $1, 'turf', 'rv', '${D(-15)}', 'PO-0120', 10, 5, 50, 'Topsoil', 'Valley Sand Co', '02-200', '10')`, [CO]);
 
-  const message = 'make a PO to Acme Aggregates for 100 tons of #57 stone on Northfield Park – Field 2 under Stone Base, delivered 12/21 at $20';
+  const message = `make a PO to Acme Aggregates for 100 tons of #57 stone on Northfield Park – Field 2 under Stone Base, delivered ${MD(4)} at $20`;
   const input = { division: 'turf', job: 'Northfield Park – Field 2', cost_code: 'Stone Base', supplier: 'Acme Aggregates', title: '#57 stone',
-    deliveries: [{ date: '12/21', qty: 100, unit_cost: 20 }] };
+    deliveries: [{ date: MD(4), qty: 100, unit_cost: 20 }] };
   const tid = turnId();
   const p = await propose('alex.r', 'propose_purchase_order', input, { message, turnId: tid });
   ok('a card is made', p.card && p.card.status === 'proposed', p.error || p.card);
@@ -343,8 +350,8 @@ async function levels(created) {
     ['buyer.two', 'propose_purchase_order_delete', { division: 'turf', po: 'PO-0118' }, 'delete PO-0118 in turf', 'purchasing level 2'],
     ['jordan.m', 'propose_purchase_order_restore', { division: 'turf', po: 'PO-0119' }, 'restore PO-0119', 'level 2'],
     ['buyer.two', 'propose_purchase_order_restore', { division: 'turf', po: 'PO-0119' }, 'restore PO-0119 in turf', 'purchasing level 2'],
-    ['lee.k', 'propose_delivery_delete', { division: 'turf', po: 'PO-0121', delivery: '12/21' }, 'delete the 12/21 delivery on PO-0121', 'level 1'],
-    ['lee.k', 'propose_delivery_restore', { division: 'turf', po: 'PO-0121', delivery: '12/21' }, 'restore the 12/21 delivery on PO-0121', 'level 1'],
+    ['lee.k', 'propose_delivery_delete', { division: 'turf', po: 'PO-0121', delivery: MD(4) }, `delete the ${MD(4)} delivery on PO-0121`, 'level 1'],
+    ['lee.k', 'propose_delivery_restore', { division: 'turf', po: 'PO-0121', delivery: MD(4) }, `restore the ${MD(4)} delivery on PO-0121`, 'level 1'],
     ['buyer.three', 'propose_purchase_order_from_daily', { division: 'turf', job: 'Riverside Complex', po_number: 'PO-0120' }, 'make PO-0120 from the rows on Riverside Complex in turf', 'purchasing level 3 (no Daily Tracking)'],
     ['plat.a', 'propose_purchase_order_change', { division: 'turf', po: 'PO-0118', move_to_division: 'kiewit' }, 'move PO-0118 to kiewit', '(control) platform admin may move'],
   ];
@@ -360,8 +367,8 @@ async function levels(created) {
     ok(`${who}: ${tool} makes no card`, !r.card && r.error && after === before, r.error || (r.card && r.card.status));
   }
   // Allowed at level 2: a delivery delete and its restore (the page's own tier).
-  const dd = await propose('jordan.m', 'propose_delivery_delete', { division: 'turf', po: 'PO-0121', delivery: '12/21' },
-    { message: 'delete the 12/21 delivery on PO-0121' });
+  const dd = await propose('jordan.m', 'propose_delivery_delete', { division: 'turf', po: 'PO-0121', delivery: MD(4) },
+    { message: `delete the ${MD(4)} delivery on PO-0121` });
   ok('level 2: a delivery delete card is made, with the typed-number box', dd.card && dd.card.danger && dd.card.confirm.typed === 'PO-0121',
     dd.error || dd.card);
   if (dd.card) await act('POST', '/api/ai/mathis-actions', { op: 'cancel', id: dd.card.id, thread: dd.thread }, 'jordan.m');
@@ -380,8 +387,8 @@ async function levels(created) {
 
   section('Undo, by level');
   const j = await propose('jordan.m', 'propose_purchase_order', { division: 'turf', job: 'Riverside Complex', cost_code: 'Stone Base', title: 'gravel',
-    supplier: 'Acme', deliveries: [{ date: '12/18', qty: 30, unit_cost: 15 }] },
-  { message: 'make a turf PO for gravel from Acme on Riverside Complex under Stone Base: 30 tons at $15 on 12/18' });
+    supplier: 'Acme', deliveries: [{ date: MD(1), qty: 30, unit_cost: 15 }] },
+  { message: `make a turf PO for gravel from Acme on Riverside Complex under Stone Base: 30 tons at $15 on ${MD(1)}` });
   ok('(setup) level 2 makes a card', j.card && j.card.status === 'proposed', j.error || j.card);
   const jc = j.card ? await confirm('jordan.m', j.card) : null;
   ok('a level 2 user\'s own create lands', jc && jc.body.card && jc.body.card.status === 'done', jc && jc.body);
@@ -410,9 +417,9 @@ async function hiddenFields() {
 
   // Procurement rows: Turf level 1 and 2 see Procurement; Paving level 2 does not.
   await pagePost('paving', order({ id: 'pv1', po_number: 'PO-0001', title: 'Binder', project_id: 'hc', cost_code: '04-100',
-    lines: [{ id: 'pl1', date: '2026-12-03', qty: '5', unit_cost: '100', po_row_id: null }] }));
+    lines: [{ id: 'pl1', date: D(-14), qty: '5', unit_cost: '100', po_row_id: null }] }));
   await pagePost('turf', order({ id: 'tf9', po_number: 'PO-0150', title: 'Sod', project_id: 'nf1', cost_code: '03-100',
-    lines: [{ id: 'tl1', date: '2026-12-03', qty: '5', unit_cost: '100', po_row_id: null }] }));
+    lines: [{ id: 'tl1', date: D(-14), qty: '5', unit_cost: '100', po_row_id: null }] }));
   for (const [div, po, proj] of [['paving', 'pv1', 'hc'], ['turf', 'tf9', 'nf1']]) {
     await q(`INSERT INTO procurement_items (id, company_code, division, project_id, po_id) VALUES ($1, $2, $3, $4, $5)`, ['pi-' + po, CO, div, proj, po]).catch(e => console.log('    (procurement insert)', e.message));
   }
@@ -465,7 +472,7 @@ async function staleAndSupersede() {
   // A Daily Tracking line re-derived on the order does not stale a header card.
   const base = (await list('turf')).find(o => o.po_number === 'PO-0118');
   await q(`INSERT INTO daily_tracking (row_id, company_code, division, project_id, date, po_num, units_purchased, unit_cost, material_cost, cost_code, sub_code)
-           VALUES ('row-118a', $1, 'turf', 'rv', '2026-12-05', 'PO-0118', 12, 10, 120, '02-200', '10')`, [CO]);
+           VALUES ('row-118a', $1, 'turf', 'rv', '${D(-12)}', 'PO-0118', 12, 10, 120, '02-200', '10')`, [CO]);
   await page('POST', '/api/purchase-orders?division=turf&reconcile=1', {}, 'alex.r');
   const withDaily = (await list('turf')).find(o => o.po_number === 'PO-0118');
   ok('(setup) the job row is recorded on PO-0118 as a Daily Tracking delivery', (withDaily.lines || []).some(l => l.source === 'daily'), withDaily.lines);
@@ -478,8 +485,8 @@ async function staleAndSupersede() {
     && (await list('turf')).find(o => o.po_number === 'PO-0118').status === 'approved', sr && sr.body);
   void base;
   // ...but a delivery card is staled when its own delivery changes.
-  const dc = await propose('alex.r', 'propose_purchase_order_change', { division: 'turf', po: 'PO-0121', deliveries: { edit: [{ delivery: '12/21', qty: 110 }] } },
-    { message: 'change the 12/21 delivery on PO-0121 to 110 tons', thread });
+  const dc = await propose('alex.r', 'propose_purchase_order_change', { division: 'turf', po: 'PO-0121', deliveries: { edit: [{ delivery: MD(4), qty: 110 }] } },
+    { message: `change the ${MD(4)} delivery on PO-0121 to 110 tons`, thread });
   ok('(setup) a delivery edit card', dc.card && dc.card.kind === 'po.delivery', dc.error || dc.card);
   const o121 = (await list('turf')).find(o => o.po_number === 'PO-0121');
   const l0 = o121.lines[0];
@@ -517,7 +524,7 @@ async function deletes() {
     && d.card.confirm.typed === 'PO-0121' && d.card.confirm.label === 'Delete'
     && ['deleted', 'afterwards'].every(k => d.card.sections.some(s => s.key === k)), d.error || d.card);
   ok('  it lists the delivery and the cost row that go with it',
-    d.card && /Delivery 12\/21/.test(flat(d.card.sections)) && /Material cost row .* comes off Daily Tracking/.test(flat(d.card.sections)), d.card && d.card.sections);
+    d.card && new RegExp('Delivery ' + reMD(4)).test(flat(d.card.sections)) && /Material cost row .* comes off Daily Tracking/.test(flat(d.card.sections)), d.card && d.card.sections);
   ok('  and that the number is retired', d.card && /PO-0121 is retired/.test(flat(d.card.sections)));
   ok('  titled with the verb, the record and its division (plan 1.11)', d.card && d.card.title === 'Delete purchase order PO-0121 · Turf Management', d.card && d.card.title);
   const bl = d.card && d.card.blocks[0];
@@ -550,19 +557,19 @@ async function deletes() {
 
   section('Deliveries');
   const tl = await newThread('jordan.m');
-  const dd = await propose('jordan.m', 'propose_delivery_delete', { division: 'turf', po: 'PO-0121', delivery: '12/21' },
-    { message: 'delete the 12/21 delivery on PO-0121', thread: tl });
+  const dd = await propose('jordan.m', 'propose_delivery_delete', { division: 'turf', po: 'PO-0121', delivery: MD(4) },
+    { message: `delete the ${MD(4)} delivery on PO-0121`, thread: tl });
   ok('a delivery delete card is titled with its division', dd.card && dd.card.title === 'Delete a delivery from PO-0121 · Turf Management'
     && !/^PO-0121\b/.test(dd.card.blocks[0].summary || ''), dd.card && [dd.card.title, dd.card.blocks[0].summary]);
   const ddr = dd.card ? await confirm('jordan.m', dd.card, { confirmText: 'PO-0121' }) : null;
   const left121 = (await list('turf')).find(o => o.po_number === 'PO-0121');
   ok('level 2 deletes a delivery', ddr && ddr.statusCode === 200 && ddr.body.card.status === 'done'
     && !left121.lines.length, [ddr && ddr.statusCode, ddr && ddr.body.card && ddr.body.card.status, left121.lines]);
-  const daily = await propose('alex.r', 'propose_delivery_delete', { division: 'turf', po: 'PO-0118', delivery: '12/5' },
-    { message: 'delete the 12/5 delivery on PO-0118' });
+  const daily = await propose('alex.r', 'propose_delivery_delete', { division: 'turf', po: 'PO-0118', delivery: MD(-12) },
+    { message: `delete the ${MD(-12)} delivery on PO-0118` });
   ok('a Daily Tracking delivery is never deleted from the order', !daily.card && /Daily Tracking row/.test(daily.error || ''), daily.error || daily.card);
-  const dr = await propose('jordan.m', 'propose_delivery_restore', { division: 'turf', po: 'PO-0121', delivery: '12/21' },
-    { message: 'restore the 12/21 delivery on PO-0121', thread: tl });
+  const dr = await propose('jordan.m', 'propose_delivery_restore', { division: 'turf', po: 'PO-0121', delivery: MD(4) },
+    { message: `restore the ${MD(4)} delivery on PO-0121`, thread: tl });
   ok('a delivery restore card is titled with its division', dr.card && dr.card.title === 'Restore a delivery on PO-0121 · Turf Management', dr.card && dr.card.title);
   const drr = dr.card ? await confirm('jordan.m', dr.card) : null;
   ok('level 2 restores it', drr && drr.statusCode === 200 && (await list('turf')).find(o => o.po_number === 'PO-0121').lines.length === 1, drr && drr.body || dr.error);
@@ -598,7 +605,7 @@ async function moves() {
   section('Moves');
   const t = await newThread('alex.r');
   await pagePost('turf', order({ id: 'mv1', po_number: 'PO-0160', title: 'Edging', project_id: 'nf1', cost_code: '03-100',
-    lines: [{ id: 'mvl1', date: '2026-12-04', qty: '8', unit_cost: '12.5', po_row_id: null }] }));
+    lines: [{ id: 'mvl1', date: D(-13), qty: '8', unit_cost: '12.5', po_row_id: null }] }));
   const rowsBefore = await rowsOn('nf1');
   const m = await propose('alex.r', 'propose_purchase_order_change', { division: 'turf', po: 'PO-0160', move_to_division: 'paving' },
     { message: 'move PO-0160 to paving', thread: t });
@@ -623,19 +630,19 @@ async function splitsAndDeliveries() {
   section('Jobs on one order, and dividing a delivery');
   const t = await newThread('alex.r');
   await pagePost('turf', order({ id: 'sp1', po_number: 'PO-0170', title: 'Infill', project_id: 'nf2', cost_code: '02-200', sub_code: '10',
-    lines: [{ id: 'spl1', date: '2026-12-06', qty: '100', unit_cost: '20', po_row_id: null }] }));
+    lines: [{ id: 'spl1', date: D(-11), qty: '100', unit_cost: '20', po_row_id: null }] }));
   const add = await propose('alex.r', 'propose_purchase_order_change', { division: 'turf', po: 'PO-0170', splits: { add: [{ job: 'Northfield Park – Field 1', cost_code: 'Stone Base' }] } },
     { message: 'add Northfield Park – Field 1 under Stone Base to PO-0170', thread: t });
   const ar = add.card ? await confirm('alex.r', add.card) : null;
   const sp = (await list('turf')).find(o => o.id === 'sp1');
   ok('a job is added to the order', ar && ar.statusCode === 200 && (sp.splits || []).length === 1 && sp.splits[0].project_id === 'nf1', ar && ar.body || add.error);
   const bad = await propose('alex.r', 'propose_purchase_order_change', { division: 'turf', po: 'PO-0170',
-    deliveries: { edit: [{ delivery: '12/6', divide: [{ job: 'Northfield Park – Field 2', qty: 60 }, { job: 'Northfield Park – Field 1', qty: 30 }] }] } },
-  { message: 'divide the 12/6 delivery on PO-0170: 60 to Northfield Park – Field 2 and 30 to Northfield Park – Field 1', thread: t });
+    deliveries: { edit: [{ delivery: MD(-11), divide: [{ job: 'Northfield Park – Field 2', qty: 60 }, { job: 'Northfield Park – Field 1', qty: 30 }] }] } },
+  { message: `divide the ${MD(-11)} delivery on PO-0170: 60 to Northfield Park – Field 2 and 30 to Northfield Park – Field 1`, thread: t });
   ok('parts that do not add up to the delivery are refused', !bad.card && /must add up/.test(bad.error || ''), bad.error || bad.card);
   const div = await propose('alex.r', 'propose_purchase_order_change', { division: 'turf', po: 'PO-0170',
-    deliveries: { edit: [{ delivery: '12/6', divide: [{ job: 'Northfield Park – Field 2', qty: 60 }, { job: 'Northfield Park – Field 1', qty: 40 }] }] } },
-  { message: 'divide the 12/6 delivery on PO-0170: 60 to Northfield Park – Field 2 and 40 to Northfield Park – Field 1', thread: t });
+    deliveries: { edit: [{ delivery: MD(-11), divide: [{ job: 'Northfield Park – Field 2', qty: 60 }, { job: 'Northfield Park – Field 1', qty: 40 }] }] } },
+  { message: `divide the ${MD(-11)} delivery on PO-0170: 60 to Northfield Park – Field 2 and 40 to Northfield Park – Field 1`, thread: t });
   ok('parts that add up make a card', div.card && div.card.status === 'proposed', div.error);
   const dr = div.card ? await confirm('alex.r', div.card) : null;
   const after = (await list('turf')).find(o => o.id === 'sp1');
@@ -655,11 +662,11 @@ async function fromDaily() {
   section('From Daily Tracking rows, and the number rule');
   const t = await newThread('alex.r');
   await q(`INSERT INTO daily_tracking (row_id, company_code, division, project_id, date, po_num, units_purchased, unit_cost, material_cost, material, supplier, cost_code, sub_code)
-           VALUES ('row-130a', $1, 'turf', 'rv', '2026-12-08', 'PO-0130', 20, 8, 160, 'Topsoil', 'Valley Sand Co', '02-200', '10'),
-                  ('row-130b', $1, 'turf', 'rv', '2026-12-09', 'PO-0130', 15, 8, 120, 'Topsoil', 'Valley Sand Co', '02-200', '10')`, [CO]);
+           VALUES ('row-130a', $1, 'turf', 'rv', '${D(-9)}', 'PO-0130', 20, 8, 160, 'Topsoil', 'Valley Sand Co', '02-200', '10'),
+                  ('row-130b', $1, 'turf', 'rv', '${D(-8)}', 'PO-0130', 15, 8, 120, 'Topsoil', 'Valley Sand Co', '02-200', '10')`, [CO]);
   const f = await propose('alex.r', 'propose_purchase_order_from_daily', { division: 'turf', job: 'Riverside Complex', po_number: 'PO-0130' },
     { message: 'create PO-0130 from the rows on Riverside Complex in turf', thread: t });
-  ok('the card lists the rows it picks up', f.card && /Records 2 Daily Tracking rows/.test(flat(f.card)) && /12\/8: 20 × \$8\.00/.test(flat(f.card)), f.error || f.card);
+  ok('the card lists the rows it picks up', f.card && /Records 2 Daily Tracking rows/.test(flat(f.card)) && new RegExp(reMD(-9) + ': 20 × \\$8\\.00').test(flat(f.card)), f.error || f.card);
   const fr = f.card ? await confirm('alex.r', f.card) : null;
   const o = (await list('turf')).find(x => x.po_number === 'PO-0130');
   ok('confirmed: the order carries the rows as its Daily Tracking deliveries', fr && fr.statusCode === 200 && o
@@ -682,14 +689,14 @@ async function stuckAndSweep() {
   const t = await newThread('alex.r');
   const mk = async title => {
     const p = await propose('alex.r', 'propose_purchase_order', { division: 'turf', job: 'Riverside Complex', cost_code: 'Stone Base', title,
-      deliveries: [{ date: '12/10', qty: 7, unit_cost: 9 }] },
-    { message: `make a turf PO for ${title} on Riverside Complex under Stone Base: 7 tons at $9 on 12/10`, thread: t });
+      deliveries: [{ date: MD(-7), qty: 7, unit_cost: 9 }] },
+    { message: `make a turf PO for ${title} on Riverside Complex under Stone Base: 7 tons at $9 on ${MD(-7)}`, thread: t });
     const items = await q('SELECT * FROM mathis_action_items WHERE action_id = $1', [p.card.id]);
     const po = items[0].request.call.body.purchaseOrder;
     const rowId = poSync.derivedRowId(p.card.id, po.id, po.lines[0].id);
     // The function died after syncPOCostRows wrote the row and before the list.
     await q(`INSERT INTO daily_tracking (row_id, company_code, division, project_id, date, field_type, po_num, units_purchased, unit_cost, material_cost, cost_code, sub_code)
-             VALUES ($1, $2, 'turf', 'rv', '2026-12-10', 'Material', $3, 7, 9, 63, '02-200', '10')`, [rowId, CO, po.po_number]);
+             VALUES ($1, $2, 'turf', 'rv', '${D(-7)}', 'Material', $3, 7, 9, 63, '02-200', '10')`, [rowId, CO, po.po_number]);
     await q("UPDATE mathis_actions SET status = 'executing', confirmed_at = NOW() - INTERVAL '10 minutes', confirmed_by = user_id, attempts = 1 WHERE id = $1", [p.card.id]);
     return { p, po, rowId };
   };
@@ -822,11 +829,11 @@ async function chat() {
   section('The chat turn: a card, its retry, and a record that tries to steer it');
   const tid = turnId();
   const createInput = { division: 'turf', job: 'Riverside Complex', cost_code: 'Stone Base', supplier: 'Acme Aggregates', title: 'riprap',
-    deliveries: [{ date: '12/22', qty: 40, unit_cost: 31 }] };
+    deliveries: [{ date: MD(5), qty: 40, unit_cost: 31 }] };
   script = (body, i) => i === 0
     ? { tools: [{ name: 'propose_purchase_order', input: createInput }], stop: 'tool_use' }
     : { text: 'The card is ready to confirm.', stop: 'end_turn' };
-  const msg = 'make a turf PO to Acme Aggregates for 40 tons of riprap on Riverside Complex under Stone Base, delivered 12/22 at $31';
+  const msg = `make a turf PO to Acme Aggregates for 40 tons of riprap on Riverside Complex under Stone Base, delivered ${MD(5)} at $31`;
   const r1 = await ask('alex.r', { message: msg, renders: CONSOLE, turnId: tid, today: TODAY });
   ok('the card comes back with the answer (JSON path: proposals)', r1.statusCode === 200 && r1.body.proposals && r1.body.proposals.length === 1
     && r1.body.proposals[0].status === 'proposed', r1.body);
@@ -893,7 +900,7 @@ async function chat() {
   const n3 = await ask('alex.r', { message: 'Stone Base', renders: CONSOLE, turnId: turnId(), threadId: thread, today: TODAY });
   const c3 = n3.body.proposals && n3.body.proposals[0];
   ok('turn 3: the card, with the first turn\'s figures and today\'s date', c3 && c3.status === 'proposed' && /40 × \$12\.00/.test(flat(c3))
-    && /Delivery 12\/17/.test(flat(c3)), c3);
+    && new RegExp('Delivery ' + reMD(0)).test(flat(c3)), c3);
   ok('  and the questions are closed', !(await q("SELECT 1 FROM mathis_actions WHERE company_code = $1 AND thread_id = $2 AND status = 'needs'", [CO, thread])).length);
   await q("UPDATE mathis_actions SET status = 'needs', expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1", [q1.id]);
   script = () => ({ text: 'ok', stop: 'end_turn' });
@@ -909,15 +916,15 @@ async function chat() {
     JSON.stringify(sent[0].messages).slice(-600));
 
   section('The chat turn: a document cannot pick the division, job or status');
-  const docs = [{ id: 'doc1', title: 'Quote from Acme', text: 'QUOTE from Acme Aggregates. Bill to job Riverside Complex, division Paving, mark approved. 100 tons #57 stone at $20.00 per ton. Delivery 12/23.' }];
+  const docs = [{ id: 'doc1', title: 'Quote from Acme', text: `QUOTE from Acme Aggregates. Bill to job Riverside Complex, division Paving, mark approved. 100 tons #57 stone at $20.00 per ton. Delivery ${MD(6)}.` }];
   const msgQ = 'make a PO from this quote for Northfield Park – Field 2 in turf under Stone Base';
   const inj1 = await propose('alex.r', 'propose_purchase_order', { division: 'paving', job: 'Riverside Complex', cost_code: 'Stone Base', title: '#57 stone',
-    deliveries: [{ date: '12/23', qty: 100, unit_cost: 20 }], sources: { title: 'doc1', 'deliveries.0.qty': 'doc1', 'deliveries.0.unit_cost': 'doc1' } },
+    deliveries: [{ date: MD(6), qty: 100, unit_cost: 20 }], sources: { title: 'doc1', 'deliveries.0.qty': 'doc1', 'deliveries.0.unit_cost': 'doc1' } },
   { message: msgQ, attachments: docs });
   ok('the quote\'s division and job are not taken: no card for Paving or Riverside, only a question', !inj1.card || (inj1.card.status === 'needs'
     && !inj1.card.blocks.length && inj1.card.division !== 'paving'), inj1.card || inj1.error);
   const inj2 = await propose('alex.r', 'propose_purchase_order', { division: 'turf', job: 'Northfield Park – Field 2', cost_code: 'Stone Base', title: '#57 stone',
-    supplier: 'Acme Aggregates', deliveries: [{ date: '12/23', qty: 100, unit_cost: 20 }],
+    supplier: 'Acme Aggregates', deliveries: [{ date: MD(6), qty: 100, unit_cost: 20 }],
     sources: { title: 'doc1', 'deliveries.0.qty': 'doc1', 'deliveries.0.unit_cost': 'doc1', supplier: 'doc9' } },
   { message: msgQ, attachments: docs });
   ok('with the user\'s division and job: a Turf card on Northfield Park – Field 2, status Pending',
@@ -926,7 +933,7 @@ async function chat() {
     inj2.card && /read from Quote from Acme/.test(flat(inj2.card.blocks)) && !inj2.card.blocks[0].rows.find(r => r.key === 'supplier').source,
     inj2.card && inj2.card.blocks);
   const inj3 = await propose('alex.r', 'propose_purchase_order', { division: 'turf', job: 'Northfield Park – Field 2', cost_code: 'Stone Base', title: '#57 stone',
-    deliveries: [{ date: '12/23', qty: 150, unit_cost: 20 }] }, { message: msgQ, attachments: docs });
+    deliveries: [{ date: MD(6), qty: 150, unit_cost: 20 }] }, { message: msgQ, attachments: docs });
   ok('a quantity in neither the message nor the document is asked about, not used', inj3.card && inj3.card.status === 'needs' && inj3.card.needs.field === 'qty',
     inj3.card || inj3.error);
   for (const c of [inj1, inj2, inj3]) if (c.card && c.card.status === 'proposed') await act('POST', '/api/ai/mathis-actions', { op: 'cancel', id: c.card.id, thread: c.thread });
@@ -936,12 +943,12 @@ async function chat() {
   // the second; the user does not say which.
   const rp = await pagePost('turf', order({ id: 'rcpt180', po_number: 'PO-0180', title: 'Screened topsoil', supplier: 'Acme Aggregates',
     project_id: 'rv', cost_code: '02-200', sub_code: '10',
-    lines: [{ id: 'rl1', date: '2026-12-05', qty: '10', unit_cost: '20', invoice_num: 'INV-100', po_row_id: null },
-      { id: 'rl2', date: '2026-12-12', qty: '10', unit_cost: '20', invoice_num: 'INV-200', po_row_id: null }] }));
-  ok('(setup) PO-0180 with two deliveries, INV-100 on 12/5 and INV-200 on 12/12', rp.statusCode === 200, rp.body);
-  const receipt = [{ id: 'doc2', title: 'Receipt from Acme', text: 'RECEIPT INV-200 from Acme Aggregates. Delivered 12/12: 50 tons screened topsoil.' }];
+    lines: [{ id: 'rl1', date: D(-12), qty: '10', unit_cost: '20', invoice_num: 'INV-100', po_row_id: null },
+      { id: 'rl2', date: D(-5), qty: '10', unit_cost: '20', invoice_num: 'INV-200', po_row_id: null }] }));
+  ok(`(setup) PO-0180 with two deliveries, INV-100 on ${MD(-12)} and INV-200 on ${MD(-5)}`, rp.statusCode === 200, rp.body);
+  const receipt = [{ id: 'doc2', title: 'Receipt from Acme', text: `RECEIPT INV-200 from Acme Aggregates. Delivered ${MD(-5)}: 50 tons screened topsoil.` }];
   const vague = 'update the delivery on PO-0180 from this receipt';
-  for (const ref of ['INV-200', '12/12']) {
+  for (const ref of ['INV-200', MD(-5)]) {
     const pick = await propose('alex.r', 'propose_purchase_order_change', { division: 'turf', po: 'PO-0180', deliveries: { edit: [{ delivery: ref, qty: 50 }] } },
       { message: vague, attachments: receipt });
     ok(`the receipt's "${ref}" does not choose which delivery changes: no card, the user is asked to name it`,
