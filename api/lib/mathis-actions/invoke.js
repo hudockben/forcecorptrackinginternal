@@ -6,8 +6,17 @@
  * requireAuth re-reads the users row now and every check the page's request
  * passes through runs unchanged: the division guard, the level check, the
  * shape checks, the compare-and-set. `req.mathis` is set on the request
- * object itself — no header, body or query field can carry it over HTTP —
- * and every knob it holds only makes a write stricter or names ids.
+ * object itself — no header, body or query field can carry it over HTTP.
+ * Each knob it holds makes a write stricter, names ids, or loosens it exactly
+ * to what the page lets the confirming login's level do there, and no
+ * further. A handler reads a knob only as an own property of `req.mathis`,
+ * never from the body, a header or the query. The knobs come from the kind's
+ * `run` at the moment it runs (kinds/common.js runCall's `over.mathis`):
+ * never stored with an action, and never taken from a stored call. Rules a
+ * handler keys on `req.mathis` for a job's record, a job's construction
+ * schedule or a division's bonus settings (the keys that carry a version,
+ * api/lib/job-version.js) apply to those keys alone; any other key a kind
+ * writes runs as it does without them.
  *
  * The handler's status and JSON body are the outcome. None of the handlers
  * called here streams.
