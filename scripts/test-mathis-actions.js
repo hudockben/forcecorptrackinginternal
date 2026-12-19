@@ -351,8 +351,13 @@ const NOT_FROM_CHAT = ['report-contact.create', 'report-contact.edit', 'report-c
 // G4: one's own timesheet entries, and payroll's paths on everyone's.
 const G4_KINDS = ['timesheet.create', 'timesheet.edit-own-draft', 'timesheet.submit', 'timesheet.delete-own-draft',
   'payroll.edit-entry', 'payroll.lunch-holder', 'payroll.refresh-rates', 'coding.precode', 'coding.send'];
-const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS);
-ok('kinds/index.js holds the G1 to G4 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
+// G5: one's own fuel entries, Fuel Admin's paths, its vehicles and statement
+// matches, a driver's haul report, one's own Quarry Sales drafts.
+const G5_KINDS = ['fuel.create-draft', 'fuel.edit-draft', 'fuel.submit', 'fuel.delete-draft', 'fueladmin.approve-unapprove', 'fueladmin.balance',
+  'fueladmin.edit', 'fueladmin.delete', 'fuel.vehicle.create-edit', 'fuel.vehicle.delete', 'fuel.match.tick', 'fuel.match.delete', 'driver.report',
+  'qsales.draft.create', 'qsales.draft.edit', 'qsales.delete'];
+const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS, G5_KINDS);
+ok('kinds/index.js holds the G1 to G5 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
   JSON.stringify(registry.ROW_KINDS.slice().sort()) === JSON.stringify(ROW_ALL.slice().sort()) && registry.KINDS.every(k => !rowKinds.isRowKind(k)),
@@ -697,7 +702,8 @@ ok('a done card\'s records message keeps a row kind\'s own kind', JSON.stringify
   && preview.touchedOut({ kind: 'po', divisions: ['turf'], ids: ['o1'] }).kind === 'po'
   && preview.touchedOut({ kind: 'nonsense', divisions: ['turf'], ids: ['x'] }).kind === 'po');
 ok('every row kind\'s records kind is one a page listens for', Object.values(rowKinds.KINDS).every(K => ['procurement', 'supplier-contact', 'po', 'doc', 'deadline', 'equipment-hours',
-  'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows', 'timesheet'].includes(K.records)),
+  'people', 'vacation', 'custom-report', 'report-contact', 'auto-report', 'branding', 'safety-doc', 'sched-rows', 'timesheet',
+  'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales'].includes(K.records)),
   Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
@@ -1641,6 +1647,319 @@ for (const [f, kinds] of [
 ok('timesheet.html reads its list again through loadEntries (not while the form saves); payroll.html its grid through applyFilters (not under an open window)',
   /function _tsRecordsGo\(\)[\s\S]{0,900}?formWriting[\s\S]{0,200}?loadEntries\(\)/.test(src('timesheet.html'))
   && /function _tsRecordsGo\(\)[\s\S]{0,500}?modal-backdrop\.open[\s\S]{0,600}?applyFilters\(\)/.test(src('payroll.html')));
+
+section('The row kinds (G5): which messages open them');
+for (const [m, fam] of [
+  // The phrases of the build spec, then the other ways people ask.
+  ['add a fuel entry: truck 412, 38 gallons, today', 'fuel'],
+  ['mark these three fill-ups balanced', 'fuel-admin'],
+  ['report 12 loads, 260 tons on my 7am haul', 'driver'],
+  ['save a sale draft: Ridge Builders, 22 tons of #57, cash', 'quarry-sales'],
+  ['submit my fuel entry for today', 'fuel'],
+  ['change the gallons on my Wednesday fuel draft to 44', 'fuel'],
+  ['unapprove the 12/16 fill-up for truck 412', 'fuel-admin'],
+  ['approve the 12/16 fuel entry for truck 412', 'fuel-admin'],
+  ['flag the 12/16 fill-up for truck 412 as an issue: card swiped twice', 'fuel-admin'],
+  ['add truck 415 to the vehicle list, VIN 1FTFW1E50NFA00001', 'fuel-admin'],
+  ['retire truck 415 on the vehicle list', 'fuel-admin'],
+  ['tick truck 412 on the December statement match as resolved', 'fuel-admin'],
+  ['put 260 tons and 12 loads on my 7am haul', 'driver'],
+  ['change the tons on my 12/18 sale to 24', 'quarry-sales'],
+  ['record a sale: Ridge Builders, 22 tons, cash', 'quarry-sales'],
+  // A field of a record cleared or taken off: the change tool, never the record's delete.
+  ['remove the gallons from my Tuesday fuel draft', 'fuel'],
+  ['clear the tank on my Tuesday fuel draft', 'fuel'],
+  ['remove the payment from my sale draft', 'quarry-sales'],
+  ['remove the VIN from truck 412 on the vehicle list', 'fuel-admin'],
+  ['remove the note from truck 412 on the December statement match', 'fuel-admin'],
+  ['do not delete my fuel draft, just change the gallons to 40', 'fuel'],
+]) {
+  const r = g(m);
+  ok(`"${m}": opens ${fam}, with no delete`, r.offer && r.families.includes(fam) && !r.delFamilies.length, { offer: r.offer, families: r.families, delFamilies: r.delFamilies });
+  ok('  …and nothing from an older widget (no "action")', !g(m, { renders: OLD }).offer && !(g(m, { renders: OLD }).families || []).length);
+}
+for (const m of [
+  'how much fuel did truck 412 use?',
+  'what\'s the fuel variance this month?',
+  'what are my hauls today?',
+  'what did we sell yesterday?',
+  'did I submit my fuel entry?',
+  'which fill-ups are not balanced?',
+  'show me the vehicle list',
+  'how do I report a haul?',
+  'is my sale draft saved?',
+  // The bare words of a family verb, with no record after them, ask for nothing.
+  'send me my hauls for tomorrow',
+  'Report my hauls for the week',
+  'put together a list of my hauls',
+  'I\'m reporting late because the truck broke down on my haul',
+  'Balancing fill-ups is taking forever',
+  'Explain the balancing process for fill-ups',
+  'We could save fuel by idling less',
+  'save me a list of the fill-ups',
+  // What a change would do, asked, opens no tools, nor any delete.
+  'Would deleting PO-0043 remove its deliveries?',
+  'Would deleting the Rebar #4 row on the procurement sheet break its order?',
+  'Would deleting the Dana Lee contact for Northwind Supply lose her email?',
+  'Would deleting the Geotech Report.pdf file take it off PO-0042?',
+  'Would deleting the Hillview Lot deadline clear the Home tab?',
+  'Would removing Pat from the crew list on the scheduler lose their phone number?',
+  'Would deleting jordan.m\'s 2027 vacation hours lose the carry-over?',
+  'Would deleting the Weekly Owner Update custom report stop its schedule?',
+  'Would deleting the Hillview Lot report contacts stop their emails?',
+  'Would archiving the March toolbox talk change the signature rate?',
+  'Would taking Hillview Lot off the scheduler board lose its crew?',
+  'Would deleting my Tuesday timesheet entry lose my hours?',
+  'Would deleting drew.p\'s Tuesday payroll entry change the coding?',
+  'Would deleting my Tuesday fuel draft lose anything?',
+  'Would deleting truck 412 from the vehicle list affect its fill-ups?',
+  'Would deleting the Ridgeline October statement match remove the ticks?',
+  'Would deleting my Tuesday sale draft lose the price?',
+  'Would that delete my haul report for the 7am haul?',
+  'Would it remove the gallons from my Tuesday fuel draft?',
+  'Explain how deleting a fuel draft works',
+  'Summarize the fill-ups I need to approve',
+]) {
+  const r = g(m);
+  ok(`"${m}": a question, no tools`, !r.offer && !r.del && !(r.families || []).length && !(r.delFamilies || []).length,
+    { offer: r.offer, del: r.del, families: r.families, delFamilies: r.delFamilies });
+}
+// "Would you…" and "Would it be possible to…" still ask for the change.
+ok('"would you mark PO-0043 approved" is still a request', g('would you mark PO-0043 approved').offer);
+ok('"would you delete my Tuesday fuel draft" is still a request, with its delete', (r => r.offer && r.delFamilies.includes('fuel'))(g('would you delete my Tuesday fuel draft')));
+ok('"Would it be possible to delete my Tuesday sale draft?" is still a request', (r => r.offer && r.delFamilies.includes('quarry-sales'))(g('Would it be possible to delete my Tuesday sale draft?')));
+// The family verbs with their record still open the family.
+for (const [m, fam] of [
+  ['send in my fuel entry for today', 'fuel'],
+  ['save my Tuesday fuel draft', 'fuel'],
+  ['save the 38 gallons for truck 412 as a draft', 'fuel'],
+  ['balance these three fill-ups', 'fuel-admin'],
+  ['please balance the fill-ups for truck 412', 'fuel-admin'],
+  ['save the December statement match', 'fuel-admin'],
+  ['send my haul report for the 7am: 12 loads, 260 tons', 'driver'],
+  ['report on my 7am haul: 12 loads, 260 tons', 'driver'],
+  ['send in my report for the 7am haul', 'driver'],
+  ['fill in my 7am haul report: 12 loads', 'driver'],
+  ['save my haul report for the 7am haul', 'driver'],
+  ['save it as a draft: a sale to Ridge Builders, 22 tons of #57, cash', 'quarry-sales'],
+  ['save my Tuesday sale draft', 'quarry-sales'],
+]) {
+  const r = g(m);
+  ok(`"${m}": opens ${fam}`, r.offer && r.families.includes(fam), { offer: r.offer, families: r.families });
+}
+for (const [m, fam, kinds] of [
+  ['delete my Tuesday fuel draft', 'fuel', null],
+  ['delete truck 412\'s fill-up from 12/16', 'fuel-admin', ['fueladmin.delete']],
+  ['delete truck 615 from the vehicle list', 'fuel-admin', ['fuel.vehicle.delete']],
+  ['delete the December statement match', 'fuel-admin', ['fuel.match.delete']],
+  ['delete my Tuesday sale draft', 'quarry-sales', null],
+]) {
+  const r = g(m);
+  ok(`"${m}": opens ${fam} with its delete${kinds ? ` (${kinds.join(', ')} only)` : ''}`, r.offer && r.families.includes(fam) && r.delFamilies.includes(fam)
+    && (!kinds || JSON.stringify(r.delKinds[fam]) === JSON.stringify(kinds)), r);
+}
+ok('"delete my Tuesday sale draft" is never a timesheet\'s delete', !g('delete my Tuesday sale draft').families.includes('timesheet'));
+// A name with a preposition in it keeps the family's words after it ("…Larkspur
+// fuel entry", "…lot quarry sale draft"): that family's delete (F1-P1).
+for (const [m, fams, tool] of [
+  ['delete the Haul to Larkspur fuel entry', ['fuel', 'fuel-admin'], 'propose_fuel_entry_delete'],
+  ['delete the Gravel for the lot quarry sale draft', ['quarry-sales'], 'propose_sale_draft_delete'],
+]) {
+  const r = g(m);
+  const tools = r.offer ? registry.toolsFor(authzOf({ fuel: 'level1', quarry_sales: 'level1' }), { del: r.del, kinds: r.kinds, families: r.families,
+    delFamilies: r.delFamilies, delKinds: r.delKinds, po: r.po }).map(t => t.name) : [];
+  ok(`"${m}": opens ${fams.join(', ')} with its delete`, JSON.stringify(r.delFamilies) === JSON.stringify(fams) && fams.every(f => r.families.includes(f))
+    && tools.includes(tool), { families: r.families, delFamilies: r.delFamilies, tools });
+}
+ok('"approve jordan\'s fuel entry from Tuesday" is never payroll\'s', !g('approve jordan\'s fuel entry from Tuesday').families.includes('payroll'));
+ok('"report 12 loads on my 7am haul" is never a saved report\'s', !g('report 12 loads, 260 tons on my 7am haul').families.includes('report'));
+ok('a haul has no delete from chat', !g('delete my 7am haul report').delFamilies.includes('driver'));
+ok('fuel on a purchase order is the order\'s', !g('add 38 gallons of diesel to PO-0042').families.some(f => /^fuel/.test(f)));
+ok('the G5 deletes are delete kinds, never purchase-order kinds', ['fuel.delete-draft', 'fueladmin.delete', 'fuel.vehicle.delete', 'fuel.match.delete', 'qsales.delete']
+  .every(k => intent.DELETE_KINDS.includes(k)) && G5_KINDS.every(k => !intent.isPOKind(k)));
+
+section('The row kinds (G5): who may, at every level, never looser than the handler');
+const fuelK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/fuel.js'));
+const fadK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/fuel-admin.js'));
+const drvK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/driver.js'));
+const qsK = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/quarry-sales.js'));
+const G5_LEVELS = [
+  // who, roles, extra, [own fuel, Fuel Admin, haul report, own sale drafts]
+  ['fuel level 1', { fuel: 'level1' }, null, [true, false, false, false]],
+  ['fuel no_access', { fuel: 'no_access' }, null, [false, false, false, false]],
+  ['Fuel Admin level 1', { fuel_admin: 'level1' }, null, [false, true, false, false]],
+  ['Fuel Admin admin, no fuel', { fuel_admin: 'admin' }, null, [false, true, false, false]],
+  ['a driver', { driver: 'level1' }, null, [false, false, true, false]],
+  ['the trucking office', { trucking: 'admin' }, null, [false, false, true, false]],
+  ['Quarry Sales level 1', { quarry_sales: 'level1' }, null, [false, false, false, true]],
+  ['the quarry office (no Quarry Sales)', { quarry: 'admin' }, null, [false, false, false, false]],
+  ['Quarry Sales sales', { quarry_sales: 'sales' }, null, [false, false, false, true]],
+  ['none of these, users.role admin', { turf: 'admin' }, { role: 'admin' }, [false, false, false, false]],
+  ['platform admin', null, { isPlatformAdmin: true, role: 'level1' }, [true, true, true, true]],
+];
+for (const [who, roles, extra, want] of G5_LEVELS) {
+  const a = authzOf(roles, extra);
+  const got = [fuelK.ownPolicy(a, 'fuel').ok, fadK.adminPolicy(a, 'fuel_admin').ok, drvK.driverPolicy(a, 'driver').ok, qsK.ownPolicy(a, 'quarry_sales').ok];
+  cmp(`${who}: own fuel ${want[0]}, Fuel Admin ${want[1]}, haul report ${want[2]}, own sale drafts ${want[3]}`, got, want);
+  // The handlers' own grants: canSubmit (fuel), canAdmin (fuel_admin or platform), driver or trucking, quarry_sales.
+  ok('  never looser than the handler', (!got[0] || auth.hasDivisionAccess(a, 'fuel')) && (!got[1] || auth.hasDivisionAccess(a, 'fuel_admin') || a.isPlatformAdmin)
+    && (!got[2] || auth.hasDivisionAccess(a, 'driver') || auth.hasDivisionAccess(a, 'trucking')) && (!got[3] || auth.hasDivisionAccess(a, 'quarry_sales')), got);
+}
+ok('each kind keeps to its own division', !fuelK.ownPolicy(authzOf({ fuel: 'level1', fuel_admin: 'admin' }), 'fuel_admin').ok
+  && !fadK.adminPolicy(authzOf({ fuel_admin: 'admin' }), 'fuel').ok && !drvK.driverPolicy(authzOf({ driver: 'level1' }), 'trucking').ok
+  && !qsK.ownPolicy(authzOf({ quarry_sales: 'level1' }), 'quarry').ok);
+ok('the change logs are each page\'s admins\' only (levelFor behind hasDivisionAccess)', (() => {
+  const may = (roles, extra, d) => actions.execute.mayReadLog(authzOf(roles, extra), d);
+  return may({ fuel_admin: 'admin' }, null, 'fuel_admin') && !may({ fuel_admin: 'level2' }, null, 'fuel_admin') && !may({ turf: 'admin' }, { role: 'admin' }, 'fuel_admin')
+    && may({ fuel: 'admin' }, null, 'fuel') && !may({ fuel: 'level1' }, null, 'fuel') && may({ driver: 'admin' }, null, 'driver') && !may({ driver: 'level1' }, null, 'driver')
+    && may({ quarry_sales: 'admin' }, null, 'quarry_sales') && !may({ quarry: 'admin' }, { role: 'admin' }, 'quarry_sales') && may(null, { isPlatformAdmin: true }, 'fuel');
+})());
+ok('the divisions are named as the pages are', policy.divisionLabel('fuel') === 'Fuel Submissions' && policy.divisionLabel('fuel_admin') === 'Fuel Admin'
+  && policy.divisionLabel('quarry_sales') === 'Quarry Sales' && policy.divisionLabel('driver') === 'the driver page');
+
+section('The row kinds (G5): which tools each login is offered');
+const ofG5 = (roles, extra, fams, dels, delKinds) => registry.toolsFor(authzOf(roles, extra), { families: fams, delFamilies: dels || [], delKinds: delKinds || {}, po: false })
+  .map(t => t.name).filter(n => registry.ROW_TOOLS.some(t => t.name === n));
+const FUEL_T = ['propose_fuel_entry', 'propose_fuel_entry_change', 'propose_fuel_submit'];
+const FAD_T = ['propose_fuel_approval', 'propose_fuel_balance', 'propose_fuel_office_edit', 'propose_fuel_vehicle', 'propose_fuel_match_line'];
+for (const [who, roles, extra, fams, dels, delKinds, want] of [
+  ['fuel level 1, fuel words', { fuel: 'level1' }, null, ['fuel', 'fuel-admin'], [], null, FUEL_T],
+  ['  …with a delete word', { fuel: 'level1' }, null, ['fuel', 'fuel-admin'], ['fuel', 'fuel-admin'], null, FUEL_T.concat('propose_fuel_entry_delete')],
+  ['Fuel Admin, fuel words', { fuel_admin: 'admin' }, null, ['fuel', 'fuel-admin'], [], null, FAD_T],
+  ['Fuel Admin, a vehicle\'s delete', { fuel_admin: 'admin' }, null, ['fuel-admin'], ['fuel-admin'], { 'fuel-admin': ['fuel.vehicle.delete'] },
+    ['propose_fuel_approval', 'propose_fuel_balance', 'propose_fuel_office_edit', 'propose_fuel_vehicle', 'propose_fuel_vehicle_delete', 'propose_fuel_match_line']],
+  ['Fuel Admin, a match\'s delete', { fuel_admin: 'admin' }, null, ['fuel-admin'], ['fuel-admin'], { 'fuel-admin': ['fuel.match.delete'] }, FAD_T.concat('propose_fuel_match_delete')],
+  ['a driver, haul words', { driver: 'level1' }, null, ['driver'], [], null, ['propose_haul_report']],
+  ['a fuel login, haul words', { fuel: 'level1' }, null, ['driver'], [], null, []],
+  ['Quarry Sales, sale words and a delete', { quarry_sales: 'level1' }, null, ['quarry-sales'], ['quarry-sales'], null,
+    ['propose_sale_draft', 'propose_sale_draft_change', 'propose_sale_draft_delete']],
+  ['the quarry office, sale words', { quarry: 'admin' }, null, ['quarry-sales'], ['quarry-sales'], null, []],
+  ['none of these, users.role admin', { turf: 'admin' }, { role: 'admin' }, ['fuel', 'fuel-admin', 'driver', 'quarry-sales'], ['fuel', 'fuel-admin', 'quarry-sales'], null, []],
+]) {
+  const got = ofG5(roles, extra, fams, dels, delKinds);
+  ok(`${who}: ${want.join(', ') || 'no tool'}`, got.join() === want.join(), got);
+}
+ok('a family not typed offers none of its tools', !ofG5({ fuel: 'admin', fuel_admin: 'admin', driver: 'admin', quarry_sales: 'admin' }, null, ['procurement'], [])
+  .some(n => /fuel|haul|sale_draft/.test(n)));
+
+section('The row kinds (G5): what a tool can never carry');
+const G5_TOOLS = registry.ROW_TOOLS.filter(t => G5_KINDS.includes(t.kind));
+ok('every G5 kind has its tool', G5_TOOLS.length === 16, G5_TOOLS.map(t => t.name));
+ok('no fuel or haul tool carries a price, a rate, a total or an amount', G5_TOOLS.filter(t => !/sale_draft/.test(t.name))
+  .every(t => !keysOf(t.schema()).some(k => /(?:^|_)(?:rates?|prices?|totals?|amounts?|dollars?|cost|pay)(?:_|$)/.test(k))), G5_TOOLS.map(t => [t.name, keysOf(t.schema())]));
+ok('a sale draft\'s tool takes the price a ton the form asks for, never the amount (the handler works it out)', G5_TOOLS.filter(t => /sale_draft/.test(t.name))
+  .every(t => !keysOf(t.schema()).some(k => /amount|total|charged/.test(k))) && keysOf(registry.ROW_TOOLS.find(t => t.name === 'propose_sale_draft').schema()).includes('price_per_ton'));
+ok('no G5 tool carries a status, a login, a user id or a balance-by', G5_TOOLS.every(t => !keysOf(t.schema()).some(k => /^(?:status|user_id|userid|login|password|role|balanced_by.*|username)$/.test(k))));
+ok('nothing excluded is a tool: no import, no import undo, no statement save, no sale submit, no bulk', !registry.ROW_TOOLS.some(t => /import|statement_save|match_save|sale_submit|submit_sale|bulk/.test(t.name)));
+ok('checkInput refuses an amount smuggled into a sale draft', /unknown field "amount_charged"/.test(registry.checkInput('propose_sale_draft',
+  { customer: 'Ridge Builders', amount_charged: 400 }) || ''));
+ok('checkInput refuses a status smuggled into a fuel entry\'s change', /unknown field "status"/.test(registry.checkInput('propose_fuel_entry_change',
+  { date: 'today', set: { status: 'approved' } }) || ''));
+
+section('The row kinds (G5): confirm, Undo and the typed text');
+const inv5 = (k, item) => rowKinds.spec(k).inverse(item || { request: {}, after: {} });
+cmp('the inverses: a create backs out by a delete, a delete by a re-create, an edit by its own kind; none for a submit or an office delete or a match delete',
+  ['fuel.create-draft', 'fuel.edit-draft', 'fuel.submit', 'fuel.delete-draft', 'fueladmin.approve-unapprove', 'fueladmin.balance', 'fueladmin.edit', 'fueladmin.delete',
+    'fuel.match.tick', 'fuel.match.delete', 'qsales.draft.create', 'qsales.draft.edit', 'qsales.delete'].map(k => inv5(k)),
+  ['fuel.delete-draft', 'fuel.edit-draft', null, 'fuel.create-draft', 'fueladmin.approve-unapprove', 'fueladmin.balance', 'fueladmin.edit', null,
+    'fuel.match.tick', null, 'qsales.delete', 'qsales.draft.edit', 'qsales.draft.create']);
+ok('  an adopted create (found after an interrupted attempt) has no Undo, and says why', inv5('fuel.create-draft', { request: {}, after: { adopted: true } }) === null
+  && /interrupted/.test(rowKinds.spec('fuel.create-draft').noUndoNote({ request: {}, after: { adopted: true } }))
+  && inv5('qsales.draft.create', { request: {}, after: { adopted: true } }) === null);
+ok('  a first haul report has no Undo; an update has one', inv5('driver.report', { request: {}, before: { report: null }, after: {} }) === null
+  && inv5('driver.report', { request: {}, before: { report: { tons: 12 } }, after: {} }) === 'driver.report');
+ok('every G5 inverse is kept in its kind\'s own division, under the same rule (Undo is offered on the card\'s division)', G5_KINDS.every(k => {
+  const i = inv5(k, { request: {}, before: { report: { tons: 1 } }, after: {} });
+  const home = n => registry.ROW_TOOLS.find(t => t.kind === n).home;
+  return !i || (home(i) === home(k) && rowKinds.spec(i).policy === rowKinds.spec(k).policy);
+}));
+ok('a fuel entry\'s typed text is its day and truck, else its day', fuelK._test.deleteTyped({ work_date: '2026-12-16', truck_number: 412 }) === '12/16 truck 412'
+  && fuelK._test.deleteTyped({ work_date: '2026-12-16', truck_number: null }) === '12/16 fuel entry');
+ok('a sale draft\'s typed text is its day and customer, else its day', qsK._test.deleteTyped({ work_date: '2026-12-18', customer_name: 'Ridge Builders' }) === '12/18 Ridge Builders'
+  && qsK._test.deleteTyped({ work_date: '2026-12-18', customer_name: '' }) === '12/18 sale draft');
+ok('a saved match\'s typed text is its account and month', fadK._test.matchLabel({ account: 'Ridgeline', period_start: '2026-11-01', period_end: '2026-11-30', period_month: '2026-11' })
+  === 'Ridgeline November 2026');
+ok('the form\'s employee pick: the login\'s own name, or the one name ending in it', qsK._test.preselect({ employees: [{ id: 'a', name: 'Robin qs.a' }, { id: 'b', name: 'Kai Ortiz' }] }, 'qs.a').id === 'a'
+  && qsK._test.preselect({ employees: [{ id: 'a', name: 'A x' }, { id: 'b', name: 'B x' }] }, 'x') === null);
+ok('the handlers export what the kinds read', ['normalizeBody', 'missingFields', 'dbToEntry'].every(f => typeof require(path.join(ROOT, 'api/fuel-submissions.js'))._test[f] === 'function')
+  && ['normalizeBody', 'missingFields', 'amountFrom'].every(f => typeof require(path.join(ROOT, 'api/quarry-sales-submissions.js'))._test[f] === 'function')
+  && typeof require(path.join(ROOT, 'api/lib/quarry-sales-injected.js')).salesRowIdPrefix === 'function'
+  && ['normalizeVehicle', 'dbToVehicle'].every(f => typeof require(path.join(ROOT, 'api/fuel-vehicles.js'))._test[f] === 'function'));
+ok('every G5 handler is one invoke.js may run', ['fuel-submissions', 'fuel-vehicles', 'fuel-statement-matches', 'fuel-employees', 'driver/schedule', 'quarry-sales-submissions',
+  'quarry-sales-lists'].every(h => typeof require(path.join(ROOT, 'api/lib/mathis-actions/invoke.js')).HANDLERS[h] === 'function'));
+
+section('The row kinds (G5): what their cards may carry');
+const fuelCard = { v: 1, id: '2'.repeat(32), kind: 'fuel.create-draft', division: 'fuel', status: 'proposed', title: 'New fuel entry', record: '12/18 truck 412',
+  blocks: [{ heading: 'Fuel entry', rows: [{ key: 'date', label: 'Date', after: 'Fri 12/18/2026' }, { key: 'truck', label: 'Truck Number', after: '412' },
+    { key: 'gallons', label: 'Gallons', after: '38' }, { key: 'price', label: 'Price', after: '$4.10' }, { key: 'total', label: 'Total', after: '$155.80' }] }],
+  sections: [{ key: 'afterwards', heading: 'Afterwards', items: ['Saved as a draft'] }, { key: 'cost', heading: 'Cost', items: ['$155.80'] }], warnings: [], notes: [] };
+const fuelSees = preview.filterCard(fuelCard, authzOf({ fuel: 'level1' }));
+ok('an own fuel entry\'s card: the entry, and nothing else', /412/.test(JSON.stringify(fuelSees)) && !/\$|"Price"|"Total"|"Cost"/.test(JSON.stringify(fuelSees)), fuelSees);
+ok('  hidden from a login without Fuel Submissions', preview.cardHidden(fuelCard, authzOf({ turf: 'admin' }, { role: 'admin' })) && preview.cardHidden(fuelCard, authzOf({ driver: 'level1' })));
+const fadCard = Object.assign({}, fuelCard, { kind: 'fueladmin.edit', division: 'fuel_admin' });
+ok('a Fuel Admin card is hidden from a fuel-only login, shown to Fuel Admin', preview.cardHidden(fadCard, authzOf({ fuel: 'level1' }))
+  && !preview.cardHidden(fadCard, authzOf({ fuel_admin: 'level1' })));
+const haulCard = { v: 1, id: '3'.repeat(32), kind: 'driver.report', division: 'driver', status: 'proposed', title: 'Report a haul', record: '12/18 7:00 AM Oak Street',
+  blocks: [{ heading: 'Haul', rows: [{ key: 'job', label: 'Job', after: 'Oak Street' }, { key: 'loads', label: 'Loads', after: '12' }, { key: 'rate', label: 'Rate', after: '$95.00' },
+    { key: 'total', label: 'Total', after: '$1,235.00' }] }], sections: [], warnings: [], notes: [] };
+const haulSees = preview.filterCard(haulCard, authzOf({ driver: 'level1' }));
+ok('a haul report card: the haul and the figures, never a rate or a total', /Oak Street/.test(JSON.stringify(haulSees)) && /12/.test(JSON.stringify(haulSees))
+  && !/\$|"Rate"|"Total"/.test(JSON.stringify(haulSees)), haulSees);
+const saleCard = { v: 1, id: '4'.repeat(32), kind: 'qsales.draft.create', division: 'quarry_sales', status: 'proposed', title: 'New sale draft', record: '12/18 Ridge Builders',
+  blocks: [{ heading: 'Sale', rows: [{ key: 'customer', label: 'Customer', after: 'Ridge Builders' }, { key: 'price', label: 'Price / Ton', after: '$14.50' },
+    { key: 'amount', label: 'Amount charged', after: '$319.00' }, { key: 'margin', label: 'Margin', after: '$80.00' }] }], sections: [], warnings: [], notes: [] };
+const saleSees = preview.filterCard(saleCard, authzOf({ quarry_sales: 'level1' }));
+ok('a sale draft\'s card: the price a ton and the amount the form shows its maker, nothing more', /14\.50/.test(JSON.stringify(saleSees)) && /319\.00/.test(JSON.stringify(saleSees))
+  && !/Margin|80\.00/.test(JSON.stringify(saleSees)), saleSees);
+ok('  hidden from the quarry office with no Quarry Sales', preview.cardHidden(saleCard, authzOf({ quarry: 'admin' })));
+ok('the records messages keep the G5 kinds', ['fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales'].every(k => preview.touchedOut({ kind: k, divisions: ['fuel'], ids: ['1'] }).kind === k));
+ok('a card in the change log: its owner, or the office that reviews it, never another field login', (() => {
+  const fr = { kind: 'fuel.submit', user_id: 7 };
+  const dr = { kind: 'driver.report', user_id: 7 };
+  return rowKinds.readerSees(fr, authzOf({ fuel: 'level1' })) && !rowKinds.readerSees(fr, authzOf({ fuel: 'admin' }, { userId: 9 }))
+    && rowKinds.readerSees(fr, authzOf({ fuel_admin: 'level1' }, { userId: 9 })) && rowKinds.readerSees(dr, authzOf({ trucking: 'level2' }, { userId: 9 }))
+    && !rowKinds.readerSees(dr, authzOf({ driver: 'admin' }, { userId: 9 }));
+})());
+// A draft is its owner's alone on the pages: Fuel Admin lists only submitted
+// and approved entries, and Quarry's Sales Tracking only submitted sales. Its
+// cards are the owner's (and a platform admin's) to read in the change log.
+for (const kind of ['fuel.create-draft', 'fuel.edit-draft', 'fuel.delete-draft', 'qsales.draft.create', 'qsales.draft.edit', 'qsales.delete']) {
+  const row = { kind, user_id: 7 };
+  ok(`a ${kind} card in the change log: its owner and a platform admin, never the office that cannot see drafts`,
+    rowKinds.readerSees(row, authzOf({ fuel: 'level1', quarry_sales: 'level1' })) && rowKinds.readerSees(row, authzOf({}, { userId: 9, isPlatformAdmin: true }))
+    && !rowKinds.readerSees(row, authzOf({ fuel_admin: 'admin', fuel: 'admin' }, { userId: 9 }))
+    && !rowKinds.readerSees(row, authzOf({ quarry: 'admin', quarry_sales: 'admin' }, { userId: 9 })));
+}
+
+section('The row kinds (G5): the pages that read them again');
+for (const [f, kinds] of [
+  ['fuel.html', ['fuel']],
+  ['fuel-admin.html', ['fuel', 'fuel-vehicle', 'fuel-match']],
+  ['driver.html', ['driver']],
+  ['quarry-sales.html', ['qsales']],
+]) ok(`${f} listens for ${kinds.join(', ')}`, listens(f, kinds));
+ok('fuel.html reads its list again through loadEntries (not while the form saves); quarry-sales.html the same',
+  /function _fuelRecordsGo\(\)[\s\S]{0,900}?formWriting[\s\S]{0,200}?loadEntries\(\)/.test(src('fuel.html'))
+  && /function _qsRecordsGo\(\)[\s\S]{0,900}?formWriting[\s\S]{0,200}?loadEntries\(\)/.test(src('quarry-sales.html')));
+ok('fuel-admin.html reads its grid through applyFilters (not under the edit window, a write or ticked rows), its vehicles and its matches',
+  /function _faRecordsGo\(\)[\s\S]{0,1500}?writing \|\| selected\.size \|\| el\('editBackdrop'\)\.classList\.contains\('open'\)[\s\S]{0,500}?applyFilters\(\)[\s\S]{0,200}?loadVehicles\(\)[\s\S]{0,400}?loadSavedMatches\(\)/
+    .test(src('fuel-admin.html')));
+ok('driver.html reads the day again through load (not over figures not sent yet)', /function _drvRecordsGo\(\)[\s\S]{0,900}?_drvUnsent[\s\S]{0,200}?load\(\)/.test(src('driver.html')));
+ok('fuel.html and fuel-admin.html send expectUpdatedAt and say when the entry changed', ['fuel.html', 'fuel-admin.html'].every(f => /expectUpdatedAt/.test(src(f))
+  && /j\.error === 'changed'/.test(src(f)) && /changed from Mathis since you opened it/.test(src(f))));
+// The other G5 forms write only over what they read (an older open copy
+// sends nothing and writes as before).
+ok('quarry-sales.html sends the draft\'s updated_at with its save and says when it changed', /editingAt\s*=\s*e\.updated_at/.test(src('quarry-sales.html'))
+  && /expectUpdatedAt: editingAt/.test(src('quarry-sales.html')) && /res\.status === 409 && j && j\.error === 'changed'/.test(src('quarry-sales.html'))
+  && /editingId && !err\.changed/.test(src('quarry-sales.html')));
+ok('fuel-admin.html\'s vehicle Save sends the truck\'s updated_at and says when it changed', /editingVehicleAt = v\.updated_at/.test(src('fuel-admin.html'))
+  && /if \(editingVehicleId && editingVehicleAt\) body\.expectUpdatedAt = editingVehicleAt/.test(src('fuel-admin.html'))
+  && /This truck was changed somewhere else/.test(src('fuel-admin.html')) && /expectUpdatedAt: v\.updated_at/.test(src('fuel-admin.html'))
+  && /expectUpdatedAt: existing\.updated_at/.test(src('fuel-admin.html')));
+ok('driver.html sends the report\'s updated_at (null for none yet) and says when it changed', /send\.expectUpdatedAt = haul\.report \? haul\.report\.updated_at \|\| null : null/.test(src('driver.html'))
+  && /r\.status === 409 && j && j\.error === 'changed'/.test(src('driver.html')) && /Nothing was sent/.test(src('driver.html')));
+ok('the fuel office\'s delete tool is for a submitted or approved entry, never a draft (its owner\'s)', (d => /submitted or approved/.test(d) && /draft is its owner's/.test(d) && !/delete a draft/i.test(d))(
+  registry.ROW_TOOLS.find(t => t.name === 'propose_fuel_office_delete').description));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

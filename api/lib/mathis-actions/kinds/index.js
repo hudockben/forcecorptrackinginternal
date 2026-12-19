@@ -10,8 +10,10 @@
  * report branding (reports), the Safety Center's documents (safety) and the
  * Scheduler board's rows (scheduler). G4 one's own timesheet entries
  * (timesheet) and payroll's paths on everyone's: an entry's edit, the lunch
- * break, the rate refresh, and the coding (payroll). Each later group adds
- * its own.
+ * break, the rate refresh, and the coding (payroll). G5 one's own fuel
+ * entries (fuel), the fuel office's paths on everyone's with the vehicle list
+ * and the statement matches (fuel-admin), a driver's haul report (driver) and
+ * one's own Quarry Sales drafts (quarry-sales). Each later group adds its own.
  *
  * Each module gives:
  *   TOOLS     the propose tools: { name, kind, family, verb, danger, ledger,
@@ -45,7 +47,8 @@
 const MODULES = [require('./procurement'), require('./supplier-contacts'),
   require('./documents'), require('./deadlines'), require('./equipment'),
   require('./people'), require('./reports'), require('./safety'), require('./scheduler'),
-  require('./timesheet'), require('./payroll')];
+  require('./timesheet'), require('./payroll'),
+  require('./fuel'), require('./fuel-admin'), require('./driver'), require('./quarry-sales')];
 
 const KINDS = {};
 const TOOLS = [];

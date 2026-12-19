@@ -9,7 +9,10 @@
  *     Body: { id?, truck_number, vin, model_year, make, ifta, ifta_sticker,
  *             active, notes }
  *     Without an id this creates. A create whose truck_number already exists
- *     UPDATES that row rather than failing — see below.
+ *     UPDATES that row rather than failing — see below. With an id, an
+ *     optional expectUpdatedAt (the row's updated_at as the caller read it):
+ *     changed since, it answers 409 { error: 'changed', vehicle } and writes
+ *     nothing.
  *
  *   DELETE /api/fuel-vehicles?id=N         — remove one vehicle
  *
@@ -178,13 +181,32 @@ module.exports = async (req, res) => {
       const id = safeInt((req.body && req.body.id) || q.id);
 
       if (id) {
+        // An optional compare-and-set: the row's updated_at as the caller
+        // read it. The Vehicles tab's Save sends it, and so does a Mathis
+        // card, so a form opened before a change elsewhere never saves over
+        // it. Without it (an older open copy of the page) this writes exactly
+        // as it always has. Compared to the millisecond.
+        const rawExpect = req.body && req.body.expectUpdatedAt;
+        let expectAt = null;
+        if (rawExpect != null && rawExpect !== '') {
+          const t = Date.parse(String(rawExpect));
+          if (!Number.isFinite(t)) return res.status(400).json({ error: 'expectUpdatedAt must be a timestamp' });
+          expectAt = new Date(t).toISOString();
+        }
+        const changedSince = row => res.status(409).json({
+          error: 'changed',
+          message: `Truck ${row.truck_number} changed on the vehicle list since it was read. Nothing was saved.`,
+          vehicle: dbToVehicle(row),
+        });
+
         // Editing a known row. The truck number may be changing, so the
         // unique index is still what stops it colliding with another row —
         // caught below rather than raced against a pre-check.
         const [existing] = await sql`
-          SELECT id FROM fuel_vehicles WHERE id = ${id} AND company_code = ${companyCode}
+          SELECT * FROM fuel_vehicles WHERE id = ${id} AND company_code = ${companyCode}
         `;
         if (!existing) return res.status(404).json({ error: 'Vehicle not found' });
+        if (expectAt && new Date(existing.updated_at).getTime() !== Date.parse(expectAt)) return changedSince(existing);
 
         const [clash] = await sql`
           SELECT id FROM fuel_vehicles
@@ -210,8 +232,19 @@ module.exports = async (req, res) => {
             notes        = ${data.notes},
             updated_at   = NOW()
           WHERE id = ${id} AND company_code = ${companyCode}
+            AND (${expectAt}::timestamptz IS NULL
+                 OR date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', ${expectAt}::timestamptz))
           RETURNING *
         `;
+        // A write landing between the read above and the UPDATE is not
+        // overwritten when the caller sent expectAt: no row comes back.
+        if (!updated) {
+          const [now] = await sql`
+            SELECT * FROM fuel_vehicles WHERE id = ${id} AND company_code = ${companyCode}
+          `;
+          if (!now) return res.status(404).json({ error: 'Vehicle not found' });
+          return changedSince(now);
+        }
         return res.json({ ok: true, vehicle: dbToVehicle(updated) });
       }
 

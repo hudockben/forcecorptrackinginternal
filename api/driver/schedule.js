@@ -2,7 +2,10 @@
 /**
  * GET  /api/driver/schedule?from=YYYY-MM-DD&to=YYYY-MM-DD
  * POST /api/driver/schedule   { assignment_id, tons, loads, actual_start,
- *                               actual_end, tickets, notes }
+ *                               actual_end, tickets, notes, expectUpdatedAt? }
+ *   expectUpdatedAt (optional): the report's updated_at as the caller read
+ *   it, or null for "no report of mine yet". Sent, and the report changed
+ *   since, nothing is written: 409 { error: 'changed', report }.
  *
  * The driver's side of the Trucking Scheduler: the work assigned to whoever is
  * signed in, and what they report back against it.
@@ -236,6 +239,21 @@ module.exports = async (req, res) => {
       const id   = String(body.assignment_id || '').trim();
       if (!id) return res.status(400).json({ error: 'assignment_id is required' });
 
+      // An optional compare: the report as the caller read it, by its
+      // updated_at, or null for "no report of mine yet" (the GET shows a
+      // report only under this driver's name). The driver page sends it, and
+      // so does a Mathis card, so a report opened before a change made
+      // somewhere else never goes over it. Without it (an older open copy of
+      // the page) this writes exactly as it always has. Compared to the
+      // millisecond: a timestamp read into JS keeps no microseconds.
+      const compare = Object.prototype.hasOwnProperty.call(body, 'expectUpdatedAt');
+      let expectAt = null;
+      if (compare && body.expectUpdatedAt != null && body.expectUpdatedAt !== '') {
+        const t = Date.parse(String(body.expectUpdatedAt));
+        if (!Number.isFinite(t)) return res.status(400).json({ error: 'expectUpdatedAt must be a timestamp' });
+        expectAt = new Date(t).toISOString();
+      }
+
       // The assignment has to exist on one of the boards and be this driver's.
       // Checked against the boards rather than trusting the id in the request,
       // so one driver cannot file tons against another's work.
@@ -254,7 +272,12 @@ module.exports = async (req, res) => {
         notes:   text(body.notes),
       };
 
-      await sql`
+      // The compare is in the upsert's own WHERE, so a write landing between
+      // the caller's read and this one is never gone over: with no compare,
+      // always; expecting no report of mine, only over a row that is not
+      // mine (a haul moved from another driver); expecting one, only over
+      // mine as it was read.
+      const wrote = await sql`
         INSERT INTO trucking_driver_reports
           (assignment_id, company_code, work_date, driver_name, user_id, username,
            tons, loads, actual_start, actual_end, tickets, notes, submitted_at, updated_at)
@@ -273,9 +296,28 @@ module.exports = async (req, res) => {
            tickets      = EXCLUDED.tickets,
            notes        = EXCLUDED.notes,
            submitted_at = NOW(),
-           updated_at   = NOW()`;
+           updated_at   = NOW()
+        WHERE NOT ${compare}::boolean
+           OR (${expectAt}::timestamptz IS NULL AND trucking_driver_reports.driver_name IS DISTINCT FROM ${driver})
+           OR (trucking_driver_reports.driver_name = ${driver}
+               AND date_trunc('milliseconds', trucking_driver_reports.updated_at) = date_trunc('milliseconds', ${expectAt}::timestamptz))
+        RETURNING updated_at`;
 
-      return res.json({ ok: true, assignment_id: id, work_date: workDate, board: found.board, driver });
+      if (compare && !(Array.isArray(wrote) && wrote.length)) {
+        // Changed since the caller read it: nothing was written. The report
+        // as it stands now comes back, as the GET would show it (only one
+        // under this driver's name).
+        const [now] = await sql`
+          SELECT tons, loads, actual_start, actual_end, tickets, notes, submitted_at, updated_at, driver_name
+            FROM trucking_driver_reports
+           WHERE company_code = ${companyCode} AND assignment_id = ${id}`;
+        const mine = now && now.driver_name === driver ? now : null;
+        if (mine) delete mine.driver_name;
+        return res.status(409).json({ error: 'changed', message: 'This haul report changed since it was read. Nothing was sent.', report: mine });
+      }
+
+      const at = Array.isArray(wrote) && wrote[0] ? wrote[0].updated_at || null : null;
+      return res.json({ ok: true, assignment_id: id, work_date: workDate, board: found.board, driver, updated_at: at });
     }
 
     return res.status(405).json({ error: 'Method not allowed' });

@@ -268,28 +268,47 @@
       }
     }
 
+    // The haul as this page last read it, by id.
+    function haulOf(id) {
+      const day = state.data && state.data.days && state.data.days[0];
+      return ((day && day.assignments) || []).find(a => String(a.id) === String(id)) || null;
+    }
+
     async function submitReport(id) {
       const v = k => (document.getElementById(`f-${k}-${id}`) || {}).value || '';
       const btn = document.getElementById(`btn-${id}`);
       const note = document.getElementById(`note-${id}`);
+      const haul = haulOf(id);
       btn.disabled = true;
       note.className = 'fld-note';
       note.textContent = 'Sending…';
       try {
+        const send = {
+          assignment_id: id,
+          tons:          v('tons'),
+          loads:         v('loads'),
+          actual_start:  v('start'),
+          actual_end:    v('end'),
+          tickets:       v('tickets'),
+          notes:         v('notes'),
+        };
+        // The report as this page read it (null: none sent yet). Changed since
+        // (from Mathis or another device), the server answers 409 'changed'
+        // and sends nothing.
+        if (haul) send.expectUpdatedAt = haul.report ? haul.report.updated_at || null : null;
         const r = await fetch(`${API}/driver/schedule`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-          body: JSON.stringify({
-            assignment_id: id,
-            tons:          v('tons'),
-            loads:         v('loads'),
-            actual_start:  v('start'),
-            actual_end:    v('end'),
-            tickets:       v('tickets'),
-            notes:         v('notes'),
-          }),
+          body: JSON.stringify(send),
         });
         const j = await r.json().catch(() => ({}));
+        if (r.status === 409 && j && j.error === 'changed') {
+          // Kept as it is now, so the boxes still hold what was typed and a
+          // second press sends it over that change knowingly.
+          if (haul) haul.report = j.report || null;
+          throw new Error('This report was changed somewhere else (from Mathis or another device) since you opened it. Nothing was sent. '
+            + 'Press the button again to send what is in the boxes, or close the report and open it again to see it as it is now.');
+        }
         if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
         note.className = 'fld-note ok';
         note.textContent = 'Saved.';
@@ -434,6 +453,58 @@
         : `<div class="empty"><strong>Nothing scheduled.</strong>
              You have no work on this day. Check with the office if that looks wrong.</div>`);
     }
+
+    /* ═══════ Changed from Mathis ═══════ */
+    // A haul report sent from a Mathis card, in this tab or another of this
+    // browser (mathis.js posts { kind: 'driver', division: 'driver', ids } on
+    // the 'fct-records' channel): the day is read again through load, when
+    // this tab is showing, no box has the focus, no report is sending and no
+    // open report holds figures not sent yet (load draws every card afresh).
+    // An open report with unsent figures that the card changed says so.
+    window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['driver']);
+    let _drvRecordsOwed = false;
+    function _drvUnsent(id) {
+      return ['tons', 'loads', 'start', 'end', 'tickets', 'notes'].some(k => {
+        const f = document.getElementById(`f-${k}-${id}`);
+        return f && f.value !== f.defaultValue;
+      });
+    }
+    function _drvRecordsGo() {
+      if (!_drvRecordsOwed) return;
+      if (document.visibilityState === 'hidden') {
+        document.addEventListener('visibilitychange', _drvRecordsGo, { once: true });
+        return;
+      }
+      const a = document.activeElement;
+      if (a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) {
+        document.addEventListener('focusout', () => setTimeout(_drvRecordsGo, 0), { once: true });
+        return;
+      }
+      if (document.querySelector('.haul-body button:disabled') || [...state.open].some(_drvUnsent)) {
+        setTimeout(_drvRecordsGo, 1500);
+        return;
+      }
+      _drvRecordsOwed = false;
+      load();
+    }
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        new BroadcastChannel('fct-records').addEventListener('message', ev => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object' || d.kind !== 'driver' || d.division !== 'driver') return;
+          for (const id of Array.isArray(d.ids) ? d.ids : []) {
+            const note = state.open.has(String(id)) && _drvUnsent(String(id)) ? document.getElementById(`note-${id}`) : null;
+            if (note) {
+              note.className = 'fld-note err';
+              note.textContent = 'This report was changed from Mathis since you opened it. Close it and open it again before you send.';
+            }
+          }
+          const waiting = _drvRecordsOwed;
+          _drvRecordsOwed = true;
+          if (!waiting) _drvRecordsGo();
+        });
+      }
+    } catch (_) { /* no channel in this browser: the day is read again on the next load */ }
 
     /* ═══════ Nav ═══════ */
     function goToDivisions() { localStorage.removeItem('fct_division'); window.location.replace('divisions.html'); }

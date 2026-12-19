@@ -251,6 +251,11 @@ function divisionLabel(d) {
   // One's own timesheet entries, and payroll's paths on everyone's (G4).
   if (d === 'timesheet') return 'the Timesheet';
   if (d === 'payroll') return 'Payroll';
+  // Fuel, the fuel office, a driver's own page and Quarry Sales (G5).
+  if (d === 'fuel') return 'Fuel Submissions';
+  if (d === 'fuel_admin') return 'Fuel Admin';
+  if (d === 'driver') return 'the driver page';
+  if (d === 'quarry_sales') return 'Quarry Sales';
   return DIVISION_LABEL[d] || String(d || '');
 }
 

@@ -518,6 +518,10 @@
     let employees    = [];
     let entriesCache = [];
     let editingId    = null;    // id of the draft row this form is sitting on
+    // That row's updated_at as this form last read or wrote it. Each PUT
+    // sends it as expectUpdatedAt, so a draft changed somewhere else since it
+    // was opened (a Mathis card, another tab) is refused, not saved over.
+    let editingAt    = null;
     // The last gallons figure the driver typed by hand. Kept so that filling
     // in the meters — which takes the box over — and then clearing them again
     // gives them their number back instead of a blank.
@@ -855,6 +859,7 @@
       if (blockedByWrite('open that draft')) return;
       resetForm();
       editingId = e.id;
+      editingAt = e.updated_at || null;
 
       for (const f of FIELDS) {
         const node = el(f.id);
@@ -892,6 +897,7 @@
 
     function resetForm() {
       editingId = null;
+      editingAt = null;
       document.getElementById('formTitle').textContent = 'New Fuel Entry';
       document.getElementById('formBadge').style.display = 'none';
       document.getElementById('row-delete').style.display = 'none';
@@ -946,14 +952,24 @@
       const url = editingId
         ? '/api/fuel-submissions?id=' + encodeURIComponent(editingId)
         : '/api/fuel-submissions';
+      // The row as this form read it: changed since (from Mathis, another
+      // tab), the server answers 409 'changed' and writes nothing.
+      const body = editingId && editingAt ? Object.assign({}, data, { expectUpdatedAt: editingAt }) : data;
       const res = await fetch(url, {
         method: editingId ? 'PUT' : 'POST',
         headers: authHeaders(true),
-        body: JSON.stringify(data),
+        body: JSON.stringify(body),
       });
       const j = await res.json();
+      if (res.status === 409 && j && j.error === 'changed') {
+        const e = new Error('This draft was changed somewhere else (from Mathis or another tab) since you opened it. '
+          + 'Nothing more was saved. Open it again from the list to see it as it is now.');
+        e.changed = true;
+        throw e;
+      }
       if (!res.ok || !j.ok) throw new Error(j.error || 'Save failed');
       editingId = j.entry.id;
+      editingAt = j.entry.updated_at || null;
       return j.entry;
     }
 
@@ -1023,7 +1039,7 @@
         // Say where the work went. "Submit failed" over a form that still
         // looks unsaved is what makes people press the button again.
         msg.className = 'msg error';
-        msg.textContent = editingId
+        msg.textContent = editingId && !err.changed
           ? `${err.message} — saved as a draft below; press Submit to try again.`
           : err.message;
         if (editingId) markAsDraft();
@@ -1053,6 +1069,49 @@
       } finally {
         endWrite();
       }
+    }
+
+    // A fuel entry changed from a Mathis card, in this tab or another of this
+    // browser (mathis.js posts { kind: 'fuel', division: 'fuel' or
+    // 'fuel_admin', ids } on the 'fct-records' channel): the list is read
+    // again through loadEntries, when this tab is showing, no box has the
+    // focus and the form is not saving. The form itself is never touched;
+    // when it holds a draft the card changed, it says so (_fuelOpenChanged),
+    // and its save is refused (expectUpdatedAt) until the draft is opened again.
+    window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['fuel']);
+    let _fuelRecordsOwed = false;
+    function _fuelRecordsGo() {
+      if (!_fuelRecordsOwed) return;
+      if (document.visibilityState === 'hidden') {
+        document.addEventListener('visibilitychange', _fuelRecordsGo, { once: true });
+        return;
+      }
+      const a = document.activeElement;
+      if (a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) {
+        document.addEventListener('focusout', () => setTimeout(_fuelRecordsGo, 0), { once: true });
+        return;
+      }
+      if (formWriting) { setTimeout(_fuelRecordsGo, 1500); return; }
+      _fuelRecordsOwed = false;
+      loadEntries();
+    }
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        new BroadcastChannel('fct-records').addEventListener('message', ev => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object' || d.kind !== 'fuel' || (d.division !== 'fuel' && d.division !== 'fuel_admin')) return;
+          _fuelOpenChanged(d.ids);
+          const waiting = _fuelRecordsOwed;
+          _fuelRecordsOwed = true;
+          if (!waiting) _fuelRecordsGo();
+        });
+      }
+    } catch (_) { /* no channel in this browser: the list is read again on the next load */ }
+    function _fuelOpenChanged(ids) {
+      if (!editingId || !Array.isArray(ids) || !ids.some(id => String(id) === String(editingId))) return;
+      const msg = document.getElementById('formMsg');
+      msg.className = 'msg error';
+      msg.textContent = 'This draft was changed from Mathis since you opened it. Open it again from the list before you save.';
     }
 
     function authHeaders(json) {

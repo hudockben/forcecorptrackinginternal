@@ -1158,7 +1158,8 @@ function mayReadLog(authz, division) {
 // for the company-wide row kinds, the Safety Center's and the Scheduler's
 // own (PR 3, G3), and the Timesheet's and Payroll's (G4), read by their
 // admins as any division's.
-const LOG_DIVISIONS = policy.PO_STORABLE.concat(['company', 'safety', 'scheduler', 'timesheet', 'payroll']);
+const LOG_DIVISIONS = policy.PO_STORABLE.concat(['company', 'safety', 'scheduler', 'timesheet', 'payroll',
+  'fuel', 'fuel_admin', 'driver', 'quarry_sales']);
 
 async function divisionLog({ sql, authz }, { division }) {
   const d = String(division || '').trim().toLowerCase();

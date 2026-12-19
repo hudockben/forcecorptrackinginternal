@@ -65,6 +65,18 @@ const HANDLERS = {
   'timesheet-entries':       () => require('../../timesheet-entries'),
   'timesheet-jobs':          () => require('../../timesheet-jobs'),
   'timesheet-supervisors':   () => require('../../timesheet-supervisors'),
+  // Fuel, Fuel Admin, the driver's haul report and Quarry Sales drafts (PR 3,
+  // G5): the fuel entries handler (create, PUT, submit, approve, unapprove,
+  // balance, delete), Fuel Admin's vehicles and saved statement matches, the
+  // driver schedule's report POST, the quarry sales drafts, and the forms'
+  // own reads of their pick lists.
+  'fuel-submissions':         () => require('../../fuel-submissions'),
+  'fuel-vehicles':            () => require('../../fuel-vehicles'),
+  'fuel-statement-matches':   () => require('../../fuel-statement-matches'),
+  'fuel-employees':           () => require('../../fuel-employees'),
+  'driver/schedule':          () => require('../../driver/schedule'),
+  'quarry-sales-submissions': () => require('../../quarry-sales-submissions'),
+  'quarry-sales-lists':       () => require('../../quarry-sales-lists'),
 };
 
 function fakeRes() {

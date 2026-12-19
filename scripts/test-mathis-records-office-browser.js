@@ -381,6 +381,11 @@ async function timesheetPages(browser) {
 // somewhere else instead of writing it back over the change; and when a card
 // changes the entry open in the form or the Edit window, the page says so.
 const READ_AT = '2026-12-15T14:00:00.123Z';
+// What a 409 'changed' answers as the record now (the driver page keeps it).
+const CHANGED_AT = '2026-12-16T09:30:00.456Z';
+// The saves the harness answers from routes (or with 409 'changed'): each
+// page's own write of a record it read.
+const WRITES = { PUT: ['/api/timesheet-entries', '/api/fuel-submissions', '/api/quarry-sales-submissions'], POST: ['/api/fuel-vehicles', '/api/driver/schedule'] };
 async function openWith(browser, file, user, routes) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
@@ -398,13 +403,16 @@ async function openWith(browser, file, user, routes) {
     const req = route.request();
     const u = new URL(req.url());
     const q = Object.fromEntries(u.searchParams);
-    if (req.method() === 'PUT' && u.pathname === '/api/timesheet-entries') {
+    if ((WRITES[req.method()] || []).includes(u.pathname)) {
       const body = JSON.parse(req.postData() || '{}');
       puts.push({ id: q.id, body });
-      const saved = routes(u.pathname, q, 'PUT', body);
+      const saved = routes(u.pathname, q, req.method(), body);
+      // A route's own refusal: { __status, body }.
+      if (saved && saved.__status) return route.fulfill({ status: saved.__status, contentType: 'application/json', body: JSON.stringify(saved.body) });
       if (saved !== undefined) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(saved) });
       return route.fulfill({ status: 409, contentType: 'application/json',
-        body: JSON.stringify({ error: 'changed', message: 'This entry changed since it was read. Nothing was saved.', entry: Object.assign({ id: q.id }, body) }) });
+        body: JSON.stringify({ error: 'changed', message: 'This entry changed since it was read. Nothing was saved.', entry: Object.assign({ id: q.id }, body),
+          vehicle: Object.assign({}, body), report: Object.assign({}, body, { updated_at: CHANGED_AT }) }) });
     }
     const own = routes(u.pathname, q, req.method());
     const out = own !== undefined ? own : answer(u.pathname, q, req.method(), user);
@@ -702,6 +710,304 @@ async function codingSheetReopened(browser) {
   await ctx.close();
 }
 
+// ── G5: fuel, Fuel Admin, the driver page, Quarry Sales ─────────────────────
+
+async function g5Pages(browser) {
+  for (const [file, roles, loader, msgs, others, busy] of [
+    ['fuel.html', { fuel: 'level1' }, 'loadEntries', [{ kind: 'fuel', division: 'fuel' }, { kind: 'fuel', division: 'fuel_admin' }],
+      [{ kind: 'fuel', division: 'paving' }, { kind: 'fuel-vehicle', division: 'fuel_admin' }, { kind: 'timesheet', division: 'timesheet' }], 'formWriting'],
+    ['quarry-sales.html', { quarry_sales: 'level1' }, 'loadEntries', [{ kind: 'qsales', division: 'quarry_sales' }],
+      [{ kind: 'qsales', division: 'quarry' }, { kind: 'fuel', division: 'fuel' }], 'formWriting'],
+    ['driver.html', { driver: 'level1' }, 'load', [{ kind: 'driver', division: 'driver' }],
+      [{ kind: 'driver', division: 'trucking' }, { kind: 'qsales', division: 'quarry_sales' }], null],
+  ]) {
+    console.log(`\n[${file}: ${msgs[0].kind}]`);
+    const u = Object.assign({}, ADMIN, { role: 'level1', divisionRoles: roles, allowedDivisions: Object.keys(roles) });
+    const { page, ctx, errors } = await openPage(browser, file, u);
+    const listens = await page.evaluate(() => window.FCT_RECORDS_LISTENS || null);
+    ok(`FCT_RECORDS_LISTENS includes "${msgs[0].kind}"`, Array.isArray(listens) && listens.includes(msgs[0].kind), listens);
+    await count(page, [loader]);
+    const n = async () => ((await calls(page, loader)) || []).length;
+    let want = 0;
+    for (const m of msgs) {
+      await post(page, Object.assign({ ids: ['5'] }, m));
+      want++;
+      ok(`a ${m.kind} message from ${m.division}: ${loader} reads it again`, await until(async () => (await n()) === want), await calls(page, loader));
+    }
+    await reset(page);
+    for (const m of others) await post(page, Object.assign({ ids: ['5'] }, m));
+    await sleep(600);
+    ok('  another division or kind: nothing is read', (await n()) === 0, await calls(page, loader));
+    await probe(page);
+    await post(page, Object.assign({ ids: ['5'] }, msgs[0]));
+    await sleep(600);
+    ok('  with the focus in a box, nothing is read', (await n()) === 0, await calls(page, loader));
+    await unprobe(page);
+    ok('  and once it leaves, it is read', await until(async () => (await n()) === 1), await calls(page, loader));
+    await reset(page);
+    if (busy) {
+      await page.evaluate(`${busy} = true`);
+      await post(page, Object.assign({ ids: ['5'] }, msgs[0]));
+      await sleep(800);
+      ok('  while the form is saving, nothing is read', (await n()) === 0, await calls(page, loader));
+      await page.evaluate(`${busy} = false`);
+      ok('  and once it has saved, it is read', await until(async () => (await n()) === 1, 4000), await calls(page, loader));
+    }
+    ok('no page errors', !errors.length, errors);
+    await ctx.close();
+  }
+
+  console.log('\n[driver.html: a report with figures not sent yet]');
+  const haul = { id: 'as-1', start: '07:00', end: '15:30', customer: 'Oak Street Paving', project: 'Oak Street Paving', material: '#57 stone', location: 'North pit', report: null };
+  const du = Object.assign({}, ADMIN, { role: 'level1', divisionRoles: { driver: 'level1' }, allowedDivisions: ['driver'] });
+  const d = await openWith(browser, 'driver.html', du, (p, q) => p === '/api/driver/schedule'
+    ? { mapped: true, driver: 'Avery Lane', days: [{ date: q.from, assignments: [haul] }] } : undefined);
+  await count(d.page, ['load']);
+  await d.page.evaluate(() => toggle('as-1'));
+  await sleep(200);
+  await d.page.fill('#f-tons-as-1', '260');
+  await d.page.evaluate(() => document.activeElement.blur());
+  await post(d.page, { kind: 'driver', division: 'driver', ids: ['as-1'] });
+  await sleep(900);
+  ok('a card changed the report open with figures not sent: the day is not drawn again over them', ((await calls(d.page, 'load')) || []).length === 0
+    && await d.page.evaluate(() => document.getElementById('f-tons-as-1').value) === '260', await calls(d.page, 'load'));
+  ok('  and the report says so', /changed from Mathis since you opened it/.test(await d.page.evaluate(() => document.getElementById('note-as-1').textContent)),
+    await d.page.evaluate(() => document.getElementById('note-as-1').textContent));
+  await d.page.evaluate(() => { const f = document.getElementById('f-tons-as-1'); f.value = f.defaultValue; });
+  ok('  once the figures are back as sent, the day is read again', await until(async () => ((await calls(d.page, 'load')) || []).length === 1, 4000), await calls(d.page, 'load'));
+  ok('no page errors', !d.errors.length, d.errors);
+  await d.ctx.close();
+
+  console.log('\n[fuel-admin.html: entries, the vehicle list, statement matches]');
+  const fu = Object.assign({}, ADMIN, { role: 'level1', divisionRoles: { fuel_admin: 'admin' }, allowedDivisions: ['fuel_admin'] });
+  const { page, ctx, errors } = await openPage(browser, 'fuel-admin.html', fu);
+  const listens = await page.evaluate(() => window.FCT_RECORDS_LISTENS || null);
+  ok('FCT_RECORDS_LISTENS includes "fuel", "fuel-vehicle" and "fuel-match"', Array.isArray(listens) && ['fuel', 'fuel-vehicle', 'fuel-match'].every(k => listens.includes(k)), listens);
+  await count(page, ['applyFilters', 'loadVehicles', 'loadSavedMatches', 'refreshHistory']);
+  const c = async n => ((await calls(page, n)) || []).length;
+  await post(page, { kind: 'fuel', division: 'fuel', ids: ['5'] });
+  ok('an entry\'s message (from either side): the grid is read again through applyFilters', await until(async () => (await c('applyFilters')) === 1), await calls(page, 'applyFilters'));
+  await post(page, { kind: 'fuel', division: 'fuel_admin', ids: ['5'] });
+  ok('  Fuel Admin\'s own too', await until(async () => (await c('applyFilters')) === 2), await calls(page, 'applyFilters'));
+  await post(page, { kind: 'fuel-vehicle', division: 'fuel_admin', ids: ['3'] });
+  ok('a truck\'s message: the vehicle list is read again, the grid is not', await until(async () => (await c('loadVehicles')) === 1) && (await c('applyFilters')) === 2,
+    [await calls(page, 'loadVehicles'), await calls(page, 'applyFilters')]);
+  await post(page, { kind: 'fuel-match', division: 'fuel_admin', ids: ['9'] });
+  ok('a match\'s message: the saved matches and the repeat offenders are read again', await until(async () => (await c('loadSavedMatches')) === 1 && (await c('refreshHistory')) === 1),
+    [await calls(page, 'loadSavedMatches'), await calls(page, 'refreshHistory')]);
+  await reset(page);
+  for (const m of [{ kind: 'fuel', division: 'paving' }, { kind: 'fuel-vehicle', division: 'fuel' }, { kind: 'qsales', division: 'quarry_sales' }]) await post(page, Object.assign({ ids: ['5'] }, m));
+  await sleep(600);
+  ok('  another division or kind: nothing is read', (await c('applyFilters')) + (await c('loadVehicles')) + (await c('loadSavedMatches')) === 0);
+  await page.evaluate(() => document.getElementById('editBackdrop').classList.add('open'));
+  await post(page, { kind: 'fuel', division: 'fuel', ids: ['5'] });
+  await post(page, { kind: 'fuel-vehicle', division: 'fuel_admin', ids: ['3'] });
+  await sleep(900);
+  ok('  while the edit window is open, the grid is not read (the vehicle list still is)', (await c('applyFilters')) === 0 && (await c('loadVehicles')) === 1,
+    [await calls(page, 'applyFilters'), await calls(page, 'loadVehicles')]);
+  await page.evaluate(() => document.getElementById('editBackdrop').classList.remove('open'));
+  ok('  and once it closes, the grid is read', await until(async () => (await c('applyFilters')) === 1, 4000), await calls(page, 'applyFilters'));
+  await reset(page);
+  await page.evaluate(() => selected.add('77'));
+  await post(page, { kind: 'fuel', division: 'fuel', ids: ['5'] });
+  await sleep(900);
+  ok('  while rows are ticked for a bulk action, the grid is not read (it would clear them)', (await c('applyFilters')) === 0, await calls(page, 'applyFilters'));
+  await page.evaluate(() => selected.clear());
+  ok('  and once they are cleared, it is read', await until(async () => (await c('applyFilters')) === 1, 4000), await calls(page, 'applyFilters'));
+  // The saved match open on screen: deleted from a card (the page's GET answers 404), it is cleared as the page's own delete clears it.
+  await page.route('**/api/fuel-statement-matches?id=9', r => r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Match not found"}' }));
+  await page.evaluate(() => { matchResult = { savedId: 9, rows: [{ lineId: 1, resolved: false }] }; document.getElementById('matchResults').innerHTML = '<p>open</p>'; });
+  await post(page, { kind: 'fuel-match', division: 'fuel_admin', ids: ['9'] });
+  ok('a match deleted from a card while it is open on screen: it is cleared, as the page\'s own delete clears it', await until(() => page.evaluate(() =>
+    matchResult === null && document.getElementById('matchResults').innerHTML === ''), 3000),
+  await page.evaluate(() => [matchResult, document.getElementById('matchResults').innerHTML]));
+  await page.evaluate(() => { matchResult = { savedId: 8, rows: [{ lineId: 1, resolved: false }] }; });
+  await page.route('**/api/fuel-statement-matches?id=8', r => r.fulfill({ status: 200, contentType: 'application/json',
+    body: JSON.stringify({ match: { id: 8 }, lines: [{ id: 1, resolved: true, resolution_note: 'Second card found', resolved_by_name: 'alex.r' }] }) }));
+  await post(page, { kind: 'fuel-match', division: 'fuel_admin', ids: ['8'] });
+  ok('  a line ticked from a card on the match open: its tick and note as stored', await until(() => page.evaluate(() =>
+    matchResult && matchResult.rows[0].resolved === true && matchResult.rows[0].note === 'Second card found'), 3000), await page.evaluate(() => matchResult));
+  ok('no page errors', !errors.length, errors);
+  await ctx.close();
+}
+
+async function g5StaleSaves(browser) {
+  console.log('\n[fuel.html: a draft open in the form]');
+  const draft = { id: '61', user_id: 1, username: 'alex.r', status: 'draft', work_date: '2026-12-15', employee_username: 'alex.r', fuel_card: 'Wex',
+    fuel_type: 'Diesel', mileage: 1200, truck_number: 412, beginning_meter: 0, ending_meter: 0, gallons: 38, fueling_site: 'Yard', city_fueled: 'Millbrook',
+    state: 'PA', tank_number: 2, updated_at: READ_AT };
+  const u = Object.assign({}, ADMIN, { role: 'level1', divisionRoles: { fuel: 'level1' }, allowedDivisions: ['fuel'] });
+  const t = await openWith(browser, 'fuel.html', u, (p, q, m) => {
+    if (m === 'PUT') return undefined;
+    if (p === '/api/fuel-submissions') return { ok: true, entries: q.status === 'draft' ? [draft] : [] };
+    if (p === '/api/fuel-employees') return { employees: [{ id: 1, username: 'alex.r' }] };
+    return undefined;
+  });
+  await t.page.evaluate(() => editEntry('61'));
+  await sleep(300);
+  await post(t.page, { kind: 'fuel', division: 'fuel', ids: ['99'] });
+  await sleep(400);
+  ok('another entry\'s message: the form says nothing', !(await t.page.evaluate(() => document.getElementById('formMsg').textContent)));
+  await post(t.page, { kind: 'fuel', division: 'fuel', ids: ['61'] });
+  ok('a card changed the draft open in the form: the form says so', await until(() => t.page.evaluate(() =>
+    /changed from Mathis since you opened it/.test(document.getElementById('formMsg').textContent))), await t.page.evaluate(() => document.getElementById('formMsg').textContent));
+  await t.page.evaluate(() => saveDraft());
+  const put = t.puts[0];
+  ok('Save Draft sends the draft\'s updated_at as it was read (expectUpdatedAt)', put && put.id === '61' && put.body.expectUpdatedAt === READ_AT, t.puts);
+  const fm = await t.page.evaluate(() => document.getElementById('formMsg').textContent);
+  ok('  answered 409 "changed": the form says the draft changed elsewhere and nothing more was saved', /changed somewhere else/.test(fm) && /Nothing more was saved/.test(fm), fm);
+  await t.page.evaluate(() => resetForm());
+  await t.page.evaluate(() => saveDraft());
+  ok('a new draft (a POST) carries no expectUpdatedAt', t.puts.length === 1, t.puts);
+  ok('no page errors', !t.errors.length, t.errors);
+  await t.ctx.close();
+
+  console.log('\n[fuel-admin.html: an entry open in the Edit window]');
+  const filed = Object.assign({}, draft, { id: '62', status: 'submitted', balance_status: 'pending' });
+  const fu = Object.assign({}, ADMIN, { role: 'level1', divisionRoles: { fuel_admin: 'admin' }, allowedDivisions: ['fuel_admin'] });
+  const a = await openWith(browser, 'fuel-admin.html', fu, (p, q, m) => {
+    if (m === 'PUT') return undefined;
+    if (p === '/api/fuel-submissions') return { ok: true, entries: [filed] };
+    if (p === '/api/fuel-employees') return { employees: [{ id: 1, username: 'alex.r' }] };
+    return undefined;
+  });
+  await a.page.evaluate(() => openEdit('62'));
+  await sleep(300);
+  await post(a.page, { kind: 'fuel', division: 'fuel_admin', ids: ['62'] });
+  ok('a card changed the entry open in the Edit window: the window says so', await until(() => a.page.evaluate(() =>
+    /changed from Mathis since you opened it/.test(document.getElementById('editMsg').textContent))), await a.page.evaluate(() => document.getElementById('editMsg').textContent));
+  await a.page.evaluate(() => saveEdit());
+  await sleep(300);
+  const ap = a.puts[0];
+  ok('Save sends the entry\'s updated_at as it was read (expectUpdatedAt)', ap && ap.id === '62' && ap.body.expectUpdatedAt === READ_AT, a.puts);
+  const em = await a.page.evaluate(() => document.getElementById('editMsg').textContent);
+  ok('  answered 409 "changed": the window says so, nothing saved, and stays open', /changed somewhere else/.test(em) && /Nothing was saved/.test(em)
+    && await a.page.evaluate(() => document.getElementById('editBackdrop').classList.contains('open')), em);
+  ok('no page errors', !a.errors.length, a.errors);
+  await a.ctx.close();
+
+  console.log('\n[fuel-admin.html: a truck open in the vehicle form]');
+  const truck = { id: '12', truck_number: 640, vin: null, model_year: null, make: 'Mack', ifta: false, ifta_sticker: null, active: true, notes: '', account_refs: {},
+    updated_at: READ_AT };
+  const v = await openWith(browser, 'fuel-admin.html', fu, (p, q, m) => {
+    if (m === 'POST') return undefined;
+    if (p === '/api/fuel-vehicles') return { vehicles: [truck] };
+    if (p === '/api/fuel-submissions') return { ok: true, entries: [] };
+    return undefined;
+  });
+  await v.page.evaluate(() => loadVehicles());
+  await v.page.evaluate(() => editVehicle('12'));
+  await v.page.evaluate(() => { document.getElementById('v-notes').value = 'New tires'; });
+  await v.page.evaluate(() => saveVehicle());
+  await sleep(300);
+  const vp = v.puts[0];
+  ok('Save Truck sends the truck\'s updated_at as it was read (expectUpdatedAt)', vp && vp.body.id === '12' && vp.body.expectUpdatedAt === READ_AT, v.puts);
+  const vm = await v.page.evaluate(() => document.getElementById('v-msg').textContent);
+  ok('  answered 409 "changed": the form says so, nothing saved, and the truck stays open in it', /changed somewhere else/.test(vm) && /Nothing was saved/.test(vm)
+    && await v.page.evaluate(() => document.getElementById('v-save').textContent) === 'Save Truck 640' && await v.page.evaluate(() => document.getElementById('v-notes').value) === 'New tires', vm);
+  ok('no page errors', !v.errors.length, v.errors);
+  await v.ctx.close();
+
+  // A truck changed somewhere else with no message heard here: the save is
+  // refused (409 'changed', the truck as it is now in the answer); Cancel and
+  // Edit again open that copy, and its save sends that copy's time, never the
+  // refused one again. The stand-in server compares as api/fuel-vehicles.js does.
+  console.log('\n[fuel-admin.html: a truck changed somewhere else, opened again]');
+  const AT_B = '2026-12-11T08:00:00.222Z';
+  let t5 = { id: '5', truck_number: 512, vin: null, model_year: null, make: 'Kenworth', ifta: false, ifta_sticker: null, active: true, notes: 'old note',
+    account_refs: {}, updated_at: READ_AT };
+  const w = await openWith(browser, 'fuel-admin.html', fu, (p, q, m, body) => {
+    if (m === 'POST' && p === '/api/fuel-vehicles') {
+      if (body.expectUpdatedAt && Date.parse(body.expectUpdatedAt) !== Date.parse(t5.updated_at)) {
+        return { __status: 409, body: { error: 'changed', message: 'Truck 512 changed on the vehicle list since it was read. Nothing was saved.', vehicle: t5 } };
+      }
+      t5 = Object.assign({}, t5, { notes: body.notes, updated_at: '2026-12-12T09:00:00.333Z' });
+      return { ok: true, vehicle: t5 };
+    }
+    if (p === '/api/fuel-vehicles') return { vehicles: [t5] };
+    if (p === '/api/fuel-submissions') return { ok: true, entries: [] };
+    return undefined;
+  });
+  await w.page.evaluate(() => loadVehicles());
+  await w.page.evaluate(() => editVehicle('5'));
+  t5 = Object.assign({}, t5, { notes: 'Changed elsewhere', updated_at: AT_B });
+  await w.page.evaluate(() => { document.getElementById('v-notes').value = 'New tires'; });
+  await w.page.evaluate(() => saveVehicle());
+  await sleep(300);
+  const wm = await w.page.evaluate(() => document.getElementById('v-msg').textContent);
+  ok('changed somewhere else: the save is refused and says so, what is typed still in the form', w.puts.length === 1 && w.puts[0].body.expectUpdatedAt === READ_AT
+    && /changed somewhere else/.test(wm) && await w.page.evaluate(() => document.getElementById('v-notes').value) === 'New tires', [w.puts, wm]);
+  ok('  the list shows the truck as it is now', await w.page.evaluate(() => /Changed elsewhere/.test(document.getElementById('vehicleBody').textContent)));
+  await w.page.evaluate(() => { resetVehicleForm(); editVehicle('5'); });
+  ok('  Cancel and Edit again: the truck as it is now', await w.page.evaluate(() => document.getElementById('v-notes').value) === 'Changed elsewhere',
+    await w.page.evaluate(() => document.getElementById('v-notes').value));
+  await w.page.evaluate(() => { document.getElementById('v-notes').value = 'New tires'; });
+  await w.page.evaluate(() => saveVehicle());
+  await sleep(300);
+  const wm2 = await w.page.evaluate(() => document.getElementById('v-msg').textContent);
+  ok('  its save sends that copy\'s time, and lands', w.puts.length === 2 && w.puts[1].body.expectUpdatedAt === AT_B && /Truck 512 updated/.test(wm2), [w.puts[1], wm2]);
+  ok('no page errors', !w.errors.length, w.errors);
+  await w.ctx.close();
+
+  console.log('\n[quarry-sales.html: a draft open in the form]');
+  const sdraft = { id: '71', status: 'draft', user_id: 1, username: 'alex.r', work_date: '2026-12-15', location_id: 'loc-n', location_name: 'North Pit',
+    employee_id: 'emp-a', employee_name: 'Robin Hale', customer_id: 'cus-r', customer_name: 'Ridge Builders', product_id: 'pr-57', product_name: '#57 Stone',
+    tons: 22, price_per_ton: 14.5, amount_charged: 319, payment: 'Cash', updated_at: READ_AT };
+  const qu = Object.assign({}, ADMIN, { role: 'level1', divisionRoles: { quarry_sales: 'level1' }, allowedDivisions: ['quarry_sales'] });
+  const s = await openWith(browser, 'quarry-sales.html', qu, (p, q, m) => {
+    if (m === 'PUT') return undefined;
+    if (p === '/api/quarry-sales-submissions') return { ok: true, entries: q.status === 'draft' ? [sdraft] : [] };
+    if (p === '/api/quarry-sales-lists') return { location: [{ id: 'loc-n', name: 'North Pit' }], employees: [{ id: 'emp-a', name: 'Robin Hale' }],
+      customer: [{ id: 'cus-r', name: 'Ridge Builders' }], product: [{ id: 'pr-57', name: '#57 Stone' }], payments: ['Cash', 'Credit'] };
+    return undefined;
+  });
+  await s.page.evaluate(() => editEntry('71'));
+  await sleep(300);
+  await s.page.evaluate(() => saveDraft());
+  await sleep(300);
+  const sp = s.puts[0];
+  ok('Save Draft sends the draft\'s updated_at as it was read (expectUpdatedAt)', sp && sp.id === '71' && sp.body.expectUpdatedAt === READ_AT, s.puts);
+  const sm = await s.page.evaluate(() => document.getElementById('formMsg').textContent);
+  ok('  answered 409 "changed": the form says the draft changed elsewhere and nothing more was saved', /changed somewhere else/.test(sm) && /Nothing more was saved/.test(sm), sm);
+  await s.page.evaluate(() => submitEntry());
+  await sleep(300);
+  const sm2 = await s.page.evaluate(() => document.getElementById('formMsg').textContent);
+  ok('  Submit answered 409 "changed": it says so, and never that the sale was saved as a draft', s.puts.length === 2 && s.puts[1].body.expectUpdatedAt === READ_AT
+    && /changed somewhere else/.test(sm2) && !/saved as a draft/.test(sm2), [s.puts.length, sm2]);
+  ok('no page errors', !s.errors.length, s.errors);
+  await s.ctx.close();
+
+  console.log('\n[driver.html: a report sent over the one it read]');
+  const reported = { id: 'as-1', board: 'trucking', start: '07:00', end: '15:30', customer: 'Oak Street Paving', project: 'Oak Street Paving', material: '#57 stone',
+    location: 'North pit', report: { tons: 200, loads: 10, actual_start: '07:00', actual_end: '15:30', tickets: '', notes: '', updated_at: READ_AT } };
+  const fresh = { id: 'as-2', board: 'trucking', start: '13:00', end: '16:00', customer: 'Pine Ridge Lot', project: 'Pine Ridge Lot', material: 'Fill', location: 'South pit', report: null };
+  const du = Object.assign({}, ADMIN, { role: 'level1', divisionRoles: { driver: 'level1' }, allowedDivisions: ['driver'] });
+  const dv = await openWith(browser, 'driver.html', du, (p, q, m) => (m === 'GET' && p === '/api/driver/schedule'
+    ? { mapped: true, driver: 'Avery Lane', days: [{ date: q.from, assignments: [reported, fresh] }] } : undefined));
+  await dv.page.evaluate(() => toggle('as-1'));
+  await sleep(200);
+  await dv.page.fill('#f-tons-as-1', '260');
+  await dv.page.evaluate(() => submitReport('as-1'));
+  await sleep(300);
+  const dp = dv.puts[0];
+  ok('Update report sends the report\'s updated_at as it was read (expectUpdatedAt)', dp && dp.body.assignment_id === 'as-1' && dp.body.expectUpdatedAt === READ_AT, dv.puts);
+  const dn = await dv.page.evaluate(() => document.getElementById('note-as-1').textContent);
+  ok('  answered 409 "changed": the report says so and that nothing was sent, the figures still in the boxes', /changed somewhere else/.test(dn) && /Nothing was sent/.test(dn)
+    && await dv.page.evaluate(() => document.getElementById('f-tons-as-1').value) === '260', dn);
+  await dv.page.evaluate(() => submitReport('as-1'));
+  await sleep(300);
+  ok('  pressed again: sent over the report as it is now, knowingly', dv.puts[1] && dv.puts[1].body.expectUpdatedAt === CHANGED_AT, dv.puts[1]);
+  await dv.page.evaluate(() => toggle('as-2'));
+  await sleep(200);
+  await dv.page.evaluate(() => submitReport('as-2'));
+  await sleep(300);
+  const d3 = dv.puts[2];
+  ok('a first report expects none (expectUpdatedAt null)', d3 && d3.body.assignment_id === 'as-2' && Object.prototype.hasOwnProperty.call(d3.body, 'expectUpdatedAt')
+    && d3.body.expectUpdatedAt === null, d3);
+  ok('no page errors', !dv.errors.length, dv.errors);
+  await dv.ctx.close();
+}
+
 (async () => {
   const browser = await chromium.launch({ executablePath: CHROME });
   try {
@@ -713,6 +1019,8 @@ async function codingSheetReopened(browser) {
     await staleSaves(browser);
     await codingSheet(browser);
     await codingSheetReopened(browser);
+    await g5Pages(browser);
+    await g5StaleSaves(browser);
   } catch (err) {
     failed++;
     console.log('  ✗ threw: ' + (err && err.stack || err));
