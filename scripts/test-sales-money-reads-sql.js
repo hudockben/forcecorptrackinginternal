@@ -16,9 +16,11 @@
  *   GET /api/daily-rows?trucking=1  (rate, equip_unit_cost, unit_cost,
  *                                   material_cost, equip_total_override,
  *                                   total_cost), `moneyHidden: true`, the
- *                                   rest of each row as before; level 1 and
- *                                   up: as before (daily money still sent
- *                                   below level 3 until S11)
+ *                                   rest of each row as before; level 3 and
+ *                                   up: as before (level 1 and 2 are sent no
+ *                                   daily money either since S11, and keep a
+ *                                   payroll haul's truck price and total:
+ *                                   scripts/test-daily-redaction-sql.js)
  *   GET /api/data/fct_trucking      the old single trucking list, single and
  *   GET /api/data/_batch            through _batch: without `rate` to a
  *                                   caller who is sales in Turf or in
@@ -285,8 +287,8 @@ async function testDailyRows() {
     n(m.lab1.labor_hours) === 8 && n(m.eq1.equip_hours) === 4 && m.eq1.equipment === 'Excavator 320'
     && m.po1.po_num === 'PO-0007' && n(m.po1.units_purchased) === 20 && m.po1.material === 'Stone' && n(m.imp1.num_laborers) === 3, JSON.stringify(m));
 
-  console.log('\n[GET /api/daily-rows: level 1 and up as before (daily money is still sent below level 3)]');
-  for (const who of ['T_L1', 'T_L2', 'T_L3', 'PLAT']) {
+  console.log('\n[GET /api/daily-rows: level 3 and up as before (level 1 and 2: scripts/test-daily-redaction-sql.js)]');
+  for (const who of ['T_L3', 'PLAT']) {
     r = await daily(U[who], 'turf', { projectId: JOB });
     m = byId(r.body && r.body.rows);
     assert(`${who}: the money keys as stored, no moneyHidden, no-store`,
@@ -296,11 +298,15 @@ async function testDailyRows() {
   }
   r = await daily(U.MIXED, 'paving', { projectId: PJOB });
   m = byId(r.body && r.body.rows);
-  assert('sales in Turf, level 1 in Paving — Paving: its rows\' money', r.statusCode === 200 && m.pv1 && n(m.pv1.rate) === 40 && n(m.pv1.equip_unit_cost) === 150 && !('moneyHidden' in r.body), show(r));
+  // Level 1 there: no daily money either since S11, but each row's flags
+  // (sales gets them too).
+  assert('sales in Turf, level 1 in Paving — Paving: its rows without money, as level 1 is sent them', r.statusCode === 200 && m.pv1
+    && !anyKey(r.body.rows, MONEY) && m.pv1.noPrice && n(m.pv1.equip_hours) === 6 && r.body.moneyHidden === true, show(r));
   r = await daily(U.MIXED, 'turf', { projectId: JOB });
   assert('…Turf: none', r.statusCode === 200 && !anyKey(r.body.rows, MONEY) && r.body.moneyHidden === true, show(r));
   r = await daily(U.K_L1, 'kiewit');
-  assert('kiewit level 1 (no rows): as before, no moneyHidden', r.statusCode === 200 && Array.isArray(r.body.rows) && !('moneyHidden' in r.body) && NO_STORE(r), show(r));
+  assert('kiewit level 1 (no rows): an empty list, moneyHidden (since S11), no-store', r.statusCode === 200 && Array.isArray(r.body.rows) && r.body.rows.length === 0
+    && r.body.moneyHidden === true && NO_STORE(r), show(r));
   r = await daily(U.T_SALES, 'paving');
   assert('a Turf sales login with no role in Paving: refused there (403)', r.statusCode === 403 && !(r.body && r.body.rows), show(r));
 
@@ -315,8 +321,11 @@ async function testDailyRows() {
   for (const who of ['T_L1', 'T_L3']) {
     r = await daily(U[who], 'turf', { trucking: '1' });
     rows = (r.body && r.body.rows) || [];
+    // Level 1 sees trucking money: the truck's price and total stay (the
+    // driver's pay rate does not, since S11, and the answer says so).
     assert(`${who}: the haul's price 95 and total 760, as before, no-store`,
-      r.statusCode === 200 && rows.length === 1 && n(rows[0].equip_unit_cost) === 95 && n(rows[0].equip_total_override) === 760 && !('moneyHidden' in r.body) && NO_STORE(r), show(r));
+      r.statusCode === 200 && rows.length === 1 && n(rows[0].equip_unit_cost) === 95 && n(rows[0].equip_total_override) === 760
+      && (who === 'T_L3' ? !('moneyHidden' in r.body) && n(rows[0].rate) === 30 : r.body.moneyHidden === true && !('rate' in rows[0])) && NO_STORE(r), show(r));
   }
 }
 

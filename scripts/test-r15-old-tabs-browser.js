@@ -53,6 +53,17 @@
  *     sent as 0; a level 3 who signs in next on that browser sends it: the
  *     row takes the hours and keeps its entry's price.
  *
+ * Checked (daily-row money not sent below level 3, api/daily-rows.js):
+ *   - builds 3 and 2, level 2: the tab holds Daily Tracking's rows without a
+ *     rate, machine price or cost; nothing drawn reads "undefined" or "NaN";
+ *     an hours edit keeps the stored prices; a row copied (neither build
+ *     names its source) is stored with its source's prices, not $0;
+ *   - build 3, level 2, an hours edit, an employee picked (the tab's list has
+ *     no rates, so it blanks the rate) and a copy whose writes the server
+ *     does not take (503), held in the browser; a level 3 who signs in next
+ *     on that browser sends them: the stored prices kept, the employee at the
+ *     list's rate, the copy at its source's, none at $0.
+ *
  * Checked (cost rows, inventory, scale entries and fin settings not sent
  * below level 3, api/data/[key].js; inventory let go of a deleted row on the
  * server, api/daily-rows.js):
@@ -702,6 +713,91 @@ const type = async (page, id, field, value) => {
       assert('no page error', l3.errors.length === 0, l3.errors.join(' | '));
       await tab.ctx.close();
     }
+
+    // ── Daily-row money not sent below level 3 (S11) ───────────────────────
+    const ROW_MONEY = ['rate', 'equip_unit_cost', 'unit_cost', 'material_cost', 'equip_total_override', 'total_cost'];
+    const seedDaily = async () => {
+      await seed();
+      await q(`INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, employee, job_class, rate, labor_hours, equipment, equip_unit_cost, equip_hours)
+               VALUES ('d1', $1, $2, 'turf', '2026-12-10', 'Ann', 'Laborer', 31, 8, 'Excavator 320', 85, 4),
+                      ('d2', $1, $2, 'turf', '2026-12-09', 'Ann', 'Laborer', 31, 6, NULL, 0, 0)`, [JOB, CO]);
+    };
+    const heldMoney = page => page.evaluate(({ job, keys }) => (getProj(job).dailyRows || [])
+      .map(r => ({ id: String(r.id), money: keys.filter(k => Object.prototype.hasOwnProperty.call(r, k) && r[k] !== undefined) })), { job: JOB, keys: ROW_MONEY });
+    const copyOf = async (page, id) => {
+      const before = await dailyIds();
+      await page.evaluate(({ job, id }) => copyDailyRow(job, getProj(job).dailyRows.findIndex(r => String(r.id) === id)), { job: JOB, id });
+      return before;
+    };
+    for (const build of [3, 2]) {
+      console.log(`\n[build ${build}, level 2, sent no daily-row money: Daily Tracking, an hours edit and a copy]`);
+      await seedDaily();
+      tab = await openTab(build, 'l2', 'info');
+      await openDaily(tab);
+      const held = await heldMoney(tab.page);
+      assert('the tab holds its two rows, none with a rate, machine price or cost', held.length === 2 && held.every(r => r.money.length === 0), JSON.stringify(held));
+      const drawn = await tab.page.evaluate(job => {
+        const tb = document.getElementById('daily-tbody-' + job);
+        return tb.innerText + ' ' + [...tb.querySelectorAll('input, select')].map(i => i.value).join(' ');
+      }, JOB);
+      assert('nothing in Daily Tracking reads "undefined" or "NaN"', !/undefined|NaN/.test(drawn), (drawn.match(/.{0,40}(undefined|NaN).{0,40}/) || [''])[0]);
+      di = await tab.page.evaluate(job => getProj(job).dailyRows.findIndex(r => String(r.id) === 'd1'), JOB);
+      await dailySet(tab.page, JOB, di, 'labor_hours', '9');
+      await quiet(tab.log);
+      dr = await dailyRow('d1');
+      assert('an hours edit: 9 hours, the rate 31 and the machine\'s 85 kept (not $0)', dr && dr.labor_hours === 9 && dr.rate === 31 && dr.equip === 85, JSON.stringify(dr));
+      const before = await copyOf(tab.page, 'd1');
+      await quiet(tab.log);
+      const made = [...(await dailyIds())].filter(id => !before.has(id));
+      dr = made.length === 1 ? await dailyRow(made[0]) : null;
+      assert('the row copied (no source named): stored with its source\'s 31 and 85, not $0', dr && dr.employee === 'Ann' && dr.rate === 31 && dr.equip === 85 && dr.equip_hours === 4,
+        JSON.stringify({ made, dr }));
+      assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      await tab.ctx.close();
+    }
+
+    console.log('\n[build 3, level 2: an hours edit, an employee picked and a copy whose writes fail, then a level 3 signs in on the same browser]');
+    await seedDaily();
+    tab = await openTab(3, 'l2', 'info');
+    await openDaily(tab);
+    failRowWrites = true;
+    let n0 = tab.log.length;
+    di = await tab.page.evaluate(job => getProj(job).dailyRows.findIndex(r => String(r.id) === 'd1'), JOB);
+    await dailySet(tab.page, JOB, di, 'labor_hours', '9');
+    const d2i = await tab.page.evaluate(job => getProj(job).dailyRows.findIndex(r => String(r.id) === 'd2'), JOB);
+    await dailySet(tab.page, JOB, d2i, 'employee', 'Dale');
+    const idsBefore = await copyOf(tab.page, 'd1');
+    // Each write, and the page's three tries again (1 s, 2 s, 4 s apart).
+    await until(() => tab.log.slice(n0).filter(x => x.key === 'daily-rows' && x.m !== 'GET').length >= 12, 40000);
+    await quiet(tab.log);
+    const wal = await tab.page.evaluate(k => { try { return JSON.parse(localStorage.getItem(k) || '{}'); } catch { return null; } }, WAL_KEY);
+    const walRows = wal ? Object.values(wal) : [];
+    const walPut = id => walRows.find(x => x && x.method === 'PUT' && String(x.rowId) === id);
+    const walPost = walRows.find(x => x && x.method === 'POST');
+    assert('(control) the three writes are held in the browser, as read (no rate or machine price on the hours edit or the copy; the employee\'s rate blanked)',
+      walPut('d1') && walPut('d1').row.labor_hours === '9' && !('rate' in walPut('d1').row) && !('equip_unit_cost' in walPut('d1').row)
+      && walPut('d2') && walPut('d2').row.employee === 'Dale' && String(walPut('d2').row.rate) === '' && !('equip_unit_cost' in walPut('d2').row)
+      && walPost && !('rate' in walPost.row), JSON.stringify(wal));
+    assert('(control) none stored yet', (await dailyRow('d1')).labor_hours === 8 && (await dailyRow('d2')).employee === 'Ann'
+      && [...(await dailyIds())].every(id => idsBefore.has(id)));
+    failRowWrites = false;
+    await tab.page.close();
+    {
+      const l3 = await openTab(3, 'l3', 'info', undefined, tab.ctx);
+      const sent = await until(() => l3.page.evaluate(k => { try { return Object.keys(JSON.parse(localStorage.getItem(k) || '{}')).length === 0; } catch { return false; } }, WAL_KEY), 30000);
+      await quiet(l3.log);
+      assert('(control) the level 3 page sent them (its log emptied)', sent && l3.log.some(x => x.key === 'daily-rows' && x.m === 'PUT' && x.status === 200),
+        JSON.stringify(l3.log.filter(x => x.key === 'daily-rows')));
+      dr = await dailyRow('d1');
+      assert('the hours edit: 9 hours, its 31 and 85 kept (not $0)', dr && dr.labor_hours === 9 && dr.rate === 31 && dr.equip === 85, JSON.stringify(dr));
+      dr = await dailyRow('d2');
+      assert('the employee picked: Dale at the list\'s 30 (not $0)', dr && dr.employee === 'Dale' && dr.rate === 30, JSON.stringify(dr));
+      const made = [...(await dailyIds())].filter(id => !idsBefore.has(id));
+      dr = made.length === 1 ? await dailyRow(made[0]) : null;
+      assert('the copy: its source\'s 31 and 85 (not $0)', dr && dr.rate === 31 && dr.equip === 85, JSON.stringify({ made, dr }));
+      assert('no page error', l3.errors.length === 0, l3.errors.join(' | '));
+    }
+    await tab.ctx.close();
 
     // ── Cost rows, inventory, scale entries, fin settings ──────────────────
     for (const build of [4, 3]) {

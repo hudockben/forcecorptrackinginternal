@@ -250,7 +250,9 @@ async function testDesktop() {
   r = await put(U.T_L2, 'd1', await tabRow('d1', Object.assign({ employee: 'Ann', job_class: 'Laborer' }, noMoney)), J1);
   let m = await money('d1');
   assert('Ann picked (the tab sends no rate): the list\'s 31', r.statusCode === 200 && m.rate === 31, show(r) + ' ' + J(m));
-  assert('…the answer as before', J(r.body) === '{"ok":true}', show(r));
+  // Since S11 a keeper's write is answered with its rows' "no price" flags.
+  assert('…the answer: ok, and the row\'s flags, none set (Ann has a rate now)',
+    J(r.body) === '{"ok":true,"noPrice":{"d1":{"labor":false,"equip":false,"material":false}}}', show(r));
   await put(U.T_L2, 'd1', await tabRow('d1', Object.assign({ labor_hours: '8' }, noMoney)), J1);
   m = await money('d1');
   assert('8 hours typed: the rate kept, 31', m.rate === 31 && m.hours === 8, J(m));

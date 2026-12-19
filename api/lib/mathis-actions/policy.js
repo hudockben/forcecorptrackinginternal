@@ -183,6 +183,16 @@ function seesVendors(authz, division) {
   return ['platform', 'admin', 'level3'].includes(tierFor(authz, division));
 }
 
+/**
+ * Does this login see Daily Tracking money in this division (a row's rate,
+ * machine price, unit cost, material cost)? As GET /api/daily-rows sends it:
+ * level 3 and up in the division itself (auth.mayPriceBid asks for access to
+ * the division first), and a platform admin. Never through purchasing.
+ */
+function seesDailyMoney(authz, division) {
+  return Boolean(authz) && auth.mayPriceBid(authz, division);
+}
+
 /** Does this login see Procurement in this division (Turf level 1 and up; level 3 and up elsewhere)? */
 function seesProcurement(authz, division) {
   if (!auth.PO_JOB_DIVISIONS.includes(division)) return false;
@@ -291,7 +301,7 @@ function rowTier(authz, division) {
 
 module.exports = {
   PO_STORABLE, STATUSES, MAX_EDIT_MARKS, NEED, DIVISION_LABEL,
-  caps, tierFor, writableDivisions, readableDivisions, seesVendors, seesProcurement,
+  caps, tierFor, writableDivisions, readableDivisions, seesVendors, seesDailyMoney, seesProcurement,
   allowed, statusValue, divisionLabel,
   DOCS_DIVISIONS, FIELD_NO_LIBRARY, FILE_KINDS, ownUpload, carveUpload, attachDivisions, docsDivisions, canTrashOwn, fileAllowed,
   companyAdmin, levelIn, rowTier,

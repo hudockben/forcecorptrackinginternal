@@ -27,8 +27,13 @@
  *   'procurement'  Procurement statements: Turf level 1 and up, level 3 and
  *                  up elsewhere (tabVisible)
  *   'vendors'      names from the supplier list: level 3 and up only
+ *   'daily_money'  the price of a Daily Tracking row a from-Daily-Tracking
+ *                  card lists (the rows its order is made from): level 3 and
+ *                  up in the division itself, as /api/daily-rows sends it;
+ *                  below that the item's `alt` (date and quantity) is shown
  * A card never carries job money (projected cost or profit, bid budgets, bid
- * unit costs, daily-entry costs), pay rates or labor dollars, at any tier.
+ * unit costs, daily-entry costs), pay rates or labor dollars, at any tier,
+ * beyond those 'daily_money' prices at level 3 and up.
  */
 
 const policy = require('./policy');
@@ -459,12 +464,14 @@ function recordsOfTool(t) {
 
 /**
  * Does this tier see items tagged `tag` in `division`? 'procurement' follows
- * the page tabs (Turf level 1 and level 2 open Procurement); everything else
- * follows TAGS.
+ * the page tabs (Turf level 1 and level 2 open Procurement); 'daily_money'
+ * follows /api/daily-rows (level 3 and up in the division itself);
+ * everything else follows TAGS.
  */
 function tierSeesTag(authz, division, tier, tag) {
   if (tag === 'procurement') return policy.seesProcurement(authz, division);
   if (tag === 'vendors') return policy.seesVendors(authz, division);
+  if (tag === 'daily_money') return policy.seesDailyMoney(authz, division);
   return (TAGS[tier] || []).includes(tag);
 }
 

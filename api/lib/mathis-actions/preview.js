@@ -110,8 +110,12 @@ function row(key, label, after, extra) {
   return Object.assign({ key, label, after: txt(after) }, extra || {});
 }
 
-function tagged(text, need) {
-  return need ? { text, need } : text;
+// An item only a tier that sees `need` is shown (registry.tierSeesTag). With
+// `alt`, a reader who does not see the tag is shown `alt` in its place
+// instead of nothing: the same item without what the tag guards.
+function tagged(text, need, alt) {
+  if (!need) return text;
+  return alt == null ? { text, need } : { text, need, alt };
 }
 
 function deliveryText(l, jobText) {
@@ -277,7 +281,7 @@ function filterCard(card, authz) {
   if (rowKinds.isRowKind(card.kind) && !allow.rows.length && !allow.sections.length) return hiddenCard(card);
   const sees = tag => registry.tierSeesTag(authz, division, tier, tag);
   const itemOut = it => {
-    if (it && typeof it === 'object') return sees(it.need) ? txt(it.text) : null;
+    if (it && typeof it === 'object') return sees(it.need) ? txt(it.text) : (it.alt == null ? null : txt(it.alt));
     return txt(it);
   };
   const out = {};
@@ -1067,7 +1071,13 @@ async function buildFromDaily(b, input) {
   for (const r of deliveries.slice(0, 25)) {
     const d = r.date instanceof Date ? r.date.toISOString().slice(0, 10) : String(r.date || '').slice(0, 10);
     const codes = mixed ? (await b.codesText(division, job.id, txt(r.cost_code), txt(r.sub_code)) || 'no sub code') : '';
-    listed.push(`${R.shortDate(d)}: ${R.qtyText(R.num(r.units_purchased) || 0)} × ${R.money(R.num(r.unit_cost) || 0)}${codes ? ` under ${codes}` : ''}`);
+    const when = `${R.shortDate(d)}: ${R.qtyText(R.num(r.units_purchased) || 0)}`;
+    const under = codes ? ` under ${codes}` : '';
+    // A row's price is Daily Tracking money until the order exists, which
+    // /api/daily-rows sends only from level 3 in the division (the job page's
+    // own note of these rows shows their cost only there too). Below that the
+    // row is listed by date and quantity, on the card and in the model's copy.
+    listed.push(tagged(`${when} × ${R.money(R.num(r.unit_cost) || 0)}${under}`, 'daily_money', `${when}${under}`));
   }
   section(card, 'also', 'Also changes', [
     `Records ${deliveries.length} Daily Tracking ${deliveries.length === 1 ? 'row' : 'rows'} on ${R.jobLabel(job)} that ${deliveries.length === 1 ? 'names' : 'name'} ${number} as ${deliveries.length === 1 ? 'its delivery' : 'its deliveries'}${mixed ? ', each charged under its own row\'s codes' : ''}:`,

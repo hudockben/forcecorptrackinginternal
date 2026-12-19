@@ -13,8 +13,10 @@ const { renameRecords } = require('./lib/equipment-rename');
 // Daily-row money below level 3 is the server's: a keeper's row is priced
 // from the division's lists, its stored money kept (api/lib/daily-money.js).
 const dailyMoney = require('./lib/daily-money');
-// The sales level is sent no row's money (api/lib/money-redact.js).
-const { dailyRowWithoutMoney, noStore } = require('./lib/money-redact');
+// Below level 3 a row is sent without its money, with its "no price on file"
+// flags; the sales level is sent no payroll haul's money either
+// (api/lib/money-redact.js).
+const { dailyRowWithoutMoney, dailyRowShown, dailyNoPrice, payrollHaulShown, noStore } = require('./lib/money-redact');
 // An Inventory entry lets go of a Daily Tracking row deleted here
 // (api/lib/inventory-links.js).
 const { unlinkInventoryRows } = require('./lib/inventory-links');
@@ -469,10 +471,33 @@ async function insertRows(sql, projectId, companyCode, division, rows) {
 // as sent: new rows by dailyMoney.priceNewRow, stored rows kept unless an
 // input that sets a price changed (the PUT below). Admin and level 3 write as
 // before, except that a money key a PUT leaves out keeps what is stored.
+//
+// So is a row a tab read without its money (below level 3, which is sent
+// none) and wrote back, whoever sends it: an edit, a copy, a row moved out of
+// its job's record, that the browser kept and sent later under a level 3 who
+// signed in there. Such a row carries no price above 0, and either neither
+// a rate nor a machine price, or the "no price" flags it was read with
+// (noPrice, sent with no other read; an older build's tab, whose lists have
+// no rates, blanks the rate of an employee picked). A level 3 is sent no
+// flags, and every page's own rows carry both keys (a new row has them
+// blank), so a level 3's own writes are as before, a price typed taken as
+// sent; so is a row from outside the pages that leaves both keys out but
+// carries a price, a material price say. Without this a copy left so would
+// be stored at $0 instead of its source's money, and that employee at $0
+// instead of the list's rate.
+
+const sentKey = (row, k) => Object.prototype.hasOwnProperty.call(row, k) && row[k] !== undefined;
+const pricedAbove0 = v => { const f = parseFloat(v); return Number.isFinite(f) && f > 0; };
+const ROW_PRICE_KEYS = ['rate', 'equip_unit_cost', 'unit_cost', 'material_cost', 'equip_total_override', 'total_cost'];
+/** A row written back from a read without money. */
+const carriesNoPrice = row => Boolean(row) && typeof row === 'object' && !Array.isArray(row)
+  && !ROW_PRICE_KEYS.some(k => sentKey(row, k) && pricedAbove0(row[k]))
+  && (!['rate', 'equip_unit_cost'].some(k => sentKey(row, k))
+    || (Boolean(row.noPrice) && typeof row.noPrice === 'object'));
 
 /** Is this write a keeper's? Per row: a level 3 tab may send a row a level 1 or 2 tab left unsent. */
 const keeperRow = (mayPrice, row, body) =>
-  dailyMoney.isKeeper(mayPrice, row) || Boolean(body && body.costFree === true);
+  dailyMoney.isKeeper(mayPrice, row) || Boolean(body && body.costFree === true) || carriesNoPrice(row);
 
 /**
  * New truck's rows `ids` (api/lib/trucking-keep.js isTruckRow, as stored)
@@ -519,6 +544,33 @@ async function settleTruckRows(sql, companyCode, division, ids) {
 }
 
 /**
+ * The "no price on file" flags of rows a keeper's write just stored, as they
+ * stand now ({ <row id>: { labor, equip, material } }, dailyNoPrice): the
+ * answer to that write carries them, and the page below level 3, which is
+ * sent no row's money, marks the rows by them at once (a GET sends each row
+ * its own). Read after the write, never in its way: undefined when there is
+ * nothing to say, or the read fails (logged; the next read of the rows says).
+ */
+async function noPriceOf(sql, companyCode, division, ids) {
+  const want = [...new Set((ids || []).map(String).filter(Boolean))];
+  if (!want.length) return undefined;
+  try {
+    const rows = await sql`
+      SELECT row_id, field_type, rate, labor_hours, equip_unit_cost, equip_hours, equip_total_override,
+             units_purchased, unit_cost, material_cost, total_cost_override
+      FROM daily_tracking
+      WHERE company_code = ${companyCode} AND division = ${division} AND row_id = ANY(${want})
+    `;
+    const out = {};
+    for (const r of Array.isArray(rows) ? rows : []) out[String(r.row_id)] = dailyNoPrice(dbRowToFrontend(r));
+    return Object.keys(out).length ? out : undefined;
+  } catch (err) {
+    console.error('[daily-rows] could not read back which rows have no price on file:', err.message);
+    return undefined;
+  }
+}
+
+/**
  * What a keeper's row is priced from could not be read: nothing is saved,
  * rather than a row priced from nothing (stored as $0). A 503, which every
  * job page build keeps in its write-ahead log and sends again.
@@ -550,17 +602,25 @@ module.exports = async (req, res) => {
       const { projectId, since, limit: qLimit, offset: qOffset, trucking } = req.query;
       const limitVal  = Math.min(Math.max(parseInt(qLimit)  || 10000, 1), 50000);
       const offsetVal = Math.max(parseInt(qOffset) || 0, 0);
-      // The sales level follows its jobs, not what they cost: its rows come
-      // without their money keys (rate, the machine's price, a material's
-      // unit cost and cost, the import totals), and the answer says
-      // `moneyHidden`. A save of such a row keeps the stored money (PUT: a
-      // money key a row does not carry is kept). What is sent depends on who
-      // asks, so the browser keeps no copy.
+      // Below level 3 in the division (level 1, level 2 and sales:
+      // mayPriceBid, which asks for access to the division first) the rows
+      // come without their money keys (rate, the machine's price, a
+      // material's unit cost and cost, the import totals), each with its "no
+      // price on file" flags (noPrice, api/lib/money-redact.js), and the
+      // answer says `moneyHidden`. A save of such a row keeps the stored money
+      // (PUT: a keeper's money is the server's, and a money key a row does
+      // not carry is kept). The Trucking tab's payroll hauls keep the truck's
+      // price and total for level 1 and 2, who see trucking money; the sales
+      // level follows its jobs, not what they cost, and is sent none of it.
+      // What is sent depends on who asks, so the browser keeps no copy.
       noStore(res);
-      const hideMoney = isSalesIn(payload, division);
-      const sendRows = (rows, hasMore) => res.json(hideMoney
-        ? { rows: rows.map(dailyRowWithoutMoney), hasMore, moneyHidden: true }
-        : { rows, hasMore });
+      const belowL3 = !mayPriceBid(payload, division);
+      const sales = isSalesIn(payload, division);
+      const sendRows = (rows, hasMore, hauls) => {
+        if (!belowL3 && !sales) return res.json({ rows, hasMore });
+        const shown = hauls ? (sales ? dailyRowWithoutMoney : payrollHaulShown) : dailyRowShown;
+        return res.json({ rows: rows.map(shown), hasMore, moneyHidden: true });
+      };
 
       // Payroll trucking for the division's Trucking tab — see
       // isPayrollTruckingRow, which the WHERE clause restates and which still
@@ -596,7 +656,7 @@ module.exports = async (req, res) => {
           ORDER BY dt.date DESC NULLS LAST, dt.created_at DESC
           LIMIT ${TRUCKING_ROW_LIMIT}
         `;
-        return sendRows(found.filter(isPayrollTruckingRow).map(dbRowToFrontend), found.length === TRUCKING_ROW_LIMIT);
+        return sendRows(found.filter(isPayrollTruckingRow).map(dbRowToFrontend), found.length === TRUCKING_ROW_LIMIT, true);
       }
 
       let rows;
@@ -721,8 +781,11 @@ module.exports = async (req, res) => {
       // delivery on it from the moment it lands.
       const po = await syncOrders(sql, companyCode, division,
         landed.filter(r => namesPO(r.po_num)).map(r => String(r.id)));
+      // A keeper's rows are priced here: which of them have no price on file.
+      const noPrice = await noPriceOf(sql, companyCode, division,
+        landed.filter(r => keepers.includes(r)).map(r => String(r.id)));
       return res.json({ ok: true, inserted: landed.length, skipped,
-        ...(removedIds.length ? { removedIds } : {}), ...(po ? { po } : {}) });
+        ...(removedIds.length ? { removedIds } : {}), ...(po ? { po } : {}), ...(noPrice ? { noPrice } : {}) });
     }
 
     // ── PUT — upsert a single row (insert if missing, update if exists) ──────
@@ -1043,7 +1106,9 @@ module.exports = async (req, res) => {
       const po = (namesPO(existingDt && existingDt.po_num) || namesPO(row.po_num))
         ? await syncOrders(sql, companyCode, division, [String(id)])
         : undefined;
-      return res.json({ ok: true, ...(po ? { po } : {}), ...(codesKept ? { codesKept } : {}) });
+      // A keeper's row: whether it has a price on file, as this write left it.
+      const noPrice = keep ? await noPriceOf(sql, companyCode, division, [String(id)]) : undefined;
+      return res.json({ ok: true, ...(po ? { po } : {}), ...(codesKept ? { codesKept } : {}), ...(noPrice ? { noPrice } : {}) });
     }
 
     // ── DELETE — by row id, by project, or by cost/sub code ───────────────

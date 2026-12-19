@@ -110,6 +110,7 @@ const poHandler = require(path.join(ROOT, 'api/purchase-orders.js'));
 const actHandler = require(path.join(ROOT, 'api/ai/mathis-actions.js'));
 const askHandler = require(path.join(ROOT, 'api/ai/mathis.js'));
 const sweepHandler = require(path.join(ROOT, 'api/cron/mathis-actions-sweep.js'));
+const dailyHandler = require(path.join(ROOT, 'api/daily-rows.js'));
 
 let passed = 0, failed = 0;
 const ok = (l, c, d) => {
@@ -682,6 +683,44 @@ async function fromDaily() {
     { message: 'create PO-0130 from the rows on Riverside Complex in turf', thread: t });
   ok('a from-Daily-Tracking card for the deleted number notes the deletion', again.card && again.card.notes.some(n => /deleted by alex\.r/.test(n)), again.error || again.card);
   for (const c of [nx, again]) if (c.card) await act('POST', '/api/ai/mathis-actions', { op: 'cancel', id: c.card.id, thread: t });
+
+  // A row's price is Daily Tracking money until its order exists: below
+  // level 3 /api/daily-rows does not send it, and the job page's note of such
+  // rows shows their cost only from level 3. Neither does the card, nor the
+  // model's copy of it; level 3 and up still see it.
+  await q(`INSERT INTO daily_tracking (row_id, company_code, division, project_id, date, po_num, units_purchased, unit_cost, material_cost, material, supplier, cost_code, sub_code)
+           VALUES ('row-131a', $1, 'turf', 'rv', '${D(-7)}', 'PO-0131', 12, 41.37, 496.44, 'Infill', 'Valley Sand Co', '02-200', '10')`, [CO]);
+  const rowsL2 = await call(dailyHandler, 'GET', '/api/daily-rows?division=turf&projectId=rv', null, 'jordan.m');
+  const r131 = ((rowsL2.body && rowsL2.body.rows) || []).find(r => r.id === 'row-131a');
+  ok('(control) a level 2 reads the row without its money', rowsL2.statusCode === 200 && rowsL2.body.moneyHidden === true
+    && r131 && !('unit_cost' in r131) && !('material_cost' in r131), rowsL2.body);
+  const fromDailyIn = { division: 'turf', job: 'Riverside Complex', po_number: 'PO-0131' };
+  const msg131 = 'create PO-0131 from the rows on Riverside Complex in turf';
+  const l2 = await propose('jordan.m', 'propose_purchase_order_from_daily', fromDailyIn, { message: msg131 });
+  ok('a level 2 gets the card, the row listed by its date and quantity only',
+    l2.card && new RegExp(reMD(-7) + ': 12$', 'm').test(itemsOf(l2.card)) && /Records 1 Daily Tracking row/.test(itemsOf(l2.card)), l2.error || (l2.card && l2.card.sections));
+  ok('  with no price anywhere on it', l2.card && !/\$|41\.37|496\.44/.test(flat(l2.card)), l2.card);
+  ok('  nor in what the model is told', l2.modelText && !/41\.37|496\.44|× \$/.test(l2.modelText), l2.modelText);
+  const l2Back = l2.card ? await act('GET', `/api/ai/mathis-actions?id=${l2.card.id}`, null, 'jordan.m') : null;
+  ok('  nor when the card is read back', l2Back && l2Back.statusCode === 200 && l2Back.body.card && !/41\.37/.test(flat(l2Back.body.card)), l2Back && l2Back.body);
+  for (const who of ['lee.k', 'pat.s']) {
+    const r = await propose(who, 'propose_purchase_order_from_daily', fromDailyIn, { message: msg131 });
+    ok(`(control) ${who === 'lee.k' ? 'level 1' : 'sales'} gets no card`, !r.card && /level 2 or above/.test(r.error || ''), r.error || r.card);
+  }
+  const l3 = await propose('sam.t', 'propose_purchase_order_from_daily', fromDailyIn, { message: msg131 });
+  ok('a level 3 sees the row\'s price', l3.card && new RegExp(reMD(-7) + ': 12 × \\$41\\.37').test(itemsOf(l3.card)) && /41\.37/.test(l3.modelText),
+    l3.error || (l3.card && l3.card.sections));
+  await q('UPDATE users SET division_roles = $1 WHERE id = $2', [JSON.stringify({ turf: 'level2', paving: 'level3' }), IDS['sam.t']]);
+  const l3Back = l3.card ? await act('GET', `/api/ai/mathis-actions?id=${l3.card.id}`, null, 'sam.t') : null;
+  ok('  and once moved to level 2 the same card reads without it', l3Back && l3Back.statusCode === 200 && l3Back.body.card
+    && new RegExp(reMD(-7) + ': 12$', 'm').test(itemsOf(l3Back.body.card)) && !/41\.37/.test(flat(l3Back.body.card)), l3Back && l3Back.body);
+  await q('UPDATE users SET division_roles = $1 WHERE id = $2', [JSON.stringify(PEOPLE['sam.t'].roles), IDS['sam.t']]);
+  if (l3.card) await act('POST', '/api/ai/mathis-actions', { op: 'cancel', id: l3.card.id, thread: l3.thread }, 'sam.t');
+  const c131 = l2.card ? await confirm('jordan.m', l2.card) : null;
+  const o131 = (await list('turf')).find(x => x.po_number === 'PO-0131');
+  ok('the level 2 confirms it: the order carries the row as its delivery', c131 && c131.statusCode === 200 && c131.body.card.status === 'done'
+    && o131 && o131.lines.filter(l => l.source === 'daily').length === 1, [c131 && c131.body, o131]);
+  ok('  and the done card still lists the row without its price', c131 && !/41\.37|496\.44/.test(flat(c131.body.card)), c131 && c131.body.card);
 }
 
 async function stuckAndSweep() {

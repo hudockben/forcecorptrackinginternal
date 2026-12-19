@@ -45,8 +45,13 @@
  *     three pages, so the weight below level 3 follows;
  *   - the priced mark and the weights a bid line's save, or a job's save
  *     (a change order), is answered with are taken on, without a reload;
- *   - the "No price on file" flags a daily write is answered with (stood in
- *     for here, until the server sends them) are taken on, and drawn.
+ *   - the "No price on file" flags a daily write is answered with are taken
+ *     on, and drawn (stood in for in the first check);
+ *   - and on all three pages, as the server sends them (S11): the rows are
+ *     read without their money, each with its flags, so an entry stored at no
+ *     rate shows "No price on file" even where its employee has one on the
+ *     list now; an hours edit keeps it (the stored rate is kept), and the
+ *     employee changed to one on the list clears it, from the write's answer.
  *
  * Only this test's company (S8MONEYPG) is written, and it is taken off.
  */
@@ -836,6 +841,64 @@ const lineDollars = b => Math.abs(effQty(b) * (parseFloat(b.unit_cost) || 0));
       const rows = rowsSent(tab.log);
       assert('  the flags are never sent back', rows.length > 0 && rows.every(r => !('noPrice' in r)), JSON.stringify(rows.map(r => Object.keys(r))));
       assert('no page error', tab.errors.length === 0, tab.errors.join(' | '));
+      await tab.ctx.close();
+    }
+
+    // ── "No price on file", as the server sends it (S11) ────────────────────
+    const HELD_MONEY = ['rate', 'equip_unit_cost', 'equip_total_override', 'total_cost', 'unit_cost', 'material_cost'];
+    for (const X of ['T', 'P', 'K']) {
+      console.log(`\n[${PAGES[X].name}, level 2: the rows read without their money, with the server's "no price" flags]`);
+      await seed(X);
+      // Ann's entry stored with no rate (before the list had hers): the list
+      // has one now, but what is stored adds nothing to the job's cost.
+      await q(`INSERT INTO daily_tracking (row_id, project_id, company_code, division, date, employee, job_class, cost_code, sub_code,
+                 rate, labor_hours, quantity)
+               VALUES ('d0', $1, $2, $3, '2026-12-11', 'Ann', 'Laborer', 'Site', 'Grade', 0, 8, 4)`, [JOB, CO, PAGES[X].division]);
+      const tab = await openTab(4, X + '2', X);
+      await tab.page.evaluate(job => openDailyView(job), JOB);
+      await tab.page.waitForFunction(job => !!document.getElementById('daily-tbody-' + job), JOB, { timeout: 15000 });
+      await quiet(tab.log);
+      const chipsOf = id => tab.page.evaluate(({ job, id }) => {
+        const i = (getProj(job).dailyRows || []).findIndex(r => String(r.id) === id);
+        const cell = document.querySelector(`#daily-tbody-${job} [data-i="${i}"]`);
+        const tr = cell && cell.closest('tr');
+        return tr ? [...tr.querySelectorAll('.dr-np[data-np]')].filter(s => s.textContent.trim()).map(s => s.dataset.np).sort().join(' ') : null;
+      }, { job: JOB, id });
+      const held = await tab.page.evaluate(({ job, keys }) => (getProj(job).dailyRows || []).map(r => ({
+        id: String(r.id), money: keys.filter(k => Object.prototype.hasOwnProperty.call(r, k)), noPrice: r.noPrice ? JSON.stringify(r.noPrice) : null,
+        hours: r.labor_hours })), { job: JOB, keys: HELD_MONEY });
+      const h0 = held.find(r => r.id === 'd0'), h1 = held.find(r => r.id === 'd1');
+      assert('the rows are held without their money (as read)', held.length === 2 && held.every(r => r.money.length === 0), JSON.stringify(held));
+      assert('  each with the server\'s flags: the entry stored at no rate has labor unpriced, the priced one none',
+        h0 && h0.noPrice === '{"labor":true,"equip":false,"material":false}' && h1 && h1.noPrice === '{"labor":false,"equip":false,"material":false}', JSON.stringify(held));
+      assert('  drawn: "No price on file" on its labor, though its employee is on the list with a rate now; none on the priced row',
+        (await chipsOf('d0')) === 'labor' && (await chipsOf('d1')) === '', `${await chipsOf('d0')} / ${await chipsOf('d1')}`);
+      const nothingDrawn = await tab.page.evaluate(job => /undefined|NaN/.test(document.getElementById('daily-tbody-' + job).innerText), JOB);
+      assert('  nothing in the table reads "undefined" or "NaN"', !nothingDrawn);
+
+      const n = tab.log.length;
+      await dailySet(tab.page, await rowIndex(tab.page, 'd0'), 'labor_hours', '9');
+      await quiet(tab.log);
+      let st = await storedRow('d0');
+      assert('its hours edited: stored with the new hours and the rate it had (0), no rate sent',
+        st && st.labor_hours === 9 && st.rate === 0 && rowsSent(since(tab.log, n)).length > 0 && rowsSent(since(tab.log, n)).every(r => moneyIn(r).length === 0),
+        JSON.stringify({ st, sent: rowsSent(since(tab.log, n)) }));
+      assert('  still "No price on file" (from the write\'s answer)', (await chipsOf('d0')) === 'labor', await chipsOf('d0'));
+
+      await dailySet(tab.page, await rowIndex(tab.page, 'd0'), 'employee', 'Dale');
+      await quiet(tab.log);
+      await until(async () => (await chipsOf('d0')) === '', 3000);
+      st = await storedRow('d0');
+      assert('its employee changed to one on the list: the server prices it (30) and the marker goes, without a reload',
+        st && st.employee === 'Dale' && st.rate === 30 && (await chipsOf('d0')) === ''
+        && await tab.page.evaluate(job => JSON.stringify(getProj(job).dailyRows.find(r => String(r.id) === 'd0').noPrice) === '{"labor":false,"equip":false,"material":false}', JOB),
+        JSON.stringify({ st, chips: await chipsOf('d0') }));
+      // The employee pick fills the rate from the page's own list, which has
+      // none below level 3: whatever that leaves is no figure, and not sent.
+      const held2 = await tab.page.evaluate(({ job, keys }) => (getProj(job).dailyRows || [])
+        .flatMap(r => keys.filter(k => Object.prototype.hasOwnProperty.call(r, k)).map(k => ({ id: String(r.id), k, v: r[k] }))), { job: JOB, keys: HELD_MONEY });
+      assert('  still no figure of money held on any row (30 is the server\'s alone)', held2.every(e => !(parseFloat(e.v) > 0)), JSON.stringify(held2));
+      assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
       await tab.ctx.close();
     }
   } finally {

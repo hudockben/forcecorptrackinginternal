@@ -19,7 +19,9 @@
  * way: without what its bid is priced at (redactJob below). A save of such a
  * copy keeps the stored prices (api/lib/job-money-keep.js keepBid). So is a
  * division's lists record: without pay rates, machine rates or supplier
- * details (redactLists below).
+ * details (redactLists below). And so are Daily Tracking rows, each with its
+ * "no price on file" flags in their place (dailyRowShown below); level 1 and
+ * 2 still see a payroll haul's truck price and total (payrollHaulShown).
  */
 
 // A Daily Tracking row's money, as api/daily-rows.js sends a row
@@ -43,6 +45,51 @@ function without(keys) {
 const dailyRowWithoutMoney = without(DAILY_MONEY_KEYS);
 /** A trucking entry without its rate. */
 const truckingEntryWithoutMoney = without(TRUCKING_MONEY_KEYS);
+
+// ── Daily Tracking rows below level 3 ───────────────────────────────────
+// Below level 3 (level 1, level 2 and sales, in the row's division) a Daily
+// Tracking row is read without its money keys (DAILY_MONEY_KEYS above), and
+// says instead where it has no price on file (noPrice): the job pages mark
+// those entries "No price on file", whose hours or units add nothing to the
+// job's cost, so that someone who cannot see or set a rate knows to ask a
+// level 3 or an admin. Worked out from the row as stored, never from the
+// lists: a row stored at 0 keeps its mark once the list has a rate, since
+// nothing prices it again until an input that sets its price changes
+// (api/lib/daily-money.js). A price of 0 is "none" here, as the server stores
+// a blank one as 0; a haul's rate of 0 is its price (the truck pays the
+// driver), and a total an import set covers every part of its row:
+//   labor     labour hours, and a pay rate of 0
+//   equip     machine hours, a machine price of 0, and no machine total
+//   material  units purchased, a unit cost of 0, and no material cost
+
+// Read when called: api/lib/daily-money.js is not loaded with this file.
+const isHaulRow = row => require('./daily-money').isHaul(row && row.field_type);
+const amount = v => { const f = parseFloat(v); return Number.isFinite(f) ? f : 0; };
+
+/** A daily row's "no price on file" flags, from the row as api/daily-rows.js sends it (with its money). */
+function dailyNoPrice(row) {
+  const out = { labor: false, equip: false, material: false };
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return out;
+  if (amount(row.total_cost) > 0 || isHaulRow(row)) return out;
+  out.labor    = amount(row.labor_hours) > 0 && amount(row.rate) === 0;
+  out.equip    = amount(row.equip_hours) > 0 && amount(row.equip_unit_cost) === 0 && !(amount(row.equip_total_override) > 0);
+  out.material = amount(row.units_purchased) > 0 && amount(row.unit_cost) === 0 && !(amount(row.material_cost) > 0);
+  return out;
+}
+
+/** A daily row as sent below level 3: without its money keys, with its noPrice flags. */
+function dailyRowShown(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+  return Object.assign(dailyRowWithoutMoney(row), { noPrice: dailyNoPrice(row) });
+}
+
+// A payroll haul as the Trucking tab lists it (api/daily-rows.js
+// ?trucking=1): level 1 and 2 see trucking money, so the truck's price and
+// its total stay; the driver's pay rate and the material money go. (Sales is
+// sent none of it: dailyRowWithoutMoney.)
+const PAYROLL_HAUL_HIDDEN_KEYS = Object.freeze(DAILY_MONEY_KEYS.filter(k => k !== 'equip_unit_cost' && k !== 'equip_total_override'));
+/** A payroll haul as sent to level 1 and 2: its truck's price and total, no other money. */
+const payrollHaulShown = without(PAYROLL_HAUL_HIDDEN_KEYS);
 
 // What a caller below level 3 is sent of a Cost Tracking row
 // (fct_*cost_rows): which row it is and its status, nothing it is bid at.
@@ -280,6 +327,10 @@ module.exports = {
   TRUCKING_MONEY_KEYS,
   COST_ROW_SHOWN_KEYS,
   dailyRowWithoutMoney,
+  dailyNoPrice,
+  dailyRowShown,
+  PAYROLL_HAUL_HIDDEN_KEYS,
+  payrollHaulShown,
   truckingEntryWithoutMoney,
   costRowShown,
   bidWeights,

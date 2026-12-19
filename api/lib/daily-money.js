@@ -402,5 +402,5 @@ async function readKeeperContext(sql, { companyCode, division, projectId, rows, 
 
 module.exports = {
   TRAVEL_RATE, SQL_HAUL_RE, SQL_TRAVEL_RE, SQL_TRUCK_CLASS_RE, SQL_RATE_LEAD_RE, MONEY_KEYS, OLD_JOB_LIST_KEY,
-  isKeeper, isTruckRow, autoRate, rateOut, priceNewRow, putCandidates, readKeeperContext, twinOf, exactTwinOf,
+  isKeeper, isHaul, isTruckRow, autoRate, rateOut, priceNewRow, putCandidates, readKeeperContext, twinOf, exactTwinOf,
 };
