@@ -142,6 +142,16 @@
     dust: 'Dust', trucking: 'Trucking', intercompany: 'Intercompany', payroll: 'Payroll',
     scheduler: 'Scheduler', executive: 'Executive', fuel_admin: 'Fuel', purchase_orders: 'POs'
   };
+  /* Shorter still, on the map alone (n9): for a work area whose name would
+   * otherwise lie on the margin's road at the screen's edge ("Intercompany"
+   * at 1000-1024 px holding all thirteen divisions). Its card, the chips by
+   * the prompt and a screen reader keep the division's name. */
+  var TIGHT = { intercompany: 'Interco' };
+  // The name a work area's label shows, by how much room it was given.
+  function nameOf(m, P) {
+    var how = P.label[m.id];
+    return how === 'tight' ? TIGHT[m.key] || m.short : how === 'short' ? m.short : m.name;
+  }
   // History is drawn like Executive: a slate pad, filled, never hollow.
   // Mathis itself (the site office, "Everything") is the app's green.
   var CORE_TINT = '#15803d', DOCS_TINT = '#b7791f', CHATS_TINT = '#78716c';
@@ -2182,13 +2192,24 @@
           // Beside the road's lane, out of the gutter; else (wider than
           // its whole margin) beside the lane and into the gutter; else,
           // as before the lanes, at the screen's edge.
-          var hw = Math.max(P.pos[m.id].lw, (P.pos[m.id].pw || 0) + 8) / 2, lo = side === 0 ? laneW + hw : w - margin + GUTTER + hw, hi = side === 0 ? margin - GUTTER - hw : w - laneW - hw;
-          var loT = side === 0 ? laneMin + hw : lo, hiT = side === 0 ? hi : w - laneMin - hw;
-          var wide = hw * 2 > margin - 20, lo2 = side === 0 ? laneMin + hw : w - margin + LABEL_GAP + hw, hi2 = side === 0 ? margin - LABEL_GAP - hw : w - laneMin - hw;
-          P.pos[m.id].x = lo <= hi ? clamp(P.pos[m.id].x, lo, hi)
-            : loT <= hiT ? (side === 0 ? hiT : loT)
-            : wide && lo2 <= hi2 ? (side === 0 ? hi2 : lo2)
-            : side === 0 ? Math.min(2 + hw, margin - LABEL_GAP - hw) : Math.max(w - 2 - hw, w - margin + LABEL_GAP + hw);
+          // At the screen's edge a name lies on the margin's road: one with a
+          // name shorter still (TIGHT) takes it there instead (n9).
+          for (var tries = 0; tries < 2; tries++) {
+            var hw = Math.max(P.pos[m.id].lw, (P.pos[m.id].pw || 0) + 8) / 2, lo = side === 0 ? laneW + hw : w - margin + GUTTER + hw, hi = side === 0 ? margin - GUTTER - hw : w - laneW - hw;
+            var loT = side === 0 ? laneMin + hw : lo, hiT = side === 0 ? hi : w - laneMin - hw;
+            var wide = hw * 2 > margin - 20, lo2 = side === 0 ? laneMin + hw : w - margin + LABEL_GAP + hw, hi2 = side === 0 ? margin - LABEL_GAP - hw : w - laneMin - hw;
+            var edge = !(lo <= hi) && !(loT <= hiT) && !(wide && lo2 <= hi2);
+            if (edge && !tries && m.kind === 'div' && TIGHT[m.key] && P.label[m.id] !== 'tight') {
+              P.label[m.id] = 'tight';
+              P.pos[m.id].lw = lw(m, P);
+              continue;
+            }
+            P.pos[m.id].x = lo <= hi ? clamp(P.pos[m.id].x, lo, hi)
+              : loT <= hiT ? (side === 0 ? hiT : loT)
+              : wide && lo2 <= hi2 ? (side === 0 ? hi2 : lo2)
+              : side === 0 ? Math.min(2 + hw, margin - LABEL_GAP - hw) : Math.max(w - 2 - hw, w - margin + LABEL_GAP + hw);
+            break;
+          }
           P.shown.push(m.id);
         });
         // A column is a chain: each work area joined to the one above it, the top
@@ -2209,7 +2230,7 @@
     function planCompact(mode, sheet, live) {
       var R = rects(), w = S.w, h = S.h;
       var P = { key: '', mode: mode, compact: true, sheet: Boolean(sheet), ring: false, list: false, margin: Math.max(16, (w - COLUMN) / 2), R: R,
-        pos: Object.create(null), label: Object.create(null), shown: [], more: 0, links: [], routes: Object.create(null), tips: Object.create(null), geo: Object.create(null) };
+        pos: Object.create(null), label: Object.create(null), wrap: Object.create(null), shown: [], more: 0, links: [], routes: Object.create(null), tips: Object.create(null), geo: Object.create(null) };
       var region;
       if (sheet) {
         var side = w > h * 1.3 && w >= 640;
@@ -2288,9 +2309,9 @@
       // for a road with a name's edge on it, or over a drawing or a button),
       // counted no further than `cap`; Infinity where a marker lies on
       // another or on the office.
-      var lastClean = null;
+      var lastClean = null, lastOvers = 0, lastLines = [];
       function flawsOf(cap) {
-        lastClean = null;
+        lastClean = null; lastOvers = 0; lastLines = [];
         if (crowded(P, order)) return Infinity;
         var was = { roads: P.roads, pieces: P.pieces, paths: P.paths, routes: P.routes, links: P.links, keep: P.keep };
         P.shown = order.map(function (m) { return m.id; }).concat('core');
@@ -2298,6 +2319,8 @@
         routesInto(P);
         P.probe = null;
         var f = P.flaws;
+        lastOvers = P.overs || 0;
+        lastLines = (P.overLines || []).slice();
         // A clear seating's roads, kept: the one chosen is not laid twice.
         if (!f) lastClean = { key: seatKey(P), roads: P.roads, pieces: P.pieces, paths: P.paths, routes: P.routes, links: P.links, keep: P.keep };
         // (and the plan as it was: nothing is added to a probe's roads)
@@ -2312,6 +2335,7 @@
       // tablet): seated until every road is clear.
       var search = (P.ring && !sheet) || (sheet && !P.tiles && !P.list);
       var memo = search && S.ringMemo && S.ringMemo[memoKey];
+      var rx0 = region.x0, rx1 = region.x1;
       var bw0 = core.bw, turns = [0, 0.09, -0.09, 0.18, -0.18, 0.27, -0.27, 0.36, -0.36, 0.45, -0.45, 0.54, -0.54, 0.63, -0.63];
       var lay = function (c) {
         pick = pickDivisions(divs, c[0]);
@@ -2322,6 +2346,15 @@
         n = order.length; tree = n >= 5;
         core.bw = Math.round(bw0 * [1, 0.84, 0.7][c[1]]);
         shortAll = Boolean(c[3]);
+        // (c[4]: the names and figure lines kept that much further in from
+        // the screen's sides, a road's width for the way round outside them)
+        region.x0 = rx0 + (c[4] || 0); region.x1 = rx1 - (c[4] || 0);
+        // (c[5]: the work areas whose figure lines go on two lines)
+        P.wrap = Object.create(null);
+        (c[5] || []).forEach(function (id) {
+          var wm = S.byId[id], line = wm && restingLine(wm).t, two = line && splitLine(line);
+          if (two) P.wrap[id] = { t: line, a: two[0], b: two[1] };
+        });
         seat(turns[c[2]]);
         relax(P, order, region);
       };
@@ -2337,9 +2370,9 @@
         if (flawsOf(0) > 0) { memo = null; if (S.ringMemo) delete S.ringMemo[memoKey]; lay(first); }
         else P.clean = lastClean;
       }
-      if (search && !memo) { P.clean = null; var f0 = flawsOf(0); P.clean = lastClean; }
-      if (search && (memo ? memo.c : f0 > 0)) {
-        var cands = [], found = null, fewest = Infinity;
+      if (search && !memo) { P.clean = null; var f0 = flawsOf(0), o0 = lastOvers, l0 = lastLines; P.clean = lastClean; }
+      if (search && (memo ? memo.c : f0 > 0 || o0 > 0)) {
+        var cands = [], found = null, fewest = Infinity, fewestO = Infinity;
         // The ring: turned a little (5 degrees a step), the office smaller,
         // then one work area fewer ("+n more" takes the rest, as on a
         // crowded desk). A sheet keeps every work area (it is the only way
@@ -2349,12 +2382,47 @@
         else { for (var rm = 10 - hubs.length; rm >= 3; rm--) for (sz = 0; sz < 3; sz++) for (ti = 0; ti < turns.length; ti++) cands.push([rm, sz, ti, 0]); }
         if (memo) found = memo.c === 'tiles' ? null : memo.c;
         else {
-          // (the first is the seating already tried)
-          if (f0 < Infinity) { fewest = f0; found = cands[0]; }
-          for (var ci = 1; ci < cands.length && fewest > 0; ci++) {
+          // (the first is the seating already tried) Fewest flaws first,
+          // then fewest roads under a plate (n9), and never a work area
+          // fewer on the ring for a road under a plate alone.
+          var lines = [];
+          if (f0 < Infinity) { fewest = f0; fewestO = o0; found = cands[0]; lines = l0; }
+          for (var ci = 1; ci < cands.length && (fewest > 0 || fewestO > 0); ci++) {
+            if (!sheet && !fewest && cands[ci][0] < cands[0][0]) break;
             lay(cands[ci]);
-            var f = flawsOf(fewest - 1);
-            if (f < fewest) { fewest = f; found = cands[ci]; P.clean = lastClean; }
+            var f = flawsOf(fewestO > 0 && fewest < Infinity ? fewest : fewest - 1);
+            if (f < fewest || (f === fewest && f < Infinity && lastOvers < fewestO)) { fewest = f; fewestO = lastOvers; found = cands[ci]; P.clean = lastClean; lines = lastLines; }
+          }
+          // Still a road under a name or a figure line in the best clear
+          // seating: the seatings tried again with every name and figure line
+          // further in from the screen's sides, where the way round the ring
+          // runs: 5 px, then 10 and 15 (n9: at 390 x 844 a busier login's
+          // "50 POs awaiting" lay across the road round the left of every
+          // seating with all its work areas; at 430 x 932 5 px was not
+          // enough).
+          // Then, where it is a figure line the road runs under (Docs' "4
+          // documents" at 393 x 851 with a busier login's figures, where no
+          // seating moved in is clear), the seatings tried with that line on
+          // two lines, narrower, as a desk's margin has it. (At 375 x 812,
+          // and at 393 x 851 with fewer figures, no seating with every work
+          // area is clear even so: one road stays under "50 POs awaiting"
+          // there rather than a work area going to "+n more".)
+          if (found && !fewest && fewestO > 0) {
+            var kept = P.clean, insets = [5, 10, 15];
+            var tryAll = function (extra) {
+              for (var ii = 0; ii < insets.length && fewestO > 0; ii++) {
+                for (var wi = 0; wi < cands.length && fewestO > 0; wi++) {
+                  if (!sheet && cands[wi][0] < cands[0][0]) break;
+                  var wc = cands[wi].slice(0, 4).concat([insets[ii]], extra);
+                  lay(wc);
+                  if (!flawsOf(0) && lastOvers < fewestO) { fewestO = lastOvers; found = wc; kept = lastClean; lines = lastLines; }
+                }
+              }
+            };
+            tryAll([]);
+            var twoIds = lines.filter(function (id) { var wm = S.byId[id], line = wm && restingLine(wm).t; return Boolean(line && splitLine(line)); });
+            if (fewestO > 0 && twoIds.length) { insets = [0, 5, 10]; tryAll([twoIds]); }
+            P.clean = kept;
           }
           // A ring with nothing clear: the seating with the fewest flaws,
           // else (nothing even uncrowded) the fewest work areas.
@@ -2521,7 +2589,7 @@
     function lw(m, P) {
       // (a compact plan's names, the sheet's too, are 11.5 px: .mn-compact)
       var px = P.compact ? 11.5 : 12.5;
-      var t = P.label[m.id] === 'short' ? m.short : m.name;
+      var t = nameOf(m, P);
       var line = restingLine(m).t, two = wrapOf(P, m.id, line);
       // the amber dot after a name that needs attention: 6 px and its gap
       var dot = m.kind === 'div' && attentionOf(m).length ? 12 : 0;
@@ -2987,7 +3055,7 @@
       // past its cap: a work area with no road (ten flaws), or a road with a
       // name's or a figure line's edge on it, or over a drawing or a button.
       var flaws = 0, cap = P.probe ? P.probe.cap : Infinity;
-      P.flaws = 0; P.flawed = [];
+      P.flaws = 0; P.flawed = []; P.overs = 0; P.overLines = [];
       for (var oi = 0; oi < order.length; oi++) {
         var id = order[oi], a = P.pos[id], best = null;
         var consider = function (c) {
@@ -3005,6 +3073,10 @@
           // first: they are cheaper than the crowding, and prune more.
           var edges = edgesOn(way, half, plates), score = base + bad * 40 + edges * 200;
           if (best && score >= best.score) return;
+          // Wholly under a name or a figure line: allowed, as a map's label
+          // sits across its road, but a way clear of every plate is taken
+          // where there is one (n9).
+          if (underPlate(way, half, plates)) { score += 150; if (best && score >= best.score) return; }
           if (way.length > 2) {
             var be = bendEdges(way, half, plates);
             edges += be; score += be * 200;
@@ -3037,6 +3109,14 @@
           continue;
         }
         if (best.edges || best.hard) { flaws++; P.flawed.push(id); if (flaws > cap) break; }
+        // A road wholly under a name or a figure line is no flaw (a map's
+        // label sits across its road), but the seating search takes one
+        // with none where it finds one (n9: "50 POs awaiting" lay across
+        // the left road on a 390 x 844 ring and an 844 x 390 sheet).
+        // (and whose figure line it is, where it is one: the search may
+        // put that line on two lines)
+        var under = underPlate(best.way, half, plates);
+        if (under) { P.overs++; if (under.line && P.overLines.indexOf(under.line) < 0) P.overLines.push(under.line); }
         paths[id] = roadPath(best.way, 7, 3);
         ways[id] = best.way;
         var at = null;
@@ -3081,7 +3161,7 @@
         var p = P.pos[id], m = S.byId[id];
         if (!p || !m) return;
         var dims = hitDims(p), top = p.y + dims.h / 2 + dims.gap, nh = small ? 19 : 20;
-        var name = id === 'core' ? 'Everything' : m.kind === 'more' ? '+' + P.more + ' more' : P.label[id] === 'short' ? m.short : m.name;
+        var name = id === 'core' ? 'Everything' : m.kind === 'more' ? '+' + P.more + ' more' : nameOf(m, P);
         // (the label's 8 px padding either side, a division's 7 px key and
         // its gap, an amber dot and its gap; a line's 6 px either side)
         var nw = textW(name, small ? 11.5 : 12.5) + (m.kind === 'div' ? 29 + (attentionOf(m).length ? 12 : 0) : 16);
@@ -3089,7 +3169,7 @@
         var line = restingLine(m).t, two = wrapOf(P, id, line);
         if (!line) return;
         var w2 = (two ? Math.max(textW(two.a, 11, 400), textW(two.b, 11, 400)) : textW(line, 11, 400)) + 12;
-        out.push({ l: p.x - w2 / 2, r: p.x + w2 / 2, t: top + nh, b: top + nh + (two ? 31 : 16) });
+        out.push({ l: p.x - w2 / 2, r: p.x + w2 / 2, t: top + nh, b: top + nh + (two ? 31 : 16), line: id });
       });
       return out;
     }
@@ -3116,6 +3196,21 @@
         }
       }
       return n;
+    }
+    /* The plate a square way runs under anywhere along its legs (the plate
+     * over the road's whole width there and 2 px either side), or null. */
+    function underPlate(way, half, plates) {
+      var h = half + 2;
+      for (var i = 1; i < way.length; i++) {
+        var a = way[i - 1], b = way[i], vert = Math.abs(a.x - b.x) < 0.5;
+        var x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+        for (var q = 0; q < plates.length; q++) {
+          var K = plates[q];
+          if (vert ? (K.b <= y0 || K.t >= y1 || K.l > a.x - h || K.r < a.x + h) : (K.r <= x0 || K.l >= x1 || K.t > a.y - h || K.b < a.y + h)) continue;
+          return K;
+        }
+      }
+      return null;
     }
     /* The same along a way's rounded bends (as roadPath draws them, radius
      * 7, eight steps): at each point the road's cross-section (its width
@@ -3571,10 +3666,10 @@
         if (!n.el) return;
         n.el.hidden = !n.shown;
         if (!p) return;
-        var useShort = P.label[n.id] === 'short';
-        n.nameEl.textContent = useShort ? n.short : n.name;
+        var shown = nameOf(n, P);
+        n.nameEl.textContent = shown;
         if (n.lineEl) showLine(n, P);
-        if (useShort && n.short !== n.name) n.el.setAttribute('aria-label', n.name); else n.el.removeAttribute('aria-label');
+        if (shown !== n.name) n.el.setAttribute('aria-label', n.name); else n.el.removeAttribute('aria-label');
         var hitSize = Math.max(36, Math.round(p.r * 2 + 12)), dims = hitDims(p);
         n.el.style.setProperty('--hit', hitSize + 'px');
         if (bb || p.pw) { n.el.style.setProperty('--hitw', dims.w + 'px'); n.el.style.setProperty('--hith', dims.h + 'px'); }
@@ -3929,11 +4024,8 @@
       function add(bb, p) { l = Math.min(l, bb.l - p); t = Math.min(t, bb.t - p); r = Math.max(r, bb.r + p); b = Math.max(b, bb.b + p); }
       S.sparks.forEach(function (q) { add(pathBox(q.path), pad); });
       S.pulses.forEach(function (q) { add(pathBox(q.path), pad); });
-      if (S.rings.length && S.plan) {
-        var cb = coreBox(S.plan.pos.core), cx = cb ? cb.cx : S.core ? S.core.x : 0, cy = cb ? cb.cy : S.core ? S.core.y : 0;
-        var hw = (cb ? cb.w / 2 : 8) + 54, hh = (cb ? cb.h / 2 : 8) + 54;
-        add({ l: cx - hw, t: cy - hh, r: cx + hw, b: cy + hh }, 4);
-      }
+      var cb = S.rings.length && S.plan ? coreBox(S.plan.pos.core) : null;
+      if (cb) add({ l: cb.cx - cb.w / 2 - 54, t: cb.cy - cb.h / 2 - 54, r: cb.cx + cb.w / 2 + 54, b: cb.cy + cb.h / 2 + 54 }, 4);
       var A = S.fxAlign;
       if (l === Infinity || !A) return;
       // on whole canvas pixels, and so on whole device pixels
@@ -4065,12 +4157,13 @@
         haul(c, { path: p.path, out: true, rgb: p.rgb, a: 1, s: truckLen(P), big: p.bright }, e, W);
         return true;
       });
-      // An answer finished: a dashed green line steps out once from the yard.
+      // An answer finished: a dashed green line steps out once from the yard
+      // (none where the plan has no yard: done() starts none, and one under
+      // way when a conversation takes the office away stops).
       S.rings = S.rings.filter(function (r) {
-        var f = (now - r.t0) / 1400;
-        if (f >= 1 || !S.core) return false;
-        var bb = coreBox(P.pos.core), cx = bb ? bb.cx : S.core.x, cy = bb ? bb.cy : S.core.y;
-        var hw = (bb ? bb.w / 2 : S.core.r || 8) + 6 + f * 44, hh = (bb ? bb.h / 2 : S.core.r || 8) + 6 + f * 44;
+        var f = (now - r.t0) / 1400, bb = coreBox(P.pos.core);
+        if (f >= 1 || !S.core || !bb) return false;
+        var cx = bb.cx, cy = bb.cy, hw = bb.w / 2 + 6 + f * 44, hh = bb.h / 2 + 6 + f * 44;
         var l = fxLine(cx - hw), t = fxLine(cy - hh), rr = fxLine(cx + hw), b = fxLine(cy + hh);
         c.globalAlpha = 0.75 * (1 - f);
         c.strokeStyle = css(GREEN_SOFT, 1);
@@ -4152,8 +4245,12 @@
     function done() {
       if (!S.busy) return;
       setBusy(false);
-      if (!S.reduced) S.rings.push({ t0: performance.now() });
-      // Done: the hat is plain again at once (the ring says it finished).
+      // The office's yard steps a dashed line out once (n9: only from a
+      // yard in view: in a conversation the core is the bar's hard hat, and
+      // the line stepped out over the bar, a faint dashed box at the top
+      // left; a phone's conversation hides the effects, mn-hush).
+      if (!S.reduced && S.plan && coreBox(S.plan.pos.core) && !stage.classList.contains('mn-hush')) S.rings.push({ t0: performance.now() });
+      // Done: the hat is plain again at once.
       S.coreFlare = 0;
       if (S.core && S.core.glowEl) S.core.glowEl.classList.remove('flare');
       if (S.plan && coreBox(S.plan.pos.core)) flare(0.2);

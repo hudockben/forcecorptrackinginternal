@@ -62,6 +62,18 @@
  *     notch; destroy takes its marks off the page. The phone ring's roads
  *     are walked bends and all, kept off "+n more", every work area on one,
  *     on a busier login's data and on all thirteen divisions.
+ *   - polish (section 14, n9): no dashed line steps out over the bar when
+ *     an answer finishes in a conversation (the yard still steps its own
+ *     out on the empty console); a busier login's phone ring (390×844,
+ *     393×851, 430×932; the plain figures' at 390×844 and 430×932) and
+ *     Change sheet (844×390) keep their roads off Purchase Orders' figure
+ *     line (the rings off every name and figure line); "Interco" stands
+ *     in for "Intercompany" where the whole name lay on the margin's road
+ *     (1000-1024 px, all thirteen); the bar fits an iPhone SE and a 320 px
+ *     phone for every login, and a login without "Changes" keeps
+ *     "Divisions" in it down to 345 px; the n8 map (73f77f9's) under
+ *     today's page, and today's under the m19 and m17 pages and widgets,
+ *     draw, narrow and are answered.
  *
  * Harness: a stub server (exported as startStub for the preview pictures and
  * the frame-cost script) serving the repository's own page, widget and map,
@@ -326,9 +338,19 @@ function m19Page() {
   return real && /<script src="mathis\.js\?v=m19" defer><\/script>/.test(real) ? { src: real, from: M19_SHA } : { src: null, from: null };
 }
 
+/* The n8 map (73f77f9's, the site plan as pushed before n9), still cached:
+ * a browser holding it can run it under today's page. From git, as pushed;
+ * null when the clone lacks it (the checks then fail, they never skip). */
+const N8_SHA = '73f77f9';
+function n8Map() {
+  const real = gitShow(N8_SHA + ':mathis-neurons.js');
+  return real && /if \(!S\.reduced\) S\.rings\.push\(\{ t0: performance\.now\(\) \}\);/.test(real) && !/function underPlate\(/.test(real)
+    ? { src: real, from: N8_SHA } : { src: null, from: null };
+}
+
 function startStub() {
   const S = {
-    profile: 'admin', oldServer: false, noMeans: false, rich: false, fail: {}, widget: 'current', page: 'current', module: true,
+    profile: 'admin', oldServer: false, noMeans: false, rich: false, fail: {}, widget: 'current', page: 'current', map: 'current', module: true,
     posts: [], hits: { pulse: 0, catalog: 0, library: 0, list: 0 }, answerMs: 300,
     neuronsDelay: 0, catalogDelay: 0,
   };
@@ -358,6 +380,9 @@ function startStub() {
   S.m19From = M19W.from;
   const M19P = m19Page();
   S.m19PageFrom = M19P.from;
+  // The map as pushed before n9 (n8, 73f77f9's).
+  const N8 = n8Map();
+  S.n8From = N8.from;
 
   function catalog() {
     const p = PROFILES[S.profile];
@@ -492,9 +517,12 @@ function startStub() {
     }
     if (p === '/mathis-neurons.js') {
       if (!S.module) { res.writeHead(404); return res.end(); }
+      S.mapUrl = u.pathname + u.search;
+      // map 'n8': the map as cached from before n9 (73f77f9's).
+      const mapSrc = S.map === 'n8' && N8.src ? N8.src : src('mathis-neurons.js');
       // A slow connection, or a stalled request for the map alone.
-      if (S.neuronsDelay) return setTimeout(() => file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8'), S.neuronsDelay);
-      return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
+      if (S.neuronsDelay) return setTimeout(() => file(res, mapSrc, 'text/javascript; charset=utf-8'), S.neuronsDelay);
+      return file(res, mapSrc, 'text/javascript; charset=utf-8');
     }
     res.writeHead(404); res.end();
   });
@@ -592,6 +620,7 @@ async function main(chromium) {
     S.page = o.page || 'current';
     S.fail = Object.assign({}, o.fail || {});
     S.widget = o.widget || 'current';
+    S.map = o.map || 'current';
     S.module = o.module !== false;
     S.posts = [];
     S.hits = { pulse: 0, catalog: 0, library: 0, list: 0 };
@@ -668,8 +697,10 @@ async function main(chromium) {
     // n5 (a drawn core mark for Everything) since 2026-12-17; n6 (green ink, slate
     // greys, the column's white band) since 2026-12-18; n7 (a resized window
     // shows one picture, for its new size); n8 (the site plan) since
-    // 2026-12-18.
-    const map = html.indexOf('<script src="mathis-neurons.js?v=n8" async id="mathis-neurons"></script>');
+    // 2026-12-18; n9 (no dashed line over the bar in a conversation, the
+    // phone's roads off a figure line, "Interco" at the edge) since
+    // 2026-12-19.
+    const map = html.indexOf('<script src="mathis-neurons.js?v=n9" async id="mathis-neurons"></script>');
     // m6 (library folders), m7 (a folder's clear-out) since 2026-12-16, m8
     // (plan sets), m9 (reading a set's sheets as pictures), m10 (change
     // cards) since 2026-12-17, m11 (the cards' slate greys) since
@@ -681,7 +712,7 @@ async function main(chromium) {
     // panel fits a change card; a file's own tab is noopener): the pin
     // follows the widget's version.
     const widget = html.indexOf('<script src="mathis.js?v=m20" defer></script>');
-    ok('the map is loaded by its own versioned URL (n8), async, never ahead of the deferred widget (m20)',
+    ok('the map is loaded by its own versioned URL (n9), async, never ahead of the deferred widget (m20)',
       map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
     ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',
       /body\.has-map \.bar, body\.has-map #mathis-module \{ position: relative; z-index: 1; \}/.test(html)
@@ -2392,9 +2423,10 @@ async function main(chromium) {
   // more" (390×844). Each seating is now tried until one has no plate on a
   // road, bends and all, and the "+n more" chip is kept clear like a name.
   // A road wholly under a plate ("over") is allowed, as a map's label sits
-  // across its road (round 3's rule: better than a plate's end on it); at
-  // 390×844 the seating with no edge on a bend has "50 POs awaiting" across
-  // the left road, where round 4's had a bend under Docs' edge.
+  // across its road (round 3's rule: better than a plate's end on it), but
+  // a seating with none is taken where there is one (n9: at 390×844 the
+  // seating with no edge on a bend had "50 POs awaiting" across the left
+  // road; section 14 holds it clear).
   await section('a phone ring: no name or figure line along a haul road', async () => {
     const cases = [[390, 844], [390, 800], [360, 740]].map(([w, h]) => [w, h, {}])
       .concat([[390, 844], [412, 839], [393, 851], [412, 915], [360, 740], [353, 745], [360, 732], [393, 727]].map(([w, h]) => [w, h, { rich: true }]))
@@ -2714,6 +2746,203 @@ async function main(chromium) {
     ok('  destroy takes the mark and the map away', !/\bmn-(backdrop|has-ring)\b/.test(after.cls) && after.left === 0, JSON.stringify(after));
     ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
     await close(p);
+  });
+
+  // ── 14. Polish (n9, 2026-12-19) ──────────────────────────────────────
+  // REGRESSION (n8): when an answer finished in a conversation a dashed
+  // line stepped out once from the yard, but a conversation has no yard:
+  // the core is the bar's hard hat, so the line stepped out over the bar,
+  // a faint grey dashed box (about 75 × 79 px) at the top left of the
+  // console. It steps out only from the office's yard now. Each frame from
+  // the question to 1.6 s after the answer is watched: the map's list of
+  // those lines, and any ink of its effects over the bar once the answer is
+  // in (while it comes the busy frame is round the hat, as it should be).
+  const watchFx = p => p.evaluate(() => {
+    const w = window.__fx = { rings: 0, ink: 0, frames: 0, inkOn: false, stop: false };
+    const fx = document.querySelector('.mn-fx'), c = fx && fx.getContext('2d');
+    (function f() {
+      const st = map && map._debug && map._debug.state;
+      if (st) w.rings = Math.max(w.rings, st.rings.length);
+      if (c && w.inkOn) {
+        const bar = document.querySelector('.bar').getBoundingClientRect(), r = fx.getBoundingClientRect(), k = fx.width / (r.width || 1);
+        const x0 = Math.max(0, bar.left - r.left), y0 = Math.max(0, bar.top - r.top), x1 = Math.min(r.width, bar.right - r.left), y1 = Math.min(r.height, bar.bottom - r.top);
+        if (x1 > x0 && y1 > y0) {
+          const d = c.getImageData(Math.floor(x0 * k), Math.floor(y0 * k), Math.max(1, Math.ceil((x1 - x0) * k)), Math.max(1, Math.ceil((y1 - y0) * k))).data;
+          for (let i = 3; i < d.length; i += 4) if (d[i] > 8) w.ink++;
+        }
+      }
+      w.frames++;
+      if (!w.stop) requestAnimationFrame(f);
+    })();
+  });
+  await section('n9: no dashed line over the bar when an answer finishes in a conversation', async () => {
+    for (const [vp, o] of [[{ width: 1440, height: 900 }, {}], [{ width: 1440, height: 900 }, { dsf: 2 }], [{ width: 1024, height: 768 }, {}],
+      [{ width: 390, height: 844 }, { mobile: true, dsf: 3 }]]) {
+      const p = await open(Object.assign({ viewport: vp, settle: 800 }, o));
+      await watchFx(p);
+      await ask(p, 'How many active jobs?');
+      await p.evaluate(() => { window.__fx.inkOn = true; });
+      await p.waitForTimeout(1600);
+      const w = await p.evaluate(() => { window.__fx.stop = true; return Object.assign({ mode: map.mode() }, window.__fx); });
+      const where = vp.width + '×' + vp.height + (o.dsf ? ' at ' + o.dsf + 'x' : '') + (o.mobile ? ' phone' : '');
+      ok(where + ': the answer finished in a conversation, and no line stepped out (none over the bar)',
+        w.mode === 'talk' && w.frames > 20 && w.rings === 0 && w.ink === 0, JSON.stringify(w));
+      ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+      await close(p);
+    }
+    // The office's yard still steps its line out: an answer that finishes
+    // once New has taken the conversation away (the empty console's plan).
+    const p = await open({ settle: 800 });
+    await watchFx(p);
+    await p.evaluate(() => { map.ask(); map.setMode('home'); });
+    await p.waitForTimeout(900);
+    await p.evaluate(() => map.done());
+    await p.waitForTimeout(300);
+    const w = await p.evaluate(() => { window.__fx.stop = true; return Object.assign({ mode: map.mode(), yard: Boolean(map._debug.state.plan.geo && map._debug.state.plan.geo.core) }, window.__fx); });
+    ok('on the empty console the yard steps its line out once when an answer finishes', w.mode === 'home' && w.rings === 1, JSON.stringify(w));
+    ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+    await close(p);
+  });
+
+  // REGRESSION (n8): on a 390×844 iPhone with a busier login's figures the
+  // road round the left of the ring ran under Purchase Orders' "50 POs
+  // awaiting", and on a phone on its side (844×390) the Change sheet's road
+  // ran under it too: allowed then (a road wholly under a plate), but the
+  // figure line read as struck through. A seating with no road under a name
+  // or a figure line is taken where there is one; at 390×844 there is.
+  // REGRESSION (n9 as first made): only names and figure lines moved 5 px
+  // in from the screen's sides were tried, so on a 430×932 iPhone the road
+  // round the left still ran under "50 POs awaiting" for both logins, and at
+  // 393×851 one ran under Docs' "4 documents". They are tried 10 and 15 px
+  // in too, then with that figure line on two lines. (At 375×812, and at
+  // 393×851 with the plain figures, no seating with every work area is
+  // clear: one road stays under "50 POs awaiting" there, not checked here.)
+  await section('n9: a phone\'s roads off the Purchase Orders figure line', async () => {
+    for (const [w, h, o] of [[390, 844, {}], [844, 390, { sheet: true }], [390, 844, { plain: true }], [430, 932, {}], [430, 932, { plain: true }], [393, 851, {}]]) {
+      const p = await open({ viewport: { width: w, height: h }, mobile: true, dsf: 3, rich: !o.plain, settle: 900 });
+      if (o.sheet) { await p.locator('#mathis-focus .mathis-scope').tap(); await p.waitForTimeout(900); }
+      const g = await roadsAndPlates(p), a = alongRoads(g);
+      const po = [...a.over, ...a.touch].filter(x => /^(Purchase Orders|POs|Purchasing)/.test(x));
+      const where = w + '×' + h + (o.plain ? ', the plain figures' : ', a busier login') + (o.sheet ? ', the Change sheet' : ', the ring');
+      ok(where + ': no road under or along Purchase Orders\' name or figure line', g.roads.length >= 4 && po.length === 0 && a.touch.length === 0 && a.chip.length === 0,
+        JSON.stringify({ po, over: a.over, touch: a.touch }));
+      if (!o.sheet) {
+        ok('  and no road under any name or figure line', g.ring && a.over.length === 0, JSON.stringify(a.over));
+        const plan = await p.evaluate(() => { const P = map._debug.state.plan; return { shown: (P.shown || []).length, more: P.more || 0 }; });
+        ok('  with every work area on the ring (none to "+n more")', plan.more === 0, JSON.stringify(plan));
+      }
+      ok('  every work area drawn has its road', g.noroad.length === 0, JSON.stringify(g.noroad));
+      ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+      await close(p);
+    }
+  });
+
+  // REGRESSION (n8): at 1000-1024 px holding all thirteen divisions,
+  // "Intercompany" in the right margin lay on the margin's road at the
+  // screen's edge (887-997 at 1000 px, the road's centre at 991.5). Where a
+  // name would lie on that road a shorter one takes its place on the map
+  // alone ("Interco"; the chip by the prompt and a screen reader keep
+  // "Intercompany"); at 1100 the whole name fits.
+  await section('n9: "Intercompany" clear of the margin\'s road on a narrow desk with all thirteen', async () => {
+    for (const w of [1000, 1024, 1100]) {
+      for (const talk of [false, true]) {
+        const p = await open({ viewport: { width: w, height: 800 }, profile: 'all', settle: 900 });
+        if (talk) { await ask(p, 'How many active jobs?'); await p.waitForTimeout(1200); }
+        await away(p);
+        const g = await roadsAndPlates(p), a = alongRoads(g);
+        const ic = [...a.over, ...a.touch].filter(x => /^Interco/.test(x));
+        const lab = await p.evaluate(() => {
+          const n = [...document.querySelectorAll('.mn-layer .mn-node:not([hidden])')].find(b => /^Interco/.test((b.querySelector('.mn-label span') || {}).textContent || ''));
+          if (!n) return null;
+          const r = n.querySelector('.mn-label').getBoundingClientRect();
+          return { text: n.querySelector('.mn-label span').textContent, aria: n.getAttribute('aria-label') || '', l: Math.round(r.left), r: Math.round(r.right), vw: innerWidth };
+        });
+        const where = w + '×800, all thirteen' + (talk ? ', a conversation' : '');
+        ok(where + ': "' + (lab && lab.text) + '" clear of every road', g.mode === (talk ? 'talk' : 'home') && Boolean(lab) && ic.length === 0 && lab.r <= lab.vw,
+          JSON.stringify({ lab, ic }));
+        ok('  ' + (w >= 1100 ? 'the whole name' : 'the shorter name on the map, the whole one for a screen reader'),
+          Boolean(lab) && (w >= 1100 ? lab.text === 'Intercompany' && !lab.aria : lab.text === 'Interco' && /Intercompany/.test(lab.aria)), JSON.stringify(lab));
+        if (w === 1000 && !talk && lab) {
+          await click(p, lab.text);
+          ok('  chosen, the chip by the prompt names "Intercompany"', JSON.stringify(await chips(p)) === '["Intercompany"]', JSON.stringify(await chips(p)));
+        }
+        ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+        await close(p);
+      }
+    }
+  });
+
+  // REGRESSION (the page with n8): on an iPhone SE (375 × 667) the bar ran
+  // 5 px past the screen for a login without "Changes" (New, Library,
+  // History, Divisions and the synced dot): the page was 380 px wide and
+  // the dot cut off at the edge. At 320 px no login's bar fitted. Every
+  // login's bar is a little tighter on a phone now, and under 375 px the
+  // mark ("Back to divisions") stands in for "Divisions" in a bar with
+  // "Changes".
+  // REGRESSION (n9 as first made): the mark stood in for "Divisions" under
+  // 375 px for every login, so on a 360 px Android phone a login without
+  // "Changes" lost "Divisions" though its bar had about 38 px to spare. It
+  // keeps it down to 345 px (it needs about 322).
+  await section('n9 page: the bar on an iPhone SE and a 320 px phone', async () => {
+    for (const [w, h, rich] of [[375, 667, false], [375, 667, true], [320, 568, false], [320, 568, true], [360, 740, true], [360, 740, false], [345, 740, false], [344, 740, false]]) {
+      const p = await open({ viewport: { width: w, height: h }, mobile: true, dsf: 2, rich, settle: 900 });
+      await p.waitForFunction(() => !document.getElementById('synced').hidden, null, { timeout: 5000 }).catch(() => {});
+      const b = await p.evaluate(() => {
+        const bar = document.querySelector('.bar');
+        const kids = [...bar.children].filter(el => el.getClientRects().length && getComputedStyle(el).display !== 'none');
+        const rs = kids.map(el => { const r = el.getBoundingClientRect(); return { what: el.id || el.textContent.trim() || el.className, l: r.left, r: r.right, mid: (r.top + r.bottom) / 2 }; }).sort((x, y) => x.l - y.l);
+        const edge = window.visualViewport ? visualViewport.width : innerWidth;
+        const div = [...bar.querySelectorAll('a.btn')].find(a => a.textContent.trim() === 'Divisions');
+        const mark = bar.querySelector('.mark');
+        return {
+          vw: innerWidth, layout: document.documentElement.clientWidth, bar: bar.scrollWidth + '/' + bar.clientWidth,
+          barOver: bar.scrollWidth > bar.clientWidth + 1, docOver: document.documentElement.scrollWidth > edge + 1,
+          inside: rs.every(r => r.l >= -0.5 && r.r <= edge + 0.5), apart: rs.every((r, i) => !i || r.l >= rs[i - 1].r - 0.5),
+          oneLine: rs.every(r => Math.abs(r.mid - rs[0].mid) < 3), items: rs.map(r => r.what + ' ' + Math.round(r.l) + '..' + Math.round(r.r)),
+          divisions: Boolean(div && div.getClientRects().length && getComputedStyle(div).display !== 'none'),
+          markTo: mark && mark.getAttribute('href'), changes: !document.getElementById('openLog').hidden,
+          synced: !document.getElementById('synced').hidden,
+        };
+      });
+      const who = rich ? 'an admin (Changes)' : 'a login without Changes';
+      ok(w + '×' + h + ', ' + who + ': the bar on one line, on the screen, the page no wider than the phone',
+        !b.barOver && !b.docOver && b.vw === w && b.layout === w && b.inside && b.apart && b.oneLine && b.synced && b.changes === rich, JSON.stringify(b));
+      const shown = w >= (rich ? 375 : 345);
+      ok('  ' + (shown ? '"Divisions" in the bar' : 'no "Divisions" in the bar; the mark goes to the divisions'),
+        shown ? b.divisions : !b.divisions && b.markTo === 'divisions.html', JSON.stringify({ divisions: b.divisions, markTo: b.markTo }));
+      ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+      await close(p);
+    }
+  });
+
+  // The n8 map (73f77f9's) is still cached by browsers that loaded the page
+  // before n9, and a page cached then pins mathis-neurons.js?v=n8, which a
+  // browser without it in its cache fetches as today's map (n9). The n8
+  // map under today's page and widget, and today's map under the m19 and
+  // m17 pages with the widgets they shipped with, draw, narrow the next
+  // question when a work area is chosen, and are answered, with no errors.
+  await section('n9: the n8 map under today\'s page, and today\'s map under the m19 and m17 pages', async () => {
+    ok('the n8 map to test with (' + (S.n8From || 'none') + ')', Boolean(S.n8From));
+    if (!S.n8From) return;
+    for (const [map, widget, page] of [['n8'], ['current', 'm19', 'm19'], ['current', 'm17', 'm17']]) {
+      if ((page === 'm19' && !S.m19PageFrom) || (page === 'm17' && !S.m17PageFrom)) { ok('the ' + page + ' page and widget to test with', false); continue; }
+      const what = map === 'n8' ? 'the n8 map under today\'s page' : 'today\'s map under the ' + page + ' page and widget';
+      for (const vp of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+        const desk = vp.width >= 1000;
+        const p = await open({ map, widget, page, viewport: vp, mobile: !desk, dsf: desk ? 1 : 3 });
+        const url = S.mapUrl;
+        const names = await labels(p);
+        ok(what + ' (' + vp.width + '\u00d7' + vp.height + ', ' + url + '): the map draws its work areas', names.includes(desk ? 'Turf Management' : 'Turf'),
+          JSON.stringify({ url, names }));
+        await click(p, desk ? 'Turf Management' : 'Turf');
+        const asked = await ask(p, 'What is open on Turf?');
+        const post = lastPost();
+        ok('  choosing Turf narrows the question, and it is answered', asked && JSON.stringify(post.focus) === '{"divisions":["turf"]}'
+          && /stand-in figures/.test(await p.textContent('#mathis-log')), JSON.stringify(post.focus));
+        ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+        await close(p);
+      }
+    }
   });
 
   await browser.close();

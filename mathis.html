@@ -765,13 +765,26 @@
       /* Room for "Changes" in the bar beside the rest, for the logins that have it. */
       body.can-log .bar .btn { padding-left: 0.45rem; padding-right: 0.45rem; }
     }
-    /* A phone: an admin's bar (New, Library, History, Changes, Divisions)
-       still fits a 375 px screen, a little tighter. Other logins' bar is
-       as it was. */
+    /* A phone: the bar (New, Library, History, Divisions, and Changes for
+       an admin) fits a 375 px screen, a little tighter, for every login (an
+       iPhone SE's bar ran 5 px past its 375 px screen, the page as wide as
+       the bar and the synced dot cut off at the edge). */
     @media (max-width: 480px) {
-      body.can-log .bar { gap: 0.1rem; padding-left: 0.6rem; padding-right: 0.6rem; }
+      .bar { gap: 0.1rem; padding-left: 0.6rem; padding-right: 0.6rem; }
+      .bar .btn { padding-left: 0.35rem; padding-right: 0.35rem; font-size: 0.8rem; }
       body.can-log .bar .btn { padding-left: 0.3rem; padding-right: 0.3rem; font-size: 0.78rem; }
-      body.can-log .mark { gap: 0.4rem; }
+      .mark { gap: 0.4rem; }
+    }
+    /* Under 375 px (a 320 or 360 px phone, or a page zoomed far in): no
+       "Divisions" in a bar with "Changes", which has no room for it; the
+       mark ("Back to divisions") goes there as well. A bar without
+       "Changes" needs about 322 px with "Divisions": it keeps it down to
+       345 px, with room to spare for a wider font. */
+    @media (max-width: 374px) {
+      body.can-log .bar > a.btn[href="divisions.html"] { display: none; }
+    }
+    @media (max-width: 344px) {
+      .bar > a.btn[href="divisions.html"] { display: none; }
     }
 
     @media print {
@@ -837,8 +850,10 @@
        the map never shows over a conversation; n7: a window resized shows
        one picture, drawn for its new size, never the old one under it; n8:
        the construction site plan: the site office for Everything, haul
-       roads, and a plan of each division's work). -->
-  <script src="mathis-neurons.js?v=n8" async id="mathis-neurons"></script>
+       roads, and a plan of each division's work; n9: no dashed line over
+       the bar when an answer finishes in a conversation, the phone's roads
+       kept off a figure line, and "Interco" at the screen's edge). -->
+  <script src="mathis-neurons.js?v=n9" async id="mathis-neurons"></script>
 </head>
 <body>
 
