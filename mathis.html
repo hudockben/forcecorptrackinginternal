@@ -4177,11 +4177,16 @@
       if (!waiting.length) return;
       if (typeof IntersectionObserver !== 'function') { waiting.forEach(askPreview); return; }
       if (!box._io) {
+        // The 160 px ahead are the drawer's list's own (it scrolls): beside
+        // the screen's, the list cut a frame below its foot off first, so a
+        // preview 35 px below the fold waited until it was scrolled to (the
+        // search box above the list put sheet 3's there at 1280 x 900).
+        const list = document.getElementById('libList');
         box._io = new IntersectionObserver(entries => entries.forEach(e => {
           if (!e.isIntersecting) return;
           box._io.unobserve(e.target);
           askPreview(e.target);
-        }), { rootMargin: '160px 0px' });
+        }), { root: list && list.contains(box) ? list : null, rootMargin: '160px 0px' });
       }
       waiting.forEach(el => { el._watched = true; box._io.observe(el); });
     }

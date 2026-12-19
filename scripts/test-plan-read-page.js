@@ -37,7 +37,8 @@
  *     today's limit holds); sheets that could not be read with their reason
  *     and "Read again"; "Read the 2 sheets left";
  *   - the sheet list: a small preview per sheet (fetched with the login's
- *     header, only once in view, with alt text; nothing where there is none),
+ *     header, only once in view or within 160 px below the drawer list's
+ *     foot, with alt text; nothing where there is none),
  *     "read" in green beside "text only" and "not read", "Read again" with a
  *     "word for word" choice, "View what was read" as plain text in a box
  *     that scrolls (markup in it stays text);
@@ -891,6 +892,17 @@ async function main(chromium) {
     await p.waitForTimeout(700);
     const first = S.log.slice(since).filter(e => e.url.startsWith('/api/ai/mathis-library?id=' + E.id + '&sheet=') && /preview=1/.test(e.url)).length;
     ok('opening a list of 21 sheets with previews fetches only those near the screen', first > 0 && first < 21, String(first));
+    // REGRESSION (537020c, the drawer's search box): the 160 px ahead were
+    // reckoned beside the screen, but the drawer's list (it scrolls) cut a
+    // frame below its foot off first, so a preview just below the fold was
+    // fetched only once scrolled to (sheet 3's, 35 px below, at 1280 × 900:
+    // "the sheet list while it is read" timed out waiting for it).
+    const ahead = await p.evaluate(r => {
+      const L = document.getElementById('libList').getBoundingClientRect();
+      return Array.from(document.querySelectorAll(r + ' .lib-sheets .lib-sh-img')).filter(f => { const b = f.getBoundingClientRect(); return b.top >= L.bottom && b.top < L.bottom + 140; })
+        .map(f => ({ seq: f.dataset.seq, asked: Boolean(f._asked) || !f.dataset.pv, top: Math.round(f.getBoundingClientRect().top - L.bottom) }));
+    }, row(E.id));
+    ok('  those just below the list\'s foot (within 160 px) fetched before a scroll reaches them', ahead.length > 0 && ahead.every(x => x.asked), JSON.stringify(ahead));
     for (let k = 1; k <= 24; k += 3) {
       await p.evaluate(([r, k]) => document.querySelector(r + ' .lib-sheets li[data-seq="' + k + '"]').scrollIntoView({ block: 'center' }), [row(E.id), k]);
       await p.waitForTimeout(120);
