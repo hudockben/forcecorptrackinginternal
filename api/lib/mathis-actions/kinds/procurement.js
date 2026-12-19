@@ -614,7 +614,12 @@ async function buildDelete(b, input, preset) {
   card.blocks.push({ heading: name, rows: await rowBlock(b, job, cur) });
   const stays = [];
   if (cur.po_id) stays.push(`The purchase order ${await poNumberOf(b, cur.po_id)} and its deliveries`);
-  stays.push('Files attached to the row stay in Documents');
+  // Its files only where it has any (a count that could not be read says "if any").
+  const files = await attachedFiles(b.sql, b.co, cur.id, cur.project_id);
+  if (files !== 0) {
+    stays.push(files == null ? 'Files attached to the row, if any, stay in Documents'
+      : files === 1 ? 'The file attached to the row stays in Documents' : `The ${files} files attached to the row stay in Documents`);
+  }
   P.section(card, 'stays', 'Stays', stays);
   P.section(card, 'afterwards', 'Afterwards', [
     'Undo (level 2 and up, for 24 hours while no one changes it) brings the row back as it was',

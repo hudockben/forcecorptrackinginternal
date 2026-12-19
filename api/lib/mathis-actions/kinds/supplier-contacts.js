@@ -340,12 +340,43 @@ async function buildEdit(b, input, preset) {
   const card = P.baseCard(b, { kind, division: DIVISION, title: `Edit a supplier contact · ${cur.supplier_name}`, record: nameOf(cur),
     summary: `${cur.supplier_name} \u00b7 ${contactLabel(cur)}` });
   card.blocks.push({ heading: nameOf(cur), rows: [P.row('supplier', 'Supplier', cur.supplier_name)].concat(identityRows(cur, set), personRows(set, cur)) });
-  card.notes.push('Procurement rows that already name this contact keep their text.');
+  // Said only where some row names the contact, as the delete card says it
+  // (a count that could not be read says "any").
+  const naming = await rowsNaming(b, cur);
+  if (naming !== 0) {
+    card.notes.push(naming == null ? 'Any Procurement rows that already name this contact keep their text.'
+      : naming === 1 ? 'The Procurement row that already names this contact keeps its text.'
+        : `The ${naming} Procurement rows that already name this contact keep their text.`);
+  }
   return {
     kind, verb: 'edit', division: DIVISION, record: nameOf(cur), card,
     items: [{ kind, division: DIVISION, recordId: String(cur.id), basePrint: contactPrint(cur), before: C.clone(cur), after,
       request: { call: { handler: 'supplier-contacts', method: 'PATCH', query: { division: DIVISION, id: String(cur.id) }, body: set } } }],
   };
+}
+
+/**
+ * How many rows on Turf's Procurement sheet name this contact: the contact's
+ * supplier as the row's vendor, and its name (or its email) in the row's
+ * Contact (or Email) cell, as the sheet's contact picker fills them. Null
+ * when it could not be read.
+ */
+async function rowsNaming(b, c) {
+  const name = txt(c && c.name).trim();
+  const email = txt(c && c.email).trim();
+  if (!name && !email) return 0;
+  try {
+    const r = await b.sql`
+      SELECT count(*)::int AS n FROM procurement_items
+       WHERE company_code = ${b.co} AND division = ${DIVISION} AND deleted_at IS NULL
+         AND lower(btrim(COALESCE(vendor, ''))) = lower(btrim(${txt(c.supplier_name)}::text))
+         AND ((${name}::text <> '' AND lower(btrim(COALESCE(contact, ''))) = lower(${name}::text))
+           OR (${email}::text <> '' AND lower(btrim(COALESCE(email, ''))) = lower(${email}::text)))`;
+    return Number(((Array.isArray(r) ? r : (r && r.rows) || [])[0] || {}).n) || 0;
+  } catch (err) {
+    console.error('[mathis-actions] rows naming a supplier contact not counted:', err.message);
+    return null;
+  }
 }
 
 async function buildDelete(b, input, preset) {
@@ -367,7 +398,12 @@ async function buildDelete(b, input, preset) {
     summary: `${cur.supplier_name} \u00b7 ${contactLabel(cur)}` });
   card.blocks.push({ heading: name, rows: [P.row('supplier', 'Supplier', cur.supplier_name)]
     .concat(personRows({ name: cur.name, email: cur.email, phone: cur.phone }, null).filter(r => r.after !== 'Blank')) });
-  P.section(card, 'stays', 'Stays', ['Procurement rows that name this contact keep their text']);
+  // Said only where some row names the contact (a count that could not be read says "any").
+  const naming = await rowsNaming(b, cur);
+  if (naming !== 0) {
+    P.section(card, 'stays', 'Stays', [naming == null ? 'Any Procurement rows that name this contact keep their text'
+      : naming === 1 ? 'The Procurement row that names this contact keeps its text' : `The ${naming} Procurement rows that name this contact keep their text`]);
+  }
   P.section(card, 'afterwards', 'Afterwards', ['Undo (level 3 and up, for 24 hours) saves the same details again as a new contact']);
   card.confirm = { label: 'Delete', typed: name, prompt: `Type ${name} to delete` };
   return {

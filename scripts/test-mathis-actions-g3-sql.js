@@ -1104,6 +1104,8 @@ async function safety() {
     && flat(rowKeys(p.card)) === '["title","week","signed","rate","archived"]' && blockRow(p.card, 'week').after === 'Week of Dec 14, 2026'
     && blockRow(p.card, 'rate').before === 'Counted in the sign rate' && blockRow(p.card, 'rate').after === 'Left out of the sign rate', p.error || p.card);
   if (!p.card) return;
+  ok('  no one has signed it: the form stays as it is, no word of its signatures', blockRow(p.card, 'signed').after === 'No one has signed it'
+    && /the form stays as it is/.test(sectionText(p.card, 'afterwards')) && !/signature/.test(sectionText(p.card, 'afterwards')), sectionText(p.card, 'afterwards'));
   const c = await confirmTwice('sam.t', p.card);
   const d1 = await docNow('sd-ladder');
   ok('  read back: left out of the rate, by sam.t; the others as they were', d1.rate_excluded_at && d1.rate_excluded_by === 'sam.t' && !d1.archived_at
@@ -1128,7 +1130,8 @@ async function safety() {
   await fresh();
   const a = await propose('alex.r', 'propose_safety_document_archive', { document: 'Heat Stress Talk' }, { message: 'archive the Heat Stress Talk toolbox talk' });
   ok('the card: on the list to archived, the title to type', a.card && a.card.kind === 'safety.document.archive' && a.card.confirm.typed === 'Heat Stress Talk'
-    && blockRow(a.card, 'archived').after === 'Archived' && /signature/.test(sectionText(a.card, 'afterwards')), a.error || a.card);
+    && blockRow(a.card, 'archived').after === 'Archived' && /the form is kept/.test(sectionText(a.card, 'afterwards')), a.error || a.card);
+  ok('  no one has signed it: no word of signatures kept', a.card && !/signatures? on it/.test(sectionText(a.card, 'afterwards')), a.card && sectionText(a.card, 'afterwards'));
   // Review G3-CARD-4: the Safety page's rate leaves out an archived form no
   // one signed, and no one can sign an archived form.
   ok('  no one has signed it: the sign rate goes from counted to left out, and it says signing stops', a.card
@@ -1144,14 +1147,24 @@ async function safety() {
     && (blockRow(signedA.card, 'rate') || {}).after === 'Counted in the sign rate' && !(blockRow(signedA.card, 'rate') || {}).before
     && /No one can sign it while it is archived/.test(sectionText(signedA.card, 'afterwards'))
     && !/stops counting/.test(sectionText(signedA.card, 'afterwards')), signedA.error || (signedA.card && [blockRow(signedA.card, 'rate'), sectionText(signedA.card, 'afterwards')]));
+  ok('  and it says the form and the signature on it are kept', signedA.card && /the form and the signature on it are kept/.test(sectionText(signedA.card, 'afterwards')),
+    signedA.card && sectionText(signedA.card, 'afterwards'));
   if (signedA.card) await cancel('alex.r', signedA.card);
+  const signedR = await propose('alex.r', 'propose_safety_document_rate', { document: 'Ladder Safety', exclude: true }, { message: 'leave the Ladder Safety document out of the sign rate' });
+  ok('  one signed, out of the sign rate: the form and the signature on it stay', signedR.card
+    && /the form and the signature on it stay as they are/.test(sectionText(signedR.card, 'afterwards')), signedR.error || (signedR.card && sectionText(signedR.card, 'afterwards')));
+  if (signedR.card) await cancel('alex.r', signedR.card);
   const wrong = await confirm('alex.r', a.card, { confirmText: 'Heat Stress' });
   ok('  another title typed: refused', wrong.statusCode === 400 && !(await docNow('sd-heat')).archived_at, wrong.body);
   const ac = await confirmTwice('alex.r', a.card, { confirmText: 'Heat Stress Talk' });
   ok('  typed: archived, kept', (await docNow('sd-heat')).archived_at && ac.body.card.result.undo.offered, ac.body);
+  ok('  no one had signed it: the answer says the form is kept, no word of its signatures', /^Archived "Heat Stress Talk"\. The form is kept\.$/.test(ac.body.card.result.message || ''),
+    ac.body.card.result.message);
   await logged(a.card, 'safety-documents', 'DELETE', 'alex.r', 'safety');
   const au = await undo('alex.r', a.card);
   ok('Undo opens a card that brings it back', au.body.card && au.body.card.kind === 'safety.document.restore', au.body);
+  ok('  no one has signed it: back on the list, no word of its signatures', au.body.card && /on the crew's list in the Safety Center again"/.test(sectionText(au.body.card, 'afterwards'))
+    && !/signature/.test(sectionText(au.body.card, 'afterwards')), au.body.card && sectionText(au.body.card, 'afterwards'));
   const auc = au.body.card ? await confirm('alex.r', au.body.card) : null;
   ok('  and it is on the list again', auc && auc.body.card.status === 'done' && !(await docNow('sd-heat')).archived_at, auc && auc.body);
   const r = await propose('sam.t', 'propose_safety_document_restore', { document: 'Trenching Basics' }, { message: 'unarchive the Trenching Basics toolbox talk' });
@@ -1160,6 +1173,7 @@ async function safety() {
     && (blockRow(r.card, 'rate') || {}).before === 'Left out (archived before anyone signed)' && (blockRow(r.card, 'rate') || {}).after === 'Counted in the sign rate'
     && /Crews can sign it again/.test(sectionText(r.card, 'afterwards')) && /The Employee Sign Rate counts it again/.test(sectionText(r.card, 'afterwards')),
     r.card && [blockRow(r.card, 'rate'), sectionText(r.card, 'afterwards')]);
+  ok('  unsigned: no word of its signatures', r.card && !/signature/.test(sectionText(r.card, 'afterwards')), r.card && sectionText(r.card, 'afterwards'));
   const rc2 = r.card ? await confirm('sam.t', r.card) : null;
   ok('  confirmed: back on the list', rc2 && rc2.body.card.status === 'done' && !(await docNow('sd-old')).archived_at, rc2 && rc2.body);
   const ru = r.card ? await undo('sam.t', r.card) : null;

@@ -409,6 +409,7 @@ async function rowDelete() {
   if (!d.card) return;
   ok('  the row is listed, with the order it is on staying', /Wire Mesh/.test(flat(d.card.blocks)) && /PO-0042/.test(flat(d.card.blocks))
     && d.card.sections.some(s => s.key === 'stays' && s.items.some(i => /PO-0042 and its deliveries/.test(i))), d.card);
+  ok('  no file is attached to it: the card says nothing of files', !/files?\b|Documents/.test(flat(d.card.sections)), d.card.sections);
   ok('  and no money', !MONEY.test(shown(d.card)), shown(d.card));
   const wrong = await confirm('jordan.m', d.card, { confirmText: 'Wire' });
   ok('the wrong name typed: refused, nothing deleted', wrong.statusCode === 400 && !(await rowNamed('nf1', 'Wire Mesh')).deleted_at, wrong.body);
@@ -516,15 +517,39 @@ async function contacts() {
   ok('  Undo (level 3) opens a change back', eu && eu.statusCode === 200 && eu.body.card.kind === 'supplier-contacts.edit'
     && blockRow(eu.body.card, 'email').after === 'dana.lee@northwind.example', eu && eu.body);
   if (eu && eu.body.card) await cancel('sam.t', eu.body.card);
+  {
+    // A note that rows naming the contact keep their text only where some do.
+    const pmsg = "change Dana Lee's phone at Northwind Rebar to 555-0142";
+    const pin = { supplier: 'Northwind Rebar', contact: 'Dana Lee', set: { phone: '555-0142' } };
+    const none = await propose('sam.t', 'propose_supplier_contact_change', pin, { message: pmsg });
+    ok('  no row on the sheet names Dana Lee: no note of rows keeping their text', none.card && !(none.card.notes || []).some(n => /Procurement rows?/.test(n)),
+      none.error || (none.card && none.card.notes));
+    if (none.card) await cancel('sam.t', none.card);
+    const named = await addRow('nf1', { id: 'pi-dana-e', description: 'Dana edit line', vendor: 'Northwind Rebar', contact: 'Dana Lee' }, 'sam.t');
+    const one = await propose('sam.t', 'propose_supplier_contact_change', pin, { message: pmsg });
+    ok('  with a row naming her: the note says that row keeps its text', named && one.card
+      && (one.card.notes || []).includes('The Procurement row that already names this contact keeps its text.'), one.error || (one.card && one.card.notes));
+    if (one.card) await cancel('sam.t', one.card);
+    await q("DELETE FROM procurement_items WHERE id = 'pi-dana-e'");
+  }
 
   section('Supplier contacts: delete');
   const dmsg = 'delete the Dana Lee contact at Northwind Rebar';
   const dl2 = await propose('jordan.m', 'propose_supplier_contact_delete', { supplier: 'Northwind Rebar', contact: 'Dana Lee' }, { message: dmsg });
   ok('level 2: refused', !dl2.card && dl2.error, dl2.error);
   const dl = await propose('sam.t', 'propose_supplier_contact_delete', { supplier: 'Northwind Rebar', contact: 'Dana Lee' }, { message: dmsg });
-  ok('level 3: a red card, typed by the name, Procurement rows keeping their text', dl.card && dl.card.danger && dl.card.confirm.typed === 'Dana Lee'
-    && dl.card.sections.some(s => s.key === 'stays'), dl.error || dl.card);
+  ok('level 3: a red card, typed by the name; no row names Dana Lee, so no word of rows keeping their text', dl.card && dl.card.danger && dl.card.confirm.typed === 'Dana Lee'
+    && !dl.card.sections.some(s => s.key === 'stays'), dl.error || dl.card);
   if (!dl.card) return;
+  {
+    const named = await addRow('nf1', { id: 'pi-dana', description: 'Dana test line', vendor: 'Northwind Rebar', contact: 'dana lee ' }, 'sam.t');
+    const dn = await propose('sam.t', 'propose_supplier_contact_delete', { supplier: 'Northwind Rebar', contact: 'Dana Lee' }, { message: dmsg });
+    ok('  with a row on the sheet naming her: the card says that row keeps its text', named && dn.card
+      && flat(dn.card.sections.find(s => s.key === 'stays')) === flat({ key: 'stays', heading: 'Stays', items: ['The Procurement row that names this contact keeps its text'] }),
+    dn.error || (dn.card && dn.card.sections));
+    if (dn.card) await cancel('sam.t', dn.card);
+    await q("DELETE FROM procurement_items WHERE id = 'pi-dana'");
+  }
   const dw = await confirm('sam.t', dl.card, { confirmText: 'Dana' });
   ok('the wrong name typed: refused', dw.statusCode === 400 && (await contactsNow()).some(c => c.name === 'Dana Lee'), dw.body);
   const dg = await confirm('sam.t', dl.card, { confirmText: 'dana lee' });
@@ -798,6 +823,10 @@ async function codeChangeFiles() {
   ok('a row with no files: no such section, and only the cells change', plain.card && !(plain.card.sections || []).some(x => x.key === 'also')
     && plain.card.notes.some(n => /Only these cells change/.test(n)), plain.error || plain.card);
   if (plain.card) await cancel('alex.r', plain.card);
+  const del = await propose('alex.r', 'propose_procurement_row_delete', { job: NF1, row: 'Geo Fabric' }, { message: `delete the Geo Fabric row from procurement on ${NF1}` });
+  ok('a delete of a row with a file attached: the file stays in Documents, said once', del.card
+    && ((del.card.sections || []).find(x => x.key === 'stays') || { items: [] }).items.includes('The file attached to the row stays in Documents'), del.error || (del.card && del.card.sections));
+  if (del.card) await cancel('alex.r', del.card);
   // Deleted and brought back: its file is filed in its code's folder again.
   const d = await propose('alex.r', 'propose_procurement_row_delete', { job: NF1, row: 'Geo Fabric' }, { message: `delete the Geo Fabric row from procurement on ${NF1}` });
   const dc = d.card ? await confirm('alex.r', d.card, { confirmText: 'Geo Fabric' }) : null;

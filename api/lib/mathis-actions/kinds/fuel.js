@@ -244,6 +244,10 @@ function entryRows(P, v, { before, onlyChanged, all, status, owner } = {}) {
     const changed = before && !sameField(before[k], v[k]);
     if (onlyChanged && !changed) continue;
     if (!all && !changed && (v[k] == null || v[k] === '')) continue;
+    // One's own fill-up: "Submitted by drew.p" says who it is; a second
+    // "Employee drew.p" under it says nothing more (shown where they differ,
+    // or where the employee changes).
+    if (k === 'employee_username' && owner && !changed && lower(clean(v[k])) === lower(clean(owner))) continue;
     out.push(P.row(key, label, valueText(k, v[k]), changed ? { before: valueText(k, before[k]) } : {}));
   }
   if (status) out.push(P.row('status', 'Status', status.after, status.before ? { before: status.before } : {}));

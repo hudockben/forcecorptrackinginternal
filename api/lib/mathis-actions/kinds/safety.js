@@ -121,6 +121,11 @@ function rateText(excluded, archived, signatures) {
   return 'Counted in the sign rate';
 }
 const signedText = n => (n ? `${C.plural(n, 'signature', 'signatures')}` : 'No one has signed it');
+// The signatures a form has, as a line says they are kept: never "its
+// signatures" on a form no one has signed.
+const theSignatures = n => (n === 1 ? 'the signature on it' : `its ${n} signatures`);
+const RATE_OFF = n => (n ? `The Employee Sign Rate stops counting it; the form and ${theSignatures(n)} stay as they are`
+  : 'The Employee Sign Rate stops counting it; the form stays as it is');
 
 function docRows(P, d, o) {
   const arch = x => (x ? 'Archived' : 'On the crew\'s list');
@@ -160,7 +165,7 @@ async function buildRate(b, input, preset) {
   card.blocks.push({ heading: 'Safety document', rows: docRows(P, d, { excluded: exclude }) });
   const counts = !exclude && !(d.archivedAt && !d.signatures);
   P.section(card, 'afterwards', 'Afterwards', [
-    exclude ? 'The Employee Sign Rate stops counting it; the form and its signatures stay as they are'
+    exclude ? RATE_OFF(d.signatures)
       : counts ? 'The Employee Sign Rate counts it again' : 'It is no longer marked to be left out; archived before anyone signed, the sign rate still leaves it out',
     'Undo (safety supervisors, for 24 hours while no one changes it) switches it back',
   ]);
@@ -205,7 +210,8 @@ async function buildArchive(b, input, preset) {
   const card = P.baseCard(b, { kind, division: DIVISION, title: 'Archive a safety document', record: d.title, summary: docBase(d) });
   card.blocks.push({ heading: 'Safety document', rows: docRows(P, d, { archived: true }) });
   P.section(card, 'afterwards', 'Afterwards', [
-    'It comes off the crew\'s list in the Safety Center; the form and every signature on it are kept',
+    // The signatures it has, never "every signature" on a form no one has signed.
+    `It comes off the crew's list in the Safety Center; the form${d.signatures ? ` and ${d.signatures === 1 ? 'the signature' : `the ${d.signatures} signatures`} on it are` : ' is'} kept`,
     'No one can sign it while it is archived',
     !d.excluded && !d.signatures ? 'The Employee Sign Rate stops counting it: no one has signed it' : null,
     'Undo (safety supervisors, for 24 hours while it stays archived) brings it back',
@@ -213,7 +219,7 @@ async function buildArchive(b, input, preset) {
   card.confirm = { label: 'Archive', typed, prompt: `Type ${typed} to archive` };
   return {
     kind, verb: 'archive', division: DIVISION, record: d.title, card,
-    items: [{ kind, division: DIVISION, recordId: d.id, basePrint: docPrint(d), before: { title: d.title, archived: false }, after: { archived: true },
+    items: [{ kind, division: DIVISION, recordId: d.id, basePrint: docPrint(d), before: { title: d.title, archived: false, signatures: d.signatures }, after: { archived: true },
       request: { call: { handler: 'safety-documents', method: 'DELETE', query: { id: d.id }, body: {} }, confirmText: typed } }],
   };
 }
@@ -234,7 +240,7 @@ async function buildRestore(b, input, preset) {
   const card = P.baseCard(b, { kind, division: DIVISION, title: 'Bring back a safety document', record: d.title, summary: docBase(d) });
   card.blocks.push({ heading: 'Safety document', rows: docRows(P, d, { archived: false }) });
   P.section(card, 'afterwards', 'Afterwards', [
-    'It is on the crew\'s list in the Safety Center again, with its signatures',
+    `It is on the crew's list in the Safety Center again${d.signatures ? `, with ${theSignatures(d.signatures)}` : ''}`,
     'Crews can sign it again',
     !d.excluded && !d.signatures ? 'The Employee Sign Rate counts it again' : null,
     'Undo (safety supervisors, for 24 hours while no one changes it) archives it again',
@@ -250,7 +256,13 @@ async function buildRestore(b, input, preset) {
 
 const DONE = {
   'safety.document.exclude-rate': item => (item.after.excluded ? `Left "${item.before.title}" out of the Employee Sign Rate.` : `"${item.before.title}" counts in the Employee Sign Rate again.`),
-  'safety.document.archive': item => `Archived "${item.before.title}". It and its signatures are kept.`,
+  // The signatures on the form as read after the archive (else as the card
+  // counted them); a card prepared before the count was carried says "any".
+  'safety.document.archive': (item, d) => {
+    const n = d ? d.signatures : item.before.signatures;
+    const kept = typeof n !== 'number' ? 'It and any signatures on it are kept.' : n ? `It and ${theSignatures(n)} are kept.` : 'The form is kept.';
+    return `Archived "${item.before.title}". ${kept}`;
+  },
   'safety.document.restore': item => `"${item.before.title}" is back on the crew's list.`,
 };
 const holds = (key, d, item) => (key === 'safety.document.exclude-rate' ? d.excluded === Boolean(item.after.excluded) : Boolean(d.archivedAt) === Boolean(item.after.archived));
@@ -267,7 +279,7 @@ function runFor(key) {
       const a = await C.runCall(ctx, item.request.call);
       if (a.status === 200 && a.body && a.body.ok) {
         const d = (await readDocs(ctx.sql, ctx.authz.companyCode)).find(x => x.id === String(item.record_id));
-        return { outcome: 'landed', answer: a, after: Object.assign({}, item.after), afterPrint: d ? docPrint(d) : null, message: DONE[key](item) };
+        return { outcome: 'landed', answer: a, after: Object.assign({}, item.after), afterPrint: d ? docPrint(d) : null, message: DONE[key](item, d) };
       }
       if (a.status === 404) return { outcome: 'refused', answer: a, message: `"${item.before.title}" is no longer in the Safety Center. Nothing was changed.` };
       return C.failure(a);
@@ -275,7 +287,7 @@ function runFor(key) {
     async landed(sql, row, item) {
       const d = (await readDocs(sql, row.company_code)).find(x => x.id === String(item.record_id));
       if (!d || !holds(key, d, item) || docPrint(d) === item.base_print) return { landed: false };
-      return { landed: true, after: Object.assign({}, item.after), afterPrint: docPrint(d), message: DONE[key](item) };
+      return { landed: true, after: Object.assign({}, item.after), afterPrint: docPrint(d), message: DONE[key](item, d) };
     },
   };
 }
@@ -328,14 +340,23 @@ const KINDS = {
 // Each document named by its title and week, with what changes; the lines
 // every document's card carries said once, of them all.
 const RATE_PLURAL = [
-  ['The Employee Sign Rate stops counting it; the form and its signatures stay as they are', 'The Employee Sign Rate stops counting them; the forms and their signatures stay as they are'],
+  [RATE_OFF(0), 'The Employee Sign Rate stops counting them; the forms stay as they are'],
   ['The Employee Sign Rate counts it again', 'The Employee Sign Rate counts them again'],
   ['It is no longer marked to be left out; archived before anyone signed, the sign rate still leaves it out',
     'They are no longer marked to be left out; archived before anyone signed, the sign rate still leaves them out'],
   ['Undo (safety supervisors, for 24 hours while no one changes it) switches it back', 'Undo (safety supervisors, for 24 hours while no one changes them) switches them back'],
 ];
+// Said once of several forms only when every one carries the line, so a
+// count of signatures is each form's: "the 2 signatures on each".
+function ratePlural(t) {
+  const hit = RATE_PLURAL.find(([one]) => one === t);
+  if (hit) return hit[1];
+  const m = /^The Employee Sign Rate stops counting it; the form and (?:the signature on it|its (\d+) signatures) stay as they are$/.exec(t);
+  if (m) return `The Employee Sign Rate stops counting them; the forms and ${m[1] ? `the ${m[1]} signatures` : 'the signature'} on each stay as they are`;
+  return t;
+}
 Object.assign(KINDS['safety.document.exclude-rate'], { multi: { max: 25, noun: 'documents', one: 'document', list: 'documents', single: 'document',
-  identity: ['title', 'week'], plural: t => (RATE_PLURAL.find(([one]) => one === t) || [null, t])[1] },
+  identity: ['title', 'week'], plural: ratePlural },
   label: item => `"${txt(item && item.before && item.before.title) || 'the document'}"` });
 
 const BUILDERS = {

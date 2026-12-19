@@ -542,6 +542,33 @@ function fuelAdminDeleteKinds(o) {
   return k;
 }
 
+// The word before a record noun that says whose record it is, where two
+// families keep the noun: "the procurement entry", "the fuel entry", "the
+// sale draft", "the timesheet draft". Fuel's and the fuel office's records
+// are the same entries, as a supplier's and a report's contacts share a noun.
+const HEAD_OWNER = { procurement: /^procurement$/, timesheet: /^(?:timesheets?|time)$/, fuel: /^fuel$/, 'fuel-admin': /^fuel$/, 'quarry-sales': /^(?:sales?|quarry)$/ };
+const SIBLING = { fuel: 'fuel-admin', 'fuel-admin': 'fuel', 'supplier-contact': 'report-contact', 'report-contact': 'supplier-contact' };
+/**
+ * Does the object's head name a record of another family typed in the
+ * message, never one of `f`'s? Its head is the other's record noun and not
+ * `f`'s ("delete the Timesheet binder procurement row", "the Fuel cans
+ * file", "the Fuel policy deadline"), or a noun both keep with the other's
+ * word before it ("the Timesheet binder fuel entry", "the Fuel cans sale
+ * draft"). A word of `f`'s in the record's name then opens no delete of `f`'s.
+ * A record taken off `f`'s own list by name is always `f`'s to delete, whatever
+ * its name ends on ("delete the Diesel Fuel entry from procurement", "the Shop
+ * Drawings from the procurement sheet").
+ */
+function headOfAnother(f, o, families) {
+  if (['from', 'off', 'out', 'on', 'in'].includes(o.w[o.p]) && CONTAINER_RE[f] && CONTAINER_RE[f].test(o.w.slice(o.p + 1).join(' '))) return false;
+  const own = RECORD_NOUNS[f];
+  const others = families.filter(x => x !== f && x !== SIBLING[f] && RECORD_NOUNS[x]);
+  if (!own.has(o.head)) return others.some(x => RECORD_NOUNS[x].has(o.head));
+  const q = o.obj.length > 1 ? o.obj[o.obj.length - 2] : '';
+  if (!q || (HEAD_OWNER[f] && HEAD_OWNER[f].test(q))) return false;
+  return others.some(x => RECORD_NOUNS[x].has(o.head) && HEAD_OWNER[x] && HEAD_OWNER[x].test(q));
+}
+
 /** The row families a delete word in the typed text is about (see RECORD_NOUNS), and for the report family which of its deletes. */
 function deleteTargets(text, families) {
   const out = new Set();
@@ -592,6 +619,7 @@ function deleteTargets(text, families) {
       if (f !== 'safety' && safetyOwn(o)) continue;
       if (f === 'doc' && removing && ['from', 'off'].includes(w[p]) && container.some(x => OFF_AN_ORDER.test(x))) continue;
       if (f === 'doc' && outOfFolder) continue;
+      if (headOfAnother(f, o, families)) continue;
       // Vacation hours are named as the object's head, never only somewhere
       // in it ("clear up the vacation questions").
       if (f === 'vacation') { if (vacationObject(o)) add(f, o); continue; }

@@ -1141,6 +1141,80 @@ for (const m of ['delete the Rain gear safety document', 'delete the Timesheet p
   ok(`"${m}": the Safety Center document's archive, no other delete`, JSON.stringify(r.delFamilies) === JSON.stringify(['safety']) && !r.families.includes('doc')
     && tools.includes('propose_safety_document_archive') && !tools.some(t => /_delete$/.test(t)), { families: r.families, delFamilies: r.delFamilies, tools });
 }
+// The record the object's head names is the one deleted: a word of another
+// family's in its name ("Timesheet binder", "Fuel cans") offers no delete of
+// that family's, typed in quotes or not; and a noun two families keep is the
+// one whose word comes before it ("fuel entry", "sale draft").
+{
+  const admin = authzOf(null, { isPlatformAdmin: true, role: 'admin' });
+  const delOf = m => {
+    const r = g(m);
+    return { del: r.delFamilies, tools: (r.offer ? registry.toolsFor(admin, { del: r.del, kinds: r.kinds, families: r.families,
+      delFamilies: r.delFamilies, delKinds: r.delKinds, po: r.po }).map(t => t.name) : []).filter(t => /_delete$/.test(t)).sort() };
+  };
+  for (const [m, fam, tool] of [
+    ['delete the Timesheet binder procurement row', 'procurement', 'propose_procurement_row_delete'],
+    ['delete the "Timesheet binder" procurement row', 'procurement', 'propose_procurement_row_delete'],
+    ['delete the Fuel cans procurement row', 'procurement', 'propose_procurement_row_delete'],
+    ['delete the \u201cFuel cans\u201d procurement row', 'procurement', 'propose_procurement_row_delete'],
+    ['delete the Sale signs procurement row', 'procurement', 'propose_procurement_row_delete'],
+    ['delete the File cabinet procurement row', 'procurement', 'propose_procurement_row_delete'],
+    ['delete the Deadline board procurement row', 'procurement', 'propose_procurement_row_delete'],
+    ['delete the Report covers procurement row', 'procurement', 'propose_procurement_row_delete'],
+    ['delete the Fuel cans row on procurement', 'procurement', 'propose_procurement_row_delete'],
+    ['delete the Timesheet binder file', 'doc', 'propose_document_delete'],
+    ['delete the Fuel log file', 'doc', 'propose_document_delete'],
+    ['delete the "Fuel log" file', 'doc', 'propose_document_delete'],
+    ['delete the Timesheet deadline', 'deadline', 'propose_deadline_delete'],
+    ['delete the Fuel cans deadline', 'deadline', 'propose_deadline_delete'],
+    ['delete the Fuel Desk supplier contact', 'supplier-contact', 'propose_supplier_contact_delete'],
+    ['delete the "Fuel Desk" supplier contact', 'supplier-contact', 'propose_supplier_contact_delete'],
+    ['delete the Fuel cans quarry sale draft', 'quarry-sales', 'propose_sale_draft_delete'],
+    ['delete the "Fuel cans" quarry sale draft', 'quarry-sales', 'propose_sale_draft_delete'],
+    ['delete the Timesheet sale draft', 'quarry-sales', 'propose_sale_draft_delete'],
+  ]) {
+    const r = delOf(m);
+    ok(`"${m}": the ${fam} delete only`, JSON.stringify(r.del) === JSON.stringify([fam]) && JSON.stringify(r.tools) === JSON.stringify([tool]), r);
+  }
+  for (const [m, fams] of [
+    ['delete the Timesheet binder fuel entry', ['fuel', 'fuel-admin']],
+    ['delete the "Timesheet binder" fuel entry', ['fuel', 'fuel-admin']],
+    ['delete the Sale signs fuel entry', ['fuel', 'fuel-admin']],
+  ]) {
+    const r = delOf(m);
+    ok(`"${m}": a fuel entry's delete, no timesheet's or sale's`, JSON.stringify(r.del) === JSON.stringify(fams)
+      && !r.tools.includes('propose_timesheet_entry_delete') && !r.tools.includes('propose_sale_draft_delete') && r.tools.includes('propose_fuel_entry_delete'), r);
+  }
+  // Still offered as before: the family's own record, named by its own words.
+  for (const [m, fams] of [
+    ['delete my Tuesday timesheet entry', ['timesheet']],
+    ['delete my Tuesday draft', ['timesheet']],
+    ['delete my Tuesday fuel draft', ['fuel', 'fuel-admin']],
+    ['delete the Wire Mesh row from procurement', ['procurement']],
+    ['delete truck 412 from the vehicle list', ['fuel-admin']],
+  ]) {
+    const r = delOf(m);
+    ok(`"${m}": still its own delete`, JSON.stringify(r.del) === JSON.stringify(fams), r);
+  }
+  // A record taken off Procurement's own list by name keeps Procurement's
+  // delete, whatever family's word its name ends on: the list the user named
+  // is never dropped.
+  for (const m of [
+    'delete the Diesel Fuel entry from procurement',
+    'remove the Diesel Fuel from the procurement sheet',
+    'delete the Shop Drawings from procurement',
+    'delete the fuel entries from procurement',
+    'delete the Diesel Fuel from the materials list',
+    'delete the Hydroseed Photos from procurement',
+    'delete the Seeding Schedule from the procurement sheet',
+    'delete the Time entry from procurement',
+    'delete the sales entry from the procurement sheet',
+    'delete the Diesel Fuel entry on the procurement sheet',
+  ]) {
+    const r = delOf(m);
+    ok(`"${m}": Procurement's delete is still offered`, r.del.includes('procurement') && r.tools.includes('propose_procurement_row_delete'), r);
+  }
+}
 // Review G3-CARD-6: a report's delete, its schedule's delete and an Auto
 // Report's delete are offered by the record named, never all three.
 section('The row kinds (G3): which delete a report request offers');

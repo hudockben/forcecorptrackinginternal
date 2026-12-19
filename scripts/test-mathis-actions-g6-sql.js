@@ -816,12 +816,14 @@ async function fuelMany() {
   ok('one card of three entries', p.card && p.card.kind === 'fueladmin.approve-unapprove' && (await itemsOf(p.card.id)).length === 3 && /3/.test(p.card.title), p.error || p.card);
   if (!p.card) return;
   // P3: each entry named (its day and truck as the heading, who submitted it,
-  // for whom, its gallons) with what changes; the rest of the entry is not
-  // repeated three times, and the lines all three carry are said of them all.
+  // for whom where that is someone else, its gallons) with what changes; the
+  // rest of the entry is not repeated three times, and the lines all three
+  // carry are said of them all. fuel.e submitted its own fill-ups, so no
+  // "Employee fuel.e" line repeats its "Submitted by fuel.e".
   const keysOf = card => (card.blocks || []).map(bl => bl.rows.map(r => r.key));
   const afterOf = card => ((card.sections || []).find(x => x.key === 'afterwards') || { items: [] }).items;
   ok('  each entry: its name and what changes, nothing else of it', keysOf(p.card).length === 3
-    && keysOf(p.card).every(k => JSON.stringify(k) === JSON.stringify(['owner', 'employee', 'gallons', 'status']))
+    && keysOf(p.card).every(k => JSON.stringify(k) === JSON.stringify(['owner', 'gallons', 'status']))
     && p.card.blocks.map(bl => bl.heading).join() === '12/14 truck 412,12/15 truck 415,12/16 truck 418'
     && p.card.blocks.every(bl => bl.rows.find(r => r.key === 'status').before === 'Submitted'), keysOf(p.card));
   ok('  what happens afterwards, said of them all', afterOf(p.card).includes('Approved in Fuel Admin, under your name: they can be balanced against the month\'s statements')
@@ -836,7 +838,7 @@ async function fuelMany() {
   const st2 = await Promise.all([FUEL.a, FUEL.b, FUEL.c].map(async id => (await fuelRow(id)).status));
   ok('  Undo: one card, confirmed, all three submitted again', u.body.card && (await itemsOf(u.body.card.id)).length === 3 && uc && uc.body.card.status === 'done'
     && flat(st2) === '["submitted","submitted","submitted"]', [u.body, uc && uc.body, st2]);
-  ok('  the Undo card names each entry and its change, and speaks of them all', u.body.card && keysOf(u.body.card).every(k => JSON.stringify(k) === JSON.stringify(['owner', 'employee', 'gallons', 'status']))
+  ok('  the Undo card names each entry and its change, and speaks of them all', u.body.card && keysOf(u.body.card).every(k => JSON.stringify(k) === JSON.stringify(['owner', 'gallons', 'status']))
     && afterOf(u.body.card).includes('Back to submitted in Fuel Admin: they leave the approved entries and their approvals are cleared')
     && afterOf(u.body.card).includes('Undo (for 24 hours, while the entries are unchanged) approves them again'), u.body.card && [keysOf(u.body.card), afterOf(u.body.card)]);
   const mixed = await propose('fadmin', 'propose_fuel_approval', Object.assign({ truck: 412 }, input), { message: msg });
@@ -854,7 +856,7 @@ async function fuelMany() {
   {
     const keys = (b.card.blocks || []).map(bl => bl.rows.map(r => r.key));
     const after = ((b.card.sections || []).find(x => x.key === 'afterwards') || { items: [] }).items;
-    ok('  each entry its name and its balance mark; Undo said of both', keys.length === 2 && keys.every(k => JSON.stringify(k) === JSON.stringify(['owner', 'employee', 'gallons', 'balance']))
+    ok('  each entry its name and its balance mark; Undo said of both', keys.length === 2 && keys.every(k => JSON.stringify(k) === JSON.stringify(['owner', 'gallons', 'balance']))
       && after.includes('Undo (for 24 hours, while the entries are unchanged) puts their balance marks back as they were'), [keys, after]);
   }
   const its = await itemsOf(b.card.id);
@@ -938,7 +940,7 @@ async function safetyMany() {
     const after = ((p.card.sections || []).find(x => x.key === 'afterwards') || { items: [] }).items;
     ok('  each document by its title, with its sign rate change; the lines both carry said of them both', keys.length === 2
       && keys.every(k => JSON.stringify(k) === JSON.stringify(['title', 'rate']))
-      && after.includes('The Employee Sign Rate stops counting them; the forms and their signatures stay as they are')
+      && after.includes('The Employee Sign Rate stops counting them; the forms stay as they are') && !after.some(t => /signature/.test(t))
       && after.includes('Undo (safety supervisors, for 24 hours while no one changes them) switches them back') && !after.some(t => /\bit\b/.test(t)), [keys, after]);
   }
   const c = await confirm('alex.r', p.card);
@@ -953,6 +955,16 @@ async function safetyMany() {
   ok('Safety level 2: no card', !lv2.card && lv2.error, lv2.error || lv2.card);
   const both = await propose('alex.r', 'propose_safety_document_rate', { document: 'Trench Safety', documents: ['Ladder Safety'], exclude: true }, { message: msg });
   ok('document and documents at once: no card', !both.card && both.error, both.error || both.card);
+  // Signed by one person each: the line both carry says so of each form.
+  for (const id of ['sd-ladder', 'sd-heat']) {
+    await q(`INSERT INTO safety_signatures (company_code, document_id, user_id, username, full_name, statement)
+             VALUES ($1, $2, $3, 'jordan.m', 'Jordan M', 'I read and understood this document.')`, [CO, id, IDS['jordan.m']]).catch(e => ok(`(setup) a signature on ${id}`, false, e.message));
+  }
+  const sg = await propose('alex.r', 'propose_safety_document_rate', { documents: ['Ladder Safety', 'Heat Stress Talk'], exclude: true }, { message: msg });
+  const sgAfter = sg.card ? ((sg.card.sections || []).find(x => x.key === 'afterwards') || { items: [] }).items : [];
+  ok('  one signature on each: said once, "the forms and the signature on each stay as they are"',
+    sgAfter.includes('The Employee Sign Rate stops counting them; the forms and the signature on each stay as they are') && !sgAfter.some(t => /\bit\b/.test(t)), sg.error || sgAfter);
+  if (sg.card) await cancel('alex.r', sg.card);
 }
 
 // ── The Team Directory: a person and their login ────────────────────────────

@@ -42,6 +42,7 @@ const policy = require('../policy');
 const R = require('../resolve');
 const { invoke } = require('../invoke');
 const C = require('./common');
+const procDocs = require('../../procurement-docs');
 
 const { txt } = C;
 // files.js requires the registry, which loads this module: read when used.
@@ -542,6 +543,25 @@ async function procurementRowsOf(b, doc) {
 const procRowName = r => txt(r && r.description).trim() || [r && r.cost_code, r && r.sub_code].filter(Boolean).join(' / ') || 'the row with no material';
 const procRowLabel = r => [procRowName(r), txt(r.description).trim() ? [r.cost_code, r.sub_code].filter(Boolean).join(' / ') : '', txt(r.vendor)].filter(Boolean).join(' \u00b7 ');
 
+/**
+ * The row's cost code as the sheet shows it (its bid line's while that is on
+ * the bid), and whether the file is filed in that code's folder on its job:
+ * { code, filed }. Attaching files it there (api/documents.js
+ * fileUnderCostCode); detaching leaves it. A row with no code has no folder.
+ */
+async function rowCodeFolder(b, doc, rowId) {
+  try {
+    const live = await procDocs.liveCostCodes(b.sql, { companyCode: b.co, division: 'turf', rowIds: [String(rowId)] });
+    const line = live.get(String(rowId));
+    if (!line || !line.code || !doc.project_id) return { code: '', filed: false };
+    const folderId = await procDocs.findCostCodeFolder(b.sql, { companyCode: b.co, division: 'turf', projectId: doc.project_id, code: line.rawCode });
+    return { code: line.code, filed: Boolean(folderId) && doc.folder_ids.includes(String(folderId)) };
+  } catch (err) {
+    console.error('[mathis-actions] a Procurement row\'s cost-code folder not read:', err.message);
+    return { code: '', filed: false };
+  }
+}
+
 /** Is this Procurement row still on the file's job's sheet? (the handler's addProcurementId rule) */
 async function liveRow(sql, co, doc, id) {
   const r = await sql`SELECT id, description, cost_code, sub_code, vendor, deleted_at FROM procurement_items
@@ -643,23 +663,36 @@ async function buildDetach(b, input, preset) {
     const removing = Boolean(change.removeProcurementId);
     const id = String(change.removeProcurementId || change.addProcurementId);
     const afterIds = removing ? doc.procurement_ids.filter(x => x !== id) : doc.procurement_ids.concat([id]);
-    let afterNames = names(afterIds);
-    if (!removing && !afterNames.includes(change.rowName)) afterNames = afterNames.concat(change.rowName ? [change.rowName] : []);
     card = P.baseCard(b, { kind, division, title: `${removing ? 'Detach a file from a Procurement row' : 'Attach a file to a Procurement row again'} \u00b7 ${label}`,
       record: doc.filename, summary: `${doc.filename} \u00b7 ${change.rowName || 'a Procurement row'}` });
-    rows.push(P.row('procurement', 'Procurement rows', afterNames.join(', ') || 'None', { before: names(doc.procurement_ids).join(', ') || 'None' }));
+    // The row that changes, as other cards show one taken off a list or put
+    // on it ("Also books to"), and the rows the file stays on, plain: never
+    // the whole list struck through with a row that stays in it.
+    const rowName = change.rowName || names([id])[0] || 'the row';
+    rows.push(P.row('procurement', 'Procurement row', removing ? 'Taken off' : rowName, removing ? { before: rowName } : { before: '', badge: 'new' }));
+    const staying = names(doc.procurement_ids.filter(x => x !== id));
+    if (staying.length) rows.push(P.row('procurement', 'Still attached to', staying.join(', ')));
     card.blocks.push({ heading: doc.filename, rows });
-    P.section(card, 'stays', 'Also', [removing ? 'The file is not deleted: it stays in the Vault, in every folder it is filed in (the cost code\'s folder too), as the row\'s Detach leaves it'
-      : 'It stays in every folder it is filed in, the row\'s cost-code folder too']);
+    const cc = await rowCodeFolder(b, doc, id);
+    P.section(card, 'stays', 'Also', [removing
+      ? `The file is not deleted: it stays in the Vault, in every folder it is filed in${cc.filed ? ` (the row's ${cc.code} folder too)` : ''}, as the row's Detach leaves it`
+      : !cc.code ? 'It stays in every folder it is filed in'
+        : cc.filed ? `It stays in every folder it is filed in, the row's ${cc.code} folder too`
+          : `It stays in every folder it is filed in, and goes in the row's ${cc.code} folder too (made if it is missing), as attaching from the row files it`]);
     P.section(card, 'afterwards', 'Afterwards', [removing ? ROW_DETACH_UNDO : 'Undo (for 24 hours while no one changes the file or the row) detaches it again, the file\'s name typed']);
     if (removing) body.removeProcurementId = id; else body.addProcurementId = id;
     after = Object.assign({}, doc, { procurement_ids: afterIds.slice().sort() });
   } else {
     card = P.baseCard(b, { kind, division, title: `Detach a file from a delivery \u00b7 ${label}`, record: doc.filename,
       summary: `${doc.filename} \u00b7 PO ${change.poNumber || ''} \u00b7 ${change.lineText || 'a delivery'}` });
-    rows.push(P.row('delivery', 'Delivery', `PO ${change.poNumber || '(no number)'} \u00b7 ${change.lineText || ''}`, { before: 'Attached' }));
+    // The delivery it comes off, struck, as a delivery taken off an order is
+    // shown: not "Attached" struck with the delivery read as the new value.
+    rows.push(P.row('delivery', 'Delivery', 'Taken off', { before: `PO ${change.poNumber || '(no number)'} \u00b7 ${change.lineText || ''}` }));
     card.blocks.push({ heading: doc.filename, rows });
-    P.section(card, 'stays', 'Also', [`The file is not deleted: it stays on PO ${change.poNumber || 'the order'}, in every folder it is filed in, as the delivery's Detach leaves it`]);
+    // It stays on the order where it is on it (a delivery's file is, as the
+    // handler links it; an older link may hang off the delivery alone).
+    const onOrder = doc.po_ids.includes(String(change.removePoLineId).split(':')[0]);
+    P.section(card, 'stays', 'Also', [`The file is not deleted: it stays${onOrder ? ` on PO ${change.poNumber || 'the order'}, and` : ''} in every folder it is filed in, as the delivery's Detach leaves it`]);
     P.section(card, 'afterwards', 'Afterwards', [LINE_NO_UNDO]);
     body.removePoLineId = change.removePoLineId;
     after = Object.assign({}, doc, { po_line_ids: doc.po_line_ids.filter(x => x !== change.removePoLineId) });

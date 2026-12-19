@@ -444,9 +444,16 @@ async function docDetach() {
   ok('the card: red, the file\'s name to type, set apart', p.card && p.card.danger === true && p.card.confirm.typed === 'Nets Quote.pdf'
     && p.card.confirm.prompt === 'Type \u201cNets Quote.pdf\u201d to detach it' && p.card.confirm.label === 'Detach', p.error || p.card);
   if (!p.card) return;
-  ok('  the rows before and after, the file kept, Undo said', blockRow(p.card, 'procurement').before === 'Backstop Nets, Infill Sand'
-    && blockRow(p.card, 'procurement').after === 'Infill Sand' && /is not deleted: it stays in the Vault/.test(sectionText(p.card, 'stays'))
-    && /^\["Undo \(for 24 hours while no one changes the file or the row\) attaches it to the row again"\]$/.test(sectionText(p.card, 'afterwards')), p.card);
+  // The row it comes off struck, the row it stays on plain (never the whole
+  // list struck with the row that stays in it); no word of a cost-code
+  // folder the file is not filed in.
+  const procRows = card => (card.blocks || []).flatMap(bl => bl.rows || []).filter(r => r.key === 'procurement')
+    .map(r => [r.label, r.before === undefined ? null : r.before, r.after]);
+  ok('  the row taken off struck, the row it stays on plain, the file kept, Undo said',
+    flat(procRows(p.card)) === flat([['Procurement row', 'Backstop Nets', 'Taken off'], ['Still attached to', null, 'Infill Sand']])
+    && /is not deleted: it stays in the Vault/.test(sectionText(p.card, 'stays'))
+    && /^\["Undo \(for 24 hours while no one changes the file or the row\) attaches it to the row again"\]$/.test(sectionText(p.card, 'afterwards')), procRows(p.card));
+  ok('  filed in no cost-code folder: the card names none', !/cost|02-200/.test(sectionText(p.card, 'stays')), sectionText(p.card, 'stays'));
   const wrong = await confirm('jordan.m', p.card, { confirmText: 'Nets Quote' });
   ok('  another name typed: refused, still attached', wrong.statusCode === 400 && wrong.body.error === 'Type \u201cNets Quote.pdf\u201d to detach it.'
     && (await linksOf('d-quote', 'procurement')).includes('pi-nets'), wrong.body);
@@ -463,11 +470,15 @@ async function docDetach() {
   const au = await auditOf(p.card.id);
   ok('  the document audit log has the unlink, tagged with the card', au.some(a => /UNLINK/i.test(a.action) && a.document_id === 'd-quote'), au);
   const u = await undo('jordan.m', p.card);
-  ok('Undo: a card that attaches it to the row again (not red)', u.body.card && u.body.card.kind === 'docs.edit' && !u.body.card.danger
-    && blockRow(u.body.card, 'procurement').after === 'Infill Sand, Backstop Nets', u.body);
+  ok('Undo: a card that attaches it to the row again (not red), the row it goes on and the row it is on', u.body.card && u.body.card.kind === 'docs.edit' && !u.body.card.danger
+    && flat(procRows(u.body.card)) === flat([['Procurement row', '', 'Backstop Nets'], ['Still attached to', null, 'Infill Sand']]), u.body.card ? procRows(u.body.card) : u.body);
+  ok('  it says the file goes in the row\'s cost-code folder, as attaching from the row files it', u.body.card
+    && /goes in the row's 02-200 folder too \(made if it is missing\)/.test(sectionText(u.body.card, 'stays')), u.body.card && sectionText(u.body.card, 'stays'));
   const uc = u.body.card ? await confirm('jordan.m', u.body.card) : null;
   ok('  confirmed: on both rows again', uc && uc.body.card.status === 'done' && flat(await linksOf('d-quote', 'procurement')) === '["pi-nets","pi-sand"]', uc && uc.body);
   const deleted = await propose('jordan.m', 'propose_document_po_link', { job: NF1, file: 'Nets Quote', detach_row: 'Backstop Nets' }, { message: msg });
+  ok('a detach of a file filed in the row\'s cost-code folder says it stays there', deleted.card
+    && /in every folder it is filed in \(the row's 02-200 folder too\), as the row's Detach leaves it/.test(sectionText(deleted.card, 'stays')), deleted.error || (deleted.card && sectionText(deleted.card, 'stays')));
   await q("UPDATE procurement_items SET deleted_at = NOW() WHERE id = 'pi-nets'");
   const dc = deleted.card ? await confirm('jordan.m', deleted.card, { confirmText: 'Nets Quote.pdf' }) : null;
   ok('a detach confirmed after the row was deleted on the sheet: still detached (the link goes; the file stays)', dc && dc.body.card && ['done', 'stale'].includes(dc.body.card.status), dc && dc.body);
@@ -482,7 +493,8 @@ async function docDetach() {
   ok('level 2, another\'s upload: no card', !(lv2.card && lv2.card.status === 'proposed') && /your own uploads/.test(lv2.error || ''), lv2.error || lv2.card);
   const d = await propose('alex.r', 'propose_document_po_link', { job: NF1, file: 'Delivery Ticket 4471', detach_delivery: '12/14', delivery_po: 'PO-0060' }, { message: dmsg });
   ok('the card: red, the name to type, the delivery, and no Undo said', d.card && d.card.danger === true && d.card.confirm.typed === 'Delivery Ticket 4471.pdf'
-    && /PO-0060 \u00b7 12\/14 \u00b7 12 TON \u00b7 ticket T-4471/.test(blockRow(d.card, 'delivery').after)
+    && /PO-0060 \u00b7 12\/14 \u00b7 12 TON \u00b7 ticket T-4471/.test(blockRow(d.card, 'delivery').before) && blockRow(d.card, 'delivery').after === 'Taken off'
+    && /stays on PO PO-0060, and in every folder/.test(sectionText(d.card, 'stays'))
     && /^\["No Undo: a file goes onto a delivery only by being attached from the delivery's paperclip/.test(sectionText(d.card, 'afterwards'))
     && !/31|\$/.test(flat(d.card.blocks)), d.error || d.card);
   if (!d.card) return;

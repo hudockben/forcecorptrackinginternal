@@ -519,6 +519,17 @@ async function fuelApprove() {
   ok('the card: submitted to approved, the entry named', p.card && p.card.kind === 'fueladmin.approve-unapprove' && p.card.division === 'fuel_admin'
     && /Approved/.test(blockRow(p.card, 'status').after) && /Submitted/.test(blockRow(p.card, 'status').before) && /12\/11 truck 501/.test(p.card.record), p.error || p.card);
   if (!p.card) return;
+  const keysOf = card => (card.blocks || []).flatMap(bl => bl.rows || []).map(r => r.key);
+  ok('  one\'s own fill-up: "Submitted by fuel.e" once, no Employee line saying it again', blockRow(p.card, 'owner') && blockRow(p.card, 'owner').after === 'fuel.e'
+    && !keysOf(p.card).includes('employee'), keysOf(p.card));
+  {
+    const other = await fuelEntry('fuel.e', FULL('2026-12-12', 509, 22), { submit: true });
+    const po = await propose('fadmin', 'propose_fuel_approval', { date: '12/12', truck: 509, approve: true }, { message: 'approve the 12/12 fill-up for truck 509' });
+    ok('  a fill-up submitted for someone else: both who submitted it and who fueled', po.card && blockRow(po.card, 'owner').after === 'fuel.e'
+      && blockRow(po.card, 'employee') && blockRow(po.card, 'employee').after === 'fuel.d', po.error || (po.card && keysOf(po.card)));
+    if (po.card) await cancel('fadmin', po.card);
+    await q('DELETE FROM fuel_submissions WHERE id = $1', [other]);
+  }
   await confirmTwice('fadmin', p.card);
   ok('  read back through Fuel Admin\'s list: approved', (await officeFuel()).some(e => Number(e.id) === id && e.status === 'approved'));
   await logged(p.card, 'fuel-submissions', 'POST', 'fadmin', 'fuel_admin');
