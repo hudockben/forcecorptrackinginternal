@@ -648,7 +648,7 @@ function fixture() {
         const banner = doc.getElementById('save-error-banner');
         const idxKey = { T: 'fct_projects_index', P: 'fct_paving_projects_index', K: 'fct_kiewit_projects_index', M: 'fct_mansio_projects_index' }[page.key];
         const rev = Number(w.eval('FCT_PAGE_REV'));
-        assert('the page build is 3', rev === 3, rev);
+        assert('the page build is 4', rev === 4, rev);
         const answer = min => (url, init) => Promise.resolve({ ok: true, status: 200,
           headers: { get: h => (/^x-fct-min-page-rev$/i.test(h) && min !== null ? String(min) : null) },
           json: async () => ({ value: { ids: ['jm1'], _ts: 1 } }) });

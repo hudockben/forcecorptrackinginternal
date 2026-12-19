@@ -232,7 +232,12 @@ const FNS = ['apiGetChecked', 'apiGet', 'apiBatchGetChecked', 'apiBatchGet', 'ap
   'saveProject', 'saveProjectIndex', '_projSavesPending', '_flushPendingProjectSaves', 'patchBidItem', '_doBidItemPut',
   'loadProjects', '_retryLoadProjects', '_indexSig', '_pollProjects', 'closeBidView', 'addProject', 'deleteProject',
   '_keepaliveTake', '_drFlushPending', '_drPoJobOf', '_poSplits', '_poSplitById', '_poLineJob', '_poLineFromDaily',
-  '_invAmount', '_invCents', '_invDate', '_invLines', '_invTotal', '_invOwn', '_invSync', '_invMoney', 'invDel', 'invSet', 'fmt'];
+  '_invAmount', '_invCents', '_invDate', '_invLines', '_invTotal', '_invOwn', '_invSync', '_invMoney', 'invDel', 'invSet', 'fmt',
+  // What this browser keeps of a job, and what a daily row goes as (build 4):
+  // as they were at level 3, which this page is at (perm).
+  '_projCopy', '_projWithoutPrices', '_drOut'];
+// Build 4's helpers, absent from the pages before it.
+const BUILD4_FNS = ['_projCopy', '_projWithoutPrices', '_drOut'];
 function makePage(file, server) {
   const src = read(file);
   // Turf's archived jobs (archivedProjects): read beside the job list, and
@@ -245,8 +250,9 @@ function makePage(file, server) {
   // _keepaliveTake: run without it, its keepalive scenarios fail rather than
   // the whole run. One from before the archive has none of its helpers. One
   // from before a raised row's write named its delivery (_drPoJobOf, which
-  // _drFlushPending calls) has neither.
-  const absent = n => (n === '_keepaliveTake' || n === '_drPoJobOf' || ARCHIVE_FNS.includes(n)) && !new RegExp(`function ${n}\\(`).test(src);
+  // _drFlushPending calls) has neither. One from before build 4 has none of
+  // BUILD4_FNS, and calls none.
+  const absent = n => (n === '_keepaliveTake' || n === '_drPoJobOf' || ARCHIVE_FNS.includes(n) || BUILD4_FNS.includes(n)) && !new RegExp(`function ${n}\\(`).test(src);
   const code = [...FNS, ...own].map(n => (absent(n) ? '' : extractFunction(src, n))).join('\n') + '\n' + extractConst(src, 'INV_LEGACY_ID')
     + '\n' + extractConst(src, '_PROJ_RETRY_MS') + '\n' + extractConst(src, 'PO_DAILY_SOURCE');
   return new Function('fetch', `

@@ -668,7 +668,7 @@ module.exports = async (req, res) => {
       // page goes on showing it: its entries were stored under a job no page
       // lists once reloaded. Told now that they are not saved (404: see
       // refuseOldEntry). To a job that has its record it adds as before.
-      if (!isCurrentPage(req) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
+      if (!isCurrentPage(req, payload, division) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
         return refuseOldEntry(res, req, payload, `a daily entry for job ${projectId}, which has no record`);
       }
 
@@ -787,7 +787,7 @@ module.exports = async (req, res) => {
 
       // Nor is a row added here for a job with no record, by a page that is
       // out of date (see POST). A row that is there it still changes.
-      if (projectId && !existingDt && !isCurrentPage(req) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
+      if (projectId && !existingDt && !isCurrentPage(req, payload, division) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
         return refuseOldEntry(res, req, payload, `a daily entry for job ${projectId}, which has no record`);
       }
 
@@ -1067,7 +1067,7 @@ module.exports = async (req, res) => {
       // code's with its bid lines, and that page can save neither: the rows
       // went, the job or the bid lines stayed, and the page said nothing had
       // been saved. Refused whole, as the other half is: reload.
-      if (!id && !isCurrentPage(req)) {
+      if (!id && !isCurrentPage(req, payload, division)) {
         return refuseOldPage(res, req, payload, projectId
           ? `a delete of every daily entry of job ${projectId}`
           : `a delete of the daily entries under a sub code (${subCode})`);

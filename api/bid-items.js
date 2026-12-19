@@ -125,7 +125,7 @@ module.exports = async (req, res) => {
   // a line the server does not hold is added — one a colleague had deleted
   // since came back on the bid. Answered as a job's own save is: reload —
   // in the way the page that sent it will show (refuseOldBidLine).
-  if (!isCurrentPage(req)) return refuseOldBidLine(res, req, payload, `a bid line of ${projectKey}`);
+  if (!isCurrentPage(req, payload, division)) return refuseOldBidLine(res, req, payload, `a bid line of ${projectKey}`);
 
   // Nor from a level the page does not open the Bid Items view for
   // (BID_EDIT_LEVELS): no page sends one, so a refusal costs no page's user

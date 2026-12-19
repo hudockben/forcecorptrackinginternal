@@ -121,7 +121,7 @@ module.exports = async (req, res) => {
     // told to reload, as its job saves are. No page has sent one in a long
     // while — the jobs table is kept from the job records now — and the
     // whole-list form deleted every job the list it sent left out.
-    if (req.method === 'PUT' && !isCurrentPage(req)) {
+    if (req.method === 'PUT' && !isCurrentPage(req, payload, 'turf')) {
       return refuseOldPage(res, req, payload, req.query.id ? `a save of job ${req.query.id} to the jobs table` : 'a save of the jobs table');
     }
     // Nor from a current one: no page of the current builds saves the jobs
@@ -140,8 +140,9 @@ module.exports = async (req, res) => {
       const { id } = req.query;
       if (!id) return res.status(400).json({ error: 'id required' });
       // Not for a job page that is out of date (api/lib/page-rev.js): it
-      // cannot delete the job's record, so the job's rows stay with it.
-      if (!isCurrentPage(req)) return refuseOldPage(res, req, payload, `a delete of job ${id}`);
+      // cannot delete the job's record, so the job's rows stay with it. Its
+      // build is weighed in each division the caller may delete a job of.
+      if (!JOB_DIVISIONS.some(d => isCurrentPage(req, payload, d))) return refuseOldPage(res, req, payload, `a delete of job ${id}`);
       // Only from someone a job page lets delete a job (JOB_DELETE_LEVELS):
       // the job's daily entries go with it, in every division. The page sends
       // this beside its own deletes of the record and the entries, and does

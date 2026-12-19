@@ -8,7 +8,7 @@ const { guardInjectedBlobWrite } = require('../lib/injected-blob-guard');
 // blob endpoint — so its read-time orphan sweep has to live here.
 const { sweepInjectedObRows } = require('../lib/dust-ob-injected');
 // What a job page left open since before the current build may still do.
-const { MIN_PAGE_REV, isCurrentPage, oldJobPage, refuseOldPage } = require('../lib/page-rev');
+const { minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage } = require('../lib/page-rev');
 // A save that would wipe a list: refused (api/lib/wipe-guard.js).
 const { wipeSpecFor, checkWipe, refuseWipe, refuseUnchecked } = require('../lib/wipe-guard');
 // Machines renamed from the equipment register: old names saved by a stale tab
@@ -418,9 +418,10 @@ module.exports = async (req, res) => {
 
   if (req.method === 'GET') {
     // The job index says which build of the job pages this server takes job
-    // saves from (api/lib/page-rev.js): a page that finds itself older shows
-    // that it is out of date, before a save of its is refused. Advisory.
-    if (JOB_INDEX_KEYS.has(key)) res.setHeader('X-FCT-Min-Page-Rev', String(MIN_PAGE_REV));
+    // saves from, from this caller in its division (api/lib/page-rev.js): a
+    // page that finds itself older shows that it is out of date, before a
+    // save of its is refused. Advisory.
+    if (JOB_INDEX_KEYS.has(key)) res.setHeader('X-FCT-Min-Page-Rev', String(minPageRevFor(payload, divisionForKey(key) || 'turf')));
     // updated_at is returned so a caller doing a read-modify-write can hand it
     // back as `baseUpdatedAt` on the PUT and have the write rejected if anyone
     // else changed the blob in between. Purely additive — callers that ignore
@@ -486,7 +487,7 @@ module.exports = async (req, res) => {
     // A tab left open runs the page it loaded, and one from before a fix went
     // on saving its own copy of every job over the stored ones: all of a
     // job's record refused here — a save, a delete, an archive.
-    if (PROJECT_BLOB_RE.test(key) && !isCurrentPage(req)) {
+    if (PROJECT_BLOB_RE.test(key) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       return refuseOldPage(res, req, payload, `${value === null ? 'a delete' : 'a save'} of ${key}`);
     }
     // A job is deleted (its record made null) only by whom the job pages let
@@ -503,7 +504,7 @@ module.exports = async (req, res) => {
     // other pages read the jobs and rows again. But the list is the stored
     // one's: this page's was read before a colleague made a job, or archived
     // one, and saved, took that job off everyone's list.
-    if (JOB_INDEX_KEYS.has(key) && !isCurrentPage(req)) {
+    if (JOB_INDEX_KEYS.has(key) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       const ts = Number(value && typeof value === 'object' && !Array.isArray(value) ? value._ts : NaN);
       // A stamp is a time in milliseconds: one the column cannot hold is none.
       if (Number.isSafeInteger(Math.trunc(ts)) && ts > 0) {
@@ -520,7 +521,7 @@ module.exports = async (req, res) => {
     // page has saved one since each job was given a record of its own, but
     // the pages still read it: a job on it with no record is put back as a
     // job, and where there is no index at all it is taken for the jobs.
-    if (OLD_JOB_LIST_KEYS.has(key) && !isCurrentPage(req)) {
+    if (OLD_JOB_LIST_KEYS.has(key) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       return refuseOldPage(res, req, payload, `a save of the old job list ${key}`);
     }
     // Nor, below level 3 in its division, by anyone: its jobs carry their bid
@@ -1042,7 +1043,7 @@ module.exports = async (req, res) => {
     // Nor from a page that is out of date (see the PUT handler): a job's
     // record, and the job index or the old single list, whose list of jobs a
     // merge of `ids` would replace where the whole save's is kept as stored.
-    if ((isJob || JOB_INDEX_KEYS.has(key) || OLD_JOB_LIST_KEYS.has(key)) && !isCurrentPage(req)) {
+    if ((isJob || JOB_INDEX_KEYS.has(key) || OLD_JOB_LIST_KEYS.has(key)) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       return refuseOldPage(res, req, payload, `a partial save of ${key}`);
     }
     if (isJob && ('archived' in fields || 'archivedAt' in fields)) {

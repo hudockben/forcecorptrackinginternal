@@ -17,6 +17,11 @@
  *     a line, and removes a line with no price; in between, a level 3 changes
  *     another line's price and adds a priced line. Every one of them is
  *     stored: the level 3's prices and line, the level 2's edits.
+ *   - Level 2, at a desk and on a 390 x 844 phone, types a quantity, waits for
+ *     its save's answer (the line priced by a level 3 since), then clicks the
+ *     next line's quantity and types 777: the 777 is stored, the cursor stays
+ *     in that box, and the line priced since is drawn locked once the cursor
+ *     leaves the boxes.
  *   - From the console at level 2, the Copy Bid and Procore import dialogs, a
  *     price typed through updateBidItem and the removal of a priced line
  *     change nothing.
@@ -163,8 +168,8 @@ function viaHandler(handler, route, query, headers) {
 }
 
 let browser = null, BASE = '';
-async function openPage(who) {
-  const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US' });
+async function openPage(who, viewport) {
+  const ctx = await browser.newContext({ viewport: viewport || { width: 1600, height: 1000 }, locale: 'en-US' });
   const page = await ctx.newPage();
   const errors = [], log = [], alerts = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -215,9 +220,9 @@ const bidSaves = log => log.filter(e => e.m === 'PUT' && e.p === '/api/bid-items
 const jobSaves = log => log.filter(e => e.m === 'PUT' && e.key === 'fct_project_' + JOB && e.status != null);
 async function openBid(page) {
   const info = '.tab-btn[data-tab="info"]';
-  if (await page.locator(info).count()) { await page.click(info); await sleep(600); }
+  if (await page.locator(info).count() && await page.locator(info).first().isVisible()) { await page.click(info); await sleep(600); }
   const btn = `#proj-root button[onclick*="openBidView('${JOB}')"]`;
-  const offered = await page.locator(btn).count() > 0;
+  const offered = await page.locator(btn).count() > 0 && await page.locator(btn).first().isVisible();
   if (offered) await page.click(btn);
   else await page.evaluate(id => openBidView(id), JOB);
   await page.waitForSelector(`#bid-fullscreen #btbody-${JOB} tr`, { timeout: 15000 });
@@ -436,6 +441,68 @@ async function setField(page, sel, value) {
     assert('  with the Reload banner, which does not say the edit was kept', banner.shown && /Reload the page/.test(banner.msg) && !/kept locally/.test(banner.msg),
       JSON.stringify(banner));
     assert('  and the stored price is unchanged', String((await line(A) || {}).unit_cost) === PRICE_A, JSON.stringify(await line(A)));
+
+    // ── 5. Typing on into the next box while a save is answered ─────────────
+    // The answer to a line's save says what the server holds that the page is
+    // not sent (whether the line is priced; each line's weight). Taking it
+    // must not draw the table anew under the box being typed in.
+    for (const vp of [{ name: 'a desk', width: 1600, height: 1000 }, { name: 'a 390 x 844 phone', width: 390, height: 844 }]) {
+      console.log(`\n[level 2 on ${vp.name}: the next box typed in as the last one's save is answered]`);
+      await seedJob();
+      const t = await openPage('T_L2', { width: vp.width, height: vp.height }); open.push(t);
+      await openBid(t.page);
+      // A level 3 prices the unpriced line since this page read it, and
+      // re-prices B ten times over: the answer to the level 2's save of that
+      // line says it is priced now and, from the build that answers with
+      // weights, what each line weighs with those prices in.
+      const cur = await stored();
+      cur.bidItems.find(b => b.id === UNPRICED).unit_cost = '12.5';
+      cur.bidItems.find(b => b.id === B).unit_cost = '94.3';
+      await putKey('fct_project_' + JOB, cur);
+      const qtyBox = id => `${rowSel(id)} input[oninput*="'quantity'"]`;
+      // Each cost code's header percent, as drawn and as the page's lines now give it.
+      const headers = () => t.page.evaluate(id => {
+        const p = getProj(id);
+        return [...document.querySelectorAll(`#btbody-${id} tr.bid-group-hdr`)].map(tr => {
+          const cc = (tr.querySelector('input.bid-grp-input') || {}).value || (tr.querySelector('strong') || {}).textContent;
+          const g = bidGroupPct(p.bidItems.filter(b => (b.cost_code || '') === cc), id);
+          const val = tr.querySelector('.bid-grp-pct .bid-grp-pct-val');
+          return { cc, drawn: val ? val.textContent : null, now: g ? `${Math.max(0, Math.min(100, g.pct)).toFixed(1)}% complete` : null };
+        });
+      }, JOB);
+      const turfBefore = ((await headers()).find(h => h.cc === 'Turf') || {}).drawn;
+      const saves0 = bidSaves(t.log).length;
+      await t.page.click(qtyBox(UNPRICED), { clickCount: 3 });
+      await t.page.keyboard.type('3');
+      const answered = await until(() => bidSaves(t.log).length > saves0, 8000);
+      const first = bidSaves(t.log)[saves0];
+      assert('(control) the line\'s save is answered (200), the line priced, while the cursor is still in its box', answered && first.status === 200
+        && first.body && first.body.priced === true && await t.page.evaluate(() => document.activeElement && document.activeElement.tagName === 'INPUT'),
+        JSON.stringify(first && [first.status, first.body]));
+      await sleep(300);
+      if (first && first.body && first.body.weights) {
+        // From the build that answers with weights: each cost code's percent drawn again with them, the cursor still in its box.
+        const h = await headers();
+        assert('  each cost code\'s percent drawn again with the weights it brought, the cursor still in its box (Turf off its first figure)',
+          h.length === 2 && h.every(x => x.drawn === x.now) && h.find(x => x.cc === 'Turf').drawn !== turfBefore
+          && await t.page.evaluate(() => document.activeElement && document.activeElement.tagName === 'INPUT'), JSON.stringify([turfBefore, h]));
+      }
+      const aBox = await t.page.$(qtyBox(A));
+      await t.page.click(qtyBox(A), { clickCount: 3 });
+      await t.page.keyboard.type('777');
+      assert('the next line\'s quantity, typed after the answer came, is stored (777)', await until(async () => String((await line(A) || {}).quantity) === '777', 8000),
+        JSON.stringify(await line(A)));
+      assert('  the cursor is still in that box, the one clicked, holding 777', await t.page.evaluate(box => document.activeElement === box && box.isConnected && box.value === '777', aBox),
+        await t.page.evaluate(() => { const e = document.activeElement; return e ? `${e.tagName} ${e.getAttribute('oninput') || ''} ${e.value || ''}` : 'none'; }));
+      assert('  the first line stored with its 3 and the level 3\'s price (12.5)', String((await line(UNPRICED) || {}).quantity) === '3'
+        && String((await line(UNPRICED) || {}).unit_cost) === '12.5', JSON.stringify(await line(UNPRICED)));
+      assert('  (control) while the cursor is in a box, the line priced since still has its ✕', await t.page.locator(`${rowSel(UNPRICED)} .bid-del button`).count() === 1);
+      await t.page.evaluate(() => document.activeElement && document.activeElement.blur());
+      assert('once the cursor leaves the boxes, the line priced since is drawn locked (no ✕)',
+        await until(async () => (await t.page.locator(`${rowSel(UNPRICED)} .bid-del button`).count()) === 0, 5000));
+      assert('no page error', t.errors.length === 0, t.errors.slice(0, 3).join(' | '));
+      await t.ctx.close();
+    }
   } catch (err) {
     failed++;
     console.error('  ✗ suite crashed:', err && err.stack || err);

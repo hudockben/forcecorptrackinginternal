@@ -14,6 +14,8 @@
  *
  *   build 2  bbf3c6c's pages: every level is drawn the Trucking tab's Rate
  *   build 3  the pages that first said build 3: sales sees no rate
+ *   build 4  this checkout's pages (from build 4 on): below level 3 the
+ *            server takes job saves from build 4 on
  *
  * Checked (trucking rates kept on the server, api/trucking.js):
  *   - build 3, sales: a new entry, a truck type and a job picked, the hours
@@ -54,10 +56,13 @@
  * Checked (cost rows, inventory, scale entries and fin settings not sent
  * below level 3, api/data/[key].js; inventory let go of a deleted row on the
  * server, api/daily-rows.js):
- *   - build 3, level 2: the tab holds the cost rows as id, codes and status;
+ *   - build 4, level 2: the tab holds the cost rows as id, codes and status;
  *     a job set Complete on its card completes the job's rows (one with no
  *     id among them), their bid figures as stored, another job's row as it
  *     was;
+ *   - build 3, level 2: the same, and the job's save is refused ("Reload":
+ *     below level 3 the server takes job saves from build 4 on), the job as
+ *     stored, the refusal shown, sent once; no row's bid figure changed;
  *   - build 2, level 2: the same Complete is refused with the job's save (a
  *     page that does not say it draws no money): the rows as stored, the
  *     refusal shown, sent once;
@@ -70,14 +75,16 @@
  *
  * Checked (a job saved below level 3 has its split by year's bid budget
  * worked out on the server, api/lib/job-money-keep.js keepYears):
- *   - build 3, level 2, a bid line re-priced by a level 3 since the tab
- *     loaded: a year's part of the contract keyed on the job card is saved
- *     (it was refused, "Reload"), its bid budget worked out from the stored
- *     prices, not the tab's; the price as the level 3 set it;
- *   - build 3, level 2, the same re-pricing, then a bid line's quantity
+ *   - build 4, level 2, a bid line re-priced by a level 3 since the tab
+ *     loaded: a year's part of the contract keyed on the job card is saved,
+ *     its bid budget worked out from the stored prices, not the tab's; the
+ *     price as the level 3 set it;
+ *   - build 4, level 2, the same re-pricing, then a bid line's quantity
  *     changed (its own save, /api/bid-items): saved, the price as the level
  *     3 set it, and the answer hands the tab no price (it keeps the one it
- *     read, which it does not draw).
+ *     read, which it does not draw);
+ *   - build 3, level 2, both: refused ("Reload"), the job as stored, the
+ *     refusal shown, each save sent once.
  *
  * Checked (a division's lists saved below level 3 keep the employee and
  * equipment lists and the stored suppliers, api/lib/lists-keep.js):
@@ -271,7 +278,11 @@ const setStatus = (page, status) => page.evaluate(({ job, status }) => {
 let BASE = '';
 const server = http.createServer((rq, res) => {
   const m = /^\/b(\d)\/(.*)$/.exec(decodeURIComponent(rq.url.split('?')[0]));
-  const body = m && BUILDS[m[1]] ? fileAt(BUILDS[m[1]], m[2]) : null;
+  let body = m && BUILDS[m[1]] ? fileAt(BUILDS[m[1]], m[2]) : null;
+  if (m && m[1] === '4') {
+    const f = path.join(ROOT, m[2]);
+    if (f.startsWith(ROOT + path.sep) && fs.existsSync(f) && !fs.statSync(f).isDirectory()) body = fs.readFileSync(f);
+  }
   if (!body) { res.writeHead(404); return res.end('no'); }
   res.writeHead(200, { 'Content-Type': /\.js$/.test(m[2]) ? 'text/javascript' : /\.css$/.test(m[2]) ? 'text/css' : 'text/html' });
   res.end(body);
@@ -639,36 +650,48 @@ const type = async (page, id, field, value) => {
     }
 
     // ── Cost rows, inventory, scale entries, fin settings ──────────────────
-    console.log('\n[build 3, level 2: a job set Complete on its card]');
-    await seedLevel3Only();
-    tab = await openTab(3, 'l2', 'info');
-    let costHeld = await tab.page.evaluate(() => ({ n: costRows.length, keys: [...new Set(costRows.flatMap(r => Object.keys(r)))].sort() }));
-    assert('the tab holds the three cost rows as id, codes and status only',
-      costHeld.n === 3 && costHeld.keys.every(k => ['id', 'cost_code', 'sub_code', 'status'].includes(k)), JSON.stringify(costHeld));
-    await setStatus(tab.page, 'Complete');
-    await quiet(tab.log);
-    let cr = (await getKey('fct_cost_rows')) || [];
-    assert('the job is saved Complete', ((await getKey('fct_project_' + JOB)) || {}).status === 'Complete');
-    assert('its two rows Complete (the one with no id among them), the other job\'s row as it was',
-      cr.length === 3 && cr[0].status === 'Complete' && cr[1].status === 'Complete' && cr[2].status === 'At Risk', JSON.stringify(cr));
-    assert('every row\'s codes and bid figures as stored', cr.map(r => [r.id, r.cost_code, r.sub_code, r.quantity, r.bid_item_cost].join('|')).join(',')
-      === COST().map(r => [r.id, r.cost_code, r.sub_code, r.quantity, r.bid_item_cost].join('|')).join(','), JSON.stringify(cr));
-    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
-    await tab.ctx.close();
+    for (const build of [4, 3]) {
+      console.log(`\n[build ${build}, level 2: a job set Complete on its card]`);
+      await seedLevel3Only();
+      tab = await openTab(build, 'l2', 'info');
+      const costHeld = await tab.page.evaluate(() => ({ n: costRows.length, keys: [...new Set(costRows.flatMap(r => Object.keys(r)))].sort() }));
+      assert('the tab holds the three cost rows as id, codes and status only',
+        costHeld.n === 3 && costHeld.keys.every(k => ['id', 'cost_code', 'sub_code', 'status'].includes(k)), JSON.stringify(costHeld));
+      await setStatus(tab.page, 'Complete');
+      await quiet(tab.log);
+      const cr = (await getKey('fct_cost_rows')) || [];
+      const jobPuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'fct_project_' + JOB);
+      if (build === 4) {
+        assert('the job is saved Complete', ((await getKey('fct_project_' + JOB)) || {}).status === 'Complete');
+        assert('its two rows Complete (the one with no id among them), the other job\'s row as it was',
+          cr.length === 3 && cr[0].status === 'Complete' && cr[1].status === 'Complete' && cr[2].status === 'At Risk', JSON.stringify(cr));
+        assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      } else {
+        assert('the job\'s save is refused (409): the job as stored', jobPuts.length === 1 && jobPuts[0].status === 409
+          && ((await getKey('fct_project_' + JOB)) || {}).status === 'In Progress', JSON.stringify(jobPuts));
+        assert('the refusal is shown ("Reload"), no page error', /out of date/.test(await saveError(tab.page)) && tab.errors.length === 0,
+          (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      }
+      assert('every row\'s codes and bid figures as stored', cr.map(r => [r.id, r.cost_code, r.sub_code, r.quantity, r.bid_item_cost].join('|')).join(',')
+        === COST().map(r => [r.id, r.cost_code, r.sub_code, r.quantity, r.bid_item_cost].join('|')).join(','), JSON.stringify(cr));
+      await tab.ctx.close();
+    }
 
     console.log('\n[build 2, level 2: a job set Complete on its card]');
-    await seedLevel3Only();
-    tab = await openTab(2, 'l2', 'info');
-    await setStatus(tab.page, 'Complete');
-    await quiet(tab.log);
-    cr = (await getKey('fct_cost_rows')) || [];
-    assert('the job\'s save is refused (an out-of-date page): the job as stored', ((await getKey('fct_project_' + JOB)) || {}).status === 'In Progress');
-    assert('…and its cost rows\' with it: every row as stored', cr.map(r => [r.id, r.status, r.quantity, r.bid_item_cost].join('|')).join(',')
-      === COST().map(r => [r.id, r.status, r.quantity, r.bid_item_cost].join('|')).join(','), JSON.stringify(cr));
-    const crPuts = tab.log.filter(e => e.m === 'PUT' && e.key === 'fct_cost_rows');
-    assert('the cost rows\' save sent once, refused (409)', crPuts.length === 1 && crPuts[0].status === 409, JSON.stringify(crPuts));
-    assert('the refusal is shown, no page error', (await saveError(tab.page)) !== '' && tab.errors.length === 0, tab.errors.join(' | '));
-    await tab.ctx.close();
+    {
+      await seedLevel3Only();
+      tab = await openTab(2, 'l2', 'info');
+      await setStatus(tab.page, 'Complete');
+      await quiet(tab.log);
+      const cr = (await getKey('fct_cost_rows')) || [];
+      assert('the job\'s save is refused (an out-of-date page): the job as stored', ((await getKey('fct_project_' + JOB)) || {}).status === 'In Progress');
+      assert('…and its cost rows\' with it: every row as stored', cr.map(r => [r.id, r.status, r.quantity, r.bid_item_cost].join('|')).join(',')
+        === COST().map(r => [r.id, r.status, r.quantity, r.bid_item_cost].join('|')).join(','), JSON.stringify(cr));
+      const crPuts = tab.log.filter(e => e.m === 'PUT' && e.key === 'fct_cost_rows');
+      assert('the cost rows\' save sent once, refused (409)', crPuts.length === 1 && crPuts[0].status === 409, JSON.stringify(crPuts));
+      assert('the refusal is shown, no page error', (await saveError(tab.page)) !== '' && tab.errors.length === 0, tab.errors.join(' | '));
+      await tab.ctx.close();
+    }
 
     console.log('\n[build 3, level 2: a Daily Tracking row an Inventory entry drew, deleted]');
     await seedLevel3Only();
@@ -692,53 +715,73 @@ const type = async (page, id, field, value) => {
     await tab.ctx.close();
 
     // ── The split by year ─────────────────────────────────────────────────
-    console.log('\n[build 3, level 2: a year\'s part of the contract keyed, a bid line re-priced since the tab loaded]');
-    await seed();
-    // $50,000, its bid 100 × 5 + 10 × 45 = $950; 2026 given $20,000, the rest in 2027.
-    await putKey('fct_project_' + JOB, Object.assign(await getKey('fct_project_' + JOB),
-      { 'contract-years': { rest: '2027', years: [{ year: '2026', amount: '20000', bid: '380' }] } }));
-    tab = await openTab(3, 'l2', 'info');
-    assert('(control) the card draws a box for 2026\'s part', await tab.page.evaluate(() => !!document.querySelector('input[aria-label="Contract for 2026"]')));
-    // A level 3 prices the first line at 7 (the bid now 700 + 450 = $1,150).
-    const reprice = await getKey('fct_project_' + JOB);
-    reprice.bidItems[0].unit_cost = '7';
-    await putKey('fct_project_' + JOB, reprice);
-    await tab.page.evaluate(() => {
-      const el = document.querySelector('input[aria-label="Contract for 2026"]');
-      el.value = '25000';
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await quiet(tab.log);
-    const held = await tab.page.evaluate(job => getProj(job)['contract-years'].years[0].bid, JOB);
-    const job = (await getKey('fct_project_' + JOB)) || {};
-    const jobPuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'fct_project_' + JOB);
-    assert('(control) the tab worked 2026\'s bid out from its own copy: $475', held === '475', held);
-    assert('the job\'s save is taken (200)', jobPuts.length >= 1 && jobPuts.every(x => x.status === 200), JSON.stringify(jobPuts));
-    assert('2026 stored with its $25,000 and the bid worked out from the stored prices ($1,150 × 0.5 = $575)',
-      job['contract-years'] && job['contract-years'].rest === '2027' && job['contract-years'].years.length === 1
-      && job['contract-years'].years[0].year === '2026' && job['contract-years'].years[0].amount === '25000' && job['contract-years'].years[0].bid === '575',
-      JSON.stringify(job['contract-years']));
-    assert('the line\'s price as the level 3 set it (7), the other\'s as stored', job.bidItems && job.bidItems[0].unit_cost === '7' && job.bidItems[1].unit_cost === '45',
-      JSON.stringify(job.bidItems));
-    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
-    await tab.ctx.close();
+    for (const build of [4, 3]) {
+      console.log(`\n[build ${build}, level 2: a year's part of the contract keyed, a bid line re-priced since the tab loaded]`);
+      await seed();
+      // $50,000, its bid 100 × 5 + 10 × 45 = $950; 2026 given $20,000, the rest in 2027.
+      await putKey('fct_project_' + JOB, Object.assign(await getKey('fct_project_' + JOB),
+        { 'contract-years': { rest: '2027', years: [{ year: '2026', amount: '20000', bid: '380' }] } }));
+      tab = await openTab(build, 'l2', 'info');
+      assert('(control) the card draws a box for 2026\'s part', await tab.page.evaluate(() => !!document.querySelector('input[aria-label="Contract for 2026"]')));
+      // A level 3 prices the first line at 7 (the bid now 700 + 450 = $1,150).
+      const reprice = await getKey('fct_project_' + JOB);
+      reprice.bidItems[0].unit_cost = '7';
+      await putKey('fct_project_' + JOB, reprice);
+      await tab.page.evaluate(() => {
+        const el = document.querySelector('input[aria-label="Contract for 2026"]');
+        el.value = '25000';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await quiet(tab.log);
+      const held = await tab.page.evaluate(job => getProj(job)['contract-years'].years[0].bid, JOB);
+      const job = (await getKey('fct_project_' + JOB)) || {};
+      const jobPuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'fct_project_' + JOB);
+      assert('(control) the tab worked 2026\'s bid out from its own copy: $475', held === '475', held);
+      if (build === 4) {
+        assert('the job\'s save is taken (200)', jobPuts.length >= 1 && jobPuts.every(x => x.status === 200), JSON.stringify(jobPuts));
+        assert('2026 stored with its $25,000 and the bid worked out from the stored prices ($1,150 × 0.5 = $575)',
+          job['contract-years'] && job['contract-years'].rest === '2027' && job['contract-years'].years.length === 1
+          && job['contract-years'].years[0].year === '2026' && job['contract-years'].years[0].amount === '25000' && job['contract-years'].years[0].bid === '575',
+          JSON.stringify(job['contract-years']));
+        assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      } else {
+        assert('the job\'s save is refused (409), sent once', jobPuts.length === 1 && jobPuts[0].status === 409, JSON.stringify(jobPuts));
+        assert('2026 as stored: $20,000, its bid $380', job['contract-years'] && job['contract-years'].years.length === 1
+          && job['contract-years'].years[0].amount === '20000' && job['contract-years'].years[0].bid === '380', JSON.stringify(job['contract-years']));
+        assert('the refusal is shown ("Reload"), no page error', /out of date/.test(await saveError(tab.page)) && tab.errors.length === 0,
+          (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      }
+      assert('the line\'s price as the level 3 set it (7), the other\'s as stored', job.bidItems && job.bidItems[0].unit_cost === '7' && job.bidItems[1].unit_cost === '45',
+        JSON.stringify(job.bidItems));
+      await tab.ctx.close();
+    }
 
-    console.log('\n[build 3, level 2: a bid line\'s quantity changed, the line re-priced by a level 3 since the tab loaded]');
-    await seed();
-    tab = await openTab(3, 'l2', 'info');
-    const reprice2 = await getKey('fct_project_' + JOB);
-    reprice2.bidItems[0].unit_cost = '6';
-    await putKey('fct_project_' + JOB, reprice2);
-    await tab.page.evaluate(job => updateBidItem(job, 'b1', 'quantity', '120'), JOB);
-    await quiet(tab.log);
-    const linePuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'bid-items');
-    const b1 = (((await getKey('fct_project_' + JOB)) || {}).bidItems || [])[0] || {};
-    assert('the line\'s save is taken (200)', linePuts.length === 1 && linePuts[0].status === 200, JSON.stringify(linePuts));
-    assert('the line stored with its 120 and the level 3\'s price (6)', b1.quantity === 120 && b1.unit_cost === '6', JSON.stringify(b1));
-    const tabPrice = await tab.page.evaluate(job => getProj(job).bidItems.find(b => b.id === 'b1').unit_cost, JOB);
-    assert('the answer hands the tab no price: it holds the one it read (5), not the stored 6', tabPrice === '5', JSON.stringify(tabPrice));
-    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
-    await tab.ctx.close();
+    for (const build of [4, 3]) {
+      console.log(`\n[build ${build}, level 2: a bid line's quantity changed, the line re-priced by a level 3 since the tab loaded]`);
+      await seed();
+      tab = await openTab(build, 'l2', 'info');
+      const reprice2 = await getKey('fct_project_' + JOB);
+      reprice2.bidItems[0].unit_cost = '6';
+      await putKey('fct_project_' + JOB, reprice2);
+      await tab.page.evaluate(job => updateBidItem(job, 'b1', 'quantity', '120'), JOB);
+      await quiet(tab.log);
+      const linePuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'bid-items');
+      const b1 = (((await getKey('fct_project_' + JOB)) || {}).bidItems || [])[0] || {};
+      if (build === 4) {
+        assert('the line\'s save is taken (200)', linePuts.length === 1 && linePuts[0].status === 200, JSON.stringify(linePuts));
+        assert('the line stored with its 120 and the level 3\'s price (6)', b1.quantity === 120 && b1.unit_cost === '6', JSON.stringify(b1));
+        const tabPrice = await tab.page.evaluate(job => getProj(job).bidItems.find(b => b.id === 'b1').unit_cost, JOB);
+        assert('the answer hands the tab no price: it holds the one it read (5), not the stored 6', tabPrice === '5', JSON.stringify(tabPrice));
+        assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      } else {
+        assert('the line\'s save is refused (409), sent once, and no whole-job save in its place', linePuts.length === 1 && linePuts[0].status === 409
+          && !tab.log.some(x => x.m === 'PUT' && x.key === 'fct_project_' + JOB), JSON.stringify(tab.log.filter(x => x.m !== 'GET')));
+        assert('the line as stored: 100, the level 3\'s price (6)', String(b1.quantity) === '100' && b1.unit_cost === '6', JSON.stringify(b1));
+        assert('the refusal is shown ("Reload"), no page error', /out of date/.test(await saveError(tab.page)) && tab.errors.length === 0,
+          (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      }
+      await tab.ctx.close();
+    }
 
     console.log('\n[build 2, Paving level 2: Home\'s Items Needing Attention]');
     await seed();

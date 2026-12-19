@@ -4295,7 +4295,7 @@ const DIVISION    = 'turf';
 // older one is told it is out of date: reload. Raise the two together.
 // Added here, to every request, not at each save: one left out would be
 // refused, or read as an old page's and shown no archived job.
-const FCT_PAGE_REV = '3';
+const FCT_PAGE_REV = '4';
 (function () {
   const send = window.fetch;
   window.fetch = function (input, init) {
@@ -4653,9 +4653,10 @@ async function _walReplay() {
         const url = entry.method === 'POST'
           ? `${API_BASE}/daily-rows?division=${DIVISION}`
           : `${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(entry.rowId)}`;
+        // As this page sends a row (_drOut): one kept by an older build of it went with its money.
         const body = entry.method === 'POST'
-          ? JSON.stringify({ projectId: entry.projectId, row: entry.row })
-          : JSON.stringify({ row: entry.row, projectId: entry.projectId, ...(entry.poJob ? { poJob: entry.poJob } : {}) });
+          ? JSON.stringify({ projectId: entry.projectId, row: _drOut(entry.row) })
+          : JSON.stringify({ row: _drOut(entry.row), projectId: entry.projectId, ...(entry.poJob ? { poJob: entry.poJob } : {}) });
         const r = await _fetchRetry(url, {
           method: entry.method,
           headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
@@ -4809,6 +4810,27 @@ function _drDropRowLocally(rowId) {
   return touched;
 }
 
+/**
+ * A Daily Tracking row as this page sends it (drPost, drPostBulk, _drPutNow,
+ * _drFlushPending), and as the write-ahead log keeps it to send again. Below
+ * level 3 the page draws no job money and sends none: the row goes without
+ * its pay rate, its machine's price and the two import totals, and without a
+ * material's unit cost and cost unless it names a purchase order (order money
+ * is seen at every level, and the order's save writes the row's from its
+ * line). It says costFree, so the server prices it from the division's lists
+ * as stored, or keeps what is stored (api/lib/daily-money.js), whoever is
+ * signed in when it is sent. Level 3 and admin send the row as it is. The row
+ * in hand is not changed.
+ */
+function _drOut(row) {
+  if (!row || typeof row !== 'object' || !(typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false)) return row;
+  const out = Object.assign({}, row);
+  ['rate', 'equip_unit_cost', 'equip_total_override', 'total_cost', 'noPrice'].forEach(k => { delete out[k]; });
+  if (String(out.po_num == null ? '' : out.po_num).trim() === '') { delete out.unit_cost; delete out.material_cost; }
+  out.costFree = true;
+  return out;
+}
+
 /** Insert one row into the DB — WAL-protected with retry + indicator. */
 function drPost(projectId, row) {
   if (_drIsInjectedRow(row)) {
@@ -4818,12 +4840,14 @@ function drPost(projectId, row) {
   if (_deletedRowIds.has(String(row.id))) return;   // deleted here since — see drDelete
   _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;  // bust count-keyed agg caches on row-set change
   const walId = 'post_' + row.id;
-  _walAdd(walId, { method: 'POST', projectId, row, rowId: row.id });
+  // As this page sends a row (_drOut): what goes is what is kept to send again.
+  const sent = _drOut(row);
+  _walAdd(walId, { method: 'POST', projectId, row: sent, rowId: row.id });
   _drSaveStart();
   _drTrackWrite(row.id, _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-    body: JSON.stringify({ projectId, row })
+    body: JSON.stringify({ projectId, row: sent })
   }).then(r => {
     if (r.ok || r.status === 409) {
       _walRemove(walId);
@@ -4854,13 +4878,15 @@ async function drPostBulk(projectId, allRows) {
   if (!toSend.length) return;
   _aggCacheRowCount = -1; _projSubAggCacheRowCount = -1;  // bust count-keyed agg caches on row-set change
   const walIds = toSend.map(r => 'post_' + r.id);
-  toSend.forEach((r, i) => _walAdd(walIds[i], { method: 'POST', projectId, row: r, rowId: r.id }));
+  // As this page sends a row (_drOut).
+  const sent = toSend.map(r => _drOut(r));
+  sent.forEach((r, i) => _walAdd(walIds[i], { method: 'POST', projectId, row: r, rowId: r.id }));
   _drSaveStart();
   try {
     const req = _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-      body: JSON.stringify({ projectId, rows: toSend })
+      body: JSON.stringify({ projectId, rows: sent })
     });
     // A DELETE of any of these rows goes after this POST (drDelete).
     toSend.forEach(row => _drTrackWrite(row.id, req.then(() => {}, () => {})));
@@ -5002,12 +5028,14 @@ function _drPutNow(rowId, row) {
   // gives it (_drPoJobOf), so a copy that missed a re-code of the delivery
   // does not write the old codes back (api/daily-rows.js, poJob).
   const poJob = _drPoJobOf(rowId);
-  _walAdd(walId, { method: 'PUT', rowId, row, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) });
+  // As this page sends a row (_drOut).
+  const sent = _drOut(row);
+  _walAdd(walId, { method: 'PUT', rowId, row: sent, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) });
   _drSaveStart();
   _drTrackWrite(rowId, _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(rowId)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-    body: JSON.stringify({ row, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) })
+    body: JSON.stringify({ row: sent, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) })
   }).then(r => {
     if (!r.ok) {
       console.warn('[daily-rows] PUT failed:', r.status);
@@ -5054,7 +5082,7 @@ function _drFlushPending() {
       // an order raised goes with its delivery's codes as this page has them
       // (_drPoJobOf), as _drPutNow sends it.
       const poJob = _drPoJobOf(rowId);
-      const body = JSON.stringify({ row, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) });
+      const body = JSON.stringify({ row: _drOut(row), projectId: row._projectId || null, ...(poJob ? { poJob } : {}) });
       const release = _keepaliveTake(body);
       const sent = fetch(`${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(rowId)}`, {
         method: 'PUT',
@@ -5569,20 +5597,34 @@ async function apiBatchGet(keys) {
   return (await apiBatchGetChecked(keys)).values;
 }
 
-/** Partially update fields in an existing JSONB blob (no full rewrite needed). */
-function apiPatch(key, fields) {
-  fetch(`${API_BASE}/data/${key}`, {
+/**
+ * Partially update fields in an existing JSONB blob (no full rewrite needed).
+ * Resolves true once it has landed, false where it failed (shown here, with
+ * the server's reason where it gives one); never rejects. `opts.onMissing`:
+ * what to do instead where nothing is stored to merge into (404).
+ */
+function apiPatch(key, fields, opts = {}) {
+  return fetch(`${API_BASE}/data/${key}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
     body: JSON.stringify({ fields })
-  }).then(r => {
-    if (!r.ok) {
-      console.warn(`[DB] PATCH ${key} failed: HTTP ${r.status}`);
-      _showSaveError(r.status === 401);
+  }).then(async r => {
+    if (r.ok) return true;
+    console.warn(`[DB] PATCH ${key} failed: HTTP ${r.status}`);
+    if (r.status === 404 && typeof opts.onMissing === 'function') { opts.onMissing(); return false; }
+    // Refused with a reason (out of date, archived, not at this level): said
+    // as the server words it, and not as kept where the page is out of date.
+    if (r.status === 409 || r.status === 403 || r.status === 503) {
+      let detail = '', kept = true;
+      try { const j = await r.json(); detail = (j && (j.detail || j.error)) || ''; if (j && j.error === 'Reload') kept = false; } catch {}
+      if (detail) { _showSaveError(false, String(detail).slice(0, 200), kept); return false; }
     }
+    _showSaveError(r.status === 401);
+    return false;
   }).catch(err => {
     console.warn(`[DB] PATCH ${key} failed:`, err.message);
     _showSaveError(false);
+    return false;
   });
 }
 
@@ -5648,7 +5690,14 @@ function apiPut(key, value, opts = {}) {
   const sent = fetch(`${API_BASE}/data/${key}${opts.force ? '?force=1' : ''}`, init);
   if (release) sent.then(release, release);
   return sent.then(async r => {
-    if (r.ok) return true;
+    if (r.ok) {
+      // Below level 3 a job's save is answered with each bid line's weight in
+      // percent complete as the bid now stands (weights): taken on (_bidTakeMarks).
+      if (costFree && String(key).indexOf('fct_project_') === 0) {
+        try { const j = await r.json(); if (j && j.weights) _bidTakeMarks(String(key).slice(12), j); } catch { /* saved either way */ }
+      }
+      return true;
+    }
     console.warn(`[DB] PUT ${key} failed: HTTP ${r.status}`);
     // 409 = backend bulk-wipe protection refused the request. Surface
     // the detail message so the user knows which save was refused.
@@ -10461,7 +10510,7 @@ async function loadProjects() {
       loadProjects._wrote = _lastProjIndexTs;
     }
 
-    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
     return true;
   }
 
@@ -10509,7 +10558,7 @@ async function loadProjects() {
     saveProjectIndex();
     loadProjects._wrote = _lastProjIndexTs;
     await _loadAndMigrateDailyRows();
-    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
     return true;
   }
 
@@ -10555,7 +10604,7 @@ async function loadProjects() {
         await _loadAndMigrateDailyRows();
         saveProjectIndex();
         loadProjects._wrote = _lastProjIndexTs;
-        try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+        try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
         return true;
       }
     }
@@ -10576,6 +10625,43 @@ async function loadProjects() {
   try { localStorage.setItem(PROJECTS_KEY, '[]'); } catch {}
   await _loadAndMigrateDailyRows();
   return true;
+}
+
+/**
+ * A job as this browser's copy of the jobs keeps it (PROJECTS_KEY): its
+ * record (_projBlob), and below level 3 without job money — a bid line's
+ * prices (a line that had one is marked priced, as the server marks it) and
+ * each year's bid budget in the split by year. The page draws none of it
+ * there, and the server keeps the stored money whatever a save from below
+ * level 3 sends (api/lib/job-money-keep.js).
+ */
+function _projCopy(p) {
+  const blob = _projBlob(p);
+  return (typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false) ? _projWithoutPrices(blob) : blob;
+}
+function _projWithoutPrices(p) {
+  if (!p || typeof p !== 'object') return p;
+  const out = Object.assign({}, p);
+  if (Array.isArray(p.bidItems)) {
+    out.bidItems = p.bidItems.map(b => {
+      if (!b || typeof b !== 'object') return b;
+      const line = Object.assign({}, b);
+      if (_bidLinePriced(b)) line.priced = true;
+      ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'].forEach(k => { delete line[k]; });
+      return line;
+    });
+  }
+  const cy = p['contract-years'];
+  if (cy && typeof cy === 'object' && !Array.isArray(cy) && Array.isArray(cy.years)) {
+    out['contract-years'] = Object.assign({}, cy, {
+      years: cy.years.map(y => {
+        if (!y || typeof y !== 'object') return y;
+        const { bid: _bid, ...rest } = y;
+        return rest;
+      }),
+    });
+  }
+  return out;
 }
 
 /**
@@ -10814,7 +10900,7 @@ function saveProject(id) {
   // Not from this browser's copy of the job: it would go over the server's.
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
   _projSaveSeq++;
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   // Debounce server writes — coalesces rapid field edits into one PUT per project
   clearTimeout(_saveProjTimers[id]);
   _saveProjTimers[id] = setTimeout(() => {
@@ -10996,6 +11082,9 @@ function _doBidItemPut(projId, biId, keepalive) {
             Object.assign(line, j.prices);
           }
         }
+        // Below level 3 it says instead whether the stored line has a price,
+        // and each line's weight in percent complete (_bidTakeMarks).
+        if (j && typeof perm !== 'undefined' && perm && perm.canSeeJobCost === false) _bidTakeMarks(projId, j, biId);
       } catch { /* the line is saved either way */ }
       return;
     }
@@ -11045,7 +11134,7 @@ function saveProjectIndex() {
 // Save every project blob — only used for bulk operations that touch all projects
 function saveProjects() {
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   projectsList.forEach(p => apiPut('fct_project_' + p.id, _projBlob(p)));
   saveProjectIndex();
 }
@@ -11865,12 +11954,20 @@ async function loadTruckingEntries() {
 
 function saveTruckingEntries() {
   try { localStorage.setItem('fct_trucking', JSON.stringify(truckingEntries)); } catch { _fctSetMakingRoom('fct_trucking', JSON.stringify(truckingEntries)); }
+  // Level 1 and 2 are answered with each rate the server stored that is not
+  // the one this save sent (rates, by entry id: api/lib/trucking-keep.js).
+  const sentRates = new Map(truckingEntries.map(tr => [String(tr && tr.id), tr && tr.rate]));
   fetch(`${API_BASE}/trucking?division=${DIVISION}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
     body: JSON.stringify({ truckingEntries })
   }).then(async r => {
-    if (r.ok) return;
+    if (r.ok) {
+      if (perm.canSeeJobCost === false && !perm.isSales) {
+        try { const j = await r.json(); if (j && j.rates) _trTakeRates(j.rates, sentRates); } catch { /* saved either way */ }
+      }
+      return;
+    }
     if (r.status === 409) {
       let detail = 'A trucking save was refused to prevent accidental data loss.';
       try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch {}
@@ -11879,6 +11976,29 @@ function saveTruckingEntries() {
     }
     _showSaveError(r.status === 401);
   }).catch(() => _showSaveError(false));
+}
+
+/* The rates a trucking save's answer names (by entry id) go on the entries,
+   the screen and this browser's copy — each where the entry's rate is still
+   the one that save sent: one typed since is newer, and goes with the next save. */
+function _trTakeRates(rates, sentRates) {
+  if (!rates || typeof rates !== 'object') return;
+  let changed = false;
+  truckingEntries.forEach(tr => {
+    if (!tr || !Object.prototype.hasOwnProperty.call(rates, String(tr.id))) return;
+    if (!sentRates.has(String(tr.id)) || sentRates.get(String(tr.id)) !== tr.rate) return;
+    const rate = rates[String(tr.id)] == null ? '' : String(rates[String(tr.id)]);
+    if (rate === tr.rate) return;
+    tr.rate = rate;
+    changed = true;
+    const input = [...document.querySelectorAll('[data-tr-field="rate"]')].find(el => el.dataset.trId === String(tr.id));
+    if (input && document.activeElement !== input) input.value = rate;
+    const totEl = document.getElementById('tr-tot-' + tr.id);
+    if (totEl) totEl.textContent = '$' + fmt((parseFloat(rate) || 0) * (parseFloat(tr.hours) || 0));
+  });
+  if (changed) {
+    try { localStorage.setItem('fct_trucking', JSON.stringify(truckingEntries)); } catch { _fctSetMakingRoom('fct_trucking', JSON.stringify(truckingEntries)); }
+  }
 }
 
 function nextTRNumber() {
@@ -17209,12 +17329,26 @@ function _crmCommitUpload(type) {
 // Summarized jobs that feed Scale of Economy analysis without daily tracking rows.
 let scaleManualEntries = [];
 
+// True once the entries have been read from the server. Until then the empty
+// list is a stand-in, and saving it would replace the stored entries with it:
+// saveScaleManualEntries() refuses until this is set; the 60-second data poll
+// finishes a load that failed (_pollSoe).
+let _scaleManualLoaded = false;
+
 async function loadScaleManualEntries() {
-  const saved = await apiGet('fct_scale_manual');
-  scaleManualEntries = Array.isArray(saved) ? saved : [];
+  // Not below level 3: the entries are level 3 and admin money, and the
+  // server does not send them there.
+  if (perm.canSeeJobCost === false) return;
+  const got = await apiGetChecked('fct_scale_manual');
+  // A failed read says nothing about what is stored.
+  if (!got.ok) return;
+  scaleManualEntries = Array.isArray(got.value) ? got.value : [];
+  _scaleManualLoaded = true;
 }
 
 function saveScaleManualEntries() {
+  if (!perm.canSeeJobCost) return;   // Scale of Economy: level 3 and admin
+  if (!_scaleManualLoaded) { _unloadedSaveRefused('Scale of Economy entries'); return; }
   apiPut('fct_scale_manual', scaleManualEntries);
   _projSubAggCache = null; // invalidate so next render picks up the change
 }
@@ -17234,6 +17368,10 @@ function saveSoeUnitOverrides() {
 }
 
 async function loadInventoryEntries() {
+  // Not below level 3: what the inventory holds is level 3 and admin money,
+  // and the server does not send it there. It lets go of a deleted Daily
+  // Tracking row's entry itself (api/lib/inventory-links.js).
+  if (typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false) return;
   const got = await apiGetChecked('fct_inventory');
   // A failed read says nothing about what is stored. This used to push this
   // browser's own copy back instead — written only when it last saved, so
@@ -17480,7 +17618,18 @@ function _syncINVRowField(entry, field) {
 function togglePin(projId) {
   const p = getProj(projId); if (!p) return;
   p.pinned = !p.pinned;
-  saveProject(projId);
+  if (perm.canSeeJobCost === false) {
+    // Below level 3 a pin is a partial update of the job ({ pinned }), not a
+    // save of this page's copy of it, which carries no prices and goes
+    // through what the server keeps (api/lib/job-money-keep.js). The job list's
+    // stamp moves, so the other pages read the jobs again. A job with no
+    // record yet is saved whole, as a bid line's save does (_doBidItemPut).
+    if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); p.pinned = !p.pinned; return; }
+    _projSaveSeq++;
+    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
+    apiPatch('fct_project_' + projId, { pinned: p.pinned }, { onMissing: () => saveProject(projId) })
+      .then(ok => { if (ok) saveProjectIndex(); });
+  } else saveProject(projId);
   renderHomeTab();
   renderDashProjectCards();
   renderProjectsTab();
@@ -17500,7 +17649,7 @@ function addProject() {
   // BEFORE saving the index, so the index never references a blob the server
   // doesn't have yet — that race could otherwise silently drop the project on
   // the next load.
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   apiPut('fct_project_' + p.id, _projBlob(p));
   saveProjectIndex();
   // Clear any active search filter — a freshly added project has no name yet,
@@ -17618,7 +17767,7 @@ function _deleteJobEverywhere(id, job, opts) {
   archivedProjects = archivedProjects.filter(pr => pr.id !== id);
   // Keep the localStorage cache in sync so the load-time recovery can never
   // resurrect this project from a stale local copy (see loadProjects).
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   saveProjectIndex();
   if (!(opts && opts.recordGone)) apiPut('fct_project_' + id, null);
   fetch(`${API_BASE}/projects?id=${encodeURIComponent(id)}`, {
@@ -17842,7 +17991,7 @@ async function _archiveJob(id) {
   projectsList = projectsList.filter(x => x.id !== id);
   archivedProjects = archivedProjects.filter(x => x.id !== id);
   archivedProjects.push(_jobTakeRecord(p, res.value));
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   saveProjectIndex();
   return null;
 }
@@ -17865,7 +18014,7 @@ async function _restoreJob(id) {
   archivedProjects = archivedProjects.filter(x => x.id !== id);
   projectsList = projectsList.filter(x => x.id !== id);
   projectsList.push(_jobTakeRecord(p, res.value));
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   saveProjectIndex();
   // Its daily entries older than 90 days, where the division's read of them
   // (the backfill, which sets _drFullLoaded over the archive too) has not
@@ -18363,6 +18512,8 @@ function addBidItem(projId) {
 // bid budget), and the cost-free view says so only by offering no ✕.
 function _bidLinePriced(b) {
   if (!b || typeof b !== 'object') return false;
+  // Below level 3 the server sends no price, and marks a line that has one.
+  if (b.priced === true) return true;
   return ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'].some(k => {
     const v = b[k];
     if (v === undefined || v === null || v === '' || typeof v === 'boolean' || typeof v === 'object') return false;
@@ -18373,6 +18524,97 @@ function _bidLinePriced(b) {
 
 // Said where a priced line's codes and unit are shown but not offered.
 const _BID_PRICED_CODES_TIP = 'This line has a price, so only level 3 or admin can change its cost code, sub code or unit.';
+
+/* Percent complete weighs each bid line by its bid dollars. Below level 3
+   the server sends no price, but each line's weight in percent complete
+   (pctWeight, worked out by the server from the bid's dollars), and a job
+   read so carries one on its lines. Weighed by those, a group and the job
+   read within about a point of what level 3 reads. A line such a job
+   carries none for (one added here and not saved yet) weighs 0.001. */
+function _bidHasPctWeights(lines) {
+  return Array.isArray(lines) && lines.some(b => b && b.pctWeight != null && b.pctWeight !== '' && Number.isFinite(Number(b.pctWeight)));
+}
+function _bidPctWeight(b) {
+  const w = b && b.pctWeight != null && b.pctWeight !== '' ? Number(b.pctWeight) : NaN;
+  return Number.isFinite(w) && w > 0 ? w : 0.001;
+}
+
+/* Below level 3 a save's answer says what the server holds of the bid that
+   this page is not sent: whether a bid line's save left it priced (`priced`,
+   for line `biId`), and each line's weight in percent complete as the bid now
+   stands (`weights`, by line id). The job's lines take them, so the locks on a
+   priced line and the percent follow. Where the bid view is open on the job,
+   the percents are drawn again in place (_bidRedrawPcts): the answer comes
+   while the next box is being typed in, and a table drawn anew would take
+   that box, and what it holds, away. A line whose lock changed needs its row
+   drawn again: the whole table is, once the cursor is in no box. */
+let _bidMarksRedrawWaits = false;
+function _bidTakeMarks(projId, j, biId) {
+  if (!j || typeof j !== 'object') return;
+  const q = getProj(projId); if (!q) return;
+  const lines = Array.isArray(q.bidItems) ? q.bidItems : [];
+  let locks = false, weights = false;
+  if (biId != null && typeof j.priced === 'boolean') {
+    const line = lines.find(b => b && b.id === biId);
+    if (line && line.priced !== j.priced) {
+      const was = _bidLinePriced(line);
+      line.priced = j.priced;
+      if (_bidLinePriced(line) !== was) locks = true;
+    }
+  }
+  if (j.weights && typeof j.weights === 'object' && !Array.isArray(j.weights)) {
+    lines.forEach(b => {
+      if (!b || !Object.prototype.hasOwnProperty.call(j.weights, b.id)) return;
+      const w = Number(j.weights[b.id]);
+      if (Number.isFinite(w) && b.pctWeight !== w) { b.pctWeight = w; weights = true; }
+    });
+  }
+  if (!(locks || weights) || typeof bidViewProjId === 'undefined' || bidViewProjId !== projId) return;
+  const inBox = el => Boolean(el) && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+  if (locks && !inBox(document.activeElement)) { renderBidTable(projId); return; }
+  _bidRedrawPcts(projId);
+  if (!locks || _bidMarksRedrawWaits) return;
+  // Wait for the cursor to leave the boxes: moving from one box to the next is not that.
+  _bidMarksRedrawWaits = true;
+  document.addEventListener('focusout', function wait(e) {
+    if (inBox(e.relatedTarget)) return;
+    document.removeEventListener('focusout', wait);
+    setTimeout(() => {
+      _bidMarksRedrawWaits = false;
+      if (bidViewProjId === projId && !inBox(document.activeElement)) renderBidTable(projId);
+    }, 0);
+  });
+}
+/* The percent complete of each cost code's header in the bid view, and the
+   job's in its summary, drawn again where they stand: nothing else on the
+   table moves. A header renderBidTable did not draw (the view not open, or
+   filtered) is left as it is. */
+function _bidRedrawPcts(projId) {
+  const p = getProj(projId); if (!p) return;
+  const tbody = document.getElementById('btbody-' + projId);
+  if (tbody) {
+    const groups = new Map();
+    (p.bidItems || []).forEach(b => {
+      if (!b) return;
+      const cc = String(b.cost_code || '');
+      if (!groups.has(cc)) groups.set(cc, []);
+      groups.get(cc).push(b);
+    });
+    const scFilter = (typeof bidFilters !== 'undefined' && bidFilters && bidFilters.sub_code) || null;
+    groups.forEach((items, cc) => {
+      // The header's id, as renderBidTable names it.
+      const groupId = 'bg-' + projId + '-' + cc.replace(/\W/g, '_') + '_' + String(items[0].id).slice(0, 4);
+      const hdr = [...tbody.querySelectorAll('tr.bid-group-hdr')].find(tr => tr.dataset.group === groupId);
+      const was = hdr && hdr.querySelector('.bid-grp-pct');
+      if (!was) return;
+      const vis = scFilter ? items.filter(b => scFilter.has(b.sub_code || '')) : items;
+      const html = _bidGroupPctHTML(bidGroupPct(vis, projId));
+      if (html) was.insertAdjacentHTML('beforebegin', html);
+      was.remove();
+    });
+  }
+  renderBidFooter(projId);
+}
 
 function removeBidItem(projId, itemId) {
   const p = getProj(projId); if (!p) return;
@@ -18399,7 +18641,7 @@ function updateBidItem(projId, itemId, field, value) {
   if (!perm.canSeeJobCost && ['cost_code', 'sub_code', 'unit'].includes(field) && _bidLinePriced(item)) return;
   item[field] = value;
   // localStorage backup — saves regardless of which network path is used
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   // Use the per-bid-item endpoint so the network payload is ~500 bytes
   // instead of the full project blob (which can exceed the 64KB keepalive
   // cap on large projects with 100+ bid items).
@@ -18592,6 +18834,9 @@ function bidItemComplete(b, projId) {
 function bidGroupPct(groupItems, projId) {
   const items = (groupItems || []).filter(Boolean);
   if (!items.length) return null;
+  // Below level 3, by each line's share of the bid where the job carries them (_bidPctWeight).
+  const pj = typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false ? getProj(projId) : null;
+  const weighted = Boolean(pj) && _bidHasPctWeights(pj.bidItems);
 
   let wDone = 0, wAll = 0, done = 0;
   items.forEach(b => {
@@ -18604,7 +18849,7 @@ function bidGroupPct(groupItems, projId) {
       : 0;
     // abs(): a change order can drive a line's bid negative, and a negative
     // weight would subtract that line's progress from the group.
-    const w = Math.abs(bidQty * (parseFloat(b.unit_cost) || 0)) || 1;
+    const w = weighted ? _bidPctWeight(b) : Math.abs(bidQty * (parseFloat(b.unit_cost) || 0)) || 1;
     wDone += w * itemPct;
     wAll  += w;
   });
@@ -20903,6 +21148,22 @@ function offBidForProject(projIdOrProj) {
   if (!p) return { total: 0, codes: [] };
   const takers = (p.bidItems || []).filter(b => b && (b.cost_code || b.sub_code)).map(_bidLineMatcher);
   const map = new Map();
+  // Below level 3 there is no cost to go by (the server sends none): an entry
+  // counts by its hours, units or quantity — which codes are off the bid, not
+  // what they cost, which the badge does not show there.
+  if (typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false) {
+    (p.dailyRows || []).forEach(r => {
+      if (!r || takers.some(takes => takes(r.cost_code, r.sub_code))) return;
+      const work = ['labor_hours', 'equip_hours', 'units_purchased', 'quantity'].reduce((s, k) => s + Math.abs(parseFloat(r[k]) || 0), 0);
+      if (!work) return;
+      const key = _codeKey(r.cost_code) + '\u0001' + _codeKey(r.sub_code);
+      const e = map.get(key) || { cost_code: r.cost_code || '', sub_code: r.sub_code || '', actual: 0 };
+      e.actual += work;
+      map.set(key, e);
+    });
+    const worked = [...map.values()].sort((a, b) => b.actual - a.actual);
+    return { total: worked.reduce((s, c) => s + c.actual, 0), codes: worked };
+  }
   (p.dailyRows || []).forEach(r => {
     if (takers.some(takes => takes(r.cost_code, r.sub_code))) return;  // on-bid — skip
     const cost = dailyRowCost(r);
@@ -22818,7 +23079,7 @@ function _invComboAdopt(fields) {
       else p[k] = JSON.parse(JSON.stringify(f[k]));
     });
   });
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
 }
 
 /** As _invComboAdopt, but of the jobs' invoices only the marks of combined
@@ -22836,7 +23097,7 @@ function _invComboAdoptMarks(fields) {
       if (m && typeof m === 'object' && (!had || typeof had !== 'object' || _invComboAfter(m, had))) _invComboMarkGone(p, cid, m);
     });
   });
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
 }
 
 /** Jobs `ids` read afresh from the server: { copies, deleted, unsaved } —
@@ -22867,7 +23128,7 @@ function _invComboDrop(ids) {
   if (!out.size || !projectsList.some(p => p && out.has(String(p.id)))) return;
   out.forEach(id => { if (_saveProjTimers[id]) { clearTimeout(_saveProjTimers[id]); delete _saveProjTimers[id]; } });
   projectsList = projectsList.filter(p => !(p && out.has(String(p.id))));
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   if (typeof renderProjectsTab !== 'function') return;
   // Drawn again under an open dialog, the card it was opened from is kept
   // where it was on the screen: the open cards of jobs taken off above it
@@ -23188,7 +23449,7 @@ function _invComboCarryMarks(p) {
     return true;
   };
   want.forEach((list, id) => { const q = _invComboJob(id); if (q) list.forEach(([cid, m]) => onto(q, cid, m)); });
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projBlob))); } catch {}
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   const marksOf = id => { const q = _invComboJob(id); return JSON.stringify((q && q.invoiceCombosGone) || null); };
   const before = new Map([...want.keys()].map(id => [id, marksOf(id)]));
   return _invComboWrite([...want.keys()], copies => {
@@ -23633,8 +23894,19 @@ function _cyrYears(p) {
   const stage = _homeStageOf(p);
   const basis = stage ? _homeJobYear(p, stage) : null;
   if (basis && /^\d{4}$/.test(basis.year)) ys.add(basis.year);
-  const { by } = _cyrCostByYear(p);
-  Object.keys(by).forEach(y => { if (/^\d{4}$/.test(y) && Math.abs(by[y]) >= 0.005) ys.add(y); });
+  if (perm.canSeeJobCost === false) {
+    // Below level 3 the entries carry no cost (the server sends none): a year
+    // counts where an entry dated in it has hours, units or a quantity.
+    (p.dailyRows || []).forEach(r => {
+      if (!r) return;
+      const y = _dailySortDate(r.date, '').slice(0, 4);
+      const work = ['labor_hours', 'equip_hours', 'units_purchased', 'quantity'].reduce((n, f) => n + Math.abs(parseFloat(r[f]) || 0), 0);
+      if (/^\d{4}$/.test(y) && work) ys.add(y);
+    });
+  } else {
+    const { by } = _cyrCostByYear(p);
+    Object.keys(by).forEach(y => { if (/^\d{4}$/.test(y) && Math.abs(by[y]) >= 0.005) ys.add(y); });
+  }
   const list = [...ys].sort();
   if (!list.length) list.push(String(new Date().getFullYear()));
   if (list.length === 1) list.unshift(String(Number(list[0]) - 1));
@@ -25458,6 +25730,9 @@ function _drAdoptPO(response) {
   if (!response || !response.ok || typeof response.clone !== 'function') return;
   response.clone().json()
     .then(j => {
+      // Below level 3 it also says which of the rows it wrote have no price
+      // on file (noPrice): their markers follow it.
+      if (j && j.noPrice) _drAdoptNoPrice(j.noPrice);
       if (!j || !j.po || !Array.isArray(j.po.orders)) return;
       const at = j.po.updatedAt;
       // Order by order: the answer holds only the orders this write changed,
@@ -28862,7 +29137,17 @@ document.getElementById('trucking-root').addEventListener('change', e => {
 
   if (field === 'truck_type') {
     const eq = (lists.equipment || []).find(e => e.name === el.value);
-    if (eq && eq.unit_cost) {
+    if (!perm.canSeeJobCost && !perm.isSales) {
+      // Level 1 and 2: the save goes without a rate, and the server fills the
+      // one for the new type (a truck's list rate, or the stored rate:
+      // api/lib/trucking-keep.js); its answer puts it here (saveTruckingEntries).
+      // A rate typed after the pick is the one sent.
+      tr.rate = '';
+      const rateInput = el.closest('tr').querySelector('[data-tr-field="rate"]');
+      if (rateInput) rateInput.value = '';
+      const totEl = document.getElementById('tr-tot-' + tr.id);
+      if (totEl) totEl.textContent = '$' + fmt(0);
+    } else if (eq && eq.unit_cost) {
       tr.rate = String(eq.unit_cost);
       const rateInput = el.closest('tr').querySelector('[data-tr-field="rate"]');
       if (rateInput) rateInput.value = eq.unit_cost;
@@ -31157,7 +31442,7 @@ function renderMobileEntryForm(successMsg) {
 
   const equipOpts = `<option value="">— none —</option>` +
     (lists.equipment||[]).sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(eq =>
-      `<option value="${esc(eq.name)}" data-uc="${eq.unit_cost||0}">${esc(eq.name)}</option>`).join('');
+      `<option value="${esc(eq.name)}"${perm.canSeeJobCost === false ? '' : ` data-uc="${eq.unit_cost||0}"`}>${esc(eq.name)}</option>`).join('');
 
   const empList = (lists.employees||[]).slice().sort((a,b)=>(a.name||'').localeCompare(b.name||''));
   const empCheckboxes = empList.map(e => `
@@ -31338,7 +31623,7 @@ function _mobEquipBlockHTML(idx, equipOpts, operatorOpts, removable) {
   if (!equipOpts) {
     equipOpts = `<option value="">— none —</option>` +
       (lists.equipment||[]).slice().sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(eq =>
-        `<option value="${esc(eq.name)}" data-uc="${eq.unit_cost||0}">${esc(eq.name)}</option>`).join('');
+        `<option value="${esc(eq.name)}"${perm.canSeeJobCost === false ? '' : ` data-uc="${eq.unit_cost||0}"`}>${esc(eq.name)}</option>`).join('');
   }
   if (!operatorOpts) {
     operatorOpts = `<option value="">— none (shared equipment) —</option>` +
@@ -31618,9 +31903,12 @@ async function submitMobileEntry() {
 
   // Build per-employee rate/job_class lookup from stored employee list
   const isPW = proj.prevailing_wage || false;
+  // Below level 3 the form reads no rate: the rows go without money, and the
+  // server prices them from the lists (api/lib/daily-money.js).
+  const costFree = typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false;
   const empRateMap = {};
   (lists.employees || []).forEach(e => {
-    empRateMap[e.name] = {
+    empRateMap[e.name] = costFree ? { job_class: e.job_class || '' } : {
       job_class: e.job_class || '',
       rate: isPW ? (parseFloat(e.prevailing_rate) || 0) : (parseFloat(e.non_prevailing_rate) || 0),
     };
@@ -31674,6 +31962,8 @@ async function submitMobileEntry() {
   });
 
   if (newRows.length === 0) { alert('Nothing to submit.'); return; }
+  // Built without money below level 3 (above): none of its keys is kept on them.
+  if (costFree) newRows.forEach(r => { ['rate', 'equip_unit_cost', 'unit_cost', 'material_cost'].forEach(k => { delete r[k]; }); });
 
   // Persist last project
   // Never in the way of the save below: with storage full it threw first.
@@ -34184,8 +34474,18 @@ _dailyCostFreeHead();
 function _dailyNoPrice(row) {
   const out = { labor: false, equip: false, material: false };
   if (!row || perm.canSeeJobCost) return out;
+  // The server's word, where it has given one: what it holds for the entry
+  // has no price (noPrice, on a row read without its money, or taken from the
+  // answer to this page's own write of it: _drAdoptNoPrice).
+  const np = row.noPrice;
+  if (np && typeof np === 'object') {
+    out.labor = np.labor === true; out.equip = np.equip === true; out.material = np.material === true;
+    return out;
+  }
   if (HAUL_FIELD_TYPE_RE.test(String(row.field_type || '').trim())) return out;
-  const none = v => v == null || String(v).trim() === '' || !isFinite(Number(v));
+  // A price the row was read without (undefined) is no gap: the server holds
+  // it, and says where it has none (above).
+  const none = v => v !== undefined && (v === null || String(v).trim() === '' || !isFinite(Number(v)));
   const some = v => (parseFloat(v) || 0) > 0;
   if (some(row.total_cost)) return out;
   out.labor    = some(row.labor_hours) && none(row.rate);
@@ -34193,6 +34493,26 @@ function _dailyNoPrice(row) {
   out.material = some(row.units_purchased) && none(row.unit_cost) && !some(row.material_cost);
   return out;
 }
+/* A daily write's answer, below level 3, says which of the rows it wrote have
+   no price on file as the server holds them (noPrice: { <row id>: { labor,
+   equip, material } }): each row in hand takes it, and its markers are drawn
+   again where its job's Daily Tracking is open (renderDailyCalcCells). */
+function _drAdoptNoPrice(map) {
+  try {
+    if (!(typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false) || !map || typeof map !== 'object') return;
+    if (!Object.keys(map).length) return;
+    (projectsList || []).forEach(p => {
+      (p.dailyRows || []).forEach((r, i) => {
+        if (!r || !Object.prototype.hasOwnProperty.call(map, String(r.id))) return;
+        const f = map[String(r.id)];
+        if (!f || typeof f !== 'object') return;
+        r.noPrice = { labor: f.labor === true, equip: f.equip === true, material: f.material === true };
+        if (dailyViewProjId === p.id) renderDailyCalcCells(p.id, i);
+      });
+    });
+  } catch { /* drawn again at the next read of the rows */ }
+}
+
 const _DR_NOPRICE_TIP = {
   labor:    'No pay rate is on file for this entry, so its labor hours add nothing to the job\'s cost. Level 3 or an admin can set it.',
   equip:    'No rate is on file for this machine on this entry, so its hours add nothing to the job\'s cost. Level 3 or an admin can set it.',
@@ -34417,7 +34737,9 @@ function copyDailyRow(projId, i) {
   // order puts it on the next reload too. Splicing it in beside its source
   // drew it lower, then moved it on the next refresh.
   p.dailyRows.push(copy);
-  drPost(projId, copy);
+  // Below level 3 the copy names its source (copyOf): the server gives it the
+  // source's money as it holds it, which this page is not sent.
+  drPost(projId, perm.canSeeJobCost === false ? Object.assign({}, copy, { copyOf: src.id }) : copy);
   renderDailyTable(projId);
   const tbody = document.getElementById('daily-tbody-' + projId);
   const cell  = tbody && tbody.querySelector(`[data-i="${p.dailyRows.length - 1}"][data-f="date"]`);
@@ -35003,8 +35325,10 @@ function _jsBidScheduleHtml(proj) {
   const starts  = rows.map(r => r.startMs).filter(m => m != null);
   const targets = rows.filter(r => r.bi.target_date).map(r => _jsMs(r.bi.target_date));
   let wDone = 0, wAll = 0;
+  // Below level 3, by each line's share of the bid where the job carries them (_bidPctWeight).
+  const weighted = typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false && _bidHasPctWeights(proj && proj.bidItems);
   rows.forEach(r => {
-    const w = (r.c.bidQty || 0) * (parseFloat(r.bi.unit_cost) || 0) || 1;
+    const w = weighted ? _bidPctWeight(r.bi) : (r.c.bidQty || 0) * (parseFloat(r.bi.unit_cost) || 0) || 1;
     wDone += w * Math.max(0, Math.min(100, r.c.forcedComplete ? 100 : r.c.pct));
     wAll  += w;
   });
@@ -41532,6 +41856,8 @@ const _bootReady = (async () => {
   try {
     const cached = JSON.parse(localStorage.getItem(PROJECTS_KEY));
     if (Array.isArray(cached) && cached.length) {
+      // Below level 3 without job money, whatever an older build kept (_projCopy).
+      if (perm.canSeeJobCost === false) cached.forEach((p, i) => { cached[i] = _projWithoutPrices(p); });
       projectsList = cached;
       projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
       // None of their rows is in hand yet, old or new (_drHistoryIn).
@@ -42014,6 +42340,7 @@ const _bootReady = (async () => {
   }
 
   async function _pollInventory() {
+    if (typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === false) return;   // not read below level 3 (loadInventoryEntries)
     const got = await apiGetChecked('fct_inventory');
     // A failed read is not an empty list — see _pollCostRows.
     if (!got.ok) return;
@@ -42098,15 +42425,18 @@ const _bootReady = (async () => {
   }
 
   async function _pollSoe() {
+    // The entries are not read below level 3 (loadScaleManualEntries).
     const [mRes, uRes] = await Promise.allSettled([
-      apiGet('fct_scale_manual'),
+      perm.canSeeJobCost === false ? Promise.resolve({ ok: false, value: null }) : apiGetChecked('fct_scale_manual'),
       apiGet('fct_soe_units'),
     ]);
-    const inManual = mRes.status === 'fulfilled' && Array.isArray(mRes.value) ? mRes.value : null;
+    const manualRead = mRes.status === 'fulfilled' && Boolean(mRes.value) && mRes.value.ok === true;
+    const inManual = manualRead && Array.isArray(mRes.value.value) ? mRes.value.value : null;
     const inUnits  = uRes.status === 'fulfilled' && uRes.value && typeof uRes.value === 'object' && !Array.isArray(uRes.value) ? uRes.value : null;
     if (_isEditing()) return; // don't overwrite pending Scale of Economy edits
     let changed = false;
     if (inManual && JSON.stringify(inManual) !== JSON.stringify(scaleManualEntries)) { scaleManualEntries = inManual; changed = true; }
+    if (manualRead) _scaleManualLoaded = true;   // a load that failed, finished (saveScaleManualEntries)
     if (inUnits  && JSON.stringify(inUnits)  !== JSON.stringify(soeUnitOverrides))   { soeUnitOverrides  = inUnits;  changed = true; }
     if (changed && activeTab === 'scale') renderScaleOfEconomy();
   }
