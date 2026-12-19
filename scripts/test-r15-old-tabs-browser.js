@@ -79,6 +79,17 @@
  *     3 set it, and the answer hands the tab no price (it keeps the one it
  *     read, which it does not draw).
  *
+ * Checked (a division's lists saved below level 3 keep the employee and
+ * equipment lists and the stored suppliers, api/lib/lists-keep.js):
+ *   - build 3, sales, a man and a machine re-priced by a level 3 since the
+ *     tab loaded: a CRM value added is stored, the rates stay as the level 3
+ *     set them (the tab's old copy used to put its rates back);
+ *   - build 2, level 2, Manage Lists opened from Daily Tracking: a man added
+ *     with his rates and a machine re-priced are not stored; a field type
+ *     added in the same lists is; no error shown;
+ *   - build 3, level 2, Procurement adding a supplier (it reads the lists
+ *     first and sends the stamp it read): added, as before.
+ *
  * The pages are read from git: a shallow clone missing either commit prints
  * SKIP and exits non-zero (a skip is not a pass; `git fetch --deepen=300`).
  * Only this test's company (R15OLDTAB) is written, and it is taken off.
@@ -752,6 +763,73 @@ const type = async (page, id, field, value) => {
     assert('Items Needing Attention lists the row At Risk and the row On Hold', JSON.stringify(home.alerts) === JSON.stringify([['Asphalt', 'Base', 'At Risk'], ['Asphalt', 'Top', 'On Hold']]), JSON.stringify(home.alerts));
     assert('no row\'s bid cost on Home, nothing reads "undefined" or "NaN"', !/61\.37|72\.19|18\.53|undefined|NaN/.test(home.text), (home.text.match(/.{0,40}(61\.37|72\.19|18\.53|undefined|NaN).{0,40}/) || [''])[0]);
     assert('no page error', tab.errors.length === 0, tab.errors.join(' | '));
+    await tab.ctx.close();
+
+    // ── The lists ─────────────────────────────────────────────────────────
+    // JSON with each object's keys in order (Postgres keeps a stored record's
+    // keys in its own order).
+    const C = v => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)
+      ? Object.fromEntries(Object.keys(x).sort().map(n => [n, x[n]])) : x));
+    const CRM_LISTS = (lists, sources) => Object.assign(lists, { crm_sources: sources || ['Referral', 'Website'], _crm_lists_seeded: true });
+    console.log('\n[build 3, sales: a CRM value added, a man and a machine re-priced by a level 3 since the tab loaded]');
+    await seed(CRM_LISTS(LISTS()));
+    tab = await openTab(3, 'sales');
+    await putKey('fct_lists', CRM_LISTS(LISTS(95, 40, 90)));              // Ann 31 → 40, Excavator 320 85 → 90, after the tab read them
+    await tab.page.evaluate(() => openCrmLists('crm_sources'));
+    await tab.page.fill('#crm-list-new', 'Walk-in');
+    await tab.page.evaluate(() => crmListAddItem());
+    await quiet(tab.log);
+    let lists = (await getKey('fct_lists')) || {};
+    let listPuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'fct_lists');
+    assert('(control) the tab still holds its old copy: Ann at 31, Excavator 320 at 85',
+      await tab.page.evaluate(() => lists.employees.find(e => e.name === 'Ann').non_prevailing_rate === 31 && lists.equipment.find(e => e.name === 'Excavator 320').unit_cost === 85));
+    assert('the lists\' save is taken (200)', listPuts.length === 1 && listPuts[0].status === 200, JSON.stringify(listPuts));
+    assert('the CRM value is stored', JSON.stringify(lists.crm_sources) === JSON.stringify(['Referral', 'Website', 'Walk-in']), JSON.stringify(lists.crm_sources));
+    assert('Ann\'s rate as the level 3 set it (40), not the tab\'s 31; Dale\'s as stored',
+      (lists.employees || []).find(e => e.name === 'Ann').non_prevailing_rate === 40 && (lists.employees || []).find(e => e.name === 'Dale').non_prevailing_rate === 30, JSON.stringify(lists.employees));
+    assert('Excavator 320 as the level 3 set it (90), not the tab\'s 85', C(lists.equipment) === C(LISTS(95, 40, 90).equipment), JSON.stringify(lists.equipment));
+    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+    await tab.ctx.close();
+
+    console.log('\n[build 2, level 2: Manage Lists opened from Daily Tracking: a man added, a machine re-priced, a field type added]');
+    await seed();
+    tab = await openTab(2, 'l2', 'info');
+    await openDaily(tab);
+    await tab.page.click('#daily-fullscreen button:has-text("Manage Lists")');
+    await tab.page.click('#modal-tabs .modal-tab-btn[data-list="employees"]');
+    await tab.page.fill('#new-employees', 'Zed');
+    await tab.page.fill('#new-emp-np-rate', '99');
+    await tab.page.fill('#new-emp-pw-rate', '120');
+    await tab.page.click('#panel-employees .add-item-row button:has-text("Add")');
+    await tab.page.click('#modal-tabs .modal-tab-btn[data-list="equipment"]');
+    await tab.page.fill('#items-equipment input[data-field="unit_cost"][data-idx="2"]', '999');
+    await tab.page.click('#modal-tabs .modal-tab-btn[data-list="field_types"]');
+    await tab.page.fill('#new-field_types', 'Sod');
+    await tab.page.click('#panel-field_types .add-item-row button:has-text("Add")');
+    await quiet(tab.log);
+    lists = (await getKey('fct_lists')) || {};
+    listPuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'fct_lists');
+    assert('(control) the tab holds Zed and Excavator 320 at 999', await tab.page.evaluate(() => lists.employees.some(e => e.name === 'Zed')
+      && lists.equipment.find(e => e.name === 'Excavator 320').unit_cost === 999));
+    assert('each of its lists\' saves is taken (200)', listPuts.length >= 3 && listPuts.every(x => x.status === 200), JSON.stringify(listPuts));
+    assert('the employees as stored: no Zed, every rate as it was', C(lists.employees) === C(LISTS().employees), JSON.stringify(lists.employees));
+    assert('the equipment as stored: Excavator 320 at 85', C(lists.equipment) === C(LISTS().equipment), JSON.stringify(lists.equipment));
+    assert('the field type is stored (the other lists as sent)', JSON.stringify(lists.field_types) === JSON.stringify(['Sod']), JSON.stringify(lists.field_types));
+    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+    await tab.ctx.close();
+
+    console.log('\n[build 3, level 2: Procurement adds a supplier (it reads the lists first and sends the stamp it read)]');
+    await seed(Object.assign(LISTS(), { suppliers: [{ name: 'Acme Supply', state: 'PA', address: '1 Mill Rd', phone: '555-0100', website: 'acme.test' }] }));
+    tab = await openTab(3, 'l2', 'info');
+    await putKey('fct_lists', Object.assign(LISTS(95, 40), { suppliers: [{ name: 'Acme Supply', state: 'PA', address: '1 Mill Rd', phone: '555-0100', website: 'acme.test' }] }));
+    const addedAs = await tab.page.evaluate(() => fctAddSupplier('mulch  mart').then(n => n, e => 'threw: ' + e.message));
+    await quiet(tab.log);
+    lists = (await getKey('fct_lists')) || {};
+    assert('the supplier is added, Acme Supply whole beside it (as before)', addedAs === 'mulch mart'
+      && C(lists.suppliers) === C([{ name: 'Acme Supply', state: 'PA', address: '1 Mill Rd', phone: '555-0100', website: 'acme.test' },
+        { name: 'mulch mart', state: '', address: '', phone: '', website: '' }]), addedAs + ' ' + JSON.stringify(lists.suppliers));
+    assert('Ann\'s rate as stored (40)', (lists.employees || []).find(e => e.name === 'Ann').non_prevailing_rate === 40, JSON.stringify(lists.employees));
+    assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
     await tab.ctx.close();
   } catch (err) {
     failed++;

@@ -45,6 +45,9 @@ const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, refuseMoney
 // another save landed between its read and its write (the purchase-order
 // lists' compare-and-set, api/lib/po-sync.js).
 const { CAS_ATTEMPTS } = require('../lib/po-sync');
+// A division's lists saved below level 3: the employee and equipment lists
+// and the stored suppliers kept as stored (api/lib/lists-keep.js).
+const { keepLists, notMergedBelowLevel3, refuseLists } = require('../lib/lists-keep');
 
 // fct_fin_settings: turf's Analytics ▸ Financials bonus percentages. Paving,
 // kiewit and mansio keep theirs under their own prefixes (fct_paving_fin_settings,
@@ -73,8 +76,28 @@ const NOT_WRITTEN_HERE = Object.freeze({
 // The divisions' pick-list blobs: one object holding the employee roster, the
 // equipment list, suppliers, cost codes and the rest, each as an array. A PUT
 // may not empty any of those arrays that holds more than one entry — see the
-// list-wipe check in the PUT handler.
+// list-wipe check in the PUT handler. Below level 3 in the key's division the
+// employee and equipment lists, which carry the pay and machine rates, are
+// kept as stored, and so is every stored supplier (api/lib/lists-keep.js).
 const LIST_BLOB_KEYS = new Set(['fct_lists', 'fct_paving_lists', 'fct_kiewit_lists', 'fct_mansio_lists']);
+// The lists a whole save of such a blob would empty or drop: each that
+// holds more than one entry in `prev` and none in `next`, named with its
+// count ("employees (12)").
+function listsWiped(prev, next) {
+  if (!prev || typeof prev !== 'object' || Array.isArray(prev)) return [];
+  const into = next && typeof next === 'object' && !Array.isArray(next) ? next : {};
+  return Object.keys(prev)
+    .filter(k => Array.isArray(prev[k]) && prev[k].length > 1 && !(Array.isArray(into[k]) && into[k].length > 0))
+    .map(k => `${k} (${prev[k].length})`);
+}
+function refuseListsWipe(res, scopedKey, key, wiped) {
+  const named = wiped.join(', ');
+  console.warn(`[data] refused list wipe for ${scopedKey}: ${named}`);
+  return res.status(409).json({
+    error: 'Refusing to wipe lists',
+    detail: `Cannot empty ${named} in "${key}". Pass ?force=1 to override.`,
+  });
+}
 
 // The only prefixes /api/data/_keys will enumerate. Keeping this to the
 // job divisions' project-blob prefixes is what stops it becoming a general key
@@ -564,6 +587,9 @@ module.exports = async (req, res) => {
     // A base that matched proves the page read the value as it stands, which
     // the wipe check below takes as leave to drop entries.
     let _baseMatched = false;
+    // The stamp it matched, in milliseconds (a save of the lists below level
+    // 3 writes on that stamp alone: below).
+    let _baseAt = null;
     if (req.body.baseUpdatedAt !== undefined && req.body.baseUpdatedAt !== null) {
       const base = Date.parse(req.body.baseUpdatedAt);
       if (isNaN(base)) {
@@ -581,6 +607,7 @@ module.exports = async (req, res) => {
         });
       }
       _baseMatched = true;
+      _baseAt = base;
     }
 
     // The inventory, saved from below level 3 (LEVEL3_ONLY above): the
@@ -598,6 +625,68 @@ module.exports = async (req, res) => {
         if (gone.length) await unlinkInventoryRows(sql, payload.companyCode, division, gone);
       } catch (err) { console.error('[inventory-links] PUT', key, err.message); }
       return res.json({ ok: true, inventoryKept: true });
+    }
+
+    // A division's lists, saved from below level 3 in its division
+    // (LIST_BLOB_KEYS above): the employee and equipment lists as stored,
+    // every stored supplier kept whole and new ones added, the rest as sent
+    // (api/lib/lists-keep.js). Such a page saves the whole record from the
+    // copy it read, minutes or days ago, or from a copy that holds no rates:
+    // it would put back a rate level 3 changed since, or blank them all.
+    // Weighed against the record it writes over, under a compare-and-set
+    // on updated_at (read again, CAS_ATTEMPTS times), whatever ?force says;
+    // the list-wipe check on what would be stored, unless ?force=1. A save
+    // that sent the stamp it read (baseUpdatedAt, Procurement's supplier
+    // add) is written on that stamp alone, or answered 409 as above. Level
+    // 3, admin and a platform admin save as before (below).
+    if (LIST_BLOB_KEYS.has(key) && belowLevel3For(key, payload)) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return refuseLists(res, 'whole', payload, `a save of ${key}`);
+      }
+      const conflict = at => res.status(409).json({
+        error: 'Conflict',
+        detail: `"${key}" changed since it was read. Re-read and retry.`,
+        updated_at: at === null ? null : new Date(at).toISOString(),
+      });
+      let written = false;
+      let kept = null;
+      for (let attempt = 0; attempt < CAS_ATTEMPTS && !written; attempt++) {
+        let cur;
+        try { cur = await sql`SELECT value, updated_at, updated_at::text AS t FROM app_data WHERE key = ${scopedKey}`; }
+        catch (err) { console.error('[lists] read before save failed:', err.message); return refuseUnchecked(res, key); }
+        const curAt = cur.length && cur[0].updated_at ? new Date(cur[0].updated_at).getTime() : null;
+        if (_baseMatched && curAt !== _baseAt) return conflict(curAt);
+        const was = cur.length ? cur[0].value : null;
+        const next = keepLists(value, was);
+        if (req.query.force !== '1') {
+          const wiped = listsWiped(was, next);
+          if (wiped.length) return refuseListsWipe(res, scopedKey, key, wiped);
+        }
+        const wrote = cur.length
+          ? await sql`
+              UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
+              WHERE key = ${scopedKey} AND updated_at::text IS NOT DISTINCT FROM ${cur[0].t}::text
+              RETURNING 1 AS ok
+            `
+          : await sql`
+              INSERT INTO app_data (key, value, updated_at)
+              VALUES (${scopedKey}, ${JSON.stringify(next)}, NOW())
+              ON CONFLICT (key) DO NOTHING
+              RETURNING 1 AS ok
+            `;
+        if (wrote.length) { kept = next; written = true; continue; }
+        // Saved by another in between: read again, unless this save named
+        // the stamp it was read at.
+        if (_baseMatched) {
+          const now = await sql`SELECT updated_at FROM app_data WHERE key = ${scopedKey}`;
+          return conflict(now.length && now[0].updated_at ? new Date(now[0].updated_at).getTime() : null);
+        }
+      }
+      if (!written) return refuseLists(res, 'busy', payload, `a save of ${key}`);
+      // The mirror follows what was stored, not what was sent.
+      try { await syncForKey(sql, payload.companyCode, key, kept); }
+      catch (err) { console.error('[sync-normalized] PUT', key, err.message); }
+      return res.json({ ok: true, listsKept: true });
     }
 
     // Bulk-wipe protection: refuse to overwrite a non-trivial existing
@@ -626,21 +715,8 @@ module.exports = async (req, res) => {
     // stops a tab still running the old page. Removing entries one at a time
     // still works, as it does above.
     if (LIST_BLOB_KEYS.has(key) && req.query.force !== '1') {
-      const prev = await _loadPrev();
-      if (prev && typeof prev === 'object' && !Array.isArray(prev)) {
-        const next = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-        const wiped = Object.keys(prev).filter(k =>
-          Array.isArray(prev[k]) && prev[k].length > 1
-          && !(Array.isArray(next[k]) && next[k].length > 0));
-        if (wiped.length) {
-          const named = wiped.map(k => `${k} (${prev[k].length})`).join(', ');
-          console.warn(`[data] refused list wipe for ${scopedKey}: ${named}`);
-          return res.status(409).json({
-            error: 'Refusing to wipe lists',
-            detail: `Cannot empty ${named} in "${key}". Pass ?force=1 to override.`,
-          });
-        }
-      }
+      const wiped = listsWiped(await _loadPrev(), value);
+      if (wiped.length) return refuseListsWipe(res, scopedKey, key, wiped);
     }
 
     // A save that would wipe a list: one that keeps none, or less than half,
@@ -1001,6 +1077,13 @@ module.exports = async (req, res) => {
     // Nor the old single job list, below level 3 (see the PUT handler).
     if (OLD_JOB_LIST_KEYS.has(key) && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
       return refuseOldJobList(res);
+    }
+    // Nor, below level 3 in its division, a division's employee, equipment
+    // or supplier list: a merge replaces the list whole, and a whole save
+    // keeps them as stored there (see the PUT handler). The other lists
+    // merge as before. No page merges into the lists at any level.
+    if (LIST_BLOB_KEYS.has(key) && notMergedBelowLevel3(fields).length && belowLevel3For(key, payload)) {
+      return refuseLists(res, 'merge', payload, `a partial save of ${key} (${notMergedBelowLevel3(fields).join(', ')})`);
     }
     // Nor its contract by year, whose bid figures are worked out from the
     // prices: a whole save below level 3 has each year's worked out by the
