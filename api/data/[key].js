@@ -17,7 +17,6 @@ const { renameForSave } = require('../lib/equipment-rename');
 const {
   requireAuth,
   hasDivisionAccess,
-  hasAnyDivisionAccess,
   divisionForKey,
   isSharedKey,
   isCrossDivisionKey,
@@ -260,9 +259,13 @@ function isKeyAllowedForUser(key, payload) {
   // Cross-division blobs (e.g. fct_intercompany_billing_entries) aggregate
   // rows from multiple source divisions. Source-division users have to be
   // able to read+write them so "Send to Intercompany" actually persists,
-  // even if the user has no intercompany role.
+  // even if the user has no intercompany role. Never under a sales grant:
+  // the billing list is every haul's fee and total and Dust Control's
+  // amounts, and sales is sent no money but a job's identity. The division
+  // checked for access before its level: levelFor falls back to the
+  // account's role.
   if (isCrossDivisionKey(key)) {
-    return hasAnyDivisionAccess(payload, CROSS_DIVISION_CONTRIBUTORS);
+    return CROSS_DIVISION_CONTRIBUTORS.some(d => hasDivisionAccess(payload, d) && !isSalesIn(payload, d));
   }
   const division = divisionForKey(key) || 'turf';
   return hasDivisionAccess(payload, division);
