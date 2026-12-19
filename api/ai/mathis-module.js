@@ -460,7 +460,44 @@ const LABEL = {
   activeJobs:     ['Active jobs', 'active jobs'],
   posAwaiting:    ['POs awaiting delivery', 'POs awaiting'],
 };
-const figure = (key, value, extra) => Object.assign({ key, label: LABEL[key][0], short: LABEL[key][1], value }, extra || {});
+// A count of one reads singular on the map's figure line and in its
+// description: "1 PO awaiting", not "1 POs awaiting". Every count word of
+// LABEL and of the department figures below has its one-form here; a figure
+// that is not a count (a percent) or reads the same either way has none.
+// With "of" (1/4 dailies missing) the words follow the whole.
+const ONE = {
+  'Jobs trending over budget':   'Job trending over budget',
+  'Jobs behind bid production':  'Job behind bid production',
+  'Dailies missing today':       'Daily missing today',
+  'dailies missing':             'daily missing',
+  'Active jobs':                 'Active job',
+  'active jobs':                 'active job',
+  'POs awaiting delivery':       'PO awaiting delivery',
+  'POs awaiting':                'PO awaiting',
+  'Loads sold this week':        'Load sold this week',
+  'loads this week':             'load this week',
+  'Production days this week':   'Production day this week',
+  'production days':             'production day',
+  'Billing entries this month':  'Billing entry this month',
+  'billing entries':             'billing entry',
+  'Hauls this week':             'Haul this week',
+  'hauls this week':             'haul this week',
+  'Trucks on jobs today':        'Truck on jobs today',
+  'trucks on jobs':              'truck on jobs',
+  'Deliveries this week':        'Delivery this week',
+  'deliveries':                  'delivery',
+  'Timesheet entries this week': 'Timesheet entry this week',
+  'timesheet entries':           'timesheet entry',
+  'Bookings this week':          'Booking this week',
+  'bookings this week':          'booking this week',
+  'Schedule tasks past their end date': 'Schedule task past its end date',
+  'tasks past due':              'task past due',
+  'Fill-ups this week':          'Fill-up this week',
+  'fill-ups':                    'fill-up',
+};
+const countWords = (words, value, of) => (Number(of != null ? of : value) === 1 && ONE[words]) || words;
+const figure = (key, value, extra) => Object.assign({ key, label: countWords(LABEL[key][0], value, extra && extra.of),
+  short: countWords(LABEL[key][1], value, extra && extra.of), value }, extra || {});
 
 /** A job division's figures at this login's level there. */
 async function jobPulse(run, authz, d, level, days) {
@@ -611,7 +648,7 @@ async function departmentPulse(run, authz, d, level, days) {
   if (d === 'executive') return e;   // its level only, for now (the owner's call)
   const sales = level === 'sales';
   const week = { from: days.monday, to: days.today, prevFrom: days.lastMonday, prevTo: addDays(days.today, -7) };
-  const fig = (key, label, short, value, extra) => Object.assign({ key, label, short, value }, extra || {});
+  const fig = (key, label, short, value, extra) => Object.assign({ key, label: countWords(label, value), short: countWords(short, value), value }, extra || {});
 
   // A count of this week's records, last week's to the same weekday as prev,
   // and the fortnight's count and newest day for the map's pace and card.
@@ -1050,6 +1087,8 @@ module.exports.titleOf       = titleOf;
 module.exports.levelsFor     = levelsFor;
 module.exports.TIER_WORDS    = TIER_WORDS;
 module.exports.jobMeans      = jobMeans;
+module.exports.FIGURE_LABEL  = LABEL;
+module.exports.FIGURE_ONE    = ONE;
 module.exports.SHORT         = SHORT;
 // The pulse's limits, clock and kept answers. Tests change them; nothing else should.
 module.exports.pulse = { PULSE, clock: pulseClock, cache: pulseCache, keyFor: pulseKey, readable, ACTIVE_STATUSES };

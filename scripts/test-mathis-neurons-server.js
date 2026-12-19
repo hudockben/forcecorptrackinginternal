@@ -260,10 +260,13 @@ async function call(fn, { method = 'GET', query = {}, body, token, db = {} } = {
   return res;
 }
 /** The pulse for a login with these division roles (a fresh read unless keep). */
+const ALL_PULSES = [];
 async function pulse(divisionRoles, opts = {}) {
   if (!opts.keep) P.cache.clear();
   runs = []; loads = [];
-  return call(handler, { query: { pulse: '1' }, db: Object.assign({ divisionRoles }, opts.db || {}) });
+  const res = await call(handler, { query: { pulse: '1' }, db: Object.assign({ divisionRoles }, opts.db || {}) });
+  ALL_PULSES.push(res);
+  return res;
 }
 const entry = (res, d) => ((res.body && res.body.divisions) || []).find(e => e.division === d);
 const keys = e => (e ? e.figures.map(f => f.key) : []);
@@ -408,6 +411,9 @@ console.log('\n══════════ sales: counts, never dollars ═�
     e && e.level === 'sales' && keys(e).join() === 'activeJobs,posAwaiting', keys(e).join());
   assert('  read right (3 active jobs; 1 order open with no delivery)',
     fig(e, 'activeJobs').value === 3 && fig(e, 'posAwaiting').value === 1, JSON.stringify(e.figures));
+  assert('  a count of one reads singular ("1 PO awaiting", "1 PO awaiting delivery"), three stay plural ("3 active jobs")',
+    fig(e, 'posAwaiting').short === 'PO awaiting' && fig(e, 'posAwaiting').label === 'PO awaiting delivery'
+      && fig(e, 'activeJobs').short === 'active jobs' && fig(e, 'activeJobs').label === 'Active jobs', JSON.stringify(e.figures));
   assert('  with no pace and no newest entry (sales reads no dailies)', !('activity' in e) && !('last' in e));
   assert('  no daily entries or bid lines were read at all',
     !runs.some(r => ['daily_entries', 'bid_lines'].includes(r.input.dataset)), runs.map(r => r.input.dataset).join());
@@ -934,6 +940,32 @@ console.log('\n══════════ the map renders the pulse\'s newes
       assert('  and no page errors', errors.length === 0, errors.join(' | '));
     } finally { await browser.close(); }
   }
+}
+
+console.log('\n══════════ count words agree with the count ══════════');
+{
+  const one = handler.FIGURE_ONE || {}, label = handler.FIGURE_LABEL || {};
+  const many = new Set(Object.keys(one)), ones = new Set(Object.values(one));
+  // Words that read the same for one ("1 behind bid") or are not a count (a percent).
+  const SAME = new Set(['Cost to date vs bid budget', 'of budget', 'over budget', 'behind bid', 'Open intercompany billing', 'open billing']);
+  const listed = w => many.has(w) || SAME.has(w);
+  const tableWords = Object.values(label).flat();
+  const src = require('fs').readFileSync(root('api/ai/mathis-module.js'), 'utf8');
+  const deptWords = [];
+  for (const m of src.matchAll(/fig\('\w+', '([^']+)', '([^']+)'/g)) deptWords.push(m[1], m[2]);
+  for (const m of src.matchAll(/\{ key: '\w+', label: '([^']+)', short: '([^']+)'/g)) deptWords.push(m[1], m[2]);
+  assert(`every count word of the job figures' table (${tableWords.length}) has its one-form`, tableWords.length === 12 && tableWords.every(listed),
+    tableWords.filter(w => !listed(w)).join(' | '));
+  assert(`  and of the department figures (${deptWords.length})`, deptWords.length >= 20 && deptWords.every(listed),
+    deptWords.filter(w => !listed(w)).join(' | '));
+  assert('  and every one-form differs from its many-form', Object.entries(one).every(([a, b]) => a !== b && b.length));
+  const figs = ALL_PULSES.flatMap(r => ((r.body && r.body.divisions) || []).flatMap(e => e.figures || []));
+  const count = f => Number(f.of != null ? f.of : f.value);
+  const wrong = figs.filter(f => [f.label, f.short].some(w => (count(f) === 1 ? many.has(w) : ones.has(w))));
+  assert(`every figure this suite was answered (${figs.length}) reads singular for one and plural otherwise`, figs.length > 50 && !wrong.length,
+    JSON.stringify(wrong.map(f => [f.key, f.value, f.of, f.short])));
+  assert('  with counts of one among them, read singular', figs.some(f => count(f) === 1 && ones.has(f.short)),
+    JSON.stringify(figs.filter(f => count(f) === 1).map(f => [f.key, f.short])));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
