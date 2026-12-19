@@ -25,7 +25,11 @@
  *                                          budget in the split by year; the
  *                                          Daily Tracking rows it carries
  *                                          without their money; the contract,
- *                                          the invoices and the rest as stored;
+ *                                          the invoices and the rest as stored
+ *                                          (the sales level: none of the
+ *                                          contract, the invoices, the
+ *                                          retention or the split by year, the
+ *                                          job's identity as stored);
  *                                          updated_at as stored. Level 3, admin
  *                                          and a platform admin: the record
  *                                          byte for byte as stored.
@@ -256,8 +260,16 @@ const DIVS = [
   { d: 'mansio', p: 'fct_mansio_', below: ['M_L2'], top: ['M_ADMIN', 'PLAT'] },
 ];
 
-// The record as read below level 3, checked line by line.
-function checkRedacted(label, v, job) {
+// The sales level, which is sent a job's identity alone: none of its
+// contract, invoices, retention or split by year (api/lib/money-redact.js
+// salesJobShown).
+const SALES_PEOPLE = new Set(['T_SALES', 'P_SALES']);
+const SALES_HIDDEN = ['contract-amount', 'contract_amount', 'contract-value', 'contract_value', 'revised-amount', 'revised_amount',
+  'contract-cos', 'contract-years', 'retention', 'invoices', 'invoiced', 'invoiceCombosGone'];
+
+// The record as read below level 3, checked line by line. `sales`: read by
+// the sales level.
+function checkRedacted(label, v, job, sales) {
   const lines = isObj(v) && Array.isArray(v.bidItems) ? v.bidItems : [];
   const byId = Object.fromEntries(lines.map(b => [b.id, b]));
   assert(`${label}: no price key anywhere`, noPriceKey(v), JSON.stringify(v));
@@ -277,13 +289,20 @@ function checkRedacted(label, v, job) {
   assert(`${label}: the rest of each line as stored (codes, quantity, change orders, plan)`,
     job.bidItems.every(j => byId[j.id] && plain(byId[j.id], j)), JSON.stringify(lines));
   const years = isObj(v) && isObj(v['contract-years']) ? v['contract-years'] : {};
-  assert(`${label}: the split by year without a year's bid budget, its amounts and rest as stored`,
+  if (!sales) assert(`${label}: the split by year without a year's bid budget, its amounts and rest as stored`,
     years.rest === '2027' && Array.isArray(years.years) && years.years.length === 1 && years.years[0].year === '2026'
     && years.years[0].amount === '60000' && !('bid' in years.years[0]), JSON.stringify(years));
   const rows = (isObj(v) && v.dailyRows) || [];
   assert(`${label}: its carried Daily Tracking row without money, the rest as stored`,
     rows.length === 1 && !ROW_MONEY.some(k => k in rows[0]) && rows[0].employee === 'Ann' && rows[0].labor_hours === '8' && rows[0].equip_hours === '1',
     JSON.stringify(rows));
+  if (sales) {
+    assert(`${label}: none of the contract, the invoices, the retention or the split by year`,
+      isObj(v) && SALES_HIDDEN.every(k => !(k in v)), JSON.stringify(v));
+    assert(`${label}: the job's identity as stored`, isObj(v) && v['project-name'] === 'Redacted Job' && v['job-number'] === '26-100'
+      && v.status === 'In Progress' && v.client === 'County', JSON.stringify(v));
+    return;
+  }
   assert(`${label}: the contract, the invoices, the retention as stored`,
     v && v['contract-amount'] === '100000' && v['revised-amount'] === '120000' && v.retention === '5'
     && J(v.invoices) === J(job.invoices) && v['project-name'] === 'Redacted Job', JSON.stringify(v));
@@ -418,7 +437,7 @@ async function testReads() {
     for (const who of below) {
       const r = await call(H.data, 'GET', { key }, undefined, U[who]);
       assert(`${d}: ${who} reads the record: 200, no-store`, r.statusCode === 200 && NO_STORE(r), show(r));
-      checkRedacted(`${d}: ${who}`, r.body && r.body.value, JOB());
+      checkRedacted(`${d}: ${who}`, r.body && r.body.value, JOB(), SALES_PEOPLE.has(who));
       assert(`${d}: ${who}: updated_at as stored`, r.body && new Date(r.body.updated_at).getTime() === new Date(s.updated_at).getTime(), show(r));
     }
     for (const who of top) {
@@ -433,9 +452,9 @@ async function testReads() {
       const r = await call(H.data, 'GET', { key: '_batch', keys: `${key},${list}` }, undefined, U[who]);
       const vs = (r.body && r.body.values) || {};
       assert(`${d}: ${who} through _batch: no-store`, r.statusCode === 200 && NO_STORE(r), show(r));
-      checkRedacted(`${d}: ${who} through _batch, the record`, vs[key], JOB());
+      checkRedacted(`${d}: ${who} through _batch, the record`, vs[key], JOB(), SALES_PEOPLE.has(who));
       const l = Array.isArray(vs[list]) ? vs[list] : [];
-      checkRedacted(`${d}: ${who} through _batch, the old list's job`, l[0], JOB());
+      checkRedacted(`${d}: ${who} through _batch, the old list's job`, l[0], JOB(), SALES_PEOPLE.has(who));
       assert(`${d}: ${who} through _batch: the old list's other job without its price, weighing 100`,
         l[1] && noPriceKey(l[1]) && l[1].bidItems[0].priced === true && l[1].bidItems[0].pctWeight === 100, JSON.stringify(l[1]));
       const one = await call(H.data, 'GET', { key: list }, undefined, U[who]);
@@ -468,9 +487,9 @@ async function testReads() {
     for (const who of below) {
       const one = await call(H.data, 'GET', { key: list }, undefined, U[who]);
       assert(`${d}: ${who} reads an old list stored as one job: 200, no-store`, one.statusCode === 200 && NO_STORE(one), show(one));
-      checkRedacted(`${d}: ${who}, an old list stored as one job`, one.body && one.body.value, JOB());
+      checkRedacted(`${d}: ${who}, an old list stored as one job`, one.body && one.body.value, JOB(), SALES_PEOPLE.has(who));
       const b = await call(H.data, 'GET', { key: '_batch', keys: list }, undefined, U[who]);
-      checkRedacted(`${d}: ${who} through _batch, an old list stored as one job`, b.body && b.body.values && b.body.values[list], JOB());
+      checkRedacted(`${d}: ${who} through _batch, an old list stored as one job`, b.body && b.body.values && b.body.values[list], JOB(), SALES_PEOPLE.has(who));
     }
     for (const who of top) {
       const one = await call(H.data, 'GET', { key: list }, undefined, U[who]);

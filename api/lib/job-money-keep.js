@@ -19,8 +19,9 @@
  */
 
 const { stable } = require('./wipe-guard');
-// The keys of a Cost Tracking row sent below level 3.
-const { COST_ROW_SHOWN_KEYS, costRowShown } = require('./money-redact');
+// The keys of a Cost Tracking row sent below level 3, and those of a job's
+// record the sales level is not sent.
+const { COST_ROW_SHOWN_KEYS, costRowShown, SALES_HIDDEN_JOB_KEYS, SALES_COPY_MARKER } = require('./money-redact');
 
 // A bid line's price, under every name the pages have kept it by: the pages
 // read and write `unit_cost`; Mathis (api/lib/mathis-data/jobs.js) and the
@@ -460,6 +461,70 @@ function keepCarriedRows(sent, stored) {
   return Object.assign({}, sent, { dailyRows: kept });
 }
 
+// ── A job's contract and invoices, saved by the sales level ─────────────
+// The sales level is sent a job's record without its contract, change
+// orders, invoices and retention (money-redact.js salesJobShown), and a page
+// saves back the whole record it holds: the record it loads, moving out the
+// Daily Tracking rows it still carries, or putting back one it found missing.
+// So a sales save takes none of them from what it sends: each is kept exactly
+// as stored, whether the save leaves it out, sends it blank or 0, or sends a
+// copy read before this rule (an older tab's). Never refused for it: such a
+// save is the page's own, and its other changes land. And so is a save of a
+// copy read by the sales level (it carries SALES_COPY_MARKER), whoever sends
+// it: a tab opened as sales, its login moved up since, saves its own copy
+// again as it loads, and keeps it in the browser's storage. The marker is
+// never stored (withoutSalesMarker).
+// Where a sales login's save sent one of them other than as stored
+// (salesKeysChanged), the answer names it, and the job pages say so: a tab
+// opened at level 1 or 2, its login moved down to sales since, still offers
+// the job card, and a change made there is not stored.
+// A job with no record is not made by the sales level, nor from such a copy
+// by anyone: refused 'insert-sales'. The copy holds the job without them,
+// and the server may still hold them in the division's old single job list
+// (a job on it is given its record by the first page that loads it); made
+// from the copy, the job had none of them on any page. A sales save that
+// carried them would set money that is not the sales level's to set. Level 1
+// and up make the record as they load the jobs.
+
+/** Whether a job record is a copy read by the sales level. */
+const readAsSales = record => isObj(record) && record[SALES_COPY_MARKER] === true;
+/** The job record without the sales level's read marker: the same record where it has none. */
+function withoutSalesMarker(record) {
+  if (!isObj(record) || !has(record, SALES_COPY_MARKER)) return record;
+  const out = Object.assign({}, record);
+  delete out[SALES_COPY_MARKER];
+  return out;
+}
+
+/**
+ * The record `sent` with each key of SALES_HIDDEN_JOB_KEYS as `stored` holds
+ * it: there where stored has it, absent where stored does not. With no stored
+ * record (or nothing that is a record sent), `sent` as it is.
+ */
+function keepSalesHidden(sent, stored) {
+  if (!isObj(sent) || !isObj(stored)) return sent;
+  const out = Object.assign({}, sent);
+  for (const k of SALES_HIDDEN_JOB_KEYS) {
+    if (has(stored, k)) out[k] = stored[k];
+    else delete out[k];
+  }
+  return out;
+}
+
+/**
+ * The keys of SALES_HIDDEN_JOB_KEYS that `sent` carries other than as
+ * `stored` holds them, in that list's order: what a sales save would have
+ * changed of them, which keepSalesHidden keeps as stored. Blank, null and
+ * left out count as the same. `sent` as keepBid gives it back: each year of
+ * its split by year with its bid budget as stored, which a copy read below
+ * level 3 holds none of. None where either is not a record.
+ */
+function salesKeysChanged(sent, stored) {
+  if (!isObj(sent) || !isObj(stored)) return [];
+  const norm = v => (v === undefined || v === null || v === '' ? null : v);
+  return SALES_HIDDEN_JOB_KEYS.filter(k => has(sent, k) && stable(norm(sent[k])) !== stable(norm(stored[k])));
+}
+
 // ── Cost Tracking's rows (fct_*cost_rows) ───────────────────────────────
 // Below level 3 a save of them changes only a row's `status` (a job set
 // Complete completes its rows): every other field, every row the save leaves
@@ -543,6 +608,11 @@ function keepCostRows(sent, stored) {
 }
 
 // ── What the caller is told ─────────────────────────────────────────────
+// A sales save that sent a job's contract or invoices other than as stored
+// (salesKeysChanged): saved, the answer naming them (`kept`) with this line,
+// which the job pages show in the save banner.
+const SALES_KEPT_DETAIL = 'Your level in this division cannot change a job\'s contract or invoices, so they were kept as they were. '
+  + 'Your other changes were saved. Reload the page.';
 // 'Reload' is what the pages show as not kept (apiPut, _doBidItemPut), so the
 // banner says to make the change again; 'Refused' as kept on the page.
 const REFUSALS = Object.freeze({
@@ -565,6 +635,11 @@ const REFUSALS = Object.freeze({
     status: 409, error: 'Refused',
     detail: 'This job has no record on the server yet, and this page holds it without its bid prices, so it was not saved. '
       + 'Reload the page.',
+  }),
+  'insert-sales': Object.freeze({
+    status: 409, error: 'Refused',
+    detail: 'This job has no record on the server yet, and only a page that shows its contract and invoices can save it, '
+      + 'so it was not saved. Level 1 and up see them.',
   }),
   'cost-rows': Object.freeze({
     status: 409, error: 'Reload',
@@ -607,5 +682,6 @@ module.exports = {
   BASIS_KEY, linesWithoutBasis,
   contractOf, lineBudget, bidBudgetOf, splitParts, keepYears,
   keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus,
-  REFUSALS, refuseMoney,
+  keepSalesHidden, salesKeysChanged, readAsSales, withoutSalesMarker,
+  SALES_KEPT_DETAIL, REFUSALS, refuseMoney,
 };

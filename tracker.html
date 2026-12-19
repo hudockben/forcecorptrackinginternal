@@ -5693,8 +5693,15 @@ function apiPut(key, value, opts = {}) {
     if (r.ok) {
       // Below level 3 a job's save is answered with each bid line's weight in
       // percent complete as the bid now stands (weights): taken on (_bidTakeMarks).
-      if (costFree && String(key).indexOf('fct_project_') === 0) {
-        try { const j = await r.json(); if (j && j.weights) _bidTakeMarks(String(key).slice(12), j); } catch { /* saved either way */ }
+      // A save whose contract or invoices the server kept as they were, the
+      // login's level no longer one that changes them (moved down to sales
+      // since this page loaded), names them (kept): said in the save banner.
+      if (String(key).indexOf('fct_project_') === 0) {
+        try {
+          const j = await r.json();
+          if (costFree && j && j.weights) _bidTakeMarks(String(key).slice(12), j);
+          if (j && Array.isArray(j.kept) && j.kept.length && j.detail) _showSaveError(false, String(j.detail).slice(0, 200), false);
+        } catch { /* saved either way */ }
       }
       return true;
     }
@@ -10354,6 +10361,14 @@ async function loadProjects() {
       // read the deletion (its next stamp of the list), was saved back whole
       // from this browser's copy, its contract and invoices counted again.
       if (Object.prototype.hasOwnProperty.call(batchResult, 'fct_project_' + id)) return;
+      // Not this browser's copy of it if the sales level read that copy (it is
+      // marked contractHidden) and this page is not at the sales level: the
+      // copy holds the job without its contract and invoices, and the server
+      // makes no record from it (job-money-keep.js 'insert-sales'). A login
+      // moved up from sales kept it, and the job stayed without them, its save
+      // refused on every load. Left out here, the old single list below gives
+      // the job back as stored, and its record with it.
+      if (_lsById[id] && _lsById[id].contractHidden === true && !perm.isSales) return;
       if (_lsById[id]) { results.push(_lsById[id]); _missingBlobIds.push(id); }
     });
     archivedIndex.forEach(id => {

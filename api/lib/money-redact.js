@@ -17,7 +17,10 @@
  *
  * Below level 3 (level 1, level 2 and sales) a job's record is read the same
  * way: without what its bid is priced at (redactJob below). A save of such a
- * copy keeps the stored prices (api/lib/job-money-keep.js keepBid). So is a
+ * copy keeps the stored prices (api/lib/job-money-keep.js keepBid). The
+ * sales level is sent a job's identity alone: its contract, change orders,
+ * invoices and retention go too (salesJobShown below), and a sales save keeps
+ * them as stored (keepSalesHidden there). So is a
  * division's lists record: without pay rates, machine rates or supplier
  * details (redactLists below). And so are Daily Tracking rows, each with its
  * "no price on file" flags in their place (dailyRowShown below); level 1 and
@@ -273,6 +276,50 @@ function redactJob(record) {
   return out;
 }
 
+// ── A job's record read by the sales level ──────────────────────────────
+// The sales level sees a job's identity on the pages: its name, number,
+// client, place, dates and status. None of its money: Home, the job card
+// and the Financials, which draw the contract and the invoices, are not
+// among its tabs. Level 1 and 2 still see the contract, the invoices, what
+// is invoiced to date and the retention, so these go for sales alone:
+//   contract-amount, contract-value   the contract (Paving keys it in either);
+//   revised-amount                    the contract with its change orders;
+//   contract-cos                      the change orders, each an amount;
+//   contract-years                    the contract split by year;
+//   retention                         the percent held back;
+//   invoices, invoiced                the invoices and what is billed to date;
+//   invoiceCombosGone                 the combined invoices let go of here.
+// And the same three under the snake_case names an older record may carry
+// (api/executive/report.js reads them as the contract too). The keys are left
+// out, not sent as 0 or blank: a page tells "not sent" from "nothing
+// billed", and a sales save keeps what is stored under each of them
+// (api/lib/job-money-keep.js keepSalesHidden).
+const SALES_HIDDEN_JOB_KEYS = Object.freeze([
+  'contract-amount', 'contract_amount', 'contract-value', 'contract_value',
+  'revised-amount', 'revised_amount', 'contract-cos', 'contract-years',
+  'retention', 'invoices', 'invoiced', 'invoiceCombosGone',
+]);
+// What such a copy is marked with (`contractHidden: true`), as a bid line read
+// without its price is (job-money-keep.js READ_MARKERS): a page keeps it in
+// the job it holds, and in the browser's storage, and sends it back with
+// every save of the job. Saved by anyone, a login moved up since that tab
+// read it among them, the stored contract and invoices are kept. Never stored.
+const SALES_COPY_MARKER = 'contractHidden';
+
+/**
+ * A job's record as the sales level is sent it: as below level 3
+ * (redactJob), without its contract, change orders, invoices and retention
+ * (SALES_HIDDEN_JOB_KEYS), and marked so (SALES_COPY_MARKER). Anything that
+ * is not a record (a deleted job's null) as it is.
+ */
+function salesJobShown(record) {
+  if (!isObj(record)) return record;
+  const out = redactJob(record);
+  for (const k of SALES_HIDDEN_JOB_KEYS) delete out[k];
+  out[SALES_COPY_MARKER] = true;
+  return out;
+}
+
 // ── A division's lists below level 3 ────────────────────────────────────
 // Each job division keeps its pick lists in one record (fct_lists,
 // fct_paving_lists, fct_kiewit_lists, fct_mansio_lists): the employee roster
@@ -336,6 +383,9 @@ module.exports = {
   bidWeights,
   bidWeightsById,
   redactJob,
+  SALES_HIDDEN_JOB_KEYS,
+  SALES_COPY_MARKER,
+  salesJobShown,
   EMPLOYEE_RATE_KEYS,
   EQUIPMENT_RATE_KEYS,
   supplierShown,
