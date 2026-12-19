@@ -48,7 +48,10 @@
  *     tabs turned away; text as text; a level 2 login has no Changes button;
  *   - a Procurement row's change card and a supplier contact's, and their
  *     Undo cards, say which row or person they change in what is drawn (a
- *     card of one block is drawn without its heading).
+ *     card of one block is drawn without its heading);
+ *   - a card of several rows (m18, G6): the console claims 'multi' and sends
+ *     it with the confirm; left part done it says exactly which rows are
+ *     still changed, with a Retry undo button that puts them back.
  *
  * Harness: a local server serving the repository's own pages and running
  * api/ai/mathis.js (with a stand-in model: the SDK is replaced in-process and
@@ -1053,6 +1056,81 @@ async function rowCardsSayWhich() {
   }
 }
 
+// G6: a card of several rows (m18 claims 'multi'): the 3rd row refused and
+// the 2nd's put-back refused too (both stubbed in the page's handler) leave
+// it part done; Retry undo, once the stub is lifted, puts the 2nd back.
+const G6_ROWS = ['Turf Nails', 'Seam Tape', 'Infill Sand'];
+function g6Model(words) {
+  if (/SCA status on the Turf Nails, Seam Tape and Infill Sand rows/i.test(words)) {
+    return { tool: 'propose_procurement_row_change', input: { job: G1_JOB, rows: G6_ROWS, set: { sca_status: 'Executed' } } };
+  }
+  return { text: 'Noted.' };
+}
+async function severalRows() {
+  if (!HANDLERS['/api/procurement']) { ok('(no Procurement in this tree)', true); return; }
+  const ids = { 'Turf Nails': 'pi-g6-nails', 'Seam Tape': 'pi-g6-tape', 'Infill Sand': 'pi-g6-sand' };
+  for (const d of G6_ROWS) {
+    const r = await callApi('POST', '/api/procurement?division=turf', { item: { project_id: 'nf1', id: ids[d], description: d, quantity: 10, unit: 'EA',
+      vendor: 'Valley Sand Co', cost_code: '02-200', sub_code: '10' } });
+    ok(`(setup) the ${d} row`, r.statusCode < 300, r.body);
+  }
+  const scas = async () => {
+    const r = await callApi('GET', '/api/procurement?division=turf&project_id=nf1');
+    const rows = (r.body && r.body.items) || [];
+    return G6_ROWS.map(d => (rows.find(x => x.description === d) || {}).sca_status);
+  };
+  const procPath = require.resolve(path.join(ROOT, 'api/procurement.js'));
+  const real = require.cache[procPath].exports;
+  const lift = () => { require.cache[procPath].exports = real; };
+  const was = model;
+  model = g6Model;
+  try {
+    const { ctx, page } = await openConsole('alex.r');
+    const n0 = st.calls.length;
+    await ask(page, `set the SCA status on the Turf Nails, Seam Tape and Infill Sand rows on ${G1_JOB} to Executed`);
+    const sentAsk = asks().filter(c => st.calls.indexOf(c) >= n0).pop();
+    ok('the console claims "multi" (m18)', sentAsk && Array.isArray(sentAsk.body.renders) && sentAsk.body.renders.includes('multi'), sentAsk && sentAsk.body.renders);
+    const c = await waitCard(page, -1, x => x.status === 'proposed');
+    ok('one card for the three rows: each row named, the all-or-nothing rule', c && /Edit 3 Procurement rows/.test(c.text)
+      && G6_ROWS.every(d => c.text.includes(d)) && /All or nothing/.test(c.text), c && c.text);
+    const fake = async (req, res) => {
+      const id = req.query && req.query.id;
+      const f = req.body && req.body.fields;
+      if (req.method === 'PATCH' && (id === ids['Infill Sand'] || (id === ids['Seam Tape'] && f && f.sca_status === 'Pending'))) {
+        return res.status(403).json({ error: 'Stubbed: the row is locked.' });
+      }
+      return real(req, res);
+    };
+    Object.assign(fake, real);
+    require.cache[procPath].exports = fake;
+    const n1 = st.calls.length;
+    await click(page, 'confirm');
+    const pd = await waitCard(page, -1, x => x.status === 'partial');
+    lift();
+    const conf = posts('confirm').filter(x => st.calls.indexOf(x) >= n1).pop();
+    ok('the confirm says the console draws several records (caps "multi")', conf && Array.isArray(conf.body.caps) && conf.body.caps.includes('multi'), conf && conf.body);
+    ok('part done: the badge, the message, exactly which rows', pd && pd.status === 'partial' && /Part done/.test(pd.meta || '')
+      && /Seam Tape could not be put back and is still changed/.test(pd.res || '') && /Still changed: Seam Tape/.test(pd.res || '')
+      && /Changed, then put back: Turf Nails/.test(pd.res || '') && /Not changed: Infill Sand/.test(pd.res || ''), pd && { meta: pd.meta, res: pd.res });
+    ok('  a Retry undo button, and the message shown once', pd && btn(pd, 'retry') && /Retry undo/.test(btn(pd, 'retry').text) && !btn(pd, 'retry').disabled
+      && !(pd.err || '').trim(), pd && { buttons: pd.buttons, err: pd.err });
+    ok('  read back: Seam Tape Executed, the others Pending', JSON.stringify(await scas()) === '["Pending","Executed","Pending"]', await scas());
+    await shot(page, 'g6-partial', cardLoc(page));
+    await click(page, 'retry');
+    const done = await waitCard(page, -1, x => x.status === 'refused');
+    ok('Retry undo (the stub lifted): Seam Tape put back, nothing of the card changed now, no more Retry', done && done.status === 'refused'
+      && /Nothing of this card is changed now/.test(done.res || '') && !btn(done, 'retry'), done && { res: done.res, buttons: done.buttons, err: done.err });
+    ok('  read back: all three Pending', JSON.stringify(await scas()) === '["Pending","Pending","Pending"]', await scas());
+    const retry = posts('undo').filter(x => st.calls.indexOf(x) >= n1).pop();
+    ok('  the Retry undo was the card\'s undo, with caps "multi"', retry && retry.body.id === (conf && conf.body.id) && retry.body.caps.includes('multi'), retry && retry.body);
+    await noErrors(page, 'console');
+    await ctx.close();
+  } finally {
+    lift();
+    model = was;
+  }
+}
+
 async function changeLog() {
   const { ctx, page } = await openConsole('alex.r');
   ok('a division admin has a Changes button', await page.evaluate(() => document.getElementById('openLog').hidden === false));
@@ -1140,6 +1218,7 @@ async function changeLog() {
     await section('The keyboard', keyboard);
     await section('The division change log', changeLog);
     await section('Procurement and supplier contact cards say which', rowCardsSayWhich);
+    await section('A card of several rows: part done, and Retry undo', severalRows);
   } catch (err) {
     failed++;
     console.log('  ✗ threw: ' + (err && err.stack || err));

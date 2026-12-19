@@ -460,7 +460,7 @@ function tierSeesTag(authz, division, tier, tag) {
  * may write, only the kinds the gate allows, delete tools only when allowed.
  * The `ledger` key stays here; the API gets name, description, input_schema.
  */
-function toolsFor(authz, { del, kinds, families, delFamilies, delKinds, po } = {}) {
+function toolsFor(authz, { del, kinds, families, delFamilies, delKinds, po, multi } = {}) {
   const want = Array.isArray(kinds) ? new Set(kinds.map(k => TOOL_FOR_KIND[k]).filter(Boolean)) : null;
   const divs = policy.writableDivisions(authz);
   // The purchase-order tools, exactly as before the row kinds: unless the
@@ -469,7 +469,7 @@ function toolsFor(authz, { del, kinds, families, delFamilies, delKinds, po } = {
     .filter(t => !t.danger || del)
     .filter(t => !want || want.has(t.name))
     .map(t => ({ name: t.name, description: t.description, input_schema: t.schema(divs) }));
-  return out.concat(rowToolsFor(authz, { del, want, families, delFamilies, delKinds }));
+  return out.concat(rowToolsFor(authz, { del, want, families, delFamilies, delKinds, multi }));
 }
 
 /**
@@ -479,7 +479,7 @@ function toolsFor(authz, { del, kinds, families, delFamilies, delKinds, po } = {
  * a question about a delete), and only where the kind's policy lets this
  * login make that change now.
  */
-function rowToolsFor(authz, { del, want, families, delFamilies, delKinds }) {
+function rowToolsFor(authz, { del, want, families, delFamilies, delKinds, multi }) {
   const fam = new Set(Array.isArray(families) ? families : []);
   const delFam = new Set(Array.isArray(delFamilies) ? delFamilies : []);
   // A family whose delete words named one kind of its records (G3: "delete
@@ -497,9 +497,28 @@ function rowToolsFor(authz, { del, want, families, delFamilies, delKinds }) {
     // deadlines) is offered where the login may make the change in one.
     const homes = Array.isArray(t.homes) ? t.homes : [t.home];
     if (!spec || !homes.some(d => spec.policy(authz, d).ok)) continue;
-    out.push({ name: t.name, description: t.description, input_schema: t.schema() });
+    // An older console gets the one-record schema and the tool's one-record
+    // words (oneDescription), never words that name a list it is not given.
+    const single = !multi && spec.multi && spec.multi.list;
+    out.push({ name: t.name, description: single && t.oneDescription ? t.oneDescription : t.description,
+      input_schema: multi ? t.schema() : oneAtATime(t.schema(), spec) });
   }
   return out;
+}
+
+/**
+ * G6: a tool's list of records (rows, entries, documents) is offered only to
+ * a console that draws a card of several records (it claims 'multi'); an
+ * older open tab is offered the one-record form it always had.
+ */
+function oneAtATime(schema, spec) {
+  const list = spec && spec.multi && spec.multi.list;
+  if (!list || !schema || !schema.properties || !schema.properties[list]) return schema;
+  const properties = Object.assign({}, schema.properties);
+  delete properties[list];
+  const single = spec.multi.single;
+  const required = single ? [...new Set((schema.required || []).concat(single))] : schema.required;
+  return Object.assign({}, schema, { properties }, required ? { required } : {});
 }
 
 /**

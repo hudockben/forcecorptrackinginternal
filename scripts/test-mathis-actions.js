@@ -356,8 +356,10 @@ const G4_KINDS = ['timesheet.create', 'timesheet.edit-own-draft', 'timesheet.sub
 const G5_KINDS = ['fuel.create-draft', 'fuel.edit-draft', 'fuel.submit', 'fuel.delete-draft', 'fueladmin.approve-unapprove', 'fueladmin.balance',
   'fueladmin.edit', 'fueladmin.delete', 'fuel.vehicle.create-edit', 'fuel.vehicle.delete', 'fuel.match.tick', 'fuel.match.delete', 'driver.report',
   'qsales.draft.create', 'qsales.draft.edit', 'qsales.delete'];
-const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS, G5_KINDS);
-ok('kinds/index.js holds the G1 to G5 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
+// G6: a copy of vacation hours' Undo (several records on one card).
+const G6_KINDS = ['vacation.copy-year.undo'];
+const ROW_ALL = G1_KINDS.concat(G2_KINDS, G3_KINDS, G4_KINDS, G5_KINDS, G6_KINDS);
+ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
   JSON.stringify(registry.ROW_KINDS.slice().sort()) === JSON.stringify(ROW_ALL.slice().sort()) && registry.KINDS.every(k => !rowKinds.isRowKind(k)),
@@ -1960,6 +1962,133 @@ ok('driver.html sends the report\'s updated_at (null for none yet) and says when
   && /r\.status === 409 && j && j\.error === 'changed'/.test(src('driver.html')) && /Nothing was sent/.test(src('driver.html')));
 ok('the fuel office\'s delete tool is for a submitted or approved entry, never a draft (its owner\'s)', (d => /submitted or approved/.test(d) && /draft is its owner's/.test(d) && !/delete a draft/i.test(d))(
   registry.ROW_TOOLS.find(t => t.name === 'propose_fuel_office_delete').description));
+
+section('Several records on one card (G6, PLAN 1.12 rule 2)');
+// Each check below reads code G6 adds: on the code before it, each fails on
+// its own (safe) rather than stopping the run.
+const safe = f => { try { return f(); } catch (err) { return false; } };
+let KM = { multiProblem: () => null };
+try { KM = require(path.join(ROOT, 'api/lib/mathis-actions/kinds/multi.js')); } catch (err) { /* before G6 */ }
+const mProblem = (...a) => (typeof rowKinds.multiProblem === 'function' ? rowKinds.multiProblem(...a) : 'multiProblem is missing');
+const MULTI_KINDS = ['procurement.row.edit', 'fueladmin.approve-unapprove', 'fueladmin.balance', 'safety.document.exclude-rate',
+  'employees.patch.person', 'vacation.copy-year.undo', 'vacation.set-hours'];
+ok('exactly the G6 kinds may be several records on one card', JSON.stringify(Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi).sort())
+  === JSON.stringify(MULTI_KINDS.slice().sort()), Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).multi));
+for (const k of MULTI_KINDS) {
+  ok(`${k}: at most 25 records when the model names them, an inverse, a label for each record`, safe(() => {
+    const K = rowKinds.spec(k);
+    const listed = K.tool && Object.values(registry.ROW_TOOLS.find(t => t.name === K.tool).schema().properties || {}).some(p => p && p.type === 'array');
+    return K.multi.max >= 1 && typeof K.label === 'function' && (listed ? K.multi.max === 25 : true)
+      && K.inverse({ request: {}, after: { rows: [{ user_id: 1 }] }, before: { hours: 8, user_id: 1 } }) !== null;
+  }));
+}
+ok('the one red multi kind is a copy\'s Undo (its year typed once), with no tool of its own', safe(() => Object.keys(rowKinds.KINDS)
+  .filter(k => rowKinds.spec(k).multi && rowKinds.spec(k).danger).join() === 'vacation.copy-year.undo'
+  && rowKinds.spec('vacation.copy-year.undo').multi.red === true && rowKinds.spec('vacation.copy-year.undo').tool === null));
+ok('never multi: any delete the model can propose, and the kinds with no inverse (a submit, the rate refresh, a coding send)',
+  Object.keys(rowKinds.KINDS).filter(k => rowKinds.spec(k).danger && rowKinds.spec(k).tool).every(k => !rowKinds.spec(k).multi)
+  && ['timesheet.submit', 'fuel.submit', 'payroll.refresh-rates', 'coding.send'].every(k => rowKinds.spec(k) && !rowKinds.spec(k).multi
+    && rowKinds.spec(k).inverse({ request: {}, after: {} }) === null));
+ok('never multi: the supplier contacts (one card per contact)', Object.keys(rowKinds.KINDS).filter(k => k.startsWith('supplier-contacts.')).every(k => !rowKinds.spec(k).multi));
+const two = (kind, ids) => (ids || ['r1', 'r2']).map(id => ({ kind, division: 'turf', recordId: id, request: {}, before: {}, after: {} }));
+const L2 = authzOf({ turf: 'level2' });
+const L1 = authzOf({ turf: 'level1' });
+ok('a level 2 asking for several supplier contacts on one card: one card per record', /one record per card/.test(
+  mProblem('supplier-contacts.edit', two('supplier-contacts.edit'), L2, 'turf') || '')
+  && /one record per card/.test(mProblem('supplier-contacts.create', two('supplier-contacts.create'), L2, 'turf') || ''));
+ok('a delete of several rows: one card per row, each with its own typed name', /delete is one card per record/.test(
+  mProblem('procurement.delete', two('procurement.delete'), L2, 'turf') || ''));
+ok('a submit, the rate refresh, a coding send: never several on one card', ['timesheet.submit', 'fuel.submit', 'payroll.refresh-rates', 'coding.send']
+  .every(k => /one record per card/.test(mProblem(k, two(k), authzOf({}, { role: 'admin' }), 'company') || '')));
+ok('several Procurement rows at Turf level 2: one card', mProblem('procurement.row.edit', two('procurement.row.edit'), L2, 'turf') === null);
+ok('one record is never a multi problem', mProblem('procurement.delete', two('procurement.delete', ['r1']), L2, 'turf') === null);
+ok('…at Turf level 1 (no inverse at that level): refused, one card per record', /could not put every one of these back/.test(
+  mProblem('procurement.row.edit', two('procurement.row.edit'), L1, 'turf') || ''));
+ok('the same record named twice is refused', /named twice/.test(mProblem('procurement.row.edit', two('procurement.row.edit', ['r1', 'r1']), L2, 'turf') || ''));
+ok('more than 25 rows is refused', /at most 25 rows/.test(mProblem('procurement.row.edit',
+  two('procurement.row.edit', Array.from({ length: 26 }, (_, i) => `r${i}`)), L2, 'turf') || ''));
+ok('Undo rights up front: an inverse this level may not run refuses the card', (() => {
+  const kinds = { a: { multi: { max: 25, noun: 'things' }, inverse: () => 'b', policy: () => ({ ok: true }) }, b: { policy: () => ({ ok: false, reason: 'no' }) } };
+  const items = [{ recordId: 1 }, { recordId: 2 }];
+  return /could not put every one of these back/.test(KM.multiProblem(kinds, 'a', items, {}, 'x') || '')
+    && KM.multiProblem(Object.assign({}, kinds, { b: { policy: () => ({ ok: true }) } }), 'a', items, {}, 'x') === null
+    && /no Undo/.test(KM.multiProblem(Object.assign({}, kinds, { a: Object.assign({}, kinds.a, { inverse: () => null }) }), 'a', items, {}, 'x') || '');
+})());
+const schemaOf = n => registry.ROW_TOOLS.find(t => t.name === n).schema();
+ok('the multi tools take a list of at most 25 (rows, entries, documents)', safe(() => schemaOf('propose_procurement_row_change').properties.rows.maxItems === 25
+  && schemaOf('propose_fuel_approval').properties.entries.maxItems === 25 && schemaOf('propose_fuel_balance').properties.entries.maxItems === 25
+  && schemaOf('propose_safety_document_rate').properties.documents.maxItems === 25));
+ok('no delete tool takes a list', registry.ROW_TOOLS.filter(t => t.danger).every(t => !Object.values(t.schema().properties || {}).some(p => p && p.type === 'array'
+  && !(t.name === 'propose_purchase_order_from_procurement'))), registry.ROW_TOOLS.filter(t => t.danger).map(t => t.name));
+ok('checkInput refuses rows on the Procurement delete, and 26 rows on the change', /unknown field "rows"/.test(registry.checkInput('propose_procurement_row_delete',
+  { job: 'Northfield', rows: ['Rebar', 'Mesh'] }) || '')
+  && /more than 25/.test(registry.checkInput('propose_procurement_row_change', { job: 'Northfield', rows: Array.from({ length: 26 }, (_, i) => `Row ${i}`), set: { unit: 'EA' } }) || ''));
+ok('checkInput refuses an entry with an unknown field', /unknown field "gallons"/.test(registry.checkInput('propose_fuel_balance',
+  { mark: 'balanced', entries: [{ truck: 412, gallons: 30 }] }) || ''));
+ok('an older console (no "multi") is offered each tool\'s one-record form only; m18 the list too', safe(() => {
+  const admin = { companyCode: 'X', userId: 1, username: 'a', role: 'admin', divisionRoles: { turf: 'admin', safety: 'admin' }, isPlatformAdmin: true };
+  const pick = (m, name) => registry.toolsFor(admin, { families: ['procurement', 'fuel-admin', 'safety'], multi: m }).find(t => t.name === name);
+  const old = ['propose_procurement_row_change', 'propose_fuel_approval', 'propose_fuel_balance', 'propose_safety_document_rate'].map(n => pick(false, n));
+  const now = ['propose_procurement_row_change', 'propose_fuel_approval', 'propose_fuel_balance', 'propose_safety_document_rate'].map(n => pick(true, n));
+  return old.every(t => t && !Object.values(t.input_schema.properties).some(p => p && p.type === 'array' && p.maxItems === 25))
+    && old[0].input_schema.required.includes('row') && old[3].input_schema.required.includes('document')
+    && now[0].input_schema.properties.rows && now[1].input_schema.properties.entries && now[2].input_schema.properties.entries
+    && now[3].input_schema.properties.documents && !now[0].input_schema.required.includes('row');
+}));
+ok('…and its words never name a list it is not given (one record per card); m18\'s do', safe(() => {
+  const admin = { companyCode: 'X', userId: 1, username: 'a', role: 'admin', divisionRoles: { turf: 'admin', safety: 'admin', fuel_admin: 'admin' }, isPlatformAdmin: true };
+  const listed = m => registry.toolsFor(admin, { families: ['procurement', 'fuel-admin', 'safety'], multi: m })
+    .filter(t => { const K = rowKinds.spec(registry.BY_NAME.get(t.name).kind); return K && K.multi && K.multi.list; });
+  const named = (t, m) => new RegExp(`\\b${rowKinds.spec(registry.BY_NAME.get(t.name).kind).multi.list}\\b|up to 25`).test(t.description);
+  const old = listed(false), now = listed(true);
+  return old.length === 4 && now.length === 4 && old.every(t => !named(t) && !t.input_schema.properties[rowKinds.spec(registry.BY_NAME.get(t.name).kind).multi.list])
+    && now.every(t => named(t));
+}));
+ok('RENDER_CAPS includes "multi", and rendersFrom keeps it', tools_.RENDER_CAPS.includes('multi') && tools_.rendersFrom(['action', 'multi']).includes('multi'));
+ok('a partial card\'s Retry undo reaches the console (filterCard keeps undo.retry)', (() => {
+  const c = preview.filterCard({ kind: 'procurement.row.edit', division: 'turf', status: 'partial', blocks: [], sections: [], notes: [], warnings: [],
+    result: { ok: false, message: 'x', lines: [], undo: { offered: true, retry: true, until: '2026-12-20T00:00:00Z', note: 'n' } } }, L2);
+  return c.result.undo.retry === true && c.result.undo.offered === true;
+})());
+ok('the model is told what a partial card is', /partly done: some of it was saved/.test(actions.execute.statusLines([{ status: 'partial', card: { title: 'Edit 3 rows' } }])[0]));
+
+section('Several records on one card (G6): which messages open them');
+for (const [m, fam] of [
+  ['set the SCA status on the rebar and mesh rows to Executed', 'procurement'],
+  ['set the SCA status on the Rebar, Mesh and Drain Pipe rows to Executed', 'procurement'],
+  ['approve these three fuel entries', 'fuel-admin'],
+  ['approve the 12/16 fill-ups for trucks 412 and 415', 'fuel-admin'],
+  ['mark these three fill-ups balanced', 'fuel-admin'],
+  ['leave the Ladder Safety and Trench Safety talks out of the sign rate', 'safety'],
+  ['count the Ladder Safety and Trench Safety documents in the sign rate again', 'safety'],
+  ['change Dana Whitt\'s phone to 555-0199', 'people'],
+]) {
+  const r = g(m);
+  ok(`"${m}": opens ${fam}, with no delete`, r.offer && r.families.includes(fam) && !r.delFamilies.length, { offer: r.offer, families: r.families, delFamilies: r.delFamilies });
+}
+for (const [m, fam] of [
+  ['delete the rebar and mesh rows on the procurement sheet', 'procurement'],
+  ['delete the rebar, mesh and drain pipe rows from the Riverside procurement sheet', 'procurement'],
+  ['remove the rebar and mesh from the materials list', 'procurement'],
+]) {
+  const r = g(m);
+  ok(`"${m}": the delete tool (one card per row)`, r.offer && r.delFamilies.includes(fam), { families: r.families, delFamilies: r.delFamilies });
+}
+for (const m of ['set the SCA status on the rebar and mesh rows to Executed', 'remove the Ladder Safety and Trench Safety talks from the sign rate',
+  'leave the Ladder Safety and Trench Safety talks out of the sign rate',
+  // A list of fields cleared, or documents taken out of the sign rate, deletes nothing.
+  'Remove the SCA status and dates ordered from the procurement sheet', 'remove the vendor and contact from the procurement sheet',
+  'remove the ladder and trench safety documents from the sign rate', 'delete the dates needed and ordered from the procurement sheet',
+  'remove the ladder safety document from the sign rate']) {
+  ok(`"${m}": no delete`, !g(m).delFamilies.length, g(m).delFamilies);
+}
+for (const [m, fam] of [['remove Tuesday and Wednesday fuel entries', 'fuel-admin'], ['delete the Quote Binder and Seam Tape rows from the procurement sheet', 'procurement']]) {
+  ok(`"${m}": the delete tool (one card per record)`, g(m).delFamilies.includes(fam), g(m).delFamilies);
+}
+for (const m of ['which fuel entries are waiting for approval?', 'what deadlines are coming up?', 'which procurement rows are still pending SCA?',
+  'which safety documents are left out of the sign rate?', 'how do I approve several fuel entries at once?']) {
+  ok(`"${m}": a question, no tools`, !g(m).offer);
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

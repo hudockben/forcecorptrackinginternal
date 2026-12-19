@@ -39,6 +39,10 @@
  *     inverse(item)         the kind its Undo runs, or null (no Undo)
  *     noUndoNote(item)      optional: what a done card says when inverse is null
  *     undoCheck / buildUndo  Undo only while the record is as the change left it
+ *     multi, label(item)    optional (G6): several records on one card, at most
+ *                           multi.max, all or nothing (./multi.js); multi.list
+ *                           names the tool's list field, offered only to a
+ *                           console that draws such a card
  *     readerSees(row, authz)  optional: may a reader other than the asker see
  *                           this card in the change log (a private report's,
  *                           an Auto Report of a division the reader cannot use)
@@ -83,4 +87,9 @@ function readerSees(row, authz) {
   try { return Boolean(K.readerSees(row, authz)); } catch { return false; }
 }
 
-module.exports = { KINDS, TOOLS, BUILDERS, FAMILIES, spec, isRowKind, tierFor, readerSees };
+/** Why these items cannot be one card of `kind` for this reader now (null: they can). See ./multi.js. */
+function multiProblem(kind, items, authz, division) {
+  return require('./multi').multiProblem(KINDS, kind, items, authz, division);
+}
+
+module.exports = { KINDS, TOOLS, BUILDERS, FAMILIES, spec, isRowKind, tierFor, readerSees, multiProblem };

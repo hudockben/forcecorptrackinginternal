@@ -3894,7 +3894,8 @@
    * that names who gains access). A console from before m13 claims 'action'
    * alone, so it is never offered a file card it cannot draw. */
   function canAct() { return Boolean(state.embedded && embedHost()); }
-  function rendersNow() { return canAct() ? RENDERS.concat(['action', 'files']) : RENDERS; }
+  // 'multi' (m18): a change card of several records, and its Retry undo.
+  function rendersNow() { return canAct() ? RENDERS.concat(['action', 'files', 'multi']) : RENDERS; }
   function newTurnId() {
     var s = '';
     try {
@@ -3922,9 +3923,10 @@
   function actFetch(method, qs, payload) {
     var opts = { method: method, headers: { Authorization: 'Bearer ' + token() } };
     if (payload) {
-      // This console draws file cards (m13): the server refuses a file card's
-      // confirm, cancel and undo from a tab that does not say so.
-      payload.caps = ['files'];
+      // This console draws file cards (m13) and cards of several records
+      // (m18): the server refuses such a card's confirm, cancel and undo
+      // from a tab that does not say so.
+      payload.caps = ['files', 'multi'];
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(payload);
     }
@@ -4066,6 +4068,9 @@
       }
       var noop = Boolean(c.result && c.result.noop);
       meta.appendChild(node('span', 'mathis-card-badge' + (noop ? ' dim' : ''), noop ? 'Nothing to do' : 'Done'));
+    } else if (st === 'partial' && !isFiling(c)) {
+      // A card of several records some of which are still changed (m18).
+      meta.appendChild(node('span', 'mathis-card-badge warn', 'Part done'));
     } else if (CARD_BADGE[st]) {
       meta.appendChild(node('span', 'mathis-card-badge ' + CARD_BADGE[st][1], CARD_BADGE[st][0]));
     }
@@ -4237,10 +4242,23 @@
         res.appendChild(ig);
       } else if (st === 'partial') {
         // Some files filed, some not (m13): which is which, and the take-backs.
+        // A card of several records (m18): which are still changed, which were
+        // put back, and Retry undo for the rest.
         res = node('div', 'mathis-card-res warn');
-        res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || 'Some of the files were filed and some were not.'));
+        res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || (isFiling(c) ? 'Some of the files were filed and some were not.' : 'Part of this change is still saved.')));
         listOf(r && r.lines).forEach(function (l) { res.appendChild(node('div', 'mathis-card-line', str(l))); });
         if (isFiling(c) && r) paintFileResult(e, res, busy);
+        var ru = !isFiling(c) && r && r.undo && typeof r.undo === 'object' ? r.undo : null;
+        if (ru && ru.retry && ru.offered && !(ru.until && isPast(ru.until))) {
+          var rrow = node('div', 'mathis-card-undo');
+          var rb = cbtn(e.busy === 'retry' ? 'Working\u2026' : 'Retry undo', '', 'retry', function () { retryUndo(e); });
+          rb.disabled = busy;
+          rrow.appendChild(rb);
+          if (ru.note) rrow.appendChild(node('span', 'mathis-card-un', str(ru.note)));
+          res.appendChild(rrow);
+        } else if (ru && ru.note) {
+          res.appendChild(node('div', 'mathis-card-un', ru.retry && ru.until && isPast(ru.until) ? 'Retry undo was offered for 24 hours, and that time is up.' : str(ru.note)));
+        }
       } else if (st === 'stale') {
         res = node('div', 'mathis-card-res warn');
         res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || 'The record changed since this card was made. Nothing was changed.'));
@@ -4248,14 +4266,17 @@
       } else if (st === 'refused') {
         res = node('div', 'mathis-card-res bad');
         res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || 'This change was refused. Nothing was changed.'));
-        // A file filed and then moved to the trash (all or nothing) is said (m13).
-        if (isFiling(c) && r) listOf(r.lines).forEach(function (l) { res.appendChild(node('div', 'mathis-card-line', str(l))); });
+        // A file filed and then moved to the trash (all or nothing) is said
+        // (m13); so is a record of several changed and then put back (m18).
+        if (r) listOf(r.lines).forEach(function (l) { res.appendChild(node('div', 'mathis-card-line', str(l))); });
       } else if (st === 'expired') {
         res = node('div', 'mathis-card-res neutral');
         res.appendChild(node('div', 'mathis-card-msg', 'This card expired. Ask again to get a fresh one.'));
       } else if (st === 'cancelled') {
         res = node('div', 'mathis-card-res neutral');
         res.appendChild(node('div', 'mathis-card-msg', str(r && r.message) || 'Cancelled.'));
+        // What a cancel put back, record by record (m18).
+        if (r && !isFiling(c)) listOf(r.lines).forEach(function (l) { res.appendChild(node('div', 'mathis-card-line', str(l))); });
       } else if (st === 'superseded') {
         res = node('div', 'mathis-card-res neutral');
         res.appendChild(node('div', 'mathis-card-msg', 'Replaced by a newer card.'));
@@ -4712,6 +4733,14 @@
         }
         recordsChannel.postMessage(m);
       });
+      // The other records the change touched, each its own message (m18): a
+      // file detached from a Procurement row is the sheet's change too.
+      listOf(t.also).forEach(function (a) {
+        if (!a || typeof a.kind !== 'string' || !a.kind) return;
+        listOf(a.divisions).forEach(function (d) {
+          recordsChannel.postMessage({ kind: a.kind, division: String(d), ids: listOf(a.ids).map(String) });
+        });
+      });
     } catch (err) {}
   }
 
@@ -4738,7 +4767,9 @@
         e.announced = true;
         announce({ result: { touched: { kind: 'doc', divisions: card.division ? [card.division] : [] } } });
       }
-    } else if (st === 'done' && landed && !e.announced) {
+    } else if ((st === 'done' || (['partial', 'refused', 'cancelled'].indexOf(st) >= 0 && card.result && card.result.touched)) && landed && !e.announced) {
+      // A card of several records left part done, or whose records were
+      // changed and put back (m18), wrote records too: the pages read again.
       e.announced = true;
       announce(card);
     }
@@ -4876,6 +4907,29 @@
       e.err = str(b.error) || 'Undo did not go through. Try again.';
       if (r.status === 403 || r.status === 409) e.noUndo = true;
       paintCard(e);
+    }, function () {
+      e.busy = false;
+      e.err = 'Could not reach Mathis. Check your connection and try again.';
+      paintCard(e);
+    });
+  }
+
+  /* Retry undo (m18): a card of several records that could not put every
+   * one back after one failed tries the rest again. The answer is the same
+   * card, part done still or put back. */
+  function retryUndo(e) {
+    var c = e.card;
+    if (e.busy || !c) return;
+    e.busy = 'retry';
+    e.err = '';
+    paintCard(e);
+    actFetch('POST', '', { op: 'undo', id: c.id, thread: c.thread, today: localDay() }).then(function (r) {
+      e.busy = false;
+      var b = r.body;
+      var card = cardOk(b.card) && b.card.id === e.id ? b.card : null;
+      var said = card && card.result && card.result.message;
+      if (r.status !== 200) e.err = str(b.error) && str(b.error) !== said ? str(b.error) : (card ? '' : 'Retry undo did not go through. Try again.');
+      if (card) { e.announced = false; applyCard(e, card, true); } else paintCard(e);
     }, function () {
       e.busy = false;
       e.err = 'Could not reach Mathis. Check your connection and try again.';

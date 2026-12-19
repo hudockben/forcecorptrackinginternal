@@ -997,9 +997,13 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // when a file is previewed); m15 is still cached under its old URL and
   // claims no 'preview', so the server offers it no previews. m17: the
   // scope hint follows the site plan's layout (tap a work area / to pick a
-  // division).
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader and the scope row in it, by its own URL (v=m17)',
-    /<script src="mathis\.js\?v=m17" defer><\/script>/.test(pageHtml)
+  // division). m18: a change card of several records and its Retry undo
+  // (renders 'multi'); m16 and m17 are still cached under their old URLs
+  // and claim no 'multi', so they are offered one record per card.
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records and the scope row in it, by its own URL (v=m18)',
+    /<script src="mathis\.js\?v=m18" defer><\/script>/.test(pageHtml)
+      && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget) && /payload\.caps = \['files', 'multi'\]/.test(widget)
+      && /\['partial', 'refused', 'cancelled'\]\.indexOf\(st\) >= 0 && card\.result && card\.result\.touched/.test(widget)
       && !/mathis\.js\?v=m[0-9]"/.test(pageHtml)
       && /renders: rendersNow\(\)/.test(widget) && /function confirmCard/.test(widget)
       && /library: \{/.test(widget) && /setFocus: function/.test(widget)

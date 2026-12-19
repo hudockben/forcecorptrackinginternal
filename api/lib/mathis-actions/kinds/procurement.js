@@ -97,17 +97,20 @@ const TOOLS = [
     danger: false,
     ledger: 'only:owner',
     home: DIVISION,
-    description: 'Prepare a change to one row of a Turf job\'s Procurement sheet (its material, quantity, unit, SCA status, dates, lead time, vendor, quote, contact, codes) for the user to confirm. Not the PO link: that is "Create PO from selected" or the PO # picker.',
+    description: 'Prepare a change to a row of a Turf job\'s Procurement sheet (its material, quantity, unit, SCA status, dates, lead time, vendor, quote, contact, codes) for the user to confirm. The same change to several rows of the one job is one card: name them in rows (up to 25), not row. Not the PO link: that is "Create PO from selected" or the PO # picker.',
+    // G6: an older console (no 'multi') is offered the one-row form, and these words with it.
+    oneDescription: 'Prepare a change to one row of a Turf job\'s Procurement sheet (its material, quantity, unit, SCA status, dates, lead time, vendor, quote, contact, codes) for the user to confirm. One row per card. Not the PO link: that is "Create PO from selected" or the PO # picker.',
     schema: () => ({
       type: 'object', additionalProperties: false,
       properties: {
         division: DIVISION_PROP,
         job: S(120, 'The job, by its name or number as the user said it.'),
         row: ROW_REF,
+        rows: { type: 'array', maxItems: 25, items: ROW_REF, description: 'Several rows of the job given the same change, each by its Material as the user named it. Instead of row.' },
         set: SET_SCHEMA,
         clear: { type: 'array', maxItems: CLEARABLE.length, items: { type: 'string', enum: CLEARABLE }, description: 'Fields the user asked to clear (leave blank).' },
       },
-      required: ['job', 'row'],
+      required: ['job'],
     }),
   },
   {
@@ -306,8 +309,13 @@ async function attachedFiles(sql, co, rowId, projectId) {
 }
 
 /** What a cost code change does to the row's files (api/procurement.js refileAfter), for the card's "also". */
+// What happens to a card whose row changed before the confirm; a card of
+// several rows says it once, in the plural (multi.plural, ./multi.js merge).
+const STALE_NOTE = 'If someone changes this row before you confirm, nothing is saved and a new card shows the row as it is then.';
+const STALE_NOTE_MANY = 'If someone changes one of these rows before you confirm, nothing is saved and a new card shows the rows as they are then.';
 // What Undo does after an edit: the same cells set back, on a change card.
 const EDIT_UNDO = 'Undo (level 2 and up, for 24 hours while no one changes the row) opens a change card that puts these cells back as they were';
+const EDIT_UNDO_MANY = 'Undo (level 2 and up, for 24 hours while no one changes these rows) opens one change card that puts these cells back as they were';
 
 function refileText(n, from, to) {
   const files = n == null ? 'Files attached to this row, if any,' : n === 1 ? 'The file attached to this row' : `The ${n} files attached to this row`;
@@ -494,6 +502,31 @@ async function buildRowCreate(b, input) {
   };
 }
 
+/**
+ * propose_procurement_row_change: one row, or the same change to several rows
+ * of the job (G6, rows): one card, every row its own PATCH with its own
+ * expect, all or nothing (./multi.js, execute.js).
+ */
+async function buildRowChange(b, input) {
+  const rows = Array.isArray(input && input.rows) ? input.rows : null;
+  if (!rows || !rows.length) {
+    if (rows && input.row === undefined) return { error: 'Name the row, or the rows.' };
+    return buildRowEdit(b, input);
+  }
+  if (input.row !== undefined && input.row !== null && input.row !== '') return { error: 'Name the rows in rows only, not row as well.' };
+  const one = rows.length === 1;
+  return M().buildMany(b, rows, ref => buildRowEdit(b, Object.assign({}, input, { row: ref, rows: undefined })), {
+    noun: 'rows', one: 'row', which: ref => txt(ref).slice(0, 80),
+    title: (n, outs) => `Edit ${n} Procurement rows \u00b7 ${outs[0].items[0].request.jobLabel}`,
+  }).then(out => (one || !out || !out.card ? out : withJob(out)));
+}
+const M = () => require('./multi');
+/** A multi card says its job once, above the rows. */
+function withJob(out) {
+  out.card.summary = `${out.items[0].request.jobLabel} \u00b7 ${out.card.summary || ''}`.replace(/ \u00b7 $/, '');
+  return out;
+}
+
 async function buildRowEdit(b, input, preset) {
   const kind = 'procurement.row.edit';
   const P = C.preview();
@@ -544,7 +577,8 @@ async function buildRowEdit(b, input, preset) {
   const codeMoves = 'cost_code' in fields && ck(fields.cost_code) !== ck(cur.cost_code);
   const files = codeMoves ? await attachedFiles(b.sql, b.co, cur.id, cur.project_id) : 0;
   if (codeMoves && files !== 0) P.section(card, 'also', 'Also', [refileText(files, txt(cur.cost_code), txt(fields.cost_code))]);
-  card.notes.push(`${codeMoves && files !== 0 ? '' : 'Only these cells change. '}If someone changes this row before you confirm, nothing is saved and a new card shows the row as it is then.`);
+  if (!(codeMoves && files !== 0)) card.notes.push('Only these cells change.');
+  card.notes.push(STALE_NOTE);
   P.section(card, 'afterwards', 'Afterwards', [EDIT_UNDO]);
   const expect = {};
   for (const k of Object.keys(fields)) expect[k] = cur[k] == null ? null : cur[k];
@@ -1271,12 +1305,16 @@ function spec(key, o) {
     confirmText: o.danger ? (rec => rowName(rec)) : null,
     touched: rowKinds[key].doneTouched || ((row, item) => ({ kind: 'procurement', divisions: [DIVISION], ids: [String(item.record_id)] })),
     undoCheck, buildUndo,
+    // G6: several rows on one card (an edit only), and how its lines name one.
+    ...(o.multi ? { multi: o.multi } : {}),
+    label: item => rowName(item.before || item.after || {}),
   }, rowKinds[key]);
 }
 
 const KINDS = {
   'procurement.row.create': spec('procurement.row.create', { verb: 'create', tool: 'propose_procurement_row' }),
-  'procurement.row.edit': spec('procurement.row.edit', { verb: 'edit', tool: 'propose_procurement_row_change' }),
+  'procurement.row.edit': spec('procurement.row.edit', { verb: 'edit', tool: 'propose_procurement_row_change',
+    multi: { max: 25, noun: 'rows', one: 'row', list: 'rows', single: 'row', plural: t => (t === STALE_NOTE ? STALE_NOTE_MANY : t === EDIT_UNDO ? EDIT_UNDO_MANY : t) } }),
   'procurement.delete': spec('procurement.delete', { verb: 'delete', danger: true, tool: 'propose_procurement_row_delete' }),
   'procurement.restore': spec('procurement.restore', { verb: 'restore' }),
   'po.create.from-procurement': spec('po.create.from-procurement', { verb: 'create', family: 'po-from-procurement', records: 'po',
@@ -1288,7 +1326,7 @@ KINDS['po.from-procurement.undo'].confirmText = rec => txt(rec && rec.po_number)
 
 const BUILDERS = {
   propose_procurement_row: buildRowCreate,
-  propose_procurement_row_change: buildRowEdit,
+  propose_procurement_row_change: buildRowChange,
   propose_procurement_row_delete: buildDelete,
   propose_purchase_order_from_procurement: buildFromProcurement,
 };

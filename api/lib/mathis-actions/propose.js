@@ -13,13 +13,37 @@
 const registry = require('./registry');
 const preview = require('./preview');
 const store = require('./store');
+const rowKinds = require('./kinds');
 
-const MAX_CHAIN = 5;
+// A question chain's typed words: the request that began it, always (it holds
+// the values asked for, "QX-55", and the job), and its answers after it. A
+// list of up to 25 records can ask about each in turn (kinds/multi.js
+// buildMany), so every answer of such a chain is kept, newest first within
+// CHAIN_CHARS (a long typed answer drops the oldest answers, never the request).
+const MAX_CHAIN = 26;
+const CHAIN_CHARS = 12000;
+
+/** The typed words an open question carries into its answer's turn. */
+function chainOf(open) {
+  const all = [].concat(Array.isArray(open.card._chain) ? open.card._chain : [], [String(open.source_text || '')]).filter(Boolean).map(String);
+  if (!all.length) return [];
+  const first = all[0];
+  const kept = [];
+  let n = first.length;
+  for (const t of all.slice(1).slice(-(MAX_CHAIN - 1)).reverse()) {
+    if (n + t.length > CHAIN_CHARS) break;
+    kept.unshift(t);
+    n += t.length;
+  }
+  return [first].concat(kept);
+}
 
 /**
- * ctx: { sql, authz, authorization, threadId, turnId, message, today, attachments, openNeeds, seenLibraryIds }
+ * ctx: { sql, authz, authorization, threadId, turnId, message, today, attachments, openNeeds, seenLibraryIds, multi }
  *   seenLibraryIds  library document ids a library tool showed on this turn
  *                   (a filing card may name only those, PR 1F)
+ *   multi           the console draws a card of several records (G6: it
+ *                   claims 'multi'); an older one gets one record per card
  */
 async function propose(ctx, toolName, input) {
   const tool = registry.BY_NAME.get(toolName);
@@ -45,9 +69,7 @@ async function propose(ctx, toolName, input) {
   const actionId = store.newActionId();
   // The answers of an open question count as typed words of this request.
   const open = ctx.openNeeds && ctx.openNeeds.card ? ctx.openNeeds : null;
-  const chain = open
-    ? [].concat(Array.isArray(open.card._chain) ? open.card._chain : [], [String(open.source_text || '')]).filter(Boolean).slice(-MAX_CHAIN)
-    : [];
+  const chain = open ? chainOf(open) : [];
   const b = new preview.Build({
     sql, authz, authorization: ctx.authorization, threadId: ctx.threadId, turnId: ctx.turnId, actionId,
     message: ctx.message, chain, today: ctx.today, attachments: ctx.attachments || [],
@@ -56,6 +78,8 @@ async function propose(ctx, toolName, input) {
     seenLibraryIds: Array.isArray(ctx.seenLibraryIds) ? ctx.seenLibraryIds : [],
     carriedAttached: open && Array.isArray(open.card._attached) ? open.card._attached : [],
     carriedSeen: open && Array.isArray(open.card._seen) ? open.card._seen : [],
+    // G6: the console draws a card of several records (it claims 'multi').
+    multi: Boolean(ctx.multi),
   });
   let out;
   try {
@@ -98,8 +122,24 @@ async function propose(ctx, toolName, input) {
   }
 
   if ((out.items || []).length > store.LIMITS.recordsPerCard) return { error: 'A card can change at most 25 records.' };
+  // Several records on one card (G6, PLAN 1.12 rule 2): an edit with an Undo
+  // only, never a delete, and only where this level could put every one of
+  // them back (Undo rights up front); else one card per record. A console
+  // that cannot draw such a card (an older tab) is told to reload.
+  if ((out.items || []).length > 1 && registry.ROW_KINDS.includes(kind)) {
+    const why = rowKinds.multiProblem(kind, out.items, authz, out.division)
+      || (ctx.multi ? null : `This Mathis tab cannot show a card of several records. Ask the user to reload the page, or: ${require('./kinds/multi').NEXT_BY_NAME}`);
+    if (why) {
+      await store.log(sql, { companyCode: co, actionId, event: 'propose_refused', userId: authz.userId, username: authz.username,
+        division: out.division || null, detail: { kind, reason: why, tool: toolName, records: out.items.length } });
+      return { error: `${why} Nothing was prepared.` };
+    }
+  }
   // Kept with the item so a stale confirm can build the card again.
-  out.items.forEach(it => { it.request.input = inp; it.request.tool = toolName; it.request.chain = chain; it.request.today = ctx.today; });
+  out.items.forEach(it => {
+    it.request.input = inp; it.request.tool = toolName; it.request.chain = chain; it.request.today = ctx.today;
+    if (ctx.multi) it.request.multiOk = true;
+  });
   const saved = await store.saveForTurn(sql, {
     id: actionId, companyCode: co, userId: authz.userId, username: authz.username, threadId: ctx.threadId,
     turnId: ctx.turnId, sourceText, kind: out.kind, verb: out.verb, division: out.division, status: 'proposed', card: out.card,
@@ -122,7 +162,7 @@ async function afterNewCard(sql, authz, row, out) {
   const isCreate = ['po.create', 'po.create.from_daily'].includes(out.kind) || (registry.ROW_KINDS.includes(out.kind) && registry.VERB[out.kind] === 'create');
   const gone = await store.supersede(sql, {
     companyCode: co, userId: authz.userId, threadId: row.thread_id, kind: out.kind,
-    recordId: out.items[0] && out.items[0].recordId, isCreate, exceptId: row.id,
+    recordId: out.items[0] && out.items[0].recordId, recordIds: (out.items || []).map(i => i.recordId), isCreate, exceptId: row.id,
   });
   for (const g of gone) {
     await store.log(sql, { companyCode: co, actionId: g.id, event: 'superseded', userId: authz.userId, username: authz.username,
@@ -134,4 +174,4 @@ async function afterNewCard(sql, authz, row, out) {
       source_text: row.source_text, undo_of: row.undo_of || null } });
 }
 
-module.exports = { propose, afterNewCard };
+module.exports = { propose, afterNewCard, chainOf, MAX_CHAIN };

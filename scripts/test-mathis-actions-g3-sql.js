@@ -654,12 +654,13 @@ async function vacation() {
   const nothing = await propose('alex.r', 'propose_vacation_clear', { login: 'sam.t', year: '2026' }, { message: 'clear sam.t\'s vacation hours for 2026' });
   ok('nothing to clear: no card', !nothing.card && /no vacation hours set/.test(nothing.error || ''), nothing.error || nothing.card);
 
-  section('Vacation: a year copied into the next (no Undo from chat)');
+  section('Vacation: a year copied into the next (its Undo is G6\'s, from the console that draws it)');
   await fresh();
   const cp = await propose('alex.r', 'propose_vacation_copy_year', { from: '2026', to: '2027' }, { message: 'copy the 2026 vacation hours into 2027' });
   ok('the card lists who gets a figure: jordan.m only (lee.k already has 2027)', cp.card && cp.card.kind === 'vacation.copy-year' && blockRow(cp.card, 'count').after === '1'
     && /jordan\.m: 104 hours/.test(sectionText(cp.card, 'logins')) && !/lee\.k/.test(sectionText(cp.card, 'logins'))
-    && /No Undo from chat/.test(sectionText(cp.card, 'afterwards')), cp.error || cp.card);
+    && /Undo \(company admins, for 24 hours while no one changes the copied figures\) clears the 2027 figures this copy made/.test(sectionText(cp.card, 'afterwards')),
+  cp.error || cp.card);
   await vac('PUT', `/api/vacation?user_id=${IDS['alex.r']}&year=2026`, { hours: 16 });
   const cps = cp.card ? await confirm('alex.r', cp.card) : null;
   ok('  a figure set on the tab meanwhile: stale, nothing copied', cps && cps.statusCode === 409 && cps.body.card.status === 'stale'
@@ -670,9 +671,11 @@ async function vacation() {
   const t = await vacTab(2027);
   const hrs = u => ((t.find(x => x.username === u) || {}).hours);
   ok('  confirmed: copied to the two, lee.k\'s 2027 kept', cpc && hrs('jordan.m') === 104 && hrs('alex.r') === 16 && hrs('lee.k') === 24, t.map(x => [x.username, x.hours]));
-  ok('  no Undo offered', cpc && cpc.body.card.result.undo && cpc.body.card.result.undo.offered === false, cpc && cpc.body.card.result);
+  ok('  Undo offered', cpc && cpc.body.card.result.undo && cpc.body.card.result.undo.offered === true, cpc && cpc.body.card.result);
   const nu = cpn ? await undo('alex.r', cpn) : null;
-  ok('  and none given when asked', nu && nu.statusCode === 409, nu && nu.body);
+  ok('  asked from a tab that cannot draw a card of several figures: refused, reload', nu && nu.statusCode === 409 && /out of date: reload the page/.test(nu.body.error || ''),
+    nu && nu.body);
+  ok('  and nothing cleared', (await vacOf('jordan.m', 2027)).hours === 104 && (await vacOf('alex.r', 2027)).hours === 16);
   await logged(cpn || {}, 'vacation', 'POST', 'alex.r', 'company');
   const same = await propose('alex.r', 'propose_vacation_copy_year', { from: '2026', to: '2027' }, { message: 'copy the 2026 vacation hours into 2027' });
   ok('nothing left to copy: no card', !same.card && /nothing to copy/.test(same.error || ''), same.error || same.card);

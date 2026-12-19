@@ -29,10 +29,12 @@ const DOC = S(200, 'The safety document, by its title as the user said it (a wee
 const TOOLS = [
   {
     name: 'propose_safety_document_rate', kind: 'safety.document.exclude-rate', family: 'safety', verb: 'edit', danger: false, ledger: 'only:owner', home: DIVISION,
-    description: 'Prepare leaving a Safety Center document out of the Employee Sign Rate, or counting it again, for the user to confirm. Safety supervisors only.',
+    description: 'Prepare leaving a Safety Center document out of the Employee Sign Rate, or counting it again, for the user to confirm. Several documents given the same change are one card: name them in documents (up to 25). Safety supervisors only.',
+    oneDescription: 'Prepare leaving a Safety Center document out of the Employee Sign Rate, or counting it again, for the user to confirm. One document per card. Safety supervisors only.',
     schema: () => ({ type: 'object', additionalProperties: false, properties: {
       document: DOC, exclude: { type: 'boolean', description: 'true: leave it out of the sign rate; false: count it again.' },
-    }, required: ['document', 'exclude'] }),
+      documents: { type: 'array', maxItems: 25, items: DOC, description: 'Several documents given the same change, each by its title as the user said it. Instead of document.' },
+    }, required: ['exclude'] }),
   },
   {
     name: 'propose_safety_document_archive', kind: 'safety.document.archive', family: 'safety', verb: 'archive', danger: true, ledger: 'only:owner', home: DIVISION,
@@ -167,6 +169,23 @@ async function buildRate(b, input, preset) {
     items: [{ kind, division: DIVISION, recordId: d.id, basePrint: docPrint(d), before: { title: d.title, excluded: d.excluded }, after: { excluded: exclude },
       request: { call: { handler: 'safety-documents', method: 'PUT', query: { id: d.id }, body: { excludeFromRate: exclude } } } }],
   };
+}
+
+/**
+ * documents (G6): the same change to several documents, one card
+ * (./multi.js), all or nothing at the confirm (execute.js).
+ */
+async function buildRateMany(b, input) {
+  const list = Array.isArray(input && input.documents) ? input.documents : null;
+  if (!list || !list.length) {
+    if (!txt(input && input.document).trim()) return { error: 'Name the document, or the documents.' };
+    return buildRate(b, input);
+  }
+  if (txt(input.document).trim()) return { error: 'Name the documents in documents only, not document as well.' };
+  return require('./multi').buildMany(b, list, ref => buildRate(b, { document: ref, exclude: input.exclude }), {
+    noun: 'documents', one: 'document', which: ref => txt(ref).slice(0, 80),
+    title: n => (input.exclude ? `Leave ${n} documents out of the sign rate` : `Count ${n} documents in the sign rate again`),
+  });
 }
 
 async function buildArchive(b, input, preset) {
@@ -305,8 +324,22 @@ const KINDS = {
   'safety.document.restore': spec('safety.document.restore', { verb: 'restore', tool: 'propose_safety_document_restore' }),
 };
 
+// G6: leaving documents out of the sign rate (or counting them) may be several on one card.
+// Each document named by its title and week, with what changes; the lines
+// every document's card carries said once, of them all.
+const RATE_PLURAL = [
+  ['The Employee Sign Rate stops counting it; the form and its signatures stay as they are', 'The Employee Sign Rate stops counting them; the forms and their signatures stay as they are'],
+  ['The Employee Sign Rate counts it again', 'The Employee Sign Rate counts them again'],
+  ['It is no longer marked to be left out; archived before anyone signed, the sign rate still leaves it out',
+    'They are no longer marked to be left out; archived before anyone signed, the sign rate still leaves them out'],
+  ['Undo (safety supervisors, for 24 hours while no one changes it) switches it back', 'Undo (safety supervisors, for 24 hours while no one changes them) switches them back'],
+];
+Object.assign(KINDS['safety.document.exclude-rate'], { multi: { max: 25, noun: 'documents', one: 'document', list: 'documents', single: 'document',
+  identity: ['title', 'week'], plural: t => (RATE_PLURAL.find(([one]) => one === t) || [null, t])[1] },
+  label: item => `"${txt(item && item.before && item.before.title) || 'the document'}"` });
+
 const BUILDERS = {
-  propose_safety_document_rate: buildRate,
+  propose_safety_document_rate: buildRateMany,
   propose_safety_document_archive: buildArchive,
   propose_safety_document_restore: buildRestore,
 };

@@ -264,10 +264,113 @@ async function buildPerson(b, input, preset) {
     'Undo (company admins, for 24 hours while no one changes the card) puts the card back as it was',
   ]);
   card.notes.push(`A Team Directory row for ${person.name} already open for editing on another screen still holds the old card: close it there before saving.`);
+  // G6: to a console that draws a card of several records, the person and
+  // each login is its own record (its own PATCH, its own fingerprint and
+  // before), all or nothing: a login that cannot be saved puts back what was.
+  // An older console keeps the one record whose logins follow it (G3).
+  if (b.ctx.multi && person.logins.length) {
+    const rows = await readRows(b.ctx);
+    if (rows.error) return { error: rows.error };
+    const own = rowOf(rows.list, person.name);
+    const items = [partItem('person', person.name, personPrint(person), own, after, person.name)];
+    for (const login of person.logins) {
+      const cur = rowOf(rows.list, login);
+      if (cur && sameCard(cardOf(cur), after)) continue;
+      items.push(partItem('login', login, rowPrint(cur ? cardOf(cur) : null), cur, after, person.name));
+    }
+    if (items.length > LIST_MAX) return { error: `${person.name} has more logins than one card can save. Nothing was prepared.` };
+    if (items.length > 1) {
+      card.sections.find(x => x.key === 'afterwards').items.unshift(`All or nothing: ${person.name}'s card is saved first, then each login. If one cannot be saved, those already saved are put back, and the card says which`);
+      // Under the directory's folded card, each row the card saves, with
+      // what that row holds now: a login's own row can differ from the
+      // folded card (its own phone, no email), and its Undo puts back that.
+      card.blocks[0].heading = 'Team Directory (as the directory shows it)';
+      for (const it of items) card.blocks.push(partBlock(P, it));
+    }
+    return { kind, verb: 'edit', division: DIVISION, record: person.name, card, items };
+  }
   return {
     kind, verb: 'edit', division: DIVISION, record: person.name, card,
     items: [{ kind, division: DIVISION, recordId: person.name, basePrint: personPrint(person), before: before, after,
       request: { call: { handler: 'employees', method: 'PATCH', query: { name: person.name }, body: after }, logins: person.logins.slice() } }],
+  };
+}
+
+// ── G6: the person and each of their logins, one record each ───────────────
+
+const EMPTY_CARD = { phone: '', email: '', supervisor_name: '' };
+
+/** The roster's rows as stored, a login's own row included (GET without ?view, as Manage Users \u2192 Roles reads it). */
+async function readRows(ctx) {
+  const r = await invoke('employees', { method: 'GET', query: {}, authorization: ctx.authorization });
+  if (r.status !== 200 || !r.body || !Array.isArray(r.body.employees)) {
+    return { error: C.answerWords(r.body, 'The roster could not be read.'), status: r.status };
+  }
+  return { list: r.body.employees.filter(e => e && clean(e.name)).map(e => ({ name: clean(e.name), phone: clean(e.phone), email: clean(e.email),
+    supervisor_name: clean(e.supervisor_name) })) };
+}
+const rowOf = (list, name) => list.find(x => lower(x.name) === lower(name)) || null;
+/** One row's card, as its fingerprint (null: no row of that name). */
+const rowPrint = c => C.printOf(c ? { phone: clean(c.phone), email: lower(c.email), supervisor_name: lower(c.supervisor_name) } : null);
+const partLabel = item => (item && item.request && item.request.part === 'login' ? `the login ${item.record_id}` : `${item && item.record_id}'s card`);
+
+/** One record of a person's card: the person's own row, or one login's. */
+function partItem(part, name, basePrint, cur, after, person) {
+  const kind = 'employees.patch.person';
+  return { kind, division: DIVISION, recordId: name, basePrint, before: Object.assign({}, EMPTY_CARD, cur ? cardOf(cur) : {}), after: Object.assign({}, after),
+    request: { call: { handler: 'employees', method: 'PATCH', query: { name }, body: Object.assign({}, after) }, part, person } };
+}
+
+/** One record's block on a person's card of several (G6): its row, each field as the row holds it now and as it is saved. */
+function partBlock(P, item) {
+  const login = item.request.part === 'login';
+  const name = String(item.recordId);
+  const now = Object.assign({}, EMPTY_CARD, item.before || {});
+  const want = Object.assign({}, EMPTY_CARD, item.after || {});
+  const changed = Object.keys(LABELS).filter(k => (k === 'supervisor_name' ? lower(want[k]) !== lower(now[k]) : want[k] !== now[k]));
+  return { heading: login ? `Login ${name}` : `${name}'s own row`, rows: [
+    P.row('person', login ? 'Login' : 'Person', name),
+    ...(changed.length ? changed.map(k => P.row(ROW_KEY[k], LABELS[k], shown(want[k]), { before: shown(now[k]) }))
+      : [P.row('unchanged', 'Card', 'Already reads this way: saved again as it is')]),
+  ] };
+}
+
+/** The Undo of one record of a person's card (G6): that row put back as it was, on a card of its own. */
+async function buildPersonRow(b, item, current) {
+  const kind = 'employees.patch.person';
+  const P = C.preview();
+  const pol = directoryPolicy(b.authz, DIVISION);
+  if (!pol.ok) return { refused: pol.reason, kind, division: DIVISION };
+  const part = item.request.part === 'login' ? 'login' : 'person';
+  const name = String(item.record_id);
+  let basePrint;
+  if (part === 'person') {
+    const all = await readPeople(b.ctx);
+    if (all.error) return { error: all.error };
+    const p = findPerson(all.list, name);
+    if (!p) return { error: `${name} is no longer on the roster.` };
+    basePrint = personPrint(p);
+  } else basePrint = rowPrint(current);
+  const norm = require('../../../employees')._test.normalizeContact(Object.assign({}, EMPTY_CARD, item.before || {}), name);
+  if (norm.error) return { error: `${norm.error[0].toUpperCase()}${norm.error.slice(1)}. Nothing was prepared.` };
+  const want = { phone: txt(norm.fields.phone), email: txt(norm.fields.email), supervisor_name: txt(norm.fields.supervisor_name) };
+  const now = Object.assign({}, EMPTY_CARD, current || {});
+  const changed = Object.keys(want).filter(k => (k === 'supervisor_name' ? lower(want[k]) !== lower(now[k]) : want[k] !== now[k]));
+  const what = part === 'login' ? `the login ${name}` : name;
+  const card = P.baseCard(b, { kind, division: DIVISION, title: `Put back ${what}'s contact card`, record: name,
+    summary: changed.map(k => LABELS[k]).join(', ') || null });
+  card.blocks.push({ heading: part === 'login' ? `Login ${name}` : name, rows: [
+    P.row('person', part === 'login' ? 'Login' : 'Person', name),
+    ...Object.keys(want).map(k => P.row(ROW_KEY[k], LABELS[k], shown(want[k]), changed.includes(k) ? { before: shown(now[k]) } : {})),
+  ] });
+  P.section(card, 'afterwards', 'Afterwards', [
+    'The Team Directory shows it, and Custom Reporting\'s people with it',
+    'Undo (company admins, for 24 hours while no one changes the card) saves it again as it is now',
+  ]);
+  return {
+    kind, verb: 'edit', division: DIVISION, record: name, card,
+    items: [{ kind, division: DIVISION, recordId: name, basePrint, before: now, after: want,
+      request: { call: { handler: 'employees', method: 'PATCH', query: { name }, body: want }, part, person: item.request.person || null } }],
   };
 }
 
@@ -278,8 +381,19 @@ async function cardsStored(sql, co, names) {
   return new Map(rowsOf(r).map(x => [x.name, { phone: clean(x.phone), email: lower(x.email), supervisor_name: clean(x.supervisor_name) }]));
 }
 
+const partDone = (row, item) => (item.request.part === 'login' ? `Saved the same card onto the login ${item.record_id}.` : savedCard(row, item));
+
 const personRun = {
   async preflight(ctx, row, item) {
+    if (item.request && item.request.part === 'login') {
+      const r = await readRows(ctx);
+      if (r.error) return r;
+      const cur = rowOf(r.list, item.record_id);
+      const card = cur ? cardOf(cur) : null;
+      if (rowPrint(card) === item.base_print) return { ok: true, current: card };
+      if (Number(row.attempts) > 1 && card && sameCard(card, item.after || {})) return { ok: true, current: card };
+      return { stale: true, why: `The login ${item.record_id}'s card changed since this card was made. Nothing was changed.` };
+    }
     const all = await readPeople(ctx);
     if (all.error) return all;
     const p = findPerson(all.list, item.record_id);
@@ -294,6 +408,11 @@ const personRun = {
     const call = item.request.call;
     const a = await C.runCall(ctx, call);
     if (!(a.status === 200 && a.body && a.body.ok)) return C.failure(a);
+    // G6: one row, its after-print from the row the handler saved.
+    if (item.request.part) {
+      const e = a.body.employee || item.after || {};
+      return { outcome: 'landed', answer: a, after: Object.assign({}, item.after), afterPrint: rowPrint(cardOf(e)), message: partDone(row, item) };
+    }
     for (const login of (item.request.logins || [])) {
       const l = await C.runCall(ctx, call, { query: { name: login } });
       if (!(l.status === 200 && l.body && l.body.ok)) {
@@ -305,6 +424,11 @@ const personRun = {
     return { outcome: 'landed', answer: a, after: Object.assign({}, item.after), afterPrint: p ? personPrint(p) : null, message: savedCard(row, item) };
   },
   async landed(sql, row, item) {
+    if (item.request.part) {
+      const one = (await cardsStored(sql, row.company_code, [String(item.record_id)])).get(String(item.record_id));
+      if (!one || !sameCard(one, item.after || {}) || rowPrint(one) === item.base_print) return { landed: false };
+      return { landed: true, after: Object.assign({}, item.after), afterPrint: rowPrint(one), message: partDone(row, item) };
+    }
     const names = [item.record_id].concat(item.request.logins || []);
     const got = await cardsStored(sql, row.company_code, names);
     if (!names.every(n => got.has(n) && sameCard(got.get(n), item.after || {}))) return { landed: false };
@@ -332,6 +456,14 @@ const personRun = {
 };
 
 async function personUndoCheck(ctx, row, item) {
+  // G6: one row, as the change left it.
+  if (item.request && item.request.part) {
+    const r = await readRows(ctx);
+    if (r.error) return { reason: r.error, status: 503 };
+    const cur = rowOf(r.list, item.record_id);
+    if (!cur || rowPrint(cardOf(cur)) !== item.after_print) return { reason: `${partLabel(item)} changed since, so Undo is no longer offered.` };
+    return { ok: true, current: cardOf(cur) };
+  }
   const all = await readPeople(ctx);
   if (all.error) return { reason: all.error, status: 503 };
   const p = findPerson(all.list, item.record_id);
@@ -342,6 +474,7 @@ async function personUndoCheck(ctx, row, item) {
 }
 
 function personUndo(b, row, item, check) {
+  if (item.request && item.request.part) return buildPersonRow(b, item, check.current);
   return buildPerson(b, null, { name: check.current.name, want: Object.assign({}, item.before) });
 }
 
@@ -605,6 +738,27 @@ const vacRun = {
       afterPrint: C.printOf({ user_id: Number(item.after.user_id), year: item.after.year, hours: want, updated_at: s ? s.updated_at : null }), message: vacDone(item, want) };
   },
   goneMessage() { return 'That login is gone. Nothing was changed.'; },
+  /**
+   * G6: every figure of a card of several read at once (the Vacation tab once
+   * per year), each compared as preflight compares it: a card of 25 figures
+   * reads the tab once, not 25 times. A Map seq -> preflight's answer.
+   */
+  async preflightMany(ctx, row, items) {
+    const out = new Map();
+    const years = [...new Set(items.map(i => i.before && i.before.year))];
+    for (const year of years) {
+      const tab = await readTab(ctx, year);
+      for (const item of items.filter(i => i.before && i.before.year === year)) {
+        if (tab.error) { out.set(item.seq, tab); continue; }
+        const l = tab.list.find(x => x.user_id === Number(item.before.user_id));
+        const now = l ? vacPrint(l, year) : C.printOf({ user_id: Number(item.before.user_id), year, hours: null, updated_at: null });
+        out.set(item.seq, now !== item.base_print
+          ? { stale: true, why: `${item.before.username}'s vacation hours for ${year} changed since this card was made. Nothing was changed.` }
+          : { ok: true, current: l });
+      }
+    }
+    return out;
+  },
 };
 
 async function vacUndoCheck(ctx, row, item) {
@@ -657,7 +811,9 @@ async function buildCopy(b, input) {
   P.section(card, 'logins', `Get their ${from} hours for ${to}`, names.slice(0, LIST_MAX).concat(names.length > LIST_MAX ? [`and ${names.length - LIST_MAX} more`] : []));
   P.section(card, 'afterwards', 'Afterwards', [
     `A login that already has hours for ${to} keeps them`,
-    'No Undo from chat: each figure can be changed or cleared on the Vacation tab',
+    plan.get.length > COPY_UNDO_MAX
+      ? `No Undo from chat for a copy into more than ${COPY_UNDO_MAX} logins (one card takes back at most ${COPY_UNDO_MAX} figures): each figure can be changed or cleared on the Vacation tab`
+      : `Undo (company admins, for 24 hours while no one changes the copied figures) clears the ${to} figures this copy made`,
   ]);
   return {
     kind, verb: 'create', division: DIVISION, record: card.record, card,
@@ -666,6 +822,31 @@ async function buildCopy(b, input) {
       request: { call: { handler: 'vacation', method: 'POST', query: { action: 'copy', from: String(from), to: String(to) }, body: {} } } }],
   };
 }
+
+/**
+ * The rows a copy made (G6): for its logins, in the year it copied into, set
+ * by the user who asked, since the card was made. Read straight from the
+ * table (the confirm, and landed() which holds no sign-in), so its Undo
+ * clears only figures the copy itself wrote.
+ */
+async function copiedRows(sql, co, item, since, actorId) {
+  const ids = (item.after.users || []).map(Number);
+  if (!ids.length || actorId == null) return [];
+  const r = await sql`
+    SELECT v.user_id, v.hours::float8 AS hours, v.set_by_user_id, v.updated_at, u.username
+    FROM vacation_allowances v LEFT JOIN users u ON u.id = v.user_id AND u.company_code = v.company_code
+    WHERE v.company_code = ${co} AND v.year = ${item.after.to} AND v.user_id = ANY(${ids}::int[])
+      AND v.set_by_user_id = ${Number(actorId)} AND v.created_at >= ${since}::timestamptz
+    ORDER BY v.user_id
+  `;
+  return rowsOf(r).map(x => ({ user_id: Number(x.user_id), username: clean(x.username), hours: Number(x.hours), set_by: Number(x.set_by_user_id),
+    updated_at: x.updated_at ? new Date(x.updated_at).toISOString() : null }));
+}
+const isoOf = v => (v ? new Date(v).toISOString() : new Date(0).toISOString());
+// A copy's Undo is one card that clears each figure it made, all or nothing:
+// at most a card's records (store.LIMITS.recordsPerCard), so it can finish in
+// one confirm. A larger copy has no Undo from chat.
+const COPY_UNDO_MAX = LIST_MAX;
 
 const copyRun = {
   async preflight(ctx, row, item) {
@@ -678,17 +859,109 @@ const copyRun = {
     const a = await C.runCall(ctx, item.request.call);
     if (!(a.status === 200 && a.body && a.body.ok)) return C.failure(a);
     const n = Number(a.body.copied) || 0;
-    return { outcome: 'landed', answer: a, after: Object.assign({}, item.after, { copied: n }), afterPrint: null,
+    // What its Undo may clear (G6): the rows this copy wrote, as it wrote them.
+    const rows = await copiedRows(ctx.sql, ctx.authz.companyCode, item, isoOf(row.created_at), ctx.authz.userId).catch(() => null);
+    return { outcome: 'landed', answer: a, after: Object.assign({}, item.after, { copied: n }, rows ? { rows } : {}), afterPrint: null,
       message: `Copied ${item.after.from} vacation hours into ${item.after.to} for ${C.plural(n, 'login', 'logins')}.` };
   },
   async landed(sql, row, item) {
     const ids = (item.after.users || []).map(Number);
     const r = await sql`SELECT COUNT(*)::int AS n FROM vacation_allowances WHERE company_code = ${row.company_code} AND year = ${item.after.to} AND user_id = ANY(${ids}::int[])`;
     if ((rowsOf(r)[0] || {}).n !== ids.length) return { landed: false };
-    return { landed: true, after: Object.assign({}, item.after), afterPrint: null,
+    const rows = await copiedRows(sql, row.company_code, item, isoOf(row.created_at), row.user_id).catch(() => null);
+    return { landed: true, after: Object.assign({}, item.after, rows ? { rows } : {}), afterPrint: null,
       message: `Copied ${item.after.from} vacation hours into ${item.after.to} for ${C.plural(ids.length, 'login', 'logins')}.` };
   },
 };
+
+// ── vacation.copy-year.undo (G6) ────────────────────────────────────────────
+// A copy's Undo: each figure the copy wrote cleared (PUT hours: null, the tab's
+// own "clear"), only while it still holds the copied hours, set by the user
+// who copied, untouched since; one changed figure refuses the whole Undo. One
+// card of several records (one per login), all or nothing: a clear that fails
+// part way sets back those already cleared (vacation.set-hours). Red: the
+// figures go; the year copied into is typed to confirm.
+
+async function storedFor(sql, co, year, ids) {
+  const r = await sql`SELECT user_id, hours::float8 AS hours, set_by_user_id, updated_at FROM vacation_allowances
+    WHERE company_code = ${co} AND year = ${year} AND user_id = ANY(${ids.map(Number)}::int[])`;
+  return new Map(rowsOf(r).map(x => [Number(x.user_id), { hours: Number(x.hours), set_by: x.set_by_user_id == null ? null : Number(x.set_by_user_id),
+    updated_at: x.updated_at ? new Date(x.updated_at).toISOString() : null }]));
+}
+
+async function copyUndoCheck(ctx, row, item) {
+  const rows = item.after && Array.isArray(item.after.rows) ? item.after.rows : [];
+  const to = item.after && item.after.to;
+  if (!rows.length) return { reason: 'There is nothing to undo on this card.' };
+  const tab = await readTab(ctx, to);
+  if (tab.error) return { reason: tab.error, status: 503 };
+  const now = await storedFor(ctx.sql, ctx.authz.companyCode, to, rows.map(r => r.user_id));
+  const logins = [];
+  for (const r of rows) {
+    const s = now.get(Number(r.user_id));
+    const l = tab.list.find(x => x.user_id === Number(r.user_id));
+    if (!s || !l || s.hours !== Number(r.hours) || s.set_by !== Number(r.set_by) || s.updated_at !== r.updated_at || l.hours !== s.hours) {
+      return { reason: `${(l && l.username) || r.username || 'A login'}'s ${to} vacation hours changed since the copy, so Undo is no longer offered. Change them on the Vacation tab.` };
+    }
+    logins.push(Object.assign({}, l, { set_by: s.set_by }));
+  }
+  return { ok: true, current: { from: item.after.from, to, logins } };
+}
+
+function buildCopyBack(b, { from, to, logins }) {
+  const kind = 'vacation.copy-year.undo';
+  const P = C.preview();
+  const pol = vacationPolicy(b.authz, DIVISION);
+  if (!pol.ok) return { refused: pol.reason, kind, division: DIVISION };
+  const typed = String(to);
+  const card = P.baseCard(b, { kind, division: DIVISION, title: `Take back copied vacation hours \u00b7 ${from} \u2192 ${to}`, record: `${from} \u2192 ${to}`,
+    summary: `${C.plural(logins.length, 'login', 'logins')} lose the ${to} hours the copy gave them` });
+  card.blocks.push({ heading: 'Vacation', rows: [P.row('from', 'Copied from', String(from)), P.row('to', 'Into', String(to)),
+    P.row('count', 'Figures cleared', String(logins.length))] });
+  if (logins.length > COPY_UNDO_MAX) return { error: `This copy gave ${logins.length} logins a figure: one card takes back at most ${COPY_UNDO_MAX}. Change them on the Vacation tab.` };
+  // Every figure it clears is named (a red card never says "and N more").
+  P.section(card, 'logins', `Cleared for ${to}`, logins.map(l => `${l.username}: ${hoursText(l.hours)} \u2192 not tracked`));
+  P.section(card, 'afterwards', 'Afterwards', [
+    `All or nothing: the figures are cleared one at a time. If one cannot be, those already cleared are set again, and the card says which`,
+    `If anyone changed one of these ${to} figures since the copy, nothing is cleared`,
+    'Their vacation days filed stay as they are',
+    'Undo (company admins, for 24 hours while no one changes them) sets the copied figures again',
+  ]);
+  card.confirm = { label: 'Take back', typed, prompt: `Type ${typed} to take the copied hours back` };
+  return {
+    kind, verb: 'delete', division: DIVISION, record: card.record, card,
+    items: logins.map(l => ({ kind, division: DIVISION, recordId: `${l.user_id}:${to}`, basePrint: vacPrint(l, to),
+      before: { user_id: l.user_id, username: l.username, year: to, hours: l.hours, set_by: l.set_by },
+      after: { user_id: l.user_id, username: l.username, year: to, hours: null },
+      request: { call: { handler: 'vacation', method: 'PUT', query: { user_id: String(l.user_id), year: String(to) }, body: { hours: null } }, confirmText: typed } })),
+  };
+}
+
+const setByCopier = (s, item) => Boolean(s) && s.set_by === Number(item.before.set_by);
+const notCopierWhy = item => `${item.before.username}'s vacation hours for ${item.before.year} changed since this card was made. Nothing was changed.`;
+const copyBackRun = Object.assign({}, vacRun, {
+  async preflight(ctx, row, item) {
+    const pre = await vacRun.preflight(ctx, row, item);
+    if (!pre.ok) return pre;
+    // Set by the user who copied, as the copy left it (the tab does not show who set it).
+    const s = (await storedFor(ctx.sql, ctx.authz.companyCode, item.before.year, [item.before.user_id])).get(Number(item.before.user_id));
+    if (!setByCopier(s, item)) return { stale: true, why: notCopierWhy(item) };
+    return pre;
+  },
+  // The same, every figure at once: the tab once, the table once per year.
+  async preflightMany(ctx, row, items) {
+    const out = await vacRun.preflightMany(ctx, row, items);
+    for (const year of [...new Set(items.map(i => i.before && i.before.year))]) {
+      const mine = items.filter(i => i.before && i.before.year === year && out.get(i.seq) && out.get(i.seq).ok);
+      if (!mine.length) continue;
+      const stored = await storedFor(ctx.sql, ctx.authz.companyCode, year, mine.map(i => i.before.user_id));
+      for (const item of mine) {
+        if (!setByCopier(stored.get(Number(item.before.user_id)), item)) out.set(item.seq, { stale: true, why: notCopierWhy(item) });
+      }
+    }
+    return out;
+  },
+});
 
 // ── The registry entries ────────────────────────────────────────────────────
 
@@ -728,8 +1001,56 @@ const KINDS = {
     policy: vacationPolicy, fields: VAC_FIELDS, inverse: () => 'vacation.set-hours', confirmText: rec => txt(rec && (rec.username || rec)),
     touched: vacTouched, undoCheck: vacUndoCheck, buildUndo: vacUndo, run: vacRun }),
   'vacation.copy-year': spec('vacation.copy-year', { family: 'vacation', records: 'vacation', verb: 'create', tool: 'propose_vacation_copy_year',
-    policy: vacationPolicy, fields: VAC_FIELDS, inverse: () => null, touched: vacTouched, run: copyRun }),
+    policy: vacationPolicy, fields: VAC_FIELDS,
+    // G6: Undo clears what the copy wrote; a copy done before kept no list of it.
+    // More figures than one card takes back: no Undo from chat (noUndoNote).
+    inverse: item => (item && item.after && Array.isArray(item.after.rows) && item.after.rows.length && item.after.rows.length <= COPY_UNDO_MAX
+      ? 'vacation.copy-year.undo' : null),
+    touched: vacTouched, undoCheck: copyUndoCheck, buildUndo: (b, row, item, check) => buildCopyBack(b, check.current), run: copyRun }),
+  'vacation.copy-year.undo': spec('vacation.copy-year.undo', { family: 'vacation', records: 'vacation', verb: 'delete', danger: true,
+    policy: vacationPolicy, fields: VAC_FIELDS, inverse: () => 'vacation.set-hours', confirmText: rec => txt(rec && (rec.to || rec)),
+    touched: vacTouched, undoCheck: vacUndoCheck, buildUndo: vacUndo, run: copyBackRun }),
 };
+KINDS['vacation.copy-year'].noUndoNote = item => (item && item.after && Array.isArray(item.after.rows) && item.after.rows.length > COPY_UNDO_MAX
+  ? `No Undo from chat for a copy into more than ${COPY_UNDO_MAX} logins: each figure can be changed or cleared on the Vacation tab.`
+  : 'No Undo from chat: each figure can be changed or cleared on the Vacation tab.');
+/**
+ * G6: when its Undo card, failing part way, sets a figure back (the put-back,
+ * vacation.set-hours), the figure is as the copy left it but saved again: its
+ * saved time is re-stamped on the copy, so the copy's own Undo stays offered.
+ * Only while it holds the copied hours and was set by the user who copied.
+ */
+KINDS['vacation.copy-year'].restamp = async (sql, parent, pItems, item, res) => {
+  const p = pItems[0];
+  if (!p || p.status !== 'done' || !p.after || !Array.isArray(p.after.rows)) return [];
+  const uid = Number(item && item.before && item.before.user_id);
+  if (!uid || Number(item.before.year) !== Number(p.after.to)) return [];
+  const rows = p.after.rows.map(r => Object.assign({}, r));
+  const r = rows.find(x => Number(x.user_id) === uid);
+  if (!r) return [];
+  const s = (await storedFor(sql, parent.company_code, p.after.to, [uid])).get(uid);
+  if (!s || s.hours !== Number(r.hours) || s.set_by !== Number(r.set_by)) return [];
+  r.updated_at = s.updated_at;
+  return [{ seq: p.seq, status: p.status, after: Object.assign({}, p.after, { rows }) }];
+};
+// G6: several records on one card. A person's card and their logins; the
+// figures a copy wrote, cleared by its Undo (red: that one copy's take-back,
+// the year typed once) and set again by that card's own Undo.
+const vacLabel = item => txt((item && ((item.before && item.before.username) || (item.after && item.after.username))) || 'a login');
+// Under each record's name, who it is and what changes; the lines every
+// record's card carries said once, of them all.
+const MANY_LINES = [
+  [/^The Team Directory shows it, and Custom Reporting's people with it$/, 'The Team Directory shows them, and Custom Reporting\'s people with them'],
+  [/^Undo \(company admins, for 24 hours while no one changes the card\) saves it again as it is now$/,
+    'Undo (company admins, for 24 hours while no one changes the cards) saves them again as they are now'],
+  [/^Undo \(company admins, for 24 hours while no one changes it\) clears it again$/, 'Undo (company admins, for 24 hours while no one changes them) clears them again'],
+  [/^Undo \(company admins, for 24 hours while no one changes it\) sets it back to /, 'Undo (company admins, for 24 hours while no one changes them) sets them back to '],
+];
+const manyLines = t => MANY_LINES.reduce((s, [re, to]) => s.replace(re, to), String(t));
+Object.assign(KINDS['employees.patch.person'], { multi: { max: LIST_MAX, noun: 'records', one: 'record', identity: ['person', 'unchanged'], plural: manyLines }, label: partLabel });
+Object.assign(KINDS['vacation.copy-year.undo'], { multi: { max: COPY_UNDO_MAX, noun: 'figures', one: 'figure', red: true }, label: vacLabel });
+Object.assign(KINDS['vacation.set-hours'], { multi: { max: COPY_UNDO_MAX, noun: 'figures', one: 'figure', identity: ['login', 'person', 'year', 'left'], plural: manyLines },
+  label: vacLabel });
 
 const BUILDERS = {
   propose_person_contact_change: buildPerson,

@@ -33,7 +33,9 @@ const RELEASE_MS   = 60 * 60 * 1000;
 // cost rows its attempt raised are taken off. No confirm can claim it, so a
 // "Confirm again" can never write rows the clean-up is deleting.
 // 'partial' (PR 1F): a file card that filed some of its files and not the
-// rest; the card lists exactly which are filed where.
+// rest; the card lists exactly which are filed where. G6: a card of several
+// records some of which could not be put back after one failed; the card
+// lists exactly which, and Retry undo (claimRetry) tries them again.
 const STATUSES = ['proposed', 'needs', 'answered', 'executing', 'releasing', 'done', 'interrupted', 'stale', 'refused',
   'expired', 'cancelled', 'superseded', 'partial'];
 const OPEN = ['proposed', 'needs'];
@@ -191,14 +193,16 @@ async function closeNeeds(sql, { companyCode, userId, threadId, exceptId }) {
  * Older open cards this one replaces: a create of the same kind in the same
  * thread, or any card targeting the same record.
  */
-async function supersede(sql, { companyCode, userId, threadId, kind, recordId, isCreate, exceptId }) {
+async function supersede(sql, { companyCode, userId, threadId, kind, recordId, recordIds, isCreate, exceptId }) {
+  // Every record the new card names (G6: a card of several records), or the one.
+  const ids = (Array.isArray(recordIds) && recordIds.length ? recordIds : [recordId]).map(x => String(x == null ? '' : x)).filter(Boolean);
   const r = await sql`
     UPDATE mathis_actions a SET status = 'superseded', finished_at = NOW()
     WHERE a.company_code = ${companyCode} AND a.user_id = ${userId} AND a.thread_id = ${threadId}
       AND a.status = 'proposed' AND a.id <> ${exceptId}
       AND ((${Boolean(isCreate)} AND a.kind = ${kind})
            OR EXISTS (SELECT 1 FROM mathis_action_items i
-                      WHERE i.action_id = a.id AND i.record_id = ${String(recordId || '')}))
+                      WHERE i.action_id = a.id AND i.record_id = ANY(${ids.length ? ids : ['']}::text[])))
     RETURNING a.id, a.division
   `;
   return rowsOf(r);
@@ -244,6 +248,21 @@ async function claimRelease(sql, { id, companyCode, userId, threadId, sweep }) {
                   OR COALESCE(confirmed_at, created_at) < NOW() - (${RELEASE_MS / 1000}::int * INTERVAL '1 second')))
             OR (${Boolean(sweep)} AND status = 'releasing'
                 AND COALESCE(finished_at, confirmed_at, created_at) < NOW() - (${STUCK_MS / 1000}::int * INTERVAL '1 second')))
+    RETURNING *
+  `;
+  return rowsOf(r)[0] || null;
+}
+
+/**
+ * Retry undo (G6): a partial card of several records flips back to executing
+ * in ONE statement, in the confirm's scope, so two presses put nothing back
+ * twice. confirmed_at restarts the stuck clock (stuckRows).
+ */
+async function claimRetry(sql, { id, companyCode, userId, threadId }) {
+  const r = await sql`
+    UPDATE mathis_actions SET status = 'executing', confirmed_at = NOW()
+     WHERE id = ${id} AND company_code = ${companyCode} AND user_id = ${userId} AND thread_id = ${threadId}
+       AND status = 'partial'
     RETURNING *
   `;
   return rowsOf(r)[0] || null;
@@ -451,6 +470,6 @@ module.exports = {
   patchItem, fileUsage, fileLimit,
   newActionId, newRecordId, isActionId, threadNum,
   findByTurn, getItems, writeItems, saveForTurn, openNeeds, closeNeeds, supersede,
-  claimConfirm, claimRelease, claimCancel, getAction, setState, setItem, log, usage, proposalLimit, confirmLimit,
+  claimConfirm, claimRelease, claimCancel, claimRetry, getAction, setState, setItem, log, usage, proposalLimit, confirmLimit,
   threadRows, expireOld, stuckRows, releasableRows,
 };

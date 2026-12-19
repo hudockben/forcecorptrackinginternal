@@ -21,7 +21,10 @@
  *     an older server with no figures shows none and promises none;
  *   - degrading: without mathis-neurons.js the page is exactly as before;
  *     an older cached widget (no setFocus) still works, with the map and no
- *     choosing; an older server (no `narrows`) gets no chips either;
+ *     choosing; an older server (no `narrows`) gets no chips either; the
+ *     m16 and m17 widgets still cached (b5a1c2e's and 103ea23's) work under
+ *     today's page and map, the m17 one under its own page too, and never
+ *     claim 'multi' (cards of several records), which today's widget does;
  *   - a catalogue that could not be read says so, and is read again when the
  *     page is shown again; hidden tabs read no figures; figures are read
  *     again every five minutes;
@@ -251,6 +254,42 @@ function m16Widget() {
   return { src: rebuilt ? src : null, from: rebuilt ? 'rebuilt from today\'s mathis.js' : null };
 }
 
+/* The m17 widget as it shipped: 103ea23's mathis.js (the site plan commit,
+ * the last one before change cards of several records). It claims
+ * 'preview', and 'action' and 'files' in the console, never 'multi': the
+ * server offers it one record per card. A clone without that commit
+ * rebuilds it from today's widget by taking the 'multi' claim back out;
+ * what else today's widget adds is in drawing cards, which this suite never
+ * reaches. Null when neither can be had: the checks then fail, they never
+ * skip. */
+const M17_SHA = '103ea23';
+const m17Claims = s => /mn-has-ring/.test(s) && /var RENDERS = \['query', 'library', 'open', 'preview'\];/.test(s)
+  && !/'multi'\s*\]/.test(s) && /function canAct\(\) \{ return Boolean\(state\.embedded && embedHost\(\)\); \}/.test(s);
+function m17Widget() {
+  const real = gitShow(M17_SHA + ':mathis.js');
+  if (real && m17Claims(real)) return { src: real, from: M17_SHA };
+  const cur = fs.readFileSync(path.join(ROOT, 'mathis.js'), 'utf8');
+  const src = cur
+    .replace(/, 'multi'\]/g, () => ']')
+    .replace(/\['multi'\]/g, () => '[]');
+  const rebuilt = m17Claims(src);
+  return { src: rebuilt ? src : null, from: rebuilt ? 'rebuilt from today\'s mathis.js' : null };
+}
+
+/* The page as it shipped with the site plan (103ea23's mathis.html, the
+ * widget pinned at m17), still cached in browsers: the hard hat in the bar.
+ * A clone without that commit rebuilds it from today's page by pinning the
+ * widget back to m17. Null when neither can be had. */
+const M17_PIN = /<script src="mathis\.js\?v=m17" defer><\/script>/;
+function m17Page() {
+  const real = gitShow(M17_SHA + ':mathis.html');
+  if (real && M17_PIN.test(real) && /\.bar \.mark i/.test(real)) return { src: real, from: M17_SHA };
+  const cur = fs.readFileSync(path.join(ROOT, 'mathis.html'), 'utf8');
+  const src = cur.replace(/<script src="mathis\.js\?v=m\d+" defer><\/script>/, () => '<script src="mathis.js?v=m17" defer></script>');
+  const rebuilt = M17_PIN.test(src) && /\.bar \.mark i/.test(src);
+  return { src: rebuilt ? src : null, from: rebuilt ? 'rebuilt from today\'s mathis.html' : null };
+}
+
 /* The page as it shipped before the site plan, still cached in browsers:
  * b5a1c2e's mathis.html, whose bar mark is an 8 px round green dot. A
  * clone without that commit rebuilds it from today's page by taking out
@@ -287,6 +326,13 @@ function startStub() {
   // That page itself, its bar mark the 8 px round dot.
   const DOT = dotPage();
   S.dotFrom = DOT.from;
+  // The widget and page as cached by a console opened from the site plan's
+  // push until cards of several records (m17, 103ea23's): no 'multi'.
+  const M17W = m17Widget();
+  const M17 = M17W.src;
+  S.m17From = M17W.from;
+  const M17P = m17Page();
+  S.m17PageFrom = M17P.from;
   S.beforeAvailable = Boolean(BEFORE_HTML && BEFORE_JS);
 
   function catalog() {
@@ -404,6 +450,8 @@ function startStub() {
     if (p === '/before-white/mathis.js' && BEFORE_JS) return file(res, BEFORE_JS, 'text/javascript; charset=utf-8');
     // page 'dot': the page as cached from before the site plan (b5a1c2e's).
     if (p === '/mathis.html' && S.page === 'dot' && DOT.src) return file(res, DOT.src, 'text/html; charset=utf-8');
+    // page 'm17': the page as cached from the site plan's push (103ea23's).
+    if (p === '/mathis.html' && S.page === 'm17' && M17P.src) return file(res, M17P.src, 'text/html; charset=utf-8');
     // htmlEdit: [from, to] on today's page (an older page's style sheet).
     if (p === '/mathis.html') return file(res, S.htmlEdit ? src('mathis.html').toString('utf8').replace(S.htmlEdit[0], () => S.htmlEdit[1]) : src('mathis.html'), 'text/html; charset=utf-8');
     // A division page as the job pages load the widget: plain mathis.js, no
@@ -411,7 +459,7 @@ function startStub() {
     if (p === '/division.html') return file(res, '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Paving</title>' +
       '<script>const DIVISION = \'paving\';</script><script src="mathis.js" defer></script></head><body><h1>Paving</h1></body></html>',
       'text/html; charset=utf-8');
-    if (p === '/mathis.js') return file(res, S.widget === 'older' ? OLD.src : S.widget === 'm16' && M16 ? M16 : src('mathis.js'), 'text/javascript; charset=utf-8');
+    if (p === '/mathis.js') return file(res, S.widget === 'older' ? OLD.src : S.widget === 'm16' && M16 ? M16 : S.widget === 'm17' && M17 ? M17 : src('mathis.js'), 'text/javascript; charset=utf-8');
     if (p === '/mathis-neurons.js') {
       if (!S.module) { res.writeHead(404); return res.end(); }
       // A slow connection, or a stalled request for the map alone.
@@ -597,10 +645,11 @@ async function main(chromium) {
     // cards) since 2026-12-17, m11 (the cards' slate greys) since
     // 2026-12-18, m12 (folder upload), m13 (file cards), m14 (a "file only"
     // chip follows its document), m15 (the drawer's search and Rename), m16
-    // (the file reader), m17 (the scope hint follows the site plan's layout):
-    // the pin follows the widget's version.
-    const widget = html.indexOf('<script src="mathis.js?v=m17" defer></script>');
-    ok('the map is loaded by its own versioned URL (n8), async, never ahead of the deferred widget (m17)',
+    // (the file reader), m17 (the scope hint follows the site plan's layout),
+    // m18 (a change card of several records): the pin follows the widget's
+    // version.
+    const widget = html.indexOf('<script src="mathis.js?v=m18" defer></script>');
+    ok('the map is loaded by its own versioned URL (n8), async, never ahead of the deferred widget (m18)',
       map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
     ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',
       /body\.has-map \.bar, body\.has-map #mathis-module \{ position: relative; z-index: 1; \}/.test(html)
@@ -1420,6 +1469,50 @@ async function main(chromium) {
         t === '· ' + want && (/on the map/.test(want) ? taps > 0 : true), JSON.stringify({ t, taps }));
       ok('  no page or console errors', h.errors.length === 0, h.errors.join(' | '));
       await close(h);
+    }
+  });
+
+  // The m17 widget (103ea23's, the site plan's own) is still cached by every
+  // console opened before cards of several records (m18). Under today's page
+  // and map, and under the page it shipped with (103ea23's, the hard hat),
+  // its hint follows the plan's layout as it did then, and its questions
+  // claim what they claimed then: 'preview', and 'action' and 'files' in the
+  // console, never 'multi', so the server offers it one record per card (as
+  // it does the m16 widget, b5a1c2e's, which claims no 'multi' either).
+  // Today's widget does claim it.
+  await section('the m17 widget, still cached, under today\'s page and its own', async () => {
+    ok('the m17 widget to test with (' + (S.m17From || 'none') + ')', Boolean(S.m17From));
+    ok('the page it shipped with to test with (' + (S.m17PageFrom || 'none') + ')', Boolean(S.m17PageFrom));
+    if (!S.m17From) return;
+    for (const [vp, want, page] of [[{ width: 390, height: 844 }, 'tap a work area'], [{ width: 390, height: 844 }, 'tap a work area', 'm17'],
+      [{ width: 390, height: 664 }, 'to pick a division'], [{ width: 844, height: 390 }, 'to pick a division', 'm17'],
+      [{ width: 1440, height: 900 }, 'pick a division on the map to narrow your question'],
+      [{ width: 1440, height: 900 }, 'pick a division on the map to narrow your question', 'm17']]) {
+      if (page === 'm17' && !S.m17PageFrom) continue;
+      const desk = vp.width >= 1000;
+      const h = await open({ viewport: vp, mobile: !desk, hint: '0', widget: 'm17', page, settle: 900 });
+      const t = await h.evaluate(() => { const e = document.querySelector('#mathis-focus .hint'); return e ? e.textContent : null; });
+      const taps = await h.evaluate(() => [...document.querySelectorAll('.mn-layer .mn-node')].filter(n => !n.hidden && n.getClientRects().length && getComputedStyle(n).pointerEvents !== 'none' && getComputedStyle(n).visibility !== 'hidden').length);
+      ok('the m17 widget\'s first-visit hint ' + (desk ? 'on a desk' : 'on a phone') + ' (' + vp.width + '×' + vp.height + (page === 'm17' ? ', the page it shipped with' : ', today\'s page') + '): "' + want + '"' + (taps ? '' : ' (nothing on the map to tap)'),
+        t === '· ' + want && (/on the map/.test(want) ? taps > 0 : true), JSON.stringify({ t, taps }));
+      ok('  no page or console errors', h.errors.length === 0, h.errors.join(' | '));
+      await close(h);
+    }
+    const CLAIMED = ['query', 'library', 'open', 'preview', 'action', 'files'];
+    for (const [widget, page] of [['m17'], ['m17', 'm17'], ['m16', 'dot'], ['current']]) {
+      if ((widget === 'm16' && !S.m16From) || (page === 'dot' && !S.dotFrom) || (page === 'm17' && !S.m17PageFrom)) continue;
+      const p = await open({ widget, page });
+      await click(p, 'Turf Management');
+      const asked = await ask(p, 'What is open on Turf?');
+      const post = lastPost(), r = Array.isArray(post.renders) ? post.renders : [];
+      const what = widget === 'current' ? 'today\'s widget' : 'the ' + widget + ' widget'
+        + (page === 'm17' ? ' under the page it shipped with' : page === 'dot' ? ' under the page from before the site plan' : ' under today\'s page');
+      ok(what + ' asks with ' + JSON.stringify(r) + (widget === 'current' ? ': cards of several records too ("multi")' : ': what it claimed when it shipped, never "multi"'),
+        asked && CLAIMED.every(k => r.includes(k)) && (widget === 'current' ? r.includes('multi') : !r.includes('multi')), JSON.stringify(post));
+      ok('  narrowed to Turf, and answered', JSON.stringify(post.focus) === '{"divisions":["turf"]}' && /stand-in figures/.test(await p.textContent('#mathis-log')),
+        JSON.stringify(post.focus));
+      ok('  no page or console errors', p.errors.length === 0, p.errors.join(' | '));
+      await close(p);
     }
   });
 
@@ -2379,11 +2472,16 @@ async function main(chromium) {
   // the dot, 4 px clear of the word too (with the frame 5 px round the mark,
   // as it was, it came within 4 px of the M there). That page is served with
   // the m16 widget it shipped with and with today's, both under today's map.
+  // The page as the site plan shipped (103ea23's, the hat) with its m17
+  // widget, and the m17 widget under today's page, get the frame round the
+  // hat as today's widget does.
   await section('the busy frame beside "Mathis" in the bar', async () => {
     ok('the page from before the site plan to test with (' + (S.dotFrom || 'none') + ')', Boolean(S.dotFrom));
     for (const [vp, dsf, page, widget] of [[{ width: 1440, height: 900 }, 1], [{ width: 1440, height: 900 }, 2], [{ width: 1024, height: 768 }, 1],
-      [{ width: 1440, height: 900 }, 1, 'dot', 'm16'], [{ width: 1440, height: 900 }, 2, 'dot'], [{ width: 1024, height: 768 }, 1, 'dot', 'm16']]) {
+      [{ width: 1440, height: 900 }, 1, 'dot', 'm16'], [{ width: 1440, height: 900 }, 2, 'dot'], [{ width: 1024, height: 768 }, 1, 'dot', 'm16'],
+      [{ width: 1440, height: 900 }, 1, 'm17', 'm17'], [{ width: 1024, height: 768 }, 1, undefined, 'm17']]) {
       if (page === 'dot' && !S.dotFrom) continue;
+      if ((page === 'm17' && !S.m17PageFrom) || (widget === 'm17' && !S.m17From)) continue;
       const p = await open({ viewport: vp, dsf, page, widget, answerMs: 3200, settle: 800 });
       await p.click('#mathis-input');
       await p.fill('#mathis-input', 'While it answers');
@@ -2403,7 +2501,8 @@ async function main(chromium) {
           frame: [fr.left, fr.top, fr.right, fr.bottom].map(v => +v.toFixed(1)), hat: [hat.left, hat.top, hat.right, hat.bottom].map(v => +v.toFixed(1)), word: +word.left.toFixed(1) };
       });
       const gap = +(r.word - r.frame[2]).toFixed(1);
-      const what = page === 'dot' ? ', the page from before the site plan (its 8 px round dot), ' + (widget === 'm16' ? 'the m16 widget' : 'today\'s widget') : '';
+      const what = page === 'dot' ? ', the page from before the site plan (its 8 px round dot), ' + (widget === 'm16' ? 'the m16 widget' : 'today\'s widget')
+        : page === 'm17' ? ', the page as the site plan shipped (m17), the m17 widget' : widget === 'm17' ? ', today\'s page, the m17 widget' : '';
       if (page === 'dot') ok(vp.width + '×' + vp.height + ' at ' + dsf + 'x' + what + ': its mark is the round dot', r.dot, JSON.stringify(r));
       ok(vp.width + '×' + vp.height + ' at ' + dsf + 'x' + what + ': while an answer comes the frame is up round the ' + (page === 'dot' ? 'dot' : 'hat') + ', ' + gap + ' px clear of "Mathis"',
         r.busy && r.mode === 'talk' && r.o > 0.3 && gap >= 4 && r.frame[0] <= r.hat[0] + 1 && r.frame[2] >= r.hat[2] - 4 && r.frame[1] <= r.hat[1] && r.frame[3] >= r.hat[3], JSON.stringify(Object.assign({ gap }, r)));

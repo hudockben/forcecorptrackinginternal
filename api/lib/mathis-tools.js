@@ -103,7 +103,9 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
  * file the user asks to see is shown to them; its figures then carry
  * present: 'file' (api/ai/mathis.js). No tool needs it: claiming it unlocks
  * nothing, and an older widget gets exactly what it had. */
-const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview'];
+// 'multi' (G6): the console draws a change card of several records and its
+// Retry undo; an older one is offered one record per card.
+const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi'];
 const RENDER_FOR_TOOL = {
   query_data: 'query', search_library: 'library', read_library_document: 'library',
   // A job file's text comes back as a 'library' read digest (mathis-vault.js),

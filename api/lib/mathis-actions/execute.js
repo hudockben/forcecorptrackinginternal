@@ -73,6 +73,10 @@ const OLD_CONSOLE = 'This card files documents. This Mathis tab is out of date: 
 function oldConsoleFor(row, items, caps) {
   return registry.isFileCard(row.kind, items) && !(Array.isArray(caps) && caps.includes('files'));
 }
+// G6, the same for a card of several records (m18 sends caps 'multi'): an
+// older tab cannot show which records were put back, nor offer Retry undo.
+const OLD_MULTI = 'This card changes several records. This Mathis tab is out of date: reload the page, then try again.';
+function oldMultiFor(caps) { return !(Array.isArray(caps) && caps.includes('multi')); }
 
 function clientCard(row, authz) {
   if (!row) return null;
@@ -219,11 +223,17 @@ async function rebuild(sql, authz, authorization, row, item) {
   const b = new preview.Build({
     sql, authz, authorization, threadId: Number(row.thread_id), turnId: null, actionId,
     message: row.source_text, chain: req.chain || [], today: req.today || new Date().toISOString().slice(0, 10), attachments: [],
+    multi: Boolean(req.multiOk),
   });
   let out;
   try { out = await preview.BUILDERS[req.tool](b, req.input || {}); } catch { return null; }
   if (!out || !out.card) return null;
-  out.items.forEach(it => { it.request.input = req.input; it.request.tool = req.tool; it.request.chain = req.chain; it.request.today = req.today; });
+  // A card of several records is made again only as one (G6 rule 2 again).
+  if ((out.items || []).length > 1 && rowKinds.multiProblem(out.kind, out.items, authz, out.division)) return null;
+  out.items.forEach(it => {
+    it.request.input = req.input; it.request.tool = req.tool; it.request.chain = req.chain; it.request.today = req.today;
+    if (req.multiOk) it.request.multiOk = true;
+  });
   // The card it replaces: a conversation opened again draws this one right
   // under that one, where it was drawn live (as an undo card under the card
   // it undoes), not after whatever answer came next.
@@ -285,6 +295,9 @@ async function confirm({ sql, authz, authorization }, { id, thread, confirmText,
     const over = await files.budgetProblem(sql, authz, row, items);
     if (over) return { status: 429, body: { ok: false, error: over, card: clientCard(row, authz) } };
   }
+  if (['proposed', 'interrupted'].includes(row.status) && isMultiRow(row, items) && oldMultiFor(caps)) {
+    return { status: 409, body: { ok: false, error: OLD_MULTI, card: clientCard(row, authz) } };
+  }
   if (['proposed', 'interrupted'].includes(row.status)) {
     const lim = store.confirmLimit(await store.usage(sql, { companyCode: co, userId: authz.userId }));
     if (lim) return { status: 429, body: { ok: false, error: lim, card: clientCard(row, authz) } };
@@ -300,6 +313,8 @@ async function confirm({ sql, authz, authorization }, { id, thread, confirmText,
   // Dispatch first: a file card never reaches the PO path (landed(),
   // currentOrder()), and its runner gets every item, not the first.
   if (fileCard) return files.run(sql, authz, authorization, claimed, items, { acks });
+  // Several records on one card (G6): all or nothing, below.
+  if (isMultiRow(claimed, items)) return executeMulti(sql, authz, authorization, claimed, items, { prevAt: row.confirmed_at });
   return execute(sql, authz, authorization, claimed, item);
 }
 
@@ -531,6 +546,638 @@ async function rowAlreadyGone(sql, authz, row, item, K, detail) {
   return { status: 200, body: { ok: true, noop: true, card: clientCard(r, authz) } };
 }
 
+// ── Several records on one card (G6, PLAN 1.12 rule 2) ──────────────────────
+//
+// A row-kind card with more than one item. At the confirm:
+//   1. every item is preflighted (the policy, the record read again through
+//      the page's own GET, its fingerprint) before anything is written: one
+//      changed record and nothing is written (stale, a new card);
+//   2. the reader's level must allow every item's inverse now (Undo rights up
+//      front, kinds/multi.js multiProblem): else refused, one card per record;
+//   3. the items run in the card's fixed order, each after-state stored as it
+//      lands;
+//   4. on the first failure the landed ones are put back in reverse, each
+//      through its inverse and only while it is as the change left it (its
+//      after-print);
+//   5. one that cannot be put back ends the card 'partial': exactly what
+//      landed and what did not, with "Retry undo" (op undo) for the rest.
+// Only edits with an inverse are ever multi (kinds/multi.js); the item
+// statuses say where each record stands: proposed (not reached), done
+// (changed), noop (nothing needed changing), undoing (being put back: the
+// inverse item is in its result), undone (put back), and the one that
+// failed: refused, stale or error.
+
+const KM = require('./kinds/multi');
+
+function isMultiRow(row, items) {
+  return rowKinds.isRowKind(row.kind) && Array.isArray(items) && items.length > 1;
+}
+
+function labelOf(K, item) {
+  try {
+    const l = K && typeof K.label === 'function' ? K.label(item) : '';
+    if (l) return String(l);
+  } catch { /* the record id below */ }
+  return String(item.record_id);
+}
+
+function listText(names) {
+  if (names.length <= 1) return names.join('');
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+const nounOf = K => (K && K.multi && K.multi.noun) || 'records';
+const wasWere = n => (n === 1 ? 'was' : 'were');
+const STILL = ['done', 'undoing'];
+
+async function markItem(sql, row, item, status, extra) {
+  const x = extra || {};
+  // When the record was saved (result.at) rides along every later state of
+  // it: a put-back is made only within 24 hours of it (savedAt below).
+  const at = item.result && item.result.at;
+  const result = x.result ? (at && !x.result.at ? Object.assign({ at }, x.result) : x.result) : null;
+  await store.setItem(sql, row.id, item.seq, { status, after: x.after === undefined ? null : x.after, afterPrint: x.afterPrint || null, result });
+  item.status = status;
+  if (x.after !== undefined && x.after !== null) item.after = x.after;
+  if (x.afterPrint) item.after_print = x.afterPrint;
+  if (result) item.result = result;
+}
+
+const isoOf = v => new Date(v ? (typeof v === 'number' ? v : Date.parse(v) || 0) : 0).toISOString();
+/**
+ * When a record of a multi card was saved: stamped as it landed (result.at),
+ * or for one read back after an attempt was cut short, the start of that
+ * attempt; failing both, when the card was made (the earliest it could be).
+ * Undo is offered for 24 hours (UNDO_MS) from it, and so is every put-back:
+ * a Cancel, a later failure or Retry undo days on never reverts a record
+ * saved long ago (it is left changed, and the card says so).
+ */
+function savedAt(row, item) {
+  return Date.parse((item && item.result && item.result.at) || '') || Date.parse((row && row.created_at) || '') || 0;
+}
+const tooOld = (row, item) => Date.now() - savedAt(row, item) > store.UNDO_MS;
+const OLD_WHY = 'it was saved more than 24 hours ago, so change it on the page';
+
+/**
+ * What a multi card touched: every record it wrote, as one message, those
+ * put back included (their rows changed twice), so open pages read again.
+ */
+function multiTouched(K, row, items) {
+  let out = null;
+  for (const it of items.filter(i => ['done', 'undoing', 'undone'].includes(i.status))) {
+    let t = null;
+    try { t = K.touched(row, it, it.after); } catch { t = null; }
+    if (!t) continue;
+    if (!out) out = Object.assign({}, t, { divisions: [], ids: [] });
+    out.divisions = uniqDivs(out.divisions.concat(t.divisions || []));
+    out.ids = [...new Set(out.ids.concat((t.ids || []).map(String)))];
+  }
+  return out;
+}
+
+/**
+ * The Undo a done multi card offers this reader now: one card that puts every
+ * changed record back, of the one inverse kind, at the reader's level now; a
+ * kind whose inverse is one record per card (a red clear) offers none.
+ */
+function multiUndoOffer(authz, row, items, K) {
+  const landed = items.filter(i => i.status === 'done');
+  if (!landed.length || !authz) return { offered: false, note: '' };
+  const invs = [...new Set(landed.map(i => K.inverse(i)))];
+  if (invs.some(x => !x)) return { offered: false, note: (typeof K.noUndoNote === 'function' && K.noUndoNote(landed[0])) || 'No Undo for this change.' };
+  const ONE = 'Undo is one record per card for this: ask Mathis to change each one back.';
+  if (invs.length !== 1) return { offered: false, note: ONE };
+  const IK = rowKinds.spec(invs[0]);
+  if (!IK || !IK.policy(authz, row.division).ok) return { offered: false, note: K.noUndoAtLevel(landed[0]) };
+  if (landed.length > 1 && (!IK.multi || (IK.danger && !IK.multi.red))) return { offered: false, note: ONE };
+  // 24 hours from the first save (a card confirmed again days after its
+  // first attempt offers no Undo of what that attempt saved).
+  const first = Math.min(...landed.map(i => savedAt(row, i)));
+  if (first + store.UNDO_MS <= Date.now()) return { offered: false, note: 'Undo was offered for 24 hours from when the records were saved, and that time is up.' };
+  const until = new Date(Math.min(Date.now(), first) + store.UNDO_MS).toISOString();
+  return { offered: true, until, note: landed.length > 1
+    ? `Offered for 24 hours, while no one changes them. Undo opens one card that puts all ${landed.length} back, to confirm.`
+    : `Offered for 24 hours, while no one changes ${labelOf(K, landed[0])}. Undo opens a change card to confirm.` };
+}
+
+/**
+ * Store a multi card's outcome. `from`: the status it must still have
+ * (executing, or releasing for a cancel). Returns the saved row.
+ */
+async function finishMulti(sql, authz, row, items, { status, message, lines, undo, from, event, detail, reason, head }) {
+  const K = rowKinds.spec(row.kind);
+  const card = Object.assign({}, row.card, { status });
+  const touched = ['done', 'partial', 'refused', 'cancelled'].includes(status) ? multiTouched(K, row, items) : null;
+  const noop = status === 'done' && !items.some(i => i.status === 'done');
+  card.result = { ok: status === 'done', message, lines: lines || [], ...(noop ? { noop: true } : {}), ...(touched ? { touched } : {}),
+    undo: undo || { offered: false, note: '' } };
+  if (status === 'done' && authz && authz.username) {
+    card.confirmedBy = authz.username;
+    card.confirmedAt = new Date().toISOString();
+  }
+  const result = { ok: status === 'done', message, noop, answer: null, multi: true, ...(reason ? { reason } : {}), ...(head ? { head } : {}) };
+  const saved = await store.setState(sql, row.id, { status, card, result, finished: true, fromStatus: from || 'executing' });
+  const who = authz || { userId: null, username: 'mathis-sweep' };
+  await store.log(sql, { companyCode: row.company_code, actionId: row.id, event: event || status, userId: who.userId, username: who.username,
+    division: row.division, detail: capJson(detail || { message, items: items.map(i => ({ seq: i.seq, status: i.status })) }) });
+  return saved || Object.assign({}, row, { status, card, result });
+}
+
+/** The lines a multi card ends with: which records are changed, put back, not changed, not reached. */
+function multiLines(K, items) {
+  const names = st => items.filter(i => st.includes(i.status)).map(i => labelOf(K, i));
+  const lines = [];
+  const still = items.filter(i => STILL.includes(i.status));
+  for (const i of still) {
+    const why = i.result && i.result.undoWhy ? String(i.result.undoWhy).replace(/[.\s]+$/, '') : '';
+    lines.push(`Still changed: ${labelOf(K, i)}${why ? ` (not put back: ${why})` : ''}`);
+  }
+  const back = names(['undone']);
+  if (back.length) lines.push(`Changed, then put back: ${listText(back)}`);
+  for (const i of items.filter(x => ['refused', 'stale', 'error'].includes(x.status))) lines.push(`Not changed: ${labelOf(K, i)}`);
+  const kept = names(['noop']);
+  if (kept.length) lines.push(`Already as asked: ${listText(kept)}`);
+  const left = names(['proposed']);
+  if (left.length) lines.push(`Not reached: ${listText(left)}`);
+  return lines;
+}
+
+/**
+ * After the put-backs: refused when every landed record is back (nothing of
+ * the card is changed now), else partial with Retry undo for those still as
+ * the change left them. `head` says what failed; `until` keeps a retried
+ * card's first Retry window.
+ */
+async function endAfterUndo(sql, authz, row, items, K, { head, reason, until, from, event }) {
+  const still = items.filter(i => STILL.includes(i.status));
+  const back = items.filter(i => i.status === 'undone').map(i => labelOf(K, i));
+  const lines = multiLines(K, items);
+  if (!still.length) {
+    const msg = `${head}${back.length ? ` ${listText(back)} ${wasWere(back.length)} changed and then put back.` : ''} Nothing of this card is changed now.`;
+    return finishMulti(sql, authz, row, items, { status: 'refused', message: msg, lines, from, event: event || 'refused', reason, head });
+  }
+  const retryable = still.filter(i => !(i.result && (i.result.changedSince || i.result.noRetry)));
+  const names = still.map(i => labelOf(K, i));
+  const changed = still.filter(i => i.result && i.result.changedSince);
+  const stuck = still.filter(i => i.result && i.result.noRetry && !i.result.changedSince);
+  const notes = [];
+  if (retryable.length) notes.push(`Retry undo puts back ${listText(retryable.map(i => labelOf(K, i)))}, while no one changes ${retryable.length === 1 ? 'it' : 'them'}.`);
+  if (changed.length) notes.push(`Someone changed ${listText(changed.map(i => labelOf(K, i)))} since, so ${changed.length === 1 ? 'it was' : 'they were'} left as ${changed.length === 1 ? 'it is' : 'they are'} now.`);
+  if (stuck.length) notes.push(`${listText(stuck.map(i => labelOf(K, i)))} cannot be put back from chat: change ${stuck.length === 1 ? 'it' : 'them'} on the page.`);
+  // Retry undo is offered for 24 hours from the first save of what it would
+  // put back (never from when the card turned partial), within any window
+  // the card already offered.
+  const window = retryable.length ? Math.min(...retryable.map(i => savedAt(row, i))) + store.UNDO_MS : 0;
+  const ends = until ? Math.min(window, Date.parse(until) || window) : window;
+  const u = retryable.length && ends > Date.now()
+    ? { offered: true, retry: true, until: new Date(ends).toISOString(), note: notes.join(' ') }
+    : { offered: false, note: notes.filter(n => !/^Retry undo/.test(n)).join(' ') || `${listText(names)} cannot be put back from chat: change ${still.length === 1 ? 'it' : 'them'} on the page.` };
+  const msg = `${head} ${listText(names)} could not be put back and ${still.length === 1 ? 'is' : 'are'} still changed${back.length ? `; ${listText(back)} ${wasWere(back.length)} put back` : ''}.${u.offered ? ' Press Retry undo to try again.' : ''}`;
+  return finishMulti(sql, authz, row, items, { status: 'partial', message: msg, lines, undo: u, from, event: event || 'partial', reason, head });
+}
+
+/**
+ * Put one landed record back through its kind's inverse: only while it is as
+ * the change left it (undoCheck), at the reader's level now, with the
+ * inverse's own preflight and the page's own handler. The inverse item is
+ * kept on the record while it runs, so a put-back cut short is read back
+ * (settleMulti) rather than guessed.
+ */
+async function putBack(sql, ctx, row, K, item) {
+  const label = labelOf(K, item);
+  // noRetry: Retry undo would not help (saved too long ago, or put back only
+  // in part): the card says so, and offers no Retry for it.
+  const keep = async (why, changedSince, noRetry) => {
+    await markItem(sql, row, item, 'done', { result: { ok: true, undoWhy: String(why || 'it could not be put back'), changedSince: Boolean(changedSince),
+      ...(noRetry ? { noRetry: true } : {}) } });
+    return { ok: false };
+  };
+  if (tooOld(row, item)) return keep(OLD_WHY, false, true);
+  const inv = K.inverse(item);
+  const IK = inv ? rowKinds.spec(inv) : null;
+  if (!IK) return keep('it has no Undo');
+  const pol = IK.policy(ctx.authz, row.division);
+  if (!pol.ok) return keep(pol.reason);
+  let check;
+  try { check = await K.undoCheck(ctx, row, item); } catch (err) {
+    console.error('[mathis-actions] put-back check failed:', err.message);
+    check = { reason: 'it could not be read', status: 503 };
+  }
+  if (!check.ok) return keep(check.status === 503 ? check.reason : 'someone changed it since', check.status !== 503);
+  const b = new preview.Build({ sql, authz: ctx.authz, authorization: ctx.authorization, threadId: Number(row.thread_id), turnId: null, actionId: row.id,
+    message: `Undo: ${(row.card && row.card.title) || ''}`, chain: [], today: new Date().toISOString().slice(0, 10), attachments: [] });
+  let out;
+  try { out = await K.buildUndo(b, row, item, check); } catch (err) {
+    console.error('[mathis-actions] put-back card failed:', err.message);
+    out = null;
+  }
+  if (!out || !Array.isArray(out.items) || out.items.length !== 1 || out.items[0].kind !== inv) return keep((out && (out.error || out.refused)) || 'it could not be put back');
+  const u = out.items[0];
+  const uItem = { action_id: row.id, seq: item.seq, kind: u.kind, division: u.division, record_id: String(u.recordId), base_print: u.basePrint || null,
+    request: u.request || {}, before: u.before == null ? null : u.before, after: u.after == null ? null : u.after, after_print: null, status: 'proposed' };
+  const urow = Object.assign({}, row, { kind: u.kind, card: out.card, attempts: 1 });
+  await markItem(sql, row, item, 'undoing', { result: { ok: true, undo: { kind: uItem.kind, division: uItem.division, record_id: uItem.record_id,
+    base_print: uItem.base_print, request: uItem.request, before: uItem.before, after: uItem.after } } });
+  let pre;
+  try { pre = await IK.preflight(ctx, urow, uItem); } catch (err) { pre = { error: 'it could not be read', status: 500 }; }
+  if (pre.error) return keep(pre.error);
+  if (pre.stale || pre.gone) return keep('someone changed it since', true);
+  let res;
+  try { res = await IK.run(ctx, urow, uItem, pre.current); } catch (err) {
+    console.error('[mathis-actions] put-back failed:', err.message);
+    res = { outcome: 'error' };
+  }
+  if (res.outcome === 'error') {
+    const l = await IK.landed(sql, urow, uItem).catch(() => ({ landed: false }));
+    if (l.landed) res = { outcome: 'landed', after: l.after, afterPrint: l.afterPrint, short: l.short || null };
+  }
+  // Put back only in part (an approval whose balance mark could not be set
+  // again): the record is not as it was, so it is never called put back.
+  if (res.outcome === 'landed' && res.short) {
+    await store.log(sql, { companyCode: row.company_code, actionId: row.id, seq: item.seq, event: 'put_back_short', userId: ctx.authz.userId,
+      username: ctx.authz.username, division: row.division, detail: { record: label, kind: inv, why: String(res.short) } });
+    return keep(res.short, false, true);
+  }
+  if (res.outcome === 'landed' || res.outcome === 'noop') {
+    await markItem(sql, row, item, 'undone', { result: { ok: true, undone: true } });
+    await store.log(sql, { companyCode: row.company_code, actionId: row.id, seq: item.seq, event: 'put_back', userId: ctx.authz.userId,
+      username: ctx.authz.username, division: row.division, detail: { record: label, kind: inv } });
+    // An Undo card's put-back leaves the record exactly as the change it
+    // undoes left it: that change's Undo stays offered (its after-print is
+    // the record's print now).
+    if (row.undo_of && res.outcome === 'landed') {
+      await restampParent(sql, row, item, inv, res).catch(err => console.error('[mathis-actions] re-stamp after a put-back failed:', err.message));
+    }
+    return { ok: true };
+  }
+  return keep(res.outcome === 'stale' ? 'someone changed it since' : (res.message || 'the put-back was refused'), res.outcome === 'stale');
+}
+
+/** Put back every record still changed, in reverse of the card's order. */
+async function putBackAll(sql, ctx, row, items, K) {
+  for (const it of items.slice().sort((a, b) => b.seq - a.seq)) {
+    if (it.status === 'undoing') await readUndoing(sql, row, it);
+    if (it.status === 'done') await putBack(sql, ctx, row, K, it);
+  }
+}
+
+/** A put-back cut short: did its inverse land? (undone, else still changed). */
+async function readUndoing(sql, row, item) {
+  const u = item.result && item.result.undo;
+  const IK = u ? rowKinds.spec(u.kind) : null;
+  let back = false;
+  let short = null;
+  if (IK) {
+    const uItem = Object.assign({ action_id: row.id, seq: item.seq, after_print: null, status: 'proposed' }, u);
+    const l = await IK.landed(sql, Object.assign({}, row, { kind: u.kind }), uItem).catch(() => ({ landed: false }));
+    back = Boolean(l.landed) && !l.short;
+    short = l.landed && l.short ? String(l.short) : null;
+  }
+  await markItem(sql, row, item, back ? 'undone' : 'done', { result: back ? { ok: true, undone: true }
+    : short ? { ok: true, undoWhy: short, changedSince: false, noRetry: true } : { ok: true } });
+}
+
+/**
+ * After an Undo card's record is put back (G6, rule 4), the change that card
+ * undoes finds its record exactly as it left it, but with a new version or
+ * saved time: its after-print is re-stamped from the put-back, so its own
+ * Undo stays offered. Only for a done change whose kind the put-back ran (or
+ * the change's kind's own restamp, kinds/people.js vacation.copy-year).
+ */
+async function restampParent(sql, row, item, inv, res) {
+  const parent = await store.getAction(sql, { id: row.undo_of, companyCode: row.company_code, userId: row.user_id });
+  if (!parent || parent.status !== 'done' || !rowKinds.isRowKind(parent.kind)) return;
+  const PK = rowKinds.spec(parent.kind);
+  const pItems = await store.getItems(sql, parent.id);
+  let changes = [];
+  if (typeof PK.restamp === 'function') changes = (await PK.restamp(sql, parent, pItems, item, res)) || [];
+  else if (inv === parent.kind && res.afterPrint) {
+    const p = pItems.find(x => x.status === 'done' && String(x.record_id) === String(item.record_id) && x.after_print);
+    if (p) changes = [{ seq: p.seq, status: p.status, afterPrint: res.afterPrint }];
+  }
+  for (const c of changes) {
+    await store.setItem(sql, parent.id, c.seq, { status: c.status, after: c.after || null, afterPrint: c.afterPrint || null, result: null });
+  }
+  if (changes.length) {
+    await store.log(sql, { companyCode: row.company_code, actionId: parent.id, event: 'restamped', userId: row.user_id, username: row.username || null,
+      division: parent.division, detail: { by: row.id, record: String(item.record_id) } });
+  }
+}
+
+/** The first failure's sentence: which record, and why. */
+function failText(K, item, out) {
+  const label = labelOf(K, item);
+  if (out.outcome === 'refused') return `${label} could not be changed: ${String(out.message || 'the change was refused').replace(/[.\s]+$/, '')}.`;
+  if (out.outcome === 'gone') return `${label} is gone.`;
+  if (out.outcome === 'stale') return `${label} changed since this card was made.`;
+  return `${label} could not be changed: ${String(out.message || 'the change did not finish').replace(/[.\s]+$/, '')}.`;
+}
+
+async function staleMulti(sql, authz, authorization, row, items, why) {
+  const saved = await finishMulti(sql, authz, row, items, { status: 'stale', message: `${why} Nothing was changed.`, event: 'stale' });
+  const next = await rebuild(sql, authz, authorization, row, items[0]);
+  return { status: 409, body: { ok: false, error: 'Changed', card: clientCard(saved, authz), ...(next ? { next: clientCard(next, authz) } : {}) } };
+}
+
+// The error a refused multi card answers is the card's own message, which
+// says what was put back (the console shows it once).
+const answerOf = (row, authz, status, ok, extra) => {
+  const said = row && row.card && row.card.result && row.card.result.message;
+  const more = extra && extra.error && said ? Object.assign({}, extra, { error: said }) : extra;
+  return { status, body: Object.assign({ ok }, more || {}, { card: clientCard(row, authz) }) };
+};
+
+/** The confirm of a multi card (rules 1 to 5 above). */
+async function executeMulti(sql, authz, authorization, row, items, o) {
+  const K = rowKinds.spec(row.kind);
+  const ctx = { sql, authz, authorization };
+  const noun = nounOf(K);
+  // A confirm again: what an earlier attempt of this card landed, read from
+  // the store, saved (at the latest) since that attempt began.
+  if (Number(row.attempts) > 1) {
+    const at = isoOf((o && o.prevAt) || row.created_at);
+    for (const it of items) {
+      if (it.status === 'undoing') { await readUndoing(sql, row, it); continue; }
+      if (it.status !== 'proposed') continue;
+      const l = await K.landed(sql, row, it).catch(() => ({ landed: false }));
+      if (l.landed) await markItem(sql, row, it, 'done', { after: l.after === undefined ? null : l.after, afterPrint: l.afterPrint || null, result: { ok: true, message: l.message || null, at } });
+    }
+  }
+  const landedAny = () => items.some(i => i.status === 'done');
+  const pol = K.policy(authz, row.division);
+  const prob = pol.ok ? rowKinds.multiProblem(row.kind, items, authz, row.division) : null;
+  if (!pol.ok || prob) {
+    const why = pol.ok ? prob : pol.reason;
+    if (!landedAny()) {
+      const r = await finishMulti(sql, authz, row, items, { status: 'refused', message: `${why} Nothing was changed.`, event: 'refused', detail: { reason: why, stage: 'policy' } });
+      return answerOf(r, authz, 403, false, { error: why });
+    }
+    const r = await finishMulti(sql, authz, row, items, { status: 'partial', message: `${why} What an earlier attempt changed stays as it is.`, lines: multiLines(K, items),
+      event: 'refused', detail: { reason: why, stage: 'policy' } });
+    return answerOf(r, authz, 403, false, { error: why });
+  }
+  const pending = items.filter(i => i.status === 'proposed');
+  // 1. Every record not yet changed is read again and compared before
+  // anything is written. A kind that can read them all at once does
+  // (preflightMany: one read of the tab for every figure); a record it
+  // leaves out is read on its own.
+  let many = null;
+  if (typeof K.preflightMany === 'function' && pending.length > 1) {
+    try { many = await K.preflightMany(ctx, row, pending); } catch (err) {
+      console.error('[mathis-actions] multi preflight (all at once) failed:', err.message);
+      many = null;
+    }
+  }
+  const current = new Map();
+  for (const it of pending) {
+    let pre = many && many.get(it.seq);
+    if (!pre) {
+      try { pre = await K.preflight(ctx, row, it); } catch (err) {
+        console.error('[mathis-actions] multi preflight failed:', err.message);
+        pre = { error: 'The record could not be read.', status: 500 };
+      }
+    }
+    if (pre.error) {
+      if ((pre.status === 401 || pre.status === 403) && !landedAny()) {
+        const r = await finishMulti(sql, authz, row, items, { status: 'refused', message: `${pre.error} Nothing was changed.`, event: 'refused', detail: { reason: pre.error, stage: 'read' } });
+        return answerOf(r, authz, 403, false, { error: pre.error });
+      }
+      const r = await finishMulti(sql, authz, row, items, { status: 'interrupted', event: 'interrupted', lines: landedAny() ? multiLines(K, items) : [],
+        message: `${pre.error} Nothing ${landedAny() ? 'more ' : ''}was changed. Confirm again, or cancel.` });
+      return answerOf(r, authz, 503, false);
+    }
+    if (pre.gone || pre.stale) {
+      const why = pre.gone ? `${labelOf(K, it)} is gone.` : `${labelOf(K, it)} changed since this card was made.`;
+      if (!landedAny()) return staleMulti(sql, authz, authorization, row, items, why);
+      await markItem(sql, row, it, 'stale', { result: { ok: false, why } });
+      await store.setState(sql, row.id, { status: 'executing', result: { phase: 'undoing', head: `Not done: ${why}` }, fromStatus: 'executing' });
+      await putBackAll(sql, ctx, row, items, K);
+      const r = await endAfterUndo(sql, authz, row, items, K, { head: `Not done: ${why}`, reason: why });
+      return answerOf(r, authz, 409, false, { error: why });
+    }
+    current.set(it.seq, pre.current);
+  }
+  // 3. The card's order, each after-state stored as it lands.
+  for (const it of pending) {
+    let out;
+    try { out = await K.run(ctx, row, it, current.get(it.seq)); } catch (err) {
+      console.error('[mathis-actions] multi handler threw:', err.message);
+      out = { outcome: 'error', answer: { status: 500, body: { error: 'The change did not finish.' } } };
+    }
+    if (out.outcome === 'error') {
+      const l = await K.landed(sql, row, it).catch(() => ({ landed: false }));
+      if (l.landed) out = { outcome: 'landed', after: l.after, afterPrint: l.afterPrint, message: l.message, answer: out.answer };
+    }
+    const landedAt = new Date().toISOString();
+    const a = out.answer || {};
+    const call = (it.request && it.request.call) || {};
+    // One row per record (its seq): executed, or item_refused / item_stale /
+    // item_error; the card's own outcome is its own row (done, refused, ...).
+    await store.log(sql, { companyCode: row.company_code, actionId: row.id, seq: it.seq, event: ['landed', 'noop'].includes(out.outcome) ? 'executed' : `item_${out.outcome}`,
+      userId: authz.userId, username: authz.username, division: row.division, detail: capJson({
+        before: it.before, source_text: row.source_text, confirmer: authz.username, handler: call.handler || null, method: call.method || null,
+        query: call.query || null, body: call.body, answer: a.status ? { status: a.status, body: a.body } : null, after: out.after === undefined ? null : out.after,
+      }) });
+    if (out.outcome === 'landed' || out.outcome === 'noop') {
+      await markItem(sql, row, it, out.outcome === 'noop' ? 'noop' : 'done', { after: out.after === undefined ? null : out.after, afterPrint: out.afterPrint || null,
+        result: { ok: true, noop: out.outcome === 'noop', message: out.message || null, ...(out.outcome === 'noop' ? {} : { at: landedAt }) } });
+      continue;
+    }
+    // 4. The first failure: nothing landed is a one-record card's answer; else put back.
+    const why = failText(K, it, out);
+    if (!landedAny()) {
+      if (out.outcome === 'stale' || out.outcome === 'gone') return staleMulti(sql, authz, authorization, row, items, why);
+      if (out.outcome === 'error') {
+        const r = await finishMulti(sql, authz, row, items, { status: 'interrupted', event: 'interrupted', message: `${why} Nothing was changed. Confirm again, or cancel.` });
+        return answerOf(r, authz, 503, false);
+      }
+      await markItem(sql, row, it, 'refused', { result: { ok: false, why } });
+      const r = await finishMulti(sql, authz, row, items, { status: 'refused', message: `Not done: ${why} Nothing was changed.`, lines: multiLines(K, items),
+        event: 'refused', reason: why, head: `Not done: ${why}` });
+      return answerOf(r, authz, a.status === 400 ? 400 : a.status === 409 ? 409 : 403, false, { error: why });
+    }
+    await markItem(sql, row, it, out.outcome === 'error' ? 'error' : out.outcome === 'refused' ? 'refused' : 'stale', { result: { ok: false, why } });
+    const head = `Not done: ${why}`;
+    await store.setState(sql, row.id, { status: 'executing', result: { phase: 'undoing', head, reason: why }, fromStatus: 'executing' });
+    await putBackAll(sql, ctx, row, items, K);
+    const r = await endAfterUndo(sql, authz, row, items, K, { head, reason: why });
+    return answerOf(r, authz, r.status === 'partial' ? 409 : (a.status === 400 ? 400 : a.status === 409 || out.outcome !== 'refused' ? 409 : 403), false, { error: why });
+  }
+  return answerOf(await doneMulti(sql, authz, row, items, K, noun), authz, 200, true);
+}
+
+/** Every record landed: done, with one Undo for all of them. `authz` null: the sweep (Undo is offered once the owner opens it). */
+async function doneMulti(sql, authz, row, items, K, noun, from) {
+  const changed = items.filter(i => i.status === 'done');
+  const msgs = items.map(i => i.result && i.result.message).filter(Boolean);
+  const message = changed.length
+    ? `Done: ${changed.length === items.length ? `all ${items.length} ${noun}` : `${changed.length} of the ${items.length} ${noun}`} changed.`
+    : `Nothing needed changing: the ${items.length} ${noun} were already as asked.`;
+  const lines = msgs.length ? msgs : multiLines(K, items);
+  const undo = authz ? multiUndoOffer(authz, row, items, K) : { offered: false, note: 'Undo is offered from the card once it is opened again.' };
+  return finishMulti(sql, authz, row, items, { status: 'done', message, lines, undo, from, event: from && from !== 'executing' ? 'settled_done' : 'done' });
+}
+
+/**
+ * A multi card left executing (the request died part way): the store says
+ * which records landed. A put-back that was under way ends as its outcome
+ * reads (refused, or partial with Retry undo); else done when every record
+ * landed, interrupted when some did not (Confirm again finishes the rest,
+ * Cancel puts back what was saved).
+ */
+async function settleMulti(sql, row, actor, items) {
+  const K = rowKinds.spec(row.kind);
+  for (const it of items) {
+    if (it.status === 'undoing') { await readUndoing(sql, row, it); continue; }
+    if (it.status !== 'proposed') continue;
+    let l;
+    try { l = await K.landed(sql, row, it); } catch (err) {
+      console.error('[mathis-actions] stuck check failed:', err.message);
+      return row;
+    }
+    if (l.landed) {
+      await markItem(sql, row, it, 'done', { after: l.after === undefined ? null : l.after, afterPrint: l.afterPrint || null,
+        result: { ok: true, message: l.message || null, at: isoOf(row.confirmed_at || row.created_at) } });
+    }
+  }
+  const ownerAuthz = actor && actor.companyCode ? actor : null;
+  const from = row.status;
+  const res = row.result || {};
+  if (res.phase === 'undoing') {
+    const head = res.head || 'Not done.';
+    return endAfterUndo(sql, ownerAuthz, row, items, K, { head, reason: res.reason || null, from, event: 'settled',
+      until: row.card && row.card.result && row.card.result.undo && row.card.result.undo.until });
+  }
+  if (items.every(i => ['done', 'noop'].includes(i.status))) return doneMulti(sql, ownerAuthz, row, items, K, nounOf(K), from);
+  if (from !== 'executing') return row;
+  const n = items.filter(i => i.status === 'done').length;
+  const message = n
+    ? `${n} of the ${items.length} ${nounOf(K)} ${wasWere(n)} saved before the attempt stopped. Confirm again to finish the rest, or Cancel to put back what was saved.`
+    : 'The last attempt did not finish. Confirm again, or cancel.';
+  return finishMulti(sql, ownerAuthz, row, items, { status: 'interrupted', message, lines: n ? multiLines(K, items) : [], event: 'interrupted' });
+}
+
+/** Cancel of an interrupted multi card (claimed 'releasing'): what landed is put back. */
+async function cancelMulti(sql, ctx, row, items) {
+  const K = rowKinds.spec(row.kind);
+  for (const it of items) {
+    if (it.status === 'undoing') { await readUndoing(sql, row, it); continue; }
+    if (it.status !== 'proposed') continue;
+    const l = await K.landed(sql, row, it).catch(() => ({ landed: false }));
+    if (l.landed) {
+      await markItem(sql, row, it, 'done', { after: l.after === undefined ? null : l.after, afterPrint: l.afterPrint || null,
+        result: { ok: true, message: l.message || null, at: isoOf(row.confirmed_at || row.created_at) } });
+    }
+  }
+  if (items.every(i => ['done', 'noop'].includes(i.status))) {
+    const r = await doneMulti(sql, ctx.authz, row, items, K, nounOf(K), 'releasing');
+    return answerOf(r, ctx.authz, 409, false, { error: 'That change had landed: it is done.' });
+  }
+  if (!items.some(i => i.status === 'done')) {
+    const r = await finishMulti(sql, ctx.authz, row, items, { status: 'cancelled', message: 'Cancelled. Nothing was saved.', from: 'releasing', event: 'cancelled' });
+    return answerOf(r, ctx.authz, 200, true);
+  }
+  const head = 'Cancelled.';
+  await putBackAll(sql, ctx, row, items, K);
+  const still = items.filter(i => STILL.includes(i.status));
+  if (!still.length) {
+    const back = items.filter(i => i.status === 'undone').map(i => labelOf(K, i));
+    const r = await finishMulti(sql, ctx.authz, row, items, { status: 'cancelled', from: 'releasing', event: 'cancelled', lines: multiLines(K, items),
+      message: `Cancelled: ${listText(back)} had been saved and ${wasWere(back.length)} put back. Nothing of this card is changed now.` });
+    return answerOf(r, ctx.authz, 200, true);
+  }
+  const r = await endAfterUndo(sql, ctx.authz, row, items, K, { head, reason: 'Cancelled.', from: 'releasing', event: 'cancelled' });
+  return answerOf(r, ctx.authz, 409, false, { error: r.card && r.card.result ? r.card.result.message : 'Cancelled, but not everything could be put back.' });
+}
+
+/**
+ * Retry undo (op undo on a partial multi card): the records still changed
+ * are put back again, each only while it is as the change left it, within
+ * the 24 hours the card first offered.
+ */
+async function retryUndo({ sql, authz, authorization }, row, { threadId, refuse }) {
+  const u = row.card && row.card.result && row.card.result.undo;
+  if (!u || !u.retry || !u.offered) return refuse(409, 'There is nothing left to put back on this card.');
+  if (u.until && Date.parse(u.until) <= Date.now()) return refuse(409, 'Retry undo was offered for 24 hours, and that time is up.');
+  const K = rowKinds.spec(row.kind);
+  const still = (await store.getItems(sql, row.id)).filter(i => STILL.includes(i.status));
+  if (still.some(i => { const inv = K.inverse(i); return !inv || !rowKinds.spec(inv) || !rowKinds.spec(inv).policy(authz, row.division).ok; })) {
+    return refuse(403, K.noUndoAtLevel(still[0] || {}));
+  }
+  const claimed = await store.claimRetry(sql, { id: row.id, companyCode: authz.companyCode, userId: authz.userId, threadId });
+  if (!claimed) {
+    const now = await answerFromState(sql, authz, row);
+    return { status: 409, body: { ok: false, error: 'This card is busy. Try again in a moment.', card: now.body.card } };
+  }
+  const items = await store.getItems(sql, row.id);
+  const res = row.result || {};
+  const head = res.head || 'Not done.';
+  await store.setState(sql, row.id, { status: 'executing', result: Object.assign({}, res, { phase: 'undoing' }), fromStatus: 'executing' });
+  await store.log(sql, { companyCode: row.company_code, actionId: row.id, event: 'retry_undo', userId: authz.userId, username: authz.username, division: row.division });
+  await putBackAll(sql, { sql, authz, authorization }, Object.assign({}, claimed, { result: res }), items, K);
+  const r = await endAfterUndo(sql, authz, Object.assign({}, claimed, { result: res }), items, K, { head, reason: res.reason || null, until: u.until, event: 'retried' });
+  return answerOf(r, authz, r.status === 'partial' ? 409 : 200, r.status !== 'partial', r.status === 'partial' ? { error: r.card.result.message } : {});
+}
+
+/**
+ * An Undo card of several records keeps the limits a proposed card keeps
+ * (propose.js): at most LIMITS.recordsPerCard records, and the kind's own
+ * multi rules (kinds/multi.js), so every Undo card can finish in one confirm.
+ */
+function undoCardProblem(out, authz) {
+  const n = Array.isArray(out.items) ? out.items.length : 0;
+  if (n <= 1) return null;
+  if (n > store.LIMITS.recordsPerCard) return `An Undo card can change at most ${store.LIMITS.recordsPerCard} records, and this one would change ${n}. Change them on the page instead.`;
+  return rowKinds.multiProblem(out.kind, out.items, authz, out.division);
+}
+
+/** Undo of a done multi card: one card that puts every changed record back (one changed since: refused whole). */
+async function undoMultiRow({ sql, authz, authorization }, row, items, { threadId, today, refuse }) {
+  const K = rowKinds.spec(row.kind);
+  const landed = items.filter(i => i.status === 'done');
+  if (!landed.length) return refuse(409, 'There is nothing to undo on this card.');
+  if (!row.finished_at || Date.now() - Date.parse(row.finished_at) > store.UNDO_MS) return refuse(409, 'Undo was offered for 24 hours, and that time is up.');
+  const old = landed.filter(i => tooOld(row, i));
+  if (old.length) return refuse(409, `Undo was offered for 24 hours from when each record was saved, and that time is up for ${listText(old.map(i => labelOf(K, i)))}.`);
+  const offer = multiUndoOffer(authz, row, items, K);
+  if (!offer.offered) return refuse(landed.some(i => !K.inverse(i)) ? 409 : 403, offer.note || 'No Undo for this change.');
+  const ctx = { sql, authz, authorization };
+  const actionId = store.newActionId();
+  const b = new preview.Build({ sql, authz, authorization, threadId, turnId: null, actionId,
+    message: `Undo: ${row.card && row.card.title}`, chain: [], today: today || new Date().toISOString().slice(0, 10), attachments: [] });
+  const outs = [];
+  for (const it of landed) {
+    let check;
+    try { check = await K.undoCheck(ctx, row, it); } catch (err) { check = { reason: 'The record could not be read.', status: 503 }; }
+    if (!check.ok) return refuse(check.status || 409, check.status === 503 ? check.reason : `${labelOf(K, it)} changed since, so Undo is no longer offered for this card. Ask for the change you want instead.`);
+    let out;
+    try { out = await K.buildUndo(b, row, it, check); } catch (err) {
+      console.error('[mathis-actions] multi undo card failed:', err.message);
+      out = null;
+    }
+    if (!out || !out.card || !Array.isArray(out.items) || out.items.length !== 1) return refuse(409, (out && (out.error || out.refused)) || 'An undo card could not be made.');
+    outs.push(out);
+  }
+  const IK = rowKinds.spec(outs[0].kind);
+  let out = outs[0];
+  if (outs.length > 1) {
+    out = KM.merge(b, outs, { noun: nounOf(IK), one: (IK.multi && IK.multi.one) || 'record', title: () => String((row.card && row.card.title) || 'the change') });
+    if (out.error) return refuse(409, out.error);
+  }
+  const big = undoCardProblem(out, authz);
+  if (big) return refuse(409, big);
+  out.card.undoOf = row.id;
+  out.card.title = `Undo: ${out.card.title}`;
+  const saved = await store.saveForTurn(sql, {
+    id: actionId, companyCode: authz.companyCode, userId: authz.userId, username: authz.username, threadId, turnId: null,
+    sourceText: `Undo of ${row.id}`, kind: out.kind, verb: out.verb, division: out.division, status: 'proposed', card: out.card,
+    undoOf: row.id,
+  }, out.items);
+  if (!saved.row) return refuse(503, 'The undo card could not be saved.');
+  await afterNewCard(sql, authz, saved.row, out);
+  return { status: 200, body: { ok: true, card: clientCard(saved.row, authz) } };
+}
+
 async function alreadyGone(sql, authz, row, item, detail) {
   const t = await poSync.readTombstones(sql, row.company_code, [{ kind: poSync.TOMB_PO, scope: row.division, record_id: item.record_id }]);
   const tomb = [...t.values()][0];
@@ -617,6 +1264,9 @@ async function cancel({ sql, authz, authorization }, { id, thread, caps }) {
     }
     return files.cancelFiles({ sql, authz, authorization }, row, threadId);
   }
+  if (row.status === 'interrupted' && rowKinds.isRowKind(row.kind) && oldMultiFor(caps) && isMultiRow(row, await store.getItems(sql, row.id))) {
+    return { status: 409, body: { ok: false, error: OLD_MULTI, card: clientCard(row, authz) } };
+  }
   if (row.status === 'interrupted' || row.status === 'releasing') {
     const claimed = await store.claimRelease(sql, { id: row.id, companyCode: co, userId: authz.userId, threadId });
     if (!claimed) {
@@ -629,6 +1279,8 @@ async function cancel({ sql, authz, authorization }, { id, thread, caps }) {
     let released = 0, restored = 0;
     try {
       const items = await store.getItems(sql, claimed.id);
+      // A multi card (G6): what its attempt saved is put back.
+      if (isMultiRow(claimed, items)) return await cancelMulti(sql, { sql, authz, authorization }, claimed, items);
       const item = items[0];
       const K = rowKinds.spec(claimed.kind);
       if (item && K) {
@@ -704,8 +1356,20 @@ async function undo({ sql, authz, authorization }, { id, thread, today, seq, mod
     return files.takeBack({ sql, authz, authorization }, row, { threadId, seq, mode });
   }
   const refuse = (status, error) => ({ status, body: { ok: false, error, card: clientCard(row, authz) } });
+  // Retry undo (G6): a partial multi card's records still changed, put back.
+  if (row.status === 'partial' && rowKinds.isRowKind(row.kind)) {
+    if (oldMultiFor(caps)) return refuse(409, OLD_MULTI);
+    return retryUndo({ sql, authz, authorization }, row, { threadId, refuse });
+  }
   if (row.status !== 'done' || !row.result || !row.result.ok || row.result.noop) return refuse(409, 'There is nothing to undo on this card.');
-  if (rowKinds.isRowKind(row.kind)) return undoRow({ sql, authz, authorization }, row, { threadId, today, refuse });
+  if (rowKinds.isRowKind(row.kind)) {
+    const items = await store.getItems(sql, row.id);
+    if (isMultiRow(row, items)) {
+      if (oldMultiFor(caps)) return refuse(409, OLD_MULTI);
+      return undoMultiRow({ sql, authz, authorization }, row, items, { threadId, today, refuse });
+    }
+    return undoRow({ sql, authz, authorization }, row, { threadId, today, refuse, caps });
+  }
   const inv = INVERSE[row.kind];
   if (!inv) return refuse(409, 'No Undo for a move. Moving it back is a new move.');
   if (!row.finished_at || Date.now() - Date.parse(row.finished_at) > store.UNDO_MS) return refuse(409, 'Undo was offered for 24 hours, and that time is up.');
@@ -765,7 +1429,7 @@ async function undo({ sql, authz, authorization }, { id, thread, today, seq, mod
  * hours, only while the record still has the after-print the change left,
  * and only where the reader's level allows the inverse now.
  */
-async function undoRow({ sql, authz, authorization }, row, { threadId, today, refuse }) {
+async function undoRow({ sql, authz, authorization }, row, { threadId, today, refuse, caps }) {
   const K = rowKinds.spec(row.kind);
   const items = await store.getItems(sql, row.id);
   const item = items[0];
@@ -788,6 +1452,10 @@ async function undoRow({ sql, authz, authorization }, row, { threadId, today, re
     out = null;
   }
   if (!out || !out.card) return refuse(409, (out && (out.error || out.refused)) || 'An undo card could not be made.');
+  // A year's copy is taken back as a card of several figures (G6).
+  if (Array.isArray(out.items) && out.items.length > 1 && oldMultiFor(caps)) return refuse(409, OLD_MULTI);
+  const big = undoCardProblem(out, authz);
+  if (big) return refuse(409, big);
   out.card.undoOf = row.id;
   out.card.title = `Undo: ${out.card.title}`;
   const saved = await store.saveForTurn(sql, {
@@ -1021,6 +1689,7 @@ async function settleRow(sql, row, actor) {
 async function settleRowKind(sql, row, actor) {
   const K = rowKinds.spec(row.kind);
   const items = await store.getItems(sql, row.id);
+  if (isMultiRow(row, items)) return settleMulti(sql, row, actor, items);
   const item = items[0];
   if (!item) return row;
   let l;
@@ -1227,7 +1896,7 @@ function statusLines(rows) {
     expired: 'expired unconfirmed (nothing changed)',
     cancelled: 'cancelled by the user (nothing changed)',
     superseded: 'replaced by a newer card (nothing changed)',
-    partial: 'partly done: some files were filed and some were not; the card lists which',
+    partial: 'partly done: some of it was saved (or filed) and some was not; the card lists exactly which, and offers Retry undo where it can',
   };
   const out = [];
   const list = (rows || []).filter(r => r.status !== 'answered').slice(-10);

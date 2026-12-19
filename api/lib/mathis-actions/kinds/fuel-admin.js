@@ -45,6 +45,9 @@ const S = F.S;
 const NUM = F.NUM;
 const WHO = S(120, 'Whose entry, by their sign-in name or the employee on it, as typed. Leave out unless the user named someone.');
 const REF = { date: F.DATE, truck: F.TRUCK, employee: WHO, entry: F.ENTRY };
+// G6: several entries on one card, each named as one entry is.
+const ENTRIES = { type: 'array', maxItems: 25, items: { type: 'object', additionalProperties: false, properties: REF },
+  description: 'Several entries given the same change, each named as one entry is (its day, truck, whose, or a choice\'s text). Instead of naming one entry on its own.' };
 const MATCH = S(200, 'The saved statement match, by its fuel account and month as the user said it ("Guttman December"), or a choice\'s text from an earlier question.');
 const TRUCK_NO = NUM('The truck number, as typed.');
 
@@ -65,16 +68,19 @@ const VEHICLE_CLEAR = { type: 'array', maxItems: 5, items: { type: 'string', enu
 const TOOLS = [
   {
     name: 'propose_fuel_approval', kind: 'fueladmin.approve-unapprove', family: 'fuel-admin', verb: 'edit', danger: false, ledger: 'only:owner', home: DIVISION,
-    description: 'Prepare approving a submitted fuel entry in Fuel Admin, or un-approving an approved one (that also clears its balance mark), for the user to confirm. One entry per card. Fuel Admin only.',
+    description: 'Prepare approving a submitted fuel entry in Fuel Admin, or un-approving an approved one (that also clears its balance mark), for the user to confirm. Several entries approved (or un-approved) together are one card: name them in entries (up to 25). Fuel Admin only.',
+    oneDescription: 'Prepare approving a submitted fuel entry in Fuel Admin, or un-approving an approved one (that also clears its balance mark), for the user to confirm. One entry per card. Fuel Admin only.',
     schema: () => ({ type: 'object', additionalProperties: false, properties: Object.assign({}, REF,
-      { approve: { type: 'boolean', description: 'true: approve it; false: un-approve it (back to submitted).' } }), required: ['approve'] }),
+      { approve: { type: 'boolean', description: 'true: approve it; false: un-approve it (back to submitted).' }, entries: ENTRIES }), required: ['approve'] }),
   },
   {
     name: 'propose_fuel_balance', kind: 'fueladmin.balance', family: 'fuel-admin', verb: 'edit', danger: false, ledger: 'only:owner', home: DIVISION,
-    description: 'Prepare marking one approved fuel entry balanced, an issue (with a note), or back to not balanced, in Fuel Admin, for the user to confirm. One entry per card. Fuel Admin only.',
+    description: 'Prepare marking an approved fuel entry balanced, an issue (with a note), or back to not balanced, in Fuel Admin, for the user to confirm. Several entries given the same mark are one card: name them in entries (up to 25). Fuel Admin only.',
+    oneDescription: 'Prepare marking one approved fuel entry balanced, an issue (with a note), or back to not balanced, in Fuel Admin, for the user to confirm. One entry per card. Fuel Admin only.',
     schema: () => ({ type: 'object', additionalProperties: false, properties: Object.assign({}, REF, {
       mark: { type: 'string', enum: ['balanced', 'issue', 'pending'], description: '"balanced", "issue", or "pending" (not balanced yet), as the user said.' },
       note: S(500, 'The issue\'s note, the user\'s own words. Only with an issue.'),
+      entries: ENTRIES,
     }), required: ['mark'] }),
   },
   {
@@ -180,6 +186,30 @@ async function pickOffice(b, input, { kind, status, what }) {
   return { out: needsOut(P, kind, DIVISION, 'entry', pool.length ? `Which ${what}?` : `No ${what} matches that. Which one?`, (pool.length ? pool : list).map(lab)) };
 }
 
+// ── Several entries on one card (G6) ────────────────────────────────────────
+
+const refText = r => [clean(r && r.entry), clean(r && r.date), r && r.truck != null && r.truck !== '' ? `truck ${r.truck}` : '', clean(r && r.employee)]
+  .filter(Boolean).join(' ');
+/**
+ * entries: the same approval, or the same balance mark, on several entries,
+ * one card (./multi.js): each entry resolved and checked as its own card
+ * would be, all or nothing at the confirm (execute.js).
+ */
+function manyEntries(one, title) {
+  return async (b, input) => {
+    const list = Array.isArray(input && input.entries) ? input.entries : null;
+    if (!list || !list.length) return one(b, input);
+    if (Object.keys(REF).some(k => input[k] != null && input[k] !== '')) return { error: 'Name the entries in entries only, not one on its own as well.' };
+    const rest = Object.assign({}, input);
+    delete rest.entries;
+    return require('./multi').buildMany(b, list, ref => one(b, Object.assign({}, rest, ref)), {
+      noun: 'fuel entries', one: 'fuel entry', which: refText, title: n => title(n, input),
+    });
+  };
+}
+const approvalMany = manyEntries((b, input) => buildApproval(b, input), (n, input) => `${input.approve ? 'Approve' : 'Un-approve'} ${n} fuel entries`);
+const balanceMany = manyEntries((b, input) => buildBalance(b, input), (n, input) => `Balance ${n} fuel entries \u00b7 ${BALANCE_TEXT[input.mark] || input.mark}`);
+
 // ── fueladmin.approve-unapprove ─────────────────────────────────────────────
 
 async function buildApproval(b, input, preset) {
@@ -231,6 +261,13 @@ async function buildApproval(b, input, preset) {
 }
 
 const statusMessage = (e, to) => (to === 'approved' ? `Approved ${entryLabel(e)}.` : `Un-approved ${entryLabel(e)}: it is back to submitted.`);
+/** An approval that was to set a balance mark back, and did not (null: it did, or had none to set). */
+function markShort(e, mark) {
+  if (!mark || !mark.status || !e || e.status !== 'approved') return null;
+  if (e.balance_status === mark.status && (e.balance_note || null) === (mark.note || null)) return null;
+  return `its balance mark (${BALANCE_TEXT[mark.status] || mark.status}${mark.note ? `: ${mark.note}` : ''}) could not be set again, so set it in Fuel Admin`;
+}
+const shortMessage = (msg, short) => (short ? `${msg.replace(/\.$/, '')}, but ${short}.` : msg);
 
 const approvalRun = {
   async preflight(ctx, row, item) {
@@ -251,14 +288,18 @@ const approvalRun = {
       const m = await C.runCall(ctx, { handler: HANDLER, method: 'POST', query: { action: 'balance' }, body: { ids: [e.id], balance_status: mark.status, balance_note: mark.note || null } });
       if (m.status === 200 && m.body && Array.isArray(m.body.entries) && m.body.entries[0]) e = entryOf(m.body.entries[0]);
     }
+    // The balance mark is part of this change (an Undo of an un-approve):
+    // approved again without it is a change that landed only in part.
+    const short = markShort(e, mark);
     return { outcome: 'landed', answer: a, after: { status: e.status, id: e.id, balance: e.balance_status, note: e.balance_note }, afterPrint: entryPrint(e),
-      message: statusMessage(e, item.after.status) };
+      message: shortMessage(statusMessage(e, item.after.status), short), ...(short ? { short } : {}) };
   },
   async landed(sql, row, item) {
     const now = await readEntry(sql, row.company_code, item.record_id);
     if (!now || now.status !== item.after.status || now.updated_at === (item.before && item.before.at)) return { landed: false };
+    const short = markShort(now, item.request && item.request.restoreBalance);
     return { landed: true, after: { status: now.status, id: now.id, balance: now.balance_status, note: now.balance_note }, afterPrint: entryPrint(now),
-      message: statusMessage(now, item.after.status) };
+      message: shortMessage(statusMessage(now, item.after.status), short), ...(short ? { short } : {}) };
   },
   goneMessage() { return 'That fuel entry is gone. Nothing was changed.'; },
 };
@@ -934,9 +975,42 @@ const KINDS = {
     confirmText: rec => C.typeable(rec && rec.account !== undefined ? matchLabel(rec) : txt(rec)), touched: matchTouched, run: matchDeleteRun }),
 };
 
+// G6: approvals and balance marks may be several entries on one card. Each
+// entry is named by its day and truck (its block's heading), who submitted
+// it, for whom and its gallons; the rest of the entry is not repeated. The
+// lines every entry's card carries are said once, of them all.
+const ENTRY_IDENTITY = ['owner', 'employee', 'gallons', 'balance_note'];
+const ENTRIES_PLURAL = [
+  [/^Approved in Fuel Admin, under your name: it can be balanced/, 'Approved in Fuel Admin, under your name: they can be balanced'],
+  [/^Back to submitted in Fuel Admin: it leaves the approved entries and its approval is cleared$/, 'Back to submitted in Fuel Admin: they leave the approved entries and their approvals are cleared'],
+  [/^Its balance mark is put back as it was before it was un-approved$/, 'Their balance marks are put back as they were before they were un-approved'],
+  [/^Back to not balanced in Fuel Admin: who balanced it is cleared$/, 'Back to not balanced in Fuel Admin: who balanced them is cleared'],
+  [/^Un-approving clears its balance mark \((.*)\), as the page does\.$/, 'Un-approving clears their balance marks ($1), as the page does.'],
+  [/^Undo \(for 24 hours, while the entry is unchanged\) /, 'Undo (for 24 hours, while the entries are unchanged) '],
+  [/ un-approves it$/, ' un-approves them'],
+  [/ approves it again( and puts its balance mark back)?$/, (m, back) => ` approves them again${back ? ' and puts their balance marks back' : ''}`],
+  [/ puts its balance mark back as it was$/, ' puts their balance marks back as they were'],
+];
+const entriesPlural = t => ENTRIES_PLURAL.reduce((s, [re, to]) => s.replace(re, to), String(t));
+for (const k of ['fueladmin.approve-unapprove', 'fueladmin.balance']) {
+  Object.assign(KINDS[k], { multi: { max: 25, noun: 'fuel entries', one: 'fuel entry', list: 'entries', identity: ENTRY_IDENTITY, plural: entriesPlural },
+    label: item => txt(item && item.before && item.before.label) || 'a fuel entry' });
+}
+// An un-approval clears an entry's balance mark, and its put-back is two
+// saves (approve, then the mark again) that cannot be checked as one: an
+// entry that is balanced or marked an issue is un-approved on a card of its
+// own, as a change with no exact Undo would be.
+KINDS['fueladmin.approve-unapprove'].multi.itemProblem = item => {
+  const bf = (item && item.before) || {};
+  const req = (item && item.request) || {};
+  const clears = item && item.after && item.after.status === 'submitted' && bf.balance && bf.balance !== 'pending';
+  if (!clears && !(req.restoreBalance && req.restoreBalance.status)) return null;
+  return `${txt(bf.label) || 'That entry'} is ${clears ? (BALANCE_TEXT[bf.balance] || bf.balance).toLowerCase() : 'to get its balance mark back'}: un-approving it clears that mark, and putting it back takes two saves, so it is its own card.`;
+};
+
 const BUILDERS = {
-  propose_fuel_approval: buildApproval,
-  propose_fuel_balance: buildBalance,
+  propose_fuel_approval: approvalMany,
+  propose_fuel_balance: balanceMany,
   propose_fuel_office_edit: buildOfficeEdit,
   propose_fuel_office_delete: buildOfficeDelete,
   propose_fuel_vehicle: buildVehicle,

@@ -50,7 +50,8 @@ function stripOrder(o) {
 // ── The build context ───────────────────────────────────────────────────────
 
 /**
- * ctx: { sql, authz, authorization, threadId, turnId, actionId, message, chain, today, attachments }
+ * ctx: { sql, authz, authorization, threadId, turnId, actionId, message, chain, today, attachments, multi }
+ *   multi  the console draws a card of several records (G6)
  */
 class Build {
   constructor(ctx) {
@@ -328,7 +329,9 @@ function filterCard(card, authz) {
         ...(l.name ? { name: txt(l.name) } : {}),
       })) } : {}),
       ...(Array.isArray(r.files) ? { files: r.files.map(fileResultOut).filter(Boolean) } : {}),
-      undo: r.undo ? { offered: Boolean(r.undo.offered), ...(r.undo.until ? { until: r.undo.until } : {}), note: txt(r.undo.note) }
+      // retry (G6): a partial card of several records offers Retry undo.
+      undo: r.undo ? { offered: Boolean(r.undo.offered), ...(r.undo.until ? { until: r.undo.until } : {}), ...(r.undo.retry ? { retry: true } : {}),
+        note: txt(r.undo.note) }
         : { offered: false, note: '' },
     };
   }

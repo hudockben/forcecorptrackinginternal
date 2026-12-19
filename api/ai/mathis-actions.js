@@ -12,6 +12,7 @@
  *        Every POST from a console that can draw a file card (m13) carries
  *        caps: ['files']; a file card refuses confirm, cancel and undo
  *        without it (409: an older tab cannot show what it would file).
+ *        m18 adds 'multi': a card of several records (G6) likewise.
  *   GET  ?id=<action id>[&thread=]                     one card
  *   GET  ?thread=<thread id>                           the caller's cards in a thread
  *   GET  ?log=division&division=<d>                    the division's change log
@@ -39,10 +40,11 @@ function acksFrom(v) {
   return Array.isArray(v) ? [...new Set(v.filter(x => x === 'audience'))] : [];
 }
 
-// What the console that sent this can draw (m13 sends ['files']): a file card
-// is confirmed, cancelled or taken back only from one that can show it.
+// What the console that sent this can draw (m13 sends ['files'], m18 also
+// 'multi'): a file card, or a card of several records, is confirmed,
+// cancelled or taken back only from one that can show it.
 function capsFrom(v) {
-  return Array.isArray(v) ? [...new Set(v.filter(x => x === 'files'))] : [];
+  return Array.isArray(v) ? [...new Set(v.filter(x => x === 'files' || x === 'multi'))] : [];
 }
 
 // Which file of a filing card an undo is for: its number on the card.

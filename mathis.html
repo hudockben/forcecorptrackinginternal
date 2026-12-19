@@ -815,8 +815,10 @@
        fetches the reader itself the first time a file is previewed, never
        with this page; m17: the scope hint by the prompt says "tap a work
        area" or, beside Change, "to pick a division", and follows the site
-       plan's layout). -->
-  <script src="mathis.js?v=m17" defer></script>
+       plan's layout; m18: a change card of several records — which are
+       still changed, which were put back, and Retry undo — claimed as
+       'multi'). -->
+  <script src="mathis.js?v=m18" defer></script>
   <!-- The site plan, async: the console never waits for it (a deferred map
        ahead of the widget held the prompt back until all of it had arrived).
        It only defines window.MathisNeurons; the page mounts it once both it
@@ -5189,7 +5191,8 @@
       const b = document.createElement('b');
       b.textContent = String(card.title || a.kind || 'Change');
       top.appendChild(b);
-      const st = LOG_STATUS[a.status] || [String(a.status || ''), ''];
+      // A part-done card of several records (not a file card) reads as such.
+      const st = a.status === 'partial' && !Array.isArray(card.files) ? ['Part done', 'warn'] : LOG_STATUS[a.status] || [String(a.status || ''), ''];
       const noop = Boolean(card.result && card.result.noop);
       const badge = document.createElement('span');
       badge.className = 'log-st ' + (noop ? '' : st[1]);

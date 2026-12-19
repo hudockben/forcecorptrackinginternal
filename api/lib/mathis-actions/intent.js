@@ -391,9 +391,48 @@ function clauseWords(c) {
  */
 // "Please do not archive the Ladder Safety document": the delete word negated.
 const NEGATION = /^(?:not|never|don't|dont|do'nt|doesn't|didn't|won't|shouldn't|cannot|can't)$/;
+// G6: the pieces of a text and what split them, so a list of records the
+// split cut ("delete the rebar and mesh rows on the sheet") is read whole.
+const CLAUSE_SPLIT_KEEP = new RegExp(`(${CLAUSE_SPLIT.source})`, 'i');
+const LIST_SEP = /^\s*(?:,|\sand\s)\s*$/i;
+const LIST_MAX_WORDS = 16;
+
+/**
+ * A delete word's object that ends its clause with no preposition, where the
+ * clause was cut at a list's "and" or comma: the object read on through the
+ * list to the first preposition ("the rebar and mesh rows"), as one more
+ * object (ext). Its head must be a family's record noun to count (deleteTargets).
+ */
+function listObject(pieces, ci, w, i, start, only) {
+  const words = w.slice();
+  // Each member of the list as typed ("the rebar", "mesh rows"): a list of
+  // fields ("the SCA status and dates ordered") is no list of records.
+  const members = [w.slice(start)];
+  let k = ci + 1;
+  let prepAt = -1;
+  while (k + 1 < pieces.length && LIST_SEP.test(pieces[k] || '') && words.length - start < LIST_MAX_WORDS) {
+    const nw = clauseWords(pieces[k + 1] || '');
+    const at = nw.findIndex(x => PREPS.has(x));
+    if (at >= 0) { prepAt = words.length + at; words.push(...nw); members.push(nw.slice(0, at)); break; }
+    words.push(...nw);
+    members.push(nw);
+    k += 2;
+  }
+  const p = prepAt >= 0 ? prepAt : words.length;
+  const obj = words.slice(start, p);
+  if (obj.length <= w.length - start) return null;
+  let q = p + 1;
+  while (q < words.length && !PREPS.has(words[q])) q++;
+  const container = words.slice(p + 1, q);
+  return { i, w: words, obj, head: obj[obj.length - 1], p, container, containerHead: container[container.length - 1] || '', only, del: !only,
+    neg: i > 0 && NEGATION.test(w[i - 1]), ext: true, members: members.filter(m => m.length) };
+}
+
 function deleteObjects(text) {
   const out = [];
-  for (const clause of String(text || '').split(CLAUSE_SPLIT)) {
+  const pieces = String(text || '').split(CLAUSE_SPLIT_KEEP);
+  for (let ci = 0; ci < pieces.length; ci += 2) {
+    const clause = pieces[ci];
     const w = clauseWords(clause || '');
     for (let i = 0; i < w.length; i++) {
       let start = -1;
@@ -415,6 +454,10 @@ function deleteObjects(text) {
       const container = w.slice(p + 1, q);
       out.push({ i, w, obj, head: obj[obj.length - 1], p, container, containerHead: container[container.length - 1] || '', only, del: !only,
         neg: i > 0 && NEGATION.test(w[i - 1]) });
+      if (p === w.length) {
+        const ext = listObject(pieces, ci, w, i, start, only);
+        if (ext) out.push(ext);
+      }
     }
   }
   return out;
@@ -475,6 +518,7 @@ function timesheetDeletes(o) {
 // draft", "the VIN from truck 412", "the payment from my sale draft") is a
 // change of it, never its delete.
 const G5_ONE_RECORD = new Set(['entry', 'draft', 'fill-up', 'fillup', 'up', 'submission', 'sale', 'match', 'statement', 'vehicle', 'truck']);
+const G5_FAMILIES = new Set(['fuel', 'fuel-admin', 'quarry-sales']);
 const G5_FIELD_HEADS = new Set(['gallons', 'gallon', 'meter', 'meters', 'begin', 'beginning', 'end', 'ending', 'mileage', 'odometer', 'miles',
   'card', 'site', 'city', 'state', 'tank', 'type', 'balance', 'mark', 'flag', 'vin', 'plate', 'make', 'model', 'year', 'ifta', 'account',
   'ref', 'refs', 'price', 'tons', 'payment', 'customer', 'product', 'location', 'pit', 'employee', 'resolution', 'tick']);
@@ -521,11 +565,28 @@ function deleteTargets(text, families) {
       const nouns = RECORD_NOUNS[f];
       if (!nouns) continue;
       if (only && only !== f) continue;
+      // A list read on past its clause (G6) counts only when it ends on the
+      // family's record noun, or is taken off the family's list by name; and
+      // never when a member of it is a field ("remove the SCA status and dates
+      // ordered from the procurement sheet", "the vendor and contact"): those
+      // clear cells. Taken off a list by name, no member may name a field at all
+      // ("the dates needed and ordered from the sheet").
+      if (o.ext) {
+        const fieldy = x => FIELD_WORDS.has(x) || (G5_FAMILIES.has(f) && G5_FIELD_HEADS.has(x)) || (f === 'timesheet' && TS_FIELD_HEADS.has(x));
+        const members = o.members || [];
+        if (members.some(m => fieldy(m[m.length - 1]))) continue;
+        if (!nouns.has(head)) {
+          if (!(['from', 'off', 'out'].includes(w[p]) && CONTAINER_RE[f] && CONTAINER_RE[f].test(w.slice(p).join(' ')))) continue;
+          if (members.some(m => m.some(fieldy))) continue;
+        }
+      }
       // A G3 record's delete asked not to be done is no delete of it.
       if (G3_DELETE_FAMILIES.has(f) && o.neg) continue;
       if (G3_DELETE_FAMILIES.has(f) && ONE_RECORD_G3.has(containerHead) && ['from', 'off', 'out', 'in'].includes(w[p])) continue;
-      // "remove the Ladder talk from the injury rate": left out of the rate, not archived.
-      if (f === 'safety' && ['from', 'off', 'out'].includes(w[p]) && container.includes('rate')) continue;
+      // "remove the Ladder talk from the injury rate": left out of the rate, not
+      // archived; nor is a Safety Center document deleted ("remove the ladder
+      // and trench safety documents from the sign rate").
+      if ((f === 'safety' || f === 'doc') && ['from', 'off', 'out'].includes(w[p]) && container.includes('rate')) continue;
       // "delete the Timesheet policy safety document": a Safety Center
       // document named as one is the Safety Center's, whatever its name holds.
       if (f !== 'safety' && safetyOwn(o)) continue;
@@ -702,15 +763,12 @@ function unquoted(t) {
 // row"). A deadline holds nothing, so only a field stops it. An order's word
 // in such a record's name ("delete the PO-0043 receipt file") is part of the
 // name, not an order.
-// The clause split, keeping the separators (joinNames puts the message back together).
-const CLAUSE_SPLIT_KEEP = new RegExp(`(${CLAUSE_SPLIT.source})`, 'i');
 const NAME_PREPS = new Set(['to', 'for', 'with', 'about', 'by', 'between', 'into', 'under']);
 const PLACE_PREPS = new Set(['on', 'in', 'at']);
 const HOLDS_NOTHING = new Set(['deadline']);
 const NAME_DETS = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'their', 'his', 'her']);
 const ORDER_HEAD = /^(?:p\.?o\.?s?|orders?|purchase|deliver(?:y|ies)|invoices?|tickets?|po[#-]?\d+)$/;
-const nameFieldHead = (f, x) => FIELD_WORDS.has(x) || (f === 'timesheet' && TS_FIELD_HEADS.has(x))
-  || (['fuel', 'fuel-admin', 'quarry-sales'].includes(f) && G5_FIELD_HEADS.has(x));
+const nameFieldHead = (f, x) => FIELD_WORDS.has(x) || (f === 'timesheet' && TS_FIELD_HEADS.has(x)) || (G5_FAMILIES.has(f) && G5_FIELD_HEADS.has(x));
 function deleteStart(w, i) {
   if (DELETE_WORD.test(w[i])) return i + 1;
   if (w[i] === 'get' && w[i + 1] === 'rid' && w[i + 2] === 'of') return i + 3;
