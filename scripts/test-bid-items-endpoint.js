@@ -545,8 +545,8 @@ async function run() {
     assert('  the statement keeps the stored line\'s price keys (jsonb_each of the line it replaces)', t.upd && /jsonb_each\(e\)/.test(t.upd.sql) && /- 'unit_cost'/.test(t.upd.sql));
     assert('  a line the bid does not hold would be added with no price ("")', t.upd && t.upd.values.some(v => typeof v === 'string' && v.startsWith('{"id"') && JSON.parse(v).unit_cost === ''));
     assert('  the mirror takes the stored price (5), not the sent 99', t.mirror && t.mirror.values.includes(5) && !t.mirror.values.includes(99), t.mirror && JSON.stringify(t.mirror.values));
-    assert('  the answer says the price was kept, and what it is', t.res.body && t.res.body.pricesKept === true
-      && JSON.stringify(t.res.body.prices) === JSON.stringify({ unit_cost: 5 }), JSON.stringify(t.res.body));
+    assert('  the answer says the price was kept and that the line has one, never what it is', JSON.stringify(t.res.body)
+      === JSON.stringify({ ok: true, pricesKept: true, priced: true }), JSON.stringify(t.res.body));
 
     // From a page that does not say so: its price is checked against the stored one.
     t = await put({ preRead: found, lineAfter: stored }, { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 12, unit_cost: 99 } });
@@ -559,14 +559,14 @@ async function run() {
     t = await put({ preRead: [{ kind: 'object', archived: false, lines: [] }] }, { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 1, unit_cost: 7 } });
     assert('level 2, no costFree, a new line with a price: 409 Reload', t.res.statusCode === 409 && t.res.body.error === 'Reload');
     t = await put({ preRead: [{ kind: 'object', archived: false, lines: [] }], lineAfter: { id: 'b1', unit_cost: '' } }, { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 1 } });
-    assert('level 2, no costFree, a new line with no price: 200, added with ""', t.res.statusCode === 200
-      && JSON.stringify(t.res.body.prices) === JSON.stringify({ unit_cost: '' }) && t.mirror && t.mirror.values.includes(0));
+    assert('level 2, no costFree, a new line with no price: 200, added with "", the answer saying it has none', t.res.statusCode === 200
+      && JSON.stringify(t.res.body) === JSON.stringify({ ok: true, pricesKept: true, priced: false }) && t.mirror && t.mirror.values.includes(0), JSON.stringify(t.res.body));
     t = await put({ preRead: [{ kind: 'object', archived: false, lines: [{ ...stored }, { ...stored, unit_cost: 9 }] }] }, { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 12, unit_cost: 5 } });
     assert('level 2, no costFree, two stored lines of the id at 5 and 9, sending 5: 409 (it differs from one)', t.res.statusCode === 409);
     t = await put({ preRead: [{ kind: 'object', archived: false, lines: [{ id: 'b1', unitCost: 7 }] }], lineAfter: { id: 'b1', quantity: 3, unitCost: 7 } },
       { bidItem: { id: 'b1', quantity: 3, unitCost: 7 } });
-    assert('level 2, no costFree, a line priced only by unitCost sent as read: 200, the answer names unitCost',
-      t.res.statusCode === 200 && JSON.stringify(t.res.body.prices) === JSON.stringify({ unitCost: 7 }) && t.mirror && t.mirror.values.includes(7), JSON.stringify(t.res.body));
+    assert('level 2, no costFree, a line priced only by unitCost sent as read: 200, the answer says it has a price, without it',
+      t.res.statusCode === 200 && JSON.stringify(t.res.body) === JSON.stringify({ ok: true, pricesKept: true, priced: true }) && t.mirror && t.mirror.values.includes(7), JSON.stringify(t.res.body));
     for (const [what, row] of [['deleted', { kind: 'null', archived: null, lines: [] }], ['archived', { kind: 'object', archived: true, lines: [stored] }]]) {
       t = await put({ preRead: [row], projectBlobExists: false, keyHolds: what === 'deleted' ? null : { archived: true } },
         { bidItem: { id: 'b1', cost_code: 'Sod', quantity: 12, unit_cost: 99 } });

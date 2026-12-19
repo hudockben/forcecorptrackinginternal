@@ -36,7 +36,11 @@ const { truckingEntryWithoutMoney, dailyRowWithoutMoney, costRowShown, noStore }
 // (api/lib/inventory-links.js).
 const { unlinkInventoryRows, rowsLetGoBySave } = require('../lib/inventory-links');
 // Job money a save below level 3 does not change (api/lib/job-money-keep.js).
-const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, refuseMoney } = require('../lib/job-money-keep');
+// And the markers a bid line is read with in place of its price, which are
+// never stored, and which say a copy was read without its prices
+// (READ_MARKERS there).
+const { keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus, refuseMoney,
+  hasReadMarker, carriesReadMarkers, withoutReadMarkers } = require('../lib/job-money-keep');
 // How many times a save that keeps job money reads again and retries after
 // another save landed between its read and its write (the purchase-order
 // lists' compare-and-set, api/lib/po-sync.js).
@@ -735,12 +739,26 @@ module.exports = async (req, res) => {
     // was saved in between (a compare-and-set on updated_at), else read again,
     // CAS_ATTEMPTS times. Admin and level 3, on a page that draws the money,
     // save as before.
+    // The money is kept as stored too where the job's bid carries the markers
+    // a line is read with in place of its price (api/lib/job-money-keep.js
+    // READ_MARKERS), whoever sends it: a copy read below level 3 and saved by
+    // a login moved up since (a page saves its own copy again as it loads).
+    // Its prices were left out of it, so it keeps the stored ones as a save
+    // below level 3 does, and is not made new with a line it read priced.
+    // Stored as sent, it lost them.
     const moneyDivision = divisionForKey(key) || 'turf';
-    const costFree = req.body.costFree === true;
+    const readCopy = savesJob && carriesReadMarkers(stored);
+    const costFree = req.body.costFree === true || readCopy;
     const savesCostRows = COST_ROWS_RE.test(key);
     const keepsMoney = (savesJob || savesCostRows) && (costFree || !mayPriceBid(payload, moneyDivision));
     // The record as it stands, and the stamp the compare-and-set writes on.
     const readNow = () => sql`SELECT value, updated_at::text AS t FROM app_data WHERE key = ${scopedKey}`;
+    // A bid line's read markers (`priced`, `pctWeight`: api/lib/job-money-keep.js
+    // READ_MARKERS) are the server's reading of the prices, not part of the
+    // job: taken off every line before the record is stored, at every level.
+    // Where money is kept, after the keep has weighed them (a job with no
+    // record whose line was read priced is not made without its prices).
+    if (savesJob && !keepsMoney) stored = withoutReadMarkers(stored);
 
     // A job's bid saved whole, as the bid page saves a section it renamed:
     // the same write, handing back the bid it replaced, read in the same
@@ -758,7 +776,7 @@ module.exports = async (req, res) => {
           // Daily Tracking rows carried in (keepCarriedRows).
           const kept = keepBid(stored, null, opts);
           if (kept.refuse) return refuseMoney(res, kept.refuse, payload, `a save of ${key}`);
-          const fresh = keepCarriedRows(kept.value, null);
+          const fresh = withoutReadMarkers(keepCarriedRows(kept.value, null));
           const made = await sql`
             INSERT INTO app_data (key, value, updated_at)
             VALUES (${scopedKey}, ${JSON.stringify(fresh)}, NOW())
@@ -773,8 +791,8 @@ module.exports = async (req, res) => {
         const kept = keepBid(stored, was, opts);
         if (kept.refuse) return refuseMoney(res, kept.refuse, payload, `a save of ${key}`);
         // The Daily Tracking rows the record carries: the stored ones it
-        // still lists, none added (keepCarriedRows).
-        const next = keepCarriedRows(kept.value, was);
+        // still lists, none added (keepCarriedRows). No read markers.
+        const next = withoutReadMarkers(keepCarriedRows(kept.value, was));
         // The archive conditions of the write below, word for word.
         const wrote = await sql`
           UPDATE app_data SET value = ${JSON.stringify(next)}, updated_at = NOW()
@@ -963,6 +981,15 @@ module.exports = async (req, res) => {
         && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
       return res.status(403).json({ error: 'Your level in this division cannot replace a job\'s bid.' });
     }
+    // Nor, by admin or level 3, a bid that carries the markers a line is read
+    // with in place of its price (see the PUT handler): a copy read without
+    // its prices, which a merge would store without them.
+    if (isJob && Array.isArray(fields.bidItems) && fields.bidItems.some(hasReadMarker)) {
+      return res.status(403).json({
+        error: 'Refused',
+        detail: 'This bid was read without its prices, so it was not saved. Reload the page, then make the change again.',
+      });
+    }
     // Nor the Daily Tracking rows its record still carries, whose money is
     // taken when such a row is moved out (api/lib/daily-money.js): a whole
     // save below level 3 keeps the stored ones (keepCarriedRows). No page
@@ -976,9 +1003,9 @@ module.exports = async (req, res) => {
       return refuseOldJobList(res);
     }
     // Nor its contract by year, whose bid figures are worked out from the
-    // prices: a whole save below level 3 changes it only from a copy whose
-    // prices are as stored (api/lib/job-money-keep.js, 'stale-years'), and a
-    // merge carries no prices to check. No page merges it in at any level.
+    // prices: a whole save below level 3 has each year's worked out by the
+    // server from the stored prices (api/lib/job-money-keep.js keepYears),
+    // and a merge would store the caller's. No page merges it in at any level.
     if (isJob && Object.prototype.hasOwnProperty.call(fields, 'contract-years')
         && !mayPriceBid(payload, divisionForKey(key) || 'turf')) {
       return res.status(403).json({ error: 'Your level in this division cannot replace a job\'s contract by year.' });

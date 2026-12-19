@@ -114,6 +114,143 @@ function unpriced(sentLine) {
   return out;
 }
 
+// ── What a bid line is read with in place of its price ──────────────────
+// Below level 3 a line is to be read without its price keys, and with two
+// markers in their place: `priced` (it has a price: the bid view locks it as
+// it locks a priced line) and `pctWeight` (its share of the bid, for percent
+// complete). They are the server's reading of the stored prices, never part
+// of the job: taken off every line before a job is stored, at every level. A
+// save of a job with no record yet that says a line was read priced is one
+// whose prices were left out of it. And a save whose bid carries them is a
+// copy read without its prices, whoever sends it (a login moved up keeps the
+// copy it read, and a page saves its own copy again as it loads): its money
+// is kept as stored, as for a save below level 3 (api/data/[key].js,
+// api/bid-items.js), never stored without its prices.
+const READ_MARKERS = Object.freeze(['priced', 'pctWeight']);
+const readAsPriced = line => isObj(line) && line.priced === true;
+/** Whether a bid line carries a read marker. */
+const hasReadMarker = line => isObj(line) && READ_MARKERS.some(k => has(line, k));
+/** Whether a job record's bid carries a read marker: a copy read without its prices. */
+const carriesReadMarkers = record => isObj(record) && Array.isArray(record.bidItems) && record.bidItems.some(hasReadMarker);
+
+/** The bid lines without the read markers: the same array where none has one. */
+function linesWithoutReadMarkers(lines) {
+  if (!Array.isArray(lines) || !lines.some(hasReadMarker)) return lines;
+  return lines.map(l => {
+    if (!hasReadMarker(l)) return l;
+    const out = Object.assign({}, l);
+    for (const k of READ_MARKERS) delete out[k];
+    return out;
+  });
+}
+/** The job record without the read markers on its bid lines: the same record where none has one. */
+function withoutReadMarkers(record) {
+  if (!isObj(record) || !Array.isArray(record.bidItems)) return record;
+  const lines = linesWithoutReadMarkers(record.bidItems);
+  return lines === record.bidItems ? record : Object.assign({}, record, { bidItems: lines });
+}
+
+// ── The split by year ───────────────────────────────────────────────────
+// A job's contract split by year by hand on its card (Turf):
+// `contract-years`, { rest: 'YYYY', years: [{ year: 'YYYY', amount, bid }] }.
+// Each year listed takes its amount, and its share of the bid budget fixed as
+// the amount was set (`bid`); the rest year what is left. The page works each
+// `bid` out from the bid's prices (tracker.html cyrSet, cyrAddYear), which are
+// not set below level 3, and are to be read there without them: so for a
+// keeper (keepBid) the server works them out, from the bid as kept, the
+// way the page does over the stored prices: a stale copy of them no longer
+// costs the edit. Turf's alone today; the rule does not look at the division.
+
+// A figure to the cent, as the page reads one (parseFloat): null where none.
+const cents = v => { const n = parseFloat(v); return Number.isFinite(n) ? Math.round(n * 100) : null; };
+const yearOf = y => String(isObj(y) && y.year != null ? y.year : '').trim();
+
+/** What a split divides, as the page's _cyrWhole reads it: the revised amount where there is one. */
+function contractOf(record) {
+  const p = isObj(record) ? record : {};
+  return parseFloat(p['revised-amount']) || parseFloat(p['contract-amount']) || parseFloat(p['contract-value']) || 0;
+}
+/** The bid budget a split divides, as _cyrWhole adds it up: each line's quantity, change orders in, at its `unit_cost`. */
+function bidBudgetOf(lines) {
+  const effQty = b => (parseFloat(b.quantity) || 0)
+    + (Array.isArray(b.change_orders) ? b.change_orders : []).reduce((s, co) => s + (parseFloat(isObj(co) ? co.qty_delta : undefined) || 0), 0);
+  return (Array.isArray(lines) ? lines : []).reduce((s, b) => s + (isObj(b) ? effQty(b) * (parseFloat(b.unit_cost) || 0) : 0), 0);
+}
+/**
+ * The page's _homeContractYears (tracker.html), over a split itself: each
+ * year's part of `contract` and of `bid`, to the cent, the rest year what is
+ * left. null where there is no split, it cannot be read, or there is no
+ * contract to split. Else { rest, parts: { 'YYYY': { contract, bid } }, over }.
+ */
+function splitParts(s, contract, bid) {
+  const c = Math.round((Number(contract) || 0) * 100);
+  if (!isObj(s) || !c || !Array.isArray(s.years)) return null;
+  const rest = String(s.rest == null ? '' : s.rest).trim();
+  if (!/^\d{4}$/.test(rest)) return null;
+  const b = Math.round((Number(bid) || 0) * 100);
+  const parts = {};
+  let left = c, leftBid = b;
+  for (const y of s.years) {
+    const year = y && typeof y === 'object' ? String(y.year == null ? '' : y.year).trim() : '';
+    if (!/^\d{4}$/.test(year) || year === rest || parts[year]) return null;
+    const a = cents(y.amount) || 0;
+    const kept = cents(y.bid);
+    const yb = kept !== null ? kept : Math.round(b * a / c);
+    parts[year] = { contract: a / 100, bid: yb / 100 };
+    left -= a;
+    leftBid -= yb;
+  }
+  parts[rest] = { contract: left / 100, bid: leftBid / 100 };
+  return { rest, parts, over: c > 0 ? left < 0 : left > 0 };
+}
+
+/**
+ * keepYears(sent, stored, keptBid) -> the record `sent` with each year of its
+ * split given the bid budget the server works out (a record with no split,
+ * or one the page cannot read as a list of years, as sent). `stored`: the
+ * record as stored (null where there is none); `keptBid`: the bid lines as
+ * the save keeps them. For each year sent, the first that applies:
+ *   1. the same year, with the same amount to the cent, as stored: its bid as
+ *      stored (a year's bid is fixed when its amount is set);
+ *   2. the stored rest year, now listed, with the amount the stored split
+ *      leaves it over the saved contract: the bid it leaves it over the kept
+ *      bid (a later year added: the year that had the rest keeps what it had);
+ *   3. an amount, and a contract to divide: its share of the kept bid budget,
+ *      to the cent (a year's amount keyed);
+ *   4. else none (''): Home then reads the year's share of the budget.
+ * The rest year and everything else as sent.
+ */
+function keepYears(sent, stored, keptBid) {
+  if (!isObj(sent) || !has(sent, 'contract-years')) return sent;
+  const split = sent['contract-years'];
+  if (!isObj(split) || !Array.isArray(split.years)) return sent;
+  const was = isObj(stored) && isObj(stored['contract-years']) && Array.isArray(stored['contract-years'].years)
+    ? stored['contract-years'] : null;
+  const contract = contractOf(sent);
+  const budget = bidBudgetOf(keptBid);
+  const wasParts = was ? splitParts(was, contract, budget) : null;
+  const years = split.years.map(y => {
+    if (!isObj(y)) return y;
+    const year = yearOf(y);
+    const amount = cents(y.amount);
+    const out = Object.assign({}, y);
+    const before = was ? was.years.find(x => isObj(x) && yearOf(x) === year) : undefined;
+    if (before && cents(before.amount) === amount) {
+      if (has(before, 'bid')) out.bid = before.bid; else delete out.bid;
+      return out;
+    }
+    const restPart = wasParts && year === wasParts.rest ? wasParts.parts[year] : null;
+    if (restPart && amount !== null && amount === Math.round(restPart.contract * 100)) {
+      out.bid = String(restPart.bid);
+      return out;
+    }
+    const a = parseFloat(y.amount);
+    out.bid = Number.isFinite(a) && contract ? String(Math.round(budget * a / contract * 100) / 100) : '';
+    return out;
+  });
+  return Object.assign({}, sent, { 'contract-years': Object.assign({}, split, { years }) });
+}
+
 /**
  * keepBid(sent, stored, { mayPrice, mayEditBid, costFree })
  *   -> { value, refuse, stalePrices }
@@ -122,16 +259,17 @@ function unpriced(sentLine) {
  * where there is none). mayPrice: the caller may set job money in the job's
  * division (mayPriceBid); mayEditBid: may change its bid lines at all (Turf
  * level 2 can, below level 3); costFree: the request said its page draws no
- * job money.
+ * job money, or the record is a copy read without its prices (its bid
+ * carries the READ_MARKERS).
  *
  * A caller who may set prices, on a page that draws them, gets `sent` back
  * untouched. Anyone else:
  *   - no stored record: the record as sent, unless the caller is below level
- *     3 and its bid has prices (refuse 'insert-priced');
+ *     3 and its bid has prices, or a line it read as priced (`priced: true`,
+ *     READ_MARKERS): refuse 'insert-priced'; whoever the caller, one with a
+ *     line read as priced and sent without its price: refuse
+ *     'insert-read-copy';
  *   - a record sent with no bid: the stored bid is kept;
- *   - a record sent with no bid, over a priced one, that changes the split by
- *     year: refused 'stale-years' (the prices it was worked out from cannot
- *     be checked);
  *   - a sent line is matched to a stored one only by an id that is not blank
  *     and that one stored line alone has. It takes the sent fields with the
  *     stored price keys, exactly as stored; on a priced line, its codes and
@@ -151,8 +289,10 @@ function unpriced(sentLine) {
  *     the caller is below level 3, and the save would change stored money;
  *     'priced-line' where such a caller, who may change bid lines (Turf level
  *     2), would move a priced line to other codes or another unit;
- *   - refused 'stale-years' where the page's copy of the prices is not what is
- *     stored and the save changes the split by year, worked out from them.
+ *   - the split by year (`contract-years`) as sent, each year's bid budget
+ *     the server's (keepYears above), worked out from the bid as kept: the
+ *     prices it is worked out from are not this caller's to set, and its
+ *     page's copy of them may be stale or left out.
  *
  * `stalePrices`: the money the save carries is not what is stored.
  */
@@ -161,11 +301,13 @@ function keepBid(sent, stored, opts) {
   if (!costFree && mayPrice) return { value: sent, refuse: null, stalePrices: false };
 
   // No record: a caller below level 3 does not create a job whose bid has
-  // prices.
+  // prices, and no one creates one with a line read priced and sent without
+  // its price.
   if (!isObj(stored)) {
     const lines = isObj(sent) && Array.isArray(sent.bidItems) ? sent.bidItems : [];
-    if (!mayPrice && lines.some(hasPrice)) return { value: null, refuse: 'insert-priced', stalePrices: false };
-    return { value: sent, refuse: null, stalePrices: false };
+    if (!mayPrice && lines.some(l => hasPrice(l) || readAsPriced(l))) return { value: null, refuse: 'insert-priced', stalePrices: false };
+    if (lines.some(l => readAsPriced(l) && !hasPrice(l))) return { value: null, refuse: 'insert-read-copy', stalePrices: false };
+    return { value: keepYears(sent, null, lines), refuse: null, stalePrices: false };
   }
   const sb = Array.isArray(stored.bidItems) ? stored.bidItems : [];
 
@@ -175,14 +317,11 @@ function keepBid(sent, stored, opts) {
       ? { value: null, refuse: 'price', stalePrices: true }
       : { value: sent, refuse: null, stalePrices: false };
   }
-  // A record with no bid keeps the stored one. Its split by year is worked
-  // out from prices it does not carry, so where the stored bid has prices a
-  // change to the split is refused, as one from a stale copy of them is.
+  // A record with no bid keeps the stored one, and its split by year is
+  // worked out from it.
   if (!Array.isArray(sent.bidItems)) {
-    if (sb.some(hasPrice) && stable(sent['contract-years'] ?? null) !== stable(stored['contract-years'] ?? null)) {
-      return { value: null, refuse: 'stale-years', stalePrices: true };
-    }
-    return { value: Array.isArray(stored.bidItems) ? Object.assign({}, sent, { bidItems: stored.bidItems }) : sent, refuse: null, stalePrices: false };
+    const value = Array.isArray(stored.bidItems) ? Object.assign({}, sent, { bidItems: stored.bidItems }) : sent;
+    return { value: keepYears(value, stored, sb), refuse: null, stalePrices: false };
   }
   const sentBid = sent.bidItems;
 
@@ -232,9 +371,6 @@ function keepBid(sent, stored, opts) {
 
   if (!mayPrice && !costFree && moneyDiffers) return { value: null, refuse: 'price', stalePrices: true };
   if (!mayPrice && !costFree && movesPriced) return { value: null, refuse: 'priced-line', stalePrices: false };
-  if (moneyDiffers && stable(sent['contract-years'] ?? null) !== stable(stored['contract-years'] ?? null)) {
-    return { value: null, refuse: 'stale-years', stalePrices: true };
-  }
 
   const out = [];
   const placed = new Set();
@@ -252,7 +388,7 @@ function keepBid(sent, stored, opts) {
     if (hasPrice(t) || !mayEditBid) out.push(t);                      // left out: kept
     // else: an unpriced line removed by a caller who may edit the bid
   });
-  return { value: Object.assign({}, sent, { bidItems: out }), refuse: null, stalePrices: moneyDiffers };
+  return { value: keepYears(Object.assign({}, sent, { bidItems: out }), stored, out), refuse: null, stalePrices: moneyDiffers };
 }
 
 // ── Daily Tracking rows a job record still carries ───────────────────────
@@ -372,30 +508,31 @@ const REFUSALS = Object.freeze({
     detail: 'This save would change the cost code, sub code or unit of a line that has a price, which only level 3 and admin can do, so nothing was saved. '
       + 'If you changed none of them, the job changed since this page read it. Reload the page, then make the change again.',
   }),
-  'stale-years': Object.freeze({
-    status: 409, error: 'Reload',
-    detail: 'Bid prices on this job changed since this page read it, and the split by year is worked out from them, '
-      + 'so nothing was saved. Reload the page, then make the change again.',
-  }),
   'insert-priced': Object.freeze({
     status: 409, error: 'Refused',
     detail: 'This job has no record on the server yet, and only level 3 or admin can save a job whose bid has prices, '
       + 'so it was not saved.',
+  }),
+  'insert-read-copy': Object.freeze({
+    status: 409, error: 'Refused',
+    detail: 'This job has no record on the server yet, and this page holds it without its bid prices, so it was not saved. '
+      + 'Reload the page.',
   }),
   'cost-rows': Object.freeze({
     status: 409, error: 'Reload',
     detail: 'This save would change Cost Tracking\'s bid figures, which only level 3 and admin can do, so nothing was saved. '
       + 'If you changed none, the cost rows changed since this page read them. Reload the page, then make the change again.',
   }),
-  // The banner adds that the edits are kept on the page: a whole save sends
-  // them again with the next change.
+  // Saved by others between each read and write, every time. Nothing was
+  // stored, and nothing sends the change again: the page's next read of the
+  // job puts the server's copy over its own. It has to be made again.
   busy: Object.freeze({
     status: 503, error: 'Unavailable',
-    detail: 'Others were saving this job at the same moment, so this change was not saved yet. It goes with your next change to the job.',
+    detail: 'Others were saving this job at the same moment, so this change was not saved. Make the change again in a moment.',
   }),
-  // Not so for the cost rows: below level 3 they are saved only when a job is
-  // set Complete, and the page then holds its rows Complete, so nothing would
-  // send the change again. It has to be made again.
+  // The cost rows the same, but after a reload: below level 3 they are saved
+  // only when a job is set Complete, and the page then holds its rows
+  // Complete.
   'busy-rows': Object.freeze({
     status: 409, error: 'Reload',
     detail: 'Others were saving the cost rows at the same moment, so this change was not saved. Reload the page, then make the change again.',
@@ -418,6 +555,8 @@ function refuseMoney(res, kind, who, what) {
 module.exports = {
   PRICE_KEYS, priceOf, pricesOf, hasPrice, samePrice,
   PRICED_LINE_KEYS, LINE_KEYS_KEPT, movesPricedLine,
+  READ_MARKERS, hasReadMarker, carriesReadMarkers, withoutReadMarkers, linesWithoutReadMarkers,
+  contractOf, bidBudgetOf, splitParts, keepYears,
   keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus,
   REFUSALS, refuseMoney,
 };

@@ -25,7 +25,7 @@ const {
   mayPriceBid,
 } = require('./lib/auth');
 // A line's price as stored, kept from a save below level 3.
-const { PRICE_KEYS, PRICED_LINE_KEYS, pricesOf, hasPrice, samePrice, movesPricedLine, refuseMoney } = require('./lib/job-money-keep');
+const { PRICE_KEYS, PRICED_LINE_KEYS, hasPrice, samePrice, movesPricedLine, hasReadMarker, refuseMoney } = require('./lib/job-money-keep');
 
 // Whether the stored line `e` has a price, in SQL, as hasPrice reads one
 // (api/lib/job-money-keep.js): any price key holding a number, or a string
@@ -65,7 +65,9 @@ function safeRate(v) {
   return f === null || !Number.isFinite(f) || f < 0 ? null : f;
 }
 
-// Coerce incoming bid item to DB-safe values. Unknown keys are dropped.
+// Coerce incoming bid item to DB-safe values. Unknown keys are dropped: the
+// markers a line is read with in place of its price (`priced`, `pctWeight`,
+// api/lib/job-money-keep.js READ_MARKERS) among them, at every level.
 // planned_rate lives in the project blob only: the turf mirror below names its
 // columns, and bid_items has no column for it, so it never reaches the table.
 function normalize(bi) {
@@ -155,8 +157,12 @@ module.exports = async (req, res) => {
   // codes and unit of a line with no price), or
   // where the page says it draws no job money (`costFree`), whoever sends it.
   // A line the bid does not hold yet is added with no price then. Admin and
-  // level 3, on a page that draws the money, save the line as before.
-  const costFree = Boolean(req.body && req.body.costFree === true);
+  // level 3, on a page that draws the money, save the line as before. The
+  // price is kept as stored too where the line comes with the markers it is
+  // read with in place of its price (api/lib/job-money-keep.js READ_MARKERS):
+  // a copy read without it, by a login moved up since, which saved as sent
+  // lost the price.
+  const costFree = Boolean(req.body && req.body.costFree === true) || hasReadMarker(bidItem);
   const keep = costFree || !mayPriceBid(payload, division);
   const indexKey = projectKey.startsWith('fct_paving_project_')
     ? 'fct_paving_projects_index'
@@ -504,9 +510,12 @@ module.exports = async (req, res) => {
       }
     }
 
-    // Where the price was kept, the price keys the line holds, as stored: the
-    // page takes them in place of its own.
-    if (keep) return res.json({ ok: true, pricesKept: true, prices: pricesOf(lineAfter) });
+    // Where the price was kept, the answer says so, and whether the line as
+    // stored has a price (`priced`, the marker a line is read with below
+    // level 3), never the price itself: a page that draws no job money is
+    // not sent it. A page that took the price keys from the answer (`prices`)
+    // finds none, and keeps the line as it read it.
+    if (keep) return res.json({ ok: true, pricesKept: true, priced: hasPrice(lineAfter) });
     return res.json({ ok: true });
   } catch (err) {
     console.error('[bid-items]', err.message);

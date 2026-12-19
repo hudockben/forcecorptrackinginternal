@@ -6,6 +6,13 @@
  * (mayPriceBid in api/lib/auth.js). No database: the handlers that run these
  * rules over Postgres are scripts/test-job-money-keep-sql.js.
  *
+ * The split by year's bid budget a keeper saves is the server's (keepYears):
+ * each edit the job card offers (cyrSet, cyrAddYear, cyrDropYear, lifted from
+ * tracker.html) made on a copy whose prices are stale or left out gives the
+ * split a level 3 page makes of it over the stored prices. The markers a line
+ * is read with in place of its price are taken off, and a job with no record
+ * whose line says it was read priced is not made.
+ *
  * Run: node scripts/test-job-money-keep.js
  */
 
@@ -73,8 +80,10 @@ r = keepBid(job([]), null, T_L2);
 ok('no record: an empty bid is stored', !r.refuse && r.value.bidItems.length === 0, J(r));
 r = keepBid(job([line('a', 5)]), null, L3_FLAG);
 ok('no record: a level 3 page that draws no money stores its bid as sent', !r.refuse && find(r, 'a').unit_cost === 5, J(r));
-r = keepBid(job([line('a', 5)], { 'contract-years': { rest: '2027', years: [{ year: '2026', amount: '10', bid: '4' }] } }), job([line('a', 6)]), T_L2);
-ok('stale prices and a change to the split by year: refused', r.refuse === 'stale-years', J(r));
+r = keepBid(job([line('a', 5)], { 'contract-amount': '100', 'contract-years': { rest: '2027', years: [{ year: '2026', amount: '10', bid: '5' }] } }),
+  job([line('a', 6)], { 'contract-amount': '100' }), T_L2);
+ok('stale prices and a change to the split by year: saved, the year\'s bid budget worked out from the stored price (10 × 6 × 10 / 100), not the page\'s',
+  !r.refuse && find(r, 'a').unit_cost === 6 && J(r.value && r.value['contract-years']) === J({ rest: '2027', years: [{ year: '2026', amount: '10', bid: '6' }] }), J(r));
 r = keepBid(job([line('a', 5)], { pinned: true }), job([line('a', 6)]), L1);
 ok('stale prices without a change to the split: merged, the stored price kept', !r.refuse && find(r, 'a').unit_cost === 6 && r.value.pinned === true, J(r));
 const sentL3 = job([line('a', 99)]);
@@ -130,12 +139,16 @@ const years = { rest: '2027', years: [{ year: '2026', amount: '10', bid: '4' }] 
 const yearsReordered = { years: [{ bid: '4', amount: '10', year: '2026' }], rest: '2027' };
 r = keepBid(job([line('a', 5)], { 'contract-years': yearsReordered }), job([line('a', 6)], { 'contract-years': years }), T_L2);
 ok('the split as stored, its keys in another order (as Postgres hands them back), is no change', !r.refuse, J(r));
-r = keepBid(job([line('a', 5)], { 'contract-years': years }), job([line('a', 5)]), T_L2);
-ok('a change to the split with the prices as stored: saved', !r.refuse && J(r.value['contract-years']) === J(years), J(r));
-r = keepBid(job([line('a', 5)], { 'contract-years': years }), job([line('a', 5), line('z', 4)]), T_L2);
-ok('a change to the split from a copy missing a priced line: refused', r.refuse === 'stale-years', J(r));
-r = keepBid(job([line('a', 5)], { 'contract-years': years }), job([line('a', 6)]), L3_FLAG);
-ok('…from a level 3 on a page that draws no money too', r.refuse === 'stale-years', J(r));
+const withContract = (bid, extra) => job(bid, Object.assign({ 'contract-amount': '100' }, extra || {}));
+const yearBid = r => (r.value && r.value['contract-years'] ? r.value['contract-years'].years[0].bid : undefined);
+r = keepBid(withContract([line('a', 5)], { 'contract-years': years }), withContract([line('a', 5)]), T_L2);
+ok('a change to the split with the prices as stored: saved, the bid budget the page works out (10 × 5 × 10 / 100)', !r.refuse && yearBid(r) === '5', J(r));
+r = keepBid(withContract([line('a', 5)], { 'contract-years': years }), withContract([line('a', 5), line('z', 4)]), T_L2);
+ok('…from a copy missing a priced line: saved, the line kept and counted (90 × 10 / 100)', !r.refuse && find(r, 'z').unit_cost === 4 && yearBid(r) === '9', J(r));
+r = keepBid(withContract([line('a', 5)], { 'contract-years': years }), withContract([line('a', 6)]), L3_FLAG);
+ok('…from a level 3 on a page that draws no money, prices stale: saved, worked out from the stored price', !r.refuse && yearBid(r) === '6', J(r));
+r = keepBid(withContract([line('a', 5)], { 'contract-years': years }), withContract([line('a', 5)]), L1_OLD);
+ok('…from a page from before (prices as stored): the bid budget the server works out too, not the one sent', !r.refuse && yearBid(r) === '5', J(r));
 
 console.log('\nWhat is not a record');
 r = keepBid([line('a', 1)], job([line('a', 5)]), L1);
@@ -209,13 +222,17 @@ ok('movesPricedLine: other codes on a priced line, yes; on an unpriced one, no',
 console.log('\nA record sent with no bid, and the split by year');
 const yrs = n => ({ rest: '2028', years: [{ year: '2027', amount: '500', bid: String(n) }] });
 r = keepBid({ id: 'j', 'contract-years': yrs(1) }, job([line('a', 5)], { 'contract-years': yrs(50) }), T_L2);
-ok('no bid sent, the split changed, over a priced bid: refused (the prices it was worked out from are not there to check)', r.refuse === 'stale-years', J(r));
+ok('no bid sent, a year as stored but its bid sent otherwise, over a priced bid: saved, the year\'s bid as stored', !r.refuse && find(r, 'a').unit_cost === 5
+  && r.value['contract-years'].years[0].bid === '50', J(r));
 r = keepBid({ id: 'j', 'contract-years': yrs(1) }, job([line('a', 5)], { 'contract-years': yrs(50) }), L1_OLD);
-ok('…from a page from before too', r.refuse === 'stale-years', J(r));
+ok('…from a page from before too', !r.refuse && r.value['contract-years'].years[0].bid === '50', J(r));
+r = keepBid({ id: 'j', 'contract-amount': '1000', 'contract-years': { rest: '2028', years: [{ year: '2027', amount: '400', bid: '1' }] } },
+  job([line('a', 5)], { 'contract-amount': '1000', 'contract-years': yrs(50) }), T_L2);
+ok('…its amount changed: the bid worked out from the stored bid (50 × 400 / 1000)', !r.refuse && r.value['contract-years'].years[0].bid === '20', J(r));
 r = keepBid({ id: 'j', 'contract-years': yrs(50), pinned: true }, job([line('a', 5)], { 'contract-years': yrs(50) }), T_L2);
 ok('…the split as stored: merged, the stored bid kept', !r.refuse && r.value.pinned === true && find(r, 'a').unit_cost === 5, J(r));
 r = keepBid({ id: 'j', 'contract-years': yrs(1) }, job([line('a', '')], { 'contract-years': yrs(50) }), T_L2);
-ok('…over a bid with no price: the split stored', !r.refuse && r.value['contract-years'].years[0].bid === '1', J(r));
+ok('…over a bid with no price: the split stored, the year\'s bid as stored', !r.refuse && r.value['contract-years'].years[0].bid === '50', J(r));
 
 console.log('\nCost rows no id names alone');
 cr = keepCostRows([{ cost_code: 'x', status: 'Complete' }, { id: 7, cost_code: 'y', status: 'Complete' }, { id: 7, cost_code: 'z', status: 'Complete' }],
@@ -254,14 +271,176 @@ ok('two stored rows read alike and one sent: not placed (which one is meant cann
 cr = keepCostRows([{ cost_code: 'B', sub_code: '9', status: 'Complete' }], [{ cost_code: 'B', sub_code: '2', quantity: '9', status: 'Active' }]);
 ok('a row read with other codes than stored: not placed', cr[0].status === 'Active', J(cr));
 
+console.log('\nThe split by year, each year\'s bid budget the server\'s (keepYears), as a level 3 page works it out');
+// The page's own code, lifted from tracker.html: what a level 3 page that read
+// the stored job makes of each edit is what the server must make of the same
+// edit sent by a page below level 3, whose copy of the prices is stale or left
+// out (each year's bid it sends is then worked out from them, or from none).
+const fs = require('fs');
+function extractFunction(src, name) {
+  const start = src.search(new RegExp(`(?:async )?function ${name}\\(`));
+  if (start < 0) throw new Error(`${name} not found`);
+  let k = src.indexOf('(', start);
+  for (let par = 0; k < src.length; k++) {
+    if (src[k] === '(') par++;
+    else if (src[k] === ')' && --par === 0) break;
+  }
+  let depth = 0;
+  for (let j = src.indexOf('{', k); j < src.length; j++) {
+    if (src[j] === '{') depth++;
+    else if (src[j] === '}' && --depth === 0) return src.slice(start, j + 1);
+  }
+  throw new Error(`${name} is not closed`);
+}
+const TRACKER = fs.readFileSync(path.join(ROOT, 'tracker.html'), 'utf8');
+const PAGE_SPLIT = new Function('getProj', 'perm', 'saveProject', '_cyrRefresh', '_cyrRender', 'confirm', '_invMoney',
+  ['_homeContractYears', '_cyrWhole', '_cyrOf', 'cyrSet', 'cyrAddYear', 'cyrAddYearAt', 'cyrDropYear'].map(n => extractFunction(TRACKER, n)).join('\n')
+  + '\nreturn { _homeContractYears, _cyrWhole, cyrSet, cyrAddYear, cyrAddYearAt, cyrDropYear };');
+const clone = v => JSON.parse(JSON.stringify(v));
+const { stable } = require(path.join(ROOT, 'api/lib/wipe-guard.js'));
+// `act` done on a page holding a copy of `record`, as a person at that level
+// does it (asked first: yes): the record the page then saves.
+function onPage(record, act, canSeeJobCost) {
+  const rec = clone(record);
+  const page = PAGE_SPLIT(id => (id === rec.id ? rec : null), { canEdit: true, canSeeJobCost }, () => {}, () => {}, () => {}, () => true, v => String(v));
+  act(page, rec);
+  return rec;
+}
+// The stored job: a contract of $1,000,000, its bid $218,148.04 (12 × 12,345.67,
+// change orders in, and 3.5 × 20,000; a line with no price), split 2025 /
+// 2026 / the rest in 2027, 2025's bid budget fixed at $50,000 when it was set.
+const SPLIT_JOB = () => ({ id: 'wh', 'project-name': 'Woodland Hills', 'contract-amount': '1000000',
+  bidItems: [
+    { id: 'a', cost_code: '100', sub_code: 'Turf', quantity: '10', unit: 'SY', unit_cost: 12345.67, change_orders: [{ id: 'c1', qty_delta: 2 }] },
+    { id: 'b', cost_code: '200', sub_code: 'Base', quantity: '3.5', unit: 'TN', unit_cost: '20000', change_orders: [] },
+    { id: 'c', cost_code: '300', sub_code: 'Misc', quantity: '4', unit: 'EA', unit_cost: '', change_orders: [] }],
+  'contract-years': { rest: '2027', years: [{ year: '2025', amount: '250000', bid: '50000' }, { year: '2026', amount: '300000', bid: '' }] } });
+// A page's copy of it below level 3: its prices left out (each line read
+// with the markers in their place), or stale (a level 3 re-priced a line since).
+const NO_PRICES = rec => Object.assign(clone(rec), { bidItems: rec.bidItems.map(b => {
+  const out = Object.assign({}, b, { priced: K.hasPrice(b), pctWeight: 12.3 });
+  K.PRICE_KEYS.forEach(k => delete out[k]);
+  return out;
+}) });
+const STALE = rec => { const c = clone(rec); c.bidItems[0].unit_cost = 99999; c.bidItems[1].unit_cost = '1'; return c; };
+const splitOf = v => stable((v || {})['contract-years'] ?? null);
+const SPLIT_EDITS = [
+  ['a year\'s amount keyed (cyrSet)', f => f.cyrSet('wh', '2026', '320000.5')],
+  ['a year\'s amount cleared', f => f.cyrSet('wh', '2026', '')],
+  ['a later year added: the year that had the rest keeps its part (cyrAddYear)', f => f.cyrAddYear('wh', true)],
+  ['an earlier year added (cyrAddYear)', f => f.cyrAddYear('wh', false)],
+  ['a year taken off (cyrDropYear)', f => f.cyrDropYear('wh', '2025')],
+  ['the contract revised, then a year keyed', (f, p) => { p['revised-amount'] = '1200000'; f.cyrSet('wh', '2026', '400000'); }],
+  ['a quantity changed (Turf level 2), then a year keyed', (f, p) => { p.bidItems[1].quantity = '5'; f.cyrSet('wh', '2026', '310000'); }],
+  ['a later year added, then its part keyed', f => { f.cyrAddYear('wh', true); f.cyrSet('wh', '2027', '150000'); }],
+];
+for (const [name, act] of SPLIT_EDITS) {
+  const l3 = onPage(SPLIT_JOB(), act, true);
+  for (const [copy, make] of [['its prices left out', NO_PRICES], ['its prices stale', STALE]]) {
+    const sent = onPage(make(SPLIT_JOB()), act, false);
+    for (const [who, opts] of [['Turf level 2', T_L2], ['Turf level 1', L1]]) {
+      r = keepBid(sent, SPLIT_JOB(), opts);
+      const qtyChanged = /quantity/.test(name);
+      // Turf level 1 changes no bid line: a quantity it sends is kept as
+      // stored, so its split is worked out from the stored quantity.
+      const want = qtyChanged && !opts.mayEditBid ? onPage(SPLIT_JOB(), (f, p) => f.cyrSet('wh', '2026', '310000'), true) : l3;
+      ok(`${name}, ${who}, ${copy}: the split a level 3 page saves`, !r.refuse && splitOf(r.value) === splitOf(want),
+        `server ${splitOf(r.value)} — level 3 page ${splitOf(want)} — sent ${splitOf(sent)}`);
+    }
+  }
+}
+// The page below level 3 with its prices left out sends a bid of 0 for a year
+// it keys (it works it out from none): checked, so the agreement above is not
+// the sent figure passed through.
+const sentNone = onPage(NO_PRICES(SPLIT_JOB()), f => f.cyrSet('wh', '2026', '320000.5'), false);
+ok('(control) such a page sends 2026\'s bid as 0, the level 3 page as its share of $218,148.04',
+  sentNone['contract-years'].years[1].bid === '0' && onPage(SPLIT_JOB(), f => f.cyrSet('wh', '2026', '320000.5'), true)['contract-years'].years[1].bid === '69807.48',
+  J(sentNone['contract-years']));
+r = keepBid(onPage(STALE(SPLIT_JOB()), f => f.cyrSet('wh', '2026', '320000.5'), false), SPLIT_JOB(), T_L2);
+ok('…and the stale copy: saved, not refused, the prices as stored', !r.refuse && find(r, 'a').unit_cost === 12345.67 && find(r, 'b').unit_cost === '20000', J(r));
+// A year keyed back to the amount it is stored with: the server cannot tell
+// that from a year nobody touched (each save sends the whole split), so its
+// bid stays as fixed; a level 3 page fixes it anew from the prices now.
+r = keepBid(onPage(NO_PRICES(SPLIT_JOB()), f => f.cyrSet('wh', '2025', '250000'), false), SPLIT_JOB(), T_L2);
+ok('a year keyed back to the amount it is stored with: its bid as stored ($50,000)', !r.refuse && r.value['contract-years'].years[0].bid === '50000', J(r.value && r.value['contract-years']));
+// A page that keeps 2025's amount but sends another bid for it: the stored one.
+const tampered = SPLIT_JOB(); tampered['contract-years'].years[0].bid = '999999';
+r = keepBid(NO_PRICES(tampered), SPLIT_JOB(), T_L2);
+ok('a year as stored sent with another bid: the stored bid ($50,000) kept', !r.refuse && r.value['contract-years'].years[0].bid === '50000', J(r.value && r.value['contract-years']));
+const noBidKey = SPLIT_JOB(); delete noBidKey['contract-years'].years[1].bid;
+const sentBidKey = SPLIT_JOB(); sentBidKey['contract-years'].years[1].bid = '7';
+r = keepBid(NO_PRICES(sentBidKey), noBidKey, T_L2);
+ok('…a year stored with no bid at all: none, as stored', !r.refuse && !('bid' in r.value['contract-years'].years[1]), J(r.value && r.value['contract-years']));
+const sentRecordNoBid = onPage(SPLIT_JOB(), f => f.cyrSet('wh', '2026', '320000.5'), false);
+delete sentRecordNoBid.bidItems;
+r = keepBid(sentRecordNoBid, SPLIT_JOB(), L1);
+ok('a record sent with no bid: the year worked out from the stored bid', !r.refuse && r.value['contract-years'].years[1].bid === '69807.48', J(r.value && r.value['contract-years']));
+const noContract = SPLIT_JOB(); delete noContract['contract-amount'];
+r = keepBid(onPage(NO_PRICES(noContract), f => f.cyrSet('wh', '2026', '5'), false), noContract, T_L2);
+ok('no contract to divide: a year keyed has no bid (""), as on the page', !r.refuse && r.value['contract-years'].years[1].bid === '', J(r.value && r.value['contract-years']));
+r = keepBid(Object.assign(NO_PRICES(SPLIT_JOB()), { 'contract-years': { rest: '2027', years: [null, 'junk', { year: '2026', amount: '1000', bid: '5' }] } }), SPLIT_JOB(), T_L2);
+ok('entries of the years that are not years: as sent; a year among them worked out', !r.refuse
+  && J(r.value['contract-years'].years.slice(0, 2)) === J([null, 'junk']) && r.value['contract-years'].years[2].bid === '218.15', J(r.value && r.value['contract-years']));
+r = keepBid(Object.assign(NO_PRICES(SPLIT_JOB()), { 'contract-years': 'junk' }), SPLIT_JOB(), T_L2);
+ok('a split that is not one: as sent (the page reads none)', !r.refuse && r.value['contract-years'] === 'junk', J(r.value && r.value['contract-years']));
+const noSplit = NO_PRICES(SPLIT_JOB()); delete noSplit['contract-years'];
+r = keepBid(noSplit, SPLIT_JOB(), T_L2);
+ok('the split taken off (All in one year): none stored', !r.refuse && !('contract-years' in r.value), J(r.value));
+r = keepBid(onPage(SPLIT_JOB(), f => f.cyrSet('wh', '2026', '320000.5'), true), SPLIT_JOB(), L3);
+ok('(control) a level 3 page that draws the money: the split as sent', !r.refuse && r.value['contract-years'].years[1].bid === '69807.48');
+const l3Typed = SPLIT_JOB(); l3Typed['contract-years'].years[1] = { year: '2026', amount: '300000', bid: '12345' };
+r = keepBid(l3Typed, SPLIT_JOB(), L3);
+ok('(control) …a bid it sends as it likes, as before', !r.refuse && r.value['contract-years'].years[1].bid === '12345');
+// (Checked as functions first: on code from before they are absent, and the
+// checks after these still run.)
+const fnK = name => typeof K[name] === 'function';
+ok('splitParts is the page\'s _homeContractYears over the same split', fnK('splitParts') && [[SPLIT_JOB(), 1000000, 218148.04], [SPLIT_JOB(), 0, 5],
+  [Object.assign(SPLIT_JOB(), { 'contract-years': { rest: '2025', years: [{ year: '2025', amount: '1' }] } }), 10, 1],
+  [Object.assign(SPLIT_JOB(), { 'contract-years': { rest: '2027', years: [{ year: '2026', amount: '1200000' }] } }), 1000000, 3]]
+  .every(([p, c, b]) => J(K.splitParts(p['contract-years'], c, b)) === J(PAGE_SPLIT(() => null, {}, 0, 0, 0, 0, 0)._homeContractYears(p, c, b))));
+ok('contractOf and bidBudgetOf are the page\'s _cyrWhole', fnK('contractOf') && fnK('bidBudgetOf') && [SPLIT_JOB(), Object.assign(SPLIT_JOB(), { 'revised-amount': '1500000.25' }),
+  Object.assign(SPLIT_JOB(), { 'contract-amount': '', 'contract-value': '77' }), { id: 'x', bidItems: [{ quantity: '2', unit_cost: '$5' }, { quantity: 'x', unit_cost: 3 }] }]
+  .every(p => J({ contract: K.contractOf(p), bid: K.bidBudgetOf(p.bidItems) }) === J(PAGE_SPLIT(() => null, {}, 0, 0, 0, 0, 0)._cyrWhole(p))));
+
+console.log('\nThe markers a line is read with in place of its price (priced, pctWeight)');
+const marked = { id: 'j', bidItems: [{ id: 'a', quantity: 2, priced: true, pctWeight: 40.1 }, { id: 'b', priced: false, pctWeight: 0.001 }, null, { id: 'c', unit_cost: 5 }] };
+const unmarked = fnK('withoutReadMarkers') ? K.withoutReadMarkers(marked) : marked;
+ok('withoutReadMarkers takes both off every line, and nothing else', J(unmarked.bidItems) === J([{ id: 'a', quantity: 2 }, { id: 'b' }, null, { id: 'c', unit_cost: 5 }]), J(unmarked));
+ok('…on a copy: the record it was given as it was', marked.bidItems[0].priced === true && marked.bidItems[1].pctWeight === 0.001);
+const plain = { id: 'j', bidItems: [{ id: 'a', unit_cost: 5 }] };
+ok('…a record with none: the same record back', fnK('withoutReadMarkers') && K.withoutReadMarkers(plain) === plain && K.withoutReadMarkers(null) === null && K.withoutReadMarkers('x') === 'x');
+ok('the markers are priced and pctWeight', J(K.READ_MARKERS) === J(['priced', 'pctWeight']));
+r = keepBid(job([{ id: 'n', cost_code: 'C', quantity: '1', priced: true, pctWeight: 100 }]), null, T_L2);
+ok('no record, a line read as priced (its price left out): refused insert-priced, not made without its price', r.refuse === 'insert-priced' && r.value === null, J(r));
+r = keepBid(job([{ id: 'n', cost_code: 'C', quantity: '1', priced: true }]), null, L1_OLD);
+ok('…from a page from before too', r.refuse === 'insert-priced', J(r));
+r = keepBid(job([{ id: 'n', cost_code: 'C', quantity: '1', priced: false, pctWeight: 0.001 }]), null, T_L2);
+ok('…read as not priced: made', !r.refuse && r.value.bidItems.length === 1, J(r));
+r = keepBid(job([{ id: 'n', cost_code: 'C', quantity: '1', priced: true }]), null, L3_FLAG);
+ok('…a level 3 on a page that draws no money (or whose copy carries the markers): refused insert-read-copy, not made without its price',
+  r.refuse === 'insert-read-copy' && r.value === null, J(r));
+r = keepBid(job([{ id: 'n', cost_code: 'C', quantity: '1', unit_cost: '4', priced: true }]), null, L3_FLAG);
+ok('…the same line sent with a price: made, as a job with prices is', !r.refuse && r.value.bidItems[0].unit_cost === '4', J(r));
+r = keepBid(job([{ id: 'n', cost_code: 'C', quantity: '1', priced: true }]), null, T_L2);
+ok('…below level 3 still refused insert-priced', r.refuse === 'insert-priced', J(r));
+r = keepBid(job([{ id: 'n', cost_code: 'C', quantity: '1', priced: 'yes' }]), null, T_L2);
+ok('…a marker that is not true is no price', !r.refuse, J(r));
+
 console.log('\nWhat the caller is told');
-for (const [kind, error, status] of [['price', 'Reload', 409], ['priced-line', 'Reload', 409], ['stale-years', 'Reload', 409], ['cost-rows', 'Reload', 409], ['insert-priced', 'Refused', 409], ['busy', 'Unavailable', 503], ['busy-rows', 'Reload', 409]]) {
+for (const [kind, error, status] of [['price', 'Reload', 409], ['priced-line', 'Reload', 409], ['cost-rows', 'Reload', 409], ['insert-priced', 'Refused', 409], ['insert-read-copy', 'Refused', 409], ['busy', 'Unavailable', 503], ['busy-rows', 'Reload', 409]]) {
   const x = K.REFUSALS[kind];
   ok(`${kind}: ${status} ${error}, a plain sentence with no figure`, x && x.status === status && x.error === error
     && /^[A-Z].*\.$/.test(x.detail) && !/\$|\d/.test(x.detail.replace(/level 3/g, '')), J(x));
 }
-ok('the refusals that need a reload say so, as the out-of-date page line does', ['price', 'priced-line', 'stale-years', 'cost-rows', 'busy-rows']
+ok('the refusals that need a reload say so, as the out-of-date page line does', ['price', 'priced-line', 'cost-rows', 'busy-rows']
   .every(k => K.REFUSALS[k] && /Reload the page, then make the change again\.$/.test(K.REFUSALS[k].detail)));
+// A job save that lost to others' saves every round stored nothing, and
+// nothing sends it again: the page's next read of the job puts the server's
+// copy over its own. So the answer promises no later save.
+ok('busy: the change was not saved, and is to be made again in a moment', K.REFUSALS.busy
+  && K.REFUSALS.busy.detail === 'Others were saving this job at the same moment, so this change was not saved. Make the change again in a moment.',
+  J(K.REFUSALS.busy));
+ok('…promising nothing of a later save', K.REFUSALS.busy && !/\byet\b|next change|goes with|kept/i.test(K.REFUSALS.busy.detail), J(K.REFUSALS.busy));
 
 console.log('\nWho may set job money (mayPriceBid)');
 const P = (roles, extra) => Object.assign({ companyCode: 'X', divisionRoles: roles }, extra || {});
