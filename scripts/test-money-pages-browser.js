@@ -33,18 +33,20 @@
  *
  * At level 3 every one of those sends what build 3 sent, request for request
  * (build 3's pages read from git). Level 1 (Daily Entry) and the sales level
- * (what the page reads and keeps) on Turf. Then, with what the server will
- * send below level 3 once it holds the prices back (stood in for here: the
- * job read without prices, each line with its share of the bid, as
- * api/lib/money-redact.js will send it):
+ * (what the page reads and keeps) on Turf. Then, with what the server sends
+ * below level 3 since it holds the prices back (the job read without them,
+ * each line with its share of the bid: api/lib/money-redact.js redactJob):
  *
  *   - percent complete, on a job of about 200 bid lines with a cost code
  *     made only of lines under 0.1% of the bid, reads within a point of
  *     level 3's, for the job and for every cost code;
- *   - the priced mark and the weights a bid line's save, or a job's save,
- *     is answered with are taken on;
- *   - the "No price on file" flags a daily write is answered with are taken
- *     on, and drawn.
+ *   - level 3 setting a line's quantity, or a change order on it, drops the
+ *     quantity the server kept for the line's weight (pctBasis), on all
+ *     three pages, so the weight below level 3 follows;
+ *   - the priced mark and the weights a bid line's save, or a job's save
+ *     (a change order), is answered with are taken on, without a reload;
+ *   - the "No price on file" flags a daily write is answered with (stood in
+ *     for here, until the server sends them) are taken on, and drawn.
  *
  * Only this test's company (S8MONEYPG) is written, and it is taken off.
  */
@@ -456,48 +458,9 @@ function shapeOf(e) {
 // Who is on the page (fct_presence) is read and written on its own clock: left out.
 const shapes = entries => entries.filter(e => e.key !== 'fct_presence').map(shapeOf).sort();
 
-// ── What a later server sends below level 3 (api/lib/money-redact.js) ────
-const hasPrice = b => PRICE_KEYS.some(k => { const v = b && b[k]; const n = typeof v === 'number' ? v : parseFloat(String(v == null ? '' : v).replace(/[^0-9.\-]/g, '')); return Number.isFinite(n) && Math.abs(n) > 1e-9; });
+// A bid line's dollars, as level 3 weighs it in percent complete (the fixture's control).
 const effQty = b => (parseFloat(b.quantity) || 0) + (b.change_orders || []).reduce((s, co) => s + (parseFloat(co.qty_delta) || 0), 0);
 const lineDollars = b => Math.abs(effQty(b) * (parseFloat(b.unit_cost) || 0));
-function weightsOf(lines) {
-  const total = lines.reduce((s, b) => s + lineDollars(b), 0);
-  const out = {};
-  lines.forEach(b => {
-    const d = lineDollars(b);
-    if (!d || !total) { out[b.id] = 0.001; return; }
-    const share = Math.round(d / total * 1000) / 10;
-    out[b.id] = Math.max(share, 0.1);
-  });
-  return out;
-}
-function redactJob(job) {
-  if (!job || typeof job !== 'object' || !Array.isArray(job.bidItems)) return job;
-  const w = weightsOf(job.bidItems);
-  const out = Object.assign({}, job, {
-    bidItems: job.bidItems.map(b => {
-      const line = Object.assign({}, b);
-      if (hasPrice(b)) line.priced = true;
-      PRICE_KEYS.forEach(k => { delete line[k]; });
-      line.pctWeight = w[b.id];
-      return line;
-    }),
-  });
-  const cy = job['contract-years'];
-  if (cy && Array.isArray(cy.years)) out['contract-years'] = Object.assign({}, cy, { years: cy.years.map(y => { const { bid, ...rest } = y; return rest; }) });
-  return out;
-}
-// The job read through a later server's redaction, alone or in a batch.
-const redacting = (prefix) => (kind, key, status, out, sent, m) => {
-  if (kind !== 'data' || m !== 'GET' || !out || status !== 200) return out;
-  if (key.startsWith(prefix) && out.value) return Object.assign({}, out, { value: redactJob(out.value) });
-  if (key === '_batch' && out.values) {
-    const values = {};
-    Object.entries(out.values).forEach(([k, v]) => { values[k] = k.startsWith(prefix) ? redactJob(v) : v; });
-    return Object.assign({}, out, { values });
-  }
-  return out;
-};
 
 (async () => {
   BASE = await new Promise(r => server.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + server.address().port)));
@@ -663,7 +626,7 @@ const redacting = (prefix) => (kind, key, status, out, sent, m) => {
       await tab.ctx.close();
     }
 
-    // ── Percent complete from the weights a later server sends ──────────────
+    // ── Percent complete from the weights the server sends ──────────────────
     console.log('\n[Turf: percent complete, level 2 reading the job without its prices, against level 3]');
     {
       await seed('T');
@@ -706,10 +669,10 @@ const redacting = (prefix) => (kind, key, status, out, sent, m) => {
       const l3 = await openTab(4, 'T3', 'T');
       const at3 = await figures(l3.page);
       await l3.ctx.close();
-      const l2 = await openTab(4, 'T2', 'T', { answer: redacting('fct_project_') });
-      const read = await l2.page.evaluate(job => getProj(job).bidItems.slice(0, 3), JOB);
-      assert('(control) level 2 read the job as the later server sends it: no price, a weight on each line', read.every(b => !('unit_cost' in b) && typeof b.pctWeight === 'number' && b.priced === true),
-        JSON.stringify(read));
+      const l2 = await openTab(4, 'T2', 'T');
+      const read = await l2.page.evaluate(job => getProj(job).bidItems, JOB);
+      assert('(control) level 2 read the job as the server sends it: no price, a weight on each line', read.length === 199
+        && read.every(b => !PRICE_KEYS.some(k => k in b) && typeof b.pctWeight === 'number' && b.priced === true), JSON.stringify(read.slice(0, 3)));
       const at2 = await figures(l2.page);
       assert('the job\'s percent complete within a point of level 3\'s', Math.abs(at2.job - at3.job) <= 1, `${at2.job} vs ${at3.job}`);
       const off = Object.keys(at3.groups).filter(cc => !(Math.abs(at2.groups[cc] - at3.groups[cc]) <= 1));
@@ -728,36 +691,114 @@ const redacting = (prefix) => (kind, key, status, out, sent, m) => {
       await l2.ctx.close();
     }
 
+    // ── Level 3 sets a quantity: the line is weighed at it from then on ─────
+    // A line whose quantity a level 2 changed keeps the quantity it had for
+    // its weight below level 3 (pctBasis). Level 3 reads it, and its page
+    // drops it where it sets the line's quantity or a change order, so the
+    // weight follows. Saved with it, the weight would stay at the old figure.
+    for (const X of ['T', 'P', 'K']) {
+      console.log(`\n[${PAGES[X].name}, level 3: a quantity or a change order set drops the quantity kept for the weight]`);
+      await seed(X);
+      const rec = JOB_RECORD();
+      rec.bidItems[0].quantity = '1200'; rec.bidItems[0].pctBasis = { quantity: '1000', change_orders: [] };
+      rec.bidItems[1].quantity = '2000'; rec.bidItems[1].pctBasis = { quantity: '500', change_orders: [] };
+      await putKey(keysOf(X).job + JOB, rec);
+      const tab = await openTab(4, X + '3', X);
+      const bases = () => tab.page.evaluate(job => getProj(job).bidItems.map(b => [b.id, b.pctBasis ? b.pctBasis.quantity : null]), JOB);
+      assert('(control) level 3 read each line\'s kept quantity as stored', JSON.stringify(await bases()) === JSON.stringify([['b1', '1000'], ['b2', '500'], ['b3', null]]),
+        JSON.stringify(await bases()));
+      // The Bid Items view's quantity box on b2: 3,000 TN.
+      let n = tab.log.length;
+      await tab.page.evaluate(job => updateBidItem(job, 'b2', 'quantity', '3000'), JOB);
+      await sleep(1500); await quiet(tab.log);
+      const lineSave = since(tab.log, n).find(e => e.kind === 'bid-items' && e.m === 'PUT');
+      assert('(control) the quantity went as a bid line\'s save, with its price', lineSave && lineSave.status === 200
+        && lineSave.body.bidItem && lineSave.body.bidItem.unit_cost === '2', JSON.stringify(lineSave && lineSave.body));
+      let stored = await getKey(keysOf(X).job + JOB);
+      assert('b2 stored at 3,000 without a kept quantity: weighed at 3,000 below level 3 from now on',
+        Number(stored.bidItems[1].quantity) === 3000 && !('pctBasis' in stored.bidItems[1]), JSON.stringify(stored.bidItems[1]));
+      assert('(control) b1, not set, keeps its kept quantity', stored.bidItems[0].pctBasis && stored.bidItems[0].pctBasis.quantity === '1000',
+        JSON.stringify(stored.bidItems[0]));
+      // A change order on b1 (its dialog): +100 SY. The job is saved whole.
+      n = tab.log.length;
+      await tab.page.evaluate(job => {
+        showCOModal(job, 'b1');
+        document.getElementById('co-qty-b1').value = '100';
+        document.getElementById('co-note-b1').value = 'Added scope';
+        _addCO(job, 'b1');
+        const m = document.getElementById('co-modal'); if (m) m.remove();
+      }, JOB);
+      await sleep(2500); await quiet(tab.log);
+      const jobSave = since(tab.log, n).find(e => e.kind === 'data' && e.m === 'PUT' && e.key === keysOf(X).job + JOB);
+      assert('(control) the change order went as the job\'s save', jobSave && jobSave.status === 200, JSON.stringify(jobSave && jobSave.body).slice(0, 300));
+      stored = await getKey(keysOf(X).job + JOB);
+      assert('b1 stored with its change order and without a kept quantity', stored.bidItems[0].change_orders.length === 1
+        && Number(stored.bidItems[0].change_orders[0].qty_delta) === 100 && !('pctBasis' in stored.bidItems[0]), JSON.stringify(stored.bidItems[0]));
+      assert('(control) the prices as stored, no line with a kept quantity', Number(stored.bidItems[0].unit_cost) === 5 && Number(stored.bidItems[1].unit_cost) === 2
+        && stored.bidItems.every(b => !('pctBasis' in b)), JSON.stringify(stored.bidItems));
+      assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
+      await tab.ctx.close();
+    }
+
     // ── What a save's answer says, taken on ─────────────────────────────────
-    console.log('\n[Turf, level 2: the priced mark and the weights a save is answered with]');
+    console.log('\n[Turf, level 2: the priced mark and the weights a save is answered with, without a reload]');
     {
       await seed('T');
-      let lineAnswer = null, jobAnswer = null;
-      const tab = await openTab(4, 'T2', 'T', {
-        answer: (kind, key, status, out, sent, m) => {
-          const red = redacting('fct_project_')(kind, key, status, out, sent, m);
-          if (kind === 'bid-items' && m === 'PUT' && status === 200 && lineAnswer) return Object.assign({}, out, lineAnswer);
-          if (kind === 'data' && m === 'PUT' && key === 'fct_project_' + JOB && status === 200 && jobAnswer) return Object.assign({}, out, jobAnswer);
-          return red;
-        },
-      });
-      const before = await tab.page.evaluate(job => getProj(job).bidItems.map(b => [b.id, b.priced === true, b.pctWeight]), JOB);
-      assert('(control) the job read with its marks and weights', JSON.stringify(before) === JSON.stringify([['b1', true, 83.3], ['b2', true, 16.7], ['b3', false, 0.001]]), JSON.stringify(before));
-      lineAnswer = { priced: true, weights: { b1: 80, b2: 16, b3: 4 } };
-      await tab.page.evaluate(job => { const p = getProj(job); p.bidItems[2].quantity = '2'; patchBidItem(job, 'b3'); }, JOB);
+      const tab = await openTab(4, 'T2', 'T');
+      const marks = () => tab.page.evaluate(job => getProj(job).bidItems.map(b => [b.id, b.priced === true, b.pctWeight]), JOB);
+      const before = await marks();
+      // 5,000 and 1,000 of 6,000, in one cost code: 833 and 166 whole tenths, the one left spread
+      // evenly; b3, with no price, 0.001 (never a share worked from the 6,000).
+      assert('(control) the job read with its marks and weights (5,000 and 1,000 of 6,000)', JSON.stringify(before) === JSON.stringify([['b1', true, 83.35], ['b2', true, 16.65], ['b3', false, 0.001]]), JSON.stringify(before));
+      const reads = () => tab.log.filter(e => e.m === 'GET' && e.key === 'fct_project_' + JOB).length;
+      const readsBefore = reads();
+      // A bid line's quantity (the Bid Items view's box): b2 now 2,000 TN. Its weight stays at the
+      // 500 TN level 3 left it at (api/lib/money-redact.js pctBasis).
+      let n = tab.log.length;
+      await tab.page.evaluate(job => { const p = getProj(job); p.bidItems[1].quantity = '2000'; patchBidItem(job, 'b2'); }, JOB);
       await quiet(tab.log);
-      const afterLine = await tab.page.evaluate(job => getProj(job).bidItems.map(b => [b.id, b.priced === true, b.pctWeight]), JOB);
-      assert('a bid line\'s save: the line takes the priced mark, every line its weight', JSON.stringify(afterLine) === JSON.stringify([['b1', true, 80], ['b2', true, 16], ['b3', true, 4]]),
-        JSON.stringify(afterLine));
-      lineAnswer = null;
-      jobAnswer = { weights: { b1: 70, b2: 20, b3: 10 } };
+      const lineSave = since(tab.log, n).find(e => e.kind === 'bid-items' && e.m === 'PUT');
+      assert('(control) the line went as a bid line\'s save, without its price, saying costFree', lineSave && lineSave.status === 200 && lineSave.body.costFree === true
+        && !PRICE_KEYS.some(k => k in lineSave.body.bidItem), JSON.stringify(lineSave && lineSave.body));
+      const afterLine = await marks();
+      assert('a bid line\'s save: the weights it is answered with, as they were (b2 weighed at its 500 TN)',
+        JSON.stringify(afterLine) === JSON.stringify(before), JSON.stringify(afterLine));
+      // Meanwhile a level 3 prices b1 at 10: 10,000 and 1,000 of 11,000.
+      const cur = await getKey('fct_project_' + JOB);
+      cur.bidItems[0].unit_cost = '10';
+      await putKey('fct_project_' + JOB, cur);
+      // A change order on b1 (its dialog): -500 SY. The job is saved whole, and answered with the bid as it now stands.
+      n = tab.log.length;
+      await tab.page.evaluate(job => {
+        showCOModal(job, 'b1');
+        document.getElementById('co-qty-b1').value = '-500';
+        document.getElementById('co-note-b1').value = 'Scope cut';
+        _addCO(job, 'b1');
+        const m = document.getElementById('co-modal'); if (m) m.remove();
+      }, JOB);
+      await sleep(2500); await quiet(tab.log);
+      const jobSave = since(tab.log, n).find(e => e.kind === 'data' && e.m === 'PUT' && e.key === 'fct_project_' + JOB);
+      assert('(control) the change order went as the job\'s save, without prices, saying costFree', jobSave && jobSave.status === 200 && jobSave.body.costFree === true
+        && !PRICE_KEYS.some(k => JSON.stringify(jobSave.body).includes('"' + k + '"')), JSON.stringify(jobSave && jobSave.body).slice(0, 300));
+      const afterCO = await marks();
+      assert('a change order\'s save: every line takes the weight it is answered with, level 3\'s price in it (b1 90.95, b2 9.05), no reload',
+        JSON.stringify(afterCO) === JSON.stringify([['b1', true, 90.95], ['b2', true, 9.05], ['b3', false, 0.001]])
+        && reads() === readsBefore, JSON.stringify(afterCO) + ` reads ${readsBefore} -> ${reads()}`);
+      const pct = await tab.page.evaluate(job => bidProjectPct(job).pct, JOB);
+      await tab.page.reload();
+      await tab.page.waitForFunction(() => typeof _projectsLoaded !== 'undefined' && _projectsLoaded, null, { timeout: 30000 });
+      await quiet(tab.log);
+      const reread = await marks();
+      const pctReread = await tab.page.evaluate(job => bidProjectPct(job).pct, JOB);
+      assert('(control) the weights it took are those it reads after a reload, its percent the same',
+        JSON.stringify(reread) === JSON.stringify(afterCO) && pctReread === pct, JSON.stringify(reread) + ` ${pct} vs ${pctReread}`);
       await tab.page.evaluate(job => { getProj(job)['contract-amount'] = '51000'; saveProject(job); }, JOB);
       await sleep(2500); await quiet(tab.log);
-      const afterJob = await tab.page.evaluate(job => getProj(job).bidItems.map(b => b.pctWeight), JOB);
-      assert('a job\'s save: every line takes its weight', JSON.stringify(afterJob) === '[70,20,10]', JSON.stringify(afterJob));
       const stored = await getKey('fct_project_' + JOB);
-      assert('(control) stored: the contract as typed, the prices as they were, no mark or weight', stored['contract-amount'] === '51000'
-        && stored.bidItems[0].unit_cost === '5' && stored.bidItems.every(b => !('priced' in b) && !('pctWeight' in b)), JSON.stringify(stored.bidItems));
+      assert('(control) stored: the contract as typed, b2\'s quantity, b1\'s change order, the prices as level 3 left them, no mark or weight', stored['contract-amount'] === '51000'
+        && stored.bidItems[0].unit_cost === '10' && stored.bidItems[1].unit_cost === '2' && stored.bidItems[1].quantity === '2000'
+        && stored.bidItems[0].change_orders.length === 1 && Number(stored.bidItems[0].change_orders[0].qty_delta) === -500
+        && stored.bidItems.every(b => !('priced' in b) && !('pctWeight' in b)), JSON.stringify(stored.bidItems));
       assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
       await tab.ctx.close();
     }

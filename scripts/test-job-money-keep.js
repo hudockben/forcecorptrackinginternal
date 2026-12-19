@@ -11,7 +11,9 @@
  * tracker.html) made on a copy whose prices are stale or left out gives the
  * split a level 3 page makes of it over the stored prices. The markers a line
  * is read with in place of its price are taken off, and a job with no record
- * whose line says it was read priced is not made.
+ * whose line says it was read priced is not made. Where a keeper changes a
+ * priced line's quantity or change orders, the line keeps the ones it had for
+ * its weight in percent complete (pctBasis).
  *
  * Run: node scripts/test-job-money-keep.js
  */
@@ -425,6 +427,32 @@ r = keepBid(job([{ id: 'n', cost_code: 'C', quantity: '1', priced: true }]), nul
 ok('…below level 3 still refused insert-priced', r.refuse === 'insert-priced', J(r));
 r = keepBid(job([{ id: 'n', cost_code: 'C', quantity: '1', priced: 'yes' }]), null, T_L2);
 ok('…a marker that is not true is no price', !r.refuse, J(r));
+
+console.log('\nThe quantity a line is weighed at in percent complete below level 3 (pctBasis)');
+const CO1 = [{ id: 'c1', qty_delta: '5' }];
+r = keepBid(job([line('a', undefined, { quantity: '400' }), line('u', undefined, { quantity: '7' })]),
+  job([line('a', 5, { change_orders: CO1 }), line('u', '')]), T_L2);
+ok('Turf level 2 sets a priced line\'s quantity: the line weighed at its quantity and change orders as stored',
+  find(r, 'a').quantity === '400' && J(find(r, 'a').pctBasis) === J({ quantity: '10', change_orders: CO1 }), J(find(r, 'a')));
+ok('…a line with no price: none (its weight is 0.001, whatever its quantity)', !('pctBasis' in find(r, 'u')), J(find(r, 'u')));
+const based = r.value;
+r = keepBid(job([line('a', undefined, { quantity: '9000', change_orders: [{ id: 'c2', qty_delta: '-1' }] }), line('u', undefined)]), based, T_L2);
+ok('…set again, and a change order: still the one it had', find(r, 'a').quantity === '9000' && J(find(r, 'a').pctBasis) === J(based.bidItems[0].pctBasis), J(find(r, 'a')));
+r = keepBid(job([line('a', undefined, { quantity: '9000', pctBasis: { quantity: '1', change_orders: [] } })]), based, T_L2);
+ok('…one sent with the save is not taken', J(find(r, 'a').pctBasis) === J(based.bidItems[0].pctBasis), J(find(r, 'a')));
+r = keepBid(job([line('b', undefined, { quantity: '3', pctBasis: { quantity: '1', change_orders: [] } })]), job([line('b', 5)]), T_L2);
+ok('…nor on a line stored without one: the quantity stored, not the one sent', J(find(r, 'b').pctBasis) === J({ quantity: '10', change_orders: [] }), J(find(r, 'b')));
+r = keepBid(job([line('b', undefined, { description: 'renamed', pctBasis: { quantity: '1', change_orders: [] } })]), job([line('b', 5)]), T_L2);
+ok('…a save that leaves the quantity and change orders as stored: none, and a sent one dropped', !('pctBasis' in find(r, 'b')) && find(r, 'b').description === 'renamed', J(find(r, 'b')));
+r = keepBid(job([line('a', undefined, { quantity: '9000' })]), based, L1);
+ok('a caller who may not change the bid: quantity and basis as stored', find(r, 'a').quantity === '400' && J(find(r, 'a').pctBasis) === J(based.bidItems[0].pctBasis), J(find(r, 'a')));
+r = keepBid(job([line('a', 5), line('n', undefined, { pctBasis: { quantity: '1', change_orders: [] } })]), job([line('a', 5)]), T_L2);
+ok('a line Turf level 2 adds: no basis, one sent dropped', !('pctBasis' in find(r, 'n')), J(find(r, 'n')));
+r = keepBid(job([line('n', '', { pctBasis: { quantity: '1', change_orders: [] } })]), null, T_L2);
+ok('a job made below level 3: no basis on its lines', !r.refuse && !('pctBasis' in r.value.bidItems[0]), J(r));
+const l3copy = job([Object.assign({}, based.bidItems[0], { quantity: '50' })]);
+r = keepBid(l3copy, based, L3);
+ok('level 3, on a page that draws the money: as sent, basis and all (its page drops it where it sets a quantity)', r.value === l3copy, J(r));
 
 console.log('\nWhat the caller is told');
 for (const [kind, error, status] of [['price', 'Reload', 409], ['priced-line', 'Reload', 409], ['cost-rows', 'Reload', 409], ['insert-priced', 'Refused', 409], ['insert-read-copy', 'Refused', 409], ['busy', 'Unavailable', 503], ['busy-rows', 'Reload', 409]]) {

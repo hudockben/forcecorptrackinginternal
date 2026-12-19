@@ -81,10 +81,16 @@
  *     price as the level 3 set it;
  *   - build 4, level 2, the same re-pricing, then a bid line's quantity
  *     changed (its own save, /api/bid-items): saved, the price as the level
- *     3 set it, and the answer hands the tab no price (it keeps the one it
- *     read, which it does not draw);
+ *     3 set it, and the answer hands the tab no price (it was sent none),
+ *     only each line's weight, which it takes;
  *   - build 3, level 2, both: refused ("Reload"), the job as stored, the
  *     refusal shown, each save sent once.
+ *
+ * Checked (a job's bid prices not sent below level 3, api/lib/money-redact.js):
+ *   - builds 3 and 2, level 2: the tab holds no bid price and no year's bid
+ *     budget, nor its copy in the browser; its Bid Items drawn, nothing
+ *     reading "undefined" or "NaN"; a quantity changed there is refused
+ *     ("Reload"), sent once, the job as stored, the refusal shown.
  *
  * Checked (a division's lists saved below level 3 keep the employee and
  * equipment lists and the stored suppliers, api/lib/lists-keep.js):
@@ -736,7 +742,9 @@ const type = async (page, id, field, value) => {
       const held = await tab.page.evaluate(job => getProj(job)['contract-years'].years[0].bid, JOB);
       const job = (await getKey('fct_project_' + JOB)) || {};
       const jobPuts = tab.log.filter(x => x.m === 'PUT' && x.key === 'fct_project_' + JOB);
-      assert('(control) the tab worked 2026\'s bid out from its own copy: $475', held === '475', held);
+      // Below level 3 the tab is sent no price (api/lib/money-redact.js): the
+      // bid it works out of its own copy is $0, which the server does not take.
+      assert('(control) the tab, sent no price, worked 2026\'s bid out as $0', held === '0', held);
       if (build === 4) {
         assert('the job\'s save is taken (200)', jobPuts.length >= 1 && jobPuts.every(x => x.status === 200), JSON.stringify(jobPuts));
         assert('2026 stored with its $25,000 and the bid worked out from the stored prices ($1,150 × 0.5 = $575)',
@@ -770,8 +778,12 @@ const type = async (page, id, field, value) => {
       if (build === 4) {
         assert('the line\'s save is taken (200)', linePuts.length === 1 && linePuts[0].status === 200, JSON.stringify(linePuts));
         assert('the line stored with its 120 and the level 3\'s price (6)', b1.quantity === 120 && b1.unit_cost === '6', JSON.stringify(b1));
-        const tabPrice = await tab.page.evaluate(job => getProj(job).bidItems.find(b => b.id === 'b1').unit_cost, JOB);
-        assert('the answer hands the tab no price: it holds the one it read (5), not the stored 6', tabPrice === '5', JSON.stringify(tabPrice));
+        const tabLines = await tab.page.evaluate(job => getProj(job).bidItems.map(b => ({ id: b.id, unit_cost: b.unit_cost, priced: b.priced, w: b.pctWeight })), JOB);
+        assert('the tab was sent no price, and the answer hands it none', tabLines.every(b => b.unit_cost === undefined), JSON.stringify(tabLines));
+        // b1 weighed at the 100 TN it had before this save (api/lib/money-redact.js pctBasis), at the new price:
+        // 600 and 450 of 1,050, each line its own cost code (571 and 428 whole tenths, the one left to General).
+        assert('  it takes the answer\'s weights: 600 and 450 of 1,050 (57.1, 42.9), both lines priced',
+          JSON.stringify(tabLines.map(b => [b.id, b.priced, b.w])) === JSON.stringify([['b1', true, 57.1], ['b2', true, 42.9]]), JSON.stringify(tabLines));
         assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
       } else {
         assert('the line\'s save is refused (409), sent once, and no whole-job save in its place', linePuts.length === 1 && linePuts[0].status === 409
@@ -780,6 +792,40 @@ const type = async (page, id, field, value) => {
         assert('the refusal is shown ("Reload"), no page error', /out of date/.test(await saveError(tab.page)) && tab.errors.length === 0,
           (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
       }
+      await tab.ctx.close();
+    }
+
+    // ── Bid prices not sent below level 3 (api/lib/money-redact.js) ─────────
+    for (const build of [3, 2]) {
+      console.log(`\n[build ${build}, level 2: the job read without its bid prices, its Bid Items opened, a quantity changed]`);
+      await seed();
+      await putKey('fct_project_' + JOB, Object.assign(await getKey('fct_project_' + JOB),
+        { 'contract-years': { rest: '2027', years: [{ year: '2026', amount: '20000', bid: '380' }] } }));
+      const before = await getKey('fct_project_' + JOB);
+      tab = await openTab(build, 'l2', 'info');
+      const heldJob = await tab.page.evaluate(job => JSON.stringify(getProj(job)), JOB);
+      const copy = await tab.page.evaluate(() => localStorage.getItem(PROJECTS_KEY) || '');
+      assert('the tab holds no bid price and no year\'s bid budget, nor its copy in the browser',
+        !/"unit_cost"|"bid":/.test(heldJob) && !/"unit_cost"|"bid":/.test(copy), heldJob.slice(0, 300));
+      await tab.page.evaluate(job => openBidView(job), JOB);
+      await tab.page.waitForSelector('#bid-fullscreen', { state: 'visible', timeout: 10000 });
+      await sleep(400);
+      const bv = await tab.page.evaluate(() => {
+        const el = document.getElementById('bid-fullscreen');
+        return { text: el.innerText + ' ' + [...el.querySelectorAll('input')].map(i => i.value).join(' '), html: el.innerHTML };
+      });
+      assert('its Bid Items drawn, nothing reading "undefined" or "NaN"', /Haul/.test(bv.html) && /Travel/.test(bv.html) && !/undefined|NaN/.test(bv.text),
+        (bv.text.match(/.{0,40}(undefined|NaN).{0,40}/) || [bv.text.slice(0, 300)])[0]);
+      const n = tab.log.length;
+      await tab.page.evaluate(job => updateBidItem(job, 'b1', 'quantity', '120'), JOB);
+      await quiet(tab.log);
+      await sleep(2500); await quiet(tab.log);
+      const saves = tab.log.slice(n).filter(x => x.m !== 'GET');
+      assert('its save is refused (409), sent once, no other save in its place', saves.length === 1 && saves[0].status === 409, JSON.stringify(saves));
+      assert('the job as stored: every price, the quantity, the year\'s bid', JSON.stringify(await getKey('fct_project_' + JOB)) === JSON.stringify(before),
+        JSON.stringify((await getKey('fct_project_' + JOB) || {}).bidItems));
+      assert('the refusal is shown ("Reload"), no page error', /out of date/.test(await saveError(tab.page)) && tab.errors.length === 0,
+        (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
       await tab.ctx.close();
     }
 

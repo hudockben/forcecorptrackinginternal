@@ -197,8 +197,8 @@ async function testBidLine() {
   assert('…its quantity, dates, Plan / Day and change orders are the request\'s', a && a.quantity === 12 && a.start_date === '2027-04-01'
     && a.target_date === '2027-04-30' && a.planned_rate === 140 && a.change_orders.length === 1 && a.change_orders[0].qty_delta === 2, JSON.stringify(a));
   assert('…the bid mirror holds 5', (await mirrorCost('a')) === 5, await mirrorCost('a'));
-  assert('…the answer says the price was kept and that the line has one, never what it is', r.body && JSON.stringify(r.body)
-    === JSON.stringify({ ok: true, pricesKept: true, priced: true }), show(r));
+  assert('…the answer says the price was kept and that the line has one, never what it is, and the line\'s weight in percent complete', r.body && JSON.stringify(r.body)
+    === JSON.stringify({ ok: true, pricesKept: true, priced: true, weights: { a: 100 } }), show(r));
 
   let before = await raw(job.key);
   r = await putLine(U.T_L2, job, line('a', 99, { quantity: 13 }));
@@ -221,7 +221,7 @@ async function testBidLine() {
   let ql = await lineAt(job.key, 'q');
   assert('a line priced only by unitCost keeps unitCost 7 after a Turf level 2 edit', r.statusCode === 200 && ql.unitCost === 7 && !('unit_cost' in ql)
     && ql.quantity === 3, JSON.stringify(ql));
-  assert('…the answer says it has a price, without it; the mirror holds it', JSON.stringify(r.body) === JSON.stringify({ ok: true, pricesKept: true, priced: true })
+  assert('…the answer says it has a price, without it (weighed as the page weighs a line with no unit_cost); the mirror holds it', JSON.stringify(r.body) === JSON.stringify({ ok: true, pricesKept: true, priced: true, weights: { q: 0.001 } })
     && (await mirrorCost('q')) === 7, show(r));
   r = await putLine(U.T_L2, job, { id: 'q', cost_code: 'Old', quantity: 4, unit_cost: 9, unitCost: 7 });
   assert('…a price typed over it from a page from before: 409 Reload', r.statusCode === 409 && (await lineAt(job.key, 'q')).quantity === 3, show(r));
@@ -749,17 +749,21 @@ async function testSplitAndMarkers() {
     && markersIn(await bidOf('fct_project_jmkmkok')).length === 0, show(r));
 
   console.log('\n/api/bid-items — the answer below level 3, and the markers');
+  // ba: 10 at 5, 50 dollars, 100; a line with no price 0.001 (never a share
+  // worked from the bid's 50 dollars).
+  // ba stays weighed at its 10 when level 2 sets it to 4, and when a level 3
+  // on a page that draws no money sets it to 6 (money-redact.js pctBasis).
   job = await seed('turf', { bidItems: [line('ba', 5), line('bb', '')] });
   r = await putLine(U.T_L2, job, line('bb', '', { quantity: 3, priced: false, pctWeight: 0.001 }), FREE);
-  assert('Turf level 2, costFree, a line with no price: { ok, pricesKept, priced: false }, no prices', JSON.stringify(r.body)
-    === JSON.stringify({ ok: true, pricesKept: true, priced: false }), show(r));
+  assert('Turf level 2, costFree, a line with no price: { ok, pricesKept, priced: false, weights }, no prices', JSON.stringify(r.body)
+    === JSON.stringify({ ok: true, pricesKept: true, priced: false, weights: { ba: 100, bb: 0.001 } }), show(r));
   r = await putLine(U.T_L2, job, Object.assign(line('ba', undefined, { quantity: 4, priced: true, pctWeight: 99.9 })), FREE);
-  assert('…a priced line sent without its price: { ok, pricesKept, priced: true }, its price kept (5)', JSON.stringify(r.body)
-    === JSON.stringify({ ok: true, pricesKept: true, priced: true }) && (await lineAt(job.key, 'ba')).unit_cost === 5 && (await lineAt(job.key, 'ba')).quantity === 4, show(r));
+  assert('…a priced line sent without its price: { ok, pricesKept, priced: true, weights }, its price kept (5)', JSON.stringify(r.body)
+    === JSON.stringify({ ok: true, pricesKept: true, priced: true, weights: { ba: 100, bb: 0.001 } }) && (await lineAt(job.key, 'ba')).unit_cost === 5 && (await lineAt(job.key, 'ba')).quantity === 4, show(r));
   r = await putLine(U.T_L2, job, line('bn', '', { priced: false, pctWeight: 0.001 }), FREE);
-  assert('…a line it adds: { ok, pricesKept, priced: false }', JSON.stringify(r.body) === JSON.stringify({ ok: true, pricesKept: true, priced: false }), show(r));
+  assert('…a line it adds: { ok, pricesKept, priced: false, weights }', JSON.stringify(r.body) === JSON.stringify({ ok: true, pricesKept: true, priced: false, weights: { ba: 100, bb: 0.001, bn: 0.001 } }), show(r));
   r = await putLine(U.T_L3, job, line('ba', 5, { quantity: 6 }), FREE);
-  assert('a level 3 on a page that draws no money: { ok, pricesKept, priced: true }', JSON.stringify(r.body) === JSON.stringify({ ok: true, pricesKept: true, priced: true }), show(r));
+  assert('a level 3 on a page that draws no money: { ok, pricesKept, priced: true, weights }', JSON.stringify(r.body) === JSON.stringify({ ok: true, pricesKept: true, priced: true, weights: { ba: 100, bb: 0.001, bn: 0.001 } }), show(r));
   r = await putLine(U.T_L3, job, line('ba', 7, { quantity: 6 }));
   assert('(control) level 3 on a page that draws the money: { ok: true }, its price stored', JSON.stringify(r.body) === '{"ok":true}'
     && (await lineAt(job.key, 'ba')).unit_cost === 7, show(r));

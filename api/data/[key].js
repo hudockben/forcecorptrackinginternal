@@ -30,8 +30,9 @@ const {
   isSalesIn,
 } = require('../lib/auth');
 // Trucking and daily-row money the sales level is not sent, and what is sent
-// below level 3 of Cost Tracking's rows (api/lib/money-redact.js).
-const { truckingEntryWithoutMoney, dailyRowWithoutMoney, costRowShown, noStore } = require('../lib/money-redact');
+// below level 3 of Cost Tracking's rows and of a job's record
+// (api/lib/money-redact.js).
+const { truckingEntryWithoutMoney, costRowShown, redactJob, bidWeightsById, noStore } = require('../lib/money-redact');
 // Inventory entries' links to the Daily Tracking rows they drew
 // (api/lib/inventory-links.js).
 const { unlinkInventoryRows, rowsLetGoBySave } = require('../lib/inventory-links');
@@ -168,23 +169,28 @@ function oldTruckingForCaller(value, payload) {
   const sales = ['turf', 'trucking'].some(d => hasDivisionAccess(payload, d) && isSalesIn(payload, d));
   return sales ? value.map(truckingEntryWithoutMoney) : value;
 }
-// The Daily Tracking rows a job's record still carries (`dailyRows`, from
-// before each row was stored on its own), and those of each job in the old
-// single job lists: daily-row money, which the sales level is not sent from
-// /api/daily-rows either. Read by a caller who is sales in the key's
-// division (its access checked first), each such row comes without its
-// money keys. A page moving them out posts them as read: the server takes
-// a carried row's money from the record (api/lib/daily-money.js), and a
-// save of the record below level 3 keeps the stored rows as they are
-// (api/lib/job-money-keep.js keepCarriedRows).
-const carriesJobRows = k => PROJECT_BLOB_RE.test(k) || OLD_JOB_LIST_KEYS.has(k);
-function jobRowsForCaller(key, value, payload) {
-  const division = divisionForKey(key) || 'turf';
-  if (!(hasDivisionAccess(payload, division) && isSalesIn(payload, division))) return value;
-  const job = j => (j && typeof j === 'object' && !Array.isArray(j) && Array.isArray(j.dailyRows)
-    ? Object.assign({}, j, { dailyRows: j.dailyRows.map(dailyRowWithoutMoney) }) : j);
-  if (OLD_JOB_LIST_KEYS.has(key)) return Array.isArray(value) ? value.map(job) : value;
-  return job(value);
+// A job's record, and each job of the old single job lists, read below level
+// 3 in the key's division (mayPriceBid, which checks the caller's access to
+// the division first: levelFor falls back to the account's role): without
+// what its bid is priced at (api/lib/money-redact.js redactJob). Each bid
+// line goes without its price, marked `priced` where it has one and with its
+// weight in percent complete (`pctWeight`); the split by year without each
+// year's bid budget; the Daily Tracking rows the record still carries (from
+// before each row was stored on its own) without their money. Level 1 and 2
+// see none of it on the job pages, and the sales level sees a job's identity
+// alone. A save of such a copy keeps the stored prices and works each year's
+// bid budget out from them (api/lib/job-money-keep.js keepBid, keepYears);
+// a carried row moved out takes its money from the record
+// (api/lib/daily-money.js), and a save of the record below level 3 keeps
+// the stored rows as they are (keepCarriedRows). The contract, the invoices
+// and everything else as stored. Admin and level 3 read the record as stored.
+const carriesJobMoney = k => PROJECT_BLOB_RE.test(k) || OLD_JOB_LIST_KEYS.has(k);
+function jobForCaller(key, value, payload) {
+  if (!belowLevel3For(key, payload)) return value;
+  // An old list as stored: a list of jobs, or one job alone (the shape
+  // api/lib/sync-normalized.js reads too). Anything else redactJob leaves be.
+  if (OLD_JOB_LIST_KEYS.has(key)) return Array.isArray(value) ? value.map(redactJob) : redactJob(value);
+  return redactJob(value);
 }
 
 // Cost Tracking's rows as sent below level 3 (COST_ROWS_RE above).
@@ -327,11 +333,11 @@ module.exports = async (req, res) => {
         result[OLD_TRUCKING_KEY] = oldTruckingForCaller(result[OLD_TRUCKING_KEY], payload);
       }
     }
-    // Nor of the rows a job carries (above).
-    if (keys.some(carriesJobRows)) {
+    // Nor of a job's record (above).
+    if (keys.some(carriesJobMoney)) {
       noStore(res);
-      keys.filter(k => carriesJobRows(k) && Object.prototype.hasOwnProperty.call(result, k))
-        .forEach(k => { result[k] = jobRowsForCaller(k, result[k], payload); });
+      keys.filter(k => carriesJobMoney(k) && Object.prototype.hasOwnProperty.call(result, k))
+        .forEach(k => { result[k] = jobForCaller(k, result[k], payload); });
     }
     return res.json(Object.assign(answer(result), moneyHidden.length ? { moneyHidden } : {}));
   }
@@ -455,10 +461,11 @@ module.exports = async (req, res) => {
       noStore(res);
       value = oldTruckingForCaller(value, payload);
     }
-    // A job's carried rows: without their money to the sales level (above).
-    if (carriesJobRows(key)) {
+    // A job's record: below level 3, without its bid prices (above). Its
+    // updated_at as stored.
+    if (carriesJobMoney(key)) {
       noStore(res);
-      value = jobRowsForCaller(key, value, payload);
+      value = jobForCaller(key, value, payload);
     }
 
     // Cost Tracking's rows: below level 3, each row's id, codes and status,
@@ -1012,6 +1019,14 @@ module.exports = async (req, res) => {
       } catch (err) { console.error('[dust-ob-audit] PUT', err.message); }
     }
 
+    // A job saved where its money is kept (below level 3, or a page that
+    // draws none): the answer says what each bid line now weighs in percent
+    // complete, the bid as stored (bidWeightsById), so the page that saved
+    // it reads its own change — a quantity, a change order — without reading
+    // the job again. Never a price.
+    if (keepsMoney && savesJob && stored && typeof stored === 'object' && Array.isArray(stored.bidItems) && stored.bidItems.length) {
+      return res.json({ ok: true, weights: bidWeightsById(stored.bidItems) });
+    }
     return res.json({ ok: true });
   }
 

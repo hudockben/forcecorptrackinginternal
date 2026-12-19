@@ -1,6 +1,7 @@
 'use strict';
 /**
- * GET    /api/projects           — all projects with nested bidItems (no dailyRows)
+ * GET    /api/projects           — all projects with nested bidItems (no dailyRows);
+ *                                   a line's unit_cost to Turf admin and level 3 only
  * PUT    /api/projects[?id=X]    — refused: no page saves the jobs table (below)
  * DELETE /api/projects?id=X      — delete project + cascade (bid_items, daily_tracking)
  *
@@ -8,7 +9,9 @@
  * This file maps the snake_case DB columns to those.
  */
 const { neon }        = require('@neondatabase/serverless');
-const { requireAuth, levelFor, hasDivisionAccess } = require('./lib/auth');
+const { requireAuth, levelFor, hasDivisionAccess, mayPriceBid } = require('./lib/auth');
+// An answer that depends on who asks is not kept by the browser.
+const { noStore } = require('./lib/money-redact');
 // What a job page left open since before the current build may still do.
 const { isCurrentPage, refuseOldPage } = require('./lib/page-rev');
 
@@ -92,6 +95,8 @@ module.exports = async (req, res) => {
   try {
     // ── GET ──────────────────────────────────────────────────────────────
     if (req.method === 'GET') {
+      // Who is sent what depends on who asks (below): not kept.
+      noStore(res);
       const projRows = await sql`
         SELECT * FROM projects
         WHERE  company_code = ${companyCode}
@@ -113,7 +118,17 @@ module.exports = async (req, res) => {
         bidsByProj[b.project_id].push(dbToBid(b));
       }
 
-      const projects = projRows.map(r => dbToProj(r, bidsByProj[r.id] || []));
+      // A bid line's price is level 3 and admin's (api/lib/money-redact.js):
+      // the jobs table holds Turf's jobs, so it goes only to a caller who may
+      // price Turf's bid (mayPriceBid, which checks Turf access first). The
+      // only page that reads this list, Intercompany, reads the jobs' names
+      // and ids.
+      const priced = mayPriceBid(payload, 'turf');
+      const projects = projRows.map(r => dbToProj(r, (bidsByProj[r.id] || []).map(b => {
+        if (priced) return b;
+        const { unit_cost, ...line } = b;   // eslint-disable-line no-unused-vars
+        return line;
+      })));
       return res.json({ projects });
     }
 

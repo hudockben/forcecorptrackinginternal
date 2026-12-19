@@ -14,6 +14,10 @@
  *     (api/lib/trucking-keep.js).
  * Such an answer is not kept by the browser either (noStore): the next login
  * on the same browser asks the server again.
+ *
+ * Below level 3 (level 1, level 2 and sales) a job's record is read the same
+ * way: without what its bid is priced at (redactJob below). A save of such a
+ * copy keeps the stored prices (api/lib/job-money-keep.js keepBid).
  */
 
 // A Daily Tracking row's money, as api/daily-rows.js sends a row
@@ -55,6 +59,171 @@ function costRowShown(row) {
   return out;
 }
 
+// ── A job's record below level 3 ────────────────────────────────────────
+// What a job is bid at is level 3 and admin's: each bid line's price, and
+// each year's share of the bid budget in the split by year. Below level 3 a
+// job is read without them (api/data/[key].js), and each bid line carries in
+// their place what the job pages draw from at that level (READ_MARKERS in
+// api/lib/job-money-keep.js, never stored):
+//   priced     true where the line has a price: the bid view locks a priced
+//              line, as it did when it read the price;
+//   pctWeight  the line's weight in percent complete, which weighs each line
+//              by its bid dollars at every level (bidWeights below): its
+//              share of the bid to 0.1%, so a line's dollars are not to be
+//              worked back from the contract to the cent; and a line with no
+//              bid dollars 0.001, whatever the bid comes to.
+// The Daily Tracking rows a record still carries go without their money.
+//
+// A line is weighed at the quantity level 3 or admin last left it at. Turf's
+// level 2 sets a line's quantity and change orders, and a weight that moved
+// with them would say what the line's price is next to another's: set one
+// line to 1 and another to 1,000, read the weights, and so on. So where a
+// save below level 3 changes a priced line's quantity or change orders, the
+// line keeps the ones it had for its weight (`pctBasis`, { quantity,
+// change_orders }, put there by api/lib/job-money-keep.js keepBid and
+// api/bid-items.js, never taken from what a save below level 3 sends), until
+// a level 3 or admin sets them again (the job pages drop it then). Its own
+// percent, the quantity run against the quantity bid, follows the quantity as
+// it stands.
+
+// The job-money rules (the price keys, what a price is). Read when called:
+// api/lib/job-money-keep.js reads this file when it loads.
+const keep = () => require('./job-money-keep');
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// The line as it is weighed: at the quantity and change orders level 3 or
+// admin last left it at (pctBasis above), where a save below level 3 has
+// changed them since.
+function weighedLine(b) {
+  if (!isObj(b) || !isObj(b.pctBasis)) return b;
+  return Object.assign({}, b, { quantity: b.pctBasis.quantity, change_orders: b.pctBasis.change_orders });
+}
+
+// Whole units of 0.1% at or under `x` (a hair over a whole one is that one).
+const tenthsUnder = x => Math.floor(x + 1e-9);
+
+/**
+ * Each bid line's weight in percent complete (pctWeight above), in the
+ * lines' order. Level 3's page weighs a line by its bid dollars, |its
+ * quantity, change orders in, at its unit_cost|, and a line with none (no
+ * price, or no quantity) as one dollar (bidGroupPct); a cost code by its
+ * lines' sum, and the job by its cost codes'. Here, over the bid's dollars
+ * (each line's at the quantity it is weighed at, weighedLine):
+ *   - each cost code (the lines' cost_code, as the pages group a bid) its
+ *     share of them in whole tenths of a percent, adding up to 100.0 (the
+ *     tenths left over go to the cost codes with the largest remainders);
+ *   - each line with bid dollars the whole tenths its own share holds, and
+ *     an even part of what its cost code has beyond its lines' whole tenths
+ *     (where that comes to nothing, 0.001);
+ *   - a line with no bid dollars 0.001, as is every line of a bid with none.
+ * So a line's dollars are to be read to 0.1% of the bid and no closer, and a
+ * cost code and the job read within about a point of what level 3 reads. The
+ * weights are percents, rounded to six places; they add up to 100 over the
+ * lines with bid dollars.
+ *
+ * Every weight is a share of the bid, never a figure worked from what the bid
+ * comes to: the same bid at twice its prices weighs each line alike. Level 3's
+ * one dollar for a line with none would not be: 100 over the bid's dollars,
+ * to any figure, says what the bid comes to, and beside the contract, what
+ * the job is to make. So where level 3 weighs such a line one dollar, this
+ * weighs it 0.001, the share of one dollar in a $100,000 bid: on a bid of
+ * some thousands of dollars the percents still read within a point of level
+ * 3's (a $20,000 line half done beside twenty lines with no price: 49.99
+ * against 49.95), and only a bid of a few dollars reads far off.
+ */
+const NO_DOLLARS_WEIGHT = 0.001;
+function bidWeights(lines) {
+  const list = Array.isArray(lines) ? lines : [];
+  const dollars = list.map(b => {
+    if (!isObj(b)) return null;
+    const d = Math.abs(keep().lineBudget(weighedLine(b)));
+    return Number.isFinite(d) ? d : 0;
+  });
+  const total = dollars.reduce((s, d) => s + (d > 0 ? d : 0), 0);
+  const out = list.map(() => NO_DOLLARS_WEIGHT);
+  if (!(total > 0) || !Number.isFinite(total)) return out;
+  const groups = new Map();
+  list.forEach((b, i) => {
+    if (!(dollars[i] > 0)) return;
+    const cc = b.cost_code || '';
+    if (!groups.has(cc)) groups.set(cc, []);
+    groups.get(cc).push(i);
+  });
+  const gs = [...groups.values()].map(idx => {
+    const exact = idx.reduce((s, i) => s + dollars[i], 0) * 1000 / total;
+    return { idx, exact, tenths: tenthsUnder(exact) };
+  });
+  let left = 1000 - gs.reduce((s, g) => s + g.tenths, 0);
+  gs.map((g, n) => ({ rem: g.exact - g.tenths, n }))
+    .sort((a, b) => b.rem - a.rem || a.n - b.n)
+    .forEach(({ n }) => { if (left > 0) { gs[n].tenths++; left--; } });
+  gs.forEach(g => {
+    const own = g.idx.map(i => tenthsUnder(dollars[i] * 1000 / total));
+    const spread = Math.max(0, g.tenths - own.reduce((s, t) => s + t, 0)) / g.idx.length;
+    g.idx.forEach((i, n) => {
+      const w = Math.round((own[n] + spread) / 10 * 1e6) / 1e6;
+      out[i] = w > 0 ? w : NO_DOLLARS_WEIGHT;
+    });
+  });
+  return out;
+}
+
+/**
+ * The weights by line id ({ <id>: pctWeight }), for an answer that says what
+ * the bid now weighs: each line an id names alone (one with no id, or one
+ * whose id two lines share, cannot be named, and keeps what it was read with).
+ */
+function bidWeightsById(lines) {
+  const list = Array.isArray(lines) ? lines : [];
+  const w = bidWeights(list);
+  const idOf = b => (isObj(b) && b.id !== undefined && b.id !== null && String(b.id) !== '' ? String(b.id) : null);
+  const count = new Map();
+  list.forEach(b => { const id = idOf(b); if (id !== null) count.set(id, (count.get(id) || 0) + 1); });
+  const out = {};
+  list.forEach((b, i) => { const id = idOf(b); if (id !== null && count.get(id) === 1) out[id] = w[i]; });
+  return out;
+}
+
+/**
+ * A job's record as sent below level 3: its bid lines without their price
+ * keys (nor the quantity a line is weighed at, pctBasis), marked priced where
+ * they have a price and each with its weight; its
+ * split by year without each year's bid budget; the Daily Tracking rows it
+ * carries without their money. Everything else as stored. Anything that is
+ * not a record (a deleted job's null) as it is.
+ */
+function redactJob(record) {
+  if (!isObj(record)) return record;
+  const out = Object.assign({}, record);
+  if (Array.isArray(record.bidItems)) {
+    const { PRICE_KEYS, READ_MARKERS, hasPrice } = keep();
+    const w = bidWeights(record.bidItems);
+    out.bidItems = record.bidItems.map((b, i) => {
+      if (!isObj(b)) return b;
+      const line = Object.assign({}, b);
+      for (const k of PRICE_KEYS) delete line[k];
+      for (const k of READ_MARKERS) delete line[k];
+      delete line.pctBasis;
+      if (hasPrice(b)) line.priced = true;
+      line.pctWeight = w[i];
+      return line;
+    });
+  }
+  const split = record['contract-years'];
+  if (isObj(split) && Array.isArray(split.years)) {
+    out['contract-years'] = Object.assign({}, split, {
+      years: split.years.map(y => {
+        if (!isObj(y)) return y;
+        const year = Object.assign({}, y);
+        delete year.bid;
+        return year;
+      }),
+    });
+  }
+  if (Array.isArray(record.dailyRows)) out.dailyRows = record.dailyRows.map(dailyRowWithoutMoney);
+  return out;
+}
+
 /** An answer that depends on who asks: not stored by the browser for whoever signs in next. */
 function noStore(res) {
   res.setHeader('Cache-Control', 'private, no-store');
@@ -67,5 +236,8 @@ module.exports = {
   dailyRowWithoutMoney,
   truckingEntryWithoutMoney,
   costRowShown,
+  bidWeights,
+  bidWeightsById,
+  redactJob,
   noStore,
 };

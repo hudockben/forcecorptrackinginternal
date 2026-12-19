@@ -69,10 +69,10 @@ Module._load = function (req, parent) {
       requireAuth: () => ({ companyCode: CO, isPlatformAdmin: true, userId: 1, username: 'tester' }),
       hasDivisionAccess: () => true, hasAnyDivisionAccess: () => true, divisionForKey: () => null,
       // A platform admin sets bid prices in every division: its job saves are
-      // written as sent, as before (api/lib/job-money-keep.js is not reached).
+      // written as sent, as before (api/lib/job-money-keep.js is not reached),
+      // and it reads a job as stored (api/data/[key].js jobForCaller).
       mayPriceBid: () => true,
-      // …and is not the sales level anywhere (the job's carried rows come
-      // with their money, api/data/[key].js jobRowsForCaller).
+      // …and is not the sales level anywhere.
       isSalesIn: () => false,
       isSharedKey: () => true, isCrossDivisionKey: () => false, CROSS_DIVISION_CONTRIBUTORS: [],
     };

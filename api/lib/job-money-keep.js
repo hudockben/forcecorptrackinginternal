@@ -100,16 +100,49 @@ function withStored(line, storedLine, keys) {
   for (const k of keys) { if (has(storedLine, k)) line[k] = storedLine[k]; else delete line[k]; }
   return line;
 }
+// The quantity and change orders a line is weighed at in percent complete
+// below level 3 (api/lib/money-redact.js weighedLine): where a save that keeps
+// the money changes a priced line's quantity or change orders, the ones it
+// had, so the weights do not move with what that caller sets (which would say
+// what one line's price is next to another's). Kept from then on, through
+// every such save; never taken from one. A level 3 or admin save sends the
+// line as its page holds it, and the job pages drop it where level 3 or admin
+// sets the quantity or a change order.
+const BASIS_KEY = 'pctBasis';
+const WEIGHED_KEYS = Object.freeze(['quantity', 'change_orders']);
+function withBasis(out, storedLine) {
+  delete out[BASIS_KEY];
+  if (isObj(storedLine[BASIS_KEY])) out[BASIS_KEY] = storedLine[BASIS_KEY];
+  else if (hasPrice(storedLine) && WEIGHED_KEYS.some(k => stable(has(out, k) ? out[k] : null) !== stable(has(storedLine, k) ? storedLine[k] : null))) {
+    out[BASIS_KEY] = {
+      quantity: has(storedLine, 'quantity') ? storedLine.quantity : null,
+      change_orders: Array.isArray(storedLine.change_orders) ? storedLine.change_orders : [],
+    };
+  }
+  return out;
+}
+/** The bid lines without a weighing basis sent with them: the same array where none has one. */
+function linesWithoutBasis(lines) {
+  if (!Array.isArray(lines) || !lines.some(l => isObj(l) && has(l, BASIS_KEY))) return lines;
+  return lines.map(l => {
+    if (!isObj(l) || !has(l, BASIS_KEY)) return l;
+    const out = Object.assign({}, l);
+    delete out[BASIS_KEY];
+    return out;
+  });
+}
 // A matched line, saved by a caller who may not set prices.
 function keptLine(sentLine, storedLine, mayEditBid) {
   const out = withStoredPrices(sentLine, storedLine);
-  if (!mayEditBid) return withStored(out, storedLine, LINE_KEYS_KEPT);
-  return hasPrice(storedLine) ? withStored(out, storedLine, PRICED_LINE_KEYS) : out;
+  if (!mayEditBid) withStored(out, storedLine, LINE_KEYS_KEPT);
+  else if (hasPrice(storedLine)) withStored(out, storedLine, PRICED_LINE_KEYS);
+  return withBasis(out, storedLine);
 }
 // A line the server did not hold, added below level 3: no price.
 function unpriced(sentLine) {
   const out = Object.assign({}, sentLine);
   for (const k of PRICE_KEYS) delete out[k];
+  delete out[BASIS_KEY];
   out.unit_cost = '';
   return out;
 }
@@ -170,11 +203,20 @@ function contractOf(record) {
   const p = isObj(record) ? record : {};
   return parseFloat(p['revised-amount']) || parseFloat(p['contract-amount']) || parseFloat(p['contract-value']) || 0;
 }
-/** The bid budget a split divides, as _cyrWhole adds it up: each line's quantity, change orders in, at its `unit_cost`. */
-function bidBudgetOf(lines) {
-  const effQty = b => (parseFloat(b.quantity) || 0)
+/**
+ * A bid line's bid budget, as the job pages work one out (_cyrWhole, and the
+ * weight percent complete gives it at level 3, bidGroupPct): its quantity,
+ * change orders in, at its `unit_cost`. 0 for what is not a line.
+ */
+function lineBudget(b) {
+  if (!isObj(b)) return 0;
+  const qty = (parseFloat(b.quantity) || 0)
     + (Array.isArray(b.change_orders) ? b.change_orders : []).reduce((s, co) => s + (parseFloat(isObj(co) ? co.qty_delta : undefined) || 0), 0);
-  return (Array.isArray(lines) ? lines : []).reduce((s, b) => s + (isObj(b) ? effQty(b) * (parseFloat(b.unit_cost) || 0) : 0), 0);
+  return qty * (parseFloat(b.unit_cost) || 0);
+}
+/** The bid budget a split divides, as _cyrWhole adds it up: each line's (lineBudget). */
+function bidBudgetOf(lines) {
+  return (Array.isArray(lines) ? lines : []).reduce((s, b) => s + lineBudget(b), 0);
 }
 /**
  * The page's _homeContractYears (tracker.html), over a split itself: each
@@ -264,7 +306,8 @@ function keepYears(sent, stored, keptBid) {
  *
  * A caller who may set prices, on a page that draws them, gets `sent` back
  * untouched. Anyone else:
- *   - no stored record: the record as sent, unless the caller is below level
+ *   - no stored record: the record as sent (no weighing basis on its lines),
+ *     unless the caller is below level
  *     3 and its bid has prices, or a line it read as priced (`priced: true`,
  *     READ_MARKERS): refuse 'insert-priced'; whoever the caller, one with a
  *     line read as priced and sent without its price: refuse
@@ -275,11 +318,14 @@ function keepYears(sent, stored, keptBid) {
  *     stored price keys, exactly as stored; on a priced line, its codes and
  *     unit as stored too (PRICED_LINE_KEYS). A caller who may not change bid
  *     lines at all takes its codes, description, unit, quantity and change
- *     orders as stored on every line (LINE_KEYS_KEPT);
+ *     orders as stored on every line (LINE_KEYS_KEPT). Its weighing basis
+ *     (pctBasis, above) as stored; where it has none, is priced, and the
+ *     save changes its quantity or change orders, the ones stored;
  *   - stored lines with no id, lines whose id two stored lines share, and
  *     entries that are not lines are kept whole, as stored (the sent copies of
  *     them only say where they go);
- *   - a sent line the server does not hold: added with no price where the
+ *   - a sent line the server does not hold: added with no price (and no
+ *     weighing basis) where the
  *     caller may edit the bid, not added where it may not (a line deleted
  *     since that page read the job);
  *   - a stored line the save leaves out: kept if it has a price; one without
@@ -307,7 +353,9 @@ function keepBid(sent, stored, opts) {
     const lines = isObj(sent) && Array.isArray(sent.bidItems) ? sent.bidItems : [];
     if (!mayPrice && lines.some(l => hasPrice(l) || readAsPriced(l))) return { value: null, refuse: 'insert-priced', stalePrices: false };
     if (lines.some(l => readAsPriced(l) && !hasPrice(l))) return { value: null, refuse: 'insert-read-copy', stalePrices: false };
-    return { value: keepYears(sent, null, lines), refuse: null, stalePrices: false };
+    const made = Array.isArray(sent && sent.bidItems) && linesWithoutBasis(lines) !== lines
+      ? Object.assign({}, sent, { bidItems: linesWithoutBasis(lines) }) : sent;
+    return { value: keepYears(made, null, lines), refuse: null, stalePrices: false };
   }
   const sb = Array.isArray(stored.bidItems) ? stored.bidItems : [];
 
@@ -556,7 +604,8 @@ module.exports = {
   PRICE_KEYS, priceOf, pricesOf, hasPrice, samePrice,
   PRICED_LINE_KEYS, LINE_KEYS_KEPT, movesPricedLine,
   READ_MARKERS, hasReadMarker, carriesReadMarkers, withoutReadMarkers, linesWithoutReadMarkers,
-  contractOf, bidBudgetOf, splitParts, keepYears,
+  BASIS_KEY, linesWithoutBasis,
+  contractOf, lineBudget, bidBudgetOf, splitParts, keepYears,
   keepBid, keepCarriedRows, keepCostRows, changesBeyondStatus,
   REFUSALS, refuseMoney,
 };

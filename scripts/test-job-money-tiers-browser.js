@@ -34,6 +34,12 @@
  *     contract value;
  *   - the out-of-date banner: none while the job index names this build, and
  *     shown at boot when it names a newer one (X-FCT-Min-Page-Rev).
+ *
+ * Below level 3 the jobs are read as the server sends them there, through its
+ * own redaction (api/lib/money-redact.js redactJob): no bid price, each line
+ * marked priced and with its weight in percent complete. The page's copy
+ * holds no price, the job's percent complete is level 3's, and in Turf level
+ * 2's Bid Items the priced line is locked (no remove, its codes kept).
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -44,6 +50,9 @@ const fs   = require('fs');
 
 const ROOT   = path.resolve(__dirname, '..');
 const CHROME = process.env.PW_CHROMIUM || '/opt/pw-browsers/chromium';
+// What the server sends of a job's record below level 3.
+const { redactJob } = require(path.join(ROOT, 'api/lib/money-redact.js'));
+const PRICE_KEYS = ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'];
 
 let passed = 0, failed = 0;
 function assert(label, cond, detail) {
@@ -123,6 +132,8 @@ async function openPage(page0, level, viewport, opts = {}) {
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => d.dismiss().catch(() => {}));
   const fx = fixture();
+  // Below level 3 the job is read without its bid prices, as the server sends it.
+  const asSent = level === 'level3' || level === 'admin' || typeof redactJob !== 'function' ? (v => v) : redactJob;
   const user = { userId: 9, username: 'tester', name: 'Tester', companyCode: 'FCT', role: level === 'sales' ? 'level1' : level,
                  isPlatformAdmin: false, divisionRoles: { [page0.division]: level }, allowedDivisions: [page0.division] };
   await page.addInitScript(({ user, division }) => {
@@ -145,7 +156,7 @@ async function openPage(page0, level, viewport, opts = {}) {
     if (p === '/api/data/_batch') {
       const keys = String(url.searchParams.get('keys') || '').split(',');
       const values = {};
-      keys.forEach(k => { const id = k.replace(/^.*project_/, ''); if (fx.projects[id]) values[k] = fx.projects[id]; });
+      keys.forEach(k => { const id = k.replace(/^.*project_/, ''); if (fx.projects[id]) values[k] = asSent(fx.projects[id]); });
       return json({ values });
     }
     if (p.startsWith('/api/data/')) {
@@ -206,10 +217,14 @@ async function showTab(page, tab) {
   await sleep(250);
 }
 
+// Each page's percent complete for the job at level 3, by window.
+const pctAt3 = {};
+
 (async () => {
   BASE = await new Promise(r => server.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + server.address().port)));
   browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
   try {
+    assert('(control) the server\'s redaction is there to read the jobs through below level 3', typeof redactJob === 'function');
     for (const viewport of [{ width: 1400, height: 900 }, { width: 390, height: 844 }]) {
       const phone = viewport.width < 768;
       for (const pg of PAGES) {
@@ -219,6 +234,27 @@ async function showTab(page, tab) {
           const { ctx, page, errors, puts } = await openPage(pg, level, viewport);
           const money = level === 'level3';
           try {
+            // ── The job as read: its bid prices at level 3 only; its percent complete alike ──
+            const read = await page.evaluate(() => {
+              const p = getProj('jm1');
+              return { line: p.bidItems[0], pct: bidProjectPct('jm1').pct };
+            });
+            const pctKey = pg.key + (phone ? ':phone' : ':desktop');
+            if (money) {
+              pctAt3[pctKey] = read.pct;
+              assert('the job read with its bid price (control)', read.line.unit_cost === S.bidUC, JSON.stringify(read.line));
+            } else {
+              assert('the job read without its bid price: its line marked priced, weighing 100',
+                !PRICE_KEYS.some(k => k in read.line) && read.line.priced === true && read.line.pctWeight === 100, JSON.stringify(read.line));
+              const copy = await page.evaluate(() => localStorage.getItem(PROJECTS_KEY) || '');
+              let lines = null;
+              try { lines = JSON.parse(copy).flatMap(j => (j && j.bidItems) || []); } catch { lines = null; }
+              assert('  the browser\'s copy of the jobs holds no bid price', !copy.includes(S.bidUC) && Array.isArray(lines) && lines.length > 0
+                && lines.every(b => !PRICE_KEYS.some(k => k in b)), copy.slice(0, 200));
+              if (pctKey in pctAt3) {
+                assert(`  the job's percent complete is level 3's (${pctAt3[pctKey]})`, Math.abs(read.pct - pctAt3[pctKey]) <= 1 && read.pct > 0, `${read.pct} vs ${pctAt3[pctKey]}`);
+              }
+            }
             // ── Daily Tracking, from the card ──
             if (level !== 'sales') {
               await showTab(page, 'info');
@@ -467,8 +503,10 @@ async function showTab(page, tab) {
                 const fs = document.getElementById('bid-fullscreen');
                 const row = fs.querySelector('tbody tr.bid-group-child:not(.bid-group-total)');
                 return { th: fs.querySelectorAll('thead th').length, td: row ? row.children.length : 0,
-                         uc: !!fs.querySelector('td.bid-uc'), html: fs.innerHTML };
+                         uc: !!fs.querySelector('td.bid-uc'), html: fs.innerHTML,
+                         del: row ? !!row.querySelector('.del-btn') : null, codesTip: row ? !!row.querySelector('td[title]') : null };
               });
+              assert('bid view (level 2): the line read priced is locked (no remove, its codes kept)', bv.del === false && bv.codesTip === true, JSON.stringify([bv.del, bv.codesTip]));
               const t = await textAndTitles(page, '#bid-fullscreen');
               assert('bid view (level 2): twelve columns, no Unit Cost box', bv.th === 12 && bv.td === 12 && !bv.uc, JSON.stringify([bv.th, bv.td, bv.uc]));
               assert('bid view (level 2): no bid, cost or rate figure', hiddenIn(bv.html).length === 0, hiddenIn(bv.html));

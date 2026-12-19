@@ -377,7 +377,7 @@ async function testSavedBack() {
 }
 
 async function testCarriedRows() {
-  console.log('\n[the Daily Tracking rows a job record or an old job list carries: no money to sales]');
+  console.log('\n[the Daily Tracking rows a job record or an old job list carries: no money below level 3]');
   await seed();
   const CARRIED = (id, rate) => ({ id, date: '2026-11-02', employee: 'Ann', labor_hours: '8', rate, equip_unit_cost: '77', unit_cost: '4',
     material_cost: '40', total_cost: '250', equip_total_override: '60', equipment: 'Excavator 320', equip_hours: '1', cost_code: '01', sub_code: '100' });
@@ -389,14 +389,17 @@ async function testCarriedRows() {
   const bare = (key, v) => { const rs = rowsOf(key, v); return rs.length === 1 && !anyKey(rs, MONEY) && rs[0].employee === 'Ann' && rs[0].labor_hours === '8' && rs[0].equipment === 'Excavator 320'; };
   const priced = (key, v, rate) => { const rs = rowsOf(key, v); return rs.length === 1 && rs[0].rate === rate && rs[0].equip_unit_cost === '77' && rs[0].total_cost === '250'; };
   const KEYS = { ['fct_project_' + JOB]: '33', ['fct_paving_project_' + PJOB]: '41', fct_projects: '42', fct_paving_projects: '43' };
-  const SALES_IN = { T_SALES: ['fct_project_' + JOB, 'fct_projects'], P_SALES: ['fct_paving_project_' + PJOB, 'fct_paving_projects'],
-    MIXED: ['fct_project_' + JOB, 'fct_projects'] };
+  // Sales since S5; level 1 and level 2 too since S9 (a job's record is read below
+  // level 3 without its money, api/lib/money-redact.js redactJob).
+  const TURF = ['fct_project_' + JOB, 'fct_projects'], PAVING = ['fct_paving_project_' + PJOB, 'fct_paving_projects'];
+  const BELOW_L3_IN = { T_SALES: TURF, P_SALES: PAVING, MIXED: TURF.concat(PAVING), T_L1: TURF, T_L2: TURF, P_L1: PAVING,
+    LEGACY_L2: TURF.concat(PAVING) };
   for (const who of ['T_SALES', 'P_SALES', 'MIXED', 'T_L1', 'T_L2', 'T_L3', 'P_L1', 'LEGACY_L2', 'PLAT']) {
     for (const [key, rate] of Object.entries(KEYS)) {
       const r = await dataGet(U[who], key);
       if (r.statusCode === 403) continue;                       // no role in that division: refused, as before
       const v = r.body && r.body.value;
-      if ((SALES_IN[who] || []).includes(key)) {
+      if ((BELOW_L3_IN[who] || []).includes(key)) {
         assert(`${who} reads ${key}: its carried row without money, the rest as stored, no-store`, r.statusCode === 200 && bare(key, v) && NO_STORE(r), show(r));
       } else {
         assert(`${who} reads ${key}: its carried row with its money (${rate}), no-store`, r.statusCode === 200 && priced(key, v, rate) && NO_STORE(r), show(r));
@@ -409,12 +412,16 @@ async function testCarriedRows() {
     r.statusCode === 200 && bare('fct_project_' + JOB, vs['fct_project_' + JOB]) && bare('fct_projects', vs.fct_projects) && NO_STORE(r), show(r));
   r = await batch(U.MIXED, `fct_project_${JOB},fct_paving_project_${PJOB},fct_paving_projects`);
   vs = (r.body && r.body.values) || {};
-  assert('MIXED through _batch: Turf\'s without money; Paving\'s, where it is level 1, with it',
-    r.statusCode === 200 && bare('fct_project_' + JOB, vs['fct_project_' + JOB]) && priced('fct_paving_project_' + PJOB, vs['fct_paving_project_' + PJOB], '41')
-    && priced('fct_paving_projects', vs.fct_paving_projects, '43'), show(r));
+  assert('MIXED through _batch: Turf\'s without money; Paving\'s, where it is level 1, without it too',
+    r.statusCode === 200 && bare('fct_project_' + JOB, vs['fct_project_' + JOB]) && bare('fct_paving_project_' + PJOB, vs['fct_paving_project_' + PJOB])
+    && bare('fct_paving_projects', vs.fct_paving_projects), show(r));
   r = await batch(U.T_L2, `fct_project_${JOB},fct_projects`);
   vs = (r.body && r.body.values) || {};
-  assert('T_L2 through _batch: with their money, no-store', r.statusCode === 200 && priced('fct_project_' + JOB, vs['fct_project_' + JOB], '33')
+  assert('T_L2 through _batch: without their money, no-store', r.statusCode === 200 && bare('fct_project_' + JOB, vs['fct_project_' + JOB])
+    && bare('fct_projects', vs.fct_projects) && NO_STORE(r), show(r));
+  r = await batch(U.T_L3, `fct_project_${JOB},fct_projects`);
+  vs = (r.body && r.body.values) || {};
+  assert('T_L3 through _batch: with their money, no-store', r.statusCode === 200 && priced('fct_project_' + JOB, vs['fct_project_' + JOB], '33')
     && priced('fct_projects', vs.fct_projects, '42') && NO_STORE(r), show(r));
   assert('the stored record keeps its row\'s money', priced('fct_project_' + JOB, await read('fct_project_' + JOB), '33'));
 

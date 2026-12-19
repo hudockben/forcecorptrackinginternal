@@ -10473,6 +10473,10 @@ function updateBidItem(projId, itemId, field, value) {
   const p = getProj(projId); if (!p) return;
   const item = p.bidItems.find(b => b.id === itemId); if (!item) return;
   item[field] = value;
+  // Level 3 or admin setting the quantity: percent complete below level 3
+  // weighs the line at it from now on (the quantity the server kept for its
+  // weight, pctBasis, goes; below level 3 a line is read without one).
+  if (field === 'quantity') delete item.pctBasis;
   // localStorage backup — saves regardless of which network path is used
   try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
   // Use the per-bid-item endpoint so the network payload is ~500 bytes
@@ -10550,6 +10554,7 @@ function _addCO(projId, biId) {
   if (!date || isNaN(qty)) { alert('Enter a valid date and qty change (use negative to remove scope).'); return; }
   if (!bi.change_orders) bi.change_orders = [];
   bi.change_orders.push({ id: uid(), date, qty_delta: qty, note });
+  delete bi.pctBasis;   // its weight follows the change order (updateBidItem)
   saveProject(projId);
   showCOModal(projId, biId);
   renderBidTable(projId);
@@ -10558,6 +10563,7 @@ function _removeCO(projId, biId, coId) {
   const p = getProj(projId); if (!p) return;
   const bi = (p.bidItems || []).find(b => b.id === biId); if (!bi) return;
   bi.change_orders = (bi.change_orders || []).filter(co => co.id !== coId);
+  delete bi.pctBasis;   // its weight follows the change order (updateBidItem)
   saveProject(projId);
   showCOModal(projId, biId);
   renderBidTable(projId);
@@ -12486,6 +12492,7 @@ function commitProcoreImport() {
       // Only the four estimate fields move — dates, change orders and the
       // item's id stay put so its daily costs and history stay attached.
       target.quantity  = r.quantity;
+      delete target.pctBasis;   // weighed at the new quantity (updateBidItem)
       target.unit_cost = r.unit_cost;
       if (r.unit) target.unit = r.unit;
     } else {
@@ -12965,6 +12972,7 @@ function commitBidCopy() {
   plan.forEach(({ r, action, target: hit }) => {
     if (action === 'update') {
       hit.quantity  = r.quantity;
+      delete hit.pctBasis;   // weighed at the new quantity (updateBidItem)
       hit.unit_cost = r.unit_cost;
       if (r.unit) hit.unit = r.unit;
     } else {

@@ -30,7 +30,8 @@
  *   - (control) Level 3 sees the whole view and prices a line.
  *
  * Daily rows are answered here (one booked off the bid, for the badge); the
- * job, its bid and its lines are the server's.
+ * job, its bid and its lines are the server's, which sends level 2 no price
+ * (each line marked priced where it has one: api/lib/money-redact.js).
  *
  * Run: PG_TEST_URL=postgres://... node scripts/test-bid-costfree-view-browser.js
  *      (skips when playwright is not installed; PW_CHROMIUM picks the browser)
@@ -333,10 +334,11 @@ async function setField(page, sel, value) {
     await l3.page.evaluate(() => closeBidView());
     await sleep(800);
 
-    // The level 2's copy still has the old price on B and no line C.
-    assert('level 2\'s copy is the one it read (old price, no new line)', await l2.page.evaluate(([id, b, c]) => {
+    // The level 2's copy is still the one it read: B with no price (it was
+    // sent none, api/lib/money-redact.js), marked priced, and no line C.
+    assert('level 2\'s copy is the one it read (B marked priced, no price, no new line)', await l2.page.evaluate(([id, b, c]) => {
       const p = getProj(id); const lb = p.bidItems.find(x => x.id === b);
-      return lb && String(lb.unit_cost) !== '' && !p.bidItems.some(x => x.id === c);
+      return lb && lb.unit_cost === undefined && lb.priced === true && !p.bidItems.some(x => x.id === c);
     }, [JOB, B, C]));
     const bidBefore = bidSaves(l2.log).length;
     await setField(l2.page, `${rowSel(A)} input[onchange*="'start_date'"]`, day(30));
@@ -389,8 +391,9 @@ async function setField(page, sel, value) {
       && /^fct_(?:paving_|kiewit_|mansio_)?(?:inventory|scale_manual)$/.test(e.key);
     assert('level 2: nothing refused', ![...l2.log].some(e => e.status >= 400 && !level3OnlyRead(e)),
       JSON.stringify(l2.log.filter(e => e.status >= 400 && !level3OnlyRead(e)).map(e => [e.m, e.p, e.key, e.status, e.body])));
-    assert('level 2: the page took A\'s stored price back from the answers', await l2.page.evaluate(([id, a, p]) =>
-      String(getProj(id).bidItems.find(x => x.id === a).unit_cost) === p, [JOB, A, PRICE_A]));
+    assert('level 2: the answers handed the page no price: A still has none, marked priced', await l2.page.evaluate(([id, a]) => {
+      const l = getProj(id).bidItems.find(x => x.id === a); return !!l && l.unit_cost === undefined && l.priced === true;
+    }, [JOB, A]));
 
     // ── 3. From the console at level 2 ──────────────────────────────────────
     console.log('\n[level 2, from the console]');
@@ -412,9 +415,9 @@ async function setField(page, sel, value) {
       && getComputedStyle(document.getElementById('bid-pdf-modal')).display === 'none'));
     assert('nothing was sent', l2.log.length === sentBefore, JSON.stringify(l2.log.slice(sentBefore).map(e => [e.m, e.p, e.key])));
     assert('nothing stored changed', JSON.stringify(await stored()) === snap);
-    assert('the page kept its line and its price', await l2.page.evaluate(([id, a, p]) => {
-      const l = getProj(id).bidItems.find(x => x.id === a); return !!l && String(l.unit_cost) === p;
-    }, [JOB, A, PRICE_A]));
+    assert('the page kept its line, marked priced, and took no price', await l2.page.evaluate(([id, a]) => {
+      const l = getProj(id).bidItems.find(x => x.id === a); return !!l && l.priced === true && l.unit_cost === undefined;
+    }, [JOB, A]));
     assert('  and said why it kept the priced line', l2.alerts.some(a => /has a price, so only level 3 or admin can remove it/.test(a)), l2.alerts.join(' | '));
     assert('the page kept the priced line\'s codes and unit, and its section\'s code', await l2.page.evaluate(([id, a]) => {
       const p = getProj(id), l = p.bidItems.find(x => x.id === a);

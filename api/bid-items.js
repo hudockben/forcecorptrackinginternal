@@ -26,6 +26,9 @@ const {
 } = require('./lib/auth');
 // A line's price as stored, kept from a save below level 3.
 const { PRICE_KEYS, PRICED_LINE_KEYS, hasPrice, samePrice, movesPricedLine, hasReadMarker, refuseMoney } = require('./lib/job-money-keep');
+// What each line of the bid weighs in percent complete, as it is read below
+// level 3 (api/lib/money-redact.js).
+const { bidWeightsById } = require('./lib/money-redact');
 
 // Whether the stored line `e` has a price, in SQL, as hasPrice reads one
 // (api/lib/job-money-keep.js): any price key holding a number, or a string
@@ -70,6 +73,11 @@ function safeRate(v) {
 // api/lib/job-money-keep.js READ_MARKERS) among them, at every level.
 // planned_rate lives in the project blob only: the turf mirror below names its
 // columns, and bid_items has no column for it, so it never reaches the table.
+// Nor does the quantity a line is weighed at in percent complete below level
+// 3 (`pctBasis`, api/lib/money-redact.js): kept where a level 3 or admin page
+// sends it, as it keeps it on the line until it sets the quantity or a change
+// order; never taken where the price is kept (step 1 below).
+const isObjVal = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 function normalize(bi) {
   return {
     id:            String(bi.id),
@@ -85,6 +93,7 @@ function normalize(bi) {
     planned_rate:  safeRate(bi.planned_rate),
     is_complete:   bi.is_complete === true,
     change_orders: Array.isArray(bi.change_orders) ? bi.change_orders : [],
+    ...(isObjVal(bi.pctBasis) ? { pctBasis: bi.pctBasis } : {}),
   };
 }
 
@@ -225,9 +234,16 @@ module.exports = async (req, res) => {
     //    as stored too (PRICED_LINE_KEYS): moved, its price would go with it.
     //    A line the bid does not hold is added with no price (""). It also
     //    hands back the line as stored after (`line_after`): the mirror and
-    //    the answer take it.
+    //    the answer take it; and, where the price was kept, the bid as stored
+    //    after (`bid_after`), which the answer's weights are worked out from.
+    //    Where the price is kept, the line's weighing basis too (`pctBasis`,
+    //    api/lib/job-money-keep.js keepBid): the stored one; where it has none
+    //    and is priced, the quantity and change orders it had, once this save
+    //    changes them. One sent is never taken then, nor put on a line added.
     const itemJson = JSON.stringify(item);
-    const addJson = keep ? JSON.stringify({ ...item, unit_cost: '' }) : itemJson;
+    const itemKept = Object.assign({}, item, { unit_cost: '' });
+    delete itemKept.pctBasis;
+    const addJson = keep ? JSON.stringify(itemKept) : itemJson;
     const result = await sql`
       WITH was AS (
         SELECT e.v AS line
@@ -253,12 +269,22 @@ module.exports = async (req, res) => {
                 SELECT jsonb_agg(
                   CASE WHEN e->>'id' = ${id}
                        THEN CASE WHEN ${keep}::boolean
-                                 THEN (${itemJson}::jsonb - 'unit_cost'
+                                 THEN (${itemJson}::jsonb - 'unit_cost' - 'pctBasis'
                                          - (CASE WHEN pr.priced THEN ${[...PRICED_LINE_KEYS]}::text[] ELSE '{}'::text[] END))
                                       || (SELECT COALESCE(jsonb_object_agg(p.key, p.value), '{}'::jsonb)
                                             FROM jsonb_each(e) AS p
                                            WHERE p.key = ANY(${[...PRICE_KEYS]}::text[])
                                               OR (pr.priced AND p.key = ANY(${[...PRICED_LINE_KEYS]}::text[])))
+                                      || CASE WHEN jsonb_typeof(e->'pctBasis') = 'object'
+                                              THEN jsonb_build_object('pctBasis', e->'pctBasis')
+                                              WHEN pr.priced
+                                               AND ((${itemJson}::jsonb->'quantity') IS DISTINCT FROM (e->'quantity')
+                                                 OR (${itemJson}::jsonb->'change_orders') IS DISTINCT FROM (e->'change_orders'))
+                                              THEN jsonb_build_object('pctBasis', jsonb_build_object(
+                                                     'quantity', COALESCE(e->'quantity', 'null'::jsonb),
+                                                     'change_orders', CASE WHEN jsonb_typeof(e->'change_orders') = 'array'
+                                                                           THEN e->'change_orders' ELSE '[]'::jsonb END))
+                                              ELSE '{}'::jsonb END
                                  ELSE ${itemJson}::jsonb
                             END
                        ELSE e END
@@ -292,7 +318,8 @@ module.exports = async (req, res) => {
                                    WITH ORDINALITY AS e(v, ord)
                   WHERE e.v->>'id' = ${id}
                   ORDER BY e.ord DESC
-                  LIMIT 1) AS line_after
+                  LIMIT 1) AS line_after,
+                CASE WHEN ${keep}::boolean THEN value->'bidItems' END AS bid_after
     `;
     if (!result.length) {
       const now = await sql`SELECT value FROM app_data WHERE key = ${scopedProjectKey}`;
@@ -514,8 +541,14 @@ module.exports = async (req, res) => {
     // stored has a price (`priced`, the marker a line is read with below
     // level 3), never the price itself: a page that draws no job money is
     // not sent it. A page that took the price keys from the answer (`prices`)
-    // finds none, and keeps the line as it read it.
-    if (keep) return res.json({ ok: true, pricesKept: true, priced: hasPrice(lineAfter) });
+    // finds none, and keeps the line as it read it. And what each line of the
+    // bid now weighs in percent complete (`weights`, by line id, as the job is
+    // read below level 3): the page that saved a quantity or a change order
+    // reads its own change without reading the job again.
+    if (keep) {
+      const bidAfter = result[0] && Array.isArray(result[0].bid_after) ? result[0].bid_after : [];
+      return res.json({ ok: true, pricesKept: true, priced: hasPrice(lineAfter), weights: bidWeightsById(bidAfter) });
+    }
     return res.json({ ok: true });
   } catch (err) {
     console.error('[bid-items]', err.message);
