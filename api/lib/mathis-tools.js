@@ -86,11 +86,12 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
  * — never told a link is there on a screen that has none.
  *
  * 'action' is the change card (api/lib/mathis-actions): the widget draws a
- * card with Confirm and Cancel and calls /api/ai/mathis-actions. Only the
- * console claims it; every older widget, and the floating panel until its
- * host pages listen for changes, never does, so it is never offered the
- * propose_* tools (api/ai/mathis.js adds them, and this map refuses them to
- * a widget that did not claim it).
+ * card with Confirm and Cancel and calls /api/ai/mathis-actions. The console
+ * claims it, and from m19 the floating panel on a page that lists the
+ * records it reads again (its `listens`, see listensFrom); every older
+ * widget, and the panel on any other page, never does, so it is never
+ * offered the propose_* tools (api/ai/mathis.js adds them, and this map
+ * refuses them to a widget that did not claim it).
  *
  * 'files' is the file card of PR 1F (propose_attach_to_purchase_order,
  * propose_file_to_documents): file rows, "Not included" and the audience tick
@@ -187,6 +188,39 @@ function rendersFrom(raw) {
     if (typeof r !== 'string' || r.length > 24) continue;
     const k = r.trim().toLowerCase();
     if (RENDER_CAPS.includes(k) && !out.includes(k)) out.push(k);
+  }
+  return out;
+}
+
+/* What the page under a floating panel reads again when a change lands
+ * (G7): the 'fct-records' kinds of its FCT_RECORDS_LISTENS, sent by the
+ * panel as `listens` on the turns it claims 'action' on. Like `renders`, a
+ * claim that only ever narrows: on such a turn a change tool is offered only
+ * when the kind its card announces is listed (registry.toolsFor), so the page
+ * reads the record again the moment the change lands. The console sends
+ * none and is offered every kind, as before.
+ *
+ * null when no list was sent (the console, every older widget); otherwise
+ * the known kinds in it, at most MAX_LISTENS read, each once. An empty list
+ * is kept as one: a panel that lists nothing is offered nothing. */
+const MAX_LISTENS = 30;
+const LISTEN_LABEL = {
+  po: 'purchase orders', procurement: 'Procurement rows', 'supplier-contact': 'supplier contacts',
+  doc: 'job Documents', deadline: 'deadlines', 'equipment-hours': 'the hours a work day',
+  people: 'the Team Directory and the Scheduler crew list', vacation: 'vacation hours',
+  'custom-report': 'custom reports', 'auto-report': 'Auto Reports', 'report-contact': 'report contacts',
+  branding: 'the report branding', 'safety-doc': 'Safety Center documents', 'sched-rows': 'the Scheduler board',
+  timesheet: 'timesheet entries', fuel: 'fuel entries', 'fuel-vehicle': 'fuel vehicles',
+  'fuel-match': 'fuel statement matches', driver: 'haul reports', qsales: 'quarry sale drafts',
+};
+function listensFrom(raw) {
+  if (!Array.isArray(raw)) return null;
+  const known = require('./mathis-actions/registry').RECORDS_KINDS;
+  const out = [];
+  for (const r of raw.slice(0, MAX_LISTENS)) {
+    if (typeof r !== 'string' || r.length > 24) continue;
+    const k = r.trim();
+    if (known.includes(k) && !out.includes(k)) out.push(k);
   }
   return out;
 }
@@ -1214,6 +1248,9 @@ module.exports = {
   vaultDivisions,
   rendersFrom,
   needsUnclaimedRender,
+  MAX_LISTENS,
+  LISTEN_LABEL,
+  listensFrom,
   reachableDivisions,
   toolsFor,
   stepLabel,

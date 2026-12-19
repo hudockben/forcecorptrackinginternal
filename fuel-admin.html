@@ -6209,7 +6209,10 @@
         return;
       }
       const a = document.activeElement;
-      if (a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) {
+      // A box of the Mathis panel (its question box, a card's typed name) is
+      // not this page's: the change is read at once while the user types on.
+      if (a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)
+        && !(a.closest && a.closest('#mathis-panel'))) {
         if (!_faFocusWait) {
           _faFocusWait = true;
           document.addEventListener('focusout', () => setTimeout(() => { _faFocusWait = false; _faRecordsGo(); }, 0), { once: true });

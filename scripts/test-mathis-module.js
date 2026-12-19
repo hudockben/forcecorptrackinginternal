@@ -999,10 +999,16 @@ const widget = fs.readFileSync(root('mathis.js'), 'utf8');
   // scope hint follows the site plan's layout (tap a work area / to pick a
   // division). m18: a change card of several records and its Retry undo
   // (renders 'multi'); m16 and m17 are still cached under their old URLs
-  // and claim no 'multi', so they are offered one record per card.
-  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records and the scope row in it, by its own URL (v=m18)',
-    /<script src="mathis\.js\?v=m18" defer><\/script>/.test(pageHtml)
-      && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget) && /payload\.caps = \['files', 'multi'\]/.test(widget)
+  // and claim no 'multi', so they are offered one record per card. m19: the
+  // floating panel draws change cards (it claims 'action' and 'multi', never
+  // 'files') on a page that lists what it reads again (hostListens), and
+  // sends that list; the console claims and sends what it did in m18. The
+  // panel of every older copy (m16 and m17 among them) claims nothing.
+  assert('the page loads the widget that has the library, its folders, the clear-out, plan sets, reading them, change cards, folder upload, file cards, search, rename, the file reader, cards of several records, the panel\'s change cards and the scope row in it, by its own URL (v=m19)',
+    /<script src="mathis\.js\?v=m19" defer><\/script>/.test(pageHtml)
+      && /function retryUndo\(e\)/.test(widget) && /'action', 'files', 'multi'/.test(widget)
+      && /payload\.caps = inConsole\(\) \? \['files', 'multi'\] : \['multi'\]/.test(widget)
+      && /function hostListens\(\)/.test(widget) && /o\.listens = hostListens\(\)/.test(widget)
       && /\['partial', 'refused', 'cancelled'\]\.indexOf\(st\) >= 0 && card\.result && card\.result\.touched/.test(widget)
       && !/mathis\.js\?v=m[0-9]"/.test(pageHtml)
       && /renders: rendersNow\(\)/.test(widget) && /function confirmCard/.test(widget)

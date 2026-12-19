@@ -28699,10 +28699,14 @@ const _bootReady = (async () => {
   const POLL_MS  = 60_000;
   const BOARD_MS = 30_000;
 
-  // Skip re-render while a user is typing/selecting
+  // Skip re-render while a user is typing/selecting. Not for a box of the
+  // Mathis panel (its question box, a card's typed name), which is not this
+  // page's: a change confirmed there is read at once while the user types on
+  // in the panel.
   function _isEditing() {
     const el = document.activeElement;
-    return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
+    return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')
+      && !(el.closest && el.closest('#mathis-panel'));
   }
 
   async function _pollCostRows() {
@@ -28985,9 +28989,11 @@ const _bootReady = (async () => {
   // reads the contacts again for the pickers, and for the Suppliers tab if it
   // is showing. Each through the read the page already polls with, so its own
   // guards hold: nothing is taken over edits not saved yet. Nothing is read
-  // under the cursor either: while a box has the focus it waits for the focus
-  // to leave, and while the tab is hidden for it to be shown. Another
-  // division's message, or a kind this page does not show, is ignored.
+  // under the cursor either: while a box of the page has the focus it waits
+  // for the focus to leave (a box of the Mathis panel is not the page's: the
+  // change is read at once while the user types on there), and while the
+  // tab is hidden for it to be shown. Another division's message, or a kind
+  // this page does not show, is ignored.
   //
   // A deadline ('deadline') reads the Home tab's deadlines again if Home is
   // showing (it reads them each time it opens), and the Schedule's (a job

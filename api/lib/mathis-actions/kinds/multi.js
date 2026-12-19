@@ -40,8 +40,10 @@ const MAX = 25;
 
 // What the model tells the user when a list must be one card per record: a
 // bare "next" or "done" opens no change tool (intent.js reads only the typed
-// words), so the next card needs the next record asked for by name.
-const nextByName = verb => `Prepare the card for the first record now, and tell the user to ask for the next one by name once they have confirmed it (for example: "now ${verb} the Wire Mesh row").`;
+// words), and nor does a record named without its kind ("the Wire Mesh row":
+// a row of what?), so the next card needs the next record asked for by name
+// and kind, in words that open its tools.
+const nextByName = verb => `Prepare the card for the first record now, and tell the user to ask for the next one by name, with the kind of record it is, once they have confirmed it (for example: "now ${verb} the Wire Mesh procurement row").`;
 const NEXT_BY_NAME = nextByName('change');
 
 /** The rule every multi card states, in its own words. */

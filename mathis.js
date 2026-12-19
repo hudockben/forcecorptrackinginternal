@@ -372,10 +372,12 @@
     '.mathis-embed #mathis-input.can-clip{padding-right:108px}',
     '.mathis-embed .mathis-clip{position:absolute;right:calc(max(28px,calc((100% - 760px)/2 + 8px)) + 56px);bottom:30px;',
     'height:33px;width:36px;border:none;border-radius:10px}',
-    // A change card (m10), drawn only in the console, which is white: the
-    // colours are the console's own, written out so a card reads the same
-    // under any copy of the page. Deletes: the same white card in red ink,
-    // the red Delete button; never purple.
+    // A change card (m10), drawn in the console, which is white, and from
+    // m19 in the floating panel of a page that lists what it reads again:
+    // the colours are the console's own, written out so a card reads the
+    // same under any copy of the page and in the panel of any page.
+    // Deletes: the same white card in red ink, the red Delete button; never
+    // purple.
     '.mathis-card{white-space:normal;line-height:1.45;background:#fff;border:1px solid #e1e6ec;border-radius:14px;padding:16px 18px;',
     'color:#14171c;box-shadow:0 1px 2px rgba(16,27,44,.03)}',
     '.mathis-card.off{opacity:.72}',
@@ -418,11 +420,21 @@
     '.mathis-cbtn[disabled]{opacity:.5;cursor:default}',
     '.mathis-cbtn:focus-visible{outline:none;box-shadow:0 0 0 2px #fff,0 0 0 4px #15803d}',
     '.mathis-cbtn.red:focus-visible{box-shadow:0 0 0 2px #fff,0 0 0 4px #b91c1c}',
-    '.mathis-card-tl{display:block;margin-top:14px;font:600 13.5px/1.4 system-ui,-apple-system,sans-serif;color:#7f1d1d;overflow-wrap:anywhere}',
+    // The typed name and its label. The panel shares its page's style sheet,
+    // and a page's own rules for every box and label ("input, select",
+    // 'input[type="text"]', "label" in capitals) are as strong as a class or
+    // stronger: under the panel's id the card's own look wins on any page
+    // (and in the console, which is #mathis-panel too). The size and the
+    // stretch, which the phone width changes below, stay on the class.
+    '#mathis-panel .mathis-card-tl{display:block;margin:14px 0 0;padding:0;font:600 13.5px/1.4 system-ui,-apple-system,sans-serif;',
+    'color:#7f1d1d;text-transform:none;letter-spacing:normal;overflow-wrap:anywhere}',
+    '#mathis-panel .mathis-card label{text-transform:none;letter-spacing:normal}',
     '.mathis-card-tl+.mathis-card-go{margin-top:6px}',
-    '.mathis-card-ti{flex:1 1 12em;max-width:18em;min-width:0;height:36px;padding:0 10px;border:1px solid #e3b4b4;border-radius:9px;',
-    'background:#fff;color:#14171c;font:14px system-ui,-apple-system,sans-serif}',
-    '.mathis-card-ti:focus{outline:none;border-color:#b91c1c;box-shadow:0 0 0 3px rgba(185,28,28,.14)}',
+    '.mathis-card-ti{flex:1 1 12em;max-width:18em;min-width:0;height:36px}',
+    '#mathis-panel .mathis-card-ti{box-sizing:border-box;width:auto;min-height:0;margin:0;padding:0 10px;border:1px solid #e3b4b4;border-radius:9px;',
+    'background:#fff;color:#14171c;font:14px system-ui,-apple-system,sans-serif;text-transform:none;letter-spacing:normal;',
+    '-webkit-appearance:none;appearance:none;outline:none;box-shadow:none}',
+    '#mathis-panel .mathis-card-ti:focus{outline:none;border-color:#b91c1c;box-shadow:0 0 0 3px rgba(185,28,28,.14)}',
     '.mathis-card-res{margin-top:14px;padding:12px 14px;border-radius:10px;background:#f0fdf4;border:1px solid #bbf7d0;color:#14532d;font-size:14px;overflow-wrap:anywhere}',
     '.mathis-card-res:focus{outline:none}',
     '.mathis-card-res:focus-visible{box-shadow:0 0 0 2px #fff,0 0 0 4px #15803d}',
@@ -966,9 +978,10 @@
    * whose original is kept (a scan with no text, a picture too big to send).
    * Mathis can file it onto an order or into Documents but cannot read it
    * here. The server makes such a stub only for a console that claims
-   * 'files' (rendersNow), so no other copy of this widget ever sends one. */
+   * 'files' (rendersNow), so no other copy of this widget ever sends one,
+   * and the floating panel (which files nothing) never takes one. */
   function fileOnly(doc) {
-    return Boolean(doc) && canAct() && Boolean(doc.downloadable) && !readable(doc);
+    return Boolean(doc) && inConsole() && Boolean(doc.downloadable) && !readable(doc);
   }
   function attachable(doc) { return readable(doc) || fileOnly(doc); }
 
@@ -1398,10 +1411,10 @@
       /* The division change log, for the Mathis page's Changes drawer (m10):
        * GET ?log=division on the change cards' endpoint, which decides who
        * may read it (a division's admins, platform admins). Resolves
-       * { status, body }. The console only, like the cards themselves. */
+       * { status, body }. The console only. */
       changes: {
         log: function (division) {
-          if (!canAct()) return Promise.resolve({ status: 403, body: { error: 'The change log is read on the Mathis page.' } });
+          if (!inConsole()) return Promise.resolve({ status: 403, body: { error: 'The change log is read on the Mathis page.' } });
           return actFetch('GET', '?log=division&division=' + encodeURIComponent(String(division || '')));
         }
       },
@@ -3874,9 +3887,13 @@
    * colleagues typed into records, and none of it is ever markup. The card
    * id is sent back on confirm, cancel and undo and is never shown.
    *
-   * The floating panel never claims 'action', so it is never offered the
-   * tools that make a card: its host pages hold whole-list copies that must
-   * re-read the moment a change lands (PLAN 1.9, 1.11). */
+   * The floating panel claims 'action' only on a page that says which
+   * records it reads again when a change lands (window.FCT_RECORDS_LISTENS,
+   * set by the page's own 'fct-records' listener), and sends that list: the
+   * server offers it only the changes of those kinds. Its host pages hold
+   * whole-list copies that must re-read the moment a change lands (PLAN
+   * 1.9, 1.11), so a page that does not say so (one cached from before its
+   * listener) gets no claim and no change tools. */
   var ACT_URL = '/api/ai/mathis-actions';
   var CARD_POLL_EVERY = 2000;              // while a confirm is still running elsewhere
   var CARD_POLL_FOR = 60000;
@@ -3889,13 +3906,38 @@
   var turnKey = null;
   var recordsChannel = null;
 
-  /* The console, and nothing else, draws cards: change cards ('action') and,
-   * from m13, file cards ('files': file rows, "Not included", the tick box
-   * that names who gains access). A console from before m13 claims 'action'
-   * alone, so it is never offered a file card it cannot draw. */
-  function canAct() { return Boolean(state.embedded && embedHost()); }
+  /* The console draws every card: change cards ('action') and, from m13,
+   * file cards ('files': file rows, "Not included", the tick box that names
+   * who gains access). A console from before m13 claims 'action' alone, so
+   * it is never offered a file card it cannot draw.
+   *
+   * The floating panel (m19) draws change cards only on a page that lists
+   * the records it reads again (hostListens), never file cards: it files
+   * nothing, so it never claims 'files' and takes no "file only" chip. A
+   * page cached from before its listener lists nothing, and an older copy
+   * of this widget (the file preview's m16 and the site plan's m17
+   * included) never claims at all. */
+  function inConsole() { return Boolean(state.embedded && embedHost()); }
+  /* The kinds of record the page under the panel reads again on a
+   * 'fct-records' message (the page script's FCT_RECORDS_LISTENS), or null
+   * where it reads none: no list, an empty one, or a browser with no
+   * channel to hear the message on. */
+  function hostListens() {
+    var l;
+    try { l = window.FCT_RECORDS_LISTENS; } catch (e) { return null; }
+    if (!Array.isArray(l) || typeof BroadcastChannel !== 'function') return null;
+    var out = [];
+    for (var i = 0; i < l.length; i++) {
+      if (typeof l[i] === 'string' && l[i] && out.indexOf(l[i]) < 0) out.push(l[i]);
+    }
+    return out.length ? out : null;
+  }
+  function canAct() { return inConsole() || Boolean(!state.embedded && hostListens()); }
   // 'multi' (m18): a change card of several records, and its Retry undo.
-  function rendersNow() { return canAct() ? RENDERS.concat(['action', 'files', 'multi']) : RENDERS; }
+  function rendersNow() {
+    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi']);
+    return canAct() ? RENDERS.concat(['action', 'multi']) : RENDERS;
+  }
   function newTurnId() {
     var s = '';
     try {
@@ -3925,8 +3967,9 @@
     if (payload) {
       // This console draws file cards (m13) and cards of several records
       // (m18): the server refuses such a card's confirm, cancel and undo
-      // from a tab that does not say so.
-      payload.caps = ['files', 'multi'];
+      // from a tab that does not say so. The floating panel (m19) draws
+      // cards of several records, never file cards.
+      payload.caps = inConsole() ? ['files', 'multi'] : ['multi'];
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(payload);
     }
@@ -5207,15 +5250,20 @@
       division: division() || undefined,
       threadId: state.threadId,
       pageContext: pageContext(),
-      // 'action' (change cards) in the console only: see rendersNow.
+      // 'action' (change cards) in the console, and in the floating panel
+      // on a page that lists what it reads again: see rendersNow.
       renders: rendersNow(),
       // Absent (undefined, so not sent) unless the module page's map narrowed it.
       focus: turnFocus
     };
     // Only when there are some, so an ordinary question is unchanged.
     if (turnAttach.length) o.attachments = turnAttach.slice();
-    // The console's turn id, the same on this question's JSON retry, and
-    // the device's day for "today" on a card. Not sent by the floating panel.
+    // The floating panel that claims 'action' (m19) says which records the
+    // page under it reads again: the server offers it only changes of those
+    // kinds. The console sends none and is offered every kind.
+    if (canAct() && !inConsole()) o.listens = hostListens();
+    // The turn id, the same on this question's JSON retry, and the device's
+    // day for "today" on a card: wherever cards are drawn.
     if (canAct() && turnKey) {
       o.turnId = turnKey;
       o.today = localDay();
@@ -5289,8 +5337,8 @@
         shown.any = true;
         renderFigures(data);
       } else if (ev === 'proposal' && data) {
-        // A change card (console only): drawn under the answer's words. It
-        // is on screen, so a failed stream after it is not retried.
+        // A change card (where cards are drawn: canAct): under the answer's
+        // words. It is on screen, so a failed stream after it is not retried.
         if (drawLive(data)) shown.any = true;
       } else if (ev === 'lookup' && data) {
         // Read only to work the answer out: kept with the turn, never drawn,

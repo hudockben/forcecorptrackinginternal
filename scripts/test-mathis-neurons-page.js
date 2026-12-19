@@ -256,12 +256,13 @@ function m16Widget() {
 
 /* The m17 widget as it shipped: 103ea23's mathis.js (the site plan commit,
  * the last one before change cards of several records). It claims
- * 'preview', and 'action' and 'files' in the console, never 'multi': the
- * server offers it one record per card. A clone without that commit
- * rebuilds it from today's widget by taking the 'multi' claim back out;
- * what else today's widget adds is in drawing cards, which this suite never
- * reaches. Null when neither can be had: the checks then fail, they never
- * skip. */
+ * 'preview', and 'action' and 'files' in the console only, never 'multi':
+ * the server offers it one record per card, and its floating panel no
+ * change tools. A clone without that commit rebuilds it from today's widget
+ * by taking those claims back out ('multi', and the floating panel's claim
+ * on a page that lists what it reads again); what else today's widget adds
+ * is in drawing cards, which this suite never reaches. Null when neither
+ * can be had: the checks then fail, they never skip. */
 const M17_SHA = '103ea23';
 const m17Claims = s => /mn-has-ring/.test(s) && /var RENDERS = \['query', 'library', 'open', 'preview'\];/.test(s)
   && !/'multi'\s*\]/.test(s) && /function canAct\(\) \{ return Boolean\(state\.embedded && embedHost\(\)\); \}/.test(s);
@@ -271,7 +272,9 @@ function m17Widget() {
   const cur = fs.readFileSync(path.join(ROOT, 'mathis.js'), 'utf8');
   const src = cur
     .replace(/, 'multi'\]/g, () => ']')
-    .replace(/\['multi'\]/g, () => '[]');
+    .replace(/\['multi'\]/g, () => '[]')
+    .replace('function canAct() { return inConsole() || Boolean(!state.embedded && hostListens()); }',
+      () => 'function canAct() { return Boolean(state.embedded && embedHost()); }');
   const rebuilt = m17Claims(src);
   return { src: rebuilt ? src : null, from: rebuilt ? 'rebuilt from today\'s mathis.js' : null };
 }
@@ -646,10 +649,11 @@ async function main(chromium) {
     // 2026-12-18, m12 (folder upload), m13 (file cards), m14 (a "file only"
     // chip follows its document), m15 (the drawer's search and Rename), m16
     // (the file reader), m17 (the scope hint follows the site plan's layout),
-    // m18 (a change card of several records): the pin follows the widget's
-    // version.
-    const widget = html.indexOf('<script src="mathis.js?v=m18" defer></script>');
-    ok('the map is loaded by its own versioned URL (n8), async, never ahead of the deferred widget (m18)',
+    // m18 (a change card of several records), m19 (change cards in the
+    // floating panel of a page that lists what it reads again): the pin
+    // follows the widget's version.
+    const widget = html.indexOf('<script src="mathis.js?v=m19" defer></script>');
+    ok('the map is loaded by its own versioned URL (n8), async, never ahead of the deferred widget (m19)',
       map > 0 && widget > 0 && !/<script src="mathis-neurons\.js[^"]*"[^>]*\bdefer\b/.test(html));
     ok('the page\'s rules for the map apply only once a map is mounted (body.has-map)',
       /body\.has-map \.bar, body\.has-map #mathis-module \{ position: relative; z-index: 1; \}/.test(html)
@@ -1473,13 +1477,13 @@ async function main(chromium) {
   });
 
   // The m17 widget (103ea23's, the site plan's own) is still cached by every
-  // console opened before cards of several records (m18). Under today's page
-  // and map, and under the page it shipped with (103ea23's, the hard hat),
-  // its hint follows the plan's layout as it did then, and its questions
-  // claim what they claimed then: 'preview', and 'action' and 'files' in the
-  // console, never 'multi', so the server offers it one record per card (as
-  // it does the m16 widget, b5a1c2e's, which claims no 'multi' either).
-  // Today's widget does claim it.
+  // console opened before cards of several records (m18) and the floating
+  // panel's cards (m19). Under today's page and map, and under the page it
+  // shipped with (103ea23's, the hard hat), its hint follows the plan's
+  // layout as it did then, and its questions claim what they claimed then:
+  // 'preview', and 'action' and 'files' in the console, never 'multi', so
+  // the server offers it one record per card (as it does the m16 widget,
+  // b5a1c2e's, which claims no 'multi' either). Today's widget does claim it.
   await section('the m17 widget, still cached, under today\'s page and its own', async () => {
     ok('the m17 widget to test with (' + (S.m17From || 'none') + ')', Boolean(S.m17From));
     ok('the page it shipped with to test with (' + (S.m17PageFrom || 'none') + ')', Boolean(S.m17PageFrom));

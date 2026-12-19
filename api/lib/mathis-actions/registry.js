@@ -444,6 +444,19 @@ for (const k of FILE_KINDS) {
 // and sections it may carry; a tier not listed sees an empty card.
 for (const k of ROW_KINDS) CARD_FIELDS[k] = rowKinds.KINDS[k].cardFields;
 
+// The 'fct-records' kinds (G7): what a change announces to the open pages
+// (touched.kind), and what a page under the floating panel lists in
+// FCT_RECORDS_LISTENS as the records it reads again. A purchase-order change
+// announces 'po'; a row kind its own `records`.
+const RECORDS_KINDS = [...new Set(['po'].concat(ROW_KINDS.map(k => rowKinds.KINDS[k].records).filter(Boolean)))];
+/** The 'fct-records' kind a change tool's card announces, or null for none. */
+function recordsOfTool(t) {
+  if (!t) return null;
+  if (TOOLS.includes(t)) return 'po';
+  const spec = t.kind ? rowKinds.KINDS[t.kind] : null;
+  return spec && spec.records ? spec.records : null;
+}
+
 /**
  * Does this tier see items tagged `tag` in `division`? 'procurement' follows
  * the page tabs (Turf level 1 and level 2 open Procurement); everything else
@@ -459,17 +472,25 @@ function tierSeesTag(authz, division, tier, tag) {
  * The tool definitions this turn offers the model: only divisions this login
  * may write, only the kinds the gate allows, delete tools only when allowed.
  * The `ledger` key stays here; the API gets name, description, input_schema.
+ *
+ * `listens` (G7): on a floating panel's turn, the 'fct-records' kinds the
+ * page under it reads again (FCT_RECORDS_LISTENS): a tool is offered only
+ * when the kind its card announces is one of them, so the page re-reads the
+ * moment the change lands. Absent (the console, and every older widget) it
+ * narrows nothing.
  */
-function toolsFor(authz, { del, kinds, families, delFamilies, delKinds, po, multi } = {}) {
+function toolsFor(authz, { del, kinds, families, delFamilies, delKinds, po, multi, listens } = {}) {
   const want = Array.isArray(kinds) ? new Set(kinds.map(k => TOOL_FOR_KIND[k]).filter(Boolean)) : null;
   const divs = policy.writableDivisions(authz);
+  const heard = Array.isArray(listens) ? new Set(listens) : null;
   // The purchase-order tools, exactly as before the row kinds: unless the
-  // gate matched only a row family (po === false).
-  const out = po === false || !divs.length ? [] : TOOLS
+  // gate matched only a row family (po === false), or the page under the
+  // panel does not read orders again.
+  const out = po === false || !divs.length || (heard && !heard.has('po')) ? [] : TOOLS
     .filter(t => !t.danger || del)
     .filter(t => !want || want.has(t.name))
     .map(t => ({ name: t.name, description: t.description, input_schema: t.schema(divs) }));
-  return out.concat(rowToolsFor(authz, { del, want, families, delFamilies, delKinds, multi }));
+  return out.concat(rowToolsFor(authz, { del, want, families, delFamilies, delKinds, multi, listens }));
 }
 
 /**
@@ -479,7 +500,8 @@ function toolsFor(authz, { del, kinds, families, delFamilies, delKinds, po, mult
  * a question about a delete), and only where the kind's policy lets this
  * login make that change now.
  */
-function rowToolsFor(authz, { del, want, families, delFamilies, delKinds, multi }) {
+function rowToolsFor(authz, { del, want, families, delFamilies, delKinds, multi, listens }) {
+  const heard = Array.isArray(listens) ? new Set(listens) : null;
   const fam = new Set(Array.isArray(families) ? families : []);
   const delFam = new Set(Array.isArray(delFamilies) ? delFamilies : []);
   // A family whose delete words named one kind of its records (G3: "delete
@@ -493,6 +515,8 @@ function rowToolsFor(authz, { del, want, families, delFamilies, delKinds, multi 
     const byQuestion = Boolean(want && want.has(t.name)) && (!t.danger || del);
     if (!byFamily && !byQuestion) continue;
     const spec = rowKinds.KINDS[t.kind];
+    // A panel's turn: only a kind the page under it reads again (G7).
+    if (heard && !(spec && heard.has(spec.records))) continue;
     // A tool kept in several divisions (a job's Documents, the Home tab's
     // deadlines) is offered where the login may make the change in one.
     const homes = Array.isArray(t.homes) ? t.homes : [t.home];
@@ -606,4 +630,5 @@ module.exports = {
   toolsFor, isActionTool, checkInput,
   FILE_TOOLS, FILE_KINDS, FILING_KINDS, TAKEBACK_KINDS, FILE_TOOL_FOR_KIND, isFileCard, fileToolsFor,
   ROW_TOOLS, ROW_KINDS, isRowTool, rowToolsFor,
+  RECORDS_KINDS, recordsOfTool,
 };

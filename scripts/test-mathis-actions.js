@@ -34,6 +34,13 @@
  *     refresh and coding): the same, with the policy checked against the
  *     handler's own grants (canSubmit, payrollAccess), and no rate or labor
  *     dollar on any tool or on a coder's card.
+ *   - G7 (the floating panel claims 'action'): the widget's claim, lifted
+ *     from mathis.js (the panel claims 'action' and 'multi', never 'files',
+ *     and only on a page that lists what it reads again); the request's
+ *     `listens` (known kinds only, at most 30 read); every kind a page lists
+ *     known to the server; and a panel's turn offered only the tools whose
+ *     card announces a kind its page listens for, change requests only,
+ *     deletes only for a delete, the console's offer unchanged.
  *
  * Run: node scripts/test-mathis-actions.js
  */
@@ -2088,6 +2095,226 @@ for (const [m, fam] of [['remove Tuesday and Wednesday fuel entries', 'fuel-admi
 for (const m of ['which fuel entries are waiting for approval?', 'what deadlines are coming up?', 'which procurement rows are still pending SCA?',
   'which safety documents are left out of the sign rate?', 'how do I approve several fuel entries at once?']) {
   ok(`"${m}": a question, no tools`, !g(m).offer);
+}
+
+// ── G7: the floating panel claims 'action' ──────────────────────────────────
+section('The floating panel (G7): what the widget claims');
+// The widget's own functions, lifted from mathis.js and run against a stand-in
+// page. Each case fails on its own (no throw) on a widget from before G7.
+const { fnSource } = require('./lib/fn-source');
+const widgetSrc = fs.readFileSync(path.join(ROOT, 'mathis.js'), 'utf8');
+function widgetClaims({ embedded = false, host = false, listens, channel = true } = {}, src = widgetSrc) {
+  const ctx = { RENDERS: ['query', 'library', 'open'], state: { embedded }, window: {}, Array, Boolean, String };
+  if (listens !== undefined) ctx.window.FCT_RECORDS_LISTENS = listens;
+  if (channel) ctx.BroadcastChannel = function () {};
+  ctx.embedHost = () => (host ? {} : null);
+  vm.createContext(ctx);
+  const fns = ['inConsole', 'hostListens', 'canAct', 'rendersNow'].map(n => fnSource(src, n)).filter(Boolean);
+  vm.runInContext(fns.join('\n') + '\nvar __out = { renders: rendersNow(), canAct: canAct(), listens: typeof hostListens === "function" ? hostListens() : undefined };', ctx);
+  return ctx.__out;
+}
+const claims = o => { try { return widgetClaims(o); } catch (err) { return { error: err.message, renders: [], canAct: null }; } };
+const cons = claims({ embedded: true, host: true });
+ok('the console claims action, files and multi, as in m18', ['action', 'files', 'multi'].every(k => cons.renders.includes(k)) && cons.canAct === true, cons);
+const onTracker = claims({ listens: ['doc', 'po', 'procurement', 'supplier-contact', 'deadline'] });
+ok('the panel on a page that lists what it reads again claims action and multi (draws change cards)',
+  onTracker.renders.includes('action') && onTracker.renders.includes('multi') && onTracker.canAct === true, onTracker);
+ok('  never files (the panel files nothing)', !onTracker.renders.includes('files'), onTracker);
+ok('  and hands on the page\'s list', JSON.stringify(onTracker.listens) === '["doc","po","procurement","supplier-contact","deadline"]', onTracker);
+for (const [o, what] of [
+  [{}, 'a page with no list (a page cached from before its listener)'],
+  [{ listens: [] }, 'a page whose list is empty'],
+  [{ listens: [3, null, ''] }, 'a list of no names'],
+  [{ listens: 'procurement' }, 'a list that is not a list'],
+  [{ listens: ['po'], channel: false }, 'a browser with no channel to hear the message on'],
+]) {
+  const c = claims(o);
+  ok(`the panel on ${what}: claims no change cards`, !c.error && !c.renders.includes('action') && !c.renders.includes('files') && c.canAct === false, c);
+}
+ok('the panel lists each name once, strings only', JSON.stringify(claims({ listens: ['fuel', 'fuel', 7, 'fuel-match'] }).listens) === '["fuel","fuel-match"]');
+// The widgets pushed before G7, still cached by pages open for days and by
+// division pages for minutes after a deploy: the file preview's m16
+// (b5a1c2e) and the site plan's m17 (103ea23). Their panel claims no change
+// cards on a page that lists what it reads again, and their console claims
+// what it did then (action and files, never multi). Read from git: without
+// those commits the checks fail, they never skip.
+for (const [sha, name] of [['b5a1c2e', 'm16'], ['103ea23', 'm17']]) {
+  let src = null;
+  try { src = require('child_process').execFileSync('git', ['show', sha + ':mathis.js'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
+  catch { src = null; }
+  ok(`the ${name} widget (${sha}) to test with`, Boolean(src && /function rendersNow\(\)/.test(src) && !/function hostListens\(\)/.test(src)));
+  if (!src) continue;
+  let panel, cons2;
+  try { panel = widgetClaims({ listens: ['doc', 'po', 'procurement', 'supplier-contact', 'deadline'] }, src); } catch (err) { panel = { error: err.message, renders: [] }; }
+  try { cons2 = widgetClaims({ embedded: true, host: true }, src); } catch (err) { cons2 = { error: err.message, renders: [] }; }
+  ok(`  its panel on a page that lists what it reads again claims no change cards and sends no list`, !panel.error && !panel.renders.includes('action')
+    && !panel.renders.includes('multi') && panel.canAct === false && panel.listens === undefined, panel);
+  ok(`  its console claims action and files, never multi`, !cons2.error && cons2.renders.includes('action') && cons2.renders.includes('files')
+    && !cons2.renders.includes('multi') && cons2.canAct === true, cons2);
+}
+ok('the panel sends its list with a question, the console none; a "file only" chip and the change log stay the console\'s',
+  /if \(canAct\(\) && !inConsole\(\)\) o\.listens = hostListens\(\);/.test(widgetSrc)
+  && /function fileOnly\(doc\) \{\s*return Boolean\(doc\) && inConsole\(\)/.test(widgetSrc)
+  && /if \(!inConsole\(\)\) return Promise\.resolve\(\{ status: 403/.test(widgetSrc));
+
+section('The floating panel (G7): the list the panel sends');
+const lf = typeof tools_.listensFrom === 'function' ? tools_.listensFrom : () => 'listensFrom is missing';
+ok('no list (the console, every older widget): null, nothing narrowed', lf(undefined) === null && lf(null) === null && lf('procurement') === null && lf({ 0: 'po' }) === null);
+ok('an empty list stays one (a panel that lists nothing is offered nothing)', JSON.stringify(lf([])) === '[]');
+ok('known kinds only, each once, trimmed; anything else dropped', JSON.stringify(lf(['po', ' doc ', 'po', 'payroll-everything', 7, null, { kind: 'po' }, 'x'.repeat(40), 'fuel']))
+  === '["po","doc","fuel"]', lf(['po', ' doc ', 'po', 'payroll-everything', 7, null, { kind: 'po' }, 'x'.repeat(40), 'fuel']));
+ok('at most 30 read', JSON.stringify(lf(Array(30).fill('junk').concat(['po']))) === '[]' && JSON.stringify(lf(Array(29).fill('junk').concat(['po']))) === '["po"]');
+const RK = registry.RECORDS_KINDS || [];
+ok('the known kinds are "po" and every row kind\'s records, each once', JSON.stringify(RK.slice().sort())
+  === JSON.stringify([...new Set(['po'].concat(Object.values(rowKinds.KINDS).map(k => k.records)))].sort()), RK);
+ok('every change tool announces a known kind', registry.TOOLS.concat(registry.ROW_TOOLS).every(t => typeof registry.recordsOfTool === 'function'
+  && RK.includes(registry.recordsOfTool(t))));
+ok('each known kind has words the model is told', RK.length > 0 && RK.every(k => tools_.LISTEN_LABEL && typeof tools_.LISTEN_LABEL[k] === 'string'));
+// Every name a page lists is one the server knows: a name it did not know
+// would leave that page's panel without those changes, with no word said.
+const pageLists = {};
+for (const f of fs.readdirSync(ROOT).filter(n => /\.html$/.test(n))) {
+  const text = src(f);
+  const sets = [...text.matchAll(/FCT_RECORDS_LISTENS = \(window\.FCT_RECORDS_LISTENS \|\| \[\]\)\.concat\(([^;]*)\);/g)].map(m => m[1]);
+  if (!sets.length) continue;
+  const names = new Set();
+  const stmts = sets.concat([...text.matchAll(/_RECORDS_KINDS = ([\s\S]*?);/g)].map(m => m[1]))
+    .map(st => st.replace(/typeof \w+ === '\w+'/g, ''));
+  for (const st of stmts) for (const m of st.matchAll(/'([a-z][a-z-]*)'/g)) names.add(m[1]);
+  pageLists[f] = [...names];
+}
+ok('the pages that list what they read again are the ones G1 to G5 gave a listener',
+  JSON.stringify(Object.keys(pageLists).sort()) === JSON.stringify(['divisions.html', 'driver.html', 'executive.html', 'fuel-admin.html', 'fuel.html',
+    'kiewit-mansio.html', 'kiewit-pinetree.html', 'payroll.html', 'paving.html', 'quarry-sales.html', 'quarry.html', 'safety.html',
+    'scheduler.html', 'timesheet.html', 'tracker.html'].sort()), Object.keys(pageLists).sort());
+for (const [f, names] of Object.entries(pageLists)) {
+  ok(`${f}: every kind it lists is known to the server (${names.join(', ')})`, names.length > 0 && names.every(n => RK.includes(n)), names.filter(n => !RK.includes(n)));
+}
+
+section('The floating panel (G7): a panel\'s turn is offered only what its page reads again');
+const PANEL = ['query', 'library', 'open', 'action', 'multi'];
+const M15 = ['query', 'library', 'open', 'action', 'files'];
+const M18 = ['query', 'library', 'open', 'action', 'files', 'multi'];
+const LISTENS = {
+  'tracker.html': ['doc', 'po', 'procurement', 'supplier-contact', 'deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding'],
+  'paving.html': ['doc', 'po', 'deadline', 'equipment-hours', 'custom-report', 'report-contact', 'branding'],
+  'fuel.html': ['fuel'],
+  'fuel-admin.html': ['fuel', 'fuel-vehicle', 'fuel-match'],
+  'timesheet.html': ['vacation', 'timesheet'],
+  'executive.html': ['equipment-hours'],
+  'doc only': ['doc'],
+};
+// The chat handler's own wiring, as api/ai/mathis.js does it.
+function offerOn(authz, message, renders, listens) {
+  const gt = intent.gate({ message, renders, threadOwned: true, shared: false, needs: null });
+  if (!gt.offer) return [];
+  const opts = { del: gt.del, kinds: gt.kinds, families: gt.families, delFamilies: gt.delFamilies, delKinds: gt.delKinds, po: gt.po, multi: renders.includes('multi') };
+  if (listens) opts.listens = lf(listens);
+  return registry.toolsFor(authz, opts).map(t => t.name);
+}
+const turfAdmin = authzOf({ turf: 'admin', paving: 'admin', timesheet: 'level1', fuel: 'level1' });
+const fieldHand = authzOf({ timesheet: 'level1', fuel: 'level1' });
+const P = (m, page, who) => offerOn(who || turfAdmin, m, PANEL, LISTENS[page]);
+const C = (m, who, renders) => offerOn(who || turfAdmin, m, renders || M18);
+ok('tracker.html: "set the SCA status on the rebar line to Executed" offers the Procurement row change (not its delete)',
+  P('set the SCA status on the rebar line to Executed', 'tracker.html').includes('propose_procurement_row_change')
+  && !P('set the SCA status on the rebar line to Executed', 'tracker.html').includes('propose_procurement_row_delete'),
+  P('set the SCA status on the rebar line to Executed', 'tracker.html'));
+ok('tracker.html: "add a deadline for the Oak Street submittals on 1/15" offers the deadline tool, no delete',
+  P('add a deadline for the Oak Street submittals on 1/15', 'tracker.html').join() === 'propose_deadline', P('add a deadline for the Oak Street submittals on 1/15', 'tracker.html'));
+ok('tracker.html: "delete the Dana Lee contact" offers the contact deletes; "add Dana Lee as a contact for Northwind Rebar" no delete',
+  P('delete the Dana Lee contact', 'tracker.html').includes('propose_supplier_contact_delete')
+  && !P('add Dana Lee as a contact for Northwind Rebar', 'tracker.html').some(n => /_delete$/.test(n))
+  && P('add Dana Lee as a contact for Northwind Rebar', 'tracker.html').includes('propose_supplier_contact'),
+  [P('delete the Dana Lee contact', 'tracker.html'), P('add Dana Lee as a contact for Northwind Rebar', 'tracker.html')]);
+ok('tracker.html: "make a PO for sand on Riverside Complex" offers the PO tools', P('make a PO for sand on Riverside Complex', 'tracker.html').includes('propose_purchase_order'));
+for (const m of ['what deadlines are coming up?', 'how do I add a contact?', 'how does procurement work?', 'who is the contact for Northwind Rebar?',
+  'which documents are on the Oak Street job?', 'how many hours did I work this week?']) {
+  ok(`tracker.html: "${m}" (a question): no tools`, P(m, 'tracker.html').length === 0, P(m, 'tracker.html'));
+}
+ok('paving.html: a Procurement phrase offers nothing (Procurement is on the Turf page)', P('set the SCA status on the rebar line to Executed', 'paving.html').length === 0);
+ok('paving.html: a deadline offers the deadline tool', P('add a deadline for the Oak Street submittals on 1/15', 'paving.html').join() === 'propose_deadline');
+ok('fuel.html: "add 8 hours on Oak Street for today to my timesheet" offers nothing (timesheets are not on that page)',
+  P('add 8 hours on Oak Street for today to my timesheet', 'fuel.html', fieldHand).length === 0, P('add 8 hours on Oak Street for today to my timesheet', 'fuel.html', fieldHand));
+ok('  where the console offers the timesheet tool to the same login', C('add 8 hours on Oak Street for today to my timesheet', fieldHand).includes('propose_timesheet_entry'));
+ok('fuel.html: "add a fuel entry: truck 412, 38 gallons, today" offers the fuel entry, and only fuel tools',
+  P('add a fuel entry: truck 412, 38 gallons, today', 'fuel.html', fieldHand).includes('propose_fuel_entry')
+  && P('add a fuel entry: truck 412, 38 gallons, today', 'fuel.html', fieldHand).every(n => /fuel/.test(n)), P('add a fuel entry: truck 412, 38 gallons, today', 'fuel.html', fieldHand));
+ok('timesheet.html: the timesheet phrase offers the timesheet tool', P('add 8 hours on Oak Street for today to my timesheet', 'timesheet.html', fieldHand).includes('propose_timesheet_entry'));
+ok('a page listing doc only: "rename the file Geotech Report to Geotech Report Rev B" offers the Documents tools',
+  P('rename the file Geotech Report to Geotech Report Rev B', 'doc only').length > 0 && P('rename the file Geotech Report to Geotech Report Rev B', 'doc only').every(n => /document/.test(n)),
+  P('rename the file Geotech Report to Geotech Report Rev B', 'doc only'));
+ok('  and its deadline phrase, PO phrase and Procurement phrase offer nothing', ['add a deadline for the Oak Street submittals on 1/15',
+  'make a PO for sand on Riverside Complex', 'set the SCA status on the rebar line to Executed'].every(m => P(m, 'doc only').length === 0));
+const companyAdmin = authzOf({ executive: 'admin', turf: 'admin' }, { role: 'admin' });
+ok('executive.html: "set hours a work day to 9" offers the hours tool', P('set hours a work day to 9', 'executive.html', companyAdmin).join() === 'propose_hours_per_work_day',
+  P('set hours a work day to 9', 'executive.html', companyAdmin));
+ok('  and tracker.html (it reads the hours again) too; fuel.html does not', P('set hours a work day to 9', 'tracker.html', companyAdmin).join() === 'propose_hours_per_work_day'
+  && P('set hours a work day to 9', 'fuel.html', companyAdmin).length === 0);
+ok('a panel that lists nothing known is offered nothing', offerOn(turfAdmin, 'make a PO for sand on Riverside Complex', PANEL, ['nothing-we-know']).length === 0
+  && offerOn(turfAdmin, 'add a deadline for the Oak Street submittals on 1/15', PANEL, []).length === 0);
+ok('a panel\'s list never widens: a Turf level 1 on tracker.html is offered no Procurement change', P('set the SCA status on the rebar line to Executed', 'tracker.html',
+  authzOf({ turf: 'level1' })).length === 0);
+// The console: exactly as before (no list sent).
+for (const m of ['set the SCA status on the rebar line to Executed', 'add a deadline for the Oak Street submittals on 1/15', 'delete the Dana Lee contact',
+  'make a PO for sand on Riverside Complex', 'add 8 hours on Oak Street for today to my timesheet', 'add a fuel entry: truck 412, 38 gallons, today']) {
+  const all = C(m);
+  ok(`the console (no list): "${m}" offered as before, every kind`, all.length > 0
+    && JSON.stringify(all) === JSON.stringify(registry.toolsFor(turfAdmin, (gt => ({ del: gt.del, kinds: gt.kinds, families: gt.families, delFamilies: gt.delFamilies,
+      delKinds: gt.delKinds, po: gt.po, multi: true }))(intent.gate({ message: m, renders: M18, threadOwned: true, shared: false, needs: null }))).map(t => t.name)), all);
+  ok(`  an m15 console the same, an m12 console ('action' alone, no list) too, and the m16 and m17 consoles ('preview', no list)`, C(m, turfAdmin, M15).length === all.length
+    && C(m, turfAdmin, ['query', 'library', 'open', 'action']).length === all.length
+    && C(m, turfAdmin, ['query', 'library', 'open', 'preview', 'action', 'files']).length === all.length);
+}
+// Tool by tool: with the list naming its kind it is offered as in the console;
+// with every other kind listed it is not.
+let offeredSomewhere = 0;
+for (const t of registry.ROW_TOOLS.concat(registry.TOOLS)) {
+  const k = typeof registry.recordsOfTool === 'function' ? registry.recordsOfTool(t) : null;
+  const platform = authzOf(null, { isPlatformAdmin: true, role: 'admin' });
+  const opts = { del: true, families: [t.family], delFamilies: [t.family], po: registry.TOOLS.includes(t) ? undefined : false, multi: true };
+  const asConsole = registry.toolsFor(platform, opts).some(x => x.name === t.name);
+  const own = registry.toolsFor(platform, Object.assign({}, opts, { listens: [k] })).some(x => x.name === t.name);
+  const others = registry.toolsFor(platform, Object.assign({}, opts, { listens: RK.filter(x => x !== k) })).some(x => x.name === t.name);
+  if (asConsole) offeredSomewhere++;
+  ok(`${t.name}: on a panel only where its page lists '${k}'`, Boolean(k) && own === asConsole && !others, { k, asConsole, own, others });
+}
+ok('(that ran over tools a platform admin is offered in the console)', offeredSomewhere >= 30, offeredSomewhere);
+
+section('One card per record (G6, G7): the next record, asked for in the words the model suggests');
+// Where a list must be one card per record (every delete, a kind with no list
+// form, a level that could not undo them all), the model is told to have the
+// user ask for the next record by name, with an example. The user types what
+// Mathis suggests, in the panel or the console: each example must open its
+// record's tools ("the Wire Mesh row" alone opened none), its delete tool for
+// a delete. Every example the model can be told is read from where it is said.
+const examplesIn = t => [...String(t || '').matchAll(/for example: "([^"]+)"/g)].map(m => m[1]);
+const chatPrompt = src('api/ai/mathis.js');
+const changesBlock = (chatPrompt.match(/\nCHANGES\n([\s\S]*?)\n\n[A-Z][A-Z ]+\n/) || [])[1] || '';
+const nextSaid = [
+  ['the CHANGES block', examplesIn(changesBlock)],
+  ['multi.js NEXT_BY_NAME', examplesIn(KM.NEXT_BY_NAME)],
+  ['a delete of several rows', examplesIn(mProblem('procurement.delete', two('procurement.delete'), L2, 'turf'))],
+  ['several supplier contacts (one per card)', examplesIn(mProblem('supplier-contacts.edit', two('supplier-contacts.edit'), L2, 'turf'))],
+  ['several rows at a level that could not undo them all', examplesIn(mProblem('procurement.row.edit', two('procurement.row.edit'), L1, 'turf'))],
+];
+const nextPhrases = [...new Set(nextSaid.flatMap(([, ps]) => ps))];
+ok('(the examples are found: the chat prompt\'s and multi.js\'s, a delete and a change among them)', nextSaid.every(([, ps]) => ps.length > 0)
+  && nextPhrases.some(p => /\bdelete\b/.test(p)) && nextPhrases.some(p => /\bchange\b/.test(p)), nextSaid);
+for (const p of nextPhrases) {
+  const del = /\bdelete\b/.test(p);
+  const tool = del ? 'propose_procurement_row_delete' : 'propose_procurement_row_change';
+  const gp = intent.gate({ message: p, renders: PANEL, threadOwned: true, shared: false, needs: null });
+  ok(`"${p}": opens the Procurement tools${del ? ', its delete too' : ', no delete'}`, gp.offer && gp.families.includes('procurement')
+    && (del ? gp.delFamilies.includes('procurement') : !gp.delFamilies.length), { offer: gp.offer, families: gp.families, delFamilies: gp.delFamilies });
+  ok(`  …the panel on tracker.html and the console are offered ${tool}`, P(p, 'tracker.html').includes(tool) && C(p).includes(tool), [P(p, 'tracker.html'), C(p)]);
+}
+// …and the same words for a record whose name holds a preposition (F1-P1).
+for (const p of nextPhrases.map(x => x.replace(/\bWire Mesh\b/, 'Order nets for the backstop'))) {
+  const del = /\bdelete\b/.test(p);
+  const tool = del ? 'propose_procurement_row_delete' : 'propose_procurement_row_change';
+  ok(`"${p}": the panel on tracker.html and the console are offered ${tool}`, /backstop/.test(p) && P(p, 'tracker.html').includes(tool) && C(p).includes(tool),
+    [P(p, 'tracker.html'), C(p)]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
