@@ -245,7 +245,7 @@ const auth = require(root('api/lib/auth.js'));
     r = boot('paving.html', legacy, 'paving');
     await settle();
     assert('a legacy token with no per-division map keeps its flat role',
-      JSON.stringify(shownTabs(r.dom.window.document)) === '["info","po","docs","trucking"]',
+      JSON.stringify(shownTabs(r.dom.window.document)) === '["info","schedule","po","docs","trucking"]',
       JSON.stringify(shownTabs(r.dom.window.document)));
     r.dom.window.close();
 
@@ -253,10 +253,15 @@ const auth = require(root('api/lib/auth.js'));
     r = boot('paving.html', lvl1, 'paving');
     await settle();
     const d = r.dom.window.document;
-    assert('level1 is unchanged: its four tabs, Analytics menu and Daily Summary',
-      JSON.stringify(shownTabs(d)) === '["info","po","docs","trucking"]'
+    // The Daily Summary prints labor and equipment dollars, which are level 3
+    // and admin's (perm.canSeeJobCost): level1 keeps its tabs and the
+    // Analytics menu (Equipment Utilization and Custom Reporting) without it.
+    // Level 1 reads the Schedule too, view only (Mark Complete is level 2 up).
+    assert('level1 keeps its tabs, now with the Schedule, and the Analytics menu, and has no Daily Summary',
+      JSON.stringify(shownTabs(d)) === '["info","schedule","po","docs","trucking"]'
         && !hidden(d.querySelector('.analytics-dropdown-wrap'))
-        && /Daily Summary/.test(d.getElementById('header-actions').innerHTML),
+        && !/Daily Summary/.test(d.getElementById('header-actions').innerHTML)
+        && /Sign-In Sheet/.test(d.getElementById('header-actions').innerHTML),
       JSON.stringify(shownTabs(d)));
     assert('  and keeps Daily Entry on a phone', d.querySelector('.tab-btn[data-tab="mob-entry"]').style.getPropertyPriority('display') !== 'important');
     r.dom.window.close();

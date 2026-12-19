@@ -512,11 +512,12 @@ const employees = {
 };
 
 /**
- * The Team Directory: GET /api/employees (api/employees.js:107, requireAuth
- * only; api/lib/roster.js readEmployeeRoster) and divisions.html's Team
- * Directory, open to every login. Held here to callers with a division that is
- * not field-side only: Mathis answers a field-only user about their own rows
- * (mathis-context.js FIELD_ONLY), and a colleague's cell number is not one.
+ * The Team Directory: GET /api/employees (the GET branch of api/employees.js,
+ * requireAuth only; api/lib/roster.js readEmployeeRoster) and divisions.html's
+ * Team Directory, open to every login. Held here to callers with a division
+ * that is not field-side only: Mathis answers a field-only user about their
+ * own rows (mathis-context.js FIELD_ONLY), and a colleague's cell number is
+ * not one.
  */
 function directoryAccess(authz) {
   if (!authz || !authz.userId || !authz.companyCode) return null;
@@ -796,11 +797,22 @@ const deadlines = {
   divisions: BOARD_DIVISIONS,
   divisionLabel,
   tierIn: deadlineTierIn,
-  // Turf and Paving show the Schedule tab to sales; Kiewit has no sales
-  // level, and its pages read a sales grant as level 1.
-  needWords: d => ((ctx.JOB_PAGE_TABS[d] && ctx.JOB_PAGE_TABS[d].sales || []).some(x => x === 'home' || x === 'schedule')
-    ? 'any level but level 1 (the Home and Schedule tabs are not shown at level 1)'
-    : 'level 2 or above (the Home and Schedule tabs are not shown at level 1, and this division reads a sales grant as level 1)'),
+  // The Schedule tab shows deadlines, and every level of the four job pages
+  // opens it: level 1 (to look at) since the job pages changed, sales on Turf
+  // and Paving, and Kiewit reads a sales grant as level 1. So nobody holding
+  // one of these divisions is shut out, and this answers null (heldBelow
+  // names nothing). It is worked out from the pages' tab sets, so it can
+  // never tell a level it lacks a tab its page shows it.
+  needWords: d => {
+    const t = ctx.JOB_PAGE_TABS[d] || {};
+    const shut = l => !(t[l] || []).some(x => x === 'home' || x === 'schedule');
+    if (shut('level1') && shut('sales')) {
+      return 'level 2 or above (the Home and Schedule tabs are not shown at level 1 or the sales level)';
+    }
+    if (shut('level1')) return 'any level but level 1 (the Home and Schedule tabs are not shown at level 1)';
+    if (shut('sales')) return 'level 1 or above (the Home and Schedule tabs are not shown at the sales level)';
+    return null;
+  },
   minTier: 'sales',
   tabs: ['home', 'schedule'],
   dateField: 'deadline_date',
@@ -922,7 +934,10 @@ const documents = {
   // gate decides again. The model's copy carries no link.
   link: {
     column: 'filename',
-    of: r => (r.doc_id ? { kind: 'vault', division: r.division, id: String(r.doc_id) } : null),
+    // sizeBytes: for the preview's "small enough to show without a tap"
+    // only; an unknown size is never shown without one.
+    of: r => (r.doc_id ? { kind: 'vault', division: r.division, id: String(r.doc_id),
+      ...(Number.isFinite(Number(r.size_bytes)) && Number(r.size_bytes) > 0 ? { sizeBytes: Math.round(Number(r.size_bytes)) } : {}) } : null),
   },
   limits: [
     'File NAMES and their filing only — this list never says what a file contains. Where read_job_document is offered, read a file\'s text with it (each row\'s document_id) when the user asks what a file says; where it is not, say the file\'s contents cannot be read here.',
@@ -969,6 +984,8 @@ const documents = {
       rows.push({
         // The vault document's id: read only by the dataset's link, never a field.
         doc_id: r.doc_id == null ? null : String(r.doc_id),
+        // Its size in bytes, likewise only for the link (the field is size_mb).
+        size_bytes: r.size_bytes == null ? null : Number(r.size_bytes),
         division: r.division,
         job: pid ? (j ? j.job : null) : 'General (no job)',
         job_number: j ? j.job_number : null,

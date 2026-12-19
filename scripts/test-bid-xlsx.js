@@ -147,7 +147,7 @@ async function runPage(page) {
   assert('toolbar carries an XLSX button', btn && /XLSX/.test(btn.textContent));
   assert('…in the slot left of Email', btn && btn.nextElementSibling && btn.nextElementSibling.id === 'bid-fs-email');
   assert('openBidView opens the cost-code picker in xlsx mode',
-    /getElementById\('bid-fs-xlsx'\)\.onclick = \(\) => showBidPDFOptions\(projId, 'xlsx'\)/.test(requireFn(SRC, 'openBidView')));
+    /(getElementById\('bid-fs-xlsx'\)\.onclick = |onBtn\('bid-fs-xlsx', )\(\) => showBidPDFOptions\(projId, 'xlsx'\)/.test(requireFn(SRC, 'openBidView')));
   const picker = requireFn(SRC, 'showBidPDFOptions');
   assert('the picker\'s xlsx mode runs generateBidXlsx', /mode === 'xlsx'[\s\S]*generateBidXlsx\(\)/.test(picker));
   assert('the page loads bid-xlsx.js', [...doc.querySelectorAll('script[src]')].some(s => s.getAttribute('src') === 'bid-xlsx.js'));

@@ -2,9 +2,12 @@
 /**
  * GET /api/scale-manual  — all scale-of-economy manual entries
  * PUT /api/scale-manual  — full sync: { scaleManualEntries: [...] }
+ *
+ * Company admins only (see below).
  */
 const { neon }        = require('@neondatabase/serverless');
 const { requireAuth } = require('./lib/auth');
+const { refuseUnlessCompanyAdmin } = require('./lib/company-admin');
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -14,6 +17,15 @@ function safeFloat(v) {
 module.exports = async (req, res) => {
   const payload = await requireAuth(req, res);
   if (!payload) return;
+
+  // Company admins only, for both methods. No page calls this endpoint: Turf's
+  // Scale of Economy keeps its manual entries in its own record
+  // (fct_scale_manual, saved through /api/data), which fills this table. The
+  // entries carry total costs and bid unit costs, which no page shows a
+  // level 1 or level 2, and the PUT deletes every entry it was not sent, so
+  // before this check any login could read them or replace them. Checked
+  // before anything touches the database.
+  if (refuseUnlessCompanyAdmin(payload, res)) return;
 
   const { companyCode } = payload;
   const sql = neon(process.env.DATABASE_URL);

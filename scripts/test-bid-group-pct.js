@@ -252,17 +252,17 @@ for (const file of FILES) {
      The two layouts order their columns differently, so the cell lands in a
      different slot in each — build the real row and count to it. A miscount
      prints the percent under Unit Cost, where it still looks like a number. */
-  const totalCellsFor = ro => {
+  const totalCellsFor = (ro, cf = false) => {
     const s = render.indexOf('const totalCells = ');
     const e = render.indexOf('const totalLabel =', s);
-    return new Function('readonly', `
+    return new Function('readonly', 'costFree', `
       const _dashCell = '<td class="bid-calc">—</td>';
       const gPctCell  = '<td class="bid-calc" data-pct="1">62.5%</td>';
       const gBidTotal = 1000, gActual = 900, gCumHrs = 10, gProj = 950, gDaysWorked = 5;
       const gDiffCls = 'a', gDiffTxt = 'b', gProjCls = 'c';
       const fmt = n => String(n), qfmt = n => String(n);
       ${render.slice(s, e)}
-      return totalCells;`)(ro);
+      return totalCells;`)(ro, cf);
   };
   const cellsOf = html => html.split('<td').slice(1);
   const pctSlot = html => cellsOf(html).findIndex(c => c.startsWith(' class="bid-calc" data-pct'));
@@ -280,6 +280,17 @@ for (const file of FILES) {
     `${roCells.length} readonly / ${edCells.length} editable`);
   assert('total row: Cost Total still follows the seven leading cells',
     roCells[7].includes('1000') && edCells[7].includes('1000'));
+  // Turf's level 2 table has no money columns (perm.canSeeJobCost): its
+  // total row is the twelve-column one, the percent still under Qty Completed
+  // and no figure from the bid total, actual or projection in it.
+  if (render.includes('costFree')) {
+    const cfHTML = totalCellsFor(false, true);
+    assert('cost-free total row: ten cells after the label, percent under Qty Completed',
+      cellsOf(cfHTML).length === 10 && pctSlot(cfHTML) === 3,
+      `${cellsOf(cfHTML).length} cells, slot ${pctSlot(cfHTML)}`);
+    assert('cost-free total row: no dollar figure and none of the money values',
+      !/\$/.test(cfHTML) && !/1000|900|950/.test(cfHTML), cfHTML);
+  }
 
   /* The dashboard table declared 13 headers over 14 body cells, so every
      column past Sub Code sat under the previous header's label and the last
@@ -332,7 +343,7 @@ for (const file of FILES) {
     /bidProjectPct\(projId\)/.test(footer));
   assert('  …and shows it alongside Projected Profit',
     /fmet\('Project Complete'/.test(footer) &&
-    footer.indexOf("fmet('Projected Profit'") < footer.indexOf("fmet('Project Complete'"));
+    footer.indexOf("fmet('Projected Profit'") < footer.lastIndexOf("fmet('Project Complete'"));
   assert('  …with the cost-code count and an explanation on hover',
     /cost codes<\/span>/.test(footer) && /title="\$\{esc\(gpctTip\)\}"/.test(footer));
   assert('the summary bar shows Bid Margin: contract less bid budget, over the contract',

@@ -7532,6 +7532,25 @@
       cfg = { ...cfg, ...(opts || {}) };
     },
 
+    /**
+     * A supplier contact changed elsewhere (a Mathis card; the page's
+     * 'fct-records' listener calls this): the shared list is read again now
+     * rather than once it is a minute old, so the pickers offer the change
+     * as they next open. A read already out is let finish first — it may
+     * have been answered before the change — and then read again. Nothing
+     * is read where the contacts have never been. Resolves to the list, or
+     * null when nothing was read or the read failed (the list in hand stays).
+     */
+    contactsChanged() {
+      const c = ccFresh();
+      if (!c.loaded && !c.loading) return Promise.resolve(null);
+      const read = () => freshenContacts(0);
+      return (c.loading ? c.loading.then(read, read) : read()).catch(err => {
+        console.warn('[procurement] contacts did not load', err);
+        return null;
+      });
+    },
+
     /** Draw the whole tab (job picker + table) into `el`. */
     renderTab(el) {
       if (!el) return;

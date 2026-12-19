@@ -70,7 +70,11 @@ function structuralChecks(file, projectKeyPrefix, indexKey) {
   assert('closeBidView flushes pending saves',         /function closeBidView[\s\S]+_flushPendingProjectSaves\((\{ keepalive: false \})?\)/.test(src));
   // The PUT body includes both bidItem and ts, and sets _lastProjIndexTs
   const putFn = src.match(/function _doBidItemPut[\s\S]+?\n\}\n/);
-  assert('_doBidItemPut sends body {bidItem, ts}',     !!putFn && /JSON\.stringify\(\{ bidItem: item, ts \}\)/.test(putFn[0]));
+  assert('_doBidItemPut sends body {bidItem, ts}',     !!putFn && /\{ bidItem: item, ts \}\)/.test(putFn[0]));
+  // Below level 3 the page marks the save cost-free, so the server keeps the
+  // stored price whatever the line carries (api/lib/job-money-keep.js).
+  assert('_doBidItemPut sends costFree: true only when the login cannot see job cost',
+    !!putFn && /!perm\.canSeeJobCost\s*\?\s*\{ bidItem: item, ts, costFree: true \}\s*:\s*\{ bidItem: item, ts \}/.test(putFn[0]));
   assert('_doBidItemPut updates _lastProjIndexTs',     !!putFn && /_lastProjIndexTs\s*=\s*ts/.test(putFn[0]));
   assert(`_doBidItemPut uses ${projectKeyPrefix}`,     !!putFn && new RegExp(projectKeyPrefix).test(putFn[0]));
   assert('_doBidItemPut sets keepalive when asked, while it fits beside what is out',    !!putFn
@@ -239,6 +243,40 @@ async function behaviouralSuite(file, projectKeyPrefix, indexKey) {
   assert('body has numeric ts',                      typeof JSON.parse(call.init.body).ts === 'number');
   assert('normal path has NO keepalive',             call.init.keepalive !== true);
   assert('_lastProjIndexTs set optimistically',      ctx._lastProjIndexTs > 0);
+
+  // ── 2b. Below level 3 the save goes cost-free; at level 3 it does not
+  // (the sandbox has no perm by default: the body then stays as it was).
+  assert('no perm in scope → no costFree flag',      JSON.parse(call.init.body).costFree === undefined);
+  ctx._test.fetchCalls.length = 0;
+  ctx.perm = { canEdit: true, canSeeJobCost: false };
+  ctx.patchBidItem('p1', 'b1');
+  await tick(700);
+  assert('level 2 → body carries costFree: true',
+    ctx._test.fetchCalls.length === 1 && JSON.parse(ctx._test.fetchCalls[0].init.body).costFree === true);
+  ctx._test.fetchCalls.length = 0;
+  ctx.perm = { canEdit: true, canSeeJobCost: true };
+  ctx.patchBidItem('p1', 'b1');
+  await tick(700);
+  assert('level 3 → body has no costFree flag',
+    ctx._test.fetchCalls.length === 1 && JSON.parse(ctx._test.fetchCalls[0].init.body).costFree === undefined);
+  // The server answers a kept price with the stored figures: the page puts
+  // them back on its own line so a later save does not carry a stale one.
+  ctx._test.fetchCalls.length = 0;
+  const fetchBefore = ctx.fetch;
+  ctx.fetch = (url, init) => { ctx._test.fetchCalls.push({ url, init });
+    return Promise.resolve({ ok: true, status: 200,
+      json: () => Promise.resolve({ ok: true, pricesKept: true, prices: { unit_cost: 77.5 } }) }); };
+  ctx.perm = { canEdit: true, canSeeJobCost: false };
+  ctx.getProj('p1').bidItems[0].unit_cost = 0;
+  ctx.patchBidItem('p1', 'b1');
+  await tick(700);
+  await tick(10);
+  assert('pricesKept answer → the line takes the stored price back',
+    ctx.getProj('p1').bidItems[0].unit_cost === 77.5);
+  ctx.getProj('p1').bidItems[0].unit_cost = 12.42;
+  ctx.fetch = fetchBefore;
+  delete ctx.perm;
+  ctx._test.fetchCalls.length = 0;
 
   // ── 3. Edits to a DIFFERENT bid item don't coalesce — separate timers
   ctx._test.fetchCalls.length = 0;

@@ -61,8 +61,10 @@ const JOB_TOPICS = {
       'Each job gets the same set of folders — Contract, Change Orders, Permits & Insurance, Submittals, Safety, ' +
       'Photos, Repairs, Closeout — created automatically, plus a Purchase Orders folder with one subfolder per PO. ' +
       'You can add your own folders alongside them. ' +
-      'Uploading needs level2 or above. Deleting needs an administrator, and a deleted file sits in a 30-day ' +
-      'trash window before it is really gone, so an accidental delete is recoverable within the month.',
+      'Uploading needs level2 or above. Whoever uploaded a file can move it to the trash themselves within ' +
+      '24 hours of uploading it, with "Move to trash" on the file; deleting anything else needs an administrator. ' +
+      'A deleted file sits in a 30-day trash window before it is really gone, and only an administrator can ' +
+      'restore it, so an accidental delete is recoverable within the month.',
   },
 
   daily_tracking: {
@@ -70,26 +72,50 @@ const JOB_TOPICS = {
     claims: ['Daily Tracking &#8594;', '+ Add Row', 'Bid Items &#8594;'],
     text:
       'Daily rows are entered per job, not from a top-level tab. Find the job on the Project Dashboard ' +
-      'and use its "Daily Tracking →" button; "Bid Items →" beside it opens the same job\'s bid. ' +
+      'and use its "Daily Tracking →" button; "Bid Items →" beside it, where your level has it, opens the same ' +
+      'job\'s bid. ' +
       'Inside, "+ Add Row" adds one row, and the box next to it adds several at once. ' +
       'A row carries a date, a cost code and sub-code, an employee with their hours, a machine with its hours, ' +
       'and material — one row can carry both a person and a machine. ' +
       'These rows are what a job\'s actual cost is made of, which is why equipment and labor figures are a ' +
       'breakdown of that cost rather than something to add to it. ' +
-      'Entering rows needs level2 or above; the Daily Tracking view itself needs level3.',
+      'Every level that sees the job\'s card can open its Daily Tracking; entering rows needs level2 or above. ' +
+      'Pay rates, unit costs and what each row cost are shown at level3 and admin only: below that the view ' +
+      'shows the dates, hours, quantities, machines and material without them, and its export leaves them out.',
+    perDivision: {
+      turf: {
+        claims: ['Bid Items &#8594;', 'Plan / Day'],
+        text: 'On this page "Bid Items →" is there from level2. Below level3 it shows no prices, budgets or cost ' +
+          'totals, and level2 can still change quantities, start and target dates, Plan / Day and change orders ' +
+          'and add lines; pricing a line, and removing a line that has a price, is level3 and admin only.',
+      },
+      paving: {
+        claims: ['Bid Items &#8594;', 'Daily Production Rate &#8594;'],
+        text: 'On this page "Bid Items →" and "Daily Production Rate →" are shown at level3 and admin only.',
+      },
+      kiewit: {
+        claims: ['Bid Items &#8594;', 'Daily Production Rate &#8594;'],
+        text: 'On this page "Bid Items →" and "Daily Production Rate →" are shown at level3 and admin only.',
+      },
+      mansio: {
+        claims: ['Bid Items &#8594;', 'Daily Production Rate &#8594;'],
+        text: 'On this page "Bid Items →" and "Daily Production Rate →" are shown at level3 and admin only.',
+      },
+    },
   },
 
   lists_and_rates: {
     summary: 'where employees, their pay rates, equipment and job classes are edited',
     claims: ['Manage Lists', 'id="items-employees"', 'data-key="employees"'],
     text:
-      'Employees, equipment, job classes, field types and the other dropdown lists are all edited in one place: ' +
-      'the Admin ▾ menu in the tab bar, then "Manage Lists". ' +
+      'Employees, equipment, job classes, field types and the other dropdown lists are all edited in one place, ' +
+      '"Manage Lists": from the Admin ▾ menu in the tab bar, or its button in a job\'s Daily Tracking. ' +
       'The Employees tab there is where a person\'s job class and their two pay rates live — ' +
       'Non-PW and PW — and which of the two applies is the job\'s prevailing-wage flag, not the person\'s. ' +
       'The Equipment tab holds each machine\'s hourly unit cost. ' +
       'Suppliers have their own entry in the same Admin menu. ' +
-      'The Admin menu is hidden below level3, so a level1 or level2 user cannot reach this modal or see pay rates at all.',
+      'Manage Lists needs level3 or admin: below level3 the Admin menu and the Daily Tracking button are both ' +
+      'hidden, so a level1 or level2 user cannot open it, and sees no pay rate anywhere on the page.',
   },
 
   access_levels: {
@@ -97,23 +123,52 @@ const JOB_TOPICS = {
     claims: ['canDeleteProject', 'visibleTabs'],
     text:
       'Levels are set per division. ' +
-      'level1 sees the Project Dashboard, Purchase Orders, Trucking and Documents, and can change nothing. ' +
-      'level2 adds the Schedule and can enter and edit rows, purchase orders and uploads. ' +
-      'level3 sees every tab, including Daily Tracking, Cost Tracking, Analytics and the Admin menu — ' +
-      'which is where pay rates are — and can delete a project. ' +
-      'An administrator adds deleting and restoring documents. ' +
+      'level1 sees the Project Dashboard, the Schedule, Purchase Orders, Trucking and Documents, and can change nothing. ' +
+      'level2 can also enter and edit rows, purchase orders and uploads, and mark schedule lines complete. ' +
+      'Below level3 no job page shows what a job costs: no bid budgets, unit costs, projected cost or profit, ' +
+      'pay rates, or what a daily entry cost. Contract value, invoices and retention stay visible to level1 and ' +
+      'level2, as do Trucking\'s rates and totals, and purchase-order prices are visible at every level that sees ' +
+      'Purchase Orders. ' +
+      'level3 sees every tab, including Cost Tracking, all of Analytics and the Admin menu — ' +
+      'which is where pay rates are — sees every cost figure and the Daily Summary, and can delete a project. ' +
+      'An administrator adds deleting and restoring documents (anyone who may upload can move their own upload ' +
+      'to the trash within 24 hours of uploading it). ' +
       'Turf and Paving also offer a sales level, for the people who sell the work: the Schedule, Purchase Orders, ' +
       'Documents and Trucking to look at and the CRM to work in — no Home, Cost Tracking, Project Dashboard, ' +
-      'Analytics or Daily Summary, and no job contract, cost or profit figures from Mathis either. ' +
+      'Analytics or Daily Summary, no truck rates or totals, and no job contract, cost or profit figures from ' +
+      'Mathis either. ' +
       'Mathis answers within whatever the asking person holds: the figures it will not show are the same ones ' +
       'their own screen will not show.',
     // Procurement is turf-only for now (procurement.js, switched on by
-    // tracker.html alone), so the sentence about who sees it is turf's.
+    // tracker.html alone), so the sentence about who sees it is turf's. The
+    // claim is the tail of the level1 and level2 sets, which holds whatever
+    // sits before 'po' in them.
     perDivision: {
       turf: {
-        claims: ['data-tab="procurement"', "new Set(['info', 'po', 'procurement', 'trucking', 'docs'])"],
+        claims: ['data-tab="procurement"', "'po', 'procurement', 'trucking', 'docs'])", 'Bid Items &#8594;'],
         text: 'On this page there is also a Procurement tab, each job\'s material buy-out sheet: level1 sees it ' +
-          'and can export it, level2 and up edit it and send bid lines to it, and the sales level does not see it.',
+          'and can export it, level2 and up edit it and send bid lines to it, and the sales level does not see it. ' +
+          'level2 also opens a job\'s Bid Items, without prices: quantities, dates, Plan / Day and change orders ' +
+          'can be changed there, and pricing lines is level3 and admin only. Home and Analytics are level3 and ' +
+          'admin only here.',
+      },
+      paving: {
+        claims: ['data-tab="home"', 'analytics-item-equip', 'analytics-item-customrpt'],
+        text: 'On this page level2 also gets the Home tab, without job costs, and level1 and level2 open ' +
+          'Analytics ▾ for Equipment Utilization, with machine hours but no costs, and Custom Reporting, with the ' +
+          'customer columns only.',
+      },
+      kiewit: {
+        claims: ['data-tab="home"', 'schedules-item-construction', 'analytics-item-equip', 'analytics-item-customrpt'],
+        text: 'On this page level2 also gets the Home tab, without job costs, and the Construction Schedule, which ' +
+          'level1 does not see; level1 and level2 open Analytics ▾ for Equipment Utilization, with machine hours ' +
+          'but no costs, and Custom Reporting, with the customer columns only.',
+      },
+      mansio: {
+        claims: ['data-tab="home"', 'schedules-item-construction', 'analytics-item-equip', 'analytics-item-customrpt'],
+        text: 'On this page level2 also gets the Home tab, without job costs, and the Construction Schedule, which ' +
+          'level1 does not see; level1 and level2 open Analytics ▾ for Equipment Utilization, with machine hours ' +
+          'but no costs, and Custom Reporting, with the customer columns only.',
       },
     },
   },

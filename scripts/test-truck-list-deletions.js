@@ -947,7 +947,13 @@ const freshLists = () => ({
     let CURRENT_SQL = () => Promise.resolve([]);
     Module._load = function (request) {
       if (request === '@neondatabase/serverless') return { neon: () => (...a) => CURRENT_SQL(...a) };
-      if (request === './lib/auth') return { requireAuth: () => ({ companyCode: 'FCT', userId: 1 }) };
+      // The real module, so the handler's division check is the real one; only
+      // who is asking is stubbed, as a trucking user.
+      if (request === './lib/auth') {
+        const real = origLoad.apply(this, arguments);
+        return { ...real, requireAuth: () => ({ companyCode: 'FCT', userId: 1,
+          divisionRoles: { trucking: 'level1' }, allowedDivisions: ['trucking'], isPlatformAdmin: false }) };
+      }
       return origLoad.apply(this, arguments);
     };
     const handler = require('../api/truck-division.js');

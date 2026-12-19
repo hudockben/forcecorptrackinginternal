@@ -177,7 +177,8 @@ const text = h => h.replace(/<[^>]+>/g, ' ').replace(/&minus;/g, '−').replace(
 const rowsOfTable = h => [...h.matchAll(/<tr[^>]*>([^]*?)<\/tr>/g)].map(m => text(m[1]));
 for (const file of FILES) {
   console.log(`\n[${file}]`);
-  const I = load(file);
+  // Level 3 and admin: the cost dated in each year beside what was billed.
+  const I = load(file, { perm: { canEdit: true, canSeeJobCost: true } });
   const h = I._invYearsHTML(WOODLAND());
   check('newest year first: what was billed in it, what was spent in it, and the one less the other',
     () => same(rowsOfTable(h), ['Year Invoiced Cost Invoiced − Cost', '2026 $2,000.00 $1,000.00 $1,000.00',
@@ -193,6 +194,18 @@ for (const file of FILES) {
   check('  and the note asks for its date', () => text(hl).includes('$1,800.00 invoiced has no date, so it counts in no year: set the date it was billed.')
     && text(hl).includes('$40.00 of cost is on daily entries whose date cannot be read.'), () => text(hl));
   check('a job with no invoices shows no table', () => I._invYearsHTML({ id: 'x', dailyRows: [{ date: '2026-01-01', cost: 5 }] }) === '');
+  // Below level 3 what a job costs is not shown: the years carry what was
+  // billed in them, and nothing of the cost.
+  const L2 = load(file, { perm: { canEdit: true, canSeeJobCost: false } });
+  const h2 = L2._invYearsHTML(WOODLAND());
+  check('below level 3: the years with what was billed in them, and no cost',
+    () => same(rowsOfTable(h2), ['Year Invoiced', '2026 $2,000.00', '2025 $3,000.00', 'Total $5,000.00']),
+    () => JSON.stringify(rowsOfTable(h2)));
+  check('  and says how they are dated, without the cost', () => text(h2).includes('Invoiced by the date on each invoice.') && !/cost/i.test(text(h2)), () => text(h2));
+  const hl2 = L2._invYearsHTML(lg);
+  check('  the old figure in a No date row, and no cost of undated entries',
+    () => same(rowsOfTable(hl2), ['Year Invoiced', 'No date $1,800.00', 'Total $1,800.00']) && !text(hl2).includes('$40.00')
+      && !text(hl2).includes('1,200') && !/cost/i.test(text(hl2)), () => JSON.stringify(rowsOfTable(hl2)) + ' ' + text(hl2));
 }
 
 // ── The project card's list: editing ───────────────────────────────────────

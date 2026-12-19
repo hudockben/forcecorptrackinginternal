@@ -18,7 +18,22 @@ const {
   requireAuth,
   hasDivisionAccess,
   divisionForKey,
+  // Who may change a bid line, by division: the levels each page opens the
+  // Bid Items view for (BID_EDIT_LEVELS in lib/auth.js).
+  mayEditBid,
+  // Who may set its price: admin and level 3 (BID_PRICE_LEVELS).
+  mayPriceBid,
 } = require('./lib/auth');
+// A line's price as stored, kept from a save below level 3.
+const { PRICE_KEYS, PRICED_LINE_KEYS, pricesOf, hasPrice, samePrice, movesPricedLine, refuseMoney } = require('./lib/job-money-keep');
+
+// Whether the stored line `e` has a price, in SQL, as hasPrice reads one
+// (api/lib/job-money-keep.js): any price key holding a number, or a string
+// whose figure (its digits, points and minus signs, read as parseFloat reads
+// them) is not 0. Blank, null, junk and 0 are no price. The patterns go in as
+// parameters, so no backslash depends on how the statement is quoted.
+const PRICE_TEXT_JUNK = '[^0-9.\\-]';
+const PRICE_TEXT_FIGURE = '^-?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)';
 // A renamed cost code moves the files attached to its Procurement rows (step 5).
 const procDocs = require('./lib/procurement-docs');
 // …and a renamed cost or sub code renames the job's purchase orders (step 6).
@@ -110,6 +125,13 @@ module.exports = async (req, res) => {
   // in the way the page that sent it will show (refuseOldBidLine).
   if (!isCurrentPage(req)) return refuseOldBidLine(res, req, payload, `a bid line of ${projectKey}`);
 
+  // Nor from a level the page does not open the Bid Items view for
+  // (BID_EDIT_LEVELS): no page sends one, so a refusal costs no page's user
+  // an edit. Before anything touches the database.
+  if (!mayEditBid(payload, division)) {
+    return res.status(403).json({ error: 'Your level in this division cannot change bid lines.' });
+  }
+
   const { bidItem, ts: clientTs } = req.body || {};
   if (!bidItem || typeof bidItem !== 'object' || !bidItem.id) {
     return res.status(400).json({ error: 'bidItem object with id required in body' });
@@ -126,6 +148,16 @@ module.exports = async (req, res) => {
   const { companyCode } = payload;
   const sql = neon(process.env.DATABASE_URL);
   const scopedProjectKey = `${companyCode}:${projectKey}`;
+
+  // The line's price is kept as stored (api/lib/job-money-keep.js) where the
+  // caller may not set prices in this division (mayPriceBid: Turf level 2
+  // edits a line's quantity, dates, Plan / Day and change orders, and the
+  // codes and unit of a line with no price), or
+  // where the page says it draws no job money (`costFree`), whoever sends it.
+  // A line the bid does not hold yet is added with no price then. Admin and
+  // level 3, on a page that draws the money, save the line as before.
+  const costFree = Boolean(req.body && req.body.costFree === true);
+  const keep = costFree || !mayPriceBid(payload, division);
   const indexKey = projectKey.startsWith('fct_paving_project_')
     ? 'fct_paving_projects_index'
     : projectKey.startsWith('fct_kiewit_project_')
@@ -136,6 +168,40 @@ module.exports = async (req, res) => {
   const scopedIndexKey = `${companyCode}:${indexKey}`;
 
   try {
+    // 0. A caller below level 3 whose page does not say it draws no money —
+    //    a tab opened before the pages drew none, a login moved down since its
+    //    page loaded — is told when the line it sends would change the stored
+    //    price, rather than have the price it typed dropped unseen: refused
+    //    where its price is not the stored line's (each line of that id, where
+    //    two share it), or where the bid holds no such line and it brings one.
+    //    A job with no record, a deleted one and an archived one are answered
+    //    by step 1, as before. A price a level 3 saves after this read is kept
+    //    all the same: step 1 keeps the price the line holds then.
+    if (keep && !costFree) {
+      const had = await sql`
+        SELECT jsonb_typeof(a.value) AS kind,
+               (a.value->'archived' = 'true'::jsonb) AS archived,
+               COALESCE((SELECT jsonb_agg(e.v ORDER BY e.ord)
+                           FROM jsonb_array_elements(
+                                  CASE WHEN jsonb_typeof(a.value->'bidItems') = 'array' THEN a.value->'bidItems' ELSE '[]'::jsonb END)
+                                  WITH ORDINALITY AS e(v, ord)
+                          WHERE e.v->>'id' = ${id}), '[]'::jsonb) AS lines
+          FROM app_data a
+         WHERE a.key = ${scopedProjectKey}
+      `;
+      if (had.length && had[0].kind === 'object' && had[0].archived !== true) {
+        const lines = Array.isArray(had[0].lines) ? had[0].lines : [];
+        if (lines.length ? lines.some(l => !samePrice(bidItem, l)) : hasPrice(bidItem)) {
+          return refuseMoney(res, 'price', payload, `a bid line of ${projectKey}`);
+        }
+        // Nor a priced line moved to other codes or another unit (step 1
+        // keeps them as stored): its price would go with it.
+        if (lines.some(l => movesPricedLine(item, l))) {
+          return refuseMoney(res, 'priced-line', payload, `a bid line of ${projectKey}`);
+        }
+      }
+    }
+
     // 1. Update the project blob's bidItems array. The blob is the
     //    source of truth for the UI's read path, so this must succeed.
     //    jsonb_agg rebuilds the array, replacing the matching item by
@@ -145,7 +211,17 @@ module.exports = async (req, res) => {
     //    It hands back the line as the blob held it before (`was`, read in
     //    the same statement): step 6 carries a code renamed here to the
     //    job's purchase orders.
+    //    Where the price is kept (`keep`), the line takes the sent fields with
+    //    the price keys of the line it replaces, read off that line in this
+    //    statement — under every name a price has been kept by, as stored —
+    //    so a price saved by level 3 a moment before stays; each line of the
+    //    id keeps its own. A line that has a price keeps its codes and unit
+    //    as stored too (PRICED_LINE_KEYS): moved, its price would go with it.
+    //    A line the bid does not hold is added with no price (""). It also
+    //    hands back the line as stored after (`line_after`): the mirror and
+    //    the answer take it.
     const itemJson = JSON.stringify(item);
+    const addJson = keep ? JSON.stringify({ ...item, unit_cost: '' }) : itemJson;
     const result = await sql`
       WITH was AS (
         SELECT e.v AS line
@@ -169,11 +245,31 @@ module.exports = async (req, res) => {
               )
               THEN (
                 SELECT jsonb_agg(
-                  CASE WHEN e->>'id' = ${id} THEN ${itemJson}::jsonb ELSE e END
+                  CASE WHEN e->>'id' = ${id}
+                       THEN CASE WHEN ${keep}::boolean
+                                 THEN (${itemJson}::jsonb - 'unit_cost'
+                                         - (CASE WHEN pr.priced THEN ${[...PRICED_LINE_KEYS]}::text[] ELSE '{}'::text[] END))
+                                      || (SELECT COALESCE(jsonb_object_agg(p.key, p.value), '{}'::jsonb)
+                                            FROM jsonb_each(e) AS p
+                                           WHERE p.key = ANY(${[...PRICE_KEYS]}::text[])
+                                              OR (pr.priced AND p.key = ANY(${[...PRICED_LINE_KEYS]}::text[])))
+                                 ELSE ${itemJson}::jsonb
+                            END
+                       ELSE e END
+                  ORDER BY el.ord
                 )
-                FROM jsonb_array_elements(value->'bidItems') AS e
+                FROM jsonb_array_elements(value->'bidItems') WITH ORDINALITY AS el(e, ord)
+                CROSS JOIN LATERAL (
+                  SELECT EXISTS (
+                    SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(e) = 'object' THEN e ELSE '{}'::jsonb END) AS x
+                     WHERE x.key = ANY(${[...PRICE_KEYS]}::text[])
+                       AND jsonb_typeof(x.value) IN ('number', 'string')
+                       AND COALESCE(substring(regexp_replace(x.value #>> '{}', ${PRICE_TEXT_JUNK}, '', 'g')
+                                              FROM ${PRICE_TEXT_FIGURE})::numeric, 0) <> 0
+                  ) AS priced
+                ) AS pr
               )
-              ELSE COALESCE(value->'bidItems', '[]'::jsonb) || ${itemJson}::jsonb
+              ELSE COALESCE(value->'bidItems', '[]'::jsonb) || ${addJson}::jsonb
             END
           ),
           updated_at = NOW()
@@ -184,7 +280,13 @@ module.exports = async (req, res) => {
         -- job before it was archived changed its bid unseen.
         AND jsonb_typeof(value) = 'object'
         AND value->'archived' IS DISTINCT FROM 'true'::jsonb
-      RETURNING 1 AS found, (SELECT line FROM was) AS line_before
+      RETURNING 1 AS found, (SELECT line FROM was) AS line_before,
+                (SELECT e.v FROM jsonb_array_elements(
+                                   CASE WHEN jsonb_typeof(value->'bidItems') = 'array' THEN value->'bidItems' ELSE '[]'::jsonb END)
+                                   WITH ORDINALITY AS e(v, ord)
+                  WHERE e.v->>'id' = ${id}
+                  ORDER BY e.ord DESC
+                  LIMIT 1) AS line_after
     `;
     if (!result.length) {
       const now = await sql`SELECT value FROM app_data WHERE key = ${scopedProjectKey}`;
@@ -232,6 +334,14 @@ module.exports = async (req, res) => {
     //    division column first (projects/bid_items have none, unlike
     //    daily_tracking) and syncForKey needs to route the other prefixes.
     const mirrorsToNormalized = projectKey.startsWith('fct_project_');
+    // Where the line was kept (step 1), the mirror takes it as stored: its
+    // price, read as a whole save's mirror reads one (syncForKey: unit_cost,
+    // else unitCost; blank is 0), and on a priced line its codes and unit.
+    const lineAfter = result[0] && result[0].line_after;
+    const keptAfter = keep && lineAfter && typeof lineAfter === 'object' && !Array.isArray(lineAfter);
+    const mirrored = !keep ? item
+      : Object.assign(keptAfter ? normalize(lineAfter) : Object.assign({}, item),
+        { unit_cost: keptAfter ? (safeFloat(lineAfter.unit_cost ?? lineAfter.unitCost) ?? 0) : 0 });
     if (mirrorsToNormalized) try {
       await sql`
         INSERT INTO bid_items (
@@ -239,11 +349,11 @@ module.exports = async (req, res) => {
           quantity, unit, unit_cost, status, start_date, target_date,
           is_complete, change_orders, updated_at
         ) VALUES (
-          ${item.id}, ${projectId}, ${companyCode},
-          ${item.cost_code}, ${item.sub_code}, ${item.description},
-          ${item.quantity}, ${item.unit}, ${item.unit_cost},
-          ${item.status}, ${item.start_date}, ${item.target_date},
-          ${item.is_complete}, ${JSON.stringify(item.change_orders)}::jsonb, NOW()
+          ${mirrored.id}, ${projectId}, ${companyCode},
+          ${mirrored.cost_code}, ${mirrored.sub_code}, ${mirrored.description},
+          ${mirrored.quantity}, ${mirrored.unit}, ${mirrored.unit_cost},
+          ${mirrored.status}, ${mirrored.start_date}, ${mirrored.target_date},
+          ${mirrored.is_complete}, ${JSON.stringify(mirrored.change_orders)}::jsonb, NOW()
         )
         ON CONFLICT (id) DO UPDATE SET
           cost_code     = EXCLUDED.cost_code,
@@ -394,6 +504,9 @@ module.exports = async (req, res) => {
       }
     }
 
+    // Where the price was kept, the price keys the line holds, as stored: the
+    // page takes them in place of its own.
+    if (keep) return res.json({ ok: true, pricesKept: true, prices: pricesOf(lineAfter) });
     return res.json({ ok: true });
   } catch (err) {
     console.error('[bid-items]', err.message);

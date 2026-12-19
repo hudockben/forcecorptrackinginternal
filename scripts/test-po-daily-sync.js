@@ -63,7 +63,8 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
     const orig = Module._load;
     Module._load = function (request) {
       if (request === '@neondatabase/serverless') return { neon: () => SQL };
-      if (request === './lib/auth') return { requireDivision: () => ({ payload: { companyCode: 'FCT' }, division: 'turf' }) };
+      // A caller who may set job money (level 3): the rows' money as sent.
+      if (request === './lib/auth') return { requireDivision: () => ({ payload: { companyCode: 'FCT' }, division: 'turf' }), mayPriceBid: () => true };
       if (request === './lib/po-sync') {
         return { syncRowsToOrders: async (sql, args) => { syncCalls.push(args); return syncImpl ? syncImpl(args) : { ok: true, orders: [] }; } };
       }
@@ -173,7 +174,7 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
     // The paperclip on each delivery (scripts/test-po-page.js runs it): one
     // copy of it, pasted into all three.
     ['openPODocs', 'openPOLineDocs', '_poSettleSaves', '_poDocsTip', '_poLineDocCount', '_poLineDocsTip',
-     '_poLineClipHTML', '_poDocClipsRepaint', '_poLineCountsRefresh'].forEach(fn => {
+     '_poLineClipHTML', '_poDocClipsRepaint', '_poLineCountsRefresh', '_poDocsFiled'].forEach(fn => {
       const srcs = PAGES.map(p => requireFn(read(p), fn, p));
       assert(`the delivery paperclip's ${fn} is the same in all three`, srcs.every(s => s === srcs[0]));
     });
@@ -242,7 +243,7 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
     const ctx = vm.createContext({
       console, Map, Set, Math, String, Number, Array, Boolean, JSON, Date, Promise, isNaN, Object,
       purchaseOrders: [], projectsList: [], truckingEntries: [], inventoryEntries: [],
-      perm: { canEdit: true }, _AUTO_REPORT: false, activeTab: 'po', _poLoadOk: true, _poBaseUpdatedAt: 'v0',
+      perm: { canEdit: true, canSeeJobCost: true }, _AUTO_REPORT: false, activeTab: 'po', _poLoadOk: true, _poBaseUpdatedAt: 'v0',
       fctUser: { name: 'Tester' }, _poExpanded: new Set(), poPage: 3, DIVISION: 'turf', API_BASE: '/api', fctToken: 't',
       document: { activeElement: null, getElementById: () => null },
       uid: () => 'u' + (++n), _localDateStr: () => '2026-11-10',
@@ -745,6 +746,14 @@ const block = (src, page) => sliceSource(src, BLOCK_FROM, BLOCK_TO,
       const html = ctx._poDailyOrphansHTML();
       assert('the notice offers to raise the missing one', /createPOFromDaily\('job1','PO-0099'\)/.test(html));
       assert('  but not one that exists on another job', !/createPOFromDaily\('job1','PO-0020'\)/.test(html) && /is on Oak Ave/.test(html));
+      // The material on those rows is a daily-entry cost: level 3 and admin
+      // see it beside the count, levels below see the count alone.
+      assert('  with the material on its rows at level 3 and admin', /2 job rows &middot; \$420\.00/.test(html), html);
+      ctx.perm.canSeeJobCost = false;
+      const plain = ctx._poDailyOrphansHTML();
+      assert('  and below level 3 the count of job rows without a dollar figure',
+        /2 job rows/.test(plain) && !/\$\s?\d/.test(plain) && /createPOFromDaily\('job1','PO-0099'\)/.test(plain), plain);
+      ctx.perm.canSeeJobCost = true;
 
       let posted = null;
       state.reply = (url, opts) => { posted = { url, body: JSON.parse(opts.body), method: opts.method };

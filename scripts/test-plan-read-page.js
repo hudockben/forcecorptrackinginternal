@@ -453,9 +453,9 @@ async function main(chromium) {
   // ── Off by default ──────────────────────────────────────────────────────
   await section('off by default: the switch, then the company\'s own row', async () => {
     let p = await open('l3');
-    ok('a set read from its text layer only: "PLANS · 5 sheets · text only"', (await text(p, row(A.id) + ' .lib-m')).startsWith('PLANS · 5 sheets · text only · '), await text(p, row(A.id) + ' .lib-m'));
+    ok('a set read from its text layer only: "Plan set · 5 sheets · text only"', (await text(p, row(A.id) + ' .lib-m')).startsWith('Plan set · 5 sheets · text only · '), await text(p, row(A.id) + ' .lib-m'));
     ok('the deployment\'s switch off: the muted line, and no "Read every sheet"', (await text(p, part(A.id, 'off'))) === READER_OFF
-      && !(await p.$(part(A.id, 'start'))) && await p.evaluate(s => getComputedStyle(document.querySelector(s)).color === 'rgb(99, 98, 122)', part(A.id, 'off')));
+      && !(await p.$(part(A.id, 'start'))) && await p.evaluate(s => getComputedStyle(document.querySelector(s)).color === 'rgb(91, 101, 114)', part(A.id, 'off')));
     await done(p);
     process.env.PLAN_READER_ENABLED = '1';
     await readerRow(false);
@@ -534,7 +534,7 @@ async function main(chromium) {
         bar: b.querySelector('.lib-bar span').style.width, said: window.__said.length };
     }, A.id);
     ok('  "Reading sheets: 2 of 5", "1 being read now · 2 waiting"', st.head === 'Reading sheets: 2 of 5' && st.now === '1 being read now · 2 waiting', JSON.stringify(st));
-    ok('  the row\'s line: "PLANS · 5 sheets · 2 read", and the pictures\' warning', st.meta.startsWith('PLANS · 5 sheets · 2 read · ') && st.ocr === 'Notes read from the sheets’ pictures — figures can be misread.', JSON.stringify(st));
+    ok('  the row\'s line: "Plan set · 5 sheets · 2 read", and the pictures\' warning', st.meta.startsWith('Plan set · 5 sheets · 2 read · ') && st.ocr === 'Notes read from the sheets’ pictures — figures can be misread.', JSON.stringify(st));
     ok('  the bar moved (40%)', st.bar === '40%', st.bar);
     ok('  the focus is still on the same Pause button (kept, not drawn anew)', await p.evaluate(el => document.activeElement === el, pauseEl));
     ok('  nothing said for a count that moved', st.said === 1, String(st.said));
@@ -776,7 +776,7 @@ async function main(chromium) {
     const Z = await p.evaluate(id => ({ sum: document.querySelector('#libList > li[data-key="d:' + id + '"] [data-rpart="sum"]').textContent,
       meta: document.querySelector('#libList > li[data-key="d:' + id + '"] .lib-m').textContent, said: window.__said.slice(), focus: document.activeElement.dataset.rpart,
       btns: document.querySelectorAll('#libList > li[data-key="d:' + id + '"] > .lib-read button').length }), A.id);
-    ok('  "All 5 sheets read from their pictures."; the row "PLANS · 5 sheets · all read"; no buttons', Z.sum === 'All 5 sheets read from their pictures.' && Z.meta.startsWith('PLANS · 5 sheets · all read · ') && Z.btns === 0, JSON.stringify(Z));
+    ok('  "All 5 sheets read from their pictures."; the row "Plan set · 5 sheets · all read"; no buttons', Z.sum === 'All 5 sheets read from their pictures.' && Z.meta.startsWith('Plan set · 5 sheets · all read · ') && Z.btns === 0, JSON.stringify(Z));
     ok('  said once: "Reading “Sample Ballfield Plans” is done. All 5 sheets read from their pictures."', Z.said.length === said0 + 1
       && Z.said[Z.said.length - 1] === 'Reading “Sample Ballfield Plans” is done. All 5 sheets read from their pictures.', JSON.stringify(Z.said.slice(said0)));
     ok('  the focus (on Pause, now gone) on the summary', Z.focus === 'sum', Z.focus);
@@ -842,7 +842,7 @@ async function main(chromium) {
       head === '5 sheets. 4 read from their pictures; 1 from their text layer only, so notes drawn as lines on it haven’t been read yet.', head);
     ok('  sheet 5 "text only" in grey beside "read" in green', await p.evaluate(r => {
       const t = s => document.querySelector(r + ' .lib-sheets li[data-seq="' + s + '"] .lib-tag');
-      return t(5).textContent === 'text only' && getComputedStyle(t(5)).color === 'rgb(75, 74, 98)' && t(4).textContent === 'read' && getComputedStyle(t(4)).color === 'rgb(22, 101, 52)';
+      return t(5).textContent === 'text only' && getComputedStyle(t(5)).color === 'rgb(68, 77, 90)' && t(4).textContent === 'read' && getComputedStyle(t(4)).color === 'rgb(22, 101, 52)';
     }, row(A.id)));
     ok('  the progress poll runs for them too', await poll(p, E.id));
     await noMoney(p, 'level 1');
@@ -879,7 +879,7 @@ async function main(chromium) {
     ok('a private set\'s owner with no level 3 anywhere: "Reading the drawn notes needs a level 3."', (await text(p, part(D.id, 'need'))) === 'Reading the drawn notes needs a level 3.' && !(await p.$(part(D.id, 'start'))));
     await done(p);
     p = await open('sales');
-    ok('sales: no plan set in the drawer at all', await p.evaluate(() => !document.querySelector('#libList .lib-read') && !/PLANS ·/.test(document.getElementById('libList').textContent)));
+    ok('sales: no plan set in the drawer at all', await p.evaluate(() => !document.querySelector('#libList .lib-read') && !/Plan set ·/.test(document.getElementById('libList').textContent)));
     await done(p);
   });
 
@@ -963,6 +963,7 @@ async function main(chromium) {
   await section('a tab left open on the step-1 page (0dc3c19, widget m8) against this server', async () => {
     if (!gitShow('0dc3c19:mathis.html')) { ok('(0dc3c19 is not in this clone: skipped)', true); return; }
     const p = await open('l3', { old: true });
+    // That page's own words (it predates the widget's): "PLANS".
     ok('its rows still draw: "PLANS · 5 sheets"', (await text(p, row(A.id) + ' .lib-m') || '').startsWith('PLANS · 5 sheets'), await text(p, row(A.id) + ' .lib-m'));
     await p.click(row(A.id) + ' [data-part="sheets"]');
     await p.waitForFunction(r => document.querySelectorAll(r + ' .lib-sheets li').length === 5, row(A.id));

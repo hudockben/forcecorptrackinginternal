@@ -677,8 +677,27 @@
   <script src="auto-report.js"></script>
   <script src="report-branding.js" defer></script>
   <script src="report-email.js" defer></script>
+  <script>
+    // The company's hours a work day changed from a Mathis card, in this tab
+    // or another of this browser: mathis.js posts { kind: 'equipment-hours',
+    // division: 'company' } on the 'fct-records' channel. The equipment
+    // figures read so far are dropped, and the cost recovery panel reads them
+    // again when it is showing, else when it is next opened, never under the
+    // user's hand (equipment-cost.js invalidate). A panel on this page is
+    // offered that change because this listener is here.
+    window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['equipment-hours']);
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        new BroadcastChannel('fct-records').addEventListener('message', ev => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object' || d.kind !== 'equipment-hours' || d.division !== 'company') return;
+          if (window.EquipCost && typeof window.EquipCost.invalidate === 'function') window.EquipCost.invalidate();
+        });
+      }
+    } catch (_) { /* no channel in this browser: the panel's ↻ reads it again */ }
+  </script>
   <script src="mathis.js" defer></script>
-  <script src="equipment-cost.js" defer></script>
+  <script src="equipment-cost.js?v=2" defer></script>
   <script src="labor-analytics.js" defer></script>
 </head>
 <body>

@@ -662,6 +662,9 @@ async function call({ method = 'GET', query = {}, body, token } = {}) {
     FAKE.docs.push({ id: 90, owner_id: 102, company_code: CO, status: 'uploading', created_at: new Date() });
     const tooMany = await refusal(lib.startUpload(fakeSql, L.OWNER, { filename: 'a.txt', sizeBytes: 1, sha256: '0'.repeat(64), visibility: 'private' }));
     assert(`an owner with ${lib.MAX_OPEN_UPLOADS} unfinished uploads is told to let them finish (429)`, tooMany && tooMany.status === 429, st(tooMany));
+    assert('…with code open_uploads beside the same sentence, word for word (the folder upload waits on it)',
+      tooMany && tooMany.code === 'open_uploads'
+        && tooMany.message === `You have ${lib.MAX_OPEN_UPLOADS} uploads still unfinished. Let them finish (or wait a day for them to clear) and try again.`, st(tooMany));
     const other = await lib.startUpload(fakeSql, L.TURF_L1, { filename: 'a.txt', sizeBytes: 1, sha256: '0'.repeat(64), visibility: 'private' }).catch(e => e);
     assert('…which counts their own, not a colleague\'s', other && other.id, st(other));
 
@@ -1010,6 +1013,8 @@ async function call({ method = 'GET', query = {}, body, token } = {}) {
     r = await call({ token: T });
     assert('GET lists documents, filing targets and limits', r.statusCode === 200 && Array.isArray(r.body.documents) && r.body.targets.some(t => t.division === 'paving' && t.maxLevel === 'full')
       && r.body.limits.maxBytes === 20 * 1024 * 1024 && r.body.limits.partBytes === PB && r.body.limits.types.some(t => t.ext === 'docx') && /\.pptx/.test(r.body.limits.accept), JSON.stringify(r.body).slice(0, 200));
+    assert('…and the limits say this server has the folder upload\'s half: have: { maxHashes: 200 }, byFolder: true',
+      r.body.limits.have && r.body.limits.have.maxHashes === 200 && lib.HAVE_MAX === 200 && r.body.limits.byFolder === true, JSON.stringify(r.body.limits).slice(0, 300));
     // REGRESSION (lane L, L-3). The widget asks before it offers its
     // paperclip: GET ?probe=1 says a login has a library, with the limits,
     // and reads no document; a login with none gets the same 403 as above.
@@ -1018,6 +1023,8 @@ async function call({ method = 'GET', query = {}, body, token } = {}) {
     assert('GET ?probe=1 says this login has a library, with the limits, and reads no document',
       r.statusCode === 200 && r.body.library === true && r.body.limits.maxBytes === lib.MAX_BYTES && !('documents' in r.body)
         && libStatements().length === libBefore, `${r.statusCode} ${JSON.stringify(r.body).slice(0, 120)} ${libStatements().length - libBefore} statements`);
+    assert('…the probe\'s limits say so too (have.maxHashes 200, byFolder true)',
+      r.body.limits && r.body.limits.have && r.body.limits.have.maxHashes === 200 && r.body.limits.byFolder === true, JSON.stringify(r.body.limits || {}).slice(0, 300));
     r = await call({ token: tokenFor(L.FIELD), query: { probe: '1' } });
     assert('  and a login with no library gets its 403', r.statusCode === 403 && r.body.error === lib.NO_LIBRARY && !('library' in r.body));
     r = await call({ token: T, query: { id: '999' } });
@@ -1152,13 +1159,19 @@ async function dbSection() {
         .split(';').map(s => s.trim()).filter(Boolean);
       const all = [...statementsIn('auth-schema.sql'), ...statementsIn('neon-schema.sql')];
       const mine = all.filter(s => /mathis_library_|mathis_plan_/.test(s));
-      // 7 for the documents, 8 for plan sets (four tables, four indexes:
-      // scripts/test-mathis-plans-sql.js), 5 for the plan reader (two ALTER
-      // TABLE … ADD COLUMN IF NOT EXISTS, three tables: also there), then 4
-      // for folders (the folders table, its index, the documents' folder_id,
-      // its index): scripts/test-mathis-library-folders.js.
-      assert('the library section: 24 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
-        mine.length === 24 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 25
+      // 7 for the documents, then 4 for the folder upload (error_code,
+      // upload_ref and its unique index, the fingerprint index:
+      // scripts/test-mathis-library-have-sql.js), 8 for plan sets (four
+      // tables, four indexes: scripts/test-mathis-plans-sql.js), 5 for the
+      // plan reader (two ALTER TABLE … ADD COLUMN IF NOT EXISTS, three
+      // tables: also there), then 4 for folders (the folders table, its
+      // index, the documents' folder_id, its index):
+      // scripts/test-mathis-library-folders.js, then 2 for the folder
+      // upload's create_ref and its unique index (the have-sql suite). PR 1F
+      // adds the documents' made_from_tier (ADD COLUMN IF NOT EXISTS) before
+      // the folders.
+      assert('the library section: 31 statements, all IF NOT EXISTS, after everything else in neon-schema.sql',
+        mine.length === 31 && mine.every(s => /IF NOT EXISTS/.test(s)) && all.indexOf(mine[0]) > all.length - 32
           && all.slice(all.indexOf(mine[0])).every(s => mine.includes(s)), mine.map(s => s.slice(0, 45)).join(' | '));
       assert('…and it survives the semicolon splitter: no DO block, no $$, no comment inside a statement, no DROP',
         mine.every(s => !/\$\$/.test(s) && !/--/.test(s) && !/^\s*DO\b/i.test(s) && !/\bDROP\b/i.test(s)));
@@ -1296,6 +1309,12 @@ async function dbSection() {
     const back = Buffer.concat(parts);
     assert('downloaded in parts and put back together, the file is byte-for-byte what was sent (every byte value included)', back.equals(file), `${back.length} vs ${file.length}`);
     assert('…each part strict base64 (no newlines from encode()), each answer under 4.5 MB', clean);
+    r = await call({ method: 'GET', token: U.turfL1.token, query: { id: String(id), head: '1' } });
+    assert('the first lines (?head=1, PR 1F): its stored text, at most 300 characters, and nothing else', r.statusCode === 200
+      && r.body.id === Number(id) && /^Manual for the Cat 315 excavator/.test(r.body.text) && r.body.text.length <= 300
+      && Object.keys(r.body).sort().join() === 'id,text', JSON.stringify(r.body).slice(0, 300));
+    r = await call({ method: 'GET', token: U.other.token, query: { id: String(id), head: '1' } });
+    assert('…another company\'s admin: 404, as for the document', r.statusCode === 404 && !/Cat 315/.test(JSON.stringify(r.body)));
     r = await call({ method: 'GET', token: U.other.token, query: { id: String(id) } });
     assert('another company\'s admin: 404 for the document', r.statusCode === 404);
     r = await call({ method: 'GET', token: U.other.token, query: { id: String(id), part: '0' } });
@@ -1523,6 +1542,9 @@ async function dbSection() {
       d = await finishFile(csv, 'quantities.csv');
       const rdCsv = await lib.readDocument(as(a), a, d.id);
       assert('real reader: a CSV with a byte-order mark is ready, the mark gone from its text', d.status === 'ready' && rdCsv.text.startsWith('Item') && !rdCsv.text.includes('\ufeff'), rdCsv && JSON.stringify(rdCsv.text.slice(0, 40)));
+      const hdCsv = await lib.headText(as(a), a, d.id);
+      assert('?head=1 keeps a CSV\'s line breaks, one a row (the preview under an answer draws its first rows as a table)',
+        hdCsv && hdCsv.text === 'Item,Qty,Unit\nHMA surface,1200,TON\nTack,300,GAL', hdCsv && JSON.stringify(hdCsv.text));
       d = await finishFile(makeDocx(['Change order 7: add 40 LF of 18 inch RCP.', 'Approved by the engineer.']), 'co-7.docx');
       res = await lib.searchLibrary(as(a), a, 'change order RCP');
       assert('real reader: a .docx is ready and searchable', d.status === 'ready' && res.results.some(x => x.documentId === d.id), JSON.stringify({ s: d.status, e: d.error }));

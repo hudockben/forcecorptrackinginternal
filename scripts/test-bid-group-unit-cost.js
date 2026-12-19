@@ -94,6 +94,10 @@ function load(src) {
     ${extractFunction(src, '_bidGroupMeasureOpen')}
     ${extractFunction(src, '_bidGroupMeasureBlur')}
     ${extractFunction(src, '_bidGroupMeasureEdit')}
+    // Level 3: the remove is the one these checks are about. Below it the
+    // page keeps a priced cost code (removeBidGroup, _bidLinePriced).
+    var perm = { canEdit: true, canSeeJobCost: true };
+    ${src.includes('function _bidLinePriced(') ? extractFunction(src, '_bidLinePriced') : ''}
     ${extractFunction(src, 'removeBidGroup')}
     ${extractFunction(src, 'updateBidGroupCode')}
     window.__t = { setProj, counts, BID_GROUP_UNIT_DEFAULT, _bidGroupMeasure, _bidGroupUnitCostText,
@@ -286,7 +290,14 @@ for (const page of PAGES) {
   console.log('  — wiring');
   const render = extractFunction(src, 'renderBidTable');
   assert('both the read-only and editable headers carry the chip, after the folder',
-    (render.match(/\$\{gPctHTML\}\$\{gDaysHTML\}\$\{gDocsHTML\}<span class="bid-grp-uc-slot"><\/span>/g) || []).length === 2);
+    (render.match(/\$\{gPctHTML\}\$\{gDaysHTML\}\$\{gDocsHTML\}(<span class="bid-grp-uc-slot"><\/span>|\$\{costFree \? '' : '<span class="bid-grp-uc-slot"><\/span>'\})/g) || []).length === 2);
+  // Turf's level 2 view (costFree) has no unit-cost chip: its data-uc-*
+  // attributes and its text carry dollars.
+  if (render.includes('const costFree')) {
+    assert('the cost-free header has no slot, and nothing fills one',
+      /\$\{costFree \? '' : '<span class="bid-grp-uc-slot"><\/span>'\}/.test(render)
+        && /const ucSlot = costFree \? null :/.test(render));
+  }
   const fill = render.indexOf('_bidGroupUnitCostHTML(projId, costCode,');
   assert('it divides the same totals the section\'s Total row prints',
     /_bidGroupUnitCostHTML\(projId, costCode,\s*\{ actual: gActual, bid: gBidTotal, proj: gProj, allDone: !!\(gPct && gPct\.allDone\) \}, readonly\)/.test(render));

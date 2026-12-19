@@ -144,6 +144,10 @@ function sseSink(res) {
     text:    chunk  => send('text', { text: chunk }),
     figures: digest => send('figures', digest),
     lookup:  digest => send('lookup', digest),
+    // A change card (api/lib/mathis-actions): built and filtered on the
+    // server, drawn by a widget that claimed 'action'. Never sent to one that
+    // did not: such a widget is never offered the tools that make one.
+    proposal: card  => send('proposal', card),
     error:   msg    => { send('error', { error: msg }); open = false; try { res.end(); } catch {} },
     done:    payload => { send('done', payload); open = false; try { res.end(); } catch {} },
   };
@@ -151,7 +155,7 @@ function sseSink(res) {
 
 /** The same pipeline, buffered into one JSON body. */
 function jsonSink(res) {
-  const steps = [], digests = [], lookups = [];
+  const steps = [], digests = [], lookups = [], proposals = [];
   let text = '';
   return {
     sse: false,
@@ -159,6 +163,7 @@ function jsonSink(res) {
     text:    chunk  => { text += chunk; },
     figures: digest => { digests.push(digest); },
     lookup:  digest => { lookups.push(digest); },
+    proposal: card  => { proposals.push(card); },
     error:   (msg, status) => res.status(status || 502).json({ error: msg }),
     done:    payload => res.status(200).json({
       ok: true,
@@ -171,6 +176,9 @@ function jsonSink(res) {
       // Reads made only to find something: not drawn by any widget that
       // knows the difference, and invisible to one that does not.
       lookups,
+      // Change cards made this turn (the SSE path's `proposal` events), for
+      // the widget's JSON retry. Empty on every turn that made none.
+      proposals,
       ...payload,
     }),
   };

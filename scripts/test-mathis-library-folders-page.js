@@ -1335,7 +1335,9 @@ async function main(chromium) {
     ok('every file in one list, no folder rows', r.length === 5 && r.every(x => !x.folder), JSON.stringify(r.map(x => x.name)));
     ok('  no breadcrumb, no "New folder", no "Move…"', (await crumbs(p)) === null && await p.isHidden('#libNewFolder')
       && !r.some(x => x.acts.includes('Move…')));
-    ok('  the actions as they were', JSON.stringify((r.find(x => x.key === 'd:201') || {}).acts) === JSON.stringify(['Download', 'Attach to next question', 'Re-file', 'Delete']),
+    // m16 adds Preview ahead of Download (the reader reads the same parts
+    // Download does, so an older server serves it as it is).
+    ok('  the actions as they were, with Preview first (m16)', JSON.stringify((r.find(x => x.key === 'd:201') || {}).acts) === JSON.stringify(['Preview', 'Download', 'Attach to next question', 'Re-file', 'Delete']),
       JSON.stringify((r.find(x => x.key === 'd:201') || {}).acts));
     ok('  who can read as each file is filed', /Everyone in the company — everyone there, sales included$/.test((r.find(x => x.key === 'd:203') || {}).meta));
     const n = S.starts.length;

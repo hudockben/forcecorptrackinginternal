@@ -14,9 +14,34 @@
  *                            has a library at all (403 when it has none),
  *                            reading no document: the widget asks before it
  *                            offers its paperclip
+ *   GET    ?q=<text>         search everything this login may read, in every
+ *                            folder (not only the newest 1,000 listed) →
+ *                            { query, folders, documents, inside, truncated:
+ *                            { folders, documents, inside } }: folders whose
+ *                            name holds every word of the query (any case),
+ *                            documents whose title or file name does, and
+ *                            documents whose text matches (Mathis's own
+ *                            search rules, one hit each, with match:
+ *                            { snippet (plain text), page, pageLabel }).
+ *                            Each is as the listing gives it, with path: the
+ *                            names of the folders it sits in, from the top
+ *                            ([] at the top). At most 50, 50 and 30; truncated
+ *                            says which left more out. The read rule is the
+ *                            listing's. Under 2 characters: all empty, and
+ *                            nothing is read.
  *   GET    ?id=N             one document's details
  *   GET    ?id=N&part=K      part K of a finished document's original, as
  *                            { part, partCount, data: base64 }
+ *   GET    ?id=N&text=1[&from=K]
+ *                            its stored text (what Mathis reads), a page at
+ *                            a time from chunk K (default 0), for the
+ *                            widget's Text view → { id, status, label:
+ *                            'page'|'slide'|'sheet', ocr, from, next, chunks:
+ *                            [{ no, page, text }] }; next: the chunk to ask
+ *                            for after, null at the end. Answered exactly
+ *                            where part 0 would be, with ?part's codes and
+ *                            sentences; no chunks for a document that did
+ *                            not read
  *   POST   { action: 'start', title, filename, contentType, sizeBytes,
  *            sha256, visibility, division, minLevel, note, folderId }
  *                            → { id, partBytes, partCount }. folderId: the
@@ -31,8 +56,41 @@
  *                            could not get to, say) → { document }. For a
  *                            no_text or failed document, by whoever may manage it.
  *   PATCH  ?id=N  { title?, visibility?, division?, minLevel?, folderId? }
- *                            folderId present is a move (null: to the top)
+ *                            folderId present is a move (null: to the top);
+ *                            { title } alone is a rename (the drawer's Rename,
+ *                            plan sets too), for whoever may manage it
  *   DELETE ?id=N             a plan set goes with every sheet under it
+ *
+ *   The folder upload (folder-upload.js on the page; limits carry have:
+ *   { maxHashes } and byFolder: true where this server has these):
+ *   POST   { action: 'start', …, uploadRef }
+ *                            uploadRef (32 lowercase hex, optional) makes a
+ *                            start safe to send again: the same login's
+ *                            start with that ref answers with the upload it
+ *                            made (same file, size, SHA-256, folder, filing),
+ *                            even past the 8-unfinished limit; on anything
+ *                            else 409 code 'ref_conflict'
+ *   POST   { action: 'have', filing: { visibility, division, minLevel },
+ *            items: [{ sha256, name, folderId, fresh? }] }   (1 to 200)
+ *                            → { have: [{ sha256, name, folderId, fresh,
+ *                            verdict: 'present'|'present_unread'|'stuck_mine'|
+ *                            'refused_before'|'none', copy: Document|null,
+ *                            elsewhere: { id, title, folderId, status }|null }] }.
+ *                            Read-only: which files are already in the
+ *                            library, among the copies this login may read
+ *   GET    ?folder=N | ?folder=top
+ *                            → { folder: N|null, documents, truncated? }: one
+ *                            folder's documents (newest 1,000), 404 code
+ *                            'no_folder' for a folder this login may not read
+ *   GET    ?unfinished=1     → { unfinished: [{ id, title, filename, plan,
+ *                            folderId, createdAt, minutes }] }: this login's
+ *                            own unfinished uploads, oldest first
+ *   DELETE ?id=N&ifUploading=1
+ *                            only while it is still unfinished; else 409 code
+ *                            'not_uploading' and nothing is deleted
+ *   Refusals a page acts on carry a code beside the sentence: 429
+ *   'open_uploads', 400 'not_within', 400 'too_deep', 403 'filing', 404
+ *   'no_folder', 409 'changed', 409 'too_many_folders'.
  *
  *   Plan sets (api/lib/mathis-plans.js): drawing sheets uploaded together as
  *   one document of kind 'plans', kept a sheet at a time. Never for sales
@@ -112,8 +170,10 @@
  *   'paused'|'done', read, failed, queued, reading, zoom, toRead, minutes,
  *   pausedReason, readerOn, canStart, canManageReading } and textOnly.
  *
- *   POST   { action: 'folder_create', name, parentId, visibility, division, minLevel }
- *                            → 201 { folder }
+ *   POST   { action: 'folder_create', name, parentId, visibility, division, minLevel, createRef? }
+ *                            → 201 { folder }. createRef (32 lowercase hex,
+ *                            the folder upload's): sent again, the folder
+ *                            it made; on anything else 409 ref_conflict.
  *   POST   { action: 'folder_update', id, name?, visibility?, division?, minLevel?, parentId? }
  *                            → { folder }; parentId present is a move (null: to the top)
  *   POST   { action: 'folder_delete', id }
@@ -221,11 +281,30 @@ module.exports = async (req, res) => {
       if (has(q, 'id') && has(q, 'part')) {
         return res.status(200).json(await lib.readPart(sql, authz, q.id, q.part));
       }
+      if (has(q, 'id') && has(q, 'text')) {
+        // The stored text, a page of chunks at a time, for the widget's Text
+        // view: under ?part's rule, so no more than Download reaches.
+        return res.status(200).json(await lib.textPages(sql, authz, q.id, q.from));
+      }
+      if (has(q, 'id') && has(q, 'head')) {
+        // The first lines of the stored text (at most lib.HEAD_CHARS), for a
+        // filing card's live preview. The same read rule as ?id: a document
+        // this login may not read is a 404 like one that does not exist.
+        const head = await lib.headText(sql, authz, q.id);
+        if (!head) return res.status(404).json({ error: 'No such document.' });
+        return res.status(200).json(head);
+      }
       if (has(q, 'id')) {
         const document = await lib.getDocument(sql, authz, q.id);
         if (!document) return res.status(404).json({ error: 'No such document.' });
         return res.status(200).json({ document });
       }
+      // ?q= is a search even when empty (it then answers nothing), never the listing.
+      if (Object.prototype.hasOwnProperty.call(q, 'q')) {
+        return res.status(200).json(await lib.findInLibrary(sql, authz, Array.isArray(q.q) ? q.q[0] : q.q));
+      }
+      if (has(q, 'folder')) return res.status(200).json(await lib.folderListing(sql, authz, q.folder));
+      if (has(q, 'unfinished')) return res.status(200).json(await lib.unfinishedUploads(sql, authz));
       return res.status(200).json(await lib.listing(sql, authz));
     }
 
@@ -245,6 +324,9 @@ module.exports = async (req, res) => {
         const document = await lib.rereadDocument(sql, authz, body.id);
         if (!document) return res.status(404).json({ error: 'No such document.' });
         return res.status(200).json({ document });
+      }
+      if (body.action === 'have') {
+        return res.status(200).json(await lib.haveFiles(sql, authz, body));
       }
       if (body.action === 'plan_start') {
         return res.status(200).json(await plans.planStart(sql, authz, body));
@@ -285,7 +367,7 @@ module.exports = async (req, res) => {
       if (body.action === 'folder_clear') {
         return res.status(200).json(await lib.clearFolder(sql, authz, body));
       }
-      return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'plan_start', 'plan_finish', 'plan_merge', "
+      return res.status(400).json({ error: "action must be 'start', 'finish', 'reread', 'have', 'plan_start', 'plan_finish', 'plan_merge', "
         + "'plan_read', 'plan_pause', 'plan_continue', 'plan_reread_sheet', 'plan_reader_set', "
         + "'folder_create', 'folder_update', 'folder_delete', 'folder_clear_check' or 'folder_clear'." });
     }
@@ -299,8 +381,12 @@ module.exports = async (req, res) => {
       return res.status(200).json({ document: await lib.updateDoc(sql, authz, q.id, body) });
     }
 
-    // DELETE
-    return res.status(200).json(await lib.deleteDoc(sql, authz, q.id));
+    // DELETE (ifUploading: only an upload still unfinished). Set whenever the
+    // name is there, in any letter case and even empty; only 0 or false turn
+    // it off — the flag that keeps finished documents safe fails safe.
+    const flagKey = Object.keys(q || {}).find(k => k.toLowerCase() === 'ifuploading');
+    const ifUploading = flagKey !== undefined && !['0', 'false'].includes(String(q[flagKey]).trim().toLowerCase());
+    return res.status(200).json(await lib.deleteDoc(sql, authz, q.id, { ifUploading }));
   } catch (err) {
     if (err instanceof lib.LibraryError) return res.status(err.status).json(err.code ? { error: err.message, code: err.code } : { error: err.message });
     console.error(`[mathis-library] ${req.method} failed:`, err && err.message);

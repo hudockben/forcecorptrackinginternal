@@ -34,7 +34,9 @@
 //
 // Same people as Procurement itself: every non-sales user in the division
 // reads, admin/level3/level2 write, level1 gets 403 read_only, sales is
-// refused.
+// refused. Outside Turf no page writes a contact at all (procurement.js,
+// whose Procurement tab and Suppliers tab are the only writers, is Turf's
+// alone), so there a level2 is read_only too and only admin/level3 write.
 //
 // email is kept as typed and never checked for shape — the buy-out sheets
 // this replaces have phone numbers in that column, and refusing them would
@@ -48,6 +50,8 @@ const poSync = require('./lib/po-sync');
 
 const DIVISIONS    = ['turf', 'paving', 'kiewit', 'mansio'];
 const EDIT_LEVELS  = ['admin', 'level3', 'level2'];
+// Outside Turf (see above): no page offers level2 a write.
+const EDIT_LEVELS_OFF_TURF = ['admin', 'level3'];
 const MAX_SUPPLIER = 120;
 const MAX_NAME     = 120;
 const MAX_EMAIL    = 200;
@@ -341,7 +345,7 @@ module.exports = async (req, res) => {
   }
 
   const company = payload.companyCode;
-  const canEdit = EDIT_LEVELS.includes(levelFor(payload, division));
+  const canEdit = (division === 'turf' ? EDIT_LEVELS : EDIT_LEVELS_OFF_TURF).includes(levelFor(payload, division));
   const who     = String(payload.name || payload.username || '').slice(0, 120) || null;
   const scope   = { company, division, who };
   const q       = req.query || {};
@@ -362,7 +366,9 @@ module.exports = async (req, res) => {
       return fail(res, 405, 'method_not_allowed', 'Method not allowed');
     }
     if (!canEdit) {
-      return fail(res, 403, 'read_only', 'Only admin, level 3 and level 2 users can change supplier contacts.');
+      return fail(res, 403, 'read_only', division === 'turf'
+        ? 'Only admin, level 3 and level 2 users can change supplier contacts.'
+        : 'Only admin and level 3 users can change this division\'s supplier contacts.');
     }
     let b = req.body === undefined || req.body === null ? {} : req.body;
     if (typeof b === 'string') { try { b = JSON.parse(b); } catch { b = null; } }

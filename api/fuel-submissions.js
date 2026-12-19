@@ -1104,6 +1104,21 @@ module.exports = async (req, res) => {
       const id = safeInt(q.id);
       if (!id) return res.status(400).json({ error: 'id is required' });
 
+      // An optional compare-and-set: the entry's updated_at as the caller read
+      // it. Mathis's change cards send it (the card was built on that copy of
+      // the entry), and so do fuel.html's form and Fuel Admin's Edit, so a
+      // copy opened before a change elsewhere never saves over it. Without it
+      // (an older open copy of a page) this PUT writes exactly as it always
+      // has. Compared to the millisecond, because a timestamp read into JS
+      // keeps no microseconds.
+      const rawExpect = req.body && req.body.expectUpdatedAt;
+      let expectAt = null;
+      if (rawExpect != null && rawExpect !== '') {
+        const t = Date.parse(String(rawExpect));
+        if (!Number.isFinite(t)) return res.status(400).json({ error: 'expectUpdatedAt must be a timestamp' });
+        expectAt = new Date(t).toISOString();
+      }
+
       const [existing] = await sql`
         SELECT * FROM fuel_submissions WHERE id = ${id} AND company_code = ${companyCode}
       `;
@@ -1116,6 +1131,15 @@ module.exports = async (req, res) => {
       if (!isOwnDraft && !isAdminEdit) {
         return res.status(403).json({ error: 'This entry cannot be edited from your account' });
       }
+
+      // Changed since the caller read it: nothing is written, and the entry as
+      // it stands now comes back so the caller can show it.
+      const changedSince = row => res.status(409).json({
+        error: 'changed',
+        message: 'This fuel entry changed since it was read. Nothing was saved.',
+        entry: dbToEntry(row),
+      });
+      if (expectAt && new Date(existing.updated_at).getTime() !== Date.parse(expectAt)) return changedSince(existing);
 
       const { data, error } = normalizeBody(req.body || {});
       if (error) return res.status(400).json({ error });
@@ -1184,8 +1208,20 @@ module.exports = async (req, res) => {
           balanced_by_name    = CASE WHEN ${resetBalance}::boolean THEN NULL ELSE balanced_by_name END,
           updated_at        = NOW()
         WHERE id = ${id} AND company_code = ${companyCode}
+          AND (${expectAt}::timestamptz IS NULL
+               OR date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', ${expectAt}::timestamptz))
         RETURNING *
       `;
+      // The compare-and-set in the WHERE (when the caller sent expectAt): a
+      // write landing between the read above and the UPDATE is not
+      // overwritten, and no row comes back.
+      if (!updated) {
+        const [now] = await sql`
+          SELECT * FROM fuel_submissions WHERE id = ${id} AND company_code = ${companyCode}
+        `;
+        if (!now) return res.status(404).json({ error: 'Submission not found' });
+        return changedSince(now);
+      }
       const entry = dbToEntry(updated);
       await writeAudit(sql, companyCode, payload, id, isOwnDraft ? 'UPDATE' : 'ADMIN_EDIT', null, entry);
       return res.json({ ok: true, entry });

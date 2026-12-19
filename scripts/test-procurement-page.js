@@ -41,8 +41,12 @@ function assert(label, cond, detail) {
 console.log('\n[tracker.html — wiring]');
 {
   const scripts = [...SRC.matchAll(/<script src="([^"]+)"([^>]*)><\/script>/g)].map(m => ({ src: m[1], attrs: m[2] }));
-  const at = scripts.findIndex(s => s.src === 'procurement.js');
+  const at = scripts.findIndex(s => s.src.split('?')[0] === 'procurement.js');
   assert('procurement.js is loaded, deferred', at >= 0 && /\bdefer\b/.test(scripts[at].attrs));
+  // Pinned past the copy before contactsChanged (PR 3, G1): a browser still
+  // holding that copy fetches this one, so 'supplier-contact' in
+  // FCT_RECORDS_LISTENS always has its hook.
+  assert('  pinned at procurement.js?v=2', at >= 0 && scripts[at].src === 'procurement.js?v=2', at >= 0 && scripts[at].src);
   assert('  next to documents.js, the module it is modelled on',
     at > 0 && scripts[at - 1].src === 'documents.js', scripts.map(s => s.src).join(', '));
 
@@ -184,7 +188,7 @@ console.log('\n[tracker.html — wiring]');
     // whole-job save does neither. After it, not beside it: a page closed at
     // once must not spend the browser's keepalive allowance on the lines
     // ahead of the whole-job save.
-    const fns = ['updateBidGroupCode', 'saveProject', '_putProjectThenRenamedLines', '_bidSaveOut'].map(n => requireFn(SRC, n)).join('\n');
+    const fns = ['updateBidGroupCode', '_bidLinePriced', 'saveProject', '_putProjectThenRenamedLines', '_bidSaveOut'].map(n => requireFn(SRC, n)).join('\n');
     assert('the lines waiting for it are kept per job (_bidRenamedLines)', /const _bidRenamedLines = \{\};/.test(SRC));
     const proj = { id: 'j1', bidItems: [{ id: 'a', cost_code: 'Stormwater' }, { id: 'b', cost_code: 'Stormwater' }, { id: 'c', cost_code: 'Base' }] };
     const did = [];
@@ -192,7 +196,7 @@ console.log('\n[tracker.html — wiring]');
     const timers = [];
     const mk = new Function('getProj', 'apiPut', 'patchBidItem', 'renderBidTable', 'saveProjectIndex', '_projBlob', 'localStorage',
       'projectsList', 'PROJECTS_KEY', '_saveProjTimers', 'setTimeout', 'clearTimeout', '_bidRenamedLines', '_projectsLoaded', '_unloadedSaveRefused', '_bidSavesOut',
-      `let _projSaveSeq = 0; ${fns}; return { updateBidGroupCode, saveProject, _putProjectThenRenamedLines };`);
+      `const perm = { canSeeJobCost: true }; let _projSaveSeq = 0; ${fns}; return { updateBidGroupCode, saveProject, _putProjectThenRenamedLines };`);
     const page = mk(() => proj, (key, v, opts) => { did.push(['put', key, !!(opts && opts.keepalive)]); return { then: f => f(landed) }; },
       (pid, id) => did.push(['line', pid, id]), () => {}, () => {}, x => x, { setItem() {} }, [proj], 'k', {},
       fn => { timers.push(fn); return timers.length; }, () => {}, {}, true, () => did.push(['refused']), {});
@@ -586,7 +590,7 @@ async function runApiPutChecks() {
  */
 async function runRenameFlushChecks() {
   console.log('\n[a section renamed, then Send to Procurement]');
-  const fns = ['updateBidGroupCode', 'saveProject', '_putProjectThenRenamedLines', 'patchBidItem', '_bidSaveOut'].map(n => requireFn(SRC, n)).join('\n')
+  const fns = ['updateBidGroupCode', '_bidLinePriced', 'saveProject', '_putProjectThenRenamedLines', 'patchBidItem', '_bidSaveOut'].map(n => requireFn(SRC, n)).join('\n')
     + '\nasync ' + requireFn(SRC, '_procFlushProjectSaves').replace(/^async /, '');
   const proj = { id: 'j1', bidItems: [{ id: 'a', cost_code: 'Stormwater' }, { id: 'b', cost_code: 'Stormwater' }, { id: 'c', cost_code: 'Base' }] };
   const did = [];
@@ -596,7 +600,7 @@ async function runRenameFlushChecks() {
   const mk = new Function('getProj', 'apiPut', '_doBidItemPut', 'renderBidTable', 'saveProjectIndex', '_projBlob', 'localStorage',
     'projectsList', 'PROJECTS_KEY', '_saveProjTimers', '_biSaveTimers', '_biSavePending', 'setTimeout', 'clearTimeout', '_bidRenamedLines',
     '_projectsLoaded', '_unloadedSaveRefused', '_bidSavesOut',
-    `let _projSaveSeq = 0; ${fns}; return { updateBidGroupCode, saveProject, _procFlushProjectSaves, _bidSaveOut, get waiting() { return _bidRenamedLines; } };`);
+    `const perm = { canSeeJobCost: true }; let _projSaveSeq = 0; ${fns}; return { updateBidGroupCode, saveProject, _procFlushProjectSaves, _bidSaveOut, get waiting() { return _bidRenamedLines; } };`);
   // Each save lands a tick after it is sent, and says when it has.
   const later = (what, ok) => new Promise(res => setTimeout(() => { did.push(['landed', what]); res(ok); }, 5));
   const page = mk(() => proj,

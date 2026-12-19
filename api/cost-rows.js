@@ -6,9 +6,12 @@
  * Cost rows use a client-generated numeric id (Date.now() + Math.random())
  * that isn't suitable as a DB primary key. We store it in app_id and use
  * delete-then-reinsert so the DB serial id stays stable per session.
+ *
+ * Company admins only (see below).
  */
 const { neon }        = require('@neondatabase/serverless');
 const { requireAuth } = require('./lib/auth');
+const { refuseUnlessCompanyAdmin } = require('./lib/company-admin');
 
 function safeFloat(v) {
   const f = parseFloat(v);
@@ -18,6 +21,15 @@ function safeFloat(v) {
 module.exports = async (req, res) => {
   const payload = await requireAuth(req, res);
   if (!payload) return;
+
+  // Company admins only, for both methods. No page calls this endpoint: Turf's
+  // page keeps its cost rows in its own record (fct_cost_rows, saved through
+  // /api/data), which fills this table. The rows carry bid quantities and
+  // bid item costs, which no page shows a level 1 or level 2, and the PUT
+  // deletes every row of the company before it writes the ones it was sent,
+  // so before this check any login could read them or replace them all.
+  // Checked before anything touches the database.
+  if (refuseUnlessCompanyAdmin(payload, res)) return;
 
   const { companyCode } = payload;
   const sql = neon(process.env.DATABASE_URL);

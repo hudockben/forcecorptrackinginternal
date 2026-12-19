@@ -76,7 +76,11 @@
 // (the tab carries cost codes, and a sales login is kept away from job costs —
 // api/lib/auth.js SALES_LEVEL). Deleting a whole job's rows, which only
 // happens when the job itself is deleted, takes admin or level3, the same as
-// deleting the job.
+// deleting the job. Outside Turf a level2 is read_only too, and only admin and
+// level3 write: the Procurement tab (procurement.js) is on tracker.html
+// alone, which keeps Turf's rows (PROC_DIVISION), and no Paving or Kiewit page
+// has ever loaded it or sent a row here, so no page offers a level2 there a
+// write (as with supplier contacts, api/supplier-contacts.js).
 //
 // Errors are { ok:false, error:'<code>' } with a `message` for people, and a
 // `field` when one value was refused. Values are refused, never cut short or
@@ -95,6 +99,8 @@ const { isCurrentPage, refuseOldPage } = require('./lib/page-rev');
 
 const DIVISIONS             = ['turf', 'paving', 'kiewit', 'mansio'];
 const EDIT_LEVELS           = ['admin', 'level3', 'level2'];
+// Outside Turf (see "Who" above): no page offers level2 a write.
+const EDIT_LEVELS_OFF_TURF  = ['admin', 'level3'];
 const PROJECT_DELETE_LEVELS = ['admin', 'level3'];
 const SCA_STATUSES          = ['Pending', 'Needed', 'Not Needed', 'Executed'];
 // One Send, one bulk edit or one bulk delete. A turf bid runs to a few
@@ -717,7 +723,7 @@ module.exports = async (req, res) => {
 
   const company  = payload.companyCode;
   const level    = levelFor(payload, division);
-  const canEdit  = EDIT_LEVELS.includes(level);
+  const canEdit  = (division === 'turf' ? EDIT_LEVELS : EDIT_LEVELS_OFF_TURF).includes(level);
   const who      = String(payload.name || payload.username || '').slice(0, 120) || null;
   const scope    = { company, division, who };
   const q        = req.query || {};
@@ -789,7 +795,9 @@ module.exports = async (req, res) => {
       return fail(res, 405, 'method_not_allowed', 'Method not allowed');
     }
     if (!canEdit) {
-      return fail(res, 403, 'read_only', 'Only admin, level 3 and level 2 users can change Procurement.');
+      return fail(res, 403, 'read_only', division === 'turf'
+        ? 'Only admin, level 3 and level 2 users can change Procurement.'
+        : 'Only admin and level 3 users can change this division\'s Procurement.');
     }
     let b = req.body === undefined || req.body === null ? {} : req.body;
     // A keepalive flush can arrive as text when the content type is lost.
@@ -1230,12 +1238,33 @@ module.exports = async (req, res) => {
     const ids = single ? readRowIds([q.id], 'id') : readRowIds(Array.isArray(q.ids) ? q.ids.join(',') : q.ids, 'ids');
     if (ids.error) return fail(res, 400, ids.code || 'invalid', ids.error);
     if (!ids.value.length) return fail(res, 400, 'id_required', 'Say which rows to delete.');
+    // ?expect_version=N (one row only): delete it only while it is still at
+    // the version the caller read, in the same statement. Mathis's confirm
+    // sends it (api/lib/mathis-actions/kinds/procurement.js); no page does.
+    let ev = null;
+    if (q.expect_version !== undefined && q.expect_version !== '') {
+      if (!single) return fail(res, 400, 'invalid', 'expect_version goes with one id', { field: 'expect_version' });
+      if (!/^\d{1,9}$/.test(String(q.expect_version))) return fail(res, 400, 'invalid', 'expect_version must be a whole number', { field: 'expect_version' });
+      ev = Number(q.expect_version);
+    }
     const rows = await sql`
       UPDATE procurement_items
          SET deleted_at = NOW(), deleted_by = ${who}, version = version + 1, updated_at = NOW(), updated_by = ${who}
        WHERE company_code = ${company} AND division = ${division} AND deleted_at IS NULL
          AND id = ANY(${ids.value}::text[])
+         AND (${ev}::int IS NULL OR version = ${ev}::int)
        RETURNING id`;
+    if (single && !rows.length && ev !== null) {
+      const live = await sql`
+        SELECT * FROM procurement_items
+         WHERE company_code = ${company} AND division = ${division} AND deleted_at IS NULL AND id = ${ids.value[0]}`;
+      if (live[0]) {
+        const who2 = live[0].updated_by ? ` (last by ${live[0].updated_by})` : '';
+        return fail(res, 409, 'conflict', `This row was changed since it was read${who2}, so it was not deleted.`, {
+          item: shape(live[0]), changed_by: live[0].updated_by ?? null, changed_at: iso(live[0].updated_at),
+        });
+      }
+    }
     if (single && !rows.length) return fail(res, 404, 'not_found', 'That row does not exist any more.');
     return res.json({ ok: true, deleted: rows.length });
   } catch (err) {

@@ -168,6 +168,31 @@ const CLEAR_UNAVAILABLE = 'Folders can\'t be cleared out just now.';
 // what it counted: the whole statement, every delete in it, is undone.
 const CLEAR_REFUSAL    = 'mathis-library: a folder changed while it was being cleared out';
 
+// The folder upload (folder-upload.js on the page). `have` answers for at most
+// HAVE_MAX files at once, and looks at no more than HAVE_PER_HASH readable
+// copies of one fingerprint (those in a folder the request names first): a
+// copy past that is only ever missed, and a missed copy only means an upload.
+// A copy 'processing' for more than 10 minutes by the database's clock was
+// cut off (the finish that claimed it died), and its owner's finish takes it
+// over, as finishUpload's claim does.
+const HAVE_MAX       = 200;
+const HAVE_PER_HASH  = 25;
+const UNFINISHED_MAX = 50;
+// Why a document did not read (error_code), as words a page can act on. A
+// second copy of the same bytes reads the same way for the first three; the
+// next two may pass later (the scan reader busy, or too slow that time). NULL
+// is a document settled before the word was kept, or by an unexpected error:
+// why is not known, so it is treated as one that may pass.
+const UNREAD_FIXED   = new Set(['too_big_to_read', 'no_text_found', 'unreadable']);
+const UNREAD_PASSING = new Set(['busy', 'timeout']);
+// The sentences an upload cut in transit was failed with before error_code
+// was kept (partsProblem and finish's own checks): such a copy (no code) is
+// not one refused for its type, so a folder upload sends the file again.
+const DAMAGED_BEFORE = /^(?:(?:The upload is incomplete: \d+ of \d+ parts arrived|Part \d+ of the upload is (?:missing|the wrong size)|The upload is not the size it was declared to be)\. Upload the file again|The file arrived damaged \(its fingerprint does not match the one sent\)\. Upload it again)\.$/;
+const REF_CONFLICT   = 'This upload was already started differently. Start it again.';
+const NOT_UPLOADING  = 'This upload has already been finished, so it was not deleted.';
+const FOLDER_REF_CONFLICT = 'This folder was already made differently. Upload the folder again.';
+
 // Who can read something, in the words the Mathis page uses for a document's.
 const LEVEL_WORDS = { sales: 'everyone there, sales included', basic: 'level 1 and up', full: 'level 3 and admins only' };
 
@@ -268,7 +293,10 @@ const REFUSED = {
 
 class LibraryError extends Error {
   // code: an optional machine-readable word the endpoint sends beside the
-  // sentence ({ error, code }), for a page that acts on it (plan sets: 'checking').
+  // sentence ({ error, code }), for a page that acts on it (plan sets:
+  // 'checking'; the folder upload: 'open_uploads', 'not_within', 'changed',
+  // 'too_many_folders', 'too_deep', 'filing', 'no_folder', 'ref_conflict',
+  // 'not_uploading'). The sentence never changes when a code is added.
   constructor(status, message, code) {
     super(message);
     this.name = 'LibraryError';
@@ -626,19 +654,19 @@ function resolveTarget(s, { visibility, division, minLevel } = {}, what = 'docum
   if (vis === 'division') {
     const d = auth.normalizeDivision(division);
     const t = d && targets.find(x => x.visibility === 'division' && x.division === d);
-    if (!t) throw new LibraryError(403, `A ${what} can only be filed to a division you hold.`);
+    if (!t) throw new LibraryError(403, `A ${what} can only be filed to a division you hold.`, 'filing');
     const l = level(t.maxLevel);
     if (!atLeast(t.maxLevel, l)) {
-      throw new LibraryError(403, `You can only file a ${what} in ${t.name} for levels you hold there yourself.`);
+      throw new LibraryError(403, `You can only file a ${what} in ${t.name} for levels you hold there yourself.`, 'filing');
     }
     return { visibility: 'division', division: d, minLevel: l };
   }
   if (vis === 'company') {
     const t = targets.find(x => x.visibility === 'company');
-    if (!t) throw new LibraryError(403, `Only a company admin can file a ${what} for the whole company.`);
+    if (!t) throw new LibraryError(403, `Only a company admin can file a ${what} for the whole company.`, 'filing');
     const l = level(t.maxLevel);
     if (!atLeast(t.maxLevel, l)) {
-      throw new LibraryError(403, `You can only file a company ${what} for levels you hold yourself.`);
+      throw new LibraryError(403, `You can only file a company ${what} for levels you hold yourself.`, 'filing');
     }
     return { visibility: 'company', division: null, minLevel: l };
   }
@@ -786,7 +814,7 @@ function accessWords(row, s) {
 }
 
 const notWithin = (what, folder, s) => new LibraryError(400,
-  `A ${what} in this folder can be no more open than the folder (${accessWords(folder, s)}).`);
+  `A ${what} in this folder can be no more open than the folder (${accessWords(folder, s)}).`, 'not_within');
 
 /**
  * Whether this login could file something at this filing themselves — the
@@ -910,7 +938,7 @@ function pageLabel(contentType) {
 // JSON text. No money: what reading costs is kept on the server alone.
 const DOC_COLS = F`d.id, d.company_code, d.owner_id, d.owner_name, d.visibility, d.division, d.min_level, d.folder_id,
   d.title, d.filename, d.content_type, d.kind, d.size_bytes, d.sha256, d.part_count, d.status, d.pages,
-  d.text_chars, d.ocr, d.note, d.error, d.created_at, d.updated_at,
+  d.text_chars, d.ocr, d.note, d.error, d.error_code, d.created_at, d.updated_at,
   EXISTS (SELECT 1 FROM mathis_library_parts p
           WHERE p.doc_id = d.id AND p.company_code = d.company_code AND p.part_no = 0) AS has_original,
   CASE WHEN d.kind = 'plans' THEN (
@@ -1068,6 +1096,19 @@ function planMetaFor(row, s) {
 /** Whether a note carries the library's own drawing warning. */
 const noteSaysDrawing = note => String(note || '').split('\n').includes(SYSTEM_NOTE + DRAWING_NOTE);
 
+/**
+ * Whether reading a document again could help, and this login may ask: it
+ * did not read (no_text or failed), its original is kept, it is not a plan
+ * set, the reason may pass (the scan reader busy or too slow, or not known),
+ * and this login may manage it. A scan too long or a picture too large reads
+ * the same way every time, so it is never offered.
+ */
+function rereadable(s, row) {
+  const code = row.error_code || null;
+  return Boolean(s) && (row.status === 'no_text' || row.status === 'failed') && Boolean(row.has_original)
+    && !isPlanRow(row) && (code === null || UNREAD_PASSING.has(code)) && manageableBy(s, row);
+}
+
 /** One document as the page and Mathis see it. BIGINTs arrive as strings. */
 function metaFor(row, s) {
   const status = row.status;
@@ -1101,6 +1142,11 @@ function metaFor(row, s) {
     plan:         planMetaFor(row, s),
     note:         row.note || null,
     error:        row.error || null,
+    // Why it did not read, as a word (UNREAD_FIXED, UNREAD_PASSING, 'damaged',
+    // 'wrong_type'), or null; and whether this login may have it read again
+    // with any hope of a different answer (the folder upload's Read again).
+    errorCode:    row.error_code || null,
+    canReread:    rereadable(s, row),
     createdAt:    iso(row.created_at),
     updatedAt:    iso(row.updated_at),
   };
@@ -1237,10 +1283,16 @@ async function foldersFor(sql, s) {
     FROM mathis_library_folders f
     WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${ids}::bigint[])
     ORDER BY lower(f.name), f.id`);
-  return (rows || []).filter(r => folderReadable(s, r.id) && sameAsLoaded(s, r) && filingReadable(s, r)
-      && chainReadable(s, r.folder_chain, r.id))
-    .map(r => folderMetaFor(r, s));
+  return (rows || []).filter(r => folderRowNow(s, r)).map(r => folderMetaFor(r, s));
 }
+
+/**
+ * A folder row (FOLDER_COLS with its folder_chain read in the same
+ * statement) that this login may read now: in the tree as read, unchanged
+ * since, its own filing readable, and its chain as this statement read it.
+ */
+const folderRowNow = (s, r) => folderReadable(s, r.id) && sameAsLoaded(s, r) && filingReadable(s, r)
+  && chainReadable(s, r.folder_chain, r.id);
 
 /** The library's limits; `s` (this login's scope, or none) says whether they may add a plan set. */
 function limits(s) {
@@ -1252,6 +1304,11 @@ function limits(s) {
     accept: TYPE_LIST.map(t => '.' + t.ext).join(','),
     ocrMaxPages: OCR_MAX_PAGES,
     folders: { maxDepth: FOLDER_MAX_DEPTH, nameMax: FOLDER_NAME_MAX },
+    // The folder upload's server half is here: POST have (up to maxHashes
+    // files a call), start's uploadRef, DELETE's ifUploading, GET ?unfinished=1;
+    // and GET ?folder= (byFolder) lists one folder's documents.
+    have: { maxHashes: HAVE_MAX },
+    byFolder: true,
     plans: {
       maxSheets: PLAN_MAX_SHEETS, maxSheetBytes: PLAN_MAX_SHEET_BYTES, maxSetBytes: PLAN_MAX_SET_BYTES,
       canAdd: planCanAdd(s || null),
@@ -1275,6 +1332,36 @@ async function listing(c, authz) {
   return out;
 }
 
+/**
+ * One folder's documents (GET ?folder=<id>, or ?folder=top for those in no
+ * folder), newest first, up to LIST_LIMIT, by the same read rule as the
+ * listing: { folder, documents, truncated? } — truncated only when older ones
+ * were left out. So a drawer opening a folder whose files are older than the
+ * company's newest LIST_LIMIT still shows them. A folder this login may not
+ * read answers 404 no_folder, exactly like one that does not exist.
+ */
+async function folderListing(c, authz, which) {
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, requireScope(authz));
+  const raw = String(which == null ? '' : which).trim();
+  let folderId = null;
+  if (raw.toLowerCase() !== 'top') {
+    folderId = typeof which === 'string' ? toId(raw) : null;
+    if (!folderId) throw new LibraryError(400, 'folder must be a folder id, or top for the top of the library.');
+    if (!folderReadable(s, folderId)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
+  }
+  const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+    WHERE ${readableFilter(s)} AND ${folderId == null ? F`d.folder_id IS NULL` : F`d.folder_id = ${folderId}`}
+    ORDER BY d.created_at DESC, d.id DESC
+    LIMIT ${LIST_LIMIT + 1}`)) || [];
+  const out = {
+    folder: folderId,
+    documents: confirmNow(s, recheck(s, rows.slice(0, LIST_LIMIT))).map(r => metaFor(r, s)),
+  };
+  if (rows.length > LIST_LIMIT) out.truncated = true;
+  return out;
+}
+
 /** One document's metadata, or null when it does not exist or is not readable. */
 async function getDocument(c, authz, id) {
   const s0 = libraryScope(authz);
@@ -1284,6 +1371,304 @@ async function getDocument(c, authz, id) {
   const s = await withFolders(sql, s0);
   const row = await readableRow(sql, s, docId);
   return row ? metaFor(row, s) : null;
+}
+
+// ── Filing into the vault (PR 1F) ─────────────────────────────────────────
+// Mathis's file runner (api/lib/mathis-actions/files.js) reads library
+// documents ONLY through these, each as the asking login under the read rule
+// above: a document the login may not read answers exactly like one that
+// does not exist.
+
+const HEAD_CHARS = 300;
+
+/** A folder chain as one statement read it: [{id, parentId, ownerId, visibility, division, minLevel}], nearest first. */
+function chainRows(raw) {
+  let chain;
+  try { chain = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return []; }
+  if (!Array.isArray(chain)) return [];
+  return chain.filter(l => Array.isArray(l) && l.length >= 6).map(([id, parentId, ownerId, visibility, division, minLevel]) => ({
+    id: Number(id), parentId: parentId == null ? null : Number(parentId), ownerId: Number(ownerId),
+    visibility, division: division || null, minLevel,
+  }));
+}
+
+/**
+ * The names of the folders this login may read, id → name. A folder it may
+ * not read is never named, so nothing about it is in hand to leak.
+ */
+async function readableFolderNames(sql, s, ids) {
+  const want = (ids || []).map(Number).filter(id => folderReadable(s, id));
+  if (!want.length) return new Map();
+  const rows = (await run(sql, F`SELECT id, name FROM mathis_library_folders
+    WHERE company_code = ${s.companyCode} AND id = ANY(${want}::bigint[])`)) || [];
+  return new Map(rows.filter(r => folderReadable(s, Number(r.id))).map(r => [Number(r.id), r.name]));
+}
+
+/**
+ * A readable folder's place from the top of the library, by name: the top
+ * folder first, the folder itself last. Every folder above a readable one is
+ * readable too (readableFolderSet), so the whole path may be named; null if
+ * any name is missing (fail closed).
+ */
+function pathFrom(s, id, names) {
+  if (!folderReadable(s, id)) return null;
+  const chain = chainOf(s, id);
+  const out = [];
+  for (const f of chain) {
+    if (!folderReadable(s, f.id) || !names.has(f.id)) return null;
+    out.push(names.get(f.id));
+  }
+  return out.reverse();
+}
+
+/** Who made a readable folder, in words: "you", its owner's name, or '' when that is not on record. */
+function folderOwnerOf(s, row, ownerName) {
+  if (!row) return '';
+  if (Number(row.owner_id) === s.userId) return 'you';
+  return String(ownerName == null ? '' : ownerName).replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+/** folderPathOf, read once per folder for one request (its scope holds what was read). */
+async function folderPathOf(sql, s, id) {
+  const key = Number(id);
+  if (!s.folderPaths) s.folderPaths = new Map();
+  if (!s.folderPaths.has(key)) {
+    const names = await readableFolderNames(sql, s, chainOf(s, key).map(f => f.id));
+    s.folderPaths.set(key, pathFrom(s, key, names));
+  }
+  return s.folderPaths.get(key);
+}
+
+/** What the runner needs about one row: its metadata, its filing and its folders' filings, and made_from_tier. */
+async function sourceOf(sql, s, row) {
+  const extra = await run(sql, F`SELECT d.made_from_tier, f.name AS folder_name, f.owner_name AS folder_owner FROM mathis_library_docs d
+    LEFT JOIN mathis_library_folders f ON f.id = d.folder_id AND f.company_code = d.company_code
+    WHERE d.id = ${Number(row.id)} AND d.company_code = ${s.companyCode}`);
+  const tier = extra && extra[0] ? extra[0].made_from_tier : null;
+  const chain = chainRows(row.folder_chain);
+  const folder = row.folder_id != null && s.folders && s.folders.byId ? s.folders.byId.get(Number(row.folder_id)) : null;
+  const folderName = extra && extra[0] ? extra[0].folder_name : null;
+  const folderPath = folder && folderReadable(s, folder.id) ? await folderPathOf(sql, s, folder.id) : null;
+  return {
+    meta: metaFor(row, s),
+    ownerId: Number(row.owner_id),
+    visibility: row.visibility,
+    division: row.division || null,
+    minLevel: row.min_level,
+    madeFromTier: LEVELS.includes(tier) ? tier : (tier == null ? null : 'full'),
+    chain,
+    folderName: folder && folderReadable(s, folder.id) ? folderName : null,
+    // The folder's place from the top ("Jobs 2026", "Receipts"), so two
+    // files of one name in two folders of one name read apart.
+    folderPath: folderPath && folderPath.length ? folderPath : null,
+    // Who can read the folder and who made it, for two folders of one
+    // place (folder upload makes a second "Receipts" beside one shared
+    // more narrowly): only for a folder this login may read.
+    folderAccess: folder && folderReadable(s, folder.id) ? accessWords(folder, s) : null,
+    folderOwner: folder && folderReadable(s, folder.id) ? folderOwnerOf(s, folder, extra && extra[0] ? extra[0].folder_owner : null) : null,
+    plan: isPlanRow(row),
+    hasOriginal: Boolean(row.has_original),
+  };
+}
+
+/** One readable document as a filing source, or null. */
+async function fileSource(c, authz, id) {
+  const s0 = libraryScope(authz);
+  const docId = toId(id);
+  if (!s0 || !docId) return null;
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  const row = await readableRow(sql, s, docId);
+  return row ? sourceOf(sql, s, row) : null;
+}
+
+/** Folded for an exact match: lower case, single spaces, no outer quotes. */
+const foldName = v => String(v == null ? '' : v).normalize('NFC').toLowerCase().replace(/["'\u2018\u2019\u201c\u201d]/g, '')
+  .replace(/\s+/g, ' ').trim();
+
+/**
+ * Readable documents whose title or file name (with or without its
+ * extension) is exactly `text`, folded. Newest first, at most 20. Among
+ * `onlyIds` when given (a thread's earlier attachments).
+ */
+async function findSources(c, authz, text, { onlyIds } = {}) {
+  const s0 = libraryScope(authz);
+  const want = foldName(text).slice(0, 200);
+  if (!s0 || !want) return [];
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  const ids = Array.isArray(onlyIds) ? onlyIds.map(toId).filter(Boolean).slice(0, 200) : null;
+  if (ids && !ids.length) return [];
+  const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+    WHERE ${readableFilter(s)}
+      AND (${ids ? F`d.id = ANY(${ids}::bigint[])` : F`TRUE`})
+      AND (lower(regexp_replace(btrim(d.title), '[[:space:]]+', ' ', 'g')) = ${want}
+           OR lower(d.filename) = ${want}
+           OR lower(regexp_replace(d.filename, '[.][^.]*$', '')) = ${want})
+    ORDER BY d.created_at DESC, d.id DESC
+    LIMIT 20`)) || [];
+  const kept = confirmNow(s, recheck(s, rows));
+  const out = [];
+  for (const r of kept) out.push(await sourceOf(sql, s, r));
+  return out;
+}
+
+/** A typed place ("Jobs 2026 › Receipts", "Jobs 2026/Receipts"), folded, top first; null for a plain name. */
+function placeParts(text) {
+  const parts = String(text == null ? '' : text).slice(0, 400).split(/\s*(?:\u203a|>|\/|\\)\s*/).map(foldName).filter(Boolean);
+  return parts.length >= 2 ? parts : null;
+}
+
+/**
+ * The readable folders `name` names, and for one match its FINISHED
+ * readable documents, oldest first, at most `max`. A folder is named by its
+ * own name (folded, exactly), or by its place: the last folders of its path,
+ * nearest last ("Jobs 2026 › Receipts"); with `folderId`, by that id alone.
+ * Each folder comes with its path from the top (names), so a question can
+ * tell two of one name apart. A folder this login may not read is never
+ * matched, and never named on another's path.
+ */
+async function folderSources(c, authz, name, { max = 10, folderId = null } = {}) {
+  const s0 = libraryScope(authz);
+  const byId = folderId != null ? toId(folderId) : null;
+  const want = foldName(name).slice(0, 200);
+  if (!s0 || (folderId != null ? !byId : !want)) return { folders: [], sources: [] };
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  const named = (await run(sql, F`SELECT id, name, owner_name FROM mathis_library_folders WHERE company_code = ${s.companyCode}`)) || [];
+  const names = new Map();
+  const owners = new Map();
+  for (const f of named) {
+    if (!folderReadable(s, Number(f.id))) continue;
+    names.set(Number(f.id), f.name);
+    owners.set(Number(f.id), f.owner_name);
+  }
+  const place = byId ? null : placeParts(name);
+  const folders = [];
+  for (const [id, fname] of names) {
+    const path = pathFrom(s, id, names);
+    if (!path) continue;
+    let hit;
+    if (byId) hit = id === byId;
+    else {
+      hit = foldName(fname) === want;
+      if (!hit && place && place.length <= path.length) {
+        const tail = path.slice(path.length - place.length).map(foldName);
+        hit = place.every((p, i) => tail[i] === p);
+      }
+    }
+    // Who can read it and who made it: what tells apart two folders of one
+    // place (folder upload makes a second "Receipts" beside one shared more
+    // narrowly, and nothing forbids two siblings of one name).
+    if (hit) {
+      const row = s.folders.byId.get(id);
+      folders.push({ id, name: fname, path, access: accessWords(row, s), owner: folderOwnerOf(s, row, owners.get(id)) });
+    }
+  }
+  folders.sort((a, b) => a.path.join('\u0000').localeCompare(b.path.join('\u0000')) || a.id - b.id);
+  if (folders.length !== 1) return { folders, sources: [] };
+  const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+    WHERE ${readableFilter(s)} AND d.folder_id = ${folders[0].id}
+      AND d.status IN ('ready', 'no_text', 'failed')
+    ORDER BY d.created_at ASC, d.id ASC
+    LIMIT ${Math.max(1, Math.min(50, Number(max) || 10)) + 1}`)) || [];
+  const kept = confirmNow(s, recheck(s, rows));
+  const sources = [];
+  for (const r of kept) sources.push(await sourceOf(sql, s, r));
+  return { folders, sources };
+}
+
+/**
+ * The first lines of a readable document's stored text (GET ?id=N&head=1):
+ * at most HEAD_CHARS characters, one line break between lines, under the
+ * same read rule as GET ?id=N.
+ * null when it does not exist or is not readable; text '' when it has none.
+ */
+async function headText(c, authz, id) {
+  const s0 = libraryScope(authz);
+  const docId = toId(id);
+  if (!s0 || !docId) return null;
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  const row = await readableRow(sql, s, docId);
+  if (!row) return null;
+  if (isPlanRow(row) || !FINISHED.has(row.status)) return { id: docId, text: '' };
+  // Read well past HEAD_CHARS, so a text shorter than it after spaces are made one is the
+  // whole chunk, and one of HEAD_CHARS was cut (the preview leaves its last line out).
+  const rows = (await run(sql, F`SELECT left(c.body, ${HEAD_CHARS * 4}) AS body FROM mathis_library_chunks c
+    JOIN mathis_library_docs d ON d.id = c.doc_id AND d.company_code = c.company_code
+    WHERE c.doc_id = ${docId} AND c.company_code = ${s.companyCode} AND ${readableFilter(s)}
+    ORDER BY c.chunk_no ASC LIMIT 1`)) || [];
+  // Its line breaks kept (blank lines and other runs of space made one): a CSV's or a
+  // workbook's first rows stay rows (the preview under an answer draws them as a table); a
+  // card's first lines make them one line itself.
+  const text = rows[0] ? String(rows[0].body).replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ')
+    .replace(/ ?\n[\s]*/g, '\n').trim().slice(0, HEAD_CHARS) : '';
+  return { id: docId, text };
+}
+
+// At most this many chunks a page of ?text=1 (about 72,000 characters at
+// CHUNK_CHARS each, so READ_MAX nearly always stops a page first); one more
+// is read to know whether there is a next page.
+const TEXT_PAGE_CHUNKS = 40;
+
+/** A chunk number for ?text=1&from=K: absent is 0; else 0 to 99999, or null (refused). */
+function toChunkNo(v) {
+  if (v == null || v === '') return 0;
+  const s = String(v).trim();
+  if (!/^[0-9]{1,5}$/.test(s)) return null;
+  return Number(s);
+}
+
+/**
+ * A readable document's stored text, a page at a time (GET ?id=N&text=1
+ * [&from=K]), for the widget's Text view: the text read_library_document
+ * gives Mathis for this login, chunk by chunk with each chunk's page (slide,
+ * sheet). The guards are readPart's, in its order and with its codes and
+ * sentences, so the text is answered exactly where part 0 of the original
+ * would be: 404 for a document this login may not read (as if it did not
+ * exist); 409 while it is being uploaded or read, and for a plan set; 404
+ * when its original is not kept. A document that did not read (no_text,
+ * failed) answers no chunks. The chunks are read under the read rule in the
+ * same statement, so a document narrowed since its row was read answers
+ * none. Up to READ_MAX characters (at least one chunk) a page:
+ *   { id, status, label: 'page'|'slide'|'sheet', ocr, from, next, chunks:
+ *     [{ no, page, text }] }
+ * next is the chunk to ask for after these, null at the end.
+ */
+async function textPages(c, authz, id, from) {
+  const s0 = requireScope(authz);
+  const sql = sqlOf(c);
+  const docId = toId(id);
+  if (!docId) throw new LibraryError(400, 'id is required.');
+  const start = toChunkNo(from);
+  if (start == null) throw new LibraryError(400, 'from must be a chunk number.');
+  const s = await withFolders(sql, s0);
+  const row = await readableRow(sql, s, docId);
+  if (!row) throw new LibraryError(404, 'No such document.');
+  if (!FINISHED.has(row.status)) throw new LibraryError(409, 'This document is still being uploaded or read.');
+  if (isPlanRow(row)) throw new LibraryError(409, 'A plan set has no single original to download; its sheets are kept one by one.');
+  if (!row.has_original) throw new LibraryError(404, 'The original of this document is not kept.');
+  const base = { id: docId, status: row.status, label: pageLabel(row.content_type), ocr: Boolean(row.ocr), from: start };
+  if (row.status !== 'ready') return { ...base, next: null, chunks: [] };
+  const rows = (await run(sql, F`SELECT c.chunk_no, c.page, c.body FROM mathis_library_chunks c
+    JOIN mathis_library_docs d ON d.id = c.doc_id AND d.company_code = c.company_code
+    WHERE c.doc_id = ${docId} AND c.company_code = ${s.companyCode} AND c.chunk_no >= ${start}
+      AND d.status = 'ready' AND ${readableFilter(s)}
+    ORDER BY c.chunk_no ASC LIMIT ${TEXT_PAGE_CHUNKS + 1}`)) || [];
+  const chunks = [];
+  let chars = 0;
+  let next = null;
+  for (const r of rows) {
+    const text = cleanText(r.body);
+    if (chunks.length >= TEXT_PAGE_CHUNKS || (chunks.length && chars + text.length > READ_MAX)) {
+      next = Number(r.chunk_no);
+      break;
+    }
+    chunks.push({ no: Number(r.chunk_no), page: num(r.page), text });
+    chars += text.length;
+  }
+  return { ...base, next, chunks };
 }
 
 // ── Uploading ─────────────────────────────────────────────────────────────
@@ -1297,7 +1682,7 @@ async function getDocument(c, authz, id) {
 // every start that went before it. The count before (tooManyOpen) only
 // spares the work of a start that is plainly over.
 
-const tooManyOpen = () => new LibraryError(429, `You have ${MAX_OPEN_UPLOADS} uploads still unfinished. Let them finish (or wait a day for them to clear) and try again.`);
+const tooManyOpen = () => new LibraryError(429, `You have ${MAX_OPEN_UPLOADS} uploads still unfinished. Let them finish (or wait a day for them to clear) and try again.`, 'open_uploads');
 
 /** How many unfinished uploads this login holds. */
 async function openUploads(sql, s) {
@@ -1372,12 +1757,23 @@ async function startUpload(c, authz, body) {
   const partCount = Math.ceil(size / PART_BYTES);
   const folderId = folderIdFrom(b.folderId, 'folderId');
 
+  // The same start sent again (its answer was lost on the way back): the
+  // upload it made, never a second one (startedByRef). Looked up before the
+  // folder is checked again, so a start whose row exists always gets its id
+  // back — and the page can then finish or take back that row.
+  const ref = uploadRefFrom(b.uploadRef);
+  const want = { filename, size, sha, folderId, target };
+  if (ref) {
+    const again = await startedByRef(sql, s, ref, want);
+    if (again) return again;
+  }
+
   // Into a folder: one this login may read (else it answers as no folder at
   // all), and filed no more openly than the folder is.
   let pin = [];
   if (folderId != null) {
     const sf = await withFolders(sql, s);
-    if (!folderReadable(sf, folderId)) throw new LibraryError(404, NO_FOLDER);
+    if (!folderReadable(sf, folderId)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
     const folder = sf.folders.byId.get(folderId);
     if (!within(target, folder)) throw notWithin('file', folder, sf);
     pin = chainOf(sf, folderId);
@@ -1386,7 +1782,15 @@ async function startUpload(c, authz, body) {
   await sql`DELETE FROM mathis_library_docs
     WHERE company_code = ${s.companyCode} AND owner_id = ${s.userId}
       AND status = 'uploading' AND created_at < NOW() - INTERVAL '24 hours'`;
-  if ((await openUploads(sql, s)) >= MAX_OPEN_UPLOADS) throw tooManyOpen();
+  // At the limit: a retry that looked its ref up before its first try's row
+  // landed (and that row is what took the 8th place) gets that row, never
+  // the 429 — a 429 would have the page start the file again under a new ref.
+  const atLimit = async () => {
+    const again = ref ? await startedByRef(sql, s, ref, want) : null;
+    if (again) return again;
+    throw tooManyOpen();
+  };
+  if ((await openUploads(sql, s)) >= MAX_OPEN_UPLOADS) return atLimit();
 
   // The folder's chain is pinned in the same statement: re-filed or moved
   // since it was read, and nothing is written (409); deleted, and the
@@ -1396,19 +1800,58 @@ async function startUpload(c, authz, body) {
   try {
     rows = await insertUnderLimit(sql, s, F`INSERT INTO mathis_library_docs
         (company_code, owner_id, owner_name, visibility, division, min_level, title, filename,
-         content_type, kind, size_bytes, sha256, part_count, note, folder_id)
+         content_type, kind, size_bytes, sha256, part_count, note, folder_id, upload_ref)
       SELECT ${s.companyCode}, ${s.userId}, ${safeText(authz.username, 60) || null}, ${target.visibility},
              ${target.division}, ${target.minLevel}, ${title}, ${filename}, ${type.contentType}, ${type.kind},
-             ${size}, ${sha}, ${partCount}, ${note || null}, ${folderId}
+             ${size}, ${sha}, ${partCount}, ${note || null}, ${folderId}, ${ref}
       WHERE ${pinned(s, pin)} AND ${underOpenLimit(s)}
-      RETURNING id`, () => new LibraryError(409, FOLDER_CHANGED));
+      RETURNING id`, () => new LibraryError(409, FOLDER_CHANGED, 'changed'));
   } catch (err) {
+    if (err instanceof LibraryError && err.code === 'open_uploads') return atLimit();
     if (err instanceof LibraryError) throw err;
-    if (folderId != null && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER);
-    if (isConflictError(err)) throw new LibraryError(409, FOLDER_CHANGED);
+    // The same start twice at once (a retry racing a slow first one): the
+    // unique index lets one in; the other answers with that one's row.
+    // A ref held by a row more than a day old and finished (so not swept):
+    // taken, as for any other start with it.
+    if (ref && isUniqueError(err)) {
+      const again = await startedByRef(sql, s, ref, want);
+      if (again) return again;
+      throw new LibraryError(409, REF_CONFLICT, 'ref_conflict');
+    }
+    if (folderId != null && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
+    if (isConflictError(err)) throw new LibraryError(409, FOLDER_CHANGED, 'changed');
     throw err;
   }
   return { id: Number(rows[0].id), partBytes: PART_BYTES, partCount };
+}
+
+/** A start's own reference: 32 lowercase hexadecimal characters, else none (ignored, as from an older page). */
+const uploadRefFrom = v => (typeof v === 'string' && /^[0-9a-f]{32}$/.test(v) ? v : null);
+
+const isUniqueError = err => Boolean(err) && (err.code === '23505' || /duplicate key value violates unique constraint/i.test(String(err.message || '')));
+
+/**
+ * The upload this login's start with reference `ref` made, when it is the
+ * same start: still unfinished, under a day old (an older one is swept by
+ * the start itself), and the same file name, size, fingerprint, folder and
+ * filing → { id, partBytes, partCount }, exactly as the first answer would
+ * have been. The same reference on anything else: 409 ref_conflict. None: null.
+ */
+async function startedByRef(sql, s, ref, want) {
+  const rows = await run(sql, F`SELECT d.id, d.status, d.kind, d.filename, d.size_bytes, d.sha256, d.part_count,
+      d.folder_id, d.visibility, d.division, d.min_level
+    FROM mathis_library_docs d
+    WHERE d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId} AND d.upload_ref = ${ref}
+      AND d.created_at >= NOW() - INTERVAL '24 hours'`);
+  const r = (rows || [])[0];
+  if (!r) return null;
+  const same = r.status === 'uploading' && !isPlanRow(r) && r.filename === want.filename
+    && Number(r.size_bytes) === want.size && String(r.sha256 || '') === want.sha
+    && (r.folder_id == null ? null : Number(r.folder_id)) === want.folderId
+    && r.visibility === want.target.visibility && (r.division || null) === (want.target.division || null)
+    && r.min_level === want.target.minLevel;
+  if (!same) throw new LibraryError(409, REF_CONFLICT, 'ref_conflict');
+  return { id: Number(r.id), partBytes: PART_BYTES, partCount: Number(r.part_count) };
 }
 
 /** Exact decoded length of checked base64, without decoding it. */
@@ -1555,6 +1998,37 @@ function ocrError(err) {
   return /original is kept/i.test(reason) ? reason : `${reason} The original is kept.`;
 }
 
+/**
+ * Why a reader refused a file, as a word (error_code): 'busy' when the PDF
+ * reader stopped beside other large files (./doc-text.js pdfBusy: .shared)
+ * or could not run at all ("not available on this server right now ... try
+ * again later": .unavailable); 'too_big_to_read' when it stopped for memory
+ * alone (pdfTooBig: a second copy unpacks the same); null, not known, for a
+ * failure nobody wrote a sentence for (a reader that crashed: doc-text's
+ * .unforeseen, or an error not meant for people), which may pass, as
+ * GENERIC_FAIL; else 'unreadable', the file itself.
+ */
+function readErrorCode(err) {
+  if (err && (err.shared || err.unavailable)) return 'busy';
+  if (err && err.memory) return 'too_big_to_read';
+  if (!err || err.unforeseen || !(err.userFacing || err.userMessage || err.publicMessage || err.expose)) return null;
+  return 'unreadable';
+}
+
+/**
+ * Why a scan was not read, as a word, from ./doc-ocr.js's err.reason: the
+ * reader busy, unreachable or without its key ('busy': all can pass once it
+ * is back); too slow that time ('timeout'); a picture or scan past the
+ * reader's limits ('too_big_to_read'); anything else 'unreadable'.
+ */
+function ocrErrorCode(err) {
+  const reason = err && err.reason;
+  if (reason === 'unavailable' || reason === 'not_configured') return 'busy';
+  if (reason === 'timeout') return 'timeout';
+  if (reason === 'too_large' || reason === 'too_many_pages') return 'too_big_to_read';
+  return 'unreadable';
+}
+
 const GENERIC_FAIL = 'Something went wrong reading this file. Delete it and upload it again.';
 
 /**
@@ -1573,6 +2047,7 @@ async function settle(sql, s, doc, f) {
   const rows = await run(sql, F`UPDATE mathis_library_docs d SET
       status = ${f.status},
       error = ${f.error || null},
+      error_code = ${f.status === 'ready' ? null : (f.errorCode || null)},
       note = ${note},
       pages = ${f.pages == null ? null : f.pages},
       text_chars = ${f.textChars || 0},
@@ -1608,23 +2083,23 @@ async function processClaimed(sql, s, doc, started = Date.now()) {
   const info = await sql`SELECT part_no, octet_length(bytes) AS n FROM mathis_library_parts
     WHERE doc_id = ${docId} AND company_code = ${s.companyCode} ORDER BY part_no`;
   const problem = partsProblem(info, count, size);
-  if (problem) return settle(sql, s, doc, { status: 'failed', error: problem, dropParts: true });
+  if (problem) return settle(sql, s, doc, { status: 'failed', error: problem, errorCode: 'damaged', dropParts: true });
 
   // One part a query: all ten parts of a 20 MB file at once would be ~28 MB.
   const pieces = [];
   for (let k = 0; k < count; k++) {
     const r = await sql`SELECT translate(encode(bytes, 'base64'), chr(10), '') AS data FROM mathis_library_parts
       WHERE doc_id = ${docId} AND company_code = ${s.companyCode} AND part_no = ${k}`;
-    if (!r[0]) return settle(sql, s, doc, { status: 'failed', error: `Part ${k} of the upload is missing. Upload the file again.`, dropParts: true });
+    if (!r[0]) return settle(sql, s, doc, { status: 'failed', error: `Part ${k} of the upload is missing. Upload the file again.`, errorCode: 'damaged', dropParts: true });
     pieces.push(Buffer.from(String(r[0].data).replace(/\s+/g, ''), 'base64'));
   }
   const buf = Buffer.concat(pieces);
   if (buf.length !== size) {
-    return settle(sql, s, doc, { status: 'failed', error: 'The upload is not the size it was declared to be. Upload the file again.', dropParts: true });
+    return settle(sql, s, doc, { status: 'failed', error: 'The upload is not the size it was declared to be. Upload the file again.', errorCode: 'damaged', dropParts: true });
   }
   const sha = crypto.createHash('sha256').update(buf).digest('hex');
   if (sha !== String(doc.sha256 || '').toLowerCase()) {
-    return settle(sql, s, doc, { status: 'failed', error: 'The file arrived damaged (its fingerprint does not match the one sent). Upload it again.', dropParts: true });
+    return settle(sql, s, doc, { status: 'failed', error: 'The file arrived damaged (its fingerprint does not match the one sent). Upload it again.', errorCode: 'damaged', dropParts: true });
   }
 
   // What the bytes are, which must be what the name says.
@@ -1633,12 +2108,12 @@ async function processClaimed(sql, s, doc, started = Date.now()) {
   try { det = docText.detectType(buf, doc.filename); }
   catch (err) { det = { error: readError(err) }; }
   if (!det || det.error || !det.contentType) {
-    return settle(sql, s, doc, { status: 'failed', error: safeText((det && det.error) || 'This file is not a type the library takes.', 400), dropParts: true });
+    return settle(sql, s, doc, { status: 'failed', error: safeText((det && det.error) || 'This file is not a type the library takes.', 400), errorCode: 'wrong_type', dropParts: true });
   }
   const byName = typeFromName(doc.filename);
   if (byName.error || familyOf(byName.contentType) !== familyOf(det.contentType)) {
     return settle(sql, s, doc, {
-      status: 'failed', dropParts: true,
+      status: 'failed', dropParts: true, errorCode: 'wrong_type',
       error: `This file's name says it is ${byName.ext ? '.' + byName.ext : 'one type'}, but its contents are something else. `
         + 'Save it again in the right format and upload that.',
     });
@@ -1651,7 +2126,7 @@ async function processClaimed(sql, s, doc, started = Date.now()) {
   let extracted;
   try { extracted = await docText.extractText(buf, { kind, filename: doc.filename }); }
   catch (err) {
-    return settle(sql, s, doc, { status: 'failed', error: readError(err), kind, contentType });
+    return settle(sql, s, doc, { status: 'failed', error: readError(err), errorCode: readErrorCode(err), kind, contentType });
   }
   const notes = [];
   for (const w of (extracted && Array.isArray(extracted.warnings) ? extracted.warnings : []).slice(0, 5)) {
@@ -1667,20 +2142,23 @@ async function processClaimed(sql, s, doc, started = Date.now()) {
   // A picture, or a PDF whose pages carry almost no text, is a scan.
   let ocr = false;
   let noText = null;
+  let noTextCode = null;
   if (isImageType(contentType) || (isPdfType(contentType) && extracted && extracted.thin)) {
     if (isPdfType(contentType) && (pageCount || 0) > OCR_MAX_PAGES) {
       noText = `This PDF looks scanned (its pages carry almost no text) and has ${pageCount} pages. `
         + `Scans are read for files of up to ${OCR_MAX_PAGES} pages: split it into smaller PDFs, or upload a copy with a text layer. The original is kept.`;
+      noTextCode = 'too_big_to_read';
     } else {
       try {
         const budgetMs = Math.max(OCR_MIN_MS, FINISH_MS - (Date.now() - started) - AFTER_OCR_MS);
         const r = await _deps.docOcr().ocrDocument({ buffer: buf, kind, contentType, pages: layer, budgetMs });
         const read = normalisePages(r && r.pages);
         if (textLength(read)) { pages = read; ocr = true; }
-        else noText = 'No readable text was found in this scan. The original is kept.';
+        else { noText = 'No readable text was found in this scan. The original is kept.'; noTextCode = 'no_text_found'; }
       } catch (err) {
         console.error(`[mathis-library] reading the scan of document ${docId} failed:`, err && err.message);
         noText = ocrError(err);
+        noTextCode = ocrErrorCode(err);
       }
     }
   }
@@ -1708,6 +2186,7 @@ async function processClaimed(sql, s, doc, started = Date.now()) {
   if (!chunks.length) {
     return settle(sql, s, doc, {
       status: 'no_text', error: noText || 'No text was found in this file. The original is kept.',
+      errorCode: noText ? noTextCode : 'no_text_found',
       notes, pages: pageCount, kind, contentType,
     });
   }
@@ -1735,7 +2214,7 @@ async function finishUpload(c, authz, id) {
   // A plan set is never claimed here: its sheets are read by the plan
   // reader (./mathis-plans.js), and this read would find no parts.
   const claimed = await run(sql, F`UPDATE mathis_library_docs d
-    SET status = 'processing', error = NULL, updated_at = NOW()
+    SET status = 'processing', error = NULL, error_code = NULL, updated_at = NOW()
     WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId}
       AND d.kind IS DISTINCT FROM ${PLAN_KIND}
       AND (d.status = 'uploading'
@@ -1794,7 +2273,7 @@ async function rereadDocument(c, authz, id) {
   if (!row.has_original) throw new LibraryError(409, 'The original of this document is not kept. Upload the file again.');
   const started = Date.now();
   const claimed = await run(sql, F`UPDATE mathis_library_docs d
-    SET status = 'processing', error = NULL, updated_at = NOW()
+    SET status = 'processing', error = NULL, error_code = NULL, updated_at = NOW()
     WHERE d.id = ${docId} AND d.company_code = ${s.companyCode} AND d.status = ${row.status}
       AND d.kind IS DISTINCT FROM ${PLAN_KIND}
     RETURNING ${DOC_COLS}`);
@@ -1804,6 +2283,188 @@ async function rereadDocument(c, authz, id) {
     return metaFor(now, s);
   }
   return readClaimed(sql, s, claimed[0], started);
+}
+
+// ── The folder upload: what is already there, and what is left unfinished ─
+
+/**
+ * This login's own unfinished uploads (GET ?unfinished=1), oldest first, at
+ * most UNFINISHED_MAX: { unfinished: [{ id, title, filename, plan, folderId,
+ * createdAt, minutes }] }. minutes by the database's clock; folderId only
+ * for a folder this login may read (null otherwise, as metaFor says it).
+ * Read-only: the page offers to delete stale ones, with DELETE ?ifUploading=1.
+ */
+async function unfinishedUploads(c, authz) {
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, requireScope(authz));
+  const rows = await run(sql, F`SELECT d.id, d.title, d.filename, d.kind, d.folder_id, d.created_at,
+      floor(extract(epoch FROM (NOW() - d.created_at)) / 60)::int AS minutes
+    FROM mathis_library_docs d
+    WHERE d.company_code = ${s.companyCode} AND d.owner_id = ${s.userId} AND d.status = 'uploading'
+    ORDER BY d.created_at, d.id
+    LIMIT ${UNFINISHED_MAX}`);
+  return {
+    unfinished: (rows || []).map(r => ({
+      id: Number(r.id),
+      title: r.title,
+      filename: r.filename,
+      plan: r.kind === PLAN_KIND,
+      folderId: r.folder_id != null && folderReadable(s, r.folder_id) ? Number(r.folder_id) : null,
+      createdAt: iso(r.created_at),
+      minutes: Math.max(0, Number(r.minutes) || 0),
+    })),
+  };
+}
+
+/** The items of a have request, checked: [{ sha, name, folderId, fresh }], repeats once. Throws a 400. */
+function haveItemsFrom(v) {
+  const LIST = `items must be a list of 1 to ${HAVE_MAX} files, each { sha256, name, folderId }.`;
+  if (!Array.isArray(v) || !v.length || v.length > HAVE_MAX) throw new LibraryError(400, LIST);
+  const out = [];
+  const seen = new Set();
+  v.forEach((it, i) => {
+    if (!it || typeof it !== 'object' || Array.isArray(it)) throw new LibraryError(400, LIST);
+    const sha = typeof it.sha256 === 'string' ? it.sha256.trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{64}$/.test(sha)) {
+      throw new LibraryError(400, `items[${i}].sha256 must be the file's SHA-256 as 64 hexadecimal characters.`);
+    }
+    const name = typeof it.name === 'string' ? cleanFilename(it.name) : '';
+    if (!name) throw new LibraryError(400, `items[${i}].name must be the file's name.`);
+    const folderId = folderIdFrom(it.folderId, `items[${i}].folderId`);
+    const fresh = it.fresh === true;
+    const key = JSON.stringify([sha, name, folderId, fresh]);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ sha, name, folderId, fresh });
+  });
+  return out;
+}
+
+const truthy = v => v === true || v === 't' || v === 'true';
+
+/**
+ * Whether a copy's folder chain, as the statement that read it read it,
+ * holds no folder narrower than `filing`: every reader of something filed
+ * that way can get through every folder above the copy. The chain must parse
+ * and reach the top as chainReadable requires; anything else does not cover.
+ */
+function chainCovers(s, raw, folderId, filing) {
+  let chain;
+  try { chain = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return false; }
+  if (!chainReadable(s, chain, folderId)) return false;
+  return chain.every(link => within(filing, { visibility: link[3], division: link[4], min_level: link[5] }));
+}
+
+/**
+ * One item's answer, from the readable copies of its fingerprint (in the
+ * order the statement put them: ready, processing, no_text, failed, newest
+ * first). Every doubt ends in an upload ('none'):
+ *   present        a copy in its folder, read or being read (for under
+ *                  10 minutes), filed at least as openly as the run;
+ *   stuck_mine     this login's own copy there, at least as open, cut off
+ *                  while being read: the page calls finish on it;
+ *   present_unread a copy there, at least as open, original kept, that did
+ *                  not read for a reason a second copy cannot change, or
+ *                  for one that may pass when this login may read it again;
+ *   refused_before a failed copy there with no original kept, the same file
+ *                  name, refused for its type (or for a reason not kept);
+ *   none           anything else, among it no copy here, a narrower one,
+ *                  someone else's cut-off or retryable copy.
+ * elsewhere: the first copy outside its folder (for a folder still to be
+ * made, `fresh`, every copy) whose original is kept, that is read or being
+ * read (or did not read for a fixed reason), and that covers the run: its
+ * own filing and every folder above it at least as open as the run.
+ */
+function haveVerdict(s, filing, item, copies) {
+  const folderOf = r => (r.folder_id == null ? null : Number(r.folder_id));
+  const here = item.fresh ? [] : copies.filter(r => folderOf(r) === item.folderId);
+  const there = item.fresh ? copies : copies.filter(r => folderOf(r) !== item.folderId);
+  const open = r => within(filing, r);
+  const stuck = r => r.status === 'processing' && truthy(r.stuck);
+  const live = r => r.status === 'ready' || (r.status === 'processing' && !stuck(r));
+  const unread = r => (r.status === 'no_text' || r.status === 'failed') && truthy(r.has_original);
+  const code = r => r.error_code || null;
+
+  let verdict = 'none';
+  let copy = here.find(r => open(r) && live(r));
+  if (copy) verdict = 'present';
+  if (!copy) {
+    copy = here.find(r => open(r) && stuck(r) && Number(r.owner_id) === s.userId);
+    if (copy) verdict = 'stuck_mine';
+  }
+  if (!copy) {
+    copy = here.find(r => open(r) && unread(r) && (UNREAD_FIXED.has(code(r)) || rereadable(s, r)));
+    if (copy) verdict = 'present_unread';
+  }
+  if (!copy) {
+    copy = here.find(r => r.status === 'failed' && !truthy(r.has_original) && r.filename === item.name
+      && (code(r) === 'wrong_type' || (code(r) === null && !DAMAGED_BEFORE.test(String(r.error || '')))));
+    if (copy) verdict = 'refused_before';
+  }
+  const away = there.find(r => truthy(r.has_original)
+    && (live(r) || (unread(r) && UNREAD_FIXED.has(code(r))))
+    && open(r) && (r.folder_id == null || chainCovers(s, r.folder_chain, r.folder_id, filing)));
+  const meta = away ? metaFor(away, s) : null;
+  return {
+    sha256: item.sha,
+    name: item.name,
+    folderId: item.folderId,
+    fresh: item.fresh,
+    verdict,
+    copy: copy ? metaFor(copy, s) : null,
+    elsewhere: meta ? { id: meta.id, title: meta.title, folderId: meta.folderId, status: meta.status } : null,
+  };
+}
+
+/**
+ * POST { action: 'have', filing: { visibility, division, minLevel }, items:
+ * [{ sha256, name, folderId, fresh? }] } → { have: [{ sha256, name, folderId,
+ * fresh, verdict, copy, elsewhere }] }, one per distinct item, in order.
+ * Read-only. Which of a folder upload's files are already in the library, by
+ * fingerprint, for the run's filing (checked as a start checks it: 403
+ * filing when this login may not file there) and each file's destination
+ * (folderId, null the top; fresh: a folder the run has still to make, so
+ * nothing can be in it). Only copies this login may read are ever looked at,
+ * each with its folder chain read in the same statement (confirmNow), so
+ * "not there" and "there but not yours to read" are the same answer; plan
+ * sets and unfinished uploads never count. See haveVerdict.
+ */
+async function haveFiles(c, authz, body) {
+  const s0 = requireScope(authz);
+  const sql = sqlOf(c);
+  const b = body && typeof body === 'object' ? body : {};
+  const items = haveItemsFrom(b.items);
+  const f = b.filing && typeof b.filing === 'object' && !Array.isArray(b.filing) ? b.filing : {};
+  const t = resolveTarget(s0, { visibility: f.visibility, division: f.division, minLevel: f.minLevel });
+  const filing = { visibility: t.visibility, division: t.division, min_level: t.minLevel };
+  const s = await withFolders(sql, s0);
+
+  const hashes = [...new Set(items.map(x => x.sha))];
+  const named = [...new Set(items.filter(x => !x.fresh && x.folderId != null).map(x => x.folderId))];
+  const topNamed = items.some(x => !x.fresh && x.folderId == null);
+  const rank = F`CASE WHEN d.folder_id = ANY(${named}::bigint[]) OR (${topNamed}::boolean AND d.folder_id IS NULL) THEN 0 ELSE 1 END,
+      CASE d.status WHEN 'ready' THEN 0 WHEN 'processing' THEN 1 WHEN 'no_text' THEN 2 ELSE 3 END,
+      d.created_at DESC, d.id DESC`;
+  // The readable copies, HAVE_PER_HASH a fingerprint at most (those in a
+  // folder asked about first), then each one whole with its folder chain.
+  const rows = await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN},
+      (d.status = 'processing' AND d.updated_at < NOW() - INTERVAL '10 minutes') AS stuck
+    FROM mathis_library_docs d
+    JOIN (SELECT k.id FROM (
+        SELECT d.id, row_number() OVER (PARTITION BY d.sha256 ORDER BY ${rank}) AS n
+        FROM mathis_library_docs d
+        WHERE ${readableFilter(s)} AND d.sha256 = ANY(${hashes}::text[])
+          AND d.kind IS DISTINCT FROM ${PLAN_KIND} AND d.status <> 'uploading') k
+      WHERE k.n <= ${HAVE_PER_HASH}) keep ON keep.id = d.id
+    WHERE d.company_code = ${s.companyCode}
+    ORDER BY d.sha256, ${rank}`);
+  const bySha = new Map();
+  for (const r of confirmNow(s, recheck(s, rows || []))) {
+    const k = String(r.sha256 || '').toLowerCase();
+    if (!bySha.has(k)) bySha.set(k, []);
+    bySha.get(k).push(r);
+  }
+  return { have: items.map(it => haveVerdict(s, filing, it, bySha.get(it.sha) || [])) };
 }
 
 // ── Downloading ───────────────────────────────────────────────────────────
@@ -1927,16 +2588,30 @@ async function updateDoc(c, authz, id, patch) {
   return metaFor(rows[0], s);
 }
 
-/** Delete a document, its original and its text (the parts and chunks cascade). */
-async function deleteDoc(c, authz, id) {
+/**
+ * Delete a document, its original and its text (the parts and chunks cascade).
+ * { ifUploading: true } (DELETE ?ifUploading=1, the folder upload taking back
+ * an upload it started) deletes it only while it is still unfinished: one
+ * finished in the meantime is kept, and the answer is 409 not_uploading.
+ */
+async function deleteDoc(c, authz, id, { ifUploading = false } = {}) {
   const s0 = requireScope(authz);
   const sql = sqlOf(c);
   const docId = toId(id);
   if (!docId) throw new LibraryError(400, 'id is required.');
   const s = await withFolders(sql, s0);
-  const row = await readableRow(sql, s, docId);
+  let row = await readableRow(sql, s, docId);
+  // Taking back one's own unfinished upload: its owner's alone, whatever its
+  // folder (as finish has it), so one in a folder narrowed past its owner
+  // since the start can still be taken back. Nothing is read by it.
+  let ownUnfinished = false;
+  if (!row && ifUploading) {
+    const own = await ownRow(sql, s, docId);
+    if (own && own.status === 'uploading') { row = own; ownUnfinished = true; }
+  }
   if (!row) throw new LibraryError(404, 'No such document.');
-  if (!manageableBy(s, row)) throw new LibraryError(403, 'You can read this document but not delete it.');
+  if (!ownUnfinished && !manageableBy(s, row)) throw new LibraryError(403, 'You can read this document but not delete it.');
+  if (ifUploading && row.status !== 'uploading') throw new LibraryError(409, NOT_UPLOADING, 'not_uploading');
   // The folder it sits in, and every one above, pinned as read: re-filed or
   // moved since, and nothing is deleted.
   let rows;
@@ -1946,13 +2621,21 @@ async function deleteDoc(c, authz, id) {
         AND d.owner_id = ${row.owner_id} AND d.visibility = ${row.visibility}
         AND d.division IS NOT DISTINCT FROM ${row.division || null}
         AND d.folder_id IS NOT DISTINCT FROM ${row.folder_id == null ? null : Number(row.folder_id)}
-        AND ${pinned(s, chainOf(s, row.folder_id))}
+        AND ${pinned(s, chainOf(s, row.folder_id))}${ifUploading ? F` AND d.status = 'uploading'` : F``}
       RETURNING d.id`);
   } catch (err) {
     if (isConflictError(err)) throw new LibraryError(409, DOC_CHANGED);
     throw err;
   }
-  if (!rows[0]) throw new LibraryError(409, DOC_CHANGED);
+  if (!rows[0]) {
+    if (ifUploading) {
+      // Finished (claimed by its finish) between the read and the delete: kept.
+      const now = await run(sql, F`SELECT d.status FROM mathis_library_docs d
+        WHERE d.id = ${docId} AND d.company_code = ${s.companyCode}`);
+      if (now[0] && now[0].status !== 'uploading') throw new LibraryError(409, NOT_UPLOADING, 'not_uploading');
+    }
+    throw new LibraryError(409, DOC_CHANGED);
+  }
   return { ok: true, id: docId };
 }
 
@@ -1969,10 +2652,13 @@ function folderNameFrom(v) {
 }
 
 /**
- * Make a folder: { name, parentId, visibility, division, minLevel } →
- * { folder }. Filed where a document may be filed; inside a folder this login
- * may read, no more openly than that folder, at most FOLDER_MAX_DEPTH deep.
- * Names may repeat: refusing one would say what is in folders others keep.
+ * Make a folder: { name, parentId, visibility, division, minLevel,
+ * createRef? } → { folder }. Filed where a document may be filed; inside a
+ * folder this login may read, no more openly than that folder, at most
+ * FOLDER_MAX_DEPTH deep. Names may repeat: refusing one would say what is in
+ * folders others keep. createRef (32 lowercase hexadecimal characters, the
+ * folder upload's, one per folder it makes; anything else is ignored): sent
+ * again, the folder it made is the answer.
  */
 async function createFolder(c, authz, body) {
   const s0 = requireScope(authz);
@@ -1983,33 +2669,68 @@ async function createFolder(c, authz, body) {
   const target = resolveTarget(s0, { visibility: b.visibility, division: b.division, minLevel: b.minLevel }, 'folder');
 
   const s = await withFolders(sql, s0);
+  // The same create sent again (its answer was lost, or the browser sent it
+  // once more by itself on a dropped connection): the folder it made, never
+  // a second one of the same name (folderByRef). Looked up before anything
+  // is checked again, as for a start's uploadRef.
+  const ref = uploadRefFrom(b.createRef);
+  const want = { name, parentId, target };
+  if (ref) {
+    const again = await folderByRef(sql, s, ref, want);
+    if (again) return again;
+  }
   let pin = [];
   if (parentId != null) {
-    if (!folderReadable(s, parentId)) throw new LibraryError(404, NO_FOLDER);
+    if (!folderReadable(s, parentId)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
     const parent = s.folders.byId.get(parentId);
     if (!within(target, parent)) throw notWithin('folder', parent, s);
-    if (depthOf(s, parentId) + 1 > FOLDER_MAX_DEPTH) throw new LibraryError(400, TOO_DEEP);
+    if (depthOf(s, parentId) + 1 > FOLDER_MAX_DEPTH) throw new LibraryError(400, TOO_DEEP, 'too_deep');
     pin = chainOf(s, parentId);
   }
-  if (s.folders.byId.size >= FOLDER_MAX) throw new LibraryError(409, TOO_MANY_FOLDERS);
+  if (s.folders.byId.size >= FOLDER_MAX) throw new LibraryError(409, TOO_MANY_FOLDERS, 'too_many_folders');
 
   let rows;
   try {
     rows = await run(sql, F`INSERT INTO mathis_library_folders AS f
-        (company_code, parent_id, owner_id, owner_name, name, visibility, division, min_level)
+        (company_code, parent_id, owner_id, owner_name, name, visibility, division, min_level${ref ? F`, create_ref` : F``})
       SELECT ${s.companyCode}, ${parentId}, ${s.userId}, ${safeText(authz.username, 60) || null}, ${name},
-             ${target.visibility}, ${target.division}, ${target.minLevel}
+             ${target.visibility}, ${target.division}, ${target.minLevel}${ref ? F`, ${ref}` : F``}
       WHERE ${pinned(s, pin)}
         AND (SELECT count(*) FROM mathis_library_folders n WHERE n.company_code = ${s.companyCode}) < ${FOLDER_MAX}
       RETURNING ${FOLDER_COLS}`);
   } catch (err) {
-    if (parentId != null && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER);
-    if (isConflictError(err)) throw new LibraryError(409, FOLDER_CHANGED);
+    // The same create twice at once: the unique index lets one in; the
+    // other answers with that one's folder.
+    if (ref && isUniqueError(err)) {
+      const again = await folderByRef(sql, s, ref, want);
+      if (again) return again;
+      throw new LibraryError(409, FOLDER_REF_CONFLICT, 'ref_conflict');
+    }
+    if (parentId != null && isForeignKeyError(err)) throw new LibraryError(404, NO_FOLDER, 'no_folder');
+    if (isConflictError(err)) throw new LibraryError(409, FOLDER_CHANGED, 'changed');
     throw err;
   }
-  if (!rows[0]) throw new LibraryError(409, FOLDER_CHANGED);
+  if (!rows[0]) throw new LibraryError(409, FOLDER_CHANGED, 'changed');
   noteFolder(s, rows[0]);
   return folderMetaFor(rows[0], s);
+}
+
+/**
+ * The folder this login's create with reference `ref` made, when it is the
+ * same create: the same name, parent and filing → the folder, exactly as
+ * the first answer gave it. The same reference on anything else (or on a
+ * folder renamed, moved or re-filed since): 409 ref_conflict. None: null.
+ */
+async function folderByRef(sql, s, ref, want) {
+  const rows = await run(sql, F`SELECT ${FOLDER_COLS} FROM mathis_library_folders f
+    WHERE f.company_code = ${s.companyCode} AND f.owner_id = ${s.userId} AND f.create_ref = ${ref}`);
+  const r = (rows || [])[0];
+  if (!r) return null;
+  const same = r.name === want.name && (r.parent_id == null ? null : Number(r.parent_id)) === want.parentId
+    && r.visibility === want.target.visibility && (r.division || null) === (want.target.division || null)
+    && r.min_level === want.target.minLevel;
+  if (!same) throw new LibraryError(409, FOLDER_REF_CONFLICT, 'ref_conflict');
+  return folderMetaFor(r, s);
 }
 
 /**
@@ -2572,6 +3293,208 @@ async function searchLibrary(c, authz, query, { limit } = {}) {
   return { ...out, matchedBy: results.length ? 'words' : null, results };
 }
 
+// ── The drawer's search box (GET ?q=) ─────────────────────────────────────
+
+const FIND_MIN_CHARS  = 2;      // shorter answers nothing, and reads nothing
+const FIND_FOLDERS    = 50;     // folders whose name matches
+const FIND_DOCS       = 50;     // documents whose title or file name matches
+const FIND_INSIDE     = 30;     // documents whose text matches, one hit each
+const FIND_INSIDE_SCAN = FIND_INSIDE * 4;   // the fallback's newest documents with a passage holding a word
+const FIND_WORDS      = 8;      // words of a query matched against names
+const FIND_QUOTES = /^["'\u2018\u2019\u201c\u201d]+|["'\u2018\u2019\u201c\u201d]+$/g;
+
+/** A query's words for a name match: split on spaces, outer quotes off, each once (any case), at most FIND_WORDS. */
+function findWords(q) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of String(q).split(' ')) {
+    const w = raw.replace(FIND_QUOTES, '');
+    const k = w.toLowerCase();
+    if (!w || seen.has(k)) continue;
+    seen.add(k);
+    out.push(w);
+    if (out.length >= FIND_WORDS) break;
+  }
+  return out;
+}
+
+/**
+ * Everything this login may read that a query finds, in every folder — not
+ * only the folder open in the drawer, and not only the newest LIST_LIMIT
+ * documents the listing holds (GET ?q=):
+ *   folders    whose name holds every word of the query (any case; % and _
+ *              are matched as themselves), by name;
+ *   documents  whose title or file name holds every word, newest first;
+ *   inside     documents whose text matches, by searchLibrary's rules
+ *              (ranked full-text search, else its longest words), ONE hit
+ *              each — its best passage, as plain text, and its page or
+ *              sheet — so a plan set of many sheets is one result like any
+ *              other file. A document already among `documents` is not
+ *              repeated here. The longest-words fallback, which runs on
+ *              every pause in typing a word not yet whole, stops early: it
+ *              reads only the newest FIND_INSIDE_SCAN documents holding one.
+ * Each group holds at most FIND_FOLDERS, FIND_DOCS and FIND_INSIDE, and
+ * truncated says which groups left more out. Every folder and document is
+ * as the listing gives it (folderMetaFor, metaFor) with its place, `path`:
+ * the names of the folders it sits in, from the top ([] at the top; null if
+ * a name could not be read, so none is guessed). The read rule is the
+ * listing's, in all three: readableFilter, recheck and confirmNow for
+ * documents, the readable tree and each row's own chain for folders — the
+ * folders named on a path too, each read with its chain in the statement
+ * that reads its name. A folder or document this login cannot read is never
+ * matched, never named on a path and never counted.
+ *
+ * A query of fewer than FIND_MIN_CHARS characters answers nothing, without
+ * a statement.
+ */
+async function findInLibrary(c, authz, query) {
+  const s0 = requireScope(authz);
+  const q = cleanQuery(typeof query === 'string' ? query : '');
+  const out = { query: q, folders: [], documents: [], inside: [], truncated: { folders: false, documents: false, inside: false } };
+  if ([...q].length < FIND_MIN_CHARS) return out;
+  const sql = sqlOf(c);
+  const s = await withFolders(sql, s0);
+  const pats = findWords(q).map(w => '%' + likeEscape(w) + '%');
+  const prefix = likeEscape(q) + '%';
+  const keep = (rows, max, group) => {
+    out.truncated[group] = rows.length > max;
+    return rows.slice(0, max);
+  };
+
+  // Folders, by name: only among the ids the tree says this login may read.
+  let folderRows = [];
+  const fids = [...s.folders.readable];
+  if (pats.length && fids.length) {
+    const rows = (await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain
+      FROM mathis_library_folders f
+      WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${fids}::bigint[])
+        AND f.name ILIKE ALL(${pats}::text[])
+      ORDER BY (f.name ILIKE ${prefix}) DESC, lower(f.name), f.id
+      LIMIT ${FIND_FOLDERS + 1}`)) || [];
+    folderRows = keep(rows.filter(r => folderRowNow(s, r)), FIND_FOLDERS, 'folders');
+  }
+
+  // Documents, by title or file name (each word in one or the other).
+  let docRows = [];
+  if (pats.length) {
+    const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN} FROM mathis_library_docs d
+      WHERE ${readableFilter(s)}
+        AND (d.title || ' ' || d.filename) ILIKE ALL(${pats}::text[])
+      ORDER BY (d.title ILIKE ${prefix}) DESC, d.created_at DESC, d.id DESC
+      LIMIT ${FIND_DOCS + 1}`)) || [];
+    docRows = keep(confirmNow(s, recheck(s, rows)), FIND_DOCS, 'documents');
+  }
+  const named = docRows.map(r => Number(r.id));
+
+  // Documents, by their text: the best passage of each, ranked. A document
+  // already found by name is not repeated here, but it still counts as the
+  // text search having matched, so the fallback below is not run for
+  // nothing; it is read last, so it never takes another's place, and no
+  // passage is made for it.
+  const ranked = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, b.page AS hit_page, b.named AS hit_named,
+         CASE WHEN b.named THEN NULL
+              ELSE ts_headline('english', b.body, websearch_to_tsquery('english', ${q}), ${HEADLINE_OPTS}) END AS hit_text
+    FROM (
+      SELECT x.doc_id, x.page, x.body, x.rank, x.created_at, x.named
+      FROM (
+        SELECT c.doc_id, c.chunk_no, c.page, c.body, d.created_at, (d.id = ANY(${named}::bigint[])) AS named,
+               ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) AS rank,
+               row_number() OVER (PARTITION BY c.doc_id
+                                  ORDER BY ts_rank(c.tsv, websearch_to_tsquery('english', ${q})) DESC, c.chunk_no) AS nth
+        FROM mathis_library_chunks c
+        JOIN mathis_library_docs d ON d.id = c.doc_id AND d.company_code = c.company_code
+        WHERE c.company_code = ${s.companyCode}
+          AND c.tsv @@ websearch_to_tsquery('english', ${q})
+          AND d.status = 'ready'
+          AND ${readableFilter(s)}
+      ) x
+      WHERE x.nth = 1
+      ORDER BY x.named, x.rank DESC, x.created_at DESC, x.doc_id DESC
+      LIMIT ${FIND_INSIDE + 1}
+    ) b
+    JOIN mathis_library_docs d ON d.id = b.doc_id AND d.company_code = ${s.companyCode}
+    WHERE ${readableFilter(s)}
+    ORDER BY b.named, b.rank DESC, b.created_at DESC, b.doc_id DESC`)) || [];
+  let insideRows = confirmNow(s, recheck(s, ranked)).filter(r => !truthy(r.hit_named));
+  let snippet = r => snippetOf(r.hit_text);
+  const words = ranked.length ? [] : fallbackWords(q);
+  if (words.length) {
+    // Nothing ranked (stop words, a part number, a misspelling the stemmer
+    // keeps whole, a word still being typed): the passage holding most of
+    // the query's longest words. Bounded as Mathis's own fallback is: only
+    // the newest FIND_INSIDE_SCAN documents with a passage holding one, each
+    // with its best passage, so the statement stops early instead of
+    // reading and sorting every passage in the library; of those, the ones
+    // holding the most words first.
+    const wpats = words.map(w => '%' + likeEscape(w) + '%');
+    // The documents are put in order on their own first (OFFSET 0 keeps
+    // that step whole), so the passages are read one document at a time,
+    // newest first, only until enough are found, whatever the planner
+    // thinks of a small library.
+    const rows = (await run(sql, F`SELECT ${DOC_COLS}, ${DOC_CHAIN}, b.page AS hit_page, b.body AS hit_text, b.hits AS hit_count
+      FROM (
+        SELECT k.id, k.created_at, p.page, p.body, p.hits
+        FROM (
+          SELECT d.id, d.company_code, d.created_at FROM mathis_library_docs d
+          WHERE ${readableFilter(s)}
+            AND d.status = 'ready'
+            AND NOT (d.id = ANY(${named}::bigint[]))
+          ORDER BY d.created_at DESC, d.id DESC
+          OFFSET 0
+        ) k
+        CROSS JOIN LATERAL (
+          SELECT c.page, c.body, h.hits
+          FROM mathis_library_chunks c
+          CROSS JOIN LATERAL (SELECT count(*)::int AS hits FROM unnest(${wpats}::text[]) AS w(p) WHERE c.body ILIKE w.p) h
+          WHERE c.doc_id = k.id AND c.company_code = k.company_code
+            AND c.body ILIKE ANY(${wpats}::text[])
+          ORDER BY h.hits DESC, c.chunk_no
+          LIMIT 1
+        ) p
+        ORDER BY k.created_at DESC, k.id DESC
+        LIMIT ${FIND_INSIDE_SCAN}
+      ) b
+      JOIN mathis_library_docs d ON d.id = b.id AND d.company_code = ${s.companyCode}
+      WHERE ${readableFilter(s)}
+      ORDER BY b.created_at DESC, b.id DESC`)) || [];
+    // Most words first; newest first among equals (the sort is stable).
+    insideRows = confirmNow(s, recheck(s, rows)).sort((x, y) => Number(y.hit_count) - Number(x.hit_count));
+    snippet = r => windowAround(r.hit_text, words);
+  }
+  insideRows = keep(insideRows, FIND_INSIDE, 'inside');
+
+  // Places: every folder on every path named in one statement, and only
+  // folders this login may read (pathFrom). Each is read with its chain in
+  // that statement and named only where it passes the rule now
+  // (folderRowNow), as the listing's folders are: a folder narrowed, moved
+  // or re-filed since the tree was read is not named, even with a new name
+  // given meanwhile; the path is then null ("in a folder").
+  const folderOf = r => (r.folder_id != null && folderReadable(s, r.folder_id) ? Number(r.folder_id) : null);
+  const places = new Set();
+  folderRows.forEach(r => { if (r.parent_id != null) places.add(Number(r.parent_id)); });
+  docRows.concat(insideRows).forEach(r => { const f = folderOf(r); if (f != null) places.add(f); });
+  const chainIds = new Set();
+  places.forEach(id => chainOf(s, id).forEach(f => chainIds.add(f.id)));
+  const nameIds = [...chainIds].filter(id => folderReadable(s, id));
+  const names = new Map();
+  if (nameIds.length) {
+    const rows = (await run(sql, F`SELECT ${FOLDER_COLS}, ${folderChainOf('f.id', 'f.company_code')} AS folder_chain
+      FROM mathis_library_folders f
+      WHERE f.company_code = ${s.companyCode} AND f.id = ANY(${nameIds}::bigint[])`)) || [];
+    rows.filter(r => folderRowNow(s, r)).forEach(r => names.set(Number(r.id), r.name));
+  }
+  const pathOf = id => (id == null ? [] : pathFrom(s, id, names));
+
+  out.folders = folderRows.map(r => ({ ...folderMetaFor(r, s), path: pathOf(r.parent_id == null ? null : Number(r.parent_id)) }));
+  out.documents = docRows.map(r => ({ ...metaFor(r, s), path: pathOf(folderOf(r)) }));
+  out.inside = insideRows.map(r => ({
+    ...metaFor(r, s),
+    path: pathOf(folderOf(r)),
+    match: { snippet: snippet(r), page: num(r.hit_page), pageLabel: pageLabel(r.content_type) },
+  }));
+  return out;
+}
+
 /**
  * Read a document's text from a chunk on, up to maxChars, with a marker at
  * each new page ("[page 3]", "[slide 3]", "[sheet 3]"). nextChunk is where to
@@ -2642,11 +3565,19 @@ module.exports = {
   // the endpoint
   listing, getDocument, startUpload, putPart, finishUpload, rereadDocument, readPart, updateDoc, deleteDoc, limits,
   createFolder, updateFolder, deleteFolder, clearCheck, clearFolder,
+  // the folder upload
+  haveFiles, folderListing, unfinishedUploads, HAVE_MAX, HAVE_PER_HASH,
   // folders: the rule
   FOLDER_MAX_DEPTH, FOLDER_NAME_MAX, FOLDER_MAX, FOLDER_LOAD_MAX,
   withFolders, folderScope, folderReadable, folderManageable,
   // Mathis
-  documentsFor, searchLibrary, readDocument, textForAttachment,
+  documentsFor, searchLibrary, readDocument, textForAttachment, READ_MIN,
+  // the drawer's search box
+  findInLibrary, FIND_MIN_CHARS, FIND_FOLDERS, FIND_DOCS, FIND_INSIDE, TITLE_MAX,
+  // Mathis files what it is given (PR 1F)
+  fileSource, findSources, folderSources, headText, HEAD_CHARS,
+  // the widget's Text view (a preview of a file's stored text)
+  textPages, TEXT_PAGE_CHUNKS,
   // plan sets (./mathis-plans.js reads and writes them through these)
   PLAN_KIND, PLAN_CONTENT_TYPE, PLAN_MAX_SHEETS, PLAN_MAX_SHEET_BYTES, PLAN_MAX_SET_BYTES,
   PLANS_READ_ELSEWHERE, PLAN_NOT_SALES, SALES_NO_PLANS, DRAWING_NOTE, planCanAdd,
@@ -2666,5 +3597,7 @@ module.exports = {
     cleanText, cleanFilename, fallbackWords, likeEscape, partsProblem, resolveTarget, ocrError, readError,
     filingReadable, readableFolderSet, within, accessWords, cleanFolderName, chainOf, heightOf, depthOf, canFileAt,
     chainReadable, readableNow, isConflictError, folderChainOf, clearTally, countFrom, sealClear, openClear,
+    cleanTitle, readErrorCode, ocrErrorCode, chainCovers, haveVerdict, rereadable, uploadRefFrom, isUniqueError,
+    findWords,
   },
 };

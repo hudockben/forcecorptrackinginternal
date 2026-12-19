@@ -22,7 +22,7 @@
  * POST   /api/documents?division=turf               — register a file the browser just uploaded
  * POST   /api/documents?division=turf&folder=1      — create one user folder
  * PATCH  /api/documents?division=turf&id=X          — rename, re-file, link, unlink, restore
- * DELETE /api/documents?division=turf&id=X          — soft delete (admin only)
+ * DELETE /api/documents?division=turf&id=X          — soft delete (admin; or the uploader, within 24 h of uploading)
  * DELETE /api/documents?division=turf&folderId=X    — delete an empty user folder
  *
  * File BYTES never pass through here — the browser PUTs them straight to
@@ -94,6 +94,18 @@ const GENERAL_FOLDERS = [
 
 const TRASH_WINDOW_DAYS = 30;
 
+// How long after uploading a file its uploader may move it to the trash
+// themselves (owner's decision, 2026-12-17). Restore stays with an
+// administrator, as does deleting anything else.
+const OWN_TRASH_HOURS = 24;
+
+// Whose upload a document is, the same way the PATCH rule for "your own
+// uploads" decides it: the token's username, exactly as stored in uploaded_by
+// (case and all). A login with no username owns nothing.
+function ownerName(payload) {
+  return payload && payload.username ? String(payload.username) : '';
+}
+
 function newId() {
   return crypto.randomUUID();
 }
@@ -102,7 +114,32 @@ function isUniqueViolation(err) {
   return err && (err.code === '23505' || /duplicate key value/i.test(err.message || ''));
 }
 
+// A request Mathis runs on a user's behalf (api/lib/mathis-actions/invoke.js)
+// carries req.mathis as an OWN property of the request object: nothing a
+// browser sends over HTTP can set it. Its only use here is the audit row's
+// detail, `via:'mathis'` and the action id, so an administrator reading the
+// document history can tell a file Mathis filed from one the page filed. The
+// tag rides on a copy of the auth payload under a Symbol key, which no JSON
+// ever carries and no caller's object is changed for.
+const MATHIS_AUDIT = Symbol('mathisAudit');
+
+function mathisTag(req) {
+  if (!req || !Object.prototype.hasOwnProperty.call(req, 'mathis')) return null;
+  const m = req.mathis;
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+  const actionId = typeof m.actionId === 'string' && /^[0-9a-f]{32}$/.test(m.actionId) ? m.actionId : null;
+  return actionId ? { via: 'mathis', action_id: actionId } : null;
+}
+
+function withMathisTag(payload, req) {
+  const tag = payload ? mathisTag(req) : null;
+  if (!tag) return payload;
+  return Object.assign({}, payload, { [MATHIS_AUDIT]: tag });
+}
+
 async function audit(sql, { companyCode, division, documentId, folderId, projectId, action, payload, detail }) {
+  const via = payload && payload[MATHIS_AUDIT];
+  if (via) detail = Object.assign({}, detail || {}, via);
   try {
     await sql`
       INSERT INTO document_audit_log
@@ -407,6 +444,82 @@ async function fileLineUnderCostCode(sql, { companyCode, division, projectId: or
   }
 }
 
+/**
+ * DELETE ?id for a caller who is not an administrator but may upload in this
+ * division: moves the file to the trash only if the caller uploaded it, and
+ * uploaded it less than OWN_TRASH_HOURS ago.
+ *
+ * Decided in ONE statement, on the database's clock: the conditions are the
+ * UPDATE's own WHERE, so nothing can change between the check and the write
+ * (an administrator trashing it, a second click, the hour running out), and a
+ * device's clock decides nothing. Only when no row moved is the document read
+ * again, to say why. The write is the administrator's soft delete exactly —
+ * the same three columns, links and folders left as they are — so a restore
+ * brings it back the same way.
+ */
+async function trashOwnUpload(sql, res, { id, companyCode, division, payload }) {
+  const me = ownerName(payload);
+  const hit = me ? await sql`
+    UPDATE project_documents
+    SET    deleted_at  = NOW(),
+           deleted_by  = ${me},
+           purge_after = NOW() + make_interval(days => ${TRASH_WINDOW_DAYS})
+    WHERE  id = ${id} AND company_code = ${companyCode} AND division = ${division}
+      AND  deleted_at IS NULL
+      AND  uploaded_by = ${me}
+      AND  uploaded_at > NOW() - make_interval(hours => ${OWN_TRASH_HOURS})
+    RETURNING id, project_id, filename, uploaded_at
+  ` : [];
+
+  if (hit.length) {
+    await audit(sql, {
+      companyCode, division, projectId: hit[0].project_id, documentId: id,
+      action: 'DELETE', payload,
+      detail: {
+        filename: hit[0].filename,
+        recoverable_days: TRASH_WINDOW_DAYS,
+        // How this delete was allowed: the uploader's own, inside the window.
+        own_upload: true,
+        within_hours: OWN_TRASH_HOURS,
+        uploaded_at: hit[0].uploaded_at instanceof Date ? hit[0].uploaded_at.toISOString() : hit[0].uploaded_at,
+      },
+    });
+    return res.json({ ok: true, recoverableDays: TRASH_WINDOW_DAYS });
+  }
+
+  const rows = await sql`
+    SELECT uploaded_by, deleted_at,
+           (uploaded_at > NOW() - make_interval(hours => ${OWN_TRASH_HOURS})) AS recent
+    FROM   project_documents
+    WHERE  id = ${id} AND company_code = ${companyCode} AND division = ${division}
+  `;
+  if (!rows.length) return res.status(404).json({ error: 'Document not found' });
+  const d = rows[0];
+  const mine = me !== '' && d.uploaded_by === me;
+
+  if (!mine) {
+    return res.status(403).json({
+      error: 'You can only move your own uploads to the trash. Ask an administrator to delete this one.',
+      reason: 'not_own',
+    });
+  }
+  // Already in the trash — by an earlier click, another tab, or an
+  // administrator. What was asked for is so; nothing is written again, so
+  // the dates it will be purged by stay as they were.
+  if (d.deleted_at) {
+    return res.json({ ok: true, alreadyDeleted: true, recoverableDays: TRASH_WINDOW_DAYS });
+  }
+  if (!d.recent) {
+    return res.status(403).json({
+      error: `You can move your own upload to the trash only within ${OWN_TRASH_HOURS} hours of uploading it. Ask an administrator to delete it.`,
+      reason: 'too_old',
+    });
+  }
+  // Live, yours and recent now, but not a moment ago: it was restored in
+  // between. Nothing was written; asking again decides it afresh.
+  return res.status(409).json({ error: 'That file changed just now. Try again.' });
+}
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
@@ -418,7 +531,7 @@ module.exports = async (req, res) => {
   // order's own division or that division's tab shows an empty paperclip. So
   // the division check runs in two stages: the ordinary one first, and only if
   // that fails, a carve-out limited to one named purchase order.
-  const payload = await requireAuth(req, res);
+  const payload = withMathisTag(await requireAuth(req, res), req);
   if (!payload) return;
   const { companyCode } = payload;
   const division = normalizeDivision(req.query.division || (req.body && req.body.division)) || 'turf';
@@ -733,6 +846,14 @@ module.exports = async (req, res) => {
         ORDER  BY sort_order ASC, name ASC
       `;
 
+      // Which of these the caller may move to the trash, decided here on the
+      // database's clock rather than by the page on the device's: an
+      // administrator any of them; anyone else who may upload here, their own
+      // uploads for OWN_TRASH_HOURS after uploading (DELETE ?id holds them to
+      // the same rule). trashUntil says when that stops, and serverNow is the
+      // database's time of this read, so the page can count down from the
+      // gap between the two without trusting its own clock.
+      const me = ownerName(payload);
       const documents = await sql`
           SELECT
           d.id, d.project_id, d.filename, d.content_type, d.size_bytes, d.note,
@@ -740,7 +861,10 @@ module.exports = async (req, res) => {
           COALESCE(jsonb_agg(DISTINCT l.target_id) FILTER (WHERE l.link_type = 'folder'), '[]'::jsonb) AS folder_ids,
           COALESCE(jsonb_agg(DISTINCT l.target_id) FILTER (WHERE l.link_type = 'po'),     '[]'::jsonb) AS po_ids,
           COALESCE(jsonb_agg(DISTINCT l.target_id) FILTER (WHERE l.link_type = 'procurement'), '[]'::jsonb) AS procurement_ids,
-          COALESCE(jsonb_agg(DISTINCT l.target_id) FILTER (WHERE l.link_type = 'po_line'), '[]'::jsonb) AS po_line_ids
+          COALESCE(jsonb_agg(DISTINCT l.target_id) FILTER (WHERE l.link_type = 'po_line'), '[]'::jsonb) AS po_line_ids,
+          NOW() AS db_now,
+          (d.uploaded_by = ${me} AND d.uploaded_at > NOW() - make_interval(hours => ${OWN_TRASH_HOURS})) AS own_recent,
+          d.uploaded_at + make_interval(hours => ${OWN_TRASH_HOURS}) AS own_trash_until
         FROM   project_documents d
         LEFT   JOIN document_links l ON l.document_id = d.id
         WHERE  d.company_code = ${companyCode}
@@ -750,10 +874,20 @@ module.exports = async (req, res) => {
         GROUP  BY d.id
         ORDER  BY d.uploaded_at DESC
       `;
+      const isoOf = t => (t == null ? null : new Date(t).toISOString());
+      const trashOut = r => {
+        const own = !caps.canDelete && caps.canUpload && me !== '' && r.own_recent === true;
+        return {
+          ...documentOut(r),
+          canTrash:   Boolean(caps.canDelete || own),
+          trashUntil: own ? isoOf(r.own_trash_until) : null,
+        };
+      };
 
       return res.json({
         folders:   folders.map(folderOut),
-        documents: documents.map(documentOut),
+        documents: documents.map(trashOut),
+        serverNow: documents.length ? isoOf(documents[0].db_now) : null,
         caps,
         version,
       });
@@ -1134,6 +1268,15 @@ module.exports = async (req, res) => {
         }
       }
 
+      // A replay of the same register (S2b). A register cut off after its
+      // INSERT (a platform timeout, a dropped connection) leaves the row with
+      // some of its links or none, and every later attempt used to answer 409
+      // while the file sat half-filed. When the existing row is this same
+      // uploader's same ticket — same id, storage key, division and job, not
+      // in the trash, under 24 hours old — the link inserts below run again
+      // (each is ON CONFLICT DO NOTHING) and the answer is 200 {already:true}.
+      // Every other duplicate stays the 409 it always was.
+      let already = null;
       try {
         await sql`
           INSERT INTO project_documents
@@ -1145,15 +1288,34 @@ module.exports = async (req, res) => {
              ${payload.username || null})
         `;
       } catch (err) {
-        if (isUniqueViolation(err)) return res.status(409).json({ error: 'That document is already registered' });
-        throw err;
+        if (!isUniqueViolation(err)) throw err;
+        const prior = await sql`
+          SELECT id, project_id, filename, content_type, size_bytes, note, uploaded_by, uploaded_at
+            FROM project_documents
+           WHERE id = ${id} AND company_code = ${companyCode} AND division = ${division}
+             AND storage_key = ${storageKey}
+             AND deleted_at IS NULL
+             AND uploaded_at > NOW() - INTERVAL '24 hours'
+        `;
+        const p = prior[0];
+        const sameJob = p && String(p.project_id || '') === String(projectId || '');
+        const sameUploader = p && p.uploaded_by && payload.username && p.uploaded_by === payload.username;
+        if (!p || !sameJob || !sameUploader) {
+          return res.status(409).json({ error: 'That document is already registered' });
+        }
+        already = p;
       }
+      // Links this request actually added; on a replay the audit row is
+      // written only when one was.
+      let linksAdded = 0;
+      const added = rows => { linksAdded += (rows && rows.length) || 0; };
 
-      await sql`
+      added(await sql`
         INSERT INTO document_links (document_id, company_code, link_type, target_id, created_by)
         VALUES (${id}, ${companyCode}, 'folder', ${folderId}, ${payload.username || null})
         ON CONFLICT DO NOTHING
-      `;
+        RETURNING document_id
+      `);
       // A delivery's file goes on the delivery and on its order in ONE
       // statement, so it is on the order exactly when it is on the delivery.
       // Written as two, a register cut off between them (a platform timeout,
@@ -1164,18 +1326,20 @@ module.exports = async (req, res) => {
       const poLineTargetId = poLineId ? poLineDocs.poLineTarget(poId, poLineId) : null;
       if (poId) {
         if (poLineTargetId) {
-          await sql`
+          added(await sql`
             INSERT INTO document_links (document_id, company_code, link_type, target_id, created_by)
             VALUES (${id}, ${companyCode}, 'po',      ${poId},           ${payload.username || null}),
                    (${id}, ${companyCode}, 'po_line', ${poLineTargetId}, ${payload.username || null})
             ON CONFLICT DO NOTHING
-          `;
+            RETURNING document_id
+          `);
         } else {
-          await sql`
+          added(await sql`
             INSERT INTO document_links (document_id, company_code, link_type, target_id, created_by)
             VALUES (${id}, ${companyCode}, 'po', ${poId}, ${payload.username || null})
             ON CONFLICT DO NOTHING
-          `;
+            RETURNING document_id
+          `);
         }
         // ...and into that PO's own subfolder, which is the "own folder but
         // duplicated at the job level" behaviour the design calls for.
@@ -1190,11 +1354,12 @@ module.exports = async (req, res) => {
           username: payload.username,
         });
         if (poFolderId) {
-          await sql`
+          added(await sql`
             INSERT INTO document_links (document_id, company_code, link_type, target_id, created_by)
             VALUES (${id}, ${companyCode}, 'folder', ${poFolderId}, ${payload.username || null})
             ON CONFLICT DO NOTHING
-          `;
+            RETURNING document_id
+          `);
         }
       }
 
@@ -1205,15 +1370,17 @@ module.exports = async (req, res) => {
       let costCodeFolderId = null;
       const extraFolderIds = [];   // a second cost-code folder, when a line of each kind named one
       if (procurementId) {
-        await sql`
+        added(await sql`
           INSERT INTO document_links (document_id, company_code, link_type, target_id, created_by)
           VALUES (${id}, ${companyCode}, 'procurement', ${procurementId}, ${payload.username || null})
           ON CONFLICT DO NOTHING
-        `;
+          RETURNING document_id
+        `);
         const filed = await fileUnderCostCode(sql, {
           companyCode, division, projectId, documentId: id, procurementId, payload,
         });
         costCodeFolderId = filed ? filed.folderId : null;
+        if (filed && filed.linked) linksAdded++;
       }
 
       // Attached to a delivery line: the links to the line and its order are
@@ -1223,18 +1390,39 @@ module.exports = async (req, res) => {
         const filed = await fileLineUnderCostCode(sql, {
           companyCode, division, projectId, documentId: id, po: poLineOrder, line: poLine, payload,
         });
+        if (filed && filed.linked) linksAdded++;
         if (filed && !costCodeFolderId) costCodeFolderId = filed.folderId;
         else if (filed) extraFolderIds.push(filed.folderId);
       }
 
-      await audit(sql, {
-        companyCode, division, projectId, documentId: id, folderId,
-        action: 'UPLOAD', payload,
-        detail: {
-          filename, size_bytes: trueSize, declared_bytes: sizeBytes, po_id: poId,
-          procurement_id: procurementId, po_line_id: poLineTargetId, cost_code_folder_id: costCodeFolderId,
-        },
-      });
+      if (!already || linksAdded > 0) {
+        await audit(sql, {
+          companyCode, division, projectId, documentId: id, folderId,
+          action: 'UPLOAD', payload,
+          detail: {
+            filename, size_bytes: trueSize, declared_bytes: sizeBytes, po_id: poId,
+            procurement_id: procurementId, po_line_id: poLineTargetId, cost_code_folder_id: costCodeFolderId,
+            ...(already ? { completed_links: linksAdded } : {}),
+          },
+        });
+      }
+
+      if (already) {
+        return res.status(200).json({
+          already: true,
+          document: {
+            id, project_id: already.project_id || null, filename: already.filename,
+            content_type: already.content_type, size_bytes: Number(already.size_bytes) || trueSize,
+            note: already.note || null, uploaded_by: already.uploaded_by || null,
+            uploaded_at: already.uploaded_at instanceof Date ? already.uploaded_at.toISOString() : already.uploaded_at,
+            folder_ids: [...new Set([folderId, costCodeFolderId, ...extraFolderIds].filter(Boolean))],
+            po_ids: poId ? [poId] : [],
+            procurement_ids: procurementId ? [procurementId] : [],
+            po_line_ids: poLineTargetId ? [poLineTargetId] : [],
+          },
+          costCodeFolderId,
+        });
+      }
 
       return res.status(201).json({
         document: {
@@ -1624,7 +1812,13 @@ module.exports = async (req, res) => {
       const id = req.query.id ? String(req.query.id) : null;
       if (!id) return res.status(400).json({ error: 'id is required' });
       if (!caps.canDelete) {
-        return res.status(403).json({ error: 'Only an administrator can delete a document' });
+        // Not an administrator: only the uploader's own trash within
+        // OWN_TRASH_HOURS of uploading, and only at a level that may upload
+        // here now (caps is read from the account as it is now).
+        if (!caps.canUpload) {
+          return res.status(403).json({ error: 'Only an administrator can delete a document', reason: 'level' });
+        }
+        return trashOwnUpload(sql, res, { id, companyCode, division, payload });
       }
 
       const rows = await sql`

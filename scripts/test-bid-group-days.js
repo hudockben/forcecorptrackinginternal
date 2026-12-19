@@ -205,8 +205,10 @@ for (const file of FILES) {
   assert('every sub code row counts its own days',
     /const bDays  = daysWorkedForBidItem\(b, projId\);/.test(js) &&
     /<td class="num days">\$\{bDays \? bDays \+ ' day'/.test(js));
+  // Below level 3 the money columns before it are not drawn (perm.canSeeJobCost);
+  // it stays the last column either way.
   assert('the column is the last one, after Variance',
-    /<th class="num">Variance<\/th>\s*<th class="num">Days Worked<\/th>/.test(js));
+    /<th class="num">Variance<\/th>(`\s*:\s*''\})?\s*<th class="num">Days Worked<\/th>\s*<\/tr><\/thead>/.test(js));
   // The three roll-up rows each count their own scope. Summing the rows above
   // would double-count a date two sub codes were both worked on.
   assert('the cost-code subtotal prints the group\'s own count',

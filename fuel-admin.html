@@ -1583,6 +1583,10 @@
     let selected     = new Set();
     let activeTab    = 'pending';
     let editingId    = null;
+    // The open entry's updated_at as the edit modal read it. Its save sends it
+    // as expectUpdatedAt, so an entry changed somewhere else since it was
+    // opened (a Mathis card, another tab) is refused, not saved over.
+    let editingAt    = null;
     // The last gallons figure typed by hand in the edit modal, so correcting
     // the meters and then clearing them again gives that number back rather
     // than a blank. Reset each time the modal opens.
@@ -2373,6 +2377,7 @@
       const e = allEntries.find(x => x.id === id);
       if (!e) return;
       editingId = id;
+      editingAt = e.updated_at || null;
       el('editTitle').textContent =
         `Edit — ${e.employee_username || 'entry'} · ${prettyDate(e.work_date)}`;
       for (const f of FIELDS) {
@@ -2405,6 +2410,7 @@
     function closeEdit() {
       el('editBackdrop').classList.remove('open');
       editingId = null;
+      editingAt = null;
     }
 
     document.getElementById('editBackdrop').addEventListener('click', function (ev) {
@@ -2431,6 +2437,7 @@
 
       const data = {};
       for (const f of FIELDS) data[f.key] = val(f.id);
+      if (editingAt) data.expectUpdatedAt = editingAt;
 
       const btn = el('editSaveBtn');
       btn.disabled = true;
@@ -2439,6 +2446,13 @@
           method: 'PUT', headers: authHeaders(true), body: JSON.stringify(data),
         });
         const j = await res.json();
+        // Changed since this window opened (from Mathis, another tab): the
+        // server wrote nothing. The grid shows the entry as it is now.
+        if (res.status === 409 && j && j.error === 'changed') {
+          if (j.entry) applyUpdate(j.entry);
+          throw new Error('This entry was changed somewhere else (from Mathis or another tab) since you opened it. '
+            + 'Nothing was saved. Close this and open it again to see it as it is now.');
+        }
         if (!res.ok || !j.ok) throw new Error(j.error || 'Save failed');
         applyUpdate(j.entry);
         closeEdit();
@@ -2521,6 +2535,10 @@
     // The "Show retired" box filters the TABLE, never the list itself.
     let vehicles         = [];
     let editingVehicleId = null;
+    // That truck's updated_at as the form read it. The save sends it as
+    // expectUpdatedAt, so a truck changed somewhere else since it was opened
+    // (a Mathis card, another tab) is refused, not saved over.
+    let editingVehicleAt = null;
 
     function vehicleIndex() {
       const m = new Map();
@@ -2619,6 +2637,7 @@
 
     function resetVehicleForm() {
       editingVehicleId = null;
+      editingVehicleAt = null;
       renderAccountRefFields({});
       for (const id of ['v-truck', 'v-vin', 'v-year', 'v-make', 'v-sticker', 'v-notes']) {
         const n = el(id);
@@ -2638,6 +2657,7 @@
       const v = vehicles.find(x => x.id === id);
       if (!v) return;
       editingVehicleId = id;
+      editingVehicleAt = v.updated_at || null;
       el('v-truck').value   = v.truck_number != null ? String(v.truck_number) : '';
       el('v-vin').value     = v.vin || '';
       el('v-year').value    = v.model_year != null ? String(v.model_year) : '';
@@ -2695,6 +2715,7 @@
         account_refs: readAccountRefFields(),
       };
       if (editingVehicleId) body.id = editingVehicleId;
+      if (editingVehicleId && editingVehicleAt) body.expectUpdatedAt = editingVehicleAt;
 
       const btn = el('v-save');
       btn.disabled = true;
@@ -2703,6 +2724,21 @@
           method: 'POST', headers: authHeaders(true), body: JSON.stringify(body),
         });
         const j = await res.json();
+        if (res.status === 409 && j && j.error === 'changed') {
+          // The truck as it is now (the answer carries it) goes into the
+          // list, so Cancel and Edit open that copy and its time: never the
+          // one just refused again. What is typed in the form stays.
+          const now = j.vehicle;
+          if (now && now.id != null) {
+            const at = vehicles.findIndex(v => String(v.id) === String(now.id));
+            if (at >= 0) vehicles[at] = now; else vehicles.push(now);
+            renderVehicles();
+          } else {
+            await loadVehicles();
+          }
+          throw new Error('This truck was changed somewhere else (from Mathis or another tab) since you opened it. '
+            + 'Nothing was saved. Cancel and open it again to see it as it is now.');
+        }
         if (!res.ok || !j.ok) throw new Error(j.error || 'Save failed');
         const saved = j.vehicle;
         const wasEdit = Boolean(editingVehicleId) || vehicles.some(v => v.id === saved.id);
@@ -5893,6 +5929,9 @@
             model_year: existing.model_year, make: existing.make, ifta: existing.ifta,
             ifta_sticker: existing.ifta_sticker, active: existing.active, notes: existing.notes,
             account_refs: Object.assign({}, existing.account_refs || {}, { [account]: ref }),
+            // The whole truck goes back as this page read it, so only over
+            // that: changed since, the server answers 409 and saves nothing.
+            expectUpdatedAt: existing.updated_at || undefined,
           }
         : { truck_number: truck, active: true };
 
@@ -5900,7 +5939,11 @@
         method: 'POST', headers: authHeaders(true), body: JSON.stringify(body),
       });
       const j = await res.json();
-      if (!res.ok || !j.ok) throw new Error(j.error || 'Save failed');
+      if (!res.ok || !j.ok) throw new Error((j.error === 'changed' && j.message) || j.error || 'Save failed');
+      // Kept current here too, so a second id for the same truck in one run
+      // of "add all" builds on this save rather than being refused by it.
+      const i = j.vehicle ? vehicles.findIndex(x => x.id === j.vehicle.id) : -1;
+      if (i >= 0) vehicles[i] = j.vehicle;
       return true;
     }
 
@@ -5959,10 +6002,12 @@
             id: v.id, truck_number: v.truck_number, vin: v.vin, model_year: v.model_year,
             make: v.make, ifta: v.ifta, ifta_sticker: v.ifta_sticker, active: v.active,
             notes: v.notes, account_refs: refs,
+            // As this page read it: changed since, 409 and nothing saved.
+            expectUpdatedAt: v.updated_at || undefined,
           }),
         });
         const j = await res.json();
-        if (!res.ok || !j.ok) throw new Error(j.error || 'Save failed');
+        if (!res.ok || !j.ok) throw new Error((j.error === 'changed' && j.message) || j.error || 'Save failed');
         await loadVehicles();
         // Re-run so the gallons move out of the unmapped list and onto the
         // truck — the point of assigning it was to see that happen.
@@ -6133,6 +6178,112 @@
     }
 
     function goToDivisions() { window.location.replace('divisions.html'); }
+    // ── Changed from Mathis ────────────────────────────────────────────────
+    // A fuel entry, a truck on the vehicle list or a saved statement match
+    // changed from a Mathis card, in this tab or another of this browser
+    // (mathis.js posts { kind: 'fuel' | 'fuel-vehicle' | 'fuel-match',
+    // division, ids } on the 'fct-records' channel). Each is read again when
+    // this tab is showing and no box has the focus: the entries through
+    // applyFilters (not while the edit window is open, a write is in flight or
+    // rows are ticked for a bulk action, which applyFilters would clear), the
+    // vehicle list through loadVehicles (its form is left alone), the saved
+    // matches and the repeat offenders, and the match open on screen. An
+    // entry or a truck open in a form that the card changed says so.
+    window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['fuel', 'fuel-vehicle', 'fuel-match']);
+    const _faOwed = new Map();
+    // One wait at a time: a later message never starts a second timer or a
+    // second focus watch beside the one already waiting.
+    let _faTimer = null;
+    let _faFocusWait = false;
+    let _faShownWait = false;
+    function _faLater() {
+      if (!_faTimer) _faTimer = setTimeout(() => { _faTimer = null; _faRecordsGo(); }, 1500);
+    }
+    function _faRecordsGo() {
+      if (!_faOwed.size) return;
+      if (document.visibilityState === 'hidden') {
+        if (!_faShownWait) {
+          _faShownWait = true;
+          document.addEventListener('visibilitychange', () => { _faShownWait = false; _faRecordsGo(); }, { once: true });
+        }
+        return;
+      }
+      const a = document.activeElement;
+      // A box of the Mathis panel (its question box, a card's typed name) is
+      // not this page's: the change is read at once while the user types on.
+      if (a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)
+        && !(a.closest && a.closest('#mathis-panel'))) {
+        if (!_faFocusWait) {
+          _faFocusWait = true;
+          document.addEventListener('focusout', () => setTimeout(() => { _faFocusWait = false; _faRecordsGo(); }, 0), { once: true });
+        }
+        return;
+      }
+      if (_faOwed.has('fuel')) {
+        // The vehicle list and the matches need not wait on the grid.
+        if (writing || selected.size || el('editBackdrop').classList.contains('open')) _faLater();
+        else { _faOwed.delete('fuel'); applyFilters(); }
+      }
+      if (_faOwed.has('fuel-vehicle')) { _faOwed.delete('fuel-vehicle'); loadVehicles(); }
+      if (_faOwed.has('fuel-match')) {
+        const ids = _faOwed.get('fuel-match');
+        _faOwed.delete('fuel-match');
+        loadSavedMatches();
+        refreshHistory();
+        if (matchResult && matchResult.savedId != null && ids.has(String(matchResult.savedId))) _faMatchAgain(matchResult.savedId);
+      }
+    }
+    // The saved match on screen, read again: gone (deleted from Mathis), it is
+    // cleared as deleteSavedMatch clears it; else its ticks and notes as stored.
+    async function _faMatchAgain(id) {
+      try {
+        const res  = await fetch('/api/fuel-statement-matches?id=' + encodeURIComponent(id), { headers: authHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (!matchResult || String(matchResult.savedId) !== String(id)) return;
+        if (res.status === 404) {
+          matchResult = null;
+          el('matchResults').innerHTML = '';
+          renderSavedMatches();
+          return;
+        }
+        if (!res.ok || !Array.isArray(data.lines)) return;
+        const byId = new Map(data.lines.map(l => [String(l.id), l]));
+        for (const r of matchResult.rows || []) {
+          const l = byId.get(String(r.lineId));
+          if (!l) continue;
+          r.resolved = l.resolved;
+          r.note = l.resolution_note || '';
+          r.resolvedBy = l.resolved_by_name || '';
+          r.resolvedAt = l.resolved_at || null;
+        }
+        renderStatementMatch();
+      } catch (_) { /* read again on the next open */ }
+    }
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        new BroadcastChannel('fct-records').addEventListener('message', ev => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object') return;
+          const entry = d.kind === 'fuel' && (d.division === 'fuel' || d.division === 'fuel_admin');
+          const other = (d.kind === 'fuel-vehicle' || d.kind === 'fuel-match') && d.division === 'fuel_admin';
+          if (!entry && !other) return;
+          const ids = new Set((Array.isArray(d.ids) ? d.ids : []).map(String));
+          if (entry && editingId != null && ids.has(String(editingId))) {
+            el('editMsg').className = 'modal-msg error';
+            el('editMsg').textContent = 'This entry was changed from Mathis since you opened it. Close this and open it again before you save.';
+          }
+          if (d.kind === 'fuel-vehicle' && editingVehicleId != null && ids.has(String(editingVehicleId))) {
+            el('v-msg').className = 'veh-msg full error';
+            el('v-msg').textContent = 'This truck was changed from Mathis since you opened it. Cancel and open it again before you save.';
+          }
+          const had = _faOwed.get(d.kind) || new Set();
+          ids.forEach(id => had.add(id));
+          _faOwed.set(d.kind, had);
+          _faRecordsGo();
+        });
+      }
+    } catch (_) { /* no channel in this browser: the lists are read again on the next load */ }
+
     function signOut() {
       localStorage.removeItem('fct_token');
       localStorage.removeItem('fct_user');

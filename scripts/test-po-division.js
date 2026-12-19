@@ -98,6 +98,14 @@ function makeStore() {
     q = q.replace(/\s+/g, ' ').trim();
     log.push(q);
 
+    // A database the tombstone schema has not reached yet (record_tombstones,
+    // "Deleted stays deleted" in po-sync.js): po-sync falls back to the plain
+    // statements this store knows, as it does in production.
+    // scripts/test-po-tombstones-sql.js runs the tables themselves.
+    if (/record_tombstone/.test(q)) {
+      return Promise.reject(Object.assign(new Error('relation "record_tombstones" does not exist'), { code: '42P01' }));
+    }
+
     // ── app_data reads ──
     // The real read casts to text so the microseconds survive the round trip.
     if (/^SELECT value, updated_at::text AS updated_at FROM app_data WHERE key =/.test(q)) {

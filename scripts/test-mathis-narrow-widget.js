@@ -22,11 +22,14 @@
  *   - an answer's figures sit UNDER its words, while it streams and after,
  *     whichever arrives first;
  *   - a file name in a documents result opens the file: GET
- *     /api/document-download?division=&id=&inline=1 with the login's token,
- *     in a tab opened at the click (its opener cleared); a refusal closes the
- *     tab and says why in the panel; a blocked tab gets a link; the name is
- *     text, never markup; the keyboard opens it too; sorting keeps each name
- *     on its own file;
+ *     /api/document-download?division=&id=&inline=1 with the login's token.
+ *     Since widget m16 a name the reader shows (a PDF, a picture, text) opens
+ *     in the reader (mathis-preview.js, fetched then), and the new tab (its
+ *     opener cleared) is behind the reader's "Open in a new tab"; any other
+ *     name (a Word file) opens a tab at the click, as before. A refusal says
+ *     why; a tab opened for one is closed; a blocked tab gets a link; the
+ *     name is text, never markup; the keyboard opens it too; sorting keeps
+ *     each name on its own file;
  *   - a job document read for the answer (a library digest with `open`)
  *     offers Open, and no Download;
  *   - "A dash is not recorded" only where a dash is drawn; "Divisions: ..."
@@ -87,6 +90,14 @@ const FILES = q({
   rows: [{ job: 'CNX Tree Mills 3rd round', filename: HOSTILE_FILE, uploaded_at: '2026-11-02' },
          { job: 'CNX Tree Mills 3rd round', filename: 'Addendum B.pdf', uploaded_at: '2026-11-20' }],
   links: [{ kind: 'vault', division: 'paving', id: 'doc_1' }, { kind: 'vault', division: 'paving', id: 'doc_2' }],
+  linkColumn: 'filename',
+});
+// A file the reader does not show (m16): its name still opens a tab at once.
+const FILES_DOCX = q({
+  dataset: 'documents', label: 'Change order files', matchedRows: 1, shown: 1,
+  columns: [{ key: 'job', label: 'Job', type: 'text' }, { key: 'filename', label: 'File', type: 'text' }],
+  rows: [{ job: 'Birchwood Lane resurfacing', filename: 'Change order 4.docx' }],
+  links: [{ kind: 'vault', division: 'paving', id: 'doc_4' }],
   linkColumn: 'filename',
 });
 // A job document read for the answer (read_job_document).
@@ -151,7 +162,7 @@ const NOTES = [
 
 // ── The stub server ─────────────────────────────────────────────────────────
 function startStub() {
-  const S = { script: null, posts: [], downloads: [], feedback: [], download: null };
+  const S = { script: null, posts: [], downloads: [], feedback: [], download: null, assets: [] };
   const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
   const file = (res, body, type) => { res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
   const readBody = req => new Promise(r => { let raw = ''; req.on('data', c => { raw += c; }); req.on('end', () => { try { r(JSON.parse(raw)); } catch { r(null); } }); });
@@ -198,6 +209,12 @@ function startStub() {
       'text/html; charset=utf-8');
     if (p === '/mathis.js') return file(res, src('mathis.js'), 'text/javascript; charset=utf-8');
     if (p === '/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
+    // The reader (m16), fetched by the widget only when a file is previewed;
+    // not there in a commit before it.
+    if (p === '/mathis-preview.js' && fs.existsSync(path.join(ROOT, 'mathis-preview.js'))) {
+      S.assets.push(p);
+      return file(res, src('mathis-preview.js'), 'text/javascript; charset=utf-8');
+    }
     res.writeHead(404); res.end();
   });
   return new Promise(r => server.listen(0, '127.0.0.1', () => {
@@ -230,7 +247,7 @@ async function main(chromium) {
   const done = at => ['done', { threadId: 42, turnsRemaining: null }, at];
 
   async function open(where, script) {
-    S.script = script; S.posts = []; S.downloads = []; S.feedback = []; S.download = null;
+    S.script = script; S.posts = []; S.downloads = []; S.feedback = []; S.download = null; S.assets = [];
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
     const p = await ctx.newPage();
     p.setDefaultTimeout(8000);
@@ -369,6 +386,10 @@ async function main(chromium) {
     });
 
     // ── 4. A file name opens the file ───────────────────────────────────────
+    // m16 (2026-12-18): a name the reader shows (a PDF here) opens the reader,
+    // which reads the file through the same request the new tab did; that
+    // request and the new tab are behind the reader's "Open in a new tab". A
+    // name it does not show (a Word file) opens a tab at the click, as before.
     await section(W + 'a file name opens the file, through the download endpoint', async () => {
       const p = await open(where, { json: { ok: true, answer: 'Here are the contract files.', threadId: 10, digests: [FILES], turnsRemaining: null } });
       await ask(p, 'in the paving division, for the CNX trees mills 3rd round. provide the contract files');
@@ -376,54 +397,102 @@ async function main(chromium) {
       ok('each file name is a link-styled button, its name as text (no markup made of it)',
         names.length === 2 && names[0] === HOSTILE_FILE && names[1] === 'Addendum B.pdf'
           && !(await p.$('#mathis-log img')) && !(await p.evaluate(() => window.__pwned)), JSON.stringify(names));
+      ok('  nothing is fetched for the reader until a name is pressed', S.assets.length === 0, JSON.stringify(S.assets));
       const ctx = p.context();
-      let [tab] = await Promise.all([ctx.waitForEvent('page', { timeout: 5000 }), p.click('#mathis-log button.mathis-link >> nth=0')]);
-      await tab.waitForURL(/\/signed\/doc_1\.txt/, { timeout: 5000 });
+      const pre = () => p.evaluate(() => { const x = document.querySelector('.mpv-root .mpv-pre'); return x ? x.textContent : null; });
+      const shut = async () => {
+        await p.keyboard.press('Escape');
+        await p.waitForSelector('.mpv-root', { state: 'detached', timeout: 5000 });
+      };
+      await p.click('#mathis-log button.mathis-link >> nth=0');
+      await p.waitForSelector('.mpv-root .mpv-pre', { timeout: 8000 });
       let dl = S.downloads[S.downloads.length - 1] || {};
-      ok('a click asks /api/document-download for that file, inline, with the login\'s token',
+      ok('a click opens the reader, which asks /api/document-download for that file, inline, with the login\'s token',
         dl.query && dl.query.division === 'paving' && dl.query.id === 'doc_1' && dl.query.inline === '1' && dl.auth === 'Bearer t'
           && /^\/api\/document-download\?division=paving&id=doc_1&inline=1$/.test(dl.path), JSON.stringify(dl));
+      ok('  and shows the file there, its name as text',
+        (await pre()) === 'Stand-in signed file /signed/doc_1.txt'
+          && (await p.textContent('.mpv-root .mpv-title')) === HOSTILE_FILE && !(await p.$('.mpv-root img')) && !(await p.evaluate(() => window.__pwned)),
+        await pre());
+      const n0 = S.downloads.length;
+      let [tab] = await Promise.all([ctx.waitForEvent('page', { timeout: 5000 }), p.click('.mpv-root .mpv-top button[aria-label="Open in a new tab"]')]);
+      await tab.waitForURL(/\/signed\/doc_1\.txt/, { timeout: 5000 });
+      dl = S.downloads[S.downloads.length - 1] || {};
+      ok('"Open in a new tab" asks the endpoint for that file, inline, with the token',
+        S.downloads.length === n0 + 1 && /^\/api\/document-download\?division=paving&id=doc_1&inline=1$/.test(dl.path) && dl.auth === 'Bearer t', JSON.stringify(dl));
       ok('  and opens its signed address in a new tab that cannot reach back into the page',
         /\/signed\/doc_1\.txt\?sig=stand-in$/.test(tab.url()) && (await tab.evaluate(() => window.opener)) === null, tab.url());
       await tab.close();
+      await shut();
+      ok('Escape closes the reader and gives the focus back to the name pressed',
+        await p.evaluate(() => document.activeElement && document.activeElement.classList.contains('mathis-link') && document.activeElement.dataset.i === '0'));
 
       // The keyboard: Enter on the second name.
       await p.focus('#mathis-log button.mathis-link >> nth=1');
-      [tab] = await Promise.all([ctx.waitForEvent('page', { timeout: 5000 }), p.keyboard.press('Enter')]);
-      await tab.waitForURL(/\/signed\/doc_2\.txt/, { timeout: 5000 });
-      ok('Enter on a file name opens that file', (S.downloads[S.downloads.length - 1] || {}).query.id === 'doc_2');
-      await tab.close();
+      await p.keyboard.press('Enter');
+      await p.waitForSelector('.mpv-root .mpv-pre', { timeout: 8000 });
+      ok('Enter on a file name opens that file', (S.downloads[S.downloads.length - 1] || {}).query.id === 'doc_2' && /doc_2/.test(await pre()));
+      await shut();
 
       // Sorted, each name still opens its own file.
       await p.click('#mathis-log th:text-is("File")');
       await p.click('#mathis-log th:text-is("File")');
       const first = await p.textContent('#mathis-log button.mathis-link >> nth=0');
-      [tab] = await Promise.all([ctx.waitForEvent('page', { timeout: 5000 }), p.click('#mathis-log button.mathis-link >> nth=0')]);
-      await tab.waitForURL(/\/signed\//, { timeout: 5000 });
+      await p.click('#mathis-log button.mathis-link >> nth=0');
+      await p.waitForSelector('.mpv-root .mpv-pre', { timeout: 8000 });
+      const firstId = (S.downloads[S.downloads.length - 1] || {}).query.id;
       ok('after a sort, a name still opens its own file',
-        (first === 'Addendum B.pdf' && /doc_2/.test(tab.url())) || (first === HOSTILE_FILE && /doc_1/.test(tab.url())), first + ' → ' + tab.url());
-      await tab.close();
+        (first === 'Addendum B.pdf' && firstId === 'doc_2') || (first === HOSTILE_FILE && firstId === 'doc_1'), first + ' → ' + firstId);
+      await shut();
 
-      // Refused: the tab closes and the panel says why.
+      // Refused: the reader says why; a tab opened from it is closed again.
       S.download = { status: 403, body: { error: 'You do not have access to this division' } };
-      [tab] = await Promise.all([ctx.waitForEvent('page', { timeout: 5000 }), p.click('#mathis-log button.mathis-link >> nth=0')]);
+      await p.click('#mathis-log button.mathis-link >> nth=0');
+      await p.waitForSelector('.mpv-root .mpv-msg.err', { timeout: 8000 });
+      const refused = await p.textContent('.mpv-root .mpv-msg.err');
+      ok('a refusal says why, in the reader', /You do not have access to this division/.test(refused), refused);
+      [tab] = await Promise.all([ctx.waitForEvent('page', { timeout: 5000 }), p.click('.mpv-root .mpv-msg button:text-is("Open in a new tab")')]);
       await tab.waitForEvent('close', { timeout: 5000 }).catch(() => {});
       await p.waitForTimeout(150);
-      const err = await p.evaluate(() => { const m = document.querySelector('#mathis-log .mathis-open-msg.err'); return m && !m.hidden ? m.textContent : ''; });
-      ok('a refusal closes the new tab and says why in the panel, beside the table',
+      const err = await p.evaluate(() => { const m = document.querySelector('.mpv-root .mpv-line.err'); return m && !m.hidden ? m.textContent : ''; });
+      ok('  its "Open in a new tab" closes the tab it opened and says why there',
         tab.isClosed() && /Could not open/.test(err) && /You do not have access to this division/.test(err), err);
-      ok('  the focus stays on the name clicked', await p.evaluate(() => document.activeElement && document.activeElement.classList.contains('mathis-link')));
+      ok('  the focus stays on the button pressed', await p.evaluate(() => Boolean(document.activeElement && document.activeElement.closest('.mpv-msg'))));
+      await shut();
 
       // A blocked tab: a link to click instead, never the app navigated away.
       S.download = null;
       await p.evaluate(() => { window.open = () => null; });
       await p.click('#mathis-log button.mathis-link >> nth=1');
+      await p.waitForSelector('.mpv-root .mpv-pre', { timeout: 8000 });
+      await p.click('.mpv-root .mpv-top button[aria-label="Open in a new tab"]');
       await p.waitForTimeout(300);
-      const a = await p.evaluate(() => { const x = document.querySelector('#mathis-log .mathis-open-msg a'); return x ? { href: x.href, rel: x.rel, target: x.target } : null; });
-      ok('a tab the browser blocked leaves a link to the file in the panel, and the page where it was',
+      const a = await p.evaluate(() => { const x = document.querySelector('.mpv-root .mpv-line a'); return x ? { href: x.href, rel: x.rel, target: x.target } : null; });
+      ok('a tab the browser blocked leaves a link to the file in the reader, and the page where it was',
         a && /\/signed\/doc_/.test(a.href) && /noopener/.test(a.rel) && a.target === '_blank' && /\/(mathis|division)\.html$/.test(p.url()), JSON.stringify(a));
+      // Download in the reader: the file it read, saved under its name (the
+      // endpoint's filename; the stand-in's is its id).
+      const n1 = S.downloads.length;
+      const readId = (S.downloads[n1 - 1] || {}).query.id;
+      const [saved] = await Promise.all([p.waitForEvent('download', { timeout: 5000 }), p.click('.mpv-root .mpv-top button.mpv-dl')]);
+      ok('  Download in the reader saves the file it read, under its name, with no second request',
+        /^doc_[12]$/.test(readId) && saved.suggestedFilename() === readId && S.downloads.length === n1, saved.suggestedFilename() + ' vs ' + readId);
+      await shut();
       ok('  no page errors', p.errors.length === 0, p.errors.join(' | '));
       await close(p);
+
+      // A Word file is not shown here: its name opens a tab at once.
+      const w = await open(where, { json: { ok: true, answer: 'Here is change order 4.', threadId: 25, digests: [FILES_DOCX], turnsRemaining: null } });
+      await ask(w, 'open change order 4 for birchwood lane');
+      const [wt] = await Promise.all([w.context().waitForEvent('page', { timeout: 5000 }), w.click('#mathis-log button.mathis-link >> nth=0')]);
+      await wt.waitForURL(/\/signed\/doc_4\.txt/, { timeout: 5000 });
+      const wd = S.downloads[S.downloads.length - 1] || {};
+      ok('a Word file\'s name opens a new tab at the click, as before: the endpoint, inline, with the token; no reader',
+        /^\/api\/document-download\?division=paving&id=doc_4&inline=1$/.test(wd.path || '') && wd.auth === 'Bearer t'
+          && (await wt.evaluate(() => window.opener)) === null && !(await w.$('.mpv-root')) && S.assets.length === 0, JSON.stringify(wd));
+      await wt.close();
+      ok('  no page errors', w.errors.length === 0, w.errors.join(' | '));
+      await close(w);
     });
 
     // ── 5. A job document read for the answer ───────────────────────────────
@@ -508,8 +577,8 @@ async function main(chromium) {
       const p = await open(where, { json: { ok: true, answer: 'Two contract files.', threadId: 24, digests: [FILES], turnsRemaining: null } });
       await ask(p, 'provide the contract files');
       const r = (S.posts[S.posts.length - 1] || {}).renders;
-      ok('the request\'s renders are query, library and open',
-        Array.isArray(r) && r.includes('query') && r.includes('library') && r.includes('open'), JSON.stringify(r));
+      ok('the request\'s renders are query, library, open and (m16) preview',
+        Array.isArray(r) && r.includes('query') && r.includes('library') && r.includes('open') && r.includes('preview'), JSON.stringify(r));
       await close(p);
     });
 

@@ -63,6 +63,8 @@ Module._load = function (request, parent, isMain) {
       requireDivision: () => ({ payload: { companyCode: 'FCT' }, division: 'turf' }),
       requireAuth:     () => ({ payload: { companyCode: 'FCT' } }),
       hasDivisionAccess: () => true,
+      // A caller who may set job money (level 3): the rows' money as sent.
+      mayPriceBid: () => true,
     };
   }
   return origLoad.apply(this, arguments);
@@ -98,8 +100,9 @@ function makeSql(seed = {}) {
     return Promise.resolve([]);
   };
   sql.log = log;
-  sql.inserts = () => log.filter(e => /^INSERT INTO daily_tracking/.test(e.q));
-  sql.updates = () => log.filter(e => /^UPDATE daily_tracking/.test(e.q));
+  // A row's write may open with the trucking link it reads (WITH link AS …).
+  sql.inserts = () => log.filter(e => /^(?:WITH link AS \(.*?\) )?INSERT INTO daily_tracking/.test(e.q));
+  sql.updates = () => log.filter(e => /^(?:WITH link AS \(.*?\) )?UPDATE daily_tracking/.test(e.q));
   return sql;
 }
 

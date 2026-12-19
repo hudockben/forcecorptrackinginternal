@@ -55,7 +55,7 @@ const src = fs.readFileSync(path.resolve(__dirname, '..', TARGET), 'utf8');
 console.log(`\n[structural — wiring (${TARGET})]`);
 assert('bid view has a Copy Bid button', /<button[^>]*id="bid-fs-copy"/.test(src));
 assert('openBidView wires it to showBidCopy',
-  /function openBidView[\s\S]+?getElementById\('bid-fs-copy'\)\.onclick = \(\) => showBidCopy\(projId\)/.test(src));
+  /function openBidView[\s\S]+?(getElementById\('bid-fs-copy'\)\.onclick = |onBtn\('bid-fs-copy', )\(\) => showBidCopy\(projId\)/.test(src));
 for (const fn of ['showBidCopy', 'closeBidCopy', '_bcpMode', '_bcpRows', '_bcpToggleAll', '_bcpRefresh', 'commitBidCopy']) {
   assert(`defines ${fn}`, new RegExp(`function ${fn}\\s*\\(`).test(src));
 }

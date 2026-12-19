@@ -69,6 +69,9 @@ Module._load = function (req, parent) {
     return {
       requireAuth: () => authPayload,
       hasDivisionAccess: (p, div) => div !== denyDivision,
+      // A platform admin sets bid prices in every division it reaches: its job
+      // saves are written as sent, as before.
+      mayPriceBid: (p, div) => div !== denyDivision,
       hasAnyDivisionAccess: () => true,
       divisionForKey: k => k.startsWith('fct_paving_') ? 'paving'
                         : k.startsWith('fct_kiewit_') ? 'kiewit'

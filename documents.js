@@ -156,6 +156,36 @@
   // The fingerprint the server sent with the copy in hand (the listing's
   // `version`), or null when it sent none.
   let scopeVersion = null;
+  // A refresh asked for from elsewhere (refreshIfShowing: a file filed from a
+  // Mathis card in another tab) that is waiting for the user: a dialog of
+  // this module open, or the cursor in a box of the tab. Run when the dialog
+  // closes or the cursor leaves the tab; { division, projectIds } or null.
+  let refreshWaiting = null;
+  // The mounts a focusout listener is already on (renderTab is called with
+  // the same element on every entry to the tab).
+  const watchedMounts = new WeakSet();
+
+  // The uploader's own trash (api/documents.js trashOwnUpload): someone who is
+  // not an administrator may move a file they uploaded to the trash for 24
+  // hours after uploading it. The listing says which files (canTrash) and
+  // until when (trashUntil), both on the database's clock, and the time of
+  // the read (serverNow). trashClock pins that read to this page's own
+  // monotonic clock, so the button goes when the time is up however wrong the
+  // device's calendar clock is. The server decides every attempt regardless.
+  // It also notes the calendar clock at the read, for one purpose only: a
+  // phone or laptop that sleeps stops the monotonic clock on some platforms
+  // (and this page's timers everywhere), while the calendar clock catches up
+  // on waking. ownTrashLeft takes whichever has moved further since the read,
+  // so a wrong calendar clock can only take a button away sooner, never offer
+  // one for longer than the server's 24 hours.
+  let trashClock = null;        // { serverNow: ms, at: monotonic ms, wall: calendar ms } of the listing in hand
+  let trashTimer = null;        // fires when the soonest offered button runs out, or within TRASH_RECHECK_MS
+  // The longest the expiry timer waits before looking again. A timer stopped
+  // by sleep resumes counting where it left off, so a long one would leave a
+  // button up for hours past its time on a device that slept; a check each
+  // minute reads both clocks afresh and catches up within a minute of waking,
+  // whether or not the browser says the page was shown again.
+  const TRASH_RECHECK_MS = 60 * 1000;
 
   // ── Helpers ─────────────────────────────────────────────────────────
   // obj[key] only when obj holds it itself. Row ids are free-form enough
@@ -211,6 +241,28 @@
     return '&#128206;';                                     // paperclip
   }
 
+  // A clock that only moves forward, for measuring how long since a read.
+  function monoNow() {
+    return (window.performance && typeof window.performance.now === 'function')
+      ? window.performance.now() : Date.now();
+  }
+
+  // Milliseconds left in which this caller may move `d` to the trash as its
+  // uploader; 0 or less when it may not. Administrators delete through the
+  // Delete button instead, so this is never theirs.
+  function ownTrashLeft(d) {
+    if (caps.canDelete || !d || d.canTrash !== true || !d.trashUntil || !trashClock) return 0;
+    const until = Date.parse(d.trashUntil);
+    if (!Number.isFinite(until)) return 0;
+    // Time since the listing was read: the larger of the two clocks' counts
+    // (see trashClock). A calendar clock set back counts less and is
+    // outvoted; only one that leapt forward, or a device that slept, moves
+    // the end sooner.
+    const since = Math.max(monoNow() - trashClock.at, Date.now() - trashClock.wall);
+    return until - trashClock.serverNow - since;
+  }
+  function mayTrashOwn(d) { return ownTrashLeft(d) > 0; }
+
   async function api(method, path, body) {
     const init = {
       method,
@@ -252,6 +304,9 @@
       if (data && data.detail) parts.push(String(data.detail));
       const err = new Error(parts.join(' — '));
       err.status = r.status;
+      // Why, where the server says in a word (the uploader's trash: 'level',
+      // 'not_own', 'too_old'), for a caller that acts on more than the one file.
+      if (data && typeof data.reason === 'string') err.reason = data.reason;
       throw err;
     }
     return data;
@@ -362,6 +417,8 @@
     loadedFor = projectId;
     scopeBehind = false;
     scopeVersion = data && typeof data.version === 'string' && data.version ? data.version : null;
+    const readAt = data && typeof data.serverNow === 'string' ? Date.parse(data.serverNow) : NaN;
+    trashClock = Number.isFinite(readAt) ? { serverNow: readAt, at: monoNow(), wall: Date.now() } : null;
     adoptScope(data);
 
     // Every upload, delete and re-file comes back through here, so recounting
@@ -883,6 +940,7 @@
         .fctdoc-bar  { gap: 0.4rem !important; }
         .fctdoc-bar input[type="text"] { flex: 1 1 100% !important; max-width: none !important; }
         .fctdoc-row-actions button { padding: 0.3rem 0.5rem !important; }
+        .fctdoc-row-actions .fctdoc-lbl { display: none !important; }
       }
       /* Touch targets big enough to hit with a glove on. A 0.85rem twisty is
          a thumb-width miss away from opening the folder instead of the
@@ -974,6 +1032,7 @@
         <button data-download="${esc(d.id)}" style="${S.btn}" title="Download">&#11015;</button>
         ${caps.canUpload ? `<button data-attach="${esc(d.id)}" style="${S.btn}" title="Attach to a purchase order">&#128206;</button>` : ''}
         ${caps.canDelete ? `<button data-delete="${esc(d.id)}" style="${S.btn}" title="Delete">&#10005;</button>` : ''}
+        ${mayTrashOwn(d) ? `<button data-trash-own="${esc(d.id)}" style="${S.btn}" title="Move to trash" aria-label="Move to trash">&#128465;<span class="fctdoc-lbl"> Move to trash</span></button>` : ''}
         </span>
       </div>`;
   }
@@ -1142,6 +1201,10 @@
     mountEl.querySelectorAll('[data-delete]').forEach(el => {
       el.addEventListener('click', () => deleteDoc(el.dataset.delete));
     });
+    mountEl.querySelectorAll('[data-trash-own]').forEach(el => {
+      el.addEventListener('click', () => trashOwn(el.dataset.trashOwn));
+    });
+    armTrashExpiry();
     mountEl.querySelectorAll('[data-attach]').forEach(el => {
       el.addEventListener('click', () => openLinkToPo(el.dataset.attach));
     });
@@ -1185,12 +1248,19 @@
         </div>
         <div style="padding:1rem;overflow:auto" data-body>${bodyHTML}</div>
       </div>`;
+    // Marked, so a refresh from elsewhere can tell a dialog is open and wait.
+    back.setAttribute('data-fctdoc-modal', '');
     document.body.appendChild(back);
 
     function onEsc(e) { if (e.key === 'Escape') close(); }
     // Removed by close(), so a dialog opened and shut fifty times does not
-    // leave fifty listeners behind waiting on a key.
-    const close = () => { document.removeEventListener('keydown', onEsc); back.remove(); };
+    // leave fifty listeners behind waiting on a key. A refresh that waited
+    // for the dialog runs once it is gone.
+    const close = () => {
+      document.removeEventListener('keydown', onEsc);
+      back.remove();
+      if (refreshWaiting) setTimeout(runWaitingRefresh, 0);
+    };
     document.addEventListener('keydown', onEsc);
     back.querySelector('[data-close]').addEventListener('click', close);
 
@@ -1838,11 +1908,14 @@
         <button data-dl style="${S.btn}">&#11015; Download</button>
         ${caps.canUpload ? `<button data-link style="${S.btn}">&#128206; Link to PO</button>` : ''}
         ${caps.canDelete ? `<button data-del style="${S.btn};border-color:var(--red,#ef4444);color:var(--red,#ef4444)">Delete</button>` : ''}
+        ${mayTrashOwn(doc) ? `<button data-trash-own="${esc(doc.id)}" style="${S.btn};border-color:var(--red,#ef4444);color:var(--red,#ef4444)">&#128465; Move to trash</button>` : ''}
       </div>`, { wide: true });
 
     m.body.querySelector('[data-dl]').addEventListener('click', () => downloadDoc(id));
     m.body.querySelector('[data-link]')?.addEventListener('click', () => { m.close(); openLinkToPo(id); });
     m.body.querySelector('[data-del]')?.addEventListener('click', () => { m.close(); deleteDoc(id); });
+    m.body.querySelector('[data-trash-own]')?.addEventListener('click', () => { m.close(); trashOwn(id); });
+    armTrashExpiry();
   }
 
   // ── Link an existing document to a PO ───────────────────────────────
@@ -1939,10 +2012,23 @@
   }
 
   // ── Delete ──────────────────────────────────────────────────────────
-  function deleteDoc(id) {
+  // `own`: the uploader moving their own recent upload to the trash, not an
+  // administrator's delete. The same soft delete on the server, the same
+  // confirm here, worded for what the uploader can and cannot undo.
+  function deleteDoc(id, { own = false } = {}) {
     const doc = documents.find(d => d.id === id);
     if (!doc) return;
-    const m = modal('Delete document', `
+    const m = own
+      ? modal('Move to trash', `
+      <div style="display:flex;flex-direction:column;gap:0.85rem">
+        <div data-trash-ask>Move <strong>${esc(doc.filename)}</strong> to the trash? An administrator can restore it for 30 days.</div>
+        <div style="${S.muted}">Every delete is recorded against your name.</div>
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem">
+          <button data-cancel style="${S.btn}">Cancel</button>
+          <button data-yes data-trash-own="${esc(doc.id)}" style="${S.btn};border-color:var(--red,#ef4444);color:var(--red,#ef4444)">Move to trash</button>
+        </div>
+      </div>`)
+      : modal('Delete document', `
       <div style="display:flex;flex-direction:column;gap:0.85rem">
         <div>Delete <strong>${esc(doc.filename)}</strong>?</div>
         <div style="${S.muted}">
@@ -1956,10 +2042,39 @@
       </div>`);
 
     m.body.querySelector('[data-cancel]').addEventListener('click', m.close);
+    // Keyboard: the focus would otherwise stay on the row's button behind the
+    // dialog, where a second Enter opens a second confirm. Cancel is the
+    // harmless place for it; Enter there closes the dialog.
+    if (own) m.body.querySelector('[data-cancel]').focus();
     m.body.querySelector('[data-yes]').addEventListener('click', async () => {
+      let answer;
       try {
-        await api('DELETE', `/documents${q({ id })}`);
-        m.close();
+        answer = await api('DELETE', `/documents${q({ id })}`);
+      } catch (err) {
+        // The server's no to the uploader — not theirs any more, past the
+        // 24 hours, or their level changed since this page loaded: say so in
+        // its words, and take the button away so it is not offered again.
+        if (own && err.status === 403) {
+          m.close();
+          doc.canTrash = false;
+          withdrawOwnTrash(id);
+          // A level that no longer lets this login upload here (it was
+          // lowered while the page was open) holds for every file, not just
+          // this one: take every such button away now, rather than let each
+          // be refused in turn.
+          if (err.reason === 'level') {
+            for (const d of documents) {
+              if (d.canTrash !== true) continue;
+              d.canTrash = false;
+              withdrawOwnTrash(d.id);
+            }
+          }
+        }
+        toast(err.message, 'error');
+        return;
+      }
+      m.close();
+      try {
         await load(cfg.getProjectId(), { force: true });
         await refreshPoCounts();
         // A deleted file stops counting on every procurement line it was on —
@@ -1969,10 +2084,94 @@
         await refreshPoLineCounts();
         if (cfg.onChange) cfg.onChange();
         render();
-        toast('Deleted. Recoverable for 30 days.');
+        toast(!own ? 'Deleted. Recoverable for 30 days.'
+          : answer && answer.alreadyDeleted ? `${doc.filename} was already in the trash.`
+          : 'Moved to the trash. An administrator can restore it for 30 days.');
       } catch (err) { toast(err.message, 'error'); }
     });
+    armTrashExpiry();
   }
+
+  // The uploader's "Move to trash", from a file's row or its preview.
+  function trashOwn(id) {
+    const doc = documents.find(d => d.id === id);
+    if (!doc) return;
+    // Its time ran out between the button being drawn and the click.
+    if (!mayTrashOwn(doc)) {
+      withdrawOwnTrash(id);
+      toast(ownTrashClosedText(doc), 'error');
+      return;
+    }
+    deleteDoc(id, { own: true });
+  }
+
+  function ownTrashClosedText(doc) {
+    return `The 24 hours to move ${doc ? doc.filename : 'that file'} to the trash have passed. `
+      + 'Ask an administrator to delete it.';
+  }
+
+  // Take the uploader's trash control for `id` off the page, wherever it is
+  // drawn — the file's row, its open preview, the open confirm. In a dialog
+  // the person is looking at it, so a plain note takes its place.
+  function withdrawOwnTrash(id) {
+    const doc = documents.find(d => d.id === id);
+    for (const btn of [...document.querySelectorAll('[data-trash-own]')]) {
+      if (btn.dataset.trashOwn !== id) continue;
+      if (mountEl && mountEl.contains(btn)) { btn.remove(); continue; }
+      const note = document.createElement('span');
+      note.setAttribute('data-trash-closed', '');
+      note.style.cssText = S.muted;
+      note.textContent = ownTrashClosedText(doc);
+      btn.replaceWith(note);
+    }
+  }
+
+  // Withdraw every offered button whose time is up — the row's, an open
+  // preview's, an open confirm's — telling the person if a row's was on their
+  // screen, then wait for the next. Run by the timer below, and as soon as
+  // the page is shown again after being hidden or the device sleeping.
+  function sweepOwnTrash() {
+    const told = [];
+    for (const btn of [...document.querySelectorAll('[data-trash-own]')]) {
+      const d = documents.find(x => x.id === btn.dataset.trashOwn);
+      if (d && mayTrashOwn(d)) continue;
+      // A row's button on screen goes with a word of why; one in a hidden
+      // tab goes quietly (a dialog shows its own note instead).
+      const shown = mountEl && mountEl.contains(btn) && btn.getClientRects().length > 0;
+      if (shown && d && !told.includes(d)) told.push(d);
+      withdrawOwnTrash(btn.dataset.trashOwn);
+    }
+    if (told.length === 1) toast(ownTrashClosedText(told[0]));
+    else if (told.length) toast('The 24 hours to move those files to the trash have passed. Ask an administrator to delete them.');
+    armTrashExpiry();
+  }
+
+  // One timer for the whole listing, re-armed on every draw: it fires when
+  // the soonest offered button runs out, and looks again at least every
+  // TRASH_RECHECK_MS while any is offered (see there).
+  function armTrashExpiry() {
+    if (trashTimer) { clearTimeout(trashTimer); trashTimer = null; }
+    let soonest = Infinity;
+    for (const d of documents) {
+      const left = ownTrashLeft(d);
+      if (left > 0 && left < soonest) soonest = left;
+    }
+    if (!Number.isFinite(soonest)) return;
+    trashTimer = setTimeout(() => {
+      trashTimer = null;
+      sweepOwnTrash();
+    }, Math.min(soonest + 50, TRASH_RECHECK_MS));
+  }
+
+  // Back from a hidden tab, a locked phone or a closed lid: catch up at once.
+  // Nothing to do (and nothing done) unless a button is offered.
+  function sweepIfOffered() {
+    if (document.visibilityState === 'hidden') return;
+    if (trashTimer || document.querySelector('[data-trash-own]')) sweepOwnTrash();
+  }
+  document.addEventListener('visibilitychange', sweepIfOffered);
+  window.addEventListener('pageshow', sweepIfOffered);
+  window.addEventListener('focus', sweepIfOffered);
 
   // ── Deleted bin ─────────────────────────────────────────────────────
   /**
@@ -2846,6 +3045,68 @@
     draw(attached);
   }
 
+  // ── A file filed from elsewhere ────────────────────────────────────
+  // A dialog of this module is open, or the cursor is in a box of the tab:
+  // the user is in the middle of something a redraw would take away.
+  function busyInTab() {
+    if (document.querySelector('[data-fctdoc-modal]')) return true;
+    const a = document.activeElement;
+    return Boolean(mountEl && a && a !== document.body && mountEl.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+  }
+
+  /**
+   * The Documents tab, if it is showing the job (or the General area) a file
+   * was just filed into from elsewhere (a Mathis card in another tab of this
+   * browser), reads it again and redraws, keeping the open folder, the
+   * search and the open branches. `projectIds` are the jobs the file went
+   * to; an empty list is the General / Non-Job area; null is any.
+   *
+   * Never under the user's hand: while a dialog of this module is open or
+   * the cursor is in a box of the tab, the copy is marked behind
+   * (scopeBehind, so the next folder or attach dialog reads the job again)
+   * and the refresh waits for the dialog to close or the cursor to leave.
+   * A tab that is not on screen is only marked: entering it reads the job
+   * afresh anyway (renderTab). Resolves to what it did: 'done', 'waiting',
+   * 'later' or 'other'.
+   */
+  async function refreshIfShowing(division, projectIds) {
+    if (division != null && String(division) !== String(cfg.division)) return 'other';
+    if (!mountEl || loadedFor === undefined) return 'other';
+    const showing = String(cfg.getProjectId() || '');
+    const ids = Array.isArray(projectIds) ? projectIds.map(String) : null;
+    if (ids && !(ids.length ? ids.includes(showing) : showing === '')) return 'other';
+    if (!mountEl.isConnected || !mountEl.getClientRects().length) {
+      scopeBehind = true;
+      return 'later';
+    }
+    if (busyInTab()) {
+      scopeBehind = true;
+      refreshWaiting = { division, projectIds: ids };
+      return 'waiting';
+    }
+    refreshWaiting = null;
+    const projectId = cfg.getProjectId();
+    let landed = false;
+    try { landed = await load(projectId, { force: true }); } catch (err) {
+      scopeBehind = true;
+      console.warn('[documents] refresh after a file was filed failed:', err.message);
+      return 'later';
+    }
+    if (!landed || !mountEl || !mountEl.isConnected || loadedFor !== projectId) return 'other';
+    // The user may have opened a dialog or a box while it was read: the copy
+    // is current, and it is drawn once they are done.
+    if (busyInTab()) { refreshWaiting = { division, projectIds: ids }; return 'waiting'; }
+    render();
+    return 'done';
+  }
+
+  function runWaitingRefresh() {
+    const w = refreshWaiting;
+    if (!w || busyInTab()) return;
+    refreshWaiting = null;
+    refreshIfShowing(w.division, w.projectIds);
+  }
+
   // ── Public API ──────────────────────────────────────────────────────
   window.FCTDocuments = {
     configure(opts) {
@@ -2856,6 +3117,11 @@
     /** Render the Documents tab into `el` for the currently selected project. */
     async renderTab(el) {
       mountEl = el;
+      // The cursor leaving the tab runs a refresh that waited for it.
+      if (el && !watchedMounts.has(el)) {
+        watchedMounts.add(el);
+        el.addEventListener('focusout', () => { if (refreshWaiting) setTimeout(runWaitingRefresh, 0); });
+      }
       const projectId = cfg.getProjectId();
       mountEl.innerHTML = `<div style="${S.muted};padding:1.5rem">Loading documents…</div>`;
       try {
@@ -2874,6 +3140,7 @@
     openAttach,
     openTrash,
     refreshPoCounts,
+    refreshIfShowing,
     poCount(poId) { return poCounts[poId] || 0; },
     get counts() { return poCounts; },
 

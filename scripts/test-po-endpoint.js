@@ -113,10 +113,27 @@ function loadEndpoint({ roles = {}, calls = null, upsertResult, removeResult, re
 
   require.cache[neonPath] = {
     id: neonPath, filename: neonPath, loaded: true,
-    exports: { neon: () => sqlStub || (async () => []) },
+    exports: { neon: () => withoutTombstones(sqlStub || (async () => [])) },
   };
 
   return require(endpointPath);
+}
+
+/**
+ * These stubs stand for a database the tombstone schema has not reached yet
+ * (record_tombstones, "Deleted stays deleted" in api/lib/po-sync.js): a
+ * statement naming those tables fails as Postgres would, and the handler
+ * falls back to the statements the stubs know, as it does in production.
+ * scripts/test-po-tombstones-sql.js runs the tables themselves.
+ */
+function withoutTombstones(sql) {
+  return (strings, ...vals) => {
+    const text = Array.isArray(strings) ? strings.join(' ') : String(strings);
+    if (/record_tombstone/.test(text)) {
+      return Promise.reject(Object.assign(new Error('relation "record_tombstones" does not exist'), { code: '42P01' }));
+    }
+    return sql(strings, ...vals);
+  };
 }
 
 function makeRes() {
@@ -565,7 +582,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
         let q = ''; strings.forEach((x, i) => { q += x; if (i < vals.length) q += `$${i + 1}`; });
         q = q.replace(/\s+/g, ' ').trim();
         seen.push({ q, vals });
-        if (/^SELECT value, updated_at FROM app_data/.test(q)) {
+        if (/^SELECT value, updated_at(, updated_at::text AS updated_at_text)? FROM app_data/.test(q)) {
           return Promise.resolve([{ value: STORED, updated_at: storedUpdatedAt }]);
         }
         if (/^SELECT value FROM app_data/.test(q)) return Promise.resolve([{ value: STORED }]);
@@ -628,15 +645,21 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
       check('and nothing is reported as merged', res.body.merged === 0);
     }
     {
-      // A client that sends no version keeps the old behaviour exactly.
+      // A client that sends no version — a tab from before the protocol. It
+      // used to store its list as sent, dropping every order it had never seen
+      // (and _syncPOs then took their cost rows and mirror rows). Changed on
+      // purpose: every save but a forced one merges now, and with no version
+      // the list reads as moved on, so what the tab never saw is kept. The
+      // worst for such a tab is a delete that does not stick.
       const sqlStub = appDataStub({ storedUpdatedAt: new Date(T_MOVED) });
       const handler = loadEndpoint({ roles: { turf: 'level3' }, sqlStub });
       const res = makeRes();
       await handler({ method: 'PUT', query: { division: 'turf' }, headers: AUTHED,
                       body: { purchaseOrders: [STORED[0]] } }, res);
-      const ids = (sqlStub.written() || []).map(p => p.id);
-      check('a client with no version behaves as it always did',
-        ids.length === 1 && ids[0] === 'a', JSON.stringify(ids));
+      const ids = (sqlStub.written() || []).map(p => p.id).sort();
+      check('a client with no version no longer drops the orders it never saw',
+        JSON.stringify(ids) === '["a","b","purchasing-raised"]', JSON.stringify(ids));
+      check('  and is told the list moved on', res.body && res.body.merged === 2, JSON.stringify(res.body));
     }
     {
       // Daily Tracking lines are re-derived from the job rows on every save,
@@ -739,7 +762,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
         let q = ''; strings.forEach((x, i) => { q += x; if (i < vals.length) q += `$${i + 1}`; });
         q = q.replace(/\s+/g, ' ').trim();
         seen.push({ q, vals });
-        if (/^SELECT value, updated_at FROM app_data/.test(q)) {
+        if (/^SELECT value, updated_at(, updated_at::text AS updated_at_text)? FROM app_data/.test(q)) {
           return Promise.resolve([{ value: WITH_LINES, updated_at: new Date(T_MOVED) }]);
         }
         if (/^INSERT INTO app_data/.test(q)) return Promise.resolve([{ updated_at: new Date(T_NEW) }]);
@@ -779,7 +802,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
         let q = ''; strings.forEach((x, i) => { q += x; if (i < vals.length) q += `$${i + 1}`; });
         q = q.replace(/\s+/g, ' ').trim();
         seen.push({ q, vals });
-        if (/^SELECT value, updated_at FROM app_data/.test(q)) {
+        if (/^SELECT value, updated_at(, updated_at::text AS updated_at_text)? FROM app_data/.test(q)) {
           return Promise.resolve([{ value: WITH_LINK, updated_at: new Date(T_MOVED) }]);
         }
         // The stored row is still there, so the client's null is a stale copy
@@ -818,7 +841,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
         let q = ''; strings.forEach((x, i) => { q += x; if (i < vals.length) q += `$${i + 1}`; });
         q = q.replace(/\s+/g, ' ').trim();
         seen.push({ q, vals });
-        if (/^SELECT value, updated_at FROM app_data/.test(q)) {
+        if (/^SELECT value, updated_at(, updated_at::text AS updated_at_text)? FROM app_data/.test(q)) {
           return Promise.resolve([{ value: STORED, updated_at: new Date(T_MOVED) }]);
         }
         if (/^SELECT row_id FROM daily_tracking/.test(q)) {
@@ -875,7 +898,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
         let q = ''; strings.forEach((x, i) => { q += x; if (i < vals.length) q += `$${i + 1}`; });
         q = q.replace(/\s+/g, ' ').trim();
         seen.push({ q, vals });
-        if (/^SELECT value, updated_at FROM app_data/.test(q)) {
+        if (/^SELECT value, updated_at(, updated_at::text AS updated_at_text)? FROM app_data/.test(q)) {
           return Promise.resolve([{ value: STORED, updated_at: new Date(T_MOVED) }]);
         }
         if (/^SELECT row_id FROM daily_tracking/.test(q)) return Promise.resolve([{ row_id: 'row-server' }]);
@@ -919,7 +942,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
         let q = ''; strings.forEach((x, i) => { q += x; if (i < vals.length) q += `$${i + 1}`; });
         q = q.replace(/\s+/g, ' ').trim();
         seen.push({ q, vals });
-        if (/^SELECT value, updated_at FROM app_data/.test(q)) {
+        if (/^SELECT value, updated_at(, updated_at::text AS updated_at_text)? FROM app_data/.test(q)) {
           return Promise.resolve([{ value: STORED, updated_at: new Date(T_MOVED) }]);
         }
         // row-deleted is not in daily_tracking any more.
@@ -954,7 +977,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
         let q = ''; strings.forEach((x, i) => { q += x; if (i < vals.length) q += `$${i + 1}`; });
         q = q.replace(/\s+/g, ' ').trim();
         seen.push({ q, vals });
-        if (/^SELECT value, updated_at FROM app_data/.test(q)) {
+        if (/^SELECT value, updated_at(, updated_at::text AS updated_at_text)? FROM app_data/.test(q)) {
           return Promise.resolve([{ value: STORED, updated_at: new Date(T_MOVED) }]);
         }
         if (/^INSERT INTO app_data/.test(q)) return Promise.resolve([{ updated_at: new Date(T_NEW) }]);
@@ -988,7 +1011,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
         let q = ''; strings.forEach((x, i) => { q += x; if (i < vals.length) q += `$${i + 1}`; });
         q = q.replace(/\s+/g, ' ').trim();
         seen.push({ q, vals });
-        if (/^SELECT value, updated_at FROM app_data/.test(q)) {
+        if (/^SELECT value, updated_at(, updated_at::text AS updated_at_text)? FROM app_data/.test(q)) {
           return Promise.resolve([{ value: STORED, updated_at: new Date(T_MOVED) }]);
         }
         if (/^SELECT row_id FROM daily_tracking/.test(q)) return Promise.resolve([]);
@@ -1032,7 +1055,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
         if (/^SELECT row_id FROM daily_tracking/.test(q)) {
           return Promise.reject(new Error('connection terminated'));
         }
-        if (/^SELECT value, updated_at FROM app_data/.test(q)) {
+        if (/^SELECT value, updated_at(, updated_at::text AS updated_at_text)? FROM app_data/.test(q)) {
           return Promise.resolve([{ value: STORED, updated_at: new Date(T_MOVED) }]);
         }
         if (/^INSERT INTO app_data/.test(q)) return Promise.resolve([{ updated_at: new Date(T_NEW) }]);
@@ -1107,7 +1130,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
         let q = ''; strings.forEach((x, i) => { q += x; if (i < vals.length) q += `$${i + 1}`; });
         q = q.replace(/\s+/g, ' ').trim();
         seen.push({ q, vals });
-        if (/^SELECT value, updated_at FROM app_data/.test(q)) {
+        if (/^SELECT value, updated_at(, updated_at::text AS updated_at_text)? FROM app_data/.test(q)) {
           return Promise.resolve([{ value: STORED(), updated_at: new Date(storedUpdatedAt) }]);
         }
         if (/^SELECT value FROM app_data/.test(q)) return Promise.resolve([{ value: STORED() }]);
@@ -1307,7 +1330,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
         if (/^SELECT value, updated_at, updated_at::text AS updated_at_text FROM app_data/.test(q)) {
           return Promise.resolve(v ? [{ value: clone(v.list), updated_at: new Date(v.at), updated_at_text: pgText(v.at) }] : []);
         }
-        if (/^SELECT value, updated_at FROM app_data/.test(q)) {
+        if (/^SELECT value, updated_at(, updated_at::text AS updated_at_text)? FROM app_data/.test(q)) {
           return Promise.resolve(v ? [{ value: clone(v.list), updated_at: new Date(v.at) }] : []);
         }
         if (/^SELECT value FROM app_data/.test(q)) return Promise.resolve(v ? [{ value: clone(v.list) }] : []);
@@ -1762,9 +1785,11 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
     }
     {
       // A tab running the code from before this — no editedLineFields — gets
-      // exactly what it always did: the plain write, no compare-and-set read,
-      // its deliveries stored as sent, nothing written to the job's rows from
-      // here (it writes them itself), and no `orders` it would not read.
+      // what it always did — its deliveries stored as sent, nothing written to
+      // the job's rows from here (it writes them itself), and no `orders` it
+      // would not read — except the write: under the compare-and-set now, like
+      // a current tab's (changed on purpose: a delete's tombstone is checked
+      // against the list it writes over, and an order it never saw is kept).
       const sqlStub = tabStub({ versions: [{ list: [storedA(), orderB()], at: T_MOVED }],
         linkRows: RAISED_ROWS, liveRows: ['row-L1', 'row-L2'] });
       const a = approvedA();
@@ -1773,10 +1798,10 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
                                        editedFields: { A: ['status'] } });
       const w = sqlStub.written();
       check('an older tab still saves', res.statusCode === 200 && res.body.ok === true, JSON.stringify(res.body));
-      check('  through the plain write it always had',
-        sqlStub.plainWrites().length === 1 && sqlStub.casWrites().length === 0, JSON.stringify(sqlStub.calls.map(c => c.q.slice(0, 40))));
-      check('  reading the list the way it always did, with no compare-and-set read',
-        sqlStub.casReads().length === 0 && sqlStub.at(/^SELECT value, updated_at FROM app_data/) >= 0);
+      check('  through the compare-and-set now, not the plain write',
+        sqlStub.plainWrites().length === 0 && sqlStub.casWrites().length === 1, JSON.stringify(sqlStub.calls.map(c => c.q.slice(0, 40))));
+      check('  reading the list under it',
+        sqlStub.casReads().length === 1 && sqlStub.at(/^SELECT value, updated_at FROM app_data/) < 0);
       check('  its deliveries stored as it sent them',
         lineOf(w.A, 'L1').qty === '12' && lineOf(w.A, 'L1').unit_cost === '4' && res.body.mergedLineFigures === 0,
         JSON.stringify(lineOf(w.A, 'L1')));
@@ -1838,7 +1863,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
         let q = ''; strings.forEach((x, i) => { q += x; if (i < vals.length) q += `$${i + 1}`; });
         q = q.replace(/\s+/g, ' ').trim();
         seen.push({ q, vals });
-        if (/^SELECT value, updated_at FROM app_data/.test(q)) {
+        if (/^SELECT value, updated_at(, updated_at::text AS updated_at_text)? FROM app_data/.test(q)) {
           return Promise.resolve([{ value: STORED, updated_at: new Date(T_READ) }]);
         }
         if (/^SELECT value FROM app_data/.test(q)) return Promise.resolve([{ value: STORED }]);

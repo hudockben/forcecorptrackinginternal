@@ -73,9 +73,21 @@
  * scripts/build-kiewit-mansio.js), whenever a release fixes something an open
  * tab would otherwise go on doing to stored jobs. A page that sends no build is
  * older than any.
+ *
+ * Build 3 (December 2026): the job pages draw what a job costs at level 3 and
+ * admin only, a level 1 reads the Schedule without changing it, and a Turf
+ * level 2 edits the bid without its prices. A tab from before still offers a
+ * level 2 the price box (every price it typed would be refused now:
+ * api/lib/job-money-keep.js), and a level 1 or a salesman Mark Complete and
+ * the Projection Planner; at its next job save it is told to reload.
+ *
+ * The job index, read (GET), carries the build this server asks for in the
+ * X-FCT-Min-Page-Rev header: a page from build 3 on that finds itself older
+ * says so in a banner, without waiting for a save to be refused. Advisory: it
+ * blocks nothing, and a tab from before build 3 does not read it.
  */
 
-const MIN_PAGE_REV = 2;
+const MIN_PAGE_REV = 3;
 
 // The job pages, by file name, and the division each keeps the jobs of.
 const JOB_PAGES = {

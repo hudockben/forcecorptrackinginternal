@@ -9312,6 +9312,91 @@
       if (currentTab === 'pending' || currentTab === 'approved') renderRows();
     }
 
+    // A login's vacation hours changed from a Mathis card, in this tab or
+    // another of this browser (mathis.js posts { kind: 'vacation', division:
+    // 'company', ids } on the 'fct-records' channel): the banks under each waiting vacation day are read again,
+    // through refreshVacation, when this tab is showing and no box has the focus.
+    window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['vacation']);
+    let _vacRecordsOwed = false;
+    function _vacRecordsGo() {
+      if (!_vacRecordsOwed) return;
+      if (document.visibilityState === 'hidden') {
+        document.addEventListener('visibilitychange', _vacRecordsGo, { once: true });
+        return;
+      }
+      const a = document.activeElement;
+      // A box of the Mathis panel (its question box, a card's typed name) is
+      // not this page's: the change is read at once while the user types on.
+      if (a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)
+        && !(a.closest && a.closest('#mathis-panel'))) {
+        document.addEventListener('focusout', () => setTimeout(_vacRecordsGo, 0), { once: true });
+        return;
+      }
+      _vacRecordsOwed = false;
+      refreshVacation();
+    }
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        new BroadcastChannel('fct-records').addEventListener('message', ev => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object' || d.kind !== 'vacation' || d.division !== 'company') return;
+          const waiting = _vacRecordsOwed;
+          _vacRecordsOwed = true;
+          if (!waiting) _vacRecordsGo();
+        });
+      }
+    } catch (_) { /* no channel in this browser: the balances are read again on the next load */ }
+
+    // A timesheet entry changed from a Mathis card (an entry's edit, its lunch
+    // break, its codes or its send, or the rates refreshed), in this tab or
+    // another of this browser: mathis.js posts { kind: 'timesheet', division:
+    // 'payroll' or 'timesheet', ids } on the 'fct-records' channel. The grid
+    // is read again through applyFilters, when this tab is showing, no edit,
+    // split or bulk window is open and no box has the focus.
+    window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['timesheet']);
+    let _tsRecordsOwed = false;
+    function _tsRecordsGo() {
+      if (!_tsRecordsOwed) return;
+      if (document.visibilityState === 'hidden') {
+        document.addEventListener('visibilitychange', _tsRecordsGo, { once: true });
+        return;
+      }
+      if (document.querySelector('.modal-backdrop.open')) { setTimeout(_tsRecordsGo, 1500); return; }
+      const a = document.activeElement;
+      // A box of the Mathis panel (its question box, a card's typed name) is
+      // not this page's: the change is read at once while the user types on.
+      if (a && a !== document.body && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)
+        && !(a.closest && a.closest('#mathis-panel'))) {
+        document.addEventListener('focusout', () => setTimeout(_tsRecordsGo, 0), { once: true });
+        return;
+      }
+      _tsRecordsOwed = false;
+      applyFilters();
+    }
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        new BroadcastChannel('fct-records').addEventListener('message', ev => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object' || d.kind !== 'timesheet' || (d.division !== 'payroll' && d.division !== 'timesheet')) return;
+          _tsEditChanged(d.ids);
+          const waiting = _tsRecordsOwed;
+          _tsRecordsOwed = true;
+          if (!waiting) _tsRecordsGo();
+        });
+      }
+    } catch (_) { /* no channel in this browser: the grid is read again on the next load */ }
+    // The Edit window holds an entry the card changed: it is not reloaded (it
+    // may hold typing), but it says so, and its Save is refused
+    // (expectUpdatedAt) rather than writing over the card's change.
+    function _tsEditChanged(ids) {
+      const open = document.getElementById('editBackdrop');
+      if (!editingEntry || !open || !open.classList.contains('open')) return;
+      if (!Array.isArray(ids) || !ids.some(id => String(id) === String(editingEntry.id))) return;
+      const msg = document.getElementById('editMsg');
+      msg.className = 'modal-msg error';
+      msg.textContent = 'This entry was changed from Mathis since this window opened. Close it and open the entry again before you save.';
+    }
+
     /** { year, after, over, bank } for a waiting vacation request in a tracked bank, else null. */
     function vacationStanding(e) {
       if (!isVacationEntry(e) || e.status !== 'submitted') return null;
@@ -9929,10 +10014,19 @@
           supervisor_name: e.supervisor_name || '',
           notes: e.notes || '',
         };
+        // Every field above is the cached copy's: changed since it was read
+        // (a Mathis card, another tab), the server refuses rather than put
+        // those values back over the change.
+        if (e.updated_at) body.expectUpdatedAt = e.updated_at;
         const res = await fetch('/api/timesheet-entries?id=' + encodeURIComponent(id), {
           method: 'PUT', headers: authHeaders(true), body: JSON.stringify(body),
         });
         const j = await res.json();
+        if (res.status === 409 && j && j.error === 'changed') {
+          applyFilters();
+          throw new Error('This entry was changed somewhere else (from Mathis or another tab) since the grid was read. '
+            + 'Nothing was applied. Open it again once the grid is reloaded.');
+        }
         if (!res.ok || !j.ok) throw new Error(j.error || 'Could not apply the travel hours');
         applyEntryUpdate(j.entry);
         renderRows();
@@ -11204,6 +11298,8 @@
     }
     bindBackdropClose(document.getElementById('editBackdrop'), closeEdit);
 
+    const ENTRY_CHANGED_MSG = 'This entry was changed somewhere else (from Mathis or another tab) since this window opened. '
+      + 'Nothing was saved. Close it and open the entry again to see it as it is now.';
     async function saveEdit() {
       if (!editingEntry) return;
       if (editingEntry.status === 'approved') {
@@ -11270,12 +11366,21 @@
         };
       }
 
+      // The entry as this window read it: changed since (a Mathis card,
+      // another tab), the server answers 409 'changed' and saves nothing.
+      if (editingEntry.updated_at) body.expectUpdatedAt = editingEntry.updated_at;
+
       try {
         const res = await fetch('/api/timesheet-entries?id=' + encodeURIComponent(editingEntry.id), {
           method: 'PUT', headers: authHeaders(true), body: JSON.stringify(body),
         });
         const j = await res.json();
+        if (res.status === 409 && j && j.error === 'changed') {
+          applyFilters();
+          throw new Error(ENTRY_CHANGED_MSG);
+        }
         if (!res.ok || !j.ok) throw new Error(j.error || 'Save failed');
+        if (j.entry && j.entry.updated_at) editingEntry.updated_at = j.entry.updated_at;
 
         // THE ENTRY IS SAVED FROM HERE ON. Settling the day's break is a
         // second call, and it used to share the catch below — so when it

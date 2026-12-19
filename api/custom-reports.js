@@ -240,6 +240,17 @@ module.exports = async (req, res) => {
   const q        = req.query || {};
   const out      = r => shape(r, me, canShare);
 
+  // Turf hides the whole Analytics menu, Custom Reporting with it, from level
+  // 1 and level 2 (tracker.html, perm.visibleTabs), in every build since
+  // Custom Reporting came in, and nothing else on the page calls this. So no
+  // Turf page saves, edits, deletes, restores or logs a report for them; they
+  // only hold one they made at a higher level. Reading is left as it was.
+  // Paving and the Kiewit pages leave Analytics open to those levels, and so
+  // does this.
+  if (req.method !== 'GET' && division === 'turf' && ['level1', 'level2'].includes(levelFor(payload, division))) {
+    return res.status(403).json({ ok: false, error: 'Custom Reporting is part of Analytics, which your Turf level cannot open.' });
+  }
+
   try {
     // ── GET ?runs=1 — the send history ─────────────────────────────────
     // Admins and level3 see the division's; everyone else their own — except
@@ -572,3 +583,7 @@ module.exports = async (req, res) => {
     return res.status(500).json({ ok: false, error: 'Database error' });
   }
 };
+
+// For Mathis's report cards (api/lib/mathis-actions/kinds/reports.js): who a
+// shared template made private goes to, read as this handler reads it.
+module.exports._internals = { ownerCanStillOpen };

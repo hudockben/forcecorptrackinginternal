@@ -214,8 +214,22 @@ function sectionStatements() {
       r = await p();
       assert(`a level1 user cannot ${what} (403 read_only)`, r.statusCode === 403 && r.body.error === 'read_only', show(r));
     }
-    r = await save(L1, { supplier_name: 'Paving Supply', name: 'Pat' }, 'paving');
-    assert('…while the same person, level2 in paving, may save a paving contact (201)', r.statusCode === 201, show(r));
+    // Outside Turf no page writes a contact (procurement.js is Turf's alone),
+    // so a level2 there is read-only; a level3 there writes.
+    r = await list(L1, 'paving');
+    assert('…the same person, level2 in paving, reads paving\'s (canEdit false: no page writes them there)',
+      r.statusCode === 200 && r.body.canEdit === false, show(r));
+    for (const [what, p] of [
+      ['save a paving contact', () => save(L1, { supplier_name: 'Paving Supply', name: 'Pat' }, 'paving')],
+      ['change one', () => call('PATCH', { division: 'paving', id: 'sc-x' }, { name: 'Y' }, L1)],
+      ['delete one', () => call('DELETE', { division: 'paving', id: 'sc-x' }, null, L1)],
+      ['move them on a rename', () => call('POST', { division: 'paving', action: 'rename' }, { from: 'Acme', to: 'Acme 2' }, L1)],
+    ]) {
+      r = await p();
+      assert(`…and cannot ${what} (403 read_only)`, r.statusCode === 403 && r.body.error === 'read_only', show(r));
+    }
+    r = await save(PAVE, { supplier_name: 'Paving Supply', name: 'Pat' }, 'paving');
+    assert('…while a level3 in paving may save a paving contact (201)', r.statusCode === 201, show(r));
   }
 
   // ─────────────────────────────────────────────────────────────────────
