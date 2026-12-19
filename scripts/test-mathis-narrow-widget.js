@@ -466,7 +466,9 @@ async function main(chromium) {
       await p.click('#mathis-log button.mathis-link >> nth=1');
       await p.waitForSelector('.mpv-root .mpv-pre', { timeout: 8000 });
       await p.click('.mpv-root .mpv-top button[aria-label="Open in a new tab"]');
-      await p.waitForTimeout(300);
+      // m20: the tab opens with noopener, whose window.open gives null either
+      // way, so a blocked one is the tab that never asks (fileTab, 2.5s).
+      await p.waitForSelector('.mpv-root .mpv-line a', { timeout: 8000 }).catch(() => {});
       const a = await p.evaluate(() => { const x = document.querySelector('.mpv-root .mpv-line a'); return x ? { href: x.href, rel: x.rel, target: x.target } : null; });
       ok('a tab the browser blocked leaves a link to the file in the reader, and the page where it was',
         a && /\/signed\/doc_/.test(a.href) && /noopener/.test(a.rel) && a.target === '_blank' && /\/(mathis|division)\.html$/.test(p.url()), JSON.stringify(a));

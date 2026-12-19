@@ -188,7 +188,13 @@
     '.mathis-nudge-x:hover{color:var(--text,#e0e0e0)}',
     '@media(prefers-reduced-motion:reduce){#mathis-nudge{transition:none}}',
     '#mathis-panel{position:fixed;right:18px;bottom:80px;z-index:' + (Z + 1) + ';width:400px;max-width:calc(100vw - 36px);',
-    'height:560px;max-height:calc(100vh - 120px);display:none;flex-direction:column;border-radius:12px;overflow:hidden;',
+    // Tall enough for a change card with the answer's line above it where the
+    // window has the room (m20), and never past the window: 560px where a
+    // browser has no min() or dvh, and the window's height less the
+    // launcher's on a short one (the visible height on a phone, dvh). Up to
+    // 900px: a card of many fields (a fuel entry) fits a tall window whole.
+    'height:560px;height:min(900px,calc(100vh - 120px));height:min(900px,calc(100dvh - 120px));',
+    'max-height:calc(100vh - 120px);max-height:calc(100dvh - 120px);display:none;flex-direction:column;border-radius:12px;overflow:hidden;',
     'background:var(--card,#14141c);border:1px solid var(--border,#2a2a35);box-shadow:0 18px 50px rgba(0,0,0,.55);',
     'color:var(--text,#e0e0e0);font:13px/1.5 system-ui,-apple-system,sans-serif}',
     '#mathis-panel.on{display:flex}',
@@ -410,6 +416,17 @@
     '.mathis-card-note{margin-top:10px;font-size:13px;color:#5b6572;overflow-wrap:anywhere}',
     '.mathis-card-warn{margin-top:10px;font-size:13px;color:#78350f;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:6px 10px;overflow-wrap:anywhere}',
     '.mathis-card-go{margin-top:14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}',
+    // The floating panel (m20): a card taller than the panel keeps its
+    // Confirm and Cancel at the foot of the log while its title is in view
+    // (pinCards), the rest of the card scrolling under them. The row's band
+    // is laid out the same pinned or not (14px above it, nothing below), so
+    // pinning it moves nothing.
+    '#mathis-panel:not(.mathis-embed) .mathis-card>.mathis-card-go{margin:6px 0 -8px;padding:8px 0;background:inherit}',
+    '#mathis-panel:not(.mathis-embed) .mathis-card>.mathis-card-tl+.mathis-card-go{margin-top:-2px}',
+    // Pinned, its band runs to the log's own edge (under its 13px padding);
+    // a soft edge above it while the rest of the card is under it.
+    '#mathis-panel:not(.mathis-embed) .mathis-card.mathis-pin>.mathis-card-go{position:-webkit-sticky;position:sticky;bottom:-13px;z-index:1}',
+    '#mathis-panel:not(.mathis-embed) .mathis-card.mathis-pin.mathis-pin-up>.mathis-card-go{box-shadow:0 -9px 9px -9px rgba(16,27,44,.28)}',
     '.mathis-cbtn{min-height:36px;padding:0 16px;border-radius:9px;border:1px solid #d5dbe3;background:#fff;color:#14171c;',
     'font:500 14px system-ui,-apple-system,sans-serif;cursor:pointer}',
     '.mathis-cbtn:hover:not([disabled]){border-color:#b3bbc5;background:#f9fbfd}',
@@ -1198,6 +1215,7 @@
       input.style.height = Math.min(input.scrollHeight, state.embedded ? 160 : 110) + 'px';
     });
 
+    if (!host) watchReader();
     api = buildApi();
     addFolderUpload(api.library);
     window.Mathis = api;
@@ -1867,6 +1885,7 @@
     el.textContent = text;
     log.appendChild(el);
     log.scrollTop = log.scrollHeight;
+    readerAt.top = log.scrollTop;
     return el;
   }
 
@@ -1903,10 +1922,20 @@
    * conversation is the foot of a table, so the words being written are kept
    * in view instead; the reader scrolls on to the figures. */
   function follow() {
+    // The floating panel (m20): a reader who has scrolled up to an earlier
+    // question is left there; this answer waits for them at the foot.
+    if (!state.embedded && readingEarlier()) return;
+    // A change card landed in it: the card is what is followed, as the
+    // answer's words are written in above it (showCard).
+    if (!state.embedded && turn.cardEl && inLog(turn.cardEl)) { showCard(turn.cardEl); return; }
     var a = turn.answerEl, f = turn.figsEl;
-    if (!a || a.parentNode !== log || !f || f.parentNode !== log) { log.scrollTop = log.scrollHeight; return; }
-    var lr = log.getBoundingClientRect(), ar = a.getBoundingClientRect();
-    if (ar.bottom > lr.bottom - 8 || ar.bottom < lr.top + 40) log.scrollTop += ar.bottom - lr.bottom + 24;
+    if (!a || a.parentNode !== log || !f || f.parentNode !== log) log.scrollTop = log.scrollHeight;
+    else {
+      var lr = log.getBoundingClientRect(), ar = a.getBoundingClientRect();
+      if (ar.bottom > lr.bottom - 8 || ar.bottom < lr.top + 40) log.scrollTop += ar.bottom - lr.bottom + 24;
+    }
+    // The widget's own scroll, never the reader's (watchReader).
+    readerAt.top = log.scrollTop;
   }
 
   /* ── Rendering ────────────────────────────────────────────────────────
@@ -2061,6 +2090,7 @@
         }
         raw.hidden = !showing;
         log.scrollTop = log.scrollHeight;
+        readerAt.top = log.scrollTop;
       };
       acts.appendChild(inspect);
     }
@@ -2491,11 +2521,119 @@
    *
    * The tab is opened at once, inside the click: opened after the round trip
    * it would no longer count as the person's own and a popup blocker would
-   * stop it. Not 'noopener' (window.open would return null and the tab could
-   * not be pointed anywhere); its opener is cleared instead, so the file
-   * cannot reach back into this page. A tab the browser blocked gets a link
-   * to click; a refusal closes the tab and says why, here. */
+   * stop it (an iPhone's Safari blocks it outright). It is opened with
+   * noopener (fileTab), so it is a browsing context group of its own: a tab
+   * opened blank and pointed somewhere later stays in this page's group, and
+   * printing the file from it (a PDF's own Print) would freeze this page
+   * until that tab closed (scripts/test-report-tab.js). A tab the browser
+   * blocked gets a link to click; a refusal closes the tab and says why,
+   * here. */
   var VAULT_URL = '/api/document-download';
+
+  /* A tab of its own for one file (m20), as report-tab.js opens a report:
+   * noopener costs the handle (window.open returns null), so the tab opens on
+   * a small loader page, a blob: URL of this page's origin, that asks for its
+   * address over a BroadcastChannel and goes there when it lands. The same
+   * null comes back for a blocked pop-up, so a tab that never asks while this
+   * page keeps the screen was blocked. Null with no BroadcastChannel (Safari
+   * before 15.4): no tab is opened, and the person is handed a link.
+   *   go(url)  the address: a promise of 'sent', 'blocked' or 'gone' (the
+   *            tab was closed before it came)
+   *   close()  nothing to open: the tab closes itself */
+  var FILE_TAB = 'mathis-file-tab';
+  var FILE_TAB_READY_MS = 2500;  // no ask by now, with this page in front: blocked
+  var FILE_TAB_HOLD_MS = 120000; // how long an address waits on a tab behind
+  // Runs in the new tab, not here: stringified into its loader page, so it
+  // stands alone.
+  function fileTabLoader(channel, id) {
+    var ch = new BroadcastChannel(channel), done = false;
+    var finish = function () { done = true; try { ch.close(); } catch (e) { /* closed */ } };
+    ch.onmessage = function (e) {
+      var m = e.data || {};
+      if (done || m.id !== id) return;
+      var el = document.getElementById('m-wait');
+      if (m.type === 'go' && /^https?:\/\//i.test(String(m.url || ''))) {
+        finish();
+        // A file sent as an attachment is saved and this page stays.
+        if (el) el.textContent = 'If the file was saved rather than shown, you can close this tab.';
+        location.replace(m.url);
+      } else if (m.type === 'close') {
+        finish();
+        if (el) el.textContent = 'Nothing to open here. You can close this tab.';
+        window.close();
+      }
+    };
+    window.addEventListener('pagehide', function () {
+      if (!done) { try { ch.postMessage({ type: 'gone', id: id }); } catch (e) { /* closing */ } }
+    });
+    ch.postMessage({ type: 'ready', id: id });
+  }
+  function fileTab(label) {
+    var BC = window.BroadcastChannel, U = window.URL, B = window.Blob;
+    if (typeof BC !== 'function' || typeof B !== 'function' || !U || typeof U.createObjectURL !== 'function') return null;
+    var id = Date.now().toString(36) + Math.random().toString(36).slice(2);
+    var ch = null, url = '';
+    try {
+      ch = new BC(FILE_TAB);
+      url = U.createObjectURL(new B(['<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(label) + '</title></head>'
+        + '<body style="font:13px/1.5 system-ui,sans-serif;color:#475569;padding:26px"><p id="m-wait">' + esc('Opening ' + label + '\u2026') + '</p>'
+        + '<script>(' + fileTabLoader + ')(' + JSON.stringify(FILE_TAB) + ',' + JSON.stringify(id) + ');<\/script></body></html>'],
+        { type: 'text/html;charset=utf-8' }));
+    } catch (e) {
+      try { if (ch) ch.close(); } catch (x) { /* closed */ }
+      return null;
+    }
+    try { window.open(url, '_blank', 'noopener'); } catch (e) { /* blocked: no ask comes */ }
+    var ready = false, over = false, verdict = '', msg = null, waiters = [], timer = 0, started = Date.now();
+    function settle(v) {
+      if (verdict) return;
+      verdict = v;
+      waiters.splice(0).forEach(function (fn) { fn(v); });
+    }
+    function end() {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      try { ch.close(); } catch (e) { /* closed */ }
+      // The tab has read its loader by now; nothing else will ask for it.
+      setTimeout(function () { try { U.revokeObjectURL(url); } catch (e) { /* gone */ } }, 1000);
+    }
+    function deliver() {
+      if (!ready || !msg || over) return;
+      try { ch.postMessage(msg); } catch (e) { /* closed */ }
+      settle(msg.type === 'go' ? 'sent' : 'closed');
+      end();
+    }
+    ch.onmessage = function (e) {
+      var m = e.data || {};
+      if (m.id !== id) return;
+      if (m.type === 'ready') { ready = true; deliver(); }
+      else if (m.type === 'gone') { settle('gone'); end(); }
+    };
+    // An opened tab takes the screen, so a page still in front with no ask
+    // from its tab was refused one; a tab behind is waited on a while.
+    (function check() {
+      timer = setTimeout(function () {
+        if (ready || over) return;
+        var hidden = document.visibilityState === 'hidden';
+        if (hidden && Date.now() - started < FILE_TAB_HOLD_MS) { check(); return; }
+        settle(hidden ? 'gone' : 'blocked');
+        end();
+      }, FILE_TAB_READY_MS);
+    })();
+    return {
+      go: function (u) {
+        msg = { type: 'go', id: id, url: String(u) };
+        deliver();
+        return verdict ? Promise.resolve(verdict) : new Promise(function (res) { waiters.push(res); });
+      },
+      close: function () {
+        if (verdict) return;
+        msg = { type: 'close', id: id };
+        deliver();
+      },
+    };
+  }
   /* m16: the signed address alone, for Open and for the reader: GET
    * /api/document-download with this login's token (that endpoint decides
    * whether this login may open it) → { url, contentType, inline, filename }.
@@ -2533,34 +2671,33 @@
     if (!link || (btn && btn.getAttribute('aria-busy') === 'true')) return;
     var download = Boolean(opts && opts.download);
     var label = name ? '“' + name + '”' : 'the file';
-    var tab = null;
-    try { tab = window.open('', '_blank'); } catch (e) { tab = null; }
-    if (tab) { try { tab.opener = null; } catch (e) {} }
+    // In the click, before anything is awaited (fileTab).
+    var tab = fileTab(name || 'File');
     // Busy without disabled: disabling the focused button would drop the
     // keyboard focus to the page.
     if (btn) btn.setAttribute('aria-busy', 'true');
     if (line) sayOpen(line, (download ? 'Downloading ' : 'Opening ') + label + '…', false);
     return vaultUrl(link, !download).then(function (got) {
       var url = got.url;
-      var sent = false;
-      if (tab && !tab.closed) {
-        try { tab.location.href = url; sent = true; } catch (e) { sent = false; }
-      }
-      if (!line) return;
-      if (sent) {
-        sayOpen(line, '', false);
-        return;
-      }
-      // The popup blocker won: a link is a fresh click of the person's own.
-      sayOpen(line, 'Your browser blocked the new tab. ', false);
-      var a = document.createElement('a');
-      a.href = url;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      a.textContent = (download ? 'Download ' : 'Open ') + label;
-      line.appendChild(a);
+      return (tab ? tab.go(url) : Promise.resolve('none')).then(function (how) {
+        if (!line) return;
+        if (how === 'sent') {
+          sayOpen(line, '', false);
+          return;
+        }
+        // The popup blocker won (or the tab was closed first, or the browser
+        // opens none): a link is a fresh click of the person's own.
+        sayOpen(line, how === 'blocked' ? 'Your browser blocked the new tab. ' : '', false);
+        var a = document.createElement('a');
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = (download ? 'Download ' : 'Open ') + label;
+        line.appendChild(a);
+        line.hidden = false;
+      });
     }, function (err) {
-      if (tab && !tab.closed) { try { tab.close(); } catch (e) {} }
+      if (tab) tab.close();
       if (line) sayOpen(line, 'Could not ' + (download ? 'download ' : 'open ') + label + ': ' + ((err && err.message) || 'it could not be opened.'), true);
     }).then(function () {
       if (btn) btn.removeAttribute('aria-busy');
@@ -4072,6 +4209,7 @@
     var st = shownStatus(e);
     if (c.needs && typeof c.needs === 'object' && !listOf(c.blocks).length) paintNeeds(e, box, st);
     else paintChange(e, box, st);
+    if (!state.embedded) pinCards();
     if (!focusKey) return;
     var target = focusKey !== 'card' ? box.querySelector('[data-k="' + focusKey + '"]') : null;
     if (target && !target.disabled) { target.focus(); return; }
@@ -4844,10 +4982,123 @@
     if (e && inLog(e.el)) { applyCard(e, card); return true; }
     e = entryFor(card);
     e.el = document.createElement('div');
-    place(e.el);
+    // The floating panel (m20): a reader up the conversation is left where
+    // they are (readingEarlier); else the card is brought into view once it
+    // is drawn, which place() alone did before its rows were in it.
+    var panelCard = !state.embedded, away = panelCard && readingEarlier();
+    if (away) figsHost().appendChild(e.el); else place(e.el);
     turn.cards = (turn.cards || 0) + 1;
     applyCard(e, card);
+    if (panelCard) {
+      turn.cardEl = e.el;
+      if (!away) showCard(e.el);
+    }
     return true;
+  }
+
+  /* Is the reader up the conversation, on what came before? Their own
+   * scroll up the log (a wheel, a finger, the scroll bar, a key) puts them
+   * there (watchReader) until they come back to its foot; so does any
+   * scroll that leaves this question below the part of the log in view (it
+   * is sent at the foot, in view, and what the answer adds goes under it). */
+  function readingEarlier() {
+    if (readerAt.away) return true;
+    var q = turn.askedEl;
+    if (!log || !q || q.parentNode !== log) return false;
+    return q.getBoundingClientRect().top > log.getBoundingClientRect().bottom - 8;
+  }
+
+  /* The floating panel's log, as the reader scrolls it (m20). The widget's
+   * own scrolls (readerAt.top is set after each), and the browser keeping
+   * the view still as the answer's words are written in above a card, are
+   * no reader going anywhere. A wheel turned up or a finger drawn down marks
+   * them away at once, before the log has moved (so a word arriving in
+   * between cannot pull them back down); a drag of the scroll bar or a key,
+   * by the scroll up that follows it; and a scroll up of more than a few
+   * lines that came from anywhere else (a screen reader, a script). At the
+   * foot of the log they are with the answer again. */
+  var readerAt = { away: false, top: 0, input: 0, held: false, touchY: null };
+  var READER_FOOT_PX = 24, READER_INPUT_MS = 1000, READER_JUMP_PX = 60;
+  function watchReader() {
+    var canUp = function () { return log.scrollTop > 0; };
+    var atFoot = function () { return log.scrollHeight - log.clientHeight - log.scrollTop <= READER_FOOT_PX; };
+    var input = function () { readerAt.input = Date.now(); };
+    log.addEventListener('wheel', function (ev) {
+      input();
+      if (ev.deltaY < 0 && canUp()) readerAt.away = true;
+    }, { passive: true });
+    log.addEventListener('touchstart', function (ev) {
+      input();
+      readerAt.touchY = ev.touches && ev.touches[0] ? ev.touches[0].clientY : null;
+    }, { passive: true });
+    log.addEventListener('touchmove', function (ev) {
+      input();
+      var y = ev.touches && ev.touches[0] ? ev.touches[0].clientY : null;
+      if (y != null && readerAt.touchY != null && y > readerAt.touchY + 2 && canUp()) readerAt.away = true;
+      if (y != null) readerAt.touchY = y;
+    }, { passive: true });
+    log.addEventListener('pointerdown', function () { readerAt.held = true; input(); });
+    var up = function () { if (readerAt.held) { readerAt.held = false; input(); } };
+    document.addEventListener('pointerup', up, true);
+    document.addEventListener('pointercancel', up, true);
+    // A key scrolls the log, never a box being typed in.
+    document.addEventListener('keydown', function (ev) {
+      var t = ev.target, typing = t && (t.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''));
+      if (!typing && /^(?:PageUp|PageDown|ArrowUp|ArrowDown|Home|End|Tab| )$/.test(ev.key || '')) input();
+    }, true);
+    var pinQueued = false;
+    log.addEventListener('scroll', function () {
+      var t = log.scrollTop;
+      var theirs = readerAt.held || Date.now() - readerAt.input < READER_INPUT_MS;
+      if (atFoot()) readerAt.away = false;
+      else if (t < readerAt.top - (theirs ? 4 : READER_JUMP_PX)) readerAt.away = true;
+      readerAt.top = t;
+      if (!pinQueued) {
+        pinQueued = true;
+        (window.requestAnimationFrame || setTimeout)(function () { pinQueued = false; pinCards(); });
+      }
+    }, { passive: true });
+    window.addEventListener('resize', function () { pinCards(); });
+  }
+
+  /* A proposed card's Confirm and Cancel, held at the foot of the floating
+   * panel's log (m20) while the card's title is in view with room under it
+   * for them, or the reader is further into the card: so a card taller than
+   * the panel lands with its title at the top and its buttons in view, and a
+   * card that only peeks in at the foot shows its title, never buttons on
+   * their own. */
+  function pinCards() {
+    if (state.embedded || !log) return;
+    var gos = log.querySelectorAll('.mathis-card>.mathis-card-go');
+    if (!gos.length) return;
+    var bottom = log.getBoundingClientRect().bottom;
+    for (var i = 0; i < gos.length; i++) {
+      var go = gos[i], card = go.parentNode;
+      var head = card.querySelector('.mathis-card-head') || card.firstElementChild;
+      var room = head ? head.getBoundingClientRect().bottom + go.offsetHeight + 12 <= bottom : false;
+      // …and over the rest of the card, its foot below the log's.
+      var over = room && card.getBoundingClientRect().bottom > bottom + 1;
+      if (card.classList.contains('mathis-pin') !== room) card.classList.toggle('mathis-pin', room);
+      if (card.classList.contains('mathis-pin-up') !== over) card.classList.toggle('mathis-pin-up', over);
+    }
+  }
+
+  /* A change card drawn in the floating panel (m20), brought into view: all
+   * of it where the log has the room, scrolled no further than that (so the
+   * answer's words above it stay in view where they fit); else its title at
+   * the top of the log, the rest a scroll away. Only ever down the log: run
+   * again as the words are written in above the card (follow), it never
+   * pulls a reader who has gone on into the card back up to its title. */
+  function showCard(el) {
+    if (!inLog(el)) return;
+    var lr = log.getBoundingClientRect(), cr = el.getBoundingClientRect();
+    var cs = window.getComputedStyle ? window.getComputedStyle(log) : null;
+    var padTop = cs ? parseFloat(cs.paddingTop) || 0 : 0, padBottom = cs ? parseFloat(cs.paddingBottom) || 0 : 0;
+    var top = lr.top + padTop, bottom = lr.bottom - padBottom;
+    var by = cr.height <= bottom - top ? cr.bottom - bottom : cr.top - top;
+    if (by > 0) log.scrollTop += Math.ceil(by);
+    readerAt.top = log.scrollTop;
+    pinCards();
   }
 
   /* A card that follows another (the fresh card after a stale confirm, an
@@ -4864,6 +5115,7 @@
     prev.tail = e.el;
     applyCard(e, card);
     try { e.el.scrollIntoView({ block: 'nearest' }); } catch (err) {}
+    readerAt.top = log.scrollTop;
     return e;
   }
 
@@ -5152,7 +5404,9 @@
     var status = add('it', 'Thinking…');
     status.classList.add('mathis-note');
     var shown = { any: false };
-    turn = { asked: q, answer: '', digests: [], lookups: [], answerEl: null, figsEl: null, cards: 0, files: 0, shownDocs: {}, libActs: [] };
+    turn = { asked: q, askedEl: mine, answer: '', digests: [], lookups: [], answerEl: null, figsEl: null, cards: 0, files: 0, shownDocs: {}, libActs: [] };
+    // Sent at the foot, in view: the reader is with this answer.
+    readerAt.away = false;
     // New for every question sent, kept for its retry (see body()).
     turnKey = canAct() ? newTurnId() : null;
     if (api && typeof api.onAsk === 'function') { try { api.onAsk(q, focusCopy()); } catch (e) {} }

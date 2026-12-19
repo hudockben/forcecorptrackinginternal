@@ -33,8 +33,24 @@
  *   5. on the code before G7 the panel never claims 'action' (1 fails there);
  *      before the page's focus check left the panel's boxes out, 1's second
  *      card was read again only once the focus left the question box.
- * (6, the m19 pin, is held by test-mathis-module.js, test-mathis-neurons-page.js
+ * (6, the widget's pin, m20 now, is held by test-mathis-module.js, test-mathis-neurons-page.js
  * and test-plan-upload-browser.js.)
+ *   7. the floating panel (m20) is min(900px, the window less 120px) tall
+ *      (it was 560px); a change card that lands is brought all into view
+ *      where the log has the room, the answer's words written in above it
+ *      after it in view too; else its title goes to the top of the log,
+ *      with its Confirm and Cancel held in view at the log's foot (laptop
+ *      windows of 1366x768, 1366x657 and 1536x730; a fuel entry's card at
+ *      1920x969 and on 390x844 and 375x667 phones), and kept there as the
+ *      reader reads on into the card, but never shown under a card of which
+ *      only the top peeks in; a reader scrolled up to an earlier answer is
+ *      not moved as the card, the words or the end of the answer arrive,
+ *      and the card waits at the foot; nor is one who turns the mouse wheel
+ *      up after the card has landed, with the question back in view. The
+ *      m19 widget fails them (the panel 560px, the card drawn at the foot
+ *      before its rows were in it, the log sent to the foot under a reader
+ *      scrolled up); the first m20 failed 10 (the 760px cap, the buttons
+ *      under the fold, the wheel).
  *
  * Harness: a local server serving the repository's own pages and running
  * api/ai/mathis.js (with a stand-in model: the SDK is replaced in-process and
@@ -88,6 +104,9 @@ Module._load = function (request) {
 const sdkPath = require.resolve('@anthropic-ai/sdk');
 const sent = [];
 let model = null;
+// How long the stand-in takes to start its reply (7: a reader scrolls up
+// while it thinks).
+let modelDelay = 0;
 function* eventsFor(turn) {
   yield { type: 'message_start', message: {} };
   let index = 0;
@@ -125,7 +144,8 @@ function FakeAnthropic() {
     create: (body) => {
       sent.push(body);
       const gen = eventsFor(planTurn(body));
-      return Promise.resolve({ [Symbol.asyncIterator]: () => ({ next: () => Promise.resolve(gen.next()) }) });
+      return new Promise(r => setTimeout(r, modelDelay))
+        .then(() => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.resolve(gen.next()) }) }));
     },
   };
 }
@@ -316,7 +336,8 @@ const toldAt = i => {
 // ── Browser helpers ─────────────────────────────────────────────────────────
 let browser;
 async function openPage(file, user, o = {}) {
-  const ctx = await browser.newContext({ viewport: { width: 1474, height: 900 } });
+  const ctx = await browser.newContext(o.phone ? { viewport: o.viewport, deviceScaleFactor: 2, isMobile: true, hasTouch: true }
+    : { viewport: o.viewport || { width: 1474, height: 900 } });
   const page = await ctx.newPage();
   page.setDefaultTimeout(10000);
   page.errors = [];
@@ -551,6 +572,192 @@ async function consoleStill() {
   await ctx.close();
 }
 
+// ── 7: the floating panel's height, and a change card that lands ──────────
+// The log's own box: where its padding ends, and where the last card is in it.
+async function logView(page) {
+  return page.evaluate(sel => {
+    const log = document.getElementById('mathis-log');
+    const els = [...document.querySelectorAll(sel)];
+    const el = els[els.length - 1];
+    const lr = log.getBoundingClientRect(), cs = getComputedStyle(log);
+    const top = lr.top + parseFloat(cs.paddingTop), bottom = lr.bottom - parseFloat(cs.paddingBottom);
+    const v = { count: els.length, room: Math.round(bottom - top), scrollTop: Math.round(log.scrollTop), scrolls: log.scrollHeight > log.clientHeight + 40 };
+    if (!el) return v;
+    const cr = el.getBoundingClientRect();
+    const ans = [...log.querySelectorAll('.mathis-msg.it')].filter(m => /The card is ready to confirm/.test(m.textContent)).pop();
+    const ar = ans ? ans.getBoundingClientRect() : null;
+    return Object.assign(v, { status: el.dataset.status, cardH: Math.round(cr.height),
+      // from the top of the log's room (inside its padding) to the card's top;
+      // from the card's foot to the room's; the buttons anywhere in the log's view
+      above: Math.round(cr.top - top), below: Math.round(bottom - cr.bottom),
+      answerInView: Boolean(ar && ar.top >= top - 1 && ar.bottom <= bottom + 1),
+      // in the log's view, and what a tap at their middle lands on
+      buttons: [...el.querySelectorAll('[data-k="confirm"],[data-k="cancel"]')].length === 2
+        && [...el.querySelectorAll('[data-k="confirm"],[data-k="cancel"]')].every(b => {
+          const r = b.getBoundingClientRect();
+          const hit = r.height > 0 ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+          return r.height > 0 && r.top >= lr.top && r.bottom <= lr.bottom && Boolean(hit) && (hit === b || b.contains(hit));
+        }) });
+  }, SEL);
+}
+async function panelFits() {
+  console.log('\n[7. the floating panel: its height, and a change card that lands in view]');
+  const { ctx, page } = await openPage('tracker.html', 'alex.r', { division: 'turf', storage: { fct_proc_project_turf: 'nf1' },
+    ready: () => typeof projectsList !== 'undefined' && projectsList.length === 1 });
+  await page.click('#mathis-launch');
+  const opened = await until(() => page.evaluate(() => document.getElementById('mathis-panel').classList.contains('on')), 3000);
+  ok('(setup) the launcher opens the floating panel', Boolean(opened));
+  const geom = () => page.evaluate(() => {
+    const r = document.getElementById('mathis-panel').getBoundingClientRect();
+    return { h: Math.round(r.height), top: Math.round(r.top), bottom: Math.round(r.bottom), vh: innerHeight };
+  });
+  // Taller where the window has the room (m20; it was 560px), up to 900px,
+  // never past the window: its height less 120px (the launcher's corner and
+  // a margin).
+  for (const [w, h, want] of [[1920, 1080, 900], [1474, 900, 780], [1366, 768, 648], [1280, 600, 480], [1024, 480, 360], [390, 844, 724]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await sleep(200);
+    const g = await geom();
+    ok(`at ${w}x${h} the panel is ${want}px tall, all of it in the window with room above`, g.h === want && g.top >= 30 && g.bottom <= h - 70, g);
+  }
+
+  await page.setViewportSize({ width: 1474, height: 900 });
+  await sleep(200);
+  // Earlier answers, so the log scrolls.
+  const LONG = 'Here is what is on order for that job, line by line, with what has come in so far. '.repeat(14);
+  model = () => ({ text: LONG });
+  for (let i = 1; i <= 3; i++) await ask(page, `what is on order for ${NF1}, part ${i}`);
+  model = (words, offered) => (/SCA/i.test(words) && offered.includes('propose_procurement_row_change')
+    ? { tool: 'propose_procurement_row_change', input: { job: NF1, row: 'Rebar #4', set: { sca_status: 'Executed' } } } : { text: 'Noted.' });
+  const change = `set the SCA status on the Rebar #4 line on ${NF1} to Executed`;
+  await ask(page, change);
+  const v = await logView(page);
+  let count = 1;
+  ok('(setup) the log scrolls, and the card drawn in it fits the log\'s room', v.count === 1 && v.status === 'proposed' && v.scrolls && v.cardH <= v.room, v);
+  ok('a change card that lands is brought all into view, its foot not under the edge of the log', v.above >= -1 && v.below >= -1, v);
+  ok('  and the answer\'s words, written in above it after it landed, are in view with it', v.answerInView, v);
+
+  // A 768px laptop: the card is a little taller than the room, so its title
+  // goes to the top of the log, and its Confirm is in view under it.
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await sleep(200);
+  await ask(page, change);
+  const m = await logView(page);
+  ok('(setup) on a 1366x768 laptop the next card is taller than the log has room for', m.count === 2 && m.status === 'proposed' && m.cardH > m.room, m);
+  ok('  it lands with its title at the top of the log, and its Confirm and Cancel in view under it', Math.abs(m.above) <= 2 && m.buttons, m);
+  // The real windows of laptops (the screen less the browser's own bars):
+  // the card is much taller than the log, its title at the top, and its
+  // Confirm and Cancel held at the foot of the log, the rest of the card
+  // under them.
+  {
+    let n = 2;
+    for (const [w, h] of [[1536, 730], [1366, 657]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await sleep(200);
+      await ask(page, change);
+      n++;
+      const l = await logView(page);
+      ok(`at ${w}x${h} (a laptop's window) the card is taller than the log, lands with its title at the top, and its Confirm and Cancel are in view`,
+        l.count === n && l.status === 'proposed' && l.cardH > l.room && Math.abs(l.above) <= 2 && l.buttons, l);
+    }
+    // Scrolled on a little into the card (its foot still well under the
+    // log's), the buttons stay; scrolled back to the conversation above it,
+    // with only its title showing, there are no buttons on their own.
+    await page.evaluate(() => { const log = document.getElementById('mathis-log'); log.scrollTop += 60; });
+    await sleep(150);
+    const l2 = await logView(page);
+    ok('  read on a little into the card, its Confirm and Cancel stay in view', l2.below < -60 && l2.buttons, l2);
+    const peek = await page.evaluate(sel => {
+      const log = document.getElementById('mathis-log'), el = [...document.querySelectorAll(sel)].pop();
+      const lr = log.getBoundingClientRect(), cr = el.getBoundingClientRect();
+      log.scrollTop -= Math.round(lr.bottom - cr.top) - 40;
+      return Math.round(lr.bottom - el.getBoundingClientRect().top);
+    }, SEL);
+    await sleep(150);
+    const l3 = await logView(page);
+    ok('  only its top showing at the foot of the log: no Confirm or Cancel there', peek > 20 && peek < 60 && !l3.buttons, [peek, l3]);
+    count = n;
+  }
+
+  // A short window: the title at the top, the rest a scroll away.
+  await page.setViewportSize({ width: 1280, height: 420 });
+  await sleep(200);
+  await ask(page, change);
+  const t = await logView(page);
+  count++;
+  ok('(setup) at 1280x420 the next card is taller than the log has room for', t.count === count && t.status === 'proposed' && t.cardH > t.room, t);
+  ok('a card taller than the log lands with its title at the top of the log, the rest a scroll away', Math.abs(t.above) <= 2, t);
+
+  // A reader who scrolls up to an earlier answer while the answer comes.
+  await page.setViewportSize({ width: 1474, height: 900 });
+  await sleep(200);
+  modelDelay = 1200;
+  try {
+    const took = await page.evaluate(q => window.Mathis.ask(q), change);
+    await sleep(300);
+    const up = await page.evaluate(() => { const log = document.getElementById('mathis-log'); log.scrollTop = 40; return Math.round(log.scrollTop); });
+    await page.waitForFunction(() => !window.Mathis.busy(), null, { timeout: 20000 });
+    await sleep(400);
+    const u = await logView(page);
+    count++;
+    ok('a reader scrolled up to an earlier answer is left there: no jump as the card lands, as the words come, or as the answer ends',
+      took && up === 40 && u.count === count && u.status === 'proposed' && u.scrollTop === up, [up, u]);
+  } finally { modelDelay = 0; }
+  await page.evaluate(() => { const log = document.getElementById('mathis-log'); log.scrollTop = log.scrollHeight; });
+  await sleep(100);
+  const f = await logView(page);
+  ok('  the card waits for them at the foot of the conversation', f.count === count && f.status === 'proposed' && f.below >= -1 && f.above >= -1, f);
+
+  // A reader who scrolls up with the mouse wheel once the card has landed
+  // (the question back in view), while the answer's words still come.
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await sleep(200);
+  modelDelay = 1200;
+  try {
+    for (const by of [300, 600]) {
+      await page.evaluate(() => { const log = document.getElementById('mathis-log'); log.scrollTop = log.scrollHeight; });
+      await sleep(100);
+      const took = await page.evaluate(q => window.Mathis.ask(q), change);
+      count++;
+      const landed = await until(() => page.evaluate(n => document.querySelectorAll('#mathis-log .mathis-card').length === n, count), 8000);
+      await sleep(150);
+      const box = await page.evaluate(() => { const r = document.getElementById('mathis-log').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await page.mouse.move(box.x, box.y);
+      await page.mouse.wheel(0, -by);
+      await sleep(250);
+      const at = await page.evaluate(() => Math.round(document.getElementById('mathis-log').scrollTop));
+      const still = await page.evaluate(() => window.Mathis.busy());
+      await page.waitForFunction(() => !window.Mathis.busy(), null, { timeout: 20000 });
+      await sleep(400);
+      const end = await page.evaluate(() => Math.round(document.getElementById('mathis-log').scrollTop));
+      ok(`a reader who wheels up ${by}px after the card has landed is left there as the words come and the answer ends`,
+        took && landed && still && Math.abs(end - at) <= 2, { by, at, end, still });
+    }
+  } finally { modelDelay = 0; }
+  ok('no page errors', !page.errors.length, page.errors);
+  await ctx.close();
+
+  // A card of many fields (a fuel entry, on fuel.html's panel): on a 1080p
+  // monitor's window and on phones, its Confirm and Cancel are in view as it
+  // lands.
+  for (const [w, h, phone] of [[1920, 969, false], [390, 844, true], [375, 667, true]]) {
+    const o = await openPage('fuel.html', 'field.f', { division: 'fuel', viewport: { width: w, height: h }, phone });
+    await o.page.evaluate(() => document.getElementById('mathis-launch').click());
+    await sleep(300);
+    model = (words, offered) => (/fuel entry/i.test(words) && offered.includes('propose_fuel_entry')
+      ? { tool: 'propose_fuel_entry', input: { truck_number: 412, gallons: 38, fuel_type: 'diesel', fuel_card: 'Wex', mileage: 120345, fueling_site: 'Sheetz', city: 'Washington', state: 'PA' } }
+      : { text: LONG });
+    await ask(o.page, 'what did I fuel last week');
+    await ask(o.page, 'add a fuel entry: truck 412, 38 gallons of diesel on the Wex card at Sheetz in Washington PA, 120345 miles');
+    const v = await logView(o.page);
+    ok(`fuel.html at ${w}x${h}${phone ? ' (a phone)' : ''}: a fuel entry card taller than the log lands with its title at the top and its Confirm and Cancel in view`,
+      v.count === 1 && v.status === 'proposed' && v.cardH > v.room && Math.abs(v.above) <= 2 && v.buttons, v);
+    ok('  no page errors', !o.page.errors.length, o.page.errors);
+    await o.ctx.close();
+  }
+  model = null;
+}
+
 (async () => {
   try {
     await setUp();
@@ -560,6 +767,7 @@ async function consoleStill() {
     await oldWidgetsOnTracker();
     await fuelPanel();
     await consoleStill();
+    await panelFits();
   } catch (err) {
     failed++;
     console.log('  ✗ threw: ' + (err && err.stack || err));

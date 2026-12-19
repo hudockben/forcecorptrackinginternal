@@ -52,7 +52,8 @@
  *     dash, the card's footer, every visible word) pass AA on white;
  *   - the dark division pages are untouched: plain mathis.js on a dark page
  *     like a job page's is, pixel for pixel, what it was at c826f2d (the
- *     launcher, and the open panel);
+ *     launcher, and the open panel held at its old height: m20 made the
+ *     panel taller where the window has the room, and nothing else);
  *   - a phone's prompt says "Ask anything…".
  *
  * Harness: a stub server (like test-mathis-narrow-widget.js's) serving the
@@ -871,19 +872,26 @@ async function main(chromium) {
       await p.waitForSelector('#mathis-panel', { state: 'visible', timeout: 4000 }).catch(() => {});
       await p.waitForTimeout(700);
       await p.mouse.move(2, 2);
+      // The panel's own height (m20: min(900px, the window less 120px); it
+      // was 560px), then the panel held at the old 560px for the picture: the
+      // height is the one thing meant to change on these pages.
+      const tall = await p.evaluate(() => { const el = document.getElementById('mathis-panel'); return el ? Math.round(el.getBoundingClientRect().height) : 0; });
+      await p.addStyleTag({ content: '#mathis-panel:not(.mathis-embed){height:560px!important}' });
       await p.waitForTimeout(200);
       const open_ = await p.screenshot({ animations: 'disabled', caret: 'hide' });
       const panelBg = await p.evaluate(() => { const el = document.getElementById('mathis-panel'); return el ? getComputedStyle(el).backgroundColor : ''; });
       const errs = p.errors.slice();
       await close(p);
-      return { closed, open: open_, panelBg, errs };
+      return { closed, open: open_, panelBg, errs, tall };
     };
     const now = await shots('/division.html');
     const was = await shots('/base/division.html');
     const d1 = await pixDiff(now.closed, was.closed);
     ok('the launcher on a dark division page, as it was', d1.n === 0, JSON.stringify(d1));
     const d2 = await pixDiff(now.open, was.open);
-    ok('  the open panel, as it was', d2.n === 0, JSON.stringify(d2));
+    ok('  the open panel, as it was (held at its old 560px)', d2.n === 0, JSON.stringify(d2));
+    // (with its 1 px border each side: 682 and 562)
+    ok('  but taller where the window has the room: 680px at 1280x800 (it was 560px)', now.tall === 682 && was.tall === 562, JSON.stringify([now.tall, was.tall]));
     ok('  (still dark: the panel is not white)', now.panelBg !== '' && lum(now.panelBg) < 0.1, now.panelBg);
     ok('  (the comparison sees a real change: the panel opened differs from closed)', (await pixDiff(now.open, now.closed)).n > 100);
     ok('  no page errors', now.errs.length === 0, now.errs.join(' | '));
