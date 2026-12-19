@@ -260,7 +260,15 @@ function isKeyAllowedForUser(key, payload) {
   // Cross-division blobs (e.g. fct_intercompany_billing_entries) aggregate
   // rows from multiple source divisions. Source-division users have to be
   // able to read+write them so "Send to Intercompany" actually persists,
-  // even if the user has no intercompany role.
+  // even if the user has no intercompany role. Paving is not one of them
+  // (auth.js CROSS_DIVISION_CONTRIBUTORS), so no Paving login, sales
+  // included, is sent the billing list unless it also holds one of them.
+  // A sales value in Trucking, Dust Control or Intercompany is no different
+  // from their other levels here: no screen gives one, and set on an account
+  // directly it reads and saves the haul log and the dust rows with their
+  // amounts all the same. Refused these lists, its tab would still save an
+  // edit to a haul and stop sending it, with no word said, and Intercompany
+  // would go on billing the old figure.
   if (isCrossDivisionKey(key)) {
     return hasAnyDivisionAccess(payload, CROSS_DIVISION_CONTRIBUTORS);
   }

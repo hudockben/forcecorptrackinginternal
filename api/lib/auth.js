@@ -59,10 +59,10 @@ const SHARED_KEY_PREFIXES = [
 // Cross-division keys: blobs that aggregate data from multiple source
 // divisions, so anyone with access to any of those source divisions (or to
 // intercompany itself) must be able to read and write them. The canonical
-// example is intercompany billing — a trucking/dust/paving user clicks
-// "Send to Intercompany" on a row in their division and that has to write
-// to the IC list. Without this carve-out the PUT 403s and the entry is
-// silently dropped, leaving the IC sent badge in memory only.
+// example is intercompany billing — Trucking and Dust Control send their
+// rows to the IC list from their own pages (trucking.html, dust.html), and
+// that has to write to it. Without this carve-out the PUT 403s and the entry
+// is silently dropped, leaving the IC sent badge in memory only.
 const CROSS_DIVISION_KEYS = new Set([
   'fct_intercompany_billing_entries',
   'fct_intercompany_companies',
@@ -72,7 +72,11 @@ const CROSS_DIVISION_KEYS = new Set([
   // the next sync, which is exactly the behaviour it exists to prevent.
   'fct_intercompany_removed_entries',
 ]);
-const CROSS_DIVISION_CONTRIBUTORS = ['trucking', 'dust', 'paving', 'intercompany'];
+// Who sends to them, and Intercompany, which bills from them. Not Paving: no
+// Paving page reads or writes any of the three, and the grant let every
+// Paving login, sales included, read the whole billing list (each haul's
+// fee and total, Dust Control's amounts) and save over it.
+const CROSS_DIVISION_CONTRIBUTORS = ['trucking', 'dust', 'intercompany'];
 
 function isCrossDivisionKey(key) {
   return Boolean(key) && CROSS_DIVISION_KEYS.has(key);

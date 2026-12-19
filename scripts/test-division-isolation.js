@@ -232,8 +232,11 @@ assert('truckingOnly user can write IC billing (cross-division)',
   hasAnyDivisionAccess(truckingOnly, CROSS_DIVISION_CONTRIBUTORS) === true);
 assert('dustViewer user can write IC billing (cross-division)',
   hasAnyDivisionAccess(dustViewer, CROSS_DIVISION_CONTRIBUTORS) === true);
-assert('pavingOnly user can write IC billing (cross-division)',
-  hasAnyDivisionAccess(pavingOnly, CROSS_DIVISION_CONTRIBUTORS) === true);
+// Not Paving: no Paving page reads or writes the intercompany lists, and the
+// grant let every Paving login, sales included, read every division's billing
+// amounts and save over them (scripts/test-ic-billing-tiers-sql.js).
+assert('pavingOnly user CANNOT read or write IC billing (Paving sends nothing to Intercompany)',
+  hasAnyDivisionAccess(pavingOnly, CROSS_DIVISION_CONTRIBUTORS) === false);
 assert('turfOnly user CANNOT write IC billing (no source-division access)',
   hasAnyDivisionAccess(turfOnly, CROSS_DIVISION_CONTRIBUTORS) === false);
 
