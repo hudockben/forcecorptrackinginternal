@@ -365,6 +365,41 @@
     '.mathis-src .mathis-act:hover,.mathis-pv .mathis-act:hover{border-color:var(--green,#22c55e)}',
     '.mathis-src .mathis-act[disabled],.mathis-pv .mathis-act[disabled]{opacity:.6;cursor:default}',
     '.mathis-embed .mathis-src .mathis-acts{opacity:1}',
+    // m21: folders and files listed under an answer (renderBrowse), and a
+    // library search's files found by name: a folder's row is marked as one,
+    // in the panel's green; the found-by-name list sits clear of the passages.
+    // The green is written out: a division page's own --green may be blue or
+    // gold, and these marks are green on every page (#16a34a on the white
+    // console), never purple.
+    '.mathis-browse-folder,.mathis-browse-place{border-left-color:#22c55e!important}',
+    '.mathis-embed .mathis-browse-folder,.mathis-embed .mathis-browse-place{border-left-color:#16a34a!important}',
+    '.mathis-src .mathis-names-cap{margin-top:12px}',
+    // A folder row that opens in the list (m21, "Open in the list"): the
+    // whole row is the button, its name with a chevron that turns down when
+    // it is open; what it holds is drawn under it, one step in. "Show more"
+    // is a quiet button at the foot of a cut listing. Focus is a green ring.
+    '.mathis-browse-open{display:block;width:100%;margin:0;padding:1px 4px 1px 0;background:none;border:0;border-radius:6px;',
+    'text-align:left;font:inherit;color:inherit;cursor:pointer}',
+    '.mathis-browse-open .mathis-src-t,.mathis-browse-open .mathis-note{display:block}',
+    '.mathis-browse-open .mathis-src-t:after{content:"";display:inline-block;width:5px;height:5px;margin:0 0 2px 8px;',
+    'border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);opacity:.7;transition:transform .12s}',
+    '.is-open>.mathis-browse-open .mathis-src-t:after{transform:rotate(45deg);margin-bottom:4px}',
+    '.mathis-browse-open:hover .mathis-src-t{text-decoration:underline;text-underline-offset:3px}',
+    '.mathis-browse-open:focus{outline:none}',
+    '.mathis-browse-open:focus-visible,.mathis-browse-morebtn:focus-visible{outline:2px solid #22c55e;outline-offset:2px}',
+    '.mathis-embed .mathis-browse-open:focus-visible,.mathis-embed .mathis-browse-morebtn:focus-visible{outline-color:#15803d}',
+    '.mathis-browse-open[aria-busy] .mathis-src-t:after{opacity:.3}',
+    '.mathis-browse-sub{margin-top:6px}',
+    '.mathis-browse-sub>.mathis-note,.mathis-browse-msg{margin-top:4px}',
+    '.mathis-src-list li.mathis-browse-more{border-left-color:transparent;padding-left:0}',
+    '.mathis-browse-morebtn{background:none;border:1px solid var(--border,#2a2a35);border-radius:6px;padding:3px 12px;',
+    'font:600 11.5px system-ui,-apple-system,sans-serif;color:#22c55e;cursor:pointer}',
+    '.mathis-browse-morebtn:hover{border-color:#22c55e}',
+    '.mathis-embed .mathis-browse-morebtn{color:#15803d;border-color:#d7dde4}',
+    '.mathis-embed .mathis-browse-morebtn:hover{border-color:#16a34a}',
+    '@media (pointer:coarse){.mathis-browse-open{min-height:40px}.mathis-browse-morebtn{min-height:40px;padding:0 14px}}',
+    '@media(prefers-reduced-motion:reduce){.mathis-browse-open .mathis-src-t:after{transition:none}}',
+    '@media(forced-colors:active){.mathis-browse-open:focus-visible,.mathis-browse-morebtn:focus-visible{outline:2px solid CanvasText}}',
     // m16: a file shown right under the answer (mathis-preview.js draws into
     // it), and its buttons at full strength; on a touch screen every button
     // under a source or a preview is big enough for a thumb.
@@ -2169,7 +2204,9 @@
       job_history:      renderJobHistory,
       purchasing:       renderPurchasing,
       query:            renderQuery,
-      library:          renderLibrary
+      library:          renderLibrary,
+      // m21: a folder's listing, or folders and files found by name.
+      browse:           renderBrowse
     };
     var fn = by[digest.kind];
     if (fn) fn(digest);
@@ -3292,6 +3329,11 @@
    * together here from its parts. */
   function renderLibrary(d) {
     var results = listOf(d.results);
+    // Files whose title or file name has the words asked for (m21): a scan
+    // or a picture with no text is found this way. Only a page that claims
+    // 'browse' is sent them, and only when no passage matched (the owner's
+    // "Only if nothing found"); a list sent beside passages is not drawn.
+    var names = d.mode === 'read' || results.length ? [] : listOf(d.names);
     // A job document read for this answer (read_job_document): the same
     // digest as a library read, plus where the file opens. It is not in the
     // library, so it is opened, never downloaded from there.
@@ -3314,11 +3356,13 @@
     el.appendChild(cap);
 
     if (!results.length) {
-      var none = document.createElement('div');
-      none.className = 'mathis-note';
-      none.textContent = d.mode === 'read' ? 'No text came back from that document.'
-        : 'Nothing in the library that you can open matched' + (d.query ? ' \u201c' + d.query + '\u201d' : ' that') + '.';
-      el.appendChild(none);
+      if (!names.length) {
+        var none = document.createElement('div');
+        none.className = 'mathis-note';
+        none.textContent = d.mode === 'read' ? 'No text came back from that document.'
+          : 'Nothing in the library that you can open matched' + (d.query ? ' \u201c' + d.query + '\u201d' : ' that') + '.';
+        el.appendChild(none);
+      }
     } else {
       var ol = document.createElement('ol');
       ol.className = 'mathis-src-list';
@@ -3440,6 +3484,41 @@
         inlinePreview(shown, pv, d);
       }
     }
+    if (names.length) {
+      var nc = document.createElement('div');
+      nc.className = 'mathis-q-cap mathis-names-cap';
+      var nb = document.createElement('b');
+      nb.textContent = 'Named like \u201c' + String(d.query || '') + '\u201d';
+      nc.appendChild(nb);
+      var nn = document.createElement('span');
+      nn.className = 'mathis-note';
+      // More named like it than are listed (namesTruncated): said, never hidden.
+      nn.textContent = (d.namesTruncated ? 'The first ' : '') + names.length + (names.length === 1 ? ' file' : ' files') + ' by title or file name'
+        + (d.namesTruncated ? ' \u00b7 more are named like this' : '');
+      nc.appendChild(nn);
+      el.appendChild(nc);
+      var nol = document.createElement('ol');
+      nol.className = 'mathis-src-list mathis-names';
+      names.forEach(function (f) {
+        if (!f) return;
+        var li = document.createElement('li');
+        li.className = 'mathis-browse-file';
+        var t = document.createElement('div');
+        t.className = 'mathis-src-t';
+        t.textContent = String(f.title || f.filename || 'Untitled');
+        li.appendChild(t);
+        var file = { tree: 'library', id: f.documentId, title: f.title, filename: f.filename, kind: f.kind,
+          sizeBytes: f.sizeBytes, pages: f.pages, status: f.status, downloadable: f.downloadable,
+          uploadedBy: f.uploadedBy, uploadedAt: f.uploadedAt, path: f.path };
+        var w = document.createElement('div');
+        w.className = 'mathis-note';
+        w.textContent = browseFileNote(file, true);
+        if (w.textContent) li.appendChild(w);
+        browseFileActs(file, li, d);
+        nol.appendChild(li);
+      });
+      el.appendChild(nol);
+    }
     if (open) {
       // One file, so one Open, under what was read of it.
       var name = String((d.document && d.document.title) || (results[0] && results[0].title) || '');
@@ -3482,6 +3561,466 @@
         'Check a figure against the document itself.';
     el.appendChild(foot);
 
+    place(el);
+  }
+
+  /* ── Folders and files (m21) ───────────────────────────────────────────
+   * What browse_files and find_files read: one place's folders and files,
+   * or what is named like the words asked for, each with its path. Every
+   * name and path was written by people, so every one goes in as text. A
+   * library file opens as a library source does (Preview, Download); a job
+   * file as a documents table's does (Preview, Open), through
+   * /api/document-download and its own check. Only what this login may
+   * open is ever in the digest, and nothing here says how much else there
+   * is. */
+  function browsePath(p) {
+    return Array.isArray(p) && p.length ? p.map(function (x) { return String(x); }).join(' \u203a ') : '';
+  }
+  function browseDate(v) {
+    var t = Date.parse(String(v || ''));
+    if (!isFinite(t)) return '';
+    var d = new Date(t), now = new Date();
+    var o = { month: 'short', day: 'numeric' };
+    if (d.getFullYear() !== now.getFullYear()) o.year = 'numeric';
+    try { return d.toLocaleDateString(undefined, o); } catch (e) { return d.toDateString(); }
+  }
+  /* One file's line under its name: kind, size, pages, who uploaded it and when, where it is. */
+  function browseFileNote(f, withPath) {
+    var bits = [];
+    var k = fileKindWords(f.kind);
+    if (k) bits.push(k);
+    var sz = Number(f.sizeBytes);
+    if (isFinite(sz) && sz > 0) bits.push(fileSizeWords(sz));
+    var pg = Number(f.pages);
+    if (f.pages != null && isFinite(pg) && pg > 0) bits.push(pg + (pg === 1 ? ' page' : ' pages'));
+    if (f.status && f.status !== 'ready' && f.tree === 'library') {
+      bits.push(f.status === 'no_text' ? 'no text read from it' : f.status === 'failed' ? 'could not be read'
+        : f.status === 'uploading' ? 'still uploading' : f.status === 'processing' ? 'still being read' : String(f.status));
+    }
+    var by = f.uploadedBy ? String(f.uploadedBy) : '';
+    var when = browseDate(f.uploadedAt);
+    if (by || when) bits.push('uploaded' + (by ? ' by ' + by : '') + (when ? ', ' + when : ''));
+    if (withPath) {
+      var p = browsePath(f.path);
+      bits.push(p ? 'in ' + p : 'in a folder');
+    }
+    return bits.join(' \u00b7 ');
+  }
+  /* A file row's buttons, by its tree; added to `li`. `opened`: the row is
+   * in a place opened from the list (browseOpen), after the answer's turn,
+   * so the turn's own record of the files shown under it is neither asked
+   * nor added to. */
+  function browseFileActs(f, li, d, opened) {
+    var msg = document.createElement('span');
+    msg.className = 'mathis-note';
+    var acts = document.createElement('div');
+    acts.className = 'mathis-acts';
+    var name = String(f.title || f.filename || 'File');
+    if (f.tree === 'library') {
+      var id = Number(f.id);
+      if (!isFinite(id) || id <= 0) return;
+      if (!opened && turn.shownDocs && turn.shownDocs[id]) return;
+      var offered = [];
+      if (resultPreviewable({ kind: f.kind, downloadable: f.downloadable })) {
+        var pb = document.createElement('button');
+        pb.type = 'button';
+        pb.className = 'mathis-act';
+        pb.textContent = 'Preview';
+        pb.setAttribute('aria-label', 'Preview ' + name);
+        pb.onclick = function () { openPreview({ from: 'library', id: id, title: name, kind: f.kind || undefined }, pb, msg, d); };
+        acts.appendChild(pb);
+        offered.push(pb);
+      }
+      if (f.downloadable) {
+        var dl = document.createElement('button');
+        dl.type = 'button';
+        dl.className = 'mathis-act';
+        dl.textContent = 'Download';
+        dl.setAttribute('aria-label', 'Download ' + name);
+        dl.onclick = function () {
+          if (dl.disabled) return;
+          dl.disabled = true;
+          dl.textContent = 'Downloading\u2026';
+          msg.textContent = '';
+          libDownload(id).then(function () { dl.textContent = 'Download'; }, function (err) {
+            dl.textContent = 'Download';
+            msg.textContent = (err && err.message) || 'The download did not finish.';
+          }).then(function () { dl.disabled = false; });
+        };
+        acts.appendChild(dl);
+        offered.push(dl);
+      }
+      if (!offered.length) return;
+      acts.appendChild(msg);
+      li.appendChild(acts);
+      if (!opened && turn.libActs) turn.libActs.push({ id: id, btns: offered, acts: acts });
+      return;
+    }
+    var link = vaultLink(f.open);
+    if (!link) return;
+    var line = openLine();
+    if (vaultPreviewable(f.filename || name)) {
+      var vb = document.createElement('button');
+      vb.type = 'button';
+      vb.className = 'mathis-act';
+      vb.textContent = 'Preview';
+      vb.setAttribute('aria-label', 'Preview ' + name);
+      var spec = { from: 'vault', link: link, name: name };
+      var size = linkSize(f.open);
+      if (size != null) spec.sizeBytes = size;
+      vb.onclick = function () { openPreview(spec, vb, line, d); };
+      acts.appendChild(vb);
+    }
+    var ob = document.createElement('button');
+    ob.type = 'button';
+    ob.className = 'mathis-act';
+    ob.textContent = 'Open';
+    ob.setAttribute('aria-label', 'Open ' + name);
+    ob.onclick = function () { openVault(link, name, line, ob); };
+    acts.appendChild(ob);
+    li.appendChild(acts);
+    li.appendChild(line);
+  }
+
+  /* ── Open in the list (m21) ────────────────────────────────────────────
+   * The owner's call (2026-12-20, "Open in the list"): a folder row of the
+   * list — a library folder, a job's Documents folder, a job, a division's
+   * place, General / Non-Job — is a button. Tapped, it opens right there:
+   * its folders and files under it, each folder a button of its own; tapped
+   * again, it folds. A cut listing ends in a "Show more" row that loads its
+   * next part in place. No question goes to Mathis and no model is asked:
+   * the page asks GET /api/ai/mathis-browse, sending the item's id (and, for
+   * a job or a division's place, the division it is in) and nothing else;
+   * the server lists it by browse_files' own rules, for this login's access
+   * as it is now, and answers an item it may not open exactly as one that
+   * does not exist. A file in an opened place opens as the list's files do.
+   * A page from before m21 has no such buttons and never asks. */
+  var BROWSE_URL = '/api/ai/mathis-browse';
+  var browseSeq = 0;
+  /* What a row opens: the request for it, or null for a row that opens nothing. */
+  function browseKeyOf(kind, x) {
+    if (!x || typeof x !== 'object') return null;
+    if (kind === 'folder') {
+      if (x.id == null || x.id === '') return null;
+      return { where: x.tree === 'library' ? 'library' : 'job_documents', folder: String(x.id) };
+    }
+    var div = typeof x.division === 'string' ? x.division : '';
+    if (!div) return null;
+    if (x.type === 'division') return { where: 'job_documents', division: div };
+    if (x.type === 'general') return { where: 'job_documents', division: div, general: '1' };
+    if (x.type === 'job' && x.id != null && x.id !== '') return { where: 'job_documents', division: div, job: String(x.id) };
+    return null;
+  }
+  /* The next part of a cut listing, from its digest's own `next`: the same
+   * place, from where it was cut. null where it was not cut. */
+  function browseNextOf(d) {
+    var n = d && d.next, tr = (d && d.truncated) || {};
+    if (!d || d.mode !== 'list' || !n || typeof n !== 'object' || !(tr.places || tr.folders || tr.files)) return null;
+    var off = Math.floor(Number(n.offset));
+    if (!isFinite(off) || off <= 0) return null;
+    var k;
+    if (n.where === 'library') {
+      k = { where: 'library' };
+      if (n.folder_id != null && n.folder_id !== '') k.folder = String(n.folder_id);
+    } else if (n.where === 'job_documents') {
+      var div = typeof n.division === 'string' && n.division ? n.division
+        : (d.at && typeof d.at.division === 'string' ? d.at.division : '');
+      if (n.folder_id != null && n.folder_id !== '') k = { where: 'job_documents', folder: String(n.folder_id) };
+      else if (n.job_id != null && n.job_id !== '') k = div ? { where: 'job_documents', division: div, job: String(n.job_id) } : null;
+      else if (n.general) k = div ? { where: 'job_documents', division: div, general: '1' } : null;
+      else if (div) k = { where: 'job_documents', division: div };
+      else k = { where: 'job_documents' };
+    }
+    if (!k) return null;
+    k.offset = String(off);
+    return k;
+  }
+  /* Asks for one place. Resolves with its digest; rejects with a sentence. */
+  function browseFetch(key) {
+    var qs = Object.keys(key).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(key[k]); }).join('&');
+    var p;
+    try { p = fetch(BROWSE_URL + '?' + qs, { headers: { Authorization: 'Bearer ' + token() } }); } catch (e) { p = Promise.reject(e); }
+    return p.then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (j) {
+        var d = j && j.digest;
+        if (r.ok && d && typeof d === 'object' && d.kind === 'browse' && d.mode === 'list') return d;
+        throw new Error(r.status === 401 ? 'You are signed out. Reload the page and sign in again.'
+          : (r.status === 404 || r.status === 429) && j && typeof j.error === 'string' && j.error ? j.error
+            : 'That folder could not be opened just now. Try again in a moment.');
+      });
+    }, function () {
+      throw new Error('Could not reach the server. Check your connection and try again.');
+    });
+  }
+  /* One row of a list: a place, a folder or a file. `find`: a find by name,
+   * whose rows say where each one is. `opened`: in a place opened from the
+   * list. A place or a folder that opens is a button. */
+  function browseRow(kind, x, d, find, opened) {
+    var li = document.createElement('li');
+    li.setAttribute('data-kind', kind);
+    var title = '', note = '';
+    if (kind === 'place') {
+      li.className = 'mathis-browse-place';
+      title = String(x.name || '');
+      var at = d.at || {};
+      note = x.type === 'division' ? 'Division' : x.type === 'general' ? 'Files filed under no job'
+        : 'Job' + (x.divisionName && !at.division ? ' \u00b7 ' + String(x.divisionName) : '');
+    } else if (kind === 'folder') {
+      li.className = 'mathis-browse-folder';
+      title = String(x.name || '');
+      var p = browsePath(x.path);
+      note = 'Folder' + (find ? ' \u00b7 ' + (p ? 'in ' + p : 'in a folder') : '');
+    } else {
+      li.className = 'mathis-browse-file';
+      var t = document.createElement('div');
+      t.className = 'mathis-src-t';
+      t.textContent = String(x.title || x.filename || 'Untitled');
+      li.appendChild(t);
+      var w = document.createElement('div');
+      w.className = 'mathis-note';
+      w.textContent = browseFileNote(x, find);
+      if (w.textContent) li.appendChild(w);
+      browseFileActs(x, li, d, opened);
+      return li;
+    }
+    var key = browseKeyOf(kind, x);
+    if (key) { browseOpener(li, key, title, note); return li; }
+    var tt = document.createElement('div');
+    tt.className = 'mathis-src-t';
+    tt.textContent = title;
+    li.appendChild(tt);
+    var ww = document.createElement('div');
+    ww.className = 'mathis-note';
+    ww.textContent = note;
+    li.appendChild(ww);
+    return li;
+  }
+  /* A place or folder row's button: its name and what it is, opening the
+   * place under it and folding it again. */
+  function browseOpener(li, key, title, note) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mathis-browse-open';
+    btn.setAttribute('aria-expanded', 'false');
+    var t = document.createElement('span');
+    t.className = 'mathis-src-t';
+    t.textContent = title;
+    btn.appendChild(t);
+    var w = document.createElement('span');
+    w.className = 'mathis-note';
+    w.textContent = note;
+    btn.appendChild(w);
+    li.appendChild(btn);
+    var sub = null, msg = null, busy = false;
+    btn.onclick = function () {
+      if (busy) return;
+      if (sub) {
+        if (sub.parentNode) sub.parentNode.removeChild(sub);
+        sub = null;
+        li.classList.remove('is-open');
+        btn.setAttribute('aria-expanded', 'false');
+        btn.removeAttribute('aria-controls');
+        return;
+      }
+      if (msg && msg.parentNode) msg.parentNode.removeChild(msg);
+      msg = document.createElement('div');
+      msg.className = 'mathis-note mathis-browse-msg';
+      msg.setAttribute('role', 'status');
+      msg.textContent = 'Opening\u2026';
+      li.appendChild(msg);
+      busy = true;
+      btn.setAttribute('aria-busy', 'true');
+      browseFetch(key).then(function (dd) {
+        busy = false;
+        btn.removeAttribute('aria-busy');
+        if (msg && msg.parentNode) msg.parentNode.removeChild(msg);
+        msg = null;
+        if (!inLog(li)) return;
+        sub = browsePlace(dd);
+        sub.id = 'mathis-bsub-' + (++browseSeq);
+        li.appendChild(sub);
+        li.classList.add('is-open');
+        btn.setAttribute('aria-expanded', 'true');
+        btn.setAttribute('aria-controls', sub.id);
+        browseReveal(sub);
+      }, function (err) {
+        busy = false;
+        btn.removeAttribute('aria-busy');
+        if (msg) msg.textContent = (err && err.message) || 'That folder could not be opened just now.';
+      });
+    };
+  }
+  /* A place opened from the list: its rows, and a "Show more" row where it
+   * was cut. Its paths are the place's own, so its rows say none. */
+  function browsePlace(dd) {
+    var box = document.createElement('div');
+    box.className = 'mathis-browse-sub';
+    var ol = document.createElement('ol');
+    ol.className = 'mathis-src-list mathis-browse-list';
+    browseRows(ol, dd, false, true);
+    var more = browseMoreRow(ol, dd);
+    if (more) ol.appendChild(more);
+    if (ol.children.length) box.appendChild(ol);
+    else {
+      var none = document.createElement('div');
+      none.className = 'mathis-note';
+      none.textContent = 'Nothing here that you can open.';
+      box.appendChild(none);
+    }
+    var un = listOf(dd.unreadable);
+    if (un.length) {
+      var warn = document.createElement('div');
+      warn.className = 'mathis-q-warn';
+      warn.textContent = 'The job list of ' + un.join(', ') + ' could not be read just now, so its jobs are not named.';
+      box.appendChild(warn);
+    }
+    return box;
+  }
+  /* A digest's rows into `ol`: places, then folders, then files. With
+   * `before` (a "Show more" row), each goes after the last of its own kind
+   * already there, so a later part keeps the folders above the files.
+   * → the rows added. */
+  function browseRows(ol, dd, find, opened, before) {
+    var added = [];
+    var put = function (kind, x) {
+      if (!x) return;
+      var li = browseRow(kind, x, dd, find, opened);
+      var at = before || null;
+      if (before && kind !== 'file') {
+        var kids = ol.children, last = null, firstFile = null;
+        for (var i = 0; i < kids.length; i++) {
+          var k = kids[i].getAttribute('data-kind');
+          if (k === 'file' && !firstFile) firstFile = kids[i];
+          if (k === kind || (kind === 'folder' && k === 'place')) last = kids[i];
+        }
+        at = last ? last.nextSibling : (firstFile || before);
+      }
+      ol.insertBefore(li, at);
+      added.push(li);
+    };
+    listOf(dd.places).forEach(function (p) { put('place', p); });
+    listOf(dd.folders).forEach(function (f) { put('folder', f); });
+    listOf(dd.files).forEach(function (f) { put('file', f); });
+    return added;
+  }
+  /* "Show more", for a listing cut short: its next part, loaded in place.
+   * null where the listing was not cut. */
+  function browseMoreRow(ol, d) {
+    var key = browseNextOf(d);
+    if (!key) return null;
+    var li = document.createElement('li');
+    li.className = 'mathis-browse-more';
+    li.setAttribute('data-kind', 'more');
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mathis-browse-morebtn';
+    b.textContent = 'Show more';
+    li.appendChild(b);
+    var msg = null, busy = false;
+    b.onclick = function () {
+      if (busy) return;
+      busy = true;
+      b.setAttribute('aria-busy', 'true');
+      b.textContent = 'Loading\u2026';
+      if (msg && msg.parentNode) msg.parentNode.removeChild(msg);
+      msg = null;
+      browseFetch(key).then(function (dd) {
+        if (!inLog(li)) return;
+        // Loaded after the answer's turn, wherever the list is: opened rows.
+        var added = browseRows(ol, dd, false, true, li);
+        var next = browseMoreRow(ol, dd);
+        if (next) ol.insertBefore(next, li);
+        var hadFocus = document.activeElement === b;
+        ol.removeChild(li);
+        if (!hadFocus) return;
+        // The focus goes on to what was loaded, never back to the page's top.
+        var go = null;
+        for (var i = 0; i < added.length && !go; i++) go = added[i].querySelector('button');
+        if (!go && added.length) { added[0].tabIndex = -1; go = added[0]; }
+        if (!go && next) go = next.querySelector('button');
+        if (go) { try { go.focus(); } catch (e) {} }
+      }, function (err) {
+        busy = false;
+        b.removeAttribute('aria-busy');
+        b.textContent = 'Show more';
+        msg = document.createElement('div');
+        msg.className = 'mathis-note mathis-browse-msg';
+        msg.setAttribute('role', 'status');
+        msg.textContent = (err && err.message) || 'The rest could not be loaded just now.';
+        li.appendChild(msg);
+      });
+    };
+    return li;
+  }
+  /* An opened place below the foot of the conversation is brought up far
+   * enough to see its first rows; nothing moves when they are in view. */
+  function browseReveal(el) {
+    if (!log || !el || !inLog(el)) return;
+    var lr = log.getBoundingClientRect(), er = el.getBoundingClientRect();
+    var want = Math.min(er.bottom, er.top + 140) - lr.bottom + 12;
+    if (want > 0) {
+      log.scrollTop += want;
+      readerAt.top = log.scrollTop;
+    }
+  }
+  function renderBrowse(d) {
+    var places = listOf(d.places), folders = listOf(d.folders), files = listOf(d.files);
+    var tr = d.truncated || {};
+    var find = d.mode === 'find';
+    var el = document.createElement('div');
+    el.className = 'mathis-msg it mathis-src mathis-browse';
+    var cap = document.createElement('div');
+    cap.className = 'mathis-q-cap';
+    var b = document.createElement('b');
+    var at = d.at || {};
+    b.textContent = find ? 'Named like \u201c' + String(d.query || '') + '\u201d'
+      : at.tree === 'library' ? 'Library' : 'Job documents';
+    cap.appendChild(b);
+    var note = document.createElement('span');
+    note.className = 'mathis-note';
+    if (find) {
+      var parts = [];
+      if (folders.length) parts.push(folders.length + (folders.length === 1 ? ' folder' : ' folders'));
+      if (files.length) parts.push(files.length + (files.length === 1 ? ' file' : ' files'));
+      note.textContent = parts.join(' \u00b7 ');
+    } else {
+      note.textContent = browsePath(at.path);
+    }
+    if (note.textContent) cap.appendChild(note);
+    el.appendChild(cap);
+
+    if (!places.length && !folders.length && !files.length) {
+      var none = document.createElement('div');
+      none.className = 'mathis-note';
+      none.textContent = find ? 'Nothing you can open is named like \u201c' + String(d.query || '') + '\u201d.'
+        : 'Nothing here that you can open.';
+      el.appendChild(none);
+    }
+    var ol = document.createElement('ol');
+    ol.className = 'mathis-src-list mathis-browse-list';
+    browseRows(ol, d, find, false);
+    // A place's listing cut short ends in "Show more", which loads its next
+    // part in place; a find by name is closest first, and says so.
+    var moreRow = find ? null : browseMoreRow(ol, d);
+    if (moreRow) ol.appendChild(moreRow);
+    if (ol.children.length) el.appendChild(ol);
+    var from = !find && Number(d.offset) > 0 ? Number(d.offset) : 0;
+    var cut = tr.places || tr.folders || tr.files;
+    if (cut || from) {
+      var more = document.createElement('div');
+      more.className = 'mathis-note';
+      more.textContent = find ? 'Showing the closest matches first. Ask with more of the name to narrow it.'
+        : [from ? 'These follow the first ' + from + '.' : '',
+          cut && !moreRow ? 'There are more here than are listed. Ask for the next ones to see them.' : ''].filter(Boolean).join(' ');
+      if (more.textContent) el.appendChild(more);
+    }
+    var un = listOf(d.unreadable);
+    if (un.length) {
+      var warn = document.createElement('div');
+      warn.className = 'mathis-q-warn';
+      warn.textContent = 'The job list of ' + un.join(', ') + ' could not be read just now, so its jobs are not named.';
+      el.appendChild(warn);
+    }
     place(el);
   }
 
@@ -4071,9 +4610,13 @@
   }
   function canAct() { return inConsole() || Boolean(!state.embedded && hostListens()); }
   // 'multi' (m18): a change card of several records, and its Retry undo.
+  // 'browse' (m21): folders and files listed under the answer
+  // (renderBrowse), and a library search's files found by name alone
+  // (renderLibrary's names), in the console and the panel alike. The RENDERS
+  // list itself is kept as it was for an older page that reads it.
   function rendersNow() {
-    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi']);
-    return canAct() ? RENDERS.concat(['action', 'multi']) : RENDERS;
+    if (inConsole()) return RENDERS.concat(['action', 'files', 'multi', 'browse']);
+    return canAct() ? RENDERS.concat(['action', 'multi', 'browse']) : RENDERS.concat(['browse']);
   }
   function newTurnId() {
     var s = '';
