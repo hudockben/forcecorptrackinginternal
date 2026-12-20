@@ -3705,7 +3705,7 @@ const DIVISION    = 'paving';
 // older one is told it is out of date: reload. Raise the two together.
 // Added here, to every request, not at each save: one left out would be
 // refused, or read as an old page's and shown no archived job.
-const FCT_PAGE_REV = '4';
+const FCT_PAGE_REV = '5';
 (function () {
   const send = window.fetch;
   window.fetch = function (input, init) {
@@ -3833,6 +3833,10 @@ function logout() {
   // each one called this. Latch so presence removal and the redirect happen
   // once instead of once per in-flight request.
   if (_loggingOut) return;
+  // A job, schedule or bonus change not saved: named for the sign-in page,
+  // which says so once (index.html). Signed out by a 401, the person was not
+  // asked (Sign Out asks first, _jobSignOut).
+  try { _jobSignoutNote(); } catch { /* the jobs not in yet */ }
   _loggingOut = true;
   // Remove self from presence before leaving
   _presenceRemoveSelf().finally(() => {
@@ -3840,11 +3844,17 @@ function logout() {
     localStorage.removeItem('fct_user');
     localStorage.removeItem('fct_division');
     window.location.replace('index.html');
+    // Still here two seconds on: the person chose Stay at a leave prompt of
+    // the page's (the daily rows', the purchase orders', ...), which do not
+    // look at the latch. Left set, this page could never sign out again.
+    setTimeout(() => { _loggingOut = false; }, 2000);
   });
 }
 
 function switchDivision() {
-  localStorage.removeItem('fct_division');
+  // Removed as the page goes, not before it: a Stay at a leave prompt left
+  // this tab, and every other tab at its next load, with no division.
+  window.addEventListener('pagehide', () => { localStorage.removeItem('fct_division'); }, { once: true });
   window.location.replace('divisions.html');
 }
 
@@ -4857,12 +4867,22 @@ function _fctPollsSuspended() {
  * for every failure — network, 5xx, 403, a 401 that signs out — and `value` is
  * then meaningless.
  */
-async function apiGetChecked(key) {
+// `{ versions: true }` (a job's record, its schedule, the bonus figures): read
+// with versions=1, and handed back with the record's version, its age (how
+// long before the read it was last written, by the database's clock), the
+// machines renamed in its division, and when the answer came (at: the page's
+// clocks, _jobNow) — what the job saves' re-apply weighs a change by. `status`
+// says how a failed read failed.
+async function apiGetChecked(key, opts) {
+  const withVersions = Boolean(opts && opts.versions);
+  let status = 0;
   try {
-    const r = await fetch(`${API_BASE}/data/${key}`, {
+    const r = await fetch(`${API_BASE}/data/${key}${withVersions ? '?versions=1' : ''}`, {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
-    if (r.status === 401) { logout(); return { ok: false, value: null }; }
+    const at = withVersions ? _jobNow() : null;
+    status = r.status;
+    if (r.status === 401) { logout(); return { ok: false, value: null, status }; }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     // The job index names the oldest build of this page the server takes job
     // saves from (X-FCT-Min-Page-Rev). Newer than this one: the page says it
@@ -4871,11 +4891,12 @@ async function apiGetChecked(key) {
       const min = r.headers && typeof r.headers.get === 'function' ? Number(r.headers.get('X-FCT-Min-Page-Rev')) : 0;
       if (min > Number(FCT_PAGE_REV)) _showPageOutOfDate();
     } catch { /* advisory only */ }
-    const { value } = await r.json();
-    return { ok: true, value };
+    const j = await r.json();
+    if (!withVersions) return { ok: true, value: j.value };
+    return { ok: true, value: j.value, version: j.version || null, age: j.age == null ? null : j.age, renames: j.renames || null, at, status };
   } catch (err) {
     console.warn(`[DB] GET ${key} failed:`, err.message);
-    return { ok: false, value: null };
+    return { ok: false, value: null, status };
   }
 }
 
@@ -4912,7 +4933,9 @@ let _pageOutOfDateShown = false;
 function _showPageOutOfDate() {
   if (_pageOutOfDateShown) return;
   _pageOutOfDateShown = true;
-  _showSaveError(false, 'This page is out of date. Reload the page before you make any more changes.', false);
+  // A line of its own in the message list: it no longer hides, nor is hidden
+  // by, a job save's line (_jobNotice).
+  _jobNotice('page-rev', 'This page is out of date. Reload the page before you make any more changes.');
 }
 
 /**
@@ -4961,16 +4984,21 @@ function _nextUnloadedRead(name, load) {
  * A key nothing is stored under is left out of `values`, and so is every key
  * when the request failed — `ok` says which it was (see apiGetChecked).
  */
-async function apiBatchGetChecked(keys) {
-  if (!keys.length) return { ok: true, values: {} };
+// `{ versions: true }`: as apiGetChecked's, each key's version and age
+// (versions, ages), the renames, and when the answer came (at).
+async function apiBatchGetChecked(keys, opts) {
+  const withVersions = Boolean(opts && opts.versions);
+  if (!keys.length) return withVersions ? { ok: true, values: {}, versions: {}, ages: {}, renames: null, at: _jobNow() } : { ok: true, values: {} };
   try {
-    const r = await fetch(`${API_BASE}/data/_batch?keys=${keys.join(',')}`, {
+    const r = await fetch(`${API_BASE}/data/_batch?keys=${keys.join(',')}${withVersions ? '&versions=1' : ''}`, {
       headers: { 'Authorization': `Bearer ${fctToken}` }
     });
+    const at = withVersions ? _jobNow() : null;
     if (r.status === 401) { logout(); return { ok: false, values: {} }; }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const { values } = await r.json();
-    return { ok: true, values: values || {} };
+    const j = await r.json();
+    if (!withVersions) return { ok: true, values: j.values || {} };
+    return { ok: true, values: j.values || {}, versions: j.versions || {}, ages: j.ages || {}, renames: j.renames || null, at };
   } catch (err) {
     console.warn('[DB] batch GET failed:', err.message);
     return { ok: false, values: {} };
@@ -5674,7 +5702,8 @@ function adminSwitchTab(tab) {
 
 function renderHeaderActions() {
   const el = document.getElementById('header-actions');
-  const logoutBtn = `<button class="btn btn-ghost" onclick="logout()">Sign Out</button>`;
+  // With a change not saved yet, Sign Out asks first (_jobSignOut).
+  const logoutBtn = `<button class="btn btn-ghost" onclick="_jobSignOut()">Sign Out</button>`;
   // The Daily Summary prints labor, equipment and material dollars per row.
   const summaryBtn = (perm.canSeeJobCost ? `<button class="btn btn-ghost" onclick="openDailySummaryReport()" title="Download a PDF summary of today's production across all projects">&#8659; Daily Summary</button>` : '')
     + `<button class="btn btn-ghost" onclick="openCrewSignInOverlay()" title="Print crew sign-in sheet for a given day">&#128221; Sign-In Sheet</button>`;
@@ -9607,7 +9636,7 @@ function _drJobs() { return projectsList; }
 // shows at once, or kept after a read that failed — and that copy can be a day
 // old: a bid line a colleague added since, or a job they made, is not in it.
 // Saving a job or the list of jobs from it put the old copy back over theirs,
-// so nothing is saved from it (saveProject, saveProjects, saveProjectIndex)
+// so nothing is saved from it (saveProject, saveProjectIndex)
 // and a failed read is tried again until one works (_retryLoadProjects).
 let _projectsLoaded = false;
 // Settles once loadProjects' background fetch of daily rows older than 90 days
@@ -9816,6 +9845,9 @@ async function loadProjects() {
   // more. Kept on the function, which alone needs them.
   const _readNo = loadProjects._reads = (loadProjects._reads || 0) + 1;
   const _seqAtRead = _projSaveSeq;
+  // Where the jobs' bases stood when the read was sent: a job whose save
+  // landed while it was out keeps its copy (_jobAdoptRead).
+  const _baseSeqAtRead = _jobBaseSeq;
   const _overtaken = () => _projSaveSeq !== _seqAtRead || _projSavesPending() || _readNo < (loadProjects._taken || 0);
   // ── New architecture: per-project keys + a lightweight index ──
   // A failed read is not an empty index. Taken for one, it sent the page down
@@ -9828,9 +9860,11 @@ async function loadProjects() {
   const index = Array.isArray(_indexRaw) ? _indexRaw : (Array.isArray(_indexRaw?.ids) ? _indexRaw.ids : null);
 
   if (Array.isArray(index) && index.length) {
-    // Batch-load all project blobs in one request instead of N individual fetches
+    // Batch-load all project blobs in one request instead of N individual fetches.
+    // With their versions (versions=1): each job's base, which its next save
+    // names (_jobBase).
     const projKeys = index.map(id => 'fct_paving_project_' + id);
-    const batchGot = await apiBatchGetChecked(projKeys);
+    const batchGot = await apiBatchGetChecked(projKeys, { versions: true });
     // Failed, the jobs below would be this browser's copies, taken as the server's.
     if (!batchGot.ok) return _projectsReadFailed();
     if (_overtaken()) return false;
@@ -9850,7 +9884,7 @@ async function loadProjects() {
     } catch {}
     let _serverLoaded = 0;
     const _missingBlobIds = [];
-    const results = [];
+    let results = [];
     index.forEach(id => {
       const blob = batchResult['fct_paving_project_' + id];
       if (blob && typeof blob === 'object' && !Array.isArray(blob)) { results.push(blob); _serverLoaded++; return; }
@@ -9862,6 +9896,10 @@ async function loadProjects() {
       if (Object.prototype.hasOwnProperty.call(batchResult, 'fct_paving_project_' + id)) return;
       if (_lsById[id]) { results.push(_lsById[id]); _missingBlobIds.push(id); }
     });
+    // Each job read against the one in hand (_jobAdoptRead): a change of this
+    // page's not saved yet (parked, signed out) is put on the read, not lost
+    // under it; a job saved while the read was out keeps its copy.
+    results = _jobAdoptRead(results, batchGot, _baseSeqAtRead);
     // The jobs these replace, for their history (_loadAndMigrateDailyRows).
     const _replaced = new Map(projectsList.map(p => [p.id, p]));
     projectsList = results;
@@ -9871,12 +9909,11 @@ async function loadProjects() {
     // least one blob came back). If none came back, the request itself likely
     // failed transiently — keep the local copies on screen but don't risk
     // overwriting good server data with a stale cache.
+    // Created only (no version, _jobCreate): a record made meanwhile is a
+    // Conflict, read, and only this page's edits since go on it.
     if (_missingBlobIds.length && _serverLoaded > 0) {
       console.log('[recovery] re-saving', _missingBlobIds.length, 'project blob(s) listed in the index but missing on the server');
-      _missingBlobIds.forEach(id => {
-        const p = getProj(id);
-        if (p) apiPut('fct_paving_project_' + id, _projBlob(p));
-      });
+      _missingBlobIds.forEach(id => { if (getProj(id)) _jobCreate(id); });
     }
     // Load daily rows from DB (populates p.dailyRows; migrates any still-embedded rows)
     await _loadAndMigrateDailyRows({ replaced: _replaced });
@@ -9939,9 +9976,12 @@ async function loadProjects() {
       const allDbRows = await drGetAll();
       const orphanIds = [...new Set(allDbRows.map(r => r._projectId).filter(id => id && !_recoveredIds.has(id)))];
       if (orphanIds.length) {
-        const batch = await apiBatchGet(orphanIds.map(id => 'fct_paving_project_' + id));
+        // With their versions: each job put on a list takes its base.
+        const got = await apiBatchGetChecked(orphanIds.map(id => 'fct_paving_project_' + id), { versions: true });
+        const batch = got.values;
         orphanIds.forEach(id => {
           const p = batch['fct_paving_project_' + id];
+          if (p && typeof p === 'object' && p.id) _jobSetBase(p.id, got.versions && got.versions['fct_paving_project_' + id], p);
           if (p && typeof p === 'object' && p.id) {
             if (!Array.isArray(p.dailyRows)) p.dailyRows = [];
             delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
@@ -9970,9 +10010,11 @@ async function loadProjects() {
         const { ids } = await res.json();
         const missingIds = (ids || []).filter(id => id && !_recoveredIds.has(id));
         if (missingIds.length) {
-          const batch = await apiBatchGet(missingIds.map(id => 'fct_paving_project_' + id));
+          const got = await apiBatchGetChecked(missingIds.map(id => 'fct_paving_project_' + id), { versions: true });
+          const batch = got.values;
           missingIds.forEach(id => {
             const p = batch['fct_paving_project_' + id];
+            if (p && typeof p === 'object' && p.id) _jobSetBase(p.id, got.versions && got.versions['fct_paving_project_' + id], p);
             if (p && typeof p === 'object' && p.id) {
               if (!Array.isArray(p.dailyRows)) p.dailyRows = [];
               delete p._drFullLoaded;   // read from storage: none of its rows is read here yet
@@ -9991,7 +10033,8 @@ async function loadProjects() {
       // or among the stored jobs, has its record: saved again from the copy
       // read a moment ago, that went over whatever had been saved to the job
       // meanwhile — a bid line a colleague was entering on it.
-      _noRecord.forEach(p => apiPut('fct_paving_project_' + p.id, _projBlob(p)));
+      // Created only (_jobCreate): never over a record made meanwhile.
+      _noRecord.forEach(p => _jobCreate(p.id));
       saveProjectIndex();
       loadProjects._wrote = _lastProjIndexTs;
     }
@@ -10036,11 +10079,10 @@ async function loadProjects() {
     projectsList = saved;
     _projectsLoaded = true;
     projectsList.forEach(p => { if (!Array.isArray(p.dailyRows)) p.dailyRows = []; delete p._drFullLoaded; });
-    // Migrate to per-project blob storage; _loadAndMigrateDailyRows handles the rows
-    projectsList.forEach(p => {
-      const blob = _projBlob(p);
-      apiPut('fct_paving_project_' + p.id, blob);
-    });
+    // Migrate to per-project blob storage; _loadAndMigrateDailyRows handles the rows.
+    // Created only (_jobCreate): a job whose record exists after all is a
+    // Conflict, read, and only this page's edits since go on it.
+    projectsList.forEach(p => _jobCreate(p.id));
     saveProjectIndex();
     loadProjects._wrote = _lastProjIndexTs;
     await _loadAndMigrateDailyRows();
@@ -10069,12 +10111,15 @@ async function loadProjects() {
     const { ids } = await res.json();
     if (ids && ids.length) {
       // Failed, it says nothing of these jobs: not that there are none.
-      const batchGot = await apiBatchGetChecked(ids.map(id => 'fct_paving_project_' + id));
+      const batchGot = await apiBatchGetChecked(ids.map(id => 'fct_paving_project_' + id), { versions: true });
       if (!batchGot.ok) return _projectsReadFailed();
       const batch = batchGot.values;
-      const rescued = ids
+      const read = ids
         .map(id => batch['fct_paving_project_' + id])
         .filter(p => p && typeof p === 'object' && p.id);
+      if (read.length && _overtaken()) return false;
+      // Against the jobs in hand, as the read above (_jobAdoptRead).
+      const rescued = read.length ? _jobAdoptRead(read, batchGot, _baseSeqAtRead) : read;
       if (rescued.length) {
         if (_overtaken()) return false;
         loadProjects._taken = _readNo;
@@ -10224,13 +10269,13 @@ async function _loadAndMigrateDailyRows(opts) {
       // costFree, as apiPut does, so the server keeps the stored money (and
       // takes the save). One that did not land leaves the rows in the stored
       // record, to be moved again at the next load: their POST adds no copy.
-      const costFree = typeof perm !== 'undefined' && Boolean(perm) && !perm.canSeeJobCost;
-      const saved = await fetch(`${API_BASE}/data/fct_paving_project_${p.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
-        body: JSON.stringify(costFree ? { value: _projBlob(p), costFree: true } : { value: _projBlob(p) })
-      });
-      if (!saved.ok) throw new Error(`the job record was not saved (HTTP ${saved.status})`);
+      // On the version read (baseVersion): saved meanwhile, it is a Conflict,
+      // logged, and the move runs again at the next load.
+      const base = _jobBase[p.id] || null;
+      const saved = await apiPutAnswer(_JOB_KEY + p.id, _projBlob(p), { baseVersion: base && base.v, costFree: _jobCostFree() });
+      if (!saved.ok) throw new Error(`the job record was not saved (${saved.lost ? 'no answer' : 'HTTP ' + saved.status + (saved.error ? ' ' + saved.error : '')})`);
+      // Its version taken where it went on the base as it stands.
+      if (base && _jobBase[p.id] === base) _jobSetBase(p.id, saved.version, _projBlob(p));
       console.log(`[migrate] moved ${rows.length} rows for project ${p.id} to DB`);
     } catch (err) {
       console.warn(`[migrate] project ${p.id} failed:`, err.message);
@@ -10369,6 +10414,1198 @@ async function _loadAndMigrateDailyRows(opts) {
   }, 2000));
 }
 
+// The key prefix of this page's job records, which the job saves' block
+// below saves under (fct_project_ on Turf, fct_paving_project_ on Paving,
+// fct_kiewit_project_ on Kiewit).
+const _JOB_KEY = 'fct_paving_project_';
+
+/* ══ JOB SAVES: begin ═════════════════════════════════════════════════════
+   Every save of a job's record names the version of it this page read
+   (baseVersion), and the server writes it only over that version
+   (api/lib/job-version.js). Two people with a job open no longer write their
+   copies over each other: where a save meets a newer version (Conflict), the
+   job is read again, the person's own change — what differs between the copy
+   this page last read or saved (its base) and the copy on screen — is put on
+   the fresh copy, and that is saved. A field both changed takes the person's
+   value only where the person changed it after the record was last written
+   (how long ago each was, by the page's clocks and the database's own); else
+   the stored value stays and the person is told. A delete is weighed the
+   same way. One request per job is out at a time.
+   A save that cannot land after four tries, or whose connection failed, is
+   kept on the page with a message and tried again every minute, the tab
+   shown or not; the browser asks before such a page is closed. A save that
+   is refused (out of date, not at this level, archived or deleted since) is
+   shown once as not saved and never sent again. Nothing is kept in the
+   browser for later: a change on a page closed anyway is not saved.
+   This block is the same, word for word, on tracker.html, paving.html and
+   kiewit-pinetree.html (kiewit-mansio.html is built from Kiewit's); what
+   differs per page is outside it: _JOB_KEY, _jobFileAs and _jobRedraw. */
+
+// ── The clocks (rule 8) ─────────────────────────────────────────────────
+// When a change was made, or a read's answer came: the wall clock and the
+// page's monotonic clock, which no time sync steps.
+function _jobNow() {
+  const mono = (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') ? performance.now() : Date.now();
+  return { wall: Date.now(), mono };
+}
+// How long before `at` the change stamped `stamp` was made: the larger of the
+// two clocks' differences, so a wall clock set back cannot make it newer.
+function _jobElapsed(stamp, at) {
+  if (!stamp || !at) return Infinity;
+  return Math.max(at.wall - stamp.wall, at.mono - stamp.mono);
+}
+// Whether the person's change was made after the record's last write: `age`
+// is how long before the read the record was last written, by the database's
+// own clock (a read with versions=1 says). Unknown or negative: no.
+function _jobNewer(stamp, at, age) {
+  if (age === null || age === undefined) return false;
+  const a = Number(age);
+  if (!Number.isFinite(a)) return a === Infinity;
+  return _jobElapsed(stamp, at) < a;
+}
+
+// ── Values compared as the page and the server keep them ───────────────
+const _jobIsObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+function _jobClone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+const _JOB_NUM_RE = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
+// One text per value: '' for every empty one ('', null, absent, [] and {}),
+// a number and its text the same ('10' and 10: the server stores bid lines'
+// numbers as numbers, the page keeps what was typed), strings trimmed.
+function _jobCanon(v) {
+  if (v === undefined || v === null) return '';
+  if (typeof v === 'number') return Number.isFinite(v) ? 'n' + v : '';
+  if (typeof v === 'boolean') return v ? 'T' : 'F';
+  if (typeof v === 'string') {
+    const t = v.trim();
+    if (!t) return '';
+    return _JOB_NUM_RE.test(t) ? 'n' + Number(t) : 's' + JSON.stringify(t);
+  }
+  if (Array.isArray(v)) { const a = v.map(_jobCanon); return a.length ? '[' + a.join(',') + ']' : ''; }
+  if (_jobIsObj(v)) {
+    const ks = Object.keys(v).sort().map(k => [k, _jobCanon(v[k])]).filter(x => x[1] !== '');
+    return ks.length ? '{' + ks.map(x => JSON.stringify(x[0]) + ':' + x[1]).join(',') + '}' : '';
+  }
+  return 's' + JSON.stringify(String(v));
+}
+// A bid line's dates by their first ten characters, as the server keeps them.
+const _JOB_DATE10 = ['start_date', 'target_date'];
+function _jobSameAt(key, a, b) {
+  if (_JOB_DATE10.includes(key)) return String(a == null ? '' : a).trim().slice(0, 10) === String(b == null ? '' : b).trim().slice(0, 10);
+  return _jobCanon(a) === _jobCanon(b);
+}
+// An entry of a list, without what is never compared (its spec's skip).
+function _jobCanonEntry(e, spec) {
+  if (!_jobIsObj(e)) return _jobCanon(e);
+  const x = {};
+  Object.keys(e).forEach(k => {
+    if (spec && spec.skip && spec.skip.includes(k)) return;
+    x[k] = _JOB_DATE10.includes(k) ? String(e[k] == null ? '' : e[k]).trim().slice(0, 10) : e[k];
+  });
+  return _jobCanon(x);
+}
+// A name in a name set, as the server's rename matches it (normName).
+function _jobNormName(s) {
+  const t = typeof s === 'string' ? s : (_jobIsObj(s) && typeof s.name === 'string' ? s.name : null);
+  return t === null ? _jobCanon(s) : t.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+// What of a job, a construction schedule and the bonus figures is compared,
+// and how: lists matched by a key, name sets, maps key by key; `skip` is never
+// compared nor written by a re-apply (the daily rows, the read markers and
+// pctBasis the server keeps, Invoiced to Date where the lines give it, a
+// schedule's stamps).
+const _JOB_SHAPE = {
+  skip: ['dailyRows', '_drFullLoaded', 'invoiced'],
+  fields: {
+    bidItems: { list: 'id', entry: { skip: ['priced', 'pctWeight', 'pctBasis'], fields: { change_orders: { list: 'id' } } } },
+    invoices: { list: 'id' },
+    'contract-years': { fields: { years: { list: 'year' } } },
+    assigned_employees: { names: true },
+    assigned_equipment: { names: true },
+    ppSchedule: { map: { map: { fields: { employees: { names: true }, equipment: { names: true } } } } },
+  },
+};
+const _CS_SHAPE = { skip: ['updatedAt', 'projectId'], fields: { rows: { list: 'id', ordered: true } } };
+const _BONUS_SHAPE = {};
+function _jobSpecFor(spec, key) { return (spec && spec.fields && spec.fields[key]) || (spec && spec.map) || null; }
+function _jobSpecAt(shape, path) {
+  let spec = shape;
+  for (const s of path) spec = Array.isArray(s) ? ((spec && spec.entry) || {}) : (_jobSpecFor(spec, s) || {});
+  return spec || {};
+}
+function _jobIdOf(e, k) {
+  if (!_jobIsObj(e)) return null;
+  const v = e[k];
+  return v === undefined || v === null || v === '' ? null : String(v);
+}
+const _jobPathKey = path => JSON.stringify(path);
+// A change's own key, which its `since` stamp is kept under.
+function _jobOpKey(op) {
+  if (op.t === 'add' || op.t === 'del') return _jobPathKey(op.p.concat([['#', op.k, op.id]]));
+  if (op.t === 'name+' || op.t === 'name-') return _jobPathKey(op.p) + op.t + _jobNormName(op.n);
+  if (op.t === 'order') return _jobPathKey(op.p) + '@order';
+  if (op.t === 'opaque') return _jobPathKey(op.p) + '?' + _jobCanon(op.e);
+  return _jobPathKey(op.p);
+}
+
+// ── The person's change: diff(base, page) ───────────────────────────────
+// A list of changes, each with its path: `set` a field (v the page's value,
+// b the base's), `add` / `del` an entry of a keyed list, `name+` / `name-` in
+// a name set, `order` (the page moved entries), `opaque` (a change to an
+// entry with no key of its own, or one two entries share).
+function _jobDiff(base, page, spec, path, ops) {
+  ops = ops || []; path = path || []; spec = spec || {};
+  if (spec.names) return _jobDiffNames(base, page, path, ops);
+  if (spec.list) return _jobDiffList(base, page, spec, path, ops);
+  const b = _jobIsObj(base) ? base : {}, p = _jobIsObj(page) ? page : {};
+  new Set([...Object.keys(b), ...Object.keys(p)]).forEach(k => {
+    if (spec.skip && spec.skip.includes(k)) return;
+    const cs = _jobSpecFor(spec, k);
+    const bv = b[k], pv = p[k];
+    const at = path.concat([k]);
+    if (cs && (cs.names || cs.list)) { _jobDiff(bv, pv, cs, at, ops); return; }
+    const bo = _jobIsObj(bv), po = _jobIsObj(pv);
+    // A new entry of a map (a planner day) goes whole: made field by field,
+    // its empty fields were left out, and the planner reads every one.
+    if (spec.map && !(cs && cs.map) && !bo && po && _jobCanon(bv) === '') { ops.push({ t: 'set', p: at, v: _jobClone(pv), b: _jobClone(bv) }); return; }
+    if (bo && _jobCanon(pv) === '' && !po) { if (_jobCanon(bv) !== '') ops.push({ t: 'set', p: at, v: undefined, b: bv }); return; }
+    if ((bo || po) && (bo || _jobCanon(bv) === '') && (po || _jobCanon(pv) === '')) { _jobDiff(bv, pv, cs || {}, at, ops); return; }
+    if (!_jobSameAt(k, bv, pv)) ops.push({ t: 'set', p: at, v: _jobClone(pv), b: _jobClone(bv) });
+  });
+  return ops;
+}
+function _jobDiffNames(base, page, path, ops) {
+  const bl = Array.isArray(base) ? base : [], pl = Array.isArray(page) ? page : [];
+  const nb = new Set(bl.map(_jobNormName)), np = new Set(pl.map(_jobNormName));
+  pl.forEach(n => { const m = _jobNormName(n); if (m && !nb.has(m)) ops.push({ t: 'name+', p: path, n: _jobClone(n) }); });
+  bl.forEach(n => { const m = _jobNormName(n); if (m && !np.has(m)) ops.push({ t: 'name-', p: path, n: _jobClone(n) }); });
+  return ops;
+}
+function _jobDiffList(base, page, spec, path, ops) {
+  const k = spec.list, es = spec.entry || {};
+  const bl = Array.isArray(base) ? base : [], pl = Array.isArray(page) ? page : [];
+  const count = l => { const m = new Map(); l.forEach(e => { const id = _jobIdOf(e, k); if (id !== null) m.set(id, (m.get(id) || 0) + 1); }); return m; };
+  const bc = count(bl), pc = count(pl);
+  const uniq = id => id !== null && (bc.get(id) || 0) <= 1 && (pc.get(id) || 0) <= 1;
+  const bMap = new Map(), pMap = new Map();
+  bl.forEach(e => { const id = _jobIdOf(e, k); if (uniq(id)) bMap.set(id, e); });
+  pl.forEach(e => { const id = _jobIdOf(e, k); if (uniq(id)) pMap.set(id, e); });
+  // Entries with no key of their own: never placed by a re-apply. A change
+  // to one (an entry there that the base has not, or one gone) is told.
+  const left = bl.filter(e => !uniq(_jobIdOf(e, k))).map(e => _jobCanonEntry(e, es));
+  pl.forEach(e => {
+    if (uniq(_jobIdOf(e, k))) return;
+    const i = left.indexOf(_jobCanonEntry(e, es));
+    if (i >= 0) left.splice(i, 1); else ops.push({ t: 'opaque', p: path, e: _jobClone(e) });
+  });
+  left.forEach(c => ops.push({ t: 'opaque', p: path, e: _jobClone(bl.find(e => !uniq(_jobIdOf(e, k)) && _jobCanonEntry(e, es) === c)) }));
+  const before = [];
+  pl.forEach((e, i) => {
+    const id = _jobIdOf(e, k);
+    if (!uniq(id)) return;
+    if (bMap.has(id)) _jobDiff(bMap.get(id), e, es, path.concat([['#', k, id]]), ops);
+    else ops.push({ t: 'add', p: path, k, id, e: _jobClone(e), before: before.slice().reverse(), first: i === 0 });
+    before.push(id);
+  });
+  bMap.forEach((e, id) => { if (!pMap.has(id)) ops.push({ t: 'del', p: path, k, id, b: _jobClone(e) }); });
+  if (spec.ordered) {
+    const pageOrder = [...pMap.keys()].filter(id => bMap.has(id)), baseOrder = [...bMap.keys()].filter(id => pMap.has(id));
+    if (pageOrder.join('\u0001') !== baseOrder.join('\u0001')) ops.push({ t: 'order', p: path, k, ids: [...pMap.keys()] });
+  }
+  return ops;
+}
+
+// ── The change put on a fresh copy ──────────────────────────────────────
+// Where `path` leads in `root`: { obj }, or { gone } where an entry on the
+// way is not there, { opaque } where it is there twice, { missing } where a
+// map on the way is not there (made, with `make`).
+function _jobWalk(root, path, make) {
+  let cur = root;
+  for (let i = 0; i < path.length; i++) {
+    const s = path[i];
+    if (Array.isArray(s)) {
+      if (!Array.isArray(cur)) return { gone: true };
+      const hits = cur.filter(e => _jobIdOf(e, s[1]) === s[2]);
+      if (!hits.length) return { gone: true };
+      if (hits.length > 1) return { opaque: true };
+      cur = hits[0];
+      continue;
+    }
+    if (!_jobIsObj(cur)) return { gone: true };
+    const next = cur[s];
+    if (next === undefined || next === null || (!_jobIsObj(next) && !Array.isArray(next))) {
+      if (_jobCanon(next) !== '') return { gone: true };
+      if (!make) return { missing: true };
+      cur[s] = Array.isArray(path[i + 1]) || make === 'list' && i === path.length - 1 ? [] : {};
+    }
+    cur = cur[s];
+  }
+  return { obj: cur };
+}
+function _jobApply(res, ops, ctx) {
+  const say = x => ctx.notKept.push(x);
+  const stampOf = op => (ctx.since || {})[_jobOpKey(op)];
+  const newer = op => _jobNewer(stampOf(op), ctx.at, ctx.age);
+  const saidGone = new Set();
+  // A planner day this page filled itself and the person did not touch
+  // (soft): put on the fresh copy only where it has no such day.
+  const softTaken = new Set();
+  if (ctx.soft && ctx.soft.size) ops.forEach(op => {
+    if (op.p[0] !== 'ppSchedule' || op.p.length < 3) return;
+    const dk = _jobPathKey(op.p.slice(0, 3));
+    if (!ctx.soft.has(dk)) return;
+    const w = _jobWalk(res, op.p.slice(0, 3), false);
+    if (w.obj && _jobCanon(w.obj) !== '') softTaken.add(dk);
+  });
+  const ordered = ops.filter(op => op.t !== 'order').concat(ops.filter(op => op.t === 'order'));
+  ordered.forEach(op => {
+    if (softTaken.size && op.p[0] === 'ppSchedule' && softTaken.has(_jobPathKey(op.p.slice(0, 3)))) return;
+    const entrySay = (kind, w) => {
+      const ek = _jobPathKey(op.p.slice(0, op.p.findIndex(Array.isArray) + 1 || op.p.length));
+      if (saidGone.has(ek)) return;
+      saidGone.add(ek);
+      say({ kind: w && w.opaque ? 'opaque' : kind, p: op.p });
+    };
+    if (op.t === 'opaque') { say({ kind: 'opaque', p: op.p, e: op.e }); return; }
+    if (op.t === 'set') {
+      const parent = op.p.slice(0, -1), key = op.p[op.p.length - 1];
+      let w = _jobWalk(res, parent, false);
+      if (w.gone || w.opaque) { entrySay('gone', w); return; }
+      if (w.missing) { if (_jobCanon(op.v) === '') return; w = _jobWalk(res, parent, true); if (!w.obj) { entrySay('gone', w); return; } }
+      const o = w.obj;
+      if (!_jobIsObj(o)) return;
+      const cur = o[key];
+      if (_jobSameAt(key, cur, op.v)) return;
+      if (!_jobSameAt(key, cur, op.b) && !newer(op)) { say({ kind: 'field', p: op.p, v: op.v }); return; }
+      if (op.v === undefined) delete o[key]; else o[key] = _jobClone(op.v);
+      return;
+    }
+    if (op.t === 'name+' || op.t === 'name-') {
+      const parent = op.p.slice(0, -1), key = op.p[op.p.length - 1];
+      let w = _jobWalk(res, parent, false);
+      if (w.gone || w.opaque) { entrySay('gone', w); return; }
+      if (w.missing) { if (op.t === 'name-') return; w = _jobWalk(res, parent, true); }
+      const o = w.obj;
+      if (!_jobIsObj(o)) return;
+      const m = _jobNormName(op.n);
+      if (op.t === 'name+') {
+        if (!Array.isArray(o[key])) { if (_jobCanon(o[key]) !== '') return; o[key] = []; }
+        if (!o[key].some(x => _jobNormName(x) === m)) o[key].push(_jobClone(op.n));
+      } else if (Array.isArray(o[key])) {
+        for (let i = o[key].length - 1; i >= 0; i--) if (_jobNormName(o[key][i]) === m) o[key].splice(i, 1);
+      }
+      return;
+    }
+    // The keyed lists.
+    let w = _jobWalk(res, op.p, false);
+    if (w.missing) { if (op.t !== 'add') return; w = _jobWalk(res, op.p, 'list'); }
+    if (w.gone || w.opaque) { if (op.t !== 'del') entrySay('gone', w); return; }
+    const list = w.obj;
+    if (!Array.isArray(list)) return;
+    const es = _jobSpecAt(ctx.shape, op.p.concat([['#', op.k || '', '']])) || {};
+    const at = [];
+    list.forEach((e, i) => { if (_jobIdOf(e, op.k) === op.id) at.push(i); });
+    if (op.t === 'add') {
+      if (at.length > 1) { say({ kind: 'opaque', p: op.p.concat([['#', op.k, op.id]]), e: op.e }); return; }
+      if (at.length === 1) {
+        // Added here and there both (a year two tabs added; an answer lost):
+        // one entry, merged field by field against fresh's, never two with
+        // one key. Fresh's fields the page's entry leaves blank stay.
+        const had = list[at[0]];
+        if (!_jobIsObj(had) || !_jobIsObj(op.e)) return;
+        Object.keys(op.e).forEach(f => {
+          if (es.skip && es.skip.includes(f)) return;
+          if (_jobCanon(op.e[f]) === '' || _jobSameAt(f, had[f], op.e[f])) return;
+          had[f] = _jobClone(op.e[f]);
+        });
+        return;
+      }
+      let to = -1;
+      for (const pid of op.before) { const i = list.findIndex(e => _jobIdOf(e, op.k) === pid); if (i >= 0) { to = i + 1; break; } }
+      if (to < 0) to = op.first ? 0 : list.length;
+      list.splice(to, 0, _jobClone(op.e));
+      return;
+    }
+    if (op.t === 'del') {
+      if (!at.length) return;
+      if (at.length > 1) { say({ kind: 'opaque', p: op.p.concat([['#', op.k, op.id]]), e: op.b }); return; }
+      // Taken off where no one changed it since, or where the delete is the
+      // newer; else it stays, with the colleague's change, and is told.
+      if (_jobCanonEntry(list[at[0]], es) === _jobCanonEntry(op.b, es) || newer(op)) { list.splice(at[0], 1); return; }
+      say({ kind: 'delete', p: op.p.concat([['#', op.k, op.id]]), e: list[at[0]] });
+      return;
+    }
+    if (op.t === 'order') {
+      // The page's order for the entries it holds; each other entry of
+      // fresh's (a colleague's new one) after its nearest fresh predecessor.
+      const rank = new Map(op.ids.map((id, i) => [id, i]));
+      const inRank = e => { const id = _jobIdOf(e, op.k); return id !== null && rank.has(id); };
+      const out = list.filter(inRank).sort((a, b) => rank.get(_jobIdOf(a, op.k)) - rank.get(_jobIdOf(b, op.k)));
+      list.forEach((e, i) => {
+        if (inRank(e)) return;
+        let to = 0;
+        for (let j = i - 1; j >= 0; j--) { const k = out.indexOf(list[j]); if (k >= 0) { to = k + 1; break; } }
+        out.splice(to, 0, e);
+      });
+      list.splice(0, list.length, ...out);
+    }
+  });
+  return res;
+}
+
+// ── Renamed machines (rule 5) ───────────────────────────────────────────
+// A copy's machine names as a rename since has them (`renames`, the read's
+// { normalized old name: new name }): its assigned equipment and its planner
+// days' machines, as api/lib/equipment-rename.js's translateJobBlob does.
+function _jobRenamed(name, map) {
+  if (!map || typeof name !== 'string') return name;
+  const to = map[name.replace(/\s+/g, ' ').trim().toLowerCase()];
+  return to === undefined ? name : to;
+}
+function _jobTranslate(x, map) {
+  if (!_jobIsObj(x) || !_jobIsObj(map) || !Object.keys(map).length) return x;
+  if (Array.isArray(x.assigned_equipment)) {
+    const seen = new Set();
+    x.assigned_equipment = x.assigned_equipment.map(n => _jobRenamed(n, map)).filter(n => {
+      if (typeof n !== 'string') return true;
+      const m = _jobNormName(n);
+      if (seen.has(m)) return false;
+      seen.add(m);
+      return true;
+    });
+  }
+  if (_jobIsObj(x.ppSchedule)) Object.values(x.ppSchedule).forEach(days => {
+    if (!_jobIsObj(days)) return;
+    Object.values(days).forEach(day => {
+      if (!_jobIsObj(day)) return;
+      if (Array.isArray(day.equipment)) day.equipment = day.equipment.map(n => _jobRenamed(n, map));
+      if (_jobIsObj(day.crew)) Object.keys(day.crew).forEach(e => { day.crew[e] = _jobRenamed(day.crew[e], map); });
+    });
+  });
+  return x;
+}
+
+// ── The re-apply ────────────────────────────────────────────────────────
+// A job's copy as compared: machines renamed, and its invoices as lines — a
+// job keyed in before invoice lines, as its one Invoiced to Date line.
+function _jobPrep(copy, renames) {
+  const x = _jobClone(copy) || {};
+  _jobTranslate(x, renames);
+  if (Array.isArray(x.invoices) || _jobCanon(x.invoiced) !== '') x.invoices = _invLines(x).map(({ legacy, ...l }) => l);
+  return x;
+}
+// Whether job copy `page` holds a change its base copy has not.
+function _jobChanged(base, page) {
+  return _jobDiff(_jobPrep(base), _jobPrep(page), _JOB_SHAPE, [], []).length > 0;
+}
+// The person's change, diff(base, page), put on `fresh`: { res, ops,
+// notKept }. `o`: since (stamps by change), at (when the read's answer came),
+// age (how long before the read the record was last written), renames, soft
+// (planner days filled, not touched), shape (_JOB_SHAPE, _CS_SHAPE, ...).
+function _jobReapplyCore(base, page, fresh, o) {
+  o = o || {};
+  const shape = o.shape || _JOB_SHAPE, isJob = shape === _JOB_SHAPE;
+  const b = isJob ? _jobPrep(base, o.renames) : (_jobClone(base) || {});
+  const pg = isJob ? _jobPrep(page, o.renames) : (_jobClone(page) || {});
+  const ops = _jobDiff(b, pg, shape, [], []);
+  const res = _jobClone(fresh) || {};
+  const touchesInvoices = isJob && ops.some(op => op.p[0] === 'invoices');
+  if (touchesInvoices && !Array.isArray(res.invoices)) res.invoices = _invLines(res).map(({ legacy, ...l }) => l);
+  const notKept = [];
+  _jobApply(res, ops, { shape, since: o.since, at: o.at, age: o.age, soft: o.soft, notKept });
+  if (touchesInvoices) _invSync(res);
+  // A page that draws job money drops a line's pctBasis when its quantity or
+  // change orders change (the line's weight follows them): so does a re-apply
+  // of such a change, or fresh's would ride back on this page's save.
+  if (isJob && o.level3) ops.forEach(op => {
+    if (op.p[0] !== 'bidItems' || !Array.isArray(op.p[1]) || (op.p[2] !== 'quantity' && op.p[2] !== 'change_orders')) return;
+    const line = (Array.isArray(res.bidItems) ? res.bidItems : []).find(l => _jobIdOf(l, 'id') === op.p[1][2]);
+    if (line) delete line.pctBasis;
+  });
+  return { res, ops, notKept };
+}
+// Whether job copy `a` and `b` hold the same (as a re-apply compares them).
+function _jobSameRecord(a, b, shape) {
+  const s = shape || _JOB_SHAPE;
+  return _jobDiff(s === _JOB_SHAPE ? _jobPrep(a) : a, s === _JOB_SHAPE ? _jobPrep(b) : b, s, [], []).length === 0;
+}
+// Rule 0: a job deleted, archived, restored or archived again since its base
+// copy was read has nothing re-applied: 'deleted', 'archived', 'restored'.
+function _jobLeft(baseCopy, fresh) {
+  if (!_jobIsObj(fresh)) return 'deleted';
+  const b = _jobIsObj(baseCopy) ? baseCopy : {};
+  if ((fresh.archived === true) !== (b.archived === true)
+    || String(fresh.archivedAt || '') !== String(b.archivedAt || '')
+    || String(fresh.restoredAt || '') !== String(b.restoredAt || '')) return fresh.archived === true ? 'archived' : 'restored';
+  return null;
+}
+
+// ── Words for what was not kept ─────────────────────────────────────────
+const _JOB_FIELD_WORDS = {
+  'project-name': 'The job name', 'job-number': 'The job number', pm: 'The PM', sqft: 'The square footage',
+  'city-state': 'The city and state', pinned: 'The pin', unit_cost: 'The unit cost', sub_code: 'The sub code',
+};
+function _jobFieldWords(path) {
+  const key = path[path.length - 1];
+  if (path[0] === 'ppSchedule' && path.length <= 3) return `The planner day ${path[2] || ''}`.trim();
+  if (Array.isArray(key)) return 'It';
+  if (_JOB_FIELD_WORDS[key]) return _JOB_FIELD_WORDS[key];
+  const t = String(key).replace(/[-_]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim().toLowerCase();
+  return 'The ' + (t || 'field');
+}
+function _jobEntryWords(list, e) {
+  const v = x => String(x == null ? '' : x).trim();
+  if (list === 'bidItems') return 'the bid line ' + ([v(e && e.cost_code), v(e && e.sub_code)].filter(Boolean).join(' / ') || '(no code)');
+  if (list === 'invoices') return 'the invoice ' + (v(e && e.number) || v(e && e.date) || v(e && e.amount) || '(blank)');
+  if (list === 'change_orders') return 'a change order' + (v(e && e.date) ? ' of ' + v(e.date) : '');
+  if (list === 'years') return 'the year ' + v(e && e.year);
+  if (list === 'rows') return 'the row ' + (v(e && e.description) || v(e && e.code) || '(blank)');
+  return 'an entry';
+}
+function _jobShown(v) {
+  if (v === undefined || v === null || v === '') return '(blank)';
+  const t = typeof v === 'object' ? JSON.stringify(v) : String(v);
+  return '“' + (t.length > 60 ? t.slice(0, 57) + '…' : t) + '”';
+}
+// One line for what one re-apply could not keep. `src` holds the entries by
+// path (the page's copy), for their names.
+function _jobNotKeptText(items, where, src) {
+  // The entry a change is in (the last keyed one on its path), in words.
+  const entryOf = x => {
+    let i = -1;
+    x.p.forEach((s, j) => { if (Array.isArray(s)) i = j; });
+    if (i < 0) return x.e !== undefined ? _jobEntryWords(String(x.p[x.p.length - 1]), x.e) : null;
+    const own = x.e !== undefined && i === x.p.length - 1 ? x.e : null;
+    const obj = own || _jobWalk(src, x.p.slice(0, i + 1), false).obj || { [x.p[i][1]]: x.p[i][2] };
+    return _jobEntryWords(String(x.p[i - 1]), obj);
+  };
+  return items.map(x => {
+    const entry = entryOf(x);
+    if (x.kind === 'field') return `${_jobFieldWords(x.p)}${entry && !Array.isArray(x.p[x.p.length - 1]) ? ' of ' + entry : ''} on ${where} was changed by someone else meanwhile; your value ${_jobShown(x.v)} was not saved.`;
+    if (x.kind === 'delete') return `Your delete of ${entry || 'an entry'} on ${where} was not saved: someone changed it meanwhile.`;
+    if (x.kind === 'opaque') return `Your change to ${entry || 'an entry'} on ${where} was not kept: this line has no id of its own: change it again after the page reloads.`;
+    if (x.kind === 'lostAdd') return `Your new ${(entry || 'entry').replace(/^(the|a|an) /, '')} on ${where} may have been saved and then deleted by someone else, so it was not added again: ${_jobShown(x.e)}.`;
+    return `Your change to ${entry || 'it'} on ${where} was not kept: someone deleted it meanwhile.`;
+  }).join(' ');
+}
+
+// ── The message list ────────────────────────────────────────────────────
+// Every job save's message is a line of its own beside the save banner: a
+// later one with the same key replaces that line only, a parked line goes
+// when its job lands, every other stays until closed (×).
+function _jobNoticeBox() {
+  let box = document.getElementById('job-notices');
+  if (box) return box;
+  box = document.createElement('div');
+  box.id = 'job-notices';
+  box.setAttribute('role', 'status');
+  box.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;max-height:45vh;overflow-y:auto;display:flex;flex-direction:column;pointer-events:none';
+  document.body.appendChild(box);
+  // The save banner above the lines, so neither covers the other.
+  const banner = document.getElementById('save-error-banner');
+  if (banner) { box.insertBefore(banner, box.firstChild); banner.style.position = 'static'; banner.style.pointerEvents = 'auto'; }
+  return box;
+}
+function _jobNotice(key, text, opts) {
+  const box = _jobNoticeBox();
+  let line = [...box.querySelectorAll('.job-notice')].find(el => el.dataset.key === key);
+  if (!line) {
+    line = document.createElement('div');
+    line.className = 'job-notice';
+    line.dataset.key = key;
+    line.style.cssText = 'pointer-events:auto;display:flex;align-items:flex-start;gap:0.75rem;padding:0.45rem 1rem;font-size:0.82rem;line-height:1.4;color:#fff;border-top:1px solid rgba(255,255,255,0.15)';
+    const msg = document.createElement('span');
+    msg.className = 'job-notice-msg';
+    msg.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere';
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'job-notice-close';
+    x.setAttribute('aria-label', 'Close this message');
+    x.textContent = '×';
+    x.style.cssText = 'flex:none;background:rgba(255,255,255,0.18);border:none;color:#fff;cursor:pointer;font-size:1rem;line-height:1;padding:0.15rem 0.5rem;border-radius:3px';
+    x.addEventListener('click', () => line.remove());
+    line.appendChild(msg);
+    line.appendChild(x);
+    box.appendChild(line);
+  }
+  const info = opts && opts.info;
+  line.style.background = info ? '#334155' : '#b91c1c';
+  line.dataset.until = (opts && opts.until) || '';
+  line.querySelector('.job-notice-msg').textContent = (info ? '' : '⚠ ') + text;
+  return line;
+}
+function _jobNoticeClear(key) {
+  const box = document.getElementById('job-notices');
+  if (!box) return;
+  [...box.querySelectorAll('.job-notice')].filter(el => el.dataset.key === key).forEach(el => el.remove());
+}
+// The job's name for a message.
+function _jobNameOf(id) {
+  const p = getProj(id) || (typeof getArchivedProj === 'function' ? getArchivedProj(id) : null);
+  const n = p && String(p['project-name'] || '').trim();
+  return n || 'an unnamed job';
+}
+
+// ── The reads and the save that hands back an answer ────────────────────
+// A save's answer: { ok, status, error, detail, version, body }, or { lost }
+// where no answer came (the request may have landed).
+async function _jobAnswer(sent, release) {
+  let r;
+  try { r = await sent; } catch (e) { return { lost: true, status: 0 }; } finally { if (release) release(); }
+  let j = null;
+  try { j = await r.json(); } catch { /* no body */ }
+  return { ok: r.ok, status: r.status, error: (j && j.error) || '', detail: (j && j.detail) || '', version: (j && j.version) || null, body: j };
+}
+/** PUT `value` at `key`, with versions=1 and, given, baseVersion: its answer (_jobAnswer). */
+function apiPutAnswer(key, value, opts) {
+  opts = opts || {};
+  const body = { value };
+  if (opts.baseVersion) body.baseVersion = opts.baseVersion;
+  if (opts.costFree) body.costFree = true;
+  const init = { method: 'PUT', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` }, body: JSON.stringify(body) };
+  const release = opts.keepalive ? _keepaliveTake(init.body) : null;
+  if (release) init.keepalive = true;
+  return _jobAnswer(fetch(`${API_BASE}/data/${key}?versions=1${opts.force ? '&force=1' : ''}`, init), release);
+}
+function _jobPatchAnswer(key, fields, baseVersion, extra) {
+  const body = Object.assign({ fields, baseVersion }, extra || {});
+  return _jobAnswer(fetch(`${API_BASE}/data/${key}?versions=1`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` },
+    body: JSON.stringify(body),
+  }));
+}
+function _jobPutLine(id, item, baseVersion, costFree, keepalive) {
+  const ts = Date.now();
+  _lastProjIndexTs = ts;
+  const body = { bidItem: item, ts, baseVersion };
+  if (costFree) body.costFree = true;
+  const init = { method: 'PUT', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fctToken}` }, body: JSON.stringify(body) };
+  const release = keepalive ? _keepaliveTake(init.body) : null;
+  if (release) init.keepalive = true;
+  const url = `${API_BASE}/bid-items?versions=1&id=${encodeURIComponent(item.id)}&projectId=${encodeURIComponent(id)}&projectKey=${encodeURIComponent(_JOB_KEY + id)}`;
+  return _jobAnswer(fetch(url, init), release);
+}
+// Whether this page draws no job money (below level 3): its saves say so
+// (costFree), and the server keeps the stored money as it is.
+function _jobCostFree() { return typeof perm !== 'undefined' && Boolean(perm) && !perm.canSeeJobCost; }
+function _jobLevel3() { return typeof perm !== 'undefined' && Boolean(perm) && perm.canSeeJobCost === true; }
+
+// ── The base and the queue ──────────────────────────────────────────────
+// _jobBase[id]: { v, copy, seq } — the version this page last read or saved
+// of the job, the copy it was (_projBlob), and the order bases were set in.
+const _jobBase = {};
+let _jobBaseSeq = 0;
+function _jobSetBase(id, v, copy) {
+  const b = { v: v || null, copy: _jobClone(_projBlob(_jobIsObj(copy) ? copy : {})), seq: ++_jobBaseSeq };
+  _jobBase[id] = b;
+  return b;
+}
+// Jobs whose last save failed and is kept on this page (parked): the archive
+// sends it again first (_jobSaveResent).
+const _jobSaveFailed = {};
+// The saves of a job that are out, by job — a whole request's cycle (its
+// send, any read and re-apply, its re-send) as one: the jobs poll, a read of
+// the jobs, an archive and Procurement's read of the bid wait for them.
+const _bidSavesOut = {};
+function _bidSaveOut(projId, pr) {
+  const out = _bidSavesOut[projId] || (_bidSavesOut[projId] = new Set());
+  const t = Promise.resolve(pr).catch(() => {}).then(() => {
+    out.delete(t);
+    if (!out.size && _bidSavesOut[projId] === out) delete _bidSavesOut[projId];
+  });
+  out.add(t);
+  return pr;
+}
+const _jobQ = {};
+function _jobQueue(id) {
+  return _jobQ[id] || (_jobQ[id] = {
+    out: null, whole: false, lines: [], pin: false, combos: [], keepalive: false,
+    tries: 0, since: {}, t0: null, lost: null, parked: false, parkKind: 'whole',
+    refused: false, signedOut: false, held: 0, soft: new Set(), waiters: [], lastOk: true, gone: false,
+  });
+}
+// A change to job `id` made now: the first since its changes were last
+// stamped gives the stamp to every change not yet stamped (_jobStamp).
+function _jobTouch(id) {
+  const q = _jobQueue(id);
+  if (!q.t0) q.t0 = _jobNow();
+  if (q.refused) q.refused = false;
+}
+// The stamps brought up to the job's changes as they stand: one each,
+// `carried` (the keys a landed request carried, changed again while it was
+// out) stamped anew. Returns the changes.
+function _jobStamp(id, carried) {
+  const q = _jobQueue(id), base = _jobBase[id], p = getProj(id);
+  if (!base || !p) return [];
+  const ops = _jobDiff(_jobPrep(base.copy), _jobPrep(_projBlob(p)), _JOB_SHAPE, [], []);
+  _jobStampOps(q.since, q.t0 || _jobNow(), ops, carried);
+  q.t0 = null;
+  return ops;
+}
+// `since` (stamps by change) brought up to `ops`, the changes as they stand:
+// each without a stamp, or carried by a request that landed (changed again
+// while it was out), takes `t`; a stamp whose change is gone (landed or
+// undone) goes. For a schedule and the bonus figures as for a job.
+function _jobStampOps(since, t, ops, carried) {
+  const keys = new Set();
+  ops.forEach(op => {
+    const k = _jobOpKey(op);
+    keys.add(k);
+    if (!since[k] || (carried && carried.has(k))) since[k] = t;
+  });
+  Object.keys(since).forEach(k => { if (!keys.has(k)) delete since[k]; });
+}
+/** Job `id` saved through its queue: `what` { whole } (the whole record),
+ *  { line: biId } (one bid line), { pin } (below level 3, the pin alone) or
+ *  { combo } (a combined invoice's share, on the dialog's own version).
+ *  { keepalive } as the page closes. Resolves to whether the job's queue then
+ *  had landed everything (false: parked, refused, signed out or gone). */
+function _jobSend(id, what) {
+  const q = _jobQueue(id);
+  q.gone = false;
+  if (what.whole) q.whole = true;
+  if (what.line != null && !q.lines.includes(what.line)) q.lines.push(what.line);
+  if (what.pin) q.pin = true;
+  if (what.combo) q.combos.push(what.combo);
+  if (what.keepalive) q.keepalive = true;
+  if (q.parked && (what.whole || what.line != null || what.pin)) { q.parked = false; q.tries = 0; }
+  const done = new Promise(r => q.waiters.push(r));
+  _jobPump(id);
+  return done;
+}
+function _jobPump(id) {
+  const q = _jobQ[id];
+  if (!q || q.out || q.held) return;
+  let req = null;
+  if (q.combos.length) req = { kind: 'combo', combo: q.combos.shift() };
+  else if (q.signedOut || q.refused || q.parked) { q.whole = false; q.lines = []; q.pin = false; }
+  else if (q.whole) { q.whole = false; req = { kind: 'whole' }; }
+  else if (q.lines.length) req = { kind: 'line', biId: q.lines.shift() };
+  else if (q.pin) { q.pin = false; req = { kind: 'pin' }; }
+  if (!req) {
+    q.keepalive = false;
+    const ok = q.lastOk && !q.parked && !q.refused && !q.signedOut && !q.gone;
+    q.waiters.splice(0).forEach(r => r(ok));
+    q.lastOk = true;
+    return;
+  }
+  req.keepalive = q.keepalive;
+  q.keepalive = false;
+  q.out = req;
+  const cycle = (req.kind === 'combo' ? _jobComboCycle(id, req.combo) : _jobCycle(id, req))
+    .catch(err => { console.warn(`[jobs] save of ${id} failed:`, err && err.message); return false; })
+    .then(ok => { if (req.kind !== 'combo') q.lastOk = Boolean(ok); q.out = null; _jobPump(id); return ok; });
+  _bidSaveOut(id, cycle);
+}
+// The queue held while `pr` runs (an archive's read and write of the record).
+function _jobHold(id, pr) {
+  const q = _jobQueue(id);
+  q.held++;
+  return Promise.resolve(pr).finally(() => { q.held--; _jobPump(id); });
+}
+/** Job `id` created by this page: its base the copy sent, its save the create
+ *  (no version: it only makes the record). */
+function _jobCreate(id) {
+  const p = getProj(id);
+  if (!p) return Promise.resolve(false);
+  _jobSetBase(id, null, _projBlob(p));
+  return _jobSend(id, { whole: true });
+}
+/** Job `id` deleted by this page: its waiting saves dropped, its base and
+ *  queue cleared; resolves once nothing of it is out. */
+function _jobForget(id) {
+  clearTimeout(_saveProjTimers[id]);
+  delete _saveProjTimers[id];
+  Object.keys(_biSavePending).filter(b => _biSavePending[b] === id).forEach(b => {
+    clearTimeout(_biSaveTimers[b]); delete _biSaveTimers[b]; delete _biSavePending[b];
+  });
+  const q = _jobQueue(id);
+  q.whole = false; q.lines = []; q.pin = false; q.parked = false; q.lost = null; q.gone = true;
+  delete _jobSaveFailed[id];
+  delete _jobBase[id];
+  _jobNoticeClear(id + ':parked');
+  return Promise.all([...(_bidSavesOut[id] || [])]).then(() => {});
+}
+
+// ── One request's cycle ─────────────────────────────────────────────────
+function _jobAnswerKind(a) {
+  if (a.lost || a.status >= 500 || !a.status) return 'lost';
+  if (a.ok) return 'ok';
+  if (a.status === 401) return 'signedOut';
+  if (a.status === 409 && a.error === 'Conflict') return 'conflict';
+  if (a.status === 409 && a.error === 'Deleted') return 'deleted';
+  if (a.status === 409 && a.error === 'Archived') return 'archived';
+  if (a.status === 404) return 'missing';
+  return 'refused';
+}
+function _jobWithLine(copy, item) {
+  const c = _jobClone(copy) || {};
+  const lines = Array.isArray(c.bidItems) ? c.bidItems : (c.bidItems = []);
+  const i = lines.findIndex(l => l && l.id === item.id);
+  if (i >= 0) lines[i] = _jobClone(item); else lines.push(_jobClone(item));
+  return c;
+}
+async function _jobCycle(id, req) {
+  const q = _jobQueue(id);
+  let kind = req.kind, lineId = req.biId, keepalive = req.keepalive;
+  // `create`: a bid line's or the pin's save found no record (404): the job
+  // is saved whole, create-only, as a new job's is.
+  let create = false;
+  q.tries = 0;
+  for (;;) {
+    if (q.gone || q.signedOut || q.refused) return false;
+    if (q.lost) {
+      const next = await _jobReread(id, { lost: true });
+      if (!next.send) return next.landed;
+      kind = next.kind; lineId = next.line;
+    }
+    const p = getProj(id);
+    if (!p) { _jobLeftList(id); return false; }
+    const base = _jobBase[id] || null;
+    if ((kind === 'line' || kind === 'pin') && !(base && base.v)) kind = 'whole';
+    _jobStamp(id);
+    const costFree = _jobCostFree();
+    let sent, ans;
+    if (kind === 'line') {
+      const item = (Array.isArray(p.bidItems) ? p.bidItems : []).find(b => b && b.id === lineId);
+      if (!item) return true;
+      sent = _jobWithLine(base.copy, item);
+      ans = await _jobPutLine(id, _jobClone(item), base.v, costFree, keepalive);
+    } else if (kind === 'pin') {
+      sent = Object.assign(_jobClone(base.copy), { pinned: p.pinned });
+      ans = await _jobPatchAnswer(_JOB_KEY + id, { pinned: p.pinned }, base.v);
+    } else {
+      sent = _jobClone(_projBlob(p));
+      ans = await apiPutAnswer(_JOB_KEY + id, sent, { baseVersion: create ? null : base && base.v, costFree, keepalive });
+    }
+    keepalive = false;
+    const what = _jobAnswerKind(ans);
+    if (q.gone) return false;
+    if (what === 'ok') { _jobLanded(id, base, kind, sent, ans, lineId); return true; }
+    if (what === 'missing' && kind !== 'whole') { kind = 'whole'; create = true; continue; }
+    if (what === 'lost') {
+      // It may have landed: the next read says, part by part.
+      q.lost = { copy: sent, base };
+      if (++q.tries >= 4) { _jobPark(id, kind); return false; }
+      continue;
+    }
+    if (what === 'conflict') {
+      if (++q.tries >= 4) { _jobPark(id, kind); return false; }
+      const next = await _jobReread(id, { sentOn: create || !base ? null : base.v });
+      if (!next.send) return next.landed;
+      kind = next.kind; lineId = next.line; create = false;
+      continue;
+    }
+    if (what === 'signedOut') { _jobSignedOut(id); return false; }
+    if (what === 'deleted') { _jobFiled(id, null, 'deleted'); return false; }
+    if (what === 'archived') { await _jobReread(id, { archived: true }); return false; }
+    _jobRefuse(id, ans.detail || ans.error || `The server answered ${ans.status}.`);
+    return false;
+  }
+}
+// A request landed on `base`: its version taken only where it was sent on the
+// page's base as it now stands (else the next save meets one Conflict and
+// re-applies), the base copy then what it wrote.
+function _jobLanded(id, base, kind, sent, ans, lineId) {
+  const q = _jobQueue(id);
+  let carried = null;
+  if (!base || _jobBase[id] === base) {
+    carried = new Set(_jobDiff(_jobPrep(base ? base.copy : {}), _jobPrep(sent), _JOB_SHAPE, [], []).map(_jobOpKey));
+    _jobSetBase(id, ans.version, sent);
+  }
+  q.tries = 0; q.parked = false; q.lost = null;
+  delete _jobSaveFailed[id];
+  _jobNoticeClear(id + ':parked');
+  _jobStamp(id, carried);
+  const j = ans.body;
+  if (!j || typeof j !== 'object') return;
+  try {
+    // Where the server kept a line's price as stored it hands back the price
+    // keys (a server from before); below level 3 it says whether the stored
+    // line has a price, and each line's weight (_bidTakeMarks).
+    if (kind === 'line' && j.pricesKept === true && j.prices && typeof j.prices === 'object') {
+      const q2 = getProj(id), line = q2 && (q2.bidItems || []).find(b => b && b.id === lineId);
+      if (line) { ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'].forEach(k => { delete line[k]; }); Object.assign(line, j.prices); }
+    }
+    if (_jobCostFree() && (j.weights || (kind === 'line' && typeof j.priced === 'boolean'))) _bidTakeMarks(id, j, kind === 'line' ? lineId : undefined);
+  } catch { /* saved either way */ }
+  // A save whose contract or invoices the server kept as stored (the login
+  // moved down to sales since this page loaded) says which: told, not failed.
+  if (Array.isArray(j.kept) && j.kept.length && j.detail) _jobNotice(id + ':kept', `${_jobNameOf(id)}: ${String(j.detail).slice(0, 300)}`, { info: true });
+}
+function _jobPark(id, kind) {
+  const q = _jobQueue(id);
+  q.parked = true;
+  q.parkKind = kind === 'pin' ? 'pin' : 'whole';
+  _jobSaveFailed[id] = true;
+  _jobNotice(id + ':parked', `Your change to ${_jobNameOf(id)} is not saved yet: someone else kept saving the job, or the connection failed. `
+    + 'It is kept on this page and tried again every minute. Keep this page open until this message goes (on a phone, keep it on the screen).', { until: 'land' });
+}
+function _jobSignedOut(id) {
+  const q = _jobQueue(id);
+  q.signedOut = true;
+  q.whole = false; q.lines = []; q.pin = false; q.parked = false;
+  delete _jobSaveFailed[id];
+  _jobNoticeClear(id + ':parked');
+  _jobNotice(id + ':signedout', `Your session has expired, so your change to ${_jobNameOf(id)} was not saved. Sign in again, then make the change again.`);
+}
+function _jobRefuse(id, detail) {
+  const q = _jobQueue(id);
+  q.refused = true;
+  q.whole = false; q.lines = []; q.pin = false; q.parked = false; q.lost = null;
+  delete _jobSaveFailed[id];
+  _jobNoticeClear(id + ':parked');
+  _jobNotice(id + ':refused', `Your change to ${_jobNameOf(id)} was not saved: ${String(detail).slice(0, 300)}`);
+}
+// A job gone from this page's list (archived or deleted by this page): what
+// waited for it is not sent.
+function _jobLeftList(id) {
+  const q = _jobQueue(id);
+  q.whole = false; q.lines = []; q.pin = false; q.parked = false; q.lost = null;
+  delete _jobSaveFailed[id];
+  _jobNoticeClear(id + ':parked');
+}
+// Rule 0: the job filed where its record now is (`rec`: null for deleted),
+// its change shown as not saved, its queue cleared.
+function _jobFiled(id, rec, why, version) {
+  const name = _jobNameOf(id);
+  const q = _jobQueue(id);
+  q.whole = false; q.lines = []; q.pin = false; q.parked = false; q.lost = null;
+  delete _jobSaveFailed[id];
+  _jobNoticeClear(id + ':parked');
+  _jobNotice(id + ':left', `${name} was ${why} since this page read it, so your change was not saved.`);
+  _jobFileAs(id, rec);
+  if (_jobIsObj(rec)) _jobSetBase(id, version, rec); else delete _jobBase[id];
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
+}
+// The job in hand made `rec` where it stands: the same object, and the same
+// bid line and invoice objects where their ids are kept, so an open card or
+// dialog still points at them. Its daily rows stay.
+function _jobTakeInPlace(p, rec) {
+  const next = _jobClone(rec) || {};
+  const keep = (was, now) => {
+    if (!Array.isArray(now)) return now;
+    const by = new Map((Array.isArray(was) ? was : []).filter(x => _jobIdOf(x, 'id') !== null).map(x => [_jobIdOf(x, 'id'), x]));
+    return now.map(n => {
+      const o = by.get(_jobIdOf(n, 'id'));
+      if (!o || !_jobIsObj(n)) return n;
+      Object.keys(o).forEach(k => { if (!(k in n)) delete o[k]; });
+      return Object.assign(o, n);
+    });
+  };
+  if (Array.isArray(next.bidItems)) next.bidItems = keep(p.bidItems, next.bidItems);
+  if (Array.isArray(next.invoices)) next.invoices = keep(p.invoices, next.invoices);
+  delete next.dailyRows; delete next._drFullLoaded;
+  Object.keys(p).forEach(k => { if (k !== 'dailyRows' && k !== '_drFullLoaded' && !(k in next)) delete p[k]; });
+  return Object.assign(p, next);
+}
+// Job `id` read again after a Conflict (`sentOn`: the version the request
+// went on), a lost answer (`lost`) or an Archived (`archived`): filed, refused
+// or re-applied. { send, kind, line } to send the re-applied change;
+// { send: false, landed } where there is nothing more to send.
+async function _jobReread(id, mode) {
+  const q = _jobQueue(id);
+  const got = await apiGetChecked(_JOB_KEY + id, { versions: true });
+  if (q.gone) return { send: false, landed: false };
+  if (!got.ok) {
+    if (got.status === 401) _jobSignedOut(id);
+    else if (mode.archived) _jobFiled(id, null, 'archived or deleted');
+    else _jobPark(id, 'whole');
+    return { send: false, landed: false };
+  }
+  const base = _jobBase[id];
+  if (mode.sentOn !== undefined && got.version && got.version === mode.sentOn) {
+    // A Conflict that does not fit the record (its version is the one sent on).
+    _jobRefuse(id, 'This change could not be saved. Reload the page, then make the change again.');
+    return { send: false, landed: false };
+  }
+  const fresh = got.value;
+  const left = _jobLeft(base ? base.copy : null, fresh);
+  if (mode.archived || left) {
+    const why = !_jobIsObj(fresh) ? 'deleted' : (fresh.archived === true ? 'archived' : (left === 'restored' ? 'restored' : 'archived'));
+    _jobFiled(id, _jobIsObj(fresh) ? fresh : null, why, got.version);
+    return { send: false, landed: false };
+  }
+  const p = getProj(id);
+  if (!p) return { send: false, landed: false };
+  // Every job in hand has a base (loadProjects, _jobCreate). Without one the
+  // page's copy goes whole over the read, as every save did before.
+  if (!base) console.warn(`[jobs] ${id} has no base copy: its copy is saved whole`);
+  let effBase = base ? base.copy : fresh;
+  const extra = [];
+  if (mode.lost && q.lost) {
+    effBase = _jobSettleLost(q, q.lost, fresh, got, extra);
+    q.lost = null;
+  }
+  return _jobTakeReapplied(id, p, effBase, fresh, got, extra);
+}
+// A lost request weighed against the read, part by part: what the read
+// shows at the sent value is taken as landed (the effective base holds it);
+// every other part keeps the base's value and is re-applied as usual. An
+// entry it added that the read has not: not landed where nothing was written
+// since it was added; else perhaps landed and deleted, not added again, told.
+function _jobSettleLost(q, lost, fresh, got, extra) {
+  const base = lost.base ? lost.base.copy : {};
+  if (lost.base && got.version && got.version === lost.base.v) return base;
+  const b = _jobPrep(base, got.renames), s = _jobPrep(lost.copy, got.renames), f = _jobPrep(fresh, got.renames);
+  const eff = _jobPrep(base, got.renames);
+  _jobDiff(b, s, _JOB_SHAPE, [], []).forEach(op => {
+    if (op.t === 'set') {
+      const w = _jobWalk(f, op.p.slice(0, -1), false), key = op.p[op.p.length - 1];
+      const shown = w.obj && _jobIsObj(w.obj) ? _jobSameAt(key, w.obj[key], op.v) : _jobCanon(op.v) === '';
+      if (shown) _jobApply(eff, [op], { shape: _JOB_SHAPE, since: {}, notKept: [] , age: Infinity, at: _jobNow() });
+      return;
+    }
+    if (op.t === 'del') {
+      const w = _jobWalk(f, op.p, false);
+      const has = w.obj && Array.isArray(w.obj) && w.obj.some(e => _jobIdOf(e, op.k) === op.id);
+      if (!has) _jobApply(eff, [op], { shape: _JOB_SHAPE, since: {}, notKept: [], age: Infinity, at: _jobNow() });
+      return;
+    }
+    if (op.t === 'add') {
+      const w = _jobWalk(f, op.p, false);
+      const has = w.obj && Array.isArray(w.obj) && w.obj.some(e => _jobIdOf(e, op.k) === op.id);
+      if (has) { _jobApply(eff, [op], { shape: _JOB_SHAPE, since: {}, notKept: [], age: Infinity, at: _jobNow() }); return; }
+      if (_jobNewer(q.since[_jobOpKey(op)], got.at, got.age)) return;   // not landed: added again
+      _jobApply(eff, [op], { shape: _JOB_SHAPE, since: {}, notKept: [], age: Infinity, at: _jobNow() });
+      extra.push({ kind: 'lostAdd', p: op.p.concat([['#', op.k, op.id]]), e: op.e });
+      return;
+    }
+    if (op.t === 'name+' || op.t === 'name-') {
+      const w = _jobWalk(f, op.p.slice(0, -1), false), key = op.p[op.p.length - 1];
+      const arr = w.obj && _jobIsObj(w.obj) && Array.isArray(w.obj[key]) ? w.obj[key] : [];
+      const has = arr.some(x => _jobNormName(x) === _jobNormName(op.n));
+      if (has === (op.t === 'name+')) _jobApply(eff, [op], { shape: _JOB_SHAPE, since: {}, notKept: [], age: Infinity, at: _jobNow() });
+    }
+  });
+  return eff;
+}
+// The person's change since `effBase` put on `fresh` and taken into job `p`
+// where it stands; the base the read. What is to be sent, if anything.
+function _jobTakeReapplied(id, p, effBase, fresh, got, extra, quiet) {
+  const q = _jobQueue(id);
+  // A change made while the request was out has no stamp yet: it is given
+  // its own now, so rule 8 weighs it by when it was made, not as older than
+  // every write (the start time kept for what the read below leaves).
+  const t0 = q.t0;
+  _jobStamp(id);
+  q.t0 = t0;
+  // The page's copy as it was: the words of what was not kept name its
+  // entries, which the take below may remove.
+  const mine = _jobClone(_projBlob(p));
+  const core = _jobReapplyCore(effBase, mine, fresh, {
+    since: q.since, at: got.at, age: got.age, renames: got.renames, soft: q.soft, level3: _jobLevel3(),
+  });
+  _jobTakeInPlace(p, core.res);
+  _jobSetBase(id, got.version, fresh);
+  const notKept = (extra || []).concat(core.notKept);
+  if (notKept.length) _jobNotice(id + ':notkept:' + (++_jobNoticeNo), _jobNotKeptText(notKept, _jobNameOf(id), _jobPrep(mine)));
+  const left = _jobStamp(id);
+  if (!quiet) {
+    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
+    _jobRedraw(id);
+  }
+  if (!left.length) {
+    // Nothing of the change is left to send (all of it there, or not kept).
+    q.tries = 0; q.parked = false;
+    delete _jobSaveFailed[id];
+    _jobNoticeClear(id + ':parked');
+    return { send: false, landed: true };
+  }
+  // One bid line's change alone goes as that line; the pin alone as the pin.
+  const lineIds = new Set(left.map(op => (op.p[0] === 'bidItems' && Array.isArray(op.p[1]) ? op.p[1][2] : null)));
+  if (lineIds.size === 1 && !lineIds.has(null)) return { send: true, kind: 'line', line: [...lineIds][0] };
+  if (left.every(op => op.t === 'set' && op.p.length === 1 && op.p[0] === 'pinned') && _jobCostFree()) return { send: true, kind: 'pin' };
+  return { send: true, kind: 'whole' };
+}
+let _jobNoticeNo = 0;
+
+// ── A combined invoice's share: on the dialog's own read version ───────
+async function _jobComboCycle(id, c) {
+  const extra = c.archivedAs ? { archivedAs: c.archivedAs } : {};
+  const ans = await _jobPatchAnswer(_JOB_KEY + id, c.fields, c.baseVersion, extra);
+  const what = _jobAnswerKind(ans);
+  let out;
+  if (what === 'ok') {
+    out = 'ok';
+    // Adopted only where the dialog's read was the page's base.
+    const base = _jobBase[id];
+    if (base && base.v && base.v === c.baseVersion) {
+      const copy = _jobClone(base.copy);
+      Object.keys(c.fields).forEach(k => { copy[k] = _jobClone(c.fields[k]); });
+      _jobSetBase(id, ans.version, copy);
+    }
+  } else if (what === 'missing' || what === 'deleted') out = 'gone';
+  // No answer at all: it may have landed (the dialog reads the job again).
+  // A server error answered is not written: 'failed', as the dialog names it.
+  else if (ans.lost) out = 'lost';
+  else {
+    out = 'failed';
+    if (what === 'signedOut') _jobNotice(id + ':combo', `Your session has expired, so the combined invoice was not saved on ${_jobNameOf(id)}. Sign in again, then make the change again.`);
+    else if (what !== 'conflict' && what !== 'lost') _jobNotice(id + ':combo', `The combined invoice was not saved on ${_jobNameOf(id)}: ${String(ans.detail || ans.error || ans.status).slice(0, 300)}`);
+  }
+  c.resolve({ outcome: out, version: ans.version || null });
+  return out === 'ok';
+}
+
+// ── Parked jobs tried again every minute, the tab shown or not ──────────
+// Other parked saves (a construction schedule, the bonus figures) put their
+// own retry here, and their own check for the leave prompt and Sign Out.
+const _jobRetryers = [];
+const _jobUnsavedCheckers = [];
+const _JOB_RETRY_MS = 60000;
+function _jobRetryTick() {
+  if (_fctSessionOver()) return;
+  Object.keys(_jobQ).forEach(id => {
+    const q = _jobQ[id];
+    if (!q.parked || q.signedOut || q.refused || q.out || !getProj(id)) return;
+    q.parked = false;
+    q.tries = 0;
+    _jobSend(id, q.parkKind === 'pin' ? { pin: true } : { whole: true });
+  });
+  _jobRetryers.forEach(fn => { try { fn(); } catch (err) { console.warn('[jobs] retry failed:', err && err.message); } });
+}
+setInterval(_jobRetryTick, _JOB_RETRY_MS);
+window.addEventListener('online', _jobRetryTick);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') _jobRetryTick(); });
+
+// ── Leaving with a change not saved ─────────────────────────────────────
+// The jobs (and schedules, bonus figures) with a change still to send, out,
+// or parked: by name. Not one refused or signed out: staying cannot save it.
+function _jobUnsavedNames() {
+  const ids = new Set(Object.keys(_saveProjTimers));
+  Object.keys(_biSavePending).forEach(b => ids.add(_biSavePending[b]));
+  Object.keys(_bidSavesOut).forEach(id => ids.add(id));
+  Object.keys(_jobQ).forEach(id => { const q = _jobQ[id]; if (q.parked || q.out || q.whole || q.lines.length || q.pin) ids.add(id); });
+  const names = [...ids].filter(id => { const q = _jobQ[id]; return !(q && (q.signedOut || q.refused || q.gone)); }).map(_jobNameOf);
+  _jobUnsavedCheckers.forEach(fn => { try { (fn() || []).forEach(n => names.push(n)); } catch { /* none */ } });
+  return [...new Set(names)];
+}
+// The browser asks before leaving: a request sent as the page closes has no
+// one to read its answer. Not while signing out (logout() has asked first).
+window.addEventListener('beforeunload', e => {
+  if (_loggingOut) return;
+  if (!_jobUnsavedNames().length) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
+// The names joined as one: "A", "A and B", "A, B and C".
+function _jobJoinNames(names) {
+  return names.length < 2 ? (names[0] || '') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+}
+/** Sign Out: with a change not saved yet, asked first in the page. */
+function _jobSignOut() {
+  const names = _jobUnsavedNames();
+  if (names.length && !confirm(`${_jobJoinNames(names)} ${names.length > 1 ? 'have' : 'has'} a change that is not saved yet. Sign out anyway and lose it?`)) return;
+  logout();
+}
+// What logout() leaves for the sign-in page (index.html shows it once): the
+// changes not saved, a job signed out among them.
+function _jobSignoutNote() {
+  const names = _jobUnsavedNames();
+  Object.keys(_jobQ).forEach(id => { if (_jobQ[id].signedOut) names.push(_jobNameOf(id)); });
+  const jobs = [...new Set(names)];
+  if (!jobs.length) return;
+  try { localStorage.setItem('fct_signout_note', JSON.stringify({ jobs, at: Date.now() })); } catch { /* storage blocked */ }
+}
+
+// ── A read of the jobs taken (loadProjects) ─────────────────────────────
+// Each job read (`blobs`, with the read's versions, ages and renames in
+// `got`, sent when bases stood at `seqAtRead`), against the job in hand:
+//   - one marked refused: replaced, the mark cleared;
+//   - one whose base was set after the read was sent (a save of it landed
+//     meanwhile): kept as it is, with its base;
+//   - one holding a change not saved (parked, signed out): the change put on
+//     the read (rule 0 first), and sent again (not where signed out);
+//   - every other: replaced, its base the read.
+// Returns the records to take, in the order given: a kept or re-applied job
+// as a copy of its record in hand.
+function _jobAdoptRead(blobs, got, seqAtRead) {
+  const sends = [];
+  const at = (got && got.at) || _jobNow();
+  const out = blobs.map(blob => {
+    const id = _jobIsObj(blob) ? blob.id : null;
+    if (id === null || id === undefined) return blob;
+    const key = _JOB_KEY + id;
+    const v = got && got.versions ? (got.versions[key] || null) : null;
+    const old = getProj(id) || (typeof getArchivedProj === 'function' ? getArchivedProj(id) : null);
+    const base = _jobBase[id], q = _jobQ[id];
+    if (q && q.refused) { q.refused = false; _jobSetBase(id, v, _projBlob(blob)); return blob; }
+    if (old && base && base.seq > seqAtRead) return _jobClone(_projBlob(old));
+    if (old && base && q && _jobChanged(base.copy, _projBlob(old))) {
+      const left = _jobLeft(base.copy, blob);
+      if (left) {
+        q.whole = false; q.lines = []; q.pin = false; q.parked = false; q.lost = null; q.signedOut = false;
+        delete _jobSaveFailed[id];
+        _jobNoticeClear(id + ':parked');
+        _jobNotice(id + ':left', `${_jobNameOf(id)} was ${left} since this page read it, so your change was not saved.`);
+        _jobSetBase(id, v, _projBlob(blob));
+        return blob;
+      }
+      const lostExtra = [];
+      let effBase = base.copy;
+      if (q.lost) { effBase = _jobSettleLost(q, q.lost, blob, { version: v, age: got && got.ages ? got.ages[key] : null, renames: got && got.renames, at }, lostExtra); q.lost = null; }
+      const r = _jobTakeReapplied(id, old, effBase, _projBlob(blob),
+        { version: v, age: got && got.ages ? got.ages[key] : null, renames: got && got.renames, at }, lostExtra, true);
+      // A parked job is sent by the retry timer; one with a save of its own
+      // waiting or out, by that save.
+      if (r.send && !q.signedOut && !q.parked && !q.out && !_saveProjTimers[id]) sends.push([id, r]);
+      return _jobClone(_projBlob(old));
+    }
+    _jobSetBase(id, v, _projBlob(blob));
+    return blob;
+  });
+  // Sent once the read is taken.
+  if (sends.length) setTimeout(() => sends.forEach(([id, r]) => {
+    _jobQueue(id).tries = 0;
+    _jobSend(id, r.kind === 'line' ? { line: r.line } : r.kind === 'pin' ? { pin: true } : { whole: true });
+  }), 0);
+  return out;
+}
+/* ══ JOB SAVES: end ═══════════════════════════════════════════════════════ */
+
+
+// The block's hooks on this page. A job filed where its record now is
+// (rec: null for deleted): Paving keeps no archive, so a job deleted, or
+// archived elsewhere, leaves the job list; any other record is taken onto
+// the job where it stands (_jobTakeInPlace).
+function _jobFileAs(id, rec) {
+  const p = getProj(id);
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec) || rec.archived === true) {
+    projectsList = projectsList.filter(x => x.id !== id);
+  } else if (p) _jobTakeInPlace(p, rec);
+  else projectsList.push(Object.assign({ dailyRows: [] }, _projBlob(rec)));
+  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
+  _jobRedraw(id);
+}
+// A job's copy changed under the page by a re-apply: drawn again, never under
+// the cursor (a box with the focus waits for focusout). The planner, open on
+// the job with nothing of its own waiting, takes the job's days again.
+function _jobRedraw(id) {
+  const el = document.activeElement;
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')
+      && !_homePickerFocused(el) && !(el.closest && el.closest('#mathis-panel'))) {
+    // The job's bid open: its percents drawn again where they stand now (the
+    // weights the read brought), the rest once the cursor leaves.
+    try { if (bidViewProjId != null && String(bidViewProjId) === String(id) && getProj(id)) _bidRedrawPcts(id); } catch { /* drawn on focusout */ }
+    // Once for every job waiting: the redraw draws them all.
+    if (!_jobRedraw._waiting) {
+      _jobRedraw._waiting = true;
+      el.addEventListener('focusout', () => setTimeout(() => { _jobRedraw._waiting = false; _jobRedraw(id); }, 0), { once: true });
+    }
+    return;
+  }
+  try {
+    if (_pp.open && _pp.projId != null && !_ppWaiting()) _ppReopen();
+    // The job's bid open full screen.
+    const bidOpen = document.getElementById('bid-fullscreen');
+    if (bidViewProjId != null && String(bidViewProjId) === String(id) && bidOpen && bidOpen.style.display !== 'none' && getProj(id)) renderBidTable(id);
+    if (activeTab === 'home') _homeRedrawData();
+    if (activeTab === 'info') renderProjectInfoComputed();
+  } catch (err) { console.warn('[jobs] redraw failed:', err && err.message); }
+}
+
 // Each change this page makes to its jobs — a whole job's save, a bid line's,
 // the job list's — numbered as it is made. A read of the jobs that was out
 // while one was made was answered without it (loadProjects).
@@ -10381,28 +11618,26 @@ function saveProject(id) {
   // Not from this browser's copy of the job: it would go over the server's.
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
   _projSaveSeq++;
+  // When the change was made, for its stamp (_jobTouch, rule 8).
+  _jobTouch(id);
   try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
-  // Debounce server writes — coalesces rapid field edits into one PUT per project
+  // Debounce server writes — coalesces rapid field edits into one PUT per
+  // project, sent through the job's queue (_jobSend: one request out at a
+  // time, on the version this page last read or saved).
   clearTimeout(_saveProjTimers[id]);
   _saveProjTimers[id] = setTimeout(() => {
     delete _saveProjTimers[id];
-    _projSaveOut(apiPut('fct_paving_project_' + id, _projBlob(p)));
+    _jobSend(id, { whole: true });
     saveProjectIndex();
   }, 600);
 }
 
-// The job saves out to the server and not answered yet.
-let _projSavesOut = 0;
-function _projSaveOut(pr) {
-  _projSavesOut++;
-  Promise.resolve(pr).catch(() => {}).then(() => { _projSavesOut--; });
-  return pr;
-}
 // Whether a job save of this page's has not landed: one waiting out its
-// debounce, a whole job's or a bid line's, or a whole job's out to the
-// server. The jobs poll waits for them.
+// debounce, a whole job's or a bid line's, or one out to the server, its
+// whole cycle (_bidSavesOut holds both kinds). The jobs poll waits for them.
 function _projSavesPending() {
-  return Object.keys(_saveProjTimers).length > 0 || Object.keys(_biSavePending).length > 0 || _projSavesOut > 0;
+  return Object.keys(_saveProjTimers).length > 0 || Object.keys(_biSavePending).length > 0
+    || Object.keys(_bidSavesOut).length > 0;
 }
 
 // Flush any pending debounced project saves immediately (used on page unload /
@@ -10414,32 +11649,36 @@ function _projSavesPending() {
 function _flushPendingProjectSaves(opts) {
   const keepalive = !(opts && opts.keepalive === false);
   // As keepalive, each while it fits beside what the page has out
-  // (_keepaliveTake): bid lines first, then each job's whole save, then the
-  // job list. One that would not fit goes as an ordinary request.
-  // Flush per-bid-item PUTs first. Each payload is ~500 bytes so dozens
-  // of in-flight requests can comfortably share the 64KB keepalive
-  // budget, unlike a single full-blob PUT which can exceed it alone on
-  // projects with 100+ bid items.
+  // (_keepaliveTake), then the job list. One that would not fit goes as an
+  // ordinary request.
+  // One request a job (its queue): where nothing of the job is out, the one
+  // line waiting if that is all it has, else the whole record, which holds
+  // the lines' changes too. Where a request of the job is out, what waits
+  // goes after its answer: as the page closes nothing more can go safely
+  // (the next request needs that answer), and the leave prompt asks
+  // (_jobUnsavedNames).
   const biIds = Object.keys(_biSavePending);
+  const linesOf = {};
   biIds.forEach(biId => {
     const projId = _biSavePending[biId];
     clearTimeout(_biSaveTimers[biId]);
     delete _biSaveTimers[biId];
     delete _biSavePending[biId];
-    _doBidItemPut(projId, biId, keepalive);
+    (linesOf[projId] || (linesOf[projId] = [])).push(biId);
   });
   // Flush any pending full-project saves (covers add/remove bid items,
   // project metadata changes, change orders, group renames).
   const ids = Object.keys(_saveProjTimers);
   if (!ids.length && !biIds.length) return;
-  ids.forEach(id => {
-    clearTimeout(_saveProjTimers[id]);
-    delete _saveProjTimers[id];
-    const p = getProj(id);
-    // Counted as out, like the debounced save it stands in for: the jobs poll
-    // run on coming back to the tab read the job back before this had landed,
-    // and the next edit saved that copy over it.
-    if (p) _projSaveOut(apiPut('fct_paving_project_' + id, _projBlob(p), { keepalive }));
+  ids.forEach(id => { clearTimeout(_saveProjTimers[id]); delete _saveProjTimers[id]; });
+  new Set([...ids, ...Object.keys(linesOf)]).forEach(id => {
+    // Counted as out, like the debounced save it stands in for (_bidSavesOut):
+    // the jobs poll run on coming back to the tab read the job back before
+    // this had landed, and the next edit saved that copy over it.
+    if (!getProj(id)) return;
+    const lines = linesOf[id] || [];
+    if (!ids.includes(id) && lines.length === 1) _jobSend(id, { line: lines[0], keepalive });
+    else _jobSend(id, { whole: true, keepalive });
   });
   // Not from this browser's copy of the job list (see saveProjectIndex).
   if (!_projectsLoaded) return;
@@ -10464,6 +11703,7 @@ function patchBidItem(projId, biId) {
   // since put the line back on the bid.
   if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
   _projSaveSeq++;
+  _jobTouch(projId);
   _biSavePending[biId] = projId;
   clearTimeout(_biSaveTimers[biId]);
   _biSaveTimers[biId] = setTimeout(() => {
@@ -10472,81 +11712,17 @@ function patchBidItem(projId, biId) {
     _doBidItemPut(projId, biId, false);
   }, 600);
 }
+// One bid line saved through its job's queue (_jobSend): the line alone, on
+// the version this page last read or saved of the job (baseVersion), which
+// the server writes it into only at that version. The answer's version is
+// taken; a Conflict reads the job and puts the change on it (_jobCycle); a
+// job with no record yet is saved whole (404). costFree below level 3: the
+// server keeps the line's price as stored. The server's step 2 moves the job
+// index's _ts, and this page's next poll reads the jobs once.
 function _doBidItemPut(projId, biId, keepalive) {
-  const p = getProj(projId); if (!p) return;
-  const item = (p.bidItems || []).find(b => b.id === biId);
-  if (!item) return;
-  const projectKey = 'fct_paving_project_' + projId;
-  // Share the index _ts with the server so our own next poll sees a
-  // matching value and skips a spurious loadProjects().
-  const ts = Date.now();
-  _lastProjIndexTs = ts;
-  const init = {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${fctToken}`,
-    },
-    // costFree: this page draws no job money (below level 3), so the server
-    // keeps the line's price as stored (api/bid-items.js). The line goes
-    // whole all the same, its price as read: never left out, which a server
-    // from before took for no price.
-    body: JSON.stringify(typeof perm !== 'undefined' && perm && !perm.canSeeJobCost
-      ? { bidItem: item, ts, costFree: true } : { bidItem: item, ts }),
-  };
-  // As keepalive only while it fits beside what is out (_keepaliveTake).
-  const release = keepalive ? _keepaliveTake(init.body) : null;
-  if (release) init.keepalive = true;
-  const url = `${API_BASE}/bid-items`
-    + `?id=${encodeURIComponent(biId)}`
-    + `&projectId=${encodeURIComponent(projId)}`
-    + `&projectKey=${encodeURIComponent(projectKey)}`;
-  const sent = fetch(url, init);
-  if (release) sent.then(release, release);
-  _projSaveOut(sent.then(async r => {
-    if (r.ok) {
-      // Where the server kept the line's price as stored, it says so and
-      // hands back the stored price keys: this page's copy takes them, so
-      // what it works out from the price is the stored one's. A server from
-      // before says neither.
-      try {
-        const j = await r.json();
-        if (j && j.pricesKept === true && j.prices && typeof j.prices === 'object') {
-          const q = getProj(projId);
-          const line = q && (q.bidItems || []).find(b => b && b.id === biId);
-          if (line) {
-            ['unit_cost', 'unitCost', 'bid_item_cost', 'bidItemCost'].forEach(k => { delete line[k]; });
-            Object.assign(line, j.prices);
-          }
-        }
-        // Below level 3 it says instead whether the stored line has a price,
-        // and each line's weight in percent complete (_bidTakeMarks).
-        if (j && typeof perm !== 'undefined' && perm && perm.canSeeJobCost === false) _bidTakeMarks(projId, j, biId);
-      } catch { /* the line is saved either way */ }
-      return;
-    }
-    console.warn(`[bid-items] PUT ${biId} failed: HTTP ${r.status}`);
-    if (r.status === 401) { _showSaveError(true); return; }
-    // 404 = blob doesn't exist yet (newly created project hasn't been
-    // saved). Fall back to the full saveProject path which creates it.
-    if (r.status === 404) { saveProject(projId); return; }
-    // 409 = the job was deleted since this page read it: the server says so,
-    // and the banner says why the line was not saved.
-    if (r.status === 409) {
-      let detail = '';
-      let kept = true;   // not where the page is out of date ('Reload', as in apiPut)
-      try { const j = await r.json(); if (j && j.detail) detail = j.detail; if (j && j.error === 'Reload') kept = false; } catch {}
-      _showSaveError(false, detail || undefined, kept);
-      return;
-    }
-    _showSaveError(false);
-  }).catch(err => {
-    // Network failure — keep the localStorage backup and surface the
-    // banner. Don't fall back to full-blob save here because if we're
-    // on the unload path that would just exceed the keepalive cap.
-    console.warn(`[bid-items] PUT ${biId} error:`, err.message);
-    _showSaveError(false);
-  }));
+  const p = getProj(projId); if (!p) return Promise.resolve(false);
+  if (!(p.bidItems || []).some(b => b.id === biId)) return Promise.resolve(false);
+  return _jobSend(projId, { line: biId, keepalive });
 }
 
 // Save the ordered list of project IDs — called when projects are added/removed/edited.
@@ -10561,14 +11737,6 @@ function saveProjectIndex() {
   _projSaveSeq++;
   _lastProjIndexTs = Date.now();
   apiPut('fct_paving_projects_index', { ids: projectsList.map(p => p.id), _ts: _lastProjIndexTs });
-}
-
-// Save every project blob — only used for bulk operations that touch all projects
-function saveProjects() {
-  if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); return; }
-  try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
-  projectsList.forEach(p => apiPut('fct_paving_project_' + p.id, _projBlob(p)));
-  saveProjectIndex();
 }
 
 function getProj(id) { return projectsList.find(p => p.id === id); }
@@ -12500,9 +13668,11 @@ function _syncINVRowField(entry, field) {
     r.material_cost   = String((parseFloat(entry.bags_produced) || 0) * (parseFloat(entry.unit_cost) || 0));
   }
   drPutNow(entry.inv_row_id, r);
-  // Only the row changed (sent above), not the job record: before the jobs
-  // have loaded saveProject is refused, and its banner said nothing was saved.
-  if (_projectsLoaded) saveProject(entry.project_id);
+  // Only the row changed (sent above), not the job record: the job list's
+  // stamp moves, so the other pages read the rows again. A save of the job
+  // would only move its version (and before the jobs have loaded it is
+  // refused, its banner saying nothing was saved).
+  if (_projectsLoaded) saveProjectIndex();
 }
 
 function togglePin(projId) {
@@ -12514,11 +13684,13 @@ function togglePin(projId) {
     // through what the server keeps (api/lib/job-money-keep.js). The job list's
     // stamp moves, so the other pages read the jobs again. A job with no
     // record yet is saved whole, as a bid line's save does (_doBidItemPut).
+    // Through the job's queue, on the version this page last read or saved
+    // (_jobSend): a Conflict reads the job and sends the pin again.
     if (!_projectsLoaded) { _unloadedSaveRefused('jobs'); p.pinned = !p.pinned; return; }
     _projSaveSeq++;
+    _jobTouch(projId);
     try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
-    apiPatch('fct_paving_project_' + projId, { pinned: p.pinned }, { onMissing: () => saveProject(projId) })
-      .then(ok => { if (ok) saveProjectIndex(); });
+    _jobSend(projId, { pin: true }).then(ok => { if (ok) saveProjectIndex(); });
   } else saveProject(projId);
   renderHomeTab();
   renderDashProjectCards();
@@ -12539,8 +13711,11 @@ function addProject() {
   // BEFORE saving the index, so the index never references a blob the server
   // doesn't have yet — that race could otherwise silently drop the project on
   // the next load.
+  // Created only (no version): it makes the record and never goes over one.
+  // Its base is the copy sent, so a later save of the job sends only what
+  // changed since; that save waits in the job's queue for the create.
   try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
-  apiPut('fct_paving_project_' + p.id, _projBlob(p));
+  _jobCreate(p.id);
   saveProjectIndex();
   // Clear any active search filter — a freshly added project has no name yet,
   // so it wouldn't match the filter and the scroll-to-card below would be a
@@ -12613,12 +13788,16 @@ function deleteProject(id) {
     if (confirm.disabled) return;
     close();
     drDeleteByProject(id, ((getProj(id) || {}).dailyRows || []).map(r => String(r.id)));
+    // Its saves still waiting are dropped, its base and queue cleared; the
+    // record is made null once any request of it that is out has landed
+    // (one landing after the null would be refused as a save of a deleted job).
+    const settled = _jobForget(id);
     projectsList = projectsList.filter(pr => pr.id !== id);
     // Keep the localStorage cache in sync so the load-time recovery can never
     // resurrect this project from a stale local copy (see loadProjects).
     try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(projectsList.map(_projCopy))); } catch {}
     saveProjectIndex();
-    apiPut('fct_paving_project_' + id, null);
+    settled.then(() => apiPut(_JOB_KEY + id, null));
     fetch(`${API_BASE}/projects?id=${encodeURIComponent(id)}`, {
       method: 'DELETE',
       headers: { 'Authorization': `Bearer ${fctToken}` }
@@ -22322,9 +23501,9 @@ function showBidQuickEdit(costCode, subCode) {
         ? '$' + fmt(parseFloat(qty) * parseFloat(uc)) : '—';
       return `<tr data-proj-id="${esc(proj.id)}" data-bi-id="${esc(bi.id)}" data-cc="${esc(bi.cost_code||'')}" style="border-bottom:1px solid var(--border);${dimStyle}">
         <td style="padding:0.4rem 0.5rem;font-size:0.82rem">${esc(name)}${ccLabel}${tag}</td>
-        <td style="padding:0.3rem 0.5rem"><input type="number" class="bqe-qty" value="${qty}" placeholder="—"
+        <td style="padding:0.3rem 0.5rem"><input type="number" class="bqe-qty" value="${esc(qty)}" data-was="${esc(qty)}" placeholder="—"
           style="width:90px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:4px;padding:0.25rem 0.4rem;font-size:0.8rem"></td>
-        <td style="padding:0.3rem 0.5rem"><input type="number" class="bqe-uc" value="${uc}" placeholder="—"
+        <td style="padding:0.3rem 0.5rem"><input type="number" class="bqe-uc" value="${esc(uc)}" data-was="${esc(uc)}" placeholder="—"
           style="width:110px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:4px;padding:0.25rem 0.4rem;font-size:0.8rem"></td>
         <td class="bqe-tot" style="padding:0.3rem 0.5rem;font-size:0.8rem;color:var(--muted);min-width:80px">${tot}</td>
       </tr>`;
@@ -22373,8 +23552,16 @@ function _saveBidQuickEdit(btn) {
     const projId = tr.dataset.projId;
     const biId   = tr.dataset.biId;
     const cc     = tr.dataset.cc;
-    const qty = tr.querySelector('.bqe-qty').value.trim();
-    const uc  = tr.querySelector('.bqe-uc').value.trim();
+    // Only the boxes changed from what the dialog drew (data-was): a dialog
+    // left open wrote its old figures over a colleague's newer ones as this
+    // person's change.
+    const box = cls => {
+      const el = tr.querySelector(cls);
+      const v = el.value.trim();
+      return v !== '' && v !== String(el.dataset.was == null ? '' : el.dataset.was).trim() ? v : '';
+    };
+    const qty = box('.bqe-qty');
+    const uc  = box('.bqe-uc');
     if (qty === '' && uc === '') return;
     const proj = getProj(projId);
     if (!proj) return;
@@ -27722,6 +28909,33 @@ let _finBonusReading    = false;
 let _finBonusEdits      = 0;
 let _finBonusSaveTimer  = null;
 let _finBonusSaving     = null;    // the save in flight, which a read waits out
+// The version of the figures this page last read or saved, and the figures it
+// was ({ v, copy }): a save names it (baseVersion), and the server writes it
+// only over that version. Saved since by someone, the save is a Conflict:
+// the figures are read again, and only the ones this person changed since
+// (diff(copy, finBonus)) are set on them (the job saves' re-apply, rule 8
+// where both changed one), then sent again — up to four tries.
+let _finBonusBase       = null;
+const _finBonusSince    = {};      // when each figure was changed (rule 8)
+let _finBonusParked     = false;   // not saved yet: tried again every minute
+let _finBonusSignedOut  = false;   // a 401: this tab cannot save them
+let _finBonusAgain      = false;   // changed while a save was out: sent after it
+
+// The figures read, with their version, as the base; or, where a change of
+// this person's is not saved yet (parked), that change put on them and sent.
+function _finTakeBonusRead(got) {
+  const fresh = _finCleanBonus(got.value);
+  if (_finBonusParked && _finBonusBase) {
+    const core = _jobReapplyCore(_finBonusBase.copy, finBonus, fresh, { shape: _BONUS_SHAPE, since: _finBonusSince, at: got.at, age: got.age });
+    if (core.notKept.length) _jobNotice('bonus:notkept:' + (++_jobNoticeNo), _jobNotKeptText(core.notKept, 'the bonus figures', finBonus));
+    _finBonusBase = { v: got.version || null, copy: fresh };
+    finBonus = _finCleanBonus(core.res);
+    return Object.keys(fresh).some(k => fresh[k] !== finBonus[k]);
+  }
+  _finBonusBase = { v: got.version || null, copy: fresh };
+  finBonus = fresh;
+  return false;
+}
 
 async function _finLoadBonus() {
   // A save still waiting holds the newest figures; reading now would undo them.
@@ -27729,7 +28943,8 @@ async function _finLoadBonus() {
   _finBonusReading = true;
   const edits = _finBonusEdits;
   if (_finBonusSaving) await _finBonusSaving;
-  const { ok, value } = await apiGetChecked(FIN_SETTINGS_KEY);
+  const got = await apiGetChecked(FIN_SETTINGS_KEY, { versions: true });
+  const { ok } = got;
   _finBonusReading = false;
   if (!ok) {
     // Once a read has worked, the figures on screen are the server's and stay
@@ -27741,13 +28956,17 @@ async function _finLoadBonus() {
   _finBonusFailed = false;
   // Typed into while the read was out: what they typed stands. Only possible
   // once an earlier read has unlocked the boxes.
-  if (edits !== _finBonusEdits) return;
+  if (edits !== _finBonusEdits || _finBonusSaving || _finBonusSaveTimer) return;
   // Nothing saved yet is the defaults, not whatever this browser last cached.
-  const next = _finCleanBonus(value);
+  // A change not saved yet (parked) is put on what was read, and sent again.
+  const was = { ...finBonus };
+  const resend = _finTakeBonusRead(got);
+  const next = finBonus;
   try { localStorage.setItem(FIN_SETTINGS_KEY, JSON.stringify(next)); } catch {}
-  const changed = Object.keys(next).some(k => next[k] !== finBonus[k]);
-  finBonus = next;
+  const changed = Object.keys(next).some(k => next[k] !== was[k]);
   _finBonusFromServer = true;
+  if (resend) _finSendBonus();
+  else if (_finBonusParked) _finBonusLanded();
   // The boxes are updated where they stand rather than redrawn, so whatever
   // box has the cursor — the search, a date, a percentage — keeps it.
   _finSyncBonusStrip();
@@ -27756,6 +28975,7 @@ async function _finLoadBonus() {
 
 function _finBonusNote() {
   const base = 'of the net profit left after overhead + target';
+  if (_finBonusParked)      return base + ' · Not saved yet: tried again in a minute';
   if (_finBonusFailed)      return base + ' · couldn’t load the saved figures — reopen this tab to try again';
   if (!_finBonusFromServer) return base + ' · loading the saved figures…';
   return perm.canEdit ? base : base + ' · set by a project editor';
@@ -27776,10 +28996,89 @@ function _finFlushBonus(keepalive) {
   if (!_finBonusSaveTimer) return;
   clearTimeout(_finBonusSaveTimer);
   _finBonusSaveTimer = null;
-  const saving = Promise.resolve(apiPut(FIN_SETTINGS_KEY, finBonus, keepalive ? { keepalive: true } : {}));
-  _finBonusSaving = saving;
-  saving.finally(() => { if (_finBonusSaving === saving) _finBonusSaving = null; });
+  _finSendBonus(keepalive);
 }
+
+// The figures landed: the mark, its note and its line cleared.
+function _finBonusLanded() {
+  _finBonusParked = false;
+  _jobNoticeClear('bonus:parked');
+  Object.keys(_finBonusSince).forEach(k => {
+    const f = JSON.parse(k)[0];
+    if (!_finBonusBase || _finBonusBase.copy[f] === finBonus[f]) delete _finBonusSince[k];
+  });
+  _finSyncBonusStrip();
+}
+// The figures sent, on the version last read or saved: one save out at a
+// time (a change made while one is out goes after it). A Conflict reads them
+// and puts this person's change on them, up to four tries; then, or where
+// the connection failed, they are kept on the page, said not saved yet, and
+// tried again every minute (_jobRetryers). A refusal is said as not saved and
+// the figures read again; a 401 says the session has expired.
+function _finSendBonus(keepalive) {
+  if (_finBonusSignedOut) return Promise.resolve(false);
+  if (_finBonusSaving) { _finBonusAgain = true; return _finBonusSaving; }
+  const run = (async () => {
+    for (let tries = 0; tries < 4; tries++) {
+      const base = _finBonusBase;
+      const sent = { ...finBonus };
+      const ans = await apiPutAnswer(FIN_SETTINGS_KEY, sent, { baseVersion: base && base.v, keepalive: keepalive && tries === 0 });
+      const what = _jobAnswerKind(ans);
+      if (what === 'ok') {
+        if (_finBonusBase === base) _finBonusBase = { v: ans.version || null, copy: sent };
+        _finBonusLanded();
+        return true;
+      }
+      if (what === 'signedOut') {
+        _finBonusSignedOut = true; _finBonusParked = false;
+        _jobNoticeClear('bonus:parked');
+        _jobNotice('bonus:signedout', 'Your session has expired, so the bonus figures were not saved. Sign in again, then set them again.');
+        _finSyncBonusStrip();
+        return false;
+      }
+      if (what === 'lost') break;
+      if (what === 'conflict') {
+        const got = await apiGetChecked(FIN_SETTINGS_KEY, { versions: true });
+        if (!got.ok) break;
+        if (base && got.version && got.version === base.v) { _finBonusRefused('This change could not be saved. Reload the page, then make the change again.'); return false; }
+        _finBonusParked = true;   // so the read is put under the change
+        const resend = _finTakeBonusRead(got);
+        _finBonusParked = false;
+        try { localStorage.setItem(FIN_SETTINGS_KEY, JSON.stringify(finBonus)); } catch {}
+        _finSyncBonusStrip();
+        _renderFinancialsTable();
+        if (!resend) { _finBonusLanded(); return true; }
+        continue;
+      }
+      _finBonusRefused(ans.detail || ans.error || `The server answered ${ans.status}.`);
+      return false;
+    }
+    _finBonusParked = true;
+    _jobNotice('bonus:parked', 'The bonus figures on Financials are not saved yet: someone else kept saving them, or the connection failed. '
+      + 'They are kept on this page and tried again every minute. Keep this page open until this message goes (on a phone, keep it on the screen).', { until: 'land' });
+    _finSyncBonusStrip();
+    return false;
+  })();
+  _finBonusSaving = run;
+  run.finally(() => {
+    if (_finBonusSaving === run) _finBonusSaving = null;
+    if (_finBonusAgain) { _finBonusAgain = false; if (!_finBonusSaveTimer) _finSendBonus(); }
+  });
+  return run;
+}
+// Refused (out of date, not at this level, Refused): said as not saved, the
+// mark cleared, and the figures read again.
+function _finBonusRefused(detail) {
+  _finBonusParked = false;
+  _jobNoticeClear('bonus:parked');
+  _jobNotice('bonus:refused', `The bonus figures were not saved: ${String(detail).slice(0, 300)}`);
+  Object.keys(_finBonusSince).forEach(k => { delete _finBonusSince[k]; });
+  setTimeout(() => { _finLoadBonus(); }, 0);
+}
+// Tried again every minute, the tab shown or not; and asked about before
+// the page is left or signed out of.
+_jobRetryers.push(() => { if (_finBonusParked && !_finBonusSaving && !_finBonusSaveTimer) _finSendBonus(); });
+_jobUnsavedCheckers.push(() => (!_finBonusSignedOut && (_finBonusSaveTimer || _finBonusSaving || _finBonusParked)) ? ['the bonus figures on Financials'] : []);
 window.addEventListener('beforeunload', () => _finFlushBonus(true));
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') _finFlushBonus(true);
@@ -27797,6 +29096,8 @@ function finSetBonus(key, raw, el) {
   if (v !== finBonus[key]) {
     finBonus = { ...finBonus, [key]: v };
     _finBonusEdits++;
+    // When it was changed (rule 8): the first change not yet saved.
+    if (!_finBonusSince[_jobPathKey([key])]) _finBonusSince[_jobPathKey([key])] = _jobNow();
     try { localStorage.setItem(FIN_SETTINGS_KEY, JSON.stringify(finBonus)); } catch {}
     clearTimeout(_finBonusSaveTimer);
     _finBonusSaveTimer = setTimeout(() => _finFlushBonus(), 600);
@@ -35031,9 +36332,15 @@ let _pp = {
   multiCode:  false,
   selectedDay: null,
   schedule:   {}, // biKey → { dateStr → { employees[], equipment[], crew{name→equip}, halfDay, noWork, noWorkReason, notes } }
+  // The days the person touched since the planner was (re)copied from the
+  // job, 'biKey\u0001dateStr': only these, and the filled days the job has
+  // not, are written into the job (_ppSave).
+  touched:    new Set(),
 };
 
+// A day the person changes (each editor, and copy-week, starts here).
 function _ppDayData(biKey, dateStr) {
+  _pp.touched.add(biKey + '\u0001' + dateStr);
   if (!_pp.schedule[biKey]) _pp.schedule[biKey] = {};
   if (!_pp.schedule[biKey][dateStr])
     _pp.schedule[biKey][dateStr] = { employees: [], equipment: [], crew: {}, halfDay: false, noWork: false, noWorkReason: '', notes: '' };
@@ -35107,24 +36414,64 @@ function _ppAutoFill(proj, biKey) {
   }
 }
 
-/** Persist the current PP schedule into the project blob and save to DB. */
+/** Persist the planner's days into the job and save it. Not the whole held
+ *  schedule over the job's: the days the person touched since the planner
+ *  was copied from the job, and the filled days (_ppAutoFill) the job has
+ *  not, which the job saves' re-apply puts on a fresher copy only where it
+ *  has no such day (soft). A colleague's day changed since stays theirs. */
 function _ppSave() {
   // Level 2 and up: below that the Schedule is view only.
   if (!perm.canEdit) return;
   const proj = getProj(_pp.projId);
   if (!proj) return;
-  proj.ppSchedule = JSON.parse(JSON.stringify(_pp.schedule));
+  if (!proj.ppSchedule || typeof proj.ppSchedule !== 'object' || Array.isArray(proj.ppSchedule)) proj.ppSchedule = {};
+  const sched = proj.ppSchedule;
+  const soft = _jobQueue(_pp.projId).soft;
+  const dayKey = (bk, ds) => _jobPathKey(['ppSchedule', bk, ds]);
+  _pp.touched.forEach(k => {
+    const [bk, ds] = k.split('\u0001');
+    const day = (_pp.schedule[bk] || {})[ds];
+    if (day) (sched[bk] || (sched[bk] = {}))[ds] = JSON.parse(JSON.stringify(day));
+    else if (sched[bk]) delete sched[bk][ds];
+    soft.delete(dayKey(bk, ds));
+  });
+  Object.keys(_pp.schedule).forEach(bk => Object.keys(_pp.schedule[bk] || {}).forEach(ds => {
+    if (_pp.touched.has(bk + '\u0001' + ds) || (sched[bk] && sched[bk][ds])) return;
+    (sched[bk] || (sched[bk] = {}))[ds] = JSON.parse(JSON.stringify(_pp.schedule[bk][ds]));
+    soft.add(dayKey(bk, ds));
+  }));
   saveProject(_pp.projId);
+}
+
+// Whether the planner's job has a save of its own waiting, out or kept on
+// the page (parked): the planner is then not copied from the job again.
+function _ppWaiting() {
+  const id = _pp.projId;
+  if (id == null) return false;
+  const q = _jobQ[id];
+  return Boolean(_saveProjTimers[id]) || Boolean(_bidSavesOut[id]) || Boolean(q && (q.parked || q.signedOut));
+}
+// The planner copied from its job again, as _ppOpen does: a read or a
+// re-apply changed the job under it, and nothing of the planner's waits.
+function _ppReopen() {
+  const proj = getProj(_pp.projId);
+  if (!proj) return;
+  _pp.schedule = proj.ppSchedule && typeof proj.ppSchedule === 'object' ? JSON.parse(JSON.stringify(proj.ppSchedule)) : {};
+  _pp.touched = new Set();
+  if (_pp.biKey) _ppAutoFill(proj, _pp.biKey);
+  _ppRender();
 }
 
 function _ppOpen() {
   const proj = getProj(_pp.projId);
   if (!proj) return;
 
-  // Load persisted schedule from project blob, then let _ppAutoFill add new future days on top
-  if (proj.ppSchedule && typeof proj.ppSchedule === 'object') {
-    _pp.schedule = JSON.parse(JSON.stringify(proj.ppSchedule));
-  }
+  // Load persisted schedule from project blob, then let _ppAutoFill add new
+  // future days on top. A job with none starts empty: the planner held the
+  // last job's days, and saved them onto this one.
+  _pp.schedule = proj.ppSchedule && typeof proj.ppSchedule === 'object'
+    ? JSON.parse(JSON.stringify(proj.ppSchedule)) : {};
+  _pp.touched = new Set();
 
   if (!_pp.biKey) {
     const agg = _schedPaceForProject(proj);
