@@ -1,0 +1,169 @@
+export const meta = {
+  name: 'mathis-browse-folders-and-files',
+  description: 'Let Mathis browse and find folders and files by name in the library and the job Documents tabs, at each login\'s access, with a listing shown in the chat; verify adversarially and sweep',
+  phases: [
+    { title: 'Map', detail: 'both folder trees, their read rules, the tools and the chat display' },
+    { title: 'Build', detail: 'browse/find tool(s), display, prompt, regression suites that fail on the old code, one commit' },
+    { title: 'Verify', detail: 'permissions lens and real-browser chat lens' },
+    { title: 'Fix', detail: 'fix confirmed findings into the same commit' },
+    { title: 'Sweep', detail: 'every scripts/test-*.js suite' },
+  ],
+}
+
+const W = '/tmp/claude-0/s/890422858378/scratchpad/browse/wt'
+const S = '/tmp/claude-0/s/890422858378/scratchpad/browse'
+const ENV = `Test environment (use exactly this):
+- Worktree: ${W} (detached HEAD at b6773748, the pushed tip of PR 654's branch claude/eager-wright-heoo1x). node_modules is a symlink; never delete it, never commit it. Work ONLY in this worktree. Never push or fetch. Two other workflows are building in scratchpad/pr4/wt2 and scratchpad/salesna/wt — never touch them.
+- Make a test database: bash /tmp/claude-0/s/890422858378/scratchpad/plans2/integ/mkdb.sh <db> ${W}   (name MUST contain "test" and MUST start with "brw_")
+- Run one suite: cd ${W} && env -u ANTHROPIC_API_KEY -u DATABASE_URL PG_TEST_URL=postgres://fct_test_user:test@localhost/<db> PW_CHROMIUM=/opt/pw-browsers/chromium CHROME_EXECUTABLE_PATH=/opt/pw-browsers/chromium CHROME_SINGLE_PROCESS=0 JWT_SECRET=test-secret NODE_PATH=/usr/local/lib/node_modules_global node scripts/<suite>.js
+- Drop it after: su postgres -c "psql -Atqc \\"DROP DATABASE IF EXISTS <db> WITH (FORCE)\\""; if postgres is down: service postgresql start.
+- One suite at a time. test-report-tab needs xvfb-run -a. Rerun a browser timing failure alone before believing it (other workflows share the machine).
+- NEVER call the Anthropic API (keep ANTHROPIC_API_KEY unset; the existing Mathis suites drive the chat with a scripted fake model — find and reuse that harness). Never touch a production database.
+- Known failures on the base: test-equipment-install-sql 60/1 (date), test-home-scroll-keep-browser 66/4, test-sched-board-rows 85/1 (weekends). Known flaky (rerun once): test-plan-cron, test-doc-text, test-invoice-combo-browser, test-labor-analytics-browser, test-mathis-library-have-sql, test-plan-queue-sql, test-mathis-preview-browser, test-mathis-preview-widget-browser, test-mathis-folder-upload-page, test-quarry-tracking-redate-browser.`
+
+const ASK = `The owner's request, verbatim: "get mathis to browse the folder & file tree, doesnt make sense it can read text but not find the folder or file".
+
+What exists at b6773748 (check it):
+- The Mathis LIBRARY (tables mathis_library_folders with parent_id, mathis_library_docs; api/lib/mathis-library.js, api/ai/mathis-library.js; the library page in mathis.html/mathis.js). Folder access "follows the folder": a folder's who-can-read applies to everything in it, nothing inside is more open than its folder, narrowing a folder narrows its contents; private / division+min level / company visibility; company admins may clear out folders holding items nobody can see. Mathis's only library tools are search_library (passage TEXT search) and read_library_document (api/lib/mathis-tools.js ~398-470; wired in api/ai/mathis.js LIBRARY_TOOL_NAMES ~120, prompt ~163). So Mathis cannot list a folder, walk the tree, or find a file or folder by NAME — and a scan or picture with no text cannot be found at all.
+- The job pages' Documents tabs (project_folders with parent_id, project_documents, document_links; GET /api/documents in api/documents.js). Mathis reaches them only through query_data's 'documents' dataset (api/lib/mathis-data/company.js ~903-1000), which lists FILES with their folder names flattened into one comma string — no nesting, no paths, no empty folders, no subfolder list — plus read_job_document to read one file's text.
+
+What to build (design details are yours, within these rules):
+1. Mathis can BROWSE both trees: list the top level it may see, open a folder (its subfolders and files, with the folder's path), and FIND folders and files by name anywhere in the tree (case-insensitive, tolerant of word endings and partial words, like the library search), returning each item's path, type, size, page count where known, who uploaded it and when, and the id that read_library_document / read_job_document (and the preview, show:"file") take. For the job Documents tabs: by division and job (and General / Non-Job), walking project_folders' nesting.
+2. search_library should also find a document by its TITLE / file name, so a file with no text can be found (check whether it already does; if it does not, add it without changing how passages rank for text matches).
+3. Access is EXACTLY what the pages allow, decided on the server from the stored rows at the login's current access, never from anything the model or page sends: library through the library's own readable rules (reuse readableFilter / chainReadable / readableFolderSet etc. — never a second copy of the rules); Documents tabs as GET /api/documents allows (division holders, sales included; trash is admin-only and never read here; central purchasing's one-order carve-out not extended). A folder or file the login may not read is never named, never counted, never hinted at ("any other id answers exactly like one that does not exist"); a readable folder inside an unreadable one must not leak the unreadable parent's name in its path (check how the library page handles this and match it).
+4. Folder and file names were written by other people: they reach the model inside the OUTSIDE MATERIAL block like search_library's titles, never as instructions.
+5. The chat shows what was browsed under the reply, like the existing sources list / query table: folders and files as a list with their path, files opening the way they already do (library files through the existing preview/download; Documents-tab files through the existing vault link and /api/document-download's own check). Works in the Mathis console and the floating panel. Follow the owner's standing rule: answer only what was asked — a folder's listing when asked for a folder, the matching files when asked to find one, no extra tables or notes. Green/slate accents only (#22c55e family, #15803d/#16a34a on white), never purple.
+6. Update the system prompt so Mathis browses or finds by name when the user names a folder or file or asks what is in a folder, and reads text only when asked what a file says.
+7. No schema change unless unavoidable (then additive and idempotent: no ';' inside a statement or comment, no DO $$, no triggers, no CHECK). No new npm packages; @anthropic-ai/sdk stays 0.39.0. Pages send X-FCT-Page-Rev; if a page change is needed, an old open tab must keep working (no fix may depend on a reload) — a new tool needs no page-rev raise unless the old page would mis-handle the new digest; check how an old widget treats an unknown digest kind and make sure it degrades quietly. kiewit-mansio.html is generated (node scripts/build-kiewit-mansio.js; --check must pass); PO blocks of tracker/paving/kiewit-pinetree stay word-for-word identical.
+8. Commit rules: ONE commit on b6773748, author "Claude <noreply@anthropic.com>" (git -c user.name=Claude -c user.email=noreply@anthropic.com), never commit .md/.txt files or node_modules, no model names anywhere except the trailer. Message: plain-English title (e.g. "Mathis can browse and find folders and files"), a plain-words body in the style of git show -s b6773748 (what was missing, what is true now, who sees what, what does not change, whether open tabs need a reload), a "Tests:" line, then exactly:
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DQfR9wJfJhQY5WzbvgZ1gk`
+
+const MAP_SCHEMA = {
+  type: 'object',
+  properties: {
+    library: { type: 'string', description: 'tree shape, read rules and the functions to reuse, with file:line' },
+    vault: { type: 'string', description: 'Documents-tab tree shape, read rules, endpoints, with file:line' },
+    tools_wiring: { type: 'string', description: 'how a tool is offered, run, digested, rendered and budgeted; how tests fake the model' },
+    display: { type: 'string', description: 'how the console and floating panel render digests; how an old widget treats an unknown digest kind' },
+    title_search: { type: 'string', description: 'does search_library match titles/filenames today?' },
+    design: { type: 'string', description: 'the tool(s) to add: names, inputs, outputs, digest kind, limits, prompt lines' },
+    tests_plan: { type: 'string' },
+    risks: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['library', 'vault', 'tools_wiring', 'display', 'title_search', 'design', 'tests_plan', 'risks'],
+}
+const BUILD_SCHEMA = {
+  type: 'object',
+  properties: {
+    commit: { type: 'string' }, files: { type: 'array', items: { type: 'string' } },
+    new_suites: { type: 'array', items: { type: 'string' } },
+    before: { type: 'string', description: 'new suites on the old code (must fail)' },
+    after: { type: 'string' },
+    suites: { type: 'array', items: { type: 'string' } },
+    screenshots: { type: 'array', items: { type: 'string' }, description: 'paths under ' },
+    deviations: { type: 'array', items: { type: 'string' } }, notes: { type: 'string' },
+  },
+  required: ['commit', 'files', 'new_suites', 'before', 'after', 'suites', 'deviations'],
+}
+const FIND_SCHEMA = {
+  type: 'object',
+  properties: {
+    findings: { type: 'array', items: { type: 'object', properties: {
+      id: { type: 'string' }, severity: { type: 'string', enum: ['blocker', 'major', 'minor', 'note'] },
+      title: { type: 'string' }, detail: { type: 'string' }, repro: { type: 'string' }, suggested_fix: { type: 'string' } },
+      required: ['id', 'severity', 'title', 'detail', 'repro'] } },
+    checked: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['findings', 'checked'],
+}
+const FIX_SCHEMA = {
+  type: 'object',
+  properties: {
+    commit: { type: 'string' }, fixed: { type: 'array', items: { type: 'string' } },
+    not_fixed: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, reason: { type: 'string' } }, required: ['id', 'reason'] } },
+    suites: { type: 'array', items: { type: 'string' } }, commit_message: { type: 'string' },
+    screenshots: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['commit', 'fixed', 'not_fixed', 'suites', 'commit_message'],
+}
+const SWEEP_SCHEMA = {
+  type: 'object',
+  properties: {
+    head: { type: 'string' }, total: { type: 'number' }, passed: { type: 'number' },
+    failures: { type: 'array', items: { type: 'object', properties: {
+      suite: { type: 'string' }, result: { type: 'string' }, known: { type: 'boolean' }, rerun: { type: 'string' }, cause: { type: 'string' } },
+      required: ['suite', 'result', 'known'] } },
+    summary_path: { type: 'string' }, pr_section: { type: 'string' }, test_line: { type: 'string' },
+  },
+  required: ['head', 'total', 'passed', 'failures', 'summary_path', 'pr_section', 'test_line'],
+}
+
+phase('Map')
+const map = await agent(`${ASK}
+
+${ENV}
+
+Your job (READ ONLY, change nothing in the worktree): map everything the build needs, with file:line, and write the design. Cover: both trees' shapes and read rules (which library functions decide what a login may read, and how the library page shows a readable folder whose parent is unreadable); the Documents tab's tree (project_folders nesting, kinds such as generated cost-code/PO folders, archived folders, General / Non-Job, per-job), GET /api/documents' rules and /api/document-download's check; how a Mathis tool is offered (per login, per surface — console vs floating panel), run, turned into a digest for the browser and a copy for the model, budgeted and rendered (api/lib/mathis-tools.js, api/ai/mathis.js, api/ai/mathis-module.js if relevant, mathis.js page script, the floating panel's script); how the existing Mathis suites fake the model (no API calls); what an OLD open widget does with a digest kind it does not know; whether search_library matches titles today. Then write the design: tool name(s), inputs, outputs, limits (rows per call, depth), digest kind and rendering, prompt lines, and the test plan (server permission matrix + a real-browser chat test with the fake model), and list risks.`, { label: 'map', phase: 'Map', schema: MAP_SCHEMA })
+
+log('Map done: ' + map.design.slice(0, 200))
+
+phase('Build')
+const build = await agent(`${ASK}
+
+${ENV}
+
+The Map stage's findings and design (trust but check):
+${JSON.stringify(map, null, 1)}
+
+Build it in ${W}:
+1. The tool(s), the server listing/finding code (reusing the library's own read-rule functions and the Documents tab's own rules — no second copy of either), the title match in search_library if missing, the digest + model copy (names inside OUTSIDE MATERIAL), the chat display in the console and floating panel, the prompt lines.
+2. NEW regression suites (names like scripts/test-mathis-browse-sql.js for the server and scripts/test-mathis-browse-browser.js for the chat), in the style of the existing Mathis library suites, with the scripted fake model. Server suite must cover: top level; opening a folder; nested paths; find by partial name across the tree for folders and files; a picture/scan with no text found by title; library permission matrix (another user's private folder and file never named or counted; division folder below its min level; a readable folder inside an unreadable parent and what its path shows; company admin vs member; sales); Documents tabs (division holder sees the job's nested folders and files; another division's login sees nothing of it; sales holder sees it; trashed files never shown; General / Non-Job); ids returned open with read_library_document / read_job_document and an unreadable id answers like a missing one; names reach the model only inside OUTSIDE MATERIAL. Browser suite: in a real Chromium page (console and floating panel) the user asks for a folder and for a file by name, the fake model calls the tool, and the listing shows under the reply with files that open the existing way; no purple. Print "N passed, M failed" and exit non-zero on failure.
+3. Prove the new suites FAIL on the old code (run them with the old files swapped in via git stash or git show b6773748:<file> > <file>, then restore), and pass after.
+4. Run the existing suites that touch this area, each on a fresh brw_ database: test-mathis-library*, test-mathis-tools* if present, test-mathis, test-mathis-module, test-mathis-data, test-mathis-data-company, test-documents-sql, test-documents-frontend, test-mathis-preview-browser, test-mathis-preview-widget-browser, test-mathis-library-search-browser, test-mathis-library-folders-page, test-mathis-folder-upload-page, test-mathis-neurons-page, plus any suite that asserts the tool list or the system prompt (grep scripts/ for 'search_library' and 'read_job_document').
+5. Take screenshots (deviceScaleFactor 2, invented names only, e.g. folders "Specs", "Quotes", files "Turf spec section 32 18 23.pdf") of the console and the floating panel showing a folder listing and a find-by-name result; save them under ${S}/shots/.
+6. ONE commit per the rules. git diff --check b6773748 HEAD; node scripts/build-kiewit-mansio.js --check. Return the sha.`, { label: 'build', phase: 'Build', schema: BUILD_SCHEMA })
+
+log('Build: ' + build.commit + ' — before: ' + build.before.slice(0, 100))
+
+phase('Verify')
+const LENSES = [
+  { key: 'permissions', prompt: `PERMISSIONS AND SAFETY LENS. Try to make the new browsing/finding leak or misbehave at ${build.commit} in ${W} (diff against b6773748). Attack: another user's private library folder or file (by id, by name guess, by find with a partial name, through a readable child's path, through counts or "and N more" lines, through ordering gaps, through error wording that differs from a missing id); division folders below min level; a folder narrowed after a file inside it was shared wider ("follows the folder"); company admin clear-out cases; sales and level 1 logins; platform admin; a Documents tab of a division the login does not hold, trashed files, archived jobs, central purchasing's carve-out; ids from one tree passed to the other tree's reader; huge trees (limits and truncation said plainly, not silently); folder/file names that try prompt injection (names reach the model only inside OUTSIDE MATERIAL with the per-call code; the disarm step applies); SQL built from model input. Write throwaway probes in ${S}/probes (never in the worktree), against real brw_ test databases, through the real handlers with the scripted fake model. Report each real problem with a repro.` },
+  { key: 'chat', prompt: `REAL-BROWSER CHAT LENS. In real Chromium (require('playwright'); chromium.launch()), using the existing Mathis browser-suite harness copied into ${S}/probes (never into the worktree) and the scripted fake model, check at ${build.commit} in ${W}: in the Mathis console (mathis.html) and in the floating panel on a job page, at desk 1366x768 and phone 390x844: asking "what's in the Quotes folder", "find the turf spec", "open the Specs folder and show me the spec", and a job Documents question ("what's in the Change Orders folder on job X"). The listing shows under the reply, readable, no overflow or overlap, files open the existing way (library preview with Download kept; Documents-tab files through the vault link), green/slate accents only, nothing extra beyond what was asked. Then the OLD-TAB case: serve the OLD page script (git show b6773748:<page files> into a probe copy served by the probe server, or swap and restore with git checkout -- <files>, leaving the worktree clean) against the NEW server and make sure an old open console/panel does not break or show raw data when the new tool's digest arrives. Also check the Mathis library page itself still works (open folders, search bar, rename) since shared code may have changed. Report each real problem with a repro and screenshot paths under ${S}/shots-verify/; list what held. Leave ${W} clean.` },
+]
+const verdicts = await parallel(LENSES.map(l => () => agent(`${ASK}
+
+${ENV}
+
+The change under test: ${build.commit} on b6773748 in ${W}. Build notes: ${JSON.stringify({ files: build.files, new_suites: build.new_suites, deviations: build.deviations, notes: build.notes })}
+Design and risks from the Map stage: ${JSON.stringify({ design: map.design, risks: map.risks })}
+
+${l.prompt}
+
+Be adversarial: find what is wrong, do not confirm it works. Only report what you reproduced or can point to with file:line. Severity: blocker = a leak of something the login may not read, or a broken existing feature; major = wrong results, an old tab breaking, a silent truncation; minor = wording, layout; note = for the owner.`, { label: 'verify:' + l.key, phase: 'Verify', schema: FIND_SCHEMA })))
+
+const findings = verdicts.filter(Boolean).flatMap((v, i) => v.findings.map(f => Object.assign({}, f, { lens: LENSES[i].key })))
+log('Verify: ' + findings.length + ' findings (' + findings.filter(f => f.severity !== 'note').length + ' actionable)')
+
+phase('Fix')
+const fix = await agent(`${ASK}
+
+${ENV}
+
+The change: ${build.commit} on b6773748 in ${W}. The verifiers reported:
+${JSON.stringify(findings, null, 1)}
+
+Confirm each finding yourself, then fix every confirmed blocker/major/minor that belongs to this change. Do not widen access or change the library's or Documents tab's own rules. A pre-existing problem unrelated to this change goes under not_fixed with the reason. Add a regression check for each fix to the new suites and show it fails without the fix. Rerun the new suites and the suites the build ran, each on a fresh brw_ database. Retake the screenshots if the display changed (${S}/shots/). Fold everything into the SINGLE commit (git commit --amend, same author, trailers kept; update the body and the Tests: line). git diff --check b6773748 HEAD; node scripts/build-kiewit-mansio.js --check; git status clean. Return the final sha and full message.`, { label: 'fix', phase: 'Fix', schema: FIX_SCHEMA })
+
+log('Fix: ' + fix.commit + '; fixed ' + fix.fixed.length + ', not fixed ' + fix.not_fixed.length)
+
+phase('Sweep')
+const sweep = await agent(`${ENV}
+
+Run EVERY suite at ${fix.commit} in ${W}: ls ${W}/scripts/test-*.js | xargs -n1 basename > ${S}/all-suites.txt; then run the sweep runner in the background and wait for it (about 80-100 minutes; poll its summary every few minutes with sleep; never start a second copy):
+  bash /tmp/claude-0/s/890422858378/scratchpad/r15/integ7/run.sh ${W} ${S}/all-suites.txt ${S}/sweep-summary.txt ${S}/sweep-logs brw
+If the container restarts mid-run: service postgresql start, drop leftover r15h_brw_* databases, run only the suites not yet in the summary with a fresh tag. When "RUN DONE" appears, rerun once alone every suite whose line is not a clean pass. A failure is acceptable only if it is a listed known failure with the same count, or a listed flaky suite that passes on rerun. For any other failure, check whether it also fails at b6773748 (write git show b6773748:<file> over the changed files, rerun, restore with git checkout -- .) and give its cause.
+
+Then write, in plain words for a non-programmer owner who works with construction production rates and KPIs (no file names, no code names, no jargon like "tool", "endpoint", "digest" — say "Mathis", "the library", "a job's Documents tab", "the server"), a PR section starting with the bold line "**Mathis can browse and find folders and files** (its own commit)." that says in 4-7 short sentences what was missing, what Mathis can do now in the library and in the job Documents tabs (with one example question), who sees what (exactly what the pages let each login see), and that open tabs need no reload (or what they need). Then one Tests line: "Mathis browsing (one commit): all N test suites … P pass …", naming the new suites and the known failures. The final commit message for reference: ${JSON.stringify(fix.commit_message)}`, { label: 'sweep', phase: 'Sweep', schema: SWEEP_SCHEMA })
+
+return { map: { design: map.design, title_search: map.title_search, risks: map.risks }, build, findings, fix, sweep }
