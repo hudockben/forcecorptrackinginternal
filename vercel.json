@@ -22,6 +22,11 @@
       "memory": 1024,
       "maxDuration": 30
     },
+    "api/ai/mathis-browse.js": {
+      "includeFiles": "api/**",
+      "memory": 1024,
+      "maxDuration": 30
+    },
     "api/ai/mathis-actions.js": {
       "includeFiles": "api/**",
       "memory": 1024,
